@@ -109,7 +109,7 @@ final class CompanionRespawn implements AutoCloseable {
                 arrived.getPersistentData().remove(TAG);plugin.rememberResidenceDeparture(arrived);
                 Held ticket=held.remove(arrived.getUUID());if(ticket!=null)ticket.release(plugin);
                 if(partner!=null)partner.sendMessage("§a[伙伴重生] "+arrived.getName().getString()+" 已回到你身边，原身份和装备保持，可以继续冒险。");
-                plugin.getLogger().info("Companion respawn completed: maid="+arrived.getUUID()+" owner="+partner.getUniqueId()+" event="+phase.getString("eventId"));
+                plugin.getLogger().info("Companion respawn completed: maid="+arrived.getUUID()+" owner="+owner+" event="+phase.getString("eventId"));
             }catch(local.tlmcompat.core.CompatibilityException noLanding){/* Retain this original body and retry when the partner has a safe landing. */}
             catch(RuntimeException unavailable){warn(unavailable);}
         }
