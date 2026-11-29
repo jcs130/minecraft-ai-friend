@@ -4061,6 +4061,7 @@ export class MinecraftWorld implements World {
     };
     switch (panel) {
       case 'connection': {
+        if (method==='svc.listener') return this.simpleVoiceChat.listenerStatus(args[0]);
         if(method==='play.close') {
           const bot=this.bridge?.bot;
           // Close what the server has open, including windows mineflayer never modelled.

@@ -13,17 +13,39 @@ import { createSocket } from 'node:dgram';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { performance } from 'node:perf_hooks';
 import { inspectVoiceWav } from './proximity-voice.mjs';
+import { SvcPlayerStates, formatUuid } from './svc-player-states.mjs';
 import { pcm16Mono48kFromWav, pcmFrames, SVC_FRAME_SAMPLES, SVC_SAMPLE_RATE } from './simple-voice-chat-opus.mjs';
 
 export const SVC_COMPATIBILITY_VERSION = 20;
 export const SVC_CHANNELS = [
-  'voicechat:secret', 'voicechat:state', 'voicechat:states',
+  'voicechat:secret', 'voicechat:state', 'voicechat:states', 'voicechat:remove_state',
   'voicechat:request_secret', 'voicechat:update_state',
 ];
 const REGISTER = Buffer.from(SVC_CHANNELS.join('\0'));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const attached = new WeakMap();
+
+// Place encoded frames on the 20 ms audio clock. Rebase after a delayed wake
+// instead of releasing a burst of overdue packets into the receiver's jitter buffer.
+export class SvcFrameClock {
+  constructor(now = () => performance.now(), wait = sleep) {
+    this.now = now;
+    this.wait = wait;
+    this.next = null;
+  }
+  async waitForSlot() {
+    const slot = this.next ?? this.now();
+    let now = this.now();
+    while (now < slot) {
+      await this.wait(Math.ceil(slot - now));
+      now = this.now();
+    }
+    const period = 1000 * SVC_FRAME_SAMPLES / SVC_SAMPLE_RATE;
+    this.next = (now - slot >= period / 2 ? now : slot) + period;
+  }
+}
 
 export function vint(n) {
   const out = [];
@@ -99,9 +121,11 @@ export function attachSimpleVoiceChat(bot, {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) throw Error('SVC_TIMEOUT_INVALID');
   attached.get(bot)?.close();
   const connectionLifetime = new AbortController();
+  let voiceSession = new AbortController();
+  const peers = new SvcPlayerStates();
   let closed = false, key, uuid, secretMeta = null, sock = null, sequence = 0n, keepalive = null, uploading = false, udpAuthenticated = false, udpValidated = false, udpAddress = null, resolveError = null, authTimer = null, authTries = 0;
   let receivedAudioFrames = 0;
-  const stateOf = () => ({
+  const stateOf = (listenerUuid) => ({
     transport: 'simple-voice-chat',
     compatibilityVersion,
     connected: !closed && ready() && !!secretMeta && !!udpAddress,
@@ -109,6 +133,8 @@ export function attachSimpleVoiceChat(bot, {
     voiceHost: secretMeta?.voiceHost ?? '',
     codec: secretMeta?.codec ?? null,
     keepAlive: secretMeta?.keepAlive ?? null,
+    voiceChatDistance: secretMeta?.voiceChatDistance ?? null,
+    ...(listenerUuid ? {listener: peers.get(listenerUuid), ownPlayer:uuid ? peers.get(formatUuid(uuid,0)) : null} : {}),
     receivedAudioFrames,
     // True only after the server's AuthenticateAck datagram was decrypted. Still not hearing evidence.
     udpAuthenticated: !closed && udpAuthenticated,
@@ -118,11 +144,14 @@ export function attachSimpleVoiceChat(bot, {
   });
   const emitState = (row) => { try { onState?.(row); } catch {} };
 
-  const send = (id, body = Buffer.alloc(0)) => {
+  const send = (id, body = Buffer.alloc(0), written) => {
     if (closed || !key || !uuid || !sock || !secretMeta || !udpAddress) throw Error('SVC_NOT_CONNECTED');
     const iv = randomBytes(12), cipher = createCipheriv('aes-128-gcm', key, iv);
     const encrypted = Buffer.concat([iv, cipher.update(Buffer.concat([Buffer.from([id]), body])), cipher.final(), cipher.getAuthTag()]);
-    sock.send(Buffer.concat([Buffer.from([255]), uuid, vint(encrypted.length), encrypted]), secretMeta.udpPort, udpAddress, (err)=>{ if(err) emitState({state:'udp-send-failed', reason:String(err)}); });
+    sock.send(Buffer.concat([Buffer.from([255]), uuid, vint(encrypted.length), encrypted]), secretMeta.udpPort, udpAddress, err => {
+      if (err) emitState({state:'udp-send-failed',reason:err.code ?? 'SVC_UDP_WRITE_FAILED'});
+      written?.(err);
+    });
   };
 
   const onUdp = (packet, rinfo) => {
@@ -145,7 +174,11 @@ export function attachSimpleVoiceChat(bot, {
         if (!udpValidated) send(9);
       }
       else if (data[0] === 10) {
-        if (!udpValidated) { udpValidated = true; stopAuthLoop(); emitState({ state: 'udp-validated', ...stateOf() }); }
+        if (udpAuthenticated && !udpValidated) {
+          udpValidated = true; stopAuthLoop();
+          bot._client.write('custom_payload', {channel:'voicechat:update_state',data:Buffer.from([0])});
+          emitState({ state: 'udp-validated', ...stateOf() });
+        }
       }
       else if (data[0] === 8) send(8);
       else if (data[0] === 9) send(10);
@@ -156,12 +189,8 @@ export function attachSimpleVoiceChat(bot, {
         if (size < 0 || size > 4096 || tail + 8 + (data[0] === 3 ? 1 : 5) > data.length) return;
         if (size > 0) receivedAudioFrames++;
         if (onAudio && udpAuthenticated) {
-          const uuidAt = offset => {
-            const hex = data.subarray(offset,offset+16).toString('hex');
-            return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
-          };
           onAudio({kind:data[0]===3?'group':data[0]===4?'positional':'nearby',bytes:size,heard:'unknown',
-            channelUuid:uuidAt(1),speakerUuid:uuidAt(17),sequence:data.readBigInt64BE(tail).toString(),
+            channelUuid:formatUuid(data,1),speakerUuid:formatUuid(data,17),sequence:data.readBigInt64BE(tail).toString(),
             ended:size===0,opus:Buffer.from(data.subarray(start,tail))});
         }
       }
@@ -191,14 +220,23 @@ export function attachSimpleVoiceChat(bot, {
   };
 
   const onPayload = (packet) => {
-    if (closed || !ready() || packet.channel !== 'voicechat:secret' || !Buffer.isBuffer(packet.data)) return;
+    if (closed || !ready() || !Buffer.isBuffer(packet.data)) return;
+    if (packet.channel !== 'voicechat:secret') { peers.update(packet.channel, packet.data); return; }
     const parsed = parseVoicechatSecret(packet.data);
     if (!parsed) return;
+    if (!parsed.udpHost) parsed.udpHost = serverHost || bot._client?.socket?.remoteAddress || bindHost;
+    if (udpPort !== undefined) parsed.udpPort = udpPort;
+    const same = key?.equals(packet.data.subarray(0,16)) && uuid?.equals(packet.data.subarray(20,36))
+      && parsed.udpHost === secretMeta?.udpHost && parsed.udpPort === secretMeta?.udpPort;
+    if (same && udpValidated) return;
+    if (key && !same) {
+      voiceSession.abort(); voiceSession = new AbortController();
+      peers.rows.clear(); udpAuthenticated = false; udpValidated = false; sequence = 0n;
+      stopAuthLoop(); clearInterval(keepalive); keepalive = null;
+    }
     key = Buffer.from(packet.data.subarray(0, 16));
     uuid = Buffer.from(packet.data.subarray(20, 36));
     secretMeta = parsed;
-    if (!secretMeta.udpHost) secretMeta.udpHost = serverHost || bot._client?.socket?.remoteAddress || bindHost;
-    if (udpPort !== undefined) secretMeta.udpPort = udpPort;
     udpAddress = null; resolveError = null;
     emitState({ state: 'secret-received', ...stateOf() });
     const meta = secretMeta;
@@ -224,7 +262,6 @@ export function attachSimpleVoiceChat(bot, {
     if (closed || !ready()) return;
     bot._client.write('custom_payload', { channel: 'minecraft:register', data: Buffer.from(REGISTER) });
     bot._client.write('custom_payload', { channel: 'voicechat:request_secret', data: requestSecretBody(compatibilityVersion) });
-    bot._client.write('custom_payload', { channel: 'voicechat:update_state', data: Buffer.from([0]) });
   };
 
   const close = (unregister = true) => {
@@ -239,6 +276,7 @@ export function attachSimpleVoiceChat(bot, {
     }
     if (sock) { try { sock.close(); } catch {} sock = null; }
     key = undefined; uuid = undefined; secretMeta = null; udpAuthenticated = false; udpValidated = false; udpAddress = null;
+    peers.rows.clear();
     if (attached.get(bot)?.close === close) attached.delete(bot);
     emitState({ state: 'closed', recipientHeard: 'unknown' });
   };
@@ -272,15 +310,20 @@ export function attachSimpleVoiceChat(bot, {
       if (uploading) throw Error('SVC_UPLOAD_ALREADY_PENDING');
       const reader = source.getReader();
       uploading = true;
-      const lifetime = signal ? AbortSignal.any([signal, connectionLifetime.signal]) : connectionLifetime.signal;
+      const session = voiceSession;
+      const lifetime = AbortSignal.any([session.signal,connectionLifetime.signal,...(signal ? [signal] : [])]);
       const cancelled = () => closed || lifetime.aborted || !ready();
       const stopReading = () => { void reader.cancel(lifetime.reason).catch(() => {}); };
       let frames = 0, drained = false;
+      const clock = new SvcFrameClock();
+      let firstFrameAt, firstWrite, lastWrite, maxFrameGap = 0;
       const result = state => ({requestId, transport:'simple-voice-chat', state, frames, recipientHeard:'unknown',
+        ...(frames ? {timing:{firstFrameAt,frameSpanMs:Math.round(lastWrite-firstWrite),maxFrameGapMs:Math.round(maxFrameGap)}} : {}),
         ...(state === 'cancelled' ? {reason:'SVC_UPLOAD_CANCELLED_OR_DISCONNECTED'} : {})});
       const writeMic = encoded => {
         const seq = Buffer.alloc(8); seq.writeBigInt64BE(sequence++);
-        send(1, Buffer.concat([vint(encoded.length), encoded, seq, Buffer.from([encoded.length && whisper ? 1 : 0])]));
+        return new Promise((resolve,reject) => send(1,Buffer.concat([vint(encoded.length), encoded, seq, Buffer.from([encoded.length && whisper ? 1 : 0])]),
+          err => err ? reject(new Error('SVC_UDP_WRITE_FAILED',{cause:err})) : resolve()));
       };
       lifetime.addEventListener('abort', stopReading, {once:true});
       try {
@@ -294,8 +337,14 @@ export function attachSimpleVoiceChat(bot, {
           if (frames >= SVC_SAMPLE_RATE * (program ? 300 : 30) / SVC_FRAME_SAMPLES) throw Error('SVC_AUDIO_DURATION_EXCEEDED');
           const encoded = await opus.encode(value);
           if (cancelled()) break;
-          writeMic(encoded); frames++;
-          await sleep(1000 * SVC_FRAME_SAMPLES / SVC_SAMPLE_RATE);
+          await clock.waitForSlot();
+          if (cancelled()) break;
+          await writeMic(encoded);
+          const written = performance.now();
+          if (!frames) { firstFrameAt = new Date().toISOString(); firstWrite = written; }
+          else maxFrameGap = Math.max(maxFrameGap,written-lastWrite);
+          lastWrite = written;
+          frames++;
         }
         if (!drained || cancelled()) return result('cancelled');
         if (!frames) throw Error('SVC_AUDIO_EMPTY');
@@ -305,7 +354,8 @@ export function attachSimpleVoiceChat(bot, {
         throw error;
       } finally {
         try {
-          if (frames && !closed && ready() && udpAuthenticated) writeMic(Buffer.alloc(0));
+          if (frames && drained && !cancelled()) await clock.waitForSlot();
+          if (frames && session === voiceSession && !closed && ready() && udpAuthenticated) await writeMic(Buffer.alloc(0));
         } finally {
           lifetime.removeEventListener('abort', stopReading);
           if (!drained) stopReading();

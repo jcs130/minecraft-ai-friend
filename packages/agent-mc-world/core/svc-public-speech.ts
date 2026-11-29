@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { inspectVoiceWav } from './proximity-voice.mjs';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
+import type { SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
 
 interface Connection {
   current(): boolean;
-  send(bytes:Buffer, requestId:string, signal:AbortSignal):Promise<{state:string;frames?:number;reason?:string}>;
+  send(bytes:Buffer, requestId:string, signal:AbortSignal):Promise<{state:string;frames?:number;reason?:string;timing?:SimpleVoiceChatResult['timing']}>;
 }
 interface Receipt {
   chatId:string; requestId:string; state:string; recipientHeard:'unknown'; frames?:number;
   sha256?:string; reason?:string; at:string;
+  timing?: SimpleVoiceChatResult['timing'];
 }
 
 /** A confirmed public text send owns one artifact, independent of audience playback and the body. */
@@ -71,6 +73,7 @@ export class SvcPublicSpeech {
         current();record('uploading');
         const result=await connection.send(wav,requestId,signal);
         receipt.frames=result.frames;
+        if(result.timing)receipt.timing={...result.timing};
         record(result.state,result.reason);
       } catch(error){record(signal.aborted?'cancelled':'failed',String(error).slice(0,180));}
       finally {this.pending--;}
