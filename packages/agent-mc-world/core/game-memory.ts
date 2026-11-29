@@ -9,6 +9,9 @@ import type { ToolDef } from './support/host-contract.ts';
 const KINDS = ['place', 'resource', 'relationship', 'task', 'method', 'lesson', 'note'] as const;
 type Kind = typeof KINDS[number];
 export interface GameMemoryScope { realm: string; account: string; agent: string }
+export function gameMemoryScopeKey(scope: GameMemoryScope): string {
+  return createHash('sha256').update(JSON.stringify([scope.realm, scope.account, scope.agent])).digest('hex');
+}
 export interface GameMemorySource {
   kind: 'agent_note' | 'user_report' | 'hypothesis' | 'runtime_observation';
   reference?: string;
@@ -170,7 +173,7 @@ export class GameMemoryBook {
     if (action === 'help') return { ...(args.topic === undefined ? { help: HELP } : actionHelp(args.topic)), persistent: Boolean(this.directory) };
     if (!this.directory) throw new Error('Game memory requires dataDir; no persistent store configured');
     for (const [key, value] of Object.entries(context.scope)) text(value, `scope.${key}`, 500);
-    const scopeKey = createHash('sha256').update(JSON.stringify([context.scope.realm, context.scope.account, context.scope.agent])).digest('hex');
+    const scopeKey = gameMemoryScopeKey(context.scope);
     const path = join(this.directory, scopeKey + '.json');
     let book: Book = { version: 1, scopeKey, entries: [] };
     if (existsSync(path)) {

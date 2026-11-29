@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GameMemoryBook, type GameMemoryContext } from '../core/game-memory.ts';
 import { GAME_MEMORY_DEFAULTS, GameMemoryService, type GameMemoryConfig } from '../core/game-memory-service.ts';
-import { KNOWLEDGE_CACHE_MAX_AGE_MS, MemoryKnowledgeCache } from '../core/game-memory-redundancy.ts';
+import { canonicalMemoryJson, KNOWLEDGE_CACHE_MAX_AGE_MS, MemoryKnowledgeCache, memoryHash } from '../core/game-memory-redundancy.ts';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.unstubAllEnvs(); });
@@ -139,4 +139,34 @@ it('expires cloud backups, detects corruption, and never stores state or mutatin
   cache.put(binding, scope, 'dream', {}, { status: 'succeeded' });
   expect(cache.get(binding, scope, 'dream', {})).toBeNull();
   expect(GAME_MEMORY_DEFAULTS.readPreference).toBe('balanced');
+});
+
+it('inherits a legacy knowledge cache only for its recorded owner without reviving invalidated entries', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mc-legacy-cache-')); dirs.push(dir);
+  const binding = 'a'.repeat(64), service = 'b'.repeat(64), map = 'c'.repeat(64);
+  const query = { query: 'landmark' }, operation = 'prepare';
+  const result = { schema: 'powercontext.prepared-context.v1', content: 'Previous service landmark' };
+  const artifactInput = { artifact: { family: 'experience', artifact_id: 'landmark', revision: 1 } };
+  const artifact = { ...artifactInput, content: { observations: 'Original landmarks' } };
+  const key = memoryHash(canonicalMemoryJson({ operation, input: query }));
+  const bytes = JSON.stringify({ version: 1, scope: service, entries: {
+    [key]: { at: new Date().toISOString(), result, digest: memoryHash(canonicalMemoryJson(result)) },
+    [memoryHash(canonicalMemoryJson({ operation: 'artifact', input: artifactInput }))]: {
+      at: new Date().toISOString(), result: artifact, digest: memoryHash(canonicalMemoryJson(artifact)),
+    },
+  } });
+  const folder = join(dir, 'knowledge-cache'); mkdirSync(folder);
+  const legacy = join(folder, binding + '.json'); writeFileSync(legacy, bytes);
+  const cache = new MemoryKnowledgeCache(dir);
+  expect(cache.get(binding, service, operation, query)?.result).toEqual(result);
+  expect(cache.get(binding, map, operation, query)).toBeNull();
+  cache.invalidatePrepared(binding, map);
+  cache.put(binding, map, operation, query, { content: 'Map landmark' });
+  expect(cache.get(binding, service, operation, query)?.result).toEqual(result);
+  cache.invalidatePrepared(binding, service);
+  const reopened = new MemoryKnowledgeCache(dir);
+  expect(reopened.get(binding, service, operation, query)).toBeNull();
+  expect(reopened.get(binding, service, 'artifact', artifactInput)?.result).toEqual(artifact);
+  expect(reopened.get(binding, map, operation, query)?.result).toEqual({ content: 'Map landmark' });
+  expect(readFileSync(legacy, 'utf8')).toBe(bytes);
 });
