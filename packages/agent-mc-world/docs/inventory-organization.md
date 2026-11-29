@@ -5,6 +5,14 @@ SDK/MCP clients and host adapters. It performs a complete mechanical plan in one
 body task; the model does not need to issue an instruction for each click.
 The Java native backend does not yet implement this action.
 
+## Recall a container
+
+Use `mc_bag {"detail":"storage","at":[14,64,23],"query":"rotten_flesh"}` to read saved observations for that block and the blocks immediately above and below. `relation` identifies the exact block and any same-column candidates. To find observed locations by item, omit `at` and use its item ID or a query containing its Chinese name. Reads use the active account and world, without opening a window or moving the player.
+
+Each result carries the block coordinates, the last window observation time, and counts summed across matching stacks. `items: null` means the contents have not been observed. An empty list with an observation time records an empty window. Inspect the omitted counts before inferring absence. A player may change a container between observations.
+
+`lastSelfDeposits` records the most recent corroborated native deposit per item and location, including its time and transferred quantity. A later empty window changes the stock view while preserving the deposit evidence. Deposits need an identified physical block and matching inventory and container changes. Old observations cannot establish who made a transfer.
+
 ## Basic use
 
 Read current carried stock with `mc_bag {"item":"netherrack"}`. Its typed

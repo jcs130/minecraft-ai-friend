@@ -124,19 +124,21 @@ export function hasItem(rec: ChestRecord, item: string, reg?: NameRegistry | nul
   return rec.items.some((i) => matchItemName(item, i.name, reg) && i.count > 0);
 }
 
+type DepositObserver = (at:{x:number;y:number;z:number}, item:string, count:number, observedAt:number)=>void;
+
 export class ChestBook {
   private readonly map: Map<string, ChestRecord>;
   private readonly realm: string | null;
 
-  constructor(private readonly file: string | null, shared?: { records: Map<string, ChestRecord>; realm: string }, private readonly onContents?: (record: ChestRecord)=>void) {
+  constructor(private readonly file: string | null, shared?: { records: Map<string, ChestRecord>; realm: string }, private readonly onContents?: (record: ChestRecord)=>void, readonly confirmedDeposit?:DepositObserver) {
     this.map = shared?.records ?? new Map();
     this.realm = shared?.realm ?? null;
     if (!shared) this.load();
   }
 
   /** Frozen operation view: a late result keeps its original world, even after a world switch. */
-  forRealm(realm: string, onContents?: (record:ChestRecord)=>void): ChestBook {
-    return new ChestBook(this.file, { records: this.map, realm },onContents);
+  forRealm(realm: string, onContents?: (record:ChestRecord)=>void, onDeposit?:DepositObserver): ChestBook {
+    return new ChestBook(this.file, { records: this.map, realm },onContents,onDeposit);
   }
 
   private belongs(rec: ChestRecord): boolean {

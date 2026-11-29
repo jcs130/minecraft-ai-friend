@@ -212,6 +212,16 @@ export function containerStacks(win: {
   };
 }
 
+// A window id can be reused after close. Only a real block opening binds this window object.
+const observedWindows = new WeakMap<object,{book:ChestBook;dimension:string;at:{x:number;y:number;z:number};kind:string}>();
+export function refreshObservedWindow(bot:Bot,win:Parameters<typeof containerStacks>[0]) {
+  const binding=observedWindows.get(win);
+  if(!binding || dimensionOf(bot)!==binding.dimension || bot.currentWindow!==win) return;
+  const contents=containerStacks(win,bot.registry as never);
+  binding.book.remember(binding.dimension,binding.at,contents.items,contents.usedSlots,contents.slots,binding.kind);
+  return binding;
+}
+
 export function rememberChest(
   ctx: SkillContext,
   bot: Bot,
@@ -231,7 +241,9 @@ export function rememberChest(
       }
     }
   }
-  ctx.chests?.remember(dimensionOf(bot), pos, snap.items, snap.usedSlots, snap.slots,bot.blockAt?.(new Vec3(pos.x,pos.y,pos.z))?.name);
+  const kind=bot.blockAt?.(new Vec3(pos.x,pos.y,pos.z))?.name;
+  ctx.chests?.remember(dimensionOf(bot), pos, snap.items, snap.usedSlots, snap.slots,kind);
+  if(ctx.chests && kind && CONTAINER_FIND.includes(kind)) observedWindows.set(win,{book:ctx.chests,dimension:dimensionOf(bot),at:{x:pos.x,y:pos.y,z:pos.z},kind});
   return snap;
 }
 
