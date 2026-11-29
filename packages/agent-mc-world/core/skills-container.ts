@@ -26,7 +26,7 @@ import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarge
 import {
   AUTO_CONTAINER_OPEN_LIMIT, clearStorageMenu, clearStorageWriteFailure, containerStacks,
   findContainers, furnaceDoneAt, noContainerNearby, openNearbyContainer,
-  openWindowGuarded, orderForStow, orderForTake, rememberChest, rememberNonStorageMenu,
+  openWindowGuarded, orderForStow, orderForTake, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
   rememberStorageAccessFailure, rememberStorageWriteFailure, slotStack, smeltPerItemMs,
   BREW_BOTTLE_SLOTS, BREW_FUEL_SLOT, BREW_INPUT_SLOT, BREW_PROP_FUEL, BREW_PROP_TIME,
   brewStandText, potionText, windowProp, WINDOW_SETTLE_MS,
@@ -690,6 +690,11 @@ async function stowIntoOne(
       .filter((x) => matchItemName(e.item, x.item, bot?.registry) || matchItemName(x.item, e.item, bot?.registry))
       .reduce((n, x) => n + x.deposited, 0);
     const r = stowReceipt(where, e, conf, windowTotal);
+    const exact = e.item.replace(/^minecraft:/,'');
+    if (conf?.status==='confirmed' && r.ok && e.deposited>0 && conf.moved===windowTotal && e.chestDelta===e.deposited
+      && e.snap.items.filter(s=>matchItemName(e.item,s.name,bot.registry)).every(s=>s.name===exact)
+      && e.snap.items.some(s=>s.name===exact))
+      ctx.chests?.confirmedDeposit?.(target,exact,e.deposited,Date.now());
     if (r.ok && conf?.status === 'confirmed') clearStorageWriteFailure(bot, target, e.item);
     else if (!r.ok) rememberStorageWriteFailure(bot, target, e.item, e.failure ?? r.text);
     done.push({ e, ...r });
@@ -976,10 +981,11 @@ export async function stowIntoOpenWindow(
   }
   const entries: Array<{
     stepIndex: number | null; item: string; pick?: string; pred: InvPred;
-    before: number; wanted: number; requested: number; attempted: number; containerDelta: number; moved: number; failure: string | null;
+    ids:Set<string>; before: number; wanted: number; requested: number; attempted: number; containerDelta: number; moved: number; failure: string | null;
   }> = [];
   const lastIndex = plan.at(-1)?.stepIndex ?? batch?.index;
   let retained = lastIndex !== undefined && consumesOpenWindow(batch?.steps[lastIndex + 1]);
+  let boundWindow: ReturnType<typeof refreshObservedWindow>;
   let transfersCompleted = false;
   try {
     for (const step of plan) {
@@ -988,7 +994,7 @@ export async function stowIntoOpenWindow(
       const entry = {
         stepIndex: step.stepIndex, item: step.call.item, pick: step.call.pick, pred,
         before: invCountIn(view, pred), wanted: Math.min(step.call.count, invCountIn(view, pred)),
-        requested: step.call.count, attempted: 0, containerDelta: 0, moved: 0, failure: null as string | null,
+        ids:new Set<string>(), requested: step.call.count, attempted: 0, containerDelta: 0, moved: 0, failure: null as string | null,
       };
       entries.push(entry);
       const containerBefore = containerCount(win, pred);
@@ -1023,11 +1029,13 @@ export async function stowIntoOpenWindow(
         requireSameWindow(bot, win);
         const delta = old - invCountIn(view, pred);
         if (delta <= 0) { entry.failure = '窗口里一格都没动'; break; }
+        entry.ids.add(next.name);
         entry.moved += delta;
       }
       requireSameWindow(bot, win);
       entry.containerDelta = containerCount(win, pred) - containerBefore;
     }
+    boundWindow=refreshObservedWindow(bot,win);
     transfersCompleted = true;
   } finally {
     retained &&= transfersCompleted && !ctx.aborted()
@@ -1053,6 +1061,8 @@ export async function stowIntoOpenWindow(
         }, entry.before, -1, ctx, retained ? WINDOW_SETTLE_MS : 0);
         result = openTransferReceipt(entry.item, entry.requested, entry.attempted, entry.containerDelta,
           conf.status === 'confirmed' ? conf.moved : null, 'stow', retained, entry.failure, bot, win);
+        if(boundWindow && conf.status==='confirmed' && result.ok && conf.moved===entry.containerDelta && conf.moved===entry.moved && conf.moved>0 && entry.ids.size===1)
+          boundWindow.book.confirmedDeposit?.(boundWindow.at,[...entry.ids][0],conf.moved,Date.now());
       }
       allOk &&= result.ok;
       if (entry.stepIndex === null) first = result;
@@ -1375,6 +1385,7 @@ export async function takeFromOpenWindow(
       requireSameWindow(bot, win);
       entry.containerDelta = containerBefore - containerCount(win, pred);
     }
+    refreshObservedWindow(bot,win);
     transfersCompleted = true;
   } finally {
     retained &&= transfersCompleted && !ctx.aborted()

@@ -12,6 +12,30 @@ import { installWorldIdentity } from '../core/world-scope.ts';
 describe('scoped camp supplies',()=>{
   const at={x:1,y:64,z:2};
   const scope=(world='w',account='alice')=>campScopeKey({realm:world,dimension:'overworld',account,agent:'agent'});
+  it('recalls distinct containers, exact window totals, and unknowns in the current scope',()=>{
+    const db=new CampStockBook(null),k=scope(),west={...at,x:-3},below={...at,y:63};
+    try {
+      db.observe(k,west,'chest','window',101,[{name:'cobblestone',count:32}]);
+      db.observe(k,at,'chest','window',102,[{name:'rotten_flesh',count:64},{name:'rotten_flesh',count:128}]);
+      db.observe(k,below,'barrel','visible',103);
+      db.observe(scope('other'),at,'chest','window',104,[{name:'rotten_flesh',count:999}]);
+      expect(db.recallStorage(k,'腐肉',below)).toMatchObject({containers:[
+        {at:[1,63,2],relation:'exact',items:null},
+        {at:[1,64,2],relation:'same-column',openedAt:102,items:[{id:'rotten_flesh',total:192}]}]});
+      expect(db.recallStorage(k,'腐肉在哪里').containers).toHaveLength(1);
+      expect(db.recallStorage(k,'箱子')).toMatchObject({requestedAt:null,containers:[]});
+      expect(db.recallStorage(k,'腐肉',west).containers[0].items).toMatchObject([{id:'cobblestone',total:32}]);
+      db.observe(k,at,'chest','window',110,[]);
+      expect(db.recallStorage(k,'腐肉').lastSelfDeposits).toEqual([]);
+      db.recordDeposit(k,at,'rotten_flesh',12,104);
+      db.recordDeposit(k,at,'rotten_flesh',32,100);
+      expect(db.recallStorage(k,'腐肉').lastSelfDeposits).toEqual([{at:[at.x,at.y,at.z],item:'rotten_flesh',count:12,observedAt:104}]);
+      expect(db.recallStorage(k,'腐肉',west).lastSelfDeposits).toEqual([]);
+      expect(db.recallStorage(k,'腐肉').containers).toEqual([]);
+      expect(db.recallStorage(k,'腐肉',at).containers[0]).toMatchObject({items:[],openedAt:110});
+      expect(db.recallStorage(k,'腐肉',{...at,x:99}).containers).toEqual([]);
+    }finally{db.close();}
+  });
   it('persists observed sites apart from carried items and from another world or account',()=>{
     const dir=mkdtempSync(join(tmpdir(),'camp-stock-'));
     const file=join(dir,'assets.sqlite');

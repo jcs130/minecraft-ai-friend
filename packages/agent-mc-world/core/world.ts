@@ -2743,6 +2743,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'it never moves you, never touches the world and never touches the work queue. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '
       + 'Set item to a material ID, Chinese material name, or exact custom display name to count current carried stock. Use detail:"storage" with item to also locate equipment, open container and historical chest records. '
+      + 'To recall a specific chest or look for items mentioned in a question, use detail:"storage" with at:[x,y,z] and/or query. Counts are the last window totals, not trade amounts. '
       + 'Closed virtual backpacks are not included. Chest locations and counts are historical until reopened; they remain available when carried inventory is still syncing. '
       + 'Use detail:"slots" for both identifiers of each carried stack: inventorySlot for player inventory 0–35, windowSlot for the player window 9–44. Use the field required by the transfer. item optionally filters stacks; freeSlots always covers the entire carried inventory. '
       + 'Use detail:"changes" for the latest confirmed net change across carried slots, or item alone for a typed current carried quantity. '
@@ -2752,6 +2753,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     parameters: { type: 'object', properties: {
       item: { type: 'string', description: 'Optional focused stock lookup by material ID, Chinese material name, or exact custom display name.' },
       detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books.' },
+      at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
+      query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},
       windowSlot: { type: 'integer', minimum: 9, maximum: 45, description: 'detail:book only. Use the player window slot from the book list (45 is offhand).' },
       page: { type: 'integer', minimum: 1, description: 'detail:book with windowSlot only. One book page, first page is 1.' },
@@ -5265,6 +5268,18 @@ export class MinecraftWorld implements World {
       },
       mc_check: async (args) => this.toolLog('mc_check', args, this.runCheck(args)),
       mc_bag: async (args, ctx) => {
+        if (args.at!==undefined || args.query!==undefined) {
+          if (args.detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
+            || args.query!==undefined && (typeof args.query!=='string'||args.query.length>512)
+            || args.item!==undefined && typeof args.item!=='string'
+            || args.at!==undefined && (!Array.isArray(args.at)||args.at.length!==3||!args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000)))
+            return {failed:true,text:'查箱记录使用 detail:storage、整数坐标 at:[x,y,z]、可选的 query 或 item。'};
+          const scope=this.campScope();
+          if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。'};
+          const at=args.at as [number,number,number]|undefined;
+          const data=this.campStock.recallStorage(scope,[args.item,args.query].filter(Boolean).join(' '),at?{x:at[0],y:at[1],z:at[2]}:undefined);
+          return {text:JSON.stringify(data),data};
+        }
         if (args.detail==='camp') return this.campTool(args,false);
         if (args.camp!==undefined) return {failed:true,text:'查询营地请用 detail:"camp"。'};
         if (args.detail === 'book') {
@@ -7778,6 +7793,9 @@ export class MinecraftWorld implements World {
     return this.chests.forRealm(realm,scope ? (record:ChestRecord)=>{
       if (!record.observedAt || !record.name || !isCampFacility(record.name)) return;
       try { this.campStock.observe(scope,record,record.name,'container-window',record.observedAt,record.items); }
+      catch(error){this.campObservationError=String(error);}
+    } : undefined,scope ? (at,item,count,time)=>{
+      try {this.campStock.recordDeposit(scope,at,item,count,time);}
       catch(error){this.campObservationError=String(error);}
     } : undefined);
   }

@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CHEST_BLOCKS, FURNACE_BLOCKS } from './chests.ts';
 import type { ItemStack } from './terrain.ts';
+import { zhName } from './names.ts';
 
 export interface Cell { x: number; y: number; z: number }
 export interface Camp extends Cell { name: string; radius: number; registeredAt: number }
@@ -24,6 +25,13 @@ export function bedFoot(p: Cell, part: unknown, facing: unknown): Cell | null {
     default: return null;
   }
 }
+function mentionsStock(id: string, display: string | undefined, query: string): boolean {
+  if (!query) return false;
+  const names = [id,zhName(id),display].filter((s): s is string=>!!s);
+  const words=query.toLowerCase().match(/[a-z0-9_:.+-]+/g)??[];
+  return names.some(s=>/[\u3400-\u9fff]/u.test(s)?query.includes(s):words.some(w=>w===s.toLowerCase()||w==='minecraft:'+s));
+}
+
 function validCell(p: Cell) {
   return [p.x,p.y,p.z].every(n=>Number.isSafeInteger(n) && Math.abs(n)<=30_000_000);
 }
@@ -48,7 +56,9 @@ export class CampStockBook {
         db.exec(`PRAGMA busy_timeout=200;
           PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS camps(scope TEXT NOT NULL,name TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,radius INTEGER NOT NULL,registeredAt INTEGER NOT NULL,PRIMARY KEY(scope,name)) WITHOUT ROWID;
-          CREATE TABLE IF NOT EXISTS sites(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,kind TEXT NOT NULL,seenAt INTEGER NOT NULL,source TEXT NOT NULL,openedAt INTEGER,contents TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;`);
+          CREATE TABLE IF NOT EXISTS sites(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,kind TEXT NOT NULL,seenAt INTEGER NOT NULL,source TEXT NOT NULL,openedAt INTEGER,contents TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS deposits(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,item TEXT NOT NULL,count INTEGER NOT NULL,observedAt INTEGER NOT NULL,PRIMARY KEY(scope,x,y,z,item)) WITHOUT ROWID;`);
+        db.function('stock_mentions',{deterministic:true},(id,display,query)=>Number(mentionsStock(String(id),display==null?undefined:String(display),String(query))));
         this.db = db;
       } catch(error) { db.close(); throw error; }
     }
@@ -81,6 +91,34 @@ export class CampStockBook {
       kind=excluded.kind,seenAt=excluded.seenAt,source=excluded.source
       WHERE excluded.seenAt>=sites.seenAt AND (sites.kind<>excluded.kind OR excluded.contents IS NOT NULL OR excluded.seenAt>=sites.seenAt+60000)`)
       .run(scope,p.x,p.y,p.z,id,at,source,contents===null?null:at,contents);
+  }
+  /** Local evidence only. Keep adjacent elevations separate and retain unknown vs. observed empty. */
+  recordDeposit(scope:string, p:Cell, item:string, count:number, time:number) {
+    if(!scope || !validCell(p) || !/^[a-z0-9_:.\/-]+$/.test(item) || !Number.isSafeInteger(count) || count<1 || !Number.isSafeInteger(time)) return;
+    this.query(`INSERT INTO deposits VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,x,y,z,item) DO UPDATE SET count=excluded.count,observedAt=excluded.observedAt WHERE excluded.observedAt>=deposits.observedAt`).run(scope,p.x,p.y,p.z,item,count,time);
+  }
+  recallStorage(scope: string, query: string, at?: Cell) {
+    const match = "stock_mentions(json_extract(j.value,'$.name'), json_extract(j.value,'$.displayName'), $query)";
+    const fields = 'SELECT x,y,z,kind,openedAt,contents FROM sites WHERE scope=$scope AND kind IN (SELECT value FROM json_each($kinds))';
+    const args = {$scope:scope,$kinds:JSON.stringify(CHEST_BLOCKS)};
+    const rows = at
+      ? this.query(fields+' AND x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1 ORDER BY abs(y-$y),y')
+        .all({...args,$x:at.x,$y:at.y,$z:at.z})
+      : this.query(fields+' AND EXISTS (SELECT 1 FROM json_each(contents) j WHERE '+match+') ORDER BY openedAt DESC,x,y,z LIMIT 7')
+        .all({...args,$query:query});
+    const containers = rows.slice(0,6).map(row=>{
+      const items: ItemStack[] | null = typeof row.contents==='string'?JSON.parse(row.contents):null;
+      const counts=new Map<string,number>();
+      for(const item of items??[]) counts.set(item.name,(counts.get(item.name)??0)+item.count);
+      const matches=new Set(items?.filter(i=>mentionsStock(i.name,i.displayName,query)).map(i=>i.name));
+      const sorted=[...counts].sort(([a,na],[b,nb])=>Number(matches.has(b))-Number(matches.has(a))||nb-na||a.localeCompare(b));
+      return {at:[row.x,row.y,row.z],relation:at?(at.y===row.y?'exact':'same-column'):'item-match',
+        kind:row.kind,openedAt:row.openedAt,items:items===null?null:sorted.slice(0,8).map(([id,total])=>({id,label:zhName(id),total})),omittedItems:Math.max(0,sorted.length-8)};
+    });
+    const location=at ? ' AND x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1' : ' AND stock_mentions(item,NULL,$query)';
+    const deposits=this.query('SELECT x,y,z,item,count,observedAt FROM deposits WHERE scope=$scope'+location+' ORDER BY observedAt DESC,x,y,z,item LIMIT 7').all(at?{$scope:scope,$x:at.x,$y:at.y,$z:at.z}:{$scope:scope,$query:query});
+    const lastSelfDeposits=deposits.slice(0,6).map(d=>({at:[d.x,d.y,d.z],item:d.item,count:d.count,observedAt:d.observedAt}));
+    return {lastSelfDeposits,moreDeposits:deposits.length>6,protocol:'agent-mc/storage-recall/v1',historical:true,requestedAt:at?[at.x,at.y,at.z]:null,containers,moreContainers:rows.length>6};
   }
   read(scope: string, name?: string, item?: string, offset=0, limit=24) {
     if (!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>64) throw new Error('Invalid camp result page');

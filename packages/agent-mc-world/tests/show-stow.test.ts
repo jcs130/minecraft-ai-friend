@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ChestBook } from '../core/chests.ts';
 import { skillStow } from '../core/skills-container.ts';
 import { Aborted } from '../core/skill-context.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
@@ -54,12 +55,13 @@ function rig(enabled = true, count = 3) {
   };
   const steps = names.map(item => ({ skill: 'stow' as const, item, count: 1, at: [1, 64, 0] }));
   const absorb = vi.fn((_index: number, _text: string, _ok: boolean) => { events.push('absorb'); });
-  const ctx: any = { aborted: () => controller.signal.aborted, abortedBy: () => 'stow-test-stop',
+  const ownDeposits=vi.fn();
+  const ctx: any = { chests:new ChestBook(null).forRealm('fixture',undefined,ownDeposits), aborted: () => controller.signal.aborted, abortedBy: () => 'stow-test-stop',
     signal: controller.signal, showTempo: () => enabled ? MINECRAFT_DEFAULTS.show : null,
     diag: { write: (note: any) => { notes.push(note); events.push(note.event); } },
     batch: { index: 0, steps, absorb },
   };
-  return { bot, ctx, controller, notes, events, clicks, closes, deposits, absorb,
+  return { bot, ctx, controller, notes, events, clicks, closes, deposits, absorb, ownDeposits,
     start: () => skillStow(bot, steps[0] as never, ctx),
     afterDeposit: (callback: () => void) => { afterDeposit = callback; },
     secondFailure: (error: Error) => { secondFailure = error; },
@@ -76,6 +78,7 @@ it('records genuinely confirmed stow batch entries in the uninterrupted path', a
   expect(r.notes.filter(n => n.event === 'stow-done').map(n => [n.data.status, n.data.confirmed]))
     .toEqual([['confirmed', 1], ['confirmed', 1], ['confirmed', 1]]);
   expect(r.absorb.mock.calls.map(c => [c[0], c[2]])).toEqual([[1, true], [2, true]]);
+  expect(r.ownDeposits.mock.calls.map(([at,item,n])=>[at.x,at.y,at.z,item,n])).toEqual(r.ctx.batch.steps.map((s:any)=>[1,64,0,s.item,1]));
   expect(r.closes).toEqual([1]);
 });
 
@@ -90,6 +93,7 @@ it.each(['click', 'close', 'disabled'] as const)('retains observed batch receipt
     r.controller.abort();
   }
   await vi.runAllTimersAsync(); await rejection;
+  expect(r.ownDeposits).not.toHaveBeenCalled();
   expect(r.deposits).toHaveLength(2); // Third planned transfer never starts.
   expect(r.closes).toEqual([1]);
   const done = r.notes.filter(n => n.event === 'stow-done');
