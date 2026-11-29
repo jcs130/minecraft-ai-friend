@@ -1,9 +1,35 @@
 import { describe, expect, it } from 'vitest';
+import type { Vec3 } from 'vec3';
 import { methodHarness, methodEnded } from './method-harness.ts';
 import { methodApiHelp } from '../core/method-api.ts';
 import { gameLibrary } from '../core/mindcraft/catalog.mjs';
 
 describe('model-authored Mindcraft programs on the existing Mineflayer body', () => {
+  it('runs the route help marker example at the observed landing and skips unsupported cells',async()=>{
+    const h=methodHarness('1.21.1');
+    try {
+      const script=h.world.tools().find(t=>t.name==='mc_script')!;
+      const reply=await script.handler({api:'routes'},{role:'agent',log:h.host.log});
+      const guide=typeof reply==='string'?reply:reply.text;
+      const code=guide.match(/```javascript\n([\s\S]*?)\n```/)?.[1];
+      expect(code).toBeDefined();
+      const stack={name:'torch',count:4,type:h.bot.registry.itemsByName.torch.id,slot:36,metadata:0};
+      const placements:number[][]=[];
+      Object.assign(h.bot,{physicsEnabled:false,heldItem:stack,inventory:{...h.bot.inventory,items:()=>[stack]},
+        equip:async()=>{},placeBlock:async(ref:{position:Vec3},face:Vec3)=>{
+          const at=ref.position.plus(face);
+          placements.push([at.x,at.y,at.z]);h.set(at.x,at.y,at.z,'torch');
+        }});
+      const run=async()=>{const result=await methodEnded(h,h.runner.start({code:code!}).id);
+        expect(result.status,result.error).toBe('completed');return result.result;};
+      h.bot.entity.position.set(.5,72,.5);h.set(1,71,0,'stone');
+      expect(await run()).toMatchObject({placed:true,at:[1,72,0]});
+      expect(h.bot.blockAt(h.bot.entity.position.offset(1,0,0))?.name).toBe('torch');
+      h.bot.entity.position.set(.5,80,.5);
+      expect(await run()).toMatchObject({placed:false});
+      expect(placements).toEqual([[1,72,0]]);
+    } finally {h.close();}
+  });
   it('reads a current native slot array from an actual program, keeping null, equipment and hotbar indices',async()=>{
     const h=methodHarness('1.21.1');
     try {
