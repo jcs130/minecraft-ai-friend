@@ -238,3 +238,34 @@ describe('failed input supplies usable correction before touching current work',
     } finally { r.close(); }
   });
 });
+
+
+it('reports every unconditional missing field of the same rejected step without choosing targets or submitting earlier steps', async () => {
+  const r = methodHarness('1.21.1');
+  try {
+    const submit = vi.spyOn(r.exec, 'submitDetailed');
+    const tool = r.world.tools().find(t => t.name === 'mc_do')!;
+    const steps = [{skill:'organize',rules:[{item:'dirt',keep:0,action:'toss'}]},
+      {skill:'find',target:'log',distance:48},{skill:'harvest',target:'log',count:1},
+      {skill:'craft',item:'crafting_table',count:1}];
+    const reject = async (input: unknown[]) => {
+      const result = await tool.handler({steps:input},{} as never) as any;
+      expect(result).toMatchObject({failed:true,data:{executed:false}});
+      expect(result.text).toContain('示例仅演示格式');
+      const text = JSON.parse(result.text.split('\n').find((line:string)=>line.startsWith('{"errors":')));
+      expect(text.errors.map((e:any)=>e.path)).toEqual(result.data.errors.map((e:any)=>e.path));
+      return { paths:text.errors.map((e:any)=>e.path), contract:text.actionContract.text };
+    };
+    const both = await reject(steps);
+    expect(both.paths).toEqual(['/steps/2/block','/steps/2/at']);
+    expect(both.contract).toContain('就近采木用 collect');
+    expect((await reject([...steps.slice(0,2),{skill:'harvest',block:'oak_log',count:1}])).paths).toEqual(['/steps/2/at']);
+    expect((await reject([{skill:'craft'}])).paths).toHaveLength(1);
+    expect(parseSteps([{skill:'collect',block:'log',count:1},{skill:'harvest',block:'oak_log',at:[1,64,2]}])).toHaveProperty('steps');
+    expect(parseSteps([{skill:'craft',grid:[['oak_log']]}])).toHaveProperty('steps');
+    const limited = parseSteps(Array(10).fill({skill:'harvest'}));
+    expect(limited).toMatchObject({uncheckedSteps:6});
+    expect('error' in limited && limited.additionalErrors).toHaveLength(7);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {r.close();}
+});

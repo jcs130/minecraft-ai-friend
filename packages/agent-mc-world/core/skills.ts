@@ -1409,6 +1409,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   },
   {
     name: 'harvest',
+    inputHint: '指定一格用 harvest，必填 block（精确方块 ID）和 at（该格坐标）。就近采木用 collect 的 block:"log" 和 count。',
     doc: `{"skill":"harvest","block":"wheat","at":[10,64,20],"replant":true} 精确收割这一个成熟作物格并补种；at 是作物格，不是土格。
                                                  补种支持 wheat/carrots/potatoes/beetroots，须事先预留一个种子或对应作物。实际核验成熟度、土壤、掉落与 age=0。
 {"skill":"harvest","block":"oak_log","at":[12,64,20]} 指定格采木或采集；只用步行通路，不挖路，不改采附近同类。
@@ -2092,7 +2093,7 @@ const SKILL_DOC_TAIL = `坐标写成 [x,y,z];at 是一个坐标,anchors 是一�
 所以 goto 之后接 "~" 指的是那个 goto 的落点。没有前后左右的写法。
 回执一律报解析后的绝对坐标。
 方块/物品/实体一律用英文 id(oak_log、cobblestone、skeleton);target 也收玩家名。
-类别名有两套:target/block/material 认 log、planks、ore、wool 这样的裸名(它们本身不是物品 id),把所有同类算进去;
+支持方块类别的字段可写 log、planks、ore、wool 来匹配同类；要求精确 ID 的字段按各技能说明填写。
 until 名单认带井号的 ${UNTIL_CATEGORY_DOC}。
 **写一个真实物品 id 就只认它自己**:obsidian 不会拿哭泣的黑曜石顶,torch 不是灵魂火把,
 chest 不是末影箱,dirt 不是土径 —— 要"随便哪种木板"就写裸类别名 planks。
@@ -2506,6 +2507,18 @@ export function parseSteps(
     if ('error' in result) {
       if (!errors.length) firstInvalidIndex = i;
       errors.push(result.error);
+      const { spec, path } = locateStepProblem(raw, result.error);
+      if (spec && errors.length < MAX_STEP_ERRORS) {
+        // A missing field is certain only if every legal form needs it. For
+        // example, leave the choice between craft.item and craft.grid to the caller.
+        const variants = skillGenerationContracts([spec])[spec.name];
+        for (const field of spec.fields) {
+          if (item[field.key] != null || path === `/steps/${i}/${field.key}`) continue;
+          if (!variants.every(form => (form.required as string[]).includes(field.key))) continue;
+          errors.push(`第 ${i + 1} 步 /${field.key} 是 ${spec.name} 的必填字段`);
+          if (errors.length === MAX_STEP_ERRORS) break;
+        }
+      }
     } else if (!errors.length) {
       steps.push(result.step);
     }
@@ -2525,12 +2538,12 @@ function locateStepProblem(value: unknown, error: string) {
   const match = /^第 (\d+) 步/.exec(error), index = match ? Number(match[1]) - 1 : -1;
   const item = Array.isArray(value) && index >= 0 ? value[index] : null;
   const spec = item && typeof item === 'object' && !Array.isArray(item)
-    ? SKILL_INDEX.get(String(item.skill)) : undefined;
+    ? SKILL_INDEX.get(str(item.skill) ?? '') : undefined;
   const hint = spec ? spec.target?.hint ?? spec.inputHint ?? skillSignature(spec)
     : 'steps 写成真正的 JSON 数组；只可完整解码一次，损坏的 JSON 不补括号、不截取前缀。保留原来全部步骤的顺序和依赖，再纠正参数。';
   const base = index >= 0 ? `/steps/${index}` : '/steps';
   const filterConflict = spec?.name === 'take' && error.endsWith(TAKE_ITEM_ALL_CONFLICT);
-  const field = filterConflict ? 'all' : /^第 \d+ 步 \/(to|slot|windowSlot) 不受 /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
+  const field = filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
     ?? (item && !spec ? 'skill' : undefined);
   const path = field ? `${base}/${field}` : base;
   const declaration = spec?.fields.find(f => f.key === field);
