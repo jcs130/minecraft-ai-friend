@@ -207,6 +207,32 @@ it('prefers a newly observed existing route over an earlier failed search, witho
   } finally { r.close(); }
 });
 
+it.each([
+  { walk: 'first', configured: 'first', calls: [false], terminal: 'blocked' },
+  { walk: 'detour', configured: 'first', calls: [false, false], terminal: 'done' },
+  { walk: 'first', configured: 'dig-detour', calls: [false, true], terminal: 'done' },
+])('reprobes a failed walking leg using the actual route ($walk, $configured)', async scenario => {
+  const r = rig();
+  try {
+    r.sample.mockImplementation((_at, _goal, profiles) => {
+      const routes: RouteProbe[] = [
+        route('complete', { routeSignature: r.calls.length ? scenario.walk : 'first' }),
+        route('complete', { profile: 'style', routeSignature: scenario.configured }),
+      ];
+      return routes.filter(p => !profiles || profiles.includes(p.profile));
+    });
+    r.run(async goal => {
+      if (r.calls.length === 1) throw new Error('fixture walking leg stalled');
+      r.bot.entity.position.set(goal.x + .5, goal.y, goal.z + .5);
+    });
+    r.exec.submitDetailed([{skill: 'goto', at: [8,64,0]}]);
+    await finish(r);
+    expect(r.calls.map(c => c.dig)).toEqual(scenario.calls);
+    expect(r.reports[0].kind).toBe(scenario.terminal);
+    if (scenario.terminal === 'blocked') expect(r.reports[0].steps?.[0].decision.reason).toContain('stalled');
+  } finally { r.close(); }
+});
+
 it.each(['noSupport', 'occupied'] as const)('uses a proven configured route when walking preflight rejects %s', async kind => {
   const r = rig([route('timeout'), { ...route('complete', { place: kind === 'noSupport' ? 1 : 0, breaks: kind === 'occupied' ? 1 : 0 }), profile: 'style' }]);
   try {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { loadViewerRelay } from './relay-port.ts';
 import { installDeathLifecycle } from './death-lifecycle.ts';
 import { declareDecodedChannels } from './decoded-channels.ts';
@@ -265,7 +266,7 @@ interface ProbePath {
   status: string;
   /** A* closed set 大小;=1 表示只展开了起点 */
   visitedNodes?: number;
-  path: Array<{ x: number; y: number; z: number; toBreak?: unknown[]; toPlace?: Array<{ useOne?: boolean }> }>;
+  path: Array<{ x: number; y: number; z: number; parkour?: boolean; toBreak?: unknown[]; toPlace?: Array<{ useOne?: boolean }> }>;
 }
 
 /** 最后一次检测到水后禁用疾跑的物理 tick 数；20 tick 约一秒。 */
@@ -1362,8 +1363,14 @@ export class Bridge {
         : result.status === 'partial' || result.status === 'timeout' || result.status === 'noPath'
           ? result.status as RouteProbe['status']
           : 'noPath';
+      const routeSignature = status === 'complete' && path.length
+        ? createHash('sha256').update(JSON.stringify([
+          [Math.floor(me.x), Math.floor(me.y), Math.floor(me.z)],
+          path.map(move => [move.x, move.y, move.z, move.parkour ?? false, move.toBreak ?? [], move.toPlace ?? []]),
+        ])).digest('hex') : undefined;
       out.push({
         profile, status, steps: path.length, place, interact, breaks, capabilities,
+        ...(routeSignature ? { routeSignature } : {}),
         endDist: Math.round(endDist * 10) / 10,
         ...(typeof result.visitedNodes === 'number' ? { visited: result.visitedNodes } : {}),
       });
