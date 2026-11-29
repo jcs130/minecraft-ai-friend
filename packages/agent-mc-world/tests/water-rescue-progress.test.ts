@@ -251,3 +251,44 @@ it.each([{}, { passive: false, emergency: true }])('uses real 1.21.1 pathfinder 
     expect(r.reflexes.envActive).toBe(false);
   } finally { r.close(); }
 }, 15_000);
+
+it('keeps an idle swimmer afloat after a wet rescue, yielding to a fresh diving input', async () => {
+  const r = rescue({ passive: false, emergency: true });
+  const bot = r.bot as unknown as Bot;
+  const world = r.world as unknown as { allowPassiveWaterAscent(): boolean };
+  Object.assign(r.world, { reflexes: r.reflexes });
+  Object.assign((r.world as unknown as { cfg: { reflex: object } }).cfg.reflex, { antiDrown: false });
+  const dispose = installTreadWater(bot, () => world.allowPassiveWaterAscent(),
+    () => r.reflexes.environmentOwnerKind === 'drown');
+  try {
+    for (let x = -15; x <= 15; x++) for (let z = -15; z <= 15; z++) {
+      for (let y = 55; y <= 66; y++) r.set(x, y, z, 'water');
+      r.set(x, 67, z, 'air');
+    }
+    expect(world.allowPassiveWaterAscent()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2300);
+    expect(r.reflexes.environmentOwnerKind).toBe('drown');
+    r.bot.emit('path_update', { path: [{ y: 60 }] });
+    Object.assign(r.bot.pathfinder, { isMoving: () => true });
+    r.bot.emit('physicsTick');
+    expect(r.keys.jump).toBe(true);
+    Object.assign(r.bot.pathfinder, { isMoving: () => false });
+    r.bot.entity.position = new Vec3(.5, 66.3, .5);
+    r.bot.oxygenLevel = 20;
+    r.bot.emit('breath');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(r.reflexes.environmentOwnerKind).toBeNull();
+    expect(world.allowPassiveWaterAscent()).toBe(true);
+    r.bot.physicsEnabled = true;
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(r.diagnostics.filter(x => x.event === 'drown-trigger')).toHaveLength(1);
+    expect(headInWater(bot)).toBe(false);
+    expect(r.exec.status().hold).toBeNull();
+    r.exec.submit([{ skill: 'control', mode: 'water', keys: ['sneak'], durationMs: 2500 }], 'append');
+    await vi.advanceTimersByTimeAsync(150);
+    expect(world.allowPassiveWaterAscent()).toBe(false);
+    expect(r.keys.jump).toBe(false);
+    r.disableEmergency();
+    expect(r.reflexes.needsIdleFlotation(bot)).toBe(false);
+  } finally { dispose(); r.close(); }
+});
