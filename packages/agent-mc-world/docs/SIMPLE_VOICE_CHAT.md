@@ -33,9 +33,18 @@ import { attachSimpleVoiceChat, createOfficialOpusCodec, SVC_COMPATIBILITY_VERSI
 const opus = createOfficialOpusCodec({ jar: '/path/to/voicechat-*.jar', javaPath });
 const voice = attachSimpleVoiceChat(bot, { opus, bindHost: '0.0.0.0' });
 const result = await voice.upload(wavBuffer, { requestId, whisper: false });
+const listener = voice.state(playerUuid).listener; // UUID from the current Minecraft connection
 // result.state 可能是 sent | failed | cancelled；result.recipientHeard === 'unknown'
 voice.close();
 ```
+
+附近玩家看见文字却听不到时，用 `mc_svc {action:"status",listenerUuid:"<玩家 UUID>"}` 核对当前连接收到的服务端玩家状态。批量状态替换前一份名册，单条更新按 UUID 合并；下线、换密钥或断线后撤销相应记录。未知状态返回 null。disabled、disconnected、groupId 及握手报告的 voiceChatDistance 可帮助定位问题。接收端的个人音量、最终播放及听感仍需接收端确认。默认状态不会向上下文附加玩家名册。
+
+连接面板也可以调用 `svc.listener`，传入一个玩家 UUID。它复用相同的只读查询，在现有连接上返回该玩家和自己的语音状态。
+
+公屏录音先完整校验 WAV，再按 20 ms 音频时钟发送。编码及本地 UDP 写入耗时计入每帧预算，长停顿后重新定时。回执 `timing.firstFrameAt` 是首个媒体帧完成本地写入的时间，`frameSpanMs` 是首末媒体帧之间的耗时，`maxFrameGapMs` 是最大的相邻帧写入间隔。二者均排除结束空帧，可与合成及排队耗时分别核对。
+
+协议 20 按官方 2.6.27 `ClientPlayerStateManager.onVoiceChatConnected` 的时序在 UDP 验证后声明可用。语音帧及末尾的空帧都收到本地 UDP 写入结果后才返回 sent。写入失败不自动重放，换密钥时正在发送的音频取消，下一次通过新连接握手后再发。
 
 World 工具：`mc_svc`。`{ }` 或 `{action:"status"}` 只报告握手状态。`{action:"upload", audio_handle}` 读取已有 PCM16 WAV blob（0.1–30s），重采样到 48 kHz 后按官方帧编码发送。配置：
 

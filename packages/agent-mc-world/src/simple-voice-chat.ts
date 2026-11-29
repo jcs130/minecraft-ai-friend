@@ -23,8 +23,13 @@ export interface SimpleVoiceChatResult {
   transport: 'simple-voice-chat';
   state: 'sent' | 'cancelled' | 'failed' | 'unknown';
   frames?: number;
+  /** Local successful UDP writes of media frames. The ending empty packet is excluded. */
+  timing?: { firstFrameAt:string; frameSpanMs:number; maxFrameGapMs:number };
   reason?: string;
   recipientHeard: 'unknown';
+}
+export interface SimpleVoiceChatPlayerState {
+  uuid:string; disabled:boolean; disconnected:boolean; groupId:string|null; observedAt:string;
 }
 export interface SimpleVoiceChatState {
   transport: 'simple-voice-chat';
@@ -35,6 +40,9 @@ export interface SimpleVoiceChatState {
   codec: number | null;
   keepAlive: number | null;
   receivedAudioFrames: number;
+  voiceChatDistance: number | null;
+  listener?: SimpleVoiceChatPlayerState | null;
+  ownPlayer?: SimpleVoiceChatPlayerState | null;
   /** Server AuthenticateAck was received and decrypted (official writeServer layout). Not hearing evidence. */
   udpAuthenticated: boolean;
   /** Server answered ConnectionCheck (official AuthThread second phase). Not hearing evidence. */
@@ -44,7 +52,7 @@ export interface SimpleVoiceChatState {
 export interface SimpleVoiceChatClient {
   transport: 'simple-voice-chat';
   compatibilityVersion: number;
-  state(): SimpleVoiceChatState;
+  state(listenerUuid?:string): SimpleVoiceChatState;
   ready(signal?: AbortSignal): Promise<SimpleVoiceChatState>;
   upload(wav: Buffer, options?: { requestId?: string; signal?: AbortSignal; whisper?: boolean }): Promise<SimpleVoiceChatResult>;
   /** Send 48 kHz mono PCM frames as produced. Closing the readable signals normal end of input. */
@@ -74,7 +82,7 @@ export const createOfficialOpusCodec: (options: { jar: string; javaPath?: string
 export const pcm16Mono48kFromWav: (wav: Buffer) => Int16Array = wavToPcm;
 export const SVC_COMPATIBILITY_VERSION = 20 as const;
 export const SVC_CHANNELS = [
-  'voicechat:secret', 'voicechat:state', 'voicechat:states',
+  'voicechat:secret', 'voicechat:state', 'voicechat:states', 'voicechat:remove_state',
   'voicechat:request_secret', 'voicechat:update_state',
 ] as const;
 export { inspectVoiceWav };

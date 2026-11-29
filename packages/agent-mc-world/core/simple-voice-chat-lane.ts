@@ -47,6 +47,7 @@ export const SIMPLE_VOICE_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
     audio_handle: { type: 'string', minLength: 1, maxLength: 300 },
     requestId: { type: 'string', format: 'uuid' },
     whisper: { type: 'boolean' },
+    listenerUuid: {type:'string',format:'uuid',description:'status: read one player’s server-reported SVC state; null means unknown.'},
   } },
 };
 
@@ -130,6 +131,13 @@ export class SimpleVoiceChatLane {
   private lastError: string | null = null;
   /** True while a native SVC client is attached to the current connection. */
   get attached(): boolean { return this.client !== null; }
+  listenerStatus(uuid:unknown) {
+    if (typeof uuid !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuid)) throw Error('SVC_LISTENER_UUID_REQUIRED');
+    const state = this.context?.stillCurrent() ? this.client?.state(uuid) : undefined;
+    return {listenerUuid:uuid.toLowerCase(), listener:state?.listener ?? null, ownPlayer:state?.ownPlayer ?? null,
+      udpAuthenticated:state?.udpAuthenticated ?? false, udpValidated:state?.udpValidated ?? false,
+      voiceChatDistance:state?.voiceChatDistance ?? null,recipientHeard:'unknown'};
+  }
   status() {
     return {...(this.client?.state() ?? {connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, publicSpeech:this.publicSpeech.status(),performance:this.performance.status()};
   }
@@ -149,6 +157,7 @@ export class SimpleVoiceChatLane {
     const cfg = this.options.config();
     const action = typeof args.action === 'string' ? args.action : 'status';
     const answer=(data:Record<string,unknown>)=>({text:'[mc_svc] '+JSON.stringify(data),data});
+    if (action==='status' && args.listenerUuid!==undefined) return answer(this.listenerStatus(args.listenerUuid));
     if(action==='status' && typeof args.requestId==='string')
       return answer({requestId:args.requestId,performance:this.performance.status(args.requestId)});
     if(action==='cancel'){

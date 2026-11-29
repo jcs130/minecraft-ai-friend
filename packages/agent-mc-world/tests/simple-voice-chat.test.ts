@@ -2,18 +2,19 @@ import { SvcPerformance, songEndpoint } from '../core/svc-performance.ts';
 import { SvcPublicSpeech } from '../core/svc-public-speech.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
 import { EventEmitter } from 'node:events';
-import { createSocket } from 'node:dgram';
+import { createSocket, Socket } from 'node:dgram';
 import { createDecipheriv, createCipheriv, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
   attachSimpleVoiceChat, parseVoicechatSecret, createOfficialOpusCodec,
   inspectVoiceWav, SVC_COMPATIBILITY_VERSION, SVC_CHANNELS,
 } from '../src/simple-voice-chat.ts';
-import { SIMPLE_VOICE_CHAT_TOOL } from '../core/simple-voice-chat-lane.ts';
+import { SIMPLE_VOICE_CHAT_TOOL, SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
+import { MinecraftWorld } from '../core/world.ts';
 import { PROXIMITY_VOICE_TOOL } from '../core/proximity-voice-lane.ts';
-import { vint, readv } from '../core/simple-voice-chat.mjs';
+import { vint, readv, SvcFrameClock } from '../core/simple-voice-chat.mjs';
 import { pcm16Mono48kFromWav, SVC_FRAME_SAMPLES } from '../core/simple-voice-chat-opus.mjs';
 
 // Official SVC jar (Concentus codec) is not redistributed; point SVC_OFFICIAL_JAR at a local copy.
@@ -165,6 +166,7 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     const result = await voice.upload(makeWav(200));
     expect(result).toMatchObject({ transport: 'simple-voice-chat', state: 'sent', recipientHeard: 'unknown' });
     expect(result.frames).toBeGreaterThan(0);
+    expect(result.timing).toMatchObject({firstFrameAt:expect.any(String),frameSpanMs:expect.any(Number),maxFrameGapMs:expect.any(Number)});
     expect(authed, JSON.stringify({authed, datagrams, decryptErrors, udpPort: voice.state().udpPort, serverPort: port})).toBeGreaterThan(0);
     expect(received.length).toBeGreaterThan(0);
     const decoded = await codec.decode(received[0]);
@@ -349,6 +351,86 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     expect(states).toEqual(expect.arrayContaining(['secret-received', 'udp-auth-sent', 'udp-authenticated', 'udp-validated']));
   }, 15000);
 
+  it('tracks only queried listeners, replaces a complete listing, and ignores partial updates', () => {
+    const {bot,client}=fakeBot();
+    const voice=attachSimpleVoiceChat(bot,{opus:{encode:()=>Buffer.from([1])},bindHost:'127.0.0.1'});
+    clean.push(()=>voice.close());
+    const id='12345678-1234-1234-1234-123456789abc', bytes=Buffer.from(id.replaceAll('-',''),'hex');
+    const name=Buffer.from('来访者');
+    const entry=Buffer.concat([Buffer.from([1,0]),bytes,vint(name.length),name,Buffer.from([1]),bytes]);
+    const deliver=(channel:string,data:Buffer)=>client.emit('custom_payload',{channel:'voicechat:'+channel,data});
+    deliver('states',Buffer.concat([Buffer.from([0,0,0,1]),entry]));
+    expect(voice.state()).not.toHaveProperty('listener');
+    expect(voice.state(id).listener).toMatchObject({uuid:id,disabled:true,disconnected:false,groupId:id});
+    const update=Buffer.concat([Buffer.from([0,1]),entry.subarray(2,-17),Buffer.from([0])]);
+    deliver('state',update);
+    deliver('states',Buffer.concat([Buffer.from([0,0,0,2]),entry]));
+    expect(voice.state(id).listener).toMatchObject({disabled:false,disconnected:true,groupId:null});
+    deliver('states',Buffer.alloc(4)); expect(voice.state(id).listener).toBeNull();
+    deliver('state',entry); deliver('remove_state',bytes); expect(voice.state(id).listener).toBeNull();
+    deliver('state',entry); voice.close(); expect(voice.state(id).listener).toBeNull();
+  });
+
+  it('reads one listener through the connection panel and tool without attaching or emitting an action', async () => {
+    const id='12345678-1234-1234-1234-123456789abc';
+    const lane=new SimpleVoiceChatLane({config:()=>({enabled:false,officialJar:'',javaPath:'',compatibilityVersion:20}),blob:()=>null});
+    const world=Object.assign(Object.create(MinecraftWorld.prototype),{simpleVoiceChat:lane});
+    const snapshot=await world.invokePanel('connection','svc.listener',[id]);
+    expect(snapshot).toEqual((await lane.call({action:'status',listenerUuid:id})).data);
+    expect(snapshot).toMatchObject({listenerUuid:id,listener:null,ownPlayer:null,udpValidated:false});
+    await expect(world.invokePanel('connection','svc.listener',[])).rejects.toThrow('SVC_LISTENER_UUID_REQUIRED');
+  });
+
+  it('keeps regular Opus arrival slots across variable encode cost, then rebases after a stall without a catch-up burst', async () => {
+    let now=0;
+    const clock=new SvcFrameClock(()=>now,async (delay:number)=>{ now+=delay; });
+    const arrival:number[]=[];
+    // Slow encoder, late event loop, resumed frames, then the terminal empty packet.
+    for(const delay of [3,8,11,4,75,4,10,0]) {
+      now+=delay; await clock.waitForSlot(); arrival.push(now);
+    }
+    expect(arrival).toEqual([3,23,43,63,138,158,178,198]);
+  });
+
+  it('announces availability after UDP validation, invalidates it on rekey and reports asynchronous mic write errors', async () => {
+    const {sock,port}=await listenUdp(), {bot,client,writes}=fakeBot();
+    clean.push(()=>sock.close());
+    const uuid=randomBytes(16), key=randomBytes(16);
+    sock.on('message',(pkt,peer)=>{
+      try {
+        const [len,at]=readv(pkt,17), enc=pkt.subarray(at,at+len);
+        const dec=createDecipheriv('aes-128-gcm',key,enc.subarray(0,12));
+        dec.setAuthTag(enc.subarray(-16));
+        const plain=Buffer.concat([dec.update(enc.subarray(12,-16)),dec.final()]);
+        if (plain[0]===5 || plain[0]===9) sock.send(serverDatagram(encryptFor(key,Buffer.from([plain[0]===5?6:10]))),peer.port,peer.address);
+      } catch { /* The original voice service cannot authenticate the new secret. */ }
+    });
+    const voice=attachSimpleVoiceChat(bot,{opus:{encode:()=>Buffer.from([1])},bindHost:'127.0.0.1',timeoutMs:2500});
+    clean.push(()=>voice.close());
+    const secret=(k:Buffer)=>client.emit('custom_payload',{channel:'voicechat:secret',data:secretPacket({port,key:k,uuid,host:'127.0.0.1'})});
+    await vi.waitFor(()=>expect(writes.some(w=>w.channel==='voicechat:request_secret')).toBe(true));
+    expect(writes.some(w=>w.channel==='voicechat:update_state')).toBe(false);
+    secret(key);
+    await vi.waitFor(()=>expect(voice.state().udpValidated).toBe(true));
+    expect(writes.filter(w=>w.channel==='voicechat:update_state').map(w=>[...w.data])).toEqual([[0]]);
+    const send=vi.spyOn(Socket.prototype,'send');
+    try {
+      send.mockImplementationOnce(((...args:any[])=>{
+        setImmediate(()=>args.at(-1)(Object.assign(new Error('simulated local write failure'),{code:'EIO'})));
+      }) as typeof Socket.prototype.send);
+      await expect(voice.upload(makeWav(120))).rejects.toThrow('SVC_UDP_WRITE_FAILED');
+    } finally {send.mockRestore();}
+    let audio!:ReadableStreamDefaultController<Int16Array>;
+    const stream=new ReadableStream<Int16Array>({start(c){audio=c;}});
+    const active=voice.uploadFrames(stream);
+    audio.enqueue(new Int16Array(960));
+    await new Promise(resolve=>setTimeout(resolve,45));
+    secret(randomBytes(16));
+    expect(voice.state()).toMatchObject({udpAuthenticated:false,udpValidated:false});
+    await expect(active).resolves.toMatchObject({state:'cancelled',recipientHeard:'unknown'});
+    expect(writes.filter(w=>w.channel==='voicechat:update_state')).toHaveLength(1);
+  });
+
   it('is a different API from the mcagent:voice proximity bridge', async () => {
     const { attachProximityVoice } = await import('../src/proximity-voice.ts');
     expect(attachSimpleVoiceChat).not.toBe(attachProximityVoice);
@@ -377,7 +459,7 @@ describe('confirmed public speech to native SVC',()=>{
     });
     try {
       const lane=new SvcPublicSpeech(), connection={current:()=>true,send:async(bytes:Buffer,id:string)=>{
-        expect(bytes.equals(wav)).toBe(true);sent.push(id);return {state:'sent',frames:10};
+        expect(bytes.equals(wav)).toBe(true);sent.push(id);return {state:'sent',frames:10,timing:{firstFrameAt:chat.sentAt,frameSpanMs:180,maxFrameGapMs:23}};
       }};
       const url='http://localhost';
       const first=lane.enqueue(chat,url,connection);
@@ -386,7 +468,7 @@ describe('confirmed public speech to native SVC',()=>{
         expect(lane.enqueue({...chat,...change},url,connection)).toBeUndefined();
       const second=lane.enqueue({...chat,id:'send-2'},url,connection);
       await vi.waitFor(()=>expect(sent).toEqual([first,second]));
-      expect(ids).toEqual(sent);expect(lane.status()[1]).toMatchObject({state:'sent',frames:10,recipientHeard:'unknown'});
+      expect(ids).toEqual(sent);expect(lane.status()[1]).toMatchObject({state:'sent',frames:10,recipientHeard:'unknown',timing:{frameSpanMs:180,maxFrameGapMs:23}});
     } finally {vi.unstubAllGlobals();}
   });
   it('cancels queued audio on disconnect without replay into the next connection',async()=>{
