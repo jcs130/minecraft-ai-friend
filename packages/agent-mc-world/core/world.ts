@@ -4669,7 +4669,8 @@ export class MinecraftWorld implements World {
     });
 
     this.bridge = this.createBridge({
-      antiDrown: () => this.cfg.reflex.antiDrown,
+      antiDrown: () => this.allowPassiveWaterAscent(),
+      emergencyAscentActive: () => this.reflexes?.environmentOwnerKind === 'drown',
       host: this.cfg.host,
       port: this.cfg.port,
       username: this.cfg.username || this.botName,
@@ -8913,6 +8914,15 @@ export class MinecraftWorld implements World {
     if (this.idleBehavior?.startAfterArrival([
       'scan', 'look_left', 'look_right', 'look_sky', 'look_horizon', 'look_ground',
     ])) this.idleArrival = null;
+  }
+
+  protected allowPassiveWaterAscent(): boolean {
+    return this.cfg.reflex.antiDrown || (
+      this.reflexes?.needsIdleFlotation(this.bridge?.bot) === true &&
+      !this.executor?.currentTask && !this.methodOwnsBody() &&
+      !this.combat?.active && !this.reflexes.envActive && !this.bodyInhibitReason &&
+      Date.now() >= this.escapeHoldUntil
+    );
   }
 
   protected canIdle(): boolean {

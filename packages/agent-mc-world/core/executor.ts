@@ -5736,6 +5736,21 @@ export class Executor {
             if (Math.hypot(pos.x - target.x, pos.y - target.y, pos.z - target.z) > reach) spatialNeed = i;
           } catch { spatialNeed = i; }
         }
+        // A failed approach to this worksite cannot supply a digging position.
+        // Keep independent work, previews and reachable blocks available.
+        if (call.needs === undefined && call.skill === 'excavate' && !call.dryRun
+          && previous?.skill === 'goto' && !previous.dryRun && outcomes[i - 1] === 'fail'
+          && previous.at.every(value => typeof value === 'number')
+          && call.anchors.every(anchor => anchor.every(value => typeof value === 'number'))) {
+          const cells = shapeFootprint(bot, call);
+          const goal = targetCellOf(bot, previous);
+          const here = bot.entity.position;
+          if (cells?.length && goal
+            && cells.some(cell => Math.hypot(cell.x - goal.x, previous.groundY ? 0 : cell.y - goal.y, cell.z - goal.z) <= 5)
+            && cells.every(cell => Math.hypot(cell.x + 0.5 - here.x, cell.y + 0.5 - (here.y + 1.62), cell.z + 0.5 - here.z) > 5)) {
+            spatialNeed = i;
+          }
+        }
         const needs = call.needs ?? [...new Set([...causal!.map((c) => c.step), ...(spatialNeed ? [spatialNeed] : [])])];
         // 因果边的入料包里本来就有时不拦:闸拦的是「注定落空」,料在手上这一步就不是
         const inBag = (items: string[]): boolean => items.every((n) =>
@@ -6729,6 +6744,7 @@ export class Reflexes {
     this.burning = null;
     if (bot?.entity && this.buried !== null) bot.setControlState('jump', false);
     this.buried = null;
+    this.rescuedSurfaceBot = null;
     this.drowning = false;
     this.waterTrap = null;
     this.environmentHold = null;
@@ -7093,6 +7109,7 @@ export class Reflexes {
       this.environmentForfeited = false;
       this.environmentHoldStale = false;
       this.environmentSafe = null;
+      this.rescuedSurfaceBot = null;
       this.drowning = false;
       this.submergedAt = 0;
       this.surfacedAt = 0;
@@ -7960,6 +7977,12 @@ export class Reflexes {
   }
 
   private drowning = false;
+  private rescuedSurfaceBot: Bot | null = null;
+
+  /** A completed, wet rescue leaves an idle swimmer on the surface between jobs. */
+  needsIdleFlotation(bot: Bot | null | undefined): boolean {
+    return !!bot && this.rescuedSurfaceBot === bot && this.drownRescueEnabled();
+  }
   private lastDrownReportAt = 0;
   private lastDrownEscapeAt = 0;
   private submergedAt = 0;
@@ -7988,6 +8011,7 @@ export class Reflexes {
 
   private endDrown(bot: Bot): void {
     const active = this.drowning;
+    this.rescuedSurfaceBot = null;
     const escape = this.escapeGoal;
     this.drowning = false;
     this.waterTrap = null;
@@ -8018,7 +8042,10 @@ export class Reflexes {
     const oxygen = Math.max(0, Math.min(20, rawOxygen ?? 20));
     // 已找到的登岸路线保留到干燥落脚；只有换气目标时可在氧气恢复后交还队列。
     if (!headWet) {
-      if (hasDryFooting(bot)) this.waterTrap = null;
+      if (hasDryFooting(bot)) {
+        this.waterTrap = null;
+        this.rescuedSurfaceBot = null;
+      }
       if (!this.drowning) {
         this.submergedAt = 0;
         return;
@@ -8034,6 +8061,7 @@ export class Reflexes {
       if (dry || (breathing && !landing)) {
         const why = full ? '氧气已回满 20/20' : `头部持续出水 ${Math.round((now - this.surfacedAt) / 1000)} 秒，氧气回满未核实`;
         this.drowning = false;
+        this.rescuedSurfaceBot = dry ? null : bot;
         this.submergedAt = 0;
         this.surfacedAt = 0;
         this.drownExcluded.clear();
@@ -8101,6 +8129,7 @@ export class Reflexes {
           position: bot.entity.position, submergedMs,
         },
       });
+      this.rescuedSurfaceBot = null;
       this.drowning = true;
       this.drownExcluded.clear();
       this.drownRouteTold = null;
