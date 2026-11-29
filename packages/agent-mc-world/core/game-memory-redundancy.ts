@@ -72,12 +72,20 @@ export class MemoryReplicaLedger {
 }
 
 export const KNOWLEDGE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-type CacheEntry = { at: string; result: Record<string, unknown>; digest: string };
+type CacheEntry = { at: string; operation?: string; result: Record<string, unknown>; digest: string };
 /** Only bounded, already validated historical reads belong here; never capability/state/write acknowledgements. */
 export class MemoryKnowledgeCache {
   constructor(private readonly directory: string | null, private readonly now: () => number = Date.now) {}
+  private path(binding: string, scope: string) {
+    return pathFor(this.directory, 'knowledge-cache', memoryHash(canonicalMemoryJson([binding, scope])));
+  }
   private open(binding: string, scope: string): { version: 1; scope: string; entries: Record<string, CacheEntry> } {
-    const value = read(pathFor(this.directory, 'knowledge-cache', binding));
+    let value = read(this.path(binding, scope));
+    if (!value) {
+      // Older versions used the remote binding alone. Only its recorded owner can inherit that cache.
+      const legacy = read(pathFor(this.directory, 'knowledge-cache', binding));
+      if (legacy?.scope === scope) value = legacy;
+    }
     if (!value) return { version: 1, scope, entries: {} };
     if (value.version !== 1 || value.scope !== scope || !value.entries || typeof value.entries !== 'object' || Array.isArray(value.entries)
       || Object.keys(value.entries).length > 128) throw new Error('Invalid historical knowledge cache');
@@ -85,18 +93,21 @@ export class MemoryKnowledgeCache {
   }
   private key(operation: string, input: unknown) { return memoryHash(canonicalMemoryJson({ operation, input })); }
   invalidatePrepared(binding: string, scope: string) {
-    // A local correction can affect any cached prepared summary. This discards replaceable cache, never notebook/server history.
-    const path = pathFor(this.directory, 'knowledge-cache', binding);
-    if (!existsSync(path)) return;
+    // Prepared summaries may contain the old conclusion. A source or a specific artifact revision stays historical.
     const cache = this.open(binding, scope);
-    cache.entries = {};
-    save(path, cache);
+    const prepared = Object.entries(cache.entries).filter(([, entry]) => entry.operation === 'prepare'
+      || entry.operation === undefined && ['powercontext.prepared-context.v1', 'agent-mc-prepared-context/v1'].includes(String(entry.result?.schema)));
+    if (prepared.length) {
+      for (const [key] of prepared) delete cache.entries[key];
+      // Keep the scoped file even when empty, so a restart cannot revive a superseded legacy snapshot.
+      save(this.path(binding, scope), cache);
+    }
   }
   invalidate(binding: string, scope: string, operation: string, input: unknown) {
     if (!['prepare', 'artifact', 'source'].includes(operation)) return;
     const cache = this.open(binding, scope);
     delete cache.entries[this.key(operation, input)];
-    save(pathFor(this.directory, 'knowledge-cache', binding), cache);
+    save(this.path(binding, scope), cache);
   }
   get(binding: string, scope: string, operation: string, input: unknown) {
     if (!['prepare', 'artifact', 'source'].includes(operation)) return null;
@@ -114,10 +125,10 @@ export class MemoryKnowledgeCache {
     const body = canonicalMemoryJson(result);
     if (Buffer.byteLength(body) > 65536) throw new Error('Historical cache result too large');
     const cache = this.open(binding, scope), key = this.key(operation, input);
-    cache.entries[key] = { at: new Date(this.now()).toISOString(), result, digest: memoryHash(body) };
+    cache.entries[key] = { at: new Date(this.now()).toISOString(), operation, result, digest: memoryHash(body) };
     const ordered = Object.keys(cache.entries).sort((a, b) => Date.parse(cache.entries[a].at) - Date.parse(cache.entries[b].at));
     // Only this replaceable cache is bounded by eviction; personal notes and their revisions are never removed.
     for (const oldest of ordered.slice(0, Math.max(0, ordered.length - 128))) delete cache.entries[oldest];
-    save(pathFor(this.directory, 'knowledge-cache', binding), cache);
+    save(this.path(binding, scope), cache);
   }
 }

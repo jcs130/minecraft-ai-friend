@@ -114,8 +114,12 @@ it('rejects head races using If-Match rather than overwriting an external change
 it('reconciles a lost correction response across restart without a second PUT or remember', async () => {
   const s = setup(), id = await remember(s); s.mode.putLost = true;
   expect(await s.service.execute(revision(id), ctx, cfg)).toMatchObject({ index: { status: 'unverified' } });
+  const scope = String(s.book.execute({ action: 'search' }, ctx).scopeKey);
+  const binding = memoryKnowledgeBinding(cfg, scope), cache = new MemoryKnowledgeCache(s.dir), input = { query: 'old read' };
+  cache.put(binding, scope, 'prepare', input, { content: 'Cached before reconciliation' });
   expect(await s.reopen().execute({ action: 'sync', id, expectedRevision: 2 }, ctx, cfg))
     .toMatchObject({ index: { status: 'stored', reconciled: true, replayed: false } });
+  expect(cache.get(binding, scope, 'prepare', input)).toBeNull();
   expect(s.calls.filter(x => x.method === 'PUT')).toHaveLength(1);
   expect(s.calls.filter(x => x.path === '/v1/memory/remember')).toHaveLength(1);
 });
@@ -214,6 +218,29 @@ it('does not block independent prepared context for local-only revision history'
   await s.service.execute(revision(id), ctx);
   expect(await s.service.execute({ action: 'service', operation: 'prepare', input: { query: 'spell', max_bytes: 4000 } }, ctx, cfg))
     .toMatchObject({ result: { status: 'empty' } });
+});
+
+it('replicates corrections from two map owners sharing a service and retires the related prepared context', async () => {
+  const s = setup(), owners = ['map-a', 'map-b'].map(realm => ({ ...ctx, scope: { ...ctx.scope, realm }, serviceScope: ctx.scope }));
+  const input = { query: 'old route', max_bytes: 4000 };
+  const prepare = { action: 'service', operation: 'prepare', input };
+  const initial = await s.service.execute(prepare, owners[0], cfg);
+  expect(initial).toMatchObject({ status: 'confirmed', localCache: { status: 'stored' } });
+  const cache = new MemoryKnowledgeCache(s.dir), serviceScope = String(initial.scopeKey);
+  const binding = memoryKnowledgeBinding(cfg, serviceScope), unrelated = 'c'.repeat(64);
+  cache.put(binding, unrelated, 'prepare', input, { content: 'Separate owner' });
+
+  const saved = await Promise.all(owners.map(owner => s.service.execute(note, owner, cfg)));
+  const corrected = await Promise.all(owners.map((owner, i) =>
+    s.service.execute(revision((saved[i].entry as { id: string }).id), owner, cfg)));
+  for (const result of corrected) expect(result).toMatchObject({ saved: true, entry: { revision: 2 }, index: { status: 'stored' } });
+  const puts = s.calls.filter(call => call.method === 'PUT');
+  expect(puts.map(call => call.headers['If-Match'])).toEqual(['"revision:1"', '"revision:1"']);
+  expect(new Set(puts.map(call => call.path)).size).toBe(2);
+  expect(cache.get(binding, unrelated, 'prepare', input)).toMatchObject({ result: { content: 'Separate owner' } });
+  s.mode.offline = true;
+  await expect(s.reopen().execute(prepare, owners[0], cfg)).rejects.toThrow('Memory service');
+  expect(cache.get(binding, serviceScope, 'prepare', input)).toBeNull();
 });
 
 it('bounds the whole correction rather than giving each sequential read a fresh timeout', async () => {

@@ -10,7 +10,7 @@ import { SceneKnowledgeLibrary } from './scene-knowledge.ts';
 import { artifactRef } from './game-memory-learning-contract.ts';
 import { memoryRequest, validateMemoryTransport } from './game-memory-http.ts';
 import { CPU_MEMORY_VECTOR_VERSION, cpuMemoryVector, cpuMemorySimilarity } from './memory-cpu-vector.ts';
-import { GameMemoryBook, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
+import { GameMemoryBook, gameMemoryScopeKey, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
 import { MemoryKnowledgeCache, MemoryReplicaLedger, memoryKnowledgeBinding, memoryTarget, type ReplicaReceipt } from './game-memory-redundancy.ts';
 import { revisePowerNotebook } from './powercontext-notebook-native.ts';
 
@@ -286,6 +286,16 @@ export class GameMemoryService {
     }
   }
 
+  private invalidateNotebookContext(cfg: GameMemoryConfig, scope: string, ctx: GameMemoryContext) {
+    const cache = new MemoryKnowledgeCache(this.directory), binding = memoryKnowledgeBinding(cfg, scope);
+    cache.invalidatePrepared(binding, scope);
+    // A service-level prepare can also contain this map's old note. Other identities stay isolated.
+    if (ctx.serviceScope?.account === ctx.scope.account && ctx.serviceScope.agent === ctx.scope.agent) {
+      const serviceScope = gameMemoryScopeKey(ctx.serviceScope);
+      if (serviceScope !== scope) cache.invalidatePrepared(binding, serviceScope);
+    }
+  }
+
   private async tryIndex(cfg: GameMemoryConfig, scope: string, e: MemoryCandidate, ctx: GameMemoryContext, signal?: AbortSignal, reconcile = false) {
     try {
       if (cfg.mode !== 'remote') return await this.index(cfg, scope, e, ctx, signal);
@@ -304,6 +314,7 @@ export class GameMemoryService {
         if (old.status === 'stored' && !legacyCorrection) return { ...old, mode: 'remote', replayed: false };
         if (reconcile) {
           if (cfg.provider === 'powercontext' && e.revision > 1) {
+            this.invalidateNotebookContext(cfg, scope, ctx);
             const corrected = await this.index(cfg, scope, e, ctx, signal, old.nativeRevisions ? old.artifacts : undefined);
             if (corrected.status !== 'stored' || !('artifacts' in corrected)) throw new Error('Notebook correction not confirmed');
             ledger.put(target, scope, e.id, { ...old, at: new Date().toISOString(), status: 'stored',
@@ -322,7 +333,7 @@ export class GameMemoryService {
           guidance: 'No exact remote match confirmed yet. Search absence is not proof the write failed; inspect its remote event or receipt before re-submitting.' };
       }
       const correction = cfg.provider === 'powercontext' && e.revision > 1;
-      if (correction) new MemoryKnowledgeCache(this.directory).invalidatePrepared(memoryKnowledgeBinding(cfg, scope), scope);
+      if (correction) this.invalidateNotebookContext(cfg, scope, ctx);
       const initial: ReplicaReceipt = { revision: e.revision, contentHash, at: new Date().toISOString(), status: 'unverified', searchVerified: false,
         ...(old?.nativeRevisions ? { nativeRevisions: true, artifacts: old.artifacts, scopeId: old.scopeId } : {}),
         ...(correction ? { pendingCorrection: true } : {}) };
