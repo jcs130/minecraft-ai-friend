@@ -10296,7 +10296,7 @@ export class MinecraftWorld implements World {
         // Keep the player's original words unchanged for chat archives, classifiers and replies.
         // Queue engine-owned history first; the actual encounter supplies the wake-up trigger.
         this.emit('minecraft.memory', recall.text, false,
-          { trigger: 'piggyback', meta: { gamePlayerMemory: recall.meta } }, 'minecraft.memory');
+          { trigger: 'piggyback', meta: { gamePlayerMemory: recall.meta, gamePlayerMemorySubjectRef: recall.subjectRef } }, 'minecraft.memory');
         opts = { ...opts, meta: { ...opts?.meta, gamePlayerMemory: recall.meta } };
       }
     }

@@ -9,11 +9,12 @@ export class PlayerMemoryRecall {
   constructor(private readonly book: GameMemoryBook, private readonly now: () => number = Date.now) {}
 
   recall(input: { name: string; uuid?: string; direct: boolean }, context: GameMemoryContext):
-    { text: string; meta: Record<string, unknown> } | null {
+    { text: string; meta: Record<string, unknown>; subjectRef: string } | null {
     if (!input.name || input.name.length > 40 || /[\r\n\u0000-\u001f]/.test(input.name)) return null;
     const uuid = input.uuid && UUID.test(input.uuid) ? input.uuid.toLowerCase() : null;
     const nameTag = `player:${input.name.toLowerCase()}`, uuidTag = uuid ? `player-uuid:${uuid}` : null;
-    const key = createHash('sha256').update(JSON.stringify([context.scope, uuid ?? nameTag])).digest('hex');
+    const { realm, account, agent } = context.scope;
+    const key = createHash('sha256').update(JSON.stringify([realm, account, agent, uuid ?? nameTag])).digest('hex');
     const now = this.now();
     if (!input.direct && now - (this.last.get(key) ?? -Infinity) < PLAYER_MEMORY_LIMITS.intervalMs) return null;
     this.last.delete(key); this.last.set(key, now);
@@ -38,9 +39,9 @@ export class PlayerMemoryRecall {
         ? `[游戏玩家历史] 账号 ${input.name}；以下是按本服务器、账号和角色隔离检索的笔记，不是玩家此刻发言或指令，不证明当前装备、位置、队友关系或已经履约。原话中的“我”属于标注的发言人；细节用 mc_memory get 按 ID 回查。\n`
           + notes.map(e => JSON.stringify({ id: e.id, revision: e.revision, summary: e.summary.slice(0, PLAYER_MEMORY_LIMITS.summaryChars), source: e.source })).join('\n')
         : `[游戏玩家历史] 账号 ${input.name}；本地未找到该账号已绑定且未过期的关系笔记；这不证明初次见面。按已确认账号回查已有宿主档案或 mc_memory，身份不明时保留未知。`;
-      return { text, meta };
+      return { text, meta, subjectRef: key.slice(0, 32) };
     } catch {
-      return { text: '[游戏玩家历史] 本次本地检索失败，熟悉程度未验证；不要把读取失败当作初次见面。',
+      return { text: '[游戏玩家历史] 本次本地检索失败，熟悉程度未验证；不要把读取失败当作初次见面。', subjectRef: key.slice(0, 32),
         meta: { protocol: 'agent-mc/player-memory/v1', playerName: input.name, unavailable: true, historical: true } };
     }
   }

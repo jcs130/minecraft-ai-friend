@@ -1,3 +1,12 @@
+## 0.5.7-rc.160-preview.174
+
+Standalone player-memory events from the Mineflayer and Java clients expose an opaque
+`meta.gamePlayerMemorySubjectRef` scoped to the realm, account, agent and player identity.
+The SDK event window uses it to suppress identical visible observations while delivering
+revisions, expired notes and recovered reads. Older positive recalls without this marker
+pass through. The original journal and the player-memory attachment on conversation
+events retain their existing contracts.
+
 ## 0.5.7-rc.160-preview.55
 
 - Declare semantic fact dependencies so narrow gear requests include worn equipment and item identifiers.
