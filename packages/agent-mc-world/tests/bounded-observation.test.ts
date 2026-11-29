@@ -92,7 +92,7 @@ describe('real bounded world reads (no mocked visibility)', () => {
     const before = r.exec.status();
     await r.world.tools().find(t=>t.name==='mc_observe')!.handler({mode:'voxels'}, {role:'test',log:r.host.log});
     const bad = await r.world.tools().find(t=>t.name==='mc_do')!.handler({queue:'now',steps:[{skill:'harvest',block:'wheat',to:[1,64,1]}]}, {role:'test',log:r.host.log});
-    expect((bad as any).data).toMatchObject({status:'invalid_arguments',executed:false,errors:[{path:'/steps/0/to'}]});
+    expect((bad as any).data).toMatchObject({status:'invalid_arguments',executed:false,errors:[{path:'/steps/0/to'},{path:'/steps/0/at'}]});
     expect(r.exec.status().running?.id).toBe(before.running?.id);
     expect(r.exec.status().waiting.map(t=>t.id)).toEqual(before.waiting.map(t=>t.id));
   });
