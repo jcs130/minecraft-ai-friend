@@ -325,7 +325,7 @@ export class JavaClientWorld implements World {
         const recall = player && !own ? this.memoryAccess?.recallPlayer(player) : null;
         if (recall) {
           await host.pushEvent({ type: 'minecraft.memory', source: 'minecraft', ts: message.at, text: recall.text,
-            meta: { gamePlayerMemory: recall.meta } }, { trigger: 'piggyback' });
+            meta: { gamePlayerMemory: recall.meta, gamePlayerMemorySubjectRef: recall.subjectRef } }, { trigger: 'piggyback' });
           if (this.host !== host || this.epoch !== epoch) return;
         }
         await host.pushEvent({ type: player ? 'minecraft.chat' : 'minecraft.client.message', source: 'minecraft', ts: message.at, text: message.text,

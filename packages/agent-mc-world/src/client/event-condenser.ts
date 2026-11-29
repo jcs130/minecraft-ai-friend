@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { EventEnvelope } from '../contracts/host.ts';
 
 /**
@@ -5,18 +6,22 @@ import type { EventEnvelope } from '../contracts/host.ts';
  * tips and boss-bar countdowns through chat; the raw journal keeps all of it, the model sees:
  * - drop: pure UI/tutorial noise (counted in one "omitted" note)
  * - once: shown the first time per session (key)
+ * - unchanged: suppress an exact copy only while its preceding same-stream observation is still visible
  * - latest: only the newest event per key stays in the window (countdowns, snapshots, status)
  * - rewrite: known MC_* payloads condensed to short facts
  * Unmatched events (player chat, danger, protection, task receipts) pass unchanged.
  */
-export type CondenseAction = 'drop' | 'once' | 'latest' | 'keep';
+export type CondenseAction = 'drop' | 'once' | 'latest' | 'unchanged' | 'keep';
 export interface CondenseRule {
   id: string;
   /** Matched against `${type} ${text}`. */
   match: RegExp;
   action: CondenseAction;
+  applies?: (event: EventEnvelope) => boolean;
   /** Dedupe/supersede key; defaults to the rule id. */
   key?: (event: Pick<EventEnvelope, 'type' | 'text'>, match: RegExpMatchArray) => string;
+  /** Optional envelope-aware key. Return null when the observation cannot be safely identified. */
+  eventKey?: (event: EventEnvelope, match: RegExpMatchArray) => string | null;
   /** With 'latest': combine the superseded event's text with the new one (e.g. a running name list). */
   merge?: (previous: string, current: string) => string;
   /** Shorter text for the model. Return null to drop. */
@@ -38,7 +43,38 @@ const json = (text: string, code: string): Record<string, any> | null => {
 };
 const join = (...parts: unknown[]) => parts.filter(p => p !== undefined && p !== null && p !== '' && p !== false).join('；');
 
+function nativeMemory(event: EventEnvelope): boolean {
+  return !event.execution && !event.tags?.length && !event.blobs?.length
+    && event.origin === 'external' && (!event.senderKey || event.senderKey === event.type || event.senderKey === 'minecraft.memory')
+    && !event.meta?.uname && !event.meta?.channel;
+}
+
+function recallKey(event: EventEnvelope, match: RegExpMatchArray): string | null {
+  const value = event.meta?.gamePlayerMemory;
+  const subjectRef = event.meta?.gamePlayerMemorySubjectRef;
+  if (!nativeMemory(event) || !value || typeof value !== 'object') return null;
+  const recall = value as Record<string, unknown>;
+  if (recall.protocol !== 'agent-mc/player-memory/v1' || recall.playerName !== match[1]
+    || recall.localOnly !== true || recall.historical !== true || recall.currentWorldVerified !== false
+    || typeof subjectRef !== 'string' || !/^[a-f\d]{32}$/u.test(subjectRef) || !Array.isArray(recall.entries)) return null;
+  return JSON.stringify(['player-history', event.source, event.run, event.type, subjectRef]);
+}
+
+function observationPayload({ ts, cursor, ...payload }: EventEnvelope) { return payload; }
+
 export const DEFAULT_CONDENSE_RULES: readonly CondenseRule[] = [
+  // Older journals may contain text-only login notices. Keep their small per-stream summary.
+  { id: 'player-history-none', match: /^\S+\.memory \[游戏玩家历史\] 账号 (\S+?)；本地未找到/, action: 'latest',
+    applies: event => nativeMemory(event) && !event.meta,
+    eventKey: event => JSON.stringify(['player-history-none', event.source, event.type, event.run]),
+    rewrite: text => `[玩家历史] 无本地关系笔记：${text.match(/账号 (\S+?)；/)?.[1] ?? '?'}（不代表初次见面，可查 mymc_memory）`,
+    merge: (previous, current) => {
+      const names = (t: string) => t.match(/无本地关系笔记：([^（]*)/)?.[1].split('、') ?? [];
+      const all = [...new Set([...names(previous), ...names(current)])];
+      return current.replace(/无本地关系笔记：[^（]*/, `无本地关系笔记：${all.join('、')}`);
+    } },
+  // A note may be corrected, expire, or reappear while the account stays online.
+  { id: 'player-history', match: /^\S+\.memory \[游戏玩家历史\] 账号 (\S+?)；/, action: 'unchanged', eventKey: recallKey },
   // Login handshake: the client logs in itself; keep only the outcome and failures.
   { id: 'auth-progress', match: /MC_AUTH_(LOGIN|PASSWORD_OK)\]|正在验证登录/, action: 'drop' },
   { id: 'auth-state', match: /MC_AUTH_STATE \{/, action: 'latest', rewrite: text => {
@@ -71,15 +107,6 @@ export const DEFAULT_CONDENSE_RULES: readonly CondenseRule[] = [
   { id: 'event-countdown', match: /\[村庄活动\] (\S+) 还有 \d+ 秒结束/, action: 'latest', key: (_e, m) => 'countdown:' + m[1] },
   // Per-session tutorial and UI tips.
   { id: 'tips', match: /槽位\d|【特色道具】|\[照片\]|\[村庄生活季\]|SkinsRestorer|^mymc\.chat \[MC (插件|系统)\] (守护\/恢复|战斗咏唱|探矿术|探索咏唱|Agent 用 \/mycli|附魔台旁|可学习|每项可用|魔力统一|技能分|逐项说明)/, action: 'drop' },
-  // "No local notes" for several accounts at login: one running line instead of ~90 chars each.
-  { id: 'player-history-none', match: /\[游戏玩家历史\] 账号 (\S+?)；本地未找到/, action: 'latest',
-    rewrite: text => `[玩家历史] 无本地关系笔记：${text.match(/账号 (\S+?)；/)?.[1] ?? '?'}（不代表初次见面，可查 mymc_memory）`,
-    merge: (previous, current) => {
-      const names = (t: string) => t.match(/无本地关系笔记：([^（]*)/)?.[1].split('、') ?? [];
-      const all = [...new Set([...names(previous), ...names(current)])];
-      return current.replace(/无本地关系笔记：[^（]*/, `无本地关系笔记：${all.join('、')}`);
-    } },
-  { id: 'player-history', match: /\[游戏玩家历史\] 账号 (\S+?)；/, action: 'once', key: (_e, m) => 'history:' + m[1] },
   // Queue progress notes restate the latest tool receipt; only the newest matters.
   { id: 'task-queue', match: /^mymc\.task\.queue /, action: 'latest' },
   { id: 'world-snapshot', match: /^mymc\.world\.snapshot |出生点读数已更新/, action: 'latest' },
@@ -139,11 +166,24 @@ export class EventCondenser {
       // Current native bars already contain one event per meaningful change.
       // The title-only compatibility rule cannot distinguish two bars or phases.
       if (candidate.id === 'bossbar' && DEFAULT_CONDENSE_RULES.includes(candidate) && event.meta?.bossBar) continue;
-      match = subject.match(candidate.match); if (match) { rule = candidate; break; }
+      match = subject.match(candidate.match); if (match && (!candidate.applies || candidate.applies(event))) { rule = candidate; break; }
     }
     if (!rule || rule.action === 'keep') return this.append(event, null);
     if (rule.action === 'drop') { this.stats.dropped++; return; }
-    const key = rule.key ? rule.key(event, match!) : rule.id;
+    const key = rule.eventKey ? rule.eventKey(event, match!) : rule.key?.(event, match!) ?? rule.id;
+    if (key === null) return this.append(event, null);
+    if (rule.action === 'unchanged') {
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const previous = this.events[i];
+        if (previous.source !== event.source || previous.type !== event.type || previous.run !== event.run) continue;
+        // Intervening unavailable/legacy reads have ambiguous identity. The next successful lookup is evidence again.
+        if (this.keys[i] === key && isDeepStrictEqual(observationPayload(previous), observationPayload(event))) {
+          this.stats.deduped++; return;
+        }
+        break;
+      }
+      return this.append(event, key);
+    }
     if (rule.action === 'once') {
       if (this.once.has(key)) { this.stats.deduped++; return; }
       this.once.add(key);

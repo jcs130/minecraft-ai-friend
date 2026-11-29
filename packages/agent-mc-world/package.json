@@ -1,6 +1,6 @@
 {
   "name": "agent-mc-world",
-  "version": "0.5.7-rc.160-preview.173",
+  "version": "0.5.7-rc.160-preview.174",
   "type": "module",
   "description": "Independent Mineflayer execution client for Agents, with MCP, SDK and optional server capability packs",
   "repository": {
@@ -148,6 +148,8 @@
     "src/runtime",
     "src/mcp/server.ts",
     "src/mcp/stdio.ts",
+    "src/appearance.ts",
+    "src/skinsrestorer.ts",
     "src/index.ts",
     "src/context.ts",
     "src/server-tools.ts",

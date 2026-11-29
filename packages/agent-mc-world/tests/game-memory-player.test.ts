@@ -43,6 +43,10 @@ it('keeps three recent, attributed summaries, excludes archived/expired notes, a
     const result = recall.recall({ name: 'Alex', direct: true }, ctx)!;
     expect(result.meta).toMatchObject({ historical: true, currentWorldVerified: false, localOnly: true });
     expect(result.meta.entries).toHaveLength(3);
+    const subject=(name:string, context=ctx, id?:string) => recall.recall({name,uuid:id,direct:true},context)!.subjectRef;
+    expect(subject('alex')).toBe(result.subjectRef);
+    expect(subject('Alex',ctx,uuid)).not.toBe(result.subjectRef);
+    expect(subject('Alex',{...ctx,scope:{...ctx.scope,realm:'another-server'}})).not.toBe(result.subjectRef);
     for (const n of [3, 4, 5]) expect(result.text).toContain(`NOTE_${n}`);
     for (const text of ['NOTE_1', 'NOTE_2', 'ARCHIVED', 'EXPIRED', 'full detail']) expect(result.text).not.toContain(text);
     expect(result.text).toContain('"speaker":"Alex"'); expect(result.text).toContain('chat:event:1');
@@ -80,6 +84,10 @@ it('delivers recall before an encounter while preserving original player text, s
   world.deliver('minecraft.chat', original);
   expect(host.events.map(e => e.type)).toEqual(['minecraft.memory', 'minecraft.chat']);
   expect(host.events[0].senderKey).toBe('minecraft.memory');
+  expect(host.events[0].meta?.gamePlayerMemorySubjectRef).toMatch(/^[a-f\d]{32}$/u);
+  expect(host.events[1].meta).not.toHaveProperty('gamePlayerMemorySubjectRef');
+  expect(host.events[0].meta?.gamePlayerMemory).toEqual(host.events[1].meta?.gamePlayerMemory);
+  expect(host.events[1].meta?.gamePlayerMemory).not.toHaveProperty('subjectRef');
   expect(host.pushOpts[0]?.trigger).toBe('piggyback');
   expect(host.events[1]).toMatchObject({ text: original, senderKey: 'Alex', meta: { gamePlayerMemory: { playerName: 'Alex' } } });
   world.deliver('minecraft.chat', 'archived only', false);

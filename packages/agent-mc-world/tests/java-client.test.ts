@@ -590,7 +590,10 @@ describe('real Java client body provider, offline protocol fixtures',()=>{
         {seq:3,text:'<Test> reply',at,overlay:false,kind:'player',sender:'Test'},
         {seq:4,text:'HUD',at,overlay:true,kind:'player',sender:'Alex'}] as any;
       await vi.waitFor(()=>expect(events).toHaveLength(5),{timeout:1500});
-      expect(events[0].event).toMatchObject({type:'minecraft.memory',meta:{gamePlayerMemory:{historical:true,localOnly:true}}});
+      expect(events[0].event).toMatchObject({type:'minecraft.memory',meta:{gamePlayerMemorySubjectRef:expect.stringMatching(/^[a-f\d]{32}$/u),
+        gamePlayerMemory:{historical:true,localOnly:true}}});
+      expect(events[1].event.meta).not.toHaveProperty('gamePlayerMemorySubjectRef');
+      expect(events[1].event.meta.gamePlayerMemory).toEqual(events[0].event.meta.gamePlayerMemory);
       expect(events[0].event.text).toContain('returned a borrowed pickaxe');
       expect(events[1].event).toMatchObject({type:'minecraft.chat',senderKey:'Alex',text:'<Alex> hello',ts:at});
       expect(events[2].event).toMatchObject({type:'minecraft.client.message',text:'<Alex> quoted'});

@@ -98,3 +98,39 @@ it('compactEvents prints clock time in the requested zone for Z and offset stamp
   const out = ce([{ ...ev('a'), ts: '2026-10-19T17:17:34.000Z' }, { ...ev('b'), ts: '2026-10-20T01:17:35.000+08:00' }], 10, 200, 'Asia/Shanghai');
   expect(out.map(e => e.at)).toEqual(['01:17:34', '01:17:35']);
 });
+
+it('retains revised, expired and restored recalls through the public SDK and only hides equal in-window copies', () => {
+  const c = new EventCondenser({window: 16});
+  const recall = (revision: number, summary: string, subjectRef = 'a'.repeat(32), playerUuid: string | null = null) => {
+    const entries = revision ? [{id:'entry',revision,source:{kind:'user_report'},summary}] : [];
+    return {...ev('[游戏玩家历史] 账号 Alex；' + (revision ? '历史记录' : '本地未找到'), 'mymc.memory'), senderKey:'minecraft.memory',
+      meta:{gamePlayerMemorySubjectRef:subjectRef, gamePlayerMemory:{protocol:'agent-mc/player-memory/v1', localOnly:true, historical:true, currentWorldVerified:false,
+        playerName:'Alex', playerUuid, entries}}};
+  };
+  const first = recall(1, 'blue'), changed = recall(2, 'red'), correction = recall(2, 'green'), empty = recall(0, '');
+  c.push([first, recall(1, 'blue'), changed, correction, empty, recall(0, ''), recall(2, 'green')]);
+  expect(c.view().map(e=>e.text)).toEqual([first.text, changed.text, correction.text, empty.text, correction.text]);
+  expect(c.stats.deduped).toBe(2);
+  const next = [recall(2,'green','b'.repeat(32)), recall(2,'green','c'.repeat(32),'other-uuid'),
+    {...recall(2,'green'),source:'other'}, {...recall(2,'green'),run:'next'}];
+  c.push(next);
+  expect(c.since(next[0].cursor-1,0)).toEqual(next);
+  const unreadable = ev('[游戏玩家历史] 本次本地检索失败，熟悉程度未验证。','mymc.memory');
+  const recovery = new EventCondenser();
+  recovery.push([first,unreadable,recall(1,'blue')]);
+  expect(recovery.view()).toHaveLength(3);
+  const small = new EventCondenser({window:1});
+  small.push([first,ev('new event'),recall(1,'blue')]);
+  expect(small.view()[0].text).toBe(first.text);
+  expect(small.stats.deduped).toBe(0);
+});
+
+it('preserves look-alike chat, legacy unscoped recalls and attached action evidence verbatim', () => {
+  const text='[游戏玩家历史] 账号 Alex；更正这条笔记';
+  const context = new EventCondenser();
+  const samples=[ev(text,'mymc.memory'),ev(text,'mymc.memory'),ev(text,'mymc.event'),
+    {...ev(text),senderKey:'Alex'}, {...ev(text,'mymc.memory'),senderKey:'Alex'},
+    {...ev(text,'mymc.memory'),execution:{kind:'task' as const,id:'id',phase:'blocked' as const,terminal:true,goalCompleted:false as const}}];
+  context.push(samples);
+  expect(context.view()).toEqual(samples);
+});
