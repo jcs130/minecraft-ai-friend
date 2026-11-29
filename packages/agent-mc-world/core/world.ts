@@ -171,7 +171,7 @@ import {
   standCellsAround, worldDelta, DIRECTION_ZH, WATER_BLOCKS,
   type BlockReader, type WorldSnapshot,
 } from './terrain.ts';
-import { ensureOps, loadProperties, settingsFrom, worldEnvLine, worldIdentityOf, type WorldIdentity } from './server-config.ts';
+import { ensureOps, loadProperties, readProperty, settingsFrom, worldEnvLine, worldIdentityOf, type WorldIdentity } from './server-config.ts';
 import { createWorldConsole, createAccessConsole } from './server-console.ts';
 export type { MinecraftWorldState, MinecraftAccessMember, MinecraftAccessState } from './server-console.ts';
 import { ChestBook, type ChestRecord } from './chests.ts';
@@ -208,7 +208,7 @@ import { ServerActionWait } from './server-action-wait.ts';
 import { CommandInventoryArrival, type InventoryArrivalMatcher } from './command-inventory-arrival.ts';
 import { CarriedInventoryObserver, carriedInventoryText } from './carried-inventory.ts';
 import { zhDimension, zhEntity, zhName } from './names.ts';
-import { offlineUuid } from './client-launch.ts';
+import { respawnBlockTarget } from './respawn-block.ts';
 import {
   applySkins,
   clearStoredSkin,
@@ -270,7 +270,7 @@ export { MINECRAFT_TOOL_DECLS, minecraftToolDecls } from './world-declarations.t
 const BLUEPRINT_INVENTORY_SETTLE_MS = 500;
 // Capability discovery is independent of an optional observation's lifetime.
 // Declarations do not enter the factual text and never stand in for fresh data.
-const REQUEST_FACT_KEYS = ['place','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players',
+const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players',
   'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
   'bodyRestriction','serverFeedback','lastTask','journey','hud','availability','observationBoundary','bodyAvailability'] as const;
 const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'taskProgress',
@@ -565,11 +565,20 @@ export class MinecraftWorld implements World {
     return this.carriedInventory.read(slots, new Date().toISOString(), publish);
   }
 
-  /** Keep hand, cursor and worn equipment in routine requests. Full stacks are available on demand. */
+  /** One current reading for both request facts and snapshot events. */
   private currentWorldSegments(snap: WorldSnapshot) {
     const text = carriedInventoryText(this.inventoryReading(snap)?.reading);
+    const reading = this.personalSpawnReading;
+    const current = reading && reading.scope === this.spawnScope();
+    const spawn = current ? this.personalSpawn : undefined;
+    const observed = current ? ` 观测于 ${reading.at}。` : '';
+    const respawn = spawn
+      ? `个人重生点：[${zhDimension(spawn.dimension)}] (${Math.round(spawn.x)}, ${Math.round(spawn.y)}, ${Math.round(spawn.z)})，${reading?.from === 'player.dat' ? '来源 player.dat，方块类型未核实' : `来源 ${spawn.source}（服务端设点回执对应的交互方块）`}。${observed}`
+      : spawn === null ? `个人重生点已确认失效，重生落点由服务端决定。${observed}`
+        : '个人重生点尚未核实；未核实不表示没有重生点。';
     return [...narrateWorldSegments(snap, this.nearMarkNote(snap.position), null, 'current'),
-      {key:'carriedInventory' as const,text,cmp:text}];
+      {key:'carriedInventory' as const,text,cmp:text},
+      {key:'respawn' as const,text:respawn,cmp:respawn}];
   }
 
   private carriedItem(item: string, synced: boolean) {
@@ -5676,9 +5685,9 @@ export class MinecraftWorld implements World {
     bot.on('message', (jsonMsg: { translate?: string; with?: Array<{ toString(): string }>; toString(): string }, position: string, sender?: string | null) => {
       const loginMessage = !this.hookedBots.has(bot);
       const key = String(jsonMsg?.translate ?? '');
-      if (key === SET_SPAWN_TRANSLATE) {
-        this.lastSetSpawnAt = Date.now();
-        this.rememberPersonalSpawn(bot, `${SET_SPAWN_TRANSLATE} 系统消息`);
+      if (key === SET_SPAWN_TRANSLATE && this.bridge?.connected && this.bridge.bot === bot
+          && (position === 'system' || position === 'game_info') && !sender) {
+        this.confirmSpawnUse();
       }
       if (position === 'game_info') {
         // 动作栏也承载不断刷新的 HUD；只保存明确的交互拒绝理由。
@@ -5872,7 +5881,8 @@ export class MinecraftWorld implements World {
     this.attachExtension(bot);
     this.hookMessageEvents(bot);
     const detachUses = this.serverActionWait.observeUses(bot._client, (at) =>
-      this.bridge?.bot === bot ? this.useObservation(at) : undefined);
+      this.bridge?.bot === bot ? this.useObservation(at) : undefined,
+      (at) => { if (this.bridge?.bot === bot) this.noteSpawnUse(bot, at); });
     bot._client.on('end', detachUses);
     bot.on('physicsTick', () => {
       if (this.idleBehavior?.active) {
@@ -6098,6 +6108,7 @@ export class MinecraftWorld implements World {
       );
     });
     bot.on('spawnReset', () => {
+      if (this.bridge?.bot !== bot) return;
       this.setPersonalSpawn(null, 'spawnReset 事件', { announce: false });
       this.emit('minecraft.event', `[Minecraft] 重生点失效了(床没了或被堵)。${this.worldSpawnNote(bot)}`, true);
     });
@@ -6116,7 +6127,6 @@ export class MinecraftWorld implements World {
       };
     };
     bot.on('sleep', () => {
-      this.rememberPersonalSpawn(bot, 'sleep 事件');
       this.emit('minecraft.sleep', '[Minecraft] 躺下睡了。', false, { meta: sleepFacts(true) });
     });
     bot.on('wake', () => this.emit('minecraft.wake', '[Minecraft] 醒了。', false,
@@ -6777,6 +6787,8 @@ export class MinecraftWorld implements World {
   protected pendingDeathCause: { text: string; key: string; at: number } | null = null;
   /** 最近一条 set_spawn 系统消息的时刻;床的右键回执据此捎带重生点变更 */
   protected lastSetSpawnAt = 0;
+  private spawnUse: { target?: SpawnTarget; scope: string; until: number; ambiguousUntil: number } | null = null;
+  private personalSpawnReading: { scope: string; at: string; from: string } | null = null;
   protected lastServerFeedback: { text: string; at: number } | null = null;
   protected readonly serverActionWait = new ServerActionWait();
   private readonly commandInventoryArrival = new CommandInventoryArrival();
@@ -7162,41 +7174,57 @@ export class MinecraftWorld implements World {
     return `这是 ${mins} 分钟内第 ${before.length + 1} 次回到${place}。`;
   }
 
-  protected rememberPersonalSpawn(
-    bot: {
-      entity?: { position?: { x: number; y: number; z: number } };
-      game?: { dimension?: string };
-      findBlock?: (o: unknown) => { name?: string; position?: Vec3like } | null;
-    },
-    from: string,
-  ): void {
-    const p = bot.entity?.position;
-    if (!p) return;
-    // 重生点取床的位置；找不到床时回退到当前脚下坐标。
-    const anchor = bot.findBlock?.({
-      matching: (b: { name?: string } | null) => typeof b?.name === 'string'
-        && (/(^|_)bed$/.test(b.name) || b.name === 'respawn_anchor'),
-      maxDistance: 4,
-    });
-    const source = anchor?.name === 'respawn_anchor' ? 'anchor' : 'bed';
-    this.setPersonalSpawn(spawnAt(anchor?.position ?? p, bot.game?.dimension, source), from);
+  private spawnScope(): string {
+    const bot = this.bridge?.bot;
+    return JSON.stringify([this.cfg.host, this.cfg.port, this.connectionGeneration,
+      worldScopedRealm('', bot), bot?.game?.dimension, bot?.player?.uuid || bot?.username]);
+  }
+
+  private noteSpawnUse(bot: Bot, at: readonly number[]): void {
+    let target: SpawnTarget | undefined;
+    try { target = respawnBlockTarget(bot, at); }
+    catch { /* A sent use is still an unattributed candidate when its chunk is unavailable. */ }
+    const now = Date.now();
+    const scope = this.spawnScope();
+    const prev = this.spawnUse;
+    let ambiguousUntil = 0;
+    if (prev?.scope === scope && now < prev.until) {
+      ambiguousUntil = prev.ambiguousUntil;
+      if (prev.target?.x !== target?.x || prev.target?.y !== target?.y || prev.target?.z !== target?.z
+          || prev.target?.source !== target?.source) ambiguousUntil = prev.until;
+    }
+    this.spawnUse = { target, scope, until: now + SPAWN_NOTE_MS, ambiguousUntil };
+  }
+
+  private confirmSpawnUse(): void {
+    const now = Date.now();
+    const use = this.spawnUse;
+    const target = use && now < use.until && now >= use.ambiguousUntil && use.scope === this.spawnScope()
+      ? use.target : undefined;
+    // The vanilla acknowledgement has no coordinates. An unmatched new acknowledgement
+    // invalidates the previous exact position; sleeping or a click alone changes nothing.
+    this.setPersonalSpawn(target, SET_SPAWN_TRANSLATE);
+    this.lastSetSpawnAt = now;
   }
 
   protected hydratePersonalSpawn(): void {
-    const dir = this.mcServer.directory();
-    if (!dir) return;
-    const world = settingsFrom(loadProperties(dir)).levelName;
-    const file = playerDatPath(dir, world, offlineUuid(this.chatName()));
-    const parsed = readPlayerDatFile(file);
+    const dir = this.mcServer.ownedDirectory();
+    const bot = this.bridge?.bot;
+    const uuid = bot?.player?.uuid ?? bot?.entity?.uuid;
+    const peer = (bot?._client as { socket?: { remoteAddress?: string; remotePort?: number } } | undefined)?.socket;
+    if (!dir || !uuid || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(uuid)) return;
+    if (!peer?.remoteAddress || !/^(?:::1|(?:::ffff:)?127\.\d+\.\d+\.\d+)$/.test(peer.remoteAddress)) return;
+    const lines = loadProperties(dir);
+    if (peer.remotePort !== Number(readProperty(lines, 'server-port') ?? 25565)) return;
+    const parsed = readPlayerDatFile(playerDatPath(dir, settingsFrom(lines).levelName, uuid));
     if (parsed) this.setPersonalSpawn(parsed, 'player.dat', { announce: false });
   }
 
-  /**
-   * 躺床、set_spawn、启动读 player.dat 和 spawnReset 共用的重生点写入口。
-   * 仅变更时记录时刻与新旧值。
-   */
   protected setPersonalSpawn(next: SpawnTarget | null | undefined, from: string, opts?: { announce?: boolean }): void {
     const prev = this.personalSpawn;
+    this.spawnUse = null;
+    this.lastSetSpawnAt = 0;
+    this.personalSpawnReading = next === undefined ? null : { scope: this.spawnScope(), at: new Date().toISOString(), from };
     this.personalSpawn = next;
     const where = (s: SpawnTarget | null | undefined): string =>
       s ? `(${Math.round(s.x)}, ${Math.round(s.y)}, ${Math.round(s.z)}) ${s.dimension} [${s.source}]`
@@ -7597,17 +7625,11 @@ export class MinecraftWorld implements World {
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);
-    const spawn = this.personalSpawn;
-    const respawn = spawn
-      ? `个人重生点：[${zhDimension(spawn.dimension)}] (${Math.round(spawn.x)}, ${Math.round(spawn.y)}, ${Math.round(spawn.z)})，来源 ${spawn.source}。`
-      : spawn === null ? '个人重生点已确认失效，重生落点由服务端决定。'
-        : '个人重生点尚未核实；未核实不表示没有重生点。';
     const anchorDue = this.snapshotBaseline === null
       || this.snapshotAnchorPending
       || now - this.lastSnapshotFullAt >= this.cfg.world.snapshotAnchorSec * 1000;
     const segs = [
       ...this.currentWorldSegments(snap),
-      { key: 'respawn' as const, text: respawn, cmp: respawn },
       { key: 'queue' as const, text: queue, cmp: queue },
       { key: 'goals' as const, text: goals, cmp: goals },
       { key: 'marks' as const, text: marks, cmp: marks },

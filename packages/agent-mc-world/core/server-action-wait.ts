@@ -24,6 +24,7 @@ export class ServerActionWait {
   observeUses(
     protocol: { write(name: string, params?: Record<string, unknown>): unknown; serializer?: { writable: boolean } },
     observation: (at: readonly number[]) => string | undefined,
+    onSent?: (at: readonly number[]) => void,
   ): () => void {
     const originalWrite = protocol.write;
     const guard = this;
@@ -35,7 +36,10 @@ export class ServerActionWait {
       const at = blockUse ? [Number(location.x), Number(location.y), Number(location.z)] : null;
       const before = at ? observation(at) : undefined;
       const result = originalWrite.call(this, name, params);
-      if (at && before !== undefined) guard.noteUse(at, Date.now(), before);
+      if (at && before !== undefined) {
+        guard.noteUse(at, Date.now(), before);
+        onSent?.(at);
+      }
       return result;
     };
     protocol.write = observedWrite;
