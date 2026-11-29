@@ -8,6 +8,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
 /** Player-like recovery for the configured companion, retaining the same native body and inventory. */
@@ -78,7 +79,9 @@ final class CompanionRespawn implements AutoCloseable {
             CompoundTag phase=maid.getPersistentData().getCompound(TAG);
             recovery.addProperty("eventId",phase.getString("eventId"));
             recovery.addProperty("readyAt",java.time.Instant.ofEpochMilli(phase.getLong("readyAt")).toString());
-            context.addProperty("nextStep","伙伴倒下后会在绑定玩家附近安全重生，保留原身份和装备。玩家离线或落点不安全时会等待。");
+            context.addProperty("nextStep",plugin.explicitUnifiedBody(maid.getUUID())
+                ?"托管伙伴会尝试在绑定玩家附近、或玩家离线时在原位置附近的安全地面重生。找不到安全地面时保留原身份、装备及重生记录。"
+                :"伙伴倒下后会在绑定玩家附近安全重生，保留原身份和装备。玩家离线或落点不安全时会等待。");
         }
         context.add("respawn",recovery);
     }
@@ -90,22 +93,37 @@ final class CompanionRespawn implements AutoCloseable {
             if(maid==null||!maid.isAlive()||maid.isRemoved()||!maid.getPersistentData().contains(TAG)||!plugin.configuredCompanionIdentity(maid))continue;
             CompoundTag phase=maid.getPersistentData().getCompound(TAG);
             if(System.currentTimeMillis()<phase.getLong("readyAt"))continue;
-            Player partner=Bukkit.getPlayer(maid.getOwnerUUID());
-            if(partner==null||!partner.isOnline()||partner.isDead()||partner.getGameMode()==org.bukkit.GameMode.SPECTATOR)continue;
+            UUID owner=maid.getOwnerUUID();
+            Player partner=Bukkit.getPlayer(owner);
+            if(partner!=null&&(!partner.isOnline()||partner.isDead()||partner.getGameMode()==org.bukkit.GameMode.SPECTATOR))continue;
+            if(partner==null&&!plugin.explicitUnifiedBody(maid.getUUID()))continue;
             try{
-                var landing=travel.recallLanding(partner);
-                if(!travel.transfer(maid,landing))continue;
+                // An explicitly hosted companion can belong to a service account
+                // that never spawns as a player. Recover on nearby loaded ground.
+                var landing=partner!=null?travel.recallLanding(partner):nearbyLoadedLanding(maid.getBukkitEntity().getLocation());
+                if(landing==null||!travel.transfer(maid,landing))continue;
                 EntityMaid arrived=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(maid.getUUID()));
-                if(arrived==null||!arrived.getOwnerUUID().equals(partner.getUniqueId()))continue;
+                if(arrived==null||!owner.equals(arrived.getOwnerUUID()))continue;
                 arrived.setHealth(arrived.getMaxHealth());arrived.clearFire();arrived.removeAllEffects();arrived.fallDistance=0;
                 arrived.setInvulnerable(phase.getBoolean("invulnerable"));arrived.setNoAi(phase.getBoolean("noAI"));
                 arrived.getPersistentData().remove(TAG);plugin.rememberResidenceDeparture(arrived);
                 Held ticket=held.remove(arrived.getUUID());if(ticket!=null)ticket.release(plugin);
-                partner.sendMessage("§a[伙伴重生] "+arrived.getName().getString()+" 已回到你身边，原身份和装备保持，可以继续冒险。");
+                if(partner!=null)partner.sendMessage("§a[伙伴重生] "+arrived.getName().getString()+" 已回到你身边，原身份和装备保持，可以继续冒险。");
                 plugin.getLogger().info("Companion respawn completed: maid="+arrived.getUUID()+" owner="+partner.getUniqueId()+" event="+phase.getString("eventId"));
             }catch(local.tlmcompat.core.CompatibilityException noLanding){/* Retain this original body and retry when the partner has a safe landing. */}
             catch(RuntimeException unavailable){warn(unavailable);}
         }
+    }
+    private static Location nearbyLoadedLanding(Location original){
+        Location centre=original.toCenterLocation();
+        centre.setY(original.getBlockY());
+        for(int drop=0;drop<=4;drop++){
+            if(NativeMaidOwnerTravel.safeBlock(centre))return centre;
+            Location nearby=NativeMaidOwnerTravel.safe(centre);
+            if(nearby!=null)return nearby;
+            centre.subtract(0,1,0);
+        }
+        return null;
     }
     private void warn(RuntimeException error){long now=System.currentTimeMillis();if(now-lastWarning>=30000){lastWarning=now;plugin.getLogger().warning("Companion respawn retained for retry: "+error.getClass().getSimpleName());}}
     @Override public void close(){NeoForge.EVENT_BUS.unregister(death);NeoForge.EVENT_BUS.unregister(maidDeath);held.values().forEach(h->h.release(plugin));held.clear();}
