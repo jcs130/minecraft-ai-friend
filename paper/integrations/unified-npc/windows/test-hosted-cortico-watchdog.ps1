@@ -145,7 +145,34 @@ try {
     $null = Invoke-RecoveryTick $config
     Expect (Read-Json $status).state 'operator_paused'
     Expect $script:starts 1
-    'Hosted Cortico watchdog: adoption, health, process/lease identity, safe restart and operator pause passed.'
+    $locked = Join-Path $work 'locked-heartbeat.json'
+    foreach ($changed in @($false, $true)) {
+        [IO.File]::WriteAllText($locked, 'previous')
+        $script:contentionReader = [IO.File]::Open($locked, 'Open', 'Read', 'ReadWrite')
+        $script:contentionRetries = 0
+        function Start-Sleep($Milliseconds) {
+            Expect $Milliseconds 75
+            $script:contentionRetries++
+            $script:contentionReader.Dispose()
+            if ($changed) { [IO.File]::WriteAllText($locked, 'other owner') }
+        }
+        try {
+            if ($changed) {
+                $reason = $null
+                try { Write-Atomic $locked 'updated' 'previous' } catch { $reason = $_.Exception.Message }
+                Expect $reason 'Coordination file changed'
+                Expect ([IO.File]::ReadAllText($locked)) 'other owner'
+            } else {
+                Write-Atomic $locked 'updated' 'previous'
+                Expect ([IO.File]::ReadAllText($locked)) 'updated'
+            }
+            Expect $script:contentionRetries 1
+        } finally {
+            $script:contentionReader.Dispose()
+            Remove-Item -LiteralPath Function:Start-Sleep
+        }
+    }
+    'Hosted Cortico watchdog: adoption, health, process/lease identity, safe restart, operator pause and Windows sharing conflicts passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($work)
     if ([IO.Path]::GetDirectoryName($resolved) -ieq $temp.TrimEnd('\','/') -and

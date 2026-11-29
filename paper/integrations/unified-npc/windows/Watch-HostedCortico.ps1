@@ -59,11 +59,25 @@ function Write-Atomic([string]$Path, [string]$Text, $Prior) {
     $tmp = "$Path.$PID.$([guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.File]::WriteAllText($tmp, $Text)
-        if ($null -eq $Prior) {
-            [IO.File]::Move($tmp, $Path)
-        } else {
-            if ([IO.File]::ReadAllText($Path) -cne $Prior) { throw 'Coordination file changed' }
-            [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        # The resident service and the web console read these records independently.
+        # Windows readers can hold a handle that disallows an atomic replacement.
+        $until = [DateTimeOffset]::UtcNow.AddSeconds(2)
+        while ($true) {
+            try {
+                if ($null -eq $Prior) {
+                    [IO.File]::Move($tmp, $Path)
+                } else {
+                    if ([IO.File]::ReadAllText($Path) -cne $Prior) { throw 'Coordination file changed' }
+                    [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+                }
+                break
+            } catch {
+                $cause = $_.Exception
+                while ($cause.InnerException) { $cause = $cause.InnerException }
+                if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin @(32,33) -or
+                    [DateTimeOffset]::UtcNow -ge $until) { throw }
+                Start-Sleep -Milliseconds 75
+            }
         }
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
