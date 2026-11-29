@@ -791,15 +791,21 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         let evidence: string = preference.evidence;
         let walk = call.walkOnly === true || !permitsTerrain || preference.walkOnly;
         let fallbackUsed = false;
+        let failedWalk: { signature: string; error: SkillBlocked } | undefined;
         for (;;) {
           checkAbort(ctx);
           let probes = walk ? walkProbes : travelContext.probeRoutes?.(at, goal) ?? null;
           const freshPreference = !walk ? preferExistingRoute(probes) : null;
           if (freshPreference?.evidence === 'complete' || freshPreference?.evidence === 'partial') {
-            // A chunk or obstacle can change while the first attempt settles.
-            // Fresh existing-route evidence takes priority over the old failure.
-            walk = true; walkProbes = probes?.filter(p => p.profile === 'walk') ?? null; probes = walkProbes;
-            evidence = 'existing-route-refreshed';
+            const nextWalk = probes?.find(probe => probe.profile === 'walk');
+            if (failedWalk && nextWalk?.routeSignature === failedWalk.signature) {
+              const configured = probes?.find(probe => probe.profile === 'style');
+              if (configured?.status !== 'complete' || !configured.routeSignature
+                || configured.routeSignature === failedWalk.signature) throw failedWalk.error;
+            } else {
+              walk = true; walkProbes = nextWalk ? [nextWalk] : null; probes = walkProbes;
+              evidence = 'existing-route-refreshed';
+            }
           }
           if (!walk) configuredLegs += 1;
           const planning = { ...travelContext, probeRoutes: () => probes };
@@ -839,6 +845,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               && (travelContext.probeRoutes?.(at, goal)?.some(p => (p.profile === 'style' || p.profile === 'dig') && p.status === 'complete') ?? false);
             if (!noPathError && !provenTerrain) throw error;
             checkAbort(ctx);
+            const signature = walkProbes?.[0]?.routeSignature;
+            if (signature) failedWalk = { signature, error };
             walk = false;
             fallbackUsed = true;
             evidence = noPathError ? 'execution-no-path' : 'configured-route-proven';

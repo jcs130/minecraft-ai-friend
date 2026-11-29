@@ -77,4 +77,28 @@ describe('configured navigation capability disclosure', () => {
     expect(bridge.probeRoutes({ x: 10, y: 64, z: 0 }, undefined, ['walk', 'walk'])?.map(p => p.profile)).toEqual(['walk']);
     expect(profiles).toEqual([false]); expect(bot.pathfinder.movements.canDig).toBe(true);
   });
+
+  it('distinguishes complete paths by origin, ordered waypoints and native actions', () => {
+    const registry = createRequire(import.meta.url)('minecraft-data')('1.21.1');
+    const move = { x:1, y:64, z:0, parkour:false, toBreak:[] as Vec3[], toPlace:[] as object[] };
+    let status = 'success';
+    const bot = { registry, entity:{ position:new Vec3(.5,64,.5) }, inventory:{items:()=>[]},
+      blockAt:()=>null, entities:{}, pathfinder:{
+        *getPathFromTo() { yield {result:{status, path:[move,{x:2,y:64,z:0}]}}; },
+      } } as unknown as Bot;
+    class FixtureBridge extends Bridge { attach() { this._bot = bot; } }
+    const bridge = new FixtureBridge({host:'fixture.test',port:25565,username:'offline',version:'1.21.1',viewerPort:0,
+      log:nullLogger(),onSnapshot(){},onEvent(){},onMessage(){}} as never);
+    bridge.attach();
+    const signature = () => bridge.probeRoutes({x:2,y:64,z:0}, undefined, ['walk'])![0].routeSignature;
+    const original = signature();
+    expect(original).toMatch(/^[0-9a-f]{64}$/);
+    expect(signature()).toBe(original);
+    move.z = 1; expect(signature()).not.toBe(original); move.z = 0;
+    move.parkour = true; expect(signature()).not.toBe(original); move.parkour = false;
+    move.toBreak.push(new Vec3(1,64,0)); expect(signature()).not.toBe(original); move.toBreak = [];
+    move.toPlace.push({x:1,y:64,z:0,useOne:true}); expect(signature()).not.toBe(original); move.toPlace = [];
+    bot.entity.position.x = 1.5; expect(signature()).not.toBe(original);
+    status = 'timeout'; expect(signature()).toBeUndefined();
+  });
 });

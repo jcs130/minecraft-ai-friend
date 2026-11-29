@@ -30,6 +30,8 @@ export interface RouteProbe {
   profile: 'style' | 'dig' | 'walk';
   status: 'complete' | 'partial' | 'noPath' | 'timeout';
   steps: number;
+  /** Start cell and ordered native moves/actions for a complete, nonempty probe. */
+  routeSignature?: string;
   /** 要垫的方块数 */
   place: number;
   /** 开门、开栅栏门等右键动作次数，不消耗垫脚方块。 */
