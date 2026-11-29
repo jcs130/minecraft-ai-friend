@@ -246,6 +246,11 @@ export class MinecraftServerManager {
     return this.activeServerDir ?? this.opts.serverDir();
   }
 
+  /** The save directory of our own live process. A configured directory may belong to an unrelated server. */
+  ownedDirectory(): string | null {
+    return this.proc?.pid ? this.activeServerDir : null;
+  }
+
   async state(): Promise<MinecraftServerState> {
     const serverDir = this.directory();
     return {
