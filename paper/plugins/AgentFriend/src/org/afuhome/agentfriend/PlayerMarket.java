@@ -223,7 +223,15 @@ final class PlayerMarket implements Listener {
     private void open(Player p,boolean mine,int page){
         var rows=visible(p,mine);int pages=Math.max(1,(rows.size()+35)/36);page=Math.max(1,Math.min(page,pages));var shown=rows.subList((page-1)*36,Math.min(page*36,rows.size()));
         Inventory inv=Bukkit.createInventory(null,45,(mine?"我的挂单":"玩家交易行")+" · "+page+"/"+pages);for(int i=0;i<shown.size();i++)inv.setItem(i,preview(shown.get(i)));
-        inv.setItem(36,icon(Material.ARROW,"上一页"));inv.setItem(37,icon(Material.CHEST,"我的挂单 / 在售商品"));inv.setItem(38,icon(Material.PAPER,"上架主手整组物品","点击设置总价，再确认；不会直接移走物品"));inv.setItem(40,icon(Material.GOLD_INGOT,"领取成交收益","离线收益保留，重复点击不会多领"));inv.setItem(42,icon(Material.ENDER_CHEST,"个人箱取货"));inv.setItem(43,icon(Material.EMERALD,"返回金币商城"));inv.setItem(44,icon(Material.ARROW,"下一页"));
+        if(shown.isEmpty())inv.setItem(13,icon(Material.BOOK,mine?"暂无个人挂单":"暂无在售商品",
+                "手持要出售的物品，再选择下方的上架按钮"));
+        if(page>1)inv.setItem(36,icon(Material.ARROW,"上一页"));
+        inv.setItem(37,icon(Material.CHEST,mine?"浏览在售商品":"我的挂单","查看商品、下架或核对成交"));
+        inv.setItem(38,icon(Material.PAPER,"上架主手物品","当前主手整组上架；先设置总价，再确认"));
+        inv.setItem(40,icon(Material.GOLD_INGOT,"领取成交金币","卖出后的收益可在这里领取"));
+        inv.setItem(42,icon(Material.ENDER_CHEST,"取货 · 个人箱","打开个人箱第 1 页；消耗 2 魔力"));
+        inv.setItem(43,icon(Material.EMERALD,"返回金币商城"));
+        if(page<pages)inv.setItem(44,icon(Material.ARROW,"下一页"));
         menus.put(inv,new Menu(p.getUniqueId(),mine?"mine":"list",List.copyOf(shown),page,0,""));p.openInventory(inv);
     }
     private void draft(Player p,long price,String expected){
@@ -240,7 +248,7 @@ final class PlayerMarket implements Listener {
     @EventHandler(priority=EventPriority.HIGHEST) public void click(InventoryClickEvent e){
         if(locked.contains(e.getWhoClicked().getUniqueId()))e.setCancelled(true);
         var m=menus.get(e.getView().getTopInventory());if(m==null)return;e.setCancelled(true);if(!(e.getWhoClicked() instanceof Player p)||!m.owner.equals(p.getUniqueId()))return;
-        int s=e.getRawSlot();if(s<0||s>=e.getView().getTopInventory().getSize())return;
+        int s=e.getRawSlot();if(s<0||s>=e.getView().getTopInventory().getSize()||e.getCurrentItem()==null)return;
         menus.put(e.getView().getTopInventory(),new Menu(m.owner,"busy",List.of(),1,0,""));if(m.kind.equals("busy"))return;
         Bukkit.getScheduler().runTask(plugin,()->{if(!p.isOnline())return;try{
             if(m.kind.equals("list")||m.kind.equals("mine")){

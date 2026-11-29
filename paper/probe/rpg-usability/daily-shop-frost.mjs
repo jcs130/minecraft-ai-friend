@@ -132,24 +132,25 @@ async function daily(first, second) {
     check('synthetic balances are available from the native wallet', starting.every(value => value >= 900));
     const invalid = await buy(first, wanted.offerId, 2);
     check('daily gear cannot be purchased in a larger quantity', !invalid.success && invalid.reason === 'invalid_offer_or_quantity');
-    const old = await open(second, '/mycli trade shop menu', /金币商城/);
-    check('native chest menu shows six featured gear slots and a refresh button', old.slots.slice(28, 34).every(Boolean)
-        && old.slots[35]?.name === 'clock');
-    const confirmation = await click(second, 28, /确认购买/);
+    await open(second, '/mycli trade shop menu', /金币商城.*常用补给/);
+    const shelf = await click(second, 7, /金币商城.*每日精选/);
+    check('daily category shows six featured gear slots and a refresh button', shelf.slots.slice(9, 15).every(Boolean)
+        && shelf.slots[35]?.name === 'clock');
+    const confirmation = await click(second, 9, /确认购买/);
     check('daily preview uses the exact item and one-piece confirmation', confirmation.slots[4]?.name === wanted.item.id.slice(10)
         && !confirmation.slots[12] && !confirmation.slots[14]);
     const won = await buy(first, wanted.offerId);
     check('one purchase debits the quoted amount and queues the exact enchanted item', won.success && won.spent === wanted.unitPrice
         && won.item.componentHash === wanted.item.componentHash && won.stock === 0 && won.currency === '金币'
         && starting[0] - await gold(first) === wanted.unitPrice);
-    const updated = await click(second, 16, /金币商城/);
+    const updated = await click(second, 16, /金币商城.*每日精选/);
     check('stale native confirmation cannot buy a different item or spend money', await gold(second) === starting[1]
         && second.lines.some(line => line.includes('[shop_sold_out]')));
     const duplicate = await buy(second, wanted.offerId);
     check('duplicate purchase reports sold out with a corrective query', duplicate.reason === 'shop_sold_out'
         && duplicate.spent === 0 && duplicate.nextCommand === '/mycli trade shop list daily');
     check('sold items are removed from all listings', (await list(first)).items.length === 5);
-    const liveSlot = 28 + items.indexOf(menuItem) - 1;
+    const liveSlot = 9 + items.indexOf(menuItem) - 1;
     check('another player can see the next offer in the still-open shop', updated.slots[liveSlot]?.name === menuItem.item.id.slice(10));
     const otherPurchase = await buy(first, menuItem.offerId);
     check('an open native shelf removes a sold item immediately', otherPurchase.success

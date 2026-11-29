@@ -53,7 +53,12 @@ try{
   check('another buyer still cannot take reserved listing',!(await market(b,'buy '+saved.failedListing)).success);
  }else{
   const b=await connect('b'),c=await connect('c');await fund(b,200);await fund(c,200);const a0=await gold(a),b0=await gold(b),c0=await gold(c);
-  const menu=await open(a,'/mycli trade shop menu',/金币商城/);check('gold shop exposes player market',menu.slots[43]?.name==='chest_minecart');await click(a,43,/玩家交易行/);check('market uses native container with listing controls',a.currentWindow.inventoryStart===45&&a.currentWindow.slots[38]?.name==='paper');await close(a);
+  const menu=await open(a,'/mycli trade shop menu',/金币商城/);check('gold shop exposes player market',menu.slots[43]?.name==='chest_minecart');
+  await click(a,43,/玩家交易行/);
+  check('market uses native container with listing controls',a.currentWindow.inventoryStart===45&&a.currentWindow.slots[38]?.name==='paper');
+  const mine=await click(a,37,/我的挂单/);
+  check('empty personal listings show a hint without offering invalid page controls',mine.slots[13]?.name==='book'&&!mine.slots[36]&&!mine.slots[44]);
+  await click(a,37,/玩家交易行/);await close(a);
   await hand(a,'diamond_sword[minecraft:custom_name=\'{"text":"QA market sword"}\',minecraft:enchantments={levels:{"minecraft:sharpness":3}},minecraft:damage=17]');
   const q=await market(a,'sell 25');check('sell produces confirmation without removing item',q.success&&a.inventory.slots[36]?.name==='diamond_sword');
   const originalComponents=JSON.stringify(a.inventory.slots[36].components);
