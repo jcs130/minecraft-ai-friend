@@ -51,9 +51,31 @@ final class ArenaEconomy implements Listener {
             "冒险者铁盔", "冒险者胸甲", "冒险者护腿", "冒险者矿镐", "冒险者战斧", "远征盾",
             "潮汐探路冠", "回廊踏影靴", "赤铜纹战盾", "踏影铁靴",
             "铜纹守护甲", "机关弩", "深渊破壁斧", "赤铜柄·闪现匕首", "寒霜剑");
-    private record Offer(String id, Material material, int count, int price, ItemStack featuredItem) {
-        Offer(String id, Material material, int count, int price) { this(id, material, count, price, null); }
-        Offer(DailyShop.Entry entry) { this(entry.id(), entry.item().getType(), 1, entry.price(), entry.item()); }
+    private enum ShopSection {
+        SUPPLIES(1, Material.BREAD, "常用补给", "食物、箭矢、照明与用水"),
+        GEAR(3, Material.ANVIL, "武器与护甲", "近战、远程、盾牌和护甲"),
+        BUILDING(5, Material.BRICKS, "建造与工具", "方块、梯子、箱子和工作台"),
+        DAILY(7, Material.CLOCK, "每日精选", "每日零点（北京时间）刷新；每件全服限购一次");
+
+        final int slot;
+        final Material icon;
+        final String title;
+        final String hint;
+
+        ShopSection(int slot, Material icon, String title, String hint) {
+            this.slot = slot;
+            this.icon = icon;
+            this.title = title;
+            this.hint = hint;
+        }
+    }
+    private record Offer(String id, Material material, int count, int price, ShopSection section, ItemStack featuredItem) {
+        Offer(String id, Material material, int count, int price, ShopSection section) {
+            this(id, material, count, price, section, null);
+        }
+        Offer(DailyShop.Entry entry) {
+            this(entry.id(), entry.item().getType(), 1, entry.price(), ShopSection.DAILY, entry.item());
+        }
         boolean daily() { return featuredItem != null; }
         int maxQuantity() { return Math.min(16, material.getMaxStackSize() / count); }
         ItemStack stack(int quantity) {
@@ -66,9 +88,9 @@ final class ArenaEconomy implements Listener {
         Candidate(boolean stash,int slot){this(stash,slot,null);}
     }
     private record Menu(UUID owner, String kind, int page, List<Candidate> candidates, String quoteId,
-                        Map<Integer, String> offersBySlot) {
+                        Map<Integer, String> offersBySlot, ShopSection section) {
         Menu(UUID owner, String kind, int page, List<Candidate> candidates, String quoteId) {
-            this(owner, kind, page, candidates, quoteId, Map.of());
+            this(owner, kind, page, candidates, quoteId, Map.of(), ShopSection.SUPPLIES);
         }
     }
     private record ShopStock(DailyShop.Shelf shelf, String unavailableReason) {
@@ -81,35 +103,35 @@ final class ArenaEconomy implements Listener {
         }
     }
     private static final List<Offer> OFFERS = List.of(
-            new Offer("iron_helmet", Material.IRON_HELMET, 1, 8),
-            new Offer("iron_chestplate", Material.IRON_CHESTPLATE, 1, 14),
-            new Offer("iron_leggings", Material.IRON_LEGGINGS, 1, 12),
-            new Offer("iron_boots", Material.IRON_BOOTS, 1, 8),
-            new Offer("iron_sword", Material.IRON_SWORD, 1, 12),
-            new Offer("iron_axe", Material.IRON_AXE, 1, 12),
-            new Offer("bow", Material.BOW, 1, 12),
-            new Offer("crossbow", Material.CROSSBOW, 1, 14),
-            new Offer("shield", Material.SHIELD, 1, 7),
-            new Offer("arrows", Material.ARROW, 16, 3),
-            new Offer("arrows_stack", Material.ARROW, 64, 12),
-            new Offer("spectral_arrows", Material.SPECTRAL_ARROW, 16, 9),
-            new Offer("food", Material.COOKED_BEEF, 8, 4),
-            new Offer("golden_carrots", Material.GOLDEN_CARROT, 8, 14),
-            new Offer("golden_apple", Material.GOLDEN_APPLE, 1, 10),
-            new Offer("diamond_sword", Material.DIAMOND_SWORD, 1, 38),
-            new Offer("diamond_helmet", Material.DIAMOND_HELMET, 1, 34),
-            new Offer("diamond_chestplate", Material.DIAMOND_CHESTPLATE, 1, 52),
-            new Offer("diamond_leggings", Material.DIAMOND_LEGGINGS, 1, 46),
-            new Offer("diamond_boots", Material.DIAMOND_BOOTS, 1, 34),
-            new Offer("torches", Material.TORCH, 32, 4),
+            new Offer("iron_helmet", Material.IRON_HELMET, 1, 8, ShopSection.GEAR),
+            new Offer("iron_chestplate", Material.IRON_CHESTPLATE, 1, 14, ShopSection.GEAR),
+            new Offer("iron_leggings", Material.IRON_LEGGINGS, 1, 12, ShopSection.GEAR),
+            new Offer("iron_boots", Material.IRON_BOOTS, 1, 8, ShopSection.GEAR),
+            new Offer("iron_sword", Material.IRON_SWORD, 1, 12, ShopSection.GEAR),
+            new Offer("iron_axe", Material.IRON_AXE, 1, 12, ShopSection.GEAR),
+            new Offer("bow", Material.BOW, 1, 12, ShopSection.GEAR),
+            new Offer("crossbow", Material.CROSSBOW, 1, 14, ShopSection.GEAR),
+            new Offer("shield", Material.SHIELD, 1, 7, ShopSection.GEAR),
+            new Offer("arrows", Material.ARROW, 16, 3, ShopSection.SUPPLIES),
+            new Offer("arrows_stack", Material.ARROW, 64, 12, ShopSection.SUPPLIES),
+            new Offer("spectral_arrows", Material.SPECTRAL_ARROW, 16, 9, ShopSection.SUPPLIES),
+            new Offer("food", Material.COOKED_BEEF, 8, 4, ShopSection.SUPPLIES),
+            new Offer("golden_carrots", Material.GOLDEN_CARROT, 8, 14, ShopSection.SUPPLIES),
+            new Offer("golden_apple", Material.GOLDEN_APPLE, 1, 10, ShopSection.SUPPLIES),
+            new Offer("diamond_sword", Material.DIAMOND_SWORD, 1, 38, ShopSection.GEAR),
+            new Offer("diamond_helmet", Material.DIAMOND_HELMET, 1, 34, ShopSection.GEAR),
+            new Offer("diamond_chestplate", Material.DIAMOND_CHESTPLATE, 1, 52, ShopSection.GEAR),
+            new Offer("diamond_leggings", Material.DIAMOND_LEGGINGS, 1, 46, ShopSection.GEAR),
+            new Offer("diamond_boots", Material.DIAMOND_BOOTS, 1, 34, ShopSection.GEAR),
+            new Offer("torches", Material.TORCH, 32, 4, ShopSection.SUPPLIES),
             // Keep bought wood above the existing wooden-gear resale value, including crafted sticks.
-            new Offer("planks", Material.OAK_PLANKS, 32, 64),
-            new Offer("cobblestone", Material.COBBLESTONE, 32, 2),
-            new Offer("glass", Material.GLASS, 16, 4),
-            new Offer("ladders", Material.LADDER, 16, 3),
-            new Offer("chest", Material.CHEST, 1, 3),
-            new Offer("crafting_table", Material.CRAFTING_TABLE, 1, 1),
-            new Offer("water_bucket", Material.WATER_BUCKET, 1, 5));
+            new Offer("planks", Material.OAK_PLANKS, 32, 64, ShopSection.BUILDING),
+            new Offer("cobblestone", Material.COBBLESTONE, 32, 2, ShopSection.BUILDING),
+            new Offer("glass", Material.GLASS, 16, 4, ShopSection.BUILDING),
+            new Offer("ladders", Material.LADDER, 16, 3, ShopSection.BUILDING),
+            new Offer("chest", Material.CHEST, 1, 3, ShopSection.BUILDING),
+            new Offer("crafting_table", Material.CRAFTING_TABLE, 1, 1, ShopSection.BUILDING),
+            new Offer("water_bucket", Material.WATER_BUCKET, 1, 5, ShopSection.SUPPLIES));
 
     private final AgentFriendPlugin plugin;
     static List<String> offerIds(){return OFFERS.stream().map(Offer::id).toList();}
@@ -188,28 +210,33 @@ final class ArenaEconomy implements Listener {
     }
 
     void openShopMenu(Player player) {
-        ShopStock stock = stock();
-        List<Offer> featured = stock.featured();
-        Inventory inv = Bukkit.createInventory(null, 45, "金币商城 · 补给与每日装备");
+        openShopMenu(player, ShopSection.SUPPLIES);
+    }
+
+    private void openShopMenu(Player player, ShopSection section) {
+        ShopStock stock = section == ShopSection.DAILY ? stock() : null;
+        List<Offer> offers = section == ShopSection.DAILY ? stock.featured()
+                : OFFERS.stream().filter(offer -> offer.section() == section).toList();
+        Inventory inv = Bukkit.createInventory(null, 45, "金币商城 · " + section.title);
+        for (ShopSection tab : ShopSection.values()) {
+            String title = tab == section ? "当前分类 · " + tab.title : tab.title;
+            inv.setItem(tab.slot, icon(tab.icon, title, tab.hint));
+        }
         Map<Integer, String> offersBySlot = new LinkedHashMap<>();
-        int slot = 0;
-        for (Offer offer : OFFERS) {
+        int slot = 9;
+        for (Offer offer : offers) {
             inv.setItem(slot, shopIcon(offer, stock));
             offersBySlot.put(slot++, offer.id());
         }
-        for (Offer offer : featured) {
-            inv.setItem(slot, shopIcon(offer, stock));
-            offersBySlot.put(slot++, offer.id());
-        }
-        if (nativeRpg.selected()) showDailyStock(inv, stock.shelf() == null ? -1 : featured.size());
-        inv.setItem(36, icon(Material.HOPPER, "卖出多余装备", "逐件报价后确认；不收绑定、穿戴和当前手持装备"));
-        inv.setItem(38, icon(Material.CHEST, "取货 / 整理个人箱", "540格；成功远程开箱2魔力；物资满时仍保存在箱中"));
+        if (stock != null) showDailyStock(inv, stock.shelf() == null ? -1 : offers.size());
+        inv.setItem(36, icon(Material.HOPPER, "卖装备", "逐件报价后确认；不收绑定、穿戴和当前手持装备"));
+        inv.setItem(38, icon(Material.CHEST, "取货 · 个人箱", "购买品送入个人箱；远程开箱消耗 2 魔力"));
         JsonObject bank=nativeRpg.selected()?nativeRpg.recyclingState(player):null;
         inv.setItem(40, icon(Material.GOLD_INGOT, "金币：" + (bank==null?balance(player.getUniqueId()):EconomyPresentation.balance(bank)), "与任务、公会、回收共用；点击查询"));
         inv.setItem(42, icon(Material.EMERALD_BLOCK, "村民以物易物", "需要前往商人身边；与金币商城分别结算"));
         inv.setItem(43, icon(Material.CHEST_MINECART, "玩家交易行", "玩家间金币买卖，保留附魔耐久；商品送个人箱"));
-        inv.setItem(44, icon(Material.BARRIER, "关闭", "不会购买或卖出任何物品"));
-        menus.put(inv, new Menu(player.getUniqueId(), "shop", 0, List.of(), null, Map.copyOf(offersBySlot)));
+        inv.setItem(44, icon(Material.BARRIER, "关闭", ""));
+        menus.put(inv, new Menu(player.getUniqueId(), "shop", 0, List.of(), null, Map.copyOf(offersBySlot), section));
         player.openInventory(inv);
     }
 
@@ -271,10 +298,10 @@ final class ArenaEconomy implements Listener {
 
     void openRecycleMenu(Player player) { openRecycleMenu(player, 0); }
 
-    private void openBuyMenu(Player player,String id,int requested){
+    private void openBuyMenu(Player player,String id,int requested,ShopSection section){
         Offer offer = shopOffer(player, id);
         if (offer == null) {
-            openShopMenu(player);
+            openShopMenu(player, section);
             return;
         }
         int max=offer.maxQuantity();
@@ -286,7 +313,7 @@ final class ArenaEconomy implements Listener {
         inv.setItem(13,icon(Material.GOLD_INGOT,"共 "+count+" 份 / "+(offer.count()*count)+" 件","总价 "+(offer.price()*count)+" 金币；不耗魔力"));
         if(max>1)inv.setItem(14,icon(Material.ARROW,"增加一份","每份 "+offer.count()+" 件；最多 "+max+" 份"));
         inv.setItem(16,icon(Material.LIME_WOOL,"确认购买","商品送入个人箱；背包满也不会掉在地上"));
-        menus.put(inv,new Menu(player.getUniqueId(),"buy",count,List.of(),id));
+        menus.put(inv,new Menu(player.getUniqueId(),"buy",count,List.of(),id,Map.of(),section));
         player.openInventory(inv);
     }
 
@@ -319,10 +346,17 @@ final class ArenaEconomy implements Listener {
         int slot = event.getRawSlot();
         if (slot < 0 || slot >= event.getView().getTopInventory().getSize()) return;
         if (menu.kind().equals("shop")) {
+            for (ShopSection tab : ShopSection.values()) {
+                if (tab.slot == slot) {
+                    if (tab != menu.section()) Bukkit.getScheduler().runTask(plugin, () -> openShopMenu(player, tab));
+                    return;
+                }
+            }
             String id = menu.offersBySlot().get(slot);
             if (id != null && event.getCurrentItem() != null)
-                Bukkit.getScheduler().runTask(plugin, () -> withReplyMode(true, () -> openBuyMenu(player,id,1)));
-            else if (slot == 35 && nativeRpg.selected()) Bukkit.getScheduler().runTask(plugin, () -> openShopMenu(player));
+                Bukkit.getScheduler().runTask(plugin, () -> withReplyMode(true, () -> openBuyMenu(player,id,1,menu.section())));
+            else if (slot == 35 && menu.section() == ShopSection.DAILY)
+                Bukkit.getScheduler().runTask(plugin, () -> openShopMenu(player, menu.section()));
             else if (slot == 36) Bukkit.getScheduler().runTask(plugin, () -> openRecycleMenu(player, 0));
             else if (slot == 38) Bukkit.getScheduler().runTask(plugin, () -> dungeon.command(player,new String[]{"arena","stash","page","1"}));
             else if (slot == 42) Bukkit.getScheduler().runTask(plugin, () -> dungeon.openLegacyMerchant(player));
@@ -330,16 +364,16 @@ final class ArenaEconomy implements Listener {
             else if (slot == 40) withReplyMode(true,()->wallet(player));
             else if (slot == 44) Bukkit.getScheduler().runTask(plugin,()->player.closeInventory());
         } else if(menu.kind().equals("buy")) {
-            if(slot==10)Bukkit.getScheduler().runTask(plugin,()->openShopMenu(player));
+            if(slot==10)Bukkit.getScheduler().runTask(plugin,()->openShopMenu(player,menu.section()));
             else if((slot==12||slot==14)&&event.getCurrentItem()!=null)Bukkit.getScheduler().runTask(plugin,
-                    ()->withReplyMode(true,()->openBuyMenu(player,menu.quoteId(),menu.page()+(slot==14?1:-1))));
+                    ()->withReplyMode(true,()->openBuyMenu(player,menu.quoteId(),menu.page()+(slot==14?1:-1),menu.section())));
             else if(slot==16){
                 // Consume this exact confirmation before touching the bank: duplicate clicks do not buy twice.
                 menus.put(event.getView().getTopInventory(),new Menu(menu.owner(),"busy",0,List.of(),null));
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     if (!player.isOnline()) return;
                     withReplyMode(true, () -> buy(player, new String[]{"arena", "shop", "buy", menu.quoteId(), Integer.toString(menu.page())}));
-                    if (player.getOpenInventory().getTopInventory() == event.getView().getTopInventory()) openShopMenu(player);
+                    if (player.getOpenInventory().getTopInventory() == event.getView().getTopInventory()) openShopMenu(player, menu.section());
                 });
             }
         } else if (menu.kind().equals("recycle")) {

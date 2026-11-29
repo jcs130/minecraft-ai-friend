@@ -64,12 +64,27 @@ try{
    const s=await ask('/mycli trade shop list');check('concise Chinese shop exposes supplies and executable next step',s.includes('火把')&&s.includes('torches')&&s.includes('trade shop buy')&&!s.includes('serializedItemBase64')&&!s.includes('MC_ARENA_ECONOMY'));
    check('browsing never spends money',await wallet()===before);
    const old=await json('/mycli arena shop list');check('legacy arena JSON remains compatible',old.action==='shop_list'&&old.item.serializedItemBase64&&old.currency==='金币');
-   const help=await ask('/mycli trade recycle quote --help');check('help documents source slots and 30 second quote',help.includes('quote')&&help.includes('30秒'));
-   await open('/mycli menu',/罗盘|技能/);check('compass has a direct gold shop button',bot.currentWindow.slots[30]?.name==='gold_ingot');
-   await click(30,/金币商城/);check('shop uses a native 45 slot inventory',bot.currentWindow.inventoryStart===45);
-   const itemSlot=bot.currentWindow.slots.findIndex(i=>i?.name==='torch');assert(itemSlot>=0&&itemSlot<27);
+   const help=await ask('/mycli trade recycle quote --help');check('help documents source slots and the current quote lifetime',help.includes('quote')&&help.includes('300秒'));
+   await open('/mycli menu',/冒险大厅/);
+   check('compass exposes trading from its main page',bot.currentWindow.slots[19]?.name==='gold_ingot');
+   await click(19,/商城与交易|商城/);
+   await click(10,/金币商城.*常用补给/);
+   check('shop uses a native 45 slot inventory with four categories and checkout shortcuts',
+     bot.currentWindow.inventoryStart===45&&bot.currentWindow.slots[1]?.name==='bread'
+     &&bot.currentWindow.slots[3]?.name==='anvil'&&bot.currentWindow.slots[5]?.name==='bricks'
+     &&bot.currentWindow.slots[7]?.name==='clock'&&bot.currentWindow.slots[36]?.name==='hopper'
+     &&bot.currentWindow.slots[38]?.name==='chest'&&bot.currentWindow.slots[43]?.name==='chest_minecart');
+   await click(3,/金币商城.*武器与护甲/);
+   check('equipment tab has weapons and armor, while excluding supplies',bot.currentWindow.slots.slice(9,35).some(i=>i?.name==='iron_sword')
+     &&bot.currentWindow.slots.slice(9,35).some(i=>i?.name==='iron_helmet')&&!bot.currentWindow.slots.slice(9,35).some(i=>i?.name==='torch'));
+   await click(5,/金币商城.*建造与工具/);
+   const blockSlot=bot.currentWindow.slots.slice(0,35).findIndex(i=>i?.name==='cobblestone');
+   assert(blockSlot>=9);await click(blockSlot,/确认购买/);await click(10,/金币商城.*建造与工具/);
+   check('cancel returns to the original category without spending',await wallet()===before);
+   await click(1,/金币商城.*常用补给/);
+   const itemSlot=bot.currentWindow.slots.slice(0,35).findIndex(i=>i?.name==='torch');assert(itemSlot>=9);
    await click(itemSlot,/确认购买/);check('selecting an item opens confirmation without spending',await wallet()===before);
-   await click(10,/金币商城/);check('canceling purchase preserves money',await wallet()===before);
+   await click(10,/金币商城.*常用补给/);check('canceling purchase preserves money',await wallet()===before);
    await click(itemSlot,/确认购买/);const at=bot.lines.length;
    const originalWrite=bot._client.write;let confirmationPackets=0;
    bot._client.write=function(name,packet){
@@ -112,7 +127,8 @@ try{
    await until(()=>bot.lines.slice(confirmedAt).some(s=>s.includes('回收成功')),'GUI sale confirmation');
    check('native recycling confirmation shares real bank settlement',!bagItem(9)&&await wallet()>menuBefore);await close();
    await rc('qduse fullbag '+bot.username);const full=await ask('/mycli inventory');
-   check('full bag feedback explains safe deposit and sell-to-buy loop',full.includes('putslot')&&full.includes('trade recycle list')&&full.includes('trade shop list')&&full.includes('不会自动丢弃'));
+   check('full bag feedback gives the current deposit route and a storage summary',
+     full.includes('inventory_full')&&full.includes('/mycli inventory store')&&full.includes('查看个人箱汇总')&&full.includes('--dry-run'));
    const fullBalance=await wallet();const fullBuy=await json('/mycli trade shop buy chest --json');
    const fullAfter=await wallet();report.fullPurchase={success:fullBuy.success,reason:fullBuy.reason,pending:fullBuy.pending,pendingCount:fullBuy.pendingCount,spent:fullBuy.spent,before:fullBalance,after:fullAfter};
    check('full inventory purchase is queued and charged exactly once',fullBuy.success&&fullBuy.pendingCount>0&&fullBuy.spent===3&&fullAfter===fullBalance-3);
