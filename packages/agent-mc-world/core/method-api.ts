@@ -16,19 +16,21 @@ const SDK_API = Object.freeze({
     +'这是Mineflayer地面控制器，不是跳跃/爬行/水路规划器。蹲行不能保证不触发压力板/绊线；脚本必须自行选择身体不接触的路径，不把未知方块或被遮挡区域当安全。'
     +'原生 bot.setControlState/look/waitForTicks 仍可用于自己编写不同姿态和控制方法；遵守原身体租约、取消和现场读数。mc.do 后按返回steps/receipt/state核验，再记录或修改方法；不要因等待重放旧段。'
     +'\n沿途留火把时，先等 goto 的终态；二维 at:[x,z] 只要求水平接近，落脚高度由地形决定。'
-    +'确认到达后，将下面的代码传给 mc_script 的 {api:"mindcraft",code}。它从当前脚边选四邻中的可见空气格和下方支撑，返回绝对坐标及放置回执。'
+    +'确认到达后，将下面的代码传给 mc_script 的 {api:"mindcraft",code}。此例只选脚边四邻中的可见空气格，要求下方碰撞箱的顶面齐格且覆盖整格。以放置回执确认结果。'
     +'\n```javascript\n' + `const feet = world.getPosition(bot);
 for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
   const target = world.getBlockAtPosition(bot, dx, 0, dz);
   const support = world.getBlockAtPosition(bot, dx, -1, dz);
-  if (target?.name !== "air" || support?.boundingBox !== "block") continue;
+  const fullTop = support?.shapes?.some(([x0, , z0, x1, y1, z1]) =>
+    x0 === 0 && z0 === 0 && x1 === 1 && y1 === 1 && z1 === 1);
+  if (target?.name !== "air" || !fullTop) continue;
   const at = [target.position.x, target.position.y, target.position.z];
   const base = [support.position.x, support.position.y, support.position.z];
   const marker = await mc.do([{skill:"build", material:"torch",
     on:[{at:base, face:"up"}], expect:{at, block:"torch"}}]);
   return {feet, at, placed:marker.done && marker.steps?.[0]?.outcome === "ok", receipt:marker.receipt};
 }
-return {feet, placed:false, reason:"周围四格未观察到同时具备空气和下方支撑的落点"};` + '\n```',
+return {feet, placed:false, reason:"周围四格未观察到空气格和下方齐格的完整顶面"};` + '\n```',
   fabrication: '制造与强化按用途选择，不必新起人格：craft 合成/锻造，smelt 冶炼，enchant 附魔台，anvil 修理/附魔书合并，grindstone 去普通附魔。mc_help {skills:["craft","enchant","anvil","grindstone"]} 按需读当前契约。'
     + '先 mc_bag 核对具体物品/名称/附魔/耐久、现场经验等级、青金石与材料；观察当前工作站，不把旧仓库记录当库存。'
     + 'enchant:{at,item,pick?} 不给 index 只查看本件三档报价；给 index:1|2|3 才扣费。等级门槛与实际扣的1/2/3级不同，报价只透露一条附魔，结果可能不同；回执与新物品组件为准。'

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
 import type { Vec3 } from 'vec3';
 import { methodHarness, methodEnded } from './method-harness.ts';
 import { methodApiHelp } from '../core/method-api.ts';
@@ -22,12 +23,22 @@ describe('model-authored Mindcraft programs on the existing Mineflayer body', ()
         }});
       const run=async()=>{const result=await methodEnded(h,h.runner.start({code:code!}).id);
         expect(result.status,result.error).toBe('completed');return result.result;};
-      h.bot.entity.position.set(.5,72,.5);h.set(1,71,0,'stone');
-      expect(await run()).toMatchObject({placed:true,at:[1,72,0]});
-      expect(h.bot.blockAt(h.bot.entity.position.offset(1,0,0))?.name).toBe('torch');
+      h.bot.entity.position.set(.5,72,.5);
+      h.set(1,71,0,'moss_carpet');
+      h.set(-1,71,0,'white_bed');
+      h.set(0,71,1,'stone_slab'); // Default bottom slab.
+      expect(await run()).toMatchObject({placed:false});
+      expect(placements).toEqual([]);
+      h.set(0,71,-1,'stone');
+      expect(await run()).toMatchObject({placed:true,at:[0,72,-1]});
+      expect(h.bot.blockAt(h.bot.entity.position.offset(0,0,-1))?.name).toBe('torch');
+      const Block = createRequire(import.meta.url)('prismarine-block')(h.bot.registry);
+      const topSlab = Block.fromProperties(h.bot.registry.blocksByName.stone_slab.id, {type:'top',waterlogged:false}, 0);
       h.bot.entity.position.set(.5,80,.5);
       expect(await run()).toMatchObject({placed:false});
-      expect(placements).toEqual([[1,72,0]]);
+      h.set(1,79,0,topSlab.stateId);
+      expect(await run()).toMatchObject({placed:true,at:[1,80,0]});
+      expect(placements).toEqual([[0,72,-1],[1,80,0]]);
     } finally {h.close();}
   });
   it('reads a current native slot array from an actual program, keeping null, equipment and hotbar indices',async()=>{
