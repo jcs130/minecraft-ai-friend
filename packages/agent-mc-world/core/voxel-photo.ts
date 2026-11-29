@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve, join, dirname, relative, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright-core';
+import type { Browser } from 'playwright-core';
 import { edgeExecutablePath } from './visual-capture.ts';
 import type { VoxelScene } from '../src/contracts/voxel-scene.ts';
 import type { VoxelPhotoConfiguration } from '../src/contracts/photography.ts';
@@ -47,10 +47,12 @@ export async function renderVoxelPhoto(scene: VoxelScene, config: VoxelPhotoConf
     } catch { res.writeHead(500); res.end(); }
   });
   await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done); });
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let browser: Browser | undefined;
   const abort = () => { void browser?.close().catch(() => {}); };
   signal.addEventListener('abort', abort, { once: true });
   try {
+    signal.throwIfAborted();
+    const { chromium } = await import('playwright-core');
     signal.throwIfAborted();
     browser = await chromium.launch({ executablePath: config.browserExecutable ?? edgeExecutablePath(), headless: true,
       args: ['--mute-audio', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--disable-default-apps'] });

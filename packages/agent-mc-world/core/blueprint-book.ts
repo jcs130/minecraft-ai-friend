@@ -1,0 +1,469 @@
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import {
+  AXIS_ORDER, type BlueprintLabel, type NormalizedBlueprint, type PositionXYZ, type SizeXYZ,
+  type VoxelMetrics,
+} from './blueprint.ts';
+import {
+  acceptBlueprint, billForSteps, blueprintProgress, type BlueprintBillLine, type BlueprintPlan,
+} from './blueprint-plan.ts';
+import {
+  blueprintContentHash, createBlueprintVersion, createBlueprintVersionId,
+  type BlueprintVersionIdentity,
+} from './blueprint-resource.ts';
+import type { BlueprintSurvey } from './executor.ts';
+import { zhName } from './names.ts';
+import { normalizeDimension } from './escape.ts';
+
+
+// mc_blueprint：蓝图设计与施工绑定。
+
+/**
+ * 蓝图设计（palette、矩阵、编译产物）全局缓存并落盘，跨世界复用。
+ * 施工绑定（锚点、游标）按 realmKey 隔离；旧世界绑定保留，切回后可继续访问。
+ * PwsrTables 只登记公告与现状视图，不持有设计数据。
+ */
+export interface BlueprintDesign {
+  key: string;
+  name: string | null;
+  /** 每次保存都新建；同内容重复保存也是两个版本。 */
+  versionId: string;
+  /** 规范化矩阵的 SHA-256；标签、时间与施工进度不参与。 */
+  contentHash: string;
+  /** 后台构思交稿时绑定不可变 job id；前台直接保存为 null。 */
+  sourceJobId: string | null;
+  blueprint: NormalizedBlueprint;
+  plan: BlueprintPlan;
+  metrics: VoxelMetrics;
+  savedAt: number;
+  /** 本进程从 data/ 缓存装回来的(连接回执要把这件事说出来) */
+  restored: boolean;
+}
+
+/** 施工游标反映上次施工的进度，不持续回读世界；回执须注明读数时点。 */
+export const CURSOR_AS_OF = '截至上次施工';
+
+/** 一张图在某个世界里的施工绑定。游标 = 已完成的 IR 步数(从头连着那些) */
+interface BlueprintBinding {
+  dimension: string;
+  anchor: PositionXYZ;
+  cursor: number;
+  at: number;
+  survey: BlueprintSurvey | null;
+  startedAt: number | null;
+}
+
+/** 缓存文件里一份设计的样子:palette 编码,与她交上来的 save 同形 */
+interface CachedBlueprint {
+  key: string;
+  name: string | null;
+  savedAt: number;
+  version_id?: string;
+  content_hash?: string;
+  source_job_id?: string | null;
+  size_xyz: SizeXYZ;
+  site_mode?: 'new' | 'retrofit';
+  axis_order: string;
+  palette: string[];
+  layers: number[][][];
+}
+
+interface BlueprintCacheFile {
+  version: 3;
+  designs: CachedBlueprint[];
+  /** realmKey → dimension → 键 → 绑定 */
+  sites: Record<string, Record<string, Record<string, BlueprintBinding>>>;
+}
+
+/**
+ * 规范化蓝图 → palette 编码(落盘用)。索引矩阵避免重复写完整状态串，读回时
+ * 原路再走一遍受理管线。
+ */
+export function encodeBlueprint(bp: NormalizedBlueprint): Omit<CachedBlueprint, 'key' | 'name' | 'savedAt'> {
+  const index = new Map<string, number>();
+  const palette: string[] = [];
+  const layers = bp.layers.map((layer) => layer.map((row) => row.map((state) => {
+    let at = index.get(state);
+    if (at === undefined) {
+      at = palette.length;
+      index.set(state, at);
+      palette.push(state);
+    }
+    return at;
+  })));
+  return {
+    size_xyz: [...bp.size_xyz],
+    site_mode: bp.site_mode,
+    axis_order: AXIS_ORDER,
+    palette,
+    layers,
+  };
+}
+
+/** 三分账单要的两栏库存;账本口径全是「上次看见」,措辞照此 */
+export interface BlueprintStock {
+  carried: Record<string, number>;
+  stored: Record<string, number>;
+}
+
+/**
+ * 蓝图表:装载的设计 + 各世界的施工绑定 + data/ 缓存。
+ *
+ * 落盘生态照 chests.json 那一份(同步写、坏文件当没有、file=null 时纯内存)。
+ */
+export class BlueprintBook {
+  protected readonly designs = new Map<string, BlueprintDesign>();
+  protected readonly sites = new Map<string, Map<string, Map<string, BlueprintBinding>>>();
+  /** 当前世界的命名空间键;空串 = 还没认过世界(她连上之前交的图落在这里) */
+  protected currentRealm = '';
+  protected currentDimension = 'minecraft:overworld';
+
+  constructor(
+    protected readonly file: string | null,
+    /** 三分账单的两栏库存;拿不到(没连上服务器)给空表 */
+    protected readonly stock: () => BlueprintStock = () => ({ carried: {}, stored: {} }),
+    protected readonly warn: (msg: string, data?: unknown) => void = () => {},
+  ) {
+    this.load();
+  }
+
+  /** 切到某个世界的施工命名空间(旧世界那一份原样留着) */
+  useRealm(key: string, dimension = 'minecraft:overworld'): void {
+    this.currentRealm = key;
+    this.currentDimension = normalizeDimension(dimension);
+  }
+
+  get realm(): string {
+    return this.currentRealm;
+  }
+
+  get dimension(): string {
+    return this.currentDimension;
+  }
+
+  get(key: string): BlueprintDesign | undefined {
+    return this.designs.get(key);
+  }
+
+  list(): BlueprintDesign[] {
+    return [...this.designs.values()].sort((a, b) => a.savedAt - b.savedAt);
+  }
+
+  keys(): string[] {
+    return this.list().map((d) => d.key);
+  }
+
+  /** 本进程从缓存装回来的份数(连接回执那一句) */
+  restoredCount(): number {
+    return this.list().filter((d) => d.restored).length;
+  }
+
+  /** 受理成功的一份进表 + 落盘。同键覆盖 = 重出图,施工绑定跟着作废(图变了,进度不算数) */
+  save(label: BlueprintLabel, accepted: {
+    blueprint: NormalizedBlueprint;
+    plan: BlueprintPlan;
+    metrics: VoxelMetrics;
+  }, identity: BlueprintVersionIdentity = createBlueprintVersion(accepted.blueprint), sourceJobId: string | null = null,
+  at = Date.now()): BlueprintDesign {
+    if (!identity.versionId.trim() || identity.contentHash !== blueprintContentHash(accepted.blueprint)) {
+      throw new Error('蓝图版本身份与规范化内容不一致');
+    }
+    const design: BlueprintDesign = {
+      key: label.key,
+      name: label.name,
+      versionId: identity.versionId,
+      contentHash: identity.contentHash,
+      sourceJobId,
+      blueprint: accepted.blueprint,
+      plan: accepted.plan,
+      metrics: accepted.metrics,
+      savedAt: at,
+      restored: false,
+    };
+    const replaced = this.designs.has(label.key);
+    this.designs.set(label.key, design);
+    if (replaced) {
+      for (const dimensions of this.sites.values()) {
+        for (const space of dimensions.values()) space.delete(label.key);
+      }
+    }
+    this.persist();
+    return design;
+  }
+
+  /** 卸载一份:设计连缓存一起删,各世界的施工绑定跟着没(设计没了,进度无处可依) */
+  unload(key: string): { had: boolean; boundHere: boolean } {
+    const had = this.designs.delete(key);
+    const boundHere = this.space(this.currentRealm, this.currentDimension).delete(key);
+    for (const dimensions of this.sites.values()) {
+      for (const space of dimensions.values()) space.delete(key);
+    }
+    if (had || boundHere) this.persist();
+    return { had, boundHere };
+  }
+
+  binding(key: string): BlueprintBinding | undefined {
+    return this.sites.get(this.currentRealm)?.get(this.currentDimension)?.get(key);
+  }
+
+  /** 首次开工登记锚点(realm 域);再给一个不同的锚点 = 换地方重盖,游标归零 */
+  bind(key: string, anchor: PositionXYZ, at = Date.now()): void {
+    const prev = this.binding(key);
+    const moved = !prev || prev.anchor.some((v, i) => v !== anchor[i]);
+    this.space(this.currentRealm, this.currentDimension).set(key, {
+      dimension: this.currentDimension,
+      anchor: [...anchor] as PositionXYZ,
+      cursor: moved ? 0 : prev.cursor,
+      at,
+      survey: moved ? null : prev.survey,
+      startedAt: moved ? at : (prev.startedAt ?? at),
+    });
+    this.persist();
+  }
+
+  /** 改造模式只登记探测锚点与现场账，不把它算作开工。 */
+  survey(key: string, anchor: PositionXYZ, result: BlueprintSurvey): void {
+    const prev = this.binding(key);
+    const moved = !prev || prev.anchor.some((v, i) => v !== anchor[i]);
+    this.space(this.currentRealm, this.currentDimension).set(key, {
+      dimension: this.currentDimension,
+      anchor: [...anchor] as PositionXYZ,
+      cursor: moved ? 0 : prev.cursor,
+      at: result.at,
+      survey: result,
+      startedAt: moved ? null : prev.startedAt,
+    });
+    this.persist();
+  }
+
+  /**
+   * 进度游标写回。**纯机械变化**:落盘归落盘,回执那边一个字都不许催她写笔记
+   * (PWSR 收紧第二条)。
+   */
+  progress(key: string, cursor: number): void {
+    const prev = this.binding(key);
+    if (!prev || prev.cursor === cursor) return;
+    this.space(this.currentRealm, this.currentDimension).set(key, { ...prev, cursor });
+    this.persist();
+  }
+
+  siteFacts(): string {
+    const lines = this.list().flatMap(design => {
+      const bound = this.binding(design.key);
+      if (!bound) return [];
+      const far = bound.anchor.map((n, axis) => n + design.blueprint.size_xyz[axis] - 1);
+      return [`key=${JSON.stringify(design.key)} 版本=${design.versionId}，原点 (${bound.anchor.join(', ')})，` +
+        `设计方块范围 (${bound.anchor.join(', ')})–(${far.join(', ')})，` +
+        `施工游标 ${bound.cursor}/${design.plan.steps.length}（${CURSOR_AS_OF}）`];
+    });
+    return lines.length
+      ? `当前维度的已绑定蓝图设计记录：\n${lines.join('\n')}\n现场缺口用 checks:[{blueprint:对应key}] 对账；设计范围与施工游标各有来源，现场完成须核验。`
+      : '当前维度没有已绑定的蓝图设计记录。';
+  }
+
+  /** 目标行尾巴那一句(goalLine 的 BlueprintNote);没装载返回 null */
+  noteOf(key: string): string | null {
+    const design = this.designs.get(key);
+    if (!design) return null;
+    const bound = this.binding(key);
+    const cursor = bound?.cursor ?? 0;
+    const progress = blueprintProgress(design.plan.steps, cursor);
+    if (bound && bound.startedAt !== null && progress.steps.done >= progress.steps.total) {
+      return `已施工完(${CURSOR_AS_OF})`;
+    }
+    const short = this.shortest(design, cursor);
+    const miss = short ? `,还缺${zhName(short.item)} ${short.missing}` : '';
+    if (!bound) return `已装载,还没开工${miss}`;
+    if (bound.startedAt === null) {
+      const conflicts = (bound.survey?.wrongBlock ?? 0) + (bound.survey?.shouldBeAir ?? 0);
+      return `已初探,还没开工${conflicts > 0 ? `,冲突 ${conflicts} 格` : ''}${miss}`;
+    }
+    return `已施工 ${Math.round(progress.ratio * 100)}%(${CURSOR_AS_OF})${miss}`;
+  }
+
+  /** 剩余步里缺得最狠的那一样;不缺料返回 null */
+  shortest(design: BlueprintDesign, cursor: number): BlueprintBillLine | null {
+    const stock = this.stock();
+    const bill = billForSteps(design.plan.steps.slice(cursor), stock);
+    return bill.lines.find((line) => line.missing > 0) ?? null;
+  }
+
+  /** 「暂态:」现状一行里蓝图那一段 */
+  statusNote(realm: string): string {
+    const all = this.list();
+    if (all.length === 0) return '蓝图 0 份';
+    const restored = this.restoredCount();
+    const each = all.map((d) => {
+      const bound = this.sites.get(realm)?.get(this.currentDimension)?.get(d.key);
+      const progress = blueprintProgress(d.plan.steps, bound?.cursor ?? 0);
+      const how = !bound
+        ? '还没开工'
+        : bound.startedAt === null
+          ? `已初探${bound.survey
+            ? `(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格)`
+            : ''},还没开工`
+        : progress.steps.done >= progress.steps.total ? '已施工完' : `已施工 ${Math.round(progress.ratio * 100)}%`;
+      return `${d.key} ${how}`;
+    });
+    return `蓝图 ${all.length} 份(${restored > 0 ? `缓存 ${restored} 份已装回;` : ''}${each.join('、')})`;
+  }
+
+  /**
+   * 换世界公告里蓝图那一句。**下桌的只有施工进度**:设计没有世界性,
+   * 跨世界原样留着 —— 这两件事必须在同一句话里说清,不然她会以为图也没了。
+   */
+  clearedNote(realm: string): string | null {
+    const bound = [...(this.sites.get(realm)?.values() ?? [])].reduce((n, space) => n + space.size, 0);
+    if (bound === 0) return null;
+    return `${bound} 处蓝图施工进度(设计 ${this.designs.size} 份还在,跨世界留着,只是这边的进度不算数)`;
+  }
+
+  stat(): string {
+    const n = this.designs.size;
+    const spaces = [...this.sites.values()].filter((dimensions) =>
+      [...dimensions.values()].some((space) => space.size > 0)).length;
+    const where = spaces > 0 ? `,施工绑定分布在 ${spaces} 个世界` : '';
+    if (!this.file || !existsSync(this.file)) return n === 0 ? '(无文件)' : `${n} 份(未落盘)${where}`;
+    let kb = '?';
+    try {
+      kb = (statSync(this.file).size / 1024).toFixed(1);
+    } catch { /* 读不到大小不值得报错 */ }
+    return `${n} 份 / ${kb}KB${where}`;
+  }
+
+  clear(): string {
+    const n = this.designs.size;
+    this.designs.clear();
+    this.sites.clear();
+    if (this.file) {
+      try {
+        mkdirSync(dirname(this.file), { recursive: true });
+        writeFileSync(this.file, `${JSON.stringify({ version: 3, designs: [], sites: {} })}\n`, 'utf8');
+      } catch (e) {
+        this.warn('蓝图缓存清空失败', { err: String(e) });
+      }
+    }
+    return n === 0 ? '蓝图表本来就是空的' : `蓝图表已清空(${n} 份设计连施工绑定一起)`;
+  }
+
+  protected space(realm: string, dimension: string): Map<string, BlueprintBinding> {
+    let dimensions = this.sites.get(realm);
+    if (!dimensions) {
+      dimensions = new Map();
+      this.sites.set(realm, dimensions);
+    }
+    const dim = normalizeDimension(dimension);
+    let space = dimensions.get(dim);
+    if (!space) {
+      space = new Map();
+      dimensions.set(dim, space);
+    }
+    return space;
+  }
+
+  protected load(): void {
+    if (!this.file || !existsSync(this.file)) return;
+    let data: BlueprintCacheFile;
+    try {
+      const raw = readFileSync(this.file, 'utf8').trim();
+      if (!raw) return;
+      data = JSON.parse(raw) as BlueprintCacheFile;
+    } catch (e) {
+      this.warn('蓝图缓存读不出来,按没有处理', { err: String(e) });
+      return;
+    }
+    for (const cached of data.designs ?? []) {
+      // 原路再走一遍受理:registry 换了版本、格式改了口径,这里就是唯一的把关处
+      const accepted = acceptBlueprint(cached);
+      if (!accepted.ok || !accepted.blueprint || !accepted.plan || !accepted.metrics) {
+        this.warn('蓝图缓存里有一份现在过不了校验,没装回', {
+          key: cached?.key, why: accepted.failures[0]?.reason,
+        });
+        continue;
+      }
+      this.designs.set(cached.key, {
+        key: cached.key,
+        name: cached.name ?? null,
+        ...(() => {
+          const contentHash = blueprintContentHash(accepted.blueprint!);
+          const cachedIdentityValid = typeof cached.version_id === 'string'
+            && cached.version_id.trim() !== ''
+            && cached.content_hash === contentHash;
+          if (cached.version_id && !cachedIdentityValid) {
+            this.warn('蓝图缓存的版本身份与内容摘要对不上,按实际内容重建身份', { key: cached.key });
+          }
+          return {
+            versionId: cachedIdentityValid ? cached.version_id! : createBlueprintVersionId(),
+            // 缓存中的摘要只作诊断数据；装回时以规范化内容重算，避免身份与内容脱节。
+            contentHash,
+            sourceJobId: cachedIdentityValid && typeof cached.source_job_id === 'string'
+              ? cached.source_job_id
+              : null,
+          };
+        })(),
+        blueprint: accepted.blueprint,
+        plan: accepted.plan,
+        metrics: accepted.metrics,
+        savedAt: typeof cached.savedAt === 'number' ? cached.savedAt : Date.now(),
+        restored: true,
+      });
+    }
+    const restore = (
+      bind: Partial<BlueprintBinding>,
+    ): Omit<BlueprintBinding, 'dimension'> | null => {
+      if (!Array.isArray(bind?.anchor) || bind.anchor.length !== 3) return null;
+      return {
+        anchor: [Number(bind.anchor[0]), Number(bind.anchor[1]), Number(bind.anchor[2])],
+        cursor: typeof bind.cursor === 'number' ? bind.cursor : 0,
+        at: typeof bind.at === 'number' ? bind.at : Date.now(),
+        survey: bind.survey && typeof bind.survey === 'object' ? bind.survey : null,
+        startedAt: bind.startedAt === null
+          ? null
+          : typeof bind.startedAt === 'number'
+            ? bind.startedAt
+            : (typeof bind.at === 'number' ? bind.at : Date.now()),
+      };
+    };
+    for (const [realm, dimensions] of Object.entries(data.sites ?? {})) {
+      for (const [dimension, binds] of Object.entries(dimensions)) {
+        const dim = normalizeDimension(dimension);
+        const space = this.space(realm, dim);
+        for (const [key, bind] of Object.entries(binds)) {
+          const restored = restore(bind);
+          if (restored) space.set(key, { ...restored, dimension: dim });
+        }
+      }
+    }
+  }
+
+  protected persist(): void {
+    if (!this.file) return;
+    const out: BlueprintCacheFile = {
+      version: 3,
+      designs: this.list().map((d) => ({
+        key: d.key,
+        name: d.name,
+        savedAt: d.savedAt,
+        version_id: d.versionId,
+        content_hash: d.contentHash,
+        source_job_id: d.sourceJobId,
+        ...encodeBlueprint(d.blueprint),
+      })),
+      sites: Object.fromEntries(
+        [...this.sites].map(([realm, dimensions]) => [
+          realm,
+          Object.fromEntries(
+            [...dimensions].filter(([, space]) => space.size > 0)
+              .map(([dimension, space]) => [dimension, Object.fromEntries(space)]),
+          ),
+        ]).filter(([, dimensions]) => Object.keys(dimensions as object).length > 0),
+      ),
+    };
+    try {
+      mkdirSync(dirname(this.file), { recursive: true });
+      writeFileSync(this.file, `${JSON.stringify(out)}\n`, 'utf8');
+    } catch (e) {
+      this.warn('蓝图缓存落盘失败', { err: String(e) });
+    }
+  }
+}

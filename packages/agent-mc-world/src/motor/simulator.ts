@@ -3,9 +3,11 @@ import { createRequire } from 'node:module';
 import { Vec3 } from 'vec3';
 import { MOTOR_ACTIONS, ACTION_TICKS, MOTOR_PROTOCOL, MOTOR_VERSION, type Point, type MotorObservation, type MotorGoalMode } from './policy.ts';
 const require = createRequire(import.meta.url);
-const { Physics, PlayerState } = require('prismarine-physics');
-const data = require('minecraft-data')(MOTOR_VERSION);
-const Block = require('prismarine-block')(MOTOR_VERSION);
+function loadPhysicsFixture() {
+  const { Physics, PlayerState } = require('prismarine-physics');
+  return { Physics, PlayerState, data: require('minecraft-data')(MOTOR_VERSION), Block: require('prismarine-block')(MOTOR_VERSION) };
+}
+let physicsFixture: ReturnType<typeof loadPhysicsFixture> | undefined;
 export const TASKS = ['walk', 'step', 'obstacle', 'gap', 'follow', 'recovery'] as const;
 export type MotorTask = typeof TASKS[number];
 const key = (x: number, y: number, z: number) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
@@ -35,9 +37,12 @@ export class MotorSimulator {
   private readonly heading: number;
   private readonly offset: [number, number];
   private readonly wall: number;
+  private readonly fixture: ReturnType<typeof loadPhysicsFixture>;
   constructor(task: MotorTask, seed: number, readonly goalMode: MotorGoalMode = 'final-target') {
     if (!TASKS.includes(task) || !Number.isSafeInteger(seed) || seed < 0 || seed >= 2 ** 32) throw Error('Invalid training scenario');
     if (!['final-target', 'teacher-waypoint'].includes(goalMode)) throw Error('Invalid motor goal mode');
+    this.fixture = physicsFixture ??= loadPhysicsFixture();
+    const { Physics, PlayerState, data } = this.fixture;
     this.task = task; this.seed = seed;
     const rand = random(seed); for (let i = 0; i < 8; i++) rand();
     this.heading = Math.floor(rand() * 4); this.offset = [Math.floor(rand() * 21) - 10, Math.floor(rand() * 21) - 10];
@@ -61,10 +66,11 @@ export class MotorSimulator {
     return [x + this.offset[0], y, z + this.offset[1]];
   }
   private setLocal(x: number, y: number, z: number, name: string) {
-    const p = this.point(x + .5, y, z + .5); this.blocks.set(key(...p), data.blocksByName[name].defaultState);
+    const p = this.point(x + .5, y, z + .5); this.blocks.set(key(...p), this.fixture.data.blocksByName[name].defaultState);
   }
   blockAt(x: number, y: number, z: number): any {
     const p = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+    const { data, Block } = this.fixture;
     const id = this.blocks.get(key(p.x, p.y, p.z)) ?? data.blocksByName.air.defaultState;
     const block = Block.fromStateId(id, 0); block.position = p; return block;
   }

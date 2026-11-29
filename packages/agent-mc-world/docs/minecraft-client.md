@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | MCP | `minecraft-agent-mcp`、`mc_*`、`mc://` | 本包生产依赖，无 Cortico |
 | SDK | `agent-mc-world/client` | 自有结构契约，无 Cortico 类型或运行时依赖 |
+| 离线能力目录 | `agent-mc-world/declarations` | 读取通用工具、面板与存储声明，无需实例化 World 或连接游戏 |
 | Cortico | `jcs130/cortico-world-qiandengji`（独立宿主适配仓库） | API 5；World ID `mc`，配置 `worlds.mc.*` |
 | Skill | `skills/minecraft-agent/` | 复制整个文件夹，保留 references |
 | 本机连接台 | `minecraft-agent-client <private-config.json>` | 无 Cortico；默认仅绑定 127.0.0.1 |
@@ -15,6 +16,8 @@
 Java 1.21.1 是主要维护、构建与验收版本，1.20.6 保留显式兼容回归。早期 1.20.6 的私聊、登录状态、工具屏障、现场读数、退出与可选构建修订及逐项测试见 [客户端兼容修订](client-fixes-20261013.md)。心跳默认 60 秒，可用 `keepAliveTimeoutMs` 配置；登录失败会停下等待修正，不循环重试密码。
 
 ## SDK
+
+宿主只需展示工具名、参数和说明时，从 `agent-mc-world/declarations` 读取 `minecraftToolDecls()`。进程内 World 和子进程代理使用同一份声明。玩家当前能执行哪些动作仍取决于连接、已挂载的服务器包和现场回执。
 
 连接配置推荐 `version:"auto"`，由 Mineflayer 识别服务器；显式版本仍原样保留。1.21.1 是主要维护基线，不是登录白名单。网页按实际版本匹配已打包的原素材和注册表，新增 1.21.11 原版资源；缺少资源不冒充游戏断线，也不使用相近版本代替。1.21.11 音频、地图/粒子扩展与新增实体模型尚未完成验收。
 

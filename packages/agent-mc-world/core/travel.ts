@@ -103,15 +103,21 @@ export function installTreadWater(bot: Bot, enabled: () => boolean = () => false
   let path: Array<{ y: number; toBreak?: unknown[]; toPlace?: unknown[] }> = [];
   let treading = false;
   let disposed = false;
+  const walkingWaypoint = () => {
+    const next = path[0];
+    return next && !next.toBreak?.length && !next.toPlace?.length && bot.pathfinder?.isMoving() ? next : null;
+  };
   const release = () => {
-    if (treading && !waterControlActive(bot) && !controller.emergencyAscent()) bot.setControlState('jump', false);
+    if (treading && !waterControlActive(bot) && !controller.emergencyAscent() && !walkingWaypoint()) {
+      bot.setControlState('jump', false);
+    }
     treading = false;
   };
   const onPath = (r: { path: typeof path }) => { path = r.path; };
   const resetPath = () => { path = []; };
   const resetBody = () => { resetPath(); release(); };
   const tick = () => {
-    if (!bot.entity) return;
+    if (disposed || !bot.entity) return;
     if (waterControlActive(bot) || controller.emergencyAscent()) {
       // Do not clear jump here: it may be an explicit ascent or a rescue input.
       // The input lease releases the former; emergency body ownership stays intact.
@@ -119,10 +125,8 @@ export function installTreadWater(bot: Bot, enabled: () => boolean = () => false
       return;
     }
     const wet = bodyInWater(bot);
-    const next = path[0];
-    const walking = bot.pathfinder?.isMoving() && next !== undefined
-      && !(next.toBreak?.length || next.toPlace?.length);
-    if (wet && walking) {
+    const next = wet && walkingWaypoint();
+    if (next) {
       treading = false;
       if (next.y < Math.floor(bot.entity.position.y)) bot.setControlState('jump', false);
       return;

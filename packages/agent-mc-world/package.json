@@ -104,6 +104,10 @@
       "types": "./dist/types/bridges/performance/relay.d.mts",
       "default": "./dist/runtime/bridges/performance/relay.mjs"
     },
+    "./declarations": {
+      "types": "./dist/types/core/world-declarations.d.ts",
+      "default": "./dist/runtime/core/world-declarations.js"
+    },
     "./extension": {
       "types": "./dist/types/src/extension.d.ts",
       "default": "./dist/runtime/src/extension.js"

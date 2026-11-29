@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
-import type { MinecraftGoal } from './world.ts';
+import type { MinecraftGoal } from './goal-board.ts';
 
 export interface GoalCheckpointScope { realm: string; account: string; agent: string }
 export interface GoalCheckpoint {

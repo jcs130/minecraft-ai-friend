@@ -16,7 +16,8 @@ import type {
   ToolOutcome,
   WorldRequestFacts,
 } from './support/host-contract.ts';
-import { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS, minecraftToolDecls, type MinecraftWorldOptions } from './world.ts';
+import type { MinecraftWorldOptions } from './world.ts';
+import { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS, minecraftToolDecls } from './world-declarations.ts';
 import { MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP } from './config.ts';
 import type {
   ChildToMain,

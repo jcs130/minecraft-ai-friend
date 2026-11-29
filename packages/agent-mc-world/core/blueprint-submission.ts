@@ -1,0 +1,264 @@
+import {
+  forEachCell, isAirState, isStructureVoidState, validateBlueprintLabel, type BlueprintLabel,
+  type NormalizedBlueprint, type SizeXYZ, type VoxelMetrics,
+} from './blueprint.ts';
+import {
+  BLUEPRINT_MATERIAL_NOTE, billForSteps, BLUEPRINT_MAX_OUTPUT_CHARS, type BlueprintPlan,
+} from './blueprint-plan.ts';
+import type { BlueprintVersionIdentity } from './blueprint-resource.ts';
+import { BLUEPRINT_SUPPORT_DOC, type BlueprintStateFailure } from './blueprint-registry.ts';
+import { zhName } from './names.ts';
+
+
+/** 交稿格式那一段。认知档的 brief 读这一份;交上来的东西过同一个 save。 */
+const BLUEPRINT_FORMAT_DOC = [
+  '交稿格式(Palette 方案),整份是一个 JSON 对象:',
+  '{"key":"<键>","name":"<人话名字>","site_mode":"new|retrofit","size_xyz":[X,Y,Z],"axis_order":"YZX",',
+  ' "palette":["minecraft:air","minecraft:oak_planks","minecraft:oak_stairs[facing=north,half=bottom]"],',
+  ' "layers":[ 第0层, 第1层, … ]}',
+  '· layers[y][z][x] 是 palette 的整数索引;实际画出的矩阵是尺寸权威,size_xyz 写偏会按实测尺寸登记并在回执说明;',
+  '· y=0 是最低层(地面那层),X 从西到东,Z 从北到南;',
+  '· site_mode 必须选:new=空地新建;retrofit=在现有结构上改,第一次 build 只探测不动方块。'
+    + '两种一样:矩阵里有冲突格就得审阅后带 confirm:true 才清掉,谁都不会自动清场;',
+  '· palette 写完整的 Java block-state 串,带属性就整串写;不写属性会按 1.20.6 的默认值补;',
+  `· 不限某一条边;palette 编码后的整份输出 ≤${BLUEPRINT_MAX_OUTPUT_CHARS} 字符,超了按层 append 也不会绕过总预算;`,
+  '· 不属于设计的格默认用 minecraft:structure_void(保留原状);minecraft:air 只表示明确清空,施工仍需 confirm:true;',
+  '· 水/岩浆源、耕地、土径、age=0 作物、火会编译成桶/工具/种植动作;'
+    + '刷怪塔、农场、陷阱坑与红石机构都按最终方块状态画进同一张图;',
+  '· 流动液体、成熟作物等过程状态不收;传送门等没有可靠施工动作的状态仍会点名拒收;',
+  '· 门、床这类占两格的:只写主部件那一格与它的从部件(上半格/床头),两格都要在矩阵里对得上。',
+  BLUEPRINT_SUPPORT_DOC,
+].join('\n');
+
+/** 蓝图工具的用法说明(schema description) */
+export const BLUEPRINT_DOC = [
+  '五件事,一次只受理一件;设计由当前 Agent 完成,核心不另起模型或后台构思:',
+  '· {"save":{…}} —— 交一份现成的设计;',
+  '  太大就分批:每批带同样的 key/size_xyz/palette,加 "append":true,layers 只放接着的几层。'
+    + '分批齐了先成为 draft,不会替换当前可执行版本。',
+  '· {"accept":{"key":"farm-v2","version_id":"…","content_hash":"…"}} —— '
+    + '核对回执里的版本与摘要后,把完整 draft 提升成当前可执行版本。',
+  '· {"reserve_override":{"reason":"紧急脱困","ttl_sec":30,"max_blocks":8}} —— '
+    + '限时借用蓝图保留料;原因、时效和最大块数缺一不可,用后标记需补料。',
+  '· {} —— 看现在装载着哪几份、施工到哪儿了、还缺什么。',
+  '· {"unload":"home-v2"} —— 卸掉一份(设计连缓存一起没,本世界的施工进度也没)。',
+  '装载着的图用 mc_do 的 build 施工:{"skill":"build","blueprint":"farm-v2","at":[x,y,z]}。',
+  BLUEPRINT_MATERIAL_NOTE,
+  'retrofit 首次只做初探。两种工地同待遇:有冲突格就要审阅无误后同锚点加 "confirm":true,'
+    + '才会清掉那些格再施工——没有哪一种会自动清场。',
+  '',
+  BLUEPRINT_FORMAT_DOC,
+].join('\n');
+
+/**
+ * 语义写(save / unload)之后那句提醒。**只跟增删改**:施工进度、锚点这类机械变化
+ * 一个字都不催(PWSR 收紧第二条)。设计本身能跨重启,所以这句说的是"记键",
+ * 不是"要丢了"。
+ */
+export const BLUEPRINT_OVERNIGHT_NOTE = '\n(键和一句描述记进你的笔记;整份数据别抄进去,那是这边的活。)';
+
+export type BlueprintOp =
+  | { kind: 'query' }
+  | {
+      kind: 'save'; submission: Record<string, unknown>; label: BlueprintLabel; append: boolean;
+      jobId: string | null; versionId: string | null;
+    }
+  | { kind: 'design'; key: string; name: string | null; brief: string }
+  | { kind: 'accept'; key: string; versionId: string; contentHash: string }
+  | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
+  | { kind: 'unload'; key: string };
+
+/** `{}` = 查询；其余顶层字段各是一次写，一次只受理一个。 */
+export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp | { error: string } {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return { error: 'mc_blueprint 要一个对象;仅 {} 是查询。' };
+  if (Object.keys(args).some(key => !['save', 'design', 'accept', 'reserve_override', 'unload'].includes(key))) {
+    return { error: 'mc_blueprint 不接受 action/op 等未知顶层字段。查询用 {};交稿用 {save:{key,site_mode,size_xyz,palette,layers}}。先查 mc_tool_help 的真实 schema;未保存、未设计或施工。' };
+  }
+  const given = (['save', 'design', 'accept', 'reserve_override', 'unload'] as const)
+    .filter((k) => Object.hasOwn(args, k));
+  if (given.length === 0) return { kind: 'query' };
+  if (given.length > 1) {
+    return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
+  }
+  const which = given[0];
+  if (which === 'design') return { error: 'Design belongs to the host. Submit {save:{key,site_mode,size_xyz,palette,layers}}; no model request or background task was started.' };
+  if (which === 'unload') {
+    const key = typeof args.unload === 'string' ? args.unload.trim() : '';
+    if (!key) return { error: 'unload 要一个蓝图键(字符串)' };
+    return { kind: 'unload', key };
+  }
+  const raw = args[which];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { error: `${which} 要一个对象` };
+  }
+  const body = raw as Record<string, unknown>;
+  if (which === 'reserve_override') {
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    const ttlSec = body.ttl_sec;
+    const maxBlocks = body.max_blocks;
+    if (!reason) return { error: 'reserve_override.reason 要写明这次为什么必须动蓝图保留料' };
+    if (!Number.isSafeInteger(ttlSec) || (ttlSec as number) < 1 || (ttlSec as number) > 600) {
+      return { error: 'reserve_override.ttl_sec 要 1..600 秒的整数' };
+    }
+    if (!Number.isSafeInteger(maxBlocks) || (maxBlocks as number) < 1 || (maxBlocks as number) > 64) {
+      return { error: 'reserve_override.max_blocks 要 1..64 的整数' };
+    }
+    return { kind: 'reserveOverride', reason, ttlMs: (ttlSec as number) * 1000, maxBlocks: maxBlocks as number };
+  }
+  let label: BlueprintLabel;
+  try {
+    label = validateBlueprintLabel(body);
+  } catch (e) {
+    const err = e as { path?: string; reason?: string; message?: string };
+    return { error: `${which}.${err.path ?? '?'}: ${err.reason ?? err.message ?? '写法不对'}` };
+  }
+  if (which === 'accept') {
+    const versionId = typeof body.version_id === 'string' ? body.version_id.trim() : '';
+    const contentHash = typeof body.content_hash === 'string' ? body.content_hash.trim().toLowerCase() : '';
+    if (!versionId) return { error: 'accept.version_id 要照 draft 回执原样填写' };
+    if (!/^[0-9a-f]{64}$/.test(contentHash)) return { error: 'accept.content_hash 要照 draft 回执填写 64 位摘要' };
+    return { kind: 'accept', key: label.key, versionId, contentHash };
+  }
+  const jobId = typeof body.job_id === 'string' && body.job_id.trim() ? body.job_id.trim() : null;
+  const versionId = typeof body.version_id === 'string' && body.version_id.trim() ? body.version_id.trim() : null;
+  return { kind: 'save', submission: body, label, append: body.append === true, jobId, versionId };
+}
+
+/** 分批 save 的缓冲：层数按声明的 Y 齐了才进入完整 draft。 */
+export interface BlueprintStreamDraft {
+  kind: 'stream';
+  versionId: string;
+  sourceJobId: string | null;
+  label: BlueprintLabel;
+  size: SizeXYZ;
+  siteMode: 'new' | 'retrofit';
+  paletteKey: string;
+  palette: unknown[];
+  layers: unknown[];
+  at: number;
+}
+
+/** 完整但尚未提升的版本；只可按 version id + content hash 精确接受。 */
+export interface BlueprintReadyDraft extends BlueprintVersionIdentity {
+  kind: 'ready';
+  sourceJobId: string | null;
+  label: BlueprintLabel;
+  blueprint: NormalizedBlueprint;
+  plan: BlueprintPlan;
+  metrics: VoxelMetrics;
+  repairText: string;
+  at: number;
+}
+
+export interface BlueprintDesignJob {
+  id: string;
+  key: string;
+  at: number;
+  baseVersionId: string | null;
+  baseGeneration: number;
+  outputVersionId: string | null;
+}
+
+/** 一份提交里 size_xyz 的浅读(分批要在受理之前就知道总层数) */
+export function readSize(value: unknown): SizeXYZ | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const nums = value.map((v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null));
+  return nums.every((n): n is number => n !== null) ? [nums[0], nums[1], nums[2]] : null;
+}
+
+/**
+ * 每一批的廉价形状检查:行数、每行格数、索引在不在 palette 里。
+ * 精确到 `layers[y][z][x]`——分批的错要能当场指出来,不能攒到最后一批才说。
+ */
+export function checkLayerShape(
+  layer: unknown,
+  y: number,
+  size: SizeXYZ,
+  paletteSize: number,
+): string | null {
+  if (!Array.isArray(layer)) return `layers[${y}]: 这一层应该是一个数组`;
+  if (layer.length !== size[2]) return `layers[${y}]: 这一层应有 ${size[2]} 行(Z),给了 ${layer.length} 行`;
+  for (let z = 0; z < layer.length; z++) {
+    const row: unknown = layer[z];
+    if (!Array.isArray(row)) return `layers[${y}][${z}]: 这一行应该是一个数组`;
+    if (row.length !== size[0]) {
+      return `layers[${y}][${z}]: 这一行应有 ${size[0]} 格(X),给了 ${row.length} 格`;
+    }
+    for (let x = 0; x < row.length; x++) {
+      const cell: unknown = row[x];
+      if (!Number.isSafeInteger(cell)) return `layers[${y}][${z}][${x}]: 这一格应该是 palette 的整数索引`;
+      const index = cell as number;
+      if (index < 0 || index >= paletteSize) {
+        return `layers[${y}][${z}][${x}]: palette 索引 ${index} 越界,对照表只有 0..${paletteSize - 1}`;
+      }
+    }
+  }
+  return null;
+}
+
+/** 受理失败时那一串精确错误路径;原样回给生成侧自纠 */
+export function renderBlueprintFailures(failures: readonly BlueprintStateFailure[]): string {
+  const shown = failures.slice(0, 12);
+  const lines = shown.map((f) => `· ${f.path}${f.state ? `(${f.state})` : ''}: ${f.reason}`);
+  const more = failures.length > shown.length ? `\n(还有 ${failures.length - shown.length} 条同类,先改这些)` : '';
+  return `${lines.join('\n')}${more}`;
+}
+
+/** 用料 top:「橡木木板 96、圆石 60、玻璃 24」 */
+export function materialsTop(plan: BlueprintPlan, top = 3): string {
+  const lines = billForSteps(plan.steps).lines
+    .sort((left, right) => right.need - left.need || left.item.localeCompare(right.item))
+    .slice(0, top);
+  return lines.length === 0
+    ? '无需施工物品'
+    : lines.map((line) => `${zhName(line.item)} ${line.need}`).join('、');
+}
+
+export function blueprintVoidCounts(blueprint: NormalizedBlueprint): { clear: number; preserve: number } {
+  let clear = 0;
+  let preserve = 0;
+  forEachCell(blueprint, (_x, _y, _z, state) => {
+    if (isStructureVoidState(state)) preserve++;
+    else if (isAirState(state)) clear++;
+  });
+  return { clear, preserve };
+}
+
+export function blueprintModeText(blueprint: NormalizedBlueprint): string {
+  return blueprint.site_mode === 'new' ? '空地新建' : '现有结构改造';
+}
+
+/** 认知档的任务说明:她读到的是"World 交办的一件事",所以只说要办什么与怎么交稿 */
+function blueprintDesignBrief(
+  key: string,
+  name: string | null,
+  brief: string,
+  previous = '',
+  jobId = '',
+): string {
+  return [
+    `设计一项 Minecraft 结构或工程,这一份的键是「${key}」${name ? `,名字叫「${name}」` : ''}。`,
+    previous.trim() ? `这是同键修订轮。上一版与现场反馈:\n${previous.trim()}` : '',
+    '',
+    '我在主意识那一侧刚写下的要求原文:',
+    '"""',
+    brief.trim(),
+    '"""',
+    '',
+    '若要求涉及外观、房间布局或既有建筑改造，可先用 mc_visual 看当前位置的真实画面；'
+      + '看不到的背面和隐藏结构不要从截图臆测。图只给外观依据，方块与权限仍以现场试算为准。',
+    `交稿 = 调 mc_blueprint 的 save 把设计交回来,key 必须是「${key}」。`,
+    jobId ? `这轮构思的不可变 job_id 是「${jobId}」；每次 save 都必须原样带 job_id。` : '',
+    '先根据需求选择 site_mode:new 用于空地新建;retrofit 用于在现有结构上修改。',
+    '先把原要求逐项写成验收点，再确定外形、空间和功能，最后编码逐层矩阵；提交前对照矩阵核验，不能只在说明里声称已经画了。',
+    '建筑按用途与原要求检查入口、门窗、室内可用空间、层间通路和屋顶：入口与通路能实际走通，居住空间留足两格净高；要求多层时楼梯连通各层。农场、轨道、红石等工程按自身功能验收，家具只按实际需求配置。',
+    '屋顶的坡度、楼梯朝向和高差应与要求一致；门、床等多格部件要配对。材料和装饰形成一致风格，避免随机拼接。未知现场条件列为待核验，不能算作已满足。',
+    BLUEPRINT_MATERIAL_NOTE,
+    '交稿说明列出原要求与设计对应的位置、尚待现场验证的条件，以及适合本工程的施工阶段；每阶段写明需用物品和完成判据。可按地基、主体、屋顶、功能布置分段备料和施工，不以收齐整项工程全部材料为开工前提。',
+    BLUEPRINT_FORMAT_DOC,
+    'save 会当场校验:不过就把精确到某一格的错误回给你,照着改再交一次;',
+    '一次交不下就分批(带 "append":true,layers 只放接着的几层,层数齐了自动收下)。',
+    '**以「带本轮 job_id 的 save 成功」为准算交稿完成**;最后一段用第一人称写回(“我设计了……”),' +
+      '说清我设计了什么、交了什么,它会原样浮到主意识那一侧。',
+  ].join('\n');
+}

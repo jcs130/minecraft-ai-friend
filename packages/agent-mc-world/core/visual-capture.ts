@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { overviewArgumentError, type OverviewOptions, type OverviewMetadata } from './visual-overview.ts';
 import { visualFov } from './visual-fov.ts';
 
@@ -291,10 +291,16 @@ export class MinecraftViewCaptureManager {
       }
       if (!session) {
         const browserStarted = performance.now();
-        const browser = await (this.dependencies.launchBrowser ?? (() => chromium.launch({
-          executablePath: edgeExecutablePath(), headless: true, timeout: remaining(deadlineAtMs),
-          args: ['--enable-webgl', '--use-gl=angle', '--enable-unsafe-swiftshader'],
-        })))();
+        const launchBrowser = this.dependencies.launchBrowser ?? (async () => {
+          const { chromium } = await import('playwright-core');
+          assertNotAborted(signal);
+          if (this.generation !== generation) throw new VisualCaptureError('cancelled', 'viewer 截图已取消');
+          return chromium.launch({
+            executablePath: edgeExecutablePath(), headless: true, timeout: remaining(deadlineAtMs),
+            args: ['--enable-webgl', '--use-gl=angle', '--enable-unsafe-swiftshader'],
+          });
+        });
+        const browser = await launchBrowser();
         if (this.generation !== generation) {
           await browser.close().catch(() => undefined);
           throw new VisualCaptureError('cancelled', 'viewer 截图已取消');
