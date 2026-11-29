@@ -505,8 +505,8 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
     public Map<UUID,UUID> privateGuideVoiceListeners(){
         return Bukkit.isPrimaryThread()&&guides!=null?guides.voiceListeners():Map.of();
     }
-    public boolean routePrivateGuideVoice(UUID actor,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,Set<UUID> privateListeners){
-        return Bukkit.isPrimaryThread()&&nearbyChat!=null&&nearbyChat.routeVoice(actor,world,utterance,start,end,bounds,range,text,audience,true,privateListeners);
+    public boolean routePrivateGuideVoice(UUID actor,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,Set<UUID> privateListeners,boolean explicitOnly){
+        return Bukkit.isPrimaryThread()&&nearbyChat!=null&&nearbyChat.routeVoice(actor,world,utterance,start,end,bounds,range,text,audience,true,privateListeners,explicitOnly);
     }
     void validatePublicIdle(EntityMaid maid){if(social!=null)social.validateIdle(maid);}
     void validateCompanionChat(Player actor,EntityMaid maid){agentSupport.validateChat(actor,maid);}

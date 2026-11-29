@@ -20,8 +20,14 @@ final class GuideCompanionMenu {
         new Profession("engineer","工程师","REDSTONE"));
     private final AgentFriendPlugin plugin;
     private final PlayerAdventureMenus menus;
+    private final GuideCompanionRename rename;
 
-    GuideCompanionMenu(AgentFriendPlugin plugin,PlayerAdventureMenus menus){this.plugin=plugin;this.menus=menus;}
+    GuideCompanionMenu(AgentFriendPlugin plugin,PlayerAdventureMenus menus,BedrockMenuForms forms){
+        this.plugin=plugin;this.menus=menus;this.rename=new GuideCompanionRename(plugin,forms);
+    }
+
+    void cancelRenameForm(Player player){rename.cancelForm(player);}
+    void shutdown(){rename.shutdown();}
 
     String view(Player player,Page page,String detail,List<Button> buttons){
         JsonObject state=status(player);
@@ -65,11 +71,12 @@ final class GuideCompanionMenu {
             if(bool(state,"loaded")){
                 buttons.add(action(12,"bag","CHEST","整理伙伴装备"));
                 buttons.add(action(14,"voices:0","NOTE_BLOCK","聊天音色与声音包"));
-                buttons.add(action(16,"rename-help","NAME_TAG","更改名字"));
+                buttons.add(new Button(16,Action.GUIDE_ACTION,"rename","NAME_TAG","更改名字",
+                    List.of("直接输入并保存。新名字也能用来呼唤伙伴")));
                 buttons.add(button(20,Action.GUIDE_CLASS,"IRON_SWORD","选择职业"));
                 buttons.add(button(24,Action.GUIDE_SKILLS,"ENCHANTED_BOOK","查看与学习技能"));
             }
-            return message(buttons,summary+(bool(state,"loaded")?"\n靠近后叫她的名字，就可以说话。":"\n原伙伴暂未加载，可以尝试召回。"));
+            return message(buttons,summary+(bool(state,"loaded")?"\n靠近后可以说「"+guide.get("name").getAsString()+"，跟我来」。":"\n原伙伴暂未加载，可以尝试召回。"));
         }
         if(!bool(rpg,"available"))return message(buttons,summary+" · 正在读取职业档案。");
         if(page==Page.GUIDE_CLASS){
@@ -144,8 +151,13 @@ final class GuideCompanionMenu {
             menus.open(actor,Page.GUIDE_COMPANION,payload);
             return;
         }
-        if(payload.equals("rename-help")){
-            actor.sendMessage("§b先在铁砧上给命名牌改名，再拿着它使用你的伙伴。也可输入 /qdmaid guide rename <新名字>。");
+        if(payload.equals("rename")){
+            var state=status(actor);
+            if(!bool(state,"loaded")||!state.has("guide")){
+                actor.sendMessage("§e请先召回原伙伴，再给她改名。");return;
+            }
+            var guide=state.getAsJsonObject("guide");
+            rename.open(actor,guide.get("name").getAsString(),(player,name)->saveName(player,guide,name));
             return;
         }
         String[] args=payload.split(":",2);
@@ -159,6 +171,22 @@ final class GuideCompanionMenu {
             Throwable cause=error instanceof InvocationTargetException?error.getCause():error;
             actor.sendMessage("§e伙伴 · "+(cause.getClass().getSimpleName().equals("CompatibilityException")
                 ?cause.getMessage():"本次结果尚未确认，请重新查看原伙伴。"));
+        }
+    }
+
+    private void saveName(Player player,JsonObject original,String name){
+        var state=status(player);
+        if(!bool(state,"loaded")||!original.equals(state.get("guide"))){
+            player.sendMessage("§e伙伴资料已更新，请重新打开改名。");return;
+        }
+        try{
+            var updated=invoke(player,"action","rename",name).getAsJsonObject("guide");
+            player.sendMessage("§a已改名为「"+updated.get("name").getAsString()+"」。在附近可以直接叫这个名字。");
+            menus.open(player,Page.GUIDE_COMPANION,"");
+        }catch(Exception error){
+            Throwable cause=error instanceof InvocationTargetException?error.getCause():error;
+            player.sendMessage("§e"+(cause.getClass().getSimpleName().equals("CompatibilityException")
+                ?cause.getMessage():"暂未确认改名，请重新查看伙伴。"));
         }
     }
 

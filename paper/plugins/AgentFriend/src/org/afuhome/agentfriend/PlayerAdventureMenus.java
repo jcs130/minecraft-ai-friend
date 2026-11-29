@@ -24,12 +24,13 @@ final class PlayerAdventureMenus implements Listener {
     private final Map<Inventory,Session> inventories=new IdentityHashMap<>();
     private volatile boolean stopped;
     PlayerAdventureMenus(AgentFriendPlugin owner){
-        this.owner=owner;forms=BedrockMenuForms.available();guides=new GuideCompanionMenu(owner,this);
+        this.owner=owner;forms=BedrockMenuForms.available();guides=new GuideCompanionMenu(owner,this,forms);
         Bukkit.getPluginManager().registerEvents(this,owner);
     }
     void open(Player p){open(p,Page.HOME,"");}
     void open(Player p,Page page,String detail){
         if(stopped||!p.isOnline())return;
+        guides.cancelRenameForm(p);
         Session previous=sessions.get(p.getUniqueId());
         // Close protected icons before revoking their click guard, even if the new open is canceled.
         if(previous!=null&&previous.inventory!=null&&p.getOpenInventory().getTopInventory()==previous.inventory)p.closeInventory();
@@ -470,6 +471,7 @@ final class PlayerAdventureMenus implements Listener {
     private void forget(UUID id){Session s=sessions.remove(id);if(s!=null){s.ticket.close();if(s.inventory!=null)inventories.remove(s.inventory);}}
     void shutdown(){
         stopped=true;
+        guides.shutdown();
         for(var s:List.copyOf(sessions.values())){
             s.ticket.close();Player p=Bukkit.getPlayer(s.ticket.owner);
             if(p!=null&&s.inventory!=null&&p.getOpenInventory().getTopInventory()==s.inventory)p.closeInventory();

@@ -44,6 +44,10 @@ final class NativeMaidNearbyChat implements Listener {
     }
     private Address addressed(Player actor,EntityMaid maid,String text,boolean facing){
         boolean partner=actor.getUniqueId().equals(maid.getOwnerUUID());
+        if(plugin.guideDialogue(actor,maid)){
+            String wake=MaidAddressing.guideWake(maid.getName().getString(),text);
+            if(wake!=null)return new Address(wake,true);
+        }
         String direct=partner
             ?MaidAddressing.partnerAddressed(maid.getName().getString(),text)
             :MaidAddressing.addressed(maid.getName().getString(),text);
@@ -105,9 +109,9 @@ final class NativeMaidNearbyChat implements Listener {
         }
     }
     void voice(UUID actorId,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,boolean onlyPersonal){
-        routeVoice(actorId,world,utterance,start,end,bounds,range,text,audience,onlyPersonal,null);
+        routeVoice(actorId,world,utterance,start,end,bounds,range,text,audience,onlyPersonal,null,false);
     }
-    boolean routeVoice(UUID actorId,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,boolean onlyPersonal,Set<UUID> privateListeners){
+    boolean routeVoice(UUID actorId,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,boolean onlyPersonal,Set<UUID> privateListeners,boolean explicitOnly){
         long now=System.currentTimeMillis();
         if(bounds==null||bounds.length!=6||Arrays.stream(bounds).anyMatch(v->!Double.isFinite(v))||!Double.isFinite(range)||range<=0||start>end||end-start>25_000||now-end>120_000||end>now)return false;
         for(int i=0;i<3;i++)if(bounds[i]>bounds[i+3])return false;
@@ -126,7 +130,8 @@ final class NativeMaidNearbyChat implements Listener {
             if(!heard)continue;
             // Choose whom the speaker faced during the utterance, before ASR latency.
             boolean facing=samples.stream().filter(p->p.time>=start&&p.time<=end).anyMatch(Pose::ownerFacing);
-            Address address=addressed(actor,maid,text,facing);
+            String wake=explicitOnly?MaidAddressing.guideWake(maid.getName().getString(),text):null;
+            Address address=explicitOnly?(wake==null?null:new Address(wake,true)):addressed(actor,maid,text,facing);
             if(address!=null){plugin.nearbyConversation(actor,maid,address,audience,"voice_"+utterance);return true;}
         }
         return false;

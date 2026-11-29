@@ -1,8 +1,32 @@
 package local.tlmcompat.hybrid;
 
+import java.text.Normalizer;
+import java.util.List;
+
 /** Addressing is deterministic; ordinary conversation never wakes a model. */
 final class MaidAddressing {
     private MaidAddressing(){}
+    private static final List<String> GUIDE_LEADS=List.of(
+        "跟我","跟上","等我","在这等","留在这里","到我这","过来","帮我","保护我",
+        "先停一下","停一下","别跟","我们","咱们","你在","你能","你可以");
+
+    /** ASR often removes the pause after a name. Require a clear request if there is no separator. */
+    static String guideWake(String name,String text){
+        if(name==null||name.isBlank()||text==null||text.length()>140
+            ||text.codePoints().anyMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT||c==0xA7)
+            ||text.matches(".*[\"“”「」『』].*"))return null;
+        String value=Normalizer.normalize(text,Normalizer.Form.NFKC).strip();
+        String key=Normalizer.normalize(name,Normalizer.Form.NFKC).strip();
+        if(value.startsWith("/")||value.startsWith("!"))return null;
+        String addressed=addressed(key,value);
+        if(addressed!=null)return addressed;
+        String start=value.startsWith("@")?value.substring(1):value;
+        if(!start.regionMatches(true,0,key,0,key.length()))return partnerAddressed(key,value);
+        String remainder=start.substring(key.length()).strip();
+        if(remainder.isEmpty()||remainder.matches("[,!?。:、~]+"))return "你在吗？";
+        if(remainder.matches("^[,!?。:、~].*"))return remainder.replaceFirst("^[,!?。:、~]+\\s*","");
+        return GUIDE_LEADS.stream().anyMatch(remainder::startsWith)?remainder:partnerAddressed(key,value);
+    }
     /** Owner-only vocatives in delivered nearby speech, not arbitrary name mentions. */
     static String partnerAddressed(String name,String text){
         String direct=addressed(name,text);

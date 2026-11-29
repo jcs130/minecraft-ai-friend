@@ -791,9 +791,10 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(!capture.session.equals(sessions.get(capture.actor)))return;
         Player speaker=Bukkit.getPlayer(capture.actor);if(speaker==null||!speaker.getWorld().getUID().equals(capture.originWorld))return;
         var maid=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
-        if(maid!=null&&maid.isEnabled()&&!privateGuides.isEmpty()&&(npcs==null||!npcs.explicitlyAddressed(text)))try{
-            if(Boolean.TRUE.equals(maid.getClass().getMethod("routePrivateGuideVoice",UUID.class,UUID.class,UUID.class,long.class,long.class,double[].class,double.class,String.class,Set.class,Set.class)
-                .invoke(maid,capture.actor,capture.originWorld,capture.request,capture.startedAt,capture.last,capture.speakerBounds.clone(),capture.hearingRange,text,audience,privateGuides)))return;
+        if(maid!=null&&maid.isEnabled()&&!privateGuides.isEmpty())try{
+            boolean explicitOnly=npcs!=null&&npcs.explicitlyAddressed(text);
+            if(Boolean.TRUE.equals(maid.getClass().getMethod("routePrivateGuideVoice",UUID.class,UUID.class,UUID.class,long.class,long.class,double[].class,double.class,String.class,Set.class,Set.class,boolean.class)
+                .invoke(maid,capture.actor,capture.originWorld,capture.request,capture.startedAt,capture.last,capture.speakerBounds.clone(),capture.hearingRange,text,audience,privateGuides,explicitOnly)))return;
         }catch(NoSuchMethodException oldBridge){/* Only bridges with the private listener contract advertise it. */}
         catch(ReflectiveOperationException failure){getLogger().warning("Private companion speech delivery unavailable; original ASR retained without replay");return;}
         boolean residents=npcs!=null&&npcs.enabled();
