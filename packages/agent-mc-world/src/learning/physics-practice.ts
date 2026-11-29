@@ -6,12 +6,12 @@ import {MethodPracticeExecutor,type PracticeBinding,type PracticeCase} from './p
 import {MotorSimulator} from '../motor/simulator.ts';
 import {reconstructRecordedScene,recordedCase,type RecordedScene} from './recorded-scene.ts';
 const require=createRequire(import.meta.url);
-const {PlayerState}=require('prismarine-physics');
 export function createPhysicsMethodPractice(options:{directory:string;binding:PracticeBinding;seeds?:number[];scenarios?:RecordedScene[]}) {
   if(options.scenarios&&(!Array.isArray(options.scenarios)||options.scenarios.length<2||options.scenarios.length>9))throw Error('Supply a recorded training case and distinct held-out cases');
   const seeds=options.seeds??[];
   if(!options.scenarios&&(!Array.isArray(options.seeds)||options.seeds.length<2||options.seeds.length>16
     ||new Set(options.seeds).size!==options.seeds.length))throw Error('Supply 2..16 distinct flat-ground seeds');
+  const {PlayerState}=require('prismarine-physics');
   const binding=structuredClone(options.binding);
   const scenarios=options.scenarios?.map(r=>structuredClone(r));
   const fixtures=scenarios?scenarios.map(recordedCase):seeds.map(seed=>{

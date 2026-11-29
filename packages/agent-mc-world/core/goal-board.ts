@@ -1,0 +1,418 @@
+import {
+  goalPlanDoneIssue, goalPlanSummary, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  type GoalPlan,
+} from './goal-plan.ts';
+import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
+
+
+// ---------------------------------------------------------------------------
+// mc_goal:PWSR 表其一(最小实例)
+// ---------------------------------------------------------------------------
+
+/** 目标的格数上限。五格是刻意的小:它是她的注意力清单,不是待办数据库 */
+export const GOAL_SLOTS = 5;
+
+/** 一条目标。`slot` 是她认的号(#1..#5);撤掉之后那个号空出来,下一次 add 补上 */
+export interface MinecraftGoal {
+  /** Saved intention checkpoint time; never the time of a current observation. */
+  recoveredAt?: number;
+  revision?: number;
+  slot: number;
+  text: string;
+  /** 可选的追踪分类；自由文本，常见值如收集、击杀、捕获、探索、建造、种植。 */
+  kind?: string | null;
+  /** 被计数的物品、实体、地点或工程阶段。 */
+  target?: string | null;
+  progress?: { current: number; total: number | null; unit: string | null } | null;
+  plan: GoalPlan;
+  /** 关联的蓝图键；未绑定为 null。 */
+  blueprint: string | null;
+  /** 登记那一刻的游戏内天数;拿不到(没连上/服务端没给)为 null */
+  day: number | null;
+  /** 登记那一刻的现实时刻(部署时区的 nowIso 串) */
+  realTime: string;
+  /** 登记那一刻的毫秒戳,只用来算「挂了多久」 */
+  at: number;
+}
+
+export interface GoalTable {
+  list: MinecraftGoal[];
+}
+
+function nextGoalSlot(table: GoalTable): number | undefined {
+  const used = new Set(table.list.map(goal => goal.slot));
+  for (let slot = 1; slot <= GOAL_SLOTS; slot++) {
+    if (!used.has(slot)) return slot;
+  }
+  return undefined;
+}
+
+const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。已有任务可以直接使用动作工具推进。需要查阅已有目标时用空参数查询。`;
+
+/** 登记时刻。现实时刻是主口径(跨场次可对账),游戏内天数只够当一句现场描述 */
+export interface GoalStamp {
+  day: number | null;
+  realTime: string;
+  at: number;
+}
+
+/**
+ * 蓝图键 → 那一条目标尾巴上的进度短句(「已施工 34%,还缺石头 50」)。
+ * 接不上蓝图表(纯函数单测、那张图还没装载)时返回 null,由 `goalLine` 退回「待装载」——
+ * 不拿一个假的百分比充数。
+ */
+type BlueprintNote = (key: string) => string | null;
+
+/** 一条目标怎么念,不带蓝图尾巴(蓝图事实自己占一句的地方用它) */
+function goalBody(g: MinecraftGoal): string {
+  const plan = goalPlanSummary(g.plan);
+  const facts = [
+    g.kind ? `类型:${g.kind}` : '',
+    g.target ? `对象:${g.target}` : '',
+    g.progress
+      ? `登记进度:${g.progress.current}${g.progress.total === null ? '' : `/${g.progress.total}`}`
+        + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
+      : '',
+    `里程碑:${plan.completed}/${plan.total}${plan.next ? `;下一步:${plan.next.do}` : ''}`,
+  ].filter(Boolean);
+  return `#${g.slot} v${g.revision??1} ${g.text}[${facts.join(';')}]`;
+}
+
+/** 一条目标怎么念 */
+export function goalLine(g: MinecraftGoal, note?: BlueprintNote): string {
+  if (!g.blueprint) return goalBody(g);
+  return `${goalBody(g)}(蓝图 ${g.blueprint}:${note?.(g.blueprint) ?? '待装载'})`;
+}
+
+/** 目标登记时间与已挂时长；先报现实时间，游戏内天数作为括注。 */
+export function goalAge(g: MinecraftGoal, now: number): string {
+  const mins = Math.max(0, Math.round((now - g.at) / 60_000));
+  const span = mins < 60 ? `${mins} 分钟` : `${Math.floor(mins / 60)} 小时 ${mins % 60} 分`;
+  const clock = `${Number(g.realTime.slice(5, 7))}-${Number(g.realTime.slice(8, 10))} ${g.realTime.slice(11, 16)}`;
+  const inGame = g.day === null ? '' : `(挂上那会儿游戏里是第 ${g.day} 天)`;
+  return `从现实 ${clock} 挂到现在,挂了 ${span}${inGame}`;
+}
+
+/** 世界快照的目标尾行；空表也渲染，其内容参与快照指纹。 */
+export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: BlueprintNote): string {
+  if (list.length === 0) return `目标:0 条(${GOAL_SLOTS} 格全空,用 mc_goal 挂)`;
+  return `目标:${list.map((g) => goalLine(g, note)).join(' · ')}`;
+}
+
+type GoalProgressRevision = { current: number; total?: number | null; unit?: string | null };
+
+type GoalOp =
+  | { kind: 'query' }
+  | {
+      kind: 'add';
+      text: string;
+      blueprint: string | null;
+      trackingKind: string | null;
+      target: string | null;
+      progress: { current: number; total: number | null; unit: string | null } | null;
+      plan: GoalPlan;
+    }
+  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null }
+  | { kind: 'done'; slot: number }
+  | { kind: 'milestone'; slot: number; step: number; judgment: string }
+  | { kind: 'reopen'; slot: number; step: number; reason: string }
+  | { kind: 'drop'; slot: number };
+
+function nonNegativeNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function optionalText(value: unknown): string | null | { error: true } {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') return { error: true };
+  return value.trim() || null;
+}
+
+/** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
+export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' } {
+  const operations = ['add', 'revise', 'milestone', 'reopen', 'done', 'drop'] as const;
+  const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
+  if (extras.length > 0) return { error: `mc_goal 有未知字段: ${extras.join(', ')}` };
+  const given = operations.filter((k) => args[k] !== undefined && args[k] !== null);
+  if (given.length === 0) return { kind: 'query' };
+  if (given.length > 1) {
+    return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
+  }
+  const which = given[0];
+  if (which === 'add') {
+    const obj = args.add;
+    if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
+      return { error: 'add 要一个 {text, plan, kind?, target?, blueprint?, current?, total?, unit?} 对象' };
+    }
+    if (table && nextGoalSlot(table) === undefined) return { error: GOAL_BOARD_FULL, code: 'GOAL_BOARD_FULL' };
+    const body = obj as Record<string, unknown>;
+    const fields = ['text', 'plan', 'blueprint', 'kind', 'target', 'current', 'total', 'unit'];
+    const extras = Object.keys(body)
+      .filter((key) => !fields.includes(key));
+    if (extras.length > 0) return { error: `add 有未知字段: ${extras.join(', ')}；支持字段：${fields.join(', ')}。`
+      + (extras.includes('type') ? '追踪类型使用 kind，不能写 type；本次未登记新目标。' : '本次未登记新目标。') };
+    const { text, plan, blueprint, kind, target, current, total, unit } = body;
+    if (typeof text !== 'string' || text.trim() === '') return { error: 'add.text 要一句话,不能空' };
+    if (blueprint !== undefined && blueprint !== null && typeof blueprint !== 'string') {
+      return { error: 'add.blueprint 要一个蓝图键(字符串)' };
+    }
+    const key = typeof blueprint === 'string' ? blueprint.trim() : '';
+    const trackingKind = optionalText(kind);
+    const trackedTarget = optionalText(target);
+    const trackedUnit = optionalText(unit);
+    if (trackingKind !== null && typeof trackingKind === 'object') return { error: 'add.kind 要一个字符串' };
+    if (trackedTarget !== null && typeof trackedTarget === 'object') return { error: 'add.target 要一个字符串' };
+    if (trackedUnit !== null && typeof trackedUnit === 'object') return { error: 'add.unit 要一个字符串' };
+    const hasProgress = current !== undefined || total !== undefined || trackedUnit !== null;
+    const currentNumber = current === undefined ? 0 : nonNegativeNumber(current);
+    const totalNumber = total === undefined || total === null ? null : nonNegativeNumber(total);
+    if (currentNumber === null) return { error: 'add.current 要一个非负数' };
+    if (total !== undefined && total !== null && totalNumber === null) return { error: 'add.total 要一个非负数' };
+    const parsedPlan = parseGoalPlan(plan);
+    if ('error' in parsedPlan) return parsedPlan;
+    return {
+      kind: 'add',
+      text: text.trim(),
+      blueprint: key === '' ? null : key,
+      trackingKind,
+      target: trackedTarget,
+      progress: hasProgress
+        ? { current: currentNumber, total: totalNumber, unit: trackedUnit }
+        : null,
+      plan: parsedPlan,
+    };
+  }
+  if (which === 'revise') {
+    const value=args.revise;
+    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires slot, expectedRevision, text, plan and reason'};
+    const r=value as Record<string,unknown>;
+    if(Object.keys(r).some(k=>!['slot','expectedRevision','text','plan','reason','progress'].includes(k)))return {error:'Unknown revision field'};
+    if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
+      return {error:'Invalid goal slot or expectedRevision'};
+    for (const field of ['text', 'reason'] as const) {
+      if (typeof r[field] !== 'string' || !r[field].trim()) {
+        return {error:`revise.${field} 必须是非空字符串（最多 2000 字符）；${field === 'text' ? '只改计划也须带上保留或修订后的目标 text。' : '请说明此次修订依据。'}本次未修订，原目标和版本保留。`};
+      }
+      if (r[field].length > 2000) {
+        return {error:`revise.${field} 有 ${r[field].length} 字符，超过 2000；本次未修订，原目标和版本保留。`};
+      }
+    }
+    let progress: GoalProgressRevision | null | undefined;
+    if (r.progress === null) progress = null;
+    else if (r.progress !== undefined) {
+      if (typeof r.progress !== 'object' || Array.isArray(r.progress)) return {error:'revise.progress 要 {current,total?,unit?} 或 null'};
+      const p = r.progress as Record<string, unknown>;
+      if (Object.keys(p).some(k => !['current', 'total', 'unit'].includes(k))) return {error:'revise.progress 有未知字段'};
+      const current = nonNegativeNumber(p.current);
+      if (current === null) return {error:'revise.progress.current 要一个非负有限数'};
+      progress = {current};
+      if (p.total !== undefined) {
+        const total = p.total === null ? null : nonNegativeNumber(p.total);
+        if (total === null && p.total !== null) return {error:'revise.progress.total 要非负有限数或 null'};
+        progress.total = total;
+      }
+      if (p.unit !== undefined) {
+        const unit = optionalText(p.unit);
+        if (unit !== null && typeof unit === 'object') return {error:'revise.progress.unit 要字符串或 null'};
+        progress.unit = unit;
+      }
+    }
+    const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
+    return {kind:'revise',slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),...(progress !== undefined ? {progress} : {})};
+  }
+  if (which === 'milestone' || which === 'reopen') {
+    const body = args[which];
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return { error: `${which} 要一个 {slot,step,${which === 'milestone' ? 'judgment' : 'reason'}} 对象` };
+    }
+    const record = body as Record<string, unknown>;
+    const allowed = which === 'milestone' ? ['slot', 'step', 'judgment'] : ['slot', 'step', 'reason'];
+    const extras = Object.keys(record).filter((key) => !allowed.includes(key));
+    if (extras.length > 0) return { error: `${which} 有未知字段: ${extras.join(', ')}` };
+    const slot = record.slot;
+    const step = record.step;
+    if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 1 || slot > GOAL_SLOTS) {
+      return { error: `${which}.slot 要一个 1..${GOAL_SLOTS} 的槽位号` };
+    }
+    if (typeof step !== 'number' || !Number.isInteger(step) || step < 1) {
+      return { error: `${which}.step 要一个从 1 开始的里程碑号` };
+    }
+    const note = optionalText(record[which === 'milestone' ? 'judgment' : 'reason']);
+    if (note === null || typeof note === 'object') {
+      return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
+    }
+    return which === 'milestone'
+      ? { kind: which, slot, step, judgment: note }
+      : { kind: which, slot, step, reason: note };
+  }
+  const n = args[which];
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > GOAL_SLOTS) {
+    return { error: `${which} 要一个 1..${GOAL_SLOTS} 的槽位号,给的是 ${JSON.stringify(n)}` };
+  }
+  return { kind: which, slot: n };
+}
+
+/** 查询那一份:列全,每条带登记时长。不带过夜提醒 —— 看一眼不是写 */
+function renderGoalQuery(list: readonly MinecraftGoal[], now: number, note?: BlueprintNote): string {
+  if (list.length === 0) {
+    return `暂态里一条目标都没有(${GOAL_SLOTS} 格全空)。`
+      + '要接着上次干,从你的笔记里读回来重新挂(mc_goal 的 add)。';
+  }
+  return [
+    `挂着 ${list.length} 条(共 ${GOAL_SLOTS} 格):`,
+    ...list.flatMap((g) => {
+      const head = `${goalLine(g, note)} —— ${goalAge(g, now)}`;
+      return [
+        head,
+        ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
+        ...g.plan.steps.map((step, index) => {
+          const state = step.state === 'verified' ? '机械旁证符合'
+            : step.state === 'judged' ? '已判断' : '待完成';
+          return `  ${index + 1}. [${state}] ${step.do}`;
+        }),
+      ];
+    }),
+  ].join('\n');
+}
+
+/**
+ * 结案时那句对账提示(不绑蓝图的条目)。**只跟 done**:add/drop 都不提 ——
+ * 结论落笔的时刻只有一个,别处提就是噪音。
+ */
+const GOAL_DONE_CHECK_HINT = '结案前想对一眼世界的话,mc_check 能按断言对账。';
+
+/**
+ * 绑了蓝图的条目 done 时那份现场 diff。**不拦 done** —— 干没干完是她的裁决,
+ * 系统只把账摊开:对上多少格、缺哪几格、冲突多少格。
+ */
+type GoalSurvey = (key: string) => string | null;
+
+/** 「其余 N 条没动」:照 mc_policy 本周的 diff 口径,回执只说这一次发生了什么 */
+function restText(list: readonly MinecraftGoal[]): string {
+  return list.length === 0 ? '别的没有了' : `其余 ${list.length} 条没动`;
+}
+
+/**
+ * 就地更新目标表并以 diff 回执；done 与 drop 分别表示完成和放弃。
+ * 仅成功写入时附过夜提醒。
+ */
+export function applyGoal(
+  table: GoalTable,
+  op: GoalOp,
+  stamp: GoalStamp,
+  note?: BlueprintNote,
+  survey?: GoalSurvey,
+): string {
+  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note);
+  if (op.kind === 'add') {
+    const slot = nextGoalSlot(table);
+    if (slot === undefined) return GOAL_BOARD_FULL;
+    const goal: MinecraftGoal = {
+      slot, revision:1,
+      text: op.text,
+      blueprint: op.blueprint,
+      kind: op.trackingKind,
+      target: op.target,
+      // 绑了蓝图就只有一套账:计数器那一套当场丢掉,不进表
+      progress: op.blueprint ? null : op.progress,
+      plan: op.plan,
+      ...stamp,
+    };
+    table.list.push(goal);
+    table.list.sort((a, b) => a.slot - b.slot);
+    const rest = table.list.filter((g) => g.slot !== slot);
+    const dropped = op.blueprint && op.progress
+      ? `(计数没收:这条的进度以蓝图游标为准)` : '';
+    return `这次挂上 ${goalLine(goal, note)}${dropped};${restText(rest)}。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  const hit = table.list.find((g) => g.slot === op.slot);
+  if (!hit) {
+    return `#${op.slot} 那一格本来就空着,什么都没动。\n${renderGoalQuery(table.list, stamp.at, note)}`;
+  }
+  if(op.kind==='revise') {
+    const revision=hit.revision??1;
+    if(revision!==op.expectedRevision)return `#${op.slot} 未修订：expectedRevision ${op.expectedRevision} 与当前 ${revision} 不符。`;
+    if (hit.blueprint && op.progress !== undefined) return `#${op.slot} 未修订：蓝图目标的进度以蓝图游标为准，不另设登记计数。`;
+    const before=structuredClone({text:hit.text,plan:hit.plan,progress:hit.progress??null,revision});
+    if (op.progress === null) hit.progress = null;
+    else if (op.progress !== undefined) hit.progress = {
+      current: op.progress.current,
+      total: op.progress.total === undefined ? hit.progress?.total ?? null : op.progress.total,
+      unit: op.progress.unit === undefined ? hit.progress?.unit ?? null : op.progress.unit,
+    };
+    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
+      hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
+  }
+  if (op.kind === 'milestone') {
+    const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
+    if (!result.ok) return `#${op.slot} 判断没登记：${result.error}。`;
+    const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
+    return `这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  if (op.kind === 'reopen') {
+    const result = reopenGoalJudgment(hit.plan, op.step);
+    if (!result.ok) return `#${op.slot} 没有重开：${result.error}。`;
+    return `这次重开 #${op.slot} 第 ${op.step}/${result.total} 项判断（${op.reason}）；进度回到 ${result.completed}/${result.total}。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  if (op.kind === 'done') {
+    const issue = goalPlanDoneIssue(hit.plan);
+    if (issue) return `#${op.slot} 还不能结案：${issue}。`;
+  }
+  table.list = table.list.filter((g) => g.slot !== op.slot);
+  const verb = op.kind === 'done'
+    ? hit.plan.steps.some(step => step.judgment)
+      ? '已按宿主判断结案；判断原文已登记，系统未独立证明目标完成'
+      : '已按现场条件核验结案；只证明所列条件，不判定条件与目标的语义关系'
+    : '撤了(不是干完,是不干了)';
+  // 蓝图那一条的游标摆在最前面:她按这个数决定"这算不算干完"
+  const head = hit.blueprint
+    ? `蓝图「${hit.blueprint}」现在${note?.(hit.blueprint) ?? '待装载'};` : '';
+  // 结案的那一刻是结论落进笔记之前最后一次能对账的时刻:绑了图就摊现场的账,
+  // 没绑图就只说一句这条路存在。撤掉(drop)不提 —— 那本来就不是一个结论。
+  // 对不上世界(没连上服务器)时不硬凑一份账,那一行整个不出现。
+  const reckoning = op.kind !== 'done' ? null
+    : hit.blueprint ? survey?.(hit.blueprint) ?? null
+      : GOAL_DONE_CHECK_HINT;
+  const tail = reckoning === null ? '' : `\n${reckoning}`;
+  return `${head}${goalBody(hit)} ${verb},${goalAge(hit, stamp.at)};${restText(table.list)}。`
+    + PWSR_OVERNIGHT_NOTE + tail;
+}
+
+/**
+ * 目标表陈旧的判定线:表非空、这么久没有任何一次 mc_goal 写入,而且这中间 World
+ * 真的做完了活。三条都成立才是「在干活却没记账」;少了第三条,单纯的"她在跟观众
+ * 聊天"也会被判成陈旧。
+ */
+export const GOAL_STALE_MS = 45 * 60_000;
+export const GOAL_STALE_TASKS = 3;
+/** 响过一次之后的冷却;她不记账就每 45 分钟再提一次,由每小时预算兜底 */
+export const GOAL_STALE_COOLDOWN_MS = 45 * 60_000;
+/** 更新类提醒的每小时预算。超了静默跳过 —— 补一句"我本来还想提醒"就是又一条提醒 */
+export const GOAL_NOTICE_HOURLY_CAP = 2;
+
+/**
+ * 陈旧提醒的措辞:说清多久没动、这中间做完了几件活、最上面那条还挂着。
+ * **只陈述,不指派** —— 要不要记、记哪一条是她的事。
+ */
+export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number, tasks: number): string {
+  const mins = Math.round(sinceMs / 60_000);
+  const top = list[0];
+  const rest = list.length > 1 ? `(另有 ${list.length - 1} 条)` : '';
+  return `目标表 ${mins} 分钟没动了,这中间做完了 ${tasks} 件活;${goalBody(top)} 还挂着${rest}。`;
+}
+
+/** 目标表在「暂态:」现状一行里那一段 */
+export function goalTableStatus(t: GoalTable, note?: BlueprintNote): string {
+  if (t.list.length === 0) return '目标 0 条';
+  return `目标 ${t.list.length} 条(${t.list.map((g) => goalLine(g, note)).join(' · ')})`;
+}
+
+/** 目标表的登记项:骨架按 realm 存它,公告与现状一行的措辞在这里 */
+export const GOAL_TABLE_DECL: PwsrTableDecl<GoalTable> = {
+  key: 'goals',
+  create: () => ({ list: [] }),
+  cleared: (t) => (t.list.length === 0 ? null : `${t.list.length} 条目标`),
+  status: (t) => goalTableStatus(t),
+  hint: 'mc_goal',
+};

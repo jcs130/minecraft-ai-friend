@@ -11,8 +11,6 @@ import { MOTOR_ACTIONS, ACTION_TICKS, MOTOR_PROTOCOL, MOTOR_VERSION, type MotorO
 import { MotorSimulator, physicsTeacherAction, type MotorTask } from './simulator.ts';
 
 const require = createRequire(import.meta.url);
-const mineflayer = require('mineflayer');
-const { Physics, PlayerState } = require('prismarine-physics');
 const vector = (p: any): Point => [p.x, p.y, p.z];
 const dist = (a: Point, b: Point) => Math.hypot(...a.map((x, i) => x - b[i]));
 export interface MinecraftMotorConfig {
@@ -114,6 +112,7 @@ export class MinecraftMotorEnvironment {
     await this.command('forceload add -32 -32 32 32');
     await this.command('setworldspawn 0 64 0');
     await this.command('setblock 0 63 0 stone');
+    const mineflayer = require('mineflayer');
     this.bot = mineflayer.createBot({ host: '127.0.0.1', port: this.port, username: this.username, auth: 'offline', version: MOTOR_VERSION, hideErrors: true, logErrors: false, viewDistance: 'tiny' });
     await new Promise<void>((done, fail) => {
       const timer = setTimeout(() => fail(Error('Training client spawn timeout')), 45000);
@@ -182,6 +181,7 @@ export class MinecraftMotorEnvironment {
     let goal = observation.goal;
     for (const node of route) { goal = [node.x, node.y, node.z]; if (dist(goal, observation.position) > 1.4) break; }
     const world = { getBlock: (p: Vec3) => this.bot.blockAt(p, false) };
+    const { Physics, PlayerState } = require('prismarine-physics');
     return physicsTeacherAction(new PlayerState(this.bot, {}), Physics(this.bot.registry, world), world, goal);
   }
   async step(action: number) {

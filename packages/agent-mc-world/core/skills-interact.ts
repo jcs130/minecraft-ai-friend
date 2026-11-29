@@ -777,12 +777,24 @@ export async function barterPiglinOnce(bot: Bot, ctx: SkillContext,
 }
 
 /** 未被效果表识别的空气或液体交互按受阻回报；桶类使用由专门分支处理。 */
-export function nothingThere(bot: Bot, cell: Cell, name: string, label: string): SkillBlocked {
+export function nothingThere(bot: Bot, cell: Cell, name: string, label: string, material?: string | null): SkillBlocked {
+  const view = observationView(bot);
+  if (!blockAtCell(view, cell)) {
+    return new SkillBlocked(`${cellText(cell)} 当前不可见或未加载，无法确认点击对象`, [], 'local', 'target-not-visible');
+  }
   const below = { x: cell.x, y: cell.y - 1, z: cell.z };
-  const b = blockAtCell(bot, below);
+  const b = blockAtCell(view, below);
+  const scene = [`下面一格 ${cellText(below)} ${b ? '是' + zhName(b.name) : '不可见或未加载'}`];
+  const place = AIR_NAMES.has(name) && material && bot.registry?.blocksByName?.[material]
+    ? { skill: 'build', material, anchors: [[cell.x, cell.y, cell.z]] } : null;
+  const correction = place
+    ? `若要把${zhName(place.material)}放进这格，可另提交 ${JSON.stringify(place)}，以目标格方块回读核验。use.at 指要点击的参照格。`
+    : null;
+  if (correction) scene.push(correction);
   return new SkillBlocked(
     `${cellText(cell)} 那一格是${AIR_NAMES.has(name) ? '空气' : zhName(name)},${label}右键它不产生任何动作`,
-    [`下面一格 ${cellText(below)} 是${b ? zhName(b.name) : '(区块没加载)'}`],
+    scene, 'local', undefined, correction
+      ? { continue_when: correction, next_safe_read: { tool: 'mc_help', arguments: { skill: 'build' } } } : undefined,
   );
 }
 
@@ -1026,7 +1038,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     if (bareBlockUse && (AIR_NAMES.has(target.name) || LIQUIDS.has(target.name))) {
       // A failed placement can leave a later bare-use target empty. Report the
       // actual cell before full-bag hand preparation masks it as an equip error.
-      throw nothingThere(bot, cell, target.name, '空手');
+      throw nothingThere(bot, cell, target.name, '空手', call.open === undefined && call.text === undefined ? selected?.name : null);
     }
     const desiredProbe = call.open !== undefined ? desiredOpenProbe(bot, cell, target.name, call.open) : null;
     if (desiredProbe && call.open !== undefined) {
@@ -1090,7 +1102,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
         throw new SkillBlocked(`${cellText(cell)} 的${zhName(target.name)}没有空桶可执行的明确操作,没有使用${fluidAbove}`);
       }
       if (AIR_NAMES.has(target.name) || LIQUIDS.has(target.name)) {
-        throw nothingThere(bot, cell, target.name, label);
+        throw nothingThere(bot, cell, target.name, label, held);
       }
       noteOffTable(ctx, held, target.name);
     }

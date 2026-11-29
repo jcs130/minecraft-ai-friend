@@ -36,7 +36,11 @@ export const HARNESS2_PRACTICE_TOOL: Omit<ToolDef,'handler'>={
     ids:{type:'array',minItems:1,maxItems:8,uniqueItems:true,items:{type:'string',pattern:'^[a-z][a-z0-9-]{0,63}$'}},
   },required:['op']},
 };
-const validate=new Ajv({strict:false}).compile(HARNESS2_PRACTICE_TOOL.parameters);
+function createPracticeValidator() {
+  const ajv = new Ajv({strict: false});
+  return { ajv, validate: ajv.compile(HARNESS2_PRACTICE_TOOL.parameters) };
+}
+let practiceValidator: ReturnType<typeof createPracticeValidator> | undefined;
 /** Same original job identity at admission and settlement; never a live-world completion. */
 export function practiceExecution(id:string,status:'accepted'|'completed'|'failed'):NonNullable<ToolOutcome['execution']>{
   return {kind:'method',id:`harness2:${id}`,phase:status==='failed'?'blocked':status,terminal:status!=='accepted',goalCompleted:false,evidence:{practiceId:id,isolated:true,adopted:false}};
@@ -154,7 +158,9 @@ export class Harness2PracticeService {
       }};
   }
   async call(args:Record<string,unknown>,signal?:AbortSignal):Promise<unknown> {
-    signal?.throwIfAborted();if(!validate(args))throw Error('Invalid practice parameters: '+new Ajv().errorsText(validate.errors));
+    signal?.throwIfAborted();
+    const { ajv, validate } = practiceValidator ??= createPracticeValidator();
+    if (!validate(args)) throw Error('Invalid practice parameters: ' + ajv.errorsText(validate.errors));
     if(args.op==='cases')return this.options.cases?this.options.cases():{available:false,cases:[]};
     if(args.op==='help')return {available:!this.closed,capability:this.options.capability,budget:this.options.budget,
       environments:Object.entries(this.options.environments??{}).map(([id,v])=>({id,capability:v.capability})),

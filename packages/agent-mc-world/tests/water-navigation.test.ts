@@ -69,6 +69,30 @@ it.each(['water', 'kelp', 'tall_seagrass'] as const)('crosses the actual %s pool
   expect(h.bot.physicsEnabled).toBe(true);
 });
 
+it.each([true, false])('releases only the passive jump when a route takes over before the next tick (%s)', moving => {
+  const h = pool('water');
+  installTreadWater(h.bot)();
+  let stopOnTick = false;
+  const stop = () => {
+    if (!stopOnTick) return;
+    // Pathfinder has already run in this emission. The old listener is still in
+    // EventEmitter's dispatch snapshot even after dispose() removes it.
+    expect(h.bot.pathfinder.isMoving()).toBe(moving);
+    if (moving) h.bot.setControlState('jump', true);
+    dispose();
+    expect(h.keys.jump).toBe(moving);
+  };
+  h.bot.on('physicsTick', stop);
+  const dispose = installTreadWater(h.bot, () => true);
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(true);
+  if (moving) h.bot.pathfinder.setGoal(new pathfinderPkg.goals.GoalBlock(0, 65, -5));
+  stopOnTick = true;
+  h.bot.emit('physicsTick');
+  h.bot.off('physicsTick', stop);
+  expect(h.keys.jump).toBe(moving);
+});
+
 it('keeps a partial executable water path separate from the live A* frontier across compute slices', () => {
   const h = pool('water'), neighbors = h.movements.getNeighbors.bind(h.movements);
   h.movements.getNeighbors = node => {

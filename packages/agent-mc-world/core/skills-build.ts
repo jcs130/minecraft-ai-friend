@@ -853,13 +853,16 @@ export async function skillBuildBlueprint(
   const desk = ctx.blueprints?.();
   const site = desk?.get(call.blueprint) ?? null;
   if (!desk || !site) {
+    const direct = '单格施工用 build 的 material（背包里的方块 ID）和 anchors:[目标坐标]；'
+      + '几何形状用 shape 和 anchors，box 需要两个对角坐标。blueprint 只接受已装载的设计键。';
     throw new SkillBlocked(
       `蓝图「${call.blueprint}」这边没装载,施工不了`,
       [
-        '按实际材料和现场自行修订设计,用 mc_blueprint 的 {save:{...}} 提交;',
-        '手上有现成数据就 mc_blueprint 的 save 交回来;',
+        direct,
         `装载着哪几份看 mc_blueprint{}(现在:${desk?.keys().join('、') || '一份都没有'})`,
+        '有完整设计时可用 mc_blueprint 的 {save:{...}} 登记。',
       ],
+      'local', undefined, { continue_when: direct, next_safe_read: { tool: 'mc_help', arguments: { skill: 'build' } } },
     );
   }
   const seat = call.at ? resolveAt(bot, call.at) : null;
