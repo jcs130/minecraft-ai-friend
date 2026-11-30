@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.190
+
+- Recognize grounded bodies hanging over a waterline. A requested surface action can restore footing with one confirmed placement through the existing placement policy.
+
 ## 0.5.7-rc.160-preview.189
 
 - Recognize loaded cave air when choosing an emergency swim target. Check the full passage before selecting a breathing pocket or bank.

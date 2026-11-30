@@ -2,6 +2,7 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { WATER_BLOCKS } from './fluid-blocks.ts';
+import type { Cell } from './geometry.ts';
 
 type WaterBot = Pick<Bot, 'blockAt' | 'entity'>;
 const containsWater = (block: ReturnType<Bot['blockAt']>) => !!block
@@ -43,4 +44,19 @@ export function bodyWaterObservation(bot: WaterBot, headWet = headWaterObservati
   const feetWet = waterAtPoint(bot, entity.position);
   if (feetWet === true || headWet === true) return true;
   return feetWet === null || headWet === null ? null : false;
+}
+
+/** The client reports grounded at a waterline edge while its centre crosses over water. */
+export function findBorrowedWaterlineSupport(bot: WaterBot): Cell | null {
+  const entity = bot.entity;
+  if (!entity?.position || entity.onGround !== true || bodyWaterObservation(bot) !== false) return null;
+  const feet = entity.position.floored();
+  if (entity.position.y - feet.y > 0.08) return null;
+  if (bot.blockAt(feet, false)?.boundingBox !== 'empty' ||
+      bot.blockAt(feet.offset(0, 1, 0), false)?.boundingBox !== 'empty') return null;
+  const below = feet.offset(0, -1, 0);
+  const support = bot.blockAt(below, false);
+  return support && (support.name === 'water' || support.name === 'flowing_water')
+    ? { x: below.x, y: below.y, z: below.z }
+    : null;
 }
