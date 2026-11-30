@@ -1,0 +1,92 @@
+import type { Bot } from 'mineflayer';
+import type { ToolDef } from './support/host-contract.ts';
+import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
+import { installServerChatPolicy, type ServerSafetyRules } from './server-profiles.ts';
+
+const COMMAND_ROOT = /^[a-z0-9_-]+(?::[a-z0-9_-]+)?$/i;
+const AUTH_COMMANDS = new Set(['login', 'l', 'register', 'reg']);
+const inFlight = new WeakSet<Bot>();
+const commandSenders = new WeakMap<Bot, { rules: ServerSafetyRules; send: (command: string) => unknown }>();
+
+export const PLAYER_COMMAND_TOOL = {
+  name: 'mc_command',
+  tags: ['act'],
+  description: 'Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Read mc_knowledge source:server for this profile’s commands. Transmission does not prove the effect.',
+  parameters: {
+    type: 'object', additionalProperties: false, required: ['action'],
+    properties: {
+      action: { type: 'string', enum: ['suggest', 'run', 'window'] },
+      command: { type: 'string', maxLength: 256, description: 'Slash command or completion prefix, e.g. /help. Omit for window.' },
+    },
+  },
+} satisfies Omit<ToolDef, 'handler'>;
+
+export function playerCommandTool(options: {
+  currentBot(): Bot | null;
+  rules(): ServerSafetyRules | undefined;
+  busy(bot: Bot): boolean;
+  /** Standalone Minecraft world has already applied the active profile on bot.chat. */
+  policyInstalled?: boolean;
+}): ToolDef {
+  return {
+    ...PLAYER_COMMAND_TOOL,
+    handler: async (args, ctx) => {
+      const fail = (text: string) => ({ text, failed: true as const });
+      if (ctx?.signal?.aborted) return fail('命令请求已取消。');
+      const { action, command } = args;
+      if (Object.keys(args).some(key => key !== 'action' && key !== 'command')) return fail('请只提供 action 和 command。');
+      const bot = options.currentBot();
+      if (!bot || bot._client?.state !== 'play') return fail('游戏账号尚未完成登录。');
+      if (action === 'window') {
+        if (command !== undefined) return fail('读取窗口只需 action:window。');
+        const window = readOpenWindow(bot, { loreLines: 5 });
+        const next = window.windowId === null ? '' : `\n已读窗口 #${window.windowId}。通过 mc_do 点选时带上 windowId:${window.windowId} 和 slot；关闭时带当前 windowId。`;
+        return { text: renderWindowReadout(window, 2500) + next, data: { ...window, slots: window.slots.slice(0, 54) } };
+      }
+      if ((action !== 'suggest' && action !== 'run') || typeof command !== 'string' || !command.startsWith('/')
+        || command.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)) return fail('请提供一条以 / 开头的单行命令。');
+      const root = command.slice(1).split(' ', 1)[0];
+      if ((root || action === 'run') && !COMMAND_ROOT.test(root)) return fail('命令名格式无效。');
+      if (inFlight.has(bot)) return fail('正在等待同一连接的命令补全。');
+      if (action === 'suggest') {
+        inFlight.add(bot);
+        try {
+          const rows: unknown = await bot.tabComplete(command, false, false, 1800);
+          if (options.currentBot() !== bot || bot._client.state !== 'play' || ctx?.signal?.aborted) {
+            return fail('查询期间连接或请求已变更。');
+          }
+          const suggestions = Array.isArray(rows) ? rows.map(item => typeof item === 'string' ? item : item?.match)
+            .filter((item): item is string => typeof item === 'string').slice(0, 32) : [];
+          return { text: JSON.stringify({ command, suggestions, source: 'server-completion', executes: false }) };
+        } catch {
+          return fail('当前服务器未返回命令补全。可以查看该服的资料；补全超时不代表指令不存在。');
+        } finally {
+          inFlight.delete(bot);
+        }
+      }
+      if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return fail('账号登录由连接层处理。');
+      const rules = options.rules();
+      if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
+      if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。已有动作结束后再决定是否执行。');
+      try {
+        if (options.policyInstalled) {
+          bot.chat(command);
+        } else {
+          let entry = commandSenders.get(bot);
+          if (entry?.rules !== rules) {
+            const sender = { chat: (value: string) => bot.chat(value) };
+            installServerChatPolicy(sender, rules);
+            entry = { rules, send: sender.chat };
+            commandSenders.set(bot, entry);
+          }
+          entry.send(command);
+        }
+      } catch (error) {
+        if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message)) return fail(error.message);
+        return fail('客户端调用出错，发送结果未知。先核对原请求的窗口、位置或服务端消息。');
+      }
+      return { text: `已提交 /${root} 到客户端。请依据服务端消息、窗口或位置核实实际效果。`,
+        data: { command: `/${root}`, status: 'client_submitted', effect: 'unverified' } };
+    },
+  };
+}

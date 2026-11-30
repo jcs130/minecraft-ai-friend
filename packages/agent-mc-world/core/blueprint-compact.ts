@@ -1,0 +1,75 @@
+import { AXIS_ORDER, type SizeXYZ } from './blueprint.ts';
+import type { ToolDef } from '../src/contracts/host.ts';
+
+const PALETTE_GLYPHS = '0123456789abcdefghijklmnopqrstuvwxyz';
+const MAX_COMPACT_BLUEPRINT_VOLUME = 4096;
+
+export const BLUEPRINT_SUBMIT_TOOL = {
+  name: 'mc_blueprint_submit',
+  tags: ['write'],
+  description: 'Submit the current design job as one compact blueprint. A valid submission saves the design only; it does not build.',
+  parameters: {
+    type: 'object',
+    properties: {
+      key: { type: 'string' },
+      job_id: { type: 'string', description: 'Copy the current design job ID exactly.' },
+      site_mode: { type: 'string', enum: ['new', 'retrofit'] },
+      size_xyz: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 3, maxItems: 3 },
+      palette: {
+        type: 'array', items: { type: 'string' }, minItems: 1, maxItems: PALETTE_GLYPHS.length,
+        description: 'Java block states in glyph order 0..9, then a..z. Use minecraft:structure_void for untouched cells.',
+      },
+      layers: {
+        type: 'array', items: { type: 'string' }, minItems: 1,
+        description: 'One string per Y layer, with Z rows separated by / and exactly X palette glyphs per row. Example for 2×1×2: ["01/10"].',
+      },
+    },
+    required: ['key', 'job_id', 'site_mode', 'size_xyz', 'palette', 'layers'],
+    additionalProperties: false,
+  },
+} satisfies Omit<ToolDef, 'handler'>;
+
+/** Decode model-authored rows before handing them to the ordinary blueprint validator. */
+export function decodeBlueprintSubmission(
+  args: Record<string, unknown>,
+): { submission: Record<string, unknown> } | { error: string } {
+  const { size_xyz: rawSize, palette, layers, site_mode: siteMode } = args;
+  if (siteMode !== 'new' && siteMode !== 'retrofit') return { error: 'site_mode 要填 new 或 retrofit' };
+  if (!Array.isArray(rawSize) || rawSize.length !== 3) return { error: 'size_xyz 要填 [X,Y,Z] 三个正整数' };
+  for (const value of rawSize) {
+    if (!Number.isSafeInteger(value) || value < 1) return { error: 'size_xyz 要填 [X,Y,Z] 三个正整数' };
+  }
+  const [sizeX, sizeY, sizeZ] = rawSize as SizeXYZ;
+  if (sizeX * sizeY * sizeZ > MAX_COMPACT_BLUEPRINT_VOLUME) {
+    return { error: `蓝图范围超过 ${MAX_COMPACT_BLUEPRINT_VOLUME} 格，请拆成可分别预演的模块` };
+  }
+  if (!Array.isArray(palette) || palette.length === 0 || palette.length > PALETTE_GLYPHS.length) {
+    return { error: `palette 要有 1..${PALETTE_GLYPHS.length} 个方块状态` };
+  }
+  if (!Array.isArray(layers) || layers.length !== sizeY) return { error: `layers 需要 ${sizeY} 个字符串，每个是一层` };
+  const dense: number[][][] = [];
+  const layerLength = sizeX * sizeZ + sizeZ - 1;
+  for (const [y, layer] of layers.entries()) {
+    if (typeof layer !== 'string') return { error: `layers[${y}] 应是用 / 分行的字符串` };
+    if (layer.length !== layerLength) {
+      return { error: `layers[${y}] 需要 ${sizeZ} 行，每行 ${sizeX} 个字符，用 / 分行（共 ${layerLength} 个字符）` };
+    }
+    const rows = layer.split('/');
+    if (rows.length !== sizeZ) return { error: `layers[${y}] 应有 ${sizeZ} 行，实际 ${rows.length} 行` };
+    const decoded: number[][] = [];
+    for (const [z, row] of rows.entries()) {
+      if (row.length !== sizeX) return { error: `layers[${y}] 第 ${z + 1} 行应宽 ${sizeX} 格，实际 ${row.length} 格` };
+      const cells: number[] = [];
+      for (const [x, glyph] of [...row].entries()) {
+        const index = PALETTE_GLYPHS.indexOf(glyph);
+        if (index < 0 || index >= palette.length) {
+          return { error: `layers[${y}] 第 ${z + 1} 行第 ${x + 1} 格字符 ${JSON.stringify(glyph)} 不在 palette；有效字符 ${PALETTE_GLYPHS.slice(0, palette.length)}` };
+        }
+        cells.push(index);
+      }
+      decoded.push(cells);
+    }
+    dense.push(decoded);
+  }
+  return { submission: { site_mode: siteMode, size_xyz: rawSize, axis_order: AXIS_ORDER, palette, layers: dense } };
+}

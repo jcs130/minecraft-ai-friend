@@ -2,6 +2,7 @@ import { methodLearningCall } from '../src/learning/method-capability.ts';
 import { PROXIMITY_VOICE_TOOL } from './proximity-voice-lane.ts';
 import { SIMPLE_VOICE_CHAT_TOOL } from './simple-voice-chat-lane.ts';
 import { MINECRAFT_CHAT_TOOL } from '../src/contracts/communication.ts';
+import { PLAYER_COMMAND_TOOL } from './player-command.ts';
 import { GAME_MEMORY_TOOL } from './game-memory.ts';
 import { KNOWLEDGE_TOOL } from './knowledge.ts';
 import { OPTIONS_TOOL } from './options.ts';
@@ -97,6 +98,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   PROXIMITY_VOICE_TOOL,
   SIMPLE_VOICE_CHAT_TOOL,
   MINECRAFT_CHAT_TOOL,
+  PLAYER_COMMAND_TOOL,
   ...PERCEPTION_TOOLS,
   RAILWAY_TOOL_DECL,
   {
@@ -223,7 +225,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_observe', tags: ['read'],
     description: 'Immediate read only: dense voxels max 512 cells, oversize returns partial; optional visible format max 512 surfaces/2048 checks; cursor pins absolute coordinates. Never replaces the action queue. mode is required: voxels/sites/rays. '
       + VOXEL_QUERY_DOC + ' Structured result is in data (also JSON text); read failure is blocked, invalid parameters are invalid_arguments. No movement or world mutation.',
-    parameters: SPATIAL_QUERY_SCHEMA,
+    parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
+      ...SPATIAL_QUERY_SCHEMA.properties,
+      mode: { type: 'string', enum: ['voxels', 'rays', 'sites', 'camp'],
+        description: 'camp surveys the current visible camp for level routes, hazards, protected facilities and obstructions worth checking. No changes.' },
+    } },
   },
   {
     name: 'mc_scout',

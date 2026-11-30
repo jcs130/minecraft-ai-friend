@@ -16,7 +16,8 @@ vi.mock('../core/travel.ts', async original => ({
   ...await original<typeof import('../core/travel.ts')>(), dropGoal: () => {},
   walkOnlyPath: () => () => {},
 }));
-vi.mock('../core/temporary-scaffold.ts', () => ({
+vi.mock('../core/temporary-scaffold.ts', async original => ({
+  ...await original<typeof import('../core/temporary-scaffold.ts')>(),
   beginTemporaryScaffold: () => ({ finished: false }), closeTemporaryScaffold: () => {},
   reclaimTemporaryScaffold: async () => '',
 }));

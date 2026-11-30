@@ -7,11 +7,13 @@ import { Vec3 } from 'vec3';
 import { Aborted, type SkillContext } from '../core/skill-context.ts';
 import { installMineflayerFixes } from '../core/mineflayer-fixes.ts';
 import { protectionCheck } from '../core/protection-port.ts';
-import { armTemporaryScaffoldPlacement, beginTemporaryScaffold, closeTemporaryScaffold, prepareTemporaryScaffoldPlacement,
+import { armTemporaryScaffoldPlacement, beginTemporaryScaffold, borrowTemporaryScaffoldTracker,
+  closeTemporaryScaffold, prepareTemporaryScaffoldPlacement,
   recordTemporaryScaffold, reclaimTemporaryScaffold, reclaimPendingTemporaryScaffold,
   pendingTemporaryScaffolds, promoteTemporaryScaffold, scaffoldCleanupCheckpoint } from '../core/temporary-scaffold.ts';
 import { Executor, type TaskReport } from '../core/executor.ts';
 import { skillBuild } from '../core/skills-build.ts';
+import { skillCollect } from '../core/skills-gather.ts';
 import { parseSteps } from '../core/skills.ts';
 function makeExecutorOn(bot: Bot) {
   const reports: TaskReport[] = []; let id = 0;
@@ -81,11 +83,11 @@ function rig() {
   const seed = (name: string, p = at(), properties: Record<string, unknown> = {}) => {
     const block = make(name, p, properties); cells.set(p.toString(), block); return block;
   };
-  const place = (p = at(), previous = 'air') => {
+  const place = (p = at(), previous = 'air', material = 'oak_planks') => {
     const before = make(previous, p);
     const proof = prepareTemporaryScaffoldPlacement(bot, before);
     armTemporaryScaffoldPlacement(bot, p);
-    const after = seed('oak_planks', p);
+    const after = seed(material, p);
     recordTemporaryScaffold(bot, proof, after);
     return after;
   };
@@ -95,6 +97,55 @@ function rig() {
 }
 
 describe('temporary path support provenance and bounded cleanup', () => {
+  it('collects the original upper stone without recycling its lower cobblestone scaffold', async () => {
+    const r = rig();
+    const support = r.at(0, 63);
+    const upper = r.at(2, 67);
+    const sameMaterial = r.at(3, 67);
+    r.place(support, 'air', 'cobblestone');
+    r.seed('stone', upper);
+    r.seed('cobblestone', sameMaterial);
+    r.stock.push({ name: 'stone_pickaxe', count: 1, type: registry.itemsByName.stone_pickaxe.id });
+    const dig = r.bot.dig;
+    Object.assign(r.bot, {
+      findBlocks: () => [support, upper, sameMaterial].filter(position => r.bot.blockAt(position)?.name !== 'air'),
+      equip: async (item: Bot['heldItem']) => { r.bot.heldItem = item; },
+      dig: async (block: Block) => {
+        await dig.call(r.bot, block);
+        if (block.name === 'stone') Object.assign(r.stock.at(-1)!, { name: 'cobblestone', type: registry.itemsByName.cobblestone.id });
+      },
+    });
+
+    const receipt = await skillCollect(r.bot, 'cobblestone', 2, r.ctx);
+
+    expect(r.dug).toEqual([upper.toString(), sameMaterial.toString()]);
+    expect(r.bot.blockAt(support)?.name).toBe('cobblestone');
+    expect(receipt).toContain('实际入包 2 个');
+    expect(receipt).toContain('已保留 1 处本连接确认放置的临时垫脚');
+  });
+
+  it('shares borrowed placement proofs while refusing unarmed or stale cell identities', () => {
+    const r = rig();
+    const tracker = borrowTemporaryScaffoldTracker(r.bot);
+    const at = r.at();
+    const unknown = tracker.prepare(r.bot.blockAt(at));
+    unknown?.confirm(r.seed('cobblestone', at));
+    expect(tracker.isSupportCell(at)).toBe(false);
+
+    const air = r.seed('air', at);
+    const proof = tracker.prepare(air);
+    expect(tracker.hasPrepared(at)).toBe(true);
+    tracker.arm(at, 'cobblestone');
+    const scaffold = r.seed('cobblestone', at);
+    r.events.emit('blockUpdate', air, scaffold);
+    proof?.confirm(scaffold);
+    proof?.close();
+    expect(tracker.isSupportCell(at)).toBe(true);
+    expect(tracker.isSupport(r.seed('cobblestone', r.at(3)))).toBe(false);
+    r.events.emit('blockUpdate', scaffold, r.seed('air', at));
+    expect(tracker.isSupport(r.seed('cobblestone', at))).toBe(false);
+  });
+
   it('sends no dig for a block behind a solid wall, then allows it once exposed', async () => {
     const r = rig();
     Object.assign(r.bot, {

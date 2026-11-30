@@ -29,7 +29,7 @@ import { type FindKind } from './search-observation.ts';
 import { type Cell } from './geometry.ts';
 import {
   AIR_NAMES, LIQUIDS, PROBE_CELLWISE_MAX, PROBE_CELL_CAP, PROBE_WHERE_CELL_CAP, SHAPE_ZH,
-  blockAtCell, blockNamesOf, blockProp, cellText, cropAgeOfCell, dimensionOf, feetOf, fnv32,
+  blockAtCell, blockNamesOf, blockProp, cellKeyOf, cellText, cropAgeOfCell, dimensionOf, feetOf, fnv32,
   readRegion, resolveAt, shapeCells, skyBlocked,
 } from './cell-facts.ts';
 import {
@@ -42,7 +42,7 @@ import { confirmFishingLoot } from './fishing-loot.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { minecraftTextComponent } from './text-component.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
-import { beginTemporaryScaffold, closeTemporaryScaffold, reclaimTemporaryScaffold,
+import { beginTemporaryScaffold, closeTemporaryScaffold, isTemporaryScaffoldBlock, reclaimTemporaryScaffold,
   type TemporaryScaffoldScope } from './temporary-scaffold.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { blockIdOf, isAirState, normalizeBlockName } from './blueprint.ts';
@@ -204,6 +204,13 @@ export async function skillCollect(
   const structureNote = (): string => skippedStructures.size === 0 ? ''
     : `登记蓝图${[...new Set(skippedStructures.values())].map((key) => `「${key}」`).join('、')}`
       + '的结构材料已保留，不作为批量采集来源；明确拆改请用精确坐标的 dig';
+  const skippedSupports = new Set<string>();
+  const isSupport = (candidate: ReturnType<Bot['blockAt']>): boolean => {
+    if (!candidate || !isTemporaryScaffoldBlock(bot, candidate)) return false;
+    skippedSupports.add(cellKeyOf(candidate.position));
+    return true;
+  };
+  const supportNote = (): string => `已保留 ${skippedSupports.size} 处本连接确认放置的临时垫脚；离开支撑格后可用 cleanup 安全回收`;
   /** mature 提前收手时还剩几格没长成的:收工回执照实带上 */
   let ranOutImmature = 0;
   // 挖掘等级:选定目标那一刻(还没起步)就读得出的一句事实,进这一步的每一份回执。
@@ -228,6 +235,7 @@ export async function skillCollect(
       + '。坐标是作物格，补种前核对其下方耕地及原格占用；收割/播种成功不证明服务端委托计数';
   const finish = async (receipt: string): Promise<string> => receipt
     + (harvested.length > 0 ? `;${harvestCellsNote()}` : '')
+    + (skippedSupports.size > 0 ? `;${supportNote()}` : '')
     + (skippedStructures.size > 0 ? `;${structureNote()}` : '') + (scaffold
     ? await reclaimTemporaryScaffold(bot, ctx, scaffold) : '');
   try {
@@ -245,7 +253,7 @@ export async function skillCollect(
       // thousands of buried blocks before discovering the first viable block or missing tool.
       const near = !exact && !onlyMature ? visibleBlocks(bot, ids, 5).find(p => {
         const candidate = bot.blockAt(p);
-        return candidate && bot.canDigBlock(candidate) && !knownProtectedBreakTarget(bot,p)
+        return candidate && bot.canDigBlock(candidate) && !isSupport(candidate) && !knownProtectedBreakTarget(bot,p)
           && blueprintCollectSource(bot,p,ctx) === null;
       }) : undefined;
       const scanned = exact ? (collectVisible(bot, exact) ? [new Vec3(exact.x,exact.y,exact.z)] : [])
@@ -254,6 +262,7 @@ export async function skillCollect(
       let protectedVisible = 0;
       let structureVisible = 0;
       for (const q of scanned) {
+        if (isSupport(bot.blockAt(q))) continue;
         const structure = blueprintCollectSource(bot, q, ctx);
         if (structure !== null) { structureVisible++; rememberStructure(q, structure); }
         else if (knownProtectedBreakTarget(bot, q)) protectedVisible++;
@@ -300,6 +309,8 @@ export async function skillCollect(
           if (onlyMature && noAge > 0) {
             throw new SkillBlocked(`${zhName(block)}没有 age 状态,"只收熟的"用不上;去掉 mature 就照常挖`);
           }
+          if (skippedSupports.size > 0) throw new SkillBlocked(`${supportNote()}；附近没有其他可见采集来源`,
+            [], 'local', 'target-not-ready');
           const scene: string[] = [];
           if (lastTunnelKey) scene.push(`已经挖到 (${lastTunnelKey}) 跟前,那儿也没有`);
           // 「扫得到但一处都看不见」与「压根没有」是两件事,措辞分开;但都不报
@@ -368,6 +379,7 @@ export async function skillCollect(
       dropGoal(bot, 'task', '挖掘期间寻路器歇手', ctx.diag);
       const target = bot.blockAt(pos);
       if (!target || !isTarget(target.name)) continue; // 移动期间目标方块可能被移除或掉落。
+      if (isSupport(target)) { i--; continue; }
       const structure = blueprintCollectSource(bot, pos, ctx);
       if (structure !== null) { rememberStructure(pos, structure); i--; continue; }
       if (!collectVisible(bot, pos)) throw new SkillBlocked(`现在看不见${zhName(target.name)},没挖它`,
@@ -381,6 +393,7 @@ export async function skillCollect(
       await equipToolFor(bot, target, ctx, miningToolPlan(tool));
       const live = bot.blockAt(pos);
       if (!live || !isTarget(live.name)) continue;
+      if (isSupport(live)) { i--; continue; }
       const liveStructure = blueprintCollectSource(bot, pos, ctx);
       if (liveStructure !== null) { rememberStructure(pos, liveStructure); i--; continue; }
       const mark = countGains();
@@ -394,6 +407,10 @@ export async function skillCollect(
         ctx.diag?.write({ lane: 'skill', event: 'crop-harvest', level: 'info', taskId: ctx.taskId,
           msg: `已收割作物格 ${cell}`, data: { dimension: dimensionOf(bot), at, block: live.name,
             ordinal: harvested.length, evidence: 'dig-completed', inventoryGain: 'checked-separately' } });
+      } else {
+        ctx.diag?.write({ lane: 'skill', event: 'collect-cell', taskId: ctx.taskId,
+          msg: `已采集 ${live.name} ${cellText(pos)}`, data: { block: live.name,
+            at: { x: pos.x, y: pos.y, z: pos.z }, dimension: dimensionOf(bot), ordinal: dug } });
       }
       ctx.progress?.(dug, count);
       await collectDrops(bot, pos, countedDrops, countGains, mark, ctx);
