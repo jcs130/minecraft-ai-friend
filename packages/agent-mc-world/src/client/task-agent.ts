@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import type { ExecutionReceipt } from '../contracts/protocol.ts';
-import { capModelText, compactFacts } from './context-budget.ts';
+import { capModelText, compactFacts, compactToolSchema } from './context-budget.ts';
 import type { MinecraftAgentClient } from './runtime.ts';
 
 export type MinecraftTaskDecision =
@@ -19,8 +19,8 @@ export interface MinecraftTaskStep {
 
 export interface MinecraftTaskInput {
   goal: string;
-  /** Use the mounted tool-help entry to read exact parameter schemas as needed. */
-  tools: readonly { name: string; description: string }[];
+  /** Use the mounted tool-help entry for the full schema when the compact version omits details. */
+  tools: readonly { name: string; description: string; parameters: unknown }[];
   facts: string;
   recent: readonly MinecraftTaskStep[];
   verificationFailed: boolean;
@@ -109,10 +109,22 @@ export async function runMinecraftTask(
       if (!sameBody()) return result('interrupted', 'Body connection changed. Inspect the original request IDs.');
       signal.throwIfAborted();
       const available = client.tools().filter(tool => !allow || allow.has(tool.name));
+      const facts = client.currentFacts();
+      const helpTool = available.find(tool => tool.name === client.toolPrefix + '_tool_help')?.name;
       const decision = await abortable(options.decide({
         goal,
-        facts: capModelText(JSON.stringify(compactFacts(client.currentFacts())), 6000),
-        tools: available.map(tool => ({ name: tool.name, description: capModelText(tool.description, 160) })),
+        facts: capModelText(JSON.stringify(compactFacts({
+          ...facts,
+          // A previous executor terminal or a saved World goal belongs to a different decision.
+          // This task gets its own terminals from the receipt chain below.
+          parts: facts.parts.filter(part => part.key !== 'lastTask' && part.key !== 'goals'),
+        })), 6000),
+        tools: available.map(tool => {
+          const { description, schema } = compactToolSchema(tool, tool.parameters, {
+            helpTool, descriptionChars: 160, parameterChars: 64, signatureChars: 340,
+          });
+          return { name: tool.name, description, parameters: schema };
+        }),
         recent: structuredClone(steps.slice(-6)),
         verificationFailed,
       }, signal), signal);

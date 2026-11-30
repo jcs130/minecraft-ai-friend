@@ -12,7 +12,11 @@ async function fixture() {
   const world: World = {
     id: 'minecraft',
     tools: () => rig.world.tools(),
-    requestFacts: () => rig.world.requestFacts(),
+    requestFacts: () => {
+      const facts = rig.world.requestFacts()!;
+      return { ...facts, parts: [...facts.parts!.filter(part => part.key !== 'lastTask'),
+        { key: 'lastTask', text: 'Earlier task: old pickaxe equipped' }] };
+    },
     connectionReadiness: () => ({ ready: true, phase: 'ready' }),
     envPromptVars: () => ({}),
     async start(host: WorldHost) { Object.assign(rig.world, { host }); },
@@ -34,8 +38,10 @@ it('turns a goal into a real native action, carries a rejected call and terminal
     const heading = Math.PI / 2;
     const result = await runMinecraftTask(client, 'Turn left to yaw 90 degrees with no movement', {
       tools: ['mc_do'],
-      decide: async ({ recent, tools }) => {
+      decide: async ({ recent, tools, facts }) => {
         expect(tools.map(tool => tool.name)).toEqual(['mc_do']);
+        expect(tools[0].parameters).toMatchObject({ required: ['steps'], properties: { steps: { type: 'array' } } });
+        expect(facts).not.toContain('Earlier task: old pickaxe equipped');
         if (recent.length === 0) {
           return { type: 'call', tool: 'mc_do', args: { steps: [{ skill: 'control', keys: ['not-a-key'] }] } };
         }
