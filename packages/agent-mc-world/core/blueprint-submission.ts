@@ -31,8 +31,13 @@ const BLUEPRINT_FORMAT_DOC = [
 ].join('\n');
 
 /** 蓝图工具的用法说明(schema description) */
+export const BLUEPRINT_CATALOG_QUERY_MAX = 160;
+
 export const BLUEPRINT_DOC = [
-  '五件事,一次只受理一件;设计由当前 Agent 完成,核心不另起模型或后台构思:',
+  '一次只受理一项蓝图操作:',
+  '· {"catalog":{"query":"桥"}} —— 搜索参考模板。catalog:{} 列出全部模板；只返回尺寸、用料和来源。',
+  '· {"import_template":{"id":"stone-bridge","key":"camp-bridge"}} —— 把选中的模板装载为新蓝图。'
+    + '可加 name；已有键须保留。导入后用 mc_scout 预演，再决定是否施工。',
   '· {"save":{…}} —— 交一份现成的设计;',
   '  太大就分批:每批带同样的 key/size_xyz/palette,加 "append":true,layers 只放接着的几层。'
     + '分批齐了先成为 draft,不会替换当前可执行版本。',
@@ -59,6 +64,8 @@ export const BLUEPRINT_OVERNIGHT_NOTE = '\n(键和一句描述记进你的笔记
 
 export type BlueprintOp =
   | { kind: 'query' }
+  | { kind: 'catalog'; query?: string }
+  | { kind: 'import'; id: string; label: BlueprintLabel }
   | {
       kind: 'save'; submission: Record<string, unknown>; label: BlueprintLabel; append: boolean;
       jobId: string | null; versionId: string | null;
@@ -68,14 +75,15 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-/** `{}` = 查询；其余顶层字段各是一次写，一次只受理一个。 */
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template'] as const;
+
+/** `{}` 查询已装载的图纸。每次只受理一个顶层操作。 */
 export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp | { error: string } {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return { error: 'mc_blueprint 要一个对象;仅 {} 是查询。' };
-  if (Object.keys(args).some(key => !['save', 'design', 'accept', 'reserve_override', 'unload'].includes(key))) {
+  if (Object.keys(args).some(key => !BLUEPRINT_OPERATIONS.some(op => op === key))) {
     return { error: 'mc_blueprint 不接受 action/op 等未知顶层字段。查询用 {};交稿用 {save:{key,site_mode,size_xyz,palette,layers}}。先查 mc_tool_help 的真实 schema;未保存、未设计或施工。' };
   }
-  const given = (['save', 'design', 'accept', 'reserve_override', 'unload'] as const)
-    .filter((k) => Object.hasOwn(args, k));
+  const given = BLUEPRINT_OPERATIONS.filter((k) => Object.hasOwn(args, k));
   if (given.length === 0) return { kind: 'query' };
   if (given.length > 1) {
     return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
@@ -92,6 +100,15 @@ export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp |
     return { error: `${which} 要一个对象` };
   }
   const body = raw as Record<string, unknown>;
+  if (which === 'catalog') {
+    if (Object.keys(body).some(key => key !== 'query')) return { error: 'catalog 只接受可选的 query' };
+    const query = body.query;
+    if (query === undefined) return { kind: 'catalog' };
+    if (typeof query !== 'string' || query.length > BLUEPRINT_CATALOG_QUERY_MAX) {
+      return { error: `catalog.query 要一个不超过 ${BLUEPRINT_CATALOG_QUERY_MAX} 字符的字符串` };
+    }
+    return { kind: 'catalog', query };
+  }
   if (which === 'reserve_override') {
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
     const ttlSec = body.ttl_sec;
@@ -111,6 +128,14 @@ export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp |
   } catch (e) {
     const err = e as { path?: string; reason?: string; message?: string };
     return { error: `${which}.${err.path ?? '?'}: ${err.reason ?? err.message ?? '写法不对'}` };
+  }
+  if (which === 'import_template') {
+    if (Object.keys(body).some(key => key !== 'id' && key !== 'key' && key !== 'name')) {
+      return { error: 'import_template 只接受 id、key 和可选的 name' };
+    }
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) return { error: 'import_template.id 要填目录中的模板 ID' };
+    return { kind: 'import', id, label };
   }
   if (which === 'accept') {
     const versionId = typeof body.version_id === 'string' ? body.version_id.trim() : '';
