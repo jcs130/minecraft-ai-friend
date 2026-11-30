@@ -553,6 +553,8 @@ export class MinecraftAgentClient {
     return ended;
   }
 
+  pendingBarrier(): string | null { return this.barrier; }
+
   acknowledgeBarrier(requestId: string): void {
     if (this.barrier !== requestId) throw new Error('Unknown tool barrier');
     if (this.calls.get(requestId)?.pending) throw new Error('Barrier call is still pending');
