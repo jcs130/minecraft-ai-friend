@@ -7,7 +7,8 @@ import { CallToolRequestSchema, ListResourcesRequestSchema, ListToolsRequestSche
 import type { BlobRef, ToolOutcome } from '../client/contracts.ts';
 import type { MinecraftAgentClient } from '../client/runtime.ts';
 import type { MinecraftTaskOptions } from '../client/task-agent.ts';
-import { MinecraftTaskWorker } from '../client/task-worker.ts';
+import { createMinecraftTaskAgentTool, MinecraftTaskWorker } from '../client/task-worker.ts';
+import { nullLogger } from '../../core/support/runtime.mjs';
 import { traceSchema } from '../client/metrics.ts';
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL, requireProtocol, type ArchiveQuery } from '../contracts/protocol.ts';
@@ -116,16 +117,9 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
     protocol.description = 'Read current facts, execution receipts, original archives or context budgets; inspect_call classifies exact arguments without execution, resolve_work matches work identities/revisions without adoption. Cancel an explicitly identified request. Decision turns and tool barriers are managed by the host through the SDK, not by this model-facing tool.';
   }
   const worker = options.taskAgent && new MinecraftTaskWorker(runtime, options.taskAgent);
-  const goal: Tool = {
-    name: `${prefix}_goal`,
-    description: 'Start an independent Minecraft goal, read its state, or cancel its decision loop. Use the run from connection status and keep the same id on retries. Running means accepted. Read the result and native execution IDs before retrying an interrupted goal.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['action', 'run', 'id'], properties: {
-      action: { type: 'string', enum: ['start', 'status', 'cancel'] },
-      run: { type: 'string', minLength: 1, maxLength: 256 },
-      id: { type: 'string', minLength: 1, maxLength: 120 },
-      goal: { type: 'string', minLength: 1, maxLength: 4000 },
-    }, if: { properties: { action: { const: 'start' } } }, then: { required: ['goal'] }, else: { not: { required: ['goal'] } } },
-  };
+  const taskAgent = worker && createMinecraftTaskAgentTool(worker, {
+    currentRun: () => runtime.journal.run, name: `${prefix}_task_agent`,
+  });
   const server = new Server({ name: `minecraft-agent-${runtime.profile}`, version }, {
     capabilities: { tools: {}, resources: {} },
     instructions: translate('This server supplies Minecraft observation, execution and an optional game-only notebook (mc_memory action:help). You own goals, personal memory, reasoning and wakeups. '
@@ -134,7 +128,9 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
       + 'Keep measured world facts and actual execution receipts separate from hypotheses and goal-success judgments.'),
   });
   const session = randomUUID();
-  const tools: Tool[] = [connection, events, artifact, metrics, trace, protocol,textRead, ...(worker ? [goal] : []), ...runtime.tools().map(tool => ({
+  const tools: Tool[] = [connection, events, artifact, metrics, trace, protocol,textRead,
+    ...(taskAgent ? [{ name: taskAgent.name, description: taskAgent.description, inputSchema: taskAgent.parameters as Tool['inputSchema'] }] : []),
+    ...runtime.tools().map(tool => ({
     name: tool.name, description: tool.description, inputSchema: tool.parameters as Tool['inputSchema'],
     annotations: { readOnlyHint: tool.tags.includes('read') && !tool.tags.some(tag => ['write', 'act', 'speak'].includes(tag)) },
     _meta: { [PROTOCOL]: { tags: tool.tags, barrierAfter: tool.barrierAfter === true,
@@ -192,13 +188,12 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
          return outcome({ text: JSON.stringify(data), data, failed: true });
        }
       if (extra.signal.aborted) throw new Error('Request cancelled before submission.');
-      if (worker && name === goal.name) {
-        const id = String(args.id), run = String(args.run);
-        const snapshot = args.action === 'start' ? worker.start(id, run, String(args.goal))
-          : args.action === 'cancel' ? worker.cancel(id, run) : worker.status(id, run);
-        if (!snapshot) return outcome({ text: 'Unknown goal task ID in this run.', failed: true });
-        const data = { ...snapshot };
-        return outcome({ text: JSON.stringify(data), data });
+      if (taskAgent && name === taskAgent.name) {
+        const metadata = request.params._meta?.[PROTOCOL] as import('../contracts/protocol.ts').CallOptions | undefined;
+        const result = await taskAgent.handler(args, {
+          role: 'mcp', log: nullLogger(), signal: extra.signal, callId: metadata?.requestId ?? randomUUID(),
+        });
+        return outcome(typeof result === 'string' ? { text: result } : result);
       }
       if (name === `${prefix}_tool_help`) {const read=readToolHelp(tools.map(tool => ({
         name: tool.name, description: tool.description ?? '', parameters: tool.inputSchema,

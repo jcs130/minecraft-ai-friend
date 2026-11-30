@@ -1,4 +1,5 @@
 import type { MinecraftAgentClient } from './runtime.ts';
+import type { ToolDef } from './contracts.ts';
 import { runMinecraftTask, type MinecraftTaskOptions, type MinecraftTaskResult } from './task-agent.ts';
 
 type TaskSnapshot = { id: string; run: string; status: 'running' | 'cancelling' | MinecraftTaskResult['status']; result: MinecraftTaskResult | null };
@@ -65,8 +66,67 @@ export class MinecraftTaskWorker {
     return this.status(id, run);
   }
 
+  async close(): Promise<void> {
+    if (!this.active) return;
+    const id = this.active, run = this.body.journal.run;
+    this.cancel(id, run);
+    await this.settled(id, run);
+  }
+
   /** While disconnected, callers can still read and reconcile the same journal run. */
   private checkRun(run: string) {
     if (run !== this.body.journal.run) throw new Error('Body run changed. Reconcile the original task before starting a new one.');
   }
+}
+
+export const MINECRAFT_TASK_AGENT_TOOL = {
+  name: 'mc_task_agent',
+  description: 'Give the connected Minecraft Agent an entire goal. Start returns immediately. Read status or cancel using the returned run and the same id. Completion means game evidence was verified; a model-only conclusion is reported.',
+  tags: ['act'],
+  parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
+    action: { type: 'string', enum: ['start', 'status', 'cancel'] },
+    id: { type: 'string', minLength: 1, maxLength: 120 },
+    run: { type: 'string', minLength: 1, maxLength: 256 },
+    goal: { type: 'string', minLength: 1, maxLength: 4000 },
+  }, if: { properties: { action: { const: 'start' } } }, then: { required: ['goal'] },
+  else: { required: ['id', 'run'], not: { required: ['goal'] } } },
+} satisfies Omit<ToolDef, 'handler'>;
+
+export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, options: {
+  name?: string;
+  currentRun: () => string;
+  onSettled?: (id: string, result: MinecraftTaskResult) => void | Promise<void>;
+}): ToolDef {
+  return {
+    ...MINECRAFT_TASK_AGENT_TOOL,
+    name: options.name ?? MINECRAFT_TASK_AGENT_TOOL.name,
+    readOnlyCall: args => args.action === 'status',
+    handler: async (args, context) => {
+      context.signal?.throwIfAborted();
+      const action = args.action;
+      const id = typeof args.id === 'string' ? args.id : action === 'start' ? context.callId : undefined;
+      const run = typeof args.run === 'string' ? args.run : action === 'start' ? options.currentRun() : undefined;
+      if (!id || !run || !['start', 'status', 'cancel'].includes(String(action))) {
+        return { failed: true, text: 'Supply a valid action, task id and body run.' };
+      }
+      try {
+        const existing = worker.status(id, run);
+        let snapshot = existing;
+        if (action === 'start') {
+          if (typeof args.goal !== 'string') return { failed: true, text: 'A task goal is required.' };
+          snapshot = worker.start(id, run, args.goal);
+          if (!existing && options.onSettled) {
+            void worker.settled(id, run).then(result => options.onSettled!(id, result))
+              .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
+          }
+        } else if (action === 'cancel') {
+          snapshot = worker.cancel(id, run);
+        }
+        if (!snapshot) return { failed: true, text: 'Unknown task id in this body run.' };
+        return { text: JSON.stringify(snapshot), data: snapshot };
+      } catch (error) {
+        return { failed: true, text: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  };
 }

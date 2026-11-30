@@ -141,10 +141,13 @@ it('exposes an opt-in asynchronous MCP goal with run-scoped deduplication and ca
   try {
     await server.connect(left);
     await host.connect(right);
-    expect((await host.listTools()).tools.some(tool => tool.name === 'mc_goal')).toBe(true);
+    const names = (await host.listTools()).tools.map(tool => tool.name);
+    expect(names).toContain('mc_task_agent');
+    expect(names.filter(name => name === 'mc_goal')).toHaveLength(1);
+    expect(new Set(names).size).toBe(names.length);
     const run = client.status().run;
     const request = { id: 'same-goal', run, goal: 'Move to the stone step', action: 'start' };
-    const tool = (args: Record<string, unknown>) => host.callTool({ name: 'mc_goal', arguments: args });
+    const tool = (args: Record<string, unknown>) => host.callTool({ name: 'mc_task_agent', arguments: args });
     expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'running', result: null } });
     expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'running' } });
     expect((await tool({ ...request, run: 'previous-runtime' })).isError).toBe(true);
