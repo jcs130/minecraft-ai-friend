@@ -3,6 +3,7 @@ export { metaOf, entityCustomName, entityIdentityNote } from '../core/animal-sta
 export { bindEntityIdentityResolver, observedEntityIdentity, observedEntityLabel,
   type EntityIdentity, type EntityIdentityResolver } from '../core/entity-identity.ts';
 export { chatDeliveryMessage, playerChatLine } from '../core/chat-delivery.ts';
+export { PLAYER_COMMAND_TOOL, playerCommandTool } from '../core/player-command.ts';
 export { sendChat, type ChatDispatch } from '../core/executor.ts';
 export { MINECRAFT_CHAT_TOOL } from './contracts/communication.ts';
 export type { InventoryArrivalMatcher } from '../core/command-inventory-arrival.ts';
@@ -35,6 +36,7 @@ export { renderTemplate } from '../core/support/runtime.mjs';
 export { canSeeEntity } from '../core/terrain.ts';
 export { type ViewerServerProtocol } from '../core/viewer-extension.ts';
 export { attachConnectedViewer, type ConnectedViewerOptions } from '../core/viewer-attachment.ts';
+export { borrowTemporaryScaffoldTracker } from '../core/temporary-scaffold.ts';
 export { type ViewerCustomEvent } from '../core/viewer-presentation.ts';
 export { beginViewerInteraction, finishViewerInteraction, type ViewerInteractionDetail } from '../core/viewer-interaction.ts';
 export { type ViewerSkills } from '../core/viewer-state.ts';
@@ -61,8 +63,11 @@ export type { JavaClientServices } from './client/java-memory.ts';
 export * from './contracts/java-client.ts';
 export { itemCustomName } from '../core/item-display.ts';
 export { observeSpatial, parseSpatialObservation, SPATIAL_QUERY_SCHEMA, SPATIAL_QUERY_EXAMPLE } from '../core/spatial-observation.ts';
+export { observeCampLayout, reviewCampLayout, type CampLayoutReport } from '../core/spatial-camp.ts';
+export { skillConnectedMenuAction, type ConnectedMenuAction } from '../core/skills-menu.ts';
 export { listBlueprintCatalog, selectBlueprintCatalog,
   type BlueprintCatalogSummary, type BlueprintCatalogSelection, type BlueprintCatalogPlan } from '../core/blueprint-catalog.ts';
+export { BLUEPRINT_SUBMIT_TOOL, decodeBlueprintSubmission } from '../core/blueprint-compact.ts';
 export { createBorrowedVisual, type BorrowedVisual, type BorrowedVisualOptions, type BorrowedVisualContext,
   type BorrowedVisualRequest, type BorrowedVisualResult, type BorrowedVisualReadout } from '../core/borrowed-visual.ts';
 export type { SpatialObserveInput } from '../core/spatial-observation.ts';

@@ -48,6 +48,7 @@ import {
 } from './protection-port.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
 import { assessScaffoldMaterials } from './scaffold-material.ts';
+import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo } from './terrain.ts';
 import { walkOnlyPath } from './travel.ts';
@@ -1204,7 +1205,8 @@ export class Bridge {
     setNoPlaceCells(movements, (x, y, z) => portalIds.has(bot.blockAt(new Vec3(x, y, z), false)?.type ?? -1)
       || (workCell?.(x, y, z) ?? false));
     // 成果登记格同挖不动的格一样排出寻路的挖掘计划;显式挖掘不经这里
-    setDigBackoff(movements, (x, y, z) => this.digBackedOff(x, y, z) || (workCell?.(x, y, z) ?? false));
+    setDigBackoff(movements, (x, y, z) => this.digBackedOff(x, y, z) || (workCell?.(x, y, z) ?? false)
+      || isTemporaryScaffoldCell(bot, { x, y, z }));
     setProtectedCells(movements, (x, y, z, type) =>
       (this.opts.protectionPreflight?.() === true
         ? this.protection.denied(protectionWorld(bot), x, y, z, type)

@@ -28,7 +28,7 @@ import { installInventoryWindowSyncGuard } from './inventory-window-sync.ts';
 import { installDamageEvidence } from './damage-evidence.ts';
 import { installOwnedFishing } from './fishing.ts';
 import { armTemporaryScaffoldPlacement, assertTemporaryScaffoldDigSafe, closeTemporaryScaffoldPlacement,
-  hasPreparedTemporaryScaffoldPlacement, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
+  hasPreparedTemporaryScaffoldPlacement, isTemporaryScaffoldBlock, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, installInventoryClickSync,
   inventoryClickState, isInventoryClickError, isInventoryCursorPacket, sameInventoryStack } from './inventory-click-sync.ts';
 import { PLACE_REACH } from './cell-facts.ts';
@@ -1214,6 +1214,10 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
     }
     assertTemporaryScaffoldDigSafe(bot, block);
     const before = validateTarget();
+    if (pathAttempt !== null && isTemporaryScaffoldBlock(bot, before)) {
+      bot.emit('diggingAborted', before);
+      throw new SkillBlocked(`(${pos.x}, ${pos.y}, ${pos.z}) 是已确认的临时垫脚，寻路保留支撑`);
+    }
     const digMs = bot.digTime(block);
     const budget = Number.isFinite(digMs)
       ? Math.max(DIG_CONFIRM_MIN_MS, digMs * DIG_CONFIRM_FACTOR)

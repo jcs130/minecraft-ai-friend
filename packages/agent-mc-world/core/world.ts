@@ -228,6 +228,8 @@ import {
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
 import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
+import { playerCommandTool } from './player-command.ts';
+import { observeCampLayout } from './spatial-camp.ts';
 import { entityCustomName, tamedByMe, type FactEntity } from './animal-state.ts';
 import { observedEntityIdentity, observedEntityLabel, entityIdentityContext, entityIdentityOwnedBySelf, companionPresenceChange } from './entity-identity.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
@@ -2525,7 +2527,15 @@ export class MinecraftWorld implements World {
   onTurnEnded(): void { this.readGate.reset(); }
 
   tools(): ToolDef[] {
+    const commands = playerCommandTool({
+      currentBot: () => this.connectionReadiness().ready ? this.bridge?.bot ?? null : null,
+      rules: () => this.cfg.serverSafety,
+      policyInstalled: true,
+      busy: bot => !!(this.executor?.status().running || this.bodyInhibitReason || this.combat?.active
+        || this.reflexes?.envActive || bot.currentWindow || bot.isSleeping || bot.usingHeldItem),
+    });
     const handlers: Record<string, ToolDef['handler']> = {
+      [commands.name]: commands.handler,
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
@@ -2665,6 +2675,18 @@ export class MinecraftWorld implements World {
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
       mc_observe: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
+        if (args.mode === 'camp') {
+          const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
+          if (!bot || Object.keys(args).length !== 1) {
+            return { text: '已登录后用 mc_observe {mode:"camp"} 读取营地，参数只需 mode。', failed: true };
+          }
+          try {
+            const data = observeCampLayout(bot);
+            return { text: JSON.stringify(data), data };
+          } catch (error) {
+            return { text: error instanceof Error ? error.message : String(error), failed: true };
+          }
+        }
         const parsed = parseSpatialObservation(args.mode === 'voxels' && args.format === undefined && args.cursor === undefined ? {...args,format:'dense'} : args);
         if ('error' in parsed) {
           const data = spatialArgumentDiagnostic(args, parsed.error);

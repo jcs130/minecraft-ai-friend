@@ -204,6 +204,43 @@ export function pendingTemporaryScaffolds(bot: Bot): ReadonlyArray<{
     ({ x, y, z, dimension, name, invalid }));
 }
 
+function currentSupport(bot: Bot, at: { x: number; y: number; z: number }): SupportRecord | null {
+  const tracker = trackers.get(bot);
+  if (!tracker?.pending.size) return null;
+  const record = tracker.pending.get(`${dimensionOf(bot)}:${cellKeyOf(at)}`);
+  return record && !record.invalid && !record.reclaimed && !record.promoted
+    && record.generation === tracker.generation ? record : null;
+}
+
+/** Movement planning may consult the proven cell without loading the block again. */
+export function isTemporaryScaffoldCell(bot: Bot, at: { x: number; y: number; z: number }): boolean {
+  return currentSupport(bot, at) !== null;
+}
+
+/** Match confirmed temporary work by current cell and block state, never by material name alone. */
+export function isTemporaryScaffoldBlock(bot: Bot, block: ReadBlock): boolean {
+  const record = currentSupport(bot, block.position);
+  return !!record && record.stateId === block.stateId && record.name === block.name;
+}
+
+/** Reuse the native placement proof on an already connected host-owned Mineflayer bot. */
+export function borrowTemporaryScaffoldTracker(bot: Bot) {
+  return {
+    prepare(before: ReadBlock | null) {
+      const proof = prepareTemporaryScaffoldPlacement(bot, before);
+      if (!proof) return null;
+      return {
+        confirm(placed: ReadBlock) { recordTemporaryScaffold(bot, proof, placed); },
+        close() { closeTemporaryScaffoldPlacement(proof); },
+      };
+    },
+    hasPrepared(at: { x: number; y: number; z: number }) { return hasPreparedTemporaryScaffoldPlacement(bot, at); },
+    arm(at: { x: number; y: number; z: number }, want: string) { armTemporaryScaffoldPlacement(bot, at, want); },
+    isSupportCell(at: { x: number; y: number; z: number }) { return isTemporaryScaffoldCell(bot, at); },
+    isSupport(block: ReadBlock) { return isTemporaryScaffoldBlock(bot, block); },
+  };
+}
+
 /** Bounded, freshly checked housekeeping facts. Read-only: no digging, navigation or promotion. */
 export function temporaryScaffoldReadout(bot: Bot, limit = 6): string {
   const pending = [...(trackers.get(bot)?.pending.values() ?? [])];

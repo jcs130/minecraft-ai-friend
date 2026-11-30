@@ -33,7 +33,7 @@ function performDialogButton(bot: Bot, b: ScreenButton): string {
   throw new SkillBlocked(`对话框按钮「${b.label}」的动作类型 ${a.type} 暂不支持`);
 }
 
-async function dialogClick(bot: Bot, call: MenuClick, ctx: SkillContext): Promise<string> {
+async function dialogClick(bot: Bot, call: MenuClick, ctx: MenuAbort): Promise<string> {
   const screen = serverScreen(bot)!;
   const want = call.name?.trim();
   const idx = typeof call.slot === 'number' && call.slot >= 0 ? call.slot : undefined;
@@ -51,6 +51,8 @@ async function dialogClick(bot: Bot, call: MenuClick, ctx: SkillContext): Promis
 
 
 type MenuClick = Extract<SkillCall, { skill: 'menu_click' }>;
+type MenuAbort = Pick<SkillContext, 'aborted' | 'abortedBy'>;
+export type ConnectedMenuAction = (MenuClick | { skill: 'menu_close' }) & { windowId: number };
 
 const posText = (bot: Bot): string => {
   const p = bot.entity?.position;
@@ -58,7 +60,7 @@ const posText = (bot: Bot): string => {
 };
 
 /** Click one slot of the open plugin menu. Never clicks player-inventory slots or spending options. */
-export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: SkillContext): Promise<string> {
+export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: MenuAbort): Promise<string> {
   if (serverScreen(bot)?.kind === 'dialog' && !bot.currentWindow) return dialogClick(bot, call, ctx);
   const before = readOpenWindow(bot);
   if (before.state === 'none') throw new SkillBlocked('当前没有打开的服务端菜单；按当前服务器的资料或现场提示打开菜单，再用 mc_window 读格子');
@@ -101,6 +103,21 @@ export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: SkillContex
     + `${moved > 4 ? `位置已变到 ${posText(bot)}（移动 ${moved.toFixed(0)} 格）` : `位置 ${posText(bot)}`}。效果以服务端消息为准`;
 }
 
+/** Host-executor port for the exact server inventory window read by the caller. */
+export async function skillConnectedMenuAction(bot: Bot, call: ConnectedMenuAction, context: MenuAbort): Promise<string> {
+  checkAbort(context);
+  const window = readOpenWindow(bot);
+  const tracked = serverWindows(bot)?.current();
+  if (window.state === 'none' || window.windowId !== call.windowId || (tracked && tracked.id !== call.windowId)) {
+    throw new SkillBlocked('当前服务端窗口已变化；先重新查看窗口编号。');
+  }
+  if (call.skill === 'menu_close') return skillMenuClose(bot);
+  if (window.state !== 'tracked' || !Number.isInteger(bot.currentWindow?.inventoryStart) || bot.currentWindow!.inventoryStart <= 0) {
+    throw new SkillBlocked('当前窗口没有可靠的菜单区边界，不能盲点。');
+  }
+  return skillMenuClick(bot, call, context);
+}
+
 export function skillMenuClose(bot: Bot): string {
   const screen = serverScreen(bot);
   if (screen && !bot.currentWindow && !serverWindows(bot)?.current()) {
@@ -116,8 +133,9 @@ export function skillMenuClose(bot: Bot): string {
     if (screen.kind === 'death') throw new SkillBlocked('死亡界面要等重生，不能关闭');
   }
   const tracked = serverWindows(bot);
-  const title = bot.currentWindow ? minecraftTextComponent(bot.currentWindow.title) : null;
-  const id = tracked ? tracked.close() : (bot.currentWindow ? (bot.closeWindow(bot.currentWindow), bot.currentWindow?.id ?? null) : null);
+  const win = bot.currentWindow;
+  const title = win ? minecraftTextComponent(win.title) : null;
+  const id = tracked ? tracked.close() : (win ? (bot.closeWindow(win), win.id) : null);
   if (id === null) {
     // Nothing tracked, but the server may still think a menu is open ("打开界面时无法执行指令").
     // Vanilla Escape sends close_window; the server closes its open menu whatever the id.

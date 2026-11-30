@@ -3,18 +3,27 @@ import { describe, expect, it } from 'vitest';
 import { listBlueprintCatalog, selectBlueprintCatalog } from '../core/blueprint-catalog.ts';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 
+const proceduralIds = [
+  'woodland-inn',
+  'harbor-boathouse',
+  'terraced-conservatory',
+  'striped-lighthouse',
+] as const;
+
 describe('blueprint catalog', () => {
   it('lists only bounded summaries and supports discovery in Chinese and English', () => {
-    const ids = listBlueprintCatalog().map(entry => entry.id);
-    expect(ids).toEqual(['cozy-cabin', 'starter-house', 'stone-bridge', 'watchtower']);
+    const ids = ['cozy-cabin', 'starter-house', 'stone-bridge', 'watchtower', ...proceduralIds];
+    expect(listBlueprintCatalog().map(entry => entry.id)).toEqual(ids);
     expect(listBlueprintCatalog({ query: '  BRIDGE 跨越  ' }).map(entry => entry.id)).toEqual(['stone-bridge']);
-    expect(listBlueprintCatalog({ query: '住宅' }).map(entry => entry.id)).toEqual(['starter-house']);
+    expect(listBlueprintCatalog({ query: '住宅' }).map(entry => entry.id)).toContain('starter-house');
     expect(listBlueprintCatalog({ query: 'bridge and ocean' })).toEqual([]);
     expect(listBlueprintCatalog({ query: 'house', limit: 1 })).toHaveLength(1);
     expect(listBlueprintCatalog({ limit: 0 })).toEqual([]);
-    expect(listBlueprintCatalog({ limit: 99 })).toHaveLength(4);
-    expect(listBlueprintCatalog()[0]).not.toHaveProperty('layers');
-    expect(listBlueprintCatalog()[0]).not.toHaveProperty('plan');
+    expect(listBlueprintCatalog({ limit: 99 }).map(entry => entry.id)).toEqual(ids);
+    for (const summary of listBlueprintCatalog()) {
+      expect(summary).not.toHaveProperty('layers');
+      expect(summary).not.toHaveProperty('plan');
+    }
     expect(selectBlueprintCatalog('../cozy-cabin')).toBeNull();
   });
 
@@ -49,6 +58,37 @@ describe('blueprint catalog', () => {
     const result = acceptBlueprint(plan);
     expect(result.failures).toEqual([]);
     expect(result.ok).toBe(true);
+  });
+
+  it.each(proceduralIds)('compiles %s within the preview budget and reports its actual materials', (id) => {
+    const { summary, plan } = selectBlueprintCatalog(id)!;
+    expect(summary.provenance).toStrictEqual({
+      author: expect.stringMatching(/\S/u),
+      license: 'MIT',
+      sourceUrl: expect.stringMatching(/^https:\/\//u),
+      licenseUrl: expect.stringMatching(/^https:\/\//u),
+      sourceFormat: 'Procedural blueprint',
+    });
+    expect(plan.key).toBe(id);
+    expect(plan.size_xyz).toEqual(summary.sizeXYZ);
+    expect(plan.axis_order).toBe('YZX');
+    expect(plan.site_mode).toBe('new');
+    expect(plan.palette[0]).toBe('minecraft:structure_void');
+    expect(plan.palette).not.toContain('minecraft:air');
+
+    const result = acceptBlueprint(plan);
+    expect(result.repair.strictValid).toBe(true);
+    expect(result.failures).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.metrics?.totalCells).toBeLessThanOrEqual(4096);
+
+    const states = plan.layers.flat(2).map(index => plan.palette[index]);
+    const materials = plan.palette.slice(1).map(block => ({
+      block,
+      count: states.filter(state => state === block).length,
+    }));
+    expect(summary.materialBlocks).toEqual(materials);
+    expect(summary.blockCount).toBe(states.filter(state => state !== 'minecraft:structure_void').length);
   });
 
   it('allows editing a selected copy without changing subsequent selections or metadata', () => {

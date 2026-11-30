@@ -80,6 +80,14 @@ Refusals throw `LOCAL_*: ...` before anything is sent, so the agent sees a local
 rather than a silent server rejection. The rules are also exposed to world extensions as
 `bot.cortiServer`, `bot.cortiServerSafety` and `bot.cortiWorldKey()`.
 
+`mc_command` uses this profile's authenticated player connection. Use
+`{ "action": "suggest", "command": "/hel" }` for server completions or
+`{ "action": "run", "command": "/help" }` to send one permitted command. For
+a command that opens a screen, `{ "action": "window" }` reads its current title
+and slots. An accepted send leaves the command's game effect unverified.
+Configure `safety.commands` on the server profile before enabling execution.
+Keep plugin command names, including aliases, in that profile's guide.
+
 ## Server pack boundary
 
 Bind the selected profile before exposing tools or creating the client. An operator can provide a data-only guide in `servers.<id>.guide`. It has `profile` (equal to the profile ID), `title`, `revision` and an array of `{id,title,summary,text,reference}` entries. Use `mc_knowledge({source:"server",query:"travel"})` and then `mc_knowledge({source:"server",id:"travel"})`. Each result identifies the reference and whether the current world verified it. A profile without a guide returns `unavailable`. Shared vanilla and MineDojo sources are independent.

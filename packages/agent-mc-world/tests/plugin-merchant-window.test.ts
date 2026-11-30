@@ -4,7 +4,7 @@ import { Vec3 } from 'vec3';
 import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { skillTrade } from '../core/skills-gather.ts';
-import { skillMenuClick } from '../core/skills-menu.ts';
+import { skillConnectedMenuAction, skillMenuClick } from '../core/skills-menu.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 
 const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
@@ -55,6 +55,24 @@ it('does not reinterpret a vanilla trade index as a plugin button click', async 
   expect(h.raw.currentWindow).toBe(h.menu);
   expect(h.raw.clickWindow).not.toHaveBeenCalled();
   expect(h.raw._client.listeners('trade_list')).toEqual([h.preserved]);
+});
+
+it('pins the exact menu and rejects spending, player inventory and cancelled operations', async () => {
+  const h = fixture(); h.raw.currentWindow = h.menu;
+  h.menu.slots[14] = { name: 'diamond', count: 1, customName: '购买钻石' };
+  h.menu.slots[48] = { name: 'diamond', count: 1, customName: '备用' };
+  await expect(skillConnectedMenuAction(h.bot, { skill: 'menu_click', windowId: 8, slot: 13 }, h.ctx)).rejects.toThrow(/窗口已变化/);
+  await expect(skillConnectedMenuAction(h.bot, { skill: 'menu_click', windowId: 7, slot: 14 }, h.ctx)).rejects.toThrow(/可能花费/);
+  await expect(skillConnectedMenuAction(h.bot, { skill: 'menu_click', windowId: 7, slot: 48 }, h.ctx)).rejects.toThrow(/不在菜单区/);
+  expect(h.raw.clickWindow).not.toHaveBeenCalled();
+  await expect(skillConnectedMenuAction(h.bot, { skill: 'menu_click', windowId: 7, slot: 13 }, h.ctx)).resolves.toContain('点了菜单');
+  expect(h.raw.clickWindow).toHaveBeenCalledTimes(1);
+  expect(h.raw.clickWindow).toHaveBeenCalledWith(13, 0, 0);
+  h.raw.currentWindow = h.menu;
+  await expect(skillConnectedMenuAction(h.bot, { skill: 'menu_close', windowId: 7 }, h.ctx)).resolves.toContain('已关闭菜单 #7');
+  h.raw.currentWindow = h.menu; h.abort();
+  await expect(skillConnectedMenuAction(h.bot, { skill: 'menu_close', windowId: 7 }, h.ctx)).rejects.toThrow('aborted');
+  expect(h.raw.currentWindow).toBe(h.menu);
 });
 
 it('closes the newly opened menu on cancellation and clears only its trade listeners', async () => {
