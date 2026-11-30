@@ -34,6 +34,7 @@ export { canSeeEntity } from '../core/terrain.ts';
 export { type ViewerServerProtocol } from '../core/viewer-extension.ts';
 export { attachConnectedViewer, type ConnectedViewerOptions } from '../core/viewer-attachment.ts';
 export { type ViewerCustomEvent } from '../core/viewer-presentation.ts';
+export { beginViewerInteraction, finishViewerInteraction, type ViewerInteractionDetail } from '../core/viewer-interaction.ts';
 export { type ViewerSkills } from '../core/viewer-state.ts';
 export { MINECRAFT_PANEL_DECLS, MINECRAFT_TOOL_DECLS, MinecraftWorld, type MinecraftWorldOptions } from '../core/world.ts';
 export { loadPrivateClientConfig } from './client/config-file.ts';
