@@ -5,7 +5,20 @@ import { skillProbe } from '../core/skills-gather.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 import type { Bot } from 'mineflayer';
 import { readSkillHelp } from '../core/skills.ts';
+
 import { getResourceActionContract } from '../src/collect-contract.ts';
+
+it('accepts an angle-only turn without moving, including absolute north, and preserves invalid input errors', () => {
+  for (const turn of [{yawDeg:0, pitchDeg:8}, {orientation:'absolute', yawDeg:0}, {yawDeg:-90, pitchDeg:8}]) {
+    const raw = {skill:'control', ...turn};
+    const normalized = parseSteps([raw]);
+    expect(normalized).toEqual(parseSteps([{...raw, keys:[]}]));
+    expect(normalized).toMatchObject({steps:[{skill:'control', keys:[], ...turn}]});
+  }
+  for (const args of [{}, {mode:'water'}, {yawDeg:0}, {pitchDeg:91}, {yawDeg:8, keys:null}]) {
+    expect(parseSteps([{skill:'control', ...args}])).toHaveProperty('error');
+  }
+});
 
 it('preserves the item filter when correcting a bulk withdrawal, including secondary steps',async()=>{
   const r=methodHarness('1.21.1');
