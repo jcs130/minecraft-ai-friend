@@ -1,10 +1,11 @@
 import type { Bot } from 'mineflayer';
 import { breathingReadout, installBreathingReadings } from '../../core/breathing.ts';
+import { wetContainerApproach } from '../../core/container-water-footing.ts';
 import { onConnectionEnd } from '../../core/connection-end.ts';
 import { Aborted, SkillBlocked } from '../../core/skill-context.ts';
 import { movementReadout } from '../../core/skills-control.ts';
 import { observeStatusEffects, remainingWaterBreathingMs } from '../../core/status-effects.ts';
-import { lastSwimResult, skillSwim, type SwimBlockedSegment } from '../../core/swim-route.ts';
+import { lastSwimResult, progressingSwim, skillSwim, type SwimBlockedSegment } from '../../core/swim-route.ts';
 import { installTreadWater, unwedgeBody } from '../../core/travel.ts';
 
 export interface BorrowedWaterNavigationOptions {
@@ -19,6 +20,34 @@ export function installBorrowedWaterNavigation(bot: Bot, options: BorrowedWaterN
   observeStatusEffects(bot);
   return () => { detachTreading(); detachBreathing(); };
 }
+
+export interface BorrowedWaterStatus {
+  headWet: boolean | null;
+  bodyWet: boolean | null;
+  dryFooting: boolean;
+  oxygen: number | null;
+  oxygenFresh: boolean;
+  progressingSwim: boolean;
+}
+
+/** Use the already installed observation session. A numeric air reading alone is not proof of a fresh refill. */
+export function readBorrowedWaterStatus(bot: Bot, nowMs = Date.now()): BorrowedWaterStatus {
+  const breath = breathingReadout(bot, { attach: false });
+  const entity = bot.entity as (Bot['entity'] & { isInLava?: boolean }) | undefined;
+  const riding = (bot as Bot & { vehicle?: unknown }).vehicle != null;
+  const age = nowMs - Date.parse(breath.oxygenUpdatedAt ?? '');
+  return {
+    headWet: breath.headWet,
+    bodyWet: breath.bodyWet,
+    dryFooting: entity?.onGround === true && entity.isInLava !== true && breath.bodyWet === false && !riding,
+    oxygen: breath.oxygen,
+    oxygenFresh: breath.oxygen !== null && age >= 0 && age <= 2_000,
+    progressingSwim: progressingSwim(bot, nowMs),
+  };
+}
+
+/** Shared wet approach start for a station or a container. It never starts movement. */
+export { wetContainerApproach as readBorrowedWetApproachPosition };
 
 export interface BorrowedBankRecoveryOptions {
   aborted(): boolean;
@@ -47,14 +76,12 @@ export async function swimBorrowedBodyToBank(bot: Bot, options: BorrowedBankReco
   };
   if (options.aborted()) return result('aborted', 'cancelled');
   if (!start || !bot.physicsEnabled) return result('unavailable', 'body_not_ready');
-  const reading = movementReadout(bot);
-  if (reading.vehicleAttached) return result('unavailable', 'vehicle_attached');
+  const reading = readBorrowedWaterStatus(bot);
+  if ((bot as Bot & { vehicle?: unknown }).vehicle != null) return result('unavailable', 'vehicle_attached');
   if (reading.bodyWet !== true || reading.headWet === null) return result('unavailable', 'water_state_unconfirmed');
   if (reading.headWet && remainingWaterBreathingMs(bot) === 0) {
-    const breath = breathingReadout(bot, { attach: false });
-    const ageMs = Date.now() - Date.parse(breath.oxygenUpdatedAt ?? '');
-    if (!(ageMs >= 0 && ageMs <= 2_000) || breath.oxygen === null) return result('unavailable', 'oxygen_unconfirmed');
-    if (breath.oxygen <= 6) return result('unavailable', 'low_oxygen');
+    if (!reading.oxygenFresh || reading.oxygen === null) return result('unavailable', 'oxygen_unconfirmed');
+    if (reading.oxygen <= 6) return result('unavailable', 'low_oxygen');
   }
 
   let invalidated = false;

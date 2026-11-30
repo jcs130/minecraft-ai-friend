@@ -34,3 +34,13 @@ export function headWaterObservation(bot: WaterBot) {
     eyeHeightSource: measured ? 'client' as const : 'standing-default' as const,
     eyePosition: eye ? {x:eye.x,y:eye.y,z:eye.z} : null };
 }
+
+/** Centre-point geometry covers unloaded cells explicitly; physics detects immersed body edges. */
+export function bodyWaterObservation(bot: WaterBot, headWet = headWaterObservation(bot).wet): boolean | null {
+  const entity = bot.entity as (Bot['entity'] & { isInWater?: boolean }) | undefined;
+  if (!entity?.position) return null;
+  if (entity.isInWater === true) return true;
+  const feetWet = waterAtPoint(bot, entity.position);
+  if (feetWet === true || headWet === true) return true;
+  return feetWet === null || headWet === null ? null : false;
+}

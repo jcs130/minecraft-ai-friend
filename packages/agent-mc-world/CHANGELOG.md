@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.188
+
+- Expose current water contact, measured eye depth, air freshness, and bounded swim progress for hosts attached to an existing Mineflayer body. Use the same contact evidence for wet interaction approaches and preserve actual footing on rescue.
+
 ## 0.5.7-rc.160-preview.187
 
 - Admit short voice-only nearby replies through the borrowed native SVC connection after checking the speaker’s UUID, live position, visibility and native voice range. Track those replies separately from text deliveries. Recheck the speaker and connection before microphone admission.

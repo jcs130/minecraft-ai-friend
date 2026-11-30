@@ -118,7 +118,8 @@ export {SimpleVoiceChatLane, SIMPLE_VOICE_CHAT_TOOL} from '../core/simple-voice-
 export type {SimpleVoiceChatConfig, SimpleVoiceChatContext, VoiceBlob} from '../core/simple-voice-chat-lane.ts';
 export type { NearbyVoiceReply } from '../core/simple-voice-chat-lane.ts';
 export { createBorrowedSimpleVoiceChat, type BorrowedSimpleVoiceChatOptions } from './client/borrowed-svc.ts';
-export { installBorrowedWaterNavigation, swimBorrowedBodyToBank, unwedgeBorrowedBody,
+export { installBorrowedWaterNavigation, readBorrowedWaterStatus, readBorrowedWetApproachPosition,
+  swimBorrowedBodyToBank, unwedgeBorrowedBody, type BorrowedWaterStatus,
   type BorrowedWaterNavigationOptions, type BorrowedBankRecoveryOptions, type BorrowedBankRecovery } from './client/borrowed-navigation.ts';
 export type { SwimBlockedSegment } from '../core/swim-route.ts';
 export type { VoiceTranscript } from '../core/svc-hearing.ts';
