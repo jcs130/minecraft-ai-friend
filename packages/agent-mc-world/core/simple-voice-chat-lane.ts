@@ -159,7 +159,8 @@ export class SimpleVoiceChatLane {
     const answer=(data:Record<string,unknown>)=>({text:'[mc_svc] '+JSON.stringify(data),data});
     if (action==='status' && args.listenerUuid!==undefined) return answer(this.listenerStatus(args.listenerUuid));
     if(action==='status' && typeof args.requestId==='string')
-      return answer({requestId:args.requestId,performance:this.performance.status(args.requestId)});
+      return answer({requestId:args.requestId,performance:this.performance.status(args.requestId),
+        publicSpeech:this.publicSpeech.receipt(args.requestId)});
     if(action==='cancel'){
       if(typeof args.requestId!=='string')throw Error('SVC_REQUEST_UUID_REQUIRED');
       const cancelRequested=this.performance.cancel(args.requestId);
@@ -173,7 +174,8 @@ export class SimpleVoiceChatLane {
       return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     if (action === 'status' || !action) {
-      const state = {...this.client.state(), hearing:this.hearing?.status()??null, performance:this.performance.status(typeof args.requestId==='string'?args.requestId:undefined)};
+      const state = {...this.client.state(), hearing:this.hearing?.status()??null, performance:this.performance.status(),
+        publicSpeech:this.publicSpeech.status()};
       return { text: `[mc_svc] 原生 SVC 协议 ${state.compatibilityVersion}；${state.connected ? '已拿到密钥并解析语音地址' : '尚未完成握手'}；UDP 认证回执：${state.udpAuthenticated ? '已收到' : '未收到'}；recipientHeard=unknown。sent 不等于听见。`, data: { ...state } as Record<string, unknown> };
     }
     if(action==='songs' || action==='perform'){

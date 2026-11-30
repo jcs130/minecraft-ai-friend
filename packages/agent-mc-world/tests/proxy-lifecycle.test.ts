@@ -19,6 +19,31 @@ import {MINECRAFT_CLIENT_DEFAULTS} from '../src/client/config.ts';
 import {FakeHost} from './method-host.ts';
 import {MinecraftClientWorld} from '../src/client/world.ts';
 afterEach(()=>{vi.useRealTimers();state.children.length=0;});
+it('transfers only the selected WAV to the voice child, never an unrelated host artifact', async () => {
+  const proxy = new MinecraftWorldProxy({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+  const host = new FakeHost();
+  host.blob = vi.fn((handle: string) => handle === 'sound'
+    ? { mime: 'audio/wav', bytes: Buffer.from('fixture-wave') }
+    : { mime: 'text/plain', bytes: Buffer.from('other') });
+  const starting = proxy.start(host);
+  const child = state.children[0], init = child.sent.find((m: any) => m.req?.kind === 'init');
+  child.emit('message', { t: 'rep', id: init.id, ok: true, value: null });
+  await starting;
+  try {
+    const voice = proxy.tools().find(tool => tool.name === 'mc_svc')!;
+    const ctx = { role: 'test', log: host.log };
+    const pending = voice.handler({ action: 'upload', audio_handle: 'sound' }, ctx);
+    const sent = child.sent.find((m: any) => m.req?.name === 'mc_svc');
+    expect(sent.req.selectedBlobs).toEqual([{ handle: 'sound', mime: 'audio/wav',
+      b64: Buffer.from('fixture-wave').toString('base64') }]);
+    child.emit('message', { t: 'rep', id: sent.id, ok: true, value: { text: 'handled' } });
+    await expect(pending).resolves.toMatchObject({ text: 'handled' });
+    const count = child.sent.length;
+    await expect(voice.handler({ action: 'upload', audio_handle: 'other' }, ctx)).resolves.toMatchObject({ failed: true });
+    expect(child.sent).toHaveLength(count);
+  } finally { await proxy.stop(); }
+});
+
 it('preserves typed route guards and journey facts through status IPC and the generic facade',async()=>{
   const cfg=structuredClone(MINECRAFT_CLIENT_DEFAULTS),proxy=new MinecraftWorldProxy({cfg}),host=new FakeHost();
   const started=proxy.start(host),child=state.children[0],init=child.sent.find((m:any)=>m.req?.kind==='init');

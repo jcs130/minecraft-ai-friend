@@ -63,6 +63,8 @@ export interface MinecraftClientOptions {
    * Called after the journal write; `facts` is lazy. Observers cannot alter, block or reorder delivery,
    * and their exceptions are isolated and logged. */
   eventObservers?: readonly MinecraftEventObserver[];
+  /** Resolve an explicitly selected host artifact when it is not in the local journal. */
+  resolveBlob?: WorldHost['blob'];
   /** Optional host-supplied body-independent tools appended after the core tools; a name already
    * provided by the core is skipped, so these can never shadow a game tool. Absent by default. */
   extraTools?: readonly ToolDef[];
@@ -107,7 +109,7 @@ export class MinecraftAgentClient {
   private readonly endedTurns = new Map<string, TurnReceipt>();
   private readonly requests: RequestLedger;
   private handoff?: MineflayerHandoffSession;
-  private readonly calls = new Map<string, { signature: string; controller: AbortController; promise: Promise<ToolOutcome>; pending: boolean }>();
+  private readonly calls = new Map<string, { signature: string; controller: AbortController; promise: Promise<ToolOutcome>; pending: boolean; outOfTurn: boolean }>();
   private readonly executions = new Map<string, ExecutionReceipt>();
   private readonly executionGenerations = new Map<string, number>();
   private readonly facts: CurrentFacts;
@@ -153,7 +155,7 @@ export class MinecraftAgentClient {
       pushDeferred: (event, opts) => this.journal.pushDeferred(event, opts),
       drainPendingEvents: filter => this.journal.drainPendingEvents(filter),
       store: this.journal.store,
-      blob: handle => this.journal.blob(handle),
+      blob: handle => this.journal.blob(handle) ?? options.resolveBlob?.(handle) ?? null,
       modelFacts: options.modelFacts ?? { model: () => '', accepts: () => false, contextWindow: () => undefined },
       decisions: options.decisions,
       recallGameLessons: query=>this.learning.recall(query),
@@ -544,7 +546,7 @@ export class MinecraftAgentClient {
     if (previous) return { ...previous };
     if (this.closingTurn) throw new Error('Decision turn is ending');
     if (!this.turn || this.turn.id !== id) throw new Error('Unknown decision turn');
-    if ([...this.calls.values()].some(call => call.pending)) throw new Error('Wait for or cancel pending calls before ending the turn');
+    if ([...this.calls.values()].some(call => call.pending && !call.outOfTurn)) throw new Error('Wait for or cancel pending calls before ending the turn');
     const ended: TurnReceipt = { ...this.turn, phase: 'ended' };
     this.closingTurn = true;
     try { await this.world.onTurnEnded?.(); } finally { this.closingTurn = false; }
@@ -574,7 +576,7 @@ export class MinecraftAgentClient {
   executionState() {
     return runtimeExecutionState(this.journal.run,this.epoch,this.phase,[...this.executions].map(([key,receipt])=>({
       generation:this.executionGenerations.get(key)!,receipt})),{
-        calls:[...this.calls.values()].filter(x=>x.pending).length,tactics:[...this.tacticCalls.values()].filter(x=>x.pending).length});
+        calls:[...this.calls.values()].filter(x=>x.pending&&!x.outOfTurn).length,tactics:[...this.tacticCalls.values()].filter(x=>x.pending).length});
   }
 
   /** Immutable local text read; never re-executes the tool that produced it. */
@@ -649,6 +651,7 @@ export class MinecraftAgentClient {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
     const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution } = typeof options === 'string' ? { requestId: options } : options;
+    const outOfTurn = turnId === undefined && ['chat', 'voice', 'svc'].some(suffix => name === this.toolPrefix + '_' + suffix);
     const gate = this.options.bodyGate;
     if (gate && !gate.expose(name) && (typeof options === 'string' || options.bodyKey !== gate.key))
       throw new Error(`Tool ${name} is reserved for the body owner (exclusive body control); use the harness instead.`);
@@ -663,7 +666,7 @@ export class MinecraftAgentClient {
     const native=name===this.toolPrefix+'_script' && args.native!==undefined ? nativeInvocation(args) : undefined;
     const keyArgs=native && Object.keys(args).length===2 && args.waitMs===1000
       ? {code:nativeCallSource(native.name),params:{args:native.args},waitMs:1000} : args;
-    const signature = createHash('sha256').update(JSON.stringify([name, keyArgs, characterTool ? null : turnId ?? this.turn?.id, ...(attribution ? [attribution] : [])])).digest('hex');
+    const signature = createHash('sha256').update(JSON.stringify([name, keyArgs, characterTool || outOfTurn ? null : turnId ?? this.turn?.id, ...(attribution ? [attribution] : [])])).digest('hex');
     const prior = this.calls.get(callId);
     if (prior) { if (prior.signature !== signature) throw new Error('Request id reused with different arguments'); return prior.promise; }
     const replay = this.requests.read(callId, signature);
@@ -671,11 +674,11 @@ export class MinecraftAgentClient {
     if (characterTool && args.action==='switch') this.assertManagedAction();
     const stopping = name === `${this.toolPrefix}_stop`;
     const tactics = [...this.tacticCalls.values()].filter(c => c.pending);
-    if (tactics.length && !stopping && !characterTool) throw new Error('Wait for or cancel the pending host tactic before a planner tool');
-    if (this.closingTurn && !stopping) throw new Error('Decision turn is ending');
+    if (tactics.length && !stopping && !characterTool && !outOfTurn) throw new Error('Wait for or cancel the pending host tactic before a planner tool');
+    if (this.closingTurn && !stopping && !outOfTurn) throw new Error('Decision turn is ending');
     if (turnId && this.turn?.id !== turnId) throw new Error('Unknown decision turn');
-    if (this.barrier && !stopping && !(characterTool && args.action !== 'switch')) throw new Error(`Acknowledge tool barrier ${this.barrier} before the next call`);
-    if (this.turn && this.endRequested && !stopping && !(characterTool && args.action !== 'switch')) throw new Error('Host must end the current decision turn before submitting more calls');
+    if (this.barrier && !stopping && !outOfTurn && !(characterTool && args.action !== 'switch')) throw new Error(`Acknowledge tool barrier ${this.barrier} before the next call`);
+    if (this.turn && this.endRequested && !stopping && !outOfTurn && !(characterTool && args.action !== 'switch')) throw new Error('Host must end the current decision turn before submitting more calls');
     const tool = this.allTools().find(candidate => candidate.name === name)
       ?? (offlineKnowledge ? { ...KNOWLEDGE_TOOL, name, handler: async () => '' } : undefined);
     if (!tool) throw new Error(`Unknown game tool: ${name}`);
@@ -684,7 +687,7 @@ export class MinecraftAgentClient {
     if (stopping) for (const tactic of tactics) tactic.controller.abort(new Error('Planner stopped the body'));
     const bodyRecord = managedAction ? {bodyScope:this.bodyScope,executionScope:this.executionScope(this.epoch)} : {};
     if (signal?.aborted) throw new Error('Tool call cancelled before submission.');
-    if (tool.barrierAfter && [...this.calls.values()].some(call => call.pending)) throw new Error('Drain pending calls before a barrier tool');
+    if (tool.barrierAfter && [...this.calls.values()].some(call => call.pending && !call.outOfTurn)) throw new Error('Drain pending calls before a barrier tool');
     if (tool.barrierAfter) this.barrier = callId;
     if (offlineCall) {
       this.lease.acquire();
@@ -700,8 +703,8 @@ export class MinecraftAgentClient {
     const controller = new AbortController();
     const combined = characterTool && args.action==='switch' ? new AbortController().signal :
       AbortSignal.any([...(characterTool?[]:[this.lifetime.signal]), controller.signal, ...(signal ? [signal] : [])]);
-    const turn = this.turn, executionGeneration=this.epoch;
-    const state = { signature, controller, pending: true, promise: null as unknown as Promise<ToolOutcome> };
+    const turn = outOfTurn ? null : this.turn, executionGeneration=this.epoch;
+    const state = { signature, controller, pending: true, outOfTurn, promise: null as unknown as Promise<ToolOutcome> };
     this.calls.set(callId, state);
     state.promise = Promise.resolve().then(async () => {
     const queued: EventEnvelope[] = [];
@@ -815,7 +818,8 @@ export class MinecraftAgentClient {
     if (prior) { if (prior.signature !== signature) throw new Error('Request id reused with different arguments'); return prior.promise; }
     const replay = this.requests.read(callId, signature); if (replay) return replay;
     const experience=this.learning.begin(tool,args,callId,{controller:'system1',...options.attribution});
-    if (this.closingTurn || this.barrier || [...this.calls.values(), ...this.tacticCalls.values()].some(c => c.pending)) {
+    if (this.closingTurn || this.barrier || [...this.calls.values()].some(call => call.pending && !call.outOfTurn)
+      || [...this.tacticCalls.values()].some(call => call.pending)) {
       const outcome:ToolOutcome={ text: 'Planner tool owns admission; refresh the battlefield before another choice.', failed: true,
         meta: { protocol: 'agent-mc-tactics/v1', receipt: { accepted: false, meaning: 'planner-tool-active', goalCompleted: false } } };
       this.learning.finish(experience,outcome);this.requests.write({requestId:callId,signature,phase:'returned',outcome});return outcome;

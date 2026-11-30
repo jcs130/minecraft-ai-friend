@@ -227,6 +227,7 @@ import {
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
 import { chatDeliveryMessage } from './chat-delivery.ts';
+import { chatInputError } from './skills.ts';
 import { entityCustomName, tamedByMe, type FactEntity } from './animal-state.ts';
 import { observedEntityIdentity, observedEntityLabel, entityIdentityContext, entityIdentityOwnedBySelf, companionPresenceChange } from './entity-identity.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
@@ -803,7 +804,12 @@ export class MinecraftWorld implements World {
     });
     this.simpleVoiceChat = new SimpleVoiceChatLane({
       performanceReceipt: data=>this.diag.write({lane:'link',event:'svc-performance',level:'info',msg:String(data.state),data:{...data}}),
-      publicSpeechReceipt: data=>this.diag.write({lane:'link',event:'svc-public-speech',level:'info',msg:String(data.state),data:{...data}}),
+      publicSpeechReceipt: data=>{
+        this.diag.write({lane:'link',event:'svc-public-speech',level:'info',msg:String(data.state),data:{...data}});
+        if (['sent', 'failed', 'cancelled', 'unknown'].includes(String(data.state)))
+          this.emit('minecraft.voice', '[Minecraft SVC] Public speech transport result.', false,
+            {deliver:false, trigger:'piggyback', meta:{svcPublicSpeech:data}});
+      },
       serverHost: () => this.cfg.host,
       config: () => ({enabled:false,officialJar:'',javaPath:'',compatibilityVersion:20,...this.cfg.simpleVoiceChat}),
       blob: handle => this.host?.blob(handle) ?? null,
@@ -2406,6 +2412,35 @@ export class MinecraftWorld implements World {
     return delivery;
   }
 
+  private sendPlayerChat(name: 'mc_chat' | 'mc_do', args: Record<string, unknown>, text: string, callId?: string, notes: string[] = []): ToolOutcome {
+    const bot = this.bridge?.bot;
+    let dispatchStarted = false;
+    const rejected = (reason: string) => ({
+      text: this.toolLog(name, args, `[${name} 失败] ${reason}`), failed: true as const,
+      ...(!dispatchStarted ? { meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } } } : {}),
+    });
+    if (!bot || (name === 'mc_chat' && (!this.bridge?.connectionState?.ready || bot._client?.state !== 'play'))) {
+      const connection = this.bridge?.connectionState;
+      const reason = connection && connection.protocolState !== 'closed' && !connection.ready
+        ? '正在等待服务器登录或出生点就绪' : '当前没有已认证游戏连接';
+      return rejected(reason + '，聊天未发送');
+    }
+    try {
+      if (name === 'mc_do') this.interruptIdle('outgoing-chat');
+      let delivery: ChatDeliveryReceipt | undefined;
+      sendChat(bot, text, (line, send) => {
+        delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId });
+      });
+      if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
+      const audio = delivery?.publicSpeechArtifactId;
+      return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${text}。当前任务和待办保留`
+        + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
+        + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
+    } catch (error) {
+      return rejected(`${dispatchStarted ? '客户端发送调用异常，实际发送结果未知，请核对原回执后再决定是否重发' : '聊天未发送'}：${String(error)}`);
+    }
+  }
+
   protected queryServer(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
     const bot = this.bridge?.bot;
     const connected = bot && this.bridge?.connected && this.bridge.connectionState?.ready !== false;
@@ -2492,6 +2527,18 @@ export class MinecraftWorld implements World {
   tools(): ToolDef[] {
     const handlers: Record<string, ToolDef['handler']> = {
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
+      mc_chat: async (args, ctx) => {
+        ctx.signal?.throwIfAborted();
+        const text = typeof args.text === 'string' ? args.text.trim() : '';
+        const to = args.to;
+        if (!text || Object.keys(args).some(key => key !== 'text' && key !== 'to')
+          || (to === undefined ? text.startsWith('/') : typeof to !== 'string' || !/^[\p{L}\p{N}_.-]{1,16}$/u.test(to)))
+          return { text: '[mc_chat] 仅发送一条普通游戏消息；私聊请提供准确的游戏账号 to。', failed: true };
+        const line = to === undefined ? text : `/msg ${to} ${text}`;
+        const problem = chatInputError(line);
+        if (problem) return { text: problem, failed: true };
+        return this.sendPlayerChat('mc_chat', args, line, ctx.callId);
+      },
       mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
       mc_query: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.queryServer(args,ctx.signal); },
@@ -4800,27 +4847,7 @@ export class MinecraftWorld implements World {
     if (name === 'mc_do' && only?.skill === 'chat'
       && (!only.text.startsWith('/') || /^\/(?:msg|tell|w)[ \t]+[\p{L}\p{N}_.-]+[ \t]+\S[^\r\n]*$/u.test(only.text))
       && args.queue == null && only.needs === undefined && only.expect === undefined) {
-      const bot = this.bridge?.bot;
-      if (!bot) {
-        const connection = this.bridge?.connectionState;
-        const reason = connection && connection.protocolState !== 'closed' && !connection.ready
-          ? '正在等待服务器登录或出生点就绪' : '当前没有连接服务器';
-        return { text: this.toolLog(name, args, `[${name} 失败] ${reason}，聊天未发送`), failed: true,
-          meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } } };
-      }
-      let dispatchStarted = false;
-      try {
-        this.interruptIdle('outgoing-chat');
-        let delivery: ChatDeliveryReceipt | undefined;
-        sendChat(bot, only.text, (text, send) => { delivery = this.dispatchServerChat(text,
-          () => { dispatchStarted = true; send(); }, { callId: callContext?.callId }); });
-        const notes = parsed.notes?.map(parseNoteText) ?? [];
-        return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${only.text}。当前任务和待办保留`
-          + (notes.length > 0 ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
-      } catch (error) {
-        return { text: this.toolLog(name, args, `[${name} 失败] ${dispatchStarted ? '客户端发送调用异常，实际发送结果未知，请核对原回执后再决定是否重发' : '聊天未发送'}：${String(error)}`), failed: true,
-          ...(!dispatchStarted ? { meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } } } : {}) };
-      }
+      return this.sendPlayerChat(name, args, only.text, callContext?.callId, parsed.notes?.map(parseNoteText));
     }
     const directUse = name === 'mc_do' && parsed.steps.length === 1 && parsed.steps[0].skill === 'use'
       && parsed.steps[0].at?.every((n) => typeof n === 'number')

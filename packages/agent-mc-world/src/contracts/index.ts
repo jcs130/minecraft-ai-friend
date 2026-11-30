@@ -11,6 +11,7 @@ export * from './work-state.ts';
 export type { InventoryOrganization, InventoryDisposition, OrganizationStack, OrganizationMove,
   InventoryOrganizationPlan, InventoryOrganizationPlanView, InventoryShortcutExchange } from '../../core/inventory-organization.ts';
 export * from './chat-delivery.ts';
+export * from './communication.ts';
 export * from './fact-updates.ts';
 export * from './world-scope.ts';
 export * from './call-capability.ts';

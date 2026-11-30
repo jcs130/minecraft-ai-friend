@@ -1,6 +1,7 @@
 import { methodLearningCall } from '../src/learning/method-capability.ts';
 import { PROXIMITY_VOICE_TOOL } from './proximity-voice-lane.ts';
 import { SIMPLE_VOICE_CHAT_TOOL } from './simple-voice-chat-lane.ts';
+import { MINECRAFT_CHAT_TOOL } from '../src/contracts/communication.ts';
 import { GAME_MEMORY_TOOL } from './game-memory.ts';
 import { KNOWLEDGE_TOOL } from './knowledge.ts';
 import { OPTIONS_TOOL } from './options.ts';
@@ -95,6 +96,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   SERVER_QUERY_RECEIPT_TOOL,
   PROXIMITY_VOICE_TOOL,
   SIMPLE_VOICE_CHAT_TOOL,
+  MINECRAFT_CHAT_TOOL,
   ...PERCEPTION_TOOLS,
   RAILWAY_TOOL_DECL,
   {

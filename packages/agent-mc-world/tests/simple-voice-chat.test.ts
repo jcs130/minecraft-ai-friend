@@ -469,6 +469,8 @@ describe('confirmed public speech to native SVC',()=>{
       const second=lane.enqueue({...chat,id:'send-2'},url,connection);
       await vi.waitFor(()=>expect(sent).toEqual([first,second]));
       expect(ids).toEqual(sent);expect(lane.status()[1]).toMatchObject({state:'sent',frames:10,recipientHeard:'unknown',timing:{frameSpanMs:180,maxFrameGapMs:23}});
+      expect(lane.receipt(first!)).toMatchObject({chatId:chat.id, requestId:first, state:'sent', recipientHeard:'unknown'});
+      expect(lane.receipt('another-id')).toBeNull();
     } finally {vi.unstubAllGlobals();}
   });
   it('cancels queued audio on disconnect without replay into the next connection',async()=>{

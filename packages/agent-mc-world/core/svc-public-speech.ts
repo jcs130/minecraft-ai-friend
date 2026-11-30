@@ -22,6 +22,10 @@ export class SvcPublicSpeech {
 
   constructor(private readonly publish:(receipt:Readonly<Receipt>)=>void = ()=>{}) {}
   status() { return [...this.recent.values()].slice(-8).map(row=>({...row})); }
+  receipt(requestId: string) {
+    const row = [...this.recent.values()].find(receipt => receipt.requestId === requestId);
+    return row ? { ...row } : null;
+  }
   disconnect() {
     this.lifetime.abort();
     this.lifetime = new AbortController();

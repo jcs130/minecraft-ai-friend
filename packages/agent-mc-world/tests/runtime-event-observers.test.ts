@@ -7,7 +7,7 @@ import type { ToolDef, WorldHost } from '../src/client/contracts.ts';
 
 const directories: string[] = [];
 afterEach(() => { for (const p of directories.splice(0)) rmSync(p, { recursive: true, force: true }); });
-function rig(extra: { eventObservers?: MinecraftEventObserver[]; extraTools?: ToolDef[]; bodyGate?: MinecraftBodyGate } = {}) {
+function rig(extra: { eventObservers?: MinecraftEventObserver[]; extraTools?: ToolDef[]; bodyGate?: MinecraftBodyGate; autoAcknowledgeBarriers?: boolean } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'mc-observers-')); directories.push(dataDir);
   let host!: WorldHost;
   const requestFacts = vi.fn(() => ({ text: '', snapshotTypes: [], world: { schema: 'agent-mc-world-identity/v1' as const, key: 'minecraft:overworld',
@@ -67,5 +67,34 @@ describe('optional event observers and extra tools', () => {
     expect((await r.runtime.call('mc_look', {}, { bodyKey: key })).text).toContain('core');
     expect((await r.runtime.call('harness_get_summary', {})).text).toContain('summary');
     await r.runtime.disconnect();
+  });
+
+  it('allows communication during an action barrier and ends a turn while audio is pending', async () => {
+    const audio = Promise.withResolvers<string>();
+    const voice: ToolDef = { name: 'mc_svc', description: 'voice', parameters: { type: 'object' },
+      tags: ['speak'], bodyControl: 'independent', handler: vi.fn(() => audio.promise) };
+    const barrier: ToolDef = { name: 'test_barrier', description: 'confirm', parameters: { type: 'object' },
+      tags: ['read'], barrierAfter: true, handler: async () => 'read' };
+    const r = rig({ extraTools: [voice, barrier], autoAcknowledgeBarriers: false });
+    await r.runtime.connect();
+    const turn = r.runtime.beginTurn();
+    const work = await r.runtime.call('test_barrier', {}, { requestId: 'barrier', turnId: turn.id });
+    const output = r.runtime.call('mc_svc', { action: 'upload' }, { requestId: 'voice' });
+    try {
+      await vi.waitFor(() => expect(voice.handler).toHaveBeenCalledTimes(1));
+      expect(r.runtime.pendingBarrier()).toBe(work.control?.requestId);
+      expect(r.runtime.executionState().pendingCalls).toBe(0);
+      r.runtime.acknowledgeBarrier('barrier');
+      await r.runtime.endTurn(turn.id);
+      audio.resolve('voice frames sent');
+      await expect(output).resolves.toMatchObject({ text: 'voice frames sent' });
+      await expect(r.runtime.call('mc_svc', { action: 'upload' }, { requestId: 'voice' })).resolves
+        .toMatchObject({ text: 'voice frames sent' });
+      expect(voice.handler).toHaveBeenCalledTimes(1);
+    } finally {
+      audio.resolve('test cleanup');
+      await output.catch(() => {});
+      await r.runtime.disconnect();
+    }
   });
 });

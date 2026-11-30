@@ -106,6 +106,9 @@ export { planInventoryOrganization, inventoryOrganizationPlanView, planInventory
 export { PHOTOGRAPHY_DEFAULTS } from '../../core/photo-image.ts';
 
 export {attachProximityVoice, inspectVoiceWav, readNearbySpeaker} from '../proximity-voice.ts';
+export { MINECRAFT_CHAT_TOOL, minecraftCommunicationEvent, type MinecraftCommunicationEvent } from '../contracts/communication.ts';
+export { PROXIMITY_VOICE_TOOL, type GameVoiceReceipt } from '../../core/proximity-voice-lane.ts';
+export { SIMPLE_VOICE_CHAT_TOOL } from '../../core/simple-voice-chat-lane.ts';
 export {attachSimpleVoiceChat, parseVoicechatSecret, createOfficialOpusCodec, inspectVoiceWav as inspectSvcWav, SVC_COMPATIBILITY_VERSION} from '../simple-voice-chat.ts';
 
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing, NearbySpeakerOrigin} from '../proximity-voice.ts';
