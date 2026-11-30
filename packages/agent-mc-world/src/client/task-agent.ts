@@ -30,6 +30,7 @@ export interface MinecraftTaskOptions {
   decide(input: MinecraftTaskInput, signal: AbortSignal): Promise<MinecraftTaskDecision>;
   /** Optional goal predicate, checked after a native action terminal or a model completion claim. */
   verify?(evidence: {
+    goal: string;
     before: ReturnType<MinecraftAgentClient['currentFacts']>;
     after: ReturnType<MinecraftAgentClient['currentFacts']>;
     steps: readonly MinecraftTaskStep[];
@@ -108,7 +109,7 @@ export async function runMinecraftTask(
     const verifyGoal = async () => {
       await abortable(client.refreshFacts(signal), signal);
       const verified = await abortable(Promise.resolve(verify!({
-        before, after: client.currentFacts(), steps: structuredClone(steps),
+        goal, before, after: client.currentFacts(), steps: structuredClone(steps),
       }, signal)), signal);
       signal.throwIfAborted();
       if (!sameBody()) throw new Error('Body connection changed during goal verification.');

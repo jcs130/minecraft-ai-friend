@@ -5,6 +5,7 @@ export { resolveMineflayerCall, mineflayerCallHelp } from './mineflayer-call.ts'
 export { NutritionNeedObserver, nutritionNeedText, type NutritionNeed } from '../../core/nutrition.ts';
 export { MinecraftAgentClient, type MinecraftClientOptions, type MinecraftPracticeOptions, type ClientEnvironment, type MinecraftEventObserver, type MinecraftBodyGate } from './runtime.ts';
 export * from './task-agent.ts';
+export { MinecraftTaskWorker } from './task-worker.ts';
 export type { CharacterBodyKind, CharacterBodyRequest, MineflayerHandoffPort } from './body-handoff.ts';
 export { NumenClientWorld, type NumenBodyFacts, type NumenBodyPort } from './numen-client.ts';
 export type { NumenBattlefieldSample } from './numen-battlefield.ts';

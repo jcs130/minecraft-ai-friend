@@ -2,7 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger, runMinecraftTask } from '../src/client/index.ts';
+import { createMinecraftMcpServer } from '../src/mcp/server.ts';
 import type { World, WorldHost } from '../src/client/contracts.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -51,7 +54,8 @@ it('carries a rejected call back to the model and verifies the native effect wit
         }
         throw new Error('The verified action should end the task without another model call');
       },
-      verify: ({ steps }) => {
+      verify: ({ goal, steps }) => {
+        expect(goal).toBe('Turn left to yaw 90 degrees with no movement');
         expect(steps.at(-1)?.execution).toMatchObject({ kind: 'task', phase: 'completed', terminal: true });
         return Math.abs(rig.bot.entity.yaw - heading) < 0.01
           && rig.bot.entity.position.distanceTo({ x: 0.5, y: 64, z: 0.5 }) < 0.01;
@@ -116,6 +120,46 @@ it('returns the admitted native ID after a deadline and refuses a new goal while
     });
     expect(next).toMatchObject({ status: 'blocked', steps: [] });
   } finally {
+    await close();
+  }
+});
+
+it('exposes an opt-in asynchronous MCP goal with run-scoped deduplication and cancellation', async () => {
+  const { client, close } = await fixture();
+  let inference = 0, cancelled!: () => void;
+  const seenCancel = new Promise<void>(resolve => { cancelled = resolve; });
+  const server = createMinecraftMcpServer(client, 'task-worker-test', { taskAgent: {
+    decide: async (_input, signal) => {
+      inference++;
+      await new Promise<void>(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      cancelled();
+      return { type: 'blocked', summary: 'cancelled' };
+    },
+  } });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  const host = new Client({ name: 'outside-host', version: '1' });
+  try {
+    await server.connect(left);
+    await host.connect(right);
+    expect((await host.listTools()).tools.some(tool => tool.name === 'mc_goal')).toBe(true);
+    const run = client.status().run;
+    const request = { id: 'same-goal', run, goal: 'Move to the stone step', action: 'start' };
+    const tool = (args: Record<string, unknown>) => host.callTool({ name: 'mc_goal', arguments: args });
+    expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'running', result: null } });
+    expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'running' } });
+    expect((await tool({ ...request, run: 'previous-runtime' })).isError).toBe(true);
+    const observed = await host.callTool({ name: 'mc_connection', arguments: { action: 'status' } });
+    expect(observed.isError).not.toBe(true);
+    expect(inference).toBe(1);
+    expect((await tool({ id: request.id, run, action: 'cancel' })).structuredContent).toMatchObject({ data: { status: 'cancelling' } });
+    await seenCancel;
+    expect((await tool({ id: request.id, run, action: 'status' })).structuredContent)
+      .toMatchObject({ data: { status: 'cancelled', result: { steps: [] } } });
+    expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'cancelled' } });
+    expect(inference).toBe(1);
+  } finally {
+    await host.close();
+    await server.close();
     await close();
   }
 });

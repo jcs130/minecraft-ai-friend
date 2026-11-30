@@ -27,4 +27,12 @@ A model's finish returns `reported` when no verifier is configured. The verifier
 
 The caller retains the body for the duration of the goal and should serialize other body writers. Cancellation ends the decision loop. If the body may still be executing, use the returned request and execution IDs with `body.request()` and `body.task()` to reconcile it. A fresh goal invocation starts a new run of the goal, so reconcile an interrupted result before issuing it again.
 
-The standalone SDK entry and the existing MCP game-tool entry can share the same core. The default MCP server exposes the existing body tools. Deployments can keep their body-specific server packs, model configuration and host memory at their respective entry points.
+## Background goals
+
+`MinecraftTaskWorker` starts a goal immediately and resolves `settled(id, run)` when the core finishes. A World extension can publish this result through its host's normal event interface while the host continues its own conversation loop. Reuse one worker and the existing body. `start(id, run, goal)` uses the body run from `body.status().run`.
+
+Embedded MCP consumers can opt in with `createMinecraftMcpServer(body, version, { taskAgent: { decide, verify } })`. This adds `mc_goal` with `start`, `status` and `cancel`. Start requires a goal, a caller-assigned ID and the run returned by `mc_connection`. An identical retry observes the same job. Changing the goal under an existing ID or submitting a stale run is rejected. The outcome contains the original tool request IDs for inspecting detailed receipts.
+
+The worker's goal table lives in the runtime process. On process restart, reconcile the old native receipts before making a new goal decision. Cancellation signals the decision loop and preserves any known in-flight body receipt. Keep an application-level ticket if you need goal continuity across process restarts.
+
+Use `mc_knowledge` with `kind:"recipe"` and a target name to retrieve recipe and item identity on demand. Mineflayer's `mc_script` routine `craft_to_stock` plans intermediate production from the current registry, recipe definitions and inventory. For `craft`, a registered vanilla ID can be written in either bare or `minecraft:` form. Unknown identifiers require recovery through the recipe or item catalogue.
