@@ -1,6 +1,7 @@
 import type { Bot } from 'mineflayer';
-import { SimpleVoiceChatLane, type SimpleVoiceChatConfig, type VoiceBlob } from '../../core/simple-voice-chat-lane.ts';
+import { SimpleVoiceChatLane, type SimpleVoiceChatConfig, type VoiceBlob, type NearbyVoiceReply } from '../../core/simple-voice-chat-lane.ts';
 import type { VoiceTranscript } from '../../core/svc-hearing.ts';
+import { canSeeEntity } from '../../core/terrain.ts';
 import { readWorldIdentity } from '../../core/world-scope.ts';
 import type { ChatDeliveryReceipt } from '../contracts/chat-delivery.ts';
 import type { WorldIdentityObservation } from '../contracts/world-scope.ts';
@@ -31,6 +32,8 @@ export function createBorrowedSimpleVoiceChat(options: BorrowedSimpleVoiceChatOp
     const bot = playingBot();
     if (!bot) return lane.sync();
     const world = readWorldIdentity(bot);
+    const findSpeaker = (uuid: string) => Object.values(bot.players ?? {})
+      .find(row => row.uuid?.toLowerCase() === uuid && row.username !== bot.username);
     lane.sync({
       bot,
       stillCurrent: () => {
@@ -39,8 +42,14 @@ export function createBorrowedSimpleVoiceChat(options: BorrowedSimpleVoiceChatOp
         return current.key === world.key && current.revision === world.revision;
       },
       speaker: uuid => {
-        const player = Object.values(bot.players ?? {}).find(row => row.uuid?.toLowerCase() === uuid);
-        return player && player.username !== bot.username ? { name: player.username, uuid } : undefined;
+        const player = findSpeaker(uuid);
+        return player ? { name: player.username, uuid } : undefined;
+      },
+      nearbySpeaker: (uuid, distance) => {
+        const entity = findSpeaker(uuid)?.entity;
+        return world.key !== null && !!entity?.isValid && bot.entities?.[entity.id] === entity
+          && !!bot.entity?.position && !!entity.position && typeof bot.world?.raycast === 'function'
+          && bot.entity.position.distanceTo(entity.position) <= distance && canSeeEntity(bot, entity);
       },
       deliver: options.deliver ? row => options.deliver?.(row, world) : undefined,
     });
@@ -49,6 +58,11 @@ export function createBorrowedSimpleVoiceChat(options: BorrowedSimpleVoiceChatOp
   return {
     sync,
     publicChat: (delivery: ChatDeliveryReceipt) => lane.publicChat(delivery),
+    /** Native proximity rather than a whisper. The named speaker's presence is an admission check. */
+    nearbyReply(reply: NearbyVoiceReply): string | undefined {
+      sync();
+      return lane.nearbyReply(reply);
+    },
     call(args: Record<string, unknown>, signal?: AbortSignal) {
       signal?.throwIfAborted();
       sync();

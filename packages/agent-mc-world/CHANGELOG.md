@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.187
+
+- Admit short voice-only nearby replies through the borrowed native SVC connection after checking the speaker’s UUID, live position, visibility and native voice range. Track those replies separately from text deliveries. Recheck the speaker and connection before microphone admission.
+
 ## 0.5.7-rc.160-preview.186
 
 - Allow hosts to configure the idle readiness cue intervals while preserving the default 90s initial cue, 180s retry, and two-cue limit.

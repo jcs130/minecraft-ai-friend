@@ -26,10 +26,18 @@ export interface SimpleVoiceChatConfig {
   transcriptionEndpoint?: string;
   publicChatArtifactUrl?: string;
 }
+export interface NearbyVoiceReply {
+  /** Stable ID of one authored reply, used for deduplication. */
+  id: string;
+  text: string;
+  speakerUuid: string;
+}
+
 export interface SimpleVoiceChatContext {
   bot: Parameters<typeof attachSimpleVoiceChat>[0];
   stillCurrent(): boolean;
   speaker?(uuid:string):VoiceSpeaker | undefined;
+  nearbySpeaker?(uuid: string, distance: number): boolean;
   deliver?(row:VoiceTranscript):void;
 }
 
@@ -61,12 +69,14 @@ export class SimpleVoiceChatLane {
     return result;
   }
   /** A single microphone stream serves captions, authored speech and file uploads. */
-  private upload(client:SimpleVoiceChatClient, wav:Buffer, options:Parameters<SimpleVoiceChatClient['upload']>[1]) {
+  private upload(client:SimpleVoiceChatClient, wav:Buffer, options:Parameters<SimpleVoiceChatClient['upload']>[1],
+      nearbyStillAvailable?: () => boolean) {
     const scope=this.context;
     this.performance.yieldToSpeech();
     return this.microphone(()=>{
       options?.signal?.throwIfAborted();
       if(this.client!==client || !scope?.stillCurrent()) throw Error('SVC_CONNECTION_CHANGED');
+      if (nearbyStillAvailable && !nearbyStillAvailable()) throw Error('SVC_NEARBY_SPEAKER_STALE');
       return client.upload(wav,options);
     });
   }
@@ -83,6 +93,29 @@ export class SimpleVoiceChatLane {
       current:()=>this.client===client && context.stillCurrent() && client.state().udpAuthenticated && client.state().udpValidated,
       send:(bytes,requestId,signal)=>this.upload(client,bytes,{requestId,signal}),
     } : null);
+  }
+  nearbyReply(reply: NearbyVoiceReply) {
+    const cfg = this.options.config();
+    const client = this.client, context = this.context;
+    const nearbySpeaker = context?.nearbySpeaker;
+    if (!cfg.enabled || !cfg.publicChatArtifactUrl || !client || !context || !nearbySpeaker
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reply.speakerUuid)) return;
+    const uuid = reply.speakerUuid.toLowerCase();
+    const expiresAt = Date.now() + 15_000;
+    const current = () => {
+      if (Date.now() >= expiresAt || this.client !== client || !context.stillCurrent()) return false;
+      const state = client.state(uuid);
+      const distance = state.voiceChatDistance;
+      return state.udpAuthenticated && state.udpValidated && !state.ownPlayer?.groupId
+        && !state.listener?.disabled && !state.listener?.disconnected && !state.listener?.groupId
+        && typeof distance === 'number' && Number.isFinite(distance) && distance > 0
+        && nearbySpeaker(uuid, distance);
+    };
+    if (!current()) return;
+    return this.publicSpeech.enqueueNearby(reply, cfg.publicChatArtifactUrl, {
+      current,
+      send: (bytes, requestId, signal) => this.upload(client, bytes, { requestId, signal }, current),
+    });
   }
   private hearing:SvcHearing | null=null;
   private client: SimpleVoiceChatClient | null = null;

@@ -77,3 +77,9 @@ World 工具：`mc_svc`。`{ }` 或 `{action:"status"}` 只报告握手状态。
 ### Nearby singing
 
 A configured loopback audio library can expose approved vocal tracks through GET /api/music-artifacts and /api/music-artifacts/{id}. Use mc_svc with action songs, then perform with trackId and a stable requestId. Poll status or cancel using the same ID. The game microphone yields to foreground speech and resumes on the next unsent 20 ms frame. Disconnect cancels the performance. Movement and planning can continue. A sent receipt counts transmitted frames. Receiver playback requires separate evidence.
+
+## 借用现有连接回复附近语音
+
+宿主可通过 `agent-mc-world/extension` 的 `createBorrowedSimpleVoiceChat` 调用 `nearbyReply({id,text,speakerUuid})`。用稳定的意图 ID 重试时，承载合成和发送的请求 ID 保持不变。会核对当前世界中说话者的 UUID、实体可见性、语音距离和已验证的 UDP 链路，入麦前再次检查。撤离、换世界、断线或排队过期会丢弃尚未发送的音频。语音队列满时返回 undefined，无接纳回执。
+
+该接口发送原生范围语音，附近其他接收者也可能听见。回执使用 `nearbyReplyId`，不创建聊天记录。`sent` 仅证明写入 UDP，实际听到由接收端确认。语音距离遵循 [Simple Voice Chat 服务端配置](https://modrepo.de/minecraft/voicechat/wiki/server_config)。
