@@ -1175,7 +1175,8 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
     const pos = block.position;
     const validateTarget = () => {
       if (!observedBlock(bot, pos)) {
-        throw new SkillBlocked(`(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被遮挡或未加载；未发送挖掘，先挖开面前的方块或换位置`);
+        throw new SkillBlocked(`(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被遮挡或未加载；未发送挖掘，先挖开面前的方块或换位置`,
+          [], 'local', 'target-not-visible');
       }
       const live = bot.blockAt(pos);
       if (!live || live.stateId !== block.stateId || live.type !== block.type) {

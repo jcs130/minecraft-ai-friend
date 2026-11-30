@@ -29,6 +29,8 @@ import { spiralAlignmentError } from './tunnel-alignment.ts';
 import { observedBlock, observationView } from './perception-sight.ts';
 
 const { goals } = pathfinderPkg;
+const EXCAVATION_VISIBILITY_PASSES = 3;
+const EXCAVATION_APPROACHES_WITHOUT_DIG = 2;
 
 function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
   for (const cell of cells) {
@@ -118,74 +120,101 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   let nearLava = 0;
   let underfoot = 0;
   let underfootBelow = '';
-  let unreachable: Cell | null = null;
-  let unreachableN = 0;
-  let invisible = 0;
+  const unreachable: Cell[] = [];
+  let approachesSinceDig = 0;
+  let approachBudgetDeferred = 0;
   // 这一片里的格子火把一律不贴:还没挖的贴上去回头连火把一起挖掉,已经挖空的那些
   // 本来就该空着,贴进去等于自己给自己造障碍
   const inRegion = new Set(targets.map(cellKeyOf));
-  for (const [index, c] of targets.entries()) {
+  const attempt = async (c: Cell): Promise<'dug' | 'occluded' | 'skipped'> => {
     checkAbort(ctx);
     await settleOnGround(bot, ctx, 1_500);
     let b = blockAtCell(bot, c);
-    if (!b || AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) continue; // 挖别处时已经塌了/通了
-    if (!observedBlock(bot, c)) { invisible++; continue; }
+    if (!b) return 'occluded';
+    if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped'; // 挖别处时已经塌了/通了
+    if (!observedBlock(bot, c)) return 'occluded';
     if (ledgered.has(`${c.x},${c.y},${c.z}`) && LEDGER_GUARD_BLOCKS.has(b.name)) {
       guarded++;
       guardedSample = `(${c.x}, ${c.y}, ${c.z}) 的${zhName(b.name)}`;
       guardedAt = c;
       if (!FURNACE_KINDS.has(b.name) && !CONTAINER_FIND.includes(b.name)) guardedStation = true;
-      continue;
+      return 'skipped';
     }
-    if (b.diggable === false) { undiggable++; undiggableSample = b.name; continue; }
+    if (b.diggable === false) { undiggable++; undiggableSample = b.name; return 'skipped'; }
     // 邻接危险闸只检查岩浆，不因相邻水格阻断。
-    if (nearLavaAt(bot, c)) {
-      nearLava++;
-      continue;
+    if (nearLavaAt(bot, c)) { nearLava++; return 'skipped'; }
+    if (!bot.canDigBlock(b)) {
+      // A large visible wall must not keep ownership of the body by starting
+      // a fresh route to each out-of-reach cell after consecutive stalls.
+      if (approachesSinceDig >= EXCAVATION_APPROACHES_WITHOUT_DIG) {
+        approachBudgetDeferred++;
+        return 'skipped';
+      }
+      approachesSinceDig++;
+      try {
+        await gotoGoal(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx);
+      } catch (err) {
+        if (err instanceof Aborted) throw err;
+        unreachable.push(c);
+        return 'skipped';
+      }
+      b = blockAtCell(bot, c);
+      if (!b) return 'occluded';
+      if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped';
+      if (!observedBlock(bot, c)) return 'occluded';
+      if (nearLavaAt(bot, c)) { nearLava++; return 'skipped'; }
+      if (!bot.canDigBlock(b)) { unreachable.push(c); return 'skipped'; }
     }
-    // 挖自身脚下支撑格前，必须确认再下一格实心；与 tunnel 竖井共用落脚规则。
+    // 接近后也可能站到了目标上；开挖前按实际脚格保护当前支撑。
     const feetNow = feetOf(bot);
     if (c.x === feetNow.x && c.y === feetNow.y - 1 && c.z === feetNow.z) {
       const below = blockAtCell(bot, { x: c.x, y: c.y - 1, z: c.z });
       if (!below || below.boundingBox !== 'block') {
         underfoot++;
         underfootBelow = below ? zhName(below.name) : '没加载的区块';
-        continue;
+        return 'skipped';
       }
-    }
-    if (!bot.canDigBlock(b)) {
-      try {
-        await gotoGoal(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx);
-      } catch (err) {
-        if (err instanceof Aborted) throw err;
-        unreachable = unreachable ?? c;
-        unreachableN++;
-        continue;
-      }
-      b = blockAtCell(bot, c);
-      if (!b || AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) continue;
-      if (!observedBlock(bot, c)) { invisible++; continue; }
-      if (!bot.canDigBlock(b)) { unreachable = unreachable ?? c; unreachableN++; continue; }
     }
     await equipToolFor(bot, b, ctx, miningToolPlan(call.tool));
-    if (typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null)) {
+    const losesDrop = typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null);
+    checkAbort(ctx);
+    try {
+      await digBlock(bot, b, ctx);
+    } catch (err) {
+      // A physics tick or another player can block the ray after preflight.
+      if (err instanceof SkillBlocked && err.code === 'target-not-visible') return 'occluded';
+      throw err;
+    }
+    if (losesDrop) {
       noDrop++;
       noDropSample = b.name;
     }
-    checkAbort(ctx);
-    await digBlock(bot, b, ctx);
     // 挖掉了就从登记上划掉:留着它下一趟会拿一格空气冒充她的成果
     ctx.works?.forget(dimensionOf(bot), c.x, c.y, c.z);
     dug++;
+    approachesSinceDig = 0;
     ctx.progress?.(dug, targets.length);
     await keep.light((cc) => inRegion.has(cellKeyOf(cc)));
-    if (index + 1 < targets.length) {
-      await ctx.checkpoint?.(async () => {
-        await sweepDrops(bot, { ...ctx, checkpoint: undefined });
-        await settleOnGround(bot, ctx, 1_500);
-      });
+    return 'dug';
+  };
+  let pending: Cell[] = targets;
+  for (let pass = 0; pass < EXCAVATION_VISIBILITY_PASSES && pending.length > 0; pass++) {
+    const deferred: Cell[] = [];
+    const before = dug;
+    for (const [index, cell] of pending.entries()) {
+      const result = await attempt(cell);
+      if (result === 'occluded') deferred.push(cell);
+      if (result === 'dug' && (index + 1 < pending.length || deferred.length > 0)) {
+        await ctx.checkpoint?.(async () => {
+          await sweepDrops(bot, { ...ctx, checkpoint: undefined });
+          await settleOnGround(bot, ctx, 1_500);
+        });
+      }
     }
+    pending = deferred;
+    if (dug === before) break;
   }
+  const invisible = pending.length;
   // 收尾走一趟掉落物:挖是站在坑外挖的,东西落进坑里没人捡。不扫的话 5×5×5 那种体量
   // 只有七成进包 —— 挖掉了不等于到手,而回执报的是到手那个数。
   if (dug > 0) await sweepDrops(bot, ctx);
@@ -205,10 +234,18 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   if (underfoot > 0) notes.push(`${underfoot} 格是我此刻站着的支撑(它下面是${underfootBelow}),没动`);
   if (undiggable > 0) notes.push(`${undiggable} 块是${zhName(undiggableSample)},根本挖不动`);
   if (invisible > 0) notes.push(`${invisible} 格施工时被遮挡或未加载，先清理可见面或换位置再继续`);
-  if (unreachableN > 0 && unreachable) notes.push(`${unreachableN} 块够不着(最近的在 (${unreachable.x}, ${unreachable.y}, ${unreachable.z}))`);
+  if (unreachable.length > 0) notes.push(`${unreachable.length} 块够不着(最近的在 ${cellText(unreachable[0])})`);
+  if (approachBudgetDeferred > 0) notes.push(`连续 ${EXCAVATION_APPROACHES_WITHOUT_DIG} 次接近仍没有挖成；暂留 ${approachBudgetDeferred} 块超出手边够格范围，先换站位或切小施工面`);
   notes.push(...keep.tally());
   const tail = `${notes.length > 0 ? `${notes.join(';')}。` : ''}挖完人在 ${cellText(feetOf(bot))}`;
-  if (dug === 0) throw new SkillBlocked(`一块都没挖成:${notes.join(';') || '全都够不着'}`);
+  if (dug === 0) {
+    const visibilityOnly = invisible > 0 && guarded + undiggable + nearLava + underfoot + unreachable.length + approachBudgetDeferred === 0;
+    throw new SkillBlocked(`一块都没挖成:${notes.join(';') || '全都够不着'}`, [], 'local',
+      visibilityOnly ? 'target-not-visible' : undefined);
+  }
+  if (invisible + approachBudgetDeferred > 0) {
+    ctx.partial?.(`挖开了 ${dug}/${targets.length} 块，仍有 ${invisible + approachBudgetDeferred} 格待换站位或重查视线`);
+  }
   return `挖开了 ${dug}/${targets.length} 块。${tail}`;
 }
 
@@ -519,8 +556,27 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const early = (): UntilHit | null =>
     (stop2 ? untilHit(bot, stop2.ids, UNTIL_DIG_RADIUS) : null);
   /** 未到终点即受阻，分别报告实际挖掘位置、垫脚量和停止原因。 */
-  const stop = (why: string): never => {
-    throw new SkillBlocked(`${kind}没${arrive}:${why}`, facts());
+  const stop = (why: string, code?: SkillBlocked['code']): never => {
+    throw new SkillBlocked(`${kind}没${arrive}:${why}`, facts(), 'local', code);
+  };
+  const carveExposedFaces = async (cells: readonly Cell[]): Promise<void> => {
+    const pending = [...cells];
+    while (pending.length > 0) {
+      checkAbort(ctx);
+      // A stair's lower cell can be hidden by the lip at head height. Only
+      // cut the current cross-section, in the order physically exposed.
+      const index = pending.findIndex(cell => {
+        const block = blockAtCell(bot, cell);
+        return block && (block.boundingBox !== 'block'
+          || (observedBlock(bot, cell) && bot.canDigBlock(block)));
+      });
+      if (index === -1) return stop(
+        `下一步 ${pending.map(cellText).join('、')} 没有可见且够得着的施工面；未对遮挡方块发包。`,
+        'target-not-visible',
+      );
+      const [cell] = pending.splice(index, 1);
+      await digCell(cell);
+    }
   };
   /**
    * 前方无支撑时，先尝试在有正交实心参照的缺口垫脚。
@@ -569,7 +625,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         '若脚下有实心支撑，可另行试算直塔（at 放正上方、不带 spiral）'))) {
         return stop(`下一级台阶 (${next.x}, ${next.y}, ${next.z}) 底下塌空,垫也没垫上(${keep.why('footing')})，楼梯断在这一格。`);
       }
-      for (const cc of carve) await digCell(cc);
+      await carveExposedFaces(carve);
       try {
         await gotoGoal(bot, new goals.GoalBlock(next.x, next.y, next.z), ctx);
       } catch (err) {
@@ -624,7 +680,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
           return stop(`挖开 (${next.x}, ${next.y}, ${next.z}) 下面就是空的,垫也没垫上(${keep.why('footing')}),再挖就是往下掉。`);
         }
       }
-      for (const cc of carve) await digCell(cc);
+      await carveExposedFaces(carve);
       if (up) {
         // 上升前检查新脚格和头格的正邻岩浆；原为空气时 digCell 不会检查它们。
         for (const cc of carve) {
@@ -684,7 +740,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     }
     const permission = firstProtectedBreak(bot, carve);
     if (permission) return stop(permission);
-    for (const cc of carve) await digCell(cc);
+    await carveExposedFaces(carve);
     try {
       await gotoGoal(bot, new goals.GoalBlock(next.x, next.y, next.z), ctx);
     } catch (err) {

@@ -1,0 +1,111 @@
+import { Vec3 } from 'vec3';
+import type { Bot } from 'mineflayer';
+import { expect, it, vi } from 'vitest';
+import type { BlueprintConflict } from '../core/blueprint-plan.ts';
+import { observedBlock } from '../core/perception-sight.ts';
+import { SkillBlocked, type SkillContext } from '../core/skill-context.ts';
+import { clearBlueprintConflicts } from '../core/skills-build.ts';
+import { skillExcavate, skillTunnel } from '../core/skills-dig.ts';
+import { methodHarness } from './method-harness.ts';
+
+vi.mock('../core/travel.ts', async original => ({
+  ...await original<typeof import('../core/travel.ts')>(),
+  gotoGoal: async (bot: Bot, goal: { x: number; y: number; z: number }) => {
+    const probe = (bot as Bot & { planFixtureApproach?: () => void }).planFixtureApproach;
+    probe?.();
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
+  },
+}));
+
+function excavationRig() {
+  const r = methodHarness('1.21.1');
+  r.bot.physicsEnabled = false;
+  const dug: number[][] = [];
+  const bot = r.bot as unknown as Bot;
+  Object.assign(bot, {
+    canDigBlock: () => true,
+    digTime: () => 40,
+    dig: vi.fn(async (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
+      const { x, y, z } = block.position;
+      expect(observedBlock(bot, block.position)).toBe(true);
+      dug.push([x, y, z]);
+      r.set(x, y, z, 'air');
+    }),
+  });
+  const partial = vi.fn();
+  const ctx = { aborted: () => false, escape: { active: false }, noLight: true, partial } as SkillContext;
+  return { ...r, bot, dug, ctx, partial };
+}
+
+it('returns to a missed high cell after mining the visible lip but leaves the far side of an out-of-plan wall alone', async () => {
+  const r = excavationRig();
+  try {
+    for (const [x, y, z] of [[1, 66, 0], [2, 67, 0], [2, 65, 1], [2, 66, 1], [2, 67, 1],
+      [1, 65, 1], [1, 66, 1], [1, 67, 1], [1, 65, 2], [1, 66, 2], [1, 67, 2]]) {
+      r.set(x, y, z, 'dirt');
+    }
+    const upper = new Vec3(2, 67, 0);
+    expect(observedBlock(r.bot, upper)).toBe(false);
+    expect(observedBlock(r.bot, new Vec3(1, 66, 0))).toBe(true);
+    const receipt = await skillExcavate(r.bot, { skill: 'excavate', shape: 'box', anchors: [[1, 66, 0], [2, 67, 0]] }, r.ctx);
+    expect(receipt).toContain('挖开了 2/2 块');
+    expect(r.dug).toEqual([[1, 66, 0], [2, 67, 0]]);
+    expect(r.partial).not.toHaveBeenCalled();
+    expect(r.bot.blockAt(new Vec3(1, 66, 1))?.name).toBe('dirt');
+  } finally { r.close(); }
+});
+
+it('resumes only previously approved blueprint conflicts revealed by another clearing row', async () => {
+  const r = excavationRig();
+  const conflicts: BlueprintConflict[] = [[1, 66, 0], [2, 67, 0]].map(raw => {
+    const pos = raw as [number, number, number];
+    return { pos, local: pos, actual: 'dirt', expect: 'air', kind: 'should-be-air' };
+  });
+  try {
+    for (const { pos } of conflicts) r.set(...pos, 'dirt');
+    expect(observedBlock(r.bot, new Vec3(2, 67, 0))).toBe(false);
+    const notes: string[] = [];
+    await clearBlueprintConflicts(r.bot, conflicts, r.ctx, notes);
+    expect(r.dug).toEqual([[1, 66, 0], [2, 67, 0]]);
+    expect(r.partial).not.toHaveBeenCalled();
+  } finally { r.close(); }
+});
+
+it('opens the visible upper face of a descending passage before trying its previously hidden foot cell', async () => {
+  const r = excavationRig();
+  try {
+    r.set(1, 63, 0, 'dirt');
+    r.set(1, 64, 0, 'dirt');
+    expect(observedBlock(r.bot, new Vec3(1, 63, 0))).toBe(false);
+    expect(observedBlock(r.bot, new Vec3(1, 64, 0))).toBe(true);
+    await expect(skillTunnel(r.bot, { skill: 'tunnel', at: [1, 63, 0] }, r.ctx)).resolves.toContain('挖通了');
+    expect(r.dug).toEqual([[1, 64, 0], [1, 63, 0]]);
+    expect(r.bot.entity.position).toEqual(new Vec3(1.5, 63, 0.5));
+  } finally { r.close(); }
+});
+
+it('keeps a wholly occluded target blocked and never asks the server to dig it', async () => {
+  const r = excavationRig();
+  try {
+    r.set(1, 66, 0, 'dirt');
+    r.set(2, 67, 0, 'dirt');
+    const goal = { skill: 'excavate', shape: 'box', anchors: [[2, 67, 0], [2, 67, 0]] } as const;
+    const outcome = skillExcavate(r.bot, { ...goal, anchors: [[2, 67, 0], [2, 67, 0]] }, r.ctx);
+    await expect(outcome).rejects.toBeInstanceOf(SkillBlocked);
+    await expect(outcome).rejects.toMatchObject({ code: 'target-not-visible' });
+    expect(r.dug).toEqual([]);
+  } finally { r.close(); }
+});
+
+it('leaves the body available after two failed approaches to a visible wall instead of trying each block', async () => {
+  const r = excavationRig();
+  const planFixtureApproach = vi.fn(() => { throw new SkillBlocked('fixture path stalled'); });
+  Object.assign(r.bot, { canDigBlock: () => false, planFixtureApproach });
+  try {
+    for (let z = -3; z <= 3; z++) r.set(6, 64, z, 'dirt');
+    await expect(skillExcavate(r.bot, { skill: 'excavate', shape: 'box',
+      anchors: [[6, 64, -3], [6, 64, 3]] }, r.ctx)).rejects.toThrow('连续 2 次接近仍没有挖成');
+    expect(planFixtureApproach).toHaveBeenCalledTimes(2);
+    expect(r.dug).toEqual([]);
+  } finally { r.close(); }
+});
