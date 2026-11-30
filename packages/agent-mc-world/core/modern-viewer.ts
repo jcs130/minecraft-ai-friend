@@ -1085,9 +1085,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (stateId !== undefined) socket.emit('blockUpdate', { pos: position, stateId });
     };
     protocol.on('tile_entity_data', onBlockEntityData);
-    const publishContainer = () => {
+    const publishContainer = (window = bot.currentWindow) => {
       if (!active || !socket.connected) return;
-      const window = bot.currentWindow;
       if (window?.id !== trackedWindowId) {
         trackedWindowId = window?.id ?? null;
         windowProperties.clear();
