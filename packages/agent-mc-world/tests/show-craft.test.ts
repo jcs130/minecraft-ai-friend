@@ -235,7 +235,7 @@ it('records a failed manual layout only after the native empty result window, wi
   const r = craftRig(false, false, false), grid = [['oak_log']];
   Object.assign(r.bot,{findBlocks:() => []});
   const task = skillCraft(r.bot,{skill:'craft',grid,count:1},{aborted:() => false} as never);
-  const rejected = expect(task).rejects.toThrow(/1500ms.*没有给出产物/);
+  const rejected = expect(task).rejects.toThrow(/1500ms.*没有给出产物.*craft 的 item 指定产物/);
   await vi.advanceTimersByTimeAsync(50);
   expect(recentlyEmptyCraftGrid(r.bot,grid)).toBe(false);
   await vi.advanceTimersByTimeAsync(4000);
@@ -244,4 +244,20 @@ it('records a failed manual layout only after the native empty result window, wi
   expect(r.bot.inventory.items().find(i => i.name === 'oak_log')?.count).toBe(20);
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(recentlyEmptyCraftGrid(r.bot,grid)).toBe(false);
+});
+
+it('checks the new confirmed stock before the first click for a manual layout', async () => {
+  const r = craftRig();
+  const findBlocks = vi.fn(() => []);
+  Object.assign(r.bot, { findBlocks });
+  const slots = r.bot.inventory.slots.map((_, index) =>
+    index === 36 ? r.raw('oak_log', 1) : r.Item.toNotch(null));
+  r.client.emit('window_items', { windowId: 0, stateId: 2, items: slots, carriedItem: r.Item.toNotch(null) });
+
+  const grid = [['oak_log'], ['oak_log'], ['oak_log']];
+  await expect(skillCraft(r.bot, { skill: 'craft', grid, count: 1 }, { aborted: () => false } as never))
+    .rejects.toThrow(/橡木原木需 3、有 1.*未动合成格/);
+  expect(r.clicks).toEqual([]);
+  expect(findBlocks).not.toHaveBeenCalled();
+  expect(recentlyEmptyCraftGrid(r.bot, grid)).toBe(false);
 });

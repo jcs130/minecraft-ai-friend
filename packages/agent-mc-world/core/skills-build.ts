@@ -632,10 +632,10 @@ export function surveyFromDiff(diff: BlueprintDiff): BlueprintSurvey {
   };
 }
 
-/** 冲突格按同一 y/z 上相邻的 x 合成线段，每段不超过 excavate 的一单上限。 */
+/** 从高处往下清场，同一 y/z 上相邻的 x 合成线段。 */
 export function conflictRuns(conflicts: readonly BlueprintConflict[]): Array<[PositionXYZ, PositionXYZ]> {
   const positions = [...new Map(conflicts.map((entry) => [entry.pos.join(','), entry.pos])).values()]
-    .sort((left, right) => left[1] - right[1] || left[2] - right[2] || left[0] - right[0]);
+    .sort((left, right) => right[1] - left[1] || left[2] - right[2] || left[0] - right[0]);
   const runs: Array<[PositionXYZ, PositionXYZ]> = [];
   for (const pos of positions) {
     const last = runs[runs.length - 1];
@@ -665,23 +665,45 @@ export async function clearBlueprintConflicts(
         + zhName(entry.actual.replace('minecraft:', ''))),
     );
   }
-  const runs = conflictRuns(conflicts);
-  for (const [index, [from, to]] of runs.entries()) {
-    notes.push(await skillExcavate(bot, {
-      skill: 'excavate',
-      shape: 'box',
-      fill: 'solid',
-      anchors: [[...from], [...to]],
-    }, {
-      ...ctx,
-      progress: undefined,
-      batch: undefined,
-      noLight: true,
-    }));
-    if (index + 1 < runs.length) {
-      await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
+  const deferrals = new Set<string>();
+  const clearRun = async ([from, to]: [PositionXYZ, PositionXYZ]): Promise<void> => {
+    let visibilityBlocked = false;
+    try {
+      notes.push(await skillExcavate(bot, {
+        skill: 'excavate',
+        shape: 'box',
+        fill: 'solid',
+        anchors: [[...from], [...to]],
+      }, {
+        ...ctx,
+        progress: undefined,
+        partial: () => { visibilityBlocked = true; },
+        batch: undefined,
+        noLight: true,
+      }));
+    } catch (err) {
+      if (!(err instanceof SkillBlocked) || err.code !== 'target-not-visible') throw err;
+      visibilityBlocked = true;
+      notes.push(`清场段 ${from.join(',')} 到 ${to.join(',')} 暂留：${err.message}`);
     }
+    if (visibilityBlocked) {
+      for (let x = from[0]; x <= to[0]; x++) deferrals.add(`${x},${from[1]},${from[2]}`);
+    }
+  };
+  const runs = conflictRuns(conflicts);
+  for (const [index, run] of runs.entries()) {
+    await clearRun(run);
+    if (index + 1 < runs.length) await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
   }
+  if (deferrals.size === 0) return;
+  // Give a previously hidden row one more chance only after some approved
+  // conflicts actually cleared. The caller still verifies the entire blueprint.
+  const read = (entry: BlueprintConflict) =>
+    worldStateAt(bot, { x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] });
+  if (!conflicts.some(entry => AIR_NAMES.has(read(entry) ?? ''))) return;
+  const pending = conflicts.filter(entry => deferrals.has(entry.pos.join(','))
+    && read(entry) === entry.actual);
+  for (const run of conflictRuns(pending)) await clearRun(run);
 }
 
 /** 只报告原冲突格当前读数，不将空格归因为本次挖掘。 */

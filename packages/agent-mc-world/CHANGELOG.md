@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.192
+
+- Clear visible excavation and confirmed blueprint conflict faces first. Revisit an occluded target after confirmed progress and report the remaining cells when visibility still blocks completion.
+- Yield after two excavation approaches with no confirmed dig. Continue checking blocks already within reach before returning a partial or blocked outcome.
+- Open a tunnel cross-section in visible order, keeping the native dig checks on every packet and requiring the original landing before advancing.
+- Verify the starter materials of explicit crafting grids at execution, including after earlier steps used stock. An empty native output advises using the named product resolver for ordinary recipes while custom layouts stay server-authoritative.
+
 ## 0.5.7-rc.160-preview.190
 
 - Recognize grounded bodies hanging over a waterline. A requested surface action can restore footing with one confirmed placement through the existing placement policy.
