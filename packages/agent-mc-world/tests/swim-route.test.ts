@@ -88,6 +88,50 @@ describe('oxygen-aware loaded-water routes',()=>{
   expect(await finish).toMatchObject({outcome:'aborted',reason:'cancelled'});
   expect(Object.values(h.keys).every(v=>!v)).toBe(true);
  });
+ it('replans around a stalled directional edge with another loaded shore',async()=>{
+  vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);
+  for(let x=-1;x<=4;x++)for(let z=-1;z<=5;z++)for(let y=64;y<=68;y++)h.set(x,y,z,'stone');
+  for(const [x,z] of [[0,0],[1,0],[2,0],[0,1],[0,2],[0,3]]) {
+   h.set(x,64,z,'water');h.set(x,65,z,'water');h.set(x,66,z,'air');h.set(x,67,z,'air');
+  }
+  for(const [x,z] of [[3,0],[0,4]])for(let y=65;y<=67;y++)h.set(x,y,z,'air');
+  h.bot.entity.position=new Vec3(.5,65.3,.5);h.bot.entity.onGround=false;
+  const bot=h.bot as unknown as Bot;
+  expect((await planSwim(bot,[0,65,0],6,()=>false,{seekBank:true})).at).toEqual([3,65,0]);
+  const simulate=h.bot.physics.simulatePlayer.bind(h.bot.physics);
+  let blocked=0;
+  h.bot.physics.simulatePlayer=(state:{pos:Vec3;vel:Vec3},world:unknown)=>{
+   const x=state.pos.x,z=state.pos.z;
+   const result=simulate(state,world);
+   // The server/current wins against the eastward key input at the junction.
+   if(h.keys.forward&&x<.8&&z<.8&&Math.sin(h.bot.entity.yaw)<-.8) {
+    state.pos.x=x;state.vel.x=0;blocked++;
+   }
+   return result;
+  };
+  let settled=false;
+  const finish=swimBorrowedBodyToBank(bot,{aborted:()=>false,taskId:96,maxDurationMs:15000}).finally(()=>{settled=true;});
+  for(let i=0;i<340&&!settled;i++)await vi.advanceTimersByTimeAsync(50);
+  expect(await finish).toMatchObject({outcome:'arrived',failedSegments:[{from:[0,65,0],to:[1,65,0],reason:'no_progress',position:{x:.5}}]});
+  expect(blocked).toBeGreaterThan(0);
+  expect(lastSwimResult(bot)).toMatchObject({complete:true,at:[0,65,4],replans:1});
+  expect(movementReadout(bot)).toMatchObject({bodyWet:false,onGround:true});
+  expect(Object.values(h.keys).every(v=>!v)).toBe(true);
+ });
+ it('checks an obstructed head-height boundary even when both cell centers are open',async()=>{
+  const h=pool();const bot=h.bot as unknown as Bot;
+  const read=bot.blockAt.bind(bot);
+  bot.blockAt=(position,extra)=>{
+   const block=read(position,extra);
+   if(position.x===1&&position.y===66&&position.z===0&&block)
+    return Object.assign(Object.create(Object.getPrototypeOf(block)),block,{shapes:[[0,0,0,.15,1,1]]});
+   return block;
+  };
+  const plan=await planSwim(bot,[1,65,0]);
+  expect(plan.complete).toBe(true);
+  expect(plan.waypoints[0]?.at).not.toEqual([1,65,0]);
+  expect(plan.waypoints.at(-1)?.at).toEqual([1,65,0]);
+ });
  it.each([undefined,12])('crosses a surface route without inventing or waiting for an oxygen refill (%s)',async oxygen=>{
   vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);
   for(let x=-2;x<=7;x++)for(let z=-2;z<=2;z++)for(let y=64;y<=65;y++)h.set(x,y,z,'water');

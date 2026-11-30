@@ -4,7 +4,7 @@ import { onConnectionEnd } from '../../core/connection-end.ts';
 import { Aborted, SkillBlocked } from '../../core/skill-context.ts';
 import { movementReadout } from '../../core/skills-control.ts';
 import { observeStatusEffects, remainingWaterBreathingMs } from '../../core/status-effects.ts';
-import { skillSwim } from '../../core/swim-route.ts';
+import { lastSwimResult, skillSwim, type SwimBlockedSegment } from '../../core/swim-route.ts';
 import { installTreadWater, unwedgeBody } from '../../core/travel.ts';
 
 export interface BorrowedWaterNavigationOptions {
@@ -29,17 +29,23 @@ export interface BorrowedBankRecoveryOptions {
 export interface BorrowedBankRecovery {
   outcome: 'arrived' | 'unavailable' | 'blocked' | 'aborted';
   reason: string | null;
+  from: { x: number; y: number; z: number } | null;
   position: { x: number; y: number; z: number } | null;
+  failedSegments: readonly SwimBlockedSegment[];
 }
 
 /** The host calls this while its current task owns the body. Uses loaded geometry and ordinary inputs. */
 export async function swimBorrowedBodyToBank(bot: Bot, options: BorrowedBankRecoveryOptions): Promise<BorrowedBankRecovery> {
+  const prior = lastSwimResult(bot);
+  const start = bot.entity?.position;
+  const from = start ? { x: start.x, y: start.y, z: start.z } : null;
   const result = (outcome: BorrowedBankRecovery['outcome'], reason: string | null): BorrowedBankRecovery => {
     const p = bot.entity?.position;
-    return { outcome, reason, position: p ? { x: p.x, y: p.y, z: p.z } : null };
+    const evidence = lastSwimResult(bot);
+    return { outcome, reason, from, position: p ? { x: p.x, y: p.y, z: p.z } : null,
+      failedSegments: evidence !== prior ? evidence?.failedSegments ?? [] : [] };
   };
   if (options.aborted()) return result('aborted', 'cancelled');
-  const start = bot.entity?.position;
   if (!start || !bot.physicsEnabled) return result('unavailable', 'body_not_ready');
   const reading = movementReadout(bot);
   if (reading.vehicleAttached) return result('unavailable', 'vehicle_attached');

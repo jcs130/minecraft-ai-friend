@@ -12,6 +12,9 @@ import { stableDryFooting } from './skills-build.ts';
 type Point = { x: number; y: number; z: number };
 type Cell = [number, number, number];
 type Node = { at: Cell; air: number; cost: number; rank: number; parent: Node | null };
+export interface SwimBlockedSegment {
+  from: Cell; to: Cell; position: Point; reason: 'no_progress';
+}
 export interface SwimPlan {
   schema: 'agent-mc.swim-plan/v1'; sampledAt: string; from: Point; at: Cell;
   complete: boolean; reason: string | null; waypoints: Array<{ at: Cell; breathe: boolean; bank?: true }>;
@@ -23,14 +26,33 @@ export interface SwimResult {
   startedAt: string; sampledAt: string; at: Cell; from: Point; position: Point;
   complete: boolean; reason: string | null; plan: SwimPlan | null;
   controlPulses: number; replans: number; breathStops: number; elapsedMs: number;
+  failedSegments: SwimBlockedSegment[];
 }
 const results = new WeakMap<Bot, SwimResult>();
 const owners = new WeakMap<Bot, { deadline: number; progressAt: number; reserve: number }>();
 export const lastSwimResult = (bot: Bot): SwimResult | null => results.get(bot) ?? null;
 const target = (at: Cell): Vec3 => new Vec3(at[0] + .5, at[1], at[2] + .5);
 const key = (at: Cell): string => at.join(',');
+const edgeKey = (from: Cell, to: Cell): string => `${key(from)}>${key(to)}`;
+const floorCell = (position: Point): Cell => [Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)];
 const HORIZONTAL_MS = 800, VERTICAL_MS = 1200, SEARCH_NODES = 4096;
+const STALL_PULSES = 6, MIN_PROGRESS = .05, MAX_REPLANS = 2;
 const finite = (p: Point) => [p.x,p.y,p.z].every(Number.isFinite);
+
+/** Test the line of body centers against a collision shape expanded by body width. */
+function overlapsHorizontalSweep(a: Point, b: Point, x0:number, x1:number, z0:number, z1:number): boolean {
+  let enter=0,leave=1;
+  for(const [start,end,low,high] of [[a.x,b.x,x0,x1],[a.z,b.z,z0,z1]] as const) {
+    if(start===end) {
+      if(start<=low || start>=high)return false;
+      continue;
+    }
+    const t0=(low-start)/(end-start),t1=(high-start)/(end-start);
+    enter=Math.max(enter,Math.min(t0,t1));leave=Math.min(leave,Math.max(t0,t1));
+    if(enter>=leave)return false;
+  }
+  return true;
+}
 
 /** Only a bounded route with real progress and current breathing evidence can defer the timer. */
 export function progressingSwim(bot: Bot, now: number): boolean {
@@ -44,7 +66,7 @@ export function progressingSwim(bot: Bot, now: number): boolean {
 
 /** Does not expose block names or scan for materials. Unknown collision cells are impassable. */
 function waterGeometry(bot: Bot) {
-  const cache = new Map<string, { open: boolean; wet: boolean; support: boolean } | null>();
+  const cache = new Map<string, { open: boolean; wet: boolean; support: boolean; safe: boolean; shapes: number[][] } | null>();
   let unknown = 0;
   const cell = (x: number,y: number,z: number) => {
     const id = `${x},${y},${z}`;
@@ -56,10 +78,31 @@ function waterGeometry(bot: Bot) {
     const wet = WATER_BLOCKS.has(block.name) || block.isWaterlogged === true;
     const safe = !/^(lava|fire|soul_fire|magma_block|cactus|powder_snow|campfire|soul_campfire)$/.test(block.name);
     const support = !wet && safe && shapes.some(s => s[0]! <= .2 && s[3]! >= .8 && s[2]! <= .2 && s[5]! >= .8 && s[4] === 1);
-    const entry = { open: open && safe, wet, support };
+    const entry = { open: open && safe, wet, support, safe, shapes };
     cache.set(id, entry); return entry;
   };
   return {
+    lateral(from: Cell, to: Cell, start?: Point): boolean {
+      const a = start ?? target(from), b = target(to);
+      const lowX = Math.min(a.x,b.x)-.3, highX = Math.max(a.x,b.x)+.3;
+      const lowZ = Math.min(a.z,b.z)-.3, highZ = Math.max(a.z,b.z)+.3;
+      // Check the actual head height on the first move, including partial cells.
+      const floorY = a.y;
+      const height = Number.isFinite(bot.entity.height) ? Math.max(.6, Math.min(1.8, bot.entity.height)) : 1.8;
+      const ceilingY = floorY+height;
+      for (let y=Math.floor(floorY); y<Math.ceil(ceilingY); y++) {
+        for (let x=Math.floor(lowX); x<Math.ceil(highX); x++) {
+          for (let z=Math.floor(lowZ); z<Math.ceil(highZ); z++) {
+            if(!overlapsHorizontalSweep(a,b,x-.3,x+1.3,z-.3,z+1.3))continue;
+            const block = cell(x,y,z);
+            if (!block?.safe || block.shapes.some(shape =>
+              y+shape[1]! < ceilingY && y+shape[4]! > floorY &&
+              overlapsHorizontalSweep(a,b,x+shape[0]!-.3,x+shape[3]!+.3,z+shape[2]!-.3,z+shape[5]!+.3)))return false;
+          }
+        }
+      }
+      return true;
+    },
     point(at: Cell): { breathe: boolean; wet: boolean } | null {
       const [x,y,z] = at, feet=cell(x,y,z), head=cell(x,y+1,z);
       if (!feet?.open || !head?.open) return null;
@@ -86,7 +129,7 @@ function pop(heap: Node[]): Node {
 }
 
 export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: () => boolean = () => false,
-  options: { seekBank?: boolean } = {}): Promise<SwimPlan> {
+  options: { seekBank?: boolean; excludedEdges?: ReadonlySet<string> } = {}): Promise<SwimPlan> {
   const started=Date.now(), p=bot.entity?.position;
   if(!p || !finite(p))throw new SkillBlocked('还没进入世界，不能规划水路');
   const from={x:p.x,y:p.y,z:p.z}, movement=movementReadout(bot),breathingMs=remainingWaterBreathingMs(bot);
@@ -103,7 +146,7 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
   if(movement.headWet && movement.oxygen===null && !breathingMs)return finish('oxygen_unknown');
   const oxygen=movement.oxygen;
   if(movement.headWet && oxygen!==null && oxygen<=reserveOxygen && !breathingMs)return finish('low_oxygen');
-  const start:Cell=[Math.floor(p.x),Math.floor(p.y),Math.floor(p.z)];
+  const start = floorCell(p);
   const estimate=(c:Cell)=>seekBank?0:Math.abs(c[0]-at[0])*HORIZONTAL_MS+Math.abs(c[1]-at[1])*VERTICAL_MS+Math.abs(c[2]-at[2])*HORIZONTAL_MS;
   // A breath node is a planning assumption; execution waits for an actual air reading before diving again.
   const capacity=(20-reserveOxygen)*750;
@@ -127,9 +170,12 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
     for(const [dx,dy,dz] of edges) {
       const next:Cell=[node.at[0]+dx!,node.at[1]+dy!,node.at[2]+dz!];
       if(Math.hypot(next[0]-start[0],next[1]-start[1],next[2]-start[2])>range)continue;
+      if(options.excludedEdges?.has(edgeKey(node.at,next)))continue;
       const landing=seekBank&&(dx!==0||dz!==0)&&geometry.bank(node.at,next);
       const terrain=landing?{breathe:true,wet:false}:dy===1&&(dx!==0||dz!==0)?null:geometry.point(next);
       if(!terrain || (seekBank && !landing && !terrain.wet))continue;
+      // Ledges use the separate support/rise check and physical dry settlement.
+      if(!landing&&(dx!==0||dz!==0)&&!geometry.lateral(node.at,next,node.parent?undefined:from))continue;
       const ms=dy?VERTICAL_MS:HORIZONTAL_MS, cost=node.cost+ms;
       const protectedMs=Math.min(ms,Math.max(0,breathingMs-node.cost));
       if(landing && geometry.point(node.at)?.breathe!==true && node.air < ms-protectedMs) {oxygenLimited=true;continue;}
@@ -155,10 +201,13 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
   let release: (() => void) | undefined;
   const owner={deadline,progressAt:0,reserve};
   const from=bot.entity.position.clone();
+  const failedSegments: SwimBlockedSegment[] = [];
+  const excludedEdges = new Set<string>();
   const save=(complete:boolean) => {
     const result:SwimResult={schema:'agent-mc.swim/v1',taskId:ctx.taskId??null,dimension:String(bot.game.dimension),
       startedAt:new Date(started).toISOString(),sampledAt:new Date().toISOString(),at:plan?.at??call.at,from,
-      position:bot.entity.position.clone(),complete,reason,plan,controlPulses:pulses,replans,breathStops,elapsedMs:Date.now()-started};
+      position:bot.entity.position.clone(),complete,reason,plan,controlPulses:pulses,replans,breathStops,
+      elapsedMs:Date.now()-started,failedSegments};
     results.set(bot,result);return result;
   };
   try {
@@ -169,7 +218,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     dropGoal(bot,'task','水下路线接管',ctx.diag);
     release=ownNativeControlInput(bot);
     owners.set(bot,owner);
-    let index=0,stalled=0;
+    let index=0,stalled=0,bestDistance=Infinity;
     const arrived=()=>!!plan && bot.entity.position.distanceTo(target(plan.at))<=.8
       && (!call.seekBank || (bot.entity.onGround && movementReadout(bot).bodyWet===false));
     while(!arrived()) {
@@ -198,7 +247,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
           const r=movementReadout(bot);
           if(r.headWet!==false || r.oxygen===null || r.oxygen<20) {reason='breathing_unconfirmed';break;}
         }
-        index++;continue;
+        index++;stalled=0;bestDistance=Infinity;continue;
       }
       const dx=destination.x-before.x,dz=destination.z-before.z,horizontal=Math.hypot(dx,dz);
       const desired=Math.atan2(-dx,-dz),delta=desired-(reading.yaw??0);
@@ -211,14 +260,24 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
         ...(horizontal>.2 ? {yawDeg:Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI} : {})},ctx,
         {finishAtBank:waypoint.bank});
       pulses++;
-      const progress=dist-bot.entity.position.distanceTo(destination);
-      if(progress>=.02)owner.progressAt=Date.now();
-      stalled=progress<.02?stalled+1:0;
-      if(stalled>=6) {
-        if(replans>=2) {reason='no_progress';break;}
-        replans++;plan=await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank});checkAbort(ctx);
+      if(bestDistance===Infinity)bestDistance=dist;
+      const p=bot.entity.position, remaining=p.distanceTo(destination);
+      // Small movements accumulate, but a current pushing the body back and
+      // forth cannot make the same segment appear to progress indefinitely.
+      if(bestDistance-remaining>=MIN_PROGRESS) {
+        bestDistance=remaining;owner.progressAt=Date.now();stalled=0;
+      } else stalled++;
+      if(stalled>=STALL_PULSES) {
+        const startCell=plan.waypoints[index-1]?.at ?? floorCell(plan.from);
+        const sampledCell=floorCell(p);
+        failedSegments.push({from:startCell,to:waypoint.at,position:{x:p.x,y:p.y,z:p.z},reason:'no_progress'});
+        excludedEdges.add(edgeKey(startCell,waypoint.at));
+        if(sampledCell.reduce((sum,value,axis)=>sum+Math.abs(value-waypoint.at[axis]!),0)===1)
+          excludedEdges.add(edgeKey(sampledCell,waypoint.at));
+        if(replans>=MAX_REPLANS) {reason='no_progress';break;}
+        replans++;plan=await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank,excludedEdges});checkAbort(ctx);
         if(!plan.complete) {reason=plan.reason;break;}
-        index=0;stalled=0;
+        index=0;stalled=0;bestDistance=Infinity;
       }
     }
     if(call.seekBank && !reason && !(await stableDryFooting(bot,ctx)))reason='bank_footing_unconfirmed';
