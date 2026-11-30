@@ -409,10 +409,12 @@ export type ControlKey = typeof CONTROL_KEYS[number];
 export const CONTROL_DURATION = { minMs: 50, maxMs: 2_000, defaultMs: 500 } as const;
 
 function parseControl(c: Record<string, unknown>, at: string): ParseResult {
-  if (!Array.isArray(c.keys) || !c.keys.every(key => CONTROL_KEYS.includes(key as ControlKey))) {
+  const turning = c.yawDeg !== undefined || c.pitchDeg !== undefined;
+  const suppliedKeys = c.keys === undefined && turning ? [] : c.keys;
+  if (!Array.isArray(suppliedKeys) || !suppliedKeys.every(key => CONTROL_KEYS.includes(key as ControlKey))) {
     return { error: `${at} control 的 keys 要数组，成员为 ${CONTROL_KEYS.join('/')}` };
   }
-  const keys = [...new Set(c.keys)] as ControlKey[];
+  const keys = [...new Set(suppliedKeys)] as ControlKey[];
   for (const [a, b] of [['forward', 'back'], ['left', 'right'], ['jump', 'sneak']] as const) {
     if (keys.includes(a) && keys.includes(b)) return { error: `${at} control 不能同时按 ${a} 和 ${b}` };
   }
@@ -1242,7 +1244,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
 施法仅授予许可，不会自动按键起飞。先用 state 的 flight 检查许可/期限，再 control(mode:flight) 起飞。已知路线优先施法前 flight_plan，再把施法与移动/作业用 needs 成批提交；模型等待也会消耗许可时间，预留落地余量。坐标 flight 是路线控制，网页不应伪装成 WASD 按键。
 回执给实际起终点、位移和中断原因；按完键不证明到达目的地。已知连续步骤可同单排队，needs 串联、expect 检查实际终态；被打断的 control 不自动重放，重新观察后再排。`,
     fields: [
-      { key: 'keys', kind: 'opaque', required: true, schema: { type: 'array', items: { type: 'string', enum: [...CONTROL_KEYS] } } },
+      { key: 'keys', kind: 'opaque', doc: '纯转头给 yawDeg 或 pitchDeg 即可，省略 keys 等同于空数组。按键移动需显式给 keys。', schema: { type: 'array', items: { type: 'string', enum: [...CONTROL_KEYS] } } },
       { key: 'durationMs', kind: 'int', lo: CONTROL_DURATION.minMs, hi: CONTROL_DURATION.maxMs, def: CONTROL_DURATION.defaultMs, unit: '毫秒' },
       { key: 'mode', kind: 'enum', values: ['ground', 'water', 'flight'], error: 'control 的 mode 要 ground、water 或 flight' },
       { key: 'orientation', kind: 'enum', values: ['relative','absolute'], error: 'control 的 orientation 要 relative 或 absolute', doc: '默认 relative 加当前角度；absolute 直接设置世界朝向：0 北、90 西、±180 南、-90 东。未指定的轴保持原角度。' },
@@ -2246,6 +2248,8 @@ function skillGenerationContracts(skills: readonly SkillSpec[]): Record<string, 
     let variants: Record<string, unknown>[];
     if (spec.name === 'craft') {
       variants = [variant(['item', 'count'], ['item']), variant(['grid', 'count'], ['grid'])];
+    } else if (spec.name === 'control') {
+      variants = [{ ...variant(Object.keys(fields), []), anyOf: ['keys', 'yawDeg', 'pitchDeg'].map(key => ({ required: [key] })) }];
     } else if (spec.name === 'take') {
       variants = [variant(['item', 'count', 'at', 'from', 'pick'], ['item', 'count']),
         variant(['at', 'all'], ['at', 'all'], { all: { type: 'boolean', const: true } })];
