@@ -7,13 +7,14 @@ interface Connection {
   current(): boolean;
   send(bytes:Buffer, requestId:string, signal:AbortSignal):Promise<{state:string;frames?:number;reason?:string;timing?:SimpleVoiceChatResult['timing']}>;
 }
-interface Receipt {
-  chatId:string; requestId:string; state:string; recipientHeard:'unknown'; frames?:number;
+type SpeechSource = { chatId: string } | { nearbyReplyId: string };
+type Receipt = SpeechSource & {
+  requestId:string; state:string; recipientHeard:'unknown'; frames?:number;
   sha256?:string; reason?:string; at:string;
   timing?: SimpleVoiceChatResult['timing'];
-}
+};
 
-/** A confirmed public text send owns one artifact, independent of audience playback and the body. */
+/** A confirmed text send or scoped voice reply owns one artifact and no body lease. */
 export class SvcPublicSpeech {
   private tail:Promise<void> = Promise.resolve();
   private lifetime = new AbortController();
@@ -22,18 +23,33 @@ export class SvcPublicSpeech {
 
   constructor(private readonly publish:(receipt:Readonly<Receipt>)=>void = ()=>{}) {}
   status() { return [...this.recent.values()].slice(-8).map(row=>({...row})); }
+  receipt(requestId: string) {
+    const row = [...this.recent.values()].find(receipt => receipt.requestId === requestId);
+    return row ? { ...row } : null;
+  }
   disconnect() {
     this.lifetime.abort();
     this.lifetime = new AbortController();
   }
   enqueue(chat:ChatDeliveryReceipt, producer:string|undefined, connection:Connection|null) {
-    if (!producer || chat.channel!=='public' || chat.to || chat.voiceRequestId || chat.status!=='sent' ||
-        !chat.text.trim() || /^\s*\//u.test(chat.text)) return;
-    const previous = this.recent.get(chat.id);
-    if(previous) return previous.requestId;
-    const requestId=randomUUID();
-    const receipt:Receipt={chatId:chat.id,requestId,state:'queued',recipientHeard:'unknown',at:chat.sentAt};
-    this.recent.set(chat.id,receipt);
+    if (!producer || chat.channel!=='public' || chat.to || chat.voiceRequestId || chat.status!=='sent') return;
+    return this.enqueueSpeech('chat:' + chat.id, { chatId: chat.id }, chat.text, chat.sentAt, producer, connection);
+  }
+
+  enqueueNearby(reply: { id: string; text: string }, producer: string, connection: Connection) {
+    if (!reply.id.trim() || reply.id.length > 200 || reply.text.length > 300) return;
+    return this.enqueueSpeech('nearby:' + reply.id, { nearbyReplyId: reply.id },
+      reply.text, new Date().toISOString(), producer, connection);
+  }
+
+  private enqueueSpeech(key: string, source: SpeechSource, text: string, at: string, producer: string, connection: Connection | null) {
+    if (!text.trim() || /^\s*\//u.test(text)) return;
+    const previous = this.recent.get(key);
+    if (previous) return previous.requestId;
+    if ('nearbyReplyId' in source && (!connection?.current() || this.pending >= 8)) return;
+    const requestId = randomUUID();
+    const receipt: Receipt = { ...source, requestId, state: 'queued', recipientHeard: 'unknown', at };
+    this.recent.set(key, receipt);
     while(this.recent.size>128)this.recent.delete(this.recent.keys().next().value!);
     const record=(state:string,reason?:string)=>{
       receipt.state=state;
@@ -53,7 +69,7 @@ export class SvcPublicSpeech {
         url.pathname=url.pathname.replace(/\/$/,'')+'/api/voice-artifacts';
         record('synthesizing');
         const response=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},redirect:'error',
-          body:JSON.stringify({requestId,text:chat.text}),signal});
+          body:JSON.stringify({requestId,text}),signal});
         const reader=response.body?.getReader();
         if(!reader)throw Error('SVC_ARTIFACT_EMPTY');
         const chunks:Uint8Array[]=[];

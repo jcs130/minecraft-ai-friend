@@ -7,6 +7,7 @@ import type {SkillContext} from '../core/skill-context.ts';
 import {prepareWorkRoutine} from '../core/work-routines.ts';
 import {parseSteps} from '../core/skills.ts';
 import {methodHarness,methodEnded} from './method-harness.ts';
+import {installBorrowedWaterNavigation,swimBorrowedBodyToBank} from '../src/client/borrowed-navigation.ts';
 
 const fixtures:ReturnType<typeof methodHarness>[]=[];
 afterEach(()=>{fixtures.splice(0).forEach(h=>h.close());vi.useRealTimers();});
@@ -46,6 +47,90 @@ describe('oxygen-aware loaded-water routes',()=>{
   expect(lastSwimResult(h.bot as unknown as Bot)).toMatchObject({complete:true,at:[4,65,0]});
   expect(movementReadout(h.bot as unknown as Bot)).toMatchObject({bodyWet:false,onGround:true});
   expect(Object.values(h.keys).every(v=>!v)).toBe(true);
+ });
+ it.each([65.3,64])('uses the same borrowed body to find an exit around a bend from y=%s',async y=>{
+  vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);
+  for(let x=-1;x<=4;x++)for(let z=-1;z<=4;z++)for(let y=64;y<=68;y++)h.set(x,y,z,'stone');
+  for(const [x,z] of [[0,0],[0,1],[0,2],[1,2],[2,2],[3,2]]) {
+   h.set(x,64,z,'water'); h.set(x,65,z,'water'); h.set(x,66,z,'air'); h.set(x,67,z,'air');
+  }
+  h.set(4,65,2,'air'); h.set(4,66,2,'air'); h.set(4,67,2,'air');
+  h.bot.entity.position=new Vec3(.5,y,.5);h.bot.entity.onGround=false;
+  const bot=h.bot as unknown as Bot;
+  const detach=installBorrowedWaterNavigation(bot,{passiveAscent:()=>true});
+  try {
+   h.bot.emit('breath');
+   let settled=false;
+   const finish=swimBorrowedBodyToBank(bot,{aborted:()=>false,taskId:95,maxDurationMs:15000}).finally(()=>{settled=true;});
+   for(let i=0;i<340&&!settled;i++)await vi.advanceTimersByTimeAsync(50);
+   expect(await finish).toMatchObject({outcome:'arrived',reason:null});
+   expect(lastSwimResult(bot)).toMatchObject({complete:true,at:[4,65,2],taskId:95});
+   expect(movementReadout(bot)).toMatchObject({bodyWet:false,onGround:true});
+   expect(Object.values(h.keys).every(v=>!v)).toBe(true);
+  } finally {detach();}
+ });
+ it('leaves a submerged body to the host emergency reflex and stops on server correction',async()=>{
+  vi.useFakeTimers();const h=pool(64,65,4),bot=h.bot as unknown as Bot;
+  h.bot.entity.position=new Vec3(.5,64,.5);
+  expect(await swimBorrowedBodyToBank(bot,{aborted:()=>false})).toMatchObject({outcome:'unavailable',reason:'oxygen_unconfirmed'});
+  const detach=installBorrowedWaterNavigation(bot);
+  h.bot.oxygenLevel=5;h.bot.emit('breath');
+  expect(await swimBorrowedBodyToBank(bot,{aborted:()=>false})).toMatchObject({outcome:'unavailable',reason:'low_oxygen'});
+  detach();
+  expect(Object.values(h.keys).some(Boolean)).toBe(false);
+  for(let x=-4;x<=5;x++)for(let z=-4;z<=4;z++){h.set(x,66,z,'air');h.set(x,67,z,'air');}
+  h.set(5,64,0,'stone');h.bot.entity.position=new Vec3(.5,65.3,.5);
+  const finish=swimBorrowedBodyToBank(bot,{aborted:()=>false,maxDurationMs:15000});
+  for(let i=0;i<20&&!h.keys.forward;i++)await vi.advanceTimersByTimeAsync(50);
+  expect(h.keys.forward).toBe(true);
+  h.bot.emit('forcedMove');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await finish).toMatchObject({outcome:'aborted',reason:'cancelled'});
+  expect(Object.values(h.keys).every(v=>!v)).toBe(true);
+ });
+ it('replans around a stalled directional edge with another loaded shore',async()=>{
+  vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);
+  for(let x=-1;x<=4;x++)for(let z=-1;z<=5;z++)for(let y=64;y<=68;y++)h.set(x,y,z,'stone');
+  for(const [x,z] of [[0,0],[1,0],[2,0],[0,1],[0,2],[0,3]]) {
+   h.set(x,64,z,'water');h.set(x,65,z,'water');h.set(x,66,z,'air');h.set(x,67,z,'air');
+  }
+  for(const [x,z] of [[3,0],[0,4]])for(let y=65;y<=67;y++)h.set(x,y,z,'air');
+  h.bot.entity.position=new Vec3(.5,65.3,.5);h.bot.entity.onGround=false;
+  const bot=h.bot as unknown as Bot;
+  expect((await planSwim(bot,[0,65,0],6,()=>false,{seekBank:true})).at).toEqual([3,65,0]);
+  const simulate=h.bot.physics.simulatePlayer.bind(h.bot.physics);
+  let blocked=0;
+  h.bot.physics.simulatePlayer=(state:{pos:Vec3;vel:Vec3},world:unknown)=>{
+   const x=state.pos.x,z=state.pos.z;
+   const result=simulate(state,world);
+   // The server/current wins against the eastward key input at the junction.
+   if(h.keys.forward&&x<.8&&z<.8&&Math.sin(h.bot.entity.yaw)<-.8) {
+    state.pos.x=x;state.vel.x=0;blocked++;
+   }
+   return result;
+  };
+  let settled=false;
+  const finish=swimBorrowedBodyToBank(bot,{aborted:()=>false,taskId:96,maxDurationMs:15000}).finally(()=>{settled=true;});
+  for(let i=0;i<340&&!settled;i++)await vi.advanceTimersByTimeAsync(50);
+  expect(await finish).toMatchObject({outcome:'arrived',failedSegments:[{from:[0,65,0],to:[1,65,0],reason:'no_progress',position:{x:.5}}]});
+  expect(blocked).toBeGreaterThan(0);
+  expect(lastSwimResult(bot)).toMatchObject({complete:true,at:[0,65,4],replans:1});
+  expect(movementReadout(bot)).toMatchObject({bodyWet:false,onGround:true});
+  expect(Object.values(h.keys).every(v=>!v)).toBe(true);
+ });
+ it('checks an obstructed head-height boundary even when both cell centers are open',async()=>{
+  const h=pool();const bot=h.bot as unknown as Bot;
+  const read=bot.blockAt.bind(bot);
+  bot.blockAt=(position,extra)=>{
+   const block=read(position,extra);
+   if(position.x===1&&position.y===66&&position.z===0&&block)
+    return Object.assign(Object.create(Object.getPrototypeOf(block)),block,{shapes:[[0,0,0,.15,1,1]]});
+   return block;
+  };
+  const plan=await planSwim(bot,[1,65,0]);
+  expect(plan.complete).toBe(true);
+  expect(plan.waypoints[0]?.at).not.toEqual([1,65,0]);
+  expect(plan.waypoints.at(-1)?.at).toEqual([1,65,0]);
  });
  it.each([undefined,12])('crosses a surface route without inventing or waiting for an oxygen refill (%s)',async oxygen=>{
   vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);

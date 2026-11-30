@@ -10,6 +10,8 @@ Missing prebuilt vanilla materials now select an existing compatible pack automa
 
 Exact Java 1.21.1, 1.20.6, 1.21.11 and 1.21.5 packs retain their original-source checks. Exact resources are an optional enhancement for a compatible picture, not a connection prerequisite. After explicitly preparing them, `viewer-retry` refreshes only presentation on the same body. The shared preparation command validates official metadata/client hashes, stages the build and keeps replaced packs. Native/modded rendering retains its separate exact-resource contract; compatible vanilla materials do not establish native or Java pixel parity. See the bundled skill's optional enhancement guide.
 
+Hosts with their own Mineflayer connection can call `attachConnectedViewer` from `agent-mc-world/extension` once the body is authenticated and playable. Supply the chosen profile's loopback port, asset directory, and any configured performance relay. The returned handle owns only the viewer. Use `signal` to cancel startup and await `close()` when the connection ends or the viewer is replaced. Actions and reconnect remain with the host that owns the body.
+
 Player conversation is offered to host wake policies by default (`chat-other`); `wakeOn` can explicitly opt out. Plain chat and public @mentions remain public, and chosen private replies prefer vanilla `/tell`. Player messages retain external provenance; a wake is an opportunity to decide, not a rule to answer every line.
 
 `prepareMinecraftViewerAssets` is exported from `agent-mc-world/client` and

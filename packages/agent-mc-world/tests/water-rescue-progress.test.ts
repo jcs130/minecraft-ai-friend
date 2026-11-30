@@ -8,6 +8,7 @@ import { hasDryFooting } from '../core/skills-build.ts';
 import { methodHarness } from './method-harness.ts';
 import { installTreadWater } from '../core/travel.ts';
 import { installBreathingReadings } from '../core/breathing.ts';
+import { findWaterReflexBankCell, findWaterReflexBreathingCell } from '../core/water-reflex-route.ts';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-17T00:43:00Z')); });
 afterEach(() => vi.useRealTimers());
@@ -224,7 +225,7 @@ it('bounds a looping rescue even when repeated movement is large enough to look 
   } finally { r.close(); }
 });
 
-it.each([{}, { passive: false, emergency: true }])('uses real 1.21.1 pathfinder and physics to leave roofed water with switches %j', async options => {
+it.each([{}, { passive: false, emergency: true, caveAir: true }])('uses real 1.21.1 pathfinder and physics to leave roofed water with switches %j', async options => {
   const r = rescue(options);
   try {
     r.bot.physicsEnabled = true;
@@ -235,8 +236,9 @@ it.each([{}, { passive: false, emergency: true }])('uses real 1.21.1 pathfinder 
     });
     // A genuinely open side of the pool; there is no teleport or coordinate advancement.
     for (let x = -8; x <= 8; x++) for (let z = -8; z <= -3; z++) {
-      for (let y = 64; y <= 67; y++) r.set(x, y, z, 'air');
+      for (let y = 64; y <= 67; y++) r.set(x, y, z, options.caveAir ? 'cave_air' : 'air');
     }
+    if (options.caveAir) r.set(0, 67, -2, 'cave_air');
     pathfinderPkg.pathfinder(r.bot as unknown as Bot);
     r.bot.pathfinder.movements.canDig = false;
     r.bot.pathfinder.movements.allowParkour = false;
@@ -291,4 +293,39 @@ it('keeps an idle swimmer afloat after a wet rescue, yielding to a fresh diving 
     r.disableEmergency();
     expect(r.reflexes.needsIdleFlotation(bot)).toBe(false);
   } finally { dispose(); r.close(); }
+});
+
+it('finds a same-depth breathing pocket under a cave roof and rejects an unloaded or blocked passage', () => {
+  const h = methodHarness('1.21.1');
+  const bot = h.bot as unknown as Bot;
+  h.bot.entity.position = new Vec3(.5, 65.2, .5);
+  const blocks = new Map([
+    ['0,65,0', 'water'], ['0,66,0', 'water'], ['0,67,0', 'stone'],
+    ['1,65,0', 'water'], ['1,66,0', 'water'],
+    ['2,65,0', 'water'], ['2,66,0', 'cave_air'],
+  ]);
+  const original = bot.blockAt;
+  bot.blockAt = (position, ...args) => {
+    const cell = position.floored();
+    if (!blocks.has(cell.toArray().join(','))) return null;
+    return original.call(bot, position, ...args);
+  };
+  try {
+    for (const [at, name] of blocks) {
+      const [x, y, z] = at.split(',').map(Number);
+      h.set(x!, y!, z!, name);
+    }
+    expect(findWaterReflexBreathingCell(bot, 3, 3, () => false)).toEqual({ x: 2, y: 65, z: 0 });
+    blocks.delete('1,65,0');
+    expect(findWaterReflexBreathingCell(bot, 3, 3, () => false)).toBeNull();
+    blocks.set('1,65,0', 'stone');
+    h.set(1, 65, 0, 'stone');
+    expect(findWaterReflexBreathingCell(bot, 3, 3, () => false)).toBeNull();
+    h.set(1, 65, 0, 'water');
+    blocks.set('2,64,0', 'stone');
+    h.set(2, 64, 0, 'stone');
+    h.set(2, 65, 0, 'cave_air');
+    expect(findWaterReflexBankCell(bot, 3, 3, () => false)).toEqual({ x: 2, y: 65, z: 0 });
+    expect(findWaterReflexBankCell(bot, 3, 3, at => at.x === 2)).toBeNull();
+  } finally { h.close(); }
 });

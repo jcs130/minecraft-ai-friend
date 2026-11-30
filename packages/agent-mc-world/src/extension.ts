@@ -2,7 +2,9 @@
 export { metaOf, entityCustomName, entityIdentityNote } from '../core/animal-state.ts';
 export { bindEntityIdentityResolver, observedEntityIdentity, observedEntityLabel,
   type EntityIdentity, type EntityIdentityResolver } from '../core/entity-identity.ts';
-export { chatDeliveryMessage } from '../core/chat-delivery.ts';
+export { chatDeliveryMessage, playerChatLine } from '../core/chat-delivery.ts';
+export { sendChat, type ChatDispatch } from '../core/executor.ts';
+export { MINECRAFT_CHAT_TOOL } from './contracts/communication.ts';
 export type { InventoryArrivalMatcher } from '../core/command-inventory-arrival.ts';
 export type { ChatDeliveryReceipt, ChatDeliveryRejection, ChatAudienceEvidence } from './contracts/chat-delivery.ts';
 export { publishViewerCastCommand, observeViewerCastCommands } from '../core/command-events.ts';
@@ -14,8 +16,10 @@ export type { AttackEvidence } from './contracts/attack-evidence.ts';
 export type { DeathEntityRef, MobDeathReceipt } from './contracts/mob-death.ts';
 export { MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_CONFIG_GROUP, MINECRAFT_DEFAULTS, MINECRAFT_PLAYER_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, type MinecraftConfigSection } from '../core/config.ts';
 export { setFlightExpiry } from '../core/flight.ts';
+export { readFallRecoverySurface, type FallRecoverySurface } from '../core/fall-recovery.ts';
 export type { QueueStatus } from '../core/executor.ts';
 export { corridorSafe, loadedSight } from '../core/idle-actions.ts';
+export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue, type IdleReadinessWakeOptions } from './client/idle-readiness-wake.ts';
 export { preferExistingRoute, type TravelRoutePreference } from '../core/travel.ts';
 export type { RouteProbe } from '../core/skill-context.ts';
 export { HOSTILE } from '../core/melee.ts';
@@ -30,7 +34,9 @@ export { chatInputError, parseSteps, parseScoutSteps, parseNoteText, describeSki
 export { renderTemplate } from '../core/support/runtime.mjs';
 export { canSeeEntity } from '../core/terrain.ts';
 export { type ViewerServerProtocol } from '../core/viewer-extension.ts';
+export { attachConnectedViewer, type ConnectedViewerOptions } from '../core/viewer-attachment.ts';
 export { type ViewerCustomEvent } from '../core/viewer-presentation.ts';
+export { beginViewerInteraction, finishViewerInteraction, type ViewerInteractionDetail } from '../core/viewer-interaction.ts';
 export { type ViewerSkills } from '../core/viewer-state.ts';
 export { MINECRAFT_PANEL_DECLS, MINECRAFT_TOOL_DECLS, MinecraftWorld, type MinecraftWorldOptions } from '../core/world.ts';
 export { loadPrivateClientConfig } from './client/config-file.ts';
@@ -109,7 +115,16 @@ export {attachSimpleVoiceChat, parseVoicechatSecret, createOfficialOpusCodec, in
 
 export {ProximityVoiceLane, PROXIMITY_VOICE_TOOL} from '../core/proximity-voice-lane.ts';
 export {SimpleVoiceChatLane, SIMPLE_VOICE_CHAT_TOOL} from '../core/simple-voice-chat-lane.ts';
-export type {SimpleVoiceChatConfig, SimpleVoiceChatContext} from '../core/simple-voice-chat-lane.ts';
+export type {SimpleVoiceChatConfig, SimpleVoiceChatContext, VoiceBlob} from '../core/simple-voice-chat-lane.ts';
+export type { NearbyVoiceReply } from '../core/simple-voice-chat-lane.ts';
+export { createBorrowedSimpleVoiceChat, type BorrowedSimpleVoiceChatOptions } from './client/borrowed-svc.ts';
+export { installBorrowedWaterNavigation, readBorrowedWaterStatus, readBorrowedWetApproachPosition,
+  swimBorrowedBodyToBank, unwedgeBorrowedBody, type BorrowedWaterStatus,
+  type BorrowedWaterNavigationOptions, type BorrowedBankRecoveryOptions, type BorrowedBankRecovery } from './client/borrowed-navigation.ts';
+export type { SwimBlockedSegment } from '../core/swim-route.ts';
+export { findWaterReflexBankCell, findWaterReflexBreathingCell } from '../core/water-reflex-route.ts';
+export { findBorrowedWaterlineSupport } from '../core/water-observation.ts';
+export type { VoiceTranscript } from '../core/svc-hearing.ts';
 export type {ProximityVoiceConfig,ProximityVoiceContext,GameVoiceReceipt} from '../core/proximity-voice-lane.ts';
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing} from './proximity-voice.ts';
 

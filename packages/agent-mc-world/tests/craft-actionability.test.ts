@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Executor } from '../core/executor.ts';
-import { craftItemDef, skillCraft } from '../core/skills-craft.ts';
+import { craftItemDef, recipeFromGrid, skillCraft } from '../core/skills-craft.ts';
 import { narrateWorldSegments, snapshotFromBot } from '../core/terrain.ts';
 import { precheckStep, precheckSteps, renderPrecheckNotes } from '../core/precheck.ts';
 
@@ -36,6 +36,21 @@ function rig() {
 }
 
 describe('verified inventory identities and craft correction', () => {
+  it('resolves registered vanilla resource IDs at both craft admission and recipe execution', () => {
+    const r = rig();
+    r.slots[9] = new Item(registry.itemsByName.birch_log.id, 2);
+    r.bot.recipesAll.mockImplementation((id: number) => Recipe.find(id, null));
+    expect(craftItemDef(r.bot as never, 'minecraft:birch_planks')?.name).toBe('birch_planks');
+    expect(r.exec.submitDetailed([{ skill: 'craft', item: 'minecraft:birch_planks', count: 4 }], 'append').accepted).toBe(true);
+    expect(recipeFromGrid(r.bot as never, [['minecraft:birch_log']]).inShape).toEqual([[{ id: registry.itemsByName.birch_log.id }]]);
+    expect(r.exec.submitDetailed([{ skill: 'craft', grid: [['minecraft:birch_log']], count: 1 }], 'append').accepted).toBe(true);
+    for (const item of ['minecraft:birch_pickaxe', 'other:birch_planks', 'minecraft:planks']) {
+      const rejected = r.exec.submitDetailed([{ skill: 'craft', item, count: 1 }], 'append');
+      expect(rejected.accepted).toBe(false);
+      expect(rejected.receipt).toContain('mc_knowledge');
+    }
+    expect(r.craft).not.toHaveBeenCalled();
+  });
   it('labels task76 previews as current-stock examples and admits its feasible upstream production', () => {
     const r = rig();
     r.slots.fill(null);

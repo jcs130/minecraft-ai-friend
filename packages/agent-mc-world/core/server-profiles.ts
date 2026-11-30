@@ -14,6 +14,8 @@
 
 import type { MinecraftKnowledgeConfig } from './reference-index.ts';
 import { validateServerGuide, type MinecraftServerGuide } from './server-guide.ts';
+import type { ProximityVoiceConfig } from './proximity-voice-lane.ts';
+import type { SimpleVoiceChatConfig } from './simple-voice-chat-lane.ts';
 
 /** Per-server conduct rules; enforcement of chat/commands lives in installServerChatPolicy. */
 export interface ServerSafetyRules {
@@ -57,6 +59,8 @@ export interface MinecraftServerProfile {
   maxReconnectAttempts?: number;
   viewerAssetsDir?: string;
   escapeCommand?: string;
+  proximityVoice?: ProximityVoiceConfig;
+  simpleVoiceChat?: SimpleVoiceChatConfig;
   guide?: MinecraftServerGuide;
   account?: ServerAccountRules;
   safety?: ServerSafetyRules;
@@ -79,13 +83,14 @@ export interface ServerProfileSection {
  */
 export const SERVER_SPECIFIC_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze({
   port: 25565, version: 'auto', fakeHost: undefined, connectAddresses: undefined, loginConfirmation: 'plugin',
-  escapeCommand: '',
+  escapeCommand: '', proximityVoice: undefined, simpleVoiceChat: undefined,
 });
 
 /** Connection keys a profile may override on the world section. */
 export const SERVER_PROFILE_FIELDS = [
   'host', 'port', 'version', 'username', 'auth', 'loginConfigFile', 'loginConfirmation', 'fakeHost', 'publicDnsFallback',
   'connectAddresses', 'dohResolvers', 'connectTimeoutMs', 'maxReconnectAttempts', 'viewerAssetsDir', 'escapeCommand',
+  'proximityVoice', 'simpleVoiceChat',
 ] as const;
 
 const SECRET_KEYS = /^(password|passwd|pwd|secret|token|credential|credentials)$/i;

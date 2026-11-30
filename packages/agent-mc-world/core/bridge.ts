@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { loadViewerRelay } from './relay-port.ts';
+import { attachConnectedViewer } from './viewer-attachment.ts';
 import { installDeathLifecycle } from './death-lifecycle.ts';
 import { declareDecodedChannels } from './decoded-channels.ts';
 import { installConfigurationPhaseGuard, configurationTransportReady } from './configuration-round.ts';
@@ -1482,18 +1482,23 @@ export class Bridge {
         let dispose:(()=>Promise<void>)|undefined;
         // Numeric registries always match the body; missing exact materials use a clearly marked compatible picture.
         if (modernAssets) {
-          const { startModernViewer } = await import('./modern-viewer.ts');
           if (this.stopped || this._bot !== bot || this.generation !== gen || this.bagFor(gen).disposed) return;
-          const relay = await loadViewerRelay(this.opts.performanceBridge, this.opts.viewerSpeechSourceId || bot.username);
-          if (this.stopped || this._bot !== bot || this.generation !== gen) { relay?.close(); return; }
-          const handle = await startModernViewer(bot, {
-            relay, remoteTextures: this.opts.remoteTextures, localPlayerSkin: this.opts.localPlayerSkin?.(),
+          const startup = new AbortController();
+          const opening = attachConnectedViewer(bot, {
+            signal: startup.signal, performanceBridge: this.opts.performanceBridge,
+            remoteTextures: this.opts.remoteTextures, localPlayerSkin: this.opts.localPlayerSkin?.(),
             port, maxSessions: this.opts.viewerMaxSessions, assetsDir: modernAssets, speakerName: this.opts.viewerSpeakerName,
             speechSourceId: this.opts.viewerSpeechSourceId,
             agentMana: () => this.agentMana, serverProtocol: this.viewerServerProtocol(),
-          }).catch(error => {relay?.close();throw error;});
-          dispose=()=>this.releaseViewer(gen,port,handle.close);
+          });
+          let disposal: Promise<void> | undefined;
+          dispose = () => disposal ??= (async () => {
+            startup.abort();
+            const handle = await opening.catch(() => undefined);
+            if (handle) await this.releaseViewer(gen, port, handle.close);
+          })();
           this.bagFor(gen).register('modern-viewer', dispose);
+          const handle = await opening;
           agentViews = handle.agentViews;
           resources=handle.resources;
         } else {

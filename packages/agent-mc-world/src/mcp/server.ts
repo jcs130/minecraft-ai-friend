@@ -6,6 +6,9 @@ import { CallToolRequestSchema, ListResourcesRequestSchema, ListToolsRequestSche
   type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { BlobRef, ToolOutcome } from '../client/contracts.ts';
 import type { MinecraftAgentClient } from '../client/runtime.ts';
+import type { MinecraftTaskOptions } from '../client/task-agent.ts';
+import { createMinecraftTaskAgentTool, MinecraftTaskWorker } from '../client/task-worker.ts';
+import { nullLogger } from '../../core/support/runtime.mjs';
 import { traceSchema } from '../client/metrics.ts';
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL, requireProtocol, type ArchiveQuery } from '../contracts/protocol.ts';
@@ -91,6 +94,8 @@ export interface MinecraftMcpServerOptions {
   compact?: CompactCatalogOptions;
   /** The host calls SDK turn/barrier methods; model-facing MCP cannot mutate those same lifecycle boundaries. Default: caller-owned standalone MCP. */
   turnOwnership?: 'caller' | 'host';
+  /** Explicit model port for goal execution on this existing body. */
+  taskAgent?: MinecraftTaskOptions;
 }
 
 export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version: string, options: MinecraftMcpServerOptions = {}): Server {
@@ -111,6 +116,10 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
     }
     protocol.description = 'Read current facts, execution receipts, original archives or context budgets; inspect_call classifies exact arguments without execution, resolve_work matches work identities/revisions without adoption. Cancel an explicitly identified request. Decision turns and tool barriers are managed by the host through the SDK, not by this model-facing tool.';
   }
+  const worker = options.taskAgent && new MinecraftTaskWorker(runtime, options.taskAgent);
+  const taskAgent = worker && createMinecraftTaskAgentTool(worker, {
+    currentRun: () => runtime.journal.run, name: `${prefix}_task_agent`,
+  });
   const server = new Server({ name: `minecraft-agent-${runtime.profile}`, version }, {
     capabilities: { tools: {}, resources: {} },
     instructions: translate('This server supplies Minecraft observation, execution and an optional game-only notebook (mc_memory action:help). You own goals, personal memory, reasoning and wakeups. '
@@ -119,7 +128,9 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
       + 'Keep measured world facts and actual execution receipts separate from hypotheses and goal-success judgments.'),
   });
   const session = randomUUID();
-  const tools: Tool[] = [connection, events, artifact, metrics, trace, protocol,textRead, ...runtime.tools().map(tool => ({
+  const tools: Tool[] = [connection, events, artifact, metrics, trace, protocol,textRead,
+    ...(taskAgent ? [{ name: taskAgent.name, description: taskAgent.description, inputSchema: taskAgent.parameters as Tool['inputSchema'] }] : []),
+    ...runtime.tools().map(tool => ({
     name: tool.name, description: tool.description, inputSchema: tool.parameters as Tool['inputSchema'],
     annotations: { readOnlyHint: tool.tags.includes('read') && !tool.tags.some(tag => ['write', 'act', 'speak'].includes(tag)) },
     _meta: { [PROTOCOL]: { tags: tool.tags, barrierAfter: tool.barrierAfter === true,
@@ -177,6 +188,13 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
          return outcome({ text: JSON.stringify(data), data, failed: true });
        }
       if (extra.signal.aborted) throw new Error('Request cancelled before submission.');
+      if (taskAgent && name === taskAgent.name) {
+        const metadata = request.params._meta?.[PROTOCOL] as import('../contracts/protocol.ts').CallOptions | undefined;
+        const result = await taskAgent.handler(args, {
+          role: 'mcp', log: nullLogger(), signal: extra.signal, callId: metadata?.requestId ?? randomUUID(),
+        });
+        return outcome(typeof result === 'string' ? { text: result } : result);
+      }
       if (name === `${prefix}_tool_help`) {const read=readToolHelp(tools.map(tool => ({
         name: tool.name, description: tool.description ?? '', parameters: tool.inputSchema,
       })), args);if(!read.failed&&args.name===`${prefix}_do`)runtime.noteMotionInspection();return outcome(read);}

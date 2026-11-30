@@ -39,9 +39,10 @@ import { observeViewerSounds } from './viewer-sound-packets.ts';
 import { loadViewerSoundRegistry } from './viewer-sound-registry.ts';
 import { observeViewerFishingCatch, viewerDroppedItem } from './viewer-fishing.ts';
 import { viewerPageCss, viewerPageHtml } from './viewer-page-assets.ts';
-import { serveViewerAsset } from './viewer-asset-server.ts';
+import { createViewerScript, MAX_ASSET_BYTES, serveViewerAsset } from './viewer-asset-server.ts';
 import {createSharedViewerAssets} from './viewer-shared-assets.mjs';
-import { createViewerAgentBridge } from './viewer-agent.mjs';
+import { createViewerAgentBridge, observeSentPackets } from './viewer-agent.mjs';
+import { createViewerMining } from './viewer-mining.mjs';
 import { flightState } from './flight.ts';
 import { createViewerContentBridge } from './viewer-content.mjs';
 import { viewerPhotoPage } from './viewer-photo-page.mjs';
@@ -289,21 +290,24 @@ const VIEWER_LAYOUT_CSS = `
 @media(max-height:560px){.corti-event-feed{max-height:22vh}.corti-cast{top:10%;min-height:82px;padding:10px 16px}.corti-cast:not([hidden]) ~ .corti-game-title,.skill-cue:not([hidden]) ~ .corti-game-title{top:calc(10% + 100px)}.corti-game-title{font-size:clamp(26px,4vw,42px)}.corti-game-title span{font-size:16px}.corti-actionbar{font-size:14px}}
 `;
 const SPEECH_BUBBLE_CSS = `.corti-speech-bubble{position:fixed;z-index:7;left:50%;bottom:150px;width:min(720px,72vw);height:178px;transform:translateX(-50%);border:0;background:transparent;pointer-events:none}@media(max-width:720px){.corti-speech-bubble{bottom:140px;width:calc(100vw - 20px);height:152px}}`;
-async function requiredAssetsPresent(root: string, version: string): Promise<boolean> {
+async function verifiedViewerBundle(root: string, version: string): Promise<Buffer | null> {
   const source = JSON.parse(await readFile(path.join(root, 'public', 'asset-source.json'), 'utf8')) as { minecraftVersion?: string; clientJarSha256?: string };
   const client = JSON.parse(await readFile(path.join(root, 'viewer-client.json'), 'utf8')) as { minecraftVersion?: string; clientJarSha256?: string; browserBundleSha256?: string; mesherSha256?: string };
   if (source.minecraftVersion !== version || client.minecraftVersion !== version ||
-      !source.clientJarSha256 || client.clientJarSha256 !== source.clientJarSha256) return false;
-  for (const relative of ['dist/modern-viewer.js', 'public/mesher.js', 'public/mesherWasm.js',
+      !source.clientJarSha256 || client.clientJarSha256 !== source.clientJarSha256) return null;
+  const bundlePath = path.join(root, 'dist', 'modern-viewer.js');
+  const bundleInfo = await stat(bundlePath).catch(() => null);
+  if (!bundleInfo?.isFile() || bundleInfo.size > MAX_ASSET_BYTES) return null;
+  for (const relative of ['public/mesher.js', 'public/mesherWasm.js',
     'public/threeWorker.js', `public/blocksStates/${version}.json`, `public/textures/${version}.png`,
     'render-assets/blockStatesModels.json', 'render-assets/blocksAtlases.json',
     'render-assets/itemsAtlases.json']) {
-    if (!(await stat(path.join(root, relative)).catch(() => null))?.isFile()) return false;
+    if (!(await stat(path.join(root, relative)).catch(() => null))?.isFile()) return null;
   }
-  const browserHash = createHash('sha256').update(await readFile(path.join(root, 'dist', 'modern-viewer.js'))).digest('hex');
-  if (browserHash !== client.browserBundleSha256) return false;
-  if (client.mesherSha256 && createHash('sha256').update(await readFile(path.join(root, 'public', 'mesher.js'))).digest('hex') !== client.mesherSha256) return false;
-  return true;
+  const bundle = await readFile(bundlePath);
+  if (bundle.length > MAX_ASSET_BYTES || createHash('sha256').update(bundle).digest('hex') !== client.browserBundleSha256) return null;
+  if (client.mesherSha256 && createHash('sha256').update(await readFile(path.join(root, 'public', 'mesher.js'))).digest('hex') !== client.mesherSha256) return null;
+  return bundle;
 }
 
 export function ownEntity(bot: mineflayer.Bot, remoteTextures = false, localSkin?: Pick<ReturnType<typeof configuredPlayerSkin>,'skinUrl'|'skinModel'|'skinSource'> | null): Record<string, unknown> {
@@ -547,8 +551,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const root=selected.directory,assetVersion=selected.assetVersion;
   const resources={mode:selected.mode,requestedVersion:selected.requestedVersion,assetVersion};
   const sharedAssets=createSharedViewerAssets(assetsRoot);
-  if (!(await requiredAssetsPresent(root, assetVersion))) throw new Error(`modern viewer: ${assetVersion} 资源不完整 ${root}`);
-  const registryScript=viewerRuntimeScript(await viewerRuntimeRegistry(bot.version,require),selected);
+  const browserBundle = await verifiedViewerBundle(root, assetVersion);
+  if (!browserBundle) throw new Error(`modern viewer: ${assetVersion} 资源不完整 ${root}`);
+  const serveBrowserBundle = createViewerScript(browserBundle);
+  const serveRegistryScript = createViewerScript(viewerRuntimeScript(await viewerRuntimeRegistry(bot.version,require),selected));
   const compatibleMesher=selected.mode==='compatible'
     ? 'importScripts("/viewer-runtime.js");\n'+await readFile(path.join(root,'public','mesher.js'),'utf8') : null;
   const { TradeItem, biomes: vanillaBiomes, plainsBiomeId } = viewerVersionRegistry(bot.version,
@@ -703,6 +709,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const publishPresentation = (event: unknown) => {
     for (const socket of viewerSockets) if (socket.connected) socket.emit('presentationEvent', event);
   };
+  const mining = createViewerMining({
+    blockAt: position => bot.blockAt(new Vec3(position.x, position.y, position.z)),
+    blockNameForState: id => bot.registry.blocksByStateId[id]?.name,
+    showDig: (position, block) => {
+      const progress = position && block ? { ...position, stage: 0,
+        blockName: block.name, mergedShape: diggingShape(block) } : { stage: null };
+      for (const socket of viewerSockets) if (socket.connected) socket.emit('digProgress', progress);
+    },
+    showBreak: publishPresentation,
+  });
   let particleWindowAt = 0;
   let particleCount = 0;
   const onParticle = (packet: unknown) => {
@@ -719,7 +735,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   };
   const onWorldEvent = (packet: unknown) => {
     const event = viewerWorldEvent(packet, bot.registry as unknown as Parameters<typeof viewerWorldEvent>[1]);
-    if (event) publishPresentation(event);
+    if (event && mining.acceptWorldEvent(event)) publishPresentation(event);
   };
   const onCollect = (packet: { collectedEntityId?: number; collectorEntityId?: number; pickupItemCount?: number }) => {
     if (!Number.isInteger(packet.collectedEntityId) || !Number.isInteger(packet.collectorEntityId)) return;
@@ -871,9 +887,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         res.end(MANA_READY_SCRIPT); return;
       }
-      if(pathname==='/viewer-runtime.js'){
-        res.writeHead(200,{'content-type':'application/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
-        res.end(registryScript);return;
+      if (pathname === '/viewer-runtime.js') {
+        await serveRegistryScript(res, req.headers['accept-encoding']); return;
       }
       if (await speechRelay?.handle(req, res, pathname)) return;
       if (pathname === '/speech-source') {
@@ -954,7 +969,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.writeHead(200,{'content-type':'application/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
         res.end(compatibleMesher);return;
       }
-      if (relative === 'index.js' && await serveViewerAsset(res, root, 'dist/modern-viewer.js', 'no-store', range)) return;
+      if (relative === 'index.js') {
+        await serveBrowserBundle(res, req.headers['accept-encoding']); return;
+      }
       if (relative === 'text-display-font.json' && await serveViewerAsset(res, path.join(root, 'public'), relative, 'no-store', range)) return;
       if (await serveViewerAsset(res, path.join(root, 'public'), relative, undefined, range,sharedAssets)) return;
       if(selected.mode==='compatible'){
@@ -1085,9 +1102,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (stateId !== undefined) socket.emit('blockUpdate', { pos: position, stateId });
     };
     protocol.on('tile_entity_data', onBlockEntityData);
-    const publishContainer = () => {
+    const publishContainer = (window = bot.currentWindow) => {
       if (!active || !socket.connected) return;
-      const window = bot.currentWindow;
       if (window?.id !== trackedWindowId) {
         trackedWindowId = window?.id ?? null;
         windowProperties.clear();
@@ -1480,6 +1496,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   protocol.on('world_particles', onParticle);
   protocol.on('explosion', onExplosion);
   protocol.on('world_event', onWorldEvent);
+  protocol.on('block_change', mining.blockChange);
+  const sectionUpdates = bot.registry.supportFeature?.('usesMultiblockSingleLong')
+    && bot.registry.supportFeature?.('usesMultiblock3DChunkCoords');
+  if (sectionUpdates) protocol.on('multi_block_change', mining.sectionChange);
   protocol.on('collect', onCollect);
   protocol.on('entity_effect', onEntityEffect);
   protocol.on('remove_entity_effect', onRemoveEntityEffect);
@@ -1496,7 +1516,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const publishSoundStop = (event: unknown) => {
     for (const socket of viewerSockets) if (socket.connected) socket.emit('worldSoundStop', event);
   };
-  const resetSound = () => { fishingBobberOwners.clear(); publishSoundStop({}); };
+  const resetSound = () => { mining.reset(); fishingBobberOwners.clear(); publishSoundStop({}); };
   const focusEvent=(event:{mode?:string})=>{
     if(!closed && ['peaceful','explore','combat'].includes(event?.mode??''))
       for(const socket of viewerSockets)if(socket.connected)socket.emit('perceptionFocus',{mode:event.mode});
@@ -1510,6 +1530,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     }, publishSoundStop);
   bot.on('respawn', resetSound);
   const detachEnd = onConnectionEnd(bot, resetSound);
+  const stopMiningPackets = observeSentPackets(protocol, mining.outgoing);
 
   const stopArmAnimation = observeViewerArmAnimation(protocol, (hand) => {
     if (closed || !bot.entity) return;
@@ -1565,6 +1586,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       protocol.off('world_particles', onParticle);
       protocol.off('explosion', onExplosion);
       protocol.off('world_event', onWorldEvent);
+      protocol.off('block_change', mining.blockChange);
+      if (sectionUpdates) protocol.off('multi_block_change', mining.sectionChange);
+      mining.reset();
       protocol.off('collect', onCollect);
       protocol.off('entity_effect', onEntityEffect);
       protocol.off('remove_entity_effect', onRemoveEntityEffect);
@@ -1588,6 +1612,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       stopRangedUse();
       stopAttack();
       stopArmAnimation();
+      stopMiningPackets();
       for (const stop of [...sessions]) stop();
       await Promise.all([new Promise<void>((resolve) => first.close(() => resolve())),
         new Promise<void>((resolve) => third.close(() => resolve()))]);

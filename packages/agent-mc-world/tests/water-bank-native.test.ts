@@ -10,6 +10,7 @@ import { installTreadWater } from '../core/travel.ts';
 import { hasDryFooting } from '../core/skills-build.ts';
 import { installWallGap } from '../core/mineflayer-fixes.ts';
 import { prepareWorkRoutine } from '../core/work-routines.ts';
+import { findBorrowedWaterlineSupport } from '../core/water-observation.ts';
 
 const rigs: ReturnType<typeof methodHarness>[] = [];
 beforeEach(() => vi.useFakeTimers());
@@ -81,6 +82,35 @@ it('a one-block bank completes only after the real body lands and stays dry', as
   expect(hasDryFooting(h.bot)).toBe(true);
   await vi.advanceTimersByTimeAsync(1000); expect(hasDryFooting(h.bot)).toBe(true);
   expect(h.bot.physicsEnabled).toBe(true);
+});
+
+it.each([true, false])('surface uses the adjacent solid face when dry but stuck over water; anchor=%s', async anchor => {
+  const h = methodHarness('1.21.11');
+  rigs.push(h);
+  h.bot.entity.position = new Vec3(.18, 64, .147);
+  h.bot.physicsEnabled = false; // Exact stationary native observation from the incident.
+  h.set(0, 63, 0, 'water');
+  h.set(0, 62, 0, 'water');
+  for (const [x, z] of [[1, 0], [0, -1], [0, 1], [-1, 0]]) h.set(x!, 63, z!, 'water');
+  if (anchor) h.set(-1, 63, 0, 'cobblestone');
+  h.set(0, 67, 0, 'stone'); // A tower attempt here can dig into the overhang.
+  const reports: Array<{ kind: string; text: string }> = [];
+  (h.exec as unknown as { opts: { report(value: typeof reports[number]): void } }).opts.report = entry => reports.push(entry);
+  const item = { name: 'cobblestone', type: h.bot.registry.itemsByName.cobblestone.id, count: 4 };
+  const placeBlock = vi.fn(async (reference: { position: Vec3 }, face: Vec3) => {
+    const to = reference.position.plus(face);
+    h.set(to.x, to.y, to.z, 'cobblestone');
+  });
+  const dig = vi.fn();
+  Object.assign(h.bot, { placeBlock, dig, equip: async () => Object.assign(h.bot, { heldItem: item }) });
+  h.bot.inventory.items = () => [item] as never;
+  expect(findBorrowedWaterlineSupport(h.bot as unknown as Bot)).toEqual({ x: 0, y: 63, z: 0 });
+  h.exec.submit([{ skill: 'surface' }], 'append');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(dig).not.toHaveBeenCalled();
+  expect(placeBlock).toHaveBeenCalledTimes(anchor ? 1 : 0);
+  expect(h.bot.blockAt(new Vec3(0, 63, 0)).name).toBe(anchor ? 'cobblestone' : 'water');
+  expect(reports.at(-1), JSON.stringify(reports)).toMatchObject({ kind: anchor ? 'done' : 'blocked' });
 });
 
 it.each(['1.21.1', '1.20.6'])('in %s chooses a reachable bank instead of retrying a nearer sheer wall with a dry top', async version => {

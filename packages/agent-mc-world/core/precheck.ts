@@ -10,7 +10,7 @@
  * 不 equip、place、寻路或发包；goto 的路线试算成本较高，只由 dryRun 显式调用。
  */
 import type { Bot } from 'mineflayer';
-import { craftItemDef } from './craft-product.ts';
+import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 import type { SkillCall } from './skills.ts';
 import type { BlockFace, Cell } from './geometry.ts';
 import { matchItemName, type ChestBook } from './chests.ts';
@@ -75,7 +75,8 @@ export function unknownCraftItemText(bot: Bot, name: string): string {
   const current = inventoryReadConfirmed(bot)
     ? inventoryIdentityText(bot.inventory.items()) : '';
   return `未知物品 ID「${name}」：当前连接的物品表没有此 ID，不能据此判断已知物品的库存为零。`
-    + (current ? `当前随身物品 ID：${current}。` : '先用 mc_bag 查询已确认的物品 ID。');
+    + (current ? `当前随身物品 ID：${current}。` : '先用 mc_bag 查询已确认的物品 ID。')
+    + '用 mc_knowledge {"kind":"recipe","query":"目标产物的名称"} 查本服或原版配方返回的精确 ID。';
 }
 
 /**
@@ -98,8 +99,9 @@ export function plankSourceHint(items: Array<{ name: string; count: number }>, n
  * 所以它说凑不齐,真跑也一定凑不齐 —— 台架 `bench-precheck.ts` 锁死这条蕴含。
  */
 export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>): PrecheckNote | null {
+  if (!bot.registry?.itemsByName) return null;
   if (call.grid) {
-    const unknown = call.grid.flat().find(name => name && !bot.registry?.itemsByName?.[name]);
+    const unknown = call.grid.flat().find(name => name && !registeredCraftItem(bot, name));
     return unknown ? { level: 'hard', text: unknownCraftItemText(bot, unknown), rule: 'craft.unknownItem' } : null;
   } // 自摆配方不预判产物
   const item = call.item ?? '';

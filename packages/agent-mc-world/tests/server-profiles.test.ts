@@ -81,6 +81,24 @@ describe('server profiles', () => {
     expect('connectAddresses' in two).toBe(false);
   });
 
+  it('pins the selected server voice transport and endpoint and clears them for a third server', () => {
+    const proximityVoice = { enabled: true, outputMode: 'game-only' as const, audioProducerUrl: 'http://producer-a.test' };
+    const simpleVoiceChat = { enabled: true, compatibilityVersion: 20, udpPort: 30001, officialJar: '/codec.jar', javaPath: '',
+      transcriptionEndpoint: 'http://asr-b.test', publicChatArtifactUrl: 'http://producer-b.test' };
+    const section = { ...base, server: 'a', proximityVoice, simpleVoiceChat: { ...simpleVoiceChat, udpPort: 30002 },
+      servers: { a: { host: 'a.example.test', proximityVoice }, b: { host: 'b.example.test', simpleVoiceChat },
+        c: { host: 'c.example.test' } } };
+    const a = applyServerProfile(section, {});
+    const b = applyServerProfile(a, { AGENT_MC_SERVER: 'b' });
+    const c = applyServerProfile(b, { AGENT_MC_SERVER: 'c' });
+    expect(a.proximityVoice).toEqual(proximityVoice);
+    expect(a.simpleVoiceChat).toBeUndefined();
+    expect(b.proximityVoice).toBeUndefined();
+    expect(b.simpleVoiceChat).toEqual(simpleVoiceChat);
+    expect(c.proximityVoice).toBeUndefined();
+    expect(c.simpleVoiceChat).toBeUndefined();
+  });
+
   it('AGENT_MC_SERVER wins over the file, unknown / config-only / invalid profiles refuse', () => {
     expect(selectedServerId({ ...base, server: 'b' }, { AGENT_MC_SERVER: 'a' })).toBe('a');
     expect(() => applyServerProfile({ ...base, server: 'zz' }, {})).toThrow(/Unknown Minecraft server profile "zz"/);

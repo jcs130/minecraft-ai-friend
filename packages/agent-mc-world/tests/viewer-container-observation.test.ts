@@ -6,8 +6,8 @@ import { observeViewerContainer } from '../core/viewer-container-observation.ts'
 function fixture() {
   const bot = Object.assign(new EventEmitter(), { currentWindow: null as Bot['currentWindow'] });
   const received: (number | null)[] = [];
-  const publish = () => received.push(bot.currentWindow?.id ?? null);
-  const window = (id: number) => Object.assign(new EventEmitter(), { id }) as unknown as NonNullable<Bot['currentWindow']>;
+  const publish = (window = bot.currentWindow) => received.push(window?.id ?? null);
+  const window = (id: number) => Object.assign(new EventEmitter(), { id, slots: [] }) as unknown as NonNullable<Bot['currentWindow']>;
   const open = (w: NonNullable<Bot['currentWindow']>) => { bot.currentWindow = w; bot.emit('windowOpen', w); };
   // Mineflayer sets currentWindow=null before emitting windowClose, for both
   // its local closeWindow path and the server close_window packet handler.
@@ -58,4 +58,23 @@ it('observes an already-open window and cancels queued publication on viewer tea
   expect(w.listenerCount('updateSlot')).toBe(0);
   expect(h.bot.listenerCount('windowOpen')).toBe(0);
   expect(h.bot.listenerCount('windowClose')).toBe(0);
+});
+
+it('publishes the last native slots before a same-turn close and window replacement', async () => {
+  const h = fixture(), first = h.window(3), next = h.window(4);
+  const frames: Array<{ id: number; count: number } | null> = [];
+  const stop = observeViewerContainer(h.bot as unknown as Bot, (window = h.bot.currentWindow) => {
+    frames.push(window ? { id: window.id, count: window.slots[0]?.count ?? 0 } : null);
+  });
+  try {
+    h.open(first);
+    first.slots[0] = { count: 6 } as NonNullable<typeof first.slots[0]>;
+    first.emit('updateSlot', 0);
+    h.close();
+    h.open(next);
+    next.slots[0] = { count: 2 } as NonNullable<typeof next.slots[0]>;
+    next.emit('updateSlot', 0);
+    await Promise.resolve();
+    expect(frames).toEqual([{ id: 3, count: 0 }, { id: 3, count: 6 }, null, { id: 4, count: 0 }, { id: 4, count: 2 }]);
+  } finally { stop(); }
 });

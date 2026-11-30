@@ -1263,6 +1263,7 @@ export function headInWater(bot: any): boolean { return headWaterObservation(bot
 
 /** 身子泡在水里(脚所在格或头所在格是水)。水里 onGround 恒假、疾跑无效,战斗姿态与撤退选路都要认它 */
 export function bodyInWater(bot: any): boolean {
+  if (bot.entity.isInWater === true) return true;
   const feet = bot.blockAt(bot.entity.position);
   if (feet != null && WATER_BLOCKS.has(feet.name)) return true;
   return headInWater(bot);

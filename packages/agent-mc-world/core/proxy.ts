@@ -189,6 +189,14 @@ export class MinecraftWorldProxy implements World {
             });
           } catch (error) { return {text: `[${decl.name} 失败] ${String(error)}`, failed: true}; }
         }
+        if ((decl.name === 'mc_voice' || decl.name === 'mc_svc') && args.action === 'upload'
+          && typeof args.audio_handle === 'string') {
+          const handle = args.audio_handle;
+          const got = this.host?.blob(handle);
+          if (!got || !/^audio\/(wav|x-wav|wave)$/.test(got.mime) || got.bytes.byteLength > 4 * 1024 * 1024)
+            return { text: `[${decl.name}] audio_handle must resolve to a PCM16 WAV of at most 4 MiB.`, failed: true };
+          selected.set(handle, { handle, b64: Buffer.from(got.bytes).toString('base64'), mime: got.mime });
+        }
         try {
           return ipcToolOutcome((await this.rpc(
             {

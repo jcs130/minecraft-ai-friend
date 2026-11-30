@@ -20,6 +20,7 @@ import {
 } from './skill-context.ts';
 import { zhName } from './names.ts';
 import { gotoGoal, GoalWithinBlockReach, reachCell, walkOnlyPath } from './travel.ts';
+import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
 import { invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { forgetPlaced } from './placed-ledger.ts';
@@ -1188,14 +1189,14 @@ export async function ensureStation(
     attempted = true;
     const release = candidate === walking ? walkOnlyPath(bot) : () => {};
     try {
-      await reachCell(bot, candidate, ctx);
+      await approachContainer(bot, () => reachCell(bot, candidate, ctx), label);
     } catch (err) {
       checkAbort(ctx);
       if (!(err instanceof SkillBlocked)) throw err;
       // Inventory/hand prerequisites do not improve by trying every station.
       // Return the real cause so queued recovery can run; do not mark the
       // station itself unreachable or blacklist it after inventory changes.
-      if (err.code === 'interaction-hand-unavailable') throw err;
+      if (err instanceof ContainerWaterApproachBlocked || err.code === 'interaction-hand-unavailable') throw err;
       failures.set(stationFailureKey(bot, candidate), Date.now() + STATION_RETRY_MS);
       skipped.push(`${label} (${candidate.x}, ${candidate.y}, ${candidate.z}) 走不过去:${err.message}`);
       continue;

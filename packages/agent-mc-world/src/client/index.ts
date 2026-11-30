@@ -3,7 +3,11 @@ export { compareSelfSkin, type SkinSelection } from '../appearance.ts';
 export { skinsRestorerCommandKind, skinsRestorerRestoreCommand } from '../skinsrestorer.ts';
 export { resolveMineflayerCall, mineflayerCallHelp } from './mineflayer-call.ts';
 export { NutritionNeedObserver, nutritionNeedText, type NutritionNeed } from '../../core/nutrition.ts';
-export { MinecraftAgentClient, type MinecraftClientOptions, type MinecraftPracticeOptions, type ClientEnvironment, type MinecraftEventObserver, type MinecraftBodyGate } from './runtime.ts';
+export { readFallRecoverySurface, type FallRecoverySurface } from '../../core/fall-recovery.ts';
+export { MinecraftAgentClient, type MinecraftActionBatch, type MinecraftClientOptions, type MinecraftPracticeOptions, type ClientEnvironment, type MinecraftEventObserver, type MinecraftBodyGate } from './runtime.ts';
+export * from './task-agent.ts';
+export { MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, createMinecraftTaskAgentTool } from './task-worker.ts';
+export { createResponsesTaskDecider, type MinecraftTaskResponsesOptions } from './task-model.ts';
 export type { CharacterBodyKind, CharacterBodyRequest, MineflayerHandoffPort } from './body-handoff.ts';
 export { NumenClientWorld, type NumenBodyFacts, type NumenBodyPort } from './numen-client.ts';
 export type { NumenBattlefieldSample } from './numen-battlefield.ts';
@@ -29,6 +33,7 @@ export type { EffectSample, ObservedEffect } from '../contracts/observed-effect.
 export { CommandRepetitionGuard, type CommandSubmission } from './command-repetition.ts';
 export { MotionReviewBook, MotionReviewGate, type MotionReview, type MotionAdmission } from './motion-review.ts';
 export { DecisionReviewBook, type DecisionReview, type DecisionRound } from './decision-review.ts';
+export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue, type IdleReadinessWakeOptions } from './idle-readiness-wake.ts';
 export * from './context-reading.ts';
 export * from './execution-reading.ts';
 export { runtimeExecutionState, type RuntimeExecutionState, type ExecutionIdentity } from './execution-state.ts';
@@ -103,6 +108,9 @@ export { planInventoryOrganization, inventoryOrganizationPlanView, planInventory
 export { PHOTOGRAPHY_DEFAULTS } from '../../core/photo-image.ts';
 
 export {attachProximityVoice, inspectVoiceWav, readNearbySpeaker} from '../proximity-voice.ts';
+export { MINECRAFT_CHAT_TOOL, minecraftCommunicationEvent, type MinecraftCommunicationEvent } from '../contracts/communication.ts';
+export { PROXIMITY_VOICE_TOOL, type GameVoiceReceipt } from '../../core/proximity-voice-lane.ts';
+export { SIMPLE_VOICE_CHAT_TOOL } from '../../core/simple-voice-chat-lane.ts';
 export {attachSimpleVoiceChat, parseVoicechatSecret, createOfficialOpusCodec, inspectVoiceWav as inspectSvcWav, SVC_COMPATIBILITY_VERSION} from '../simple-voice-chat.ts';
 
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing, NearbySpeakerOrigin} from '../proximity-voice.ts';

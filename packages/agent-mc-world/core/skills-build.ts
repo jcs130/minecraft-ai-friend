@@ -38,6 +38,7 @@ import {
   blockIdOf, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
 } from './blueprint.ts';
 import { skillExcavate } from './skills-dig.ts';
+import { findBorrowedWaterlineSupport } from './water-observation.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
   recordTemporaryScaffold, closeTemporaryScaffoldPlacement } from './temporary-scaffold.ts';
 
@@ -51,6 +52,16 @@ export const SURFACE_CLIMB_MS = 90_000;
 export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<string> {
   ctx.escape.active = true;
   const keep = new Upkeep(bot, ctx);
+  const waterline = findBorrowedWaterlineSupport(bot);
+  if (waterline) {
+    if (!(await keep.footing(waterline))) {
+      throw new SkillBlocked(`水线边没有实心落脚，${keep.why('footing')}；${surfaceStateText(bot)}`);
+    }
+    if (!(await stableDryFooting(bot, ctx))) {
+      throw new SkillBlocked(`已垫实 ${cellText(waterline)}，但没有确认站稳；${surfaceStateText(bot)}`);
+    }
+    return `已在水线边垫实 ${cellText(waterline)} 并站稳；${surfaceStateText(bot)}`;
+  }
   const deadline = Date.now() + SURFACE_CLIMB_MS;
   let climbed = 0;
   let paddedInSite = 0;
@@ -138,7 +149,7 @@ export function surfaceStateText(bot: Bot): string {
   return `out_of_liquid=${outOfLiquid},standing=${standing},sky_visible=${skyVisible},final_y=${finalY}`;
 }
 
-export async function stableDryFooting(bot: Bot, ctx: SkillContext): Promise<boolean> {
+export async function stableDryFooting(bot: Bot, ctx: Pick<SkillContext, 'aborted' | 'abortedBy'>): Promise<boolean> {
   // A shore waypoint can finish during the last landing tick, while isInWater
   // still describes the previous water cell. Wait for actual dry contact; do
   // not let that stale flag skip settlement or count a head above water as land.

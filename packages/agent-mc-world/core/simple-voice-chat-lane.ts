@@ -26,10 +26,18 @@ export interface SimpleVoiceChatConfig {
   transcriptionEndpoint?: string;
   publicChatArtifactUrl?: string;
 }
+export interface NearbyVoiceReply {
+  /** Stable ID of one authored reply, used for deduplication. */
+  id: string;
+  text: string;
+  speakerUuid: string;
+}
+
 export interface SimpleVoiceChatContext {
   bot: Parameters<typeof attachSimpleVoiceChat>[0];
   stillCurrent(): boolean;
   speaker?(uuid:string):VoiceSpeaker | undefined;
+  nearbySpeaker?(uuid: string, distance: number): boolean;
   deliver?(row:VoiceTranscript):void;
 }
 
@@ -61,12 +69,14 @@ export class SimpleVoiceChatLane {
     return result;
   }
   /** A single microphone stream serves captions, authored speech and file uploads. */
-  private upload(client:SimpleVoiceChatClient, wav:Buffer, options:Parameters<SimpleVoiceChatClient['upload']>[1]) {
+  private upload(client:SimpleVoiceChatClient, wav:Buffer, options:Parameters<SimpleVoiceChatClient['upload']>[1],
+      nearbyStillAvailable?: () => boolean) {
     const scope=this.context;
     this.performance.yieldToSpeech();
     return this.microphone(()=>{
       options?.signal?.throwIfAborted();
       if(this.client!==client || !scope?.stillCurrent()) throw Error('SVC_CONNECTION_CHANGED');
+      if (nearbyStillAvailable && !nearbyStillAvailable()) throw Error('SVC_NEARBY_SPEAKER_STALE');
       return client.upload(wav,options);
     });
   }
@@ -84,6 +94,29 @@ export class SimpleVoiceChatLane {
       send:(bytes,requestId,signal)=>this.upload(client,bytes,{requestId,signal}),
     } : null);
   }
+  nearbyReply(reply: NearbyVoiceReply) {
+    const cfg = this.options.config();
+    const client = this.client, context = this.context;
+    const nearbySpeaker = context?.nearbySpeaker;
+    if (!cfg.enabled || !cfg.publicChatArtifactUrl || !client || !context || !nearbySpeaker
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reply.speakerUuid)) return;
+    const uuid = reply.speakerUuid.toLowerCase();
+    const expiresAt = Date.now() + 15_000;
+    const current = () => {
+      if (Date.now() >= expiresAt || this.client !== client || !context.stillCurrent()) return false;
+      const state = client.state(uuid);
+      const distance = state.voiceChatDistance;
+      return state.udpAuthenticated && state.udpValidated && !state.ownPlayer?.groupId
+        && !state.listener?.disabled && !state.listener?.disconnected && !state.listener?.groupId
+        && typeof distance === 'number' && Number.isFinite(distance) && distance > 0
+        && nearbySpeaker(uuid, distance);
+    };
+    if (!current()) return;
+    return this.publicSpeech.enqueueNearby(reply, cfg.publicChatArtifactUrl, {
+      current,
+      send: (bytes, requestId, signal) => this.upload(client, bytes, { requestId, signal }, current),
+    });
+  }
   private hearing:SvcHearing | null=null;
   private client: SimpleVoiceChatClient | null = null;
   private context: SimpleVoiceChatContext | null = null;
@@ -93,7 +126,7 @@ export class SimpleVoiceChatLane {
     serverHost?: () => string;
     performanceReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     publicSpeechReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
-    blob: (handle: string) => { bytes: Uint8Array; mime?: string } | null;
+    blob: (handle: string) => VoiceBlob | null | Promise<VoiceBlob | null>;
     /** Optional host-provided Opus codec; otherwise the official SVC jar's Concentus is used. */
     opus?: () => SimpleVoiceChatOpus & { close?(): void };
     /** Optional resolver override (tests / hosts); defaults to public-DNS fallback. */
@@ -159,7 +192,8 @@ export class SimpleVoiceChatLane {
     const answer=(data:Record<string,unknown>)=>({text:'[mc_svc] '+JSON.stringify(data),data});
     if (action==='status' && args.listenerUuid!==undefined) return answer(this.listenerStatus(args.listenerUuid));
     if(action==='status' && typeof args.requestId==='string')
-      return answer({requestId:args.requestId,performance:this.performance.status(args.requestId)});
+      return answer({requestId:args.requestId,performance:this.performance.status(args.requestId),
+        publicSpeech:this.publicSpeech.receipt(args.requestId)});
     if(action==='cancel'){
       if(typeof args.requestId!=='string')throw Error('SVC_REQUEST_UUID_REQUIRED');
       const cancelRequested=this.performance.cancel(args.requestId);
@@ -173,7 +207,8 @@ export class SimpleVoiceChatLane {
       return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     if (action === 'status' || !action) {
-      const state = {...this.client.state(), hearing:this.hearing?.status()??null, performance:this.performance.status(typeof args.requestId==='string'?args.requestId:undefined)};
+      const state = {...this.client.state(), hearing:this.hearing?.status()??null, performance:this.performance.status(),
+        publicSpeech:this.publicSpeech.status()};
       return { text: `[mc_svc] 原生 SVC 协议 ${state.compatibilityVersion}；${state.connected ? '已拿到密钥并解析语音地址' : '尚未完成握手'}；UDP 认证回执：${state.udpAuthenticated ? '已收到' : '未收到'}；recipientHeard=unknown。sent 不等于听见。`, data: { ...state } as Record<string, unknown> };
     }
     if(action==='songs' || action==='perform'){
@@ -194,13 +229,18 @@ export class SimpleVoiceChatLane {
     }
     if (action === 'upload') {
       if (typeof args.audio_handle !== 'string' || !args.audio_handle) return { text: '[mc_svc] 需要 audio_handle 指向 PCM16 WAV。', data: { state: 'failed', reason: 'SVC_WAV_HANDLE_REQUIRED', recipientHeard: 'unknown' } as Record<string, unknown> };
-      const blob = this.options.blob(args.audio_handle);
+      const client = this.client, scope = this.context;
+      const blob = await this.options.blob(args.audio_handle);
+      signal?.throwIfAborted();
+      if (this.client !== client || !scope?.stillCurrent()) throw Error('SVC_CONNECTION_CHANGED');
       if (!blob || !/^audio\/(wav|x-wav|wave)$/.test(blob.mime ?? 'audio/wav')) return { text: '[mc_svc] audio_handle 必须是 PCM16 WAV blob。', data: { state: 'failed', reason: 'SVC_WAV_BLOB_REQUIRED', recipientHeard: 'unknown' } as Record<string, unknown> };
       const wav = Buffer.from(blob.bytes);
       inspectVoiceWav(wav);
-      const result = await this.upload(this.client, wav, { requestId: typeof args.requestId === 'string' ? args.requestId : randomUUID(), whisper: args.whisper === true, signal });
+      const result = await this.upload(client, wav, { requestId: typeof args.requestId === 'string' ? args.requestId : randomUUID(), whisper: args.whisper === true, signal });
       return { text: `[mc_svc] 状态 ${result.state}，recipientHeard=unknown。这不是听见证明。`, data: { ...result } as Record<string, unknown> };
     }
     return { text: '[mc_svc] 未知 action。支持 status、upload、songs、perform 和 cancel。', data: { state: 'failed', reason: 'SVC_ACTION_UNKNOWN', recipientHeard: 'unknown' } as Record<string, unknown> };
   }
 }
+
+export interface VoiceBlob { bytes: Uint8Array; mime?: string }

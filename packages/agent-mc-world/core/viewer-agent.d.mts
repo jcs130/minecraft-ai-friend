@@ -10,3 +10,7 @@ export function createViewerAgentBridge(bot: unknown, options?: {
   getFlightState?: () => unknown;
 }): ViewerAgentBridge;
 export function publishAgentActivity(bot: unknown, value: unknown): boolean;
+export function observeSentPackets(
+  client: { write(name: string, params?: Record<string, unknown>): void },
+  callback: (name: string, data: unknown) => void,
+): () => void;

@@ -5,6 +5,8 @@ import {headWaterObservation,waterAtPoint} from '../core/water-observation.ts';
 import {breathingReadout} from '../core/breathing.ts';
 import {headInWater} from '../core/terrain.ts';
 import {methodHarness} from './method-harness.ts';
+import { installBorrowedWaterNavigation, readBorrowedWaterStatus,
+  readBorrowedWetApproachPosition } from '../src/client/borrowed-navigation.ts';
 const rigs:ReturnType<typeof methodHarness>[]=[];
 afterEach(()=>rigs.splice(0).forEach(r=>r.close()));
 function pool(version='1.21.1'){
@@ -32,4 +34,35 @@ it('keeps unloaded coverage unknown at the fluid surface',()=>{
   expect(waterAtPoint(r.live,new Vec3(.5,65.5,.5))).toBe(true);
   expect(waterAtPoint(r.live,new Vec3(.5,65.95,.5))).toBeNull();
   r.live.blockAt=()=>null;expect(headWaterObservation(r.live).wet).toBeNull();
+});
+
+it('keeps edge immersion distinct from eye depth and from verified dry footing', () => {
+  const r = pool();
+  // The sampled centre is in air, while the body still overlaps the water on the adjacent edge.
+  r.live.entity.position = new Vec3(1.02, 64.3, .5);
+  r.live.entity.onGround = true;
+  Object.assign(r.live.entity, { isInWater: true });
+  expect(waterAtPoint(r.live, r.live.entity.position)).toBe(false);
+  expect(readBorrowedWaterStatus(r.live)).toMatchObject({
+    bodyWet: true, headWet: false, dryFooting: false, oxygenFresh: false, progressingSwim: false,
+  });
+  expect(readBorrowedWetApproachPosition(r.live)).toEqual(r.live.entity.position);
+  Object.assign(r.live.entity, { isInWater: false });
+  expect(readBorrowedWaterStatus(r.live)).toMatchObject({ bodyWet: false, headWet: false, dryFooting: true });
+  expect(readBorrowedWetApproachPosition(r.live)).toBeNull();
+});
+
+it('requires a current server air sample instead of treating an unchanged full bar as fresh', () => {
+  const r = pool();
+  const unbind = installBorrowedWaterNavigation(r.live);
+  try {
+    r.live.oxygenLevel = 20;
+    expect(readBorrowedWaterStatus(r.live)).toMatchObject({ oxygen: 20, oxygenFresh: false });
+    r.live.emit('breath');
+    const now = Date.now();
+    expect(readBorrowedWaterStatus(r.live, now)).toMatchObject({ oxygen: 20, oxygenFresh: true });
+    expect(readBorrowedWaterStatus(r.live, now + 2_001)).toMatchObject({ oxygen: 20, oxygenFresh: false });
+    r.live.emit('respawn');
+    expect(readBorrowedWaterStatus(r.live)).toMatchObject({ oxygen: 20, oxygenFresh: false });
+  } finally { unbind(); }
 });

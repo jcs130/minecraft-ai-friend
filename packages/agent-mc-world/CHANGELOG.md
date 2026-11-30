@@ -1,3 +1,31 @@
+## 0.5.7-rc.160-preview.190
+
+- Recognize grounded bodies hanging over a waterline. A requested surface action can restore footing with one confirmed placement through the existing placement policy.
+
+## 0.5.7-rc.160-preview.189
+
+- Recognize loaded cave air when choosing an emergency swim target. Check the full passage before selecting a breathing pocket or bank.
+- Carry confirmed connected-body mining cues to the browser, suppressing duplicate block sounds when the server sends its own cues.
+- Negotiate prevalidated Brotli or gzip responses for the two large viewer scripts, with the original script as an explicit fallback.
+
+## 0.5.7-rc.160-preview.188
+
+- Expose current water contact, measured eye depth, air freshness, and bounded swim progress for hosts attached to an existing Mineflayer body. Use the same contact evidence for wet interaction approaches and preserve actual footing on rescue.
+
+## 0.5.7-rc.160-preview.187
+
+- Admit short voice-only nearby replies through the borrowed native SVC connection after checking the speaker’s UUID, live position, visibility and native voice range. Track those replies separately from text deliveries. Recheck the speaker and connection before microphone admission.
+
+## 0.5.7-rc.160-preview.186
+
+- Allow hosts to configure the idle readiness cue intervals while preserving the default 90s initial cue, 180s retry, and two-cue limit.
+
+## 0.5.7-rc.160-preview.185
+
+- Set up a local catalogue of four credited CC0 blueprints. Adopt one using the existing blueprint validator and site survey.
+- Share bounded first-person image capture and the camp repair guide with connected hosts.
+- Stop rotating through containers after a stalled wet approach. Preserve any confirmed transfers and report how to resume from dry footing.
+
 ## 0.5.7-rc.160-preview.165
 
 Melee chase hands gaze to the pathfinder. Automatic switches between similar targets require confirmation, lateral search uses directional keys, and retreat favors a continuing safe direction when routes score similarly.

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { chatDeliveryMessage } from '../core/chat-delivery.ts';
+import { minecraftCommunicationEvent, type EventEnvelope } from '../src/contracts/index.ts';
 import { methodHarness } from './method-harness.ts';
 import { Executor, type ChatDispatchContext } from '../core/executor.ts';
 import type { Bot } from 'mineflayer';
@@ -25,6 +26,45 @@ it('separates public/vanilla private messages from commands and authentication',
   expect(chatDeliveryMessage('/tell Alex hello')).toEqual({ channel: 'private', to: 'Alex', text: 'hello' });
   for (const command of ['/login private-fixture', '/register private-fixture', '/mycli status', '/help', ''])
     expect(chatDeliveryMessage(command)).toBeNull();
+});
+
+it('sends the dedicated public and private chat without taking a held body queue', async () => {
+  const r = methodHarness('1.21.1');
+  try {
+    const tool = r.world.tools().find(t => t.name === 'mc_chat')!;
+    const ctx = { role: 'test', log: r.host.log, callId: 'chat-direct' };
+    const bridge = Reflect.get(r.world, 'bridge');
+    bridge.connectionState = { ready: false };
+    expect(await tool.handler({ text: '早上好' }, ctx)).toMatchObject({ failed: true,
+      meta: { chatDelivery: { status: 'rejected', dispatchStarted: false } } });
+    bridge.connectionState.ready = true;
+    const hold = r.exec.pauseForExternal('navigation owner');
+    const before = r.exec.status().hold;
+    expect(await tool.handler({ text: '早上好' }, ctx)).toMatchObject({ meta: { chatDelivery: { channel: 'public', callId: 'chat-direct' } } });
+    expect(await tool.handler({ text: '/help 是游戏命令', to: 'Alex' }, ctx)).toMatchObject({ meta: { chatDelivery: { channel: 'private', to: 'Alex' } } });
+    expect(await tool.handler({ text: '/say 不应该发送' }, ctx)).toMatchObject({ failed: true });
+    expect(await tool.handler({ text: 'hi', to: 'Alex another' }, ctx)).toMatchObject({ failed: true });
+    expect(r.said).toEqual(['早上好', '/msg Alex /help 是游戏命令']);
+    expect(r.exec.status().hold).toEqual(before);
+    r.exec.resumeAfterExternal(hold);
+  } finally { r.close(); }
+});
+
+it('relays nearby transcripts with identity and timing, and keeps transport receipts distinct', () => {
+  const event: EventEnvelope = { cursor: 1, type: 'minecraft.chat', ts: '2026-11-30T01:02:03Z', source: 'minecraft',
+    origin: 'external', senderKey: 'Alex', text: '[MC 附近语音] Alex: 你好', trigger: 'flush',
+    meta: { channel: 'nearby-voice', senderUuid: 'actor-id', utteranceId: 'voice-id', transcript: true,
+      chatBody: '你好', observedAt: '2026-11-30T01:02:01Z', deliveryWorldKey: 'realm:overworld', ignoreMe: 'not evidence' } };
+  expect(minecraftCommunicationEvent(event)).toMatchObject({ kind: 'incoming', trigger: 'flush', meta: {
+    senderUuid: 'actor-id', utteranceId: 'voice-id', transcript: true, chatBody: '你好', deliveryWorldKey: 'realm:overworld' } });
+  expect(minecraftCommunicationEvent(event)?.meta).not.toHaveProperty('ignoreMe');
+  for (const patch of [{ channel: 'system' }, { outgoing: true }, { direction: 'outgoing' }])
+    expect(minecraftCommunicationEvent({ ...event, meta: { ...event.meta, ...patch } })).toBeUndefined();
+  expect(minecraftCommunicationEvent({ ...event, contextDelivery: 'archive-only' })).toBeUndefined();
+  expect(minecraftCommunicationEvent({ ...event, type: 'minecraft.voice',
+    meta: { svcPublicSpeech: { requestId: 'same-voice-id', state: 'sent', recipientHeard: 'unknown' } } }))
+    .toMatchObject({ kind: 'voice-receipt', origin: 'internal', meta: { transport: 'simple-voice-chat',
+      receipt: { requestId: 'same-voice-id', state: 'sent', recipientHeard: 'unknown' } } });
 });
 
 it('keeps an unknown server default unknown and publishes adapter routing evidence without widening the send', async()=>{

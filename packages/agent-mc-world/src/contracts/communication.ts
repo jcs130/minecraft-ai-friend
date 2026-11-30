@@ -1,0 +1,49 @@
+import type { EventEnvelope, ToolDef } from './host.ts';
+
+export const MINECRAFT_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
+  name: 'mc_chat',
+  tags: ['speak'],
+  bodyControl: 'independent',
+  description: 'Send one game message while movement continues. Use {text} for the server default channel or {text,to} for a private reply to that player. Use SVC or nearby voice separately when needed. A text send does not prove the player read or heard it.',
+  parameters: { type: 'object', additionalProperties: false, required: ['text'], properties: {
+    text: { type: 'string', minLength: 1, maxLength: 256 },
+    to: { type: 'string', minLength: 1, maxLength: 16, description: 'Exact in-game account name for a private reply.' },
+  } },
+};
+
+export interface MinecraftCommunicationEvent {
+  kind: 'incoming' | 'text-sent' | 'voice-receipt';
+  ts: string;
+  origin: EventEnvelope['origin'];
+  senderKey?: string;
+  trigger?: EventEnvelope['trigger'];
+  text: string;
+  meta: Record<string, unknown>;
+}
+
+const incomingFields = [
+  'channel', 'uname', 'senderUuid', 'speakerOrigin', 'identityEvidence', 'chatBody', 'source',
+  'chatChannel', 'chatScope', 'chatRoutingSource', 'chatRadius', 'chatPolicyObservedAt',
+  'utteranceId', 'transcript', 'observedAt', 'sourceWorld', 'deliveryWorld', 'deliveryWorldKey',
+] as const;
+
+/** Project communication without promoting status, system broadcasts or outgoing echoes to player speech. */
+export function minecraftCommunicationEvent(event: EventEnvelope): MinecraftCommunicationEvent | undefined {
+  const { type, ts, origin, senderKey, text, meta = {} } = event;
+  if (type === 'minecraft.chat' && origin === 'external' && senderKey
+    && event.contextDelivery !== 'archive-only' && meta.channel !== 'system'
+    && meta.outgoing !== true && meta.direction !== 'outgoing') {
+    const evidence = Object.fromEntries(incomingFields.filter(field => Object.hasOwn(meta, field))
+      .map(field => [field, meta[field]]));
+    return { kind: 'incoming', ts, origin, senderKey, trigger: event.trigger, text, meta: evidence };
+  }
+  if (type === 'minecraft.chat.sent' && meta.chatDelivery)
+    return { kind: 'text-sent', ts, origin: 'internal', senderKey, text, meta: { chatDelivery: meta.chatDelivery } };
+  if (type !== 'minecraft.voice') return;
+  const receipt = meta.proximityVoice ?? meta.svcPublicSpeech ?? meta.svcPerformance;
+  if (!receipt || typeof receipt !== 'object') return;
+  const { audioProducerUrl: _producer, requestedText: _requestedText, fingerprint: _fingerprint, ...evidence } =
+    receipt as Record<string, unknown>;
+  return { kind: 'voice-receipt', ts, origin: 'internal', senderKey, text: '[Minecraft voice receipt]',
+    meta: { transport: meta.proximityVoice ? 'game-voice' : 'simple-voice-chat', receipt: evidence } };
+}

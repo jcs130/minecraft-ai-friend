@@ -121,6 +121,8 @@ The rc.77 candidate adds [bounded observations and trustworthy tool receipts](do
 ## Start small
 
 - [MCP setup and minimal calls](docs/mcp.md): configure one body, discover tools, connect explicitly and verify actual readiness.
+- [Standalone goal execution](docs/task-agent.md): give the core a goal and a model port, then let it run the observe–act–verify loop on one connected body.
+- Submit a known sequence through SDK `client.submitActionBatch({steps, queue:'append'}, {requestId})` or the mounted MCP `mc_do` tool. `needs:[1]` on step 2 requires step 1 to produce a successful result. Read the returned execution ID for the native terminal. The goal worker remains available for tasks that still need decisions.
 - [SDK and client](docs/minecraft-client.md); [login lifecycle](docs/server-auth-lifecycle.md).
 - [Progressive context reading](docs/context-reading.md): engine-free source previews and current-fact formatting through `agent-mc-world/context` (rc.72+), preserving source identities and uncertainty. This does not add MCP tools or start a connection.
 - [Bounded tool text and read progress](docs/tool-text-progress.md): immutable guide/query continuation with truthful model-visible offsets, and metadata-only repeated-read evidence guarded by registered work and pending admissions.

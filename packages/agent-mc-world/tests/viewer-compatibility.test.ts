@@ -3,9 +3,27 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
+import {get, type IncomingHttpHeaders} from 'node:http';
 import {runInNewContext} from 'node:vm';
+import {brotliDecompressSync, gunzipSync} from 'node:zlib';
 import {startModernViewer} from '../core/modern-viewer.ts';
 import {viewerBot,freeViewerPort} from './fixtures/viewer-bot.ts';
+
+function requestScript(url: string, encoding?: string): Promise<{
+  status: number | undefined;
+  headers: IncomingHttpHeaders;
+  body: Buffer;
+}> {
+  return new Promise((resolve, reject) => {
+    const headers = encoding === undefined ? {} : { 'accept-encoding': encoding };
+    get(url, { headers }, response => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject);
+  });
+}
 
 it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual registry and never controls or reconnects its body',async()=>{
   const root=await mkdtemp(join(tmpdir(),'mc-viewer-compat-'));
@@ -31,6 +49,36 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     expect(handle.resources).toEqual({mode:'compatible',requestedVersion:'1.21.4',assetVersion:'1.21.1'});
     const response=await fetch(handle.url+'/');expect(response.status).toBe(200);
     const html=await response.text();expect(html.indexOf('/viewer-runtime.js')).toBeLessThan(html.indexOf('/index.js'));
+    for (const script of ['/index.js', '/viewer-runtime.js']) {
+      const url = handle.url + script;
+      const [identity, brotli, duplicate, gzip] = await Promise.all([
+        requestScript(url),
+        requestScript(url, 'gzip, br'),
+        requestScript(url, 'br'),
+        requestScript(url, 'br;q=0.2, gzip;q=0.8'),
+      ]);
+      for (const variant of [identity, brotli, duplicate, gzip]) {
+        expect(variant.status).toBe(200);
+        expect(variant.headers.vary).toBe('Accept-Encoding');
+        expect(variant.headers['cache-control']).toBe('no-store');
+        expect(Number(variant.headers['content-length'])).toBe(variant.body.length);
+      }
+      expect(identity.headers['content-encoding']).toBeUndefined();
+      expect(brotli.headers['content-encoding']).toBe('br');
+      expect(duplicate.body).toEqual(brotli.body);
+      expect(gzip.headers['content-encoding']).toBe('gzip');
+      expect(brotliDecompressSync(brotli.body).equals(identity.body)).toBe(true);
+      expect(gunzipSync(gzip.body).equals(identity.body)).toBe(true);
+      if (script === '/index.js') {
+        expect(hash(identity.body.toString())).toBe(hash(client));
+        expect((await requestScript(handle.url + '/third/index.js', 'br;q=0, *;q=0.5')).headers['content-encoding']).toBe('gzip');
+        expect((await requestScript(url, 'br;q=0.5, identity;q=1')).headers['content-encoding']).toBeUndefined();
+        expect((await requestScript(url, '')).body).toEqual(identity.body);
+        const rejected = await requestScript(url, 'br;q=0, gzip;q=0, *;q=0');
+        expect(rejected.status).toBe(406);
+        expect(rejected.body.length).toBe(0);
+      }
+    }
     const scope:Record<string,any>={};
     runInNewContext(await (await fetch(handle.url+'/viewer-runtime.js')).text(),{globalThis:scope});
     expect(scope.__MC_VIEWER_REGISTRY__.data.version.minecraftVersion).toBe('1.21.4');

@@ -4,6 +4,7 @@ import { Vec3 } from 'vec3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { approachContainer, wetContainerApproach } from '../core/container-water-footing.ts';
 import { openNearbyContainer } from '../core/containers.ts';
+import { CRAFTING_STATION, ensureStation } from '../core/placement.ts';
 import { Aborted, SkillBlocked, type SkillContext } from '../core/skill-context.ts';
 import { skillStow, skillTake } from '../core/skills-container.ts';
 import { reachCell } from '../core/travel.ts';
@@ -18,17 +19,17 @@ const routeFailure = () => new SkillBlocked('measured ten seconds without progre
 const targets = [5, 6, 7].map(x => new Vec3(x, 64, 0));
 const ctx = { aborted: () => false } as SkillContext;
 
-function fixture() {
+function fixture(name = 'chest') {
   const entity = { position: new Vec3(0.25, 64.25, 0.5), onGround: false };
   const blockAt = vi.fn((p: Vec3) => {
     const loc = p.floored();
-    if (targets.some(target => target.equals(loc))) return { name: 'chest', position: loc };
+    if (targets.some(target => target.equals(loc))) return { name, position: loc };
     if (loc.y === 64 && loc.x < 4 && loc.z === 0) return { name: 'water', getProperties: () => ({ level: 0 }) };
     return { name: 'air' };
   });
   const openContainer = vi.fn();
   const bot = Object.assign(new EventEmitter(), { entity, blockAt, openContainer, currentWindow: null, game: { dimension: 'overworld' }, entities: {},
-    findBlocks: () => targets, registry: { blocksByName: { chest: { id: 12 } }, itemsByName: {} },
+    findBlocks: () => targets, registry: { blocksByName: { [name]: { id: 12 } }, itemsByName: {} },
     inventory: { items: () => [{ name: 'cobblestone', count: 1 }] } }) as unknown as Bot;
   return { bot, entity, blockAt, openContainer };
 }
@@ -46,6 +47,16 @@ describe('containers approached from water', () => {
     });
     expect(reachable).toHaveBeenCalledTimes(1);
     expect(openContainer).not.toHaveBeenCalled();
+  });
+
+  it('reports the wet footing once before cycling crafting stations', async () => {
+    const { bot } = fixture('crafting_table');
+    reachable.mockRejectedValue(routeFailure());
+    await expect(ensureStation(bot, CRAFTING_STATION, ctx)).rejects.toMatchObject({
+      message: expect.stringContaining('接近工作台时仍在同一处水中'),
+      decision: { reason: 'container-wet-approach', retryable: false },
+    });
+    expect(reachable).toHaveBeenCalledTimes(1);
   });
 
   it('passes through a reachable container in water and resumes the same target after moving to firm ground', async () => {

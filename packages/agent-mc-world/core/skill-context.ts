@@ -370,7 +370,9 @@ export class Yielded extends Aborted {
   }
 }
 
-export function checkAbort(ctx: SkillContext): void {
+export type BodyInputContext = Pick<SkillContext, 'aborted' | 'abortedBy' | 'diag'> & { taskId?: number };
+
+export function checkAbort(ctx: Pick<SkillContext, 'aborted' | 'abortedBy'>): void {
   if (ctx.aborted()) throw new Aborted(ctx.abortedBy?.() ?? null);
 }
 

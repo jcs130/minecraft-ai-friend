@@ -3,7 +3,7 @@ import { onConnectionEnd } from './connection-end.ts';
 /** Public, timestamped observations for agent-authored diving programs; no action policy. */
 import type { Bot } from 'mineflayer';
 import { randomUUID } from 'node:crypto';
-import { headWaterObservation, waterAtPoint } from './water-observation.ts';
+import { bodyWaterObservation, headWaterObservation } from './water-observation.ts';
 
 const sensors = new WeakMap<Bot, { id: string; oxygenAt: string | null; healthAt: string | null;
   lastHealth: number | null; healthLoss: number; healthRecovered: number; epoch: number; dispose(): void }>();
@@ -42,7 +42,7 @@ export function breathingReadout(bot: Bot, options: { attach?: boolean } = {}) {
   if (options.attach !== false) installBreathingReadings(bot);
   const position = bot.entity?.position, velocity = bot.entity?.velocity;
   const head = headWaterObservation(bot);
-  const feetWet = position ? waterAtPoint(bot, position) : null, headWet = head.wet;
+  const headWet = head.wet;
   const raw = typeof bot.oxygenLevel === 'number' && Number.isFinite(bot.oxygenLevel) ? bot.oxygenLevel : null;
   const xyz = (p: typeof position) => p ? { x: p.x, y: p.y, z: p.z } : null;
   return { sampledAt: new Date().toISOString(), source: 'mineflayer-client-observation' as const,
@@ -55,6 +55,6 @@ export function breathingReadout(bot: Bot, options: { attach?: boolean } = {}) {
     observationId: sensors.get(bot)?.id ?? null, observationEpoch: sensors.get(bot)?.epoch ?? null,
     healthLoss: sensors.get(bot)?.healthLoss ?? null, healthRecovered: sensors.get(bot)?.healthRecovered ?? null,
     headWet, eyeHeight: head.eyeHeight, eyeHeightSource: head.eyeHeightSource, eyePosition: head.eyePosition,
-    bodyWet: feetWet === true || headWet === true ? true : feetWet === null || headWet === null ? null : false,
+    bodyWet: bodyWaterObservation(bot, headWet),
     position: xyz(position), velocity: xyz(velocity) };
 }

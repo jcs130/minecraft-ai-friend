@@ -46,4 +46,26 @@ describe('SimpleVoiceChatLane server-pack gate', () => {
     await lane.stop();
     expect(lane.attached).toBe(false);
   });
+
+  it('does not upload an asynchronously resolved blob on a replacement body', async () => {
+    const first = fakeBot();
+    const next = fakeBot();
+    let gate = true;
+    let release!: () => void;
+    const blob = new Promise<null>(resolve => { release = () => resolve(null); });
+    const lane = new SimpleVoiceChatLane({
+      config: () => ({ enabled: true, officialJar: '', javaPath: '', compatibilityVersion: 20, bindHost: '127.0.0.1' }),
+      blob: () => blob, opus: fakeOpus,
+    });
+    try {
+      lane.sync({ bot: first.bot, stillCurrent: () => gate });
+      const sending = lane.call({ action: 'upload', audio_handle: 'fixture' });
+      gate = false;
+      lane.sync({ bot: next.bot, stillCurrent: () => true });
+      release();
+      await expect(sending).rejects.toThrow('SVC_CONNECTION_CHANGED');
+    } finally {
+      await lane.stop();
+    }
+  });
 });
