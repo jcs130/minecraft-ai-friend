@@ -9,7 +9,7 @@ import type { Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import {
-  Aborted, SkillBlocked, checkAbort, sleep, type RouteProbe, type SkillContext, type TargetDiag,
+  Aborted, SkillBlocked, checkAbort, sleep, type BodyInputContext, type RouteProbe, type SkillContext, type TargetDiag,
 } from './skill-context.ts';
 import { DIRECTION_ZH, WATER_BLOCKS, bearing, bodyInWater, headInWater } from './terrain.ts';
 import { cellText, dimensionOf, feetOf } from './cell-facts.ts';
@@ -610,7 +610,7 @@ export class Wedged extends Error {
  * 寻路卡住时只在已核实的干燥平地短程后退和侧移，不盲跳到崖边或未知地形。
  * 必须先撤寻路目标，避免寻路器逐 tick 覆盖控制键。
  */
-export async function unwedgeBody(bot: Bot, ctx: SkillContext): Promise<number> {
+export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<number> {
   bot.clearControlStates();
   const before = bot.entity.position.clone();
   let attempted = false;

@@ -3,7 +3,7 @@ import { onConnectionEnd } from './connection-end.ts';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { flightState, flyWithInput } from './flight.ts';
-import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
+import { SkillBlocked, checkAbort, sleep, type BodyInputContext, type SkillContext } from './skill-context.ts';
 import type { ControlKey, SkillCall } from './skills.ts';
 import { bodyInWater } from './terrain.ts';
 import { breathingReadout } from './breathing.ts';
@@ -110,7 +110,7 @@ export async function groundInputSequence<T>(bot:Bot,ctx:SkillContext,
   finally{cancel('精确路线控制结束');release();detach();bot.off('death',death);bot.off('respawn',respawn);bot.off('forcedMove',forced);}
 }
 
-export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: 'control' }>, ctx: SkillContext,
+export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: 'control' }>, ctx: BodyInputContext,
   options: { finishAtBank?: boolean } = {}): Promise<string> {
   checkAbort(ctx);
   if (!bot.entity?.position) throw new SkillBlocked('还没进入世界，不能直接控制');

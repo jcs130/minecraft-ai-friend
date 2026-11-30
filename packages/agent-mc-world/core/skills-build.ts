@@ -138,7 +138,7 @@ export function surfaceStateText(bot: Bot): string {
   return `out_of_liquid=${outOfLiquid},standing=${standing},sky_visible=${skyVisible},final_y=${finalY}`;
 }
 
-export async function stableDryFooting(bot: Bot, ctx: SkillContext): Promise<boolean> {
+export async function stableDryFooting(bot: Bot, ctx: Pick<SkillContext, 'aborted' | 'abortedBy'>): Promise<boolean> {
   // A shore waypoint can finish during the last landing tick, while isInWater
   // still describes the previous water cell. Wait for actual dry contact; do
   // not let that stale flag skip settlement or count a head above water as land.

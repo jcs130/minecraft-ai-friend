@@ -110,6 +110,8 @@ export {ProximityVoiceLane, PROXIMITY_VOICE_TOOL} from '../core/proximity-voice-
 export {SimpleVoiceChatLane, SIMPLE_VOICE_CHAT_TOOL} from '../core/simple-voice-chat-lane.ts';
 export type {SimpleVoiceChatConfig, SimpleVoiceChatContext, VoiceBlob} from '../core/simple-voice-chat-lane.ts';
 export { createBorrowedSimpleVoiceChat, type BorrowedSimpleVoiceChatOptions } from './client/borrowed-svc.ts';
+export { installBorrowedWaterNavigation, swimBorrowedBodyToBank, unwedgeBorrowedBody,
+  type BorrowedWaterNavigationOptions, type BorrowedBankRecoveryOptions, type BorrowedBankRecovery } from './client/borrowed-navigation.ts';
 export type { VoiceTranscript } from '../core/svc-hearing.ts';
 export type {ProximityVoiceConfig,ProximityVoiceContext,GameVoiceReceipt} from '../core/proximity-voice-lane.ts';
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing} from './proximity-voice.ts';

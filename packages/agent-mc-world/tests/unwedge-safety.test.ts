@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { unwedgeBody } from '../core/travel.ts';
 import { Aborted, type SkillContext } from '../core/skill-context.ts';
 import { methodHarness } from './method-harness.ts';
+import { unwedgeBorrowedBody } from '../src/client/borrowed-navigation.ts';
 
 const context = (aborted = () => false) => ({ aborted } as SkillContext);
 // The first real physics tick can clear onGround before the next tick settles it.
@@ -65,7 +66,7 @@ describe('unsticking uses supported ground and releases controls', () => {
       const from=r.bot.entity.position.clone(),used:string[]=[];
       const set=r.bot.setControlState.bind(r.bot);
       r.bot.setControlState=(k,v)=>{if(v&&k!=='sneak')used.push(k);set(k,v);};
-      expect(await unwedgeBody(r.bot as never,context())).toBeGreaterThan(.2);
+      expect(await unwedgeBorrowedBody(r.bot as never,context())).toBeGreaterThan(.2);
       expect(used).toEqual([key]);expect(r.bot.entity.position.y).toBe(64);
       const step=r.bot.entity.position.minus(from);expect(step.x*dx+step.z*dz).toBeGreaterThan(.2);
       expect(Object.values(r.keys).some(Boolean)).toBe(false);

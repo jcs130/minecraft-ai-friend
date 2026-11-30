@@ -2,7 +2,7 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { movementReadout, ownNativeControlInput, skillControl } from './skills-control.ts';
-import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
+import { checkAbort, sleep, SkillBlocked, type BodyInputContext } from './skill-context.ts';
 import { WATER_BLOCKS } from './terrain.ts';
 import { dropGoal } from './travel.ts';
 import { remainingWaterBreathingMs } from './status-effects.ts';
@@ -147,7 +147,7 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
 const WATER_EDGES = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]] as const;
 const BANK_EDGES = [...WATER_EDGES,[1,1,0],[-1,1,0],[0,1,1],[0,1,-1]] as const;
 
-export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;maxDurationMs?:number;dryRun?:boolean;seekBank?:boolean}, ctx:SkillContext,
+export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;maxDurationMs?:number;dryRun?:boolean;seekBank?:boolean}, ctx:BodyInputContext,
   initialPlan?: SwimPlan): Promise<string> {
   checkAbort(ctx);
   const reserve=call.reserveOxygen??6,started=Date.now(),deadline=started+(call.maxDurationMs??45000);
