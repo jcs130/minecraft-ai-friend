@@ -16,6 +16,7 @@ export type { AttackEvidence } from './contracts/attack-evidence.ts';
 export type { DeathEntityRef, MobDeathReceipt } from './contracts/mob-death.ts';
 export { MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_CONFIG_GROUP, MINECRAFT_DEFAULTS, MINECRAFT_PLAYER_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, type MinecraftConfigSection } from '../core/config.ts';
 export { setFlightExpiry } from '../core/flight.ts';
+export { readFallRecoverySurface, type FallRecoverySurface } from '../core/fall-recovery.ts';
 export type { QueueStatus } from '../core/executor.ts';
 export { corridorSafe, loadedSight } from '../core/idle-actions.ts';
 export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue } from './client/idle-readiness-wake.ts';

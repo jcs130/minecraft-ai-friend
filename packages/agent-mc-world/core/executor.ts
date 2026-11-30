@@ -18,6 +18,7 @@ import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { eyeObstruction } from './eye-obstruction.ts';
+import { readFallRecoverySurface } from './fall-recovery.ts';
 import { clearNavigationDrop, hasApprovedNavigationDrop } from './navigation-fall.ts';
 import type { Logger } from './support/host-contract.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
@@ -6655,28 +6656,6 @@ const DROWN_ROUTE_MAX_MS = 45_000;
 const WATER_TRAP_MS = 90_000;
 const WATER_TRAP_MOVE = 3;
 const FALL_SAFE_MOVE = 0.08;
-const FALL_UNSAFE_BLOCKS = new Set([
-  'cactus', 'sweet_berry_bush', 'wither_rose', 'powder_snow',
-  'campfire', 'soul_campfire', 'magma_block', 'fire', 'soul_fire', 'lava',
-]);
-
-function safeFallFooting(bot: Bot, allowWaterSurface = false): boolean {
-  if ((bot.health ?? 0) <= 0 || (!hasDryFooting(bot)
-    && !(allowWaterSurface && bodyInWater(bot) && !headInWater(bot)
-      && bot.blockAt(bot.entity.position.offset(0, 1, 0))?.boundingBox === 'empty'))) return false;
-  const touch = hazardTouch(bot);
-  if (touch.touching !== null || touch.onFire) return false;
-  const p = bot.entity.position;
-  for (let x = Math.floor(p.x - 0.31); x <= Math.floor(p.x + 0.31); x++) {
-    for (let z = Math.floor(p.z - 0.31); z <= Math.floor(p.z + 0.31); z++) {
-      for (let y = Math.floor(p.y - 0.05); y <= Math.floor(p.y + 1.79); y++) {
-        const block = blockAtCell(bot, { x, y, z });
-        if (block && FALL_UNSAFE_BLOCKS.has(block.name)) return false;
-      }
-    }
-  }
-  return true;
-}
 
 export class Reflexes {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -7028,7 +7007,7 @@ export class Reflexes {
   private resumeEnvironmentWhenSafe(bot: Bot): void {
     const token = this.environmentHold;
     if (token === null) return;
-    if (this.environmentOwnerKind !== null || !safeFallFooting(bot)) {
+    if (this.environmentOwnerKind !== null || readFallRecoverySurface(bot) !== 'dry') {
       this.environmentSafe = null;
       return;
     }
@@ -7067,7 +7046,7 @@ export class Reflexes {
 
   /**
    * 危险已经解除、但脚下永远不会干(开阔水域游着换气)时就地交还队列。
-   * 稳定落脚那条路要求 `safeFallFooting`,在水里恒假,只等它等于永久冻结。
+   * 普通环境恢复要求干地，在水里等待干地才交还队列会造成不断等待。
    */
   private releaseEnvironmentHoldNow(bot: Bot, why: string): void {
     const token = this.environmentHold;
@@ -7896,14 +7875,15 @@ export class Reflexes {
       && this.fall.fromY - y >= FALL_TASK_STOP_BLOCKS;
     if (!falling && !landedDeep) {
       if (this.fall?.stopped) {
-        if (this.environmentOwnerKind !== null || !safeFallFooting(bot, true)) {
+        const surface = this.environmentOwnerKind === null ? readFallRecoverySurface(bot) : null;
+        if (surface === null) {
           this.fall.safeSince = null;
           this.fall.safeAt = null;
           return;
         }
         const now = Date.now();
         const p = bot.entity.position;
-        const inWater = bodyInWater(bot);
+        const inWater = surface === 'water-surface';
         const moved = this.fall.safeAt === null
           ? Infinity
           : Math.hypot(p.x - this.fall.safeAt.x, p.y - this.fall.safeAt.y, p.z - this.fall.safeAt.z);
