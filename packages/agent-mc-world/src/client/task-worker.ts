@@ -1,6 +1,5 @@
-import type { MinecraftAgentClient } from './runtime.ts';
 import type { ToolDef } from './contracts.ts';
-import { runMinecraftTask, type MinecraftTaskOptions, type MinecraftTaskResult } from './task-agent.ts';
+import { runMinecraftTask, type MinecraftTaskBodyPort, type MinecraftTaskOptions, type MinecraftTaskResult } from './task-agent.ts';
 
 type TaskSnapshot = { id: string; run: string; status: 'running' | 'cancelling' | MinecraftTaskResult['status']; result: MinecraftTaskResult | null };
 
@@ -14,7 +13,7 @@ export class MinecraftTaskWorker {
     done: Promise<MinecraftTaskResult>;
   }>();
 
-  constructor(private readonly body: MinecraftAgentClient, private readonly options: MinecraftTaskOptions) {}
+  constructor(private readonly body: MinecraftTaskBodyPort, private readonly options: MinecraftTaskOptions) {}
 
   /** Require the caller's observed body run so a stale request cannot start a job after restart. */
   start(id: string, run: string, goal: string): TaskSnapshot {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger, runMinecraftTask } from '../src/client/index.ts';
+import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger, runMinecraftTask, type MinecraftTaskBodyPort } from '../src/client/index.ts';
 import { createMinecraftMcpServer } from '../src/mcp/server.ts';
 import type { World, WorldHost } from '../src/client/contracts.ts';
 import { methodHarness } from './method-harness.ts';
@@ -35,11 +35,25 @@ async function fixture() {
   } };
 }
 
-it('carries a rejected call back to the model and verifies the native effect without another inference', async () => {
+it('uses a standalone body port to verify the native effect without another inference', async () => {
   const { rig, client, close } = await fixture();
   try {
     const heading = Math.PI / 2;
-    const result = await runMinecraftTask(client, 'Turn left to yaw 90 degrees with no movement', {
+    const port: MinecraftTaskBodyPort = {
+      journal: { run: client.journal.run },
+      toolPrefix: client.toolPrefix,
+      executionState: client.executionState.bind(client),
+      status: client.status.bind(client),
+      tools: client.tools.bind(client),
+      refreshFacts: client.refreshFacts.bind(client),
+      currentFacts: client.currentFacts.bind(client),
+      call: client.call.bind(client),
+      task: client.task.bind(client),
+      events: client.events.bind(client),
+      pendingBarrier: client.pendingBarrier.bind(client),
+      acknowledgeBarrier: client.acknowledgeBarrier.bind(client),
+    };
+    const result = await runMinecraftTask(port, 'Turn left to yaw 90 degrees with no movement', {
       tools: ['mc_do'],
       decide: async ({ recent, tools, facts }) => {
         expect(tools.map(tool => tool.name)).toEqual(['mc_do']);

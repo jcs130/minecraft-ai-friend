@@ -226,8 +226,7 @@ import {
   spawnAt, type SpawnTarget, type Vec3like,
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
-import { chatDeliveryMessage } from './chat-delivery.ts';
-import { chatInputError } from './skills.ts';
+import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
 import { entityCustomName, tamedByMe, type FactEntity } from './animal-state.ts';
 import { observedEntityIdentity, observedEntityLabel, entityIdentityContext, entityIdentityOwnedBySelf, companionPresenceChange } from './entity-identity.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
@@ -2529,15 +2528,9 @@ export class MinecraftWorld implements World {
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
-        const text = typeof args.text === 'string' ? args.text.trim() : '';
-        const to = args.to;
-        if (!text || Object.keys(args).some(key => key !== 'text' && key !== 'to')
-          || (to === undefined ? text.startsWith('/') : typeof to !== 'string' || !/^[\p{L}\p{N}_.-]{1,16}$/u.test(to)))
-          return { text: '[mc_chat] 仅发送一条普通游戏消息；私聊请提供准确的游戏账号 to。', failed: true };
-        const line = to === undefined ? text : `/msg ${to} ${text}`;
-        const problem = chatInputError(line);
-        if (problem) return { text: problem, failed: true };
-        return this.sendPlayerChat('mc_chat', args, line, ctx.callId);
+        const chat = playerChatLine(args);
+        if ('error' in chat) return { text: chat.error, failed: true };
+        return this.sendPlayerChat('mc_chat', args, chat.line, ctx.callId);
       },
       mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },

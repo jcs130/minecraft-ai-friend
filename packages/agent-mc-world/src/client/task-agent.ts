@@ -2,7 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import type { ExecutionReceipt } from '../contracts/protocol.ts';
 import { capModelText, compactFacts, compactToolSchema } from './context-budget.ts';
+import type { ToolDef, ToolOutcome } from './contracts.ts';
+import type { RuntimeExecutionState } from './execution-state.ts';
 import type { MinecraftAgentClient } from './runtime.ts';
+
+/** One stable port per connected body. Its native queue owns admission and terminal receipts. */
+export interface MinecraftTaskBodyPort {
+  readonly journal: { readonly run: string };
+  readonly toolPrefix: string;
+  executionState(): Pick<RuntimeExecutionState,
+    'run' | 'generation' | 'phase' | 'activeCount' | 'detachedCount' | 'pendingCalls' | 'pendingTactics'>;
+  status(): { phase: string; connection: { ready: boolean } | null; latestCursor: number };
+  tools(): readonly Pick<ToolDef, 'name' | 'description' | 'parameters'>[];
+  refreshFacts(signal: AbortSignal): Promise<void>;
+  currentFacts(): ReturnType<MinecraftAgentClient['currentFacts']>;
+  call(name: string, args: Record<string, unknown>, options: { requestId: string; signal: AbortSignal }):
+    Promise<Pick<ToolOutcome, 'text' | 'failed' | 'execution'>>;
+  task(kind: ExecutionReceipt['kind'], id: string): ExecutionReceipt | null;
+  events(options: { run: string; after: number; waitMs: number }, signal: AbortSignal): Promise<{ nextCursor: number }>;
+  pendingBarrier(): string | null;
+  acknowledgeBarrier(requestId: string): void;
+}
 
 export type MinecraftTaskDecision =
   | { type: 'call'; tool: string; args: Record<string, unknown> }
@@ -31,8 +51,8 @@ export interface MinecraftTaskOptions {
   /** Optional goal predicate, checked after a native action terminal or a model completion claim. */
   verify?(evidence: {
     goal: string;
-    before: ReturnType<MinecraftAgentClient['currentFacts']>;
-    after: ReturnType<MinecraftAgentClient['currentFacts']>;
+    before: ReturnType<MinecraftTaskBodyPort['currentFacts']>;
+    after: ReturnType<MinecraftTaskBodyPort['currentFacts']>;
     steps: readonly MinecraftTaskStep[];
   }, signal: AbortSignal): boolean | Promise<boolean>;
   tools?: readonly string[];
@@ -50,7 +70,7 @@ export interface MinecraftTaskResult {
   steps: readonly MinecraftTaskStep[];
 }
 
-const running = new WeakSet<MinecraftAgentClient>();
+const running = new WeakSet<MinecraftTaskBodyPort>();
 
 async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   let listener: ReturnType<typeof addAbortListener> | undefined;
@@ -66,9 +86,9 @@ async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 const executionRef = ({ kind, id, phase, terminal }: ExecutionReceipt) => ({ kind, id, phase, terminal });
 
-/** Run one goal on an existing SDK body. The injected model makes decisions; this loop owns dispatch and reconciliation. */
+/** Run one goal on an existing body. The injected model makes decisions; this loop owns dispatch and reconciliation. */
 export async function runMinecraftTask(
-  client: MinecraftAgentClient,
+  client: MinecraftTaskBodyPort,
   goal: string,
   options: MinecraftTaskOptions,
 ): Promise<MinecraftTaskResult> {
