@@ -61,6 +61,10 @@ export type { JavaClientServices } from './client/java-memory.ts';
 export * from './contracts/java-client.ts';
 export { itemCustomName } from '../core/item-display.ts';
 export { observeSpatial, parseSpatialObservation, SPATIAL_QUERY_SCHEMA, SPATIAL_QUERY_EXAMPLE } from '../core/spatial-observation.ts';
+export { listBlueprintCatalog, selectBlueprintCatalog,
+  type BlueprintCatalogSummary, type BlueprintCatalogSelection, type BlueprintCatalogPlan } from '../core/blueprint-catalog.ts';
+export { createBorrowedVisual, type BorrowedVisual, type BorrowedVisualOptions, type BorrowedVisualContext,
+  type BorrowedVisualRequest, type BorrowedVisualResult, type BorrowedVisualReadout } from '../core/borrowed-visual.ts';
 export type { SpatialObserveInput } from '../core/spatial-observation.ts';
 export type { VoxelCursor } from '../core/voxel-query-contract.ts';
 export type { StepDecision } from '../core/step-decision.ts';

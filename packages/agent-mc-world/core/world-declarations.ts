@@ -28,7 +28,7 @@ import { TOOL_HELP_TOOL } from '../src/client/tool-help.ts';
 import { POLICY_DOC, POLICY_SCHEMA } from './policy.ts';
 import { GOAL_SLOTS } from './goal-board.ts';
 import { MAP_KINDS } from './landmarks.ts';
-import { BLUEPRINT_DOC } from './blueprint-submission.ts';
+import { BLUEPRINT_CATALOG_QUERY_MAX, BLUEPRINT_DOC } from './blueprint-submission.ts';
 export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.ts';
 
 
@@ -418,17 +418,31 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     // 没有 barrierAfter:save 的回执自己就说清了收没收下,没有另一份要复核的世界事实。
     name: 'mc_blueprint',
     tags: ['write'],
-    readOnlyCall: args => Object.keys(args).length === 0,
+    readOnlyCall: args => Object.keys(args).every(key => key === 'catalog'),
     description:
       'Design and hold Minecraft project blueprints: buildings, farms, mob systems, pits, redstone, '
       + 'and other functional structures. Submit a host-authored finished '
-      + 'design, inspect what is loaded, or drop one. A loaded blueprint is what mc_do build works from. '
+      + 'design, find or import a reference template, inspect what is loaded, or drop one. '
+      + 'A loaded blueprint is what mc_do build works from. '
       + 'Designs survive a world change; how far one is built does not.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,
       additionalProperties: false,
       properties: {
+        catalog: {
+          type: 'object',
+          description: '查询参考蓝图的尺寸、用料和来源。',
+          additionalProperties: false,
+          properties: { query: { type: 'string', maxLength: BLUEPRINT_CATALOG_QUERY_MAX } },
+        },
+        import_template: {
+          type: 'object',
+          description: '以新键装载参考蓝图，保留已有设计。导入不会施工。',
+          additionalProperties: false,
+          properties: { id: { type: 'string' }, key: { type: 'string' }, name: { type: 'string' } },
+          required: ['id', 'key'],
+        },
         save: {
           type: 'object',
           description: '交一份现成的设计(Palette 方案;分批加 append:true)。后台构思必须带任务说明里的 job_id。',
