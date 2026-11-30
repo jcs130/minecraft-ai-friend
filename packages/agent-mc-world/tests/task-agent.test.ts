@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger, runMinecraftTask } from '../src/client/index.ts';
@@ -148,6 +148,10 @@ it('exposes an opt-in asynchronous MCP goal with run-scoped deduplication and ca
     const run = client.status().run;
     const request = { id: 'same-goal', run, goal: 'Move to the stone step', action: 'start' };
     const tool = (args: Record<string, unknown>) => host.callTool({ name: 'mc_task_agent', arguments: args });
+    const ready = client.status();
+    vi.spyOn(client, 'status').mockReturnValueOnce({ ...ready, connection: { ready: false, phase: 'joining' } });
+    expect((await tool(request)).structuredContent).toMatchObject({ failed: true, text: expect.stringContaining('No task was created') });
+    expect(inference).toBe(0);
     expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'running', result: null } });
     expect((await tool(request)).structuredContent).toMatchObject({ data: { status: 'running' } });
     expect((await tool({ ...request, run: 'previous-runtime' })).isError).toBe(true);

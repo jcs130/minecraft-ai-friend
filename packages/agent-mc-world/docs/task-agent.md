@@ -33,6 +33,8 @@ The caller retains the body for the duration of the goal and should serialize ot
 
 Embedded MCP consumers can opt in with `createMinecraftMcpServer(body, version, { taskAgent: { decide, verify } })`. This adds `mc_task_agent` with `start`, `status` and `cancel`. Start accepts a plain goal. Supply a caller-assigned ID and body run when retrying. An identical retry observes the same job. Changing the goal under an existing ID or submitting a stale run is rejected. The outcome contains the original tool request IDs for inspecting detailed receipts. World integrations can use the same `createMinecraftTaskAgentTool` contract and relay the one settled result through the host event interface.
 
+Initial admission requires the core's ready state, which may arrive after the host mounts the World or the server logs a login. A request made earlier returns a retryable readiness error before creating a job, so the caller can keep the same ID.
+
 The worker's goal table lives in the runtime process. On process restart, reconcile the old native receipts before making a new goal decision. Cancellation signals the decision loop and preserves any known in-flight body receipt. Keep an application-level ticket if you need goal continuity across process restarts.
 
 Use `mc_knowledge` with `kind:"recipe"` and a target name to retrieve recipe and item identity on demand. Mineflayer's `mc_script` routine `craft_to_stock` plans intermediate production from the current registry, recipe definitions and inventory. For `craft`, a registered vanilla ID can be written in either bare or `minecraft:` form. Unknown identifiers require recovery through the recipe or item catalogue.

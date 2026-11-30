@@ -26,6 +26,10 @@ export class MinecraftTaskWorker {
       return structuredClone(existing.snapshot);
     }
     if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    const bodyStatus = this.body.status();
+    if (bodyStatus.phase !== 'started' || bodyStatus.connection?.ready !== true) {
+      throw new Error('Minecraft body is not ready. No task was created; retry the same ID after the connection is ready.');
+    }
     const controller = new AbortController();
     const signal = this.options.signal ? AbortSignal.any([controller.signal, this.options.signal]) : controller.signal;
     const snapshot: TaskSnapshot = { id, run, status: 'running', result: null };
