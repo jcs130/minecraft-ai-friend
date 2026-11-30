@@ -20,6 +20,27 @@ describe('IdleReadinessWakePolicy', () => {
     expect(tick(1_500_000)).toBeNull();
   });
 
+  it('can change both thresholds while preserving reset and one retry per idle period', () => {
+    const policy = new IdleReadinessWakePolicy({ initialIdleMs: 30_000, retryAfterCueMs: 45_000 });
+    const tick = (nowMs: number, busy = false) => policy.sample({ nowMs, ready: true, busy });
+
+    expect(tick(0)).toBeNull();
+    expect(tick(29_999)).toBeNull();
+    expect(tick(31_000)).toBe('initial');
+    expect(tick(75_999)).toBeNull();
+    expect(tick(76_000)).toBe('retry');
+    expect(tick(900_000)).toBeNull();
+    expect(tick(901_000, true)).toBeNull();
+    expect(tick(902_000)).toBeNull();
+    expect(tick(932_000)).toBe('initial');
+  });
+
+  it('rejects invalid threshold settings', () => {
+    expect(() => new IdleReadinessWakePolicy({ initialIdleMs: 0 })).toThrow(/initialIdleMs/);
+    expect(() => new IdleReadinessWakePolicy({ retryAfterCueMs: 1.5 })).toThrow(/retryAfterCueMs/);
+    expect(() => new IdleReadinessWakePolicy({ retryAfterCueMs: Infinity })).toThrow(/retryAfterCueMs/);
+  });
+
   it('counts the retry delay from actual emission after a skipped sample', () => {
     const policy = new IdleReadinessWakePolicy();
     const tick = (nowMs: number) => policy.sample({ nowMs, ready: true, busy: false });

@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.186
+
+- Allow hosts to configure the idle readiness cue intervals while preserving the default 90s initial cue, 180s retry, and two-cue limit.
+
 ## 0.5.7-rc.160-preview.185
 
 - Set up a local catalogue of four credited CC0 blueprints. Adopt one using the existing blueprint validator and site survey.
