@@ -42,10 +42,10 @@ describe('optional survival references', () => {
   });
   it('preserves all food guides, unique IDs, source-specific evidence and bounded paging', () => {
     const page = readMinecraftKnowledge({ kind: 'guide', limit: 10 }, '1.21.1') as any;
-    expect(page.total).toBe(9);
+    expect(page.total).toBe(10);
     expect(page.nextOffset).toBeNull();
-    expect(new Set(page.entries.map((e: any) => e.id)).size).toBe(9);
-    expect(page.entries.map((e: any) => e.id)).toEqual(expect.arrayContaining(['guide/food', 'guide/health', 'guide/cooking']));
+    expect(new Set(page.entries.map((e: any) => e.id)).size).toBe(10);
+    expect(page.entries.map((e: any) => e.id)).toEqual(expect.arrayContaining(['guide/food', 'guide/health', 'guide/cooking', 'guide/camp_repair']));
     expect(page.entries.every((e: any) => !('content' in e))).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(6500);
     expect(read('bed').entry.sources.some((s: any) => s.evidence.includes('dimension_type'))).toBe(true);
@@ -54,6 +54,12 @@ describe('optional survival references', () => {
     const bed = read('bed'); bed.entry.sources[0].url = 'changed'; bed.entry.content = 'changed';
     expect(read('bed').entry.sources[0].url).not.toBe('changed');
     expect(read('bed').entry.content).not.toBe('changed');
+  });
+  it('offers a camp repair procedure on the supported 1.21.11 body', () => {
+    const { entry, currentWorldVerified } = read('camp_repair', '1.21.11');
+    expect(entry.id).toBe('guide/camp_repair');
+    expect(entry.content).toContain('未加载的区域保留未知');
+    expect(currentWorldVerified).toBe(false);
   });
   it('keeps survival semantics out of legacy, unknown and approximate versions', () => {
     const page = readMinecraftKnowledge({ kind: 'guide', limit: 10 }, '1.20.6') as any;

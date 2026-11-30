@@ -56,6 +56,47 @@ describe('blueprint operation admission', () => {
     expect(parseBlueprintArgs({unload:'shelter'})).toEqual({kind:'unload',key:'shelter'});
     expect(MINECRAFT_TOOL_DECLS.find(tool=>tool.name==='mc_blueprint')?.parameters.additionalProperties).toBe(false);
   });
+  it('admits catalog search and template import as distinct operations', () => {
+    expect(parseBlueprintArgs({ catalog: { query: '桥' } })).toEqual({ kind: 'catalog', query: '桥' });
+    expect(parseBlueprintArgs({ import_template: { id: 'stone-bridge', key: 'my-bridge' } }))
+      .toEqual({ kind: 'import', id: 'stone-bridge', label: { key: 'my-bridge', name: null } });
+    for (const input of [
+      { catalog: null }, { catalog: { query: 'x'.repeat(161) } }, { catalog: { layers: [] } },
+      { import_template: { id: '../stone-bridge', key: 'my-bridge' } },
+      { import_template: { id: 'stone-bridge', key: 'my-bridge', at: [0, 64, 0] } },
+      { catalog: {}, import_template: { id: 'stone-bridge', key: 'my-bridge' } },
+    ]) expect(parseBlueprintArgs(input)).toHaveProperty('error');
+    const decl = MINECRAFT_TOOL_DECLS.find(tool => tool.name === 'mc_blueprint')!;
+    expect(decl.readOnlyCall?.({ catalog: { query: '桥' } })).toBe(true);
+    expect(decl.readOnlyCall?.({ import_template: { id: 'stone-bridge', key: 'my-bridge' } })).toBe(false);
+  });
+  it('discovers and imports a licensed template offline through the standard compiler without replacing saved plans', async () => {
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    const tool = world.tools().find(entry => entry.name === 'mc_blueprint')!;
+    const call = async (args: Record<string, unknown>) => {
+      const result = await tool.handler(args, { role: 'test' });
+      return typeof result === 'string' ? { text: result } : result;
+    };
+    const preview = await call({ catalog: { query: '桥' } });
+    expect(preview).toMatchObject({ meta: { blueprintCatalog: [{ id: 'stone-bridge', provenance: { license: 'CC0-1.0' } }] } });
+    expect(JSON.stringify(preview)).not.toContain('"layers"');
+    const imported = await call({ import_template: { id: 'stone-bridge', key: 'camp-bridge', name: '营地小桥' } });
+    expect(imported).toMatchObject({
+      text: expect.stringContaining('营地小桥'),
+      meta: { blueprintTemplate: { id: 'stone-bridge', key: 'camp-bridge', versionId: expect.any(String) } },
+    });
+    expect((await call({})).text).toContain('camp-bridge');
+    const duplicate = await call({ import_template: { id: 'cozy-cabin', key: 'camp-bridge' } });
+    expect(duplicate).toMatchObject({ failed: true });
+    expect((await call({})).text).toContain('营地小桥');
+    const draft = await call({
+      save: { key: 'in-progress', site_mode: 'new', size_xyz: [1, 2, 1],
+        palette: ['minecraft:stone'], layers: [[[0]]], append: true },
+    });
+    expect(draft).toMatchObject({ text: expect.stringContaining('还差 1 层') });
+    expect(await call({ import_template: { id: 'cozy-cabin', key: 'in-progress' } })).toMatchObject({ failed: true });
+    expect(await call({ import_template: { id: 'invalid-id', key: 'unknown' } })).toMatchObject({ failed: true });
+  });
   it('describes actual craft count units and does not advertise a hidden design model',()=>{
     const help=readSkillHelp({skill:'craft'});
     expect('text' in help && help.text).toContain('count 是本次要新增的产物个数');

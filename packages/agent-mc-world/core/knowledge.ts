@@ -48,6 +48,17 @@ function catalogue(version: string): Entry[] {
   const semanticSources = [...sources, { url: MOJANG_1211_SOURCE, version: VANILLA_KNOWLEDGE_VERSION, package: 'Mojang official client/mappings/data' }];
   const entries: Entry[] = [];
   const add = (kind: Kind, name: string, title: string, summary: string, detail: Entry['detail']) => entries.push({ id: `${kind}/${name}`, kind, title, summary, detail });
+  if (semantic || version === '1.21.11') add('guide', 'camp_repair', '整理营地、修补坑洞和通路 / camp repair, paths, holes and layout',
+    '从干地查看出入口、箱子、床和水边。先修一处有事实依据的危险或障碍，再核对通路。',
+    () => ({
+      content: [
+        '先在干地看。从入口辨认出口、床、箱子、立足面、作物与水边。体素表面可读布局、方向与高差；用小范围 sites 或 probe 查确切格。遮挡或未加载的区域保留未知；可从已验证可达的站位补看。',
+        '若有实景图片，比较走道是否可辨认、材料是否统一、屋顶轮廓是否协调。图片只能评价可见外观；坑深、支撑与可达性仍以实际方块和试走为准。',
+        '只处理自己可改营地中已确认的危险小坑或碍路的临时方块。先保留箱盖净空、床和耕地，别堵入口或水路。一次选定小片准确坐标；可试跑时先试跑，再用当前身体的放置或清理工具。未经核对的空格和外观推测不用于清除方块。',
+        '修完读回具体坐标，检查实际地面与净空。能安全走过再确认通路；保留仍受阻或缺材料的部分。只汇报证实的变化。',
+      ].join('\n'),
+      sources,
+    }));
   const nutrition = (name: string) => ({ foodPoints: name === 'ominous_bottle' ? 0 : data.foodsByName[name].foodPoints,
     saturation: name === 'ominous_bottle' ? 0 : data.foodsByName[name].saturation });
   if (semantic) for (const guide of VANILLA_GUIDES) add('guide', guide.name, guide.title, guide.content.slice(0, 160),
@@ -137,7 +148,7 @@ export function readMinecraftKnowledge(args: Record<string, unknown>, version: s
     + 'recipe variants page 4 at a time. Exact connected/configured Java version required. Java 1.21.1 food/cooking/health plus optional bed/night shelter/equipment/base/storage/farming guides and complete local item/block/food/crafting indexes. '
     + 'No model, network or embedding needed. For historical local/vector/remote experience use mc_memory.',
     examples: [{ action: 'search', query: '生肉 熟肉', limit: 3 }, { action: 'get', id: 'food/beef' },
-      ...['bed', 'night_shelter', 'equipment', 'base', 'storage', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` }))] };
+      ...['bed', 'night_shelter', 'equipment', 'base', 'camp_repair', 'storage', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` }))] };
   const entries = catalogue(version), offset = bounded(args.offset, 0, 100000, 'offset');
   if (action === 'get') {
     if (typeof args.id !== 'string' || !/^(guide|food|item|block|recipe)\/[a-z0-9_]+$/.test(args.id)) throw new Error('Invalid knowledge id');

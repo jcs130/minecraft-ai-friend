@@ -43,6 +43,7 @@ import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { withdrawStack } from './container-withdraw.ts';
 import { observedEntity } from './perception-sight.ts';
 import { enchantOnceConfirmed } from './enchantment-confirm.ts';
+import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
 import type { StepDecision } from './step-decision.ts';
 
 const { goals } = pathfinderPkg;
@@ -559,7 +560,8 @@ async function stowIntoOne(
     await show.openGap();
     chest = await openNearbyContainer(bot, target, ctx);
   } catch (err) {
-    if (err instanceof Aborted) throw err;
+    if (err instanceof Aborted || err instanceof ContainerWaterApproachBlocked
+      || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
     const why = zhErrorText((err as Error).message);
     rememberStorageAccessFailure(bot, target, why);
     throw new SkillBlocked(`${where}打不开:${why}`);
@@ -750,6 +752,7 @@ export async function skillStow(
   const ordered = call.at === undefined ? orderForStow(found, ctx, bot, item) : found;
   const lines: Array<{ ok: boolean; text: string }> = [];
   const opened: Cell[] = [];
+  let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let stored = 0;
   for (const target of ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT)) {
     if (stored >= want || invCount(bot, pred) === 0) break;
@@ -763,7 +766,13 @@ export async function skillStow(
     try {
       result = await stowIntoOne(bot, ctx, target, plan, show);
     } catch (err) {
-      if (!(err instanceof SkillBlocked)) throw err;
+      if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed') throw err;
+      if (err instanceof ContainerWaterApproachBlocked) {
+        if (stored === 0) throw err;
+        waterBlocked = err;
+        lines.push({ ok: false, text: err.message });
+        break;
+      }
       lines.push({ ok: false, text: err.message });
       continue;
     }
@@ -782,10 +791,14 @@ export async function skillStow(
   let text = lines.map((l) => l.text).join(';');
   if (lines.length > 1) {
     const left = Math.min(want - stored, invCount(bot, pred));
-    const tail = left > 0 ? `;还有${zhName(item)}×${left}没放下,本次候选箱子已试完` : '';
+    const tail = left > 0 ? `;还有${zhName(item)}×${left}没放下,${waterBlocked ? '已暂停继续找箱' : '本次候选箱子已试完'}` : '';
     text = `分 ${lines.length} 口箱子存,共存进${zhName(item)}×${stored}${tail}。${text}`;
   }
   if (!anyOk) throw new SkillBlocked(text || '附近没有当前可存物的容器');
+  if (waterBlocked) {
+    ctx.partial?.('已有存物回执，仍有未完成的存物；上岸后核对箱内和背包再继续');
+    ctx.recordDecision?.({ ...waterBlocked.decision, status: 'partial', unit: 'items', completed: null, remaining: null });
+  }
   const anchor = isSpawnAnchorBlock(item) ? anchorInHandNote(bot, ctx, [zhName(item)], '存走') : '';
   return `${text}${anchor}`;
 }
@@ -1087,7 +1100,7 @@ export async function skillTakeAt(
   ctx: SkillContext,
 ): Promise<string> {
   const cell = resolveAt(bot, call.at!);
-  await reachCell(bot, cell, ctx);
+  await approachContainer(bot, () => reachCell(bot, cell, ctx));
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);
@@ -1461,7 +1474,7 @@ export function findChestMinecarts(
 async function openChestMinecart(
   bot: Bot, cart: BotEntity, ctx: SkillContext,
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
-  await gotoGoal(bot, new goals.GoalNear(cart.position.x, cart.position.y, cart.position.z, 2), ctx);
+  await approachContainer(bot, () => gotoGoal(bot, new goals.GoalNear(cart.position.x, cart.position.y, cart.position.z, 2), ctx));
   checkAbort(ctx);
   if (!cart.isValid) throw new SkillBlocked('运输矿车不见了(被打碎或移出了视野)');
   return openWindowGuarded(bot, ctx, () => bot.openContainer(cart as never));
@@ -1481,6 +1494,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     ...orderForTake(found, ctx, bot, item), ...carts,
   ];
   const notes: string[] = [];
+  let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let got = 0;
   let unconfirmed = 0;
   /** 拿不出来是因为包满了:这一条决定结论句的主语,不能让"箱子里没取到"顶上去 */
@@ -1498,7 +1512,13 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         ? await openChestMinecart(bot, target.entity, ctx)
         : await openNearbyContainer(bot, target, ctx);
     } catch (err) {
-      if (err instanceof Aborted) throw err;
+      if (err instanceof Aborted || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
+      if (err instanceof ContainerWaterApproachBlocked) {
+        if (got === 0) throw err;
+        waterBlocked = err;
+        notes.push(err.message);
+        break;
+      }
       const why = zhErrorText((err as Error).message);
       rememberStorageAccessFailure(bot, target, why);
       notes.push(`${at} 打不开:${why}`);
@@ -1610,8 +1630,14 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     throw new SkillBlocked(`${lead}。${notes.join('；')}`);
   }
   // 差多少说多少:`取出了×4` 对一句「要 16 个」是半截事实,她会当成到齐了往下走
-  const short = got < count ? `(要 ${count} 个,${noRoom ? '背包满了,没处放' : '附近箱子里就取到这些'})` : '';
+  const short = got < count ? `(要 ${count} 个,${waterBlocked ? '已暂停继续找箱' : noRoom ? '背包满了,没处放' : '附近箱子里就取到这些'})` : '';
   const head = `从箱子取出了${zhName(item)}×${got}${short}`;
+  if (waterBlocked) {
+    const confirmed = got - unconfirmed;
+    ctx.partial?.('上岸后核对已经取出的数量，再补剩余物品');
+    ctx.recordDecision?.({ ...waterBlocked.decision, status: unconfirmed > 0 ? 'unknown' : 'partial', unit: 'items',
+      completed: confirmed, remaining: count - confirmed });
+  }
   if (unconfirmed > 0) {
     return `${head};其中 ${unconfirmed} 个服务端还没回灌确认。${notes.join('；')}`;
   }

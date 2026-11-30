@@ -121,6 +121,7 @@ import {
 } from './readouts.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
+import { listBlueprintCatalog, selectBlueprintCatalog } from './blueprint-catalog.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, acceptBlueprint, billForSteps, blueprintProgress,
   blueprintStepStateMatches, remainingPlacementBillSteps, renderBlueprintAdvisories,
@@ -3806,16 +3807,46 @@ export class MinecraftWorld implements World {
   protected setBlueprint(args: Record<string, unknown>): ToolOutcome {
     const op = parseBlueprintArgs(args);
     if ('error' in op) return { text: `[mc_blueprint 失败] ${op.error}`, failed: true };
+    if (op.kind === 'catalog') return this.blueprintCatalog(op.query);
     // 施工绑定是 realm 域的:取之前先对一次命名空间(她可能在连上之前就交了图)
     this.syncRealm();
     switch (op.kind) {
       case 'query': return { text: this.blueprintQuery() };
+      case 'import': return this.importBlueprintTemplate(op.id, op.label);
       case 'unload': return { text: this.blueprintUnload(op.key) };
       case 'save': return this.blueprintSave(op);
       case 'design': return { text: this.blueprintDesign(op), failed: true };
       case 'accept': return this.blueprintAccept(op);
       case 'reserveOverride': return this.blueprintReserveOverride(op);
     }
+  }
+
+  private blueprintCatalog(query?: string): ToolOutcome {
+    const rows = listBlueprintCatalog({ query });
+    const text = rows.length > 0 ? rows.map(row => [
+      `${row.id} · ${row.name} · ${row.sizeXYZ.join('×')} · ${row.blockCount} 格`,
+      `源方块 ${row.materialBlocks.map(({ block, count }) => `${block}×${count}`).join('、')}`,
+      `${row.caveat} ${row.provenance.author} · ${row.provenance.license} · ${row.provenance.sourceUrl}`,
+    ].join('\n')).join('\n\n') : '[mc_blueprint] 没有匹配的蓝图。省略 query 可以查看全部模板。';
+    return { text, meta: { blueprintCatalog: rows } };
+  }
+
+  private importBlueprintTemplate(id: string, label: BlueprintLabel): ToolOutcome {
+    const occupied = this.blueprints.get(label.key) || this.designInFlight?.key === label.key
+      || [...this.blueprintReadyDrafts.values(), ...this.blueprintStreams.values()].some(draft => draft.label.key === label.key);
+    if (occupied) return { text: '[mc_blueprint 失败] 该键已有设计或草稿，请选择新键。', failed: true };
+    const selection = selectBlueprintCatalog(id);
+    if (!selection) return { text: '[mc_blueprint 失败] 未找到该参考蓝图，请先查询 catalog。', failed: true };
+    const namedLabel = { ...label, name: label.name ?? selection.summary.name };
+    const prepared = this.blueprintPrepare(namedLabel, { ...selection.plan, ...namedLabel }, null);
+    if (!prepared.ok) return { text: prepared.receipt, failed: true };
+    const promoted = this.blueprintPromote(prepared.draft);
+    if (!promoted.ok) return { text: promoted.receipt, failed: true };
+    const { caveat, provenance } = selection.summary;
+    return {
+      text: `${promoted.receipt}\n模板来源 ${id} · ${provenance.license}。 ${caveat} 导入已完成，施工前先用 mc_scout 预演。`,
+      meta: { blueprintTemplate: { id, key: label.key, versionId: promoted.design.versionId, provenance } },
+    };
   }
 
   /** 三分账单的两栏库存:随身现读背包,在箱读容器账本(口径都是「上次看见」) */
