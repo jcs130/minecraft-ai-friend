@@ -35,6 +35,47 @@ async function fixture() {
   } };
 }
 
+it('executes a known dependent batch through SDK and MCP without asking the optional worker', async () => {
+  const { rig, client, close } = await fixture();
+  const decide = vi.fn(async () => { throw new Error('A known batch requires no worker inference'); });
+  const server = createMinecraftMcpServer(client, 'native-batch-test', { taskAgent: { decide } });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  const host = new Client({ name: 'outside-host', version: '1' });
+  try {
+    const first = await client.submitActionBatch({
+      steps: [{ skill: 'control', yawDeg: 90, durationMs: 50 },
+        { skill: 'control', yawDeg: 90, durationMs: 50, needs: [1] }],
+      queue: 'append',
+    }, { requestId: 'known-sdk-batch' });
+    expect(first.execution).toMatchObject({ kind: 'task', terminal: false, goalCompleted: false });
+    await expect.poll(() => client.task('task', first.execution!.id)).toMatchObject({
+      phase: 'completed', terminal: true, goalCompleted: false,
+    });
+    expect(Math.abs(rig.bot.entity.yaw)).toBeCloseTo(Math.PI);
+
+    await server.connect(left);
+    await host.connect(right);
+    const names = (await host.listTools()).tools.map(tool => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['mc_do', 'mc_task_agent']));
+    const second = await host.callTool({ name: 'mc_do', arguments: {
+      steps: [{ skill: 'control', yawDeg: -90, durationMs: 50 },
+        { skill: 'control', yawDeg: -90, durationMs: 50, needs: [1] }],
+      queue: 'append',
+    } });
+    const execution = second.structuredContent?.execution as { id: string };
+    expect(execution).toMatchObject({ kind: 'task', terminal: false, goalCompleted: false });
+    await expect.poll(() => client.task('task', execution.id)).toMatchObject({
+      phase: 'completed', terminal: true, goalCompleted: false,
+    });
+    expect(rig.bot.entity.yaw).toBeCloseTo(0);
+    expect(decide).not.toHaveBeenCalled();
+  } finally {
+    await host.close();
+    await server.close();
+    await close();
+  }
+});
+
 it('uses a standalone body port to verify the native effect without another inference', async () => {
   const { rig, client, close } = await fixture();
   try {

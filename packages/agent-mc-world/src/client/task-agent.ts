@@ -178,7 +178,9 @@ export async function runMinecraftTask(
       let after = client.status().latestCursor;
       const step: MinecraftTaskStep = { tool: decision.tool, requestId, returned: false };
       steps.push(step);
-      const reply = await client.call(decision.tool, decision.args, { requestId, signal });
+      const nativeQueue = decision.tool === `${client.toolPrefix}_do` || decision.tool === `${client.toolPrefix}_scout`;
+      const args = nativeQueue && decision.args.queue === undefined ? { ...decision.args, queue: 'append' } : decision.args;
+      const reply = await client.call(decision.tool, args, { requestId, signal });
       step.returned = true;
       step.failed = reply.failed === true;
       step.text = capModelText(reply.text, 3200);

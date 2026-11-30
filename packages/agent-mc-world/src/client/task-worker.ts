@@ -84,7 +84,7 @@ export class MinecraftTaskWorker {
 
 export const MINECRAFT_TASK_AGENT_TOOL = {
   name: 'mc_task_agent',
-  description: 'Give the connected Minecraft Agent an entire goal. Start returns immediately. Read status or cancel using the returned run and the same id. Completion means game evidence was verified; a model-only conclusion is reported.',
+  description: 'Start an open-ended goal that still needs decisions. For known actions use the mounted Minecraft action queue tool and submit the steps together. Start returns immediately. Read status or cancel with the same run and id. Completion requires game evidence.',
   tags: ['act'],
   parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: ['start', 'status', 'cancel'] },

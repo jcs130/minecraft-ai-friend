@@ -41,8 +41,14 @@ import { CommandRepetitionGuard } from './command-repetition.ts';
 import { MotionReviewGate } from './motion-review.ts';
 import {Harness2PracticeService,HARNESS2_PRACTICE_TOOL,type Harness2PracticeOptions} from '../learning/harness2-service.ts';
 import {parseProcedure} from '../../core/support/procedure.ts';
+import type { QueueMode, SkillCall } from '../../core/skills.ts';
 
 export type MinecraftPracticeOptions=Omit<Harness2PracticeOptions,'source'|'readMethod'|'stageCandidate'|'directory'> & {directory?:string};
+
+export interface MinecraftActionBatch {
+  steps: readonly [SkillCall, ...SkillCall[]];
+  queue?: QueueMode;
+}
 
 export interface MinecraftClientOptions {
   cfg: MinecraftClientConfig;
@@ -645,6 +651,14 @@ export class MinecraftAgentClient {
     return {readout:{protocol:'agent-mc-event-read/v1' as const,returnedCount:page.events.length,
       cursor:{after,nextCursor:page.nextCursor,latestCursor:page.latestCursor,gap:page.gap,hasMore:page.hasMore},
       execution:this.executionState()},...page};
+  }
+
+  /** Submit known steps to the native MC queue. Read the returned execution ID for a terminal. */
+  submitActionBatch(batch: MinecraftActionBatch, options: CallOptions = {}): Promise<ToolOutcome> {
+    return this.call(`${this.toolPrefix}_do`, {
+      steps: batch.steps,
+      ...(batch.queue === undefined ? {} : { queue: batch.queue }),
+    }, options);
   }
 
   async call(name: string, args: Record<string, unknown>, options: string | CallOptions = {}, legacySignal?: AbortSignal): Promise<ToolOutcome> {
