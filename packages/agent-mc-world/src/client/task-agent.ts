@@ -28,7 +28,7 @@ export interface MinecraftTaskInput {
 
 export interface MinecraftTaskOptions {
   decide(input: MinecraftTaskInput, signal: AbortSignal): Promise<MinecraftTaskDecision>;
-  /** Optional evidence check for the caller's success condition. */
+  /** Optional goal predicate, checked after a native action terminal or a model completion claim. */
   verify?(evidence: {
     before: ReturnType<MinecraftAgentClient['currentFacts']>;
     after: ReturnType<MinecraftAgentClient['currentFacts']>;
@@ -104,6 +104,16 @@ export async function runMinecraftTask(
     await abortable(client.refreshFacts(signal), signal);
     const before = client.currentFacts();
     let verificationFailed = false;
+    const verify = options.verify;
+    const verifyGoal = async () => {
+      await abortable(client.refreshFacts(signal), signal);
+      const verified = await abortable(Promise.resolve(verify!({
+        before, after: client.currentFacts(), steps: structuredClone(steps),
+      }, signal)), signal);
+      signal.throwIfAborted();
+      if (!sameBody()) throw new Error('Body connection changed during goal verification.');
+      return verified === true;
+    };
 
     for (let turn = 1; turn <= maxTurns; turn++) {
       if (!sameBody()) return result('interrupted', 'Body connection changed. Inspect the original request IDs.');
@@ -133,14 +143,8 @@ export async function runMinecraftTask(
 
       if (decision.type === 'blocked') return result('blocked', decision.summary);
       if (decision.type === 'finish') {
-        if (!options.verify) return result('reported', decision.summary);
-        await abortable(client.refreshFacts(signal), signal);
-        const verified = await abortable(Promise.resolve(options.verify({
-          before, after: client.currentFacts(), steps: structuredClone(steps),
-        }, signal)), signal);
-        signal.throwIfAborted();
-        if (!sameBody()) return result('interrupted', 'Body connection changed during goal verification.');
-        if (verified === true) return result('completed', decision.summary);
+        if (!verify) return result('reported', decision.summary);
+        if (await verifyGoal()) return result('completed', decision.summary);
         verificationFailed = true;
         continue;
       }
@@ -172,6 +176,9 @@ export async function runMinecraftTask(
         }
         const page = await client.events({ run: initial.run, after, waitMs: 1000 }, signal);
         after = page.nextCursor;
+      }
+      if (verify && kind !== 'observation' && await verifyGoal()) {
+        return result('completed', 'The requested goal was verified from game evidence.');
       }
     }
     return result('limit', 'Decision budget exhausted before the goal was verified.');

@@ -32,7 +32,7 @@ async function fixture() {
   } };
 }
 
-it('turns a goal into a real native action, carries a rejected call and terminal back to the model, then verifies the game effect', async () => {
+it('carries a rejected call back to the model and verifies the native effect without another inference', async () => {
   const { rig, client, close } = await fixture();
   try {
     const heading = Math.PI / 2;
@@ -49,12 +49,13 @@ it('turns a goal into a real native action, carries a rejected call and terminal
           expect(recent[0].failed).toBe(true);
           return { type: 'call', tool: 'mc_do', args: { steps: [{ skill: 'control', yawDeg: 90, durationMs: 50 }] } };
         }
-        expect(recent[1].execution).toMatchObject({ kind: 'task', phase: 'completed', terminal: true });
-        return { type: 'finish', summary: 'Turned to yaw 90 degrees' };
+        throw new Error('The verified action should end the task without another model call');
       },
-      verify: ({ steps }) => steps.at(-1)?.execution?.terminal === true
-        && Math.abs(rig.bot.entity.yaw - heading) < 0.01
-        && rig.bot.entity.position.distanceTo({ x: 0.5, y: 64, z: 0.5 }) < 0.01,
+      verify: ({ steps }) => {
+        expect(steps.at(-1)?.execution).toMatchObject({ kind: 'task', phase: 'completed', terminal: true });
+        return Math.abs(rig.bot.entity.yaw - heading) < 0.01
+          && rig.bot.entity.position.distanceTo({ x: 0.5, y: 64, z: 0.5 }) < 0.01;
+      },
       maxTurns: 3,
     });
     expect(result).toMatchObject({ status: 'completed' });

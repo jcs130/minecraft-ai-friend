@@ -23,7 +23,7 @@ const result = await runMinecraftTask(body, goal, {
 
 `body` is the existing, ready `MinecraftAgentClient`. A decision selects a mounted tool with `{type:'call', tool, args}`, reports an outcome with `{type:'finish', summary}`, or describes an obstacle with `{type:'blocked', summary}`. The optional tool allowlist can define the scope for a particular task. Use the mounted tool-help entry for exact arguments and the script entry for multistep programs.
 
-A model's finish returns `reported` when no verifier is configured. `completed` requires the verifier to accept the goal based on before/after facts and original receipt references. If the verifier declines, the next decision receives `verificationFailed`. Include both the relevant world state and its change in the predicate when the requested task requires both.
+A model's finish returns `reported` when no verifier is configured. The verifier checks the goal after a native action terminal and when the model claims completion. `completed` requires the predicate to accept the before/after facts and original receipt references. A verified action can therefore finish the goal immediately. If the verifier declines a model completion claim, the next decision receives `verificationFailed`. Include both the relevant world state and its change in the predicate when the requested task requires both.
 
 The caller retains the body for the duration of the goal and should serialize other body writers. Cancellation ends the decision loop. If the body may still be executing, use the returned request and execution IDs with `body.request()` and `body.task()` to reconcile it. A fresh goal invocation starts a new run of the goal, so reconcile an interrupted result before issuing it again.
 
