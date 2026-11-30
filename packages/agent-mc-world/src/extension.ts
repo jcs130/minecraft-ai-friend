@@ -122,6 +122,7 @@ export { installBorrowedWaterNavigation, readBorrowedWaterStatus, readBorrowedWe
   swimBorrowedBodyToBank, unwedgeBorrowedBody, type BorrowedWaterStatus,
   type BorrowedWaterNavigationOptions, type BorrowedBankRecoveryOptions, type BorrowedBankRecovery } from './client/borrowed-navigation.ts';
 export type { SwimBlockedSegment } from '../core/swim-route.ts';
+export { findWaterReflexBankCell, findWaterReflexBreathingCell } from '../core/water-reflex-route.ts';
 export type { VoiceTranscript } from '../core/svc-hearing.ts';
 export type {ProximityVoiceConfig,ProximityVoiceContext,GameVoiceReceipt} from '../core/proximity-voice-lane.ts';
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing} from './proximity-voice.ts';

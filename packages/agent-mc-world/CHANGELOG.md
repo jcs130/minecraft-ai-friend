@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.189
+
+- Recognize loaded cave air when choosing an emergency swim target. Check the full passage before selecting a breathing pocket or bank.
+- Carry confirmed connected-body mining cues to the browser, suppressing duplicate block sounds when the server sends its own cues.
+- Negotiate prevalidated Brotli or gzip responses for the two large viewer scripts, with the original script as an explicit fallback.
+
 ## 0.5.7-rc.160-preview.188
 
 - Expose current water contact, measured eye depth, air freshness, and bounded swim progress for hosts attached to an existing Mineflayer body. Use the same contact evidence for wet interaction approaches and preserve actual footing on rescue.

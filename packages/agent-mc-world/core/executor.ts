@@ -13,6 +13,7 @@ import type { Bot } from 'mineflayer';
 import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.ts';
 import { localHazardExit } from './hazard-exit.ts';
 import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
+import { findWaterReflexBankCell, findWaterReflexBreathingCell } from './water-reflex-route.ts';
 import { breathingReadout } from './breathing.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -8151,7 +8152,7 @@ export class Reflexes {
     this.lastDrownEscapeAt = now;
     const up = landSearchUp(bot);
     const excluded = (c: Cell): boolean => this.drownExcluded.has(cellKeyOf(c));
-    const breath = findBreathingCell(bot, BREATH_SEARCH_R, up, excluded);
+    const breath = findWaterReflexBreathingCell(bot, BREATH_SEARCH_R, up, excluded);
     if (breath) {
       this.opts.diag?.write({
         lane: 'reflex', event: 'drown-breath',
@@ -8165,7 +8166,7 @@ export class Reflexes {
       );
       return;
     }
-    const land = findNearbyAirColumn(bot, 12, up, excluded);
+    const land = findWaterReflexBankCell(bot, 12, up, excluded);
     if (land) this.waterTrap = null;
     else this.noteWaterTrap(bot, now);
     // 诊断区分朝岸移动与原地上浮,以检测横向位置没有进展的逃生循环。
@@ -8361,84 +8362,6 @@ const HURT_UNDERWATER_WINDOW_MS = 2_000;
 const SURFACED_CLEAR_MS = 3_000;
 const SUBMERGED_DIAG_MS = 2_000;
 
-/** 从自己这一列到目标列的水平直线上,y 这一层有没有实心方块;每半格采样,起止列的格由调用方验 */
-function rowClear(bot: Bot, from: Cell, toX: number, toZ: number, y: number): boolean {
-  const dx = toX - from.x;
-  const dz = toZ - from.z;
-  const steps = Math.ceil(Math.hypot(dx, dz) * 2);
-  for (let i = 1; i < steps; i += 1) {
-    const t = i / steps;
-    if (solidAt(bot, { x: Math.floor(from.x + 0.5 + dx * t), y, z: Math.floor(from.z + 0.5 + dz * t) })) return false;
-  }
-  return true;
-}
-
-/**
- * 登岸路线先沿当前列上浮到目标头高，再水平直行。
- * 上浮段检查头部经过的各格，水平段检查脚、头两层的实心阻隔。
- */
-function reachableFromWater(bot: Bot, me: Cell, to: Cell): boolean {
-  const headY = to.y + 1;
-  for (let y = Math.min(me.y + 1, headY); y <= Math.max(me.y + 1, headY); y += 1) {
-    if (solidAt(bot, { x: me.x, y, z: me.z })) return false;
-  }
-  return rowClear(bot, me, to.x, to.z, headY) && rowClear(bot, me, to.x, to.z, to.y);
-}
-
-/**
- * 同一水体里头顶是空气的水面格,按环由近及远;返回的是脚该到的那一格(头在它上方的空气里)。
- * 自己这一列头顶就通(按住跳就能换气)时返回 null。「同一水体」按头高那一层的直线全是水判。
- */
-function findBreathingCell(
-  bot: Bot, maxR: number, maxUp: number, excluded: (c: Cell) => boolean,
-): Cell | null {
-  const base = bot.entity.position.floored();
-  const me: Cell = { x: base.x, y: base.y, z: base.z };
-  /** 该列从头高往上第一格非水的 y;水一直到 maxUp 之外返回 null */
-  const surfaceOf = (dx: number, dz: number): number | null => {
-    for (let dy = 1; dy <= maxUp + 1; dy += 1) {
-      const b = bot.blockAt(base.offset(dx, dy, dz));
-      if (!b || !WATER_BLOCKS.has(b.name)) return dy === 1 ? null : base.y + dy;
-    }
-    return null;
-  };
-  const open = (y: number, dx: number, dz: number): boolean => {
-    const b = bot.blockAt(base.offset(dx, y - base.y, dz));
-    return b !== null && b.name === 'air';
-  };
-  const own = surfaceOf(0, 0);
-  if (own !== null && open(own, 0, 0)) return null;
-  for (let r = 1; r <= maxR; r += 1) {
-    for (let dx = -r; dx <= r; dx += 1) {
-      for (let dz = -r; dz <= r; dz += 1) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-        const y = surfaceOf(dx, dz);
-        if (y === null || !open(y, dx, dz)) continue;
-        const feet: Cell = { x: base.x + dx, y: y - 1, z: base.z + dz };
-        if (excluded(feet)) continue;
-        // 头高那一层直线全是水:隔着岸壁的另一片水过不了这一关
-        if (!rowClear(bot, me, feet.x, feet.z, me.y + 1)) continue;
-        return feet;
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * 寻找最近的可站立登岸点；脚下有支撑、脚头不在水中且路线无实心阻隔。
- * maxUp 由实测水柱确定，搜索从半径一格逐圈扩展；反射只取直线候选。
- */
-function findNearbyAirColumn(
-  bot: Bot, maxR = 12, maxUp = 3, excluded: (c: Cell) => boolean = () => false,
-): { x: number; y: number; z: number } | null {
-  const p = bot.entity.position.floored();
-  for (const cell of nearbyAirColumns(bot, maxR, maxUp, excluded)) {
-    if (reachableFromWater(bot, p, cell)) return cell;
-  }
-  return null;
-}
-
 function* nearbyAirColumns(
   bot: Bot, maxR: number, maxUp: number, excluded: (c: Cell) => boolean = () => false,
 ): Generator<Cell, void, unknown> {
@@ -8453,7 +8376,7 @@ function* nearbyAirColumns(
           const at = bot.blockAt(feet);
           const head = bot.blockAt(feet.offset(0, 1, 0));
           if (!below || !at || !head) continue;
-          if (below.boundingBox !== 'block' || at.name !== 'air' || head.name !== 'air') continue;
+          if (below.boundingBox !== 'block' || !['air', 'cave_air'].includes(at.name) || !['air', 'cave_air'].includes(head.name)) continue;
           const cell: Cell = { x: feet.x, y: feet.y, z: feet.z };
           // A dry cell is only a candidate. Explicit surface uses path search
           // so a wall on the straight ray must not hide a bank around a bend.
