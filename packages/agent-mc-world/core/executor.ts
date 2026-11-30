@@ -223,6 +223,7 @@ import {
   consumeHeldFood, craftItemDef, craftNeeds, equipNamed, missingCraftRecipeText, skillCraft, skillEat, skillEquip, smithingInputs,
   type CraftRecipeLike,
 } from './skills-craft.ts';
+import { registeredCraftItem } from './craft-product.ts';
 import { isKnownTarget, unknownUseTargetText } from './entity-facts.ts';
 import { inPlayerRound } from './sparring.ts';
 import { skillAttack } from './melee.ts';
@@ -3011,11 +3012,11 @@ export class Executor {
       if (step.skill === 'craft' && step.grid && step.item) {
         return `合成同时写了 item 和 grid；实际只会按 grid 摆，item 会被忽略。若要做${zhName(step.item)}，只写 item 走官方配方；若要试自摆配方，只写 grid。原队列保留`;
       }
-      if (bot && this.opts.precheck?.() !== false && step.skill === 'craft' && step.grid) {
-        const unknown = step.grid.flat().find(name => name && !bot.registry?.itemsByName?.[name]);
+      if (bot?.registry?.itemsByName && this.opts.precheck?.() !== false && step.skill === 'craft' && step.grid) {
+        const unknown = step.grid.flat().find(name => name && !registeredCraftItem(bot, name));
         if (unknown) return `${unknownCraftItemText(bot, unknown)}先核对 ID 再提交；原队列保留`;
       }
-      if (bot && this.opts.precheck?.() !== false && step.skill === 'craft' && !step.grid) {
+      if (bot?.registry?.itemsByName && this.opts.precheck?.() !== false && step.skill === 'craft' && !step.grid) {
         const def = craftItemDef(bot, step.item ?? '');
         if (!def) return `第 ${index + 1} 步${unknownCraftItemText(bot, step.item ?? '')}先核对 ID 再提交；原队列保留`;
         // Smithing has its own station path; tagged crafting can supply a
@@ -3055,7 +3056,9 @@ export class Executor {
       }
       const needed = new Map<string, number>();
       for (const name of first.grid.flat()) {
-        if (name) needed.set(name, (needed.get(name) ?? 0) + 1);
+        if (!name) continue;
+        const key = registeredCraftItem(bot, name)?.name ?? name;
+        needed.set(key, (needed.get(key) ?? 0) + 1);
       }
       const stock = playerInvIn(bot, bot.currentWindow).items();
       const countOf = (name: string) => stock.reduce((sum, item) => sum + (item.name === name ? item.count : 0), 0);
@@ -3067,7 +3070,7 @@ export class Executor {
     }
     const hit = precheckSteps(bot, [first], this.precheckDeps(bot))[0]?.note;
     if (hit?.level !== 'hard' || !['craft.short', 'craft.unknownItem'].includes(hit.rule)) return null;
-    const product = first.item ? bot.registry?.itemsByName?.[first.item] : null;
+    const product = first.item ? registeredCraftItem(bot, first.item) : null;
     if (!afterDiscard && product && invCountById(bot, product.id) >= first.count) return null;
     return `${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`;
   }

@@ -6,7 +6,7 @@ import { nativeFoodId } from './nutrition.ts';
  * 配方只认服务端给的那一份;吃喝与换装都等服务端回话再报。
  */
 import type { Bot } from 'mineflayer';
-import { craftItemDef } from './craft-product.ts';
+import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 export { craftItemDef } from './craft-product.ts';
 import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { type SkillCall } from './skills.ts';
@@ -73,7 +73,7 @@ export function recipeFromGrid(bot: Bot, grid: string[][]): CraftRecipeLike {
     for (let x = 0; x < width; x++) {
       const name = row[x] ?? '';
       if (!name) { cells.push(null); continue; }
-      const def = bot.registry.itemsByName[name];
+      const def = registeredCraftItem(bot, name);
       if (!def) throw new SkillBlocked(unknownCraftItemText(bot, name));
       cells.push({ id: def.id });
     }

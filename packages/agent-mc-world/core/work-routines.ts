@@ -158,12 +158,13 @@ const ROUTINES: WorkRoutine[] = [
     description: '从当前库存和版本配方推导中间材料，依次制作并核对净增量。count 是目标持有量。',
     conditions: ['缺原料先返回清单；不采集、不凭空补足，不自动重试失败的配方'],
     parameters: {type:'object',additionalProperties:false,properties:{...shared,
-      item:{type:'string',pattern:'^[a-z0-9_]+$',maxLength:80},count:{type:'integer',minimum:1,maximum:64}},
+      item:{type:'string',pattern:'^(?:minecraft:)?[a-z0-9_]+$',maxLength:80},count:{type:'integer',minimum:1,maximum:64}},
       required:['dimension','item','count']},
     code: "const ROUTINE_ID = 'craft_to_stock';\n" + COMMON + String.raw`
-const target = params.item, amount = params.count;
+const target = params.item.replace(/^minecraft:/, ''), amount = params.count;
 const initialStop = unsafe();
 if (initialStop) return finish(initialStop, [target]);
+if (!await bot.read('registry.itemsByName.' + target)) return finish('unknown_item_id', [params.item]);
 if ((before[target] || 0) >= amount) return finish(null, []);
 const plan = world.getDetailedCraftingPlan(bot, target, amount);
 if (!plan.ready) return {...finish(plan.limited ? 'recipe_search_limit' : 'missing_ingredients', [target]), missing:plan.missing};
