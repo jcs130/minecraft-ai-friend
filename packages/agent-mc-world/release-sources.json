@@ -25,6 +25,22 @@
       "1.21.5": "disabled-no-original-audio-pack",
       "26.1": "official-index-hash-verified-local-generated-overlay"
     },
+    "localVersionOverlays": [
+      {
+        "version": "1.21.11",
+        "distribution": "locally prepared; excluded from the public artifact",
+        "rendererUpstreamMerge": "33992c7fc7c128914fdc003e5c019fef35b76707",
+        "treeSha256": "317620e41b3905224993521a6128cc1c6fa2ad728929efb4af80f5ca070bed74",
+        "fileCount": 10731,
+        "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
+        "browserBundleSha256": "2701e5d613c9bd5699f05080010579b73acf4656bf2640ccdce29ed8473b23ef",
+        "mesherSha256": "67598e34c122a09f4736874bdeb5c6800f543a56fdc4e538604a928a6a11ed8e",
+        "viewerContentSha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
+        "fontManifestSha256": "8c965d846c0aa12448a113475ea566d79a73961475e93b2142ad6849cf74cf7d",
+        "audioManifestSha256": "b479dbb619f07606d0cbcc7c4cf930560c3fbb518123e9ee9601de191988c6f5",
+        "officialAudioIndexSha1": "2cad63b294a82994828491a126a38598833e7303"
+      }
+    ],
     "deferredAudioInput": {
       "package": "agent-mc-world@0.5.7-rc.85",
       "sha256": "8bb01430f2f8e9a8259df5f3105449bfdcc3b0c77a7fd8a46c33a72fa52b3936",

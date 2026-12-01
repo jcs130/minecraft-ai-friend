@@ -68,3 +68,23 @@ it('propagates cancellation instead of reporting it as a failed placement', asyn
   await expect(skillBuild(r.bot, { skill: 'build', anchors: [[0, 96, 0]], material: 'dirt' }, r.ctx)).rejects.toBe(abort);
   expect(r.bot.placeBlock).not.toHaveBeenCalled();
 });
+
+it.each(['throws-before-write', 'socket-closed', 'unrelated-face'] as const)(
+  'does not attribute %s to a sent placement or server refusal', async mode => {
+    const r = rig();
+    r.set(new Vec3(1, 69, 0), 'dirt');
+    const client = Object.assign(new EventEmitter(), { write: vi.fn(), serializer: { writable: mode !== 'socket-closed' } });
+    Object.assign(r.bot, { _client: client });
+    vi.mocked(r.bot.placeBlock).mockImplementation(async () => {
+      if (mode !== 'throws-before-write') {
+        client.write('block_place', { location: new Vec3(1, 69, 0), direction: mode === 'unrelated-face' ? 0 : 1, hand: 0 });
+      }
+      throw new Error('Native place call did not establish the target block');
+    });
+    const error = await skillBuild(r.bot, { skill: 'build', anchors: [[1, 70, 0]], material: 'dirt', face: 'up' }, r.ctx)
+      .catch(e => e);
+    expect(error).toMatchObject({ source: 'local' });
+    expect(error.message).toContain('未观察到目标放置发包');
+    expect(error.message).not.toContain('已发送放置');
+  },
+);

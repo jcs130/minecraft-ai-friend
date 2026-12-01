@@ -88,7 +88,7 @@ export type BlueprintOp =
 const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'patch'] as const;
 
 /** `{}` 查询已装载的图纸。每次只受理一个顶层操作。 */
-export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp | { error: string } {
+export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = false): BlueprintOp | { error: string } {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return { error: 'mc_blueprint 要一个对象;仅 {} 是查询。' };
   if (Object.keys(args).some(key => !BLUEPRINT_OPERATIONS.some(op => op === key))) {
     return { error: 'mc_blueprint 不接受 action/op 等未知顶层字段。查询用 {};交稿用 {save:{key,site_mode,size_xyz,palette,layers}}。先查 mc_tool_help 的真实 schema;未保存、未设计或施工。' };
@@ -99,7 +99,7 @@ export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp |
     return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
   }
   const which = given[0];
-  if (which === 'design') return { error: 'Design belongs to the host. Submit {save:{key,site_mode,size_xyz,palette,layers}}; no model request or background task was started.' };
+  if (which === 'design' && !allowDesign) return { error: 'No background design service is connected. Submit {save:{key,site_mode,size_xyz,palette,layers}}.' };
   if (which === 'unload') {
     const key = typeof args.unload === 'string' ? args.unload.trim() : '';
     if (!key) return { error: 'unload 要一个蓝图键(字符串)' };
@@ -138,6 +138,13 @@ export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp |
   } catch (e) {
     const err = e as { path?: string; reason?: string; message?: string };
     return { error: `${which}.${err.path ?? '?'}: ${err.reason ?? err.message ?? '写法不对'}` };
+  }
+  if (which === 'design') {
+    if (Object.keys(body).some(key => !['key', 'name', 'brief'].includes(key))
+      || typeof body.brief !== 'string' || !body.brief.trim() || body.brief.length > 4000) {
+      return { error: 'design 要 key、最多 4000 字的 brief 及可选 name。' };
+    }
+    return { kind: 'design', key: label.key, name: label.name ?? null, brief: body.brief.trim() };
   }
   if (which === 'import_template') {
     if (Object.keys(body).some(key => key !== 'id' && key !== 'key' && key !== 'name')) {
@@ -219,6 +226,7 @@ export interface BlueprintReadyDraft extends BlueprintVersionIdentity {
 export interface BlueprintDesignJob {
   id: string;
   key: string;
+  name?: string;
   at: number;
   baseVersionId: string | null;
   baseGeneration: number;

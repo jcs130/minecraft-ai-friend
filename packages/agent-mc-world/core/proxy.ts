@@ -63,7 +63,7 @@ const INIT_TIMEOUT_MS = 30_000;
 const STARTUP_FIELDS = [
   ...SERVER_PROFILE_FIELDS, 'provider', 'profilesFolder', 'javaClient',
   'autoReconnect', 'keepAliveTimeoutMs', 'viewDistance', 'deathRespawnDelayMs',
-  'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId',
+  'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId', 'viewerSpeechSourceId',
 ] as const;
 const STARTUP_NESTED_FIELDS = {
   knowledge: ['server'],
@@ -104,6 +104,7 @@ export class MinecraftWorldProxy implements World {
   private stoppingPromise: Promise<void> | null = null;
   private nextReqId = 1;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly hostModelRequests = new Map<number, AbortController>();
   private declCache: Pick<WorldConsoleDecl, 'lamps' | 'badges' | 'links'> = {};
   private storageCache: StorageStat[] = [];
   private requestFactsCache: WorldRequestFacts | null = null;
@@ -387,6 +388,8 @@ export class MinecraftWorldProxy implements World {
         init: {
           timezone: this.opts.timezone ?? SYSTEM_TIMEZONE,
           botName: this.opts.botName ?? 'bot',
+          hostCapabilities: { sceneReview: !!this.host?.reviewMinecraftScene, blueprintDesign: !!this.host?.designMinecraftBlueprint,
+            chatDraft: !!this.host?.draftMinecraftChat },
           dataDir: this.opts.dataDir ?? null,
           // Executable admission predicates stay in the parent tool table.
           // The child imports its own engine module; init carries data only.
@@ -427,6 +430,8 @@ export class MinecraftWorldProxy implements World {
   }
 
   private onExit(code: number | null, signal?: string | null): void {
+    for (const request of this.hostModelRequests.values()) request.abort();
+    this.hostModelRequests.clear();
     const wasStopping = this.stopping;
     this.teardownChild();
     if (wasStopping) return;
@@ -496,6 +501,7 @@ export class MinecraftWorldProxy implements World {
       void this.onHostRequest(msg.id, msg.req);
       return;
     }
+    if (msg.t === 'hcancel') { this.hostModelRequests.get(msg.id)?.abort(); return; }
     this.onNote(msg.note);
   }
 
@@ -512,11 +518,25 @@ export class MinecraftWorldProxy implements World {
         value = await host.pushEvent({ ...req.evt, blobs: decodeBlobs(req.evt.blobs) }, req.opts);
       } else if (req.kind === 'drain') {
         value = await host.drainPendingEvents((e) => e.source === this.id);
-
+      } else {
+        const request = new AbortController();
+        this.hostModelRequests.set(id, request);
+        try {
+          if (req.kind === 'scene-review' && host.reviewMinecraftScene) {
+            value = await host.reviewMinecraftScene(req.review, request.signal);
+          } else if (req.kind === 'blueprint-design' && host.designMinecraftBlueprint) {
+            value = await host.designMinecraftBlueprint(req.request, request.signal);
+          } else if (req.kind === 'chat-draft' && host.draftMinecraftChat) {
+            value = await host.draftMinecraftChat(req.input, request.signal);
+          } else throw new Error('Minecraft model service is unavailable');
+          request.signal.throwIfAborted();
+        } finally {
+          if (this.hostModelRequests.get(id) === request) this.hostModelRequests.delete(id);
+        }
       }
-      child?.send({ t: 'hrep', id, ok: true, value });
+      if (child?.connected) child.send({ t: 'hrep', id, ok: true, value });
     } catch (err) {
-      child?.send({ t: 'hrep', id, ok: false, error: err instanceof Error ? err.message : String(err) });
+      if (child?.connected) child.send({ t: 'hrep', id, ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   }
 

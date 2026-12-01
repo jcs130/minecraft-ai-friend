@@ -1,6 +1,6 @@
 {
   "name": "agent-mc-world",
-  "version": "0.5.7-rc.160-preview.200",
+  "version": "0.5.7-rc.160-preview.201",
   "type": "module",
   "description": "Independent Mineflayer execution client for Agents, with MCP, SDK and optional server capability packs",
   "repository": {
@@ -213,6 +213,7 @@
     "client-neoforge",
     "src/extension.ts",
     "scripts/prepare-viewer.mjs",
+    "scripts/local-viewer-overlay.mjs",
     "src/tactics.ts",
     "src/decisions",
     "src/motor",

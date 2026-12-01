@@ -52,3 +52,20 @@ resource template and running preparation again.
 Resources keep their original provenance and applicable rights. MIT covers this
 project's code; it does not relicense Mojang content or third-party assets. Public
 original BGM retains its accompanying provenance manifest.
+
+## Local version overlays
+
+An engine-only release can use an exact viewer prepared separately on the machine
+that runs it. Set `viewerAssetsDir` to the prepared root containing
+`versions/<java-version>/`. Keep that root when updating the engine.
+
+To verify the recorded Java 1.21.11 overlay before loading an updated engine:
+
+```sh
+node scripts/local-viewer-overlay.mjs 1.21.11 /path/to/viewer-root/versions/1.21.11
+```
+
+The verifier checks the full directory hash against the local overlay entry in
+`release-sources.json` and validates the emitted browser and mesher against
+`viewer-client.json`. The public engine release contains the verification inputs,
+while the locally prepared resource files stay in the operator's viewer root.

@@ -15,6 +15,7 @@ export interface EngineInit {
   detachedStorageOpeners?: import('./world.ts').MinecraftWorldOptions['detachedStorageOpeners'];
   timezone: string;
   botName: string;
+  hostCapabilities?: { sceneReview: boolean; blueprintDesign: boolean; chatDraft: boolean };
   /** 账本目录 data/;null = 只在内存 */
   dataDir: string | null;
   extension?: Omit<NonNullable<import('./world.ts').MinecraftWorldOptions['extension']>, 'tools'> & {
@@ -109,6 +110,9 @@ export type HostRequest =
       requestFacts?: WorldRequestFacts | null;
     }
   | { kind: 'drain' }
+  | { kind: 'scene-review'; review: import('../src/contracts/host.ts').MinecraftSceneReview }
+  | { kind: 'blueprint-design'; request: import('../src/contracts/host.ts').BlueprintDesignRequest }
+  | { kind: 'chat-draft'; input: { instruction: string; payload: string } }
 ;
 
 export type MainToChild =
@@ -119,4 +123,5 @@ export type MainToChild =
 export type ChildToMain =
   | { t: 'rep'; id: number; ok: boolean; value?: unknown; error?: string; requestFacts?: WorldRequestFacts | null }
   | { t: 'hreq'; id: number; req: HostRequest }
+  | { t: 'hcancel'; id: number }
   | { t: 'note'; note: EngineNote };

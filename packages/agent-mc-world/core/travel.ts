@@ -1204,7 +1204,8 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
     `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}`,
-    [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled' : undefined,
+    [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled'
+      : s.wedged ? 'control-no-progress' : undefined,
   );
 }
 

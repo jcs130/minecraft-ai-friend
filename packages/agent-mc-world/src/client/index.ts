@@ -8,6 +8,8 @@ export { MinecraftAgentClient, type MinecraftActionBatch, type MinecraftClientOp
 export * from './task-agent.ts';
 export { MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, createMinecraftTaskAgentTool } from './task-worker.ts';
 export { createResponsesTaskDecider, type MinecraftTaskResponsesOptions } from './task-model.ts';
+export { createMinecraftSceneModel, type MinecraftSceneModelOptions } from './scene-model.ts';
+export { createMinecraftChatModel, type MinecraftChatModelOptions } from './game-chat-model.ts';
 export type { CharacterBodyKind, CharacterBodyRequest, MineflayerHandoffPort } from './body-handoff.ts';
 export { NumenClientWorld, type NumenBodyFacts, type NumenBodyPort } from './numen-client.ts';
 export type { NumenBattlefieldSample } from './numen-battlefield.ts';

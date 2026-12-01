@@ -56,6 +56,9 @@ export interface MinecraftClientOptions {
   timezone?: string;
   agentName?: string;
   modelFacts?: ModelFacts;
+  reviewScene?: WorldHost['reviewMinecraftScene'];
+  cognition?: WorldHost['designMinecraftBlueprint'];
+  draftChat?: WorldHost['draftMinecraftChat'];
   decisions?: WorldHost['decisions'];
   /** Host-owned model and dedicated practice body. No experiment runs until mc_practice start. */
   practice?:MinecraftPracticeOptions;
@@ -89,6 +92,7 @@ export type MinecraftEventObserver = (event: EventEnvelope, facts: () => WorldRe
 
 export type ClientEnvironment = World & {
   sendHandoffWitness?(playerUuid:string,channel:string,nonce:string):Promise<void>;
+  publishAgentActivity?(value: unknown): void;
   requestFacts?(): unknown;
   refreshFacts?(signal: AbortSignal): Promise<void>;
   connectionReadiness?(): { ready: boolean; phase: string; disconnectStopsBody?: boolean } | null;
@@ -96,6 +100,8 @@ export type ClientEnvironment = World & {
 
 /** The caller owns reasoning, personal memory and wakeups. The client owns game receipts and an optional game notebook. */
 export class MinecraftAgentClient {
+  /** Read-only activity projection for spectators. Never submits game actions. */
+  publishAgentActivity(value: unknown): void { this.world.publishAgentActivity?.(value); }
   /** Inspect a durable original request, including across reconnects; never resubmit it. */
   request(requestId: string) { return this.requests.inspect(requestId); }
   readonly journal: AgentJournal;
@@ -163,6 +169,9 @@ export class MinecraftAgentClient {
       store: this.journal.store,
       blob: handle => this.journal.blob(handle) ?? options.resolveBlob?.(handle) ?? null,
       modelFacts: options.modelFacts ?? { model: () => '', accepts: () => false, contextWindow: () => undefined },
+      reviewMinecraftScene: options.reviewScene,
+      designMinecraftBlueprint: options.cognition,
+      draftMinecraftChat: options.draftChat,
       decisions: options.decisions,
       recallGameLessons: query=>this.learning.recall(query),
       reportUsage: (usage, metadata) => appendFileSync(join(options.dataDir, 'usage.jsonl'), JSON.stringify({
@@ -665,7 +674,8 @@ export class MinecraftAgentClient {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
     const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution } = typeof options === 'string' ? { requestId: options } : options;
-    const outOfTurn = turnId === undefined && ['chat', 'voice', 'svc'].some(suffix => name === this.toolPrefix + '_' + suffix);
+    const outOfTurn = turnId === undefined && ['chat', 'voice', 'svc', 'blueprint_submit', 'analyze', 'review_view']
+      .some(suffix => name === this.toolPrefix + '_' + suffix);
     const gate = this.options.bodyGate;
     if (gate && !gate.expose(name) && (typeof options === 'string' || options.bodyKey !== gate.key))
       throw new Error(`Tool ${name} is reserved for the body owner (exclusive body control); use the harness instead.`);
