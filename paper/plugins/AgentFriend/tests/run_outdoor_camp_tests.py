@@ -232,7 +232,8 @@ class SiteDungeonManager {
   record Relic(int x,int y,int z){}static Map<String,Relic> relics=new HashMap<>();static Relic at(String id){return relics.get(id);}
   static ItemStack create(Relic r,int mode,java.util.Random random){return new ItemStack(Material.IRON_SWORD,1);}
  }
- static class Station {final List<Integer> button;Station(int x,int y,int z){button=List.of(x,y,z);}List<Integer> button(){return button;}}
+ static class Station {final List<Integer> button;Station(int x,int y,int z){button=List.of(x,y,z);}List<Integer> button(){return button;}
+  boolean contains(int x,int y,int z){return button.equals(List.of(x,y,z));}}
  static class Block {
   final World w;final int x,y,z;Material type=Material.STONE_BUTTON;
   Block(World w,int x,int y,int z){this.w=w;this.x=x;this.y=y;this.z=z;}World getWorld(){return w;}
@@ -257,7 +258,7 @@ class SiteDungeonManager {
   void drop(String run,Location at,List<ItemStack> rewards){dropped++;deliveredRun=run;dropPoint=at;loot=rewards;}
   __APPEND__
  }
- static final String ROOT="site-dungeons";static final int PARTY_LIMIT=40,HISTORY_LIMIT=1024,MAX_FAILURES=3;static final long TIMEOUT_MS=1800000;
+ static final String ROOT="site-dungeons";static final int PARTY_LIMIT=40,HISTORY_LIMIT=1024,MAX_FAILURES=3;static final long REJOIN_MS=300000,TIMEOUT_MS=1800000;
  static final Map<String,Object> BOSS_SKILLS=Map.of();
  Map<String,Run> runs=new LinkedHashMap<>();Map<String,Site> sites=new LinkedHashMap<>();Set<UUID> campVisits=new HashSet<>(),passages=new HashSet<>();Set<String> blockedCheckpoints=new HashSet<>();
  Map<String,Set<UUID>> waveVisits=new HashMap<>();Map<String,BossBar> campBars=new HashMap<>();Map<String,Station> stations=new HashMap<>();
@@ -508,6 +509,9 @@ def main():
     inputs = {name: (root / f'src/org/afuhome/agentfriend/{name}.java').read_bytes()
               for name in ('SiteDungeonManager', 'CampOutpost', 'EncounterDesign', 'SiteRewardPolicy')}
     source = inputs['SiteDungeonManager'].decode('utf8')
+    has_rejoin_window = 'private record RejoinWindow(' in source
+    if has_rejoin_window:
+        inputs['DungeonReturnWindow'] = (root / 'src/org/afuhome/agentfriend/DungeonReturnWindow.java').read_bytes()
     outpost = inputs['CampOutpost'].decode('utf8')
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'source-hashes.json').write_text(json.dumps({
@@ -530,17 +534,26 @@ def main():
     ]
     records = [method(source, signature) for signature in [
         'private record Room(', 'private record Site(', 'private enum Mode {', 'private static final class Run {']]
+    java = args.output / 'SiteDungeonManager.java'
+    java_sources = [str(java)]
+    if has_rejoin_window:
+        records.append(method(source, 'private record RejoinWindow('))
+        signatures.extend(['private Location checkpoint(Run r)', 'private boolean atStation(Site site,Location at)',
+                           'private boolean belowEncounter(Site site,Location at)', 'private boolean bossRoom(Run r,Location at)',
+                           'private void openRejoinWindow(Run r,long now)', 'private boolean rejoinArea(Run r,Location at)'])
+        window = args.output / 'DungeonReturnWindow.java'
+        window.write_text(inputs['DungeonReturnWindow'].decode('utf8').split('\n', 1)[1], encoding='utf8')
+        java_sources.append(str(window))
     generated = TEMPLATE.replace('__RECORDS__', '\n'.join(records)).replace(
         '__METHODS__', '\n'.join(method(source, signature) for signature in signatures)).replace(
         '__APPEND__', method(outpost, 'static ItemStack[] append(ItemStack[] before,List<ItemStack> items)')).replace(
         '__DESIGN_METHODS__', '\n'.join(method(inputs['EncounterDesign'].decode('utf8'), s) for s in [
             'static List<DungeonWaveCatalog.Enemy> enemies(', 'static List<DungeonWaveCatalog.Enemy> pressure('])).replace(
         '__REWARD_STATUS__', method(inputs['SiteRewardPolicy'].decode('utf8'), 'static String status('))
-    java = args.output / 'SiteDungeonManager.java'
     java.write_text(generated, encoding='utf8')
     suffix = '.exe' if os.name == 'nt' else ''
     subprocess.run([str(args.jdk / 'bin' / ('javac' + suffix)), '-J-Dfile.encoding=UTF-8', '--release', '21', '-encoding', 'UTF-8',
-                    '-d', str(args.output), str(java)], check=True)
+                    '-d', str(args.output), *java_sources], check=True)
     subprocess.run([str(args.jdk / 'bin' / ('java' + suffix)), '-Dfile.encoding=UTF-8',
                     '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '-Duser.language=en', '-Duser.country=US',
                     '-cp', str(args.output), 'SiteDungeonManager'], check=True)
