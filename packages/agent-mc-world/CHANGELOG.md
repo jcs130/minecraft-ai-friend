@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.205
+
+- Show the active Minecraft server's public join address and port on the Web viewer, including with independently installed viewer resources. Clear it on disconnect and omit it in clean captures.
+- Keep internal transport addresses private. The active server profile can declare a public alias or turn off address display.
+
 ## 0.5.7-rc.160-preview.204
 
 - Use native furnace properties and paired furnace/inventory evidence to verify deposits. Report slot conflicts and partial deposits with observed quantities.
