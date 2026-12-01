@@ -28,3 +28,9 @@ uses the 26.1 major feature-table key while keeping 26.2 data and version
 predicates. These two local plugin adaptations work when an SDK consumer has
 already imported the ordinary Mineflayer stack. The dependency implementations
 remain the official packages.
+
+The npm distribution omits the byte-identical historical data copies named in
+`minecraft-data/minecraft-data/data/pc/26.2/.npmignore`. The checkout retains
+them for comparison. The active `overlay/pc/26.2` and the distinct historical
+`protocol.json` remain in both layouts. Release verification checks that each
+excluded file still matches its canonical overlay copy.
