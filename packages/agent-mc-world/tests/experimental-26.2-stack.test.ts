@@ -79,8 +79,6 @@ it('selects the experimental stack only for 26.2, including auto after a 776 pin
   const official = await resolveJavaProtocolStack({ requestedVersion: '26.1', host: 'mc.example.test', port: 25565 });
   expect(official.kind).toBe('official');
   expect(official.experimental).toBe(false);
-  const loopbackAuto = await resolveJavaProtocolStack({ requestedVersion: 'auto', host: '127.0.0.1', port: 25565 });
-  expect(loopbackAuto.kind).toBe('official');
   const reservedAuto = await resolveJavaProtocolStack({ requestedVersion: 'auto', host: 'example.test', port: 25565 });
   expect(reservedAuto.kind).toBe('official');
   expect(reservedAuto.experimental).toBe(false);
@@ -97,7 +95,33 @@ it('selects the experimental stack only for 26.2, including auto after a 776 pin
     port: 25565,
     ping: async () => ({ name: 'Paper 1.21.1', protocol: 767 }),
   });
-  expect(remoteOld.kind).toBe('official');
+  expect(remoteOld).toMatchObject({ kind: 'official', protocol: 767, minecraftVersion: '1.21.1' });
+});
+
+it('uses the reported number instead of a conflicting banner or a version range', async () => {
+  const resolveReported = (name: string, protocol: number) => resolveJavaProtocolStack({
+    requestedVersion: 'auto', host: 'fixture.invalid', port: 25565, ping: async () => ({ name, protocol }),
+  });
+  await expect(resolveReported('Paper 26.2', 774))
+    .resolves.toMatchObject({ kind: 'official', protocol: 774, minecraftVersion: '1.21.11' });
+  await expect(resolveReported('Velocity 1.20.6-26.2', 766))
+    .resolves.toMatchObject({ kind: 'official', protocol: 766, minecraftVersion: '1.20.6' });
+  await expect(resolveReported('Paper 26.1.2', 775))
+    .resolves.toMatchObject({ kind: 'official', protocol: 775, minecraftVersion: '26.1' });
+  await expect(resolveReported('Paper 1.21', 767))
+    .resolves.toMatchObject({ kind: 'official', protocol: 767, minecraftVersion: '1.21' });
+  await expect(resolveReported('Paper 26.2', 9999))
+    .rejects.toMatchObject({ code: 'MINECRAFT_JAVA_PROTOCOL_UNSUPPORTED', protocol: 9999 });
+  await expect(resolveReported('Paper 26.2', -1))
+    .rejects.toMatchObject({ code: 'MINECRAFT_JAVA_PROTOCOL_UNSUPPORTED', protocol: null });
+  await expect(resolveReported('Vanilla 1.7.10', 5))
+    .rejects.toMatchObject({ code: 'MINECRAFT_JAVA_PROTOCOL_UNSUPPORTED', protocol: 5 });
+});
+
+it('uses an explicitly pinned version without running any status probe', async () => {
+  await expect(resolveJavaProtocolStack({ requestedVersion: '1.21.11', host: '127.0.0.1', port: 25565,
+    ping: async () => { throw new Error('explicit pin attempted a status probe'); },
+  })).resolves.toMatchObject({ kind: 'official', protocol: 774, minecraftVersion: '1.21.11' });
 });
 
 it('resolves the locked vendor tree from the package root', () => {
@@ -157,4 +181,46 @@ it('selects the experimental stack after a retried auto ping reports protocol 77
   expect(calls).toBe(2);
   expect(stack.kind).toBe(EXPERIMENTAL_26_2_STACK);
   expect(stack.experimental).toBe(true);
+  expect(stack.endpoint).toEqual({ host: '203.0.113.40', port: 7562, fakeHost: 'mc.kkwmc.cn', source: 'system-srv' });
+});
+
+it('uses and returns the same pinned, virtual-host route that answered status', async () => {
+  const probes: string[] = [];
+  const stack = await resolveJavaProtocolStack({
+    requestedVersion: 'auto', host: 'mc.example.test', port: 24500, handshakeHost: 'virtual.example.test',
+    pinnedAddresses: ['198.18.0.1', '203.0.113.40', '203.0.113.41'],
+    statusPing: async target => {
+      probes.push(`${target.host}:${target.port}/${target.handshakeHost}`);
+      if (target.host.endsWith('.40')) throw new Error('first pin unavailable');
+      return { name: 'Paper 1.21.11', protocol: 774 };
+    },
+  });
+  expect(probes).toEqual(['203.0.113.40:24500/virtual.example.test', '203.0.113.41:24500/virtual.example.test']);
+  expect(stack.endpoint).toEqual({ host: '203.0.113.41', port: 24500, fakeHost: 'virtual.example.test', source: 'pinned' });
+});
+
+it('falls back from unavailable pins to the configured SRV route, without trying other codecs', async () => {
+  const probes: string[] = [];
+  const options = {
+    requestedVersion: 'auto', host: 'mc.kkwmc.cn', port: 25565, publicDnsFallback: false,
+    pinnedAddresses: ['203.0.113.41'], lookup: probeLookup, connectTimeoutMs: 2_000,
+  };
+  const stack = await resolveJavaProtocolStack({
+    ...options,
+    statusPing: async target => {
+      probes.push(`${target.host}:${target.port}`);
+      expect(target.timeoutMs).toBe(2_000);
+      if (target.host.endsWith('.41')) throw new Error('pin unavailable');
+      return { protocol: 774 };
+    },
+  });
+  expect(probes).toEqual(['203.0.113.41:25565', '203.0.113.40:7562']);
+  expect(stack.endpoint).toEqual({ host: '203.0.113.40', port: 7562, fakeHost: 'mc.kkwmc.cn', source: 'system-srv' });
+
+  let attempts = 0;
+  await expect(resolveJavaProtocolStack({
+    ...options,
+    statusPing: async () => { attempts++; return { protocol: 9999 }; },
+  })).rejects.toMatchObject({ code: 'MINECRAFT_JAVA_PROTOCOL_UNSUPPORTED', protocol: 9999 });
+  expect(attempts).toBe(1);
 });

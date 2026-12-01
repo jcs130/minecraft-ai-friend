@@ -17,7 +17,12 @@ const PHYSICS_TIMESTEP = PHYSICS_INTERVAL_MS / 1000 // 0.05
 function inject (bot, { physicsEnabled, maxCatchupTicks }) {
   const PHYSICS_CATCHUP_TICKS = maxCatchupTicks ?? 4
   const world = { getBlock: (pos) => { return bot.blockAt(pos, false) } }
-  const physics = Physics(bot.registry, world)
+  // Prismarine's feature table uses majorVersion and lists these flags through 26.1.
+  // Keep the actual block data, version predicates and published body registry.
+  const physicsRegistry = bot.registry.version.version === 776
+    ? { ...bot.registry, version: { ...bot.registry.version, majorVersion: '26.1' } }
+    : bot.registry
+  const physics = Physics(physicsRegistry, world)
 
   const positionUpdateSentEveryTick = bot.supportFeature('positionUpdateSentEveryTick')
   const hasConfigurationState = bot.supportFeature('hasConfigurationState') // 1.20.2+

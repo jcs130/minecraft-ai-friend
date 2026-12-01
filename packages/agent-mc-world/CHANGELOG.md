@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.197
+
+- Resolve each automatic Java connection from the server's advertised protocol number and a compatible installed registry. Keep that selection bound to the connection attempt.
+- Expose the Java stack resolver to hosts that attach their own Mineflayer body.
+- Initialize the experimental 26.2 chunk and physics adapters in packed consumers with an existing dependency hook.
+
 ## 0.5.7-rc.160-preview.196
 
 - Release failed native container opens as soon as the active contents packet cannot be decoded. Distinguish unknown contents from empty storage and deduplicate automatic storage attempts.

@@ -32,6 +32,10 @@
     "minecraft-protocol": "1.68.0"
   },
   "compatibilityIntent": "This vendor tree is loaded only when the negotiated Java version is 26.2 (protocol 776). Official dependencies remain the default for 1.21.1, 1.21.11, 26.1 and other supported versions.",
+  "localMineflayerAdaptations": {
+    "mineflayer/lib/plugins/blocks.js": "Protocol 776 selects the verified shared modern chunk decoder directly with its original 26.2 registry. It does not depend on when a consumer loaded the normal prismarine-chunk entry.",
+    "mineflayer/lib/plugins/physics.js": "Protocol 776 supplies a physics-only registry view with the 26.1 major feature-table key, while retaining 26.2 block/entity data and actual version predicates."
+  },
   "licenses": {
     "mineflayer": {
       "spdx": "MIT",
