@@ -58,6 +58,28 @@ public final class DungeonAdviceTest {
         check(step(paused).get("kind").equals("return_to_run")&&step(paused).get("returnBy").equals(1234L)&&step(paused).get("near").equals(List.of(4,5,6)),"preserve the original checkpoint return deadline");
         check(paused.get("nextAction").toString().contains("正常维度通道")&&paused.get("nextCommand").equals(""),"no invalid travel for enrolled party, no coordinate-only cross-world walk");
         check(step(run("participant",true,"paused",true,"playable",true,"atSite",true)).get("kind").equals("await_unpause"),"arrival resumes the same run automatically");
+        String firstRun="12345678-1234-1234-1234-123456789abc";
+        String command="/mycli dungeon rejoin undead_crypt "+firstRun;
+        var returnStep=run("participant",true,"phase","moving","returnAllowed",true,"runId",firstRun,
+                "returnBy",1234L,"world","aincrad","checkpoint",List.of(4,5,6));
+        check(step(returnStep).get("kind").equals("return_to_run")&&step(returnStep).get("command").equals(command)
+                &&step(returnStep).get("runId").equals(firstRun),"late original member can rejoin the resumed run before the original deadline");
+        check(returnStep.get("nextCommand").equals(command),"return command replaces normal room walking when cross-dimension return is available");
+        check(run("participant",false,"returnAllowed",true).isEmpty(),"foreign caller has no saved checkpoint guidance");
+        var parsedReturn=DungeonAdvice.parse(new String[]{"dungeon","rejoin","undead_crypt",firstRun,"--json"});
+        check(parsedReturn.json()&&parsedReturn.args()[3].equals(firstRun),"rejoin parser preserves exact original run identity");
+        invalid("dungeon","rejoin","undead_crypt");
+        invalid("dungeon","rejoin","undead_crypt","latest");
+        invalid("dungeon","rejoin","undead_crypt",firstRun,"normal");
+        UUID first=UUID.randomUUID(),second=UUID.randomUUID(),visitor=UUID.randomUUID();
+        var window=new DungeonReturnWindow(1234L,Set.of(first,second));
+        var once=window.without(first);
+        check(window.allows(first,1233)&&!once.allows(first,1233),"performed return revokes only the one member");
+        check(once.allows(second,1233)&&!once.allows(visitor,1),"second original member stays eligible, outsider is denied");
+        check(!once.allows(second,1234)&&once.deadline()==window.deadline(),"first arrival and exact expiry cannot extend the window");
+        check(DungeonReturnWindow.deadline(950L,100L,50L,300L,1000L)==1150L,"global run timeout bounds return window");
+        check(DungeonReturnWindow.deadline(0L,100L,0L,300L,1000L)==0L,"running without prior pause cannot create a permit");
+
         check(step(run("participant",true,"paused",true,"downed",true)).get("kind").equals("await_rescue"),"downed member stays behind rescue rules");
         var recovery=run("participant",true,"faulted",true,"paused",true);
         check(step(recovery).get("kind").equals("recover_fault")&&recovery.get("nextCommand").equals("/mycli dungeon resume"),"fault still needs explicit resume");

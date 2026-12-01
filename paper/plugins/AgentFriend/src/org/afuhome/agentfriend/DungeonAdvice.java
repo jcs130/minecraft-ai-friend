@@ -38,9 +38,9 @@ final class DungeonAdvice {
         if(words.size()==1)words.add("list");
         String action=words.get(1).toLowerCase(Locale.ROOT);words.set(0,"dungeon");words.set(1,action);
         if(Set.of("abandon","cancel","quit").contains(action))throw new Usage("副本退出用 leave，不是放弃任务；留在原地，不自动回城。返城用 /mycli cast home，成功耗6魔力","/mycli dungeon leave");
-        if(!Set.of("list","info","travel","enter","exit","start","join","status","resume","leave","claim","menu","choose").contains(action))throw new IllegalArgumentException("未知动作；用 dungeon --help 分页查看");
+        if(!Set.of("list","info","travel","enter","exit","start","join","status","resume","rejoin","leave","claim","menu","choose").contains(action))throw new IllegalArgumentException("未知动作；用 dungeon --help 分页查看");
         int size=words.size();
-        boolean valid=switch(action){case "list","resume","leave"->size==2;case "info","travel","enter","exit","join","choose"->size==3;case "start"->size==3||size==4;default->size==2||size==3;};
+        boolean valid=switch(action){case "list","resume","leave"->size==2;case "info","travel","enter","exit","join","choose"->size==3;case "rejoin"->size==4;case "start"->size==3||size==4;default->size==2||size==3;};
         if(!valid){
             if(action.equals("leave"))throw new Usage("leave 不带地点ID，只退出本人当前场次并留在原地；回城另用 /mycli cast home，成功耗6魔力","/mycli dungeon leave");
             throw new IllegalArgumentException("参数数量不符；先查该动作的 --help");
@@ -49,7 +49,9 @@ final class DungeonAdvice {
             try { BeaconExpedition.Token.parse(words.get(2)); }
             catch (IllegalArgumentException e) { throw new Usage("从本人当前场次的 chapter.options 复制选择命令", BeaconExpedition.STATUS + " --json"); }
         } else if(size>=3&&!words.get(2).matches("[a-z0-9_]{1,32}"))throw new IllegalArgumentException("地点ID需从 dungeon list 选择");
-        if(size==4&&!Set.of("normal","adventure","apocalypse").contains(words.get(3)))throw new IllegalArgumentException("难度为normal、adventure、apocalypse");
+        if(action.equals("rejoin")&&!words.get(3).matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+            throw new Usage("从本人当前场次复制回场命令","/mycli dungeon status "+words.get(2)+" --json");
+        if(action.equals("start")&&size==4&&!Set.of("normal","adventure","apocalypse").contains(words.get(3)))throw new IllegalArgumentException("难度为normal、adventure、apocalypse");
         if(seenPage&&!action.equals("list"))throw new IllegalArgumentException("--page只用于地点列表");
         if(confirmation!=null&&!Set.of("enter","start","join").contains(action))throw new IllegalArgumentException("--confirm 只用于 enter、start 或 join");
         if(json&&action.equals("menu"))throw new IllegalArgumentException("此旧界面暂不支持--json，本次未打开；使用 dungeon menu");
@@ -122,6 +124,13 @@ final class DungeonAdvice {
         }else if(yes(facts,"downed")) {
             kind="await_rescue";
             action="你已倒地，请等队友救援或存档点恢复，无需移动或重新开场。";
+        }else if(yes(facts,"returnAllowed")) {
+            kind="return_to_run";
+            String runId=text(facts,"runId");
+            command="/mycli dungeon rejoin "+id+" "+runId;
+            step.put("runId",runId);step.put("returnBy",number(facts,"returnBy"));
+            step.put("world",facts.get("world"));step.put("near",facts.get("checkpoint"));step.put("command",command);
+            action="在回场截止前申请返回原场次的安全存档点。可以跨维度；进度保留。";
         }else if(yes(facts,"paused")) {
             step.put("returnBy",number(facts,"returnBy"));
             if(!yes(facts,"playable")) {
