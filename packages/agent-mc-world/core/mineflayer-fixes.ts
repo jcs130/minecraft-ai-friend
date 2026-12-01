@@ -21,6 +21,7 @@ import { blockStateItem } from './blueprint-registry.ts';
 import { setNameRegistry, zhName } from './names.ts';
 import { PLACE_MISS_TTL_MS } from './pathfinder-perf.ts';
 import { installPlacementMissState, PlacementRetryDeferred } from './placement-miss-state.ts';
+import { hitboxBlocks, materialCollides } from './placement.ts';
 import { ShowPacer, currentShowPacer, withShowPacer, type ShowTempo } from './show.ts';
 import { dropOwnedGoal } from './executor.ts';
 import { SkillBlocked, type SkillContext } from './skill-context.ts';
@@ -935,6 +936,9 @@ function installConfirmedPlace(
               },
             });
             const placed = bot.blockAt(dest);
+            if (bot.placeMisses?.length) {
+              bot.placeMisses = bot.placeMisses.filter((m) => m.x !== dest.x || m.y !== dest.y || m.z !== dest.z);
+            }
             if (placed) {
               recordTemporaryScaffold(bot, supportProof, placed);
               const ledger = (bot.placedLedger ??= []);
@@ -957,8 +961,13 @@ function installConfirmedPlace(
         setTracing(-1);
       }
       const was = before?.name ?? 'air';
-      // 人走出手长而没发满的那一格不算服务端拒放,不进拒放黑名单
-      if (leftReach === null) {
+      const selfOverlap = Boolean(
+        bot.entity?.position
+        && (want === null || !bot.registry?.blocksByName || materialCollides(bot, want))
+        && hitboxBlocks(bot, dest),
+      );
+      // 人走出手长而没发满、或自身碰撞箱正与目标格重叠(如跳跃搭路瞬间)都不算服务端拒放,不进拒放黑名单
+      if (leftReach === null && !selfOverlap) {
         const misses = (bot.placeMisses ??= []);
         // at 供寻路器的被拒格黑名单判时效(pathfinder-perf 模块头第 8 条)
         misses.push({ was, x: dest.x, y: dest.y, z: dest.z, at: Date.now() });
@@ -1000,11 +1009,13 @@ function installConfirmedPlace(
           + (want !== null && bot.blockAt(dest)?.name !== (before?.name ?? null)
             ? `变成了${bot.blockAt(dest)?.name ?? '空气'},不是要放的 ${want}`
             : `还是${before?.name ?? '空气'}`)
-          + (leftReach !== null ? `;人离开那一格 ${leftReach.toFixed(1)} 格,超出手长 ${PLACE_REACH},不再重发` : ''),
+          + (leftReach !== null ? `;人离开那一格 ${leftReach.toFixed(1)} 格,超出手长 ${PLACE_REACH},不再重发` : '')
+          + (selfOverlap ? ';自身碰撞箱与目标格重叠,不记入拒放缓存' : ''),
         data: {
           at: { x: dest.x, y: dest.y, z: dest.z },
           was: before?.name ?? null,
           want, identityChecked: want !== null, now: bot.blockAt(dest)?.name ?? null,
+          selfOverlap,
           feet: feet ? { x: Number(feet.x.toFixed(2)), y: Number(feet.y.toFixed(2)), z: Number(feet.z.toFixed(2)) } : null,
           eyeDist: dist !== null ? Number(dist.toFixed(2)) : null,
           sneak: (bot as unknown as { controlState?: Record<string, boolean> }).controlState?.sneak ?? null,
