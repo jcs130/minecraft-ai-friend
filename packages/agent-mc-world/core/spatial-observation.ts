@@ -25,6 +25,8 @@ export type SpatialObserveInput =
   | { mode: 'sites'; sites: Point[] };
 
 export const SPATIAL_OBSERVATION_LIMITS = SPATIAL_QUERY_LIMITS;
+/** Immediate host-tool budget. SDK and queued observation retain their existing ceilings. */
+export const SPATIAL_TOOL_TEXT_CAP = 7_500;
 export const DEFAULT_SPATIAL_RAYS: SpatialRay[] = [-15, 0, 15].flatMap(pitch =>
   [-30, -15, 0, 15, 30].map(yaw => [pitch, yaw, 24] as SpatialRay));
 
@@ -311,8 +313,24 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
   const eye: Point = [position[0], position[1] + (eyeHeight ?? 1.62), position[2]];
   const frame = { position, feet, eye, eyeHeightSource: eyeHeight === undefined ? 'standing-default' : 'client',
     yawDeg: round(bot.entity.yaw * 180 / Math.PI), pitchDeg: round(bot.entity.pitch * 180 / Math.PI) };
+  // This independent local view does not contribute to the requested grid's coverage.
+  // A dense page may start at a remote corner or a prior cursor's original position.
+  const focus = maxTextChars === undefined ? undefined : {
+    footing: footingFromBot(bot),
+    cells: [feet, eye.map(Math.floor) as Point].map(at => ({
+      at, block: observedBlock(bot, { x: at[0], y: at[1], z: at[2] })
+        ? bot.blockAt(new Vec3(...at), false)?.name ?? null : null,
+    })),
+    entities: Object.values(bot.entities).filter(e => e !== bot.entity && e.id !== bot.entity.id && e.position)
+      .map(e => ({ e, distance: Math.hypot(e.position.x-position[0], e.position.y-position[1], e.position.z-position[2]) }))
+      .filter(({ distance }) => distance <= 8)
+      .sort((a, b) => a.distance - b.distance || a.e.id - b.e.id)
+      .filter(({ e }) => observedEntity(bot, e)).slice(0, 3).map(({ e, distance }) => ({
+        id: e.id, name: e.username ?? e.name ?? e.type, position: pointOf(e.position), distance: round(distance),
+      })),
+  };
   const common = { source: 'client-visible-world' as const, observedAt: new Date().toISOString(),
-    world: readWorldIdentity(bot), dimension: bot.game?.dimension ?? null, frame };
+    world: readWorldIdentity(bot), dimension: bot.game?.dimension ?? null, frame, ...(focus ? { focus } : {}) };
   const cache = new Map<string, Sample>();
   const attemptedCells = new Set<string>();
   const read = (cell: Point): Sample => {
@@ -340,7 +358,11 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
   if (input.mode === 'sites') {
     const sites=spatialSites(read, input.sites).map(site => {
       const target = read(site.at), sign = 'material' in target ? target.material.sign : null;
-      return sign ? { ...site, sign } : site;
+      if (!sign) return site;
+      if (maxTextChars === undefined) return { ...site, sign };
+      const front = sign.front?.slice(0, 160) ?? null, back = sign.back?.slice(0, 160) ?? null;
+      return { ...site, sign: { ...sign, front, back,
+        truncated: sign.truncated || front !== sign.front || back !== sign.back } };
     });
     const selfFooting = {source:'client-contact' as const,...footingFromBot(bot)};
     for (let take = sites.length; take > 0; take--) {
@@ -368,7 +390,10 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
     const bounds: Box | null = Number.isFinite(e.width) && e.width > 0 && Number.isFinite(e.height) && e.height > 0
       ? [p[0] - e.width / 2, p[1], p[2] - e.width / 2, p[0] + e.width / 2, p[1] + e.height, p[2] + e.width / 2] : null;
     return { id: e.id, name: e.username ?? e.name ?? e.type, position: p, bounds };
-  }).sort((a, b) => a.id - b.id);
+  }).sort((a, b) => {
+    const distance = (at: Point) => Math.hypot(at[0]-position[0], at[1]-position[1], at[2]-position[2]);
+    return (maxTextChars === undefined ? 0 : distance(a.position) - distance(b.position)) || a.id - b.id;
+  });
   if (input.mode === 'rays' && entities.length > SPATIAL_OBSERVATION_LIMITS.entities) throw new SkillBlocked(`当前实体超过 ${SPATIAL_OBSERVATION_LIMITS.entities} 个，未返回不完整射线观测`);
   if (input.mode === 'voxels') {
     let cap: number = SPATIAL_OBSERVATION_LIMITS.cells, entityCap: number = SPATIAL_OBSERVATION_LIMITS.entities;
@@ -404,18 +429,20 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
       landmarks.sort((a,b) => a.distance-b.distance || a.at[1]-b.at[1] || a.at[2]-b.at[2] || a.at[0]-b.at[0]);
       const materialCounts = palette.map((p,id) => ({ palette:id, name:p.name, cells:counts[id] })).sort((a,b) => b.cells-a.cells);
       let signPreviews = 0;
+      const materialLimit = maxTextChars === undefined ? 16 : 8;
+      const landmarkLimit = maxTextChars === undefined ? 12 : 6;
       const summary = { observedCells: cells.length-unknownCells, totalCells: cells.length, unknownCells,
         unknownMeaning: '-1=不可见、未加载或细节未返回，不是空气或实心，也不能排除目标或通道；未返回区域不作地形判断',
         headLayerIncluded: bounds[1] <= feet[1]+1 && bounds[4] >= feet[1]+1,
-        materials: materialCounts.slice(0,16), omittedMaterials: Math.max(0,materialCounts.length-16),
-        landmarks: landmarks.slice(0,12).map(({ at,palette:id }) => {
+        materials: materialCounts.slice(0,materialLimit), omittedMaterials: Math.max(0,materialCounts.length-materialLimit),
+        landmarks: landmarks.slice(0,landmarkLimit).map(({ at,palette:id }) => {
           const sign = /(?:^|_)sign$/.test(palette[id].name) && signPreviews++ < 3
             ? signTextSnapshot(bot.blockAt(new Vec3(...at))) : null;
           return { at, name:palette[id].name, properties:palette[id].properties,
             ...(sign ? { sign:{...sign,front:sign.front?.slice(0,160)??null,back:sign.back?.slice(0,160)??null,
               truncated:sign.truncated||(sign.front?.length??0)>160||(sign.back?.length??0)>160} } : {}) };
         }),
-        omittedLandmarks: Math.max(0,landmarks.length-12),
+        omittedLandmarks: Math.max(0,landmarks.length-landmarkLimit),
         note: '仅列实际观察到的地标；门、楼梯、牌子是核验线索，不证明入口、整条路线可达或施工权限。' };
       const partialReasons = [
         ...(page.coverage.remainingCount && !textLimited ? ['cell_budget'] : []),
@@ -431,8 +458,13 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
         geometry: 'collision boxes in local block coordinates; null=unread, []=no collision; liquids remain materials; no support/passability judgement' });
       if (JSON.stringify(result).length <= (maxTextChars ?? SPATIAL_OBSERVATION_LIMITS.text)-SPATIAL_READOUT_TEXT_RESERVE) return result;
       textLimited = true;
-      if (entityCap && nearby.length) { entityCap = Math.floor(Math.min(entityCap,nearby.length)/2); continue; }
+      // Keep closest entities after folding extra entities; shrink the contiguous
+      // geometry page with a real cursor before losing the remaining encounters.
+      const retained = maxTextChars === undefined ? 0 : 3;
+      const currentEntities = Math.min(entityCap, nearby.length);
+      if (currentEntities > retained) { entityCap = Math.max(retained, Math.floor(currentEntities / 2)); continue; }
       if (cap > 1) { cap = Math.max(1,Math.floor(cap/2)); continue; }
+      if (currentEntities > 0) { entityCap = 0; continue; }
       // A pathological single material cannot fit: retain its coordinate as unknown.
       if (omitDetail) throw new SkillBlocked('当前观测的最小页超过字符预算，请缩小读取范围。');
       omitDetail = true;
@@ -455,8 +487,33 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
     return { pitchDeg, yawDeg, range, worldBearing: bearing(direction[0], direction[2]), direction: direction.map(round), terrain, entity,
       entityBeforeTerrain, first };
   });
-  return { ...common, kind: 'rays' as const, rays, blockReads: cache.size, unreadEntityIds,
+  const result = { ...common, kind: 'rays' as const, rays, blockReads: cache.size, unreadEntityIds,
     geometry: 'Eye-origin collision rays. yawDeg and pitchDeg are offsets from the current view (positive left/up). worldBearing is the horizontal world compass (north=-Z, east=+X, vertical=null). Clearance along a ray does not verify footing. The one-cell shape collar stops verification at unknown cells; liquids and textures do not occlude; entities use connection-side boxes.' };
+  if (maxTextChars === undefined) return result;
+
+  const ids = unreadEntityIds.slice(0, 12);
+  const omittedUnreadEntityCount = unreadEntityIds.length - ids.length;
+  // Keep the explicitly requested first ray; then prefer the nearest observed
+  // obstructions/actors, before supplying low-value distant clear rays.
+  const priority = rays.map((_ray, index) => index).sort((a, b) => {
+    const hit = (index: number) => (rays[index].entity as EntityHit | null)?.distance ?? rays[index].terrain.distance;
+    return Number(b === 0) - Number(a === 0) || hit(a) - hit(b) || a - b;
+  });
+  for (let take = rays.length; take > 0; take = take === 1 ? 0 : Math.max(1, Math.floor(take * .75))) {
+    const selected = new Set(priority.slice(0, take));
+    const page = rays.filter((_ray, index) => selected.has(index));
+    const continuation = input.rays.filter((_ray, index) => !selected.has(index));
+    const unknownRays = page.filter(ray => ray.terrain.kind === 'unknown').length;
+    const partial = continuation.length > 0 || unknownRays > 0 || unreadEntityIds.length > 0;
+    const bounded = { ...result, rays: page, unreadEntityIds: ids, status: partial ? 'partial' as const : 'complete' as const,
+      complete: !partial, coverage: { requestedRays: rays.length, returnedRays: page.length, unknownRays,
+        remainingCount: continuation.length, omittedUnreadEntityCount },
+      next_safe_read: continuation.length ? { mode: 'rays' as const, rays: continuation } : null,
+      ...(continuation.length ? { partial_reason: 'text_budget', continuationNote: '再读取剩余相对角度会使用当时的视角与位置。' } : {}),
+    };
+    if (JSON.stringify(bounded).length <= maxTextChars - SPATIAL_READOUT_TEXT_RESERVE) return bounded;
+  }
+  throw new SkillBlocked('当前射线观测超过字符预算，请缩短范围或减少射线。');
 }
 
 /** Put coverage interpretation before dense geometry; keep the full native data. */

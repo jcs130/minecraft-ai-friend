@@ -232,7 +232,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read'],
-    description: 'Immediate read only: dense voxels max 512 cells, oversize returns partial; optional visible format max 512 surfaces/2048 checks; cursor pins absolute coordinates. Never replaces the action queue. mode is required: voxels/sites/rays. '
+    description: 'Immediate read only: dense voxels max 512 cells, oversize returns partial; optional visible format max 512 surfaces/2048 checks; cursor pins absolute coordinates. Output is capped at 7,500 characters; follow a returned continuation for omitted geometry. Never replaces the action queue. mode is required: voxels/sites/rays/camp. '
       + VOXEL_QUERY_DOC + ' Structured result is in data (also JSON text); read failure is blocked, invalid parameters are invalid_arguments. No movement or world mutation.',
     parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
       ...SPATIAL_QUERY_SCHEMA.properties,

@@ -155,7 +155,7 @@ import { Aborted, SkillBlocked, sleep, type BlueprintPlacementIntent } from './s
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
-  nearCameraWall, observeSpatial, parseSpatialObservation, spatialArgumentDiagnostic,
+  nearCameraWall, observeSpatial, parseSpatialObservation, spatialArgumentDiagnostic, SPATIAL_QUERY_EXAMPLE, SPATIAL_TOOL_TEXT_CAP,
 } from './spatial-observation.ts';
 
 import { readToolHelp } from '../src/client/tool-help.ts';
@@ -2754,37 +2754,52 @@ export class MinecraftWorld implements World {
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
       mc_observe: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
+        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown) => {
+          const text = JSON.stringify(data);
+          if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
+            ...(observation === undefined ? {} : { meta: { observation } }) };
+          const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
+          const problem = Array.isArray(data.errors) ? data.errors[0] : null;
+          const minimal = { status, reason: 'text_budget', retryable: false,
+            next_safe_read: { mode: 'voxels', bounds: [0, 0, 0, 0, 0, 0] },
+            ...(status === 'invalid_arguments' ? {
+              executed: false, minimal_legal_example: SPATIAL_QUERY_EXAMPLE,
+              errors: [{ path: typeof problem?.path === 'string' ? problem.path.slice(0, 160) : '/mode',
+                problem: '参数未通过验证，过长的诊断细节已省略。' }],
+            } : {}),
+            note: '回执超出字符预算；请缩小 bounds 或减少目标格、射线。' };
+          return { text: JSON.stringify(minimal), data: minimal, ...(failed ? { failed: true } : {}) };
+        };
         if (args.mode === 'camp') {
           const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
           if (!bot || Object.keys(args).length !== 1) {
             return { text: '已登录后用 mc_observe {mode:"camp"} 读取营地，参数只需 mode。', failed: true };
           }
           try {
-            const data = observeCampLayout(bot);
-            return { text: JSON.stringify(data), data };
+            return reply(observeCampLayout(bot, { maxTextChars: SPATIAL_TOOL_TEXT_CAP }));
           } catch (error) {
-            return { text: error instanceof Error ? error.message : String(error), failed: true };
+            return reply({ status: 'blocked', reason: error instanceof Error ? error.message : String(error),
+              retryable: false, next_safe_read: null }, true);
           }
         }
         const parsed = parseSpatialObservation(args.mode === 'voxels' && args.format === undefined && args.cursor === undefined ? {...args,format:'dense'} : args);
         if ('error' in parsed) {
-          const data = spatialArgumentDiagnostic(args, parsed.error);
-          return { text: JSON.stringify(data), data, failed: true };
+          return reply(spatialArgumentDiagnostic(args, parsed.error), true);
         }
         const bot = this.bridge?.bot;
         if (!bot?.entity?.position) {
           const data = { status: 'blocked', reason: 'body_unavailable', completed: 0, remaining: null,
             retryable: false, retry_after: null, next_safe_read: { tool: 'mc_connection', arguments: { action: 'status' } } };
-          return { text: JSON.stringify(data), data };
+          return reply(data);
         }
         try {
-          const data = observeSpatial(bot, parsed);
-          return { text: JSON.stringify(data), data, meta: { observation: data.readout } };
+          const data = observeSpatial(bot, parsed, { maxTextChars: SPATIAL_TOOL_TEXT_CAP });
+          return reply(data, false, data.readout);
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
           const data = { status: 'blocked', reason: error.message, completed: 0, remaining: null,
             retryable: false, retry_after: null, next_safe_read: null };
-          return { text: JSON.stringify(data), data };
+          return reply(data);
         }
       },
       mc_scout: async (args, ctx) => this.enqueueTool('mc_scout', args, (raw) => parseScoutSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller),
