@@ -1,3 +1,11 @@
+## 0.5.7-rc.160-preview.196
+
+- Release failed native container opens as soon as the active contents packet cannot be decoded. Distinguish unknown contents from empty storage and deduplicate automatic storage attempts.
+- Preserve storage during incidental digging. Allow explicit single-cell storage removal and report confirmed removal separately from item recovery.
+- Expose confirmed inventory crafting to hosts attached to an existing Mineflayer body. Preserve completed craft rounds when a later round is blocked.
+- Recheck unchanged failed blueprint work against a bounded record of observed conditions.
+- Support bounded model-facing spatial readouts and continuation while preserving the default SDK response.
+
 ## 0.5.7-rc.160-preview.195
 
 - Use the full eye-to-crop distance to detect intervening solid blocks even when the crop has no collision shape.

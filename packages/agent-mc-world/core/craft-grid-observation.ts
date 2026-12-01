@@ -2,7 +2,9 @@ import type { Bot } from 'mineflayer';
 import { worldScopedRealm } from './world-scope.ts';
 
 /** Emitted only after the layout was placed and the native result slot stayed empty. */
-export class CraftResultSlotTimeout extends Error {}
+export class CraftResultSlotTimeout extends Error {
+  readonly code = 'CRAFT_RESULT_MISSING';
+}
 
 const recent = new WeakMap<Bot, Map<string, number>>();
 const lifetimeMs = 10 * 60_000;

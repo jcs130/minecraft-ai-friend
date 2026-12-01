@@ -1,8 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
+import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
+import { canonicalStorageTargetKey, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
+import { installBorrowedCraftTransactions } from '../core/mineflayer-fixes.ts';
 import { clickInventoryConfirmed, installInventoryClickSync, inventoryClickState,
   INVENTORY_CLICK_CONFIRM_MS } from '../core/inventory-click-sync.ts';
 import { snapshotFromBot, narrateWorld, snapshotFingerprint } from '../core/terrain.ts';
@@ -93,6 +96,86 @@ it.each([true, false])('uses real 1.21.1 inventory packets for episode freshness
 });
 
 describe('inventory read recovery', () => {
+  it('retires the exact Mineflayer opener on a scoped 1.21.11 decode failure and safely reopens a reused window ID', async () => {
+    const r = rig('1.21.11');
+    const registry = r.bot.registry as any;
+    const types = registry.protocol.play.toClient.types;
+    const packetNames = types.packet[1].find((field: any) => field.name === 'name').type[1].mappings;
+    const id = Number(Object.keys(packetNames).find(key => packetNames[key] === 'window_items'));
+    if (!Number.isInteger(id) || id >= 128) throw new Error('unexpected fixture packet ID');
+    const parser = { parsePacketBuffer: (_: Buffer): { metadata: { size: number } } => {
+      throw new Error('fixture codec rejected the frame');
+    } };
+    Object.assign(r.client, { state: 'play', deserializer: parser });
+    r.client.emit('state', 'play');
+    const cell = new Vec3(5, 63, 5);
+    const chest = { name: 'chest', stateId: 5, position: cell, getProperties: () => ({ type: 'single' }) };
+    Object.assign(r.bot, { blockAt: () => chest,
+      activateBlock: async () => {
+        r.open(5);
+        expect(() => parser.parsePacketBuffer(Buffer.from([id, 7]))).toThrow(); // unrelated old window
+        expect(() => parser.parsePacketBuffer(Buffer.from([id, 5]))).toThrow();
+      } });
+    const context = { aborted: () => false };
+    const windowListeners = r.bot.listenerCount('windowOpen');
+    await expect(openStorageWindow(r.bot, chest as never, context)).rejects.toMatchObject({ reason: 'decode' });
+    expect(r.bot.currentWindow).toBeNull();
+    expect(r.bot.listenerCount('windowOpen')).toBe(windowListeners);
+    expect(r.bot.listenerCount('setWindowItems:5')).toBe(0);
+    expect(r.write).toHaveBeenCalledWith('close_window', { windowId: 5 });
+    expect(r.bot.inventory.slots[9]?.count).toBe(8);
+    expect(storageOpenBackoff(r.bot, cell)).toContain('内容未知');
+
+    Object.assign(r.bot, { activateBlock: async () => {
+      const w = r.open(5);
+      r.full(w.id, w.slots.length, { [w.inventoryStart]: r.raw('oak_log', 7) });
+    } });
+    const fresh = await openStorageWindow(r.bot, chest as never, context);
+    expect(fresh).toBe(r.bot.currentWindow);
+    expect(inventoryReadConfirmed(r.bot)).toBe(true);
+    expect(r.bot.inventory.slots[9]?.count).toBe(7);
+    expect(storageOpenBackoff(r.bot, cell)).toBeUndefined();
+    fresh.close();
+  });
+
+  it('cancels the pending open on realm change without closing a later window', async () => {
+    const r = rig();
+    const point = new Vec3(4, 63, 4);
+    const chest = { name: 'chest', stateId: 1, position: point };
+    Object.assign(r.bot, { blockAt: () => chest,
+      activateBlock: async () => { r.open(5); r.client.emit('respawn', {}); r.open(6); } });
+    await expect(openStorageWindow(r.bot, chest as never, { aborted: () => false })).rejects.toMatchObject({
+      by: '开箱期间连接或世界变化',
+    });
+    expect(r.bot.currentWindow?.id).toBe(6);
+    expect(r.write).not.toHaveBeenCalledWith('close_window', { windowId: 6 });
+    expect(r.bot.listenerCount('setWindowItems:5')).toBe(0);
+  });
+
+  it('settles immediately when the server closes the window before providing contents', async () => {
+    const r = rig();
+    const position = new Vec3(4, 63, 4);
+    const chest = { name: 'chest', stateId: 1, position };
+    Object.assign(r.bot, { blockAt: () => chest,
+      activateBlock: async () => { r.open(5); r.client.emit('close_window', { windowId: 5 }); } });
+    await expect(openStorageWindow(r.bot, chest as never, { aborted: () => false })).rejects.toMatchObject({
+      reason: 'server-closed',
+    });
+    expect(r.bot.currentWindow).toBeNull();
+    expect(r.bot.listenerCount('setWindowItems:5')).toBe(0);
+    expect(r.write).not.toHaveBeenCalledWith('close_window', { windowId: 5 });
+  });
+
+  it('identifies both physically joined halves of a Java double chest as one storage target', () => {
+    const r = rig();
+    const left = new Vec3(4, 63, 4);
+    const right = left.offset(1, 0, 0);
+    const halves = [left, right].map((position, i) => ({ name: 'chest', stateId: i + 1, position,
+      getProperties: () => ({ facing: 'north', type: i === 0 ? 'left' : 'right' }) }));
+    Object.assign(r.bot, { blockAt: (pos: Vec3) => halves.find(block => block.position.equals(pos)) ?? null });
+    expect(canonicalStorageTargetKey(r.bot, left)).toBe(canonicalStorageTargetKey(r.bot, right));
+  });
+
   it('unlocks when a partial container is followed by a complete server snapshot', () => {
     const r = rig(), w = r.open();
     r.full(w.id, w.inventoryStart);
@@ -368,4 +451,24 @@ it('keeps a silent 1.21.11 click unknown, never retries, then recovers only from
   expect(inventoryClickState(r.bot).phase).toBe('ready');
   expect(r.bot.inventory.selectedItem).toBeNull();
   expect(r.write.mock.calls.filter(([name])=>name==='window_click')).toHaveLength(1);
+});
+
+it('retains a partially synced crafting window without clicking it or opening another container', async () => {
+  const r = rig('1.21.11');
+  const activateBlock = vi.fn(async () => {
+    r.client.emit('open_window', { windowId: 6, inventoryType: 12, windowTitle: '{"text":"Crafting Table"}' });
+    r.full(6, 10);
+  });
+  Object.assign(r.bot, { activateBlock });
+  const craft = installBorrowedCraftTransactions(r.bot, { trace() {}, setTracing() {} });
+  const recipe = { requiresTable: true, inShape: [[{ id: 1 }]], result: { id: 2, count: 1 } };
+  const ctx = { aborted: () => false };
+  await expect(craft(recipe as never, 1, {} as never, ctx)).rejects.toThrow('工作台槽位尚未完整同步');
+  const table = r.bot.currentWindow;
+  await expect(openStorageWindow(r.bot, { position: new Vec3(0, 64, 0) } as never, ctx))
+    .rejects.toThrow('保留窗口和游标');
+  expect(activateBlock).toHaveBeenCalledTimes(1);
+  expect(r.bot.currentWindow).toBe(table);
+  expect(table?.type).toBe('minecraft:crafting');
+  expect(r.write.mock.calls).toHaveLength(0);
 });

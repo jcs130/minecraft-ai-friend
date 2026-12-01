@@ -74,7 +74,7 @@ function edgeEvidence(read: ReadCell, at: VoxelPoint): Edge | null {
   return { at, kind: observedAirBelow >= 2 ? 'drop' : 'unknown', minimumDrop: observedAirBelow, exactDrop: null };
 }
 
-function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false) {
+function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxExamples = DETAIL_LIMIT) {
   if (!record(data) || data.source !== 'client-visible-world' || data.kind !== 'voxels' || data.format !== 'dense'
       || typeof data.observedAt !== 'string' || !integerTuple(data.bounds, 6) || !record(data.frame)
       || !integerTuple(data.frame.feet, 3) || !Array.isArray(data.cells) || !Array.isArray(data.palette)) {
@@ -149,7 +149,7 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false) {
   const relevantEdges = edges.filter(edge => edge.kind !== 'unknown');
   const unknowns = edges.filter(edge => edge.kind === 'unknown');
   const sourceRevision = record(data.readout) && typeof data.readout.revision === 'string' ? data.readout.revision : null;
-  const detail = <T>(rows: T[]) => ({ total: rows.length, examples: rows.slice(0, DETAIL_LIMIT) });
+  const detail = <T>(rows: T[]) => ({ total: rows.length, examples: rows.slice(0, maxExamples) });
   return {
     protocol: 'agent-mc-camp-layout/v1' as const,
     source: 'client-visible-world' as const,
@@ -180,9 +180,10 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false) {
 export function reviewCampLayout(data: unknown) { return campReport(data); }
 
 /** A small, fresh, player-visible survey around the current standing position. */
-export function observeCampLayout(bot: Bot, options: { cleanupAvailable?: boolean } = {}) {
+export function observeCampLayout(bot: Bot, options: { cleanupAvailable?: boolean; maxExamples?: number } = {}) {
   return campReport(
     observeSpatial(bot, { mode: 'voxels', format: 'dense', bounds: CAMP_BOUNDS }), bot, options.cleanupAvailable ?? true,
+    Math.min(DETAIL_LIMIT, Math.max(1, Math.floor(options.maxExamples ?? DETAIL_LIMIT))),
   );
 }
 

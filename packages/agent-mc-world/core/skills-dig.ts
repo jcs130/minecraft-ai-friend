@@ -6,7 +6,7 @@
 import type { Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { type SkillCall } from './skills.ts';
-import { Aborted, SkillBlocked, SkillNoop, checkAbort, type SkillContext } from './skill-context.ts';
+import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import {
   AIR_NAMES, EXCAVATE_CELL_CAP, LIQUIDS, SHAPE_ZH, blockAtCell, cellKeyOf, cellText, dimensionOf,
   feetOf, nearLavaAt, readRegion, resolveAt, shapeCells, type RegionReading,
@@ -27,6 +27,7 @@ import { chooseTool, equipToolFor, miningToolPlan, nearBreak } from './tools.ts'
 import { UNTIL_DIG_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote } from './until.ts';
 import { spiralAlignmentError } from './tunnel-alignment.ts';
 import { observedBlock, observationView } from './perception-sight.ts';
+import { isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
 
 const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
@@ -46,6 +47,7 @@ function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
 /** 按形状清空间:自上而下、近的先;液体不按方块挖。 */
 export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 'excavate' }>, ctx: SkillContext): Promise<string> {
   const cells = shapeCells(bot, call.shape, call.anchors, call.fill, EXCAVATE_CELL_CAP);
+  if (call.storage === 'remove' && cells.length !== 1) throw new SkillBlocked('主动拆除储物容器必须指定一格');
   if (call.dryRun) {
     const reading = readRegion(observationView(bot), cells);
     const lines = [`试算${SHAPE_ZH[call.shape]}(共 ${cells.length} 格): ${compositionText(reading)}。`];
@@ -98,8 +100,9 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   }
 
   const keep = new Upkeep(bot, ctx);
-  const invBefore = invSnapshot(bot);
-  // 跳过账本中仍有物料的容器或工作站，并在回执说明；空账本不构成保护条件。
+  let invBefore = invSnapshot(bot);
+  let removalNote = '';
+  // 仍有物料的工作站保留；储物容器以原生方块身份为准。
   const ledgered = new Set(
     (ctx.chests?.inCells(dimensionOf(bot), targets) ?? [])
       .filter((r) => r.items.length > 0)
@@ -133,11 +136,16 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     if (!b) return 'occluded';
     if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped'; // 挖别处时已经塌了/通了
     if (!observedBlock(bot, c)) return 'occluded';
-    if (ledgered.has(`${c.x},${c.y},${c.z}`) && LEDGER_GUARD_BLOCKS.has(b.name)) {
+    const retainStorage = isStorageBlock(b.name) && call.storage !== 'remove';
+    if (retainStorage || (call.storage !== 'remove' && ledgered.has(cellKeyOf(c)) && LEDGER_GUARD_BLOCKS.has(b.name))) {
       guarded++;
-      guardedSample = `(${c.x}, ${c.y}, ${c.z}) 的${zhName(b.name)}`;
+      const contents = ctx.chests?.get(dimensionOf(bot), c)?.items;
+      const reading = contents?.length
+        ? `，最近记录有 ${contents.slice(0, 3).map(item => `${zhName(item.name)}×${item.count}`).join('、')}`
+        : '，当前内容未知';
+      guardedSample = `(${c.x}, ${c.y}, ${c.z}) 的${zhName(b.name)}${retainStorage ? reading : ''}`;
       guardedAt = c;
-      if (!FURNACE_KINDS.has(b.name) && !CONTAINER_FIND.includes(b.name)) guardedStation = true;
+      if (!retainStorage && !FURNACE_KINDS.has(b.name) && !CONTAINER_FIND.includes(b.name)) guardedStation = true;
       return 'skipped';
     }
     if (b.diggable === false) { undiggable++; undiggableSample = b.name; return 'skipped'; }
@@ -179,7 +187,14 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     const losesDrop = typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null);
     checkAbort(ctx);
     try {
-      await digBlock(bot, b, ctx);
+      if (call.storage === 'remove') {
+        const beforeIds = new Set(Object.keys(bot.entities ?? {}));
+        invBefore = invSnapshot(bot);
+        await withStorageRemoval(bot, b, ctx, () => digBlock(bot, b!, ctx));
+        ctx.chests?.forget(dimensionOf(bot), c);
+        await sleep(100);
+        removalNote = storageRemovalDropNote(bot, c, beforeIds);
+      } else await digBlock(bot, b, ctx);
     } catch (err) {
       // A physics tick or another player can block the ray after preflight.
       if (err instanceof SkillBlocked && err.code === 'target-not-visible') return 'occluded';
@@ -220,13 +235,14 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   if (dug > 0) await sweepDrops(bot, ctx);
   const notes: string[] = [];
   if (dug > 0) notes.push(lootNote(invBefore, bot));
+  if (removalNote) notes.push(removalNote, '原有内容是否全部回收未知');
   if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})手上的工具挖了不掉东西,挖碎了就没了`);
   if (guarded > 0) {
     // 工作台不适用 take；拆除须先接近到可见位置，再 collect 指名方块。
     const how = guardedStation && guardedAt
       ? `要拆的话先 goto 到它跟前(挨着 ${cellText(guardedAt)} 那一格)再 collect 指名方块`
-      : '要拆的话先 take 掏空再 collect';
-    notes.push(`${guarded} 格是账本里的容器/工作站(${guardedSample}),没动它;${how}`);
+      : '如决定拆除，另用两个相同 box 锚点和 storage:"remove"';
+    notes.push(`${guarded} 格是保留的容器或工作站(${guardedSample}),没动它;${how}`);
   }
   const worksLine = worksNote(worksHit, (ms) => ctx.clock?.(ms) ?? new Date(ms).toISOString().slice(11, 19));
   if (worksLine) notes.push(worksLine);
@@ -243,8 +259,8 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     throw new SkillBlocked(`一块都没挖成:${notes.join(';') || '全都够不着'}`, [], 'local',
       visibilityOnly ? 'target-not-visible' : undefined);
   }
-  if (invisible + approachBudgetDeferred > 0) {
-    ctx.partial?.(`挖开了 ${dug}/${targets.length} 块，仍有 ${invisible + approachBudgetDeferred} 格待换站位或重查视线`);
+  if (invisible + approachBudgetDeferred + guarded > 0) {
+    ctx.partial?.(`挖开了 ${dug}/${targets.length} 块，仍有 ${invisible + approachBudgetDeferred} 格待换站位或重查视线，保留 ${guarded} 个容器或工作站`);
   }
   return `挖开了 ${dug}/${targets.length} 块。${tail}`;
 }

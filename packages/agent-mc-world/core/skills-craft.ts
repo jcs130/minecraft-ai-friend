@@ -219,6 +219,8 @@ export async function skillCraft(
   });
   const view = beginViewerInteraction(bot, { kind: 'craft', title: targetId === null ? '自定义配方' : label,
     gridSize, grid, shaped: !!recipe.inShape });
+  let blockedRound: string | undefined;
+  let confirmedTargetGain = 0;
   try {
     for (let n = 0; n < times; n++) {
       checkAbort(ctx);
@@ -231,14 +233,22 @@ export async function skillCraft(
         if (emptyGrid && call.grid) observeCraftGrid(bot, call.grid, 'empty');
         const msg = zhErrorText((err as Error).message) + (emptyGrid
           ? '。想做原版物品，可用 craft 的 item 指定产物英文 ID 和目标数量，让配方表选材料。自定义配方请先核对本服摆法。' : '');
-        throw new SkillBlocked(
-          n === 0 ? `合成 ${label}: ${msg}` : `合成 ${label} 做到第 ${n + 1} 次时: ${msg}。${doneSoFar()}`,
-          err instanceof SkillBlocked ? err.scene : [], 'server',
-          isInventoryClickError(err) ? 'inventory-click-sync' : undefined,
-        );
+        blockedRound = n === 0
+          ? `合成 ${label}: ${msg}` : `合成 ${label} 做到第 ${n + 1} 次时: ${msg}。${doneSoFar()}`;
+        const scene = err instanceof SkillBlocked ? err.scene : [];
+        const uncertain = isInventoryClickError(err) || !inventoryReadConfirmed(bot);
+        if (uncertain || confirmedTargetGain === 0) {
+          throw new SkillBlocked(blockedRound,
+            confirmedTargetGain > 0 ? [...scene, `此前轮次已确认入包 ${label}×${confirmedTargetGain}`] : scene,
+            'server', isInventoryClickError(err) ? 'inventory-click-sync' : undefined);
+        }
+        break;
       }
       if (targetId !== null && beforeOne !== null) {
         const got = await awaitCraftGain(bot, targetId, beforeOne, ctx);
+        if (inventoryReadConfirmed(bot)) {
+          confirmedTargetGain = Math.max(confirmedTargetGain, invCountById(bot, targetId) - targetBefore);
+        }
         if (got === 0) lateRounds.push(n + 1);
         ctx.diag?.write({
           lane: 'craft', event: got === 0 ? 'no-gain' : 'gain', taskId: ctx.taskId,
@@ -274,7 +284,8 @@ export async function skillCraft(
       );
     }
     // 合成出来的手持工具和武器立即拿上;运输用的方块不动。
-    const held = targetId !== null ? await equipIfHandheld(bot, nameOfId(bot, targetId)) : false;
+    if (blockedRound) ctx.partial?.(blockedRound);
+    const held = !blockedRound && targetId !== null ? await equipIfHandheld(bot, nameOfId(bot, targetId)) : false;
     // Returning old grid materials is an inventory gain, not a crafted product.
     const product = targetId === null ? gains : [`${zhName(nameOfId(bot, targetId))}×${targetGain}`];
     if (call.grid) observeCraftGrid(bot, call.grid, 'produced');

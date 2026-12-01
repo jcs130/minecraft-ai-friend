@@ -138,6 +138,7 @@ export interface BlueprintDesk {
     remainingSteps: readonly number[], placements: Readonly<Record<number, readonly PositionXYZ[]>>): void;
   /** 最近施工回读的材料需求；不产生额外方块扫描。 */
   remainingBill?(key: string): readonly BlueprintStep[];
+  retryResourceState?(): unknown;
   /** 三分账单的「在箱」一栏(容器账本合计;口径是「上次看见」) */
   stored(): ItemTally;
 }

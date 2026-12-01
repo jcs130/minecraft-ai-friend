@@ -3,12 +3,13 @@ import { EventEmitter } from 'node:events';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { installMineflayerFixes } from '../core/mineflayer-fixes.ts';
+import { installBorrowedCraftTransactions, installMineflayerFixes } from '../core/mineflayer-fixes.ts';
+import { installInventoryWindowSyncGuard } from '../core/inventory-window-sync.ts';
 
 const mf = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 afterEach(() => vi.useRealTimers());
 
-function rig(version: string, product = 'torch', noOutputRoom = false, oldGrid = false) {
+function rig(version: string, product = 'torch', noOutputRoom = false, oldGrid = false, borrowed = false) {
   vi.useFakeTimers();
   const registry = mf('prismarine-registry')(version);
   const Item = mf('prismarine-item')(registry);
@@ -18,11 +19,14 @@ function rig(version: string, product = 'torch', noOutputRoom = false, oldGrid =
   const notes: any[] = [];
   let revision = 0, pickupAdded = false;
   const make = (name: string, count = 1) => new Item(registry.itemsByName[name].id, count);
-  const resultCount = product === 'torch' ? 4 : 1;
+  const resultCount = product === 'crafting_table' ? 1 : 4;
   const recipe = product === 'torch'
     ? { requiresTable: false, inShape: [[{ id: registry.itemsByName.coal.id }], [{ id: registry.itemsByName.stick.id }]],
       result: { id: registry.itemsByName.torch.id, count: 4 } }
-    : { requiresTable: false, inShape: [[{ id: registry.itemsByName.oak_planks.id }, { id: registry.itemsByName.oak_planks.id }],
+    : product === 'jungle_planks'
+      ? { requiresTable: false, inShape: [[{ id: registry.itemsByName.jungle_log.id }]],
+        result: { id: registry.itemsByName.jungle_planks.id, count: 4 } }
+      : { requiresTable: false, inShape: [[{ id: registry.itemsByName.oak_planks.id }, { id: registry.itemsByName.oak_planks.id }],
       [{ id: registry.itemsByName.oak_planks.id }, { id: registry.itemsByName.oak_planks.id }]],
       result: { id: registry.itemsByName.crafting_table.id, count: 1 } };
   const plan = new Map<number, number>();
@@ -61,17 +65,24 @@ function rig(version: string, product = 'torch', noOutputRoom = false, oldGrid =
   }
   for (let slot = 9; slot < 45; slot++) server.updateSlot(slot, make('stone_pickaxe'));
   if (!oldGrid) {
-    server.updateSlot(9, make(product === 'torch' ? 'coal' : 'oak_planks', product === 'torch' ? 13 : 5));
+    if (product === 'jungle_planks') server.updateSlot(9, make('jungle_log', 9));
+    else server.updateSlot(9, make(product === 'torch' ? 'coal' : 'oak_planks', product === 'torch' ? 13 : 5));
     if (product === 'torch') server.updateSlot(10, make('stick', 4));
-    if (!noOutputRoom) server.updateSlot(11, make(product, product === 'torch' ? 22 : 1));
+    if (!noOutputRoom) server.updateSlot(11, make(product, product === 'torch' ? 22 : product === 'jungle_planks' ? 52 : 1));
   } else server.updateSlot(1, make('coal'));
   updateResult();
-  installMineflayerFixes(bot, { info() {}, warn() {}, error() {}, debug() {} } as never,
-    { write: (note: unknown) => notes.push(note) } as never);
+  const diag = { write: (note: unknown) => notes.push(note) } as never;
+  let borrowedOperation;
+  if (borrowed) {
+    installInventoryWindowSyncGuard(bot, diag);
+    borrowedOperation = installBorrowedCraftTransactions(bot, { diag, trace() {}, setTracing() {} });
+  } else {
+    installMineflayerFixes(bot, { info() {}, warn() {}, error() {}, debug() {} } as never, diag);
+  }
   full();
   const count = (name: string) => server.slots.slice(9, 45)
     .filter((item: any) => item?.name === name).reduce((sum: number, item: any) => sum + item.count, 0);
-  return { bot, server, recipe, clicks, count, notes, pickupAdded: () => pickupAdded };
+  return { bot, server, recipe, clicks, count, notes, borrowedOperation, pickupAdded: () => pickupAdded };
 }
 
 it.each(['1.20.6', '1.21.1'])('retains ingredient return capacity in a full bag with a delayed pickup (%s)', async version => {
@@ -121,5 +132,26 @@ it('leaves an existing grid stack in place when a full bag cannot receive it', a
   expect(r.server.slots[1]).toMatchObject({ name: 'coal', count: 1 });
   expect(r.server.selectedItem).toBeNull();
   expect(r.bot.inventory.selectedItem).toBeNull();
+  expect(r.clicks).toHaveLength(0);
+});
+
+it('confirms both borrowed 1.21.11 craft rounds with a full bag and a mergeable output', async () => {
+  const r = rig('1.21.11', 'jungle_planks', false, false, true);
+  const task = r.borrowedOperation!(r.recipe as never, 2, undefined, { aborted: () => false }).catch(error => error);
+  await vi.runAllTimersAsync();
+  expect(await task).toBeUndefined();
+  expect(r.count('jungle_log')).toBe(7);
+  expect(r.count('jungle_planks')).toBe(60);
+  expect(r.server.selectedItem).toBeNull();
+  expect(r.bot.inventory.selectedItem).toBeNull();
+  expect(r.clicks.filter(click => click.slot === 0)).toHaveLength(2);
+});
+
+it('does not start a borrowed craft when the host cancels before clicking', async () => {
+  const r = rig('1.21.11', 'jungle_planks', false, false, true);
+  await expect(r.borrowedOperation!(r.recipe as never, 1, undefined, { aborted: () => true, abortedBy: () => 'host' }))
+    .rejects.toMatchObject({ by: 'host' });
+  expect(r.count('jungle_log')).toBe(9);
+  expect(r.count('jungle_planks')).toBe(52);
   expect(r.clicks).toHaveLength(0);
 });

@@ -257,7 +257,8 @@ function voxelReceipt<T extends {coverage:VoxelCoverage;observedAt:string;next:R
 }
 
 /** Default Agent view: sparse visible non-air surfaces, no hidden/interior grid. */
-function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observedAt: string; dimension: string | null; frame: unknown }, read: (p: Point)=>Sample) {
+function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observedAt: string; dimension: string | null; frame: unknown }, read: (p: Point)=>Sample,
+  textBudget: number) {
   const all=visibleVoxelCells(q), samples: Array<{at:Point;sample:Sample}>=[];
   let visible=0;
   // Bounded local visibility checks; no chunk requests or automatic next call.
@@ -290,14 +291,15 @@ function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observ
         readAttemptedCount:samples.length,unreturnedAttemptedCount:samples.length-take,partialReasons},
       palette,order:'blocks:[absolute x,y,z,palette index]',blocks,next:voxelContinuation(q,end),
       note:'仅返回当前视线可见的非空气表面方块；遮挡/超距部分为不可见，不展开格子，不能据此断言不存在。未加载、细节未返回分别计数。空气数量不证明净空或安全通行。按原点由近到远检查，预算内最多512个表面；按需续读，每页新现场，非同刻快照。'});
-    if(JSON.stringify(result).length<=SPATIAL_OBSERVATION_LIMITS.text-SPATIAL_READOUT_TEXT_RESERVE)return result;
+    if(JSON.stringify(result).length<=textBudget-SPATIAL_READOUT_TEXT_RESERVE)return result;
     textLimited=true;
     if(take>1){take=Math.max(1,Math.floor(take/2));continue;}
+    if (omitDetail) throw new SkillBlocked('当前观测的最小页超过字符预算，请缩小读取范围。');
     omitDetail=true;
   }
 }
 
-function readSpatialObservation(bot: Bot, input: SpatialObserveInput) {
+function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextChars?: number) {
   const parsed=parseSpatialObservation(input as unknown as Record<string,unknown>);
   if('error' in parsed)throw new SkillBlocked(parsed.error);
   input=parsed;
@@ -340,19 +342,27 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput) {
       const target = read(site.at), sign = 'material' in target ? target.material.sign : null;
       return sign ? { ...site, sign } : site;
     });
-    const unknownTargets=sites.filter(s=>s.target===null).length;
-    const partial=unknownTargets>0||sites.some(s=>s.body.unknown>0||s.landing?.clearance==='unknown'||s.below.topArea===null||s.faces.some(f=>f.area===null));
-    return {
-    ...common, position,kind:'sites' as const,status:partial?'partial' as const:'complete' as const,
-    selfFooting:{source:'client-contact' as const,...footingFromBot(bot)},
-    coverage:{requestedSites:sites.length,observedTargets:sites.length-unknownTargets,unknownTargets,
-      airTargets:sites.filter(s=>s.target&&AIR_NAMES.has(s.target.block)).length},
-    interpretation:'null=未知（遮挡、未加载或未核实），不等于空气、无支撑或不可达。仅 target.block 明示 air/cave_air/void_air 才是已观察空气；selfFooting 是本人当前接触，不代表候选落点。',
-    sites, blockReads: cache.size,
-    geometry: 'absolute cells; faces: ref+face=target, boundary area 0..1 (0 omitted, null unknown); body=0.6x1.8 centered, block collisions + 1-cell collar, first 3 hits/count, fluids by cell. landing.topY is the measured slab/stair top; next is null if blocked, a walk-only dry run if fractional/unknown, or an exact goto candidate. Route and placement still need verification.',
-  };
+    const selfFooting = {source:'client-contact' as const,...footingFromBot(bot)};
+    for (let take = sites.length; take > 0; take--) {
+      const page = sites.slice(0,take);
+      const remainingCount = sites.length-take;
+      const unknownTargets = page.filter(s=>s.target===null).length;
+      const partial = remainingCount > 0 || unknownTargets > 0 || page.some(s=>s.body.unknown>0||s.landing?.clearance==='unknown'||s.below.topArea===null||s.faces.some(f=>f.area===null));
+      const result = {
+        ...common, position,kind:'sites' as const,status:partial?'partial' as const:'complete' as const, selfFooting,
+        coverage:{requestedSites:sites.length,observedTargets:page.length-unknownTargets,unknownTargets,
+          airTargets:page.filter(s=>s.target&&AIR_NAMES.has(s.target.block)).length,
+          ...(maxTextChars !== undefined ? { returnedSites: take, remainingCount } : {})},
+        ...(remainingCount > 0 ? { next_safe_read: { mode: 'sites' as const, sites: input.sites.slice(take) } } : {}),
+        interpretation:'null=未知（遮挡、未加载或未核实），不等于空气、无支撑或不可达。仅 target.block 明示 air/cave_air/void_air 才是已观察空气；selfFooting 是本人当前接触，不代表候选落点。',
+        sites: page, blockReads: cache.size,
+        geometry: 'absolute cells; faces: ref+face=target, boundary area 0..1 (0 omitted, null unknown); body=0.6x1.8 centered, block collisions + 1-cell collar, first 3 hits/count, fluids by cell. landing.topY is the measured slab/stair top; next is null if blocked, a walk-only dry run if fractional/unknown, or an exact goto candidate. Route and placement still need verification.',
+      };
+      if (maxTextChars === undefined || JSON.stringify(result).length <= maxTextChars-SPATIAL_READOUT_TEXT_RESERVE) return result;
+    }
+    throw new SkillBlocked('单格观测超过字符预算，请另用读牌或局部观察工具核对细节。');
   }
-  if (query?.format === 'visible') return visibleVoxelObservation(query,common,read);
+  if (query?.format === 'visible') return visibleVoxelObservation(query,common,read,maxTextChars??SPATIAL_OBSERVATION_LIMITS.text);
   const entities: EntityObservation[] = Object.values(bot.entities).filter(e => e !== bot.entity && e.id !== bot.entity.id && observedEntity(bot,e)).map(e => {
     const p = pointOf(e.position);
     const bounds: Box | null = Number.isFinite(e.width) && e.width > 0 && Number.isFinite(e.height) && e.height > 0
@@ -419,11 +429,12 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput) {
           partialReasons, omittedEntityCount: Math.max(0,nearby.length-entityCap) }, next: page.next,
         bounds, summary, order: 'y,z,x; x fastest', palette, cells, unknownCells, entities: nearby.slice(0,entityCap),
         geometry: 'collision boxes in local block coordinates; null=unread, []=no collision; liquids remain materials; no support/passability judgement' });
-      if (JSON.stringify(result).length <= SPATIAL_OBSERVATION_LIMITS.text-SPATIAL_READOUT_TEXT_RESERVE) return result;
+      if (JSON.stringify(result).length <= (maxTextChars ?? SPATIAL_OBSERVATION_LIMITS.text)-SPATIAL_READOUT_TEXT_RESERVE) return result;
       textLimited = true;
       if (entityCap && nearby.length) { entityCap = Math.floor(Math.min(entityCap,nearby.length)/2); continue; }
       if (cap > 1) { cap = Math.max(1,Math.floor(cap/2)); continue; }
       // A pathological single material cannot fit: retain its coordinate as unknown.
+      if (omitDetail) throw new SkillBlocked('当前观测的最小页超过字符预算，请缩小读取范围。');
       omitDetail = true;
     }
   }
@@ -449,13 +460,22 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput) {
 }
 
 /** Put coverage interpretation before dense geometry; keep the full native data. */
-export function observeSpatial(bot: Bot, input: SpatialObserveInput) {
+export function observeSpatial(bot: Bot, input: SpatialObserveInput, options: { maxTextChars?: number } = {}) {
   const body = nativeBodyReadiness(bot);
   if (body && (body.positionAt === null || body.phase === 'closed'))
     throw new SkillBlocked('当前登录/重生/切换后的服务器落点尚未确认；旧位置和旧方块不是当前空间现场，等待原生位置同步后重读。');
-  const data = readSpatialObservation(bot, input);
+  const { maxTextChars } = options;
+  if (maxTextChars !== undefined && (!Number.isSafeInteger(maxTextChars) || maxTextChars < 4096
+    || maxTextChars > SPATIAL_OBSERVATION_LIMITS.text)) {
+    throw new RangeError(`空间观测字符预算应是 4096–${SPATIAL_OBSERVATION_LIMITS.text} 的整数。`);
+  }
+  const data = readSpatialObservation(bot, input, maxTextChars);
   // Keep observed materials beside coverage, ahead of a long geometry body.
-  return { readout: spatialReadout(data), ...('summary' in data ? { summary: data.summary } : {}), ...data };
+  const result = { readout: spatialReadout(data), ...('summary' in data ? { summary: data.summary } : {}), ...data };
+  if (maxTextChars !== undefined && JSON.stringify(result).length > maxTextChars) {
+    throw new SkillBlocked('当前观测超过字符预算，请缩小 bounds 或减少 sites。');
+  }
+  return result;
 }
 
 export function spatialObservationText(bot: Bot, input: SpatialObserveInput): string {

@@ -20,6 +20,7 @@ import { type ItemStack } from './terrain.ts';
 import { contentsText } from './receipt.ts';
 import { selectionMenuTitle } from './window-semantics.ts';
 import { approachContainer } from './container-water-footing.ts';
+import { canonicalStorageTargetKey, hasScopedStorageWindows, openStorageWindow, storageOpenBackoff } from './storage-window.ts';
 
 
 /** 三种磨损态的铁砧都认 */
@@ -384,13 +385,24 @@ export function orderForStow(
   const stackMax = (bot.registry.itemsByName as Record<string, { stackSize?: number } | undefined>)
     ?.[item]?.stackSize ?? 64;
   for (const s of found) {
+    if (storageOpenBackoff(bot, s)) continue;
     if (storageHistoryNote(bot, s, item)) { recentFailures.push(s); continue; }
     const rec = ctx.chests?.get(dim, s);
     if (rec && !hasRoom(rec, item, stackMax, bot?.registry)) full.push(s);
     else if (s.d <= 8) (rec ? nearWithRoom : nearUnseen).push(s);
     else (rec ? farWithRoom : farUnseen).push(s);
   }
-  return [...nearWithRoom, ...nearUnseen, ...farWithRoom, ...farUnseen, ...full, ...recentFailures];
+  return uniqueStorage(bot, [...nearWithRoom, ...nearUnseen, ...farWithRoom, ...farUnseen, ...full, ...recentFailures]);
+}
+
+function uniqueStorage<T extends { x: number; y: number; z: number }>(bot: Bot, targets: T[]): T[] {
+  const seen = new Set<string>();
+  return targets.filter(target => {
+    const key = canonicalStorageTargetKey(bot, target);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 interface StorageObservation {
@@ -506,13 +518,14 @@ export function orderForTake(
   const knownEmpty: typeof found = [];
   const recentFailures: typeof found = [];
   for (const s of found) {
+    if (storageOpenBackoff(bot, s)) continue;
     if (storageHistoryNote(bot, s)) { recentFailures.push(s); continue; }
     const rec = ctx.chests?.get(dim, s);
     if (rec && hasItem(rec, item, bot?.registry)) (s.d <= 8 ? nearbyStocked : fartherStocked).push(s);
     else if (!rec) (s.d <= 8 ? nearbyUnseen : fartherUnseen).push(s);
     else knownEmpty.push(s);
   }
-  return [...nearbyStocked, ...nearbyUnseen, ...fartherStocked, ...fartherUnseen, ...knownEmpty, ...recentFailures];
+  return uniqueStorage(bot, [...nearbyStocked, ...nearbyUnseen, ...fartherStocked, ...fartherUnseen, ...knownEmpty, ...recentFailures]);
 }
 
 /** mineflayer 拿错窗口身份时抛的话:「Non-container window used as a container」一族 */
@@ -569,6 +582,13 @@ export async function openNearbyContainer(
   await approachContainer(bot, () => reachCell(bot, spot, ctx));
   const block = bot.blockAt(new Vec3(spot.x, spot.y, spot.z));
   if (!block) throw new SkillBlocked(`${zhName(spot.name)}不见了`);
+  return openContainerBlock(bot, block, ctx);
+}
+
+export function openContainerBlock(
+  bot: Bot, block: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext,
+): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  if (hasScopedStorageWindows(bot)) return openStorageWindow(bot, block, ctx);
   return openWindowGuarded(bot, ctx, () => bot.openContainer(block));
 }
 

@@ -4308,6 +4308,7 @@ export class MinecraftWorld implements World {
       observeRemaining: (key, versionId, anchor, remaining, placements) =>
         this.observeBlueprintRemaining(key, versionId, anchor, remaining, placements),
       remainingBill: (key) => this.blueprintRemainingBill(key),
+      retryResourceState: () => [this.blueprintResources.reserve(), this.blueprintResources.activeOverride()],
       stored: () => this.stockNow().stored,
     };
   }

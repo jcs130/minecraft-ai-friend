@@ -130,7 +130,7 @@ export type SkillCall = StepBounds & (
       skipConflicts?: boolean;
       dryRun?: boolean;
     }
-  | { skill: 'excavate'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; dryRun?: boolean; tool?: string }
+  | { skill: 'excavate'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; dryRun?: boolean; tool?: string; storage?: 'remove' }
   | { skill: 'tunnel'; at: Anchor; spiral?: boolean; dryRun?: boolean; until?: string[]; tool?: string }
   | { skill: 'probe'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; where?: string[]; slice?: SpatialSliceAxis }
   | ({ skill: 'observe' } & SpatialObserveInput)
@@ -698,10 +698,15 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
       if (c.tool !== undefined && c.tool !== null && !tool) {
         return { error: `${at} excavate 的 tool 要物品英文 id 或 "fastest"` };
       }
+      if (c.storage !== undefined && (c.storage !== 'remove' || shape !== 'box'
+        || !anchors[0].every((coord, index) => coord === anchors[1][index]))) {
+        return { error: `${at} storage 只认 remove，须用 box 的两个相同锚点指定一格容器` };
+      }
       return {
         step: {
           skill, shape: shape as ShapeName, anchors,
           ...(fill ? { fill } : {}), ...(dryRun ? { dryRun } : {}), ...(tool ? { tool } : {}),
+          ...(c.storage === 'remove' ? { storage: 'remove' } : {}),
         },
       };
     }
@@ -1543,6 +1548,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'excavate',
     doc: `{"skill":"excavate","shape":"box","anchors":[[160,-58,95],[168,-52,102]]}
                                                  按形状挖空间,shape/锚点同 build。一单最多 512 块;
+                                                 保留储物容器。主动拆除可用两个相同锚点指定一格并加 storage:"remove"，本步会报告确认的掉落和入包。
                                                  紧贴液体的格子不挖。tool 不写=节约耐久;"fastest"=本步最快;
                                                  物品 id=本步精确指定,都不改长期设置`,
     parse: parseShaped('excavate'),
@@ -1559,6 +1565,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'fill', kind: 'enum', values: ['solid', 'outline', 'edges'], error: 'fill 只认 solid/outline/edges' },
       { key: 'dryRun', kind: 'flag' },
       { key: 'tool', kind: 'string', hint: '物品英文 id 或 fastest', doc: '只覆盖本步;不写时节约耐久' },
+      { key: 'storage', kind: 'enum', values: ['remove'], error: 'storage 只认 remove', doc: '两个相同 box 锚点，主动拆除该储物容器' },
     ],
   },
   {

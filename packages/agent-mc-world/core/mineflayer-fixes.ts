@@ -11,6 +11,7 @@
  *
  * 水平碰撞停在离方块面 `WALL_GAP` 处:服务端拒绝包围盒恰好贴着方块侧面的位置(见 `installWallGap`)。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import type { Logger } from './support/host-contract.ts';
@@ -22,9 +23,11 @@ import { PLACE_MISS_TTL_MS } from './pathfinder-perf.ts';
 import { installPlacementMissState, PlacementRetryDeferred } from './placement-miss-state.ts';
 import { ShowPacer, currentShowPacer, withShowPacer, type ShowTempo } from './show.ts';
 import { dropOwnedGoal } from './executor.ts';
-import { SkillBlocked } from './skill-context.ts';
+import { SkillBlocked, type SkillContext } from './skill-context.ts';
 import { CraftResultSlotTimeout } from './craft-grid-observation.ts';
-import { installInventoryWindowSyncGuard } from './inventory-window-sync.ts';
+import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { assertStorageDigAllowed } from './storage-removal.ts';
+import { enableScopedStorageWindows } from './storage-window.ts';
 import { installDamageEvidence } from './damage-evidence.ts';
 import { installOwnedFishing } from './fishing.ts';
 import { armTemporaryScaffoldPlacement, assertTemporaryScaffoldDigSafe, closeTemporaryScaffoldPlacement,
@@ -166,6 +169,7 @@ export function installMineflayerFixes(
   // 装上之后 `deepslate_cobblestone` 那类假 id 会在回执里带出原始 id(names.ts 模块头)
   setNameRegistry(bot.registry as unknown as Parameters<typeof setNameRegistry>[0] | undefined);
   installInventoryWindowSyncGuard(bot, diag);
+  enableScopedStorageWindows(bot);
   fixFoodComponentSchema(bot, log);
   fixPotionContentsSchema(bot, log);
   fixArmorTrimMaterialSchema(bot, log);
@@ -1215,6 +1219,12 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
     }
     assertTemporaryScaffoldDigSafe(bot, block);
     const before = validateTarget();
+    try {
+      assertStorageDigAllowed(bot, before);
+    } catch (error) {
+      if (pathAttempt !== null) bot.emit('diggingAborted', before);
+      throw error;
+    }
     if (pathAttempt !== null && isTemporaryScaffoldBlock(bot, before)) {
       bot.emit('diggingAborted', before);
       throw new SkillBlocked(`(${pos.x}, ${pos.y}, ${pos.z}) 是已确认的临时垫脚，寻路保留支撑`);
@@ -1313,20 +1323,44 @@ function posKey(p: { x: number; y: number; z: number }): string {
 /**
  * 合成产物仅取服务端更新。每种材料放置完后归还余量，材料切换时游标必须为空。
  */
+type CraftTaskContext = Pick<SkillContext, 'aborted' | 'abortedBy' | 'taskId'>;
+export type BorrowedCraftOperation = (
+  recipe: Parameters<Bot['craft']>[0], count: number, table: Parameters<Bot['craft']>[2], ctx: CraftTaskContext,
+) => Promise<void>;
+export interface BorrowedCraftOptions {
+  diag?: MinecraftLog;
+  trace: (event: string, msg: string, data?: Record<string, unknown>) => void;
+  setTracing: (delta: number) => void;
+  showTempo?: () => ShowTempo | null;
+}
+
+/** Attach the shared transaction after the host and Mineflayer have registered their packet handlers. */
+export function installBorrowedCraftTransactions(bot: Bot, options: BorrowedCraftOptions): BorrowedCraftOperation {
+  const active = new AsyncLocalStorage<CraftTaskContext>();
+  installInventoryClickSync(bot, options.diag);
+  installConfirmedCraft(bot, options.diag, options.trace, options.setTracing, options.showTempo, () => active.getStore());
+  return (recipe, count, table, ctx) => active.run(ctx, () => bot.craft(recipe, count, table));
+}
+
 function installConfirmedCraft(
   bot: Bot,
   diag: MinecraftLog | undefined,
   trace: (event: string, msg: string, data?: Record<string, unknown>) => void,
   setTracing: (delta: number) => void,
   showTempo?: () => ShowTempo | null,
+  taskContext?: () => CraftTaskContext | undefined,
 ): void {
   bot.craft = async (recipe, count, craftingTable): Promise<void> => {
     const inherited = currentShowPacer(bot);
     const tempo = () => { const t = showTempo?.() ?? null; return recipe.requiresTable || t?.inventory ? t : null; };
-    const show = inherited ?? new ShowPacer(tempo, { bot, ctx: { aborted: () => false, diag } });
+    const ctx = taskContext?.() ?? { aborted: () => false };
+    const show = inherited ?? new ShowPacer(tempo, { bot, ctx: { ...ctx, diag } });
     return withShowPacer(bot, show, async () => {
       show.assertActive();
       assertInventoryClicksReady(bot);
+      if (!inventoryReadConfirmed(bot)) {
+        throw new SkillBlocked('背包槽位尚未完整同步，未开始合成', [], 'server');
+      }
       const r = recipe as unknown as CraftRecipe;
       const times = Math.max(1, Number(count ?? 1));
       if (r.requiresTable && !craftingTable) {
@@ -1357,6 +1391,9 @@ function installConfirmedCraft(
             if (i === 0) { await show.openGap(); await show.beat('open'); }
           }
           show.assertActive();
+          if (!inventoryReadConfirmed(bot)) {
+            throw new SkillBlocked('工作台槽位尚未完整同步，未发送本轮合成点击', [], 'server');
+          }
           await craftOnce(bot, window, r, trace, show);
         }
         diag?.write({
@@ -1377,6 +1414,9 @@ function installConfirmedCraft(
             const suffix = '材料和游标保留在当前窗口，等待服务端完整同步后再整理';
             if (failure instanceof Error) failure.message += `；${suffix}`;
             else assertInventoryClicksReady(bot);
+          } else if (!inventoryReadConfirmed(bot)) {
+            if (failure instanceof Error) failure.message += '；保留当前窗口，等待服务端补齐槽位';
+            else throw new SkillBlocked('槽位尚未完整同步，保留窗口和游标', [], 'server');
           } else if (opened) {
             if (bot.currentWindow !== opened as unknown) throw new Error('合成窗口已被替换，原窗口材料未整理');
             await stashCursor(bot, opened, null);
