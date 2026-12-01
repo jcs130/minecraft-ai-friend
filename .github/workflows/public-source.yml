@@ -39,6 +39,12 @@ jobs:
           javac --release 21 -encoding UTF-8 -cp "$RUNNER_TEMP/beacon-gson.jar" -d "$RUNNER_TEMP/beacon" paper/plugins/AgentFriend/src/org/afuhome/agentfriend/BeaconExpedition.java paper/plugins/AgentFriend/tests/org/afuhome/agentfriend/BeaconExpeditionTest.java
           java -cp "$RUNNER_TEMP/beacon:$RUNNER_TEMP/beacon-gson.jar" org.afuhome.agentfriend.BeaconExpeditionTest
           node --check paper/plugins/AgentFriend/tests/lost-beacon-stage.mjs
+      - name: Check native practice, rejoin and travel integration fixture syntax
+        run: |
+          node --check paper/plugins/AgentFriend/tests/numen-backpack-stage.mjs
+          node --check paper/plugins/AgentFriend/tests/numen-traversal-stage.mjs
+          node --check paper/plugins/AgentFriend/tests/dungeon-rejoin-stage.mjs
+          node --check paper/plugins/AgentFriend/tests/tracked-waypoint-stage.mjs
       - name: Check dungeon equipment categories and acceptance scripts
         run: |
           javac -encoding UTF-8 -d "$RUNNER_TEMP/dungeon-readiness" paper/plugins/AgentFriend/src/org/afuhome/agentfriend/DungeonLoadoutRules.java paper/probe/DungeonLoadoutRulesTest.java
