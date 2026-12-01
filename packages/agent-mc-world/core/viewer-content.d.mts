@@ -34,6 +34,7 @@ export function createViewerContentBridge(bot: ContentBot, options?: {
   schedule?: typeof setInterval;
   unschedule?: typeof clearInterval;
 }): ViewerContentBridge;
+export function supportsViewerContentVersion(version: string): boolean;
 
 export const VIEWER_CONTENT_LIMITS: Readonly<{
   maps: number; frames: number; textDisplays: number; particleBatch: number; flushMs: number; range: number;

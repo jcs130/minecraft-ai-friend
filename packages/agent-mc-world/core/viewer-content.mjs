@@ -8,6 +8,10 @@ const rgb = p => Array.isArray(p) && p.length === 3 && p.every(n => finite(n) &&
 // This remains a hard bound; match ServerParticles.batch at the browser boundary.
 export const VIEWER_CONTENT_LIMITS = Object.freeze({ maps: 64, frames: 128, textDisplays: 64, particleBatch: 256, flushMs: 50, range: 80, longDistanceRange: 512 });
 
+export function supportsViewerContentVersion(version) {
+  return ['1.20.6','1.21.1','1.21.11','26.1'].includes(version);
+}
+
 export function transitionFieldOrder(protocol) {
   const fields = protocol?.types?.Particle?.[1]?.find(f => f.name === 'data')?.type?.[1]?.fields?.dust_color_transition?.[1];
   return Array.isArray(fields) ? fields.map(f => f.name).join(',') : null;
@@ -28,9 +32,10 @@ export function viewerParticlePacket(packet, { version = '1.20.6', protocol } = 
   if (name === 'dust' || name === 'dust_color_transition') {
     if (!data) return null;
     let color, colorEnd, scale;
-    if (version === '26.1') {
+    const packedColor = name==='dust'?data.color:data.fromColor;
+    if (version === '26.1' || version === '1.21.11' && Number.isInteger(packedColor)) {
       const unpack = value => Number.isInteger(value) ? [((value>>>16)&255)/255,((value>>>8)&255)/255,(value&255)/255] : null;
-      color=unpack(name==='dust'?data.color:data.fromColor);
+      color=unpack(packedColor);
       if(name==='dust_color_transition') colorEnd=unpack(data.toColor);
       scale=data.scale;
       if(!color || name==='dust_color_transition'&&!colorEnd)return null;
@@ -74,6 +79,12 @@ export function frameMapId(slot, registry) {
   return integer(component?.data, 0, 2147483647) ? component.data : null;
 }
 const normals = [[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]];
+function frameMetadataKeys(registry,name) {
+  const keys=registry?.entitiesByName?.[name]?.metadataKeys;
+  if(!Array.isArray(keys))return null;
+  const flags=keys.indexOf('shared_flags'),item=keys.indexOf('item'),rotation=keys.indexOf('rotation');
+  return flags<0||item<0||rotation<0?null:{flags,item,rotation};
+}
 export function frameTileCenter(tile,normal) {
   if(!pos(tile)||![tile.x,tile.y,tile.z].every(Number.isInteger))return null;
   return Object.fromEntries(['x','y','z'].map((axis,i)=>[axis,tile[axis]+.5-normal[i]*.46875]));
@@ -99,16 +110,17 @@ export function cachedMapFrame(entity, registry) {
     if (Math.abs(notchYaw-quarter*Math.PI/2)>1e-5) return null;
     normal = [[0,0,1],[-1,0,0],[0,0,-1],[1,0,0]][((quarter%4)+4)%4];
   } else return null;
-  const rotation=entity.metadata?.[9] ?? 0;
+  const keys=frameMetadataKeys(registry,entity.name);if(!keys)return null;
+  const rotation=entity.metadata?.[keys.rotation] ?? 0;
   if (!integer(rotation,0,7)) return null;
   const position=nativeFrameCenter(entity.position,normal);
   if(!position)return null;
   return {id:entity.id,uuid:entity.uuid,name:entity.name,position,normal,rotation,
-    mapId:frameMapId(entity.metadata?.[8],registry),invisible:((entity.metadata?.[0]??0)&32)!==0};
+    mapId:frameMapId(entity.metadata?.[keys.item],registry),invisible:((entity.metadata?.[keys.flags]??0)&32)!==0};
 }
 
 export function createViewerContentBridge(bot, { now = Date.now, schedule = setInterval, unschedule = clearInterval } = {}) {
-  if (!['1.20.6','1.21.1','26.1'].includes(bot.version)) throw Error('viewer_content_version_unsupported');
+  if (!supportsViewerContentVersion(bot.version)) throw Error('viewer_content_version_unsupported');
   const protocol = bot._client, maps = new Map(), frames = new Map(), textEntities=new Map(), textDisplays=new Map(), listeners = new Set(), hooks = [], socketDrainers=new Set(), socketDisposers=new Set();
   let epoch = 0, queue = [], disposed = false;
   const diagnostics = { particles: 0, droppedParticles: 0, mapPatches: 0, rejected: 0, subscriberErrors: 0, cachedFrames: 0, cachedTextDisplays:0, rejectedTextDisplays:0 };
@@ -198,10 +210,11 @@ export function createViewerContentBridge(bot, { now = Date.now, schedule = setI
   });
   on(protocol, 'entity_metadata', packet => {
     const frame = frames.get(packet.entityId); if (!frame || !Array.isArray(packet.metadata)) return;
+    const keys=frameMetadataKeys(bot.registry,frame.name);if(!keys)return;
     for (const field of packet.metadata) {
-      if (field.key === 0 && integer(field.value,-128,255)) frame.invisible = (field.value & 32) !== 0;
-      if (field.key === 8) frame.mapId = frameMapId(field.value, bot.registry);
-      if (field.key === 9 && integer(field.value,0,7)) frame.rotation = field.value;
+      if (field.key === keys.flags && integer(field.value,-128,255)) frame.invisible = (field.value & 32) !== 0;
+      if (field.key === keys.item) frame.mapId = frameMapId(field.value, bot.registry);
+      if (field.key === keys.rotation && integer(field.value,0,7)) frame.rotation = field.value;
     }
     if (nearby(frame.position)) send('mapFrame', { schemaVersion: 1, ...frame });
   });
