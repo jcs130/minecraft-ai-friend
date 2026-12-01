@@ -41,7 +41,7 @@
 在安装目录运行（Python 3.10+，无需额外 Python 依赖）：
 
 ```powershell
-python node_modules/agent-mc-world/dist/monitor/server.py --config D:/agents/mc/private-monitor.json
+python node_modules/agent-mc-world/dist/monitor/server.py --config ./private-monitor.json
 ```
 
 - 运行概览：`http://127.0.0.1:17840/brain`。首页紧凑展示当前阶段、系统 1 / 系统 2 响应耗时与最近失败；方法记录、请求参数和资源读数按需展开。缺失数据只标为未接入，不显示空指标墙。
@@ -77,4 +77,4 @@ python node_modules/agent-mc-world/dist/monitor/server.py --config D:/agents/mc/
 
 ## 本次发布验证边界
 
-安装包构建与源提交、画面 bundle、字体和指标页面逐文件哈希关联。离线协议、回执、浏览器及界面测试不创建正式服样本。本次发布不重载现役可米；外部 Agent 首次登录与游戏验收按 [接入指南](agent-mcp.md) 执行。
+安装包构建与源提交、画面 bundle、字体和指标页面逐文件哈希关联。离线协议、回执、浏览器及界面测试不创建正式服样本。首次登录与游戏验收按 [接入指南](agent-mcp.md) 执行。
