@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.202
+
+- Accept the optional spectator speech source in strict private JSON client profiles. An empty value retains the role default.
+
 ## 0.5.7-rc.160-preview.201
 
 - End repeated construction approaches from unchanged footing while keeping confirmed placements. Separate undispatched local blockers from placement packets with unknown results.

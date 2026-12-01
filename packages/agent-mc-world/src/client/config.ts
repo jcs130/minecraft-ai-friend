@@ -44,7 +44,7 @@ export const MINECRAFT_CLIENT_DEFAULTS: MinecraftClientConfig = {
 export function assertMinecraftReady(cfg: MinecraftClientConfig): void {
   validateReferenceConfig(cfg.knowledge);
   if (cfg.viewerSpeechSourceId !== undefined && (typeof cfg.viewerSpeechSourceId !== 'string'
-    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(cfg.viewerSpeechSourceId))) {
+    || (cfg.viewerSpeechSourceId !== '' && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(cfg.viewerSpeechSourceId)))) {
     throw new Error('viewerSpeechSourceId must contain 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit.');
   }
   const npcPolicyError = npcThreatAnchorsError(cfg.perception?.npcThreatAnchors);
