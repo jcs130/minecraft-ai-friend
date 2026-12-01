@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.204
+
+- Use native furnace properties and paired furnace/inventory evidence to verify deposits. Report slot conflicts and partial deposits with observed quantities.
+- Discard stale placement misses when the block is confirmed and avoid caching collisions with the player's own hitbox.
+- Move reflexes into a dedicated module while retaining the existing executor exports.
+
 ## 0.5.7-rc.160-preview.203
 
 - Replace deployment-specific references in the distributed documentation with generic usage and test examples.

@@ -257,10 +257,52 @@ export function smeltPerItemMs(blockName: string): number {
   return blockName === 'furnace' ? 10_000 : 5_000;
 }
 
+/** 熔炉/高炉/烟熏炉窗口属性:0=剩余燃刻,1=单份燃料总刻,2=当前烧炼刻,3=单件烧炼总刻 */
+export const FURNACE_PROP_FUEL = 0;
+export const FURNACE_PROP_TOTAL_FUEL = 1;
+export const FURNACE_PROP_PROGRESS = 2;
+export const FURNACE_PROP_TOTAL_PROGRESS = 3;
+
+/**
+ * 读取熔炉的炉火与烧炼进度比例。
+ * 原版冷炉点火时常按 property 0→1、2→3 的顺序推包；Mineflayer 在 0/2 先到时会把
+ * fuel/progress 算成 0 且不随 1/3 更新，且可能漏掉开窗瞬间的首批属性包。
+ * 优先使用连接级 trackWindowProps 记录的原生属性包，缺失时再回退到窗口对象字段。
+ */
+export function furnaceReadings(
+  bot: Bot | undefined,
+  win: unknown,
+  blockName: string,
+): { fuel: number; progress: number; fuelTicks: number | null; progressTicks: number | null } {
+  const w = win as { id?: number; fuel?: number | null; progress?: number | null };
+  const fuelTicks = bot ? windowProp(bot, w, FURNACE_PROP_FUEL) : null;
+  const totalFuelTicks = bot ? windowProp(bot, w, FURNACE_PROP_TOTAL_FUEL) : null;
+  const progressTicks = bot ? windowProp(bot, w, FURNACE_PROP_PROGRESS) : null;
+  const totalProgressTicks = bot ? windowProp(bot, w, FURNACE_PROP_TOTAL_PROGRESS) : null;
+  const fallbackFuel = typeof w.fuel === 'number' && Number.isFinite(w.fuel) && w.fuel > 0 ? w.fuel : 0;
+  const fallbackProgress = typeof w.progress === 'number' && Number.isFinite(w.progress) && w.progress > 0 ? w.progress : 0;
+  const fuel = fuelTicks !== null
+    ? (fuelTicks > 0 ? (totalFuelTicks && totalFuelTicks > 0 ? Math.min(1, fuelTicks / totalFuelTicks) : 1) : 0)
+    : fallbackFuel;
+  const defaultTotalProgress = smeltPerItemMs(blockName) / 50;
+  const progress = progressTicks !== null
+    ? (progressTicks > 0
+      ? Math.min(1, progressTicks / (totalProgressTicks && totalProgressTicks > 0 ? totalProgressTicks : defaultTotalProgress))
+      : 0)
+    : fallbackProgress;
+  return { fuel, progress, fuelTicks, progressTicks };
+}
+
 /** 槽位有料不能证明正在烧炼;估时需要炉火和进度读数同时确认。 */
-export function furnaceDoneAt(win: unknown, input: ItemStack | null, blockName: string, now: number): number | null {
-  const { fuel, progress } = win as { fuel?: number | null; progress?: number | null };
-  return input && typeof fuel === 'number' && fuel > 0 && typeof progress === 'number' && progress > 0
+export function furnaceDoneAt(
+  win: unknown,
+  input: ItemStack | null,
+  blockName: string,
+  now: number,
+  bot?: Bot,
+): number | null {
+  const { fuel, progress } = furnaceReadings(bot, win, blockName);
+  return input && fuel > 0 && progress > 0
     ? now + (input.count - progress) * smeltPerItemMs(blockName)
     : null;
 }
@@ -356,7 +398,7 @@ export function rememberWindow(
   if (FURNACE_KINDS.has(blockName)) {
     const state = { input: slotStack(win, 0), fuel: slotStack(win, 1), output: slotStack(win, 2) };
     const now = Date.now();
-    const expected = furnaceDoneAt(win, state.input, blockName, now);
+    const expected = furnaceDoneAt(win, state.input, blockName, now, bot);
     ctx.chests?.rememberFurnace(dimensionOf(bot), cell, blockName, state, now, expected);
     const slot = (s: ItemStack | null): string => (s ? `${s.displayName ?? zhName(s.name)}×${s.count}` : '空');
     return `。炉里:输入${slot(state.input)},燃料${slot(state.fuel)},输出${slot(state.output)}`

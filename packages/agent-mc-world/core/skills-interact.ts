@@ -38,7 +38,7 @@ import { renderScreen, serverScreen } from './server-screens.ts';
 import { skillTrade } from './skills-gather.ts';
 import { wornItemNamed } from './inventory.ts';
 import { consumeHeldFood, equipNamed } from './skills-craft.ts';
-import { isRealId, matchItemName } from './chests.ts';
+import { CONTAINER_FIND, FURNACE_KINDS, isRealId, matchItemName } from './chests.ts';
 import {
   ANVIL_BLOCKS, STATION_FIND_R, WINDOW_SETTLE_MS, findStationCell, openStationWindow,
   containerStacks, putIntoStation, rememberWindow, stationItemFacts, type StationWindow,
@@ -414,7 +414,12 @@ function openStateCell(bot: Bot, cell: Cell): Cell {
 
 function desiredOpenProbe(bot: Bot, cell: Cell, target: string, open: boolean): UseProbe {
   if (!TOGGLES.some(toggle => toggle.prop === 'open' && toggle.re.test(target))) {
-    throw new SkillBlocked(`${cellText(cell)} 的${zhName(target)}不支持 open；只有门、活板门和栅栏门可指定开关状态`);
+    const hint = FURNACE_KINDS.has(target)
+      ? '；查看炉内请去掉 open 参数直接用 use，装料烧炼用 smelt，取货用 take'
+      : CONTAINER_FIND.includes(target)
+      ? '；查看箱内请去掉 open 参数直接用 use，取放物品请直接用 take / stow 指定 at'
+      : '';
+    throw new SkillBlocked(`${cellText(cell)} 的${zhName(target)}不支持 open；只有门、活板门和栅栏门可指定开关状态${hint}`);
   }
   const stateCell = openStateCell(bot, cell);
   const probe = probeProp(bot, stateCell, 'open', (_was, now) => now === String(open), `open=${open}`);
