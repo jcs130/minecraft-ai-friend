@@ -1,3 +1,11 @@
+## 0.5.7-rc.160-preview.201
+
+- End repeated construction approaches from unchanged footing while keeping confirmed placements. Separate undispatched local blockers from placement packets with unknown results.
+- Recover a stalled close-range melee approach with one native route. Keep normal approach progress and record real attacks independently from received damage.
+- Provide scoped asynchronous blueprint preview, specialist scene review and compact blueprint drafting through optional host model callbacks. The shared runtime owns capture, receipts, cancellation and build validation. A submitted design does not place blocks.
+- Batch authenticated Minecraft conversation without acquiring the body. Direct gameplay requests return to the main agent. Route authored text and SVC speech through their original channels.
+- Expose measured spectator activity and an independent viewer speech source ID. Verify local viewer overlays against the pinned shared renderer and their exact asset manifest.
+
 ## 0.5.7-rc.160-preview.200
 
 - Inspect carried Java maps, their server-sent images and map-pixel destinations through one read-only SDK, MCP and host contract.

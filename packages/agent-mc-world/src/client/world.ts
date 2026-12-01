@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { MinecraftWorldProxy } from '../../core/proxy.ts';
 import type { MinecraftWorldOptions } from '../../core/world.ts';
 import type { ToolDef, World, WorldHost, WorldRequestFacts } from './contracts.ts';
-import { observeVisual } from './visual.ts';
+import { acceptsImages, observeVisual, structuredVisual } from './visual.ts';
 import { createMinecraftChoiceTool } from './choice.ts';
 import { explorationActions } from './exploration.ts';
 import { minecraftLifeTool } from './life.ts';
@@ -43,9 +43,18 @@ export class MinecraftClientWorld implements World {
   }
   requestFacts() { return messageInboxFacts(this.engine.requestFacts?.() ?? null, this.messages, this.messageQueryName()); }
   tools(): ToolDef[] {
-    return withToolHelp([...this.engine.tools().map((tool): ToolDef => tool.name === 'mc_do' ? this.explore(tool) : tool.name !== 'mc_visual' ? tool : { ...tool,
-      description: 'Observe the current Minecraft scene. A nearby wall that fills the view yields voxel evidence without a screenshot; force_image:true requests an image for surface details. Image-capable hosts can receive the real screenshot; otherwise return timestamped game facts. No body motion or unseen geometry.',
-      handler: (args, ctx) => observeVisual(tool, args, ctx, this.host, () => this.requestFacts(), false, 'mc'),
+    return withToolHelp([...this.engine.tools().map((tool): ToolDef => {
+      if (tool.name === 'mc_do') return this.explore(tool);
+      if (tool.name === 'mc_review_view') return { ...tool,
+        handler: (args, ctx) => !this.host?.reviewMinecraftScene && !acceptsImages(this.host)
+          ? Promise.resolve(structuredVisual(this.requestFacts(), '当前模型未声明支持图片，外观尚未评估', false))
+          : tool.handler(args, ctx),
+      };
+      if (tool.name !== 'mc_visual') return tool;
+      return { ...tool,
+        description: 'Observe the current Minecraft scene. A nearby wall that fills the view yields voxel evidence without a screenshot; force_image:true requests an image for surface details. Image-capable hosts can receive the real screenshot; otherwise return timestamped game facts. No body motion or unseen geometry.',
+        handler: (args, ctx) => observeVisual(tool, args, ctx, this.host, () => this.requestFacts(), false, 'mc'),
+      };
     }), this.messages.tool(), this.choice, minecraftLifeTool()]);
   }
   console() {

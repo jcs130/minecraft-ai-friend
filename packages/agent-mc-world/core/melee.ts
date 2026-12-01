@@ -112,6 +112,8 @@ export function attackCooldownMs(bot: Bot): number {
 
 export const MELEE_REACH = 3.2;
 export const MELEE_CHASE = 8;
+const MELEE_DIRECT_APPROACH_STALL_MS = 3_000;
+const MELEE_APPROACH_GAIN = 0.35;
 export const HOP_MS = 280;
 export const STRAFE_MS = 400;
 
@@ -384,6 +386,7 @@ export async function skillAttack(
   let desperate = false;
   let retreatFailed = false;
   let chaseWithoutProgress = 0;
+  let directApproach: { distance: number; since: number } | null = null;
   let rangedRetryAfter = 0;
   let tridentInFlightUntil = 0;
   let outOfSightSince = 0;
@@ -470,6 +473,7 @@ export async function skillAttack(
       requireSelectedWeapon();
       if (!canSeeEntity(bot, entity)) {
         outOfSightSince ||= Date.now();
+        directApproach = null;
         releaseMelee(bot);
         ranged?.abort();
         dropGoal(bot, 'task', '目标离开视线', ctx.diag);
@@ -542,6 +546,7 @@ export async function skillAttack(
 
       if (weapon === 'ranged') {
         inMelee = false;
+        directApproach = null;
         dropGoal(bot, 'task', '改用远程,寻路器让位', ctx.diag);
         if (!rangedReady || !ranged) {
           if (forcedRanged) {
@@ -610,7 +615,21 @@ export async function skillAttack(
         continue;
       }
 
-      if (d > MELEE_CHASE) {
+      const directRange = d > MELEE_REACH && d <= MELEE_CHASE;
+      if (!directRange) directApproach = null;
+      else if (!directApproach || d <= directApproach.distance - MELEE_APPROACH_GAIN) {
+        directApproach = { distance: d, since: Date.now() };
+      }
+      // Visible within the short chase band is not the same as reachable.
+      // If turning and strafing fail to close range, let the normal walk-only route find an approach.
+      const directStalled = directApproach !== null && Date.now() - directApproach.since >= MELEE_DIRECT_APPROACH_STALL_MS;
+      if (d > MELEE_CHASE || directStalled) {
+        if (directStalled) {
+          ctx.diag?.write({ lane: 'skill', event: 'melee-approach-stalled', taskId: ctx.taskId,
+            msg: '直接接近没有缩短到近战距离，释放按键并尝试寻路',
+            data: { entityId: entity.id, distance: d, windowMs: MELEE_DIRECT_APPROACH_STALL_MS } });
+        }
+        directApproach = null;
         inMelee = false;
         releaseMelee(bot);
         const before = bot.entity.position.clone();
@@ -619,13 +638,23 @@ export async function skillAttack(
         } catch (error) {
           if (error instanceof Aborted) throw error;
           const why = error instanceof Error ? zhErrorText(error.message) : String(error);
-          throw new SkillBlocked(`追不上${zhEntity(target)}: ${why};${attackStats(stats)}`);
+          const message = `追不上${zhEntity(target)}: ${why};${attackStats(stats)}`;
+          if (error instanceof SkillBlocked) {
+            throw new SkillBlocked(message, error.scene, error.source, error.code, error.decision);
+          }
+          throw new SkillBlocked(message);
         }
-        if (entity.isValid && !stats.dead && entity.position.distanceTo(bot.entity.position) > MELEE_CHASE
-          && bot.entity.position.distanceTo(before) < 0.3) {
+        const afterDistance = entity.position.distanceTo(bot.entity.position);
+        if (directStalled && entity.isValid && !stats.dead && afterDistance > MELEE_REACH
+          && afterDistance >= d - MELEE_APPROACH_GAIN) {
+          throw new SkillBlocked(`追不上${zhEntity(target)}: 尝试调整站位后仍未接近到出手距离;${attackStats(stats)}`,
+            [], 'local', 'control-no-progress');
+        }
+        if (entity.isValid && !stats.dead && afterDistance > MELEE_CHASE && bot.entity.position.distanceTo(before) < 0.3) {
           chaseWithoutProgress++;
           if (chaseWithoutProgress >= 2) {
-            throw new SkillBlocked(`追不上${zhEntity(target)}: 寻路返回了但位置没有前进;${attackStats(stats)}`);
+            throw new SkillBlocked(`追不上${zhEntity(target)}: 寻路返回了但位置没有前进;${attackStats(stats)}`,
+              [], 'local', 'control-no-progress');
           }
           // pathfinder 可以在空路径上立刻 resolve；让协议与战斗事件有处理时间。
           await sleep(150);

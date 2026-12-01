@@ -3,12 +3,13 @@
  *
  * 只管一格一格地放与站位,放什么、放成什么形状由技能族决定。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { chestBlockName, matchItemName, matchMaterialName } from './chests.ts';
 import { blockStateItem, cropPlantingItem } from './blueprint-registry.ts';
-import { BLOCK_FACES, cellOnFace, resolveAnchors, type BlockFace, type Cell } from './geometry.ts';
+import { BLOCK_FACES, FACE_NAMES, cellOnFace, resolveAnchors, type BlockFace, type Cell } from './geometry.ts';
 import { isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
 import {
   AIR_NAMES, BUILD_CELL_CAP, FACE_TRY_ORDER, LIQUIDS, NO_PLACE_REFERENCE, PLACE_REACH, blockAtCell, cellKeyOf,
@@ -34,6 +35,43 @@ import { equipHandConfirmed } from './equipment.ts';
 import { PlacementRetryDeferred } from './placement-miss-state.ts';
 
 const { goals } = pathfinderPkg;
+
+type PlacementClient = {
+  write(name: string, packet?: { location?: Cell; direction?: number; hand?: number }): unknown;
+  serializer?: { writable: boolean };
+};
+const observedPlacementClients = new WeakSet<PlacementClient>();
+const placementDispatch = new AsyncLocalStorage<{
+  client: PlacementClient; ref: Cell; direction: number; onSent: () => void; active: boolean;
+}>();
+
+/** Correlate only the native packet for this call, including across Mineflayer's awaited look. */
+async function placeWithDispatch(bot: Bot, ref: Parameters<Bot['placeBlock']>[0],
+  face: BlockFace, onSent?: () => void): Promise<void> {
+  const client = bot._client as unknown as PlacementClient | undefined;
+  const vector = new Vec3(...BLOCK_FACES[face]);
+  if (!onSent || !client?.write) return bot.placeBlock(ref, vector);
+  if (!observedPlacementClients.has(client)) {
+    const original = client.write;
+    client.write = function (name, packet) {
+      const owner = placementDispatch.getStore();
+      const at = packet?.location;
+      const matches = name === 'block_place' && owner?.active && owner.client === client
+        && client.serializer?.writable !== false && packet?.hand !== 1 && packet?.direction === owner.direction
+        && at?.x === owner.ref.x && at?.y === owner.ref.y && at?.z === owner.ref.z;
+      const result = original.call(this, name, packet);
+      if (matches) owner.onSent();
+      return result;
+    };
+    observedPlacementClients.add(client);
+  }
+  const owner = { client, ref: ref.position, direction: FACE_NAMES.indexOf(face), onSent, active: true };
+  try {
+    await placementDispatch.run(owner, () => bot.placeBlock(ref, vector));
+  } finally {
+    owner.active = false;
+  }
+}
 
 /**
  * a deployment body guard (deployment-structure-safety.mjs, safety profile)
@@ -85,7 +123,8 @@ export function pushPocketLine(bot: Bot, lines: string[], cells: Cell[], airCell
  * (`placeIntoCell` 早就改过,这里漏了)。给了 material 就按名字比对,不给(垫脚上行)
  * 仍按实心判——那条路要的就是站得上去。
  */
-export async function jumpPlaceBelow(bot: Bot, ctx: SkillContext, material?: string): Promise<boolean> {
+export async function jumpPlaceBelow(bot: Bot, ctx: SkillContext, material?: string,
+  onSent?: () => void): Promise<boolean> {
   const feet = bot.entity.position.floored();
   const below = bot.blockAt(feet.offset(0, -1, 0));
   if (!below || below.boundingBox !== 'block') return false;
@@ -102,7 +141,7 @@ export async function jumpPlaceBelow(bot: Bot, ctx: SkillContext, material?: str
         await sleep(25);
       }
       if (bot.entity.position.y - feet.y >= 1.05) {
-        await bot.placeBlock(below, new Vec3(0, 1, 0));
+        await placeWithDispatch(bot, below, 'up', onSent);
       }
     } catch (err) {
       if (err instanceof Aborted || err instanceof SkillBlocked) throw err;
@@ -133,7 +172,7 @@ export function padFailure(bot: Bot): string {
       `${below ? zhName(below.name) : '没加载的区块'},没有能贴着放的实心面`;
   }
   if (here && here.name !== 'air') return `${at}:那一格现在是${zhName(here.name)}`;
-  return `${at}:那一格是空气,连放 3 次服务端都没认`;
+  return `${at}:那一格仍是空气,未确认垫脚方块`;
 }
 
 /** 可点击的施工参照；服务端是否接受由放置后的目标回读确认。 */
@@ -163,8 +202,9 @@ export function placeReferenceFace(bot: Bot, cell: Cell, face?: BlockFace): Bloc
 export async function placeIntoCell(
   bot: Bot, cell: Cell, material: string, ctx: SkillContext, face?: BlockFace,
   onDeferred?: (error: PlacementRetryDeferred) => void,
+  onSent?: () => void,
 ): Promise<BlockFace | null> {
-  const outcome = await tryPlaceIntoCell(bot, cell, material, ctx, face);
+  const outcome = await tryPlaceIntoCell(bot, cell, material, ctx, face, onSent);
   if (outcome.kind === 'deferred') onDeferred?.(outcome.error);
   return outcome.kind === 'placed' ? outcome.face : null;
 }
@@ -173,7 +213,7 @@ type CellPlacement = { kind: 'placed'; face: BlockFace } | { kind: 'no-reference
   | { kind: 'deferred'; error: PlacementRetryDeferred };
 
 async function tryPlaceIntoCell(
-  bot: Bot, cell: Cell, material: string, ctx: SkillContext, face?: BlockFace,
+  bot: Bot, cell: Cell, material: string, ctx: SkillContext, face?: BlockFace, onSent?: () => void,
 ): Promise<CellPlacement> {
   const became = (): boolean => {
     const b = blockAtCell(bot, cell);
@@ -192,11 +232,11 @@ async function tryPlaceIntoCell(
       // 只过滤不可用参照；耕地顶面可用于原生种植。
       const ref = usableReference(bot, cell, f);
       if (!ref) continue;
-      const [dx, dy, dz] = BLOCK_FACES[f];
       try {
-        await bot.placeBlock(ref, new Vec3(dx, dy, dz));
+        await placeWithDispatch(bot, ref, f, onSent);
         attempted = true;
       } catch (error) {
+        if (error instanceof Aborted) throw error;
         // Keep the existing face/cell iteration while retaining a local no-send reason for build.
         const refusal = localGuardRefusal(error);
         if (refusal) throw refusal;

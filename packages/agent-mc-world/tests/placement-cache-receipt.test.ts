@@ -28,11 +28,12 @@ function rig() {
     registry, game: { dimension: 'overworld' },
     entity: { position: new Vec3(.5, 64, .5), width: .6, height: 1.8, eyeHeight: 1.62, onGround: true, effects: {} },
     entities: {}, heldItem: item, inventory: { items: () => [item], slots: [] },
-    _client: Object.assign(new EventEmitter(), { write() { throw Error('Offline fixture has no packet port'); } }),
+    _client: Object.assign(new EventEmitter(), { write() {} }),
     craft: async () => {}, placeBlock: async () => {}, lookAt: async () => {}, setControlState: vi.fn(),
     pathfinder: { isBuilding: () => false, setGoal() {} },
     blockAt: (p: Vec3) => world.get(p.toString()) ?? block('air', p),
     _genericPlace: async (ref: any, face: Vec3) => {
+      bot._client.write('block_place', { location: ref.position, direction: 1, hand: 0 });
       const dest = ref.position.plus(face); sends.push(dest.toString());
       if (accepted.has(dest.toString())) { set(dest, 'torch'); item.count--; }
     },
@@ -76,6 +77,7 @@ describe('build reports cached placement attempts without resending them', () =>
       .then(() => null, error => error);
     await vi.runAllTimersAsync(); const error = await failure;
     expect(error.source).toBe('server'); expect(error.code).not.toBe('placement-retry-cached');
+    expect(error.message).toContain('已发送放置，结果未确认');
     expect(error.message).not.toContain('本次未发包'); expect(r.sends).toHaveLength(3);
   });
   it('keeps a cached cell plus a failed approach local when neither sends a new placement', async () => {

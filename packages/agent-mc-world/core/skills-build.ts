@@ -166,7 +166,58 @@ export async function stableDryFooting(bot: Bot, ctx: Pick<SkillContext, 'aborte
   return hasDryFooting(bot);
 }
 
-export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): Promise<string> {
+/** Bound long dry approaches on one unchanged stance across cells and blueprint steps. */
+class PlacementApproaches {
+  private stance: { position: Cell; dimension: string; terrain: string } | null = null;
+  private stalls: Array<{ target: Cell; terrain: string; approach: string; recoveryTried: boolean }> = [];
+
+  private terrain(bot: Bot, cell: Cell): string {
+    const cells = [cell, ...NEIGHBORS6.map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }))];
+    return JSON.stringify(cells.map(at => {
+      const b = blockAtCell(bot, at);
+      return b ? [b.name, b.stateId] : null;
+    }));
+  }
+
+  async approach(bot: Bot, spot: BuildSpot, ctx: SkillContext, blocked: (reason: string) => void): Promise<boolean> {
+    const { x, y, z } = bot.entity.position;
+    const start = { x, y, z };
+    const distance = (p: Cell, q: Cell) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+    const dimension = dimensionOf(bot);
+    const terrain = this.terrain(bot, feetOf(bot));
+    if (!this.stance || this.stance.dimension !== dimension || this.stance.terrain !== terrain
+      || distance(this.stance.position, start) >= 0.3
+      || this.stalls.some(stall => this.terrain(bot, stall.target) !== stall.terrain)) {
+      this.stance = { position: start, dimension, terrain };
+      this.stalls = [];
+    }
+    const target = spot.cell;
+    const feet = feetOf(bot);
+    const dx = target.x - feet.x, dz = target.z - feet.z;
+    const side = dx === 0 && dz === 0 ? 'center' : Math.abs(dx) >= Math.abs(dz) ? (dx < 0 ? 'west' : 'east')
+      : (dz < 0 ? 'north' : 'south');
+    const approach = `${side}:${Math.sign(target.y - feet.y)}:${spot.face ?? 'any'}`;
+    if (this.stalls.length >= 2 || this.stalls.some(stall => stall.recoveryTried || stall.approach === approach)) {
+      blocked('同一站位及支撑条件下接近阶段已停滞，跳过同类寻路，仍会检查当前够得到的其他施工格');
+      return false;
+    }
+    return gotoPlaceable(bot, spot, ctx, error => {
+      blocked(error instanceof Error ? error.message : String(error));
+      if (!(error instanceof SkillBlocked) || distance(start, bot.entity.position) >= 0.3) return;
+      if (error.code === 'pathfinder-planning-stalled' || error.code === 'control-no-progress') {
+        // The route already tried safe physical recovery. A second dry search from this stance adds no evidence.
+        this.stalls.push({ target, terrain: this.terrain(bot, target), approach,
+          recoveryTried: error.code === 'control-no-progress' });
+        ctx.diag?.write({ lane: 'skill', event: 'build-approach-stalled', taskId: ctx.taskId,
+          msg: '施工接近停滞，记录未发出目标放置的站位', data: { target, start, code: error.code },
+        });
+      }
+    });
+  }
+}
+
+export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
+  approaches = new PlacementApproaches()): Promise<string> {
   const spots = buildSpots(bot, call);
   const cells = spots.map((s) => s.cell);
   const shape = 'on' in call ? undefined : call.shape;
@@ -254,8 +305,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
   const remaining = new Map(first.todo.map((s) => [cellKeyOf(s.cell), s]));
   /** 放成了的那些格:贴的是哪一面 */
   const stuck = new Map<string, string>();
-  /** 这一趟真动过手的那些格:没放上时才说得出"都试过了" */
-  const tried = new Set<string>();
+  const sentPlacements = new Set<string>();
   // 接近目标失败时尚未尝试目标放置，不能把空气回读写成服务端不认放置。
   const approachFailures = new Map<string, string>();
   const deferredPlacements = new Map<string, string>();
@@ -310,8 +360,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
       checkAbort(ctx);
       const c = s.cell;
       const key = cellKeyOf(c);
-      const approach = () => gotoPlaceable(bot, s, ctx, cause => {
-        const reason = cause instanceof Error ? cause.message : String(cause);
+      const approach = () => approaches.approach(bot, s, ctx, reason => {
         approachFailures.set(key, `${cellText(c)} 接近阶段受阻，尚未发出对该目标的放置：${reason};` +
           `接近结束时脚格 ${cellText(feetOf(bot))}，目标方块比脚格高 ${c.y - feetOf(bot).y} 格`);
       });
@@ -329,7 +378,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
           if (!permit.ok) { halt = permit.reason; haltCode = 'resource-unavailable'; break; }
           let landed = false;
           try {
-            landed = await jumpPlaceBelow(bot, ctx, call.material);
+            landed = await jumpPlaceBelow(bot, ctx, call.material, () => sentPlacements.add(key));
           } finally {
             await permit.finish(landed);
           }
@@ -339,7 +388,6 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
             progressed = true;
             break;
           }
-          tried.add(key);
           continue;
         }
       }
@@ -348,7 +396,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
         && !(await approach())) continue;
       // 对占身位的材料，中心格外的碰撞箱擦边也须避开；gotoPlaceable 只保证可及距离。
       if (materialCollides(bot, call.material) && hitboxBlocks(bot, c)
-        && !(await stepOffCell(bot, ctx, c))) { tried.add(key); continue; }
+        && !(await stepOffCell(bot, ctx, c))) {
+        approachFailures.set(key, `${cellText(c)} 未能避开自身碰撞箱，尚未发出对该目标的放置`);
+        continue;
+      }
       if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
       const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);
       if (!permit.ok) { halt = permit.reason; haltCode = 'resource-unavailable'; break; }
@@ -358,9 +409,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
       try {
         deferredPlacements.delete(key);
         landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? undefined,
-          error => deferredPlacements.set(key, error.message));
-        // A pure cache deferral made no attempt; keep earlier real attempts, if any.
-        if (!deferredPlacements.has(key)) tried.add(key);
+          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key));
         const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
         if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
       } finally {
@@ -383,19 +432,22 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
         await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
       }
     } else if (headOnly > 0 && headOnly === frontier.length) {
-      halt = `剩 ${remaining.size} 格顶在我脑袋上,挪了一步也没挪开`;
+      halt = `剩 ${remaining.size} 格仍由我身体占着，尚未发出目标放置`;
       break;
     } else {
       // 点名占位的是谁:"剩 N 格放不上"读不出下一步该拆什么
-      const unapproached = frontier.filter(s => !tried.has(cellKeyOf(s.cell)) && approachFailures.has(cellKeyOf(s.cell)));
       const deferred = frontier.filter(s => deferredPlacements.has(cellKeyOf(s.cell)));
-      halt = deferred.length === frontier.length
+      const pendingSent = frontier.some(s => sentPlacements.has(cellKeyOf(s.cell)));
+      const details = frontier.slice(0, 3).map(s => {
+        const key = cellKeyOf(s.cell);
+        const state = placementReadback(bot, s.cell);
+        if (sentPlacements.has(key)) return `${state}，已发送放置，结果未确认`;
+        return deferredPlacements.get(key) ?? approachFailures.get(key) ?? `${state}，未观察到目标放置发包`;
+      }).join('、');
+      halt = deferred.length === frontier.length && !pendingSent
         ? `剩 ${remaining.size} 格本机暂缓重复放置:${deferred.slice(0, 3).map(s => deferredPlacements.get(cellKeyOf(s.cell))).join('、')}`
-        : unapproached.length === frontier.length
-        ? `剩 ${remaining.size} 格尚未尝试目标放置:${unapproached.slice(0, 3).map(s => approachFailures.get(cellKeyOf(s.cell))).join('、')}`
-        : `剩 ${remaining.size} 格放不上,${faceGiven ? '指名的那一面' : '可用参照面'}未确认放置成功:` +
-          `${frontier.slice(0, 3).map((s) => deferredPlacements.get(cellKeyOf(s.cell)) ?? approachFailures.get(cellKeyOf(s.cell)) ?? placementReadback(bot, s.cell)).join('、')}`;
-      if (deferred.length === frontier.length) haltCode = 'placement-retry-cached';
+        : `剩 ${remaining.size} 格${pendingSent ? '未确认放置成功' : '未观察到目标放置发包'}:${details}`;
+      if (deferred.length === frontier.length && !pendingSent) haltCode = 'placement-retry-cached';
       break;
     }
   }
@@ -414,9 +466,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
       return `${cellText(s.cell)} 贴不住:${cellText(ref)} 是${b ? zhName(b.name) : '没加载的区块'},不是实心方块`;
     }
     const approachFailure = approachFailures.get(key);
-    if (!tried.has(key) && approachFailure) return approachFailure;
-    if (!tried.has(key)) return `${cellText(s.cell)} 没轮到:${halt}`;
-    return `${cellText(s.cell)} ${s.face ? `${FACE_ZH[s.face]}面` : '可用参照面'}未确认放置成功:` +
+    if (!sentPlacements.has(key) && approachFailure) return approachFailure;
+    if (!sentPlacements.has(key)) return `${cellText(s.cell)} 未观察到目标放置发包:${halt}`;
+    return `${cellText(s.cell)} ${s.face ? `${FACE_ZH[s.face]}面` : '可用参照面'}已发送放置，结果未确认:` +
       occupantOf(bot, s.cell);
   };
   const notes: string[] = [];
@@ -437,7 +489,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext): 
     const fp = footprintOf(bot, call.material);
     const scene = fp === 'single' ? [] : footprintScene(bot, first.todo[0].cell, call.material, fp);
     throw new SkillBlocked(`一块都没放上:${halt}${tail}`, [...spotLines, ...scene],
-      haltCode === 'resource-unavailable' || haltCode === 'placement-retry-cached' || tried.size === 0 ? 'local' : 'server', haltCode);
+      haltCode === 'resource-unavailable' || haltCode === 'placement-retry-cached' || sentPlacements.size === 0
+        ? 'local' : 'server', haltCode);
   }
   // 缺口以 remaining 中计划放置但未完成的格计；原已存在的目标方块不计缺口。
   const gap = [...remaining.values()].map((s) => cellText(s.cell));
@@ -782,6 +835,7 @@ export async function runBlueprintStep(
   anchor: PositionXYZ,
   ctx: SkillContext,
   site?: BlueprintSite,
+  approaches = new PlacementApproaches(),
 ): Promise<string | null> {
   const innerCtx: SkillContext = {
     ...ctx,
@@ -796,7 +850,7 @@ export async function runBlueprintStep(
     await skillBuild(bot, stepToBuildCall(step, anchor) as PlaceCall, {
       ...innerCtx,
       partial: (why) => { gap = why; },
-    });
+    }, approaches);
     if (gap !== null) return gap;
     const postUse = step.method.postUse;
     if (!postUse) return null;
@@ -824,7 +878,7 @@ export async function runBlueprintStep(
           skill: 'build',
           material: step.method.baseItem[0],
           anchors: [[...pos]],
-        }, innerCtx);
+        }, innerCtx, approaches);
       }
     }
     const target: PositionXYZ = step.method.target === 'below'
@@ -1161,6 +1215,7 @@ export async function skillBuildBlueprint(
   /** 没推进的那些步:一步一条,收工时全报出来 */
   const failures: Array<{ index: number; text: string }> = [];
   let streak = 0;
+  const approaches = new PlacementApproaches();
   for (const [todoIndex, step] of todo.entries()) {
     checkAbort(ctx);
     if (occupiedCompanionSteps.has(step.index)) {
@@ -1169,7 +1224,7 @@ export async function skillBuildBlueprint(
     }
     let why: string | null = null;
     try {
-      const gap = await runBlueprintStep(bot, step, anchor, ctx, site);
+      const gap = await runBlueprintStep(bot, step, anchor, ctx, site, approaches);
       if (gap !== null) why = `只放上一部分:${gap}`;
       else verifyBlueprintStepChecks(bot, step, anchor, site.plan.checks);
     } catch (err) {

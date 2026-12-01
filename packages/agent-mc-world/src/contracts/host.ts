@@ -82,6 +82,14 @@ export interface LLMUsage {
   promptTokens: number; completionTokens: number; cacheHitTokens: number; cacheMissTokens: number; reasoningTokens?: number;
 }
 export interface ModelFacts { model(): string; accepts(mime: string): boolean; contextWindow(): number | undefined }
+export type MinecraftSceneReview =
+  | { kind: 'view'; png: Uint8Array; focus?: string }
+  | { kind: 'battle'; facts: string; focus?: string };
+export interface BlueprintDesignRequest {
+  brief: string;
+  tools: readonly string[];
+  hint: { rounds: number };
+}
 export interface WorldHost {
   pushEvent(event: Omit<EventEnvelope, 'cursor' | 'origin' | 'contextDelivery' | 'blobs'> & {
     origin?: EventOrigin; blobs?: BlobInput[] }, options?: PushOptions): Promise<EventEnvelope>;
@@ -91,13 +99,27 @@ export interface WorldHost {
   drainPendingEvents(filter: (event: EventEnvelope) => boolean): Promise<EventEnvelope[]>;
   modelFacts: ModelFacts;
   decisions?: import('./decision.ts').DecisionPort;
+  /** Optional host-owned inference. The game provides current, bounded observation evidence. */
+  reviewMinecraftScene?(review: MinecraftSceneReview, signal: AbortSignal): Promise<string>;
+  /** Optional host-owned model loop with a restricted design submission toolset. */
+  designMinecraftBlueprint?(request: BlueprintDesignRequest, signal: AbortSignal): Promise<{ text: string } | { error: string }>;
+  draftMinecraftChat?(input: { instruction: string; payload: string }, signal: AbortSignal): Promise<string>;
   recallGameLessons?(query:string): {reference:string;summary:string;content:string;truncated:boolean;trust:string;currentWorldVerified:boolean}[];
   blob(handle: string): { bytes: Uint8Array; mime: string } | null;
   reportUsage(usage: LLMUsage, options?: { model?: string; label?: string }): void;
   llmStalls?(withinMs: number): Promise<number>;
   log: Logger;
 }
+/** Factual body activity for optional local presentation subscribers. */
+export interface BodyPerformanceReading {
+  mode: 'idle' | 'travel' | 'busy';
+  observedAt: number;
+  activityId: string;
+  scopeId: string;
+}
 export interface WorldRequestFacts {
+  /** Fresh motion and queue sample, independent of model or tool descriptions. */
+  performanceActivity?: BodyPerformanceReading;
   /** Vanilla texture advertised for this connected account. Null/absent means unknown. */
   selfSkin?: { username: string; uuid: string; textureHash: string; model: 'slim' | 'classic'; source: 'player-info' } | null;
   /** Native world identity, separate from the dimension type; absent on legacy producers. */

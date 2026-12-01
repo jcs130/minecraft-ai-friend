@@ -40,15 +40,24 @@ const HOST_RPC_TIMEOUT_MS = 10_000;
 let nextHostReqId = 1;
 const pendingHost = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
-function hostRpc(req: HostRequest, timeoutMs = HOST_RPC_TIMEOUT_MS): Promise<unknown> {
+function hostRpc(req: HostRequest, timeoutMs = HOST_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
   const id = nextHostReqId++;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const cancel = (reason: Error) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       pendingHost.delete(id);
-      reject(new Error(`主进程 ${timeoutMs / 1000}s 未回执宿主调用(${req.kind})`));
-    }, timeoutMs);
+      send({ t: 'hcancel', id });
+      reject(reason);
+    };
+    const onAbort = () => cancel(new Error('Minecraft host operation cancelled'));
+    const timer = setTimeout(() => cancel(new Error(`主进程 ${timeoutMs / 1000}s 未回执宿主调用(${req.kind})`)), timeoutMs);
     timer.unref?.();
-    pendingHost.set(id, { resolve, reject, timer });
+    pendingHost.set(id, { timer,
+      resolve: value => { signal?.removeEventListener('abort', onAbort); resolve(value); },
+      reject: error => { signal?.removeEventListener('abort', onAbort); reject(error); } });
+    signal?.addEventListener('abort', onAbort, { once: true });
     send({ t: 'hreq', id, req });
   });
 }
@@ -123,7 +132,7 @@ let stopping = false;
 const STARTUP_FIELDS = [
   ...SERVER_PROFILE_FIELDS, 'provider', 'profilesFolder', 'javaClient',
   'autoReconnect', 'keepAliveTimeoutMs', 'viewDistance', 'deathRespawnDelayMs',
-  'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId',
+  'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId', 'viewerSpeechSourceId',
 ] as const;
 const STARTUP_NESTED_FIELDS = {
   knowledge: ['server'],
@@ -211,7 +220,16 @@ async function handleRequest(req: EngineRequest, signal: AbortSignal): Promise<u
       ...(req.init.dataDir ? { dataDir: req.init.dataDir } : {}),
     });
     if (!mod) throw new Error('Engine factory returned no engine');
-    await mod.start(host);
+    const capabilities = req.init.hostCapabilities;
+    await mod.start({
+      ...host,
+      ...(capabilities?.sceneReview ? { reviewMinecraftScene: (review, cancel) =>
+        hostRpc({ kind: 'scene-review', review }, 45_000, cancel) as Promise<string> } : {}),
+      ...(capabilities?.blueprintDesign ? { designMinecraftBlueprint: (request, cancel) =>
+        hostRpc({ kind: 'blueprint-design', request }, 360_000, cancel) as Promise<{ text: string } | { error: string }> } : {}),
+      ...(capabilities?.chatDraft ? { draftMinecraftChat: (input, cancel) =>
+        hostRpc({ kind: 'chat-draft', input }, 13_000, cancel) as Promise<string> } : {}),
+    });
     if (stopping) { await mod?.stop(); throw new Error('Engine startup cancelled'); }
     pushStatus();
     statusTimer = setInterval(pushStatus, 1000);

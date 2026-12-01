@@ -1,4 +1,6 @@
 import { methodLearningCall } from '../src/learning/method-capability.ts';
+import { MINECRAFT_ANALYSIS_TOOL } from './analysis-jobs.ts';
+import { BLUEPRINT_SUBMIT_TOOL } from './blueprint-compact.ts';
 import { PROXIMITY_VOICE_TOOL } from './proximity-voice-lane.ts';
 import { SIMPLE_VOICE_CHAT_TOOL } from './simple-voice-chat-lane.ts';
 import { MINECRAFT_CHAT_TOOL } from '../src/contracts/communication.ts';
@@ -257,6 +259,13 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
+    name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
+    description: 'Read the current first-person view for visual review. Close opaque walls return a voxel observation; use force_image only for details. No body control.',
+    parameters: { type: 'object', additionalProperties: false, properties: { force_image: { type: 'boolean' } } },
+  },
+  { ...MINECRAFT_ANALYSIS_TOOL, bodyControl: 'independent' },
+  { ...BLUEPRINT_SUBMIT_TOOL, bodyControl: 'independent' },
+  {
     name: 'mc_visual',
     tags: ['read'],
     barrierAfter: true,
@@ -442,6 +451,12 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       description: BLUEPRINT_DOC,
       additionalProperties: false,
       properties: {
+        design: {
+          type: 'object', additionalProperties: false,
+          description: 'Ask the configured host design service to draft a structure. A result event follows; no construction starts.',
+          properties: { key: { type: 'string' }, name: { type: 'string' }, brief: { type: 'string', maxLength: 4000 } },
+          required: ['key', 'brief'],
+        },
         catalog: {
           type: 'object',
           description: '查询参考蓝图的尺寸、用料和来源。',

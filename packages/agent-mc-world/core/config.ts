@@ -285,6 +285,8 @@ export interface MinecraftConfigSection {
   viewerMaxSessions?: number;
   viewerAssetsDir: string;
   viewerSpeakerName: string;
+  /** Stable viewer speech routing key, independent of the durable game memory owner. */
+  viewerSpeechSourceId?: string;
   /** Human-opened metrics dashboard; no polling or discovery is performed by the core. */
   metricsDashboardUrl?: string;
   performanceBridge?: import('./relay-port.ts').RelayConfiguration;
@@ -435,6 +437,10 @@ export const MINECRAFT_CONFIG_GROUP: ConfigGroup = {
       'worlds.minecraft.viewerSpeakerName': {
         type: 'string', title: '网页语音气泡称呼', 'x-hot': false,
         description: '空=游戏内用户名；在现代画面中随实际语音播放显示。',
+      },
+      'worlds.minecraft.viewerSpeechSourceId': {
+        type: 'string', title: '网页语音来源', 'x-hot': false,
+        description: '可选。网页接收演出语音的路由标识，默认使用宿主角色名。',
       },
       'worlds.minecraft.metricsDashboardUrl': {
         type: 'string', title: '模型消耗页面地址', 'x-hot': true,
