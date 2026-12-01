@@ -1,0 +1,20 @@
+# Historical copies of the canonical 26.2 overlay data. Keep the differing protocol.json.
+attributes.json
+biomes.json
+blockCollisionShapes.json
+blockLoot.json
+blocks.json
+commands.json
+effects.json
+entities.json
+entityLoot.json
+foods.json
+items.json
+language.json
+loginPacket.json
+materials.json
+particles.json
+recipes.json
+sounds.json
+tints.json
+version.json

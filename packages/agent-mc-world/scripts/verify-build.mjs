@@ -5,6 +5,27 @@ const root = new URL('../', import.meta.url);
 const packed = process.argv.includes('--packed');
 const manifest = JSON.parse(await readFile(new URL('dist/build.json', root), 'utf8'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+// Package only the canonical copies of selected experimental 26.2 JSON data.
+// The tracked historical files remain reviewable. Release preparation must
+// refuse to omit a historical file if its canonical copy has drifted.
+if (!packed) {
+  const vendor = new URL('vendor/experimental-26.2/minecraft-data/', root);
+  const historical = new URL('minecraft-data/data/pc/26.2/', vendor);
+  const ignore = await readFile(new URL('.npmignore', historical), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  });
+  const omitted = ignore.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  for (const name of omitted) {
+    if (!/^[A-Za-z][A-Za-z0-9]*\.json$/u.test(name) || name === 'protocol.json') {
+      throw new Error('Unexpected historical 26.2 package exclusion: ' + name);
+    }
+    const old = await readFile(new URL(name, historical));
+    const overlay = await readFile(new URL('overlay/pc/26.2/' + name, vendor));
+    if (!old.equals(overlay)) throw new Error('Historical 26.2 package exclusion differs from canonical overlay: ' + name);
+  }
+}
 // Source builds verify every input and both generated copies. Installed npm
 // consumers also verify every declared source input, alongside the shipped
 // runtime, without requiring an omitted third-party build archive.
