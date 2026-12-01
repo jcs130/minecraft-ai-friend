@@ -7,7 +7,8 @@ import type {SkillContext} from '../core/skill-context.ts';
 import {prepareWorkRoutine} from '../core/work-routines.ts';
 import {parseSteps} from '../core/skills.ts';
 import {methodHarness,methodEnded} from './method-harness.ts';
-import {installBorrowedWaterNavigation,swimBorrowedBodyToBank} from '../src/client/borrowed-navigation.ts';
+import {cancelBorrowedWaterControl,installBorrowedWaterNavigation,swimBorrowedBodyToBank,
+ swimBorrowedBodyToTarget} from '../src/client/borrowed-navigation.ts';
 
 const fixtures:ReturnType<typeof methodHarness>[]=[];
 afterEach(()=>{fixtures.splice(0).forEach(h=>h.close());vi.useRealTimers();});
@@ -19,6 +20,82 @@ function pool(low=64,high=68,range=4) {
  h.bot.entity.position=new Vec3(.5,low+1,.5);h.bot.entity.onGround=false;
  return h;
 }
+function openWater() {
+ const h=pool(63,65);
+ for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++){
+  h.set(x,62,z,'stone');h.set(x,66,z,'air');
+ }
+ h.bot.entity.position=new Vec3(.5,65.3,.5);
+ return h;
+}
+
+describe('borrowed native swimming',()=>{
+ it('previews without changing the body or replacing physical route evidence',async()=>{
+  const h=openWater(),bot=h.bot as unknown as Bot;
+  const before=h.bot.entity.position.clone();
+  expect(await swimBorrowedBodyToTarget(bot,{at:[2,63,0],aborted:()=>false,dryRun:true})).toMatchObject({
+   outcome:'preview',reason:null,swim:null,plan:{complete:true,at:[2,63,0]},
+  });
+  expect(await swimBorrowedBodyToTarget(bot,{at:[2,59,0],aborted:()=>false,dryRun:true})).toMatchObject({
+   outcome:'preview',reason:'target_not_swimmable_or_unloaded',swim:null,plan:{complete:false},
+  });
+  expect(h.bot.entity.position).toEqual(before);
+  expect(lastSwimResult(bot)).toBeNull();
+  expect(Object.values(h.keys).some(Boolean)).toBe(false);
+ });
+ it('reaches a submerged cell from open water using real descent and wire-observed air',async()=>{
+  vi.useFakeTimers(); const h=openWater(),bot=h.bot as unknown as Bot;
+  const detach=installBorrowedWaterNavigation(bot,{passiveAscent:()=>true});
+  try {
+   h.bot.emit('breath');
+   let ended=false;
+   const finish=swimBorrowedBodyToTarget(bot,{at:[2,63,0],reserveOxygen:8,maxDurationMs:12000,aborted:()=>false,taskId:197})
+    .finally(()=>{ended=true;});
+   for(let i=0;i<250&&!ended;i++)await vi.advanceTimersByTimeAsync(50);
+   const result=await finish;
+   expect(result,JSON.stringify(result)).toMatchObject({outcome:'arrived',position:{x:expect.any(Number)},swim:{complete:true,
+    taskId:197,at:[2,63,0],breathing:{start:{headWet:false,oxygen:20,oxygenUpdatedAt:expect.any(String)},end:{headWet:true,bodyWet:true}}}});
+   expect(result.position?.y).toBeLessThan(63.8);
+   expect(Object.values(h.keys).some(Boolean)).toBe(false);
+  } finally {detach();}
+ });
+ it('recovers to the bank despite a real air-water transition during a route pulse',async()=>{
+  vi.useFakeTimers(); const h=openWater(),bot=h.bot as unknown as Bot;
+  h.set(5,64,0,'stone');
+  h.bot.entity.position=new Vec3(.5,66.141,.5);
+  const simulate=h.bot.physics.simulatePlayer.bind(h.bot.physics);
+  let surfacing=false;
+  h.bot.physics.simulatePlayer=(state:{pos:Vec3;vel:Vec3;onGround:boolean;isInWater:boolean},world:unknown)=>{
+   const result=simulate(state,world);
+   if(!surfacing&&state.pos.x>1.4) {
+    // The live correction was ordinary buoyancy: physics leaves water for a tick over the same source column.
+    surfacing=true;state.pos.y=66.141;state.vel.y=.04;state.isInWater=false;state.onGround=false;
+   }
+   return result;
+  };
+  let ended=false;
+  const finish=swimBorrowedBodyToBank(bot,{aborted:()=>false,maxDurationMs:12000}).finally(()=>{ended=true;});
+  for(let i=0;i<250&&!ended;i++)await vi.advanceTimersByTimeAsync(50);
+  const result=await finish;
+  expect(surfacing).toBe(true);
+  expect(result,JSON.stringify(result)).toMatchObject({outcome:'arrived',reason:null});
+  expect(movementReadout(bot)).toMatchObject({bodyWet:false,onGround:true});
+ });
+ it('rejects concurrent execution, hands the input to rescue immediately, and does not release the rescue key',async()=>{
+  vi.useFakeTimers();const h=openWater(),bot=h.bot as unknown as Bot;
+  const finish=swimBorrowedBodyToTarget(bot,{at:[4,65,0],aborted:()=>false,taskId:198});
+  for(let i=0;i<20&&!h.keys.forward;i++)await vi.advanceTimersByTimeAsync(50);
+  expect(h.keys.forward).toBe(true);
+  expect(await swimBorrowedBodyToBank(bot,{aborted:()=>false})).toMatchObject({outcome:'unavailable',reason:'water_control_busy'});
+  cancelBorrowedWaterControl(bot,'critical_oxygen');
+  expect(h.keys.forward).toBe(false);
+  bot.setControlState('jump',true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(await finish).toMatchObject({outcome:'aborted',reason:'critical_oxygen',swim:{complete:false,taskId:198}});
+  expect(h.keys.jump).toBe(true);
+ });
+});
+
 describe('oxygen-aware loaded-water routes',()=>{
  it('plans an exit through connected water and refuses a bank across an intervening wall',async()=>{
   const h=methodHarness('1.21.1');fixtures.push(h);

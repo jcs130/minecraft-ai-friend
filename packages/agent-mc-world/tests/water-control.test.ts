@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cancelControlInput, skillControl, waterControlActive, ownNativeControlInput, surfacePause } from '../core/skills-control.ts';
 import { type SkillContext, SkillBlocked } from '../core/skill-context.ts';
 import { parseSteps } from '../core/skills.ts';
-import { goals, installTreadWater, releaseBody, underwaterRouteNote, withRouteScene } from '../core/travel.ts';
+import { goals, installTreadWater, passiveWaterAscentBlocked, releaseBody, underwaterRouteNote, withRouteScene } from '../core/travel.ts';
 import { methodHarness } from './method-harness.ts';
 
 beforeEach(() => vi.useFakeTimers());
@@ -38,7 +38,7 @@ function pool(y = 69, ascent = () => true) {
 }
 
 it('sinks using unchanged game physics while passive tread yields, then resumes floating', async () => {
-  const h = pool(); h.bot.emit('physicsTick');
+  const h = pool(67); h.bot.emit('physicsTick');
   expect(h.keys.jump).toBe(true);
   const from = h.bot.entity.position.clone();
   const done = h.move([], 2000);
@@ -46,7 +46,7 @@ it('sinks using unchanged game physics while passive tread yields, then resumes 
   await vi.advanceTimersByTimeAsync(2000);
   const receipt = await done;
   expect(h.bot.entity.position.y).toBeLessThan(from.y - .5);
-  expect(receipt).toContain('头部浸水:false→true');
+  expect(receipt).toContain('头部浸水:true→true');
   expect(receipt).toContain('氧气:20→20/20');
   expect(waterControlActive(h.bot)).toBe(false);
   const bottom = h.bot.entity.position.y;
@@ -54,6 +54,57 @@ it('sinks using unchanged game physics while passive tread yields, then resumes 
   expect(h.keys.jump).toBe(true);
   expect(h.bot.entity.position.y).toBeGreaterThan(bottom);
   expect(h.bot.physicsEnabled).toBe(true);
+});
+
+it('does not press jump just for being in water when its head is already in air', () => {
+  const h = pool(69);
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(false);
+  expect(passiveWaterAscentBlocked(h.bot)).toBe(false);
+});
+
+it('stops passive ascent under a ceiling and can use a newly opened column', () => {
+  const h = pool(67);
+  h.set(0, 69, 0, 'stone');
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(false);
+  expect(passiveWaterAscentBlocked(h.bot)).toBe(true);
+  h.set(0, 69, 0, 'water');
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(true);
+  expect(passiveWaterAscentBlocked(h.bot)).toBe(false);
+});
+
+it('releases the idle jump within half a second without a rise and leaves new movement alone', async () => {
+  const h = pool(67);
+  h.bot.physicsEnabled = false;
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(true);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.keys.jump).toBe(false);
+  expect(passiveWaterAscentBlocked(h.bot)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.keys.jump).toBe(false);
+  const release = ownNativeControlInput(h.bot);
+  h.bot.setControlState('jump', true);
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(true);
+  expect(passiveWaterAscentBlocked(h.bot)).toBe(false);
+  release();
+});
+
+it('keeps a wet level waypoint from bobbing while allowing a dry exit to jump', () => {
+  const h = pool(67);
+  Object.assign(h.bot.pathfinder, { isMoving: () => true });
+  const point = { x: 2.5, y: 67, z: 0.5 };
+  h.bot.emit('path_update', { path: [point] });
+  h.bot.setControlState('jump', true);
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(false);
+  h.set(2, 67, 0, 'air');
+  h.bot.setControlState('jump', true);
+  h.bot.emit('physicsTick');
+  expect(h.keys.jump).toBe(true);
 });
 
 it('stops passive ascent after a live disable and does not restore it after a water program', async () => {

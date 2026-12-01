@@ -7,7 +7,7 @@ import { SkillBlocked, checkAbort, sleep, type BodyInputContext, type SkillConte
 import type { ControlKey, SkillCall } from './skills.ts';
 import { bodyInWater } from './terrain.ts';
 import { breathingReadout } from './breathing.ts';
-import { waterAtPoint } from './water-observation.ts';
+import { swimWaterlineCell, waterAtPoint } from './water-observation.ts';
 /** Self-local readings only. Unknown water/oxygen is never replaced with a healthy default. */
 export function movementReadout(bot: Bot) {
   const breath = breathingReadout(bot, { attach: false });
@@ -111,7 +111,7 @@ export async function groundInputSequence<T>(bot:Bot,ctx:SkillContext,
 }
 
 export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: 'control' }>, ctx: BodyInputContext,
-  options: { finishAtBank?: boolean } = {}): Promise<string> {
+  options: { finishAtBank?: boolean; allowWaterline?: boolean } = {}): Promise<string> {
   checkAbort(ctx);
   if (!bot.entity?.position) throw new SkillBlocked('还没进入世界，不能直接控制');
   if (inputs.has(bot)) throw new SkillBlocked('上一段直接控制尚未交还身体');
@@ -119,7 +119,8 @@ export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: '
     throw new SkillBlocked('当前飞行尚未结束；继续空中移动用 mode:flight，地面控制前先 land');
   }
   const leavingBank = (): boolean => options.finishAtBank === true && !bot.entity.onGround;
-  if (call.mode === 'water' && ((!bodyInWater(bot) && !leavingBank()) || (bot as Bot & { vehicle?: unknown }).vehicle != null)) {
+  const stillInWater = (): boolean => bodyInWater(bot) || options.allowWaterline === true && swimWaterlineCell(bot) !== null;
+  if (call.mode === 'water' && ((!stillInWater() && !leavingBank()) || (bot as Bot & { vehicle?: unknown }).vehicle != null)) {
     throw new SkillBlocked('water 控制要求身体已在水中且未乘坐载具；先核对现场');
   }
   const start = bot.entity.position.clone();
@@ -155,7 +156,7 @@ export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: '
     if (lease.reason) throw new SkillBlocked(lease.reason, [], lease.source);
     checkAbort(ctx);
     if (call.mode === 'water') {
-      if (!bodyInWater(bot) && !options.finishAtBank) throw new SkillBlocked('已离开水体，停止水中输入；重新观察');
+      if (!stillInWater() && !options.finishAtBank) throw new SkillBlocked('已离开水体，停止水中输入；重新观察');
       if ((bot as Bot & { vehicle?: unknown }).vehicle != null) throw new SkillBlocked('载具状态已改变，停止水中输入');
     }
   };

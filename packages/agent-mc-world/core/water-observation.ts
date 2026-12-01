@@ -60,3 +60,14 @@ export function findBorrowedWaterlineSupport(bot: WaterBot): Cell | null {
     ? { x: below.x, y: below.y, z: below.z }
     : null;
 }
+
+/** A short airborne stroke is still above the same loaded water, even when the physics flag drops. */
+export function swimWaterlineCell(bot: WaterBot): Cell | null {
+  const entity = bot.entity;
+  if (!entity?.position || bodyWaterObservation(bot) !== false) return null;
+  if (entity.onGround) return findBorrowedWaterlineSupport(bot);
+  const below = entity.position.offset(0, -0.45, 0);
+  if (waterAtPoint(bot, below) !== true || bot.blockAt(entity.position.floored(), false)?.boundingBox !== 'empty') return null;
+  const cell = below.floored();
+  return { x: cell.x, y: cell.y, z: cell.z };
+}
