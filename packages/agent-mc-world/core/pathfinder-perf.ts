@@ -19,6 +19,8 @@
  * 缺失区块列须返回不可走；已加载列的越界 y 按空气处理。getMoveJumpUp 的高度调整使用局部值，避免污染缓存。
  */
 import { createRequire } from 'node:module';
+import type { Bot } from 'mineflayer';
+import { pathSupportBackoffs } from './path-support-backoff.ts';
 import { Movements } from 'mineflayer-pathfinder';
 import AStar from 'mineflayer-pathfinder/lib/astar.js';
 import type { Logger } from './support/host-contract.ts';
@@ -808,7 +810,7 @@ export function installPathfinderPerf(log?: Logger): void {
   mProto.getNeighbors = function (
     this: PatchedMovements & {
       getBlock(pos: { x: number; y: number; z: number } | null, dx: number, dy: number, dz: number): { physical: boolean; name?: string; door?: number };
-      bot: { placeMisses?: Array<{ was: string; x: number; y: number; z: number; at?: number }> };
+      bot: Pick<Bot, 'blockAt'> & { placeMisses?: Array<{ was: string; x: number; y: number; z: number; at?: number }> };
     },
     node,
   ) {
@@ -828,12 +830,13 @@ export function installPathfinderPerf(log?: Logger): void {
     // 服务端刚三连拒过的放置,同格同块短期内还会拒:进搜索黑名单,逼 A* 换条路
     // (没有这条,drop 目标 → 重算 → 又选中同一个最便宜的放置,循环一整个小时)
     const now = Date.now();
+    const routeMisses = pathSupportBackoffs(this.bot as unknown as Bot | undefined, now);
     let misses: Map<string, string> | null = null;
     for (const miss of this.bot?.placeMisses ?? []) {
       if (miss.at === undefined || now - miss.at > PLACE_MISS_TTL_MS) continue;
       (misses ??= new Map()).set(`${miss.x},${miss.y},${miss.z}`, miss.was);
     }
-    if ((zones === null || zones === undefined || zones.length === 0) && !noPlace && !protectedPlace && !misses) return moves;
+    if ((zones === null || zones === undefined || zones.length === 0) && !noPlace && !protectedPlace && !misses && !routeMisses) return moves;
     return moves.filter((mv) => {
       // 注意这里不做"参照格必须实心"的静态预检:A* 的跨步放置合法地踩在
       // 前几步刚垫的块上,搜索时世界里那一格还是水/空气(垫塔第二步的参照
@@ -845,8 +848,12 @@ export function installPathfinderPerf(log?: Logger): void {
         // 落点自己在成果登记上、或它正压在一格登记的东西头顶,两种都不生成这个放置
         if (zones !== null && zones !== undefined && zones.length > 0 && inZones(zones, x, y, z)) return false;
         if (noPlace !== null && noPlace !== undefined && (noPlace(x, y, z) || noPlace(x, y - 1, z))) return false;
-        if (misses) {
-          const was = misses.get(`${x},${y},${z}`);
+        if (routeMisses || misses) {
+          const key = `${x},${y},${z}`;
+          const routeMiss = routeMisses?.get(key);
+          if (routeMiss !== undefined
+            && this.bot.blockAt(new Vec3(x, y, z) as Parameters<Bot['blockAt']>[0], false)?.name === routeMiss.block) return false;
+          const was = misses?.get(key);
           // 那一格还是被拒时的那种方块 → 同一结局;世界变过了就放行重试
           if (was !== undefined && this.getBlock({ x, y, z }, 0, 0, 0).name === was) return false;
         }

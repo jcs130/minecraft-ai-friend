@@ -1210,6 +1210,16 @@ export interface TaskReport {
   repeatFailure?: { attempts: number; previousReceipt: string; scope: 'target' | 'shape'; observation: 'changed' | 'unchanged' | 'unavailable' };
   /** 这条汇报已经讲明了掉血的来由;World 据此不再复述一遍掉血播报 */
   hurt?: boolean;
+  /** Observed terrain when an environment reflex cannot produce a route. */
+  environmentBlock?: {
+    reason: 'no-water-exit';
+    dimension: string;
+    at: { x: number; y: number; z: number };
+    oxygen: number | null;
+    radius: number;
+    verticalRange: number;
+    terrain: Record<'below' | 'above' | 'north' | 'east' | 'south' | 'west', string | null>;
+  };
 }
 
 /** 中止标记；设置 aborted 的调用方同时记录抢占来源 by。 */

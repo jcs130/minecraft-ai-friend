@@ -9,6 +9,7 @@ import { localHazardExit } from './hazard-exit.ts';
 import { progressingSwim } from './swim-route.ts';
 import { findWaterReflexBankCell, findWaterReflexBreathingCell } from './water-reflex-route.ts';
 import { breathingReadout } from './breathing.ts';
+import { headWaterObservation } from './water-observation.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import { Vec3 } from 'vec3';
 import { eyeObstruction } from './eye-obstruction.ts';
@@ -132,6 +133,9 @@ const DROWN_STALL_MOVE = 0.5;
 /** A looping route must expire even when repeated sideways motion resets its progress clock. */
 const DROWN_ROUTE_MAX_MS = 45_000;
 const WATER_TRAP_MS = 90_000;
+const DROWN_ROUTE_INTERVAL_MS = 8_000;
+const DROWN_KEEPALIVE_INTERVAL_MS = 32_000;
+const DROWN_KEEPALIVE_MISSES = 3;
 const WATER_TRAP_MOVE = 3;
 const FALL_SAFE_MOVE = 0.08;
 
@@ -214,6 +218,8 @@ export class Reflexes {
     this.buried = null;
     this.rescuedSurfaceBot = null;
     this.drowning = false;
+    this.drownProbe = null;
+    this.drownKeepaliveReported = false;
     this.waterTrap = null;
     this.environmentHold = null;
     this.environmentHoldSince = 0;
@@ -579,6 +585,8 @@ export class Reflexes {
       this.environmentSafe = null;
       this.rescuedSurfaceBot = null;
       this.drowning = false;
+      this.drownProbe = null;
+      this.drownKeepaliveReported = false;
       this.submergedAt = 0;
       this.surfacedAt = 0;
       this.drownExcluded.clear();
@@ -1446,6 +1454,8 @@ export class Reflexes {
   }
 
   private drowning = false;
+  private drownProbe: { from: Cell; dimension: string; misses: number; criticalAir: boolean } | null = null;
+  private drownKeepaliveReported = false;
   private rescuedSurfaceBot: Bot | null = null;
 
   /** A completed, wet rescue leaves an idle swimmer on the surface between jobs. */
@@ -1483,6 +1493,8 @@ export class Reflexes {
     this.rescuedSurfaceBot = null;
     const escape = this.escapeGoal;
     this.drowning = false;
+    this.drownProbe = null;
+    this.drownKeepaliveReported = false;
     this.waterTrap = null;
     this.submergedAt = 0;
     this.surfacedAt = 0;
@@ -1530,6 +1542,8 @@ export class Reflexes {
       if (dry || (breathing && !landing)) {
         const why = full ? '氧气已回满 20/20' : `头部持续出水 ${Math.round((now - this.surfacedAt) / 1000)} 秒，氧气回满未核实`;
         this.drowning = false;
+        this.drownProbe = null;
+        this.drownKeepaliveReported = false;
         this.rescuedSurfaceBot = dry ? null : bot;
         this.submergedAt = 0;
         this.surfacedAt = 0;
@@ -1629,12 +1643,31 @@ export class Reflexes {
     // Keep the same attempt and its watchdog clock. Refreshing every eight seconds
     // used to renew a blocked route indefinitely and lose its failed-target evidence.
     if (this.escapeGoal?.kind === 'drown' && bot.pathfinder?.goal === this.escapeGoal.goal) return;
-    if (now - this.lastDrownEscapeAt <= 8_000) return;
+    const p = bot.entity.position;
+    const dimension = dimensionOf(bot);
+    const criticalAir = this.oxygenTrusted && oxygen <= 6;
+    const previous = this.drownProbe;
+    const moved = previous === null || previous.dimension !== dimension
+      || Math.hypot(previous.from.x - p.x, previous.from.z - p.z) >= 1
+      || Math.abs(previous.from.y - p.y) >= 1.25;
+    const probe = this.drownProbe = moved
+      ? { from: { x: p.x, y: p.y, z: p.z }, dimension, misses: 0, criticalAir }
+      : previous;
+    const worsening = criticalAir && !probe.criticalAir;
+    probe.criticalAir = criticalAir;
+    // A low-air transition or changed geometry gets an immediate chance. The heartbeat
+    // still owns ascent and monitors the rescue deadline while searches are throttled.
+    if (probe.misses > 0) this.noteWaterTrap(bot, now);
+    const keepalive = probe.misses >= DROWN_KEEPALIVE_MISSES;
+    const interval = keepalive ? DROWN_KEEPALIVE_INTERVAL_MS : DROWN_ROUTE_INTERVAL_MS;
+    if (!moved && !worsening && now - this.lastDrownEscapeAt <= interval) return;
     this.lastDrownEscapeAt = now;
     const up = landSearchUp(bot);
     const excluded = (c: Cell): boolean => this.drownExcluded.has(cellKeyOf(c));
     const breath = findWaterReflexBreathingCell(bot, BREATH_SEARCH_R, up, excluded);
     if (breath) {
+      this.drownProbe = null;
+      this.waterTrap = null;
       this.opts.diag?.write({
         lane: 'reflex', event: 'drown-breath',
         msg: `头顶被盖住,先游到 (${breath.x}, ${breath.y}, ${breath.z}) 的水面换气`,
@@ -1647,29 +1680,50 @@ export class Reflexes {
       );
       return;
     }
-    const land = findWaterReflexBankCell(bot, 12, up, excluded);
-    if (land) this.waterTrap = null;
-    else this.noteWaterTrap(bot, now);
+    const radius = 12;
+    const land = findWaterReflexBankCell(bot, radius, up, excluded);
+    if (land) {
+      this.drownProbe = null;
+      this.waterTrap = null;
+    } else {
+      probe.misses++;
+      this.noteWaterTrap(bot, now);
+      if (probe.misses === DROWN_KEEPALIVE_MISSES && !this.drownKeepaliveReported) {
+        this.drownKeepaliveReported = true;
+        const at = feetOf(bot);
+        const block = (dx: number, dy: number, dz: number) => blockAtCell(bot,
+          { x: at.x + dx, y: at.y + dy, z: at.z + dz })?.name ?? null;
+        const head = Math.floor(headWaterObservation(bot).eyePosition?.y ?? p.y + 1.62);
+        const terrain = {
+          below: block(0, -1, 0), above: block(0, head - at.y + 1, 0),
+          north: block(0, 0, -1), east: block(1, 0, 0), south: block(0, 0, 1), west: block(-1, 0, 0),
+        };
+        const names = Object.values(terrain).map(name => name ? zhName(name) : '未加载');
+        this.opts.report({
+          kind: 'reflex',
+          text: `[反射] 水中受阻于 ${cellText(at)}：三次未找到可达的换气点或岸。下、上、北、东、南、西分别为 ${names.join('、')}。维持上浮，降低重复寻路频率。`,
+          environmentBlock: { reason: 'no-water-exit', at, dimension, oxygen: this.oxygenTrusted && Number.isFinite(bot.oxygenLevel) ? oxygen : null,
+            radius, verticalRange: up, terrain },
+        });
+      }
+    }
     // 诊断区分朝岸移动与原地上浮,以检测横向位置没有进展的逃生循环。
     this.opts.diag?.write({
       lane: 'reflex', event: land ? 'drown-swim' : 'drown-noland',
       msg: land
         ? `往 (${land.x}, ${land.y}, ${land.z}) 的登岸点游`
         : '附近找不到能上去的岸,只能继续上浮换气',
-      data: { land, position: bot.entity.position, oxygen, excluded: [...this.drownExcluded] },
+      data: { land, position: bot.entity.position, oxygen, excluded: [...this.drownExcluded],
+        misses: probe.misses, keepalive: !land && probe.misses >= DROWN_KEEPALIVE_MISSES },
     });
     if (land) {
       this.setEscapeGoal(bot, 'drown', new goals.GoalBlock(land.x, land.y, land.z), land, 'landing');
+      this.tellDrownRoute(`land:${cellKeyOf(land)}`,
+        `[反射] 溺水自救:反射接管寻路,往 ${cellText(land)} 的登岸点游(氧气 ${oxygen}/20)。`);
     }
-    this.tellDrownRoute(
-      land ? `land:${cellKeyOf(land)}` : 'noland',
-      land
-        ? `[反射] 溺水自救:反射接管寻路,往 ${cellText(land)} 的登岸点游(氧气 ${oxygen}/20)。`
-        : `[反射] 溺水自救:附近 12 格找不到能上去的岸,只按着跳往上浮换气(氧气 ${oxygen}/20)。`,
-    );
   }
 
-  /** 这一轮溺水里上一次报给 bot 的去向;每 8 秒重找一次岸,去向没变就不重复报 */
+  /** 这一轮救援只在找到新去向时报告路线。 */
   private drownRouteTold: string | null = null;
 
   private tellDrownRoute(key: string, text: string): void {

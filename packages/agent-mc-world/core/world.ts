@@ -7763,7 +7763,8 @@ export class MinecraftWorld implements World {
     // 反射汇报里已经写明了掉血的来由,紧接着的掉血播报就是复述
     if (r.kind === 'reflex' && r.hurt) this.lastReflexHurtAt = Date.now();
     if (r.kind === 'reflex') {
-      this.emit('minecraft.task', r.text, true);
+      this.emit('minecraft.task', r.text, true, r.environmentBlock
+        ? { meta: { environmentBlock: r.environmentBlock } } : undefined);
       return;
     }
     const reportVersion = ++this.taskReportVersion;

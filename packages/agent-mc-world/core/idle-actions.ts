@@ -95,11 +95,11 @@ function blockAction(name: string): IdleActionId | null {
   return null;
 }
 
-export function corridorSafe(bot: Bot, from: Point, to: Point): boolean {
-  if (!bot.entity.onGround || Math.abs(from.y - Math.round(from.y)) > 0.04
+export function corridorSafe(bot: Bot, from: Point, to: Point, options?: { fractionalFooting: boolean }): boolean {
+  if (!bot.entity.onGround || (!options?.fractionalFooting && Math.abs(from.y - Math.round(from.y)) > 0.04)
     || Math.abs(to.y - from.y) > 0.01) return false;
   const length = distance(from, to);
-  if (length < 0.5 || length > 1.6) return false;
+  if (length < 0.5 - 1e-6 || length > 1.6) return false;
   // A fence's occupied cell is not its entire collision volume. Use the same
   // unrounded 0.6 x 1.8 body and protruding-shape reads as short combat motion.
   // Cache only for this validation; the next control tick reads fresh blocks.

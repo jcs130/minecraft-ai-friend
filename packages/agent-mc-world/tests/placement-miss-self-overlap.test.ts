@@ -4,6 +4,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installMineflayerFixes } from '../core/mineflayer-fixes.ts';
+import { pathSupportBackoffs } from '../core/path-support-backoff.ts';
 
 const require = createRequire(import.meta.url);
 const registry = require('minecraft-data')('1.21.1');
@@ -28,6 +29,7 @@ function makePlacementRig(feet: Vec3, heldName = 'cobblestone') {
 
   const events: Array<{ event: string; msg?: string; data?: Record<string, unknown> }> = [];
   let accept = false;
+  let pathBuilding = false;
   const item = { name: heldName, count: 16, type: registry.itemsByName[heldName].id };
 
   const bot = Object.assign(new EventEmitter(), {
@@ -42,7 +44,7 @@ function makePlacementRig(feet: Vec3, heldName = 'cobblestone') {
     placeBlock: async () => {},
     lookAt: async () => {},
     setControlState: vi.fn(),
-    pathfinder: { isBuilding: () => false, setGoal() {} },
+    pathfinder: { isBuilding: () => pathBuilding, setGoal() {} },
     blockAt: (p: Vec3) => world.get(p.toString()) ?? block('air', p),
     _genericPlace: async (ref: any, face: Vec3) => {
       const target = ref.position.plus(face);
@@ -59,6 +61,7 @@ function makePlacementRig(feet: Vec3, heldName = 'cobblestone') {
     support,
     events,
     setAccept: (v: boolean) => { accept = v; },
+    setPathBuilding: (v: boolean) => { pathBuilding = v; },
     place: () => bot.placeBlock(bot.blockAt(support)!, new Vec3(0, 1, 0)),
   };
 }
@@ -75,6 +78,26 @@ describe('placement negative cache avoids self-hitbox poisoning and prunes on co
     const diag = r.events.find((e) => e.event === 'place-unconfirmed');
     expect(diag?.data?.selfOverlap).toBe(true);
     expect(diag?.msg).toContain('自身碰撞箱与目标格重叠');
+  });
+
+  it('backs off repeating a path-owned overlap without forbidding an explicit placement', async () => {
+    vi.useFakeTimers();
+    const r = makePlacementRig(new Vec3(-692.5, 63.43, 419.45));
+    r.setPathBuilding(true);
+    const failed = r.place().catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await failed).toBeInstanceOf(Error);
+    expect(r.bot.placeMisses ?? []).toHaveLength(0);
+    expect(pathSupportBackoffs(r.bot, Date.now())?.get('-693,63,419')).toMatchObject({ block: 'air' });
+    expect(r.events.find(e => e.event === 'path-support-unconfirmed')?.data?.backedOff).toBe(true);
+
+    r.setPathBuilding(false);
+    r.setAccept(true);
+    const accepted = r.place();
+    await vi.runAllTimersAsync();
+    await accepted;
+    expect(r.bot.blockAt(r.dest)?.name).toBe('cobblestone');
+    expect(pathSupportBackoffs(r.bot, Date.now())).toBeUndefined();
   });
 
   it('still caches genuine unconfirmed placements when player hitbox does not overlap', async () => {

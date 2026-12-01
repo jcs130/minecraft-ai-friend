@@ -6,7 +6,7 @@
 import { awaitMiningBudget } from './mining-limiter.ts';
 import { assertMovementAllowed } from './movement-pace.ts';
 import type { Bot } from 'mineflayer';
-import pathfinderPkg from 'mineflayer-pathfinder';
+import pathfinderPkg, { type ComputedPath } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import {
   Aborted, SkillBlocked, checkAbort, sleep, type BodyInputContext, type RouteProbe, type SkillContext, type TargetDiag,
@@ -451,10 +451,25 @@ export interface PathSupportFailure {
   z: number;
   /** 重试前人眼离那一格已超出手长时的距离;三次发满的失败没有 */
   leftReach?: number;
+  /** Three native attempts were made and the real block still matched the original read. */
+  backedOff?: boolean;
 }
 
 export function pathSupportFailureOf(bot: Bot): PathSupportFailure | null {
   return (bot as unknown as { pathSupportFailure?: PathSupportFailure }).pathSupportFailure ?? null;
+}
+
+class PathSupportBlocked extends SkillBlocked {
+  constructor(readonly support: PathSupportFailure) {
+    super(
+      support.leftReach !== undefined
+        ? `走不过去:搭路支撑 (${support.x}, ${support.y}, ${support.z}) 还没放上,人已经离开它 `
+          + `${support.leftReach} 格(超出手长);已取消这段路径`
+        : `走不过去:搭路支撑 (${support.x}, ${support.y}, ${support.z}) 放了三次仍是${zhName(support.was)},`
+          + '服务端未确认;已取消这段路径',
+      [], support.leftReach === undefined ? 'server' : 'local',
+    );
+  }
 }
 
 /**
@@ -659,7 +674,7 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
     if (!Number.isFinite(yaw)) return false;
     const dx = -Math.sin(yaw)*move.forward - Math.cos(yaw)*move.left;
     const dz = -Math.cos(yaw)*move.forward + Math.sin(yaw)*move.left;
-    return corridorSafe(bot, p, p.offset(dx * 1.2, 0, dz * 1.2));
+    return corridorSafe(bot, p, p.offset(dx * 0.5, 0, dz * 0.5), { fractionalFooting: true });
   };
   const rejected: string[] = [], pressed:string[] = [];
   try {
@@ -680,7 +695,7 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
       try {
         for (let elapsed = 0; elapsed < ms; elapsed += 50) {
           checkAbort(ctx);
-          if (!safe(move)) break;
+          if (bot.entity.position.distanceTo(before) >= UNWEDGE_MOVED || !safe(move)) break;
           await sleep(50);
         }
       } finally {
@@ -753,7 +768,7 @@ async function recenterBeforePath(bot: Bot, ctx: SkillContext): Promise<void> {
 /**
  * 寻路一段。钉在原地跳闸时先解卡:解卡挪动了就再来一遍,一动没动就直接受阻。
  *
- * 只重试这一种:绕远路、走满 deadline、支撑没确认都各有各的招,重发同一个目标只是白等。
+ * 走满时限不重放；支撑三次未确认时，只试算一次不挖不垫的通路。
  * 逃生路上尤其不许白等 —— 那 10 秒静止档是 flee 三十秒时限里的三分之一。
  */
 export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext): Promise<void> {
@@ -768,11 +783,45 @@ export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, 
       await gotoGoalOnce(bot, goal, ctx);
       return;
     } catch (err) {
+      if (err instanceof PathSupportBlocked && err.support.backedOff
+        && await tryWalkingAfterSupportMiss(bot, goal, ctx)) return;
       if (!(err instanceof Wedged)) throw err;
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
       unwedged = await unwedgeBody(bot, ctx);
       if (unwedged < UNWEDGE_MOVED) throw stallBlocked(bot, err.stall, unwedged);
     }
+  }
+}
+
+async function tryWalkingAfterSupportMiss(
+  bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext,
+): Promise<boolean> {
+  checkAbort(ctx);
+  const pf = bot.pathfinder;
+  // Only the failed segment is being recovered. Do not touch a replacement owner's goal.
+  if (!pf?.movements || pf.goal != null || typeof pf.getPathFromTo !== 'function'
+    || noDigLeases.has(pf.movements) || ctx.bodyState?.()?.environmentOwnerKind) return false;
+  const release = walkOnlyPath(bot);
+  try {
+    // Take a single search slice. getPathTo installs the probe as the live
+    // pathfinder A* context, whereas this iterator leaves live routing alone.
+    const plan: ComputedPath | undefined = pf.getPathFromTo(pf.movements, bot.entity.position, goal, {
+      timeout: 100, tickTimeout: 35, optimizePath: false,
+    }).next().value?.result;
+    const walkable = plan?.status === 'success'
+      && plan.path.every(step => !step.toBreak.length && !step.toPlace.length);
+    ctx.diag?.write({ lane: 'path', event: 'path-support-walk-fallback', taskId: ctx.taskId,
+      msg: walkable ? '搭路未确认后找到不挖不垫的绕行路线' : '搭路未确认后限时试算没有核实不挖不垫通路',
+      data: { status: plan?.status ?? null, steps: plan?.path.length ?? null, walkable } });
+    if (!walkable) return false;
+    await gotoGoalOnce(bot, goal, ctx);
+    return true;
+  } catch (err) {
+    if (err instanceof Aborted || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
+    checkAbort(ctx);
+    return false;
+  } finally {
+    release();
   }
 }
 
@@ -999,15 +1048,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     if (interactionBlocked()) throw interactionBlocked()!;
     if (geometryBlocked()) throw new SkillBlocked(geometryBlocked()!);
     const support = supportBlocked();
-    if (support) {
-      throw new SkillBlocked(
-        support.leftReach !== undefined
-          ? `走不过去:搭路支撑 (${support.x}, ${support.y}, ${support.z}) 还没放上,人已经离开它 `
-            + `${support.leftReach} 格(超出手长);已取消这段路径`
-          : `走不过去:搭路支撑 (${support.x}, ${support.y}, ${support.z}) 放了三次仍是${zhName(support.was)},`
-            + '服务端未确认;已取消这段路径',
-      );
-    }
+    if (support) throw new PathSupportBlocked(support);
     if (stalled) throw stallError(stalled);
     if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(GOTO_DEADLINE_MS / 1000)} 秒还没到`);
     throw new SkillBlocked(`走不过去: ${zhErrorText((err as Error).message)}`, [], 'local',
@@ -1025,11 +1066,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     throw new SkillBlocked(geometryBlocked()!);
   }
   if (support) {
-    dropGoal(bot, 'task', '搭路支撑未确认', ctx.diag);
-    throw new SkillBlocked(
-      `走不过去:搭路支撑 (${support.x}, ${support.y}, ${support.z}) 放了三次仍是${zhName(support.was)},`
-      + '服务端未确认;已取消这段路径',
-    );
+    if (bot.pathfinder.goal === goal) dropGoal(bot, 'task', '搭路支撑未确认', ctx.diag);
+    throw new PathSupportBlocked(support);
   }
   // 撤目标之后 goto 也可能是 resolve 而不是 reject,两条路都要认这份卡住
   if (stalled) throw stallError(stalled);

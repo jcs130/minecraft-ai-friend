@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { SkillCall } from '../core/skills.ts';
 import { SkillBlocked, type RouteProbe } from '../core/skill-context.ts';
 import type { TaskReport } from '../core/executor.ts';
-import { preferExistingRoute, walkOnlyPath } from '../core/travel.ts';
+import { goals, gotoGoal, preferExistingRoute, walkOnlyPath } from '../core/travel.ts';
 import { methodHarness } from './method-harness.ts';
 
 const route = (status: RouteProbe['status'] = 'complete', extra: Partial<RouteProbe> = {}): RouteProbe =>
@@ -45,6 +45,43 @@ async function finish(r: ReturnType<typeof rig>) {
   for (let i = 0; i < 100 && !r.reports.length; i++) await vi.advanceTimersByTimeAsync(20);
   expect(r.reports).toHaveLength(1);
 }
+
+it.each(['success', 'noPath'] as const)('checks exactly one bounded walk-only route after path support fails: %s', async status => {
+  const r = rig();
+  const dest = new goals.GoalBlock(8, 64, 0);
+  const probe = vi.fn(function* (movements: typeof r.movements, _from: unknown, goal: typeof dest, options: unknown) {
+    expect(movements.canDig).toBe(false);
+    expect(movements.scafoldingBlocks).toEqual([]);
+    expect(goal).toBe(dest);
+    expect(options).toMatchObject({ timeout: 100, tickTimeout: 35 });
+    yield { result: { status, path: [{ toBreak: [], toPlace: [] }] } };
+  });
+  Object.assign(r.bot.pathfinder, { getPathFromTo: probe });
+  r.run(async goal => {
+    if (r.movements.canDig) {
+      Object.assign(r.bot, { pathSupportFailure: { seq: 1, generation: 0, was: 'air', x: 1, y: 63, z: 0, backedOff: true } });
+      throw new Error('support packet was never confirmed');
+    }
+    r.bot.entity.position.set(goal.x + .5, goal.y, goal.z + .5);
+  });
+  try {
+    const outcome = gotoGoal(r.bot, dest, { aborted: () => false } as never).catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(250);
+    const result = await outcome;
+    if (status === 'success') {
+      expect(result).toBeUndefined();
+      expect(r.calls.map(c => [c.dig, c.scaffold])).toEqual([[true, r.scaffold], [false, []]]);
+      expect(r.bot.entity.position.x).toBe(8.5);
+    } else {
+      expect(result).toBeInstanceOf(SkillBlocked);
+      expect((result as Error).message).toContain('搭路支撑');
+      expect(r.calls).toHaveLength(1);
+    }
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(r.movements.canDig).toBe(true);
+    expect(r.movements.scafoldingBlocks).toBe(r.scaffold);
+  } finally { r.close(); }
+});
 
 it('uses a complete existing route even if a cheaper digging route was also supplied', async () => {
   const r = rig([route('complete', { steps: 30 }), { ...route('complete', { steps: 3, breaks: 2 }), profile: 'style' }]);

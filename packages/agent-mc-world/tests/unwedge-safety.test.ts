@@ -73,6 +73,30 @@ describe('unsticking uses supported ground and releases controls', () => {
     }finally{r.close();}
   });
 
+  it('backs out along a half-block footing whose longer corridor is blocked', async () => {
+    const r = methodHarness();
+    try {
+      await settledGround(r);
+      r.bot.physicsEnabled = false;
+      r.bot.entity.position.set(.5, 63.5, .5);
+      for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+        r.set(x, 63, z, 'stone_slab');
+      }
+      for (const [x, z] of [[-1, 0], [1, 0], [0, -1], [0, 2]]) r.set(x, 64, z, 'stone');
+      const pressed: string[] = [];
+      const control = r.bot.setControlState.bind(r.bot);
+      r.bot.setControlState = (key, value) => {
+        if (value && key !== 'sneak') pressed.push(key);
+        control(key, value);
+      };
+      r.bot.physicsEnabled = true;
+      expect(await unwedgeBody(r.bot as never, context())).toBeGreaterThan(.2);
+      expect(pressed).toEqual(['back']);
+      expect(r.bot.entity.position.y).toBe(63.5);
+      expect(Object.values(r.keys).some(Boolean)).toBe(false);
+    } finally { r.close(); }
+  });
+
   it('still moves on loaded flat ground using real Minecraft physics', async () => {
     const r = methodHarness();
     try {
