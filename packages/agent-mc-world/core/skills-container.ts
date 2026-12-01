@@ -25,7 +25,7 @@ import { type SkillCall } from './skills.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarget } from './item-pick.ts';
 import {
   AUTO_CONTAINER_OPEN_LIMIT, clearStorageMenu, clearStorageWriteFailure, containerStacks,
-  findContainers, furnaceDoneAt, noContainerNearby, openContainerBlock, openNearbyContainer,
+  findContainers, furnaceDoneAt, furnaceReadings, noContainerNearby, openContainerBlock, openNearbyContainer,
   openWindowGuarded, orderForStow, orderForTake, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
   rememberStorageAccessFailure, rememberStorageWriteFailure, slotStack, smeltPerItemMs,
   BREW_BOTTLE_SLOTS, BREW_FUEL_SLOT, BREW_INPUT_SLOT, BREW_PROP_FUEL, BREW_PROP_TIME,
@@ -1191,7 +1191,7 @@ export async function takeFromFurnace(
     const now = Date.now();
     ctx.chests?.rememberFurnace(
       dimensionOf(bot), cell, block.name, state, now,
-      furnaceDoneAt(furnace, state.input, block.name, now),
+      furnaceDoneAt(furnace, state.input, block.name, now, bot),
     );
     await show.beat('close');
   } finally {
@@ -1730,8 +1730,21 @@ export async function skillSmelt(
 
   const where = `(${at.x}, ${at.y}, ${at.z}) 的${zhName(at.name)}`;
   const cell = { x: at.x, y: at.y, z: at.z };
+  const slot = (s: ItemStack | null): string => s ? `${zhName(s.name)}×${s.count}` : '空';
+  const describeFurnaceState = (): {
+    slots: string; burning: string; progress: string; fuelLevel: number; progressLevel: number;
+  } => {
+    const readings = furnaceReadings(bot, furnace, at.name);
+    const slots = `输入槽${slot(furnace.inputItem() ?? null)},燃料槽${slot(furnace.fuelItem() ?? null)},输出槽${slot(furnace.outputItem() ?? null)}`;
+    const burning = readings.fuel > 0 ? '炉火读数正在燃烧' : '未确认炉火正在燃烧';
+    const progress = readings.progress > 0 ? `烧炼进度读数 ${Math.round(readings.progress * 100)}%` : '未确认烧炼进度';
+    return { slots, burning, progress, fuelLevel: readings.fuel, progressLevel: readings.progress };
+  };
   let staleNote = '';
   let inputBefore = 0;
+  let inputToPut = want;
+  let fuelBefore = 0;
+  let fuelToPut = fuelUse;
   let outputBefore: ItemStack | null = null;
   /** 正常收尾和中断都将当前窗口实际槽位写入容器账本。 */
   const record = (): {
@@ -1744,9 +1757,10 @@ export async function skillSmelt(
       output: furnace.outputItem() ?? null,
     };
     const now = Date.now();
-    const doneAt = furnaceDoneAt(furnace, state.input, at.name, now);
+    const readings = furnaceReadings(bot, furnace, at.name);
+    const doneAt = furnaceDoneAt(furnace, state.input, at.name, now, bot);
     ctx.chests?.rememberFurnace(dimensionOf(bot), cell, at.name, state, now, doneAt);
-    return { ...state, doneAt, fuelLevel: furnace.fuel, progress: furnace.progress };
+    return { ...state, doneAt, fuelLevel: readings.fuel, progress: readings.progress };
   };
   let loaded: ReturnType<typeof record>;
   try {
@@ -1767,49 +1781,84 @@ export async function skillSmelt(
       }
       const leftover = furnace.inputItem();
       if (leftover && leftover.name !== input.name) {
-        throw new SkillBlocked(`${where}输入槽还留着${zhName(leftover.name)},先处理已有原料`);
+        const cur = describeFurnaceState();
+        throw new SkillBlocked(
+          `${station}${where}输入槽还留着${zhName(leftover.name)}×${leftover.count}（当前${cur.slots}，${cur.burning}），`
+          + `先处理已有原料，或用 {"skill":"take","at":[${at.x},${at.y},${at.z}],"item":"${leftover.name}","count":${leftover.count}} 收回`,
+        );
       }
       inputBefore = leftover?.count ?? 0;
+      const inputStackSize = Math.max(1, input.stackSize ?? 64);
+      const inputRoom = Math.max(0, inputStackSize - inputBefore);
+      if (inputRoom <= 0) {
+        const cur = describeFurnaceState();
+        throw new SkillBlocked(
+          `${station}${where}输入槽已满（${cur.slots}，${cur.burning}，${cur.progress}），当前无法继续投入${zhName(input.name)}`,
+        );
+      }
+      inputToPut = Math.min(want, inputRoom);
+
+      const existingFuel = furnace.fuelItem() ?? null;
+      if (existingFuel && existingFuel.name !== fuelItem.name) {
+        const cur = describeFurnaceState();
+        throw new SkillBlocked(
+          `${station}${where}燃料槽已有${zhName(existingFuel.name)}×${existingFuel.count}，不能直接混放${zhName(fuelItem.name)}`
+          + `（当前${cur.slots}，${cur.burning}）。`
+          + `可改用 fuel:"${existingFuel.name}" 续料，或先用 {"skill":"take","at":[${at.x},${at.y},${at.z}],"item":"${existingFuel.name}","count":${existingFuel.count}} 取出原有燃料`,
+        );
+      }
+      fuelBefore = existingFuel?.count ?? 0;
+      const fuelStackSize = Math.max(1, fuelItem.stackSize ?? 64);
+      const fuelRoom = Math.max(0, fuelStackSize - fuelBefore);
+      fuelToPut = Math.min(fuelUse, fuelRoom);
+
       const existingOutput = furnace.outputItem();
       outputBefore = existingOutput ? { name: existingOutput.name, count: existingOutput.count } : null;
       try {
-        await furnace.putFuel(fuelItem.type, fuelItem.metadata ?? null, fuelUse);
-        await show.beat('click');
-        // Mineflayer may expose a predicted fuel slot before the server rolls it back.
-        const fuelSettleAt = Date.now() + WINDOW_SETTLE_MS;
-        const fuelDeadline = Date.now() + WINDOW_SETTLE_MS * 2;
-        while (Date.now() < fuelDeadline && (Date.now() < fuelSettleAt
-          || (!furnace.fuelItem() && !(furnace.fuel > 0)))) {
-          checkAbort(ctx);
-          await sleep(50);
+        if (fuelToPut > 0) {
+          await furnace.putFuel(fuelItem.type, fuelItem.metadata ?? null, fuelToPut);
+          await show.beat('click');
+          // Mineflayer may expose a predicted fuel slot before the server rolls it back.
+          const fuelSettleAt = Date.now() + WINDOW_SETTLE_MS;
+          const fuelDeadline = Date.now() + WINDOW_SETTLE_MS * 2;
+          while (Date.now() < fuelDeadline && (Date.now() < fuelSettleAt
+            || (!furnace.fuelItem() && !(furnaceReadings(bot, furnace, at.name).fuel > 0)))) {
+            checkAbort(ctx);
+            await sleep(50);
+          }
         }
-        if (!furnace.fuelItem() && !(furnace.fuel > 0)) {
+        const fuelAfterPut = furnaceReadings(bot, furnace, at.name).fuel;
+        if (!furnace.fuelItem() && !(fuelAfterPut > 0)) {
           ctx.diag?.write({
             lane: 'craft', event: 'smelt-fuel-unconfirmed', taskId: ctx.taskId,
             msg: `${where}:未确认燃料${zhName(fuelItem.name)}入槽，本次原料未投入`,
-            data: { at: atLog, requestedFuel: fuelItem.name, fuelUse,
-              input: furnace.inputItem() ?? null, fuel: furnace.fuelItem() ?? null, fuelLevel: furnace.fuel },
+            data: { at: atLog, requestedFuel: fuelItem.name, fuelUse: fuelToPut,
+              input: furnace.inputItem() ?? null, fuel: furnace.fuelItem() ?? null, fuelLevel: fuelAfterPut },
           });
           throw new SkillBlocked(`${station}${where}燃料槽未读到指定的${zhName(fuelItem.name)}，炉火未起。`
             + `本次未放入${zhName(input.name)}，原有炉内物品保留。`
             + '先核对该物品能否作为这座炉子的燃料及窗口回执，再选择下一步；没有证据表明只是燃料数量不够',
           [], 'server', 'target-not-ready');
         }
-        await furnace.putInput(input.type, input.metadata ?? null, want);
+        await furnace.putInput(input.type, input.metadata ?? null, inputToPut);
         // 炉火点起来在画面上亮一拍再关窗
         await show.beat('result');
         // 槽位确认可能先于窗口进度包；短暂等回读，不用本地配方表排除自定义配方。
-        const deadline = Date.now() + WINDOW_SETTLE_MS * 2;
+        const deadline = Date.now() + WINDOW_SETTLE_MS * 3;
         while (Date.now() < deadline) {
           checkAbort(ctx);
           const output = furnace.outputItem();
-          if ((furnace.progress ?? 0) > 0 || (output && (outputBefore === null
+          const readings = furnaceReadings(bot, furnace, at.name);
+          if (readings.progress > 0 || (output && (outputBefore === null
             || output.name !== outputBefore.name || output.count > outputBefore.count))) break;
           await sleep(50);
         }
       } catch (err) {
         if (err instanceof Aborted || err instanceof SkillBlocked) throw err;
-        throw new SkillBlocked(`往${where}里放东西失败: ${zhErrorText((err as Error).message)}`);
+        const cur = describeFurnaceState();
+        throw new SkillBlocked(
+          `${station}往${where}里放东西失败: ${zhErrorText((err as Error).message)}（当前${cur.slots}，${cur.burning}）`,
+        );
       }
     } finally {
       loaded = record();
@@ -1818,7 +1867,6 @@ export async function skillSmelt(
     show.closeWindow(furnace as never, () => furnace.close());
   }
   const perS = smeltPerItemMs(at.name) / 1000;
-  const slot = (s: ItemStack | null): string => s ? `${zhName(s.name)}×${s.count}` : '空';
   const slots = `输入槽${slot(loaded.input)},燃料槽${slot(loaded.fuel)},输出槽${slot(loaded.output)}`;
   const burning = loaded.fuelLevel > 0 ? '炉火读数正在燃烧' : '未确认炉火正在燃烧';
   const progress = loaded.progress > 0 ? `烧炼进度读数 ${Math.round(loaded.progress * 100)}%` : '未确认烧炼进度';
@@ -1830,7 +1878,7 @@ export async function skillSmelt(
     lane: 'craft', event: 'smelt-loaded', taskId: ctx.taskId,
     msg: `${where}:${slots};${burning},${progress}`,
     data: {
-      at: atLog, requested: { input: input.name, want, fuel: fuelItem.name, fuelUse },
+      at: atLog, requested: { input: input.name, want: inputToPut, fuel: fuelItem.name, fuelUse: fuelToPut },
       ...loaded, expectedDoneAt: loaded.doneAt,
     },
   });
@@ -1852,7 +1900,10 @@ export async function skillSmelt(
   const estimate = loaded.doneAt === null ? '当前不估完成时间。'
     : `若燃料持续足够,预计 ${etaClock}${Math.max(0, Math.round((loaded.doneAt - Date.now()) / 1000))} 秒后出完,到时提醒查看。`;
   const byCategory = input.name === item ? '' : `(按类别名「${item}」挑中的)`;
-  const putIn = `往输入槽投了包里的${zhName(input.name)}×${want}${byCategory},燃料${zhName(fuelItem.name)}×${fuelUse};`;
+  const fuelSummary = fuelToPut > 0
+    ? `燃料${zhName(fuelItem.name)}×${fuelToPut}`
+    : `燃料槽已有${zhName(fuelItem.name)}×${fuelBefore}未再补料`;
+  const putIn = `往输入槽投了包里的${zhName(input.name)}×${inputToPut}${byCategory},${fuelSummary};`;
   return `${station}${putIn}在${where}下料后读到:${staleNote}${slots}。${burning},${progress}。` +
     `${zhName(at.name)}烧一件约 ${perS} 秒。${estimate}` +
     `输出槽有成品时取货:{"skill":"take","at":[${at.x},${at.y},${at.z}],"all":true}`;

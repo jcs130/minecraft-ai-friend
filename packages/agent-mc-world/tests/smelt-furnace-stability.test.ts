@@ -1,0 +1,306 @@
+import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
+import { Vec3 } from 'vec3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { furnaceDoneAt, furnaceReadings, trackWindowProps } from '../core/containers.ts';
+import { skillSmelt } from '../core/skills-container.ts';
+import { skillUse } from '../core/skills-interact.ts';
+import { SkillBlocked } from '../core/skill-context.ts';
+
+const dependency = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
+const registry = dependency('prismarine-registry')('1.21.1');
+const Item = dependency('prismarine-item')(registry);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+interface MockFurnaceOpts {
+  id?: number;
+  input?: { name: string; count: number } | null;
+  fuel?: { name: string; count: number } | null;
+  output?: { name: string; count: number } | null;
+  fuelProp?: number | null;
+  progressProp?: number | null;
+  onPutFuel?: (itemType: number, metadata: number | null, count: number) => void;
+  onPutInput?: (itemType: number, metadata: number | null, count: number) => void;
+}
+
+function makeItem(name: string, count: number) {
+  const def = registry.itemsByName[name];
+  if (!def) throw new Error(`Unknown item ${name}`);
+  return new Item(def.id, count);
+}
+
+function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}) {
+  const slots = Array(46).fill(null);
+  inv.forEach(([name, count], idx) => {
+    slots[9 + idx] = makeItem(name, count);
+  });
+
+  const furnaceAt = new Vec3(-683, 63, 430);
+  const furnaceBlock = {
+    name: 'furnace',
+    position: furnaceAt,
+    getProperties: () => ({ facing: 'north', lit: 'false' }),
+  };
+
+  let curInput = opts.input ? makeItem(opts.input.name, opts.input.count) : null;
+  let curFuel = opts.fuel ? makeItem(opts.fuel.name, opts.fuel.count) : null;
+  let curOutput = opts.output ? makeItem(opts.output.name, opts.output.count) : null;
+
+  const client = new EventEmitter();
+  const windowId = opts.id ?? 7;
+
+  const putFuel = vi.fn(async (itemType: number, metadata: number | null, count: number) => {
+    if (opts.onPutFuel) {
+      opts.onPutFuel(itemType, metadata, count);
+      return;
+    }
+    const name = registry.items[itemType].name;
+    if (curFuel && curFuel.name !== name) throw new Error('destination full');
+    const nextCount = (curFuel?.count ?? 0) + count;
+    if (nextCount > 64) throw new Error('destination full');
+    curFuel = makeItem(name, nextCount);
+  });
+
+  const putInput = vi.fn(async (itemType: number, metadata: number | null, count: number) => {
+    if (opts.onPutInput) {
+      opts.onPutInput(itemType, metadata, count);
+      return;
+    }
+    const name = registry.items[itemType].name;
+    if (curInput && curInput.name !== name) throw new Error('destination full');
+    const nextCount = (curInput?.count ?? 0) + count;
+    if (nextCount > 64) throw new Error('destination full');
+    curInput = makeItem(name, nextCount);
+  });
+
+  const furnaceWindow = Object.assign(new EventEmitter(), {
+    id: windowId,
+    type: 'minecraft:furnace',
+    fuel: opts.fuelProp ?? 0,
+    progress: opts.progressProp ?? 0,
+    inputItem: () => curInput,
+    fuelItem: () => curFuel,
+    outputItem: () => curOutput,
+    putFuel,
+    putInput,
+    takeOutput: vi.fn(async () => { curOutput = null; }),
+    close: vi.fn(),
+  });
+
+  const bot = Object.assign(new EventEmitter(), {
+    registry,
+    version: '1.21.1',
+    _client: client,
+    entity: { id: 1, position: new Vec3(-683, 62, 429), velocity: new Vec3(0, 0, 0), onGround: true, yaw: 0, pitch: 0 },
+    game: { dimension: 'overworld', gameMode: 'survival' },
+    entities: {},
+    players: {},
+    health: 20,
+    food: 20,
+    inventory: { slots, selectedItem: null, items: () => slots.slice(9, 45).filter(Boolean) },
+    heldItem: null,
+    currentWindow: null as unknown,
+    blockAt: (p: Vec3) => {
+      if (Math.floor(p.x) === -683 && Math.floor(p.y) === 63 && Math.floor(p.z) === 430) return furnaceBlock;
+      return { name: 'air', position: p, getProperties: () => ({}) };
+    },
+    findBlocks: () => [],
+    openFurnace: vi.fn(async () => {
+      client.emit('open_window', { windowId });
+      return furnaceWindow;
+    }),
+    closeWindow: vi.fn(),
+  });
+
+  trackWindowProps(bot as never);
+
+  const ctx = {
+    aborted: () => false,
+    taskId: 'test-smelt',
+    diag: { write: vi.fn() },
+    chests: { rememberFurnace: vi.fn(), loadedFurnaces: () => [] },
+  };
+
+  return {
+    bot,
+    client,
+    ctx,
+    windowId,
+    furnaceWindow,
+    putFuel,
+    putInput,
+    at: [-683, 63, 430] as [number, number, number],
+    setCurFuel: (name: string | null, count = 0) => { curFuel = name ? makeItem(name, count) : null; },
+    setCurInput: (name: string | null, count = 0) => { curInput = name ? makeItem(name, count) : null; },
+  };
+}
+
+describe('furnaceReadings and skillSmelt stability', () => {
+  it('reads burn and smelt progress from tracked window properties even when property 0/2 arrive before 1/3', () => {
+    const client = new EventEmitter();
+    const bot = { _client: client } as never;
+    trackWindowProps(bot);
+    const win = { id: 12, fuel: 0, progress: 0 };
+
+    client.emit('open_window', { windowId: 12 });
+    // Vanilla cold-furnace ignition packet order: 0 -> 1 -> 2 -> 3
+    client.emit('craft_progress_bar', { windowId: 12, property: 0, value: 1600 });
+    client.emit('craft_progress_bar', { windowId: 12, property: 1, value: 1600 });
+    client.emit('craft_progress_bar', { windowId: 12, property: 2, value: 1 });
+    client.emit('craft_progress_bar', { windowId: 12, property: 3, value: 200 });
+
+    const r = furnaceReadings(bot, win, 'furnace');
+    expect(r.fuel).toBe(1);
+    expect(r.progress).toBeCloseTo(0.005, 6);
+    const now = 1_700_000_000_000;
+    const doneAt = furnaceDoneAt(win, { name: 'cobblestone', count: 10 }, 'furnace', now, bot);
+    expect(doneAt).toBe(now + (10 - 0.005) * 10_000);
+  });
+
+  it('confirms smelting via tracked window properties when mineflayer furnace.fuel/progress remain 0', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 20], ['charcoal', 5]], {
+      onPutInput: (itemType, _meta, count) => {
+        rig.setCurInput(registry.items[itemType].name, count);
+        rig.setCurFuel('charcoal', 4);
+        // Simulate Mineflayer leaving furnace.fuel=0 / furnace.progress=0 while server sends craft_progress_bar
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 0, value: 1600 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 1, value: 1600 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 2, value: 1 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 3, value: 200 });
+      },
+    });
+
+    const receipt = await skillSmelt(rig.bot as never, 'cobblestone', 20, 'charcoal', rig.ctx as never, rig.at);
+    expect(receipt).toContain('炉火读数正在燃烧');
+    expect(receipt).toContain('烧炼进度读数 1%');
+    expect(rig.putFuel).toHaveBeenCalledTimes(1);
+    expect(rig.putInput).toHaveBeenCalledTimes(1);
+  });
+
+  it('still rejects with target-not-ready when neither progress nor output advances', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 4], ['charcoal', 2]]);
+    let caught: unknown;
+    try {
+      await skillSmelt(rig.bot as never, 'cobblestone', 4, 'charcoal', rig.ctx as never, rig.at);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SkillBlocked);
+    expect((caught as SkillBlocked).code).toBe('target-not-ready');
+  });
+
+  it('reports exact fuel slot conflict instead of generic bag/chest full when furnace holds a different fuel', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 16], ['coal', 4]], {
+      fuel: { name: 'charcoal', count: 14 },
+      input: { name: 'cobblestone', count: 10 },
+    });
+
+    let caught: unknown;
+    try {
+      await skillSmelt(rig.bot as never, 'cobblestone', 16, 'coal', rig.ctx as never, rig.at);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SkillBlocked);
+    const msg = (caught as Error).message;
+    expect(msg).toContain('燃料槽已有木炭×14');
+    expect(msg).toContain('不能直接混放煤炭');
+    expect(msg).toContain('fuel:"charcoal"');
+    expect(msg).toContain('"skill":"take"');
+    expect(msg).not.toContain('箱子满了或包满了');
+    expect(rig.putFuel).not.toHaveBeenCalled();
+    expect(rig.putInput).not.toHaveBeenCalled();
+  });
+
+  it('clamps fuel and input deposits to remaining stack room when topping up a partially loaded furnace', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 32], ['charcoal', 64]], {
+      input: { name: 'cobblestone', count: 50 },
+      fuel: { name: 'charcoal', count: 14 },
+      onPutInput: (itemType, _meta, count) => {
+        rig.setCurInput(registry.items[itemType].name, 50 + count);
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 0, value: 1200 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 1, value: 1600 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 2, value: 20 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 3, value: 200 });
+      },
+    });
+
+    const receipt = await skillSmelt(rig.bot as never, 'cobblestone', 32, 'charcoal', rig.ctx as never, rig.at);
+    expect(rig.putFuel).toHaveBeenCalledWith(registry.itemsByName.charcoal.id, 0, 50);
+    expect(rig.putInput).toHaveBeenCalledWith(registry.itemsByName.cobblestone.id, 0, 14);
+    expect(receipt).toContain('圆石×14');
+    expect(receipt).toContain('木炭×50');
+  });
+
+  it('skips putFuel cleanly when fuel slot is already a full stack of the requested fuel', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 10]], {
+      fuel: { name: 'charcoal', count: 64 },
+      onPutInput: (itemType, _meta, count) => {
+        rig.setCurInput(registry.items[itemType].name, count);
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 0, value: 1600 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 1, value: 1600 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 2, value: 4 });
+        rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 3, value: 200 });
+      },
+    });
+
+    const receipt = await skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at);
+    expect(rig.putFuel).not.toHaveBeenCalled();
+    expect(rig.putInput).toHaveBeenCalledWith(registry.itemsByName.cobblestone.id, 0, 8);
+    expect(receipt).toContain('燃料槽已有木炭×64未再补料');
+  });
+
+  it('includes observed furnace slot state if putInput throws unexpectedly', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 4]], {
+      onPutInput: () => { throw new Error('destination full'); },
+    });
+
+    await expect(
+      skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at),
+    ).rejects.toThrow(/当前输入槽空,燃料槽木炭×4,输出槽空/);
+  });
+
+  it('fails clearly when input slot is already full of the same item without attempting deposits', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 16], ['charcoal', 8]], {
+      input: { name: 'cobblestone', count: 64 },
+      fuel: { name: 'charcoal', count: 8 },
+    });
+
+    await expect(
+      skillSmelt(rig.bot as never, 'cobblestone', 16, 'charcoal', rig.ctx as never, rig.at),
+    ).rejects.toThrow(/输入槽已满.*圆石×64/);
+    expect(rig.putFuel).not.toHaveBeenCalled();
+    expect(rig.putInput).not.toHaveBeenCalled();
+  });
+
+  it('guides callers to use/take/stow/smelt when use(open) is called on a chest or furnace', async () => {
+    const makeUseBot = (blockName: string) => Object.assign(new EventEmitter(), {
+      registry,
+      version: '1.21.1',
+      _client: new EventEmitter(),
+      entity: { id: 1, position: new Vec3(0.5, 64, 0.5), velocity: new Vec3(0, 0, 0), onGround: true, yaw: 0, pitch: 0 },
+      game: { dimension: 'overworld', gameMode: 'survival' },
+      entities: {},
+      players: {},
+      inventory: { slots: Array(46).fill(null), selectedItem: null, items: () => [] },
+      heldItem: null,
+      currentWindow: null,
+      blockAt: (p: Vec3) => (Math.floor(p.x) === 1 && Math.floor(p.y) === 64 && Math.floor(p.z) === 0
+        ? { name: blockName, position: p, getProperties: () => ({ facing: 'north' }) }
+        : { name: 'air', position: p, getProperties: () => ({}) }),
+      findBlocks: () => [],
+    });
+
+    const ctx = { aborted: () => false } as never;
+    await expect(
+      skillUse(makeUseBot('chest') as never, { skill: 'use', at: [1, 64, 0], open: true }, ctx),
+    ).rejects.toThrow(/不支持 open.*take \/ stow/);
+
+    await expect(
+      skillUse(makeUseBot('furnace') as never, { skill: 'use', at: [1, 64, 0], open: true }, ctx),
+    ).rejects.toThrow(/不支持 open.*smelt.*take/);
+  });
+});

@@ -706,6 +706,18 @@ export class Bridge {
     };
     const attachCreatedBot = (bot: mineflayer.Bot): void => {
     this._bot = bot;
+    // Per-connection subsystems (readiness, world-identity, death/respawn, viewer, etc.)
+    // legitimately attach >10 listeners to bot and bot._client, each disposed via bagFor(gen).
+    const minListeners = 48;
+    if (typeof bot.setMaxListeners === 'function'
+      && (typeof bot.getMaxListeners !== 'function' || bot.getMaxListeners() < minListeners)) {
+      bot.setMaxListeners(minListeners);
+    }
+    const clientEmitter = bot._client as unknown as { setMaxListeners?: (n: number) => void; getMaxListeners?: () => number } | undefined;
+    if (typeof clientEmitter?.setMaxListeners === 'function'
+      && (typeof clientEmitter.getMaxListeners !== 'function' || clientEmitter.getMaxListeners() < minListeners)) {
+      clientEmitter.setMaxListeners(minListeners);
+    }
     this.bagFor(gen).register('packet-trace', installPacketTrace(bot._client as never));
     this.bagFor(gen).register('server-screens', installServerScreens(bot as never));
     let activate = () => {};
