@@ -38,6 +38,12 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
     slots[9 + idx] = makeItem(name, count);
   });
 
+  const changeCarried = (name: string, delta: number) => {
+    const index = slots.findIndex(slot => slot?.name === name);
+    const target = index < 0 ? slots.findIndex((slot, i) => slot === null && i >= 9 && i < 45) : index;
+    const count = (slots[target]?.count ?? 0) + delta;
+    slots[target] = count > 0 ? makeItem(name, count) : null;
+  };
   const furnaceAt = new Vec3(-683, 63, 430);
   const furnaceBlock = {
     name: 'furnace',
@@ -62,6 +68,7 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
     const nextCount = (curFuel?.count ?? 0) + count;
     if (nextCount > 64) throw new Error('destination full');
     curFuel = makeItem(name, nextCount);
+    changeCarried(name, -count);
   });
 
   const putInput = vi.fn(async (itemType: number, metadata: number | null, count: number) => {
@@ -74,6 +81,7 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
     const nextCount = (curInput?.count ?? 0) + count;
     if (nextCount > 64) throw new Error('destination full');
     curInput = makeItem(name, nextCount);
+    changeCarried(name, -count);
   });
 
   const furnaceWindow = Object.assign(new EventEmitter(), {
@@ -87,7 +95,7 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
     putFuel,
     putInput,
     takeOutput: vi.fn(async () => { curOutput = null; }),
-    close: vi.fn(),
+    close: vi.fn(() => { bot.currentWindow = null; }),
   });
 
   const bot = Object.assign(new EventEmitter(), {
@@ -110,6 +118,7 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
     findBlocks: () => [],
     openFurnace: vi.fn(async () => {
       client.emit('open_window', { windowId });
+      bot.currentWindow = furnaceWindow;
       return furnaceWindow;
     }),
     closeWindow: vi.fn(),
@@ -120,6 +129,7 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
   const ctx = {
     aborted: () => false,
     taskId: 'test-smelt',
+    recordDecision: vi.fn(),
     diag: { write: vi.fn() },
     chests: { rememberFurnace: vi.fn(), loadedFurnaces: () => [] },
   };
@@ -133,6 +143,8 @@ function makeFurnaceRig(inv: Array<[string, number]>, opts: MockFurnaceOpts = {}
     putFuel,
     putInput,
     at: [-683, 63, 430] as [number, number, number],
+    changeCarried,
+    setCurOutput: (name: string | null, count = 0) => { curOutput = name ? makeItem(name, count) : null; },
     setCurFuel: (name: string | null, count = 0) => { curFuel = name ? makeItem(name, count) : null; },
     setCurInput: (name: string | null, count = 0) => { curInput = name ? makeItem(name, count) : null; },
   };
@@ -164,6 +176,7 @@ describe('furnaceReadings and skillSmelt stability', () => {
     const rig = makeFurnaceRig([['cobblestone', 20], ['charcoal', 5]], {
       onPutInput: (itemType, _meta, count) => {
         rig.setCurInput(registry.items[itemType].name, count);
+        rig.changeCarried(registry.items[itemType].name, -count);
         rig.setCurFuel('charcoal', 4);
         // Simulate Mineflayer leaving furnace.fuel=0 / furnace.progress=0 while server sends craft_progress_bar
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 0, value: 1600 });
@@ -221,6 +234,7 @@ describe('furnaceReadings and skillSmelt stability', () => {
       fuel: { name: 'charcoal', count: 14 },
       onPutInput: (itemType, _meta, count) => {
         rig.setCurInput(registry.items[itemType].name, 50 + count);
+        rig.changeCarried(registry.items[itemType].name, -count);
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 0, value: 1200 });
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 1, value: 1600 });
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 2, value: 20 });
@@ -240,6 +254,7 @@ describe('furnaceReadings and skillSmelt stability', () => {
       fuel: { name: 'charcoal', count: 64 },
       onPutInput: (itemType, _meta, count) => {
         rig.setCurInput(registry.items[itemType].name, count);
+        rig.changeCarried(registry.items[itemType].name, -count);
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 0, value: 1600 });
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 1, value: 1600 });
         rig.client.emit('craft_progress_bar', { windowId: rig.windowId, property: 2, value: 4 });
@@ -274,6 +289,77 @@ describe('furnaceReadings and skillSmelt stability', () => {
     ).rejects.toThrow(/输入槽已满.*圆石×64/);
     expect(rig.putFuel).not.toHaveBeenCalled();
     expect(rig.putInput).not.toHaveBeenCalled();
+  });
+
+  it('does not credit old output to a rejected deposit while the furnace is already working', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 2]], {
+      input: { name: 'cobblestone', count: 5 }, fuel: { name: 'charcoal', count: 64 },
+      fuelProp: 0.5, progressProp: 0.9,
+      onPutInput: () => {
+        rig.setCurInput('cobblestone', 4);
+        rig.setCurOutput('stone', 1);
+        rig.furnaceWindow.progress = 0.02;
+      },
+    });
+
+    await expect(skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at))
+      .rejects.toMatchObject({ code: 'container-transfer-unconfirmed', decision: { status: 'unknown', retryable: false } });
+    expect(rig.furnaceWindow.outputItem()?.count).toBe(1);
+  });
+
+  it('waits for rollback before accepting a predicted deposit on an active furnace', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 2]], {
+      input: { name: 'cobblestone', count: 5 }, fuel: { name: 'charcoal', count: 64 },
+      fuelProp: 0.5, progressProp: 0.9,
+      onPutInput: (_type, _metadata, count) => {
+        rig.setCurInput('cobblestone', 5 + count);
+        rig.changeCarried('cobblestone', -count);
+        setTimeout(() => {
+          rig.setCurInput('cobblestone', 4);
+          rig.setCurOutput('stone', 1);
+          rig.changeCarried('cobblestone', count);
+          rig.furnaceWindow.progress = 0.02;
+        }, 100);
+      },
+    });
+
+    await expect(skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at))
+      .rejects.toMatchObject({ code: 'container-transfer-unconfirmed' });
+  });
+
+  it('reports only the confirmed part of newly deposited input and fuel on an active furnace', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 4]], {
+      input: { name: 'cobblestone', count: 5 }, fuel: { name: 'charcoal', count: 6 },
+      fuelProp: 0.5, progressProp: 0.25,
+      onPutFuel: () => {
+        rig.setCurFuel('charcoal', 7);
+        rig.changeCarried('charcoal', -1);
+      },
+      onPutInput: () => {
+        rig.setCurInput('cobblestone', 7);
+        rig.changeCarried('cobblestone', -2);
+      },
+    });
+
+    const receipt = await skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at);
+    expect(receipt).toContain('核实投入圆石×2（请求 8，其余 6 件未核实入炉）');
+    expect(receipt).toContain('新增燃料木炭核实了×1');
+    expect(receipt).toContain('沿用原炉续料');
+    expect(rig.ctx.recordDecision).toHaveBeenCalledWith({
+      status: 'partial', unit: 'items', completed: 2, remaining: 6, retryable: false,
+    });
+  });
+
+  it('does not record the original furnace after a server changes the window during settlement', async () => {
+    const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 2]], {
+      fuel: { name: 'charcoal', count: 64 },
+      onPutInput: () => { rig.bot.currentWindow = { id: rig.windowId, type: 'minecraft:generic_9x3' }; },
+    });
+
+    await expect(skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at))
+      .rejects.toThrow(/窗口已关闭或被替换/);
+    expect(rig.ctx.chests.rememberFurnace).not.toHaveBeenCalled();
+    expect(rig.furnaceWindow.close).not.toHaveBeenCalled();
   });
 
   it('guides callers to use/take/stow/smelt when use(open) is called on a chest or furnace', async () => {
