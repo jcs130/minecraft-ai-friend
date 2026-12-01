@@ -314,14 +314,21 @@ final class WaypointManager implements Listener {
                 outcome -> reply.accept(point, outcome));
         return true;
     }
-    static boolean isTrackedResult(String[] args) {
-        return args.length > 1 && (args[0].equalsIgnoreCase("goto") || args[0].equals("传送"))
-                && args[1].equalsIgnoreCase("result");
+    private static boolean isGoto(String[] args) {
+        return args.length > 1 && (args[0].equalsIgnoreCase("goto") || args[0].equals("传送"));
     }
 
-    boolean trackedCommand(Player p, String[] args, BiConsumer<String, Consumer<Outcome>> dispatch) {
+    static boolean isTrackedResult(String[] args) {
+        return isGoto(args) && args[1].equalsIgnoreCase("result");
+    }
+
+    static boolean isTrackedCommand(String[] args) {
+        return isGoto(args) && (isTrackedResult(args)
+                || java.util.Arrays.stream(args).anyMatch("--request-id"::equalsIgnoreCase));
+    }
+
+    void trackedCommand(Player p, String[] args, BiConsumer<String, Consumer<Outcome>> dispatch) {
         boolean query = isTrackedResult(args);
-        if (!query && java.util.Arrays.stream(args).noneMatch("--request-id"::equalsIgnoreCase)) return false;
         int length = args.length;
         if (args[length - 1].equalsIgnoreCase("--json")) length--;
         String target = query || length < 2 ? null : trackedTarget(args[1]);
@@ -332,14 +339,14 @@ final class WaypointManager implements Listener {
             request = WaypointTravelReceipt.id(args[length - 1]);
         } catch (IllegalArgumentException invalid) {
             p.sendMessage("§e用法：/mycli goto <地点> --request-id <UUID>；/mycli goto result <UUID> 查询原结果。");
-            return true;
+            return;
         }
 
         UUID owner = p.getUniqueId();
         try {
             if (query) {
                 sendTravelReceipt(p, travelReceipts.get(owner, request));
-                return true;
+                return;
             }
             var admission = travelReceipts.begin(owner, request, target);
             sendTravelReceipt(p, admission.receipt());
@@ -355,7 +362,6 @@ final class WaypointManager implements Listener {
             sendTravelReceipt(p, WaypointTravelReceipt.unknown(request, target, "receipt_unavailable"));
             plugin.getLogger().warning("Tracked waypoint receipt unavailable: " + unavailable.getClass().getSimpleName());
         }
-        return true;
     }
 
     private static String trackedTarget(String raw) {

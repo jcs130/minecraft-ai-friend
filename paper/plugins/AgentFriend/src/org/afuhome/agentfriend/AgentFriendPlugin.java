@@ -1167,6 +1167,14 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 return true;
             }
         }
+        if (sender instanceof Player p && WaypointManager.isTrackedResult(args)) {
+            if (java.util.Arrays.asList(args).contains("--help") || java.util.Arrays.asList(args).contains("-h")) {
+                AgentCliCatalog.commandHelp(p, args);
+            } else {
+                waypoints.trackedCommand(p, args, (target, reply) -> gotoTracked(p, target, reply));
+            }
+            return true;
+        }
         if(sender instanceof Player p&&nativeRpg.selected()){
             if(trialRescue!=null&&trialRescue.blockCommand(p,args))return true;
             if(nativeRpg.route(p,args))return true;
@@ -1202,6 +1210,12 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (sender instanceof Player p && args.length > 0 && (args[0].equalsIgnoreCase("locate") || args[0].equals("找队友"))
                 && args[args.length-1].equals("--json")) {
             locateStructured(p, java.util.Arrays.copyOf(args, args.length-1));
+            return true;
+        }
+        if (sender instanceof Player p && WaypointManager.isTrackedCommand(args)) {
+            if (trialRescue != null && trialRescue.blockCommand(p, args)) return true;
+            if (agentCoach != null) agentCoach.mycliUsed(p);
+            waypoints.trackedCommand(p, args, (target, reply) -> gotoTracked(p, target, reply));
             return true;
         }
         if(sender instanceof Player p && java.util.Arrays.asList(args).contains("--json")) {
@@ -1597,10 +1611,6 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             sender.sendMessage("玩家子命令需要玩家身份；控制台可用 /mycli admin surveydeep|builddeep|builddungeon|surveyguild|buildguild|surveyroad|buildroad。");
             return true;
         }
-        if (WaypointManager.isTrackedResult(args)) {
-            waypoints.trackedCommand(player, args, (target, reply) -> gotoTracked(player, target, reply));
-            return true;
-        }
         if (agentCoach != null) agentCoach.mycliUsed(player);
         if (trialRescue != null && trialRescue.blockCommand(player, args)) return true;
         if(nativeRpg.selected()&&nativeRpg.route(player,args))return true;
@@ -1663,11 +1673,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             case "protect", "保护" -> protectionAdvisor.command(player, args);
             case "land", "领地" -> lands.command(player, args);
             case "cast", "咏唱", "施法" -> cast(player, tail(args, 1));
-            case "goto", "传送" -> {
-                if (!waypoints.trackedCommand(player, args, (target, reply) -> gotoTracked(player, target, reply))) {
-                    gotoPlace(player, tail(args, 1));
-                }
-            }
+            case "goto", "传送" -> gotoPlace(player, tail(args, 1));
             case "waypoint", "传送点" -> waypoint(player, args);
             case "landmark", "地标" -> landmarks.command(player, args);
             case "locate", "找队友" -> locate(player, args);
