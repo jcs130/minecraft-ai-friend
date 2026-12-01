@@ -98,6 +98,7 @@ import {
   type BlueprintCheckCell, type BlueprintConflict, type BlueprintDiff, type BlueprintPlan, type BlueprintStep,
   type ItemTally, type ReadbackEntry,
 } from './blueprint-plan.ts';
+import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import {
   HYBRID_MELEE_AT, KITE_MAX_RANGE, KITE_MIN_RANGE,
   bestRangedWeapon, chooseHybridWeapon, hasRangedLos, hasUsableArrows,
@@ -2400,6 +2401,15 @@ export class Executor {
     if (scout && (mode !== 'append' || !steps.every(isObservationStep))) {
       return { receipt: 'mc_scout 仅接受加入队尾的观察或试算。', accepted: false,
         rejection: { kind: 'correction', rule: 'scout.observations' } };
+    }
+    for (const call of steps) {
+      if (call.skill !== 'build' || !('blueprint' in call)) continue;
+      const site = this.opts.blueprints?.()?.get(call.blueprint);
+      const conflict = site ? blueprintCompanionConflictText(site.key, site.plan) : null;
+      if (conflict) return {
+        receipt: conflict, accepted: false,
+        rejection: this.noteAdmissionRejection(steps, 'blueprint.companion-conflict', conflict),
+      };
     }
     const at = Date.now();
     // 首步的相对锚点按受理位置冻结；后续步骤仍按各自执行时的位置解析。

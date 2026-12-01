@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.193
+
+- Reject blueprint cells that require incompatible states of the same paired block. Retain cached designs for inspection and correction, and reject their conflicting construction before queueing world changes.
+- Describe the scope of the actual visible camp scan. The borrowed observation accepts the host's cleanup capability and avoids suggesting a skill the host has not mounted.
+
 ## 0.5.7-rc.160-preview.192
 
 - Clear visible excavation and confirmed blueprint conflict faces first. Revisit an occluded target after confirmed progress and report the remaining cells when visibility still blocks completion.
