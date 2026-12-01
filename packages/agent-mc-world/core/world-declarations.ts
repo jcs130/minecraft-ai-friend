@@ -30,7 +30,13 @@ import { POLICY_DOC, POLICY_SCHEMA } from './policy.ts';
 import { GOAL_SLOTS } from './goal-board.ts';
 import { MAP_KINDS } from './landmarks.ts';
 import { BLUEPRINT_CATALOG_QUERY_MAX, BLUEPRINT_DOC } from './blueprint-submission.ts';
+import { BLUEPRINT_CELL_INSPECT_LIMIT, BLUEPRINT_CELL_STATE_LIMIT, BLUEPRINT_PATCH_LIMIT } from './blueprint-patch.ts';
 export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.ts';
+
+const BLUEPRINT_CELL_SCHEMA = {
+  type: 'array', items: { type: 'integer', minimum: 0 }, minItems: 3, maxItems: 3,
+  description: '蓝图局部 [x,y,z]，从原点向东、向上、向南。',
+};
 
 
 /** 一处路标在工具面上的形状;`set` 单条与批量数组共用这一份 */
@@ -424,11 +430,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     // 没有 barrierAfter:save 的回执自己就说清了收没收下,没有另一份要复核的世界事实。
     name: 'mc_blueprint',
     tags: ['write'],
-    readOnlyCall: args => Object.keys(args).every(key => key === 'catalog'),
+    readOnlyCall: args => Object.keys(args).every(key => key === 'catalog' || key === 'inspect'),
     description:
       'Design and hold Minecraft project blueprints: buildings, farms, mob systems, pits, redstone, '
       + 'and other functional structures. Submit a host-authored finished '
-      + 'design, find or import a reference template, inspect what is loaded, or drop one. '
+      + 'design, find or import a reference template, inspect or revise selected cells, or drop one. '
       + 'A loaded blueprint is what mc_do build works from. '
       + 'Designs survive a world change; how far one is built does not.',
     parameters: {
@@ -448,6 +454,38 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           additionalProperties: false,
           properties: { id: { type: 'string' }, key: { type: 'string' }, name: { type: 'string' } },
           required: ['id', 'key'],
+        },
+        inspect: {
+          type: 'object',
+          description: '读取局部蓝图状态和版本摘要，不查询或修改世界。',
+          additionalProperties: false,
+          properties: {
+            key: { type: 'string' },
+            cells: { type: 'array', items: BLUEPRINT_CELL_SCHEMA, minItems: 1, maxItems: BLUEPRINT_CELL_INSPECT_LIMIT },
+          },
+          required: ['key', 'cells'],
+        },
+        patch: {
+          type: 'object',
+          description: '基于现有图纸准备局部修订草稿。每一格提供旧状态和新状态，复核后用 accept。',
+          additionalProperties: false,
+          properties: {
+            key: { type: 'string' },
+            base_content_hash: { type: 'string', pattern: '^[0-9a-fA-F]{64}$' },
+            edits: {
+              type: 'array', minItems: 1, maxItems: BLUEPRINT_PATCH_LIMIT,
+              items: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                  at: BLUEPRINT_CELL_SCHEMA,
+                  from: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+                  to: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+                },
+                required: ['at', 'from', 'to'],
+              },
+            },
+          },
+          required: ['key', 'base_content_hash', 'edits'],
         },
         save: {
           type: 'object',

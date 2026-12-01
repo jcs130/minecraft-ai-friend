@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.199
+
+- Inspect specific blueprint cells and stage coordinate-level revisions against the exact design in use. Keep site anchors when accepting a revision and survey the world again before continuing construction.
+- Include door and bed companion cells in the initial site survey. Skip a blocked multipart step without attempting placement when its occupant is to be preserved.
+
 ## 0.5.7-rc.160-preview.198
 
 - Limit passive ascent to a short progress-checked stroke. Release jump when breathing is possible and pass an obstructed rise to the emergency route selection.

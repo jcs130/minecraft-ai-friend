@@ -264,6 +264,7 @@ import {
   type BlueprintReadyDraft, type BlueprintDesignJob, readSize, checkLayerShape,
   renderBlueprintFailures, materialsTop, blueprintVoidCounts, blueprintModeText,
 } from './blueprint-submission.ts';
+import { prepareBlueprintPatch, readBlueprintCellStates } from './blueprint-patch.ts';
 export { parseBlueprintArgs } from './blueprint-submission.ts';
 import { SCOUT_QUEUE_SCHEMA, minecraftToolDecls } from './world-declarations.ts';
 export { MINECRAFT_TOOL_DECLS, minecraftToolDecls } from './world-declarations.ts';
@@ -3876,6 +3877,8 @@ export class MinecraftWorld implements World {
       case 'query': return { text: this.blueprintQuery() };
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
       case 'unload': return { text: this.blueprintUnload(op.key) };
+      case 'inspect': return this.blueprintInspect(op);
+      case 'patch': return this.blueprintPatch(op);
       case 'save': return this.blueprintSave(op);
       case 'design': return { text: this.blueprintDesign(op), failed: true };
       case 'accept': return this.blueprintAccept(op);
@@ -4347,10 +4350,10 @@ export class MinecraftWorld implements World {
       const progress = blueprintProgress(d.plan.steps, bound?.cursor ?? 0);
       const where = bound
         ? bound.startedAt === null
-          ? `锚点 (${bound.anchor.join(', ')});初探已保存,尚未开工`
-            + `${bound.survey
-              ? `(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格,读不到 ${bound.survey.unknown} 格)`
-              : ''}`
+          ? `锚点 (${bound.anchor.join(', ')});`
+            + (bound.survey
+              ? `初探已保存,尚未开工(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格,读不到 ${bound.survey.unknown} 格)`
+              : '新版本待现场复测')
           : `锚点 (${bound.anchor.join(', ')});已施工 ${progress.steps.done}/${progress.steps.total} 步`
             + `(${Math.round(progress.ratio * 100)}%${progress.layer.y === null ? '' : `,正在第 ${progress.layer.y} 层`}`
             + `,${CURSOR_AS_OF})`
@@ -4420,6 +4423,8 @@ export class MinecraftWorld implements World {
         job.outputVersionId = prepared.draft.versionId;
         return { text: this.blueprintReadyReceipt(prepared.draft, '后台交稿已绑定本轮 job,等本轮收尾后再决定是否提升') };
       }
+      const staged = this.stageBoundBlueprintReplacement(prepared.draft);
+      if (staged) return staged;
       const promoted = this.blueprintPromote(prepared.draft);
       return promoted.ok ? { text: promoted.receipt } : { text: promoted.receipt, failed: true };
     }
@@ -4497,6 +4502,8 @@ export class MinecraftWorld implements World {
       layers: draft.layers,
     }, draft.sourceJobId, draft.versionId);
     if (!prepared.ok) return { text: prepared.receipt, failed: true };
+    const staged = job ? null : this.stageBoundBlueprintReplacement(prepared.draft);
+    if (staged) return staged;
     this.blueprintReadyDrafts.set(prepared.draft.versionId, prepared.draft);
     if (job) job.outputVersionId = prepared.draft.versionId;
     return { text: this.blueprintReadyReceipt(
@@ -4563,11 +4570,20 @@ export class MinecraftWorld implements World {
           + `后台 draft ${draft.versionId} 保留待审,没有覆盖 current`,
       };
     }
+    if (draft.replacementBase) {
+      if (current?.versionId !== draft.replacementBase.versionId || current.contentHash !== draft.replacementBase.contentHash) {
+        return { ok: false, receipt: '[mc_blueprint 失败] 原图版本已变化；请获取当前图纸再修订，现有版本未改' };
+      }
+      if (this.executor?.isBuildingBlueprint(draft.label.key)) {
+        return { ok: false, receipt: '[mc_blueprint 失败] 这张图正在放置方块；该施工步结束后可接受同一草稿' };
+      }
+    }
     const design = this.blueprints.save(draft.label, {
       blueprint: draft.blueprint,
       plan: draft.plan,
       metrics: draft.metrics,
-    }, { versionId: draft.versionId, contentHash: draft.contentHash }, draft.sourceJobId);
+    }, { versionId: draft.versionId, contentHash: draft.contentHash }, draft.sourceJobId, undefined,
+    draft.replacementBase);
     this.markBlueprintMutation(draft.label.key);
     this.blueprintReadyDrafts.delete(draft.versionId);
     this.syncBlueprintResources();
@@ -4587,6 +4603,7 @@ export class MinecraftWorld implements World {
         + `(明确清空 ${voids.clear} 格、保留原状 ${voids.preserve} 格),用料 top:${materialsTop(design.plan)};`
         + `编译成 ${design.plan.steps.length} 步。${draft.repairText}`
         + `版本 ${design.versionId},内容摘要 ${design.contentHash}。\n`
+        + (draft.replacementBase?.preserveAnchors ? '原工地锚点已保留；请用 mc_scout 重新核对现场，再继续施工。\n' : '')
         + `已装载,build 就能用:{"skill":"build","blueprint":"${design.key}","at":[x,y,z]}`
         + '(at 是蓝图 [0,0,0] 落在世界的哪一格;改造图第一次只探测,'
         + '两种工地都要你审阅过冲突格、带 confirm:true 才清场)。'
@@ -4595,6 +4612,74 @@ export class MinecraftWorld implements World {
           ? `\n设计复核与现场待验(蓝图不代表当前工地):\n${renderBlueprintAdvisories(design.plan.advisories)}`
           : '')
         + BLUEPRINT_OVERNIGHT_NOTE,
+    };
+  }
+
+  private blueprintInspect(op: Extract<BlueprintOp, { kind: 'inspect' }>): ToolOutcome {
+    const current = this.blueprints.get(op.key);
+    if (!current) return { text: `[mc_blueprint 失败] 蓝图「${op.key}」未装载`, failed: true };
+    const result = readBlueprintCellStates(current.blueprint, op.cells);
+    if (!result.ok) return { text: `[mc_blueprint 失败] ${result.error}`, failed: true };
+    const anchor = this.blueprints.binding(op.key)?.anchor ?? null;
+    const blueprintCells = {
+      key: current.key, versionId: current.versionId, contentHash: current.contentHash,
+      sizeXYZ: current.blueprint.size_xyz, anchor, cells: result.cells,
+    };
+    const rows = result.cells.map(({ at, state }) => `[${at.join(',')}] ${state}`);
+    return {
+      text: `[mc_blueprint] 「${op.key}」局部设计，版本 ${current.versionId}，摘要 ${current.contentHash}`
+        + (anchor ? `，世界锚点 [${anchor.join(',')}]。` : '，当前世界未登记工地。')
+        + `\n${rows.join('\n')}`,
+      meta: { blueprintCells },
+    };
+  }
+
+  private stageBoundBlueprintReplacement(draft: BlueprintReadyDraft): ToolOutcome | null {
+    const key = draft.label.key;
+    const current = this.blueprints.get(key);
+    if (!current || !this.blueprints.hasBinding(key)) return null;
+    if (current.contentHash === draft.contentHash && current.name === draft.label.name) {
+      return { text: `[mc_blueprint] 「${key}」与当前版本的设计和名称相同，原工地及进度已保留。` };
+    }
+    const preserveAnchors = draft.blueprint.site_mode === current.blueprint.site_mode
+      && draft.blueprint.size_xyz.every((size, axis) => size === current.blueprint.size_xyz[axis]);
+    draft.replacementBase = { versionId: current.versionId, contentHash: current.contentHash, preserveAnchors };
+    this.blueprintReadyDrafts.set(draft.versionId, draft);
+    const clearBefore = blueprintVoidCounts(current.blueprint).clear;
+    const clearAfter = blueprintVoidCounts(draft.blueprint).clear;
+    const siteChange = preserveAnchors ? '接受后沿用锚点并复测' : '接受后需重新登记工地';
+    return {
+      text: this.blueprintReadyReceipt(draft,
+        `替换已有工地的图纸已生成草稿，明确清空 ${clearBefore}→${clearAfter} 格，${siteChange}，当前版本未改`),
+      meta: { blueprintReplacement: {
+        key, baseContentHash: current.contentHash, versionId: draft.versionId, contentHash: draft.contentHash,
+        preserveAnchors, clearBefore, clearAfter,
+      } },
+    };
+  }
+
+  private blueprintPatch(op: Extract<BlueprintOp, { kind: 'patch' }>): ToolOutcome {
+    const current = this.blueprints.get(op.key);
+    if (current?.contentHash !== op.baseContentHash) {
+      return { text: `[mc_blueprint 失败] 「${op.key}」未装载或原图摘要已变化；请重新读取`, failed: true };
+    }
+    const result = prepareBlueprintPatch(current.blueprint, op.edits);
+    if (!result.ok) return { text: `[mc_blueprint 失败] ${result.error}`, failed: true };
+
+    const { blueprint, plan, metrics, changedCells } = result;
+    const draft: BlueprintReadyDraft = {
+      kind: 'ready', sourceJobId: null, label: { key: current.key, name: current.name },
+      versionId: createBlueprintVersionId(), contentHash: blueprintContentHash(blueprint),
+      replacementBase: { versionId: current.versionId, contentHash: current.contentHash, preserveAnchors: true },
+      blueprint, plan, metrics, repairText: '', at: Date.now(),
+    };
+    this.blueprintReadyDrafts.set(draft.versionId, draft);
+    const { clear } = blueprintVoidCounts(blueprint);
+    const previousClear = blueprintVoidCounts(current.blueprint).clear;
+    return {
+      text: this.blueprintReadyReceipt(draft, `修订草稿改变 ${changedCells} 格，明确清空 ${previousClear}→${clear} 格，现有版本尚未变更`),
+      meta: { blueprintPatch: { key: op.key, baseContentHash: op.baseContentHash, versionId: draft.versionId,
+        contentHash: draft.contentHash, changedCells, clearBefore: previousClear, clearAfter: clear } },
     };
   }
 

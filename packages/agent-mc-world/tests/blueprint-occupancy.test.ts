@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { BlueprintBook } from '../core/blueprint-book.ts';
-import { acceptBlueprint } from '../core/blueprint-plan.ts';
+import { acceptBlueprint, diffBlueprint } from '../core/blueprint-plan.ts';
 import { Executor } from '../core/executor.ts';
 import type { BlueprintDesk } from '../core/skill-context.ts';
 import { skillBuildBlueprint } from '../core/skills-build.ts';
@@ -108,4 +108,21 @@ it('restores a previous conflicting design and refuses the whole construction re
     rmSync(cache, { force: true });
     rmdirSync(dir);
   }
+});
+
+it('surveys a door upper cell while the lower cell is still missing', () => {
+  const accepted = acceptBlueprint(shape(upper));
+  expect(accepted.ok).toBe(true);
+  const diff = diffBlueprint(accepted.blueprint!, accepted.plan!, [100, 64, 100], (_x, y) => {
+    if (y === 64) return 'stone';
+    return y === 66 ? 'cobblestone_wall' : 'air';
+  });
+  expect(diff).toMatchObject({ matched: 1, missing: 1, cursor: 1, conflictCounts: { 'wrong-block': 1 } });
+  expect(diff.conflicts).toEqual([{
+    pos: [100, 66, 100], local: [0, 2, 0], expect: 'minecraft:oak_door',
+    actual: 'minecraft:cobblestone_wall', kind: 'wrong-block',
+  }]);
+  const unloaded = diffBlueprint(accepted.blueprint!, accepted.plan!, [100, 64, 100], (_x, y) =>
+    y === 64 ? 'stone' : y === 66 ? null : 'air');
+  expect(unloaded.unknown).toBe(1);
 });

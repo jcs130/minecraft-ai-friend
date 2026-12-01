@@ -3,8 +3,12 @@ import {
   type NormalizedBlueprint, type SizeXYZ, type VoxelMetrics,
 } from './blueprint.ts';
 import {
-  BLUEPRINT_MATERIAL_NOTE, billForSteps, BLUEPRINT_MAX_OUTPUT_CHARS, type BlueprintPlan,
+  BLUEPRINT_MATERIAL_NOTE, billForSteps, BLUEPRINT_MAX_OUTPUT_CHARS, renderBlueprintFailures, type BlueprintPlan,
 } from './blueprint-plan.ts';
+import {
+  BLUEPRINT_CELL_INSPECT_LIMIT, BLUEPRINT_CELL_STATE_LIMIT, BLUEPRINT_PATCH_LIMIT,
+  isBlueprintCellPosition, type BlueprintCellPosition, type BlueprintCellEdit,
+} from './blueprint-patch.ts';
 import type { BlueprintVersionIdentity } from './blueprint-resource.ts';
 import { BLUEPRINT_SUPPORT_DOC, type BlueprintStateFailure } from './blueprint-registry.ts';
 import { zhName } from './names.ts';
@@ -41,6 +45,10 @@ export const BLUEPRINT_DOC = [
   '· {"save":{…}} —— 交一份现成的设计;',
   '  太大就分批:每批带同样的 key/size_xyz/palette,加 "append":true,layers 只放接着的几层。'
     + '分批齐了先成为 draft,不会替换当前可执行版本。',
+  '  替换已有工地的设计也会先成为 draft，回执会列出明确清空格的变化。',
+  '· {"inspect":{"key":"castle","cells":[[0,0,0]]}} —— 读局部 [x,y,z] 的精确设计状态与版本摘要。',
+  '· {"patch":{"key":"castle","base_content_hash":"…","edits":[{"at":[0,0,0],"from":"minecraft:stone","to":"minecraft:cobblestone"}]}}'
+    + ' —— 只改点名格并重新编译成草稿，其他格保留；核对后 accept，再用 mc_scout 复测工地。',
   '· {"accept":{"key":"farm-v2","version_id":"…","content_hash":"…"}} —— '
     + '核对回执里的版本与摘要后,把完整 draft 提升成当前可执行版本。',
   '· {"reserve_override":{"reason":"紧急脱困","ttl_sec":30,"max_blocks":8}} —— '
@@ -66,6 +74,8 @@ export type BlueprintOp =
   | { kind: 'query' }
   | { kind: 'catalog'; query?: string }
   | { kind: 'import'; id: string; label: BlueprintLabel }
+  | { kind: 'inspect'; key: string; cells: BlueprintCellPosition[] }
+  | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
   | {
       kind: 'save'; submission: Record<string, unknown>; label: BlueprintLabel; append: boolean;
       jobId: string | null; versionId: string | null;
@@ -75,7 +85,7 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template'] as const;
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'patch'] as const;
 
 /** `{}` 查询已装载的图纸。每次只受理一个顶层操作。 */
 export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp | { error: string } {
@@ -137,6 +147,36 @@ export function parseBlueprintArgs(args: Record<string, unknown>): BlueprintOp |
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) return { error: 'import_template.id 要填目录中的模板 ID' };
     return { kind: 'import', id, label };
   }
+  if (which === 'inspect') {
+    const { cells } = body;
+    if (Object.keys(body).some(key => key !== 'key' && key !== 'cells')
+      || !Array.isArray(cells) || cells.length < 1 || cells.length > BLUEPRINT_CELL_INSPECT_LIMIT
+      || ![...cells].every(isBlueprintCellPosition)) {
+      return { error: `inspect 要 key 和 1–${BLUEPRINT_CELL_INSPECT_LIMIT} 个局部 [x,y,z] 整数坐标` };
+    }
+    return { kind: 'inspect', key: label.key, cells };
+  }
+  if (which === 'patch') {
+    const baseContentHash = typeof body.base_content_hash === 'string' ? body.base_content_hash.toLowerCase() : '';
+    if (Object.keys(body).some(key => !['key', 'base_content_hash', 'edits'].includes(key))
+      || !/^[0-9a-f]{64}$/.test(baseContentHash)) {
+      return { error: 'patch 要 key、base_content_hash(照原图 64 位摘要)和 edits' };
+    }
+    if (!Array.isArray(body.edits) || body.edits.length < 1 || body.edits.length > BLUEPRINT_PATCH_LIMIT) {
+      return { error: `patch.edits 要 1–${BLUEPRINT_PATCH_LIMIT} 项局部修改` };
+    }
+    const edits: BlueprintCellEdit[] = [];
+    for (const value of body.edits) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).some(key => !['at', 'from', 'to'].includes(key))
+        || !isBlueprintCellPosition(value.at) || typeof value.from !== 'string' || typeof value.to !== 'string'
+        || [value.from, value.to].some(state => state.length < 1 || state.length > BLUEPRINT_CELL_STATE_LIMIT)) {
+        return { error: 'patch.edits 每项要局部坐标 at:[x,y,z]、原状态 from 和新状态 to' };
+      }
+      edits.push({ at: value.at, from: value.from, to: value.to });
+    }
+    return { kind: 'patch', key: label.key, baseContentHash, edits };
+  }
   if (which === 'accept') {
     const versionId = typeof body.version_id === 'string' ? body.version_id.trim() : '';
     const contentHash = typeof body.content_hash === 'string' ? body.content_hash.trim().toLowerCase() : '';
@@ -173,6 +213,7 @@ export interface BlueprintReadyDraft extends BlueprintVersionIdentity {
   metrics: VoxelMetrics;
   repairText: string;
   at: number;
+  replacementBase?: BlueprintVersionIdentity & { preserveAnchors: boolean };
 }
 
 export interface BlueprintDesignJob {
@@ -221,13 +262,7 @@ export function checkLayerShape(
   return null;
 }
 
-/** 受理失败时那一串精确错误路径;原样回给生成侧自纠 */
-export function renderBlueprintFailures(failures: readonly BlueprintStateFailure[]): string {
-  const shown = failures.slice(0, 12);
-  const lines = shown.map((f) => `· ${f.path}${f.state ? `(${f.state})` : ''}: ${f.reason}`);
-  const more = failures.length > shown.length ? `\n(还有 ${failures.length - shown.length} 条同类,先改这些)` : '';
-  return `${lines.join('\n')}${more}`;
-}
+export { renderBlueprintFailures };
 
 export function blueprintCompanionConflictText(key: string, plan: BlueprintPlan): string | null {
   const conflicts = plan.companionConflicts;

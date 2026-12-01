@@ -1027,6 +1027,10 @@ export async function skillBuildBlueprint(
   // 所有工地模式均对清除既有冲突格执行确认闸。
   /** 她显式要跳过的冲突格:不清场、不拦,放置阶段自然绕过它们 */
   const skipped = conflictTotal > 0 && call.skipConflicts === true ? [...diff.conflicts] : [];
+  const skippedCells = new Set(skipped.map(conflict => conflict.pos.join(',')));
+  const occupiedCompanionSteps = new Set(site.plan.checks
+    .filter(check => skippedCells.has(toWorld(anchor, check.pos).join(',')))
+    .map(check => check.mainStep));
   if (conflictTotal > 0 && skipped.length === 0 && call.confirm !== true) {
     throw new SkillBlocked(
       `${head}的现场比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉`,
@@ -1159,6 +1163,10 @@ export async function skillBuildBlueprint(
   let streak = 0;
   for (const [todoIndex, step] of todo.entries()) {
     checkAbort(ctx);
+    if (occupiedCompanionSteps.has(step.index)) {
+      failures.push({ index: step.index, text: `第 ${step.index + 1}/${total} 步保留：从部件位置还有方块。` });
+      continue;
+    }
     let why: string | null = null;
     try {
       const gap = await runBlueprintStep(bot, step, anchor, ctx, site);
