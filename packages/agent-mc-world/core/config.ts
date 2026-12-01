@@ -57,6 +57,8 @@ export const MINECRAFT_DEFAULTS = {
   viewerAssetsDir: '',
   /** 网页画面中语音气泡显示的称呼；空 = 游戏内用户名 */
   viewerSpeakerName: '',
+  /** Empty uses the live host's runtime role. */
+  viewerSpeechSourceId: '',
   metricsDashboardUrl: '',
   performanceBridge: {module:'',endpoint:''},
   remoteTextures: true,
