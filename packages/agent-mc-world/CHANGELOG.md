@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.198
+
+- Limit passive ascent to a short progress-checked stroke. Release jump when breathing is possible and pass an obstructed rise to the emergency route selection.
+- Expose bounded, oxygen-aware target swimming and route previews to hosts with a borrowed Mineflayer body.
+
 ## 0.5.7-rc.160-preview.197
 
 - Resolve each automatic Java connection from the server's advertised protocol number and a compatible installed registry. Keep that selection bound to the connection attempt.

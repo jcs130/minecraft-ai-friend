@@ -131,8 +131,9 @@ export type {SimpleVoiceChatConfig, SimpleVoiceChatContext, VoiceBlob} from '../
 export type { NearbyVoiceReply } from '../core/simple-voice-chat-lane.ts';
 export { createBorrowedSimpleVoiceChat, type BorrowedSimpleVoiceChatOptions } from './client/borrowed-svc.ts';
 export { installBorrowedWaterNavigation, readBorrowedWaterStatus, readBorrowedWetApproachPosition,
-  swimBorrowedBodyToBank, unwedgeBorrowedBody, type BorrowedWaterStatus,
-  type BorrowedWaterNavigationOptions, type BorrowedBankRecoveryOptions, type BorrowedBankRecovery } from './client/borrowed-navigation.ts';
+  swimBorrowedBodyToBank, swimBorrowedBodyToTarget, cancelBorrowedWaterControl, unwedgeBorrowedBody, type BorrowedWaterStatus,
+  type BorrowedWaterNavigationOptions, type BorrowedBankRecoveryOptions, type BorrowedBankRecovery,
+  type BorrowedTargetSwimOptions, type BorrowedTargetSwim } from './client/borrowed-navigation.ts';
 export type { SwimBlockedSegment } from '../core/swim-route.ts';
 export { findWaterReflexBankCell, findWaterReflexBreathingCell } from '../core/water-reflex-route.ts';
 export { findBorrowedWaterlineSupport } from '../core/water-observation.ts';

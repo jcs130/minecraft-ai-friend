@@ -6461,12 +6461,10 @@ export class MinecraftWorld implements World {
   }
 
   protected allowPassiveWaterAscent(): boolean {
-    return this.cfg.reflex.antiDrown || (
-      this.reflexes?.needsIdleFlotation(this.bridge?.bot) === true &&
-      !this.executor?.currentTask && !this.methodOwnsBody() &&
-      !this.combat?.active && !this.reflexes.envActive && !this.bodyInhibitReason &&
-      Date.now() >= this.escapeHoldUntil
-    );
+    return (this.cfg.reflex.antiDrown || this.reflexes?.needsIdleFlotation(this.bridge?.bot) === true)
+      && !this.executor?.currentTask && !this.methodOwnsBody() &&
+      !this.combat?.active && !this.reflexes?.envActive && !this.bodyInhibitReason &&
+      Date.now() >= this.escapeHoldUntil;
   }
 
   protected canIdle(): boolean {

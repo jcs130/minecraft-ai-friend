@@ -71,6 +71,8 @@ it.each(['water', 'kelp', 'tall_seagrass'] as const)('crosses the actual %s pool
 
 it.each([true, false])('releases only the passive jump when a route takes over before the next tick (%s)', moving => {
   const h = pool('water');
+  h.set(0, 66, 0, 'water');
+  h.bot.entity.position.y = 65.1;
   installTreadWater(h.bot)();
   let stopOnTick = false;
   const stop = () => {

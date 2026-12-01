@@ -1,13 +1,14 @@
 /** Loaded water geometry only: bounded, oxygen-aware A* and ordinary water inputs. */
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
-import { movementReadout, ownNativeControlInput, skillControl } from './skills-control.ts';
+import { cancelControlInput, movementReadout, ownNativeControlInput, skillControl } from './skills-control.ts';
 import { checkAbort, sleep, SkillBlocked, type BodyInputContext } from './skill-context.ts';
 import { WATER_BLOCKS } from './terrain.ts';
 import { dropGoal } from './travel.ts';
 import { remainingWaterBreathingMs } from './status-effects.ts';
 import { breathingReadout } from './breathing.ts';
 import { stableDryFooting } from './skills-build.ts';
+import { swimWaterlineCell } from './water-observation.ts';
 
 type Point = { x: number; y: number; z: number };
 type Cell = [number, number, number];
@@ -27,10 +28,21 @@ export interface SwimResult {
   complete: boolean; reason: string | null; plan: SwimPlan | null;
   controlPulses: number; replans: number; breathStops: number; elapsedMs: number;
   failedSegments: SwimBlockedSegment[];
+  breathing: { start: SwimBreathingSample; end: SwimBreathingSample };
+}
+type SwimBreathingSample = Pick<ReturnType<typeof breathingReadout>, 'oxygen' | 'oxygenUpdatedAt' | 'headWet' | 'bodyWet'>;
+function swimBreathingSample(bot: Bot): SwimBreathingSample {
+  const { oxygen, oxygenUpdatedAt, headWet, bodyWet } = breathingReadout(bot, { attach: false });
+  return { oxygen, oxygenUpdatedAt, headWet, bodyWet };
 }
 const results = new WeakMap<Bot, SwimResult>();
 const owners = new WeakMap<Bot, { deadline: number; progressAt: number; reserve: number }>();
 export const lastSwimResult = (bot: Bot): SwimResult | null => results.get(bot) ?? null;
+
+/** A rescue can synchronously release the active swim pulse before issuing its own inputs. */
+export function cancelSwimInput(bot: Bot, reason: string): void {
+  if (owners.has(bot)) cancelControlInput(bot, reason);
+}
 const target = (at: Cell): Vec3 => new Vec3(at[0] + .5, at[1], at[2] + .5);
 const key = (at: Cell): string => at.join(',');
 const edgeKey = (from: Cell, to: Cell): string => `${key(from)}>${key(to)}`;
@@ -139,14 +151,16 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
   const finish=(reason:string|null) => ({...result,reason,planningMs:Date.now()-started,unknownCells:geometry.unknown()});
   if(!at.every(Number.isSafeInteger) || at.some(n=>Math.abs(n)>30_000_000) || !Number.isInteger(reserveOxygen) || reserveOxygen<6 || reserveOxygen>16) return finish('invalid_parameters');
   if(movement.bodyWet===null || movement.headWet===null)return finish('water_state_unknown');
-  if(movement.vehicleAttached || !movement.bodyWet)return finish(movement.vehicleAttached?'vehicle_attached':'not_in_water');
+  const waterline = movement.bodyWet ? null : swimWaterlineCell(bot);
+  if(movement.vehicleAttached || (!movement.bodyWet && !waterline))return finish(movement.vehicleAttached?'vehicle_attached':'not_in_water');
   const seekBank=options.seekBank===true, range=seekBank?12:32;
   if(!seekBank && p.distanceTo(target(at))>range)return finish('target_out_of_range');
   if(!seekBank && !geometry.point(at))return finish('target_not_swimmable_or_unloaded');
   if(movement.headWet && movement.oxygen===null && !breathingMs)return finish('oxygen_unknown');
   const oxygen=movement.oxygen;
   if(movement.headWet && oxygen!==null && oxygen<=reserveOxygen && !breathingMs)return finish('low_oxygen');
-  const start = floorCell(p);
+  const start: Cell = waterline ? [waterline.x, waterline.y, waterline.z] : floorCell(p);
+  if (!geometry.point(start)) return finish('start_not_swimmable_or_unloaded');
   const estimate=(c:Cell)=>seekBank?0:Math.abs(c[0]-at[0])*HORIZONTAL_MS+Math.abs(c[1]-at[1])*VERTICAL_MS+Math.abs(c[2]-at[2])*HORIZONTAL_MS;
   // A breath node is a planning assumption; execution waits for an actual air reading before diving again.
   const capacity=(20-reserveOxygen)*750;
@@ -201,13 +215,15 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
   let release: (() => void) | undefined;
   const owner={deadline,progressAt:0,reserve};
   const from=bot.entity.position.clone();
+  const startBreathing = swimBreathingSample(bot);
+  const dimension = String(bot.game?.dimension ?? 'unknown');
   const failedSegments: SwimBlockedSegment[] = [];
   const excludedEdges = new Set<string>();
   const save=(complete:boolean) => {
-    const result:SwimResult={schema:'agent-mc.swim/v1',taskId:ctx.taskId??null,dimension:String(bot.game.dimension),
+    const result:SwimResult={schema:'agent-mc.swim/v1',taskId:ctx.taskId??null,dimension,
       startedAt:new Date(started).toISOString(),sampledAt:new Date().toISOString(),at:plan?.at??call.at,from,
-      position:bot.entity.position.clone(),complete,reason,plan,controlPulses:pulses,replans,breathStops,
-      elapsedMs:Date.now()-started,failedSegments};
+      position:bot.entity?.position?.clone() ?? from,complete,reason,plan,controlPulses:pulses,replans,breathStops,
+      elapsedMs:Date.now()-started,failedSegments,breathing:{ start:startBreathing, end:swimBreathingSample(bot) }};
     results.set(bot,result);return result;
   };
   try {
@@ -219,15 +235,20 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     release=ownNativeControlInput(bot);
     owners.set(bot,owner);
     let index=0,stalled=0,bestDistance=Infinity;
-    const arrived=()=>!!plan && bot.entity.position.distanceTo(target(plan.at))<=.8
-      && (!call.seekBank || (bot.entity.onGround && movementReadout(bot).bodyWet===false));
+    const arrived = () => {
+      if (!plan || bot.entity.position.distanceTo(target(plan.at)) > .8) return false;
+      const reading = movementReadout(bot);
+      if (call.seekBank) return bot.entity.onGround && reading.bodyWet === false && !swimWaterlineCell(bot);
+      if (plan.waypoints.at(-1)?.breathe === false) return reading.headWet === true && reading.bodyWet === true;
+      return reading.headWet === false && (reading.bodyWet === true || swimWaterlineCell(bot) !== null);
+    };
     while(!arrived()) {
       checkAbort(ctx);
       if(Date.now()>deadline) {reason='movement_timeout';break;}
       const reading=movementReadout(bot);
       const waypoint=plan.waypoints[index];
       if(!waypoint) {reason='route_end_unconfirmed';break;}
-      if(reading.vehicleAttached || (!reading.bodyWet && (!waypoint.bank || bot.entity.onGround))) {
+      if(reading.vehicleAttached || (!reading.bodyWet && !swimWaterlineCell(bot) && (!waypoint.bank || bot.entity.onGround))) {
         reason='left_water_or_vehicle_changed';break;
       }
       if(reading.headWet && !remainingWaterBreathingMs(bot) && (reading.oxygen===null || reading.oxygen<=reserve)) {reason=reading.oxygen===null?'oxygen_unknown':'low_oxygen';break;}
@@ -238,10 +259,10 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
         if(waypoint.breathe && plan.waypoints[index+1]?.breathe===false && !remainingWaterBreathingMs(bot) && (reading.oxygen===null || reading.oxygen<20)) {
           breathStops++;const until=Math.min(deadline,Date.now()+3000);
           while(Date.now()<until) {
-            checkAbort(ctx);const r=movementReadout(bot);if(r.headWet!==false || r.bodyWet!==true)break;
+            checkAbort(ctx);const r=movementReadout(bot);if(r.headWet!==false || (r.bodyWet!==true && !swimWaterlineCell(bot)))break;
             if(r.oxygen!==null && r.oxygen>=20)break;
             await skillControl(bot,{skill:'control',mode:'water',keys:bot.entity.position.y<destination.y+.25?['jump']:[],
-              durationMs:Math.min(200,until-Date.now())},ctx);
+              durationMs:Math.min(200,until-Date.now())},ctx,{allowWaterline:true});
             pulses++;
           }
           const r=movementReadout(bot);
@@ -258,7 +279,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
       // waypoint centre flips by pi while no horizontal input is even active.
       await skillControl(bot,{skill:'control',mode:'water',keys,durationMs:200,
         ...(horizontal>.2 ? {yawDeg:Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI} : {})},ctx,
-        {finishAtBank:waypoint.bank});
+        {finishAtBank:waypoint.bank,allowWaterline:true});
       pulses++;
       if(bestDistance===Infinity)bestDistance=dist;
       const p=bot.entity.position, remaining=p.distanceTo(destination);
@@ -280,6 +301,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
         index=0;stalled=0;bestDistance=Infinity;
       }
     }
+    checkAbort(ctx);
     if(call.seekBank && !reason && !(await stableDryFooting(bot,ctx)))reason='bank_footing_unconfirmed';
     const done=!reason && arrived();
     const result=save(done);

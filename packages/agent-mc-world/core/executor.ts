@@ -177,6 +177,7 @@ import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, holdTreadWater, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, releaseBody,
   renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
+  passiveWaterAscentBlocked,
 } from './travel.ts';
 import {
   HOSTILE, MELEE_CHASE, MELEE_REACH,
@@ -8117,11 +8118,15 @@ export class Reflexes {
       if (submergedMs < 2_000 && !hurtUnderwater) return;
       // 氧气读数是主判据;读数不可信或一直不跌时按水下时长兜底(20 口气原版 15 秒耗尽)
       const lowOxygen = this.oxygenTrusted && oxygen <= 6;
-      if (!lowOxygen && !hurtUnderwater && (submergedMs < SUBMERGED_TRIGGER_MS || progressingSwim(bot, now))) return;
+      const blockedAscent = passiveWaterAscentBlocked(bot);
+      if (!lowOxygen && !hurtUnderwater && (progressingSwim(bot, now)
+        || (!blockedAscent && submergedMs < SUBMERGED_TRIGGER_MS))) return;
       const why = hurtUnderwater
         ? `头在水下、周围没有敌人却在掉血(生命 ${Math.ceil(bot.health ?? 0)}/20,已沉 ${Math.round(submergedMs / 1000)}s)`
         : lowOxygen
         ? `快溺水了(氧气 ${oxygen}/20,已沉 ${Math.round(submergedMs / 1000)}s)`
+        : blockedAscent
+        ? '短上浮没有抬高身体，改找可达的换气点或岸边'
         : `头在水下已 ${Math.round(submergedMs / 1000)} 秒${this.oxygenTrusted ? `,氧气读数 ${oxygen}/20` : ',氧气读数复活后没刷新'}`;
       this.opts.diag?.write({
         lane: 'reflex', event: 'drown-trigger',

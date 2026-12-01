@@ -27,6 +27,7 @@ import { onConnectionEnd } from './connection-end.ts';
 import { registryTargetName } from './registry-target.ts';
 import { navigationInteractionFailureOf } from './hand-interaction.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
+import { headWaterObservation, waterAtPoint } from './water-observation.ts';
 
 export const { goals } = pathfinderPkg;
 
@@ -59,17 +60,19 @@ export function walkOnlyPath(bot: Bot): () => void {
   };
 }
 
-/**
- * 踩水:人泡在水里、脚下没托住(或头已经没进水里)时按住跳,除非寻路器正照着路点走。
- * 原版不按跳就往下沉。寻路器松开所有键的三种时候人都会沉:到站 fullStop、还在算路、
- * 停下来挖或放这个路点要动的方块(水下挖头顶的方块,一沉就够不着了)。
- * 以下情况不踩:坐着船;在挖脚下的方块;这一步的目标在水下(holdTreadWater)。
- *
- * 寻路器走水路时上游一律按跳,往下的路点永远下不去;下一个路点比脚低时这里把跳松开。
- * 这个监听要装在寻路器之后,同一个物理刻里后跑的那一个说了算。
- */
 const treadHolds = new WeakMap<object, Map<symbol, Cell>>();
-const treadControllers = new WeakMap<Bot, { enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void }>();
+const treadControllers = new WeakMap<Bot, {
+  enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void; blocked: boolean;
+}>();
+const WATER_STROKE_MS = 900;
+const WATER_STROKE_STALL_MS = 450;
+const WATER_STROKE_PROGRESS = .1;
+const WATER_STROKE_RESET_DISTANCE = .4;
+
+/** The idle ascent could not advance. Any separate emergency owner still decides its route. */
+export function passiveWaterAscentBlocked(bot: Bot): boolean {
+  return treadControllers.get(bot)?.blocked === true;
+}
 
 /**
  * 这一步点名了一格:那一格泡在水下(它头顶那格是水)时不踩水,人才待得住。
@@ -91,7 +94,7 @@ function targetSubmerged(bot: Bot): boolean {
   return false;
 }
 
-/** Passive ascent is opt-in; critical oxygen rescue uses a separate reflex switch. */
+/** Idle ascent yields to an explicit route and stops when the head is clear or rising ceases. */
 export function installTreadWater(bot: Bot, enabled: () => boolean = () => false,
   emergencyAscent: () => boolean = () => false): () => void {
   const existing = treadControllers.get(bot);
@@ -100,8 +103,10 @@ export function installTreadWater(bot: Bot, enabled: () => boolean = () => false
     existing.emergencyAscent = emergencyAscent;
     return existing.dispose;
   }
-  let path: Array<{ y: number; toBreak?: unknown[]; toPlace?: unknown[] }> = [];
+  let path: Array<{ x?: number; y: number; z?: number; toBreak?: unknown[]; toPlace?: unknown[] }> = [];
   let treading = false;
+  let stroke: { startedAt: number; progressAt: number; bestY: number } | null = null;
+  let stalledAt: Vec3 | null = null;
   let disposed = false;
   const walkingWaypoint = () => {
     const next = path[0];
@@ -112,56 +117,87 @@ export function installTreadWater(bot: Bot, enabled: () => boolean = () => false
       bot.setControlState('jump', false);
     }
     treading = false;
+    stroke = null;
   };
   const onPath = (r: { path: typeof path }) => { path = r.path; };
   const resetPath = () => { path = []; };
-  const resetBody = () => { resetPath(); release(); };
+  const resetBody = () => { resetPath(); release(); stalledAt = null; controller.blocked = false; };
   const tick = () => {
     if (disposed || !bot.entity) return;
     if (waterControlActive(bot) || controller.emergencyAscent()) {
       // Do not clear jump here: it may be an explicit ascent or a rescue input.
       // The input lease releases the former; emergency body ownership stays intact.
       treading = false;
+      stroke = null;
+      stalledAt = null;
+      controller.blocked = false;
       return;
     }
     const wet = bodyInWater(bot);
+    const position = bot.entity.position;
     const next = wet && walkingWaypoint();
     if (next) {
       treading = false;
-      if (next.y < Math.floor(bot.entity.position.y)) bot.setControlState('jump', false);
+      stroke = null;
+      stalledAt = null;
+      controller.blocked = false;
+      const waypoint = typeof next.x === 'number' && typeof next.z === 'number'
+        ? bot.blockAt(new Vec3(next.x, next.y, next.z), false) : null;
+      const waterWaypoint = waypoint && (WATER_BLOCKS.has(waypoint.name) || waypoint.isWaterlogged);
+      if (next.y < Math.floor(position.y) || (waterWaypoint && next.y <= position.y + .08))
+        bot.setControlState('jump', false);
       return;
     }
-    if (!controller.enabled()) {
-      if (treading) bot.setControlState('jump', false);
-      treading = false;
-      return;
-    }
-    const below = bot.blockAt(bot.entity.position.offset(0, -0.5, 0));
-    const afloat = wet && (headInWater(bot) || below?.boundingBox !== 'block');
     const riding = (bot as unknown as { vehicle: unknown }).vehicle != null;
     const dig = bot.targetDigBlock;
-    const digBelow = dig != null && dig.position.y < Math.floor(bot.entity.position.y);
-    const want = afloat && !riding && !digBelow && !targetSubmerged(bot);
-    if (want) {
-      bot.setControlState('jump', true);
-      treading = true;
-    } else if (treading) {
-      bot.setControlState('jump', false);
-      treading = false;
+    const digBelow = dig != null && dig.position.y < Math.floor(position.y);
+    const head = wet ? headWaterObservation(bot) : null;
+    const nearSurface = head?.wet === false && (stroke !== null || (bot.entity.velocity?.y ?? 0) < 0)
+      && waterAtPoint(bot, position.offset(0, head.eyeHeight - .2, 0)) === true;
+    if (!controller.enabled() || !head || (head.wet !== true && !nearSurface) || riding || digBelow || targetSubmerged(bot)) {
+      release();
+      stalledAt = null;
+      controller.blocked = false;
+      return;
     }
+    const height = bot.entity.height > 0 ? bot.entity.height : head.eyeHeight;
+    const above = bot.blockAt(position.offset(0, Math.max(height, head.eyeHeight) + .2, 0), false);
+    if (above?.boundingBox === 'block' || (stalledAt && position.distanceTo(stalledAt) < WATER_STROKE_RESET_DISTANCE)) {
+      release();
+      controller.blocked = true;
+      return;
+    }
+    if (!above) { release(); controller.blocked = false; return; }
+    const now = Date.now();
+    if (stroke && position.y >= stroke.bestY + WATER_STROKE_PROGRESS) {
+      stroke.bestY = position.y;
+      stroke.progressAt = now;
+    }
+    if (stroke && now - stroke.progressAt >= WATER_STROKE_STALL_MS) {
+      stalledAt = position.clone();
+      release();
+      controller.blocked = true;
+      return;
+    }
+    // A stroke can be renewed for a verified rise, including in an open deep column.
+    if (!stroke || now - stroke.startedAt >= WATER_STROKE_MS)
+      stroke = { startedAt: now, progressAt: now, bestY: position.y };
+    controller.blocked = false;
+    if (!treading || bot.getControlState?.('jump') === false) bot.setControlState('jump', true);
+    treading = true;
   };
   const dispose = () => {
     if (disposed) return; disposed = true;
     bot.off('physicsTick', tick); bot.off('path_update', onPath);
     bot.off('goal_reached', resetPath); bot.off('path_reset', resetPath);
-    bot.off('death', resetBody); bot.off('respawn', resetBody);
-    detachEnd(); release(); path = [];
+    bot.off('death', resetBody); bot.off('respawn', resetBody); bot.off('forcedMove', resetBody);
+    detachEnd(); release(); resetPath(); stalledAt = null;
     if (treadControllers.get(bot) === controller) treadControllers.delete(bot);
   };
-  const controller = {enabled, emergencyAscent, dispose};
+  const controller = {enabled, emergencyAscent, dispose, blocked: false};
   treadControllers.set(bot, controller);
   bot.on('path_update', onPath); bot.on('goal_reached', resetPath); bot.on('path_reset', resetPath);
-  bot.on('death', resetBody); bot.on('respawn', resetBody); bot.on('physicsTick', tick);
+  bot.on('death', resetBody); bot.on('respawn', resetBody); bot.on('forcedMove', resetBody); bot.on('physicsTick', tick);
   const detachEnd = onConnectionEnd(bot, dispose);
   return dispose;
 }
