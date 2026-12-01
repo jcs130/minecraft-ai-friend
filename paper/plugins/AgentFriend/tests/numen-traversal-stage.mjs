@@ -40,7 +40,7 @@ async function body(op, fields = {}) {
   assert(!result.isError, `Hosted fixture refused ${op}`);
   return result.structuredContent ?? JSON.parse(result.content[0].text);
 }
-async function lua(code) {
+async function lua(code, expected = ['completed', 'partial']) {
   const id = 'qa-' + randomUUID();
   let result = await body('call', { id, tool: 'lua', args: { code } });
   const deadline = Date.now() + 30_000;
@@ -50,7 +50,7 @@ async function lua(code) {
     result = await body('result', { id });
   }
   assert.equal(result.id, id);
-  assert(['completed', 'partial'].includes(result.state), result.message);
+  assert(expected.includes(result.state), result.message);
   return result;
 }
 const practiceData = () => rc(`minecraft:data get entity ${role.name} BukkitValues`);
@@ -120,7 +120,15 @@ try {
     const log = await readFile(join(lab,'logs/latest.log'),'utf8');
     assert(log.split(/\r?\n/).some(line => line.includes(role.name) && line.includes('at(57,81,48)') &&
       /dig=false place=false/.test(line)), 'Native walk-only route did not confirm disabled edits');
-    near = { nearPose, nativeId: result.id, radius: 2, terrainEditsDisabled: true };
+    await rc('minecraft:fill 49 81 47 51 83 49 minecraft:stone');
+    await rc('minecraft:fill 50 81 48 50 82 48 minecraft:air');
+    await rc(`minecraft:tp ${role.name} 50.5 81 48.5`);
+    const blocked = await lua('return numen_hosted.move.walk_only({x=57,y=81,z=48},2)', ['blocked', 'failed']);
+    assert(/no_path|no route|unreachable/i.test(blocked.message), blocked.message);
+    const wall = await rc('minecraft:execute if block 51 81 48 minecraft:stone');
+    assert(/通过|passed/i.test(wall), wall);
+    near = { nearPose, nativeId: result.id, radius: 2, terrainEditsDisabled: true, blockedId: blocked.id,
+      failedWithNativeReason: true, wallPreserved: true };
   }
   await writeFile(output, JSON.stringify({ afterDoor, last, doorPose, ladderPose, near }, null, 2));
   assert.deepEqual(afterDoor, { door_passage: true, ladder_ascent: false });

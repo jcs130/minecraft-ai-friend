@@ -11,7 +11,8 @@ HOSTED = "numen_hosted-1.21.1-0.1.5-hosted.2-880cd67f7836.jar"
 API = "numen_hosted_api-1.21.1-0.1.5-hosted.2-8e13a2d3174c.jar"
 DIGESTS = {
     HOSTED: "be85eb1a78b252a524dc9a2724d6d2b8a0d65d2e508190d6df934c89e5fcfb2c",
-    API: "a963a35a17bced4882f52709101eb38c8aad4ae3c545f2fc6d0d31e8144c9017",
+    API: ("a963a35a17bced4882f52709101eb38c"
+          "8aad4ae3c545f2fc6d0d31e8144c9017"),
 }
 FILES = (
     "task/move/MoveToTaskRecord",
@@ -54,7 +55,7 @@ def build(source, server, javac, output):
         changed_classes = {
             f"com/dwinovo/numen/hosted/{part}.class":
             (classes / f"com/dwinovo/numen/hosted/{part}.class").read_bytes()
-            for part in FILES
+            for part in (*FILES, "task/move/MoveToCompanionTask$1")
         }
         with ZipFile(plugins / HOSTED) as incoming:
             descriptor = incoming.read("paper-plugin.yml")
