@@ -81,6 +81,14 @@ export function validateBlueprintLimits(
   }];
 }
 
+/** 编译失败时保留具体方块和路径，供调用方修订。 */
+export function renderBlueprintFailures(failures: readonly BlueprintStateFailure[]): string {
+  const shown = failures.slice(0, 12);
+  const lines = shown.map((f) => `· ${f.path}${f.state ? `(${f.state})` : ''}: ${f.reason}`);
+  const more = failures.length > shown.length ? `\n(还有 ${failures.length - shown.length} 条同类,先改这些)` : '';
+  return `${lines.join('\n')}${more}`;
+}
+
 // ── IR ────────────────────────────────────────────────────────────────────────
 
 /** 一个同状态长方体的施工步骤；from/to 是含端点的蓝图局部坐标。 */
@@ -607,9 +615,8 @@ export function diffBlueprint(
     if (stepDone) done.add(step.index);
   }
 
-  // 门上半格、床头等从部件不单独消耗物品，但仍是主步骤的终态。
+  // 从部件不耗材料，但施工前也要检查它的占位，即使主格还没建。
   for (const check of plan.checks) {
-    if (!done.has(check.mainStep)) continue;
     const pos = toWorld(anchor, check.pos);
     const raw = read(pos[0], pos[1], pos[2]);
     if (raw === null) {

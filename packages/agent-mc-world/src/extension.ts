@@ -75,6 +75,10 @@ export { skillConnectedMenuAction, type ConnectedMenuAction } from '../core/skil
 export { listBlueprintCatalog, selectBlueprintCatalog,
   type BlueprintCatalogSummary, type BlueprintCatalogSelection, type BlueprintCatalogPlan } from '../core/blueprint-catalog.ts';
 export { BLUEPRINT_SUBMIT_TOOL, decodeBlueprintSubmission } from '../core/blueprint-compact.ts';
+export {
+  BLUEPRINT_CELL_INSPECT_LIMIT, BLUEPRINT_CELL_STATE_LIMIT, BLUEPRINT_PATCH_LIMIT,
+  prepareBlueprintPatch, readBlueprintCellStates, type BlueprintCellEdit, type BlueprintCellPosition,
+} from '../core/blueprint-patch.ts';
 export { createBorrowedVisual, type BorrowedVisual, type BorrowedVisualOptions, type BorrowedVisualContext,
   type BorrowedVisualRequest, type BorrowedVisualResult, type BorrowedVisualReadout } from '../core/borrowed-visual.ts';
 export type { SpatialObserveInput } from '../core/spatial-observation.ts';

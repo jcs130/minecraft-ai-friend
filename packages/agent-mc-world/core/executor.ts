@@ -2256,6 +2256,12 @@ export class Executor {
     return t ? { id: t.id, label: labelOf(t), elapsedMs: Date.now() - t.startedAt } : null;
   }
 
+  /** A running placement still holds its own blueprint snapshot and may write progress. */
+  isBuildingBlueprint(key: string): boolean {
+    const step = this.task?.steps[this.task.stepIndex];
+    return step?.skill === 'build' && 'blueprint' in step && step.blueprint === key;
+  }
+
   /** Only current consumption or an executable checkpoint meal reserves nutrition.
    * Future/past steps and frozen work are proposals, not a claim on the held item.
    * Actual handoff still goes through the native checkpoint/ownership barriers.

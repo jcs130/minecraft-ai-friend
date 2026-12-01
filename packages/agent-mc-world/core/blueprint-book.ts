@@ -158,13 +158,13 @@ export class BlueprintBook {
     return this.list().filter((d) => d.restored).length;
   }
 
-  /** 受理成功的一份进表 + 落盘。同键覆盖 = 重出图,施工绑定跟着作废(图变了,进度不算数) */
+  /** 整图覆盖撤销旧工地；局部修订只保留锚点，施工与调查证据都须重新读取。 */
   save(label: BlueprintLabel, accepted: {
     blueprint: NormalizedBlueprint;
     plan: BlueprintPlan;
     metrics: VoxelMetrics;
   }, identity: BlueprintVersionIdentity = createBlueprintVersion(accepted.blueprint), sourceJobId: string | null = null,
-  at = Date.now()): BlueprintDesign {
+  at = Date.now(), options?: { preserveAnchors?: boolean }): BlueprintDesign {
     if (!identity.versionId.trim() || identity.contentHash !== blueprintContentHash(accepted.blueprint)) {
       throw new Error('蓝图版本身份与规范化内容不一致');
     }
@@ -184,7 +184,14 @@ export class BlueprintBook {
     this.designs.set(label.key, design);
     if (replaced) {
       for (const dimensions of this.sites.values()) {
-        for (const space of dimensions.values()) space.delete(label.key);
+        for (const space of dimensions.values()) {
+          const binding = space.get(label.key);
+          if (binding && options?.preserveAnchors) {
+            space.set(label.key, { ...binding, cursor: 0, at, survey: null, startedAt: null });
+          } else {
+            space.delete(label.key);
+          }
+        }
       }
     }
     this.persist();
@@ -204,6 +211,10 @@ export class BlueprintBook {
 
   binding(key: string): BlueprintBinding | undefined {
     return this.sites.get(this.currentRealm)?.get(this.currentDimension)?.get(key);
+  }
+
+  hasBinding(key: string): boolean {
+    return [...this.sites.values()].some(dimensions => [...dimensions.values()].some(space => space.has(key)));
   }
 
   /** 首次开工登记锚点(realm 域);再给一个不同的锚点 = 换地方重盖,游标归零 */
@@ -275,7 +286,8 @@ export class BlueprintBook {
     const miss = short ? `,还缺${zhName(short.item)} ${short.missing}` : '';
     if (!bound) return `已装载,还没开工${miss}`;
     if (bound.startedAt === null) {
-      const conflicts = (bound.survey?.wrongBlock ?? 0) + (bound.survey?.shouldBeAir ?? 0);
+      if (!bound.survey) return `锚点已保留,新版本待复测${miss}`;
+      const conflicts = bound.survey.wrongBlock + bound.survey.shouldBeAir;
       return `已初探,还没开工${conflicts > 0 ? `,冲突 ${conflicts} 格` : ''}${miss}`;
     }
     return `已施工 ${Math.round(progress.ratio * 100)}%(${CURSOR_AS_OF})${miss}`;
@@ -299,9 +311,9 @@ export class BlueprintBook {
       const how = !bound
         ? '还没开工'
         : bound.startedAt === null
-          ? `已初探${bound.survey
-            ? `(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格)`
-            : ''},还没开工`
+          ? bound.survey
+            ? `已初探(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格),还没开工`
+            : '新版本待复测'
         : progress.steps.done >= progress.steps.total ? '已施工完' : `已施工 ${Math.round(progress.ratio * 100)}%`;
       return `${d.key} ${how}`;
     });
