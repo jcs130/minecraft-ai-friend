@@ -90,7 +90,7 @@ def prepare(directory: Path, archive: Path | None = None, *, offline: bool = Fal
         if archive.resolve() != target:
             shutil.copyfile(archive, target)
     elif not target.exists():
-        raise ValueError("backend_archive_required: build the pinned source and supply --archive; no upstream release is assumed.")
+        raise ValueError(f"backend_archive_required: supply the pinned {SOURCE['archive']} with --archive (see README).")
     verify_archive(target)
     for filename in ("package.json", "package-lock.json"):
         shutil.copyfile(SOURCE_DIR / filename, directory / filename)
@@ -106,7 +106,7 @@ def prepare(directory: Path, archive: Path | None = None, *, offline: bool = Fal
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--destination", type=Path, required=True)
-    parser.add_argument("--archive", type=Path, help="Hash-verified headless archive produced by backend/build.py")
+    parser.add_argument("--archive", type=Path, help="Exact engine-only archive from the pinned release")
     parser.add_argument("--offline", action="store_true", help="Require all dependencies already in npm's cache")
     arguments = parser.parse_args()
     print(prepare(arguments.destination, arguments.archive, offline=arguments.offline))

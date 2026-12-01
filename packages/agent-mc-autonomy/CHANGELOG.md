@@ -1,3 +1,8 @@
+## Unreleased
+
+- Pin the official engine-only MC core archive at `0.5.7-rc.160-preview.203`.
+- Document how an embedded host can run MinecraftTaskWorker with its existing model slot and body.
+
 ## 0.2.159
 
 - Opt in to authenticated Simple Voice Chat transcripts and server-selected game speech.
