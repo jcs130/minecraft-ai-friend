@@ -229,6 +229,13 @@ export function renderBlueprintFailures(failures: readonly BlueprintStateFailure
   return `${lines.join('\n')}${more}`;
 }
 
+export function blueprintCompanionConflictText(key: string, plan: BlueprintPlan): string | null {
+  const conflicts = plan.companionConflicts;
+  if (!conflicts?.length) return null;
+  return `蓝图「${key}」有 ${conflicts.length} 个多格方块的伴随格冲突。施工未开始；请先修订蓝图。\n`
+    + renderBlueprintFailures(conflicts);
+}
+
 /** 用料 top:「橡木木板 96、圆石 60、玻璃 24」 */
 export function materialsTop(plan: BlueprintPlan, top = 3): string {
   const lines = billForSteps(plan.steps).lines

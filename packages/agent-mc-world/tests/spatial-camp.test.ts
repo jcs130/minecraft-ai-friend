@@ -91,6 +91,9 @@ describe('bounded camp layout review', () => {
       scannedBounds: [-4, 60, -4, 4, 65, 4], levelRoute: { confirmedStart: true } });
     expect(report.unknownCells).toBeGreaterThan(0);
     expect(JSON.stringify(report)).not.toContain('iron_ore');
+    expect(report.interpretation).toContain('原生 cleanup');
+    expect(observeCampLayout(bot, { cleanupAvailable: false }).interpretation)
+      .not.toContain('原生 cleanup');
     expect(bot.entity.position).toEqual(new Vec3(.5, 64, .5));
   });
 

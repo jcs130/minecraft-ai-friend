@@ -74,7 +74,7 @@ function edgeEvidence(read: ReadCell, at: VoxelPoint): Edge | null {
   return { at, kind: observedAirBelow >= 2 ? 'drop' : 'unknown', minimumDrop: observedAirBelow, exactDrop: null };
 }
 
-function campReport(data: unknown, liveBot?: Bot) {
+function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false) {
   if (!record(data) || data.source !== 'client-visible-world' || data.kind !== 'voxels' || data.format !== 'dense'
       || typeof data.observedAt !== 'string' || !integerTuple(data.bounds, 6) || !record(data.frame)
       || !integerTuple(data.frame.feet, 3) || !Array.isArray(data.cells) || !Array.isArray(data.palette)) {
@@ -167,7 +167,12 @@ function campReport(data: unknown, liveBot?: Bot) {
     verifiedTemporaryScaffolds: { checked: liveBot !== undefined, ...detail([...verifiedScaffolds.values()]) },
     reviewObstructions: detail(reviewObstructions),
     protectedBlocks: detail([...protectedBlocks.values()]),
-    interpretation: '同一高度已观察到支撑和两格空气的相邻坐标，仅供选路。已登记垫脚要经过原生 cleanup 检查承重、站位与权限；杂块候选另核实归属和用途。墙、树、容器、作物、矿物、不明材质或遮挡格不用于清理。坑深为实见下界，此查询无挖建动作。',
+    interpretation: '这是当前脚下附近的局部报告。只看 scannedBounds 内的可见格，范围外和遮挡处未核实。要清场先用 sites 核对实际改动位置。'
+      + '同一高度已观察到支撑和两格空气的相邻格可用来选路。'
+      + (cleanupAvailable
+        ? '已登记垫脚要经过原生 cleanup 检查承重、站位与权限。'
+        : '此入口仅给出垫脚证据，不能确认可以拆除。')
+      + '杂块候选另核实归属和用途。墙、树、容器、作物、矿物、不明材质和遮挡格不作为清理目标。坑深为实见下界。',
   };
 }
 
@@ -175,8 +180,10 @@ function campReport(data: unknown, liveBot?: Bot) {
 export function reviewCampLayout(data: unknown) { return campReport(data); }
 
 /** A small, fresh, player-visible survey around the current standing position. */
-export function observeCampLayout(bot: Bot) {
-  return campReport(observeSpatial(bot, { mode: 'voxels', format: 'dense', bounds: CAMP_BOUNDS }), bot);
+export function observeCampLayout(bot: Bot, options: { cleanupAvailable?: boolean } = {}) {
+  return campReport(
+    observeSpatial(bot, { mode: 'voxels', format: 'dense', bounds: CAMP_BOUNDS }), bot, options.cleanupAvailable ?? true,
+  );
 }
 
 export type CampLayoutReport = ReturnType<typeof reviewCampLayout>;

@@ -37,6 +37,7 @@ import {
 import {
   blockIdOf, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
 } from './blueprint.ts';
+import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { skillExcavate } from './skills-dig.ts';
 import { findBorrowedWaterlineSupport } from './water-observation.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
@@ -898,6 +899,8 @@ export async function skillBuildBlueprint(
       'local', undefined, { continue_when: direct, next_safe_read: { tool: 'mc_help', arguments: { skill: 'build' } } },
     );
   }
+  const conflict = blueprintCompanionConflictText(site.key, site.plan);
+  if (conflict) throw new SkillBlocked(conflict);
   const seat = call.at ? resolveAt(bot, call.at) : null;
   const anchor: PositionXYZ | null = seat
     ? [seat.x, seat.y, seat.z]

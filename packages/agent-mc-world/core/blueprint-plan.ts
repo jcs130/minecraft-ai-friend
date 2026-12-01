@@ -134,6 +134,8 @@ export interface BlueprintPlan {
   placeCells: number;
   /** 编译期发现的设计问题(孤立从部件、放不出的状态、图内撑不住的支撑) */
   failures: BlueprintStateFailure[];
+  /** 显式目标格占据门、床等主部件施工时生成的伴随格；旧图仅供读取。 */
+  companionConflicts?: BlueprintStateFailure[];
   /** 依赖图外现场的前提;不影响受理 */
   advisories: BlueprintAdvisory[];
 }
@@ -209,6 +211,7 @@ function reviewSupports(
 export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan {
   const [sizeX, sizeY, sizeZ] = blueprint.size_xyz;
   const failures: BlueprintStateFailure[] = [];
+  const companionConflicts: BlueprintStateFailure[] = [];
   const roles: CellRole[][][] = [];
   const pendingChecks: Array<{ pos: PositionXYZ; state: string; mainPos: PositionXYZ }> = [];
 
@@ -233,6 +236,23 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
         }
 
         const role = multiPartRole(state);
+        if (role.role === 'main') {
+          const [dx, dy, dz] = role.secondaryOffset;
+          const secondaryPos: PositionXYZ = [x + dx, y + dy, z + dz];
+          const secondaryState = stateAt(...secondaryPos);
+          if (secondaryState !== null && !isStructureVoidState(secondaryState)) {
+            const secondaryRole = multiPartRole(secondaryState);
+            const paired = blockIdOf(secondaryState) === blockIdOf(state)
+              && secondaryRole.role === 'secondary'
+              && secondaryRole.mainOffset.every((offset, axis) => offset === -role.secondaryOffset[axis]);
+            if (!paired) companionConflicts.push({
+              path: cellPath(...secondaryPos),
+              state: secondaryState,
+              reason: `(${x},${y},${z}) 的 ${blockIdOf(state)} 放置后会占用这个伴随格，`
+                + '请为它保留匹配的从部件或改动主部件设计',
+            });
+          }
+        }
         if (role.role !== 'secondary') { row.push('place'); continue; }
 
         const [dx, dy, dz] = role.mainOffset;
@@ -352,6 +372,7 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
 
   const railway = reviewBlueprintRailway(blueprint);
   return { steps, checks, placeCells, failures: [...failures, ...railway.failures],
+    ...(companionConflicts.length > 0 ? { companionConflicts } : {}),
     advisories: [...railway.advisories, ...reviewBlueprintDesign(blueprint), ...supports.advisories] };
 }
 
@@ -396,6 +417,8 @@ interface BlueprintAcceptance {
 
 interface AcceptOptions {
   expectedSize?: SizeXYZ;
+  /** 磁盘已保存的旧版本仍可查看；施工前单独检查新发现的伴随格冲突。 */
+  restoreCached?: boolean;
 }
 
 /**
@@ -449,7 +472,8 @@ export function acceptBlueprint(
   if (failures.length > 0) return empty(failures);
 
   const plan = compileBlueprint(normalized);
-  if (plan.failures.length > 0) return empty(plan.failures);
+  const compileFailures = [...plan.failures, ...(options.restoreCached ? [] : plan.companionConflicts ?? [])];
+  if (compileFailures.length > 0) return empty(compileFailures);
 
   return {
     ok: true,
