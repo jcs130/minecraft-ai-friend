@@ -102,6 +102,68 @@ final class DungeonAdvice {
     private static boolean yes(Map<String,?> f,String k){return Boolean.TRUE.equals(f.get(k));}
     private static String text(Map<String,?> f,String k){return Objects.toString(f.get(k),"");}
     private static long number(Map<String,?> f,String k){return f.get(k) instanceof Number n?Math.max(0,n.longValue()):0;}
+
+    static String absenceReason(boolean online,boolean available) {
+        return available?"all_outside_site":online?"no_available_participants":"all_offline";
+    }
+
+    /** An owned run's next world action and its separate, read-only status command. */
+    static void runStep(Map<String,Object> out,String id,Map<String,?> facts) {
+        if(!yes(facts,"participant"))return;
+        var step=new LinkedHashMap<String,Object>();
+        String check="/mycli dungeon status "+id+" --json",command="",kind,action;
+        String phase=text(facts,"phase"), pause=text(facts,"pauseReason");
+        if(yes(facts,"faulted")) {
+            kind="recover_fault";command="/mycli dungeon resume";
+            action="场次因故障暂停。保留原场次，故障处理后用 resume 核对一次；无需重新开场。";
+        }else if(phase.equals("returning")) {
+            kind="await_settlement";
+            action="房间已清，系统正在登记原场次奖励；在下一条结算通知后查询状态。";
+        }else if(yes(facts,"downed")) {
+            kind="await_rescue";
+            action="你已倒地，请等队友救援或存档点恢复，无需移动或重新开场。";
+        }else if(yes(facts,"paused")) {
+            step.put("returnBy",number(facts,"returnBy"));
+            if(!yes(facts,"playable")) {
+                kind="restore_body";
+                action="先让原身体恢复为可行动的生存状态，再在期限内返回。原场次仍保留。";
+            }else if(pause.equals("waiting_for_teammate")) {
+                kind="await_teammate";
+                action="等待队友回来，避免另开一场。回场期限见 returnBy。";
+            }else if(yes(facts,"atSite")) {
+                kind="await_unpause";
+                action="已返回遗迹范围，等待系统继续原场次；收到续接通知后再查。";
+            }else {
+                kind="return_to_run";
+                step.put("world",facts.get("world"));step.put("near",facts.get("checkpoint"));
+                action="在截止前沿公开通路回到原场次遗迹范围。存档点坐标只用于定位；回场会自动续接，无需重开。";
+                if(!yes(facts,"sameWorld"))action="先通过正常维度通道返回 "+text(facts,"world")+"。"+action;
+            }
+        }else if(phase.equals("muster")||phase.equals("retrying")) {
+            kind=phase.equals("muster")?"await_muster":"await_checkpoint";
+            step.put("checkAfter",facts.get("checkAfter"));
+            action=phase.equals("muster")?"等待本次集结完成，再按原场次下一步行动。":"正在从原存档点恢复，等待恢复。";
+        }else if(!yes(facts,"insideCombatArea")) {
+            kind="reach_room";
+            step.put("world",facts.get("world"));step.put("bounds",facts.get("combatBounds"));
+            action="沿通道走进当前房间的可站立区域。到达房间范围即可，无需踩到中心方块。";
+            if(!yes(facts,"sameWorld"))action="先通过正常维度通道返回 "+text(facts,"world")+"。"+action;
+            if(!text(facts,"routeHint").isBlank())action+=" 路线："+text(facts,"routeHint");
+        }else if(phase.equals("fighting")) {
+            kind="defeat_enemies";
+            action="击败当前房间的场次敌人；查询状态不会推进战斗。";
+        }else if(!text(facts,"objective").isBlank()) {
+            kind="room_objective";
+            action=text(facts,"objective");
+        }else {
+            kind="await_room";
+            action="已在当前房间，等待敌人出现或场次通知。";
+        }
+        step.put("kind",kind);
+        out.put("nextStep",step);out.put("nextAction",action);
+        out.put("nextCommand",command);out.put("statusCommand",check);
+    }
+
     static Map<String,Object> evaluate(String id,String name,Map<String,?> f) {
         if(!id.matches("[a-z0-9_]{1,32}"))throw new IllegalArgumentException("invalid dungeon id");
         String base="/mycli dungeon ",state,reason,action,command;long retry=0;

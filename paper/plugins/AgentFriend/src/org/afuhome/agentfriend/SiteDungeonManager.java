@@ -339,6 +339,7 @@ final class SiteDungeonManager implements Listener {
             }
         }
         out.put("difficulty",List.of(Map.of("id","normal","label","普通","stars",prep.stars(),"healthMultiplier",1.0,"damageMultiplier",1.0),Map.of("id","adventure","label","冒险","stars",Math.min(5,prep.stars()+1),"healthMultiplier",1.5,"damageMultiplier",1.25),Map.of("id","apocalypse","label","末日","stars",5,"healthMultiplier",2.1,"damageMultiplier",1.6)));
+        if(run!=null)appendRunStep(out,p,run);
         return out;
     }
 
@@ -535,6 +536,29 @@ final class SiteDungeonManager implements Listener {
                 "checkpointRoom",r.checkpointRoom,"checkpoint",List.of(point.getBlockX(),point.getBlockY(),point.getBlockZ()),
                 "retrying",r.phase.equals("retrying"),"retryReadyAt",r.retryReadyAt);
     }
+    private Map<String,Object> combatBounds(Site site,Room target){
+        return Map.of("world",site.world,"min",List.of(target.x+.5-target.radius-2,target.y-3,target.z+.5-target.radius-2),
+                "max",List.of(target.x+.5+target.radius+2,target.y+3,target.z+.5+target.radius+2));
+    }
+    private void appendRunStep(Map<String,Object> out,Player p,Run run){
+        if(!run.party.contains(p.getUniqueId()))return;
+        Site site=run.site;
+        Room target=run.stage>=run.stages()?site.rooms.getFirst():run.room();
+        Location at=p.getLocation(),saved=checkpoint(run);
+        boolean sameWorld=site.world.equals(at.getWorld().getName());
+        Map<String,Object> facts=new LinkedHashMap<>();
+        facts.put("participant",true);facts.put("phase",run.phase);facts.put("pauseReason",run.pauseReason);
+        facts.put("faulted",!run.fault.isEmpty());facts.put("paused",run.pausedAt>0);
+        facts.put("playable",playing(p));facts.put("downed",plugin.isDowned(p));
+        facts.put("world",site.world);facts.put("sameWorld",sameWorld);facts.put("atSite",site.contains(at));
+        facts.put("insideCombatArea",sameWorld&&target.contains(at));facts.put("combatBounds",combatBounds(site,target));
+        facts.put("checkpoint",List.of(saved.getBlockX(),saved.getBlockY(),saved.getBlockZ()));
+        facts.put("returnBy",Math.min(run.pausedAt+REJOIN_MS,run.started+run.faultPausedMillis+TIMEOUT_MS));
+        facts.put("checkAfter",run.phase.equals("muster")?run.readyAt:run.retryReadyAt);
+        facts.put("routeHint",target.hint);
+        if(run.beacon!=null&&run.phase.equals("moving")&&target.enemies.isEmpty())facts.put("objective",beaconObjective(run));
+        DungeonAdvice.runStep(out,site.id,facts);
+    }
     Map<String,Object> checkpointState(UUID id){Run r=runs.values().stream().filter(run->run.party.contains(id)).findFirst().orElse(null);return r==null?Map.of():checkpointState(r);}
     private void lifecycle(Map<String,Object> fields,Run run,Player p,Map<String,Object> outcome){
         boolean participant=run!=null&&run.party.contains(p.getUniqueId());
@@ -694,8 +718,9 @@ final class SiteDungeonManager implements Listener {
         if(site!=null)data.put("setting",site.outdoor?"outdoor":"interior");data.put("commandRoot","/mycli dungeon");data.put("language","zh-CN");data.putAll(fields);data.put("recipient",p.getName());
         Map<String,Object> guide=site==null?Map.of():advice(p,site.id);
         if(!guide.isEmpty())data.put("guidance",guide);
+        String nextCommand=Objects.toString(guide.get("nextCommand"),""),nextAction="下一步："+guide.get("nextAction")+(nextCommand.isEmpty()?"":" 命令："+nextCommand);
         if(!guide.isEmpty()&&prefix.equals("MC_SITE_DUNGEON_RESULT")&&!Boolean.TRUE.equals(fields.get("success"))&&Set.of("walk_to_first_room","site_busy","site_cooldown","muster_closed","claim_previous_reward_first","conquest_profession_required","conquest_level_required","previous_floor_required").contains(fields.get("reason"))){
-            data.put("primaryBlocker",guide.get("reason"));data.put("nextAction",guide.get("nextAction"));data.put("nextCommand",guide.get("nextCommand"));data.put("nextCommands",List.of(guide.get("nextCommand")));
+            data.put("primaryBlocker",guide.get("reason"));data.put("nextAction",guide.get("nextAction"));data.put("nextCommand",nextCommand);data.put("nextCommands",nextCommand.isEmpty()?List.of():List.of(nextCommand));
         }
         if(jsonOutput.get()){
             String line=prefix+" "+JSON.toJson(data);
@@ -703,7 +728,7 @@ final class SiteDungeonManager implements Listener {
                 // Mineflayer's plain-text accessor clips a chat line at 4096 characters.
                 // Keep the receipt and next action together, trimming repeated reference data first.
                 var compact=new LinkedHashMap<String,Object>();
-                for(String key:List.of("state","reason","nextAction","nextCommand","retryAfterMs","missingEquipment","station","returnToGround"))
+                for(String key:List.of("state","reason","nextAction","nextCommand","nextStep","statusCommand","retryAfterMs","missingEquipment","station","returnToGround"))
                     if(guide.containsKey(key)&&!fields.containsKey(key)&&!(key.equals("station")&&fields.containsKey("arrival")))
                         compact.put(key,guide.get(key));
                 data.put("guidance",compact);
@@ -720,14 +745,14 @@ final class SiteDungeonManager implements Listener {
             boolean success=Boolean.TRUE.equals(fields.get("success"));String action=Objects.toString(fields.get("action"),"");
             String done=switch(action){case "start"->"已开启本次集结";case "join"->"已加入本次队伍";case "claim"->"奖励结算已保存";case "travel"->DungeonArrival.travelSuccess(site!=null&&!entry(site).isEmpty());case "resume"->"已处理恢复请求";case "leave"->"已退出本次场次";case "choose"->Objects.toString(fields.get("message"),"已保存本次选择");default->"操作已完成";};
             p.sendMessage("[地下城] "+(success?done:Objects.toString(fields.get("errorMessage"),"操作未完成"))+"（"+fields.get("reason")+"）。");
-            if(!success&&!guide.isEmpty()&&Set.of("walk_to_first_room","site_busy","site_cooldown","muster_closed","claim_previous_reward_first","conquest_profession_required","conquest_level_required","previous_floor_required").contains(fields.get("reason"))){p.sendMessage("下一步："+guide.get("nextAction")+" 命令："+guide.get("nextCommand"));}
+            if(!success&&!guide.isEmpty()&&Set.of("walk_to_first_room","site_busy","site_cooldown","muster_closed","claim_previous_reward_first","conquest_profession_required","conquest_level_required","previous_floor_required").contains(fields.get("reason")))p.sendMessage(nextAction);
             return;
         }
         if(prefix.equals("MC_SITE_DUNGEON_STATE")&&!Boolean.TRUE.equals(fields.get("participant"))){
             if("ended".equals(fields.get("lifecycle")))p.sendMessage("[地下城] 本人上场已结束（"+endLabel(Objects.toString(fields.get("endReason")))+"）；存档点救援已失效。"
                     +(fields.containsKey("returnToGround")?"可以免费回地面。":"查询：/mycli dungeon status"+(site==null?"":" "+site.id)));
             else p.sendMessage("[地下城] 当前未参加该场次，存档点救援未生效。选择地点：/mycli dungeon list");
-            if(!guide.isEmpty())p.sendMessage("下一步："+guide.get("nextAction")+" 命令："+guide.get("nextCommand"));
+            if(!guide.isEmpty())p.sendMessage(nextAction);
             else if(fields.get("pendingRewardDetails") instanceof List<?> pending&&!pending.isEmpty()&&pending.getFirst() instanceof Map<?,?> reward)
                 p.sendMessage("[奖励] 已保存待领奖凭据；无需重打。命令："+reward.get("claimCommand"));
             if(!verboseOutput.get())return;
@@ -743,7 +768,7 @@ final class SiteDungeonManager implements Listener {
                 if(guide.containsKey("nativeContent"))p.sendMessage("[机制] "+guide.get("nativeContent"));
                 p.sendMessage("[规则] 本场时限30分钟；有效场次范围内战败回存档点，整场3次战败后结束。超时、结束或退出后救援失效；存活者原地保留，请及时沿原路撤离。队友救援、掉线和故障不扣次数；Boss房间由当前队伍独占。");
             }
-            p.sendMessage("下一步："+guide.get("nextAction")+" 命令："+guide.get("nextCommand"));
+            p.sendMessage(nextAction);
             if(verboseOutput.get())p.sendMessage(prefix+" "+JSON.toJson(data));
         }else p.sendMessage("[地下城] 当前没有已开启的本人场次；查询不会开场。选择地点：/mycli dungeon list");
     }
@@ -851,6 +876,7 @@ final class SiteDungeonManager implements Listener {
     }
     private static String pauseLabel(String reason){return switch(reason){
         case "all_offline"->"全队离线";case "all_outside_site"->"全队离开挑战区";
+        case "no_available_participants"->"在线队员暂无法以生存模式参战";
         case "waiting_for_teammate"->"等待离线队友回场救援";case "server_restart"->"服务器重启，未清房间重新开始";
         case "runtime_error"->"发生故障，等待处理后 resume";case "recovery_return"->"故障已恢复，等待队员回场";default->"暂无活跃队员";
     };}
@@ -1680,8 +1706,8 @@ final class SiteDungeonManager implements Listener {
         fields.put("nextCommand",r.party.contains(p.getUniqueId())&&!r.fault.isEmpty()?"/mycli dungeon resume":"/mycli dungeon status "+r.site.id);
         List<String> pending=pendingSites(p.getUniqueId());fields.put("pendingRewards",pending);
         fields.put("pendingRewardDetails",pending.stream().map(s->pendingReward(p.getUniqueId(),s)).toList());
-        fields.put("insideCombatArea",target.contains(p.getLocation()));fields.put("downed",plugin.isDowned(p));
-        fields.put("combatBounds",Map.of("world",r.site.world,"min",List.of(target.x+.5-target.radius-2,target.y-3,target.z+.5-target.radius-2),"max",List.of(target.x+.5+target.radius+2,target.y+3,target.z+.5+target.radius+2)));
+        fields.put("insideCombatArea",r.site.world.equals(p.getWorld().getName())&&target.contains(p.getLocation()));fields.put("downed",plugin.isDowned(p));
+        fields.put("combatBounds",combatBounds(r.site,target));
         if(r.poison!=null&&companionCombatPosition(r,p,p.getLocation())){
             var hazard=r.poison.observation(System.currentTimeMillis());if(!hazard.isEmpty())fields.put("hazard",hazard);
         }
@@ -1701,6 +1727,7 @@ final class SiteDungeonManager implements Listener {
         Map<String,Object> previousOutcome=r.party.contains(p.getUniqueId())?Map.of():lastOutcome(p.getUniqueId(),r.site.id);
         lifecycle(fields,r,p,previousOutcome);
         if (r.beacon != null && r.party.contains(p.getUniqueId())) fields.put("chapter", beaconStatus(p, r));
+        appendRunStep(fields,p,r);
         if(!r.party.contains(p.getUniqueId())){fields.put("lastOutcome",previousOutcome);fields.put("outcomeKnown",!previousOutcome.isEmpty());}
         returnGuidance(fields,r.site,p);
         send(p,"MC_SITE_DUNGEON_STATE",fields);
@@ -2132,7 +2159,9 @@ final class SiteDungeonManager implements Listener {
             if(present.isEmpty() || present.stream().allMatch(plugin::isDowned)
                     && r.party.stream().anyMatch(id->ResidentCli.find(id)==null&&plugin.trialRescue()!=null&&!plugin.trialRescue().downed(id))){
                 if(r.pausedAt==0){
-                    r.pausedAt=now;r.pauseReason=present.isEmpty()?(r.party.stream().noneMatch(id->playing(ResidentCli.find(id)))?"all_offline":"all_outside_site"):"waiting_for_teammate";
+                    r.pausedAt=now;
+                    var members=r.party.stream().map(ResidentCli::find).filter(Objects::nonNull).toList();
+                    r.pauseReason=present.isEmpty()?DungeonAdvice.absenceReason(members.stream().anyMatch(Player::isOnline),members.stream().anyMatch(this::playing)):"waiting_for_teammate";
                     if(r.phase.equals("fighting")){r.resets++;r.lastResetReason=r.pauseReason;r.lastResetAt=now;r.phase="moving";}
                     clean(r);persist();notice(r,"§e【"+label(r.site)+"·暂停】"+pauseLabel(r.pauseReason)+"；5分钟内回场。已清段落保留，未清段落重刷，本次未完成的参战记录不计入结算。");
                 }
