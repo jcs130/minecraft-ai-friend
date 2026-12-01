@@ -62,7 +62,7 @@ export const DROP_SOURCE_HINT: Record<string, string> = {
 
 /**
  * collect 在 findBlocks 结果上执行视线检查；区块索引查询本身不检查遮挡。
- * 4.5 格内、非 air 的空碰撞形状方块可直接视为可见，避免射线穿过草花命中后方地面。
+ * 近处的非空气空碰撞方块，即使射线穿过它，也要检查沿途有无遮挡。
  */
 export function collectVisible(bot: Bot, p: { x: number; y: number; z: number }): boolean {
   if (canSeeBlockAt(bot, p)) return true;
@@ -72,8 +72,9 @@ export function collectVisible(bot: Bot, p: { x: number; y: number; z: number })
   if (Math.hypot(me.x - (p.x + 0.5), me.y - (p.y + 0.5), me.z - (p.z + 0.5)) > 4.5) return false;
   const eye = me.offset(0, (bot.entity as {eyeHeight?: number}).eyeHeight ?? 1.62, 0);
   const ray = new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5).minus(eye);
-  if (ray.norm() < 0.001) return true;
-  const hit = bot.world.raycast(eye, ray.normalize(), ray.norm());
+  const distance = ray.norm();
+  if (distance < 0.001) return true;
+  const hit = bot.world.raycast(eye, ray.scaled(1 / distance), distance);
   return !hit || ('position' in hit && b.position.equals(hit.position as Vec3));
 }
 
