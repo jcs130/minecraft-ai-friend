@@ -73,6 +73,23 @@ export function assertInventoryClicksReady(bot: Bot): void {
   }
 }
 
+/** Use the latest packet-backed cursor before authorizing an outside click. */
+export function assertAuthoritativeInventoryCursor(bot: Bot, window: Window,
+  expected: Pick<NonNullable<Window['selectedItem']>, 'type' | 'count' | 'metadata' | 'nbt'>): void {
+  const state = states.get(bot);
+  const frame = state?.authority.get(window);
+  const cursor = frame && state?.decode?.(frame.cursor);
+  if (activeWindow(bot) !== window || !cursor
+    || cursor.count !== expected.count || !sameInventoryStack(cursor, expected)) {
+    throw new InventoryClickSyncError('当前窗口的服务端光标物品未确认或已变化；未继续丢弃，先重新读取背包', 'rollback');
+  }
+}
+
+export function inventoryCursorRecoveryHint(item: { name: string; count: number }): string {
+  const discard = { skill: 'toss', item: item.name, count: Math.min(64, item.count), cursor: true };
+  return `光标仍持有 ${item.name}×${item.count}。优先归还到兼容堆或空槽；若确认可以丢弃，可执行 ${JSON.stringify(discard)}（只操作光标）。`;
+}
+
 function canonical(value: unknown): unknown {
   if (typeof value === 'bigint') return { int64: value.toString() };
   if (Array.isArray(value)) return value.map(canonical);
@@ -210,12 +227,19 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
         pending.complete(error);
         throw error;
       }
-      pending.sent = true; pending.sentSeq = seq;
       const slots = packet.changedSlots as Array<{ location: number; item: unknown }>;
-      pending.expectedSlots = new Map(slots.map((slot) => [slot.location, stackKey(slot.item)]));
-      pending.expectedCursor = stackKey(packet.cursorItem);
       const frame = state.authority.get(pending.window);
-      pending.beforeSlots = new Map(frame ? slots.map(slot => [slot.location, stackKey(frame.items[slot.location])]) : []);
+      const cursorOnly = pending.slot === -999 && pending.mode === 0;
+      if (cursorOnly && (!frame || slots.length !== 0))
+        throw new InventoryClickSyncError('窗口外丢弃预期仅改变光标；未发送本次点击', 'rollback');
+      pending.sent = true; pending.sentSeq = seq;
+      pending.beforeSlots = new Map(cursorOnly && frame
+        ? frame.items.map((item, slot) => [slot, stackKey(item)])
+        : frame ? slots.map(slot => [slot.location, stackKey(frame.items[slot.location])]) : []);
+      // An emptied cursor alone could mean that a plugin moved the item into
+      // a slot. For an outside drop, verify the window slots are unchanged.
+      pending.expectedSlots = cursorOnly ? pending.beforeSlots : new Map(slots.map(slot => [slot.location, stackKey(slot.item)]));
+      pending.expectedCursor = stackKey(packet.cursorItem);
       pending.beforeCursor = frame ? stackKey(frame.cursor) : undefined;
       const previousStateId = packet.stateId;
       // A state mismatch executes the click and asks Vanilla/Paper for the complete result.
@@ -223,7 +247,8 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
       packet.stateId = -1;
       record(state, 'click-barrier', { packetSeq: seq, windowId: pending.window.id,
         windowSerial: windowSerial(state, pending.window), slot: pending.slot, previousStateId,
-        mode: pending.mode, button: pending.button, touchedSlots: [...pending.expectedSlots.keys()] });
+        mode: pending.mode, button: pending.button, touchedSlots: slots.map(slot => slot.location),
+        ...(cursorOnly ? { cursorOnly: true } : {}) });
     }
     write(name, packet);
   };
@@ -424,7 +449,8 @@ export async function resumeInventoryCursor(bot: Bot, beforeDispatch?: () => voi
       if (item && item.count < item.stackSize && sameInventoryStack(item, cursor)) { dest = slot; break; }
       if (!item && dest === null) dest = slot;
     }
-    if (dest === null) throw new InventoryClickSyncError('背包没有位置归还服务端游标物品，材料保留在游标上', 'rollback');
+    if (dest === null) throw new InventoryClickSyncError(
+      `背包没有位置归还服务端游标物品。 ${inventoryCursorRecoveryHint(cursor)}`, 'rollback');
     await clickInventoryConfirmed(bot, dest, 0, 0, window, beforeDispatch);
     beforeDispatch?.();
   }

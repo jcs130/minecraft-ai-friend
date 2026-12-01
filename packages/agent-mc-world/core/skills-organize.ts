@@ -2,7 +2,8 @@ import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
 import { SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
-import { clickInventoryConfirmed, inventoryClickState, isInventoryClickError } from './inventory-click-sync.ts';
+import { clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
+  isInventoryClickError } from './inventory-click-sync.ts';
 import { itemPredOf, invCountIn, playerInvIn } from './inventory.ts';
 import { skillStow, skillToss } from './skills-container.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
@@ -127,7 +128,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
   checkAbort(ctx);
   const initial = activeWindow(bot);
   sameWindow(bot, initial);
-  if (initial.selectedItem) throw new SkillBlocked('当前材料仍在光标上，先完成上一笔存取再整理');
+  if (initial.selectedItem) throw new SkillBlocked(`先解决上一笔存取再整理。 ${inventoryCursorRecoveryHint(initial.selectedItem)}`);
   const initialRange = rangeOf(initial, call);
   const rules = call.rules ?? [];
   // Disposition is not permission to move unrelated stacks or server-owned shortcut items.

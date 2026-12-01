@@ -1,6 +1,7 @@
 import type { Bot } from 'mineflayer';
 import { SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
-import { clickInventoryConfirmed, inventoryClickState } from './inventory-click-sync.ts';
+import { assertAuthoritativeInventoryCursor, assertInventoryClicksReady, clickInventoryConfirmed,
+  inventoryClickState } from './inventory-click-sync.ts';
 import { inventoryOrganizationKey, inventoryOrganizationLimit, organizationSlotState, type OrganizationStack } from './inventory-organization.ts';
 
 type Window = NonNullable<Bot['currentWindow']>;
@@ -94,4 +95,33 @@ export async function discardInventorySlotConfirmed(bot: Bot, from: number, coun
     });
     left -= amount;
   }
+}
+
+/** Outside left-click drops the entire cursor stack; outside right-click drops one. */
+export async function discardCursorConfirmed(bot: Bot, count: number, ctx: SkillContext): Promise<number> {
+  checkAbort(ctx);
+  assertInventoryClicksReady(bot);
+  const win = current(bot), cursor = win.selectedItem;
+  if (!cursor || !Number.isSafeInteger(count) || count < 1 || count > cursor.count)
+    throw new SkillBlocked('光标没有指定数量的物品，未丢弃');
+  const initial = { ...cursor };
+  for (let discarded = 0; discarded < count;) {
+    checkAbort(ctx);
+    same(bot, win);
+    const before = { ...initial, count: initial.count - discarded };
+    if (organizationSlotState(win.selectedItem) !== organizationSlotState(before))
+      throw new SkillBlocked('光标物品已变化，剩余未操作');
+    assertAuthoritativeInventoryCursor(bot, win, before);
+    const dropAll = count - discarded === before.count;
+    const after = dropAll ? null : { ...before, count: before.count - 1 };
+    await clickInventoryConfirmed(bot, -999, dropAll ? 0 : 1, 0, win, () => {
+      same(bot, win);
+      checkAbort(ctx);
+      assertAuthoritativeInventoryCursor(bot, win, before);
+      if (organizationSlotState(win.selectedItem) !== organizationSlotState(after))
+        throw new SkillBlocked('派发前光标预测不符，未继续丢弃');
+    });
+    discarded += dropAll ? before.count : 1;
+  }
+  return win.selectedItem?.count ?? 0;
 }
