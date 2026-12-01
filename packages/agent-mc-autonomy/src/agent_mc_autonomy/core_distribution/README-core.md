@@ -3,11 +3,13 @@
 Minecraft execution plugin authored and maintained by jcs130.
 Source: https://github.com/jcs130/minecraft-ai-friend, package `agent-mc-world`.
 
-`build.py` archives the exact source commit in `source.json` and calls the core's
-official `pnpm build:engine`. No source patch, replacement compiler, rewritten
-manifest or copied game implementation is used. Build/type receipts, entry shims
-and archive hashes are pinned for installation. This local build is not an npm
-release. N.E.K.O's backend scripts only re-export these shared tools.
+`source.json` pins the engine-only archive of the public
+[preview.203 GitHub release](https://github.com/jcs130/minecraft-ai-friend/releases/tag/agent-mc-world-v0.5.7-rc.160-preview.203).
+The companion npm lock installs that local file. The installer checks the archive,
+build and type receipts, entry shims and files listed by the receipts. For source
+rebuilds, `build.py` exports the pinned commit and calls the core's
+`pnpm build:engine`. The rebuilt archive must match the release pin to pass
+installation.
 
 The public SDK/MCP expose the Mineflayer body, validated actions, facts, events,
 execution receipts, tactics, game memory and cancellation. The caller owns

@@ -906,16 +906,22 @@ official OpenAI/Google flows, with optional OS credential storage and rotating
 token refresh; Google ADC is also optional. Nothing signs in or calls a model
 automatically. See [configuration, parameter and OAuth guide](docs/model-providers.md).
 
-For the shared body 0.5.1 pinned to `95d356cb45ff7f09098ec9d8dcad02f67003731d`, this repository owns explicit source-pin
-and installation tooling around the canonical `agent-mc-world` build:
-`python -m agent_mc_autonomy.core_distribution.build --checkout <repo> --destination <empty-dir>`;
-then `python -m agent_mc_autonomy.core_distribution.install --destination <runtime-dir> --archive <tgz>`.
-These commands never run implicitly. The builder invokes the core's official
-`build:engine` without a patch or a second compiler. Prepare pnpm 11.5.0 dependencies
-in its cache first; the source build is offline. Installation verifies the archive,
-the pinned build/type receipts, entry shims and every listed file. Use `--offline`
-on the installer when npm dependencies are cached. Existing running installations
-are not migrated or replaced automatically.
+The pinned installer uses the engine-only
+[preview.203 release archive](https://github.com/jcs130/minecraft-ai-friend/releases/tag/agent-mc-world-v0.5.7-rc.160-preview.203).
+With Node.js 22+ and npm, pass the release `.tgz` and a fresh runtime directory:
+
+```sh
+python -m agent_mc_autonomy.core_distribution.install --destination ./mc-runtime --archive ./agent-mc-world-0.5.7-rc.160-preview.203.tgz
+python -m agent_mc_autonomy.core_distribution.check_disconnected --directory ./mc-runtime
+```
+
+Installation checks the archive, the pinned build and type receipts, entry shims
+and every listed file. Use `--offline` when npm dependencies are cached. The MCP
+check uses a disconnected client and temporary state.
+
+For hosts that already own a connected body and a model slot, see the
+[MinecraftTaskWorker host example](docs/minecraft-task-worker.md) for goal
+lifecycle and original action receipt lookup.
 
 ### Game memory
 

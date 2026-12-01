@@ -1,22 +1,22 @@
 {
   "repository": "https://github.com/jcs130/minecraft-ai-friend",
-  "source_revision": "e0b91b1d5fa800b4bea99958876336b398882dc4",
+  "source_revision": "fe2a50f4a1700b95974635764339f3b06f1ea129",
   "source_path": "packages/agent-mc-world",
   "name": "agent-mc-world",
-  "version": "0.5.7-rc.160-preview.119",
-  "archive": "agent-mc-world-0.5.7-rc.160-preview.119.tgz",
-  "sha256": "c0eeba7bd5f988a91eb9ae89f5af4233272a45a2b5eba1b9c4d97cbbb2a810c7",
+  "version": "0.5.7-rc.160-preview.203",
+  "archive": "agent-mc-world-0.5.7-rc.160-preview.203.tgz",
+  "sha256": "003fddf364129ce911bcf6b64addd1a57425f3a171b009ba9579c0dea0253642",
   "build_profile": "canonical-engine-only",
-  "upstream_release": false,
+  "upstream_release": true,
   "minecraft_version": "1.21.1",
   "viewer_assets": null,
   "verification": {
-    "package.json": "8eed4c17e515c7c7492ebfdc19fbcc18609ed46f9f9c1dfd5dce0bd9e4065405",
-    "dist/build.json": "41b90cf37eb6cea30da4d2431620bdb2c2471b76780c943ea3245c9b5e0b2598",
-    "dist/types/manifest.json": "0feb94601b01cf7710d0743b88442687fe38a0a57223014006fd91531c8e17c3",
-    "bin/minecraft-agent-mcp.mjs": "1508f8ccd65f176b5d14999d57d4e61103beda106070e152e693380c75a701f7",
-    "bin/minecraft-agent-client.mjs": "49384a0a96b3509a6a9afc42d00953752deb41a946efd5e2db46e1de43d5c8d8",
-    "bin/minecraft-agent-knowledge.mjs": "ad4ff2e683d4a8f91ff823cb17e88060e61a0326e306421327d8f0653a289270"
+    "package.json": "8380faee63ddc5906dff4024349dadf93c0da884271edeebbdb6bb0466afe6f2",
+    "dist/build.json": "29b491b93118ab81bda859ddc13d7b15f1cf527856a9989cfa856e57e6f18a2f",
+    "dist/types/manifest.json": "db6ca5b654068441a05771484e7804a26d409032734402805e305d827d168713",
+    "bin/minecraft-agent-mcp.mjs": "161d2ebcc11726d655e2c204f412553bcc8ed6df6b7d20c2c6fcb82bf30760a8",
+    "bin/minecraft-agent-client.mjs": "7cf81abccdcef5ad0aaf59340b233c3b5d398160e1c3d829a36fc25bfcbfb1bc",
+    "bin/minecraft-agent-knowledge.mjs": "a67d8c4fa1221e9035e463e959cca36648c956e578b9a264e4618a00a4daa86b"
   },
   "external_viewer": {
     "repository": "https://github.com/jcs130/mc-visual-console",
