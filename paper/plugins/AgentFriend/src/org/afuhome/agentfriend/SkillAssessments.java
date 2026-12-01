@@ -588,6 +588,10 @@ final class SkillAssessments implements Listener {
         JsonObject out=standing(p);Run r=observed(p);
         if(r!=null){out.addProperty("examId",r.definition.id());out.addProperty("runId",r.id.toString());out.addProperty("state",r.state);out.addProperty("reason",r.reason);out.addProperty("nextAction",next(r));
             out.addProperty("startedAt",r.started);out.addProperty("expiresAt",r.expires);
+            JsonArray practice=new JsonArray(),missingPractice=new JsonArray();
+            r.proofs.keySet().stream().sorted().forEach(practice::add);
+            r.definition.proofs().stream().filter(proof->!r.proofs.has(proof)).sorted().forEach(missingPractice::add);
+            out.add("practiceProofs",practice);out.add("missingPracticeProofs",missingPractice);
             out.addProperty("nextCommand",safeNextCommand(r));
             if(shelter(r.definition))merge(out,resultSnapshot(p,r));
             out.addProperty("purpose",r.grade==null?"certificate":"promotion");

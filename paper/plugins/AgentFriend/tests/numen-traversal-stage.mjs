@@ -8,7 +8,7 @@ import { hostedBootstrapClient } from '../../../integrations/numen-hosting/src/b
 import { scopedMcpSessions } from '../../../integrations/numen-hosting/src/mcp-session.mjs';
 
 // Use a fresh synthetic role for each run. Its fixture owner needs command(mycli).
-const [fixtureFile, output] = process.argv.slice(2);
+const [fixtureFile, output, mode] = process.argv.slice(2);
 const fixture = JSON.parse(await readFile(fixtureFile, 'utf8'));
 const lab = resolve(fixture.lab);
 const properties = join(lab, 'server.properties');
@@ -108,7 +108,21 @@ try {
   const ladderPose = await pose();
   const ladderPosition = /\[57\.\d+d,\s*(\d+\.\d+)d,\s*50\.\d+d\]/.exec(ladderPose);
   assert(ladderPosition && Number(ladderPosition[1]) >= 84.5, ladderPose);
-  await writeFile(output, JSON.stringify({ afterDoor, last, doorPose, ladderPose }, null, 2));
+  let near = null;
+  if (mode === 'walk-only') {
+    await rc(`minecraft:tp ${role.name} 50.5 81 48.5`);
+    const result = await lua('return numen_hosted.move.walk_only({x=57,y=81,z=48},2)');
+    const nearPose = await pose();
+    const match = /\[(\d+\.\d+)d,\s*(\d+\.\d+)d,\s*(\d+\.\d+)d\]/.exec(nearPose);
+    assert(match, nearPose);
+    const [x, y, z] = match.slice(1).map(value => Math.floor(Number(value)));
+    assert((x-57)**2+(y-81)**2+(z-48)**2<=4, nearPose);
+    const log = await readFile(join(lab,'logs/latest.log'),'utf8');
+    assert(log.split(/\r?\n/).some(line => line.includes(role.name) && line.includes('at(57,81,48)') &&
+      /dig=false place=false/.test(line)), 'Native walk-only route did not confirm disabled edits');
+    near = { nearPose, nativeId: result.id, radius: 2, terrainEditsDisabled: true };
+  }
+  await writeFile(output, JSON.stringify({ afterDoor, last, doorPose, ladderPose, near }, null, 2));
   assert.deepEqual(afterDoor, { door_passage: true, ladder_ascent: false });
   assert.deepEqual(last, { door_passage: true, ladder_ascent: true });
 } finally {
