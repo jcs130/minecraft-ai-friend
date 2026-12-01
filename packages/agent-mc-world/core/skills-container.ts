@@ -25,13 +25,14 @@ import { type SkillCall } from './skills.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarget } from './item-pick.ts';
 import {
   AUTO_CONTAINER_OPEN_LIMIT, clearStorageMenu, clearStorageWriteFailure, containerStacks,
-  findContainers, furnaceDoneAt, noContainerNearby, openNearbyContainer,
+  findContainers, furnaceDoneAt, noContainerNearby, openContainerBlock, openNearbyContainer,
   openWindowGuarded, orderForStow, orderForTake, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
   rememberStorageAccessFailure, rememberStorageWriteFailure, slotStack, smeltPerItemMs,
   BREW_BOTTLE_SLOTS, BREW_FUEL_SLOT, BREW_INPUT_SLOT, BREW_PROP_FUEL, BREW_PROP_TIME,
   brewStandText, potionText, windowProp, WINDOW_SETTLE_MS,
   type GenericWindow,
 } from './containers.ts';
+import { StorageOpenError } from './storage-window.ts';
 import { contentsText, zhErrorText } from './receipt.ts';
 import { ShowPacer } from './show.ts';
 import { type Anchor, type Cell } from './geometry.ts';
@@ -563,7 +564,7 @@ async function stowIntoOne(
     if (err instanceof Aborted || err instanceof ContainerWaterApproachBlocked
       || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
     const why = zhErrorText((err as Error).message);
-    rememberStorageAccessFailure(bot, target, why);
+    if (!(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
     throw new SkillBlocked(`${where}打不开:${why}`);
   }
   const menu = selectionMenuTitle(chest.title);
@@ -750,6 +751,7 @@ export async function skillStow(
   const want = Math.min(count, invCount(bot, pred));
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   const ordered = call.at === undefined ? orderForStow(found, ctx, bot, item) : found;
+  if (!ordered.length) throw new SkillBlocked('候选箱子最近未能打开，内容未知；稍后再试或用 stow.at 指定需要核对的箱子');
   const lines: Array<{ ok: boolean; text: string }> = [];
   const opened: Cell[] = [];
   let waterBlocked: ContainerWaterApproachBlocked | null = null;
@@ -1234,7 +1236,7 @@ export async function takeFromChestAt(
   await show.openGap();
   let chest: Awaited<ReturnType<Bot['openContainer']>>;
   try {
-    chest = await openWindowGuarded(bot, ctx, () => bot.openContainer(block));
+    chest = await openContainerBlock(bot, block, ctx);
   } catch (err) {
     if (err instanceof Aborted || err instanceof SkillBlocked) throw err;
     throw new SkillBlocked(`打不开 ${where}: ${zhErrorText((err as Error).message)}`);
@@ -1493,6 +1495,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   const ordered: Array<(typeof found)[number] & { entity?: BotEntity }> = [
     ...orderForTake(found, ctx, bot, item), ...carts,
   ];
+  if (ordered.length === 0) throw new SkillBlocked('附近容器暂不适合自动开箱；内容未知，可换箱或指明一格复查');
   const notes: string[] = [];
   let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let got = 0;
@@ -1520,7 +1523,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         break;
       }
       const why = zhErrorText((err as Error).message);
-      rememberStorageAccessFailure(bot, target, why);
+      if (!(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
       notes.push(`${at} 打不开:${why}`);
       continue;
     }

@@ -2,6 +2,7 @@ import type { Bot } from 'mineflayer';
 
 export interface InventoryDecodeFailure {
   packet: 'window_items' | 'set_slot' | 'set_cursor_item' | 'set_player_inventory';
+  windowId?: number;
   bytes: number;
   at: number;
   error: string;
@@ -51,7 +52,7 @@ export function installInventoryWireGuard(bot: Bot, failed: (failure: InventoryD
         }
         return result;
       } catch(error) {
-        if (relevant) failed({packet, bytes:bytes.length, at:Date.now(),
+        if (relevant) failed({packet, windowId, bytes:bytes.length, at:Date.now(),
           error:error instanceof Error ? error.name : 'DecodeError'});
         throw error; // Preserve upstream handling, including silent PartialReadError drops.
       }

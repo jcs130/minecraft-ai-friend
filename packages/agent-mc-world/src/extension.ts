@@ -8,6 +8,9 @@ export { sendChat, type ChatDispatch } from '../core/executor.ts';
 export { MINECRAFT_CHAT_TOOL } from './contracts/communication.ts';
 export type { InventoryArrivalMatcher } from '../core/command-inventory-arrival.ts';
 export { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
+export { installBorrowedCraftTransactions, type BorrowedCraftOperation, type BorrowedCraftOptions } from '../core/mineflayer-fixes.ts';
+export { canonicalStorageTargetKey, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
+export { assertStorageDigAllowed, isStorageBlock, storageRemovalDropNote, withStorageRemoval } from '../core/storage-removal.ts';
 export type { ChatDeliveryReceipt, ChatDeliveryRejection, ChatAudienceEvidence } from './contracts/chat-delivery.ts';
 export { publishViewerCastCommand, observeViewerCastCommands } from '../core/command-events.ts';
 export { BREAK_ACL_CHANNEL } from '../core/break-permissions.ts';
@@ -51,6 +54,7 @@ export { WorldOperationLearning } from './client/world-learning.ts';
 export * from './client/world-storage.ts';
 export { GoalCheckpointBook, createGoalCheckpoint, restoreGoalCheckpoint,
   type GoalCheckpoint, type GoalCheckpointScope } from '../core/goal-checkpoint.ts';
+export { BlueprintRetryBook, type BlueprintRetryScene, type BlueprintRetryEvidence } from '../core/blueprint-retry.ts';
 export * from './client/world-namespace.ts';
 export { MethodLibrary, METHOD_LIBRARY_SCHEMA, type MethodReview } from '../core/method-library.ts';
 export { TOOL_HELP_TOOL, readToolHelp, createToolHelpTool, withToolHelp, mapToolRecovery } from './client/tool-help.ts';

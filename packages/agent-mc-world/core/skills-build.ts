@@ -38,6 +38,7 @@ import {
   blockIdOf, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
 } from './blueprint.ts';
 import { blueprintCompanionConflictText } from './blueprint-submission.ts';
+import { BlueprintRetryBook } from './blueprint-retry.ts';
 import { skillExcavate } from './skills-dig.ts';
 import { findBorrowedWaterlineSupport } from './water-observation.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
@@ -494,6 +495,7 @@ export const BLUEPRINT_READBACK_CAP = 4096;
 export const BLUEPRINT_MAP_ROWS = 40;
 /** 连着这么多步没推进就提前收工:再往下多半是同一处障碍,空转的每一步都是钱 */
 export const BLUEPRINT_FAIL_STREAK = 5;
+const blueprintRetries = new BlueprintRetryBook();
 /** 清场受阻时最多把几段 excavate 回执并进现场;再多是常驻上下文开销 */
 export const CLEAR_NOTE_CAP = 4;
 
@@ -1132,6 +1134,21 @@ export async function skillBuildBlueprint(
     ].filter(Boolean).join('\n');
   }
 
+  const versionId = site.versionId;
+  const retryScene = () => versionId ? blueprintRetries.capture(bot, {
+    scope: JSON.stringify(ctx.search?.scope()),
+    key: site.key,
+    versionId,
+    anchor,
+    limit,
+    mode: JSON.stringify([Boolean(call.confirm), Boolean(call.skipConflicts), ctx.policy?.get(), desk.retryResourceState?.()]),
+    steps: todo.slice(0, BLUEPRINT_FAIL_STREAK),
+    stock: carriedTally(bot),
+  }) : null;
+  const before = cleared === 0 ? retryScene() : null;
+  const previous = blueprintRetries.previous(bot, before);
+  if (previous) throw new SkillBlocked('蓝图这段的现场和材料都没有变化；等条件变化再试。', [previous]);
+
   let placed = 0;
   /** 这一趟做成的是哪几步(索引);回执要点名,不然 placed 与 cursor 两个数读起来自相矛盾 */
   const placedSteps: number[] = [];
@@ -1220,6 +1237,9 @@ export async function skillBuildBlueprint(
 
   // 回收放在回读之后:回读量的是施工结果,垫脚不该混进那一笔
   const reclaimed = await reclaimSiteScaffold(bot, ctx);
+  if (before && placed === 0 && failures.length > 0) {
+    blueprintRetries.remember(bot, before, retryScene(), failures[0]!.text);
+  }
 
   const progress = blueprintProgress(site.plan.steps, cursor);
   const stillMissing = blueprintBillText(

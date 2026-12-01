@@ -8,6 +8,7 @@ type Window = NonNullable<Bot['currentWindow']>;
 interface WindowSyncState {
   confirmed: boolean;
   observed: WeakMap<Window, Set<number>>;
+  decodeListeners: Set<(failure: InventoryDecodeFailure) => void>;
   decodeFailure?: InventoryDecodeFailure;
 }
 const syncStates = new WeakMap<Bot, WindowSyncState>();
@@ -31,6 +32,14 @@ export function inventoryReadConfirmed(bot: Bot): boolean {
   return inventoryReadState(bot).phase === 'ready';
 }
 
+/** Undefined means no native inventory wire monitor is installed for this body. */
+export function observeInventoryDecodeFailure(bot: Bot, listener: (failure: InventoryDecodeFailure) => void): (() => void) | undefined {
+  const state = syncStates.get(bot);
+  if (!state) return undefined;
+  state.decodeListeners.add(listener);
+  return () => { state.decodeListeners.delete(listener); };
+}
+
 export function narrateInventorySync(state?: InventoryReadState): string {
   switch (state?.phase) {
     case 'decode_failed': return `服务器背包数据包解析失败，当前物品清单未确认。${state.reason ? `诊断：${state.reason}。` : ''}这不是空背包或普通等待；需修正协议解析并收到新的完整背包数据。不要反复查包、重放存取或凭旧清单合成，其他无需物品的活动仍可继续。`;
@@ -48,12 +57,13 @@ export function narrateInventorySync(state?: InventoryReadState): string {
  */
 export function installInventoryWindowSyncGuard(bot: Bot, diag?: MinecraftLog): void {
   if (syncStates.has(bot) || typeof bot.closeWindow !== 'function' || !bot.inventory?.slots) return;
-  const state: WindowSyncState = { confirmed: true, observed: new WeakMap() };
+  const state: WindowSyncState = { confirmed: true, observed: new WeakMap(), decodeListeners: new Set() };
   syncStates.set(bot, state);
   installInventoryWireGuard(bot, failure => {
     state.decodeFailure = failure;
     diag?.write({ lane: 'inventory', event: 'decode-failed', level: 'warn',
       msg: '原生背包包解析失败，保留旧数据但不再作为当前清单；等待修复后完整同步', data: {...failure} });
+    for (const listener of state.decodeListeners) listener(failure);
   });
   const seenFor = (window: Window): Set<number> => {
     let seen = state.observed.get(window);
@@ -95,10 +105,35 @@ export function installInventoryWindowSyncGuard(bot: Bot, diag?: MinecraftLog): 
     write(name: string, packet: { windowId?: number }): void;
   };
   const emit = client.emit.bind(client);
+  // Mineflayer uses a dynamic event name here, which its public BotEvents omits.
+  const dynamicBotEvents = bot as unknown as {
+    listeners(event: string): Array<(...args: unknown[]) => void>;
+    removeListener(event: string, listener: (...args: unknown[]) => void): void;
+  };
+  const pendingWindowItems = new WeakMap<Window, { event: string; listeners: ReturnType<typeof dynamicBotEvents.listeners> }>();
+  const windowItemsRegistrations = (id: number) => dynamicBotEvents.listeners(`setWindowItems:${id}`);
+  const forgetPendingWindow = (window: Window): void => {
+    const pending = pendingWindowItems.get(window);
+    if (!pending) return;
+    for (const listener of pending.listeners) dynamicBotEvents.removeListener(pending.event, listener);
+    pendingWindowItems.delete(window);
+  };
   client.emit = (name, ...args): boolean => {
     const packet = args[0];
     const window = bot.currentWindow;
-    if (name === 'open_window' || name === 'open_horse_window') state.confirmed = false;
+    if (name === 'open_window' || name === 'open_horse_window') {
+      state.confirmed = false;
+      if (window) forgetPendingWindow(window);
+      const id = packet.windowId;
+      const before = Number.isSafeInteger(id) ? new Set(windowItemsRegistrations(id)) : null;
+      const result = emit(name, ...args);
+      const current = bot.currentWindow;
+      if (before && current && current.id === id) {
+        const listeners = windowItemsRegistrations(id).filter(listener => !before.has(listener));
+        if (listeners.length) pendingWindowItems.set(current, { event: `setWindowItems:${id}`, listeners });
+      }
+      return result;
+    }
     if (name === 'window_items' && packet.windowId !== 0 && packet.windowId !== window?.id) {
       // Native Mineflayer otherwise caches a closed window's late packet and
       // reuses it as the initial contents when that numeric ID is opened again.
@@ -126,6 +161,7 @@ export function installInventoryWindowSyncGuard(bot: Bot, diag?: MinecraftLog): 
       // A server-driven close bypasses bot.closeWindow and native copyInventory.
       copyObserved(window);
       state.confirmed = complete(window);
+      forgetPendingWindow(window);
     }
     const result = emit(name, ...args);
     if (name === 'window_items' && packet.windowId === 0 && state.confirmed && bot.currentWindow === window && window) {
@@ -147,7 +183,10 @@ export function installInventoryWindowSyncGuard(bot: Bot, diag?: MinecraftLog): 
   client.write = (name, packet): void => {
     // Also covers window.close(), whose native closure bypasses bot.closeWindow.
     const window = bot.currentWindow;
-    if (name === 'close_window' && window && window.id === packet.windowId) preserveMissing(window);
+    if (name === 'close_window' && window && window.id === packet.windowId) {
+      preserveMissing(window);
+      forgetPendingWindow(window);
+    }
     write(name, packet);
   };
 }

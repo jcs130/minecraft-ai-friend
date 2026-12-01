@@ -20,6 +20,24 @@ function voxel(r: ReturnType<typeof rig>, input: Record<string,unknown>) {
   return data;
 }
 describe('real bounded world reads (no mocked visibility)', () => {
+  it('keeps the opted-in visible voxel text under the smaller budget with a continuation', () => {
+    const r = rig();
+    r.bot.blockAt = (p: Vec3) => ({
+      name: 'glass', stateId: 1, shapes: [],
+      getProperties: () => ({ payload: p.toString() + 'a'.repeat(140) }),
+    }) as never;
+    const args = { mode: 'voxels', format: 'visible', bounds: [-10, 0, -10, 10, 4, 10] };
+    const parsed = parseSpatialObservation(args);
+    if ('error' in parsed) throw new Error(parsed.error);
+    const data = observeSpatial(r.bot as never, parsed, { maxTextChars: 7_000 });
+    if (data.kind !== 'voxels') throw new Error('not voxels');
+    expect(JSON.stringify(data).length).toBeLessThanOrEqual(7_000);
+    expect(data.returned_count).toBeGreaterThan(0);
+    expect(data.returned_count).toBeLessThan(data.requested_count);
+    expect(data.partial_reason).toContain('text_budget');
+    expect(data.next_cursor).not.toBeNull();
+    expect(parseSpatialObservation(data.next_safe_read!)).not.toHaveProperty('error');
+  });
   it('returns actual partial data on the first 2205-cell request, with consistent coverage and no automatic read of the remainder', async () => {
     const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
     r.set(-8,64,-8,'glass');
