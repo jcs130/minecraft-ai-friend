@@ -21,6 +21,12 @@ const sources = ['core', 'src/decisions', 'src/motor', 'src/learning', 'src/clie
   'src/appearance.ts', 'src/skinsrestorer.ts', 'src/proximity-voice.ts', 'src/simple-voice-chat.ts', 'src/index.ts', 'src/context.ts', 'src/observations.ts', 'src/extension.ts', 'src/tactics.ts', 'src/server-tools.ts', 'src/equipment-access.ts', 'src/chat-provenance.ts', 'src/collect-contract.ts', 'src/mounted-look.ts', 'src/vehicle-state.ts',
   'src/railway.ts', 'src/blueprint-railway.ts', 'bridges/performance', 'bridges/harness2/worker.py', 'bridges/harness2/requirements.txt', 'training/worker.ts'];
 const inputs = [];
+const joinAssets = join(root, 'core', 'viewer-server-join-client');
+const joinSource = JSON.parse(await readFile(join(joinAssets, 'source.json'), 'utf8'));
+for (const name of ['index.js', 'style.css']) {
+  if (digest(await readFile(join(joinAssets, name))) !== joinSource.files[name]?.sha256)
+    throw Error(`VIEWER_SERVER_JOIN_SOURCE_HASH_MISMATCH: ${name}`);
+}
 for (const source of sources) {
   const path = join(root, source);
   inputs.push(...(source.includes('.') ? [path] : await walk(path)));

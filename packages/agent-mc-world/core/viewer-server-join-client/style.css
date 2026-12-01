@@ -1,0 +1,5 @@
+#viewer-server-join{position:fixed;top:14px;right:14px;z-index:9;display:grid;gap:2px;box-sizing:border-box;max-width:calc(100vw - 28px);padding:6px 10px;border:1px solid #92b5ad55;border-radius:7px;background:#101c23eb;color:#eef9f4;font:12px/1.3 system-ui;overflow-wrap:anywhere}
+#viewer-server-join[hidden],body[data-viewer-clean=true] #viewer-server-join{display:none!important}
+#viewer-server-join span{color:#b6d4ca}
+#viewer-server-join code{font:650 14px/1.3 ui-monospace,monospace;user-select:text}
+.viewer-rail>#viewer-server-join{padding:6px 9px}

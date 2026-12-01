@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/jcs130/mc-visual-console",
+  "commit": "2216c031d3782c73eb52752b89045907e62be56d",
+  "files": {
+    "index.js": {
+      "source": "packages/modern-viewer/renderer-src/src/viewer-server-join.js",
+      "sha256": "6eff21c7d461b633ee82007908f01ff7936df764b6436c36a6e34e9a909d20f9"
+    },
+    "style.css": {
+      "source": "packages/modern-viewer/renderer-src/src/viewer-server-join.css",
+      "sha256": "1139cffe6fffbe316091e96c15287772de699bdcab7ec2c9b5662d8d982baac2"
+    }
+  }
+}

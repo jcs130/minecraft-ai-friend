@@ -1,4 +1,5 @@
 import { onConnectionEnd } from './connection-end.ts';
+import { viewerServerJoin, type ViewerServerJoin } from './viewer-server-join.ts';
 import { declareDecodedChannels } from './decoded-channels.ts';
 import { createViewerHeadTextures } from './viewer-head-textures.mjs';
 import { viewerVersionRegistry, viewerVersionCss, selectViewerAssets, viewerVersionTexture, type ViewerAssetSelection } from './viewer-version.mjs';
@@ -182,6 +183,8 @@ export interface ModernViewerOptions {
   fallbackAssetsDir?: string;
   speakerName?: string;
   speechSourceId?: string;
+  /** Current connection's explicitly shareable join information. */
+  serverJoin?: () => ViewerServerJoin | null;
   relay?: ViewerRelay;
   remoteTextures?: boolean;
   localPlayerSkin?: LocalPlayerSkin | null;
@@ -555,6 +558,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   if (!browserBundle) throw new Error(`modern viewer: ${assetVersion} 资源不完整 ${root}`);
   const serveBrowserBundle = createViewerScript(browserBundle);
   const serveRegistryScript = createViewerScript(viewerRuntimeScript(await viewerRuntimeRegistry(bot.version,require),selected));
+  const joinBadge = options.serverJoin ? {
+    script: createViewerScript(await readFile(new URL('./viewer-server-join-client/index.js', import.meta.url))),
+    style: await readFile(new URL('./viewer-server-join-client/style.css', import.meta.url)),
+  } : null;
   const compatibleMesher=selected.mode==='compatible'
     ? 'importScripts("/viewer-runtime.js");\n'+await readFile(path.join(root,'public','mesher.js'),'utf8') : null;
   const { TradeItem, biomes: vanillaBiomes, plainsBiomeId } = viewerVersionRegistry(bot.version,
@@ -856,7 +863,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         const document = photo ? await viewerPhotoPage(root, viewMode) : await viewerPageHtml(root, viewMode, PAGE,
           '<iframe class="corti-speech-bubble" id="corti-speech-bubble" title="主播语音气泡" aria-label="主播语音气泡" hidden></iframe>',
           '<script src="/speech-bubble.js" defer></script><script src="/viewer-hud-compat.js" defer></script><script src="/server-screen.js" defer></script>');
-        const page=document.replace(/<head\b[^>]*>/i,'$&<script src="/viewer-runtime.js"></script>');
+        const joinAssets = joinBadge && !photo && query.get('clean') !== '1' && query.get('photo') !== '1'
+          ? '<link rel="stylesheet" href="/viewer-server-join.css"><script src="/viewer-server-join.js" defer></script>' : '';
+        const page=document.replace(/<head\b[^>]*>/i,'$&<script src="/viewer-runtime.js"></script>'+joinAssets);
         const readyScript = photo ? page.match(/<script>([\s\S]*?)<\/script>/)?.[1] : undefined;
         const scriptPolicy = "'self' 'unsafe-eval'" + (readyScript
           ? ` 'sha256-${createHash('sha256').update(readyScript).digest('base64')}'` : '');
@@ -890,6 +899,13 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (pathname === '/viewer-runtime.js') {
         await serveRegistryScript(res, req.headers['accept-encoding']); return;
       }
+      if (joinBadge && pathname === '/viewer-server-join.js') {
+        await joinBadge.script(res, req.headers['accept-encoding']); return;
+      }
+      if (joinBadge && pathname === '/viewer-server-join.css') {
+        res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        res.end(joinBadge.style); return;
+      }
       if (await speechRelay?.handle(req, res, pathname)) return;
       if (pathname === '/speech-source') {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -900,8 +916,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.end(JSON.stringify(readServerDisplay(bot))); return;
       }
       if (pathname === '/healthz') {
+        const join = closed ? null : options.serverJoin?.();
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: !closed, version: bot.version, resources, ...sessionSlots.status(), content: content?.stats() ?? null,
+          serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
           appearance: appearance ? { states: appearance.snapshot().length } : null })); return;
       }
       if (pathname === '/capture-lease') {

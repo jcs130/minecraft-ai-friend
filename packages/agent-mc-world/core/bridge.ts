@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { attachConnectedViewer } from './viewer-attachment.ts';
+import { configuredViewerServerJoin, hasPrivateViewerServerPeer } from './viewer-server-join.ts';
 import { installDeathLifecycle } from './death-lifecycle.ts';
 import { declareDecodedChannels } from './decoded-channels.ts';
 import { installConfigurationPhaseGuard, configurationTransportReady } from './configuration-round.ts';
@@ -158,6 +159,8 @@ export interface BridgeOptions {
   viewerAssetsDir?: string;
   viewerSpeakerName?: string;
   viewerSpeechSourceId?: string;
+  viewerServerAddress?: string;
+  viewerServerTitle?: string;
   performanceBridge?: import('./relay-port.ts').RelayConfiguration;
   remoteTextures?: boolean;
   localPlayerSkin?: () => import('./viewer-local-skin.ts').LocalPlayerSkin | null;
@@ -1518,11 +1521,17 @@ export class Bridge {
         if (modernAssets) {
           if (this.stopped || this._bot !== bot || this.generation !== gen || this.bagFor(gen).disposed) return;
           const startup = new AbortController();
+          const serverJoin = configuredViewerServerJoin(this.opts);
           const opening = attachConnectedViewer(bot, {
             signal: startup.signal, performanceBridge: this.opts.performanceBridge,
             remoteTextures: this.opts.remoteTextures, localPlayerSkin: this.opts.localPlayerSkin?.(),
             port, maxSessions: this.opts.viewerMaxSessions, assetsDir: modernAssets, speakerName: this.opts.viewerSpeakerName,
             speechSourceId: this.opts.viewerSpeechSourceId,
+            serverJoin: () => {
+              if (this.stopped || this._bot !== bot || this.generation !== gen || startup.signal.aborted || !this.connected) return null;
+              const socket = (bot._client as { socket?: { remoteAddress?: string } }).socket;
+              return !this.opts.viewerServerAddress && hasPrivateViewerServerPeer(socket?.remoteAddress) ? null : serverJoin;
+            },
             agentMana: () => this.agentMana, serverProtocol: this.viewerServerProtocol(),
           });
           let disposal: Promise<void> | undefined;
