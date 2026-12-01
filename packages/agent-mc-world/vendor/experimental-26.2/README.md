@@ -21,7 +21,10 @@ agent-mc-world release.
 | minecraft-data wrapper + 26.2 overlay | PrismarineJS/node-minecraft-data `1cdd2d17` (3.119.0) with Cyverno/minecraft-data@pc26.2-data-fixes `6cff26d8` (PR #1344) | see `SOURCE-LOCK.json` | MIT per `minecraft-data/package.json` (`"license": "MIT"`). The local experimental copy did not include an upstream LICENSE file. |
 
 Official packaged defaults remain `mineflayer@4.39.0`, `minecraft-protocol@1.68.0`,
-and `minecraft-data@3.119.0`. prismarine-chunk 1.41.0 and prismarine-physics
-1.11.1 stay official; 26.2 is aliased onto the 26.1/1.18 implementations in
-`dependency-patches.ts` because map_chunk / update_light / block_change schemas
-match 26.1. Those GitHub forks were not vendored.
+and `minecraft-data@3.119.0`. The protocol 776 body uses the official
+prismarine-chunk 1.41.0 modern decoder with its 26.2 registry because the chunk,
+light and block update schemas match 26.1. Its prismarine-physics 1.11.1 adapter
+uses the 26.1 major feature-table key while keeping 26.2 data and version
+predicates. These two local plugin adaptations work when an SDK consumer has
+already imported the ordinary Mineflayer stack. The dependency implementations
+remain the official packages.

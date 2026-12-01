@@ -19,12 +19,16 @@ import net from 'node:net';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isIP } from 'node:net';
 import type { Bot, BotOptions } from 'mineflayer';
 import officialMineflayer from 'mineflayer';
-import { resolveMinecraftConnectEndpoint } from './connect-endpoint.ts';
+import { isUnusableResolvedAddress, resolveMinecraftConnectEndpoint, type ConnectEndpoint } from './connect-endpoint.ts';
 
 const requireFromHere = createRequire(import.meta.url);
+const requireFromMineflayer = createRequire(requireFromHere.resolve('mineflayer'));
+const requireFromCodec = createRequire(requireFromMineflayer.resolve('minecraft-protocol'));
+const requireFromRegistry = createRequire(requireFromMineflayer.resolve('prismarine-registry'));
+const codecData: typeof import('minecraft-data') = requireFromCodec('minecraft-data');
+const bodyData: typeof import('minecraft-data') = requireFromRegistry('minecraft-data');
 
 function resolveExperimentalVendorRoot(): string {
   let dir = dirname(fileURLToPath(import.meta.url));
@@ -54,7 +58,12 @@ export interface JavaProtocolStack {
   protocol?: number;
   mineflayer: { createBot: (options: BotOptions) => Bot };
   experimental: boolean;
+  /** The exact address measured by a status probe, retaining its handshake name. */
+  endpoint?: ConnectEndpoint;
 }
+
+type JavaStatus = { name?: string; protocol?: number };
+type JavaStatusTarget = { host: string; port: number; handshakeHost: string; timeoutMs?: number; signal?: AbortSignal };
 
 export interface StackResolutionOptions {
   requestedVersion: string;
@@ -62,12 +71,28 @@ export interface StackResolutionOptions {
   port: number;
   handshakeHost?: string;
   publicDnsFallback?: boolean;
+  pinnedAddresses?: readonly string[];
+  dohResolvers?: readonly string[];
+  connectTimeoutMs?: number;
+  signal?: AbortSignal;
   /** Test seam: skip network and return this ping result. */
-  ping?: () => Promise<{ name?: string; protocol?: number } | null>;
+  ping?: () => Promise<JavaStatus | null>;
   /** Test seam: replace only the TCP status ping inside the default auto probe (retries still apply). */
-  statusPing?: (options: { host: string; port: number; handshakeHost: string; timeoutMs?: number }) => Promise<{ name?: string; protocol?: number }>;
+  statusPing?: (options: JavaStatusTarget) => Promise<JavaStatus>;
   lookup?: import('./connect-endpoint.ts').EndpointLookup;
   fallbackLookups?: import('./connect-endpoint.ts').EndpointFallback[];
+}
+
+export class UnsupportedJavaProtocolError extends Error {
+  readonly code = 'MINECRAFT_JAVA_PROTOCOL_UNSUPPORTED';
+  readonly protocol: number | null;
+  constructor(protocol: number | null) {
+    super(protocol === null
+      ? 'Minecraft 状态响应没有可用的 Java 协议号，请检查服务器版本或设定明确的版本'
+      : `当前 Minecraft 客户端未验证 Java 协议 ${protocol}，请配置受支持的明确版本或更新核心`);
+    this.name = 'UnsupportedJavaProtocolError';
+    this.protocol = protocol;
+  }
 }
 
 let dataHookInstalled = false;
@@ -85,18 +110,11 @@ export function isJava26_2Version(version: string | number | undefined | null): 
   return /(?:^|[^\d])26\.2(?:[^\d]|$)/.test(text) && !/1\.26\.2/.test(text);
 }
 
-function isLoopbackHost(host: string): boolean {
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.localhost');
-}
-
-/** Loopback plus RFC 2606 reserved names. Auto must not probe these, so unit fixtures stay offline. */
+/** Synthetic fixture and unspecified addresses keep the native auto fallback. */
 export function skipsAutoProtocolProbe(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/\.$/, '');
-  if (!h) return true;
-  if (isLoopbackHost(h)) return true;
-  if (isIP(h) === 4 && (h.startsWith('127.') || h === '0.0.0.0')) return true;
-  if (isIP(h) === 6 && (h === '::' || h === '::1')) return true;
-  if (h === 'test' || h === 'example' || h === 'invalid' || h === 'localhost') return true;
+  if (!h || h === '0.0.0.0' || h === '::') return true;
+  if (h === 'test' || h === 'example' || h === 'invalid') return true;
   if (h.endsWith('.test') || h.endsWith('.example') || h.endsWith('.invalid')) return true;
   if (h === 'example.com' || h === 'example.net' || h === 'example.org') return true;
   if (h.endsWith('.example.com') || h.endsWith('.example.net') || h.endsWith('.example.org')) return true;
@@ -169,6 +187,7 @@ function readVarInt(buf: Buffer, offset: number): { value: number; offset: numbe
   let n = 0, shift = 0, i = offset;
   while (i < buf.length) {
     const b = buf[i++];
+    if (shift === 28 && (b & 0xf0) !== 0) throw new Error('varint too long');
     n |= (b & 0x7f) << shift;
     if ((b & 0x80) === 0) return { value: n, offset: i };
     shift += 7;
@@ -178,31 +197,30 @@ function readVarInt(buf: Buffer, offset: number): { value: number; offset: numbe
 }
 
 /** Status ping that keeps handshake host separate from the TCP address. */
-export function pingJavaStatus(options: {
-  host: string;
-  port: number;
-  handshakeHost: string;
-  timeoutMs?: number;
-}): Promise<{ name?: string; protocol?: number }> {
-  const { host, port, handshakeHost, timeoutMs = 10_000 } = options;
+export function pingJavaStatus(options: JavaStatusTarget): Promise<JavaStatus> {
+  const { host, port, handshakeHost, timeoutMs = 10_000, signal } = options;
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const sock = net.connect({ host, port });
     let buf = Buffer.alloc(0);
     let settled = false;
-    const done = (err: Error | null, value?: { name?: string; protocol?: number }) => {
+    const done = (err: unknown, value?: JavaStatus) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       try { sock.destroy(); } catch { /* already closed */ }
       if (err) reject(err);
       else resolve(value!);
     };
+    const abort = () => done(signal?.reason ?? new Error('status ping cancelled'));
     const timer = setTimeout(() => done(new Error('status ping timeout')), timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
     sock.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
     sock.on('connect', () => {
       const handshake = frame(
         writeVarInt(0x00),
-        writeVarInt(JAVA_26_2_PROTOCOL),
+        writeVarInt(-1),
         writeString(handshakeHost),
         writeUShort(port),
         writeVarInt(1),
@@ -210,22 +228,23 @@ export function pingJavaStatus(options: {
       sock.write(Buffer.concat([handshake, frame(writeVarInt(0x00))]));
     });
     sock.on('data', (chunk) => {
-      buf = Buffer.concat([buf, chunk]);
-      if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === 'HTTP/') {
-        done(new Error('status ping received an HTTP response'));
-        return;
-      }
-      const len = readVarInt(buf, 0);
-      if (!len || buf.length < len.offset + len.value) return;
-      const id = readVarInt(buf, len.offset);
-      if (!id) return;
-      const strLen = readVarInt(buf, id.offset);
-      if (!strLen) return;
-      const end = strLen.offset + strLen.value;
-      if (buf.length < end) return;
       try {
-        const parsed = JSON.parse(buf.subarray(strLen.offset, end).toString('utf8')) as { version?: { name?: string; protocol?: number } };
-        done(null, { name: parsed.version?.name, protocol: parsed.version?.protocol });
+        if (buf.length + chunk.length > 65_536) throw new Error('status response too large');
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === 'HTTP/')
+          throw new Error('status ping received an HTTP response');
+        const len = readVarInt(buf, 0);
+        if (!len) return;
+        if (len.value <= 0 || len.value > 65_531) throw new Error('invalid status frame length');
+        const frameEnd = len.offset + len.value;
+        if (buf.length < frameEnd) return;
+        const payload = buf.subarray(len.offset, frameEnd);
+        const id = readVarInt(payload, 0);
+        const strLen = id && readVarInt(payload, id.offset);
+        if (id?.value !== 0 || !strLen || strLen.value < 0 || strLen.offset + strLen.value !== payload.length)
+          throw new Error('invalid status packet');
+        const parsed = JSON.parse(payload.subarray(strLen.offset).toString('utf8')) as { version?: JavaStatus } | null;
+        done(null, { name: parsed?.version?.name, protocol: parsed?.version?.protocol });
       } catch (err) {
         done(err instanceof Error ? err : new Error(String(err)));
       }
@@ -256,57 +275,86 @@ function experimentalStack(): JavaProtocolStack {
   };
 }
 
-/**
- * Choose the official or experimental 26.2 stack.
- * Explicit 26.2 uses the vendor tree immediately.
- * `auto` on a remote host pings first (handshake host preserved) and only then
- * loads the experimental tree. Loopback `auto` stays on the official stack so
- * existing fixtures do not hit the network.
- */
-export async function resolveJavaProtocolStack(options: StackResolutionOptions): Promise<JavaProtocolStack> {
-  const requested = options.requestedVersion || 'auto';
-  if (isJava26_2Version(requested)) return experimentalStack();
-  if (requested !== 'auto' && requested !== 'false') return officialStack(requested);
+export function pinnedJavaProtocolStack(requestedVersion: string): JavaProtocolStack {
+  if (requestedVersion === JAVA_26_2_VERSION || requestedVersion === String(JAVA_26_2_PROTOCOL)) return experimentalStack();
+  return officialStack(requestedVersion, codecData(requestedVersion)?.version.version);
+}
 
-  if (!options.ping && skipsAutoProtocolProbe(options.host)) {
+function supportedOfficialRelease(release: string, protocol: number): boolean {
+  if (!/^\d+\.\d+(?:\.\d+)?$/.test(release)) return false;
+  const codec = codecData(release);
+  const body = bodyData(release);
+  if (codec?.version.minecraftVersion !== release || codec.version.version !== protocol || !codec.protocol
+    || body?.version.minecraftVersion !== release || body.version.version !== protocol) return false;
+  const latest = officialMineflayer.latestSupportedVersion;
+  const latestProtocol = bodyData.versionsByMinecraftVersion.pc[latest]?.version;
+  return !body.version['<'](officialMineflayer.oldestSupportedVersion)
+    && (!body.version['>'](latest) || protocol === latestProtocol);
+}
+
+function stackFromStatus(status: JavaStatus | null): JavaProtocolStack {
+  const protocol = status?.protocol;
+  if (typeof protocol !== 'number' || !Number.isSafeInteger(protocol) || protocol <= 0)
+    throw new UnsupportedJavaProtocolError(null);
+  if (protocol === JAVA_26_2_PROTOCOL) return experimentalStack();
+  const advertised = typeof status?.name === 'string'
+    ? status.name.match(/(?<![\d.])\d+\.\d+(?:\.\d+)?(?![\d.])/g) : null;
+  if (advertised?.length === 1 && supportedOfficialRelease(advertised[0], protocol)) {
+    return officialStack(advertised[0], protocol);
+  }
+  // The library orders protocol aliases with its canonical release first.
+  const rows = codecData.postNettyVersionsByProtocolVersion.pc[protocol];
+  const release = (Array.isArray(rows) ? rows : []).map(row => row.minecraftVersion)
+    .find(version => supportedOfficialRelease(version, protocol));
+  if (!release) throw new UnsupportedJavaProtocolError(protocol);
+  return officialStack(release, protocol);
+}
+
+/** Select a supported Java wire implementation using an explicit pin or the configured host's status. */
+export async function resolveJavaProtocolStack(options: StackResolutionOptions): Promise<JavaProtocolStack> {
+  options.signal?.throwIfAborted();
+  const requested = options.requestedVersion.trim() || 'auto';
+  if (requested !== 'auto' && requested !== 'false') return pinnedJavaProtocolStack(requested);
+
+  if (options.ping) {
+    const status = await options.ping();
+    options.signal?.throwIfAborted();
+    return stackFromStatus(status);
+  }
+  if (!options.statusPing && skipsAutoProtocolProbe(options.host)) {
     return officialStack('auto');
   }
 
-  const ping = options.ping ?? (async () => {
-    const endpoint = await resolveMinecraftConnectEndpoint({
-      host: options.host,
-      port: options.port,
-      handshakeHost: options.handshakeHost,
-      publicDnsFallback: options.publicDnsFallback,
-      lookup: options.lookup,
-      fallbackLookups: options.fallbackLookups,
-    });
-    const target = {
-      host: endpoint.host,
-      port: endpoint.port,
-      handshakeHost: endpoint.fakeHost ?? options.handshakeHost ?? options.host,
-      timeoutMs: 15_000,
-    };
-    const attempts = 2;
-    let lastError: unknown;
-    for (let i = 0; i < attempts; i++) {
-      try {
-        const status = await (options.statusPing ?? pingJavaStatus)(target);
-        return { status, endpoint };
-      } catch (err) {
-        lastError = err;
-      }
+  const pinned = [...new Set(options.pinnedAddresses?.map(address => address.trim())
+    .filter(address => !isUnusableResolvedAddress(address)))];
+  const handshakeHost = options.handshakeHost ?? options.host;
+  let dnsEndpoint: ConnectEndpoint | undefined;
+  let endpoint: ConnectEndpoint | undefined;
+  const attempts = Math.max(2, pinned.length + 1);
+  const timeoutMs = Math.min(Math.max(options.connectTimeoutMs ?? 15_000, 1_000), 60_000);
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    options.signal?.throwIfAborted();
+    const address = pinned[i];
+    endpoint = address ? { host: address, port: options.port, source: 'pinned', fakeHost: handshakeHost }
+      : (dnsEndpoint ??= await resolveMinecraftConnectEndpoint(options));
+    options.signal?.throwIfAborted();
+    let status: JavaStatus;
+    try {
+      status = await (options.statusPing ?? pingJavaStatus)({
+        host: endpoint.host, port: endpoint.port, handshakeHost: endpoint.fakeHost ?? handshakeHost,
+        timeoutMs, signal: options.signal,
+      });
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      lastError = error;
+      continue;
     }
-    const reason = lastError instanceof Error ? lastError.message : String(lastError);
-    throw new Error(`status ping failed after ${attempts} attempts via ${endpoint.source ?? 'unknown'} ${endpoint.host}:${endpoint.port}: ${reason}`);
-  });
-
-  const result = await ping();
-  const status = result && 'status' in result ? result.status : result;
-  if (status && (status.protocol === JAVA_26_2_PROTOCOL || isJava26_2Version(status.name))) {
-    return experimentalStack();
+    options.signal?.throwIfAborted();
+    return { ...stackFromStatus(status), endpoint };
   }
-  return officialStack('auto', status?.protocol);
+  const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(`status ping failed after ${attempts} attempts via ${endpoint?.source ?? 'unknown'} ${endpoint?.host ?? options.host}:${endpoint?.port ?? options.port}: ${reason}`);
 }
 
 export const experimental26_2Info = {

@@ -20,7 +20,8 @@ function protectionWorld(bot: mineflayer.Bot): string {
  * 重连会替换 bot 实例，World 与执行器须通过 bridge.bot 取得当前实例。
  */
 import mineflayer from 'mineflayer';
-import { isJava26_2Version, loadExperimentalMineflayer, resolveJavaProtocolStack, skipsAutoProtocolProbe, type JavaProtocolStack } from './experimental-26.2.ts';
+import { pinnedJavaProtocolStack, resolveJavaProtocolStack, skipsAutoProtocolProbe,
+  UnsupportedJavaProtocolError, type JavaProtocolStack } from './experimental-26.2.ts';
 import { isIP } from 'node:net';
 import pathfinderPkg, { pathfinder, Movements } from 'mineflayer-pathfinder';
 
@@ -367,6 +368,7 @@ export class Bridge {
   protected started = false;
   protected stopped = false;
   protected reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private protocolProbe?: AbortController;
   protected reconnectAttempt = 0;
   protected lastError: Error | null = null;
   protected failure: string | null = null;
@@ -634,7 +636,7 @@ export class Bridge {
    * 服务器进入 running 时取消退避并立即重连；已连接或正在连接时不操作。
    */
   reconnectNow(reason: string): void {
-    if (this.stopped || this._bot !== null) return;
+    if (this.stopped || this._bot !== null || this.protocolProbe) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -662,24 +664,29 @@ export class Bridge {
     this.bagFor(gen);
     log.info(`minecraft 连接 ${host}:${port} as ${username} (${version})`);
     // 蓝图注册表按实际连接的版本走:写死 1.20.6 的话,1.21 上会拿旧表认方块状态与默认属性
-    if (protocolVersion(version) && setBlueprintMcVersion(version)) {
+    const requested = protocolVersion(version) || 'auto';
+    if (requested !== 'auto' && setBlueprintMcVersion(requested)) {
       log.info(`蓝图注册表版本已跟随连接版本:${version}(原默认 ${DEFAULT_BLUEPRINT_MC_VERSION})`);
     }
     const handshakeHost = this.opts.fakeHost || (isIP(host) === 0 && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' ? host : undefined);
     const publicDns = this.opts.publicDnsFallback !== false && isIP(host) === 0 && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && !host.endsWith('.localhost');
     const skipProtocolProbe = skipsAutoProtocolProbe(host);
-    const botOptions = (stack: JavaProtocolStack) => ({
-      host, port, username,
-      version: stack.experimental ? stack.minecraftVersion : (protocolVersion(version) || undefined),
-      ...(handshakeHost ? { fakeHost: handshakeHost } : {}),
-      ...(publicDns ? { connect: makePublicDnsConnect(host, port, handshakeHost, { pinnedAddresses: this.opts.connectAddresses, dohResolvers: this.opts.dohResolvers, connectTimeoutMs: this.opts.connectTimeoutMs, log: this.opts.log,
-        current: () => !this.stopped && this.generation === gen && !this.opts.shuttingDown?.(),
-      }) } : {}),
-      ...(this.opts.authentication?.botOptions() ?? { auth: 'offline' as const }),
-      checkTimeoutInterval: this.opts.keepAliveTimeoutMs ?? 60_000,
-      ...(this.opts.viewDistance !== undefined ? { viewDistance: this.opts.viewDistance } : {}),
-      logErrors: false as const, respawn: false,
-    });
+    const botOptions = (stack: JavaProtocolStack): mineflayer.BotOptions => {
+      const fakeHost = stack.endpoint?.fakeHost ?? handshakeHost;
+      return {
+        host: stack.endpoint?.host ?? host,
+        port: stack.endpoint?.port ?? port,
+        username, version: stack.minecraftVersion === 'auto' ? undefined : stack.minecraftVersion,
+        ...(fakeHost ? { fakeHost } : {}),
+        ...(publicDns && !stack.endpoint ? { connect: makePublicDnsConnect(host, port, handshakeHost, { pinnedAddresses: this.opts.connectAddresses, dohResolvers: this.opts.dohResolvers, connectTimeoutMs: this.opts.connectTimeoutMs, log: this.opts.log,
+          current: () => !this.stopped && this.generation === gen && !this.opts.shuttingDown?.(),
+        }) } : {}),
+        ...(this.opts.authentication?.botOptions() ?? { auth: 'offline' as const }),
+        checkTimeoutInterval: this.opts.keepAliveTimeoutMs ?? 60_000,
+        ...(this.opts.viewDistance !== undefined ? { viewDistance: this.opts.viewDistance } : {}),
+        logErrors: false, respawn: false,
+      };
+    };
     const beginCreatedBot = (stack: JavaProtocolStack): void => {
       let bot: mineflayer.Bot;
       try {
@@ -693,6 +700,8 @@ export class Bridge {
       if (stack.experimental) {
         log.info('minecraft 使用实验性 26.2 协议栈（非正式官方支持）');
       }
+      log.info('minecraft Java 协议已选择', { requestedVersion: requested, connectionVersion: stack.minecraftVersion,
+        protocol: stack.protocol ?? null, stack: stack.kind, endpointSource: stack.endpoint?.source ?? null, generation: gen });
       attachCreatedBot(bot);
     };
     const attachCreatedBot = (bot: mineflayer.Bot): void => {
@@ -1046,13 +1055,20 @@ export class Bridge {
     });
     };
 
-    if (version === 'auto' && !skipProtocolProbe) {
+    if (requested === 'auto' && !skipProtocolProbe) {
+      const probe = new AbortController();
+      this.protocolProbe = probe;
+      this.bagFor(gen).register('protocol-status-probe', () => probe.abort());
       void resolveJavaProtocolStack({
-        requestedVersion: version,
+        requestedVersion: requested,
         host,
         port,
         handshakeHost,
         publicDnsFallback: publicDns,
+        pinnedAddresses: this.opts.connectAddresses,
+        dohResolvers: this.opts.dohResolvers,
+        connectTimeoutMs: this.opts.connectTimeoutMs,
+        signal: probe.signal,
       }).then((stack) => {
         if (this.stopped || this.generation !== gen || this.opts.shuttingDown?.()) return;
         beginCreatedBot(stack);
@@ -1060,15 +1076,19 @@ export class Bridge {
         if (this.stopped || this.generation !== gen) return;
         this.failure = errorFailure(err instanceof Error ? err : new Error(String(err)));
         log.warn(`协议栈解析失败: ${this.failure}`);
+        if (err instanceof UnsupportedJavaProtocolError) {
+          this.stopped = true;
+          void this.disposeGeneration(gen);
+          this.opts.onDisconnect(this.failure, false, this.reconnectAttempt);
+          return;
+        }
         this.scheduleReconnect(this.failure);
+      }).finally(() => {
+        if (this.protocolProbe === probe) this.protocolProbe = undefined;
       });
       return;
     }
-    beginCreatedBot(
-      isJava26_2Version(version)
-        ? { kind: 'experimental-26.2', minecraftVersion: '26.2', protocol: 776, mineflayer: loadExperimentalMineflayer(), experimental: true }
-        : { kind: 'official', minecraftVersion: version, mineflayer, experimental: false },
-    );
+    beginCreatedBot(pinnedJavaProtocolStack(requested));
   }
 
   /** 连续 ECONNREFUSED 达到阈值时告警，并延长重连间隔。其他错误重置计数。 */

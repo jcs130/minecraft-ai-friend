@@ -6,7 +6,7 @@ One world section can describe several servers and pick one:
 "world": {
   "server": "paper-survival",
   "servers": {
-    "paper-survival": { "host": "survival.example.test", "port": 25565, "version": "1.21.11",
+    "paper-survival": { "host": "survival.example.test", "port": 25565, "version": "auto",
                         "username": "ag_example", "auth": "offline",
                         "loginConfigFile": "./private-login-config.json",
                         "safety": { "publicChat": true } },
@@ -33,6 +33,18 @@ Server-specific values are never inherited from the section: a profile without `
 `fakeHost` or `connectAddresses` gets 25565, `auto` and no pinned address/SNI host, so one server's
 pinned IP can't be dialed for another. Account and transport tuning (`username`, `auth`,
 `loginConfigFile`, DoH resolvers, timeouts, viewer assets) do inherit. Login files still match each server and account independently. `loginConfirmation` belongs to the selected profile: it defaults to `plugin`, or may explicitly require `mc-auth-success`; a previous server's strict marker is not inherited.
+
+## Java protocol version
+
+Use `version: "auto"` to negotiate with the selected Java server on each connection.
+The status protocol number selects the codec. An advertised release name can distinguish
+releases that share that number. An unrecognized protocol is reported before login.
+Java 26.2 uses the packaged experimental codec when the server advertises protocol 776.
+
+Set an explicit release, such as `"1.21.11"`, when a proxy advertises only a range, hides
+status, or requires a specific client. Pinned profiles skip version discovery. Viewer
+resources follow the connected client's release. Server-specific plugins and their
+custom channels are still selected through the server profile.
 
 ## Server-specific gameplay
 

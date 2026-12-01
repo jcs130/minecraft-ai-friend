@@ -22,7 +22,12 @@ const dimensionNames = {
 
 function inject (bot, { version, storageBuilder, hideErrors }) {
   const Block = require('prismarine-block')(bot.registry)
-  const Chunk = require('prismarine-chunk')(bot.registry)
+  // Use the verified modern world decoder with the actual 26.2 registry.
+  // Hosts may have already loaded prismarine-chunk before selecting this stack.
+  const chunkFactory = bot.registry.version.version === 776
+    ? require('prismarine-chunk/src/pc/1.18/chunk')
+    : require('prismarine-chunk')
+  const Chunk = chunkFactory(bot.registry)
   const World = require('prismarine-world')(bot.registry)
   const paintingsByPos = {}
   const paintingsById = {}

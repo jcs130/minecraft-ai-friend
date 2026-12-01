@@ -15,6 +15,8 @@ export type { ChatDeliveryReceipt, ChatDeliveryRejection, ChatAudienceEvidence }
 export { publishViewerCastCommand, observeViewerCastCommands } from '../core/command-events.ts';
 export { BREAK_ACL_CHANNEL } from '../core/break-permissions.ts';
 export { Bridge, type BridgeOptions } from '../core/bridge.ts';
+export { resolveJavaProtocolStack, UnsupportedJavaProtocolError,
+  type JavaProtocolStack, type StackResolutionOptions } from '../core/experimental-26.2.ts';
 export { normalizeAgentActivity, type AgentActivityRecord } from '../core/viewer-activity.mjs';
 export { type CombatResult, type CombatScene } from '../core/combat-observation.ts';
 export type { AttackEvidence } from './contracts/attack-evidence.ts';
