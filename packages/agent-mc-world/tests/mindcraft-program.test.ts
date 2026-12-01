@@ -6,6 +6,32 @@ import { methodApiHelp } from '../core/method-api.ts';
 import { gameLibrary } from '../core/mindcraft/catalog.mjs';
 
 describe('model-authored Mindcraft programs on the existing Mineflayer body', () => {
+  it('rejects live arity mistakes before starting and preserves native position plus the legacy wrapper', async () => {
+    const h = methodHarness('1.21.11');
+    try {
+      const script = h.world.tools().find(tool => tool.name === 'mc_script')!;
+      const call = (args: Record<string, unknown>) => script.handler(args, { role: 'agent', log: h.host.log });
+      for (const [code, correction] of [
+        ['return world.getPosition();', 'world.getPosition(bot)'],
+        ['return world.getSurroundingBlocks(bot, 2);', 'world.getSurroundingBlocks(bot)'],
+        ['return world.getBlockAtPosition(bot, 0, 0, 1, 5);', 'world.getBlockAtPosition(bot, x, y, z)'],
+        ['return world.getNearestFreeSpace();', 'world.getNearestFreeSpace(bot, size, distance)'],
+      ]) {
+        expect(await call({ api: 'mindcraft', code, waitMs: 2000 })).toMatchObject({
+          failed: true, text: expect.stringContaining(correction),
+        });
+      }
+      expect(await call({ routine: { op: 'read', id: '8' } })).toMatchObject({ failed: true, text: expect.stringContaining('{runId:8}') });
+      expect(await call({ routine: { op: 'list' }, waitMs: 1000 })).toMatchObject({ failed: true, text: expect.stringContaining('{routine:{op:"list"}}') });
+      expect(h.runner.read()).toEqual([]);
+      await call({ api: 'mindcraft', code: 'return {native: bot.entity.position.x, library: world.getPosition(bot).x};', waitMs: 2000 });
+      expect(h.runner.read(1)[0]).toMatchObject({ status: 'completed', result: { native: 0.5, library: 0.5 } });
+      expect(await call({ library: { op: 'evidence', id: h.runner.read(1)[0].name } })).toMatchObject({
+        failed: true, text: expect.stringContaining('{runId:1}'),
+      });
+    } finally { h.close(); }
+  });
+
   it('runs the route help marker example at the observed landing and skips unsupported cells',async()=>{
     const h=methodHarness('1.21.1');
     try {

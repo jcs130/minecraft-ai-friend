@@ -7,7 +7,7 @@ import { MethodPracticeExecutor, type PracticeBinding, type PracticeCase } from 
 export const RESOURCE_PRACTICE_ID = 'resource-acquisition';
 export function resourcePracticeCapability(): string {
   return 'Isolated Java 1.21.1 resource acquisition. Goal: gain one oak_log over starting stock. '
-    + 'Read mc.state().snapshot.entities[].item and inventory; bot.blockAt({x:1,y:64,z:0}) reads the visible adjacent cell. '
+    + 'Read (await mc.state()).snapshot.entities[].item and inventory; bot.blockAt({x:1,y:64,z:0}) reads the visible adjacent cell. '
     + (['dropped-item', 'block'] as const).map(kind => {
       const contract = getResourceActionContract(kind);
       return `${kind}: ${contract.skill} (${contract.targetField}).`;

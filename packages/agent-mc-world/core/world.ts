@@ -2653,7 +2653,7 @@ export class MinecraftWorld implements World {
           const {api:_library,...program}=args;
           args=program;
         } else if(args.api!==undefined && args.code!==undefined) {
-          return {failed:true,text:'No code ran. Use {api:"mindcraft"} alone to read the index. To run JavaScript, send code with optional name, params, durationMs, waitMs, validate and api:"mindcraft". Remove other selectors.'};
+          return {failed:true,text:'未运行；用 {code:"return await mc.state();"} 执行，或单独用 {api:"mindcraft"} 查说明。'};
         }
         if(args.scene!==undefined){try{if(Object.keys(args).length!==1||!args.scene||typeof args.scene!=='object'||Array.isArray(args.scene))throw Error('Use scene separately');
           return {text:JSON.stringify(this.practiceScenes(args.scene as Record<string,unknown>))};}catch(error){return {text:String(error),failed:true};}}
@@ -2665,9 +2665,10 @@ export class MinecraftWorld implements World {
             const input = args.routine as Record<string, unknown>;
             if (!input || typeof input !== 'object' || Array.isArray(input)
               || Object.keys(input).some(key => key !== 'op' && key !== 'id')) throw new Error('routine 须为 {op,id?}');
-            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('routine 不能与 code/procedure/library/api/runId/call/stop/name 合用');
+            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('用 {routine:{op:"list"}} 查内置脚本；运行后用 {runId:编号,waitMs:1000} 等待。');
             if (input.op === 'list' || input.op === 'read') {
-              if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined)) throw new Error('routine list/read 须单独使用，list 不收 id');
+              if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined)) throw new Error('用 {routine:{op:"list"}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加参数。');
+              if (input.op === 'read' && /^\d+$/.test(String(input.id))) throw new Error(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
               return this.toolLog('mc_script', args, JSON.stringify(input.op === 'list' ? listWorkRoutines() : readWorkRoutine(input.id)));
             }
             if (input.op !== 'run') throw new Error('routine.op 只认 list/read/run');
@@ -2699,7 +2700,13 @@ export class MinecraftWorld implements World {
             else if (input.op === 'save') {
               if (!Number.isInteger(input.validationRunId) || Number(input.validationRunId) < 1) throw new Error('validationRunId 须为已完成的语法校验编号');
               result = library.save(input, this.methods.read(Number(input.validationRunId))[0], ctx.role);
-            } else if (input.op === 'evidence') result = library.evidence(input);
+            } else if (input.op === 'evidence') {
+              if (typeof input.id === 'string' && input.id.startsWith('inline-') && input.executionId === undefined) {
+                const run = this.methods.read().find(entry => entry.name === input.id && !entry.procedure);
+                if (run) throw new Error(`这是临时脚本；用 {runId:${run.id}} 读取原始执行回执。`);
+              }
+              result = library.evidence(input);
+            }
             else if (input.op === 'review') result = library.review(input, ctx.role);
             else if (input.op === 'adopt') result = library.adopt(input, ctx.role, this.activeGuide());
             else throw new Error('library.op 只认 list/read/save/evidence/review/adopt');
