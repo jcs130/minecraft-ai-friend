@@ -20,6 +20,7 @@ import { readEnchants, type ItemLike } from './item-facts.ts';
 import { blockStateItem } from './blueprint-registry.ts';
 import { setNameRegistry, zhName } from './names.ts';
 import { PLACE_MISS_TTL_MS } from './pathfinder-perf.ts';
+import { clearPathSupportMiss, recordPathSupportMiss } from './path-support-backoff.ts';
 import { installPlacementMissState, PlacementRetryDeferred } from './placement-miss-state.ts';
 import { hitboxBlocks, materialCollides } from './placement.ts';
 import { ShowPacer, currentShowPacer, withShowPacer, type ShowTempo } from './show.ts';
@@ -128,7 +129,7 @@ interface PatchedBot extends Bot {
    * leftReach:重试前人眼离那一格的距离已超出手长,没把三次发满。
    */
   pathSupportFailure?: {
-    seq: number; generation: number; was: string; x: number; y: number; z: number; leftReach?: number;
+    seq: number; generation: number; was: string; x: number; y: number; z: number; leftReach?: number; backedOff?: boolean;
   };
   /**
    * 此刻有几笔寻路支撑放置在飞。纯诊断读数(零位移探针要的那一格),不参与任何判据 ——
@@ -936,6 +937,7 @@ function installConfirmedPlace(
               },
             });
             const placed = bot.blockAt(dest);
+            clearPathSupportMiss(bot, dest);
             if (bot.placeMisses?.length) {
               bot.placeMisses = bot.placeMisses.filter((m) => m.x !== dest.x || m.y !== dest.y || m.z !== dest.z);
             }
@@ -979,9 +981,11 @@ function installConfirmedPlace(
         && pathPlacementFlights.get(pathPlacement.key) === pathPlacement.flight
         && pathGeneration === pathPlacement.flight.generation;
       if (owns) {
+        const backedOff = leftReach === null && before !== null && bot.blockAt(dest)?.name === before.name;
+        if (backedOff) recordPathSupportMiss(bot, dest, was);
         const seq = (bot.pathSupportFailure?.seq ?? 0) + 1;
         bot.pathSupportFailure = {
-          seq, generation: pathPlacement.flight.generation, was,
+          seq, generation: pathPlacement.flight.generation, was, backedOff,
           x: dest.x, y: dest.y, z: dest.z,
           ...(leftReach !== null ? { leftReach: Number(leftReach.toFixed(1)) } : {}),
         };
@@ -994,7 +998,7 @@ function installConfirmedPlace(
           lane: 'skill', event: 'path-support-unconfirmed',
           msg: `${why},已取消当前移动段`,
           data: {
-            seq, generation: pathPlacement.flight.generation, was,
+            seq, generation: pathPlacement.flight.generation, was, backedOff,
             at: { x: dest.x, y: dest.y, z: dest.z }, leftReach,
           },
         });

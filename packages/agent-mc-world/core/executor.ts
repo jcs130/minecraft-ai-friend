@@ -1210,6 +1210,16 @@ export interface TaskReport {
   repeatFailure?: { attempts: number; previousReceipt: string; scope: 'target' | 'shape'; observation: 'changed' | 'unchanged' | 'unavailable' };
   /** 这条汇报已经讲明了掉血的来由;World 据此不再复述一遍掉血播报 */
   hurt?: boolean;
+  /** Observed terrain when an environment reflex cannot produce a route. */
+  environmentBlock?: {
+    reason: 'no-water-exit';
+    dimension: string;
+    at: { x: number; y: number; z: number };
+    oxygen: number | null;
+    radius: number;
+    verticalRange: number;
+    terrain: Record<'below' | 'above' | 'north' | 'east' | 'south' | 'west', string | null>;
+  };
 }
 
 /** 中止标记；设置 aborted 的调用方同时记录抢占来源 by。 */
@@ -1345,6 +1355,8 @@ interface QueuedTask {
   progress?: { step: number; count: { done: number; total: number } | null };
   /** 这一单有意放下的落点(build 逐格登记;见 run 里的说明)。跟着任务走,续做不丢 */
   intended?: Set<string>;
+  /** 建造入步时解析的目标格，相对坐标不能在后续交互时按新站位重算。 */
+  buildTargets?: Map<number, { dimension: string; cells: Set<string> }>;
   /**
    * 被更早一步顺手做掉的步 → 那一步的回执。挂在任务上而不是 ctx 上,是因为战斗
    * 挂起会重建 ctx:东西已经进箱子了,恢复后那一步再跑一遍只会报「包里没有X」。
@@ -5717,6 +5729,12 @@ export class Executor {
         if (!consumesOpenWindow(call) && !windows.heldWindow && !windows.hasUnconfirmedOpening()) {
           await this.checkpointTask(task, bot, i, true);
         }
+        if (call.skill === 'build' && steps.slice(i + 1).some(step => step.skill === 'use' && step.needs === undefined && step.at !== undefined)) {
+          const cells = shapeFootprint(bot, call, this.opts.blueprints?.());
+          if (cells?.length) (task.buildTargets ??= new Map()).set(i + 1, {
+            dimension: beforeDimension, cells: new Set(cells.map(cellKeyOf)),
+          });
+        }
         // 更早一步顺手做掉的容器步骤:须抢在 needs 闸与出队试算之前落账。
         const absorbed = task.absorbed?.get(i);
         if (absorbed !== undefined) {
@@ -5755,6 +5773,17 @@ export class Executor {
         const causal = call.needs === undefined ? causalNeeds(steps, i, bot) : null;
         const previous = i > 0 ? steps[i - 1] : null;
         let spatialNeed: number | null = null;
+        let buildNeed: number | null = null;
+        if (call.needs === undefined && call.skill === 'use' && call.at !== undefined && task.buildTargets?.size) {
+          const target = targetCellOf(bot, call);
+          const key = target && cellKeyOf(target);
+          if (key) {
+            for (const [step, build] of task.buildTargets) {
+              if (step <= i && build.dimension === beforeDimension && build.cells.has(key)) buildNeed = step;
+            }
+            if (buildNeed !== null && !['fail', 'skip'].includes(outcomes[buildNeed - 1])) buildNeed = null;
+          }
+        }
         if (call.needs === undefined && previous
           && (previous.skill === 'goto' || previous.skill === 'server_travel')
           && (call.skill === 'take' || call.skill === 'stow' || call.skill === 'use')
@@ -5781,7 +5810,9 @@ export class Executor {
             spatialNeed = i;
           }
         }
-        const needs = call.needs ?? [...new Set([...causal!.map((c) => c.step), ...(spatialNeed ? [spatialNeed] : [])])];
+        const needs = call.needs ?? [...new Set([
+          ...(buildNeed === null ? [] : [buildNeed]), ...causal!.map((c) => c.step), ...(spatialNeed ? [spatialNeed] : []),
+        ])];
         // 因果边的入料包里本来就有时不拦:闸拦的是「注定落空」,料在手上这一步就不是
         const inBag = (items: string[]): boolean => items.every((n) =>
           playerInvIn(bot, bot.currentWindow).items().some((it) => it.count > 0
@@ -5801,7 +5832,9 @@ export class Executor {
           const upstream = outcomes[root - 1] === 'noop' ? '那一步没什么可做的'
             : outcomes[root - 1] === 'skip' ? '那一步没跑' : '那一步没做成';
           const chained = root === unmet ? upstream : `那一步没跑(卡在第 ${root} 步)`;
-          const why = spatialNeed === unmet
+          const why = buildNeed === unmet
+            ? `依赖的第 ${unmet} 步没有在同一格完成建造，${chained}`
+            : spatialNeed === unmet
             ? `依赖的第 ${unmet} 步没到场,当前仍够不着目标`
             : causal
             ? `要用第 ${unmet} 步的${(causal.find((c) => c.step === unmet)?.items ?? []).map(zhName).join('、')},${chained}`
@@ -5810,7 +5843,9 @@ export class Executor {
           land(i, 'skip', why, `${stepLabel(i)} 跳过(${why})`);
           // 跳过的那一步压根没跑,没有"用时"可报;紧接着上一段、同一根因的并进那一段
           const last = blockedSteps[blockedSteps.length - 1];
-          if (typeof last === 'object' && last.to === i - 1 && last.root === root) {
+          if (buildNeed === unmet) {
+            blockedSteps.push(`${stepLabel(i)} 跳过(${why})`);
+          } else if (typeof last === 'object' && last.to === i - 1 && last.root === root) {
             last.to = i;
             last.whys.push(why);
             last.calls.push(call);

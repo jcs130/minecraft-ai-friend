@@ -15,6 +15,7 @@ import { enchantSuffix, narrateCursor, narrateInventory } from './terrain.ts';
 import { zhName } from './names.ts';
 import { PLAYER_SLOTS } from './precheck.ts';
 import { narrateInventorySync } from './inventory-window-sync.ts';
+import { inventoryCursorRecoveryHint } from './inventory-click-sync.ts';
 import { itemCustomName, itemEvidenceFields, itemLoreText } from './item-display.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
 import { readDurability, readEnchants, type ItemLike, type EnchantRegistry } from './item-facts.ts';
@@ -139,7 +140,11 @@ export function renderStoredItemReadout(
 
 /** 背包接近满时，把容器账本中的槽位读数和距离带给收纳决策。 */
 export function renderStorageReadout(s: WorldSnapshot, records: readonly ChestRecord[]): string | null {
-  if (!s.invSynced || s.inventory.length < PLAYER_SLOTS - 12 || records.length === 0) return null;
+  if (!s.invSynced || s.inventory.length < PLAYER_SLOTS - 12) return null;
+  const free = PLAYER_SLOTS - s.inventory.length;
+  if (free === 0 && s.cursorItem)
+    return `[收纳事务] 背包已满，先处理光标再合成、整理或从槽位丢弃。 ${inventoryCursorRecoveryHint(s.cursorItem)}`;
+  if (records.length === 0) return null;
   const ordered = [...records].sort((a, b) =>
     Math.hypot(a.x - s.position.x, a.y - s.position.y, a.z - s.position.z)
     - Math.hypot(b.x - s.position.x, b.y - s.position.y, b.z - s.position.z));
@@ -153,7 +158,6 @@ export function renderStorageReadout(s: WorldSnapshot, records: readonly ChestRe
     const distance = Math.round(Math.hypot(r.x - s.position.x, r.y - s.position.y, r.z - s.position.z));
     return `(${r.x},${r.y},${r.z}) ${r.usedSlots}/${r.slots} 格,直线 ${distance} 格`;
   }).join('；');
-  const free = PLAYER_SLOTS - s.inventory.length;
   const merge = free <= 2 ? ordered
     .filter((r) => r.slots > 0 && r.usedSlots >= r.slots
       && Math.hypot(r.x - s.position.x, r.y - s.position.y, r.z - s.position.z) <= 8)

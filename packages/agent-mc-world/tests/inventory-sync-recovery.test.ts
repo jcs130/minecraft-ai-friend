@@ -9,7 +9,13 @@ import { installBorrowedCraftTransactions } from '../core/mineflayer-fixes.ts';
 import { clickInventoryConfirmed, installInventoryClickSync, inventoryClickState,
   INVENTORY_CLICK_CONFIRM_MS } from '../core/inventory-click-sync.ts';
 import { snapshotFromBot, narrateWorld, snapshotFingerprint } from '../core/terrain.ts';
-import { renderBagReadout, renderStoredItemReadout, bagStamp } from '../core/readouts.ts';
+import { bagStamp, renderBagReadout, renderStorageReadout, renderStoredItemReadout } from '../core/readouts.ts';
+import { skillCraft } from '../core/skills-craft.ts';
+import { skillToss } from '../core/skills-container.ts';
+import { skillOrganize } from '../core/skills-organize.ts';
+import { precheckStep } from '../core/precheck.ts';
+import { parseSteps } from '../core/skills.ts';
+import type { SkillContext } from '../core/skill-context.ts';
 import { methodHarness } from './method-harness.ts';
 import { installDeathLifecycle } from '../core/death-lifecycle.ts';
 import { Bridge } from '../core/bridge.ts';
@@ -436,6 +442,119 @@ it('processes the modern cursor packet when completing an authoritative 1.21.11 
   expect(phase).toBe('ready');expect(result).toBeUndefined();
   expect(r.bot.inventory.selectedItem?.count).toBe(8);
   expect(r.write.mock.calls.filter(([name])=>name==='window_click')).toHaveLength(1);
+});
+
+describe('explicit cursor discard recovery', () => {
+  const ctx = { aborted: () => false } as SkillContext;
+  const shears = { skill: 'toss', item: 'shears', count: 1, cursor: true } as const;
+  const craft = { skill: 'craft', item: 'oak_planks', count: 4 } as const;
+  const organize = { skill: 'organize', sort: false } as const;
+
+  it('recovers a full player inventory on 1.21.11, then admits crafting and organization', async () => {
+    vi.useFakeTimers();
+    const r = rig('1.21.11');
+    const fullBag = Object.fromEntries(Array.from({ length: 36 }, (_, i) =>
+      [i + 9, i === 0 ? r.raw('oak_log') : r.raw('cobblestone', 64)]));
+    r.full(0, 46, fullBag, r.raw('shears'));
+    expect(r.bot.inventory.items()).toHaveLength(36);
+    expect(parseSteps([shears])).toMatchObject({ steps: [shears] });
+    expect(precheckStep(r.bot, shears, {} as never)).toBeNull();
+    await expect(skillCraft(r.bot, craft, ctx)).rejects.toThrow('背包没有位置归还');
+    await expect(skillOrganize(r.bot, organize, ctx)).rejects.toThrow('光标');
+    expect(r.write).not.toHaveBeenCalled();
+
+    const task = skillToss(r.bot, shears, ctx);
+    const confirmed = expect(task).resolves.toContain('光标已空');
+    expect(r.write.mock.calls).toEqual([['window_click', expect.objectContaining({
+      slot: -999, mode: 0, mouseButton: 0, changedSlots: [],
+    })]]);
+    expect(inventoryClickState(r.bot).phase).toBe('pending');
+    // The pinned native implementation predicts null immediately, but the tool waits for the server.
+    expect(r.bot.inventory.selectedItem).toBeNull();
+    r.full(0, 46, fullBag);
+    await confirmed;
+    expect(r.bot.inventory.items()).toHaveLength(36);
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    r.slot(0, 10, r.raw('shears'));
+    await expect(skillToss(r.bot, shears, ctx)).rejects.toThrow('未操作背包槽');
+    expect(r.write).toHaveBeenCalledTimes(1);
+    expect(r.bot.inventory.slots[10]?.name).toBe('shears');
+    r.slot(0, 10, fullBag[10]);
+
+    // Inject the server result at the craft boundary. Confirm that the skill
+    // gets past admission and verifies the resulting item from authoritative slots.
+    mf('mineflayer/lib/plugins/craft.js')(r.bot);
+    r.bot.craft = vi.fn(async () => r.full(0, 46, { ...fullBag, 9: r.raw('oak_planks', 4) }));
+    const made = expect(skillCraft(r.bot, craft, ctx)).resolves.toContain('橡木木板×4');
+    await vi.runAllTimersAsync();
+    await made;
+    expect(r.bot.craft).toHaveBeenCalledOnce();
+    await expect(skillOrganize(r.bot, organize, ctx)).resolves.toContain('整理完成');
+  });
+
+  it('rejects unmatched cursor, optional variant misses and targeted delivery without a click', async () => {
+    const r = rig('1.21.11');
+    r.full(0, 46, { 9: r.raw('shears') }, r.raw('shears'));
+    const mismatch = await skillToss(r.bot, { skill: 'toss', item: 'dirt', count: 1 }, ctx)
+      .catch((error: Error) => error.message);
+    expect(mismatch).toContain('光标仍持有 shears×1');
+    expect(mismatch).toContain(JSON.stringify(shears));
+    await expect(skillToss(r.bot, { ...shears, pick: 'alternate' }, ctx)).rejects.toThrow('未命中光标');
+    await expect(skillToss(r.bot, { ...shears, target: 'friend' }, ctx)).rejects.toThrow('定向抛物或交付');
+    await expect(skillToss(r.bot, { ...shears, count: 2 }, ctx)).rejects.toThrow('没有指定数量');
+    expect(r.write).not.toHaveBeenCalled();
+    expect(r.bot.inventory.slots[9]?.name).toBe('shears');
+  });
+
+  it('matches a qualified cursor ID, drops one of a stack and stops after a server mismatch', async () => {
+    vi.useFakeTimers();
+    const r = rig('1.21.11');
+    r.full(0, 46, {}, r.raw('dirt', 5));
+    const task = skillToss(r.bot, { skill: 'toss', item: 'minecraft:dirt', count: 2 }, ctx);
+    const rejected = expect(task).rejects.toMatchObject({ reason: 'rollback' });
+    expect(r.write.mock.calls).toEqual([['window_click', expect.objectContaining({
+      slot: -999, mode: 0, mouseButton: 1, changedSlots: [], cursorItem: expect.objectContaining({ itemCount: 4 }),
+    })]]);
+    r.full(0, 46, {}, r.raw('dirt', 5));
+    await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
+    await rejected;
+    expect(r.write).toHaveBeenCalledOnce();
+    expect(r.bot.inventory.selectedItem?.count).toBe(5);
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+  });
+
+  it('will not discard a cursor prediction that differs from the last server frame', async () => {
+    const r = rig('1.21.11');
+    r.full(0, 46, {}, r.raw('shears'));
+    r.bot.inventory.selectedItem!.count = 2;
+    await expect(skillToss(r.bot, shears, ctx)).rejects.toThrow('服务端光标物品未确认或已变化');
+    expect(r.write).not.toHaveBeenCalled();
+  });
+
+  it('does not report a discard when the server empties the cursor into a slot', async () => {
+    vi.useFakeTimers();
+    const r = rig('1.21.11');
+    r.full(0, 46, {}, r.raw('shears'));
+    const task = skillToss(r.bot, shears, ctx);
+    const rejected = expect(task).rejects.toMatchObject({ reason: 'rollback' });
+    r.full(0, 46, { 9: r.raw('shears') });
+    await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
+    await rejected;
+    expect(r.write).toHaveBeenCalledOnce();
+    expect(r.bot.inventory.slots[9]?.name).toBe('shears');
+    expect(r.bot.inventory.selectedItem).toBeNull();
+  });
+
+  it('warns about a full bag and cursor even without any known storage', () => {
+    const s = {
+      invSynced: true, inventory: Array.from({ length: 36 }, () => ({ name: 'cobblestone', count: 64 })),
+      cursorItem: { name: 'shears', count: 1 },
+    } as ReturnType<typeof snapshotFromBot>;
+    const note = renderStorageReadout(s!, []);
+    expect(note).toContain('[收纳事务]');
+    expect(note).toContain(JSON.stringify(shears));
+    expect(note).not.toContain('可制作新箱');
+  });
 });
 
 it('keeps a silent 1.21.11 click unknown, never retries, then recovers only from a fresh full view',async()=>{

@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.206
+
+- Recover a full inventory through a server-confirmed discard of the explicitly selected cursor stack.
+- Skip dependent same-cell interactions after failed construction and reject common script mistakes before admission.
+- Route around repeatedly unconfirmed supports, probe short safe escape moves, and throttle repeated no-shore searches while preserving emergency ascent.
+- Bound immediate spatial readouts to 7,500 characters with continuations and current local evidence.
+
 ## 0.5.7-rc.160-preview.205
 
 - Show the active Minecraft server's public join address and port on the Web viewer, including with independently installed viewer resources. Clear it on disconnect and omit it in clean captures.

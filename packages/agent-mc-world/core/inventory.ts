@@ -109,6 +109,11 @@ export function itemPredOf(bot: Bot, item: string, pick?: string): InvPred {
   return (n, it) => matchItemName(item, n, bot?.registry) && itemMatchesPick(pick, it, bot.registry as never);
 }
 
+/** A toss can name the cursor without finding that item in the player's slots. */
+export function heldInventoryCursor(bot: Bot): InvItem | null {
+  return (bot.currentWindow ?? bot.inventory)?.selectedItem ?? null;
+}
+
 /** 显示名未命中工具选择器时，报告实际库存中对应的注册表 ID，不自动改写选择器。 */
 export function itemIdHint(bot: Bot, query: string, candidates: readonly { name: string }[]): string {
   const label = query.trim().toLowerCase();

@@ -26,10 +26,20 @@ describe('asynchronous method result contract', () => {
       expect(runner.read(program.id)[0]).toMatchObject({status:'completed',result:20});expect(finishes).toBe(1);
     }finally{runner.stop('test cleanup');}
   });
-  it('reports missing await instead of accepting an invented absent snapshot', async () => {
-    const result = await run("const s=mc.state(); if(!s.snapshot) return {why:'snapshot null'};");
-    expect(result).toMatchObject({ status: 'failed', error: expect.stringContaining('await it before reading snapshot') });
-    expect(result.result).toBeUndefined();
+  it.each([
+    'const s = mc.state(); if (!s.snapshot) return null;',
+    'const s = mc.state(); const snap = s?.snapshot; return snap;',
+    'return mc.state()?.snapshot;',
+    'return await mc.state().snapshot;',
+    'return mc.state()["snapshot"];',
+  ])('rejects missing await before admitting a run: %s', async code => {
+    const runner = new MethodRunner({ onFinish() {}, call: async () => ({ snapshot: { health: 20 } }) });
+    expect(() => runner.start({ code })).toThrow('const state = await mc.state()');
+    expect(runner.read()).toEqual([]);
+    const run = runner.start({ code: 'return (await mc.state()).snapshot;' });
+    expect(run.id).toBe(1);
+    await runner.wait(run.id, 3000);
+    expect(runner.read(run.id)[0]).toMatchObject({ status: 'completed', result: { health: 20 } });
   });
 
   it('reports the native method name when a result is read before await', async () => {
@@ -42,6 +52,8 @@ describe('asynchronous method result contract', () => {
     'return mc.state().then(s=>s.snapshot.position);',
     'const [s]=await Promise.all([mc.state()]); return s.snapshot.position;',
     'return (await mc.state().finally(()=>{})).snapshot.position;',
+    'const promise = mc.state(); const s = await promise; return s.snapshot.position;',
+    '/* mc.state().snapshot */ const note = "setTimeout(() => {})"; return (await mc.state()).snapshot.position;',
   ])('retains standard Promise consumption: %s', async code => {
     expect(await run(code)).toMatchObject({ status: 'completed', result: { x: 1, y: 64, z: 2 } });
   });

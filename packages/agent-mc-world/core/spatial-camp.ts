@@ -74,7 +74,7 @@ function edgeEvidence(read: ReadCell, at: VoxelPoint): Edge | null {
   return { at, kind: observedAirBelow >= 2 ? 'drop' : 'unknown', minimumDrop: observedAirBelow, exactDrop: null };
 }
 
-function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxExamples = DETAIL_LIMIT) {
+function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxExamples = DETAIL_LIMIT, nearbyFirst = false) {
   if (!record(data) || data.source !== 'client-visible-world' || data.kind !== 'voxels' || data.format !== 'dense'
       || typeof data.observedAt !== 'string' || !integerTuple(data.bounds, 6) || !record(data.frame)
       || !integerTuple(data.frame.feet, 3) || !Array.isArray(data.cells) || !Array.isArray(data.palette)) {
@@ -149,7 +149,12 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
   const relevantEdges = edges.filter(edge => edge.kind !== 'unknown');
   const unknowns = edges.filter(edge => edge.kind === 'unknown');
   const sourceRevision = record(data.readout) && typeof data.readout.revision === 'string' ? data.readout.revision : null;
-  const detail = <T>(rows: T[]) => ({ total: rows.length, examples: rows.slice(0, maxExamples) });
+  const distance = (at: VoxelPoint) => Math.hypot(at[0]-origin[0], at[1]-origin[1], at[2]-origin[2]);
+  const detail = <T extends VoxelPoint | { at: VoxelPoint }>(rows: T[]) => ({
+    total: rows.length,
+    examples: (nearbyFirst ? [...rows].sort((a, b) =>
+      distance(Array.isArray(a) ? a : a.at) - distance(Array.isArray(b) ? b : b.at)) : rows).slice(0, maxExamples),
+  });
   return {
     protocol: 'agent-mc-camp-layout/v1' as const,
     source: 'client-visible-world' as const,
@@ -180,11 +185,23 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
 export function reviewCampLayout(data: unknown) { return campReport(data); }
 
 /** A small, fresh, player-visible survey around the current standing position. */
-export function observeCampLayout(bot: Bot, options: { cleanupAvailable?: boolean; maxExamples?: number } = {}) {
-  return campReport(
+export function observeCampLayout(bot: Bot, options: { cleanupAvailable?: boolean; maxExamples?: number; maxTextChars?: number } = {}) {
+  const catalog = campReport(
     observeSpatial(bot, { mode: 'voxels', format: 'dense', bounds: CAMP_BOUNDS }), bot, options.cleanupAvailable ?? true,
     Math.min(DETAIL_LIMIT, Math.max(1, Math.floor(options.maxExamples ?? DETAIL_LIMIT))),
+    options.maxTextChars !== undefined,
   );
+  if (options.maxTextChars === undefined) return catalog;
+  const detail = <T extends { total: number; examples: unknown[] }>(group: T, take: number) =>
+    ({ ...group, examples: group.examples.slice(0, take), omittedExamples: group.total - Math.min(take, group.examples.length) });
+  for (let take = DETAIL_LIMIT; take >= 0; take--) {
+    const result = { ...catalog, levelRoute: detail(catalog.levelRoute, take), hazards: detail(catalog.hazards, take),
+      unknownEdges: detail(catalog.unknownEdges, take),
+      verifiedTemporaryScaffolds: detail(catalog.verifiedTemporaryScaffolds, take),
+      reviewObstructions: detail(catalog.reviewObstructions, take), protectedBlocks: detail(catalog.protectedBlocks, take) };
+    if (JSON.stringify(result).length <= options.maxTextChars) return result;
+  }
+  throw new RangeError('营地概览超过字符预算，请使用 sites 单独核对附近格。');
 }
 
 export type CampLayoutReport = ReturnType<typeof reviewCampLayout>;

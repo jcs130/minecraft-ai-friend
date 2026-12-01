@@ -19,9 +19,13 @@ describe('method sandbox timing receipts', () => {
       id: 'fixture', start: async () => {}, stop: async () => {}, envPromptVars: () => ({}), tools: () => rig.world.tools(),
     });
     const script = (args: Record<string, unknown>) => runtime.call('mc_script', args);
-    const code = 'await mc.do([{skill:"chat", text:"fixture marker"}]); await new Promise(resolve => setTimeout(resolve, 25));';
+    const code = 'await mc.do([{skill:"chat", text:"fixture marker"}]); await new Promise(resolve => (setTimeout)(resolve, 25));';
     try {
       await runtime.connect();
+      const refused = await script({ code: 'await mc.do([{skill:"chat", text:"must not run"}]); setTimeout(() => {}, 25);' });
+      expect(refused).toMatchObject({ failed: true, text: expect.stringContaining('await bot.waitForTicks(20)') });
+      expect(rig.runner.read()).toEqual([]);
+      expect(rig.said).toEqual([]);
       await script({ code, validate: true, waitMs: 3000 });
       const validation = rig.runner.read().at(-1)!;
       expect(validation).toMatchObject({ status: 'validated', trace: [], result: { valid: true, scope: 'syntax-only', executed: false } });
@@ -53,14 +57,9 @@ describe('method sandbox timing receipts', () => {
     }
   });
 
-  it('only suggests a tick wait when the host exports it', async () => {
+  it('only suggests a tick wait when the host exports it', () => {
     const runner = new MethodRunner({ onFinish() {}, call: () => { throw Error('Unexpected World call'); } });
-    const { id } = runner.start({ code: 'setTimeout(() => {}, 10);' });
-    await runner.wait(id, 3000);
-    const [run] = runner.read(id);
-    expect(run.status).toBe('failed');
-    expect(run.error).toContain('setTimeout');
-    expect(run.error).not.toContain('waitForTicks');
-    expect(run.trace).toEqual([]);
+    expect(() => runner.start({ code: 'setTimeout(() => {}, 10);' })).toThrow(/^(?!.*waitForTicks).*setTimeout/);
+    expect(runner.read()).toEqual([]);
   });
 });

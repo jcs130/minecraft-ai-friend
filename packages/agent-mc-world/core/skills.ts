@@ -143,7 +143,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'attack'; target: string; entityId?: number; mode?: AttackMode; weapon?: string; times?: number }
   | { skill: 'equip'; item?: string; pick?: string; hand?: 'main' | 'off' }
   | { skill: 'pickup'; item?: string }
-  | { skill: 'toss'; item: string; count: number; at?: Anchor; target?: string; pick?: string }
+  | { skill: 'toss'; item: string; count: number; at?: Anchor; target?: string; pick?: string; cursor?: boolean }
   | { skill: 'stow'; item: string; count: number; pick?: string; at?: Anchor; into?: 'open' }
   | { skill: 'compact' }
   | ({ skill: 'organize' } & InventoryOrganization)
@@ -1956,6 +1956,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       },
       { key: 'pick', kind: 'string', doc: '按显示名、耐久或附魔子串筛选同 ID 的物品' },
       { key: 'target', kind: 'string', doc: '可见玩家的完整名字；与at互斥' },
+      { key: 'cursor', kind: 'flag', doc: 'true 只丢光标上与 item 精确匹配的物品，光标为空时不动背包；不传 at/target' },
     ],
   },
   {

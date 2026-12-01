@@ -4,13 +4,14 @@
  * 每一次存取都以回读槽位为准;开窗与账本在 containers.ts。
  */
 import type { Bot } from 'mineflayer';
-import { transferInventoryStackConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
-import { inventoryClickState, isInventoryClickError } from './inventory-click-sync.ts';
+import { transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
+import { assertInventoryClicksReady, inventoryClickState, inventoryCursorRecoveryHint,
+  isInventoryClickError } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import {
   INVENTORY_SLOTS, awaitInvConfirm, invCount, invCountIn, invGains, invGainsSplit, invSnapshot,
-  itemAsked, itemIdHint, itemPredOf, lootNote, missingTossItem, moveExactSlot, noSuchItem, playerInvIn, type InvItem,
+  heldInventoryCursor, itemAsked, itemIdHint, itemPredOf, lootNote, missingTossItem, moveExactSlot, noSuchItem, playerInvIn, type InvItem,
   type InvPred,
 } from './inventory.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
@@ -19,7 +20,7 @@ import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext 
 import { AIR_NAMES, LIQUIDS, blockAtCell, cellKeyOf, cellText, dimensionOf, feetOf, resolveAt } from './cell-facts.ts';
 import { droppedStackOf, type ItemStack } from './terrain.ts';
 import { flushActionAim } from './action-orientation.ts';
-import { CONTAINER_FIND, FURNACE_KINDS, matchItemName, matchMaterialName } from './chests.ts';
+import { CONTAINER_FIND, FURNACE_KINDS, matchItemName, matchMaterialName, qualifiedItemKey } from './chests.ts';
 import { dropGoal, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarget } from './item-pick.ts';
@@ -292,7 +293,20 @@ export async function skillToss(
   call: Extract<SkillCall, { skill: 'toss' }>,
   ctx: SkillContext,
 ): Promise<string> {
+  assertInventoryClicksReady(bot);
   const { item, count, pick } = call;
+  const cursor = heldInventoryCursor(bot);
+  if (cursor) {
+    const query = item.trim().toLowerCase();
+    const exact = query === cursor.name || qualifiedItemKey(bot.registry, query) === cursor.name;
+    if (!exact || !itemMatchesPick(pick, cursor, bot.registry as never))
+      throw new SkillBlocked(`本次抛物未命中光标；当前不会操作背包槽。 ${inventoryCursorRecoveryHint(cursor)}`);
+    if (call.at !== undefined || call.target !== undefined)
+      throw new SkillBlocked('光标物品只能原地丢弃。若要定向抛物或交付，先归还光标物品。');
+    const remaining = await discardCursorConfirmed(bot, count, ctx);
+    return `已由服务端确认从光标丢弃${zhName(cursor.name)}×${count}；${remaining ? `光标仍有×${remaining}` : '光标已空'}。此操作不腾出背包槽，落点未核验。`;
+  }
+  if (call.cursor) throw new SkillBlocked('当前光标没有物品；未操作背包槽。');
   const protectedItem = protectedTossItem(bot, item, pick, count);
   if (protectedItem) throw new SkillBlocked(protectedItem);
   const pickedBack = reacquiredTossNote(bot, item);

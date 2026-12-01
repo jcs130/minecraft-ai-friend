@@ -1,3 +1,4 @@
+import { recordPathSupportMiss } from '../core/path-support-backoff.ts';
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import pathfinderPkg, { Movements } from 'mineflayer-pathfinder';
@@ -338,6 +339,23 @@ describe('pathfinder 性能补丁', () => {
     // 那一格已经不是被拒时的方块(世界变过):放行重试
     const changed = makeBot(makeWaterPitWorld()) as Record<string, unknown>;
     changed.placeMisses = [{ ...fresh, was: 'dirt' }];
+    expect(searchOutOfPit(changed).status).toBe('success');
+  });
+
+  it('avoids a recently failed path-only support cell for one minute on unchanged terrain', () => {
+    installPathfinderPerf();
+    const now = Date.now();
+    const support = { x: 0, y: 63, z: 0 };
+    const blocked = makeBot(makeWaterPitWorld());
+    recordPathSupportMiss(blocked as never, support, 'water', now);
+    expect(searchOutOfPit(blocked)).toMatchObject({ place: 0, status: 'noPath' });
+
+    const expired = makeBot(makeWaterPitWorld());
+    recordPathSupportMiss(expired as never, support, 'water', now - 60_001);
+    expect(searchOutOfPit(expired).status).toBe('success');
+
+    const changed = makeBot(makeWaterPitWorld());
+    recordPathSupportMiss(changed as never, support, 'dirt', now);
     expect(searchOutOfPit(changed).status).toBe('success');
   });
 

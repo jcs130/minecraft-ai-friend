@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { nativeCallSource, type NativeInvocation } from './mineflayer-call.ts';
+import { preflightMethodCode } from './method-preflight.ts';
 import { Worker } from 'node:worker_threads';
 import { PROCEDURE_LIMITS, type ProcedureGraph, type ProcedureInvocation, type ProcedureReference } from './support/procedure.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
@@ -131,9 +132,12 @@ export class MethodRunner {
   }
 
   private launch(request: MethodRequest, native?:NativeInvocation['name']): MethodRun {
+    if (typeof request.code !== 'string' || !request.code.trim() || request.code.length > METHOD_LIMITS.sourceChars) throw new Error(`code须为1至${METHOD_LIMITS.sourceChars}字符的JavaScript函数体`);
+    if (!native) preflightMethodCode(request.code, {
+      waitForTicks: this.host.nativeMethods?.includes('waitForTicks') === true, gameLibrary: this.host.gameLibrary === true,
+    });
     const occupied=request.validate===true?this.validating:this.active;
     if (occupied) throw new Error(`方法#${occupied.run.id}仍在运行；先读取结果或明确取消`);
-    if (typeof request.code !== 'string' || !request.code.trim() || request.code.length > METHOD_LIMITS.sourceChars) throw new Error(`code须为1至${METHOD_LIMITS.sourceChars}字符的JavaScript函数体`);
     const name = request.name ?? `inline-${createHash('sha256').update(request.code).digest('hex').slice(0,12)}`;
     if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new Error('name须为1至80字符；可以省略以使用稳定的源码哈希名称');
     const params = jsonValue(request.params ?? {}, METHOD_LIMITS.paramsChars);

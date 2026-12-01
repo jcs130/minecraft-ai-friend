@@ -38,6 +38,76 @@ describe('real bounded world reads (no mocked visibility)', () => {
     expect(data.next_cursor).not.toBeNull();
     expect(parseSpatialObservation(data.next_safe_read!)).not.toHaveProperty('error');
   });
+  it('bounds the live oversized dense geometry call, preserving current footing and critical nearby actors alongside the cursor', async () => {
+    const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
+    const original = r.bot.blockAt;
+    r.bot.blockAt = (p: Vec3) => p.y === 63 && p.x === 0 && p.z === 0 ? original(p) : ({
+      name: 'glass', stateId: 1, shapes: [], getProperties: () => ({ variable: p.toString() + 'a'.repeat(120) }),
+    }) as never;
+    Object.assign(r.bot.entities, { 33: { id: 33, username: 'NearPlayer', type: 'player',
+      position: new Vec3(.5, 64, -1.5), height: 1.8, width: .6 } });
+    const args = { mode: 'voxels', format: 'dense', bounds: [-4, -3, -4, 4, 6, 4] };
+    const raw = voxel(r, { bounds: args.bounds });
+    expect(JSON.stringify(raw).length).toBeGreaterThan(7_500);
+    const result = await tool.handler(args, { role: 'test', log: r.host.log });
+    if (typeof result === 'string') throw new Error('Expected a structured geometry page');
+    expect(result.text.length).toBeLessThanOrEqual(7_500);
+    expect(result.text).toBe(JSON.stringify(result.data));
+    expect(result.data).toMatchObject({ status: 'partial',
+      focus: { footing: { kind: 'support' }, cells: [{ at: [0, 64, 0], block: 'glass' }, { at: [0, 65, 0], block: 'glass' }],
+        entities: [{ name: 'NearPlayer', position: [.5, 64, -1.5], distance: 2 }] },
+      coverage: { requestedCount: 810 }, next_safe_read: { mode: 'voxels', format: 'dense', cursor: expect.any(String) },
+    });
+    const data = result.data as any;
+    expect(data.cells).toHaveLength(data.returned_count);
+    expect(data.remaining_after_page).toBe(810 - data.returned_count);
+    expect(data.partial_reason).toContain('text_budget');
+    const next = await tool.handler(data.next_safe_read, { role: 'test', log: r.host.log }) as any;
+    expect(next.text.length).toBeLessThanOrEqual(7_500);
+    expect(next.data.coverage.previouslyReturnedCount).toBe(data.returned_count);
+    expect(next.data.query_anchor).toEqual(data.query_anchor);
+  });
+
+  it('returns parseable bounded ray pages, preserving the requested first ray and truthful remaining offsets', async () => {
+    const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
+    r.bot.blockAt = (_p: Vec3) => ({
+      name: 'glass', stateId: 1, shapes: [[0, 0, 0, 1, 1, 1]],
+      getProperties: () => ({ payload: 'x'.repeat(240) }),
+    }) as never;
+    const all = Array.from({length:64}, (_, index) => [0, index % 2 ? -index : index, 8]);
+    const result = await tool.handler({ mode: 'rays', rays: all }, { role: 'test', log: r.host.log }) as any;
+    expect(result.text.length).toBeLessThanOrEqual(7_500);
+    const data = JSON.parse(result.text);
+    expect(result.text).toBe(JSON.stringify(result.data));
+    expect(data).toMatchObject({ status:'partial', partial_reason:'text_budget', coverage:{requestedRays:64} });
+    expect(data.rays[0]).toMatchObject({ pitchDeg: 0, yawDeg: 0, range: 8 });
+    const returned = data.rays.map((ray: any) => ray.yawDeg);
+    const omitted = data.next_safe_read.rays.map((ray: number[]) => ray[1]);
+    expect(omitted).toHaveLength(data.coverage.remainingCount);
+    expect(returned).toHaveLength(data.coverage.returnedRays);
+    expect(new Set([...returned, ...omitted])).toEqual(new Set(all.map(ray => ray[1])));
+  });
+
+  it('caps camp display examples and oversized input diagnostics without losing totals or failed state', async () => {
+    const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
+    vi.spyOn(r.world, 'connectionReadiness').mockReturnValue({ ready: true, phase: 'ready' });
+    for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) if (Math.abs(x) + Math.abs(z) > 2)
+      r.set(x, 64, z, 'glass');
+    const camp = await tool.handler({ mode: 'camp' }, { role: 'test', log: r.host.log }) as any;
+    expect(camp.text.length).toBeLessThanOrEqual(7_500);
+    expect(camp.failed).not.toBe(true);
+    expect(camp.data).toMatchObject({ protocol: 'agent-mc-camp-layout/v1', scannedBounds: expect.any(Array) });
+    for (const name of ['levelRoute','hazards','unknownEdges','protectedBlocks']) {
+      const category = camp.data[name];
+      expect(category.total).toBe(category.examples.length + category.omittedExamples);
+    }
+    const invalid = await tool.handler({ mode: 'voxels', bounds: Array(5_000).fill(32) },
+      { role: 'test', log: r.host.log }) as any;
+    expect(invalid.text.length).toBeLessThanOrEqual(7_500);
+    expect(invalid.failed).toBe(true);
+    expect(invalid.data).toMatchObject({ status: 'invalid_arguments', executed: false, errors: [{ path: '/bounds' }] });
+  });
+
   it('returns actual partial data on the first 2205-cell request, with consistent coverage and no automatic read of the remainder', async () => {
     const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
     r.set(-8,64,-8,'glass');

@@ -155,7 +155,7 @@ import { Aborted, SkillBlocked, sleep, type BlueprintPlacementIntent } from './s
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
-  nearCameraWall, observeSpatial, parseSpatialObservation, spatialArgumentDiagnostic,
+  nearCameraWall, observeSpatial, parseSpatialObservation, spatialArgumentDiagnostic, SPATIAL_QUERY_EXAMPLE, SPATIAL_TOOL_TEXT_CAP,
 } from './spatial-observation.ts';
 
 import { readToolHelp } from '../src/client/tool-help.ts';
@@ -2653,7 +2653,7 @@ export class MinecraftWorld implements World {
           const {api:_library,...program}=args;
           args=program;
         } else if(args.api!==undefined && args.code!==undefined) {
-          return {failed:true,text:'No code ran. Use {api:"mindcraft"} alone to read the index. To run JavaScript, send code with optional name, params, durationMs, waitMs, validate and api:"mindcraft". Remove other selectors.'};
+          return {failed:true,text:'未运行；用 {code:"return await mc.state();"} 执行，或单独用 {api:"mindcraft"} 查说明。'};
         }
         if(args.scene!==undefined){try{if(Object.keys(args).length!==1||!args.scene||typeof args.scene!=='object'||Array.isArray(args.scene))throw Error('Use scene separately');
           return {text:JSON.stringify(this.practiceScenes(args.scene as Record<string,unknown>))};}catch(error){return {text:String(error),failed:true};}}
@@ -2665,9 +2665,10 @@ export class MinecraftWorld implements World {
             const input = args.routine as Record<string, unknown>;
             if (!input || typeof input !== 'object' || Array.isArray(input)
               || Object.keys(input).some(key => key !== 'op' && key !== 'id')) throw new Error('routine 须为 {op,id?}');
-            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('routine 不能与 code/procedure/library/api/runId/call/stop/name 合用');
+            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('用 {routine:{op:"list"}} 查内置脚本；运行后用 {runId:编号,waitMs:1000} 等待。');
             if (input.op === 'list' || input.op === 'read') {
-              if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined)) throw new Error('routine list/read 须单独使用，list 不收 id');
+              if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined)) throw new Error('用 {routine:{op:"list"}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加参数。');
+              if (input.op === 'read' && /^\d+$/.test(String(input.id))) throw new Error(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
               return this.toolLog('mc_script', args, JSON.stringify(input.op === 'list' ? listWorkRoutines() : readWorkRoutine(input.id)));
             }
             if (input.op !== 'run') throw new Error('routine.op 只认 list/read/run');
@@ -2699,7 +2700,13 @@ export class MinecraftWorld implements World {
             else if (input.op === 'save') {
               if (!Number.isInteger(input.validationRunId) || Number(input.validationRunId) < 1) throw new Error('validationRunId 须为已完成的语法校验编号');
               result = library.save(input, this.methods.read(Number(input.validationRunId))[0], ctx.role);
-            } else if (input.op === 'evidence') result = library.evidence(input);
+            } else if (input.op === 'evidence') {
+              if (typeof input.id === 'string' && input.id.startsWith('inline-') && input.executionId === undefined) {
+                const run = this.methods.read().find(entry => entry.name === input.id && !entry.procedure);
+                if (run) throw new Error(`这是临时脚本；用 {runId:${run.id}} 读取原始执行回执。`);
+              }
+              result = library.evidence(input);
+            }
             else if (input.op === 'review') result = library.review(input, ctx.role);
             else if (input.op === 'adopt') result = library.adopt(input, ctx.role, this.activeGuide());
             else throw new Error('library.op 只认 list/read/save/evidence/review/adopt');
@@ -2747,37 +2754,52 @@ export class MinecraftWorld implements World {
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
       mc_observe: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
+        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown) => {
+          const text = JSON.stringify(data);
+          if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
+            ...(observation === undefined ? {} : { meta: { observation } }) };
+          const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
+          const problem = Array.isArray(data.errors) ? data.errors[0] : null;
+          const minimal = { status, reason: 'text_budget', retryable: false,
+            next_safe_read: { mode: 'voxels', bounds: [0, 0, 0, 0, 0, 0] },
+            ...(status === 'invalid_arguments' ? {
+              executed: false, minimal_legal_example: SPATIAL_QUERY_EXAMPLE,
+              errors: [{ path: typeof problem?.path === 'string' ? problem.path.slice(0, 160) : '/mode',
+                problem: '参数未通过验证，过长的诊断细节已省略。' }],
+            } : {}),
+            note: '回执超出字符预算；请缩小 bounds 或减少目标格、射线。' };
+          return { text: JSON.stringify(minimal), data: minimal, ...(failed ? { failed: true } : {}) };
+        };
         if (args.mode === 'camp') {
           const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
           if (!bot || Object.keys(args).length !== 1) {
             return { text: '已登录后用 mc_observe {mode:"camp"} 读取营地，参数只需 mode。', failed: true };
           }
           try {
-            const data = observeCampLayout(bot);
-            return { text: JSON.stringify(data), data };
+            return reply(observeCampLayout(bot, { maxTextChars: SPATIAL_TOOL_TEXT_CAP }));
           } catch (error) {
-            return { text: error instanceof Error ? error.message : String(error), failed: true };
+            return reply({ status: 'blocked', reason: error instanceof Error ? error.message : String(error),
+              retryable: false, next_safe_read: null }, true);
           }
         }
         const parsed = parseSpatialObservation(args.mode === 'voxels' && args.format === undefined && args.cursor === undefined ? {...args,format:'dense'} : args);
         if ('error' in parsed) {
-          const data = spatialArgumentDiagnostic(args, parsed.error);
-          return { text: JSON.stringify(data), data, failed: true };
+          return reply(spatialArgumentDiagnostic(args, parsed.error), true);
         }
         const bot = this.bridge?.bot;
         if (!bot?.entity?.position) {
           const data = { status: 'blocked', reason: 'body_unavailable', completed: 0, remaining: null,
             retryable: false, retry_after: null, next_safe_read: { tool: 'mc_connection', arguments: { action: 'status' } } };
-          return { text: JSON.stringify(data), data };
+          return reply(data);
         }
         try {
-          const data = observeSpatial(bot, parsed);
-          return { text: JSON.stringify(data), data, meta: { observation: data.readout } };
+          const data = observeSpatial(bot, parsed, { maxTextChars: SPATIAL_TOOL_TEXT_CAP });
+          return reply(data, false, data.readout);
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
           const data = { status: 'blocked', reason: error.message, completed: 0, remaining: null,
             retryable: false, retry_after: null, next_safe_read: null };
-          return { text: JSON.stringify(data), data };
+          return reply(data);
         }
       },
       mc_scout: async (args, ctx) => this.enqueueTool('mc_scout', args, (raw) => parseScoutSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller),
@@ -7756,7 +7778,8 @@ export class MinecraftWorld implements World {
     // 反射汇报里已经写明了掉血的来由,紧接着的掉血播报就是复述
     if (r.kind === 'reflex' && r.hurt) this.lastReflexHurtAt = Date.now();
     if (r.kind === 'reflex') {
-      this.emit('minecraft.task', r.text, true);
+      this.emit('minecraft.task', r.text, true, r.environmentBlock
+        ? { meta: { environmentBlock: r.environmentBlock } } : undefined);
       return;
     }
     const reportVersion = ++this.taskReportVersion;

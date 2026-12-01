@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Reflexes } from '../core/executor.ts';
+import { Reflexes, type TaskReport } from '../core/executor.ts';
 import { headInWater } from '../core/terrain.ts';
 import { hasDryFooting } from '../core/skills-build.ts';
 import { methodHarness } from './method-harness.ts';
@@ -30,7 +30,7 @@ function rescue(options: { passive?: boolean; emergency?: boolean } = {}) {
   Object.assign(h.bot.pathfinder, { isMoving: () => false });
   const detachTread = options.passive === false
     ? installTreadWater(h.bot as unknown as Bot, () => waterAscent) : () => {};
-  const reports: Array<{ text: string }> = [], diagnostics: Array<{ event: string; data?: unknown }> = [];
+  const reports: TaskReport[] = [], diagnostics: Array<{ event: string; data?: unknown }> = [];
   const reflexes = new Reflexes({
     getBot: () => h.bot as unknown as Bot,
     report: r => reports.push(r), log: h.host.log,
@@ -69,6 +69,40 @@ it('lets a slowly progressing planned swim pass ten seconds, then takes over on 
     expect(r.reflexes.environmentOwnerKind).toBe('drown');
     expect(r.keys.jump).toBe(true);
   } finally { clearInterval(timer);cleanup();r.close(); }
+});
+
+it('backs off the sealed-water search after three misses and still holds emergency ascent', async () => {
+  const r = rescue({ passive: false, emergency: true });
+  try {
+    for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) {
+      for (let y = 64; y <= 66; y++) r.set(x, y, z, 'water');
+      for (let y = 67; y <= 70; y++) r.set(x, y, z, 'stone');
+    }
+    const misses = () => r.diagnostics.filter(e => e.event === 'drown-noland');
+    const reports = () => r.reports.filter(e => e.environmentBlock);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(misses()).toHaveLength(3);
+    expect(reports()).toHaveLength(1);
+    expect(reports()[0]?.environmentBlock).toMatchObject({
+      reason: 'no-water-exit', at: { x: 0, y: 65, z: 0 }, oxygen: 0, radius: 12,
+      terrain: { below: 'water', above: 'stone', north: 'water', east: 'water', south: 'water', west: 'water' },
+    });
+    expect(r.reflexes.environmentOwnerKind).toBe('drown');
+    expect(r.keys.jump).toBe(true);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(misses()).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(misses()).toHaveLength(4);
+    expect(reports()).toHaveLength(1);
+    expect(r.keys.jump).toBe(true);
+    // A known improvement should be visible even during the slower polling period.
+    r.bot.entity.position.x += 1.5;
+    for (let y = 67; y <= 70; y++) r.set(2, y, -2, 'air');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(r.diagnostics.some(e => e.event === 'drown-breath')).toBe(true);
+    expect(r.bot.pathfinder.goal).not.toBeNull();
+    expect(reports()).toHaveLength(1);
+  } finally { r.close(); }
 });
 
 it('keeps ordinary diving input free but starts critical rescue with passive ascent disabled', async () => {
