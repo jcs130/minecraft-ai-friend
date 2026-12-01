@@ -144,7 +144,8 @@ final class AgentCliCatalog {
         add(specs,"menu","item","gui","/mycli menu","打开技能罗盘原版箱子界面","在线玩家","原版菜单");
         add(specs,"protect","safety","read","/mycli protect <break|place|container|use|batch> [参数] [--verbose] [--json]","查询保护权限；多个目标用batch聚合，详情按需展开","同维度、眼睛16格内、已加载；不执行操作、不加载新区块","本人私有结果；deny停止，unknown暂缓，allow_likely仍以真实操作为准");
         add(specs,"protect.batch","safety","read","/mycli protect batch <break|place|container|use> <x,y,z> [x,y,z ...] [--verbose] [--json]","批量聚合保护结果；也可用 --box x1 y1 z1 x2 y2 z2 查询含边界范围","最多64个目标；绝对整数；同维度、眼睛16格内、已加载；重复坐标只查一次","一份MC_PROTECTION_BATCH：counts、groups按精确判定合并，indices为从0开始的闭区间；targets编码box时x最快、再z、再y；不把外包范围当整块禁区；完整规则--verbose，超大详情nextCommand分页");
-        add(specs,"goto","travel","teleport","/mycli goto <公共地点ID|arena|guild|personal:名字|shared:分享码>","传送术前往公共、本人或分享地点","安全落点；6 魔力；个人名支持 1–24 位中文字母数字_-；不在活动中","命名地点先返回 MC_WAYPOINT_RESULT status=pending，最终 success/denied；成功 MC_TRAVEL；失败不扣费");
+        add(specs,"goto","travel","teleport","/mycli goto <公共地点ID|arena|guild|personal:名字|shared:分享码> [--request-id UUID]","传送术前往公共、本人或分享地点","安全落点；只在到达时消耗 6 魔力；活动和保护区规则生效","带原请求 UUID 时返回 MC_TRAVEL_REQUEST；pending 只表示受理，用 goto result 查询最终到达或拒绝");
+        add(specs,"goto.result","travel","read","/mycli goto result <原请求UUID>","查询本人原传送请求结果","仅本人已登记请求；不发起传送、不扣魔力","MC_TRAVEL_REQUEST；按原 UUID 返回 pending、arrived、denied 或 unknown");
         add(specs,"waypoint","travel","read","/mycli waypoint","只读列出公共、本人命名地点和旧 home","在线玩家；不移动、不扣费","MC_WAYPOINT 绝对坐标和 MC_WAYPOINT_LIST JSON");
         add(specs,"locate","team","read","/mycli locate list|info|nearest|off|tp","找角色、查位置、开启罗盘追踪或支援传送","使用本人可查的角色目录，支持跨维度查询","list/info 查位置；跟随指针或传送另行选择");
         add(specs,"arena","adventure","read","/mycli arena status|start|rest|next|shop|rewards|stash|leave","试炼塔按层挑战、商店与本人奖励箱；逐室探索的遗迹地下城另用 /mycli dungeon","玩法动作受位置、队伍、冷却检查","MC_DUNGEON、MC_REWARD、MC_STASH 或菜单");
@@ -684,6 +685,7 @@ final class AgentCliCatalog {
         else if(id.startsWith("inventory.tidy.stash"))query="/mycli arena stash list [页码]；/mycli inventory tidy stash auto status；存盘未确认时联系服主核对原requestId";
         else if(id.startsWith("inventory.tidy"))query="/mycli inventory；/mycli inventory tidy auto status；存盘未确认时联系服主核对原requestId，不重放整理";
         if (id.equals("inventory.clean") || id.equals("inventory.store")) query = spec.returns() + "。" + query;
+        if(id.equals("goto")||id.equals("goto.result"))query="/mycli goto result <原请求UUID>；未知结果不要重新派发";
         if(id.startsWith("challenge"))query="/mycli challenge status；/mycli challenge result [场次UUID]";
         if(id.equals("arena.stash.summary"))query=PersonalStashOverview.QUERY;
         if(id.startsWith("admin.blockaccess."))query="mycli admin blockaccess status --json";

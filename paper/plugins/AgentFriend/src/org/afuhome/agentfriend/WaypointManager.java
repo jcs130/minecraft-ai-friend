@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -66,6 +67,7 @@ final class WaypointManager implements Listener {
     private record Input(String action, UUID point, long expires) { }
     private final AgentFriendPlugin plugin;
     private final Path path;
+    private final WaypointTravelReceipt travelReceipts;
     private final Map<UUID, Point> points = new LinkedHashMap<>();
     private final Map<Inventory, Menu> menus = new HashMap<>();
     private final Map<UUID, Input> inputs = new ConcurrentHashMap<>();
@@ -75,6 +77,7 @@ final class WaypointManager implements Listener {
     WaypointManager(AgentFriendPlugin plugin) {
         this.plugin = plugin;
         path = plugin.getDataFolder().toPath().resolve("waypoints.yml");
+        travelReceipts = new WaypointTravelReceipt(path.resolveSibling("waypoint-travel-requests"));
         load();
         Bukkit.getPluginManager().registerEvents(this, plugin);
     }
@@ -286,18 +289,112 @@ final class WaypointManager implements Listener {
         return null;
     }
     boolean gotoPoint(Player p, String raw) {
+        return gotoPoint(p, raw, (point, outcome) -> result(p, "teleport", outcome.success(), outcome.reason(), point));
+    }
+
+    boolean gotoTrackedPoint(Player p, String raw, Consumer<Outcome> reply) {
+        return gotoPoint(p, raw, (point, outcome) -> reply.accept(outcome));
+    }
+
+    private boolean gotoPoint(Player p, String raw, BiConsumer<Point, Outcome> reply) {
         boolean publicShare = raw.toLowerCase(Locale.ROOT).startsWith("shared:");
         String value = raw.substring(raw.indexOf(':') + 1);
         Point point = publicShare ? shared(value.toLowerCase(Locale.ROOT)) : own(p, value);
         // Only a real legacy home can fall through to Essentials.
         if (!publicShare && point == null && value.matches("[A-Za-z0-9_-]{1,24}") && plugin.personalHome(p, value) != null) return false;
-        if (!ready(p, "teleport")) return true;
-        if (point == null) { result(p, "teleport", false, publicShare ? "share_unavailable" : "not_found", null); return true; }
+        if (!available) {
+            reply.accept(null, new Outcome(false, "data_unavailable"));
+            return true;
+        }
+        if (point == null) {
+            reply.accept(null, new Outcome(false, publicShare ? "share_unavailable" : "not_found"));
+            return true;
+        }
         travel(p, raw, point.name, point.location(), () -> point.equals(points.get(point.id)),
-                outcome -> result(p, "teleport", outcome.success(), outcome.reason(), point));
+                outcome -> reply.accept(point, outcome));
         return true;
     }
-    record Outcome(boolean success, String reason) { }
+    static boolean isTrackedResult(String[] args) {
+        return args.length > 1 && (args[0].equalsIgnoreCase("goto") || args[0].equals("传送"))
+                && args[1].equalsIgnoreCase("result");
+    }
+
+    boolean trackedCommand(Player p, String[] args, BiConsumer<String, Consumer<Outcome>> dispatch) {
+        boolean query = isTrackedResult(args);
+        if (!query && java.util.Arrays.stream(args).noneMatch("--request-id"::equalsIgnoreCase)) return false;
+        int length = args.length;
+        if (args[length - 1].equalsIgnoreCase("--json")) length--;
+        String target = query || length < 2 ? null : trackedTarget(args[1]);
+        UUID request;
+        try {
+            if (query ? length != 3 : length != 4 || !args[2].equalsIgnoreCase("--request-id")
+                    || !target.matches("[\\p{L}\\p{N}_:-]{1,64}")) throw new IllegalArgumentException("usage");
+            request = WaypointTravelReceipt.id(args[length - 1]);
+        } catch (IllegalArgumentException invalid) {
+            p.sendMessage("§e用法：/mycli goto <地点> --request-id <UUID>；/mycli goto result <UUID> 查询原结果。");
+            return true;
+        }
+
+        UUID owner = p.getUniqueId();
+        try {
+            if (query) {
+                sendTravelReceipt(p, travelReceipts.get(owner, request));
+                return true;
+            }
+            var admission = travelReceipts.begin(owner, request, target);
+            sendTravelReceipt(p, admission.receipt());
+            if (admission.dispatch()) {
+                try {
+                    dispatch.accept(target, outcome -> completeTracked(p, request, outcome));
+                } catch (RuntimeException | LinkageError unconfirmed) {
+                    completeTracked(p, request, new Outcome(false, "travel_outcome_unconfirmed"));
+                    plugin.getLogger().warning("Tracked waypoint dispatch failed: " + unconfirmed.getClass().getSimpleName());
+                }
+            }
+        } catch (IOException unavailable) {
+            sendTravelReceipt(p, WaypointTravelReceipt.unknown(request, target, "receipt_unavailable"));
+            plugin.getLogger().warning("Tracked waypoint receipt unavailable: " + unavailable.getClass().getSimpleName());
+        }
+        return true;
+    }
+
+    private static String trackedTarget(String raw) {
+        String target = name(raw).toLowerCase(Locale.ROOT);
+        return switch (target) {
+            case "公会", "工会" -> "guild";
+            case "试炼场" -> "arena";
+            default -> target;
+        };
+    }
+
+    private void completeTracked(Player p, UUID request, Outcome outcome) {
+        if (outcome.reason().equals("loading")) return;
+        WaypointTravelReceipt.State state = outcome.unknown() ? WaypointTravelReceipt.State.UNKNOWN
+                : outcome.success() ? WaypointTravelReceipt.State.ARRIVED : WaypointTravelReceipt.State.DENIED;
+        WaypointTravelReceipt.Arrival arrival = null;
+        Integer mana = null;
+        if (state == WaypointTravelReceipt.State.ARRIVED) {
+            Location at = p.getLocation();
+            arrival = new WaypointTravelReceipt.Arrival(at.getWorld().getKey().toString(), at.getX(), at.getY(), at.getZ());
+            mana = TravelMagic.LOCAL_MANA;
+        } else if (state == WaypointTravelReceipt.State.DENIED) {
+            mana = 0;
+        }
+        try {
+            sendTravelReceipt(p, travelReceipts.finish(p.getUniqueId(), request, state, outcome.reason(), mana, arrival));
+        } catch (IOException unavailable) {
+            sendTravelReceipt(p, WaypointTravelReceipt.unknown(request, null, "terminal_receipt_unavailable"));
+            plugin.getLogger().warning("Tracked waypoint terminal receipt unavailable: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
+    private static void sendTravelReceipt(Player p, WaypointTravelReceipt.Receipt receipt) {
+        p.sendMessage("MC_TRAVEL_REQUEST " + receipt.message());
+    }
+
+    record Outcome(boolean success, String reason) {
+        boolean unknown() { return reason.equals("travel_outcome_unconfirmed"); }
+    }
     /** Personal points and landmarks share one pending-request gate and the same paid, safe travel. */
     void travel(Player p, String raw, String title, Location at, BooleanSupplier stillValid, Consumer<Outcome> reply) {
         travel(p, raw, title, at, stillValid, TravelMagic.LOCAL_MANA, () -> at, reply);
@@ -321,7 +418,10 @@ final class WaypointManager implements Listener {
             Bukkit.getScheduler().runTask(plugin, () -> {
                 if (!requests.remove(player, request)) return;
                 Player online = Bukkit.getPlayer(player);
-                if (online == null || online != p) return;
+                if (online == null || online != p) {
+                    reply.accept(new Outcome(false, "connection_changed"));
+                    return;
+                }
                 boolean ticket = chunk != null && chunk.addPluginChunkTicket(plugin);
                 try {
                     String reason = actor(online, false);
@@ -345,9 +445,22 @@ final class WaypointManager implements Listener {
                         if (!query.testState(BukkitAdapter.adapt(online.getLocation()), WorldGuardPlugin.inst().wrapPlayer(online), Flags.EXIT)) reason = "protected_exit";
                     } catch (RuntimeException | LinkageError unavailable) { reason = "protection_unavailable"; }
                     if (reason != null) { reply.accept(new Outcome(false, reason)); return; }
-                    boolean moved = plugin.travelMagic().teleportChecked(online, landing, raw, "传送点术·" + title, mana);
+                    final String problem;
+                    try { problem = plugin.travelMagic().teleportCheckedProblem(online, landing, raw, "传送点术·" + title, mana); }
+                    catch (RuntimeException | LinkageError unconfirmed) {
+                        reply.accept(new Outcome(false, "travel_outcome_unconfirmed"));
+                        plugin.getLogger().warning("Waypoint teleport outcome unavailable: " + unconfirmed.getClass().getSimpleName());
+                        return;
+                    }
+                    boolean moved = problem.isEmpty();
+                    // These failures happen after a real move and an attempted return. Do not assert departure was restored.
+                    String outcome = switch (problem) {
+                        case "" -> "ok";
+                        case "unsafe_destination", "charge_unconfirmed", "team_admission_unconfirmed" -> "travel_outcome_unconfirmed";
+                        default -> "teleport_rejected";
+                    };
                     if (moved) online.sendMessage("MC_DESTINATION id=" + raw + " " + LocationOutput.fields(online.getLocation()));
-                    reply.accept(new Outcome(moved, moved ? "ok" : "teleport_rejected"));
+                    reply.accept(new Outcome(moved, outcome));
                     plugin.refreshAgentState(online);
                 } finally { if (ticket) chunk.removePluginChunkTicket(plugin); }
             });
@@ -378,8 +491,9 @@ final class WaypointManager implements Listener {
     private void result(Player p, String action, boolean success, String reason, Point v) {
         JsonObject j = new JsonObject(); j.addProperty("schemaVersion", 1); j.addProperty("action", action);
         j.addProperty("success", success); j.addProperty("reason", reason); j.addProperty("manaCost", action.equals("teleport") ? 6 : 0);
-        j.addProperty("status", reason.equals("loading") ? "pending" : success ? "success" : "denied");
-        j.addProperty("spentMana", success && action.equals("teleport") ? 6 : 0);
+        boolean uncertain = reason.equals("travel_outcome_unconfirmed");
+        j.addProperty("status", reason.equals("loading") ? "pending" : uncertain ? "unknown" : success ? "success" : "denied");
+        if (!uncertain) j.addProperty("spentMana", success && action.equals("teleport") ? 6 : 0);
         if (v != null) j.add("point", json(v, action.equals("share") || action.equals("unshare")));
         ActionFeedback.Advice advice = !success && !reason.equals("loading") ? ActionFeedback.advice("waypoint", reason, "") : null;
         if (advice != null) advice.add(j);
@@ -393,6 +507,7 @@ final class WaypointManager implements Listener {
                 default -> action.equals("teleport") ? "已到达「" + v.name + "」。" : "已保存「" + v.name + "」；/mycli goto personal:" + v.name + "。";
             };
             case "loading" -> "正在准备传送点，请稍候并留在原地；成功传送才消耗 6 魔力。";
+            case "travel_outcome_unconfirmed" -> "传送结果未确认，请先查看当前位置和魔力。";
             case "invalid_name" -> "名字支持 1–24 个中文字、字母、数字、_、-，不含空格。";
             case "name_exists" -> "此名字已存在；换个名字，或用 update 明确更新已有命名地点。";
             case "limit_reached" -> "个人传送点已达到 " + limit() + " 个，请先删除不用的地点。";
@@ -533,6 +648,19 @@ final class WaypointManager implements Listener {
     }
     @EventHandler public void onDrag(InventoryDragEvent event) { if (menus.containsKey(event.getView().getTopInventory())) event.setCancelled(true); }
     @EventHandler public void onClose(InventoryCloseEvent event) { menus.remove(event.getInventory()); }
-    @EventHandler public void onQuit(PlayerQuitEvent event) { inputs.remove(event.getPlayer().getUniqueId()); requests.remove(event.getPlayer().getUniqueId()); }
-    void shutdown() { inputs.clear(); requests.clear(); menus.clear(); }
+    @EventHandler public void onQuit(PlayerQuitEvent event) {
+        UUID owner = event.getPlayer().getUniqueId();
+        inputs.remove(owner);
+        boolean stillLoading = requests.remove(owner) != null;
+        try { travelReceipts.disconnect(owner, stillLoading); }
+        catch (IOException unavailable) {
+            plugin.getLogger().warning("Disconnected waypoint receipt unavailable: " + unavailable.getClass().getSimpleName());
+        }
+    }
+    void shutdown() {
+        inputs.clear();
+        requests.clear();
+        menus.clear();
+        travelReceipts.shutdown();
+    }
 }

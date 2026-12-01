@@ -58,14 +58,14 @@ final class TravelMagic implements Listener {
         spellTeleports.put(player.getUniqueId(), System.currentTimeMillis() + 2000L);
     }
 
-    boolean teleportChecked(Player player, Location destination, String id, String name, int mana) {
-        return teleportChecked(player, destination, destination, at -> true, id, name, mana);
+    String teleportCheckedProblem(Player player, Location destination, String id, String name, int mana) {
+        return teleportCheckedProblem(player, destination, destination, at -> true, id, name, mana);
     }
 
-    private boolean teleportChecked(Player player, Location anchor, Location destination, Predicate<Location> permitted,
-                                    String id, String name, int mana) {
+    private String teleportCheckedProblem(Player player, Location anchor, Location destination,
+                                          Predicate<Location> permitted, String id, String name, int mana) {
         homeLandings.put(player.getUniqueId(), new CheckedLanding(anchor.clone(), permitted));
-        try { return teleport(player, destination, id, name, mana); }
+        try { return teleportProblem(player, destination, id, name, mana, () -> true); }
         finally { homeLandings.remove(player.getUniqueId()); }
     }
 
@@ -84,7 +84,7 @@ final class TravelMagic implements Listener {
                     + "。未传送、未耗魔。");
             return;
         }
-        if (teleportChecked(player, anchor, landing.destination(), permitted, "home", "归乡术", LOCAL_MANA)) {
+        if (teleportCheckedProblem(player, anchor, landing.destination(), permitted, "home", "归乡术", LOCAL_MANA).isEmpty()) {
             if (landing.alternate()) player.sendMessage("§e[home_alternate] 原归乡点" + landing.originalIssue().description()
                     + "；已使用附近安全落点。" + LocationOutput.fields(player.getLocation()));
             player.sendMessage("§a归乡 · " + label);
