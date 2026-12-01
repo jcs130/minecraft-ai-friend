@@ -18,7 +18,7 @@ const WARNING = 'Versioned vanilla reference, not current inventory, server reci
 const caches = new Map<string, Entry[]>();
 export const KNOWLEDGE_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_knowledge', tags: ['read'],
-  description: 'Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, items, mining blocks and crafting. '
+  description: 'Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks and crafting. '
     + 'For current recipes search by item ID/name or a partial Chinese name, e.g. {source:"recipe_book",query:"铁胸"}. A connected kind:recipe search prefers observed server results and labels vanilla fallback. No game writes. '
     + 'Other searches return summaries; get(id) reads one reference. '
     + 'Baseline reference only; mc_memory holds historical experience. Main semantic target Java 1.21.1. '
@@ -63,8 +63,12 @@ function catalogue(version: string): Entry[] {
     saturation: name === 'ominous_bottle' ? 0 : data.foodsByName[name].saturation });
   if (semantic) for (const guide of VANILLA_GUIDES) add('guide', guide.name, guide.title, guide.content.slice(0, 160),
     () => ({ content: guide.content, sources: semanticSources }));
-  if (semantic) for (const guide of VANILLA_SURVIVAL_GUIDES) add('guide', guide.name, guide.title, guide.summary,
-    () => ({ content: guide.content, sources: guide.sources }));
+  for (const guide of VANILLA_SURVIVAL_GUIDES) {
+    if (semantic || (version === '1.21.11' && guide.name === 'map_exploration')) {
+      add('guide', guide.name, guide.title, guide.summary,
+        () => ({ content: guide.content, sources: guide.sources }));
+    }
+  }
   for (const food of data.foodsArray) add('food', food.name, `${zhName(food.name)} / ${food.displayName} (${food.name})`,
     semantic && FOOD_CAUTIONS[food.name] ? FOOD_CAUTIONS[food.name] : '原版食物营养；查询详情比较饥饿/饱和与烹饪收益。', () => {
       const cooked = semantic ? FOOD_COOKING[food.name] : undefined;
@@ -148,7 +152,7 @@ export function readMinecraftKnowledge(args: Record<string, unknown>, version: s
     + 'recipe variants page 4 at a time. Exact connected/configured Java version required. Java 1.21.1 food/cooking/health plus optional bed/night shelter/equipment/base/storage/farming guides and complete local item/block/food/crafting indexes. '
     + 'No model, network or embedding needed. For historical local/vector/remote experience use mc_memory.',
     examples: [{ action: 'search', query: '生肉 熟肉', limit: 3 }, { action: 'get', id: 'food/beef' },
-      ...['bed', 'night_shelter', 'equipment', 'base', 'camp_repair', 'storage', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` }))] };
+      ...['bed', 'night_shelter', 'equipment', 'base', 'camp_repair', 'storage', 'map_exploration', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` }))] };
   const entries = catalogue(version), offset = bounded(args.offset, 0, 100000, 'offset');
   if (action === 'get') {
     if (typeof args.id !== 'string' || !/^(guide|food|item|block|recipe)\/[a-z0-9_]+$/.test(args.id)) throw new Error('Invalid knowledge id');

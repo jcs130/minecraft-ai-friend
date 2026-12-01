@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.200
+
+- Inspect carried Java maps, their server-sent images and map-pixel destinations through one read-only SDK, MCP and host contract.
+- Keep packet coverage distinct from unexplored map cells. Report absolute marker coordinates only when current map metadata is available, and label remote relative offsets whose player marker identity is unconfirmed.
+
 ## 0.5.7-rc.160-preview.199
 
 - Inspect specific blueprint cells and stage coordinate-level revisions against the exact design in use. Keep site anchors when accepting a revision and survey the world again before continuing construction.

@@ -572,17 +572,24 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'mc_view_map',
     tags: ['read'],
+    bodyControl: 'independent',
+    readOnlyCall: () => true,
     description:
-      'Look at a filled map you are carrying: returns the map picture (top = north/-z, right = east/+x) '
-      + 'plus its id, scale, how much of it is explored, its world centre when readable, and every icon on it '
-      + '(you, other players, banners, markers) with world coordinates. Read-only and instant. '
-      + 'Without id it shows the map in your main hand, then off hand, then the first one in your bag.',
+      'Read a carried in-game filled map. List maps with list:true, or get its north-up picture, scale, '
+      + 'coverage and landmarks. The main hand takes priority, followed by off hand and inventory; pass id to choose. '
+      + 'Choose target:[x,z] from the 128×128 map to get a route clue. World coordinates require map metadata; '
+      + 'a lone fresh player marker gives only a conditional relative estimate. image:false gives text alone. Never moves or changes equipment.',
     parameters: {
       type: 'object',
       properties: {
-        id: { type: 'integer', description: '地图编号(回执里的 #N);不写 = 手上那张,手上没有就包里第一张' },
+        id: { type: 'integer', minimum: 0, maximum: 2147483647, description: '成品地图编号。默认优先手持。' },
+        list: { type: 'boolean', description: '只列出身上地图和画面接收状态。与 id、target 分开用。' },
+        target: { type: 'array', minItems: 2, maxItems: 2,
+          items: { type: 'number', minimum: 0, maximum: 127.5 }, description: '地图左上为 [0,0]，指定目标 [x,z]。' },
+        image: { type: 'boolean', description: '默认返回 PNG，false 只返回文字和数据。' },
       },
       required: [],
+      additionalProperties: false,
     },
   },
   /* 同轮且读数指纹相同的重复查询返回短回执。 */

@@ -42,8 +42,11 @@ describe('optional survival references', () => {
   });
   it('preserves all food guides, unique IDs, source-specific evidence and bounded paging', () => {
     const page = readMinecraftKnowledge({ kind: 'guide', limit: 10 }, '1.21.1') as any;
-    expect(page.total).toBe(10);
-    expect(page.nextOffset).toBeNull();
+    expect(page.total).toBe(11);
+    expect(page.nextOffset).toBe(10);
+    const rest = readMinecraftKnowledge({ kind: 'guide', limit: 10, offset: page.nextOffset }, '1.21.1') as any;
+    expect(rest.nextOffset).toBeNull();
+    expect(new Set([...page.entries, ...rest.entries].map(entry => entry.id)).size).toBe(11);
     expect(new Set(page.entries.map((e: any) => e.id)).size).toBe(10);
     expect(page.entries.map((e: any) => e.id)).toEqual(expect.arrayContaining(['guide/food', 'guide/health', 'guide/cooking', 'guide/camp_repair']));
     expect(page.entries.every((e: any) => !('content' in e))).toBe(true);
@@ -54,6 +57,12 @@ describe('optional survival references', () => {
     const bed = read('bed'); bed.entry.sources[0].url = 'changed'; bed.entry.content = 'changed';
     expect(read('bed').entry.sources[0].url).not.toBe('changed');
     expect(read('bed').entry.content).not.toBe('changed');
+  });
+  it('explains how to read and navigate by actual game maps on the 1.21.11 body', () => {
+    const { entry, currentWorldVerified } = read('map_exploration', '1.21.11');
+    expect(entry.content).toContain('mc_view_map {list:true}');
+    expect(entry.content).toContain('use {item:"map"}');
+    expect(currentWorldVerified).toBe(false);
   });
   it('offers a camp repair procedure on the supported 1.21.11 body', () => {
     const { entry, currentWorldVerified } = read('camp_repair', '1.21.11');

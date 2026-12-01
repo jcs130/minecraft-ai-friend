@@ -11,7 +11,7 @@ model. Read the installed schema first; older clients may lack `mode:sites`.
 | What blocks this direction? | `observe`, `mode:rays`, a few eye-relative rays | Unknown is not a clear ray; entities are bounding boxes |
 | Where are floors, holes and height changes? | `probe`, `shape:box`, `slice:x/y/z` | Axis-labelled text slices; select only the relevant section |
 | How does the build actually look? | `mc_visual` | Real viewer image for appearance; use collision data for geometry |
-| What is on an existing in-game map? | `mc_view_map` | Server-sent map pixels; requires a filled map already received |
+| What is on an existing in-game map? | `mc_view_map` | `{list:true}` lists carried maps; `{id}` shows the game map; `{id,target:[X,Z],image:false}` checks a map-pixel target |
 | Can a planned action proceed? | `mc_scout` → the action's dry-run | Still requires real execution and terminal/world verification |
 
 ## Compact site diagnostic

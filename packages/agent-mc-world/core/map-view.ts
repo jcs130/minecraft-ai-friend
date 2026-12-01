@@ -1,11 +1,12 @@
 /**
  * 地图画面:收服务端推来的地图包,按编号攒成 128×128 的颜色索引,要看时渲成 PNG。
  *
- * 原版服务端每刻给包里每一张地图推增量(只含变了的那个矩形),mineflayer 自己不接这个包。
+ * 原版服务端按地图编号推送有变化的区域。记录已收到的像素，供局部更新与未知区域区分。
  * 包里没有地图中心与维度,本机服务端的存档 data/map_<id>.dat 里有,读得到就用它把图标换算成世界坐标。
  */
 import { deflateSync, crc32 } from 'node:zlib';
 import type { Bot } from 'mineflayer';
+import { viewerMapPacket } from './viewer-content.mjs';
 
 /** 原版地图边长(像素) */
 export const MAP_SIZE = 128;
@@ -30,6 +31,7 @@ const BASE_COLORS = [
 const BRIGHTNESS = [180, 220, 255, 135];
 /** 没探索过的像素(底色 0)画成的颜色:原版地图纸的米色 */
 const UNEXPLORED = [0xd6, 0xbe, 0x96];
+const MAP_CACHE_LIMIT = 64;
 
 export interface MapIcon {
   /** mapIcons 表里的名字:player / red_marker / banner_red / ... */
@@ -47,60 +49,77 @@ export interface MapState {
   scale: number;
   locked: boolean;
   colors: Uint8Array;
+  /** A zero colour can be known uncharted terrain or an unsent pixel. */
+  known: Uint8Array;
+  knownPixels: number;
   icons: MapIcon[];
   /** 收到过像素数据没有;只收到图标的地图渲不出画面 */
   painted: boolean;
   updatedAtMs: number;
+  iconSample: { x: number; z: number; dimension: string; atMs: number } | null;
 }
 
 const maps = new WeakMap<object, Map<number, MapState>>();
 
-interface MapPacket {
-  itemDamage: number;
-  scale: number;
-  locked: boolean;
-  icons?: Array<{ type: number; x: number; z: number; direction: number; displayName?: unknown }> | null;
-  columns: number;
-  rows?: number;
-  x?: number;
-  y?: number;
-  data?: Buffer;
-}
+type MapPacketIcon = { type: number; x: number; z: number; direction: number; displayName?: unknown };
 
 /** 一条连接挂一次;重连换新 bot 时重新挂,旧图随旧 bot 一起丢 */
 export function trackMaps(bot: Bot): void {
+  if (maps.has(bot)) return;
   const byId = new Map<number, MapState>();
   maps.set(bot, byId);
   const iconName = (t: number): string =>
-    (bot.registry as unknown as { mapIcons?: Record<number, { name: string }> }).mapIcons?.[t]?.name ?? `icon#${t}`;
-  const client = (bot as unknown as { _client: { on(n: string, f: (p: MapPacket) => void): void } })._client;
-  client.on('map', (p) => {
-    let m = byId.get(p.itemDamage);
-    if (!m) {
+    (bot.registry as unknown as { mapIcons?: Record<number, { name: string }> } | undefined)?.mapIcons?.[t]?.name ?? `icon#${t}`;
+  const client = bot._client;
+  client.on('map', (packet: { icons?: MapPacketIcon[] | null }) => {
+    const p = viewerMapPacket(packet);
+    if (!p) return;
+    let m = byId.get(p.mapId);
+    if (!m || m.scale !== p.scale) {
       m = {
-        id: p.itemDamage, scale: p.scale, locked: p.locked,
-        colors: new Uint8Array(MAP_SIZE * MAP_SIZE), icons: [], painted: false, updatedAtMs: 0,
+        id: p.mapId, scale: p.scale, locked: p.locked,
+        colors: new Uint8Array(MAP_SIZE * MAP_SIZE), known: new Uint8Array(MAP_SIZE * MAP_SIZE),
+        knownPixels: 0, icons: [], painted: false, updatedAtMs: 0, iconSample: null,
       };
-      byId.set(p.itemDamage, m);
     }
-    m.scale = p.scale;
+    byId.delete(p.mapId);
+    byId.set(p.mapId, m);
+    if (byId.size > MAP_CACHE_LIMIT) byId.delete(byId.keys().next().value!);
     m.locked = p.locked;
-    if (p.icons) {
-      m.icons = p.icons.map((i) => ({
+    if (p.icons !== undefined) {
+      const labels = new Map((packet.icons ?? []).slice(0, 256).flatMap(icon =>
+        icon?.displayName ? [[iconKey(icon), textOf(icon.displayName)] as const] : []));
+      m.icons = p.icons.filter(i => i.direction < 16).map((i) => ({
         type: iconName(i.type), px: (i.x + 128) / 2, pz: (i.z + 128) / 2, direction: i.direction,
-        label: i.displayName ? textOf(i.displayName) : null,
+        label: labels.get(iconKey(i))?.replace(/\s+/gu, ' ').trim().slice(0, 128) || null,
       }));
+      const pos = bot.entity?.position;
+      const dimension = bot.game?.dimension;
+      m.iconSample = pos && Number.isFinite(pos.x) && Number.isFinite(pos.z) && dimension
+        ? { x: pos.x, z: pos.z, dimension, atMs: Date.now() } : null;
     }
     if (p.columns > 0 && p.data && p.rows !== undefined && p.x !== undefined && p.y !== undefined) {
       for (let r = 0; r < p.rows; r++) {
         for (let c = 0; c < p.columns; c++) {
-          m.colors[(p.y + r) * MAP_SIZE + p.x + c] = p.data[r * p.columns + c];
+          const index = (p.y + r) * MAP_SIZE + p.x + c;
+          if (m.known[index] === 0) {
+            m.known[index] = 1;
+            m.knownPixels++;
+          }
+          m.colors[index] = p.data[r * p.columns + c];
         }
       }
       m.painted = true;
     }
     m.updatedAtMs = Date.now();
   });
+  // Configuration transitions can reuse map IDs even on a proxy connection.
+  client.on('start_configuration', () => byId.clear());
+  client.once('end', () => byId.clear());
+}
+
+function iconKey(i: MapPacketIcon): string {
+  return [i.type, i.x, i.z, i.direction].join(',');
 }
 
 /** 图标上的自定义名(旗帜命名)是 NBT 文本组件;只取纯文字 */
@@ -139,7 +158,7 @@ function iconColor(type: string): [number, number, number] {
 }
 
 /** 地图画面 → PNG:每像素放大 PNG_SCALE 倍,图标画成带黑边的方块 */
-export function renderMapPng(m: MapState): Buffer {
+export function renderMapPng(m: MapState, target?: readonly [number, number]): Buffer {
   const W = MAP_SIZE * PNG_SCALE;
   const rgb = new Uint8Array(W * W * 3);
   const put = (x: number, y: number, c: [number, number, number]): void => {
@@ -149,7 +168,9 @@ export function renderMapPng(m: MapState): Buffer {
   };
   for (let y = 0; y < MAP_SIZE; y++) {
     for (let x = 0; x < MAP_SIZE; x++) {
-      const c = rgbOf(m.colors[y * MAP_SIZE + x]);
+      const index = y * MAP_SIZE + x;
+      const c: [number, number, number] = m.known[index] ? rgbOf(m.colors[index])
+        : (Math.floor(x / 8) + Math.floor(y / 8)) % 2 ? [93, 97, 105] : [78, 82, 90];
       for (let dy = 0; dy < PNG_SCALE; dy++) for (let dx = 0; dx < PNG_SCALE; dx++) put(x * PNG_SCALE + dx, y * PNG_SCALE + dy, c);
     }
   }
@@ -165,6 +186,13 @@ export function renderMapPng(m: MapState): Buffer {
     // 朝向:从中心往外画一道黑线,0 = 朝南(+z,图上向下),顺时针每档 22.5°
     const a = icon.direction * (Math.PI / 8);
     for (let r = 5; r <= 12; r++) put(cx - Math.round(Math.sin(a) * r), cy + Math.round(Math.cos(a) * r), [0, 0, 0]);
+  }
+  if (target) {
+    const [cx, cy] = target.map(value => Math.round(value * PNG_SCALE));
+    for (let y = -10; y <= 10; y++) for (let x = -10; x <= 10; x++) {
+      const radius = Math.max(Math.abs(x), Math.abs(y));
+      if (radius >= 8) put(cx + x, cy + y, radius === 9 ? [45, 240, 245] : [0, 0, 0]);
+    }
   }
   return encodePng(W, W, rgb);
 }
