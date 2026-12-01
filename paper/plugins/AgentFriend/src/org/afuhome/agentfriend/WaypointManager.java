@@ -334,8 +334,9 @@ final class WaypointManager implements Listener {
         String target = query || length < 2 ? null : trackedTarget(args[1]);
         UUID request;
         try {
-            if (query ? length != 3 : length != 4 || !args[2].equalsIgnoreCase("--request-id")
-                    || !target.matches("[\\p{L}\\p{N}_:-]{1,64}")) throw new IllegalArgumentException("usage");
+            boolean validArguments = query ? length == 3 : length == 4 && args[2].equalsIgnoreCase("--request-id")
+                    && target.matches("[\\p{L}\\p{N}_:-]{1,64}");
+            if (!validArguments) throw new IllegalArgumentException("usage");
             request = WaypointTravelReceipt.id(args[length - 1]);
         } catch (IllegalArgumentException invalid) {
             p.sendMessage("§e用法：/mycli goto <地点> --request-id <UUID>；/mycli goto result <UUID> 查询原结果。");
@@ -387,7 +388,7 @@ final class WaypointManager implements Listener {
             mana = 0;
         }
         try {
-            sendTravelReceipt(p, travelReceipts.finish(p.getUniqueId(), request, state, outcome.reason(), mana, arrival));
+            sendTravelReceipt(p, travelReceipts.finish(p.getUniqueId(), request, state, outcome.trackedReason(), mana, arrival));
         } catch (IOException unavailable) {
             sendTravelReceipt(p, WaypointTravelReceipt.unknown(request, null, "terminal_receipt_unavailable"));
             plugin.getLogger().warning("Tracked waypoint terminal receipt unavailable: " + unavailable.getClass().getSimpleName());
@@ -398,7 +399,8 @@ final class WaypointManager implements Listener {
         p.sendMessage("MC_TRAVEL_REQUEST " + receipt.message());
     }
 
-    record Outcome(boolean success, String reason) {
+    record Outcome(boolean success, String reason, String trackedReason) {
+        Outcome(boolean success, String reason) { this(success, reason, reason); }
         boolean unknown() { return reason.equals("travel_outcome_unconfirmed"); }
     }
     /** Personal points and landmarks share one pending-request gate and the same paid, safe travel. */
@@ -466,7 +468,7 @@ final class WaypointManager implements Listener {
                         default -> "teleport_rejected";
                     };
                     if (moved) online.sendMessage("MC_DESTINATION id=" + raw + " " + LocationOutput.fields(online.getLocation()));
-                    reply.accept(new Outcome(moved, outcome));
+                    reply.accept(new Outcome(moved, outcome, moved ? "ok" : problem));
                     plugin.refreshAgentState(online);
                 } finally { if (ticket) chunk.removePluginChunkTicket(plugin); }
             });
