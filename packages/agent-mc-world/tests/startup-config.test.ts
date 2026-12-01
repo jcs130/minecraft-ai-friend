@@ -40,6 +40,7 @@ const connectionKeys = [
   ...SERVER_PROFILE_FIELDS, 'provider', 'profilesFolder', 'javaClient', 'loginConfirmation',
   'autoReconnect', 'keepAliveTimeoutMs', 'viewDistance', 'deathRespawnDelayMs',
   'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId',
+  'viewerServerTitle',
 ] as const;
 const nestedKeys = {
   local: ['serverDir'], client: ['username', 'auth', 'profilesFolder'],
@@ -66,6 +67,7 @@ function fixture(): MinecraftConfigSection {
   cfg.miningLimits = { hardStopOnWarning: false, warningKeywords: ['base-warning'] };
   const servers = {
     profileA: {
+      label: 'Server A', viewerServerAddress: 'public-a.example.org:25600',
       host: 'a.example.test', port: 1234, version: '1.21.1', username: 'ag_A', auth: 'offline' as const,
       loginConfigFile: 'login-A.json', loginConfirmation: 'mc-auth-success', fakeHost: 'handshake-A.test',
       publicDnsFallback: false, connectAddresses: ['192.0.2.1'], dohResolvers: ['https://dns-A.test/resolve'],
@@ -73,6 +75,7 @@ function fixture(): MinecraftConfigSection {
       safety: { publicChat: false, commands: { mode: 'allowlist' as const, allow: ['list'] }, warningKeywords: ['A-warning'] },
     },
     profileB: {
+      label: 'Server B',
       host: 'b.example.test', port: 4321, version: '1.21.1', username: 'ag_B', auth: 'microsoft' as const,
       loginConfigFile: 'login-B.json', loginConfirmation: 'plugin', safety: { publicChat: true },
     },
@@ -168,7 +171,8 @@ describe('World-start configuration snapshot in parent', () => {
       const original = structuredClone(connectionOf(initial));
       const displayed = proxy.envPromptVars();
       expect(initial).toMatchObject({ host: 'a.example.test', port: 1234, username: 'ag_A', activeServer: 'profileA',
-        loginConfigFile: 'login-A.json', loginConfirmation: 'mc-auth-success' });
+        loginConfigFile: 'login-A.json', loginConfirmation: 'mc-auth-success',
+        viewerServerTitle: 'Server A', viewerServerAddress: 'public-a.example.org:25600' });
       expect(displayed['minecraft.world']).toContain('a.example.test:1234');
       expect(displayed['minecraft.version']).toBe('1.21.1');
       const next = rawB(cfg), savedB = structuredClone(next.servers!.profileB);
@@ -200,7 +204,8 @@ describe('World-start configuration snapshot in parent', () => {
       await proxy.start(host);
       const fresh = state.children[2].sent.find((m: any) => m.req?.kind === 'init').req.init.cfg;
       expect(fresh).toMatchObject({ host: 'b.example.test', port: 4321, username: 'ag_B', activeServer: 'profileB',
-        loginConfigFile: 'login-B.json', loginConfirmation: 'plugin', memoryAgentId: 'owner-B' });
+        loginConfigFile: 'login-B.json', loginConfirmation: 'plugin', memoryAgentId: 'owner-B',
+        viewerServerTitle: 'Server B', viewerServerAddress: '' });
       expect(proxy.envPromptVars()['minecraft.world']).toContain('b.example.test:4321');
     } finally { await proxy.stop(); }
   });

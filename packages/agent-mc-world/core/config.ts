@@ -59,6 +59,7 @@ export const MINECRAFT_DEFAULTS = {
   viewerSpeakerName: '',
   /** Empty uses the live host's runtime role. */
   viewerSpeechSourceId: '',
+  viewerServerAddress: '',
   metricsDashboardUrl: '',
   performanceBridge: {module:'',endpoint:''},
   remoteTextures: true,
@@ -289,6 +290,10 @@ export interface MinecraftConfigSection {
   viewerSpeakerName: string;
   /** Stable viewer speech routing key, independent of the durable game memory owner. */
   viewerSpeechSourceId?: string;
+  /** Public spectator join address. Empty uses the configured public host, off hides it. */
+  viewerServerAddress?: string;
+  /** Active profile label, set by applyServerProfile. */
+  viewerServerTitle?: string;
   /** Human-opened metrics dashboard; no polling or discovery is performed by the core. */
   metricsDashboardUrl?: string;
   performanceBridge?: import('./relay-port.ts').RelayConfiguration;
@@ -443,6 +448,10 @@ export const MINECRAFT_CONFIG_GROUP: ConfigGroup = {
       'worlds.minecraft.viewerSpeechSourceId': {
         type: 'string', title: '网页语音来源', 'x-hot': false,
         description: '可选。网页接收演出语音的路由标识，默认使用宿主角色名。',
+      },
+      'worlds.minecraft.viewerServerAddress': {
+        type: 'string', title: '观战入服地址', 'x-hot': false,
+        description: '空值使用当前已连接的公网地址。代理入口不同时填写面向玩家的 host:port。off 隐藏。多服配置请在各服务器资料内填写。',
       },
       'worlds.minecraft.metricsDashboardUrl': {
         type: 'string', title: '模型消耗页面地址', 'x-hot': true,

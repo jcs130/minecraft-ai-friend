@@ -34,6 +34,21 @@ Server-specific values are never inherited from the section: a profile without `
 pinned IP can't be dialed for another. Account and transport tuning (`username`, `auth`,
 `loginConfigFile`, DoH resolvers, timeouts, viewer assets) do inherit. Login files still match each server and account independently. `loginConfirmation` belongs to the selected profile: it defaults to `plugin`, or may explicitly require `mc-auth-success`; a previous server's strict marker is not inherited.
 
+## Spectator join address
+
+On the modern Mineflayer viewer, `GET /healthz` reports `serverJoin: { address, port, title? }`
+for the connected server. The optional title comes from the active profile label.
+The endpoint returns `serverJoin: null` during an unavailable connection or when no address can be shown.
+
+Leave `viewerServerAddress` empty to display the configured public host and port.
+An automatic address stays hidden when the connected peer is known to be private.
+If this client connects through a private proxy, set the public Java player address in
+the selected profile, for example `"viewerServerAddress": "play.example.org:25570"`.
+Set it to `"off"` to hide the join address. For unnamed servers, set this option
+directly in the world section. Named profiles never inherit another server's address.
+Local addresses, handshake overrides, resolved peer addresses, credentials, and unrelated ports
+stay out of this metadata. The viewer does not perform a connectivity check for viewers.
+
 ## Java protocol version
 
 Use `version: "auto"` to negotiate with the selected Java server on each connection.

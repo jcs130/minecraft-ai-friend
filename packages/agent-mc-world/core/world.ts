@@ -2137,6 +2137,8 @@ export class MinecraftWorld implements World {
       viewerAssetsDir: this.cfg.viewerAssetsDir,
       viewerSpeakerName: this.cfg.viewerSpeakerName,
       viewerSpeechSourceId: this.cfg.viewerSpeechSourceId || this.botName,
+      viewerServerAddress: this.cfg.viewerServerAddress,
+      viewerServerTitle: this.cfg.viewerServerTitle,
       performanceBridge: this.cfg.performanceBridge, remoteTextures: this.cfg.remoteTextures,
       localPlayerSkin: () => { const bytes=this.cfg.localSkinEnabled===false?null:readStoredSkin(this.skinStoreDir(),'bot');
         return bytes?{bytes,model:this.cfg.skinModel??'classic'}:null; },

@@ -1,4 +1,5 @@
 import { onConnectionEnd } from './connection-end.ts';
+import { viewerServerJoin, type ViewerServerJoin } from './viewer-server-join.ts';
 import { declareDecodedChannels } from './decoded-channels.ts';
 import { createViewerHeadTextures } from './viewer-head-textures.mjs';
 import { viewerVersionRegistry, viewerVersionCss, selectViewerAssets, viewerVersionTexture, type ViewerAssetSelection } from './viewer-version.mjs';
@@ -182,6 +183,8 @@ export interface ModernViewerOptions {
   fallbackAssetsDir?: string;
   speakerName?: string;
   speechSourceId?: string;
+  /** Current connection's explicitly shareable join information. */
+  serverJoin?: () => ViewerServerJoin | null;
   relay?: ViewerRelay;
   remoteTextures?: boolean;
   localPlayerSkin?: LocalPlayerSkin | null;
@@ -900,8 +903,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.end(JSON.stringify(readServerDisplay(bot))); return;
       }
       if (pathname === '/healthz') {
+        const join = closed ? null : options.serverJoin?.();
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: !closed, version: bot.version, resources, ...sessionSlots.status(), content: content?.stats() ?? null,
+          serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
           appearance: appearance ? { states: appearance.snapshot().length } : null })); return;
       }
       if (pathname === '/capture-lease') {

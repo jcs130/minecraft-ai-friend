@@ -16,6 +16,7 @@ import type { MinecraftKnowledgeConfig } from './reference-index.ts';
 import { validateServerGuide, type MinecraftServerGuide } from './server-guide.ts';
 import type { ProximityVoiceConfig } from './proximity-voice-lane.ts';
 import type { SimpleVoiceChatConfig } from './simple-voice-chat-lane.ts';
+import { viewerServerAddressError } from './viewer-server-join.ts';
 
 /** Per-server conduct rules; enforcement of chat/commands lives in installServerChatPolicy. */
 export interface ServerSafetyRules {
@@ -58,6 +59,8 @@ export interface MinecraftServerProfile {
   connectTimeoutMs?: number;
   maxReconnectAttempts?: number;
   viewerAssetsDir?: string;
+  /** Public spectator join address. Empty uses the configured public host, off hides it. */
+  viewerServerAddress?: string;
   escapeCommand?: string;
   proximityVoice?: ProximityVoiceConfig;
   simpleVoiceChat?: SimpleVoiceChatConfig;
@@ -83,14 +86,14 @@ export interface ServerProfileSection {
  */
 export const SERVER_SPECIFIC_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze({
   port: 25565, version: 'auto', fakeHost: undefined, connectAddresses: undefined, loginConfirmation: 'plugin',
-  escapeCommand: '', proximityVoice: undefined, simpleVoiceChat: undefined,
+  escapeCommand: '', proximityVoice: undefined, simpleVoiceChat: undefined, viewerServerAddress: '',
 });
 
 /** Connection keys a profile may override on the world section. */
 export const SERVER_PROFILE_FIELDS = [
   'host', 'port', 'version', 'username', 'auth', 'loginConfigFile', 'loginConfirmation', 'fakeHost', 'publicDnsFallback',
   'connectAddresses', 'dohResolvers', 'connectTimeoutMs', 'maxReconnectAttempts', 'viewerAssetsDir', 'escapeCommand',
-  'proximityVoice', 'simpleVoiceChat',
+  'proximityVoice', 'simpleVoiceChat', 'viewerServerAddress',
 ] as const;
 
 const SECRET_KEYS = /^(password|passwd|pwd|secret|token|credential|credentials)$/i;
@@ -101,6 +104,8 @@ export function validateServerProfile(id: string, profile: MinecraftServerProfil
   if (!profile || typeof profile !== 'object') return [`${id}: profile must be an object`];
   if (typeof profile.host !== 'string' || !profile.host.trim()) errors.push(`${id}: host is required`);
   if (profile.port !== undefined && !(Number.isInteger(profile.port) && profile.port > 0 && profile.port < 65536)) errors.push(`${id}: port must be 1..65535`);
+  const viewerAddressError = viewerServerAddressError(profile.viewerServerAddress);
+  if (viewerAddressError) errors.push(`${id}: ${viewerAddressError}`);
   for (const key of Object.keys(profile)) if (SECRET_KEYS.test(key)) errors.push(`${id}: "${key}" is not allowed; reference a login-config file instead`);
   if (profile.loginConfirmation !== undefined && !['plugin', 'mc-auth-success'].includes(profile.loginConfirmation)) errors.push(`${id}: loginConfirmation must be plugin or mc-auth-success`);
   if (profile.guide !== undefined && !validateServerGuide(profile.guide, id)) errors.push(`${id}: invalid guide or guide belongs to a different server profile`);
@@ -154,6 +159,7 @@ export function applyServerProfile<T extends object>(section: T, env: Record<str
     if (value === undefined) delete out[key]; else out[key] = value;
   }
   for (const key of SERVER_PROFILE_FIELDS) if (profile[key] !== undefined) out[key] = structuredClone(profile[key]);
+  out.viewerServerTitle = profile.label;
   const knowledge = { ...(s.knowledge as MinecraftKnowledgeConfig | undefined) };
   delete knowledge.server;
   if (profile.guide) knowledge.server = structuredClone(profile.guide);
@@ -179,7 +185,7 @@ export function mountServerProfile<T extends object>(section: T): T & { activeSe
   const resolved = applyServerProfile(section);
   if (resolved === section) return section;
   const pinned = new Set<PropertyKey>([...SERVER_PROFILE_FIELDS, 'activeServer', 'serverSafety', 'knowledge',
-    'miningLimits', 'server', 'servers']);
+    'miningLimits', 'server', 'servers', 'viewerServerTitle']);
   return new Proxy({ ...resolved, server: resolved.activeServer, servers: undefined }, {
     get: (target, key, receiver) => pinned.has(key) ? Reflect.get(target, key, receiver) : Reflect.get(section, key),
   });

@@ -45,7 +45,10 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     await writeFile(join(old,'viewer-assets.json'),JSON.stringify({minecraftVersion:version}));
     await writeFile(join(old,'viewer-client.json'),JSON.stringify({minecraftVersion:version}));
     const {bot}=viewerBot('1.21.4');
-    handle=await startModernViewer(bot as never,{assetsDir:old,fallbackAssetsDir:root,port:await freeViewerPort(),remoteTextures:false});
+    let joinMetadata: null | { address: string; port: number; title?: string; internal?: string }
+      = { address: 'play.example.org', port: 25600, title: 'Fixture', internal: 'viewer-private-fixture' };
+    handle=await startModernViewer(bot as never,{assetsDir:old,fallbackAssetsDir:root,port:await freeViewerPort(),
+      remoteTextures:false,serverJoin:()=>joinMetadata});
     expect(handle.resources).toEqual({mode:'compatible',requestedVersion:'1.21.4',assetVersion:'1.21.1'});
     const response=await fetch(handle.url+'/');expect(response.status).toBe(200);
     const html=await response.text();expect(html.indexOf('/viewer-runtime.js')).toBeLessThan(html.indexOf('/index.js'));
@@ -86,7 +89,15 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     expect(JSON.stringify(scope)).not.toContain(root);
     expect(await (await fetch(handle.url+'/mesher.js')).text()).toBe('importScripts("/viewer-runtime.js");\n'+worker);
     expect((await fetch(handle.url+'/blocksStates/1.21.4.json')).status).toBe(200);
-    expect(await (await fetch(handle.url+'/healthz')).json()).toMatchObject({ok:true,version:'1.21.4',resources:handle.resources});
+    const health=await fetch(handle.url+'/healthz');
+    expect(health.headers.get('cache-control')).toBe('no-store');
+    const status=await health.json();
+    expect(status).toMatchObject({ok:true,version:'1.21.4',resources:handle.resources});
+    expect(status.serverJoin).toEqual({address:'play.example.org',port:25600,title:'Fixture'});
+    joinMetadata={address:'192.168.0.7',port:25565};
+    expect((await(await fetch(handle.url+'/healthz')).json()).serverJoin).toBeNull();
+    joinMetadata=null;
+    expect((await(await fetch(handle.url+'/healthz')).json()).serverJoin).toBeNull();
     // Optional painting records, fonts, item icons and audio are deliberately absent.
     expect((await fetch(handle.url+'/fonts/not-provided.json')).status).toBe(404);
   }finally{
