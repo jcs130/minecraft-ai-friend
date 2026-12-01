@@ -58,17 +58,17 @@ World 工具：`mc_svc`。`{ }` 或 `{action:"status"}` 只报告握手状态。
 
 `MinecraftWorld` 每秒同步一次 SVC：只有已认证的 play 连接、且 `simpleVoiceChatGate(bot)` 返回 true 时才握手。默认实现总是 true。服务器扩展包可覆盖它，例如代理大厅里没有语音后端，要等进入生存服后再发 `request_secret`。返回 false 时已附着的客户端立即关闭；经代理切换后端（configuration 阶段）也会关闭，回到 play 且 gate 为 true 后重新握手。`SimpleVoiceChatLane` 另接受可选的 `opus` 工厂与 `resolveUdpHost`，供宿主自带编解码或测试使用。示例：`packages/agent-mc-world-packs/tangerinecology`（橘乡在 `/main` 之后才放行）。
 
-## 以后把可米接到原生 SVC（当前不部署）
+## 接入原生 SVC
 
-可米若要在 **没有 `mcagent:voice`、但登记了 `voicechat:*` / `vc:*` 通道** 的服上说话（例如已审计的橘乡登记了 SVC 通道，没有 `mcagent:voice`），应走 `mc_svc`，不要误用 `mc_voice`。反过来，只提供 `mcagent:voice` 的服仍用原来的附近语音桥。两者不要混用，也不要把橘乡 `ag_cormy` 和千灯纪可米账号 `ag_CorMy` 当成同一部署。
+在 **登记了 `voicechat:*` / `vc:*` 通道的服务器**上使用 `mc_svc`。只提供 `mcagent:voice` 的服务器使用附近语音桥 `mc_voice`。按实际连接支持的协议配置，每个实例使用对应的服务器和账号。
 
-接入步骤（留给以后，本次不部署、不连真实服、不向玩家发声）：
+接入与验证步骤
 
 1. 用当前构建的 `agent-mc-world`（本能力尚未 publish）。保持实验标记，不要把 `officialSupportRecommended` 改为 true。
 2. 打开 `simpleVoiceChat.enabled`，配置官方 SVC jar 路径；音频来自已有 PCM/WAV 流水线，不要用宿主 TTS 密钥做连通验证。
 3. 确认目标服在 `minecraft:register` 中出现 `voicechat:secret` / `voicechat:request_secret`（或 `vc:` 短名），UDP 口以 `SecretPacket` 为准（可被 voiceHost 覆盖）。代理后面的路由见官方 proxy_setup。
 4. 先在 127.0.0.1 或隔离实验室验证：对端能解密并官方解码 Opus，失败/超时/断连会清理套接字。`sent` 仍不是听见证明。
-5. 再决定是否在运营授权下对真实玩家发声。可米进程、账号、以及任何生产部署都不在本次范围内。
+5. 在已获运营授权的服务器验证玩家端听感。
 
 ## 本环境验证范围
 

@@ -20,7 +20,7 @@ event and lifecycle interfaces; it must not maintain another game implementation
 
 ## Core-first delivery
 
-1. Classify the capability by meaning, even when a need first appears in Cormy or
+1. Classify the capability by meaning, even when a need first appears in a deployment or
    a host plugin. General Minecraft behavior belongs in the core; server command
    formats and custom rules belong in explicitly selected server packs.
 2. Implement and test the common behavior once in the core, including its facts,

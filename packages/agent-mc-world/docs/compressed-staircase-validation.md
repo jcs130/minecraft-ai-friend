@@ -29,5 +29,5 @@ that an unloaded package has improved live navigation.
 
 The main-branch integration uses version `0.5.7-rc.138` because it also includes
 the already merged plan-review/text-reading fixes. The independently loaded
-`0.5.7-rc.137` Cormy artifact keeps its original bytes and version; merging this
+`0.5.7-rc.137` artifact keeps its original bytes and version; merging this
 source does not migrate a running consumer or establish a new live outcome.

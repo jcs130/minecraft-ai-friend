@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.203
+
+- Replace deployment-specific references in the distributed documentation with generic usage and test examples.
+
 ## 0.5.7-rc.160-preview.202
 
 - Accept the optional spectator speech source in strict private JSON client profiles. An empty value retains the role default.

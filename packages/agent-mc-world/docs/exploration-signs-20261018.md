@@ -1,6 +1,6 @@
 # Signs, partial observations and compressed stair routes
 
-Observed on Cormy's Mineflayer connection in 千灯纪, 2026-10-18 (client 1.21.1): a 3249-cell query saw 332 cells and left 2917 unknown. The host model called the crypt a confirmed empty dead end. A server rejection concerned breaking protected entrance blocks and explicitly directed players to use the stairs. Neither receipt established that the whole route was closed or empty.
+In a Java 1.21.1 observation recorded on 2026-10-18: a 3249-cell query saw 332 cells and left 2917 unknown. The host model called the crypt a confirmed empty dead end. A server rejection concerned breaking protected entrance blocks and explicitly directed players to use the stairs. Neither receipt established that the whole route was closed or empty.
 
 ## Core fixes
 

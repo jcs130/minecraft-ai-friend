@@ -13,7 +13,7 @@ The concrete gap is practical survival guidance connecting existing facts and ac
 
 ## Primary sources and version lock
 
-The target is the [official Java 1.21.1 release](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-1). The local original inputs were read at `D:/neko-plugins/minecraft_autonomous/local/live-runtime/all-visuals-20261015/official-inputs/`; no runtime state, account history, secrets or private world data was read.
+The target is the [official Java 1.21.1 release](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-1). The original reference inputs were taken from a local copy of the official Java 1.21.1 data.
 
 | Input | Verified SHA-1 | Use |
 | --- | --- | --- |
