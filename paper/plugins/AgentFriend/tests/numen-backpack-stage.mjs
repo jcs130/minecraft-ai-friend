@@ -85,7 +85,7 @@ async function settle(first) {
     await wait(250);
   }
 }
-const proofs = () => rc(`minecraft:data get entity ${role.name} BukkitValues`);
+const proof = key => rc(`minecraft:data get entity ${role.name} BukkitValues.${JSON.stringify('agentfriend:' + key)}`);
 const itemId = 'minecraft:oak_planks';
 const depositId = 'p' + randomUUID().replaceAll('-', '');
 const retrieveId = 'r' + randomUUID().replaceAll('-', '');
@@ -112,9 +112,8 @@ async function completeTraversal() {
   await lua("local at={x=53,y=81,z=50}; numen_hosted.use.block(at); assert(numen_hosted.scan.block(at).properties.open == 'true')");
   await lua('numen_hosted.move.walk({x=55,y=81,z=50})');
   await lua('numen_hosted.move.walk({x=57,y=85,z=50})');
-  const observed = await proofs();
-  assert.match(observed, /agentfriend:traversal_door_proof/);
-  assert.match(observed, /agentfriend:traversal_ladder_proof/);
+  assert.match(await proof('traversal_door_proof'), /server_observed_native_action/);
+  assert.match(await proof('traversal_ladder_proof'), /"ascent":[3-9]/);
 }
 
 try {
@@ -198,7 +197,7 @@ try {
     const final = await backpack('status');
     assert.equal(final.ownWindowOpen, false);
     assert(Object.values(final.proofs).every(Boolean), JSON.stringify(final));
-    assert.match(await proofs(), /agentfriend:feature_lesson_backpack_retrieve/);
+    assert.match(await proof('feature_lesson_backpack_retrieve'), /1b/);
     await completeTraversal();
     const ready = record(await run('/mycli guild exam status'), 'MC_GUILD_EXAM');
     assert.equal(ready.state, 'ready', JSON.stringify(ready));
