@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.194
+
+- Let a host recheck unresolved body work at a separate, slower interval after the normal idle cues.
+
 ## 0.5.7-rc.160-preview.193
 
 - Reject blueprint cells that require incompatible states of the same paired block. Retain cached designs for inspection and correction, and reject their conflicting construction before queueing world changes.

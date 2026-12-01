@@ -1,17 +1,17 @@
 {
   "repository": "https://github.com/jcs130/mc-visual-console",
-  "commit": "f832ee2a0838162b18daa546f975937f72913b76",
+  "commit": "4c61ec9501474f524aaa990ba1a1edc80cd82fc9",
   "inputs": [
     {
       "file": "host/viewer-content.mjs",
-      "sha256": "3633dab3cf5f8434069d5163ef5b5c98601ea1f2c987e2e833f1e28c6b15fbf9"
+      "sha256": "c261989cac468f99ff1d7af505ab797693291c43ddf0f6bc3eeb89440fd77247"
     },
     {
       "file": "host/viewer-content.d.mts",
-      "sha256": "2638328704f1086739799a432271731b36dca17f9435e5410e456c7afeadbe0a"
+      "sha256": "5d3a9f60fae0c4e243ae258221feabaab185e77727d3027eae2b5002da46055b"
     }
   ],
-  "outputSha256": "3633dab3cf5f8434069d5163ef5b5c98601ea1f2c987e2e833f1e28c6b15fbf9",
+  "outputSha256": "c261989cac468f99ff1d7af505ab797693291c43ddf0f6bc3eeb89440fd77247",
   "externalDependencies": [
     "host/text-display.mjs"
   ]

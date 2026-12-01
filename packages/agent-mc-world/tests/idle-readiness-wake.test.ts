@@ -39,6 +39,25 @@ describe('IdleReadinessWakePolicy', () => {
     expect(() => new IdleReadinessWakePolicy({ initialIdleMs: 0 })).toThrow(/initialIdleMs/);
     expect(() => new IdleReadinessWakePolicy({ retryAfterCueMs: 1.5 })).toThrow(/retryAfterCueMs/);
     expect(() => new IdleReadinessWakePolicy({ retryAfterCueMs: Infinity })).toThrow(/retryAfterCueMs/);
+    expect(() => new IdleReadinessWakePolicy({ recheckAfterRetryMs: 1 })).toThrow(/recheckAfterRetryMs/);
+  });
+
+  it('rechecks a blocked body at a slower rate and stays quiet once the host clears the blocker', () => {
+    const policy = new IdleReadinessWakePolicy({
+      initialIdleMs: 35_000, retryAfterCueMs: 90_000, recheckAfterRetryMs: 300_000,
+    });
+    const tick = (nowMs: number, recheck = true, busy = false) => policy.sample({ nowMs, ready: true, busy, recheck });
+    expect(tick(0)).toBeNull();
+    expect(tick(35_000)).toBe('initial');
+    expect(tick(125_000)).toBe('retry');
+    expect(tick(424_999)).toBeNull();
+    expect(tick(425_000)).toBe('recheck');
+    expect(tick(425_001)).toBeNull();
+    expect(tick(725_000, false)).toBeNull();
+    expect(tick(730_000)).toBe('recheck');
+    expect(tick(740_000, true, true)).toBeNull();
+    expect(tick(741_000)).toBeNull();
+    expect(tick(776_000)).toBe('initial');
   });
 
   it('counts the retry delay from actual emission after a skipped sample', () => {

@@ -44,7 +44,7 @@ import {createSharedViewerAssets} from './viewer-shared-assets.mjs';
 import { createViewerAgentBridge, observeSentPackets } from './viewer-agent.mjs';
 import { createViewerMining } from './viewer-mining.mjs';
 import { flightState } from './flight.ts';
-import { createViewerContentBridge } from './viewer-content.mjs';
+import { createViewerContentBridge, supportsViewerContentVersion } from './viewer-content.mjs';
 import { viewerPhotoPage } from './viewer-photo-page.mjs';
 import { minecraftTextComponent } from './text-component.ts';
 import { incomingPrivateParts, outgoingPrivateParts, MinecraftChatProvenance } from '../src/chat-provenance.ts';
@@ -578,7 +578,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const mergeViewerSpellCatalogue = (previous: ViewerSkills | null, abilities: NonNullable<ViewerSkills['abilities']>, seen: boolean) => serverProtocol?.mergeViewerSpellCatalogue(previous,abilities,seen) ?? previous!;
   const parseViewerCustomEvent = (channel: unknown, data: unknown) => serverProtocol?.parseViewerCustomEvent(channel,data) ?? null;
   const speechRelay = options.relay;
-  const content = ['1.20.6','1.21.1','26.1'].includes(bot.version) ? createViewerContentBridge(bot) : null;
+  const content = supportsViewerContentVersion(bot.version) ? createViewerContentBridge(bot) : null;
   const appearance = serverProtocol?.createAppearance?.(bot) ?? null;
   const agentVisuals = createViewerAgentBridge(bot, { getFlightState: () => flightState(bot) });
   // Container serialization is already supplied by this host; preserve its richer trade/property state.
