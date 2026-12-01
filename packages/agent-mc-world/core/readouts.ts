@@ -56,7 +56,10 @@ const WORN_ORDER: readonly GearSlot[] = ['head', 'chest', 'legs', 'feet'];
 
 function gearPhrase(p: GearPiece): string {
   const dura = p.durability ? ` ${p.durability.left}/${p.durability.max}` : '';
-  return `${GEAR_SLOT_ZH[p.slot]}${p.displayName ?? zhName(p.name)}${enchantSuffix(p.enchantments)}${dura}`;
+  const ench = p.enchantments && p.enchantments.length > 2
+    ? `（${p.enchantments.length}项附魔）`
+    : enchantSuffix(p.enchantments);
+  return `${GEAR_SLOT_ZH[p.slot]}${p.displayName ?? zhName(p.name)}${ench}${dura}`;
 }
 
 /**
@@ -205,14 +208,21 @@ export function renderQueueReadout(
   last: TaskReadout | null,
   detail: 'summary' | 'full' = 'summary',
 ): string {
-  return [`[队列] ${renderQueue(q)}`, renderLastTaskReadout(last, detail)].join('\n');
+  const fullText = [`[队列] ${renderQueue(q)}`, renderLastTaskReadout(last, detail)].join('\n');
+  if (detail === 'full' || fullText.length <= 2200) return fullText;
+  const pointer = last?.taskId !== undefined
+    ? `\n完整原文：mc_queue {"taskId":${last.taskId}}（已省略过长摘要，按需复查）。`
+    : '\n…（已按默认摘要预算截断）。';
+  const room = Math.max(0, 2200 - pointer.length);
+  return `${fullText.slice(0, room)}${pointer}`;
 }
 
 /** The exact receipt remains available on demand; no model-generated rewrite. */
 export function renderLastTaskReadout(last: TaskReadout | null, detail: 'summary' | 'full' = 'summary'): string {
   if (!last) return '[最近一单] 这一场还没有跑完过任何一单。';
-  if (detail === 'full' || last.taskId === undefined) return `[历史终态原文] ${last.at} ${last.text}`;
+  if (detail === 'full') return `[历史终态原文] ${last.at} ${last.text}`;
   const clip = (text: string, limit: number): string => text.length > limit ? `${text.slice(0, limit)}…` : text;
+  if (last.taskId === undefined) return `[历史终态原文] ${last.at} ${clip(last.text, 1800)}`;
   const head = clip(last.text.split('\n')[0], 240);
   const cause = last.steps?.find(step => step.why)?.why;
   const results = last.steps?.filter(step => step.detail?.text && !head.includes(step.detail.text)) ?? [];
