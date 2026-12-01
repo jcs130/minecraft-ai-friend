@@ -159,4 +159,3 @@ try {
 } finally {
   for(const bot of clients)bot.quit();
 }
-
