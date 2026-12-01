@@ -7,6 +7,7 @@ export { PLAYER_COMMAND_TOOL, playerCommandTool } from '../core/player-command.t
 export { sendChat, type ChatDispatch } from '../core/executor.ts';
 export { MINECRAFT_CHAT_TOOL } from './contracts/communication.ts';
 export type { InventoryArrivalMatcher } from '../core/command-inventory-arrival.ts';
+export { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
 export type { ChatDeliveryReceipt, ChatDeliveryRejection, ChatAudienceEvidence } from './contracts/chat-delivery.ts';
 export { publishViewerCastCommand, observeViewerCastCommands } from '../core/command-events.ts';
 export { BREAK_ACL_CHANNEL } from '../core/break-permissions.ts';

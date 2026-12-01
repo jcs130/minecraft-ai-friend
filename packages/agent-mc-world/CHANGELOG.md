@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.195
+
+- Use the full eye-to-crop distance to detect intervening solid blocks even when the crop has no collision shape.
+- Expose the inventory window synchronization guard and confirmation check to hosts attached to an existing Mineflayer body.
+
 ## 0.5.7-rc.160-preview.194
 
 - Let a host recheck unresolved body work at a separate, slower interval after the normal idle cues.
