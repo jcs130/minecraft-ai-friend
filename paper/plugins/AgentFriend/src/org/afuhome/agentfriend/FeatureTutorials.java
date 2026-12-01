@@ -40,29 +40,28 @@ final class FeatureTutorials implements Listener {
         if(raw!=null)try{JsonParser.parseString(raw).getAsJsonObject().entrySet().stream().limit(64).forEach(e->{if(e.getKey().matches("[a-f0-9]{64}") && e.getValue().getAsInt()>0)out.put(e.getKey(),Math.min(4096,e.getValue().getAsInt()));});}catch(RuntimeException ignored) { }
         return out;
     }
-    private Map<String,Integer> items(ItemStack[] items) {
+    static Map<String,Integer> items(ItemStack[] items) {
         Map<String,Integer> out=new HashMap<>();
-        for(ItemStack item:items)if(item!=null && !item.getType().isAir() && !BackpackShortcutMigration.isShortcut(item))try{
-            ItemStack one=item.clone();one.setAmount(1);
-            String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(one.serializeAsBytes()));
-            out.merge(hash,item.getAmount(),Integer::sum);
-        }catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+        for(ItemStack item:items)if(item!=null && !item.getType().isAir() && !BackpackShortcutMigration.isShortcut(item))
+            out.merge(itemFingerprint(item),item.getAmount(),Integer::sum);
         return out;
     }
-    private Map<String,Integer> playerItems(Player p) {
+    static String itemFingerprint(ItemStack item) {
+        try {
+            ItemStack one=item.clone();one.setAmount(1);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(one.serializeAsBytes()));
+        } catch(java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+    boolean hasDepositCredit(Player p, String item) {return credit(p).getOrDefault(item,0)>0;}
+    static Map<String,Integer> playerItems(Player p) {
         var contents=new ArrayList<ItemStack>(Arrays.asList(p.getInventory().getContents()));contents.add(p.getItemOnCursor());
         return items(contents.toArray(ItemStack[]::new));
     }
-    private boolean ownBackpack(Player p,Inventory inv) {
-        var minepacks=Bukkit.getPluginManager().getPlugin("Minepacks");if(minepacks==null || !minepacks.isEnabled() || inv.getHolder()==null)return false;
-        try{
-            Class<?> api=Class.forName("at.pcgamingfreaks.Minepacks.Bukkit.API.Backpack",false,minepacks.getClass().getClassLoader());
-            return api.isInstance(inv.getHolder()) && p.getUniqueId().equals(api.getMethod("getOwnerId").invoke(inv.getHolder()));
-        }catch(ReflectiveOperationException ignored){return false;}
-    }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void opened(InventoryOpenEvent e) {
-        if(!(e.getPlayer() instanceof Player p) || !enrolled(p) || !ownBackpack(p,e.getInventory()))return;
+        if(!(e.getPlayer() instanceof Player p) || !enrolled(p) || !MinepacksScope.owns(p,e.getInventory(),false))return;
         var c=credit(p);open.put(p.getUniqueId(),new Open(e.getInventory(),items(e.getInventory().getContents()),playerItems(p),c,!c.isEmpty()));
         interacted.remove(p.getUniqueId());note(p,"backpack_open");if(!c.isEmpty())note(p,"backpack_reopen");
     }
@@ -90,7 +89,7 @@ final class FeatureTutorials implements Listener {
     }
     JsonObject state(Player p) {
         JsonObject out=new JsonObject();out.addProperty("enrolled",enrolled(p));out.addProperty("eligible",!plugin.isObserver(p));JsonArray lessons=new JsonArray();
-        lesson(lessons,p,"backpack","大背包存取实练",has(p,"backpack_retrieve"),"/minepacks:backpack open","54格普通储物：打开黄色大背包，存一件普通物品，关闭，再重开取回并关闭；认本人Minepacks真实存取。不是/questbag，也不是540格奖励箱。当前阶段："+(has(p,"backpack_retrieve")?"已取回":has(p,"backpack_reopen")?"请取回再关闭":has(p,"backpack_deposit")?"请重开取回":has(p,"backpack_open")?"请存入再关闭":"请打开"));
+        lesson(lessons,p,"backpack","大背包存取实练",has(p,"backpack_retrieve"),TextBubbleManager.hostedNpcOwner(p)!=null?"/mycli inventory backpack status":"/minepacks:backpack open","54格普通储物：打开黄色大背包，存一件普通物品，关闭，再重开取回并关闭；认本人Minepacks真实存取。不是/questbag，也不是540格奖励箱。当前阶段："+(has(p,"backpack_retrieve")?"已取回":has(p,"backpack_reopen")?"请取回再关闭":has(p,"backpack_deposit")?"请重开取回":has(p,"backpack_open")?"请存入再关闭":"请打开"));
         lesson(lessons,p,"cli","会查命令与本人状态",has(p,"cli_list")&&has(p,"cli_detail")&&has(p,"cli_status"),!has(p,"cli_list")?"/mycli list":!has(p,"cli_detail")?"/mycli explain skills":"/mycli coach practice status","报名后读取/mycli list、/mycli explain skills，再用/mycli coach practice status主动完成状态实练；普通status保持只读。旧status full也兼容原实练证明。");
         lesson(lessons,p,"vision","照亮与感知",has(p,"vision"),"/mycli skills info night","先读night夜视、prospect探矿或sense心眼详情，选已学且适合场景的一项成功施放；探矿线是方位，不保证可走。不代花技能点。");
         lesson(lessons,p,"recovery","恢复与援助",has(p,"recovery"),"/mycli skills info selfheal","需要恢复时选择已学的圣愈、范围治疗、牧师治疗或饱食，真实成功施放才算；无须故意受伤，不为教程伤害队友，缺资格可稍后再做。");

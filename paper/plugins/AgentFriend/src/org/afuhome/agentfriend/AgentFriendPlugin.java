@@ -1167,6 +1167,14 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 return true;
             }
         }
+        if (sender instanceof Player p && WaypointManager.isTrackedResult(args)) {
+            if (java.util.Arrays.asList(args).contains("--help") || java.util.Arrays.asList(args).contains("-h")) {
+                AgentCliCatalog.commandHelp(p, args);
+            } else {
+                waypoints.trackedCommand(p, args, (target, reply) -> gotoTracked(p, target, reply));
+            }
+            return true;
+        }
         if(sender instanceof Player p&&nativeRpg.selected()){
             if(trialRescue!=null&&trialRescue.blockCommand(p,args))return true;
             if(nativeRpg.route(p,args))return true;
@@ -1202,6 +1210,12 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (sender instanceof Player p && args.length > 0 && (args[0].equalsIgnoreCase("locate") || args[0].equals("找队友"))
                 && args[args.length-1].equals("--json")) {
             locateStructured(p, java.util.Arrays.copyOf(args, args.length-1));
+            return true;
+        }
+        if (sender instanceof Player p && WaypointManager.isTrackedCommand(args)) {
+            if (trialRescue != null && trialRescue.blockCommand(p, args)) return true;
+            if (agentCoach != null) agentCoach.mycliUsed(p);
+            waypoints.trackedCommand(p, args, (target, reply) -> gotoTracked(p, target, reply));
             return true;
         }
         if(sender instanceof Player p && java.util.Arrays.asList(args).contains("--json")) {
@@ -2036,6 +2050,34 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         p.sendMessage(ChatColor.RED + "未知或重名地点；先 /mycli waypoint 查看准确目标，个人点用 personal:<名字>，分享点用 shared:<码>，地标用 landmark:<ID>。");
     }
 
+    private void gotoTracked(Player p, String target, java.util.function.Consumer<WaypointManager.Outcome> reply) {
+        if ((target.startsWith("personal:") || target.startsWith("shared:")) && waypoints.gotoTrackedPoint(p, target, reply)) return;
+        if (target.startsWith("landmark:")) {
+            landmarks.travel(p, target.substring("landmark:".length()), reply);
+            return;
+        }
+        if (target.startsWith("personal:")) {
+            String name = target.substring("personal:".length());
+            Location home = personalHome(p, name);
+            waypoints.travel(p, target, "私人传送点", home, () -> java.util.Objects.equals(home, personalHome(p, name)),
+                    TravelMagic.LOCAL_MANA, () -> new HomeLanding(p, home).select(at -> true).destination(), reply);
+            return;
+        }
+        if (target.equals("guild")) {
+            travelPublic(p, target, "冒险者公会", guildHall.destination(), reply);
+            return;
+        }
+        if (target.equals("arena")) {
+            travelPublic(p, target, "村庄试炼塔集合平台", arenaBuilt ? arenaEntrance() : null, reply);
+            return;
+        }
+        if (PUBLIC_PLACES.stream().anyMatch(place -> place.id().equals(target))) {
+            travelPublic(p, target, "公共传送点", publicWarp(target), reply);
+            return;
+        }
+        reply.accept(new WaypointManager.Outcome(false, "unknown_destination"));
+    }
+
     record CompassDestination(String title, String location, String terms) { }
 
     CompassDestination compassDestination(Player p,String key){
@@ -2074,19 +2116,26 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     }
     void travelPublic(Player p, String id, String title, Location destination) {
         if (destination == null) { p.sendMessage("§e[world_unavailable] 地点暂未开放；/mycli waypoint 查看当前目录。"); return; }
-        boolean trial = id.equals("arena");
-        waypoints.travel(p, id, title, destination,
-            () -> trial ? arenaBuilt && destination.equals(arenaEntrance()) : destination.equals(publicWarp(id)),
-            TravelMagic.LOCAL_MANA, () -> new HomeLanding(p, destination)
-                    .select(at -> !trial || arenaPublicLanding(at)).destination(), outcome -> {
-                String status = outcome.reason().equals("loading") ? "pending" : outcome.success() ? "arrived" : "denied";
+        travelPublic(p, id, title, destination, outcome -> {
+                String status = outcome.reason().equals("loading") ? "pending" : outcome.unknown() ? "unknown"
+                        : outcome.success() ? "arrived" : "denied";
                 p.sendMessage("MC_TRAVEL target=" + id + " status=" + status + " reason=" + outcome.reason());
                 if (outcome.reason().equals("loading")) p.sendMessage("§b正在检查「" + id + "」落点，请留在原地；到达才消耗6魔力。");
                 else if (outcome.success()) p.sendMessage("§a已到达「" + id + "」· " + LocationOutput.worldLabel(p.getWorld()) + " " + LocationOutput.shortForm(p.getLocation())
                     + (id.equals("arena") ? "；/mycli arena status 查看开始方式，每次从第一层开始。" : id.equals("guild") ? "；右键任务板，或 /mycli guild board。" : ""));
+                else if (outcome.unknown()) p.sendMessage("§e传送结果未确认，请先查看当前位置和魔力。");
                 else p.sendMessage("§e[" + outcome.reason() + "] 未传送、未耗魔。地点「" + id + "」：" + LocationOutput.fields(destination)
                     + "。落点需有安全支撑和两格净空；/mycli waypoint 另选公共点，持续失败请服主修复此点。参战中先查看活动 status 后正常离场。");
             });
+    }
+
+    private void travelPublic(Player p, String id, String title, Location destination,
+                              java.util.function.Consumer<WaypointManager.Outcome> reply) {
+        boolean trial = id.equals("arena");
+        waypoints.travel(p, id, title, destination,
+                () -> trial ? arenaBuilt && destination.equals(arenaEntrance()) : destination.equals(publicWarp(id)),
+                TravelMagic.LOCAL_MANA, () -> new HomeLanding(p, destination)
+                        .select(at -> !trial || arenaPublicLanding(at)).destination(), reply);
     }
 
     private void waypoint(Player p, String[] args) {

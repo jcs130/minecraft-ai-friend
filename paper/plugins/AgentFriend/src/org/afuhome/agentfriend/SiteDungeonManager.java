@@ -3,6 +3,11 @@ package org.afuhome.agentfriend;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sk89q.worldedit.bukkit.BukkitAdapter;
+import com.sk89q.worldguard.WorldGuard;
+import com.sk89q.worldguard.bukkit.WorldGuardPlugin;
+import com.sk89q.worldguard.protection.flags.Flags;
+import com.sk89q.worldguard.protection.flags.StateFlag;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -82,6 +87,8 @@ final class SiteDungeonManager implements Listener {
         Shock shock;
         final Set<UUID> party=new LinkedHashSet<>();final Map<UUID,Integer> attendance=new HashMap<>();
         final Set<UUID> declined=new LinkedHashSet<>();
+        final Set<UUID> absent=new LinkedHashSet<>();
+        RejoinWindow rejoin;
         final Set<UUID> roomParticipants=new LinkedHashSet<>();
         final Map<Integer,Set<UUID>> roomAttendance=new LinkedHashMap<>();
         int attempt,resets,failures;String pauseReason="",lastResetReason="";long lastResetAt,retryReadyAt;
@@ -103,6 +110,9 @@ final class SiteDungeonManager implements Listener {
         Room roomAt(int index) { return site.rooms.get(beacon == null ? index : beacon.stop(index).ordinal()); }
         Room room() { return roomAt(Math.min(stage, stages() - 1)); }
     }
+    private record RejoinWindow(DungeonReturnWindow permits,Location checkpoint) { }
+    private record PendingRejoin(Run run, RejoinWindow window) { }
+    private final Map<UUID,PendingRejoin> pendingRejoins=new HashMap<>();
     private record EntryMember(UUID id,String name,String blocker,List<String> missing){}
     private record EntryOffer(UUID token,long expires,String site,String action,String difficulty,List<EntryMember> roster){}
     private record EntryPermit(String site,long expires){}
@@ -339,6 +349,7 @@ final class SiteDungeonManager implements Listener {
             }
         }
         out.put("difficulty",List.of(Map.of("id","normal","label","普通","stars",prep.stars(),"healthMultiplier",1.0,"damageMultiplier",1.0),Map.of("id","adventure","label","冒险","stars",Math.min(5,prep.stars()+1),"healthMultiplier",1.5,"damageMultiplier",1.25),Map.of("id","apocalypse","label","末日","stars",5,"healthMultiplier",2.1,"damageMultiplier",1.6)));
+        if(run!=null)appendRunStep(out,p,run);
         return out;
     }
 
@@ -535,6 +546,33 @@ final class SiteDungeonManager implements Listener {
                 "checkpointRoom",r.checkpointRoom,"checkpoint",List.of(point.getBlockX(),point.getBlockY(),point.getBlockZ()),
                 "retrying",r.phase.equals("retrying"),"retryReadyAt",r.retryReadyAt);
     }
+    private Map<String,Object> combatBounds(Site site,Room target){
+        return Map.of("world",site.world,"min",List.of(target.x+.5-target.radius-2,target.y-3,target.z+.5-target.radius-2),
+                "max",List.of(target.x+.5+target.radius+2,target.y+3,target.z+.5+target.radius+2));
+    }
+    private void appendRunStep(Map<String,Object> out,Player p,Run run){
+        long now=System.currentTimeMillis();
+        boolean returnAllowed=run.rejoin!=null && rejoinProblem(p,run,now).isEmpty();
+        if(!run.party.contains(p.getUniqueId())&&!returnAllowed)return;
+        Site site=run.site;
+        Room target=run.stage>=run.stages()?site.rooms.getFirst():run.room();
+        Location at=p.getLocation(),saved=returnAllowed?run.rejoin.checkpoint():checkpoint(run);
+        boolean sameWorld=site.world.equals(at.getWorld().getName());
+        Map<String,Object> facts=new LinkedHashMap<>();
+        facts.put("participant",true);facts.put("phase",run.phase);facts.put("pauseReason",run.pauseReason);
+        facts.put("faulted",!run.fault.isEmpty());facts.put("paused",run.pausedAt>0);
+        facts.put("playable",playing(p));facts.put("downed",plugin.isDowned(p));
+        facts.put("world",site.world);facts.put("sameWorld",sameWorld);facts.put("atSite",site.contains(at));
+        facts.put("insideCombatArea",sameWorld&&target.contains(at));facts.put("combatBounds",combatBounds(site,target));
+        facts.put("checkpoint",List.of(saved.getBlockX(),saved.getBlockY(),saved.getBlockZ()));
+        facts.put("returnBy",returnAllowed?run.rejoin.permits().deadline():DungeonReturnWindow.deadline(
+                run.pausedAt,run.started,run.faultPausedMillis,REJOIN_MS,TIMEOUT_MS));
+        facts.put("runId",run.id);facts.put("returnAllowed",returnAllowed);
+        facts.put("checkAfter",run.phase.equals("muster")?run.readyAt:run.retryReadyAt);
+        facts.put("routeHint",target.hint);
+        if(run.beacon!=null&&run.phase.equals("moving")&&target.enemies.isEmpty())facts.put("objective",beaconObjective(run));
+        DungeonAdvice.runStep(out,site.id,facts);
+    }
     Map<String,Object> checkpointState(UUID id){Run r=runs.values().stream().filter(run->run.party.contains(id)).findFirst().orElse(null);return r==null?Map.of():checkpointState(r);}
     private void lifecycle(Map<String,Object> fields,Run run,Player p,Map<String,Object> outcome){
         boolean participant=run!=null&&run.party.contains(p.getUniqueId());
@@ -671,7 +709,11 @@ final class SiteDungeonManager implements Listener {
             return false;
         }
         UUID id=p.getUniqueId();boolean known=r.attendance.containsKey(id);r.party.add(id);r.attendance.putIfAbsent(id,0);
-        try{persist();}catch(RuntimeException failure){r.party.remove(id);if(!known)r.attendance.remove(id);throw failure;}
+        boolean wasAbsent=r.absent.remove(id);RejoinWindow before=r.rejoin;
+        removeRejoinPermit(r,id);
+        try{persist();}catch(RuntimeException failure){
+            r.party.remove(id);if(!known)r.attendance.remove(id);if(wasAbsent)r.absent.add(id);r.rejoin=before;throw failure;
+        }
         entryPermits.remove(id);
         p.sendMessage("§a【自动参战】已加入 "+r.site.name+" 当前挑战；无需组队或加入指令。随时可离开，已经完成的参战记录保留；回来自动续接。全队最多3次战败机会，靠近倒地队友可救援。");
         return true;
@@ -679,9 +721,18 @@ final class SiteDungeonManager implements Listener {
     private void reconcile(Run r){
         Set<UUID> before=new LinkedHashSet<>(r.party),declinedBefore=new LinkedHashSet<>(r.declined);
         r.declined.removeIf(id->{Player p=ResidentCli.find(id);return p==null||!r.site.contains(p.getLocation());});
-        r.party.removeIf(id->{Player p=ResidentCli.find(id);return p==null||!r.site.contains(p.getLocation())||atStation(r.site,p.getLocation());});
+        Set<UUID> absentBefore=new LinkedHashSet<>(r.absent);
+        r.party.removeIf(id->{
+            Player p=ResidentCli.find(id);
+            if(p!=null&&r.site.contains(p.getLocation())&&!atStation(r.site,p.getLocation()))return false;
+            r.absent.add(id);
+            return true;
+        });
         if(!before.equals(r.party)||!declinedBefore.equals(r.declined)){
-            try{persist();}catch(RuntimeException failure){r.party.clear();r.party.addAll(before);r.declined.clear();r.declined.addAll(declinedBefore);throw failure;}
+            try{persist();}catch(RuntimeException failure){
+                r.party.clear();r.party.addAll(before);r.declined.clear();r.declined.addAll(declinedBefore);
+                r.absent.clear();r.absent.addAll(absentBefore);throw failure;
+            }
         }
         World world=Bukkit.getWorld(r.site.world);if(world==null)return;
         for(Player p:ResidentCli.online())if(r.site.contains(p.getLocation())&&!r.party.contains(p.getUniqueId()))enroll(p,r);
@@ -694,8 +745,9 @@ final class SiteDungeonManager implements Listener {
         if(site!=null)data.put("setting",site.outdoor?"outdoor":"interior");data.put("commandRoot","/mycli dungeon");data.put("language","zh-CN");data.putAll(fields);data.put("recipient",p.getName());
         Map<String,Object> guide=site==null?Map.of():advice(p,site.id);
         if(!guide.isEmpty())data.put("guidance",guide);
+        String nextCommand=Objects.toString(guide.get("nextCommand"),""),nextAction="下一步："+guide.get("nextAction")+(nextCommand.isEmpty()?"":" 命令："+nextCommand);
         if(!guide.isEmpty()&&prefix.equals("MC_SITE_DUNGEON_RESULT")&&!Boolean.TRUE.equals(fields.get("success"))&&Set.of("walk_to_first_room","site_busy","site_cooldown","muster_closed","claim_previous_reward_first","conquest_profession_required","conquest_level_required","previous_floor_required").contains(fields.get("reason"))){
-            data.put("primaryBlocker",guide.get("reason"));data.put("nextAction",guide.get("nextAction"));data.put("nextCommand",guide.get("nextCommand"));data.put("nextCommands",List.of(guide.get("nextCommand")));
+            data.put("primaryBlocker",guide.get("reason"));data.put("nextAction",guide.get("nextAction"));data.put("nextCommand",nextCommand);data.put("nextCommands",nextCommand.isEmpty()?List.of():List.of(nextCommand));
         }
         if(jsonOutput.get()){
             String line=prefix+" "+JSON.toJson(data);
@@ -703,7 +755,7 @@ final class SiteDungeonManager implements Listener {
                 // Mineflayer's plain-text accessor clips a chat line at 4096 characters.
                 // Keep the receipt and next action together, trimming repeated reference data first.
                 var compact=new LinkedHashMap<String,Object>();
-                for(String key:List.of("state","reason","nextAction","nextCommand","retryAfterMs","missingEquipment","station","returnToGround"))
+                for(String key:List.of("state","reason","nextAction","nextCommand","nextStep","statusCommand","retryAfterMs","missingEquipment","station","returnToGround"))
                     if(guide.containsKey(key)&&!fields.containsKey(key)&&!(key.equals("station")&&fields.containsKey("arrival")))
                         compact.put(key,guide.get(key));
                 data.put("guidance",compact);
@@ -718,16 +770,18 @@ final class SiteDungeonManager implements Listener {
         if(prefix.equals("MC_SITE_DUNGEON_LIST")){p.sendMessage("[提示] 空闲需本人到首室 start；active=false不是未开放。详情用 info <ID>，状态用 status <ID>。" );return;}
         if(prefix.equals("MC_SITE_DUNGEON_RESULT")){
             boolean success=Boolean.TRUE.equals(fields.get("success"));String action=Objects.toString(fields.get("action"),"");
-            String done=switch(action){case "start"->"已开启本次集结";case "join"->"已加入本次队伍";case "claim"->"奖励结算已保存";case "travel"->DungeonArrival.travelSuccess(site!=null&&!entry(site).isEmpty());case "resume"->"已处理恢复请求";case "leave"->"已退出本次场次";case "choose"->Objects.toString(fields.get("message"),"已保存本次选择");default->"操作已完成";};
+            String done=switch(action){case "start"->"已开启本次集结";case "join"->"已加入本次队伍";case "claim"->"奖励结算已保存";case "travel"->DungeonArrival.travelSuccess(site!=null&&!entry(site).isEmpty());case "resume"->"已处理恢复请求";case "rejoin"->"已返回原场次";case "leave"->"已退出本次场次";case "choose"->Objects.toString(fields.get("message"),"已保存本次选择");default->"操作已完成";};
             p.sendMessage("[地下城] "+(success?done:Objects.toString(fields.get("errorMessage"),"操作未完成"))+"（"+fields.get("reason")+"）。");
-            if(!success&&!guide.isEmpty()&&Set.of("walk_to_first_room","site_busy","site_cooldown","muster_closed","claim_previous_reward_first","conquest_profession_required","conquest_level_required","previous_floor_required").contains(fields.get("reason"))){p.sendMessage("下一步："+guide.get("nextAction")+" 命令："+guide.get("nextCommand"));}
+            if(!success&&!guide.isEmpty()&&Set.of("walk_to_first_room","site_busy","site_cooldown","muster_closed","claim_previous_reward_first","conquest_profession_required","conquest_level_required","previous_floor_required").contains(fields.get("reason")))p.sendMessage(nextAction);
             return;
         }
         if(prefix.equals("MC_SITE_DUNGEON_STATE")&&!Boolean.TRUE.equals(fields.get("participant"))){
             if("ended".equals(fields.get("lifecycle")))p.sendMessage("[地下城] 本人上场已结束（"+endLabel(Objects.toString(fields.get("endReason")))+"）；存档点救援已失效。"
                     +(fields.containsKey("returnToGround")?"可以免费回地面。":"查询：/mycli dungeon status"+(site==null?"":" "+site.id)));
+            else if(guide.get("nextStep") instanceof Map<?,?> step&&"return_to_run".equals(step.get("kind")))
+                p.sendMessage("[地下城] 原场次已保留。可在回场截止前申请返回安全存档点。");
             else p.sendMessage("[地下城] 当前未参加该场次，存档点救援未生效。选择地点：/mycli dungeon list");
-            if(!guide.isEmpty())p.sendMessage("下一步："+guide.get("nextAction")+" 命令："+guide.get("nextCommand"));
+            if(!guide.isEmpty())p.sendMessage(nextAction);
             else if(fields.get("pendingRewardDetails") instanceof List<?> pending&&!pending.isEmpty()&&pending.getFirst() instanceof Map<?,?> reward)
                 p.sendMessage("[奖励] 已保存待领奖凭据；无需重打。命令："+reward.get("claimCommand"));
             if(!verboseOutput.get())return;
@@ -743,7 +797,7 @@ final class SiteDungeonManager implements Listener {
                 if(guide.containsKey("nativeContent"))p.sendMessage("[机制] "+guide.get("nativeContent"));
                 p.sendMessage("[规则] 本场时限30分钟；有效场次范围内战败回存档点，整场3次战败后结束。超时、结束或退出后救援失效；存活者原地保留，请及时沿原路撤离。队友救援、掉线和故障不扣次数；Boss房间由当前队伍独占。");
             }
-            p.sendMessage("下一步："+guide.get("nextAction")+" 命令："+guide.get("nextCommand"));
+            p.sendMessage(nextAction);
             if(verboseOutput.get())p.sendMessage(prefix+" "+JSON.toJson(data));
         }else p.sendMessage("[地下城] 当前没有已开启的本人场次；查询不会开场。选择地点：/mycli dungeon list");
     }
@@ -851,6 +905,7 @@ final class SiteDungeonManager implements Listener {
     }
     private static String pauseLabel(String reason){return switch(reason){
         case "all_offline"->"全队离线";case "all_outside_site"->"全队离开挑战区";
+        case "no_available_participants"->"在线队员暂无法以生存模式参战";
         case "waiting_for_teammate"->"等待离线队友回场救援";case "server_restart"->"服务器重启，未清房间重新开始";
         case "runtime_error"->"发生故障，等待处理后 resume";case "recovery_return"->"故障已恢复，等待队员回场";default->"暂无活跃队员";
     };}
@@ -1254,12 +1309,14 @@ final class SiteDungeonManager implements Listener {
                 case "status"->status(p,id);
                 case "choose"->chooseBeacon(p, args[2]);
                 case "resume"->resumePlayer(p);
+                case "rejoin"->rejoin(p,id,args[3]);
                 case "leave"->leave(p);
                 case "claim"->claim(p,id);
                 default->throw new IllegalArgumentException("use_list_info_travel_enter_exit_start_join_status_resume_leave_claim_menu");
             }
         }catch(IllegalArgumentException e){
             if (action.equals("choose")) beaconResult(p, id, false, false, e.getMessage());
+            else if(action.equals("rejoin"))rejoinResult(p,id,args[3],e.getMessage(),null);
             else result(p,action,id,e.getMessage());
         }
     }
@@ -1371,6 +1428,173 @@ final class SiteDungeonManager implements Listener {
             }
             else result(p,"travel",s.id,"travel_denied");
         })));
+    }
+
+    private void openRejoinWindow(Run r,long now){
+        if(r.rejoin!=null&&r.rejoin.permits().deadline()>now)return;
+        if(!r.fault.isEmpty()||r.phase.equals("returning")||r.phase.equals("retrying"))return;
+        Set<UUID> members=new LinkedHashSet<>(r.absent);
+        members.addAll(r.party);
+        members.removeAll(r.declined);
+        long deadline=DungeonReturnWindow.deadline(r.pausedAt,r.started,r.faultPausedMillis,REJOIN_MS,TIMEOUT_MS);
+        Location point=checkpoint(r);
+        if(!rejoinArea(r,point))point=r.site.rooms.getFirst().center(Bukkit.getWorld(r.site.world));
+        if(deadline>now&&!members.isEmpty()&&rejoinArea(r,point))
+            r.rejoin=new RejoinWindow(new DungeonReturnWindow(deadline,members),point);
+    }
+
+    private void removeRejoinPermit(Run r,UUID id){
+        if(r.rejoin!=null&&r.rejoin.permits().members().contains(id))
+            r.rejoin=new RejoinWindow(r.rejoin.permits().without(id),r.rejoin.checkpoint());
+    }
+
+    private String rejoinProblem(Player p,Run r,long now){
+        UUID id=p.getUniqueId();
+        if(r.rejoin==null||!r.rejoin.permits().members().contains(id)||r.declined.contains(id))return "rejoin_unavailable";
+        if(!r.rejoin.permits().allows(id,now))return "rejoin_expired";
+        if(r.invalid||!r.fault.isEmpty()||r.phase.equals("returning")||r.phase.equals("retrying"))return "rejoin_unavailable";
+        if(!playing(p)||roomVisitor(p)||plugin.isDowned(p)||p.isInsideVehicle()||p.isFlying()||p.isGliding())
+            return "rejoin_actor_unavailable";
+        Run other=own(p);
+        DungeonManager trial=plugin.dungeon();
+        if((other!=null&&other!=r)||(trial!=null&&trial.isParticipant(p))||plugin.pvpParticipant(p))
+            return "already_in_activity_or_not_survival";
+        if(r.site.contains(p.getLocation())&&!atStation(r.site,p.getLocation()))return "already_at_site";
+        if(!r.party.contains(id)&&r.party.size()>=PARTY_LIMIT)return "party_full";
+        return "";
+    }
+
+    private boolean rejoinArea(Run r,Location at){
+        return r.site.contains(at)&&!atStation(r.site,at)&&!belowEncounter(r.site,at)
+                &&(sameArena(r.site)||wildCamp(r.site)||r.stages()==1||!bossRoom(r,at));
+    }
+
+    private Run returnRun(Player p){
+        Run result=null;
+        for(Run r:runs.values())if(rejoinProblem(p,r,System.currentTimeMillis()).isEmpty()){
+            if(result!=null)return null;
+            result=r;
+        }
+        return result;
+    }
+
+    private boolean regionTravelAllowed(Player p,Location at,StateFlag flag){
+        try{
+            var query=WorldGuard.getInstance().getPlatform().getRegionContainer().createQuery();
+            return query.testState(BukkitAdapter.adapt(at),WorldGuardPlugin.inst().wrapPlayer(p),flag);
+        }catch(RuntimeException|LinkageError unavailable){return false;}
+    }
+
+    private void rejoin(Player p,String siteId,String runId){
+        Run run=runs.get(siteId);UUID id=p.getUniqueId();
+        require(run!=null&&run.id.equals(runId),"rejoin_unavailable");
+        require(!Boolean.TRUE.equals(DurableConfigStore.audit(plugin).get("commitUnknown")),"data_unavailable");
+        String problem=rejoinProblem(p,run,System.currentTimeMillis());require(problem.isEmpty(),problem);
+        PendingRejoin outstanding=pendingRejoins.get(id);
+        if(outstanding!=null&&outstanding.run()==run){
+            rejoinResult(p,siteId,runId,"loading",null);
+            return;
+        }
+        Location origin=p.getLocation(),anchor=run.rejoin.checkpoint();
+        require(regionTravelAllowed(p,origin,Flags.EXIT),"protected_exit");
+        World world=anchor.getWorld();
+        require(world!=null&&world.isChunkGenerated(anchor.getBlockX()>>4,anchor.getBlockZ()>>4),"checkpoint_unavailable");
+        require(passages.add(id),"station_passage_pending");
+        PendingRejoin request=new PendingRejoin(run,run.rejoin);
+        pendingRejoins.put(id,request);
+        boolean json=jsonOutput.get(),verbose=verboseOutput.get();
+        rejoinResult(p,siteId,runId,"loading",null);
+        Bukkit.getScheduler().runTaskLater(plugin,()->finishRejoin(p,origin,request,null,"timeout",json,verbose),200L);
+        try{
+            ExistingChunkAccess.load(plugin,world,anchor.getBlockX()>>4,anchor.getBlockZ()>>4)
+                    .whenComplete((chunk,error)->{
+                        if(plugin.isEnabled())Bukkit.getScheduler().runTask(plugin,()->finishRejoin(p,origin,request,
+                                chunk,error==null&&chunk!=null?"":"checkpoint_unavailable",json,verbose));
+                    });
+        }catch(RuntimeException failure){
+            finishRejoin(p,origin,request,null,"checkpoint_unavailable",json,verbose);
+        }
+    }
+
+    private void finishRejoin(Player p,Location origin,PendingRejoin request,Chunk chunk,String reason,boolean json,boolean verbose){
+        UUID id=p.getUniqueId();
+        if(!pendingRejoins.remove(id,request))return;
+        Run run=request.run();
+        boolean ticket=false;
+        try{
+            if(ResidentCli.find(id)!=p||!p.isOnline())return;
+            if(reason.isEmpty()){
+                Location now=p.getLocation();
+                if(now.getWorld()!=origin.getWorld()||now.distanceSquared(origin)>4)reason="player_state_changed";
+                else if(runs.get(run.site.id)!=run||run.rejoin==null
+                        ||run.rejoin.permits().deadline()!=request.window().permits().deadline())reason="rejoin_unavailable";
+                else reason=rejoinProblem(p,run,System.currentTimeMillis());
+            }
+            Location arrived=null;
+            if(reason.isEmpty()){
+                ticket=chunk.addPluginChunkTicket(plugin);
+                if(!regionTravelAllowed(p,p.getLocation(),Flags.EXIT))reason="protected_exit";
+                else{
+                    Location anchor=request.window().checkpoint();
+                    Location landing=new HomeLanding(p,anchor).select(at->rejoinArea(run,at)
+                            &&regionTravelAllowed(p,at,Flags.ENTRY)
+                            &&at.getWorld().getNearbyEntities(at,.6,1,.6,e->e instanceof LivingEntity&&e!=p).isEmpty()).destination();
+                    if(landing==null)reason="rejoin_landing_unavailable";
+                    else{
+                        // Reserve this member's return before teleport. Lost acknowledgements leave the
+                        // original checkpoint and a consumed permit, never a second unexplained teleport.
+                        RejoinWindow before=run.rejoin;removeRejoinPermit(run,id);
+                        try{persist();}catch(RuntimeException failure){run.rejoin=before;throw failure;}
+                        if(!p.teleport(landing,PlayerTeleportEvent.TeleportCause.PLUGIN)){
+                            Location actual=p.getLocation();
+                            if(actual.getWorld()==origin.getWorld()&&actual.distanceSquared(origin)<.01){
+                                RejoinWindow used=run.rejoin;run.rejoin=before;
+                                try{persist();}catch(RuntimeException failure){run.rejoin=used;throw failure;}
+                                reason="travel_denied";
+                            }else reason="rejoin_landing_unconfirmed";
+                        }else{
+                            Location actual=p.getLocation();
+                            if(actual.getWorld()!=landing.getWorld()||actual.distanceSquared(landing)>.01
+                                    ||!rejoinArea(run,actual)||!regionTravelAllowed(p,actual,Flags.ENTRY)
+                                    ||HomeLanding.exactIssue(p,actual)!=null||!enroll(p,run)){
+                                p.teleport(origin,PlayerTeleportEvent.TeleportCause.PLUGIN);
+                                reason="rejoin_landing_unconfirmed";
+                            }else arrived=actual;
+                        }
+                    }
+                }
+            }
+            Location verified=arrived;String outcome=verified!=null?"success":reason;
+            format(json,verbose,()->rejoinResult(p,run.site.id,run.id,outcome,verified));
+        }catch(RuntimeException|LinkageError failure){
+            plugin.getLogger().log(java.util.logging.Level.WARNING,"Dungeon rejoin outcome unconfirmed: "+run.site.id,failure);
+            format(json,verbose,()->rejoinResult(p,run.site.id,run.id,"rejoin_outcome_unknown",null));
+        }finally{
+            if(ticket)chunk.removePluginChunkTicket(plugin);
+            passages.remove(id);
+        }
+    }
+
+    private void rejoinResult(Player p,String site,String run,String reason,Location arrived){
+        Map<String,Object> detail=new LinkedHashMap<>();detail.put("run",run);detail.put("runId",run);
+        boolean unclear=Set.of("rejoin_landing_unconfirmed","rejoin_outcome_unknown").contains(reason);
+        detail.put("status",reason.equals("loading")?"pending":unclear?"unknown":arrived!=null?"arrived":"denied");
+        detail.put("nextCommand","/mycli dungeon status "+site+" --json");
+        if(!unclear)detail.put("changed",arrived!=null);
+        if(arrived!=null){
+            detail.put("world",arrived.getWorld().getName());
+            detail.put("position",List.of(arrived.getX(),arrived.getY(),arrived.getZ()));
+        }else detail.put("errorMessage",switch(reason){
+            case "loading"->"正在检查原存档点，先留在原地，勿重复发起";
+            case "rejoin_unavailable"->"此回场许可已结束，或你不属于这个原场次；请查本人场次状态";
+            case "rejoin_expired"->"已经超过原场次回场期限；请查场次结果";
+            case "rejoin_actor_unavailable"->"请先恢复到可行动的生存状态，再核对原场次";
+            case "already_at_site"->"你已在原遗迹内；沿当前房间路线继续";
+            case "checkpoint_unavailable","rejoin_landing_unavailable","protected_exit","travel_denied"->"找不到允许传送的安全存档点；请沿已有入口回场";
+            case "rejoin_outcome_unknown","rejoin_landing_unconfirmed"->"回场结果待核对；先查原场次状态和当前位置";
+            default->"本次无法返回原场次，请重新查看本人状态和回场期限";
+        });
+        result(p,"rejoin",site,reason,detail);
     }
 
     private void stationPassage(Player p,Site s,boolean exit){
@@ -1646,6 +1870,7 @@ final class SiteDungeonManager implements Listener {
     private void status(Player p,String id){
         if(plugin.trialRescue()!=null&&(jsonOutput.get()||verboseOutput.get()))plugin.trialRescue().report(p);
         Run r=id.isEmpty()?own(p):runs.get(site(id).id);
+        if(r==null&&id.isEmpty())r=returnRun(p);
         if(r==null){
             List<String> pending=pendingSites(p.getUniqueId());
             Map<String,Object> fields=new LinkedHashMap<>();if(!id.isEmpty())fields.put("id",id);fields.put("active",false);fields.put("participant",false);fields.put("pendingRewards",pending);
@@ -1680,8 +1905,8 @@ final class SiteDungeonManager implements Listener {
         fields.put("nextCommand",r.party.contains(p.getUniqueId())&&!r.fault.isEmpty()?"/mycli dungeon resume":"/mycli dungeon status "+r.site.id);
         List<String> pending=pendingSites(p.getUniqueId());fields.put("pendingRewards",pending);
         fields.put("pendingRewardDetails",pending.stream().map(s->pendingReward(p.getUniqueId(),s)).toList());
-        fields.put("insideCombatArea",target.contains(p.getLocation()));fields.put("downed",plugin.isDowned(p));
-        fields.put("combatBounds",Map.of("world",r.site.world,"min",List.of(target.x+.5-target.radius-2,target.y-3,target.z+.5-target.radius-2),"max",List.of(target.x+.5+target.radius+2,target.y+3,target.z+.5+target.radius+2)));
+        fields.put("insideCombatArea",r.site.world.equals(p.getWorld().getName())&&target.contains(p.getLocation()));fields.put("downed",plugin.isDowned(p));
+        fields.put("combatBounds",combatBounds(r.site,target));
         if(r.poison!=null&&companionCombatPosition(r,p,p.getLocation())){
             var hazard=r.poison.observation(System.currentTimeMillis());if(!hazard.isEmpty())fields.put("hazard",hazard);
         }
@@ -1701,6 +1926,7 @@ final class SiteDungeonManager implements Listener {
         Map<String,Object> previousOutcome=r.party.contains(p.getUniqueId())?Map.of():lastOutcome(p.getUniqueId(),r.site.id);
         lifecycle(fields,r,p,previousOutcome);
         if (r.beacon != null && r.party.contains(p.getUniqueId())) fields.put("chapter", beaconStatus(p, r));
+        appendRunStep(fields,p,r);
         if(!r.party.contains(p.getUniqueId())){fields.put("lastOutcome",previousOutcome);fields.put("outcomeKnown",!previousOutcome.isEmpty());}
         returnGuidance(fields,r.site,p);
         send(p,"MC_SITE_DUNGEON_STATE",fields);
@@ -1714,10 +1940,14 @@ final class SiteDungeonManager implements Listener {
         }else if(!previousOutcome.isEmpty()){p.sendMessage("§7该地点有其他队伍正在挑战；以下是你本人最近一次结果。");explainOutcome(p,previousOutcome);}
     }
     private void leave(Player p){
-        Run r=own(p);require(r!=null,"not_participating");int count=r.attendance.getOrDefault(p.getUniqueId(),0);
+        Run r=own(p);if(r==null)r=returnRun(p);require(r!=null,"not_participating");
+        UUID id=p.getUniqueId();int count=r.attendance.getOrDefault(id,0);
         require(!plugin.isDowned(p),"downed_wait_for_rescue");
-        r.party.remove(p.getUniqueId());r.declined.add(p.getUniqueId());
-        try{persist();}catch(RuntimeException e){r.party.add(p.getUniqueId());r.declined.remove(p.getUniqueId());throw e;}
+        boolean member=r.party.remove(id),wasAbsent=r.absent.remove(id);
+        RejoinWindow before=r.rejoin;removeRejoinPermit(r,id);r.declined.add(id);
+        try{persist();}catch(RuntimeException e){
+            if(member)r.party.add(id);if(wasAbsent)r.absent.add(id);r.rejoin=before;r.declined.remove(id);throw e;
+        }
         runResult(p,"leave",r.site.id,r.id);p.sendMessage("§e已退出本次在场参战，已完成"+count+"室的记录保留；同伴通关后仍可领取奖励。请沿原路撤离；离开遗迹后再回来会自动续接。当前停留期间不会自动重新加入。");
     }
 
@@ -2132,9 +2362,15 @@ final class SiteDungeonManager implements Listener {
             if(present.isEmpty() || present.stream().allMatch(plugin::isDowned)
                     && r.party.stream().anyMatch(id->ResidentCli.find(id)==null&&plugin.trialRescue()!=null&&!plugin.trialRescue().downed(id))){
                 if(r.pausedAt==0){
-                    r.pausedAt=now;r.pauseReason=present.isEmpty()?(r.party.stream().noneMatch(id->playing(ResidentCli.find(id)))?"all_offline":"all_outside_site"):"waiting_for_teammate";
+                    r.pausedAt=now;
+                    var members=java.util.stream.Stream.concat(r.party.stream(),r.absent.stream()).distinct()
+                            .map(ResidentCli::find).filter(Objects::nonNull).toList();
+                    r.pauseReason=present.isEmpty()?DungeonAdvice.absenceReason(members.stream().anyMatch(Player::isOnline),members.stream().anyMatch(this::playing)):"waiting_for_teammate";
                     if(r.phase.equals("fighting")){r.resets++;r.lastResetReason=r.pauseReason;r.lastResetAt=now;r.phase="moving";}
+                    openRejoinWindow(r,now);
                     clean(r);persist();notice(r,"§e【"+label(r.site)+"·暂停】"+pauseLabel(r.pauseReason)+"；5分钟内回场。已清段落保留，未清段落重刷，本次未完成的参战记录不计入结算。");
+                    if(r.rejoin!=null)for(Player member:members)if(!r.party.contains(member.getUniqueId())&&rejoinProblem(member,r,now).isEmpty())
+                        member.sendMessage("§e【遗迹回场】原场次已保留。回场：/mycli dungeon rejoin "+r.site.id+" "+r.id);
                 }
                 else if(now-r.pausedAt>REJOIN_MS)end(r,"return_grace_expired");
                 continue;
@@ -2242,10 +2478,13 @@ final class SiteDungeonManager implements Listener {
     static long activeMillis(long started,long faultPausedMillis,long now){return Math.max(0,now-started-faultPausedMillis);}
     private void resume(Run r){
         String fault=r.fault,reason=r.pauseReason;long paused=r.pausedAt,excluded=r.faultPausedMillis;boolean storageFault=r.storageFault;
-        long now=System.currentTimeMillis();
+        RejoinWindow before=r.rejoin;long now=System.currentTimeMillis();
         r.faultPausedMillis+=Math.max(0,now-Math.max(r.started,paused));
-        r.fault="";r.storageFault=false;r.pausedAt=now;r.pauseReason="recovery_return";
-        try{persist();}catch(RuntimeException failure){r.fault=fault;r.storageFault=storageFault;r.pausedAt=paused;r.pauseReason=reason;r.faultPausedMillis=excluded;throw failure;}
+        r.fault="";r.storageFault=false;r.pausedAt=now;r.pauseReason="recovery_return";r.rejoin=null;
+        openRejoinWindow(r,now);
+        try{persist();}catch(RuntimeException failure){
+            r.fault=fault;r.storageFault=storageFault;r.pausedAt=paused;r.pauseReason=reason;r.faultPausedMillis=excluded;r.rejoin=before;throw failure;
+        }
         r.storageRetryAt=0;
     }
 
@@ -2685,6 +2924,9 @@ final class SiteDungeonManager implements Listener {
                 String path=ROOT+".runs."+r.site.id;Map<String,Object> saved=new LinkedHashMap<>();
                 saved.put("id",r.id);saved.put("mode",r.mode.id);saved.put("definition",definition(r.site));saved.put("stage",r.stage);saved.put("phase",r.phase);saved.put("fault",r.fault);saved.put("started",r.started);saved.put("pausedAt",r.pausedAt);saved.put("faultPausedMillis",r.faultPausedMillis);saved.put("party",r.party.stream().map(UUID::toString).toList());
                 saved.put("declined",r.declined.stream().map(UUID::toString).toList());
+                saved.put("absent",r.absent.stream().map(UUID::toString).toList());
+                if(r.rejoin!=null)saved.put("rejoin",Map.of("deadline",r.rejoin.permits().deadline(),
+                        "members",r.rejoin.permits().members().stream().map(UUID::toString).toList(),"checkpoint",r.rejoin.checkpoint()));
                 if(r.altarTactics)saved.put("altarTactics",true);
                 if(r.enemyMoves)saved.put("enemyMoves",true);
                 if(wildCamp(r.site)&&r.site.rooms.size()==1)saved.put("campEncounter",1);
@@ -2765,6 +3007,22 @@ final class SiteDungeonManager implements Listener {
             require(r.checkpointRoom>=1&&r.checkpointRoom<=Math.max(1,r.stage),"invalid_retry_checkpoint");
             if(r.checkpoint!=null)require(r.site.contains(r.checkpoint),"invalid_retry_checkpoint");
             if(c.getString("phase","").equals("retrying")){r.phase="retrying";r.retryReadyAt=System.currentTimeMillis()+10_000;}
+            require(c.getStringList("absent").size()<=HISTORY_LIMIT,"invalid_rejoin_roster");
+            for(String raw:c.getStringList("absent")){
+                UUID uuid=UUID.fromString(raw);require(r.attendance.containsKey(uuid)&&!r.party.contains(uuid),"invalid_rejoin_roster");
+                r.absent.add(uuid);
+            }
+            var savedRejoin=c.getConfigurationSection("rejoin");
+            if(savedRejoin!=null){
+                Location point=savedRejoin.getLocation("checkpoint");long deadline=savedRejoin.getLong("deadline");
+                List<String> members=savedRejoin.getStringList("members");
+                require(point!=null&&r.site.contains(point)&&deadline>0&&members.size()<=HISTORY_LIMIT,"invalid_rejoin_window");
+                Set<UUID> ids=new LinkedHashSet<>();
+                for(String raw:members){
+                    UUID uuid=UUID.fromString(raw);require(r.attendance.containsKey(uuid),"invalid_rejoin_roster");ids.add(uuid);
+                }
+                r.rejoin=new RejoinWindow(new DungeonReturnWindow(deadline,ids),point);
+            }else openRejoinWindow(r,System.currentTimeMillis());
             var roomAttendance=c.getConfigurationSection("roomAttendance");
             if(roomAttendance!=null)for(String key:roomAttendance.getKeys(false)){
                 int room=Integer.parseInt(key);require(room>=0&&room<r.stage,"invalid_room_attendance");

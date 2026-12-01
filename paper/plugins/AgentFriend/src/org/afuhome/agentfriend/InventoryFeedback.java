@@ -36,8 +36,10 @@ final class InventoryFeedback implements Listener {
     private record Gift(UUID giver, ItemStack item, int amount, int beforeCount, EntityPickupItemEvent event) {}
     private record StorageNotice(long sentAt, boolean full) {}
     private final InventoryBatch batch;
+    private final NumenBackpack numenBackpack;
     InventoryFeedback(AgentFriendPlugin plugin) {
         this.plugin = plugin; identity = new ItemIdentity(plugin);tidy=new InventoryTidy(plugin);batch=new InventoryBatch(plugin);
+        numenBackpack = new NumenBackpack(plugin);
         Bukkit.getPluginManager().registerEvents(this, plugin);
         for (Player player : Bukkit.getOnlinePlayers()) scheduleNotice(player, 80L);
     }
@@ -52,6 +54,7 @@ final class InventoryFeedback implements Listener {
     }
     void command(Player p, String[] args) {
         String action = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "status";
+        if (action.equals("backpack")) { numenBackpack.command(p,args); return; }
         if (InventoryBatch.ACTIONS.contains(action)) { batch.command(p, args); return; }
         if (plugin.isObserver(p)) { p.sendMessage("§e【随身背包】这是观战账号；请在附身角色自己的连接上查询。观战画面展示该角色的物品，不是观战账号的存档。"); return; }
         if(action.equals("tidy")){tidy.command(p,args);return;}

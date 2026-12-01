@@ -7,6 +7,12 @@ public final class DungeonAdviceTest {
     static void check(boolean ok,String name){if(!ok)throw new AssertionError(name);checks++;}
     static Map<String,Object> facts(Object... pairs){Map<String,Object> out=new HashMap<>();out.put("configured",true);out.put("firstRoom","world 1,2,3");for(int n=0;n<pairs.length;n+=2)out.put(pairs[n].toString(),pairs[n+1]);return out;}
     static Map<String,Object> advice(Object... pairs){return DungeonAdvice.evaluate("undead_crypt","亡灵墓穴",facts(pairs));}
+    static Map<String,Object> run(Object... pairs){
+        var out=new LinkedHashMap<String,Object>();
+        DungeonAdvice.runStep(out,"undead_crypt",facts(pairs));
+        return out;
+    }
+    static Map<?,?> step(Map<String,Object> out){return (Map<?,?>)out.get("nextStep");}
     static void state(String expected,Object... pairs){var out=advice(pairs);check(expected.equals(out.get("state")),expected);check(!(boolean)out.get("waitAtEntrance"),"no endless entrance waiting");}
     static void invalid(String... args){try{DungeonAdvice.parse(args);throw new AssertionError("accepted invalid args "+Arrays.toString(args));}catch(IllegalArgumentException expected){checks++;}}
     public static void main(String[] args){
@@ -42,6 +48,46 @@ public final class DungeonAdviceTest {
         state("moving","participant",true,"phase","moving","target","world 4,5,6");
         state("fighting","participant",true,"phase","fighting","remainingMobs",3,"target","world 4,5,6");
         state("returning","participant",true,"phase","returning");state("claimable","pendingReward",true);
+        var bounds=Map.of("min",List.of(1,2,3),"max",List.of(6,7,8));
+        var room=run("participant",true,"phase","fighting","world","aincrad","sameWorld",true,"combatBounds",bounds);
+        check(step(room).get("kind").equals("reach_room")&&step(room).get("bounds").equals(bounds),"walk into current room region, then fight");
+        check(room.get("nextCommand").equals("")&&room.get("statusCommand").equals("/mycli dungeon status undead_crypt --json"),"status polling is not the next action");
+        check(step(run("participant",true,"phase","fighting","insideCombatArea",true)).get("kind").equals("defeat_enemies"),"don't send an in-room fighter walking again");
+        check(step(run("participant",true,"phase","moving","insideCombatArea",true,"objective","调查北廊印记")).get("kind").equals("room_objective"),"in-room objective takes priority over polling");
+        var paused=run("participant",true,"paused",true,"playable",true,"sameWorld",false,"world","aincrad","returnBy",1234L,"checkpoint",List.of(4,5,6));
+        check(step(paused).get("kind").equals("return_to_run")&&step(paused).get("returnBy").equals(1234L)&&step(paused).get("near").equals(List.of(4,5,6)),"preserve the original checkpoint return deadline");
+        check(paused.get("nextAction").toString().contains("正常维度通道")&&paused.get("nextCommand").equals(""),"no invalid travel for enrolled party, no coordinate-only cross-world walk");
+        check(step(run("participant",true,"paused",true,"playable",true,"atSite",true)).get("kind").equals("await_unpause"),"arrival resumes the same run automatically");
+        String firstRun="12345678-1234-1234-1234-123456789abc";
+        String command="/mycli dungeon rejoin undead_crypt "+firstRun;
+        var returnStep=run("participant",true,"phase","moving","returnAllowed",true,"runId",firstRun,
+                "returnBy",1234L,"world","aincrad","checkpoint",List.of(4,5,6));
+        check(step(returnStep).get("kind").equals("return_to_run")&&step(returnStep).get("command").equals(command)
+                &&step(returnStep).get("runId").equals(firstRun),"late original member can rejoin the resumed run before the original deadline");
+        check(returnStep.get("nextCommand").equals(command),"return command replaces normal room walking when cross-dimension return is available");
+        check(run("participant",false,"returnAllowed",true).isEmpty(),"foreign caller has no saved checkpoint guidance");
+        var parsedReturn=DungeonAdvice.parse(new String[]{"dungeon","rejoin","undead_crypt",firstRun,"--json"});
+        check(parsedReturn.json()&&parsedReturn.args()[3].equals(firstRun),"rejoin parser preserves exact original run identity");
+        invalid("dungeon","rejoin","undead_crypt");
+        invalid("dungeon","rejoin","undead_crypt","latest");
+        invalid("dungeon","rejoin","undead_crypt",firstRun,"normal");
+        UUID first=UUID.randomUUID(),second=UUID.randomUUID(),visitor=UUID.randomUUID();
+        var window=new DungeonReturnWindow(1234L,Set.of(first,second));
+        var once=window.without(first);
+        check(window.allows(first,1233)&&!once.allows(first,1233),"performed return revokes only the one member");
+        check(once.allows(second,1233)&&!once.allows(visitor,1),"second original member stays eligible, outsider is denied");
+        check(!once.allows(second,1234)&&once.deadline()==window.deadline(),"first arrival and exact expiry cannot extend the window");
+        check(DungeonReturnWindow.deadline(950L,100L,50L,300L,1000L)==1150L,"global run timeout bounds return window");
+        check(DungeonReturnWindow.deadline(0L,100L,0L,300L,1000L)==0L,"running without prior pause cannot create a permit");
+
+        check(step(run("participant",true,"paused",true,"downed",true)).get("kind").equals("await_rescue"),"downed member stays behind rescue rules");
+        var recovery=run("participant",true,"faulted",true,"paused",true);
+        check(step(recovery).get("kind").equals("recover_fault")&&recovery.get("nextCommand").equals("/mycli dungeon resume"),"fault still needs explicit resume");
+        check(step(run("participant",true,"phase","returning")).get("kind").equals("await_settlement"),"returning never sends the player to a prior room");
+        check(run("participant",false,"phase","fighting","combatBounds",bounds).isEmpty(),"no own-run guidance for a nonparticipant");
+        check(DungeonAdvice.absenceReason(false,false).equals("all_offline"),"actual offline parties keep the legacy reason");
+        check(DungeonAdvice.absenceReason(true,false).equals("no_available_participants"),"dead or spectator online member isn't labeled offline");
+        check(DungeonAdvice.absenceReason(true,true).equals("all_outside_site"),"living outside member has a distinct reason");
         check(advice("pendingReward",true).get("nextCommand").equals("/mycli dungeon claim undead_crypt"),"saved reward never requires rerun");
         JsonObject frozen=new JsonObject();frozen.addProperty("ready",false);frozen.addProperty("current",0);frozen.addProperty("target",1);frozen.addProperty("phase","perform_action");
         String before=frozen.toString();JsonObject attached=DungeonAdvice.attach(frozen,advice());

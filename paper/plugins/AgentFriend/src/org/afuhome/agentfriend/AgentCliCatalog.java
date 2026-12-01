@@ -144,7 +144,8 @@ final class AgentCliCatalog {
         add(specs,"menu","item","gui","/mycli menu","打开技能罗盘原版箱子界面","在线玩家","原版菜单");
         add(specs,"protect","safety","read","/mycli protect <break|place|container|use|batch> [参数] [--verbose] [--json]","查询保护权限；多个目标用batch聚合，详情按需展开","同维度、眼睛16格内、已加载；不执行操作、不加载新区块","本人私有结果；deny停止，unknown暂缓，allow_likely仍以真实操作为准");
         add(specs,"protect.batch","safety","read","/mycli protect batch <break|place|container|use> <x,y,z> [x,y,z ...] [--verbose] [--json]","批量聚合保护结果；也可用 --box x1 y1 z1 x2 y2 z2 查询含边界范围","最多64个目标；绝对整数；同维度、眼睛16格内、已加载；重复坐标只查一次","一份MC_PROTECTION_BATCH：counts、groups按精确判定合并，indices为从0开始的闭区间；targets编码box时x最快、再z、再y；不把外包范围当整块禁区；完整规则--verbose，超大详情nextCommand分页");
-        add(specs,"goto","travel","teleport","/mycli goto <公共地点ID|arena|guild|personal:名字|shared:分享码>","传送术前往公共、本人或分享地点","安全落点；6 魔力；个人名支持 1–24 位中文字母数字_-；不在活动中","命名地点先返回 MC_WAYPOINT_RESULT status=pending，最终 success/denied；成功 MC_TRAVEL；失败不扣费");
+        add(specs,"goto","travel","teleport","/mycli goto <公共地点ID|arena|guild|personal:名字|shared:分享码> [--request-id UUID]","传送术前往公共、本人或分享地点","安全落点；只在到达时消耗 6 魔力；活动和保护区规则生效","带原请求 UUID 时返回 MC_TRAVEL_REQUEST；pending 只表示受理，用 goto result 查询最终到达或拒绝");
+        add(specs,"goto.result","travel","read","/mycli goto result <原请求UUID>","查询本人原传送请求结果","仅本人已登记请求；不发起传送、不扣魔力","MC_TRAVEL_REQUEST；按原 UUID 返回 pending、arrived、denied 或 unknown");
         add(specs,"waypoint","travel","read","/mycli waypoint","只读列出公共、本人命名地点和旧 home","在线玩家；不移动、不扣费","MC_WAYPOINT 绝对坐标和 MC_WAYPOINT_LIST JSON");
         add(specs,"locate","team","read","/mycli locate list|info|nearest|off|tp","找角色、查位置、开启罗盘追踪或支援传送","使用本人可查的角色目录，支持跨维度查询","list/info 查位置；跟随指针或传送另行选择");
         add(specs,"arena","adventure","read","/mycli arena status|start|rest|next|shop|rewards|stash|leave","试炼塔按层挑战、商店与本人奖励箱；逐室探索的遗迹地下城另用 /mycli dungeon","玩法动作受位置、队伍、冷却检查","MC_DUNGEON、MC_REWARD、MC_STASH 或菜单");
@@ -245,6 +246,7 @@ final class AgentCliCatalog {
         add(specs,"dungeon.join","adventure","write","/mycli dungeon join <ID>","自愿加入当前挑战；不在场内时直接传到集结区","营地或墓穴内可省略ID；无确认令牌，缺装只提示；必须满足生存、无其他活动和安全落点等条件","MC_SITE_DUNGEON_RESULT；已参战记录离场后保留，不修改日常队伍");
         add(specs,"dungeon.leave","adventure","write","/mycli dungeon leave","退出当前在场参战，留在原地并保留贡献","倒地先等待救援；退出期间不自动加入，离开遗迹再回来即可续接","MC_SITE_DUNGEON_RESULT；同伴通关后，真实参与者仍有待领奖凭据");
         add(specs,"dungeon.resume","adventure","write","/mycli dungeon resume","在存储或房间出怪问题解决后续接本人暂停的场次；已保存房间不重刷","须为该队成员；不加cast、不传副本ID；先查dungeon status，失败不发奖","MC_SITE_DUNGEON_RESULT；status 的 fault 说明暂停原因");
+        add(specs,"dungeon.rejoin","adventure","teleport","/mycli dungeon rejoin <地点ID> <场次ID>","在原暂停宽限期内，跨维度返回已加入场次的安全存档点","仅原场次成员；从 status 复制 nextStep.command；核验保护、原世界、可行动和安全落点","MC_SITE_DUNGEON_RESULT 含 runId、status 和实际到达位置；loading 后核对原场次");
         add(specs,"dungeon.claim","adventure","item","/mycli dungeon claim [ID]","把通关参战奖励结算到个人奖励箱","每处上海日期每日奖励一次；队列满保留凭据，可重试；无需回首室","MC_SITE_DUNGEON_RESULT success/reason；结算与去重在同一原子配置写入");
         add(specs,"dungeon.menu","adventure","gui","/mycli dungeon menu","选择不同地点的地下城、路线、难度和组队","Java/基岩共用原版箱式菜单；地点罗盘有入口","普通箱式菜单；点击详情不会自动开始或传送");
         add(specs,"pvp.status","adventure","read","/mycli pvp status","本人积分、胜负、匹配及对手状态和大厅绝对坐标","在线玩家","本人 MC_PVP JSON");
@@ -575,7 +577,7 @@ final class AgentCliCatalog {
         String key=prefix.isEmpty()?id:id.substring(prefix.length());
         return order.contains(key)?order.indexOf(key):order.size();
     }
-    private static boolean jsonSupported(String id){return id.equals("journal")||id.equals("tasks.overview")||Set.of("help.find","locate.list","locate.info","locate.tp","inventory.clean","inventory.store","inventory.donate").contains(id)||id.equals("arena.stash.summary")||id.startsWith("inventory.tidy")||Set.of("arena.wallet","arena.loot","arena.shop.list","arena.shop.buy","arena.recycle","arena.recycle.list","arena.recycle.quote","arena.recycle.sell","arena.recycle.status").contains(id)|| id.startsWith("trade.auction")||id.startsWith("trade.shop")||id.startsWith("trade.recycle")||(id.startsWith("dungeon")&&!id.equals("dungeon.menu"))||(id.startsWith("world.story")&&!id.endsWith(".menu"))||id.startsWith("admin.blockaccess.")||id.startsWith("archive")||id.startsWith("challenge")||id.startsWith("tasks")||id.equals("status")||id.equals("progress")||id.equals("skills.status")||Set.of("page","capabilities","rules","intro","trade.wallet","trade.auction","world.board","world.list","world.status","arena.status","arena.entrance","coach.next","coach.guide","guild.exam.status","guild.exam.promotion","guild.exam.info","guild.exam.guide").contains(id)||id.startsWith("protect")||id.startsWith("guild.exam.supplies.");}
+    private static boolean jsonSupported(String id){return id.equals("goto.result")||id.equals("journal")||id.equals("tasks.overview")||Set.of("help.find","locate.list","locate.info","locate.tp","inventory.clean","inventory.store","inventory.donate").contains(id)||id.equals("arena.stash.summary")||id.startsWith("inventory.tidy")||Set.of("arena.wallet","arena.loot","arena.shop.list","arena.shop.buy","arena.recycle","arena.recycle.list","arena.recycle.quote","arena.recycle.sell","arena.recycle.status").contains(id)|| id.startsWith("trade.auction")||id.startsWith("trade.shop")||id.startsWith("trade.recycle")||(id.startsWith("dungeon")&&!id.equals("dungeon.menu"))||(id.startsWith("world.story")&&!id.endsWith(".menu"))||id.startsWith("admin.blockaccess.")||id.startsWith("archive")||id.startsWith("challenge")||id.startsWith("tasks")||id.equals("status")||id.equals("progress")||id.equals("skills.status")||Set.of("page","capabilities","rules","intro","trade.wallet","trade.auction","world.board","world.list","world.status","arena.status","arena.entrance","coach.next","coach.guide","guild.exam.status","guild.exam.promotion","guild.exam.info","guild.exam.guide").contains(id)||id.startsWith("protect")||id.startsWith("guild.exam.supplies.");}
 
     static void list(Player player, String[] args) {
         list(player,args,true);
@@ -684,6 +686,7 @@ final class AgentCliCatalog {
         else if(id.startsWith("inventory.tidy.stash"))query="/mycli arena stash list [页码]；/mycli inventory tidy stash auto status；存盘未确认时联系服主核对原requestId";
         else if(id.startsWith("inventory.tidy"))query="/mycli inventory；/mycli inventory tidy auto status；存盘未确认时联系服主核对原requestId，不重放整理";
         if (id.equals("inventory.clean") || id.equals("inventory.store")) query = spec.returns() + "。" + query;
+        if(id.equals("goto")||id.equals("goto.result"))query="/mycli goto result <原请求UUID>；未知结果不要重新派发";
         if(id.startsWith("challenge"))query="/mycli challenge status；/mycli challenge result [场次UUID]";
         if(id.equals("arena.stash.summary"))query=PersonalStashOverview.QUERY;
         if(id.startsWith("admin.blockaccess."))query="mycli admin blockaccess status --json";

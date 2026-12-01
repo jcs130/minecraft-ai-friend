@@ -1,0 +1,38 @@
+diff --git a/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToCompanionTask.java b/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToCompanionTask.java
+index 40eef97..e75e2cb 100644
+--- a/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToCompanionTask.java
++++ b/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToCompanionTask.java
+@@ -148 +148,3 @@ public final class MoveToCompanionTask extends AbstractCompanionTask<MoveToTaskR
+-        nav = Trip.to(player, destination.goal(), Walking.spec(player.serverLevel()), destination.toward());
++        var spec = Walking.spec(player.serverLevel());
++        if (!r.terrainChanges) spec = spec.edit().changes(false).build();
++        nav = Trip.to(player, destination.goal(), spec, destination.toward());
+diff --git a/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToTaskRecord.java b/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToTaskRecord.java
+index 8238897..7513322 100644
+--- a/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToTaskRecord.java
++++ b/numen/common/src/main/java/com/dwinovo/numen/task/move/MoveToTaskRecord.java
+@@ -23,0 +24,2 @@ public final class MoveToTaskRecord extends TaskRecord<Walked> {
++    /** Terrain edits are disabled for this trip only. */
++    public final boolean terrainChanges;
+@@ -25,0 +28,4 @@ public final class MoveToTaskRecord extends TaskRecord<Walked> {
++        this(source, arrival, travel, true);
++    }
++
++    public MoveToTaskRecord(ServerCall source, Arrival arrival, Travel travel, boolean terrainChanges) {
+@@ -29 +35,2 @@ public final class MoveToTaskRecord extends TaskRecord<Walked> {
+-        this.sailing = true;
++        this.sailing = terrainChanges;
++        this.terrainChanges = terrainChanges;
+@@ -36,0 +44 @@ public final class MoveToTaskRecord extends TaskRecord<Walked> {
++        this.terrainChanges = true;
+diff --git a/numen/common/src/main/java/com/dwinovo/numen/tools/work/MoveApi.java b/numen/common/src/main/java/com/dwinovo/numen/tools/work/MoveApi.java
+index 3530054..d75a23e 100644
+--- a/numen/common/src/main/java/com/dwinovo/numen/tools/work/MoveApi.java
++++ b/numen/common/src/main/java/com/dwinovo/numen/tools/work/MoveApi.java
+@@ -91,0 +92,6 @@ public final class MoveApi {
++    @Fn("Walk to a nearby point without breaking or placing blocks.")
++    @Example("numen.move.walk_only({x = 120, y = 64, z = -35}, 2)")
++    public static Job<Walked> walk_only(ServerCall call, Walk args) {
++        return Job.of(new MoveToTaskRecord(call, Arrival.to(args.where(), args.distance().orElse(null)), Travel.WALK, false));
++    }
++

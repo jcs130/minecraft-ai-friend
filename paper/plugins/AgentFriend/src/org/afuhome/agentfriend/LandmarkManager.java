@@ -114,11 +114,16 @@ final class LandmarkManager implements Listener {
         if (store(player, next, action)) { result(player, action, true, "ok", id); machine(player, "MC_LANDMARK_ITEM", json(saved)); }
     }
     void travel(Player player, String id) {
+        travel(player, id, outcome -> result(player, "teleport", outcome.success(), outcome.reason(), id));
+    }
+    void travel(Player player, String id, java.util.function.Consumer<WaypointManager.Outcome> reply) {
         Point point = points.get(id);
-        if (!ready || !live(point)) { result(player, "teleport", false, ready ? "landmark_unavailable" : "data_unavailable", id); return; }
+        if (!ready || !live(point)) {
+            reply.accept(new WaypointManager.Outcome(false, ready ? "landmark_unavailable" : "data_unavailable"));
+            return;
+        }
         plugin.waypoints().travel(player, "landmark:" + id, point.name, point.location(),
-                () -> point.equals(points.get(id)) && live(point),
-                outcome -> result(player, "teleport", outcome.success(), outcome.reason(), id));
+                () -> point.equals(points.get(id)) && live(point), reply);
     }
     private JsonObject json(Point point) {
         JsonObject json = new JsonObject(); json.addProperty("id", point.land); json.addProperty("name", point.name);
