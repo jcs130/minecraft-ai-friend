@@ -52,6 +52,20 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     expect(handle.resources).toEqual({mode:'compatible',requestedVersion:'1.21.4',assetVersion:'1.21.1'});
     const response=await fetch(handle.url+'/');expect(response.status).toBe(200);
     const html=await response.text();expect(html.indexOf('/viewer-runtime.js')).toBeLessThan(html.indexOf('/index.js'));
+    for (const pathname of ['/', '/third/', '/3dview/']) {
+      const page = await (await fetch(handle.url + pathname)).text();
+      expect(page).toContain('<link rel="stylesheet" href="/viewer-server-join.css">');
+      expect(page).toContain('<script src="/viewer-server-join.js" defer></script>');
+    }
+    for (const pathname of ['/?clean=1', '/third/?photo=1', '/photo/']) {
+      expect(await (await fetch(handle.url + pathname)).text()).not.toContain('viewer-server-join');
+    }
+    const [badgeJs, badgeCss] = await Promise.all(
+      ['/viewer-server-join.js', '/viewer-server-join.css'].map(pathname => fetch(handle!.url + pathname)));
+    expect(badgeJs.status).toBe(200);
+    expect(badgeCss.headers.get('content-type')).toMatch(/^text\/css/);
+    expect(await badgeJs.text()).toContain("new URL('healthz', document.currentScript?.src");
+    expect(await badgeCss.text()).toContain('body[data-viewer-clean=true] #viewer-server-join');
     for (const script of ['/index.js', '/viewer-runtime.js']) {
       const url = handle.url + script;
       const [identity, brotli, duplicate, gzip] = await Promise.all([
