@@ -8,6 +8,8 @@ export { sendChat, type ChatDispatch } from '../core/executor.ts';
 export { MINECRAFT_CHAT_TOOL } from './contracts/communication.ts';
 export type { InventoryArrivalMatcher } from '../core/command-inventory-arrival.ts';
 export { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
+export { trackMaps } from '../core/map-view.ts';
+export { readHeldMap, type HeldMapRead, type MapReadout, type MapMetadata, type MapReadOptions } from '../core/map-inspect.ts';
 export { installBorrowedCraftTransactions, type BorrowedCraftOperation, type BorrowedCraftOptions } from '../core/mineflayer-fixes.ts';
 export { canonicalStorageTargetKey, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
 export { assertStorageDigAllowed, isStorageBlock, storageRemovalDropNote, withStorageRemoval } from '../core/storage-removal.ts';

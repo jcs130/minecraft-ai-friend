@@ -55,10 +55,9 @@ import type {
   World, WorldHost, WorldConsoleDecl, WorldRequestFacts, ExecutionReceipt, BlobInput, EventTag,
   StoragePart, ToolCallContext, ToolDef, ToolOutcome, TriggerMode, FactPart,
 } from './support/host-contract.ts';
-import { MAP_SIZE, exploredShare, mapStateOf, renderMapPng } from './map-view.ts';
+import { readHeldMap } from './map-inspect.ts';
 import { selfDamageText, takeSelfDamage } from './damage-source.ts';
 import { readMapDat } from './level-dat.ts';
-import { readMapId } from './item-facts.ts';
 import { Vec3 } from 'vec3';
 import { ServerFeedbackLedger, parseServerActionDenial } from './server-feedback.ts';
 import { ProtectedRegions } from './protection-regions.ts';
@@ -440,15 +439,6 @@ const CAMERA_NOTE_FILE = fileURLToPath(new URL('./ENV_PROMPT_CAMERA.md', import.
 const BLOCKED_READOUT_MAX = 5;
 
 /** 进程内 World 与引擎代理共用工具 schema 和 description；handler 各自接入。 */
-/** 地图图标的中文名;表外的照英文 id 报 */
-const MAP_ICON_ZH: Record<string, string> = {
-  player: '玩家', player_off_map: '玩家(在图外)', player_off_limits: '玩家(远在图外)', frame: '物品展示框',
-  red_marker: '红色标记', blue_marker: '蓝色标记', target_x: '目标 X', target_point: '目标点', red_x: '红叉(宝藏)',
-  mansion: '林地府邸', monument: '海底神殿', village_desert: '沙漠村庄', village_plains: '平原村庄',
-  village_savanna: '热带草原村庄', village_snowy: '雪原村庄', village_taiga: '针叶林村庄',
-  jungle_temple: '丛林神庙', swamp_hut: '女巫小屋',
-};
-
 /**
  * 服务端起来之后回读到的难度,说成她读得懂的一句。
  *
@@ -3337,52 +3327,17 @@ export class MinecraftWorld implements World {
       : this.toolLog(name, {}, REPEATED_QUERY_RECEIPT);
   }
 
-  /**
-   * mc_view_map:地图画面 + 文字读数。画面来自服务端推给包里地图的像素包(map-view.ts),
-   * 中心坐标只有本机服务端的存档里有;读不到就只报图上坐标,不猜世界坐标。
-   */
   protected viewMap(args: Record<string, unknown>): string | ToolOutcome {
-    const bot = this.bridge?.bot;
-    if (!bot) return this.toolLog('mc_view_map', args, '[mc_view_map] 还没连上服务器,看不了地图');
-    const carried = [bot.heldItem, bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')], ...bot.inventory.items()]
-      .filter((it): it is NonNullable<typeof it> => it?.name === 'filled_map');
-    const ids = [...new Set(carried.map((it) => readMapId(it as never)).filter((n): n is number => n !== null))];
-    if (ids.length === 0) {
-      return this.toolLog('mc_view_map', args, '手上和包里都没有开过的地图(filled_map);空地图 map 要先拿在手上用一下才会开图');
-    }
-    const id = typeof args.id === 'number' ? args.id : ids[0];
-    if (!ids.includes(id)) {
-      return this.toolLog('mc_view_map', args, `身上没有编号 #${id} 的地图;身上有:${ids.map((n) => `#${n}`).join('、')}`);
-    }
-    const m = mapStateOf(bot, id);
-    if (!m || !m.painted) {
-      return this.toolLog('mc_view_map', args, `地图 #${id} 的整张画面还没收到:服务端只在登录后推一次整张,之后只推变了的部分;刚拿到手的图等一两秒再看`);
-    }
+    const bridge = this.bridge;
+    const bot = bridge?.bot;
+    if (!bot || bridge.connected === false) return this.toolLog('mc_view_map', args, '[mc_view_map] 还没连上服务器，暂时无法看地图。');
     const identity = worldIdentityOf(this.cfg.local.serverDir, `${this.cfg.host}:${this.cfg.port}`);
-    const dat = identity.local ? readMapDat(join(this.cfg.local.serverDir, identity.key, 'data', `map_${id}.dat`)) : null;
-    const per = 2 ** m.scale;
-    const world = (px: number, pz: number): string => (dat
-      ? `,世界约 (${Math.round(dat.xCenter + (px - MAP_SIZE / 2) * per)}, ${Math.round(dat.zCenter + (pz - MAP_SIZE / 2) * per)})`
-      : '');
-    const lines = [
-      `地图 #${id}:比例 1:${per}(一像素 ${per}×${per} 格,整张 ${MAP_SIZE * per}×${MAP_SIZE * per} 格)`
-        + `${m.locked ? ',已锁定' : ''},已探索 ${Math.round(exploredShare(m) * 100)}%。图上方是北(-z),右边是东(+x)。`,
-      dat
-        ? `中心 (${dat.xCenter}, ${dat.zCenter})${dat.dimension ? `,${zhDimension(dat.dimension)}` : ''}`
-        : '中心坐标读不到(不是本机服务端,或存档里还没写这张图),下面只有图上坐标',
-      ...(m.icons.length === 0 ? ['图上没有图标'] : m.icons.map((i) =>
-        `${MAP_ICON_ZH[i.type] ?? i.type}${i.label ? `「${i.label}」` : ''}:图上 (${Math.round(i.px)}, ${Math.round(i.pz)})`
-        + `${world(i.px, i.pz)},朝向方位角 ${(180 + i.direction * 22.5) % 360}°`)),
-    ];
-    const text = lines.join('\n');
-    this.toolLog('mc_view_map', args, text);
-    return {
-      text,
-      blobs: [{
-        bytes: renderMapPng(m), mime: 'image/png', name: `map_${id}.png`,
-        fallbackText: '[地图画面:这一轮看不了图,只有上面的文字读数]',
-      }],
-    };
+    const result = readHeldMap(bot, args, {
+      inventorySynced: bridge.invSynced,
+      metadata: id => identity.local ? readMapDat(join(this.cfg.local.serverDir, identity.key, 'data', `map_${id}.dat`)) : null,
+    });
+    this.toolLog('mc_view_map', args, result.text);
+    return result;
   }
 
   /** mc_window: read-only open server window/menu slots (names + lore). */

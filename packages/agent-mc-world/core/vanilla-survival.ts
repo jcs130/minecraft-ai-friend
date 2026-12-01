@@ -78,6 +78,16 @@ export const VANILLA_SURVIVAL_GUIDES: readonly SurvivalGuide[] = [
     sources: [article('en-us/article/block-week-chest', 'Storage and optional organization examples'), craft,
       ...original('data/minecraft/recipe/chest.json; ChestBlock.isChestBlockedAt/isBlockedChestByBlock and cat obstruction handling'),
       executor('skills-container', 'stow/take and actual container/inventory effects')] },
+  { name: 'map_exploration', title: '地图、探险地图与寻路 / filled map explorer map navigation cartography',
+    summary: '探险前可检查身上地图，用图像找岸线、路口与探索边界，再核对方向、地形和返程条件。',
+    content: '先用 mc_view_map {list:true} 查看身上的地图与空白地图。有成品可从回执按编号读取。若尚未收到画面，可在安全点把合适的图拿到手里，再等待该图的数据包。'
+      + '\n缺地图时按需查 recipe/map 与 recipe/compass，优先看当前服真实配方书。Java 1.21.1 的空白地图配方是 8 张纸围着 1 个指南针。到希望记录的区域后，空白地图用 use {item:"map"} 开图，看到真实 filled_map 和地图编号才算成功。'
+      + '\n用 mc_view_map {id} 看渲染的游戏地图。上北、右东，留意比例、已收到的画面范围、空白和标记。要追图上的目标，可用 {id,target:[X,Z],image:false} 复查图上像素位置的方位和大致距离。远端只收到图上标记时，需要确认玩家标记确实是自己；图外标记、旧图和其他维度不可直接做行进坐标。'
+      + '\n沿河、海岸或看得见的陆地通道选一段路。地图看不到断崖高度、洞穴或当前障碍，到场用真实观察核对安全站位，再走下一段。返回时可保存当前服实测的路标、维度和回执。普通地图用制图台加纸可缩小比例、扩大覆盖范围，锁定图的地貌保持旧样；按当前工具、版本和服务器规则核实。',
+    sources: [article('en-us/article/exploring-minecraft', 'Player exploration with maps and coordinate checks'),
+      article('en-us/article/paper', 'Java empty map recipe'),
+      article('en-us/article/block-week--cartography-table', 'Map extension, cloning and locking'),
+      ...original('data/minecraft/recipe/{map,compass,paper}.json; MapItem, MapItemSavedData and ClientboundMapItemDataPacket')] },
   { name: 'farming', title: '食物来源、种田、耕地与补种 / farming farm crops seeds wheat renewable food',
     summary: '先比较当前可吃口粮和烹饪，再按资源选择可再生小麦/蔬菜或其他来源；种植要真实生长、收集和补种，不立即充饥。',
     content: '当前饥饿/生命、现成口粮、危险、材料和兴趣决定是否适合种田。缺粮时先比较安全可用食物与烹饪，不能饿着等苗成熟；查 guide/food、guide/health、guide/cooking 和 food/<实际ID>，不复制营养表。腐肉不能在原版烧成安全熟肉。也可比较现有获准收获的作物、动物或其他安全来源，不强制农场计划。'
