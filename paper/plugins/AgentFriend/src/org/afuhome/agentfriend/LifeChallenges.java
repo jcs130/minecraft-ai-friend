@@ -262,14 +262,9 @@ final class LifeChallenges implements Listener {
     private static Map<String,Integer> items(ItemStack[] contents){Map<String,Integer> out=new TreeMap<>();for(ItemStack item:contents)if(item!=null&&!item.getType().isAir()&&!BackpackShortcutMigration.isShortcut(item))out.merge(identity(item),item.getAmount(),Integer::sum);return out;}
     private static Map<String,Integer> playerItems(Player p){var list=new ArrayList<ItemStack>(Arrays.asList(p.getInventory().getContents()));list.add(p.getItemOnCursor());return items(list.toArray(ItemStack[]::new));}
     private static ChallengeInventory.Snapshot snapshot(Player p,Inventory inv){return new ChallengeInventory.Snapshot(playerItems(p),items(inv.getContents()),p.getItemOnCursor().getType().isAir());}
-    private boolean ownBag(Player p,Inventory inv){
-        var minepacks=Bukkit.getPluginManager().getPlugin("Minepacks");if(minepacks==null||!minepacks.isEnabled()||inv.getHolder()==null)return false;
-        try{Class<?> api=Class.forName("at.pcgamingfreaks.Minepacks.Bukkit.API.Backpack",false,minepacks.getClass().getClassLoader());return api.isInstance(inv.getHolder())&&p.getUniqueId().equals(api.getMethod("getOwnerId").invoke(inv.getHolder()));}
-        catch(ReflectiveOperationException ignored){return false;}
-    }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void opened(InventoryOpenEvent e){
         if(!(e.getPlayer() instanceof Player p))return;ChallengeRun r=current(p);if(r==null||!r.state.equals("running"))return;
-        boolean bag=r.definition.type().equals("backpack")&&ownBag(p,e.getInventory());
+        boolean bag=r.definition.type().equals("backpack")&&MinepacksScope.owns(p,e.getInventory(),false);
         boolean chest=r.definition.type().equals("supply")&&r.nextStep().equals("chest_delivered")&&r.role(p.getUniqueId()).equals("receiver")&&physicalChest(e.getInventory());
         if(!bag&&!chest)return;
         Window old=windows.get(p.getUniqueId());if(old!=null&&old.inventory==e.getInventory())return;
