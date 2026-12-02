@@ -1,4 +1,5 @@
 /** Distill bounded local failure evidence and recall it as unverified historical guidance. */
+import { normalizeDimension } from './escape.ts';
 import { GameMemoryBook, type GameMemoryContext } from './game-memory.ts';
 import type { MethodLibrary } from './method-library.ts';
 import { experienceHash, OperationExperienceBook, type OperationExperience } from './operation-experience.ts';
@@ -24,11 +25,14 @@ function failureSignature(row: OperationExperience) {
   const hesitant = row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
   const skill = hesitant?.skill ?? row.operations.at(-1);
   if (!skill || !/^[a-z_]{1,40}$/u.test(skill)) return null;
-  const dimension = row.before?.dimension ?? row.after?.dimension ?? null;
+  const rawDim = row.before?.dimension?.trim() || row.after?.dimension?.trim();
+  const dimension = rawDim ? normalizeDimension(rawDim) : null;
   const phase = execution.phase;
   const observed = hesitant?.status ?? 'unavailable';
-  const key = experienceHash([execution.kind, row.tool, skill, phase, dimension, observed]);
-  return { key, skill, dimension, phase, observed, identity: `${row.run}:${execution.kind}:${execution.id}` };
+  const keyForDimension = (dim: string | null) => experienceHash([execution.kind, row.tool, skill, phase, dim, observed]);
+  const key = keyForDimension(dimension);
+  const legacyKey = dimension?.startsWith('minecraft:') ? keyForDimension(dimension.slice('minecraft:'.length)) : null;
+  return { key, legacyKey, skill, dimension, phase, observed, identity: `${row.run}:${execution.kind}:${execution.id}` };
 }
 
 const bounded = (value: number | undefined, fallback: number, min: number, max: number) => {
@@ -97,9 +101,10 @@ export class RsiDistiller {
     const lessons: DistillResult['lessons'] = [];
 
     for (const [key, cluster] of repeated) {
-      const { skill, dimension, phase, observed } = cluster.signature;
+      const { skill, dimension, phase, observed, legacyKey } = cluster.signature;
       const tag = `rsi:${key.slice(0, 24)}`;
-      const prior = this.book.execute({ action: 'search', kind: 'lesson', tags: [tag],
+      const tags = legacyKey ? [tag, `rsi:${legacyKey.slice(0, 24)}`] : [tag];
+      const prior = this.book.execute({ action: 'search', kind: 'lesson', tags,
         dimension: '*', includeArchived: true, limit: 1 }, context).entries as Array<{ id: string; summary: string }>;
       if (prior.length) {
         deduplicated += 1;
@@ -155,10 +160,13 @@ export class RsiDistiller {
     if (this.directory) {
       try {
         const skills = options.skills?.slice(0, 12);
+        const now = Date.now();
         const matches = this.book.execute({ action: 'search', kind: 'lesson', limit: 20,
-          ...(skills?.length ? { tags: skills.map(skill => `skill:${skill}`) } : { query: clean }) }, context);
-        const candidates = (matches.entries as Array<{ id: string; summary: string; tags: string[]; dimension: string | null; expired: boolean }>)
-          .filter(item => !item.expired && (item.dimension !== null || !item.tags.includes('rsi-lesson')));
+          ...(skills?.length ? { tags: skills.map(skill => `skill:${skill}`) } : { query: clean }) }, context, {
+          include: item => (!item.expiresAt || Date.parse(item.expiresAt) > now)
+            && (item.dimension !== null || !item.tags.includes('rsi-lesson')),
+        });
+        const candidates = matches.entries as Array<{ id: string; summary: string; tags: string[] }>;
         if (candidates.length > 0) {
           const ranked = rankHybridDocuments(
             candidates.map(c => ({

@@ -13,7 +13,7 @@ import type { Bot } from 'mineflayer';
 import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.ts';
 import { localHazardExit } from './hazard-exit.ts';
 import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
-import { findWaterReflexBankCell, findWaterReflexBreathingCell } from './water-reflex-route.ts';
+import { findWaterReflexBankCell, findWaterReflexBreathingCell, loadedDryBankCell } from './water-reflex-route.ts';
 import { breathingReadout } from './breathing.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -77,7 +77,8 @@ import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,ty
 import { sendDeduplicatedChat } from './chat-dedup.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
 import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight } from './flight.ts';
-import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
+import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
+  temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -175,7 +176,7 @@ import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './n
 import { fmtDur } from './receipt.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, digBackoffScene, digBlock, dropGoal, escapeIntent,
-  findEntity, fmtDist, gotoGoal, holdTreadWater, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, releaseBody,
+  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, releaseBody,
   renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked,
 } from './travel.ts';
@@ -744,6 +745,13 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         if (waterTarget && travelGoalReached(bot, goal)) return null;
         return { at: [at.x, at.y, at.z] as [number, number, number], seekBank: !waterTarget, submerged: movement.headWet === true };
       };
+      const dryBankFallback = (at: Cell, goal: InstanceType<typeof goals.Goal>, plan: Awaited<ReturnType<typeof planSwim>>) =>
+        !(goal instanceof goals.GoalNearXZ) && !plan.complete
+        && (plan.reason === 'oxygen_unknown' || plan.reason === 'low_oxygen' || plan.reason === 'no_route')
+        && (ctx.policy?.get().emergencyDrown === 'off'
+          || bot.entity.position.distanceTo(new Vec3(at.x + 0.5, at.y, at.z + 0.5)) <= 8)
+        && loadedDryBankCell(bot, at);
+      const dryBankGoal = (at: Cell) => new goals.GoalBlock(at.x, at.y, at.z);
       const travelContext: SkillContext = call.walkOnly && ctx.probeRoutes ? {
         ...ctx, probeRoutes: (at, goal) => ctx.probeRoutes!(at, goal, ['walk'])?.filter((route) => route.profile === 'walk') ?? null,
       } : ctx;
@@ -751,6 +759,15 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         const water = waterLegFor(target, finalGoal);
         if (water) {
           const plan = await planSwim(bot, water.at, undefined, ctx.aborted, water);
+          checkAbort(ctx);
+          if (water.submerged && dryBankFallback(target, finalGoal, plan)) {
+            const probes = ctx.probeRoutes?.(target, dryBankGoal(target), ['walk']);
+            if (!probes?.length) throw new SkillBlocked('沿现有通路登岸的探路器不可用');
+            return renderRouteMenu(probes, target, {
+              startDist: bot.entity.position.distanceTo(new Vec3(target.x + 0.5, target.y, target.z + 0.5)),
+              diag: null,
+            });
+          }
           if (plan.complete || water.submerged) {
             return JSON.stringify({ ...plan, scope: water.seekBank ? 'water_to_bank_only' : 'swim_to_target',
               note: water.seekBank ? '仅试算出水段；站稳后另算到原目标的陆路' : '仅试算到水中目标；执行以实际坐标为准' });
@@ -772,6 +789,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       let note: string | null = null;
       let waterNote: string | null = null;
       let configuredLegs = 0;
+      let dryBankPathAttempted = false;
       const runLeg = async (at: Cell, goal: InstanceType<typeof goals.Goal>, diagnoseTarget = false): Promise<void> => {
         const water = waterLegFor(at, goal);
         if (water) {
@@ -779,12 +797,24 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           // is a checkpoint; the requested destination remains the goal.
           const plan = await planSwim(bot, water.at, undefined, ctx.aborted, water);
           checkAbort(ctx);
-          const dryExitFallback = water.seekBank && !plan.complete && (
-            ctx.policy?.get().emergencyDrown === 'off'
-            || (['oxygen_unknown', 'low_oxygen', 'no_route'].includes(plan.reason ?? '')
-              && bot.entity.position.distanceTo(new Vec3(at.x + 0.5, at.y, at.z + 0.5)) <= 8)
-          );
-          if (plan.complete || (water.submerged && !dryExitFallback)) {
+          if (water.submerged && dryBankFallback(at, goal, plan)) {
+            // Native pathfinder may resolve a proximity goal while still in
+            // water. Target the confirmed dry cell and check live footing.
+            const bank = dryBankGoal(at);
+            dryBankPathAttempted = true;
+            const release = walkOnlyPath(bot);
+            try {
+              await gotoGoalOnce(bot, bank, travelContext, 8_000);
+              if (!await stableDryFooting(bot, ctx) || !travelGoalReached(bot, bank)) {
+                throw new SkillBlocked(`寻路停止在 ${cellText(feetOf(bot))}，未确认在 ${cellText(at)} 干地站稳`);
+              }
+            } finally {
+              release();
+            }
+            waterNote = `沿现有通路登岸，在 ${cellText(at)} 站稳`;
+            return;
+          }
+          if (plan.complete || water.submerged) {
             await skillSwim(bot, { ...water, maxDurationMs: water.seekBank ? 18_000 : 45_000 }, ctx, plan);
             const actual = feetOf(bot);
             waterNote = water.seekBank ? `先从水里游到 ${cellText(actual)} 并站稳` : `水路推进至 ${cellText(actual)}`;
@@ -889,7 +919,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           const from = { x: bot.entity.position.x, z: bot.entity.position.z };
           const rem = Math.hypot(target.x - from.x, target.z - from.z);
           // Native relocation invalidates this original request, not just its current leg.
-          if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed'
+          if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed' || dryBankPathAttempted
             || !Number.isFinite(rem) || rem <= 28) throw err;
           checkAbort(ctx);
           await runDirectionalLegs(24, 28);
@@ -1101,6 +1131,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'probe': return skillProbe(bot, call, ctx);
     case 'observe': return spatialObservationText(bot, call);
     case 'cleanup': {
+      if (call.tower) {
+        if (!call.dryRun && flightState(bot).flying) throw new SkillBlocked('清理脚手架前先安全落地');
+        return reclaimBambooTower(bot, ctx, call.tower, call.dryRun);
+      }
       if (call.dryRun) return temporaryScaffoldReadout(bot, 12);
       if (flightState(bot).flying) throw new SkillBlocked('清理垫脚前先安全落地');
       const result = await reclaimPendingTemporaryScaffold(bot, ctx);

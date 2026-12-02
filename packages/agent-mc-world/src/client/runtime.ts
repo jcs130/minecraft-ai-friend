@@ -39,6 +39,7 @@ import { worldIdentityOf } from '../../core/server-config.ts';
 import { readRealmMarker } from '../../core/server.ts';
 import { CommandRepetitionGuard } from './command-repetition.ts';
 import { MotionReviewGate } from './motion-review.ts';
+import { isEnvironmentReflexPolicy } from '../../core/policy.ts';
 import {Harness2PracticeService,HARNESS2_PRACTICE_TOOL,type Harness2PracticeOptions} from '../learning/harness2-service.ts';
 import {parseProcedure} from '../../core/support/procedure.ts';
 import type { QueueMode, SkillCall } from '../../core/skills.ts';
@@ -676,8 +677,10 @@ export class MinecraftAgentClient {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
     const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution } = typeof options === 'string' ? { requestId: options } : options;
-    const outOfTurn = turnId === undefined && ['chat', 'voice', 'svc', 'blueprint_submit', 'analyze', 'review_view']
-      .some(suffix => name === this.toolPrefix + '_' + suffix);
+    const environmentalPolicy = name === `${this.toolPrefix}_policy` && Object.keys(args).every(isEnvironmentReflexPolicy);
+    const outOfTurn = turnId === undefined && (environmentalPolicy
+      || ['chat', 'voice', 'svc', 'blueprint_submit', 'analyze', 'review_view', 'options']
+        .some(suffix => name === this.toolPrefix + '_' + suffix));
     const gate = this.options.bodyGate;
     if (gate && !gate.expose(name) && (typeof options === 'string' || options.bodyKey !== gate.key))
       throw new Error(`Tool ${name} is reserved for the body owner (exclusive body control); use the harness instead.`);

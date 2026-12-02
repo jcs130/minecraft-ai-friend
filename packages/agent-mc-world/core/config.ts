@@ -105,6 +105,9 @@ export const MINECRAFT_DEFAULTS = {
   precheck: true,
   /** Server permission queries are diagnostic by default; cached explicit denials still apply. */
   protectionPreflight: false,
+  /** Multiplayer-safe pathfinding: protect player-built architectural blocks and avoid 1x1 sky-pillars. */
+  protectBuiltBlocks: true,
+  allow1by1towers: false,
   /** 受理回执附上相同任务的上次终态。 */
   priorOutcome: true,
   /** 反复成功任务的可选模型失效 fallback；只作用于列出的目标技能。 */
@@ -326,6 +329,8 @@ export interface MinecraftConfigSection {
   /** 前置试算：受理时报告否定，出队时阻断 hard；默认开启。 */
   precheck: boolean;
   protectionPreflight?: boolean;
+  protectBuiltBlocks?: boolean;
+  allow1by1towers?: boolean;
   /** 受理回执附相同任务的上次终态；默认开启。 */
   priorOutcome: boolean;
   /** Legacy key for optional repeated-success evidence; never blocks a task. */
@@ -466,6 +471,14 @@ export const MINECRAFT_CONFIG_GROUP: ConfigGroup = {
       'worlds.minecraft.protectionPreflight': {
         type: 'boolean', title: '操作前查询方块保护', 'x-hot': true,
         description: '默认关闭：正常挖掘、放置和寻路不发保护查询；操作未获服务端确认后按目标诊断。已明确拒绝的目标仍跳过。',
+      },
+      'worlds.minecraft.protectBuiltBlocks': {
+        type: 'boolean', title: '寻路保护建筑材料', 'x-hot': false,
+        description: '默认开启，绕过已识别的建筑方块。容器、工作站、门和重生点保持原有保护。',
+      },
+      'worlds.minecraft.allow1by1towers': {
+        type: 'boolean', title: '寻路允许单格垫柱', 'x-hot': false,
+        description: '默认关闭。无需开启即可走已装好的梯子或脚手架。',
       },
       'worlds.minecraft.photography.voxel.rendererSource': { type: 'string', title: '可选体素摄影：共享渲染器源码目录', 'x-hot': true },
       'worlds.minecraft.photography.voxel.assetPack': { type: 'string', title: '可选体素摄影：匹配原版素材目录', 'x-hot': true },

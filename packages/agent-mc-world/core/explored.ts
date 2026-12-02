@@ -11,7 +11,7 @@ interface ExploreRecord {
   at: number;
 }
 
-type ExploreMap = Partial<Record<Direction, ExploreRecord>>;
+export type ExploreMap = Partial<Record<Direction, ExploreRecord>>;
 
 interface ExploreLedger {
   version: 2;
@@ -55,7 +55,7 @@ function cleanMap(data: unknown): ExploreMap {
   const map: ExploreMap = {};
   for (const dir of COMPASS_ORDER) {
     const v = raw[dir];
-    if (v && typeof v.distance === 'number' && v.distance > 0) {
+    if (v && Number.isFinite(v.distance) && v.distance > 0) {
       map[dir] = {
         distance: Math.round(v.distance),
         biome: typeof v.biome === 'string' && v.biome !== '' ? v.biome : 'unknown',
@@ -87,7 +87,14 @@ export function loadExplored(file: string | null): ExploreLedger {
     const scoped: Record<string, ExploreMap> = {};
     for (const [dimension, map] of Object.entries(dimensions as Record<string, unknown>)) {
       const cleaned = cleanMap(map);
-      if (Object.keys(cleaned).length > 0) scoped[normalizeDimension(dimension)] = cleaned;
+      if (Object.keys(cleaned).length === 0) continue;
+      const current = scoped[normalizeDimension(dimension)] ??= {};
+      for (const dir of COMPASS_ORDER) {
+        const next = cleaned[dir];
+        const previous = current[dir];
+        if (next && (!previous || next.distance > previous.distance
+          || (next.distance === previous.distance && next.at > previous.at))) current[dir] = next;
+      }
     }
     if (Object.keys(scoped).length > 0) realms[realm] = scoped;
   }
@@ -128,6 +135,11 @@ export class ExploreBook {
   summary(dimension: string): string {
     const map = this.ledger.realms[this.ledger.currentRealm]?.[normalizeDimension(dimension)] ?? {};
     return renderExploredSummary(map);
+  }
+
+  /** Read-only snapshot of explored directions for the active realm and dimension. */
+  currentDimensionMap(dimension: string, realm = this.ledger.currentRealm): ExploreMap {
+    return structuredClone(this.ledger.realms[realm]?.[normalizeDimension(dimension)] ?? {});
   }
 
   stat(): string {

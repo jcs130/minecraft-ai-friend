@@ -40,7 +40,7 @@ const connectionKeys = [
   ...SERVER_PROFILE_FIELDS, 'provider', 'profilesFolder', 'javaClient', 'loginConfirmation',
   'autoReconnect', 'keepAliveTimeoutMs', 'viewDistance', 'deathRespawnDelayMs',
   'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId',
-  'viewerServerTitle',
+  'viewerServerTitle', 'protectBuiltBlocks', 'allow1by1towers',
 ] as const;
 const nestedKeys = {
   local: ['serverDir'], client: ['username', 'auth', 'profilesFolder'],
@@ -92,7 +92,7 @@ function rawB(base: MinecraftConfigSection): MinecraftConfigSection {
     dohResolvers: ['https://dns-B.test/resolve'], connectTimeoutMs: 9999, maxReconnectAttempts: 99,
     viewerAssetsDir: 'assets-B', memoryAgentId: 'owner-B', server: 'profileB', activeServer: 'profileB',
     serverSafety: { publicChat: true }, autoReconnect: false, keepAliveTimeoutMs: 99, viewDistance: 20,
-    deathRespawnDelayMs: 99,
+    deathRespawnDelayMs: 99, protectBuiltBlocks: false, allow1by1towers: true,
   });
   next.local.serverDir = 'changed-B-directory';
   next.local.javaPath = 'hot-java-path';

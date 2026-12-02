@@ -62,7 +62,8 @@ export function walkOnlyPath(bot: Bot): () => void {
 
 const treadHolds = new WeakMap<object, Map<symbol, Cell>>();
 const treadControllers = new WeakMap<Bot, {
-  enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void; blocked: boolean;
+  enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void;
+  releaseWhenDisabled: () => void; blocked: boolean;
 }>();
 const WATER_STROKE_MS = 900;
 const WATER_STROKE_STALL_MS = 450;
@@ -72,6 +73,11 @@ const WATER_STROKE_RESET_DISTANCE = .4;
 /** The idle ascent could not advance. Any separate emergency owner still decides its route. */
 export function passiveWaterAscentBlocked(bot: Bot): boolean {
   return treadControllers.get(bot)?.blocked === true;
+}
+
+/** Apply a policy change without waiting for the next physics tick. */
+export function syncPassiveWaterAscent(bot: Bot): void {
+  treadControllers.get(bot)?.releaseWhenDisabled();
 }
 
 /**
@@ -194,7 +200,13 @@ export function installTreadWater(bot: Bot, enabled: () => boolean = () => false
     detachEnd(); release(); resetPath(); stalledAt = null;
     if (treadControllers.get(bot) === controller) treadControllers.delete(bot);
   };
-  const controller = {enabled, emergencyAscent, dispose, blocked: false};
+  const releaseWhenDisabled = () => {
+    if (controller.enabled()) return;
+    release();
+    stalledAt = null;
+    controller.blocked = false;
+  };
+  const controller = {enabled, emergencyAscent, dispose, releaseWhenDisabled, blocked: false};
   treadControllers.set(bot, controller);
   bot.on('path_update', onPath); bot.on('goal_reached', resetPath); bot.on('path_reset', resetPath);
   bot.on('death', resetBody); bot.on('respawn', resetBody); bot.on('forcedMove', resetBody); bot.on('physicsTick', tick);
@@ -851,12 +863,17 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
       () => { state.settled = true; },
       error => { state.settled = true; state.failed = true; state.error = error; },
     );
+    // A planner timeout can leave a nonempty native route in progress.
+    // Keep offering safe boundaries while this same goal still owns movement.
+    const followingPartial = () => state.failed && (state.error as Error).name === 'Timeout'
+      && bot.pathfinder.goal === goal && bot.pathfinder.isMoving();
     let stopped = false;
-    while (!state.settled) {
-      await Promise.race([navigation, sleep(200)]);
+    while (!state.settled || followingPartial()) {
+      if (state.settled) await sleep(200);
+      else await Promise.race([navigation, sleep(200)]);
       checkAbort(ctx);
       requireContinuity();
-      if (state.settled) break;
+      if (state.settled && !followingPartial()) break;
       let detachPause = () => {};
       try {
         await ctx.checkpoint(async () => {
@@ -912,7 +929,8 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
   }
 }
 
-export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext): Promise<void> {
+export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext,
+  timeBudgetMs?: number): Promise<void> {
   {
     const g = goal as unknown as { x?: number; y?: number; z?: number };
     assertMovementAllowed(bot, Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x as number, y: g.y ?? 0, z: g.z as number } : null);
@@ -936,7 +954,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   bot.on?.('path_update', onPath);
   /** 钉住的那一档抛 `Wedged` 交给外层解卡;绕远路那一档照实受阻 */
   const stallError = (s: Stall): Error => (s.wedged ? new Wedged(s) : stallBlocked(bot, s));
-  let deadline = Date.now() + GOTO_DEADLINE_MS;
+  const deadlineMs = timeBudgetMs ?? GOTO_DEADLINE_MS;
+  let deadline = Date.now() + deadlineMs;
   const supportSeq = pathSupportFailureOf(bot)?.seq ?? 0;
   const geometrySeq = groundPathIssueOf(bot)?.sequence ?? 0;
   const interactionSeq = navigationInteractionFailureOf(bot)?.sequence ?? 0;
@@ -972,7 +991,10 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       // Human-pace rest (movement-pace): standing still on purpose is neither a stall nor lost time.
       const pacer = (bot as unknown as { _movementPacer?: { restingMs(): number } })._movementPacer;
       const resting = pacer ? pacer.restingMs() : 0;
-      if (resting > 0 && Number.isFinite(resting)) { bestAt = now; deadline = Math.max(deadline, now + 15_000); }
+      if (resting > 0 && Number.isFinite(resting)) {
+        bestAt = now;
+        if (timeBudgetMs === undefined) deadline = Math.max(deadline, now + 15_000);
+      }
       if (now > deadline) {
         timedOut = true;
         writeStallProbe(bot, ctx, goal, 'timeout');
@@ -1050,7 +1072,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     const support = supportBlocked();
     if (support) throw new PathSupportBlocked(support);
     if (stalled) throw stallError(stalled);
-    if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(GOTO_DEADLINE_MS / 1000)} 秒还没到`);
+    if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
     throw new SkillBlocked(`走不过去: ${zhErrorText((err as Error).message)}`, [], 'local',
       searchFailed ? 'pathfinder-no-path' : undefined);
   } finally {
@@ -1059,6 +1081,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   }
   if (boundaryBlocked()) throw boundaryBlocked()!;
   checkAbort(ctx);
+  if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
   if (interactionBlocked()) throw interactionBlocked()!;
   const support = supportBlocked();
   if (geometryBlocked()) {

@@ -87,8 +87,12 @@ it('keeps a transport observation unknown when a partial adapter has no terrain 
   expect(()=>(h.world as any).journeyTick(h.bot,[])).not.toThrow();
   expect(h.host.events.some(e=>(e.meta?.journey as any)?.reason==='water')).toBe(false);
 });
-it('native water navigation exposes a transport choice and yields a buoyant meal before resuming the same destination',async()=>{
+it.each([false,true])('native water navigation exposes a transport choice and yields for a meal (partial timeout=%s)',async partialTimeout=>{
   const h=waterRig();h.bot.food=4;
+  // This tests checkpoint behavior, independent of wall-clock search throughput.
+  h.bot.pathfinder.thinkTimeout=10_000;
+  const pathUpdate=vi.fn();
+  h.bot.on('path_update',pathUpdate);
   Object.assign((h.world as any).bridge,{connectionState:{ready:true,phase:'online'}});
   h.exec.submit([{skill:'goto',at:[128,68,0],walkOnly:true}],'append');
   await vi.advanceTimersByTimeAsync(800);
@@ -101,6 +105,15 @@ it('native water navigation exposes a transport choice and yields a buoyant meal
   expect(notice?.text).toContain('boat_trip');
   expect(h.world.requestFacts()?.decisionStability?.route).toMatchObject({surfaceWater:true,journeyReason:'water'});
   expect(h.exec.status().running?.id).toBe(original);
+  if(partialTimeout){
+    // Deliver the same native timeout notification while the real pathfinder
+    // still executes a nonempty route. The SDK callback rejects immediately.
+    const route=pathUpdate.mock.lastCall?.[0];
+    expect(route?.path.length).toBeGreaterThan(0);
+    expect(h.bot.pathfinder.isMoving()).toBe(true);
+    h.bot.emit('path_update',{...route,status:'timeout'});
+    await vi.advanceTimersByTimeAsync(200);
+  }
   const waterHeight=h.bot.entity.position.y;
   (h.bot as any).consume.mockImplementation(async()=>{
     await new Promise(resolve=>setTimeout(resolve,1_600));h.stack.count--;h.bot.food+=3;

@@ -221,6 +221,10 @@ const POLICY_FIELDS: readonly PolicyField[] = [
     'antiLava  "default" | "on" | "off" 防火/防岩浆自救反射，重启回 default。'),
 ];
 
+export function isEnvironmentReflexPolicy(key: string): boolean {
+  return key === 'antiDrown' || key === 'emergencyDrown' || key === 'antiLava';
+}
+
 /** mc_policy 的参数 schema。各项全可选:空调用 = 只回读 */
 export const POLICY_SCHEMA: Record<string, unknown> = {
   type: 'object',
@@ -480,7 +484,7 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
       }
       continue;
     }
-    if (f.key === 'antiDrown' || f.key === 'emergencyDrown' || f.key === 'antiLava') continue;
+    if (isEnvironmentReflexPolicy(f.key)) continue;
     const v = data[f.key];
     if (v === undefined || v === null) continue;
     const r = f.parse(v);
@@ -559,7 +563,7 @@ export class PolicyBook {
     this.restoredFromDisk = false;
     // 她自己重新拧了这一格,回弹就没什么可报的了 —— 再报只会把人绕晕
     if (patch.fight !== undefined) this.droppedFight = null;
-    this.save();
+    if (Object.keys(patch).some(key => !isEnvironmentReflexPolicy(key))) this.save();
   }
 
   stat(): string {
@@ -581,6 +585,7 @@ export class PolicyBook {
   private save(): void {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
-    writeFileSync(this.file, `${JSON.stringify(this.s)}\n`, 'utf8');
+    const persisted = Object.fromEntries(Object.entries(this.s).filter(([key]) => !isEnvironmentReflexPolicy(key)));
+    writeFileSync(this.file, `${JSON.stringify(persisted)}\n`, 'utf8');
   }
 }
