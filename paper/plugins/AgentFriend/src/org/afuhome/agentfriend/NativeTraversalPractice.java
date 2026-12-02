@@ -65,7 +65,7 @@ final class NativeTraversalPractice implements Listener {
                 && !p.isDead() && !p.isFlying() && !p.isGliding() && !p.isInsideVehicle()
                 && !p.hasPotionEffect(PotionEffectType.LEVITATION);
     }
-    private boolean running(Player p) { return p.getPersistentDataContainer().getOrDefault(active, PersistentDataType.BYTE, (byte) 0) == 1; }
+    boolean running(Player p) { return p.getPersistentDataContainer().getOrDefault(active, PersistentDataType.BYTE, (byte) 0) == 1; }
     private Session session(Player p) { return running(p) ? sessions.computeIfAbsent(p.getUniqueId(), ignored -> new Session()) : null; }
     private void trackHosted(Player p) {
         if (p == null || !running(p) || TextBubbleManager.hostedNpcOwner(p) == null) return;

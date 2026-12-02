@@ -287,11 +287,16 @@ final class SkillAssessments implements Listener {
         int originalProofCount=r.proofs.size();
         for(String proof:r.definition.proofs()) {
             if(r.proofs.has(proof))continue;
-            boolean done=proof.equals("door_passage")||proof.equals("ladder_ascent")?plugin.traversalPractice().verified(p,proof):plugin.featureTutorials().verified(p,proof);
-            if(done)r.proofs.addProperty(proof,"retained_server_training");
+            if(trainingProof(p,proof))r.proofs.addProperty(proof,"retained_server_training");
         }
         checkProofs(p,r);
         if(r.state.equals("active")&&r.proofs.size()>originalProofCount)save(p,r);
+    }
+    private static boolean traversalProof(String proof) {
+        return proof.equals("door_passage") || proof.equals("ladder_ascent");
+    }
+    private boolean trainingProof(Player p, String proof) {
+        return traversalProof(proof) ? plugin.traversalPractice().verified(p, proof) : plugin.featureTutorials().verified(p, proof);
     }
     void proof(Player p,String id,String evidence) {
         Run r=current(p);if(r==null||!r.state.equals("active")||System.currentTimeMillis()>=r.expires
@@ -594,6 +599,7 @@ final class SkillAssessments implements Listener {
             out.add("practiceProofs",practice);out.add("missingPracticeProofs",missingPractice);
             out.addProperty("nextCommand",safeNextCommand(r));
             if(shelter(r.definition))merge(out,resultSnapshot(p,r));
+            else retryPracticeGuidance(p,r,out);
             out.addProperty("purpose",r.grade==null?"certificate":"promotion");
             if (r.state.equals("submitted") && promotionsEnabled() && readGrade(p) < 17) {
                 out.addProperty("nextAction", r.grade == null ? "证书已入档。查看下一段晋级所缺的委托和考题。" : "本场晋级已入档。查看下一段条件。");
@@ -647,6 +653,30 @@ final class SkillAssessments implements Listener {
         if(r.state.equals("ready"))return r.market.isEmpty()?"/mycli guild exam submit":"/mycli guild claim";
         return "/mycli guild exam status";
     }
+    private boolean retryPracticeGuidance(Player p, Run r, JsonObject out) {
+        boolean timedOut = r.state.equals("interrupted") && r.reason.equals("timeout")
+                || r.state.equals("active") && System.currentTimeMillis() >= r.expires;
+        if (!timedOut || !r.definition.primitive().equals("native_lesson")
+                || !r.definition.reuseTraining() || !r.definition.allProofs()) return false;
+        List<String> missing = r.definition.proofs().stream().filter(proof -> !trainingProof(p, proof)).toList();
+        if (missing.isEmpty()) return false;
+        boolean traversal = missing.stream().anyMatch(proof -> traversalProof(proof));
+        String command = traversal
+                ? "/mycli world practice " + (plugin.traversalPractice().running(p) ? "status" : "start")
+                : "/mycli coach " + (plugin.featureTutorials().enrolled(p) ? "lessons" : "enroll");
+        List<String> steps = new ArrayList<>();
+        if (missing.contains("door_passage")) steps.add("亲手打开合法现有木门并实际穿过");
+        if (missing.contains("ladder_ascent")) steps.add("贴住同一处连续梯子实际向上爬至少3格");
+        if (missing.stream().anyMatch(proof -> !traversalProof(proof))) steps.add("按特色实练说明补齐背包或查命令等本人证明");
+        JsonArray proofs = new JsonArray();
+        missing.forEach(proofs::add);
+        out.add("missingProofs", proofs);
+        out.addProperty("phase", "awaiting_practice");
+        out.addProperty("canSubmit", false);
+        out.addProperty("nextCommand", command);
+        out.addProperty("nextAction", "原场已超时。先" + String.join("，再", steps) + "，服务端记录缺项后再重新开考。");
+        return true;
+    }
     private String next(Run r) {
         if(r.state.equals("submitted"))return "/mycli guild certificates";
         if(r.state.equals("ready")&&System.currentTimeMillis()<r.expires)return r.market.isEmpty()?"/mycli guild exam submit":"/mycli guild claim";
@@ -695,7 +725,9 @@ final class SkillAssessments implements Listener {
     private JsonObject guide(Player p,Run r) {
         JsonObject out=new JsonObject();JsonArray steps=new JsonArray();
         out.addProperty("title",r.definition.title());out.addProperty("currentCommand","/mycli guild exam status");
-        if(shelter(r.definition)) {
+        if(retryPracticeGuidance(p,r,out)) {
+            guideStep(steps,"practice","补齐真实实练",out.get("nextAction").getAsString(),out.get("nextCommand").getAsString());
+        } else if(shelter(r.definition)) {
             JsonObject snapshot=resultSnapshot(p,r);merge(out,snapshot);out.add("current",snapshot.deepCopy());
             guideStep(steps,"start","开启本人实操窗口","开考仅记录本人的开始时间；不生成或要求第二张建屋委托。","/mycli guild exam status");
             guideStep(steps,"build","本人现场建设",snapshot.get("nextAction").getAsString(),snapshot.get("nextCommand").getAsString());
@@ -783,7 +815,10 @@ final class SkillAssessments implements Listener {
             if(System.currentTimeMillis()<r.expires&&(!r.state.equals("interrupted")||canResume(r)))
                 out.addProperty("eligibility","in_progress");
             if(shelter(r.definition))merge(out,resultSnapshot(p,r));
-            else out.addProperty("nextCommand",safeNextCommand(r));
+            else {
+                out.addProperty("nextCommand",safeNextCommand(r));
+                retryPracticeGuidance(p,r,out);
+            }
         }
         else out.addProperty("nextCommand",busy(p)?"/mycli guild exam status":"/mycli guild exam start "+d.id());
         send(p,"MC_GUILD_EXAM",out);

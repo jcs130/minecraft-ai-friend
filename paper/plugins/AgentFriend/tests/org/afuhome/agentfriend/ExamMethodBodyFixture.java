@@ -351,6 +351,8 @@ final class Training {
     int enrollments,starts;void enroll(Player p){enrollments++;}void command(Player p,String action){starts++;}
     final Set<String> proofs=new HashSet<>();
     boolean verified(Player p,String proof){return proofs.contains(proof);}
+    boolean enrolled(Player p){return enrollments>0;}
+    boolean running(Player p){return starts>0;}
 }
 final class ExamSupplies {
     int allocations;
