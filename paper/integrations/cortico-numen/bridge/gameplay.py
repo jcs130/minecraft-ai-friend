@@ -348,25 +348,35 @@ CRAFT_SCHEMA = {
                      "maxLength": 128, "description": "Exact namespaced server recipe ID."},
         "count": {"type": "integer", "minimum": 1, "maximum": CRAFT_MAX_COUNT,
                   "description": "Desired finished item count. Minecraft recipes can round to a whole batch."},
+        "useNearbyTable": {"type": "boolean", "description": "With empty hands, use a visible existing table within reach if the recipe needs 3x3."},
     },
     "required": ["recipeId", "count"],
     "additionalProperties": False,
 }
 _CRAFT_RESULT = re.compile(r"QD_CRAFT ([a-z0-9_.-]+:[a-z0-9_./-]+) (\d+) (\d+) (\d+) ([01])")
-_CRAFT_REJECT = re.compile(r"QD_CRAFT_REJECT (grid_and_cursor_must_be_empty|crafting_grid_required)")
+_CRAFT_REASONS = {
+    "grid_and_cursor_must_be_empty": "Put the cursor stack into a free inventory slot and return any crafting ingredients to your pack before crafting. If your pack is full, leave the items where they are.",
+    "crafting_grid_required": "Close the current container. Then open an empty crafting grid, or stand by a visible 3x3 crafting table and use useNearbyTable:true.",
+    "crafting_table_requires_empty_hands": "Free both hands before automatic table use, or open the 3x3 table yourself.",
+    "crafting_table_not_reachable": "Approach an existing Minecraft crafting table and use the same recipe with useNearbyTable:true.",
+    "crafting_table_not_opened": "The existing table did not present a usable 3x3 window. Check the table interaction and any open container.",
+}
+_CRAFT_REJECT = re.compile(r"QD_CRAFT_REJECT (" + "|".join(_CRAFT_REASONS) + r")")
 
 
 def _craft_parameters(args: dict) -> tuple[str, int]:
     recipe, count = args.get("recipeId"), args.get("count")
-    if (set(args) != {"recipeId", "count"} or not isinstance(recipe, str)
+    if (set(args) - {"recipeId", "count", "useNearbyTable"}
+            or type(args.get("useNearbyTable", False)) is not bool or not isinstance(recipe, str)
             or not 3 <= len(recipe) <= 128 or ":" not in recipe or not ITEM.fullmatch(recipe)
             or type(count) is not int or not 1 <= count <= CRAFT_MAX_COUNT):
         raise ArgumentError("craft_requires_namespaced_recipeId_and_count_1_to_64")
     return recipe, count
 
 
-def _craft_code(recipe: str, count: int, *, close_after: bool = False) -> str:
-    return program("craft", {"recipe": recipe, "count": count, "close_after": close_after})
+def _craft_code(recipe: str, count: int, *, close_after: bool = False, use_nearby_table: bool = False) -> str:
+    return program("craft", {"recipe": recipe, "count": count, "close_after": close_after,
+                              "use_nearby_table": use_nearby_table})
 
 
 def _craft_receipt(result: PortResult, recipe: str, requested: int) -> PortResult:
@@ -377,16 +387,20 @@ def _craft_receipt(result: PortResult, recipe: str, requested: int) -> PortResul
     records = [m.groups() for row in rows if (m := _CRAFT_RESULT.fullmatch(row))]
     details = {"kind": CRAFT, "recipeId": recipe, "requested": requested}
     if len(rejects) == 1 and not records:
-        return replace(result, status="rejected", text=rejects[0],
-                       data={**details, "reason": rejects[0], "crafted": 0, "remaining": requested})
+        reason = rejects[0]
+        return replace(result, status="rejected", text=_CRAFT_REASONS[reason],
+                       data={**details, "reason": reason, "crafted": 0, "remaining": requested})
     if len(records) == 1 and not rejects and records[0][0] == recipe:
         _, count, crafted, carrying, more = records[0]
         if int(count) == requested and 0 < int(crafted) <= min(4096, int(carrying)):
             produced = int(crafted)
             remaining = max(0, requested - produced)
-            return replace(result, text=f"Crafted {produced} items in the open grid.", data={
+            cleanup_unconfirmed = "QD_CRAFT_NOTE table_cleanup_unconfirmed" in rows
+            cleanup_hint = " Check the window before starting another inventory action." if cleanup_unconfirmed else ""
+            return replace(result, text=f"Crafted {produced} items in the open grid.{cleanup_hint}", data={
                 **details, "crafted": produced, "carrying": int(carrying), "more": more == "1",
                 "remaining": remaining, "goalStatus": "partial" if remaining else "complete",
+                **({"tableCleanupUnconfirmed": True} if cleanup_unconfirmed else {}),
             })
     return replace(result, status="unknown", text="Craft outcome unconfirmed. Query the original request.",
                    data={**details, "reason": "craft_effect_unconfirmed", "next_safe_read": "numen_inventory"})
@@ -405,7 +419,7 @@ class CraftingNumenBody(NumenBody):
             return caps
         caps.native_actions.append(NativeAction(
             name=CRAFT, input_schema=CRAFT_SCHEMA,
-            description="Craft one bounded batch in your already-open empty crafting grid. Bread requires a 3x3 table.",
+            description="Craft one bounded batch by recipe ID. Set useNearbyTable:true to open an existing table within reach for a 3x3 recipe.",
         ))
         return caps
 
@@ -424,7 +438,8 @@ class CraftingNumenBody(NumenBody):
         elif action.verb == "native" and action.name == CRAFT:
             recipe, requested = _craft_parameters(action.args)
             self._remember_craft(request_id, (recipe, requested))
-            raw = await self.port.call("lua", {"code": _craft_code(recipe, requested)}, request_id)
+            code = _craft_code(recipe, requested, use_nearby_table=action.args.get("useNearbyTable", False))
+            raw = await self.port.call("lua", {"code": code}, request_id)
             result = _craft_receipt(raw, recipe, requested)
         else:
             return await super()._do_act(action, request_id)

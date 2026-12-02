@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 import asyncio
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from minecraft_skills import SkillSequence, compile_step
 from extended_skills import EXTENDED, measured_extended
+from gameplay import ArgumentError, _craft_code, _craft_parameters, _craft_receipt
 from native_activity import measured_activity
 from toolkit import METHODS, method_source, program
 from agent_mc_harness.journal import ActionJournal
@@ -222,6 +224,33 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
                           "cellMaterials":["stone"],"confirm":True,"skipConflicts":True}, "blueprint_invalid")
         craft = compile_step({"skill":"craft","grid":[["coal",None],["stick"]],"count":4}, "grid_qa")
         self.assertEqual(craft.args["arguments"]["grid"], [["minecraft:coal",False],["minecraft:stick"]])
+
+    def test_existing_table_option_flows_through_exact_recipe_contract(self):
+        action = compile_step({"skill": "craft", "item": "minecraft:paper", "count": 3,
+                               "useNearbyTable": True}, "paper_qa")
+        self.assertTrue(action.args["useNearbyTable"])
+        recipe, count = _craft_parameters(action.args)
+        self.assertIn('["use_nearby_table"]=true', _craft_code(recipe, count, use_nearby_table=True))
+        self.assertIn('["use_nearby_table"]=false', _craft_code(recipe, count))
+        with self.assertRaises(ArgumentError):
+            _craft_parameters({"recipeId": recipe, "count": count, "useNearbyTable": "true"})
+        with self.assertRaises(ValueError):
+            compile_step({"skill": "craft", "grid": [["coal"]], "useNearbyTable": True}, "grid_qa")
+        catalogue = json.loads((Path(__file__).resolve().parents[1] / "describe.json").read_text(encoding="utf-8"))
+        tools = {row["name"]: row["parameters"]["properties"] for row in catalogue["tools"]}
+        self.assertEqual(tools["numen_craft"]["useNearbyTable"]["type"], "boolean")
+        self.assertEqual(tools["numen_do"]["steps"]["items"]["properties"]["useNearbyTable"]["type"], "boolean")
+
+    def test_craft_receipt_keeps_original_output_despite_failed_cleanup(self):
+        denied = _craft_receipt(PortResult("completed", "stdout:\nQD_CRAFT_REJECT crafting_table_not_reachable"),
+                                "minecraft:paper", 3)
+        self.assertEqual(denied.status, "rejected")
+        self.assertEqual(denied.data["reason"], "crafting_table_not_reachable")
+        confirmed = _craft_receipt(PortResult("completed", "stdout:\nQD_CRAFT_NOTE table_cleanup_unconfirmed\n"
+                                              "QD_CRAFT minecraft:paper 3 3 3 0"), "minecraft:paper", 3)
+        self.assertEqual(confirmed.status, "completed")
+        self.assertEqual(confirmed.data["crafted"], 3)
+        self.assertTrue(confirmed.data["tableCleanupUnconfirmed"])
 
     def test_toolkit_bundle_matches_manifest_and_rejects_path_inputs(self):
         self.assertIn("walk", METHODS)
