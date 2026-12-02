@@ -98,6 +98,27 @@ public final class ExamLifecyclePolicyTest {
             check(e.submit()&&e.academy().getAsJsonObject("certificates").has("inventory_basic"),"lesson actual submit failed");
             Env shelter=env();shelter.start("shelter_basic");String before=disk(shelter);int commits=shelter.ledger.commits;shelter.call("proof",shelter.p,"shelter","client_claim");unchanged(shelter,before,commits);check(!shelter.active().getAsJsonObject("proofs").has("shelter"),"client shelter claim trusted");
         });
+        test("timed-out reusable lesson directs the journal and exam views to the missing real traversal",()->{
+            Env e=env();
+            e.plugin.training.proofs.addAll(List.of("cli_list","cli_detail","cli_status","backpack_retrieve","door_passage"));
+            e.start("inventory_basic");
+            JsonObject old=e.record();old.addProperty("state","interrupted");old.addProperty("reason","timeout");old.addProperty("expiresAt",1L);e.replaceRun(old);
+            String before=disk(e);int commits=e.ledger.commits;
+            JsonObject summary=e.summary();
+            String practice="/mycli world practice status";
+            check(summary.get("nextCommand").getAsString().equals(practice),"journal source still loops into a new exam: "+summary);
+            check(summary.getAsJsonArray("missingProofs").toString().equals("[\"ladder_ascent\"]"),"missing live ladder evidence");
+            JsonObject journal=TaskJournalModel.item("guild","assessment","inventory_basic","行囊与补给",summary,"/mycli guild exam status","/mycli guild exam submit");
+            check(journal.get("nextCommand").getAsString().equals(practice)&&!journal.has("submitCommand"),"journal offers premature submit/restart");
+            e.call("jsonQuery",e.p,new String[]{"guild","exam","info","inventory_basic"});
+            check(e.actor.last().get("nextCommand").getAsString().equals(practice),"exam info disagrees with journal");
+            JsonObject guide=(JsonObject)e.call("guide",e.p,e.observed());
+            check(guide.get("nextCommand").getAsString().equals(practice),"guide disagrees with journal");
+            unchanged(e,before,commits);
+            e.plugin.training.proofs.add("ladder_ascent");
+            check(e.summary().get("nextCommand").getAsString().equals("/mycli guild exam start inventory_basic"),"fresh proof still blocks retry guidance");
+            unchanged(e,before,commits);
+        });
         test("actual siteCompleted old/unknown/expired rejected; fresh proof uses real ready+submit",()->{
             Env e=env();JsonObject raw=AssessmentCatalog.JSON.toJsonTree(catalog.definitions.get("shelter_basic")).getAsJsonObject();raw.addProperty("id","synthetic_conquest");JsonArray proofs=new JsonArray();proofs.add("native_clear");raw.add("proofs",proofs);
             AssessmentCatalog.Definition d=SkillTrajectoryRecoveryTest.signed(AssessmentCatalog.JSON.fromJson(raw,AssessmentCatalog.Definition.class));

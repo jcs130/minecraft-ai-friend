@@ -61,7 +61,8 @@ SIGNATURES = (
     "private void start(Player p,String id,boolean promotion)",
     "private Run newRun(AssessmentCatalog.Definition d,String market)", "private Run current(Player p)",
     "private boolean canResume(Run r)", "private void resume(Player p)", "void cast(Player p,String id)",
-    "private void reuseTraining(Player p,Run r)", "void proof(Player p,String id,String evidence)",
+    "private void reuseTraining(Player p,Run r)", "private static boolean traversalProof(String proof)",
+    "private boolean trainingProof(Player p, String proof)", "void proof(Player p,String id,String evidence)",
     "void siteCompleted(Player p,String site,String run,long startedAt)", "private void checkProofs(Player p,Run r)",
     "private void afterSave(Runnable notice)", "private void flushSamples()",
     "private void sampleTrajectory(Player p,Run r)", "private boolean safeGround(Player p)", "private static AssessmentCatalog.Point point(Player p)",
@@ -75,7 +76,8 @@ SIGNATURES = (
     "private JsonObject record(Run r)", "private Run decode(JsonObject o)", "private JsonObject measurements(Run r)",
     "private JsonObject standing(Player p)", "JsonObject summary(Player p)",
     "private static void merge(JsonObject out,JsonObject fields)", "JsonObject resultSnapshot(Player p)",
-    "private JsonObject resultSnapshot(Player p,Run r)", "private String safeNextCommand(Run r)", "private String next(Run r)",
+    "private JsonObject resultSnapshot(Player p,Run r)", "private String safeNextCommand(Run r)",
+    "private boolean retryPracticeGuidance(Player p, Run r, JsonObject out)", "private String next(Run r)",
     "private JsonObject guide(Player p,Run r)",
     "private static void guideStep(JsonArray steps,String id,String title,String instruction,String command)",
     "private void contractGuidance(Player p, AssessmentCatalog.Definition d, JsonObject out)",
@@ -160,7 +162,7 @@ def main():
     generated = output / "ExamMethodBodyFixture.java"
     generated.write_text(template.replace("/*__REAL_METHOD_BODIES__*/", "\n".join(bodies)), encoding="utf-8")
     production = ["AssessmentCatalog", "SkillTrajectory", "ExamLifecyclePolicy", "StarterHouseValidator",
-                  "StarterHouseInspection", "HouseEvidence", "ProfessionLedger", "SkillMotion"]
+                  "StarterHouseInspection", "HouseEvidence", "ProfessionLedger", "SkillMotion", "TaskJournalModel"]
     originals = [src / (name + ".java") for name in production]
     # Paper's Material properties resolve the live registry. Supply those external
     # block facts offline; keep every inspection decision/loop/method unchanged.
