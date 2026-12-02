@@ -30,7 +30,7 @@ FORMS = {
     "goto": {"skill", "at", "dimension", "radius", "walkOnly", "room"},
     "equip": {"skill", "item", "hand"},
     "eat": {"skill", "item"},
-    "craft": {"skill", "item", "count"},
+    "craft": {"skill", "item", "count", "useNearbyTable"},
     "use": {"skill", "at"},
     "chat": {"skill", "text"},
     "stow": {"skill", "at", "item", "count"},
@@ -155,6 +155,8 @@ def bounded_goto_code(args, *, direct=False):
 
 def compile_step(step, request_id):
     skill = step.get("skill") if isinstance(step, dict) else None
+    if skill == "craft" and "grid" in step and "useNearbyTable" in step:
+        raise ValueError("craft useNearbyTable needs an exact recipe ID, not a manual grid")
     if isinstance(skill, str) and skill in EXTENDED_METHODS:
         use_extended = (
             skill not in FORMS
@@ -246,7 +248,10 @@ def compile_step(step, request_id):
     count = step.get("count", 1)
     if len(item)>128 or type(count) is not int or not 1 <= count <= 64:
         raise ValueError("craft requires an exact recipe ID and output count 1..64")
-    return BodyAction(verb="native", name=CRAFT, args={"recipeId": item, "count": count}, request_id=request_id)
+    if "useNearbyTable" in step and type(step["useNearbyTable"]) is not bool:
+        raise ValueError("craft useNearbyTable requires a boolean")
+    options = {"useNearbyTable": step["useNearbyTable"]} if "useNearbyTable" in step else {}
+    return BodyAction(verb="native", name=CRAFT, args={"recipeId": item, "count": count, **options}, request_id=request_id)
 
 
 class SkillsBody(CraftingNumenBody):
@@ -317,7 +322,7 @@ class SkillsBody(CraftingNumenBody):
             code = program(arguments["method"], arguments["arguments"])
         elif action.name == CRAFT:
             recipe, count = _craft_parameters(arguments)
-            code = _craft_code(recipe, count, close_after=True)
+            code = _craft_code(recipe, count, close_after=True, use_nearby_table=arguments.get("useNearbyTable", False))
         else:
             method = {
                 TRANSFER: "transfer", FISH: "fish", COLLECT: "collect", BUILD: "build",

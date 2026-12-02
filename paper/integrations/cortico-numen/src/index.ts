@@ -83,10 +83,11 @@ const tools = [
   definition('craft_torches', 'Craft the active verified torch commission batch. Copy expectedProgress from quest status.', ['act'], {
     expectedProgress: {type: 'integer', minimum: 0},
   }),
-  definition('craft', 'Craft one bounded batch in your already-open empty crafting grid. Bread requires a 3x3 table.', ['act'], {
+  definition('craft', 'Craft one bounded batch by exact recipe ID. For recipes such as paper or bread, open a 3x3 grid first, or set useNearbyTable:true while standing by an existing crafting table.', ['act'], {
     recipeId: string('Exact namespaced recipe ID, such as minecraft:bread.'),
     count: {type: 'integer', minimum: 1, maximum: 64, description: 'Requested output item count.'},
-  }),
+    useNearbyTable: {type: 'boolean', description: 'With empty hands, open a visible existing table within reach. A busy menu or cursor stays untouched.'},
+  }, ['recipeId','count']),
   definition('use_item', 'Use a server-advertised item. Golden apples are eaten from inventory even when full. Other items require the main hand. Read numen_catalogue first.', ['act'], {
     item: string('An exact namespaced ID allowed for this deployment.'),
   }),
