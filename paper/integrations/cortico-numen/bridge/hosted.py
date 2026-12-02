@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from agent_mc_harness.body.hosted_mcp import HostedMcpPort
+from agent_mc_harness.body.numen import measured_attack, measured_inventory
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import BodyAction, Scope
 
@@ -18,7 +19,7 @@ from gameplay import command_display, gameplay_receipt, make_action
 from goal_attempts import GoalAttempts, command_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
 from tracked_travel import project_travel, read_travel, tracked_command, travel_target
-from minecraft_skills import DIRECT_WALK, SEQUENCE, SkillSequence, SkillsBody
+from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody
 from recovery import Control
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
@@ -27,6 +28,38 @@ DIRECT = {"inventory", "move", "attack", "equip", "chat", "stop", "command"}
 NATIVE = {"nourish", "survey"}
 GAMEPLAY = {"adventure_query", "adventure_action", "craft_torches", "craft", "use_item", "skills", "cast"}
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,48}")
+RECEIPT_READ_STATES = frozenset({
+    "recovering", "transport_recovering", "receipt_recovery_pending", "receipt_recovery_unavailable",
+})
+
+
+async def read_original_during_recovery(body, body_id, action):
+    """Read one registered, single native request without acquiring control."""
+    skill = action.verb == "native" and action.name in NATIVE_SKILLS
+    direct = action.verb in DIRECT - {"stop"} and action.name in {None, DIRECT_WALK, "svc"}
+    if not (skill or direct) or travel_target(action) is not None or backpack_intent(action) is not None:
+        return None
+    port = body.port
+    if port.body != body_id:
+        return None
+    try:
+        async with asyncio.timeout(3), port._mcp_session() as session:
+            native = await port._request(session, "result", id=action.request_id)
+        raw = port.mapped(native, action.request_id)
+    except Exception:
+        # The seat may be absent or the original receipt may not exist yet.
+        return None
+    if raw.status in {"accepted", "unknown"}:
+        return None
+    if skill:
+        return body.skill_receipt(action, raw, action.request_id, recovered=True)
+    if action.verb == "attack":
+        raw = measured_attack(raw)
+    elif action.verb == "inventory":
+        raw = measured_inventory(raw)
+    return gameplay_receipt(action, body.receipt(
+        action.request_id, action.verb, raw.status, raw.text[:4000], execution_id=raw.execution_id, data=raw.data,
+    ))
 
 
 def send(value):
@@ -147,8 +180,12 @@ async def serve(file):
             state = control.state()
             snapshot = None
             if state == "ready":
-                with in_flight():
-                    snapshot = (await body.snapshot()).model_dump(mode="json", exclude={"text"})
+                try:
+                    with in_flight():
+                        snapshot = (await body.snapshot()).model_dump(mode="json", exclude={"text"})
+                except Exception as error:
+                    if control.state() != "transport_recovering" and str(error) != "HOSTED_TRANSPORT_RECOVERING":
+                        raise
                 state = control.state()
                 if state != "ready":
                     snapshot = None
@@ -165,15 +202,26 @@ async def serve(file):
         if op == "result":
             original = journal.receipt(body_id, rid)
             action = saved_action(rid)
-            if action is None:
+            if action is None or action.request_id != rid:
                 raise ValueError("request_id_not_found")
             if action.name == SEQUENCE:
                 return await skills.read_back(rid)
             if original and original.terminal and original.status != "unknown":
                 return receipt_view(action, original)
-            if control.state() != "ready":
-                return receipt_view(action, original or
-                                    {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
+            state = control.state()
+            if state != "ready":
+                if state in RECEIPT_READ_STATES:
+                    with in_flight():
+                        recovered = await read_original_during_recovery(body, body_id, action)
+                    latest = journal.receipt(body_id, rid)
+                    if latest and latest.terminal and latest.status != "unknown":
+                        return receipt_view(action, latest)
+                    if recovered and recovered.terminal and recovered.status != "unknown":
+                        journal.settle(body_id, recovered)
+                        return receipt_view(action, recovered)
+                    original = latest
+                return {**receipt_view(action, original or
+                         {"request_id": rid, "status": "unknown", "terminal": False}), "retry_allowed": False}
             with in_flight():
                 if travel_target(action) is not None:
                     result = await read_travel(body, body_id, action)
@@ -261,6 +309,10 @@ async def serve(file):
                 skipped = await inspect_progress(body, progression, rid, intent)
             if skipped:
                 return skipped
+            if control.state() != "ready":
+                return {"request_id": rid, "status": "rejected", "terminal": True,
+                        "text": "Body is in " + control.state() + "; this action was not dispatched.",
+                        "retry_allowed": False}
         journal.begin(body_id, action)
         if goal is not None:
             attempts.remember(goal[0], rid)
