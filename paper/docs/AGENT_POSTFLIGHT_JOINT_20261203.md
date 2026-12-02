@@ -6,6 +6,8 @@
 
 前次 r2 试启未能在原时限内完成回执预热，已回退到 AgentFriend `.77`、女仆桥 `.76`、Numen World `.9`。原结衣在试启期间已用同一 UUID 完成复活，最新世界未回灌。该事件属于 r2，其归档回执可以与 r4 现场的原 UUID、生命值和 AI 状态交叉核验。r3 在进入维护前遇到活动场次，等待器已取消，未切换制品。 [12 月 2 日候选历史](AGENT_POSTFLIGHT_RECOVERY_20261202.md)
 
+桐人 World `0.2.11` 为本次 r4 的当次读回。后续现役版本见 [桐人传送适配器发布](NUMEN_TRAVEL_ADAPTER_DEPLOYED_20261203.md)。
+
 ## 正式回读
 
 - 游戏于 01:10:22 完成启动，JVM PID `39360`。01:11:24 为原桐人续签当前 JVM 的会话。01:15:39 完成 39,101 份历史回执的索引重建，耗时约 253 秒。回执 `ready` 后再启动官方 Cortico，World `.11` 以原角色、原控制模式和 epoch `2` 连接。管理回执为 r4 `deployment.json` 和 `post-deployment-acceptance.json`，实际索引证据见同期游戏日志。
