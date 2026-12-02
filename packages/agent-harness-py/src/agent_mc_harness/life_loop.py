@@ -18,6 +18,7 @@ from .models import ActionReceipt, BodyAction, BodySnapshot
 
 LifeTier = Literal["villager", "maid", "numen"]
 LifeStatus = Literal["idle", "active", "waiting", "blocked", "paused", "completed"]
+WAITING_FOR_RESPAWN = "waiting_for_safe_respawn"
 
 
 class LifeProposal(BaseModel):
@@ -87,6 +88,12 @@ def _coarse_position(position: object) -> tuple[int, int, int] | None:
     return tuple(int(value // 4) for value in values)  # type: ignore[return-value]
 
 
+def native_respawn_state(native: dict[str, Any]) -> str | None:
+    respawn = native.get("respawn")
+    state = respawn.get("state") if isinstance(respawn, dict) else None
+    return state if isinstance(state, str) else None
+
+
 def observe(role, snapshot: BodySnapshot | None, native: dict[str, Any], dialogue: list, body_results: list[dict[str, Any]], now: float | None = None) -> LifeView:
     """Project only current, bounded facts. Unknown stays unknown."""
     now = time.time() if now is None else now
@@ -116,7 +123,10 @@ def observe(role, snapshot: BodySnapshot | None, native: dict[str, Any], dialogu
             needs["equipment"] = "observed"
             break
     activity = str(native.get("taskId") or resident.get("task") or "idle")
-    if combat.get("targetId"):
+    if role.body_kind == "maid" and native_respawn_state(native) == WAITING_FOR_RESPAWN:
+        activity = WAITING_FOR_RESPAWN
+        needs["work"] = "blocked"
+    elif combat.get("targetId"):
         activity = "fighting"
     elif resident.get("sleeping") is True:
         activity = "sleeping"
@@ -163,7 +173,11 @@ def validate_proposal(role, value: object) -> LifeProposal:
 
 def next_delay(state: LifeState | None, view: LifeView, *, external_event: bool, configured_interval: int, now: float | None = None) -> int:
     now = time.time() if now is None else now
-    if external_event or view.needs["danger"] == "present" or view.needs["health"] == "critical":
+    if external_event:
+        return 0
+    if view.activity == WAITING_FOR_RESPAWN:
+        return max(15, min(60, configured_interval))
+    if view.needs["danger"] == "present" or view.needs["health"] == "critical":
         return 0
     if state is None:
         return {"villager": max(180, configured_interval * 3), "maid": max(90, configured_interval * 2), "numen": configured_interval}[view.tier]

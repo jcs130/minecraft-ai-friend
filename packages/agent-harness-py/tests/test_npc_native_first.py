@@ -10,8 +10,9 @@ import httpx
 import pytest
 
 from agent_mc_harness.journal import ActionJournal
+from agent_mc_harness.life_loop import next_delay, observe as observe_life
 from agent_mc_harness.models import BodyEvent, BodySnapshot, NativeAction, utcnow
-from agent_mc_harness.npc import DANGER_GOAL, DIALOGUE_GOAL, IDLE_GOAL, NpcHost, NpcPlanner
+from agent_mc_harness.npc import DANGER_GOAL, DIALOGUE_GOAL, IDLE_GOAL, NpcHost, NpcPlanner, activity_scene, reviewed_steps
 from agent_mc_harness.runtime import Intent, PlanContext
 from test_maid_social_planning import VisiblePlayers
 from test_native_maid import MAID, OWNER, make
@@ -114,6 +115,45 @@ def test_addressed_turn_and_critical_danger_bypass_routine_savings():
     guarding.snapshot.health = 5
     assert review(planner, guarding, DANGER_GOAL) == [] and len(model.prompts) == 2
     assert review(planner, guarding, DANGER_GOAL) == [] and len(model.prompts) == 2
+
+
+def test_native_respawn_blocks_idle_and_danger_plans_but_keeps_addressed_dialogue():
+    actor = maid(autonomy_mode="native_first")
+    model = RecordingModel()
+    planner = NpcPlanner(actor, model)
+    here = context(respawn={"state": "waiting_for_safe_respawn"})
+    here.snapshot.health = 1
+    here.snapshot.raw.update(canMove=False, sitting=True)
+    assert activity_scene(here.snapshot) is None
+    for goal in (IDLE_GOAL, DANGER_GOAL):
+        assert review(planner, here, goal) == [] and not model.prompts
+        assert planner.last_route["reason"] == "waiting_for_safe_respawn"
+    here.dialogue = [BodyEvent(kind="dialogue", body_kind="maid", body_id=str(actor.body_id),
+                               text="结衣，在吗？",
+                               data={"eventId": "test-respawn-dialogue", "speakerId": str(actor.owner_id)})]
+    assert review(planner, here, DIALOGUE_GOAL) == [] and len(model.prompts) == 1
+    assert model.prompts[0]["currentDialogue"][0]["data"]["eventId"] == "test-respawn-dialogue"
+    assert "move" not in model.prompts[0]["capabilities"]["actions"]
+    actions = reviewed_steps(actor, here, [
+        {"tool": "body:move", "args": {"x": 1, "y": 64, "z": 1}},
+        {"tool": "body:chat", "args": {"text": "我在休整。"}},
+    ])
+    assert [step.tool for step in actions] == ["body:chat"]
+    ready = context(respawn={"state": "ready"})
+    assert [step.tool for step in reviewed_steps(actor, ready, [
+        {"tool": "body:move", "args": {"x": 1, "y": 64, "z": 1}},
+    ])] == ["body:move"]
+
+
+def test_pending_native_respawn_is_visible_and_avoids_idle_hot_loop():
+    actor = maid(autonomy_mode="native_first", interval_seconds=45)
+    here = context(respawn={"state": "waiting_for_safe_respawn"})
+    here.snapshot.health = 1
+    view = observe_life(actor, here.snapshot, here.snapshot.raw, [], [])
+    assert view.activity == "waiting_for_safe_respawn" and view.body_alive
+    assert view.needs["work"] == "blocked"
+    assert next_delay(None, view, external_event=False, configured_interval=45) == 45
+    assert next_delay(None, view, external_event=True, configured_interval=45) == 0
 
 
 @pytest.mark.parametrize("data", [{"ai": True}, {"duty": {"movementOwnedByServer": True}}])
