@@ -451,11 +451,34 @@ function previewTunnelFooting(bot: Bot, floor: readonly Cell[], ctx: SkillContex
 }
 
 export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 'tunnel' }>, ctx: SkillContext): Promise<string> {
-  const start = feetOf(bot);
+  let start = feetOf(bot);
   const target = resolveAt(bot, call.at);
-  const run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
-  const rise = target.y - start.y;
-  const vertical = run === 0;
+  let run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+  let rise = target.y - start.y;
+  let vertical = run === 0;
+  // Auto-align 1-block horizontal drift from fuzzy goto arrivals before starting a vertical spiral shaft.
+  if (call.spiral === true && !call.dryRun && run === 1 && rise !== 0) {
+    const alignCell = { x: target.x, y: start.y, z: target.z };
+    const below = blockAtCell(bot, { x: target.x, y: start.y - 1, z: target.z });
+    const foot = blockAtCell(bot, alignCell);
+    const head = blockAtCell(bot, { x: target.x, y: start.y + 1, z: target.z });
+    const safeToStep = below?.boundingBox === 'block'
+      && foot && foot.boundingBox !== 'block' && !LIQUIDS.has(foot.name)
+      && head && head.boundingBox !== 'block' && !LIQUIDS.has(head.name)
+      && !nearLavaAt(bot, alignCell);
+    if (safeToStep) {
+      try {
+        await gotoGoal(bot, new goals.GoalBlock(target.x, start.y, target.z), ctx);
+        await settleOnGround(bot, ctx, 500);
+      } catch (err) {
+        if (err instanceof Aborted) throw err;
+      }
+      start = feetOf(bot);
+      run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+      rise = target.y - start.y;
+      vertical = run === 0;
+    }
+  }
   const spiral = call.spiral === true && vertical;
   const kind = spiral ? '螺旋楼梯' : !vertical ? '通道' : rise > 0 ? '塔' : '竖井';
   if (vertical && rise === 0) {

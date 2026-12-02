@@ -166,6 +166,26 @@ function collisionRay(origin: Point, direction: Point, range: number, read: (cel
   return { kind: 'clear', distance: range };
 }
 
+/** Detect when the player's eye point is literally inside a full opaque block (e.g. gravel suffocation). */
+export function eyeInsideOpaqueBlock(bot: Bot): { sampledAt: string; block: string; at: Point } | null {
+  const self = bot.entity;
+  if (!self?.position || typeof bot.blockAt !== 'function') return null;
+  const { eyeHeight } = self as (Bot['entity'] & { eyeHeight?: number });
+  if (!Number.isFinite(eyeHeight)) return null;
+  const eye: Point = [self.position.x, self.position.y + eyeHeight!, self.position.z];
+  if (!eye.every(Number.isFinite)) return null;
+  const cell: Point = [Math.floor(eye[0]), Math.floor(eye[1]), Math.floor(eye[2])];
+  const block = bot.blockAt(new Vec3(...cell), false);
+  if (!block) return null;
+  const name = String(block.name);
+  if (AIR_NAMES.has(name) || LIQUIDS.has(name) || observationTransparent(name)) return null;
+  const fullCube = Array.isArray(block.shapes)
+    ? block.shapes.some((shape: number[]) => shape.join(',') === '0,0,0,1,1,1')
+    : (block as { boundingBox?: string }).boundingBox === 'block';
+  if (!fullCube) return null;
+  return { sampledAt: new Date().toISOString(), block: name, at: cell };
+}
+
 /** A conservative, local preflight for first-person visual requests. */
 export function nearCameraWall(bot: Bot, fov: number) {
   const self = bot.entity;
