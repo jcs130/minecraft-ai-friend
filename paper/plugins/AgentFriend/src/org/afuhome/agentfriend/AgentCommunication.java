@@ -72,7 +72,10 @@ final class AgentCommunication {
     private Session session(Player p) { return sessions.computeIfAbsent(p.getUniqueId(), ignored -> new Session()); }
     void joined(Player p) { sessions.put(p.getUniqueId(), new Session()); transport.joined(p); }
     void forget(Player p) { sessions.remove(p.getUniqueId()); transport.forget(p); }
-    boolean compact(Player p) { return p.getName().toLowerCase(Locale.ROOT).startsWith("ag_") || plugin.isRegisteredAgent(p); }
+    boolean compact(Player p) {
+        return p.getName().toLowerCase(Locale.ROOT).startsWith("ag_") || plugin.isRegisteredAgent(p)
+                || TextBubbleManager.hostedNpcOwner(p) != null;
+    }
     JsonObject envelope(Player p, String kind) {
         Session session = session(p); JsonObject out = new JsonObject();
         out.addProperty("schemaVersion", 1); out.addProperty("kind", kind); out.addProperty("scope", "self");
