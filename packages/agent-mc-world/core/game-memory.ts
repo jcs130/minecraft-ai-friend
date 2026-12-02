@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeDimension } from './escape.ts';
 import { LEARNING_OPERATIONS } from './game-memory-learning-contract.ts';
 import { TRAJECTORY_OPERATIONS, TRAJECTORY_READ_OPERATIONS } from './jitrl-trajectory.ts';
 import type { ToolDef } from './support/host-contract.ts';
@@ -161,6 +162,7 @@ export class GameMemoryBook {
 
   execute(args: Record<string, unknown>, context: GameMemoryContext, retrieval?: {
     candidates?: (entries: MemoryCandidate[]) => void; lexical?: (entries: MemoryCandidate[]) => void; ranks?: Map<string, number>;
+    include?: (entry: Readonly<MemoryCandidate>) => boolean;
   }): Record<string, unknown> {
     const action = args.action ?? 'help';
     const allowed = LOCAL_FIELDS;
@@ -202,16 +204,20 @@ export class GameMemoryBook {
       const kind = args.kind === undefined ? undefined : text(args.kind, 'kind', 30);
       if (kind && !KINDS.includes(kind as Kind)) throw new Error('Unknown memory kind');
       const dimension = args.dimension === undefined ? context.dimension : text(args.dimension, 'dimension', 120);
+      const normalizedDimension = dimension && dimension !== '*' ? normalizeDimension(dimension) : null;
       const limit = integer(args.limit, 8, 20, 'limit'), offset = integer(args.offset, 0, MAX_ENTRIES, 'offset', 0);
       if (args.includeArchived !== undefined && typeof args.includeArchived !== 'boolean') throw new Error('includeArchived must be boolean');
       if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > 200)) throw new Error('query exceeds 200 characters');
       const query = (args.query as string | undefined)?.trim().toLocaleLowerCase() ?? '', tokens = memorySearchTerms(query);
       if (args.tags !== undefined && (!Array.isArray(args.tags) || !args.tags.length || args.tags.length > 12)) throw new Error('search tags: 1..12 exact tags');
       const tagFilter = (args.tags as unknown[] | undefined)?.map(t => text(t, 'tag', 48).toLocaleLowerCase());
-      const eligible = book.entries.map(e => ({ e, v: e.versions.at(-1)! })).filter(({ v }) =>
+      const eligible = book.entries.map(e => ({ e, v: e.versions.at(-1)! })).filter(({ e, v }) =>
         (!v.archived || args.includeArchived === true) && (!kind || v.kind === kind)
         && (!tagFilter || v.tags.some(t => tagFilter.includes(t.toLocaleLowerCase())))
-        && (dimension === '*' || v.dimension === null || v.dimension === dimension));
+        && (dimension === '*' || v.dimension === null
+          || (normalizedDimension !== null && typeof v.dimension === 'string' && v.dimension.trim()
+            && normalizeDimension(v.dimension) === normalizedDimension))
+        && (!retrieval?.include || retrieval.include({ id: e.id, ...v })));
       retrieval?.candidates?.(eligible.map(({ e, v }) => structuredClone({ id: e.id, ...v })));
       const matches = eligible.map(({ e, v }) => {
           const hay = `${v.summary} ${v.tags.join(' ')} ${v.content}`.toLocaleLowerCase();

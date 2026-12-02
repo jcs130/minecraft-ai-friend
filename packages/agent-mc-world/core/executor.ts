@@ -77,7 +77,8 @@ import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,ty
 import { sendDeduplicatedChat } from './chat-dedup.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
 import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight } from './flight.ts';
-import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
+import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
+  temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -1096,6 +1097,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'probe': return skillProbe(bot, call, ctx);
     case 'observe': return spatialObservationText(bot, call);
     case 'cleanup': {
+      if (call.tower) {
+        if (!call.dryRun && flightState(bot).flying) throw new SkillBlocked('清理脚手架前先安全落地');
+        return reclaimBambooTower(bot, ctx, call.tower, call.dryRun);
+      }
       if (call.dryRun) return temporaryScaffoldReadout(bot, 12);
       if (flightState(bot).flying) throw new SkillBlocked('清理垫脚前先安全落地');
       const result = await reclaimPendingTemporaryScaffold(bot, ctx);

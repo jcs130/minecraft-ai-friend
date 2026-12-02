@@ -61,15 +61,14 @@ describe('viewer chunk repair helpers', () => {
     ]);
   });
 
-  it('caps parsed requests at MAX_CLIENT_MISSING_CHUNK_REQUEST', () => {
+  it('rejects oversized input before inspecting individual entries', () => {
     const chunks: Array<{ x: number; z: number }> = [];
     for (let dx = -4; dx <= 4; dx++) {
       for (let dz = -4; dz <= 4; dz++) {
         chunks.push({ x: dx * 16, z: dz * 16 });
       }
     }
-    const parsed = parseMissingChunkRequest({ chunks }, 0, 0, 5);
-    expect(parsed).toHaveLength(16);
-    expect(parsed[0]).toEqual({ x: 0, z: 0 });
+    expect(parseMissingChunkRequest({ chunks }, 0, 0, 5)).toEqual([]);
+    expect(parseMissingChunkRequest({ chunks: chunks.slice(0, 16) }, 0, 0, 5)).toHaveLength(16);
   });
 });

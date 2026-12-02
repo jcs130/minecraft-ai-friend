@@ -1,12 +1,19 @@
 /** Pure helpers for bounding, prioritizing, and validating viewer chunk-repair streaming. */
 
 export const CHUNK_REPAIR_INTERVAL_MS = 750;
+export const CLIENT_CHUNK_REQUEST_INTERVAL_MS = 2000;
 export const MAX_CHUNKS_PER_REPAIR = 12;
 export const MAX_CLIENT_MISSING_CHUNK_REQUEST = 16;
 
 export interface ChunkOrigin {
   x: number;
   z: number;
+}
+
+export function isChunkInView(
+  { x, z }: ChunkOrigin, centerChunkX: number, centerChunkZ: number, viewDistance: number,
+): boolean {
+  return Math.abs(x / 16 - centerChunkX) < viewDistance && Math.abs(z / 16 - centerChunkZ) < viewDistance;
 }
 
 export function expectedStreamedChunkCount(viewDistance: number): number {
@@ -62,7 +69,7 @@ export function parseMissingChunkRequest(
   limit = MAX_CLIENT_MISSING_CHUNK_REQUEST,
 ): ChunkOrigin[] {
   const raw = payload && typeof payload === 'object' ? (payload as { chunks?: unknown }).chunks : undefined;
-  if (!Array.isArray(raw) || raw.length === 0) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_CLIENT_MISSING_CHUNK_REQUEST) return [];
   const maxDist = Math.max(1, Math.floor(viewDistance));
   const maxItems = Math.max(1, Math.floor(limit));
   const seen = new Set<string>();
@@ -74,10 +81,9 @@ export function parseMissingChunkRequest(
     if (!Number.isSafeInteger(x) || !Number.isSafeInteger(z)) continue;
     const bx = x as number;
     const bz = z as number;
-    if (((bx % 16) + 16) % 16 !== 0 || ((bz % 16) + 16) % 16 !== 0) continue;
+    if (bx % 16 !== 0 || bz % 16 !== 0 || !isChunkInView({ x: bx, z: bz }, centerChunkX, centerChunkZ, maxDist)) continue;
     const dx = bx / 16 - centerChunkX;
     const dz = bz / 16 - centerChunkZ;
-    if (Math.abs(dx) >= maxDist || Math.abs(dz) >= maxDist) continue;
     const key = `${bx},${bz}`;
     if (seen.has(key)) continue;
     seen.add(key);

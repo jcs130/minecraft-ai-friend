@@ -223,6 +223,51 @@ function mutf8ShortString (little) {
     file: 'index.js',
     edits: [
       {
+        // A rooted scaffold is climbed inside the block, below its top face.
+        find: `      let np = getPositionOnTopOf(b)`,
+        replace: `      if (isRootedScaffold(b)) {
+        curPoint.x = Math.floor(curPoint.x) + 0.5
+        curPoint.z = Math.floor(curPoint.z) + 0.5
+        continue
+      }
+      let np = getPositionOnTopOf(b)`,
+      },
+      {
+        find: `  function monitorMovement () {`,
+        replace: `  function isRootedScaffold (block) {
+    if (block?.name !== 'scaffolding') return false
+    const props = block.getProperties()
+    return String(props.distance) === '0' && props.waterlogged !== true
+  }
+
+  function rootedScaffoldAscent (nextPoint, p) {
+    if (nextPoint.y <= p.y || Math.abs(nextPoint.x - p.x) > 0.35 ||
+      Math.abs(nextPoint.z - p.z) > 0.35) return false
+    const feet = p.floored()
+    const next = new Vec3(nextPoint.x, nextPoint.y, nextPoint.z).floored()
+    if (feet.x !== next.x || feet.z !== next.z || next.y - feet.y !== 1) return false
+    return [feet, next].every(at => isRootedScaffold(bot.blockAt(at)))
+  }
+
+  function monitorMovement () {`,
+      },
+      {
+        find: `    if (Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1) {`,
+        replace: `    if (Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1 && !rootedScaffoldAscent(nextPoint, p)) {`,
+      },
+      {
+        find: `    bot.look(Math.atan2(-dx, -dz), 0)
+    bot.setControlState('forward', true)`,
+        replace: `    if (rootedScaffoldAscent(nextPoint, p)) {
+      bot.clearControlStates()
+      bot.setControlState('jump', true)
+      if (performance.now() - lastNodeTime > 3500) resetPath('stuck')
+      return
+    }
+    bot.look(Math.atan2(-dx, -dz), 0)
+    bot.setControlState('forward', true)`,
+      },
+      {
         // Human-pace movement (core/movement-pace.ts): while resting between legs/after a long walk, or
         // after a server anti-cheat warning, hold still without dropping the goal or its promise.
         find: `      } else if (stateGoal.hasChanged()) {
@@ -1108,6 +1153,44 @@ function mutf8ShortString (little) {
     pkg: 'prismarine-physics',
     file: 'index.js',
     edits: [
+      {
+        // For an ascending body in a rooted scaffold column, the vanilla
+        // collision context ignores the faces the player is still below.
+        find: `  function getSurroundingBBs (world, queryBB) {`,
+        replace: `  function getSurroundingBBs (world, queryBB, ascendingScaffold) {`,
+      },
+      {
+        find: `            const blockPos = block.position
+            for (const shape of block.shapes) {`,
+        replace: `            const blockPos = block.position
+            if (ascendingScaffold && block.type === scaffoldingId &&
+              blockPos.x === ascendingScaffold.x && blockPos.z === ascendingScaffold.z &&
+              blockPos.y + 1 > ascendingScaffold.y + 0.00001 &&
+              isDryRootedScaffold(block)) continue
+            for (const shape of block.shapes) {`,
+      },
+      {
+        find: `  function getSurroundingBBs (world, queryBB, ascendingScaffold) {`,
+        replace: `  function isDryRootedScaffold (block) {
+    if (block?.type !== scaffoldingId) return false
+    const props = block.getProperties()
+    return String(props.distance) === '0' && props.waterlogged !== true
+  }
+
+  function getSurroundingBBs (world, queryBB, ascendingScaffold) {`,
+      },
+      {
+        find: `    const queryBB = playerBB.clone().extend(dx, dy, dz)
+    const surroundingBBs = getSurroundingBBs(world, queryBB)`,
+        replace: `    const queryBB = playerBB.clone().extend(dx, dy, dz)
+    const currentBlock = entity.control.jump && !entity.control.sneak && dy >= 0 && scaffoldingId !== -1
+      ? world.getBlock(pos.floored()) : null
+    let ascendingScaffold
+    if (isDryRootedScaffold(currentBlock)) {
+      ascendingScaffold = { x: currentBlock.position.x, y: pos.y, z: currentBlock.position.z }
+    }
+    const surroundingBBs = getSurroundingBBs(world, queryBB, ascendingScaffold)`,
+      },
       {
         find: `  return feature => features.some(({ name, versions }) => name === feature && versions.includes(mcData.version.majorVersion))`,
         replace: `  const major = mcData.version.majorVersion === '26.2' ? '26.1' : mcData.version.majorVersion

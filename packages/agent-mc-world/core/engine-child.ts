@@ -133,7 +133,7 @@ const STARTUP_FIELDS = [
   ...SERVER_PROFILE_FIELDS, 'provider', 'profilesFolder', 'javaClient',
   'autoReconnect', 'keepAliveTimeoutMs', 'viewDistance', 'deathRespawnDelayMs',
   'server', 'servers', 'activeServer', 'serverSafety', 'memoryAgentId', 'viewerSpeechSourceId', 'viewerServerTitle',
-  'retrievalEmbeddings',
+  'retrievalEmbeddings', 'protectBuiltBlocks', 'allow1by1towers',
 ] as const;
 const STARTUP_NESTED_FIELDS = {
   knowledge: ['server'],

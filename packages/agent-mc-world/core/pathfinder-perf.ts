@@ -611,6 +611,7 @@ export function installPathfinderPerf(log?: Logger): void {
   // 允许从有实底的浅水垫塔上升，并计入 liquidCost。
   // 执行侧 placingBlock.jump 会持续上浮，越过脚格后放置支撑。
   type UpBlock = {
+    name?: string;
     liquid: boolean; climbable: boolean; replaceable: boolean; physical: boolean;
     height: number; position: { x: number; y: number; z: number };
   };
@@ -629,6 +630,16 @@ export function installPathfinderPerf(log?: Logger): void {
   ) {
     const block1 = this.getBlock(node, 0, 0, 0);
     if (this.getNumEntitiesAt(node, 0, 0, 0) > 0) return; // 建造位上压着别的实体
+    if (block1.name === 'scaffolding') {
+      // Match the native controller: only a continuous, rooted dry column is a measured upward route.
+      for (const dy of [0, 1]) {
+        const scaffold = origGetBlock.call(this, node, 0, dy, 0) as {
+          name?: string; getProperties?: () => Record<string, unknown>;
+        };
+        const props = scaffold.getProperties?.();
+        if (scaffold?.name !== 'scaffolding' || String(props?.distance) !== '0' || props?.waterlogged === true) return;
+      }
+    }
 
     const block2 = this.getBlock(node, 0, 2, 0);
 

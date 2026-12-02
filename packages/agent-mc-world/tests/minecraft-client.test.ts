@@ -14,6 +14,46 @@ const dir = () => { const path = mkdtempSync(join(tmpdir(), 'native-minecraft-cl
 afterEach(() => { for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
 describe('generic Minecraft client boundary', () => {
+  it.each(['mc', 'mymc'] as const)('reads %s_options independently while preserving the planner barrier and turn', async prefix => {
+    let release!: () => void;
+    let finishTurn!: () => void;
+    const environment = {
+      id: 'options-world', envPromptVars: () => ({}), start: async () => {}, stop: async () => {},
+      onTurnEnded: () => new Promise<void>(resolve => { finishTurn = resolve; }),
+      tools: () => [
+        { name: `${prefix}_do`, description: '', parameters: {}, tags: ['act'], barrierAfter: true,
+          handler: async () => { await new Promise<void>(resolve => { release = resolve; }); return 'accepted'; } },
+        { name: `${prefix}_options`, description: '', parameters: {}, tags: ['read'], handler: async () => 'discovered' },
+      ],
+    };
+    const cfg = { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'fixture.test', username: 'Fixture' };
+    const runtime = new MinecraftAgentClient({ cfg, dataDir: dir(), log: nullLogger() }, environment as never,
+      { profile: 'fixture', toolPrefix: prefix });
+    try {
+      await runtime.connect();
+      runtime.beginTurn('original');
+      const pending = runtime.call(`${prefix}_do`, {}, { requestId: 'barrier', turnId: 'original' });
+      await Promise.resolve();
+      const read = await runtime.call(`${prefix}_options`, { intent: 'explore' }, { requestId: 'standalone-read' });
+      expect(read).toMatchObject({ text: 'discovered', control: { barrierAfter: false } });
+      expect(read.control?.turnId).toBeUndefined();
+      expect(runtime.pendingBarrier()).toBe('barrier');
+      await expect(runtime.call(`${prefix}_options`, { intent: 'explore' }, { turnId: 'original' })).rejects.toThrow('Acknowledge');
+      release();
+      await pending;
+      const closing = runtime.endTurn('original');
+      const whileClosing = await runtime.call(`${prefix}_options`, { intent: 'explore' });
+      expect(whileClosing.control?.turnId).toBeUndefined();
+      finishTurn();
+      await closing;
+      expect(runtime.pendingBarrier()).toBeNull();
+    } finally {
+      release?.();
+      finishTurn?.();
+      await runtime.disconnect();
+    }
+  });
+
   it('host tactics run during an open planner turn, deduplicate choices and respect pending planner barriers', async () => {
     const calls: Array<{ args: unknown; role: string }> = [];
     let release!: () => void;

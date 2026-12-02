@@ -1,6 +1,7 @@
 import type { ToolDef } from './support/host-contract.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { WATER_BLOCKS } from './fluid-blocks.ts';
+import { summarizeExplorationFrontier, type ExplorationPulse } from './exploration-pulse.ts';
 import { RISKY_FOODS, type FoodValue } from './nutrition.ts';
 import { weaponScore } from './melee.ts';
 import { MINECRAFT_OPTION_INTENTS, type MinecraftOption, type MinecraftOptionIntent,
@@ -30,7 +31,8 @@ const boatSupply = (id: string) => /(?:_planks|_log|_wood|_stem|_hyphae|_bamboo_
 
 /** Uses the same cheap snapshot and versioned food registry as current facts. Never reads blocks or files. */
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
-  state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null }): MinecraftOptionsSnapshot {
+  state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null;
+    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'> }): MinecraftOptionsSnapshot {
   const inventory = snapshot.invSynced ? [...snapshot.inventory,
     ...snapshot.equipment.filter(s => s.slot === 'offhand' && s.count !== undefined)
       .map(s => ({ name: s.name, count: s.count! }))] : null;
@@ -110,6 +112,22 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       support: 'supported', evidence: ['本索引没有额外扫描；没报告的地点与文字保持未知'],
       checks: ['文字保留外部来源；看、开编辑器和真正读到文字不同；操作拒绝不等于路线封死'],
       read: [guide({ skills: ['observe', 'look', 'use'] })], source },
+    { id: 'core.vertical-access', intents: ['travel', 'explore'], title: '梯子竖井与竹脚手架（替代 1×1 垫柱）',
+      purpose: '矿道与高处施工可比较贴墙梯子和竹脚手架；需要拆除时先核对底座归属和影响范围。',
+      support: 'supported', evidence: ['有梯井和竹脚手架例程；当前用料、承重、路线与权限仍需确认'],
+      checks: ['梯子需贴实心墙面且竖直连续；拆底座前确认上方脚手架无人使用，实际掉落和回收分别核对'],
+      read: [{ tool: 'mc_script', args: { routine: { op: 'read', id: 'install_ladder_shaft' } } },
+        { tool: 'mc_script', args: { routine: { op: 'read', id: 'bamboo_scaffold_tower' } } },
+        { tool: 'mc_knowledge', args: { kind: 'recipe', query: 'scaffolding' } },
+        guide({ skills: ['build', 'tunnel'] })], source },
+    { id: 'core.exploration-frontier', intents: ['explore', 'method'], title: '远游探索、科技升级与方法沉淀',
+      purpose: '空闲或当前目标需要时，从本世界历史记录比较方向、交通方式和补给；按实测推进探索。',
+      support: 'supported', evidence: [state.frontier ? summarizeExplorationFrontier(state.frontier) : '当前样本没有前沿账本读数'],
+      checks: ['当前通路和补给先现场核验；沿路有效的方法可保存，凭真实动作回执晋升'],
+      read: [{ tool: 'mc_goal', args: {} },
+        { tool: 'mc_knowledge', args: { source: 'all', query: 'exploration boat enchant' } },
+        { tool: 'mc_memory', args: { action: 'experience', operation: 'help' } },
+        { tool: 'mc_script', args: { library: { op: 'list', query: '' } } }], source },
     { id: 'core.methods', intents: [...MINECRAFT_OPTION_INTENTS], title: '检索已有方法和反例', purpose: '按当前困难查少量方法/经验，再选择匹配版本；必要时编写并验证修订。',
       support: 'supported', evidence: ['尚未为此次选择检索方法库；本索引不把维护者资料当作学会'],
       checks: ['适用条件、父版本、实际终态和世界净变化；语法校验或保存不是效果证明'],

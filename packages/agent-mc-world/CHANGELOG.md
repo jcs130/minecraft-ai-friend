@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.211
+
+- Protect common construction blocks in automatic routes and prefer routes with fewer edits. Disable automatic 1×1 towers by default.
+- Try a short walk-only surface route first. Limit automatic ascent and provide bounded ladder and bamboo-scaffolding work routines.
+- Report known exploration frontiers from the current world. Read `mc_options` independently of the active planner turn.
+- Match scoped historical lessons across legacy and current dimension names.
+
 ## 0.5.7-rc.160-preview.210
 
 - Search Minecraft skills, help, and scoped experience using combined local retrieval. Optional bounded embeddings rerank public reference skills.
