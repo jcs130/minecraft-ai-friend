@@ -1,4 +1,12 @@
 {
+  "agentPostflightJointCurrent": {
+    "state": "deployed-and-component-verified",
+    "verifiedAt": "2026-12-03T01:18:28.202+08:00",
+    "manifest": "paper/manifests/agent-postflight-joint-20261203.json",
+    "document": "paper/docs/AGENT_POSTFLIGHT_JOINT_20261203.md",
+    "sourceCommit": "71f4fe9eaa7df6b809a8775d71d5d336ecc73a49",
+    "scope": "AgentFriend, native maid bridge, hosted Numen API/content, Cortico Numen World and four hosted Python modules"
+  },
   "inventoryScope": "component_runtime_verified_20261118_evening_release",
   "currentComponentEvidence": "paper/manifests/server-batch-deployed-20261118.json",
   "acceptanceDocument": "paper/docs/SERVER_BATCH_20261118.md",
