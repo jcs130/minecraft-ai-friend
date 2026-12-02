@@ -191,8 +191,13 @@
     {
       "path": "staging/numen-13-natural-closeout-20261203/numen-13-last-move-after-daily-restart.json",
       "sha256": "e8148e87d834b1a1e14baa1069675eb230967e46733b2b3b2ab10333b58676e8",
-      "issue": "Cortico movement receipt not reconciled to native disposal",
-      "status": "unresolved_projection"
+      "issue": "Await original live query after restart; offline installed mapping correctly returns terminal rejection for the saved native DISPOSE receipt",
+      "status": "awaiting_live_readback",
+      "offlineProjection": {
+        "path": "staging/numen-13-natural-closeout-20261203/disposed-original-offline-projection.json",
+        "sha256": "6b82f1b2a489c24012911fc6596040c85d9198206a79fd437f132651798a44e0",
+        "productionLedgerWritten": false
+      }
     }
   ]
 }
