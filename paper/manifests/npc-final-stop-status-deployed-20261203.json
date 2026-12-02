@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "release": "npc-final-stop-status-20261203-r1",
+  "state": "deployed-and-component-verified",
+  "releaseDocument": "paper/docs/NPC_FINAL_STOP_STATUS_DEPLOYED_20261203.md",
+  "previousVerifiedManifest": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json",
+  "source": {
+    "pullRequest": 558,
+    "head": "9fe1708ec578969188384d606f01c4c95c344307",
+    "merge": "fbaf48371ccc505cb21f1d88105939eb41be8469",
+    "verifiedCloudChecks": 8,
+    "cloudCheckEvidenceSha256": "75de50fcdd9e9d66f2c17ffd7d176215aa6a73aa51557f73e7a855a29f9f718e",
+    "windowsSuitePassed": 923,
+    "windowsSuiteSkipped": 3,
+    "windowsScheduledBackupFinalStateChecks": 5
+  },
+  "production": {
+    "installedAt": "2026-12-03T05:45:40.427+08:00",
+    "verifiedAt": "2026-12-03T05:48:39.620+08:00",
+    "scope": "Shared NPC worker, scheduled cold backup gate, source manifest and its lifecycle anchor.",
+    "gamePid": 41668,
+    "gameRestartedForThisRelease": false,
+    "restored": {
+      "sharedWrapperPid": 46244,
+      "sharedWorkerPid": 30524,
+      "sharedSupervisorPid": 36308,
+      "qwenPawPid": 13548,
+      "graphitiPid": 13404,
+      "kiritoCorticoPid": 44560,
+      "kiritoAdapterVersion": "0.2.13",
+      "kiritoControlEpoch": 2,
+      "kiritoOriginalIdentity": true,
+      "originalResidentIdentities": 8,
+      "connectedNativeMaidAndVillagerBodies": 7,
+      "ownedHoldMarkersRemoved": true
+    },
+    "realShutdown": {
+      "originalWrapperPid": 42408,
+      "originalWorkerPid": 32372,
+      "wrapperExitCode": 0,
+      "workerExitCode": 0,
+      "shutdownComplete": true,
+      "cleanedBodyRows": 8,
+      "unresolvedOriginalRequests": 0,
+      "kiritoReleasedNativeEpoch": 3,
+      "healthSnapshot": {
+        "path": "staging/npc-final-stop-status-evidence-20261203/verify-stop-original-health.json",
+        "sha256": "6085875d8ca05f7075ef364a1f2d0cdda955ffa0041af340029901e2bdbd7815"
+      },
+      "verificationReceipt": {
+        "path": "ops/repairs/npc-final-stop-status-20261203-r1/verify-stop-result.json",
+        "sha256": "2db1d6d35cf05bfb78b4c89c7dc73520e0058d75cb7a96d1cbff50d8ac1882e5"
+      }
+    },
+    "installationReceipt": {
+      "path": "ops/repairs/npc-final-stop-status-20261203-r1/install-continuation-result.json",
+      "sha256": "3cf97fdbed0a8d12f89b1b7f1054b95c37cc0ca7c9b21213a045d2d61e241e18"
+    },
+    "completionNotice": {
+      "verifiedAt": "2026-12-03T05:50:06.661+08:00",
+      "state": "persisted-console-echo",
+      "path": "staging/rpg-maid-hosted-maintenance-20261203-r1/cortico-ready-notice.json",
+      "sha256": "9b043f35e8e27df0ac177051f5e1f0bd7d3e6b9779a0aba6180d08a00f9657ed"
+    },
+    "scheduledColdBackupRunAfterThisReleaseVerified": false
+  },
+  "installedSha256": {
+    "npc.py": "3e9bc990119dd657e2e48c004da147efd942e2ba3e42ef21e1b04bbc7800fdda",
+    "npc_service.py": "9c9b8065a9faf1f7d3600ece34126976392312746ccb955c229427ede873693d",
+    "hosted-backup.ps1": "db3567639e2e81edef482db794eb1e03d5b9faf5369709f1a6a7d25e2e09c271",
+    "source-manifest.json": "87135e516530467bfd80b95f79505a1ce31eb9136ed8110ab8749afafc60a970",
+    "aincrad-residents-lifecycle.ps1": "b3c8faf7fba8824fa11b1da2b864b1fec069bcd610a4abcaf7cc4191d4664fdf"
+  },
+  "rollback": {
+    "directory": "F:/MC-backups/repairs/npc-final-stop-status-20261203-r1",
+    "preimageManifestSha256": "46bb3c64cabaea9c7fc34edcb819d192628fab3dd60bd2e086d3e6d977e12dac",
+    "verifiedFiles": 5,
+    "containsOriginalWindowsSecurityDescriptors": true,
+    "scope": "Restore the five matching code preimages as a single overlay after a normal hosted shutdown. Continue from current world, identities, player and NPC data, and original action ledgers."
+  }
+}
