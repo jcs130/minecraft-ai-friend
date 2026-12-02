@@ -1,0 +1,17 @@
+diff --git a/Run-Kirito.ps1 b/Run-Kirito.ps1
+--- a/Run-Kirito.ps1
++++ b/Run-Kirito.ps1
+@@ -85,3 +85,5 @@
+     }
+     $process = Start-Process @params
++    # Hold the original process handle so WinPS can read its redirected exit status.
++    $null = $process.Handle
+     [Environment]::SetEnvironmentVariable('CORTICO_KIRITO_TOKENPLAN',$null,'Process')
+@@ -120,4 +122,6 @@
+     }
+-    if ($process.ExitCode -ne 0) { throw 'Official Cortico exited with an error' }
++    $exitCode = $process.ExitCode
++    if ($null -eq $exitCode) { throw 'Official Cortico exit status could not be verified' }
++    if ($exitCode -ne 0) { throw "Official Cortico exited with code $exitCode" }
+     Report 'stopped'
+ } catch {

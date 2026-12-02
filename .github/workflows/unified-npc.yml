@@ -25,3 +25,15 @@ jobs:
       - run: python -m pip install -e './packages/agent-harness-py[dev,numen]' -e './packages/agent-memory/graphiti-sidecar[test,falkordb]' nbtlib==2.0.4
       - name: Identity, receipts, memory and cold migration
         run: python -m pytest -q packages/agent-harness-py/tests packages/agent-memory/graphiti-sidecar/tests paper/integrations/unified-npc
+  windows-cortico-launcher-exit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check redirected launcher exit codes without connecting to the game
+        shell: powershell
+        run: ./paper/integrations/unified-npc/windows/test-cortico-launcher-exit.ps1
