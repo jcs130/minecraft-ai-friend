@@ -1,13 +1,14 @@
 import type { Bot } from 'mineflayer';
 import { canSeeEntity } from './terrain.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
+import { isPlainBoatEntityName } from './skills-interact.ts';
 
 /** Explicit empty-boat recovery, never the combat target selector or an auto-dismount. */
 export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext): Promise<string> {
   const mounted = () => (bot as Bot & { vehicle?: unknown }).vehicle;
   if (mounted()) throw new SkillBlocked('先确认安全岸点并下船，再回收空船；本次未攻击');
   const boat = bot.entities[entityId];
-  if (!boat || boat.name !== 'boat' || !boat.isValid) throw new SkillBlocked('点名的普通船已不可见；没有改打附近同类，先核对掉落物与库存');
+  if (!boat || !isPlainBoatEntityName(boat.name) || !boat.isValid) throw new SkillBlocked('点名的普通船已不可见；没有改打附近同类，先核对掉落物与库存');
   const counts = () => bot.inventory.items().filter(i => /_boat$|_raft$/.test(i.name) && !i.name.includes('chest'))
     .reduce((sum, i) => sum + i.count, 0);
   const before = counts(); let hits = 0;

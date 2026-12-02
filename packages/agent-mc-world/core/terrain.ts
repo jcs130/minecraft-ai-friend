@@ -24,6 +24,7 @@ import { inventoryIdentityText } from './item-identities.ts';
 import { animalStateNote, entityCustomName, entityIdentityNote, tamedByMe, type FactBot, type FactEntity } from './animal-state.ts';
 import { BURNING_BLOCKS, SCORCHING_FLOOR, hazardContactBounds } from './hazard-geometry.ts';
 import { remainingEffectTicks } from './status-effects.ts';
+import { normalizeDimension } from './escape.ts';
 import type { TargetDiag } from './skill-context.ts';
 import { flightState, type FlightState } from './flight.ts';
 import { inventoryReadState, narrateInventorySync, type InventoryReadState } from './inventory-window-sync.ts';
@@ -430,11 +431,16 @@ export function narrateWorldSegments(
   // `near` 是坐标的相对化(「离「家」82 格」),由持有路标表的 World 算好递进来 ——
   // 路标是她投影进来的暂态语义,不是世界读数,进不了 WorldSnapshot(与重生点、
   // 目标尾行同一个待遇)。没有近处路标时这一段一个字都不占。
+  const worldKey = s.world?.key ?? null;
+  const customWorld = Boolean(worldKey && normalizeDimension(worldKey) !== normalizeDimension(s.dimension));
+  const dimPlace = customWorld
+    ? `世界 ${worldKey}（${zhDimension(s.dimension)}类型，与 ${normalizeDimension(s.dimension)} 坐标不通用）`
+    : `${zhDimension(s.dimension)}${s.world ? `，世界 ${worldKey ?? '身份未核实'}` : ''}`;
   const place =
     `生物群系：${zhBiome(s.biome)}（地形类型，不是建筑或活动地点名称），${s.footing ? narrateFooting(s.footing, zhName)
       : s.standingOn ? `脚下是${zhName(s.standingOn)}` : '脚下支撑未知'}，` +
     `${s.vehicle ? '位于格' : '站在格'} (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})${near ? `，${near}` : ''}，` +
-    `${zhDimension(s.dimension)}${s.world ? `，世界 ${s.world.key ?? '身份未核实'}` : ''}。` +
+    `${dimPlace}。` +
     `${motionPhrase(s)}，面朝${DIRECTION_ZH[s.facing]}。`;
   segs.push({ key: 'place', text: place, cmp: place });
   segs.push({ key: 'vehicle', text: narrateVehicleState(s.vehicle), cmp: vehicleFingerprint(s.vehicle) });

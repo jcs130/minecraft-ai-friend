@@ -1,6 +1,7 @@
 import { unwrapNbt } from './nbt-text.mjs';
 import { randomUUID } from 'node:crypto';
 import type { Bot } from 'mineflayer';
+import { normalizeDimension } from './escape.ts';
 import type { WorldIdentityObservation } from '../src/contracts/world-scope.ts';
 
 interface State {
@@ -109,6 +110,11 @@ export function readWorldIdentity(bot: Bot | null | undefined): WorldIdentityObs
   return { schema: 'agent-mc-world-identity/v1', key: state?.key ?? null, uuid: null, instanceId: null,
     dimensionType: typeof type === 'string' && type.length > 0 ? type : null,
     source: state?.source ?? 'unknown', revision: state?.revision ?? 0, observedAt: state?.observedAt ?? null };
+}
+
+/** Authoritative world/dimension identifier for multi-world servers (prefers world.key over dimensionType). */
+export function worldDimensionOf(bot: Bot | null | undefined): string {
+  return readWorldIdentity(bot).key ?? normalizeDimension(bot?.game?.dimension);
 }
 
 /** Only attempt unattended rest with a positive dimension rule. Old pre-datapack

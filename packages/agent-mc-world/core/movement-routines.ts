@@ -189,22 +189,33 @@ let firstBodyStep=true;
 const boatStep=async steps=>{const options=firstBodyStep&&params.queue?{queue:params.queue}:undefined;firstBodyStep=false;return mc.do(steps,options);};
 const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
   ?s.snapshot.inventory.filter(i=>i.name===params.item).reduce((n,i)=>n+i.count,0):null;
-const all=async()=>{const s=await bot.read('entitySnapshot');return s && s.availability && s.availability.entities?s.entities:null;};
+const all=async()=>{try{const s=await bot.read('entitySnapshot');return s && s.availability && s.availability.entities?s.entities:null;}catch{return null;}};
+const isPlainBoat=n=>/(?:^|_)(?:boat|raft)$/.test(n||'')&&!/_chest_(?:boat|raft)$/.test(n||'');
 const mounted=()=>state.snapshot && state.snapshot.vehicle;
 let entityId=params.entityId;
 if(params.recoverAtEnd && !params.shore)return finish('shore_required_for_recovery',params.waypoints);
 if(mounted() && (entityId===undefined || mounted().entityId!==entityId))return finish('different_vehicle_attached',params.waypoints);
 if(entityId===undefined){
   if(!params.placeAt)return finish('placement_or_entity_required',params.waypoints);
-  const before=await all(),n=count(state);if(!before || n===null)return finish('placement_observation_unavailable',params.waypoints);
+  const before=await all(),n=count(state);if(n===null)return finish('placement_observation_unavailable',params.waypoints);
   if(n<1)return finish('boat_item_missing',params.waypoints);
   const from=position(state),g=await boatStep([{skill:'use',item:params.item,at:params.placeAt}]);
   state=g.state;stop=unsafe();record(params.placeAt,from,g,false);
   if(stop || !g.done)return finish(stop || 'placement_blocked',params.waypoints);
-  const after=await all(),near=after?Object.values(after).filter(e=>e && !before[e.id] && e.name==='boat' && e.isValid===true
-    &&valid(e.position)&&distance(e.position,center(params.placeAt))<=4):[];
-  if(count(state)!==n-1 || near.length!==1)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
-  entityId=near[0].id;records[records.length-1].changed=true;
+  if(count(state)!==n-1)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
+  const after=before?await all():null;
+  if(before && after){
+    const near=Object.values(after).filter(e=>e && !before[e.id] && isPlainBoat(e.name) && e.isValid===true
+      &&valid(e.position)&&distance(e.position,center(params.placeAt))<=4);
+    if(near.length!==1)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
+    entityId=near[0].id;
+  }else{
+    const text=[g.receipt,g.text,...(Array.isArray(g.steps)?g.steps.map(s=>s&&s.detail||''):[])].filter(Boolean).join(' ');
+    const m=text.match(/entityId=(\d+)/);
+    if(!m)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
+    entityId=Number(m[1]);
+  }
+  records[records.length-1].changed=true;
 }
 const vehicle=()=>mounted() && mounted().entityId===entityId;
 if(!vehicle()){

@@ -64,6 +64,7 @@ import {
   PLAYER_SLOTS, edibleInBag, notFoodText, precheckSteps, renderPrecheckNotes, unknownCraftItemText, type PrecheckDeps,
 } from './precheck.ts';
 import { normalizeDimension } from './escape.ts';
+import { worldDimensionOf } from './world-scope.ts';
 import { InspectionGuard } from './inspection-guard.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { farmingClickCell, isHoeUseItem } from './farming-target.ts';
@@ -716,11 +717,12 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
   }
   switch (call.skill) {
     case 'goto': {
+      const currentWorld = worldDimensionOf(bot);
       if (call.dimension
-        && normalizeDimension(dimensionOf(bot)) !== normalizeDimension(call.dimension)) {
+        && currentWorld !== normalizeDimension(call.dimension)) {
         throw new SkillBlocked(
-          `这处坐标属于${zhDimension(call.dimension)},我当前在${zhDimension(dimensionOf(bot))};`
-          + '先用 transit 穿门,不能把两边坐标直接拿来算路',
+          `这处坐标属于 ${zhDimension(call.dimension)}（${normalizeDimension(call.dimension)}）,我当前在 ${currentWorld};`
+          + '不同世界/维度坐标不通用，先穿门或传送切世界，不能把两边坐标直接拿来算路',
         );
       }
       const resolved = resolveAt(bot, call.at);
@@ -950,7 +952,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       return `到了 ${cellText(actual)}${arrival}${footing}${route}${waterNote ? `；${waterNote}` : ''}${note ? `。\n${note}` : ''}${portalNote ? `。\n${portalNote}` : ''}`;
     }
     case 'swim': {
-      if(call.dimension && normalizeDimension(dimensionOf(bot))!==normalizeDimension(call.dimension))throw new SkillBlocked('swim 维度不符，先穿门再重新观察');
+      if(call.dimension && worldDimensionOf(bot)!==normalizeDimension(call.dimension))throw new SkillBlocked('swim 维度或世界不符，先穿门或传送切世界再重新观察');
       const at=resolveAt(bot,call.at);
       return skillSwim(bot,{...call,at:[at.x,at.y,at.z]},ctx);
     }
@@ -2335,7 +2337,7 @@ export class Executor {
     const t = this.task;
     const bot=this.opts.getBot(),p=bot?.entity?.position,call=t?.steps[t.stepIndex];
     const travel=bot&&!t?.program&&call?.skill==='goto'&&call.at.every(c=>typeof c==='number'&&Number.isFinite(c))
-      ?{destination:[...call.at] as number[],dimension:normalizeDimension(call.dimension??dimensionOf(bot))}:null;
+      ?{destination:[...call.at] as number[],dimension:normalizeDimension(call.dimension??worldDimensionOf(bot))}:null;
     return {
       running: t
         ? {
@@ -3281,7 +3283,7 @@ export class Executor {
     const call = steps.length === 1 ? steps[0] : undefined;
     const bot = this.opts.getBot();
     if (!bot?.entity?.position || call?.skill !== 'goto' || call.dryRun || call.expect
-      || (call.dimension && normalizeDimension(dimensionOf(bot)) !== normalizeDimension(call.dimension))) return null;
+      || (call.dimension && worldDimensionOf(bot) !== normalizeDimension(call.dimension))) return null;
     const p = bot.entity.position;
     const here = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
     const resolved = resolveAnchors([call.at], here);

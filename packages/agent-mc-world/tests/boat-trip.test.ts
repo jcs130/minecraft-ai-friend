@@ -62,3 +62,31 @@ it('requires an unambiguous starting boat and a real boat item',()=>{
  expect(()=>prepareWorkRoutine('boat_trip',{...base,placeAt:[0,64,0],entityId:9})).toThrow();
  expect(()=>prepareWorkRoutine('boat_trip',{...base,entityId:9,item:'oak_chest_boat'})).toThrow();
 });
+it('works with 1.21.2+ spruce_boat entities and falls back to use receipt entityId when entitySnapshot exceeds 24KB', async () => {
+ let p = { x: .5, y: 64, z: .5 }, vehicle: any = null, count = 1, tick = 0;
+ const calls: any[] = [];
+ const state = () => ({ sampledAt: new Date(++tick).toISOString(), connectionGeneration: 1, combatActive: false,
+   snapshot: { position: { ...p }, dimension: 'overworld', health: 20, invSynced: true, inventory: [{ name: 'spruce_boat', count }], vehicle: vehicle ? structuredClone(vehicle) : null },
+   movement: { onGround: !vehicle, vehicleAttached: !!vehicle } });
+ let finish!: (r: MethodRun) => void; const ended = new Promise<MethodRun>(r => finish = r);
+ const runner = new MethodRunner({ onFinish: finish, nativeMethods: ['read', 'blockAt'], call: async (method, args) => {
+   if (method === 'state') return state();
+   if (method === 'mineflayer') {
+     if (args.name === 'read') throw new Error('JSON数据超过24000字符');
+     const at = (args.args as number[][])[0]!;
+     return { value: { name: at[1] < 64 ? 'stone' : 'air', boundingBox: at[1] < 64 ? 'block' : 'empty' } };
+   }
+   const step = (args.steps as any[])[0]; calls.push(step);
+   let receipt = 'native operation confirmed';
+   if (step.skill === 'use') { count--; receipt = '云杉船使用后读到新船在 (1, 64, 0),entityId=1728436;包里 1 → 0 条'; }
+   else if (step.off) { vehicle = null; }
+   else if (step.to) { p = { x: step.to[0] + .5, y: 64, z: step.to[2] + .5 }; vehicle.position = { ...p }; }
+   else if (step.skill === 'ride') { vehicle = { entityId: step.entityId, name: 'spruce_boat', position: { ...p } }; }
+   else if (step.skill === 'goto') { p = { x: step.at[0] + .5, y: step.at[1], z: step.at[2] + .5 }; }
+   return { accepted: true, done: true, taskId: calls.length, state: state(), receipt };
+ } });
+ runner.start(prepareWorkRoutine('boat_trip', { dimension: 'overworld', item: 'spruce_boat', placeAt: [1, 64, 0], waypoints: [[5, 64, 0]], shore: [6, 64, 0], recoverAtEnd: false }));
+ const end = await ended;
+ expect(end.status).toBe('completed');
+ expect(end.result).toMatchObject({ goalCompleted: true, entityId: 1728436 });
+});

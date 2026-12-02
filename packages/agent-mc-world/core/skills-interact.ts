@@ -613,8 +613,54 @@ export function useEntityOf(bot: Bot, target: string, entityId?: number): NonNul
   return entity;
 }
 
+export function isChestBoatEntityName(name?: string | null): boolean {
+  return Boolean(name && (name === 'chest_boat' || /_chest_(?:boat|raft)$/.test(name)));
+}
+export function isPlainBoatEntityName(name?: string | null): boolean {
+  return Boolean(name && !isChestBoatEntityName(name) && (name === 'boat' || /(?:^|_)(?:boat|raft)$/.test(name)));
+}
+export function isAnyBoatEntityName(name?: string | null): boolean {
+  return isPlainBoatEntityName(name) || isChestBoatEntityName(name);
+}
+export function rideStepOf(name?: string | null): number | undefined {
+  if (isAnyBoatEntityName(name)) return 0.3;
+  return name ? RIDE_STEP[name] : undefined;
+}
+export function matchesRideTarget(entityName: string | undefined | null, target: string): boolean {
+  if ((entityName ?? '') === target) return true;
+  if (target === 'boat') return isPlainBoatEntityName(entityName);
+  if (target === 'chest_boat') return isChestBoatEntityName(entityName);
+  return false;
+}
+/** Send sneak on 1.21.2+ (newPlayerInputPacket) where mineflayer bot.dismount() wrongly sends jump:true. */
+export async function sendDismount(bot: Bot): Promise<void> {
+  const b = bot as Bot & {
+    supportFeature?: (f: string) => boolean;
+    _client?: { write?: (name: string, data: Record<string, unknown>) => void };
+  };
+  if (b.supportFeature?.('newPlayerInputPacket') && typeof b._client?.write === 'function') {
+    b._client.write('player_input', { inputs: { sneak: true } });
+    await sleep(80);
+    b._client.write('player_input', { inputs: {} });
+    return;
+  }
+  bot.dismount();
+}
+function findRideEntity(bot: Bot, target: string, range: number): NonNullable<Bot['entities'][string]> | null {
+  if (target !== 'boat' && target !== 'chest_boat') return findEntity(bot, target, range);
+  const me = bot.entity.position;
+  let best: { e: NonNullable<Bot['entities'][string]>; d: number } | null = null;
+  for (const id of Object.keys(bot.entities)) {
+    const e = bot.entities[id];
+    if (!e || e === bot.entity || !e.position || !matchesRideTarget(e.name, target)) continue;
+    const d = e.position.distanceTo(me);
+    if (d <= range && (!best || d < best.d)) best = { e, d };
+  }
+  return best?.e ?? null;
+}
+
 export function rideHelp(name: string): string {
-  return (RIDE_STEP[name] === undefined ? '这类坐骑目前只支持上车与下车，尚不支持驾驶；'
+  return (rideStepOf(name) === undefined ? '这类坐骑目前只支持上车与下车，尚不支持驾驶；'
     : '驾着走用 {"skill":"ride","to":[x,y,z]}；')
     + '下来用 {"skill":"ride","off":true}';
 }
@@ -1484,8 +1530,10 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   await sleep(USE_SETTLE_MS);
   const after = invCount(bot, (n) => n === held);
   if (after >= before) {
+    const feet = bot.entity?.position ? feetOf(bot) : null;
+    const selfOverlap = Boolean(face && feet && feet.x === face.x && feet.y === face.y && feet.z === face.z);
     throw new SkillBlocked(
-      `${direction}放${label},未确认放置:包里还是 ${after} 条`,
+      `${direction}放${label},未确认放置:包里还是 ${after} 条${selfOverlap ? '（目标格与当前站位重叠，可能被自身碰撞箱挡住；请退开 1–2 格再朝相邻水面格放船）' : ''}`,
       [face && under ? `计算瞄准点在 ${cellText({ x: face.x, y: face.y - 1, z: face.z })} 的${zhName(under.name)}顶面；这不是服务端实际命中结果`
         : '保留原视线发送使用；服务端命中点与拒绝原因未回传，不能据此断言水型不支持'],
       'server',
@@ -1549,7 +1597,7 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     const v = vehicleOf(bot);
     if (!v) throw new SkillNoop('没骑着任何东西');
     const name = zhEntity(v.name ?? '坐骑');
-    bot.dismount();
+    await sendDismount(bot);
     const t0 = Date.now();
     while (vehicleOf(bot) && Date.now() - t0 < 3000) {checkAbort(ctx);await sleep(100);}
     if (vehicleOf(bot)) throw new SkillBlocked(`从${name}上下不来:发了下坐骑的包,3 秒后人还在上面`, [], 'server');
@@ -1561,13 +1609,13 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     const riding = vehicleOf(bot);
     if (riding) {
       if(call.entityId!==undefined && (riding as VehicleEntity & {id?:number}).id!==call.entityId)throw new SkillBlocked('当前坐骑不是点名的实体，先明确下车；未切换到别的载具');
-      if ((riding.name ?? '') !== call.target) {
+      if (!matchesRideTarget(riding.name, call.target)) {
         throw new SkillBlocked(`人还骑在${zhEntity(riding.name ?? '坐骑')}上;先 {"skill":"ride","off":true} 下来再骑别的`);
       }
     } else {
-      if (!isKnownTarget(bot, call.target)) throw new SkillBlocked(unknownUseTargetText(bot, call.target));
-      const entity = call.entityId===undefined?findEntity(bot,call.target,RIDE_FIND_R):bot.entities[call.entityId];
-      if(call.entityId!==undefined && (!entity || entity.name!==call.target || !entity.isValid || entity.position.distanceTo(bot.entity.position)>RIDE_FIND_R || !canSeeEntity(bot,entity))) {
+      if (!isKnownTarget(bot, call.target) && !isAnyBoatEntityName(call.target)) throw new SkillBlocked(unknownUseTargetText(bot, call.target));
+      const entity = call.entityId===undefined?findRideEntity(bot,call.target,RIDE_FIND_R):bot.entities[call.entityId];
+      if(call.entityId!==undefined && (!entity || !matchesRideTarget(entity.name, call.target) || !entity.isValid || entity.position.distanceTo(bot.entity.position)>RIDE_FIND_R || !canSeeEntity(bot,entity))) {
         throw new SkillBlocked(`点名载具 ${call.entityId} 不在当前可交互范围或类型不符；未改骑附近同类`);
       }
       if (!entity) throw new SkillNoop(`附近 ${RIDE_FIND_R} 格内没有${zhEntity(call.target)}`);
@@ -2029,7 +2077,8 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
   if (!vehicle) throw new SkillBlocked('人不在坐骑上');
   const vname = vehicle.name ?? '';
   const zhV = zhEntity(vname || '坐骑');
-  if (RIDE_STEP[vname] === undefined) {
+  const configuredStep = rideStepOf(vname);
+  if (configuredStep === undefined) {
     throw new SkillBlocked(
       `${zhV}骑得上,但驾着走这版还不支持(位置协议在测试服务器上没验过关);`
       + '能驾的是猪(要鞍+胡萝卜钓竿)、炽足兽(要鞍+诡异菌钓竿)和船;下来用 {"skill":"ride","off":true}',
@@ -2046,7 +2095,7 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
       throw new SkillBlocked(`这只${zhV}没上鞍,原版没鞍驾驭不了;先 {"skill":"use","item":"saddle","target":"${vname}"} 上鞍`);
     }
   }
-  const step = RIDE_STEP[vname] ?? RIDE_STEP_DEFAULT;
+  const step = configuredStep ?? RIDE_STEP_DEFAULT;
   const hull = { width: vehicle.width ?? RIDE_HULL_DEFAULT, height: vehicle.height ?? RIDE_HULL_DEFAULT };
   const client = (bot as unknown as { _client: RideClient })._client;
   const pos = vehicle.position.clone();

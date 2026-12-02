@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { installWorldIdentity, readWorldIdentity, worldScopedRealm } from '../core/world-scope.ts';
+import { installWorldIdentity, readWorldIdentity, worldDimensionOf, worldScopedRealm } from '../core/world-scope.ts';
+import { narrateWorldSegments } from '../core/terrain.ts';
+import { applyMap, checkMark, nearestMark, parseMap } from '../core/landmarks.ts';
+import { followRoute } from '../core/follow-route.ts';
 import { ChestBook } from '../core/chests.ts';
 import { Executor } from '../core/executor.ts';
 import { MinecraftWorld } from '../core/world.ts';
@@ -293,4 +296,41 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
   expect(world.lastReported).toBe(change ? null : oldFacts);
   expect(world.requestFactsCache).toBe(change ? null : oldFacts);
   expect(world.idleContext.clear).toHaveBeenCalledTimes(change ? 1 : 0);
+});
+
+it('separates custom overworld-type worlds (e.g. minecraft:world_new vs minecraft:overworld) in snapshots, mc_map, and follow_route', async () => {
+  const b = bot(); installWorldIdentity(b); enter(b, 'minecraft:world_new');
+  expect(worldDimensionOf(b)).toBe('minecraft:world_new');
+
+  // 1. Snapshot does not misleadingly label custom world_new with bare "主世界"
+  const segs = narrateWorldSegments({
+    biome: 'savanna', dimension: 'overworld', world: readWorldIdentity(b), gameMode: 'survival',
+    position: { x: -1304, y: 80, z: -205 }, standingOn: 'grass_block', footing: { name: 'grass_block', onGround: true } as never, vehicle: null,
+    facing: 'north', heading: null, motion: 'still', speed: 0, onGround: true,
+    timeOfDay: 6000, raining: false, light: 15, realTime: '00:40:00',
+    health: 20, maxHealth: 20, food: 20, oxygen: 20, inWater: false, xpLevel: 0,
+    equipment: [], effects: [], entities: [], entitiesOmitted: 0,
+    nearbyBlocks: [], players: [], terrain: [], blocksScanned: true,
+    inventory: [], invSynced: true, heldItem: null,
+  });
+  const place = segs.find(s => s.key === 'place')?.text ?? '';
+  expect(place).toContain('minecraft:world_new');
+  expect(place).toContain('坐标不通用');
+  expect(place).not.toContain('，主世界，世界 minecraft:world_new');
+
+  // 2. mc_map defaults omitted dimension to worldDimensionOf(bot) and isolates it from minecraft:overworld
+  const table = { list: [] as any[] };
+  const op = parseMap({ set: [{ name: '白菊村仓库', pos: [-1304, 80, -205], kind: '箱' }] }, worldDimensionOf(b));
+  expect('error' in op).toBe(false);
+  if (!('error' in op)) {
+    applyMap(table, op, { at: 1, dimension: 'minecraft:world_new', me: { x: -1300, y: 80, z: -200 }, peek: null, clock: () => '00:40:00' });
+  }
+  expect(table.list[0].dimension).toBe('minecraft:world_new');
+  expect(nearestMark(table.list, { x: -1300, y: 80, z: -200 }, 'minecraft:overworld')).toBeNull();
+  expect(checkMark(table.list[0], () => 'chest', 'minecraft:overworld').verdict).toBe('other-dimension');
+
+  // 3. followRoute rejects dimension:'overworld' while standing in minecraft:world_new
+  (b as any).entity = { position: { x: 0, y: 64, z: 0, clone: () => ({ x: 0, y: 64, z: 0 }) } };
+  await expect(followRoute(b, { waypoints: [{ at: [1, 64, 0], posture: 'walk' }], avoid: [], avoidBlocks: [], radius: 0.12, timeoutMs: 5000, dimension: 'overworld' },
+    { aborted: () => false } as never)).rejects.toThrow(/minecraft:world_new/);
 });
