@@ -295,8 +295,8 @@ export function fmtDist(d: number): string {
  */
 export function diagText(diag: TargetDiag | null | undefined): string | null {
   if (diag?.kind === 'occupied') return `精确落脚格的身体空间被 ${diag.block} (${diag.at.x}, ${diag.at.y}, ${diag.at.z}) 的整格碰撞占用；邻格或高一格不满足本次精确目标。核对脚部高度，或自行选择邻域目标/显式改结构后重查`;
-  if (diag?.kind === 'noStand') return '目标那一格站不进人:它和四周都被方块占着';
-  if (diag?.kind === 'noSupport') return `目标附近有能容身的空位 (${diag.at.x}, ${diag.at.y}, ${diag.at.z})，但脚下缺少支撑；没有核实到该高度可站立的落点`;
+  if (diag?.kind === 'noStand') return '目标那一格站不进人:它和四周都被方块占着（若是估算地表高度，请改传二维 [x, z] 自动找地表落点）';
+  if (diag?.kind === 'noSupport') return `目标附近有能容身的空位 (${diag.at.x}, ${diag.at.y}, ${diag.at.z})，但脚下缺少支撑；没有核实到该高度可站立的落点（若是估算地表高度，请改传二维 [x, z]）`;
   if (diag?.kind === 'sealed') return `目标封在一个约 ${diag.size} 格的死角里`;
   return null;
 }

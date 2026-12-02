@@ -135,17 +135,19 @@ async function collectDrops(
       checkAbort(ctx);
       if (bot.entities[entity.id] !== entity) continue;
       const at = entity.position.floored();
-      const goal = new goals.GoalNear(at.x, at.y, at.z, 1);
-      // 没有完整步行路线的高处、封闭落点和未加载路线不发移动指令。
-      if (bot.pathfinder.getPathTo(bot.pathfinder.movements, goal, 100).status !== 'success') continue;
-      try {
-        await gotoGoal(bot, goal, ctx);
-      } catch (err) {
-        if (err instanceof Aborted) throw err;
-        continue;
+      for (const goal of [new goals.GoalNear(at.x, at.y, at.z, 1), new goals.GoalBlock(at.x, at.y, at.z)]) {
+        if (bot.entities[entity.id] !== entity) break;
+        // 没有完整步行路线的高处、封闭落点和未加载路线不发移动指令。
+        if (bot.pathfinder.getPathTo(bot.pathfinder.movements, goal, 100).status !== 'success') continue;
+        try {
+          await gotoGoal(bot, goal, ctx);
+        } catch (err) {
+          if (err instanceof Aborted) throw err;
+          continue;
+        }
+        await settle();
+        if (countGains() > before) return;
       }
-      await settle();
-      if (countGains() > before) return;
     }
   } finally {
     if (!ctx.aborted()) dropGoal(bot, 'task', '拾取结束', ctx.diag);
@@ -314,6 +316,13 @@ export async function skillCollect(
             [], 'local', 'target-not-ready');
           const scene: string[] = [];
           if (lastTunnelKey) scene.push(`已经挖到 (${lastTunnelKey}) 跟前,那儿也没有`);
+          if (exact) {
+            const dist = Math.round(bot.entity.position.distanceTo(new Vec3(exact.x + 0.5, exact.y + 0.5, exact.z + 0.5)));
+            throw new SkillBlocked(
+              `${cellText(exact)} 当前视线被遮挡或距离偏远（约 ${dist} 格），无法直接精确采集；请先走近（goto）或改用 collect 批量采集附近可见${zhName(block)}`,
+              scene, 'local', 'target-not-visible',
+            );
+          }
           // 「扫得到但一处都看不见」与「压根没有」是两件事,措辞分开;但都不报
           // 看不见那些的坐标与处数——那正是要收掉的穿墙情报。
           const buriedNote = buried ? '。buried 只管看得见但走不过去的目标；没有可见目标，不会挖掘未知矿脉' : '';
