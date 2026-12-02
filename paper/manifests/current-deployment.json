@@ -1,12 +1,23 @@
 {
   "kiritoNumenTravelAdapterCurrent": {
     "state": "deployed-and-component-verified",
-    "verifiedAt": "2026-12-03T02:05:46.655+08:00",
-    "manifest": "paper/manifests/numen-travel-adapter-deployed-20261203.json",
-    "document": "paper/docs/NUMEN_TRAVEL_ADAPTER_DEPLOYED_20261203.md",
-    "sourceCommit": "d326df2896c546e951aeb6b39e4150bd80842bad",
-    "version": "0.2.12",
-    "scope": "Current Kirito Cortico Numen World adapter. The joint r4 record describes the earlier 0.2.11 installation."
+    "verifiedAt": "2026-12-03T03:58:31.525+08:00",
+    "manifest": "paper/manifests/numen-safe-container-deployed-20261203.json",
+    "document": "paper/docs/NUMEN_SAFE_CONTAINER_DEPLOYED_20261203.md",
+    "sourceCommit": "5dc35ddd1d4e1df9606555ba83e16f848178791b",
+    "version": "0.2.13",
+    "previousVerifiedManifest": "paper/manifests/numen-travel-adapter-deployed-20261203.json",
+    "scope": "Current Kirito Cortico Numen World adapter. The 0.2.12 and r4 records preserve those deployments."
+  },
+  "numenHostedContentCurrent": {
+    "state": "deployed-and-component-verified",
+    "verifiedAt": "2026-12-03T03:58:31.525+08:00",
+    "manifest": "paper/manifests/numen-safe-container-deployed-20261203.json",
+    "document": "paper/docs/NUMEN_SAFE_CONTAINER_DEPLOYED_20261203.md",
+    "sourceCommit": "a5247ad79f973dfcb8664877666636cc9a36baf4",
+    "version": "0.1.5-hosted.2-safe-gui-close",
+    "previousVerifiedManifest": "paper/manifests/agent-postflight-joint-20261203.json",
+    "scope": "Current hosted Numen content module. The r4 manifest retains the earlier content and current preserved API release evidence."
   },
   "agentPostflightJointCurrent": {
     "state": "deployed-and-component-verified",
