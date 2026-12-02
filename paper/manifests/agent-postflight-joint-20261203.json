@@ -1,0 +1,280 @@
+{
+  "schemaVersion": 1,
+  "release": "agent-postflight-recovery-20261203-r4",
+  "state": "deployed-and-component-verified",
+  "releaseDocument": "paper/docs/AGENT_POSTFLIGHT_JOINT_20261203.md",
+  "source": {
+    "serverMain": "71f4fe9eaa7df6b809a8775d71d5d336ecc73a49",
+    "serverPullRequests": [
+      {
+        "number": 543,
+        "merge": "cd042a3320f678736114cfbdca8d186e17ef05a4"
+      },
+      {
+        "number": 545,
+        "merge": "f5c914098546131ffbb862e8981745328e253300"
+      },
+      {
+        "number": 546,
+        "merge": "71f4fe9eaa7df6b809a8775d71d5d336ecc73a49"
+      }
+    ],
+    "numenMaintenanceBranch": "release/hosted-walk-only-20261201",
+    "numenPullRequests": [
+      {
+        "number": 1,
+        "merge": "a07302722678ea26bbf101dd540420de8f35923e"
+      },
+      {
+        "number": 2,
+        "merge": "4a92eb04b0c40bb45eb09fbafeff07acc4653d44",
+        "source": "15a4b7a0b66fa37e13de190b447ce3f72e74189d",
+        "ciTriggered": false
+      }
+    ]
+  },
+  "candidate": {
+    "waiterStartedAt": "2026-12-03T00:57:44+08:00",
+    "maintenancePlanSha256": "0e852ebec1d4eaec4194f3c130627262e3ba8a1b0ba888545ee6c78fe3c0af07",
+    "exactRuntimeFiles": [
+      {
+        "component": "agentfriend",
+        "candidatePath": "AgentFriend-0.4.79-journal-state.jar",
+        "runtimePath": "server/plugins/AgentFriend-0.4.47.59-shop-rpg.jar",
+        "candidateSha256": "ee60dea67e5ab693069c984340a00ce818d5483b2a0fe3da8cbddd36f21b211f",
+        "rollbackSha256": "386ccae6597d1686cd60c6645ce6bc385d3db69607105344c5dc30ffab06fe66",
+        "candidateVersion": "0.4.79-journal-state"
+      },
+      {
+        "component": "maid-bridge",
+        "candidatePath": "qiandengji-maid-native-0.1.78-respawn-speech.jar",
+        "runtimePath": "server/plugins/qiandengji-maid-native-0.1.12-conversation.jar",
+        "candidateSha256": "6cb4ac9a1e79c3063c05522633b010af64e415761d5337a963c8408c02e7e0b7",
+        "rollbackSha256": "9c606a293bab2b967fca63cc8070643c1c4e3e8aa2265012488fb94c0c1e57c9",
+        "candidateVersion": "0.1.78-respawn-speech"
+      },
+      {
+        "component": "numen-hosted-api",
+        "candidatePath": "numen_hosted_api-1.21.1-0.1.5-hosted.2-receipt-index.jar",
+        "runtimePath": "server/plugins/numen_hosted_api-1.21.1-0.1.5-hosted.2-8e13a2d3174c.jar",
+        "candidateSha256": "0ab780b377bf41a129dc73cde1f258c264761c67fc4dd7859ef6001fc2f31df4",
+        "rollbackSha256": "a963a35a17bced4882f52709101eb38c8aad4ae3c545f2fc6d0d31e8144c9017",
+        "candidateVersion": "0.1.5-hosted.2",
+        "artifactVariant": "receipt-index"
+      },
+      {
+        "component": "numen-hosted-content",
+        "candidatePath": "numen_hosted-1.21.1-0.1.5-hosted.2-verified-walk-cell.jar",
+        "runtimePath": "server/plugins/numen_hosted-1.21.1-0.1.5-hosted.2-880cd67f7836.jar",
+        "candidateSha256": "705a84b26acce424a2072f4452c93c5750ca78dc101f7440fd4b3f584a756c1d",
+        "rollbackSha256": "6b6dd7ebf5db68ba6afb9e85194c47945f954b96eb767cd27f06d7535f95d71d",
+        "candidateVersion": "0.1.5-hosted.2-verified-walk-cell"
+      },
+      {
+        "component": "npc-harness-npc",
+        "candidatePath": "harness/npc.py",
+        "runtimePath": "runtime/unified-npcs-20261117/source/packages/agent-harness-py/src/agent_mc_harness/npc.py",
+        "candidateSha256": "b437e70cf46af21b507720c8fa7870fb7b4f2392637d8a8c492bfcecec26480f",
+        "rollbackSha256": "fd6e7b9c04ee9aceee65ea41b505324fe3bc9b9a3ac5b295d4ccee290c034daa"
+      },
+      {
+        "component": "npc-harness-life-loop",
+        "candidatePath": "harness/life_loop.py",
+        "runtimePath": "runtime/unified-npcs-20261117/source/packages/agent-harness-py/src/agent_mc_harness/life_loop.py",
+        "candidateSha256": "81b6943ef0f884f32a99e6569b36ad2b548ac1b60da891fde801fd4598a71638",
+        "rollbackSha256": "5f3607722f163014b95e451c848554e8d5e7037dbf0fba7bbeed917ad6c7a33a"
+      },
+      {
+        "component": "npc-harness-hosted-mcp",
+        "candidatePath": "harness/body/hosted_mcp.py",
+        "runtimePath": "runtime/unified-npcs-20261117/source/packages/agent-harness-py/src/agent_mc_harness/body/hosted_mcp.py",
+        "candidateSha256": "65c08584b84738e1841b0c618c5465b5b29057aa5b9a93fc24059dedc8f1596c",
+        "rollbackSha256": "fdcf3708d2ba72ffb59e764a5c6f30f65ba435b0012e597553aedc50d7e85d92"
+      },
+      {
+        "component": "npc-harness-numen",
+        "candidatePath": "harness/body/numen.py",
+        "runtimePath": "runtime/unified-npcs-20261117/source/packages/agent-harness-py/src/agent_mc_harness/body/numen.py",
+        "candidateSha256": "8bb5faee939162f8911c531e428dc5e73a76d151008ce010c2cdc0f6757989b2",
+        "rollbackSha256": "e93dfd81bc40b9c7e6cba012ee674e855b22e52521da5d4c8d059bcbffedfa3a"
+      },
+      {
+        "component": "cortico-launcher",
+        "candidatePath": "Run-Kirito.ps1",
+        "runtimePath": "private/cortico-kirito/Run-Kirito.ps1",
+        "candidateSha256": "4485ec53d92fb4b6aa25d921a440d540405d392337d19359679fd6b8e74b5778",
+        "rollbackSha256": "968c63d3b3c85934fceb223bfc356a12b9d363433c9e6a59dc0927e64bad8775"
+      }
+    ],
+    "corticoWorld": {
+      "version": "0.2.11",
+      "officialCorticoEngineVersion": "0.2.19",
+      "candidateDirectory": "numen-skills-0.2.11",
+      "fileCount": 52,
+      "treeManifestSha256": "e49c5c954b04b56338f58389d2b227d570211dbe3264761d96cc33ffd6b77be5",
+      "treeManifestHashMethod": "SHA-256 of UTF-8 file-to-SHA256 JSON, sorted keys, compact separators",
+      "isolatedVerifiedPackageSha256": "3612acfcd70f36aed7067677ef3dee30dd0f17c82495f7bd4aa96207e90d5dbf",
+      "isolatedVerifiedPackageMembers": 50
+    }
+  },
+  "validation": {
+    "sourceCheckSuitesForServerPRs": [
+      543,
+      545,
+      546
+    ],
+    "taskJournalPassed": 61,
+    "examPassed": 191,
+    "taskJournalColdBootsPassed": 2,
+    "harnessPassed": 904,
+    "harnessSkipped": 3,
+    "priorWorldAdapter010Passed": 70,
+    "maidSafetyRecoveryPassed": 8,
+    "maidVoicePassed": 15,
+    "maidVoiceSVCUdpObservedPackets": 25,
+    "sameBootArtifactCount": 4,
+    "sameBootEvidenceSha256": "41fab6b86c026a94226ade2350a4f17026fd4006e3727963c4c3491c3dd16a05",
+    "sameBootWalkBlockedReceiptId": "qa_walk_cell_r4_head_blocked",
+    "sameBootWalkActualReceiptId": "qa_walk_cell_r4_short",
+    "sameBootWalkNativeStatus": "partial",
+    "sameBootWalkMeasuredSuccess": true,
+    "sameBootCraftReceiptId": "qa_r4_existing_crafting_table_empty_hands",
+    "sameBootCraftWrites": 1,
+    "numenDefaultSuitePassed": false,
+    "numenDefaultFailuresPerLoader": 14,
+    "numenDefaultControlReproduced": true,
+    "numenSlowPassed": 34,
+    "numenSlowGeneratorTimeouts": 4,
+    "numenSlowPathingPassed": 25
+  },
+  "production": {
+    "verifiedAt": "2026-12-03T01:18:28.202+08:00",
+    "deployedAt": "2026-12-03T01:16:24.727+08:00",
+    "deployReceipt": "agent-postflight-recovery-20261203-r4/deployment.json",
+    "deployReceiptSha256": "a1d649b4dd9fafe1836b6b1ee1a5902e72362945082b1aef530f991eb91c558c",
+    "acceptanceReceipt": "agent-postflight-recovery-20261203-r4/post-deployment-acceptance.json",
+    "acceptanceReceiptSha256": "666cb0b55ae65ba2389dbbe40ac7c5217443f6a9133feb0b4d2f2f502398bb9f",
+    "gameBootAt": "2026-12-03T01:10:22+08:00",
+    "gamePid": 39360,
+    "controllerReadback": {
+      "corticoPid": 38852,
+      "npcPid": 32960,
+      "corticoWorldVersion": "0.2.11",
+      "sameOriginalRole": true,
+      "mode": "harness",
+      "epoch": 2,
+      "fenced": true,
+      "ready": true
+    },
+    "exactRuntimeFilesVerified": true,
+    "coldBackup": "F:/MC-backups/scheduled/20261203-010512",
+    "restoreOriginalRoleSessionAt": "2026-12-03T01:11:24.986+08:00",
+    "receiptIndexBuildCompletedAt": "2026-12-03T01:15:39+08:00",
+    "receiptWarmReadyAt": "2026-12-03T01:15:41+08:00",
+    "receiptIndexRecords": 39101,
+    "receiptIndexBuildMs": 252726,
+    "residentIdentityReadback": {
+      "originalFeiyuAndYuiMatched": true,
+      "ready": {
+        "maid": 2,
+        "villager": 5
+      }
+    },
+    "yuiOriginalRecoveryEventVerified": true,
+    "yuiOriginalRecoveryEventSource": {
+      "archivedGameLog": "startup-20261202-235046.log",
+      "line": 999,
+      "originalRelease": "r2"
+    },
+    "yuiOriginalBodyAliveAndUnfrozen": true,
+    "kiritoReadbacks": [
+      {
+        "dimension": "minecraft:overworld",
+        "position": [
+          -1550,
+          64,
+          -2618
+        ],
+        "health": 35.0,
+        "food": 9,
+        "workPending": true,
+        "at": "2026-12-03T01:16:26.558+08:00"
+      },
+      {
+        "dimension": "minecraft:overworld",
+        "position": [
+          -1550,
+          64,
+          -2618
+        ],
+        "health": 35.0,
+        "food": 14,
+        "workPending": false,
+        "at": "2026-12-03T01:18:29.065+08:00"
+      }
+    ],
+    "msptSamples": [
+      {
+        "at": "2026-12-03T01:16:25.123+08:00",
+        "windows": {
+          "5s": {
+            "avg": 17.6,
+            "min": 8.3,
+            "max": 94.5
+          },
+          "10s": {
+            "avg": 18.1,
+            "min": 7.3,
+            "max": 94.5
+          },
+          "1m": {
+            "avg": 16.0,
+            "min": 5.4,
+            "max": 315.9
+          }
+        }
+      },
+      {
+        "at": "2026-12-03T01:18:28.202+08:00",
+        "windows": {
+          "5s": {
+            "avg": 12.8,
+            "min": 7.3,
+            "max": 32.8
+          },
+          "10s": {
+            "avg": 12.9,
+            "min": 7.3,
+            "max": 32.8
+          },
+          "1m": {
+            "avg": 13.7,
+            "min": 6.6,
+            "max": 257.7
+          }
+        }
+      }
+    ]
+  },
+  "rollback": {
+    "backupDrive": "F",
+    "content": "code and matching adapter only",
+    "preserveLatest": [
+      "world",
+      "character identities",
+      "inventories",
+      "account credentials",
+      "memory",
+      "life ledgers",
+      "action ledgers"
+    ],
+    "lookUpUnknownActionsByOriginalId": true
+  },
+  "acceptanceRequiresSeparateEvidence": [
+    "natural sustained autonomous play",
+    "natural cooperative combat",
+    "human hearing and Eye listening",
+    "extended performance",
+    "exact water stop and unverified slow generators"
+  ]
+}
