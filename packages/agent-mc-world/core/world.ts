@@ -2900,6 +2900,17 @@ export class MinecraftWorld implements World {
         }
         if (args.detail==='camp') return this.campTool(args,false);
         if (args.camp!==undefined) return {failed:true,text:'查询营地请用 detail:"camp"。'};
+        if (args.detail === 'equipment') {
+          ctx.signal?.throwIfAborted();
+          if (Object.keys(args).length !== 1)
+            return { failed: true, text: '查穿戴装备仅使用 detail:"equipment"。' };
+          const snap = this.snapshot({ scanBlocks: false });
+          if (!snap?.invSynced) return { failed: true, text: '当前连接的背包还未同步，穿戴装备未知。' };
+          const data = { source: 'current-inventory', equipment: snap.equipment };
+          const text = JSON.stringify(data);
+          const result = this.readOnce('mc_bag', ctx, () => ({ stamp: `equipment:${text}`, text }));
+          return { text: typeof result === 'string' ? result : result.text, data };
+        }
         if (args.detail === 'book') {
           ctx.signal?.throwIfAborted();
           if (Object.keys(args).some(key => !['detail', 'windowSlot', 'page'].includes(key)))
@@ -3630,8 +3641,8 @@ export class MinecraftWorld implements World {
       stamp: queueStamp(q, last?.at ?? null) + `:${method?.id ?? ''}:${requestedId ?? 'latest'}:${detail}`,
       text: renderQueueReadout(
         q,
-        last ? { ...last, at: this.clock(last.at) } : null, detail,
-      ) + (method ? `\n[自主方法] #${method.id}「${method.name}」仍在运行；它会按代码继续提交后续动作，mc_script可查结果或取消。` : ''),
+        last ? { ...last, at: this.clock(last.at) } : null, detail, method,
+      ),
     };
   }
 

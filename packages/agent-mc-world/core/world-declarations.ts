@@ -621,13 +621,14 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'To recall a specific chest or look for items mentioned in a question, use detail:"storage" with at:[x,y,z] and/or query. Counts are the last window totals, not trade amounts. '
       + 'Closed virtual backpacks are not included. Chest locations and counts are historical until reopened; they remain available when carried inventory is still syncing. '
       + 'Use detail:"slots" for both identifiers of each carried stack: inventorySlot for player inventory 0–35, windowSlot for the player window 9–44. Use the field required by the transfer. item optionally filters stacks; freeSlots always covers the entire carried inventory. '
+      + 'Use detail:"equipment" by itself for exact enchantments and durability of worn items and the offhand. '
       + 'Use detail:"changes" for the latest confirmed net change across carried slots, or item alone for a typed current carried quantity. '
       + 'Read game guidebooks and custom books in your synced inventory without opening them: detail:"book" lists books, then pass windowSlot and page (1-based) to read a page. '
       + 'Ask this instead of re-submitting a task to find out what you are carrying. '
       + 'Once per turn: asking again in the same turn returns a one-line pointer to the answer above.',
     parameters: { type: 'object', properties: {
       item: { type: 'string', description: 'Optional focused stock lookup by material ID, Chinese material name, or exact custom display name.' },
-      detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books.' },
+      detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books; equipment expands worn items and the offhand.' },
       at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
       query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},

@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.207
+
+- Summarize long enchantment lists on worn gear. Expand current worn items and the offhand with `mc_bag {"detail":"equipment"}`.
+- Limit the default `mc_queue` text to 2,200 characters while retaining active method status and the pointer to the full terminal receipt.
+
 ## 0.5.7-rc.160-preview.206
 
 - Recover a full inventory through a server-confirmed discard of the explicitly selected cursor stack.

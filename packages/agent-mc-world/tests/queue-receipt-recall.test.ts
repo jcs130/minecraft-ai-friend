@@ -89,3 +89,20 @@ it('exposes historical native failure/effect evidence independently of task pros
   expect(result.data.last.historical).toBe(true);expect(result.data.last.evidence.steps[0]).toMatchObject({decision:{status:'blocked'},observedEffect:{status:'unchanged',changed:{position:false,inventory:false}}});
   expect(result.text).toContain('[任务读数结构]');expect(result.text).toContain('permission denied');
 });
+
+it('bounds the actual default queue tool including active method status and a full receipt pointer', async () => {
+  const r = rig(); report(r);
+  const waiting = [{ id: 220, label: '鱼🐟'.repeat(2000) }];
+  vi.spyOn(r.exec, 'status').mockReturnValue({ running: null, waiting, hold: null });
+  vi.spyOn(r.runner, 'current', 'get').mockReturnValue({ id: 3, name: '有界方法', sourceHash: 'test', startedAt: new Date().toISOString() });
+  const queue = r.world.tools().find(tool => tool.name === 'mc_queue')!;
+  const ctx = { role: 'test', log: r.host.log, round: 1 };
+  const compact = textOf(await queue.handler({}, ctx));
+  expect(compact.length).toBeLessThanOrEqual(2200);
+  expect(compact.isWellFormed()).toBe(true);
+  expect(compact).toContain('[自主方法] #3');
+  expect(compact).toContain('mc_queue {"taskId":218}');
+  const full = textOf(await queue.handler({ taskId: 218 }, ctx));
+  expect(full).toContain(receipt);
+  expect(full).toContain(waiting[0].label);
+});
