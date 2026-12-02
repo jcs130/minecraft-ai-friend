@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 from types import SimpleNamespace
@@ -75,6 +76,142 @@ def test_receipt_index_ready_uses_original_normal_fence(tmp_path):
         finally:
             await adapter.close()
     asyncio.run(run())
+
+def interrupted_transport(tmp_path, *, takeover=False, unavailable=False):
+    adapter = port(tmp_path, None)
+    launched, dropped, repairing, finish = (asyncio.Event() for _ in range(4))
+    calls = []
+
+    class NativeSession(Session):
+        def __init__(self, initial):
+            super().__init__()
+            self.initial = initial
+
+        async def call_tool(self, tool, args):
+            calls.append((self.initial, dict(args)))
+            op = args["op"]
+            if self.initial and op == "call":
+                launched.set()
+                await dropped.wait()
+                raise ConnectionError("original long call lost its response")
+            if not self.initial and op in {"facts", "heartbeat"}:
+                return SimpleNamespace(isError=False, structuredContent=dict(
+                    roleUuid=BODY, epoch=args["epoch"] + int(takeover), fenced=True, mode=self.mode))
+            return await super().call_tool(tool, args)
+
+    sessions = 0
+
+    @asynccontextmanager
+    async def connect():
+        nonlocal sessions
+        sessions += 1
+        if sessions == 1:
+            async def fail_stream():
+                await dropped.wait()
+                raise ConnectionError("MCP stream closed while the native action was running")
+
+            async with asyncio.TaskGroup() as workers:
+                workers.create_task(fail_stream())
+                yield NativeSession(True)
+        else:
+            repairing.set()
+            if unavailable:
+                raise ConnectionError("replacement transport did not open")
+            if sessions == 2:
+                await finish.wait()
+            session = NativeSession(False)
+            session.mode = "harness"
+            yield session
+
+    adapter._mcp_session = connect
+    return adapter, launched, dropped, repairing, finish, calls
+
+
+def test_lost_long_call_repairs_same_fence_and_reads_only_original(tmp_path):
+    async def run():
+        p, launched, dropped, repairing, finish, calls = interrupted_transport(tmp_path)
+        async with asyncio.timeout(2):
+            await p.open()
+            generation = p.generation()
+            original = asyncio.create_task(p.call("lua", {"code": "native combat"}, "original_attack"))
+            try:
+                await launched.wait()
+                dropped.set()
+                await repairing.wait()
+                assert not p.lost and not p.disconnected.is_set()
+                rejected = await p.call("lua", {"code": "again"}, "other_attack")
+                assert rejected.status == "rejected" and not p.recorded("other_attack")
+                assert (await p.halt("concurrent_stop")).status == "rejected"
+                assert not p.recorded("concurrent_stop")
+                assert (await original).status == "unknown"
+                receipt = await p.result("original_attack")
+                assert receipt.status == "completed" and receipt.text == "original result"
+                finish.set()
+                while not p.confirmed_initial_fence:
+                    await asyncio.sleep(.005)
+                assert p.generation() == generation == p.confirmed_initial_fence
+                assert (await p.result("original_attack")).status == "completed"
+                assert [args["id"] for _, args in calls if args["op"] == "call"] == ["original_attack"]
+                assert [args["id"] for _, args in calls if args["op"] == "result"] == ["original_attack"]
+                assert len([args for _, args in calls if args["op"] == "attach"]) == 1
+                recovery = [args for initial, args in calls if not initial and args["op"] == "heartbeat"]
+                assert recovery and all(args["boot"] == p.boot and args["epoch"] == p.owned_epoch for args in recovery)
+            finally:
+                finish.set()
+                await p.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("takeover,unavailable", [(True, False), (False, True)])
+def test_transport_repair_fails_closed_without_reattach(tmp_path, monkeypatch, takeover, unavailable):
+    import agent_mc_harness.body.hosted_mcp as wire
+
+    monkeypatch.setattr(wire, "TRANSPORT_RECOVERY_SECONDS", .1, raising=False)
+
+    async def run():
+        p, _, dropped, repairing, finish, calls = interrupted_transport(
+            tmp_path, takeover=takeover, unavailable=unavailable)
+        async with asyncio.timeout(2):
+            await p.open()
+            boot, epoch = p.boot, p.epoch
+            try:
+                dropped.set()
+                await repairing.wait()
+                finish.set()
+                await p.connection_task
+                assert p.lost and (p.boot, p.epoch) == (boot, epoch)
+                assert p.disconnected.is_set() is unavailable
+                assert (await p.call("lua", {"code": "again"}, "new_attack")).status == "rejected"
+                assert not any(not initial and args["op"] in {"attach", "transition", "call"}
+                               for initial, args in calls)
+            finally:
+                finish.set()
+                await p.close()
+    asyncio.run(run())
+
+
+def test_maintenance_during_transport_repair_does_not_extend_the_old_seat(tmp_path):
+    async def run():
+        p, _, dropped, repairing, finish, calls = interrupted_transport(tmp_path)
+        async with asyncio.timeout(2):
+            await p.open()
+            boot, epoch = p.boot, p.epoch
+            try:
+                dropped.set()
+                await repairing.wait()
+                close = asyncio.create_task(p.close())
+                await asyncio.sleep(0)
+                finish.set()
+                await close
+                assert p.closing and not p.attached and (p.boot, p.epoch) == (boot, epoch)
+                assert not any(not initial and args["op"] in {"attach", "transition", "call", "heartbeat"}
+                               for initial, args in calls)
+            finally:
+                finish.set()
+                if not p.closing:
+                    await p.close()
+    asyncio.run(run())
+
 
 def test_slow_hosted_walk_yields_to_speech_and_reconciles_original_id(tmp_path, monkeypatch):
     from agent_mc_harness import Scope
