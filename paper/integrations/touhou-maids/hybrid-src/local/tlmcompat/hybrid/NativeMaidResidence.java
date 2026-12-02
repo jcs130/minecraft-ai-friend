@@ -65,6 +65,8 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
     private HeldChunk sourceChunk;
     private long sourceDeadline;
     private long nextSourceAttempt;
+    private long passiveHomeDeadline;
+    private long nextPassiveHomeAttempt;
     private long nextAttempt;
     private long nextReunionAttempt;
     private long offlineSince = System.nanoTime();
@@ -133,6 +135,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
     public void join(PlayerJoinEvent event) {
         if (!config.owner().equals(event.getPlayer().getUniqueId())) return;
         nextSourceAttempt = 0;
+        nextPassiveHomeAttempt = 0;
         nextAttempt = 0;
         nextReunionAttempt = 0;
     }
@@ -204,12 +207,13 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
         if (sourceChunk != null && now >= sourceDeadline) releaseSource();
         if (!canRunResidence()) {
             state = "external_controller";
+            if (plugin.unifiedBody(config.maid()) && retainUnifiedHome(maid, now)) return;
             releaseHome();
             // Make the last confirmed original reachable for rebinding after
             // a restart. Loading an existing generated chunk grants no control.
             if (plugin.unifiedBody(config.maid()) && !plugin.nativeControlled(config.maid())
                     && (partner == null || playable(partner))) {
-                if (maid == null && sourceChunk == null && now >= nextSourceAttempt) {
+                if (maid == null && Bukkit.getEntity(config.maid()) == null && sourceChunk == null && now >= nextSourceAttempt) {
                     nextSourceAttempt = now + SOURCE_RETRY;
                     findOriginal(now);
                 }
@@ -218,6 +222,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
             }
             return;
         }
+        passiveHomeDeadline = 0;
         if (maid == null) {
             if (partner == null && now - offlineSince < RECONNECT_GRACE) return;
             releaseHome();
@@ -315,12 +320,54 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
 
     private HeldChunk hold(World world, int x, int z) {
         try {
-            if (!world.isChunkLoaded(x, z) && (!world.isChunkGenerated(x, z) || !world.loadChunk(x, z, false))) return null;
+            if (!world.isChunkGenerated(x, z) || !world.isChunkLoaded(x, z) && !world.loadChunk(x, z, false)) return null;
             return new HeldChunk(world, x, z, world.addPluginChunkTicket(x, z, plugin));
         } catch (RuntimeException error) {
             plugin.getLogger().warning("Maid residence chunk unavailable: " + error.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private boolean isHomeChunk(NamespacedKey world, BlockPos pos) {
+        return config.world().equals(world) && (pos.getX() >> 4) == (config.home().getX() >> 4)
+            && (pos.getZ() >> 4) == (config.home().getZ() >> 4);
+    }
+
+    private boolean knownHomeOccupant(EntityMaid maid) {
+        if (maid != null) return isHomeChunk(maid.getBukkitEntity().getWorld().getKey(), maid.blockPosition());
+        // A loaded invalid, dead or differently owned object takes precedence over old sightings.
+        if (Bukkit.getEntity(config.maid()) != null) return false;
+        JsonObject last = plugin.lastResidenceLocation(config.owner(), config.maid());
+        if (last == null) return false;
+        JsonArray xyz = last.getAsJsonArray("position");
+        var pos = BlockPos.containing(xyz.get(0).getAsDouble(), xyz.get(1).getAsDouble(), xyz.get(2).getAsDouble());
+        return isHomeChunk(NamespacedKey.fromString(last.get("dimension").getAsString()), pos);
+    }
+
+    private boolean retainUnifiedHome(EntityMaid maid, long now) {
+        // The residence contains a single registered body. Keep occupancy independent of its
+        // action lease, and never use it to start a patrol, change its task or reload an away chunk.
+        if (maid == null && homeChunk == null && now < nextPassiveHomeAttempt) return true;
+        if (!knownHomeOccupant(maid)) return false;
+        releaseSource();
+        if (maid != null) {
+            passiveHomeDeadline = 0;
+        } else if (passiveHomeDeadline != 0 && now >= passiveHomeDeadline) {
+            releaseHome();
+            nextPassiveHomeAttempt = now + SOURCE_RETRY;
+            return true;
+        }
+        if (homeChunk == null && now >= nextPassiveHomeAttempt) {
+            World world = Bukkit.getWorld(config.world());
+            int x = config.home().getX() >> 4, z = config.home().getZ() >> 4;
+            if (world != null) homeChunk = hold(world, x, z);
+            if (homeChunk == null) nextPassiveHomeAttempt = now + SOURCE_RETRY;
+        }
+        // A remembered sighting authorizes a bounded lookup, not a permanent ticket for a missing body.
+        if (maid == null && homeChunk != null && passiveHomeDeadline == 0) {
+            passiveHomeDeadline = now + MAX_SOURCE_TICKET_SECONDS * SECOND;
+        }
+        return true;
     }
 
     private void findOriginal(long now) {
@@ -391,7 +438,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
         releasePatrol(maid);
         restoreSchedule(maid);
         maid.setHomeModeEnable(false);
-        releaseHome();
+        if (!plugin.unifiedBody(config.maid()) || !knownHomeOccupant(maid)) releaseHome();
     }
 
     private boolean canPatrol(EntityMaid maid) {
@@ -533,6 +580,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
         if (!config.maid().equals(maid)) return;
         var out = new JsonObject();
         out.addProperty("state", state);
+        out.addProperty("nativeResidenceMovementAllowed", canRunResidence());
         out.addProperty("dimension", config.world().toString());
         var home = new JsonArray();
         home.add(config.home().getX());
@@ -555,6 +603,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
     private void releaseHome() {
         if (homeChunk != null) homeChunk.release(plugin);
         homeChunk = null;
+        passiveHomeDeadline = 0;
     }
 
     private void releaseSource() {
