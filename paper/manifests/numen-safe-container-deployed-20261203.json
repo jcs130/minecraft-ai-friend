@@ -20,7 +20,10 @@
     "adapterArchiveSha256": "bca8b6b909152ec19693931932281b87ce41f9c8887dac38ccfa3e3b15c71ab1",
     "nativeContentVersion": "0.1.5-hosted.2-safe-gui-close",
     "nativeContentSha256": "fe8f5053fab699cd4d5259804b87041d73ad5576b053d026798c41f82452b7bf",
-    "nativeApiSha256": "0ab780b377bf41a129dc73cde1f258c264761c67fc4dd7859ef6001fc2f31df4",
+    "nativeApiArtifact": {
+      "algorithm": "SHA-256",
+      "sha256": "0ab780b377bf41a129dc73cde1f258c264761c67fc4dd7859ef6001fc2f31df4"
+    },
     "adapterArchive": "cortico-world-numen-0.2.13.tgz",
     "adapterInstalledFiles": 54,
     "nativeContentRuntimePath": "server/plugins/numen_hosted-1.21.1-0.1.5-hosted.2-880cd67f7836.jar",
