@@ -36,7 +36,7 @@ class GoalAttempts:
         # Store the refusal in one write. There is no pending native action to recover for this ID.
         with self.journal.db:
             self.journal.db.execute(
-                "INSERT INTO dispatch VALUES (?,?,?,?)",
+                "INSERT INTO dispatch(id,body,action,receipt) VALUES (?,?,?,?)",
                 (action.request_id, self.body_id, action.model_dump_json(), receipt.model_dump_json()),
             )
 
