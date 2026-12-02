@@ -1,0 +1,513 @@
+{
+  "id": "cortico-numen-minecraft-lua",
+  "version": "0.2.1",
+  "source": {
+    "repository": "https://github.com/Pal-AI-Lab/Cortico",
+    "release": "v0.2.20",
+    "commit": "2b18fd247783e0c59c189d1a303678910579e288",
+    "directory": "src/worlds/minecraft"
+  },
+  "runtime": "Numen hosted 0.1.5 API (numen_hosted)",
+  "methods": {
+    "walk": {
+      "skill": "goto",
+      "upstream": "travel.ts",
+      "arguments": [
+        "at",
+        "dimension"
+      ],
+      "sha256": "243fd75404f74bc7f00ee2bb8e990193736fe197986f939da808b54533823ff0"
+    },
+    "equip": {
+      "skill": "equip",
+      "upstream": "skills-craft.ts",
+      "arguments": [
+        "item",
+        "hand"
+      ],
+      "sha256": "a3f113cf9ce89f8dfc438f52baeae1f88f7b0fca99b03c660e8c9cfc5dad7ecf"
+    },
+    "eat": {
+      "skill": "eat",
+      "upstream": "skills-craft.ts",
+      "arguments": [
+        "item"
+      ],
+      "sha256": "4272871803c697731823da6f6e0c4a4400d9fa2a324a537af8b008d36246e35d"
+    },
+    "eat_golden_apple": {
+      "skill": "eat",
+      "upstream": "skills-craft.ts",
+      "arguments": [],
+      "sha256": "fde22dc1942c67896ce88e9d97d440e4e7771839cb8fc7d0b372f033b5786af0"
+    },
+    "use": {
+      "skill": "use",
+      "upstream": "skills-interact.ts",
+      "arguments": [
+        "at"
+      ],
+      "sha256": "34acbd588bf639ebb9927d875953743f8f4e416ae460c4f1d6450f0f3a441825"
+    },
+    "craft": {
+      "skill": "craft",
+      "upstream": "skills-craft.ts",
+      "arguments": [
+        "recipe",
+        "count",
+        "close_after"
+      ],
+      "sha256": "a8fd9e5a6019f8fad16c56b36ed7dd85579f95ab10dfd417d4fe86a315c8a167"
+    },
+    "transfer": {
+      "skill": [
+        "stow",
+        "take"
+      ],
+      "upstream": "skills-container.ts",
+      "arguments": [
+        "at",
+        "item",
+        "count",
+        "operation"
+      ],
+      "sha256": "3b3119c7894ae72af5affedb72ab08622d539d37c41cfcfcc6601176465b97b0"
+    },
+    "fish": {
+      "skill": "fish",
+      "upstream": "skills-gather.ts",
+      "arguments": [],
+      "sha256": "9b61d1ba6f5c52392380cc517868bc262c7ff8a38b387879572d757767962225"
+    },
+    "collect": {
+      "skill": "collect",
+      "upstream": "skills-gather.ts",
+      "arguments": [
+        "block",
+        "count",
+        "mature"
+      ],
+      "sha256": "b0cb1fedc9c8e2e65518dc10413df0b6aaebbae44f60d2a41f15ecd050c9b035"
+    },
+    "build": {
+      "skill": "build",
+      "upstream": "skills-build.ts",
+      "arguments": [
+        "at",
+        "material"
+      ],
+      "sha256": "92a2b17b2a217bc93a84c3ca57df9693f6cc60968a244db89bfcb5b68793695c"
+    },
+    "interaction": {
+      "skill": [
+        "use"
+      ],
+      "upstream": [
+        "skills-interact.ts"
+      ],
+      "arguments": [
+        "operation",
+        "at",
+        "target",
+        "item",
+        "times",
+        "lines",
+        "back"
+      ],
+      "sha256": "bb19a6293bd49f63ad9c4f2f5844ab3073fd78df83069c402094890329d03507"
+    },
+    "trade": {
+      "skill": "use",
+      "upstream": "skills-interact.ts",
+      "arguments": ["operation", "target"],
+      "sha256": "163ac45e8d8166bb77bc39b979619f153a3e127269b57140801104b15274b497"
+    },
+    "inventory_actions": {
+      "skill": [
+        "pickup",
+        "toss",
+        "equip",
+        "attack",
+        "ride",
+        "lead"
+      ],
+      "upstream": [
+        "item-pick.ts",
+        "inventory.ts",
+        "skills-craft.ts",
+        "combat.ts",
+        "skills-interact.ts"
+      ],
+      "arguments": [
+        "operation",
+        "item",
+        "slot",
+        "hand",
+        "count",
+        "target",
+        "off",
+        "to",
+        "tolerance"
+      ],
+      "sha256": "ed3e1cb77068a27482b5305215c6725f31430436b90ec25b7e6cbc933616f6b1"
+    },
+    "station": {
+      "skill": [
+        "smelt",
+        "brew",
+        "enchant",
+        "anvil",
+        "grindstone"
+      ],
+      "upstream": [
+        "skills-craft.ts"
+      ],
+      "arguments": [
+        "operation",
+        "at",
+        "input",
+        "fuel",
+        "fuel_count",
+        "bottle",
+        "count",
+        "item",
+        "second",
+        "rename",
+        "index"
+      ],
+      "sha256": "ef11c89916f434c097f741cee0c7eb79ca76a5cc916d4cfc354c0f88116b95df"
+    },
+    "structure": {
+      "skill": [
+        "build",
+        "excavate",
+        "probe"
+      ],
+      "upstream": [
+        "skills-build.ts",
+        "skills-dig.ts"
+      ],
+      "arguments": [
+        "operation",
+        "cells",
+        "material",
+        "dry_run",
+        "where",
+        "confirm",
+        "skip_conflicts"
+      ],
+      "sha256": "8a3ec4275a2ab5337ba4a304bb86fd3497dcdd151a612b2a4dc706a4903fb9d0"
+    },
+    "travel": {
+      "skill": [
+        "goto_player",
+        "follow",
+        "find",
+        "flee",
+        "surface",
+        "transit"
+      ],
+      "upstream": [
+        "travel.ts",
+        "search-observation.ts",
+        "escape.ts"
+      ],
+      "arguments": [
+        "operation",
+        "name",
+        "at",
+        "distance",
+        "seconds",
+        "direction",
+        "target",
+        "until_targets"
+      ],
+      "sha256": "e3ad572eb2af1f12581d43668b8934cdb6325a796bf54928ee38a9faa796d332"
+    },
+    "tunnel": {
+      "skill": [
+        "tunnel"
+      ],
+      "upstream": [
+        "skills-dig.ts"
+      ],
+      "arguments": [
+        "operation",
+        "at",
+        "dry_run",
+        "tool",
+        "until_targets"
+      ],
+      "sha256": "4c3526e747ff835f6e3877fd3fcaa9c556d631306776cddf038c9df2c2c7e2fc"
+    },
+    "craft_grid": {
+      "skill": "craft",
+      "upstream": "skills-craft.ts",
+      "arguments": [
+        "grid",
+        "count"
+      ],
+      "sha256": "97d28793880aecf3782154b67240d3c64d36176f489c83a8eb4c5f0afe9048a5"
+    }
+  },
+  "extended": {
+    "goto_player": {
+      "lua": "travel",
+      "fields": [
+        "name"
+      ],
+      "usage": "name; approach a visible player in the current dimension",
+      "upstream": "travel.ts"
+    },
+    "follow": {
+      "lua": "travel",
+      "fields": [
+        "name",
+        "seconds"
+      ],
+      "usage": "name, seconds optional (1..30); follow one visible player",
+      "upstream": "travel.ts"
+    },
+    "find": {
+      "lua": "travel",
+      "fields": [
+        "target",
+        "distance",
+        "direction",
+        "until"
+      ],
+      "usage": "target, optional distance (1..32), direction (cardinal) and until (exact IDs); report actual sightings",
+      "upstream": "search-observation.ts"
+    },
+    "flee": {
+      "lua": "travel",
+      "fields": [
+        "distance"
+      ],
+      "usage": "optional distance (2..32); escape a visible hostile",
+      "upstream": "escape.ts"
+    },
+    "surface": {
+      "lua": "travel",
+      "fields": [],
+      "usage": "seek observed higher dry footing or exit from water",
+      "upstream": "escape.ts"
+    },
+    "transit": {
+      "lua": "travel",
+      "fields": [
+        "at"
+      ],
+      "usage": "at:[x,y,z] of a nearby vanilla portal; verify actual arrival",
+      "upstream": "travel.ts"
+    },
+    "pickup": {
+      "lua": "inventory_actions",
+      "fields": [
+        "item"
+      ],
+      "usage": "optional item registry ID; collect nearby visible drops",
+      "upstream": "item-pick.ts"
+    },
+    "toss": {
+      "lua": "inventory_actions",
+      "fields": [
+        "item",
+        "count"
+      ],
+      "usage": "item and optional count; drop and verify the requested quantity",
+      "upstream": "inventory.ts"
+    },
+    "equip": {
+      "lua": "inventory_actions",
+      "fields": [
+        "item",
+        "hand",
+        "slot"
+      ],
+      "usage": "item and optional hand, or slot for removing armor; no item clears a hand",
+      "upstream": "skills-craft.ts"
+    },
+    "attack": {
+      "lua": "inventory_actions",
+      "fields": [
+        "target",
+        "mode"
+      ],
+      "usage": "target must be visible; native controller selects its attack in auto mode",
+      "upstream": "combat.ts"
+    },
+    "ride": {
+      "lua": "inventory_actions",
+      "fields": [
+        "target",
+        "off"
+      ],
+      "usage": "target of a nearby mount or off:true",
+      "upstream": "skills-interact.ts"
+    },
+    "build": {
+      "lua": "structure",
+      "fields": [
+        "at",
+        "anchors",
+        "on",
+        "material",
+        "shape",
+        "fill",
+        "dryRun",
+        "blueprint",
+        "stopAfter",
+        "confirm",
+        "skipConflicts"
+      ],
+      "usage": "anchors/on and material, or a registered blueprint and origin at; optional preview",
+      "upstream": "skills-build.ts",
+      "internal": [
+        "resolvedCells",
+        "cellMaterials",
+        "blueprintSha256"
+      ]
+    },
+    "excavate": {
+      "lua": "structure",
+      "fields": [
+        "shape",
+        "anchors",
+        "fill",
+        "dryRun"
+      ],
+      "usage": "shape and anchors with optional fill; excavate the observed cells, or preview",
+      "upstream": "skills-dig.ts",
+      "internal": [
+        "resolvedCells"
+      ]
+    },
+    "probe": {
+      "lua": "structure",
+      "fields": [
+        "shape",
+        "anchors",
+        "fill",
+        "where"
+      ],
+      "usage": "shape, anchors, optional fill/where; inspect bounded cells without changing them",
+      "upstream": "skills-dig.ts",
+      "internal": [
+        "resolvedCells"
+      ]
+    },
+    "smelt": {
+      "lua": "station",
+      "fields": [
+        "at",
+        "input",
+        "count",
+        "fuel"
+      ],
+      "usage": "at:[x,y,z], input, count, fuel; load an empty reachable furnace and verify it started",
+      "upstream": "skills-craft.ts"
+    },
+    "brew": {
+      "lua": "station",
+      "fields": [
+        "at",
+        "input",
+        "bottle",
+        "count",
+        "fuel"
+      ],
+      "usage": "at, ingredient input, bottle item ID, optional count (1..3), fuel blaze_powder",
+      "upstream": "skills-craft.ts"
+    },
+    "enchant": {
+      "lua": "station",
+      "fields": [
+        "at",
+        "item",
+        "index"
+      ],
+      "usage": "at and item; omit index to read offers, or choose 1..3",
+      "upstream": "skills-craft.ts"
+    },
+    "anvil": {
+      "lua": "station",
+      "fields": [
+        "at",
+        "op",
+        "item",
+        "with",
+        "name"
+      ],
+      "usage": "at, item and op rename/combine/repair; name for rename, with for combine/repair",
+      "upstream": "skills-craft.ts"
+    },
+    "grindstone": {
+      "lua": "station",
+      "fields": [
+        "at",
+        "item",
+        "with"
+      ],
+      "usage": "at and item; optional with item for combining",
+      "upstream": "skills-craft.ts"
+    },
+    "use": {
+      "lua": "interaction",
+      "fields": [
+        "at",
+        "item",
+        "target",
+        "times",
+        "text",
+        "back"
+      ],
+      "usage": "at, entity target, or an item; optional up to four clicks; sign text uses at, text and optional back. A nearby villager or wandering trader target alone previews offers without buying",
+      "upstream": "skills-interact.ts"
+    },
+    "tunnel": {
+      "lua": "tunnel",
+      "fields": [
+        "at",
+        "dryRun",
+        "tool",
+        "until"
+      ],
+      "usage": "at of a short corridor with solid footing; optional tool, dryRun and exact IDs to stop at",
+      "upstream": "skills-dig.ts"
+    },
+    "lead": {
+      "lua": "inventory_actions",
+      "fields": [
+        "target",
+        "to",
+        "tolerance",
+        "keep",
+        "off"
+      ],
+      "usage": "target; add to:[x,y,z], keep:true to guide on a lead; off:true releases the named nearby animal",
+      "upstream": "skills-interact.ts"
+    },
+    "craft": {
+      "lua": "craft_grid",
+      "fields": [
+        "item",
+        "grid",
+        "count"
+      ],
+      "usage": "item recipe ID or grid of ingredients; optional count; use an open, empty crafting grid",
+      "upstream": "skills-craft.ts"
+    }
+  },
+  "releaseLimits": {
+    "transfer": "counted_plain_item_at_up_to_three_reachable_containers_or_exact_completed_workstation_output",
+    "trade": "read_offers_only",
+    "transit": "attempt_only_unverified_in_launch_runtime",
+    "ride": "mount_and_dismount_only",
+    "attack": "numen_auto_combat",
+    "fish": "native_selects_cast_location",
+    "toss": "requires_existing_owner_permission",
+    "build": "bound_64_simple_block_ids",
+    "tunnel": "bounded_short_corridors_with_footing"
+  }
+}

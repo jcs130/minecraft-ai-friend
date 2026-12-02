@@ -1,0 +1,31 @@
+{
+  "name": "cortico-world-numen",
+  "version": "0.2.10",
+  "type": "module",
+  "description": "Cortico World for an authorized Qiandengji hosted Numen body",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "cortico-world",
+    "minecraft",
+    "numen"
+  ],
+  "main": "./src/index.ts",
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "tags": [],
+    "describe": "describe.json"
+  },
+  "files": [
+    "src",
+    "bridge",
+    "deployment-example",
+    "README.md",
+    "LICENSE",
+    "describe.json",
+    "toolkit"
+  ]
+}

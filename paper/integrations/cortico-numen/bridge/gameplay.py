@@ -1,0 +1,454 @@
+"""Typed gameplay bindings for the existing fenced Numen driver.
+
+The bridge still dispatches each resulting BodyAction through its normal
+journal. The command wrapper can distinguish command delivery from a
+server-authored effect; it never retries an uncertain action.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import OrderedDict
+from dataclasses import replace
+
+from agent_mc_harness.body import adventure, commission_craft
+from agent_mc_harness.body.base import ArgumentError
+from agent_mc_harness.body.numen import ITEM, NumenBody, PortResult
+from toolkit import program
+from agent_mc_harness.models import ActionReceipt, BodyAction, Capabilities, NativeAction
+
+
+SKILL_ID = re.compile(r"[a-z0-9_]{1,48}")
+# These base skills use the legacy /mycli cast grammar, which rejects
+# --json. Native Vortex profession skills support the JSON option.
+COMMON_CAST = frozenset({
+    "home", "selfheal", "food", "blink", "starbolt", "frostnova", "give",
+    "travel", "team", "support", "prospect", "night", "feather", "leap",
+    "fireworks", "starlight",
+})
+TRAVEL = re.compile(
+    r"MC_TRAVEL id=(?P<id>[a-z0-9_]{1,48}) mana=(?P<mana>[0-9]+) "
+    r"dimension=(?P<dimension>[a-z0-9_.-]+:[a-z0-9_./-]+) "
+    r"x=(?P<x>-?[0-9]+) y=(?P<y>-?[0-9]+) z=(?P<z>-?[0-9]+)"
+)
+CAST_LINE = re.compile(r"/mycli cast ([a-z0-9_]{1,48})(?: --json)?")
+GOLDEN_APPLE = "minecraft:golden_apple"
+
+
+def _player_command(line: str, request_id: str, capabilities: Capabilities) -> BodyAction:
+    if not capabilities.supports("command"):
+        raise ValueError("gameplay_command_unavailable")
+    return BodyAction(verb="command", args={"line": line}, request_id=request_id)
+
+
+def _native(name: str, args: dict, request_id: str, capabilities: Capabilities) -> BodyAction:
+    action = next((value for value in capabilities.native_actions if value.name == name), None)
+    if action is None or not action.input_schema:
+        raise ValueError("gameplay_operation_not_advertised")
+    spec = action.input_schema
+    properties = spec.get("properties", {})
+    if set(args) - properties.keys() or not set(spec.get("required", ())) <= set(args):
+        raise ValueError("gameplay_arguments_do_not_match_catalogue")
+    kind = args.get("kind")
+    if "kind" in properties and (not isinstance(kind, str) or kind not in properties["kind"].get("enum", ())):
+        raise ValueError("gameplay_kind_not_advertised")
+    return BodyAction(verb="native", name=name, args=args, request_id=request_id)
+
+
+def make_action(tool: str, args: dict, request_id: str, capabilities: Capabilities) -> BodyAction:
+    """Translate a public tool suffix to an ordinary journaled body action.
+
+    Adventure actions retain the driver's exact schema/condition validation
+    and its existing measurements for crafting, deliveries and equipment.
+    """
+    if not isinstance(args, dict):
+        raise ValueError("gameplay_arguments_must_be_an_object")
+    if tool in (adventure.QUERY, adventure.ACT):
+        return _native(tool, args, request_id, capabilities)
+    if tool == CRAFT:
+        _craft_parameters(args)
+        return _native(CRAFT, args, request_id, capabilities)
+    if tool == commission_craft.KIND:
+        progress = args.get("expectedProgress")
+        if set(args) != {"expectedProgress"} or type(progress) is not int or progress < 0:
+            raise ValueError("craft_torches_requires_nonnegative_expectedProgress")
+        return _native(adventure.ACT, {"kind": tool, **args}, request_id, capabilities)
+    if tool == "use_item":
+        item = args.get("item")
+        if set(args) != {"item"} or not isinstance(item, str) or ":" not in item or not ITEM.fullmatch(item):
+            raise ValueError("use_item_requires_namespaced_item")
+        if not capabilities.supports("use_item"):
+            raise ValueError("gameplay_item_use_not_advertised")
+        return BodyAction(verb="use_item", args=args, request_id=request_id)
+    if tool == "skills":
+        kind = args.get("kind")
+        if kind in ("list", "status"):
+            if set(args) != {"kind"}:
+                raise ValueError("skills_list_or_status_requires_only_kind")
+            return _player_command(f"/mycli skills {kind} --json", request_id, capabilities)
+        skill = args.get("skillId")
+        if kind != "info" or set(args) != {"kind", "skillId"} or not isinstance(skill, str) or not SKILL_ID.fullmatch(skill):
+            raise ValueError("skills_accepts_list_status_or_info_with_skillId")
+        return _player_command(f"/mycli skills info {skill} --json", request_id, capabilities)
+    if tool == "cast":
+        skill = args.get("skillId")
+        if set(args) != {"skillId"} or not isinstance(skill, str) or not SKILL_ID.fullmatch(skill):
+            raise ValueError("cast_requires_exact_skillId")
+        suffix = "" if skill in COMMON_CAST else " --json"
+        return _player_command(f"/mycli cast {skill}{suffix}", request_id, capabilities)
+    raise ValueError("unknown_gameplay_tool")
+
+
+def _stdout(text: str) -> list[str]:
+    # The Numen transcript separates status/stderr from stdout. Match only
+    # the program's captured command rows, never unrelated event traffic.
+    output = text.replace("\r\n", "\n").partition("stdout:\n")[2].partition("\nstderr:\n")[0]
+    return [re.sub(r"§.", "", line).strip() for line in output.splitlines()]
+
+
+def _golden_apple_receipt(result: PortResult) -> PortResult:
+    if result.status != "completed":
+        return result
+    lines = [line for line in _stdout(result.text) if line.startswith("QD_GOLDEN_APPLE ")]
+    if lines == ["QD_GOLDEN_APPLE missing"]:
+        return replace(result, status="failed", text="No golden apple in the backpack.",
+                       data={"reason": "golden_apple_missing", "effectsApplied": False})
+    if len(lines) == 1 and (sample := re.fullmatch(r"QD_GOLDEN_APPLE (\d+) (\d+) (\d+) (\d+)", lines[0])):
+        before, after, hunger_before, hunger_after = map(int, sample.groups())
+        if before == after + 1 and 0 <= hunger_before <= hunger_after <= 20:
+            return replace(result, text="Consumed one golden apple. Read live health to check recovery.",
+                           data={"itemUse": {"itemId": GOLDEN_APPLE, "mode": "consume", "consumed": 1,
+                                             "countBefore": before, "countAfter": after,
+                                             "hungerBefore": hunger_before, "hungerAfter": hunger_after}})
+    return replace(result, status="unknown", text="Golden apple consumption unverified. Query the original request.",
+                   data={"reason": "golden_apple_effect_unconfirmed", "next_safe_read": "numen_inventory"})
+
+
+def _cast_record(line: str, skill: str) -> dict | None:
+    if skill == "selfheal" and line == "Sacred healing restores your health.":
+        # The legacy command acknowledges this cast in its private stdout.
+        # The amount restored still belongs to a fresh body observation.
+        return {"type": "legacy_selfheal", "success": True}
+    travel = TRAVEL.fullmatch(line)
+    if travel and travel["id"] == skill:
+        record = travel.groupdict()
+        for key in ("mana", "x", "y", "z"):
+            record[key] = int(record[key])
+        return {"type": "MC_TRAVEL", "success": True, **record}
+
+    tag, _, data = line.partition(" ")
+    if tag not in {"MC_RPG", "MC_PROFESSION_RESULT"}:
+        return None
+    try:
+        row = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or type(row.get("success")) is not bool or row.get("queryOnly") is True:
+        return None
+    actual = row.get("skill", row.get("skillId", row.get("id")))
+    if actual is not None and actual != skill:
+        return None
+    if tag == "MC_PROFESSION_RESULT" and (row.get("action") != "cast" or actual != skill):
+        return None
+    if row["success"] and tag == "MC_RPG" and actual is None:
+        # Vortex write() returns this scoped receipt without repeating
+        # the skill ID. Arbitrary JSON success markers are insufficient.
+        if row.get("reason") != "completed" or row.get("saved") is not False or row.get("saveState") != "not_applicable":
+            return None
+    return {"type": tag, **row}
+
+
+PUBLIC_TRAVEL_RESULT = re.compile(r"MC_TRAVEL target=(\S+) status=(pending|arrived|denied) reason=([a-z0-9_]+)")
+DUNGEON_PRECONDITIONS = frozenset({
+    "choose_difficulty", "walk_to_first_room", "site_busy", "site_cooldown", "muster_closed",
+    "claim_previous_reward_first", "conquest_profession_required", "conquest_level_required",
+    "previous_floor_required", "already_in_site_dungeon",
+})
+LEGACY_DUNGEON_REASON = re.compile(r"\[地下城\] .+（([a-z0-9_]+)）。")
+
+
+def _records(lines: list[str], tag: str):
+    for line in lines:
+        if not line.startswith(tag + " "):
+            continue
+        try:
+            value = json.loads(line[len(tag) + 1:])
+        except ValueError:
+            continue
+        if isinstance(value, dict) and type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1:
+            yield value
+
+
+def _travel_outcomes(lines: list[str], target: str):
+    for line in lines:
+        match = PUBLIC_TRAVEL_RESULT.fullmatch(line)
+        if match and match[1].casefold() == target:
+            status, reason = match.group(2, 3)
+            yield {"pending": "accepted", "arrived": "completed", "denied": "rejected"}[status], {
+                "type": "MC_TRAVEL", "target": target, "status": status, "reason": reason,
+            }
+    if not target.startswith(("personal:", "shared:")):
+        return
+    for row in _records(lines, "MC_WAYPOINT_RESULT"):
+        point = row.get("point")
+        point_target = point.get("target") if isinstance(point, dict) else None
+        if row.get("action") != "teleport" or not isinstance(point_target, str) or point_target.casefold() != target:
+            continue
+        state, success, reason = row.get("status"), row.get("success"), row.get("reason")
+        if state == "pending" and success is False and reason == "loading":
+            yield "accepted", row
+        elif state == "success" and success is True and reason == "ok":
+            yield "completed", row
+        elif state == "denied" and success is False and isinstance(reason, str):
+            yield "rejected", row
+
+
+def _command_outcomes(words: list[str], lines: list[str]):
+    if len(words) == 2 and words[0] in {"goto", "teleport"}:
+        yield from _travel_outcomes(lines, words[1].casefold())
+    elif len(words) >= 3 and words[:2] == ["guild", "exam"] and words[2] in {"start", "submit"}:
+        for row in _records(lines, "MC_GUILD_EXAM"):
+            exam = row.get("examId")
+            if (row.get("scope") == "self" and row.get("type") == "error" and row.get("ok") is False
+                    and isinstance(row.get("reason"), str)
+                    and (len(words) == 3 or exam is None or exam == words[3])):
+                yield "rejected", row
+    elif len(words) == 4 and words[:2] == ["dungeon", "rejoin"]:
+        for row in _records(lines, "MC_SITE_DUNGEON_RESULT"):
+            if (row.get("activityType") != "site_dungeon" or row.get("action") != "rejoin"
+                    or row.get("id") != words[2] or (row.get("runId") or row.get("run")) != words[3]
+                    or not isinstance(row.get("reason"), str)):
+                continue
+            state = row.get("status")
+            if state == "pending":
+                yield "accepted", row
+            elif state == "arrived" and row.get("success") is True and row.get("changed") is True:
+                yield "completed", row
+            elif state == "denied" and row.get("success") is False:
+                yield "rejected", row
+            elif state == "unknown":
+                yield "unknown", row
+    elif len(words) >= 3 and words[:2] in (["dungeon", "start"], ["dungeon", "choose"]):
+        operation, target = words[1:3]
+        for row in _records(lines, "MC_SITE_DUNGEON_RESULT"):
+            if (row.get("activityType") == "site_dungeon" and row.get("action") == operation
+                    and row.get("id" if operation == "start" else "choiceToken") == target
+                    and isinstance(row.get("reason"), str)):
+                if row.get("success") is False and (row.get("changed") is False or row["reason"] in DUNGEON_PRECONDITIONS):
+                    yield "rejected", row
+                elif row.get("success") is True:
+                    yield "completed", row
+        if operation == "start":
+            for line in lines:
+                reason = LEGACY_DUNGEON_REASON.fullmatch(line)
+                if reason and reason[1] in DUNGEON_PRECONDITIONS:
+                    yield "rejected", {"action": operation, "id": target, "reason": reason[1]}
+
+
+def _gameplay_command_receipt(receipt: ActionReceipt, line: str) -> ActionReceipt:
+    words = line.split()
+    if not words or words[0].casefold() not in {"/mycli", "mycli"}:
+        return receipt
+    lines = _stdout(receipt.text)
+    choices = list(_command_outcomes([word for word in words[1:] if word != "--json"], lines))
+    if not choices:
+        return receipt
+    terminal = [(status, row) for status, row in choices if status in {"completed", "rejected"}]
+    statuses = {status for status, _ in terminal}
+    status, record = (terminal or choices)[0]
+    data = {"kind": "gameplay_command", "reason": record["reason"], "receipt": record}
+    output = "\n".join(lines)
+    if len(statuses) > 1:
+        status = "unknown"
+        data = {"kind": "gameplay_command", "reason": "conflicting_server_results"}
+    if status in {"accepted", "unknown"}:
+        data["next_safe_read"] = "numen_status" if words[1] in {"goto", "teleport"} else "numen_result"
+        if words[1:3] == ["dungeon", "rejoin"]:
+            data["next_safe_command"] = f"/mycli dungeon status {words[3]} --json"
+        output += "\nGame effect unconfirmed. Check the original request and live state before issuing another write."
+    return receipt.model_copy(update={
+        "status": status, "terminal": status not in {"accepted", "unknown"}, "text": output, "data": data,
+    })
+
+
+def gameplay_receipt(action: BodyAction, receipt: ActionReceipt) -> ActionReceipt:
+    """Project an effect only from its original player command transcript.
+
+    An absent, asynchronous or ambiguous cast result remains unknown,
+    even when Numen successfully ran the player command. The original
+    body request still owns any eventual receipt.
+    """
+    if action.verb != "command" or receipt.status != "completed":
+        return receipt
+    line = action.args.get("line")
+    command = CAST_LINE.fullmatch(line) if isinstance(line, str) else None
+    if not command:
+        return _gameplay_command_receipt(receipt, line) if isinstance(line, str) else receipt
+    skill = command[1]
+    records = [record for row in _stdout(receipt.text) if (record := _cast_record(row, skill)) is not None]
+    if records and len({record["success"] for record in records}) == 1:
+        record = records[0]
+        if record["success"]:
+            status = "completed"
+        elif all(
+            row.get("outcome") != "unknown" and row.get("saveState") != "unverified"
+            and (row["type"] == "MC_PROFESSION_RESULT" or row.get("changed") is False
+                 or row.get("outcome") in {"not_executed", "rolled_back"})
+            for row in records
+        ):
+            status = "rejected"
+        else:
+            status = "unknown"
+        if status != "unknown":
+            return receipt.model_copy(update={
+                "status": status, "terminal": True,
+                "data": {"kind": "cast", "skillId": skill, "receipt": record},
+            })
+    return receipt.model_copy(update={
+        "status": "unknown", "terminal": False,
+        "text": "Cast outcome unconfirmed. Query the original request and read the live state.",
+        "data": {"kind": "cast", "skillId": skill, "reason": "cast_effect_unconfirmed",
+                 "next_safe_read": "numen_status", "records": records, "originalReceipt": receipt.data},
+    })
+
+
+def command_display(action: BodyAction, view: dict) -> dict:
+    """Show the command output once. The journal retains the native transcript."""
+    data = view.get("data")
+    if (action.verb != "command" or view.get("status") != "completed" or not isinstance(data, dict)
+            or data.keys() - {"id", "state", "message"} or data.get("id") != action.request_id):
+        return view
+    try:
+        native = json.loads(data["message"])
+    except (KeyError, TypeError, ValueError):
+        return view
+    if not isinstance(native, dict) or native.get("success") is not True or not isinstance(native.get("message"), str):
+        return view
+    full = native["message"].replace("\r\n", "\n")
+    _, found, output = full.partition("\nstdout:\n")
+    output = output.partition("\nstderr:\n")[0].strip()
+    if not found or not output:
+        return view
+    line = action.args.get("line")
+    if isinstance(line, str):
+        # Old terminal rows can mean that command delivery completed while the effect did not.
+        original = ActionReceipt.model_validate(view).model_copy(update={"text": full})
+        projected = _gameplay_command_receipt(original, line)
+        if projected is not original:
+            return projected.model_dump(mode="json")
+    return {**view, "text": output, "data": {key: value for key, value in data.items() if key != "message"}}
+
+
+CRAFT = "craft"
+CRAFT_MAX_COUNT = 64
+CRAFT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "recipeId": {"type": "string", "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$",
+                     "maxLength": 128, "description": "Exact namespaced server recipe ID."},
+        "count": {"type": "integer", "minimum": 1, "maximum": CRAFT_MAX_COUNT,
+                  "description": "Desired finished item count. Minecraft recipes can round to a whole batch."},
+    },
+    "required": ["recipeId", "count"],
+    "additionalProperties": False,
+}
+_CRAFT_RESULT = re.compile(r"QD_CRAFT ([a-z0-9_.-]+:[a-z0-9_./-]+) (\d+) (\d+) (\d+) ([01])")
+_CRAFT_REJECT = re.compile(r"QD_CRAFT_REJECT (grid_and_cursor_must_be_empty|crafting_grid_required)")
+
+
+def _craft_parameters(args: dict) -> tuple[str, int]:
+    recipe, count = args.get("recipeId"), args.get("count")
+    if (set(args) != {"recipeId", "count"} or not isinstance(recipe, str)
+            or not 3 <= len(recipe) <= 128 or ":" not in recipe or not ITEM.fullmatch(recipe)
+            or type(count) is not int or not 1 <= count <= CRAFT_MAX_COUNT):
+        raise ArgumentError("craft_requires_namespaced_recipeId_and_count_1_to_64")
+    return recipe, count
+
+
+def _craft_code(recipe: str, count: int, *, close_after: bool = False) -> str:
+    return program("craft", {"recipe": recipe, "count": count, "close_after": close_after})
+
+
+def _craft_receipt(result: PortResult, recipe: str, requested: int) -> PortResult:
+    if result.status != "completed":
+        return result
+    rows = _stdout(result.text)
+    rejects = [m[1] for row in rows if (m := _CRAFT_REJECT.fullmatch(row))]
+    records = [m.groups() for row in rows if (m := _CRAFT_RESULT.fullmatch(row))]
+    details = {"kind": CRAFT, "recipeId": recipe, "requested": requested}
+    if len(rejects) == 1 and not records:
+        return replace(result, status="rejected", text=rejects[0],
+                       data={**details, "reason": rejects[0], "crafted": 0, "remaining": requested})
+    if len(records) == 1 and not rejects and records[0][0] == recipe:
+        _, count, crafted, carrying, more = records[0]
+        if int(count) == requested and 0 < int(crafted) <= min(4096, int(carrying)):
+            produced = int(crafted)
+            remaining = max(0, requested - produced)
+            return replace(result, text=f"Crafted {produced} items in the open grid.", data={
+                **details, "crafted": produced, "carrying": int(carrying), "more": more == "1",
+                "remaining": remaining, "goalStatus": "partial" if remaining else "complete",
+            })
+    return replace(result, status="unknown", text="Craft outcome unconfirmed. Query the original request.",
+                   data={**details, "reason": "craft_effect_unconfirmed", "next_safe_read": "numen_inventory"})
+
+
+class CraftingNumenBody(NumenBody):
+    """Adapt bounded crafting and consumable use through the existing driver."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._crafts: OrderedDict[str, tuple[str, int]] = OrderedDict()
+
+    def capabilities(self) -> Capabilities:
+        caps = super().capabilities()
+        if caps.transport != "numen-hosted-mcp" or not caps.supports("inventory"):
+            return caps
+        caps.native_actions.append(NativeAction(
+            name=CRAFT, input_schema=CRAFT_SCHEMA,
+            description="Craft one bounded batch in your already-open empty crafting grid. Bread requires a 3x3 table.",
+        ))
+        return caps
+
+    def _remember_craft(self, request_id: str, parameters: tuple[str, int]) -> None:
+        self._crafts[request_id] = parameters
+        self._crafts.move_to_end(request_id)
+        if len(self._crafts) > 256:
+            self._crafts.popitem(last=False)
+
+    async def _do_act(self, action: BodyAction, request_id: str) -> ActionReceipt:
+        if action.verb == "use_item" and action.args.get("item") == GOLDEN_APPLE:
+            if set(action.args) != {"item"} or GOLDEN_APPLE not in self.item_use_ids:
+                raise ArgumentError("Choose one reviewed item offered by this body's use_item catalogue")
+            self._remember_item_use(request_id, GOLDEN_APPLE)
+            result = _golden_apple_receipt(await self.port.call("lua", {"code": program("eat_golden_apple", {})}, request_id))
+        elif action.verb == "native" and action.name == CRAFT:
+            recipe, requested = _craft_parameters(action.args)
+            self._remember_craft(request_id, (recipe, requested))
+            raw = await self.port.call("lua", {"code": _craft_code(recipe, requested)}, request_id)
+            result = _craft_receipt(raw, recipe, requested)
+        else:
+            return await super()._do_act(action, request_id)
+        receipt = self.receipt(request_id, action.verb, result.status, result.text[:4000],
+                               execution_id=result.execution_id, data=result.data)
+        if receipt.terminal:
+            self.emit("action_result", result.text[:500], request_id=request_id, status=result.status,
+                      data={"verb": action.verb})
+        return receipt
+
+    def restore_request(self, action: BodyAction) -> None:
+        super().restore_request(action)
+        if action.verb == "native" and action.name == CRAFT:
+            self._remember_craft(action.request_id, _craft_parameters(action.args))
+
+    async def _do_result(self, request_id: str, previous: ActionReceipt) -> ActionReceipt:
+        parameters = self._crafts.get(request_id)
+        golden_apple = previous.verb == "use_item" and self._item_uses.get(request_id) == GOLDEN_APPLE
+        if parameters is None and not golden_apple:
+            return await super()._do_result(request_id, previous)
+        raw = await self.port.result(request_id)
+        if raw is None:
+            return previous
+        result = _golden_apple_receipt(raw) if golden_apple else _craft_receipt(raw, *parameters)
+        if result.status in {"unknown", "accepted"}:
+            return previous
+        return self.settle(request_id, result.status, result.text[:4000], result.data) or previous

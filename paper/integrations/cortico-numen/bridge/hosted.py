@@ -1,0 +1,335 @@
+"""Stdio adapter for Cortico. Imports the server's existing fenced Numen driver."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from agent_mc_harness.body.hosted_mcp import HostedMcpPort
+from agent_mc_harness.journal import ActionJournal
+from agent_mc_harness.models import BodyAction, Scope
+
+from backpack import backpack_intent, make_backpack, project_backpack, read_backpack
+from gameplay import command_display, gameplay_receipt, make_action
+from goal_attempts import GoalAttempts, command_goal
+from progression_gate import ProgressGate, inspect_progress, progression_intent
+from tracked_travel import project_travel, read_travel, tracked_command, travel_target
+from minecraft_skills import DIRECT_WALK, SEQUENCE, SkillSequence, SkillsBody
+from recovery import Control
+from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
+
+
+DIRECT = {"inventory", "move", "attack", "equip", "chat", "stop", "command"}
+NATIVE = {"nourish", "survey"}
+GAMEPLAY = {"adventure_query", "adventure_action", "craft_torches", "craft", "use_item", "skills", "cast"}
+REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,48}")
+
+
+def send(value):
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False), flush=True)
+
+
+def load_body(file):
+    config = json.loads(Path(file).read_text(encoding="utf-8-sig"))
+    for key in ("bodyId", "ownerId", "name", "serverId", "endpoint", "tokenFile", "journalDirectory"):
+        if not isinstance(config.get(key), str) or not config[key].strip():
+            raise ValueError(f"missing_{key}")
+    store = Path(config["journalDirectory"])
+    if not store.is_absolute():
+        raise ValueError("journal_directory_must_be_absolute")
+    journal = ActionJournal(store / "cortico-actions.sqlite3")
+    return config, journal, SkillsBody(
+        HostedMcpPort(config, action_journal=journal),
+        scope=Scope(realm=config["serverId"], account=config["ownerId"], agent="cortico", character=config["bodyId"]),
+        name=config["name"], owner_id=config["ownerId"], server_id=config["serverId"],
+        result_poll_seconds=0, item_use_ids=tuple(config.get("itemUseIds", [])),
+        adventure_partner=config.get("adventurePartner"),
+    )
+
+
+async def serve(file):
+    config, journal, body = load_body(file)
+    body_id = config["bodyId"]
+    events, unsubscribe = body.events(maxsize=128)
+    tasks: set[asyncio.Task] = set()
+    event_task = control_task = social_task = None
+    actions_in_flight = set()
+    control = Control(body, config, journal, actions_in_flight, send)
+    dialogue_floor_ms = time.time_ns() // 1_000_000
+
+    def owns_social_body():
+        if control.state() != "ready":
+            return False
+        marker_path = config.get("handoffFile")
+        if not marker_path:
+            return True
+        try:
+            marker = json.loads(Path(marker_path).read_text(encoding="utf-8-sig"))
+            until = marker.get("until")
+            now = time.time()
+            return (marker.get("bodyId") == body_id and marker.get("ownerId") == config["ownerId"]
+                    and type(until) in (int, float) and now < until <= now + 180)
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    social = None
+    if "socialDirectory" in config:
+        from social import SocialDialogue
+
+        social = SocialDialogue(Path(config["socialDirectory"]), body_id, owns_body=owns_social_body)
+
+    async def forward_social():
+        while True:
+            for event in social.scan():
+                send({"event": event})
+            await asyncio.sleep(0.8)
+
+    @contextmanager
+    def in_flight():
+        task = asyncio.current_task()
+        actions_in_flight.add(task)
+        try:
+            yield
+        finally:
+            actions_in_flight.discard(task)
+
+    attempts = GoalAttempts(journal, body_id)
+    progression = ProgressGate(journal, body_id)
+    skills = SkillSequence(body, journal, body_id, control, in_flight, send, attempts=attempts)
+
+    def saved_action(rid):
+        row = journal.db.execute("SELECT action FROM dispatch WHERE body=? AND id=?", (body_id, rid)).fetchone()
+        return BodyAction.model_validate_json(row[0]) if row else None
+
+    def receipt_view(action, receipt):
+        view = receipt if isinstance(receipt, dict) else receipt.model_dump(mode="json")
+        return project_voice_receipt(view) if action.name == "svc" else command_display(action, view)
+
+    async def forward():
+        while True:
+            event = await events.get()
+            if event.data.get("nativeKind") == "qd_npc_dialogue":
+                project = project_incoming_voice if event.data.get("channel") == "voice" else project_incoming_chat
+                dialogue = project(event, body_id)
+                if (dialogue is not None and event.data["occurredAt"] >= dialogue_floor_ms
+                        and control.state() == "ready" and not journal.handled(body_id, dialogue["eventId"])):
+                    journal.listen(body_id, [dialogue["eventId"]], "cortico-game-dialogue")
+                    send({"event": dialogue})
+                continue
+            if event.kind in {"chat", "whisper", "dialogue", "death", "respawn", "connection"}:
+                send({"event": event.model_dump(mode="json", include={"kind", "at", "text"})})
+
+    async def handle(message):
+        op = message.pop("op", None)
+        if op in {"skill_submit", "skill_status"}:
+            rid = message.get("request_id")
+            if rid is not None and (not isinstance(rid, str) or not REQUEST_ID.fullmatch(rid)):
+                raise ValueError("invalid_request_id")
+            if op == "skill_status":
+                return await skills.read_back(rid)
+            if rid is None:
+                raise ValueError("invalid_request_id")
+            if actions_in_flight and not skills.busy:
+                return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
+            return skills.submit(rid, message.get("steps"))
+        if op in {"social_reply", "social_result"}:
+            if social is None:
+                return {"status": "rejected", "reason": "social_dialogue_not_configured", "terminal": True}
+            conversation = message.get("conversation_id")
+            if op == "social_result":
+                return social.result(conversation)
+            return social.answer(conversation, message.get("text"), message.get("mode"))
+        if op == "status":
+            state = control.state()
+            snapshot = None
+            if state == "ready":
+                with in_flight():
+                    snapshot = (await body.snapshot()).model_dump(mode="json", exclude={"text"})
+                state = control.state()
+                if state != "ready":
+                    snapshot = None
+            return {"body": body_id, "name": config["name"], "control": state,
+                    "snapshot": snapshot, "health": body.health().model_dump(mode="json")}
+        if op == "catalogue":
+            caps = body.capabilities()
+            return {"control": control.state(), "itemUseIds": list(body.item_use_ids),
+                    "gameplay": [item.model_dump(mode="json") for item in caps.native_actions
+                                 if item.name in {"adventure_query", "adventure_action", "craft"}]}
+        rid = message.get("request_id")
+        if not isinstance(rid, str) or not REQUEST_ID.fullmatch(rid):
+            raise ValueError("invalid_request_id")
+        if op == "result":
+            original = journal.receipt(body_id, rid)
+            action = saved_action(rid)
+            if action is None:
+                raise ValueError("request_id_not_found")
+            if action.name == SEQUENCE:
+                return await skills.read_back(rid)
+            if original and original.terminal and original.status != "unknown":
+                return receipt_view(action, original)
+            if control.state() != "ready":
+                return receipt_view(action, original or
+                                    {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
+            with in_flight():
+                if travel_target(action) is not None:
+                    result = await read_travel(body, body_id, action)
+                elif backpack_intent(action) is not None:
+                    body.restore_request(action)
+                    result = await read_backpack(body, body_id, action)
+                else:
+                    body.restore_request(action)
+                    result = gameplay_receipt(action, await body.result(rid))
+                journal.settle(body_id, result)
+            return receipt_view(action, result)
+        if op != "act":
+            raise ValueError("unknown_operation")
+        verb = message.get("verb")
+        prior = saved_action(rid)
+        if verb == "voice":
+            action = make_voice_action(message)
+        elif verb == "backpack":
+            bag_args = message.get("args")
+            if not isinstance(bag_args, dict):
+                raise ValueError("invalid_backpack_request")
+            action = make_backpack(bag_args, rid)
+        elif verb in GAMEPLAY:
+            if control.state() != "ready":
+                if prior is not None:
+                    return {"request_id": rid, "status": "unknown", "terminal": False,
+                            "text": "Body is not ready; query the original request ID.", "retry_allowed": False}
+                return {"request_id": rid, "status": "rejected", "terminal": True,
+                        "text": "Body is not ready; this action was not dispatched.", "retry_allowed": False}
+            action = make_action(verb, message.get("args"), rid, body.capabilities())
+        else:
+            action = BodyAction.model_validate(message)
+            if ((action.verb not in DIRECT or action.name is not None)
+                    and not (action.verb == "native" and action.name in NATIVE)):
+                raise ValueError("action_not_available")
+        if action.verb == "command":
+            line = action.args.get("line", "")
+            if not isinstance(line, str) or len(line) > 256 or any(ord(char) < 32 for char in line):
+                raise ValueError("invalid_player_command")
+            words = line.split()
+            if not words or words[0].lower() not in {"/mycli", "mycli"} or len(words) > 1 and words[1].lower() == "admin":
+                raise ValueError("only_player_mycli_commands_are_allowed")
+            if len(words) == 5 and words[1:3] == ["dungeon", "rejoin"]:
+                action = action.model_copy(update={"args": {"line": line + " --json"}})
+        if verb == "move" and (prior is None or prior.name == DIRECT_WALK):
+            action = action.model_copy(update={"name": DIRECT_WALK})
+        if prior is not None:
+            if prior != action:
+                raise ValueError("request_id_conflict")
+            existing = journal.receipt(body_id, rid)
+            return receipt_view(action, existing or
+                                {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
+        target = travel_target(action)
+        goal = ("travel:" + target.casefold(), 15) if target else (
+            command_goal(action.args["line"]) if action.verb == "command" else None)
+        if goal is not None:
+            duplicate = attempts.duplicate(*goal, legacy_command=action.args["line"])
+            if duplicate is not None:
+                original_id, receipt, reason, retry_after_ms = duplicate
+                original_action = saved_action(original_id)
+                if target and retry_after_ms is None and control.state() == "ready" and not actions_in_flight and not skills.busy:
+                    with in_flight():
+                        receipt = await read_travel(body, body_id, original_action)
+                    journal.settle(body_id, receipt)
+                previous = receipt_view(original_action, receipt) if receipt else {
+                    "request_id": original_id, "status": "unknown", "terminal": False,
+                }
+                return {**previous, "reason": reason, "dispatch_skipped": True,
+                        "retry_allowed": False, "retry_after_ms": retry_after_ms,
+                        "next_safe_read": "numen_result",
+                        **({"next_safe_command": "/mycli guild exam status"} if goal[0].startswith("command:guild exam start ") else {})}
+        if skills.busy and verb != "stop":
+            return {"request_id": rid, "status": "rejected", "terminal": True,
+                    "reason": "skill_sequence_active_use_numen_queue"}
+        if control.state() != "ready":
+            return {"request_id": rid, "status": "rejected", "terminal": True,
+                    "text": "Body is in " + control.state() + "; this action was not dispatched.",
+                    "retry_allowed": False}
+        intent = progression_intent(action.args["line"]) if action.verb == "command" else None
+        if intent:
+            if actions_in_flight:
+                return {"request_id": rid, "status": "rejected", "terminal": True,
+                        "reason": "body_busy_check_existing_goal", "dispatch_skipped": True}
+            with in_flight():
+                skipped = await inspect_progress(body, progression, rid, intent)
+            if skipped:
+                return skipped
+        journal.begin(body_id, action)
+        if goal is not None:
+            attempts.remember(goal[0], rid)
+        with in_flight():
+            if verb == "stop":
+                await skills.stop()
+            if target:
+                result = project_travel(body_id, action, await body.act(tracked_command(body_id, action)))
+            elif backpack_intent(action) is not None:
+                result = project_backpack(body_id, action, await body.act(action))
+            else:
+                result = gameplay_receipt(action, await body.act(action))
+            journal.settle(body_id, result)
+            return receipt_view(action, result)
+
+    async def respond(message):
+        call = message.pop("id", None)
+        try:
+            send({"id": call, "result": await handle(message)})
+        except ValueError as error:
+            send({"id": call, "error": str(error).splitlines()[0][:160]})
+        except Exception:
+            send({"id": call, "error": "body_request_failed",
+                  "requestId": message.get("request_id")})
+
+    try:
+        # This acknowledgement describes the subprocess. Only the separate
+        # native control event advertises the body as online.
+        send({"ready": True})
+        event_task = asyncio.create_task(forward())
+        control_task = asyncio.create_task(control.run())
+        if social is not None:
+            social_task = asyncio.create_task(forward_social())
+        while True:
+            line = await asyncio.to_thread(sys.stdin.readline, 65537)
+            if not line:
+                break
+            if len(line) > 65536 or not line.endswith("\n"):
+                raise ValueError("request_frame_too_large")
+            message = json.loads(line)
+            if not isinstance(message, dict):
+                raise ValueError("request_frame_must_be_an_object")
+            if message.get("op") == "shutdown":
+                break
+            task = asyncio.create_task(respond(message))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+    finally:
+        await skills.stop()
+        unsubscribe()
+        if tasks:
+            _, pending = await asyncio.wait(list(tasks), timeout=4)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        running = [task for task in (event_task, control_task, social_task) if task is not None]
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        if control.attached:
+            await body.destroy()
+        elif not body.port.closing:
+            await body.port.close()
+        journal.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(serve(sys.argv[1]))
+    except Exception as error:
+        send({"ready": False, "reason": type(error).__name__})
+        sys.exit(1)

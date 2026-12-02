@@ -5,6 +5,7 @@ on:
       - 'packages/agent-harness-py/**'
       - 'packages/agent-mc-autonomy/**'
       - 'paper/integrations/touhou-maids/agent/**'
+      - 'paper/integrations/cortico-numen/**'
       - '.github/workflows/agent-harness-py.yml'
   push:
     branches: [main]
@@ -12,6 +13,7 @@ on:
       - 'packages/agent-harness-py/**'
       - 'packages/agent-mc-autonomy/**'
       - 'paper/integrations/touhou-maids/agent/**'
+      - 'paper/integrations/cortico-numen/**'
       - '.github/workflows/agent-harness-py.yml'
 permissions:
   contents: read
@@ -27,6 +29,8 @@ jobs:
         with:
           node-version: '22'
       - run: python -m pip install -e './packages/agent-mc-autonomy' -e './packages/agent-harness-py[dev,numen]'
+      - name: Check Cortico Numen original-request recovery
+        run: python -m unittest discover -s paper/integrations/cortico-numen/tests -v
       - name: Check native and owner-connection body boundaries
         working-directory: packages/agent-harness-py
         run: |

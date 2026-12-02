@@ -112,6 +112,10 @@ class HostedMcpPort:
         caps = await self.rpc("capabilities")
         if caps.get("protocol") != "qiandengji-hosted-body/v1" or not all(caps.get(k) is True for k in ("stableIdentity", "serverFence", "persistedReceipts")):
             raise ValueError("hosted_fenced_body_required")
+        recovery = caps.get("receiptRecovery", "ready")
+        if recovery != "ready":
+            raise RuntimeError("receipt_recovery_pending" if recovery == "receipt_recovery_pending"
+                               else "receipt_recovery_unavailable")
         await self._acquire("attach", "paused")
         self.attached = True
         await self._start_task_window()

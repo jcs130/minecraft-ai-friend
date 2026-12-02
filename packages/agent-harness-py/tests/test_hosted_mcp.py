@@ -32,6 +32,50 @@ class Session:
 def port(tmp_path,session):
     return HostedMcpPort(dict(endpoint='http://127.0.0.1:1/mcp',bodyId=BODY,ownerId=OWNER,name='QaKirito',serverId='qa',journalDirectory=str(tmp_path)),session=session)
 
+
+@pytest.mark.parametrize("state", ["receipt_recovery_pending", "receipt_recovery_unavailable", "unexpected"])
+def test_receipt_index_must_be_ready_before_acquiring_control(tmp_path, state):
+    async def run():
+        class WarmingSession(Session):
+            async def call_tool(self, tool, args):
+                reply = await super().call_tool(tool, args)
+                if args["op"] == "capabilities":
+                    reply.structuredContent["receiptRecovery"] = state
+                return reply
+        session = WarmingSession()
+        adapter = port(tmp_path, session)
+        try:
+            with pytest.raises(RuntimeError, match="receipt_recovery_"):
+                await adapter.open()
+            assert [call["op"] for call in session.calls] == ["capabilities"]
+            assert adapter.attached is False and adapter.heartbeat is None
+            original = await adapter.result("previous-read-only-request")
+            assert original.status == "completed" and original.text == "original result"
+            assert not any(row["op"] in {"attach", "transition", "call"} for row in session.calls)
+        finally:
+            await adapter.close()
+    asyncio.run(run())
+
+
+def test_receipt_index_ready_uses_original_normal_fence(tmp_path):
+    async def run():
+        class ReadySession(Session):
+            async def call_tool(self, tool, args):
+                reply = await super().call_tool(tool, args)
+                if args["op"] == "capabilities":
+                    reply.structuredContent["receiptRecovery"] = "ready"
+                return reply
+        session = ReadySession()
+        adapter = port(tmp_path, session)
+        try:
+            result = await adapter.open()
+            assert result["uuid"] == BODY
+            assert adapter.attached and adapter.lease_mode == "harness"
+            assert not any(row["op"] == "call" for row in session.calls)
+        finally:
+            await adapter.close()
+    asyncio.run(run())
+
 def test_slow_hosted_walk_yields_to_speech_and_reconciles_original_id(tmp_path, monkeypatch):
     from agent_mc_harness import Scope
     from agent_mc_harness.body.numen import NumenBody

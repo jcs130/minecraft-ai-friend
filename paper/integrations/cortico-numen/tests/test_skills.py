@@ -1,0 +1,237 @@
+from contextlib import nullcontext
+import asyncio
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
+from minecraft_skills import SkillSequence, compile_step
+from extended_skills import EXTENDED, measured_extended
+from native_activity import measured_activity
+from toolkit import METHODS, method_source, program
+from agent_mc_harness.journal import ActionJournal
+from agent_mc_harness.body.numen import PortResult
+from agent_mc_harness.models import ActionReceipt, BodySnapshot
+
+
+class Body:
+    def __init__(self, outcome="completed"):
+        self.calls = []
+        self.outcome = outcome
+        self.position = {"x": 0, "y": 81, "z": 0}
+
+    async def snapshot(self):
+        return BodySnapshot(life_state="alive", dimension="minecraft:overworld", position=self.position)
+
+    def restore_request(self, action):
+        self.original = action
+
+    async def result(self, request_id):
+        self.queried = request_id
+        return ActionReceipt(request_id=request_id, verb=self.original.verb,
+                             status="rejected", terminal=True, text="no_path")
+
+    async def act(self, action):
+        self.calls.append(action)
+        if self.outcome == "wait":
+            await asyncio.Event().wait()
+        if self.outcome == "completed" and action.verb == "move":
+            self.position = action.args
+        return ActionReceipt(request_id=action.request_id, verb=action.verb,
+                             status=self.outcome, terminal=self.outcome not in {"accepted", "unknown"})
+
+
+class Control:
+    def state(self):
+        return "ready"
+
+
+class SequenceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.journal = ActionJournal(Path(self.tmp.name) / "actions.sqlite3")
+        self.addCleanup(self.journal.close)
+        self.body = Body()
+        self.sent = []
+        self.steps = [{"skill": "goto", "at": [1, 81, 1]}, {"skill": "equip", "item": "stone_sword"}]
+        self.sequence = self.controller()
+
+    def controller(self):
+        return SkillSequence(self.body, self.journal, "synthetic-qa", Control(), nullcontext, self.sent.append)
+
+    async def test_validation_is_atomic(self):
+        with self.assertRaisesRegex(ValueError, "Step 2"):
+            self.sequence.submit("sequence_rejected", [self.steps[0], {"skill": "tunnel"}])
+        self.assertEqual(self.body.calls, [])
+        self.assertEqual(self.sequence.state()["status"], "idle")
+
+    async def test_duplicate_and_restart_use_original_receipt(self):
+        accepted = self.sequence.submit("sequence_success", self.steps)
+        self.assertEqual(accepted["status"], "accepted")
+        self.assertEqual(self.sequence.submit("sequence_success", self.steps), accepted)
+        with self.assertRaisesRegex(ValueError, "sequence_request_id_conflict"):
+            self.sequence.submit("sequence_success", [self.steps[0]])
+        self.assertEqual(self.sequence.submit("sequence_competing", self.steps)["reason"],
+                         "body_busy_query_active_sequence")
+        await self.sequence.task
+        receipt = self.sequence.state()
+        self.assertEqual(receipt["steps_completed"], 2)
+        self.assertEqual(receipt, self.controller().state("sequence_success"))
+        self.assertEqual(len(self.body.calls), 2)
+
+    async def test_unknown_stops_tail_and_cannot_be_replayed_by_renaming(self):
+        self.body.outcome = "unknown"
+        self.sequence.submit("sequence_unknown", self.steps)
+        await self.sequence.task
+        reopened = self.controller()
+        self.assertEqual(reopened.state()["status"], "unknown")
+        reply = reopened.submit("sequence_renamed", self.steps)
+        self.assertEqual(reply["request_id"], "sequence_unknown")
+        self.assertEqual(reply["reason"], "same_sequence_has_unconfirmed_outcome")
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_different_sequence_does_not_hide_pending_original(self):
+        self.body.outcome = "unknown"
+        self.sequence.submit("sequence_unknown", self.steps)
+        await self.sequence.task
+        self.body.outcome = "completed"
+        other = [{"skill": "equip", "item": "stone_pickaxe"}]
+        self.sequence.submit("sequence_other", other)
+        await self.sequence.task
+        reopened = self.controller()
+        reply = reopened.submit("sequence_duplicate", self.steps)
+        self.assertEqual(reply["request_id"], "sequence_unknown")
+        self.assertEqual(reply["reason"], "same_sequence_has_unconfirmed_outcome")
+        self.assertEqual(len(self.body.calls), 2)
+        await reopened.read_back("sequence_unknown")
+        self.assertEqual(reopened.state("sequence_unknown")["status"], "failed")
+        self.assertEqual(reopened.submit("sequence_new", self.steps)["status"], "accepted")
+        await reopened.task
+        self.assertEqual(len(self.body.calls), 4)
+
+    async def test_stop_preserves_original_pending_step(self):
+        self.body.outcome = "wait"
+        self.sequence.submit("sequence_stopped", self.steps)
+        await asyncio.sleep(0)
+        await self.sequence.stop()
+        state = self.sequence.state("sequence_stopped")
+        self.assertEqual(state["status"], "unknown")
+        self.assertEqual(state["outcomes"][0]["request_id"], self.body.calls[0].request_id)
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_partial_write_is_not_repeated_in_next_turn(self):
+        action = self.sequence.submit("sequence_transfer", self.steps)
+        self.assertEqual(action["status"], "accepted")
+        await self.sequence.task
+        self.sequence.save("sequence_transfer", "failed", 1, [])
+        reply = self.controller().submit("sequence_new_id", self.steps)
+        self.assertEqual(reply["request_id"], "sequence_transfer")
+        self.assertEqual(reply["reason"], "same_sequence_already_changed_world_resume_only_remaining_steps")
+        self.assertEqual(len(self.body.calls), 2)
+
+    def test_transfer_requires_matching_chest_and_inventory_delta(self):
+        step = compile_step({"skill": "take", "at": [1, 2, 3], "item": "coal", "count": 3}, "transfer_qa")
+        different = PortResult("completed", "stdout:\nQD_SKILL_TRANSFER 3 3 2")
+        self.assertEqual(measured_activity(step, different).status, "unknown")
+        partial = PortResult("completed", "stdout:\nQD_SKILL_TRANSFER 2 2 2")
+        observed = measured_activity(step, partial)
+        self.assertEqual(observed.status, "failed")
+        self.assertEqual(observed.data["moved"], 2)
+
+    def test_nearby_transfer_records_exact_containers_and_stops_on_unknown(self):
+        action = compile_step({"skill": "take", "item": "coal", "count": 3}, "nearby_transfer")
+        self.assertNotIn("x", action.args)
+        samples = "QD_SKILL_TRANSFER_AT 1 2 3 2\nQD_SKILL_TRANSFER_AT 4 2 3 1"
+        receipt = measured_activity(action, PortResult("completed", f"stdout:\n{samples}\nQD_SKILL_TRANSFER 3 3 3"))
+        self.assertEqual(receipt.status, "completed")
+        self.assertEqual(receipt.data["containers"], [{"at": [1, 2, 3], "moved": 2}, {"at": [4, 2, 3], "moved": 1}])
+        unknown = measured_activity(action, PortResult("completed", f"stdout:\n{samples}\nQD_SKILL_TRANSFER_UNVERIFIED"))
+        self.assertEqual(unknown.status, "unknown")
+        self.assertTrue(unknown.data["effectsPossible"])
+        forged_total = measured_activity(action, PortResult("completed", "stdout:\nQD_SKILL_TRANSFER 3 3 3"))
+        self.assertEqual(forged_total.status, "unknown")
+
+    def test_explicit_transfer_cannot_confirm_a_different_chest(self):
+        action = compile_step({"skill": "stow", "at": [1, 2, 3], "item": "coal", "count": 3}, "explicit_transfer")
+        raw = PortResult("completed", "stdout:\nQD_SKILL_TRANSFER_AT 4 2 3 3\nQD_SKILL_TRANSFER 3 3 3")
+        self.assertEqual(measured_activity(action, raw).status, "unknown")
+
+    def test_merchant_preview_only_reports_complete_native_offers(self):
+        action = compile_step({"skill": "use", "target": "villager"}, "merchant_preview")
+        self.assertEqual(action.args, {"method": "trade", "arguments": {"operation": "preview", "target": "villager"}})
+        lines = ("stdout:\nQD_TRADE_PREVIEW villager@abc123 1\n"
+                 "QD_TRADE_OFFER 1 0 12 0 minecraft:bread 6 minecraft:emerald 1\nQD_TOOLKIT_OK read offers")
+        raw = PortResult("completed", lines)
+        receipt = measured_extended(raw, "trade")
+        self.assertEqual(receipt.status, "completed")
+        self.assertEqual(receipt.data["offers"][0]["costs"], [{"itemId": "minecraft:emerald", "count": 1}])
+        self.assertFalse(receipt.data["effectsApplied"])
+        self.assertEqual(measured_extended(PortResult("completed", lines.replace("abc123 1", "abc123 2")), "trade").status, "unknown")
+        with self.assertRaises(ValueError):
+            compile_step({"skill": "use", "target": "villager", "index": 1}, "merchant_purchase")
+
+    def test_bounded_mining_and_build_forms(self):
+        with self.assertRaisesRegex(ValueError, "1..4"):
+            compile_step({"skill": "collect", "block": "coal_ore", "count": 5}, "collect_qa")
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            compile_step({"skill": "build", "material": "cobblestone", "anchors": [[0, 1, 2], [1, 1, 2]]}, "build_qa")
+
+    async def test_late_failed_walk_is_reconciled_on_original_id_without_replaying_tail(self):
+        self.body.outcome = "unknown"
+        submitted = self.sequence.submit("late_native_walk", self.steps)
+        await self.sequence.task
+        request_id = submitted["request_id"]
+        child = self.sequence.state(request_id)["outcomes"][0]["request_id"]
+        status = await self.controller().read_back(request_id)
+        self.assertEqual(self.body.queried, child)
+        self.assertEqual(status["status"], "failed")
+        self.assertEqual(status["outcomes"][0]["text"], "no_path")
+        self.assertEqual(len(self.body.calls), 1)
+        self.assertEqual(status["steps_completed"], 0)
+
+    def test_extended_input_validation_checks_times_and_workstation_fuel(self):
+        command = compile_step({"skill":"use","at":[1,2,3],"times":2},"extend_skill")
+        self.assertEqual(command.name, EXTENDED)
+        self.assertEqual(command.args["arguments"]["times"],2)
+        with self.assertRaisesRegex(ValueError, "blaze_powder"):
+            compile_step({"skill":"brew","at":[1,2,3],"input":"nether_wart","fuel":"coal",
+                          "bottle":"potion","count":1}, "brew_input")
+        prep = compile_step({"skill":"smelt","at":[1,2,3],"input":"raw_iron","fuel":"coal","count":9}, "batch_input")
+        self.assertEqual(prep.args["arguments"]["fuel_count"], 2)
+        with self.assertRaises(ValueError):
+            compile_step({"skill":"attack","target":"zombie","mode":"ranged"}, "native_attack")
+
+    def test_extended_result_requires_its_own_effect_marker(self):
+        self.assertEqual(measured_extended(PortResult("completed","ok · 2 calls")).status,"unknown")
+        applied = measured_extended(PortResult("completed","stdout:\nQD_TOOLKIT_PARTIAL six cells placed"))
+        self.assertTrue(applied.data["effectsPossible"])
+        self.assertEqual(applied.status, "failed")
+        self.assertEqual(measured_extended(
+            PortResult("completed","stdout:\nQD_TOOLKIT_OK verified\nQD_TOOLKIT_OK duplicate")).status,"unknown")
+
+    def test_blueprint_and_manual_crafting_preserve_exact_inputs(self):
+        blueprint = compile_step({"skill":"build","blueprint":"yard","at":[1,2,3],
+                                  "resolvedCells":[[1,2,3],[2,2,3]],
+                                  "cellMaterials":["stone","oak_planks"]}, "blueprint_qa")
+        self.assertEqual([cell["material"] for cell in blueprint.args["arguments"]["cells"]],
+                         ["minecraft:stone","minecraft:oak_planks"])
+        with self.assertRaises(ValueError):
+            compile_step({"skill":"build","blueprint":"yard","resolvedCells":[[1,2,3]],
+                          "cellMaterials":["stone"],"confirm":True,"skipConflicts":True}, "blueprint_invalid")
+        craft = compile_step({"skill":"craft","grid":[["coal",None],["stick"]],"count":4}, "grid_qa")
+        self.assertEqual(craft.args["arguments"]["grid"], [["minecraft:coal",False],["minecraft:stick"]])
+
+    def test_toolkit_bundle_matches_manifest_and_rejects_path_inputs(self):
+        self.assertIn("walk", METHODS)
+        for method in METHODS:
+            self.assertIn("return function(n, args)", method_source(method))
+        script = program("transfer", {"item": "minecraft:coal", "at": {"x": 4,"y": 80,"z": 1},
+                                      "count": 2, "operation": "take"})
+        self.assertIn('["operation"]="take"', script)
+        self.assertIn('["item"]="minecraft:coal"', script)
+        with self.assertRaisesRegex(ValueError, "not_registered"):
+            program("../outside", {})
+        with self.assertRaisesRegex(ValueError, "invalid_lua_toolkit_argument"):
+            program("transfer", {"{lua}": "an invalid key"})

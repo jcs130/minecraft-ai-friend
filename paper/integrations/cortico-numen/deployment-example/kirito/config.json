@@ -1,0 +1,33 @@
+{
+  "displayName": "桐人",
+  "language": "zh",
+  "timezone": "Asia/Shanghai",
+  "activeProvider": "litellm-qwen-flash",
+  "web": {
+    "host": "127.0.0.1",
+    "port": 17788
+  },
+  "tick": {
+    "intervalMinutes": 1
+  },
+  "rounds": {
+    "soft": 6,
+    "hard": 12
+  },
+  "worlds": {
+    "minecraft": {
+      "enabled": false
+    },
+    "mymc": {
+      "enabled": false
+    },
+    "mymc-lite": {
+      "enabled": false
+    },
+    "numen": {
+      "enabled": true,
+      "python": "",
+      "bridgeConfig": ""
+    }
+  }
+}
