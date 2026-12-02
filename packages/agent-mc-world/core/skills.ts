@@ -19,6 +19,7 @@ import { normalizeDimension } from './escape.ts';
 import type { PositionXYZ } from './blueprint.ts';
 import { PROBE_SLICE_CELL_CAP, SPATIAL_SLICE_AXES, type SpatialSliceAxis } from './spatial-slices.ts';
 import { parseSpatialObservation, SPATIAL_OBSERVATION_LIMITS, SPATIAL_QUERY_SCHEMA, type SpatialObserveInput } from './spatial-observation.ts';
+import { SPATIAL_RAY_BOUNDS_DOC } from './spatial-query-schema.ts';
 import { VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
 import {parseWalkRoute,WALK_ROUTE_FIELDS,type WalkRoute} from './route-contract.ts';
 import type {FireCrossing} from './fire-route.ts';
@@ -1207,6 +1208,14 @@ const ANCHOR_SCHEMA = {
 } as const;
 
 /** 注册表本体。顺序即 SKILL_NAMES 与 SKILL_DOC 的出场顺序 */
+const FIND_DIRECTION_VALUES = Object.keys(DIRECTIONS);
+const SERVER_TRAVEL_WITHIN = { lo: 1, hi: 16, def: 3 };
+const SERVER_TRAVEL_WITHIN_RANGE = `${SERVER_TRAVEL_WITHIN.lo}-${SERVER_TRAVEL_WITHIN.hi}`;
+const FOLLOW_ROUTE_RADIUS_RANGE = `${WALK_ROUTE_FIELDS.radius.minimum}-${WALK_ROUTE_FIELDS.radius.maximum}`;
+const FOLLOW_ROUTE_TIMEOUT_RANGE = `${WALK_ROUTE_FIELDS.timeoutMs.minimum}-${WALK_ROUTE_FIELDS.timeoutMs.maximum}`;
+const OBSERVE_RAY_BOUNDS = `observe.${SPATIAL_RAY_BOUNDS_DOC}。`;
+const FOLLOW_ROUTE_BOUNDS = `follow_route radius ${FOLLOW_ROUTE_RADIUS_RANGE}格 timeoutMs ${FOLLOW_ROUTE_TIMEOUT_RANGE}。`;
+
 const SKILLS: readonly SkillSpec[] = [
   {
     name:'cross_fire',
@@ -1232,8 +1241,8 @@ const SKILLS: readonly SkillSpec[] = [
       {key:'waypoints',kind:'opaque',required:true,schema:WALK_ROUTE_FIELDS.waypoints},
       {key:'avoid',kind:'opaque',schema:WALK_ROUTE_FIELDS.avoid},
       {key:'avoidBlocks',kind:'opaque',schema:WALK_ROUTE_FIELDS.avoidBlocks},
-      {key:'radius',kind:'opaque',schema:WALK_ROUTE_FIELDS.radius,doc:'到达判定半径 0.06-0.25 格（不是搜索半径）'},
-      {key:'timeoutMs',kind:'opaque',schema:WALK_ROUTE_FIELDS.timeoutMs,doc:'超时 500-120000ms'},
+      {key:'radius',kind:'opaque',schema:WALK_ROUTE_FIELDS.radius,doc:`到达判定半径 ${FOLLOW_ROUTE_RADIUS_RANGE} 格`},
+      {key:'timeoutMs',kind:'opaque',schema:WALK_ROUTE_FIELDS.timeoutMs,doc:`超时 ${FOLLOW_ROUTE_TIMEOUT_RANGE}ms`},
       {key:'dimension',kind:'string',doc:'当前维度前置条件，不符不移动'},
       {key:'dryRun',kind:'flag'},
     ],
@@ -1353,9 +1362,9 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     fields: [
       { key: 'target', kind: 'string', required: true, hint: '要找的方块或活物英文 id', doc: '当前连接的方块或实体英文 id，方块可用 log 等名称匹配；不支持 hostile/tree 类别，# 名单只用于 until；未命中不能证明区域安全' },
       {
-        key: 'direction', kind: 'enum', values: Object.keys(DIRECTIONS),
-        error: `find 的 direction 要是 ${Object.keys(DIRECTIONS).join('/')} 之一`,
-        doc: `方向限 ${Object.keys(DIRECTIONS).join('/')}，给了就边走边找;不给就站着扫`,
+        key: 'direction', kind: 'enum', values: FIND_DIRECTION_VALUES,
+        error: `find 的 direction 要是 ${FIND_DIRECTION_VALUES.join('/')} 之一`,
+        doc: `方向限 ${FIND_DIRECTION_VALUES.join('/')}，给了就边走边找;不给就站着扫`,
       },
       { key: 'distance', kind: 'int', lo: 1, hi: 1024, def: FIND_STATIC_MAX, unit: '格' },
       {
@@ -2052,7 +2061,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     fields: [
       { key: 'command', kind: 'string', required: true, schema: { type: 'string', maxLength: CHAT_LENGTH_LIMIT } },
       { key: 'at', kind: 'anchor', required: true, error: `server_travel 的 at 要 [x,y,z](${RELATIVE_HINT})` },
-      { key: 'within', kind: 'int', lo: 1, hi: 16, def: 3, doc: '抵达判定半径 1-16 格' },
+      { key: 'within', kind: 'int', ...SERVER_TRAVEL_WITHIN, doc: `抵达判定半径 ${SERVER_TRAVEL_WITHIN_RANGE} 格` },
       { key: 'dimension', kind: 'string', doc: '可选的落点维度(overworld/the_nether/the_end)；与 goto 的当前维度前置条件不同' },
     ],
   },
@@ -2149,6 +2158,9 @@ function skillSignature(skill: SkillSpec): string {
 /** 常驻目录保留字段签名；完整示例与执行条件按技能查询。 */
 export const SKILL_SIGNATURE_DOC = [
   'steps 必须是实际 JSON 数组 [{"skill":...},...]，不要 stringify 成字符串。一步一个对象,skill 写技能名。* = 该字段适用的形态必填;? = 可选或条件参数。',
+  OBSERVE_RAY_BOUNDS,
+  `find.direction: ${FIND_DIRECTION_VALUES.join('/')}；server_travel.within: ${SERVER_TRAVEL_WITHIN_RANGE}格。`,
+  FOLLOW_ROUTE_BOUNDS,
   '复杂形态、执行条件和完整示例用 mc_help {"skill":"技能名"} 查询。',
   ...SKILLS.map(skillSignature),
   SKILL_DOC_TAIL,
@@ -2229,6 +2241,7 @@ export function readSkillHelp(args: Record<string, unknown>): { text: string } |
 
 /** 试算目录只列支持的技能；完整动作说明由 mc_help 读取。 */
 export const SCOUT_SKILL_DOC = [
+  OBSERVE_RAY_BOUNDS + FOLLOW_ROUTE_BOUNDS,
   'steps 使用实际 JSON 数组，不要写成转义字符串。',
   '一步一个对象,按顺序读取真实现场并试算,不动世界。每步从当时真实位置开始，不推进假定位置或材料；needs 只判断前步试算结果，不表示前步已执行。',
   `收 ${SCOUT_SKILLS.map((s) => s.name).join(' / ')} 这几个技能,写法与参数跟 mc_do 的 steps 完全一样`,

@@ -164,7 +164,7 @@ import {
 
 import { readToolHelp } from '../src/client/tool-help.ts';
 import {
-  parsePolicy, policyNoteText, renderFightRollback, renderPolicy, renderPolicyChange,
+  isEnvironmentReflexPolicy, parsePolicy, policyNoteText, renderFightRollback, renderPolicy, renderPolicyChange,
   renderPolicyEnv, PolicyBook, type TravelPrefer,
 } from './policy.ts';
 import { markShowWindowClosed, nativeGuiPresented, type ShowTempo } from './show.ts';
@@ -2119,9 +2119,9 @@ export class MinecraftWorld implements World {
         });
       },
       reactCooldownSec: () => this.cfg.reflex.reactCooldownSec,
-      antiDrown: () => this.cfg.reflex.antiDrown,
-      emergencyDrown: () => this.cfg.reflex.emergencyDrown !== false,
-      antiLava: () => this.cfg.reflex.antiLava,
+      antiDrown: () => this.resolveReflexPolicy('antiDrown', this.cfg.reflex.antiDrown),
+      emergencyDrown: () => this.resolveReflexPolicy('emergencyDrown', this.cfg.reflex.emergencyDrown !== false),
+      antiLava: () => this.resolveReflexPolicy('antiLava', this.cfg.reflex.antiLava),
       currentTask: () => this.executor?.currentTask ?? null,
       taskHurt: (id, name) => this.executor?.onCombatHurt(id, name) ?? false,
       combatHurt: (id, name, projectile) => this.combat?.onHurtBy(id, name, projectile) ?? false,
@@ -3749,14 +3749,21 @@ export class MinecraftWorld implements World {
   protected lastFinishedTask: { at: number; kind: string; text: string; taskId?: number; steps?: TaskReport['steps'] } | null = null;
   protected readonly taskReadouts = new Map<number, NonNullable<MinecraftWorld['lastFinishedTask']>>();
 
+  protected resolveReflexPolicy(key: 'antiDrown' | 'emergencyDrown' | 'antiLava', fallback: boolean): boolean {
+    const mode = this.policy.get()[key];
+    return mode === 'default' ? fallback : mode === 'on';
+  }
+
   /** mc_policy 同步修改常驻设置，不进队列或产生任务事件；回执报告实际变更和未收下的字段。 */
   protected setPolicy(args: Record<string, unknown>): string {
     const { patch, notes } = parsePolicy(args);
     // 修改前留快照，供回执计算实际 diff。
     const before = this.policy.get();
-    if (Object.keys(patch).length > 0) {
+    const keys = Object.keys(patch);
+    if (keys.length > 0) {
       this.policy.set(patch);
-      this.bridge?.retune();
+      if (keys.some(isEnvironmentReflexPolicy)) this.reflexes?.syncPolicy();
+      if (keys.some(key => !isEnvironmentReflexPolicy(key))) this.bridge?.retune();
     }
     const head = notes.length > 0 ? `${notes.map(policyNoteText).join(';')}。` : '';
     const after = this.policy.get();
@@ -6840,7 +6847,8 @@ export class MinecraftWorld implements World {
   }
 
   protected allowPassiveWaterAscent(): boolean {
-    return (this.cfg.reflex.antiDrown || this.reflexes?.needsIdleFlotation(this.bridge?.bot) === true)
+    return (this.resolveReflexPolicy('antiDrown', this.cfg.reflex.antiDrown)
+      || this.reflexes?.needsIdleFlotation(this.bridge?.bot) === true)
       && !this.executor?.currentTask && !this.methodOwnsBody() &&
       !this.combat?.active && !this.reflexes?.envActive && !this.bodyInhibitReason &&
       Date.now() >= this.escapeHoldUntil;

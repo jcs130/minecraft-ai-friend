@@ -4,6 +4,8 @@ import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
 import { SCOUT_STEP_SCHEMA, SKILL_STEP_SCHEMA, parseScoutSteps, readSkillHelp } from '../core/skills.ts';
 import { SPATIAL_QUERY_SCHEMA, observeSpatial, parseSpatialObservation } from '../core/spatial-observation.ts';
+import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
+import { compactToolSchema } from '../src/client/context-budget.ts';
 
 describe('public collision ray contract', () => {
   it.each([SKILL_STEP_SCHEMA, SCOUT_STEP_SCHEMA])('advertises the exact parser tuple bounds', schema => {
@@ -53,5 +55,28 @@ describe('public collision ray contract', () => {
     expect(String(stepProps.direction.description)).toContain('north/south/east/west');
     expect(String(stepProps.within.description)).toContain('1-16');
     expect(String(stepProps.radius.description)).toContain('0.06-0.25');
+  });
+
+  it.each([
+    ['mc_observe', 350], ['mc_do', 350], ['mc_scout', 120],
+  ] as const)('keeps the bounds when the hosted %s drops nested descriptions', (name, parameterChars) => {
+    const declaration = MINECRAFT_TOOL_DECLS.find(tool => tool.name === name)!;
+    const { schema } = compactToolSchema(declaration, declaration.parameters, {
+      parameterChars, collapseProperties: Infinity, nestedCollapseProperties: Infinity,
+    });
+    const fields = (schema as { properties: Record<string, { description: string }> }).properties;
+    const visibleText = fields[name === 'mc_observe' ? 'rays' : 'steps'].description;
+    expect(visibleText).toContain('1..64');
+    expect(visibleText).toContain('-90..90');
+    expect(visibleText).toContain('-180..180');
+    expect(visibleText).toContain('<=64');
+    if (name === 'mc_do') {
+      expect(visibleText).toContain('north/south/east/west');
+      expect(visibleText).toContain('server_travel.within: 1-16');
+    }
+    if (name !== 'mc_observe') {
+      expect(visibleText).toContain('radius 0.06-0.25');
+      expect(visibleText).toContain('timeoutMs 500-120000');
+    }
   });
 });

@@ -62,7 +62,8 @@ export function walkOnlyPath(bot: Bot): () => void {
 
 const treadHolds = new WeakMap<object, Map<symbol, Cell>>();
 const treadControllers = new WeakMap<Bot, {
-  enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void; blocked: boolean;
+  enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void;
+  releaseWhenDisabled: () => void; blocked: boolean;
 }>();
 const WATER_STROKE_MS = 900;
 const WATER_STROKE_STALL_MS = 450;
@@ -72,6 +73,11 @@ const WATER_STROKE_RESET_DISTANCE = .4;
 /** The idle ascent could not advance. Any separate emergency owner still decides its route. */
 export function passiveWaterAscentBlocked(bot: Bot): boolean {
   return treadControllers.get(bot)?.blocked === true;
+}
+
+/** Apply a policy change without waiting for the next physics tick. */
+export function syncPassiveWaterAscent(bot: Bot): void {
+  treadControllers.get(bot)?.releaseWhenDisabled();
 }
 
 /**
@@ -194,7 +200,13 @@ export function installTreadWater(bot: Bot, enabled: () => boolean = () => false
     detachEnd(); release(); resetPath(); stalledAt = null;
     if (treadControllers.get(bot) === controller) treadControllers.delete(bot);
   };
-  const controller = {enabled, emergencyAscent, dispose, blocked: false};
+  const releaseWhenDisabled = () => {
+    if (controller.enabled()) return;
+    release();
+    stalledAt = null;
+    controller.blocked = false;
+  };
+  const controller = {enabled, emergencyAscent, dispose, releaseWhenDisabled, blocked: false};
   treadControllers.set(bot, controller);
   bot.on('path_update', onPath); bot.on('goal_reached', resetPath); bot.on('path_reset', resetPath);
   bot.on('death', resetBody); bot.on('respawn', resetBody); bot.on('forcedMove', resetBody); bot.on('physicsTick', tick);
@@ -851,12 +863,17 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
       () => { state.settled = true; },
       error => { state.settled = true; state.failed = true; state.error = error; },
     );
+    // A planner timeout can leave a nonempty native route in progress.
+    // Keep offering safe boundaries while this same goal still owns movement.
+    const followingPartial = () => state.failed && (state.error as Error).name === 'Timeout'
+      && bot.pathfinder.goal === goal && bot.pathfinder.isMoving();
     let stopped = false;
-    while (!state.settled) {
-      await Promise.race([navigation, sleep(200)]);
+    while (!state.settled || followingPartial()) {
+      if (state.settled) await sleep(200);
+      else await Promise.race([navigation, sleep(200)]);
       checkAbort(ctx);
       requireContinuity();
-      if (state.settled) break;
+      if (state.settled && !followingPartial()) break;
       let detachPause = () => {};
       try {
         await ctx.checkpoint(async () => {

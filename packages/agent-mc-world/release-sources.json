@@ -1,7 +1,7 @@
 {
   "viewer": {
     "repository": "https://github.com/jcs130/mc-visual-console",
-    "commit": "5e9405067bd1eda4a23abc06f6b70383154c9408",
+    "commit": "91414537907f7069bc99749b48f921dec0b151ce",
     "assetPack": "java-1.21.1",
     "additionalPacks": [
       "java-1.20.6",
@@ -9,8 +9,8 @@
       "java-1.21.5"
     ],
     "preset": null,
-    "artifact": "vendor/mc-visual-console-java-1.21.1-5e940506-compatible.tgz",
-    "sha256": "163b056c3e61f9197a8fa9453d5bf550fe533a607e9bea4874a5bbe651de23cf",
+    "artifact": "vendor/mc-visual-console-java-1.21.1-91414537-compatible.tgz",
+    "sha256": "f5382d491f6215dbbe93cea46d26e20b909a6fddafcee14c7c18cacfb24785a7",
     "soundPacks": [
       "java-1.21.1-sounds",
       "java-1.20.6-sounds",
@@ -29,12 +29,12 @@
       {
         "version": "1.21.11",
         "distribution": "locally prepared; excluded from the public artifact",
-        "rendererUpstreamMerge": "33992c7fc7c128914fdc003e5c019fef35b76707",
-        "treeSha256": "317620e41b3905224993521a6128cc1c6fa2ad728929efb4af80f5ca070bed74",
+        "rendererUpstreamMerge": "91414537907f7069bc99749b48f921dec0b151ce",
+        "treeSha256": "03a29510477317838df9d2afefd8ba126f767d09ac7afcea9e9288db80cc053e",
         "fileCount": 10731,
         "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "2701e5d613c9bd5699f05080010579b73acf4656bf2640ccdce29ed8473b23ef",
-        "mesherSha256": "67598e34c122a09f4736874bdeb5c6800f543a56fdc4e538604a928a6a11ed8e",
+        "browserBundleSha256": "3ba2bed0817e3fb9f3af804e586ec823268a65ea71c5e1ce4ca86874ded0d9f3",
+        "mesherSha256": "2d52da042cd85afb0002d12eb7a0f30f48112f9bf7d77298ce5ad08659b84101",
         "viewerContentSha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
         "fontManifestSha256": "8c965d846c0aa12448a113475ea566d79a73961475e93b2142ad6849cf74cf7d",
         "audioManifestSha256": "b479dbb619f07606d0cbcc7c4cf930560c3fbb518123e9ee9601de191988c6f5",
@@ -47,8 +47,8 @@
       "filesCheckedAgainstCurrentSharedAssetPacks": 28
     },
     "previousFrozenInput": {
-      "commit": "c0b9a7a6772c2f4de8c502a091af10f363bc427a",
-      "sha256": "3e2d3d9e79e496569eaa03675ba5f173be6871a4122700718e9af4adc9092916"
+      "commit": "5e9405067bd1eda4a23abc06f6b70383154c9408",
+      "sha256": "163b056c3e61f9197a8fa9453d5bf550fe533a607e9bea4874a5bbe651de23cf"
     },
     "originalAssetInput": {
       "commit": "4da993d1d96e79c7ba195ef38d49976250a621aa",
@@ -63,54 +63,119 @@
       {
         "version": "1.21.1",
         "clientJarSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
-        "browserBundleSha256": "2ed8dbaf6c3d7c7af8142295e1045be4589ac89f2fe744397316413b6b99b4e4",
-        "mesherSha256": "2d3c925683f77dc18bad734e85d192c756b0431136216fcc02d475742bef2f21",
+        "browserBundleSha256": "60b2bd9b9db208dfaf0304946eecd126b521fac82b6296fd6fc1514ea03dc0bf",
+        "mesherSha256": "659ca5ef3ec1e835df2dd8acdfb75456e5def5135b9e430c39e3c18139f24a5d",
         "buildSource": {
-          "sourceSha256": "61dd653deed86152d8ae7a110f96c253cf0150f9dec690f76cffd83eb44d1d60",
-          "sourceFiles": 423,
+          "sourceSha256": "d911f92a850ff1495c5e5482d654a30d0f33cc5364d45ac4c59152e348c12831",
+          "sourceFiles": 459,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
-        "armorTextureCount": 15
+        "armorTextureCount": 15,
+        "viewerContent": {
+          "schemaVersion": 1,
+          "manifestSha256": "74196bbd631bde37c4548508bd5a036e4283cc092f950e8015d1a53976e2bed3",
+          "particleAtlasSha256": "e7eda4d74d77d471be3e198b39fc493729b90bcdbe8451a7e7fb5eec51b4abf2",
+          "capabilities": {
+            "serverParticleProtocol": true,
+            "mapPixels": true,
+            "itemFrameMaps": true,
+            "heldMapPreview": true,
+            "mapDecorations": false
+          },
+          "nativeParticlePhysicsParityVerified": false,
+          "javaFramePixelParityVerified": false
+        },
+        "textDisplays": {
+          "schemaVersion": 1,
+          "manifestSha256": "bdc8fa642455555058c00778cd6a81ea0b0e7b27ccf6b146a29fc332c710c837",
+          "assetIndexSha1": "e5cb391af96038a8af638bf7cc7f2be44bc4b843",
+          "defaultFontSourceVerified": true,
+          "javaTextPixelParityVerified": false
+        }
       },
       {
         "version": "1.20.6",
         "clientJarSha256": "02dfd345ac1ad55692d5dbc8486ac7e4fea72cd54ac494a79cd48963048e56b2",
-        "browserBundleSha256": "e2876f225f8f0b7e87130f6861a16c92ed29c7484008ea9bc308722d5e8e23d8",
-        "mesherSha256": "60348a1993e46c943aba13a127ecdbab1210ad60441f76ca60c0b2cb40d1f263",
+        "browserBundleSha256": "76c7793315b7fd957f185a750827488931116ea9ab6f96d605a4d2097306f589",
+        "mesherSha256": "6b81b537986f9d1fe686c70fd26ee534bad55886d66af0bce65624e7bff9d39d",
         "buildSource": {
-          "sourceSha256": "61dd653deed86152d8ae7a110f96c253cf0150f9dec690f76cffd83eb44d1d60",
-          "sourceFiles": 423,
+          "sourceSha256": "d911f92a850ff1495c5e5482d654a30d0f33cc5364d45ac4c59152e348c12831",
+          "sourceFiles": 459,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
-        "armorTextureCount": 15
+        "armorTextureCount": 15,
+        "viewerContent": {
+          "schemaVersion": 1,
+          "manifestSha256": "8c71ed85c1b9e24b35ac6051af13177f0f39561853d2e2441edce1c65e15b4fa",
+          "particleAtlasSha256": "e7eda4d74d77d471be3e198b39fc493729b90bcdbe8451a7e7fb5eec51b4abf2",
+          "capabilities": {
+            "serverParticleProtocol": true,
+            "mapPixels": true,
+            "itemFrameMaps": true,
+            "heldMapPreview": true,
+            "mapDecorations": false
+          },
+          "nativeParticlePhysicsParityVerified": false,
+          "javaFramePixelParityVerified": false
+        },
+        "textDisplays": {
+          "schemaVersion": 1,
+          "manifestSha256": "7fcc5a783c1f4179b0abf3cbf0d350e07c783ca71c4a5553f54c7b2ba30ec381",
+          "assetIndexSha1": "2395c5add7c32697a5c80a29898ff5921340f92b",
+          "defaultFontSourceVerified": true,
+          "javaTextPixelParityVerified": false
+        }
       },
       {
         "version": "1.21.11",
         "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "3cf9b7f72dcf1baf316cd85a79c5599ddd03c19fded19defce584fdbec6a6551",
-        "mesherSha256": "4380630138ce835f228cc0bd2b52aecf4e62d2d7e8d32ff46c9079285ba5c926",
+        "browserBundleSha256": "ccb50032ed46429fb9042f6c59945dbea8d29579076a65c32fcd9a50a403ad6e",
+        "mesherSha256": "2d52da042cd85afb0002d12eb7a0f30f48112f9bf7d77298ce5ad08659b84101",
         "buildSource": {
-          "sourceSha256": "61dd653deed86152d8ae7a110f96c253cf0150f9dec690f76cffd83eb44d1d60",
-          "sourceFiles": 423,
+          "sourceSha256": "d911f92a850ff1495c5e5482d654a30d0f33cc5364d45ac4c59152e348c12831",
+          "sourceFiles": 459,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
-        "armorTextureCount": 17
+        "armorTextureCount": 17,
+        "viewerContent": {
+          "schemaVersion": 1,
+          "manifestSha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
+          "particleAtlasSha256": "3e91b2285cd0c3b9480bb545925e27d0d5872b8a9836de79e837968a510a78c9",
+          "capabilities": {
+            "serverParticleProtocol": true,
+            "mapPixels": true,
+            "itemFrameMaps": true,
+            "heldMapPreview": true,
+            "mapDecorations": false
+          },
+          "nativeParticlePhysicsParityVerified": false,
+          "javaFramePixelParityVerified": false
+        },
+        "textDisplays": {
+          "schemaVersion": 1,
+          "manifestSha256": "403280718d867d84b32dd4cbd1cf06c60f6fffc38b5bcfa39ec342383a5ea89c",
+          "assetIndexSha1": "a2f0558bd140ae4f8f6a48d0ea6f1dbc16a84baa",
+          "defaultFontSourceVerified": true,
+          "javaTextPixelParityVerified": false
+        }
       },
       {
         "version": "1.21.5",
         "clientJarSha256": "522672ad20b460c02c2e39b6c5035ef6a849af28eb11ab2ac7eb293d395a8c11",
-        "browserBundleSha256": "ed862185cacd8d510afa0c413a91e63aafcc76e47b33adff072c11466c19f09a",
-        "mesherSha256": "c4951379058f0b99d7851ef3f57c67070c683ad4dd678051e39a048783c47534",
+        "browserBundleSha256": "a9bcf80871dc587111fe7b65e1bf60a19443cfc0b66bd558e373cabbe8f3f2f8",
+        "mesherSha256": "c033e21c7c84209f49c11bdd99f461350692deece9b1f954ac293b4e62451580",
         "buildSource": {
-          "sourceSha256": "61dd653deed86152d8ae7a110f96c253cf0150f9dec690f76cffd83eb44d1d60",
-          "sourceFiles": 423,
+          "sourceSha256": "d911f92a850ff1495c5e5482d654a30d0f33cc5364d45ac4c59152e348c12831",
+          "sourceFiles": 459,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
-        "armorTextureCount": 15
+        "armorTextureCount": 15,
+        "viewerContent": null,
+        "textDisplays": null
       },
       {
         "version": "26.1",
@@ -152,7 +217,8 @@
       }
     ],
     "runtimeRegistryVersion": 1,
-    "missingExactMaterials": "automatic-compatible-materials-with-actual-connection-registry"
+    "missingExactMaterials": "automatic-compatible-materials-with-actual-connection-registry",
+    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-91414537/mc-visual-console-java-1.21.1-91414537-compatible.tgz"
   },
   "core": {
     "source": "core/",

@@ -1,3 +1,12 @@
+## 0.5.7-rc.160-preview.212
+
+- Share a bounded repair budget between viewer streaming and browser requests. Prioritize visible missing columns and discard stale requests across moves and reconnects.
+- Retain cave section visibility near grid boundaries with the updated renderer.
+- Apply temporary water and lava reflex controls outside the action queue, releasing only the selected reflex's inputs and hold.
+- Try a walk-only path to verified dry ground near a submerged body when the oxygen reading or swim planner cannot supply a route.
+- Keep offering safe checkpoints while a timed-out search still follows a partial route, so queued work such as a buoyant meal can happen before resuming the same destination.
+- Keep exact ray, direction, route radius and arrival bounds visible in compact tool schemas.
+
 ## 0.5.7-rc.160-preview.211
 
 - Protect common construction blocks in automatic routes and prefer routes with fewer edits. Disable automatic 1×1 towers by default.
