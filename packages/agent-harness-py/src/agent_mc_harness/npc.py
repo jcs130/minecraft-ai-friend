@@ -2135,14 +2135,14 @@ class NpcHost:
             self.last_loop_at = utcnow().isoformat()
             self.last_loop_monotonic = time.monotonic()
             self.wake.clear()
-            if self.pausing:
-                # Do not start another plan during maintenance. Wait for the
-                # current dispatched action; unknown receipts remain durable.
+            unresolved = self.journal.unresolved(identity.body_id)
+            if self.pausing and not unresolved:
+                # Do not plan during maintenance, but keep polling already
+                # dispatched original requests until their outcome is known.
                 if not any(i.state in ("active", "queued") for i in self.runtime.intents.values()):
                     return
                 await asyncio.sleep(.5)
                 continue
-            unresolved = self.journal.unresolved(identity.body_id)
             self.pending_requests = [{"requestHash": correlation_hash(action.request_id), "verb": action.name or action.verb,
                                       "status": receipt.status if (receipt := self.journal.receipt(identity.body_id, action.request_id)) else "dispatched"}
                                      for action in unresolved]

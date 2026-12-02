@@ -1,6 +1,7 @@
 ﻿param(
-    [ValidateSet('Start', 'Stop', 'Restart', 'Status', 'Watchdog', 'Backup', 'VerifyBackup', 'Mirror')]
-    [string]$Action = 'Status'
+    [ValidateSet('Start', 'Stop', 'Restart', 'Status', 'Watchdog', 'Backup', 'ScheduledBackup', 'VerifyBackup', 'Mirror')]
+    [string]$Action = 'Status',
+    [switch]$RequireHostedBackupProfile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,9 +41,11 @@ $pendingRuntimeRelocation = Join-Path $opsDir 'runtime-relocation.pending.json'
 . (Join-Path $PSScriptRoot 'ysm-services.ps1')
 . (Join-Path $PSScriptRoot 'agent-client-identity.ps1')
 . (Join-Path $PSScriptRoot 'runtime-relocation.ps1')
+. (Join-Path $PSScriptRoot 'hosted-backup.ps1')
 
 function Log([string]$message) {
-    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Action, $message
+    $label = if ($Action -eq 'ScheduledBackup') { 'Backup' } else { $Action }
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $label, $message
     Add-Content -LiteralPath $eventLog -Value $line -Encoding UTF8
     Write-Host $line
 }
@@ -909,7 +912,21 @@ function Deploy-PendingEyeMirror {
     Log "Eye mirror deployed: $targetName SHA256=$($plan.sha256)"
 }
 
-function Backup-Server {
+function Invoke-ManagedBackup {
+    $profile = Get-HostedBackupProfile
+    if (-not $profile -and $RequireHostedBackupProfile) { throw 'Scheduled backup requires its configured hosted backup profile' }
+    if (-not $profile) { Backup-Server; return }
+    $flow = [IO.File]::Open((Join-Path $opsDir 'maintenance-flow.lock'), [IO.FileMode]::Open,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+    try {
+        if ($flow.Length -lt 1) { throw 'Shared maintenance flow lock is uninitialized' }
+        $flow.Lock(0,1)
+        Assert-HostedBackupIntentAvailable (Join-Path $opsDir 'hosted-backup-intent.json')
+        Backup-Server $profile
+    } finally { $flow.Dispose() }
+}
+
+function Backup-Server($HostedProfile) {
     if(Test-Path -LiteralPath $pendingRuntimeRelocation) {
         $null=Relocation-ValidatePlan (Get-Content -LiteralPath $pendingRuntimeRelocation -Raw -Encoding UTF8 | ConvertFrom-Json)
         foreach($other in @($pendingAgentFriendDeploy,$pendingEyeMirrorDeploy,$pendingGeyserDeploy,$pendingContentDeploy,$pendingPaperCoreUpgrade,$pendingServerSettings)) {
@@ -935,6 +952,7 @@ function Backup-Server {
     }
     $wasRunning = [bool](Listener)
     $wasPaused = Test-Path -LiteralPath $pausedFile
+    $hostedBackup = $null
     if ($wasRunning) {
         # A 24/7 Agent or spectator must not block recovery points. Never
         # disconnect anyone if an unknown (human) name is present.
@@ -952,7 +970,7 @@ function Backup-Server {
             $goddessStopped = $true
             $humans = @(HumanPlayers)
             if ($humans.Count) { Log "Backup skipped: human joined during preflight: $($humans -join ', ')"; return }
-            if (((Test-Path -LiteralPath $pendingAgentFriendDeploy) -or
+            if (($HostedProfile -or (Test-Path -LiteralPath $pendingAgentFriendDeploy) -or
                  (Test-Path -LiteralPath $pendingEyeMirrorDeploy) -or
                  (Test-Path -LiteralPath $pendingContentDeploy) -or
                  (Test-Path -LiteralPath $pendingPaperCoreUpgrade) -or
@@ -961,6 +979,14 @@ function Backup-Server {
                 Log 'Backup and pending deployment skipped: dungeon run active'
                 return
             }
+            if ($HostedProfile) {
+                $gameListeners = @(Listener)
+                if ($gameListeners.Count -ne 1) { throw 'Backup requires one verified game listener' }
+                $hostedBackup = Stop-HostedBackupWork $HostedProfile $gameListeners[0].OwningProcess
+                $humans = @(HumanPlayers)
+                if ($humans.Count) { Log "Backup skipped: human joined during hosted drain: $($humans -join ', ')"; return }
+                if (Test-ContentChallengeActive $announcedContent) { Log 'Backup skipped: dungeon run became active during hosted drain'; return }
+            }
             $proceed = $true
         } finally {
             if (-not $proceed -and $announcedContent) {
@@ -968,12 +994,16 @@ function Backup-Server {
                 catch { Log "WARN scheduled cancellation notice: $_" }
             }
             if (-not $proceed -and $goddessStopped) { try { Start-Goddess } catch { Log "WARN Goddess bridge restart: $_" } }
+            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true 'aborted' }
         }
     }
-    New-Item -ItemType File -Path $pausedFile -Force | Out-Null
     $startedAgain = $false
     try {
-        if ($wasRunning) { Stop-Server }
+        New-Item -ItemType File -Path $pausedFile -Force | Out-Null
+        if ($wasRunning) {
+            if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'stopping_game' }
+            Stop-Server
+        }
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         if (Listener) { throw 'Backup requires a stopped Paper server' }
         Assert-BackupDestination
@@ -1056,14 +1086,21 @@ function Backup-Server {
             (Test-Path -LiteralPath (Join-Path $opsDir 'runtime-relocation.recovery.blocked')) -or
             (Test-Path -LiteralPath (Join-Path $opsDir 'rpg-economy-recovery.blocked')))) {
             Log 'CRITICAL: Core file rollback requires inspection; automatic startup remains paused'
+            if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'game_recovery_blocked' }
             throw 'Core file recovery incomplete; refusing automatic restart'
         } elseif ($wasRunning) {
+            if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'starting_game' }
             try { Start-Server; $startedAgain = $true }
-            catch { Log "CRITICAL: Paper restart after backup failed: $_"; throw }
+            catch {
+                Log "CRITICAL: Paper restart after backup failed: $_"
+                if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'game_restart_failed' }
+                throw
+            }
         } else { $startedAgain = $true }
         if ($startedAgain -and -not $wasPaused) {
             Remove-Item -LiteralPath $pausedFile -Force -ErrorAction SilentlyContinue
         }
+        if ($hostedBackup) { Resume-HostedBackup $hostedBackup $startedAgain }
     }
     # Retention can take minutes. Finish the verified backup and any required restart first.
     PruneReleaseSnapshots $backupRoot
@@ -1120,6 +1157,7 @@ try {
             Remove-Item -LiteralPath $pausedFile -Force -ErrorAction SilentlyContinue
         }
         'Backup' { Backup-Server }
+        'ScheduledBackup' { Invoke-ManagedBackup }
         'VerifyBackup' { Verify-LatestBackup }
         'Mirror' { Verify-LatestBackup }
         'Watchdog' {

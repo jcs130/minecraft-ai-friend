@@ -258,6 +258,7 @@ jobs:
           ./paper/ops/tests/release-snapshot-retention.test.ps1
           ./paper/ops/tests/backup-retention-policy.test.ps1
           ./paper/ops/tests/backup-resume-before-prune.test.ps1
+          ./paper/ops/tests/hosted-backup.test.ps1
   portal-release:
     runs-on: ubuntu-latest
     env:
