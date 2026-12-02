@@ -773,10 +773,10 @@ index 18d18c7ad..2f0ee4aee 100644
                  NumenPlayer body = NumenPlayer.findByUuid(server, e.getKey());
 diff --git a/numen-api/common/src/main/java/com/dwinovo/numen/api/entity/HostedActionReceipts.java b/numen-api/common/src/main/java/com/dwinovo/numen/api/entity/HostedActionReceipts.java
 new file mode 100644
-index 000000000..830f9b475
+index 000000000..1cd52a711
 --- /dev/null
 +++ b/numen-api/common/src/main/java/com/dwinovo/numen/api/entity/HostedActionReceipts.java
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,190 @@
 +package com.dwinovo.numen.api.entity;
 +
 +import com.dwinovo.numen.api.store.Atomic;
@@ -795,11 +795,27 @@ index 000000000..830f9b475
 +public final class HostedActionReceipts implements AutoCloseable {
 +    private final Path root;
 +    private final ExecutorService io=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"numen-hosted-receipts");t.setDaemon(true);return t;});
++    private final ExecutorService warm=Executors.newFixedThreadPool(2,r->{var t=new Thread(r,"numen-hosted-receipt-warmup");t.setDaemon(true);return t;});
 +    private record Active(CompletableFuture<JsonObject> result, boolean speech) {}
 +    private final Map<Path,Active> active=new HashMap<>();
-+    /** 扫描旧回执只在每具身体首次访问时做，常驻运行不能每个动作重读全部历史。 */
-+    private final Map<UUID,Set<String>> unresolved=new HashMap<>();
++    private static final class ReceiptIndex {
++        final Set<String> pending;
++        long count;
++        ReceiptIndex(Set<String> pending, long count) { this.pending=pending; this.count=count; }
++    }
++    private final Map<UUID,ReceiptIndex> unresolved=new ConcurrentHashMap<>();
++    private final Map<UUID,CompletableFuture<ReceiptIndex>> preparations=new ConcurrentHashMap<>();
 +    public HostedActionReceipts(Path root) { this.root=root; }
++    /** Start the once-per-body recovery away from the main and receipt IO threads. */
++    public String prepare(UUID body) {
++        if(unresolved.containsKey(body))return "ready";
++        var preparation=preparations.computeIfAbsent(body,key->CompletableFuture.supplyAsync(()->{
++            try{return unresolved(key,root.resolve(key.toString()));}
++            catch(java.io.IOException error){throw new CompletionException(error);}
++        },warm));
++        if(!preparation.isDone())return "receipt_recovery_pending";
++        return preparation.isCompletedExceptionally()?"receipt_recovery_unavailable":"ready";
++    }
 +    private static String digest(String text) {
 +        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8))); }
 +        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
@@ -825,16 +841,74 @@ index 000000000..830f9b475
 +        if(saved.get("state").getAsString().equals("pending"))return receipt(saved.get("id").getAsString(),"unknown","Original action has no final receipt. Inspect the body; do not replay it.");
 +        return saved.getAsJsonObject("receipt").deepCopy();
 +    }
-+    private Set<String> unresolved(UUID body,Path directory)throws java.io.IOException {
-+        var known=unresolved.get(body);if(known!=null)return known;
-+        var pending=new HashSet<String>();
-+        if(Files.isDirectory(directory))try(var files=Files.list(directory)){
-+            for(Path file:files.filter(p->p.toString().endsWith(".json")).toList()){
-+                var saved=read(file);String state=saved.get("state").getAsString();
-+                if(state.equals("pending")||state.equals("unknown"))pending.add(saved.get("id").getAsString());
-+            }
++    private Path indexPath(UUID body) { return root.resolve(".receipt-index-v1").resolve(body+".json"); }
++    private static boolean pending(JsonObject saved) {
++        String state=saved.get("state").getAsString();
++        return state.equals("pending")||state.equals("unknown");
++    }
++    private static String stamp(Path directory)throws java.io.IOException {
++        return Files.isDirectory(directory)?Files.getLastModifiedTime(directory).toString():"absent";
++    }
++    private Set<String> readIndex(UUID body, String stamp, long count)throws java.io.IOException {
++        JsonArray activeIds;
++        boolean unchanged;
++        try {
++            var index=read(indexPath(body));
++            String checksum=index.remove("checksum").getAsString();
++            if(!checksum.equals(digest(canonical(index).toString())) || index.get("schema").getAsInt()!=1
++                    || !body.toString().equals(index.get("body").getAsString()))return null;
++            unchanged=count==index.get("count").getAsLong() && stamp.equals(index.get("stamp").getAsString());
++            activeIds=index.getAsJsonArray("pending");
++        }catch(java.io.IOException|RuntimeException invalid) { return null; }
++        if(activeIds==null)return null;
++        var ids=new HashSet<String>();
++        // A valid cache may be stale, but a missing active original is not permission to act.
++        for(var item:activeIds){
++            String id=item.getAsString();
++            var current=read(path(body,id));
++            if(!id.equals(current.get("id").getAsString()))throw new java.io.IOException("Original receipt ID differs from its index");
++            if(pending(current))ids.add(id);
 +        }
-+        unresolved.put(body,pending);return pending;
++        return unchanged?ids:null;
++    }
++    private void saveIndex(UUID body,Path directory,ReceiptIndex cached) {
++        try {
++            var index=new JsonObject();
++            index.addProperty("schema",1);index.addProperty("body",body.toString());
++            index.addProperty("count",cached.count);index.addProperty("stamp",stamp(directory));
++            var ids=new JsonArray();new TreeSet<>(cached.pending).forEach(ids::add);index.add("pending",ids);
++            index.addProperty("checksum",digest(canonical(index).toString()));
++            // This cache is outside the receipt directory. If an older binary, restore,
++            // or interrupted update changes that directory, startup validates it again.
++            Atomic.write(indexPath(body),index.toString());
++        }catch(RuntimeException|java.io.IOException unavailable) {
++            // Original .json records remain authoritative, including after a cache write failure.
++        }
++    }
++    private ReceiptIndex unresolved(UUID body,Path directory)throws java.io.IOException {
++        var known=unresolved.get(body);if(known!=null)return known;
++        String directoryStamp=stamp(directory);
++        List<Path> receipts=List.of();
++        if(Files.isDirectory(directory))try(var files=Files.list(directory)){
++            receipts=files.filter(p->p.toString().endsWith(".json")).toList();
++        }
++        long count=receipts.size();
++        var ids=readIndex(body,directoryStamp,count);
++        boolean rebuilt=ids==null;
++        if(rebuilt){
++            long started=System.nanoTime();ids=new HashSet<>();
++            for(Path file:receipts){
++                if(Thread.currentThread().isInterrupted())throw new java.io.IOException("Receipt preparation interrupted");
++                var saved=read(file);
++                if(pending(saved))ids.add(saved.get("id").getAsString());
++            }
++            if(count>=1000)System.getLogger(HostedActionReceipts.class.getName()).log(System.Logger.Level.INFO,
++                    "Rebuilt hosted receipt index from {0} files in {1} ms.", count,(System.nanoTime()-started)/1_000_000L);
++        }
++        if(!directoryStamp.equals(stamp(directory)))throw new java.io.IOException("Receipt directory changed while indexing");
++        known=new ReceiptIndex(ids,count);
++        if(rebuilt)saveIndex(body,directory,known);
++        unresolved.put(body,known);return known;
 +    }
 +    public CompletableFuture<JsonObject> call(UUID body,String id,JsonObject args,Supplier<CompletableFuture<JsonObject>> action){
 +        var result=new CompletableFuture<JsonObject>();
@@ -852,7 +926,15 @@ index 000000000..830f9b475
 +                    else result.complete(persistedResult(saved));
 +                    return;
 +                }
-+                var pending=unresolved(body,file.getParent());
++                if(preparations.containsKey(body)){
++                    String recovery=prepare(body);
++                    if(!recovery.equals("ready")){
++                        var blocked=receipt(id,"blocked",recovery+": no action was dispatched; check hosted_body capabilities");
++                        blocked.addProperty("reason",recovery);blocked.addProperty("dispatched",false);
++                        result.complete(blocked);return;
++                    }
++                }
++                var index=unresolved(body,file.getParent());var pending=index.pending;
 +                if(!pending.isEmpty()){
 +                    // A live, acknowledged reservation on this server can run beside one speech.
 +                    // Anything with an unknown outcome after a crash still fences both lanes.
@@ -860,7 +942,8 @@ index 000000000..830f9b475
 +                    if(!speech||running==null||running.speech())throw new IllegalStateException("an earlier action is unresolved; query its original receipt");
 +                }
 +                var saved=new JsonObject();saved.addProperty("id",id);saved.addProperty("state","pending");saved.addProperty("signature",signature);
-+                write(file,saved);pending.add(id);active.put(file,new Active(result,speech));
++                write(file,saved);pending.add(id);index.count++;saveIndex(body,file.getParent(),index);
++                active.put(file,new Active(result,speech));
 +                CompletableFuture<JsonObject> execution;
 +                try{execution=action.get();}catch(Throwable error){execution=CompletableFuture.failedFuture(error);}
 +                execution.whenComplete((value,error)->{
@@ -870,7 +953,8 @@ index 000000000..830f9b475
 +                        if(!id.equals(finalValue.get("id").getAsString()))throw new IllegalStateException("receipt ID mismatch");
 +                        saved.addProperty("state",finalValue.get("state").getAsString());saved.add("receipt",finalValue.deepCopy());
 +                        write(file,saved);
-+                        if(!Set.of("pending","unknown").contains(finalValue.get("state").getAsString()))pending.remove(id);
++                        if(!pending(finalValue))pending.remove(id);
++                        saveIndex(body,file.getParent(),index);
 +                        result.complete(finalValue);
 +                    }catch(Throwable failure){result.completeExceptionally(failure);}finally{active.remove(file);}
 +                  });}catch(RejectedExecutionException stopping){result.completeExceptionally(stopping);}
@@ -881,7 +965,7 @@ index 000000000..830f9b475
 +    public CompletableFuture<JsonObject> result(UUID body,String id){return CompletableFuture.supplyAsync(()->{
 +        try{return persistedResult(read(path(body,id)));}catch(java.io.IOException e){throw new CompletionException(e);}
 +    },io);}
-+    @Override public void close(){io.shutdown();}
++    @Override public void close(){warm.shutdownNow();io.shutdown();}
 +}
 diff --git a/numen-api/common/src/main/java/com/dwinovo/numen/api/entity/HostedBodyControls.java b/numen-api/common/src/main/java/com/dwinovo/numen/api/entity/HostedBodyControls.java
 new file mode 100644
@@ -1353,10 +1437,10 @@ index 000000000..0d9cadcfa
 +}
 diff --git a/numen-api/common/src/main/java/com/dwinovo/numen/api/mcp/server/HostedBodyEndpoint.java b/numen-api/common/src/main/java/com/dwinovo/numen/api/mcp/server/HostedBodyEndpoint.java
 new file mode 100644
-index 000000000..ec23b7fc8
+index 000000000..7e9650f56
 --- /dev/null
 +++ b/numen-api/common/src/main/java/com/dwinovo/numen/api/mcp/server/HostedBodyEndpoint.java
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,211 @@
 +package com.dwinovo.numen.api.mcp.server;
 +
 +import com.dwinovo.numen.api.entity.*;
@@ -1425,6 +1509,7 @@ index 000000000..ec23b7fc8
 +            out.addProperty("spectatorMessages",true);
 +            out.addProperty("sampledFacts", true);
 +            out.addProperty("sampledBattlefield", true);
++            out.addProperty("receiptRecovery",journal().prepare(uuid));
 +            out.addProperty("isolatedModels",com.dwinovo.numen.api.brain.HostedModels.configured(server));
 +            for(String flag:List.of("stableIdentity","serverFence","inputTimeout","persistedReceipts"))out.addProperty(flag,true);
 +            out.add("modes",JsonParser.parseString("[\"paused\",\"numen\",\"harness\",\"manual\"]"));return out;
@@ -1459,6 +1544,8 @@ index 000000000..ec23b7fc8
 +            String id=string(args,"id"),tool=string(args,"tool");
 +            if(!List.of("lua","skill","todo","memory","guide","say").contains(tool))return CompletableFuture.failedFuture(new IllegalArgumentException("query hosted_body catalog for supported tools"));
 +            JsonObject toolArgs=args.getAsJsonObject("args");if(toolArgs==null)throw new IllegalArgumentException("args must be an object");
++            // Existing IDs are still read by call(); only unadmitted writes await recovery.
++            journal().prepare(uuid);
 +            var signature=new JsonObject();signature.addProperty("tool",tool);signature.add("args",toolArgs);
 +            return journal().call(uuid,id,signature,()->execute(uuid,args,id,tool,toolArgs));
 +        });
@@ -1812,16 +1899,20 @@ index 6e4b8bf86..2ee87e66b 100644
  }
 diff --git a/numen-api/common/src/test/java/com/dwinovo/numen/api/entity/HostedActionReceiptsTest.java b/numen-api/common/src/test/java/com/dwinovo/numen/api/entity/HostedActionReceiptsTest.java
 new file mode 100644
-index 000000000..6ade33b16
+index 000000000..beb6f048f
 --- /dev/null
 +++ b/numen-api/common/src/test/java/com/dwinovo/numen/api/entity/HostedActionReceiptsTest.java
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,206 @@
 +package com.dwinovo.numen.api.entity;
 +
 +import com.google.gson.*;
 +import org.junit.jupiter.api.Test;
 +import org.junit.jupiter.api.io.TempDir;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
 +import java.nio.file.Path;
++import java.security.MessageDigest;
++import java.util.HexFormat;
 +import java.util.UUID;
 +import java.util.concurrent.*;
 +import java.util.concurrent.atomic.AtomicInteger;
@@ -1831,6 +1922,127 @@ index 000000000..6ade33b16
 +    @TempDir Path directory;
 +    final UUID body=UUID.randomUUID();
 +    JsonObject result(String id){return JsonParser.parseString("{\"id\":\""+id+"\",\"state\":\"completed\",\"message\":\"observed\"}").getAsJsonObject();}
++    Path index(){return directory.resolve(".receipt-index-v1").resolve(body+".json");}
++    Path file(String id)throws Exception {
++        var digest=MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
++        return directory.resolve(body.toString()).resolve(HexFormat.of().formatHex(digest)+".json");
++    }
++    JsonObject read(Path path)throws Exception {return JsonParser.parseString(Files.readString(path)).getAsJsonObject();}
++    String preparing(HostedActionReceipts journal)throws Exception {
++        return (String)journal.getClass().getMethod("prepare",UUID.class).invoke(journal,body);
++    }
++    String waitForRecovery(HostedActionReceipts journal)throws Exception {
++        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
++        String state;
++        while((state=preparing(journal)).equals("receipt_recovery_pending")){
++            assertTrue(System.nanoTime()<until,"fixture never finished preparing");Thread.sleep(10);
++        }
++        return state;
++    }
++    @Test void indexIsSavedBeforeAnActionAndPendingRemainsFencedAcrossRestart()throws Exception {
++        String id="request-reserved";var args=new JsonObject();var started=new CountDownLatch(1);
++        try(var journal=new HostedActionReceipts(directory)){
++            journal.call(body,id,args,()->{started.countDown();return new CompletableFuture<>();});
++            assertTrue(started.await(5,TimeUnit.SECONDS));
++            assertEquals(id,read(index()).getAsJsonArray("pending").get(0).getAsString());
++        }
++        try(var reopened=new HostedActionReceipts(directory)){
++            assertEquals("unknown",reopened.result(body,id).get(5,TimeUnit.SECONDS).get("state").getAsString());
++            assertThrows(ExecutionException.class,()->reopened.call(body,"request-next",args,
++                    ()->{fail("unknown write lost its fence");return new CompletableFuture<>();}).get(5,TimeUnit.SECONDS));
++        }
++    }
++    @Test void anOlderWriterAddsAReceiptOutsideTheIndex()throws Exception {
++        var args=new JsonObject();
++        try(var journal=new HostedActionReceipts(directory)){
++            journal.call(body,"request-indexed",args,()->CompletableFuture.completedFuture(result("request-indexed")))
++                    .get(5,TimeUnit.SECONDS);
++        }
++        var oldFile=file("request-old-writer");var oldStamp=Files.getLastModifiedTime(oldFile.getParent());
++        Files.writeString(oldFile,"{\"id\":\"request-old-writer\",\"state\":\"pending\"}");
++        Files.setLastModifiedTime(oldFile.getParent(),oldStamp);
++        try(var reopened=new HostedActionReceipts(directory)){
++            assertThrows(ExecutionException.class,()->reopened.call(body,"request-next",args,
++                    ()->{fail("legacy pending write lost its fence");return new CompletableFuture<>();}).get(5,TimeUnit.SECONDS));
++            assertEquals(2,read(index()).get("count").getAsInt());
++            assertEquals("unknown",reopened.result(body,"request-old-writer").get(5,TimeUnit.SECONDS).get("state").getAsString());
++        }
++    }
++    @Test void corruptCacheRebuildsAndKeepsDurableUnknown()throws Exception {
++        String id="request-existing";var args=new JsonObject();var started=new CountDownLatch(1);
++        try(var journal=new HostedActionReceipts(directory)){
++            journal.call(body,id,args,()->{started.countDown();return new CompletableFuture<>();});
++            assertTrue(started.await(5,TimeUnit.SECONDS));
++        }
++        var stale=read(index());stale.add("pending",new JsonArray());Files.writeString(index(),stale.toString());
++        try(var reopened=new HostedActionReceipts(directory)){
++            assertThrows(ExecutionException.class,()->reopened.call(body,"request-next",args,
++                    ()->{fail("corrupt cache lost the durable fence");return new CompletableFuture<>();}).get(5,TimeUnit.SECONDS));
++            assertEquals(id,read(index()).getAsJsonArray("pending").get(0).getAsString());
++        }
++    }
++    @Test void aTerminalReceiptWrittenBeforeItsCacheUpdateDoesNotRemainBlocked()throws Exception {
++        String id="request-crash";var args=new JsonObject();var started=new CountDownLatch(1);
++        try(var journal=new HostedActionReceipts(directory)){
++            journal.call(body,id,args,()->{started.countDown();return new CompletableFuture<>();});
++            assertTrue(started.await(5,TimeUnit.SECONDS));
++        }
++        var file=file(id);var oldStamp=Files.getLastModifiedTime(file.getParent());
++        var terminal=read(file);terminal.addProperty("state","completed");terminal.add("receipt",result(id));
++        Files.writeString(file,terminal.toString());Files.setLastModifiedTime(file.getParent(),oldStamp);
++        try(var reopened=new HostedActionReceipts(directory)){
++            assertEquals("completed",reopened.result(body,id).get(5,TimeUnit.SECONDS).get("state").getAsString());
++            assertEquals("completed",reopened.call(body,"request-next",args,
++                    ()->CompletableFuture.completedFuture(result("request-next"))).get(5,TimeUnit.SECONDS).get("state").getAsString());
++            assertTrue(read(index()).getAsJsonArray("pending").isEmpty());
++        }
++    }
++    @Test void warmingRefusesNewActionsWithoutBlockingOriginalReadback()throws Exception {
++        var args=new JsonObject();var started=new CountDownLatch(2);var release=new CountDownLatch(1);
++        try(var initial=new HostedActionReceipts(directory)){
++            initial.call(body,"request-history",args,()->CompletableFuture.completedFuture(result("request-history")))
++                    .get(5,TimeUnit.SECONDS);
++        }
++        try(var reopened=new HostedActionReceipts(directory)){
++            var f=reopened.getClass().getDeclaredField("warm");f.setAccessible(true);
++            var executor=(ExecutorService)f.get(reopened);
++            Runnable park=()->{started.countDown();try{release.await();}catch(InterruptedException stop){Thread.currentThread().interrupt();}};
++            executor.execute(park);executor.execute(park);
++            assertTrue(started.await(5,TimeUnit.SECONDS));
++            try{
++                assertEquals("receipt_recovery_pending",preparing(reopened));
++                assertEquals("completed",reopened.result(body,"request-history").get(1,TimeUnit.SECONDS).get("state").getAsString());
++                var duplicate=reopened.call(body,"request-history",args,
++                        ()->{fail("historical write ran again");return new CompletableFuture<>();}).get(1,TimeUnit.SECONDS);
++                assertEquals("completed",duplicate.get("state").getAsString());
++                var blocked=reopened.call(body,"request-new",args,
++                        ()->{fail("new write ran during recovery");return new CompletableFuture<>();}).get(1,TimeUnit.SECONDS);
++                assertEquals("receipt_recovery_pending",blocked.get("reason").getAsString());
++                assertFalse(blocked.get("dispatched").getAsBoolean());
++                assertFalse(Files.exists(file("request-new")));
++            }finally{release.countDown();}
++            assertEquals("ready",waitForRecovery(reopened));
++            var finished=reopened.call(body,"request-new",args,()->CompletableFuture.completedFuture(result("request-new")))
++                    .get(5,TimeUnit.SECONDS);
++            assertEquals("completed",finished.get("state").getAsString());
++        }
++    }
++    @Test void aReservedIndexWithMissingOriginalFailsClosed()throws Exception {
++        String id="request-missing-native";var args=new JsonObject();var started=new CountDownLatch(1);
++        try(var journal=new HostedActionReceipts(directory)){
++            journal.call(body,id,args,()->{started.countDown();return new CompletableFuture<>();});
++            assertTrue(started.await(5,TimeUnit.SECONDS));
++        }
++        Files.delete(file(id)); // Simulate a mismatched restore or lost original file.
++        try(var reopened=new HostedActionReceipts(directory)){
++            assertEquals("receipt_recovery_unavailable",waitForRecovery(reopened));
++            var blocked=reopened.call(body,"request-new",args,
++                    ()->{fail("a missing original is not a terminal outcome");return new CompletableFuture<>();}).get(5,TimeUnit.SECONDS);
++            assertFalse(blocked.get("dispatched").getAsBoolean());
++            assertFalse(Files.exists(file("request-new")));
++            assertThrows(ExecutionException.class,()->reopened.result(body,id).get(5,TimeUnit.SECONDS));
++        }
++    }
 +    @Test void lateCompletionAfterShutdownIsUnconfirmedAndRemainsUnknownOnDisk()throws Exception {
 +        var accepted=new CountDownLatch(1);var action=new CompletableFuture<JsonObject>();
 +        var journal=new HostedActionReceipts(directory);
