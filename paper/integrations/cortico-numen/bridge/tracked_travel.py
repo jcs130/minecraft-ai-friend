@@ -1,6 +1,7 @@
 """Bridge a fenced Cortico action to its own durable server travel receipt."""
 from __future__ import annotations
 
+from unicodedata import normalize
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from agent_mc_harness.models import ActionReceipt, BodyAction
@@ -40,10 +41,11 @@ def tracked_command(body_id: str, action: BodyAction) -> BodyAction:
 def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> ActionReceipt:
     server_id = server_request_id(body_id, action)
     target = travel_target(action)
+    canonical_target = normalize("NFKC", target or "").lower()
     rows = [
         row for row in _records(_stdout(native.text), "MC_TRAVEL_REQUEST")
         if row.get("requestId") == server_id
-        and (isinstance(row.get("target"), str) and row["target"].casefold() == (target or "").casefold()
+        and (isinstance(row.get("target"), str) and row["target"] == canonical_target
              or row.get("target") is None and row.get("status") == "unknown")
         and isinstance(row.get("reason"), str)
     ]
