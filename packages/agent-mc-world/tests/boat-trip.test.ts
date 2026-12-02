@@ -2,7 +2,7 @@ import { it, expect } from 'vitest';
 import { MethodRunner, type MethodRun } from '../core/method-runner.ts';
 import { prepareWorkRoutine } from '../core/work-routines.ts';
 
-async function trip(options:{occupied?:boolean;blocked?:boolean;ambiguous?:boolean;shoreUnknown?:boolean;pickup?:boolean;changed?:boolean;queue?:'now'}={}){
+async function trip(options:{occupied?:boolean;blocked?:boolean;ambiguous?:boolean;spawnName?:string;shoreUnknown?:boolean;pickup?:boolean;changed?:boolean;queue?:'now'}={}){
  let p={x:.5,y:64,z:.5},vehicle:any=null,count=1,tick=0,generation=1;
  const entities:any={},calls:any[]=[],queues:unknown[]=[];
  const state=()=>({sampledAt:new Date(++tick).toISOString(),connectionGeneration:generation,combatActive:false,
@@ -16,7 +16,7 @@ async function trip(options:{occupied?:boolean;blocked?:boolean;ambiguous?:boole
    const at=(args.args as number[][])[0]!;return {value:options.shoreUnknown?null:{name:at[1]<64?'stone':'air',boundingBox:at[1]<64?'block':'empty'}};
   }
   const step=(args.steps as any[])[0];calls.push(step);queues.push(args.queue);let done=true;
-  if(step.skill==='use'){count--;entities[9]={id:9,name:'boat',position:{x:1.5,y:64,z:.5},isValid:true};
+  if(step.skill==='use'){count--;entities[9]={id:9,name:options.spawnName??'boat',position:{x:1.5,y:64,z:.5},isValid:true};
    if(options.ambiguous)entities[10]={...entities[9],id:10};}
   else if(step.recover){done=!options.occupied;if(done)delete entities[9];}
   else if(step.skill==='pickup'){if(options.pickup!==false)count++;}
@@ -49,6 +49,10 @@ it('does not choose an arbitrary boat when placement identity is ambiguous',asyn
  const r=await trip({ambiguous:true});expect(r.end.result).toMatchObject({goalCompleted:false,reason:'new_boat_unconfirmed_do_not_repeat_placement'});
  expect(r.calls).toHaveLength(1);
 });
+it.each(['chest_boat','spruce_boat'])('does not adopt a nearby %s as the newly placed oak boat',async spawnName=>{
+ const r=await trip({spawnName});expect(r.end.result).toMatchObject({goalCompleted:false,reason:'new_boat_unconfirmed_do_not_repeat_placement'});
+ expect(r.calls).toHaveLength(1);
+});
 it('cannot report a successful trip when the empty boat disappeared but the item did not arrive',async()=>{
  const r=await trip({pickup:false});expect(r.end.result).toMatchObject({goalCompleted:false,recovered:false,reason:'boat_pickup_unconfirmed'});
 });
@@ -61,4 +65,47 @@ it('requires an unambiguous starting boat and a real boat item',()=>{
  expect(()=>prepareWorkRoutine('boat_trip',base)).toThrow();
  expect(()=>prepareWorkRoutine('boat_trip',{...base,placeAt:[0,64,0],entityId:9})).toThrow();
  expect(()=>prepareWorkRoutine('boat_trip',{...base,entityId:9,item:'oak_chest_boat'})).toThrow();
+});
+it.each(['receipt','step','unrelated','read-failure'])('handles %s evidence while placing a spruce boat', async source => {
+ let p = { x: .5, y: 64, z: .5 }, vehicle: any = null, count = 1, tick = 0;
+ const calls: any[] = [];
+ const state = () => ({ sampledAt: new Date(++tick).toISOString(), connectionGeneration: 1, combatActive: false,
+   snapshot: { position: { ...p }, dimension: 'overworld', health: 20, invSynced: true, inventory: [{ name: 'spruce_boat', count }], vehicle: vehicle ? structuredClone(vehicle) : null },
+   movement: { onGround: !vehicle, vehicleAttached: !!vehicle } });
+ let finish!: (r: MethodRun) => void; const ended = new Promise<MethodRun>(r => finish = r);
+ const runner = new MethodRunner({ onFinish: finish, nativeMethods: ['read', 'blockAt'], call: async (method, args) => {
+   if (method === 'state') return state();
+   if (method === 'mineflayer') {
+     if (args.name === 'read') throw new Error(source === 'read-failure' ? 'scope revoked' : 'JSON数据超过24000字符');
+     const at = (args.args as number[][])[0]!;
+     return { value: { name: at[1] < 64 ? 'stone' : 'air', boundingBox: at[1] < 64 ? 'block' : 'empty' } };
+   }
+   const step = (args.steps as any[])[0]; calls.push(step);
+   let receipt = 'native operation confirmed', steps: object[] = [];
+   if (step.skill === 'use') {
+     count--;
+     const placed = '云杉船使用后读到新船在 (1, 64, 0),entityId=1728436;包里 1 → 0 条';
+     if (source === 'receipt') receipt = placed;
+     if (source === 'step') steps = [{ skill: 'use', outcome: 'ok', detail: { text: placed } }];
+     if (source === 'unrelated') receipt = '附近有实体 entityId=1728436;未确认这是刚放的船';
+   }
+   else if (step.off) { vehicle = null; }
+   else if (step.to) { p = { x: step.to[0] + .5, y: 64, z: step.to[2] + .5 }; vehicle.position = { ...p }; }
+   else if (step.skill === 'ride') { vehicle = { entityId: step.entityId, name: 'spruce_boat', position: { ...p } }; }
+   else if (step.skill === 'goto') { p = { x: step.at[0] + .5, y: step.at[1], z: step.at[2] + .5 }; }
+   return { accepted: true, done: true, taskId: calls.length, state: state(), receipt, steps };
+ } });
+ runner.start(prepareWorkRoutine('boat_trip', { dimension: 'overworld', item: 'spruce_boat', placeAt: [1, 64, 0], waypoints: [[5, 64, 0]], shore: [6, 64, 0], recoverAtEnd: false }));
+ const end = await ended;
+ if (source === 'read-failure') {
+   expect(end.status).toBe('failed');
+   expect(end.error).toContain('scope revoked');
+   expect(calls).toHaveLength(0);
+   return;
+ }
+ expect(end.status).toBe('completed');
+ if (source === 'unrelated') {
+   expect(end.result).toMatchObject({ goalCompleted: false, reason: 'new_boat_unconfirmed_do_not_repeat_placement' });
+   expect(calls).toHaveLength(1);
+ } else expect(end.result).toMatchObject({ goalCompleted: true, entityId: 1728436 });
 });

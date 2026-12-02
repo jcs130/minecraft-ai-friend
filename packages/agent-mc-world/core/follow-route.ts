@@ -1,6 +1,7 @@
 import type {Bot} from 'mineflayer';
 import {Vec3} from 'vec3';
 import {normalizeDimension} from './escape.ts';
+import {worldDimensionOf} from './world-scope.ts';
 import {SkillBlocked,checkAbort,sleep,type SkillContext} from './skill-context.ts';
 import {groundInputSequence} from './skills-control.ts';
 import type {WalkRoute} from './route-contract.ts';
@@ -37,7 +38,7 @@ export async function followRoute(bot:Bot,call:WalkRoute,ctx:SkillContext):Promi
  checkAbort(ctx);
  const start=bot.entity?.position?.clone();
  if(!start)throw new SkillBlocked('尚未进入世界');
- if(call.dimension&&normalizeDimension(call.dimension)!==normalizeDimension(bot.game.dimension))throw new SkillBlocked('路线dimension与当前维度不符');
+ if(call.dimension&&normalizeDimension(call.dimension)!==worldDimensionOf(bot))throw new SkillBlocked(`路线dimension(${call.dimension})与当前世界(${worldDimensionOf(bot)})不符`);
  const points=call.waypoints.map(p=>new Vec3(...p.at));
  let length=0,previous=start;
  for(const p of points){

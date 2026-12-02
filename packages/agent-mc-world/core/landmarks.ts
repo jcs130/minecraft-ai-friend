@@ -209,6 +209,7 @@ function parseMark(
   raw: unknown,
   where: string,
   noDimension: string[],
+  defaultDimension = 'minecraft:overworld',
 ): Omit<MinecraftMark, 'at'> | { error: string } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { error: `${where}要一个 {name, pos, kind} 对象` };
@@ -236,7 +237,7 @@ function parseMark(
   if (!dimensionGiven) noDimension.push(name.trim());
   return {
     name: name.trim(),
-    dimension: dimensionGiven ? normalizeDimension(dimension as string) : 'minecraft:overworld',
+    dimension: dimensionGiven ? normalizeDimension(dimension as string) : normalizeDimension(defaultDimension),
     pos: [Math.floor(pos[0] as number), Math.floor(pos[1] as number), Math.floor(pos[2] as number)],
     kind: kind as MapKind,
     note: text === '' ? null : text,
@@ -249,7 +250,7 @@ function parseMark(
  * `{}` = 查询;`{set}`(单条或数组=批量装载)/ `{drop}` / `{rename}` 各是一次语义写。
  * 一次只受理一件事 —— 与 mc_goal 同一条规矩。
  */
-export function parseMap(args: Record<string, unknown>): MapOp | { error: string } {
+export function parseMap(args: Record<string, unknown>, defaultDimension = 'minecraft:overworld'): MapOp | { error: string } {
   const given = (['set', 'drop', 'rename'] as const).filter((k) => args[k] !== undefined && args[k] !== null);
   if (given.length === 0) return { kind: 'query' };
   if (given.length > 1) {
@@ -273,8 +274,9 @@ export function parseMap(args: Record<string, unknown>): MapOp | { error: string
   if (raw.length === 0) return { error: 'set 给的是空数组,没有可登记的东西' };
   const marks: Array<Omit<MinecraftMark, 'at'>> = [];
   const noDimension: string[] = [];
+  const resolvedDefault = normalizeDimension(defaultDimension);
   for (let i = 0; i < raw.length; i++) {
-    const one = parseMark(raw[i], raw.length > 1 ? `第 ${i + 1} 条` : 'set ', noDimension);
+    const one = parseMark(raw[i], raw.length > 1 ? `第 ${i + 1} 条` : 'set ', noDimension, resolvedDefault);
     if ('error' in one) return one;
     marks.push(one);
   }
@@ -282,8 +284,9 @@ export function parseMap(args: Record<string, unknown>): MapOp | { error: string
   if (dup !== undefined) return { error: `这一批里「${dup}」出现了两次;一个名字只能有一处` };
   // 缺维度的那几条一句话说完:批量装载 20 条就刷 20 行提醒等于没提醒
   const notes = noDimension.length > 0
-    ? [`${noDimension.length} 条没写 dimension(${noDimension.join('、')}),按主世界记的;`
-      + '在下界/末地的那几处要重记一次并写明 dimension。']
+    ? [resolvedDefault === 'minecraft:overworld'
+      ? `${noDimension.length} 条没写 dimension(${noDimension.join('、')}),按主世界记的;在下界/末地的那几处要重记一次并写明 dimension。`
+      : `${noDimension.length} 条没写 dimension(${noDimension.join('、')}),按当前世界 ${resolvedDefault} 记的;在其他世界/维度的那几处要重记一次并写明 dimension。`]
     : [];
   return { kind: 'set', marks, notes };
 }

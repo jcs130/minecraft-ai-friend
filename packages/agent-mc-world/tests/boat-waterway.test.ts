@@ -1,11 +1,12 @@
+import '../core/dependency-patches.ts';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { rideDrive, useBoat, skillRide } from '../core/skills-interact.ts';
+import { recoverBoat } from '../core/boat-recovery.ts';
 import { methodHarness } from './method-harness.ts';
 import {createRequire} from 'node:module';
 import pathfinder from 'mineflayer-pathfinder';
-import '../core/dependency-patches.ts';
 
 afterEach(() => vi.useRealTimers());
 
@@ -40,7 +41,92 @@ it.each([true,false])('uses the native passenger acknowledgement before driving 
   }finally{h.close();}
 });
 
-it.each(['one', 'none', 'ambiguous', 'removed'] as const)('reports a newly observed boat identity without substituting an old boat: %s', async mode => {
+it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, driving, dismount and recovery through the Java %s codec', async version => {
+  vi.useFakeTimers();
+  const h = methodHarness(version), bot = h.bot as unknown as Bot;
+  const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
+  const protocol = req('minecraft-protocol');
+  const session = { state: 'play', version };
+  const outgoing = protocol.createSerializer({ ...session, isServer: false });
+  const serverReader = protocol.createDeserializer({ ...session, isServer: true });
+  const incoming = protocol.createSerializer({ ...session, isServer: true });
+  const botReader = protocol.createDeserializer({ ...session, isServer: false });
+  const read = (name: string, params: object) => {
+    const packet = botReader.parsePacketBuffer(incoming.createPacketBuffer({ name, params })).data;
+    bot._client.emit(packet.name, packet.params);
+  };
+  const self = bot.entity;
+  const boatName = version === '1.21.11' ? 'spruce_boat' : 'boat';
+  const boatId = 9;
+  const item = { name: 'spruce_boat', count: 1, type: bot.registry.itemsByName.spruce_boat.id };
+  const ctx = { aborted: () => false } as never;
+  Object.assign(bot, { supportFeature: bot.registry.supportFeature, unequip: async () => {}, lookAt: async () => {},
+    waitForTicks: async () => {}, getControlState: (key: string) => h.keys[key] });
+  req('mineflayer/lib/plugins/entities.js')(bot);
+  bot.entity = self;
+  bot.entities[self.id] = self;
+  Object.assign(bot.game, { minY: -64, height: 384 });
+  Object.assign(bot.world, { getBlockStateId: (at: Vec3) => bot.blockAt(at)!.stateId, getColumn: () => ({}), raycast: () => null });
+  bot.inventory.items = (() => item.count ? [item] : []) as never;
+  pathfinder.pathfinder(bot);
+  const writes: { name: string; params: Record<string, any> }[] = [];
+  bot._client.write = ((name: string, params: object) => {
+    const packet = serverReader.parsePacketBuffer(outgoing.createPacketBuffer({ name, params })).data;
+    writes.push(packet);
+    if (packet.name === 'use_entity' && packet.params.target === boatId && packet.params.mouse === 0) {
+      read('set_passengers', { entityId: boatId, passengers: [self.id] });
+      bot.physicsEnabled = false;
+    }
+    if ((packet.name === 'player_input' && packet.params.inputs.shift)
+      || (packet.name === 'steer_vehicle' && packet.params.jump === 2)) {
+      read('set_passengers', { entityId: boatId, passengers: [] });
+    }
+    if ((packet.name === 'use_entity' && packet.params.target === boatId && packet.params.mouse === 1)
+      || (packet.name === 'attack' && packet.params.entityId === boatId)) {
+      read('entity_destroy', { entityIds: [boatId] });
+      item.count++;
+    }
+  }) as never;
+  async function settle(stage: string, promise: Promise<string>) {
+    let ready = false;
+    const outcome = promise.catch(err => err as Error).finally(() => { ready = true; });
+    for (let elapsed = 0; elapsed < 5000 && !ready; elapsed += 100) await vi.advanceTimersByTimeAsync(100);
+    if (!ready) throw new Error(`${stage} did not settle in the protocol fixture`);
+    const result = await outcome;
+    if (result instanceof Error) throw result;
+    return result;
+  }
+  try {
+    const placed = await settle('placement', useBoat(bot, { x: 1, y: 64, z: 0 }, item.name, '云杉木船', async () => {
+      item.count--;
+      read('spawn_entity', { entityId: boatId, objectUUID: '00000000-0000-0000-0000-000000000009',
+        type: bot.registry.entitiesByName[boatName].id, x: 1.5, y: 64, z: .5,
+        velocity: { x: 0, y: 0, z: 0 }, pitch: 0, yaw: 0, headPitch: 0, objectData: 0 });
+    }));
+    expect(placed).toContain('entityId=9');
+    expect(bot.entities[boatId].name).toBe(boatName);
+    await settle('boarding', skillRide(bot, { skill: 'ride', target: 'boat', entityId: boatId }, ctx));
+    expect(bot.vehicle).toBe(bot.entities[boatId]);
+    await settle('driving', rideDrive(bot, ctx, { x: 8, y: 64, z: 0 }));
+    const moved = writes.filter(packet => packet.name === 'vehicle_move');
+    expect(moved.at(-1)?.params.x).toBeGreaterThan(6);
+    if (version === '1.21.11') expect(writes.find(packet => packet.name === 'look')?.params.flags).toMatchObject({ onGround: false });
+    await settle('dismount', skillRide(bot, { skill: 'ride', off: true }, ctx));
+    expect(bot.vehicle).toBeFalsy();
+    if (version === '1.21.11') {
+      expect(writes.filter(packet => packet.name === 'player_input').map(packet => [packet.params.inputs.shift, packet.params.inputs.jump]))
+        .toEqual([[true, false], [false, false]]);
+    }
+    bot.entity.position.set(bot.entities[boatId].position.x - 1, 64, .5);
+    bot.entity.onGround = true;
+    const recovered = await settle('recovery', recoverBoat(bot, boatId, ctx));
+    expect(recovered).toContain('1');
+    expect(bot.entities[boatId]).toBeUndefined();
+    expect(item.count).toBe(1);
+  } finally { h.close(); }
+});
+
+it.each(['one', 'none', 'ambiguous', 'removed', 'other-wood', 'chest'] as const)('reports a newly observed boat identity without substituting an unrelated boat: %s', async mode => {
   vi.useFakeTimers(); const h = methodHarness('1.21.1');
   let count = 1;
   const boat = (id: number) => ({ id, name: 'boat', isValid: true, position: new Vec3(1.5, 64, .5) });
@@ -50,7 +136,8 @@ it.each(['one', 'none', 'ambiguous', 'removed'] as const)('reports a newly obser
   try {
     const result = useBoat(h.bot as unknown as Bot, { x: 1, y: 64, z: 0 }, 'spruce_boat', '云杉木船', async () => {
       count = 0;
-      if (mode !== 'none') Object.assign(h.bot.entities, { 9: { ...boat(9), isValid: mode !== 'removed' } });
+      const name = mode === 'other-wood' ? 'oak_boat' : mode === 'chest' ? 'chest_boat' : 'boat';
+      if (mode !== 'none') Object.assign(h.bot.entities, { 9: { ...boat(9), name, isValid: mode !== 'removed' } });
       if (mode === 'ambiguous') Object.assign(h.bot.entities, { 10: boat(10) });
     });
     await vi.advanceTimersByTimeAsync(1000);
@@ -64,6 +151,27 @@ it.each(['one', 'none', 'ambiguous', 'removed'] as const)('reports a newly obser
       expect(text).not.toContain('"entityId":');
     }
     expect(text).not.toContain('entityId=8');
+  } finally { h.close(); }
+});
+
+it('refuses an apparent arrival that the server corrects during settlement', async () => {
+  vi.useFakeTimers();
+  const h = methodHarness('1.21.11'), bot = h.bot as unknown as Bot;
+  const vehicle = { id: 9, name: 'spruce_boat', position: new Vec3(.5, 64, .5), width: 1.4, height: .6 };
+  bot.physicsEnabled = false;
+  Object.assign(bot, { vehicle });
+  let corrected = false;
+  bot._client.write = ((name: string, data: { x: number }) => {
+    if (name !== 'vehicle_move' || corrected || data.x < 6) return;
+    corrected = true;
+    setTimeout(() => bot._client.emit('vehicle_move', { x: .5, y: 64, z: .5 }), 100);
+  }) as never;
+  try {
+    const riding = rideDrive(bot, { aborted: () => false } as never, { x: 8, y: 64, z: 0 }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await riding).toMatchObject({ message: expect.stringContaining('尚未确认抵达') });
+    expect(bot.vehicle).toBe(vehicle);
+    expect(bot._client.listenerCount('vehicle_move')).toBe(0);
   } finally { h.close(); }
 });
 

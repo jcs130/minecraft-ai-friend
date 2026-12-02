@@ -11,7 +11,7 @@ import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-sc
 import { operationInventory } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
-import { readWorldIdentity, worldScopedRealm } from './world-scope.ts';
+import { readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
 import { installServerChatPolicy } from './server-profiles.ts';
 import { fatalDamageText, observeMobDeaths, ownKillCredit } from './mob-death.ts';
 import { projectWorldDecisionFacts } from './world-decision-facts.ts';
@@ -605,6 +605,7 @@ export class MinecraftWorld implements World {
       stacks:read?.occupied.length ?? null,freeSlots:read?.freeSlots ?? null};
   }
   protected spatialRealm: string | null = null;
+  protected spatialWorldKey: string | null = null;
   protected lastTickTime: number | null = null;
   protected lastLowHealthAt = 0;
   protected lastAutoEatAttemptAt = 0;
@@ -3871,13 +3872,14 @@ export class MinecraftWorld implements World {
    * 断线时允许登记，但不能核验世界或计算方向；此入口不执行移动。
    */
   protected setMap(args: Record<string, unknown>): string {
-    const op = parseMap(args);
-    if ('error' in op) return `[mc_map 失败] ${op.error}`;
     const bot = this.bridge?.bot;
+    const currentWorldDim = bot ? worldDimensionOf(bot) : 'minecraft:overworld';
+    const op = parseMap(args, currentWorldDim);
+    if ('error' in op) return `[mc_map 失败] ${op.error}`;
     const me = bot?.entity?.position ?? null;
     return applyMap(this.markTable(), op, {
       at: Date.now(),
-      dimension: bot ? normalizeDimension(bot.game?.dimension) : null,
+      dimension: bot ? currentWorldDim : null,
       me: me ? { x: me.x, y: me.y, z: me.z } : null,
       peek: bot ? this.blockPeek(bot) : null,
       clock: (ms) => nowIso(this.timezone, new Date(ms)).slice(11, 19),
@@ -3958,7 +3960,7 @@ export class MinecraftWorld implements World {
       mark: (name) => {
         const hit = this.marks().list.find((m) => m.name === name);
         if (!hit) return null;
-        const verdict = checkMark(hit, peek, normalizeDimension(bot.game?.dimension));
+        const verdict = checkMark(hit, peek, worldDimensionOf(bot));
         return {
           name: hit.name, kind: hit.kind, dimension: hit.dimension, pos: hit.pos,
           verdict: verdict.verdict, found: verdict.found,
@@ -3992,7 +3994,7 @@ export class MinecraftWorld implements World {
    */
   protected markDesk(): MarkDesk {
     // 一份回执一个视图:表在这一刻取一次,同一张单里的几句话不会各说各的
-    const dimension = normalizeDimension(this.bridge?.bot?.game?.dimension);
+    const dimension = worldDimensionOf(this.bridge?.bot);
     const list = this.markTable().list
       .filter((m) => normalizeDimension(m.dimension) === dimension);
     return {
@@ -4014,14 +4016,14 @@ export class MinecraftWorld implements World {
    */
   protected markLookup(): MarkLookup {
     const list = this.markTable().list;
-    const dimension = normalizeDimension(this.bridge?.bot?.game?.dimension);
+    const dimension = worldDimensionOf(this.bridge?.bot);
     return (name) => {
       const want = name.trim().toLowerCase();
       const hit = list.find((m) => m.name.trim().toLowerCase() === want);
       if (!hit) return null;
       if (normalizeDimension(hit.dimension) !== dimension) {
         return {
-          error: `mc_map 的「${hit.name}」在${zhDimension(hit.dimension)},当前在${zhDimension(dimension)};先明确穿门`,
+          error: `mc_map 的「${hit.name}」在 ${zhDimension(hit.dimension)}（${normalizeDimension(hit.dimension)}）,当前在 ${dimension};不同世界/维度坐标不通用，先明确穿门或传送`,
         };
       }
       return [hit.pos[0], hit.pos[1], hit.pos[2]];
@@ -4107,7 +4109,7 @@ export class MinecraftWorld implements World {
       this.marks().list,
       p,
       false,
-      normalizeDimension(dimension ?? this.bridge?.bot?.game?.dimension),
+      dimension === undefined ? worldDimensionOf(this.bridge?.bot) : normalizeDimension(dimension),
     );
   }
 
@@ -5408,6 +5410,7 @@ export class MinecraftWorld implements World {
 
     // 重连后的世界可能整个换了(重生点、另一台服务器):快照基线作废
     this.spatialRealm = this.realmKey();
+    this.spatialWorldKey = readWorldIdentity(bot).key;
     this.snapshotAnchorPending = true;
     this.setPersonalSpawn(undefined, '重连,等待核实', { announce: false });
     this.hydratePersonalSpawn();
@@ -5787,12 +5790,12 @@ export class MinecraftWorld implements World {
     if (!bot || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     const dim = bot.game?.dimension ? normalizeDimension(bot.game.dimension) : '';
     const scope = this.realmKey();
+    const toWorld = readWorldIdentity(bot).key;
     const worldChanged = this.spatialRealm !== null && this.spatialRealm !== undefined && this.spatialRealm !== scope;
     const typeChanged = !!dim && this.lastDimension !== null && this.lastDimension !== undefined && dim !== this.lastDimension;
     if (worldChanged || typeChanged) {
       const from = this.lastDimension ?? dim;
-      const fromWorld = this.lastReported?.world?.key ?? null;
-      const toWorld = readWorldIdentity(bot).key;
+      const fromWorld = this.spatialWorldKey ?? this.lastReported?.world?.key ?? null;
       this.requestFactsCache = null;
       this.lastReported = null;
       this.carriedInventory = undefined;
@@ -5808,6 +5811,7 @@ export class MinecraftWorld implements World {
       this.gameChat?.reset();
       this.serverQueries.reset('世界身份已改变，旧查询结果未知');
       this.spatialRealm = scope;
+      this.spatialWorldKey = toWorld;
       this.lastDimension = dim || null;
       this.syncRealm();
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;
@@ -5816,7 +5820,7 @@ export class MinecraftWorld implements World {
       this.reflexes?.start();
       this.noteWorldSwitch(false);
       this.emit('minecraft.event', worldChanged
-        ? `[Minecraft] 世界已切换到「${toWorld ?? '身份未核实'}」（维度类型 ${dim || '未知'}）。旧坐标和附近读数需要重新观察。${cancelled ?? ''}`
+        ? `[Minecraft] 世界已切换：${fromWorld ? `从「${fromWorld}」` : ''}切换到「${toWorld ?? '身份未核实'}」（维度类型 ${dim || '未知'}）。不同世界坐标不通用，旧世界坐标与附近读数不能直接步行前往，需要重新观察或传回原世界。${cancelled ?? ''}`
         : `[Minecraft] 从${zhDimension(from)}进入了${zhDimension(dim)}。${cancelled ? `${cancelled}。` : ''}`, true,
       { meta: { worldTransition: { from: fromWorld, to: toWorld, dimensionType: dim || null } } });
       this.resyncSpectatorForDimension(dim);
@@ -7602,7 +7606,7 @@ export class MinecraftWorld implements World {
       // 确认的落脚格同时用于排序和传送;未知区块保留原锚坐标。
       landingAt: (t) => {
         if (typeof bot.blockAt !== 'function'
-          || normalizeDimension(bot.game?.dimension) !== normalizeDimension(t.dimension)) return null;
+          || worldDimensionOf(bot) !== normalizeDimension(t.dimension)) return null;
         const read: BlockReader = (x, y, z) => {
           const b = bot.blockAt(new Vec3(x, y, z));
           return b ? { name: b.name, solid: b.boundingBox === 'block' } : null;

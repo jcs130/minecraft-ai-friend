@@ -25,6 +25,7 @@ import { entitySnapshot } from './entity-snapshot.ts';
 import { signTextSnapshot } from './sign-read.ts';
 import { flightState } from './flight.ts';
 import { bodyInWater } from './terrain.ts';
+import { sendDismount } from './skills-interact.ts';
 
 const nativeCalls = new AsyncLocalStorage<() => void>();
 const guarded = new WeakSet<object>();
@@ -372,7 +373,7 @@ export class MineflayerMethod {
       case 'dismount': {
         if(args.length)throw new Error('dismount 不接收参数');
         if(!(bot as Bot & {vehicle?:unknown}).vehicle)return {mounted:false,position:bot.entity.position};
-        bot.dismount();
+        await sendDismount(bot);
         const until=Date.now()+3000;
         while((bot as Bot & {vehicle?:unknown}).vehicle && Date.now()<until){checkAbort(ctx!);await sleep(50);}
         if((bot as Bot & {vehicle?:unknown}).vehicle)throw new Error('下车未确认');
