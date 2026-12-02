@@ -107,7 +107,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'surface' }
   | { skill: 'flight'; at: Anchor; land?: boolean; dryRun?: boolean }
   | { skill: 'land' }
-  | { skill: 'cleanup'; dryRun?: boolean }
+  | { skill: 'cleanup'; dryRun?: boolean; tower?: { base: [number, number, number]; height: number } }
   | { skill: 'collect'; block: string; count: number; buried?: boolean; mature?: boolean; tool?: string }
   | { skill: 'harvest'; block: string; at: Anchor; replant?: boolean; tool?: string }
   | { skill: 'fish'; at?: Anchor }
@@ -1397,8 +1397,26 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   { name: 'land', doc: '{"skill":"land"}  从飞行悬停位置下降到下方已加载的安全地面，恢复普通地面动作。', fields: [] },
   { name: 'cleanup',
     doc: `{"skill":"cleanup","dryRun":true} 检查本连接确认由自己临时放置、尚未收尾的垫脚，给出坐标和保留原因。
-{"skill":"cleanup"} 从当前安全站位尝试拆除这些垫脚；不走路、不搭新块、不拆永久建筑。实体脚下、承重/依附、液体邻接、卸载或重连后无法确认来源的方块均保留。拆除与捡回分开回报；未全部清理不算工地收尾完成。`,
-    fields: [{ key: 'dryRun', kind: 'flag' }] },
+{"skill":"cleanup"} 从当前安全站位尝试拆除这些垫脚；不走路、不搭新块、不拆永久建筑。实体脚下、承重/依附、液体邻接、卸载或重连后无法确认来源的方块均保留。拆除与捡回分开回报；未全部清理不算工地收尾完成。
+仅拆已确认自建的独立竹脚手架柱：tower:{base:[x,y,z],height:2}。先落地避开柱脚，拆除后复读整柱。`,
+    parse: (c, at) => {
+      if (c.tower === undefined) return { step: { skill: 'cleanup', ...(c.dryRun === true ? { dryRun: true } : {}) } };
+      const tower = c.tower as { base?: unknown; height?: unknown } | null;
+      if (!tower || typeof tower !== 'object' || Array.isArray(tower)
+        || Object.keys(tower).some(key => key !== 'base' && key !== 'height')
+        || !Array.isArray(tower.base) || tower.base.length !== 3
+        || !tower.base.every(n => Number.isInteger(n) && Math.abs(n) <= 30_000_000)
+        || typeof tower.height !== 'number' || !Number.isInteger(tower.height) || tower.height < 2 || tower.height > 20) {
+        return { error: `${at} cleanup.tower 需要绝对整数坐标 base:[x,y,z] 与 2–20 格 height` };
+      }
+      return { step: { skill: 'cleanup', tower: { base: tower.base as [number, number, number], height: tower.height },
+        ...(c.dryRun === true ? { dryRun: true } : {}) } };
+    },
+    fields: [{ key: 'dryRun', kind: 'flag' }, { key: 'tower', kind: 'opaque',
+      schema: { type: 'object', additionalProperties: false, required: ['base', 'height'], properties: {
+        base: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
+        height: { type: 'integer', minimum: 2, maximum: 20 },
+      } } }] },
   {
     name: 'collect', target: getResourceActionContract('block'),
     doc: `{"skill":"collect","block":"oak_log","count":3}  采集方块,只挖看得见的——埋在石头里的看不见,得先挖开或者找暴露的。

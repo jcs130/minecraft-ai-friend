@@ -36,7 +36,6 @@ import type { MinecraftLog } from './log.ts';
 import { DEFAULT_BLUEPRINT_MC_VERSION, setBlueprintMcVersion } from './blueprint-registry.ts';
 import { DIG_UNCONFIRMED_EVENT, installMineflayerFixes, installOffsetShapes, installPathfinderToolSelection } from './mineflayer-fixes.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
-import { CHEST_BLOCKS } from './chests.ts';
 import { installNavigationBareHand } from './hand-interaction.ts';
 import { installDoorWaypointRepair, groundPathIssueOf } from './path-waypoints.ts';
 import {
@@ -48,9 +47,9 @@ import {
   type BlockProtectionPort, type ProtectReply, NearbyProtectionBackoff, holdUnverifiedPathAction,
   selectHeldPathAction, protectionCheck, protectInDeclaredRegions, type ProtectAction, type ProtectCell, type ProtectStatus,
 } from './protection-port.ts';
-import { isSpawnAnchorBlock } from './policy.ts';
 import { assessScaffoldMaterials } from './scaffold-material.ts';
 import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
+import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo } from './terrain.ts';
 import { walkOnlyPath } from './travel.ts';
@@ -173,6 +172,10 @@ export interface BridgeOptions {
   movementCosts?: () => { placeCost: number; digCost: number };
   jumpMode?: () => import('./policy.ts').JumpMode;
   fallMode?: () => import('./navigation-fall.ts').FallMode;
+  /** Protect player-built architectural blocks from automatic pathfinder breaking (default true). */
+  protectBuiltBlocks?: () => boolean;
+  /** Allow automatic 1x1 vertical pillaring in pathfinder (default false). */
+  allow1by1towers?: () => boolean;
   /** 当前执行器任务号，供异步物理刻异常与决策链关联。 */
   taskId?: () => number | null;
   /** 本服务端拒绝过的方块持久缓存；无目录时只保存在本次连接。 */
@@ -1134,7 +1137,7 @@ export class Bridge {
     installPathfinderToolSelection(bot, log);
     const movements = new Movements(bot);
     movements.canDig = true;
-    movements.allow1by1towers = true;
+    movements.allow1by1towers = this.opts.allow1by1towers?.() === true;
     this.applyTuning(bot, movements);
     this.liveMovements = movements;
     bot.pathfinder.setMovements(movements);
@@ -1189,35 +1192,11 @@ export class Bridge {
       movements.blocksCantBreak.add(portal.id);
     }
 
-    // 寻路不得挖穿容器、工作站及下列功能方块；取出或拆除须走 take/collect。
-    // 上游默认保护名单只有 chest，需在此补齐。
-    const blocksByName = bot.registry.blocksByName as Record<string, { id: number } | undefined>;
-    for (const name of [
-      ...CHEST_BLOCKS,
-      'furnace', 'blast_furnace', 'smoker', 'crafting_table',
-      'bookshelf', 'enchanting_table', 'cake',
-      'brewing_stand', 'lectern', 'smithing_table',
-      'anvil', 'chipped_anvil', 'damaged_anvil',
-      'beacon', 'cauldron', 'water_cauldron', 'lava_cauldron', 'powder_snow_cauldron',
-    ]) {
-      const b = blocksByName[name];
-      if (b) movements.blocksCantBreak.add(b.id);
-    }
-
-    /** 启用开门并禁止挖门；状态通行判据由 pathfinder-perf 的 applyDoorState 提供。 */
+    // Common protection also covers the same fixtures when surface checks the roof.
     movements.canOpenDoors = true;
-    for (const name of Object.keys(blocksByName)) {
-      if (!name.endsWith('_door') && !name.endsWith('_fence_gate')) continue;
-      const b = blocksByName[name];
-      if (b) movements.blocksCantBreak.add(b.id);
-    }
-
-    // 床与 respawn_anchor 禁止被寻路挖穿；显式拆除仍走执行器确认路径。
-    for (const name of Object.keys(blocksByName)) {
-      if (!isSpawnAnchorBlock(name)) continue;
-      const b = blocksByName[name];
-      if (b) movements.blocksCantBreak.add(b.id);
-    }
+    applyBuiltBlockProtection(bot, movements, this.opts.protectBuiltBlocks?.() !== false);
+    const scaffolding = bot.registry.blocksByName.scaffolding;
+    if (scaffolding) movements.climbables.add(scaffolding.id);
 
     const wanted = this.opts.scaffoldBlocks?.();
     if (wanted) {
@@ -1356,7 +1335,7 @@ export class Bridge {
       if (!['style', 'dig', 'walk'].includes(profile)) continue;
       const m = new Movements(bot);
       m.canDig = profile !== 'walk';
-      m.allow1by1towers = profile === 'style';
+      m.allow1by1towers = profile === 'style' && this.opts.allow1by1towers?.() === true;
       this.applyTuning(bot, m);
       if (profile !== 'style') m.scafoldingBlocks = [];
       const capabilities = { maxDropDown: m.maxDropDown, fall: navigationFallBudget(bot), allowParkour: m.allowParkour, jumpMode: this.opts.jumpMode?.() ?? 'gap',
