@@ -79,7 +79,7 @@ export interface ReflexOptions {
    * 反应冷却);false = 会话进不了场(关着/冷却/环境自保),退回反射的降级行为。
    */
   taskHurt?: (attackerId: number, name: string) => boolean;
-  combatHurt?: (attackerId: number, name: string) => boolean;
+  combatHurt?: (attackerId: number, name: string, projectile?: boolean) => boolean;
   /** World 日志;不给就不记 */
   diag?: MinecraftLog;
 }
@@ -1794,7 +1794,7 @@ export class Reflexes {
     // 保留为 combat.enabled 关掉时的降级行为)
     if (this.opts.taskHurt?.(actor.id, actor.name)) return;
     const retaliate = this.opts.fightBack() && !inPlayerRound(bot, attacker);
-    if (retaliate && this.opts.combatHurt?.(actor.id, actor.name)) return;
+    if (retaliate && this.opts.combatHurt?.(actor.id, actor.name, evidence.projectile)) return;
     const bleedingOut = (bot.health ?? 20) < this.opts.fleeHealth();
     if (!retaliate && !bleedingOut) return;
     // Identity is not visibility or reachability: the degraded melee loop never

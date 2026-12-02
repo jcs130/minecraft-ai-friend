@@ -42,6 +42,7 @@ import {
 import { HOSTILE, bestWeapon, dropOwnedGoal, meleeCooldownMs, releaseBody, setOwnedGoal } from './executor.ts';
 import { inPlayerRound } from './sparring.ts';
 import { weaponScore } from './melee.ts';
+import { isRangedWeaponName } from './weapon-capabilities.ts';
 import { createDefensiveWeaponSelector } from './defensive-weapon.ts';
 import { combatLoadout } from './combat-loadout.ts';
 import { equipHandConfirmed } from './equipment.ts';
@@ -68,6 +69,11 @@ import {
 } from './ranged.ts';
 
 const { goals } = pathfinderPkg;
+
+/** Player-held weapons that count as armed attacks for automatic retaliation (swords, axes, trident, mace, bow, crossbow). */
+function isPlayerCombatWeapon(name: string | null | undefined): boolean {
+  return Boolean(name) && (weaponScore(name!) >= 30 || isRangedWeaponName(name!));
+}
 
 /** 眼高;距离全部从这里量 */
 const EYE = 1.62;
@@ -662,7 +668,7 @@ export class CombatSession {
    * 反射层受击时转进来。返回 true = 会话或逃生任务处理(反射不再自己抡);
    * false = 会话进不了场(关着/冷却/环境自保中),退回反射的降级行为。
    */
-  onHurtBy(attackerId: number, name: string): boolean {
+  onHurtBy(attackerId: number, name: string, projectile = false): boolean {
     const t = this.opts.tuning();
     if (!t.enabled) return false;
     const current = this.opts.getBot();
@@ -689,20 +695,21 @@ export class CombatSession {
       this.beginRetreat('flee'); return true;
     }
     if (this.opts.taskFighting?.()) return true;
+    const isPlayerAttacker = current.entities[attackerId]?.type === 'player';
     if (this.opts.taskEquipping?.()) {
-      this.provoked.add(attackerId);
+      if (!isPlayerAttacker) this.provoked.add(attackerId);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-equip',
         msg: '换装仍等待装备回执，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEating?.()) {
-      this.provoked.add(attackerId);
+      if (!isPlayerAttacker) this.provoked.add(attackerId);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-eat',
         msg: '进食仍持有主手，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEscaping?.()) {
-      this.provoked.add(attackerId);
+      if (!isPlayerAttacker) this.provoked.add(attackerId);
       const bot = this.opts.getBot();
       if (bot && (bot.health ?? 20) < t.fleeHealth) this.opts.onLowHealth?.(bot);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-escape',
@@ -728,6 +735,24 @@ export class CombatSession {
       this.beginRetreat('no-fight');
       return true;
     }
+    const attacker = bot?.entities[attackerId];
+    if (bot && attacker?.isValid && attacker.position && attacker.type === 'player') {
+      const attackerHeld = (attacker as { heldItem?: { name?: string }; equipment?: Array<{ name?: string } | null> }).heldItem?.name
+        ?? attacker.equipment?.[0]?.name ?? null;
+      const attackerArmed = projectile || isPlayerCombatWeapon(attackerHeld);
+      if (!attackerArmed && (bot.health ?? 20) >= t.fleeHealth) {
+        const who = attacker.username ?? zhEntity(name);
+        const how = attackerHeld ? `拿着${zhName(attackerHeld)}` : '空手';
+        this.opts.emit(`玩家${who}${how}打了我一下(生命 ${Math.ceil(bot.health ?? 0)}/20)，未自动拔剑反击。`, true, true);
+        this.opts.diag?.write({
+          lane: 'combat',
+          event: 'player-unarmed-tap-deferred',
+          msg: `玩家${who}${how}触碰且血量安全，未自动拔剑反击`,
+          data: { attackerId, who, attackerHeld, botHeld: bot.heldItem?.name ?? null, health: bot.health },
+        });
+        return true;
+      }
+    }
     if (bot?.entity && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) {
       this.bot = bot;
       this.provoked.add(attackerId);
@@ -739,7 +764,6 @@ export class CombatSession {
     // A hit can arrive through a wall or after the attacker leaves the loaded
     // entity table. Starting a fight with no visible target just holds the body
     // for three seconds, then resumes the task into the next hit indefinitely.
-    const attacker = bot?.entities[attackerId];
     if (!bot || !attacker?.isValid || !attacker.position || !canSeeEntity(bot, attacker)) {
       if (!bot) return false;
       this.bot = bot;
@@ -782,12 +806,12 @@ export class CombatSession {
     if (t.fight === 'off') return;
     if (!t.arena && Date.now() < this.cooldownUntil) return;
     const bot = this.opts.getBot();
-    if (!this.alive(bot)) return;
+    if (!this.alive(bot)) { this.provoked.clear(); return; }
     // armed 模式仅在背包有可用近战武器或远程武器就绪时主动进场。
     if (t.fight === 'armed' && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) return;
     this.bot = bot;
     const foes = this.scan(bot, t);
-    const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && !NO_FIGHT.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
+    const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && f.ent.type !== 'player' && !NO_FIGHT.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
     if (near) {
       if (near.name === 'piglin') this.provoked.add(near.id);
       this.engage(near.name, false);
@@ -2475,7 +2499,10 @@ export class CombatSession {
 
   /** mc_stop:收手 + 撤退(原地站住等于送死)。返回给工具回执的一句话 */
   requestStop(): string | null {
-    if (this.state === 'idle') return null;
+    if (this.state === 'idle') {
+      this.provoked.clear();
+      return null;
+    }
     if (this.bot && this.bodyEnded(this.bot)) { this.end('death'); return null; }
     if (this.state === 'retreating') return '正在撤了';
     this.beginRetreat('mc_stop');
