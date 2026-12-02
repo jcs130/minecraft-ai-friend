@@ -37,12 +37,13 @@ export type CombatEffectObservation = {
   contextKey: string; revision: string; observedAt: string;
   damage: number; healing: number; resourceSpent: number;
 };
+type ExecutionDiagnostic = { code?: string; reason?: string; failedStep?: { index: number; skill: string } };
 export type OperationExperience = {
   schema: 'agent-mc-experience/v1'; id: string; scopeKey: string; run: string; requestId: string;
   at: string; updatedAt: string; kind: 'decision' | 'operation'; tool: string; operations: string[];
   inputHash: string; actionHash?: string; parameters: Record<string,unknown>[]; attribution: OperationAttribution; decision: OperationDecision | null;
   before: OperationObservation | null; after: OperationObservation | null;
-  execution: (Pick<ExecutionReceipt, 'kind' | 'id' | 'phase' | 'terminal'> & { code?: string; reason?: string }) | null;
+  execution: (Pick<ExecutionReceipt, 'kind' | 'id' | 'phase' | 'terminal'> & ExecutionDiagnostic) | null;
   dispatch: 'pending' | 'returned' | 'rejected' | 'unknown'; elapsedMs: number | null;
   goalVerified: false;
   combatEffect?: CombatEffectObservation;
@@ -56,17 +57,20 @@ function cleanDiagText(value: unknown, max: number): string | undefined {
   return line ? line.slice(0, max) : undefined;
 }
 /** Extract bounded failure code/reason from terminal receipt evidence without assuming host fields. */
-export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): { code?: string; reason?: string } {
+export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): ExecutionDiagnostic {
+  if (!receipt?.terminal || receipt.phase === 'completed') return {};
   const ev = receipt?.evidence;
   if (!ev || typeof ev !== 'object') return {};
   const steps = Array.isArray(ev.steps) ? ev.steps : [];
   const failing = [...steps].reverse().find(s => s && typeof s === 'object'
-    && typeof (s as { outcome?: unknown }).outcome === 'string'
-    && !['ok', 'skipped'].includes(String((s as { outcome?: unknown }).outcome))) as Record<string, unknown> | undefined;
-  const code = cleanDiagText(ev.code ?? failing?.code, 64);
-  const rawReason = ev.reason ?? ev.why ?? ev.message ?? failing?.why ?? failing?.reason;
-  const reason = cleanDiagText(rawReason, 160);
-  return { ...(code ? { code } : {}), ...(reason ? { reason } : {}) };
+    && ['fail', 'partial', 'blocked', 'failed'].includes(s.outcome)) as Record<string, unknown> | undefined;
+  const code = cleanDiagText(failing?.code, 64) ?? cleanDiagText(ev.code, 64);
+  const reason = cleanDiagText(failing?.why ?? failing?.reason, 160)
+    ?? cleanDiagText(ev.reason ?? ev.why ?? ev.message, 160);
+  const failedStep = failing && typeof failing.step === 'number' && Number.isSafeInteger(failing.step) && failing.step > 0
+    && typeof failing.skill === 'string' && /^[a-z_]{1,40}$/u.test(failing.skill)
+    ? { index: failing.step, skill: failing.skill } : undefined;
+  return { ...(code ? { code } : {}), ...(reason ? { reason } : {}), ...(failedStep ? { failedStep } : {}) };
 }
 export function operationStepEffects(receipt?: ExecutionReceipt): NonNullable<OperationExperience['stepEffects']> {
   const steps = receipt?.evidence?.steps;

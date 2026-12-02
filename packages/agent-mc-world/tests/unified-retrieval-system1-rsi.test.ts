@@ -84,6 +84,21 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
     expect(degraded.degradedReason).toContain('503');
   });
 
+  it('reranks a full cold shortlist within a ten-input embedding limit and reuses document vectors', async () => {
+    const docs = Array.from({ length: 12 }, (_, i) => ({ id: `limited-${i}`, title: `Travel option ${i}`, text: 'boat travel' }));
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (input.length > 10) return new Response('Too many inputs', { status: 400 });
+      return Response.json({ data: input.map((_, index) => ({ index, embedding: [1, 0] })) });
+    });
+    const options = { embeddings: { endpoint: 'http://127.0.0.1:8000/v1/embeddings', model: 'limited-fixture' }, fetchImpl: fetchMock };
+    const cold = await rankHybridDocumentsAsync(docs, 'boat travel', options);
+    const warm = await rankHybridDocumentsAsync(docs, 'boat travel', options);
+    expect(cold.mode).toBe('hybrid-semantic');
+    expect(warm).toEqual(cold);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([10, 1]);
+  });
+
   it('recalls exact skill contracts and tool specs by natural-language query', async () => {
     const repairHelp = readSkillHelp({ query: '修理附魔装备耐久', limit: 3 });
     expect('text' in repairHelp && repairHelp.text).toContain('"skill":"anvil"');
@@ -313,7 +328,12 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       const h = book.begin(scope, 'run-2', `h-${idx}`, 'mc_do', { steps: [{ skill: 'harvest', block: 'wheat', at: [...coords] }] }, obs);
       book.finish(scope, h.id, { text: 'accepted', failed: false, execution: { kind: 'task', id: `h:${idx}`, phase: 'accepted', terminal: false, goalCompleted: false } }, obs, 10);
       book.terminal(scope, h.id, { kind: 'task', id: `h:${idx}`, phase: 'blocked', terminal: true, goalCompleted: false,
-        evidence: { steps: [{ step: 1, skill: 'harvest', outcome: 'blocked', why: `(${coords.join(', ')}) 掉落物没捡到`, observedEffect: { schema: 'agent-mc-observed-effect/v1', coverage: 'client-visible-only', status: 'changed', changed: { position: false } } }] } }, obs);
+        evidence: { reason: 'Task stopped', steps: [
+          { step: 1, skill: 'harvest', outcome: 'fail', code: 'pickup-missed',
+            why: `${idx === 1 ? `(${coords.join(', ')})` : `［${coords.join('，')}］`} 掉落物没捡到` },
+          { step: 2, skill: 'goto', outcome: 'cut', why: 'Not run after harvest failed' },
+        ] } }, obs);
+      expect(book.get(scope, h.id).execution).toMatchObject({ code: 'pickup-missed', failedStep: { index: 1, skill: 'harvest' } });
     }
 
     const distiller = new RsiDistiller(memDir);

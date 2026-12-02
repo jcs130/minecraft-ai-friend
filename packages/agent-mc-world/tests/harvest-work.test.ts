@@ -23,7 +23,7 @@ function rig() {
     block.position = new Vec3(x,y,z);cells.set(`${x},${y},${z}`,block);
   };
   set(1,64,0,'wheat',{age:7}); set(1,63,0,'farmland');
-  const bot = {registry,entity:{position:new Vec3(0.5,64,0.5)},
+  const bot = {registry,entity:{position:new Vec3(0.5,64,0.5)},canSeeBlock:()=>true,
     inventory:{items:() => seeds ? [{name:'wheat_seeds',count:seeds}] : []},
     // Real Mineflayer blockAt calls Vec3.floored; plain coordinate objects are not accepted.
     blockAt:(at:Vec3) => {const cell=at.floored();return cells.get(`${cell.x},${cell.y},${cell.z}`) ?? null;}} as unknown as Bot;
@@ -60,6 +60,15 @@ describe('single executor harvest transaction',()=>{
     const r=rig();calls.collect.mockImplementation(async()=>{r.set(1,64,0,'air');throw new SkillBlocked('掉落未确认',[],'server');});
     await expect(skillHarvest(r.bot,r.call,r.ctx)).rejects.toThrow(/掉落未确认.*已补种/);
     expect(calls.use).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds replanting after native location correction, even if harvest removed the crop',async()=>{
+    const r=rig();calls.collect.mockImplementation(async()=>{
+      r.set(1,64,0,'air');
+      throw new SkillBlocked('封包改变位置',[],'local','navigation-location-changed');
+    });
+    await expect(skillHarvest(r.bot,r.call,r.ctx)).rejects.toMatchObject({code:'navigation-location-changed'});
+    expect(calls.use).not.toHaveBeenCalled();
   });
 
   it('does not replant over another player’s replacement block or write after cancellation',async()=>{

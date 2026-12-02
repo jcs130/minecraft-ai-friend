@@ -24,8 +24,8 @@ function normalizeFailureCause(execution: NonNullable<OperationExperience['execu
   if (!raw) return { key: 'generic', label: null };
   // Strip specific block coordinates and numeric counts so repeated blockers at different locations cluster together.
   const clusterText = raw
-    .replace(/\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)/g, '(XYZ)')
-    .replace(/\d+(?:\.\d+)?/g, 'N')
+    .replace(/[([（［]\s*[+-]?\d+(?:\.\d+)?\s*[,，]\s*[+-]?\d+(?:\.\d+)?\s*[,，]\s*[+-]?\d+(?:\.\d+)?\s*[)\]）］]/g, '(XYZ)')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, 'N')
     .slice(0, 96);
   const label = raw.slice(0, 90);
   return { key: `${execution.code ?? ''}:${clusterText}`, label };
@@ -34,8 +34,10 @@ function normalizeFailureCause(execution: NonNullable<OperationExperience['execu
 function failureSignature(row: OperationExperience) {
   const execution = row.execution;
   if (!execution?.terminal || !['blocked', 'partial', 'failed'].includes(execution.phase)) return null;
-  const hesitant = row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
-  const skill = hesitant?.skill ?? row.operations.at(-1);
+  const failedStep = execution.failedStep;
+  const hesitant = failedStep ? row.stepEffects?.find(sample => sample.step === failedStep.index)
+    : row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
+  const skill = failedStep?.skill ?? hesitant?.skill ?? row.operations.at(-1);
   if (!skill || !/^[a-z_]{1,40}$/u.test(skill)) return null;
   const rawDim = row.before?.dimension?.trim() || row.after?.dimension?.trim();
   const dimension = rawDim ? normalizeDimension(rawDim) : null;
@@ -44,9 +46,8 @@ function failureSignature(row: OperationExperience) {
   const cause = normalizeFailureCause(execution);
   const key = experienceHash([execution.kind, row.tool, skill, phase, dimension, cause.key]);
   const legacyKeys = cause.key === 'generic'
-    ? [dimension, dimension?.startsWith('minecraft:') ? dimension.slice('minecraft:'.length) : null]
-        .filter((d, i, a): d is string | null => d !== undefined && a.indexOf(d) === i)
-        .flatMap(dim => ['unchanged', 'unavailable'].map(obs => experienceHash([execution.kind, row.tool, skill, phase, dim, obs])))
+    ? (dimension?.startsWith('minecraft:') ? [dimension, dimension.slice('minecraft:'.length)] : [dimension])
+        .flatMap(dim => ['unchanged', 'unknown', 'unavailable'].map(obs => experienceHash([execution.kind, row.tool, skill, phase, dim, obs])))
     : [];
   return { key, legacyKeys, skill, dimension, phase, observed, causeLabel: cause.label, identity: `${row.run}:${execution.kind}:${execution.id}` };
 }
@@ -188,20 +189,7 @@ export class RsiDistiller {
         const candidates = matches.entries as Array<{ id: string; summary: string; tags: string[] }>;
         if (candidates.length > 0) {
           const ranked = rankHybridDocuments(
-            candidates.map(c => {
-              let fullText = c.summary;
-              try {
-                const got = this.book.execute({ action: 'get', id: c.id }, context).entry as { content?: string } | undefined;
-                if (got?.content) fullText = `${c.summary}\n${got.content}`;
-              } catch { /* fallback to summary */ }
-              return {
-                id: c.id,
-                title: c.summary,
-                text: fullText,
-                tags: c.tags,
-                raw: c,
-              };
-            }),
+            candidates.map(c => ({ id: c.id, title: c.summary, text: c.summary, tags: c.tags, raw: c })),
             clean,
             { limit: 1 },
           );

@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.213
+
+- Explain exact harvest occlusion and use a bounded second approach to collect visible drops missed by near arrival.
+- Describe two-dimensional travel as horizontal routing when the supplied elevation was a guess.
+- Attribute repeated failure lessons to the native failing step and preserve concrete causes without duplicating generic templates.
+- Keep external embedding requests within a ten-input budget, including the query.
+
 ## 0.5.7-rc.160-preview.212
 
 - Share a bounded repair budget between viewer streaming and browser requests. Prioritize visible missing columns and discard stale requests across moves and reconnects.
