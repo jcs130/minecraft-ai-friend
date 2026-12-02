@@ -28,6 +28,7 @@ import { observeViewerCastCommands } from './command-events.ts';
 type ViewerCastCommand = { id: string; name: string };
 import { parseViewerCombatHit } from './viewer-combat.ts';
 import { viewerBlockEntities, viewerChunkBlockEntities } from './viewer-block-entities.ts';
+import { CHUNK_REPAIR_INTERVAL_MS, MAX_CHUNKS_PER_REPAIR, nearestMissingChunkCoords, parseMissingChunkRequest } from './viewer-chunk-repair.ts';
 import { observeViewerBossBars } from './viewer-boss-bars.ts';
 import { observeViewerContainer } from './viewer-container-observation.ts';
 import { viewerBiomeClimate, viewerExplosion, viewerPacketLane, viewerParticle, viewerWorldEvent } from './viewer-presentation.ts';
@@ -1279,8 +1280,14 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         while (active && pendingPosition) {
           const next = pendingPosition;
           pendingPosition = null;
+          const prevCx = Math.floor(worldView.lastPos.x / 16);
+          const prevCz = Math.floor(worldView.lastPos.z / 16);
           await worldView.updatePosition(next);
-          if (Date.now() - lastChunkRepairAtMs >= 1_500) await repairMissingChunks(true);
+          const nextCx = Math.floor(worldView.lastPos.x / 16);
+          const nextCz = Math.floor(worldView.lastPos.z / 16);
+          if (nextCx !== prevCx || nextCz !== prevCz || Date.now() - lastChunkRepairAtMs >= CHUNK_REPAIR_INTERVAL_MS) {
+            await repairMissingChunks(true);
+          }
         }
       })().catch(() => { socket.disconnect(true); }).finally(() => {
         positionUpdate = null;
@@ -1300,20 +1307,41 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
             worldView.unloadChunk(new Vec3(x, 0, z));
           }
         }
-        const candidates = Array.from({ length: 9 * 9 }, (_, index) => ({
-          dx: index % 9 - 4, dz: Math.floor(index / 9) - 4,
-        })).sort((a, b) => a.dx * a.dx + a.dz * a.dz - b.dx * b.dx - b.dz * b.dz);
+        const { expected, coords } = nearestMissingChunkCoords(
+          cx,
+          cz,
+          viewDistance,
+          streamedChunks,
+          (chunkX, chunkZ) => Boolean(bot.world.getColumn(chunkX, chunkZ)),
+          MAX_CHUNKS_PER_REPAIR,
+        );
         let retried = 0;
-        for (const { dx, dz } of candidates) {
-          const x = (cx + dx) * 16, z = (cz + dz) * 16;
-          if (streamedChunks.has(`${x},${z}`) || !bot.world.getColumn(cx + dx, cz + dz)) continue;
+        for (const { x, z } of coords) {
+          if (!active || !socket.connected) break;
           await worldView.loadChunk(new Vec3(x, 0, z));
-          if (++retried >= 4) break;
+          retried++;
         }
-        socket.emit('chunkStreamState', { streamed: streamedChunks.size, expected: 81, retried });
+        socket.emit('chunkStreamState', { streamed: streamedChunks.size, expected, retried });
       } finally { lastChunkRepairAtMs = Date.now(); repairingChunks = false; }
     };
-    const chunkRepairTimer = setInterval(() => { void repairMissingChunks().catch(() => {}); }, 1_500);
+    const chunkRepairTimer = setInterval(() => { void repairMissingChunks().catch(() => {}); }, CHUNK_REPAIR_INTERVAL_MS);
+    const onRequestMissingChunks = (payload: unknown) => {
+      if (overlay || !active || !initialized || !bot.entity) return;
+      const cx = Math.floor(worldView.lastPos.x / 16);
+      const cz = Math.floor(worldView.lastPos.z / 16);
+      const requested = parseMissingChunkRequest(payload, cx, cz, viewDistance);
+      if (requested.length === 0) return;
+      const worldViewLoaded = (worldView as unknown as { loadedChunks?: Record<string, boolean> }).loadedChunks;
+      let unmarked = 0;
+      for (const { x, z } of requested) {
+        if (!bot.world.getColumn(x / 16, z / 16)) continue;
+        const key = `${x},${z}`;
+        streamedChunks.delete(key);
+        if (worldViewLoaded) delete worldViewLoaded[key];
+        unmarked++;
+      }
+      if (unmarked > 0) void repairMissingChunks().catch(() => {});
+    };
     const position = (_position?: unknown, teleport = false) => {
       if (!active || !bot.entity) return;
       socket.emit('position', { pos: bot.entity.position, yaw: bot.entity.yaw, pitch: bot.entity.pitch,
@@ -1424,6 +1452,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       protocol.off('tile_entity_data', onBlockEntityData);
       clearInterval(avatarTimer);
       clearInterval(chunkRepairTimer);
+      socket.off('requestMissingChunks', onRequestMissingChunks);
       clearInterval(entityTimer);
       clearInterval(biomeTimer);
       clearInterval(containerTimer);
@@ -1443,6 +1472,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (captureKey) captureLeases.set(captureKey, captureLease);
     }
     viewerSockets.add(socket);
+    socket.on('requestMissingChunks', onRequestMissingChunks);
     socket.once('disconnect', stop);
     socket.emit('version', bot.version);
     publishInteraction();
