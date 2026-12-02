@@ -37,6 +37,19 @@ coordination lease expires on its own. Do not remove an active native lease.
 Run test-hosted-cortico-watchdog.ps1 with Windows PowerShell to check adoption,
 World failure, process and lease identity, unknown receipts, exit and stop behavior.
 
+## Windows PowerShell launcher exit status
+
+The production `Run-Kirito.ps1` and its operator paths are maintained outside the
+repository. [Apply the reviewed patch](Run-Kirito-exit-status.patch) to an isolated
+copy of that launcher. Run `git apply --check` before `git apply` in the directory
+containing the copy. The patch keeps the original process handle so Windows
+PowerShell 5.1 can read the exit status after output redirection. An unknown exit
+status or an actual nonzero code still reports failure.
+
+`test-cortico-launcher-exit.ps1` uses a temporary launcher and synthetic Node
+processes. It reproduces the earlier false error and checks normal, nonzero and
+unknown exits without contacting Cortico or the game server.
+
 ## Optional nearby commentary for Kirito
 
 Append [the Cortico profile](kirito-nearby-narration.md) to this role's orientation
