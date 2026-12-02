@@ -5,11 +5,13 @@ import { expect, it } from 'vitest';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../src/client/index.ts';
 import { MinecraftClientWorld } from '../src/client/world.ts';
 
-it('stages a scoped compact design through the host callback while the native SDK turn is open', async () => {
+it.each([
+  { format: 'layers', shape: { palette: ['minecraft:stone'], layers: ['0'] } },
+  { format: 'ops', shape: { ops: [{ op: 'set', at: [0, 0, 0], block: 'minecraft:stone' }] } },
+])('stages a scoped $format design while the native SDK turn is open', async ({ shape }) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mc-design-ipc-'));
   const cfg = { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'offline.invalid', username: 'Fixture' };
-  const compact = { key: 'arch', site_mode: 'new', size_xyz: [1, 1, 1],
-    palette: ['minecraft:stone'], layers: ['0'] };
+  const compact = { key: 'arch', site_mode: 'new', size_xyz: [1, 1, 1], ...shape };
   let releaseCognition!: () => void;
   const finishCognition = new Promise<void>(resolve => { releaseCognition = resolve; });
   const world = new MinecraftClientWorld({ cfg, dataDir,

@@ -77,6 +77,7 @@ export { skillConnectedMenuAction, type ConnectedMenuAction } from '../core/skil
 export { listBlueprintCatalog, selectBlueprintCatalog,
   type BlueprintCatalogSummary, type BlueprintCatalogSelection, type BlueprintCatalogPlan } from '../core/blueprint-catalog.ts';
 export { BLUEPRINT_SUBMIT_TOOL, decodeBlueprintSubmission } from '../core/blueprint-compact.ts';
+export { compileBlueprintOps } from '../core/blueprint-dsl.ts';
 export {
   BLUEPRINT_CELL_INSPECT_LIMIT, BLUEPRINT_CELL_STATE_LIMIT, BLUEPRINT_PATCH_LIMIT,
   prepareBlueprintPatch, readBlueprintCellStates, type BlueprintCellEdit, type BlueprintCellPosition,

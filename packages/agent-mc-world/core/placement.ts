@@ -33,6 +33,8 @@ import { prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './te
 import { flightState } from './flight.ts';
 import { equipHandConfirmed } from './equipment.ts';
 import { PlacementRetryDeferred } from './placement-miss-state.ts';
+import { orderedPlacementFaces, planBlockPlacement } from './block-orientation.ts';
+import { withPlacementStyle } from './mineflayer-fixes.ts';
 
 const { goals } = pathfinderPkg;
 
@@ -203,8 +205,9 @@ export async function placeIntoCell(
   bot: Bot, cell: Cell, material: string, ctx: SkillContext, face?: BlockFace,
   onDeferred?: (error: PlacementRetryDeferred) => void,
   onSent?: () => void,
+  targetState?: string,
 ): Promise<BlockFace | null> {
-  const outcome = await tryPlaceIntoCell(bot, cell, material, ctx, face, onSent);
+  const outcome = await tryPlaceIntoCell(bot, cell, material, ctx, face, onSent, targetState);
   if (outcome.kind === 'deferred') onDeferred?.(outcome.error);
   return outcome.kind === 'placed' ? outcome.face : null;
 }
@@ -214,11 +217,14 @@ type CellPlacement = { kind: 'placed'; face: BlockFace } | { kind: 'no-reference
 
 async function tryPlaceIntoCell(
   bot: Bot, cell: Cell, material: string, ctx: SkillContext, face?: BlockFace, onSent?: () => void,
+  targetState?: string,
 ): Promise<CellPlacement> {
   const became = (): boolean => {
     const b = blockAtCell(bot, cell);
     return b != null && matchPlacedMaterialName(bot, material, b.name);
   };
+  const guidance = planBlockPlacement(targetState);
+  const faces = orderedPlacementFaces(guidance, face);
   // 潜行着放:mineflayer 的 _genericPlace 从不告诉服务端"我按着 shift"(它源码里那行
   // `// TODO: tell the server that we are sneaking while doing this` 还在)。不潜行时
   // 右键交互方块,服务端执行的是打开它而不是放方块——参照是门/箱子/工作台/熔炉时,
@@ -227,13 +233,13 @@ async function tryPlaceIntoCell(
   let deferred: PlacementRetryDeferred | null = null;
   let attempted = false;
   try {
-    for (const f of face ? [face] : FACE_TRY_ORDER) {
+    for (const f of faces) {
       checkAbort(ctx);
       // 只过滤不可用参照；耕地顶面可用于原生种植。
       const ref = usableReference(bot, cell, f);
       if (!ref) continue;
       try {
-        await placeWithDispatch(bot, ref, f, onSent);
+        await withPlacementStyle(guidance, () => placeWithDispatch(bot, ref, f, onSent));
         attempted = true;
       } catch (error) {
         if (error instanceof Aborted) throw error;

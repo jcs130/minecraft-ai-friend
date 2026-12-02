@@ -23,6 +23,7 @@ import { PLACE_MISS_TTL_MS } from './pathfinder-perf.ts';
 import { clearPathSupportMiss, recordPathSupportMiss } from './path-support-backoff.ts';
 import { installPlacementMissState, PlacementRetryDeferred } from './placement-miss-state.ts';
 import { hitboxBlocks, materialCollides } from './placement.ts';
+import type { PlacementGuidance } from './block-orientation.ts';
 import { ShowPacer, currentShowPacer, withShowPacer, type ShowTempo } from './show.ts';
 import { dropOwnedGoal } from './executor.ts';
 import { SkillBlocked, type SkillContext } from './skill-context.ts';
@@ -74,6 +75,19 @@ const DIG_SLOW_ACK_MS = 200;
 export const WALL_GAP = 1e-5;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+export type PlacementStyle = Omit<PlacementGuidance, 'preferredFaces'>;
+
+const placementStyleStorage = new AsyncLocalStorage<PlacementStyle>();
+
+/** Propagate desired facing/half placement parameters into Mineflayer's `placeOnce` without altering `bot.placeBlock`'s signature. */
+export async function withPlacementStyle<T>(
+  style: PlacementStyle | null | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!style || (style.half === undefined && style.lookYaw === undefined && style.cursor === undefined)) return fn();
+  return placementStyleStorage.run(style, fn);
+}
 
 /** 合成配方在这里只用得到这几项;prismarine-recipe 实例的平面形状 */
 interface CraftRecipe {
@@ -1043,6 +1057,7 @@ async function placeOnce(
   before: { type: number } | null,
   want: string | null,
 ): Promise<boolean> {
+  const style = placementStyleStorage.getStore();
   let looked = false;
   if (hasPreparedTemporaryScaffoldPlacement(bot, dest)) {
     // _genericPlace normally awaits lookAt internally. Move that same look before
@@ -1052,8 +1067,16 @@ async function placeOnce(
     await bot.lookAt(reference.position.offset(.5 + face.x * .5, .5 + face.y * .5, .5 + face.z * .5));
     armTemporaryScaffoldPlacement(bot, dest, want);
     looked = true;
+  } else if (style?.lookYaw !== undefined && typeof bot.look === 'function') {
+    await bot.look(style.lookYaw, style.lookPitch ?? 0, true);
+    looked = true;
   }
-  await bot._genericPlace(referenceBlock, faceVector, { swingArm: 'right', ...(looked ? { forceLook: 'ignore' } : {}) });
+  await bot._genericPlace(referenceBlock, faceVector, {
+    swingArm: 'right',
+    ...(style?.half ? { half: style.half } : {}),
+    ...(style?.cursor ? { delta: { x: style.cursor[0], y: style.cursor[1], z: style.cursor[2] } } : {}),
+    ...(looked ? { forceLook: 'ignore' } : {}),
+  });
   return waitBlockChanged(bot, dest, before, placeConfirmMs(bot), want);
 }
 

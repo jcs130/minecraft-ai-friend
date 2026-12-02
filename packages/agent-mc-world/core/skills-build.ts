@@ -28,6 +28,7 @@ import { isBoat, skillUse } from './skills-interact.ts';
 import { invCount, invSnapshot } from './inventory.ts';
 import { matchMaterialName, type ChestBook } from './chests.ts';
 import { type BlockFace, type Cell } from './geometry.ts';
+import { orderedPlacementFaces, placementGeometryMatches, planBlockPlacement } from './block-orientation.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, billForSteps, blueprintProgress, blueprintStepStateMatches, diffBlueprint,
   remainingPlacementBillSteps, renderBlueprintAdvisories, stepCountThroughLayer, stepToBuildCall, summarizeReadback, toWorld,
@@ -216,9 +217,12 @@ class PlacementApproaches {
   }
 }
 
-export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
+export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
   approaches = new PlacementApproaches()): Promise<string> {
   const spots = buildSpots(bot, call);
+  const guidance = planBlockPlacement(call.state);
+  const permitsJumpPlacement = !guidance || (guidance.lookYaw === undefined
+    && guidance.preferredFaces?.includes('up') === true);
   const cells = spots.map((s) => s.cell);
   const shape = 'on' in call ? undefined : call.shape;
   const faceGiven = spots.some((s) => s.face !== null);
@@ -325,7 +329,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
     let feet = feetOf(bot);
     // 边界:贴得住的那些格才放得上。指名了面就只认那一面的参照方块,没指名就看六个面里有没有实心的
     const frontier = [...remaining.values()]
-      .filter((s) => (s.face !== null
+      .filter((s) => (guidance?.preferredFaces
+        ? orderedPlacementFaces(guidance, s.face ?? undefined).some(face => refAt(bot, refCellOf(s.cell, face)))
+        : s.face !== null
         ? refAt(bot, refCellOf(s.cell, s.face))
         : NEIGHBORS6.some(([dx, dy, dz]) => refAt(bot, { x: s.cell.x + dx, y: s.cell.y + dy, z: s.cell.z + dz }))))
       // 自下而上,同层里近的先。按三维距离排会把几何层的顺序冲掉:同一柱先放上高处那格,
@@ -349,7 +355,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
         : soilRef
           ? `剩下的 ${remaining.size} 格贴不住:挨着的是${zhName(soilRef.name)},` +
             '本机未选到可用参照面,未发包;该读数不证明服务端拒绝或保护'
-          : faceGiven
+          : guidance?.preferredFaces
+            ? `剩下的 ${remaining.size} 格缺少能形成目标状态 ${call.state} 的参照面,未发包`
+            : faceGiven
             ? `剩下的 ${remaining.size} 格,指名的那一面不是实心方块,贴不住`
             : `剩下的 ${remaining.size} 格六个面都没有能贴着放的实心方块`;
       break;
@@ -371,7 +379,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
       }
       if (occupiedByMe(bot, c)) {
         if (c.y === feet.y + 1) { headOnly++; continue; }
-        if (s.face === null || s.face === 'up') {
+        if (permitsJumpPlacement && (s.face === null || s.face === 'up')) {
           // 挪不开的脚下格才跳起来垫;贴的永远是脚下那一块的上面,指名了别的面时这条路不适用
           if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
           const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);
@@ -409,7 +417,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
       try {
         deferredPlacements.delete(key);
         landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? undefined,
-          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key));
+          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key), call.state);
         const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
         if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
       } finally {
@@ -563,11 +571,16 @@ export const CLEAR_RESIDUE_LIST_CAP = 24;
 
 /** 残留格逐格摆出来:哪一格、现在是什么、该是什么 */
 export function conflictCellLines(conflicts: readonly BlueprintConflict[]): string[] {
-  const zh = (state: string): string => zhName(blockIdOf(state).replace('minecraft:', ''));
   const lines = conflicts.slice(0, CLEAR_RESIDUE_LIST_CAP).map((c) =>
-    `${cellText({ x: c.pos[0], y: c.pos[1], z: c.pos[2] })} 现在是${zh(c.actual)},该是${zh(c.expect)}`);
+    `${cellText({ x: c.pos[0], y: c.pos[1], z: c.pos[2] })} 现在是${blockStateLabel(c.actual)},该是${blockStateLabel(c.expect)}`);
   const rest = conflicts.length - lines.length;
   return rest > 0 ? [...lines, `另外 ${rest} 格同样没清掉`] : lines;
+}
+
+function blockStateLabel(state: string): string {
+  const id = blockIdOf(state);
+  const bracket = state.indexOf('[');
+  return zhName(id.replace('minecraft:', '')) + (bracket === -1 ? '' : state.slice(bracket));
 }
 
 /**
@@ -683,8 +696,7 @@ export function surveyFromDiff(diff: BlueprintDiff): BlueprintSurvey {
     // should-be-air 的 actual 带着完整属性串,zhName 译不了;先取纯 type 再译
     samples: diff.conflicts.slice(0, 8).map((conflict) =>
       `${cellText({ x: conflict.pos[0], y: conflict.pos[1], z: conflict.pos[2] })} `
-      + `${zhName(blockIdOf(conflict.actual).replace('minecraft:', ''))}`
-      + `→${zhName(blockIdOf(conflict.expect).replace('minecraft:', ''))}`),
+      + `${blockStateLabel(conflict.actual)}→${blockStateLabel(conflict.expect)}`),
   };
 }
 
@@ -821,9 +833,9 @@ export function verifyBlueprintStepChecks(
     if (check.mainStep !== step.index) continue;
     const pos = toWorld(anchor, check.pos);
     const actual = worldStateAt(bot, { x: pos[0], y: pos[1], z: pos[2] });
-    if (actual !== null && blockIdOf(actual) === blockIdOf(check.state)) continue;
+    if (actual !== null && placementGeometryMatches(check.state, actual)) continue;
     throw new SkillBlocked(
-      `${cellText({ x: pos[0], y: pos[1], z: pos[2] })} 的从部件该是 ${blockIdOf(check.state)},`
+      `${cellText({ x: pos[0], y: pos[1], z: pos[2] })} 的从部件该是 ${check.state},`
         + `回读是 ${actual ?? '区块没加载'}`,
     );
   }
@@ -847,14 +859,20 @@ export async function runBlueprintStep(
   };
   if (step.method.kind === 'place') {
     let gap: string | null = null;
-    await skillBuild(bot, stepToBuildCall(step, anchor) as PlaceCall, {
+    await skillBuild(bot, stepToBuildCall(step, anchor), {
       ...innerCtx,
       partial: (why) => { gap = why; },
     }, approaches);
     if (gap !== null) return gap;
     const postUse = step.method.postUse;
-    if (!postUse) return null;
     for (const pos of stepWorldCells(step, anchor)) {
+      const actual = worldStateAt(bot, { x: pos[0], y: pos[1], z: pos[2] });
+      if (actual === null || !placementGeometryMatches(step.state, actual)) {
+        throw new SkillBlocked(
+          `${cellText({ x: pos[0], y: pos[1], z: pos[2] })} 放置回读是 ${actual ?? '区块没加载'}，目标是 ${step.state}`,
+        );
+      }
+      if (!postUse) continue;
       for (let attempt = 0; attempt < postUse.maxUses && !blueprintCellDone(bot, step, pos); attempt++) {
         await skillUse(bot, { skill: 'use', at: [...pos] }, innerCtx);
       }
@@ -1006,8 +1024,8 @@ export async function skillBuildBlueprint(
   const conflictNote = diff.conflicts.length > 0
     ? `冲突 ${diff.conflictCounts['wrong-block'] + diff.conflictCounts['should-be-air']} 格`
       + `(${diff.conflicts.slice(0, 3).map((c) =>
-        `${cellText({ x: c.pos[0], y: c.pos[1], z: c.pos[2] })} 现在是${zhName(c.actual.replace('minecraft:', ''))}`
-          + `${c.kind === 'should-be-air' ? ',那儿该空着' : `,该是${zhName(c.expect.replace('minecraft:', ''))}`}`)
+        `${cellText({ x: c.pos[0], y: c.pos[1], z: c.pos[2] })} 现在是${blockStateLabel(c.actual)}`
+          + `${c.kind === 'should-be-air' ? ',那儿该空着' : `,该是${blockStateLabel(c.expect)}`}`)
         .join('、')})`
     : '没有冲突格';
 
