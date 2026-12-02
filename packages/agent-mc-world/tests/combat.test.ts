@@ -3128,6 +3128,57 @@ it('does not retreat, equip or suspend for the exact received display anchor, wh
 });
 
 describe('player retaliation and ambush guards', () => {
+  it('reports a healthy tap during a monster fight without adding the player as a target', async () => {
+    const player = Object.assign(foe(11, 'player', 1.8), { type: 'player', username: 'SparringPeer' });
+    const monster = foe(12, 'zombie', 2.5);
+    const { bot, attacks } = combatRigBot([player, monster]);
+    bot.entity.velocity.y = -.1;
+    const r = rig(bot);
+    try {
+      expect(r.session.onHurtBy(12, 'zombie')).toBe(true);
+      expect(r.session.active).toBe(true);
+      expect(r.session.onHurtBy(11, 'player')).toBe(true);
+      expect(r.session.engagementTargets()).not.toContain(11);
+      expect(r.calls.suspended).toBe(1);
+      await drive(bot, 850);
+      expect(attacks).toContain(12);
+      expect(attacks).not.toContain(11);
+      expect(r.events.some(e => e.text.includes('未自动拔剑反击'))).toBe(true);
+    } finally {
+      r.session.stop();
+    }
+  });
+
+  it('clears tracked player hostility on stop, death, respawn, or entity-ID reuse', async () => {
+    for (const termination of ['stop', 'death', 'replacement'] as const) {
+      const player = Object.assign(foe(11, 'player', 1.8), {
+        type: 'player', username: 'SparringPeer', uuid: 'fixture-peer', heldItem: { name: 'iron_sword' },
+      });
+      const { bot, attacks } = combatRigBot([player]);
+      const r = rig(bot);
+      try {
+        r.session.start();
+        expect(r.session.onHurtBy(11, 'player')).toBe(true);
+        expect(r.session.engagementTargets()).toContain(11);
+        if (termination === 'death') {
+          bot.health = 0;
+          bot.emit('death');
+          bot.health = 20;
+          bot.emit('respawn');
+        } else if (termination === 'replacement') {
+          bot.entities[11] = { ...player, uuid: 'fixture-replacement' };
+        } else {
+          expect(r.session.requestStop()).toContain('收手');
+        }
+        expect(r.session.engagementTargets()).not.toContain(11);
+        await drive(bot, 1000);
+        expect(attacks).not.toContain(11);
+      } finally {
+        r.session.stop();
+      }
+    }
+  });
+
   it('defers bare-handed player poke while healthy without auto-drawing sword', () => {
     const player = Object.assign(foe(11, 'player', 2.0), { type: 'player', username: 'LittleFish0510', heldItem: null });
     const { bot } = combatRigBot([player]);

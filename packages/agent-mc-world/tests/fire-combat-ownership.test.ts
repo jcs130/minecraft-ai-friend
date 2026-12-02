@@ -113,6 +113,34 @@ it('honors live retaliation choice while retaining low-health escape', async () 
   } finally { r.close(); }
 });
 
+it('defers a healthy player tap even when combat declines and still retreats at low health', async () => {
+  const r = rig(() => true, vi.fn(() => false));
+  try {
+    const peer = { id: 7, name: 'player', type: 'player', username: 'SparringPeer', isValid: true,
+      position: new Vec3(3, 64, .5), height: 1.8, heldItem: null };
+    (r.bot.entities as any)[7] = peer;
+    const packet = { entityId: 1, nativeDecodedIds: true, nativeSourceType: 'minecraft:player_attack',
+      sourceTypeId: 0, sourceCauseId: 7, sourceDirectId: 7, sourcePosition: peer.position };
+    const attack = vi.fn();
+    const equip = vi.fn();
+    Object.assign(r.bot, { attack, equip });
+    await vi.advanceTimersByTimeAsync(250);
+    r.bot._client.emit('damage_event', packet);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(r.reports.some(text => text.includes('未自动拔剑反击'))).toBe(true);
+    expect(r.bot.pathfinder.goal).toBeNull();
+    expect(attack).not.toHaveBeenCalled();
+    expect(equip).not.toHaveBeenCalled();
+    r.bot._client.emit('update_health', { health: 20 });
+    r.bot.health = 3;
+    r.bot._client.emit('damage_event', packet);
+    r.bot._client.emit('update_health', { health: 3 });
+    await vi.advanceTimersByTimeAsync(80);
+    expect(r.bot.pathfinder.goal).not.toBeNull();
+    expect(attack).not.toHaveBeenCalled();
+  } finally { r.close(); }
+});
+
 it.each(['fire', 'lava', 'soul_fire'])('a burning body near %s does not cancel combat or eating without actual contact', async name => {
   const r = rig();
   try {

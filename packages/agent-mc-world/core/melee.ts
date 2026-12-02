@@ -18,7 +18,7 @@ import { Vec3 } from 'vec3';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Aborted, SkillBlocked, SkillNoop, checkAbort, type SkillContext } from './skill-context.ts';
 import { equipHandConfirmed, unequipSlotConfirmed } from './equipment.ts';
-import { beginPlayerRound } from './sparring.ts';
+import { beginPlayerRound, isPlayerMeleeWeapon } from './sparring.ts';
 import { isKnownTarget } from './entity-facts.ts';
 import { dropGoal, findEntity, gotoGoal, levelTravelGoal, walkOnlyPath } from './travel.ts';
 import { zhEntity } from './names.ts';
@@ -330,16 +330,17 @@ export async function skillAttack(
   // holding in the main hand instead of forcibly disarming to bare hand; if empty-handed or holding a
   // non-weapon item, stay unarmed rather than auto-drawing a sword from the bag.
   const playerSparsHeld = entity.type === 'player' && !forcedRanged && weaponName === undefined;
-  const heldMeleeWeapon = playerSparsHeld && heldName && weaponScore(heldName) >= 0 ? heldName : undefined;
+  const heldMeleeWeapon = playerSparsHeld && heldName && isPlayerMeleeWeapon(heldName) ? heldName : undefined;
   const heldRangedWeapon = playerSparsHeld && mode === 'auto' && (heldName === 'bow' || heldName === 'crossbow')
     && ranged?.ready(bot, heldName)
     ? heldName
     : undefined;
   const effectiveWeaponName = weaponName ?? heldMeleeWeapon;
   const rangedPreference = forcedRanged ? weaponName : heldRangedWeapon;
+  const locksRanged = forcedRanged || heldRangedWeapon !== undefined;
   const unarmed = weaponName === 'unarmed' || (playerSparsHeld && !heldMeleeWeapon && !heldRangedWeapon);
-  const allowAutoRanged = !unarmed && mode === 'auto' && effectiveWeaponName === undefined
-    && (heldRangedWeapon !== undefined || entity.type !== 'player');
+  const allowAutoRanged = !unarmed && mode === 'auto' && effectiveWeaponName === undefined && entity.type !== 'player';
+  const rangedSelection = forcedRanged ? mode : `主手锁定 ${heldRangedWeapon}`;
   const attemptLimit = times ?? (unarmed && entity.type === 'player' ? 1 : undefined);
   const selectedWeapon = () => effectiveWeaponName === undefined ? bestWeapon(bot)
     : meleeWeapons(bot).find(item => item.name === effectiveWeaponName) ?? null;
@@ -394,7 +395,7 @@ export async function skillAttack(
   let inMelee = false;
   let strafeLeft = false;
   let strafeAt = 0;
-  let weapon: HybridWeapon = forcedRanged || heldRangedWeapon !== undefined
+  let weapon: HybridWeapon = locksRanged
     || (allowAutoRanged && ranged?.ready(bot) && !bestWeapon(bot))
     ? 'ranged'
     : 'melee';
@@ -531,7 +532,7 @@ export async function skillAttack(
         desperate = true;
         retreatFailed = true;
         ctx.escape.active = false;
-        weapon = forcedRanged ? 'ranged' : 'melee';
+        weapon = locksRanged ? 'ranged' : 'melee';
         if (weapon === 'melee') await equipMelee();
         ctx.diag?.write({
           lane: 'skill', event: 'attack-cornered', taskId: ctx.taskId,
@@ -541,15 +542,15 @@ export async function skillAttack(
         continue;
       }
       const d = entity.position.distanceTo(bot.entity.position);
-      const rangedReady = (forcedRanged || allowAutoRanged) && Date.now() >= rangedRetryAfter && Boolean(ranged?.ready(bot, rangedPreference));
+      const rangedReady = (locksRanged || allowAutoRanged) && Date.now() >= rangedRetryAfter && Boolean(ranged?.ready(bot, rangedPreference));
       if (weapon === 'ranged' && !rangedReady && Date.now() < tridentInFlightUntil) {
         pressRanged(bot, d, mode, strafeLeft);
         continue;
       }
-      if (!desperate && mode === 'auto' && weapon === 'ranged' && !rangedReady && !bestWeapon(bot)) {
+      if (!locksRanged && !desperate && mode === 'auto' && weapon === 'ranged' && !rangedReady && !bestWeapon(bot)) {
         throw new SkillBlocked(`远程武器已不可用，且没有可切换的近战武器；未改为空手攻击;${attackStats(stats)}`);
       }
-      const nextWeapon = forcedRanged
+      const nextWeapon = locksRanged
         ? 'ranged'
         : mode === 'melee' || effectiveWeaponName !== undefined ? 'melee' : !desperate && rangedReady && !bestWeapon(bot)
           ? 'ranged' : chooseHybridWeapon(weapon, d, rangedReady);
@@ -564,8 +565,8 @@ export async function skillAttack(
         directApproach = null;
         dropGoal(bot, 'task', '改用远程,寻路器让位', ctx.diag);
         if (!rangedReady || !ranged) {
-          if (forcedRanged) {
-            throw new SkillBlocked(`${forcedRangedIssue(bot, rangedTargetOf(entity), rangedPreference) ?? '远程控制器现在不可用'};${mode} 不会改用近战;${attackStats(stats)}`);
+          if (locksRanged) {
+            throw new SkillBlocked(`${forcedRangedIssue(bot, rangedTargetOf(entity), rangedPreference) ?? '远程控制器现在不可用'};${rangedSelection} 不会改用近战;${attackStats(stats)}`);
           }
           weapon = 'melee';
           await equipMelee();
@@ -603,8 +604,8 @@ export async function skillAttack(
         }
         // 准备远程武器期间目标已消失，交给循环后的结算。
         if (result.cause === 'target_lost' && !entity.isValid) break;
-        if (forcedRanged) {
-          throw new SkillBlocked(`${rangedBlockedText(result)};${mode} 不会改用近战;${attackStats(stats)}`);
+        if (locksRanged) {
+          throw new SkillBlocked(`${rangedBlockedText(result)};${rangedSelection} 不会改用近战;${attackStats(stats)}`);
         }
         if (
           result.reason === 'aborted' &&
