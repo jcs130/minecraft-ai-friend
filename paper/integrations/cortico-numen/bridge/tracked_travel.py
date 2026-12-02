@@ -59,11 +59,36 @@ def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> A
         status = "unknown"
     terminal = status in {"completed", "rejected"}
     reason = result.get("reason", "travel_result_unconfirmed")
-    return ActionReceipt(request_id=action.request_id, verb="command", status=status, terminal=terminal,
-                         text=f"Travel {status} for {target}: {reason}.",
-                         data={"kind": "tracked_travel", "serverRequestId": server_id, "target": target,
-                               "reason": reason, "receipt": result,
-                               **({"next_safe_read": "numen_result"} if not terminal else {})})
+    text = f"Travel {status} for {target}: {reason}."
+    data = {"kind": "tracked_travel", "serverRequestId": server_id, "target": target, "reason": reason, "receipt": result}
+    if not terminal:
+        text += f' Check this travel with numen_result {{"requestId":"{action.request_id}"}}.'
+        data.update(next_safe_read="numen_result", next_safe_args={"requestId": action.request_id})
+    return ActionReceipt(request_id=action.request_id, verb="command", status=status, terminal=terminal, text=text, data=data)
+
+
+def skipped_travel(action, original_id, previous, retry_after_ms):
+    target = travel_target(action)
+    settled = previous is not None and previous.terminal and previous.status in {"completed", "rejected"}
+    if retry_after_ms is not None:
+        reason = "same_goal_recently_attempted"
+        text = "This request did not move you. The same destination was just attempted. Check your position and wait for the cooldown."
+    elif settled:
+        reason = "previous_request_reconciled"
+        text = "This request did not move you. The previous travel receipt is historical. Check your current position."
+    else:
+        reason = "same_goal_has_unconfirmed_outcome"
+        text = f'This request did not move you. Check the previous travel with numen_result {{"requestId":"{original_id}"}}.'
+    previous_data = previous.data if previous and isinstance(previous.data, dict) else {}
+    data = {"kind": "tracked_travel_gate", "target": target, "reason": reason, "dispatchSkipped": True,
+            "previousRequestId": original_id, "previousStatus": previous.status if previous else "unknown",
+            "previousReceipt": previous_data.get("receipt"), "nextSafeRead": "numen_status" if settled else "numen_result",
+            "nextSafeArgs": {} if settled else {"requestId": original_id}}
+    if settled and retry_after_ms is None:
+        data["nextCommand"] = f"/mycli goto {target}"
+        text += f" If still away, use a new request for {data['nextCommand']}."
+    return ActionReceipt(request_id=action.request_id, verb="command", status="blocked_by_safety", terminal=True,
+                         text=text, data=data, retry_after_ms=retry_after_ms)
 
 
 async def read_travel(body, body_id: str, action: BodyAction) -> ActionReceipt:

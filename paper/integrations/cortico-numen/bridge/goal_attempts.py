@@ -32,12 +32,21 @@ class GoalAttempts:
                 (self.body_id, goal, request_id, self.clock()),
             )
 
+    def record_travel_skip(self, action, receipt):
+        # Store the refusal in one write. There is no pending native action to recover for this ID.
+        with self.journal.db:
+            self.journal.db.execute(
+                "INSERT INTO dispatch VALUES (?,?,?,?)",
+                (action.request_id, self.body_id, action.model_dump_json(), receipt.model_dump_json()),
+            )
+
     def duplicate(self, goal, cooldown, *, legacy_command=None):
         original = self.original(goal)
         if original is None and legacy_command is not None:
             old = self.journal.db.execute(
                 "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.verb')='command' "
-                "AND json_extract(action,'$.args.line')=? ORDER BY rowid DESC LIMIT 1",
+                "AND json_extract(action,'$.args.line')=? "
+                "AND json_extract(receipt,'$.data.kind') IS NOT 'tracked_travel_gate' ORDER BY rowid DESC LIMIT 1",
                 (self.body_id, legacy_command),
             ).fetchone()
             if old is not None:

@@ -57,6 +57,8 @@ class NearTravelTest(unittest.IsolatedAsyncioTestCase):
         late_foreign = {**base, "requestId": "foreign", "status": "denied", "terminal": True}
         result = project_travel("qa-body", original, evidence(submitted, "MC_TRAVEL_REQUEST", base, late_foreign))
         self.assertEqual((result.request_id, result.status), (original.request_id, "accepted"))
+        self.assertEqual(result.data["next_safe_args"], {"requestId": original.request_id})
+        self.assertIn('numen_result {"requestId":"cd_travel"}', result.text)
 
         class Body:
             async def act(_, query):
