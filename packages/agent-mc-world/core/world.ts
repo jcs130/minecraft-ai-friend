@@ -2110,7 +2110,7 @@ export class MinecraftWorld implements World {
       antiLava: () => this.cfg.reflex.antiLava,
       currentTask: () => this.executor?.currentTask ?? null,
       taskHurt: (id, name) => this.executor?.onCombatHurt(id, name) ?? false,
-      combatHurt: (id, name) => this.combat?.onHurtBy(id, name) ?? false,
+      combatHurt: (id, name, projectile) => this.combat?.onHurtBy(id, name, projectile) ?? false,
       diag: this.diag,
     });
 

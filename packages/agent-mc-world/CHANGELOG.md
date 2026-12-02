@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.209
+
+- Keep the confirmed main-hand weapon in an agreed player duel. Empty hands and work tools do not draw a weapon from inventory.
+- Report healthy unarmed player contact without escalating, including during an existing monster fight. Keep armed damage response, monster defence and low-health retreat.
+- Keep player retaliation tied to the observed entity and clear it when stopping, dying, or disconnecting. Passive proximity never begins a fight with a player.
+
 ## 0.5.7-rc.160-preview.208
 
 - Recover from blocks enclosing the player's eyes without exposing hidden cells. Report the blocking cell on an occluded dig and skip first-person captures while embedded.

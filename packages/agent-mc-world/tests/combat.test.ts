@@ -95,6 +95,7 @@ function rig(
   let envBusy = false;
   let taskEscaping = false;
   let taskFighting = false;
+  let taskEquipping = false;
   const session = new CombatSession({
     diag,
     getBot: () => bot as never,
@@ -105,6 +106,7 @@ function rig(
     envBusy: () => envBusy,
     taskEscaping: () => taskEscaping,
     taskFighting: () => taskFighting,
+    taskEquipping: () => taskEquipping,
     suspendTasks: (by) => { calls.suspended++; calls.suspendedBy.push(by); },
     resumeTasks: () => { calls.resumed++; return '刚才做到一半的任务#1 接着做(第 1 步:去坐标)'; },
     emit: (text, urgent) => events.push({ text, urgent }),
@@ -119,6 +121,7 @@ function rig(
     setEnvBusy: (v: boolean) => { envBusy = v; },
     setTaskEscaping: (v: boolean) => { taskEscaping = v; },
     setTaskFighting: (v: boolean) => { taskFighting = v; },
+    setTaskEquipping: (v: boolean) => { taskEquipping = v; },
   };
 }
 
@@ -3122,4 +3125,139 @@ it('does not retreat, equip or suspend for the exact received display anchor, wh
     expect(a.r.session.active).toBe(false);expect(a.r.calls.suspended).toBe(0);expect(a.equip).not.toHaveBeenCalled();expect(a.attacks).toEqual([]);
     expect(a.r.session.onHurtBy(a.e.id,a.e.name)).toBe(true);expect(a.r.session.active).toBe(true);expect(a.r.calls.suspended).toBeGreaterThan(0);
   }finally{a.r.session.stop();a.dispose();}
+});
+
+describe('player retaliation and ambush guards', () => {
+  it('reports a healthy tap during a monster fight without adding the player as a target', async () => {
+    const player = Object.assign(foe(11, 'player', 1.8), { type: 'player', username: 'SparringPeer' });
+    const monster = foe(12, 'zombie', 2.5);
+    const { bot, attacks } = combatRigBot([player, monster]);
+    bot.entity.velocity.y = -.1;
+    const r = rig(bot);
+    try {
+      expect(r.session.onHurtBy(12, 'zombie')).toBe(true);
+      expect(r.session.active).toBe(true);
+      expect(r.session.onHurtBy(11, 'player')).toBe(true);
+      expect(r.session.engagementTargets()).not.toContain(11);
+      expect(r.calls.suspended).toBe(1);
+      await drive(bot, 850);
+      expect(attacks).toContain(12);
+      expect(attacks).not.toContain(11);
+      expect(r.events.some(e => e.text.includes('未自动拔剑反击'))).toBe(true);
+    } finally {
+      r.session.stop();
+    }
+  });
+
+  it('clears tracked player hostility on stop, death, respawn, or entity-ID reuse', async () => {
+    for (const termination of ['stop', 'death', 'replacement'] as const) {
+      const player = Object.assign(foe(11, 'player', 1.8), {
+        type: 'player', username: 'SparringPeer', uuid: 'fixture-peer', heldItem: { name: 'iron_sword' },
+      });
+      const { bot, attacks } = combatRigBot([player]);
+      const r = rig(bot);
+      try {
+        r.session.start();
+        expect(r.session.onHurtBy(11, 'player')).toBe(true);
+        expect(r.session.engagementTargets()).toContain(11);
+        if (termination === 'death') {
+          bot.health = 0;
+          bot.emit('death');
+          bot.health = 20;
+          bot.emit('respawn');
+        } else if (termination === 'replacement') {
+          bot.entities[11] = { ...player, uuid: 'fixture-replacement' };
+        } else {
+          expect(r.session.requestStop()).toContain('收手');
+        }
+        expect(r.session.engagementTargets()).not.toContain(11);
+        await drive(bot, 1000);
+        expect(attacks).not.toContain(11);
+      } finally {
+        r.session.stop();
+      }
+    }
+  });
+
+  it('defers bare-handed player poke while healthy without auto-drawing sword', () => {
+    const player = Object.assign(foe(11, 'player', 2.0), { type: 'player', username: 'LittleFish0510', heldItem: null });
+    const { bot } = combatRigBot([player]);
+    const b = bot as unknown as Bot & { equip: ReturnType<typeof vi.fn> };
+    const equip = vi.fn(async () => {});
+    b.equip = equip;
+    (b as any).health = 20;
+    const r = rig(bot);
+    try {
+      expect(r.session.onHurtBy(11, 'player')).toBe(true);
+      expect(r.session.active).toBe(false);
+      expect(r.calls.suspended).toBe(0);
+      expect(equip).not.toHaveBeenCalled();
+      expect(r.events.some(e => e.text.includes('未自动拔剑反击'))).toBe(true);
+    } finally {
+      r.session.stop();
+    }
+  });
+
+  it('defers non-weapon tool poke while healthy, but retreats when below fleeHealth', () => {
+    const player = Object.assign(foe(11, 'player', 2.0), {
+      type: 'player', username: 'LittleFish0510', heldItem: { name: 'iron_pickaxe' },
+    });
+    const { bot } = combatRigBot([player]);
+    const b = bot as any;
+    b.health = 20;
+    const r = rig(bot, { fleeHealth: 10 });
+    try {
+      expect(r.session.onHurtBy(11, 'player')).toBe(true);
+      expect(r.session.active).toBe(false);
+      expect(r.calls.suspended).toBe(0);
+      expect(r.events.some(e => e.text.includes('未自动拔剑反击'))).toBe(true);
+
+      b.health = 8;
+      expect(r.session.onHurtBy(11, 'player')).toBe(true);
+      expect(r.session.reactionState().retreating).toBe(true);
+    } finally {
+      r.session.stop();
+    }
+  });
+
+  it('retaliates normally against armed player attack (sword, axe in equipment[0], or projectile)', () => {
+    for (const variant of [
+      { heldItem: { name: 'netherite_sword' }, equipment: undefined, projectile: false },
+      { heldItem: undefined, equipment: [{ name: 'diamond_axe' }], projectile: false },
+      { heldItem: null, equipment: [], projectile: true },
+    ]) {
+      const player = Object.assign(foe(11, 'player', 2.2), {
+        type: 'player', username: 'Challenger', ...variant,
+      });
+      const { bot } = combatRigBot([player]);
+      const r = rig(bot);
+      try {
+        expect(r.session.onHurtBy(11, 'player', variant.projectile)).toBe(true);
+        expect(r.session.active).toBe(true);
+        expect(r.calls.suspended).toBeGreaterThan(0);
+      } finally {
+        r.session.stop();
+      }
+    }
+  });
+
+  it('never ambushes nearby player after hurt during equipping or when provoked set has player id', async () => {
+    const player = Object.assign(foe(11, 'player', 1.8), {
+      type: 'player', username: 'LittleFish0510', heldItem: { name: 'netherite_sword' },
+    });
+    const { bot } = combatRigBot([player]);
+    const r = rig(bot);
+    try {
+      r.setTaskEquipping(true);
+      expect(r.session.onHurtBy(11, 'player')).toBe(true);
+      r.setTaskEquipping(false);
+      (r.session as any).provoked.add(11);
+      r.session.start();
+      await sleep(600);
+      expect(r.session.active).toBe(false);
+      expect(r.calls.suspended).toBe(0);
+    } finally {
+      r.session.stop();
+    }
+  });
 });

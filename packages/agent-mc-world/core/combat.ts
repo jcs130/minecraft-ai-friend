@@ -40,7 +40,7 @@ import {
   HARD, blend, blur, decide, dirSlot, newMap, slotDir, write, writeSlot, type Map16,
 } from './combat-context.ts';
 import { HOSTILE, bestWeapon, dropOwnedGoal, meleeCooldownMs, releaseBody, setOwnedGoal } from './executor.ts';
-import { inPlayerRound } from './sparring.ts';
+import { deferredPlayerContact, inPlayerRound } from './sparring.ts';
 import { weaponScore } from './melee.ts';
 import { createDefensiveWeaponSelector } from './defensive-weapon.ts';
 import { combatLoadout } from './combat-loadout.ts';
@@ -355,6 +355,7 @@ export class CombatSession {
   private readonly busyLog: Array<{ from: number; to: number }> = [];
   /** 打过我们的实体(末影人只有惹过我们才进目标池) */
   private readonly provoked = new Set<number>();
+  private readonly provokedPlayers = new Map<number, Bot['entities'][number]>();
   /** 我们出手打过的:关联目标死亡的观察，不据此认领本人击杀。 */
   private readonly struck = new Map<number, DeathTargetIdentity>();
   /** 死亡事件先于实体表清理；本场已经死亡的实体不得继续参与威胁判断。 */
@@ -463,6 +464,7 @@ export class CombatSession {
   private readonly onDead = (e: { id?: number; name?: string; position?: Vec3 }): void => this.noteDead(e);
   private readonly onFoeHurt = (e: { id?: number }, source?: { id?: number }): void => this.noteFoeHurt(e, source);
   private readonly onSelfDeath = (): void => {
+    this.provokedPlayers.clear();
     if (this.state !== 'idle') this.end('death');
     else this.cancelRanged();
   };
@@ -648,12 +650,14 @@ export class CombatSession {
   }
 
   onConnectionLost(): void {
+    this.provokedPlayers.clear();
     if (this.state !== 'idle') this.end('gone');
     else this.cancelRanged();
   }
 
   /** An observed inability to act is neither a navigation failure nor a lost battle. */
   inhibit(): void {
+    this.provokedPlayers.clear();
     if (this.state !== 'idle') this.end('inhibited');
     else this.cancelRanged();
   }
@@ -662,7 +666,7 @@ export class CombatSession {
    * 反射层受击时转进来。返回 true = 会话或逃生任务处理(反射不再自己抡);
    * false = 会话进不了场(关着/冷却/环境自保中),退回反射的降级行为。
    */
-  onHurtBy(attackerId: number, name: string): boolean {
+  onHurtBy(attackerId: number, name: string, projectile = false): boolean {
     const t = this.opts.tuning();
     if (!t.enabled) return false;
     const current = this.opts.getBot();
@@ -672,37 +676,53 @@ export class CombatSession {
       return false;
     }
     this.lastSelfHurtAt = Date.now();
+    const attacker = current.entities[attackerId];
+    const contact = deferredPlayerContact(current, attacker, projectile, t.fleeHealth);
+    if (contact) {
+      this.opts.emit(contact.text, true, true);
+      this.opts.diag?.write({
+        lane: 'combat', event: 'player-unarmed-tap-deferred', msg: contact.text,
+        data: { attackerId, who: contact.who, attackerHeld: contact.attackerHeld,
+          botHeld: current.heldItem?.name ?? null, health: current.health },
+      });
+      return true;
+    }
+    const isPlayerAttacker = attacker?.type === 'player';
+    const recordProvocation = () => {
+      if (isPlayerAttacker) this.provokedPlayers.set(attackerId, attacker);
+      else this.provoked.add(attackerId);
+    };
     if (this.state === 'retreating') {
       this.retreatHits += 1;
       this.retreatLastHurtAt = Date.now();
       this.retreatSafeSince = 0;
-      this.provoked.add(attackerId);
+      recordProvocation();
       return true;
     } // 已经在撤了,别叠加;伤害历史留在同一场里,逃不掉要转身
     if (this.state === 'fighting') {
-      this.provoked.add(attackerId);
+      recordProvocation();
       if (!this.desperate && this.bot && !this.bestMeleeWeapon(this.bot) && !this.rangedReady(this.bot)) this.retreatUnarmed();
       return true;
     }
     if (this.tracking) {
-      this.provoked.add(attackerId); this.trackingLease = null;
+      recordProvocation(); this.trackingLease = null;
       this.beginRetreat('flee'); return true;
     }
     if (this.opts.taskFighting?.()) return true;
     if (this.opts.taskEquipping?.()) {
-      this.provoked.add(attackerId);
+      if (!isPlayerAttacker) this.provoked.add(attackerId);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-equip',
         msg: '换装仍等待装备回执，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEating?.()) {
-      this.provoked.add(attackerId);
+      if (!isPlayerAttacker) this.provoked.add(attackerId);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-eat',
         msg: '进食仍持有主手，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEscaping?.()) {
-      this.provoked.add(attackerId);
+      if (!isPlayerAttacker) this.provoked.add(attackerId);
       const bot = this.opts.getBot();
       if (bot && (bot.health ?? 20) < t.fleeHealth) this.opts.onLowHealth?.(bot);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-escape',
@@ -730,7 +750,7 @@ export class CombatSession {
     }
     if (bot?.entity && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) {
       this.bot = bot;
-      this.provoked.add(attackerId);
+      recordProvocation();
       this.opts.suspendTasks(`战斗:空手受击,撤退`);
       this.hook(bot);
       this.retreatUnarmed();
@@ -739,11 +759,10 @@ export class CombatSession {
     // A hit can arrive through a wall or after the attacker leaves the loaded
     // entity table. Starting a fight with no visible target just holds the body
     // for three seconds, then resumes the task into the next hit indefinitely.
-    const attacker = bot?.entities[attackerId];
     if (!bot || !attacker?.isValid || !attacker.position || !canSeeEntity(bot, attacker)) {
       if (!bot) return false;
       this.bot = bot;
-      this.provoked.add(attackerId);
+      recordProvocation();
       this.opts.suspendTasks(`战斗:被看不见的${zhEntity(name)}打了,撤退`);
       this.hook(bot);
       this.opts.emit(`被${zhEntity(name)}打到了,但隔着障碍看不见它,先撤到安全处。`, true, true);
@@ -751,12 +770,14 @@ export class CombatSession {
       return true;
     }
     // bot + attacker narrowed: visible, valid, positioned attacker for flat range.
-    this.provoked.add(attackerId);
+    recordProvocation();
     const origin = bot.entity?.position;
     const flat = origin
       ? Math.hypot(attacker.position.x - origin.x, attacker.position.z - origin.z)
       : undefined;
-    return this.engage(name, true, 'fighting', flat);
+    const engaged = this.engage(name, true, 'fighting', flat);
+    if (!engaged && isPlayerAttacker) this.provokedPlayers.delete(attackerId);
+    return engaged;
   }
 
   private retreatUnarmed(): void {
@@ -782,12 +803,12 @@ export class CombatSession {
     if (t.fight === 'off') return;
     if (!t.arena && Date.now() < this.cooldownUntil) return;
     const bot = this.opts.getBot();
-    if (!this.alive(bot)) return;
+    if (!this.alive(bot)) { this.provokedPlayers.clear(); return; }
     // armed 模式仅在背包有可用近战武器或远程武器就绪时主动进场。
     if (t.fight === 'armed' && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) return;
     this.bot = bot;
     const foes = this.scan(bot, t);
-    const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && !NO_FIGHT.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
+    const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && f.ent.type !== 'player' && !NO_FIGHT.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
     if (near) {
       if (near.name === 'piglin') this.provoked.add(near.id);
       this.engage(near.name, false);
@@ -1058,7 +1079,8 @@ export class CombatSession {
       if (!e?.isValid || !e.position || e === bot.entity) continue;
       if (this.deadIds.has(e.id) || inPlayerRound(bot, e)) continue;
       const name = e.name ?? '';
-      const provoked = this.provoked.has(e.id);
+      const provoked = e.type === 'player' ? this.provokedPlayers.get(e.id) === e : this.provoked.has(e.id);
+      if (e.type === 'player' && !provoked) continue;
       if (suppressSpeciesThreat(bot, e, provoked)) continue;
       if (name === 'piglin') {
         if (!piglinIsHostile(bot, e, provoked)) continue;
@@ -1084,7 +1106,8 @@ export class CombatSession {
    */
   private exitFoes(foes: Foe[], t: CombatTuning): Foe[] {
     const near = t.chaseMax + 4;
-    return foes.filter((f) => f.flat <= near || this.provoked.has(f.id) || this.isSelectedTarget(f));
+    return foes.filter((f) => f.flat <= near || this.provoked.has(f.id)
+      || this.provokedPlayers.get(f.id) === f.ent || this.isSelectedTarget(f));
   }
 
   private isSelectedTarget(foe: Foe): boolean {
@@ -2475,6 +2498,7 @@ export class CombatSession {
 
   /** mc_stop:收手 + 撤退(原地站住等于送死)。返回给工具回执的一句话 */
   requestStop(): string | null {
+    this.provokedPlayers.clear();
     if (this.state === 'idle') return null;
     if (this.bot && this.bodyEnded(this.bot)) { this.end('death'); return null; }
     if (this.state === 'retreating') return '正在撤了';
@@ -2547,6 +2571,7 @@ export class CombatSession {
     this.pathing = false;
     this.busyLog.push({ from: this.startedAt, to: Date.now() });
     this.provoked.clear();
+    this.provokedPlayers.clear();
     // 够不着收工的怪下一拍还在圈里:不设冷却就是 1 秒一开(见 STUCK_COOLDOWN_MS)
     if (reason === 'stuck') this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + STUCK_COOLDOWN_MS);
     this.opts.diag?.write({

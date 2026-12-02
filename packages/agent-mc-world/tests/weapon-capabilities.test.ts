@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import { Vec3 } from 'vec3';
 import { bestWeapon, attackCooldownMs, skillAttack } from '../core/melee.ts';
 import { combatLoadout } from '../core/combat-loadout.ts';
@@ -110,16 +111,66 @@ function playerRound() {
   f.bot.attack.mockImplementation(()=>{});
   return {...f,select,observations,slots};
 }
-it.each([[undefined,3,3],['unarmed',3,3],[undefined,undefined,1]] as const)('honours a player round with a sword in the bag (%s/%s)',async(weapon,times,expected)=>{
-  vi.useFakeTimers();const f=playerRound();
-  const round=skillAttack(f.bot as never,'SparringPeer','melee',f.ctx as never,7,weapon,times);
+it.each([
+  ['bare', null, undefined, 3, 3],
+  ['non-weapon', item('bread'), undefined, 3, 3],
+  ['work-tool', item('iron_pickaxe'), undefined, 3, 3],
+  ['bare', null, undefined, undefined, 1],
+  ['held-sword-explicit-unarmed', item('iron_sword'), 'unarmed', 3, 3],
+] as const)('honours an unarmed player round with a sword in the bag (%s/%s/%s)', async (_label, initialHand, weapon, times, expected) => {
+  vi.useFakeTimers(); const f = playerRound();
+  f.slots[38] = initialHand as any;
+  (f.bot as any).heldItem = initialHand;
+  const round = skillAttack(f.bot as never, 'SparringPeer', 'melee', f.ctx as never, 7, weapon, times);
   await vi.advanceTimersByTimeAsync(6000);
   expect(await round).toContain('末次挥击主手=空手');
   expect(f.bot.attack).toHaveBeenCalledTimes(expected);
   expect(f.bot.equip).not.toHaveBeenCalled();
   expect(f.slots[36]?.name).toBe('iron_sword');
-  expect(f.observations).toHaveBeenCalledWith(expect.objectContaining({lastSwingMainHand:null,targetState:'visible',target:{entityId:7,uuid:expect.anything(),name:'SparringPeer'}}));
+  expect(f.observations).toHaveBeenCalledWith(expect.objectContaining({ lastSwingMainHand: null, targetState: 'visible', target: { entityId: 7, uuid: expect.anything(), name: 'SparringPeer' } }));
   expect(f.ctx.attack.release).toHaveBeenCalledOnce();
+});
+it('keeps fighting with the weapon already held in main hand when weapon is omitted in a player duel', async () => {
+  vi.useFakeTimers(); const f = playerRound();
+  const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
+  const registry = require('prismarine-registry')('1.21.11');
+  const peer = f.bot.entities[7];
+  const self = f.bot.entity;
+  const packets: { name: string; data: Record<string, unknown>; held: string | null }[] = [];
+  const client = Object.assign(new EventEmitter(), { write(name: string, data: Record<string, unknown>) {
+    packets.push({ name, data, held: f.bot.heldItem?.name ?? null });
+  } });
+  Object.assign(f.bot, { _client: client, registry, version: '1.21.11', supportFeature: registry.supportFeature,
+    getControlState: () => false });
+  require('mineflayer/lib/plugins/entities.js')(f.bot);
+  f.bot.entity = self;
+  Object.assign(f.bot.entities, { [self.id]: self, [peer.id]: peer });
+  Object.assign(f.bot.players, { SparringPeer: { entity: peer } });
+  expect(f.bot.heldItem?.name).toBe('iron_sword');
+  const round = skillAttack(f.bot as never, 'SparringPeer', 'auto', f.ctx as never, 7, undefined, 2);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(await round).toContain('末次挥击主手=iron_sword');
+  const swings = packets.filter(packet => packet.name === 'attack' || packet.name === 'use_entity' && packet.data.mouse === 1);
+  expect(swings).toHaveLength(2);
+  expect(swings.every(packet => (packet.data.entityId ?? packet.data.target) === peer.id && packet.held === 'iron_sword')).toBe(true);
+  expect(f.select).not.toHaveBeenCalled();
+  expect(f.observations).toHaveBeenCalledWith(expect.objectContaining({ lastSwingMainHand: 'iron_sword' }));
+});
+it('does not replace the held bow with a backpack sword at melee distance', async () => {
+  vi.useFakeTimers();
+  const f = playerRound();
+  f.bot.heldItem = item('bow');
+  const ready = vi.fn((_bot: unknown, weapon: string) => weapon === 'bow');
+  const shoot = vi.fn(async () => ({ kind: 'released', weapon: 'bow' }));
+  Object.assign(f.ctx.attack, { ranged: { ready, shoot, abort: vi.fn() } });
+  const round = skillAttack(f.bot as never, 'SparringPeer', 'auto', f.ctx as never, 7, undefined, 2);
+  await vi.advanceTimersByTimeAsync(4000);
+  await round;
+  expect(shoot).toHaveBeenCalledTimes(2);
+  expect(shoot).toHaveBeenCalledWith(expect.anything(), f.stats.token, 'bow');
+  expect(f.bot.heldItem.name).toBe('bow');
+  expect(f.bot.equip).not.toHaveBeenCalled();
+  expect(f.bot.attack).not.toHaveBeenCalled();
 });
 it('lets a player explicitly choose an armed round',async()=>{
   vi.useFakeTimers(); const f=playerRound();

@@ -30,7 +30,7 @@ import { dimensionOf } from './cell-facts.ts';
 import { fmtDur } from './receipt.ts';
 import { clearEscapeGoalOwner, dropGoal, escapeIntent, gotoGoal, onEscapeGoal, goalOwnerOf, levelTravelGoal, releaseBody, setOwnedGoal, passiveWaterAscentBlocked } from './travel.ts';
 import { MELEE_REACH, STRAFE_MS, aimAt, attackCooldownMs, bestWeapon, meleeSwing, pressMelee, releaseMelee } from './melee.ts';
-import { inPlayerRound } from './sparring.ts';
+import { deferredPlayerContact, inPlayerRound } from './sparring.ts';
 import { USE_SETTLE_MS, aimThenUse } from './skills-interact.ts';
 import { hasDryFooting } from './skills-build.ts';
 import type { QueueHoldToken, QueueResumeResult, TaskReport } from './executor.ts';
@@ -79,7 +79,7 @@ export interface ReflexOptions {
    * 反应冷却);false = 会话进不了场(关着/冷却/环境自保),退回反射的降级行为。
    */
   taskHurt?: (attackerId: number, name: string) => boolean;
-  combatHurt?: (attackerId: number, name: string) => boolean;
+  combatHurt?: (attackerId: number, name: string, projectile?: boolean) => boolean;
   /** World 日志;不给就不记 */
   diag?: MinecraftLog;
 }
@@ -1794,7 +1794,12 @@ export class Reflexes {
     // 保留为 combat.enabled 关掉时的降级行为)
     if (this.opts.taskHurt?.(actor.id, actor.name)) return;
     const retaliate = this.opts.fightBack() && !inPlayerRound(bot, attacker);
-    if (retaliate && this.opts.combatHurt?.(actor.id, actor.name)) return;
+    if (retaliate && this.opts.combatHurt?.(actor.id, actor.name, evidence.projectile)) return;
+    const contact = retaliate ? deferredPlayerContact(bot, attacker ?? undefined, evidence.projectile, this.opts.fleeHealth()) : null;
+    if (contact) {
+      this.opts.report({ kind: 'reflex', hurt: true, text: `[反射] ${contact.text}` });
+      return;
+    }
     const bleedingOut = (bot.health ?? 20) < this.opts.fleeHealth();
     if (!retaliate && !bleedingOut) return;
     // Identity is not visibility or reachability: the degraded melee loop never
