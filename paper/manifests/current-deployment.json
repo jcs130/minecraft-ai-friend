@@ -1,4 +1,12 @@
 {
+  "rpgMaidHostedMaintenanceCurrent": {
+    "state": "deployed-and-component-verified",
+    "verifiedAt": "2026-12-03T05:37:37.794+08:00",
+    "manifest": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json",
+    "document": "paper/docs/RPG_MAID_HOSTED_MAINTENANCE_20261203.md",
+    "sourceCommit": "58b44b32a99d2d85aed802c93e4ecaed7d587f67",
+    "scope": "AgentFriend and native maid bridge current component evidence; the scheduled backup and shared host entries are observations at this release."
+  },
   "kiritoNumenTravelAdapterCurrent": {
     "state": "deployed-and-component-verified",
     "verifiedAt": "2026-12-03T03:58:31.525+08:00",
@@ -1594,14 +1602,14 @@
   },
   "currentComponentOverrides": {
     "AgentFriend": {
-      "version": "0.4.47.89-daily-ui",
-      "sha256": "58dbcfce3a0fc2c295b0753695d60f063ff2a1d8396819624723955666da7ad5",
-      "evidence": "paper/manifests/daily-closeout-deployed-20261118.json"
+      "version": "0.4.80-hosted-agent-receipts",
+      "sha256": "43126637c53f0083323ceb386549aca723c468be231bf84d526a2aa7831beb57",
+      "evidence": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json"
     },
     "QiandengjiMaidBridge": {
-      "version": "0.1.48-unified-continuity",
-      "sha256": "ad0d377745e2c681d3044d6f068535d96ffa179ce8811724b7ab935418f27e91",
-      "evidence": "paper/manifests/daily-closeout-deployed-20261118.json"
+      "version": "0.1.79-residence-retention",
+      "sha256": "1ab42d605375ce80c42c4cbce62fcc62b7a616493c10674cd2c8b8d36e753a0b",
+      "evidence": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json"
     },
     "PlatformIdentity": {
       "version": "0.1.0",
@@ -1679,9 +1687,9 @@
   },
   "latestVerifiedComponents": {
     "QiandengjiMaidBridge": {
-      "version": "0.1.48-unified-continuity",
-      "artifactSha256": "ad0d377745e2c681d3044d6f068535d96ffa179ce8811724b7ab935418f27e91",
-      "manifest": "paper/manifests/daily-closeout-deployed-20261118.json"
+      "version": "0.1.79-residence-retention",
+      "artifactSha256": "1ab42d605375ce80c42c4cbce62fcc62b7a616493c10674cd2c8b8d36e753a0b",
+      "manifest": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json"
     },
     "PlatformIdentity": {
       "version": "0.1.0",
@@ -1689,9 +1697,9 @@
       "manifest": "paper/manifests/platform-identity-companion-deployed-20261114.json"
     },
     "AgentFriend": {
-      "version": "0.4.47.89-daily-ui",
-      "artifactSha256": "58dbcfce3a0fc2c295b0753695d60f063ff2a1d8396819624723955666da7ad5",
-      "manifest": "paper/manifests/daily-closeout-deployed-20261118.json"
+      "version": "0.4.80-hosted-agent-receipts",
+      "artifactSha256": "43126637c53f0083323ceb386549aca723c468be231bf84d526a2aa7831beb57",
+      "manifest": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json"
     },
     "QiandengVoice": {
       "version": "0.1.8",
@@ -1760,9 +1768,9 @@
     }
   },
   "currentRuntime": {
-    "AgentFriend": "0.4.48",
+    "AgentFriend": "0.4.80-hosted-agent-receipts",
     "tlm_maid_agents": "0.3.12",
-    "QiandengjiMaidBridge": "0.1.52-mod-combat",
+    "QiandengjiMaidBridge": "0.1.79-residence-retention",
     "VortexRPG": "1.2.2-alpha",
     "QiandengjiRpg": "0.2.32-altar-spells",
     "qiandengji_maid_brain": "0.1.2",

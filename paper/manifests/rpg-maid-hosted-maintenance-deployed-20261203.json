@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "release": "rpg-maid-hosted-maintenance-20261203-r1",
+  "state": "deployed-and-component-verified",
+  "releaseDocument": "paper/docs/RPG_MAID_HOSTED_MAINTENANCE_20261203.md",
+  "source": {
+    "mainAtFreeze": "58b44b32a99d2d85aed802c93e4ecaed7d587f67",
+    "reviewedChanges": [
+      {
+        "pr": 555,
+        "head": "ad60f3d39701149dac382b46c170ca406271c3a7",
+        "merged": "58b44b32a99d2d85aed802c93e4ecaed7d587f67"
+      },
+      {
+        "pr": 556,
+        "head": "e8f06838f3d198720a7f6c3e579915d5b7957abf",
+        "merged": "6bde48605a043a4b6a79f93bda3eaaa3fee204a7"
+      },
+      {
+        "pr": 557,
+        "head": "4d8572a1ce087d5965b5c4b7de7719c3994cb850",
+        "merged": "849610bbb90155df5bd438635b495fa4d18c9c06"
+      }
+    ]
+  },
+  "validation": {
+    "github": [
+      {
+        "pr": 555,
+        "head": "ad60f3d39701149dac382b46c170ca406271c3a7",
+        "passed": 10,
+        "workflowRunIds": [
+          46966245435,
+          46966245316,
+          46966245390,
+          46966245382
+        ]
+      },
+      {
+        "pr": 556,
+        "head": "e8f06838f3d198720a7f6c3e579915d5b7957abf",
+        "passed": 6,
+        "workflowRunIds": [
+          46964668061
+        ]
+      },
+      {
+        "pr": 557,
+        "head": "4d8572a1ce087d5965b5c4b7de7719c3994cb850",
+        "passed": 6,
+        "workflowRunIds": [
+          46964914127
+        ]
+      }
+    ],
+    "isolation": {
+      "backupLifecycleCases": 14,
+      "sharedReceiptRegressionsFailedBeforePassedAfter": 2,
+      "rpgExamAndCraft": true,
+      "maidOriginalBodyResidenceAndOwnership": true
+    },
+    "agencyEvidence": {
+      "lostBeaconScoutedMarkers": 2,
+      "lostBeaconRetainedCheckpoint": 2,
+      "returnedTo": "overworld trial arena platform",
+      "roundCleared": false,
+      "rewardVerified": false,
+      "maintenanceNoticeCursor": 14065,
+      "noticeDeliveredToModel": true,
+      "evidenceSha256": "740ad15e6910aead5a079c4f093681805a64fea38d38b13813eb41ca2f2974b0"
+    }
+  },
+  "production": {
+    "verifiedAt": "2026-12-03T05:37:37.794+08:00",
+    "game": {
+      "pid": 41668,
+      "startedAt": "2026-12-03T05:28:38.640+08:00",
+      "doneAt": "2026-12-03T05:30:43+08:00",
+      "startupLog": "E:/MC/server/startup-20261203-052837.log"
+    },
+    "originalCortico": {
+      "runtimeVersion": "0.2.19",
+      "worldVersion": "0.2.13",
+      "uuid": "8ae995f9-5944-48c9-b720-0ab91bdfff09",
+      "pid": 35668,
+      "epoch": 2
+    },
+    "sidecars": {
+      "Agent LAN gateway": "listening",
+      "Bedrock Geyser": "replying",
+      "Goddess bridge": "running",
+      "CortiEye native mirror": "loaded",
+      "Spectate watcher": "stopped",
+      "Agent Eye watcher": "running",
+      "Auto-start paused": "False",
+      "Bedrock recovery pending": "False"
+    },
+    "agentEyeStartedPid": 49060,
+    "components": {
+      "AgentFriend": {
+        "version": "0.4.80-hosted-agent-receipts",
+        "path": "E:/MC/server/plugins/AgentFriend-0.4.47.59-shop-rpg.jar",
+        "artifactSha256": "43126637c53f0083323ceb386549aca723c468be231bf84d526a2aa7831beb57"
+      },
+      "QiandengjiMaidBridge": {
+        "version": "0.1.79-residence-retention",
+        "path": "E:/MC/server/plugins/qiandengji-maid-native-0.1.12-conversation.jar",
+        "artifactSha256": "1ab42d605375ce80c42c4cbce62fcc62b7a616493c10674cd2c8b8d36e753a0b"
+      }
+    },
+    "installedAtThisRelease": [
+      {
+        "path": "E:/MC/runtime/unified-npcs-20261117/source/packages/agent-harness-py/src/agent_mc_harness/npc.py",
+        "sha256": "1732df481148a3a452e914140c0d7d0997ef6b87a225a09f2e2bd3226ae87d0d"
+      },
+      {
+        "path": "E:/MC/runtime/unified-npcs-20261117/source-manifest.json",
+        "sha256": "f5d5767f74c82ce3ac0e41817e090116ce0d9b365d41e43605af0a5839174161"
+      },
+      {
+        "path": "E:/MC/ops/aincrad-residents-lifecycle.ps1",
+        "sha256": "a1903283dc61f82f659e05da1caed5699d61cde38c523a19ad3a1f647277fd13"
+      },
+      {
+        "path": "E:/MC/ops/hosted-backup.ps1",
+        "sha256": "2c889e5aaf668c21b9951421033620f5fe47d72937384ca9917eaa218097a7e9"
+      },
+      {
+        "path": "E:/MC/ops/hosted-backup-readback.py",
+        "sha256": "acc03296feb88308aa742eb2a2cdd6957600ad6330297be253da13a5eb2fbcb3"
+      },
+      {
+        "path": "E:/MC/ops/manage-server.ps1",
+        "sha256": "27b33fce11a914e7bccd95d18d778bd4fdb9b3cd1eca15daac2314c060239c80"
+      },
+      {
+        "path": "D:/workspace/ops/daemons/silent/Afu-MC-DailyBackup.vbs",
+        "sha256": "4619201ea97cc36b149f49f52c852ceae8dc5985c1eb85bc63750041b31abff4"
+      },
+      {
+        "path": "E:/MC/ops/hosted-backup.private.json",
+        "sha256": "506fa8a9495dc8cde4eac5a8acd996a04f631cb0937572af7df41c36855b95d3"
+      },
+      {
+        "path": "E:/MC/server/plugins/AgentFriend-0.4.47.59-shop-rpg.jar",
+        "sha256": "43126637c53f0083323ceb386549aca723c468be231bf84d526a2aa7831beb57"
+      },
+      {
+        "path": "E:/MC/server/plugins/qiandengji-maid-native-0.1.12-conversation.jar",
+        "sha256": "1ab42d605375ce80c42c4cbce62fcc62b7a616493c10674cd2c8b8d36e753a0b"
+      }
+    ],
+    "deploymentPlanSha256": "00f748c5f1ef5c3191f5104c703a7217001f82fae1a309bbd8de2cc0a864fc3f",
+    "finalization": {
+      "receipt": "E:/MC/staging/rpg-maid-hosted-maintenance-20261203-r1/writer-finalization-result.json",
+      "sha256": "d11c2fe07cf8e9040593fef00f19058094ed57f8ec6f8952a5fc12baf10ea052"
+    }
+  },
+  "maintenanceExceptions": [
+    {
+      "at": "2026-12-03T05:07:28.207+08:00",
+      "phase": "holding_writers",
+      "observed": "Shared workers exited with seven stale running bits in the last heartbeat. The eight original shared ledgers had zero unsettled requests. The original Cortico task reported exit result 1. Native readback showed the original Numen paused and unfenced without pending work.",
+      "receiptSha256": "32a07070d1e0474c99e9b6b1755c6a1dd11f66b6a7ebd4dacdbceb0cdf3fae1d"
+    },
+    {
+      "at": "2026-12-03T05:20:23.487+08:00",
+      "phase": "installing",
+      "observed": "File.Replace changed the Windows owner and group on manage-server.ps1. A second replacement rolled back the bytes and failed the same security-descriptor check. The approved continuation restored the original DACL and installed the remaining reviewed bytes through the existing file objects.",
+      "receiptSha256": "41c4c56e84a780ffe83ea95ecf4b46030ce71d194e671dfedadc9853256f39cb"
+    },
+    {
+      "at": "2026-12-03T05:34:44.162+08:00",
+      "phase": "candidate_booted",
+      "observed": "Normal startup changed Agent Eye watcher from stopped to running while all other seven sidecar statuses matched. The approved continuation only restored hosted writers in the verified new game JVM.",
+      "receiptSha256": "5268ce45731f31cec2f689e3dc99edaf9db03754775940c20764a5f3f54bee26"
+    }
+  ],
+  "rollback": {
+    "backupDrive": "F",
+    "snapshot": "F:/MC-backups/scheduled/20261203-051719",
+    "scope": "F:/MC-backups/scheduled/20261203-051719/rpg-maid-hosted-maintenance-20261203-r1",
+    "complete": true,
+    "verifiedBackupReportSha256": "cf6d71e93a417a5c04345f1888da945f14814696ace57d9d7fb5ae97a68c25b6",
+    "preimagesSha256": "15dabcdcbc209bd7ff5b78a54fa7c08982f77f812449d6418319f92d78bf4c8b",
+    "previouslyAbsentFiles": 3,
+    "latestWorldAndResidentDataRetained": true
+  },
+  "remainingAcceptance": {
+    "productionNpcExamAndCraft": "pending",
+    "productionIdleHomeRetentionDuration": "pending",
+    "nextDailyBackup": "pending",
+    "restoreOriginalManagerOwnerAndGroupWithAuthorizedAdministrator": "pending",
+    "shutdownOnlyReadQueriesRejected": 6,
+    "shutdownProofSha256": "4383d695c9f2188b735102b91d0828415f254a8ad983e0f49b93830451a2b167",
+    "finalSharedHeartbeatFixIsTrackedSeparately": 558
+  }
+}
