@@ -28,10 +28,20 @@ final class TaskJournalModel {
             case "submitted", "claimed", "completed", "complete", "won" -> "complete";
             case "ready", "ready_to_submit", "ready_to_claim" -> "ready";
             case "none", "idle" -> "idle";
-            case "cancelled", "expired", "failed" -> raw;
+            case "cancelled", "expired", "failed", "interrupted" -> raw;
             case "unavailable", "unknown" -> "unavailable";
             default -> "active";
         };
+    }
+    private static JsonArray currentPracticeProofs(JsonElement value) {
+        // The academy limits an examination to eight distinct proof IDs.
+        if (value == null || !value.isJsonArray() || value.getAsJsonArray().size() > 8) return null;
+        JsonArray proofs = value.getAsJsonArray();
+        for (JsonElement proof : proofs) {
+            if (!proof.isJsonPrimitive() || !proof.getAsJsonPrimitive().isString()
+                    || !proof.getAsString().matches("[a-z][a-z0-9_]{0,39}")) return null;
+        }
+        return proofs.deepCopy();
     }
     static JsonObject item(String group, String system, String id, String title, JsonObject source,
                            String fallbackRead, String submit) {
@@ -44,8 +54,9 @@ final class TaskJournalModel {
         out.addProperty("sourceId", id);
         out.addProperty("title", title);
         String raw = text(source, "state", text(source, "status", text(source, "lifecycle", "active")));
-        if (flag(source, "graduated") || flag(source, "done")) raw = "completed";
-        if (flag(source, "ready") && !Set.of("submitted", "completed", "claimed", "cancelled", "expired", "failed", "unavailable", "unknown").contains(raw)) raw = "ready";
+        boolean interrupted = raw.equals("interrupted");
+        if (!interrupted && (flag(source, "graduated") || flag(source, "done"))) raw = "completed";
+        if (!interrupted && flag(source, "ready") && !Set.of("submitted", "completed", "claimed", "cancelled", "expired", "failed", "unavailable", "unknown").contains(raw)) raw = "ready";
         if (source.has("available") && !flag(source, "available")) raw = "unavailable";
         out.addProperty("state", state(raw));
         out.addProperty("sourceState", raw);
@@ -57,12 +68,17 @@ final class TaskJournalModel {
         out.addProperty("detailsCommand", fallbackRead);
         String run = text(source, "runId", text(source, "run", ""));
         if (!run.isEmpty()) out.addProperty("runId", run);
-        if (!submit.isEmpty() && (!source.has("canSubmit") || flag(source,"canSubmit"))
+        if (!interrupted && !submit.isEmpty() && (!source.has("canSubmit") || flag(source,"canSubmit"))
                 && !Set.of("complete", "cancelled", "expired", "failed", "unavailable", "idle").contains(out.get("state").getAsString())) {
             out.addProperty("submitCommand", command(submit, fallbackRead));
             out.addProperty("journalSubmitCommand", "/mycli journal submit " + out.get("itemId").getAsString());
         }
         for (String field : FIELDS) if (source.has(field)) out.add(field, source.get(field).deepCopy());
+        if (interrupted) out.addProperty("canSubmit", false);
+        if (system.equals("assessment")) {
+            JsonArray proofs = currentPracticeProofs(source.get("currentPracticeProofs"));
+            if (proofs != null) out.add("currentPracticeProofs", proofs);
+        }
         return out;
     }
     static List<JsonObject> unique(List<JsonObject> rows) {
