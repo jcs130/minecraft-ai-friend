@@ -8,10 +8,11 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
     reason: '空间与外观复核超过 32768 格预算，本次未验证；按局部区域读取，不能把格式受理当成通行或美观验收。' }];
   const at = (x: number, y: number, z: number): string | null => blueprint.layers[y]?.[z]?.[x] ?? null;
   const solid = (s: string | null): s is string => !!s && !isAirState(s) && !isStructureVoidState(s);
+  const noSupport = (s: string | null): boolean => s === null ? blueprint.site_mode === 'new' : isAirState(s) && !isStructureVoidState(s);
   const palette = new Map<string, number>();
   const tops = new Set<number>();
   const layerSolid = new Array<number>(sy).fill(0);
-  const layerSupported = new Array<number>(sy).fill(0);
+  const layerUnanchored = new Array<number>(sy).fill(0);
   let placed = 0, unknown = 0, low = 0, lowExample = '';
   let isolatedFloating = 0, firstFloating = '';
   let hasInsetWallRelief = false;
@@ -24,11 +25,14 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
       if (solid(state)) {
         placed++; top = y;
         layerSolid[y]++;
-        const below = at(x, y - 1, z);
-        if (y > 0 && solid(below)) layerSupported[y]++;
-        if (y > 0 && !solid(below) && faces.every(([dx, dy, dz]) => !solid(at(x + dx, y + dy, z + dz)))) {
-          isolatedFloating++;
-          firstFloating ||= `局部(${x},${y},${z})`;
+        if (y > 0) {
+          const below = at(x, y - 1, z);
+          const above = at(x, y + 1, z);
+          if (noSupport(below) && noSupport(above)) layerUnanchored[y]++;
+          if (faces.every(([dx, dy, dz]) => noSupport(at(x + dx, y + dy, z + dz)))) {
+            isolatedFloating++;
+            firstFloating ||= `局部(${x},${y},${z})`;
+          }
         }
         const exposed = faces.some(([dx, dy, dz]) => {
           const next = at(x + dx, y + dy, z + dz);
@@ -67,10 +71,10 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
         + '结合用途核对比例、主辅材、立面层次与屋顶轮廓；单色、对称或平顶均不自动判差。开工前测入口/净空，完成后从常用视角看实景、核对通行并清理临时垫脚。' });
 
     if (placed >= 48) {
-      if (colors.length <= 2 || (main && main[1] / total > 0.82)) {
-        const share = main ? Math.round(main[1] / total * 100) : 100;
-        out.push({ path: 'palette', state: main?.[0] ?? '', cells: 1,
-          reason: `材质分层提示：外壳仅 ${colors.length} 种材料且主材占比 ${share}%，容易显得像单色方盒；建议按 60/30/10 生存友好配色增加对比骨架（如原木柱梁）、混合石材肌理（圆石+石砖+安山岩）和屋檐/窗饰收边。` });
+      if (main && main[1] / total > 0.82) {
+        const share = Math.round(main[1] / total * 100);
+        out.push({ path: 'palette', state: main[0], cells: 1,
+          reason: `材质分层提示：外壳仅 ${colors.length} 种材料且主材占比 ${share}%。如果想让轮廓和材质更容易分辨，可以用生存里易得的对比骨架（如原木柱梁）、混合石材肌理（圆石+石砖+安山岩）和屋檐/窗饰收边。` });
       }
       if (sx >= 5 && sz >= 5 && sy >= 4 && (tops.size === 1 || !hasInsetWallRelief)) {
         const issues: string[] = [];
@@ -80,13 +84,13 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
           reason: `造型层次提示：${issues.join('；')}。` });
       }
       const floatingBands = layerSolid
-        .map((count, y) => ({ y, count, supported: layerSupported[y] ?? 0 }))
-        .filter(item => item.y > 0 && item.count >= 8 && item.supported === 0);
+        .map((count, y) => ({ y, count }))
+        .filter(({ y, count }) => count >= 8 && layerUnanchored[y] === count);
       if (floatingBands.length > 0 || isolatedFloating > 0) {
         const firstBand = floatingBands[0];
         out.push({ path: firstBand ? `layers[${firstBand.y}]` : firstFloating, state: '', cells: firstBand?.count ?? isolatedFloating,
           reason: firstBand
-            ? `图内支撑风险：第 ${firstBand.y} 层有 ${firstBand.count} 格方块的图内正下方全部悬空（无实体支撑），施工游标极易卡住；请确认现场该处已有实心墙体，或在图内补齐下层立柱/楼板。`
+            ? `图内支撑风险：第 ${firstBand.y} 层有 ${firstBand.count} 格方块的图内正下方全部悬空，正上方也没有已知贴面。请核对现场贴面与施工顺序，再决定是否加入临时支撑。`
             : `图内支撑风险：存在 ${isolatedFloating} 格完全孤立的悬空方块（首处 ${firstFloating}），施工可能缺少贴面支撑。` });
       }
     }

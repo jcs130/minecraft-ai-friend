@@ -1,5 +1,5 @@
 import { methodLearningCall } from '../src/learning/method-capability.ts';
-import { MINECRAFT_ANALYSIS_TOOL } from './analysis-jobs.ts';
+import { MINECRAFT_ANALYSIS_TOOL, SCENE_REVIEW_MODES, SCENE_REVIEW_PURPOSES } from './analysis-jobs.ts';
 import { BLUEPRINT_SUBMIT_TOOL } from './blueprint-compact.ts';
 import { PROXIMITY_VOICE_TOOL } from './proximity-voice-lane.ts';
 import { SIMPLE_VOICE_CHAT_TOOL } from './simple-voice-chat-lane.ts';
@@ -261,15 +261,15 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review current scene visuals (first-person default, third-person exterior, or top-down overview). Use purpose:build_critique for architectural silhouette/palette/depth critique. No body control.',
+    description: 'Review current scene visuals. Use first (default) or third for exterior. Overview needs a viewer restricted to seen terrain. Use purpose:build_critique for architectural feedback. No body control.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         force_image: { type: 'boolean' },
-        mode: { type: 'string', enum: ['first', 'third', 'overview'] },
+        mode: { type: 'string', enum: [...SCENE_REVIEW_MODES] },
         focus: { type: 'string', maxLength: 200 },
-        purpose: { type: 'string', enum: ['general', 'build_critique'] },
+        purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES] },
       },
     },
   },

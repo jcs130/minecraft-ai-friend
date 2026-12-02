@@ -3,6 +3,31 @@ import type { ToolDef } from './support/host-contract.ts';
 
 
 export type AnalysisKind = 'view' | 'blueprint' | 'battle';
+
+export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
+export const SCENE_REVIEW_MODES = ['first', 'third', 'overview'] as const;
+export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique'] as const;
+type SceneReviewMode = typeof SCENE_REVIEW_MODES[number];
+type SceneReviewPurpose = typeof SCENE_REVIEW_PURPOSES[number];
+
+export function parseSceneReview(args: Record<string, unknown>): {
+  mode?: SceneReviewMode; purpose?: SceneReviewPurpose; focus?: string; force_image?: boolean;
+} | null {
+  const { mode, purpose, focus, force_image } = args;
+  if (Object.keys(args).some(key => !['force_image', 'mode', 'focus', 'purpose'].includes(key))
+    || (force_image !== undefined && typeof force_image !== 'boolean')
+    || (mode !== undefined && !SCENE_REVIEW_MODES.some(value => value === mode))
+    || (focus !== undefined && (typeof focus !== 'string' || focus.length > 200))
+    || (purpose !== undefined && !SCENE_REVIEW_PURPOSES.some(value => value === purpose))) return null;
+  return {
+    mode: mode as SceneReviewMode | undefined,
+    purpose: purpose as SceneReviewPurpose | undefined,
+    focus: typeof focus === 'string' ? focus.trim() : undefined,
+    force_image: force_image as boolean | undefined,
+  };
+}
+
+export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|overview), focus (<=200), purpose (general|build_critique).';
 type Terminal = 'completed' | 'failed' | 'cancelled' | 'stale' | 'timed_out';
 type Status = 'accepted' | 'running' | Terminal;
 
@@ -141,6 +166,8 @@ export const MINECRAFT_ANALYSIS_TOOL = {
       at: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
       force_image: { type: 'boolean' },
       focus: { type: 'string', maxLength: 200 },
+      mode: { type: 'string', enum: [...SCENE_REVIEW_MODES], description: 'view only. Overview requires a viewer restricted to seen terrain.' },
+      purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES], description: 'view only.' },
       job_id: { type: 'string', maxLength: 40 },
     },
     required: ['op'],
