@@ -45,10 +45,12 @@ local function emit(operation, outcome, state, reason)
 end
 
 return function(n, args)
-    local guarded = n.gui.close_if_safe
-    if args.operation == 'status' or type(guarded) ~= 'function' then
+    -- Older native proxies raise no_function on property lookup.
+    local found, guarded = pcall(function() return n.gui.close_if_safe end)
+    local available = found and type(guarded) == 'function'
+    if args.operation == 'status' or not available then
         local current = inspect(n.gui.view())
-        if type(guarded) ~= 'function' and current.safe then
+        if not available and current.safe then
             current.safe = false
             current.reason = 'safe_close_unavailable'
         end

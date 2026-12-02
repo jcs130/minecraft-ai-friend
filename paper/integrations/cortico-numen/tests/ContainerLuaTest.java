@@ -35,6 +35,13 @@ public final class ContainerLuaTest {
                 cursor_occupied=nativeCursor,temporary_slots_occupied=nativeTemporary,
                 can_close=nativeSafe,reason=nativeReason}
         end
+        local function legacyLookup()
+            n.gui.close_if_safe=nil
+            setmetatable(n.gui, {__index=function(_, field)
+                assert(field=='close_if_safe')
+                error('no_function')
+            end})
+        end
         local function close(menu) method(n,{operation='close',expectedMenu=menu}) end
         """;
 
@@ -69,10 +76,14 @@ public final class ContainerLuaTest {
                 "status observed ContainerMerchant 1 0 0 0 safe_close_unavailable");
         check(method, "n.gui.close_if_safe=nil; close('ContainerMerchant'); assert(guardedCalls==0 and current.menu=='ContainerMerchant')",
                 "close refused ContainerMerchant 1 0 0 0 safe_close_unavailable");
+        check(method, "legacyLookup(); method(n,{operation='status'}); assert(guardedCalls==0)",
+                "status observed ContainerMerchant 1 0 0 0 safe_close_unavailable");
+        check(method, "legacyLookup(); close('ContainerMerchant'); assert(guardedCalls==0 and current.menu=='ContainerMerchant')",
+                "close refused ContainerMerchant 1 0 0 0 safe_close_unavailable");
         check(method, "current=inventory(); nativeOutcome,nativeReason='unchanged','already_closed'; close('InventoryMenu'); assert(guardedCalls==1)",
                 "close unchanged InventoryMenu 0 0 0 0 already_closed");
         check(method, "nativeOutcome='exception'; close('ContainerMerchant'); assert(guardedCalls==1 and current.menu=='ContainerMerchant')",
                 "close unconfirmed UnknownMenu 0 0 0 0 close_unconfirmed");
-        System.out.println("Native container: 11 Lua sandbox checks passed");
+        System.out.println("Native container: 13 Lua sandbox checks passed");
     }
 }
