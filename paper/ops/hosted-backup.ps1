@@ -108,7 +108,10 @@ function Get-HostedBackupShared($State, [switch]$Drained) {
     if ($Drained) {
         return $coord.maintenance -eq $true -and $child.running -eq $false -and [int]$child.pid -eq $State.SharedWrapper -and
             [int]$report.pid -eq $State.SharedService -and $report.pausing -eq $true -and
-            @($report.roles | Where-Object { $_.running -ne $false -or $_.unknownRequests -ne 0 }).Count -eq 0 -and
+            $report.shutdownComplete -is [bool] -and $report.shutdownComplete -and
+            @($report.roles | Where-Object { $_.running -ne $false -or $_.cleanupComplete -isnot [bool] -or
+                -not $_.cleanupComplete -or
+                $_.health.connected -ne $false -or $_.health.lifecycle -cne 'destroyed' -or $_.unknownRequests -ne 0 }).Count -eq 0 -and
             -not (Get-Process -Id @($State.SharedWrapper,$State.SharedService) -ErrorAction SilentlyContinue)
     }
     return $coord.maintenance -eq $false -and $coord.gameAvailable -eq $true -and $child.running -eq $true -and

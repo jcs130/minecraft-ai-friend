@@ -1438,6 +1438,7 @@ class NpcHost:
         self.villager_pending_reply: tuple[Intent, tuple[str, ...], BodyEvent, str] | None = None
         self.unsubscribe = body.subscribe(self._event)
         self.closed = False
+        self.closed_unknown_requests: int | None = None
         self.pausing = False
         self.next_plan = 0.0
         self.next_ack = 0.0
@@ -2277,4 +2278,8 @@ class NpcHost:
         await self.body.destroy()
         if self.memory:
             await self.memory.close()
-        self.journal.close()
+        if not self.journal.closed:
+            try:
+                self.closed_unknown_requests = len(self.journal.unresolved(str(self.role.body_id)))
+            finally:
+                self.journal.close()

@@ -49,7 +49,6 @@ class ResidentRun:
     task: asyncio.Task[None]
     closing: asyncio.Task[None] | None = None
     released: bool = False
-    unknown_requests: int = 0
     restart_after: float = 0
     restart_error: str | None = None
     external_release: bool = False
@@ -83,6 +82,40 @@ class ResidentRun:
             self.closing = None
             self.vacancy_retry_at = None
             self.close_in_background(external=True)
+
+    def status(self, holding: bool) -> dict:
+        host, task, closing = self.host, self.task, self.closing
+        error = type(task.exception()).__name__ if task.done() and not task.cancelled() and task.exception() else None
+        if closing is not None and closing.done():
+            if closing.cancelled():
+                error = "close_cancelled"
+            elif failure := closing.exception():
+                error = "close_" + type(failure).__name__
+            else:
+                self.released = True
+                error = self.restart_error or error
+        body_id = str(host.role.body_id)
+        journal = None if host.journal.closed else host.journal
+        unknown = host.closed_unknown_requests if journal is None else len(journal.unresolved(body_id))
+        health = host.body.health()
+        cleaned = self.host_closed and journal is None and health.lifecycle == "destroyed" and not health.connected
+        row = {"id": host.role.id, "characterId": str(host.role.character_id),
+               "bodyKind": host.role.body_kind, "bodyId": body_id,
+               "model": host.role.model, "provider": host.role.provider, "running": not task.done(), "error": error,
+               "health": health.model_dump(mode="json"), "route": host.planner.last_route,
+               "memory": host.memory.status, "unknownRequests": unknown, "cleanupComplete": cleaned,
+               "lastTransfer": host.companions.last_transfer if host.companions else None,
+               "autonomy": host.autonomy_status(),
+               "intents": [intent_health(intent, journal, body_id) for intent in list(host.runtime.intents.values())[-8:]]}
+        if closing is not None and not closing.done():
+            row["controlMode"] = "closing"
+        elif self.vacancy_retry_at is not None:
+            row["controlMode"] = "waiting_for_external_release"
+        elif closing is not None and not self.released:
+            row["controlMode"] = "close_failed"
+        elif self.released and holding and unknown == 0:
+            row["controlMode"] = "available_for_external_controller"
+        return row
 
 
 def read(path):
@@ -260,6 +293,12 @@ async def serve(path: Path):
             return role.id not in villager_online if villager_online is not None else False
         return external_handoff(role, settings["bodies"][role.id])
 
+    def role_status(resident, holding):
+        row = resident.status(holding)
+        row["dialogueMemory"] = recall_modes.get(row["id"])
+        row["socialGraphiti"] = social_graph.last.get(row["bodyId"]) if social_graph else None
+        return row
+
     async def start_local(host, delay=0, returning=False):
         if delay:
             await asyncio.sleep(delay)
@@ -415,6 +454,7 @@ async def serve(path: Path):
         await admit_numen(role, cfg, settings["bodies"][role.id], state / role.id / "numen" / "hosted.token")
 
     registry = None
+    shutdown_status = None
     try:
         if slots or (state / "resident-births.sqlite3").exists():
             registry = BirthRegistry(state, slots, roles)
@@ -552,39 +592,8 @@ async def serve(path: Path):
                 if paused != host.pausing:
                     host.pausing = paused
                     host.wake.set()
-                error = type(task.exception()).__name__ if task.done() and not task.cancelled() and task.exception() else None
-                if resident.closing is not None and resident.closing.done():
-                    if resident.closing.cancelled():
-                        error = "close_cancelled"
-                    elif failure := resident.closing.exception():
-                        error = "close_" + type(failure).__name__
-                    else:
-                        resident.released = True
-                        error = resident.restart_error or error
-                if resident.closing is None:
-                    resident.unknown_requests = len(host.journal.unresolved(str(host.role.body_id)))
-                row = {"id": host.role.id, "characterId": str(host.role.character_id),
-                                        "bodyKind": host.role.body_kind, "bodyId": str(host.role.body_id),
-                                        "model": host.role.model, "provider": host.role.provider, "running": not task.done(), "error": error,
-                                        "health": host.body.health().model_dump(mode="json"), "route": host.planner.last_route,
-                                        "memory": host.memory.status,
-                                        "dialogueMemory": recall_modes.get(host.role.id),
-                                        "socialGraphiti": social_graph.last.get(str(host.role.body_id)) if social_graph else None,
-                                        "lastTransfer": host.companions.last_transfer if host.companions else None,
-                                        "unknownRequests": resident.unknown_requests,
-                                        "autonomy": host.autonomy_status(),
-                                        "intents": [intent_health(intent, host.journal if resident.closing is None else None,
-                                                                  str(host.role.body_id))
-                                                    for intent in list(host.runtime.intents.values())[-8:]]}
+                row = role_status(resident, holding)
                 status["roles"].append(row)
-                if resident.closing is not None and not resident.closing.done():
-                    row["controlMode"] = "closing"
-                elif resident.vacancy_retry_at is not None:
-                    row["controlMode"] = "waiting_for_external_release"
-                elif resident.closing is not None and not resident.released:
-                    row["controlMode"] = "close_failed"
-                if resident.released and holding:
-                    row.update(controlMode="available_for_external_controller", unknownRequests=0)
                 if not task.done():
                     continue
                 if resident.vacancy_retry_at is not None:
@@ -619,6 +628,7 @@ async def serve(path: Path):
                 status["qwenPawAssociations"] = associations.summary()
             await asyncio.to_thread(health_file.publish, status)
             if pausing and all(resident.task.done() for resident in residents.values()):
+                shutdown_status = status
                 return
             await asyncio.sleep(2)
     finally:
@@ -647,7 +657,17 @@ async def serve(path: Path):
             await guide_portal.aclose()
         if registry:
             registry.db.close()
-        lock.close()
+        try:
+            if shutdown_status is not None:
+                # Actors may finish while the previous snapshot is being written.
+                # Publish actual teardown before allowing another service to start.
+                rows = [role_status(resident, handoff(resident.host.role)) for resident in residents.values()]
+                complete = all(not row["running"] and row["cleanupComplete"] for row in rows)
+                shutdown_status.update(roles=rows, shutdownComplete=complete)
+                if not await asyncio.to_thread(health_file.publish, shutdown_status) or not complete:
+                    raise RuntimeError("resident_shutdown_unconfirmed")
+        finally:
+            lock.close()
 
 
 def main():
