@@ -7,6 +7,15 @@
     "sourceCommit": "58b44b32a99d2d85aed802c93e4ecaed7d587f67",
     "scope": "AgentFriend and native maid bridge current component evidence; the scheduled backup and shared host entries are observations at this release."
   },
+  "npcFinalStopAndHostedBackupCurrent": {
+    "state": "deployed-and-component-verified",
+    "verifiedAt": "2026-12-03T05:48:39.620+08:00",
+    "manifest": "paper/manifests/npc-final-stop-status-deployed-20261203.json",
+    "document": "paper/docs/NPC_FINAL_STOP_STATUS_DEPLOYED_20261203.md",
+    "sourceCommit": "fbaf48371ccc505cb21f1d88105939eb41be8469",
+    "previousVerifiedManifest": "paper/manifests/rpg-maid-hosted-maintenance-deployed-20261203.json",
+    "scope": "Current shared NPC final shutdown report and hosted cold backup gate."
+  },
   "kiritoNumenTravelAdapterCurrent": {
     "state": "deployed-and-component-verified",
     "verifiedAt": "2026-12-03T03:58:31.525+08:00",
