@@ -3,7 +3,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
 import { SCOUT_STEP_SCHEMA, SKILL_STEP_SCHEMA, parseScoutSteps, readSkillHelp } from '../core/skills.ts';
-import { observeSpatial, parseSpatialObservation } from '../core/spatial-observation.ts';
+import { SPATIAL_QUERY_SCHEMA, observeSpatial, parseSpatialObservation } from '../core/spatial-observation.ts';
 
 describe('public collision ray contract', () => {
   it.each([SKILL_STEP_SCHEMA, SCOUT_STEP_SCHEMA])('advertises the exact parser tuple bounds', schema => {
@@ -41,5 +41,17 @@ describe('public collision ray contract', () => {
     const rotated = observeSpatial(bot, { mode: 'rays', rays: [[0, -90, 1], [90, 0, 1]] });
     if (rotated.kind !== 'rays') throw new Error('Missing ray observation');
     expect(rotated.rays.map(ray => ray.worldBearing)).toEqual(['northeast', null]);
+  });
+
+  it('documents exact parameter bounds in exposed schema descriptions to prevent gateway rejections', () => {
+    const observeRaysDesc = String((SPATIAL_QUERY_SCHEMA.properties as Record<string, Record<string, unknown>>).rays.description);
+    expect(observeRaysDesc).toContain('-90..90');
+    expect(observeRaysDesc).toContain('-180..180');
+    expect(observeRaysDesc).toContain('<=64');
+    const stepProps = SKILL_STEP_SCHEMA.properties as Record<string, Record<string, unknown>>;
+    expect(String(stepProps.rays.description)).toContain('<=64');
+    expect(String(stepProps.direction.description)).toContain('north/south/east/west');
+    expect(String(stepProps.within.description)).toContain('1-16');
+    expect(String(stepProps.radius.description)).toContain('0.06-0.25');
   });
 });

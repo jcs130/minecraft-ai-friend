@@ -1232,8 +1232,8 @@ const SKILLS: readonly SkillSpec[] = [
       {key:'waypoints',kind:'opaque',required:true,schema:WALK_ROUTE_FIELDS.waypoints},
       {key:'avoid',kind:'opaque',schema:WALK_ROUTE_FIELDS.avoid},
       {key:'avoidBlocks',kind:'opaque',schema:WALK_ROUTE_FIELDS.avoidBlocks},
-      {key:'radius',kind:'opaque',schema:WALK_ROUTE_FIELDS.radius},
-      {key:'timeoutMs',kind:'opaque',schema:WALK_ROUTE_FIELDS.timeoutMs},
+      {key:'radius',kind:'opaque',schema:WALK_ROUTE_FIELDS.radius,doc:'到达判定半径 0.06-0.25 格（不是搜索半径）'},
+      {key:'timeoutMs',kind:'opaque',schema:WALK_ROUTE_FIELDS.timeoutMs,doc:'超时 500-120000ms'},
       {key:'dimension',kind:'string',doc:'当前维度前置条件，不符不移动'},
       {key:'dryRun',kind:'flag'},
     ],
@@ -1355,7 +1355,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       {
         key: 'direction', kind: 'enum', values: Object.keys(DIRECTIONS),
         error: `find 的 direction 要是 ${Object.keys(DIRECTIONS).join('/')} 之一`,
-        doc: '给了就边走边找;不给就站着扫',
+        doc: `方向限 ${Object.keys(DIRECTIONS).join('/')}，给了就边走边找;不给就站着扫`,
       },
       { key: 'distance', kind: 'int', lo: 1, hi: 1024, def: FIND_STATIC_MAX, unit: '格' },
       {
@@ -2052,7 +2052,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     fields: [
       { key: 'command', kind: 'string', required: true, schema: { type: 'string', maxLength: CHAT_LENGTH_LIMIT } },
       { key: 'at', kind: 'anchor', required: true, error: `server_travel 的 at 要 [x,y,z](${RELATIVE_HINT})` },
-      { key: 'within', kind: 'int', lo: 1, hi: 16, def: 3 },
+      { key: 'within', kind: 'int', lo: 1, hi: 16, def: 3, doc: '抵达判定半径 1-16 格' },
       { key: 'dimension', kind: 'string', doc: '可选的落点维度(overworld/the_nether/the_end)；与 goto 的当前维度前置条件不同' },
     ],
   },
