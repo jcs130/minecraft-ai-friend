@@ -11,7 +11,7 @@ import type { QueueStatus, BlockedRecord } from './executor.ts';
 import { matchItemName, type ChestRecord, type NameRegistry } from './chests.ts';
 import { renderQueue } from './executor.ts';
 import type { GearPiece, GearSlot, ItemStack, WorldSnapshot } from './terrain.ts';
-import { enchantSuffix, narrateCursor, narrateInventory } from './terrain.ts';
+import { enchantSuffix, gearPhrase, narrateCursor, narrateInventory } from './terrain.ts';
 import { zhName } from './names.ts';
 import { PLAYER_SLOTS } from './precheck.ts';
 import { narrateInventorySync } from './inventory-window-sync.ts';
@@ -49,18 +49,7 @@ export function inventorySlotReadout(
     note: '同一堆有两种编号。要本人随身槽 0–35 用 inventorySlot；要本人窗口槽 9–44 用 windowSlot。容器内槽另查。count 是这堆的实数；若要腾格，移走整堆后复查 freeSlots。' };
 }
 
-const GEAR_SLOT_ZH: Record<GearSlot, string> = {
-  head: '头', chest: '胸', legs: '腿', feet: '脚', offhand: '副手',
-};
 const WORN_ORDER: readonly GearSlot[] = ['head', 'chest', 'legs', 'feet'];
-
-function gearPhrase(p: GearPiece): string {
-  const dura = p.durability ? ` ${p.durability.left}/${p.durability.max}` : '';
-  const ench = p.enchantments && p.enchantments.length > 2
-    ? `（${p.enchantments.length}项附魔）`
-    : enchantSuffix(p.enchantments);
-  return `${GEAR_SLOT_ZH[p.slot]}${p.displayName ?? zhName(p.name)}${ench}${dura}`;
-}
 
 /**
  * 背包快照包括槽位占用、物品总量、手持和装备。
@@ -207,22 +196,30 @@ export function renderQueueReadout(
   q: QueueStatus,
   last: TaskReadout | null,
   detail: 'summary' | 'full' = 'summary',
+  method?: { id: number; name: string } | null,
 ): string {
-  const fullText = [`[队列] ${renderQueue(q)}`, renderLastTaskReadout(last, detail)].join('\n');
-  if (detail === 'full' || fullText.length <= 2200) return fullText;
+  const body = [`[队列] ${renderQueue(q)}`, renderLastTaskReadout(last, detail)].join('\n');
+  const methodLine = method ? `\n[自主方法] #${method.id}「${method.name}」仍在运行；它会按代码继续提交后续动作，mc_script可查结果或取消。` : '';
+  if (detail === 'full' || body.length + methodLine.length <= 2200) return body + methodLine;
   const pointer = last?.taskId !== undefined
     ? `\n完整原文：mc_queue {"taskId":${last.taskId}}（已省略过长摘要，按需复查）。`
-    : '\n…（已按默认摘要预算截断）。';
-  const room = Math.max(0, 2200 - pointer.length);
-  return `${fullText.slice(0, room)}${pointer}`;
+    : '\n…（已按默认摘要预算截断，可用 mc_queue {"detail":"full"} 复查）。';
+  return clip(body, 2200 - methodLine.length - pointer.length) + pointer + methodLine;
+}
+
+function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
 }
 
 /** The exact receipt remains available on demand; no model-generated rewrite. */
 export function renderLastTaskReadout(last: TaskReadout | null, detail: 'summary' | 'full' = 'summary'): string {
   if (!last) return '[最近一单] 这一场还没有跑完过任何一单。';
   if (detail === 'full') return `[历史终态原文] ${last.at} ${last.text}`;
-  const clip = (text: string, limit: number): string => text.length > limit ? `${text.slice(0, limit)}…` : text;
-  if (last.taskId === undefined) return `[历史终态原文] ${last.at} ${clip(last.text, 1800)}`;
+  if (last.taskId === undefined) {
+    return last.text.length <= 1800 ? `[历史终态原文] ${last.at} ${last.text}`
+      : `[历史终态摘要] ${last.at} ${clip(last.text, 1800)}\n完整原文：mc_queue {"detail":"full"}。`;
+  }
   const head = clip(last.text.split('\n')[0], 240);
   const cause = last.steps?.find(step => step.why)?.why;
   const results = last.steps?.filter(step => step.detail?.text && !head.includes(step.detail.text)) ?? [];

@@ -47,4 +47,31 @@ describe('exact inventory slot reads through the public tool',()=>{
       expect(typeof result==='string'?result:result.text).not.toContain('emptyWindowSlots');
     }finally{r.close()}
   });
+
+  it('reads every worn enchantment on demand without including equipment in carried slots', async () => {
+    const r = methodHarness('1.21.1');
+    try {
+      const enchantments = [
+        { id: 'minecraft:protection', level: 5 },
+        { id: 'minecraft:aqua_affinity', level: 1 },
+        { id: 'minecraft:mending', level: 1 },
+      ];
+      r.bot.inventory.slots[5] = { name: 'iron_helmet', count: 1, componentMap: new Map([
+        ['enchantments', { data: { enchantments } }],
+      ]) } as never;
+      const tool = r.world.tools().find(tool => tool.name === 'mc_bag')!;
+      const ctx = { role: 'test', log: r.host.log, round: 1 };
+      const summary = await tool.handler({}, ctx);
+      expect(typeof summary === 'string' ? summary : summary.text).toContain('（3项附魔）');
+      const detail = await tool.handler({ detail: 'equipment' }, ctx);
+      expect(detail).toMatchObject({ data: { source: 'current-inventory', equipment: [
+        { slot: 'head', name: 'iron_helmet', enchantments: enchantments.map(({ id, level }) => ({
+          name: id.replace('minecraft:', ''), level,
+        })) },
+      ] } });
+      expect(await tool.handler({ detail: 'slots' }, ctx)).toMatchObject({ data: { occupied: [], freeSlots: 36 } });
+      (r.world as any).bridge.invSynced = false;
+      expect(await tool.handler({ detail: 'equipment' }, ctx)).toMatchObject({ failed: true, text: expect.stringContaining('未知') });
+    } finally { r.close(); }
+  });
 });

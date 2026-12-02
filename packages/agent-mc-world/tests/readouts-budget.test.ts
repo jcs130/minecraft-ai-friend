@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderBagReadout, renderQueueReadout } from '../core/readouts.ts';
 import type { QueueStatus } from '../core/executor.ts';
 import type { WorldSnapshot } from '../core/terrain.ts';
+import { narrateWorldSegments } from '../core/terrain.ts';
 
 function sampleSnapshot(): WorldSnapshot {
   return {
@@ -73,6 +74,8 @@ describe('readout context budgets', () => {
     expect(bag).toContain('头银月清歌（9项附魔） 407/407');
     expect(bag).not.toContain('水下速掘');
     expect(bag).toContain('胸护胸（保护IV·耐久III） 500/528');
+    expect(narrateWorldSegments(sampleSnapshot()).find(segment => segment.key === 'equip')?.text)
+      .toContain('头银月清歌（9项附魔） 407/407');
   });
 
   it('bounds default summary queue readout while preserving taskId pointer and full mode', () => {

@@ -734,9 +734,13 @@ const GEAR_SLOT_ZH: Record<GearSlot, string> = {
 };
 const WORN_ORDER: GearSlot[] = ['head', 'chest', 'legs', 'feet'];
 
-function gearPhrase(p: GearPiece): string {
+/** Worn equipment summary; the underlying snapshot retains every enchantment. */
+export function gearPhrase(p: GearPiece): string {
   const dura = p.durability ? ` ${p.durability.left}/${p.durability.max}` : '';
-  return `${GEAR_SLOT_ZH[p.slot]}${p.displayName ?? zhName(p.name)}${enchantSuffix(p.enchantments)}${dura}`;
+  const ench = p.enchantments && p.enchantments.length > 2
+    ? `（${p.enchantments.length}项附魔）`
+    : enchantSuffix(p.enchantments);
+  return `${GEAR_SLOT_ZH[p.slot]}${p.displayName ?? zhName(p.name)}${ench}${dura}`;
 }
 
 function effectPhrase(e: StatusEffect): string {
