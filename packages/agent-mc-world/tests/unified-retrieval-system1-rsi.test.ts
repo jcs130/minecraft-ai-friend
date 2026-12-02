@@ -84,6 +84,21 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
     expect(degraded.degradedReason).toContain('503');
   });
 
+  it('reranks a full cold shortlist within a ten-input embedding limit and reuses document vectors', async () => {
+    const docs = Array.from({ length: 12 }, (_, i) => ({ id: `limited-${i}`, title: `Travel option ${i}`, text: 'boat travel' }));
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      if (input.length > 10) return new Response('Too many inputs', { status: 400 });
+      return Response.json({ data: input.map((_, index) => ({ index, embedding: [1, 0] })) });
+    });
+    const options = { embeddings: { endpoint: 'http://127.0.0.1:8000/v1/embeddings', model: 'limited-fixture' }, fetchImpl: fetchMock };
+    const cold = await rankHybridDocumentsAsync(docs, 'boat travel', options);
+    const warm = await rankHybridDocumentsAsync(docs, 'boat travel', options);
+    expect(cold.mode).toBe('hybrid-semantic');
+    expect(warm).toEqual(cold);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).input.length)).toEqual([10, 1]);
+  });
+
   it('recalls exact skill contracts and tool specs by natural-language query', async () => {
     const repairHelp = readSkillHelp({ query: '修理附魔装备耐久', limit: 3 });
     expect('text' in repairHelp && repairHelp.text).toContain('"skill":"anvil"');
@@ -288,6 +303,48 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
     } finally {
       r.close();
     }
+  });
+
+  it('deduplicates observed status variants and distills concrete normalized failure causes', () => {
+    const dir = tempDir('mc-rsi-cause-');
+    const memDir = join(dir, 'minecraft-memory');
+    const scope = { realm: 'weak:tig.test:25565|', account: 'offline:CorMy', agent: 'CorMy' };
+    const book = new OperationExperienceBook(memDir);
+    const obs = { at: new Date().toISOString(), dimension: 'overworld', position: { x: 10, y: 64, z: 10 }, health: 20, food: 20, inventory: { wheat_seeds: 2 } };
+
+    // Same generic failure with different observed statuses ('unchanged' vs 'unavailable') -> 1 lesson, not 2 duplicates
+    const r1 = book.begin(scope, 'run-2', 'g1', 'mc_do', { steps: [{ skill: 'tunnel', at: [1, 64, 1] }] }, obs);
+    book.finish(scope, r1.id, { text: 'accepted', failed: false, execution: { kind: 'task', id: 'g:1', phase: 'accepted', terminal: false, goalCompleted: false } }, obs, 10);
+    book.terminal(scope, r1.id, { kind: 'task', id: 'g:1', phase: 'blocked', terminal: true, goalCompleted: false,
+      evidence: { steps: [{ step: 1, skill: 'tunnel', status: 'unchanged' }] } }, obs);
+
+    const r2 = book.begin(scope, 'run-2', 'g2', 'mc_do', { steps: [{ skill: 'tunnel', at: [2, 64, 2] }] }, obs);
+    book.finish(scope, r2.id, { text: 'accepted', failed: false, execution: { kind: 'task', id: 'g:2', phase: 'accepted', terminal: false, goalCompleted: false } }, obs, 10);
+    book.terminal(scope, r2.id, { kind: 'task', id: 'g:2', phase: 'blocked', terminal: true, goalCompleted: false,
+      evidence: { steps: [{ step: 1, skill: 'tunnel', status: 'unavailable' }] } }, obs);
+
+    // Concrete failure cause at different coordinates -> clustered into 1 actionable lesson
+    for (const [idx, coords] of [[1, [-1277, 80, -208]], [2, [-1294, 80, -234]]] as const) {
+      const h = book.begin(scope, 'run-2', `h-${idx}`, 'mc_do', { steps: [{ skill: 'harvest', block: 'wheat', at: [...coords] }] }, obs);
+      book.finish(scope, h.id, { text: 'accepted', failed: false, execution: { kind: 'task', id: `h:${idx}`, phase: 'accepted', terminal: false, goalCompleted: false } }, obs, 10);
+      book.terminal(scope, h.id, { kind: 'task', id: `h:${idx}`, phase: 'blocked', terminal: true, goalCompleted: false,
+        evidence: { reason: 'Task stopped', steps: [
+          { step: 1, skill: 'harvest', outcome: 'fail', code: 'pickup-missed',
+            why: `${idx === 1 ? `(${coords.join(', ')})` : `［${coords.join('，')}］`} 掉落物没捡到` },
+          { step: 2, skill: 'goto', outcome: 'cut', why: 'Not run after harvest failed' },
+        ] } }, obs);
+      expect(book.get(scope, h.id).execution).toMatchObject({ code: 'pickup-missed', failedStep: { index: 1, skill: 'harvest' } });
+    }
+
+    const distiller = new RsiDistiller(memDir);
+    const out = distiller.distillOperations({ scope, dimension: 'overworld' }, { minRepeats: 2 });
+    expect(out.created).toBe(2);
+    expect(out.lessons.filter(l => l.skill === 'tunnel')).toHaveLength(1);
+    const harvestLesson = out.lessons.find(l => l.skill === 'harvest');
+    expect(harvestLesson?.summary).toContain('掉落物没捡到');
+
+    const hint = distiller.blockedHints({ scope, dimension: 'overworld' }, 'harvest 掉落物没捡到');
+    expect(hint.lesson?.summary).toContain('掉落物没捡到');
   });
 
   it('routes System 1 selections via OpenAI chat/responses adapters with strict closed-set validation and confidence gates', async () => {

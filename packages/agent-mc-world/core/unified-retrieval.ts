@@ -59,7 +59,8 @@ export interface AsyncHybridRankOptions<T extends RetrievalDocument> extends Hyb
 }
 
 const EMBEDDING_TIMEOUT = { min: 100, max: 1000, default: 400 };
-const EMBEDDING_DOCUMENTS = 12;
+// Keep one cold request within the ten-input limit of compatible providers such as DashScope.
+const EMBEDDING_DOCUMENTS = 9;
 const EMBEDDING_TEXT_CHARS = 1200;
 const EMBEDDING_DIMENSIONS = 4096;
 const EMBEDDING_CACHE_ENTRIES = 128;

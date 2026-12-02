@@ -19,20 +19,37 @@ export interface BlockedHint {
   method: { id: string; description: string; revision: string; winRate: number | null; score: number } | null;
 }
 
+function normalizeFailureCause(execution: NonNullable<OperationExperience['execution']>): { key: string; label: string | null } {
+  const raw = (execution.reason || execution.code || '').replace(/[\x00-\x1f\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!raw) return { key: 'generic', label: null };
+  // Strip specific block coordinates and numeric counts so repeated blockers at different locations cluster together.
+  const clusterText = raw
+    .replace(/[([（［]\s*[+-]?\d+(?:\.\d+)?\s*[,，]\s*[+-]?\d+(?:\.\d+)?\s*[,，]\s*[+-]?\d+(?:\.\d+)?\s*[)\]）］]/g, '(XYZ)')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, 'N')
+    .slice(0, 96);
+  const label = raw.slice(0, 90);
+  return { key: `${execution.code ?? ''}:${clusterText}`, label };
+}
+
 function failureSignature(row: OperationExperience) {
   const execution = row.execution;
   if (!execution?.terminal || !['blocked', 'partial', 'failed'].includes(execution.phase)) return null;
-  const hesitant = row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
-  const skill = hesitant?.skill ?? row.operations.at(-1);
+  const failedStep = execution.failedStep;
+  const hesitant = failedStep ? row.stepEffects?.find(sample => sample.step === failedStep.index)
+    : row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
+  const skill = failedStep?.skill ?? hesitant?.skill ?? row.operations.at(-1);
   if (!skill || !/^[a-z_]{1,40}$/u.test(skill)) return null;
   const rawDim = row.before?.dimension?.trim() || row.after?.dimension?.trim();
   const dimension = rawDim ? normalizeDimension(rawDim) : null;
   const phase = execution.phase;
   const observed = hesitant?.status ?? 'unavailable';
-  const keyForDimension = (dim: string | null) => experienceHash([execution.kind, row.tool, skill, phase, dim, observed]);
-  const key = keyForDimension(dimension);
-  const legacyKey = dimension?.startsWith('minecraft:') ? keyForDimension(dimension.slice('minecraft:'.length)) : null;
-  return { key, legacyKey, skill, dimension, phase, observed, identity: `${row.run}:${execution.kind}:${execution.id}` };
+  const cause = normalizeFailureCause(execution);
+  const key = experienceHash([execution.kind, row.tool, skill, phase, dimension, cause.key]);
+  const legacyKeys = cause.key === 'generic'
+    ? (dimension?.startsWith('minecraft:') ? [dimension, dimension.slice('minecraft:'.length)] : [dimension])
+        .flatMap(dim => ['unchanged', 'unknown', 'unavailable'].map(obs => experienceHash([execution.kind, row.tool, skill, phase, dim, obs])))
+    : [];
+  return { key, legacyKeys, skill, dimension, phase, observed, causeLabel: cause.label, identity: `${row.run}:${execution.kind}:${execution.id}` };
 }
 
 const bounded = (value: number | undefined, fallback: number, min: number, max: number) => {
@@ -101,9 +118,9 @@ export class RsiDistiller {
     const lessons: DistillResult['lessons'] = [];
 
     for (const [key, cluster] of repeated) {
-      const { skill, dimension, phase, observed, legacyKey } = cluster.signature;
+      const { skill, dimension, phase, observed, legacyKeys, causeLabel } = cluster.signature;
       const tag = `rsi:${key.slice(0, 24)}`;
-      const tags = legacyKey ? [tag, `rsi:${legacyKey.slice(0, 24)}`] : [tag];
+      const tags = [...new Set([tag, ...legacyKeys.map(k => `rsi:${k.slice(0, 24)}`)])].slice(0, 12);
       const prior = this.book.execute({ action: 'search', kind: 'lesson', tags,
         dimension: '*', includeArchived: true, limit: 1 }, context).entries as Array<{ id: string; summary: string }>;
       if (prior.length) {
@@ -111,9 +128,12 @@ export class RsiDistiller {
         lessons.push({ ...prior[0]!, count: cluster.count, skill, created: false });
         continue;
       }
-      const summary = `${skill} 多次出现 ${phase} 原生终态。复核原回执和当前位置后再选择做法。`;
+      const summary = causeLabel
+        ? `${skill} 多次因「${causeLabel}」${phase}。复核原回执与参数后再调整做法。`.slice(0, 175)
+        : `${skill} 多次出现 ${phase} 原生终态。复核原回执和当前位置后再选择做法。`;
       const content = [
         `首次整理观察到 ${cluster.count} 次独立终态，最近一次 ${cluster.latestAt}。`,
+        ...(causeLabel ? [`代表原因：${causeLabel}`] : []),
         `维度 ${dimension ?? '未知'}，可见效果 ${observed}。相同终态不证明失败原因相同。`,
         `用 mc_memory experience/get 按原经验 ID 查询：${cluster.ids.join(', ')}`,
       ].join('\n');
@@ -169,13 +189,7 @@ export class RsiDistiller {
         const candidates = matches.entries as Array<{ id: string; summary: string; tags: string[] }>;
         if (candidates.length > 0) {
           const ranked = rankHybridDocuments(
-            candidates.map(c => ({
-              id: c.id,
-              title: c.summary,
-              text: c.summary,
-              tags: c.tags,
-              raw: c,
-            })),
+            candidates.map(c => ({ id: c.id, title: c.summary, text: c.summary, tags: c.tags, raw: c })),
             clean,
             { limit: 1 },
           );

@@ -37,12 +37,13 @@ export type CombatEffectObservation = {
   contextKey: string; revision: string; observedAt: string;
   damage: number; healing: number; resourceSpent: number;
 };
+type ExecutionDiagnostic = { code?: string; reason?: string; failedStep?: { index: number; skill: string } };
 export type OperationExperience = {
   schema: 'agent-mc-experience/v1'; id: string; scopeKey: string; run: string; requestId: string;
   at: string; updatedAt: string; kind: 'decision' | 'operation'; tool: string; operations: string[];
   inputHash: string; actionHash?: string; parameters: Record<string,unknown>[]; attribution: OperationAttribution; decision: OperationDecision | null;
   before: OperationObservation | null; after: OperationObservation | null;
-  execution: Pick<ExecutionReceipt, 'kind' | 'id' | 'phase' | 'terminal'> | null;
+  execution: (Pick<ExecutionReceipt, 'kind' | 'id' | 'phase' | 'terminal'> & ExecutionDiagnostic) | null;
   dispatch: 'pending' | 'returned' | 'rejected' | 'unknown'; elapsedMs: number | null;
   goalVerified: false;
   combatEffect?: CombatEffectObservation;
@@ -50,6 +51,27 @@ export type OperationExperience = {
     changed: { target: boolean | null; inventory: boolean | null; position: boolean | null; window: boolean | null };
     coverage: 'client-visible-only'; goalVerified: false }>;
 };
+function cleanDiagText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const line = value.replace(/[\x00-\x1f\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return line ? line.slice(0, max) : undefined;
+}
+/** Extract bounded failure code/reason from terminal receipt evidence without assuming host fields. */
+export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): ExecutionDiagnostic {
+  if (!receipt?.terminal || receipt.phase === 'completed') return {};
+  const ev = receipt?.evidence;
+  if (!ev || typeof ev !== 'object') return {};
+  const steps = Array.isArray(ev.steps) ? ev.steps : [];
+  const failing = [...steps].reverse().find(s => s && typeof s === 'object'
+    && ['fail', 'partial', 'blocked', 'failed'].includes(s.outcome)) as Record<string, unknown> | undefined;
+  const code = cleanDiagText(failing?.code, 64) ?? cleanDiagText(ev.code, 64);
+  const reason = cleanDiagText(failing?.why ?? failing?.reason, 160)
+    ?? cleanDiagText(ev.reason ?? ev.why ?? ev.message, 160);
+  const failedStep = failing && typeof failing.step === 'number' && Number.isSafeInteger(failing.step) && failing.step > 0
+    && typeof failing.skill === 'string' && /^[a-z_]{1,40}$/u.test(failing.skill)
+    ? { index: failing.step, skill: failing.skill } : undefined;
+  return { ...(code ? { code } : {}), ...(reason ? { reason } : {}), ...(failedStep ? { failedStep } : {}) };
+}
 export function operationStepEffects(receipt?: ExecutionReceipt): NonNullable<OperationExperience['stepEffects']> {
   const steps = receipt?.evidence?.steps;
   if (!Array.isArray(steps)) return [];
@@ -260,7 +282,8 @@ export class OperationExperienceBook {
     const row=this.get(scope,id);
     if (row.dispatch !== 'pending') return row;
     const raw=outcome?.execution;
-    const execution = raw ? {kind:raw.kind,id:raw.id,phase:raw.phase,terminal:raw.terminal} : null;
+    const diag = raw ? extractExecutionDiagnostic(raw) : {};
+    const execution = raw ? {kind:raw.kind,id:raw.id,phase:raw.phase,terminal:raw.terminal,...diag} : null;
     const admission=(outcome?.meta?.receipt as {accepted?:boolean}|undefined)?.accepted;
     const stepEffects = operationStepEffects(outcome?.execution);
     return this.save(scope,{...row,...(!row.execution?.terminal && stepEffects.length ? {stepEffects} : {}),
@@ -273,7 +296,8 @@ export class OperationExperienceBook {
     if (row.execution?.terminal) return row;
     if (row.execution && (row.execution.id!==receipt.id || row.execution.kind!==receipt.kind)) throw new Error('Execution identity mismatch');
     const stepEffects = operationStepEffects(receipt);
-    return this.save(scope,{...row,...(stepEffects.length ? {stepEffects} : {}),execution:{kind:receipt.kind,id:receipt.id,phase:receipt.phase,terminal:receipt.terminal},
+    const diag = extractExecutionDiagnostic(receipt);
+    return this.save(scope,{...row,...(stepEffects.length ? {stepEffects} : {}),execution:{kind:receipt.kind,id:receipt.id,phase:receipt.phase,terminal:receipt.terminal,...diag},
       after:operationObservation(after),updatedAt:new Date().toISOString()});
   }
   async query(args: Record<string,unknown>, ctx: GameMemoryContext, notebook: GameMemoryBook): Promise<Record<string,unknown>> {

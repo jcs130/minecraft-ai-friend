@@ -1,4 +1,4 @@
-import { observationView } from './perception-sight.ts';
+import { observationView, observedBlock } from './perception-sight.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
 /**
@@ -14,7 +14,7 @@ import {
 } from './terrain.ts';
 import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import {
-  breakPermissionNote, digBlock, dropGoal, gotoGoal, levelTravelGoal, matchBlockIds, routeNote,
+  breakPermissionNote, digBlock, dropGoal, goalOwnerOf, gotoGoal, gotoGoalOnce, levelTravelGoal, matchBlockIds, routeNote,
   settleOnGround, walkOnlyPath, withRouteScene,
 } from './travel.ts';
 import {
@@ -78,6 +78,23 @@ export function collectVisible(bot: Bot, p: { x: number; y: number; z: number })
   return !hit || ('position' in hit && b.position.equals(hit.position as Vec3));
 }
 
+export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): void {
+  const actual = blockAtCell(bot, cell);
+  if (!actual) throw new SkillBlocked(`${cellText(cell)} 尚未加载；没有改采别处`, [], 'local', 'target-not-ready');
+  const visible = AIR_NAMES.has(actual.name) || typeof bot.canSeeBlock !== 'function'
+    ? observedBlock(bot, cell) : collectVisible(bot, cell);
+  if (!visible) {
+    const distance = Math.round(bot.entity.position.distanceTo(new Vec3(cell.x + .5, cell.y + .5, cell.z + .5)));
+    throw new SkillBlocked(
+      `${cellText(cell)} 当前视线被遮挡或距离偏远（约 ${distance} 格）；请先走近后核对原格，或用 collect 采集附近可见${zhName(block)}`,
+      [], 'local', 'target-not-visible',
+    );
+  }
+  if (actual.name !== block) throw new SkillBlocked(
+    `${cellText(cell)} 实际是 ${actual.name}，需要 ${block}；没有改采别处`, [], 'local', 'target-not-ready',
+  );
+}
+
 function knownProtectedBreakTarget(bot: Bot, p: { x: number; y: number; z: number }): boolean {
   const block = bot.blockAt(new Vec3(p.x, p.y, p.z));
   return !!block && (bot as Bot & { cortiBreakVerdict?: (value: typeof block) =>
@@ -114,41 +131,67 @@ function blueprintCollectSource(bot: Bot, position: Vec3, ctx: SkillContext): st
 }
 
 /** 先等自动拾取；仍未入包时只走可见掉落物的现有通路，路线不完整就留在原地。 */
+const DROP_APPROACH_BUDGET_MS = 8_000;
+
+function dropApproachGoal(bot: Bot, position: Vec3, close: boolean): InstanceType<typeof goals.GoalNear> {
+  const at = position.floored();
+  const x = position.x - at.x, y = position.y - at.y, z = position.z - at.z;
+  const partialFloor = bot.blockAt(at, false)?.shapes?.some(shape =>
+    shape[4]! > 0 && shape[4]! < 1 && y >= shape[4]! - 0.001
+    && x >= shape[0]! && x <= shape[3]! && z >= shape[2]! && z <= shape[5]!);
+  // Pathfinder's grid uses the cell over a partial floor; GoalNear with
+  // zero radius accepts that rounding while preserving exact X/Z.
+  return new goals.GoalNear(at.x, at.y + Number(partialFloor === true), at.z, close ? 0 : 1);
+}
+
 async function collectDrops(
   bot: Bot, source: Vec3, drops: Set<string>, countGains: () => number, before: number, ctx: SkillContext,
 ): Promise<void> {
+  const deadline = Date.now() + DROP_APPROACH_BUDGET_MS;
   const settle = async (): Promise<void> => {
-    for (let waited = 0; waited < PICKUP_SETTLE_MS && countGains() === before; waited += 100) {
+    for (let waited = 0; waited < PICKUP_SETTLE_MS && Date.now() < deadline && countGains() === before; waited += 100) {
       checkAbort(ctx);
       await sleep(100);
     }
   };
   await settle();
   if (countGains() > before) return;
+  const finder = bot.pathfinder;
+  if (!finder?.movements || typeof finder.getPathFromTo !== 'function') return;
   const release = walkOnlyPath(bot);
+  let ownGoal: InstanceType<typeof goals.GoalNear> | null = null;
   try {
-    const candidates = Object.values(bot.entities ?? {})
-      .filter((entity) => entity?.position && entity.position.distanceTo(source.offset(0.5, 0.5, 0.5)) <= 6
-        && drops.has(droppedStackOf(entity, bot.registry.items)?.name ?? '') && canSeeEntity(bot, entity))
+    const center = source.offset(.5, .5, .5);
+    const eligible = (entity: Bot['entity']) => bot.entities[entity.id] === entity && entity.isValid !== false
+      && entity.position.distanceTo(center) <= 6
+      && drops.has(droppedStackOf(entity, bot.registry.items)?.name ?? '') && canSeeEntity(bot, entity);
+    const candidates = Object.values(bot.entities ?? {}).filter(entity => entity?.position && eligible(entity))
       .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
     for (const entity of candidates) {
-      checkAbort(ctx);
-      if (bot.entities[entity.id] !== entity) continue;
-      const at = entity.position.floored();
-      const goal = new goals.GoalNear(at.x, at.y, at.z, 1);
-      // 没有完整步行路线的高处、封闭落点和未加载路线不发移动指令。
-      if (bot.pathfinder.getPathTo(bot.pathfinder.movements, goal, 100).status !== 'success') continue;
-      try {
-        await gotoGoal(bot, goal, ctx);
-      } catch (err) {
-        if (err instanceof Aborted) throw err;
-        continue;
+      for (const close of [false, true]) {
+        checkAbort(ctx);
+        if (countGains() > before || Date.now() >= deadline) return;
+        if (!eligible(entity)) break;
+        const goal = dropApproachGoal(bot, entity.position, close);
+        // 没有完整步行路线的高处、封闭落点和未加载路线不发移动指令。
+        const result = finder.getPathFromTo(finder.movements, bot.entity.position, goal, {
+          timeout: 100, tickTimeout: 30, optimizePath: false,
+        }).next().value?.result;
+        if (result?.status !== 'success') continue;
+        ownGoal = goal;
+        try {
+          await gotoGoalOnce(bot, goal, ctx, Math.max(1, deadline - Date.now()));
+        } catch (err) {
+          if (err instanceof Aborted || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
+          continue;
+        }
+        await settle();
+        if (countGains() > before) return;
       }
-      await settle();
-      if (countGains() > before) return;
     }
   } finally {
-    if (!ctx.aborted()) dropGoal(bot, 'task', '拾取结束', ctx.diag);
+    if (!ctx.aborted() && ownGoal !== null && finder.goal === ownGoal && goalOwnerOf(bot)?.goal === ownGoal)
+      dropGoal(bot, 'task', '拾取结束', ctx.diag);
     release();
   }
 }
@@ -246,10 +289,7 @@ export async function skillCollect(
       // 后者才是她的感知面。
       // Internal exact-cell path used by harvest; public collect remains an unlocated search.
       // Never fall back to a nearby block if this cell was removed or changed.
-      const exactBlock = exact ? blockAtCell(bot, exact) : null;
-      if (exact && (!exactBlock || exactBlock.name !== block)) throw new SkillBlocked(
-        `${cellText(exact)} ${exactBlock ? `实际是 ${exactBlock.name}，需要 ${block}` : '尚未加载'}；没有改采别处`,
-        [], 'local', 'target-not-ready');
+      if (exact) assertExactCollectTarget(bot, exact, block);
       // Prefer a visible target already within reach. A wide stone scan may otherwise raycast
       // thousands of buried blocks before discovering the first viable block or missing tool.
       const near = !exact && !onlyMature ? visibleBlocks(bot, ids, 5).find(p => {
@@ -257,7 +297,7 @@ export async function skillCollect(
         return candidate && bot.canDigBlock(candidate) && !isSupport(candidate) && !knownProtectedBreakTarget(bot,p)
           && blueprintCollectSource(bot,p,ctx) === null;
       }) : undefined;
-      const scanned = exact ? (collectVisible(bot, exact) ? [new Vec3(exact.x,exact.y,exact.z)] : [])
+      const scanned = exact ? [new Vec3(exact.x, exact.y, exact.z)]
         : near ? [near] : visibleBlocks(bot,ids,48);
       const found: typeof scanned = [];
       let protectedVisible = 0;
@@ -353,7 +393,7 @@ export async function skillCollect(
           await gotoGoal(bot, goal, ctx);
         }
       } catch (err) {
-        if (err instanceof Aborted) throw err;
+        if (err instanceof Aborted || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
         // "buried":true = 她读过受阻现场之后的显式决定:看得见但走不过去,就挖条路过去。
         // 它管的是"够不够得着",不是"看不看得见"——目标早在上面过了视线闸。
         const key = `${pos.x},${pos.y},${pos.z}`;

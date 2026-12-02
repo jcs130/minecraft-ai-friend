@@ -6,7 +6,7 @@ import type { SkillCall } from './skills.ts';
 import { blockAtCell, cellText, resolveAt } from './cell-facts.ts';
 import { cropAgeAt } from './terrain.ts';
 import { invCount } from './inventory.ts';
-import { skillCollect } from './skills-gather.ts';
+import { assertExactCollectTarget, skillCollect } from './skills-gather.ts';
 import { skillUse } from './skills-interact.ts';
 import { walkOnlyPath } from './travel.ts';
 
@@ -19,10 +19,7 @@ export async function skillHarvest(bot: Bot, call: Extract<SkillCall, { skill: '
   checkAbort(ctx);
   const cell = resolveAt(bot, call.at);
   const position = new Vec3(cell.x, cell.y, cell.z);
-  const target = blockAtCell(bot, cell);
-  if (!target || target.name !== call.block) throw new SkillBlocked(
-    `${cellText(cell)} ${target ? `实际是 ${target.name}，需要 ${call.block}` : '尚未加载'}；没有改采别处`,
-    [], 'local', 'target-not-ready');
+  assertExactCollectTarget(bot, cell, call.block);
   const seed = call.replant ? REPLANT_SEEDS[call.block] : undefined;
   if (call.replant && !seed) throw new SkillBlocked(`补种只支持 ${Object.keys(REPLANT_SEEDS).join('/')}，未收割`);
   const soil = { x: cell.x, y: cell.y - 1, z: cell.z };
@@ -44,7 +41,8 @@ export async function skillHarvest(bot: Bot, call: Extract<SkillCall, { skill: '
       collected = await skillCollect(bot, call.block, 1, ctx, false, !!seed, call.tool, cell);
     } catch (error) {
       // A broken crop with an unconfirmed drop still needs replanting, if the capability is live.
-      if (!(error instanceof SkillBlocked) || !seed || blockAtCell(bot, cell)?.name !== 'air') throw error;
+      if (!(error instanceof SkillBlocked) || error.code === 'navigation-location-changed'
+        || !seed || blockAtCell(bot, cell)?.name !== 'air') throw error;
       harvestError = error;
     }
     checkAbort(ctx);
