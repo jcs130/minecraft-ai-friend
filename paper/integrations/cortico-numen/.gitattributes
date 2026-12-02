@@ -1,0 +1,3 @@
+toolkit/*.lua text eol=lf
+toolkit/manifest.json text eol=lf
+src/ENV_PROMPT.md text eol=lf
