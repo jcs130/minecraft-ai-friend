@@ -26,6 +26,43 @@ function Read-HostedBackupJson([string]$Path) {
     Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
+function Assert-HostedBackupIntentAvailable([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $record = Read-HostedBackupJson $Path
+    if ($record.schema -ne 1 -or -not $record.operation -or $record.phase -cnotin @('complete','aborted')) {
+        throw "A prior hosted backup requires reconciliation before another scheduled backup. Read $Path"
+    }
+}
+
+function Write-HostedBackupIntent($State, [string]$Phase, [switch]$Begin) {
+    $path = $State.Intent
+    if ($Begin) {
+        Assert-HostedBackupIntentAvailable $path
+    } else {
+        if ((Read-HostedBackupJson $path).operation -cne $State.Operation) { throw 'Hosted backup intent ownership changed' }
+    }
+    $intent = [ordered]@{
+        schema=1; operation=$State.Operation; phase=$Phase; updatedAt=[DateTimeOffset]::UtcNow.ToString('o')
+        gamePid=$State.OriginalGamePid; controllerPid=$State.ControllerPid
+        sharedWrapperPid=$State.SharedWrapper; sharedServicePid=$State.SharedService
+        roleUuid=$State.Body; wasPaused=$State.WasPaused; ownsSharedHold=$State.OwnsHold
+    }
+    $tmp = $path + '.' + [guid]::NewGuid().ToString('N')
+    try {
+        $stream = [IO.File]::Open($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($intent | ConvertTo-Json -Compress))
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        if (Test-Path -LiteralPath $path) {
+            [IO.File]::Replace($tmp,$path,[NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp,$path)
+        }
+    } finally { [IO.File]::Delete($tmp) }
+}
+
 function Get-HostedBackupListener([int]$Port) {
     $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
     if ($listeners.Count -ne 1) { return }
@@ -96,9 +133,13 @@ function Remove-HostedBackupHold($State) {
     $State.OwnsHold = $false
 }
 
-function Resume-HostedBackup($State, [bool]$GameReady) {
+function Resume-HostedBackup($State, [bool]$GameReady, [string]$Terminal = 'complete') {
     $game = Get-HostedBackupListener 25565
-    if (-not $GameReady -or -not $game) { throw 'Game unavailable; hosted backup holds retained' }
+    if (-not $GameReady -or -not $game) {
+        Write-HostedBackupIntent $State 'game_unavailable'
+        throw 'Game unavailable; hosted backup holds retained'
+    }
+    Write-HostedBackupIntent $State 'resuming_writers'
     $strongRecovery = $State.OwnsHold
     Remove-HostedBackupHold $State
     if (-not (Wait-HostedBackup {
@@ -111,15 +152,20 @@ function Resume-HostedBackup($State, [bool]$GameReady) {
                 $native.mode -ceq 'harness' -and $shared -and (Test-HostedBackupWorld $State) -and
                 ($State.WasPaused -or $loop.paused -eq $true)
         } catch { $false }
-    } 125)) { throw 'Hosted backup recovery not verified; Cortico remains paused' }
+    } 125)) {
+        Write-HostedBackupIntent $State 'writer_recovery_unverified'
+        throw 'Hosted backup recovery not verified; Cortico remains paused'
+    }
     if (-not $State.WasPaused -and (Get-HostedBackupLoop $State 'resume').paused -ne $false) {
         throw 'Hosted backup loop resume was not acknowledged'
     }
+    Write-HostedBackupIntent $State $Terminal
 }
 
 function Stop-HostedBackupWork($Profile, [int]$GamePid) {
     if (-not $Profile) { return }
     $controller = Get-HostedBackupListener $Profile.controllerPort
+    if (-not $controller) { throw 'Configured Cortico is offline; scheduled backup skipped with existing operator controls preserved' }
     $seat = Read-HostedBackupJson $Profile.seat
     $coord = Read-HostedBackupJson $Profile.supervisor
     $shared = Read-HostedBackupJson $Profile.sharedHealth
@@ -127,8 +173,9 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid) {
         Profile=$Profile; Body=([guid]$seat.bodyId).ToString(); ControllerPid=$controller
         SharedWrapper=[int]$coord.children.npc.pid; SharedService=[int]$shared.pid
         Operation='cold-backup:' + [guid]::NewGuid().ToString('N'); OwnsHold=$false; WasPaused=$false
+        OriginalGamePid=$GamePid; Intent=(Join-Path $opsDir 'hosted-backup-intent.json')
     }
-    if (-not $controller -or (Get-HostedBackupListener 25565) -ne $GamePid -or
+    if ((Get-HostedBackupListener 25565) -ne $GamePid -or
         -not (Get-HostedBackupShared $state) -or -not (Test-HostedBackupWorld $state)) {
         throw 'Original hosted backup writers are not verified'
     }
@@ -138,10 +185,17 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid) {
         throw 'Original native fence is unavailable before backup'
     }
     $state.WasPaused = (Get-HostedBackupLoop $state).paused
-    $pauseRequested = -not $state.WasPaused
+    Write-HostedBackupIntent $state 'prepared' -Begin
+    $pauseAcknowledged = $state.WasPaused
     try {
-        if ($pauseRequested -and (Get-HostedBackupLoop $state 'pause').paused -ne $true) { throw 'Hosted loop pause was not acknowledged' }
+        if (-not $pauseAcknowledged) {
+            Write-HostedBackupIntent $state 'requesting_cortico_pause'
+            $pauseAcknowledged = (Get-HostedBackupLoop $state 'pause').paused -eq $true
+            if (-not $pauseAcknowledged) { throw 'Hosted loop pause was not acknowledged' }
+        }
+        Write-HostedBackupIntent $state 'claiming_shared_hold'
         Add-HostedBackupHold $state
+        Write-HostedBackupIntent $state 'draining_writers'
         if (-not (Wait-HostedBackup {
             try {
                 if ((Get-HostedBackupListener 25565) -ne $GamePid -or -not (Get-HostedBackupShared $state -Drained)) { return $false }
@@ -155,12 +209,15 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid) {
                     }).Count -eq 0
             } catch { $false }
         } 125)) { throw 'Hosted work or original receipt is still outstanding; cold backup skipped' }
+        Write-HostedBackupIntent $state 'writers_drained'
         $state
     } catch {
-        # A failed pause acknowledgement is uncertain. Only resume an observed
-        # pause on the original listener. Existing operator pauses stay set.
-        if ($state.OwnsHold -or ($pauseRequested -and (Get-HostedBackupLoop $state).paused)) {
-            Resume-HostedBackup $state ((Get-HostedBackupListener 25565) -eq $GamePid)
+        if ($pauseAcknowledged) {
+            Resume-HostedBackup $state ((Get-HostedBackupListener 25565) -eq $GamePid) 'aborted'
+        } else {
+            # A timed-out pause may still have changed the original controller.
+            # Keep the intent and leave all controls for those exact processes.
+            Write-HostedBackupIntent $state 'pause_acknowledgement_unknown'
         }
         throw
     }

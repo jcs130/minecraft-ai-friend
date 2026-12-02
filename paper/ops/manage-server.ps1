@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('Start', 'Stop', 'Restart', 'Status', 'Watchdog', 'Backup', 'VerifyBackup', 'Mirror')]
+    [ValidateSet('Start', 'Stop', 'Restart', 'Status', 'Watchdog', 'Backup', 'ScheduledBackup', 'VerifyBackup', 'Mirror')]
     [string]$Action = 'Status'
 )
 
@@ -43,7 +43,8 @@ $pendingRuntimeRelocation = Join-Path $opsDir 'runtime-relocation.pending.json'
 . (Join-Path $PSScriptRoot 'hosted-backup.ps1')
 
 function Log([string]$message) {
-    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Action, $message
+    $label = if ($Action -eq 'ScheduledBackup') { 'Backup' } else { $Action }
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $label, $message
     Add-Content -LiteralPath $eventLog -Value $line -Encoding UTF8
     Write-Host $line
 }
@@ -918,6 +919,7 @@ function Invoke-ManagedBackup {
     try {
         if ($flow.Length -lt 1) { throw 'Shared maintenance flow lock is uninitialized' }
         $flow.Lock(0,1)
+        Assert-HostedBackupIntentAvailable (Join-Path $opsDir 'hosted-backup-intent.json')
         Backup-Server $profile
     } finally { $flow.Dispose() }
 }
@@ -989,13 +991,16 @@ function Backup-Server($HostedProfile) {
                 catch { Log "WARN scheduled cancellation notice: $_" }
             }
             if (-not $proceed -and $goddessStopped) { try { Start-Goddess } catch { Log "WARN Goddess bridge restart: $_" } }
-            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true }
+            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true 'aborted' }
         }
     }
     $startedAgain = $false
     try {
         New-Item -ItemType File -Path $pausedFile -Force | Out-Null
-        if ($wasRunning) { Stop-Server }
+        if ($wasRunning) {
+            if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'stopping_game' }
+            Stop-Server
+        }
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         if (Listener) { throw 'Backup requires a stopped Paper server' }
         Assert-BackupDestination
@@ -1078,10 +1083,16 @@ function Backup-Server($HostedProfile) {
             (Test-Path -LiteralPath (Join-Path $opsDir 'runtime-relocation.recovery.blocked')) -or
             (Test-Path -LiteralPath (Join-Path $opsDir 'rpg-economy-recovery.blocked')))) {
             Log 'CRITICAL: Core file rollback requires inspection; automatic startup remains paused'
+            if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'game_recovery_blocked' }
             throw 'Core file recovery incomplete; refusing automatic restart'
         } elseif ($wasRunning) {
+            if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'starting_game' }
             try { Start-Server; $startedAgain = $true }
-            catch { Log "CRITICAL: Paper restart after backup failed: $_"; throw }
+            catch {
+                Log "CRITICAL: Paper restart after backup failed: $_"
+                if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'game_restart_failed' }
+                throw
+            }
         } else { $startedAgain = $true }
         if ($startedAgain -and -not $wasPaused) {
             Remove-Item -LiteralPath $pausedFile -Force -ErrorAction SilentlyContinue
@@ -1142,7 +1153,8 @@ try {
             Start-Server
             Remove-Item -LiteralPath $pausedFile -Force -ErrorAction SilentlyContinue
         }
-        'Backup' { Invoke-ManagedBackup }
+        'Backup' { Backup-Server }
+        'ScheduledBackup' { Invoke-ManagedBackup }
         'VerifyBackup' { Verify-LatestBackup }
         'Mirror' { Verify-LatestBackup }
         'Watchdog' {
