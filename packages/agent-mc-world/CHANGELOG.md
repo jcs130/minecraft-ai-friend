@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.214
+
+- Preserve native failure codes serialized in step decisions when recording operation experience.
+
 ## 0.5.7-rc.160-preview.213
 
 - Explain exact harvest occlusion and use a bounded second approach to collect visible drops missed by near arrival.
