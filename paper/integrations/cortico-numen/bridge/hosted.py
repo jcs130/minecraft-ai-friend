@@ -15,6 +15,7 @@ from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import BodyAction, Scope
 
 from backpack import backpack_intent, make_backpack, project_backpack, read_backpack
+from container_view import CONTAINER, validate_container
 from gameplay import command_display, gameplay_receipt, make_action
 from goal_attempts import GoalAttempts, command_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
@@ -25,7 +26,7 @@ from voice import make_voice_action, project_incoming_chat, project_incoming_voi
 
 
 DIRECT = {"inventory", "move", "attack", "equip", "chat", "stop", "command"}
-NATIVE = {"nourish", "survey"}
+NATIVE = {"nourish", "survey", CONTAINER}
 GAMEPLAY = {"adventure_query", "adventure_action", "craft_torches", "craft", "use_item", "skills", "cast"}
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,48}")
 RECEIPT_READ_STATES = frozenset({
@@ -271,6 +272,8 @@ async def serve(file):
             if ((action.verb not in DIRECT or action.name is not None)
                     and not (action.verb == "native" and action.name in NATIVE)):
                 raise ValueError("action_not_available")
+            if action.name == CONTAINER:
+                validate_container(action.args)
         if action.verb == "command":
             line = action.args.get("line", "")
             if not isinstance(line, str) or len(line) > 256 or any(ord(char) < 32 for char in line):
