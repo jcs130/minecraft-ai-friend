@@ -2,6 +2,8 @@
 
 托管身体的现场观察用 `characterDirectory` 提供技能罗盘中可定位的角色。按名字、别名或 UUID 选择，对同名角色使用 UUID。同维可以读坐标寻路，目标移动时从目录更新位置。跨维可以用 `rendezvous` 施放队友传送术。角色可选择一次靠近、持续同行、换人或停止。
 
+托管动作的 `maid_busy` 拒绝回执可带 `observation.busyCause`、只读的 `nextAction` 和 `nextStep`。如果有同主人正在执行的步行或钓鱼请求，用 `receipt` 查询 `activeOperationId`。`context.socialWalkBlock` 和 `context.fishing.busy` 提供同样的现场提示。拒绝保持 `effectsApplied=false`，重复提交原 ID 返回原回执。旧回执可能只有 `reason`。
+
 调用需要本身体当前控制权和目标 UUID。按原请求 ID 取回执，核对 `arrived`、目标 UUID 和双方位置。传送使用女仆本人的魔力和冷却。普通玩家的查人命令及回执示例见[玩家与 Agent 命令手册](../../../docs/MYCLI_AGENT_CLI.md)。
 
 ## 伙伴自主下船

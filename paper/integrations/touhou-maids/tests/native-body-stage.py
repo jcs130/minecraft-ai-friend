@@ -108,6 +108,21 @@ try:
         context=c.call('context')['data'];check('brain_projection_consistent',context['physicalController']=='native_body' and context['brain']['physicalController']=='native_body' and context['brain']['readOnly'])
         check('offline_people_are_not_social_targets',context['nearbyPlayers']==[])
         check('stationed_maid_does_not_offer_social_walk',context['socialWalkAvailable'] is False)
+        rid='busy-ui-'+run
+        probe('gui','true')
+        row=c.call('task',requestId=rid,taskId='touhou_little_maid:idle')
+        observation=row['data']['observation']
+        check('occupied_inventory_explains_task_rejection',row['reason']=='maid_busy' and row['status']=='rejected'
+            and observation.get('busyCause')=='inventory_open' and observation.get('nextAction')=='context'
+            and not observation['effectsApplied'])
+        check('stationed_maid_explains_social_block',context['socialWalkBlock']['busyCause']=='seated')
+        probe('gui','false')
+        c.call('task',requestId=rid,taskId='touhou_little_maid:idle')
+        check('busy_receipt_remains_unchanged_after_inventory_closes',
+            c.call('receipt',operationId=rid)['data']['observation']==observation and native()['sitting'])
+        row=write('task',taskId='touhou_little_maid:idle')
+        check('sitting_alone_does_not_block_task',row['status']=='applied' and not native()['sitting'])
+        write('stop')
         check('equipment_help_does_not_promise_transfer','transfer put' not in c.call('inventory')['data']['nextStep'])
         code,error=c.raw('brain',choice='native');check('brain_query_cannot_mutate_choice',code==400 and error['code']=='UNEXPECTED_FIELD')
         code,error=c.raw('walk',requestId='bad-'+run,x=181,z=100);check('missing_coordinate_diagnosed',code==400 and error['code']=='INVALID_y')
@@ -119,6 +134,11 @@ try:
         check('duplicate_write_does_not_restore_old_setting',c.call('context')['data']['pickup'] is False)
         target={'x':186.5,'y':81,'z':100.5};rid='walk-'+run
         row=c.call('walk',requestId=rid,**target);check('walk_admission_does_not_claim_arrival',row['status']=='running' and not row['data']['goalCompleted'])
+        busy=write('task',taskId='touhou_little_maid:idle')
+        observation=busy['data']['observation']
+        check('active_walk_explains_task_rejection',busy['reason']=='maid_busy' and busy['status']=='rejected'
+            and observation['busyCause']=='walk_in_progress' and observation['nextAction']=='receipt'
+            and observation['activeOperationId']==rid and not observation['effectsApplied'])
         check('inflight_navigation_keeps_social_walk_busy',c.call('context')['data']['socialWalkAvailable'] is False)
         done=settle(rid);actual=native()['position'];check('native_walk_reaches_real_world_target',done['status']=='completed' and done['goalCompleted'] and math.dist(actual,[target['x'],target['y'],target['z']])<=.91,actual=actual)
         c.call('walk',requestId=rid,x=186.5,y=81.0,z=100.5);write('stop');check('equivalent_numeric_duplicate_returns_original_result',c.call('receipt',operationId=rid)['data']['observedAt']==done['observedAt'])
@@ -126,7 +146,11 @@ try:
         code,error=c.raw('walk',requestId=rid,x=187.5,y=81,z=100.5);check('changed_target_same_id_refused',code==409 and error['code']=='REQUEST_CONFLICT')
         x,y,z=native()['position'];rid='cancel-'+run;c.call('walk',requestId=rid,x=x+16,y=y,z=z);write('stop');row=c.call('receipt',operationId=rid)['data']
         check('stop_cancels_active_walk_without_claiming_goal',row['status']=='cancelled' and not row['goalCompleted'] and native()['sitting'])
-        probe('noai','true');row=write('stop');probe('noai','false');check('stop_not_blocked_by_no_ai',row['status']=='applied')
+        probe('noai','true')
+        busy=write('task',taskId='touhou_little_maid:idle')
+        check('disabled_ai_explains_task_rejection',busy['reason']=='maid_busy' and busy['status']=='rejected'
+            and busy['data']['observation']['busyCause']=='ai_disabled')
+        row=write('stop');probe('noai','false');check('stop_not_blocked_by_no_ai',row['status']=='applied')
         command(f"companiontest item-fixture {fixture['maidId']} 0 minecraft:iron_sword 1")
         row=write('equip',hand='main',slot=0);check('equip_moves_real_native_stack',row['status']=='applied' and 'iron_sword'in native()['mainhand'])
         command(f"item replace entity {fixture['maidId']} armor.head with minecraft:iron_helmet[minecraft:enchantments={{levels:{{\"minecraft:binding_curse\":1}}}}]")

@@ -31,6 +31,39 @@ final class NativeMaidBodyActions {
         }
     }
     private record Fishing(UUID owner, String request, String dimension, long until, long revision, boolean guard) {}
+    private enum BusyCause {
+        WALK_IN_PROGRESS("receipt", "Check the original walk receipt until it reaches a terminal state."),
+        FISHING_IN_PROGRESS("receipt", "Check the original fishing receipt until it reaches a terminal state."),
+        INVENTORY_OPEN("context", "Wait for the current viewer to close the maid inventory, then check context."),
+        WORKSHOP_ACTIVE("workshop", "Read the current work order and wait for its original result."),
+        AI_DISABLED("context", "Check who paused the body before planning a physical action."),
+        CARRYING_PASSENGER("context", "Wait until the passenger gets off and check context."),
+        NATIVE_OPERATION_ACTIVE("context", "Wait for the delegated native operation to finish and check context."),
+        BODY_UNAVAILABLE("context", "Check if the original body is loaded and alive."),
+        SLEEPING("context", "Wait for the current sleep period to end and check context."),
+        SEATED("context", "Check the current mode. Social travel and fishing need the maid to stand."),
+        RIDING("context", "Check the current vehicle and its surroundings before planning a dismount."),
+        BRAIN_MOVEMENT_DISABLED("context", "Check the current schedule and native task before planning movement."),
+        COMBAT_ACTIVE("context", "Wait for the current combat to finish and check context."),
+        NATIVE_TASK_ACTIVE("context", "Check the current native task and wait for it to finish."),
+        HOME_MODE("context", "Check the current home mode before planning fishing.");
+
+        private final String nextAction;
+        private final String nextStep;
+
+        BusyCause(String nextAction, String nextStep) {
+            this.nextAction = nextAction;
+            this.nextStep = nextStep;
+        }
+
+        JsonObject detail() {
+            var out = new JsonObject();
+            out.addProperty("busyCause", name().toLowerCase(Locale.ROOT));
+            out.addProperty("nextAction", nextAction);
+            out.addProperty("nextStep", nextStep);
+            return out;
+        }
+    }
     private final HybridMaidPlugin plugin;
     private final MaidBodyControl control;
     private final Map<UUID,Walk> walks=new HashMap<>();
@@ -95,9 +128,11 @@ final class NativeMaidBodyActions {
             return reply(true,control.finish(id,request,"applied",result),null);
         }
         boolean physical=!Set.of("ack","speak").contains(action);
-        if(physical&&activeMovement(id)&&!Set.of("stop","stay","sit","follow").contains(action))return blocked(owner,id,input,"maid_busy");
+        if(physical&&activeMovement(id)&&!Set.of("stop","stay","sit","follow").contains(action))
+            return blockedBusy(owner,id,input,movementBlock(id));
         if(physical&&!Set.of("stop","stay").contains(action)){
-            if(physicalBusy(maid))return blocked(owner,id,input,"maid_busy");
+            var busy = physicalBlock(maid);
+            if(busy!=null)return blockedBusy(owner,id,input,busy);
             if(maid.isPassenger()&&!action.equals("dismount")&&!(MaidCompanionActions.fishingSeat(maid)&&Set.of("fish","follow","sit").contains(action)))return blocked(owner,id,input,"dismount_required");
         }
         switch(action){
@@ -118,6 +153,7 @@ final class NativeMaidBodyActions {
             case "fish"->{
                 String reason = fishingContextBlock(maid, owner);
                 if (reason == null) reason = MaidCompanionActions.boundedFishingBlock(maid);
+                if ("maid_busy".equals(reason)) return blockedBusy(owner,id,input,boundedFishingBusy(maid));
                 if (reason != null) return blocked(owner,id,input,reason);
             }
             case "task"->{value=MaidBodyControl.string(input,"taskId");var key=ResourceLocation.tryParse(value);if(key==null)throw new MaidBodyControl.Fault(400,"INVALID_taskId");
@@ -129,7 +165,8 @@ final class NativeMaidBodyActions {
         }
         if (action.equals("rendezvous")) {
             UUID targetId = MaidBodyControl.uuid(input, "targetUuid");
-            if (!socialWalkAvailable(maid)) return blocked(owner,id,input,"maid_busy");
+            var busy = socialWalkBlock(maid);
+            if (busy != null) return blockedBusy(owner,id,input,busy);
             control.reserve(owner,id,request,input);
             try {
                 var result = NativeMaidRendezvous.cast(plugin, maid, targetId);
@@ -167,7 +204,10 @@ final class NativeMaidBodyActions {
         boolean resumeCompanion=companions.contains(id)&&Set.of("cast","equip","schedule","pickup","dismount").contains(action);
         boolean resumeGuard=guards.contains(id)&&Set.of("cast","equip","schedule","pickup","dismount","follow").contains(action);
         boolean beforeFishingGuard = guards.contains(id);
-        if(physical&&companions.contains(id)&&!Set.of("stop","stay","sit").contains(action))try{plugin.nativeReady(owner,id);}catch(CompatibilityException busy){return blocked(owner,id,input,busy.code());}
+        if(physical&&companions.contains(id)&&!Set.of("stop","stay","sit").contains(action))try{plugin.nativeReady(owner,id);}catch(CompatibilityException busy){
+            if("maid_busy".equals(busy.code()))return blockedBusy(owner,id,input,BusyCause.NATIVE_OPERATION_ACTIVE);
+            return blocked(owner,id,input,busy.code());
+        }
         control.reserve(owner,id,request,input);
         try{
             if(action.equals("guard")&&guarding(id)&&!maid.isMaidInSittingPose()){
@@ -267,7 +307,9 @@ final class NativeMaidBodyActions {
             data.addProperty("nativeCompanionDelegated",companion(id));
             if(plugin.unifiedBody(id))data.addProperty("inferenceOwner","unified_npc_host");
             var maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));
-            data.addProperty("socialWalkAvailable", maid != null && socialWalkAvailable(maid));
+            var socialBlock = maid == null ? BusyCause.BODY_UNAVAILABLE : socialWalkBlock(maid);
+            data.addProperty("socialWalkAvailable", socialBlock == null);
+            if(socialBlock!=null)data.add("socialWalkBlock",busyDetail(owner,id,socialBlock));
             if(owner.equals(plugin.guideOwner(id))){
                 // Observe this player's bound guide without widening the original shared-dialogue brain.
                 var guide=new JsonObject();
@@ -292,11 +334,15 @@ final class NativeMaidBodyActions {
                 data.add("nearbyPlayers", nearbyPlayers(maid));
                 NativeMaidRendezvous.describe(id, data);
                 var fishingState=data.has("fishing") ? data.getAsJsonObject("fishing") : MaidCompanionActions.fishing(maid);
-                String block = busy(id) || plugin.workshops().busy(id) || plugin.editingMaidInventory(maid)
-                        ? "maid_busy" : fishingContextBlock(maid,owner);
+                var busyBlock = movementBlock(id);
+                if(busyBlock==null&&resumeGuards.containsKey(id))busyBlock=BusyCause.NATIVE_OPERATION_ACTIVE;
+                if(busyBlock==null&&plugin.workshops().busy(id))busyBlock=BusyCause.WORKSHOP_ACTIVE;
+                if(busyBlock==null&&plugin.editingMaidInventory(maid))busyBlock=BusyCause.INVENTORY_OPEN;
+                String block = busyBlock != null ? "maid_busy" : fishingContextBlock(maid,owner);
                 if(block==null)block=MaidCompanionActions.boundedFishingBlock(maid);
                 fishingState.addProperty("canStartNativeCatch",block==null);
                 if(block!=null)fishingState.addProperty("nextCondition",block);
+                if("maid_busy".equals(block))fishingState.add("busy",busyDetail(owner,id,busyBlock==null?boundedFishingBusy(maid):busyBlock));
                 data.add("fishing",fishingState);
             }
             var caps=new JsonArray();
@@ -312,13 +358,28 @@ final class NativeMaidBodyActions {
         return walks.containsKey(id)||fishing.containsKey(id);
     }
 
-    private boolean physicalBusy(EntityMaid maid) {
-        return plugin.editingMaidInventory(maid)||plugin.workshops().busy(maid.getUUID())||maid.isNoAi()||maid.isVehicle();
+    private BusyCause movementBlock(UUID id) {
+        if(walks.containsKey(id))return BusyCause.WALK_IN_PROGRESS;
+        if(fishing.containsKey(id))return BusyCause.FISHING_IN_PROGRESS;
+        return null;
+    }
+
+    private BusyCause physicalBlock(EntityMaid maid) {
+        if(plugin.editingMaidInventory(maid))return BusyCause.INVENTORY_OPEN;
+        if(plugin.workshops().busy(maid.getUUID()))return BusyCause.WORKSHOP_ACTIVE;
+        if(maid.isNoAi())return BusyCause.AI_DISABLED;
+        if(maid.isVehicle())return BusyCause.CARRYING_PASSENGER;
+        return null;
+    }
+
+    private static BusyCause boundedFishingBusy(EntityMaid maid) {
+        if(!MaidCompanionActions.IDLE.equals(maid.getTask().getUid().toString()))return BusyCause.NATIVE_TASK_ACTIVE;
+        return maid.isMaidInSittingPose()?BusyCause.SEATED:BusyCause.HOME_MODE;
     }
 
     private boolean guardAvailable(UUID owner,UUID id,EntityMaid maid) {
         if(maid==null||!maid.isAlive()||maid.isRemoved()||maid.isSleeping()||maid.isPassenger()
-                ||activeMovement(id)||physicalBusy(maid)||resumeGuards.containsKey(id))return false;
+                ||activeMovement(id)||physicalBlock(maid)!=null||resumeGuards.containsKey(id))return false;
         if(companions.contains(id)){
             try{plugin.nativeReady(owner,id);}
             catch(CompatibilityException busy){return false;}
@@ -326,14 +387,25 @@ final class NativeMaidBodyActions {
         return true;
     }
 
-    private boolean socialWalkAvailable(EntityMaid maid) {
+    private BusyCause socialWalkBlock(EntityMaid maid) {
         UUID id = maid.getUUID();
         String task = maid.getTask().getUid().toString();
-        return maid.isAlive() && !maid.isRemoved() && !maid.isSleeping() && !maid.isMaidInSittingPose()
-                && !maid.isPassenger() && !maid.isVehicle() && !maid.isNoAi() && maid.canBrainMoving()
-                && (maid.getTarget() == null || !maid.getTarget().isAlive())
-                && (MaidCompanionActions.IDLE.equals(task) || task.equals(maid.getPersistentData().getString("qiandengji_auto_defence_task")))
-                && !busy(id) && !plugin.workshops().busy(id) && !plugin.editingMaidInventory(maid);
+        if(!maid.isAlive()||maid.isRemoved())return BusyCause.BODY_UNAVAILABLE;
+        if(maid.isSleeping())return BusyCause.SLEEPING;
+        if(maid.isMaidInSittingPose())return BusyCause.SEATED;
+        if(maid.isPassenger())return BusyCause.RIDING;
+        if(maid.isVehicle())return BusyCause.CARRYING_PASSENGER;
+        if(maid.isNoAi())return BusyCause.AI_DISABLED;
+        if(!maid.canBrainMoving())return BusyCause.BRAIN_MOVEMENT_DISABLED;
+        if(maid.getTarget()!=null&&maid.getTarget().isAlive())return BusyCause.COMBAT_ACTIVE;
+        if(!MaidCompanionActions.IDLE.equals(task)&&!task.equals(maid.getPersistentData().getString("qiandengji_auto_defence_task")))
+            return BusyCause.NATIVE_TASK_ACTIVE;
+        var moving = movementBlock(id);
+        if(moving!=null)return moving;
+        if(resumeGuards.containsKey(id))return BusyCause.NATIVE_OPERATION_ACTIVE;
+        if(plugin.workshops().busy(id))return BusyCause.WORKSHOP_ACTIVE;
+        if(plugin.editingMaidInventory(maid))return BusyCause.INVENTORY_OPEN;
+        return null;
     }
 
     private static Predicate<Player> participantFilter(HybridMaidPlugin plugin) {
@@ -643,9 +715,28 @@ final class NativeMaidBodyActions {
         return blocked(owner,id,input,reason,null);
     }
     private JsonObject blocked(UUID owner,UUID id,JsonObject input,String reason,JsonObject actualPosition)throws Exception {
-        String request=MaidBodyControl.request(input,"requestId");control.reserve(owner,id,request,input);
-        var info=new JsonObject();info.addProperty("reason",reason);info.addProperty("effectsApplied",false);
+        var info=new JsonObject();
         if(actualPosition!=null)info.add("actualPosition",actualPosition);
+        return reject(owner,id,input,reason,info);
+    }
+    private JsonObject blockedBusy(UUID owner,UUID id,JsonObject input,BusyCause cause)throws Exception {
+        return reject(owner,id,input,"maid_busy",busyDetail(owner,id,cause));
+    }
+    private JsonObject busyDetail(UUID owner,UUID id,BusyCause cause) {
+        var info=cause.detail();
+        if(cause==BusyCause.WALK_IN_PROGRESS){
+            var walk=walks.get(id);
+            if(owner.equals(walk.owner()))info.addProperty("activeOperationId",walk.request());
+        }
+        if(cause==BusyCause.FISHING_IN_PROGRESS){
+            var catchAttempt=fishing.get(id);
+            if(owner.equals(catchAttempt.owner()))info.addProperty("activeOperationId",catchAttempt.request());
+        }
+        return info;
+    }
+    private JsonObject reject(UUID owner,UUID id,JsonObject input,String reason,JsonObject info)throws Exception {
+        String request=MaidBodyControl.request(input,"requestId");control.reserve(owner,id,request,input);
+        info.addProperty("reason",reason);info.addProperty("effectsApplied",false);
         return reply(false,control.finish(id,request,"rejected",info),reason);
     }
     private static JsonObject reply(boolean ok,JsonObject data,String reason){var body=new JsonObject();body.addProperty("protocol","qiandengji-maids/v1");body.addProperty("ok",ok);body.addProperty("status",data.has("status")?data.get("status").getAsString():"completed");body.add("data",data);
