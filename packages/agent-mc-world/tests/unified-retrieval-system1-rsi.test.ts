@@ -329,7 +329,7 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       book.finish(scope, h.id, { text: 'accepted', failed: false, execution: { kind: 'task', id: `h:${idx}`, phase: 'accepted', terminal: false, goalCompleted: false } }, obs, 10);
       book.terminal(scope, h.id, { kind: 'task', id: `h:${idx}`, phase: 'blocked', terminal: true, goalCompleted: false,
         evidence: { reason: 'Task stopped', steps: [
-          { step: 1, skill: 'harvest', outcome: 'fail', code: 'pickup-missed',
+          { step: 1, skill: 'harvest', outcome: 'fail', decision: { reason: 'pickup-missed' },
             why: `${idx === 1 ? `(${coords.join(', ')})` : `［${coords.join('，')}］`} 掉落物没捡到` },
           { step: 2, skill: 'goto', outcome: 'cut', why: 'Not run after harvest failed' },
         ] } }, obs);
