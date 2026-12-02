@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from agent_mc_harness.journal import ActionJournal
-from agent_mc_harness.models import ActionReceipt
+from agent_mc_harness.models import ActionReceipt, BodyAction
 from agent_mc_harness.npc import DANGER_GOAL, IDLE_GOAL, ModelClient, NpcHost, NpcPlanner, activity_scene
 from agent_mc_harness.runtime import Intent, Step
 from simbody import SimBody
@@ -30,6 +30,54 @@ def actor():
 
 def turn(goal=IDLE_GOAL):
     return Intent(id="review-turn", agent="yui", goal=goal)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_paused_resident_queries_the_original_without_planning(tmp_path, terminal, monkeypatch):
+    async def scenario():
+        configured = actor()
+        journal = ActionJournal(tmp_path / "paused-original.sqlite")
+        body = SimBody(body_id=str(configured.body_id))
+        await body.spawn()
+        host = NpcHost(configured, body, None, None, journal)
+        action = BodyAction(request_id="original-inventory", verb="inventory")
+        journal.begin(str(configured.body_id), action)
+        host.pausing = True
+        queried = asyncio.Event()
+        calls = []
+
+        async def original(request_id):
+            calls.append(request_id)
+            queried.set()
+            return ActionReceipt(
+                request_id=request_id, verb="inventory",
+                status="failed" if terminal else "unknown", terminal=terminal,
+            )
+
+        def no_plan(*args, **kwargs):
+            pytest.fail("Paused resident dispatched a new plan")
+
+        monkeypatch.setattr(body, "result", original)
+        monkeypatch.setattr(host.runtime, "submit_intent", no_plan)
+        task = asyncio.create_task(host._actor_loop(body.identity()))
+        try:
+            await asyncio.wait_for(queried.wait(), 0.5)
+            if terminal:
+                host.wake.set()
+                await asyncio.wait_for(asyncio.shield(task), 0.5)
+                assert not journal.unresolved(str(configured.body_id))
+                assert journal.receipt(str(configured.body_id), action.request_id).status == "failed"
+            else:
+                assert not task.done()
+                assert journal.unresolved(str(configured.body_id)) == [action]
+            assert calls == [action.request_id]
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await host.close()
+
+    asyncio.run(scenario())
 
 
 def test_wait_purpose_belongs_to_body_and_confirmed_request(tmp_path):
