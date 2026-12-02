@@ -47,6 +47,8 @@ numen_catalogue 列出此身体可用的委托、队伍和遗迹等操作，再�
 
 在同一传送目标的原结果尚未确认时，适配器只查询原请求。新请求返回 `blocked_by_safety` 与 `dispatch_skipped`，`previous_request_id` 指向原请求。原回执查明后，用 `numen_status` 看当前位置。仍需传送时，再用提示中的目标命令发起新请求。重试被拦截的请求 ID 只返回其原回执。
 
+制作被现有界面挡住时，先用 `numen_container {"operation":"status"}` 读取自己当前的菜单。看到 `canClose:true` 后，使用 `numen_container {"operation":"close","expectedMenu":"ContainerMerchant"}`，把示例类型替换为实际 `menu`。关闭前会再次检查当前菜单类型、光标和临时工作格。类型只能区分菜单类别，同名菜单没有实例编号。工具不会取走或移出暂存物品。关闭结果不明时，用原 `requestId` 查 `numen_result`。
+
 ## Cortico 技能序列
 
 0.2.3 起通过官方 Cortico 0.2.19 的技能解析器校验 `numen_do` 输入，由已有 Numen 身体执行。首批支持 `goto`（同维度的绝对三坐标）、`equip`（指定主/副手物品）、`eat`（目录内食物）、`use`（近处木门或工作台）、`craft`（指定名称的原版配方，在已打开且为空的合成网格）和 `chat`。服务器扩展能力仍通过原 `numen_*` 接口提供。

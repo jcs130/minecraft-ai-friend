@@ -356,7 +356,7 @@ CRAFT_SCHEMA = {
 _CRAFT_RESULT = re.compile(r"QD_CRAFT ([a-z0-9_.-]+:[a-z0-9_./-]+) (\d+) (\d+) (\d+) ([01])")
 _CRAFT_REASONS = {
     "grid_and_cursor_must_be_empty": "Put the cursor stack into a free inventory slot and return any crafting ingredients to your pack before crafting. If your pack is full, leave the items where they are.",
-    "crafting_grid_required": "Close the current container. Then open an empty crafting grid, or stand by a visible 3x3 crafting table and use useNearbyTable:true.",
+    "crafting_grid_required": 'Read numen_container {"operation":"status"}. If canClose is true, call numen_container {"operation":"close","expectedMenu":"<menu from status>"}. Then open an empty crafting grid or use useNearbyTable:true beside a visible crafting table.',
     "crafting_table_requires_empty_hands": "Free both hands before automatic table use, or open the 3x3 table yourself.",
     "crafting_table_not_reachable": "Approach an existing Minecraft crafting table and use the same recipe with useNearbyTable:true.",
     "crafting_table_not_opened": "The existing table did not present a usable 3x3 window. Check the table interaction and any open container.",
