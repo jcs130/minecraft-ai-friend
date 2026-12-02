@@ -1,4 +1,13 @@
 {
+  "kiritoNumenTravelAdapterCurrent": {
+    "state": "deployed-and-component-verified",
+    "verifiedAt": "2026-12-03T02:05:46.655+08:00",
+    "manifest": "paper/manifests/numen-travel-adapter-deployed-20261203.json",
+    "document": "paper/docs/NUMEN_TRAVEL_ADAPTER_DEPLOYED_20261203.md",
+    "sourceCommit": "d326df2896c546e951aeb6b39e4150bd80842bad",
+    "version": "0.2.12",
+    "scope": "Current Kirito Cortico Numen World adapter. The joint r4 record describes the earlier 0.2.11 installation."
+  },
   "agentPostflightJointCurrent": {
     "state": "deployed-and-component-verified",
     "verifiedAt": "2026-12-03T01:18:28.202+08:00",

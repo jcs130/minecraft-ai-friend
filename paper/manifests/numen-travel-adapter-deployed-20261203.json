@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "release": "numen-travel-adapter-20261203-r2",
+  "state": "deployed-and-component-verified",
+  "releaseDocument": "paper/docs/NUMEN_TRAVEL_ADAPTER_DEPLOYED_20261203.md",
+  "previousJointDeployment": "paper/manifests/agent-postflight-joint-20261203.json",
+  "source": {
+    "pullRequest": 550,
+    "headCommit": "0719e68a6cbb91b7df77dcbfa387802d90a259f7",
+    "mergeCommit": "d326df2896c546e951aeb6b39e4150bd80842bad",
+    "adapterTree": "3d4091110fcb5e984c64229accb9c653f60ce0aa"
+  },
+  "production": {
+    "operation": "normal restart of the existing Kirito Cortico scheduled task",
+    "startedAt": "2026-12-03T02:04:38.793+08:00",
+    "verifiedAt": "2026-12-03T02:05:46.655+08:00",
+    "controller": {
+      "coreVersion": "0.2.19",
+      "adapterVersion": "0.2.12",
+      "bodyUuid": "8ae995f9-5944-48c9-b720-0ab91bdfff09",
+      "fenceEpoch": 2,
+      "pid": 38012,
+      "mode": "harness",
+      "paused": false
+    },
+    "evidence": {
+      "path": "ops/repairs/numen-travel-adapter-20261203-r2/deployment.json",
+      "sha256": "38f79a2e62eeabfd20c7aa54d5c500e6de4435e7389d786c5edae49ad77b00d4"
+    },
+    "scope": "Cortico and Numen World adapter for Kirito only"
+  },
+  "artifact": {
+    "archive": "cortico-world-numen-0.2.12.tgz",
+    "sha256": "7429a3a0e5ac4a61a2a2b2b87309fb16de0c3adb5cb632be81f79b91fd5a25c0",
+    "frozenManifestSha256": "cb49cb43e70ad74fea102ae6bf696c726fc7e1434a271b843403e40dd1fadc92",
+    "packedFiles": 50,
+    "loadedTreeFiles": 52,
+    "launcherSha256": "c3625b8d9c05c4ba3eb27449709975d2662a6b1633c21d9605a54a06cddb9c0f",
+    "officialCorePackageJsonSha256": "9ee856026fa25cd6dd0cd2d2308d010475555ca85aebed07af172fba9b2e026e",
+    "officialSdkLogSha256": "36e0e17897d3ff1934599edb13c0e8a2fb6391af303dac1aef09d2d8b44a2284"
+  },
+  "validation": {
+    "githubSuccessfulChecks": [
+      "agent-mc-core",
+      "backup-path-compatibility",
+      "compile-paper",
+      "portal-release",
+      "review-boundaries",
+      "source-safety"
+    ],
+    "githubPythonBodyAdapters": "absent at release approval",
+    "githubIncident": "https://www.githubstatus.com/incidents/121bhnw0ptrb",
+    "acceptedLocalPython": {
+      "workflowSha256": "e3e4e535e0fdf4b0cf955a96df2ada768b8e9e57dd80b4434862bbd2991008fc",
+      "reportSha256": "b1f251af6a5557ab264160a8a9405a676f81f44a25cdda64aacce68fafe5598b",
+      "platform": "Ubuntu 24.04.5 LTS x86_64 under WSL2",
+      "pythonVersion": "3.12.3",
+      "nodeVersion": "22.23.5",
+      "commandsPassed": 9,
+      "unitTestsPassed": 299
+    },
+    "isolatedTravel": {
+      "evidenceSha256": "f1ca2264bac0932b1c9fcddd47f4abd5e2171778a3d71118916e101030755137",
+      "nativeLedgerIncrease": 1
+    },
+    "liveTravelAcceptance": "controller and native authority read back, travel effect proved in the isolated world"
+  },
+  "rollback": {
+    "location": "F:/MC-backups/repairs/numen-travel-adapter-20261203-r2",
+    "adapterVersion": "0.2.11",
+    "launcherSha256": "4485ec53d92fb4b6aa25d921a440d540405d392337d19359679fd6b8e74b5778",
+    "verifiedCodeFiles": 52,
+    "scope": "launcher and adapter code only",
+    "preserve": [
+      "world",
+      "character identity and inventory",
+      "current control records",
+      "memory",
+      "original action receipts"
+    ]
+  }
+}
