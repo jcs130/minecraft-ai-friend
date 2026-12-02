@@ -1166,11 +1166,11 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const target = resolveAt(bot, call.at);
       const distance = (): number => bot.entity.position.distanceTo(new Vec3(target.x, target.y, target.z));
       const destination = call.dimension ? normalizeDimension(call.dimension) : null;
-      const arrived = (): boolean => (!destination || normalizeDimension(dimensionOf(bot)) === destination)
+      const arrived = (): boolean => (!destination || worldDimensionOf(bot) === destination)
         && distance() <= call.within;
       if (arrived()) return `命令未发送：已在服务端传送落点 ${cellText(target)} 附近，无需重复传送；本步只确认位置，不证明命令已执行。需要发送非传送命令时用 chat.text，结果以服务端回执为准`;
       const origin = bot.entity.position.clone();
-      const originDimension = normalizeDimension(dimensionOf(bot));
+      const originWorld = worldDimensionOf(bot);
       // Own the transition only for the actual dispatched command, not for an
       // accepted or waiting step. Synchronous game events from chat are covered.
       const endTransition = ctx.beginDimensionTransition?.(destination ?? undefined);
@@ -1179,11 +1179,11 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         const until = Date.now() + 6_000;
         while (Date.now() < until) {
           checkAbort(ctx);
-          if (arrived()) return `服务端传送已核验:来到${zhDimension(dimensionOf(bot))} ${cellText(feetOf(bot))}`;
+          if (arrived()) return `服务端传送已核验:来到${zhDimension(worldDimensionOf(bot))} ${cellText(feetOf(bot))}`;
           await sleep(100);
         }
-        if (bot.entity.position.distanceTo(origin) > 0.5 || normalizeDimension(dimensionOf(bot)) !== originDimension) {
-          throw new SkillBlocked(`已发 ${call.command}，观察到位置变化：当前在${zhDimension(dimensionOf(bot))} ${cellText(feetOf(bot))}，距指定落点 ${distance().toFixed(1)} 格。未满足本步落点条件（${call.within} 格内及指定维度）；先核对实际地点和服务端状态，不要盲目重发`);
+        if (bot.entity.position.distanceTo(origin) > 0.5 || worldDimensionOf(bot) !== originWorld) {
+          throw new SkillBlocked(`已发 ${call.command}，观察到位置变化：当前在${zhDimension(worldDimensionOf(bot))} ${cellText(feetOf(bot))}，距指定落点 ${distance().toFixed(1)} 格。未满足本步落点条件（${call.within} 格内及指定世界/维度）；先核对实际地点和服务端状态，不要盲目重发`);
         }
         throw new SkillBlocked(`已发 ${call.command}，但 6 秒内没有抵达 ${destination ? zhDimension(destination) : ''}${cellText(target)} 附近；查看服务端回执再决定下一步`);
       } finally {
@@ -3317,7 +3317,7 @@ export class Executor {
     if (!bot || !pos) return null;
     const here = `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
     const movement = flightState(bot).flying ? 'flying' : 'ground';
-    const key = `${JSON.stringify(steps[0])}@${normalizeDimension(dimensionOf(bot))}:${here}:${movement}`;
+    const key = `${JSON.stringify(steps[0])}@${worldDimensionOf(bot)}:${here}:${movement}`;
     if (this.recentGotoRequests.has(key)) {
       return `同一个 goto 刚从 (${here}) 提交过，目前仍在同一格；这只记录请求和位置，未证明本次路径或现场仍相同`;
     }
@@ -4175,7 +4175,7 @@ export class Executor {
     if (origin === null) return null;
     const out: string[] = [];
     const bot = this.opts.getBot();
-    const dimension = bot ? normalizeDimension(dimensionOf(bot)) : null;
+    const dimension = bot ? worldDimensionOf(bot) : null;
     for (const c of steps) {
       if (c.skill !== 'goto') continue;
       if (dimension && c.dimension && normalizeDimension(c.dimension) !== dimension) continue;
@@ -5196,8 +5196,8 @@ export class Executor {
     const expected = !!t && !t.flag.aborted && t.flag.epoch === this.executionEpoch
       && t.steps[t.stepIndex]?.skill === 'server_travel'
       && !!transition && transition.stepIndex === t.stepIndex && !transition.observed
-      && transition.from === normalizeDimension(from)
-      && (!transition.destination || transition.destination === normalizeDimension(to));
+      && transition.from === normalizeDimension(worlds?.from ?? from)
+      && (!transition.destination || transition.destination === normalizeDimension(worlds?.to ?? to));
     const bot = this.opts.getBot();
     const goal = bot?.pathfinder?.goal ?? null;
     // 寻路目标的坐标同样属于旧维度,不管是谁下的都作废
@@ -5530,7 +5530,7 @@ export class Executor {
       aborted: () => flag.aborted || this.stopped || flag.epoch !== this.executionEpoch,
       beginDimensionTransition: (destination) => {
         checkAbort(ctx);
-        const transition = { stepIndex: task.stepIndex, from: normalizeDimension(dimensionOf(bot)),
+        const transition = { stepIndex: task.stepIndex, from: worldDimensionOf(bot),
           ...(destination ? { destination: normalizeDimension(destination) } : {}), observed: false };
         task.dimensionTransition = transition;
         return () => { if (task.dimensionTransition === transition) delete task.dimensionTransition; };

@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.215
+
+- Recognize modern boat and raft entity variants throughout mounting, steering, dismount, trip, and recovery.
+- Use the current world key for navigation, landmark defaults, and world transition feedback on multi-world servers.
+
 ## 0.5.7-rc.160-preview.214
 
 - Preserve native failure codes serialized in step decisions when recording operation experience.

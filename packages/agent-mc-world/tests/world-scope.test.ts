@@ -10,7 +10,7 @@ import { narrateWorldSegments } from '../core/terrain.ts';
 import { applyMap, checkMark, nearestMark, parseMap } from '../core/landmarks.ts';
 import { followRoute } from '../core/follow-route.ts';
 import { ChestBook } from '../core/chests.ts';
-import { Executor } from '../core/executor.ts';
+import { Executor, runSkill } from '../core/executor.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../src/client/index.ts';
 
@@ -296,6 +296,14 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
   expect(world.lastReported).toBe(change ? null : oldFacts);
   expect(world.requestFactsCache).toBe(change ? null : oldFacts);
   expect(world.idleContext.clear).toHaveBeenCalledTimes(change ? 1 : 0);
+  if (change) {
+    enter(b, 'minecraft:world_new', 'respawn');
+    world.observeNativeWorldChange(b);
+    expect(world.executor.cancelForDimensionChange).toHaveBeenLastCalledWith('minecraft:overworld', 'minecraft:overworld',
+      { from: 'minecraft:aincrad', to: 'minecraft:world_new' });
+    expect(world.emit).toHaveBeenLastCalledWith('minecraft.event', expect.stringContaining('从「minecraft:aincrad」'), true,
+      expect.objectContaining({ meta: { worldTransition: { from: 'minecraft:aincrad', to: 'minecraft:world_new', dimensionType: 'minecraft:overworld' } } }));
+  }
 });
 
 it('separates custom overworld-type worlds (e.g. minecraft:world_new vs minecraft:overworld) in snapshots, mc_map, and follow_route', async () => {
@@ -333,4 +341,33 @@ it('separates custom overworld-type worlds (e.g. minecraft:world_new vs minecraf
   (b as any).entity = { position: { x: 0, y: 64, z: 0, clone: () => ({ x: 0, y: 64, z: 0 }) } };
   await expect(followRoute(b, { waypoints: [{ at: [1, 64, 0], posture: 'walk' }], avoid: [], avoidBlocks: [], radius: 0.12, timeoutMs: 5000, dimension: 'overworld' },
     { aborted: () => false } as never)).rejects.toThrow(/minecraft:world_new/);
+  const ctx = { aborted: () => false, log: nullLogger() };
+  await expect(runSkill(b, { skill: 'goto', at: [0, 64, 0], dimension: 'overworld' }, ctx as never))
+    .rejects.toThrow(/minecraft:world_new/);
+  await expect(runSkill(b, { skill: 'swim', at: [0, 64, 0], dimension: 'overworld', reserveOxygen: 2,
+    maxDurationMs: 1000 }, ctx as never)).rejects.toThrow(/世界不符/);
+});
+
+it('reads a custom world mark in the actual World snapshot without measuring vanilla marks', async () => {
+  const { methodHarness } = await import('./method-harness.ts');
+  const r = methodHarness('1.21.11');
+  const b = r.bot as unknown as Bot;
+  const dispose = installWorldIdentity(b);
+  try {
+    enter(b, 'world_new');
+    const map = r.world.tools().find(tool => tool.name === 'mc_map')!;
+    const context = { role: 'main' as const, log: nullLogger() };
+    await map.handler({ set: [
+      { name: '该世界作坊', pos: [7, 64, 0], kind: '地标' },
+      { name: '旧世界作坊', dimension: 'minecraft:overworld', pos: [0, 64, 0], kind: '地标' },
+    ] }, context);
+    const reply = await map.handler({}, context);
+    const marks = String(reply).split('\n');
+    expect(marks.find(line => line.includes('该世界作坊'))).toMatch(/minecraft:world_new.*在你/);
+    expect(marks.find(line => line.includes('旧世界作坊'))).not.toMatch(/在你|脚下/);
+    const place = r.world.requestFacts()?.parts?.find(part => part.key === 'place')?.text;
+    expect(place).toContain('世界 minecraft:world_new（主世界类型，与 minecraft:overworld 坐标不通用）');
+    expect(place).toContain('离「该世界作坊」');
+    expect(place).not.toContain('旧世界作坊');
+  } finally { dispose(); r.close(); }
 });

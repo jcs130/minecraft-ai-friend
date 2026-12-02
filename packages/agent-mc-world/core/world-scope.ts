@@ -114,7 +114,7 @@ export function readWorldIdentity(bot: Bot | null | undefined): WorldIdentityObs
 
 /** Authoritative world/dimension identifier for multi-world servers (prefers world.key over dimensionType). */
 export function worldDimensionOf(bot: Bot | null | undefined): string {
-  return readWorldIdentity(bot).key ?? normalizeDimension(bot?.game?.dimension);
+  return normalizeDimension(readWorldIdentity(bot).key ?? bot?.game?.dimension);
 }
 
 /** Only attempt unattended rest with a positive dimension rule. Old pre-datapack

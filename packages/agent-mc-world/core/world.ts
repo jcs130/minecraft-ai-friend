@@ -605,6 +605,7 @@ export class MinecraftWorld implements World {
       stacks:read?.occupied.length ?? null,freeSlots:read?.freeSlots ?? null};
   }
   protected spatialRealm: string | null = null;
+  protected spatialWorldKey: string | null = null;
   protected lastTickTime: number | null = null;
   protected lastLowHealthAt = 0;
   protected lastAutoEatAttemptAt = 0;
@@ -4108,7 +4109,7 @@ export class MinecraftWorld implements World {
       this.marks().list,
       p,
       false,
-      normalizeDimension(dimension ?? this.bridge?.bot?.game?.dimension),
+      dimension === undefined ? worldDimensionOf(this.bridge?.bot) : normalizeDimension(dimension),
     );
   }
 
@@ -5409,6 +5410,7 @@ export class MinecraftWorld implements World {
 
     // 重连后的世界可能整个换了(重生点、另一台服务器):快照基线作废
     this.spatialRealm = this.realmKey();
+    this.spatialWorldKey = readWorldIdentity(bot).key;
     this.snapshotAnchorPending = true;
     this.setPersonalSpawn(undefined, '重连,等待核实', { announce: false });
     this.hydratePersonalSpawn();
@@ -5788,12 +5790,12 @@ export class MinecraftWorld implements World {
     if (!bot || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     const dim = bot.game?.dimension ? normalizeDimension(bot.game.dimension) : '';
     const scope = this.realmKey();
+    const toWorld = readWorldIdentity(bot).key;
     const worldChanged = this.spatialRealm !== null && this.spatialRealm !== undefined && this.spatialRealm !== scope;
     const typeChanged = !!dim && this.lastDimension !== null && this.lastDimension !== undefined && dim !== this.lastDimension;
     if (worldChanged || typeChanged) {
       const from = this.lastDimension ?? dim;
-      const fromWorld = this.lastReported?.world?.key ?? null;
-      const toWorld = readWorldIdentity(bot).key;
+      const fromWorld = this.spatialWorldKey ?? this.lastReported?.world?.key ?? null;
       this.requestFactsCache = null;
       this.lastReported = null;
       this.carriedInventory = undefined;
@@ -5809,6 +5811,7 @@ export class MinecraftWorld implements World {
       this.gameChat?.reset();
       this.serverQueries.reset('世界身份已改变，旧查询结果未知');
       this.spatialRealm = scope;
+      this.spatialWorldKey = toWorld;
       this.lastDimension = dim || null;
       this.syncRealm();
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;

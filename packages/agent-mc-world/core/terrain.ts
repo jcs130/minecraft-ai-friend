@@ -431,8 +431,8 @@ export function narrateWorldSegments(
   // `near` 是坐标的相对化(「离「家」82 格」),由持有路标表的 World 算好递进来 ——
   // 路标是她投影进来的暂态语义,不是世界读数,进不了 WorldSnapshot(与重生点、
   // 目标尾行同一个待遇)。没有近处路标时这一段一个字都不占。
-  const worldKey = s.world?.key ?? null;
-  const customWorld = Boolean(worldKey && normalizeDimension(worldKey) !== normalizeDimension(s.dimension));
+  const worldKey = s.world?.key ? normalizeDimension(s.world.key) : null;
+  const customWorld = worldKey !== null && worldKey !== normalizeDimension(s.dimension);
   const dimPlace = customWorld
     ? `世界 ${worldKey}（${zhDimension(s.dimension)}类型，与 ${normalizeDimension(s.dimension)} 坐标不通用）`
     : `${zhDimension(s.dimension)}${s.world ? `，世界 ${worldKey ?? '身份未核实'}` : ''}`;

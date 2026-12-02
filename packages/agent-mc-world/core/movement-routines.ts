@@ -189,8 +189,9 @@ let firstBodyStep=true;
 const boatStep=async steps=>{const options=firstBodyStep&&params.queue?{queue:params.queue}:undefined;firstBodyStep=false;return mc.do(steps,options);};
 const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
   ?s.snapshot.inventory.filter(i=>i.name===params.item).reduce((n,i)=>n+i.count,0):null;
-const all=async()=>{try{const s=await bot.read('entitySnapshot');return s && s.availability && s.availability.entities?s.entities:null;}catch{return null;}};
-const isPlainBoat=n=>/(?:^|_)(?:boat|raft)$/.test(n||'')&&!/_chest_(?:boat|raft)$/.test(n||'');
+const all=async()=>{try{const s=await bot.read('entitySnapshot');return s && s.availability && s.availability.entities?s.entities:null;}
+  catch(error){if(/(?:^|: )JSON数据超过\d+字符$/.test(String(error)))return null;throw error;}};
+const matchesPlacedBoat=name=>name===params.item||name==='boat';
 const mounted=()=>state.snapshot && state.snapshot.vehicle;
 let entityId=params.entityId;
 if(params.recoverAtEnd && !params.shore)return finish('shore_required_for_recovery',params.waypoints);
@@ -205,15 +206,18 @@ if(entityId===undefined){
   if(count(state)!==n-1)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
   const after=before?await all():null;
   if(before && after){
-    const near=Object.values(after).filter(e=>e && !before[e.id] && isPlainBoat(e.name) && e.isValid===true
+    const near=Object.values(after).filter(e=>e && !before[e.id] && matchesPlacedBoat(e.name) && e.isValid===true
       &&valid(e.position)&&distance(e.position,center(params.placeAt))<=4);
     if(near.length!==1)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
     entityId=near[0].id;
   }else{
-    const text=[g.receipt,g.text,...(Array.isArray(g.steps)?g.steps.map(s=>s&&s.detail||''):[])].filter(Boolean).join(' ');
-    const m=text.match(/entityId=(\d+)/);
-    if(!m)return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
-    entityId=Number(m[1]);
+    const placement=Array.isArray(g.steps)?g.steps.find(s=>s&&s.skill==='use'&&s.outcome==='ok'):null;
+    const ids=new Set([placement?.detail?.text,g.receipt].filter(text=>typeof text==='string')
+      .flatMap(text=>Array.from(text.matchAll(/读到新船在[^;；\r\n]*,entityId=(\d+)(?=[;；\s]|$)/g),m=>Number(m[1]))));
+    const id=[...ids][0];
+    if(ids.size!==1 || !Number.isSafeInteger(id) || id<0 || id>2147483647)
+      return finish('new_boat_unconfirmed_do_not_repeat_placement',params.waypoints);
+    entityId=id;
   }
   records[records.length-1].changed=true;
 }
@@ -258,7 +262,7 @@ export const MOVEMENT_ROUTINES = [
       'waypoints最多8段；没有shore就留在船上；shore须是5格内已加载且实测支撑/净空的干燥岸点',
       'recoverAtEnd:true只回收点名空普通船；箱船与其他乘客不会被清除。所有失败保留实体ID/剩余路线，不重放放船或强制下水'],
     parameters:{type:'object',additionalProperties:false,properties:{...shared,queue:{enum:['append','now','afterCheckpoint']},
-      item:{type:'string',pattern:'^(oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry)_boat$|^bamboo_raft$'},
+      item:{type:'string',pattern:'^(oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak)_boat$|^bamboo_raft$'},
       placeAt:cell,entityId:{type:'integer',minimum:0,maximum:2147483647},waypoints:route,shore:cell,recoverAtEnd:{type:'boolean'}},
       required:['dimension','item','waypoints'],oneOf:[{properties:{placeAt:cell,entityId:false},required:['placeAt']},
         {properties:{entityId:{type:'integer'},placeAt:false},required:['entityId']}]},code:BOAT_TRIP},

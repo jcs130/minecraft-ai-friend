@@ -614,10 +614,10 @@ export function useEntityOf(bot: Bot, target: string, entityId?: number): NonNul
 }
 
 export function isChestBoatEntityName(name?: string | null): boolean {
-  return Boolean(name && (name === 'chest_boat' || /_chest_(?:boat|raft)$/.test(name)));
+  return Boolean(name && /(?:^|_)chest_(?:boat|raft)$/.test(name));
 }
 export function isPlainBoatEntityName(name?: string | null): boolean {
-  return Boolean(name && !isChestBoatEntityName(name) && (name === 'boat' || /(?:^|_)(?:boat|raft)$/.test(name)));
+  return Boolean(name && !isChestBoatEntityName(name) && /(?:^|_)(?:boat|raft)$/.test(name));
 }
 export function isAnyBoatEntityName(name?: string | null): boolean {
   return isPlainBoatEntityName(name) || isChestBoatEntityName(name);
@@ -632,14 +632,14 @@ export function matchesRideTarget(entityName: string | undefined | null, target:
   if (target === 'chest_boat') return isChestBoatEntityName(entityName);
   return false;
 }
-/** Send sneak on 1.21.2+ (newPlayerInputPacket) where mineflayer bot.dismount() wrongly sends jump:true. */
+/** Modern player_input calls the sneak flag `shift`; Mineflayer's dismount sends jump. */
 export async function sendDismount(bot: Bot): Promise<void> {
   const b = bot as Bot & {
     supportFeature?: (f: string) => boolean;
     _client?: { write?: (name: string, data: Record<string, unknown>) => void };
   };
   if (b.supportFeature?.('newPlayerInputPacket') && typeof b._client?.write === 'function') {
-    b._client.write('player_input', { inputs: { sneak: true } });
+    b._client.write('player_input', { inputs: { shift: true } });
     await sleep(80);
     b._client.write('player_input', { inputs: {} });
     return;
@@ -652,7 +652,7 @@ function findRideEntity(bot: Bot, target: string, range: number): NonNullable<Bo
   let best: { e: NonNullable<Bot['entities'][string]>; d: number } | null = null;
   for (const id of Object.keys(bot.entities)) {
     const e = bot.entities[id];
-    if (!e || e === bot.entity || !e.position || !matchesRideTarget(e.name, target)) continue;
+    if (!e?.isValid || e === bot.entity || !e.position || !matchesRideTarget(e.name, target)) continue;
     const d = e.position.distanceTo(me);
     if (d <= range && (!best || d < best.d)) best = { e, d };
   }
@@ -1539,8 +1539,9 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
       'server',
     );
   }
+  const legacyName = isChestBoatEntityName(held) ? 'chest_boat' : 'boat';
   const spawned = Object.entries(bot.entities).filter(([id, e]) => !existing.has(id)
-    && e?.isValid !== false && e?.position && /(?:^|_)(?:boat|raft)$/.test(e.name ?? '')
+    && e?.isValid !== false && e?.position && (e.name === held || e.name === legacyName)
     && e.position.distanceTo(at) < (face ? 4 : BOAT_CURSOR_RANGE + 2)).map(([, e]) => e);
   if (spawned.length === 1) {
     const boat = spawned[0];
@@ -2179,14 +2180,16 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
       const { nx, ny, nz, ux, uz } = move;
       // notchian yaw:0=+Z,-90=+X
       const yaw = -Math.atan2(ux, uz) * (180 / Math.PI);
-      client.write('look', { yaw, pitch: 0, onGround: false });
-      client.write('vehicle_move', { x: nx, y: ny, z: nz, yaw, pitch: 0 });
+      // The modern look codec requires MovementFlags, while older codecs use onGround.
+      client.write('look', { yaw, pitch: 0, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } });
+      client.write('vehicle_move', { x: nx, y: ny, z: nz, yaw, pitch: 0, onGround: false });
       pos.set(nx, ny, nz);
       vehicle.position.set(nx, ny, nz);
       // 骑手位置跟着坐骑走:别的读数(距离、快照)不该停在上马那一格
       bot.entity.position.set(nx, ny + RIDER_OVER_VEHICLE, nz);
       await sleep(RIDE_TICK_MS);
     }
+    if (!stalledWhy) { await sleep(200); checkAbort(ctx); }
   } finally {
     client.removeListener('vehicle_move', onCorrect);
   }
@@ -2207,7 +2210,6 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
       [], 'server',
     );
   }
-  await sleep(200);checkAbort(ctx);
   if(vehicleOf(bot)!==vehicle || Math.hypot(to.x+.5-pos.x,to.z+.5-pos.z)>RIDE_ARRIVE_R)throw new SkillBlocked('到达后坐骑身份或位置被服务端修正，尚未确认抵达',[],'server');
   return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;下来用 {"skill":"ride","off":true}${fixNote}`;
 }

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
+import type { Bot } from 'mineflayer';
 import type { TaskReport } from '../core/executor.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { parseSteps, readSkillHelp, SKILL_STEP_SCHEMA } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
 import { ChestBook } from '../core/chests.ts';
@@ -123,6 +125,34 @@ describe('server travel task lifecycle', () => {
     expect(r.bot.chat).toHaveBeenCalledWith('/home');
     expect(r.reports.filter(report => report.taskId === task.taskId).map(report => report.kind)).toEqual(['blocked']);
     expect(r.reports[0].text).toContain('6 秒内没有抵达');
+  });
+
+  it.each(['minecraft:world_new', 'minecraft:other'])('verifies custom world identity at matching coordinates (%s)', async key => {
+    const r = rig();
+    const dispose = installWorldIdentity(r.bot as unknown as Bot);
+    try {
+      r.bot._client.emit('login', { worldState: { name: 'minecraft:overworld' } });
+      r.bot.entity.position = new Vec3(10.5, 64, 10.5);
+      r.bot.chat = vi.fn(text => {
+        r.said.push(text);
+        if (text !== '/home') return;
+        r.bot._client.emit('respawn', { worldState: { name: key } });
+        r.exec.cancelForDimensionChange('overworld', 'overworld', { from: 'minecraft:overworld', to: key });
+      });
+      const task = r.exec.submitDetailed([{ ...travel, dimension: 'minecraft:world_new' },
+        { skill: 'chat', text: 'arrived' }], 'append');
+      await vi.advanceTimersByTimeAsync(500);
+      const report = r.reports.find(row => row.taskId === task.taskId);
+      if (key === 'minecraft:world_new') {
+        expect(report?.kind).toBe('done');
+        expect(report?.text).toContain('来到minecraft:world_new');
+        expect(r.said).toEqual(['/home', 'arrived']);
+      } else {
+        expect(report?.kind).toBe('cancelled');
+        expect(r.said).toEqual(['/home']);
+      }
+      expect(r.bot.game.dimension).toBe('overworld');
+    } finally { dispose(); }
   });
 
   it('never continues destination steps after a travel timeout and releases its transition scope', async () => {

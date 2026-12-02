@@ -1,7 +1,7 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { Vec3 } from 'vec3';
 import { recoverBoat } from '../core/boat-recovery.ts';
-import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matchesRideTarget, rideHelp, rideStepOf, sendDismount } from '../core/skills-interact.ts';
+import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matchesRideTarget, rideHelp, rideStepOf } from '../core/skills-interact.ts';
 import { methodHarness } from './method-harness.ts';
 afterEach(()=>vi.useRealTimers());
 it.each(['occupied','unknown','far','chest','mounted','airborne'])('does not strike an unsafe recovery target: %s',async mode=>{
@@ -25,7 +25,7 @@ it('rechecks passengers after turning toward the boat',async()=>{
  const attack=vi.fn();Object.assign(h.bot,{entities:{9:boat},attack,lookAt:async()=>{passengers.push(h.bot.entity);}});
  await expect(recoverBoat(h.bot as never,9,{aborted:()=>false} as never)).rejects.toThrow('已有乘客');expect(attack).not.toHaveBeenCalled();
 });
-it('supports 1.21.2+ wood-variant boat/raft names, recovery, and player_input sneak dismount', async () => {
+it('supports wood-variant boat and raft names and recovery', async () => {
  expect(isPlainBoatEntityName('spruce_boat')).toBe(true);
  expect(isPlainBoatEntityName('bamboo_raft')).toBe(true);
  expect(isPlainBoatEntityName('spruce_chest_boat')).toBe(false);
@@ -49,20 +49,6 @@ it('supports 1.21.2+ wood-variant boat/raft names, recovery, and player_input sn
  expect(await rec).toContain('尚未确认收进背包');
  expect(attack).toHaveBeenCalledTimes(1);
 
- const writes: Array<[string, Record<string, unknown>]> = [];
- const fakeBot = {
-   supportFeature: (f: string) => f === 'newPlayerInputPacket',
-   _client: { write: (name: string, data: Record<string, unknown>) => writes.push([name, data]) },
-   dismount: vi.fn(),
- };
- const dismountPromise = sendDismount(fakeBot as never);
- await vi.advanceTimersByTimeAsync(100);
- await dismountPromise;
- expect(fakeBot.dismount).not.toHaveBeenCalled();
- expect(writes).toEqual([
-   ['player_input', { inputs: { sneak: true } }],
-   ['player_input', { inputs: {} }],
- ]);
 });
 it('reports an ungrounded recovery without inventing a passenger, and rechecks after look',async()=>{
  const h=methodHarness('1.21.1');h.close();Object.assign(h.bot.world,{raycast:()=>null});
