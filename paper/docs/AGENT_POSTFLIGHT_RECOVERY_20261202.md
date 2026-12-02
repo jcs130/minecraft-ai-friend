@@ -17,12 +17,24 @@
 
 ## 候选验证
 
-- 托管 Python 联合测试 901 通过、3 项原条件跳过；Numen World 62 通过。包括断流、原请求回查、停止、维护和控制权变化。
+- 托管 Python 联合测试 904 通过、3 项原条件跳过；Numen World 70 通过。包括断流、原请求回查、停止、维护和控制权变化。外层恢复状态与冷启动时查原请求已纳入 CI。
 - 考试 Java 检查 191 通过；新增当前证明检查在旧版失败。
 - 安全复活 8 项原生隔离检查；AF .78 与女仆 .77 同次冷启通过。最终女仆 .78 保持同一复活 class，只增加正文/气泡修复。
 - 回执 Java 15 项通过，新增 6 项在旧版失败。真实隔离 Youer 的 37,410 份合成回执首次建索引 167 秒；期间首次能力/历史回执读取分别 29/8 毫秒。正常重启后 122 毫秒 ready，原 ID 可回查。这是隔离测量，不是正式服性能承诺。
 - 路径修复 6 项 JVM 检查，门、梯、近距落点和 79 步分段路线实测；140,000 条合成记录的主线程交接从约 1.7–2.3 秒降为约 0.04–0.05 毫秒。其他主线程工作及 worker CPU 开销仍须观察。
-- 隔离原生语音从麦克风数据、ASR、原 inbox、模型输入、原动作 ACK 至 SVC 客户端 25 个加密包通过；候选同句正文从两条变为一条。未以此宣称真人听感验收。
+- 隔离原生语音 15 项检查通过：从麦克风数据、ASR、原 inbox、模型输入、原动作 ACK 至 SVC 客户端 25 个加密包；候选同句正文从两条变为一条。同角色重复 ID 不重播，不同角色的同句仍独立显示。未以此宣称真人听感验收。
+
+## 冻结制品 SHA256
+
+| 制品 | SHA256 |
+| --- | --- |
+| AgentFriend 0.4.78-current-practice-proofs | `be2ba971d48e8b41f4593182f6a059df63216b3c5d88efc264605fb9d1c0be27` |
+| 女仆桥 0.1.78-respawn-speech | `6cb4ac9a1e79c3063c05522633b010af64e415761d5337a963c8408c02e7e0b7` |
+| Numen hosted API receipt-index | `0ab780b377bf41a129dc73cde1f258c264761c67fc4dd7859ef6001fc2f31df4` |
+| Numen hosted content async-route-memory | `19fa88bc869986bbb323b0c11ef18f06879d3fe59bcd854db673867fa12d766b` |
+| cortico-world-numen 0.2.10 tgz | `fa17ae85a491d58c8e6ad85e25c77b10026d0fd8fa6c4fe89b61c4c7cfdee3c5` |
+
+四个托管 Python 模块随同本提交冻结，部署前对现役前像和本提交后像逐文件核对。Cortico 引擎保持官方现役版本，本批仅更新 Numen World 与身体端口。
 
 路径代码见 [minecraft-numen PR #1](https://github.com/jcs130/minecraft-numen/pull/1)，合入精确维护分支 `release/hosted-walk-only-20261201` 的 `a07302722678ea26bbf101dd540420de8f35923e`。合并树与测试 head `828e7e4d1327b8f96f130b3d1b9316b0a43fe5ae` 相同。该维护目标没有触发 GitHub Actions，依据上述隔离测试合并；没有替换成不同布局的最新默认分支。
 
