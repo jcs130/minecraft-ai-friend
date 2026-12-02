@@ -1055,7 +1055,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     let awaitingRepairChunk: string | undefined;
     let repairChunkEmitted = false;
     let lastBlockEntities = '';
+    let blockEntityTimer: ReturnType<typeof setTimeout> | undefined;
     const publishBlockEntities = () => {
+      clearTimeout(blockEntityTimer);
+      blockEntityTimer = undefined;
       const snapshot = viewerBlockEntities(chunkEntities.values());
       const signature = JSON.stringify(snapshot);
       if (signature === lastBlockEntities) return false;
@@ -1064,7 +1067,14 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       socket.emit('blockEntities', snapshot);
       return true;
     };
-    const refreshChunkEntities = (x: number, z: number) => {
+    const schedulePublishBlockEntities = () => {
+      if (blockEntityTimer !== undefined) return;
+      blockEntityTimer = setTimeout(() => {
+        blockEntityTimer = undefined;
+        if (active && !resetting && socket.connected) publishBlockEntities();
+      }, 50);
+    };
+    const refreshChunkEntities = (x: number, z: number, immediate = true) => {
       const origin = { x: Math.floor(x / 16) * 16, z: Math.floor(z / 16) * 16 };
       const key = `${origin.x},${origin.z}`;
       if (!chunkEntities.has(key)) return false;
@@ -1072,6 +1082,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         blockEntities?: Record<string, unknown>;
       } | null;
       chunkEntities.set(key, viewerChunkBlockEntities(origin, column?.blockEntities));
+      if (!immediate) {
+        schedulePublishBlockEntities();
+        return true;
+      }
       return publishBlockEntities();
     };
     const worldSocket = { on: socket.on.bind(socket), emit: (event: string, payload: unknown) => {
@@ -1080,7 +1094,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         const chunk = payload as { x: number; z: number; chunk: string };
         const key = `${chunk.x},${chunk.z}`;
         chunkEntities.set(key, {});
-        refreshChunkEntities(chunk.x, chunk.z);
+        refreshChunkEntities(chunk.x, chunk.z, false);
         socket.emit(event, { ...chunk,
           chunk: remapViewerChunkBiomes(chunk.chunk, biomeIds, plainsBiomeId),
           worldConfig: chunkWorldConfig(bot, chunk.x, chunk.z) });
@@ -1090,7 +1104,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         const chunk = payload as { x: number; z: number };
         streamedChunks.delete(`${chunk.x},${chunk.z}`);
         chunkEntities.delete(`${chunk.x},${chunk.z}`);
-        publishBlockEntities();
+        schedulePublishBlockEntities();
         socket.emit(event, payload);
       } else if (event === 'blockUpdate') {
         const update = payload as { pos: { x: number; z: number } };
@@ -1373,6 +1387,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         if (requestedChunks.size >= MAX_CLIENT_MISSING_CHUNK_REQUEST) break;
         requestedChunks.set(`${origin.x},${origin.z}`, origin);
       }
+      if (requestedChunks.size > 0) scheduleChunkRepair();
     };
     const position = (_position?: unknown, teleport = false) => {
       if (!active || !bot.entity) return;
@@ -1484,6 +1499,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       protocol.off('tile_entity_data', onBlockEntityData);
       clearInterval(avatarTimer);
       clearTimeout(chunkRepairTimer);
+      clearTimeout(blockEntityTimer);
       requestedChunks.clear();
       socket.off('requestMissingChunks', onRequestMissingChunks);
       clearInterval(entityTimer);

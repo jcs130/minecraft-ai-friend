@@ -86,10 +86,10 @@ describe('viewer chunk repair transport', () => {
       // A column can unload between the in-window cache check and the awaited read.
       world.getColumnAt = async (pos) => pos.x === -16 && pos.z === 0 ? null : getColumn(pos.x / 16, pos.z / 16);
 
-      await expect.poll(() => states[1], { timeout: 4000 }).toEqual({ streamed: 12, expected: 81, retried: 11 });
-      expect(chunks.slice(2, 13)[0]).toBe('0,0');
-      expect(chunks.slice(2, 13)).not.toContain('32,0');
-      expect(chunks.slice(2, 13)).not.toContain('80,0');
+      await expect.poll(() => states[1], { timeout: 4000 }).toEqual({ streamed: 16, expected: 81, retried: 15 });
+      expect(chunks.slice(2, 17)[0]).toBe('0,0');
+      expect(chunks.slice(2, 17)).not.toContain('32,0');
+      expect(chunks.slice(2, 17)).not.toContain('80,0');
     } finally { await fixture.close(); }
   });
 
@@ -144,6 +144,27 @@ describe('viewer chunk repair transport', () => {
       expect(viewer.chunks).toEqual(['0,0', '160,0']);
       expect(overlay.chunks).toEqual([]);
       expect(overlay.states).toEqual([]);
+    } finally { await fixture.close(); }
+  });
+
+  it('triggers immediate repair on requestMissingChunks and coalesces burst blockEntities snapshots', async () => {
+    const fixture = await chunkFixture(assetsDir);
+    try {
+      const { columns } = fixture;
+      for (let i = 1; i <= 4; i++) columns.add(`${i},0`);
+      const blockEntityPackets: unknown[] = [];
+      const { socket, chunks, states } = fixture.connect();
+      socket.on('blockEntities', payload => blockEntityPackets.push(payload));
+      await expect.poll(() => states[0]).toEqual({ streamed: 5, expected: 81, retried: 0 });
+
+      const countBeforeRepair = chunks.length;
+      const startedAt = Date.now();
+      columns.add('0,1');
+      socket.emit('requestMissingChunks', { chunks: [{ x: 0, z: 16 }] });
+      await expect.poll(() => chunks.includes('0,16'), { timeout: 300 }).toBe(true);
+      expect(Date.now() - startedAt).toBeLessThan(350);
+      expect(chunks.length).toBeGreaterThan(countBeforeRepair);
+      expect(blockEntityPackets.length).toBeLessThanOrEqual(2);
     } finally { await fixture.close(); }
   });
 });
