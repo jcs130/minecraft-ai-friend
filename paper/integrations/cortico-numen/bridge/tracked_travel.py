@@ -8,6 +8,9 @@ from agent_mc_harness.models import ActionReceipt, BodyAction
 from gameplay import _records, _stdout
 
 
+TARGET_ALIASES = {"公会": "guild", "工会": "guild", "试炼场": "arena"}
+
+
 def travel_target(action: BodyAction) -> str | None:
     if action.verb != "command":
         return None
@@ -23,7 +26,7 @@ def travel_target(action: BodyAction) -> str | None:
     target = words[2]
     if target.startswith("-") or target.casefold() == "result":
         return None
-    return {"公会": "guild", "工会": "guild", "试炼场": "arena"}.get(target, target)
+    return TARGET_ALIASES.get(target, target)
 
 
 def server_request_id(body_id: str, action: BodyAction) -> str:
@@ -42,6 +45,7 @@ def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> A
     server_id = server_request_id(body_id, action)
     target = travel_target(action)
     canonical_target = normalize("NFKC", target or "").lower()
+    canonical_target = TARGET_ALIASES.get(canonical_target, canonical_target)
     rows = [
         row for row in _records(_stdout(native.text), "MC_TRAVEL_REQUEST")
         if row.get("requestId") == server_id

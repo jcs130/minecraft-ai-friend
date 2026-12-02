@@ -68,18 +68,21 @@ class NearTravelTest(unittest.IsolatedAsyncioTestCase):
         later = await read_travel(Body(), "qa-body", original)
         self.assertEqual((later.request_id, later.status, later.terminal), (original.request_id, "completed", True))
 
-    async def test_original_full_width_goal_matches_server_normalization_without_changing_its_id(self):
+    async def test_original_goal_matches_server_normalization_without_changing_its_id(self):
         body = "qa-body"
-        action = BodyAction(verb="command", request_id="old_full_width", args={"line": "/mycli goto ＡＲＥＮＡ"})
-        original_id = server_request_id(body, action)
+        for old_target, server_target in (("ＡＲＥＮＡ", "arena"), ("⼯会", "guild"), ("公会", "guild"), ("试炼场", "arena")):
+            with self.subTest(old_target=old_target):
+                action = BodyAction(verb="command", request_id="original_waypoint", args={"line": f"/mycli goto {old_target}"})
+                original_id = server_request_id(body, action)
 
-        class Body:
-            async def act(_, query):
-                self.assertEqual(query.args["line"], f"/mycli goto result {original_id} --json")
-                return evidence(query, "MC_TRAVEL_REQUEST", {"schemaVersion": 1, "requestId": original_id, "target": "arena",
-                                "status": "arrived", "terminal": True, "reason": "ok",
-                                "arrival": {"dimension": "minecraft:overworld", "x": 3, "y": 80, "z": 0}})
+                class Body:
+                    async def act(_, query):
+                        self.assertEqual(query.args["line"], f"/mycli goto result {original_id} --json")
+                        return evidence(query, "MC_TRAVEL_REQUEST", {"schemaVersion": 1, "requestId": original_id, "target": server_target,
+                                        "status": "arrived", "terminal": True, "reason": "ok",
+                                        "arrival": {"dimension": "minecraft:overworld", "x": 3, "y": 80, "z": 0}})
 
-        result = await read_travel(Body(), body, action)
-        self.assertEqual((result.request_id, result.status, result.terminal), (action.request_id, "completed", True))
+                self.assertEqual(tracked_command(body, action).request_id, action.request_id)
+                result = await read_travel(Body(), body, action)
+                self.assertEqual((result.request_id, result.status, result.terminal), (action.request_id, "completed", True))
 
