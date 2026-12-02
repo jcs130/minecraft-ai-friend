@@ -44,6 +44,9 @@ function Reset-Case {
     $script:worldOnline = $true
     $script:controllerOnline = $true
     $script:losePauseAck = $false
+    $script:hasProfile = $true
+    $script:challengeBefore = $script:challengeAfterDrain = $false
+    $script:RequireHostedBackupProfile = $false
     $script:calls = [Collections.Generic.List[string]]::new()
 }
 function Read-HostedBackupJson($Path) {
@@ -54,7 +57,7 @@ function Read-HostedBackupJson($Path) {
         default { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
     }
 }
-function Get-HostedBackupProfile { $profile }
+function Get-HostedBackupProfile { if ($script:hasProfile) { $profile } }
 function Get-HostedBackupListener($Port) { if ($Port -eq 25565) { $script:game } elseif ($script:controllerOnline) { 5006 } }
 function Get-HostedBackupShared($State, [switch]$Drained) { $true }
 function Test-HostedBackupWorld($State) { $script:worldOnline }
@@ -81,6 +84,9 @@ function Assert-BackupDestination {}
 function Get-PSDrive($Name) { @{Free=5GB} }
 function HumanPlayers {}
 function Get-AnnouncedContentPlan {}
+function Test-ContentChallengeActive {
+    $script:challengeBefore -or ($script:challengeAfterDrain -and 'result:original-request' -cin $script:calls)
+}
 function Stop-Goddess {}
 function Start-Goddess {}
 function Log {}
@@ -179,7 +185,25 @@ try {
     $offline = $false
     try { & $entries['ScheduledBackup'] } catch { $offline = $_ -match 'Configured Cortico is offline' }
     Assert ($offline -and $script:calls.Count -eq 0 -and -not (Test-Path $intentFile)) 'An offline controller must be diagnosed without revoking operator stops'
-    Write-Output 'Hosted backup: eleven lifecycle cases passed'
+
+    Reset-Case
+    $script:hasProfile = $false
+    $script:RequireHostedBackupProfile = $true
+    $missing = $false
+    try { & $entries['ScheduledBackup'] } catch { $missing = $_ -match 'requires its configured hosted backup profile' }
+    Assert ($missing -and $script:calls.Count -eq 0 -and -not (Test-Path $intentFile)) 'A configured host missing its profile must refuse the scheduled backup'
+
+    Reset-Case
+    $script:challengeBefore = $true
+    & $entries['ScheduledBackup']
+    Assert ($script:calls.Count -eq 0 -and -not (Test-Path $intentFile)) 'A running challenge must block an ordinary hosted backup before pause'
+
+    Reset-Case
+    $script:challengeAfterDrain = $true
+    & $entries['ScheduledBackup']
+    Assert (($script:calls -join ',') -ceq 'pause,result:original-request,resume' -and -not $script:paused -and
+        (Read-HostedBackupJson $intentFile).phase -ceq 'aborted') 'A challenge starting during drain must release the original writer and avoid game shutdown'
+    Write-Output 'Hosted backup: fourteen lifecycle cases passed'
 } finally {
     [IO.File]::Delete($profile.sharedHold)
     [IO.File]::Delete($pausedFile)

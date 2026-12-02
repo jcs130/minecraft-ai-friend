@@ -1,6 +1,7 @@
 ﻿param(
     [ValidateSet('Start', 'Stop', 'Restart', 'Status', 'Watchdog', 'Backup', 'ScheduledBackup', 'VerifyBackup', 'Mirror')]
-    [string]$Action = 'Status'
+    [string]$Action = 'Status',
+    [switch]$RequireHostedBackupProfile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -913,6 +914,7 @@ function Deploy-PendingEyeMirror {
 
 function Invoke-ManagedBackup {
     $profile = Get-HostedBackupProfile
+    if (-not $profile -and $RequireHostedBackupProfile) { throw 'Scheduled backup requires its configured hosted backup profile' }
     if (-not $profile) { Backup-Server; return }
     $flow = [IO.File]::Open((Join-Path $opsDir 'maintenance-flow.lock'), [IO.FileMode]::Open,
         [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
@@ -968,7 +970,7 @@ function Backup-Server($HostedProfile) {
             $goddessStopped = $true
             $humans = @(HumanPlayers)
             if ($humans.Count) { Log "Backup skipped: human joined during preflight: $($humans -join ', ')"; return }
-            if (((Test-Path -LiteralPath $pendingAgentFriendDeploy) -or
+            if (($HostedProfile -or (Test-Path -LiteralPath $pendingAgentFriendDeploy) -or
                  (Test-Path -LiteralPath $pendingEyeMirrorDeploy) -or
                  (Test-Path -LiteralPath $pendingContentDeploy) -or
                  (Test-Path -LiteralPath $pendingPaperCoreUpgrade) -or
@@ -983,6 +985,7 @@ function Backup-Server($HostedProfile) {
                 $hostedBackup = Stop-HostedBackupWork $HostedProfile $gameListeners[0].OwningProcess
                 $humans = @(HumanPlayers)
                 if ($humans.Count) { Log "Backup skipped: human joined during hosted drain: $($humans -join ', ')"; return }
+                if (Test-ContentChallengeActive $announcedContent) { Log 'Backup skipped: dungeon run became active during hosted drain'; return }
             }
             $proceed = $true
         } finally {
