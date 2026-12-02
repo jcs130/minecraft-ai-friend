@@ -261,8 +261,17 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Read the current first-person view for visual review. Close opaque walls return a voxel observation; use force_image only for details. No body control.',
-    parameters: { type: 'object', additionalProperties: false, properties: { force_image: { type: 'boolean' } } },
+    description: 'Review current scene visuals (first-person default, third-person exterior, or top-down overview). Use purpose:build_critique for architectural silhouette/palette/depth critique. No body control.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        force_image: { type: 'boolean' },
+        mode: { type: 'string', enum: ['first', 'third', 'overview'] },
+        focus: { type: 'string', maxLength: 200 },
+        purpose: { type: 'string', enum: ['general', 'build_critique'] },
+      },
+    },
   },
   { ...MINECRAFT_ANALYSIS_TOOL, bodyControl: 'independent' },
   { ...BLUEPRINT_SUBMIT_TOOL, bodyControl: 'independent' },

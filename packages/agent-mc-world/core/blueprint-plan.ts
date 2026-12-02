@@ -396,6 +396,7 @@ interface BlueprintBuildCall {
   fill: 'solid';
   anchors: [Anchor, Anchor];
   material: string;
+  state?: string;
 }
 
 export function stepToBuildCall(step: BlueprintStep, anchor: PositionXYZ): BlueprintBuildCall {
@@ -409,6 +410,7 @@ export function stepToBuildCall(step: BlueprintStep, anchor: PositionXYZ): Bluep
     material: step.method.kind === 'use' && step.method.baseItem
       ? step.method.baseItem[0]
       : step.item,
+    ...(step.method.kind === 'place' ? { state: step.state } : {}),
   };
 }
 

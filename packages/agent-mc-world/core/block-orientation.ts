@@ -1,0 +1,139 @@
+import { parseBlockState, type Cardinal } from './blueprint.ts';
+import { FACE_TRY_ORDER } from './cell-facts.ts';
+import type { BlockFace } from './geometry.ts';
+
+export interface PlacementGuidance {
+  preferredFaces?: BlockFace[];
+  half?: 'top' | 'bottom';
+  lookYaw?: number;
+}
+
+const OPPOSITE_CARDINAL: Record<Cardinal, Cardinal> = {
+  north: 'south',
+  south: 'north',
+  west: 'east',
+  east: 'west',
+};
+
+const AXIS_FACES: Record<'x' | 'y' | 'z', BlockFace[]> = {
+  y: ['up', 'down'],
+  x: ['east', 'west'],
+  z: ['north', 'south'],
+};
+
+const TOP_HALF_FACES: BlockFace[] = ['down', 'north', 'south', 'east', 'west', 'up'];
+const BOTTOM_HALF_FACES: BlockFace[] = ['up', 'north', 'south', 'east', 'west', 'down'];
+
+const FRONT_FACING_BLOCKS = new Set([
+  'chest', 'trapped_chest', 'ender_chest', 'furnace', 'blast_furnace', 'smoker',
+  'loom', 'stonecutter', 'lectern', 'barrel', 'carved_pumpkin', 'jack_o_lantern',
+  'dispenser', 'dropper', 'observer', 'piston', 'sticky_piston', 'chiseled_bookshelf',
+]);
+
+const WALL_MOUNTED_BLOCKS = new Set([
+  'wall_torch', 'soul_wall_torch', 'redstone_wall_torch',
+  'ladder', 'lever', 'tripwire_hook',
+]);
+
+function isCardinal(value: string | undefined): value is Cardinal {
+  return value === 'north' || value === 'south' || value === 'west' || value === 'east';
+}
+
+function isWallMountedBlock(name: string): boolean {
+  return WALL_MOUNTED_BLOCKS.has(name)
+    || name.endsWith('_wall_sign')
+    || name.endsWith('_wall_hanging_sign')
+    || name.endsWith('_wall_banner')
+    || name.endsWith('_button');
+}
+
+export function oppositeCardinal(facing: Cardinal): Cardinal {
+  return OPPOSITE_CARDINAL[facing];
+}
+
+/** Convert Minecraft block cardinal direction to Mineflayer yaw (`atan2(-dx, -dz)`). */
+export function cardinalToMineflayerYaw(facing: Cardinal): number {
+  switch (facing) {
+    case 'north': return 0;
+    case 'west': return Math.PI / 2;
+    case 'south': return Math.PI;
+    case 'east': return -Math.PI / 2;
+  }
+}
+
+/** Plan face preference, click half, and look yaw from a serialized Java block-state string. */
+export function planBlockPlacement(state: string | undefined): PlacementGuidance | null {
+  if (!state || typeof state !== 'string') return null;
+  let parsed;
+  try {
+    parsed = parseBlockState(state.includes(':') ? state : `minecraft:${state}`);
+  } catch {
+    return null;
+  }
+  const name = parsed.id.replace(/^minecraft:/, '');
+  const props = parsed.properties;
+  const facing = props.facing;
+
+  if (name.endsWith('_stairs')) {
+    const half = props.half === 'top' || props.half === 'bottom' ? props.half : undefined;
+    return {
+      ...(isCardinal(facing) ? { lookYaw: cardinalToMineflayerYaw(facing) } : {}),
+      ...(half ? { half, preferredFaces: half === 'top' ? TOP_HALF_FACES : BOTTOM_HALF_FACES } : {}),
+    };
+  }
+
+  if (name.endsWith('_slab')) {
+    if (props.type === 'top') return { half: 'top', preferredFaces: TOP_HALF_FACES };
+    if (props.type === 'bottom') return { half: 'bottom', preferredFaces: BOTTOM_HALF_FACES };
+    return null;
+  }
+
+  if (props.axis === 'x' || props.axis === 'y' || props.axis === 'z') {
+    return { preferredFaces: AXIS_FACES[props.axis] };
+  }
+
+  if (name.endsWith('_door') || name.endsWith('_bed') || name.endsWith('_fence_gate')) {
+    return {
+      ...(isCardinal(facing) ? { lookYaw: cardinalToMineflayerYaw(facing) } : {}),
+      preferredFaces: ['up'],
+    };
+  }
+
+  if (name.endsWith('_trapdoor')) {
+    const half = props.half === 'top' || props.half === 'bottom' ? props.half : undefined;
+    return {
+      ...(isCardinal(facing) ? { lookYaw: cardinalToMineflayerYaw(oppositeCardinal(facing)) } : {}),
+      ...(half ? { half, preferredFaces: half === 'top' ? TOP_HALF_FACES : BOTTOM_HALF_FACES } : {}),
+    };
+  }
+
+  if (name === 'lantern' || name === 'soul_lantern') {
+    if (props.hanging === 'true') return { preferredFaces: ['down'] };
+    if (props.hanging === 'false') return { preferredFaces: ['up'] };
+    return null;
+  }
+
+  if (isWallMountedBlock(name) && isCardinal(facing)) {
+    return { preferredFaces: [facing] };
+  }
+
+  if (FRONT_FACING_BLOCKS.has(name) && isCardinal(facing)) {
+    return { lookYaw: cardinalToMineflayerYaw(oppositeCardinal(facing)) };
+  }
+
+  return null;
+}
+
+/** Order reference faces to try: explicit face wins, else preferred state-accurate faces then fallbacks. */
+export function orderedPlacementFaces(guidance: PlacementGuidance | null, explicitFace?: BlockFace): BlockFace[] {
+  if (explicitFace) return [explicitFace];
+  if (!guidance?.preferredFaces?.length) return [...FACE_TRY_ORDER];
+  const seen = new Set<BlockFace>();
+  const ordered: BlockFace[] = [];
+  for (const face of [...guidance.preferredFaces, ...FACE_TRY_ORDER]) {
+    if (seen.has(face)) continue;
+    seen.add(face);
+    ordered.push(face);
+  }
+  return ordered;
+}

@@ -2823,12 +2823,20 @@ export class MinecraftWorld implements World {
       },
       mc_visual: async (args, ctx) => this.visualObservation(args, ctx),
       mc_review_view: async (args, ctx) => {
-        if (Object.keys(args).some(key => key !== 'force_image')
-          || (args.force_image !== undefined && typeof args.force_image !== 'boolean')) {
-          return { text: 'mc_review_view accepts only the optional boolean force_image.', failed: true };
+        const allowed = ['force_image', 'mode', 'focus', 'purpose'];
+        if (Object.keys(args).some(key => !allowed.includes(key))
+          || (args.force_image !== undefined && typeof args.force_image !== 'boolean')
+          || (args.mode !== undefined && !['first', 'third', 'overview'].includes(String(args.mode)))
+          || (args.focus !== undefined && (typeof args.focus !== 'string' || args.focus.length > 200))
+          || (args.purpose !== undefined && !['general', 'build_critique'].includes(String(args.purpose)))) {
+          return { text: 'mc_review_view accepts only optional force_image, mode (first|third|overview), focus (<=200), purpose (general|build_critique).', failed: true };
         }
+        const viewMode = (args.mode ?? 'first') as 'first' | 'third' | 'overview';
         if (this.host?.reviewMinecraftScene) return this.analyze({ ...args, op: 'view' }, ctx);
-        return this.visualObservation({ mode: 'first', raw: true, background: false, force_image: args.force_image }, ctx);
+        return this.visualObservation({
+          mode: viewMode, raw: true, background: false, force_image: args.force_image,
+          ...(typeof args.focus === 'string' ? { focus: args.focus } : {}),
+        }, ctx);
       },
       mc_analyze: async (args, ctx) => this.analyze(args, ctx),
       mc_blueprint_submit: async args => this.submitCompactBlueprint(args),
@@ -3213,11 +3221,18 @@ export class MinecraftWorld implements World {
           },
         }, signal) };
     } else if (op === 'view' || op === 'battle') {
-      if (!keys(op === 'view' ? ['focus', 'force_image'] : ['focus'])
+      const viewMode = args.mode as 'first' | 'third' | 'overview' | undefined;
+      const viewPurpose = args.purpose as 'general' | 'build_critique' | undefined;
+      if (!keys(op === 'view' ? ['focus', 'force_image', 'mode', 'purpose'] : ['focus'])
         || (focus !== undefined && (typeof focus !== 'string' || focus.length > 200))
-        || (force_image !== undefined && typeof force_image !== 'boolean')) return fail('focus 最多 200 字，force_image 只用于看图。');
+        || (force_image !== undefined && typeof force_image !== 'boolean')
+        || (op === 'view' && viewMode !== undefined && !['first', 'third', 'overview'].includes(viewMode))
+        || (op === 'view' && viewPurpose !== undefined && !['general', 'build_critique'].includes(viewPurpose))) {
+        return fail('focus 最多 200 字，force_image 只用于看图，mode 限 first/third/overview，purpose 限 general/build_critique。');
+      }
       const review = host.reviewMinecraftScene;
       if (!review) return fail('分析模型未配置。可用 mc_review_view 看图或 mc_observe 读取现场。');
+      const resolvedMode: 'first' | 'third' | 'overview' = viewMode ?? 'first';
       const question = typeof focus === 'string' ? focus.trim() : undefined;
       const position = bot.entity.position;
       const battle = op === 'battle' ? JSON.stringify({
@@ -3230,15 +3245,19 @@ export class MinecraftWorld implements World {
           .sort((a, b) => a.distance - b.distance).slice(0, 8),
         occluded: 'unknown',
       }) : null;
-      work = { kind: op, scope, current: sceneCurrent, subject: JSON.stringify([question, force_image ?? false]),
+      work = { kind: op, scope, current: sceneCurrent, subject: JSON.stringify([question, force_image ?? false, resolvedMode, viewPurpose ?? 'general']),
         run: async signal => {
           if (battle) return '取自提交时的战况。\n' + await review({ kind: 'battle', facts: battle, focus: question }, signal);
-          const capture = await this.visualObservation({ mode: 'first', raw: true, background: false, force_image }, { ...ctx, signal });
+          const capture = await this.visualObservation({ mode: resolvedMode, raw: true, background: false, force_image }, { ...ctx, signal });
           if (!sceneCurrent()) throw new Error('视图所属的世界已变化。');
           if (capture.failed) throw new Error(capture.text);
           const image = capture.blobs?.find(blob => 'bytes' in blob && blob.mime === 'image/png');
           if (!image || !('bytes' in image)) return '未拍摄或评估外观。\n' + capture.text;
-          return capture.text.split('\n')[0] + '\n' + await review({ kind: 'view', png: image.bytes, focus: question }, signal);
+          return capture.text.split('\n')[0] + '\n' + await review({
+            kind: 'view', png: image.bytes, focus: question,
+            ...(viewMode ? { mode: resolvedMode } : {}),
+            ...(viewPurpose ? { purpose: viewPurpose } : {}),
+          }, signal);
         } };
     } else return fail('请选择 view、battle、blueprint、status 或 cancel。');
     const accepted = this.analysisJobs.submit(work);
@@ -4901,7 +4920,8 @@ export class MinecraftWorld implements World {
       `设计 Minecraft 建筑或工程。蓝图键 ${op.key}，本轮 job_id ${job.id}。`,
       this.blueprintRevisionContext(op.key),
       op.brief,
-      '使用 mc_blueprint_submit 交稿。先核对尺寸、通道净空、层间通路、材料和本轮要求，再按工具格式编码。保留格用 structure_void。交稿只保存设计，不开始施工。',
+      '使用 mc_blueprint_submit 交稿：优先使用声明式建造原语 ops（walls/frame/gable_roof/hip_roof/window/door/staircase/fill+blend）生成清晰体块与正确朝向状态，而非易出错的手写字符矩阵；保留格在 retrofit 模式下用 structure_void。',
+      '建筑审美原则：避免纯单材方盒与无支撑悬空带；采用 60/30/10 生存友好配色（混搭墙体+木/柱骨架+独立屋檐/玻璃板窗/照明收边），做出外凸骨架或内凹窗洞的立面进深与坡屋顶轮廓；核对入口、通道净空（>=2格）与层间楼梯。交稿只保存设计，不开始施工；完工后建议用 mc_review_view(mode:"third", purpose:"build_critique") 复检外景。',
     ].filter(Boolean).join('\n');
     void Promise.resolve().then(async () => {
       controller.signal.throwIfAborted();

@@ -10,7 +10,11 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
   const solid = (s: string | null): s is string => !!s && !isAirState(s) && !isStructureVoidState(s);
   const palette = new Map<string, number>();
   const tops = new Set<number>();
+  const layerSolid = new Array<number>(sy).fill(0);
+  const layerSupported = new Array<number>(sy).fill(0);
   let placed = 0, unknown = 0, low = 0, lowExample = '';
+  let isolatedFloating = 0, firstFloating = '';
+  let hasInsetWallRelief = false;
   const faces = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
   for (let z = 0; z < sz; z++) for (let x = 0; x < sx; x++) {
     let top: number | null = null;
@@ -19,8 +23,24 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
       if (isStructureVoidState(state)) { unknown++; continue; }
       if (solid(state)) {
         placed++; top = y;
-        if (faces.some(([dx,dy,dz]) => { const next = at(x+dx,y+dy,z+dz); return next === null || isAirState(next); })) {
-          const id = blockIdOf(state); palette.set(id, (palette.get(id) ?? 0) + 1);
+        layerSolid[y]++;
+        const below = at(x, y - 1, z);
+        if (y > 0 && solid(below)) layerSupported[y]++;
+        if (y > 0 && !solid(below) && faces.every(([dx, dy, dz]) => !solid(at(x + dx, y + dy, z + dz)))) {
+          isolatedFloating++;
+          firstFloating ||= `局部(${x},${y},${z})`;
+        }
+        const exposed = faces.some(([dx, dy, dz]) => {
+          const next = at(x + dx, y + dy, z + dz);
+          return next === null || isAirState(next);
+        });
+        if (exposed) {
+          const id = blockIdOf(state);
+          palette.set(id, (palette.get(id) ?? 0) + 1);
+          if (y > 0 && y < sy - 1 && x > 0 && x < sx - 1 && z > 0 && z < sz - 1
+            && (x === 1 || x === sx - 2 || z === 1 || z === sz - 2)) {
+            hasInsetWallRelief = true;
+          }
         }
       }
       if (!isAirState(state)) continue;
@@ -45,6 +65,31 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
         + (main ? `，${main[0]} 约 ${Math.round(main[1]/total*100)}%` : '')
         + `；各列顶面共有 ${tops.size} 个高度。${unknown ? `${unknown} 格 structure_void 为现场未知。` : ''}`
         + '结合用途核对比例、主辅材、立面层次与屋顶轮廓；单色、对称或平顶均不自动判差。开工前测入口/净空，完成后从常用视角看实景、核对通行并清理临时垫脚。' });
+
+    if (placed >= 48) {
+      if (colors.length <= 2 || (main && main[1] / total > 0.82)) {
+        const share = main ? Math.round(main[1] / total * 100) : 100;
+        out.push({ path: 'palette', state: main?.[0] ?? '', cells: 1,
+          reason: `材质分层提示：外壳仅 ${colors.length} 种材料且主材占比 ${share}%，容易显得像单色方盒；建议按 60/30/10 生存友好配色增加对比骨架（如原木柱梁）、混合石材肌理（圆石+石砖+安山岩）和屋檐/窗饰收边。` });
+      }
+      if (sx >= 5 && sz >= 5 && sy >= 4 && (tops.size === 1 || !hasInsetWallRelief)) {
+        const issues: string[] = [];
+        if (tops.size === 1) issues.push('屋顶完全平齐（建议用 gable_roof / hip_roof 坡屋顶或女儿墙收出轮廓与挑檐）');
+        if (!hasInsetWallRelief) issues.push('立面缺乏凹凸进深（建议用外凸木骨 frame、内凹玻璃板窗、窗台与门廊打破平面墙）');
+        out.push({ path: 'facade', state: '', cells: 1,
+          reason: `造型层次提示：${issues.join('；')}。` });
+      }
+      const floatingBands = layerSolid
+        .map((count, y) => ({ y, count, supported: layerSupported[y] ?? 0 }))
+        .filter(item => item.y > 0 && item.count >= 8 && item.supported === 0);
+      if (floatingBands.length > 0 || isolatedFloating > 0) {
+        const firstBand = floatingBands[0];
+        out.push({ path: firstBand ? `layers[${firstBand.y}]` : firstFloating, state: '', cells: firstBand?.count ?? isolatedFloating,
+          reason: firstBand
+            ? `图内支撑风险：第 ${firstBand.y} 层有 ${firstBand.count} 格方块的图内正下方全部悬空（无实体支撑），施工游标极易卡住；请确认现场该处已有实心墙体，或在图内补齐下层立柱/楼板。`
+            : `图内支撑风险：存在 ${isolatedFloating} 格完全孤立的悬空方块（首处 ${firstFloating}），施工可能缺少贴面支撑。` });
+      }
+    }
   }
   return out;
 }

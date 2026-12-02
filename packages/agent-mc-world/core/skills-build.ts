@@ -406,10 +406,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall, ctx: SkillContext,
       approachFailures.delete(key);
       let landed: BlockFace | null = null;
       const temporaryProof = call.temporary ? prepareTemporaryScaffoldPlacement(bot, blockAtCell(bot, c)) : null;
+      const targetState = (call as PlaceCall & { state?: string }).state;
       try {
         deferredPlacements.delete(key);
         landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? undefined,
-          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key));
+          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key), targetState);
         const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
         if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
       } finally {

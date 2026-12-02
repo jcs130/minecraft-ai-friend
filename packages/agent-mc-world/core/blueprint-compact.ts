@@ -1,4 +1,5 @@
 import { AXIS_ORDER, type SizeXYZ } from './blueprint.ts';
+import { compileBlueprintOps } from './blueprint-dsl.ts';
 import type { ToolDef } from '../src/contracts/host.ts';
 
 const PALETTE_GLYPHS = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -7,7 +8,7 @@ const MAX_COMPACT_BLUEPRINT_VOLUME = 4096;
 export const BLUEPRINT_SUBMIT_TOOL = {
   name: 'mc_blueprint_submit',
   tags: ['write'],
-  description: 'Submit the current design job as one compact blueprint. A valid submission saves the design only; it does not build.',
+  description: 'Submit the current design job as one compact blueprint, either via declarative ops (preferred for buildings) or raw palette+layers. Saves the design only; does not build.',
   parameters: {
     type: 'object',
     properties: {
@@ -15,24 +16,35 @@ export const BLUEPRINT_SUBMIT_TOOL = {
       job_id: { type: 'string', description: 'Copy the current design job ID exactly.' },
       site_mode: { type: 'string', enum: ['new', 'retrofit'] },
       size_xyz: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 3, maxItems: 3 },
+      fill_default: { type: 'string', enum: ['air', 'structure_void'], description: 'Background fill when using ops (defaults to air for new, structure_void for retrofit).' },
+      ops: {
+        type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 256,
+        description: 'Declarative building primitives: fill (with blend), walls (corners/blend), frame, gable_roof, hip_roof, window, door, staircase, set. Mutually exclusive with layers.',
+      },
       palette: {
         type: 'array', items: { type: 'string' }, minItems: 1, maxItems: PALETTE_GLYPHS.length,
-        description: 'Java block states in glyph order 0..9, then a..z. Use minecraft:structure_void for untouched cells.',
+        description: 'Java block states in glyph order 0..9, then a..z (required only when using layers). Use minecraft:structure_void for untouched cells.',
       },
       layers: {
         type: 'array', items: { type: 'string' }, minItems: 1,
         description: 'One string per Y layer, with Z rows separated by / and exactly X palette glyphs per row. Example for 2×1×2: ["01/10"].',
       },
     },
-    required: ['key', 'job_id', 'site_mode', 'size_xyz', 'palette', 'layers'],
+    required: ['key', 'job_id', 'site_mode', 'size_xyz'],
     additionalProperties: false,
   },
 } satisfies Omit<ToolDef, 'handler'>;
 
-/** Decode model-authored rows before handing them to the ordinary blueprint validator. */
+/** Decode model-authored ops or compact glyph rows before handing them to the ordinary blueprint validator. */
 export function decodeBlueprintSubmission(
   args: Record<string, unknown>,
 ): { submission: Record<string, unknown> } | { error: string } {
+  if (args.ops !== undefined && args.layers !== undefined) {
+    return { error: 'layers 和 ops 二选一，不要同时提交' };
+  }
+  if (args.ops !== undefined) {
+    return compileBlueprintOps(args);
+  }
   const { size_xyz: rawSize, palette, layers, site_mode: siteMode } = args;
   if (siteMode !== 'new' && siteMode !== 'retrofit') return { error: 'site_mode 要填 new 或 retrofit' };
   if (!Array.isArray(rawSize) || rawSize.length !== 3) return { error: 'size_xyz 要填 [X,Y,Z] 三个正整数' };
