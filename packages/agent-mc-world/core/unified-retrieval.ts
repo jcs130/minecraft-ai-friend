@@ -1,0 +1,272 @@
+/** Unified zero-dependency hybrid retrieval (BM25-weighted lexical + zh/en aliases + CPU token vectors + optional embeddings). */
+import { createHash } from 'node:crypto';
+import { memoryRequest } from './game-memory-http.ts';
+import { GAME_MEMORY_DEFAULTS } from './game-memory-service.ts';
+import { cpuMemorySimilarity, cpuMemoryVector } from './memory-cpu-vector.ts';
+
+/** Curated bilingual Minecraft domain intent aliases (expanding user intent to exact skill/guide concepts without any LLM). */
+export const MC_INTENT_ALIASES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/修耐久|修理|耐久|修复|合书|附魔书|铁砧|repair|rename/iu, 'anvil repair combine enchant book durability 铁砧 修理 耐久 附魔'],
+  [/洗附魔|去附魔|砂轮|grindstone|disenchant/iu, 'grindstone remove enchantment'],
+  [/附魔台|附魔|enchanting|enchant/iu, 'enchant enchantment table lapis'],
+  [/烧炼|冶炼|熔炉|烧铁|烧肉|smelt|furnace|cook/iu, 'smelt furnace fuel cook'],
+  [/合成|工作台|制作|craft|recipe/iu, 'craft recipe crafting_table'],
+  [/坐船|开船|划船|渡河|过海|跨海|水面|租船|乘船|船只|boat|ride/iu, 'boat ride travel water 船 乘船 租船 跨海 渡海 码头'],
+  [/潜水|游泳|换气|溺水|憋气|水下|swim|respiration|drown/iu, 'swim breath door magma water respiration'],
+  [/庇护|晚上|过夜|防怪|睡觉|重生点|bed|sleep|shelter/iu, 'bed sleep shelter night spawn'],
+  [/拍照|复盘|视角|外观|观战|photo|review|camera/iu, 'review overview third first screenshot photo'],
+  [/蓝图|建造|搭房子|盖房|blueprint|build/iu, 'blueprint build place structure'],
+  [/回血|饱食|饿了|吃饭|食物|eat|food|heal/iu, 'eat food hunger saturation health'],
+  [/箱子|存取|拿东西|放东西|容器|chest|take|store|container/iu, 'take store chest container inventory'],
+  [/寻路|路线|躲陷阱|避坑|隧道|goto|route|tunnel/iu, 'goto follow_route tunnel travel avoid'],
+  [/传送|主城|商店|菜单|指令|server|spawn|home|shop|command/iu, 'command server guide menu spawn home shop'],
+  [/打怪|战斗|风筝|弓箭|反击|攻击|attack|combat|kite|bow/iu, 'attack combat bow crossbow sword shield'],
+  [/挖掘|挖矿|开采|dig|mine|pickaxe/iu, 'dig mine pickaxe vein ore'],
+  [/经验|脚本|方法|记忆|笔记|lesson|method|memory|script/iu, 'method script lesson memory experience'],
+];
+
+export interface RetrievalDocument {
+  id: string;
+  title: string;
+  text: string;
+  tags?: readonly string[];
+}
+
+export interface RankedDocument<T extends RetrievalDocument> {
+  doc: T;
+  score: number;
+  lexicalScore: number;
+  vectorScore: number;
+  exactScore: number;
+}
+
+export interface HybridRankOptions<T extends RetrievalDocument> {
+  limit?: number;
+  minVectorSimilarity?: number;
+  exactBoost?: (doc: T, query: string) => number;
+}
+
+export interface RetrievalEmbeddingConfig {
+  endpoint: string;
+  model: string;
+  apiKeyEnv?: string;
+  timeoutMs?: number;
+}
+
+export interface AsyncHybridRankOptions<T extends RetrievalDocument> extends HybridRankOptions<T> {
+  embeddings?: RetrievalEmbeddingConfig;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+/** Expand a user query with matching bilingual Minecraft aliases while retaining the original words. */
+export function expandIntentQuery(query: string): string {
+  const clean = query.normalize('NFKC').trim();
+  if (!clean) return '';
+  const extra: string[] = [];
+  for (const [pattern, expansion] of MC_INTENT_ALIASES) {
+    if (pattern.test(clean)) extra.push(expansion);
+  }
+  return extra.length ? `${clean} ${extra.join(' ')}` : clean;
+}
+
+export function retrievalTerms(value: string): string[] {
+  const words = value.normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
+  const tokens: string[] = [];
+  for (const word of words) {
+    tokens.push(word);
+    if (/[\p{Script=Han}]/u.test(word) && word.length > 2) {
+      for (let i = 0; i < word.length - 1; i++) tokens.push(word.slice(i, i + 2));
+    } else if (word.includes('_')) {
+      for (const part of word.split('_')) if (part) tokens.push(part);
+    }
+  }
+  return [...new Set(tokens)];
+}
+
+/**
+ * Pure synchronous hybrid retrieval using field-weighted lexical TF/IDF + CPU token vectors + RRF.
+ * Exact matches supplied via `exactBoost` or exact id/title agreement are preserved above fuzzy scores.
+ */
+export function rankHybridDocuments<T extends RetrievalDocument>(
+  docs: readonly T[],
+  rawQuery: string,
+  options: HybridRankOptions<T> = {},
+): RankedDocument<T>[] {
+  const query = rawQuery.normalize('NFKC').trim();
+  const limit = Math.max(1, Math.min(options.limit ?? docs.length, Math.max(docs.length, 1)));
+  if (!query) {
+    return docs.slice(0, limit).map(doc => ({ doc, score: 1, lexicalScore: 1, vectorScore: 0, exactScore: 0 }));
+  }
+
+  const minVec = options.minVectorSimilarity ?? 0.06;
+  const rawLower = query.toLocaleLowerCase();
+  const expanded = expandIntentQuery(query);
+  const queryTerms = retrievalTerms(expanded);
+  const rawTerms = retrievalTerms(rawLower);
+  const rawQueryVector = cpuMemoryVector(query);
+  const queryVector = cpuMemoryVector(expanded);
+
+  // Document frequency for simple IDF weighting across the candidate corpus.
+  const df = new Map<string, number>();
+  const fields = docs.map(doc => {
+    const title = `${doc.id} ${doc.title}`.toLocaleLowerCase();
+    const tags = (doc.tags ?? []).join(' ').toLocaleLowerCase();
+    const body = doc.text.toLocaleLowerCase();
+    const combined = `${title} ${tags} ${body}`;
+    for (const term of queryTerms) {
+      if (combined.includes(term)) df.set(term, (df.get(term) ?? 0) + 1);
+    }
+    return { doc, title, tags, body, vec: cpuMemoryVector(`${doc.id} ${doc.title}\n${tags}\n${doc.text}`) };
+  });
+
+  const N = Math.max(docs.length, 1);
+  const scored = fields.map(({ doc, title, tags, body, vec }) => {
+    let lexicalScore = 0;
+    const rawTermSet = new Set(rawTerms);
+    for (const term of queryTerms) {
+      const idf = Math.log(1 + (N - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
+      const directMultiplier = rawTermSet.has(term) ? 1.5 : 0.75;
+      if (title.includes(term)) lexicalScore += 3.0 * idf * directMultiplier;
+      else if (tags.includes(term)) lexicalScore += 2.2 * idf * directMultiplier;
+      else if (body.includes(term)) lexicalScore += 1.0 * idf * directMultiplier;
+    }
+    if (title.includes(rawLower)) lexicalScore += 12;
+    else if (body.includes(rawLower)) lexicalScore += 4;
+
+    const vectorScore = Math.max(cpuMemorySimilarity(rawQueryVector, vec), cpuMemorySimilarity(queryVector, vec));
+    const exactIdOrTitle = doc.id.toLocaleLowerCase() === rawLower || doc.title.toLocaleLowerCase() === rawLower ? 10 : 0;
+    const exactScore = exactIdOrTitle + (options.exactBoost?.(doc, rawLower) ?? 0);
+    return { doc, lexicalScore, vectorScore, exactScore };
+  });
+
+  const lexicalOrder = [...scored]
+    .filter(row => row.lexicalScore > 0)
+    .sort((a, b) => b.lexicalScore - a.lexicalScore || a.doc.id.localeCompare(b.doc.id));
+  const vectorOrder = [...scored]
+    .filter(row => row.vectorScore >= minVec)
+    .sort((a, b) => b.vectorScore - a.vectorScore || a.doc.id.localeCompare(b.doc.id));
+
+  const lexicalRank = new Map(lexicalOrder.map((row, index) => [row.doc.id, index]));
+  const vectorRank = new Map(vectorOrder.map((row, index) => [row.doc.id, index]));
+
+  return scored
+    .map(row => {
+      const lRank = lexicalRank.get(row.doc.id);
+      const vRank = vectorRank.get(row.doc.id);
+      if (lRank === undefined && vRank === undefined && row.exactScore <= 0) {
+        return { ...row, score: 0 };
+      }
+      const rrf = (lRank !== undefined ? 1 / (60 + lRank) : 0) + (vRank !== undefined ? 1 / (60 + vRank) : 0);
+      return { ...row, score: row.exactScore + rrf };
+    })
+    .filter(row => row.score > 0)
+    .sort((a, b) => b.score - a.score || b.lexicalScore - a.lexicalScore || a.doc.id.localeCompare(b.doc.id))
+    .slice(0, limit);
+}
+
+const embeddingCache = new Map<string, Map<string, number[]>>();
+
+async function requestEmbeddings(
+  texts: readonly string[],
+  cfg: RetrievalEmbeddingConfig,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<number[][]> {
+  const timeoutMs = Number.isInteger(cfg.timeoutMs) ? cfg.timeoutMs! : 3000;
+  const memCfg = { ...GAME_MEMORY_DEFAULTS, mode: 'vector' as const, endpoint: cfg.endpoint, model: cfg.model, apiKeyEnv: cfg.apiKeyEnv ?? '', timeoutMs };
+  const { data } = await memoryRequest(fetchImpl, memCfg, '', { model: cfg.model, input: [...texts] }, signal);
+  const rows = Array.isArray(data.data) ? data.data : null;
+  if (!rows || rows.length !== texts.length) throw new Error('Invalid embeddings payload');
+  return rows.map(row => {
+    const emb = (row as { embedding?: unknown }).embedding;
+    if (!Array.isArray(emb) || !emb.length || !emb.every(v => typeof v === 'number' && Number.isFinite(v))) {
+      throw new Error('Invalid embedding vector');
+    }
+    return emb as number[];
+  });
+}
+
+function cosine(a: readonly number[], b: readonly number[]): number {
+  if (a.length !== b.length || !a.length) return 0;
+  let dot = 0, normA = 0, normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i]! * b[i]!;
+    normA += a[i]! * a[i]!;
+    normB += b[i]! * b[i]!;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+/**
+ * Optional neural-embedding upgrade on top of offline hybrid RRF.
+ * Caches document vectors in memory by content hash and gracefully degrades to `rankHybridDocuments` on error.
+ */
+export async function rankHybridDocumentsAsync<T extends RetrievalDocument>(
+  docs: readonly T[],
+  rawQuery: string,
+  options: AsyncHybridRankOptions<T> = {},
+): Promise<{ results: RankedDocument<T>[]; mode: 'hybrid-semantic' | 'hybrid-local'; degradedReason?: string }> {
+  const baseline = rankHybridDocuments(docs, rawQuery, { ...options, limit: docs.length });
+  const cfg = options.embeddings;
+  const query = rawQuery.normalize('NFKC').trim();
+  const limit = Math.max(1, Math.min(options.limit ?? docs.length, Math.max(docs.length, 1)));
+  if (!cfg?.endpoint.trim() || !cfg?.model.trim() || !query || docs.length === 0) {
+    return { results: baseline.slice(0, limit), mode: 'hybrid-local' };
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const cacheKey = `${cfg.endpoint}|${cfg.model}`;
+    let cache = embeddingCache.get(cacheKey);
+    if (!cache) { cache = new Map(); embeddingCache.set(cacheKey, cache); }
+
+    const docEntries = docs.map(doc => {
+      const text = `${doc.title}\n${(doc.tags ?? []).join(' ')}\n${doc.text}`.slice(0, 2000);
+      const digest = createHash('sha256').update(`${doc.id}\0${text}`).digest('hex');
+      return { doc, text, digest };
+    });
+    const missing = docEntries.filter(entry => !cache!.has(entry.digest));
+    if (missing.length > 0) {
+      const vectors = await requestEmbeddings(missing.map(m => m.text), cfg, fetchImpl, options.signal);
+      missing.forEach((m, i) => cache!.set(m.digest, vectors[i]!));
+    }
+    const [queryVec] = await requestEmbeddings([query], cfg, fetchImpl, options.signal);
+
+    const semanticOrder = docEntries
+      .map(entry => ({ id: entry.doc.id, sim: cosine(queryVec!, cache!.get(entry.digest)!) }))
+      .filter(row => row.sim > 0.2)
+      .sort((a, b) => b.sim - a.sim || a.id.localeCompare(b.id));
+    const semanticRank = new Map(semanticOrder.map((row, index) => [row.id, index]));
+
+    const baselineById = new Map(baseline.map(r => [r.doc.id, r]));
+    const docById = new Map(docs.map(d => [d.id, d]));
+    const fusedIds = new Set([...baseline.map(r => r.doc.id), ...semanticOrder.map(r => r.id)]);
+
+    const fused = [...fusedIds].map(id => {
+      const base = baselineById.get(id);
+      const sRank = semanticRank.get(id);
+      const semanticBoost = sRank !== undefined ? 1 / (60 + sRank) : 0;
+      if (base) {
+        return { ...base, score: base.score + semanticBoost };
+      }
+      return {
+        doc: docById.get(id)!,
+        score: semanticBoost,
+        lexicalScore: 0,
+        vectorScore: 0,
+        exactScore: options.exactBoost?.(docById.get(id)!, query.toLocaleLowerCase()) ?? 0,
+      };
+    }).sort((a, b) => b.score - a.score || a.doc.id.localeCompare(b.doc.id));
+
+    return { results: fused.slice(0, limit), mode: 'hybrid-semantic' };
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    return {
+      results: baseline.slice(0, limit),
+      mode: 'hybrid-local',
+      degradedReason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}

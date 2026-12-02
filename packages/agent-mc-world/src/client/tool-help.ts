@@ -1,15 +1,18 @@
 import type { ToolDef, ToolOutcome, ToolSchema } from './contracts.ts';
 import { mineflayerCallHelp } from './mineflayer-call.ts';
 import { omitContextSchemaAnnotations, withSkillInputSignatures } from './schema-reading.ts';
+import { rankHybridDocuments } from '../../core/unified-retrieval.ts';
 
 export const TOOL_HELP_TOOL = {
   name: 'mc_tool_help', tags: ['read'],
   helpFor: (args: Record<string, unknown>) => typeof args.name === 'string' ? args.name : null,
-  description: 'Read the actual Minecraft tool catalogue or one tool description/schema. Omit name for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.',
+  description: 'Read the actual Minecraft tool catalogue, search by intent query, or inspect one tool description/schema. Omit name/query for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', minLength: 1 },
     path: { type: 'string', description: 'JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root. Use only returned child pointers.' },
     full: { type: 'boolean', description: 'Return the complete selected schema node instead of its progressive summary.' },
+    query: { type: 'string', minLength: 1, maxLength: 200, description: 'Natural-language intent query (zh/en) to find matching Minecraft tools.' },
+    limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max tools returned for query (default 5).' },
   } },
 } satisfies Omit<ToolDef, 'handler'>;
 
@@ -52,7 +55,40 @@ function summarize(value: unknown, path: string) {
 export function readToolHelp(tools: readonly CatalogTool[], args: Record<string, unknown>): ToolOutcome {
   const protocol = 'agent-mc-tool-help/v1';
   try {
-    if (Object.keys(args).some(key => !['name', 'path', 'full'].includes(key))) throw new Error('Only name, path and full are accepted');
+    if (Object.keys(args).some(key => !['name', 'path', 'full', 'query', 'limit'].includes(key))) {
+      throw new Error('Only name, path, full, query and limit are accepted');
+    }
+    if (args.query !== undefined) {
+      if (args.name !== undefined || args.path !== undefined || args.full !== undefined) {
+        throw new Error('query cannot be combined with name, path or full');
+      }
+      if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) {
+        throw new Error('query must be 1..200 non-whitespace characters');
+      }
+      const limit = args.limit === undefined ? 5 : args.limit;
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 8) {
+        throw new Error('limit must be an integer 1..8');
+      }
+      const ranked = rankHybridDocuments(
+        tools.map(tool => ({ id: tool.name, title: tool.name, text: tool.description, tags: tool.tags ?? [], tool })),
+        args.query,
+        { limit, exactBoost: (doc, q) => (doc.id.toLowerCase() === q ? 10 : 0) },
+      );
+      return {
+        text: JSON.stringify({
+          protocol,
+          query: args.query.trim(),
+          total: ranked.length,
+          tools: ranked.map(({ doc, score }) => ({
+            name: doc.tool.name,
+            descriptionExcerpt: doc.tool.description.slice(0, 180),
+            tags: doc.tool.tags ?? [],
+            score: Number(score.toFixed(4)),
+          })),
+        }),
+      };
+    }
+    if (args.limit !== undefined) throw new Error('limit requires query');
     if (args.name === undefined) {
       if (args.path !== undefined || args.full !== undefined) throw new Error('name is required with path/full');
       return { text: JSON.stringify({ protocol, tools: tools.map(tool => ({ name: tool.name,

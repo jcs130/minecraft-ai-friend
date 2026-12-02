@@ -13,3 +13,5 @@ export * from './http-port.ts';
 export * from './combat-effect-policy.ts';
 export * from './harness2.ts';
 export * from './harness2-monitor.ts';
+export * from './openai-decision-port.ts';
+export * from './system1-router.ts';

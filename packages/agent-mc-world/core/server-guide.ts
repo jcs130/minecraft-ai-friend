@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { rankHybridDocuments } from './unified-retrieval.ts';
 
 /** Operator-supplied server reference. It cannot register tools or execute commands. */
 export interface MinecraftServerGuide {
@@ -60,12 +61,15 @@ export function readServerGuide(args: Record<string, unknown>, guide?: Minecraft
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 10
     || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0
     || typeof query !== 'string' || query.length > 200) throw new Error('Invalid server guide query or pagination');
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = guide.entries.map(entry => {
-    const text = `${entry.id} ${entry.title} ${entry.summary} ${entry.text}`.toLowerCase();
-    return { entry, score: terms.length ? terms.filter(term => text.includes(term)).length : 1 };
-  }).filter(row => row.score > 0).sort((a, b) => b.score - a.score);
-  return { ...scope, total: matches.length, nextOffset: offset + limit < matches.length ? offset + limit : null,
-    entries: matches.slice(offset, offset + limit).map(({ entry: { id, title, summary, reference } }) =>
+  const clean = query.trim();
+  const ranked = clean
+    ? rankHybridDocuments(
+        guide.entries.map(entry => ({ id: entry.id, title: entry.title, text: `${entry.summary}\n${entry.text}`, entry })),
+        clean,
+        { limit: guide.entries.length },
+      ).map(r => r.doc.entry)
+    : guide.entries;
+  return { ...scope, total: ranked.length, nextOffset: offset + limit < ranked.length ? offset + limit : null,
+    entries: ranked.slice(offset, offset + limit).map(({ id, title, summary, reference }) =>
       ({ id, title, summary, reference })) };
 }

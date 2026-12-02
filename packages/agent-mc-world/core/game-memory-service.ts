@@ -13,6 +13,7 @@ import { CPU_MEMORY_VECTOR_VERSION, cpuMemoryVector, cpuMemorySimilarity } from 
 import { GameMemoryBook, gameMemoryScopeKey, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
 import { MemoryKnowledgeCache, MemoryReplicaLedger, memoryKnowledgeBinding, memoryTarget, type ReplicaReceipt } from './game-memory-redundancy.ts';
 import { revisePowerNotebook } from './powercontext-notebook-native.ts';
+import { RsiDistiller } from './rsi-loop.ts';
 
 export interface GameMemoryConfig {
   mode: 'local' | 'local-vector' | 'vector' | 'remote';
@@ -166,6 +167,18 @@ export class GameMemoryService {
     if (args.action === 'scene') return new SceneKnowledgeLibrary(this.book).execute(args, ctx);
     if (args.action === 'experience') {
       if (!this.directory) throw new Error('Persistent dataDir is required for operation experience');
+      if (args.operation === 'distill') {
+        const input = (args.input && typeof args.input === 'object' && !Array.isArray(args.input) ? args.input : {}) as Record<string, unknown>;
+        return {
+          protocol: 'agent-mc-experience/v1',
+          operation: 'distill',
+          ...new RsiDistiller(this.directory).distillOperations(ctx, {
+            ...(typeof input.minRepeats === 'number' ? { minRepeats: input.minRepeats } : {}),
+            ...(typeof input.maxLessons === 'number' ? { maxLessons: input.maxLessons } : {}),
+            ...(typeof input.scanLimit === 'number' ? { scanLimit: input.scanLimit } : {}),
+          }),
+        };
+      }
       const book = new OperationExperienceBook(this.directory);
       if ((TRAJECTORY_OPERATIONS as readonly string[]).includes(String(args.operation)))
         return new JitRlTrajectoryBook(this.directory, (scope, id) => book.get(scope, id)).execute(args, ctx);

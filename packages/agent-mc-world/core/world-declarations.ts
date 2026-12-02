@@ -114,7 +114,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     tags: ['read'],
     description:
       'Read Minecraft action skill documentation. Empty arguments return the complete compact '
-      + 'directory with parameter signatures. Choose skill, or a short list of skills, to read their '
+      + 'directory with parameter signatures. Choose skill, skills, or natural-language query to read matching '
       + 'full examples and execution conditions. This reads the action registry without executing '
       + 'actions or contacting the server.',
     parameters: {
@@ -123,6 +123,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         skill: { type: 'string', description: 'One action skill name from the directory.' },
         skills: { type: 'array', minItems: 1, maxItems: SKILL_HELP_MAX_SKILLS, uniqueItems: true,
           items: { type: 'string' }, description: 'Several action skill names; omit skill when using this.' },
+        query: { type: 'string', minLength: 1, maxLength: 200, description: 'Natural-language intent query (zh/en) to recall full docs of the top matching skills.' },
+        limit: { type: 'integer', minimum: 1, maximum: SKILL_HELP_MAX_SKILLS, description: 'Max skills returned for query (default 3).' },
       },
       required: [],
     },

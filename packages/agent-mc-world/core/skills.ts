@@ -24,6 +24,7 @@ import {parseWalkRoute,WALK_ROUTE_FIELDS,type WalkRoute} from './route-contract.
 import type {FireCrossing} from './fire-route.ts';
 import { isRangedWeaponName } from './weapon-capabilities.ts';
 import type { InventoryOrganization, InventoryDisposition } from './inventory-organization.ts';
+import { rankHybridDocuments } from './unified-retrieval.ts';
 
 const STEP_DEPENDENCY_DOC = '依赖本次 steps 内更早步骤的1起序号；第一步只能省略或写[]。'
   + '省略只推导物品及定点交互依赖，不推测台词含义；[]=独立步。'
@@ -2137,8 +2138,50 @@ export const SKILL_SIGNATURE_DOC = [
 
 export const SKILL_HELP_MAX_SKILLS = 4;
 
+/** Return compact skill summaries ranked via unified hybrid retrieval. */
+export function searchSkillSummaries(query: string, limit = 3): Array<{ name: string; summary: string; score: number }> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const boundedLimit = Math.max(1, Math.min(SKILL_HELP_MAX_SKILLS, Math.floor(limit)));
+  const docs = SKILLS.map((s) => ({
+    id: s.name as string,
+    title: s.name as string,
+    text: [s.target?.hint ?? s.inputHint ?? '', s.doc].filter(Boolean).join('\n'),
+    tags: s.fields.map((f) => f.key),
+    spec: s,
+  }));
+  return rankHybridDocuments(docs, clean, {
+    limit: boundedLimit,
+    exactBoost: (doc, q) => (doc.id.toLowerCase() === q ? 10 : 0),
+  }).map(({ doc, score }) => ({
+    name: doc.id,
+    summary: skillSignature(doc.spec).slice(0, 180),
+    score: Number(score.toFixed(4)),
+  }));
+}
+
 /** 只读取注册表，不读取连接、排队或执行技能。 */
 export function readSkillHelp(args: Record<string, unknown>): { text: string } | { error: string } {
+  if (args.query !== undefined && (args.skill !== undefined || args.skills !== undefined)) {
+    return { error: 'query 与 skill/skills 不能混用' };
+  }
+  if (args.query === undefined && args.limit !== undefined) {
+    return { error: 'limit 仅用于 query 检索' };
+  }
+  if (args.query !== undefined) {
+    if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) {
+      return { error: 'query 须为 1-200 字符的非空描述' };
+    }
+    const limit = args.limit === undefined ? 3 : args.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > SKILL_HELP_MAX_SKILLS) {
+      return { error: `limit 须为 1-${SKILL_HELP_MAX_SKILLS} 的整数` };
+    }
+    const matches = searchSkillSummaries(args.query, limit);
+    if (!matches.length) {
+      return { text: `未找到与 "${args.query.trim()}" 匹配的技能；可用 mc_help {} 查看完整技能目录。` };
+    }
+    return { text: skillDocOf(matches.map((m) => SKILL_INDEX.get(m.name)!), `按意图 "${args.query.trim()}" 召回的技能完整说明:`) };
+  }
   if (args.skill !== undefined && args.skills !== undefined) {
     return { error: 'skill 与 skills 只能写一个' };
   }
