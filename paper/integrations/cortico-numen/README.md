@@ -40,7 +40,7 @@ Cortico 0.2.19 的内建 `llamacpp` Provider 支持外部 Chat Completions。保
 
 ## 游戏操作和恢复
 
-numen_catalogue 列出此身体可用的委托、队伍和遗迹等操作，再使用 numen_adventure_query 或 numen_adventure_action。numen_skills 查技能，numen_cast 按服务端回执判断施法结果。numen_craft 在本人已打开且为空的合成网格中按配方做一批，最多请求 64 件，面包需要 3×3 工作台。numen_use_item 只接收该身体配置的 itemUseIds。金苹果可在饱食时使用，通过原生进食动作从背包消耗一枚。核对原回执的库存变化，再读取实际血量。adventurePartner 可选，用来启用既有固定同伴操作。
+numen_catalogue 列出此身体可用的委托、队伍和遗迹等操作，再使用 numen_adventure_query 或 numen_adventure_action。numen_skills 查技能，numen_cast 按服务端回执判断施法结果。numen_craft 按精确配方制作一批，最多请求 64 件。做纸、面包等 3×3 配方时，站到可见工作台旁，两手和光标均空，用 `numen_craft {"recipeId":"minecraft:paper","count":3,"useNearbyTable":true}` 可在原请求中打开已有工作台并合成。`numen_do` 的精确配方 `craft` 步骤支持同一个选项。工作台由原生交互打开，合成完成后回执记录实际产量。numen_use_item 只接收该身体配置的 itemUseIds。金苹果可在饱食时使用，通过原生进食动作从背包消耗一枚。核对原回执的库存变化，再读取实际血量。adventurePartner 可选，用来启用既有固定同伴操作。
 
 服务端有维护标记时，可在私有绑定中设置 maintenanceFile 指向绝对路径。维护时暂停派发，原请求可按原编号查询。维护结束或连接断开后，扩展会等待该身体的控制席空闲，再重新接入。
 

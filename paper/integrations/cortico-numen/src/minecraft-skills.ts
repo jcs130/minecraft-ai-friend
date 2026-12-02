@@ -27,7 +27,7 @@ const requestId = {type:'string',pattern:'^[A-Za-z0-9_-]{8,48}$',description:'Or
 const properties: Record<string, unknown> = {
   skill: {type:'string',enum: SKILL_NAMES.filter(name => Object.hasOwn(forms,name))},
   at: {...coordinate,items:{type:['integer','string'],pattern:relativeGotoCoordinate.source}},
-  radius:{type:'integer',minimum:1,maximum:4}, walkOnly:{type:'boolean'},
+  radius:{type:'integer',minimum:1,maximum:4}, walkOnly:{type:'boolean'}, useNearbyTable:{type:'boolean'},
   room:{type:'object',required:['site','runId','stage'],additionalProperties:false,properties:{
     site:field('string'),runId:field('string'),stage:{type:'integer',minimum:1},
   }},
@@ -105,6 +105,7 @@ function parsedStep(raw: Record<string,unknown>, index: number) {
   }
   if (skill==='stow') delete core.at;
   if (skill==='follow') delete core.seconds;
+  if (skill==='craft') delete core.useNearbyTable;
   // Upstream release syntax omits target on release. The hosted body cannot list
   // its leads, so release must explicitly name the observed animal.
   if (skill==='lead' && core.off===true) {
@@ -145,6 +146,12 @@ export function prepareSkills(input: unknown, blueprintDirectory?: string) {
         ...(value.room===undefined ? {} : {room:value.room})};
     }
     if (step.skill==='follow' && value.seconds!==undefined) return {...step,seconds:value.seconds};
+    if (step.skill==='craft' && value.useNearbyTable!==undefined) {
+      if (typeof value.useNearbyTable!=='boolean' || !('item' in step)) {
+        throw new Error('Step '+(i+1)+': useNearbyTable must be true or false and needs an exact recipe ID.');
+      }
+      return {...step,useNearbyTable:value.useNearbyTable};
+    }
     if (step.skill==='use' && value.times!==undefined) return {...step,times:value.times};
     if (step.skill==='stow' && value.at!==undefined) {
       const parsed=parseSteps([{skill:'use',at:value.at}]);

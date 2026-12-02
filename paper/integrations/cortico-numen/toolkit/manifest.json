@@ -1,6 +1,6 @@
 {
   "id": "cortico-numen-minecraft-lua",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "source": {
     "repository": "https://github.com/Pal-AI-Lab/Cortico",
     "release": "v0.2.20",
@@ -55,9 +55,10 @@
       "arguments": [
         "recipe",
         "count",
-        "close_after"
+        "close_after",
+        "use_nearby_table"
       ],
-      "sha256": "a8fd9e5a6019f8fad16c56b36ed7dd85579f95ab10dfd417d4fe86a315c8a167"
+      "sha256": "2189dabab33b94cca2b1ae08464e4a224789e08f0f6e964ef3628b7b7641dec2"
     },
     "transfer": {
       "skill": [
@@ -493,9 +494,10 @@
       "fields": [
         "item",
         "grid",
-        "count"
+        "count",
+        "useNearbyTable"
       ],
-      "usage": "item recipe ID or grid of ingredients; optional count; use an open, empty crafting grid",
+      "usage": "item recipe ID or grid of ingredients; optional count; for exact recipe IDs useNearbyTable:true may open an existing reachable 3x3 table",
       "upstream": "skills-craft.ts"
     }
   },
