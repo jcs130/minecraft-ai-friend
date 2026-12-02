@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 import hosted
 from agent_mc_harness.body.numen import PortResult
+from agent_mc_harness.models import NativeAction
 from container_view import measured_container
 
 
@@ -44,18 +45,17 @@ class ContainerTest(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, args=None, *, rid=RID, result=False, marker=None):
         cfg, journal, body = hosted.load_body(self.config)
+        body._set_state("ready")
+        body.port.tools = [NativeAction(name="lua")]
         packet = {"id": "frame", "op": "result", "request_id": rid} if result else {
             "id": "frame", "op": "act", "verb": "native", "name": "container", "request_id": rid, "args": args}
         frames = []
-
-        async def act(action):
-            return await body._do_act(action, action.request_id)
 
         async def run_native(tool, arguments, request_id):
             self.native.append((tool, arguments["code"], request_id))
             return PortResult(self.native_status, "ok\nstdout:\n" + (marker or "no native facts"))
 
-        with (patch.object(body, "act", act), patch.object(body.port, "call", run_native),
+        with (patch.object(body.port, "call", run_native),
               patch.object(hosted, "load_body", return_value=(cfg, journal, body)),
               patch.object(hosted, "Control", ReadyControl), patch.object(hosted, "send", frames.append),
               patch.object(hosted.sys, "stdin", io.StringIO(json.dumps(packet) + "\n"))):

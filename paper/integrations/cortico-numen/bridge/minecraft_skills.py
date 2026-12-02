@@ -12,7 +12,7 @@ from agent_mc_harness.models import ActionReceipt, BodyAction, NativeAction
 from agent_mc_harness.body.adventure import SURVEY, SURVEY_LUA, survey_result
 from agent_mc_harness.body.base import ArgumentError, xyz
 from agent_mc_harness.body.numen import LUA_DIALECTS, NPC_MEAL_FOODS, lua_num, measured_meal
-from container_view import CONTAINER, measured_container, validate_container
+from container_view import CONTAINER, CONTAINER_SCHEMA, measured_container, validate_container
 from native_activity import BUILD, COLLECT, FISH, TRANSFER, measured_activity
 from toolkit import MANIFEST, at, program
 from extended_skills import EXTENDED, METHODS as EXTENDED_METHODS, extended_action, measured_extended
@@ -272,6 +272,8 @@ class SkillsBody(CraftingNumenBody):
             caps.native_actions.append(NativeAction(name=CRAFT, description="Craft an exact batch and close the verified empty workbench."))
         if caps.supports("inventory"):
             caps.native_actions.extend([
+                NativeAction(name=CONTAINER, description="Read your current menu or close it through the guarded native API.",
+                             read_only=False, input_schema=CONTAINER_SCHEMA),
                 NativeAction(name=TRANSFER, description="Verify a counted transfer at an explicit or nearby vanilla chest."),
                 NativeAction(name=FISH, description="Fish once at the present shore and verify the catch."),
                 NativeAction(name=COLLECT, description="Collect up to four visible and reachable blocks; verify the drops."),

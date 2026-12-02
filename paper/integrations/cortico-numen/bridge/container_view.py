@@ -9,6 +9,9 @@ from gameplay import _stdout
 
 CONTAINER = "container"
 MENU = r"[A-Za-z][A-Za-z0-9_$]{0,79}"
+CONTAINER_SCHEMA = {"type": "object", "properties": {"operation": {"enum": ["status", "close"]},
+                    "expectedMenu": {"type": "string", "pattern": f"^{MENU}$"}},
+                    "required": ["operation"], "additionalProperties": False}
 MARKER = re.compile(rf"QD_CONTAINER (status|close) (observed|closed|unchanged|refused|unconfirmed) ({MENU}) ([01]) ([01]) ([01]) ([01]) ([a-z_]+)")
 STATUS = 'numen_container {"operation":"status"}'
 CLOSE = 'numen_container {"operation":"close","expectedMenu":"<menu returned by status>"}'
