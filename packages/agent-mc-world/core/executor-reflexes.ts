@@ -28,7 +28,7 @@ import { LIQUIDS, blockAtCell, cellKeyOf, cellText, feetOf } from './cell-facts.
 import { invCount } from './inventory.ts';
 import { dimensionOf } from './cell-facts.ts';
 import { fmtDur } from './receipt.ts';
-import { clearEscapeGoalOwner, dropGoal, escapeIntent, gotoGoal, onEscapeGoal, goalOwnerOf, levelTravelGoal, releaseBody, setOwnedGoal, passiveWaterAscentBlocked } from './travel.ts';
+import { clearEscapeGoalOwner, dropGoal, escapeIntent, gotoGoal, onEscapeGoal, goalOwnerOf, levelTravelGoal, releaseBody, setOwnedGoal, passiveWaterAscentBlocked, syncPassiveWaterAscent } from './travel.ts';
 import { MELEE_REACH, STRAFE_MS, aimAt, attackCooldownMs, bestWeapon, meleeSwing, pressMelee, releaseMelee } from './melee.ts';
 import { deferredPlayerContact, inPlayerRound } from './sparring.ts';
 import { USE_SETTLE_MS, aimThenUse } from './skills-interact.ts';
@@ -195,6 +195,15 @@ export class Reflexes {
     this.timer = setInterval(() => this.tick(), REFLEX_TICK_MS);
   }
 
+  /** Synchronously apply updated reflex policy switches, releasing held bodies/queues immediately when turned off. */
+  syncPolicy(): void {
+    const bot = this.opts.getBot();
+    if (!bot?.entity) return;
+    if (!this.drownRescueEnabled()) this.endDrown(bot);
+    if (!this.opts.antiLava()) this.disableLava(bot);
+    syncPassiveWaterAscent(bot);
+  }
+
   /** Called only after an external queue hold is installed, so releasing old reflex holds cannot resume work. */
   inhibit(): void {
     const environment = this.environmentHold, fall = this.fall?.hold;
@@ -255,7 +264,7 @@ export class Reflexes {
     if (readiness && readiness.phase !== 'ready' && readiness.phase !== 'controlled-flight') return;
     // Turning a reflex off also releases its existing input, path and queue hold.
     if (!this.drownRescueEnabled()) this.endDrown(bot);
-    // 防溺水与防烧在各自开关启用时逐心跳检查；关闭防烧时调用 endLavaEscape 收尾。
+    // 防溺水与防烧在各自开关启用时逐心跳检查。
     // 执行器清空冻结后，持续危机会重申环境租约，仍受 beginEnvironment 的超时放弃限制。
     if (this.environmentHoldStale) {
       this.environmentHoldStale = false;
@@ -265,7 +274,7 @@ export class Reflexes {
     }
     if (this.drownRescueEnabled()) void this.antiDrown(bot);
     if (this.opts.antiLava()) void this.antiLava(bot);
-    else this.endLavaEscape(bot, false);
+    else this.disableLava(bot);
     if (this.buried !== null) void this.antiSuffocate(bot);
     this.watchFall(bot);
     this.resumeEnvironmentWhenSafe(bot);
@@ -532,7 +541,7 @@ export class Reflexes {
    * 危险已经解除、但脚下永远不会干(开阔水域游着换气)时就地交还队列。
    * 普通环境恢复要求干地，在水里等待干地才交还队列会造成不断等待。
    */
-  private releaseEnvironmentHoldNow(bot: Bot, why: string): void {
+  private releaseEnvironmentHoldNow(bot: Bot, why: string, event = 'environment-safe'): void {
     const token = this.environmentHold;
     if (token === null || this.environmentOwnerKind !== null) return;
     this.environmentHold = null;
@@ -540,7 +549,7 @@ export class Reflexes {
     this.environmentSafe = null;
     const resumed = this.opts.resumeEnvironment(token);
     this.opts.diag?.write({
-      lane: 'reflex', event: 'environment-safe',
+      lane: 'reflex', event,
       msg: `${why},` + (resumed.released ? '恢复执行权' : '旧恢复租约已失效'),
       data: { position: bot.entity.position, health: bot.health, resumed, why },
     });
@@ -895,6 +904,27 @@ export class Reflexes {
     excluded: Set<string>;
   } | null = null;
   private readonly burnCleanups = new WeakMap<Bot, number>();
+  private burnPolicyGeneration = 0;
+
+  private disableLava(bot: Bot): void {
+    const lava = this.lavaEscape;
+    const escape = this.escapeGoal;
+    const ownsGoal = escape?.kind === 'lava' || escape?.kind === 'burn';
+    if (!lava && !ownsGoal && !this.burning && !this.burnCleanups.get(bot)) return;
+    this.burnPolicyGeneration++;
+    this.lavaEscape = null;
+    this.burning = null;
+    this.fireWithoutExit = null;
+    this.failedHazard = null;
+    if (ownsGoal) {
+      this.escapeGoal = null;
+      if (bot.pathfinder?.goal === escape.goal) dropGoal(bot, 'escape', '防火反射已关闭', this.opts.diag);
+    }
+    if (lava && !lava.handedOff && !this.environmentOwnerKind && !goalOwnerOf(bot) && !waterControlActive(bot)) {
+      this.releaseDash(bot);
+    }
+    if (lava) this.releaseEnvironmentHoldNow(bot, '防火反射已关闭，危险状态仍以实测为准', 'environment-policy-released');
+  }
 
   /**
    * 灭火反射。包里有水桶就往自己身上倒水,火灭后用空桶舀回;没有水桶、在下界或倒不成时,
@@ -936,6 +966,7 @@ export class Reflexes {
    * 下界倒出来的水当场蒸发。
    */
   private async pourWater(bot: Bot, b: NonNullable<Reflexes['burning']>): Promise<void> {
+    const current = () => !this.stopped && this.opts.getBot() === bot && this.opts.antiLava() && this.burning === b;
     const bucket = bot.inventory.items().find((i) => i.name === 'water_bucket');
     if (!bucket) {
       b.pour = 'skip';
@@ -966,13 +997,18 @@ export class Reflexes {
     const before = invCount(bot, (n) => n === 'water_bucket');
     try {
       await bot.equip(bucket, 'hand');
-      await aimThenUse(bot, new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5));
+      if (!current()) return;
+      await aimThenUse(bot, new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5), async () => {
+        if (current()) await bot.activateItem();
+      });
     } catch (err) {
+      if (!current()) return;
       b.pour = 'skip';
       this.reportBurn(bot, `身上着着火;拿水桶往脚下倒水没做成(${(err as Error).message})`);
       return;
     }
     await sleep(USE_SETTLE_MS);
+    if (!current()) return;
     const after = invCount(bot, (n) => n === 'water_bucket');
     const head = { x: feet.x, y: feet.y + 1, z: feet.z };
     const water = [feet, head].find((c) => WATER_BLOCKS.has(blockAtCell(bot, c)?.name ?? '')) ?? null;
@@ -1013,8 +1049,11 @@ export class Reflexes {
     // Evaluate after this tick has processed other environmental holds and
     // after all overlapping bucket recovery for the same body has settled.
     const boundary = nativeBodyReadiness(bot);
+    const generation = this.burnPolicyGeneration;
+    const enabled = () => !this.stopped && this.opts.getBot() === bot
+      && this.opts.antiLava() && generation === this.burnPolicyGeneration;
     const wake = () => queueMicrotask(() => {
-      if (this.stopped || this.opts.getBot() !== bot || this.burning || this.burnCleanups.get(bot)) return;
+      if (!enabled() || this.burning || this.burnCleanups.get(bot)) return;
       const current = nativeBodyReadiness(bot);
       if (current?.boundaryAt === boundary?.boundaryAt && current?.boundary === boundary?.boundary)
         this.opts.onBurningRecovered?.(bot);
@@ -1030,7 +1069,7 @@ export class Reflexes {
       if (remaining) this.burnCleanups.set(bot, remaining);
       else this.burnCleanups.delete(bot);
     };
-    void this.scoopBack(bot, b.water).then(() => {
+    void this.scoopBack(bot, b.water, enabled).then(() => {
       settled();
       wake();
     }, error => {
@@ -1040,7 +1079,7 @@ export class Reflexes {
     });
   }
 
-  private async scoopBack(bot: Bot, water: Cell): Promise<void> {
+  private async scoopBack(bot: Bot, water: Cell, enabled: () => boolean): Promise<void> {
     const bucket = bot.inventory.items().find((i) => i.name === 'bucket');
     const name = blockAtCell(bot, water)?.name ?? '读不到的方块';
     if (!bucket || !WATER_BLOCKS.has(name)) {
@@ -1054,12 +1093,17 @@ export class Reflexes {
     const before = invCount(bot, (n) => n === 'water_bucket');
     try {
       await bot.equip(bucket, 'hand');
-      await aimThenUse(bot, new Vec3(water.x + 0.5, water.y + 0.5, water.z + 0.5));
+      if (!enabled()) return;
+      await aimThenUse(bot, new Vec3(water.x + 0.5, water.y + 0.5, water.z + 0.5), async () => {
+        if (enabled()) await bot.activateItem();
+      });
     } catch (err) {
+      if (!enabled()) return;
       this.reportBurn(bot, `身上的火灭了;拿空桶舀 ${cellText(water)} 的水没做成(${(err as Error).message}),那格水还在`);
       return;
     }
     await sleep(USE_SETTLE_MS);
+    if (!enabled()) return;
     const after = invCount(bot, (n) => n === 'water_bucket');
     const left = blockAtCell(bot, water)?.name ?? '读不到的方块';
     this.reportBurn(
@@ -1502,10 +1546,10 @@ export class Reflexes {
     this.drownRouteTold = null;
     this.clearDrownRoute(bot, '紧急防溺水已关闭');
     if (!active && escape?.kind !== 'drown') return;
-    if (this.lavaEscape === null && this.buried === null && !waterControlActive(bot)) {
+    if (!this.environmentOwnerKind && !goalOwnerOf(bot) && !waterControlActive(bot)) {
       bot.setControlState('jump', false);
     }
-    this.releaseEnvironmentHoldNow(bot, '紧急防溺水已关闭，交还控制权');
+    this.releaseEnvironmentHoldNow(bot, '紧急防溺水已关闭，交还控制权', 'environment-policy-released');
     this.opts.diag?.write({ lane: 'reflex', event: 'drown-disabled',
       msg: '紧急防溺水已关闭，撤销本反射的按键、寻路与冻结租约',
       data: { position: bot.entity.position, oxygen: bot.oxygenLevel ?? null } });
@@ -1701,7 +1745,7 @@ export class Reflexes {
         const names = Object.values(terrain).map(name => name ? zhName(name) : '未加载');
         this.opts.report({
           kind: 'reflex',
-          text: `[反射] 水中受阻于 ${cellText(at)}：三次未找到可达的换气点或岸。下、上、北、东、南、西分别为 ${names.join('、')}。维持上浮，降低重复寻路频率。`,
+          text: `[反射] 水中受阻于 ${cellText(at)}：三次未找到可达的换气点或岸。下、上、北、东、南、西分别为 ${names.join('、')}。维持上浮，降低重复寻路频率。如需自行挖顶/搭块/传送脱困，可用 mc_policy {"emergencyDrown":"off"} 主动解除防溺水接管，脱困后再设回 "default"。`,
           environmentBlock: { reason: 'no-water-exit', at, dimension, oxygen: this.oxygenTrusted && Number.isFinite(bot.oxygenLevel) ? oxygen : null,
             radius, verticalRange: up, terrain },
         });

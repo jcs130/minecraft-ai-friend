@@ -27,6 +27,7 @@ type LightWhen = 'dig' | 'anywhere';
 export type FightMode = 'auto' | 'armed' | 'off';
 export type JumpMode = 'off' | 'gap' | 'native';
 export type RetaliateMode = 'default' | 'on' | 'off';
+export type ReflexMode = 'default' | 'on' | 'off';
 
 /**
  * `fight` 的默认档:手上有趁手的家伙才主动进场。
@@ -59,8 +60,14 @@ export interface PolicySettings {
   jump: JumpMode;
   /** Health-aware fall planning; safe disallows estimated fall damage. */
   fall: import('./navigation-fall.ts').FallMode;
-  /** 仅控制受击自动还手；不关闭低血撤离、低氧及实际火源接触自救。 */
+  /** 仅控制受击自动还手；低血撤离与环境自救另由对应反射开关控制。 */
   retaliate: RetaliateMode;
+  /** 普通自动踩水/漂浮：default 沿宿主配置，on 开启，off 关闭（本场生效，重启回 default）。 */
+  antiDrown: ReflexMode;
+  /** 低氧/水下紧急防溺水自救接管：default 沿宿主配置，on 开启，off 立刻释放抢身与队列冻结（本场生效，重启回 default）。 */
+  emergencyDrown: ReflexMode;
+  /** 岩浆/着火自动逃逸反射：default 沿宿主配置，on 开启，off 立刻释放接管与队列冻结（本场生效，重启回 default）。 */
+  antiLava: ReflexMode;
 }
 
 /**
@@ -74,7 +81,8 @@ export interface PolicyDefaults {
 
 export function defaultPolicy(): PolicySettings {
   return { scaffold: null, light: null, lightWhen: 'dig', travel: 'auto', reserve: [], fight: DEFAULT_FIGHT,
-    jump: 'gap', fall: 'survivable', retaliate: 'default' };
+    jump: 'gap', fall: 'survivable', retaliate: 'default',
+    antiDrown: 'default', emergencyDrown: 'default', antiLava: 'default' };
 }
 
 /** 没接 World 时(测试台架)的兜底名单;真 World 一律从 `cfg.scaffoldBlocks` 来 */
@@ -137,7 +145,7 @@ function listField(
 }
 
 function enumField<T extends string>(
-  key: 'lightWhen' | 'travel' | 'fight' | 'jump' | 'fall' | 'retaliate',
+  key: 'lightWhen' | 'travel' | 'fight' | 'jump' | 'fall' | 'retaliate' | 'antiDrown' | 'emergencyDrown' | 'antiLava',
   values: readonly T[],
   description: string,
   doc: string,
@@ -197,12 +205,25 @@ const POLICY_FIELDS: readonly PolicyField[] = [
     '寻路跨空：off 禁止；gap 仅同高完整落脚的一格间隙；native 使用原生跑酷候选。修改后重新算路，仍检查碰撞和危险接触',
     'jump      "off" | "gap" | "native" 寻路跨空模式，默认 gap。native 的更长/高低差跳跃不保证成功；不允许踩火或踩岩浆。'),
   enumField('retaliate', ['default', 'on', 'off'] as const,
-    '受击自动还手：default 沿宿主配置，on 开启，off 关闭。低血撤离和环境自救仍启用；不取消已经开始的显式攻击任务',
-    'retaliate "default" | "on" | "off" 受击还手，独立于 fight。关闭不会关闭低血撤离或环境自救。'),
+    '受击自动还手：default 沿宿主配置，on 开启，off 关闭；环境自救另由 antiDrown/emergencyDrown/antiLava 控制；不取消已开始的显式攻击任务',
+    'retaliate "default" | "on" | "off" 受击还手，独立于 fight；环境自救另由反射字段控制。'),
   enumField('fall', ['survivable', 'safe'] as const,
     '下落路线：survivable 按当前生命减去 2 点余量评估累计摔伤并加入路径代价；safe 不规划预期摔伤。落点需已加载、支撑和净空可用。原版未减伤估计，服务端伤害规则仍以实际为准',
     'fall      "survivable" | "safe" 默认 survivable：小幅损伤可换取较短路线，低血或生命未知会收紧；不是固定 2 格落差限制。safe 只规划预期不摔伤的下落。'),
+  enumField('antiDrown', ['default', 'on', 'off'] as const,
+    '普通自动踩水漂浮：default 沿宿主配置，on 开启，off 关闭（本场生效，重启回 default）',
+    'antiDrown "default" | "on" | "off" 普通自动踩水，重启回 default。'),
+  enumField('emergencyDrown', ['default', 'on', 'off'] as const,
+    '低氧/水下紧急防溺水接管：default 沿宿主配置，on 开启，off 立刻交还身体、按键与冻结队列便于自行挖顶/搭块/传送脱困（本场生效，重启回 default）',
+    'emergencyDrown "default" | "on" | "off" 紧急防溺水自救，off 会立刻释放正在进行的接管与队列冻结，重启回 default。'),
+  enumField('antiLava', ['default', 'on', 'off'] as const,
+    '岩浆/着火自动逃逸反射：default 沿宿主配置，on 开启，off 立刻释放接管（本场生效，重启回 default）',
+    'antiLava  "default" | "on" | "off" 防火/防岩浆自救反射，重启回 default。'),
 ];
+
+export function isEnvironmentReflexPolicy(key: string): boolean {
+  return key === 'antiDrown' || key === 'emergencyDrown' || key === 'antiLava';
+}
 
 /** mc_policy 的参数 schema。各项全可选:空调用 = 只回读 */
 export const POLICY_SCHEMA: Record<string, unknown> = {
@@ -218,7 +239,7 @@ export const POLICY_DOC = [
   ...POLICY_FIELDS.map((f) => f.doc),
   `方块/物品一律用英文 id(dirt、cobblestone、torch、iron_pickaxe)。
 料不在包里的那一条就不做,不算受阻;做过的进收工回执报数。
-回执列出当前生效的规矩，未修改项显示默认值；jump/retaliate 跨重启保留。`,
+回执列出当前生效的规矩，未修改项显示默认值；jump/retaliate 跨重启保留，fight 与反射开关重启回默认。`,
 ].join('\n');
 
 /**
@@ -353,7 +374,10 @@ const FIGHT_ZH: Record<FightMode, string> = {
   off: '不自动接敌',
 };
 const JUMP_ZH: Record<JumpMode, string> = { off: '寻路不跨空', gap: '寻路只跨同高一格间隙', native: '寻路使用原生跑酷候选（仍核验碰撞与危险接触）' };
-const RETALIATE_ZH: Record<RetaliateMode, string> = { default: '受击还手沿宿主配置', on: '受击自动还手开启', off: '受击自动还手关闭（低血撤离和环境自救保留）' };
+const RETALIATE_ZH: Record<RetaliateMode, string> = { default: '受击还手沿宿主配置', on: '受击自动还手开启', off: '受击自动还手关闭' };
+const ANTI_DROWN_ZH: Record<ReflexMode, string> = { default: '普通踩水沿宿主配置', on: '普通踩水开启', off: '普通踩水关闭' };
+const EMERGENCY_DROWN_ZH: Record<ReflexMode, string> = { default: '紧急防溺水沿宿主配置', on: '紧急防溺水开启', off: '紧急防溺水关闭（已让出身体与队列）' };
+const ANTI_LAVA_ZH: Record<ReflexMode, string> = { default: '防烧逃逸沿宿主配置', on: '防烧逃逸开启', off: '防烧逃逸关闭' };
 
 /**
  * 全量回读各项设置，未修改项显示默认值，措辞不使用第二人称。
@@ -377,6 +401,9 @@ export function renderPolicy(
     JUMP_ZH[s.jump],
     s.fall === 'safe' ? '下落只选预期不摔伤的路线' : '下落按当前生命与累计摔伤权衡路线，保留 2 点生命余量',
     RETALIATE_ZH[s.retaliate],
+    ANTI_DROWN_ZH[s.antiDrown],
+    EMERGENCY_DROWN_ZH[s.emergencyDrown],
+    ANTI_LAVA_ZH[s.antiLava],
   ];
   if (combatOff) parts.push('战斗总开关在控制台关着,主动动手这一格现在不起作用');
   // 蓝图预留是当下的现场状况,不是设置字段:另起一句,不混进各项那一串
@@ -411,6 +438,9 @@ export function renderPolicyEnv(
   if (s.jump !== 'gap') parts.push(JUMP_ZH[s.jump]);
   if (s.fall === 'safe') parts.push('下落只选预期不摔伤的路线');
   if (s.retaliate !== 'default') parts.push(RETALIATE_ZH[s.retaliate]);
+  if (s.antiDrown !== 'default') parts.push(ANTI_DROWN_ZH[s.antiDrown]);
+  if (s.emergencyDrown !== 'default') parts.push(EMERGENCY_DROWN_ZH[s.emergencyDrown]);
+  if (s.antiLava !== 'default') parts.push(ANTI_LAVA_ZH[s.antiLava]);
   // 蓝图预留是当下现场状况,不是「与默认不同的规矩」:单独一句,各项全默认时也照说
   // (`PolicyBook` 拿这个函数判「有没有非默认项」,所以它不许把这一句算进去 —— 那一路
   // 一律不传 blueprintHeld)
@@ -444,7 +474,7 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
   }
   let droppedFight: FightMode | null = null;
   for (const f of POLICY_FIELDS) {
-    // fight 重启后回配置默认值；其余各项工作方式跨重启保留。
+    // fight 与环境自救反射开关重启后回默认值，避免遗留 off 造成下场无防备；其余跨重启保留。
     if (f.key === 'fight') {
       const disk = data[f.key];
       if (disk !== undefined && disk !== null) {
@@ -454,6 +484,7 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
       }
       continue;
     }
+    if (isEnvironmentReflexPolicy(f.key)) continue;
     const v = data[f.key];
     if (v === undefined || v === null) continue;
     const r = f.parse(v);
@@ -532,7 +563,7 @@ export class PolicyBook {
     this.restoredFromDisk = false;
     // 她自己重新拧了这一格,回弹就没什么可报的了 —— 再报只会把人绕晕
     if (patch.fight !== undefined) this.droppedFight = null;
-    this.save();
+    if (Object.keys(patch).some(key => !isEnvironmentReflexPolicy(key))) this.save();
   }
 
   stat(): string {
@@ -554,6 +585,7 @@ export class PolicyBook {
   private save(): void {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
-    writeFileSync(this.file, `${JSON.stringify(this.s)}\n`, 'utf8');
+    const persisted = Object.fromEntries(Object.entries(this.s).filter(([key]) => !isEnvironmentReflexPolicy(key)));
+    writeFileSync(this.file, `${JSON.stringify(persisted)}\n`, 'utf8');
   }
 }

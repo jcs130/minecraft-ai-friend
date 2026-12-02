@@ -22,6 +22,13 @@ function read(bot: Bot, x: number, y: number, z: number): Block {
   return bot.blockAt(new Vec3(x, y, z), false);
 }
 
+/** All three cells must be loaded and confirm dry, supported footing. */
+export function loadedDryBankCell(bot: Bot, { x, y, z }: Cell): boolean {
+  if (!air(read(bot, x, y, z)) || !air(read(bot, x, y + 1, z))) return false;
+  const support = read(bot, x, y - 1, z);
+  return support?.boundingBox === 'block' && !support.isWaterlogged && support.name !== 'magma_block';
+}
+
 function* nearbyColumns(base: Cell, radius: number): Generator<{ x: number; z: number }> {
   for (let r = 1; r <= radius; r += 1) {
     for (let dx = -r; dx <= r; dx += 1) {
@@ -82,9 +89,7 @@ export function findWaterReflexBankCell(
   for (const { x, z } of nearbyColumns(base, maxR)) {
     for (let y = base.y + maxUp; y >= base.y - 1; y -= 1) {
       const cell = { x, y, z };
-      if (excluded(cell) || !air(read(bot, x, y, z)) || !air(read(bot, x, y + 1, z))) continue;
-      const support = read(bot, x, y - 1, z);
-      if (support?.boundingBox !== 'block' || support.isWaterlogged || support.name === 'magma_block') continue;
+      if (excluded(cell) || !loadedDryBankCell(bot, cell)) continue;
       let clear = true;
       for (let height = Math.min(base.y, y); height <= Math.max(base.y, y) + 1; height += 1) {
         if (!open(read(bot, base.x, height, base.z))) {
