@@ -86,6 +86,7 @@ it('the shared find recipe uses native registry observations and one bounded sea
 it('native find advertises its actual radius and rejects an excessive radius before worker or registry calls',async()=>{
   const r=rig();
   expect(JAVA_METHOD_FIELDS.find.properties.maxDistance.maximum).toBe(16);
+  expect(JAVA_METHOD_FIELDS.library.properties.op.enum).toEqual(['list', 'read', 'save']);
   await expect(r.call({language:'javascript',find:{names:['water'],maxDistance:17}})).rejects.toThrow(/1\.\.16/);
   expect(r.calls).toEqual([]);expect(r.stateReads).toBe(0);expect(r.m.runner.read()).toEqual([]);
 });

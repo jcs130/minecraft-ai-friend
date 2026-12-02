@@ -57,7 +57,7 @@ function vector(value: unknown): number[] {
   return value.map(v => v / norm);
 }
 async function embed(input: string[], cfg: ReferenceEmbeddingConfig, signal?: AbortSignal, request: typeof fetch = fetch) {
-  const result = await memoryRequest(request, { ...GAME_MEMORY_DEFAULTS, mode: 'vector', endpoint: cfg.endpoint, model: cfg.model,
+  const result = await memoryRequest(request, { ...GAME_MEMORY_DEFAULTS, mode: 'vector', endpoint: cfg.endpoint,
     apiKeyEnv: cfg.apiKeyEnv ?? '', timeoutMs: cfg.timeoutMs ?? 5000 }, '', { model: cfg.model, input, encoding_format: 'float' }, signal);
   const rows = result.data.data as Array<{ index: number; embedding: unknown }>;
   if (!Array.isArray(rows) || rows.length !== input.length || new Set(rows.map(row => row.index)).size !== rows.length) throw new Error('Invalid reference embedding response');

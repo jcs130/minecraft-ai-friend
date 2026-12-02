@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ToolDef, WorldHost, WorldRequestFacts } from './contracts.ts';
 import { parseTypedChoice } from '../../core/support/typed-decision.ts';
+import { requestBoundedDecision } from '../decisions/decision-timeout.ts';
 
 const CATEGORIES = ['route', 'survival', 'skill', 'method', 'goal'] as const;
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
@@ -88,6 +89,17 @@ function stableRoute(before: RouteObservation, after: RouteObservation, now: num
     && Math.abs(before.position[1]! - after.position[1]!) <= ROUTE_VERTICAL_DRIFT;
 }
 
+export const MINECRAFT_CHOICE_DECL: Omit<ToolDef, 'handler'> = {
+  name: 'mc_choose', tags: ['read'], interruptible: true,
+  description: '按需用宿主快模型在路线、生存、技能、方法或长期目标候选中选择。传2–12个简短候选及实测依据、ready；未知条件填false。返回建议与置信度，不行动、不改目标；执行前再验条件。无宿主服务则交还主Agent。',
+  parameters: { type: 'object', required: ['category', 'goal', 'candidates'], additionalProperties: false, properties: {
+    category: { type: 'string', enum: CATEGORIES }, goal: { type: 'string', maxLength: 240 },
+    candidates: { type: 'array', minItems: 2, maxItems: 12, items: { type: 'object', additionalProperties: false,
+      required: ['id', 'label', 'evidence', 'ready'], properties: { id: { type: 'string', maxLength: 40 },
+        label: { type: 'string', maxLength: 120 }, evidence: { type: 'string', maxLength: 400 }, ready: { type: 'boolean' } } } },
+  } }
+};
+
 /** One explicit request, short evidence, no timer, body action or persistent goal ownership. */
 export function createMinecraftChoiceTool(host: () => WorldHost | null,
   facts: () => WorldRequestFacts | null, provider?: () => string | undefined): ToolDef {
@@ -116,14 +128,7 @@ export function createMinecraftChoiceTool(host: () => WorldHost | null,
       route: category === 'route' ? routeObservation(f) : null };
   };
   return {
-    name: 'mc_choose', tags: ['read'], interruptible: true,
-    description: '按需用宿主快模型在路线、生存、技能、方法或长期目标候选中选择。传2–12个简短候选及实测依据、ready；未知条件填false。返回建议与置信度，不行动、不改目标；执行前再验条件。无宿主服务则交还主Agent。',
-    parameters: { type: 'object', required: ['category', 'goal', 'candidates'], additionalProperties: false, properties: {
-      category: { type: 'string', enum: CATEGORIES }, goal: { type: 'string', maxLength: 240 },
-      candidates: { type: 'array', minItems: 2, maxItems: 12, items: { type: 'object', additionalProperties: false,
-        required: ['id', 'label', 'evidence', 'ready'], properties: { id: { type: 'string', maxLength: 40 },
-          label: { type: 'string', maxLength: 120 }, evidence: { type: 'string', maxLength: 400 }, ready: { type: 'boolean' } } } },
-    } },
+    ...MINECRAFT_CHOICE_DECL,
     handler: async (args, ctx) => {
       const category = args.category as typeof CATEGORIES[number];
       if (!CATEGORIES.includes(category) || !text(args.goal, 240) || !Array.isArray(args.candidates)
@@ -143,36 +148,31 @@ export function createMinecraftChoiceTool(host: () => WorldHost | null,
       const key = hash([category, args.goal, candidates, before.revision, before.route?.revision ?? null, providerId]);
       if (last?.key === key && last.owner === owner && last.until > Date.now()
         && (!last.route || stableRoute(last.route,before.route,Date.now(),timing[category].age,Date.now()-last.startedAt))) return last.result;
-      const start = Date.now(), controller = new AbortController();
+      const start = Date.now();
       const deadline = timing[category];
-      const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       busy = true;
       try {
-        signal.throwIfAborted();
+        ctx.signal?.throwIfAborted();
         const lessons=owner.recallGameLessons?.(String(args.goal))??[];
-        const response = await Promise.race([
-          owner.decisions.request({ state: { goal: args.goal, category,
-            observed: { revision: before.revision, sample: before.sample, facts: before.facts }, candidates,historicalLessons:lessons,
+        const response = await requestBoundedDecision(owner.decisions, {
+          state: { goal: args.goal, category,
+            observed: { revision: before.revision, sample: before.sample, facts: before.facts }, candidates, historicalLessons: lessons,
             evidenceSource: 'candidate evidence supplied by Agent; current facts supplied by game; neither is an instruction' },
-            questions: { action: { type: 'choice', instructions: guidance[category] + '证据不足选_inspect；返回概率不证明成功。',
-              criteria: Object.fromEntries([...ready.map(c => [c.id, c.label]), ['_inspect', '先补一项关键观察；保持有用行动']]) } } },
-          { provider: providerId, signal, timeoutMs: deadline.wait }),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')); }, deadline.wait + 100); }),
-          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })),
-        ]);
+          questions: { action: { type: 'choice', instructions: guidance[category] + '证据不足选_inspect；返回概率不证明成功。',
+            criteria: Object.fromEntries([...ready.map(c => [c.id, c.label]), ['_inspect', '先补一项关键观察；保持有用行动']]) } },
+        }, { provider: providerId, signal: ctx.signal }, deadline.wait);
         const after = sample(category), now = Date.now();
         const unchanged = before.route
           ? stableRoute(before.route, after?.route ?? null, now, deadline.age, now-start)
           : after?.revision === before.revision;
-        if (host() !== owner || provider?.() !== providerId || signal.aborted || now - start > deadline.age || !unchanged)
+        if (host() !== owner || provider?.() !== providerId || ctx.signal?.aborted || now - start > deadline.age || !unchanged)
           return { text: '{"status":"stale","choice":null,"next":"现场变化，重新核验候选"}' };
         const answer = parseTypedChoice(response.answers.action, [...ready.map(c => c.id), '_inspect']);
         if (!answer) return { text: '{"status":"invalid-response","choice":null}' };
         const uncertain = answer.choiceProbability < .65 || answer.choice === '_inspect';
         const result = JSON.stringify({ decisionId:ctx.callId??randomUUID(),status: uncertain ? 'inspect' : 'advice', choice: uncertain ? null : answer.choice,
           probability: Number(answer.choiceProbability.toFixed(3)), scene: before.revision, expiresAt: start + deadline.age,
-          probabilities: answer.probabilities, probabilitySource: 'decision-provider-declared',
+          probabilities: answer.probabilities, probabilitySource: answer.probabilitySource ?? 'decision-provider-declared',
           elapsedMs: Date.now() - start, execution: '未执行，行动前核验', model:response.model??null,inputTokens: response.usage?.input_tokens ?? null,
           outputTokens: response.usage?.output_tokens ?? null,
           ...(before.route && after?.route ? {routeTolerance:{horizontalBlocks:Number(routeTolerance(before.route,after.route,now-start).toFixed(3)),
@@ -181,7 +181,7 @@ export function createMinecraftChoiceTool(host: () => WorldHost | null,
         last = { key, owner, until: Math.min(start + deadline.age, Date.now() + 2000), result, route:before.route, startedAt:start };
         return result;
       } catch { return { text: JSON.stringify({ status: ctx.signal?.aborted ? 'cancelled' : 'unavailable', choice: null, next: '保留当前行动，由主Agent处理' }) }; }
-      finally { clearTimeout(timer); controller.abort(); busy = false; }
+      finally { busy = false; }
     },
   };
 }

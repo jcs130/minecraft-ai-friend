@@ -22,6 +22,10 @@ function merge(base: Record<string, unknown>, patch: Record<string, unknown>, pr
       base.server = value;
       continue;
     }
+    if (profiles && key === 'retrievalEmbeddings') {
+      base.retrievalEmbeddings = structuredClone(value);
+      continue;
+    }
     if (!Object.hasOwn(base, key)) throw new Error(`Unknown Minecraft configuration field: ${key}`);
     const previous = base[key];
     if (previous && typeof previous === 'object' && !Array.isArray(previous)) {

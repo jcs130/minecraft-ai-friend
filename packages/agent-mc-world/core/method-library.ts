@@ -2,15 +2,27 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { METHOD_ADAPTER, type MethodRun } from './method-runner.ts';
+import { METHOD_ADAPTER, type MethodRun, type MethodTrace } from './method-runner.ts';
 import { parseProcedure, procedureId, procedureRevision, procedureHash, resolveProcedure, PROCEDURE_SCHEMA, PROCEDURE_RECEIPT_SCHEMA,
   type ProcedureReference, type ProcedureVersion, type ProcedureReceipt } from './support/procedure.ts';
 
-import { memorySearchTerms } from './game-memory.ts';
+import { rankHybridDocuments } from './unified-retrieval.ts';
 import { matchesServerRule, type MinecraftServerGuide, type ServerRuleRef } from './server-guide.ts';
 
 interface Trial { executionId: string; revision: string; mode: ProcedureReceipt['mode']; status: ProcedureReceipt['status']; endedAt: string }
-interface Selection { revision: string; reviewId: string; selectionId?: string; rule?: ServerRuleRef; description?: string; conditions?: string[]; lastTrial?: Trial; lastOutcome?: MethodReview['outcome'] }
+interface Selection { revision: string; reviewId: string; selectionId?: string; rule?: ServerRuleRef; description?: string; conditions?: string[]; lastTrial?: Trial; lastOutcome?: MethodReview['outcome']; nativeEffect?: boolean }
+export interface MethodStats {
+  runs: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  consecutiveFailures: number;
+  totalDurationMs: number;
+  avgDurationMs: number | null;
+  winRate: number;
+  lastStatus: ProcedureReceipt['status'];
+  lastEndedAt: string;
+}
 export interface MethodReview {
   id: string; method: string; revision: string; executionId: string; receiptHash: string;
   outcome: 'achieved' | 'not-achieved' | 'unknown'; assessment: string; context: string;
@@ -18,7 +30,7 @@ export interface MethodReview {
   author: { kind: 'agent'; role: string }; createdAt: string;
 }
 interface Entry { revision: string; versions: number; description: string; conditions: string[]; updatedAt: string;
-  headTrial?: Trial; headOutcome?: MethodReview['outcome']; recentTrials?: Trial[]; latestReview?: Pick<MethodReview, 'id' | 'revision' | 'executionId' | 'outcome'> & { lesson?: string; counterexample?: string }; selected?: Selection }
+  headTrial?: Trial; headOutcome?: MethodReview['outcome']; recentTrials?: Trial[]; latestReview?: Pick<MethodReview, 'id' | 'revision' | 'executionId' | 'outcome'> & { lesson?: string; counterexample?: string }; selected?: Selection; stats?: Record<string, MethodStats> }
 type Index = Record<string, Entry>;
 const uuid = (value: unknown): string => {
   if (typeof value !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value)) throw new Error('Expected an exact execution/review UUID');
@@ -29,11 +41,27 @@ const text = (value: unknown, name: string, max = 1600): string => {
   return value;
 };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** The engine-owned trace gives an effect witness. The program return is authored code. */
+function nativeEffect(receipt: ProcedureReceipt): boolean {
+  if (receipt.status !== 'completed') return false;
+  const calls = (receipt.trace as MethodTrace[]).filter(trace => trace.method === 'do');
+  if (!calls.length || calls.some(call => call.error || !record(call.result)
+    || call.result.accepted !== true || call.result.done !== true || call.result.kind !== 'done')) return false;
+  return calls.some(({result}) => record(result) && typeof result.taskId === 'number'
+    && Number.isSafeInteger(result.taskId) && result.taskId > 0 && Array.isArray(result.steps)
+    && result.steps.some(step => {
+      const effect = step?.observedEffect;
+      return step?.outcome === 'ok' && effect?.schema === 'agent-mc-observed-effect/v1'
+        && effect.coverage === 'client-visible-only' && effect.status === 'changed'
+        && ['target','inventory','position','window'].some(key => effect.changed?.[key] === true);
+    }));
+}
 const REF_SCHEMA = { type: 'object', additionalProperties: false, properties: {
   handle: { type: 'string' }, revision: { type: 'string' } }, required: ['handle', 'revision'] };
 export const METHOD_LIBRARY_SCHEMA = { type: 'object', additionalProperties: false,
   properties: {
-    op: { type: 'string', enum: ['list', 'read', 'save', 'evidence', 'review', 'adopt'] }, id: { type: 'string' }, revision: { type: 'string' },
+    op: { type: 'string', enum: ['list', 'read', 'save', 'evidence', 'review', 'adopt', 'promote', 'candidates'] }, id: { type: 'string' }, revision: { type: 'string' },
     code: { type: 'string', maxLength: 12000 }, description: { type: 'string', maxLength: 800 },
     conditions: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 400 } },
     parent: { type: ['string', 'null'] }, validationRunId: { type: 'integer', minimum: 1 },
@@ -118,22 +146,36 @@ export class MethodLibrary {
     return structuredClone(this.artifacts.get(key));
   }
 
+  private hasArtifact(key: string): boolean {
+    return this.directory ? existsSync(join(this.directory, key + '.json')) : this.artifacts.has(key);
+  }
+
   list(args: Record<string, unknown> = {}): unknown {
     this.reload();
     const limit = args.limit ?? 8, query = args.query ?? '', after = args.after ?? '';
     if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 20 || typeof query !== 'string'
       || query.length > 200 || typeof after !== 'string') throw new Error('list: limit=1..20; query<=200 characters; after=id');
-    const all = Object.entries(this.index).sort(([a],[b]) => a.localeCompare(b))
-      .filter(([id, entry]) => (!after || id.localeCompare(after) > 0)
-        && `${id} ${entry.description} ${entry.conditions.join(' ')}`.toLowerCase().includes(query.toLowerCase()));
-    const shown = all.slice(0, Number(limit));
+    const clean = query.trim();
+    const entries = Object.entries(this.index);
+    const ordered = clean
+      ? rankHybridDocuments(
+          entries.map(([id, entry]) => ({ id, title: id, text: `${entry.description} ${entry.conditions.join(' ')}`, entry })),
+          clean,
+          { limit: entries.length },
+        ).map(r => [r.doc.id, r.doc.entry] as [string, Entry])
+      : entries.filter(([id]) => !after || id.localeCompare(after) > 0).sort(([a], [b]) => a.localeCompare(b));
+    const afterRank = clean && after ? ordered.findIndex(([id]) => id === after) : -1;
+    if (clean && after && afterRank < 0) throw new Error('list: after must be a result ID for the current query');
+    const start = afterRank + 1;
+    const shown = ordered.slice(start, start + Number(limit));
     return { persistent: !!this.directory, methods: shown.map(([id, entry]) => ({ id, revision: entry.revision,
       description: entry.description.slice(0,240), conditions: entry.conditions.slice(0,2).map(c=>c.slice(0,160)),
       updatedAt: entry.updatedAt, reference: this.reference(id, entry.revision),
       selected: entry.selected ? { ...entry.selected, reference: this.reference(id, entry.selected.revision) } : null,
+      stats: entry.selected ? (entry.stats?.[entry.selected.revision] ?? null) : (entry.stats?.[entry.revision] ?? null),
       latestExecution: entry.recentTrials?.find(t => t.mode === 'execution') ?? null,
       latestReview: entry.latestReview ?? null, verifiedImprovement: false })),
-    next: all.length > shown.length ? shown.at(-1)![0] : null,
+    next: ordered.length > start + shown.length ? shown.at(-1)![0] : null,
     note: '源码版本与语法校验不是玩法效果证据；read 按需读取，procedure 显式选择版本运行。' };
   }
 
@@ -141,18 +183,25 @@ export class MethodLibrary {
   recall(query: string, limit: number, guide?: MinecraftServerGuide): Record<string, unknown>[] {
     if (!query.trim() || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 3) throw Error('Invalid method recall');
     this.reload();
-    const tokens = memorySearchTerms(query);
-    const matches = Object.entries(this.index).map(([id, entry]) => {
+    const docs = Object.entries(this.index).map(([id, entry]) => {
       const selected = entry.selected;
       const revision = selected?.revision ?? entry.revision;
       // Older indexes do not carry the selected description. Do not describe v1 with v2's conditions.
       const metadata = selected?.description !== undefined ? selected : revision === entry.revision ? entry : undefined;
       const description = metadata?.description ?? '';
-      const hay = [id,description,...(metadata?.conditions ?? []),selected?.rule?.entryId ?? ''].join(' ').toLowerCase();
-      const score = tokens.reduce((sum, t) => sum + (hay.includes(t) ? Math.min(t.length,8) : 0),0);
-      return {id,entry,selected,revision,description,score};
-    }).filter(m => m.score > 0).sort((a,b) => b.score-a.score || a.id.localeCompare(b.id));
-    return matches.slice(0,limit).map(({id,entry,selected,revision,description}) => {
+      return {
+        id,
+        title: id,
+        text: [description, ...(metadata?.conditions ?? []), selected?.rule?.entryId ?? ''].join(' '),
+        tags: metadata?.conditions ?? [],
+        entry,
+        selected,
+        revision,
+        description,
+      };
+    });
+    const matches = rankHybridDocuments(docs, query, { limit });
+    return matches.map(({ doc: { id, entry, selected, revision, description } }) => {
       const base = {id,description:description.slice(0,160),revision};
       if (selected?.rule && !matchesServerRule(selected.rule,guide)) return {...base,state:'recheck-rule',
         next:{tool:'mc_knowledge',args:{source:'server',action:'get',id:selected.rule.entryId}}};
@@ -220,7 +269,10 @@ export class MethodLibrary {
         || !['validation', 'execution'].includes(receipt.mode) || !['validated', 'completed', 'failed', 'cancelled'].includes(receipt.status)
         || !Number.isFinite(Date.parse(receipt.startedAt)) || !Number.isFinite(Date.parse(receipt.endedAt))
         || !Array.isArray(receipt.trace) || receipt.trace.length > 32) throw new Error('invalid method execution receipt');
-      this.artifact(`evidence/${id}/${executionId}`, { receipt, receiptHash: procedureHash(receipt), sourceHash: version.sourceHash });
+      const evidenceKey = `evidence/${id}/${executionId}`;
+      const duplicate = this.hasArtifact(evidenceKey);
+      this.artifact(evidenceKey, { receipt, receiptHash: procedureHash(receipt), sourceHash: version.sourceHash });
+      if (duplicate) return true;
       const entry = this.index[id];
       const trial: Trial = { executionId, revision: version.revision, status: receipt.status, mode: receipt.mode, endedAt: receipt.endedAt };
       // This bounded index is a reading window; older immutable files remain addressable by UUID.
@@ -233,7 +285,36 @@ export class MethodLibrary {
       }
       const newHeadTrial = entry.revision===trial.revision && trial.mode==='execution' && entry.headTrial?.executionId!==executionId
         && (!entry.headTrial || Date.parse(trial.endedAt)>=Date.parse(entry.headTrial.endedAt));
-      this.writeIndex({ ...this.index, [id]: { ...entry, recentTrials, selected,
+      let nextStats = entry.stats;
+      if (trial.mode === 'execution') {
+        const prev = entry.stats?.[trial.revision] ?? {
+          runs: 0, completed: 0, failed: 0, cancelled: 0, consecutiveFailures: 0,
+          totalDurationMs: 0, avgDurationMs: null, winRate: 1, lastStatus: trial.status, lastEndedAt: trial.endedAt,
+        };
+        const dur = Math.max(0, Date.parse(receipt.endedAt) - Date.parse(receipt.startedAt));
+        const runs = prev.runs + 1;
+        const effective = trial.status === 'completed' && !nativeEffect(receipt) ? 'failed' : trial.status;
+        const completed = prev.completed + (effective === 'completed' ? 1 : 0);
+        const failed = prev.failed + (effective === 'failed' ? 1 : 0);
+        const cancelled = prev.cancelled + (trial.status === 'cancelled' ? 1 : 0);
+        const totalDurationMs = prev.totalDurationMs + (Number.isFinite(dur) ? dur : 0);
+        const newest = Date.parse(trial.endedAt) >= Date.parse(prev.lastEndedAt);
+        const updated: MethodStats = {
+          runs,
+          completed,
+          failed,
+          cancelled,
+          consecutiveFailures: !newest || effective === 'cancelled' ? prev.consecutiveFailures
+            : effective === 'completed' ? 0 : prev.consecutiveFailures + 1,
+          totalDurationMs,
+          avgDurationMs: runs > 0 ? Math.round(totalDurationMs / runs) : null,
+          winRate: completed + failed > 0 ? Number((completed / (completed + failed)).toFixed(4)) : 1,
+          lastStatus: newest ? trial.status : prev.lastStatus,
+          lastEndedAt: newest ? trial.endedAt : prev.lastEndedAt,
+        };
+        nextStats = { ...(entry.stats ?? {}), [trial.revision]: updated };
+      }
+      this.writeIndex({ ...this.index, [id]: { ...entry, recentTrials, selected, stats: nextStats,
         ...(newHeadTrial ? {headTrial:trial,headOutcome:entry.latestReview?.executionId===executionId ? entry.latestReview.outcome : undefined} : {}) } });
       return true;
     });
@@ -341,11 +422,175 @@ export class MethodLibrary {
       const selection = { rule, id: randomUUID(), method: id, revision, previous: expected, reviewId, reason,
         author: { kind: 'agent', role: role.slice(0,80) }, createdAt: new Date().toISOString() };
       this.artifact(`selections/${id}/${selection.id}`, selection);
-      this.writeIndex({ ...this.index, [id]: { ...entry, selected: { revision, reviewId, selectionId: selection.id, rule, description:version.description, conditions:version.conditions, lastTrial, lastOutcome:review.outcome } } });
+      this.writeIndex({ ...this.index, [id]: { ...entry, selected: { revision, reviewId, selectionId: selection.id, rule, description:version.description, conditions:version.conditions, lastTrial, lastOutcome:review.outcome, nativeEffect: nativeEffect(receipt) } } });
       return { ...selection, reference: this.reference(id,revision),
         changedRunningProgram: false, verifiedImprovement: false,
         note: 'Preferred version for future explicit selection only; the assessment remains an Agent interpretation. Older versions and counterexamples are retained.' };
     });
+  }
+
+  /**
+   * One explicit selection from a completed execution with an observed effect.
+   * The review remains an agent assessment; a method receipt never proves a wider goal.
+   */
+  promote(args: Record<string, unknown>, role = 'unknown', guide?: MinecraftServerGuide): unknown {
+    const id = procedureId(args.id);
+    const reason = text(args.reason, 'reason', 800);
+    return this.writing(() => {
+      const entry = this.index[id];
+      if (!entry) throw new Error('unknown method');
+      const revision = procedureRevision(args.revision ?? entry.revision);
+      const selected = entry.selected;
+      const previous = selected?.revision ?? null;
+      if (args.expectedAdopted !== undefined ? args.expectedAdopted !== previous : previous !== null && previous !== revision) {
+        throw new Error('selected version changed; read before replacing it with promote');
+      }
+      const trial = (selected?.revision === revision ? selected.lastTrial : undefined)
+        ?? (entry.revision === revision ? entry.headTrial : undefined)
+        ?? (entry.recentTrials ?? []).find(t => t.mode === 'execution' && t.revision === revision);
+      if (!trial || trial.status !== 'completed') {
+        throw new Error('promote requires a completed real execution for this method revision');
+      }
+      if (args.executionId !== undefined && uuid(args.executionId) !== trial.executionId) throw new Error('A newer execution exists for this version');
+      const { receipt, receiptHash } = this.execution(id, trial.executionId);
+      if (receipt.mode !== 'execution' || !nativeEffect(receipt)) {
+        throw new Error('promote requires a completed mc.do with a recorded game effect; script return and syntax validation alone cannot promote');
+      }
+      const lastOutcome = selected?.lastTrial?.executionId === trial.executionId ? selected.lastOutcome
+        : entry.headTrial?.executionId === trial.executionId ? entry.headOutcome : undefined;
+      if ((lastOutcome && lastOutcome !== 'achieved') || (entry.latestReview?.executionId === trial.executionId && entry.latestReview.outcome !== 'achieved')) {
+        throw new Error('Execution assessment has a counterexample; do not promote the same receipt');
+      }
+      const priorRule = selected?.revision === revision ? selected.rule : undefined;
+      const requestedRule = args.rule ?? priorRule;
+      if (requestedRule !== undefined && !matchesServerRule(requestedRule, guide)) {
+        throw new Error('Rule changed or belongs to a different server. Read the active server guide entry again.');
+      }
+      if (priorRule && !matchesServerRule(priorRule,guide) && selected?.selectionId) {
+        const prior = this.artifact(`selections/${id}/${selected.selectionId}`) as { createdAt: string };
+        if (Date.parse(receipt.startedAt) <= Date.parse(prior.createdAt)) throw new Error('Changed rule requires a fresh execution before reassessment.');
+      }
+      const supplied = requestedRule as ServerRuleRef | undefined;
+      const rule = supplied && { profile: supplied.profile, entryId: supplied.entryId, revision: supplied.revision, digest: supplied.digest };
+      const version = this.read(id, revision);
+      if (args.conditions !== undefined && (!Array.isArray(args.conditions) || args.conditions.length > 8
+        || args.conditions.some(c => typeof c !== 'string' || !c.trim() || c.length > 400))) throw new Error('Invalid promotion conditions');
+      const conditions = args.conditions === undefined ? version.conditions : [...(args.conditions as string[])];
+      const review: MethodReview = {
+        id: randomUUID(),
+        method: id,
+        revision,
+        executionId: trial.executionId,
+        receiptHash,
+        outcome: 'achieved',
+        assessment: reason,
+        context: conditions.join('; ') || version.description,
+        measurements: { durationMs: Math.max(0, Date.parse(receipt.endedAt) - Date.parse(receipt.startedAt)) },
+        counterexamples: [],
+        author: { kind: 'agent', role: role.slice(0, 80) },
+        createdAt: new Date().toISOString(),
+      };
+      this.artifact(`reviews/${id}/${review.id}`, review);
+      const selection = {
+        rule,
+        id: randomUUID(),
+        method: id,
+        revision,
+        previous,
+        reviewId: review.id,
+        reason,
+        author: { kind: 'agent', role: role.slice(0, 80) },
+        createdAt: new Date().toISOString(),
+      };
+      this.artifact(`selections/${id}/${selection.id}`, selection);
+      const latestReview = { id: review.id, revision, executionId: trial.executionId, outcome: 'achieved' as const, lesson: reason.slice(0, 160) };
+      this.writeIndex({
+        ...this.index,
+        [id]: {
+          ...entry,
+          latestReview,
+          ...(entry.headTrial?.executionId === trial.executionId ? { headOutcome: 'achieved' as const } : {}),
+          selected: { revision, reviewId: review.id, selectionId: selection.id, rule, description: version.description, conditions, lastTrial: trial, lastOutcome: 'achieved', nativeEffect: true },
+        },
+      });
+      return {
+        promoted: true,
+        selection,
+        reviewId: review.id,
+        executionId: trial.executionId,
+        reference: this.reference(id, revision),
+        stats: entry.stats?.[revision] ?? null,
+        assessmentAuthority: 'agent-interpretation', goalVerified: false, verifiedImprovement: false,
+      };
+    });
+  }
+
+  candidateReadout(args: Record<string, unknown>, guide?: MinecraftServerGuide) {
+    const query = args.query ?? '';
+    const limit = args.limit ?? 4;
+    if (typeof query !== 'string' || query.length > 200 || !Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 8) {
+      throw new Error('candidates: limit=1..8; query<=200 characters');
+    }
+    return { candidates: this.system1Candidates(query, { limit: Number(limit), guide }),
+      historical: true, bodyDispatched: false, goalVerified: false };
+  }
+
+  /** Surface healthy adopted methods ready for bounded System 1 closed-set selection. */
+  system1Candidates(
+    query: string,
+    options: { limit?: number; guide?: MinecraftServerGuide; minWinRate?: number; maxConsecutiveFailures?: number } = {},
+  ): Array<{
+    id: string;
+    revision: string;
+    reference: ProcedureReference;
+    description: string;
+    conditions: string[];
+    stats: MethodStats | null;
+    score: number;
+  }> {
+    this.reload();
+    const limit = Math.max(1, Math.min(options.limit ?? 4, 8));
+    const minWinRate = options.minWinRate ?? 0.5;
+    const maxFailures = options.maxConsecutiveFailures ?? 2;
+
+    const eligible = Object.entries(this.index).flatMap(([id, entry]) => {
+      const sel = entry.selected;
+      if (!sel?.nativeEffect || sel.lastOutcome === 'not-achieved' || sel.lastOutcome === 'unknown') return [];
+      if (sel.rule && !matchesServerRule(sel.rule, options.guide)) return [];
+      const stats = entry.stats?.[sel.revision] ?? null;
+      if (stats) {
+        if (stats.consecutiveFailures >= maxFailures) return [];
+        if (stats.completed + stats.failed >= 3 && stats.winRate < minWinRate) return [];
+      } else if (sel.lastTrial && !['completed', 'cancelled'].includes(sel.lastTrial.status)) return [];
+      return [{
+        id,
+        title: id,
+        text: `${sel.description ?? entry.description} ${(sel.conditions ?? entry.conditions).join(' ')}`,
+        tags: sel.conditions ?? entry.conditions,
+        revision: sel.revision,
+        reference: this.reference(id, sel.revision),
+        description: sel.description ?? entry.description,
+        conditions: sel.conditions ?? entry.conditions,
+        stats,
+      }];
+    });
+    if (!eligible.length) return [];
+    const clean = query.trim();
+    if (!clean) {
+      return eligible
+        .sort((a, b) => (b.stats?.winRate ?? 1) - (a.stats?.winRate ?? 1) || (b.stats?.completed ?? 0) - (a.stats?.completed ?? 0) || a.id.localeCompare(b.id))
+        .slice(0, limit)
+        .map(item => ({ id: item.id, revision: item.revision, reference: item.reference, description: item.description, conditions: item.conditions, stats: item.stats, score: item.stats?.winRate ?? 1 }));
+    }
+    return rankHybridDocuments(eligible, clean.slice(0, 200), { limit }).map(({ doc, score }) => ({
+      id: doc.id,
+      revision: doc.revision,
+      reference: doc.reference,
+      description: doc.description,
+      conditions: doc.conditions,
+      stats: doc.stats,
+      score: Number(score.toFixed(4)),
+    }));
   }
 
   save(args: Record<string, unknown>, validation: MethodRun | undefined, role: string): unknown {

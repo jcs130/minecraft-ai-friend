@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.210
+
+- Search Minecraft skills, help, and scoped experience using combined local retrieval. Optional bounded embeddings rerank public reference skills.
+- Promote reusable methods with observed action evidence and withdraw candidates after repeated real failures. Deduplicate failure lessons and attach relevant local advice to blocked outcomes.
+- Support native, OpenAI Chat Completions, and Responses decision providers with bounded execution and validated candidate IDs.
+
 ## 0.5.7-rc.160-preview.209
 
 - Keep the confirmed main-hand weapon in an agreed player duel. Empty hands and work tools do not draw a weapon from inventory.
