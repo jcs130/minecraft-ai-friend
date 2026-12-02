@@ -1,4 +1,4 @@
-import { observedBlock, observedEntity, observationTransparent } from './perception-sight.ts';
+import { observedBlock, observedEntity, observationTransparent, opaqueEyeVoxel } from './perception-sight.ts';
 /** Native, bounded voxel and collision-ray observations of the current connection. */
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
@@ -164,6 +164,13 @@ function collisionRay(origin: Point, direction: Point, range: number, read: (cel
     entered = end;
   }
   return { kind: 'clear', distance: range };
+}
+
+/** Detect when the player's eye point is physically enclosed by opaque collision geometry. */
+export function eyeInsideOpaqueBlock(bot: Bot): { sampledAt: string; block: string; at: Point } | null {
+  const inside = opaqueEyeVoxel(bot);
+  return inside && { sampledAt: new Date().toISOString(), block: inside.name,
+    at: [inside.cell.x, inside.cell.y, inside.cell.z] };
 }
 
 /** A conservative, local preflight for first-person visual requests. */

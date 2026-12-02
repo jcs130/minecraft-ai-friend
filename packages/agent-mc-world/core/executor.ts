@@ -6004,6 +6004,9 @@ export class Executor {
           steps, index: i, taskId: id,
           absorb: (n, receipt, ok = true, decision) => { (task.absorbed ??= new Map()).set(n, { receipt, ok, decision }); },
         };
+        ctx.spiralApproach = call.skill === 'tunnel' && call.spiral && !call.dryRun
+          && previous?.skill === 'goto' && !previous.exact && !previous.dryRun && !previous.groundY
+          && outcomes[i - 1] === 'ok' ? lastAbsoluteGoto([previous]) : null;
         windowStep = i + 1;
         /** 这一步登记的缺口(build 放不满);null = 没登记过 */
         let gapNote: string | null = null;

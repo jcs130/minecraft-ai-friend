@@ -37,7 +37,7 @@ import { armTemporaryScaffoldPlacement, assertTemporaryScaffoldDigSafe, closeTem
 import { assertInventoryClicksReady, clickInventoryConfirmed, installInventoryClickSync,
   inventoryClickState, isInventoryClickError, isInventoryCursorPacket, sameInventoryStack } from './inventory-click-sync.ts';
 import { PLACE_REACH } from './cell-facts.ts';
-import { observedBlock } from './perception-sight.ts';
+import { firstBlockingBlock, observedBlock } from './perception-sight.ts';
 
 /** 摆好材料之后等产出槽被服务端填上的上限 */
 const RESULT_WAIT_MS = 1_500;
@@ -1194,8 +1194,11 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
     const pos = block.position;
     const validateTarget = () => {
       if (!observedBlock(bot, pos)) {
-        throw new SkillBlocked(`(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被遮挡或未加载；未发送挖掘，先挖开面前的方块或换位置`,
-          [], 'local', 'target-not-visible');
+        const blocker = firstBlockingBlock(bot, pos);
+        const detail = blocker
+          ? `(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被 (${blocker.cell.x}, ${blocker.cell.y}, ${blocker.cell.z}) 的${zhName(blocker.name)}遮挡；未发送挖掘，先挖开遮挡格或换位置`
+          : `(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被遮挡或未加载；未发送挖掘，先挖开面前的方块或换位置`;
+        throw new SkillBlocked(detail, [], 'local', 'target-not-visible');
       }
       const live = bot.blockAt(pos);
       if (!live || live.stateId !== block.stateId || live.type !== block.type) {

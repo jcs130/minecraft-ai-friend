@@ -14,13 +14,14 @@ import {
 import { compositionText, noDropMaterials } from './receipt.ts';
 import {
   Upkeep, hitboxBlocks, permittedStockFor, placeReferenceFace, scaffoldNames, stationNotes,
-  sweepDrops,
+  standableCell, sweepDrops,
 } from './placement.ts';
 import { worksNote } from './works.ts';
 import { zhName } from './names.ts';
 import { invCount, invSnapshot, lootNote } from './inventory.ts';
 import { rasterize, type Cell } from './geometry.ts';
-import { breakPermissionNote, digBlock, gotoGoal, settleOnGround } from './travel.ts';
+import { breakPermissionNote, digBlock, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
+import { corridorSafe } from './idle-actions.ts';
 import { LEDGER_GUARD_BLOCKS, ledgerBlockFact } from './placed-ledger.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
 import { chooseTool, equipToolFor, miningToolPlan, nearBreak } from './tools.ts';
@@ -451,11 +452,38 @@ function previewTunnelFooting(bot: Bot, floor: readonly Cell[], ctx: SkillContex
 }
 
 export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 'tunnel' }>, ctx: SkillContext): Promise<string> {
-  const start = feetOf(bot);
+  let start = feetOf(bot);
   const target = resolveAt(bot, call.at);
-  const run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
-  const rise = target.y - start.y;
-  const vertical = run === 0;
+  let run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+  let rise = target.y - start.y;
+  let vertical = run === 0;
+  // Only a completed approach in this task can supply the intended shaft column.
+  const approach = ctx.spiralApproach;
+  if (call.spiral === true && !call.dryRun && run === 1 && rise !== 0
+    && approach?.x === target.x && approach.y === start.y && approach.z === target.z) {
+    const alignCell = { x: target.x, y: start.y, z: target.z };
+    const from = bot.entity.position;
+    const center = { x: alignCell.x + 0.5, y: from.y, z: alignCell.z + 0.5 };
+    const safeToStep = standableCell(bot, alignCell) && !nearLavaAt(bot, alignCell)
+      && corridorSafe(bot, from, center);
+    if (safeToStep) {
+      const releaseWalkOnly = walkOnlyPath(bot);
+      try {
+        await gotoGoalOnce(bot, new goals.GoalBlock(alignCell.x, alignCell.y, alignCell.z), ctx);
+        await settleOnGround(bot, ctx, 500);
+        checkAbort(ctx);
+      } finally {
+        releaseWalkOnly();
+      }
+      start = feetOf(bot);
+      if (!bot.entity.onGround || start.x !== alignCell.x || start.y !== alignCell.y || start.z !== alignCell.z) {
+        throw new SkillBlocked(`未在对齐格 ${cellText(alignCell)} 确认落脚；未开始挖螺旋楼梯`);
+      }
+      run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+      rise = target.y - start.y;
+      vertical = run === 0;
+    }
+  }
   const spiral = call.spiral === true && vertical;
   const kind = spiral ? '螺旋楼梯' : !vertical ? '通道' : rise > 0 ? '塔' : '竖井';
   if (vertical && rise === 0) {

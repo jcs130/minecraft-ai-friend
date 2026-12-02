@@ -189,6 +189,8 @@ export type ResourcePlacementGate = (item: string, intent?: BlueprintPlacementIn
 export type ResourcePlacementPreview = (item: string) => { ok: boolean; reason?: string };
 
 export interface SkillContext {
+  /** A completed, non-exact absolute goto immediately preceding a spiral in this task. */
+  spiralApproach?: { x: number; y: number; z: number } | null;
   /** Same directional-find step across body suspension; never shared with another step. */
   findContinuation?: {
     origin: { x: number; z: number };
