@@ -41,6 +41,35 @@ const finite=(p:Point|undefined):p is Point=>!!p&&[p.x,p.y,p.z].every(Number.isF
 export const observationTransparent=(name:string)=>['air','cave_air','void_air','water','glass','glass_pane'].includes(name)
   ||name.endsWith('_stained_glass')||name.endsWith('_stained_glass_pane');
 const transparent=observationTransparent;
+
+function playerEye(bot: Bot): Point | null {
+  const self = bot.entity as (Bot['entity'] & { eyeHeight?: number }) | undefined;
+  if (!finite(self?.position)) return null;
+  const height = self.eyeHeight;
+  return { x: self.position.x, y: self.position.y + (Number.isFinite(height) ? height! : 1.62), z: self.position.z };
+}
+
+function enclosedEye(block: NonNullable<ReturnType<Bot['blockAt']>>, cell: Point, eye: Point): boolean {
+  if (transparent(block.name) || block.name === 'lava') return false;
+  // Only native collision evidence can extend trusted visibility to the
+  // currently occupied voxel. An empty part of a slab is not eye contact.
+  if (!Array.isArray(block.shapes)) return false;
+  const local = [eye.x - cell.x, eye.y - cell.y, eye.z - cell.z];
+  return block.shapes.some(shape => shape.length === 6 && shape.every(Number.isFinite)
+    && local.every((n, axis) => n > shape[axis]! && n < shape[axis + 3]!));
+}
+
+/** Current eye's occupied opaque voxel only; never inspect neighbors. */
+export function opaqueEyeVoxel(bot: Bot): { cell: Point; name: string } | null {
+  bot = observationSources.get(bot) ?? bot;
+  if (typeof bot.blockAt !== 'function') return null;
+  const eye = playerEye(bot);
+  if (!eye) return null;
+  const cell = { x: Math.floor(eye.x), y: Math.floor(eye.y), z: Math.floor(eye.z) };
+  const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z), false);
+  return block && enclosedEye(block, cell, eye) ? { cell, name: block.name } : null;
+}
+
 function intersects(a:number[],d:number[],shape:number[],cell:number[]):boolean {
   let near=0,far=1-1e-6;
   for(let i=0;i<3;i++){
@@ -134,17 +163,17 @@ export function observedEntity(bot:any,entity:any,cone?:boolean):boolean {
 /** A visible face establishes the block identity; hidden neighboring cells stay unknown. */
 export function observedBlock(bot:any,position:Point):boolean {
   bot=observationSources.get(bot)??bot;
-  const self=bot?.entity;
-  if(!finite(self?.position)||!finite(position)||typeof bot.blockAt!=='function')return false;
+  const eye=bot && playerEye(bot);
+  if(!eye||!finite(position)||typeof bot.blockAt!=='function')return false;
   const cell={x:Math.floor(position.x),y:Math.floor(position.y),z:Math.floor(position.z)};
-  const eye={x:self.position.x,y:self.position.y+(self.eyeHeight??1.62),z:self.position.z};
   const center={x:cell.x+.5,y:cell.y+.5,z:cell.z+.5};
   if(Math.hypot(center.x-eye.x,center.y-eye.y,center.z-eye.z)>entityObservationScope(bot).range)return false;
   const target=bot.blockAt(new Vec3(cell.x,cell.y,cell.z),false);
   if(!target)return false;
   // A solid block enclosing the player's eye (e.g. falling gravel/sand) directly touches the eye;
   // face rays originating inside it self-intersect and would otherwise trap digging.
-  if(Math.floor(eye.x)===cell.x&&Math.floor(eye.y)===cell.y&&Math.floor(eye.z)===cell.z)return true;
+  if(Math.floor(eye.x)===cell.x&&Math.floor(eye.y)===cell.y&&Math.floor(eye.z)===cell.z
+    &&enclosedEye(target,cell,eye))return true;
   const points=transparent(String(target.name))?[center]:[
     {x:cell.x-.001,y:center.y,z:center.z},{x:cell.x+1.001,y:center.y,z:center.z},
     {x:center.x,y:cell.y-.001,z:center.z},{x:center.x,y:cell.y+1.001,z:center.z},
@@ -156,16 +185,20 @@ export function observedBlock(bot:any,position:Point):boolean {
 /** Identify the first solid occluding block between the player's eye and a target cell center. */
 export function firstBlockingBlock(bot:any,position:Point):{cell:Point;name:string}|null {
   bot=observationSources.get(bot)??bot;
-  const self=bot?.entity;
-  if(!finite(self?.position)||!finite(position)||typeof bot.blockAt!=='function')return null;
+  const eye=bot && playerEye(bot);
+  if(!eye||!finite(position)||typeof bot.blockAt!=='function')return null;
   const cell={x:Math.floor(position.x),y:Math.floor(position.y),z:Math.floor(position.z)};
-  const eye={x:self.position.x,y:self.position.y+(self.eyeHeight??1.62),z:self.position.z};
   const center={x:cell.x+.5,y:cell.y+.5,z:cell.z+.5};
   if(Math.hypot(center.x-eye.x,center.y-eye.y,center.z-eye.z)>entityObservationScope(bot).range)return null;
   if(Math.floor(eye.x)===cell.x&&Math.floor(eye.y)===cell.y&&Math.floor(eye.z)===cell.z)return null;
+  const enclosing=opaqueEyeVoxel(bot);
+  if(enclosing)return enclosing;
   const res=scanObservationRay(bot,eye,center);
   if(!res||res.clear||res.reason!=='blocked')return null;
   if(res.cell.x===cell.x&&res.cell.y===cell.y&&res.cell.z===cell.z)return null;
+  // The collision scan's vertical collar can encounter a protruding shape
+  // before another cell's geometry. Never expose a hidden block identity.
+  if(!observedBlock(bot,res.cell))return null;
   return {cell:res.cell,name:res.name};
 }
 

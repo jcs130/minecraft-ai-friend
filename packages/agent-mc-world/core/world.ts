@@ -3260,7 +3260,7 @@ export class MinecraftWorld implements World {
     if (ctx.signal?.aborted) {
       return { text: this.toolLog('mc_visual', args, '[mc_visual 未受理] 本次调用已取消'), failed: true };
     }
-    if ((args.mode === undefined || args.mode === 'first') && args.include_hud !== true) {
+    if (args.mode === undefined || args.mode === 'first') {
       const inside = eyeInsideOpaqueBlock(bot);
       if (inside) {
         return {
@@ -3372,6 +3372,12 @@ export class MinecraftWorld implements World {
     if (!['first', 'third', '3dview'].includes(mode)) throw new Error('Invalid photograph camera mode');
     const invalid = this.visualArgumentFailure({ mode, fov: args.fov });
     if (invalid) throw new Error(invalid.text);
+    const inside = mode === 'first' && eyeInsideOpaqueBlock(bot);
+    if (inside) {
+      throw new Error(
+        `头部正处于实心方块 ${zhName(inside.block)} (${inside.at.join(', ')}) 内；第一人称未拍摄，请先脱困或切换视角。`,
+      );
+    }
     const before = bot.entity.position.clone();
     const frame = await captureMinecraftView({ viewerUrl, mode, fov: args.fov as number | undefined,
       includeHud: false, timeoutMs: 25000, signal });

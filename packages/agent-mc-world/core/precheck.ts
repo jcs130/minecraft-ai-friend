@@ -888,7 +888,7 @@ export function precheckSteps(bot: Bot, steps: SkillCall[], deps: PrecheckDeps):
       && previous?.skill === 'goto' && !previous.exact && !previous.dryRun) {
       out.push({ index: i, note: { level: 'soft', rule: 'tunnel.nearApproach',
         text: '前一步 goto 允许在目标邻域结束，尚未确认螺旋起点的 X/Z 对齐；'
-          + '需要精确起点时可用 exact:true，执行时仍按实际脚格核对，不自动改动这组步骤。' } });
+          + '执行时核对实际脚格。相同目标列、同一高度的安全邻格可步行对齐；需严格站位可用 exact:true。' } });
     }
     const note = precheckStep(bot, current, deps, relativeTunnelAfterMove ? null : projectedStart);
     if (note?.rule === 'use.emptyTarget' && i > 0) continue; // Earlier steps may change hand or cell.

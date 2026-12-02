@@ -157,7 +157,9 @@ describe('temporary path support provenance and bounded cleanup', () => {
     const behind = r.seed('stone', r.at(2, 65));
     installMineflayerFixes(r.bot, { error() {}, info() {}, warn() {}, debug() {} } as never);
     expect(r.bot.canDigBlock(behind)).toBe(true);
-    await expect(r.bot.dig(behind)).rejects.toThrow('被遮挡或未加载');
+    await expect(r.bot.dig(behind)).rejects.toMatchObject({
+      code: 'target-not-visible', message: expect.stringContaining('(1, 65, 0) 的石头遮挡'),
+    });
     expect(r.dug).toEqual([]);
     await r.bot.dig(wall);
     await r.bot.dig(behind);

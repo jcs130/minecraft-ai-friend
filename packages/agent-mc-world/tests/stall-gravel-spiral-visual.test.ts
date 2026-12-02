@@ -1,4 +1,3 @@
-import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import type { Bot } from 'mineflayer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -59,12 +58,19 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
 
       // Eye is at (0.5, 65.62, 0.5) => cell (0, 65, 0) enclosed in gravel
       h.set(0, 65, 0, 'gravel');
+      h.set(1, 65, 0, 'diamond_ore');
       expect(observedBlock(bot, new Vec3(0, 65, 0))).toBe(true);
+      expect(observedBlock(bot, new Vec3(1, 65, 0))).toBe(false);
+      expect(firstBlockingBlock(bot, new Vec3(1, 65, 0))).toEqual({
+        cell: { x: 0, y: 65, z: 0 },
+        name: 'gravel',
+      });
       await expect(bot.dig(bot.blockAt(new Vec3(0, 65, 0))!)).resolves.toBeUndefined();
       expect(rawDigCalled).toBe(1);
 
       // Clear gravel at eye, place a stone wall at (2, 65, 0) occluding target (4, 65, 0)
       h.set(0, 65, 0, 'air');
+      h.set(1, 65, 0, 'air');
       h.set(2, 65, 0, 'stone');
       h.set(4, 65, 0, 'copper_ore');
       expect(observedBlock(bot, new Vec3(4, 65, 0))).toBe(false);
@@ -90,6 +96,11 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
         equip: ReturnType<typeof vi.fn>;
         canDigBlock: () => boolean;
       };
+      const movements = { canDig: true, scafoldingBlocks: [123] };
+      const goto = vi.fn(async (goal: { x: number; y: number; z: number }) => {
+        if (goal.constructor.name === 'GoalNear') return;
+        h.bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
+      });
       // Player starts at (0.5, 64, 0.5); target is (1, 61, 0) (1 block east, going down 3 -> dryRun rejects, runtime aligns!)
       // Clear a simple 2x2 spiral shaft to air above target's descent or let dig clear it.
       // Fill descending spiral shaft layers with dirt so wooden/iron pickaxe type IDs are not needed
@@ -109,6 +120,7 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
         }),
         pathfinder: {
           goal: null,
+          movements,
           isMoving: () => false,
           isMining: () => false,
           stop: () => {},
@@ -117,12 +129,16 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
               h.bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
             }
           },
-          goto: async (goal: { x: number; y: number; z: number }) => {
-            h.bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
-          },
+          goto,
         },
       });
-      const ctx = { aborted: () => false, escape: { active: false }, noLight: true } as SkillContext;
+      const ctx = { aborted: () => false, escape: { active: false }, noLight: true,
+        spiralApproach: { x: 1, y: 64, z: 0 },
+      } as SkillContext;
+
+      await expect(skillTunnel(bot, { skill: 'tunnel', at: [1, 61, 0], spiral: true, dryRun: true }, ctx))
+        .rejects.toThrow(/spiral 是垂直升降用的螺旋楼梯/);
+      expect(goto).not.toHaveBeenCalled();
 
       // 1) Unsafe alignment cell (lava at target foot) must remain blocked without moving
       h.set(1, 64, 0, 'lava');
@@ -135,9 +151,29 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
       await expect(skillTunnel(bot, { skill: 'tunnel', at: [2, 61, 0], spiral: true }, ctx))
         .rejects.toThrow(/spiral 是垂直升降用的螺旋楼梯/);
 
-      // 3) Safe 1-block offset aligns to (1, 64, 0) and digs down to (1, 61, 0)
+      // A failed approach retains its cause and releases the temporary movement settings.
+      goto.mockImplementationOnce(async () => {
+        expect(movements).toEqual({ canDig: false, scafoldingBlocks: [] });
+        throw new Error('alignment failed');
+      });
       await expect(skillTunnel(bot, { skill: 'tunnel', at: [1, 61, 0], spiral: true }, ctx))
-        .resolves.toContain('螺旋楼梯');
+        .rejects.toThrow(/alignment failed/);
+      expect(bot.dig).not.toHaveBeenCalled();
+      expect(movements).toEqual({ canDig: true, scafoldingBlocks: [123] });
+
+      // The public queue carries the completed fuzzy approach into execution.
+      // It starts one block away and is already inside GoalNear's allowed range.
+      goto.mockClear();
+      expect(h.exec.submitDetailed([
+        { skill: 'goto', at: [1, 64, 0] },
+        { skill: 'tunnel', at: [1, 61, 0], spiral: true },
+      ], 'append').accepted).toBe(true);
+      await vi.waitFor(() => expect(h.exec.status().running).toBeNull());
+      const [nearArrival, aligned] = goto.mock.calls;
+      expect(nearArrival?.[0].constructor.name).toBe('GoalNear');
+      expect(aligned?.[0].constructor.name).toBe('GoalBlock');
+      expect(aligned?.[0]).toMatchObject({ x: 1, y: 64, z: 0 });
+      expect(bot.dig).toHaveBeenCalled();
       expect(Math.floor(bot.entity.position.y)).toBe(61);
       expect(Math.floor(bot.entity.position.x)).toBeGreaterThanOrEqual(0);
       expect(Math.floor(bot.entity.position.x)).toBeLessThanOrEqual(2);
@@ -160,7 +196,7 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
 
       const mcVisual = h.world.tools().find(t => t.name === 'mc_visual')!;
       const res = await mcVisual.handler(
-        { mode: 'first', force_image: true, background: false },
+        { mode: 'first', force_image: true, include_hud: true, background: false },
         { role: 'test', log: h.host.log },
       );
       expect(res.failed).not.toBe(true);
@@ -169,9 +205,28 @@ describe('PR 1 stall fixes: gravel self-occlusion, spiral 1-block align, and ins
         visualPreflight: { captureSkipped: true, reason: 'eye-inside-opaque-block', block: 'gravel' },
       });
 
+      const photoWorld = h.world as unknown as { capturePhoto(args: { mode: string }, signal: AbortSignal): Promise<unknown> };
+      await expect(photoWorld.capturePhoto({ mode: 'first' }, new AbortController().signal))
+        .rejects.toThrow(/第一人称未拍摄/);
+
       // Transparent glass at eye does NOT trigger inside-opaque-block skip
       h.set(0, 65, 0, 'glass');
       expect(eyeInsideOpaqueBlock(h.bot as unknown as Bot)).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('checks the shape containing the eye and uses the standing height if eyeHeight is unavailable', () => {
+    const h = methodHarness('1.21.11');
+    h.bot.physicsEnabled = false;
+    try {
+      const bot = h.bot as unknown as Bot;
+      h.set(0, 65, 0, 'stone_slab');
+      h.bot.entity.eyeHeight = Number.NaN;
+      expect(eyeInsideOpaqueBlock(bot)).toBeNull();
+      h.bot.entity.eyeHeight = 1.25;
+      expect(eyeInsideOpaqueBlock(bot)).toMatchObject({ block: 'stone_slab', at: [0, 65, 0] });
     } finally {
       h.close();
     }
