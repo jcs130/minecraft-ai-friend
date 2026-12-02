@@ -267,7 +267,11 @@ final class NativeMaidBodyActions {
                 case "speak"->{
                     plugin.publishNativeSpeech(maid,request,value);
                     Set<UUID> audience=new HashSet<>();for(var player:maid.getBukkitEntity().getLocation().getNearbyPlayers(16))if(player.canSee(maid.getBukkitEntity())){player.sendMessage(net.kyori.adventure.text.Component.text("<"+maid.getName().getString()+"> "+value));audience.add(player.getUniqueId());}
-                    if(!plugin.presentPublicSpeech(maid,request,value,audience.size()))maid.getChatBubbleManager().addTextChatBubble(value);
+                    if(!plugin.presentPublicSpeech(maid,request,value,audience.size())) {
+                        // The audience already received text. Keep the fallback bubble visual only.
+                        maid.getChatBubbleManager().addChatBubble(com.github.tartaricacid.touhoulittlemaid.entity.chatbubble.implement.TextChatBubbleData.type2(
+                                net.minecraft.network.chat.Component.literal(value)));
+                    }
                     plugin.speakPublicReply(maid,request,value,audience);
                     observed.addProperty("deliveredPlayers",audience.size());observed.add("voice",plugin.nativeSpeechState(maid));observed.addProperty("hearingVerified",false);
                 }
