@@ -12,7 +12,7 @@ from agent_mc_harness.models import ActionReceipt, BodyAction
 from test_server_npc import role
 
 
-@pytest.mark.parametrize("outcome", ["completed", "unknown"])
+@pytest.mark.parametrize("outcome", ["completed", "unknown", "release_error", "publish_deferred"])
 def test_shutdown_publishes_final_actor_and_original_receipt_state(tmp_path, monkeypatch, run, outcome):
     body = uuid4()
     resident = role(id="resident", body_kind="maid", character_id=body, body_id=body,
@@ -42,17 +42,34 @@ def test_shutdown_publishes_final_actor_and_original_receipt_state(tmp_path, mon
         original_publish = npc_service.StatusFile.publish
         stale_samples = []
         journals = []
+        bridge_calls = []
+        lease_held = False
+
+        async def maid_request(bridge, operation, **kwargs):
+            nonlocal lease_held
+            bridge_calls.append(operation)
+            if operation == "bind":
+                lease_held = True
+                return {"generation": "original-maid-lease", "tools": [
+                    {"name": "mc_maids", "inputSchema": {"properties": {
+                        "action": {"enum": ["list", "context", "receipt"]},
+                    }}},
+                ]}
+            assert operation == "release" and lease_held
+            raise OSError("original lease release unconfirmed")
 
         async def actor(host):
             journals.append(host.journal)
-            # Real body teardown below is local because this synthetic actor never opened its bridge.
+            if outcome == "release_error":
+                await host.body.bridge.open()
             host.body._set_state("ready", "synthetic actor running")
             host.journal.begin(str(body), BodyAction(verb="move", request_id=request))
             asyncio.current_task().add_done_callback(lambda task: actor_done.set())
             started.set()
             await finish.wait()
+            status = "unknown" if outcome == "unknown" else "completed"
             host.journal.settle(str(body), ActionReceipt(
-                request_id=request, verb="move", status=outcome, terminal=outcome == "completed",
+                request_id=request, verb="move", status=status, terminal=status == "completed",
             ))
 
         def publish(status_file, sample):
@@ -60,33 +77,51 @@ def test_shutdown_publishes_final_actor_and_original_receipt_state(tmp_path, mon
                 stale_samples.append(sample["roles"][0]["unknownRequests"])
                 loop.call_soon_threadsafe(finish.set)
                 assert actor_done.wait(5), "the original actor must finish inside the publication"
+            elif sample["pausing"] and outcome == "publish_deferred":
+                return False
             return original_publish(status_file, sample)
 
         monkeypatch.setattr(npc_service.NpcHost, "run", actor)
         monkeypatch.setattr(npc_service.StatusFile, "publish", publish)
+        monkeypatch.setattr(npc_service.NativeMaidBridge, "_request", maid_request)
         service = asyncio.create_task(npc_service.serve(config))
         try:
             await asyncio.wait_for(started.wait(), 5)
             pause.touch()
-            await asyncio.wait_for(service, 10)
+            if outcome in {"release_error", "publish_deferred"}:
+                with pytest.raises(RuntimeError, match="resident_shutdown_unconfirmed"):
+                    await asyncio.wait_for(service, 10)
+            else:
+                await asyncio.wait_for(service, 10)
         finally:
             service.cancel()
             await asyncio.gather(service, return_exceptions=True)
 
         assert stale_samples == [1]
-        assert journals[0].closed
         final = json.loads((state / "health.json").read_text(encoding="utf-8"))
         assert final["pausing"] is True
         row = final["roles"][0]
+        assert journals[0].closed is (outcome != "release_error")
+        if outcome == "publish_deferred":
+            assert row["running"] is True and final.get("shutdownComplete") is not True
+            return
         assert row["bodyId"] == str(body) and row["running"] is False
-        assert row["health"]["lifecycle"] == "destroyed" and row["health"]["connected"] is False
+        assert final["shutdownComplete"] is (outcome != "release_error")
+        assert row["cleanupComplete"] is (outcome != "release_error")
+        if outcome == "release_error":
+            assert lease_held and bridge_calls == ["bind", "release"]
+            assert row["health"]["lifecycle"] == "error" and row["controlMode"] == "close_failed"
+            journals[0].close()
+        else:
+            assert row["health"]["lifecycle"] == "destroyed" and row["health"]["connected"] is False
         assert row["unknownRequests"] == (1 if outcome == "unknown" else 0)
         database = (state / resident.id / "actions.sqlite3").as_uri()
         with closing(sqlite3.connect(database + "?mode=ro", uri=True)) as journal:
             persisted = journal.execute("SELECT id, receipt FROM dispatch").fetchall()
         assert len(persisted) == 1 and persisted[0][0] == request
         receipt = ActionReceipt.model_validate_json(persisted[0][1])
-        assert receipt.status == outcome and receipt.retry_allowed is False
+        assert receipt.status == ("unknown" if outcome == "unknown" else "completed")
+        assert receipt.retry_allowed is False
 
     run(scenario())
 

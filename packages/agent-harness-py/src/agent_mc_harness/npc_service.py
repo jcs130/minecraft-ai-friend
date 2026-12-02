@@ -97,11 +97,13 @@ class ResidentRun:
         body_id = str(host.role.body_id)
         journal = None if host.journal.closed else host.journal
         unknown = host.closed_unknown_requests if journal is None else len(journal.unresolved(body_id))
+        health = host.body.health()
+        cleaned = self.host_closed and journal is None and health.lifecycle == "destroyed" and not health.connected
         row = {"id": host.role.id, "characterId": str(host.role.character_id),
                "bodyKind": host.role.body_kind, "bodyId": body_id,
                "model": host.role.model, "provider": host.role.provider, "running": not task.done(), "error": error,
-               "health": host.body.health().model_dump(mode="json"), "route": host.planner.last_route,
-               "memory": host.memory.status, "unknownRequests": unknown,
+               "health": health.model_dump(mode="json"), "route": host.planner.last_route,
+               "memory": host.memory.status, "unknownRequests": unknown, "cleanupComplete": cleaned,
                "lastTransfer": host.companions.last_transfer if host.companions else None,
                "autonomy": host.autonomy_status(),
                "intents": [intent_health(intent, journal, body_id) for intent in list(host.runtime.intents.values())[-8:]]}
@@ -640,12 +642,6 @@ async def serve(path: Path):
         for resident, result in zip(residents.values(), results, strict=True):
             if isinstance(result, BaseException):
                 print(f"NPC {resident.host.role.id} close failed: {type(result).__name__}", flush=True)
-        if shutdown_status is not None:
-            # Actors may finish while the previous snapshot is being written. Capture the
-            # final task, body and journal state after teardown, before the service lock is released.
-            shutdown_status["roles"] = [role_status(resident, handoff(resident.host.role))
-                                        for resident in residents.values()]
-            await asyncio.to_thread(health_file.publish, shutdown_status)
         if association_tasks:
             await asyncio.gather(*association_tasks.values(), return_exceptions=True)
         await associations.close()
@@ -661,7 +657,17 @@ async def serve(path: Path):
             await guide_portal.aclose()
         if registry:
             registry.db.close()
-        lock.close()
+        try:
+            if shutdown_status is not None:
+                # Actors may finish while the previous snapshot is being written.
+                # Publish actual teardown before allowing another service to start.
+                rows = [role_status(resident, handoff(resident.host.role)) for resident in residents.values()]
+                complete = all(not row["running"] and row["cleanupComplete"] for row in rows)
+                shutdown_status.update(roles=rows, shutdownComplete=complete)
+                if not await asyncio.to_thread(health_file.publish, shutdown_status) or not complete:
+                    raise RuntimeError("resident_shutdown_unconfirmed")
+        finally:
+            lock.close()
 
 
 def main():

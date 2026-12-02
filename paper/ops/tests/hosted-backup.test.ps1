@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../hosted-backup.ps1')
+$readDrainedShared = ${function:Get-HostedBackupShared}
 $managerAst = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot '../manage-server.ps1'), [ref]$null, [ref]$null)
 foreach ($name in @('Backup-Server','Invoke-ManagedBackup')) {
@@ -27,7 +28,7 @@ foreach ($var in @('pausedFile','pendingRuntimeRelocation','pendingAgentFriendDe
     Set-Variable -Name $var -Value (Join-Path $work $var)
 }
 $role = 'e08d2663-f76f-4c39-8b02-c02e87a29db3'
-$profile = @{controllerPort=17788; seat='fixture-seat'; supervisor='fixture-supervisor'; sharedHealth='fixture-shared'; sharedHold=(Join-Path $work 'hold')}
+$profile = @{controllerPort=17788; roleId='kirito'; seat='fixture-seat'; supervisor='fixture-supervisor'; sharedHealth='fixture-shared'; sharedHold=(Join-Path $work 'hold')}
 $intentFile = Join-Path $opsDir 'hosted-backup-intent.json'
 $flowFile = Join-Path $opsDir 'maintenance-flow.lock'
 [IO.File]::WriteAllBytes($flowFile,[byte[]]@(1))
@@ -52,8 +53,8 @@ function Reset-Case {
 function Read-HostedBackupJson($Path) {
     switch ($Path) {
         'fixture-seat' { @{bodyId=$role} }
-        'fixture-supervisor' { @{children=@{npc=@{pid=5004}}} }
-        'fixture-shared' { @{pid=5005} }
+        'fixture-supervisor' { if ($script:drainedSupervisor) { $script:drainedSupervisor } else { @{children=@{npc=@{pid=5004}}} } }
+        'fixture-shared' { if ($script:drainedShared) { $script:drainedShared } else { @{pid=5005} } }
         default { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
     }
 }
@@ -203,7 +204,31 @@ try {
     & $entries['ScheduledBackup']
     Assert (($script:calls -join ',') -ceq 'pause,result:original-request,resume' -and -not $script:paused -and
         (Read-HostedBackupJson $intentFile).phase -ceq 'aborted') 'A challenge starting during drain must release the original writer and avoid game shutdown'
-    Write-Output 'Hosted backup: fourteen lifecycle cases passed'
+    $deadWrapper, $deadWorker = 2147483011, 2147483012
+    $drain = @{Profile=$profile;Body=$role;SharedWrapper=$deadWrapper;SharedService=$deadWorker}
+    $script:drainedSupervisor = @{
+        time=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();maintenance=$true
+        children=@{npc=@{pid=$deadWrapper;running=$false}}
+    }
+    $kiritoRow = @{id='kirito';bodyId=$role;running=$false;cleanupComplete=$true;unknownRequests=0
+        health=@{connected=$false;lifecycle='destroyed'}}
+    $maidRow = @{id='maid';running=$false;cleanupComplete=$true;unknownRequests=0
+        health=@{connected=$false;lifecycle='destroyed'}}
+    $script:drainedShared = @{pid=$deadWorker;pausing=$true;shutdownComplete=$true;roles=@($kiritoRow,$maidRow)}
+    Assert (& $readDrainedShared $drain -Drained) 'Verified local teardown of every original body should allow the drain'
+    $script:drainedShared.Remove('shutdownComplete')
+    Assert (-not (& $readDrainedShared $drain -Drained)) 'A dying service without a final marker must not allow a backup'
+    $script:drainedShared.shutdownComplete = 'true'
+    Assert (-not (& $readDrainedShared $drain -Drained)) 'A malformed marker must not allow a backup'
+    $script:drainedShared.shutdownComplete = $true
+    $maidRow.cleanupComplete = $false
+    $maidRow.health.lifecycle = 'error'
+    Assert (-not (& $readDrainedShared $drain -Drained)) 'A body retaining its lease blocks backup even when its queue is empty'
+    $maidRow.cleanupComplete = $true
+    $maidRow.health.lifecycle = 'destroyed'
+    $maidRow.unknownRequests = 1
+    Assert (-not (& $readDrainedShared $drain -Drained)) 'A closed body with a nonterminal original request still blocks backup'
+    Write-Output 'Hosted backup lifecycle and five final snapshot checks passed'
 } finally {
     [IO.File]::Delete($profile.sharedHold)
     [IO.File]::Delete($pausedFile)
