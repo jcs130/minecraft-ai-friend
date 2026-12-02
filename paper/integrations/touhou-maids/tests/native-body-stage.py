@@ -20,6 +20,7 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--fixture',type=Path,required=True)
 parser.add_argument('--output',type=Path,required=True)
 parser.add_argument('--expiry-only',action='store_true')
+parser.add_argument('--hosted-respawn-ring',action='store_true',help='Check pending offline respawn beside water on the synthetic hosted-respawn map')
 parser.add_argument('--rendezvous-players',type=Path,help='Online synthetic Mineflayer UUIDs for the non-owner follow test (MaidOwnerQA, MaidSocialOne, MaidSocialTwo)')
 args=parser.parse_args()
 fixture=json.loads(args.fixture.read_bytes());lab=Path(fixture['lab'])
@@ -87,7 +88,51 @@ def settle(request):
         if receipt['status'] not in ['running','accepted'] or time.monotonic()>until:return receipt
         time.sleep(.15)
 try:
-    if args.rendezvous_players:
+    if args.hosted_respawn_ring:
+        assert props['level-name']=='synthetic_qa_autonomy_20261123'
+        assert fixture['maidId']=='10000000-0000-0000-0000-000000000011'
+        maid=fixture['maidId']
+        def field(key):
+            return command(f'minecraft:data get entity {maid} {key}')
+        def place(y,prior_no_ai=False):
+            command(f'minecraft:tp {maid} 201.5 {y} 93.5')
+            event=str(uuid.uuid4())
+            flags='1b' if prior_no_ai else '0b'
+            command(f'minecraft:data merge entity {maid} {{NoAI:1b,NoGravity:1b,Invulnerable:1b,Health:1.0f,'
+                    'NeoForgeData:{qiandengji_companion_respawn:{readyAt:1L,invulnerable:0b,'
+                    f'noAI:{flags},eventId:"{event}"}}}}}}')
+            return event
+        def pending(event):
+            return event in field('NeoForgeData.qiandengji_companion_respawn')
+        def wait_for_recovery(event):
+            end=time.monotonic()+4
+            while pending(event) and time.monotonic()<end:
+                time.sleep(.25)
+            return not pending(event)
+        command('minecraft:forceload add 201 93')
+        time.sleep(1)
+        owner_values=struct.unpack('>4i',uuid.UUID(fixture['ownerId']).bytes)
+        check('original_offline_hosted_maid_loaded',', '.join(str(value) for value in owner_values) in field('Owner'))
+        check('no_player_online_for_hosted_recovery',json.loads(command('companiontest player-count'))['onlinePlayers']==0)
+        command('minecraft:fill 198 80 90 204 86 96 minecraft:stone')
+        command('minecraft:fill 201 81 93 201 86 93 minecraft:water')
+        command('minecraft:setblock 203 82 94 minecraft:tuff')
+        command('minecraft:fill 203 83 94 203 86 94 minecraft:air')
+        command(f'minecraft:data merge entity {maid} {{HandItems:[{{id:"minecraft:stick",count:2}},{{}}]}}')
+        owner,items=field('Owner'),field('HandItems')
+        episode=place(81)
+        check('same_chunk_bank_at_radius_two_recovers_original',wait_for_recovery(episode),position=field('Pos'))
+        check('recovery_uses_only_dry_two_block_landing','203.5d, 83.0d, 94.5d' in field('Pos'))
+        check('recovery_restores_pre_episode_ai_and_keeps_owner_equipment',
+            '1b' not in field('NoAI') and owner==field('Owner') and items==field('HandItems'))
+        logged=(lab/'logs/latest.log').read_text(encoding='utf-8',errors='replace').splitlines()
+        check('bank_recovery_reports_same_episode_once',sum(episode in row and 'Companion respawn completed:' in row for row in logged)==1)
+        episode=place(81,prior_no_ai=True)
+        check('existing_operator_no_ai_is_restored',wait_for_recovery(episode) and '1b' in field('NoAI'))
+        episode=place(150)
+        time.sleep(1.5)
+        check('absent_ground_preserves_episode_and_protection',pending(episode) and '1b' in field('NoAI') and '1b' in field('Invulnerable'))
+    elif args.rendezvous_players:
         from rendezvous_stage import verify
         verify(fixture,json.loads(args.rendezvous_players.read_bytes()),c,command,check)
     elif args.expiry_only:
