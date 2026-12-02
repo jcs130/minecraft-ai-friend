@@ -76,7 +76,7 @@ class NearTravelTest(unittest.IsolatedAsyncioTestCase):
         class Body:
             async def act(_, query):
                 self.assertEqual(query.args["line"], f"/mycli goto result {original_id} --json")
-                return evidence(query, "MC_TRAVEL_REQUEST", {"requestId": original_id, "target": "arena",
+                return evidence(query, "MC_TRAVEL_REQUEST", {"schemaVersion": 1, "requestId": original_id, "target": "arena",
                                 "status": "arrived", "terminal": True, "reason": "ok",
                                 "arrival": {"dimension": "minecraft:overworld", "x": 3, "y": 80, "z": 0}})
 
