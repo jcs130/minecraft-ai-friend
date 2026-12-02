@@ -195,6 +195,14 @@ export class Reflexes {
     this.timer = setInterval(() => this.tick(), REFLEX_TICK_MS);
   }
 
+  /** Synchronously apply updated reflex policy switches, releasing held bodies/queues immediately when turned off. */
+  syncPolicy(): void {
+    const bot = this.opts.getBot();
+    if (!bot?.entity) return;
+    if (!this.drownRescueEnabled()) this.endDrown(bot);
+    if (!this.opts.antiLava()) this.endLavaEscape(bot, false);
+  }
+
   /** Called only after an external queue hold is installed, so releasing old reflex holds cannot resume work. */
   inhibit(): void {
     const environment = this.environmentHold, fall = this.fall?.hold;
@@ -1701,7 +1709,7 @@ export class Reflexes {
         const names = Object.values(terrain).map(name => name ? zhName(name) : '未加载');
         this.opts.report({
           kind: 'reflex',
-          text: `[反射] 水中受阻于 ${cellText(at)}：三次未找到可达的换气点或岸。下、上、北、东、南、西分别为 ${names.join('、')}。维持上浮，降低重复寻路频率。`,
+          text: `[反射] 水中受阻于 ${cellText(at)}：三次未找到可达的换气点或岸。下、上、北、东、南、西分别为 ${names.join('、')}。维持上浮，降低重复寻路频率。如需自行挖顶/搭块/传送脱困，可用 mc_policy {"emergencyDrown":"off"} 主动解除防溺水接管，脱困后再设回 "default"。`,
           environmentBlock: { reason: 'no-water-exit', at, dimension, oxygen: this.oxygenTrusted && Number.isFinite(bot.oxygenLevel) ? oxygen : null,
             radius, verticalRange: up, terrain },
         });

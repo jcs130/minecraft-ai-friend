@@ -779,7 +779,12 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           // is a checkpoint; the requested destination remains the goal.
           const plan = await planSwim(bot, water.at, undefined, ctx.aborted, water);
           checkAbort(ctx);
-          if (plan.complete || water.submerged) {
+          const dryExitFallback = water.seekBank && !plan.complete && (
+            ctx.policy?.get().emergencyDrown === 'off'
+            || (['oxygen_unknown', 'low_oxygen', 'no_route'].includes(plan.reason ?? '')
+              && bot.entity.position.distanceTo(new Vec3(at.x + 0.5, at.y, at.z + 0.5)) <= 8)
+          );
+          if (plan.complete || (water.submerged && !dryExitFallback)) {
             await skillSwim(bot, { ...water, maxDurationMs: water.seekBank ? 18_000 : 45_000 }, ctx, plan);
             const actual = feetOf(bot);
             waterNote = water.seekBank ? `先从水里游到 ${cellText(actual)} 并站稳` : `水路推进至 ${cellText(actual)}`;
