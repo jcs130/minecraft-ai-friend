@@ -18,7 +18,7 @@ from backpack import backpack_intent, make_backpack, project_backpack, read_back
 from gameplay import command_display, gameplay_receipt, make_action
 from goal_attempts import GoalAttempts, command_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
-from tracked_travel import project_travel, read_travel, tracked_command, travel_target
+from tracked_travel import project_travel, read_travel, skipped_travel, tracked_command, travel_target
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody
 from recovery import Control
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
@@ -140,7 +140,20 @@ async def serve(file):
 
     def receipt_view(action, receipt):
         view = receipt if isinstance(receipt, dict) else receipt.model_dump(mode="json")
+        data = view.get("data")
+        if isinstance(data, dict) and data.get("kind") == "tracked_travel_gate":
+            return {**view, "reason": data["reason"], "dispatch_skipped": True,
+                    "previous_request_id": data["previousRequestId"], "next_safe_read": data["nextSafeRead"],
+                    "next_safe_args": data["nextSafeArgs"]}
         return project_voice_receipt(view) if action.name == "svc" else command_display(action, view)
+
+    def settle_travel(receipt):
+        # The result tool and duplicate-goal reconciliation may finish out of order.
+        latest = journal.receipt(body_id, receipt.request_id)
+        if latest and latest.terminal and latest.status != "unknown":
+            return latest
+        journal.settle(body_id, receipt)
+        return receipt
 
     async def forward():
         while True:
@@ -225,7 +238,8 @@ async def serve(file):
             with in_flight():
                 if travel_target(action) is not None:
                     result = await read_travel(body, body_id, action)
-                elif backpack_intent(action) is not None:
+                    return receipt_view(action, settle_travel(result))
+                if backpack_intent(action) is not None:
                     body.restore_request(action)
                     result = await read_backpack(body, body_id, action)
                 else:
@@ -282,10 +296,21 @@ async def serve(file):
             if duplicate is not None:
                 original_id, receipt, reason, retry_after_ms = duplicate
                 original_action = saved_action(original_id)
-                if target and retry_after_ms is None and control.state() == "ready" and not actions_in_flight and not skills.busy:
-                    with in_flight():
-                        receipt = await read_travel(body, body_id, original_action)
-                    journal.settle(body_id, receipt)
+                if target:
+                    skipped = skipped_travel(action, original_id, receipt, retry_after_ms)
+                    attempts.record_travel_skip(action, skipped)
+                    if (retry_after_ms is None and original_action is not None
+                            and control.state() == "ready" and not actions_in_flight and not skills.busy):
+                        try:
+                            with in_flight():
+                                recovered = await read_travel(body, body_id, original_action)
+                        except Exception:
+                            # The refusal is durable, so a dropped read cannot turn its ID into a future write.
+                            return receipt_view(action, skipped)
+                        recovered = settle_travel(recovered)
+                        skipped = skipped_travel(action, original_id, recovered, retry_after_ms)
+                        journal.settle(body_id, skipped)
+                    return receipt_view(action, skipped)
                 previous = receipt_view(original_action, receipt) if receipt else {
                     "request_id": original_id, "status": "unknown", "terminal": False,
                 }
@@ -321,7 +346,8 @@ async def serve(file):
                 await skills.stop()
             if target:
                 result = project_travel(body_id, action, await body.act(tracked_command(body_id, action)))
-            elif backpack_intent(action) is not None:
+                return receipt_view(action, settle_travel(result))
+            if backpack_intent(action) is not None:
                 result = project_backpack(body_id, action, await body.act(action))
             else:
                 result = gameplay_receipt(action, await body.act(action))

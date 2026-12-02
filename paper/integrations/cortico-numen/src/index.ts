@@ -270,7 +270,7 @@ class NumenWorld implements World {
             request_id: details.request_id, conversationId: details.conversation_id, retry_allowed: false,
           })};
         }
-        const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired'].includes(String(result.status));
+        const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired', 'blocked_by_safety'].includes(String(result.status));
         return {text: JSON.stringify(result), ...(failed ? {failed: true as const} : {})};
       },
     }));
