@@ -225,7 +225,6 @@ async function tryPlaceIntoCell(
   };
   const guidance = planBlockPlacement(targetState);
   const faces = orderedPlacementFaces(guidance, face);
-  const placementStyle = guidance ? { half: guidance.half, lookYaw: guidance.lookYaw } : null;
   // 潜行着放:mineflayer 的 _genericPlace 从不告诉服务端"我按着 shift"(它源码里那行
   // `// TODO: tell the server that we are sneaking while doing this` 还在)。不潜行时
   // 右键交互方块,服务端执行的是打开它而不是放方块——参照是门/箱子/工作台/熔炉时,
@@ -240,7 +239,7 @@ async function tryPlaceIntoCell(
       const ref = usableReference(bot, cell, f);
       if (!ref) continue;
       try {
-        await withPlacementStyle(placementStyle, () => placeWithDispatch(bot, ref, f, onSent));
+        await withPlacementStyle(guidance, () => placeWithDispatch(bot, ref, f, onSent));
         attempted = true;
       } catch (error) {
         if (error instanceof Aborted) throw error;

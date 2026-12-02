@@ -1,6 +1,6 @@
 /**
  * 蓝图受理、施工中间表示（IR）编译、世界核验、材料统计与进度计算。
- * 体量按 Palette 编码长度计；普通放置核验方块类型并报告属性差异，功能动作核验指定属性。
+ * 体量按 Palette 编码长度计；直接放置核验可控制的几何状态，功能动作核验指定属性。
  * 自底向上逐层编译，层内按行扫描，合并与 stopAfter 均不跨层。
  */
 
@@ -17,6 +17,7 @@ import {
   type SizeXYZ,
   type VoxelMetrics,
 } from './blueprint.ts';
+import { placementGeometryMatches } from './block-orientation.ts';
 import {
   BLUEPRINT_TOOL_FAMILIES,
   blueprintNeedsTilledSoil,
@@ -538,6 +539,11 @@ export interface BlueprintDiff {
 export function blueprintStepStateMatches(step: BlueprintStep, actual: string): boolean {
   const normalized = normalizeBlockName(actual);
   if (blockIdOf(normalized) !== blockIdOf(step.state)) return false;
+  if (step.method.kind === 'place' && !placementGeometryMatches(step.state, normalized)) return false;
+  return blueprintFunctionalStateMatches(step, normalized);
+}
+
+function blueprintFunctionalStateMatches(step: BlueprintStep, normalized: string): boolean {
   const required = step.method.kind === 'place' ? step.method.postUse : step.method.verify;
   if (!required) return true;
   const properties = normalized.includes('[')
@@ -555,7 +561,7 @@ interface DiffOptions {
   sampleLimit?: number;
 }
 
-/** 普通方块按类型核验；功能动作另外核验指定属性。 */
+/** 现场回读同时区分放置几何差错和可原地纠正的功能属性。 */
 export function diffBlueprint(
   blueprint: NormalizedBlueprint,
   plan: BlueprintPlan,
@@ -603,12 +609,17 @@ export function diffBlueprint(
             unknown++; stepDone = false; needed?.push(local); continue;
           }
           const actual = normalizeBlockName(raw);
-          if (blockIdOf(actual) !== expectId) needed?.push(local);
-          if (blueprintStepStateMatches(step, actual)) { matched++; continue; }
+          const actualId = blockIdOf(actual);
+          const wrongGeometry = step.method.kind === 'place' && actualId === expectId
+            && !placementGeometryMatches(step.state, actual);
+          if (actualId !== expectId || wrongGeometry) needed?.push(local);
+          if (actualId === expectId && !wrongGeometry && blueprintFunctionalStateMatches(step, actual)) {
+            matched++; continue;
+          }
           stepDone = false;
           missing++;
-          const actualId = blockIdOf(actual);
-          if (actualId !== expectId && !isAirState(actual) && !baseIds.has(actualId)) {
+          if (wrongGeometry) note(local, pos, step.state, actual, 'wrong-block');
+          else if (actualId !== expectId && !isAirState(actual) && !baseIds.has(actualId)) {
             note(local, pos, expectId, actualId, 'wrong-block');
           }
         }
@@ -628,9 +639,10 @@ export function diffBlueprint(
     }
     const actual = normalizeBlockName(raw);
     const expectId = blockIdOf(check.state);
-    if (blockIdOf(actual) === expectId) continue;
+    if (placementGeometryMatches(check.state, actual)) continue;
     done.delete(check.mainStep);
-    if (!isAirState(actual)) note(check.pos, pos, expectId, blockIdOf(actual), 'wrong-block');
+    if (blockIdOf(actual) === expectId) note(check.pos, pos, check.state, actual, 'wrong-block');
+    else if (!isAirState(actual)) note(check.pos, pos, expectId, blockIdOf(actual), 'wrong-block');
   }
 
   if (checkAir) {

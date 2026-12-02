@@ -23,6 +23,7 @@ import { PLACE_MISS_TTL_MS } from './pathfinder-perf.ts';
 import { clearPathSupportMiss, recordPathSupportMiss } from './path-support-backoff.ts';
 import { installPlacementMissState, PlacementRetryDeferred } from './placement-miss-state.ts';
 import { hitboxBlocks, materialCollides } from './placement.ts';
+import type { PlacementGuidance } from './block-orientation.ts';
 import { ShowPacer, currentShowPacer, withShowPacer, type ShowTempo } from './show.ts';
 import { dropOwnedGoal } from './executor.ts';
 import { SkillBlocked, type SkillContext } from './skill-context.ts';
@@ -75,10 +76,7 @@ export const WALL_GAP = 1e-5;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export interface PlacementStyle {
-  half?: 'top' | 'bottom';
-  lookYaw?: number;
-}
+export type PlacementStyle = Omit<PlacementGuidance, 'preferredFaces'>;
 
 const placementStyleStorage = new AsyncLocalStorage<PlacementStyle>();
 
@@ -87,7 +85,7 @@ export async function withPlacementStyle<T>(
   style: PlacementStyle | null | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!style || (style.half === undefined && style.lookYaw === undefined)) return fn();
+  if (!style || (style.half === undefined && style.lookYaw === undefined && style.cursor === undefined)) return fn();
   return placementStyleStorage.run(style, fn);
 }
 
@@ -1070,12 +1068,13 @@ async function placeOnce(
     armTemporaryScaffoldPlacement(bot, dest, want);
     looked = true;
   } else if (style?.lookYaw !== undefined && typeof bot.look === 'function') {
-    await bot.look(style.lookYaw, 0, true);
+    await bot.look(style.lookYaw, style.lookPitch ?? 0, true);
     looked = true;
   }
   await bot._genericPlace(referenceBlock, faceVector, {
     swingArm: 'right',
     ...(style?.half ? { half: style.half } : {}),
+    ...(style?.cursor ? { delta: { x: style.cursor[0], y: style.cursor[1], z: style.cursor[2] } } : {}),
     ...(looked ? { forceLook: 'ignore' } : {}),
   });
   return waitBlockChanged(bot, dest, before, placeConfirmMs(bot), want);

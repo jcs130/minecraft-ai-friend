@@ -10,16 +10,25 @@ import {
 
 export const MAX_DSL_VOLUME = 4096;
 export const MAX_DSL_OPS = 256;
+export const MAX_DSL_BLEND = 16;
 
-interface BlendEntry {
-  block: string;
-  weight: number;
-}
+const OP_FIELDS = {
+  set: ['at', 'block'],
+  fill: ['from', 'to', 'block', 'blend'],
+  walls: ['from', 'to', 'block', 'blend', 'corners'],
+  frame: ['from', 'to', 'pillar', 'beam_x', 'beam_z'],
+  gable_roof: ['from', 'to', 'axis', 'stair', 'trim_stair', 'slab', 'gable_fill'],
+  hip_roof: ['from', 'to', 'stair', 'slab'],
+  window: ['at', 'facing', 'width', 'height', 'pane', 'sill', 'shutter'],
+  door: ['at', 'facing', 'block', 'hinge', 'clear_front_back'],
+  staircase: ['from', 'facing', 'height', 'block', 'support', 'clear_headroom'],
+} satisfies Record<string, readonly string[]>;
+export const BLUEPRINT_OP_NAMES = Object.keys(OP_FIELDS);
 
 type XYZ = [number, number, number];
 
 function isIntTuple3(v: unknown, path: string): XYZ | string {
-  if (!Array.isArray(v) || v.length !== 3 || !v.every(n => Number.isSafeInteger(n))) {
+  if (!Array.isArray(v) || v.length !== 3 || ![v[0], v[1], v[2]].every(Number.isSafeInteger)) {
     return `${path} 必须是 3 个整数 [x,y,z]`;
   }
   return v as XYZ;
@@ -29,10 +38,12 @@ function isCardinalDir(v: unknown): v is Cardinal {
   return v === 'north' || v === 'south' || v === 'west' || v === 'east';
 }
 
-function normalizeState(raw: string, path: string): { ok: true; value: string } | { ok: false; error: string } {
-  if (typeof raw !== 'string' || !raw.trim()) return { ok: false, error: `${path} 方块状态不能为空` };
+function normalizeState(raw: unknown, path: string): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string' || raw.length > 512 || !raw.trim()) {
+    return { ok: false, error: `${path} 需要 1..512 字符的方块状态字符串` };
+  }
   const trimmed = raw.trim();
-  const prefixed = trimmed.includes(':') ? trimmed : `minecraft:${trimmed}`;
+  const prefixed = trimmed.split('[', 1)[0]!.includes(':') ? trimmed : `minecraft:${trimmed}`;
   try {
     return { ok: true, value: canonicalizeBlockState(prefixed, path) };
   } catch (err) {
@@ -55,20 +66,30 @@ function isAxisBlock(state: string): boolean {
     || id === 'hay_block' || id === 'chain' || id === 'deepslate' || id === 'purpur_pillar';
 }
 
-function parseBlend(raw: unknown, path: string): { ok: true; entries: Array<{ state: string; weight: number }> } | { ok: false; error: string } {
-  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, error: `${path} 必须是非空数组` };
+function parseBlend(raw: unknown, path: string):
+  { ok: true; entries: Array<{ state: string; weight: number }>; total: number } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_DSL_BLEND) {
+    return { ok: false, error: `${path} 必须是 1..${MAX_DSL_BLEND} 个材料的数组` };
+  }
   const out: Array<{ state: string; weight: number }> = [];
+  let total = 0;
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i] as Record<string, unknown> | undefined;
-    if (!item || typeof item !== 'object') return { ok: false, error: `${path}[${i}] 必须是对象` };
-    if (typeof item.block !== 'string') return { ok: false, error: `${path}[${i}].block 必须是字符串` };
-    const weight = Number(item.weight ?? 1);
-    if (!Number.isFinite(weight) || weight <= 0) return { ok: false, error: `${path}[${i}].weight 必须是正数` };
+    if (!item || typeof item !== 'object' || Array.isArray(item)
+      || Object.keys(item).some(key => key !== 'block' && key !== 'weight')) {
+      return { ok: false, error: `${path}[${i}] 需要 {block, weight?}` };
+    }
+    const weight = item.weight === undefined ? 1 : item.weight;
+    if (typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0) {
+      return { ok: false, error: `${path}[${i}].weight 必须是有限正数` };
+    }
     const norm = normalizeState(item.block, `${path}[${i}].block`);
     if (!norm.ok) return norm;
     out.push({ state: norm.value, weight });
+    total += weight;
   }
-  return { ok: true, entries: out };
+  if (!Number.isFinite(total)) return { ok: false, error: `${path} 权重总和超出范围` };
+  return { ok: true, entries: out, total };
 }
 
 function hashCell(x: number, y: number, z: number, seed: number): number {
@@ -78,8 +99,7 @@ function hashCell(x: number, y: number, z: number, seed: number): number {
   return (h >>> 0) / 4294967296;
 }
 
-function pickBlend(entries: Array<{ state: string; weight: number }>, x: number, y: number, z: number, seed: number): string {
-  const total = entries.reduce((sum, e) => sum + e.weight, 0);
+function pickBlend(entries: Array<{ state: string; weight: number }>, total: number, x: number, y: number, z: number, seed: number): string {
   let target = hashCell(x, y, z, seed) * total;
   for (const e of entries) {
     target -= e.weight;
@@ -108,7 +128,8 @@ export function compileBlueprintOps(
 ): { submission: Record<string, unknown> } | { error: string } {
   const { size_xyz: rawSize, site_mode: siteMode, ops, fill_default: fillDefault } = args;
   if (siteMode !== 'new' && siteMode !== 'retrofit') return { error: 'site_mode 要填 new 或 retrofit' };
-  if (!Array.isArray(rawSize) || rawSize.length !== 3 || !rawSize.every(v => Number.isSafeInteger(v) && v >= 1)) {
+  if (!Array.isArray(rawSize) || rawSize.length !== 3
+    || ![rawSize[0], rawSize[1], rawSize[2]].every(v => Number.isSafeInteger(v) && v >= 1)) {
     return { error: 'size_xyz 要填 [X,Y,Z] 三个正整数' };
   }
   const [sx, sy, sz] = rawSize as SizeXYZ;
@@ -150,13 +171,20 @@ export function compileBlueprintOps(
     const p = `ops[${idx}]`;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: `${p} 必须是对象` };
     const op = raw.op;
-    if (typeof op !== 'string') return { error: `${p}.op 必须是字符串` };
+    if (typeof op !== 'string' || !Object.hasOwn(OP_FIELDS, op)) {
+      return { error: `${p}.op 必须是 ${BLUEPRINT_OP_NAMES.join('/')}` };
+    }
+    const allowed: readonly string[] = OP_FIELDS[op as keyof typeof OP_FIELDS];
+    const unknown = Object.keys(raw).find(key => key !== 'op' && !allowed.includes(key));
+    if (unknown !== undefined) {
+      return { error: `${p} 不支持字段 ${unknown.slice(0, 80)}；${op} 可用字段：${allowed.join('/')}` };
+    }
 
     if (op === 'set') {
       const at = isIntTuple3(raw.at, `${p}.at`);
       if (typeof at === 'string') return { error: at };
       if (!inBounds(at[0], at[1], at[2])) return { error: `${p}.at 超出 size_xyz 范围` };
-      const blk = normalizeState(String(raw.block ?? ''), `${p}.block`);
+      const blk = normalizeState(raw.block, `${p}.block`);
       if (!blk.ok) return { error: blk.error };
       paint(at[0], at[1], at[2], blk.value);
       continue;
@@ -172,12 +200,12 @@ export function compileBlueprintOps(
       if (bErr) return { error: bErr };
 
       if (op === 'frame') {
-        const pillarRes = normalizeState(String(raw.pillar ?? ''), `${p}.pillar`);
+        const pillarRes = normalizeState(raw.pillar, `${p}.pillar`);
         if (!pillarRes.ok) return { error: pillarRes.error };
         const pillarY = isAxisBlock(pillarRes.value) ? mergeProps(pillarRes.value, { axis: 'y' }) : pillarRes.value;
-        const beamXNorm = raw.beam_x !== undefined ? normalizeState(String(raw.beam_x), `${p}.beam_x`) : pillarRes;
+        const beamXNorm = raw.beam_x !== undefined ? normalizeState(raw.beam_x, `${p}.beam_x`) : pillarRes;
         if (!beamXNorm.ok) return { error: beamXNorm.error };
-        const beamZNorm = raw.beam_z !== undefined ? normalizeState(String(raw.beam_z), `${p}.beam_z`) : pillarRes;
+        const beamZNorm = raw.beam_z !== undefined ? normalizeState(raw.beam_z, `${p}.beam_z`) : pillarRes;
         if (!beamZNorm.ok) return { error: beamZNorm.error };
         const beamX = isAxisBlock(beamXNorm.value) ? mergeProps(beamXNorm.value, { axis: 'x' }) : beamXNorm.value;
         const beamZ = isAxisBlock(beamZNorm.value) ? mergeProps(beamZNorm.value, { axis: 'z' }) : beamZNorm.value;
@@ -200,12 +228,15 @@ export function compileBlueprintOps(
         continue;
       }
 
+      if (raw.block !== undefined && raw.blend !== undefined) {
+        return { error: `${p}.block 和 blend 二选一` };
+      }
       const blend = raw.blend !== undefined ? parseBlend(raw.blend, `${p}.blend`) : null;
       if (blend && !blend.ok) return { error: blend.error };
-      const baseRes = blend ? null : normalizeState(String(raw.block ?? ''), `${p}.block`);
+      const baseRes = blend ? null : normalizeState(raw.block, `${p}.block`);
       if (baseRes && !baseRes.ok) return { error: baseRes.error };
       const cornerRes = op === 'walls' && raw.corners !== undefined
-        ? normalizeState(String(raw.corners), `${p}.corners`) : null;
+        ? normalizeState(raw.corners, `${p}.corners`) : null;
       if (cornerRes && !cornerRes.ok) return { error: cornerRes.error };
       const cornerState = cornerRes && isAxisBlock(cornerRes.value)
         ? mergeProps(cornerRes.value, { axis: 'y' }) : cornerRes?.value ?? null;
@@ -218,7 +249,7 @@ export function compileBlueprintOps(
             if (op === 'walls' && isCorner && cornerState) {
               paint(x, y, z, cornerState);
             } else {
-              const state = blend ? pickBlend(blend.entries, x, y, z, idx + 1) : baseRes!.value;
+              const state = blend ? pickBlend(blend.entries, blend.total, x, y, z, idx + 1) : baseRes!.value;
               paint(x, y, z, state);
             }
           }
@@ -237,20 +268,20 @@ export function compileBlueprintOps(
       if (bErr) return { error: bErr };
       const axis = raw.axis;
       if (axis !== 'x' && axis !== 'z') return { error: `${p}.axis 必须是 'x' 或 'z'` };
-      const stairRes = normalizeState(String(raw.stair ?? ''), `${p}.stair`);
+      const stairRes = normalizeState(raw.stair, `${p}.stair`);
       if (!stairRes.ok) return { error: stairRes.error };
-      const trimRes = raw.trim_stair !== undefined ? normalizeState(String(raw.trim_stair), `${p}.trim_stair`) : stairRes;
+      const trimRes = raw.trim_stair !== undefined ? normalizeState(raw.trim_stair, `${p}.trim_stair`) : stairRes;
       if (!trimRes.ok) return { error: trimRes.error };
-      const slabRes = raw.slab !== undefined ? normalizeState(String(raw.slab), `${p}.slab`) : null;
+      const slabRes = raw.slab !== undefined ? normalizeState(raw.slab, `${p}.slab`) : null;
       if (slabRes && !slabRes.ok) return { error: slabRes.error };
-      const gableRes = raw.gable_fill !== undefined ? normalizeState(String(raw.gable_fill), `${p}.gable_fill`) : null;
+      const gableRes = raw.gable_fill !== undefined ? normalizeState(raw.gable_fill, `${p}.gable_fill`) : null;
       if (gableRes && !gableRes.ok) return { error: gableRes.error };
 
       const span = axis === 'z' ? (box.x1 - box.x0 + 1) : (box.z1 - box.z0 + 1);
       const maxSteps = Math.floor((span + 1) / 2);
+      if (box.y1 - box.y0 + 1 < maxSteps) return { error: `${p} 人字屋顶至少需要 ${maxSteps} 层` };
       for (let k = 0; k < maxSteps; k++) {
         const y = box.y0 + k;
-        if (y > box.y1) break;
         if (axis === 'z') {
           const left = box.x0 + k, right = box.x1 - k;
           for (let z = box.z0; z <= box.z1; z++) {
@@ -302,11 +333,13 @@ export function compileBlueprintOps(
       const box = orderedBox(from, to);
       const bErr = checkBox(box, p);
       if (bErr) return { error: bErr };
-      const stairRes = normalizeState(String(raw.stair ?? ''), `${p}.stair`);
+      const stairRes = normalizeState(raw.stair, `${p}.stair`);
       if (!stairRes.ok) return { error: stairRes.error };
-      const slabRes = raw.slab !== undefined ? normalizeState(String(raw.slab), `${p}.slab`) : null;
+      const slabRes = raw.slab !== undefined ? normalizeState(raw.slab, `${p}.slab`) : null;
       if (slabRes && !slabRes.ok) return { error: slabRes.error };
 
+      const courses = Math.ceil(Math.min(box.x1 - box.x0 + 1, box.z1 - box.z0 + 1) / 2);
+      if (box.y1 - box.y0 + 1 < courses) return { error: `${p} 四坡屋顶至少需要 ${courses} 层` };
       for (let k = 0; ; k++) {
         const y = box.y0 + k;
         const xMin = box.x0 + k, xMax = box.x1 - k;
@@ -338,15 +371,15 @@ export function compileBlueprintOps(
       const at = isIntTuple3(raw.at, `${p}.at`);
       if (typeof at === 'string') return { error: at };
       if (!isCardinalDir(raw.facing)) return { error: `${p}.facing 必须是 north/south/west/east` };
-      const width = Number(raw.width ?? 1);
-      const height = Number(raw.height ?? 1);
-      if (!Number.isSafeInteger(width) || width < 1 || width > 5) return { error: `${p}.width 必须是 1..5` };
-      if (!Number.isSafeInteger(height) || height < 1 || height > 3) return { error: `${p}.height 必须是 1..3` };
-      const paneRes = normalizeState(String(raw.pane ?? 'minecraft:glass_pane'), `${p}.pane`);
+      const width = raw.width === undefined ? 1 : raw.width;
+      const height = raw.height === undefined ? 1 : raw.height;
+      if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1 || width > 5) return { error: `${p}.width 必须是 1..5` };
+      if (typeof height !== 'number' || !Number.isSafeInteger(height) || height < 1 || height > 3) return { error: `${p}.height 必须是 1..3` };
+      const paneRes = normalizeState(raw.pane === undefined ? 'minecraft:glass_pane' : raw.pane, `${p}.pane`);
       if (!paneRes.ok) return { error: paneRes.error };
-      const sillRes = raw.sill !== undefined ? normalizeState(String(raw.sill), `${p}.sill`) : null;
+      const sillRes = raw.sill !== undefined ? normalizeState(raw.sill, `${p}.sill`) : null;
       if (sillRes && !sillRes.ok) return { error: sillRes.error };
-      const shutterRes = raw.shutter !== undefined ? normalizeState(String(raw.shutter), `${p}.shutter`) : null;
+      const shutterRes = raw.shutter !== undefined ? normalizeState(raw.shutter, `${p}.shutter`) : null;
       if (shutterRes && !shutterRes.ok) return { error: shutterRes.error };
 
       const [outX, , outZ] = CARDINAL_VECTORS[raw.facing];
@@ -359,6 +392,8 @@ export function compileBlueprintOps(
           paint(cx, cy, cz, paneRes.value);
         }
         if (sillRes) {
+          const sill: XYZ = [at[0] + i * dx + outX, at[1] - 1, at[2] + i * dz + outZ];
+          if (!inBounds(...sill)) return { error: `${p}.sill 窗台格 (${sill.join(',')}) 超出 size_xyz 范围` };
           const sillState = sillRes.value.includes('_stairs')
             ? mergeProps(sillRes.value, { facing: oppositeDir(raw.facing), half: 'top' })
             : sillRes.value.includes('_slab')
@@ -366,7 +401,7 @@ export function compileBlueprintOps(
               : sillRes.value.includes('_trapdoor')
                 ? mergeProps(sillRes.value, { facing: raw.facing, half: 'top', open: 'false' })
                 : sillRes.value;
-          paint(at[0] + i * dx + outX, at[1] - 1, at[2] + i * dz + outZ, sillState);
+          paint(...sill, sillState);
         }
       }
       if (shutterRes) {
@@ -374,8 +409,11 @@ export function compileBlueprintOps(
           ? mergeProps(shutterRes.value, { facing: raw.facing, half: 'bottom', open: 'true' })
           : shutterRes.value;
         for (let j = 0; j < height; j++) {
-          paint(at[0] - dx + outX, at[1] + j, at[2] - dz + outZ, shutterState);
-          paint(at[0] + width * dx + outX, at[1] + j, at[2] + width * dz + outZ, shutterState);
+          const left: XYZ = [at[0] - dx + outX, at[1] + j, at[2] - dz + outZ];
+          const right: XYZ = [at[0] + width * dx + outX, at[1] + j, at[2] + width * dz + outZ];
+          if (!inBounds(...left) || !inBounds(...right)) return { error: `${p}.shutter 窗板超出 size_xyz 范围` };
+          paint(...left, shutterState);
+          paint(...right, shutterState);
         }
       }
       continue;
@@ -388,12 +426,18 @@ export function compileBlueprintOps(
       if (!inBounds(at[0], at[1], at[2]) || !inBounds(at[0], at[1] + 1, at[2])) {
         return { error: `${p} 门坐标 [y, y+1] 超出 size_xyz 范围` };
       }
+      if (raw.hinge !== undefined && raw.hinge !== 'left' && raw.hinge !== 'right') {
+        return { error: `${p}.hinge 必须是 left 或 right` };
+      }
+      if (raw.clear_front_back !== undefined && typeof raw.clear_front_back !== 'boolean') {
+        return { error: `${p}.clear_front_back 必须是布尔值` };
+      }
       const hinge = raw.hinge === 'right' ? 'right' : 'left';
-      const doorRes = normalizeState(String(raw.block ?? 'minecraft:oak_door'), `${p}.block`);
+      const doorRes = normalizeState(raw.block === undefined ? 'minecraft:oak_door' : raw.block, `${p}.block`);
       if (!doorRes.ok) return { error: doorRes.error };
       paint(at[0], at[1], at[2], mergeProps(doorRes.value, { facing: raw.facing, half: 'lower', hinge, open: 'false' }));
       paint(at[0], at[1] + 1, at[2], mergeProps(doorRes.value, { facing: raw.facing, half: 'upper', hinge, open: 'false' }));
-      if (raw.clear_front_back !== false) {
+      if (raw.clear_front_back ?? siteMode === 'new') {
         const [outX, , outZ] = CARDINAL_VECTORS[raw.facing];
         for (const dy of [0, 1]) {
           paint(at[0] + outX, at[1] + dy, at[2] + outZ, 'minecraft:air');
@@ -407,17 +451,27 @@ export function compileBlueprintOps(
       const from = isIntTuple3(raw.from, `${p}.from`);
       if (typeof from === 'string') return { error: from };
       if (!isCardinalDir(raw.facing)) return { error: `${p}.facing 必须是 north/south/west/east` };
-      const height = Number(raw.height);
-      if (!Number.isSafeInteger(height) || height < 1 || height > 64) return { error: `${p}.height 必须是 1..64` };
-      const stairRes = normalizeState(String(raw.block ?? ''), `${p}.block`);
+      const height = raw.height;
+      if (typeof height !== 'number' || !Number.isSafeInteger(height) || height < 1 || height > 64) {
+        return { error: `${p}.height 必须是 1..64` };
+      }
+      if (raw.clear_headroom !== undefined && typeof raw.clear_headroom !== 'boolean') {
+        return { error: `${p}.clear_headroom 必须是布尔值` };
+      }
+      const stairRes = normalizeState(raw.block, `${p}.block`);
       if (!stairRes.ok) return { error: stairRes.error };
+      const support = raw.support !== undefined ? normalizeState(raw.support, `${p}.support`) : null;
+      if (support && !support.ok) return { error: support.error };
       const [dx, , dz] = CARDINAL_VECTORS[raw.facing];
       const stepState = mergeProps(stairRes.value, { facing: raw.facing, half: 'bottom' });
       for (let i = 0; i < height; i++) {
         const cx = from[0] + i * dx, cy = from[1] + i, cz = from[2] + i * dz;
         if (!inBounds(cx, cy, cz)) return { error: `${p} 第 ${i + 1} 级台阶 (${cx},${cy},${cz}) 超出 size_xyz 范围` };
+        if (support) {
+          for (let y = from[1]; y < cy; y++) paint(cx, y, cz, support.value);
+        }
         paint(cx, cy, cz, stepState);
-        if (raw.clear_headroom !== false) {
+        if (raw.clear_headroom ?? siteMode === 'new') {
           paint(cx, cy + 1, cz, 'minecraft:air');
           paint(cx, cy + 2, cz, 'minecraft:air');
         }
@@ -425,7 +479,6 @@ export function compileBlueprintOps(
       continue;
     }
 
-    return { error: `${p}.op 不支持 "${op}"（可用 fill/walls/frame/gable_roof/hip_roof/window/door/staircase/set）` };
   }
 
   // Deduplicate exact states into palette + layers index matrix

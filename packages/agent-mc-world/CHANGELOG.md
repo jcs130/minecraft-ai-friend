@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.208
+
+- Recover from blocks enclosing the player's eyes without exposing hidden cells. Report the blocking cell on an occluded dig and skip first-person captures while embedded.
+- Safely align a spiral tunnel after a matching nearby navigation attempt. Preserve the precheck and dry-run guarantees.
+- Verify requested block orientation against the server. Submit construction drafts with bounded `ops` or the existing palette and layer format.
+- Review composition, facade depth, circulation and visible structural support. Select first or third person, or request overview when the viewer can provide visibility-filtered evidence.
+
 ## 0.5.7-rc.160-preview.207
 
 - Summarize long enchantment lists on worn gear. Expand current worn items and the offhand with `mc_bag {"detail":"equipment"}`.

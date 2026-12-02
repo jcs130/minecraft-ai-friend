@@ -1,4 +1,4 @@
-import { parseBlockState, type Cardinal } from './blueprint.ts';
+import { CARDINAL_VECTORS, parseBlockState, type Cardinal } from './blueprint.ts';
 import { FACE_TRY_ORDER } from './cell-facts.ts';
 import type { BlockFace } from './geometry.ts';
 
@@ -6,6 +6,8 @@ export interface PlacementGuidance {
   preferredFaces?: BlockFace[];
   half?: 'top' | 'bottom';
   lookYaw?: number;
+  lookPitch?: number;
+  cursor?: [number, number, number];
 }
 
 const OPPOSITE_CARDINAL: Record<Cardinal, Cardinal> = {
@@ -21,8 +23,8 @@ const AXIS_FACES: Record<'x' | 'y' | 'z', BlockFace[]> = {
   z: ['north', 'south'],
 };
 
-const TOP_HALF_FACES: BlockFace[] = ['down', 'north', 'south', 'east', 'west', 'up'];
-const BOTTOM_HALF_FACES: BlockFace[] = ['up', 'north', 'south', 'east', 'west', 'down'];
+const TOP_HALF_FACES: BlockFace[] = ['down', 'north', 'south', 'east', 'west'];
+const BOTTOM_HALF_FACES: BlockFace[] = ['up', 'north', 'south', 'east', 'west'];
 
 const FRONT_FACING_BLOCKS = new Set([
   'chest', 'trapped_chest', 'ender_chest', 'furnace', 'blast_furnace', 'smoker',
@@ -47,6 +49,37 @@ function isWallMountedBlock(name: string): boolean {
     || name.endsWith('_button');
 }
 
+function isFaceMountedBlock(name: string): boolean {
+  return name === 'lever' || name.endsWith('_button');
+}
+
+/** Verify only geometry that native placement controls, ignoring neighbor-derived states. */
+export function placementGeometryMatches(expected: string, actual: string): boolean {
+  const target = readState(expected);
+  const observed = readState(actual);
+  if (!target || !observed || target.id !== observed.id) return false;
+  const name = target.id.replace(/^minecraft:/, '');
+  const props = target.properties;
+  let keys: string[] = [];
+  if (name.endsWith('_stairs') || name.endsWith('_trapdoor')) keys = ['facing', 'half'];
+  else if (name.endsWith('_slab') && props.type !== 'double') keys = ['type'];
+  else if (props.axis === 'x' || props.axis === 'y' || props.axis === 'z') keys = ['axis'];
+  else if (name.endsWith('_door')) keys = ['facing', 'half', 'hinge'];
+  else if (name.endsWith('_bed')) keys = ['facing', 'part'];
+  else if (name === 'lantern' || name === 'soul_lantern') keys = ['hanging'];
+  else if (isFaceMountedBlock(name)) keys = ['facing', 'face'];
+  else if (isWallMountedBlock(name) || FRONT_FACING_BLOCKS.has(name) || name.endsWith('_fence_gate')) keys = ['facing'];
+  return keys.every(key => props[key] === undefined || observed.properties[key] === props[key]);
+}
+
+function readState(value: string): ReturnType<typeof parseBlockState> | null {
+  try {
+    return parseBlockState(value.split('[', 1)[0]!.includes(':') ? value : `minecraft:${value}`);
+  } catch {
+    return null;
+  }
+}
+
 export function oppositeCardinal(facing: Cardinal): Cardinal {
   return OPPOSITE_CARDINAL[facing];
 }
@@ -64,12 +97,8 @@ export function cardinalToMineflayerYaw(facing: Cardinal): number {
 /** Plan face preference, click half, and look yaw from a serialized Java block-state string. */
 export function planBlockPlacement(state: string | undefined): PlacementGuidance | null {
   if (!state || typeof state !== 'string') return null;
-  let parsed;
-  try {
-    parsed = parseBlockState(state.includes(':') ? state : `minecraft:${state}`);
-  } catch {
-    return null;
-  }
+  const parsed = readState(state);
+  if (!parsed) return null;
   const name = parsed.id.replace(/^minecraft:/, '');
   const props = parsed.properties;
   const facing = props.facing;
@@ -93,9 +122,17 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
   }
 
   if (name.endsWith('_door') || name.endsWith('_bed') || name.endsWith('_fence_gate')) {
+    let cursor: PlacementGuidance['cursor'];
+    if (name.endsWith('_door') && isCardinal(facing) && (props.hinge === 'left' || props.hinge === 'right')) {
+      // Vanilla chooses by click position when neighboring blocks/doors do not force the hinge.
+      const [dx, , dz] = CARDINAL_VECTORS[facing];
+      const offset = props.hinge === 'right' ? 0.25 : -0.25;
+      cursor = [0.5 - dz * offset, 1, 0.5 + dx * offset];
+    }
     return {
       ...(isCardinal(facing) ? { lookYaw: cardinalToMineflayerYaw(facing) } : {}),
-      preferredFaces: ['up'],
+      ...(name.endsWith('_fence_gate') ? {} : { preferredFaces: ['up'] }),
+      ...(cursor ? { cursor } : {}),
     };
   }
 
@@ -103,7 +140,11 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
     const half = props.half === 'top' || props.half === 'bottom' ? props.half : undefined;
     return {
       ...(isCardinal(facing) ? { lookYaw: cardinalToMineflayerYaw(oppositeCardinal(facing)) } : {}),
-      ...(half ? { half, preferredFaces: half === 'top' ? TOP_HALF_FACES : BOTTOM_HALF_FACES } : {}),
+      ...(half ? { half } : {}),
+      preferredFaces: [
+        ...(half === 'top' ? ['down'] as const : half === 'bottom' ? ['up'] as const : ['up', 'down'] as const),
+        ...(isCardinal(facing) ? [facing] : ['north', 'south', 'east', 'west'] as const),
+      ],
     };
   }
 
@@ -113,6 +154,13 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
     return null;
   }
 
+  if (isFaceMountedBlock(name) && isCardinal(facing) && (props.face === 'floor' || props.face === 'ceiling')) {
+    return {
+      preferredFaces: [props.face === 'floor' ? 'up' : 'down'],
+      lookYaw: cardinalToMineflayerYaw(facing),
+    };
+  }
+
   if (isWallMountedBlock(name) && isCardinal(facing)) {
     return { preferredFaces: [facing] };
   }
@@ -120,20 +168,16 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
   if (FRONT_FACING_BLOCKS.has(name) && isCardinal(facing)) {
     return { lookYaw: cardinalToMineflayerYaw(oppositeCardinal(facing)) };
   }
+  if (FRONT_FACING_BLOCKS.has(name) && (facing === 'up' || facing === 'down')) {
+    return { lookYaw: 0, lookPitch: facing === 'up' ? -Math.PI / 2 : Math.PI / 2 };
+  }
 
   return null;
 }
 
-/** Order reference faces to try: explicit face wins, else preferred state-accurate faces then fallbacks. */
+/** A specified placement state restricts which reference faces can produce it. */
 export function orderedPlacementFaces(guidance: PlacementGuidance | null, explicitFace?: BlockFace): BlockFace[] {
-  if (explicitFace) return [explicitFace];
-  if (!guidance?.preferredFaces?.length) return [...FACE_TRY_ORDER];
-  const seen = new Set<BlockFace>();
-  const ordered: BlockFace[] = [];
-  for (const face of [...guidance.preferredFaces, ...FACE_TRY_ORDER]) {
-    if (seen.has(face)) continue;
-    seen.add(face);
-    ordered.push(face);
-  }
-  return ordered;
+  const faces = guidance?.preferredFaces ?? FACE_TRY_ORDER;
+  if (explicitFace) return faces.includes(explicitFace) ? [explicitFace] : [];
+  return [...faces];
 }
