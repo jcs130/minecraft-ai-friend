@@ -1,5 +1,6 @@
 import {VOXEL_BOUNDS_SCHEMA,VOXEL_CURSOR_SCHEMA,VOXEL_QUERY_DOC,SPATIAL_QUERY_LIMITS} from './voxel-query-contract.ts';
 export const SPATIAL_QUERY_EXAMPLE = { mode: 'voxels', bounds: [0,0,0,0,0,0] };
+export const SPATIAL_RAY_BOUNDS_DOC = `rays 1..${SPATIAL_QUERY_LIMITS.rays} [相对pitch -90..90°,yaw -180..180°,range>0,<=${SPATIAL_QUERY_LIMITS.range}格]`;
 export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additionalProperties: false,
   examples: [SPATIAL_QUERY_EXAMPLE],
   allOf: [
@@ -19,7 +20,7 @@ export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additi
     items: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'array', minItems: 3, maxItems: 3,
       items: [{ type: 'number', minimum: -90, maximum: 90 }, { type: 'number', minimum: -180, maximum: 180 },
         { type: 'number', exclusiveMinimum: 0, maximum: SPATIAL_QUERY_LIMITS.range }] },
-    description: 'rays only: [relative pitch degrees,relative yaw degrees,range blocks]; [0,0] looks ahead. Each result includes its worldBearing. Default 3×5 fan at 24 blocks. Collision rays stop at glass even though vision can pass through it.' },
+    description: `${SPATIAL_RAY_BOUNDS_DOC}. Angles are relative and range is in blocks. [0,0,24] looks ahead. Each result includes its worldBearing. Default 3×5 fan at 24 blocks. Collision rays stop at glass even though vision can pass through it.` },
 } };
 
 export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem: string) {

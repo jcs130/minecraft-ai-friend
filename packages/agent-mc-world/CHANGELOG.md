@@ -5,6 +5,7 @@
 - Apply temporary water and lava reflex controls outside the action queue, releasing only the selected reflex's inputs and hold.
 - Try a walk-only path to verified dry ground near a submerged body when the oxygen reading or swim planner cannot supply a route.
 - Keep offering safe checkpoints while a timed-out search still follows a partial route, so queued work such as a buoyant meal can happen before resuming the same destination.
+- Keep exact ray, direction, route radius and arrival bounds visible in compact tool schemas.
 
 ## 0.5.7-rc.160-preview.211
 
