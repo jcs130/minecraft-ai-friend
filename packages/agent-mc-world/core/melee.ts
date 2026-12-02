@@ -311,17 +311,8 @@ export async function skillAttack(
   times?: number,
 ): Promise<string> {
   const forcedRanged = mode === 'ranged' || mode === 'kite';
-  const rangedPreference = forcedRanged ? weaponName : undefined;
   if (times !== undefined && (!Number.isSafeInteger(times) || times < 1 || times > 64)) throw new SkillBlocked('attack.times 要 1–64 的整数');
   if (forcedRanged && weaponName === 'unarmed') throw new SkillBlocked('空手不能发射远程武器，请选择 melee');
-  const selectedWeapon = () => weaponName === undefined ? bestWeapon(bot)
-    : meleeWeapons(bot).find(item => item.name === weaponName) ?? null;
-  const requireSelectedWeapon = (): void => {
-    if (weaponName === undefined || weaponName === 'unarmed') return;
-    if (!inventoryReadConfirmed(bot) || (bot as Bot & {deathLifecycle?:{inventorySynced?:boolean}}).deathLifecycle?.inventorySynced === false)
-      throw new SkillBlocked('当前背包尚未确认，不能核对指定武器');
-    if (!forcedRanged && !selectedWeapon()) throw new SkillBlocked(`指定近战武器 ${weaponName} 不可用；没有换用其他武器或空手攻击`, [], 'local', 'resource-unavailable');
-  };
   if (!isKnownTarget(bot, target)) {
     throw new SkillBlocked(`不认识「${target}」这种目标；attack.target 要实体英文类型或玩家名，数字实体编号另填 entityId 并同时提供实际类型；未选择或攻击其他实体`);
   }
@@ -333,9 +324,31 @@ export async function skillAttack(
   }
   // 要打的东西不在场 = 无事可做:没打输,是没得打(见 SkillNoop)
   if (!entity) throw new SkillNoop(`附近 ${radius} 格内没看见${zhEntity(target)}，不能隔墙选它作攻击目标`);
-  const unarmed = weaponName === 'unarmed' || (entity.type === 'player' && !forcedRanged && weaponName === undefined);
-  const allowAutoRanged = !unarmed && mode === 'auto' && weaponName === undefined;
+  const ranged = ctx.attack.ranged;
+  const heldName = bot.heldItem?.name;
+  // On player targets without an explicit weapon parameter, honor whatever weapon the bot is already
+  // holding in the main hand instead of forcibly disarming to bare hand; if empty-handed or holding a
+  // non-weapon item, stay unarmed rather than auto-drawing a sword from the bag.
+  const playerSparsHeld = entity.type === 'player' && !forcedRanged && weaponName === undefined;
+  const heldMeleeWeapon = playerSparsHeld && heldName && weaponScore(heldName) >= 0 ? heldName : undefined;
+  const heldRangedWeapon = playerSparsHeld && mode === 'auto' && (heldName === 'bow' || heldName === 'crossbow')
+    && ranged?.ready(bot, heldName)
+    ? heldName
+    : undefined;
+  const effectiveWeaponName = weaponName ?? heldMeleeWeapon;
+  const rangedPreference = forcedRanged ? weaponName : heldRangedWeapon;
+  const unarmed = weaponName === 'unarmed' || (playerSparsHeld && !heldMeleeWeapon && !heldRangedWeapon);
+  const allowAutoRanged = !unarmed && mode === 'auto' && effectiveWeaponName === undefined
+    && (heldRangedWeapon !== undefined || entity.type !== 'player');
   const attemptLimit = times ?? (unarmed && entity.type === 'player' ? 1 : undefined);
+  const selectedWeapon = () => effectiveWeaponName === undefined ? bestWeapon(bot)
+    : meleeWeapons(bot).find(item => item.name === effectiveWeaponName) ?? null;
+  const requireSelectedWeapon = (): void => {
+    if (effectiveWeaponName === undefined || effectiveWeaponName === 'unarmed') return;
+    if (!inventoryReadConfirmed(bot) || (bot as Bot & {deathLifecycle?:{inventorySynced?:boolean}}).deathLifecycle?.inventorySynced === false)
+      throw new SkillBlocked('当前背包尚未确认，不能核对指定武器');
+    if (!forcedRanged && !selectedWeapon()) throw new SkillBlocked(`指定近战武器 ${effectiveWeaponName} 不可用；没有换用其他武器或空手攻击`, [], 'local', 'resource-unavailable');
+  };
   requireSelectedWeapon();
   // Auto selects usable weapons, not an implicit unarmed fallback. Recheck at execution, after any earlier
   // equip/craft/container steps. This does not disable spell programs or the cornered self-defence policy.
@@ -362,7 +375,6 @@ export async function skillAttack(
     // Recheck sight immediately before a physical swing or ranged preparation.
     if (requireSight && !canSeeEntity(bot, entity)) throw new SkillBlocked(`点名实体 entityId=${entity.id} 已被遮挡；未继续攻击，重新观察`, [], 'local', 'attack-target-unconfirmed');
   };
-  const ranged = ctx.attack.ranged;
   if (forcedRanged) {
     const issue = forcedRangedIssue(bot, rangedTargetOf(entity), rangedPreference);
     if (!ranged || issue) {
@@ -382,7 +394,10 @@ export async function skillAttack(
   let inMelee = false;
   let strafeLeft = false;
   let strafeAt = 0;
-  let weapon: HybridWeapon = forcedRanged || (allowAutoRanged && ranged?.ready(bot) && !bestWeapon(bot)) ? 'ranged' : 'melee';
+  let weapon: HybridWeapon = forcedRanged || heldRangedWeapon !== undefined
+    || (allowAutoRanged && ranged?.ready(bot) && !bestWeapon(bot))
+    ? 'ranged'
+    : 'melee';
   let desperate = false;
   let retreatFailed = false;
   let chaseWithoutProgress = 0;
@@ -536,7 +551,7 @@ export async function skillAttack(
       }
       const nextWeapon = forcedRanged
         ? 'ranged'
-        : mode === 'melee' ? 'melee' : !desperate && rangedReady && !bestWeapon(bot)
+        : mode === 'melee' || effectiveWeaponName !== undefined ? 'melee' : !desperate && rangedReady && !bestWeapon(bot)
           ? 'ranged' : chooseHybridWeapon(weapon, d, rangedReady);
       if (nextWeapon !== weapon) {
         weapon = nextWeapon;
@@ -676,7 +691,7 @@ export async function skillAttack(
       if (stats.dead) break;
       pressMelee(bot, entity, dangerous ? strafeLeft : null);
       if (d <= MELEE_REACH && Date.now() - lastSwing >= attackCooldownMs(bot)) {
-        if (!unarmed && (weaponScore(bot.heldItem?.name ?? '') < 0 || weaponName !== undefined && bot.heldItem?.name !== weaponName)) await equipMelee();
+        if (!unarmed && (weaponScore(bot.heldItem?.name ?? '') < 0 || effectiveWeaponName !== undefined && bot.heldItem?.name !== effectiveWeaponName)) await equipMelee();
         await meleeSwing(bot, entity, () => {
           if (stats.dead) throw new SkillBlocked('目标已确认死亡，未继续挥击');
           checkNamedTarget(true);
@@ -684,8 +699,8 @@ export async function skillAttack(
           if (unarmed) {
             checkUnarmed();
             if (bot.heldItem) throw new SkillBlocked(`出拳前主手变为 ${bot.heldItem.name}，已收手；${attackStats(stats)}`);
-          } else if (weaponName !== undefined && bot.heldItem?.name !== weaponName)
-            throw new SkillBlocked(`主手已不再是指定武器 ${weaponName}，未出手`);
+          } else if (effectiveWeaponName !== undefined && bot.heldItem?.name !== effectiveWeaponName)
+            throw new SkillBlocked(`主手已不再是指定武器 ${effectiveWeaponName}，未出手`);
           lastSwingMainHand = bot.heldItem?.name ?? null;
           stats.lastSwingAt = Date.now();
           stats.lastSwingTargetId = entity.id;

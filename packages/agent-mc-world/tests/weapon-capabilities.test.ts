@@ -110,16 +110,33 @@ function playerRound() {
   f.bot.attack.mockImplementation(()=>{});
   return {...f,select,observations,slots};
 }
-it.each([[undefined,3,3],['unarmed',3,3],[undefined,undefined,1]] as const)('honours a player round with a sword in the bag (%s/%s)',async(weapon,times,expected)=>{
-  vi.useFakeTimers();const f=playerRound();
-  const round=skillAttack(f.bot as never,'SparringPeer','melee',f.ctx as never,7,weapon,times);
+it.each([
+  ['bare', null, undefined, 3, 3],
+  ['non-weapon', item('bread'), undefined, 3, 3],
+  ['bare', null, undefined, undefined, 1],
+  ['held-sword-explicit-unarmed', item('iron_sword'), 'unarmed', 3, 3],
+] as const)('honours an unarmed player round with a sword in the bag (%s/%s/%s)', async (_label, initialHand, weapon, times, expected) => {
+  vi.useFakeTimers(); const f = playerRound();
+  f.slots[38] = initialHand as any;
+  (f.bot as any).heldItem = initialHand;
+  const round = skillAttack(f.bot as never, 'SparringPeer', 'melee', f.ctx as never, 7, weapon, times);
   await vi.advanceTimersByTimeAsync(6000);
   expect(await round).toContain('末次挥击主手=空手');
   expect(f.bot.attack).toHaveBeenCalledTimes(expected);
   expect(f.bot.equip).not.toHaveBeenCalled();
   expect(f.slots[36]?.name).toBe('iron_sword');
-  expect(f.observations).toHaveBeenCalledWith(expect.objectContaining({lastSwingMainHand:null,targetState:'visible',target:{entityId:7,uuid:expect.anything(),name:'SparringPeer'}}));
+  expect(f.observations).toHaveBeenCalledWith(expect.objectContaining({ lastSwingMainHand: null, targetState: 'visible', target: { entityId: 7, uuid: expect.anything(), name: 'SparringPeer' } }));
   expect(f.ctx.attack.release).toHaveBeenCalledOnce();
+});
+it('keeps fighting with the weapon already held in main hand when weapon is omitted in a player duel', async () => {
+  vi.useFakeTimers(); const f = playerRound();
+  expect(f.bot.heldItem?.name).toBe('iron_sword');
+  const round = skillAttack(f.bot as never, 'SparringPeer', 'auto', f.ctx as never, 7, undefined, 2);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(await round).toContain('末次挥击主手=iron_sword');
+  expect(f.bot.attack).toHaveBeenCalledTimes(2);
+  expect(f.select).not.toHaveBeenCalled();
+  expect(f.observations).toHaveBeenCalledWith(expect.objectContaining({ lastSwingMainHand: 'iron_sword' }));
 });
 it('lets a player explicitly choose an armed round',async()=>{
   vi.useFakeTimers(); const f=playerRound();
