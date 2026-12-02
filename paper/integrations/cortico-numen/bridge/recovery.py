@@ -6,6 +6,8 @@ from pathlib import Path
 
 from agent_mc_harness.body.hosted_mcp import HostedMcpPort
 
+TRANSPORT_RECOVERING = "transport_recovering"
+
 
 class Control:
     def __init__(self, body, config, journal, dispatching, emit):
@@ -27,6 +29,8 @@ class Control:
     def state(self):
         if self.paused():
             return "maintenance"
+        if self.attached and self.body.port.transport_recovering and not self.body.port.lost:
+            return TRANSPORT_RECOVERING
         return "ready" if self.attached and self.body.health().connected else self.native_wait or "recovering"
 
     def publish(self, state, snapshot=None):
@@ -41,9 +45,16 @@ class Control:
             state = self.state()
             if state == "ready":
                 backoff = 1
+                if self.last_status == TRANSPORT_RECOVERING:
+                    self.publish(state)
                 await asyncio.sleep(2)
                 continue
             self.publish(state)
+            if state == TRANSPORT_RECOVERING:
+                # The original port is proving the same fence. Leave it and
+                # its existing request journal in place until that attempt ends.
+                await asyncio.sleep(.25)
+                continue
             if self.dispatching:
                 await asyncio.sleep(1)
                 continue

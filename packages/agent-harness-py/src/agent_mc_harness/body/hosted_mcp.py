@@ -313,6 +313,8 @@ class HostedMcpPort:
     async def _heartbeat_once(self):
         # The queue drain can take longer than a lease. Renew our deliberate
         # pause while it runs, but never race an epoch/mode change.
+        if self.transport_recovering:
+            return
         async with self.transition_lock:
             if self.transport_recovering:
                 return
@@ -320,11 +322,17 @@ class HostedMcpPort:
                 async with asyncio.timeout(HEARTBEAT_RPC_SECONDS):
                     status = await self.rpc("heartbeat")
             except Exception as error:
+                if self.transport_recovering:
+                    return
                 if self._provided_session is not None or not self._transient_facts_error(error):
                     raise
                 # A damaged stream must not strand a live lease; this only renews the original fence.
                 async with asyncio.timeout(HEARTBEAT_RPC_SECONDS), self._mcp_session() as session:
+                    if self.transport_recovering:
+                        return
                     facts = await self._request(session, "facts")
+                    if self.transport_recovering:
+                        return
                     if self.closing or self.lost or not self._confirmed(facts, self.lease_mode):
                         raise RuntimeError("CONTROL_CHANGED") from error
                     status = await self._request(session, "heartbeat")

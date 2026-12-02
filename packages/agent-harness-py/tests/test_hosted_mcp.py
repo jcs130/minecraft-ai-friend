@@ -476,6 +476,68 @@ def test_lost_session_reads_the_original_blocked_move_without_taking_control(tmp
     asyncio.run(run())
 
 
+def test_held_transport_fence_is_not_reported_ready_until_repaired(tmp_path):
+    from agent_mc_harness import Scope
+    from agent_mc_harness.body.numen import NumenBody
+
+    async def run():
+        p = port(tmp_path, Session())
+        body = NumenBody(p, scope=Scope(realm="isolation", account="owner", agent="companion"), poll_seconds=60)
+        await body.spawn()
+        generation = body.identity().generation
+        try:
+            p.transport_recovering = True
+            health = body.health()
+            assert not health.connected and health.lifecycle == "reconnecting"
+            assert health.extra["transportRecovering"] is True
+            assert health.extra["generation"] == generation
+            p.transport_recovering = False
+            assert body.health().connected and body.health().extra["generation"] == generation
+        finally:
+            await body.destroy()
+    asyncio.run(run())
+
+
+def test_periodic_heartbeat_yields_before_transport_replacement_lock(tmp_path):
+    async def run():
+        p = port(tmp_path, Session())
+        try:
+            p.transport_recovering = True
+            async with p.transition_lock:
+                await asyncio.wait_for(p._heartbeat_once(), .1)
+            assert p.session.calls == []
+        finally:
+            p.transport_recovering = False
+            await p.close()
+    asyncio.run(run())
+
+
+def test_failed_primary_heartbeat_yields_to_repair_before_opening_backup(tmp_path):
+    async def run():
+        p = port(tmp_path, None)
+        fallback_calls = []
+
+        class DroppedHeartbeat(Session):
+            async def call_tool(self, tool, args):
+                p.transport_recovering = True
+                raise ConnectionError("the active transport closed during its heartbeat")
+
+        @asynccontextmanager
+        async def fallback_session():
+            fallback_calls.append(True)
+            yield Session()
+
+        p.session = DroppedHeartbeat()
+        p._mcp_session = fallback_session
+        try:
+            await p._heartbeat_once()
+            assert not fallback_calls
+        finally:
+            p.transport_recovering = False
+            await p.close()
+    asyncio.run(run())
+
+
 def test_lost_hosted_lease_is_not_reported_as_a_ready_body(tmp_path):
     from agent_mc_harness import Scope
     from agent_mc_harness.body.numen import NumenBody

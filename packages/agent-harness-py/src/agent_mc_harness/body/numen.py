@@ -997,9 +997,15 @@ class NumenBody(BaseBody):
 
     def health(self):
         h = super().health()
-        if h.connected and self.port.transport == "numen-hosted-mcp" and getattr(self.port, "lost", False):
-            h.connected = False
-            h.lifecycle = "error"
-            h.last_error = "hosted_control_unavailable"
         h.extra = {"transport": self.port.transport, "generation": self.port.generation(), "lifeState": self._life}
+        if h.connected and self.port.transport == "numen-hosted-mcp":
+            if getattr(self.port, "lost", False):
+                h.connected = False
+                h.lifecycle = "error"
+                h.last_error = "hosted_control_unavailable"
+            elif getattr(self.port, "transport_recovering", False):
+                h.connected = False
+                h.lifecycle = "reconnecting"
+                h.last_error = "hosted_transport_recovering"
+                h.extra["transportRecovering"] = True
         return h
