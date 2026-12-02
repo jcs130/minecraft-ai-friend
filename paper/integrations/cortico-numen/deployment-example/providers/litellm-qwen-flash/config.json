@@ -1,0 +1,13 @@
+{
+  "kind": "llamacpp",
+  "baseUrl": "http://127.0.0.1:4000/v1",
+  "secret": "KIRITO_LITELLM_API_KEY",
+  "multimodal": false,
+  "spec": {
+    "model": "qwen3.8-flash",
+    "thinking": false,
+    "temperature": 0.6,
+    "maxTokens": 4096,
+    "contextWindow": 32768
+  }
+}

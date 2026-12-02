@@ -116,7 +116,19 @@ public final class ExamLifecyclePolicyTest {
             check(guide.get("nextCommand").getAsString().equals(practice),"guide disagrees with journal");
             unchanged(e,before,commits);
             e.plugin.training.proofs.add("ladder_ascent");
-            check(e.summary().get("nextCommand").getAsString().equals("/mycli guild exam start inventory_basic"),"fresh proof still blocks retry guidance");
+            JsonObject restored=e.summary();
+            check(restored.get("nextCommand").getAsString().equals("/mycli guild exam start inventory_basic"),"fresh proof still blocks retry guidance");
+            check(restored.getAsJsonArray("missingPracticeProofs").toString().equals("[\"ladder_ascent\"]"),"historical run proof changed");
+            e.call("jsonQuery",e.p,new String[]{"guild","exam","status"});
+            JsonObject status=e.actor.last();
+            check(status.get("scope").getAsString().equals("self")&&status.get("subjectUuid").getAsString().equals(e.actor.id.toString()),"status lost owner scope");
+            check(status.has("currentPracticeProofs"),"status omits proof earned after the original run expired");
+            JsonArray current=status.getAsJsonArray("currentPracticeProofs");
+            check(current.size()==6&&current.contains(new JsonPrimitive("ladder_ascent")),"current reusable proofs must include the new eligible climb");
+            status.addProperty("requirements","x".repeat(4000));
+            status.addProperty("nextAction","x".repeat(4000));
+            JsonObject compact=(JsonObject)e.call("chatProjection",status);
+            check(current.equals(compact.get("currentPracticeProofs")),"chat projection dropped canonical current proof IDs");
             unchanged(e,before,commits);
         });
         test("actual siteCompleted old/unknown/expired rejected; fresh proof uses real ready+submit",()->{

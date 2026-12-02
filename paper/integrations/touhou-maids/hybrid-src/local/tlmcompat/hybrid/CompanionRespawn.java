@@ -123,6 +123,18 @@ final class CompanionRespawn implements AutoCloseable {
             if(nearby!=null)return nearby;
             centre.subtract(0,1,0);
         }
+        // A hosted body with an offline owner can fall beside a bank just
+        // beyond the adjacent columns. Keep the original landing rules.
+        int x=original.getBlockX(),y=original.getBlockY(),z=original.getBlockZ();
+        for(int dy:new int[]{0,1,-1,2,-2,-3,-4,-5}){
+            for(int dx=-2;dx<=2;dx++){
+                for(int dz=-2;dz<=2;dz++){
+                    if(Math.max(Math.abs(dx),Math.abs(dz))!=2)continue;
+                    var at=new Location(original.getWorld(),x+dx+.5,y+dy,z+dz+.5,original.getYaw(),0);
+                    if(NativeMaidOwnerTravel.safeBlock(at))return at;
+                }
+            }
+        }
         return null;
     }
     private void warn(RuntimeException error){long now=System.currentTimeMillis();if(now-lastWarning>=30000){lastWarning=now;plugin.getLogger().warning("Companion respawn retained for retry: "+error.getClass().getSimpleName());}}

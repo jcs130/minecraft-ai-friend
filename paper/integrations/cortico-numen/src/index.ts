@@ -1,0 +1,312 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import type { ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
+import { nowIso } from 'cortico/core/util.ts';
+import { prepareSkills, skillTools } from './minecraft-skills.ts';
+import { describeTools, type WorldDefinition } from 'cortico/world.ts';
+
+interface NumenConfig {
+  enabled: boolean;
+  python: string;
+  bridgeConfig: string;
+  blueprintDirectory?: string;
+}
+type Row = Record<string, unknown>;
+const bridge = fileURLToPath(new URL('../bridge/hosted.py', import.meta.url));
+const prompt = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
+const string = (description: string) => ({ type: 'string', description });
+const number = (description: string) => ({ type: 'number', description });
+const id = string('Original request_id from the action receipt. Never repeat an uncertain action with a new ID.');
+const command = string('Player command beginning with /mycli. Start with /mycli list or /mycli help.');
+const definition = (
+  name: string, description: string, tags: ToolDef['tags'], properties: Row = {}, required = Object.keys(properties),
+): Omit<ToolDef, 'handler'> => ({
+  name: 'numen_' + name,
+  description,
+  tags,
+  barrierAfter: true,
+  parameters: { type: 'object', properties, required, additionalProperties: false },
+});
+
+const tools = [
+  definition('status', 'Read your live Numen body position, dimension, health, hunger and nearby threats.', ['read', 'snapshot']),
+  definition('inventory', 'Read your carried inventory and equipment.', ['read']),
+  definition('backpack', 'Use your owned Minepacks backpack for practice. Status shows proofs and carried plain items. Deposit moves one plain item, closes the real backpack, and records the original receipt. Retrieve reopens it and returns the deposited item. Query numen_result after accepted or unknown.', ['act'], {
+    operation: {type: 'string', enum: ['status', 'deposit', 'retrieve']},
+    itemId: string('Exact namespaced plain Minecraft item ID. Required for deposit and retrieve.'),
+    requestId: id,
+  }, ['operation']),
+  definition('survey', 'Read your nearby ground or sample nearby continuous ladders without moving.', ['read'], {
+    ladders: {type: 'boolean', description: 'If true, sample same-facing ladders and possible approaches within 12 blocks instead of the ground map.'},
+  }, []),
+  definition('move', 'Walk to a nearby supported waypoint in your current dimension without digging or placing blocks. Use stairs or a ladder to change floors. Check the original receipt and your actual position.', ['act'], {
+    x: number('World X'), y: number('World feet Y'), z: number('World Z'),
+  }),
+  definition('nourish', 'Eat one carried ordinary food. If no_ordinary_food, seek provisions before trying again.', ['act']),
+  definition('equip', 'Equip an existing item from your inventory.', ['act'], {
+    item: string('Namespaced Minecraft item ID'), hand: string('main, off, head, chest, legs, feet or auto'),
+  }),
+  definition('attack', 'Attack a visible hostile entity within the specified distance. Check completion and entity state.', ['act'], {
+    radius: {type: 'number', minimum: 1, maximum: 32, description: 'Maximum distance in blocks.'},
+  }),
+  definition('chat', 'Start or join nearby Minecraft chat. Use numen_reply for a message with a conversationId.', ['speak'], {text: string('Plain chat message.')}),
+  definition('voice', 'Speak with your in-game SVC voice. Use numen_reply for a message with a conversationId. A queued receipt only confirms submission.', ['speak'], {
+    text: {type: 'string', minLength: 1, maxLength: 180, description: 'A short line to say aloud.'},
+  }),
+  definition('reply', 'Answer an addressed Minecraft conversation. Use its original conversationId and one of its offered reply modes. The server delivers to that conversation audience.', ['speak'], {
+    conversationId: string('Conversation ID from numen.dialogue.'),
+    text: {type: 'string', maxLength: 140, description: 'A short reply, empty for silent.'},
+    mode: {type: 'string', enum: ['text', 'speech', 'native', 'silent']},
+  }),
+  definition('dialogue_result', 'Read the server outcome for an addressed Minecraft conversation.', ['read'], {
+    conversationId: string('Original conversation ID.'),
+  }),
+  definition('catalogue', 'Read the current typed Numen gameplay options, supported kinds and allowed use-item IDs.', ['read']),
+  definition('skills', 'Read skill listings, your skill status or a specific skill explanation.', ['read'], {
+    kind: {type: 'string', enum: ['list', 'status', 'info']}, skillId: string('Required for info only.'),
+  }, ['kind']),
+  definition('cast', 'Use a discovered native skill by ID. Check the receipt and live state for the actual effect.', ['act'], {
+    skillId: string('Exact ID from skills or server help.'),
+  }),
+  definition('adventure_query', 'Read a typed game query. Inspect numen_catalogue for its current kinds.', ['read'], {
+    kind: string('Kind from the live catalogue.'), id: string('An exact returned ID if needed by this query.'),
+    page: {type: 'integer', minimum: 1}, target: string('Exact character name or UUID for locate_character.'),
+  }, ['kind']),
+  definition('adventure_action', 'Run a typed adventure action after reading its live catalogue and prerequisites.', ['act'], {
+    kind: string('Kind from the live catalogue.'), id: string('An exact returned quest or site ID if needed.'),
+    targetUuid: string('Exact character UUID for meet_character.'), slot: string('Equipment slot for prepare_armor.'),
+    allowPurchase: {type: 'boolean'}, expectedProgress: {type: 'integer', minimum: 0},
+    partyId: string('Current party identifier when required.'), text: string('Message when required.'),
+  }, ['kind']),
+  definition('craft_torches', 'Craft the active verified torch commission batch. Copy expectedProgress from quest status.', ['act'], {
+    expectedProgress: {type: 'integer', minimum: 0},
+  }),
+  definition('craft', 'Craft one bounded batch in your already-open empty crafting grid. Bread requires a 3x3 table.', ['act'], {
+    recipeId: string('Exact namespaced recipe ID, such as minecraft:bread.'),
+    count: {type: 'integer', minimum: 1, maximum: 64, description: 'Requested output item count.'},
+  }),
+  definition('use_item', 'Use a server-advertised item. Golden apples are eaten from inventory even when full. Other items require the main hand. Read numen_catalogue first.', ['act'], {
+    item: string('An exact namespaced ID allowed for this deployment.'),
+  }),
+  definition('command', 'Run an allowed player /mycli command and return its response.', ['act'], {line: command}),
+  definition('stop', 'Stop the active Numen action while keeping this body attached.', ['act']),
+  definition('result', 'Read the original action outcome. Unknown means the effect is unverified.', ['read'], {requestId: id}),
+] as const;
+
+const allTools = [...tools, ...skillTools];
+class NumenWorld implements World {
+  readonly id = 'numen';
+  private child?: ChildProcessWithoutNullStreams;
+  private ready = false;
+  private control = 'offline';
+  private serial = 0;
+  private waiting = new Map<number, (outcome: Row) => void>();
+
+  constructor(private readonly cfg: NumenConfig, private readonly timezone: string) {}
+
+  envPromptVars(): Record<string, string> {
+    return {};
+  }
+
+  webUi(): WorldWebUiDecl {
+    return {
+      lamps: [{label: 'Numen', state: this.control === 'ready' ? 'online' : this.ready ? 'loading' : 'offline'}],
+      config: [{
+        id: 'world:numen', owner: 'world:numen',
+        schema: { type: 'object', title: 'Numen', properties: {
+          'worlds.numen.python': { type: 'string', title: 'Python', 'x-hot': false, 'x-path': {kind: 'file'} },
+          'worlds.numen.bridgeConfig': { type: 'string', title: 'Numen body binding', 'x-hot': false, 'x-path': {kind: 'file'} },
+          'worlds.numen.blueprintDirectory': { type: 'string', title: 'Approved blueprint directory', 'x-hot': false, 'x-path': {kind: 'directory'} },
+        }},
+      }],
+      promptDocs: [{
+        key: 'worlds.numen.envPrompt', path: prompt, title: 'Numen · Environment', role: 'envPrompt', description: 'Tools, coordinates and action receipts for your hosted Minecraft body.',
+      }],
+    };
+  }
+
+  async start(host: WorldHost): Promise<void> {
+    if (!this.cfg.python || !this.cfg.bridgeConfig) throw new Error('Numen requires Python and a binding file.');
+    const child = spawn(this.cfg.python, ['-B', '-X', 'utf8', bridge, this.cfg.bridgeConfig], { windowsHide: true });
+    this.child = child;
+    child.stderr.resume();
+    child.stdin.on('error', () => undefined);
+    const lines = createInterface({input: child.stdout, crlfDelay: Infinity});
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Numen startup timed out.')), 30000);
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else { this.ready = true; resolve(); }
+      };
+      child.on('error', () => finish(new Error('Numen bridge process failed.')));
+      child.on('close', () => {
+        this.ready = false;
+        this.control = 'offline';
+        finish(new Error('Numen bridge exited.'));
+        for (const done of this.waiting.values()) done({});
+        this.waiting.clear();
+      });
+      lines.on('line', (line) => {
+        let row: Row;
+        try { row = JSON.parse(line) as Row; } catch { return; }
+        if (row.ready !== undefined) {
+          if (row.ready === true) finish();
+          else finish(new Error('Numen attach failed: ' + String(row.reason)));
+        } else if (typeof row.control === 'string') {
+          this.control = row.control;
+          if (row.control === 'ready') {
+            void host.pushEvent({
+              type: 'numen.ready', ts: nowIso(this.timezone), source: this.id,
+              origin: 'internal', senderKey: this.id,
+              text: 'Numen body attached. ' + JSON.stringify({name: row.name, body: row.body, snapshot: row.snapshot}),
+            }, {trigger: 'flush'}).catch(() => undefined);
+          }
+        } else if (typeof row.id === 'number') {
+          this.waiting.get(row.id)?.(row);
+        } else if (row.event && this.ready) {
+          const event = row.event as Row;
+          if (event.kind === 'skill_sequence') {
+            void host.pushEvent({
+              type: 'numen.skill_result', ts: nowIso(this.timezone), source: this.id,
+              origin: 'internal', senderKey: this.id, text: JSON.stringify(event.receipt),
+            }, {trigger: 'debounce'}).catch(() => undefined);
+            return;
+          }
+          const voice = event.kind === 'voice';
+          const dialogue = event.kind === 'social_dialogue';
+          const nearby = event.kind === 'nearby_chat';
+          const meta = voice || dialogue || nearby
+            ? {kind: event.kind, source: event.source, speakerId: event.speakerId, eventId: event.eventId, trusted: false}
+            : {kind: event.kind};
+          const words = String(event.text ?? '').slice(0, 1200);
+          const text = dialogue ? '[游戏内对话] ' + JSON.stringify({
+            speaker: event.speaker, scope: event.scope, medium: event.medium,
+            conversationId: event.eventId, replyModes: event.replyModes, text: words,
+          }) + '。用 numen_reply 回复该对话。'
+            : voice || nearby ? (voice ? '[游戏内语音] ' : '[游戏内附近] ') + String(event.speaker) + '：' + words : words;
+          void host.pushEvent({
+            type: dialogue ? 'numen.dialogue' : voice ? 'numen.voice' : nearby ? 'numen.chat' : 'numen.event',
+            ts: String(event.at ?? nowIso(this.timezone)), source: this.id,
+            origin: 'external', senderKey: this.id, text, meta,
+          }, voice || dialogue || nearby ? {trigger: event.quiet ? 'debounce' : 'flush'} : undefined).catch(() => undefined);
+        }
+      });
+    }).catch(async (error: Error) => {
+      await this.stop();
+      throw error;
+    });
+
+  }
+
+  async stop(): Promise<void> {
+    const child = this.child;
+    this.child = undefined;
+    this.ready = false;
+    this.control = 'offline';
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill();
+        resolve();
+      }, 26000);
+      child.once('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.stdin.end();
+    });
+  }
+
+  tools(): ToolDef[] {
+    return allTools.map((tool) => ({
+      ...tool,
+      handler: async (input, context): Promise<ToolOutcome> => {
+        if (!this.ready || !this.child || context.signal?.aborted)
+          return {text: 'Numen body unavailable; action not dispatched.', failed: true};
+        const verb = tool.name.slice('numen_'.length);
+        const request = context.callId
+          ? 'cd_' + createHash('sha256').update(context.role + '\0' + context.callId).digest('hex').slice(0, 36)
+          : 'cd_' + randomUUID().replaceAll('-', '');
+        if (tool.name === 'numen_do' || tool.name === 'numen_queue') {
+          try {
+            const allowed = tool.name === 'numen_do' ? ['requestId', 'steps'] : ['requestId'];
+            if (Object.keys(input).some(key => !allowed.includes(key))) {
+              return {text: 'Use the advertised Numen arguments. Submit one sequence at a time.', failed: true};
+            }
+            const details = tool.name === 'numen_do'
+              ? {op: 'skill_submit', request_id: input.requestId ?? request, steps: prepareSkills(input.steps, this.cfg.blueprintDirectory)}
+              : {op: 'skill_status', request_id: input.requestId};
+            const wire = await this.call(details);
+            const sequence = wire.result as Row | undefined;
+            return sequence
+              ? {text: JSON.stringify(sequence), ...(['failed', 'rejected', 'unknown'].includes(String(sequence.status)) ? {failed: true as const} : {})}
+              : {text: JSON.stringify({status: wire.error && wire.error !== 'body_request_failed' ? 'rejected' : 'unknown',
+                  reason: wire.error ?? 'bridge_response_unavailable_query_numen_queue', request_id: details.request_id}), failed: true};
+          } catch (error) {
+            return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
+          }
+        }
+        if (verb === 'backpack' && ('requestId' in input) &&
+            (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,48}$/.test(input.requestId))) {
+          return {text: 'Invalid original Minepacks request ID.', failed: true};
+        }
+        const {requestId: backpackId, ...backpackArgs} = input;
+        const native = ['nourish', 'survey'].includes(verb);
+        const details = verb === 'status' || verb === 'catalogue' ? {op: verb}
+          : verb === 'result' ? {op: 'result', request_id: input.requestId}
+          : verb === 'reply' ? {op: 'social_reply', conversation_id: input.conversationId, text: input.text, mode: input.mode}
+          : verb === 'dialogue_result' ? {op: 'social_result', conversation_id: input.conversationId}
+          : {op: 'act', verb: native ? 'native' : verb, name: native ? verb : undefined, request_id: verb === 'backpack' ? backpackId ?? request : request,
+              args: verb === 'attack' ? {...input, target: 'hostile'} : verb === 'backpack' ? backpackArgs : input};
+        const wire = await this.call(details);
+        const result = wire.result as Row | undefined;
+        if (!result) {
+          return {failed: true, text: JSON.stringify({
+            status: wire.error && wire.error !== 'body_request_failed' ? 'failed' : 'unknown', reason: wire.error ?? 'bridge_response_unavailable',
+            request_id: details.request_id, conversationId: details.conversation_id, retry_allowed: false,
+          })};
+        }
+        const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired'].includes(String(result.status));
+        return {text: JSON.stringify(result), ...(failed ? {failed: true as const} : {})};
+      },
+    }));
+  }
+
+  private call(input: Row): Promise<Row> {
+    const call = ++this.serial;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle({}), 45000);
+      const settle = (row: Row) => {
+        clearTimeout(timer);
+        this.waiting.delete(call);
+        resolve(row);
+      };
+      this.waiting.set(call, settle);
+      this.child?.stdin.write(JSON.stringify({id: call, ...input}) + '\n', (error) => {
+        if (error) settle({});
+      });
+    });
+  }
+}
+
+const numen: WorldDefinition<NumenConfig> = {
+  id: 'numen',
+  label: 'Numen',
+  defaults: () => ({enabled: false, python: '', bridgeConfig: '', blueprintDirectory: ''}),
+  create: (ctx) => new NumenWorld(ctx.cfg, ctx.timezone),
+  describe: {
+    tools: describeTools(allTools, Object.fromEntries(allTools.map(tool => [tool.name, {zh: tool.description, en: tool.description}]))),
+    events: [
+      {type: 'numen.ready', description: {zh:'已接管指定身体。', en:'The assigned body is ready.'}},
+      {type: 'numen.dialogue', description: {zh:'服务器送给本角色的点名或私密对话。', en:'An addressed conversation for this body.'}},
+      {type: 'numen.chat', description: {zh:'附近的具名游戏聊天。', en:'Attributed nearby game chat.'}},
+      {type: 'numen.voice', description: {zh:'附近玩家通过游戏语音说话。', en:'Nearby player speech via SVC.'}},
+      {type: 'numen.skill_result', description: {zh:'技能序列终态。按原编号读取。', en:'Terminal skill sequence outcome. Read by its original ID.'}},
+      {type: 'numen.event', description: {zh:'身体收到的游戏事件。', en:'A game event observed by the body.'}},
+    ],
+  },
+};
+export default numen;

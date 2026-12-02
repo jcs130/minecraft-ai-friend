@@ -1,0 +1,11 @@
+{
+  "bodyId": "<existing Numen body UUID>",
+  "ownerId": "<existing authorized owner UUID>",
+  "name": "Kirito",
+  "serverId": "qiandengji",
+  "endpoint": "http://127.0.0.1:<approved host port>/mcp",
+  "tokenFile": "<absolute path to the private token file>",
+  "journalDirectory": "<absolute path to a dedicated Cortico journal directory>",
+  "socialDirectory": "<optional absolute path to world/data/tlm-companion-memory/<body UUID>>",
+  "handoffFile": "<optional absolute path to the supervised external controller handoff marker>"
+}

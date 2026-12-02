@@ -658,7 +658,11 @@ final class SkillAssessments implements Listener {
                 || r.state.equals("active") && System.currentTimeMillis() >= r.expires;
         if (!timedOut || !r.definition.primitive().equals("native_lesson")
                 || !r.definition.reuseTraining() || !r.definition.allProofs()) return false;
-        List<String> missing = r.definition.proofs().stream().filter(proof -> !trainingProof(p, proof)).toList();
+        List<String> current = r.definition.proofs().stream().filter(proof -> trainingProof(p, proof)).sorted().toList();
+        JsonArray currentProofs = new JsonArray();
+        current.forEach(currentProofs::add);
+        out.add("currentPracticeProofs", currentProofs);
+        List<String> missing = r.definition.proofs().stream().filter(proof -> !current.contains(proof)).toList();
         if (missing.isEmpty()) return false;
         boolean traversal = missing.stream().anyMatch(proof -> traversalProof(proof));
         String command = traversal
@@ -843,7 +847,7 @@ final class SkillAssessments implements Listener {
         // Remove definition/measurement/UI expansion only after redundant guide copies.
         // Keep current domain facts at top level, including all seven live house checks.
         String[] facts={"type","scope","subjectUuid","schema","schemaVersion","examId","runId","state","reason",
-                "startedAt","expiresAt","canSubmit","missingProofs","houseChecks","result","nextAction","nextCommand",
+                "startedAt","expiresAt","canSubmit","currentPracticeProofs","missingProofs","houseChecks","result","nextAction","nextCommand",
                 "guideCommand","available","ok","phase","purpose","persistedState","proofRetained","houseReason"};
         JsonObject core=new JsonObject();
         for(String key:facts)if(projected.has(key))core.add(key,projected.get(key));
@@ -863,7 +867,7 @@ final class SkillAssessments implements Listener {
         for(String key:facts) {
             JsonElement value=source.get(key);if(value==null||key.equals("guideCommand"))continue;
             // Scalar identity/state/commands must not hide arbitrarily large nested data.
-            if(!Set.of("missingProofs","houseChecks","result").contains(key)&&!value.isJsonPrimitive()&&!value.isJsonNull())continue;
+            if(!Set.of("currentPracticeProofs","missingProofs","houseChecks","result").contains(key)&&!value.isJsonPrimitive()&&!value.isJsonNull())continue;
             if(!chatFits(value))continue;
             compact.add(key,value);
             if(!chatFits(compact))compact.remove(key);

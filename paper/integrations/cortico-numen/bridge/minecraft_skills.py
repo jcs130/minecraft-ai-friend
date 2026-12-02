@@ -1,0 +1,596 @@
+"""Execute a submitted Cortico skill list through the original Numen body and journal."""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from uuid import UUID, uuid4
+import hashlib
+import math
+import re
+
+from agent_mc_harness.models import ActionReceipt, BodyAction, NativeAction
+from agent_mc_harness.body.adventure import SURVEY, SURVEY_LUA, survey_result
+from agent_mc_harness.body.base import ArgumentError, xyz
+from agent_mc_harness.body.numen import LUA_DIALECTS, NPC_MEAL_FOODS, lua_num, measured_meal
+from native_activity import BUILD, COLLECT, FISH, TRANSFER, measured_activity
+from toolkit import MANIFEST, at, program
+from extended_skills import EXTENDED, METHODS as EXTENDED_METHODS, extended_action, measured_extended
+from gameplay import CraftingNumenBody, _craft_code, _craft_parameters, _craft_receipt, _records, _stdout
+from goal_attempts import GoalAttempts, sequence_goal
+from ladder_survey import LADDER_SURVEY_LUA, ladder_result
+
+SEQUENCE = "cortico_skill_sequence"
+DIRECT_WALK = "cortico_direct_walk"
+EAT = "cortico_skill_eat"
+HAND = "cortico_skill_hand"
+USE = "cortico_skill_use"
+CRAFT = "cortico_skill_craft"
+NATIVE_SKILLS = (HAND, EAT, USE, CRAFT, TRANSFER, FISH, COLLECT, BUILD, EXTENDED)
+FORMS = {
+    "goto": {"skill", "at", "dimension", "radius", "walkOnly", "room"},
+    "equip": {"skill", "item", "hand"},
+    "eat": {"skill", "item"},
+    "craft": {"skill", "item", "count"},
+    "use": {"skill", "at"},
+    "chat": {"skill", "text"},
+    "stow": {"skill", "at", "item", "count"},
+    "take": {"skill", "at", "item", "count"},
+    "fish": {"skill"},
+    "collect": {"skill", "block", "count", "mature"},
+    "build": {"skill", "material", "anchors"},
+}
+SOLID_BUILD_MATERIALS = {
+    "minecraft:cobblestone", "minecraft:stone", "minecraft:stone_bricks",
+    "minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:birch_planks",
+    "minecraft:jungle_planks", "minecraft:acacia_planks", "minecraft:dark_oak_planks",
+    "minecraft:mangrove_planks", "minecraft:cherry_planks", "minecraft:bricks",
+}
+ID = re.compile(r"[a-z0-9_.-]+(?::[a-z0-9_./-]+)?")
+USE_RESULT = re.compile(r"QD_SKILL_USE (door open|door closed|crafting_table opened|native_interaction)")
+HAND_RESULT = re.compile(r"QD_SKILL_HAND (main|off) ([a-z0-9_.:/-]+)")
+RELATIVE_GOTO_COORDINATE = re.compile(r"~(?:[+-]?[0-9]{1,8})?")
+WORLD_COORDINATE_LIMIT = 30_000_000
+
+
+def item_id(value):
+    if not isinstance(value, str) or not ID.fullmatch(value):
+        raise ValueError("use the exact item registry ID")
+    return value if ":" in value else "minecraft:" + value
+
+
+def dimension_id(value):
+    value = value.strip()
+    return value if ":" in value else "minecraft:" + value
+
+
+def goto_coordinate_valid(value):
+    if type(value) is int:
+        return abs(value) <= WORLD_COORDINATE_LIMIT
+    return (isinstance(value, str) and RELATIVE_GOTO_COORDINATE.fullmatch(value)
+            and abs(int(value[1:] or "0")) <= WORLD_COORDINATE_LIMIT)
+
+
+def resolve_goto(action, position):
+    """Resolve a relative member once before journalling the child move."""
+    resolved = dict(action.args)
+    for axis in "xyz":
+        component = action.args[axis]
+        if isinstance(component, str):
+            origin = (position or {}).get(axis)
+            if origin is None or not math.isfinite(origin):
+                raise ValueError("relative_goto_origin_unavailable")
+            target = math.floor(origin) + int(component[1:] or "0")
+            if abs(target) > WORLD_COORDINATE_LIMIT:
+                raise ValueError("relative_goto_target_out_of_range")
+            resolved[axis] = target
+    return action.model_copy(update={"args": resolved})
+
+
+def goto_arrived(action, snapshot, expected_dimension):
+    if not snapshot.position or (expected_dimension and expected_dimension != snapshot.dimension):
+        return False
+    pose = [snapshot.position.get(axis, math.inf) for axis in "xyz"]
+    if not all(math.isfinite(value) for value in pose):
+        return False
+    target = [action.args[axis] for axis in "xyz"]
+    radius = action.args.get("radius")
+    if radius is not None:
+        return sum((math.floor(value) - at) ** 2 for value, at in zip(pose, target)) <= radius ** 2
+    return all(abs(value - at) <= 1.5 for value, at in zip(pose, target))
+
+
+def goto_room_valid(room):
+    if not isinstance(room, dict) or set(room) != {"site", "runId", "stage"}:
+        return False
+    if (not isinstance(room["site"], str) or not re.fullmatch(r"[a-z0-9_]{1,32}", room["site"])
+            or type(room["stage"]) is not int or room["stage"] < 1 or not isinstance(room["runId"], str)):
+        return False
+    try:
+        return str(UUID(room["runId"])) == room["runId"]
+    except ValueError:
+        return False
+
+
+def goto_check_room(raw, room, require_inside=False):
+    if raw.status != "completed":
+        return False
+    for row in _records(_stdout(raw.text), "MC_SITE_DUNGEON_STATE"):
+        if (row.get("id") == room["site"] and row.get("run") == room["runId"]
+                and row.get("stage") == room["stage"] and row.get("participant") is True
+                and row.get("active") is True and row.get("paused") is False
+                and row.get("phase") in {"moving", "fighting"}
+                and (not require_inside or row.get("insideCombatArea") is True)):
+            return True
+    return False
+
+
+def bounded_goto_code(args, *, direct=False):
+    if not direct and not all(type(args.get(axis)) is int and abs(args[axis]) <= WORLD_COORDINATE_LIMIT for axis in "xyz"):
+        raise ValueError("bounded goto requires resolved integer coordinates")
+    if "radius" in args and (type(args["radius"]) is not int or not 1 <= args["radius"] <= 4):
+        raise ValueError("goto radius must be an integer from 1 to 4")
+    if "walkOnly" in args and type(args["walkOnly"]) is not bool:
+        raise ValueError("goto walkOnly must be true or false")
+    coordinates = dict(zip("xyz", map(lua_num, xyz(args))))
+    method = "walk_only" if direct or args.get("walkOnly") else "walk"
+    radius = f", {args['radius']}" if "radius" in args else ""
+    nearby_landing = (
+        "if dest.y==math.floor(here.y)+1 and math.floor(dest.x)==math.floor(here.x) "
+        "and math.floor(dest.z)==math.floor(here.z) then "
+        "local at={x=math.floor(dest.x),y=dest.y,z=math.floor(dest.z)}; "
+        "local feet=numen_hosted.scan.block(at); at.y=at.y-1; local support=numen_hosted.scan.block(at); "
+        "local no_floor=feet and (feet.is_air==true or "
+        "(type(feet.name)=='string' and feet.name:match('^minecraft:[a-z_]+_button$'))); "
+        "if no_floor and support and support.is_air==true then "
+        "raise('bad_argument','walk_waypoint_required: the cell directly above you has no standing surface; "
+        "choose a reachable stair, ladder or dry supported waypoint',nil) end end; "
+    ) if direct else ""
+    return (
+        f"local dest={{x={coordinates['x']},y={coordinates['y']},z={coordinates['z']}}}; local here=numen_hosted.status.self().pos; "
+        "if math.max(math.abs(here.x-dest.x),math.abs(here.z-dest.z))>64 or math.abs(here.y-dest.y)>24 then "
+        "raise('bad_argument','walk_waypoint_required: pick a visible nearby waypoint',nil) end; "
+        f"{nearby_landing}return numen_hosted.move.{method}(dest{radius})"
+    )
+
+
+def compile_step(step, request_id):
+    skill = step.get("skill") if isinstance(step, dict) else None
+    if isinstance(skill, str) and skill in EXTENDED_METHODS:
+        use_extended = (
+            skill not in FORMS
+            or skill == "craft" and "grid" in step
+            or skill == "build" and "resolvedCells" in step
+            or skill == "equip" and ("item" not in step or "slot" in step
+                                     or "hand" not in step and isinstance(step.get("item"), str)
+                                     and step["item"].endswith(("_helmet", "_chestplate", "_leggings", "_boots", "elytra", "shield")))
+            or skill == "use" and bool(set(step) - FORMS["use"])
+        )
+        if use_extended:
+            return extended_action(step, request_id)
+    if not isinstance(skill, str) or skill not in FORMS or set(step) - FORMS[skill]:
+        raise ValueError("Unsupported Numen skill or option. Use the forms advertised in numen_do.")
+    if skill == "goto":
+        coordinates = step.get("at")
+        if not isinstance(coordinates, list) or len(coordinates) != 3 or not all(map(goto_coordinate_valid, coordinates)):
+            raise ValueError("goto requires three bounded integer or relative coordinates (~, ~3, ~-3)")
+        if "dimension" in step and (not isinstance(step["dimension"], str) or not step["dimension"].strip()):
+            raise ValueError("goto dimension requires a dimension ID")
+        radius = step.get("radius")
+        if "radius" in step and (type(radius) is not int or not 1 <= radius <= 4):
+            raise ValueError("goto radius must be an integer from 1 to 4")
+        if "walkOnly" in step and type(step["walkOnly"]) is not bool:
+            raise ValueError("goto walkOnly must be true or false")
+        if "room" in step and (not goto_room_valid(step["room"]) or step.get("walkOnly") is not True
+                               or not step.get("dimension")):
+            raise ValueError("room goto requires site, current runId, stage, dimension and walkOnly:true")
+        args = {**dict(zip("xyz", coordinates)),
+                **{key: step[key] for key in ("radius", "walkOnly", "room") if key in step}}
+        return BodyAction(verb="move", args=args, request_id=request_id)
+    if skill == "fish":
+        return BodyAction(verb="native", name=FISH, request_id=request_id)
+    if skill == "collect":
+        count = step.get("count", 1)
+        if type(count) is not int or not 1 <= count <= 4:
+            raise ValueError("collect accepts 1..4 visible reachable blocks")
+        mature = step.get("mature", False)
+        if not isinstance(mature, bool):
+            raise ValueError("mature must be true or false")
+        args = {"block": item_id(step.get("block")), "count": count}
+        if mature:
+            args["mature"] = True
+        return BodyAction(verb="native", name=COLLECT, args=args, request_id=request_id)
+    if skill in {"stow", "take"}:
+        count = step.get("count")
+        if type(count) is not int or not 1 <= count <= 64:
+            raise ValueError(f"{skill} requires count 1..64")
+        args = {"item": item_id(step.get("item")), "count": count, "operation": skill}
+        if "at" in step:
+            coords = step["at"]
+            if not isinstance(coords, list) or len(coords) != 3 or any(type(v) is not int or abs(v) > 30_000_000 for v in coords):
+                raise ValueError(f"{skill} at requires three absolute integer coordinates")
+            args.update(zip("xyz", coords))
+        return BodyAction(verb="native", name=TRANSFER, args=args, request_id=request_id)
+    if skill in {"use", "build"}:
+        at = step.get("at")
+        if skill == "build":
+            anchors = step.get("anchors")
+            if not isinstance(anchors, list) or len(anchors) != 1:
+                raise ValueError("build needs exactly one absolute anchor on flat solid terrain")
+            at = anchors[0]
+        if not isinstance(at, list) or len(at) != 3 or any(type(v) is not int or abs(v) > 30_000_000 for v in at):
+            raise ValueError(f"{skill} requires three absolute integer coordinates in the current dimension")
+        xyz = dict(zip("xyz", at))
+        if skill == "build":
+            material = item_id(step.get("material"))
+            if material not in SOLID_BUILD_MATERIALS:
+                raise ValueError("build supports cobblestone, stone, stone bricks, bricks and ordinary wooden planks")
+            return BodyAction(verb="native", name=BUILD, args={**xyz, "material": material}, request_id=request_id)
+        return BodyAction(verb="native", name=USE, args=xyz, request_id=request_id)
+    if skill == "chat":
+        text = step.get("text")
+        if not isinstance(text, str) or not 1 <= len(text) <= 180 or any(ord(c) < 32 for c in text) or text.lstrip().startswith("/"):
+            raise ValueError("chat requires 1..180 characters of plain chat")
+        return BodyAction(verb="chat", args={"text": text}, request_id=request_id)
+    item = item_id(step.get("item"))
+    if skill == "equip":
+        hand = step.get("hand", "main")
+        if hand not in ("main", "off"):
+            raise ValueError("equip requires hand main or off")
+        return BodyAction(verb="native", name=HAND, args={"item": item, "hand": hand}, request_id=request_id)
+    if skill == "eat":
+        if item not in (*NPC_MEAL_FOODS, "minecraft:golden_apple"):
+            raise ValueError("eat supports ordinary food from the current catalogue and golden apples")
+        if item == "minecraft:golden_apple":
+            return BodyAction(verb="use_item", args={"item": item}, request_id=request_id)
+        return BodyAction(verb="native", name=EAT, args={"item": item}, request_id=request_id)
+    count = step.get("count", 1)
+    if len(item)>128 or type(count) is not int or not 1 <= count <= 64:
+        raise ValueError("craft requires an exact recipe ID and output count 1..64")
+    return BodyAction(verb="native", name=CRAFT, args={"recipeId": item, "count": count}, request_id=request_id)
+
+
+class SkillsBody(CraftingNumenBody):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.skill_actions = OrderedDict()
+
+    def capabilities(self):
+        caps = super().capabilities()
+        if caps.supports("equip"):
+            caps.native_actions.append(NativeAction(name=HAND, description="Select and verify an exact hand item."))
+        if caps.supports("move"):
+            caps.native_actions.append(NativeAction(name=USE, description="Interact with a verified nearby door or workbench."))
+        if caps.supports("native", "nourish"):
+            caps.native_actions.append(NativeAction(name=EAT, description="Eat and verify an exact named food."))
+        if caps.supports("native", "craft"):
+            caps.native_actions.append(NativeAction(name=CRAFT, description="Craft an exact batch and close the verified empty workbench."))
+        if caps.supports("inventory"):
+            caps.native_actions.extend([
+                NativeAction(name=TRANSFER, description="Verify a counted transfer at an explicit or nearby vanilla chest."),
+                NativeAction(name=FISH, description="Fish once at the present shore and verify the catch."),
+                NativeAction(name=COLLECT, description="Collect up to four visible and reachable blocks; verify the drops."),
+                NativeAction(name=BUILD, description="Place one solid block by clicking a reachable flat support."),
+            ])
+        if caps.supports("move") and caps.supports("inventory"):
+            caps.native_actions.append(NativeAction(name=EXTENDED, description="Run a registered Lua toolkit method with typed arguments."))
+        return caps
+
+    def remember_skill(self, action):
+        self.skill_actions[action.request_id] = action
+        self.skill_actions.move_to_end(action.request_id)
+        if len(self.skill_actions) > self.LEDGER:
+            self.skill_actions.popitem(last=False)
+
+    def restore_request(self, action):
+        super().restore_request(action)
+        if action.name in NATIVE_SKILLS or action.name == SURVEY:
+            self.remember_skill(action)
+
+    async def _do_act(self, action, request_id):
+        if action.name == SURVEY:
+            if set(action.args) - {"ladders"} or type(action.args.get("ladders", False)) is not bool:
+                raise ArgumentError("survey accepts only an optional ladders boolean")
+            self.remember_skill(action)
+            code = LADDER_SURVEY_LUA if action.args.get("ladders") else SURVEY_LUA
+            raw = await self.port.call("lua", {"code": code}, request_id)
+            return self.skill_receipt(action, raw, request_id)
+        direct = action.name == DIRECT_WALK
+        if action.verb == "move" and (direct or action.args.get("walkOnly") or "radius" in action.args):
+            original_code = None
+            if direct:
+                coords = dict(zip("xyz", map(lua_num, xyz(action.args))))
+                dialect = LUA_DIALECTS[getattr(self.port, "dialect", "numen-paper")]
+                original_code = "return " + dialect["move"].format(**coords)
+            raw = await self.port.start_walk(bounded_goto_code(action.args, direct=direct), request_id,
+                                             original_code=original_code)
+            receipt = self.receipt(request_id, "move", raw.status, raw.text[:4000],
+                                   execution_id=raw.execution_id, data=raw.data)
+            if direct and receipt.terminal:
+                self.emit("action_result", raw.text[:500] or f"move {raw.status}", request_id=request_id,
+                          status=raw.status, data={"verb": "move"})
+            return receipt
+        if action.name not in NATIVE_SKILLS:
+            return await super()._do_act(action, request_id)
+        self.remember_skill(action)
+        arguments = action.args
+        if action.name == EXTENDED:
+            code = program(arguments["method"], arguments["arguments"])
+        elif action.name == CRAFT:
+            recipe, count = _craft_parameters(arguments)
+            code = _craft_code(recipe, count, close_after=True)
+        else:
+            method = {
+                TRANSFER: "transfer", FISH: "fish", COLLECT: "collect", BUILD: "build",
+                USE: "use", HAND: "equip", EAT: "eat",
+            }[action.name]
+            if action.name in (TRANSFER, BUILD, USE) and "x" in arguments:
+                arguments = {key: value for key, value in arguments.items() if key not in "xyz"}
+                arguments["at"] = at(action.args)
+            code = program(method, arguments)
+        raw = await self.port.call("lua", {"code": code}, request_id)
+        return self.skill_receipt(action, raw, request_id)
+
+    def skill_receipt(self, action, raw, request_id, *, recovered=False):
+        if action.name == SURVEY:
+            if raw.status not in {"accepted", "unknown"}:
+                raw = ladder_result(raw) if action.args.get("ladders") else survey_result(raw, recovered=recovered)
+        elif action.name == EXTENDED:
+            raw = measured_extended(raw, action.args["method"])
+        elif action.name in (TRANSFER, FISH, COLLECT, BUILD):
+            raw = measured_activity(action, raw)
+        elif action.name == EAT:
+            raw = measured_meal(raw)
+        elif action.name == CRAFT:
+            raw = _craft_receipt(raw, *_craft_parameters(action.args))
+        elif action.name == USE and raw.status == "completed":
+            lines = _stdout(raw.text)
+            facts = [match[1] for line in lines if (match := USE_RESULT.fullmatch(line))]
+            if len(facts) == 1:
+                return self.receipt(request_id, "native", "completed", facts[0], data={"effect": facts[0]})
+            blocked = next((line.removeprefix("QD_SKILL_USE_BLOCKED ") for line in lines
+                            if line.startswith("QD_SKILL_USE_BLOCKED ")), None)
+            if blocked:
+                return self.receipt(request_id, "native", "rejected", blocked)
+            return self.receipt(request_id, "native", "unknown", "Block interaction effect not verified. Read the original receipt.")
+        elif raw.status == "completed":
+            hand = action.args["hand"]
+            held = [m[2] for line in _stdout(raw.text) if (m := HAND_RESULT.fullmatch(line)) and m[1] == hand]
+            if held != [action.args["item"]]:
+                return self.receipt(request_id, "native", "unknown", "Could not verify the selected hand. Read the original receipt and inventory.",
+                                    data={"itemId": action.args["item"], "hand": hand})
+            return self.receipt(request_id, "native", "completed", "Equipped the requested item.",
+                                data={"itemId": held[0], "hand": hand})
+        return self.receipt(request_id, "native", raw.status, raw.text[:4000], execution_id=raw.execution_id, data=raw.data)
+
+    async def _do_result(self, request_id, previous):
+        action = self.skill_actions.get(request_id)
+        if not action:
+            return await super()._do_result(request_id, previous)
+        raw = await self.port.result(request_id)
+        if raw is None or raw.status in {"accepted", "unknown"}:
+            return previous
+        result = self.skill_receipt(action, raw, request_id, recovered=True)
+        return self.settle(request_id, result.status, result.text, result.data) or previous
+
+
+class SkillSequence:
+    """One explicit sequence at a time. The existing native driver still owns every action."""
+    def __init__(self, body, journal, body_id, control, in_flight, emit, *, attempts=None):
+        self.body, self.journal, self.body_id = body, journal, body_id
+        self.control, self.in_flight, self.emit = control, in_flight, emit
+        self.attempts = attempts if attempts is not None else GoalAttempts(journal, body_id)
+        self.task = None
+        row = journal.db.execute("SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.name')=? "
+                                 "ORDER BY rowid DESC LIMIT 1", (body_id, SEQUENCE)).fetchone()
+        self.latest = row[0] if row else None
+
+    @property
+    def busy(self):
+        return self.task is not None and not self.task.done()
+
+    def state(self, request_id=None):
+        request_id = request_id or self.latest
+        if request_id is None:
+            return {"status": "idle"}
+        action = self.journal.action(self.body_id, request_id)
+        if action is None or action.name != SEQUENCE:
+            return {"request_id": request_id, "status": "unknown", "reason": "sequence_request_not_found"}
+        original = self.journal.receipt(self.body_id, request_id)
+        if original is None or (original.status == "accepted" and not (self.busy and request_id == self.latest)):
+            outcome = dict(original.data) if original else {}
+            return {**outcome, "request_id": request_id, "status": "unknown", "terminal": False,
+                    "reason": "sequence_interrupted_check_original_step_ids"}
+        return {"request_id": request_id, "status": original.status, "terminal": original.terminal,
+                **(original.data or {})}
+
+    async def _check_room(self, room, require_inside=False):
+        if not room:
+            return True
+        command = BodyAction(verb="command", request_id="qs_" + uuid4().hex,
+                             args={"line": f"/mycli dungeon status {room['site']} --json"})
+        try:
+            async with asyncio.timeout(6):
+                return goto_check_room(await self.body.act(command), room, require_inside)
+        except Exception:
+            return False
+
+    async def read_back(self, request_id=None):
+        view = self.state(request_id)
+        outcomes = view.get("outcomes", [])
+        if (view["status"] != "unknown" or self.busy or not outcomes or self.control.state() != "ready"
+                or outcomes[-1]["status"] not in ("accepted", "unknown")):
+            return view
+        step_id = outcomes[-1]["request_id"]
+        child = self.journal.action(self.body_id, step_id)
+        if not child:
+            return view
+        original = self.journal.action(self.body_id, view["request_id"])
+        self.body.restore_request(child)
+        try:
+            async with asyncio.timeout(6):
+                receipt = await self.body.result(step_id)
+        except Exception:
+            return view
+        if not receipt.terminal:
+            return view
+        self.journal.settle(self.body_id, receipt)
+        settled = {**outcomes[-1], "status": receipt.status, "text": receipt.text[:240]}
+        if child.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
+            settled["effect"] = receipt.data
+        done = view.get("steps_completed", 0)
+        complete = receipt.status == "completed"
+        if complete and child.verb == "move":
+            try:
+                observed = await self.body.snapshot()
+            except Exception:
+                return view
+            expected = settled.get("dimension") or original.args["steps"][done].get("dimension")
+            complete = (goto_arrived(child, observed, dimension_id(expected) if expected else None)
+                        and await self._check_room(child.args.get("room"), require_inside=True))
+        if complete and child.name == CRAFT:
+            complete = (receipt.data or {}).get("goalStatus") == "complete"
+        if receipt.status == "completed" and not complete:
+            # The native action ended, but no goal readback is available.
+            return view
+        done += int(complete)
+        all_done = complete and done == len(original.args["steps"])
+        reason = None if all_done else "original_step_finished_remaining_steps_not_run" if complete else "original_step_rejected"
+        self.save(view["request_id"], "completed" if all_done else "failed", done, [*outcomes[:-1], settled], reason,
+                  version=view.get("toolkit_version"))
+        return self.state(view["request_id"])
+
+    def submit(self, request_id, steps):
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 6:
+            raise ValueError("provide 1..6 ordered skill steps")
+        actions = []
+        for index, step in enumerate(steps, 1):
+            step_id = "csk_" + hashlib.sha256(f"{request_id}:{index}".encode()).hexdigest()[:36]
+            try:
+                actions.append(compile_step(step, step_id))
+            except ValueError as error:
+                raise ValueError(f"Step {index}: {error}") from error
+        parent = BodyAction(verb="native", name=SEQUENCE, args={"steps": steps}, request_id=request_id)
+        original = self.journal.action(self.body_id, request_id)
+        if original is not None:
+            if original != parent:
+                raise ValueError("sequence_request_id_conflict")
+            return self.state(request_id)
+        if self.busy:
+            return {"request_id": self.latest, "status": "rejected", "reason": "body_busy_query_active_sequence"}
+        goal = sequence_goal(steps)
+        if goal is not None:
+            original_attempt = self.attempts.original(goal)
+            previous_id = original_attempt[0] if original_attempt else self.latest
+            previous = self.journal.action(self.body_id, previous_id) if previous_id else None
+            if previous is not None and previous.args == parent.args:
+                last = self.state(previous_id)
+                if last["status"] == "unknown":
+                    return {**last, "reason": "same_sequence_has_unconfirmed_outcome"}
+                partial = last["status"] in {"failed", "rejected"} and (
+                    last.get("steps_completed", 0) or any(
+                        step.get("effect", {}).get("moved", 0) > 0 or step.get("effect", {}).get("effectsPossible")
+                        for step in last.get("outcomes", ())
+                    )
+                )
+                if partial:
+                    return {**last, "reason": "same_sequence_already_changed_world_resume_only_remaining_steps"}
+        if self.control.state() != "ready":
+            return {"request_id": request_id, "status": "rejected", "reason": "body_not_ready"}
+        self.journal.begin(self.body_id, parent)
+        if goal is not None:
+            self.attempts.remember(goal, request_id)
+        self.latest = request_id
+        self.save(request_id, "accepted", 0, [])
+        self.task = asyncio.create_task(self.run(request_id, steps, actions))
+        return self.state(request_id)
+
+    def save(self, request_id, status, done, outcomes, reason=None, *, version=None):
+        data = {"steps_completed": done, "outcomes": outcomes, "toolkit_version": version or MANIFEST["version"]}
+        if reason:
+            data["reason"] = reason
+        self.journal.settle(self.body_id, ActionReceipt(request_id=request_id, verb=SEQUENCE, status=status,
+                            terminal=status not in ("accepted", "unknown"), data=data))
+
+    async def run(self, request_id, steps, actions):
+        outcomes, done = [], 0
+        status, reason = "unknown", "sequence_interrupted_check_original_step_ids"
+        try:
+            async with asyncio.timeout(120):
+                with self.in_flight():
+                    start = await self.body.snapshot()
+                    if not start.dimension or start.life_state != "alive":
+                        status, reason = "rejected", "live_body_state_unavailable"
+                        return
+                    expected_dimension = start.dimension
+                    for step, action in zip(steps, actions):
+                        if self.control.state() != "ready":
+                            status, reason = "rejected", "body_unavailable_before_next_step"
+                            return
+                        before = await self.body.snapshot()
+                        if before.dimension != expected_dimension or before.life_state != "alive":
+                            status, reason = "rejected", "world_or_life_state_changed"
+                            return
+                        child = {"skill": step["skill"], "request_id": action.request_id, "status": "unknown"}
+                        if step["skill"] == "goto":
+                            if "dimension" in step and dimension_id(step["dimension"]) != expected_dimension:
+                                status, reason = "rejected", "goto_dimension_mismatch"
+                                return
+                            try:
+                                action = resolve_goto(action, before.position)
+                            except ValueError as error:
+                                status, reason = "rejected", str(error)
+                                return
+                            if not await self._check_room(action.args.get("room")):
+                                status, reason = "rejected", "original_dungeon_room_unverified"
+                                return
+                            child["dimension"] = expected_dimension
+                            child["target"] = action.args
+                        outcomes.append(child)
+                        self.save(request_id, "accepted", done, outcomes)
+                        self.journal.begin(self.body_id, action)
+                        receipt = await self.body.act(action)
+                        # The existing driver correlates and reads the original action. A
+                        # late/unverified effect never causes a new dispatch or runs the tail.
+                        self.journal.settle(self.body_id, receipt)
+                        for _ in range(12):
+                            if receipt.status != "accepted":
+                                break
+                            await asyncio.sleep(0.6)
+                            receipt = await self.body.result(action.request_id)
+                            self.journal.settle(self.body_id, receipt)
+                        child.update(status=receipt.status, text=receipt.text[:240])
+                        if action.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
+                            child["effect"] = receipt.data
+                        if receipt.status != "completed":
+                            status = "unknown" if not receipt.terminal else "failed"
+                            reason = "step_not_verified"
+                            return
+                        if action.name == CRAFT and (receipt.data or {}).get("goalStatus") != "complete":
+                            child["status"] = "partial"
+                            status, reason = "failed", "requested_craft_quantity_not_verified"
+                            return
+                        if step["skill"] == "goto":
+                            observed = await self.body.snapshot()
+                            if (not goto_arrived(action, observed, expected_dimension)
+                                    or not await self._check_room(action.args.get("room"), require_inside=True)):
+                                child["status"] = "unknown"
+                                status, reason = "unknown", "arrival_position_unverified"
+                                return
+                        if step["skill"] == "transit":
+                            expected_dimension = (await self.body.snapshot()).dimension
+                        done += 1
+                        self.save(request_id, "accepted", done, outcomes)
+                    status, reason = "completed", None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Every potentially dispatched step already has its original ID.
+            status, reason = "unknown", "sequence_interrupted_check_original_step_ids"
+        finally:
+            self.save(request_id, status, done, outcomes, reason)
+            self.emit({"event": {"kind": "skill_sequence", "receipt": self.state(request_id)}})
+
+    async def stop(self):
+        if self.busy:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)

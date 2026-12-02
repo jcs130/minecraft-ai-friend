@@ -1,0 +1,77 @@
+from pathlib import Path
+import json
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
+from gameplay import command_display, gameplay_receipt
+from agent_mc_harness.models import ActionReceipt, BodyAction
+
+
+class CommandOutcomeTest(unittest.TestCase):
+    def receipt(self, command, stdout, *, stderr=""):
+        action = BodyAction(verb="command", args={"line": command}, request_id="test_command")
+        raw = ActionReceipt(request_id=action.request_id, verb="command", status="completed",
+                            terminal=True, text=f"ok · 1 call\nstdout:\n{stdout}" +
+                            (f"\nstderr:\n{stderr}" if stderr else ""))
+        return gameplay_receipt(action, raw)
+
+    def test_public_travel_pending_does_not_report_arrival(self):
+        result = self.receipt("/mycli goto guild",
+                              "MC_TRAVEL target=guild status=pending reason=loading")
+        self.assertEqual(result.status, "accepted")
+        self.assertFalse(result.terminal)
+        self.assertEqual(result.request_id, "test_command")
+        self.assertEqual(result.data["next_safe_read"], "numen_status")
+
+    def test_destination_terminal_supersedes_pending(self):
+        pending = "MC_TRAVEL target=guild status=pending reason=loading"
+        foreign = "MC_TRAVEL target=arena status=arrived reason=ok"
+        self.assertEqual(self.receipt("/mycli goto guild", f"{pending}\n{foreign}").status, "accepted")
+        self.assertEqual(self.receipt("/mycli goto guild", f"{pending}\nMC_TRAVEL target=guild status=arrived reason=ok").status,
+                         "completed")
+        result = self.receipt("/mycli goto guild", f"{pending}\nMC_TRAVEL target=guild status=denied reason=protected_exit")
+        self.assertEqual((result.status, result.data["reason"]), ("rejected", "protected_exit"))
+
+    def test_personal_pending_mana_unchanged(self):
+        result = self.receipt("/mycli goto personal:guild_supplies",
+                              'MC_WAYPOINT_RESULT {"schemaVersion":1,"action":"teleport","success":false,'
+                              '"status":"pending","reason":"loading","spentMana":0,"point":{"target":"personal:guild_supplies"}}')
+        self.assertEqual((result.status, result.terminal), ("accepted", False))
+        self.assertEqual(result.data["receipt"]["spentMana"], 0)
+
+    def test_dungeon_rejections_and_pending_choice(self):
+        prefix = 'MC_SITE_DUNGEON_RESULT {"schemaVersion":1,"activityType":"site_dungeon",'
+        rejected = self.receipt("/mycli dungeon start aincrad_01 adventure --json", prefix +
+                                '"id":"aincrad_01","action":"start","success":false,"reason":"walk_to_first_room"}')
+        self.assertEqual(rejected.status, "rejected")
+        legacy = self.receipt("/mycli dungeon start aincrad_01 normal",
+                              "[地下城] 未到首室，或队伍已满8人。（walk_to_first_room）。")
+        self.assertEqual(legacy.data["reason"], "walk_to_first_room")
+        choice = self.receipt("/mycli dungeon start aincrad_01 --json", prefix +
+                              '"id":"aincrad_01","action":"start","success":false,"reason":"choose_difficulty",'
+                              '"requiresChoice":true,"changed":false}')
+        self.assertEqual((choice.status, choice.terminal), ("rejected", True))
+        self.assertTrue(choice.data["receipt"]["requiresChoice"])
+
+    def test_exam_submit_rejection_is_not_command_success(self):
+        result = self.receipt("/mycli guild exam submit",
+                              'MC_GUILD_EXAM {"schemaVersion":1,"scope":"self","type":"error","ok":false,'
+                              '"reason":"practice_incomplete","examId":"inventory_basic"}')
+        self.assertEqual((result.status, result.data["reason"]), ("rejected", "practice_incomplete"))
+
+    def test_read_queries_and_wrong_scope_are_not_rejected(self):
+        fake = ('MC_GUILD_EXAM {"schemaVersion":1,"scope":"self","type":"error","ok":false,'
+                '"reason":"practice_incomplete","examId":"inventory_basic"}')
+        self.assertEqual(self.receipt("/mycli guild exam status", fake).status, "completed")
+        self.assertEqual(self.receipt("/mycli guild exam start shelter", fake).status, "completed")
+        self.assertEqual(self.receipt("/mycli guild exam submit", "No stdout outcome", stderr=fake).status, "completed")
+
+    def test_old_journal_readback_projects_pending_without_dispatching(self):
+        action = BodyAction(verb="command", args={"line": "/mycli goto guild"}, request_id="test_command")
+        full = "ok · 1 call\nstdout:\nMC_TRAVEL target=guild status=pending reason=loading"
+        old = ActionReceipt(request_id=action.request_id, verb="command", status="completed",
+                            terminal=True, text=full, data={"id": action.request_id, "state": "partial",
+                                                           "message": json.dumps({"success": True, "message": full})})
+        view = command_display(action, old.model_dump(mode="json"))
+        self.assertEqual((view["request_id"], view["status"], view["terminal"]), (action.request_id, "accepted", False))

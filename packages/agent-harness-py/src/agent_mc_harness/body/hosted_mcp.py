@@ -21,6 +21,8 @@ from .numen import PortResult, RawEvent, _field, command_lua
 
 HEARTBEAT_INTERVAL_SECONDS = 2
 HEARTBEAT_RPC_SECONDS = 3
+TRANSPORT_RECOVERY_SECONDS = 6
+ORIGINAL_READS = frozenset({"facts", "observe", "result"})
 WALK_INLINE_SECONDS = 2
 WALK_RECEIPT_PROBE_SECONDS = 2
 
@@ -56,6 +58,7 @@ class HostedMcpPort:
         self.finish_outcomes = {}
         self.latest_finish_at = 0
         self.lost = False
+        self.transport_recovering = False
         self.disconnected = asyncio.Event()
         self.control_lock = asyncio.Lock()
         self.transition_lock = asyncio.Lock()
@@ -73,8 +76,13 @@ class HostedMcpPort:
         self.ledger = NativeTasks(Path(config["journalDirectory"]) / "hosted-tasks.sqlite3", self.body)
 
     async def rpc(self, op, **values):
-        if self.lost and op not in {"facts", "observe", "result"}:
+        if self.lost and op not in ORIGINAL_READS:
             raise RuntimeError("CONTROL_CHANGED")
+        if self.transport_recovering:
+            if op not in ORIGINAL_READS:
+                raise RuntimeError("HOSTED_TRANSPORT_RECOVERING")
+            async with asyncio.timeout(HEARTBEAT_RPC_SECONDS), self._mcp_session() as session:
+                return await self._request(session, op, **values)
         return await self._request(self.session, op, **values)
 
     async def _request(self, session, op, *, fence_epoch=None, **values):
@@ -112,6 +120,10 @@ class HostedMcpPort:
         caps = await self.rpc("capabilities")
         if caps.get("protocol") != "qiandengji-hosted-body/v1" or not all(caps.get(k) is True for k in ("stableIdentity", "serverFence", "persistedReceipts")):
             raise ValueError("hosted_fenced_body_required")
+        recovery = caps.get("receiptRecovery", "ready")
+        if recovery != "ready":
+            raise RuntimeError("receipt_recovery_pending" if recovery == "receipt_recovery_pending"
+                               else "receipt_recovery_unavailable")
         await self._acquire("attach", "paused")
         self.attached = True
         await self._start_task_window()
@@ -144,7 +156,7 @@ class HostedMcpPort:
 
     @property
     def confirmed_initial_fence(self):
-        return None if self.lost or self.closing else self._initial_fence
+        return None if self.lost or self.closing or self.transport_recovering else self._initial_fence
 
     @contextlib.asynccontextmanager
     async def _mcp_session(self):
@@ -156,16 +168,54 @@ class HostedMcpPort:
                 yield session
 
     async def _connection(self):
+        loop = asyncio.get_running_loop()
+        deadline = None
         try:
-            async with self._mcp_session() as session:
-                self.session = session
-                self.connected.set_result(True)
-                await self.stopping.wait()
-        except Exception as error:
-            if not self.lost:
-                self.lost = True
-                self.disconnected.set()
-            if not self.connected.done(): self.connected.set_exception(error)
+            while not self.closing and not self.stopping.is_set() and not self.lost:
+                try:
+                    async with asyncio.timeout_at(deadline) as attempt, self._mcp_session() as session:
+                        if self.transport_recovering:
+                            await self._confirm_replacement(session)
+                        self.session = session
+                        self.transport_recovering = False
+                        deadline = None
+                        attempt.reschedule(None)
+                        if not self.connected.done():
+                            self.connected.set_result(True)
+                        await self.stopping.wait()
+                        return
+                    raise ConnectionError("Hosted MCP stream exited before shutdown")
+                except Exception as error:
+                    if not self.connected.done():
+                        self.lost = True
+                        self.disconnected.set()
+                        self.connected.set_exception(error)
+                        return
+                    if self.closing or self.stopping.is_set():
+                        return
+                    if (self._initial_fence is None or not self._transient_facts_error(error)
+                            or deadline is not None and loop.time() >= deadline):
+                        await self._lose_control(error)
+                        return
+                    self.transport_recovering = True
+                    if deadline is None:
+                        deadline = loop.time() + TRANSPORT_RECOVERY_SECONDS
+                    else:
+                        await asyncio.sleep(min(.25, max(0, deadline - loop.time())))
+        finally:
+            self.transport_recovering = False
+
+    async def _confirm_replacement(self, session):
+        # Only the native heartbeat checks our original boot as well as epoch.
+        # Never attach or cross an in-progress local control transition here.
+        async with self.transition_lock:
+            if (self.closing or self.lost or not self.attached or self.epoch != self.owned_epoch
+                    or self.requested_mode != self.lease_mode):
+                raise RuntimeError("CONTROL_CHANGED")
+            async with asyncio.timeout(HEARTBEAT_RPC_SECONDS):
+                status = await self._request(session, "heartbeat", fence_epoch=self.owned_epoch)
+            if self.closing or not self._confirmed(status, self.lease_mode, self.owned_epoch):
+                raise RuntimeError("CONTROL_CHANGED")
 
     async def _heartbeat(self):
         missed = False
@@ -174,6 +224,8 @@ class HostedMcpPort:
             try:
                 await self._heartbeat_once()
             except Exception as error:
+                if self.transport_recovering:
+                    continue
                 # A missed response does not itself change the server fence.
                 # Let the next scheduled heartbeat confirm the same fence.
                 if not self.lost and not missed and self._transient_facts_error(error):
@@ -261,16 +313,26 @@ class HostedMcpPort:
     async def _heartbeat_once(self):
         # The queue drain can take longer than a lease. Renew our deliberate
         # pause while it runs, but never race an epoch/mode change.
+        if self.transport_recovering:
+            return
         async with self.transition_lock:
+            if self.transport_recovering:
+                return
             try:
                 async with asyncio.timeout(HEARTBEAT_RPC_SECONDS):
                     status = await self.rpc("heartbeat")
             except Exception as error:
+                if self.transport_recovering:
+                    return
                 if self._provided_session is not None or not self._transient_facts_error(error):
                     raise
                 # A damaged stream must not strand a live lease; this only renews the original fence.
                 async with asyncio.timeout(HEARTBEAT_RPC_SECONDS), self._mcp_session() as session:
+                    if self.transport_recovering:
+                        return
                     facts = await self._request(session, "facts")
+                    if self.transport_recovering:
+                        return
                     if self.closing or self.lost or not self._confirmed(facts, self.lease_mode):
                         raise RuntimeError("CONTROL_CHANGED") from error
                     status = await self._request(session, "heartbeat")
@@ -414,6 +476,9 @@ class HostedMcpPort:
                 return PortResult(**old)
             if self.lost or self.closing:
                 return PortResult("rejected", "Hosted control unavailable; this new action was not dispatched.")
+            if self.transport_recovering:
+                return PortResult("rejected", "Hosted transport is recovering; this action was not dispatched.",
+                                  {"reason": "hosted_transport_recovering"})
             if walk and self.walk_request:
                 original, walk_epoch, _ = self.walk_request
                 if (walk_epoch == self.epoch
@@ -477,7 +542,7 @@ class HostedMcpPort:
                 if self.stopping.is_set():
                     return PortResult(**saved)
                 return self._stop_result(request_id)
-        if self.lost and saved:
+        if (self.lost or self.transport_recovering) and saved:
             # A transport session can expire after the game has already committed
             # the original result. Read it without attaching or renewing the lease.
             now = asyncio.get_running_loop().time()
@@ -684,7 +749,7 @@ class HostedMcpPort:
 
     async def _stop_transition(self, mode):
         async with self.transition_lock:
-            if self.lost:
+            if self.lost or self.transport_recovering:
                 raise RuntimeError("CONTROL_CHANGED")
             self.epoch += 1
             self.requested_mode = mode
@@ -760,11 +825,14 @@ class HostedMcpPort:
 
     async def close(self):
         self.closing = True
+        recovering = self.transport_recovering
+        if recovering and self.connection_task:
+            self.connection_task.cancel()
         if self.heartbeat:
             self.heartbeat.cancel()
             await asyncio.gather(self.heartbeat,return_exceptions=True)
         async with self.control_lock:
-            if self.attached and not self.lost:
+            if self.attached and not self.lost and not recovering:
                 try:
                     await self._stop_transition("paused")
                 except Exception as error:

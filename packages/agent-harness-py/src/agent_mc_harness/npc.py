@@ -30,7 +30,7 @@ from .conversation import (
     whale_speech,
 )
 from .journal import ActionJournal, work_key
-from .life_loop import LifeLoop, next_delay, observe as observe_life, validate_proposal
+from .life_loop import WAITING_FOR_RESPAWN, LifeLoop, native_respawn_state, next_delay, observe as observe_life, validate_proposal
 from .maid_companions import WALK_TIMEOUT, MaidCompanions, nearby_maid_listener, parse_choice, walk_available
 from .models import BodyEvent, Scope, utcnow
 from .resident_protocol import social_communication, speech_receipt
@@ -42,6 +42,7 @@ IDLE_GOAL = "Choose one useful activity grounded in the current scene; rest sile
 DANGER_GOAL = "React to a fresh danger observation."
 DESKTOP_GOAL = "Your desktop character requested a fresh observation. Decide what to say or do through this body."
 DIALOGUE_GOAL = "Decide whether current dialogue is addressed to you and needs a reply; listening silently is valid. Continue useful activity."
+RESPAWN_SAFE_TOOLS = frozenset({"body:observe", "body:inventory", "body:chat"})
 NATIVE_DIALOGUE_TTL_MS = 120_000
 VILLAGER_REPLY_TTL_MS = 25_000
 VILLAGER_CONTEXT_SECONDS = 180
@@ -454,6 +455,7 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Ste
         raise ValueError("at_most_three_game_actions")
     out = []
     native = current_native_state(context)
+    waiting_for_respawn = role.body_kind == "maid" and native_respawn_state(native) == WAITING_FOR_RESPAWN
     body_changed = False
     for value in values:
         step = Step.model_validate(value)
@@ -462,6 +464,8 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Ste
         if any(key in step.args for key in ("maidId", "ownerId", "companion", "roleUuid", "requestId", "generation",
                                              "residentId", "bodyId", "controllerId")):
             raise ValueError("model_cannot_change_body_or_request_identity")
+        if waiting_for_respawn and step.tool not in RESPAWN_SAFE_TOOLS:
+            continue
         if role.body_kind == "maid" and step.tool == "body:follow" and step.args:
             raise ValueError("body_follow_means_owner_use_companion_with_a_name_or_uuid_from_the_skill_compass")
         if (step.tool in {"body:native:rendezvous", "body:native:release_rendezvous"}
@@ -561,7 +565,7 @@ class NpcPlanner:
         self.next_native_danger_review = 0.0
 
     def _native_routine_route(self, native, reason):
-        self.last_route = {"layer": "native-policy", "reason": reason, "autonomyMode": "native_first"}
+        self.last_route = {"layer": "native-policy", "reason": reason, "autonomyMode": self.role.autonomy_mode}
         if self.role.body_kind == "maid":
             self.last_route.update(schedule=native.get("schedule"), activity=native.get("activity"))
         return []
@@ -756,7 +760,12 @@ class NpcPlanner:
         if addressed:
             self.next_companion_check_in = max(self.next_companion_check_in, now + COMPANION_CHECK_IN_SECONDS)
         check_in: str | None = None
-        social_walk = context.maid_companions is not None and context.maid_companions.get("selectionAvailable", True)
+        native = current_native_state(context)
+        waiting_for_respawn = role.body_kind == "maid" and native_respawn_state(native) == WAITING_FOR_RESPAWN
+        if waiting_for_respawn and not requested and not context.dialogue and not (context.party_context or {}).get("message"):
+            return self._native_routine_route({"schedule": native.get("schedule"), "activity": WAITING_FOR_RESPAWN}, WAITING_FOR_RESPAWN)
+        social_walk = (not waiting_for_respawn and context.maid_companions is not None
+                       and context.maid_companions.get("selectionAvailable", True))
         following = social_walk and bool(context.maid_companions.get("selection"))
         roster = tuple(sorted(p["uuid"] for p in context.maid_companions["characters"])) if social_walk else ()
         review_company = social_walk and (roster != self.social_roster or now >= self.next_social_review)
@@ -766,13 +775,12 @@ class NpcPlanner:
         current_agenda = (context.agenda or {}).get("current")
         native_first = role.autonomy_mode == "native_first"
         quiet_routine = native_first and intent.goal == IDLE_GOAL and not context.dialogue and not (context.party_context or {}).get("message")
-        native = current_native_state(context) if native_first else {}
         if quiet_routine and not native:
             return self._native_routine_route(native, "native_observation_unavailable")
         if quiet_routine and (native.get("sleeping") is True or native.get("activity") == "rest"
                               or (native.get("resident") or {}).get("sleeping") is True):
             return self._native_routine_route(native, "native_rest")
-        if intent.goal in (IDLE_GOAL, DANGER_GOAL) and now >= self.next_meal:
+        if not waiting_for_respawn and intent.goal in (IDLE_GOAL, DANGER_GOAL) and now >= self.next_meal:
             meal = routine_meal(role, context)
             if meal:
                 self.next_meal = now + 90.0
@@ -781,7 +789,7 @@ class NpcPlanner:
         if quiet_routine and not following and not current_agenda and (step := self._native_schedule_step(context, native, now)):
             self._native_routine_route(native, "apply_native_schedule")
             return [step]
-        if intent.goal == IDLE_GOAL and not context.dialogue and not following:
+        if not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and not following:
             observed = current_native_state(context)
             guard_scene = tuple(observed.get(key) for key in (
                 "nativeGuardAvailable", "nativeGuardDelegated", "sitting", "homeMode"))
@@ -802,14 +810,14 @@ class NpcPlanner:
                 return leave
         result_note = (recent_companion_result(context, self.reported_companion_results)
                        if companion_check_in(role, context) is not None else None)
-        if intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
+        if not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
             if not result_note and not following and not current_agenda and now >= self.next_catch and (catch := routine_catch(role, context)):
                 self.next_catch = now + 300.0
                 self.last_route = {"layer": "native-policy", "reason": "prepared_native_fishing"}
                 return [catch]
         if quiet_routine and result_note is None and self._defer_native_review(native, now, current_agenda):
             return self._native_routine_route(native, "native_routine_continuing")
-        if native_first and intent.goal == DANGER_GOAL and not context.dialogue:
+        if not waiting_for_respawn and native_first and intent.goal == DANGER_GOAL and not context.dialogue:
             snapshot = context.snapshot
             if (native and snapshot.health is not None and snapshot.max_health and snapshot.health >= snapshot.max_health * .5
                     and role.body_kind == "maid" and already_guarding(native)
@@ -819,7 +827,7 @@ class NpcPlanner:
             if now < self.next_native_danger_review:
                 return self._native_routine_route(native, "native_danger_between_reviews")
             self.next_native_danger_review = now + NATIVE_DANGER_REVIEW_SECONDS
-        if intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
+        if not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
             if position := companion_check_in(role, context):
                 ending = (context.companion_adventure or {}).get("lastActivityEndedAt", 0)
                 fresh_ending = self.last_adventure_ending < ending and 0 <= time.time() * 1000 - ending <= 15 * 60_000
@@ -844,6 +852,8 @@ class NpcPlanner:
                         delay = min(delay, max(0, upcoming[0]["startsAt"] - time.time()))
                     self.next_guard_review = now + delay
         tools = [tool for tool in role.allowed_tools if tool not in {"body:native:rendezvous", "body:native:release_rendezvous"} and not step_support(Step(tool=tool), caps)]
+        if waiting_for_respawn:
+            tools = [tool for tool in tools if tool in RESPAWN_SAFE_TOOLS]
         if not role.native_tasks and "body:native:task" in tools:
             tools.remove("body:native:task")  # An empty reviewed task list grants no executable task.
         if intent.goal == IDLE_GOAL and "body:native:survey" in tools and surveyed_here(context):
@@ -874,7 +884,7 @@ class NpcPlanner:
                 key = "arguments_" + str(len(schemas))
                 schemas[key] = json.loads(encoded)
             native_catalogue.append({"name": action.name, "description": action.description, "schema": key})
-        if intent.goal == DANGER_GOAL and self.fast is not None and available_for_routine:
+        if not waiting_for_respawn and intent.goal == DANGER_GOAL and self.fast is not None and available_for_routine:
             choices = reaction_choices(role, context)
             if len(choices) >= 2:
                 try:
@@ -1259,6 +1269,8 @@ class NpcPlanner:
 def activity_scene(snapshot) -> tuple[str, str] | None:
     """Compare meaningful activity changes across observations, never small position fluctuations."""
     native = current_native_state(PlanContext(snapshot=snapshot))
+    if native_respawn_state(native) == WAITING_FOR_RESPAWN:
+        return None
     resident = native.get("resident")
     if ("resident" not in native and native.get("fullOriginalEntityMaid") is True
             and isinstance(native.get("scene"), dict)):
@@ -1470,6 +1482,8 @@ class NpcHost:
             state = "body_unavailable"
         elif paused:
             state = "waiting_for_safety_recovery" if all(intent.recoverable_pause for intent in paused) else "waiting_for_host"
+        elif self.last_life_view is not None and self.last_life_view.activity == WAITING_FOR_RESPAWN:
+            state = WAITING_FOR_RESPAWN
         else:
             state = "idle"
         return {"state": state, "loopAgeSeconds": None if age is None else round(age, 3),
@@ -2163,7 +2177,10 @@ class NpcHost:
                 # This read never preempts a running world action. Native guard runs
                 # every tick; the fast model chooses modes only when danger changes.
                 snapshot = recovery_snapshot if recovery_snapshot is not None else await self._observe()
-                life_view = observe_life(self.role, snapshot, current_native_state(PlanContext(snapshot=snapshot)), [], [])
+                native = current_native_state(PlanContext(snapshot=snapshot))
+                life_view = observe_life(self.role, snapshot, native, [], [])
+                respawn_finished = (self.last_life_view is not None and self.last_life_view.activity == WAITING_FOR_RESPAWN
+                                    and native_respawn_state(native) == "ready")
                 self.last_life_view = life_view
                 for action, receipt in self.journal.recent(identity.body_id, 6):
                     self.life_loop.record_outcome(self.role, action, receipt, life_view)
@@ -2216,7 +2233,7 @@ class NpcHost:
                             self.runtime.submit_intent("Acknowledge already handled dialogue without repeating speech.", agent=self.role.id,
                                                        steps=[step.model_dump() for step in ack_steps])
                             self.next_ack = now + 5  # Ack-only bounded lifecycle-race backoff.
-                elif events or desktop_ready or activity_changed or threatened and not self.last_danger or now >= self.next_plan:
+                elif events or desktop_ready or activity_changed or respawn_finished or threatened and not self.last_danger or now >= self.next_plan:
                     goal = DIALOGUE_GOAL if events else DANGER_GOAL if threatened else DESKTOP_GOAL if desktop_ready else IDLE_GOAL
                     intent = self.runtime.submit_intent(goal, agent=self.role.id)
                     intent.source_events = events
@@ -2233,7 +2250,7 @@ class NpcHost:
                         self.next_plan = now + next_delay(life_state, life_view, external_event=bool(events or desktop_ready),
                                                            configured_interval=self.role.interval_seconds,
                                                            now=life_view.observed_at)
-                elif self.companions and not events:
+                elif self.companions and not events and life_view.activity != WAITING_FOR_RESPAWN:
                     move = self.companions.next_step(snapshot, busy=not social_walk_available(snapshot),
                                                      can_teleport=self._can_rendezvous(self.body.capabilities()))
                     if move:
