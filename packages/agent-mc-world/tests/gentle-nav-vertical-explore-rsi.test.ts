@@ -101,7 +101,7 @@ describe('Gentle Multiplayer Navigation, Vertical Access, Exploration Pulse & RS
     const ladderRead = readWorkRoutine('install_ladder_shaft');
     expect(ladderRead.code).toContain('ladder');
     const ladderReq = prepareWorkRoutine('install_ladder_shaft', {
-      dimension: 'overworld', base: [10, 40, 10], wallFace: 'north', height: 12,
+      dimension: 'overworld', base: [10, 40, 10], wallFace: 'north', height: 7,
     });
     expect(ladderReq.name).toBe('work:install_ladder_shaft');
 
@@ -134,14 +134,13 @@ describe('Gentle Multiplayer Navigation, Vertical Access, Exploration Pulse & RS
       snapshot: snap,
       exploredMap: { north: { distance: 84, biome: 'jungle', at: 1 }, south: { distance: 118, biome: 'lukewarm_ocean', at: 1 } },
       activeGoalsCount: 0,
-      adoptedMethodsCount: 0,
-      distilledLessonsCount: 7,
+      working: false,
       serverGuideEntries: [{ id: 'dungeons', title: '服务器副本' }, { id: 'skills', title: 'TIG 技能等级' }],
     });
     expect(pulse.gearTier).toBe('basic');
     expect(pulse.maxDistance).toBe(118);
     expect(pulse.shallowDirections).toContain('东北');
-    expect(pulse.missingMilestones).toContain('木船跨海');
+    expect(pulse.missingMilestones).toContain('船或木筏');
     expect(pulse.missingMilestones).toContain('梯子/脚手架');
     const line = renderExplorationPulse(pulse);
     expect(line).toContain('[探索与成长脉搏]');

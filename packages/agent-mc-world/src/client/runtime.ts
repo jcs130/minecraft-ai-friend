@@ -676,7 +676,7 @@ export class MinecraftAgentClient {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
     const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution } = typeof options === 'string' ? { requestId: options } : options;
-    const outOfTurn = turnId === undefined && ['chat', 'voice', 'svc', 'blueprint_submit', 'analyze', 'review_view']
+    const outOfTurn = turnId === undefined && ['chat', 'voice', 'svc', 'blueprint_submit', 'analyze', 'review_view', 'options']
       .some(suffix => name === this.toolPrefix + '_' + suffix);
     const gate = this.options.bodyGate;
     if (gate && !gate.expose(name) && (typeof options === 'string' || options.bodyKey !== gate.key))

@@ -242,13 +242,6 @@ export class MethodLibrary {
     return { bytes: Buffer.from(JSON.stringify(version)), mime: 'application/json' };
   }
 
-  /** Count saved and promoted (adopted) methods without reading source code. */
-  countSummary(): { total: number; adopted: number } {
-    this.reload();
-    const entries = Object.values(this.index);
-    return { total: entries.length, adopted: entries.filter(e => Boolean(e.selected)).length };
-  }
-
   /** A small, replaceable discovery fact. No source, directory scan, inference or action. */
   facts(): string {
     this.reload();

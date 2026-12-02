@@ -11,6 +11,8 @@ export const WORK_ROUTINE_SCHEMA = {
 };
 const cellSchema = { type: 'array', items: { type: 'integer', minimum: -30_000_000, maximum: 30_000_000 },
   minItems: 3, maxItems: 3 };
+const ladderHeight = Math.floor((METHOD_LIMITS.calls - 1) / 4);
+const scaffoldHeight = Math.floor((METHOD_LIMITS.calls - 1) / 3);
 const shared = { dimension: { type: 'string', minLength: 1, maxLength: 96, pattern: '^[a-z0-9_:./-]+$' },
   minHealth: { type: 'number', minimum: 0, maximum: 1000, description: 'Stop below this observed health; default 6.' } };
 const cropSchema = { type: 'object', additionalProperties: false, properties: { ...shared,
@@ -29,12 +31,14 @@ const storageSchema = { type: 'object', additionalProperties: false, properties:
   required: ['dimension', 'chest', 'items'] };
 const ladderShaftSchema = { type: 'object', additionalProperties: false, properties: { ...shared, base: cellSchema,
   wallFace: { type: 'string', enum: ['north', 'south', 'east', 'west'] },
-  height: { type: 'integer', minimum: 2, maximum: 24 } },
+  height: { type: 'integer', minimum: 2, maximum: ladderHeight } },
   required: ['dimension', 'base', 'wallFace', 'height'] };
 const bambooScaffoldSchema = { type: 'object', additionalProperties: false, properties: { ...shared, base: cellSchema,
   height: { type: 'integer', minimum: 2, maximum: 20 },
   mode: { type: 'string', enum: ['build', 'teardown'] } },
-  required: ['dimension', 'base', 'height', 'mode'] };
+  required: ['dimension', 'base', 'height', 'mode'],
+  if: { properties: { mode: { const: 'build' } }, required: ['mode'] },
+  then: { properties: { height: { type: 'integer', maximum: scaffoldHeight } }, required: ['height'] } };
 
 const COMMON = String.raw`
 let state = await mc.state();
@@ -211,62 +215,77 @@ return finish(met ? null : 'quantity_unconfirmed', met ? [] : [target]);
   ...MOVEMENT_ROUTINES,
   { id: 'install_ladder_shaft', title: '竖井贴墙铺梯子',
     description: '沿指定实心墙面从下到上逐格贴装 ladder，构建可重复攀爬且不破坏建筑的垂直通道。',
-    conditions: ['base 为最低一格梯子的空气格；wallFace 为梯子所贴实心墙的方向', '每格墙面须为完整实心方块；缺梯子或贴不住即停止并汇报已安装与剩余格'],
+    conditions: ['base 为本段最低一格梯子的空气格，wallFace 为所贴实心墙的方向', '每格墙须为完整实心方块；分段施工，缺梯子或贴不住即返回剩余格'],
     parameters: ladderShaftSchema,
     code: "const ROUTINE_ID = 'install_ladder_shaft';\n" + COMMON + String.raw`
 const [bx, by, bz] = params.base;
 const offsets = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
 const opposite = { north: 'south', south: 'north', west: 'east', east: 'west' };
 const [dx, , dz] = offsets[params.wallFace];
+const facing = opposite[params.wallFace];
+const air = new Set(['air', 'cave_air', 'void_air']);
+const matches = b => b && b.name === 'ladder' && b.getProperties().facing === facing;
+const full = b => b && b.shapes && b.shapes.some(shape => shape.length === 6
+  && shape.every((coordinate, i) => coordinate === (i < 3 ? 0 : 1)));
 const cells = Array.from({ length: params.height }, (_, i) => [bx, by + i, bz]);
 for (let i = 0; i < cells.length; i++) {
   const stop = unsafe();
   if (stop) return finish(stop, cells.slice(i));
   const at = cells[i];
   const cur = await bot.blockAt(new Vec3(...at));
-  if (cur && cur.name === 'ladder') { records.push({ at, outcome: 'noop', reason: 'already_ladder' }); continue; }
+  if (!cur || (!matches(cur) && !air.has(cur.name))) return finish(cur ? 'ladder_cell_occupied' : 'ladder_cell_unobserved', cells.slice(i));
   const wallAt = [at[0] + dx, at[1], at[2] + dz];
   const wall = await bot.blockAt(new Vec3(...wallAt));
-  if (!wall || wall.boundingBox !== 'block') {
+  if (!full(wall)) {
     records.push({ at, outcome: 'blocked', reason: 'no_solid_wall', wallAt });
     return finish('no_solid_wall', cells.slice(i));
   }
+  if (matches(cur)) { records.push({ at, outcome: 'noop', reason: 'already_ladder' }); continue; }
   if (((counts(state) || {}).ladder || 0) < 1) return finish('missing_ladder', cells.slice(i));
-  const group = await mc.do([{ skill: 'build', on: [{ at: wallAt, face: opposite[params.wallFace] }], material: 'ladder' }]);
+  const group = await mc.do([{ skill: 'build', on: [{ at: wallAt, face: facing }], material: 'ladder',
+    expect: { at, block: 'ladder' } }]);
   state = group.state;
+  const interrupted = unsafe();
+  if (interrupted) return finish(interrupted, cells.slice(i));
   const placed = await bot.blockAt(new Vec3(...at));
-  const ok = group.done && !!placed && placed.name === 'ladder';
+  const ok = group.done && !!matches(placed);
   records.push({ at, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: ok, receipt: String(group.receipt || '').slice(0, 400) });
   if (!ok) return finish('ladder_place_failed', cells.slice(i));
 }
 return finish(null, []);
 ` },
   { id: 'bamboo_scaffold_tower', title: '竹脚手架搭建与底座一键拆除',
-    description: '高处施工优先使用 scaffolding（mode:"build"）；完工后 mode:"teardown" 仅拆最底层一格让整柱无损坍塌。',
-    conditions: ['scaffolding 须先备足对应数量；拆底座前确认上方无其他结构依赖坍塌安全'],
+    description: '用 scaffolding 分段搭设竖柱；完工落地后 mode:"teardown" 只尝试拆本连接自建、与其他结构隔离的整柱底座。',
+    conditions: ['base 为本段最低脚手架格，须有实心底或已搭的竖柱支撑', '拆除须传整柱实际高度，并核对入包结果'],
     parameters: bambooScaffoldSchema,
     code: "const ROUTINE_ID = 'bamboo_scaffold_tower';\n" + COMMON + String.raw`
 const [bx, by, bz] = params.base;
-if (params.mode === 'teardown') {
-  const baseBlock = await bot.blockAt(new Vec3(bx, by, bz));
-  if (!baseBlock || baseBlock.name !== 'scaffolding') return finish('not_scaffolding', [params.base]);
-  const group = await mc.do([{ skill: 'excavate', at: params.base, confirm: true }]);
-  state = group.state;
-  const after = await bot.blockAt(new Vec3(bx, by, bz));
-  const ok = group.done && (!after || after.name === 'air');
-  records.push({ at: params.base, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: ok });
-  return finish(ok ? null : 'teardown_failed', ok ? [] : [params.base]);
-}
 const cells = Array.from({ length: params.height }, (_, i) => [bx, by + i, bz]);
+if (params.mode === 'teardown') {
+  const stop = unsafe();
+  if (stop) return finish(stop, cells);
+  const group = await mc.do([{ skill: 'cleanup', tower: { base: params.base, height: params.height } }]);
+  state = group.state;
+  const interrupted = unsafe();
+  const ok = group.done && !interrupted && group.steps && group.steps[0] && group.steps[0].outcome === 'ok';
+  records.push({ at: params.base, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: !!ok,
+    receipt: String(group.receipt || '').slice(0, 400) });
+  return finish(ok ? null : interrupted || 'teardown_unconfirmed', ok ? [] : cells);
+}
+const air = new Set(['air', 'cave_air', 'void_air']);
 for (let i = 0; i < cells.length; i++) {
   const stop = unsafe();
   if (stop) return finish(stop, cells.slice(i));
   const at = cells[i];
   const cur = await bot.blockAt(new Vec3(...at));
   if (cur && cur.name === 'scaffolding') { records.push({ at, outcome: 'noop', reason: 'already_scaffolding' }); continue; }
+  if (!cur || !air.has(cur.name)) return finish(cur ? 'scaffolding_cell_occupied' : 'scaffolding_cell_unobserved', cells.slice(i));
   if (((counts(state) || {}).scaffolding || 0) < 1) return finish('missing_scaffolding', cells.slice(i));
-  const group = await mc.do([{ skill: 'build', shape: 'line', anchors: [at, at], material: 'scaffolding', temporary: true }]);
+  const group = await mc.do([{ skill: 'build', on: [{ at: [at[0], at[1] - 1, at[2]], face: 'up' }],
+    material: 'scaffolding', temporary: true, expect: { at, block: 'scaffolding' } }]);
   state = group.state;
+  const interrupted = unsafe();
+  if (interrupted) return finish(interrupted, cells.slice(i));
   const placed = await bot.blockAt(new Vec3(...at));
   const ok = group.done && !!placed && placed.name === 'scaffolding';
   records.push({ at, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: ok, receipt: String(group.receipt || '').slice(0, 400) });

@@ -27,7 +27,7 @@ interface Tracker {
   lastNotice: string | null;
 }
 const trackers = new WeakMap<Bot, Tracker>();
-const digGuards = new WeakMap<Bot, { record: SupportRecord; ctx: SkillContext }>();
+const digGuards = new WeakMap<Bot, { record: SupportRecord; ctx: SkillContext; reason?: () => string | null }>();
 interface ProofState {
   phase: 'prepared' | 'armed' | 'invalid' | 'closed';
   beforeStateId: number; observedStateId?: number; want: string | null; expiresAt: number;
@@ -168,7 +168,7 @@ export function recordTemporaryScaffold(bot: Bot, proof: TemporaryScaffoldProof 
   const authorised = state?.phase === 'armed' && Date.now() < state.expiresAt;
   closeTemporaryScaffoldPlacement(proof);
   if (!authorised || (state!.want !== null && state!.want !== placed.name)
-    || AIR.has(placed.name) || placed.name === 'ladder' || placed.name === 'scaffolding'
+    || AIR.has(placed.name) || placed.name === 'ladder'
     || placed.boundingBox !== 'block'
     || !Number.isInteger(placed.stateId)) return;
   if (proof.x !== placed.position.x || proof.y !== placed.position.y || proof.z !== placed.position.z) return;
@@ -314,6 +314,7 @@ function retainedReason(bot: Bot, record: SupportRecord, ctx: SkillContext): str
   }
   const block = bot.blockAt(new Vec3(record.x, record.y, record.z));
   if (!block || block.stateId !== record.stateId || block.name !== record.name) return '当前方块身份未确认';
+  if (record.name === 'scaffolding') return '竹脚手架可能整柱坍塌，请显式指定本连接自建的整柱';
   for (const [dx, dy, dz, direction, back] of FACES) {
     const neighbour = bot.blockAt(new Vec3(record.x + dx, record.y + dy, record.z + dz));
     if (!neighbour) return '相邻方块未加载，无法确认支撑关系';
@@ -367,8 +368,72 @@ export function assertTemporaryScaffoldDigSafe(bot: Bot, block: ReadBlock): void
   const guard = digGuards.get(bot);
   if (!guard || cellKeyOf(block.position) !== cellKeyOf(guard.record)) return;
   checkAbort(guard.ctx);
-  const reason = retainedReason(bot, guard.record, guard.ctx);
+  const reason = guard.reason ? guard.reason() : retainedReason(bot, guard.record, guard.ctx);
   if (reason) throw new SkillBlocked(`临时垫脚清理前再次核验未通过：${reason}`);
+}
+
+/** Collapse only a proven, isolated bamboo tower from outside its footprint. */
+export async function reclaimBambooTower(bot: Bot, ctx: SkillContext,
+  tower: { base: [number, number, number]; height: number }, dryRun = false): Promise<string> {
+  const [x, y, z] = tower.base;
+  const top = y + tower.height;
+  const cells = Array.from({ length: tower.height }, (_, i) => new Vec3(x, y + i, z));
+  const at = new Vec3(x, y, z);
+  const base = currentSupport(bot, at);
+  const dryGrounded = () => {
+    const self = bot.entity as Bot['entity'] & { isInWater?: boolean; isInLava?: boolean };
+    return self?.onGround === true && !self.isInWater && !self.isInLava;
+  };
+  const reason = (): string | null => {
+    if (!base || base.name !== 'scaffolding' || currentSupport(bot, at) !== base) return '柱脚缺少本连接的临时放置证据';
+    if (!dryGrounded()) return '请先在柱外稳定落地';
+    const boundary = bot.blockAt(new Vec3(x, top, z));
+    const floor = bot.blockAt(new Vec3(x, y - 1, z));
+    if (!boundary || !AIR.has(boundary.name)) return '柱顶上方未确认留空';
+    if (!floor || floor.name === 'scaffolding' || floor.boundingBox !== 'block'
+      || LIQUIDS.has(floor.name) || floor.getProperties().waterlogged === true) return '无法确认这是独立柱脚';
+    for (const cell of cells) {
+      const block = bot.blockAt(cell);
+      if (!block || block.name !== 'scaffolding' || !isTemporaryScaffoldBlock(bot, block)
+        || block.getProperties().waterlogged === true) return '整柱缺少连续的自建证据，或脚手架已经变化';
+      for (const [dx, dy, dz, direction, back] of FACES) {
+        if (dy !== 0) continue;
+        const side = bot.blockAt(cell.offset(dx, dy, dz));
+        if (!side || side.name === 'scaffolding' || LIQUIDS.has(side.name)
+          || side.getProperties().waterlogged === true || sideAttached(side, direction, back)) return '柱侧未加载、接液体或与其他结构相连';
+      }
+    }
+    for (const entity of [bot.entity, ...Object.values(bot.entities ?? {})]) {
+      if (!entity?.position) continue;
+      const p = entity.position;
+      const half = (entity.width ?? 0.6) / 2;
+      if (p.x + half >= x && p.x - half <= x + 1 && p.z + half >= z && p.z - half <= z + 1
+        && p.y + (entity.height ?? 1.8) >= y && p.y <= top + 1) return '柱内或柱顶仍有实体';
+    }
+    const block = bot.blockAt(at);
+    return block && bot.canDigBlock(block) && canSeeBlockAt(bot, at) ? null : '当前站位够不到或看不见柱脚';
+  };
+  checkAbort(ctx);
+  const blocked = reason();
+  if (dryRun) return blocked ? `未动工，不能拆除脚手架：${blocked}` : `未动工，已核验独立自建脚手架 ${tower.height} 格`;
+  if (blocked || !base) throw new SkillBlocked(`未拆脚手架：${blocked ?? '柱脚身份未确认'}`);
+  digGuards.set(bot, { record: base, ctx, reason });
+  try { await digBlock(bot, bot.blockAt(at)!, ctx); }
+  finally { digGuards.delete(bot); }
+  const clear = () => cells.every(cell => {
+    const block = bot.blockAt(cell);
+    return block !== null && AIR.has(block.name);
+  });
+  const deadline = Date.now() + 1_500;
+  while (!clear() && Date.now() < deadline) {
+    checkAbort(ctx);
+    await sleep(100);
+  }
+  checkAbort(ctx);
+  if (!clear()) throw new SkillBlocked('底座已操作，整柱消失尚未确认；先检查原址，勿重复拆或推断已回收');
+  const tracker = trackerOf(bot);
+  for (const cell of cells) tracker.pending.delete(`${base.dimension}:${cellKeyOf(cell)}`);
+  return `从柱外只挖了底座，已复读确认 ${tower.height} 格竹脚手架拆除；掉落回收需单独核对`;
 }
 
 /** Retry known retained supports from the current position, without pathfinding or new placements. */

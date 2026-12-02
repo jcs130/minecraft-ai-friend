@@ -19,7 +19,7 @@ import {
   occupiedByMe, permitPlacement, placeIntoCell, siteAtCellAnywhere, stationNotes,
   singlePlaceScene, placementReadback, stepOffCell, type BuildSpot,
 } from './placement.ts';
-import { digBlock, goals, gotoGoal, settleOnGround, walkOnlyPath } from './travel.ts';
+import { digBlock, goals, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
 import { nearbyAirColumns } from './executor-reflexes.ts';
 import { isProtectedBuiltBlock, MAX_SURFACE_CLIMB } from './navigation-stewardship.ts';
 import { zhName } from './names.ts';
@@ -45,16 +45,19 @@ import { BlueprintRetryBook } from './blueprint-retry.ts';
 import { skillExcavate } from './skills-dig.ts';
 import { findBorrowedWaterlineSupport } from './water-observation.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
-  recordTemporaryScaffold, closeTemporaryScaffoldPlacement } from './temporary-scaffold.ts';
+  recordTemporaryScaffold, closeTemporaryScaffoldPlacement, isTemporaryScaffoldBlock } from './temporary-scaffold.ts';
 
 /** 陆上 surface 一次爬升的时限;到点如实报爬到哪 */
 export const SURFACE_CLIMB_MS = 90_000;
+const SURFACE_WALK_MS = 12_000;
+const SURFACE_WALK_CANDIDATES = 12;
 
 /**
  * 陆上 surface:挖开头顶两格并垫脚上升，直到已知头顶无遮盖且稳定落脚。
  * 头顶压着液体不捅穿;挖不动(基岩)、没垫脚方块、限时到,都带着已爬格数受阻。
  */
 export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<string> {
+  checkAbort(ctx);
   ctx.escape.active = true;
   const keep = new Upkeep(bot, ctx);
   const waterline = findBorrowedWaterlineSupport(bot);
@@ -69,18 +72,28 @@ export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<str
   }
   const initialFeet = feetOf(bot);
   const initialSky = skyVisibleAt(bot, initialFeet.x, initialFeet.y + 2, initialFeet.z);
-  if (initialSky === false && (bot as Bot & { pathfinder?: unknown }).pathfinder) {
-    const walkCandidates = [...nearbyAirColumns(bot, 24, 16)];
+  if (initialSky === false && bot.pathfinder?.movements) {
+    const walkCandidates: Cell[] = [];
+    for (const cell of nearbyAirColumns(bot, 12, MAX_SURFACE_CLIMB)) {
+      if (skyVisibleAt(bot, cell.x, cell.y + 2, cell.z) !== true || nearLavaAt(bot, cell)) continue;
+      walkCandidates.push(cell);
+      if (walkCandidates.length >= SURFACE_WALK_CANDIDATES) break;
+    }
     if (walkCandidates.length > 0) {
       const releaseWalkOnly = walkOnlyPath(bot);
       try {
-        await gotoGoal(bot, new goals.GoalCompositeAny(walkCandidates.map(c => new goals.GoalBlock(c.x, c.y, c.z))), ctx);
-        const landed = feetOf(bot);
-        if (skyVisibleAt(bot, landed.x, landed.y + 2, landed.z) && await stableDryFooting(bot, ctx)) {
-          return `沿现有通路走到露天格 并站稳；${surfaceStateText(bot)}`;
+        await gotoGoalOnce(bot, new goals.GoalCompositeAny(walkCandidates.map(c => new goals.GoalBlock(c.x, c.y, c.z))),
+          ctx, SURFACE_WALK_MS);
+        if (await stableDryFooting(bot, ctx)) {
+          const landed = feetOf(bot);
+          if (skyVisibleAt(bot, landed.x, landed.y + 2, landed.z) === true) {
+            return `沿现有通路走到露天格并站稳；${surfaceStateText(bot)}`;
+          }
         }
       } catch (err) {
-        if (err instanceof Aborted) throw err;
+        checkAbort(ctx);
+        if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed'
+          || err.code === 'execution-context-changed' || err.code === 'protection-denied') throw err;
       } finally {
         releaseWalkOnly();
       }
@@ -110,9 +123,16 @@ export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<str
       if (settledSky) break;
       continue;
     }
-    if (climbed >= MAX_SURFACE_CLIMB) {
+    let retainedColumn = 0;
+    for (let dy = 1; dy <= MAX_SURFACE_CLIMB; dy++) {
+      const support = blockAtCell(bot, { x: feet.x, y: feet.y - dy, z: feet.z });
+      if (!support || support.name === 'scaffolding' || !isTemporaryScaffoldBlock(bot, support)) break;
+      retainedColumn++;
+    }
+    if (Math.max(climbed, retainedColumn) >= MAX_SURFACE_CLIMB) {
+      const why = climbed >= MAX_SURFACE_CLIMB ? `已向上攀爬 ${climbed} 格` : `脚下临时垫柱已有 ${retainedColumn} 格`;
       throw new SkillBlocked(
-        `已向上攀爬 ${climbed} 格仍未露天，停止继续原地垫高柱${where()}；请改用 tunnel 螺旋梯或 mc_script routine install_ladder_shaft / bamboo_scaffold_tower`,
+        `${why}仍未露天，停止继续原地垫高柱${where()}；请改用 tunnel 螺旋梯或 mc_script routine install_ladder_shaft / bamboo_scaffold_tower`,
       );
     }
     if (Date.now() > deadline) {
@@ -252,8 +272,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   approaches = new PlacementApproaches()): Promise<string> {
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
-  const permitsJumpPlacement = !guidance || (guidance.lookYaw === undefined
-    && guidance.preferredFaces?.includes('up') === true);
+  const verticalAccess = ['ladder', 'scaffolding'].includes(call.material.replace(/^minecraft:/u, ''));
+  const permitsJumpPlacement = !verticalAccess && (!guidance || (guidance.lookYaw === undefined
+    && guidance.preferredFaces?.includes('up') === true));
   const cells = spots.map((s) => s.cell);
   const shape = 'on' in call ? undefined : call.shape;
   const faceGiven = spots.some((s) => s.face !== null);
@@ -399,10 +420,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       checkAbort(ctx);
       const c = s.cell;
       const key = cellKeyOf(c);
-      const approach = () => approaches.approach(bot, s, ctx, reason => {
-        approachFailures.set(key, `${cellText(c)} 接近阶段受阻，尚未发出对该目标的放置：${reason};` +
-          `接近结束时脚格 ${cellText(feetOf(bot))}，目标方块比脚格高 ${c.y - feetOf(bot).y} 格`);
-      });
+      const approach = async () => {
+        const release = verticalAccess ? walkOnlyPath(bot) : undefined;
+        try {
+          return await approaches.approach(bot, s, ctx, reason => {
+            approachFailures.set(key, `${cellText(c)} 接近阶段受阻，尚未发出对该目标的放置：${reason};` +
+              `接近结束时脚格 ${cellText(feetOf(bot))}，目标方块比脚格高 ${c.y - feetOf(bot).y} 格`);
+          });
+        } finally { release?.(); }
+      };
       if (occupiedByMe(bot, c)) {
         // 脚或头占据落点时，距离近仍须重新落位，避免身体阻挡放置。
         await approach();

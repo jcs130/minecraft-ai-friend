@@ -1204,11 +1204,12 @@ export class MinecraftWorld implements World {
     // state here, independently of that delivery cache; no 16-block scan.
     const snap = this.snapshot({ scanBlocks: false });
     if (!snap) return this.unavailableRequestFacts('snapshot-unavailable');
+    const goals = this.goalTable().list;
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: goalSnapshotLine(this.goalTable().list) },
+      { key: 'goals', text: goalSnapshotLine(goals) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
@@ -1216,40 +1217,28 @@ export class MinecraftWorld implements World {
     const hud = display ? renderServerDisplayHud(display)
       : renderBossBarHud(readBossBarHud((bot as (Bot & { bossBars?: unknown }) | undefined)?.bossBars));
     if (hud) parts.push({ key: 'hud', text: hud });
-    const running = this.executor?.status().running;
+    const activityQueue = this.executor?.status();
+    const running = activityQueue?.running;
+    const frontier = bot ? buildExplorationPulse({
+      snapshot: snap,
+      exploredMap: this.explored.currentDimensionMap(snap.dimension, this.realmKey()),
+      activeGoalsCount: goals.length,
+      working: !!(running || activityQueue?.waiting.length || activityQueue?.hold || this.bodyInhibitReason
+        || this.combat?.active || this.reflexes?.environmentOwnerKind),
+      serverGuideEntries: this.activeGuide()?.entries,
+    }) : undefined;
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       freeSlots: snap.invSynced && typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null,
       task: running?.step ?? null, travelling: !!running?.skill && ['goto', 'find', 'follow', 'ride', 'transit'].includes(running.skill),
       restriction: this.bodyInhibitReason,
+      frontier,
     });
     parts.splice(1, 0, { key: 'options', text: renderMinecraftOptionIndex(options) });
     const travelOptions = renderMinecraftTravelOptions(options);
     if (travelOptions) parts.push({ key: 'travelOptions', text: travelOptions });
     try { parts.push({ key: 'methods', text: this.methodLibrary().facts() }); }
     catch { parts.push({ key: 'methods', text: '[动作方法索引] 读取失败，已有方法状态未验证；mc_script {api:"authoring"} 可读编写及恢复入口。' }); }
-    if (bot) {
-      const dim = normalizeDimension(snap.dimension);
-      const adoptedMethodsCount = (() => { try { return this.methodLibrary().countSummary().adopted; } catch { return 0; } })();
-      const distilledLessonsCount = (() => {
-        try {
-          if (!this.dataDir) return 0;
-          const scope = { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${bot.player?.uuid || bot.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
-          const found = this.gameMemory.execute({ action: 'search', kind: 'lesson', dimension: '*', limit: 20 }, { scope, dimension: dim });
-          return Array.isArray(found.entries) ? found.entries.length : 0;
-        } catch { return 0; }
-      })();
-      parts.push({
-        key: 'explorationPulse',
-        text: renderExplorationPulse(buildExplorationPulse({
-          snapshot: snap,
-          exploredMap: this.explored.currentDimensionMap(dim),
-          activeGoalsCount: this.goalTable().list.length,
-          adoptedMethodsCount,
-          distilledLessonsCount,
-          serverGuideEntries: this.activeGuide()?.entries,
-        })),
-      });
-    }
+    if (frontier) parts.push({ key: 'explorationPulse', text: renderExplorationPulse(frontier) });
     if (bot) {
       parts.unshift({ key: 'identity', text: JSON.stringify({ realm: this.realmKey(), world: readWorldIdentity(bot),
         account: `${this.cfg.auth ?? 'offline'}:${bot.player?.uuid || bot.username}`, agent: this.cfg.memoryAgentId ?? this.botName }) });

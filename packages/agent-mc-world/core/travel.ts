@@ -912,7 +912,8 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
   }
 }
 
-export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext): Promise<void> {
+export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext,
+  timeBudgetMs?: number): Promise<void> {
   {
     const g = goal as unknown as { x?: number; y?: number; z?: number };
     assertMovementAllowed(bot, Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x as number, y: g.y ?? 0, z: g.z as number } : null);
@@ -936,7 +937,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   bot.on?.('path_update', onPath);
   /** 钉住的那一档抛 `Wedged` 交给外层解卡;绕远路那一档照实受阻 */
   const stallError = (s: Stall): Error => (s.wedged ? new Wedged(s) : stallBlocked(bot, s));
-  let deadline = Date.now() + GOTO_DEADLINE_MS;
+  const deadlineMs = timeBudgetMs ?? GOTO_DEADLINE_MS;
+  let deadline = Date.now() + deadlineMs;
   const supportSeq = pathSupportFailureOf(bot)?.seq ?? 0;
   const geometrySeq = groundPathIssueOf(bot)?.sequence ?? 0;
   const interactionSeq = navigationInteractionFailureOf(bot)?.sequence ?? 0;
@@ -972,7 +974,10 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       // Human-pace rest (movement-pace): standing still on purpose is neither a stall nor lost time.
       const pacer = (bot as unknown as { _movementPacer?: { restingMs(): number } })._movementPacer;
       const resting = pacer ? pacer.restingMs() : 0;
-      if (resting > 0 && Number.isFinite(resting)) { bestAt = now; deadline = Math.max(deadline, now + 15_000); }
+      if (resting > 0 && Number.isFinite(resting)) {
+        bestAt = now;
+        if (timeBudgetMs === undefined) deadline = Math.max(deadline, now + 15_000);
+      }
       if (now > deadline) {
         timedOut = true;
         writeStallProbe(bot, ctx, goal, 'timeout');
@@ -1050,7 +1055,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     const support = supportBlocked();
     if (support) throw new PathSupportBlocked(support);
     if (stalled) throw stallError(stalled);
-    if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(GOTO_DEADLINE_MS / 1000)} 秒还没到`);
+    if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
     throw new SkillBlocked(`走不过去: ${zhErrorText((err as Error).message)}`, [], 'local',
       searchFailed ? 'pathfinder-no-path' : undefined);
   } finally {
@@ -1059,6 +1064,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   }
   if (boundaryBlocked()) throw boundaryBlocked()!;
   checkAbort(ctx);
+  if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
   if (interactionBlocked()) throw interactionBlocked()!;
   const support = supportBlocked();
   if (geometryBlocked()) {
