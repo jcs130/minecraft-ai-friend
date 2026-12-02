@@ -183,7 +183,7 @@
       "status": "unfixed"
     },
     {
-      "issue": "Native Bukkit CraftContainer menu layout is unsupported",
+      "issue": "Exam guide opens a Bukkit CraftContainer GUI because compact replies do not recognize the registered Numen body; unknown containers remain safely unsupported",
       "requestId": "cd_aa252fc93191d9e025664f2720469af0d02b",
       "status": "unfixed",
       "observedAt": "2026-12-03T04:07:57.454+08:00"
