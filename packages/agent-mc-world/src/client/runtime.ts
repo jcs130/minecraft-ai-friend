@@ -60,6 +60,8 @@ export interface MinecraftClientOptions {
   cognition?: WorldHost['designMinecraftBlueprint'];
   draftChat?: WorldHost['draftMinecraftChat'];
   decisions?: WorldHost['decisions'];
+  /** Opt out when the configured decision endpoint must not receive recalled text. */
+  decisionHistoricalContext?: boolean;
   /** Host-owned model and dedicated practice body. No experiment runs until mc_practice start. */
   practice?:MinecraftPracticeOptions;
   /** Explicit script mode; releases a barrier only after its call has settled. */
@@ -173,7 +175,7 @@ export class MinecraftAgentClient {
       designMinecraftBlueprint: options.cognition,
       draftMinecraftChat: options.draftChat,
       decisions: options.decisions,
-      recallGameLessons: query=>this.learning.recall(query),
+      recallGameLessons: options.decisionHistoricalContext === false ? undefined : query => this.learning.recall(query),
       reportUsage: (usage, metadata) => appendFileSync(join(options.dataDir, 'usage.jsonl'), JSON.stringify({
         at: new Date().toISOString(), run: this.journal.run, usage, metadata }) + '\n'),
       log: options.log,
@@ -755,7 +757,9 @@ export class MinecraftAgentClient {
         meta:{motionReview:motion.review,admission:{accepted:false,dispatched:false,kind:'repeat',rule:'observed_motion_review'}},
       } : null;
       const result = denied ?? await cancellable<string | ToolOutcome>(offlineKnowledge
-        ? queryMinecraftKnowledge(args, this.options.cfg.version, this.options.cfg.knowledge, combined, this.options.cfg.activeServer).then(value => ({ text: JSON.stringify(value) }))
+        ? queryMinecraftKnowledge(args, this.options.cfg.version, this.options.cfg.knowledge, combined,
+          this.options.cfg.activeServer, undefined, { embeddings: this.options.cfg.retrievalEmbeddings })
+          .then(value => ({ text: JSON.stringify(value) }))
         : offlineMemory && this.options.cfg.provider !== 'java-client' ? this.callOfflineMemory(args, combined) : tool.handler(args, {
         role: this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
         ...(turn ? { turnId: turn.id, round: turn.round } : {}), queueExternalEvents: events => queued.push(...events) }), combined);

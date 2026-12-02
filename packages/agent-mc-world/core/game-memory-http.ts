@@ -1,7 +1,9 @@
 /** Bounded transport shared by optional memory retrieval and learning services. */
 import type { GameMemoryConfig } from './game-memory-service.ts';
 
-function transport(cfg: GameMemoryConfig, suffix: string, query: Record<string, string>) {
+type MemoryTransportConfig = Pick<GameMemoryConfig, 'endpoint' | 'timeoutMs' | 'apiKeyEnv' | 'mode' | 'provider'>;
+
+function transport(cfg: MemoryTransportConfig, suffix: string, query: Record<string, string>) {
   if (!cfg.endpoint.trim()) throw new Error('Memory endpoint is not configured');
   let url: URL;
   try { url = new URL(cfg.endpoint); } catch { throw new Error('Invalid memory endpoint'); }
@@ -23,7 +25,7 @@ function transport(cfg: GameMemoryConfig, suffix: string, query: Record<string, 
 /** Configuration rejection before dispatch does not create an uncertain remote write. */
 export function validateMemoryTransport(cfg: GameMemoryConfig) { transport(cfg, '', {}); }
 
-export async function memoryRequest(request: typeof fetch, cfg: GameMemoryConfig, suffix: string,
+export async function memoryRequest(request: typeof fetch, cfg: MemoryTransportConfig, suffix: string,
   body: unknown, signal?: AbortSignal, method: 'POST' | 'GET' | 'PUT' = 'POST', query: Record<string, string> = {}, ifMatch?: string):
   Promise<{ data: Record<string, unknown>; etag: string | null; requestId: string | null }> {
   const { url, headers } = transport(cfg, suffix, query);

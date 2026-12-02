@@ -168,10 +168,15 @@ export class GameMemoryService {
     if (args.action === 'experience') {
       if (!this.directory) throw new Error('Persistent dataDir is required for operation experience');
       if (args.operation === 'distill') {
-        const input = (args.input && typeof args.input === 'object' && !Array.isArray(args.input) ? args.input : {}) as Record<string, unknown>;
+        const input = (args.input ?? {}) as Record<string, unknown>;
+        if (typeof input !== 'object' || Array.isArray(input) || Object.entries(input).some(([key, value]) =>
+          !['minRepeats', 'maxLessons', 'scanLimit'].includes(key) || !Number.isInteger(value))) {
+          throw new Error('distill input accepts integer minRepeats, maxLessons, scanLimit only');
+        }
         return {
           protocol: 'agent-mc-experience/v1',
           operation: 'distill',
+          historical: true, goalVerified: false,
           ...new RsiDistiller(this.directory).distillOperations(ctx, {
             ...(typeof input.minRepeats === 'number' ? { minRepeats: input.minRepeats } : {}),
             ...(typeof input.maxLessons === 'number' ? { maxLessons: input.maxLessons } : {}),

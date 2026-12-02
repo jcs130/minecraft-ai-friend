@@ -1,7 +1,6 @@
 /** Unified zero-dependency hybrid retrieval (BM25-weighted lexical + zh/en aliases + CPU token vectors + optional embeddings). */
 import { createHash } from 'node:crypto';
 import { memoryRequest } from './game-memory-http.ts';
-import { GAME_MEMORY_DEFAULTS } from './game-memory-service.ts';
 import { cpuMemorySimilarity, cpuMemoryVector } from './memory-cpu-vector.ts';
 
 /** Curated bilingual Minecraft domain intent aliases (expanding user intent to exact skill/guide concepts without any LLM). */
@@ -59,6 +58,42 @@ export interface AsyncHybridRankOptions<T extends RetrievalDocument> extends Hyb
   fetchImpl?: typeof fetch;
 }
 
+const EMBEDDING_TIMEOUT = { min: 100, max: 1000, default: 400 };
+const EMBEDDING_DOCUMENTS = 12;
+const EMBEDDING_TEXT_CHARS = 1200;
+const EMBEDDING_DIMENSIONS = 4096;
+const EMBEDDING_CACHE_ENTRIES = 128;
+const embeddingCache = new Map<string, number[]>();
+
+export function validateRetrievalEmbeddings(config?: RetrievalEmbeddingConfig): void {
+  if (config === undefined) return;
+  if (config === null || typeof config !== 'object' || Array.isArray(config)
+      || Object.keys(config).some(key => !['endpoint', 'model', 'apiKeyEnv', 'timeoutMs'].includes(key))) {
+    throw new Error('Invalid retrievalEmbeddings configuration');
+  }
+  if (typeof config.endpoint !== 'string' || config.endpoint.length > 2048 || config.endpoint !== config.endpoint.trim()) {
+    throw new Error('Configure a full retrieval embedding endpoint');
+  }
+  let url: URL;
+  try { url = new URL(config.endpoint); } catch { throw new Error('Invalid retrieval embedding endpoint'); }
+  const loopbackHttp = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (!(url.protocol === 'https:' || loopbackHttp) || !url.pathname.endsWith('/embeddings')
+      || url.username || url.password || url.search || url.hash) {
+    throw new Error('Retrieval embeddings require an HTTPS or loopback HTTP /embeddings URL without credentials, query, or fragment');
+  }
+  if (typeof config.model !== 'string' || !/^[a-z0-9_./:-]{1,128}$/iu.test(config.model)) {
+    throw new Error('Invalid retrieval embedding model');
+  }
+  if (config.apiKeyEnv !== undefined && (typeof config.apiKeyEnv !== 'string'
+      || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(config.apiKeyEnv))) {
+    throw new Error('Retrieval embedding API key must use an environment variable name');
+  }
+  const timeout = config.timeoutMs ?? EMBEDDING_TIMEOUT.default;
+  if (!Number.isInteger(timeout) || timeout < EMBEDDING_TIMEOUT.min || timeout > EMBEDDING_TIMEOUT.max) {
+    throw new Error('Retrieval embedding timeout must be 100..1000ms');
+  }
+}
+
 /** Expand a user query with matching bilingual Minecraft aliases while retaining the original words. */
 export function expandIntentQuery(query: string): string {
   const clean = query.normalize('NFKC').trim();
@@ -103,7 +138,7 @@ export function rankHybridDocuments<T extends RetrievalDocument>(
   const rawLower = query.toLocaleLowerCase();
   const expanded = expandIntentQuery(query);
   const queryTerms = retrievalTerms(expanded);
-  const rawTerms = retrievalTerms(rawLower);
+  const rawTermSet = new Set(retrievalTerms(rawLower));
   const rawQueryVector = cpuMemoryVector(query);
   const queryVector = cpuMemoryVector(expanded);
 
@@ -123,7 +158,6 @@ export function rankHybridDocuments<T extends RetrievalDocument>(
   const N = Math.max(docs.length, 1);
   const scored = fields.map(({ doc, title, tags, body, vec }) => {
     let lexicalScore = 0;
-    const rawTermSet = new Set(rawTerms);
     for (const term of queryTerms) {
       const idf = Math.log(1 + (N - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
       const directMultiplier = rawTermSet.has(term) ? 1.5 : 0.75;
@@ -165,38 +199,48 @@ export function rankHybridDocuments<T extends RetrievalDocument>(
     .slice(0, limit);
 }
 
-const embeddingCache = new Map<string, Map<string, number[]>>();
-
 async function requestEmbeddings(
   texts: readonly string[],
   cfg: RetrievalEmbeddingConfig,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
 ): Promise<number[][]> {
-  const timeoutMs = Number.isInteger(cfg.timeoutMs) ? cfg.timeoutMs! : 3000;
-  const memCfg = { ...GAME_MEMORY_DEFAULTS, mode: 'vector' as const, endpoint: cfg.endpoint, model: cfg.model, apiKeyEnv: cfg.apiKeyEnv ?? '', timeoutMs };
-  const { data } = await memoryRequest(fetchImpl, memCfg, '', { model: cfg.model, input: [...texts] }, signal);
+  const memCfg = {
+    mode: 'vector' as const, provider: 'http' as const, endpoint: cfg.endpoint,
+    apiKeyEnv: cfg.apiKeyEnv ?? '', timeoutMs: cfg.timeoutMs ?? EMBEDDING_TIMEOUT.default,
+  };
+  const { data } = await memoryRequest(fetchImpl, memCfg, '', { model: cfg.model, input: texts, encoding_format: 'float' }, signal);
   const rows = Array.isArray(data.data) ? data.data : null;
   if (!rows || rows.length !== texts.length) throw new Error('Invalid embeddings payload');
-  return rows.map(row => {
-    const emb = (row as { embedding?: unknown }).embedding;
-    if (!Array.isArray(emb) || !emb.length || !emb.every(v => typeof v === 'number' && Number.isFinite(v))) {
+  const indexed = rows.some(row => row?.index !== undefined);
+  const vectors = new Map<number, number[]>();
+  for (const [offset, row] of rows.entries()) {
+    const index = indexed ? row?.index : offset;
+    const emb = row?.embedding;
+    if (!Number.isInteger(index) || index < 0 || index >= rows.length || vectors.has(index)
+        || !Array.isArray(emb) || !emb.length || emb.length > EMBEDDING_DIMENSIONS
+        || !emb.every(v => typeof v === 'number' && Number.isFinite(v))) {
       throw new Error('Invalid embedding vector');
     }
-    return emb as number[];
-  });
+    const norm = Math.hypot(...emb);
+    if (!norm || !Number.isFinite(norm)) throw new Error('Invalid embedding norm');
+    vectors.set(index, emb.map(value => value / norm));
+  }
+  const result = texts.map((_, index) => vectors.get(index)!);
+  if (result.some(row => row.length !== result[0]?.length)) throw new Error('Embedding dimensions differ');
+  return result;
 }
 
 function cosine(a: readonly number[], b: readonly number[]): number {
-  if (a.length !== b.length || !a.length) return 0;
-  let dot = 0, normA = 0, normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i]! * b[i]!;
-    normA += a[i]! * a[i]!;
-    normB += b[i]! * b[i]!;
+  if (a.length !== b.length) return 0;
+  return a.reduce((dot, value, index) => dot + value * b[index]!, 0);
+}
+
+function rememberEmbedding(key: string, values: number[]) {
+  if (embeddingCache.size >= EMBEDDING_CACHE_ENTRIES) {
+    embeddingCache.delete(embeddingCache.keys().next().value!);
   }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom > 0 ? dot / denom : 0;
+  embeddingCache.set(key, values);
 }
 
 /**
@@ -208,56 +252,42 @@ export async function rankHybridDocumentsAsync<T extends RetrievalDocument>(
   rawQuery: string,
   options: AsyncHybridRankOptions<T> = {},
 ): Promise<{ results: RankedDocument<T>[]; mode: 'hybrid-semantic' | 'hybrid-local'; degradedReason?: string }> {
+  options.signal?.throwIfAborted();
   const baseline = rankHybridDocuments(docs, rawQuery, { ...options, limit: docs.length });
   const cfg = options.embeddings;
   const query = rawQuery.normalize('NFKC').trim();
   const limit = Math.max(1, Math.min(options.limit ?? docs.length, Math.max(docs.length, 1)));
-  if (!cfg?.endpoint.trim() || !cfg?.model.trim() || !query || docs.length === 0) {
+  if (!cfg || !query || baseline.length === 0) {
     return { results: baseline.slice(0, limit), mode: 'hybrid-local' };
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const cacheKey = `${cfg.endpoint}|${cfg.model}`;
-    let cache = embeddingCache.get(cacheKey);
-    if (!cache) { cache = new Map(); embeddingCache.set(cacheKey, cache); }
-
-    const docEntries = docs.map(doc => {
-      const text = `${doc.title}\n${(doc.tags ?? []).join(' ')}\n${doc.text}`.slice(0, 2000);
-      const digest = createHash('sha256').update(`${doc.id}\0${text}`).digest('hex');
-      return { doc, text, digest };
+    validateRetrievalEmbeddings(cfg);
+    const shortlist = baseline.slice(0, EMBEDDING_DOCUMENTS).map(({ doc }) => {
+      const text = `${doc.title}\n${(doc.tags ?? []).join(' ')}\n${doc.text}`.slice(0, EMBEDDING_TEXT_CHARS);
+      const key = createHash('sha256').update(JSON.stringify([cfg.endpoint, cfg.model, cfg.apiKeyEnv, doc.id, text])).digest('hex');
+      return { id: doc.id, text, key, cached: embeddingCache.get(key) };
     });
-    const missing = docEntries.filter(entry => !cache!.has(entry.digest));
-    if (missing.length > 0) {
-      const vectors = await requestEmbeddings(missing.map(m => m.text), cfg, fetchImpl, options.signal);
-      missing.forEach((m, i) => cache!.set(m.digest, vectors[i]!));
-    }
-    const [queryVec] = await requestEmbeddings([query], cfg, fetchImpl, options.signal);
-
-    const semanticOrder = docEntries
-      .map(entry => ({ id: entry.doc.id, sim: cosine(queryVec!, cache!.get(entry.digest)!) }))
+    const missing = shortlist.filter(entry => !entry.cached);
+    const [queryVec, ...fresh] = await requestEmbeddings(
+      [query.slice(0, EMBEDDING_TEXT_CHARS), ...missing.map(row => row.text)], cfg, fetchImpl, options.signal);
+    options.signal?.throwIfAborted();
+    const fetched = new Map(missing.map((row, index) => {
+      const values = fresh[index]!;
+      rememberEmbedding(row.key, values);
+      return [row.key, values] as const;
+    }));
+    const semanticOrder = shortlist
+      .map(entry => ({ id: entry.id, sim: cosine(queryVec!, entry.cached ?? fetched.get(entry.key)!) }))
       .filter(row => row.sim > 0.2)
       .sort((a, b) => b.sim - a.sim || a.id.localeCompare(b.id));
     const semanticRank = new Map(semanticOrder.map((row, index) => [row.id, index]));
 
-    const baselineById = new Map(baseline.map(r => [r.doc.id, r]));
-    const docById = new Map(docs.map(d => [d.id, d]));
-    const fusedIds = new Set([...baseline.map(r => r.doc.id), ...semanticOrder.map(r => r.id)]);
-
-    const fused = [...fusedIds].map(id => {
-      const base = baselineById.get(id);
-      const sRank = semanticRank.get(id);
+    const fused = baseline.map(row => {
+      const sRank = semanticRank.get(row.doc.id);
       const semanticBoost = sRank !== undefined ? 1 / (60 + sRank) : 0;
-      if (base) {
-        return { ...base, score: base.score + semanticBoost };
-      }
-      return {
-        doc: docById.get(id)!,
-        score: semanticBoost,
-        lexicalScore: 0,
-        vectorScore: 0,
-        exactScore: options.exactBoost?.(docById.get(id)!, query.toLocaleLowerCase()) ?? 0,
-      };
+      return { ...row, score: row.score + semanticBoost };
     }).sort((a, b) => b.score - a.score || a.doc.id.localeCompare(b.doc.id));
 
     return { results: fused.slice(0, limit), mode: 'hybrid-semantic' };

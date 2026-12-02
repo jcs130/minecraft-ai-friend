@@ -24,7 +24,7 @@ import {parseWalkRoute,WALK_ROUTE_FIELDS,type WalkRoute} from './route-contract.
 import type {FireCrossing} from './fire-route.ts';
 import { isRangedWeaponName } from './weapon-capabilities.ts';
 import type { InventoryOrganization, InventoryDisposition } from './inventory-organization.ts';
-import { rankHybridDocuments } from './unified-retrieval.ts';
+import { rankHybridDocuments, rankHybridDocumentsAsync, type RankedDocument, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
 
 const STEP_DEPENDENCY_DOC = '依赖本次 steps 内更早步骤的1起序号；第一步只能省略或写[]。'
   + '省略只推导物品及定点交互依赖，不推测台词含义；[]=独立步。'
@@ -2138,26 +2138,36 @@ export const SKILL_SIGNATURE_DOC = [
 
 export const SKILL_HELP_MAX_SKILLS = 4;
 
-/** Return compact skill summaries ranked via unified hybrid retrieval. */
-export function searchSkillSummaries(query: string, limit = 3): Array<{ name: string; summary: string; score: number }> {
-  const clean = query.trim();
-  if (!clean) return [];
-  const boundedLimit = Math.max(1, Math.min(SKILL_HELP_MAX_SKILLS, Math.floor(limit)));
-  const docs = SKILLS.map((s) => ({
+function skillSearchDocuments() {
+  return SKILLS.map((s) => ({
     id: s.name as string,
     title: s.name as string,
     text: [s.target?.hint ?? s.inputHint ?? '', s.doc].filter(Boolean).join('\n'),
     tags: s.fields.map((f) => f.key),
     spec: s,
   }));
-  return rankHybridDocuments(docs, clean, {
-    limit: boundedLimit,
-    exactBoost: (doc, q) => (doc.id.toLowerCase() === q ? 10 : 0),
-  }).map(({ doc, score }) => ({
+}
+
+function skillSearchSummaries(ranked: RankedDocument<ReturnType<typeof skillSearchDocuments>[number]>[]) {
+  return ranked.map(({ doc, score }) => ({
     name: doc.id,
     summary: skillSignature(doc.spec).slice(0, 180),
     score: Number(score.toFixed(4)),
   }));
+}
+
+/** Return compact skill summaries ranked via unified hybrid retrieval. */
+export function searchSkillSummaries(query: string, limit = 3) {
+  if (!query.trim()) return [];
+  return skillSearchSummaries(rankHybridDocuments(skillSearchDocuments(), query, {
+    limit: Math.max(1, Math.min(SKILL_HELP_MAX_SKILLS, Math.floor(limit))),
+  }));
+}
+
+/** Only the built-in public skill registry may be sent to optional embeddings. */
+export async function searchPublicSkills(query: string, limit: number, embeddings: RetrievalEmbeddingConfig, signal?: AbortSignal) {
+  const { results, ...retrieval } = await rankHybridDocumentsAsync(skillSearchDocuments(), query, { limit, embeddings, signal });
+  return { skills: skillSearchSummaries(results), retrieval };
 }
 
 /** 只读取注册表，不读取连接、排队或执行技能。 */

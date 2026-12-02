@@ -130,7 +130,10 @@ export function assessCombatDecisionScene(before: CombatDecisionFrame, after: Co
 /** Compare ranked alternatives without interpreting their softmax scores as win probabilities. */
 export function assessCombatChoice(answer: TypedChoice<string>, config: Pick<CombatDecisionConfig, 'minConfidence' | 'minMargin'>,
   live = config) {
-  const runnerUp = Math.max(0, ...Object.entries(answer.probabilities).filter(([key]) => key !== answer.choice).map(([, p]) => p));
+  // Compact providers report one score. Do not infer a large lead by spreading the remainder across many alternatives.
+  const runnerUp = answer.probabilitySource === 'compact-confidence'
+    ? Math.min(answer.choiceProbability, 1 - answer.choiceProbability)
+    : Math.max(0, ...Object.entries(answer.probabilities).filter(([key]) => key !== answer.choice).map(([, p]) => p));
   const margin = answer.choiceProbability - runnerUp;
   const minProbability = Math.max(config.minConfidence, live.minConfidence);
   const minMargin = Math.max(config.minMargin ?? 0, live.minMargin ?? 0);

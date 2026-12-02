@@ -9,6 +9,7 @@ import type { BlockedHint, RsiDistiller } from '../../core/rsi-loop.ts';
 import type { MinecraftServerGuide } from '../../core/server-guide.ts';
 import { parseTypedChoice } from '../../core/support/typed-decision.ts';
 import { rankHybridDocuments, type RetrievalDocument } from '../../core/unified-retrieval.ts';
+import { requestBoundedDecision } from './decision-timeout.ts';
 
 export interface System1Candidate {
   id: string;
@@ -23,7 +24,7 @@ export interface System1SelectionResult {
   source: 'system1' | 'fallback';
   selected: System1Candidate | null;
   confidence: number | null;
-  reason: 'selected' | 'low-confidence' | 'no-decision-port' | 'no-candidates' | 'invalid-choice' | 'error';
+  reason: 'selected' | 'low-confidence' | 'no-decision-port' | 'no-candidates' | 'invalid-choice' | 'stale-choice' | 'error';
   candidates: System1Candidate[];
 }
 
@@ -31,6 +32,18 @@ export interface System1RouterDeps {
   decisions?: DecisionPort;
   methodLibrary?: MethodLibrary;
   distiller?: RsiDistiller;
+  /** A host can opt in only for a decision endpoint trusted with recalled note text. */
+  includeHistoricalContext?: boolean;
+}
+
+function confidenceFloor(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
+}
+
+function validCandidateIds(candidates: readonly { id: string }[]): boolean {
+  return candidates.every(candidate => typeof candidate?.id === 'string' && candidate.id.trim().length > 0
+    && candidate.id.length <= 240 && !/[\u0000-\u001f\u007f]/u.test(candidate.id))
+    && new Set(candidates.map(candidate => candidate.id)).size === candidates.length;
 }
 
 export class System1Router {
@@ -50,9 +63,14 @@ export class System1Router {
     timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<System1SelectionResult> {
-    const minConfidence = input.minConfidence ?? 0.72;
+    input.signal?.throwIfAborted();
+    const minConfidence = confidenceFloor(input.minConfidence, 0.72);
+    if (!validCandidateIds(input.baseCandidates)) {
+      return { accepted: false, source: 'fallback', selected: null, confidence: null, reason: 'invalid-choice', candidates: [] };
+    }
+    const methodLimit = input.methodLimit ?? 3;
     const promoted = this.deps.methodLibrary
-      ? this.deps.methodLibrary.system1Candidates(input.query, { limit: input.methodLimit ?? 3, guide: input.guide })
+      ? this.deps.methodLibrary.system1Candidates(input.query, { limit: methodLimit, guide: input.guide })
       : [];
 
     const candidates: System1Candidate[] = [...input.baseCandidates];
@@ -63,7 +81,7 @@ export class System1Router {
       seen.add(id);
       candidates.push({
         id,
-        label: `脚本 ${m.id}: ${m.description.slice(0, 80)}${m.stats ? ` (胜率 ${(m.stats.winRate * 100).toFixed(0)}%)` : ''}`,
+        label: `脚本 ${m.id}${this.deps.includeHistoricalContext && m.description ? `: ${m.description.slice(0, 80)}` : ''}${m.stats ? ` (胜率 ${(m.stats.winRate * 100).toFixed(0)}%)` : ''}`,
         kind: 'method',
         procedure: m.reference,
         winRate: m.stats?.winRate ?? null,
@@ -79,7 +97,7 @@ export class System1Router {
 
     const criteria = Object.fromEntries(candidates.map(c => [c.id, c.label]));
     try {
-      const response = await this.deps.decisions.request(
+      const response = await requestBoundedDecision(this.deps.decisions,
         {
           state: { query: input.query, scene: input.scene },
           questions: {
@@ -90,7 +108,7 @@ export class System1Router {
             },
           },
         },
-        { signal: input.signal, timeoutMs: input.timeoutMs ?? 1200 },
+        { signal: input.signal, timeoutMs: input.timeoutMs }, 1200,
       );
       const parsed = parseTypedChoice(response.answers.select, Object.keys(criteria));
       if (!parsed) {
@@ -109,6 +127,14 @@ export class System1Router {
       const chosen = candidates.find(c => c.id === parsed.choice) ?? null;
       if (!chosen) {
         return { accepted: false, source: 'fallback', selected: null, confidence: parsed.confidence, reason: 'invalid-choice', candidates };
+      }
+      if (promoted.some(method => `method:${method.id}` === chosen.id && method.reference === chosen.procedure)) {
+        const stillEligible = this.deps.methodLibrary?.system1Candidates(input.query, { limit: methodLimit, guide: input.guide })
+          .some(method => `method:${method.id}` === chosen.id && method.reference.handle === chosen.procedure?.handle
+            && method.reference.revision === chosen.procedure?.revision);
+        if (!stillEligible) {
+          return { accepted: false, source: 'fallback', selected: null, confidence: parsed.confidence, reason: 'stale-choice', candidates };
+        }
       }
       return {
         accepted: true,
@@ -136,16 +162,17 @@ export class System1Router {
     timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<{ mode: 'system1-reranked' | 'hybrid-fallback'; items: T[]; confidence: number | null }> {
-    const limit = Math.max(1, Math.min(input.limit ?? 2, 6));
-    const minConfidence = input.minConfidence ?? 0.65;
+    input.signal?.throwIfAborted();
+    const limit = Number.isInteger(input.limit) ? Math.max(1, Math.min(input.limit!, 6)) : 2;
+    const minConfidence = confidenceFloor(input.minConfidence, 0.65);
     const pool = rankHybridDocuments(input.items, input.query, { limit: 6 }).map(r => r.doc);
-    if (pool.length <= limit || !this.deps.decisions) {
+    if (pool.length <= limit || !this.deps.decisions || !validCandidateIds(pool)) {
       return { mode: 'hybrid-fallback', items: pool.slice(0, limit), confidence: null };
     }
 
-    const criteria = Object.fromEntries(pool.map(item => [item.id, `${item.title}: ${item.text.slice(0, 100)}`]));
+    const criteria = Object.fromEntries(pool.map(item => [item.id, `${item.title.slice(0, 120)}${this.deps.includeHistoricalContext ? `: ${item.text.slice(0, 100)}` : ''}`]));
     try {
-      const response = await this.deps.decisions.request(
+      const response = await requestBoundedDecision(this.deps.decisions,
         {
           state: { query: input.query, scene: input.scene },
           questions: {
@@ -156,7 +183,7 @@ export class System1Router {
             },
           },
         },
-        { signal: input.signal, timeoutMs: input.timeoutMs ?? 800 },
+        { signal: input.signal, timeoutMs: input.timeoutMs }, 800,
       );
       const parsed = parseTypedChoice(response.answers.best, Object.keys(criteria));
       if (!parsed || parsed.confidence < minConfidence) {
@@ -193,6 +220,7 @@ export class System1Router {
     hints: BlockedHint;
     reason: string;
   }> {
+    input.signal?.throwIfAborted();
     const hints: BlockedHint = this.deps.distiller
       ? this.deps.distiller.blockedHints(input.memoryContext, input.query, {
           methodLibrary: this.deps.methodLibrary,
@@ -202,24 +230,27 @@ export class System1Router {
 
     const maxAutoRecoveries = input.maxAutoRecoveries ?? 1;
     const attemptCount = input.attemptCount ?? 0;
-    if (attemptCount >= maxAutoRecoveries) {
+    if (!Number.isSafeInteger(maxAutoRecoveries) || maxAutoRecoveries <= 0 || attemptCount !== 0) {
       return { action: 'defer_to_system2', candidate: null, confidence: null, hints, reason: 'attempt-cap-reached' };
     }
     if (!this.deps.decisions) {
       return { action: 'defer_to_system2', candidate: null, confidence: null, hints, reason: 'no-decision-port' };
     }
 
+    if (!input.recoveryCandidates.length || !validCandidateIds(input.recoveryCandidates)) {
+      return { action: 'defer_to_system2', candidate: null, confidence: null, hints, reason: 'no-valid-candidates' };
+    }
     const candidates: System1Candidate[] = [...input.recoveryCandidates];
     if (!candidates.some(c => c.id === 'defer_to_system2')) {
       candidates.push({ id: 'defer_to_system2', label: '停下并交给系统二重新规划', kind: 'recovery' });
     }
     const criteria = Object.fromEntries(candidates.map(c => [c.id, c.label]));
-    const minConfidence = input.minConfidence ?? 0.80;
+    const minConfidence = confidenceFloor(input.minConfidence, 0.80);
 
     try {
-      const response = await this.deps.decisions.request(
+      const response = await requestBoundedDecision(this.deps.decisions,
         {
-          state: { blocker: input.query, scene: input.scene, hints },
+          state: { blocker: input.query, scene: input.scene, ...(this.deps.includeHistoricalContext ? { hints } : {}) },
           questions: {
             recover: {
               type: 'choice',
@@ -228,7 +259,7 @@ export class System1Router {
             },
           },
         },
-        { signal: input.signal, timeoutMs: input.timeoutMs ?? 1000 },
+        { signal: input.signal, timeoutMs: input.timeoutMs }, 1000,
       );
       const parsed = parseTypedChoice(response.answers.recover, Object.keys(criteria));
       if (!parsed || parsed.choice === 'defer_to_system2' || parsed.confidence < minConfidence) {
@@ -237,7 +268,7 @@ export class System1Router {
           candidate: null,
           confidence: parsed?.confidence ?? null,
           hints,
-          reason: parsed?.choice === 'defer_to_system2' ? 'model-deferred' : 'low-confidence',
+          reason: !parsed ? 'invalid-choice' : parsed.choice === 'defer_to_system2' ? 'model-deferred' : 'low-confidence',
         };
       }
       const chosen = candidates.find(c => c.id === parsed.choice) ?? null;

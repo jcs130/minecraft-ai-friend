@@ -133,7 +133,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_script',
     tags: ['act'],
     learningCall: methodLearningCall,
-    readOnlyCall: args => !!args.find || (args.api !== undefined && Object.keys(args).length===1) || ['list','read'].includes(String((args.scene as {op?:unknown}|undefined)?.op)) || ['list', 'read', 'evidence'].includes(String((args.library as { op?: unknown } | undefined)?.op))
+    readOnlyCall: args => !!args.find || (args.api !== undefined && Object.keys(args).length===1) || ['list','read'].includes(String((args.scene as {op?:unknown}|undefined)?.op)) || ['list', 'read', 'evidence', 'candidates'].includes(String((args.library as { op?: unknown } | undefined)?.op))
       || Object.keys(args).length===1 && ['list','read'].includes(String((args.routine as {op?:unknown}|undefined)?.op)),
     description: 'Run async JavaScript with {code} (help: {api:"authoring"}). Omit api when running. Use await mc.state() and await bot.waitForTicks(n); no setTimeout. '
       + 'Read state.snapshot only after awaiting the state. For spatial grids use mc_observe, so a block scan does not spend the 32 script calls on individual blocks. For multi-stage crafting read {routine:{op:"read",id:"craft_to_stock"}}. '
@@ -163,6 +163,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'await methods.run(alias,params) composes only declared dependency versions; all share this program\'s budgets and body lease. Source is loaded directly from the selected blobs, without copying it through model context. '
       + 'Procedure terminal events carry an execution UUID and persistent receipt for explicit goal review/adoption by the owning Persona; completion alone is not proof of improvement. '
       + '{library:{op:"list"}} lists your scoped editable methods; read uses id and optional revision. '
+      + 'promote requires a completed mc.do with observed effect. candidates reads the safe System 1 pool without running code. '
       + 'Reviewed built-in work scripts use {routine:{op:"list"}}, {routine:{op:"read",id:"farm_harvest"}} and {routine:{op:"run",id},params}. '
       + 'Read supplies the exact parameter schema/source/conditions; run uses the same queue, cancellation and runId receipts without copying code through the model. '
       + 'Built-in work result outcome/goalCompleted/remaining are observed task evidence; a completed JavaScript program can still report blocked or partial work. '

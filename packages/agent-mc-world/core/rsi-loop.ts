@@ -1,7 +1,7 @@
-/** Streamlined online RSI distiller: clusters repeated operation failures into deduplicated lessons & surfaces <5ms blocker hints. */
-import { GameMemoryBook, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
+/** Distill bounded local failure evidence and recall it as unverified historical guidance. */
+import { GameMemoryBook, type GameMemoryContext } from './game-memory.ts';
 import type { MethodLibrary } from './method-library.ts';
-import { OperationExperienceBook, type OperationExperience } from './operation-experience.ts';
+import { experienceHash, OperationExperienceBook, type OperationExperience } from './operation-experience.ts';
 import type { MinecraftServerGuide } from './server-guide.ts';
 import { rankHybridDocuments } from './unified-retrieval.ts';
 
@@ -18,24 +18,24 @@ export interface BlockedHint {
   method: { id: string; description: string; revision: string; winRate: number | null; score: number } | null;
 }
 
-function failureSignature(row: OperationExperience): { key: string; skill: string; detail: string } | null {
-  const isFailure = row.dispatch === 'rejected'
-    || row.execution?.phase === 'blocked'
-    || row.execution?.phase === 'rejected';
-  if (!isFailure) return null;
-  const skill = row.operations[0] ?? row.tool;
-  const stepFail = row.stepEffects?.find(s => s.status !== 'ok' && s.status !== 'changed');
-  const reasonTag = row.execution?.phase ?? row.dispatch;
-  const key = `${row.tool}:${skill}:${reasonTag}:${stepFail?.status ?? 'none'}`;
-  const detail = [
-    `工具=${row.tool}`,
-    `技能=${skill}`,
-    `阶段=${reasonTag}`,
-    ...(row.before?.dimension ? [`维度=${row.before.dimension}`] : []),
-    ...(row.parameters.length ? [`参数示例=${JSON.stringify(row.parameters[0]).slice(0, 140)}`] : []),
-  ].join('，');
-  return { key, skill, detail };
+function failureSignature(row: OperationExperience) {
+  const execution = row.execution;
+  if (!execution?.terminal || !['blocked', 'partial', 'failed'].includes(execution.phase)) return null;
+  const hesitant = row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
+  const skill = hesitant?.skill ?? row.operations.at(-1);
+  if (!skill || !/^[a-z_]{1,40}$/u.test(skill)) return null;
+  const dimension = row.before?.dimension ?? row.after?.dimension ?? null;
+  const phase = execution.phase;
+  const observed = hesitant?.status ?? 'unavailable';
+  const key = experienceHash([execution.kind, row.tool, skill, phase, dimension, observed]);
+  return { key, skill, dimension, phase, observed, identity: `${row.run}:${execution.kind}:${execution.id}` };
 }
+
+const bounded = (value: number | undefined, fallback: number, min: number, max: number) => {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Expected integer ${min}..${max}`);
+  return value;
+};
 
 export class RsiDistiller {
   private readonly book: GameMemoryBook;
@@ -52,9 +52,9 @@ export class RsiDistiller {
     options: { minRepeats?: number; maxLessons?: number; scanLimit?: number } = {},
   ): DistillResult {
     if (!this.directory) throw new Error('Persistent dataDir is required for experience distillation');
-    const minRepeats = Math.max(2, Math.min(options.minRepeats ?? 2, 10));
-    const maxLessons = Math.max(1, Math.min(options.maxLessons ?? 5, 12));
-    const scanLimit = Math.max(10, Math.min(options.scanLimit ?? 120, 400));
+    const minRepeats = bounded(options.minRepeats, 2, 2, 10);
+    const maxLessons = bounded(options.maxLessons, 5, 1, 12);
+    const scanLimit = bounded(options.scanLimit, 120, 10, 400);
 
     const recentRows: OperationExperience[] = [];
     for (let offset = 0; offset < scanLimit; offset += 20) {
@@ -64,22 +64,24 @@ export class RsiDistiller {
       if (page.nextOffset === null || entries.length === 0) break;
     }
 
-    const clusters = new Map<string, { skill: string; count: number; ids: string[]; sample: string; latestAt: string }>();
+    const clusters = new Map<string, { signature: NonNullable<ReturnType<typeof failureSignature>>;
+      count: number; ids: string[]; latestAt: string }>();
+    const seen = new Set<string>();
     for (const row of recentRows) {
       if (row.kind !== 'operation') continue;
       const sig = failureSignature(row);
-      if (!sig) continue;
+      if (!sig || seen.has(sig.identity)) continue;
+      seen.add(sig.identity);
       const prev = clusters.get(sig.key);
       if (prev) {
         prev.count += 1;
-        if (prev.ids.length < 5) prev.ids.push(row.id.slice(0, 12));
+        if (prev.ids.length < 3) prev.ids.push(row.id);
         if (row.updatedAt > prev.latestAt) prev.latestAt = row.updatedAt;
       } else {
         clusters.set(sig.key, {
-          skill: sig.skill,
+          signature: sig,
           count: 1,
-          ids: [row.id.slice(0, 12)],
-          sample: sig.detail,
+          ids: [row.id],
           latestAt: row.updatedAt,
         });
       }
@@ -95,19 +97,28 @@ export class RsiDistiller {
     const lessons: DistillResult['lessons'] = [];
 
     for (const [key, cluster] of repeated) {
-      const summary = `${cluster.skill} 多次受阻（近期 ${cluster.count} 次），需先核对前置条件再重试`.slice(0, 180);
+      const { skill, dimension, phase, observed } = cluster.signature;
+      const tag = `rsi:${key.slice(0, 24)}`;
+      const prior = this.book.execute({ action: 'search', kind: 'lesson', tags: [tag],
+        dimension: '*', includeArchived: true, limit: 1 }, context).entries as Array<{ id: string; summary: string }>;
+      if (prior.length) {
+        deduplicated += 1;
+        lessons.push({ ...prior[0]!, count: cluster.count, skill, created: false });
+        continue;
+      }
+      const summary = `${skill} 多次出现 ${phase} 原生终态。复核原回执和当前位置后再选择做法。`;
       const content = [
-        `失败聚类标识：${key}`,
-        `近期出现次数：${cluster.count} 次（样本经验：${cluster.ids.join(', ')}）`,
-        `现场样本：${cluster.sample}`,
-        '建议做法：执行前先用 mc_knowledge / mc_bag / mc_observe 核实材料、脚边净空或冷却条件，避免同形重试。',
+        `首次整理观察到 ${cluster.count} 次独立终态，最近一次 ${cluster.latestAt}。`,
+        `维度 ${dimension ?? '未知'}，可见效果 ${observed}。相同终态不证明失败原因相同。`,
+        `用 mc_memory experience/get 按原经验 ID 查询：${cluster.ids.join(', ')}`,
       ].join('\n');
       const res = this.book.execute({
         action: 'remember',
         kind: 'lesson',
         summary,
         content,
-        tags: ['rsi-lesson', `skill:${cluster.skill}`],
+        tags: ['rsi-lesson', tag, `skill:${skill}`],
+        ...(dimension ? { dimension } : {}),
         source: {
           kind: 'agent_note',
           speaker: 'rsi-distiller',
@@ -118,7 +129,7 @@ export class RsiDistiller {
       const wasDup = res.deduplicated === true;
       if (wasDup) deduplicated += 1;
       else created += 1;
-      lessons.push({ id: entry.id, summary, count: cluster.count, skill: cluster.skill, created: !wasDup });
+      lessons.push({ id: entry.id, summary, count: cluster.count, skill, created: !wasDup });
     }
 
     return {
@@ -130,38 +141,37 @@ export class RsiDistiller {
     };
   }
 
-  /** Fast <5ms offline lookup of high-confidence lessons & verified methods for a blocked task or scene. */
+  /** Only same-scope, current-dimension historical candidates; never starts an action. */
   blockedHints(
     context: GameMemoryContext,
     query: string,
-    options: { minScore?: number; methodLibrary?: MethodLibrary; guide?: MinecraftServerGuide } = {},
+    options: { minScore?: number; methodLibrary?: MethodLibrary; guide?: MinecraftServerGuide; skills?: readonly string[] } = {},
   ): BlockedHint {
-    const clean = query.trim();
+    const clean = query.trim().slice(0, 200);
     const minScore = options.minScore ?? 0.016;
     if (!clean) return { lesson: null, method: null };
 
     let lesson: BlockedHint['lesson'] = null;
     if (this.directory) {
       try {
-        const candidates: MemoryCandidate[] = [];
-        this.book.execute(
-          { action: 'search', kind: 'lesson', dimension: '*', limit: 20, query: '' },
-          context,
-          { candidates: entries => candidates.push(...entries) },
-        );
+        const skills = options.skills?.slice(0, 12);
+        const matches = this.book.execute({ action: 'search', kind: 'lesson', limit: 20,
+          ...(skills?.length ? { tags: skills.map(skill => `skill:${skill}`) } : { query: clean }) }, context);
+        const candidates = (matches.entries as Array<{ id: string; summary: string; tags: string[]; dimension: string | null; expired: boolean }>)
+          .filter(item => !item.expired && (item.dimension !== null || !item.tags.includes('rsi-lesson')));
         if (candidates.length > 0) {
           const ranked = rankHybridDocuments(
             candidates.map(c => ({
               id: c.id,
               title: c.summary,
-              text: c.content,
+              text: c.summary,
               tags: c.tags,
               raw: c,
             })),
             clean,
             { limit: 1 },
           );
-          if (ranked[0] && ranked[0].score >= minScore) {
+          if (ranked[0] && ranked[0].score >= minScore && ranked[0].lexicalScore > 0) {
             lesson = {
               id: ranked[0].doc.id,
               summary: ranked[0].doc.title,

@@ -301,6 +301,8 @@ export interface MinecraftConfigSection {
   memory?: Partial<import('./game-memory-service.ts').GameMemoryConfig>;
   /** Explicit external reference indexes; separate from the personal game notebook. */
   knowledge?: import('./reference-index.ts').MinecraftKnowledgeConfig;
+  /** Optional semantic re-ranking over bundled public game references. */
+  retrievalEmbeddings?: import('./unified-retrieval.ts').RetrievalEmbeddingConfig;
   /** Optional stable notebook owner, independent of the display name. Omit for legacy namespaces. */
   memoryAgentId?: string;
   /** Mineral queries only. Default uses actual sight; never grants movement or server permissions. */

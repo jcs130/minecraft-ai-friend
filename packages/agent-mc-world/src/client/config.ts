@@ -6,6 +6,7 @@ import { respawnDelay } from '../../core/death-lifecycle.ts';
 import { validateJavaClientConfiguration } from './java-client.ts';
 import { validateReferenceConfig } from '../../core/reference-index.ts';
 import { viewerServerAddressError } from '../../core/viewer-server-join.ts';
+import { validateRetrievalEmbeddings } from '../../core/unified-retrieval.ts';
 
 export { parseMinecraftServerAddress } from '../../core/server-address.ts';
 
@@ -20,6 +21,7 @@ export const MINECRAFT_CLIENT_DEFAULTS: MinecraftClientConfig = {
 };
 export function assertMinecraftReady(cfg: MinecraftClientConfig): void {
   validateReferenceConfig(cfg.knowledge);
+  validateRetrievalEmbeddings(cfg.retrievalEmbeddings);
   const viewerAddressError = viewerServerAddressError(cfg.viewerServerAddress);
   if (viewerAddressError) throw new Error(viewerAddressError);
   if (cfg.viewerSpeechSourceId !== undefined && (typeof cfg.viewerSpeechSourceId !== 'string'

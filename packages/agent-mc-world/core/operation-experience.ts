@@ -306,7 +306,7 @@ export class OperationExperienceBook {
         evidence:'Replace the example ID with real evidence. Helpful requires a completed operation with measured before/after. A saved interpretation is neither verified mastery nor a completed goal.'},
       privacy:'No prompts, model prose, code, chat or raw arguments. Hashes and allowlisted observations/choice metadata only.',
       meaning:'RPC return, choice probability, execution completion and goal success are different. Unknown effects are never replayed.',
-      next:'Search mc_memory lessons before acting; pass decisionId, exact method revision and memoryRefs in agent-mc/v1 attribution. Use bounded methods and discover server abilities from real help.'};
+      next:'Search mc_memory lessons before acting; pass decisionId, exact method revision and memoryRefs in agent-mc/v1 attribution. distill groups distinct native failures as historical notes. Use bounded methods and discover server abilities from real help.'};
     if (args.operation==='get') return {entry:this.get(ctx.scope,String(input.id)),historical:true};
     if (args.operation==='list') {
       if(input.detail!==undefined&&!['summary','full'].includes(String(input.detail)))throw new Error('Experience list detail must be summary or full');

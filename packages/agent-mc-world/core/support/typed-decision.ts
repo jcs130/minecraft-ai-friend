@@ -4,6 +4,8 @@ export interface TypedChoice<Key extends string> {
   confidence: number;
   choiceProbability: number;
   probabilities: Record<Key, number>;
+  /** Alternatives are inferred from the chosen score for compact HTTP replies. */
+  probabilitySource?: 'compact-confidence';
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -30,5 +32,6 @@ export function parseTypedChoice<Key extends string>(value: unknown, keys: reado
   if (Math.max(...Object.values<number>(probabilities)) - choiceProbability > 0.000001) return null;
   const aboveChance = keys.length === 1 ? 1 : Math.max(0, (choiceProbability - 1 / keys.length) / (1 - 1 / keys.length));
   if (Math.min(Math.abs(answer.confidence - choiceProbability), Math.abs(answer.confidence - aboveChance)) > 0.01) return null;
-  return { choice, confidence: answer.confidence, choiceProbability, probabilities };
+  return { choice, confidence: answer.confidence, choiceProbability, probabilities,
+    ...(answer.probabilitySource === 'compact-confidence' ? { probabilitySource: 'compact-confidence' as const } : {}) };
 }

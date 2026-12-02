@@ -2629,16 +2629,17 @@ export class MinecraftWorld implements World {
           const bot = this.bridge?.bot;
           const result = await queryMinecraftKnowledge(args, bot?.version ?? this.cfg.version, this.cfg.knowledge,
             ctx.signal, this.cfg.activeServer, bot, {
+              embeddings: this.cfg.retrievalEmbeddings,
               recallMemory: async (query, limit) => {
                 if (!this.dataDir) return [];
                 const memRes = await this.gameMemoryService.execute(
-                  { action: 'search', query, limit, dimension: '*' },
+                  { action: 'search', kind: 'lesson', query, limit, dimension: '*' },
                   {
                     scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     dimension: bot?.entity && bot.game?.dimension ? normalizeDimension(bot.game.dimension) : null,
                   },
-                  this.cfg.memory,
+                  { mode: 'local-vector' },
                   ctx.signal,
                 );
                 return Array.isArray(memRes.entries) ? memRes.entries as Array<Record<string, unknown>> : [];
@@ -2706,6 +2707,7 @@ export class MinecraftWorld implements World {
             const library = this.methodLibrary();
             let result: unknown;
             if (input.op === 'list') result = library.list(input);
+            else if (input.op === 'candidates') result = library.candidateReadout(input, this.activeGuide());
             else if (input.op === 'read') {
               try { result = library.read(input.id as string, input.revision as string | undefined); }
               catch (error) {
@@ -2729,7 +2731,7 @@ export class MinecraftWorld implements World {
             else if (input.op === 'review') result = library.review(input, ctx.role);
             else if (input.op === 'adopt') result = library.adopt(input, ctx.role, this.activeGuide());
             else if (input.op === 'promote') result = library.promote(input, ctx.role, this.activeGuide());
-            else throw new Error('library.op 只认 list/read/save/evidence/review/adopt/promote');
+            else throw new Error('library.op 只认 list/read/save/evidence/review/adopt/promote/candidates');
             return this.toolLog('mc_script', args, JSON.stringify(result));
           }
           if (args.api !== undefined) {
@@ -7889,19 +7891,24 @@ export class MinecraftWorld implements World {
         + '。核对原回执与当前条件后选择下一步；没有自动重放。'
       : '';
     let rsiHintText = '';
-    if (this.dataDir && (r.kind === 'blocked' || r.kind === 'partial')) {
-      const bot = this.bridge?.bot;
-      const scope = { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
-      const dim = bot?.entity && bot.game?.dimension ? normalizeDimension(bot.game.dimension) : null;
-      const hints = new RsiDistiller(join(this.dataDir, 'minecraft-memory')).blockedHints(
-        { scope, dimension: dim },
-        `${r.steps?.map(s => s.skill).join(' ') ?? ''} ${r.text}`,
-        { methodLibrary: this.methodLibrary(), guide: this.activeGuide() },
-      );
-      const parts: string[] = [];
-      if (hints.lesson) parts.push(`历史教训(${hints.lesson.id}): ${hints.lesson.summary}`);
-      if (hints.method) parts.push(`已验证方法(${hints.method.id}): ${hints.method.description.slice(0, 80)}`);
-      if (parts.length) rsiHintText = `\n[关联经验] ${parts.join('；')}（历史参考，可用 mc_memory get / mc_script library read 查看详情）`;
+    const failedSkills = [...new Set(r.steps?.flatMap(step => step.skill && step.outcome !== 'ok' && step.outcome !== 'cut' ? [step.skill] : []))];
+    if (this.dataDir && failedSkills.length && (r.kind === 'blocked' || r.kind === 'partial')) {
+      try {
+        const bot = this.bridge?.bot;
+        const scope = { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
+        const dim = bot?.entity && bot.game?.dimension ? normalizeDimension(bot.game.dimension) : null;
+        const hints = new RsiDistiller(join(this.dataDir, 'minecraft-memory')).blockedHints(
+          { scope, dimension: dim },
+          `${failedSkills.join(' ')} ${r.text}`,
+          { methodLibrary: this.methodLibrary(), guide: this.activeGuide(), skills: failedSkills },
+        );
+        const parts: string[] = [];
+        if (hints.lesson) parts.push(`历史教训(${hints.lesson.id}): ${hints.lesson.summary}`);
+        if (hints.method) parts.push(`候选方法(${hints.method.id}@${hints.method.revision}): ${hints.method.description.slice(0, 80)}`);
+        if (parts.length) rsiHintText = `\n[关联经验] ${parts.join('；')}（历史参考，可用 mc_memory get / mc_script library read 查看详情）`;
+      } catch {
+        // Preserve the original body receipt when optional history reads fail.
+      }
     }
     const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}`;
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)

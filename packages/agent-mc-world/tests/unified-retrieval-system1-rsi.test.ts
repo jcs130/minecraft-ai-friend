@@ -11,7 +11,7 @@ import { METHOD_ADAPTER, type MethodRun } from '../core/method-runner.ts';
 import { OperationExperienceBook } from '../core/operation-experience.ts';
 import { RsiDistiller } from '../core/rsi-loop.ts';
 import { readSkillHelp } from '../core/skills.ts';
-import { PROCEDURE_RECEIPT_SCHEMA } from '../core/support/procedure.ts';
+import { PROCEDURE_RECEIPT_SCHEMA, type ProcedureReceipt } from '../core/support/procedure.ts';
 import { rankHybridDocuments, rankHybridDocumentsAsync } from '../core/unified-retrieval.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { nullLogger, readToolHelp } from '../src/client/index.ts';
@@ -19,6 +19,9 @@ import { createDecisionPort, createOpenAiDecisionPort, System1Router } from '../
 import { methodHarness } from './method-harness.ts';
 
 const dirs: string[] = [];
+const movementEvidence = [{ call: 1, method: 'do', result: { accepted: true, done: true, kind: 'done', taskId: 1,
+  steps: [{ outcome: 'ok', observedEffect: { schema: 'agent-mc-observed-effect/v1', coverage: 'client-visible-only',
+    status: 'changed', changed: { position: true } } }] } }];
 function tempDir(prefix = 'mc-unified-rsi-'): string {
   const d = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(d);
@@ -122,7 +125,7 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       }, { role: 'main', log: nullLogger() });
 
       const scriptTool = r.world.tools().find(t => t.name === 'mc_script')!;
-      const code = 'return await mc.state();';
+      const code = 'return await mc.do(params.blocked ? [{skill:"equip",item:"diamond_sword"}] : [{skill:"control",keys:["forward"],durationMs:200}]);';
       const valOut = await scriptTool.handler({ name: 'cross-sea-boat', code, validate: true, waitMs: 2000 }, { role: 'main', log: nullLogger() }) as { execution: { evidence: { localId: number } } };
       const saveOut = await scriptTool.handler({
         library: {
@@ -131,7 +134,7 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
           code,
           parent: null,
           validationRunId: valOut.execution.evidence.localId,
-          description: 'Place a boat on water and ride across the sea.',
+          description: 'Take the first step toward the shore to prepare a boat route across the sea.',
           conditions: ['Ensure boat item in inventory'],
         },
       }, { role: 'main', log: nullLogger() });
@@ -139,9 +142,14 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       const runOut = await scriptTool.handler({ procedure: saved.reference, waitMs: 2000 }, { role: 'main', log: nullLogger() }) as { execution?: { phase?: string } };
       expect(runOut.execution?.phase).toBe('completed');
       const promoteOut = await scriptTool.handler({
-        library: { op: 'promote', id: 'cross-sea-boat', reason: 'Verified crossing check' },
+        library: { op: 'promote', id: 'cross-sea-boat', reason: 'Observed the expected movement during shore preparation' },
       }, { role: 'main', log: nullLogger() });
-      expect(JSON.parse(typeof promoteOut === 'string' ? promoteOut : promoteOut.text).promoted).toBe(true);
+      expect(JSON.parse(typeof promoteOut === 'string' ? promoteOut : promoteOut.text)).toMatchObject({ promoted: true, goalVerified: false });
+      const pool = async () => {
+        const found = await scriptTool.handler({ library: { op: 'candidates', query: '坐船过海' } }, { role: 'main', log: nullLogger() });
+        return JSON.parse(typeof found === 'string' ? found : found.text).candidates;
+      };
+      expect(await pool()).toMatchObject([{ id: 'cross-sea-boat' }]);
 
       const knowTool = r.world.tools().find(t => t.name === 'mc_knowledge')!;
       const out = await knowTool.handler({ source: 'all', query: '坐船过海', limit: 3 }, { role: 'main', log: nullLogger() });
@@ -155,6 +163,13 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
 
       // Missing direct server lookup still keeps empty vanilla match behavior clean
       await expect(queryMinecraftKnowledge({ source: 'all' }, '1.21.1')).rejects.toThrow(/requires query/);
+
+      // Both procedure invocations return; their nested native receipts did
+      // not reach the observed game effect and must age the selected version.
+      for (const attempts of [1, 2]) {
+        await scriptTool.handler({ procedure: saved.reference, params: { blocked: true }, waitMs: 2000 }, { role: 'main', log: nullLogger() });
+        expect((await pool()).length).toBe(2 - attempts);
+      }
     } finally {
       r.close();
     }
@@ -175,7 +190,7 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
     // Cannot promote before a real completed execution exists
     expect(() => lib.promote({ id: 'kite-skeleton', reason: 'Too early' }, 'system2')).toThrow(/completed/);
 
-    // Record 1 completed execution -> 1-step promote succeeds
+    // One completed execution with an observed effect qualifies.
     const exec1 = randomUUID();
     lib.recordExecution({
       schema: PROCEDURE_RECEIPT_SCHEMA,
@@ -186,16 +201,17 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       root: saved.reference,
       startedAt: '2026-12-02T01:00:00Z',
       endedAt: '2026-12-02T01:00:02Z',
-      trace: [],
+      invocations: [],
+      trace: movementEvidence,
     });
     const promoted = lib.promote({ id: 'kite-skeleton', reason: 'Cleanly avoided arrows' }, 'system2') as { promoted: boolean; executionId: string };
     expect(promoted.promoted).toBe(true);
     expect(promoted.executionId).toBe(exec1);
     expect(lib.system1Candidates('skeleton kite').map(c => c.id)).toEqual(['kite-skeleton']);
 
-    // Two consecutive failures auto-demote it out of System 1 candidate pool
+    // Two consecutive failures auto-demote it out of System 1 candidate pool.
     for (let i = 1; i <= 2; i++) {
-      lib.recordExecution({
+      const failure: ProcedureReceipt = {
         schema: PROCEDURE_RECEIPT_SCHEMA,
         adapter: METHOD_ADAPTER,
         executionId: randomUUID(),
@@ -204,10 +220,29 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
         root: saved.reference,
         startedAt: `2026-12-02T01:0${i}:00Z`,
         endedAt: `2026-12-02T01:0${i}:02Z`,
+        invocations: [],
         trace: [],
-      });
+      };
+      lib.recordExecution(failure);
+      lib.recordExecution(failure);
+      if (i === 1) expect(lib.system1Candidates('skeleton kite')[0]?.stats?.runs).toBe(2);
     }
     expect(lib.system1Candidates('skeleton kite')).toEqual([]);
+
+    // A completed program without a native effect cannot qualify as an adopted method.
+    lib.recordExecution({
+      schema: PROCEDURE_RECEIPT_SCHEMA,
+      adapter: METHOD_ADAPTER,
+      executionId: randomUUID(),
+      mode: 'execution',
+      status: 'completed',
+      root: saved.reference,
+      startedAt: '2026-12-02T01:03:00Z',
+      endedAt: '2026-12-02T01:03:02Z',
+      invocations: [],
+      trace: [],
+    });
+    expect(() => lib.promote({ id: 'kite-skeleton', reason: 'No observed effect' }, 'system2')).toThrow(/recorded game effect/);
   });
 
   it('distills repeated operation failures via mc_memory and retrieves blocker hints on later tasks', async () => {
@@ -215,14 +250,16 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
     const memDir = join(dir, 'minecraft-memory');
     const scope = { realm: 'weak:tig.test:25565|', account: 'offline:CorMy', agent: 'CorMy' };
     const book = new OperationExperienceBook(memDir);
-    const obs = { at: '2026-12-02T02:00:00Z', dimension: 'overworld', position: { x: 10, y: 64, z: 10 }, health: 20, food: 20, inventory: { raw_iron: 4 } };
+    const obs = { at: new Date().toISOString(), dimension: 'overworld', position: { x: 10, y: 64, z: 10 }, health: 20, food: 20, inventory: { raw_iron: 4 } };
 
-    for (let i = 1; i <= 3; i++) {
+    const recordBlocked = (i: number) => {
       const started = book.begin(scope, 'run-1', `req-${i}`, 'mc_do', { steps: [{ skill: 'smelt', item: 'raw_iron', count: 1 }] }, obs);
       book.finish(scope, started.id, { text: 'no solid floor for furnace', failed: false, execution: { kind: 'task', id: `e:${i}`, phase: 'accepted', terminal: false, goalCompleted: false } }, obs, 25);
       book.terminal(scope, started.id, { kind: 'task', id: `e:${i}`, phase: 'blocked', terminal: true, goalCompleted: false,
         evidence: { steps: [{ step: 1, skill: 'smelt', status: 'unchanged' }] } }, obs);
-    }
+    };
+    recordBlocked(1);
+    recordBlocked(2);
 
     const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir }));
     try {
@@ -234,10 +271,14 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       expect(distilled.clusters).toBe(1);
       expect(distilled.lessons[0]?.skill).toBe('smelt');
 
-      // Re-running distill deduplicates cleanly without creating duplicate notes
+      // New evidence for the same pattern updates its count without creating another note.
+      recordBlocked(3);
       const secondRun = distiller.distillOperations({ scope, dimension: 'overworld' }, { minRepeats: 2 });
       expect(secondRun.created).toBe(0);
       expect(secondRun.deduplicated).toBe(1);
+      expect(secondRun.lessons[0]).toMatchObject({ id: distilled.lessons[0]?.id, count: 3 });
+      const unrelated = distiller.blockedHints({ scope, dimension: 'the_nether' }, 'smelt 受阻', { skills: ['smelt'] });
+      expect(unrelated.lesson).toBeNull();
 
       const hint = distiller.blockedHints({ scope, dimension: 'overworld' }, 'smelt 受阻 反复失败');
       expect(hint.lesson?.summary).toContain('smelt');
@@ -274,7 +315,8 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
       root: saved.reference,
       startedAt: '2026-12-02T03:00:00Z',
       endedAt: '2026-12-02T03:00:01Z',
-      trace: [],
+      invocations: [],
+      trace: movementEvidence,
     });
     lib.promote({ id: 'rush-skeleton', reason: 'Works reliably' }, 'system2');
 
