@@ -64,7 +64,12 @@ export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): Executio
   const steps = Array.isArray(ev.steps) ? ev.steps : [];
   const failing = [...steps].reverse().find(s => s && typeof s === 'object'
     && ['fail', 'partial', 'blocked', 'failed'].includes(s.outcome)) as Record<string, unknown> | undefined;
-  const code = cleanDiagText(failing?.code, 64) ?? cleanDiagText(ev.code, 64);
+  const decision = failing?.decision as { reason?: unknown } | undefined;
+  // Native task reports project a SkillBlocked code through StepDecision.reason.
+  // Some decisions carry prose there instead, so only accept an identifier as a code.
+  const nativeCode = typeof decision?.reason === 'string' && /^[a-z][a-z0-9_-]{1,63}$/u.test(decision.reason)
+    ? decision.reason : undefined;
+  const code = cleanDiagText(failing?.code, 64) ?? nativeCode ?? cleanDiagText(ev.code, 64);
   const reason = cleanDiagText(failing?.why ?? failing?.reason, 160)
     ?? cleanDiagText(ev.reason ?? ev.why ?? ev.message, 160);
   const failedStep = failing && typeof failing.step === 'number' && Number.isSafeInteger(failing.step) && failing.step > 0
