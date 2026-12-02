@@ -35,6 +35,7 @@ import { FOOD_COOKING } from './vanilla-food.ts';
 import { PlayerMemoryRecall } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
 import { RsiDistiller } from './rsi-loop.ts';
+import { buildExplorationPulse, renderExplorationPulse } from './exploration-pulse.ts';
 import { temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
 import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine } from './work-routines.ts';
@@ -284,7 +285,7 @@ const BLUEPRINT_INVENTORY_SETTLE_MS = 500;
 // Capability discovery is independent of an optional observation's lifetime.
 // Declarations do not enter the factual text and never stand in for fresh data.
 const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players',
-  'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
+  'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','explorationPulse','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
   'bodyRestriction','serverFeedback','lastTask','journey','hud','availability','observationBoundary','bodyAvailability'] as const;
 const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'taskProgress',
   'deathLifecycle', 'bodyRestriction', 'serverFeedback', 'lastTask', 'availability',
@@ -413,9 +414,9 @@ const SNAPSHOT_QUIET_MOVE = 4;
 
 /** mc_policy 的 travel 档位 → 寻路挖/垫代价系数 */
 const TRAVEL_COSTS: Record<TravelPrefer, { placeCost: number; digCost: number }> = {
-  auto: { placeCost: 1, digCost: 1 },
-  dig: { placeCost: 6, digCost: 1 },
-  place: { placeCost: 1, digCost: 4 },
+  auto: { placeCost: 14, digCost: 12 },
+  dig: { placeCost: 18, digCost: 2 },
+  place: { placeCost: 3, digCost: 16 },
 };
 
 /** 「皮肤」面板里的一个角色:她自己,或人那份客户端 */
@@ -1226,6 +1227,29 @@ export class MinecraftWorld implements World {
     if (travelOptions) parts.push({ key: 'travelOptions', text: travelOptions });
     try { parts.push({ key: 'methods', text: this.methodLibrary().facts() }); }
     catch { parts.push({ key: 'methods', text: '[动作方法索引] 读取失败，已有方法状态未验证；mc_script {api:"authoring"} 可读编写及恢复入口。' }); }
+    if (bot) {
+      const dim = normalizeDimension(snap.dimension);
+      const adoptedMethodsCount = (() => { try { return this.methodLibrary().countSummary().adopted; } catch { return 0; } })();
+      const distilledLessonsCount = (() => {
+        try {
+          if (!this.dataDir) return 0;
+          const scope = { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${bot.player?.uuid || bot.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
+          const found = this.gameMemory.execute({ action: 'search', kind: 'lesson', dimension: '*', limit: 20 }, { scope, dimension: dim });
+          return Array.isArray(found.entries) ? found.entries.length : 0;
+        } catch { return 0; }
+      })();
+      parts.push({
+        key: 'explorationPulse',
+        text: renderExplorationPulse(buildExplorationPulse({
+          snapshot: snap,
+          exploredMap: this.explored.currentDimensionMap(dim),
+          activeGoalsCount: this.goalTable().list.length,
+          adoptedMethodsCount,
+          distilledLessonsCount,
+          serverGuideEntries: this.activeGuide()?.entries,
+        })),
+      });
+    }
     if (bot) {
       parts.unshift({ key: 'identity', text: JSON.stringify({ realm: this.realmKey(), world: readWorldIdentity(bot),
         account: `${this.cfg.auth ?? 'offline'}:${bot.player?.uuid || bot.username}`, agent: this.cfg.memoryAgentId ?? this.botName }) });
@@ -2153,6 +2177,8 @@ export class MinecraftWorld implements World {
       jumpMode: () => this.policy.get().jump,
       fallMode: () => this.policy.get().fall,
       movementCosts: () => TRAVEL_COSTS[this.policy.get().travel],
+      protectBuiltBlocks: () => this.cfg.protectBuiltBlocks !== false,
+      allow1by1towers: () => this.cfg.allow1by1towers === true,
       taskId: () => this.executor?.currentTask?.id ?? null,
       protectionFile: this.dataDir ? join(this.dataDir, 'minecraft-break-permissions.json') : null,
       protectionPreflight: () => this.cfg.protectionPreflight === true,

@@ -51,6 +51,7 @@ import {
 import { isSpawnAnchorBlock } from './policy.ts';
 import { assessScaffoldMaterials } from './scaffold-material.ts';
 import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
+import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo } from './terrain.ts';
 import { walkOnlyPath } from './travel.ts';
@@ -173,6 +174,10 @@ export interface BridgeOptions {
   movementCosts?: () => { placeCost: number; digCost: number };
   jumpMode?: () => import('./policy.ts').JumpMode;
   fallMode?: () => import('./navigation-fall.ts').FallMode;
+  /** Protect player-built architectural blocks from automatic pathfinder breaking (default true). */
+  protectBuiltBlocks?: () => boolean;
+  /** Allow automatic 1x1 vertical pillaring in pathfinder (default false). */
+  allow1by1towers?: () => boolean;
   /** 当前执行器任务号，供异步物理刻异常与决策链关联。 */
   taskId?: () => number | null;
   /** 本服务端拒绝过的方块持久缓存；无目录时只保存在本次连接。 */
@@ -1134,7 +1139,7 @@ export class Bridge {
     installPathfinderToolSelection(bot, log);
     const movements = new Movements(bot);
     movements.canDig = true;
-    movements.allow1by1towers = true;
+    movements.allow1by1towers = this.opts.allow1by1towers?.() === true;
     this.applyTuning(bot, movements);
     this.liveMovements = movements;
     bot.pathfinder.setMovements(movements);
@@ -1217,6 +1222,10 @@ export class Bridge {
       if (!isSpawnAnchorBlock(name)) continue;
       const b = blocksByName[name];
       if (b) movements.blocksCantBreak.add(b.id);
+    }
+
+    if (this.opts.protectBuiltBlocks?.() !== false) {
+      applyBuiltBlockProtection(bot, movements);
     }
 
     const wanted = this.opts.scaffoldBlocks?.();

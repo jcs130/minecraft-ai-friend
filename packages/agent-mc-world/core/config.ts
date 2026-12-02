@@ -105,6 +105,9 @@ export const MINECRAFT_DEFAULTS = {
   precheck: true,
   /** Server permission queries are diagnostic by default; cached explicit denials still apply. */
   protectionPreflight: false,
+  /** Multiplayer-safe pathfinding: protect player-built architectural blocks and avoid 1x1 sky-pillars. */
+  protectBuiltBlocks: true,
+  allow1by1towers: false,
   /** 受理回执附上相同任务的上次终态。 */
   priorOutcome: true,
   /** 反复成功任务的可选模型失效 fallback；只作用于列出的目标技能。 */
@@ -326,6 +329,8 @@ export interface MinecraftConfigSection {
   /** 前置试算：受理时报告否定，出队时阻断 hard；默认开启。 */
   precheck: boolean;
   protectionPreflight?: boolean;
+  protectBuiltBlocks?: boolean;
+  allow1by1towers?: boolean;
   /** 受理回执附相同任务的上次终态；默认开启。 */
   priorOutcome: boolean;
   /** Legacy key for optional repeated-success evidence; never blocks a task. */

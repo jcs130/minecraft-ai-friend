@@ -19,7 +19,9 @@ import {
   occupiedByMe, permitPlacement, placeIntoCell, siteAtCellAnywhere, stationNotes,
   singlePlaceScene, placementReadback, stepOffCell, type BuildSpot,
 } from './placement.ts';
-import { digBlock, settleOnGround } from './travel.ts';
+import { digBlock, goals, gotoGoal, settleOnGround, walkOnlyPath } from './travel.ts';
+import { nearbyAirColumns } from './executor-reflexes.ts';
+import { isProtectedBuiltBlock, MAX_SURFACE_CLIMB } from './navigation-stewardship.ts';
 import { zhName } from './names.ts';
 import { equipToolFor } from './tools.ts';
 import { bodyInWater, headInWater } from './terrain.ts';
@@ -65,6 +67,25 @@ export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<str
     }
     return `已在水线边垫实 ${cellText(waterline)} 并站稳；${surfaceStateText(bot)}`;
   }
+  const initialFeet = feetOf(bot);
+  const initialSky = skyVisibleAt(bot, initialFeet.x, initialFeet.y + 2, initialFeet.z);
+  if (initialSky === false && (bot as Bot & { pathfinder?: unknown }).pathfinder) {
+    const walkCandidates = [...nearbyAirColumns(bot, 24, 16)];
+    if (walkCandidates.length > 0) {
+      const releaseWalkOnly = walkOnlyPath(bot);
+      try {
+        await gotoGoal(bot, new goals.GoalCompositeAny(walkCandidates.map(c => new goals.GoalBlock(c.x, c.y, c.z))), ctx);
+        const landed = feetOf(bot);
+        if (skyVisibleAt(bot, landed.x, landed.y + 2, landed.z) && await stableDryFooting(bot, ctx)) {
+          return `沿现有通路走到露天格 并站稳；${surfaceStateText(bot)}`;
+        }
+      } catch (err) {
+        if (err instanceof Aborted) throw err;
+      } finally {
+        releaseWalkOnly();
+      }
+    }
+  }
   const deadline = Date.now() + SURFACE_CLIMB_MS;
   let climbed = 0;
   let paddedInSite = 0;
@@ -89,6 +110,11 @@ export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<str
       if (settledSky) break;
       continue;
     }
+    if (climbed >= MAX_SURFACE_CLIMB) {
+      throw new SkillBlocked(
+        `已向上攀爬 ${climbed} 格仍未露天，停止继续原地垫高柱${where()}；请改用 tunnel 螺旋梯或 mc_script routine install_ladder_shaft / bamboo_scaffold_tower`,
+      );
+    }
     if (Date.now() > deadline) {
       throw new SkillBlocked(`我往上爬了 ${climbed} 格还没到露天,限时到了${where()}`);
     }
@@ -101,6 +127,11 @@ export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<str
       }
       if (b.boundingBox !== 'block') continue;
       if (b.diggable === false) throw new SkillBlocked(`我往上爬了 ${climbed} 格,头顶是${zhName(b.name)},挖不动${where()}`);
+      if (isProtectedBuiltBlock(b.name)) {
+        throw new SkillBlocked(
+          `头顶 (${cc.x}, ${cc.y}, ${cc.z}) 是人工建筑方块${zhName(b.name)}，不从下方捅穿屋顶${where()}；请走门/楼梯或用梯子/竹脚手架`,
+        );
+      }
       const above = blockAtCell(bot, { x: cc.x, y: cc.y + 1, z: cc.z });
       if (above && LIQUIDS.has(above.name)) {
         throw new SkillBlocked(`我往上爬了 ${climbed} 格,(${cc.x}, ${cc.y}, ${cc.z}) 上面压着${zhName(above.name)},不敢捅穿${where()}`);

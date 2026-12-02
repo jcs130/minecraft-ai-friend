@@ -27,6 +27,14 @@ const storageSchema = { type: 'object', additionalProperties: false, properties:
     properties: { item: { type: 'string', pattern: '^[a-z0-9_]+$', maxLength: 80 },
       count: { type: 'integer', minimum: 0, maximum: 64 } }, required: ['item', 'count'] } } },
   required: ['dimension', 'chest', 'items'] };
+const ladderShaftSchema = { type: 'object', additionalProperties: false, properties: { ...shared, base: cellSchema,
+  wallFace: { type: 'string', enum: ['north', 'south', 'east', 'west'] },
+  height: { type: 'integer', minimum: 2, maximum: 24 } },
+  required: ['dimension', 'base', 'wallFace', 'height'] };
+const bambooScaffoldSchema = { type: 'object', additionalProperties: false, properties: { ...shared, base: cellSchema,
+  height: { type: 'integer', minimum: 2, maximum: 20 },
+  mode: { type: 'string', enum: ['build', 'teardown'] } },
+  required: ['dimension', 'base', 'height', 'mode'] };
 
 const COMMON = String.raw`
 let state = await mc.state();
@@ -201,6 +209,71 @@ return finish(met ? null : 'quantity_unconfirmed', met ? [] : [target]);
       '缺货、背包满或数量未达标即返回；不会自动换箱或重复取物', '模组物品须有正确的原生物品身份，不能把投影 paper 当原生物品名'],
     parameters: storageSchema, code: storageSource(false) },
   ...MOVEMENT_ROUTINES,
+  { id: 'install_ladder_shaft', title: '竖井贴墙铺梯子',
+    description: '沿指定实心墙面从下到上逐格贴装 ladder，构建可重复攀爬且不破坏建筑的垂直通道。',
+    conditions: ['base 为最低一格梯子的空气格；wallFace 为梯子所贴实心墙的方向', '每格墙面须为完整实心方块；缺梯子或贴不住即停止并汇报已安装与剩余格'],
+    parameters: ladderShaftSchema,
+    code: "const ROUTINE_ID = 'install_ladder_shaft';\n" + COMMON + String.raw`
+const [bx, by, bz] = params.base;
+const offsets = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
+const opposite = { north: 'south', south: 'north', west: 'east', east: 'west' };
+const [dx, , dz] = offsets[params.wallFace];
+const cells = Array.from({ length: params.height }, (_, i) => [bx, by + i, bz]);
+for (let i = 0; i < cells.length; i++) {
+  const stop = unsafe();
+  if (stop) return finish(stop, cells.slice(i));
+  const at = cells[i];
+  const cur = await bot.blockAt(new Vec3(...at));
+  if (cur && cur.name === 'ladder') { records.push({ at, outcome: 'noop', reason: 'already_ladder' }); continue; }
+  const wallAt = [at[0] + dx, at[1], at[2] + dz];
+  const wall = await bot.blockAt(new Vec3(...wallAt));
+  if (!wall || wall.boundingBox !== 'block') {
+    records.push({ at, outcome: 'blocked', reason: 'no_solid_wall', wallAt });
+    return finish('no_solid_wall', cells.slice(i));
+  }
+  if (((counts(state) || {}).ladder || 0) < 1) return finish('missing_ladder', cells.slice(i));
+  const group = await mc.do([{ skill: 'build', on: [{ at: wallAt, face: opposite[params.wallFace] }], material: 'ladder' }]);
+  state = group.state;
+  const placed = await bot.blockAt(new Vec3(...at));
+  const ok = group.done && !!placed && placed.name === 'ladder';
+  records.push({ at, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: ok, receipt: String(group.receipt || '').slice(0, 400) });
+  if (!ok) return finish('ladder_place_failed', cells.slice(i));
+}
+return finish(null, []);
+` },
+  { id: 'bamboo_scaffold_tower', title: '竹脚手架搭建与底座一键拆除',
+    description: '高处施工优先使用 scaffolding（mode:"build"）；完工后 mode:"teardown" 仅拆最底层一格让整柱无损坍塌。',
+    conditions: ['scaffolding 须先备足对应数量；拆底座前确认上方无其他结构依赖坍塌安全'],
+    parameters: bambooScaffoldSchema,
+    code: "const ROUTINE_ID = 'bamboo_scaffold_tower';\n" + COMMON + String.raw`
+const [bx, by, bz] = params.base;
+if (params.mode === 'teardown') {
+  const baseBlock = await bot.blockAt(new Vec3(bx, by, bz));
+  if (!baseBlock || baseBlock.name !== 'scaffolding') return finish('not_scaffolding', [params.base]);
+  const group = await mc.do([{ skill: 'excavate', at: params.base, confirm: true }]);
+  state = group.state;
+  const after = await bot.blockAt(new Vec3(bx, by, bz));
+  const ok = group.done && (!after || after.name === 'air');
+  records.push({ at: params.base, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: ok });
+  return finish(ok ? null : 'teardown_failed', ok ? [] : [params.base]);
+}
+const cells = Array.from({ length: params.height }, (_, i) => [bx, by + i, bz]);
+for (let i = 0; i < cells.length; i++) {
+  const stop = unsafe();
+  if (stop) return finish(stop, cells.slice(i));
+  const at = cells[i];
+  const cur = await bot.blockAt(new Vec3(...at));
+  if (cur && cur.name === 'scaffolding') { records.push({ at, outcome: 'noop', reason: 'already_scaffolding' }); continue; }
+  if (((counts(state) || {}).scaffolding || 0) < 1) return finish('missing_scaffolding', cells.slice(i));
+  const group = await mc.do([{ skill: 'build', shape: 'line', anchors: [at, at], material: 'scaffolding', temporary: true }]);
+  state = group.state;
+  const placed = await bot.blockAt(new Vec3(...at));
+  const ok = group.done && !!placed && placed.name === 'scaffolding';
+  records.push({ at, taskId: group.taskId, outcome: ok ? 'ok' : 'blocked', changed: ok, receipt: String(group.receipt || '').slice(0, 400) });
+  if (!ok) return finish('scaffolding_place_failed', cells.slice(i));
+}
+return finish(null, []);
+` },
 ];
 
 const ajv = new Ajv({ allErrors: true, strict: true });

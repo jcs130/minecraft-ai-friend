@@ -11,7 +11,7 @@ interface ExploreRecord {
   at: number;
 }
 
-type ExploreMap = Partial<Record<Direction, ExploreRecord>>;
+export type ExploreMap = Partial<Record<Direction, ExploreRecord>>;
 
 interface ExploreLedger {
   version: 2;
@@ -128,6 +128,11 @@ export class ExploreBook {
   summary(dimension: string): string {
     const map = this.ledger.realms[this.ledger.currentRealm]?.[normalizeDimension(dimension)] ?? {};
     return renderExploredSummary(map);
+  }
+
+  /** Read-only snapshot of explored directions for the active realm and dimension. */
+  currentDimensionMap(dimension: string): ExploreMap {
+    return structuredClone(this.ledger.realms[this.ledger.currentRealm]?.[normalizeDimension(dimension)] ?? {});
   }
 
   stat(): string {

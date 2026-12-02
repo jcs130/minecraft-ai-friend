@@ -1,4 +1,5 @@
 /** Distill bounded local failure evidence and recall it as unverified historical guidance. */
+import { normalizeDimension } from './escape.ts';
 import { GameMemoryBook, type GameMemoryContext } from './game-memory.ts';
 import type { MethodLibrary } from './method-library.ts';
 import { experienceHash, OperationExperienceBook, type OperationExperience } from './operation-experience.ts';
@@ -24,7 +25,8 @@ function failureSignature(row: OperationExperience) {
   const hesitant = row.stepEffects?.slice().reverse().find(sample => sample.status !== 'changed');
   const skill = hesitant?.skill ?? row.operations.at(-1);
   if (!skill || !/^[a-z_]{1,40}$/u.test(skill)) return null;
-  const dimension = row.before?.dimension ?? row.after?.dimension ?? null;
+  const rawDim = row.before?.dimension ?? row.after?.dimension ?? null;
+  const dimension = rawDim ? normalizeDimension(rawDim) : null;
   const phase = execution.phase;
   const observed = hesitant?.status ?? 'unavailable';
   const key = experienceHash([execution.kind, row.tool, skill, phase, dimension, observed]);
@@ -155,10 +157,13 @@ export class RsiDistiller {
     if (this.directory) {
       try {
         const skills = options.skills?.slice(0, 12);
-        const matches = this.book.execute({ action: 'search', kind: 'lesson', limit: 20,
+        const targetDim = context.dimension ? normalizeDimension(context.dimension) : null;
+        const matches = this.book.execute({ action: 'search', kind: 'lesson', dimension: '*', limit: 20,
           ...(skills?.length ? { tags: skills.map(skill => `skill:${skill}`) } : { query: clean }) }, context);
         const candidates = (matches.entries as Array<{ id: string; summary: string; tags: string[]; dimension: string | null; expired: boolean }>)
-          .filter(item => !item.expired && (item.dimension !== null || !item.tags.includes('rsi-lesson')));
+          .filter(item => !item.expired
+            && (item.dimension !== null || !item.tags.includes('rsi-lesson'))
+            && (!targetDim || !item.dimension || normalizeDimension(item.dimension) === targetDim));
         if (candidates.length > 0) {
           const ranked = rankHybridDocuments(
             candidates.map(c => ({
