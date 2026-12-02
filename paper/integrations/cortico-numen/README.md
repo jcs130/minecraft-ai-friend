@@ -47,7 +47,7 @@ numen_catalogue 列出此身体可用的委托、队伍和遗迹等操作，再�
 
 在同一传送目标的原结果尚未确认时，适配器只查询原请求。新请求返回 `blocked_by_safety` 与 `dispatch_skipped`，`previous_request_id` 指向原请求。原回执查明后，用 `numen_status` 看当前位置。仍需传送时，再用提示中的目标命令发起新请求。重试被拦截的请求 ID 只返回其原回执。
 
-制作被现有界面挡住时，先用 `numen_container {"operation":"status"}` 读取自己当前的菜单。看到 `canClose:true` 后，使用 `numen_container {"operation":"close","expectedMenu":"ContainerMerchant"}`，把示例类型替换为实际 `menu`。关闭前会再次检查当前菜单类型、光标和临时工作格。类型只能区分菜单类别，同名菜单没有实例编号。工具不会取走或移出暂存物品。关闭结果不明时，用原 `requestId` 查 `numen_result`。
+制作被现有界面挡住时，先用 `numen_container {"operation":"status"}` 读取自己当前的菜单。看到 `canClose:true` 后，使用 `numen_container {"operation":"close","expectedMenu":"ContainerMerchant"}`，把示例类型替换为实际 `menu`。原生接口在同一次调用中检查菜单类型、光标和临时工作格，再确认关闭结果。类型只能区分菜单类别，同名菜单没有实例编号。旧版原生接口只支持读状态，关闭会返回 `safe_close_unavailable`。关闭结果不明时，用原 `requestId` 查 `numen_result`。
 
 ## Cortico 技能序列
 

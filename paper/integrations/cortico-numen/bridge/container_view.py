@@ -15,6 +15,7 @@ CLOSE = 'numen_container {"operation":"close","expectedMenu":"<menu returned by 
 HINTS = {
     "menu_unavailable": f"Window details are unavailable. Read {STATUS} again.",
     "unsupported_menu": "This menu is outside the safe close tool's supported layouts. Leave it intact.",
+    "safe_close_unavailable": "This server has no guarded close operation. Leave the menu and its items intact.",
     "cursor_occupied": "The cursor holds an item. Put it away normally before closing. No item was moved.",
     "temporary_slots_occupied": "Retrieve items from the crafting or trade slots before closing. No item was moved.",
     "already_closed": "The body's inventory is already the active menu.",
@@ -22,7 +23,7 @@ HINTS = {
     "menu_changed": f"The current menu differs from expectedMenu. Read {STATUS} again.",
     "closed": "The native menu closed and the body's inventory is now active.",
 }
-REFUSALS = {"menu_changed", "menu_unavailable", "unsupported_menu", "cursor_occupied", "temporary_slots_occupied"}
+REFUSALS = {"menu_changed", "menu_unavailable", "unsupported_menu", "safe_close_unavailable", "cursor_occupied", "temporary_slots_occupied"}
 LOCAL_REFUSALS = {
     "Hosted control unavailable; this new action was not dispatched.",
     "Hosted transport is recovering; this action was not dispatched.",

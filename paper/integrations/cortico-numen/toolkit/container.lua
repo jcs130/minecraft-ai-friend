@@ -45,14 +45,28 @@ local function emit(operation, outcome, state, reason)
 end
 
 return function(n, args)
-    local before = inspect(n.gui.view())
-    if args.operation == 'status' then return emit(args.operation, 'observed', before) end
+    local guarded = n.gui.close_if_safe
+    if args.operation == 'status' or type(guarded) ~= 'function' then
+        local current = inspect(n.gui.view())
+        if type(guarded) ~= 'function' and current.safe then
+            current.safe = false
+            current.reason = 'safe_close_unavailable'
+        end
+        if args.operation == 'status' then return emit('status', 'observed', current) end
+        return emit('close', 'refused', current, 'safe_close_unavailable')
+    end
     if args.operation ~= 'close' then return end
-    if before.menu ~= args.expectedMenu then return emit('close', 'refused', before, 'menu_changed') end
-    if before.reason == 'already_closed' then return emit('close', 'unchanged', before) end
-    if not before.safe then return emit('close', 'refused', before) end
-    local ok, closed = pcall(n.gui.close)
-    local after = inspect(n.gui.view())
-    if ok and closed == true and after.reason == 'already_closed' then return emit('close', 'closed', after, 'closed') end
-    return emit('close', 'unconfirmed', after, 'close_unconfirmed')
+    -- One native server-thread invocation owns the check, close and readback.
+    local ok, answer = pcall(guarded, args.expectedMenu)
+    if ok and type(answer) == 'table' and type(answer.menu) == 'string' and #answer.menu <= 80
+            and answer.menu:match('^[A-Za-z][A-Za-z0-9_$]*$') and type(answer.outcome) == 'string'
+            and answer.outcome:match('^[a-z_]+$') and type(answer.reason) == 'string'
+            and answer.reason:match('^[a-z_]+$') and type(answer.open) == 'boolean'
+            and type(answer.cursor_occupied) == 'boolean' and type(answer.temporary_slots_occupied) == 'boolean'
+            and type(answer.can_close) == 'boolean' then
+        local current = {menu=answer.menu, open=answer.open, cursor=answer.cursor_occupied,
+            temporary=answer.temporary_slots_occupied, safe=answer.can_close}
+        return emit('close', answer.outcome, current, answer.reason)
+    end
+    return emit('close', 'unconfirmed', {menu='UnknownMenu'}, 'close_unconfirmed')
 end
