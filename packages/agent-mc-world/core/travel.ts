@@ -81,6 +81,10 @@ export function withMovementPosture(bot: Bot, posture: MovementPosture | undefin
   };
   applyEffective(posture);
 
+  const syncDriver = postureSyncCallbacks.get(bot);
+  // A connected bridge owns live inputs, including when combat or a reflex
+  // must suppress sneak. Keep the fallback only for bots without that driver.
+  const standaloneSneak = posture === 'sneak' && !syncDriver;
   const onTick = (): void => {
     if (activeMovementPosture(bot) !== 'sneak') return;
     if (typeof bot.setControlState !== 'function') return;
@@ -91,19 +95,17 @@ export function withMovementPosture(bot: Bot, posture: MovementPosture | undefin
       bot.setControlState('sneak', false);
     }
   };
-  if (posture === 'sneak') {
-    if (typeof bot.setControlState === 'function' && !bodyInWater(bot)) {
-      bot.setControlState('sprint', false);
-      bot.setControlState('sneak', true);
-    }
+  if (standaloneSneak) {
+    onTick();
     if (typeof bot.on === 'function') bot.on('physicsTick', onTick);
   }
+  syncDriver?.();
 
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    if (posture === 'sneak') {
+    if (standaloneSneak) {
       if (typeof bot.off === 'function') bot.off('physicsTick', onTick);
       else (bot as { removeListener?: (ev: string, fn: () => void) => void }).removeListener?.('physicsTick', onTick);
     }
@@ -120,7 +122,7 @@ export function withMovementPosture(bot: Bot, posture: MovementPosture | undefin
         if (entry.prevParkour !== undefined) m.allowParkour = entry.prevParkour;
       }
     }
-    if (posture === 'sneak' && next !== 'sneak' && typeof bot.setControlState === 'function') {
+    if (standaloneSneak && next !== 'sneak' && typeof bot.setControlState === 'function') {
       bot.setControlState('sneak', false);
     }
     postureSyncCallbacks.get(bot)?.();

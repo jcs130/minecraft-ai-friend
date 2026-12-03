@@ -23,7 +23,7 @@ import {
   renderPolicyEnv,
 } from '../core/policy.ts';
 import { parseSteps } from '../core/skills.ts';
-import { activeMovementPosture, withMovementPosture } from '../core/travel.ts';
+import { activeMovementPosture, registerMovementPostureSync, withMovementPosture } from '../core/travel.ts';
 import { Reflexes, runSkill, type TaskReport } from '../core/executor.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -649,6 +649,31 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
       expect(setControlState).not.toHaveBeenCalled();
       expect(activeMovementPosture(bot)).toBeNull();
     } finally {
+      h.close();
+    }
+  });
+
+  it('lets a connected posture driver suppress per-step sneak during body handoff', () => {
+    const h = methodHarness('1.21.1');
+    const bot = h.bot as unknown as Bot;
+    let escapeActive = false;
+    const sync = () => h.bot.setControlState('sneak', activeMovementPosture(bot) === 'sneak' && !escapeActive);
+    const detach = registerMovementPostureSync(bot, sync);
+    h.bot.on('physicsTick', sync);
+    try {
+      const release = withMovementPosture(bot, 'sneak');
+      expect(h.keys.sneak).toBe(true);
+      escapeActive = true;
+      h.bot.emit('physicsTick');
+      expect(h.keys.sneak).toBe(false);
+      escapeActive = false;
+      h.bot.emit('physicsTick');
+      expect(h.keys.sneak).toBe(true);
+      release();
+      expect(h.keys.sneak).toBe(false);
+    } finally {
+      h.bot.off('physicsTick', sync);
+      detach();
       h.close();
     }
   });
