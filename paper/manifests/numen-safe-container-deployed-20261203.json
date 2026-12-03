@@ -1,0 +1,206 @@
+{
+  "schemaVersion": 1,
+  "release": "numen-container-joint-20261203-r1",
+  "state": "deployed-and-component-verified",
+  "releaseDocument": "paper/docs/NUMEN_SAFE_CONTAINER_DEPLOYED_20261203.md",
+  "previousAdapterDeployment": "paper/manifests/numen-travel-adapter-deployed-20261203.json",
+  "previousJointDeployment": "paper/manifests/agent-postflight-joint-20261203.json",
+  "source": {
+    "adapterPullRequest": 553,
+    "adapterHead": "485271922303b2d489cbf99a2121e80dae69d78e",
+    "adapterMerge": "5dc35ddd1d4e1df9606555ba83e16f848178791b",
+    "nativePullRequest": 3,
+    "nativeHead": "beaf475f919a0524d52a0df42190c7b4324ec21a",
+    "nativeMerge": "a5247ad79f973dfcb8664877666636cc9a36baf4",
+    "nativeReleaseBranch": "release/hosted-walk-only-20261201",
+    "adapterSourceTree": "f57d6b74388ab9dccd809ee4d0e39ae65bfc2efe"
+  },
+  "selectedArtifact": {
+    "adapterVersion": "0.2.13",
+    "adapterArchiveSha256": "bca8b6b909152ec19693931932281b87ce41f9c8887dac38ccfa3e3b15c71ab1",
+    "nativeContentVersion": "0.1.5-hosted.2-safe-gui-close",
+    "nativeContentSha256": "fe8f5053fab699cd4d5259804b87041d73ad5576b053d026798c41f82452b7bf",
+    "nativeApiArtifact": {
+      "algorithm": "SHA-256",
+      "sha256": "0ab780b377bf41a129dc73cde1f258c264761c67fc4dd7859ef6001fc2f31df4"
+    },
+    "adapterArchive": "cortico-world-numen-0.2.13.tgz",
+    "adapterInstalledFiles": 54,
+    "nativeContentRuntimePath": "server/plugins/numen_hosted-1.21.1-0.1.5-hosted.2-880cd67f7836.jar",
+    "launcherSha256": "502e8df93a217c0770d2ac603b8b68a24bc0450d85e8b94cc9da14d12e73c53f",
+    "officialCorePackageSha256": "9ee856026fa25cd6dd0cd2d2308d010475555ca85aebed07af172fba9b2e026e",
+    "officialSdkLogSha256": "4234ae311fd10236dec6f39de186080ad125475d2e04007d67da2b510e668801"
+  },
+  "production": {
+    "startedAt": "2026-12-03T03:25:11.796+08:00",
+    "verifiedAt": "2026-12-03T03:58:31.525+08:00",
+    "operation": "One normal game restart and restoration of the existing shared NPC and Kirito Cortico tasks.",
+    "gamePid": 46668,
+    "npcWrapperPid": 48908,
+    "npcServicePid": 20740,
+    "controller": {
+      "uuid": "8ae995f9-5944-48c9-b720-0ab91bdfff09",
+      "version": "0.2.13",
+      "epoch": 2,
+      "pid": 17488,
+      "coreVersion": "0.2.19",
+      "mode": "harness",
+      "paused": false
+    },
+    "evidence": {
+      "path": "ops/repairs/numen-container-joint-20261203-r1/deployment.json",
+      "sha256": "63518c2da5ec17c867b39e4b84c39ad68741f8536d4176c7d82688b0d0b140de"
+    },
+    "independentReadback": {
+      "path": "staging/numen-13-natural-closeout-20261203/writer-resume-independent-readback.json",
+      "sha256": "2f44a22f701009f0e321f9ab8440f1fefc6b142dd1b290493a6751df0d1c1093"
+    },
+    "sidecars": {
+      "Agent LAN gateway": "listening",
+      "Bedrock Geyser": "replying",
+      "Goddess bridge": "running",
+      "CortiEye native mirror": "loaded",
+      "Spectate watcher": "stopped",
+      "Agent Eye watcher": "running",
+      "Auto-start paused": "False",
+      "Bedrock recovery pending": "False"
+    },
+    "initialProbe": {
+      "path": "ops/repairs/numen-container-joint-20261203-r1/native-capability-diagnostic.json",
+      "sha256": "ac369aaab231898956b7dfed780cc40a51be941aa72d854f762ae107f919a433",
+      "requestId": "diag_gui_63c9ee28aa0e42f2a0a48ed366aa63ef",
+      "dispatched": false,
+      "error": "Original body offline before attach and Lua"
+    },
+    "initialFailureArchive": {
+      "path": "ops/repairs/numen-container-joint-20261203-r1/deployment.pre-writer-resume-failure.json",
+      "sha256": "5d35f7defc4c9acf431e29a203ab743a2cfa890115fdab9a1d27a1fd89eb0960"
+    },
+    "originalBodyReadback": {
+      "path": "ops/repairs/numen-container-joint-20261203-r1/original-body-canonical-readback.json",
+      "sha256": "b3f7953b128c1a7a27bc7972574d525476ee191d35f1d086f1156900c45de9bd"
+    },
+    "originalInventoryReadback": {
+      "path": "staging/numen-13-natural-closeout-20261203/numen-13-recovered-original-items-readback.json",
+      "sha256": "69dfe84a070652c417ca5637f97c97c4582ec74ca3b343d576b5c60c6f7f39ea"
+    },
+    "readOnlyNativeCapabilityProbe": {
+      "path": "ops/repairs/numen-container-joint-20261203-r1/native-capability-after-original-restore.json",
+      "sha256": "98c6bb533670bc92beb4f399fcf18297c0ea050d2abc3baf5234b7b8a9c66e1a",
+      "requestId": "diag_gui_7c647f88b8364c33a429c882bf64897a",
+      "diagnosticEpoch": 2,
+      "capability": "gui.close_if_safe",
+      "originalReceiptStatus": "completed",
+      "released": true
+    },
+    "originalResidents": {
+      "feiyu": "af86ae0c-c524-467b-a28c-8da5af88d45e",
+      "yui": "00bd198f-c24a-4c0a-a7d4-ce854c68cd71"
+    },
+    "latestRuntime": {
+      "verifiedAt": "2026-12-03T04:08:06+08:00",
+      "operation": "Normal scheduled daily cold backup and restart after the verified release.",
+      "gamePid": 38424,
+      "corticoPid": 17488,
+      "scheduledTaskExit": 0,
+      "dailyColdBackup": "F:/MC-backups/scheduled/20261203-040058",
+      "bodyUuid": "8ae995f9-5944-48c9-b720-0ab91bdfff09",
+      "adapterVersion": "0.2.13",
+      "coreVersion": "0.2.19",
+      "sampleTps": 20,
+      "sampleMspt": 14.578,
+      "sameCorticoContinuation": true,
+      "healthEvidence": {
+        "path": "staging/numen-13-natural-closeout-20261203/production-health-readback.json",
+        "sha256": "2d918ea00bb79f087bd6da4e529d6fa1b70403a3ea56d7728d6dded651d7e5fc"
+      },
+      "naturalReadback": {
+        "path": "staging/numen-13-natural-closeout-20261203/numen-13-daily-resume-read-only.json",
+        "sha256": "2d6f67579be3493af7d06d7080e446066671d55a932046d7f42f6d4bb9526754"
+      }
+    }
+  },
+  "validation": {
+    "githubSuccessfulChecks": [
+      "agent-mc-core",
+      "backup-path-compatibility",
+      "compile-paper",
+      "portal-release",
+      "python-body-adapters",
+      "review-boundaries",
+      "source-safety"
+    ],
+    "scopedNeoForgeTestsPassed": 15,
+    "defaultTestsPerPlatformPassed": 431,
+    "defaultTestsPerPlatformBaselineFailures": 14,
+    "isolatedJointSha256": "7d2d532450e6dd0ae18d79f8ca28b76d18a89cafaf805974e2a0d9946606329f",
+    "isolatedOlderContentSha256": "83a967cfe80713b1658db668d8d3f102ff17327f9d783f0051508e818c414a66",
+    "isolatedReadOnlyCapabilityAndResumeSha256": "1e50e2f599605a45a03a4142435c6a1af7afc86c154dd81a48ae88fa98917b97",
+    "platformDefaultComparisonSha256": "03540fea2850437afc83739bc8fe5bb7a9a338e5c3413b4be067f8a4551f179f",
+    "githubSuccessfulCheckRuns": 20,
+    "githubCiEvidence": {
+      "path": "ops/repairs/numen-container-adapter-20261203-r1/ci-pass.json",
+      "sha256": "61b8dbc6a05a466fd7a78dfcb060edd2f61820c03d143c23ae7b61f487c02010"
+    },
+    "jointReleasePlan": {
+      "path": "ops/repairs/numen-container-joint-20261203-r1/release-plan.json",
+      "sha256": "a44ce27073f99c84f956a4e13707ff559bd43f7982f086a8f9b4475c83a50d86"
+    },
+    "productionNaturalObservation": {
+      "path": "staging/numen-13-natural-closeout-20261203/production-numen-13-natural-readback-archived.json",
+      "sha256": "50de50b1defa169f017fbdc26b0fdd611865cce2a206e0e74600e1e405b13270"
+    },
+    "productionNaturalFullFiveMinutes": false,
+    "productionLastMoveReceipt": {
+      "path": "staging/numen-13-natural-closeout-20261203/numen-13-last-natural-move-original-receipt.json",
+      "sha256": "6f5d5e6295af41ddf3f6a65f9ef23559d32be5db06a182b7ca3da46c62484b09"
+    },
+    "productionNaturalRun": "r-20261203-035753-620a",
+    "productionNaturalSampleAt": "2026-12-03T04:03:39.540190+08:00",
+    "productionLiveMerchantClose": "not observed in the natural sample",
+    "productionSVCListening": "not independently heard"
+  },
+  "rollback": {
+    "location": "F:/MC-backups/scheduled/20261203-032950",
+    "adapterVersion": "0.2.12",
+    "nativeContentSha256": "705a84b26acce424a2072f4452c93c5750ca78dc101f7440fd4b3f584a756c1d",
+    "scope": "code only",
+    "preserve": [
+      "world",
+      "character identity and inventory",
+      "control records",
+      "memory",
+      "original action receipts"
+    ],
+    "launcherSha256": "c3625b8d9c05c4ba3eb27449709975d2662a6b1633c21d9605a54a06cddb9c0f",
+    "verifiedAdapterFiles": 52
+  },
+  "remainingIssues": [
+    {
+      "path": "staging/numen-13-natural-closeout-20261203/feiyu-residence-controller-audit.json",
+      "sha256": "228502b20c99b069a5aa67af0823c18928ffa2a0813a7ac48b28b7053b8a415c",
+      "role": "feiyu",
+      "issue": "residence ticket tied to guard/follow delegation",
+      "lifeStateAfterRestart": "alive",
+      "observedAt": "2026-12-02T20:08:59.680035+00:00",
+      "status": "unfixed"
+    },
+    {
+      "issue": "Exam guide opens a Bukkit CraftContainer GUI because compact replies do not recognize the registered Numen body; unknown containers remain safely unsupported",
+      "requestId": "cd_aa252fc93191d9e025664f2720469af0d02b",
+      "status": "unfixed",
+      "observedAt": "2026-12-03T04:07:57.454+08:00"
+    },
+    {
+      "path": "staging/numen-13-natural-closeout-20261203/numen-13-last-move-after-daily-restart.json",
+      "sha256": "e8148e87d834b1a1e14baa1069675eb230967e46733b2b3b2ab10333b58676e8",
+      "issue": "Await original live query after restart; offline installed mapping correctly returns terminal rejection for the saved native DISPOSE receipt",
+      "status": "awaiting_live_readback",
+      "offlineProjection": {
+        "path": "staging/numen-13-natural-closeout-20261203/disposed-original-offline-projection.json",
+        "sha256": "6b82f1b2a489c24012911fc6596040c85d9198206a79fd437f132651798a44e0",
+        "productionLedgerWritten": false
+      }
+    }
+  ]
+}

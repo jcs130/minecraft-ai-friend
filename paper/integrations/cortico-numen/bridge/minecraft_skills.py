@@ -12,6 +12,7 @@ from agent_mc_harness.models import ActionReceipt, BodyAction, NativeAction
 from agent_mc_harness.body.adventure import SURVEY, SURVEY_LUA, survey_result
 from agent_mc_harness.body.base import ArgumentError, xyz
 from agent_mc_harness.body.numen import LUA_DIALECTS, NPC_MEAL_FOODS, lua_num, measured_meal
+from container_view import CONTAINER, CONTAINER_SCHEMA, measured_container, validate_container
 from native_activity import BUILD, COLLECT, FISH, TRANSFER, measured_activity
 from toolkit import MANIFEST, at, program
 from extended_skills import EXTENDED, METHODS as EXTENDED_METHODS, extended_action, measured_extended
@@ -25,7 +26,7 @@ EAT = "cortico_skill_eat"
 HAND = "cortico_skill_hand"
 USE = "cortico_skill_use"
 CRAFT = "cortico_skill_craft"
-NATIVE_SKILLS = (HAND, EAT, USE, CRAFT, TRANSFER, FISH, COLLECT, BUILD, EXTENDED)
+NATIVE_SKILLS = (HAND, EAT, USE, CRAFT, CONTAINER, TRANSFER, FISH, COLLECT, BUILD, EXTENDED)
 FORMS = {
     "goto": {"skill", "at", "dimension", "radius", "walkOnly", "room"},
     "equip": {"skill", "item", "hand"},
@@ -271,6 +272,8 @@ class SkillsBody(CraftingNumenBody):
             caps.native_actions.append(NativeAction(name=CRAFT, description="Craft an exact batch and close the verified empty workbench."))
         if caps.supports("inventory"):
             caps.native_actions.extend([
+                NativeAction(name=CONTAINER, description="Read your current menu or close it through the guarded native API.",
+                             read_only=False, input_schema=CONTAINER_SCHEMA),
                 NativeAction(name=TRANSFER, description="Verify a counted transfer at an explicit or nearby vanilla chest."),
                 NativeAction(name=FISH, description="Fish once at the present shore and verify the catch."),
                 NativeAction(name=COLLECT, description="Collect up to four visible and reachable blocks; verify the drops."),
@@ -323,6 +326,9 @@ class SkillsBody(CraftingNumenBody):
         elif action.name == CRAFT:
             recipe, count = _craft_parameters(arguments)
             code = _craft_code(recipe, count, close_after=True, use_nearby_table=arguments.get("useNearbyTable", False))
+        elif action.name == CONTAINER:
+            validate_container(arguments)
+            code = program(CONTAINER, arguments)
         else:
             method = {
                 TRANSFER: "transfer", FISH: "fish", COLLECT: "collect", BUILD: "build",
@@ -347,6 +353,8 @@ class SkillsBody(CraftingNumenBody):
             raw = measured_meal(raw)
         elif action.name == CRAFT:
             raw = _craft_receipt(raw, *_craft_parameters(action.args))
+        elif action.name == CONTAINER:
+            raw = measured_container(raw, action.args["operation"], request_id)
         elif action.name == USE and raw.status == "completed":
             lines = _stdout(raw.text)
             facts = [match[1] for line in lines if (match := USE_RESULT.fullmatch(line))]

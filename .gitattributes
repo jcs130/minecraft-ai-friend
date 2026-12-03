@@ -24,3 +24,4 @@ patches/decider/*.patch text eol=lf whitespace=-blank-at-eol
 
 # Shared viewer browser assets are pinned by exact bytes in source.json.
 packages/agent-mc-world/core/viewer-server-join-client/* text eol=lf
+paper/integrations/unified-npc/windows/*.patch text eol=lf

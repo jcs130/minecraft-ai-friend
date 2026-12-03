@@ -60,6 +60,15 @@
       ],
       "sha256": "2189dabab33b94cca2b1ae08464e4a224789e08f0f6e964ef3628b7b7641dec2"
     },
+    "container": {
+      "skill": "container",
+      "upstream": "skills-container.ts",
+      "arguments": [
+        "operation",
+        "expectedMenu"
+      ],
+      "sha256": "972f3030827a3bfbd3a7a94244251bf3855471736d811547d7ab827035d2b0d5"
+    },
     "transfer": {
       "skill": [
         "stow",

@@ -20,6 +20,7 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--fixture',type=Path,required=True)
 parser.add_argument('--output',type=Path,required=True)
 parser.add_argument('--expiry-only',action='store_true')
+parser.add_argument('--residence-retention',action='store_true',help='Check a registered original in its synthetic offline residence')
 parser.add_argument('--hosted-respawn-ring',action='store_true',help='Check pending offline respawn beside water on the synthetic hosted-respawn map')
 parser.add_argument('--rendezvous-players',type=Path,help='Online synthetic Mineflayer UUIDs for the non-owner follow test (MaidOwnerQA, MaidSocialOne, MaidSocialTwo)')
 args=parser.parse_args()
@@ -87,6 +88,13 @@ def settle(request):
         receipt=c.call('receipt',operationId=request)['data']
         if receipt['status'] not in ['running','accepted'] or time.monotonic()>until:return receipt
         time.sleep(.15)
+def await_residence(condition, seconds=8):
+    end=time.monotonic()+seconds
+    while True:
+        state=probe('residence-inspect')
+        if condition(state) or time.monotonic()>end:
+            return state
+        time.sleep(.25)
 try:
     if args.hosted_respawn_ring:
         assert props['level-name']=='synthetic_qa_autonomy_20261123'
@@ -132,6 +140,105 @@ try:
         episode=place(150)
         time.sleep(1.5)
         check('absent_ground_preserves_episode_and_protection',pending(episode) and '1b' in field('NoAI') and '1b' in field('Invulnerable'))
+    elif args.residence_retention:
+        assert fixture['maidId']=='10000000-0000-0000-0000-000000000011'
+        assert props['level-name']=='world'
+        c.bind();bound=True
+        check('residence_original_owner_offline',json.loads(command('companiontest player-count'))['onlinePlayers']==0)
+        maid=fixture['maidId']
+        command(f'minecraft:item replace entity {maid} weapon.mainhand with minecraft:iron_hoe')
+        task=write('task',taskId='touhou_little_maid:farm')
+        check('residence_normal_native_work_selected',task['status']=='applied',reason=task.get('reason'))
+        state=await_residence(lambda s:s['residence']['holdingResidenceChunk'])
+        check('working_at_home_keeps_only_original_chunk_without_delegating_patrol',
+              state['residence']['holdingResidenceChunk'] and state['bridgeTickets']==[[11,6]]
+              and state['residence'].get('nativeResidenceMovementAllowed') is False,
+              observed=state)
+        check('residence_retention_does_not_change_work_task',native()['task']=='touhou_little_maid:farm')
+        check('sit_is_an_explicit_native_choice',write('sit')['status']=='applied' and native()['sitting'])
+        state=await_residence(lambda s:s['residence']['state']=='external_controller')
+        check('seated_original_retains_home_without_patrol',state['bridgeTickets']==[[11,6]]
+              and state['residence']['patrolVisitsThisRun']==0)
+        original_position=native()['position']
+        rid='residence-walk-'+run
+        row=c.call('walk',requestId=rid,x=186.5,y=81,z=100.5)
+        check('in_home_walk_dispatches_under_original_lease',row['status']=='running' and not row['data']['goalCompleted'])
+        done=settle(rid)
+        check('in_home_walk_reaches_the_physical_target',done['status']=='completed' and done['goalCompleted']
+              and math.dist(original_position,native()['position'])>=1
+              and math.dist(native()['position'],[186.5,81,100.5])<=.91)
+        check('completed_walk_leaves_home_held',probe('residence-inspect')['bridgeTickets']==[[11,6]])
+        timeout_id='residence-timeout-'+run
+        row=c.call('walk',requestId=timeout_id,x=178.5,y=81,z=100.5)
+        check('timeout_walk_initially_admitted',row['status']=='running')
+        probe('noai','true')
+        try:
+            timeout=settle(timeout_id)
+        finally:
+            probe('noai','false')
+        check('timed_out_walk_retains_home_and_original_terminal',timeout['status']=='failed'
+              and timeout['observation']['reason']=='walk_timeout' and not timeout['goalCompleted']
+              and probe('residence-inspect')['bridgeTickets']==[[11,6]])
+        check('pause_for_offline_rehydration',write('sit')['status']=='applied' and native()['sitting'])
+        prior=native()['position']
+        eviction=probe('residence-evict')
+        unloaded=await_residence(lambda s:not s['bodyLoaded'] and not s['homeLoaded'])
+        check('synthetic_original_really_unloaded',not unloaded['bodyLoaded'] and not unloaded['homeLoaded'],
+              eviction=eviction,observed=unloaded)
+        probe('residence-allow-recovery')
+        recovered=await_residence(lambda s:s['bodyLoaded'] and s['residence']['holdingResidenceChunk'])
+        check('same_original_home_reloads_under_still_valid_lease',recovered['bodyLoaded'] and recovered['bridgeTickets']==[[11,6]]
+              and c.call('context')['data']['maidId']==maid and math.dist(prior,native()['position'])<.2
+              and native()['sitting'], observed=recovered)
+        check('unload_recovery_does_not_dispatch_patrol',recovered['residence']['patrolVisitsThisRun']==0
+              and recovered['residence']['nativeResidenceMovementAllowed'] is False)
+        old=c
+        code,result=old.release()
+        check('same_body_original_controller_releases',code==200 and result['released'])
+        c=Client();c.bind()
+        reread=c.call('receipt',operationId=timeout_id)['data']
+        check('lease_transfer_neither_drops_home_nor_allows_old_generation',
+              old.raw('context')[0]==409 and probe('residence-inspect')['bridgeTickets']==[[11,6]]
+              and all(reread[k]==timeout[k] for k in ('status','observation','observedAt','goalCompleted')))
+        virgin=probe('residence-ungenerated')
+        check('unloaded_ungenerated_chunk_never_created',virgin['generatedBefore'] is False
+              and virgin['ticketed'] is False and virgin['generatedAfter'] is False)
+
+        # Only this synthetic fixture gains the additional terrain ticket and level walking surface.
+        command('minecraft:forceload add 180 100')
+        command('minecraft:forceload add 195 100')
+        command('minecraft:fill 179 80 97 198 80 104 minecraft:stone')
+        command('minecraft:fill 179 81 97 198 83 104 minecraft:air')
+        leaving='residence-leave-'+run
+        row=c.call('walk',requestId=leaving,x=195.5,y=81,z=100.5)
+        check('leave_home_is_admitted_by_active_controller',row['status']=='running')
+        left=settle(leaving)
+        state=await_residence(lambda s:not s['bridgeTickets'])
+        check('leaving_home_releases_only_the_residence_ticket',left['status']=='completed'
+              and native()['position'][0]//16==12 and not state['bridgeTickets']
+              and state['residence']['patrolVisitsThisRun']==0,observed=state)
+        returning='residence-return-'+run
+        row=c.call('walk',requestId=returning,x=184.5,y=81,z=100.5)
+        check('original_controller_can_explicitly_walk_back',row['status']=='running'
+              and settle(returning)['status']=='completed')
+        state=await_residence(lambda s:s['bridgeTickets']==[[11,6]])
+        check('original_return_to_home_restores_only_the_registered_ticket',state['bridgeTickets']==[[11,6]])
+        probe('owner','20000000-0000-0000-0000-000000000099')
+        try:
+            state=await_residence(lambda s:not s['bridgeTickets'])
+            check('incorrect_live_owner_releases_residence',not state['bridgeTickets'])
+        finally:
+            if probe('residence-inspect')['bodyLoaded']:
+                probe('owner',fixture['ownerId'])
+        state=await_residence(lambda s:s['bridgeTickets']==[[11,6]])
+        check('matching_original_restores_eligibility',state['bridgeTickets']==[[11,6]])
+        check('controlled_pause_before_missing_fixture',write('sit')['status']=='applied')
+        missing=probe('residence-discard')
+        check('last_alive_is_not_current_entity_proof',not missing['bodyLoaded'])
+        state=await_residence(lambda s:not s['bridgeTickets'],seconds=17)
+        check('last_alive_can_not_pin_or_recreate_a_missing_original',not state['bodyLoaded'] and not state['bridgeTickets']
+              and c.call('context')['data']['maidId']==maid and c.call('context')['data']['loaded'] is False,
+              observed=state)
     elif args.rendezvous_players:
         from rendezvous_stage import verify
         verify(fixture,json.loads(args.rendezvous_players.read_bytes()),c,command,check)
@@ -211,7 +318,7 @@ try:
         c=Client();c.bind();check('new_controller_attaches_same_body',c.call('context')['data']['maidId']==fixture['maidId'])
         row=c.call('receipt',operationId=rid)['data'];check('cancelled_result_survives_controller_replacement',row['status']=='cancelled')
 finally:
-    if bound and not args.expiry_only:
+    if bound and not args.expiry_only and (not args.residence_retention or probe('residence-inspect')['bodyLoaded']):
         probe('owner',fixture['ownerId']);probe('noai','false');probe('gui','false')
     if bound:c.release()
     report['finishedAt']=time.time();args.output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

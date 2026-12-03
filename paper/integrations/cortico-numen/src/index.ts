@@ -33,6 +33,11 @@ const definition = (
 const tools = [
   definition('status', 'Read your live Numen body position, dimension, health, hunger and nearby threats.', ['read', 'snapshot']),
   definition('inventory', 'Read your carried inventory and equipment.', ['read']),
+  definition('container', 'Read the current native menu. Close only the observed menu when canClose is true. Never moves cursor or temporary slot items. Query numen_result if the close is unconfirmed.', ['read', 'act'], {
+    operation: {type: 'string', enum: ['status', 'close']},
+    expectedMenu: string('Required for close. Copy the exact menu returned by status.'),
+    requestId: id,
+  }, ['operation']),
   definition('backpack', 'Use your owned Minepacks backpack for practice. Status shows proofs and carried plain items. Deposit moves one plain item, closes the real backpack, and records the original receipt. Retrieve reopens it and returns the deposited item. Query numen_result after accepted or unknown.', ['act'], {
     operation: {type: 'string', enum: ['status', 'deposit', 'retrieve']},
     itemId: string('Exact namespaced plain Minecraft item ID. Required for deposit and retrieve.'),
@@ -250,18 +255,19 @@ class NumenWorld implements World {
             return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
           }
         }
-        if (verb === 'backpack' && ('requestId' in input) &&
+        const explicitRequest = verb === 'backpack' || verb === 'container';
+        if (explicitRequest && ('requestId' in input) &&
             (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,48}$/.test(input.requestId))) {
-          return {text: 'Invalid original Minepacks request ID.', failed: true};
+          return {text: verb === 'backpack' ? 'Invalid original Minepacks request ID.' : 'Invalid original container request ID.', failed: true};
         }
-        const {requestId: backpackId, ...backpackArgs} = input;
-        const native = ['nourish', 'survey'].includes(verb);
+        const {requestId: explicitId, ...actionArgs} = input;
+        const native = ['nourish', 'survey', 'container'].includes(verb);
         const details = verb === 'status' || verb === 'catalogue' ? {op: verb}
           : verb === 'result' ? {op: 'result', request_id: input.requestId}
           : verb === 'reply' ? {op: 'social_reply', conversation_id: input.conversationId, text: input.text, mode: input.mode}
           : verb === 'dialogue_result' ? {op: 'social_result', conversation_id: input.conversationId}
-          : {op: 'act', verb: native ? 'native' : verb, name: native ? verb : undefined, request_id: verb === 'backpack' ? backpackId ?? request : request,
-              args: verb === 'attack' ? {...input, target: 'hostile'} : verb === 'backpack' ? backpackArgs : input};
+          : {op: 'act', verb: native ? 'native' : verb, name: native ? verb : undefined, request_id: explicitRequest ? explicitId ?? request : request,
+              args: verb === 'attack' ? {...input, target: 'hostile'} : explicitRequest ? actionArgs : input};
         const wire = await this.call(details);
         const result = wire.result as Row | undefined;
         if (!result) {
@@ -270,7 +276,7 @@ class NumenWorld implements World {
             request_id: details.request_id, conversationId: details.conversation_id, retry_allowed: false,
           })};
         }
-        const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired'].includes(String(result.status));
+        const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired', 'blocked_by_safety'].includes(String(result.status));
         return {text: JSON.stringify(result), ...(failed ? {failed: true as const} : {})};
       },
     }));

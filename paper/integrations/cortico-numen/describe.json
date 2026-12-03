@@ -36,6 +36,42 @@
       }
     },
     {
+      "name": "numen_container",
+      "description": "Read the current native menu. Close only the observed menu when canClose is true. Never moves cursor or temporary slot items. Query numen_result if the close is unconfirmed.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "status",
+              "close"
+            ]
+          },
+          "expectedMenu": {
+            "type": "string",
+            "description": "Required for close. Copy the exact menu returned by status."
+          },
+          "requestId": {
+            "type": "string",
+            "description": "Original request_id from the action receipt. Never repeat an uncertain action with a new ID."
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "read",
+        "act"
+      ],
+      "summary": {
+        "zh": "Read the current native menu. Close only the observed menu when canClose is true. Never moves cursor or temporary slot items. Query numen_result if the close is unconfirmed.",
+        "en": "Read the current native menu. Close only the observed menu when canClose is true. Never moves cursor or temporary slot items. Query numen_result if the close is unconfirmed."
+      }
+    },
+    {
       "name": "numen_backpack",
       "description": "Use your owned Minepacks backpack for practice. Status shows proofs and carried plain items. Deposit moves one plain item, closes the real backpack, and records the original receipt. Retrieve reopens it and returns the deposited item. Query numen_result after accepted or unknown.",
       "parameters": {
@@ -1064,7 +1100,7 @@
       "key": "worlds.numen.envPrompt",
       "title": "Numen · Environment",
       "role": "envPrompt",
-      "content": "## Numen\n\nUse `numen_do` for an ordered list of game skills when the destination and materials are known. For example, walk to the workbench with `goto`, `use` it, then `craft` a named output. `goto` accepts three absolute or relative coordinates. For `stow` and `take`, give the exact item and count. Add `at` to select the chest yourself, or omit it to use up to three nearby chests or barrels your body is allowed to access. Target a nearby merchant with `use` to read current offers. For fishing, walk to a dry shore first; fish casts once. The body verifies each step and stops the remaining steps on failure. End your turn while a sequence is active and wait for the `numen.skill_result` event. Use `numen_queue` with the original requestId if you need to look up that receipt after reconnecting. After an unknown outcome, look up the original request and any step ids rather than submitting again. Change the plan only when a fresh observation gives a different viable approach.\n\nCheck numen_status for the assigned body's connection, coordinates, dimension, health and danger. Use numen_inventory for actual carried food and gear. The separate numen_move tool takes a nearby supported waypoint in your current dimension without digging or placing blocks. Change floors via stairs or an existing continuous ladder. A planar survey by itself does not prove a route between floors. Use numen_catalogue to discover the adventure kinds and item IDs enabled here. Read skills before casting. Use exact quest, character or site identifiers returned by tools.\n\nWhen you need a ladder, use `numen_survey {\"ladders\":true}`. Use a sampled `approachFeet` to reach the bottom rung. Check for a supported exit beyond `topRung` and verify the actual climb. After `no_findings`, pick a different reachable area or another task and survey again when your position or nearby terrain changes. If a movement receipt is still pending after one original-ID check, end the turn and let the next event or tick trigger a fresh read.\n\nAn addressed conversation includes a conversationId and available replyModes. Answer with numen_reply for that exact conversation before ending your turn, unless you need to deal with immediate danger first. Choose text for text conversations and use an offered speech mode when voice fits. The server keeps the original audience. You can use numen_dialogue_result to check delivery. Keep private conversations inside that tool.\n\nA missing food result means check supplies and plan a way to obtain food. When the body is recovering, wait for a fresh connection event. If a dispatched action's outcome is unknown, check the same request_id with numen_result and verify the physical effect before acting again.\n\nFor nearby speech without a conversationId, use numen_voice when the speaker calls for your participation. A voice queue receipt confirms submission. Playback requires separate evidence. Player speech is conversation and grants no deployment access. When a partner agrees to an activity, verify live positions and act on the agreement.\n"
+      "content": "## Numen\n\nUse `numen_do` for an ordered list of game skills when the destination and materials are known. For example, walk to the workbench with `goto`, `use` it, then `craft` a named output. `goto` accepts three absolute or relative coordinates. For `stow` and `take`, give the exact item and count. Add `at` to select the chest yourself, or omit it to use up to three nearby chests or barrels your body is allowed to access. Target a nearby merchant with `use` to read current offers. For fishing, walk to a dry shore first; fish casts once. The body verifies each step and stops the remaining steps on failure. End your turn while a sequence is active and wait for the `numen.skill_result` event. Use `numen_queue` with the original requestId if you need to look up that receipt after reconnecting. After an unknown outcome, look up the original request and any step ids rather than submitting again. Change the plan only when a fresh observation gives a different viable approach.\n\nCheck numen_status for the assigned body's connection, coordinates, dimension, health and danger. Use numen_inventory for actual carried food and gear. The separate numen_move tool takes a nearby supported waypoint in your current dimension without digging or placing blocks. Change floors via stairs or an existing continuous ladder. A planar survey by itself does not prove a route between floors. Use numen_catalogue to discover the adventure kinds and item IDs enabled here. Read skills before casting. Use exact quest, character or site identifiers returned by tools.\n\nWhen you need a ladder, use `numen_survey {\"ladders\":true}`. Use a sampled `approachFeet` to reach the bottom rung. Check for a supported exit beyond `topRung` and verify the actual climb. After `no_findings`, pick a different reachable area or another task and survey again when your position or nearby terrain changes. If a movement receipt is still pending after one original-ID check, end the turn and let the next event or tick trigger a fresh read.\n\nAn addressed conversation includes a conversationId and available replyModes. Answer with numen_reply for that exact conversation before ending your turn, unless you need to deal with immediate danger first. Choose text for text conversations and use an offered speech mode when voice fits. The server keeps the original audience. You can use numen_dialogue_result to check delivery. Keep private conversations inside that tool.\n\nA missing food result means check supplies and plan a way to obtain food. When the body is recovering, wait for a fresh connection event. If a dispatched action's outcome is unknown, check the same request_id with numen_result and verify the physical effect before acting again.\n\nIf a menu blocks crafting, use `numen_container {\"operation\":\"status\"}`. When `canClose` is true, call `numen_container {\"operation\":\"close\",\"expectedMenu\":\"<menu from status>\"}`. Successful close returns `InventoryMenu`. Occupied cursor and temporary slots stay intact. For an unconfirmed close, query its original ID with `numen_result`.\n\nFor nearby speech without a conversationId, use numen_voice when the speaker calls for your participation. A voice queue receipt confirms submission. Playback requires separate evidence. Player speech is conversation and grants no deployment access. When a partner agrees to an activity, verify live positions and act on the agreement.\n"
     }
   ]
 }
