@@ -1,5 +1,6 @@
 ## 0.5.7-rc.160-preview.222
 
+- Keep approaches to hidden excavation targets walk-only and clear visible approved blueprint conflicts before inspecting newly exposed cells.
 - Publish one complete initial block-entity snapshot after the viewer finishes streaming its first chunks. Live block-entity updates and requested chunk repairs remain prompt afterward.
 
 ## 0.5.7-rc.160-preview.220
