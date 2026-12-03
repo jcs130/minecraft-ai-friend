@@ -348,9 +348,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       .filter((c) => !matchPlacedMaterialName(bot, call.material, blockAtCell(bot, c)?.name ?? ''))
       .slice(0, 3)
       .map((c) => occupantText(bot, c));
+    const occupiedBrief = blockers.length > 0 ? `;占格:${blockers.slice(0, 2).join('、')}` : '';
     // 标出回读时刻，便于区分稍后核验得到的新读数。
     throw new SkillBlocked(
-      `一块都没放上:${spanText}没有一格空着(${bits.join(',')};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})`,
+      `一块都没放上:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})`,
       one && first.occupied > 0
         ? [...blockers, ...singlePlaceScene(bot, cells[0], call.material)] : blockers,
     );
