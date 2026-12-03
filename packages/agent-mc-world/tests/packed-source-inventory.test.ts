@@ -32,3 +32,43 @@ it('verifies actual shipped source inputs and rejects missing or changed source 
     expect(verify).toThrow();
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+it('rejects missing viewer/web console assets when --require-viewer is passed and accepts complete viewer builds',()=>{
+  const root=mkdtempSync(join(tmpdir(),'mc-packed-viewer-'));
+  const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
+  const source='export const publicPort = true;\n';
+  const runtime='export class MinecraftAgentClient {}\nexport const PROTOCOL="agent-mc/v1";\n';
+  const types='export declare class MinecraftAgentClient {}\n';
+  const consoleFiles=['index.html','console.css','console.js','metrics.html','metrics.css','metrics.js'];
+  try{
+    for(const directory of ['src','scripts','dist/runtime/src','dist/types','dist/runtime/dist/client-console','dist/runtime/dist/viewer']){
+      mkdirSync(join(root,directory),{recursive:true});
+    }
+    writeFileSync(join(root,'scripts/verify-build.mjs'),readFileSync(fileURLToPath(new URL('../scripts/verify-build.mjs',import.meta.url))));
+    writeFileSync(join(root,'package.json'),JSON.stringify({type:'module',exports:{'.':{default:'./dist/runtime/src/index.js',types:'./dist/types/index.d.ts'}}}));
+    writeFileSync(join(root,'release-sources.json'),JSON.stringify({viewer:{}}));
+    writeFileSync(join(root,'src/public-port.ts'),source);
+    writeFileSync(join(root,'dist/runtime/src/index.js'),runtime);
+    writeFileSync(join(root,'dist/types/index.d.ts'),types);
+    writeFileSync(join(root,'dist/types/manifest.json'),JSON.stringify({files:[{file:'index.d.ts',sha256:hash(types)}]}));
+    writeFileSync(join(root,'dist/build.json'),JSON.stringify({viewer:{included:false},
+      files:[{file:'dist/runtime/src/index.js',sha256:hash(runtime)}],
+      sourceFiles:[{file:'src/public-port.ts',sha256:hash(source)}]}));
+
+    const verifyViewer=()=>execFileSync(process.execPath,[join(root,'scripts/verify-build.mjs'),'--packed','--require-viewer'],{encoding:'utf8',stdio:'pipe'});
+    expect(verifyViewer).toThrow(/Viewer assets are required/i);
+
+    const files=[{file:'dist/runtime/src/index.js',sha256:hash(runtime)}];
+    for(const name of consoleFiles){
+      const content=`/* ${name} */`;
+      writeFileSync(join(root,'dist/runtime/dist/client-console',name),content);
+      files.push({file:`dist/runtime/dist/client-console/${name}`,sha256:hash(content)});
+    }
+    const viewerEntry='// viewer\n';
+    writeFileSync(join(root,'dist/runtime/dist/viewer/index.html'),viewerEntry);
+    files.push({file:'dist/runtime/dist/viewer/index.html',sha256:hash(viewerEntry)});
+    writeFileSync(join(root,'dist/build.json'),JSON.stringify({viewer:{included:true},files,sourceFiles:[{file:'src/public-port.ts',sha256:hash(source)}]}));
+
+    expect(verifyViewer()).toContain('Complete packed runtime');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

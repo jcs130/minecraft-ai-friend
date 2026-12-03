@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 const root = new URL('../', import.meta.url);
 const packed = process.argv.includes('--packed');
+const requireViewer = process.argv.includes('--require-viewer');
+const REQUIRED_CONSOLE_FILES = ['index.html', 'console.css', 'console.js', 'metrics.html', 'metrics.css', 'metrics.js'];
 const manifest = JSON.parse(await readFile(new URL('dist/build.json', root), 'utf8'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -39,6 +41,23 @@ if (!packed && manifest.viewer.included !== false) {
   if(hash(await readFile(new URL(sources.viewer.artifact,root)))!==sources.viewer.sha256)throw new Error('Viewer input hash mismatch');
 } else if (manifest.viewer.included === false && manifest.files.some(entry => /^dist\/(?:runtime\/dist\/)?(?:viewer|client-console|monitor)\//.test(entry.file))) {
   throw new Error('Viewer assets leaked into an engine-only build');
+}
+if (requireViewer) {
+  if (manifest.viewer?.included !== true) {
+    throw new Error('Viewer assets are required for this release build (manifest.viewer.included !== true). Run scripts/prepare-viewer.mjs and npm run build:release.');
+  }
+  const manifestedFiles = new Set(manifest.files.map(entry => entry.file));
+  for (const name of REQUIRED_CONSOLE_FILES) {
+    const file = `dist/runtime/dist/client-console/${name}`;
+    if (!manifestedFiles.has(file)) {
+      throw new Error(`Viewer web console asset missing from build manifest: ${file}`);
+    }
+    await readFile(new URL(file, root));
+  }
+  const viewerDirEntries = await readdir(new URL('dist/runtime/dist/viewer', root));
+  if (viewerDirEntries.length === 0 || !manifest.files.some(entry => entry.file.startsWith('dist/runtime/dist/viewer/'))) {
+    throw new Error('Viewer assets directory dist/runtime/dist/viewer is empty or missing from build manifest');
+  }
 }
 const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
 if (pkg.dependencies?.cortico || pkg.devDependencies?.cortico || pkg.cortico) throw new Error('Default package must be host-independent');
