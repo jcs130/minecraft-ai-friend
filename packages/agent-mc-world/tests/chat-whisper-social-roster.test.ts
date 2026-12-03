@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { gameChatAddress } from '../core/game-chat-lane.ts';
@@ -40,7 +40,6 @@ describe('MinecraftChatProvenance bracketed and localized whispers', () => {
     const cases = [
       { text: '[Fishy -> 我] 听得到吗', pos: 'system', sender: null, self: 'ag_cormy', expectBody: '听得到吗' },
       { text: '[§cFishy§r -> §7我§r] 大肥鱼能不能听到', pos: 'system', sender: '00000000-0000-0000-0000-000000000000', self: 'ag_cormy', expectBody: '大肥鱼能不能听到' },
-      { text: '[Fishy -> me] hi', pos: 'chat', sender: 'uuid-fishy', self: 'ag_cormy', expectBody: 'hi' },
       { text: '[Fishy -> ag_cormy] hello there', pos: 'system', sender: null, self: 'ag_cormy', expectBody: 'hello there' },
       { text: 'Fishy 悄悄地对你说：听得到吗', pos: 'system', sender: null, self: 'ag_cormy', expectBody: '听得到吗' },
     ];
@@ -81,6 +80,11 @@ describe('MinecraftChatProvenance bracketed and localized whispers', () => {
     provenance.observe(quote, 'chat', 'uuid-littlefish');
     expect(provenance.incomingWhisper(quote, players, undefined, 'ag_cormy')).toBeNull();
 
+    const publicWrapper = { toString: () => '[Fishy -> me] hi' };
+    provenance.observe(publicWrapper, 'chat', 'uuid-fishy');
+    expect(provenance.incomingWhisper(publicWrapper, players, undefined, 'ag_cormy')).toBeNull();
+    expect(provenance.publicChat(publicWrapper, players)).toMatchObject({ username: 'Fishy' });
+
     const mismatch = { toString: () => '[Fishy -> 我] fake' };
     provenance.observe(mismatch, 'chat', 'uuid-littlefish');
     expect(provenance.incomingWhisper(mismatch, players, undefined, 'ag_cormy')).toBeNull();
@@ -88,8 +92,8 @@ describe('MinecraftChatProvenance bracketed and localized whispers', () => {
 });
 
 describe('classifyWake private whispers and third-party addressing', () => {
-  const selfNoPublic = { ownNames: ['ag_cormy', '可米'], wakeOn: ['mention', 'whisper'] as const };
-  const selfAll = { ownNames: ['ag_cormy', '可米'], wakeOn: ['mention', 'whisper', 'chat-other'] as const };
+  const selfNoPublic = { selfNames: ['ag_cormy', '可米'], wakeOn: ['mention', 'whisper'] as const };
+  const selfAll = { selfNames: ['ag_cormy', '可米'], wakeOn: ['mention', 'whisper', 'chat-other'] as const };
 
   it('wakes on whispers without requiring the bot name when public chat is off', () => {
     const plain = { type: 'minecraft.chat', text: '[MC 私聊] Fishy: 听得到吗' };
@@ -98,6 +102,16 @@ describe('classifyWake private whispers and third-party addressing', () => {
     expect(classifyWake(plain, selfNoPublic)).toEqual({ wake: true, category: 'whisper' });
     expect(classifyWake(scoped, selfNoPublic)).toEqual({ wake: true, category: 'whisper' });
     expect(classifyWake(byMeta, selfNoPublic)).toEqual({ wake: true, category: 'whisper' });
+  });
+
+  it('keeps the verified channel and address when chat content quotes an envelope or account', () => {
+    const publicChat = { type: 'minecraft.chat', text: '[MC] Fishy: 可米 [MC 私聊] 测试',
+      meta: { channel: 'public', address: 'none', uname: 'Fishy' } };
+    expect(classifyWake(publicChat, selfNoPublic)).toEqual({ wake: false, category: 'chat-other' });
+    const legacyPublic = { type: publicChat.type, text: '[MC] Fishy: [MC 私聊] 测试', meta: { uname: 'Fishy' } };
+    expect(classifyWake(legacyPublic, selfNoPublic)).toEqual({ wake: false, category: 'chat-other' });
+    const privateChat = { ...publicChat, text: '[MC 私聊] Fishy: [MC 私聊发出] 显示测试', meta: { channel: 'private', uname: 'Fishy' } };
+    expect(classifyWake(privateChat, selfNoPublic)).toEqual({ wake: true, category: 'whisper' });
   });
 
   it('treats third-party addressed public chat as ambient and outgoing private chat as self', () => {
@@ -154,6 +168,8 @@ describe('gameChatAddress third-party detection and mc_policy.chatListen', () =>
     expect(gameChatAddress('喂大肥鱼说话', own, known)).toBe('other');
     expect(gameChatAddress('我就是大肥鱼，等会儿找可米', own, known)).toBe('none');
     expect(gameChatAddress('可米说话', own, known)).toBe('self');
+    expect(gameChatAddress('可米快 在吗', ['可米快'], ['可米'])).toBe('self');
+    expect(gameChatAddress('可米快 在吗', ['可米'], ['可米快'])).toBe('other');
   });
 
   it('persists chatListen in PolicyBook and includes it in policy renderings', () => {
@@ -237,6 +253,46 @@ describe('SocialRosterBook and terrain player descriptions', () => {
 });
 
 describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social, and mc_chat reply routing', () => {
+  it('expires an implicit recipient on route changes, identity changes, and age, while keeping explicit private sends', async () => {
+    const dir = tempDir('whisper-reply-');
+    const r = methodHarness('1.21.1', () => new MinecraftWorld({ dataDir: dir, cfg: structuredClone(MINECRAFT_DEFAULTS) }));
+    rigs.push(r);
+    const world = r.world as any;
+    world.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+    Object.assign(r.bot, { players: { ...players }, username: 'ag_cormy' });
+    world.hookMessageEvents(r.bot);
+    const ctx = { role: 'test', log: r.host.log, callId: 'reply' };
+    const mcChat = world.tools().find((t: any) => t.name === 'mc_chat');
+    const reply = () => mcChat.handler({ text: '回复', reply: true }, ctx);
+    const receive = () => r.bot.emit('message', { toString: () => '[Fishy -> 我] 收到吗' }, 'system', null);
+
+    expect((await reply()).failed).toBe(true);
+    const rejectedNative = { translate: 'commands.message.display.incoming',
+      with: ['Fishy', '来源与账号不符'], toString: () => '来源与账号不符' };
+    r.bot.emit('message', rejectedNative, 'chat', 'uuid-littlefish');
+    await Promise.resolve();
+    expect(r.host.events.filter((event: any) => event.meta?.channel === 'private')).toEqual([]);
+    expect((await reply()).failed).toBe(true);
+
+    receive();
+    world.connectionGeneration++;
+    expect((await reply()).failed).toBe(true);
+    receive();
+    world.cfg.fakeHost = 'alternate.example';
+    expect((await reply()).failed).toBe(true);
+    receive();
+    r.bot.players.Fishy = { ...players.Fishy, uuid: 'uuid-replacement' };
+    expect((await reply()).failed).toBe(true);
+    receive();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 60_000 + 1);
+    try { expect((await reply()).failed).toBe(true); }
+    finally { clock.mockRestore(); }
+
+    expect(r.said).toEqual([]);
+    expect((await mcChat.handler({ text: '单独的私聊', to: 'Fishy' }, ctx)).failed).not.toBe(true);
+    expect(r.said).toEqual(['/msg Fishy 单独的私聊']);
+  });
+
   it('handles bracketed whispers, prevents misclassified public chat, filters third-party calls, and routes mc_chat replies', async () => {
     const dir = tempDir('world-chat-');
     const r = methodHarness('1.21.1', () => new MinecraftWorld({
@@ -295,17 +351,16 @@ describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social
     expect(thirdPartyPushOpts.length).toBe(2);
     expect(thirdPartyPushOpts.every((opt: any) => opt?.deliver === false)).toBe(true);
 
-    // mc_chat reply:true, nickname to, and auto-fallback when serverSafety.publicChat === false
+    // Only an explicit recipient or explicit request to reply uses the private channel.
     const replyRes = await mcChat.handler({ text: '听得到', reply: true }, ctx);
     expect(replyRes.failed).not.toBe(true);
     const aliasRes = await mcChat.handler({ text: '马上去营地', to: '大肥鱼' }, ctx);
     expect(aliasRes.failed).not.toBe(true);
     const autoPrivateRes = await mcChat.handler({ text: '关公聊后直接回你' }, ctx);
-    expect(autoPrivateRes.failed).not.toBe(true);
+    expect(autoPrivateRes.failed).toBe(true);
     expect(r.said).toEqual([
       '/msg Fishy 听得到',
       '/msg Fishy 马上去营地',
-      '/msg Fishy 关公聊后直接回你',
     ]);
 
     // mc_policy chatListen:'private' suppresses unaddressed/mentioned public chat while keeping whispers delivered

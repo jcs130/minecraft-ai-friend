@@ -49,12 +49,12 @@ describe('whisper identity from raw messages', () => {
       r.bot.emit('message', quote, 'chat', 'uuid-jojo');
       await Promise.resolve();
       expect(r.host.events.slice(count).some(e => e.text.startsWith('[MC 私聊]'))).toBe(false);
+      const beforeMismatch = r.host.events.length;
       const mismatched = ChatMessage.fromNetwork(typeId('minecraft:msg_command_incoming'),
         { sender: { text: 'ag_CorMy' }, content: { text: 'wrong packet sender' } });
       r.bot.emit('message', mismatched, 'chat', 'uuid-jojo');
       await Promise.resolve();
-      expect(r.host.events.at(-1)?.meta?.identityEvidence).toBeUndefined();
-      expect(r.host.events.at(-1)?.meta?.uname).toBeUndefined();
+      expect(r.host.events).toHaveLength(beforeMismatch);
     } finally { r.close(); }
   });
   it.each(['chat', 'system'])('keeps the sender and channel of a translated incoming whisper on %s', async position => {

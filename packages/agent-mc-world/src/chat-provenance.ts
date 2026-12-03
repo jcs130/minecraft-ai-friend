@@ -31,6 +31,10 @@ function stripFormatting(text: string): string {
   return text.replace(/§[0-9A-FK-ORX]/gi, '');
 }
 
+function isLegacyRankPrefix(prefix: string): boolean {
+  return /^(?:\s*(?:\[[^\]<>:\r\n]{1,64}\]|[\p{S}][\p{L}\p{N}_-]{1,24}))*\s*$/u.test(prefix);
+}
+
 function isSelfWhisperMarker(label: string, self?: string): boolean {
   const clean = stripFormatting(label).trim().toLowerCase();
   if (!clean) return false;
@@ -119,7 +123,7 @@ export class MinecraftChatProvenance {
     const source = this.sources.get(message);
     const key = message.translate ?? message.json?.translate ?? '';
     const incoming = incomingPrivateParts(message, registry);
-    if (!source || source.position === 'game_info'
+    if (!source || (source.position !== 'chat' && source.position !== 'system')
       || key === 'commands.message.display.outgoing' || outgoingPrivateParts(message, registry)) return null;
     // Translation arguments carry the sender/body independently of the client's
     // language. Parsing only the English rendered sentence lost private identity
@@ -131,23 +135,24 @@ export class MinecraftChatProvenance {
         (value.username ?? k).toLowerCase() === incoming.username.toLowerCase());
       return { username: canonicalPlayer?.[1].username ?? canonicalPlayer?.[0] ?? incoming.username, message: incoming.message, identity };
     }
-    // A decorated modern public packet can quote a whisper verbatim. Only its
-    // native private type above can grant private-channel authority.
-    if (message.unsigned) return null;
+    // Legacy plugin wrappers are server envelopes. A player chat packet may
+    // have the same text with or without unsigned decoration.
+    const native = key === 'commands.message.display.incoming';
+    if (message.unsigned || (!native && (source.position !== 'system' || source.sender))) return null;
     const text = stripFormatting(message.toString?.() ?? '');
     if (/^\s*</.test(text)) return null;
     let rawSender: string | undefined;
     let rawBody: string | undefined;
     const enMatch = /(?<!\w)(\w{1,16}) whispers to you: ?([^\r\n]*)$/i.exec(text)
       ?? /(?<![\p{L}\p{N}_])([\p{L}\p{N}_.-]{1,16}) whispers to you: ?([^\r\n]*)$/iu.exec(text);
-    if (enMatch && !/[<>:\r\n]/.test(text.slice(0, enMatch.index))) {
+    if (enMatch && isLegacyRankPrefix(text.slice(0, enMatch.index))) {
       rawSender = enMatch[1];
       rawBody = enMatch[2];
     }
     if (rawSender === undefined) {
       const zhMatch = /(?<!\w)(\w{1,16})\s*悄悄地对你说[:：]\s*([^\r\n]*)$/u.exec(text)
         ?? /(?<![\p{L}\p{N}_])([\p{L}\p{N}_.-]{1,16})\s*悄悄地对你说[:：]\s*([^\r\n]*)$/u.exec(text);
-      if (zhMatch && !/[<>:\r\n]/.test(text.slice(0, zhMatch.index))) {
+      if (zhMatch && isLegacyRankPrefix(text.slice(0, zhMatch.index))) {
         rawSender = zhMatch[1];
         rawBody = zhMatch[2];
       }
@@ -169,23 +174,24 @@ export class MinecraftChatProvenance {
 
   outgoingWhisper(message: ChatMessage, players: Record<string, Player>, self: string, selfUuid?: string, registry?: unknown) {
     const source = this.sources.get(message);
-    if (!source || source.position === 'game_info') return null;
+    if (!source || (source.position !== 'chat' && source.position !== 'system')) return null;
     const canonical = outgoingPrivateParts(message, registry);
-    if (message.unsigned && !canonical) return null;
+    if (!canonical && (source.position !== 'system' || source.sender || message.unsigned
+      || incomingPrivateParts(message, registry))) return null;
     const text = stripFormatting(message.toString?.() ?? '');
     let rawRecipient: string | undefined;
     let rawBody: string | undefined;
     if (!canonical) {
       const enMatch = /(?<!\w)You whisper to (\w{1,16}): ?([^\r\n]*)$/i.exec(text)
         ?? /(?<![\p{L}\p{N}_])You whisper to ([\p{L}\p{N}_.-]{1,16}): ?([^\r\n]*)$/iu.exec(text);
-      if (enMatch && !/[<>:\r\n]/.test(text.slice(0, enMatch.index))) {
+      if (enMatch && isLegacyRankPrefix(text.slice(0, enMatch.index))) {
         rawRecipient = enMatch[1];
         rawBody = enMatch[2];
       }
       if (rawRecipient === undefined) {
         const zhMatch = /你悄悄地对\s*(\w{1,16})\s*说[:：]\s*([^\r\n]*)$/u.exec(text)
           ?? /(?<![\p{L}\p{N}_])你悄悄地对\s*([\p{L}\p{N}_.-]{1,16})\s*说[:：]\s*([^\r\n]*)$/u.exec(text);
-        if (zhMatch && !/[<>:\r\n]/.test(text.slice(0, zhMatch.index))) {
+        if (zhMatch && isLegacyRankPrefix(text.slice(0, zhMatch.index))) {
           rawRecipient = zhMatch[1];
           rawBody = zhMatch[2];
         }
@@ -202,7 +208,7 @@ export class MinecraftChatProvenance {
     const recipient = canonical?.username ?? rawRecipient!;
     const known = Object.entries(players).find(([key, p]) => (p.username ?? key).toLowerCase() === recipient.toLowerCase());
     const ownUuid = selfUuid ?? Object.entries(players).find(([key,p]) => (p.username ?? key).toLowerCase() === self.toLowerCase())?.[1].uuid;
-    if (!canonical && (!known || (source.sender && source.sender !== ownUuid))) return null;
+    if ((!canonical && !known) || (source.sender && source.sender !== ownUuid)) return null;
     return { username: self, recipient: known?.[1].username ?? known?.[0] ?? recipient,
       message: canonical?.message ?? rawBody!, identity: { chatTransport: source.position,
         identityEvidence: source.sender && source.sender === ownUuid ? 'packet-sender' : 'player-list-format',

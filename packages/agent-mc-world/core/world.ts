@@ -111,7 +111,7 @@ import { bookPage, readInventoryBook } from './window-protocol.ts';
 import { appearanceTool } from '../src/appearance.ts';
 import { selfSkin } from './self-skin.ts';
 import { beginViewerInteraction } from './viewer-interaction.ts';
-import { MinecraftChatProvenance, incomingPrivateParts, isServerNotice, type ChatIdentityEvidence } from '../src/chat-provenance.ts';
+import { MinecraftChatProvenance, incomingPrivateParts, outgoingPrivateParts, isServerNotice, type ChatIdentityEvidence } from '../src/chat-provenance.ts';
 import { nearbySpeakerContext, type NearbySpeakerOrigin } from './nearby-speaker.mjs';
 import { configureChatDedup, noteChatInput } from './chat-dedup.ts';
 import { railwayReadout } from '../src/railway.ts';
@@ -654,15 +654,16 @@ export class MinecraftWorld implements World {
   protected readonly playerMemory: PlayerMemoryRecall;
   protected readonly gameMemoryService: GameMemoryService;
   protected readonly socialRoster: SocialRosterBook;
-  private lastIncomingWhisper: { account: string; uuid?: string; at: number } | null = null;
+  private lastIncomingWhisper: { bot: WeakRef<Bot>; route: string; account: string; uuid: string; at: number } | null = null;
   private readonly methodLibraries = new Map<string, MethodLibrary>();
 
   private learningRealm(realm: string) {
     return this.cfg.activeServer ? JSON.stringify([realm,this.cfg.activeServer]) : realm;
   }
   private socialScope() {
+    const server = this.serverRealmKey();
     return {
-      realm: this.serverRealmKey(),
+      realm: this.cfg.fakeHost ? JSON.stringify([server, this.cfg.fakeHost]) : server,
       account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`,
       agent: this.cfg.memoryAgentId ?? this.botName,
     };
@@ -2512,19 +2513,33 @@ export class MinecraftWorld implements World {
     return gameChatAddress(body, names, players);
   }
 
+  private whisperReplyRoute(bot = this.bridge?.bot): string | null {
+    if (!bot || this.shuttingDown || bot !== this.bridge?.bot || !this.connectionReadiness().ready
+      || bot._client?.state !== 'play') return null;
+    const { realm, account } = this.socialScope();
+    return JSON.stringify([realm, account, this.connectionGeneration]);
+  }
+
   private resolveOutgoingChatArgs(rawArgs: Record<string, unknown>, bot = this.bridge?.bot):
     { args: Record<string, unknown>; notes: string[] } | { error: string } {
     const args: Record<string, unknown> = { ...rawArgs };
     const notes: string[] = [];
     const scope = this.socialScope();
     const online = this.resolveOnlineAccounts(bot);
-    if (args.to === undefined && (args.reply === true
-      || (args.reply === undefined && this.cfg.serverSafety?.publicChat === false
-        && this.lastIncomingWhisper && Date.now() - this.lastIncomingWhisper.at <= 15 * 60_000))) {
-      if (this.lastIncomingWhisper) {
-        args.to = this.lastIncomingWhisper.account;
-        if (args.reply !== true) notes.push(`当前关闭了公屏发言，已自动原路私聊 ${this.lastIncomingWhisper.account}`);
+    if (args.to === undefined && args.reply === true) {
+      const whisper = this.lastIncomingWhisper;
+      const now = Date.now();
+      if (!whisper || !bot || whisper.bot.deref() !== bot || whisper.route !== this.whisperReplyRoute(bot)
+        || now < whisper.at || now - whisper.at > 15 * 60_000
+        || bot.players[whisper.account]?.uuid !== whisper.uuid) {
+        return { error: '[mc_chat] 当前连接没有身份核对通过的近期私聊对象，请使用明确的游戏账号或昵称 to。聊天未发送。' };
       }
+      // The received account and UUID already identify the recipient. Do not
+      // re-resolve it through mutable aliases.
+      return { args: { ...args, to: whisper.account }, notes };
+    }
+    if (args.to === undefined && this.cfg.serverSafety?.publicChat === false) {
+      return { error: '[mc_chat] 当前关闭了公屏发言。请提供明确的私聊账号或昵称 to，或用 reply:true 回复近期私聊。聊天未发送。' };
     }
     if (typeof args.to === 'string') {
       const rawTo = args.to.trim();
@@ -6340,8 +6355,13 @@ export class MinecraftWorld implements World {
         markMatched(jsonMsg); this.chatClaimed.add(jsonMsg);
         if (whisper.username.toLowerCase() === this.chatName().toLowerCase()) return;
         noteChatInput(bot, whisper.username, true);
-        const whisperUuid = whisper.identity.identityEvidence === 'packet-sender' ? whisper.identity.senderUuid : bot.players[whisper.username]?.uuid;
-        this.lastIncomingWhisper = { account: whisper.username, uuid: whisperUuid, at: Date.now() };
+        const whisperUuid = whisper.identity.senderUuid;
+        const route = this.whisperReplyRoute(bot);
+        if (route && !this.isCamera(whisper.username)) {
+          this.lastIncomingWhisper = whisperUuid
+            ? { bot: new WeakRef(bot), route, account: whisper.username, uuid: whisperUuid, at: Date.now() }
+            : null;
+        }
         const socialProfile = this.socialRoster.recordInteraction(this.socialScope(), whisper.username, 'whisper', whisperUuid);
         const socialNote = socialProfile
           ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
@@ -6351,6 +6371,23 @@ export class MinecraftWorld implements World {
         this.emit('minecraft.chat', `[MC 私聊] ${whisper.username}: ${whisper.message}`, !claimed,
           { ...(claimed ? { deliver: false } : {}), meta: { uname: whisper.username, replyTo: whisper.username, channel: 'private',
             chatBody: whisper.message, socialScope: 'minecraft-server', ...(socialNote ? { socialNote } : {}), ...whisper.identity } }, whisper.username);
+        return;
+      }
+      // A native system acknowledgement may omit the receiver arguments.
+      // It is useful as an archive receipt but cannot open a conversation.
+      if (key === 'commands.message.display.outgoing' && position === 'system'
+        && (!sender || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(sender))) {
+        markMatched(jsonMsg);
+        const self = this.chatName();
+        this.emit('minecraft.chat', '[MC 私聊发出] ' + jsonMsg.toString(), false,
+          { deliver: false, meta: { uname: self, channel: 'private', direction: 'outgoing', outgoing: true } }, self);
+        return;
+      }
+      // Do not resurrect a native whisper rejected by provenance as a public
+      // message or let a format-pattern fallback make it an eligible reply.
+      if (key.startsWith('commands.message.display.') || incomingPrivateParts(jsonMsg, bot.registry)
+        || outgoingPrivateParts(jsonMsg, bot.registry)) {
+        markMatched(jsonMsg);
         return;
       }
       const publicChat = chatProvenance.publicChat(jsonMsg, bot.players, bot.registry);
@@ -6438,12 +6475,6 @@ export class MinecraftWorld implements World {
         // Matched multipart rows and terminal replies already belong to the
         // independent query ledger. Do not broadcast them again as human chat.
         if (independentQueryReply || unchangedQueryFeedback) return;
-        const privateMessage = key === 'commands.message.display.incoming' || !!incomingPrivateParts(jsonMsg, bot.registry);
-        if (key === 'commands.message.display.outgoing') {
-          this.emit('minecraft.chat', `[MC 私聊发出] ${text}`, false,
-            { deliver: false, meta: { uname: this.chatName(), channel: 'private', direction: 'outgoing', outgoing: true } }, this.chatName());
-          return;
-        }
         if (position === 'chat') {
           const sender = jsonMsg.with?.[0]?.toString();
           const identity = sender && /^[\p{L}\p{N}_.-]{1,16}$/u.test(sender) ? chatProvenance.identify(sender, jsonMsg, bot.players) : null;
@@ -6457,24 +6488,21 @@ export class MinecraftWorld implements World {
                 text,
               )
               : text);
-          const address = privateMessage ? 'self' : this.chatAddress(bot, rawBody || text);
-          const mode = privateMessage ? {} : this.publicChatReplyMode(bot, address);
+          const address = this.chatAddress(bot, rawBody || text);
+          const mode = this.publicChatReplyMode(bot, address);
           const senderUuid = identity?.identityEvidence === 'packet-sender' ? identity.senderUuid : (sender ? bot.players[sender]?.uuid : undefined);
           if (!fromSelf && sender && identity && !this.isCamera(sender)) {
-            if (privateMessage) this.lastIncomingWhisper = { account: sender, uuid: senderUuid, at: Date.now() };
-            this.socialRoster.recordInteraction(this.socialScope(), sender, privateMessage ? 'whisper' : address === 'self' ? 'mention' : 'public', senderUuid);
+            this.socialRoster.recordInteraction(this.socialScope(), sender, address === 'self' ? 'mention' : 'public', senderUuid);
           }
           const deliverOpts = fromSelf || mode.deliver === false
             ? { deliver: false }
             : mode.trigger ? { trigger: mode.trigger } : {};
-          const urgent = !fromSelf && (privateMessage || (mode.deliver !== false && address === 'self'));
-          this.emit('minecraft.chat', `[MC${privateMessage ? ' 私聊' : ''}] ${text}`,
+          const urgent = !fromSelf && mode.deliver !== false && address === 'self';
+          this.emit('minecraft.chat', `[MC] ${text}`,
             urgent,
             { ...deliverOpts,
-              ...(identity || privateMessage ? { meta: {
-                ...(identity ? { uname: sender, socialScope: 'minecraft-server', ...identity } : {}),
-                ...(privateMessage ? { channel: 'private', ...(sender ? { replyTo: sender } : {}) } : { channel: 'public', address, chatBody: rawBody || text }),
-              } } : {}) },
+              meta: { channel: 'public', address, chatBody: rawBody || text,
+                ...(identity ? { uname: sender, socialScope: 'minecraft-server', ...identity } : {}) } },
             !fromSelf && identity ? sender : undefined);
           return;
         }
@@ -6491,17 +6519,16 @@ export class MinecraftWorld implements World {
           return;
         }
         const serverNotice = this.extensionImportantMessage(text);
-        if (!privateMessage && !serverNotice && this.suppressRepeatedSystemMessage(text)) return;
-        const notice = `[MC ${privateMessage ? '私聊' : serverNotice ? '插件' : loginMessage ? '登录消息' : '系统'}] ${text}${richTextAnnotation(jsonMsg)}`;
-        const nativeServerFeedback = !privateMessage && !loginMessage
+        if (!serverNotice && this.suppressRepeatedSystemMessage(text)) return;
+        const notice = `[MC ${serverNotice ? '插件' : loginMessage ? '登录消息' : '系统'}] ${text}${richTextAnnotation(jsonMsg)}`;
+        const nativeServerFeedback = !loginMessage
           && (!sender || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(sender))
           && !key.startsWith('commands.message.display.') && !key.startsWith('chat.type.');
         if (nativeServerFeedback) this.noteProtectedRegion(text);
         this.emit('minecraft.chat', notice,
-          privateMessage || serverNotice,
-          { ...(privateMessage || serverNotice ? {} : { trigger: 'piggyback' as const }),
-            ...(privateMessage ? { meta: { channel: 'private' } }
-              : loginMessage ? { meta: { phase: 'login', server: `${this.cfg.host}:${this.cfg.port}` } }
+          serverNotice,
+          { ...(serverNotice ? {} : { trigger: 'piggyback' as const }),
+            ...(loginMessage ? { meta: { phase: 'login', server: `${this.cfg.host}:${this.cfg.port}` } }
               : nativeServerFeedback ? { meta: { executionFeedback: executionFeedbackContext(notice) } } : {}) },
           serverNotice ? 'server-extension' : undefined);
       });

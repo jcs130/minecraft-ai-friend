@@ -79,26 +79,18 @@ export function gameChatAddress(
   const names = [...new Set(ownNames.map(normalize).filter(Boolean))];
   if (!names.length || !text) return 'none';
   const others = expandPlayerNames(playerNames)
-    .filter(name => name.length >= 2 && !names.includes(name))
-    .sort((a, b) => b.length - a.length);
+    .filter(name => name.length >= 2 && !names.includes(name));
   const directed = /^@([\p{L}\p{N}_.-]{1,32})(?=$|[\s,，:：!?！？])/u.exec(text);
   if (directed) return names.includes(directed[1]) ? 'self' : 'other';
   const leading = /^([\p{L}\p{N}_.-]{1,32})[,，:：]\s*/u.exec(text);
   if (leading && names.includes(leading[1])) return 'self';
   if (leading && others.includes(leading[1])) return 'other';
-  for (const name of others) {
+  const recipients = [...names, ...others].sort((a, b) => b.length - a.length);
+  for (const name of recipients) {
     const exact = escaped(name);
     if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么|快|还记得|在哪|干嘛|听得到)', 'u').test(text)
       || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢)', 'u').test(text)) {
-      return 'other';
-    }
-  }
-  for (const name of names) {
-    const exact = escaped(name);
-    // A mention in the middle of a sentence leaves broadcast traffic in the normal game stream.
-    if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么)', 'u').test(text)
-      || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢)', 'u').test(text)) {
-      return 'self';
+      return names.includes(name) ? 'self' : 'other';
     }
   }
   return 'none';

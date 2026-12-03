@@ -37,19 +37,22 @@ export function classifyWake(event: Pick<EventEnvelope, 'type' | 'text'> & Parti
   if (event.contextDelivery === 'archive-only') return { wake: false, category: 'piggyback' };
   if (CONNECTION.test(kind)) return decide('connection');
   if (kind === 'chat') {
-    if (event.meta?.outgoing === true || event.meta?.direction === 'outgoing'
-      || text.startsWith('[MC 私聊发出]') || /\s\[MC 私聊发出\]/.test(text)) {
-      return { wake: false, category: 'self' };
-    }
-    if (event.meta?.channel === 'private' || text.startsWith('[MC 私聊]') || /\s\[MC 私聊\]/.test(text)) {
-      return decide('whisper');
+    const meta = event.meta;
+    if (meta?.outgoing === true || meta?.direction === 'outgoing') return { wake: false, category: 'self' };
+    if (meta?.channel === 'private') return decide('whisper');
+    // Old journals have a fixed envelope but no structured channel. Text after
+    // the sender belongs to the message body, even when it contains a label.
+    if (meta?.channel === undefined && meta?.direction === undefined && meta?.outgoing === undefined) {
+      const legacy = /^(?:\[MC:[\p{L}\p{N}_.-]{1,64}\][ \t]+)?\[MC 私聊(发出)?\](?:[ \t]|$)/u.exec(text);
+      if (legacy) return legacy[1] ? { wake: false, category: 'self' } : decide('whisper');
     }
     const speaker = typeof event.meta?.uname === 'string' ? event.meta.uname : undefined;
     if (!speaker) return { wake: false, category: 'system' };
     if (names.includes(speaker.toLocaleLowerCase())) return { wake: false, category: 'self' };
     if (event.meta?.address === 'other') return { wake: false, category: 'ambient' };
     if (event.meta?.address === 'self') return decide('mention');
-    const body = text.replace(/^\[MC[^\]]*\]\s*[^:：]*[:：]\s*/u, '').toLocaleLowerCase();
+    if (event.meta?.address === 'none') return decide('chat-other');
+    const body = (typeof meta?.chatBody === 'string' ? meta.chatBody : text.replace(/^\[MC[^\]]*\]\s*[^:：]*[:：]\s*/u, '')).toLocaleLowerCase();
     const mentioned = names.some(name => body.includes(name) || body.includes('@' + name));
     return decide(mentioned ? 'mention' : 'chat-other');
   }

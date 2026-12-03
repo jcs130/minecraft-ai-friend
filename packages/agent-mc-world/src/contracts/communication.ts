@@ -4,11 +4,11 @@ export const MINECRAFT_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_chat',
   tags: ['speak'],
   bodyControl: 'independent',
-  description: 'Send one game message while movement continues. Use {text} for the server default channel, {text,to} for a private reply (exact account name or unique mc_social nickname), or {text,reply:true} to reply directly on the same private /msg channel to the last whisper sender. A text send does not prove the player read or heard it.',
+  description: 'Send one game message while movement continues. Use {text} for the server default channel, {text,to} for a private reply (exact account name or unique mc_social nickname), or {text,reply:true} to reply directly on the same private /msg channel to the most recent verified whisper sender on this connection (within 15 minutes). A text send does not prove the player read or heard it.',
   parameters: { type: 'object', additionalProperties: false, required: ['text'], properties: {
     text: { type: 'string', minLength: 1, maxLength: 256 },
     to: { type: 'string', minLength: 1, maxLength: 32, description: 'Exact in-game account name or unique mc_social nickname for a private reply.' },
-    reply: { type: 'boolean', description: 'true = reply via /msg to the most recent incoming whisper sender.' },
+    reply: { type: 'boolean', description: 'true = use the most recent verified incoming whisper on this connection (within 15 minutes).' },
   } },
 };
 
