@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.216
+
+- React promptly to validated missing-column requests and coalesce block entity updates when columns arrive in bursts.
+- Pin the paired Viewer browser and Java assets with lazy chunk decoding, prioritized meshing, and contiguous cave visibility.
+
 ## 0.5.7-rc.160-preview.215
 
 - Recognize modern boat and raft entity variants throughout mounting, steering, dismount, trip, and recovery.
