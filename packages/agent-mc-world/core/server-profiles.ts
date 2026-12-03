@@ -231,7 +231,9 @@ export function installServerChatPolicy(
       const full = text.slice(1).toLowerCase().replace(/\s+/g, ' ');
       if (AUTH_COMMANDS.has(cmd)) return inner(message, ...rest);
       if (block.has(cmd) || block.has(full)) throw new Error(`LOCAL_COMMAND_BLOCKED: /${cmd} 在当前服务器配置里被禁用；这次没发出。`);
-      if (cmdRule.mode === 'allowlist' && !allow.has(cmd) && !allow.has(full)) throw new Error(`LOCAL_COMMAND_NOT_ALLOWED: 当前服务器只允许这些命令：${[...allow].join('、') || '（无）'}；/${cmd} 没发出。`);
+      if (cmdRule.mode === 'allowlist' && !allow.has(cmd) && !allow.has(full)) {
+        throw new Error(`LOCAL_COMMAND_NOT_ALLOWED: 当前服务器只允许这些命令：${[...allow].join('、') || '（无）'}；/${cmd} 没发出。`);
+      }
       if (rules.privateMessages === false && PRIVATE_COMMANDS.has(cmd)) throw new Error(`LOCAL_PRIVATE_MESSAGE_DISABLED: 当前服务器配置不发私聊；/${cmd} 没发出。`);
       if (t - lastCommand < cmdRule.minIntervalMs) throw new Error(`LOCAL_COMMAND_PACING: 两条命令至少间隔 ${Math.ceil(cmdRule.minIntervalMs / 1000)} 秒；这次没发出。`);
       lastCommand = t;

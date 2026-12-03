@@ -281,14 +281,15 @@ protected sampleCombatDecision(): CombatDecisionFrame | null {
       battlefield.searchObjective=objective;
     const program = this.tactics.getTactic()?.program;
     const frame = this.tactics.decisionFrame(bot, battlefield, program ? 16 : cfg.maxCandidates, now);
-    frame.survival = { fleeAtOrBelow: this.cfg.reflex.fleeHealth, healingDesired: this.combatHealingUrgent(bot) };
+    const fleeHealth = this.resolveFleeHealth();
+    frame.survival = { fleeAtOrBelow: fleeHealth, healingDesired: this.combatHealingUrgent(bot) };
     frame.loadout = combatLoadout(bot, this.preferredMeleeWeapons());
     const control = {
       bodyFree: (this.combat?.tracking ? !queue?.waiting.length : !this.combat?.active && combatMayTakeTask(queue))
         && !this.methodOwnsBody() && !bot.currentWindow && !(this.executor?.eating ?? false),
       canStep: (reaction?.canStep ?? false) && !bot.currentWindow && !(this.executor?.eating ?? false),
       targetId: reaction?.targetId ?? null, sinceHitMs: reaction?.sinceHitMs ?? null,
-      fight: this.policy.get().fight, fleeHealth: this.cfg.reflex.fleeHealth, chaseMax: this.cfg.combat.chaseMax,
+      fight: this.policy.get().fight, fleeHealth, chaseMax: this.cfg.combat.chaseMax,
       trackingTargets: new Set(this.combat?.trackingTargets() ?? []),
       engagementTargets: new Set(this.combat?.engagementTargets() ?? []),
       retreatAvailable: this.combat?.canRetreat() ?? false,

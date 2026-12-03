@@ -46,7 +46,10 @@ import { createDefensiveWeaponSelector } from './defensive-weapon.ts';
 import { combatLoadout } from './combat-loadout.ts';
 import { equipHandConfirmed } from './equipment.ts';
 import { walkOnlyPath } from './travel.ts';
-import type { FightMode } from './policy.ts';
+import {
+  DEFAULT_NO_FIGHT, DEFAULT_REPORT_ONLY,
+  type FightMode, type OnHurtMode, type StopMode,
+} from './policy.ts';
 import { zhEntity, zhName } from './names.ts';
 import { zhErrorText } from './receipt.ts';
 import { BURNING_BLOCKS, SCORCHING_FLOOR, bodyInWater, canSeeEntity, findBankCell, headInWater } from './terrain.ts';
@@ -142,12 +145,17 @@ const FOOD_RETRY_MS = 5_000;
 const OFFHAND_RETRY_MS = 5_000;
 
 /** E7:反射不主动交战;挨打时除 REPORT_ONLY 外一律撤 */
-const NO_FIGHT = new Set(['warden', 'wither', 'ender_dragon']);
+const NO_FIGHT = new Set(DEFAULT_NO_FIGHT);
 /**
  * 挨打只报不撤的 NO_FIGHT。末影龙只在末地出现,去末地就是去打它;自动撤退在
  * 主岛上等于朝虚空跑。打不打、怎么打由任务决定(attack 步里挨打本来就由任务吸收)。
  */
-const REPORT_ONLY = new Set(['ender_dragon']);
+const REPORT_ONLY = new Set(DEFAULT_REPORT_ONLY);
+
+/** 计算带余量的主动进场血线；当 fleeHealth <= 0（关闭低血自动撤退）时返回 0。 */
+function engageFloor(fleeHealth: number, margin = ENGAGE_MARGIN): number {
+  return fleeHealth > 0 ? fleeHealth + margin : 0;
+}
 
 /**
  * 撤退每一拍踩出去之前看前方那一格往下多深有落脚。超过这个深度按悬崖处理:
@@ -201,9 +209,10 @@ export function shouldPressureRangedInsteadOfFlee(
   foes: ReadonlyArray<{ name: string; flat?: number }>,
   armed: boolean,
   desperate: boolean,
+  noFight: ReadonlySet<string> = NO_FIGHT,
 ): boolean {
-  if (desperate || !armed || health >= fleeHealth) return false;
-  const fightable = foes.filter((f) => !NO_FIGHT.has(f.name));
+  if (desperate || !armed || fleeHealth <= 0 || health >= fleeHealth) return false;
+  const fightable = foes.filter((f) => !noFight.has(f.name));
   if (fightable.length === 0) return false;
   if (!fightable.every((f) => RANGED.has(f.name))) return false;
   const flats = fightable
@@ -231,13 +240,23 @@ export interface CombatTuning {
   busyRatio: number;
   /** E4 触发后多少秒内不自动进入 */
   cooldownSec: number;
-  /** 血线:低于它就收手撤退(与反射的脱战血线同源) */
+  /** 血线:低于它就收手撤退(与反射的脱战血线同源；<=0 关闭低血撤退) */
   fleeHealth: number;
   /**
    * 主动进场的条件(mc_policy 的 `fight`)。只接在 `watchTick` 那一条上:
    * 受击处理与 E1–E9 退出闸独立于此模式。
    */
   fight: FightMode;
+  /** 可覆盖默认 NO_FIGHT 禁战名单。 */
+  noFight?: ReadonlySet<string>;
+  /** 可覆盖默认 REPORT_ONLY 只报不撤名单。 */
+  reportOnly?: ReadonlySet<string>;
+  /** 可覆盖受击处理策略。 */
+  onHurt?: OnHurtMode;
+  /** 可覆盖 mc_stop 停止战斗时的撤退/原地停手模式。 */
+  stopMode?: StopMode;
+  /** 是否允许战斗间隙自动进食。 */
+  autoEat?: boolean;
 }
 
 interface CombatSessionOptions {
@@ -508,12 +527,20 @@ export class CombatSession {
       retreating: this.state === 'retreating' };
   }
 
+  private noFightSet(t: CombatTuning = this.opts.tuning()): ReadonlySet<string> {
+    return t.noFight ?? NO_FIGHT;
+  }
+
+  private reportOnlySet(t: CombatTuning = this.opts.tuning()): ReadonlySet<string> {
+    return t.reportOnly ?? REPORT_ONLY;
+  }
+
   /** Read-only target eligibility shared by candidate construction and execution. */
   engagementTargets(): number[] {
     const bot = this.opts.getBot(), t = this.opts.tuning();
     if (!this.alive(bot) || (this.active && (this.bodyEnded(bot) || (!this.tracking && !this.fighting))) || !t.enabled || t.fight === 'off'
       || this.opts.envBusy() || this.opts.taskEscaping?.() || this.opts.taskFighting?.() || this.opts.taskEquipping?.()
-      || (bot.health ?? 0) < t.fleeHealth + ENGAGE_MARGIN
+      || (bot.health ?? 0) < engageFloor(t.fleeHealth)
       || (t.fight === 'armed' && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot))
       || Date.now() < this.capCooldownUntil
       || (!t.arena && Date.now() < this.cooldownUntil)
@@ -523,7 +550,8 @@ export class CombatSession {
     // or retreat when the same visible targets were outside melee pursuit.
     const range = Math.max(t.chaseMax + 4, Math.min(32, Math.max(0, t.decisionRange ?? 0)),
       this.rangedReady(bot) ? RANGED_ENTER_RANGE : 0);
-    return this.scan(bot, t, range).filter(f => f.visible && !NO_FIGHT.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id))).map(f => f.id);
+    const noFight = this.noFightSet(t);
+    return this.scan(bot, t, range).filter(f => f.visible && !noFight.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id))).map(f => f.id);
   }
 
   /** Tracking must use the same provocation, visibility and admission rules as react(). */
@@ -531,7 +559,7 @@ export class CombatSession {
     const bot = this.opts.getBot(), t = this.opts.tuning();
     if (!this.alive(bot) || (this.active && this.bodyEnded(bot)) || !t.enabled || this.state === 'retreating'
       || this.opts.envBusy() || this.opts.taskEscaping?.() || this.opts.taskFighting?.() || this.opts.taskEquipping?.()
-      || (bot.health ?? 0) < t.fleeHealth + ENGAGE_MARGIN
+      || (bot.health ?? 0) < engageFloor(t.fleeHealth)
       || (!this.active && (Date.now() < this.capCooldownUntil
         || (!t.arena && this.busyRatioNow() > t.busyRatio / 100)))) return [];
     // Observation does not require a weapon or permission to start attacking.
@@ -709,6 +737,13 @@ export class CombatSession {
       this.beginRetreat('flee'); return true;
     }
     if (this.opts.taskFighting?.()) return true;
+    const onHurt = t.onHurt ?? 'default';
+    if (onHurt === 'ignore') return true;
+    if (onHurt === 'report') {
+      const liveHp = Math.ceil((this.bot ?? this.opts.getBot())?.health ?? 0);
+      this.opts.emit(`${zhEntity(name)}打中了我(生命 ${liveHp}/20);受击策略为只报不接管,手上的任务照常`, false, true);
+      return true;
+    }
     if (this.opts.taskEquipping?.()) {
       if (!isPlayerAttacker) this.provoked.add(attackerId);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-equip',
@@ -724,7 +759,7 @@ export class CombatSession {
     if (this.opts.taskEscaping?.()) {
       if (!isPlayerAttacker) this.provoked.add(attackerId);
       const bot = this.opts.getBot();
-      if (bot && (bot.health ?? 20) < t.fleeHealth) this.opts.onLowHealth?.(bot);
+      if (bot && t.fleeHealth > 0 && (bot.health ?? 20) < t.fleeHealth) this.opts.onLowHealth?.(bot);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-escape',
         msg: '逃生任务仍持有身体，受击未另起战斗', data: { attackerId, name, health: bot?.health } });
       return true;
@@ -733,13 +768,24 @@ export class CombatSession {
     // 头在水里不接手:水下近战是另一回事,交回 surface/防溺水那条线
     const bot = this.opts.getBot();
     if (bot && headInWater(bot)) return false;
-    if (REPORT_ONLY.has(name)) {
+    if (onHurt === 'flee') {
+      const activeBot = bot ?? this.opts.getBot();
+      if (!activeBot) return false;
+      this.bot = activeBot;
+      recordProvocation();
+      this.opts.suspendTasks(`战斗:被${zhEntity(name)}打到,按受击策略撤退`);
+      this.hook(activeBot);
+      this.opts.emit(`被${zhEntity(name)}打到了,先拉开!(生命 ${this.hp()}/20)`, true, true);
+      this.beginRetreat('flee');
+      return true;
+    }
+    if (this.reportOnlySet(t).has(name)) {
       // 不急报:一次俯冲连着打几下,由投递批次合并
       this.opts.emit(`${zhEntity(name)}打中了我(生命 ${this.hp()}/20);它不在自动撤退之列,手上的任务照常`, false, true);
       return false;
     }
     // E7:打不过的,不进场,直接跑
-    if (NO_FIGHT.has(name)) {
+    if (this.noFightSet(t).has(name)) {
       this.bot = this.opts.getBot();
       if (!this.bot) return false;
       this.opts.suspendTasks(`战斗:${zhEntity(name)}打不过,撤退`);
@@ -808,7 +854,8 @@ export class CombatSession {
     if (t.fight === 'armed' && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) return;
     this.bot = bot;
     const foes = this.scan(bot, t);
-    const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && f.ent.type !== 'player' && !NO_FIGHT.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
+    const noFight = this.noFightSet(t);
+    const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && f.ent.type !== 'player' && !noFight.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
     if (near) {
       if (near.name === 'piglin') this.provoked.add(near.id);
       this.engage(near.name, false);
@@ -847,13 +894,14 @@ export class CombatSession {
     if (!this.alive(bot) || (this.active && this.bodyEnded(bot))) return false;
     // 血线不足时转入撤退，避免 250ms 巡检反复尝试进场。
     // 例外:被近距远程怪打到且手里有家伙时,开放距撤退只会继续挨箭——直接绝望贴身还手。
-    const line = this.opts.tuning().fleeHealth + (hurt ? 0 : ENGAGE_MARGIN);
+    const t = this.opts.tuning();
+    const line = t.fleeHealth <= 0 ? 0 : t.fleeHealth + (hurt ? 0 : ENGAGE_MARGIN);
     const health = bot.health ?? 20;
     const armedForPressure = Boolean(this.bestMeleeWeapon(bot) || this.rangedReady(bot));
     const rangedPressureEntry = hurt && initial === 'fighting'
-      && shouldPressureRangedInsteadOfFlee(health, this.opts.tuning().fleeHealth,
-        [{ name: firstName, flat }], armedForPressure, false);
-    if (health < line && !rangedPressureEntry) {
+      && shouldPressureRangedInsteadOfFlee(health, t.fleeHealth,
+        [{ name: firstName, flat }], armedForPressure, false, this.noFightSet(t));
+    if (line > 0 && health < line && !rangedPressureEntry) {
       this.bot = bot;
       this.opts.suspendTasks(`战斗:血只剩 ${this.hp()},不接这架`);
       this.hook(bot);
@@ -1119,7 +1167,8 @@ export class CombatSession {
 
   /** An admitted explicit target stays selected while present and visible. */
   private pick(foes: Foe[]): Foe | null {
-    const pool = foes.filter((f) => !NO_FIGHT.has(f.name));
+    const noFight = this.noFightSet();
+    const pool = foes.filter((f) => !noFight.has(f.name));
     const selected = pool.find(f => this.isSelectedTarget(f));
     if (selected) { this.targetId = selected.id; return selected; }
     this.selectedTarget = null;
@@ -1292,8 +1341,8 @@ export class CombatSession {
     // E2:血线只在场上仍有活威胁时撤。死亡事件到实体表移除之间不能把已清场误判成逃跑。
     // 转身还手中不看——血线的前提是"跑得掉",cornered 正是跑不掉才回的头。
     // 纯远程火力下拉开距离等于继续挨箭:有武器时改贴身施压,不降 fleeHealth。
-    if (!this.desperate && (bot.health ?? 20) < t.fleeHealth) {
-      if (shouldPressureRangedInsteadOfFlee(bot.health ?? 20, t.fleeHealth, visibleFoes, armed, this.desperate)) {
+    if (!this.desperate && t.fleeHealth > 0 && (bot.health ?? 20) < t.fleeHealth) {
+      if (shouldPressureRangedInsteadOfFlee(bot.health ?? 20, t.fleeHealth, visibleFoes, armed, this.desperate, this.noFightSet(t))) {
         this.controlSummary.enteredDesperate = true;
         this.desperate = true;
         this.opts.emit(
@@ -2000,6 +2049,7 @@ export class CombatSession {
       }
       return true;
     }
+    if (this.opts.tuning().autoEat === false) return false;
     if (this.offhandEquipping || now - this.lastFoodAttemptAt < FOOD_RETRY_MS
       || now - this.lastSelfHurtAt < 2_500
       || foes.some((foe) => foe.reach < 8 || (RANGED.has(foe.name) && foe.flat < 18))) return false;
@@ -2269,7 +2319,8 @@ export class CombatSession {
 
     // 跑不掉时近战按贴身判据还手；远程目标须持续命中且撤退无进展。
     // RETREAT_MAX_MS 到期只升级撤退策略，不单独触发转身还手。
-    const fightable = foes.filter((f) => f.visible && !NO_FIGHT.has(f.name)).sort((a, b) => a.reach - b.reach);
+    const noFight = this.noFightSet();
+    const fightable = foes.filter((f) => f.visible && !noFight.has(f.name)).sort((a, b) => a.reach - b.reach);
     if (this.retreatWhy !== 'no-fight' && fightable.length > 0) {
       const threat = fightable[0];
       // 刚挨过打且 1.5 秒净位移仍为零，说明“看似可走”的侧路也未让身体脱险。
@@ -2397,7 +2448,7 @@ export class CombatSession {
     // item is a usable fallback. Keep the escape owner until it can disengage.
     if (!this.bestMeleeWeapon(bot) && this.rangedUnavailable) return false;
     if (this.meleeEquip?.failed && !this.rangedReady(bot)) return false;
-    const line = this.opts.tuning().fleeHealth + ENGAGE_MARGIN;
+    const line = engageFloor(this.opts.tuning().fleeHealth);
     if (!this.bestMeleeWeapon(bot) && !this.rangedReady(bot) && (bot.health ?? 20) < line) {
       if (!this.retreatBarehandNoted) {
         this.retreatBarehandNoted = true;
@@ -2474,8 +2525,10 @@ export class CombatSession {
     const retreatStillSaving = this.state === 'retreating' && now - this.retreatLastHurtAt < RETREAT_IDLE_MS;
     const survival = firstStep?.skill === 'eat' || firstStep?.skill === 'flee' || firstStep?.skill === 'surface'
       || firstStep?.skill === 'equip';
+    const explicitAttack = firstStep?.skill === 'attack'
+      && (firstStep.noRetreat === true || this.retreatWhy === 'no-fight' || this.opts.tuning().fleeHealth <= 0);
     const environment = this.opts.envBusy();
-    if (environment || (!survival
+    if (environment || (!survival && !explicitAttack
       && (retreatStillSaving || this.desperate || (this.bot?.health ?? 0) < this.opts.tuning().fleeHealth))) {
       this.opts.diag?.write({
         lane: 'combat', event: 'stand-down-deferred',
@@ -2496,11 +2549,15 @@ export class CombatSession {
     return what;
   }
 
-  /** mc_stop:收手 + 撤退(原地站住等于送死)。返回给工具回执的一句话 */
+  /** mc_stop:默认收手 + 撤退；stopMode === 'halt' 时原地收手。返回给工具回执的一句话 */
   requestStop(): string | null {
     this.provokedPlayers.clear();
     if (this.state === 'idle') return null;
     if (this.bot && this.bodyEnded(this.bot)) { this.end('death'); return null; }
+    if (this.opts.tuning().stopMode === 'halt') {
+      this.end('preempt');
+      return '已原地收手';
+    }
     if (this.state === 'retreating') return '正在撤了';
     this.beginRetreat('mc_stop');
     return '收手了,正在撤离';

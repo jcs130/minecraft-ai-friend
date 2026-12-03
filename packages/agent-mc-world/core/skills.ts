@@ -24,6 +24,7 @@ import { VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
 import {parseWalkRoute,WALK_ROUTE_FIELDS,type WalkRoute} from './route-contract.ts';
 import type {FireCrossing} from './fire-route.ts';
 import { isRangedWeaponName } from './weapon-capabilities.ts';
+import type { MovementPosture } from './policy.ts';
 import type { InventoryOrganization, InventoryDisposition } from './inventory-organization.ts';
 import { rankHybridDocuments, rankHybridDocumentsAsync, type RankedDocument, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
 
@@ -94,17 +95,17 @@ export type AttackMode = 'auto' | 'melee' | 'ranged' | 'kite';
 
 /** 一步技能:动作参数,外加边界声明(StepBounds)。 */
 export type SkillCall = StepBounds & (
-  | { skill: 'goto'; at: Anchor; dimension?: string; groundY?: true; exact?: boolean; walkOnly?: boolean; dryRun?: boolean }
+  | { skill: 'goto'; at: Anchor; dimension?: string; groundY?: true; exact?: boolean; walkOnly?: boolean; posture?: MovementPosture; dryRun?: boolean }
   | { skill: 'look'; at: Anchor }
   | ({skill:'follow_route'} & WalkRoute)
   | ({skill:'cross_fire'} & FireCrossing)
   | { skill: 'control'; keys: ControlKey[]; durationMs: number; mode: 'ground' | 'water' | 'flight'; orientation?: 'relative' | 'absolute'; yawDeg?: number; pitchDeg?: number }
   | { skill: 'swim'; at: Anchor; dimension?: string; reserveOxygen: number; maxDurationMs: number; dryRun?: boolean }
   | { skill: 'transit'; at: Anchor }
-  | { skill: 'goto_player'; name: string }
-  | { skill: 'follow'; name: string }
+  | { skill: 'goto_player'; name: string; posture?: MovementPosture }
+  | { skill: 'follow'; name: string; posture?: MovementPosture }
   | { skill: 'find'; target: string; distance: number; direction?: Direction; until?: string[] }
-  | { skill: 'flee'; distance: number }
+  | { skill: 'flee'; distance: number; posture?: MovementPosture }
   | { skill: 'surface' }
   | { skill: 'flight'; at: Anchor; land?: boolean; dryRun?: boolean }
   | { skill: 'land' }
@@ -142,7 +143,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'brew'; at?: Anchor; input: string; bottle: string; count: number; fuel: string }
   | { skill: 'enchant'; at: Anchor; item: string; pick?: string; index?: number }
   | { skill: 'eat'; item: string }
-  | { skill: 'attack'; target: string; entityId?: number; mode?: AttackMode; weapon?: string; times?: number }
+  | { skill: 'attack'; target: string; entityId?: number; mode?: AttackMode; weapon?: string; times?: number; noRetreat?: boolean }
   | { skill: 'equip'; item?: string; pick?: string; hand?: 'main' | 'off' }
   | { skill: 'pickup'; item?: string }
   | { skill: 'toss'; item: string; count: number; at?: Anchor; target?: string; pick?: string; cursor?: boolean }
@@ -477,6 +478,14 @@ function parseGoto(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   const flat = Array.isArray(c.at) && c.at.length === 2;
   if (c.exact !== undefined && typeof c.exact !== 'boolean') return { error: `${at} goto 的 exact 要布尔值` };
   if (c.walkOnly !== undefined && typeof c.walkOnly !== 'boolean') return { error: `${at} goto 的 walkOnly 要布尔值` };
+  let posture: MovementPosture | undefined;
+  if (c.posture !== undefined && c.posture !== null) {
+    const p = str(c.posture);
+    if (!p || !['auto', 'walk', 'sneak', 'sprint'].includes(p)) {
+      return { error: `${at} goto 的 posture 只认 auto/walk/sneak/sprint` };
+    }
+    posture = p as MovementPosture;
+  }
   if (flat && c.exact === true) return { error: `${at} goto 的 exact 需要完整 [x,y,z] 落脚格` };
   const to = anchorOf(flat ? [(c.at as unknown[])[0], 0, (c.at as unknown[])[1]] : c.at, marks);
   if (!to) {
@@ -492,6 +501,7 @@ function parseGoto(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
       ...(flat ? { groundY: true as const } : {}),
       ...(c.exact === true ? { exact: true } : {}),
       ...(c.walkOnly === true ? { walkOnly: true } : {}),
+      ...(posture ? { posture } : {}),
       ...(c.dryRun === true ? { dryRun: true } : {}),
     },
   };
@@ -901,6 +911,8 @@ function parseAttack(c: Record<string, unknown>, at: string): ParseResult {
   }
   if (c.times !== undefined && (typeof c.times !== 'number' || !Number.isSafeInteger(c.times) || c.times < 1 || c.times > 64))
     return { error: `${at} attack.times 要 1–64 的整数，表示实际出手次数上限` };
+  if (c.noRetreat !== undefined && c.noRetreat !== null && typeof c.noRetreat !== 'boolean')
+    return { error: `${at} attack.noRetreat 要布尔值` };
   const parsed = parseByFields(SKILL_INDEX.get('attack')!, c, at);
   if ('step' in parsed && c.times === undefined) delete (parsed.step as Extract<SkillCall, { skill: 'attack' }>).times;
   if ('step' in parsed && c.entityId === undefined) delete (parsed.step as Extract<SkillCall, { skill: 'attack' }>).entityId;
@@ -1312,6 +1324,11 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'dimension', kind: 'string', doc: '可选的当前维度前置条件(overworld/the_nether/the_end)' },
       { key: 'exact', kind: 'flag', doc: '完整 [x,y,z] 的精确落脚格；缺省允许邻格到达' },
       { key: 'walkOnly', kind: 'flag', doc: '只沿现有通路走，不挖掘或垫脚；dryRun 也只试算这条走法' },
+      {
+        key: 'posture', kind: 'enum', values: ['auto', 'walk', 'sneak', 'sprint'],
+        error: 'goto 的 posture 只认 auto/walk/sneak/sprint',
+        doc: '单步移动姿态（auto/walk/sneak/sprint）；sneak 潜行并禁用疾跑与跑酷',
+      },
       { key: 'dryRun', kind: 'flag' },
     ],
   },
@@ -1342,13 +1359,27 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   },
   {
     name: 'goto_player',
-    doc: '{"skill":"goto_player","name":"Alice"}           去某玩家身边',
-    fields: [{ key: 'name', kind: 'string', required: true, hint: '在线玩家名' }],
+    doc: '{"skill":"goto_player","name":"Alice"}           去某玩家身边（可用 posture:"sneak" 潜行接近）',
+    fields: [
+      { key: 'name', kind: 'string', required: true, hint: '在线玩家名' },
+      {
+        key: 'posture', kind: 'enum', values: ['auto', 'walk', 'sneak', 'sprint'],
+        error: 'goto_player 的 posture 只认 auto/walk/sneak/sprint',
+        doc: '可选单步移动姿态（auto/walk/sneak/sprint）',
+      },
+    ],
   },
   {
     name: 'follow',
     doc: '{"skill":"follow","name":"Alice"}                持续跟随明确指定的同伴（约3格、不拆搭）；战斗临时接管后续跟，mc_stop或新任务可取消；跟随不等于确认队友关系',
-    fields: [{ key: 'name', kind: 'string', required: true, hint: '在线玩家名' }],
+    fields: [
+      { key: 'name', kind: 'string', required: true, hint: '在线玩家名' },
+      {
+        key: 'posture', kind: 'enum', values: ['auto', 'walk', 'sneak', 'sprint'],
+        error: 'follow 的 posture 只认 auto/walk/sneak/sprint',
+        doc: '可选单步移动姿态（auto/walk/sneak/sprint）',
+      },
+    ],
   },
   {
     name: 'find',
@@ -1380,8 +1411,15 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   },
   {
     name: 'flee',
-    doc: '{"skill":"flee","distance":24}                   远离最近的敌对生物',
-    fields: [{ key: 'distance', kind: 'int', lo: 1, hi: 128, def: 24, unit: '格' }],
+    doc: '{"skill":"flee","distance":24}                   远离最近的敌对生物（可用 posture:"sprint"/"walk"/"sneak" 指定逃离姿态）',
+    fields: [
+      { key: 'distance', kind: 'int', lo: 1, hi: 128, def: 24, unit: '格' },
+      {
+        key: 'posture', kind: 'enum', values: ['auto', 'walk', 'sneak', 'sprint'],
+        error: 'flee 的 posture 只认 auto/walk/sneak/sprint',
+        doc: '可选单步移动姿态（auto/walk/sneak/sprint）',
+      },
+    ],
   },
   {
     name: 'surface',
@@ -1944,6 +1982,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
         error: 'attack 的 mode 只认 auto/melee/ranged/kite',
         doc: '不写 = auto',
       },
+      { key: 'noRetreat', kind: 'flag', doc: 'true = 本次攻击不因低血自动撤退（交给自己决策打退还是拼死）' },
     ],
   },
   {

@@ -11,7 +11,7 @@ import { combatLoadout } from './combat-loadout.ts';
 export function openingSpellBattlefield(field: Battlefield, cfg: CombatExecutionPolicy,
   control: { bodyFree: boolean; fight: string; enabled: boolean; fleeHealth: number }): Battlefield | null {
   if (!cfg.allowEngage || !control.enabled || control.fight === 'off' || !control.bodyFree
-    || field.action.emergency || (field.self.health.current ?? 0) < control.fleeHealth + 3) return null;
+    || field.action.emergency || (field.self.health.current ?? 0) < (control.fleeHealth > 0 ? control.fleeHealth + 3 : 0)) return null;
   const party = new Set([field.self.entityId, ...field.actors.filter(e => e.relation === 'ally'
     && e.health.current !== 0 && e.entityId !== null).map(e => e.entityId!)]);
   return { ...field, actors: field.actors.filter(e => e.relation !== 'hostile'
@@ -48,7 +48,7 @@ export function combatReactions(bot: Bot, field: Battlefield, cfg: CombatExecuti
   }
   if (cfg.allowEngage && (control.bodyFree || field.action.fighting) && control.fight !== 'off'
     && combatLoadout(bot).canEngage === true
-    && (field.self.health.current ?? 0) >= control.fleeHealth + 3) {
+    && (field.self.health.current ?? 0) >= (control.fleeHealth > 0 ? control.fleeHealth + 3 : 0)) {
     // The native controller owns admission. Its existing pursuit pool includes
     // a four-block retention band; do not hide those targets behind a second,
     // narrower acquisition test (or a different 3D-vs-horizontal distance).

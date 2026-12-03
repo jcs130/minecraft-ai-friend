@@ -328,6 +328,41 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     parameters: { ...POLICY_SCHEMA, description: POLICY_DOC },
   },
   {
+    name: 'mc_social',
+    tags: ['write'],
+    bodyControl: 'independent',
+    readOnlyCall: args => {
+      const action = typeof args.action === 'string' ? args.action : 'list';
+      return action === 'list' || action === 'get' || action === 'resolve';
+    },
+    description:
+      'Manage the server-wide social roster (player accounts, unique nicknames/aliases, relationship, familiarity 0..100, '
+      + 'affinity -100..100, and notes). Shared across worlds on the same server so frequent players and nicknames are not '
+      + 'forgotten or mixed up. Duplicate nicknames across different players are rejected unless reassign:true.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'set', 'resolve'], description: 'Operation (default list).' },
+        account: { type: 'string', minLength: 1, maxLength: 40, description: 'Exact Minecraft login account name.' },
+        player: { type: 'string', minLength: 1, maxLength: 40, description: 'Alias for account.' },
+        query: { type: 'string', minLength: 1, maxLength: 40, description: 'Account or nickname for get/resolve.' },
+        aliases: { type: 'array', items: { type: 'string' }, description: 'Replace player nickname list.' },
+        addAliases: { type: 'array', items: { type: 'string' }, description: 'Add one or more unique nicknames.' },
+        removeAliases: { type: 'array', items: { type: 'string' }, description: 'Remove nicknames from this player.' },
+        relation: { type: 'string', maxLength: 64, description: 'Short relationship label (e.g. 队友/好友/领居).' },
+        notes: { type: 'string', maxLength: 300, description: 'Concise profile note.' },
+        familiarity: { type: 'number', minimum: 0, maximum: 100 },
+        affinity: { type: 'number', minimum: -100, maximum: 100 },
+        affinityDelta: { type: 'number', minimum: -100, maximum: 100 },
+        pinned: { type: 'boolean', description: 'Keep this friend pinned in roster summaries and protect against eviction.' },
+        reassign: { type: 'boolean', description: 'Allow moving an alias currently bound to another account.' },
+        all: { type: 'boolean', description: 'Include low-familiarity strangers in list.' },
+      },
+      required: [],
+    },
+  },
+  {
     // 目标表与规矩同一档:常驻内部状态,不是外部世界也不是记忆 —— `write`。
     // 没有 barrierAfter:登记完没有要复核的世界事实。
     name: 'mc_goal',

@@ -225,4 +225,14 @@ describe('server chat policy', () => {
     installServerChatPolicy(b, null);
     expect(b.chat).toBe(orig);
   });
+
+  it.each([undefined, true])('keeps unlisted whisper commands blocked with privateMessages=%s', (privateMessages) => {
+    const { b, sent } = bot({
+      publicChat: false, privateMessages, commands: { mode: 'allowlist', allow: ['list'] },
+    });
+    expect(() => b.chat('/msg Alice hello')).toThrow(/^LOCAL_COMMAND_NOT_ALLOWED/);
+    expect(() => b.chat('/r hello')).toThrow(/^LOCAL_COMMAND_NOT_ALLOWED/);
+    b.chat('/list');
+    expect(sent).toEqual(['/list']);
+  });
 });

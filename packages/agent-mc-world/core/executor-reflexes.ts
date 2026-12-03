@@ -20,7 +20,7 @@ import type { MinecraftLog } from './log.ts';
 import { type Cell } from './geometry.ts';
 import { zhEntity, zhName } from './names.ts';
 import { canSeeEntity, ESCAPE_SAFE_GAP, bodyInWater, findEscapeCell, hazardTouch, hazardsWithin, headInWater, nearestHazard, WATER_BLOCKS, type HazardCell } from './terrain.ts';
-import { isGravityBlock } from './policy.ts';
+import { isGravityBlock, type OnHurtMode } from './policy.ts';
 import { waterControlActive } from './skills-control.ts';
 import { fireRoutes, fireRouteGeometryCurrent, intentionalFireCrossing, type FireRoute } from './fire-route.ts';
 import { sleep } from './skill-context.ts';
@@ -60,6 +60,12 @@ export interface ReflexOptions {
   fightBack: () => boolean;
   /** 反击时生命低于此值改为脱离战斗 */
   fleeHealth: () => number;
+  /** 受击时的自主处理模式。 */
+  onHurtMode?: () => OnHurtMode;
+  /** 水中受困 90 秒后是否允许自动传送脱困。 */
+  waterTrapEscape?: () => boolean;
+  /** 深坠落 >=6 格是否自动停任务并冻结队列。 */
+  fallStop?: () => boolean;
   /** 低血脱离前可尝试不占用身体的服务端防护技能。 */
   onLowHealth?: (bot: Bot) => void;
   /** 持续找不到岸且水平位置未推进时，由 World 执行安全落点逃逸。 */
@@ -201,6 +207,13 @@ export class Reflexes {
     if (!bot?.entity) return;
     if (!this.drownRescueEnabled()) this.endDrown(bot);
     if (!this.opts.antiLava()) this.disableLava(bot);
+    if (this.opts.fallStop?.() === false && this.fall?.stopped) {
+      const resumed = this.fall.hold !== null && this.opts.resumeAfterFall(this.fall.hold);
+      this.fall = null;
+      if (resumed) {
+        this.opts.diag?.write({ lane: 'reflex', event: 'fall-policy-off', msg: 'fallStop 已关闭，释放深坠队列冻结' });
+      }
+    }
     syncPassiveWaterAscent(bot);
   }
 
@@ -1386,6 +1399,11 @@ export class Reflexes {
       this.fallBot = bot;
       this.fall = null;
     }
+    if (this.opts.fallStop?.() === false) {
+      if (this.fall?.stopped && this.fall.hold !== null) this.opts.resumeAfterFall(this.fall.hold);
+      this.fall = null;
+      return;
+    }
     // Use the body's actual gliding flag, never merely an equipped elytra or a
     // requested launch. A controlled descent must not accumulate free-fall
     // distance (including a false deep landing on the next heartbeat).
@@ -1785,6 +1803,16 @@ export class Reflexes {
     }
     if (prior.escalated || now - prior.since < WATER_TRAP_MS) return;
     prior.escalated = true;
+    if (this.opts.waterTrapEscape?.() === false) {
+      this.opts.diag?.write({
+        lane: 'reflex', event: 'drown-trap-held',
+        msg: `持续找不到岸且水平未推进，人在 (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})；waterTrapEscape 已关闭，未自动传送`,
+        data: { since: prior.since, position: p },
+      });
+      this.opts.report({ kind: 'reflex', hurt: true,
+        text: '[反射] 水里持续找不到岸且水平位置没推进；已关闭自动传送脱困，交由你决定如何处理。' });
+      return;
+    }
     this.opts.diag?.write({
       lane: 'reflex', event: 'drown-trap', incident: true,
       msg: `持续找不到岸且水平未推进，人在 (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`,
@@ -1803,13 +1831,16 @@ export class Reflexes {
     const readiness = nativeBodyReadiness(bot);
     if (readiness && readiness.phase !== 'ready' && readiness.phase !== 'controlled-flight') return;
     const now = Date.now();
+    const onHurtMode = this.opts.onHurtMode?.() ?? 'default';
+    const fleeFloor = this.opts.fleeHealth();
     const actor = evidence.actor;
     if (!actor) {
       this.onEnvironmentHurt(bot, now, evidence);
       // A known projectile without a loaded owner is still a real impact. A bounded
       // low-health dodge uses its direction, never a nearby mob's guessed identity.
       if ((evidence.projectile || evidence.directId !== null) && evidence.sourcePosition
-        && (bot.health ?? 20) < this.opts.fleeHealth()
+        && onHurtMode !== 'ignore' && onHurtMode !== 'report'
+        && fleeFloor > 0 && (bot.health ?? 20) < fleeFloor
         && !this.opts.escapeActive?.() && !this.busyFighting
         && now - this.lastHurtReactAt >= this.opts.reactCooldownSec() * 1000) {
         const from = evidence.sourcePosition;
@@ -1837,14 +1868,22 @@ export class Reflexes {
     // 战斗会话在场就归它:反击、血线撤退、退出闸门都是它的(反射这套 10 秒挥两下
     // 保留为 combat.enabled 关掉时的降级行为)
     if (this.opts.taskHurt?.(actor.id, actor.name)) return;
-    const retaliate = this.opts.fightBack() && !inPlayerRound(bot, attacker);
-    if (retaliate && this.opts.combatHurt?.(actor.id, actor.name, evidence.projectile)) return;
-    const contact = retaliate ? deferredPlayerContact(bot, attacker ?? undefined, evidence.projectile, this.opts.fleeHealth()) : null;
+    if (onHurtMode === 'ignore') return;
+    if (onHurtMode === 'report') {
+      this.opts.report({ kind: 'reflex', hurt: true,
+        text: `[反射] 被 ${zhEntity(actor.name)} 打到(生命 ${Math.ceil(bot.health ?? 0)}/20)，当前受击策略为只报不接管。` });
+      return;
+    }
+    const retaliate = onHurtMode === 'fight'
+      ? !inPlayerRound(bot, attacker)
+      : onHurtMode === 'flee' ? false : this.opts.fightBack() && !inPlayerRound(bot, attacker);
+    if ((retaliate || onHurtMode === 'flee') && this.opts.combatHurt?.(actor.id, actor.name, evidence.projectile)) return;
+    const contact = retaliate ? deferredPlayerContact(bot, attacker ?? undefined, evidence.projectile, fleeFloor) : null;
     if (contact) {
       this.opts.report({ kind: 'reflex', hurt: true, text: `[反射] ${contact.text}` });
       return;
     }
-    const bleedingOut = (bot.health ?? 20) < this.opts.fleeHealth();
+    const bleedingOut = onHurtMode === 'flee' || (fleeFloor > 0 && (bot.health ?? 20) < fleeFloor);
     if (!retaliate && !bleedingOut) return;
     // Identity is not visibility or reachability: the degraded melee loop never
     // attacks a stale entity or aims through a solid obstruction.
@@ -1865,17 +1904,19 @@ export class Reflexes {
       data: { attacker: attacker.name, distance: Number(distance.toFixed(1)), health: bot.health, bleedingOut },
     });
     try {
-      if ((bot.health ?? 20) < this.opts.fleeHealth()) {
-        // 血少:脱离
+      if (bleedingOut) {
+        // 血少或策略强制撤退:脱离
         this.opts.onLowHealth?.(bot);
-        this.opts.preempt('血量过低,脱离战斗');
+        this.opts.preempt(onHurtMode === 'flee' ? '受击策略撤退,脱离战斗' : '血量过低,脱离战斗');
         const away = bot.entity.position.minus(attacker.position).normalize().scaled(16);
         const dest = bot.entity.position.plus(away);
         this.setEscapeGoal(bot, 'flee', levelTravelGoal(dest.x, dest.z));
         this.opts.report({
           kind: 'reflex',
           hurt: true,
-          text: `[反射] 被 ${attacker.name} 打到只剩 ${Math.ceil(bot.health)}/20 血,正在脱离战斗!`,
+          text: onHurtMode === 'flee'
+            ? `[反射] 被 ${attacker.name} 打到(生命 ${Math.ceil(bot.health)}/20),按受击策略脱离战斗!`
+            : `[反射] 被 ${attacker.name} 打到只剩 ${Math.ceil(bot.health)}/20 血,正在脱离战斗!`,
           });
       } else {
         const weapon = bestWeapon(bot);

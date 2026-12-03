@@ -12,7 +12,7 @@ export function noteChatInput(bot:object,sender:string,privateMessage:boolean):v
 export function sendDeduplicatedChat(bot:object,text:string,send:()=>void,now=Date.now()):{sent:boolean;previousAt?:number;windowMs?:number} {
   const state=states.get(bot),window=state?.window()??0;
   const value=text.trim();
-  const privateMessage=/^\/(?:minecraft:)?(?:msg|tell|w)\s+(\w{1,16})\s+([\s\S]+)$/i.exec(value);
+  const privateMessage=/^\/(?:minecraft:)?(?:msg|tell|w)\s+([\p{L}\p{N}_.-]{1,16})\s+([\s\S]+)$/iu.exec(value);
   if(!state || !Number.isFinite(window) || window<=0 || (value.startsWith('/')&&!privateMessage)) {send();return{sent:true};}
   const scope=privateMessage?'private:'+privateMessage[1]!.toLowerCase():'public';
   const key=JSON.stringify([scope,privateMessage?.[2]?.trim()??value]);

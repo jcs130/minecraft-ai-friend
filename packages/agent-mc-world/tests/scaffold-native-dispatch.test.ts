@@ -1,8 +1,9 @@
 import '../core/dependency-patches.ts';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import { Vec3 } from 'vec3';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { captureTemporaryScaffoldScope, digWithTemporaryScaffoldGuard } from '../core/temporary-scaffold.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import type { SkillContext } from '../core/skill-context.ts';
@@ -64,12 +65,17 @@ it.each([
   ['none', null],
 ])('rechecks a queued 1.21.11 START at the real physics drain after %s changes', async (change, error) => {
   const r = rig();
-  injectPhysics(r.bot, { physicsEnabled: false });
-  r.bot.lookAt = async () => {}; // this fixture exercises the deferred drain, not aiming
-  r.bot.emit('login');
-  r.client.emit('position', { teleportId: 1, x: .5, y: 64, z: .5, dx: 0, dy: 0, dz: 0, yaw: 0,
-    pitch: 0, flags: { x: false, y: false, z: false, yaw: false, pitch: false } });
+  vi.useFakeTimers();
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
   try {
+    injectPhysics(r.bot, { physicsEnabled: false });
+    r.bot.lookAt = async () => {}; // this fixture exercises the deferred drain, not aiming
+    r.bot.emit('login');
+    r.client.emit('position', { teleportId: 1, x: .5, y: 64, z: .5, dx: 0, dy: 0, dz: 0, yaw: 0,
+      pitch: 0, flags: { x: false, y: false, z: false, yaw: false, pitch: false } });
+    // Establish the normal ticked-dig path before queuing START.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(r.bot._clientTicks).toBe(1);
     expect(Array.isArray(r.bot._deferredWrites)).toBe(true);
     const enqueued = Promise.withResolvers<void>();
     const write = r.client.write.bind(r.client);
@@ -85,14 +91,20 @@ it.each([
     expect(r.rawDigs).toEqual([]);
     if (change === 'world') r.client.emit('respawn', { worldState: { name: 'minecraft:overworld' } });
     else if (change === 'ownership') owned = false;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(r.rawDigs).toEqual(change === 'none' ? [0] : []);
+    await vi.advanceTimersByTimeAsync(100);
     const failure = await result;
     if (error) {
       expect(failure?.message).toContain(error);
       expect(r.rawDigs).toEqual([]);
     } else {
       expect(failure).toBeNull();
-      if (!r.rawDigs.includes(2)) await once(r.bot, 'clientTick');
       expect(r.rawDigs).toEqual([0, 2]);
     }
-  } finally { r.bot.emit('end'); }
+  } finally {
+    r.bot.emit('end');
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
 });

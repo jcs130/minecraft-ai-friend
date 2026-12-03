@@ -4,7 +4,7 @@ These fixes belong to the independent Minecraft core. No host framework changes 
 
 ## Private-message provenance
 
-Ordinary `chat` transport may contain plugin private messages without a vanilla whisper marker. The rendered `ExamplePlayer whispers to you: …` sentence, including optional rank/tag prefixes, is accepted only when the claimed player matches the packet sender UUID or the online player list. A conflicting UUID wins over the text. Public `<Name> …` and `Name: …` quotations remain public.
+A private message comes from a native whisper type or a server-system packet with a recognized private-message envelope and an online sender. The latter supports formatted English and Chinese whisper sentences and EssentialsX bracketed replies. A conflicting packet UUID invalidates the claimed sender. A player chat packet without a native whisper type stays public even if it quotes a private-message envelope.
 
 `You whisper to ExamplePlayer: …` is recorded with the local account as sender and the other account as recipient. The outgoing event has `deliver:false` and `meta.outgoing:true`; it does not request another reply. Registered vanilla incoming/outgoing formats and the viewer use the same provenance rules.
 

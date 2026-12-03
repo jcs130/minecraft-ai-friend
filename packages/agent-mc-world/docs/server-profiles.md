@@ -98,7 +98,7 @@ profile cannot accidentally use a reserved admin name.
 | `publicChat` | `false` refuses ordinary chat locally (`LOCAL_PUBLIC_CHAT_DISABLED`). Default true. |
 | `chat` | `minIntervalMs` (2000), `perMinute` (8), `dedupMs` (60000), `maxChars` (200) anti-spam. |
 | `commands` | `mode: all` + `block`, or `mode: allowlist` + `allow`; `minIntervalMs` (1000). `/login` `/register` always pass. |
-| `privateMessages` | `false` refuses /msg, /tell, /r ... |
+| `privateMessages` | `false` refuses /msg, /tell, /r ... . Private commands are independent of `publicChat` and still follow `commands` rules. |
 | `protectedCircles` | `{name,x,z,r,world?}` areas for body guards (`insideProtectedCircle`). |
 | `structureGuard` | hints for ownership-based structure guards: `radius`, `relaxedWorlds` (native world keys such as `minecraft:resource`). |
 | `stopOnWarning`, `warningKeywords` | merged into `miningLimits` (`hardStopOnWarning`, `warningKeywords`). |

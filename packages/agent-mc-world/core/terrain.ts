@@ -421,6 +421,7 @@ export function narrateWorldSegments(
   near?: string | null,
   prevBag?: ItemStack[] | null,
   inventoryDetail: 'full' | 'current' = 'full',
+  describePlayer?: (username: string) => string | null,
 ): SnapshotSegment[] {
   const p = s.position;
   const segs: SnapshotSegment[] = [];
@@ -513,12 +514,15 @@ export function narrateWorldSegments(
       ? [`${s.entityObservation.view === 'camera' ? '朝向视野' : '周边视线'}（${s.entityObservation.range} 格；近处 ${s.entityObservation.nearbyOccludedRange ?? 0} 格内未直视实体另列，来自当前实体同步，不是声音）。`]
       : [];
     if (mobs.length > 0) lines.push('看得见的：' + mobs.map((e) => {
-      const notes = [e.kind === 'hostile' ? '敌对种类，攻击意图未确认' : e.kind === 'player' ? '玩家，关系未确认' : '', e.note].filter(Boolean);
+      const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
+      const notes = [e.kind === 'hostile' ? '敌对种类，攻击意图未确认' : e.kind === 'player' ? `玩家，${playerTag}` : '', e.note].filter(Boolean);
       const tag = notes.length > 0 ? `（${notes.join('，')}）` : '';
       return `${whereIs(e.direction, e.distance, e.dy)}有${entityDisplayLabel(e.name,e.kind === 'player' ? null : e.customName,e.identity)}${tag}`;
     }).join('、') + '。');
-    if (tracked.length) lines.push('近处未直视：' + tracked.map(e =>
-      `${whereIs(e.direction,e.distance,e.dy)}有${e.identity?.label ?? zhEntity(e.name)}（${e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证'}${e.kind === 'player' ? '，玩家关系未确认' : ''}${e.identity && e.note ? `，${e.note}` : ''}）`).join('、') + '；不代表可以攻击、交互或抵达。');
+    if (tracked.length) lines.push('近处未直视：' + tracked.map(e => {
+      const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
+      return `${whereIs(e.direction,e.distance,e.dy)}有${e.identity?.label ?? zhEntity(e.name)}（${e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证'}${e.kind === 'player' ? `，玩家${playerTag}` : ''}${e.identity && e.note ? `，${e.note}` : ''}）`;
+    }).join('、') + '；不代表可以攻击、交互或抵达。');
     if (s.entitiesOmitted > 0) lines.push(`另有 ${s.entitiesOmitted} 个感知实体未展开；可按需查询，未列出不等于没有。`);
     lines.push(...narrateDrops(seenDrops));
     return lines.join('\n');

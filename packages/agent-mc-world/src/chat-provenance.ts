@@ -25,6 +25,24 @@ export interface ChatIdentityEvidence {
   senderUuid?: string;
 }
 
+const PLAYER_NAME_RE = /^[\p{L}\p{N}_.-]{1,16}$/u;
+
+function stripFormatting(text: string): string {
+  return text.replace(/§[0-9A-FK-ORX]/gi, '');
+}
+
+function isLegacyRankPrefix(prefix: string): boolean {
+  return /^(?:\s*(?:\[[^\]<>:\r\n]{1,64}\]|[\p{S}][\p{L}\p{N}_-]{1,24}))*\s*$/u.test(prefix);
+}
+
+function isSelfWhisperMarker(label: string, self?: string): boolean {
+  const clean = stripFormatting(label).trim().toLowerCase();
+  if (!clean) return false;
+  if (clean === '我' || clean === 'me' || clean === 'you') return true;
+  if (self && clean === self.trim().toLowerCase()) return true;
+  return false;
+}
+
 /** Match the protocol's incoming type, never a rendered player's quoted text.
  * prismarine-registry resolves translation keys to format strings before
  * prismarine-chat constructs the component on modern Java connections. */
@@ -44,17 +62,19 @@ function privateParts(message: ChatMessage, registry: unknown, direction: 'incom
   }
   const username = parts[sender]?.toString() ?? '';
   const body = parts[content]?.toString();
-  return /^\w{1,16}$/.test(username) && body !== undefined ? { username, message: body } : null;
+  return PLAYER_NAME_RE.test(username) && body !== undefined ? { username, message: body } : null;
 }
 
 export const incomingPrivateParts = (message: ChatMessage, registry?: unknown) => privateParts(message, registry, 'incoming');
 export const outgoingPrivateParts = (message: ChatMessage, registry?: unknown) => privateParts(message, registry, 'outgoing');
 
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
 /** A warning may pause the body only on a native system notice. Player chat,
  * whispers, overlays and events without provenance are observations, not control. */
 export function isServerNotice(message: unknown, position: unknown, sender?: unknown): message is object {
   if (position !== 'system' || !message || typeof message !== 'object'
-    || (sender != null && sender !== '00000000-0000-0000-0000-000000000000')) return false;
+    || (sender != null && sender !== NIL_UUID)) return false;
   const component = message as ChatMessage;
   if (component.unsigned) return false;
   const key = component.translate ?? component.json?.translate ?? '';
@@ -66,7 +86,7 @@ export class MinecraftChatProvenance {
 
   observe(message: unknown, position: string, sender?: string | null): void {
     if (message && typeof message === 'object')
-      this.sources.set(message, { position, sender: sender ?? null });
+      this.sources.set(message, { position, sender: sender && sender !== NIL_UUID ? sender : null });
   }
 
   /** Modern raw chat types may contain only content. The packet UUID, rather
@@ -78,7 +98,7 @@ export class MinecraftChatProvenance {
       || incomingPrivateParts(message, registry) || outgoingPrivateParts(message, registry)) return null;
     const listed = Object.entries(players).find(([, player]) => player.uuid === source.sender);
     const username = listed && (listed[1].username ?? listed[0]);
-    if (!username || !/^\w{1,16}$/.test(username)) return null;
+    if (!username || !PLAYER_NAME_RE.test(username)) return null;
     const key = message.translate ?? message.json?.translate;
     const parts = message.with ?? message.json?.with;
     const formats = Object.values((registry as { chatFormattingByName?: Record<string,
@@ -99,50 +119,98 @@ export class MinecraftChatProvenance {
 
   /** Never promote public quotes to whispers; a packet UUID mismatch wins
    * over a claimed name. Rank/tag text is not identity evidence. */
-  incomingWhisper(message: ChatMessage, players: Record<string, Player> = {}, registry?: unknown) {
+  incomingWhisper(message: ChatMessage, players: Record<string, Player> = {}, registry?: unknown, self?: string) {
     const source = this.sources.get(message);
     const key = message.translate ?? message.json?.translate ?? '';
     const incoming = incomingPrivateParts(message, registry);
-    if (!source || source.position === 'game_info'
+    if (!source || (source.position !== 'chat' && source.position !== 'system')
       || key === 'commands.message.display.outgoing' || outgoingPrivateParts(message, registry)) return null;
     // Translation arguments carry the sender/body independently of the client's
     // language. Parsing only the English rendered sentence lost private identity
     // on localized 1.21.1 messages delivered through system_chat.
     if (incoming) {
       const identity = this.identify(incoming.username, message, players);
-      return identity ? { ...incoming, identity } : null;
+      if (!identity) return null;
+      const canonicalPlayer = Object.entries(players).find(([k, value]) =>
+        (value.username ?? k).toLowerCase() === incoming.username.toLowerCase());
+      return { username: canonicalPlayer?.[1].username ?? canonicalPlayer?.[0] ?? incoming.username, message: incoming.message, identity };
     }
-    // A decorated modern public packet can quote a whisper verbatim. Only its
-    // native private type above can grant private-channel authority.
-    if (message.unsigned) return null;
-    const text = message.toString?.().replace(/§[0-9A-FK-ORX]/gi, '') ?? '';
+    // Legacy plugin wrappers are server envelopes. A player chat packet may
+    // have the same text with or without unsigned decoration.
+    const native = key === 'commands.message.display.incoming';
+    if (message.unsigned || (!native && (source.position !== 'system' || source.sender))) return null;
+    const text = stripFormatting(message.toString?.() ?? '');
     if (/^\s*</.test(text)) return null;
-    const match = /(?<!\w)(\w{1,16}) whispers to you: ?([^\r\n]*)$/i.exec(text);
-    if (!match) return null;
-    // Plugin chat can also carry public "Name: quoted text" lines.
-    // Formatting prefixes may contain ranks/tags, but not a preceding message.
-    if (/[<>:\r\n]/.test(text.slice(0, match.index))) return null;
-    const identity = this.identify(match[1]!, message, players);
+    let rawSender: string | undefined;
+    let rawBody: string | undefined;
+    const enMatch = /(?<!\w)(\w{1,16}) whispers to you: ?([^\r\n]*)$/i.exec(text)
+      ?? /(?<![\p{L}\p{N}_])([\p{L}\p{N}_.-]{1,16}) whispers to you: ?([^\r\n]*)$/iu.exec(text);
+    if (enMatch && isLegacyRankPrefix(text.slice(0, enMatch.index))) {
+      rawSender = enMatch[1];
+      rawBody = enMatch[2];
+    }
+    if (rawSender === undefined) {
+      const zhMatch = /(?<!\w)(\w{1,16})\s*悄悄地对你说[:：]\s*([^\r\n]*)$/u.exec(text)
+        ?? /(?<![\p{L}\p{N}_])([\p{L}\p{N}_.-]{1,16})\s*悄悄地对你说[:：]\s*([^\r\n]*)$/u.exec(text);
+      if (zhMatch && isLegacyRankPrefix(text.slice(0, zhMatch.index))) {
+        rawSender = zhMatch[1];
+        rawBody = zhMatch[2];
+      }
+    }
+    if (rawSender === undefined) {
+      const bracketMatch = /^(?:\s*\[[^\]<>:\r\n]+\]\s*)*\[(?:[^\]]*?\s)?([\p{L}\p{N}_.-]{1,16})\s*(?:->|→)\s*([^\]]+?)\]\s*([^\r\n]*)$/u.exec(text);
+      if (bracketMatch && isSelfWhisperMarker(bracketMatch[2]!, self)) {
+        rawSender = bracketMatch[1];
+        rawBody = bracketMatch[3];
+      }
+    }
+    if (rawSender === undefined || rawBody === undefined) return null;
+    const identity = this.identify(rawSender, message, players);
     if (!identity) return null;
-    const player = Object.entries(players).find(([key, value]) =>
-      (value.username ?? key).toLowerCase() === match[1]!.toLowerCase());
-    return { username: player?.[1].username ?? player?.[0] ?? match[1]!, message: match[2]!, identity };
+    const player = Object.entries(players).find(([keyName, value]) =>
+      (value.username ?? keyName).toLowerCase() === rawSender!.toLowerCase());
+    return { username: player?.[1].username ?? player?.[0] ?? rawSender, message: rawBody, identity };
   }
 
   outgoingWhisper(message: ChatMessage, players: Record<string, Player>, self: string, selfUuid?: string, registry?: unknown) {
     const source = this.sources.get(message);
-    if (!source || source.position === 'game_info') return null;
+    if (!source || (source.position !== 'chat' && source.position !== 'system')) return null;
     const canonical = outgoingPrivateParts(message, registry);
-    if (message.unsigned && !canonical) return null;
-    const text = message.toString?.().replace(/§[0-9A-FK-ORX]/gi, '') ?? '';
-    const match = /(?<!\w)You whisper to (\w{1,16}): ?([^\r\n]*)$/i.exec(text);
-    if (!canonical && (!match || /[<>:\r\n]/.test(text.slice(0, match.index)))) return null;
-    const recipient = canonical?.username ?? match![1]!;
+    if (!canonical && (source.position !== 'system' || source.sender || message.unsigned
+      || incomingPrivateParts(message, registry))) return null;
+    const text = stripFormatting(message.toString?.() ?? '');
+    let rawRecipient: string | undefined;
+    let rawBody: string | undefined;
+    if (!canonical) {
+      const enMatch = /(?<!\w)You whisper to (\w{1,16}): ?([^\r\n]*)$/i.exec(text)
+        ?? /(?<![\p{L}\p{N}_])You whisper to ([\p{L}\p{N}_.-]{1,16}): ?([^\r\n]*)$/iu.exec(text);
+      if (enMatch && isLegacyRankPrefix(text.slice(0, enMatch.index))) {
+        rawRecipient = enMatch[1];
+        rawBody = enMatch[2];
+      }
+      if (rawRecipient === undefined) {
+        const zhMatch = /你悄悄地对\s*(\w{1,16})\s*说[:：]\s*([^\r\n]*)$/u.exec(text)
+          ?? /(?<![\p{L}\p{N}_])你悄悄地对\s*([\p{L}\p{N}_.-]{1,16})\s*说[:：]\s*([^\r\n]*)$/u.exec(text);
+        if (zhMatch && isLegacyRankPrefix(text.slice(0, zhMatch.index))) {
+          rawRecipient = zhMatch[1];
+          rawBody = zhMatch[2];
+        }
+      }
+      if (rawRecipient === undefined) {
+        const bracketMatch = /^(?:\s*\[[^\]<>:\r\n]+\]\s*)*\[([^\]]+?)\s*(?:->|→)\s*([\p{L}\p{N}_.-]{1,16})\]\s*([^\r\n]*)$/u.exec(text);
+        if (bracketMatch && isSelfWhisperMarker(bracketMatch[1]!, self)) {
+          rawRecipient = bracketMatch[2];
+          rawBody = bracketMatch[3];
+        }
+      }
+      if (rawRecipient === undefined || rawBody === undefined) return null;
+    }
+    const recipient = canonical?.username ?? rawRecipient!;
     const known = Object.entries(players).find(([key, p]) => (p.username ?? key).toLowerCase() === recipient.toLowerCase());
     const ownUuid = selfUuid ?? Object.entries(players).find(([key,p]) => (p.username ?? key).toLowerCase() === self.toLowerCase())?.[1].uuid;
-    if (!canonical && (!known || (source.sender && source.sender !== ownUuid))) return null;
+    if ((!canonical && !known) || (source.sender && source.sender !== ownUuid)) return null;
     return { username: self, recipient: known?.[1].username ?? known?.[0] ?? recipient,
-      message: canonical?.message ?? match![2]!, identity: { chatTransport: source.position,
+      message: canonical?.message ?? rawBody!, identity: { chatTransport: source.position,
         identityEvidence: source.sender && source.sender === ownUuid ? 'packet-sender' : 'player-list-format',
         ...(source.sender && source.sender === ownUuid ? { senderUuid: source.sender } : {}) } };
   }

@@ -228,8 +228,8 @@
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/build-types.mjs && node scripts/verify-build.mjs",
     "build:engine": "node scripts/build.mjs --without-viewer && node scripts/build-types.mjs && node scripts/verify-build.mjs",
-    "build:viewer": "node scripts/build.mjs --require-viewer && node scripts/build-types.mjs && node scripts/verify-build.mjs",
-    "build:release": "node scripts/build.mjs --require-viewer --deferred-audio && node scripts/build-types.mjs && node scripts/verify-build.mjs",
+    "build:viewer": "node scripts/build.mjs --require-viewer && node scripts/build-types.mjs && node scripts/verify-build.mjs --require-viewer",
+    "build:release": "node scripts/build.mjs --require-viewer --deferred-audio && node scripts/build-types.mjs && node scripts/verify-build.mjs --require-viewer",
     "build:client-login": "node scripts/build-client-login.mjs",
     "build:client-appearances": "node scripts/build-client-appearances.mjs",
     "build:client-graphics": "node scripts/build-client-graphics.mjs",
@@ -237,6 +237,7 @@
     "start:mcp": "node bin/minecraft-agent-mcp.mjs",
     "start:minecraft": "node bin/minecraft-agent-client.mjs",
     "verify:release": "node scripts/verify-build.mjs --packed",
+    "verify:release:viewer": "node scripts/verify-build.mjs --packed --require-viewer",
     "prepack": "node scripts/verify-build.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.core.json",

@@ -28,8 +28,106 @@ import { registryTargetName } from './registry-target.ts';
 import { navigationInteractionFailureOf } from './hand-interaction.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { headWaterObservation, waterAtPoint } from './water-observation.ts';
+import type { MovementPosture } from './policy.ts';
 
 export const { goals } = pathfinderPkg;
+
+interface PostureStackEntry {
+  posture: MovementPosture;
+  prevSprint?: boolean;
+  prevParkour?: boolean;
+}
+const stepPostures = new WeakMap<Bot, PostureStackEntry[]>();
+const postureSyncCallbacks = new WeakMap<Bot, () => void>();
+
+/** Register a host posture driver sync hook for immediate restoration when a step override ends. */
+export function registerMovementPostureSync(bot: Bot, sync: () => void): () => void {
+  postureSyncCallbacks.set(bot, sync);
+  return () => {
+    if (postureSyncCallbacks.get(bot) === sync) postureSyncCallbacks.delete(bot);
+  };
+}
+
+/** Current per-step posture override on the bot, if any. */
+export function activeMovementPosture(bot: Bot): MovementPosture | null {
+  const stack = stepPostures.get(bot);
+  return stack && stack.length > 0 ? stack[stack.length - 1]!.posture : null;
+}
+
+/** Temporarily enforce a movement posture for a single travel step; nest-safe and idempotent. */
+export function withMovementPosture(bot: Bot, posture: MovementPosture | undefined): () => void {
+  if (!posture) return () => undefined;
+  let stack = stepPostures.get(bot);
+  if (!stack) stepPostures.set(bot, stack = []);
+  const movements = bot.pathfinder?.movements;
+  const entry: PostureStackEntry = {
+    posture,
+    prevSprint: movements?.allowSprinting,
+    prevParkour: movements?.allowParkour,
+  };
+  stack.push(entry);
+
+  const applyEffective = (mode: MovementPosture): void => {
+    const m = bot.pathfinder?.movements;
+    if (!m) return;
+    if (mode === 'sneak') {
+      m.allowSprinting = false;
+      m.allowParkour = false;
+    } else if (mode === 'walk') {
+      m.allowSprinting = false;
+    } else if (mode === 'sprint' && !bodyInWater(bot)) {
+      m.allowSprinting = true;
+    }
+  };
+  applyEffective(posture);
+
+  const syncDriver = postureSyncCallbacks.get(bot);
+  // A connected bridge owns live inputs, including when combat or a reflex
+  // must suppress sneak. Keep the fallback only for bots without that driver.
+  const standaloneSneak = posture === 'sneak' && !syncDriver;
+  const onTick = (): void => {
+    if (activeMovementPosture(bot) !== 'sneak') return;
+    if (typeof bot.setControlState !== 'function') return;
+    if (!bodyInWater(bot)) {
+      bot.setControlState('sprint', false);
+      bot.setControlState('sneak', true);
+    } else {
+      bot.setControlState('sneak', false);
+    }
+  };
+  if (standaloneSneak) {
+    onTick();
+    if (typeof bot.on === 'function') bot.on('physicsTick', onTick);
+  }
+  syncDriver?.();
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (standaloneSneak) {
+      if (typeof bot.off === 'function') bot.off('physicsTick', onTick);
+      else (bot as { removeListener?: (ev: string, fn: () => void) => void }).removeListener?.('physicsTick', onTick);
+    }
+    const idx = stack!.indexOf(entry);
+    if (idx >= 0) stack!.splice(idx, 1);
+    const next = activeMovementPosture(bot);
+    if (next) {
+      applyEffective(next);
+    } else {
+      stepPostures.delete(bot);
+      const m = bot.pathfinder?.movements;
+      if (m) {
+        if (entry.prevSprint !== undefined) m.allowSprinting = entry.prevSprint;
+        if (entry.prevParkour !== undefined) m.allowParkour = entry.prevParkour;
+      }
+    }
+    if (standaloneSneak && next !== 'sneak' && typeof bot.setControlState === 'function') {
+      bot.setControlState('sneak', false);
+    }
+    postureSyncCallbacks.get(bot)?.();
+  };
+}
 
 /**
  * 追敌和找生物只走现有通路。挖墙会让寻路器换上镐，竞技场等受保护区域还会原地空挖。
@@ -762,6 +860,7 @@ async function recenterBeforePath(bot: Bot, ctx: SkillContext): Promise<void> {
   const before = bot.entity.position.clone();
   await bot.lookAt(target.offset(0, 1.5, 0));
   try {
+    if (activeMovementPosture(bot) === 'sneak') bot.setControlState('sneak', true);
     bot.setControlState('forward', true);
     const until = Date.now() + 800;
     while (Date.now() < until && Math.hypot(bot.entity.position.x - target.x,

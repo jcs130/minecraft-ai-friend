@@ -51,8 +51,10 @@ import { assessScaffoldMaterials } from './scaffold-material.ts';
 import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
 import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
-import { diagnoseTargetSpace, probeBlockInfo } from './terrain.ts';
-import { walkOnlyPath } from './travel.ts';
+import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
+import { activeMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
+import { HOSTILE } from './melee.ts';
+import type { MovementPosture } from './policy.ts';
 import { installPartialBlockStartRepair } from './pathfinder-start.ts';
 import { installNavigationBoundaryGuard } from './navigation-boundary.ts';
 import { installLevelGapJumps } from './navigation-gap-jump.ts';
@@ -172,6 +174,11 @@ export interface BridgeOptions {
   movementCosts?: () => { placeCost: number; digCost: number };
   jumpMode?: () => import('./policy.ts').JumpMode;
   fallMode?: () => import('./navigation-fall.ts').FallMode;
+  posture?: () => MovementPosture;
+  avoidBlocks?: () => readonly string[];
+  avoidMobs?: () => readonly string[];
+  avoidMobRadius?: () => number;
+  sneakBlocked?: () => boolean;
   /** Protect player-built architectural blocks from automatic pathfinder breaking (default true). */
   protectBuiltBlocks?: () => boolean;
   /** Allow automatic 1x1 vertical pillaring in pathfinder (default false). */
@@ -281,18 +288,57 @@ interface ProbePath {
 const SPRINT_WET_TICKS = 40;
 
 const WATER_BLOCKS = new Set(['water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
+const MOB_AVOID_TAG = Symbol('policyMobAvoid');
+const MOB_AVOID_LOOKAHEAD = 16;
+const policyAvoidBlocksByMovements = new WeakMap<Movements, Set<number>>();
+const postureSyncByBot = new WeakMap<mineflayer.Bot, () => void>();
 
-/** 水面附近 isInWater 会逐 tick 变化；检测到水后禁用疾跑 40 tick（约两秒）。 */
-function suppressSprintNearWater(bot: mineflayer.Bot, movements: Movements): void {
+/** 水面附近与移动姿态控制：按 activeMovementPosture / mc_policy.posture 同步疾跑与蹲伏状态。 */
+function installMovementPostureDriver(
+  bot: mineflayer.Bot,
+  movements: Movements,
+  opts: Pick<BridgeOptions, 'posture' | 'sneakBlocked'>,
+): () => void {
   let wet = 0;
-  // isInWater 由 prismarine-physics 每 tick 写在实体上,prismarine-entity 的类型里没有
+  let heldSneak = false;
   const inWater = (): boolean => Boolean((bot.entity as unknown as { isInWater?: boolean }).isInWater);
-  bot.on('physicsTick', () => {
-    const feet = bot.blockAt(bot.entity.position);
+  const sync = (): void => {
+    if (!bot.entity) return;
+    const feet = typeof bot.blockAt === 'function' ? bot.blockAt(bot.entity.position) : null;
+    const soaked = inWater() || (feet !== null && WATER_BLOCKS.has(feet.name));
+    const effective = activeMovementPosture(bot) ?? opts.posture?.() ?? 'auto';
+    movements.allowSprinting = (effective === 'auto' || effective === 'sprint') && wet === 0;
+    if (effective === 'sneak' && !soaked && !bodyInWater(bot) && !opts.sneakBlocked?.()) {
+      if (typeof bot.setControlState === 'function') {
+        bot.setControlState('sprint', false);
+        bot.setControlState('sneak', true);
+        heldSneak = true;
+      }
+    } else if (heldSneak) {
+      if (typeof bot.setControlState === 'function') bot.setControlState('sneak', false);
+      heldSneak = false;
+    }
+  };
+  const onTick = (): void => {
+    if (!bot.entity) return;
+    const feet = typeof bot.blockAt === 'function' ? bot.blockAt(bot.entity.position) : null;
     const soaked = inWater() || (feet !== null && WATER_BLOCKS.has(feet.name));
     wet = soaked ? SPRINT_WET_TICKS : Math.max(0, wet - 1);
-    movements.allowSprinting = wet === 0;
-  });
+    sync();
+  };
+  bot.on('physicsTick', onTick);
+  postureSyncByBot.set(bot, sync);
+  const unregisterTravelSync = registerMovementPostureSync(bot, sync);
+  return () => {
+    unregisterTravelSync();
+    if (postureSyncByBot.get(bot) === sync) postureSyncByBot.delete(bot);
+    if (typeof bot.off === 'function') bot.off('physicsTick', onTick);
+    else (bot as { removeListener?: (ev: string, fn: () => void) => void }).removeListener?.('physicsTick', onTick);
+    if (heldSneak && typeof bot.setControlState === 'function') {
+      bot.setControlState('sneak', false);
+      heldSneak = false;
+    }
+  };
 }
 
 /** prismarine-viewer 只用到 mineflayer() 这一个入口 */
@@ -1142,7 +1188,7 @@ export class Bridge {
     this.liveMovements = movements;
     bot.pathfinder.setMovements(movements);
     bot.pathfinder.tickTimeout = 60;
-    suppressSprintNearWater(bot, movements);
+    this.bagFor(gen).register('movement-posture', installMovementPostureDriver(bot, movements, this.opts));
     this.bagFor(gen).register('passive-water-input', installTreadWater(bot, this.opts.antiDrown, this.opts.emergencyAscentActive));
     trackWindowProps(bot);
     this.installDigBackoff(bot);
@@ -1159,8 +1205,12 @@ export class Bridge {
     installNavigationFallCosts(bot, movements);
     // 原生高低差跑酷曾误跳门框；只恢复同高、完整支撑面之间的一格跨空。
     const jump = this.opts.jumpMode?.() ?? 'gap';
-    movements.allowParkour = jump !== 'off';
+    const effectivePosture = activeMovementPosture(bot) ?? this.opts.posture?.() ?? 'auto';
+    movements.allowParkour = effectivePosture === 'sneak' ? false : jump !== 'off';
     installLevelGapJumps(movements, jump === 'native' ? 'native' : 'gap');
+    if (effectivePosture === 'sneak' || effectivePosture === 'walk') {
+      movements.allowSprinting = false;
+    }
 
     /**
      * 水路代价:游一步记 1 + 3,往水里跳也受 maxDropDown 约束(上游默认不限高)。
@@ -1238,6 +1288,82 @@ export class Bridge {
       movements.placeCost = costs.placeCost;
       movements.digCost = costs.digCost;
     }
+
+    let prevAvoid = policyAvoidBlocksByMovements.get(movements);
+    if (prevAvoid) {
+      for (const id of prevAvoid) movements.blocksToAvoid.delete(id);
+      prevAvoid.clear();
+    }
+    const extraAvoidBlocks = this.opts.avoidBlocks?.() ?? [];
+    if (extraAvoidBlocks.length > 0) {
+      const byBlockName = bot.registry.blocksByName as Record<string, { id: number } | undefined>;
+      if (!prevAvoid) policyAvoidBlocksByMovements.set(movements, prevAvoid = new Set());
+      for (const raw of extraAvoidBlocks) {
+        const name = raw.trim().toLowerCase();
+        const id = name ? byBlockName[name]?.id : undefined;
+        if (id !== undefined && !movements.blocksToAvoid.has(id)) {
+          movements.blocksToAvoid.add(id);
+          prevAvoid.add(id);
+        }
+      }
+    }
+
+    const mvAny = movements as unknown as { exclusionAreasStep: Array<((block: { position?: { x: number; y: number; z: number } }) => number) & { [MOB_AVOID_TAG]?: boolean }> };
+    if (Array.isArray(mvAny.exclusionAreasStep)) {
+      mvAny.exclusionAreasStep = mvAny.exclusionAreasStep.filter(fn => fn[MOB_AVOID_TAG] !== true);
+    } else {
+      mvAny.exclusionAreasStep = [];
+    }
+    const rawAvoidMobs = this.opts.avoidMobs?.() ?? [];
+    const avoidMobRadius = this.opts.avoidMobRadius?.() ?? 0;
+    if (rawAvoidMobs.length > 0 && avoidMobRadius > 0) {
+      const wantedMobs = new Set(rawAvoidMobs.map(m => m.trim().toLowerCase()).filter(Boolean));
+      if (wantedMobs.size > 0) {
+        const avoidAllHostiles = wantedMobs.has('hostile');
+        const scanRangeSquared = (avoidMobRadius + MOB_AVOID_LOOKAHEAD) ** 2;
+        let cachedAt = -Infinity;
+        let threats: Array<{ x: number; y: number; z: number; curD: number }> = [];
+        const stepAvoidFn = ({ position }: { position?: { x: number; y: number; z: number } }): number => {
+          if (!position || !bot.entity?.position || typeof bot.world?.raycast !== 'function') return 0;
+          const now = Date.now();
+          if (now - cachedAt >= 50) {
+            cachedAt = now;
+            threats = [];
+            const me = bot.entity.position;
+            for (const ent of Object.values(bot.entities ?? {})) {
+              if (!ent || ent === bot.entity || ent.isValid === false || !ent.position) continue;
+              const name = (ent.name ?? '').toLowerCase();
+              if (!name) continue;
+              if (!wantedMobs.has(name) && !(avoidAllHostiles && HOSTILE.has(name))) continue;
+              const { x, y, z } = ent.position;
+              const horizontalDistance = (me.x - x) ** 2 + (me.z - z) ** 2;
+              if (horizontalDistance + (me.y - y) ** 2 > scanRangeSquared || !canSeeEntity(bot, ent)) continue;
+              threats.push({
+                x, y, z, curD: Math.sqrt(horizontalDistance),
+              });
+            }
+          }
+          let penalty = 0;
+          const bx = position.x + 0.5;
+          const bz = position.z + 0.5;
+          const yCap = Math.max(4, avoidMobRadius);
+          for (const threat of threats) {
+            if (Math.abs(position.y - threat.y) > yCap) continue;
+            const d = Math.hypot(bx - threat.x, bz - threat.z);
+            if (d >= avoidMobRadius) continue;
+            if (threat.curD < avoidMobRadius && d > threat.curD + 0.25) {
+              penalty = Math.max(penalty, Math.round(15 * (1 - d / avoidMobRadius)));
+            } else {
+              penalty = Math.max(penalty, Math.min(100, Math.round(80 * (1 - d / avoidMobRadius)) + 20));
+            }
+            if (penalty >= 100) return 100;
+          }
+          return penalty;
+        };
+        (stepAvoidFn as { [MOB_AVOID_TAG]?: boolean })[MOB_AVOID_TAG] = true;
+        mvAny.exclusionAreasStep.push(stepAvoidFn);
+      }
+    }
   }
 
   /**
@@ -1313,6 +1439,7 @@ export class Bridge {
     const bot = this._bot;
     if (!bot || !this.liveMovements || !(bot as { pathfinder?: unknown }).pathfinder) return;
     this.applyTuning(bot, this.liveMovements);
+    postureSyncByBot.get(bot)?.();
     bot.pathfinder.setMovements(this.liveMovements);
   }
 
