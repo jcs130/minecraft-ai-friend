@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.218
+
+- Include compact occupying block coordinates/names inline in `build` blocked receipts (`占格:...`).
+- Surface alternative furnace fuels in inventory and nearby furnace coordinates in `smelt` blocked receipts.
+- Tag `mc_observe` with `'snapshot'` so host handoff notes keep only the latest spatial snapshot.
+
 ## 0.5.7-rc.160-preview.217
 
 - Emit `flush` instead of `piggyback` on furnace and brewing stand estimated completion reminders (`furnaceTick()`).

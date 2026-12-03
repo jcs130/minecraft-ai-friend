@@ -1676,6 +1676,48 @@ export function pickSmeltInput(bot: Bot, item: string) {
  * 回执提供炉位、投入量、预计完成时间和取货方式；expectedDoneAt 到期由账本通知。
  * 未开窗炉子的槽位不持续同步，实际产物须取货时读取。
  */
+const COMMON_FURNACE_FUELS = new Set([
+  'coal_block', 'coal', 'charcoal', 'blaze_rod', 'lava_bucket', 'dried_kelp_block', 'stick',
+]);
+
+function isFurnaceFuelName(name: string): boolean {
+  return COMMON_FURNACE_FUELS.has(name)
+    || name.endsWith('_planks') || name.endsWith('_log') || name.endsWith('_wood');
+}
+
+function availableFuelHints(bot: Bot, excludeName: string): string {
+  const counts = new Map<string, number>();
+  for (const item of bot.inventory.items()) {
+    if (item.name === excludeName || !isFurnaceFuelName(item.name)) continue;
+    counts.set(item.name, (counts.get(item.name) ?? 0) + item.count);
+  }
+  const alts = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([name, count]) => `${zhName(name)}(${name})×${count}`);
+  return alts.length > 0 ? `；包里另有可用燃料:${alts.join('、')}` : '';
+}
+
+function nearbyFurnaceHints(bot: Bot, ctx: SkillContext, skipKey?: string): string {
+  const seen = new Set<string>(skipKey ? [skipKey] : []);
+  const coords: string[] = [];
+  const push = (x: number, y: number, z: number) => {
+    const key = `${x},${y},${z}`;
+    if (seen.has(key) || coords.length >= 3) return;
+    seen.add(key);
+    coords.push(cellText({ x, y, z }));
+  };
+  for (const p of bot.findBlocks?.({ matching: (b) => Boolean(b && FURNACE_KINDS.has(b.name)), maxDistance: 16, count: 4 }) ?? []) {
+    push(p.x, p.y, p.z);
+  }
+  const pos = bot.entity?.position;
+  for (const r of ctx.chests?.loadedFurnaces(dimensionOf(bot)) ?? []) {
+    if (pos && Math.hypot(r.x + 0.5 - pos.x, r.y - pos.y, r.z + 0.5 - pos.z) > 16) continue;
+    push(r.x, r.y, r.z);
+  }
+  return coords.length > 0 ? `；附近炉子:${coords.join('、')}` : '；附近16格未见炉子,可省略at自动找/放';
+}
+
 export async function skillSmelt(
   bot: Bot,
   item: string,
@@ -1694,7 +1736,7 @@ export async function skillSmelt(
   const fuelItem = bot.inventory.items()
     .filter((i) => i.name !== input.name && matchMaterialName(bot.registry, fuelName, i.name))
     .sort((a, b) => b.count - a.count)[0];
-  if (!fuelItem) throw new SkillBlocked(`包里没有${zhName(fuelName)}`);
+  if (!fuelItem) throw new SkillBlocked(`包里没有${zhName(fuelName)}${availableFuelHints(bot, input.name)}`);
   const want = Math.min(count, invCount(bot, (n) => n === input.name));
   // 燃料多塞不亏:没烧掉的那部分收尾时 takeFuel 拿得回来,所以不必算每样烧几秒
   const fuelUse = Math.min(invCount(bot, (n) => n === fuelItem.name), 64);
@@ -1707,7 +1749,7 @@ export async function skillSmelt(
     const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
     if (!block || !FURNACE_KINDS.has(block.name)) {
       throw new SkillBlocked(
-        `(${cell.x}, ${cell.y}, ${cell.z}) 那一格是${block ? zhName(block.name) : '没加载的区块'},不是炉子`,
+        `(${cell.x}, ${cell.y}, ${cell.z}) 那一格是${block ? zhName(block.name) : '没加载的区块'},不是炉子${nearbyFurnaceHints(bot, ctx, cellKeyOf(cell))}`,
       );
     }
     at = {
