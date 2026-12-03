@@ -40,7 +40,7 @@ final class DungeonAdvice {
         if(Set.of("abandon","cancel","quit").contains(action))throw new Usage("副本退出用 leave，不是放弃任务；留在原地，不自动回城。返城用 /mycli cast home，成功耗6魔力","/mycli dungeon leave");
         if(!Set.of("list","info","travel","enter","exit","start","join","status","resume","rejoin","leave","claim","menu","choose").contains(action))throw new IllegalArgumentException("未知动作；用 dungeon --help 分页查看");
         int size=words.size();
-        boolean valid=switch(action){case "list","resume","leave"->size==2;case "info","travel","enter","exit","join","choose"->size==3;case "rejoin"->size==4;case "start"->size==3||size==4;default->size==2||size==3;};
+        boolean valid=switch(action){case "list","resume","leave"->size==2;case "info","travel","enter","exit","choose"->size==3;case "join"->size==3||size==5;case "rejoin"->size==4;case "start"->size==3||size==4;default->size==2||size==3;};
         if(!valid){
             if(action.equals("leave"))throw new Usage("leave 不带地点ID，只退出本人当前场次并留在原地；回城另用 /mycli cast home，成功耗6魔力","/mycli dungeon leave");
             throw new IllegalArgumentException("参数数量不符；先查该动作的 --help");
@@ -51,6 +51,9 @@ final class DungeonAdvice {
         } else if(size>=3&&!words.get(2).matches("[a-z0-9_]{1,32}"))throw new IllegalArgumentException("地点ID需从 dungeon list 选择");
         if(action.equals("rejoin")&&!words.get(3).matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
             throw new Usage("从本人当前场次复制回场命令","/mycli dungeon status "+words.get(2)+" --json");
+        if(action.equals("join")&&size==5&&(confirmation!=null||
+                words.subList(3,5).stream().anyMatch(word->!word.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))))
+            throw new IllegalArgumentException("加入同伴原场次需要当前场次和同伴的完整 UUID");
         if(action.equals("start")&&size==4&&!Set.of("normal","adventure","apocalypse").contains(words.get(3)))throw new IllegalArgumentException("难度为normal、adventure、apocalypse");
         if(seenPage&&!action.equals("list"))throw new IllegalArgumentException("--page只用于地点列表");
         if(confirmation!=null&&!Set.of("enter","start","join").contains(action))throw new IllegalArgumentException("--confirm 只用于 enter、start 或 join");

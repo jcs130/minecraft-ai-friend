@@ -33,6 +33,15 @@ def label(value, limit=80):
     return value if isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() else None
 
 
+def canonical_uuid(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return value if str(UUID(value)) == value else None
+    except ValueError:
+        return None
+
+
 def mentions_activity(name: str, speech: str) -> bool:
     short = name.partition("·")[0].removeprefix("原版").removeprefix("模组")
     return name in speech or (len(short) >= 4 and short in speech)
@@ -87,15 +96,16 @@ class CompanionAdventure:
             landmarks = {}
         self.catalogue = {"sites": mapping(sites.get("sites")), "season": season, "tasks": tasks, "landmarks": landmarks}
 
-    async def view(self, *, audience, dimension, recent_speech, position=None):
+    async def view(self, *, audience, dimension, recent_speech, position=None, expedition_partner=None, actor_id=None):
         if time.monotonic() >= self.next_refresh:
             await asyncio.to_thread(self._refresh)
             self.next_refresh = time.monotonic() + 20
-        return self._project(audience, dimension, recent_speech, position, int(time.time() * 1000))
+        return self._project(audience, dimension, recent_speech, position, int(time.time() * 1000), expedition_partner, actor_id)
 
-    def _project(self, audience, dimension, recent_speech, position, now):
+    def _project(self, audience, dimension, recent_speech, position, now, expedition_partner=None, actor_id=None):
         state = self.state
         owner = self.owner if audience != "public" else None
+        partner = (canonical_uuid(expedition_partner) or owner) if owner else None
         fresh = self.saved_at is not None and 0 <= now - self.saved_at <= MAX_CHECKPOINT_AGE_MS
         snapshot_status = "checkpoint" if fresh else "stale" if self.saved_at else "unavailable"
         result: dict[str, Any] = {
@@ -132,10 +142,18 @@ class CompanionAdventure:
                     "status": status if fresh else "unconfirmed", "readCommand": f"/mycli dungeon info {site_id}",
                     "hint": label(data.get("hint"), 128)}
             dungeons.append(site)
-            if owner and owner in rows(run.get("party")):
-                active.append(site | {"room": min(len(rooms), unsigned(run.get("stage")) + 1),
-                                      "phase": label(run.get("phase"), 24),
-                                      "readCommand": f"/mycli dungeon status {site_id}"})
+            party_ids = rows(run.get("party"))
+            run_id = canonical_uuid(run.get("id"))
+            if partner and partner in party_ids and (partner == owner or run_id):
+                phase = label(run.get("phase"), 24)
+                party = site | {"room": min(len(rooms), unsigned(run.get("stage")) + 1), "phase": phase,
+                                "readCommand": f"/mycli dungeon status {site_id}"}
+                if fresh and run_id and partner == expedition_partner:
+                    if actor_id in party_ids:
+                        party["sameRunAtCheckpoint"] = True
+                    elif status == "active" and phase in {"muster", "moving", "fighting"}:
+                        party["join"] = {"siteId": site_id, "runId": run_id, "targetUuid": partner}
+                active.append(party)
 
         landmarks = self._landmarks(dimension, recent_speech, position)
         result.update(trial=tower, dungeons=dungeons[:16], activeWithPartner=active, choices=[])

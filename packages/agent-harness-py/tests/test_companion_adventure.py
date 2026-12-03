@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import UUID
 
 import httpx
+import pytest
 import yaml
 from simbody import SimBody
 from test_npc_native_continuity import maid_context
@@ -12,8 +13,8 @@ from test_server_npc import role
 
 from agent_mc_harness.companion_adventure import CompanionAdventure
 from agent_mc_harness.journal import ActionJournal
-from agent_mc_harness.models import ActionSupport, BodyEvent
-from agent_mc_harness.npc import DIALOGUE_GOAL, IDLE_GOAL, ModelClient, NpcHost, NpcPlanner
+from agent_mc_harness.models import ActionSupport, BodyEvent, NativeAction
+from agent_mc_harness.npc import DIALOGUE_GOAL, IDLE_GOAL, ModelClient, NpcHost, NpcPlanner, reviewed_steps
 from agent_mc_harness.npc_service import adventure_source
 from agent_mc_harness.runtime import Intent
 
@@ -259,6 +260,56 @@ def test_resident_check_in_uses_same_adviser_with_public_facts_for_non_owner_lea
             await host._plan(intent, context.model_copy(deep=True))
             assert seen[-1] is None
         finally:
+            journal.close()
+
+    asyncio.run(run())
+
+
+def test_registered_expedition_leader_supplies_only_the_matching_existing_run(tmp_path):
+    async def run():
+        actor, context = guarded()
+        actor.allowed_tools.append("body:native:join_dungeon")
+        context.capabilities.native_actions.append(NativeAction(name="join_dungeon"))
+        body_id = str(actor.body_id)
+        context.snapshot.raw["resident"] = {"loaded": True, "expedition": {"leaderId": OTHER}}
+        run_id = "00000000-0000-4000-8000-000000000003"
+        saved = {"id": run_id, "stage": 1, "party": [OTHER], "phase": "moving"}
+        adviser = source(tmp_path, **{"site-dungeons": {"runs": {"ready": saved}}})
+        matching = {"siteId": "ready", "runId": run_id, "targetUuid": OTHER}
+        joined = {"tool": "body:native:join_dungeon", "args": matching}
+        seen = []
+
+        async def planner(_intent, facts):
+            seen.append(facts)
+            return []
+
+        journal = ActionJournal(tmp_path / "actions.sqlite3")
+        host = NpcHost(actor, SimBody(), planner, None, journal, companion_adventure=adviser)
+        try:
+            for speaker in [str(OWNER), OTHER]:
+                event = BodyEvent(kind="dialogue", body_kind="maid", body_id=body_id, text="结衣，来正在打的那场。", data={
+                    "eventId": "trip-invite", "recipientId": body_id, "maidId": body_id, "speakerId": speaker,
+                    "deliveryScope": "addressed", "serverAttributed": True,
+                })
+                host.pending_dialogue = {"trip-invite": event}
+                await host._plan(Intent(id="join", agent=actor.id, goal=DIALOGUE_GOAL, source_events=["trip-invite"]),
+                                 context.model_copy(deep=True))
+            facts = seen[-1]
+            assert facts.companion_adventure["activeWithPartner"][0]["join"] == matching
+            assert "partnerProgress" not in facts.companion_adventure
+            assert reviewed_steps(actor, facts, [joined])[0].args == matching
+            with pytest.raises(ValueError, match="exact_observed"):
+                reviewed_steps(actor, facts, [joined | {"args": matching | {"runId": OTHER}}])
+            adviser.state["site-dungeons"]["runs"]["ready"]["party"].append(body_id)
+            both = await adviser.view(audience="nearby_partner", dimension="minecraft:overworld", recent_speech=[],
+                                      expedition_partner=OTHER, actor_id=body_id)
+            assert both["activeWithPartner"][0]["sameRunAtCheckpoint"] is True
+            assert "join" not in both["activeWithPartner"][0]
+            public = await adviser.view(audience="public", dimension="minecraft:overworld", recent_speech=[],
+                                        expedition_partner=OTHER, actor_id=body_id)
+            assert not public["activeWithPartner"] and run_id not in json.dumps(public)
+        finally:
+            host.unsubscribe()
             journal.close()
 
     asyncio.run(run())

@@ -199,6 +199,23 @@ final class NativeMaidBodyActions {
                 return reply(false,control.finish(id,request,"unknown",evidence),"inventory_transfer_unverified");
             }
         }
+        if (action.equals("join_dungeon")) {
+            if (!local.qdj.maids.brain.ResidentBodyAccess.external(id)) return blocked(owner,id,input,"resident_account_required");
+            control.reserve(owner,id,request,input);
+            try {
+                var result=dungeonReceipt(id,request,input,true);
+                var status=result.get("status").getAsString();
+                boolean ok=Set.of("running","completed").contains(status);
+                return reply(ok,result,ok?null:result.getAsJsonObject("observation").get("reason").getAsString());
+            } catch (ClassNotFoundException|NoSuchMethodException unavailable) {
+                var evidence=new JsonObject();evidence.addProperty("reason","exact_dungeon_join_unavailable");
+                evidence.addProperty("effectsApplied",false);
+                return reply(false,control.finish(id,request,"rejected",evidence),"exact_dungeon_join_unavailable");
+            } catch (Exception uncertain) {
+                var evidence=new JsonObject();evidence.addProperty("reason","dungeon_join_unverified_query_original");
+                return reply(false,control.finish(id,request,"unknown",evidence),"dungeon_join_unverified_query_original");
+            }
+        }
         // The delegated native brain keeps its original history. External physical writes
         // must wait for that turn, then fence all older callbacks before touching the body.
         boolean resumeCompanion=companions.contains(id)&&Set.of("cast","equip","schedule","pickup","dismount").contains(action);
@@ -486,6 +503,44 @@ final class NativeMaidBodyActions {
         }
         return control.finish(id,request,status,evidence);
     }
+    private JsonObject dungeonReceipt(UUID id,String request,JsonObject args,boolean submit)throws Exception {
+        String site=MaidBodyControl.string(args,"siteId");
+        UUID run=MaidBodyControl.uuid(args,"runId"),partner=MaidBodyControl.uuid(args,"targetUuid");
+        UUID key=UUID.nameUUIDFromBytes(("unified-join-dungeon:"+id+":"+request).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var plugin=Bukkit.getPluginManager().getPlugin("AgentFriend");
+        if(plugin==null||!plugin.isEnabled())throw new ClassNotFoundException("AgentFriend");
+        var service=plugin.getClass().getClassLoader().loadClass("org.afuhome.agentfriend.ResidentCli");
+        String raw=(String)(submit
+            ?service.getMethod("joinDungeon",UUID.class,UUID.class,String.class,UUID.class,UUID.class).invoke(null,id,key,site,run,partner)
+            :service.getMethod("query",UUID.class,UUID.class).invoke(null,id,key));
+        var result=JsonParser.parseString(raw).getAsJsonObject();
+        var evidence=new JsonObject();evidence.addProperty("serviceRequestId",key.toString());
+        evidence.addProperty("reason","dungeon_join_unverified_query_original");
+        var row=result.getAsJsonObject("serviceReceipt");
+        String status=result.get("status").getAsString();
+        String state=status.equals("accepted")?"running":"unknown";
+        if(row!=null&&same(row,"activityType","site_dungeon")&&same(row,"action","join")&&same(row,"id",site)
+                &&same(row,"run",run.toString())&&same(row,"actorUuid",id.toString())&&same(row,"partnerUuid",partner.toString())){
+            evidence.add("dungeonReceipt",row);
+            if(status.equals("completed")&&yes(row,"success")&&yes(row,"participant")&&yes(row,"partnerPresent")){
+                evidence.addProperty("reason","joined_original_dungeon");
+                evidence.addProperty("goalCompleted",true);
+                evidence.addProperty("effectsApplied",yes(row,"changed"));
+                state="completed";
+            }else if(status.equals("blocked")&&row.has("success")&&!yes(row,"success")&&row.has("changed")&&!yes(row,"changed")){
+                evidence.addProperty("reason",row.get("reason").getAsString());
+                evidence.addProperty("effectsApplied",false);
+                state="rejected";
+            }
+        }
+        return control.finish(id,request,state,evidence);
+    }
+    private static boolean same(JsonObject row,String key,String expected) {
+        return row.has(key)&&row.get(key).isJsonPrimitive()&&expected.equals(row.get(key).getAsString());
+    }
+    private static boolean yes(JsonObject row,String key) {
+        return row.has(key)&&row.get(key).isJsonPrimitive()&&row.getAsJsonPrimitive(key).isBoolean()&&row.get(key).getAsBoolean();
+    }
     JsonObject receipt(UUID owner,UUID id,String request)throws Exception {
         var value=control.read(id,request);
         if(value==null){value=plugin.nativeLegacyReceipt(owner,id,request);if(value==null)throw new CompatibilityException("receipt_missing","Query the original namespace; never replay");
@@ -494,6 +549,10 @@ final class NativeMaidBodyActions {
         if(MaidBodyControl.BAG_ACTIONS.contains(value.get("action").getAsString())&&Set.of("accepted","unknown").contains(value.get("status").getAsString())){
             var input=JsonParser.parseString(value.get("arguments").getAsString()).getAsJsonObject();
             return bagReceipt(id,request,input,false);
+        }
+        if(value.get("action").getAsString().equals("join_dungeon")&&Set.of("accepted","running","unknown").contains(value.get("status").getAsString())){
+            var input=JsonParser.parseString(value.get("arguments").getAsString()).getAsJsonObject();
+            return dungeonReceipt(id,request,input,false);
         }
         if("cast".equals(value.get("action").getAsString())&&Set.of("accepted","running","unknown").contains(value.get("status").getAsString())&&local.qdj.maids.brain.ResidentBodyAccess.external(id)){
             var original=JsonParser.parseString(local.qdj.maids.brain.ResidentBodyAccess.castReceipt(id,request)).getAsJsonObject();

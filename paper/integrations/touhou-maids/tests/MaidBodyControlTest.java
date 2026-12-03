@@ -87,6 +87,15 @@ public final class MaidBodyControlTest {
         fault("INVALID_y",()->MaidBodyControl.validateShape(json("{\"action\":\"walk\",\"requestId\":\"x\",\"x\":1,\"z\":2}")));
         fault("UNEXPECTED_FIELD",()->MaidBodyControl.validateShape(json("{\"action\":\"brain\",\"choice\":\"native\"}")));
         check(schema.getAsJsonArray("oneOf").size()==names.size(),"per-action required fields and accepted fields share the runtime contract");
+        var join = json("{\"action\":\"join_dungeon\",\"requestId\":\"join-1\",\"siteId\":\"aincrad_01\",\"targetUuid\":\""+FIRST+"\"}");
+        fault("INVALID_runId",()->MaidBodyControl.validateShape(join));
+        join.addProperty("runId",SECOND.toString());
+        MaidBodyControl.validateShape(join);
+        check(control.reserve(OWNER,MAID,"join-1",join)==null,"original dungeon admission is recorded before dispatch");
+        check(!control.finish(MAID,"join-1","running",json("{\"goalCompleted\":true}")).get("goalCompleted").getAsBoolean(),"pending dungeon admission is not the same as joining");
+        check(control.finish(MAID,"join-1","completed",json("{\"goalCompleted\":true}")).get("goalCompleted").getAsBoolean(),"verified same-run admission reaches the external terminal receipt");
+        join.addProperty("runId",FIRST.toString());
+        fault("REQUEST_CONFLICT",()->control.reserve(OWNER,MAID,"join-1",join));
         check(MaidBodyControl.WRITES.contains("dismount"),"a seated body advertises an explicit dismount action");
         MaidBodyControl.validateShape(json("{\"action\":\"dismount\",\"requestId\":\"dismount-1\"}"));
         fault("UNEXPECTED_FIELD",()->MaidBodyControl.validateShape(json("{\"action\":\"dismount\",\"requestId\":\"dismount-1\",\"enabled\":true}")));
