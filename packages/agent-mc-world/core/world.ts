@@ -7132,7 +7132,7 @@ export class MinecraftWorld implements World {
       {trigger:need.urgency==='critical'||need.urgency==='starving'?'flush':'debounce',meta:{nutritionNeed:need}});
   }
   /**
-   * expectedDoneAt 到期后推送估计完成事件，不单独唤醒。
+   * expectedDoneAt 到期后推送估计完成事件并通过 flush 唤醒宿主。
    * 服务端不持续同步未打开的炉子槽位，实际结果需取货时核验。
    */
   protected furnaceTick(): void {
@@ -7150,7 +7150,7 @@ export class MinecraftWorld implements World {
           `${brewing ? '台' : '炉'}里实际有什么以取出来的为准。` +
           `取货:{"skill":"take","at":[${rec.x},${rec.y},${rec.z}],"all":true}`,
         false,
-        { trigger: 'piggyback' },
+        { trigger: 'flush' },
       );
     }
   }

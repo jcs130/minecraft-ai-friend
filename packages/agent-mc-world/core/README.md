@@ -744,7 +744,7 @@ collect 认名字分三层：整名、类别名（`log` → 各树种原木）�
 `use` 开炉后的槽位回执附带 `smelt` 下料与 `take` 取货入口，并使用实际炉位。手持材料右键炉子不会写入输入槽或燃料槽；装料完成也不证明正在烧炼，炉火、进度和输出各自回读。
 
 - 回执报告炉子坐标、放入物品、预计耗时及取货调用 `{"skill":"take","at":[x,y,z],"all":true}`。估时按熔炉每件 200 tick（10 秒），烟熏炉/高炉减半；远离约 160 格、区块停止模拟后可能停烧。
-- 下料时将 input/fuel/output 三槽与 `expectedDoneAt` 写入账本；到期由 `worldTick` 推 piggyback 事件。耗时是估计，槽位真值只在开窗时读取。
+- 下料时将 input/fuel/output 三槽与 `expectedDoneAt` 写入账本；到期由 `worldTick` 推 flush 事件。耗时是估计，槽位真值只在开窗时读取。
 - 开窗期间被中断，也先记录槽位再关窗；自保抢占回执点名账上仍有料或成品的炉子。
 - `fuel` 必填，由 agent 指定；未消耗燃料可在取货时收回。`input` 接受类别名，例如 log 可匹配背包中任意树种原木。配方不被服务端接受时输出槽仍为空。
 - 燃料操作后短暂等回读；燃料槽仍空且炉火未起时，报告未确认的指定燃料、保留本次原料，不继续下料。槽位延迟更新或已有炉火时按实际读数继续；服务端接受的自定义燃料同样可用。下料后燃料回滚也分别报告指定燃料与已留炉原料。
@@ -962,7 +962,7 @@ World 真的做完了 `GOAL_STALE_TASKS`（3）件活——三条都成立才发
 容器账本由 `chests.ts` 管理，保存到 `<dataDir>/minecraft-chests.json`，按方块坐标记录：
 
 - 箱子族记录 `stow`、`take`、`use` 开窗时最后看见的内容；近处快照标明库存或尚未打开。
-- 炉子族记录 input/fuel/output 三槽及估计的 `expectedDoneAt`，到期推 piggyback 事件，读数也进入近处快照。
+- 炉子族记录 input/fuel/output 三槽及估计的 `expectedDoneAt`，到期推 flush 事件，读数也进入近处快照。
 - `ensureStation` 放下的工作台/炉子记录坐标与放置时刻；几何 dryRun 覆盖账本落点时只提示，不阻断。方块被挖掉后销账。
 - 实际挖掘时：寻路器以 `blocksCantBreak` 保护容器与工作站；`excavate` 跳过账本容器并报告；`tunnel` 遇账本有料容器时停止并列账上内容。需拆除时先 `take` 掏空，再 `collect` 点名采集，采掉后销账。
 
