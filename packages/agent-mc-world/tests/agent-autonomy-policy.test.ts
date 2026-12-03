@@ -689,7 +689,12 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
         supportFeature: (name: string) => h.bot.registry.supportFeature(name),
       });
       Object.assign(bot.game, { minY: -64, height: 384 });
-      Object.assign(bot.world, { getBlockStateId: (at: Vec3) => h.bot.blockAt(at).stateId, getColumn: () => ({}) });
+      const raycast = vi.fn<Bot['world']['raycast']>(() => null);
+      Object.assign(bot.world, {
+        getBlockStateId: (at: Vec3) => h.bot.blockAt(at).stateId,
+        getColumn: () => ({}),
+        raycast,
+      });
       pathfinderPkg.pathfinder(bot);
       installPathfinderPerf();
       installPartialBlockStartRepair(bot);
@@ -760,6 +765,20 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
       expect(wardenPath.length).toBeGreaterThan(0);
       const minWardenDist = Math.min(...wardenPath.map(p => Math.hypot(p.x - 4.5, p.z - 0.5)));
       expect(minWardenDist).toBeGreaterThanOrEqual(3.5);
+
+      const wardenCell = h.bot.blockAt(new Vec3(4, 64, 0));
+      const exclusionCost = m2.exclusionAreasStep.at(-1)!;
+      expect(exclusionCost(wardenCell)).toBeGreaterThan(0);
+      h.set(2, 65, 0, 'stone');
+      raycast.mockReturnValue(h.bot.blockAt(new Vec3(2, 65, 0)));
+      vi.setSystemTime(Date.now() + 51);
+      expect(exclusionCost(wardenCell)).toBe(0);
+
+      bot.entities[77]!.position = new Vec3(45.5, 64, 0.5);
+      raycast.mockClear();
+      vi.setSystemTime(Date.now() + 51);
+      expect(exclusionCost(h.bot.blockAt(new Vec3(45, 64, 0)))).toBe(0);
+      expect(raycast).not.toHaveBeenCalled();
     } finally {
       h.close();
     }

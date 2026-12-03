@@ -94,7 +94,7 @@ export interface PolicySettings {
   posture: MovementPosture;
   /** 寻路额外避开的方块 ID 列表（如 sculk_sensor、sculk_shrieker）。 */
   avoidBlocks: string[];
-  /** 寻路避让的实体 ID 列表（支持 "hostile" 匹配所有敌对生物）。 */
+  /** 寻路避让的可见实体 ID 列表（支持 "hostile" 匹配所有敌对生物）。 */
   avoidMobs: string[];
   /** 寻路实体避让半径（0..24 格，默认 6）。 */
   avoidMobRadius: number;
@@ -351,8 +351,8 @@ const POLICY_FIELDS: readonly PolicyField[] = [
     '寻路额外避开的方块英文 ID（如 ["sculk_sensor","sculk_shrieker"]）；[] = 不额外避开',
     'avoidBlocks ["sculk_sensor",...]   寻路尽量绕开的方块 ID 列表。'),
   listField('avoidMobs',
-    '寻路避让的实体英文 ID（支持 "hostile" 匹配所有敌对生物）；[] = 不按半径避让',
-    'avoidMobs ["warden",...] | ["hostile"] 寻路按 avoidMobRadius 半径避让这些生物。'),
+    '寻路避让的可见实体英文 ID（支持 "hostile" 匹配所有敌对生物）；[] = 不按半径避让',
+    'avoidMobs ["warden",...] | ["hostile"] 寻路按 avoidMobRadius 半径避让这些可见生物。'),
   intRangeField('avoidMobRadius', 0, 24,
     '寻路实体避让半径（0..24 格，默认 6；avoidMobs 非空时生效）',
     'avoidMobRadius 0..24               寻路避让实体的半径（格，默认 6）。'),

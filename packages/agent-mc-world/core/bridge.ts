@@ -51,7 +51,7 @@ import { assessScaffoldMaterials } from './scaffold-material.ts';
 import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
 import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
-import { diagnoseTargetSpace, probeBlockInfo, bodyInWater } from './terrain.ts';
+import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
 import { activeMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
@@ -289,6 +289,7 @@ const SPRINT_WET_TICKS = 40;
 
 const WATER_BLOCKS = new Set(['water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
 const MOB_AVOID_TAG = Symbol('policyMobAvoid');
+const MOB_AVOID_LOOKAHEAD = 16;
 const policyAvoidBlocksByMovements = new WeakMap<Movements, Set<number>>();
 const postureSyncByBot = new WeakMap<mineflayer.Bot, () => void>();
 
@@ -1319,10 +1320,11 @@ export class Bridge {
       const wantedMobs = new Set(rawAvoidMobs.map(m => m.trim().toLowerCase()).filter(Boolean));
       if (wantedMobs.size > 0) {
         const avoidAllHostiles = wantedMobs.has('hostile');
-        let cachedAt = 0;
+        const scanRangeSquared = (avoidMobRadius + MOB_AVOID_LOOKAHEAD) ** 2;
+        let cachedAt = -Infinity;
         let threats: Array<{ x: number; y: number; z: number; curD: number }> = [];
         const stepAvoidFn = ({ position }: { position?: { x: number; y: number; z: number } }): number => {
-          if (!position || !bot.entity?.position) return 0;
+          if (!position || !bot.entity?.position || typeof bot.world?.raycast !== 'function') return 0;
           const now = Date.now();
           if (now - cachedAt >= 50) {
             cachedAt = now;
@@ -1333,11 +1335,11 @@ export class Bridge {
               const name = (ent.name ?? '').toLowerCase();
               if (!name) continue;
               if (!wantedMobs.has(name) && !(avoidAllHostiles && HOSTILE.has(name))) continue;
+              const { x, y, z } = ent.position;
+              const horizontalDistance = (me.x - x) ** 2 + (me.z - z) ** 2;
+              if (horizontalDistance + (me.y - y) ** 2 > scanRangeSquared || !canSeeEntity(bot, ent)) continue;
               threats.push({
-                x: ent.position.x,
-                y: ent.position.y,
-                z: ent.position.z,
-                curD: Math.hypot(me.x - ent.position.x, me.z - ent.position.z),
+                x, y, z, curD: Math.sqrt(horizontalDistance),
               });
             }
           }
