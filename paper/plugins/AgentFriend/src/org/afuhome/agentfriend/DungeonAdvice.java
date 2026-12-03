@@ -160,6 +160,11 @@ final class DungeonAdvice {
             step.put("world",facts.get("world"));step.put("bounds",facts.get("combatBounds"));
             action="沿通道走进当前房间的可站立区域。到达房间范围即可，无需踩到中心方块。";
             if(!yes(facts,"sameWorld"))action="先通过正常维度通道返回 "+text(facts,"world")+"。"+action;
+            if (yes(facts,"sameWorld") && yes(facts,"atSite") && facts.get("waypoint") instanceof List<?> waypoint) {
+                step.put("runId", facts.get("runId"));
+                step.put("waypoint", waypoint);
+                action="先沿廊道走到路点 "+waypoint+"，到达后刷新原场次状态再走下一段。";
+            }
             if(!text(facts,"routeHint").isBlank())action+=" 路线："+text(facts,"routeHint");
         }else if(phase.equals("fighting")) {
             kind="defeat_enemies";

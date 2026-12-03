@@ -7,7 +7,7 @@ import { installRecipePacketBypass } from '../../../ops/mineflayer-client-compat
 
 const stage = process.env.LOST_BEACON_STAGE;
 const phase = process.env.QA_PHASE;
-assert(stage && ['seed', 'camp', 'resume', 'settle', 'vault', 'legacy'].includes(phase));
+assert(stage && ['seed', 'camp', 'resume', 'settle', 'vault', 'legacy', 'route'].includes(phase));
 assert.equal(await readFile(stage + '/.lost-beacon-qa', 'utf8'), 'SYNTHETIC_LOST_BEACON_ONLY');
 const props = (await readFile(stage + '/server.properties', 'utf8')).split(/\r?\n/);
 for (const line of ['server-ip=127.0.0.1','server-port=26471','rcon.port=26472']) assert(props.includes(line));
@@ -40,12 +40,14 @@ async function until(read, timeout, description) {
 }
 
 async function capture(bot, request, prefix) {
+  const prefixes = [prefix].flat();
   await delay(Math.max(0, (bot.lastCommandAt ?? 0) + 1250 - Date.now()));
   const start = bot.lines.length;
   bot.lastCommandAt = Date.now();
   bot.chat(request);
-  const line = await until(() => bot.lines.slice(start).find(l => l.startsWith(prefix)), 8000, request);
-  return JSON.parse(line.slice(prefix.length));
+  const line = await until(() => bot.lines.slice(start).find(l => prefixes.some(p => l.startsWith(p))), 8000, request)
+    .catch(error => { throw new Error(error.message + ' · ' + bot.lines.slice(start, start + 5).join(' | ')); });
+  return JSON.parse(line.slice(prefixes.find(p => line.startsWith(p)).length));
 }
 
 const state = bot => capture(bot, STATUS, STATE);
@@ -104,6 +106,27 @@ async function walk(bot, [x, y, z], radius = 1) {
   check('walk without digging ' + [x,y,z].join(','), distance < radius + 2);
 }
 
+async function followWaypoints(bot, run) {
+  const seen = new Set();
+  for (let i = 0; i < 30; i++) {
+    const current = await state(bot);
+    assert.equal(current.run, run);
+    if (current.insideCombatArea) return seen.size;
+    const step = current.nextStep;
+    assert.equal(step.kind, 'reach_room');
+    assert.equal(step.runId, run);
+    const point = step.waypoint;
+    assert(Array.isArray(point) && point.length === 3, 'server returns a walkable next point');
+    const key = point.join(',');
+    assert(!seen.has(key), 'next waypoint progresses after genuine movement');
+    seen.add(key);
+    await walk(bot, point, 0);
+    const { x, z } = bot.entity.position;
+    assert(x >= 752 && x <= 880 && z >= -1234 && z <= -1094, 'body stays in the chapter area');
+  }
+  assert.fail('route did not reach the current room');
+}
+
 async function choice(bot, id, expected = true) {
   const current = await state(bot);
   const offered = current.chapter?.options.find(choice => choice.id === id);
@@ -123,7 +146,7 @@ async function onMenu(bot, slot, item) {
 }
 
 async function prepare(bot) {
-  const profile = () => capture(bot, '/mycli profession status --json', 'MC_RPG ');
+  const profile = () => capture(bot, '/mycli profession status --json', ['MC_RPG ', 'MC_PROFESSION ']);
   const ready = await until(async () => {
     const value = await profile();
     return typeof value.class === 'string' && value;
@@ -145,7 +168,21 @@ async function begin(bot) {
 
 try {
   const host = await connect('BeaconHostQA');
-  if (phase === 'seed') {
+  if (phase === 'route') {
+    await prepare(host);
+    await place(host, [856,69,-1144]);
+    const intro = await begin(host);
+    await choice(host, 'scout');
+    check('ordinary client follows published points into the scout room', await followWaypoints(host, intro.run) >= 5);
+    await walk(host, [804,69,-1210]);
+    await choice(host, 'survey_west');
+    await walk(host, [812,69,-1210]);
+    await choice(host, 'survey_east');
+    check('same run follows the west corridor into the rescue room', await followWaypoints(host, intro.run) >= 5);
+    const result = await state(host);
+    check('the original scouting checkpoint and actual marks are retained', result.run === intro.run
+      && result.chapter.node === 'rescue' && result.chapter.surveyMarks === 2 && result.insideCombatArea);
+  } else if (phase === 'seed') {
     await prepare(host);
     await place(host, [856,69,-1144]);
     const intro = await begin(host);

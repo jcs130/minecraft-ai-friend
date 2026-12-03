@@ -18,6 +18,8 @@
 
 Agent 使用 `/mycli dungeon info aincrad_01 --json` 查询准入。从 `/mycli dungeon status aincrad_01 --json` 读取 `participant`、`chapter.objective`、`chapter.options` 和 `chapter.intent`。`available=true` 的选项附有绑定本场与当前节点的 `command`。同一选项重放返回既有结果，冲突选项返回当前状态。结果未知时查同一场次。对队员而言，`release` 表示开始接应，`rescue=safe` 才表示实体已经到达安全区。奖励使用既有 `/mycli dungeon claim aincrad_01`。
 
+前哨到暗道或东门、北廊到接应处、接应处到营地有可选的地面路点。处于同一场次且接近廊道时，`nextStep.waypoint` 提供下一段坐标及 `runId`。先走到该点，按原场次刷新状态，再继续到房间。普通玩家可从状态文字读取路点。路点属于引导配置，未加载或落脚点已堵住时沿用原本的路线说明，旧存档签名不包含路点。
+
 ## 候选安装和旧进度
 
 使用 [章节布置](../config-candidates/aincrad-lost-beacon/aincrad-beacon.yml) 作为独立的 `plugins/AgentFriend/aincrad-beacon.yml`。新版会在启动时读取它，并核对原 `aincrad_01` 和版号。旧 `dungeons.yml` 仍是正常攻略和其他遗迹的定义。原场次使用原地图签名，后续空闲开场才采用章节布置。含新章节的存档会核对路线与现场标记，布置不匹配时保留原存档待处理。

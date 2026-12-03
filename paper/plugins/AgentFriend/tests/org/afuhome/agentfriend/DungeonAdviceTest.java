@@ -52,6 +52,21 @@ public final class DungeonAdviceTest {
         var room=run("participant",true,"phase","fighting","world","aincrad","sameWorld",true,"combatBounds",bounds);
         check(step(room).get("kind").equals("reach_room")&&step(room).get("bounds").equals(bounds),"walk into current room region, then fight");
         check(room.get("nextCommand").equals("")&&room.get("statusCommand").equals("/mycli dungeon status undead_crypt --json"),"status polling is not the next action");
+        var westTurn = new BeaconExpedition.Point(789, 69, -1209);
+        var hall = new BeaconRoute(List.of(new BeaconExpedition.Point(808, 69, -1210),
+                new BeaconExpedition.Point(798, 69, -1210), westTurn, new BeaconExpedition.Point(785, 69, -1203)));
+        var firstPoint = hall.next(806.5, 69, -1209.5).orElseThrow();
+        check(firstPoint.x()==798, "the prior checkpoint must lead west along the corridor");
+        check(hall.next(799.0, 69, -1209.5).orElseThrow().equals(westTurn), "reaching a waypoint leads to the next turn");
+        check(hall.next(795.5, 69, -1223.5).isEmpty(), "the unsupported detour is too far from the verified corridor");
+        check(hall.next(795.5, 78, -1209.5).isEmpty(), "a floor above the route does not get its waypoints");
+        var guided = run("participant",true,"phase","moving","world","aincrad","sameWorld",true,"atSite",true,
+                "runId","old-run","waypoint",firstPoint.coordinates(),"combatBounds",bounds);
+        check(firstPoint.coordinates().equals(step(guided).get("waypoint"))
+                && "old-run".equals(step(guided).get("runId")) && bounds.equals(step(guided).get("bounds")),
+                "walking guidance stays on the original run and preserves arrival bounds");
+        check(!step(run("participant",true,"phase","moving","world","aincrad","sameWorld",false,
+                "waypoint",firstPoint.coordinates())).containsKey("waypoint"), "no waypoints in another dimension");
         check(step(run("participant",true,"phase","fighting","insideCombatArea",true)).get("kind").equals("defeat_enemies"),"don't send an in-room fighter walking again");
         check(step(run("participant",true,"phase","moving","insideCombatArea",true,"objective","调查北廊印记")).get("kind").equals("room_objective"),"in-room objective takes priority over polling");
         var paused=run("participant",true,"paused",true,"playable",true,"sameWorld",false,"world","aincrad","returnBy",1234L,"checkpoint",List.of(4,5,6));
