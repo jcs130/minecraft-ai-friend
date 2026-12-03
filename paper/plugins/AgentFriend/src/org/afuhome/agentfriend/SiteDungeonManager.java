@@ -1320,8 +1320,12 @@ final class SiteDungeonManager implements Listener {
         }catch(IllegalArgumentException e){
             if (action.equals("choose")) beaconResult(p, id, false, false, e.getMessage());
             else if(action.equals("rejoin"))rejoinResult(p,id,args[3],e.getMessage(),null);
-            else if(action.equals("join")&&args.length==5)result(p,action,id,e.getMessage(),Map.of("run",args[3],
-                    "actorUuid",p.getUniqueId().toString(),"partnerUuid",args[4],"changed",false));
+            else if(action.equals("join")&&args.length==5){
+                Map<String,Object> detail=new LinkedHashMap<>(Map.of("run",args[3],"actorUuid",p.getUniqueId().toString(),
+                        "partnerUuid",args[4],"changed",false));
+                if("equipment_required".equals(e.getMessage()))detail.put("missingEquipment",DungeonLoadout.missing(p));
+                result(p,action,id,e.getMessage(),detail);
+            }
             else result(p,action,id,e.getMessage());
         }
     }
@@ -1875,7 +1879,6 @@ final class SiteDungeonManager implements Listener {
                 &&!atStation(s,partner.getLocation())&&!plugin.isDowned(partner),"partner_not_present_in_original_run");
         require(run.pausedAt==0&&!run.invalid&&!run.phase.equals("retrying"),"challenge_not_accepting");
         String problem=entryProblem(p,run,p.getLocation());
-        if(problem.equals("equipment_required")){permit(s,entryMember(s,p));problem="";}
         require(problem.isEmpty(),problem);
         boolean changed=!run.party.contains(actor);
         require(enroll(p,run),"not_participating");
