@@ -1068,7 +1068,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       return true;
     };
     const schedulePublishBlockEntities = () => {
-      if (blockEntityTimer !== undefined) return;
+      if (!initialized || blockEntityTimer !== undefined) return;
       blockEntityTimer = setTimeout(() => {
         blockEntityTimer = undefined;
         if (active && !resetting && socket.connected) publishBlockEntities();
@@ -1082,7 +1082,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         blockEntities?: Record<string, unknown>;
       } | null;
       chunkEntities.set(key, viewerChunkBlockEntities(origin, column?.blockEntities));
-      if (!immediate) {
+      if (!immediate || !initialized) {
         schedulePublishBlockEntities();
         return true;
       }
@@ -1555,6 +1555,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     void worldView.init(bot.entity.position).then(() => {
       if (!active || resetting) return;
       initialized = true;
+      // WorldView yields between its initial batches, so a timer alone can
+      // publish only part of the initial entity state on slower hosts.
+      if (chunkEntities.size > 0) publishBlockEntities();
       updateChunkPosition();
       scheduleChunkRepair();
     }).catch(() => socket.disconnect(true));

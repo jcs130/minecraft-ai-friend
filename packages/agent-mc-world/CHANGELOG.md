@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.222
+
+- Publish one complete initial block-entity snapshot after the viewer finishes streaming its first chunks. Live block-entity updates and requested chunk repairs remain prompt afterward.
+
 ## 0.5.7-rc.160-preview.220
 
 - Unify the hosted task agent previously shipped only in the DSH managed core: `mc_task_agent` gains `wait` (bounded terminal wait) and `reconcile` (verify an interrupted goal from fresh game facts without replaying tools), with a durable per-scope task store and task lifecycle events published on the native event cursor.
