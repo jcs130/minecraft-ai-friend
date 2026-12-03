@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.219
+
+- Patch `minecraft-protocol` serializer/deserializer `SlotComponent.bees` on protocol `>= 773` (`1.21.9`–`26.2`) to read/write the `TypedEntityData` `varint` entity type ID before occupant `anonymousNbt`, preventing `TAG_Int_Array` misalignment crashes (e.g. `array size is abnormally large, not reading: 168493065` in `entity_metadata`).
+
 ## 0.5.7-rc.160-preview.218
 
 - Include compact occupying block coordinates/names inline in `build` blocked receipts (`占格:...`).
