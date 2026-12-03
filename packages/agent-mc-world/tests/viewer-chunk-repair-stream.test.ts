@@ -4,19 +4,22 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { io } from 'socket.io-client';
 import { Vec3 } from 'vec3';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startModernViewer } from '../core/modern-viewer.ts';
 import { freeViewerPort, viewerBot } from './fixtures/viewer-bot.ts';
 
-const version = '1.21.1';
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const keyAt = ({ x, z }: { x: number; z: number }) => `${x},${z}`;
 
-async function chunkFixture(assetsDir: string) {
-  const { bot } = viewerBot(version);
+async function chunkFixture(assetsDir: string, version: string) {
+  const { bot, protocol } = viewerBot(version);
   const columns = new Set(['0,0']);
+  const columnEntities = new Map<string, Record<string, unknown>>();
   const column = { toJson: () => '{}', getBlockStateId: () => 0 };
-  const getColumn = (x: number, z: number) => columns.has(`${x},${z}`) ? column : null;
+  const getColumn = (x: number, z: number) => {
+    const key = `${x},${z}`;
+    return columns.has(key) ? { ...column, blockEntities: columnEntities.get(key) } : null;
+  };
   const world = {
     getColumn,
     getColumnAt: async (pos: Vec3) => getColumn(pos.x / 16, pos.z / 16),
@@ -43,10 +46,10 @@ async function chunkFixture(assetsDir: string) {
     await viewer.close();
   }
 
-  return { bot, columns, world, getColumn, connect, close };
+  return { bot, protocol, columns, columnEntities, world, getColumn, connect, close };
 }
 
-describe('viewer chunk repair transport', () => {
+describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', version => {
   let assetsDir: string;
   beforeAll(async () => {
     assetsDir = await mkdtemp(join(tmpdir(), 'mc-viewer-chunk-repair-'));
@@ -73,7 +76,7 @@ describe('viewer chunk repair transport', () => {
   afterAll(async () => { if (assetsDir) await rm(assetsDir, { recursive: true, force: true }); });
 
   it('shares one repair budget, preserves streamed state and limits repeated browser requests', async () => {
-    const fixture = await chunkFixture(assetsDir);
+    const fixture = await chunkFixture(assetsDir, version);
     try {
       const { columns, world, getColumn } = fixture;
       columns.add('2,0');
@@ -86,15 +89,15 @@ describe('viewer chunk repair transport', () => {
       // A column can unload between the in-window cache check and the awaited read.
       world.getColumnAt = async (pos) => pos.x === -16 && pos.z === 0 ? null : getColumn(pos.x / 16, pos.z / 16);
 
-      await expect.poll(() => states[1], { timeout: 4000 }).toEqual({ streamed: 12, expected: 81, retried: 11 });
-      expect(chunks.slice(2, 13)[0]).toBe('0,0');
-      expect(chunks.slice(2, 13)).not.toContain('32,0');
-      expect(chunks.slice(2, 13)).not.toContain('80,0');
+      await expect.poll(() => states[1], { timeout: 4000 }).toEqual({ streamed: 16, expected: 81, retried: 15 });
+      expect(chunks.slice(2, 17)[0]).toBe('0,0');
+      expect(chunks.slice(2, 17)).not.toContain('32,0');
+      expect(chunks.slice(2, 17)).not.toContain('80,0');
     } finally { await fixture.close(); }
   });
 
   it('drops a retired socket’s in-flight repair and reopens with a fresh stream', async () => {
-    const fixture = await chunkFixture(assetsDir);
+    const fixture = await chunkFixture(assetsDir, version);
     try {
       const { bot, world, getColumn } = fixture;
       const first = fixture.connect();
@@ -123,7 +126,7 @@ describe('viewer chunk repair transport', () => {
   });
 
   it('repairs against the moved WorldView and keeps the overlay out of terrain streaming', async () => {
-    const fixture = await chunkFixture(assetsDir);
+    const fixture = await chunkFixture(assetsDir, version);
     try {
       const { bot, columns, world, getColumn } = fixture;
       const viewer = fixture.connect();
@@ -145,5 +148,46 @@ describe('viewer chunk repair transport', () => {
       expect(overlay.chunks).toEqual([]);
       expect(overlay.states).toEqual([]);
     } finally { await fixture.close(); }
+  });
+
+  it('triggers immediate repair on requestMissingChunks and coalesces burst blockEntities snapshots', async () => {
+    const fixture = await chunkFixture(assetsDir, version);
+    // Disable the watchdog for this fixture so a claimed immediate repair cannot
+    // accidentally be supplied by the next periodic tick on a slow test host.
+    const schedule = globalThis.setTimeout;
+    const watchdog = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
+      schedule(callback, callback.name === 'scheduleChunkRepair' ? 30_000 : delay, ...args));
+    try {
+      const { columns, columnEntities, protocol } = fixture;
+      const initialEntities: Record<string, unknown> = {};
+      for (let i = 0; i <= 4; i++) {
+        columns.add(`${i},0`);
+        const sign = { id: 'minecraft:sign', name: `sign-${i}` };
+        columnEntities.set(`${i},0`, { '1,65,2': sign });
+        initialEntities[`${i * 16 + 1},65,2`] = sign;
+      }
+      const blockEntityPackets: Array<Record<string, unknown>> = [];
+      const { socket, chunks, states } = fixture.connect();
+      socket.on('blockEntities', payload => blockEntityPackets.push(payload));
+      await expect.poll(() => states[0]).toEqual({ streamed: 5, expected: 81, retried: 0 });
+      await expect.poll(() => blockEntityPackets).toEqual([initialEntities]);
+
+      const newSign = { id: 'minecraft:sign', name: 'repaired' };
+      columns.add('0,1');
+      columnEntities.set('0,1', { '1,65,2': newSign });
+      socket.emit('requestMissingChunks', { chunks: [{ x: 0, z: 16 }] });
+      await expect.poll(() => states[1]).toEqual({ streamed: 6, expected: 81, retried: 1 });
+      expect(chunks.at(-1)).toBe('0,16');
+      // A live NBT update must preserve the rest of the aggregate and send
+      // the newest state of the sign, independently of the repair batch.
+      const changedSign = { ...newSign, name: 'updated' };
+      columnEntities.set('0,1', { '1,65,2': changedSign });
+      protocol.emit('tile_entity_data', { location: { x: 1, y: 65, z: 18 } });
+      await expect.poll(() => blockEntityPackets.at(-1)).toEqual({ ...initialEntities, '1,65,18': changedSign });
+      expect(blockEntityPackets.length).toBeLessThanOrEqual(3);
+    } finally {
+      watchdog.mockRestore();
+      await fixture.close();
+    }
   });
 });

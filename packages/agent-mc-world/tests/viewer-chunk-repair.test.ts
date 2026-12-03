@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHUNK_REPAIR_INTERVAL_MS,
+  CLIENT_CHUNK_REQUEST_INTERVAL_MS,
   MAX_CHUNKS_PER_REPAIR,
   MAX_CLIENT_MISSING_CHUNK_REQUEST,
   expectedStreamedChunkCount,
@@ -10,8 +11,9 @@ import {
 
 describe('viewer chunk repair helpers', () => {
   it('computes dynamic expected chunk counts and orders nearest missing columns first', () => {
-    expect(CHUNK_REPAIR_INTERVAL_MS).toBe(750);
-    expect(MAX_CHUNKS_PER_REPAIR).toBe(12);
+    expect(CHUNK_REPAIR_INTERVAL_MS).toBe(400);
+    expect(CLIENT_CHUNK_REQUEST_INTERVAL_MS).toBe(1000);
+    expect(MAX_CHUNKS_PER_REPAIR).toBe(16);
     expect(expectedStreamedChunkCount(3)).toBe(25);
     expect(expectedStreamedChunkCount(5)).toBe(81);
 

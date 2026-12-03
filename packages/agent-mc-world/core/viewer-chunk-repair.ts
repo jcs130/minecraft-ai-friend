@@ -1,8 +1,8 @@
 /** Pure helpers for bounding, prioritizing, and validating viewer chunk-repair streaming. */
 
-export const CHUNK_REPAIR_INTERVAL_MS = 750;
-export const CLIENT_CHUNK_REQUEST_INTERVAL_MS = 2000;
-export const MAX_CHUNKS_PER_REPAIR = 12;
+export const CHUNK_REPAIR_INTERVAL_MS = 400;
+export const CLIENT_CHUNK_REQUEST_INTERVAL_MS = 1000;
+export const MAX_CHUNKS_PER_REPAIR = 16;
 export const MAX_CLIENT_MISSING_CHUNK_REQUEST = 16;
 
 export interface ChunkOrigin {
