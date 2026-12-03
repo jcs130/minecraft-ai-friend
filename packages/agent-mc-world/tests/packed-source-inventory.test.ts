@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect, it} from 'vitest';
 
@@ -58,17 +58,46 @@ it('rejects missing viewer/web console assets when --require-viewer is passed an
     const verifyViewer=()=>execFileSync(process.execPath,[join(root,'scripts/verify-build.mjs'),'--packed','--require-viewer'],{encoding:'utf8',stdio:'pipe'});
     expect(verifyViewer).toThrow(/Viewer assets are required/i);
 
-    const files=[{file:'dist/runtime/src/index.js',sha256:hash(runtime)}];
-    for(const name of consoleFiles){
-      const content=`/* ${name} */`;
-      writeFileSync(join(root,'dist/runtime/dist/client-console',name),content);
-      files.push({file:`dist/runtime/dist/client-console/${name}`,sha256:hash(content)});
-    }
-    const viewerEntry='// viewer\n';
-    writeFileSync(join(root,'dist/runtime/dist/viewer/index.html'),viewerEntry);
-    files.push({file:'dist/runtime/dist/viewer/index.html',sha256:hash(viewerEntry)});
-    writeFileSync(join(root,'dist/build.json'),JSON.stringify({viewer:{included:true},files,sourceFiles:[{file:'src/public-port.ts',sha256:hash(source)}]}));
+    const files = new Map([['dist/runtime/src/index.js', hash(runtime)]]);
+    const save = (name: string, content: string) => {
+      const file = `dist/runtime/dist/${name}`;
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), content);
+      files.set(file, hash(content));
+    };
+    const saveManifest = () => writeFileSync(join(root, 'dist/build.json'), JSON.stringify({
+      viewer: { included: true }, files: [...files].map(([file, sha256]) => ({ file, sha256 })),
+      sourceFiles: [{ file: 'src/public-port.ts', sha256: hash(source) }],
+    }));
+    for (const name of consoleFiles) save(`client-console/${name}`, `/* ${name} */`);
+    save('viewer/index.html', '<main>Viewer stub</main>');
+    saveManifest();
+    expect(verifyViewer).toThrow(/viewer-client\.json/);
 
+    const minecraftVersion = '1.21.1';
+    const clientJarSha256 = 'a'.repeat(64);
+    const browser = 'export const viewer = true;';
+    const mesher = 'export const mesher = true;';
+    const origin = { minecraftVersion, clientJarSha256 };
+    save('viewer/viewer-assets.json', JSON.stringify({ minecraftVersion }));
+    save('viewer/public/asset-source.json', JSON.stringify(origin));
+    save('viewer/dist/modern-viewer.js', browser);
+    save('viewer/public/mesher.js', mesher);
+    const client = { ...origin, browserBundleSha256: hash(browser), mesherSha256: hash(mesher) };
+    save('viewer/viewer-client.json', JSON.stringify(client));
+    for (const name of ['public/mesherWasm.js', 'public/threeWorker.js',
+      'render-assets/blockStatesModels.json', 'render-assets/blocksAtlases.json', 'render-assets/itemsAtlases.json',
+      `public/blocksStates/${minecraftVersion}.json`, `public/textures/${minecraftVersion}.png`]) {
+      save(`viewer/${name}`, `fixture: ${name}`);
+    }
+    saveManifest();
     expect(verifyViewer()).toContain('Complete packed runtime');
+    save('viewer/viewer-client.json', JSON.stringify({ ...client, browserBundleSha256: 'b'.repeat(64) }));
+    saveManifest();
+    expect(verifyViewer).toThrow(/browser or worker manifest/);
+    save('viewer/viewer-client.json', JSON.stringify(client));
+    save('client-console/metrics.js', '');
+    saveManifest();
+    expect(verifyViewer).toThrow(/release asset is empty.*metrics\.js/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });

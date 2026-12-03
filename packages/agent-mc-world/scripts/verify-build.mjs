@@ -1,10 +1,11 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
 const root = new URL('../', import.meta.url);
 const packed = process.argv.includes('--packed');
 const requireViewer = process.argv.includes('--require-viewer');
 const REQUIRED_CONSOLE_FILES = ['index.html', 'console.css', 'console.js', 'metrics.html', 'metrics.css', 'metrics.js'];
+const REQUIRED_VIEWER_FILES = ['public/mesherWasm.js', 'public/threeWorker.js',
+  'render-assets/blockStatesModels.json', 'render-assets/blocksAtlases.json', 'render-assets/itemsAtlases.json'];
 const manifest = JSON.parse(await readFile(new URL('dist/build.json', root), 'utf8'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -47,17 +48,30 @@ if (requireViewer) {
     throw new Error('Viewer assets are required for this release build (manifest.viewer.included !== true). Run scripts/prepare-viewer.mjs and npm run build:release.');
   }
   const manifestedFiles = new Set(manifest.files.map(entry => entry.file));
-  for (const name of REQUIRED_CONSOLE_FILES) {
-    const file = `dist/runtime/dist/client-console/${name}`;
+  const readAsset = async (directory, name) => {
+    const file = `dist/runtime/dist/${directory}/${name}`;
     if (!manifestedFiles.has(file)) {
-      throw new Error(`Viewer web console asset missing from build manifest: ${file}`);
+      throw new Error(`Viewer release asset missing from build manifest: ${file}`);
     }
-    await readFile(new URL(file, root));
+    const contents = await readFile(new URL(file, root));
+    if (!contents.length) throw new Error(`Viewer release asset is empty: ${file}`);
+    return contents;
+  };
+  await Promise.all(REQUIRED_CONSOLE_FILES.map(name => readAsset('client-console', name)));
+  const [client, source, assets, browser, mesher] = await Promise.all([
+    'viewer-client.json', 'public/asset-source.json', 'viewer-assets.json', 'dist/modern-viewer.js', 'public/mesher.js',
+  ].map(name => readAsset('viewer', name)));
+  const config = JSON.parse(client);
+  const origin = JSON.parse(source);
+  const version = config.minecraftVersion;
+  if (!/^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/u.test(version ?? '')
+    || version !== origin.minecraftVersion || version !== JSON.parse(assets).minecraftVersion
+    || !/^[a-f0-9]{64}$/u.test(origin.clientJarSha256 ?? '') || config.clientJarSha256 !== origin.clientJarSha256
+    || config.browserBundleSha256 !== hash(browser) || config.mesherSha256 !== hash(mesher)) {
+    throw new Error('Default Viewer version, source, browser or worker manifest does not match the built assets');
   }
-  const viewerDirEntries = await readdir(new URL('dist/runtime/dist/viewer', root));
-  if (viewerDirEntries.length === 0 || !manifest.files.some(entry => entry.file.startsWith('dist/runtime/dist/viewer/'))) {
-    throw new Error('Viewer assets directory dist/runtime/dist/viewer is empty or missing from build manifest');
-  }
+  await Promise.all([...REQUIRED_VIEWER_FILES,
+    `public/blocksStates/${version}.json`, `public/textures/${version}.png`].map(name => readAsset('viewer', name)));
 }
 const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
 if (pkg.dependencies?.cortico || pkg.devDependencies?.cortico || pkg.cortico) throw new Error('Default package must be host-independent');
