@@ -73,4 +73,11 @@ export const MINECRAFT_STORAGE_DECLS: ReadonlyArray<Omit<StoragePart, 'stat' | '
     note: '目标意图在配置 dataDir 时按世界/账号/Agent 保存；重启只恢复计划与历史判断，现场条件重新核验。'
       + '路标仍为内存暂态。清除会同时移除所有目标恢复记录与暂态表，不执行旧动作。',
   },
+  {
+    key: 'minecraft-social',
+    label: '社交名录(mc_social)',
+    kind: 'disk',
+    location: 'data/minecraft-social/',
+    note: '按服务器+账号+Agent 跨世界保存玩家账号、唯一昵称、关系、熟悉度与好感度；清除后会重置对熟人的称呼绑定与熟悉度。',
+  },
 ];

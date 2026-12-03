@@ -31,6 +31,7 @@ export type ReflexMode = 'default' | 'on' | 'off';
 export type OnHurtMode = 'default' | 'fight' | 'flee' | 'report' | 'ignore';
 export type StopMode = 'retreat' | 'halt';
 export type MovementPosture = 'auto' | 'walk' | 'sneak' | 'sprint';
+export type ChatListenMode = 'all' | 'mentioned' | 'private';
 
 export const DEFAULT_NO_FIGHT: readonly string[] = ['warden', 'wither', 'ender_dragon'];
 export const DEFAULT_REPORT_ONLY: readonly string[] = ['ender_dragon'];
@@ -51,6 +52,7 @@ const FIGHT_MODES: readonly FightMode[] = ['auto', 'armed', 'off'];
 const ON_HURT_MODES: readonly OnHurtMode[] = ['default', 'fight', 'flee', 'report', 'ignore'];
 const STOP_MODES: readonly StopMode[] = ['retreat', 'halt'];
 const MOVEMENT_POSTURES: readonly MovementPosture[] = ['auto', 'walk', 'sneak', 'sprint'];
+const CHAT_LISTEN_MODES: readonly ChatListenMode[] = ['all', 'mentioned', 'private'];
 
 /**
  * 生效中的各项。`scaffold`/`light` 的 `null` = 用默认名单(`PolicyDefaults`),
@@ -102,6 +104,8 @@ export interface PolicySettings {
   waterTrapEscape: ReflexMode;
   /** 高空自由落体 >=6 格自动停手冻队列开关（本场生效，重启回 default）。 */
   fallStop: ReflexMode;
+  /** 聊天接收过滤：all 正常（点名即时，无关公聊捎带，点别人不推）；mentioned 仅收叫我公聊+私聊；private 仅收私聊。 */
+  chatListen: ChatListenMode;
 }
 
 /**
@@ -120,7 +124,8 @@ export function defaultPolicy(): PolicySettings {
     fleeHealth: null, noFight: null, reportOnly: null,
     onHurt: 'default', stopMode: 'retreat', posture: 'auto',
     avoidBlocks: [], avoidMobs: [], avoidMobRadius: DEFAULT_AVOID_MOB_RADIUS,
-    autoEat: 'default', waterTrapEscape: 'default', fallStop: 'default' };
+    autoEat: 'default', waterTrapEscape: 'default', fallStop: 'default',
+    chatListen: 'all' };
 }
 
 /** 没接 World 时(测试台架)的兜底名单;真 World 一律从 `cfg.scaffoldBlocks` 来 */
@@ -250,7 +255,7 @@ function intRangeField(
 
 function enumField<T extends string>(
   key: 'lightWhen' | 'travel' | 'fight' | 'jump' | 'fall' | 'retaliate' | 'antiDrown' | 'emergencyDrown' | 'antiLava'
-    | 'onHurt' | 'stopMode' | 'posture' | 'autoEat' | 'waterTrapEscape' | 'fallStop',
+    | 'onHurt' | 'stopMode' | 'posture' | 'autoEat' | 'waterTrapEscape' | 'fallStop' | 'chatListen',
   values: readonly T[],
   description: string,
   doc: string,
@@ -360,6 +365,9 @@ const POLICY_FIELDS: readonly PolicyField[] = [
   enumField('fallStop', ['default', 'on', 'off'] as const,
     '自由落体 >=6 格自动取消当前任务并冻结队列：default/on 开启，off 关闭（本场生效，重启回 default）',
     'fallStop  "default" | "on" | "off" 高处坠落自动停任务冻队列开关，off 立刻释放已有冻结，重启回 default。'),
+  enumField('chatListen', CHAT_LISTEN_MODES,
+    '聊天接收过滤：all 正常；mentioned 屏蔽未点名公聊但保留点名与私聊；private 只收私聊（全部公聊只存档不推送）',
+    'chatListen "all" | "mentioned" | "private" 聊天监听过滤，mentioned/private 均不受影响地正常收私聊。'),
 ];
 
 export function isEnvironmentReflexPolicy(key: string): boolean {
@@ -556,6 +564,11 @@ const FALL_STOP_ZH: Record<ReflexMode, string> = {
   on: '高处坠落自动停手冻队列开启',
   off: '高处坠落自动停手冻队列关闭',
 };
+const CHAT_LISTEN_ZH: Record<ChatListenMode, string> = {
+  all: '聊天接收全部频道（叫别人的公聊不推送）',
+  mentioned: '聊天仅推叫我公聊与私聊（无关公聊只存档）',
+  private: '聊天只收私聊（公聊全部只存档）',
+};
 
 /**
  * 全量回读各项设置，未修改项显示默认值，措辞不使用第二人称。
@@ -599,6 +612,7 @@ export function renderPolicy(
     AUTO_EAT_ZH[s.autoEat],
     WATER_TRAP_ESCAPE_ZH[s.waterTrapEscape],
     FALL_STOP_ZH[s.fallStop],
+    CHAT_LISTEN_ZH[s.chatListen],
   ];
   if (combatOff) parts.push('战斗总开关在控制台关着,主动动手这一格现在不起作用');
   // 蓝图预留是当下的现场状况,不是设置字段:另起一句,不混进各项那一串
@@ -654,6 +668,7 @@ export function renderPolicyEnv(
   if (s.autoEat !== 'default') parts.push(AUTO_EAT_ZH[s.autoEat]);
   if (s.waterTrapEscape !== 'default') parts.push(WATER_TRAP_ESCAPE_ZH[s.waterTrapEscape]);
   if (s.fallStop !== 'default') parts.push(FALL_STOP_ZH[s.fallStop]);
+  if (s.chatListen !== 'all') parts.push(CHAT_LISTEN_ZH[s.chatListen]);
   // 蓝图预留是当下现场状况,不是「与默认不同的规矩」:单独一句,各项全默认时也照说
   // (`PolicyBook` 拿这个函数判「有没有非默认项」,所以它不许把这一句算进去 —— 那一路
   // 一律不传 blueprintHeld)

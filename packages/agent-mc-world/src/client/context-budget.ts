@@ -37,11 +37,18 @@ export function classifyWake(event: Pick<EventEnvelope, 'type' | 'text'> & Parti
   if (event.contextDelivery === 'archive-only') return { wake: false, category: 'piggyback' };
   if (CONNECTION.test(kind)) return decide('connection');
   if (kind === 'chat') {
-    if (text.startsWith('[MC 私聊发出]')) return { wake: false, category: 'self' };
-    if (text.startsWith('[MC 私聊]')) return decide('whisper');
+    if (event.meta?.outgoing === true || event.meta?.direction === 'outgoing'
+      || text.startsWith('[MC 私聊发出]') || /\s\[MC 私聊发出\]/.test(text)) {
+      return { wake: false, category: 'self' };
+    }
+    if (event.meta?.channel === 'private' || text.startsWith('[MC 私聊]') || /\s\[MC 私聊\]/.test(text)) {
+      return decide('whisper');
+    }
     const speaker = typeof event.meta?.uname === 'string' ? event.meta.uname : undefined;
     if (!speaker) return { wake: false, category: 'system' };
     if (names.includes(speaker.toLocaleLowerCase())) return { wake: false, category: 'self' };
+    if (event.meta?.address === 'other') return { wake: false, category: 'ambient' };
+    if (event.meta?.address === 'self') return decide('mention');
     const body = text.replace(/^\[MC[^\]]*\]\s*[^:：]*[:：]\s*/u, '').toLocaleLowerCase();
     const mentioned = names.some(name => body.includes(name) || body.includes('@' + name));
     return decide(mentioned ? 'mention' : 'chat-other');

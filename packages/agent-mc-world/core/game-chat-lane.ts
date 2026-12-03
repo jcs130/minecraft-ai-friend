@@ -47,8 +47,26 @@ function escaped(s: string): string {
   return s.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
 }
 
+function stripChatColors(s: string): string {
+  return s.replace(/§[0-9a-fk-orx]/gi, '');
+}
+
 function normalize(s: string): string {
-  return s.normalize('NFKC').trim().toLowerCase();
+  return stripChatColors(s).normalize('NFKC').trim().toLowerCase();
+}
+
+function expandPlayerNames(rawNames: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of rawNames) {
+    const clean = stripChatColors(raw).normalize('NFKC').trim();
+    if (!clean) continue;
+    const norm = clean.toLowerCase();
+    out.add(norm);
+    // Extract bare player token when a formatted display name has rank prefixes (e.g. "[VIP] Fishy").
+    const tail = /(?:^|[\s\p{P}\p{S}])([\p{L}\p{N}_.-]{2,32})$/u.exec(clean);
+    if (tail?.[1]) out.add(tail[1].toLowerCase());
+  }
+  return [...out];
 }
 
 /** A directed leading mention takes precedence over later mentions quoted as conversation content. */
@@ -60,19 +78,26 @@ export function gameChatAddress(
   const text = normalize(message);
   const names = [...new Set(ownNames.map(normalize).filter(Boolean))];
   if (!names.length || !text) return 'none';
+  const others = expandPlayerNames(playerNames)
+    .filter(name => name.length >= 2 && !names.includes(name))
+    .sort((a, b) => b.length - a.length);
   const directed = /^@([\p{L}\p{N}_.-]{1,32})(?=$|[\s,，:：!?！？])/u.exec(text);
   if (directed) return names.includes(directed[1]) ? 'self' : 'other';
   const leading = /^([\p{L}\p{N}_.-]{1,32})[,，:：]\s*/u.exec(text);
   if (leading && names.includes(leading[1])) return 'self';
-  if (leading && playerNames.some(name => normalize(name) === leading[1])) return 'other';
-  const thirdParty = playerNames.map(normalize).find(name => name && !names.includes(name)
-    && (text.startsWith(name + '你') || text.startsWith(name + '在吗')));
-  if (thirdParty) return 'other';
+  if (leading && others.includes(leading[1])) return 'other';
+  for (const name of others) {
+    const exact = escaped(name);
+    if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么|快|还记得|在哪|干嘛|听得到)', 'u').test(text)
+      || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢)', 'u').test(text)) {
+      return 'other';
+    }
+  }
   for (const name of names) {
     const exact = escaped(name);
     // A mention in the middle of a sentence leaves broadcast traffic in the normal game stream.
-    if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么)', 'u').test(text)
-      || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你)', 'u').test(text)) {
+    if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么)', 'u').test(text)
+      || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢)', 'u').test(text)) {
       return 'self';
     }
   }
