@@ -718,8 +718,6 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
   }
   switch (call.skill) {
     case 'goto': {
-      const releasePosture = withMovementPosture(bot, call.posture);
-      try {
       const currentWorld = worldDimensionOf(bot);
       if (call.dimension
         && currentWorld !== normalizeDimension(call.dimension)) {
@@ -789,6 +787,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           startDist, diag: call.groundY || waterNote ? null : ctx.probeTarget?.(target, call.exact ? {exact:true} : undefined) ?? null,
         })].filter(Boolean).join('\n');
       }
+      const releasePosture = withMovementPosture(bot, call.posture);
+      try {
       const startedAt = Date.now();
       let sceneTarget = target;
       let note: string | null = null;

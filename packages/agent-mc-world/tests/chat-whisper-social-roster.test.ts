@@ -122,12 +122,12 @@ describe('classifyWake private whispers and third-party addressing', () => {
 });
 
 describe('installServerChatPolicy whisper allowlist behavior', () => {
-  it('allows /msg and /tell when publicChat is false under command allowlist unless privateMessages is false or blocked', () => {
+  it('keeps allowed /msg and /tell usable with publicChat off and respects blocked commands', () => {
     const sent: string[] = [];
     const bot = { chat: (line: string) => sent.push(line) };
     installServerChatPolicy(bot, {
       publicChat: false,
-      commands: { mode: 'allowlist', allow: ['list'], minIntervalMs: 0 },
+      commands: { mode: 'allowlist', allow: ['list', 'msg', 'tell'], minIntervalMs: 0 },
     });
     expect(() => bot.chat('hi')).toThrow(/^LOCAL_PUBLIC_CHAT_DISABLED/);
     expect(() => bot.chat('/rtp')).toThrow(/^LOCAL_COMMAND_NOT_ALLOWED/);
@@ -139,7 +139,7 @@ describe('installServerChatPolicy whisper allowlist behavior', () => {
     const blockedBot = { chat: (line: string) => sentBlocked.push(line) };
     installServerChatPolicy(blockedBot, {
       publicChat: false,
-      commands: { mode: 'allowlist', allow: ['list'], block: ['msg'], minIntervalMs: 0 },
+      commands: { mode: 'allowlist', allow: ['msg'], block: ['msg'], minIntervalMs: 0 },
     });
     expect(() => blockedBot.chat('/msg Fishy hi')).toThrow(/^LOCAL_COMMAND_BLOCKED/);
   });

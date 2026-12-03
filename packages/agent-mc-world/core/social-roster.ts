@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type FamiliarityTier = 'stranger' | 'acquaintance' | 'familiar' | 'friend' | 'close_friend';
@@ -110,6 +110,24 @@ function cloneProfile(p: SocialPlayerProfile): SocialPlayerProfile {
   return { ...p, aliases: [...p.aliases], stats: { ...p.stats } };
 }
 
+function isStoredProfile(key: string, value: unknown): value is SocialPlayerProfile {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Partial<SocialPlayerProfile>;
+  const stats = p.stats;
+  return typeof p.account === 'string' && key.length > 0 && normKey(p.account) === key
+    && (p.uuid === null || (typeof p.uuid === 'string' && UUID_RE.test(p.uuid)))
+    && Array.isArray(p.aliases) && p.aliases.every(alias => typeof alias === 'string')
+    && (p.relation === null || typeof p.relation === 'string')
+    && (p.notes === null || typeof p.notes === 'string')
+    && Number.isFinite(p.familiarity) && Number.isFinite(p.affinity)
+    && p.tier !== undefined && Object.hasOwn(TIER_ZH, p.tier)
+    && typeof p.pinned === 'boolean' && typeof p.updatedAt === 'string'
+    && Boolean(stats && Number.isFinite(stats.publicChats) && Number.isFinite(stats.whispers)
+      && Number.isFinite(stats.directMentions) && Number.isFinite(stats.coPlaySessions)
+      && typeof stats.firstSeenAt === 'string' && typeof stats.lastSeenAt === 'string'
+      && (stats.lastInteractionAt === null || typeof stats.lastInteractionAt === 'string'));
+}
+
 export class SocialRosterBook {
   private readonly caches = new Map<string, RosterStore>();
   private readonly publicCooldowns = new Map<string, number>();
@@ -134,12 +152,17 @@ export class SocialRosterBook {
     const cached = this.caches.get(hash);
     if (cached) return cached;
     const file = this.fileOf(scope);
-    let store: RosterStore = { version: 1, scope: { ...scope }, profiles: {} };
+    const profiles = Object.create(null) as RosterStore['profiles'];
+    const store: RosterStore = { version: 1, scope: { ...scope }, profiles };
     if (file && existsSync(file)) {
       try {
-        const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<RosterStore>;
-        if (parsed && typeof parsed.profiles === 'object' && parsed.profiles !== null) {
-          store = { version: 1, scope: { ...scope }, profiles: parsed.profiles };
+        const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<RosterStore> | null;
+        if (parsed?.version === 1 && parsed.scope?.realm === scope.realm
+          && parsed.scope.account === scope.account && parsed.scope.agent === scope.agent
+          && parsed.profiles && typeof parsed.profiles === 'object' && !Array.isArray(parsed.profiles)) {
+          for (const [key, value] of Object.entries(parsed.profiles)) {
+            if (isStoredProfile(key, value)) profiles[key] = value;
+          }
         }
       } catch {
         // Ignore corrupted roster file rather than crashing message handling.
@@ -166,7 +189,21 @@ export class SocialRosterBook {
     const file = this.fileOf(scope);
     if (!file) return;
     mkdirSync(this.dir!, { recursive: true });
-    writeFileSync(file, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temp, `${JSON.stringify(store, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      renameSync(temp, file);
+    } finally {
+      if (existsSync(temp)) rmSync(temp, { force: true });
+    }
+  }
+
+  private saveObserved(scope: SocialScope, store: RosterStore): void {
+    try {
+      this.save(scope, store);
+    } catch {
+      // Keep observations in memory. Roster storage must not block chat delivery or change a send receipt.
+    }
   }
 
   private ensureProfile(store: RosterStore, account: string, uuid?: string | null, atIso?: string): { profile: SocialPlayerProfile; created: boolean } {
@@ -222,7 +259,7 @@ export class SocialRosterBook {
     profile.stats.lastSeenAt = ts;
     profile.tier = familiarityTierOf(profile.familiarity);
     profile.updatedAt = ts;
-    this.save(scope, store);
+    this.saveObserved(scope, store);
     return cloneProfile(profile);
   }
 
@@ -268,7 +305,7 @@ export class SocialRosterBook {
 
     profile.tier = familiarityTierOf(profile.familiarity);
     profile.updatedAt = ts;
-    this.save(scope, store);
+    this.saveObserved(scope, store);
     return cloneProfile(profile);
   }
 
@@ -286,10 +323,9 @@ export class SocialRosterBook {
     const store = this.storeOf(scope);
     const key = normKey(rawAccount);
     const existing = store.profiles[key];
-    const { profile } = this.ensureProfile(store, rawAccount, cleanText(args.uuid, 64), ts);
 
     // Compute candidate alias list before mutating anything so conflicts are atomic.
-    let nextAliases = existing ? [...profile.aliases] : [];
+    let nextAliases = existing ? [...existing.aliases] : [];
     if (args.aliases !== undefined) {
       nextAliases = cleanAliases(args.aliases);
     }
@@ -326,6 +362,7 @@ export class SocialRosterBook {
       }
     }
 
+    const { profile } = this.ensureProfile(store, rawAccount, cleanText(args.uuid, 64), ts);
     profile.aliases = nextAliases;
     if (args.relation !== undefined) profile.relation = cleanText(args.relation, 64);
     if (args.notes !== undefined) profile.notes = cleanText(args.notes, MAX_NOTES_CHARS);

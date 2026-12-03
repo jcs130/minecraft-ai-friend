@@ -24,7 +24,7 @@ import {
 } from '../core/policy.ts';
 import { parseSteps } from '../core/skills.ts';
 import { activeMovementPosture, withMovementPosture } from '../core/travel.ts';
-import { Reflexes, type TaskReport } from '../core/executor.ts';
+import { Reflexes, runSkill, type TaskReport } from '../core/executor.ts';
 import { methodHarness } from './method-harness.ts';
 
 beforeEach(() => {
@@ -626,6 +626,28 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
       expect(h.keys.sneak).toBe(false);
       expect(h.bot.pathfinder.movements.allowSprinting).toBe(true);
       expect(h.bot.pathfinder.movements.allowParkour).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('keeps dry-run and rejected cross-world goto out of live posture controls', async () => {
+    const h = methodHarness('1.21.1');
+    try {
+      const setControlState = vi.spyOn(h.bot, 'setControlState');
+      const bot = h.bot as unknown as Bot;
+      const ctx: Parameters<typeof runSkill>[2] = {
+        aborted: () => false,
+        probeRoutes: () => [{ profile: 'walk', status: 'complete', steps: 5, place: 0, breaks: 0,
+          endDist: 0 }],
+      };
+      const target = { skill: 'goto', at: [5, 64, 0], posture: 'sneak' } as const;
+      await expect(runSkill(bot, { ...target, at: [...target.at], dryRun: true }, ctx))
+        .resolves.toContain('仅为路径试算');
+      await expect(runSkill(bot, { ...target, at: [...target.at], dimension: 'minecraft:the_nether' }, ctx))
+        .rejects.toThrow('不同世界/维度坐标不通用');
+      expect(setControlState).not.toHaveBeenCalled();
+      expect(activeMovementPosture(bot)).toBeNull();
     } finally {
       h.close();
     }
