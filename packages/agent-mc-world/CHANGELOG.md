@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.224
+
+- Attach speech visibility and known skills to native task receipts. Cancelled tasks, script-owned substeps and pure preparation completions are silent. Substantive and unclassified actions retain normal commentary eligibility.
+
 ## 0.5.7-rc.160-preview.223
 
 - Expose live combat, retreat, survival, and navigation choices through `mc_policy` while preserving legacy defaults and movement ownership.
