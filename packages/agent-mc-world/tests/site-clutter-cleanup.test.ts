@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 import { installPathfinderPerf, setSiteZones, type SiteZone } from '../core/pathfinder-perf.ts';
-import { ScaffoldBook } from '../core/scaffold-book.ts';
+import { ScaffoldBook, scaffoldBookScope } from '../core/scaffold-book.ts';
 import type { BlueprintDesk, SkillContext } from '../core/skill-context.ts';
 import { parseSteps } from '../core/skills.ts';
 import { skillBuild, skillBuildBlueprint } from '../core/skills-build.ts';
@@ -25,6 +25,7 @@ import {
   recordTemporaryScaffold,
 } from '../core/temporary-scaffold.ts';
 import { WorksBook } from '../core/works.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 
 const { goals } = pathfinderPkg as unknown as { goals: { GoalNear: new (...a: number[]) => unknown } };
 
@@ -34,6 +35,8 @@ const registry = require('minecraft-data')('1.20.6') as Bot['registry'];
 const Blocks = dependency('prismarine-block')('1.20.6') as typeof Block;
 const World = dependency('prismarine-world')(registry);
 const Chunk = dependency('prismarine-chunk')(registry);
+const owner = { server: 'paper-tig.test:25565', account: 'offline:tested-player' };
+const scope = scaffoldBookScope(owner, 'minecraft:overworld');
 
 function makeBlock(name: string, pos: Vec3): Block {
   const def = registry.blocksByName[name];
@@ -43,8 +46,9 @@ function makeBlock(name: string, pos: Vec3): Block {
   return b;
 }
 
-function createRig(options?: { withPathfinder?: boolean }) {
+function createRig(options?: { withPathfinder?: boolean; world?: string }) {
   const events = new EventEmitter();
+  const client = new EventEmitter();
   const cells = new Map<string, Block>();
   const dug: string[] = [];
   const placed: Array<{ name: string; pos: [number, number, number] }> = [];
@@ -66,6 +70,7 @@ function createRig(options?: { withPathfinder?: boolean }) {
   }
 
   const bot = Object.assign(events, {
+    _client: client,
     registry,
     game: { dimension: 'overworld', minY: -64, height: 384 },
     entity: { position: new Vec3(0.5, 64, 0.5), width: 0.6, eyeHeight: 1.62, onGround: true, effects: {}, height: 1.8 },
@@ -111,6 +116,8 @@ function createRig(options?: { withPathfinder?: boolean }) {
       events.emit('blockUpdate', before, next);
     },
   }) as unknown as Bot;
+  installWorldIdentity(bot);
+  client.emit('login', { worldState: { name: options?.world ?? 'minecraft:overworld' } });
 
   if (options?.withPathfinder) {
     const movements = { canDig: true, scafoldingBlocks: [registry.itemsByName.cobblestone.id] };
@@ -139,7 +146,7 @@ function createRig(options?: { withPathfinder?: boolean }) {
     });
   }
 
-  return { bot, events, cells, dug, placed, stock, seed, movementsLog };
+  return { bot, client, events, cells, dug, placed, stock, seed, movementsLog };
 }
 
 describe('site clutter & persistent scaffold cleanup', () => {
@@ -150,7 +157,7 @@ describe('site clutter & persistent scaffold cleanup', () => {
       const book = new ScaffoldBook(file);
       const works = new WorksBook(null);
       const r = createRig({ withPathfinder: true });
-      attachTemporaryScaffoldBook(r.bot, book);
+      attachTemporaryScaffoldBook(r.bot, book, undefined, owner);
 
       // Bot stands at (0.5, 64, 0.5) and places 2 temporary cobble blocks far at x=9 (out of reach) stacked vertically
       const p1 = new Vec3(9, 64, 0);
@@ -162,12 +169,12 @@ describe('site clutter & persistent scaffold cleanup', () => {
         r.seed('cobblestone', p);
         recordTemporaryScaffold(r.bot, proof, r.bot.blockAt(p)!);
       }
-      expect(book.count('overworld')).toBe(2);
+      expect(book.count(scope)).toBe(2);
 
       // Chunk unload + reconnect reload: persisted book keeps entries across reload
       r.events.emit('chunkColumnUnload', new Vec3(0, 0, 0));
       const reloadedBook = new ScaffoldBook(file);
-      expect(reloadedBook.count('overworld')).toBe(2);
+      expect(reloadedBook.count(scope)).toBe(2);
 
       // Protect a permanent works cell from ever being touched even if somehow present
       works.note('overworld', 9, 64, 0, { kind: 'blueprint', block: 'cobblestone', site: 'tower' });
@@ -186,13 +193,94 @@ describe('site clutter & persistent scaffold cleanup', () => {
       // Top block (9,65,0) walked up to and reclaimed under walkOnly; bottom (9,64,0) is protected by WorksBook
       expect(r.dug).toEqual(['9,65,0']);
       expect(receipt).toContain('拆除 1 块');
-      expect(reloadedBook.has('overworld', 9, 65, 0)).toBe(false);
-      expect(reloadedBook.has('overworld', 9, 64, 0)).toBe(false);
+      expect(reloadedBook.has(scope, 9, 65, 0)).toBe(false);
+      expect(reloadedBook.has(scope, 9, 64, 0)).toBe(false);
       expect(r.movementsLog.length).toBeGreaterThan(0);
       expect(r.movementsLog.every((m) => m.canDig === false && m.scaffoldingCount === 0)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reclaims a proven scaffold after reconnect only in its original native world, server and account', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scaffold-isolation-'));
+    try {
+      const file = join(dir, 'minecraft-scaffolds.json');
+      const original = createRig({ world: 'minecraft:world_new' });
+      attachTemporaryScaffoldBook(original.bot, new ScaffoldBook(file), undefined, owner);
+      const at = new Vec3(3, 64, 0);
+      const proof = prepareTemporaryScaffoldPlacement(original.bot, original.bot.blockAt(at));
+      armTemporaryScaffoldPlacement(original.bot, at);
+      original.seed('cobblestone', at);
+      recordTemporaryScaffold(original.bot, proof, original.bot.blockAt(at)!);
+
+      const reclaim = async (world: string, matchOwner?: typeof owner) => {
+        const r = createRig({ world, withPathfinder: true });
+        r.seed('cobblestone', at);
+        const book = new ScaffoldBook(file);
+        attachTemporaryScaffoldBook(r.bot, book, undefined, matchOwner);
+        const ctx = { aborted: () => false, works: new WorksBook(null), scaffolds: book } as unknown as SkillContext;
+        await reclaimPendingTemporaryScaffold(r.bot, ctx, { move: true, includePersisted: true });
+        return { r, ctx };
+      };
+
+      const otherWorld = await reclaim('minecraft:overworld', owner);
+      expect(otherWorld.r.dug).toEqual([]);
+      await expect(skillBuild(otherWorld.r.bot, { skill: 'build', anchors: [[3, 64, 0]], material: 'stone' }, otherWorld.ctx))
+        .rejects.toThrow('没有一格空着');
+      expect(otherWorld.r.dug).toEqual([]);
+      expect((await reclaim('minecraft:world_new', { ...owner, server: 'other.test:25565' })).r.dug).toEqual([]);
+      expect((await reclaim('minecraft:world_new', { ...owner, account: 'offline:other' })).r.dug).toEqual([]);
+      expect((await reclaim('minecraft:world_new')).r.dug).toEqual([]);
+      expect((await reclaim('minecraft:world_new', owner)).r.dug).toEqual(['3,64,0']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores legacy dimension-only records and rejects replacements with the same name and a different state', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scaffold-opaque-'));
+    try {
+      const file = join(dir, 'minecraft-scaffolds.json');
+      const at = new Vec3(3, 64, 0);
+      const r = createRig();
+      r.seed('cobblestone', at);
+      const legacy = { overworld: { '3,64,0': { name: 'cobblestone', site: null, at: 1 } } };
+      writeFileSync(file, JSON.stringify(legacy));
+      const book = new ScaffoldBook(file);
+      expect(book.count()).toBe(0);
+      const log = r.seed('oak_log', new Vec3(4, 64, 0));
+      const otherAxis = Blocks.fromStateId(log.stateId + 1, 0);
+      expect(otherAxis.name).toBe(log.name);
+      book.note(scope, 4, 64, 0, log.name, otherAxis.stateId);
+      attachTemporaryScaffoldBook(r.bot, book, undefined, owner);
+      const ctx = { aborted: () => false, scaffolds: book } as unknown as SkillContext;
+      await reclaimPendingTemporaryScaffold(r.bot, ctx, { includePersisted: true });
+      expect(r.dug).toEqual([]);
+      expect(book.count()).toBe(0);
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(legacy);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops cleanup authority when the world changes during equipment selection', async () => {
+    const r = createRig();
+    const book = new ScaffoldBook(null);
+    attachTemporaryScaffoldBook(r.bot, book, undefined, owner);
+    const at = new Vec3(3, 64, 0);
+    const block = r.seed('cobblestone', at);
+    book.note(scope, at.x, at.y, at.z, block.name, block.stateId);
+    const equip = r.bot.equip.bind(r.bot);
+    vi.spyOn(r.bot, 'equip').mockImplementation(async (...args) => {
+      await equip(...args);
+      r.client.emit('respawn', { worldState: { name: 'minecraft:world_new' } });
+      r.client.emit('respawn', { worldState: { name: 'minecraft:overworld' } });
+    });
+    const ctx = { aborted: () => false, scaffolds: book } as unknown as SkillContext;
+    await reclaimPendingTemporaryScaffold(r.bot, ctx, { includePersisted: true });
+    expect(r.dug).toEqual([]);
+    expect(book.count(scope)).toBe(1);
   });
 
   it('steps off top of a 2-block temporary pillar and dismantles both blocks top-down under walkOnly', async () => {

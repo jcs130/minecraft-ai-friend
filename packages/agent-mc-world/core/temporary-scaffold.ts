@@ -14,13 +14,15 @@ import { isAirState, isStructureVoidState } from './blueprint.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
-import { matchingSiteZoneKey, type ScaffoldBook, type ScaffoldHit } from './scaffold-book.ts';
+import { matchingSiteZoneKey, scaffoldBookScope, type ScaffoldBook, type ScaffoldHit, type ScaffoldOwner } from './scaffold-book.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 
 const { goals } = pathfinderPkg;
 
 interface SupportRecord {
   seq: number;
   generation: number;
+  worldRevision: number;
   dimension: string;
   x: number; y: number; z: number;
   name: string;
@@ -35,11 +37,14 @@ interface Tracker {
   lastNotice: string | null;
 }
 const trackers = new WeakMap<Bot, Tracker>();
-const attachedBooks = new WeakMap<Bot, { book: ScaffoldBook; zonesFn?: () => readonly SiteZone[] }>();
-const digGuards = new WeakMap<Bot, { record: SupportRecord; ctx: SkillContext; reason?: () => string | null }>();
+const attachedBooks = new WeakMap<Bot, { book: ScaffoldBook; zonesFn?: () => readonly SiteZone[]; owner?: ScaffoldOwner }>();
+type ScaffoldPosition = { x: number; y: number; z: number };
+const digGuards = new WeakMap<Bot, { record: ScaffoldPosition; ctx: SkillContext; reason: () => string | null }>();
+const SCAFFOLD_PACKET_SCOPE = Symbol.for('agent-mc-world.scaffold-packet-scope');
 interface ProofState {
   phase: 'prepared' | 'armed' | 'invalid' | 'closed';
   beforeStateId: number; observedStateId?: number; want: string | null; expiresAt: number;
+  stillInScope: () => boolean;
 }
 const proofStates = new WeakMap<TemporaryScaffoldProof, ProofState>();
 const AIR = new Set(['air', 'cave_air', 'void_air']);
@@ -61,6 +66,31 @@ const FACES = [
   [0, 0, 1, 'south', 'north'], [0, 0, -1, 'north', 'south'],
 ] as const;
 type ReadBlock = NonNullable<ReturnType<Bot['blockAt']>>;
+
+function scaffoldWorld(bot: Bot): string {
+  return readWorldIdentity(bot).key === null ? dimensionOf(bot) : worldDimensionOf(bot);
+}
+
+function persistedScope(bot: Bot): string | null {
+  const owner = attachedBooks.get(bot)?.owner;
+  const nativeWorld = readWorldIdentity(bot).key;
+  return owner?.server && owner.account && nativeWorld ? scaffoldBookScope(owner, nativeWorld) : null;
+}
+
+/** Recheck after asynchronous movement or equipment changes before altering a support. */
+export function captureTemporaryScaffoldScope(bot: Bot): () => boolean {
+  const generation = trackers.get(bot)?.generation ?? 0;
+  const revision = readWorldIdentity(bot).revision;
+  const world = scaffoldWorld(bot);
+  const scope = persistedScope(bot);
+  return () => generation === (trackers.get(bot)?.generation ?? 0) && revision === readWorldIdentity(bot).revision
+    && world === scaffoldWorld(bot) && scope === persistedScope(bot);
+}
+
+export function forgetPersistedTemporaryScaffolds(bot: Bot, cells: Iterable<ScaffoldPosition | string>, book?: ScaffoldBook): void {
+  const scope = persistedScope(bot);
+  if (scope) (book ?? attachedBooks.get(bot)?.book)?.forgetMany(scope, cells);
+}
 
 function trackerOf(bot: Bot): Tracker {
   let tracker = trackers.get(bot);
@@ -102,11 +132,11 @@ function trackerOf(bot: Bot): Tracker {
       if (cellKeyOf(record) === key && next.stateId !== record.stateId) record.invalid ??= '方块在放置后发生变化';
     }
     const attached = attachedBooks.get(bot)?.book;
-    if (attached) {
-      const dim = dimensionOf(bot);
-      const entry = attached.at(dim, next.position.x, next.position.y, next.position.z);
-      if (entry && (AIR.has(next.name) || next.name !== entry.name)) {
-        attached.forget(dim, next.position.x, next.position.y, next.position.z);
+    const scope = persistedScope(bot);
+    if (attached && scope) {
+      const entry = attached.at(scope, next.position.x, next.position.y, next.position.z);
+      if (entry && (next.stateId !== entry.stateId || next.name !== entry.name)) {
+        attached.forget(scope, next.position.x, next.position.y, next.position.z);
       }
     }
   });
@@ -136,10 +166,10 @@ export function prepareTemporaryScaffoldPlacement(bot: Bot, before: ReadBlock | 
   const tracker = trackerOf(bot);
   for (const prior of tracker.prepared) if (Date.now() >= proofStates.get(prior)!.expiresAt) invalidateProof(prior);
   if (tracker.prepared.size >= PREPARED_LIMIT) invalidateProof(tracker.prepared.values().next().value!);
-  const proof = { bot, generation: tracker.generation, dimension: dimensionOf(bot), scopes: [...tracker.scopes],
+  const proof = { bot, generation: tracker.generation, dimension: scaffoldWorld(bot), scopes: [...tracker.scopes],
     x: before.position.x, y: before.position.y, z: before.position.z };
   proofStates.set(proof, { phase: 'prepared', beforeStateId: before.stateId, want: null,
-    expiresAt: Date.now() + PROOF_TTL_MS });
+    expiresAt: Date.now() + PROOF_TTL_MS, stillInScope: captureTemporaryScaffoldScope(bot) });
   tracker.prepared.add(proof);
   return proof;
 }
@@ -160,7 +190,7 @@ export function closeTemporaryScaffoldPlacement(proof: TemporaryScaffoldProof | 
 export function hasPreparedTemporaryScaffoldPlacement(bot: Bot, at: { x: number; y: number; z: number }): boolean {
   for (const proof of trackers.get(bot)?.prepared ?? []) {
     const state = proofStates.get(proof)!;
-    if (Date.now() >= state.expiresAt) { invalidateProof(proof); continue; }
+    if (Date.now() >= state.expiresAt || !state.stillInScope()) { invalidateProof(proof); continue; }
     if (state.phase === 'prepared' && cellKeyOf(proof) === cellKeyOf(at)) return true;
   }
   return false;
@@ -176,7 +206,7 @@ export function armTemporaryScaffoldPlacement(bot: Bot, at: { x: number; y: numb
     if (cellKeyOf(proof) !== cellKeyOf(at)) continue;
     const state = proofStates.get(proof)!;
     if (state.phase !== 'prepared') continue;
-    if (Date.now() >= state.expiresAt || proof.generation !== tracker.generation || proof.dimension !== dimensionOf(bot)
+    if (Date.now() >= state.expiresAt || !state.stillInScope()
       || !now || !AIR.has(now.name) || now.stateId !== state.beforeStateId) { invalidateProof(proof); continue; }
     state.phase = 'armed'; state.want = want; armed++;
   }
@@ -187,7 +217,7 @@ export function armTemporaryScaffoldPlacement(bot: Bot, at: { x: number; y: numb
 export function recordTemporaryScaffold(bot: Bot, proof: TemporaryScaffoldProof | null, placed: ReadBlock): void {
   if (!proof || proof.bot !== bot) return;
   const state = proofStates.get(proof);
-  const authorised = state?.phase === 'armed' && Date.now() < state.expiresAt;
+  const authorised = state?.phase === 'armed' && Date.now() < state.expiresAt && state.stillInScope();
   closeTemporaryScaffoldPlacement(proof);
   if (!authorised || (state!.want !== null && state!.want !== placed.name)
     || AIR.has(placed.name) || placed.name === 'ladder'
@@ -195,15 +225,15 @@ export function recordTemporaryScaffold(bot: Bot, proof: TemporaryScaffoldProof 
     || !Number.isInteger(placed.stateId)) return;
   if (proof.x !== placed.position.x || proof.y !== placed.position.y || proof.z !== placed.position.z) return;
   const tracker = trackerOf(bot);
-  if (proof.generation !== tracker.generation || proof.dimension !== dimensionOf(bot)) return;
+  if (proof.generation !== tracker.generation || proof.dimension !== scaffoldWorld(bot)) return;
   const record: SupportRecord = {
-    seq: ++tracker.seq, generation: tracker.generation, dimension: proof.dimension,
+    seq: ++tracker.seq, generation: tracker.generation, worldRevision: readWorldIdentity(bot).revision, dimension: proof.dimension,
     x: placed.position.x, y: placed.position.y, z: placed.position.z,
     name: placed.name, stateId: placed.stateId, invalid: null, reclaimed: false, promoted: false,
   };
   const key = `${record.dimension}:${cellKeyOf(record)}`;
   const previous = tracker.pending.get(key);
-  if (previous && !previous.invalid && previous.generation === record.generation
+  if (previous && !previous.invalid && previous.generation === record.generation && previous.worldRevision === record.worldRevision
     && previous.stateId === record.stateId && previous.name === record.name) {
     for (const scope of proof.scopes) if (!scope.finished && tracker.scopes.has(scope)
       && !scope.records.includes(previous)) scope.records.push(previous);
@@ -217,12 +247,13 @@ export function recordTemporaryScaffold(bot: Bot, proof: TemporaryScaffoldProof 
   }
   for (const scope of proof.scopes) if (!scope.finished && tracker.scopes.has(scope)) scope.records.push(record);
   const attached = attachedBooks.get(bot);
-  if (attached) {
+  const scope = persistedScope(bot);
+  if (attached && scope) {
     const zones = attached.zonesFn?.() ?? [];
     const siteKey = zones.length > 0
       ? matchingSiteZoneKey(zones, record.x, record.y, record.z, 3)
       : null;
-    attached.book.note(record.dimension, record.x, record.y, record.z, record.name, siteKey);
+    attached.book.note(scope, record.x, record.y, record.z, record.name, record.stateId, siteKey);
   }
 }
 
@@ -231,8 +262,9 @@ export function attachTemporaryScaffoldBook(
   bot: Bot,
   book: ScaffoldBook,
   zonesFn?: () => readonly SiteZone[],
+  owner?: ScaffoldOwner,
 ): void {
-  attachedBooks.set(bot, { book, zonesFn });
+  attachedBooks.set(bot, { book, zonesFn, owner });
   trackerOf(bot);
 }
 
@@ -247,9 +279,9 @@ export function pendingTemporaryScaffolds(bot: Bot): ReadonlyArray<{
 function currentSupport(bot: Bot, at: { x: number; y: number; z: number }): SupportRecord | null {
   const tracker = trackers.get(bot);
   if (!tracker?.pending.size) return null;
-  const record = tracker.pending.get(`${dimensionOf(bot)}:${cellKeyOf(at)}`);
+  const record = tracker.pending.get(`${scaffoldWorld(bot)}:${cellKeyOf(at)}`);
   return record && !record.invalid && !record.reclaimed && !record.promoted
-    && record.generation === tracker.generation ? record : null;
+    && record.generation === tracker.generation && record.worldRevision === readWorldIdentity(bot).revision ? record : null;
 }
 
 /** Movement planning may consult the proven cell without loading the block again. */
@@ -261,6 +293,14 @@ export function isTemporaryScaffoldCell(bot: Bot, at: { x: number; y: number; z:
 export function isTemporaryScaffoldBlock(bot: Bot, block: ReadBlock): boolean {
   const record = currentSupport(bot, block.position);
   return !!record && record.stateId === block.stateId && record.name === block.name;
+}
+
+export function isPersistedTemporaryScaffoldBlock(bot: Bot, block: ReadBlock, book?: ScaffoldBook): boolean {
+  const scope = persistedScope(bot);
+  if (!scope) return false;
+  const { x, y, z } = block.position;
+  const entry = (book ?? attachedBooks.get(bot)?.book)?.at(scope, x, y, z);
+  return entry?.name === block.name && entry.stateId === block.stateId;
 }
 
 /** Reuse the native placement proof on an already connected host-owned Mineflayer bot. */
@@ -284,14 +324,17 @@ export function borrowTemporaryScaffoldTracker(bot: Bot) {
 /** Bounded, freshly checked housekeeping facts. Read-only: no digging, navigation or promotion. */
 export function temporaryScaffoldReadout(bot: Bot, limit = 6, book?: ScaffoldBook | null): string {
   const tracker = trackers.get(bot);
-  const pending = [...(tracker?.pending.values() ?? [])];
-  const dim = dimensionOf(bot);
+  const dim = scaffoldWorld(bot);
+  const revision = readWorldIdentity(bot).revision;
+  const pending = [...(tracker?.pending.values() ?? [])].filter(record =>
+    record.dimension === dim && record.worldRevision === revision && record.generation === tracker?.generation);
+  const scope = persistedScope(bot);
   const pos = bot.entity?.position;
   const distance = (r: { x: number; y: number; z: number; dimension?: string }): number =>
     (r.dimension && r.dimension !== dim) ? Infinity
       : pos ? Math.hypot(r.x + .5 - pos.x, r.y + .5 - pos.y, r.z + .5 - pos.z) : Infinity;
   const liveKeys = new Set(pending.map((r) => `${r.dimension}:${cellKeyOf(r)}`));
-  const persistedExtra = (book?.list(dim) ?? [])
+  const persistedExtra = (scope ? book?.list(scope) ?? [] : [])
     .filter((entry) => !liveKeys.has(`${dim}:${cellKeyOf(entry)}`))
     .sort((a, b) => distance(a) - distance(b));
   if (!pending.length && persistedExtra.length === 0) {
@@ -328,10 +371,9 @@ export function scaffoldCleanupCheckpoint(steps: readonly { skill: string; walkO
 /** An explicit building or reusable-route intention permanently removes cleanup authority. */
 export function promoteTemporaryScaffold(bot: Bot, cells: Iterable<{ x: number; y: number; z: number } | string>): number {
   const tracker = trackers.get(bot);
-  const attached = attachedBooks.get(bot)?.book;
-  const dim = dimensionOf(bot);
+  const dim = scaffoldWorld(bot);
   const cellList = [...cells];
-  attached?.forgetMany(dim, cellList);
+  forgetPersistedTemporaryScaffolds(bot, cellList);
   if (!tracker) return 0;
   let promoted = 0;
   for (const cell of cellList) {
@@ -406,7 +448,8 @@ function retainedReason(
 ): string | null {
   const tracker = trackerOf(bot);
   if (record.invalid) return record.invalid;
-  if (record.generation !== tracker.generation || record.dimension !== dimensionOf(bot)) return '维度或连接已变化';
+  if (record.generation !== tracker.generation || record.worldRevision !== readWorldIdentity(bot).revision
+    || record.dimension !== scaffoldWorld(bot)) return '维度或连接已变化';
   if (record.promoted) return '明确保留为建筑或可复用通路';
   if (ctx.intended?.has(cellKeyOf(record))) {
     promoteTemporaryScaffold(bot, [record]);
@@ -428,19 +471,24 @@ function persistedRetainedReason(
   isBlueprintSolid: (x: number, y: number, z: number) => boolean,
 ): string | null {
   const dim = dimensionOf(bot);
+  const scope = persistedScope(bot);
+  const active = scope ? ctx.scaffolds?.at(scope, entry.x, entry.y, entry.z) : null;
+  if (!active || active.at !== entry.at || active.stateId !== entry.stateId || active.name !== entry.name) {
+    return '持久垫脚记录已变化或失效';
+  }
   if (ctx.intended?.has(cellKeyOf(entry))) {
-    ctx.scaffolds?.forget(dim, entry.x, entry.y, entry.z);
+    forgetPersistedTemporaryScaffolds(bot, [entry], ctx.scaffolds);
     return '任务有意保留的落点';
   }
   if (ctx.works?.has(dim, entry.x, entry.y, entry.z)) {
-    ctx.scaffolds?.forget(dim, entry.x, entry.y, entry.z);
+    forgetPersistedTemporaryScaffolds(bot, [entry], ctx.scaffolds);
     return '属于已登记成果';
   }
   if (isBlueprintSolid(entry.x, entry.y, entry.z)) return '位于已绑定蓝图结构格内，保留';
   const block = bot.blockAt(new Vec3(entry.x, entry.y, entry.z));
   if (!block) return '区块未加载';
-  if (AIR.has(block.name) || block.name !== entry.name) {
-    ctx.scaffolds?.forget(dim, entry.x, entry.y, entry.z);
+  if (block.stateId !== entry.stateId || block.name !== entry.name) {
+    forgetPersistedTemporaryScaffolds(bot, [entry], ctx.scaffolds);
     return '当前方块已变化或已空';
   }
   if (block.boundingBox !== 'block' || LIQUIDS.has(block.name) || block.name === 'ladder') return '非实心临时支撑';
@@ -482,8 +530,57 @@ export function assertTemporaryScaffoldDigSafe(bot: Bot, block: ReadBlock): void
   const guard = digGuards.get(bot);
   if (!guard || cellKeyOf(block.position) !== cellKeyOf(guard.record)) return;
   checkAbort(guard.ctx);
-  const reason = guard.reason ? guard.reason() : retainedReason(bot, guard.record, guard.ctx);
+  const reason = guard.reason();
   if (reason) throw new SkillBlocked(`临时垫脚清理前再次核验未通过：${reason}`);
+}
+
+export async function digWithTemporaryScaffoldGuard(bot: Bot, block: ReadBlock, ctx: SkillContext,
+  reason: () => string | null): Promise<void> {
+  const blocked = reason();
+  if (blocked) throw new SkillBlocked(`临时垫脚清理前再次核验未通过：${blocked}`);
+  const stillInScope = captureTemporaryScaffoldScope(bot);
+  const client = bot._client;
+  const write = client?.write;
+  const target = cellKeyOf(block.position);
+  const defersPackets = Array.isArray((bot as Bot & { _deferredWrites?: unknown[] })._deferredWrites);
+  let armed = true;
+  let interceptedStart = false;
+  let startSent = false;
+  // Mineflayer aims and may wait for a client tick after its own preflights.
+  // Guard the last synchronous dispatch without changing its dig face or timing.
+  const guardedWrite: typeof client.write = function (this: typeof client, name, packet) {
+    if (armed && name === 'block_dig' && packet?.location && cellKeyOf(packet.location) === target) {
+      const isStart = packet.status === 0;
+      if (isStart) {
+        interceptedStart = true;
+        assertTemporaryScaffoldDigSafe(bot, block);
+      }
+      else if (!stillInScope()) return;
+      const guard = {
+        canSend: () => stillInScope() && (isStart ? !ctx.aborted() && !reason() : startSent),
+        sent: () => { if (isStart) startSent = true; },
+      };
+      if (defersPackets) Object.defineProperty(packet, SCAFFOLD_PACKET_SCOPE, { value: guard });
+      else {
+        if (!guard.canSend()) return;
+        write.call(this, name, packet);
+        guard.sent();
+        return;
+      }
+    }
+    return write.call(this, name, packet);
+  };
+  digGuards.set(bot, { record: block.position, ctx, reason });
+  if (typeof write === 'function') client.write = guardedWrite;
+  try {
+    await digBlock(bot, block, ctx);
+    if (!stillInScope()) throw new SkillBlocked('清理期间世界或连接已变化');
+    if (interceptedStart && !startSent) throw new SkillBlocked('临时垫脚的原生开挖包未发出，保留记录');
+  } finally {
+    armed = false;
+    if (client?.write === guardedWrite) client.write = write;
+    digGuards.delete(bot);
+  }
 }
 
 /** Collapse only a proven, isolated bamboo tower from outside its footprint. */
@@ -661,7 +758,9 @@ async function reclaimActiveTemporaryScaffolds(
   checkAbort(ctx);
   const tracker = trackerOf(bot);
   if (tracker.reclaiming) return ';临时垫脚清理已在进行，没有重复开挖';
-  const dim = dimensionOf(bot);
+  const dim = scaffoldWorld(bot);
+  const scope = persistedScope(bot);
+  const stillInScope = captureTemporaryScaffoldScope(bot);
   const book = ctx.scaffolds ?? attachedBooks.get(bot)?.book ?? null;
   const ctxWithBook = !ctx.scaffolds && book ? { ...ctx, scaffolds: book } : ctx;
   const pos = bot.entity?.position;
@@ -669,19 +768,19 @@ async function reclaimActiveTemporaryScaffolds(
 
   const byKey = new Map<string, ActiveCandidate>();
   for (const record of tracker.pending.values()) {
-    if (record.reclaimed || record.promoted) continue;
+    if (record.reclaimed || record.promoted || record.dimension !== dim) continue;
     const key = cellKeyOf(record);
     byKey.set(key, {
       key, dimension: record.dimension, x: record.x, y: record.y, z: record.z,
       name: record.name, seq: record.seq, live: record, persisted: null,
     });
   }
-  if (options.includePersisted && book) {
+  if (options.includePersisted && book && scope) {
     const persistedList: ScaffoldHit[] = [];
-    if (pos) persistedList.push(...book.near(dim, pos, maxRadius));
+    if (pos) persistedList.push(...book.near(scope, pos, maxRadius));
     if (options.siteKey) {
       const zones = attachedBooks.get(bot)?.zonesFn?.() ?? [];
-      for (const hit of book.forSite(dim, options.siteKey, zones, 3)) {
+      for (const hit of book.forSite(scope, options.siteKey, zones, 3)) {
         if (!pos || Math.hypot(hit.x + .5 - pos.x, hit.y + .5 - pos.y, hit.z + .5 - pos.z) <= PERSISTED_SITE_CLEANUP_RADIUS) {
           persistedList.push(hit);
         }
@@ -725,7 +824,9 @@ async function reclaimActiveTemporaryScaffolds(
   const deadline = Date.now() + (options.move ? RECLAIM_MOVE_BUDGET_MS : RECLAIM_BUDGET_MS);
 
   const checkCandidate = (cand: ActiveCandidate): string | null => {
-    if (cand.live && !cand.live.invalid && cand.live.generation === tracker.generation && cand.live.dimension === dim) {
+    if (!stillInScope()) return '当前世界或连接已变化';
+    if (cand.live && !cand.live.invalid && cand.live.generation === tracker.generation
+      && cand.live.worldRevision === readWorldIdentity(bot).revision && cand.live.dimension === dim) {
       return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid);
     }
     if (cand.persisted && (!cand.live?.invalid || UNLOAD_OR_RESET_INVALID.has(cand.live.invalid))) {
@@ -785,16 +886,12 @@ async function reclaimActiveTemporaryScaffolds(
           const reRead = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
           if (!reRead || AIR.has(reRead.name)) {
             doneKeys.add(cand.key);
-            book?.forget(dim, cand.x, cand.y, cand.z);
+            forgetPersistedTemporaryScaffolds(bot, [cand], book ?? undefined);
             retained.delete(cand.key);
             continue;
           }
-          if (cand.live) {
-            const guardLive = cand.live;
-            digGuards.set(bot, { record: guardLive, ctx: ctxWithBook, reason: () => checkCandidate(cand) });
-          }
-          try { await digBlock(bot, reRead, ctxWithBook); }
-          finally { digGuards.delete(bot); }
+          await digWithTemporaryScaffoldGuard(bot, reRead, ctxWithBook, () => checkCandidate(cand));
+          if (!stillInScope()) throw new SkillBlocked('清理期间世界或连接已变化');
           const after = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
           if (!after || !AIR.has(after.name)) throw new SkillBlocked('挖掘后没有确认目标变为空气，保留记录');
           doneKeys.add(cand.key);
@@ -804,7 +901,7 @@ async function reclaimActiveTemporaryScaffolds(
             const liveMapKey = `${cand.live.dimension}:${cand.key}`;
             if (tracker.pending.get(liveMapKey) === cand.live) tracker.pending.delete(liveMapKey);
           }
-          book?.forget(dim, cand.x, cand.y, cand.z);
+          forgetPersistedTemporaryScaffolds(bot, [cand], book ?? undefined);
           reclaimed++;
           reclaimedInPass++;
           removed.push({ x: cand.x, y: cand.y, z: cand.z, name: cand.name });
@@ -880,6 +977,8 @@ export async function reclaimTemporaryScaffold(bot: Bot, ctx: SkillContext, scop
   checkAbort(ctx);
   const tracker = trackerOf(bot);
   if (tracker.reclaiming) return ';临时垫脚清理已在进行，没有重复开挖';
+  const stillInScope = captureTemporaryScaffoldScope(bot);
+  const check = (record: SupportRecord) => stillInScope() ? retainedReason(bot, record, ctx) : '当前世界或连接已变化';
   const records = scope.records.filter((record) => !record.reclaimed)
     .sort((a, b) => b.y - a.y || b.seq - a.seq);
   if (records.length === 0) { closeTemporaryScaffold(scope); return ''; }
@@ -898,23 +997,23 @@ export async function reclaimTemporaryScaffold(bot: Bot, ctx: SkillContext, scop
   const deadline = Date.now() + RECLAIM_BUDGET_MS;
   try { for (const record of records) {
     checkAbort(ctx);
-    let reason = retainedReason(bot, record, ctx);
+    let reason = check(record);
     if (!reason && (reclaimed >= RECLAIM_LIMIT || Date.now() >= deadline)) reason = '本轮清理预算已到，留待下次';
     if (!reason) {
       try {
         await equipToolFor(bot, bot.blockAt(new Vec3(record.x, record.y, record.z))!, ctx);
         checkAbort(ctx);
-        reason = retainedReason(bot, record, ctx);
+        reason = check(record);
         if (!reason) {
-          digGuards.set(bot, { record, ctx });
-          try { await digBlock(bot, bot.blockAt(new Vec3(record.x, record.y, record.z))!, ctx); }
-          finally { digGuards.delete(bot); }
+          await digWithTemporaryScaffoldGuard(bot, bot.blockAt(new Vec3(record.x, record.y, record.z))!, ctx,
+            () => check(record));
+          if (!stillInScope()) throw new SkillBlocked('清理期间世界或连接已变化');
           const after = bot.blockAt(new Vec3(record.x, record.y, record.z));
           if (!after || !AIR.has(after.name)) throw new SkillBlocked('挖掘后没有确认目标变为空气，保留记录');
           record.reclaimed = true;
           const key = `${record.dimension}:${cellKeyOf(record)}`;
           if (tracker.pending.get(key) === record) tracker.pending.delete(key);
-          attachedBooks.get(bot)?.book.forget(record.dimension, record.x, record.y, record.z);
+          forgetPersistedTemporaryScaffolds(bot, [record], ctx.scaffolds);
           reclaimed++;
           removed.push(record);
           removedCounts.set(record.name, (removedCounts.get(record.name) ?? 0) + 1);
