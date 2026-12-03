@@ -856,7 +856,7 @@ export async function clearBlueprintConflicts(
         partial: () => { visibilityBlocked = true; },
         batch: undefined,
         noLight: true,
-      }));
+      }, { approachOccluded: false }));
     } catch (err) {
       if (!(err instanceof SkillBlocked) || err.code !== 'target-not-visible') throw err;
       visibilityBlocked = true;

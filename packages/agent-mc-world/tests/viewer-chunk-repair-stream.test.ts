@@ -157,8 +157,16 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
     const schedule = globalThis.setTimeout;
     const watchdog = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
       schedule(callback, callback.name === 'scheduleChunkRepair' ? 30_000 : delay, ...args));
+    let releaseLastColumn!: () => void;
+    const lastColumnGate = new Promise<void>(resolve => { releaseLastColumn = resolve; });
     try {
-      const { columns, columnEntities, protocol } = fixture;
+      const { columns, columnEntities, protocol, world, getColumn } = fixture;
+      // Keep the initial stream open beyond the normal batching interval,
+      // regardless of the host's timer resolution or how quickly it loads.
+      world.getColumnAt = async (position) => {
+        if (position.x === 64 && position.z === 0) await lastColumnGate;
+        return getColumn(position.x / 16, position.z / 16);
+      };
       const initialEntities: Record<string, unknown> = {};
       for (let i = 0; i <= 4; i++) {
         columns.add(`${i},0`);
@@ -169,6 +177,14 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
       const blockEntityPackets: Array<Record<string, unknown>> = [];
       const { socket, chunks, states } = fixture.connect();
       socket.on('blockEntities', payload => blockEntityPackets.push(payload));
+      await expect.poll(() => chunks.includes('0,0')).toBe(true);
+      const initialSignUpdate = { id: 'minecraft:sign', name: 'updated before initial stream completes' };
+      initialEntities['1,65,2'] = initialSignUpdate;
+      columnEntities.set('0,0', { '1,65,2': initialSignUpdate });
+      protocol.emit('tile_entity_data', { location: { x: 1, y: 65, z: 2 } });
+      await new Promise<void>(resolve => schedule(resolve, 100));
+      expect(blockEntityPackets).toEqual([]);
+      releaseLastColumn();
       await expect.poll(() => states[0]).toEqual({ streamed: 5, expected: 81, retried: 0 });
       await expect.poll(() => blockEntityPackets).toEqual([initialEntities]);
 
@@ -186,6 +202,7 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
       await expect.poll(() => blockEntityPackets.at(-1)).toEqual({ ...initialEntities, '1,65,18': changedSign });
       expect(blockEntityPackets.length).toBeLessThanOrEqual(3);
     } finally {
+      releaseLastColumn();
       watchdog.mockRestore();
       await fixture.close();
     }

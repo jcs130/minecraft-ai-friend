@@ -63,9 +63,12 @@ it('resumes only previously approved blueprint conflicts revealed by another cle
   });
   try {
     for (const { pos } of conflicts) r.set(...pos, 'dirt');
+    const goto = vi.fn(async () => { r.bot.entity.position = new Vec3(3.5, 67, 0.5); });
+    Object.assign(r.bot.pathfinder, { movements: { canDig: true, scafoldingBlocks: [] }, goto });
     expect(observedBlock(r.bot, new Vec3(2, 67, 0))).toBe(false);
     const notes: string[] = [];
     await clearBlueprintConflicts(r.bot, conflicts, r.ctx, notes);
+    expect(goto).not.toHaveBeenCalled();
     expect(r.dug).toEqual([[1, 66, 0], [2, 67, 0]]);
     expect(r.partial).not.toHaveBeenCalled();
   } finally { r.close(); }
@@ -94,6 +97,30 @@ it('keeps a wholly occluded target blocked and never asks the server to dig it',
     await expect(outcome).rejects.toBeInstanceOf(SkillBlocked);
     await expect(outcome).rejects.toMatchObject({ code: 'target-not-visible' });
     expect(r.dug).toEqual([]);
+  } finally { r.close(); }
+});
+
+it('keeps an occluded target blocked when walk-only navigation cannot reach a visible position', async () => {
+  const r = excavationRig();
+  const movements = { canDig: true, scafoldingBlocks: [1] };
+  const goto = vi.fn(async () => {
+    expect(movements.canDig).toBe(false);
+    expect(movements.scafoldingBlocks).toEqual([]);
+    throw new SkillBlocked('no walk-only route');
+  });
+  const planFixtureApproach = vi.fn();
+  Object.assign(r.bot.pathfinder, { movements, goto });
+  Object.assign(r.bot, { planFixtureApproach });
+  try {
+    r.set(1, 66, 0, 'dirt');
+    r.set(2, 67, 0, 'dirt');
+    await expect(skillExcavate(r.bot, { skill: 'excavate', shape: 'box',
+      anchors: [[2, 67, 0], [2, 67, 0]] }, r.ctx)).rejects.toMatchObject({ code: 'target-not-visible' });
+    expect(goto).toHaveBeenCalledOnce();
+    expect(planFixtureApproach).not.toHaveBeenCalled();
+    expect(r.dug).toEqual([]);
+    expect(r.bot.blockAt(new Vec3(1, 66, 0))?.name).toBe('dirt');
+    expect(movements).toEqual({ canDig: true, scafoldingBlocks: [1] });
   } finally { r.close(); }
 });
 
