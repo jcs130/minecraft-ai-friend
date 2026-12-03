@@ -13,6 +13,8 @@ export type BlobInput = { bytes: Uint8Array; mime: string; name?: string; fallba
 export interface EventEnvelope {
   protocol?: import('./protocol.ts').ProtocolVersion;
   cursor: number; run?: string; type: string; ts: string; source: string; origin: EventOrigin;
+  /** Journal delivery identity and scope. A producer may supply a native occurrence ID. */
+  id?: string; nativeId?: string; scope?: string;
   text: string; senderKey?: string; tags?: readonly EventTag[]; meta?: Record<string, unknown>;
   contextDelivery?: 'deliver' | 'archive-only'; trigger?: TriggerMode; blobs?: BlobRef[]; ephemeral?: true;
   execution?: ExecutionReceipt;

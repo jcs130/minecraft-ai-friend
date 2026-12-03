@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rename
 import { join } from 'node:path';
 import type { ToolOutcome } from './contracts.ts';
 import type { AgentJournal } from './journal.ts';
-type RecordEntry = { requestId: string; signature: string; phase: 'pending' | 'returned' | 'failed'; outcome?: ToolOutcome; error?: string; cancelled?: true; bodyScope?: string; executionScope?: string };
+type RecordEntry = { requestId: string; signature: string; phase: 'pending' | 'returned' | 'failed'; outcome?: ToolOutcome; error?: string; cancelled?: true; bodyScope?: string; executionScope?: string; journalScope?: string };
 export class RequestOutcomeUnknownError extends Error {
   constructor(readonly requestId: string, message = 'Request outcome unknown after interruption; query the original request id without replaying it') { super(message); }
 }
@@ -14,6 +14,7 @@ export class RequestLedger {
     this.directory = join(journal.dataDir, 'requests'); mkdirSync(this.directory, { recursive: true });
   }
   private file(id: string) { return join(this.directory, createHash('sha256').update(id).digest('hex') + '.json'); }
+  private owns(record: RecordEntry) { return record.journalScope === undefined || record.journalScope === this.journal.scope; }
   private terminalFile(scope: string, execution: NonNullable<ToolOutcome['execution']>) {
     return join(this.directory, 'settled-' + createHash('sha256').update(JSON.stringify([scope,execution.kind,execution.id])).digest('hex'));
   }
@@ -25,7 +26,7 @@ export class RequestLedger {
     for (const name of readdirSync(this.directory)) {
       if (!name.endsWith('.json')) continue;
       const record: RecordEntry = JSON.parse(readFileSync(join(this.directory,name),'utf8'));
-      if (record.bodyScope !== scope) continue;
+      if (!this.owns(record) || record.bodyScope !== scope) continue;
       const execution=record.outcome?.execution;
       if (record.phase !== 'returned' || (execution?.terminal === false &&
           !(record.executionScope && existsSync(this.terminalFile(record.executionScope,execution))))) return record.requestId;
@@ -36,6 +37,7 @@ export class RequestLedger {
     const file = this.file(requestId);
     if (!existsSync(file)) return null;
     const record: RecordEntry = JSON.parse(readFileSync(file, 'utf8'));
+    if (!this.owns(record)) throw new Error('Request id unavailable in this body scope');
     if (record.requestId !== requestId || record.signature !== signature) throw new Error('Request id reused with different arguments');
     if (record.phase === 'pending') throw new RequestOutcomeUnknownError(requestId);
     if (record.phase === 'failed') throw new RequestOutcomeUnknownError(requestId, record.error);
@@ -49,14 +51,15 @@ export class RequestLedger {
       completed: null, remaining: null, replayed: false, goal_completed: false };
     if (!existsSync(file)) return { ...base, status: 'unknown', reason: 'request_not_found', outcome: null };
     const record: RecordEntry = JSON.parse(readFileSync(file, 'utf8'));
+    if (!this.owns(record)) return { ...base, status: 'unknown', reason: 'request_not_found', outcome: null };
     if (record.requestId !== requestId) throw new Error('Request ledger identity mismatch');
     return { ...base, status: record.phase === 'returned' ? 'returned' : 'unknown',
       reason: record.phase === 'returned' ? null : record.phase === 'pending' ? 'interrupted_or_pending' : record.cancelled ? 'request_cancelled' : 'execution_error',
       outcome: record.outcome ?? null, error: record.error ?? null };
   }
   write(record: RecordEntry) {
-    const body = record.outcome ? { ...record, outcome: { ...record.outcome,
-      blobs: this.journal.saveBlobs(record.outcome.blobs).map(({ handle, fallbackText }) => ({ handle, fallbackText })) } } : record;
+    const body = { ...record, journalScope: this.journal.scope, ...(record.outcome && { outcome: { ...record.outcome,
+      blobs: this.journal.saveBlobs(record.outcome.blobs).map(({ handle, fallbackText }) => ({ handle, fallbackText })) } }) };
     const file = this.file(record.requestId), temporary = file + '.tmp';
     writeFileSync(temporary, JSON.stringify(body));
     // Windows scanners/readers may briefly deny an atomic replacement. Retry

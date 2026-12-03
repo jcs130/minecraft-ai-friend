@@ -57,7 +57,7 @@ export async function copyLegacyData(sourceDirectory:string,targetDirectory:stri
       else if(stat.isFile()) {
         const name=relative(source,path).replaceAll('\\','/');
         // Connection leases are process state; retain their originals but never activate them.
-        const execution=/^(minecraft-[^/]+\.json|events-[a-f0-9-]+\.jsonl|traces-[a-f0-9-]+\.jsonl|tools\.jsonl)$/.test(name)
+        const execution=/^(minecraft-[^/]+\.json|events-[a-f0-9-]+\.(?:jsonl|scope)|traces-[a-f0-9-]+\.jsonl|tools\.jsonl)$/.test(name)
           || /^(artifacts|requests|minecraft-methods|minecraft-skins)\//.test(name);
         files.push({source:name,archived:'legacy-originals/'+name,...(execution?{restored:name}:{}),
           sha256:createHash('sha256').update(await readFile(path)).digest('hex')});

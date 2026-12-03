@@ -1,10 +1,13 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { Logger } from '../client/contracts.ts';
 import { MinecraftAgentClient } from '../client/runtime.ts';
 import { createMinecraftMcpServer } from './server.ts';
 import type { MinecraftTaskOptions } from '../client/task-agent.ts';
+import { createMinecraftTaskChatModel, createResponsesTaskDecider } from '../client/task-model.ts';
 import { loadMinecraftClientConfig } from '../client/config-file.ts';
 import { serveAgentMetrics } from '../client/metrics.ts';
 import { serveClientConsole } from '../client/console-server.ts';
@@ -18,9 +21,23 @@ function logger(area: string): Logger {
 }
 export interface McStdioRuntime { runtime: MinecraftAgentClient; metricsPort: number; consolePort?: number; operatorBinding?: { directory: string; identity: string }; taskAgent?: MinecraftTaskOptions; close?: () => void | Promise<void> }
 export type McStdioFactory = (configPath: string, log: Logger) => McStdioRuntime | Promise<McStdioRuntime>;
-const nativeClient: McStdioFactory = (path, log) => {
+const nativeClient: McStdioFactory = async (path, log) => {
   const options = loadMinecraftClientConfig(path);
-  return { metricsPort: options.metricsPort, consolePort: options.consolePort, operatorBinding: options.operatorBinding, runtime: new MinecraftAgentClient({ ...options, agentName: options.cfg.username, log,
+  const { MC_TASK_MODEL_URL: url, MC_TASK_MODEL: model, MC_TASK_MODEL_KEY: key,
+    MC_TASK_MODEL_API: api = 'chat', MC_TASK_VERIFIER_MODULE: verifier } = process.env;
+  let taskAgent: MinecraftTaskOptions | undefined;
+  if (url || model || verifier) {
+    if (!url || !model) throw new Error('Set both MC_TASK_MODEL_URL and MC_TASK_MODEL to enable managed goals.');
+    if (api !== 'chat' && api !== 'responses') throw new Error('MC_TASK_MODEL_API must be chat or responses.');
+    taskAgent = { decide: api === 'responses' ? createResponsesTaskDecider({ url, model, apiKey: key })
+      : createMinecraftTaskChatModel({ url, model, key }) };
+    if (verifier) {
+      const module = await import(pathToFileURL(resolve(dirname(resolve(path)), verifier)).href);
+      if (typeof module.verify !== 'function') throw new Error('MC_TASK_VERIFIER_MODULE must export verify(input, signal).');
+      taskAgent.verify = module.verify;
+    }
+  }
+  return { taskAgent, metricsPort: options.metricsPort, consolePort: options.consolePort, operatorBinding: options.operatorBinding, runtime: new MinecraftAgentClient({ ...options, agentName: options.cfg.username, log,
     modelFacts: { model: () => '', accepts: mime => options.acceptsImages && mime.startsWith('image/'), contextWindow: () => undefined } }) };
 };
 /** Integrations may supply an assembly factory; core transport never imports them. */

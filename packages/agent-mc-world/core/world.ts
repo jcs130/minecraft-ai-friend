@@ -8263,6 +8263,8 @@ export class MinecraftWorld implements World {
       this.idleContext.noteChat(player, text, text.startsWith('[MC 私聊]') ? 'whisper' : 'public');
     }
     const trigger: TriggerMode = opts?.trigger ?? (urgent ? 'flush' : 'debounce');
+    const nativeId = opts?.execution?.terminal ? JSON.stringify([opts.execution.kind, opts.execution.id, opts.execution.phase])
+      : typeof opts?.meta?.utteranceId === 'string' ? opts.meta.utteranceId : undefined;
     // Flush 会投递全部积压；先结算受节流的世界摘要，使其与完成事件进入同一批。
     if (trigger === 'flush' && type !== 'minecraft.world') this.reportWorldDelta();
     // 事件日志保存实际投递文本，供事后追溯。
@@ -8278,6 +8280,7 @@ export class MinecraftWorld implements World {
         ts: nowIso(this.timezone),
         source: this.id,
         type,
+        ...(nativeId ? { nativeId } : {}),
         text,
         senderKey: senderKey ?? 'minecraft',
         tags: opts?.tags,

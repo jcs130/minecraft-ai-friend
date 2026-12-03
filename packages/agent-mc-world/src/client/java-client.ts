@@ -329,6 +329,7 @@ export class JavaClientWorld implements World {
           if (this.host !== host || this.epoch !== epoch) return;
         }
         await host.pushEvent({ type: player ? 'minecraft.chat' : 'minecraft.client.message', source: 'minecraft', ts: message.at, text: message.text,
+          nativeId: JSON.stringify([state.generation, message.seq, message.at]),
           ...(player && !own ? { senderKey: player } : {}),
           meta: { overlay: message.overlay, raw: true, nativeType: 'minecraft.client.message', sequence: message.seq,
             generation: state.generation, kind: message.kind, sender: message.sender,
@@ -343,6 +344,7 @@ export class JavaClientWorld implements World {
         if (this.host !== host || this.epoch !== epoch) return;
         const receipt = this.receipt(full, true);
         await host.pushEvent({ type: 'minecraft.client.action', source: 'minecraft', ts: new Date(full.updatedAt).toISOString(),
+          nativeId: JSON.stringify([full.id, full.phase, full.updatedAt]),
           text: receipt.text, execution: receipt.execution, meta: receipt.meta }, { trigger: 'flush' });
       }
     } catch (error) {
