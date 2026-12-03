@@ -34,9 +34,8 @@ const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
 const EXCAVATION_APPROACHES_WITHOUT_DIG = 2;
 
-function hasNavigablePathfinder(bot: Bot): boolean {
-  const pf = (bot as { pathfinder?: { setGoal?: unknown; goto?: unknown; getPathTo?: unknown } }).pathfinder;
-  return Boolean(pf && (pf.setGoal || pf.goto || pf.getPathTo));
+function canApproachWalkOnly(bot: Bot): boolean {
+  return Boolean(bot.pathfinder?.movements && typeof bot.pathfinder.goto === 'function');
 }
 
 function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
@@ -51,7 +50,8 @@ function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
 }
 
 /** 按形状清空间:自上而下、近的先;液体不按方块挖。 */
-export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 'excavate' }>, ctx: SkillContext): Promise<string> {
+export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 'excavate' }>, ctx: SkillContext,
+  { approachOccluded = true }: { approachOccluded?: boolean } = {}): Promise<string> {
   const cells = shapeCells(bot, call.shape, call.anchors, call.fill, EXCAVATE_CELL_CAP);
   if (call.storage === 'remove' && cells.length !== 1) throw new SkillBlocked('主动拆除储物容器必须指定一格');
   if (call.dryRun) {
@@ -141,9 +141,9 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     let b = blockAtCell(bot, c);
     if (!b) return 'occluded';
     if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped'; // 挖别处时已经塌了/通了
-    const hasPathfinder = hasNavigablePathfinder(bot);
+    const canWalkOnly = canApproachWalkOnly(bot);
     const initiallyVisible = observedBlock(bot, c);
-    if (!initiallyVisible && (!allowMoveForOccluded || !hasPathfinder)) return 'occluded';
+    if (!initiallyVisible && (!allowMoveForOccluded || !canWalkOnly)) return 'occluded';
     const retainStorage = isStorageBlock(b.name) && call.storage !== 'remove';
     if (retainStorage || (call.storage !== 'remove' && ledgered.has(cellKeyOf(c)) && LEDGER_GUARD_BLOCKS.has(b.name))) {
       guarded++;
@@ -168,7 +168,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       }
       approachesSinceDig++;
       let reached = false;
-      if (hasPathfinder) {
+      if (canWalkOnly) {
         const releaseWalkOnly = walkOnlyPath(bot);
         try {
           await gotoGoalOnce(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx, 6_000);
@@ -181,11 +181,12 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       }
       const postWalkBlock = blockAtCell(bot, c);
       if (!reached || !postWalkBlock || !observedBlock(bot, c) || !bot.canDigBlock(postWalkBlock)) {
+        // An unobserved target can only be approached over existing terrain.
+        if (!initiallyVisible) return 'occluded';
         try {
           await gotoGoal(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx);
         } catch (err) {
           if (err instanceof Aborted) throw err;
-          if (!initiallyVisible) return 'occluded';
           unreachable.push(c);
           return 'skipped';
         }
@@ -252,7 +253,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       }
     }
     pending = deferred;
-    if (dug === before && pending.length > 0 && !triedOccludedMove && hasNavigablePathfinder(bot)) {
+    if (dug === before && pending.length > 0 && !triedOccludedMove && approachOccluded && canApproachWalkOnly(bot)) {
       triedOccludedMove = true;
       approachesSinceDig = 0;
       const afterMoveDeferred: Cell[] = [];
