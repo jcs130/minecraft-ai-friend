@@ -4,13 +4,15 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from agent_mc_harness.models import ActionSupport, BodySnapshot, NativeAction
+from agent_mc_harness.journal import ActionJournal
+from agent_mc_harness.models import ActionReceipt, ActionSupport, BodyAction, BodySnapshot, NativeAction
 from agent_mc_harness.npc import (
     GUARD_RESTORE_RETRY_SECONDS,
     IDLE_GOAL,
     JOURNEY_ANCHOR_RETRY_SECONDS,
     SELF_CHOSEN_WAIT,
     ModelClient,
+    NpcHost,
     NpcPlanner,
     at_registered_home,
     leave_journey_anchor,
@@ -18,7 +20,7 @@ from agent_mc_harness.npc import (
     restore_default_guard,
     reviewed_steps,
 )
-from agent_mc_harness.runtime import Intent, PlanContext
+from agent_mc_harness.runtime import Intent, PlanContext, Step
 from simbody import SimBody
 from test_server_npc import role
 
@@ -53,6 +55,104 @@ def test_new_mode_and_explicit_physical_action_remain_available():
     assert [step.tool for step in reviewed_steps(actor, context, steps)] == ["body:follow", "body:native:guard"]
     assert reviewed_steps(actor, context, [{"tool": "body:cast", "args": {"spellId": "mend"}}])
     assert reviewed_steps(actor, context, [{"tool": "body:stay"}])
+
+
+def test_casting_does_not_make_the_already_enabled_attack_mode_another_write():
+    task = "touhou_little_maid:attack"
+    actor = role(body_kind="maid", native_tasks=[task], allowed_tools=["body:cast", "body:native:task", "body:stay"])
+    context = maid_context(nativeGuardDelegated=False, sitting=False, taskId=task, taskEnabled=True,
+                           follow={"active": False})
+    context.capabilities.native_actions.append(NativeAction(name="task"))
+    cast = {"tool": "body:cast", "args": {"spellId": "radiant_pulse"}}
+    attack = {"tool": "body:native:task", "args": {"taskId": task}}
+
+    assert [step.tool for step in reviewed_steps(actor, context, [cast, attack])] == ["body:cast"]
+    assert [step.tool for step in reviewed_steps(actor, context, [{"tool": "body:stay"}, attack])] == [
+        "body:stay", "body:native:task",
+    ]
+    context.snapshot.raw["taskId"] = "touhou_little_maid:idle"
+    assert [step.tool for step in reviewed_steps(actor, context, [attack, cast, attack])] == [
+        "body:native:task", "body:cast",
+    ]
+
+
+def test_unverified_cast_review_preserves_other_spells_and_a_route_change():
+    actor = role(body_kind="maid", allowed_tools=["body:cast", "body:move"])
+    context = maid_context(taskId="touhou_little_maid:attack")
+    context = context.model_copy(update={"maid_cast_review": [
+        {"spellId": "radiant_pulse", "requestId": "original-request", "reason": "effect_unverified"},
+    ]})
+    again = {"tool": "body:cast", "args": {"spellId": "radiant_pulse"}}
+    other = {"tool": "body:cast", "args": {"spellId": "mend"}}
+    move = {"tool": "body:move", "args": {"x": 5, "y": 64, "z": 8}}
+
+    assert reviewed_steps(actor, context, [again]) == []
+    assert [step.args for step in reviewed_steps(actor, context, [again, other])] == [other["args"]]
+    assert [step.tool for step in reviewed_steps(actor, context, [again, move])] == ["body:move"]
+    assert [step.tool for step in reviewed_steps(actor, context, [move, again])] == ["body:move"]
+
+
+def test_host_checks_the_original_cast_on_fresh_observation_before_resending(tmp_path):
+    actor = role(id="test_maid", body_kind="maid", allowed_tools=["body:cast"])
+    body_key = str(actor.body_id)
+    journal = ActionJournal(tmp_path / "original-casts.sqlite3")
+    spell = Step(tool="body:cast", args={"spellId": "radiant_pulse"})
+    seen = []
+    fresh = []
+
+    def context(*, target="first-hostile", ally_hp=20, x=3):
+        result = maid_context(resident={"combat": {"targetId": target}, "nearbyEntities": [
+            {"id": target, "health": 20, "hostile": True}, {"id": "ally", "health": ally_hp, "ally": True},
+        ]})
+        result.snapshot.position["x"] = x
+        result.snapshot.dimension = "minecraft:overworld"
+        return result
+
+    class Body(SimBody):
+        async def snapshot(self):
+            return fresh.pop(0)
+
+    async def planner(intent, facts):
+        seen.append(list(facts.maid_cast_review))
+        return [spell]
+
+    def settle(intent, request, observation, *, operation=None, maid=None):
+        action = BodyAction(request_id=request, verb="cast", args=spell.args)
+        if journal.action(body_key, request) is None:
+            journal.begin(body_key, action)
+        journal.settle(body_key, ActionReceipt(request_id=request, verb="cast", status="completed", terminal=True,
+                       data={"data": {"operationId": operation or request, "maidId": maid or body_key,
+                                      "action": "cast", "status": "applied", "goalCompleted": False,
+                                      "observation": observation}}))
+        intent.action_receipts[request] = {"verb": "cast"}
+
+    async def run():
+        test = NpcHost(actor, Body(body_id=body_key), planner, None, journal)
+        attempted = Intent(id="attempt", agent=actor.id, goal=IDLE_GOAL)
+        observation = {"effectsApplied": True, "operationEffect": "execute_native_vortex_skill_not_guaranteed_hit"}
+        assert await test._plan(attempted, context()) == [spell]
+        settle(attempted, "unrelated-operation", observation, operation="another-original-request")
+        settle(attempted, "unrelated-body", observation, maid="another-original-body")
+        assert await test._plan(Intent(id="still-allowed", agent=actor.id, goal=IDLE_GOAL), context()) == [spell]
+        assert seen[-1] == []
+
+        settle(attempted, "original-cast", observation)
+        fresh.append(context(x=4).snapshot)  # Small body movement is not combat progress.
+        assert await test._plan(Intent(id="same-scene", agent=actor.id, goal=IDLE_GOAL), context()) == []
+        assert seen[-1][0]["requestId"] == "original-cast"
+        for i, updated in enumerate((context(target="new-hostile"), context(ally_hp=12), context(x=7))):
+            fresh.append(updated.snapshot)
+            assert await test._plan(Intent(id=f"changed-{i}", agent=actor.id, goal=IDLE_GOAL), context()) == [spell]
+
+        # Evidence of a hit belongs to the exact request already counted.
+        settle(attempted, "original-cast", {**observation, "hitTargetIds": ["first-hostile"]})
+        assert await test._plan(Intent(id="another-hit", agent=actor.id, goal=IDLE_GOAL), context()) == [spell]
+        assert seen[-1] == []
+
+    try:
+        asyncio.run(run())
+    finally:
+        journal.close()
 
 
 def test_guard_and_healing_are_not_stopped_by_fast_reaction():
