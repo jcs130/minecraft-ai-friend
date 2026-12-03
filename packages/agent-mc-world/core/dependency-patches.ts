@@ -569,7 +569,14 @@ function mutf8ShortString (little) {
           // observers) when they were written; send them on the raw writer, never through the chain
           // again, and never let one bad packet throw out of the physics timer.
           const queued = bot._deferredWrites.splice(0)
-          const send = ([name, params]) => { try { bot._writeNow(name, params) } catch (err) { bot.emit('deferredWriteError', err, name) } }
+          const send = ([name, params]) => {
+            try {
+              const guard = params?.[Symbol.for('agent-mc-world.scaffold-packet-scope')]
+              if (guard && !guard.canSend()) return
+              bot._writeNow(name, params)
+              guard?.sent()
+            } catch (err) { bot.emit('deferredWriteError', err, name) }
+          }
           for (const item of queued) if (item[2]) send(item)
           for (const item of queued) if (!item[2]) send(item)
         }
@@ -633,7 +640,13 @@ function mutf8ShortString (little) {
     // nmp writes configuration_acknowledged while still in play, then leaves play immediately; deferring that ack would drop it on the switch.
     const isTransitionAck = (name) => name === 'configuration_acknowledged' || name === 'login_acknowledged'
     bot._client.write = (name, params) => {
-      if (bot._inClientTick || bot._client.state !== 'play' || doPhysicsTimer === null || bot._client.ended || isTransitionAck(name)) return writeNow(name, params)
+      if (bot._inClientTick || bot._client.state !== 'play' || doPhysicsTimer === null || bot._client.ended || isTransitionAck(name)) {
+        const guard = params?.[Symbol.for('agent-mc-world.scaffold-packet-scope')]
+        if (guard && !guard.canSend()) return
+        writeNow(name, params)
+        guard?.sent()
+        return
+      }
       bot._deferredWrites.push([name, params, name === 'pong' || name === 'keep_alive' || name === 'teleport_confirm' || name === 'chunk_batch_received' || !!bot._teleportReply])
     }
     bot._client.on('state', (state) => {

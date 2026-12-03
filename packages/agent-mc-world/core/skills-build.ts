@@ -47,7 +47,8 @@ import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { BlueprintRetryBook } from './blueprint-retry.ts';
 import { skillExcavate } from './skills-dig.ts';
 import { findBorrowedWaterlineSupport } from './water-observation.ts';
-import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
+import { captureTemporaryScaffoldScope, digWithTemporaryScaffoldGuard, forgetPersistedTemporaryScaffolds,
+  isPersistedTemporaryScaffoldBlock, promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
   recordTemporaryScaffold, closeTemporaryScaffoldPlacement, isTemporaryScaffoldBlock } from './temporary-scaffold.ts';
 
 /** 陆上 surface 一次爬升的时限;到点如实报爬到哪 */
@@ -281,7 +282,7 @@ function isAutoClearableBuildCell(
   if (block.boundingBox !== 'block') return false;
   const dim = dimensionOf(bot);
   const ownedTemp = isTemporaryScaffoldBlock(bot, block)
-    || ctx.scaffolds?.has(dim, cell.x, cell.y, cell.z) === true;
+    || isPersistedTemporaryScaffoldBlock(bot, block, ctx.scaffolds);
   if (!ownedTemp) return false;
   if (ctx.works?.has(dim, cell.x, cell.y, cell.z)) return false;
   if (isStorageBlock(block.name) || isSpawnAnchorBlock(block.name)) return false;
@@ -290,6 +291,7 @@ function isAutoClearableBuildCell(
 
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
   approaches = new PlacementApproaches()): Promise<string> {
+  const stillInScope = captureTemporaryScaffoldScope(bot);
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
   const verticalAccess = ['ladder', 'scaffolding'].includes(call.material.replace(/^minecraft:/u, ''));
@@ -503,15 +505,23 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               deferredPlacements.set(key, `${cellText(c)} 自动清障未就绪:${occupantOf(bot, c)}`);
               continue;
             }
-            await equipToolFor(bot, existing, ctx);
             try {
-              await digBlock(bot, existing, ctx);
+              await equipToolFor(bot, existing, ctx);
+              const expected = existing;
+              await digWithTemporaryScaffoldGuard(bot, expected, ctx, () => {
+                if (!stillInScope()) return '当前世界或连接已变化';
+                const actual = blockAtCell(bot, c);
+                if (!actual || actual.name !== expected.name || actual.stateId !== expected.stateId
+                  || !isAutoClearableBuildCell(bot, ctx, c, actual)) return '占格方块身份或清理权限已变化';
+                return null;
+              });
             } catch (err) {
-              if (err instanceof Aborted) throw err;
+              if (err instanceof Aborted || !stillInScope()) throw err;
               deferredPlacements.set(key, `${cellText(c)} 自动清障失败:${(err as Error).message}`);
               continue;
             }
-            ctx.scaffolds?.forget(dimensionOf(bot), c.x, c.y, c.z);
+            if (!stillInScope()) throw new SkillBlocked('自动清障期间世界或连接已变化');
+            forgetPersistedTemporaryScaffolds(bot, [c], ctx.scaffolds);
           }
         }
         clearFirstCells.delete(key);
@@ -924,7 +934,7 @@ export function noteBlueprintWork(bot: Bot, ctx: SkillContext, site: BlueprintSi
     }
   }
   ctx.works.noteMany(dimensionOf(bot), cells);
-  ctx.scaffolds?.forgetMany(dimensionOf(bot), cells);
+  forgetPersistedTemporaryScaffolds(bot, cells, ctx.scaffolds);
 }
 
 export function blueprintCellDone(bot: Bot, step: BlueprintStep, pos: PositionXYZ): boolean {

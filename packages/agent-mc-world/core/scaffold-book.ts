@@ -9,6 +9,7 @@ import { cellKey } from './works.ts';
 
 export interface ScaffoldCell {
   name: string;
+  stateId: number;
   site: string | null;
   at: number;
 }
@@ -20,8 +21,27 @@ export interface ScaffoldHit extends ScaffoldCell {
 }
 
 type ScaffoldFile = Record<string, Record<string, ScaffoldCell>>;
+type StoredScaffolds = { active: ScaffoldFile; legacy: Record<string, unknown> };
 
 const MAX_PER_DIMENSION = 2048;
+const SCOPE_VERSION = 'scaffold/v1';
+
+export interface ScaffoldOwner {
+  server: string;
+  account: string;
+}
+
+export function scaffoldBookScope(owner: ScaffoldOwner, nativeWorld: string): string {
+  return JSON.stringify([SCOPE_VERSION, owner.server, owner.account, nativeWorld]);
+}
+
+function isScopedKey(key: string): boolean {
+  try {
+    const fields: unknown = JSON.parse(key);
+    return Array.isArray(fields) && fields.length === 4 && fields[0] === SCOPE_VERSION
+      && fields.slice(1).every(value => typeof value === 'string' && value.length > 0);
+  } catch { return false; }
+}
 
 function parseCellKey(key: string): [number, number, number] | null {
   const parts = key.split(',');
@@ -30,40 +50,44 @@ function parseCellKey(key: string): [number, number, number] | null {
   return nums.every((n) => Number.isSafeInteger(n)) ? (nums as [number, number, number]) : null;
 }
 
-function parseFile(raw: string): ScaffoldFile {
+function parseFile(raw: string): StoredScaffolds {
+  const active: ScaffoldFile = {};
+  const legacy: Record<string, unknown> = Object.create(null);
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
-    return {};
+    return { active, legacy };
   }
-  if (typeof data !== 'object' || data === null) return {};
-  const out: ScaffoldFile = {};
+  if (typeof data !== 'object' || data === null) return { active, legacy };
   for (const [dim, cells] of Object.entries(data as Record<string, unknown>)) {
+    // Old dimension-only keys cannot establish removal authority in multi-world servers.
+    if (!isScopedKey(dim)) { legacy[dim] = cells; continue; }
     if (typeof cells !== 'object' || cells === null) continue;
     const kept: Record<string, ScaffoldCell> = {};
     for (const [key, value] of Object.entries(cells as Record<string, unknown>)) {
-      if (!parseCellKey(key)) continue;
+      if (!parseCellKey(key) || typeof value !== 'object' || value === null) continue;
       const entry = value as Partial<ScaffoldCell>;
-      if (typeof entry.name !== 'string' || !entry.name) continue;
+      if (typeof entry.name !== 'string' || !entry.name
+        || typeof entry.stateId !== 'number' || !Number.isSafeInteger(entry.stateId) || entry.stateId < 0) continue;
       kept[key] = {
         name: entry.name,
+        stateId: entry.stateId,
         site: typeof entry.site === 'string' && entry.site ? entry.site : null,
         at: typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : 0,
       };
     }
-    if (Object.keys(kept).length > 0) out[dim] = kept;
+    if (Object.keys(kept).length > 0) active[dim] = kept;
   }
-  return out;
+  return { active, legacy };
 }
 
-export function loadScaffolds(file: string | null): ScaffoldFile {
-  if (!file || !existsSync(file)) return {};
+function loadScaffolds(file: string | null): StoredScaffolds {
+  if (!file || !existsSync(file)) return { active: {}, legacy: {} };
   try {
-    const raw = readFileSync(file, 'utf8').trim();
-    return raw ? parseFile(raw) : {};
+    return parseFile(readFileSync(file, 'utf8'));
   } catch {
-    return {};
+    return { active: {}, legacy: {} };
   }
 }
 
@@ -89,9 +113,12 @@ export function matchingSiteZoneKey(
 
 export class ScaffoldBook {
   private entries: ScaffoldFile;
+  private readonly legacy: Record<string, unknown>;
 
   constructor(private readonly file: string | null) {
-    this.entries = loadScaffolds(file);
+    const { active, legacy } = loadScaffolds(file);
+    this.entries = active;
+    this.legacy = legacy;
   }
 
   note(
@@ -100,13 +127,14 @@ export class ScaffoldBook {
     y: number,
     z: number,
     name: string,
+    stateId: number,
     site: string | null = null,
     now = Date.now(),
   ): void {
     const clean = name.replace(/^minecraft:/u, '');
-    if (!clean) return;
+    if (!clean || !isScopedKey(dimension) || !Number.isSafeInteger(stateId) || stateId < 0) return;
     const dim = (this.entries[dimension] ??= {});
-    dim[cellKey(x, y, z)] = { name: clean, site, at: now };
+    dim[cellKey(x, y, z)] = { name: clean, stateId, site, at: now };
     const keys = Object.keys(dim);
     if (keys.length > MAX_PER_DIMENSION) {
       keys.sort((a, b) => dim[a]!.at - dim[b]!.at);
@@ -184,16 +212,13 @@ export class ScaffoldBook {
   clear(): string {
     const n = this.count();
     this.entries = {};
-    if (this.file) {
-      mkdirSync(dirname(this.file), { recursive: true });
-      writeFileSync(this.file, '{}\n', 'utf8');
-    }
+    this.save();
     return n === 0 ? '临时垫脚账本是空的' : `临时垫脚账本已清空(${n} 格)`;
   }
 
   private save(): void {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
-    writeFileSync(this.file, `${JSON.stringify(this.entries)}\n`, 'utf8');
+    writeFileSync(this.file, `${JSON.stringify({ ...this.legacy, ...this.entries })}\n`, 'utf8');
   }
 }

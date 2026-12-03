@@ -2186,7 +2186,10 @@ export class MinecraftWorld implements World {
       showTempo: () => this.showTempo(),
       onBotCreated: (bot) => { installHealthSources(bot); installEntityNativeState(bot); configureObservationPolicy(bot,()=>this.cfg.perception);
         configureNpcThreatPolicy(bot, `${this.cfg.fakeHost || this.cfg.host}:${this.cfg.port}`, () => this.cfg.perception?.npcThreatAnchors);
-        attachTemporaryScaffoldBook(bot, this.scaffolds, () => this.blueprintPathZones());
+        attachTemporaryScaffoldBook(bot, this.scaffolds, () => this.blueprintPathZones(), {
+          server: JSON.stringify([this.serverRealmKey(), this.cfg.fakeHost ?? null]),
+          account: this.cfg.username ? JSON.stringify([this.cfg.auth ?? 'offline', this.cfg.username]) : '',
+        });
         this.hookMessageEvents(bot); },
       onSpawn: () => this.onSpawn(),
       onRespawn: () => this.onRespawn(),
