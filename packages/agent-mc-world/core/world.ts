@@ -8175,14 +8175,28 @@ export class MinecraftWorld implements World {
     const q = this.executor?.status();
     const queue = q && (q.running || q.waiting.length > 0) ? `\n[队列] ${renderQueue(q)}` : '';
     // cancelled 进入事件流并随批次投递，不单独唤醒。
-    this.emit('minecraft.task', `[执行器] ${reportText}${queue}`, !workSubtask && r.kind !== 'cancelled',
-      {...(workSubtask ? { trigger: 'piggyback' as const } : {}), execution: r.taskId === undefined ? undefined : {kind:'task',id:`${this.executionEpoch}:${r.taskId}`,
-        phase:r.kind==='done'?'completed':r.kind,
-        terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(r.progress?{progress:r.progress}:{})}},
-        ...(r.repeatFailure || recovery ? { meta: { ...(recovery ? { taskRecovery: recovery } : {}), ...(r.repeatFailure ? { repeatFailure: {
+    const internalTaskSkills = new Set(['observe', 'probe', 'check', 'menu_close', 'equip', 'look']);
+    const taskSkills: string[] = [...new Set((r.steps ?? []).flatMap(step => typeof step.skill === 'string' && step.skill.length > 0 ? [step.skill] : []))];
+    const taskPhase = r.kind === 'done' ? 'completed' : r.kind;
+    const isInternalActionReceipt = workSubtask
+      || r.kind === 'cancelled'
+      || (r.kind === 'done' && taskSkills.length > 0 && taskSkills.every(skill => internalTaskSkills.has(skill)));
+    const taskMeta: Record<string, unknown> = {
+      taskPhase,
+      ...(taskSkills.length ? { taskSkills } : {}),
+      taskSpeechVisibility: isInternalActionReceipt ? 'silent' : 'ambient',
+      ...(isInternalActionReceipt ? { internalActionReceipt: true } : {}),
+      ...(recovery ? { taskRecovery: recovery } : {}),
+      ...(r.repeatFailure ? { repeatFailure: {
         taskId: r.taskId, attempts: r.repeatFailure.attempts, scope: r.repeatFailure.scope,
         observation: r.repeatFailure.observation,
-      } } : {}) } } : {}) });
+      } } : {}),
+    };
+    this.emit('minecraft.task', `[执行器] ${reportText}${queue}`, !workSubtask && r.kind !== 'cancelled',
+      {...(workSubtask ? { trigger: 'piggyback' as const } : {}), execution: r.taskId === undefined ? undefined : {kind:'task',id:`${this.executionEpoch}:${r.taskId}`,
+        phase:taskPhase,
+        terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(r.progress?{progress:r.progress}:{})}},
+        meta: taskMeta });
     if (r.kind === 'done' && r.lastSkill === 'goto'
       && (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).afterArrival
       && q && !q.running && q.waiting.length === 0 && !q.hold) {
