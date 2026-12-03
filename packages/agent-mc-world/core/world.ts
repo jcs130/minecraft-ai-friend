@@ -284,6 +284,7 @@ export { MINECRAFT_TOOL_DECLS, minecraftToolDecls } from './world-declarations.t
 
 /** 槽位交换会连续发多次 updateSlot；只在整笔交换安静下来后核对 reserve。 */
 const BLUEPRINT_INVENTORY_SETTLE_MS = 500;
+const INTERNAL_TASK_SKILLS = new Set(['observe', 'probe', 'check', 'menu_close', 'equip', 'look']);
 // Capability discovery is independent of an optional observation's lifetime.
 // Declarations do not enter the factual text and never stand in for fresh data.
 const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players','socialRoster',
@@ -8175,12 +8176,13 @@ export class MinecraftWorld implements World {
     const q = this.executor?.status();
     const queue = q && (q.running || q.waiting.length > 0) ? `\n[队列] ${renderQueue(q)}` : '';
     // cancelled 进入事件流并随批次投递，不单独唤醒。
-    const internalTaskSkills = new Set(['observe', 'probe', 'check', 'menu_close', 'equip', 'look']);
-    const taskSkills: string[] = [...new Set((r.steps ?? []).flatMap(step => typeof step.skill === 'string' && step.skill.length > 0 ? [step.skill] : []))];
+    const reportedSteps = r.steps ?? [];
+    const taskSkills = [...new Set(reportedSteps.flatMap(({ skill }) => typeof skill === 'string' && skill ? [skill] : []))];
     const taskPhase = r.kind === 'done' ? 'completed' : r.kind;
     const isInternalActionReceipt = workSubtask
       || r.kind === 'cancelled'
-      || (r.kind === 'done' && taskSkills.length > 0 && taskSkills.every(skill => internalTaskSkills.has(skill)));
+      || (r.kind === 'done' && reportedSteps.length > 0
+        && reportedSteps.every(({ skill }) => skill !== undefined && INTERNAL_TASK_SKILLS.has(skill)));
     const taskMeta: Record<string, unknown> = {
       taskPhase,
       ...(taskSkills.length ? { taskSkills } : {}),

@@ -58,4 +58,22 @@ describe('minecraft.task speech visibility metadata', () => {
     });
     expect(substantiveEvent?.meta?.internalActionReceipt).toBeUndefined();
   });
+
+  it.each(['collect', undefined] as const)('keeps a completion ambient when an observe step is paired with %s', (skill) => {
+    const r = methodHarness('1.21.1');
+    rigs.push(r);
+    const world = r.world as any;
+    world.onTaskReport({
+      kind: 'done',
+      taskId: 21,
+      text: 'Task finished',
+      steps: [
+        { step: 1, skill: 'observe', outcome: 'ok', why: null },
+        { step: 2, skill, outcome: 'ok', why: null },
+      ],
+    });
+    const completion = r.host.events.find((event: any) => event.type === 'minecraft.task');
+    expect(completion?.meta).toMatchObject({ taskPhase: 'completed', taskSpeechVisibility: 'ambient' });
+    expect(completion?.execution).toMatchObject({ phase: 'completed', terminal: true, goalCompleted: false });
+  });
 });
