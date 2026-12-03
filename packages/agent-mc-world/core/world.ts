@@ -36,7 +36,8 @@ import { PlayerMemoryRecall } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
 import { RsiDistiller } from './rsi-loop.ts';
 import { buildExplorationPulse, renderExplorationPulse } from './exploration-pulse.ts';
-import { temporaryScaffoldReadout } from './temporary-scaffold.ts';
+import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
+import { ScaffoldBook } from './scaffold-book.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
 import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine } from './work-routines.ts';
 /**
@@ -643,6 +644,8 @@ export class MinecraftWorld implements World {
   protected readonly deaths: DeathBook;
   /** 成果登记(建成的蓝图格、锄成的耕地、种下的作物);完工转长期保留,不随施工结束失效 */
   protected readonly works: WorksBook;
+  /** 跨区块卸载与重连保留的自建临时垫脚账本 */
+  protected readonly scaffolds: ScaffoldBook;
   /** 常驻规矩(mc_policy 的六格);五格落盘跨重启活着,fight 重启回默认 */
   protected readonly policy: PolicyBook;
   protected readonly gameMemory: GameMemoryBook;
@@ -851,6 +854,7 @@ export class MinecraftWorld implements World {
     this.explored = new ExploreBook(ledger('minecraft-explored.json'));
     this.deaths = new DeathBook(ledger('minecraft-deaths.json'), this.timezone);
     this.works = new WorksBook(ledger('minecraft-works.json'));
+    this.scaffolds = new ScaffoldBook(ledger('minecraft-scaffolds.json'));
     this.policy = new PolicyBook(ledger('minecraft-policy.json'));
     this.gameMemory = new GameMemoryBook(opts.dataDir ? join(opts.dataDir, 'minecraft-memory') : null);
     this.playerMemory = new PlayerMemoryRecall(this.gameMemory);
@@ -1253,7 +1257,7 @@ export class MinecraftWorld implements World {
         parts.push(withFactState({ key: 'recoveryState', text: JSON.stringify({ sampledAt: snap.realTime, ...state }) }, state));
       }
     }
-    if (bot) parts.push({ key: 'temporaryScaffolds', text: temporaryScaffoldReadout(bot) });
+    if (bot) parts.push({ key: 'temporaryScaffolds', text: temporaryScaffoldReadout(bot, 6, this.scaffolds) });
     if (this.bodyInhibitReason) parts.push({ key: 'bodyRestriction', text: `身体当前受限：${this.bodyInhibitReason}；动作等待恢复回执，不能当作寻路失败。` });
     const serverFeedback = this.serverFeedback.read();
     if (serverFeedback) parts.push({ key: 'serverFeedback', text: serverFeedback });
@@ -2003,6 +2007,7 @@ export class MinecraftWorld implements World {
       getChests: () => this.chestBook(),
       directionalSweeps: this.directionalSweeps,
       works: this.works,
+      scaffolds: this.scaffolds,
       explored: (dimension, direction, distance, biome) => this.explored.record(dimension, direction, distance, biome),
       searchContext: () => ({
         connectionGeneration: this.connectionGeneration,
@@ -2181,6 +2186,7 @@ export class MinecraftWorld implements World {
       showTempo: () => this.showTempo(),
       onBotCreated: (bot) => { installHealthSources(bot); installEntityNativeState(bot); configureObservationPolicy(bot,()=>this.cfg.perception);
         configureNpcThreatPolicy(bot, `${this.cfg.fakeHost || this.cfg.host}:${this.cfg.port}`, () => this.cfg.perception?.npcThreatAnchors);
+        attachTemporaryScaffoldBook(bot, this.scaffolds, () => this.blueprintPathZones());
         this.hookMessageEvents(bot); },
       onSpawn: () => this.onSpawn(),
       onRespawn: () => this.onRespawn(),
@@ -3059,7 +3065,7 @@ export class MinecraftWorld implements World {
       snapshot: this.snapshot({ scanBlocks: false }), flight: bot ? flightState(bot) : null,
       movement: bot ? movementReadout(bot) : null,
       lastSwim: bot ? lastSwimResult(bot) : null,
-      temporaryScaffolds: bot ? temporaryScaffoldReadout(bot) : null,
+      temporaryScaffolds: bot ? temporaryScaffoldReadout(bot, 6, this.scaffolds) : null,
       queue: this.executor?.status() ?? null, bodyRestriction: this.bodyInhibitReason, combatActive: this.combat?.active ?? false,
       combat: this.extensionState() };
   }

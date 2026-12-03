@@ -34,6 +34,11 @@ const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
 const EXCAVATION_APPROACHES_WITHOUT_DIG = 2;
 
+function hasNavigablePathfinder(bot: Bot): boolean {
+  const pf = (bot as { pathfinder?: { setGoal?: unknown; goto?: unknown; getPathTo?: unknown } }).pathfinder;
+  return Boolean(pf && (pf.setGoal || pf.goto || pf.getPathTo));
+}
+
 function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
   for (const cell of cells) {
     if (!observedBlock(bot, cell)) continue;
@@ -130,13 +135,15 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   // 这一片里的格子火把一律不贴:还没挖的贴上去回头连火把一起挖掉,已经挖空的那些
   // 本来就该空着,贴进去等于自己给自己造障碍
   const inRegion = new Set(targets.map(cellKeyOf));
-  const attempt = async (c: Cell): Promise<'dug' | 'occluded' | 'skipped'> => {
+  const attempt = async (c: Cell, allowMoveForOccluded = false): Promise<'dug' | 'occluded' | 'skipped'> => {
     checkAbort(ctx);
     await settleOnGround(bot, ctx, 1_500);
     let b = blockAtCell(bot, c);
     if (!b) return 'occluded';
     if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped'; // 挖别处时已经塌了/通了
-    if (!observedBlock(bot, c)) return 'occluded';
+    const hasPathfinder = hasNavigablePathfinder(bot);
+    const initiallyVisible = observedBlock(bot, c);
+    if (!initiallyVisible && (!allowMoveForOccluded || !hasPathfinder)) return 'occluded';
     const retainStorage = isStorageBlock(b.name) && call.storage !== 'remove';
     if (retainStorage || (call.storage !== 'remove' && ledgered.has(cellKeyOf(c)) && LEDGER_GUARD_BLOCKS.has(b.name))) {
       guarded++;
@@ -152,20 +159,36 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     if (b.diggable === false) { undiggable++; undiggableSample = b.name; return 'skipped'; }
     // 邻接危险闸只检查岩浆，不因相邻水格阻断。
     if (nearLavaAt(bot, c)) { nearLava++; return 'skipped'; }
-    if (!bot.canDigBlock(b)) {
+    if (!initiallyVisible || !bot.canDigBlock(b)) {
       // A large visible wall must not keep ownership of the body by starting
       // a fresh route to each out-of-reach cell after consecutive stalls.
       if (approachesSinceDig >= EXCAVATION_APPROACHES_WITHOUT_DIG) {
-        approachBudgetDeferred++;
-        return 'skipped';
+        if (initiallyVisible) approachBudgetDeferred++;
+        return initiallyVisible ? 'skipped' : 'occluded';
       }
       approachesSinceDig++;
-      try {
-        await gotoGoal(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx);
-      } catch (err) {
-        if (err instanceof Aborted) throw err;
-        unreachable.push(c);
-        return 'skipped';
+      let reached = false;
+      if (hasPathfinder) {
+        const releaseWalkOnly = walkOnlyPath(bot);
+        try {
+          await gotoGoalOnce(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx, 6_000);
+          reached = true;
+        } catch (err) {
+          if (err instanceof Aborted) throw err;
+        } finally {
+          releaseWalkOnly();
+        }
+      }
+      const postWalkBlock = blockAtCell(bot, c);
+      if (!reached || !postWalkBlock || !observedBlock(bot, c) || !bot.canDigBlock(postWalkBlock)) {
+        try {
+          await gotoGoal(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx);
+        } catch (err) {
+          if (err instanceof Aborted) throw err;
+          if (!initiallyVisible) return 'occluded';
+          unreachable.push(c);
+          return 'skipped';
+        }
       }
       b = blockAtCell(bot, c);
       if (!b) return 'occluded';
@@ -214,11 +237,12 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     return 'dug';
   };
   let pending: Cell[] = targets;
+  let triedOccludedMove = false;
   for (let pass = 0; pass < EXCAVATION_VISIBILITY_PASSES && pending.length > 0; pass++) {
     const deferred: Cell[] = [];
     const before = dug;
     for (const [index, cell] of pending.entries()) {
-      const result = await attempt(cell);
+      const result = await attempt(cell, false);
       if (result === 'occluded') deferred.push(cell);
       if (result === 'dug' && (index + 1 < pending.length || deferred.length > 0)) {
         await ctx.checkpoint?.(async () => {
@@ -228,6 +252,22 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       }
     }
     pending = deferred;
+    if (dug === before && pending.length > 0 && !triedOccludedMove && hasNavigablePathfinder(bot)) {
+      triedOccludedMove = true;
+      approachesSinceDig = 0;
+      const afterMoveDeferred: Cell[] = [];
+      for (const [index, cell] of pending.entries()) {
+        const result = await attempt(cell, true);
+        if (result === 'occluded') afterMoveDeferred.push(cell);
+        if (result === 'dug' && (index + 1 < pending.length || afterMoveDeferred.length > 0)) {
+          await ctx.checkpoint?.(async () => {
+            await sweepDrops(bot, { ...ctx, checkpoint: undefined });
+            await settleOnGround(bot, ctx, 1_500);
+          });
+        }
+      }
+      pending = afterMoveDeferred;
+    }
     if (dug === before) break;
   }
   const invisible = pending.length;

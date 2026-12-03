@@ -282,6 +282,20 @@ function inZones(zones: readonly SiteZone[], x: number, y: number, z: number): b
   return false;
 }
 
+const SITE_PERIMETER_MARGIN = 2;
+const SITE_PERIMETER_PLACE_COST = 12;
+
+function inZonePerimeter(zones: readonly SiteZone[], x: number, y: number, z: number): boolean {
+  for (const zone of zones) {
+    if (x >= zone.min[0] - SITE_PERIMETER_MARGIN && x <= zone.max[0] + SITE_PERIMETER_MARGIN
+      && y >= zone.min[1] - 1 && y <= zone.max[1] + 2
+      && z >= zone.min[2] - SITE_PERIMETER_MARGIN && z <= zone.max[2] + SITE_PERIMETER_MARGIN) {
+      return !inZones(zones, x, y, z);
+    }
+  }
+  return false;
+}
+
 interface SliceCache {
   blocks: Map<number, unknown>;
   labor: Map<number, number>;
@@ -852,12 +866,16 @@ export function installPathfinderPerf(log?: Logger): void {
       // 注意这里不做"参照格必须实心"的静态预检:A* 的跨步放置合法地踩在
       // 前几步刚垫的块上,搜索时世界里那一格还是水/空气(垫塔第二步的参照
       // 就是第一步的落点)。执行必败的那几类由各生成器的点 5 预检按语义挡。
+      let perimeterPlace = false;
       for (const p of mv.toPlace ?? []) {
         if (p.useOne === true) continue;
         const [x, y, z] = [p.x + p.dx, p.y + p.dy, p.z + p.dz];
         if (protectedPlace?.(x, y, z)) return false;
         // 落点自己在成果登记上、或它正压在一格登记的东西头顶,两种都不生成这个放置
-        if (zones !== null && zones !== undefined && zones.length > 0 && inZones(zones, x, y, z)) return false;
+        if (zones !== null && zones !== undefined && zones.length > 0) {
+          if (inZones(zones, x, y, z)) return false;
+          if (!perimeterPlace && inZonePerimeter(zones, x, y, z)) perimeterPlace = true;
+        }
         if (noPlace !== null && noPlace !== undefined && (noPlace(x, y, z) || noPlace(x, y - 1, z))) return false;
         if (routeMisses || misses) {
           const key = `${x},${y},${z}`;
@@ -868,6 +886,9 @@ export function installPathfinderPerf(log?: Logger): void {
           // 那一格还是被拒时的那种方块 → 同一结局;世界变过了就放行重试
           if (was !== undefined && this.getBlock({ x, y, z }, 0, 0, 0).name === was) return false;
         }
+      }
+      if (perimeterPlace && typeof (mv as { cost?: number }).cost === 'number') {
+        (mv as { cost: number }).cost += SITE_PERIMETER_PLACE_COST;
       }
       return true;
     });

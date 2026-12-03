@@ -173,6 +173,19 @@ export function readRegion(bot: Bot, cells: Cell[]): RegionReading {
 export const PROBE_CELLWISE_MAX = 27;
 export const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 
+/** 地表可替换杂物（落叶、矮草、干草丛、野花等）；工地清场与直接建块可安全清掉，不视作正式结构。 */
+export const REPLACEABLE_CLUTTER = new Set<string>([
+  'short_grass', 'tall_grass', 'grass', 'fern', 'large_fern', 'dead_bush', 'snow',
+  'vine', 'glow_lichen', 'leaf_litter', 'pink_petals', 'wildflowers',
+  'short_dry_grass', 'tall_dry_grass', 'bush', 'firefly_bush', 'cactus_flower',
+  'crimson_roots', 'warped_roots', 'nether_sprouts', 'seagrass', 'tall_seagrass',
+]);
+
+export function isReplaceableClutter(blockStateOrName: string): boolean {
+  const clean = blockStateOrName.split('[', 1)[0]!.replace(/^minecraft:/u, '').toLowerCase();
+  return REPLACEABLE_CLUTTER.has(clean);
+}
+
 /** FNV-1a;probe 差分只比对指纹,不留整片读数 */
 export function fnv32(s: string): number {
   let h = 0x811c9dc5;
