@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.223
+
+- Expose live combat, retreat, survival, and navigation choices through `mc_policy` while preserving legacy defaults and movement ownership.
+- Route verified private replies through the active connection. Keep scoped social contacts across dimensions of the same server and account.
+- Include the web console and versioned 3D Viewer in the preview. Verify the shipped console, renderer, and worker files before packaging.
+
 ## 0.5.7-rc.160-preview.222
 
 - Keep approaches to hidden excavation targets walk-only and clear visible approved blueprint conflicts before inspecting newly exposed cells.
