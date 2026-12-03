@@ -59,7 +59,7 @@ const eventsSpec: Tool = {
   name: 'mc_events', description: 'Read bounded Minecraft events after a cursor: chat, announcements, task completion, '
     + 'damage and observed state. Poll while an accepted action is running; acceptance alone is not completion. '
     + 'readout.execution reports registered work for this runtime/generation and its latest terminal; a newer event cursor alone is not execution progress. Earlier runs remain outside that snapshot. '
-    + 'For after >0, include BOTH the exact returned run and nextCursor. A cursor error returns an explicit recovery read; do not repeat the invalid cursor. A gap means some events have left the recent buffer. '
+    + 'For after >0, include BOTH the exact returned run and nextCursor. Deduplicate redelivery by event id. After process restart a same-scope run can be replayed; use the returned resume cursor after draining it. A cursor error returns an explicit recovery read. A gap marks missing events. '
     + 'Archived events are excluded unless explicitly requested. Reading does not prove the Agent has acted on a message.',
   inputSchema: { type: 'object', properties: {
     after: { type: 'integer', minimum: 0, description: 'nextCursor from the previous event page; when >0, run is required.' },
@@ -98,6 +98,8 @@ export interface MinecraftMcpServerOptions {
   taskAgent?: MinecraftTaskOptions;
 }
 
+const taskWorkers = new WeakMap<MinecraftAgentClient, MinecraftTaskWorker>();
+
 export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version: string, options: MinecraftMcpServerOptions = {}): Server {
   if (options.turnOwnership !== undefined && !['caller', 'host'].includes(options.turnOwnership))
     throw new Error('Invalid turnOwnership: expected caller or host');
@@ -116,7 +118,13 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
     }
     protocol.description = 'Read current facts, execution receipts, original archives or context budgets; inspect_call classifies exact arguments without execution, resolve_work matches work identities/revisions without adoption. Cancel an explicitly identified request. Decision turns and tool barriers are managed by the host through the SDK, not by this model-facing tool.';
   }
-  const worker = options.taskAgent && new MinecraftTaskWorker(runtime, options.taskAgent);
+  let worker = options.taskAgent && taskWorkers.get(runtime);
+  if (options.taskAgent && !worker) {
+    worker = new MinecraftTaskWorker(runtime, { ...options.taskAgent,
+      onEvent: event => { void runtime.publishTaskEvent(event).catch(() => {}); },
+    });
+    taskWorkers.set(runtime, worker);
+  }
   const taskAgent = worker && createMinecraftTaskAgentTool(worker, {
     currentRun: () => runtime.journal.run, name: `${prefix}_task_agent`,
   });
@@ -244,7 +252,7 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
       }
       if (name === events.name) {
         const page=await runtime.events(args, extra.signal);
-        if (page.events.length) runtime.noteCommandInspection();
+        if (page.events.length && !page.historical) runtime.noteCommandInspection();
         return outcome({ text:JSON.stringify(page),data:page,meta:{eventRead:page.readout} });
       }
       if(name===textRead.name){

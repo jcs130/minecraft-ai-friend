@@ -6,7 +6,9 @@ export { NutritionNeedObserver, nutritionNeedText, type NutritionNeed } from '..
 export { readFallRecoverySurface, type FallRecoverySurface } from '../../core/fall-recovery.ts';
 export { MinecraftAgentClient, type MinecraftActionBatch, type MinecraftClientOptions, type MinecraftPracticeOptions, type ClientEnvironment, type MinecraftEventObserver, type MinecraftBodyGate } from './runtime.ts';
 export * from './task-agent.ts';
-export { MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, createMinecraftTaskAgentTool } from './task-worker.ts';
+export { createMinecraftTaskChatModel } from './task-model.ts';
+export { MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, createMinecraftTaskAgentTool,
+  type MinecraftTaskSnapshot, type MinecraftTaskEvent } from './task-worker.ts';
 export { createResponsesTaskDecider, type MinecraftTaskResponsesOptions } from './task-model.ts';
 export { createMinecraftSceneModel, type MinecraftSceneModelOptions } from './scene-model.ts';
 export { MINECRAFT_CHOICE_DECL } from './choice.ts';

@@ -16,7 +16,9 @@ export interface ExecutionReceipt {
 }
 export interface CallOptions { requestId?: string; turnId?: string; signal?: AbortSignal; attribution?: import('../../core/operation-experience.ts').OperationAttribution;
   /** Capability for MinecraftClientOptions.bodyGate; never serialized. */
-  bodyKey?: object }
+  bodyKey?: object;
+  /** SDK-local capability for the currently reserved goal body. */
+  taskOwner?: object }
 export interface CallControl {
   protocol: ProtocolVersion;
   requestId: string;

@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.220
+
+- Unify the hosted task agent previously shipped only in the DSH managed core: `mc_task_agent` gains `wait` (bounded terminal wait) and `reconcile` (verify an interrupted goal from fresh game facts without replaying tools), with a durable per-scope task store and task lifecycle events published on the native event cursor.
+- Scope the event journal by server, account and memory identity so restarts replay the same run safely; events carry stable native ids for redelivery de-duplication.
+- `mc_task_agent` reserves the body for its own steps and the stdio MCP entry accepts `MC_TASK_MODEL_*` for chat or Responses deciders plus an optional verifier module.
+
 ## 0.5.7-rc.160-preview.219
 
 - Patch `minecraft-protocol` serializer/deserializer `SlotComponent.bees` on protocol `>= 773` (`1.21.9`–`26.2`) to read/write the `TypedEntityData` `varint` entity type ID before occupant `anonymousNbt`, preventing `TAG_Int_Array` misalignment crashes (e.g. `array size is abnormally large, not reading: 168493065` in `entity_metadata`).
