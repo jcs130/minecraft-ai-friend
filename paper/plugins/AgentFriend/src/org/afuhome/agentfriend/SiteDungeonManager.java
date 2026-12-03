@@ -126,7 +126,9 @@ final class SiteDungeonManager implements Listener {
     private final Map<UUID,Integer> designedPhases=new HashMap<>();
     private final Map<UUID,EntryOffer> entryOffers=new HashMap<>();
     private final Map<UUID,EntryPermit> entryPermits=new HashMap<>();
-    private record BeaconLayout(Site site, Map<String, BeaconExpedition.Point> markers, BeaconExpedition.Point refuge) {}
+    private record BeaconLeg(BeaconExpedition.Stop from, BeaconExpedition.Stop to) {}
+    private record BeaconLayout(Site site, Map<String, BeaconExpedition.Point> markers, BeaconExpedition.Point refuge,
+                                Map<BeaconLeg, BeaconRoute> routes) {}
     private record Shock(Location center, long resolvesAt) {}
     private record Shot(Run run,long expires){}
     private static final class StorageUnavailable extends IllegalArgumentException {
@@ -570,6 +572,13 @@ final class SiteDungeonManager implements Listener {
         facts.put("runId",run.id);facts.put("returnAllowed",returnAllowed);
         facts.put("checkAfter",run.phase.equals("muster")?run.readyAt:run.retryReadyAt);
         facts.put("routeHint",target.hint);
+        if (run.beacon != null && run.stage > 0 && run.stage < run.stages() && site.contains(at) && !target.contains(at)) {
+            var leg = new BeaconLeg(run.beacon.stop(run.stage - 1), run.beacon.stop(run.stage));
+            BeaconRoute route = run.layout.routes.get(leg);
+            if (route != null) route.next(at.getX(), at.getY(), at.getZ())
+                    .filter(point -> beaconWaypointAvailable(point, at.getWorld()))
+                    .ifPresent(point -> facts.put("waypoint", point.coordinates()));
+        }
         if(run.beacon!=null&&run.phase.equals("moving")&&target.enemies.isEmpty())facts.put("objective",beaconObjective(run));
         DungeonAdvice.runStep(out,site.id,facts);
     }
@@ -1094,14 +1103,59 @@ final class SiteDungeonManager implements Listener {
         require(new HashSet<>(markers.values()).size() == markers.size(), "beacon_duplicate_marker");
         var refuge = beaconPoint(yaml.getList("refuge"), rooms.get(BeaconExpedition.Stop.RESCUE.ordinal()), world);
         require(!markers.containsValue(refuge), "beacon_refuge_conflict");
-        return new BeaconLayout(site, Collections.unmodifiableMap(markers), refuge);
+        return new BeaconLayout(site, Collections.unmodifiableMap(markers), refuge, readBeaconRoutes(yaml, site, world));
     }
 
-    private static BeaconExpedition.Point beaconPoint(List<?> values, Room room, World world) {
+    private Map<BeaconLeg, BeaconRoute> readBeaconRoutes(YamlConfiguration yaml, Site site, World world) {
+        var section = yaml.getConfigurationSection("waypoints");
+        if (section == null || world == null) return Map.of();
+        var routes = new HashMap<BeaconLeg, BeaconRoute>();
+        for (String key : section.getKeys(false)) {
+            try {
+                String[] stops = key.toUpperCase(Locale.ROOT).split("_", -1);
+                require(stops.length == 2, "invalid_beacon_route_leg");
+                var leg = new BeaconLeg(BeaconExpedition.Stop.valueOf(stops[0]), BeaconExpedition.Stop.valueOf(stops[1]));
+                var entries = section.getList(key);
+                require(entries != null && entries.size() >= 2 && entries.size() <= 64, "invalid_beacon_route_length");
+                var points = new ArrayList<BeaconExpedition.Point>();
+                for (Object entry : entries) {
+                    require(entry instanceof List<?>, "invalid_beacon_point");
+                    var point = readBeaconPoint((List<?>) entry);
+                    require(site.contains(pointLocation(point, world)), "beacon_waypoint_outside_site");
+                    points.add(point);
+                }
+                require(leg.from != leg.to
+                        && site.rooms.get(leg.from.ordinal()).contains(pointLocation(points.getFirst(), world))
+                        && site.rooms.get(leg.to.ordinal()).contains(pointLocation(points.getLast(), world)),
+                        "beacon_waypoint_outside_leg");
+                routes.put(leg, new BeaconRoute(points));
+            } catch (IllegalArgumentException invalid) {
+                plugin.getLogger().warning("Ignored invalid Lost Beacon waypoints for " + key);
+            }
+        }
+        return Map.copyOf(routes);
+    }
+
+    private static boolean beaconWaypointAvailable(BeaconExpedition.Point point, World world) {
+        int x = point.x(), y = point.y(), z = point.z();
+        if (!world.isChunkLoaded(x >> 4, z >> 4)) return false;
+        var feet = world.getBlockAt(x, y, z);
+        var head = world.getBlockAt(x, y + 1, z);
+        var floor = world.getBlockAt(x, y - 1, z).getType();
+        return feet.isPassable() && head.isPassable() && floor.isSolid()
+                && !HAZARDS.contains(feet.getType()) && !HAZARDS.contains(head.getType()) && !HAZARDS.contains(floor);
+    }
+
+    private static BeaconExpedition.Point readBeaconPoint(List<?> values) {
         require(values != null && values.size() == 3
             && values.stream().allMatch(v -> v instanceof Number n && n.doubleValue() == n.intValue()), "invalid_beacon_point");
         var point = new BeaconExpedition.Point(((Number) values.get(0)).intValue(),
             ((Number) values.get(1)).intValue(), ((Number) values.get(2)).intValue());
+        return point;
+    }
+
+    private static BeaconExpedition.Point beaconPoint(List<?> values, Room room, World world) {
+        var point = readBeaconPoint(values);
         require(room.contains(pointLocation(point, world)), "beacon_point_outside_room");
         return point;
     }
@@ -1935,6 +1989,8 @@ final class SiteDungeonManager implements Listener {
         if(r.party.contains(p.getUniqueId())){
             p.sendMessage("§b【"+label(r.site)+"】"+r.site.name+" · "+target.name+"；参战登记 "+r.attendance.getOrDefault(p.getUniqueId(),0)+"/"+r.stages()+"，"+(r.phase.equals("returning")?"正在登记通关奖励，无须返回首室":"本段"+(r.roomParticipants.contains(p.getUniqueId())?"已记录":"尚未记录"))+"。"+(!r.fault.isEmpty()?(r.storageFault?"存储故障暂停，等待不计挑战时限；原队伍回到遗迹后自动核对恢复，也可本人用 /mycli dungeon resume。":"故障暂停，等待不计挑战时限；准备好后本人用 /mycli dungeon resume，恢复后5分钟内回场。"):r.pausedAt>0?"暂停："+pauseLabel(r.pauseReason)+"；5分钟内回场，未清段落重刷。":""));
             p.sendMessage("§7本室在场 "+fields.get("presentCount")+" 位，其中女仆 Agent "+fields.get("presentMaidAgents")+" 位。");
+            if (fields.get("nextStep") instanceof Map<?,?> step && step.containsKey("waypoint"))
+                p.sendMessage("§7" + fields.get("nextAction"));
             if(!missingRooms(r,p.getUniqueId()).isEmpty())p.sendMessage("§e缺席房间："+String.join("、",missingRooms(r,p.getUniqueId()))+"；已有参战记录保留，实际参战者在全场通关后均可领奖。");
             if(!unverifiedRooms(r).isEmpty())p.sendMessage("§7旧版房间明细未保存，保留原登记数量，不推断缺席房间。本人当前总数以回执 attendance 为准。");
         }else if(!previousOutcome.isEmpty()){p.sendMessage("§7该地点有其他队伍正在挑战；以下是你本人最近一次结果。");explainOutcome(p,previousOutcome);}
