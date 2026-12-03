@@ -56,6 +56,8 @@ SELF_CHOSEN_WAIT = "自主选择在这里等候"  # Recorded when a rest had no 
 REGISTERED_HOME_RANGE = 48
 JOURNEY_ANCHOR_RETRY_SECONDS = 600
 GUARD_RESTORE_RETRY_SECONDS = 60
+MAID_CAST_REVIEW_SECONDS = 120
+MAID_CAST_TOOLS = frozenset({"body:cast", "body:native:cast"})
 MAID_BOND_TONES = (
     "Friendly and practical, as companions just getting to know each other.",
     "Familiar and relaxed. Suggest a helpful next step when it fits.",
@@ -462,7 +464,36 @@ def companion_dungeon_joins(context: PlanContext) -> list[dict[str, str]]:
             and not (latest.get("status") == "completed" and receipt.get("run") == entry["join"].get("runId"))]
 
 
-def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Step]:
+def unverified_maid_cast(evidence: dict[str, Any]) -> bool:
+    observation = evidence.get("observation")
+    return (evidence.get("action") == "cast" and evidence.get("status") == "applied"
+            and evidence.get("goalCompleted") is False and isinstance(observation, dict)
+            and observation.get("operationEffect") == "execute_native_vortex_skill_not_guaranteed_hit"
+            and observation.get("effectsApplied") is True
+            and not any(observation.get(key) for key in ("hitTargetIds", "healedTargetIds")))
+
+
+def maid_combat_observation(snapshot) -> tuple | None:
+    native = current_native_state(PlanContext(snapshot=snapshot))
+    if not native or not snapshot.position or not snapshot.dimension or not danger(snapshot):
+        return None
+    position = tuple(snapshot.position.get(axis) for axis in "xyz")
+    if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in position):
+        return None
+    resident = native.get("resident")
+    combat = resident.get("combat", {}) if isinstance(resident, dict) else {}
+    enemies = native.get("scene", {})
+    enemies = enemies.get("hostiles", []) if isinstance(enemies, dict) else []
+    enemies = enemies if isinstance(enemies, list) else []
+    entities = nearby_living_entities(snapshot, native) + enemies
+    nearby = frozenset((entity["id"], entity.get("health")) for entity in entities if isinstance(entity, dict)
+                      and isinstance(entity.get("id"), str) and (entity.get("hostile") or entity.get("ally") or entity in enemies)
+                      and isinstance(entity.get("health"), (int, float, type(None))))
+    target = combat.get("targetId") if isinstance(combat, dict) else None
+    return snapshot.dimension, position, (snapshot.health, target, nearby)
+
+
+def reviewed_steps(role: NpcRole, context: PlanContext, values: Any, *, enforce_cast_review: bool = True) -> list[Step]:
     if not isinstance(values, list) or len(values) > 3:
         raise ValueError("at_most_three_game_actions")
     out = []
@@ -498,6 +529,9 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Ste
             raise ValueError("task_not_in_reviewed_native_catalogue")
         if step.tool == "body:native:task" and step.args.get("taskId") == "touhou_little_maid:fishing":
             raise ValueError("use_the_bounded_fishing_action")
+        if enforce_cast_review and role.body_kind == "maid" and step.tool in MAID_CAST_TOOLS and any(
+                row.get("spellId") == step.args.get("spellId") for row in context.maid_cast_review):
+            continue  # An unchanged scene still has no proof from the original cast.
         if step.tool == "body:use_item" and role.body_kind == "numen" and (set(step.args) != {"item"} or step.args["item"] not in role.native_items):
             raise ValueError("item_not_in_reviewed_native_catalogue")
         if step.tool == "body:chat":
@@ -511,7 +545,14 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Ste
                 step.args["text"] = text
         # The plan already received this sample. A mode write is necessary
         # again after an earlier step has actually changed the body.
-        if not body_changed and unnecessary_step(step, context, native, role):
+        if role.body_kind == "maid" and step.tool == "body:native:task":
+            earlier_mode_write = next((s for s in reversed(out)
+                                       if s.tool not in MAID_CAST_TOOLS | {"body:chat", "body:observe", "body:inventory"}), None)
+            if earlier_mode_write is None and unnecessary_step(step, context, native, role):
+                continue
+            if earlier_mode_write is not None and earlier_mode_write.tool == step.tool and earlier_mode_write.args == step.args:
+                continue
+        elif not body_changed and unnecessary_step(step, context, native, role):
             continue
         out.append(step)
         body_changed |= step.tool not in {"body:chat", "body:observe", "body:inventory"}
@@ -933,6 +974,8 @@ class NpcPlanner:
             facts["maidCompanions"] = {**context.maid_companions, "ownerUuid": str(role.native_owner_id)}
         if context.activity_review is not None:
             facts["activityReview"] = context.activity_review
+        if context.maid_cast_review:
+            facts["recentMaidCastsAwaitingEvidence"] = context.maid_cast_review
         if requested:
             facts["desktopRequestId"] = requested
         if self.resident_turns:
@@ -1130,6 +1173,9 @@ class NpcPlanner:
                            if native_first else "")
                         + response_shape + "Use empty steps to continue or rest. Only these tools: " + json.dumps(tools) + ". Never invent success, inventory, abilities or coordinates. "
                         "cast spellId is the learned skill's bare ID, for example radiant_pulse; omit the display prefix mycli:. "
+                        "For a maid, an applied cast confirms the spell operation only. Check the ability's purpose, eligible nearby targets and observed health or hit. "
+                        "Use healing-only spells for actual injured allies or yourself. If recentMaidCastsAwaitingEvidence lists a spell, "
+                        "observe a change, reposition or choose a different useful action. "
                         "The observation is already supplied. Read again only for missing facts or after an action. "
                         "Use recentBodyResults to continue real work and explain results. A pending work order has not used inputs. "
                         "For a path_blocked walk, choose another observed approach or follow the moving companion. "
@@ -1200,7 +1246,8 @@ class NpcPlanner:
             if not isinstance(plan, dict) or "steps" not in plan or set(plan) - allowed_plan_fields:
                 raise ValueError("npc_plan_schema")
         with validate_resident_decision(intent.resident_turn_hash, "validate_actions"):
-            steps = reviewed_steps(role, context, plan["steps"])
+            # The host rechecks a repeated cast against fresh body facts after model latency.
+            steps = reviewed_steps(role, context, plan["steps"], enforce_cast_review=False)
         if role.body_kind == "villager" and context.dialogue and any(step.tool == "body:chat" for step in steps):
             source = addressed[-1] if addressed else context.dialogue[-1]
             event_id, speaker = source.data.get("eventId"), source.data.get("speakerId")
@@ -1444,6 +1491,7 @@ class NpcHost:
         self.role, self.body, self.planner, self.memory, self.journal = role, body, planner, memory, journal
         self.social = social
         self.companion_trip: Intent | None = None
+        self.maid_cast_attempts: list[tuple[Intent, tuple, float]] = []
         self.social_graph = social_graph
         self.companion_adventure = companion_adventure
         self.companions = MaidCompanions() if role.body_kind == "maid" and "body:move" in role.allowed_tools else None
@@ -1636,7 +1684,13 @@ class NpcHost:
     async def _plan(self, intent: Intent, context: PlanContext):
         self.last_plan_started_at = utcnow().isoformat()
         try:
+            cast_scene = maid_combat_observation(context.snapshot) if self.role.body_kind == "maid" else None
+            if self.role.body_kind == "maid":
+                context.maid_cast_review = self._maid_cast_review(cast_scene)
             steps = await self._prepare_plan(intent, context)
+            if cast_scene is not None and steps and any(step.tool in MAID_CAST_TOOLS for step in steps):
+                cast_scene = maid_combat_observation(context.snapshot) or cast_scene
+                self.maid_cast_attempts = [*self.maid_cast_attempts[-5:], (intent, cast_scene, time.monotonic())]
             self.last_plan_outcome = "deferred" if steps is None else "completed"
             return steps
         except asyncio.CancelledError:
@@ -1647,6 +1701,38 @@ class NpcHost:
             raise
         finally:
             self.last_plan_finished_at = utcnow().isoformat()
+
+    def _maid_cast_review(self, scene) -> list[dict[str, Any]]:
+        if scene is None:
+            return []
+        body = str(self.role.body_id)
+        reviews = {}
+        seen_spells = set()
+        now = time.monotonic()
+        dimension, position, combat = scene
+        for intent, (old_dimension, old_position, old_combat), at in reversed(self.maid_cast_attempts):
+            age = now - at
+            if (age >= MAID_CAST_REVIEW_SECONDS or dimension != old_dimension or combat != old_combat
+                    or math.dist(position, old_position) >= 3):
+                continue
+            for request_id, summary in reversed(intent.action_receipts.items()):
+                if summary.get("verb") != "cast":
+                    continue
+                action = self.journal.action(body, request_id)
+                receipt = self.journal.receipt(body, request_id)
+                spell = action.args.get("spellId") if action else None
+                if (not isinstance(spell, str) or spell in seen_spells or not receipt or receipt.request_id != request_id
+                        or receipt.status != "completed" or not receipt.terminal):
+                    continue
+                seen_spells.add(spell)
+                data = receipt.data if isinstance(receipt.data, dict) else {}
+                reply = data.get("reply", data)
+                evidence = reply.get("data") if isinstance(reply, dict) else None
+                if (isinstance(evidence, dict) and evidence.get("operationId") == request_id
+                        and evidence.get("maidId") == body and unverified_maid_cast(evidence)):
+                    reviews[spell] = {"spellId": spell, "requestId": request_id, "reason": "effect_unverified",
+                                      "remainingReviewSeconds": math.ceil(MAID_CAST_REVIEW_SECONDS - age)}
+        return list(reviews.values())
 
     def _settle_villager_reply(self, now: float) -> None:
         for key, (seen_at, _) in list(self.villager_conversations.items()):
@@ -1831,6 +1917,10 @@ class NpcHost:
                 if timestamp(evidence.get("observedAt")) is not None:
                     result["observedAt"] = evidence["observedAt"]
                 result["native"] = {key: evidence[key] for key in ("status", "goalCompleted", "observation", "workshops") if key in evidence}
+                if self.role.body_kind == "maid" and (action.name or action.verb) == "cast":
+                    result["spellId"] = action.args.get("spellId")
+                    if unverified_maid_cast(evidence):
+                        result["nativeEffect"] = "cast_applied_hit_or_healing_unverified"
                 observation = evidence.get("observation")
                 reason = observation.get("reason") if isinstance(observation, dict) else None
                 if (receipt.terminal and receipt.status == "failed"
@@ -1937,7 +2027,10 @@ class NpcHost:
                     or latest.dimension != original.dimension or danger(latest) != danger(original)):
                 self.next_plan = 0
                 return []
-            steps = reviewed_steps(self.role, context.model_copy(update={"snapshot": latest}), [s.model_dump() for s in steps])
+            latest_cast_review = self._maid_cast_review(maid_combat_observation(latest)) if self.role.body_kind == "maid" else []
+            steps = reviewed_steps(self.role, context.model_copy(update={"snapshot": latest, "maid_cast_review": latest_cast_review}),
+                                   [s.model_dump() for s in steps])
+            context.snapshot = latest
         if scene is not None:
             renewed_purpose = None
             # Model latency can span a player order, combat, a dimension change or an already accepted trip.
@@ -1951,7 +2044,10 @@ class NpcHost:
                 if self.pausing or new_order or activity_scene(latest) != scene or (intent.desktop_request_id and danger(latest)):
                     self.next_plan = 0
                     return []
-                steps = reviewed_steps(self.role, context.model_copy(update={"snapshot": latest}), [s.model_dump() for s in steps])
+                latest_cast_review = self._maid_cast_review(maid_combat_observation(latest)) if self.role.body_kind == "maid" else []
+                steps = reviewed_steps(self.role, context.model_copy(update={"snapshot": latest, "maid_cast_review": latest_cast_review}),
+                                       [s.model_dump() for s in steps])
+                context.snapshot = latest
                 wait_tools = {"body:stay", "body:stop", "body:native:sit"}
                 direct = next((e for e in dialogue if addressed_dialogue(e, body_id, (self.role.name, self.role.id))), None)
                 for step in steps:
@@ -1963,6 +2059,17 @@ class NpcHost:
                     steps = steps[1:]
             self.journal.reviewed_activity(body_id, *scene, time.time(), renewed_purpose,
                                            renew_wait=self.role.expedition_wait_seconds is not None)
+        elif (self.role.body_kind == "maid" and context.maid_cast_review
+                and not (isinstance(self.planner, NpcPlanner) and self.planner.resident_turns)
+                and any(s.tool in MAID_CAST_TOOLS and any(row["spellId"] == s.args.get("spellId")
+                                                         for row in context.maid_cast_review) for s in steps)):
+            latest = await self.body.snapshot()
+            if self.pausing or latest.life_state != "alive" or latest.dimension != context.snapshot.dimension:
+                return []
+            latest_cast_review = self._maid_cast_review(maid_combat_observation(latest))
+            context.snapshot = latest
+            steps = reviewed_steps(self.role, context.model_copy(update={"maid_cast_review": latest_cast_review}),
+                                   [s.model_dump() for s in steps])
         if context.proposed_life is not None and not self.pausing:
             self.life_loop.apply(self.role, validate_proposal(self.role, context.proposed_life))
         if context.proposed_agenda is not None and context.agenda is not None and not self.pausing:

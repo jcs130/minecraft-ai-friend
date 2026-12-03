@@ -124,6 +124,7 @@ class PlanContext(BaseModel):
     maid_companions: dict[str, Any] | None = None
     companion_choice: dict[str, str] | None = None
     activity_review: dict[str, Any] | None = None
+    maid_cast_review: list[dict[str, Any]] = Field(default_factory=list)
     agenda: dict[str, Any] | None = None
     proposed_agenda: list[dict[str, Any]] | None = None
     life_view: dict[str, Any] | None = None
