@@ -170,7 +170,7 @@ function mutf8ShortString (little) {
   const mcData = transitiveData?.version.version === 774 ? require(${protocol774Data})(version) : transitiveData`,
     }, {
       find: `  const mergedProtocol = merge(mcData.protocol, customPackets?.[mcData.version.majorVersion] ?? {})`,
-      replace: `  const mergedProtocol = merge(mcData.protocol, customPackets?.[mcData.version.majorVersion] ?? {})
+      replace: `  let mergedProtocol = merge(mcData.protocol, customPackets?.[mcData.version.majorVersion] ?? {})
   // minecraft-data 3.119.0 inserted the removed banner-pattern serializer into
   // protocol 767. That shifts every recipe after id 10 and drops declare_recipes
   // packets from ordinary 1.21.1 servers. Keep newer protocols untouched.
@@ -188,7 +188,40 @@ function mutf8ShortString (little) {
         .map(([id, name]) => [Number(id) > 11 ? Number(id) - 1 : Number(id), name]))
       mergedProtocol.play.toClient.types.packet_declare_recipes = corrected
     }
+  }
+  // Minecraft 1.21.9+ (protocol >= 773) encodes BeehiveBlockEntity.Occupant.entityData
+  // as TypedEntityData<EntityType<?>> (varint entity type id + anonymousNbt), matching
+  // entity_data/block_entity_data. minecraft-data 3.119.0 (and the 26.2 overlay) omitted
+  // the leading varint, causing bee ID 11 (0x0B) to be parsed as TAG_Int_Array and
+  // failing entity_metadata/slot decoding on 1.21.9-26.2 servers.
+  if (mcData.version.version >= 773) {
+    const slotComponent = mergedProtocol.types?.SlotComponent
+    const dataField = Array.isArray(slotComponent?.[1]) && slotComponent[1].find(field => field.name === 'data')
+    const beeFields = dataField?.type?.[1]?.fields?.bees?.[1]?.[0]?.type?.[1]?.type?.[1]
+    if (Array.isArray(beeFields) && beeFields[0]?.name === 'nbtData' && beeFields[0]?.type === 'anonymousNbt') {
+      const correctedSlot = structuredClone(slotComponent)
+      const correctedData = correctedSlot[1].find(field => field.name === 'data')
+      const correctedBeeFields = correctedData.type[1].fields.bees[1][0].type[1].type[1]
+      correctedBeeFields.unshift({ name: 'type', type: 'varint' })
+      mergedProtocol = { ...mergedProtocol, types: { ...mergedProtocol.types, SlotComponent: correctedSlot } }
+    }
   }`,
+      alternatives: [{
+        find: `  const mergedProtocol = merge({}, mcData.protocol, customPackets?.[mcData.version.majorVersion] ?? {})`,
+        replace: `  let mergedProtocol = merge({}, mcData.protocol, customPackets?.[mcData.version.majorVersion] ?? {})
+  if (mcData.version.version >= 773) {
+    const slotComponent = mergedProtocol.types?.SlotComponent
+    const dataField = Array.isArray(slotComponent?.[1]) && slotComponent[1].find(field => field.name === 'data')
+    const beeFields = dataField?.type?.[1]?.fields?.bees?.[1]?.[0]?.type?.[1]?.type?.[1]
+    if (Array.isArray(beeFields) && beeFields[0]?.name === 'nbtData' && beeFields[0]?.type === 'anonymousNbt') {
+      const correctedSlot = structuredClone(slotComponent)
+      const correctedData = correctedSlot[1].find(field => field.name === 'data')
+      const correctedBeeFields = correctedData.type[1].fields.bees[1][0].type[1].type[1]
+      correctedBeeFields.unshift({ name: 'type', type: 'varint' })
+      mergedProtocol = { ...mergedProtocol, types: { ...mergedProtocol.types, SlotComponent: correctedSlot } }
+    }
+  }`,
+      }],
     }],
   },
   {
