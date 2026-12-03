@@ -309,6 +309,7 @@ export async function skillAttack(
   entityId?: number,
   weaponName?: string,
   times?: number,
+  noRetreat = false,
 ): Promise<string> {
   const forcedRanged = mode === 'ranged' || mode === 'kite';
   if (times !== undefined && (!Number.isSafeInteger(times) || times < 1 || times > 64)) throw new SkillBlocked('attack.times 要 1–64 的整数');
@@ -439,7 +440,7 @@ export async function skillAttack(
       checkNamedTarget();
       if (!active) throw new SkillBlocked('原攻击已结束，不继续换手');
       if (stats.disconnected) throw new SkillBlocked('换手期间连接断开');
-      if (!desperate && dangerous && ctx.fleeHealth() > 0 && (bot.health ?? 20) < ctx.fleeHealth()) {
+      if (!noRetreat && !desperate && dangerous && ctx.fleeHealth() > 0 && (bot.health ?? 20) < ctx.fleeHealth()) {
         throw new SkillBlocked('换手等待期间生命低于撤退线，释放攻击任务的身体占用');
       }
       if (Date.now() >= equipDeadline) throw new SkillBlocked('换手超过3秒仍未确认，不重试库存操作');
@@ -500,7 +501,7 @@ export async function skillAttack(
       }
       outOfSightSince = 0;
       const floor = ctx.fleeHealth();
-      if (!desperate && dangerous && floor > 0 && (bot.health ?? 20) < floor) {
+      if (!noRetreat && !desperate && dangerous && floor > 0 && (bot.health ?? 20) < floor) {
         // 撤退是任务的一部分:走完再汇报,不能丢下一个方向就报错收工
         releaseMelee(bot);
         ranged?.abort();

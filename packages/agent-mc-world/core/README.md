@@ -1104,7 +1104,7 @@ World 真的做完了 `GOAL_STALE_TASKS`（3）件活——三条都成立才发
 
 ## 策略面（`mc_policy`）
 
-**干活的常驻规矩，六格，各自独立。**契约面（schema / 说明 / 校验 / 落盘）一处给出，
+**干活的常驻规矩，各自独立。**契约面（schema / 说明 / 校验 / 落盘）一处给出，
 住在 `policy.ts`，与 `skills.ts` 的注册表同构。
 
 | 格 | 值域（默认） | 谁读它 | 层 |
@@ -1115,14 +1115,25 @@ World 真的做完了 `GOAL_STALE_TASKS`（3）件活——三条都成立才发
 | `travel` | `auto`（默认）/ `dig` / `place` | `TRAVEL_COSTS` → 寻路代价 | TASK |
 | `reserve` | 名单（空） | `equipToolFor` | TASK |
 | `fight` | `armed`（默认）/ `auto` / `off` | `CombatSession.watchTick` 的主动进场 | FIGHT |
+| `jump` | `gap`（默认）/ `off` / `native` | 寻路跨空模式 | TASK |
+| `fall` | `survivable`（默认）/ `safe` | 下落伤害预算 | TASK |
+| `retaliate` | `default`（默认）/ `on` / `off` | 受击还手开关 | FIGHT |
+| `antiDrown` / `emergencyDrown` / `antiLava` | `default`（默认）/ `on` / `off` | 溺水/火焰自救反射 | ENV |
+| `fleeHealth` | `0..20` / `"default"`（默认沿宿主配置） | 低血撤退与抢占阈值（`0` 关闭自动低血撤退） | FIGHT/ENV |
+| `noFight` | 名单 / `"default"`（默认 `warden`/`wither`/`ender_dragon`） | 巡检与受击默认拒战名单（`[]` 清空） | FIGHT |
+| `reportOnly` | 名单 / `"default"`（默认 `ender_dragon`） | 挨打只报不自动撤退名单 | FIGHT |
+| `onHurt` | `default`（默认）/ `fight` / `flee` / `report` / `ignore` | 受击后的自主反应模式 | FIGHT/ENV |
+| `stopMode` | `retreat`（默认）/ `halt` | `mc_stop` 停战时撤离还是原地收手 | FIGHT |
+| `posture` | `auto`（默认）/ `walk` / `sneak` / `sprint` | 地面移动姿态（`sneak` 保持蹲伏并禁疾跑/跑酷） | TASK |
+| `avoidBlocks` | 方块 ID 数组（默认空） | 寻路额外避开的方块（如 `sculk_sensor`） | TASK |
+| `avoidMobs` / `avoidMobRadius` | 实体 ID 数组（默认空） / `0..24`（默认 `6`） | 寻路按半径避让指定实体或 `"hostile"` | TASK |
+| `autoEat` / `waterTrapEscape` / `fallStop` | `default`（默认）/ `on` / `off` | 自动进食、水困 90 秒传送、>=6 格深坠停任务 | ENV/TASK |
 
-**前五项策略持久化，`fight` 重启后恢复 `DEFAULT_FIGHT`。** `loadPolicy` 不读取已保存的 `fight`。连入时 `renderPolicyEnv(s, restored)` 标注恢复的设置；本次修改后不再显示恢复提示。
+**环境自救/风险覆盖项（`fight`、`antiDrown`、`emergencyDrown`、`antiLava`、`fleeHealth`、`autoEat`、`waterTrapEscape`、`fallStop`）重启后恢复默认值，其余设置落盘持久化。** `loadPolicy` 不读取已保存的 `fight`。连入时 `renderPolicyEnv(s, restored)` 标注恢复的设置；本次修改后不再显示恢复提示。
 
 **`DEFAULT_FIGHT` 为 `armed`。** 主动进场要求近战武器或可用远程武器，并继续检查血线等条件。
 
-
-
-`mc_policy` 提供 `ENV > FIGHT > TASK` 各层使用的参数，不能放宽硬约束。`combat.enabled=false` 时 `fight` 不生效；`travel:"place"` 不允许违反液体中的放置限制；`fight:"auto"` 不允许与 warden、wither 或末影龙交战；`reserve` 不影响战斗武器选择。
+`mc_policy` 提供 `ENV > FIGHT > TASK` 各层使用的参数，不能放宽物理/协议硬约束（例如 `combat.enabled=false` 时 `fight` 不生效、`travel:"place"` 不允许违反液体中的放置限制、`reserve` 不影响战斗武器选择）。Agent 可通过 `noFight:[]`、`fleeHealth:0`、`onHurt`、`stopMode`、`posture`、`avoidBlocks`、`avoidMobs` 以及单步 `goto.posture` / `attack.noRetreat` 自主决定交战、潜行、绕避、撤退或原地收手。
 
 `reserve` 先从可产出目标掉落物的工具中排除名单项，再按等级选择。排除后无可用工具时，使用原候选中最好的工具，并在回执说明使用了保留项。例如两把镐都能产出时可保留铁镐，只有铁镐能产出钻石时仍使用铁镐。
 
@@ -1137,7 +1148,7 @@ World 真的做完了 `GOAL_STALE_TASKS`（3）件活——三条都成立才发
 尝试交给战斗会话处理，未被接手时才进入此反射开关控制的降级路径。战斗会话由
 `combat.enabled` 总开关控制。
 
-世界快照频率、战斗常数与退出条件、反射开关、`reflex.fleeHealth`、`combat.enabled` 及部署参数由操作员配置，`mc_policy` 不提供这些设置。
+世界快照频率、战斗常数与退出条件、反射默认阈值、`combat.enabled` 及部署参数由操作员配置，其中 `fleeHealth`、反射开关、`autoEat`、`waterTrapEscape`、`fallStop` 等可由 Agent 在本场通过 `mc_policy` 临时覆盖。
 
 `{{minecraft.policy}}` 在环境提示词中列出非默认设置，全为默认值时返回空串；连入服务器时也报告非默认项。策略不进入周期世界快照。
 
@@ -1210,8 +1221,8 @@ interest/danger 图，硬约束通过 masking 执行。
 - 准备进入新战斗时，若过去 5 分钟的战斗时长占比超过 `busyRatio`，进入 `cooldownSec` 冷却；冷却期间受击由反射降级路径处理。
 - 连续 6 秒无法攻击且无法接近目标时结束；其他无进展判据由 `combat.ts` 管理。
 - 环境自保占用控制权时结束战斗。
-- 不与 warden、wither、末影龙交战，遇到时撤退；未被激怒的末影人不进入主动目标集合。
-- `mc_stop` 停止攻击并开始撤退，同时清空任务队列。
+- 默认不与 warden、wither、末影龙自动交战，遇到时撤退（可通过 `mc_policy.noFight` / `mc_policy.reportOnly` 覆盖）；未被激怒的末影人不进入主动目标集合。
+- `mc_stop` 默认停止攻击并开始撤退（`stopMode:"halt"` 时原地收手），同时清空任务队列。
 - 死亡或断线时释放战斗控制。
 
 `worlds.minecraft.combat.space` 是近战期望距离，默认 2.6 格。`combat.*` 支持热改。

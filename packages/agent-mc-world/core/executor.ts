@@ -218,7 +218,7 @@ import { stepDecision, type StepDecision } from './step-decision.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
 import { skillExcavate, skillTunnel } from './skills-dig.ts';
 import { skillHarvest, REPLANT_SEEDS } from './skills-harvest.ts';
-import { reachCell } from './travel.ts';
+import { reachCell, withMovementPosture } from './travel.ts';
 import {
   ANVIL_BLOCKS, STATION_FIND_R, WINDOW_SETTLE_MS, containerStacks, findContainers, findStationCell,
   furnaceDoneAt, knownChestNote, noContainerNearby, openNearbyContainer, openStationWindow,
@@ -718,6 +718,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
   }
   switch (call.skill) {
     case 'goto': {
+      const releasePosture = withMovementPosture(bot, call.posture);
+      try {
       const currentWorld = worldDimensionOf(bot);
       if (call.dimension
         && currentWorld !== normalizeDimension(call.dimension)) {
@@ -951,6 +953,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const route = configuredLegs === 0 ? ';沿现有通路到达，未挖掘或垫脚'
         : ';部分路段根据完整路线试算或现有通路失败，按配置允许的挖掘/垫脚能力继续；不代表这些动作实际发生';
       return `到了 ${cellText(actual)}${arrival}${footing}${route}${waterNote ? `；${waterNote}` : ''}${note ? `。\n${note}` : ''}${portalNote ? `。\n${portalNote}` : ''}`;
+      } finally {
+        releasePosture();
+      }
     }
     case 'swim': {
       if(call.dimension && worldDimensionOf(bot)!==normalizeDimension(call.dimension))throw new SkillBlocked('swim 维度或世界不符，先穿门或传送切世界再重新观察');
@@ -963,7 +968,12 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       if (!isKnownTarget(bot, call.name)) throw new SkillBlocked(`${call.name} 不在线`);
       const e = findEntity(bot, call.name, 128);
       if (!e) throw new SkillBlocked(`${call.name} 在线但不在附近 128 格内`);
-      await gotoGoal(bot, new goals.GoalFollow(e, 2), ctx);
+      const releasePosture = withMovementPosture(bot, call.posture);
+      try {
+        await gotoGoal(bot, new goals.GoalFollow(e, 2), ctx);
+      } finally {
+        releasePosture();
+      }
       return `到 ${call.name} 身边了`;
     }
     case 'follow': {
@@ -973,6 +983,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const goal = new goals.GoalFollow(e, 3);
       installNavigationBoundaryGuard(bot, ctx.diag);
       const boundarySequence = navigationBoundaryFailureOf(bot)?.sequence ?? 0;
+      const releasePosture = withMovementPosture(bot, call.posture);
       const releaseWalkOnly = walkOnlyPath(bot);
       setOwnedGoal(bot, goal, 'task', `跟着 ${call.name}`, { dynamic: true, diag: ctx.diag });
       try {
@@ -1005,6 +1016,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       } finally {
         if (goalOwnerOf(bot)?.goal === goal) dropGoal(bot, 'task', '跟随结束', ctx.diag);
         releaseWalkOnly();
+        releasePosture();
       }
       if (!e.isValid) return `${call.name} 不见了,停止跟随`;
       throw new Aborted(ctx.abortedBy?.() ?? null);
@@ -1023,6 +1035,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const fleeGoal = levelTravelGoal(x, z);
       // 脱险只沿现有通路移动。边跑边挖/搭会在保护区反复预检，
       // 还会让寻路器停在原地换工具，正好耽误逃命。
+      const releasePosture = withMovementPosture(bot, call.posture);
       const releaseWalkOnly = walkOnlyPath(bot);
       try {
         // 这一步自己的时限(见 FLEE_DEADLINE_MS):到点撤目标、按事实收工,
@@ -1041,6 +1054,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         throw withRouteScene(bot, ctx, err, { x, y: feetOf(bot).y, z }, [], fleeGoal);
       } finally {
         releaseWalkOnly();
+        releasePosture();
       }
       const at = bot.entity.position;
       return `甩开了${zhEntity(nearest.e.name ?? '它')},现在在 (${Math.round(at.x)}, ${Math.round(at.y)}, ${Math.round(at.z)})`;
@@ -1157,7 +1171,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'brew': return skillBrew(bot, call, ctx);
     case 'enchant': return skillEnchant(bot, call, ctx);
     case 'eat': return surfacePause(bot,ctx,check=>skillEat(bot, call.item, check));
-    case 'attack': return skillAttack(bot, call.target, call.mode ?? 'auto', ctx, call.entityId, call.weapon, call.times);
+    case 'attack': return skillAttack(bot, call.target, call.mode ?? 'auto', ctx, call.entityId, call.weapon, call.times, call.noRetreat);
     case 'equip': return skillEquip(bot, call, ctx);
     case 'pickup': return withBlueprintGain(bot, ctx, () => skillPickup(bot, ctx, call.item));
     case 'toss': return skillToss(bot, call, ctx);

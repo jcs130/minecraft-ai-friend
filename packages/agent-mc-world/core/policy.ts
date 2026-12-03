@@ -28,6 +28,13 @@ export type FightMode = 'auto' | 'armed' | 'off';
 export type JumpMode = 'off' | 'gap' | 'native';
 export type RetaliateMode = 'default' | 'on' | 'off';
 export type ReflexMode = 'default' | 'on' | 'off';
+export type OnHurtMode = 'default' | 'fight' | 'flee' | 'report' | 'ignore';
+export type StopMode = 'retreat' | 'halt';
+export type MovementPosture = 'auto' | 'walk' | 'sneak' | 'sprint';
+
+export const DEFAULT_NO_FIGHT: readonly string[] = ['warden', 'wither', 'ender_dragon'];
+export const DEFAULT_REPORT_ONLY: readonly string[] = ['ender_dragon'];
+export const DEFAULT_AVOID_MOB_RADIUS = 6;
 
 /**
  * `fight` 的默认档:手上有趁手的家伙才主动进场。
@@ -41,6 +48,9 @@ export const DEFAULT_FIGHT: FightMode = 'armed';
 const TRAVEL_MODES: readonly TravelPrefer[] = ['auto', 'dig', 'place'];
 const LIGHT_WHENS: readonly LightWhen[] = ['dig', 'anywhere'];
 const FIGHT_MODES: readonly FightMode[] = ['auto', 'armed', 'off'];
+const ON_HURT_MODES: readonly OnHurtMode[] = ['default', 'fight', 'flee', 'report', 'ignore'];
+const STOP_MODES: readonly StopMode[] = ['retreat', 'halt'];
+const MOVEMENT_POSTURES: readonly MovementPosture[] = ['auto', 'walk', 'sneak', 'sprint'];
 
 /**
  * 生效中的各项。`scaffold`/`light` 的 `null` = 用默认名单(`PolicyDefaults`),
@@ -68,6 +78,30 @@ export interface PolicySettings {
   emergencyDrown: ReflexMode;
   /** 岩浆/着火自动逃逸反射：default 沿宿主配置，on 开启，off 立刻释放接管与队列冻结（本场生效，重启回 default）。 */
   antiLava: ReflexMode;
+  /** 低血自动撤退线（0..20，null 沿宿主配置，0 关闭自动低血撤退；本场生效，重启回 default）。 */
+  fleeHealth: number | null;
+  /** 巡检与受击默认拒战名单（null 用默认 warden/wither/ender_dragon，[] 允许主动交战）。 */
+  noFight: string[] | null;
+  /** 挨打只报不自动撤退名单（null 用默认 ender_dragon）。 */
+  reportOnly: string[] | null;
+  /** 受击时的自主处理模式：default 沿已有战斗/还手规则；fight/flee/report/ignore 由 Agent 指定。 */
+  onHurt: OnHurtMode;
+  /** mc_stop 停止战斗时的动作：retreat 撤离（默认），halt 原地收手。 */
+  stopMode: StopMode;
+  /** 地面移动姿态：auto/walk/sneak/sprint。sneak 在陆地上保持蹲伏并禁用疾跑与跑酷。 */
+  posture: MovementPosture;
+  /** 寻路额外避开的方块 ID 列表（如 sculk_sensor、sculk_shrieker）。 */
+  avoidBlocks: string[];
+  /** 寻路避让的实体 ID 列表（支持 "hostile" 匹配所有敌对生物）。 */
+  avoidMobs: string[];
+  /** 寻路实体避让半径（0..24 格，默认 6）。 */
+  avoidMobRadius: number;
+  /** 自动进食开关（含日常 autoEatTick 与战斗间隙进食；本场生效，重启回 default）。 */
+  autoEat: ReflexMode;
+  /** 水中受困 90 秒自动传送脱困开关（本场生效，重启回 default）。 */
+  waterTrapEscape: ReflexMode;
+  /** 高空自由落体 >=6 格自动停手冻队列开关（本场生效，重启回 default）。 */
+  fallStop: ReflexMode;
 }
 
 /**
@@ -82,7 +116,11 @@ export interface PolicyDefaults {
 export function defaultPolicy(): PolicySettings {
   return { scaffold: null, light: null, lightWhen: 'dig', travel: 'auto', reserve: [], fight: DEFAULT_FIGHT,
     jump: 'gap', fall: 'survivable', retaliate: 'default',
-    antiDrown: 'default', emergencyDrown: 'default', antiLava: 'default' };
+    antiDrown: 'default', emergencyDrown: 'default', antiLava: 'default',
+    fleeHealth: null, noFight: null, reportOnly: null,
+    onHurt: 'default', stopMode: 'retreat', posture: 'auto',
+    avoidBlocks: [], avoidMobs: [], avoidMobRadius: DEFAULT_AVOID_MOB_RADIUS,
+    autoEat: 'default', waterTrapEscape: 'default', fallStop: 'default' };
 }
 
 /** 没接 World 时(测试台架)的兜底名单;真 World 一律从 `cfg.scaffoldBlocks` 来 */
@@ -129,7 +167,7 @@ function listOf(v: unknown): string[] | null {
 }
 
 function listField(
-  key: 'scaffold' | 'light' | 'reserve',
+  key: 'scaffold' | 'light' | 'reserve' | 'avoidBlocks' | 'avoidMobs',
   description: string,
   doc: string,
 ): PolicyField {
@@ -144,8 +182,75 @@ function listField(
   };
 }
 
+function defaultOrListField(
+  key: 'noFight' | 'reportOnly',
+  description: string,
+  doc: string,
+): PolicyField {
+  return {
+    key,
+    schema: {
+      anyOf: [
+        { type: 'array', items: { type: 'string' } },
+        { type: 'string', enum: ['default'] },
+      ],
+      description,
+    },
+    doc,
+    parse: (v) => {
+      if (typeof v === 'string' && v.trim() === 'default') return { value: null };
+      const list = listOf(v);
+      return list ? { value: list.map((s) => s.toLowerCase()) } : { why: '要一串英文 id(数组)或 "default"，[] = 清空名单' };
+    },
+  };
+}
+
+function defaultOrNumberField(
+  key: 'fleeHealth',
+  min: number,
+  max: number,
+  description: string,
+  doc: string,
+): PolicyField {
+  return {
+    key,
+    schema: {
+      anyOf: [
+        { type: 'number', minimum: min, maximum: max },
+        { type: 'string', enum: ['default'] },
+      ],
+      description,
+    },
+    doc,
+    parse: (v) => {
+      if (typeof v === 'string' && v.trim() === 'default') return { value: null };
+      if (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max) return { value: v };
+      return { why: `要 ${min}–${max} 的数字或 "default"` };
+    },
+  };
+}
+
+function intRangeField(
+  key: 'avoidMobRadius',
+  min: number,
+  max: number,
+  description: string,
+  doc: string,
+): PolicyField {
+  return {
+    key,
+    schema: { type: 'integer', minimum: min, maximum: max, description },
+    doc,
+    parse: (v) => {
+      if (typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max) return { value: v };
+      return { why: `要 ${min}–${max} 的整数` };
+    },
+  };
+}
+
 function enumField<T extends string>(
-  key: 'lightWhen' | 'travel' | 'fight' | 'jump' | 'fall' | 'retaliate' | 'antiDrown' | 'emergencyDrown' | 'antiLava',
+  key: 'lightWhen' | 'travel' | 'fight' | 'jump' | 'fall' | 'retaliate' | 'antiDrown' | 'emergencyDrown' | 'antiLava'
+    | 'onHurt' | 'stopMode' | 'posture' | 'autoEat' | 'waterTrapEscape' | 'fallStop',
   values: readonly T[],
   description: string,
   doc: string,
@@ -219,10 +324,55 @@ const POLICY_FIELDS: readonly PolicyField[] = [
   enumField('antiLava', ['default', 'on', 'off'] as const,
     '岩浆/着火自动逃逸反射：default 沿宿主配置，on 开启，off 立刻释放接管（本场生效，重启回 default）',
     'antiLava  "default" | "on" | "off" 防火/防岩浆自救反射，重启回 default。'),
+  defaultOrNumberField('fleeHealth', 0, 20,
+    '低血自动撤退线：0..20 或 "default" 沿宿主配置；0 = 关闭低血自动撤退与抢占（本场生效，重启回 default）',
+    'fleeHealth 0..20 | "default"         低血自动撤退线；设 0 可彻底关闭低血自动撤退，重启回 default。'),
+  defaultOrListField('noFight',
+    '自动巡检/挨打默认拒战生物名单：数组或 "default"（默认 warden/wither/ender_dragon）；[] = 允许自动交战',
+    'noFight   [] | ["warden",...] | "default"  默认拒战生物名单；[] 清空后可对监守者等交战。'),
+  defaultOrListField('reportOnly',
+    '挨打只播报不自动撤退生物名单：数组或 "default"（默认 ender_dragon）',
+    'reportOnly ["ender_dragon",...] | "default" 挨打只报告不触发自动撤退的生物名单。'),
+  enumField('onHurt', ON_HURT_MODES,
+    '受击时的自主反应：default 按现有还手/撤退规则；fight 尽量还手；flee 立刻撤退；report 只报不打断任务；ignore 忽略',
+    'onHurt    "default" | "fight" | "flee" | "report" | "ignore"  受击后的自主决策模式。'),
+  enumField('stopMode', STOP_MODES,
+    'mc_stop 停止战斗时的行为：retreat 撤离（默认）；halt 原地收手',
+    'stopMode  "retreat" | "halt"       mc_stop 停战时撤离还是原地收手。'),
+  enumField('posture', MOVEMENT_POSTURES,
+    '地面移动姿态：auto（默认允许疾跑）、walk（不疾跑）、sneak（潜行并禁用疾跑与跑酷）、sprint',
+    'posture   "auto" | "walk" | "sneak" | "sprint" 地面移动姿态；sneak 保持蹲伏不疾跑。'),
+  listField('avoidBlocks',
+    '寻路额外避开的方块英文 ID（如 ["sculk_sensor","sculk_shrieker"]）；[] = 不额外避开',
+    'avoidBlocks ["sculk_sensor",...]   寻路尽量绕开的方块 ID 列表。'),
+  listField('avoidMobs',
+    '寻路避让的实体英文 ID（支持 "hostile" 匹配所有敌对生物）；[] = 不按半径避让',
+    'avoidMobs ["warden",...] | ["hostile"] 寻路按 avoidMobRadius 半径避让这些生物。'),
+  intRangeField('avoidMobRadius', 0, 24,
+    '寻路实体避让半径（0..24 格，默认 6；avoidMobs 非空时生效）',
+    'avoidMobRadius 0..24               寻路避让实体的半径（格，默认 6）。'),
+  enumField('autoEat', ['default', 'on', 'off'] as const,
+    '自动进食（含日常饥饿插队吃东西与战斗间隙进食）：default/on 开启，off 关闭（本场生效，重启回 default）',
+    'autoEat   "default" | "on" | "off" 自动进食开关，off 后完全由自己决定何时 eat，重启回 default。'),
+  enumField('waterTrapEscape', ['default', 'on', 'off'] as const,
+    '水中受困 90 秒自动传送回安全点：default/on 开启，off 关闭（本场生效，重启回 default）',
+    'waterTrapEscape "default" | "on" | "off" 水中受困 90 秒自动传送开关，重启回 default。'),
+  enumField('fallStop', ['default', 'on', 'off'] as const,
+    '自由落体 >=6 格自动取消当前任务并冻结队列：default/on 开启，off 关闭（本场生效，重启回 default）',
+    'fallStop  "default" | "on" | "off" 高处坠落自动停任务冻队列开关，off 立刻释放已有冻结，重启回 default。'),
 ];
 
 export function isEnvironmentReflexPolicy(key: string): boolean {
   return key === 'antiDrown' || key === 'emergencyDrown' || key === 'antiLava';
+}
+
+/** 不跨重启保留的高风险/反射覆盖字段。 */
+export function isVolatilePolicy(key: string): boolean {
+  return isEnvironmentReflexPolicy(key)
+    || key === 'fleeHealth'
+    || key === 'autoEat'
+    || key === 'waterTrapEscape'
+    || key === 'fallStop';
 }
 
 /** mc_policy 的参数 schema。各项全可选:空调用 = 只回读 */
@@ -237,9 +387,9 @@ export const POLICY_DOC = [
   `干活的常驻规矩,给哪个字段就改哪个,立即生效直到下次改。不排队,不占任务号。
 一个字段都不给 = 只念一遍现在生效的规矩。`,
   ...POLICY_FIELDS.map((f) => f.doc),
-  `方块/物品一律用英文 id(dirt、cobblestone、torch、iron_pickaxe)。
+  `方块/物品与实体一律用英文 id(dirt、torch、warden、sculk_sensor)。
 料不在包里的那一条就不做,不算受阻;做过的进收工回执报数。
-回执列出当前生效的规矩，未修改项显示默认值；jump/retaliate 跨重启保留，fight 与反射开关重启回默认。`,
+回执列出当前生效的规矩，未修改项显示默认值；fight/fleeHealth 与反射及保底开关重启回默认，其余设置跨重启保留。`,
 ].join('\n');
 
 /**
@@ -378,6 +528,34 @@ const RETALIATE_ZH: Record<RetaliateMode, string> = { default: '受击还手沿�
 const ANTI_DROWN_ZH: Record<ReflexMode, string> = { default: '普通踩水沿宿主配置', on: '普通踩水开启', off: '普通踩水关闭' };
 const EMERGENCY_DROWN_ZH: Record<ReflexMode, string> = { default: '紧急防溺水沿宿主配置', on: '紧急防溺水开启', off: '紧急防溺水关闭（已让出身体与队列）' };
 const ANTI_LAVA_ZH: Record<ReflexMode, string> = { default: '防烧逃逸沿宿主配置', on: '防烧逃逸开启', off: '防烧逃逸关闭' };
+const ON_HURT_ZH: Record<OnHurtMode, string> = {
+  default: '受击处理沿默认规则',
+  fight: '受击优先还手',
+  flee: '受击立刻撤退',
+  report: '受击只报告不打断任务',
+  ignore: '受击忽略不接管',
+};
+const STOP_MODE_ZH: Record<StopMode, string> = {
+  retreat: 'mc_stop 停战时撤离',
+  halt: 'mc_stop 停战时原地收手',
+};
+const POSTURE_ZH: Record<MovementPosture, string> = {
+  auto: '移动姿态默认（陆地允许疾跑）',
+  walk: '移动姿态仅步行（禁用疾跑）',
+  sneak: '移动姿态潜行（保持蹲伏，禁用疾跑与跑酷）',
+  sprint: '移动姿态疾跑',
+};
+const AUTO_EAT_ZH: Record<ReflexMode, string> = { default: '自动进食默认开启', on: '自动进食开启', off: '自动进食关闭' };
+const WATER_TRAP_ESCAPE_ZH: Record<ReflexMode, string> = {
+  default: '水中受困 90 秒自动传送默认开启',
+  on: '水中受困 90 秒自动传送开启',
+  off: '水中受困自动传送关闭',
+};
+const FALL_STOP_ZH: Record<ReflexMode, string> = {
+  default: '高处坠落自动停手冻队列默认开启',
+  on: '高处坠落自动停手冻队列开启',
+  off: '高处坠落自动停手冻队列关闭',
+};
 
 /**
  * 全量回读各项设置，未修改项显示默认值，措辞不使用第二人称。
@@ -404,6 +582,23 @@ export function renderPolicy(
     ANTI_DROWN_ZH[s.antiDrown],
     EMERGENCY_DROWN_ZH[s.emergencyDrown],
     ANTI_LAVA_ZH[s.antiLava],
+    s.fleeHealth === null
+      ? '低血撤退线沿宿主配置'
+      : s.fleeHealth <= 0 ? '低血自动撤退关闭（0 血线）' : `低血撤退线 ${s.fleeHealth}/20`,
+    s.noFight === null
+      ? `自动禁战名单用默认(${namesText(DEFAULT_NO_FIGHT)})`
+      : s.noFight.length === 0 ? '自动禁战名单已清空（允许自动交战）' : `自动禁战只含${namesText(s.noFight)}`,
+    s.reportOnly === null
+      ? `只报不撤名单用默认(${namesText(DEFAULT_REPORT_ONLY)})`
+      : s.reportOnly.length === 0 ? '只报不撤名单为空' : `只报不撤名单:${namesText(s.reportOnly)}`,
+    ON_HURT_ZH[s.onHurt],
+    STOP_MODE_ZH[s.stopMode],
+    POSTURE_ZH[s.posture],
+    s.avoidBlocks.length === 0 ? '寻路无额外避开方块' : `寻路避开方块:${namesText(s.avoidBlocks)}`,
+    s.avoidMobs.length === 0 ? '寻路无实体避让名单' : `寻路避让实体:${namesText(s.avoidMobs)}(半径${s.avoidMobRadius}格)`,
+    AUTO_EAT_ZH[s.autoEat],
+    WATER_TRAP_ESCAPE_ZH[s.waterTrapEscape],
+    FALL_STOP_ZH[s.fallStop],
   ];
   if (combatOff) parts.push('战斗总开关在控制台关着,主动动手这一格现在不起作用');
   // 蓝图预留是当下的现场状况,不是设置字段:另起一句,不混进各项那一串
@@ -441,6 +636,24 @@ export function renderPolicyEnv(
   if (s.antiDrown !== 'default') parts.push(ANTI_DROWN_ZH[s.antiDrown]);
   if (s.emergencyDrown !== 'default') parts.push(EMERGENCY_DROWN_ZH[s.emergencyDrown]);
   if (s.antiLava !== 'default') parts.push(ANTI_LAVA_ZH[s.antiLava]);
+  if (s.fleeHealth !== null) {
+    parts.push(s.fleeHealth <= 0 ? '低血自动撤退关闭（0 血线）' : `低血撤退线 ${s.fleeHealth}/20`);
+  }
+  if (s.noFight !== null) {
+    parts.push(s.noFight.length === 0 ? '自动禁战名单已清空' : `自动禁战只含${namesText(s.noFight)}`);
+  }
+  if (s.reportOnly !== null) {
+    parts.push(s.reportOnly.length === 0 ? '只报不撤名单为空' : `只报不撤名单:${namesText(s.reportOnly)}`);
+  }
+  if (s.onHurt !== 'default') parts.push(ON_HURT_ZH[s.onHurt]);
+  if (s.stopMode !== 'retreat') parts.push(STOP_MODE_ZH[s.stopMode]);
+  if (s.posture !== 'auto') parts.push(POSTURE_ZH[s.posture]);
+  if (s.avoidBlocks.length > 0) parts.push(`寻路避开方块:${namesText(s.avoidBlocks)}`);
+  if (s.avoidMobs.length > 0) parts.push(`寻路避让实体:${namesText(s.avoidMobs)}(半径${s.avoidMobRadius}格)`);
+  else if (s.avoidMobRadius !== DEFAULT_AVOID_MOB_RADIUS) parts.push(`实体避让半径 ${s.avoidMobRadius} 格`);
+  if (s.autoEat !== 'default') parts.push(AUTO_EAT_ZH[s.autoEat]);
+  if (s.waterTrapEscape !== 'default') parts.push(WATER_TRAP_ESCAPE_ZH[s.waterTrapEscape]);
+  if (s.fallStop !== 'default') parts.push(FALL_STOP_ZH[s.fallStop]);
   // 蓝图预留是当下现场状况,不是「与默认不同的规矩」:单独一句,各项全默认时也照说
   // (`PolicyBook` 拿这个函数判「有没有非默认项」,所以它不许把这一句算进去 —— 那一路
   // 一律不传 blueprintHeld)
@@ -474,7 +687,7 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
   }
   let droppedFight: FightMode | null = null;
   for (const f of POLICY_FIELDS) {
-    // fight 与环境自救反射开关重启后回默认值，避免遗留 off 造成下场无防备；其余跨重启保留。
+    // fight 与高风险自救/保护覆盖开关重启后回默认值，避免遗留造成下场无防备；其余跨重启保留。
     if (f.key === 'fight') {
       const disk = data[f.key];
       if (disk !== undefined && disk !== null) {
@@ -484,7 +697,7 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
       }
       continue;
     }
-    if (isEnvironmentReflexPolicy(f.key)) continue;
+    if (isVolatilePolicy(f.key)) continue;
     const v = data[f.key];
     if (v === undefined || v === null) continue;
     const r = f.parse(v);
@@ -554,6 +767,10 @@ export class PolicyBook {
       scaffold: this.s.scaffold ? [...this.s.scaffold] : null,
       light: this.s.light ? [...this.s.light] : null,
       reserve: [...this.s.reserve],
+      noFight: this.s.noFight ? [...this.s.noFight] : null,
+      reportOnly: this.s.reportOnly ? [...this.s.reportOnly] : null,
+      avoidBlocks: [...this.s.avoidBlocks],
+      avoidMobs: [...this.s.avoidMobs],
     };
   }
 
@@ -563,7 +780,7 @@ export class PolicyBook {
     this.restoredFromDisk = false;
     // 她自己重新拧了这一格,回弹就没什么可报的了 —— 再报只会把人绕晕
     if (patch.fight !== undefined) this.droppedFight = null;
-    if (Object.keys(patch).some(key => !isEnvironmentReflexPolicy(key))) this.save();
+    if (Object.keys(patch).some(key => !isVolatilePolicy(key))) this.save();
   }
 
   stat(): string {
@@ -585,7 +802,7 @@ export class PolicyBook {
   private save(): void {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
-    const persisted = Object.fromEntries(Object.entries(this.s).filter(([key]) => !isEnvironmentReflexPolicy(key)));
+    const persisted = Object.fromEntries(Object.entries(this.s).filter(([key]) => !isVolatilePolicy(key)));
     writeFileSync(this.file, `${JSON.stringify(persisted)}\n`, 'utf8');
   }
 }

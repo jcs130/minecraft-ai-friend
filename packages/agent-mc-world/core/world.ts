@@ -165,8 +165,8 @@ import {
 
 import { readToolHelp } from '../src/client/tool-help.ts';
 import {
-  isEnvironmentReflexPolicy, parsePolicy, policyNoteText, renderFightRollback, renderPolicy, renderPolicyChange,
-  renderPolicyEnv, PolicyBook, type TravelPrefer,
+  DEFAULT_NO_FIGHT, DEFAULT_REPORT_ONLY, isEnvironmentReflexPolicy, parsePolicy, policyNoteText,
+  renderFightRollback, renderPolicy, renderPolicyChange, renderPolicyEnv, PolicyBook, type TravelPrefer,
 } from './policy.ts';
 import { markShowWindowClosed, nativeGuiPresented, type ShowTempo } from './show.ts';
 import { MinecraftLog, type MinecraftLogEntry } from './log.ts';
@@ -1274,6 +1274,7 @@ export class MinecraftWorld implements World {
     const observedAt = Date.now();
     const world = readWorldIdentity(bot);
     const velocity = bot?.entity?.velocity;
+    const fleeFloor = this.resolveFleeHealth();
     const performanceActivity = queue && world.key && velocity ? readBodyPerformance({
       now: observedAt, scope: [this.connectionGeneration, world.key, normalizeDimension(snap.dimension)],
       horizontalVelocity: Math.hypot(velocity.x, velocity.z),
@@ -1281,7 +1282,7 @@ export class MinecraftWorld implements World {
       riding: (bot as (Bot & { vehicle?: unknown }) | undefined)?.vehicle != null,
       needsAttention: this.bodyInhibitReason != null || !!bot?.currentWindow || !!bot?.inventory?.selectedItem
         || !!queue.hold || !!this.combat?.active || !!this.reflexes?.environmentOwnerKind
-        || snap.health === null || snap.health <= this.cfg.reflex.fleeHealth
+        || snap.health === null || (fleeFloor > 0 && snap.health <= fleeFloor)
         || !Number.isFinite(velocity.y) || velocity.y < -0.4
         || observedAt - Math.max(this.lastDamageNoticeAt, this.lastReflexHurtAt) < 12_000
         || threats.some(entity => entity.distance <= 8),
@@ -1312,7 +1313,7 @@ export class MinecraftWorld implements World {
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
         connectionReadiness: () => this.connectionReadiness(), realmKey: () => this.realmKey(),
         restriction: this.bodyInhibitReason, fighting: this.combat?.active ?? false,
-        environment: this.reflexes?.environmentOwnerKind ?? null, fleeHealth: this.cfg.reflex.fleeHealth,
+        environment: this.reflexes?.environmentOwnerKind ?? null, fleeHealth: fleeFloor,
         connectionGeneration: this.connectionGeneration, routePositionEpoch: this.routePositionEpoch,
         journeyPolicy: this.cfg.journey }),
       experience: { scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
@@ -1960,7 +1961,7 @@ export class MinecraftWorld implements World {
       log,
       nextId: () => ++this.taskSeq,
       timezone: this.timezone,
-      fleeHealth: () => this.cfg.reflex.fleeHealth,
+      fleeHealth: () => this.resolveFleeHealth(),
       // 清空冻结两槽后通知反射丢弃旧令牌；危机仍在时重新申请。
       onHoldsReleased: () => this.reflexes?.invalidateEnvironmentHold(),
       ranged: {
@@ -2051,8 +2052,13 @@ export class MinecraftWorld implements World {
         space: this.cfg.combat.space,
         busyRatio: this.cfg.combat.busyRatio,
         cooldownSec: this.cfg.combat.cooldownSec,
-        fleeHealth: this.cfg.reflex.fleeHealth,
+        fleeHealth: this.resolveFleeHealth(),
         fight: this.policy.get().fight,
+        noFight: this.resolveNoFight(),
+        reportOnly: this.resolveReportOnly(),
+        onHurt: this.policy.get().onHurt,
+        stopMode: this.policy.get().stopMode,
+        autoEat: this.resolveAutoEat(),
       }),
       // 环境自保与任务逃生分别持有身体，战斗不重复接管。
       envBusy: () => this.bodyInhibitReason !== null || (this.reflexes?.envActive ?? false) || Date.now() < this.escapeHoldUntil,
@@ -2112,7 +2118,10 @@ export class MinecraftWorld implements World {
       resumeAfterFall: (token) => this.executor?.resumeQueue(token) ?? false,
       escapeActive: () => (this.executor?.escaping ?? false) || Date.now() < this.escapeHoldUntil,
       fightBack: () => this.policy.get().retaliate === 'default' ? this.cfg.reflex.fightBack : this.policy.get().retaliate === 'on',
-      fleeHealth: () => this.cfg.reflex.fleeHealth,
+      fleeHealth: () => this.resolveFleeHealth(),
+      onHurtMode: () => this.policy.get().onHurt,
+      waterTrapEscape: () => this.resolveWaterTrapEscape(),
+      fallStop: () => this.resolveFallStop(),
       onLowHealth: (bot) => this.onLowHealth(bot),
       onWaterTrap: () => {
         void this.doEscape().then((result) => {
@@ -2172,6 +2181,11 @@ export class MinecraftWorld implements World {
       jumpMode: () => this.policy.get().jump,
       fallMode: () => this.policy.get().fall,
       movementCosts: () => TRAVEL_COSTS[this.policy.get().travel],
+      posture: () => this.policy.get().posture,
+      avoidBlocks: () => this.policy.get().avoidBlocks,
+      avoidMobs: () => this.policy.get().avoidMobs,
+      avoidMobRadius: () => this.policy.get().avoidMobRadius,
+      sneakBlocked: () => Boolean(this.combat?.active || this.reflexes?.envActive || this.executor?.escaping),
       protectBuiltBlocks: () => this.cfg.protectBuiltBlocks !== false,
       allow1by1towers: () => this.cfg.allow1by1towers === true,
       taskId: () => this.executor?.currentTask?.id ?? null,
@@ -3764,6 +3778,33 @@ export class MinecraftWorld implements World {
     return mode === 'default' ? fallback : mode === 'on';
   }
 
+  protected resolveFleeHealth(): number {
+    return this.policy.get().fleeHealth ?? this.cfg.reflex.fleeHealth;
+  }
+
+  protected resolveAutoEat(): boolean {
+    const mode = this.policy.get().autoEat;
+    return mode === 'default' ? true : mode === 'on';
+  }
+
+  protected resolveWaterTrapEscape(): boolean {
+    const mode = this.policy.get().waterTrapEscape;
+    return mode === 'default' ? true : mode === 'on';
+  }
+
+  protected resolveFallStop(): boolean {
+    const mode = this.policy.get().fallStop;
+    return mode === 'default' ? true : mode === 'on';
+  }
+
+  protected resolveNoFight(): ReadonlySet<string> {
+    return new Set(this.policy.get().noFight ?? DEFAULT_NO_FIGHT);
+  }
+
+  protected resolveReportOnly(): ReadonlySet<string> {
+    return new Set(this.policy.get().reportOnly ?? DEFAULT_REPORT_ONLY);
+  }
+
   /** mc_policy 同步修改常驻设置，不进队列或产生任务事件；回执报告实际变更和未收下的字段。 */
   protected setPolicy(args: Record<string, unknown>): string {
     const { patch, notes } = parsePolicy(args);
@@ -3772,8 +3813,15 @@ export class MinecraftWorld implements World {
     const keys = Object.keys(patch);
     if (keys.length > 0) {
       this.policy.set(patch);
-      if (keys.some(isEnvironmentReflexPolicy)) this.reflexes?.syncPolicy();
-      if (keys.some(key => !isEnvironmentReflexPolicy(key))) this.bridge?.retune();
+      const syncReflexKeys = new Set(['fallStop', 'waterTrapEscape', 'onHurt', 'fleeHealth']);
+      const navKeys = new Set([
+        'scaffold', 'light', 'lightWhen', 'travel', 'reserve', 'jump', 'fall',
+        'posture', 'avoidBlocks', 'avoidMobs', 'avoidMobRadius',
+      ]);
+      if (keys.some(key => isEnvironmentReflexPolicy(key) || syncReflexKeys.has(key))) {
+        this.reflexes?.syncPolicy();
+      }
+      if (keys.some(key => navKeys.has(key))) this.bridge?.retune();
     }
     const head = notes.length > 0 ? `${notes.map(policyNoteText).join(';')}。` : '';
     const after = this.policy.get();
@@ -7115,6 +7163,7 @@ export class MinecraftWorld implements World {
 
   /** Routine food fallback uses the executor's safe handoff and preserves current work. */
   protected autoEatTick(bot: Bot): void {
+    if (!this.resolveAutoEat()) return;
     const now = Date.now();
     if (now - this.lastAutoEatAttemptAt < 30_000 || this.bridge?.invSynced === false
       || this.combat?.active || this.reflexes?.envActive || now < this.escapeHoldUntil
