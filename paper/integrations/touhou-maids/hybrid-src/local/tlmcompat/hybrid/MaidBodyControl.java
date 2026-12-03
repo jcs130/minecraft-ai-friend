@@ -128,7 +128,12 @@ final class MaidBodyControl {
         var row=read(maid,request);if(row==null)throw new Fault(503,"RECEIPT_UNAVAILABLE");
         row.addProperty("status",status);row.addProperty("terminal",!Set.of("accepted","running","unknown").contains(status));
         String action = row.get("action").getAsString();
-        String evidence = BAG_ACTIONS.contains(action) ? "allHandled" : action.equals("fish") ? "verifiedCatch" : "arrived";
+        String evidence = switch(action) {
+            case "bag_clean","bag_store","bag_donate" -> "allHandled";
+            case "fish" -> "verifiedCatch";
+            case "join_dungeon" -> "goalCompleted";
+            default -> "arrived";
+        };
         var proof = observation.get(evidence);
         row.addProperty("goalCompleted", status.equals("completed") && proof != null && proof.getAsBoolean());
         if(observation.has("actualPosition"))row.add("actualPosition",observation.get("actualPosition").deepCopy());

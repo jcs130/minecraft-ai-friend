@@ -92,6 +92,8 @@ public final class MaidBodyControlTest {
         join.addProperty("runId",SECOND.toString());
         MaidBodyControl.validateShape(join);
         check(control.reserve(OWNER,MAID,"join-1",join)==null,"original dungeon admission is recorded before dispatch");
+        check(!control.finish(MAID,"join-1","running",json("{\"goalCompleted\":true}")).get("goalCompleted").getAsBoolean(),"pending dungeon admission is not the same as joining");
+        check(control.finish(MAID,"join-1","completed",json("{\"goalCompleted\":true}")).get("goalCompleted").getAsBoolean(),"verified same-run admission reaches the external terminal receipt");
         join.addProperty("runId",FIRST.toString());
         fault("REQUEST_CONFLICT",()->control.reserve(OWNER,MAID,"join-1",join));
         check(MaidBodyControl.WRITES.contains("dismount"),"a seated body advertises an explicit dismount action");
