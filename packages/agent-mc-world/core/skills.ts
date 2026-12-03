@@ -586,6 +586,11 @@ function parseBuildBlueprint(c: Record<string, unknown>, at: string): ParseResul
     }
     stopAfter = c.stopAfter;
   }
+  if (c.confirm === true && c.skipConflicts === true) {
+    return {
+      error: `${at} build 的 confirm 与 skipConflicts 不能同时为 true：清场请只写 confirm:true，跳过冲突才写 skipConflicts:true`,
+    };
+  }
   const step: SkillCall = {
     skill: 'build', blueprint: key,
     ...(anchor ? { at: anchor } : {}),
@@ -1405,8 +1410,8 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   },
   { name: 'land', doc: '{"skill":"land"}  从飞行悬停位置下降到下方已加载的安全地面，恢复普通地面动作。', fields: [] },
   { name: 'cleanup',
-    doc: `{"skill":"cleanup","dryRun":true} 检查本连接确认由自己临时放置、尚未收尾的垫脚，给出坐标和保留原因。
-{"skill":"cleanup"} 从当前安全站位尝试拆除这些垫脚；不走路、不搭新块、不拆永久建筑。实体脚下、承重/依附、液体邻接、卸载或重连后无法确认来源的方块均保留。拆除与捡回分开回报；未全部清理不算工地收尾完成。
+    doc: `{"skill":"cleanup","dryRun":true} 检查当前及持久化账本中由自己临时放置、尚未收尾的垫脚，给出坐标和保留原因。
+{"skill":"cleanup"} 使用只走路模式（禁挖/禁垫新块）安全走近并拆除自己放置的临时垫脚，站在柱顶时会先侧移到稳固地面再自顶向下拆。实体脚下、承重/依附、液体邻接、受保护或已变化方块均保留。拆除与捡回分开回报；未全部清理不算工地收尾完成。
 仅拆已确认自建的独立竹脚手架柱：tower:{base:[x,y,z],height:2}。先落地避开柱脚，拆除后复读整柱。`,
     parse: (c, at) => {
       if (c.tower === undefined) return { step: { skill: 'cleanup', ...(c.dryRun === true ? { dryRun: true } : {}) } };

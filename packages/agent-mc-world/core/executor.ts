@@ -80,6 +80,7 @@ import { taggedCraftChoice } from './tagged-crafting.ts';
 import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight } from './flight.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
   temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
+import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -1137,10 +1138,14 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         if (!call.dryRun && flightState(bot).flying) throw new SkillBlocked('清理脚手架前先安全落地');
         return reclaimBambooTower(bot, ctx, call.tower, call.dryRun);
       }
-      if (call.dryRun) return temporaryScaffoldReadout(bot, 12);
+      if (call.dryRun) return temporaryScaffoldReadout(bot, 12, ctx.scaffolds);
       if (flightState(bot).flying) throw new SkillBlocked('清理垫脚前先安全落地');
-      const result = await reclaimPendingTemporaryScaffold(bot, ctx);
-      return result || temporaryScaffoldReadout(bot, 12);
+      const result = await reclaimPendingTemporaryScaffold(bot, ctx, {
+        move: Boolean((bot as { pathfinder?: unknown }).pathfinder),
+        stepOff: Boolean((bot as { pathfinder?: unknown }).pathfinder),
+        includePersisted: true,
+      });
+      return result || temporaryScaffoldReadout(bot, 12, ctx.scaffolds);
     }
     case 'use': return skillUse(bot, call, ctx);
     case 'ride': return skillRide(bot, call, ctx);
@@ -2123,6 +2128,8 @@ interface ExecutorOptions {
   directionalSweeps?: DirectionalSweepBook;
   /** 成果登记(World 持久化) */
   works?: WorksBook;
+  /** 跨区块卸载/重连保留的自建临时垫脚账本(World 持久化) */
+  scaffolds?: ScaffoldBook;
   /** 探索覆盖账本落账(World 持久化) */
   explored?: SkillContext['explored'];
   /**
@@ -5567,6 +5574,7 @@ export class Executor {
       }),
       chests: this.chestBook(),
       works: this.opts.works,
+      scaffolds: this.opts.scaffolds,
       getChests: this.opts.getChests,
       probeMemo: this.probeMemo,
       explored: this.opts.explored,

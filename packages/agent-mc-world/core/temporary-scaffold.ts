@@ -1,14 +1,22 @@
 import { onConnectionEnd } from './connection-end.ts';
 /** Confirmed temporary support proofs survive action scopes until safe cleanup or explicit promotion. */
 import type { Bot } from 'mineflayer';
+import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
-import { dimensionOf, cellKeyOf } from './cell-facts.ts';
+import { dimensionOf, cellKeyOf, nearLavaAt, solidAt, AIR_NAMES } from './cell-facts.ts';
 import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { digBlock } from './travel.ts';
+import { breakPermissionNote, digBlock, gotoGoalOnce, walkOnlyPath } from './travel.ts';
 import { equipToolFor } from './tools.ts';
 import { invSnapshot, PICKUP_SETTLE_MS } from './inventory.ts';
 import { zhName } from './names.ts';
 import { canSeeBlockAt } from './terrain.ts';
+import { isAirState, isStructureVoidState } from './blueprint.ts';
+import { isStorageBlock } from './storage-removal.ts';
+import { isSpawnAnchorBlock } from './policy.ts';
+import type { SiteZone } from './pathfinder-perf.ts';
+import { matchingSiteZoneKey, type ScaffoldBook, type ScaffoldHit } from './scaffold-book.ts';
+
+const { goals } = pathfinderPkg;
 
 interface SupportRecord {
   seq: number;
@@ -27,6 +35,7 @@ interface Tracker {
   lastNotice: string | null;
 }
 const trackers = new WeakMap<Bot, Tracker>();
+const attachedBooks = new WeakMap<Bot, { book: ScaffoldBook; zonesFn?: () => readonly SiteZone[] }>();
 const digGuards = new WeakMap<Bot, { record: SupportRecord; ctx: SkillContext; reason?: () => string | null }>();
 interface ProofState {
   phase: 'prepared' | 'armed' | 'invalid' | 'closed';
@@ -41,6 +50,11 @@ const PREPARED_LIMIT = 256;
 const PROOF_TTL_MS = 30_000;
 const RECLAIM_LIMIT = 16;
 const RECLAIM_BUDGET_MS = 5_000;
+const RECLAIM_MOVE_LIMIT = 32;
+const RECLAIM_MOVE_MAX_TARGETS = 12;
+const RECLAIM_MOVE_BUDGET_MS = 20_000;
+const PERSISTED_CLEANUP_RADIUS = 24;
+const PERSISTED_SITE_CLEANUP_RADIUS = 48;
 const FACES = [
   [1, 0, 0, 'east', 'west'], [-1, 0, 0, 'west', 'east'],
   [0, 1, 0, 'up', 'down'], [0, -1, 0, 'down', 'up'],
@@ -86,6 +100,14 @@ function trackerOf(bot: Bot): Tracker {
     }
     for (const record of records()) {
       if (cellKeyOf(record) === key && next.stateId !== record.stateId) record.invalid ??= '方块在放置后发生变化';
+    }
+    const attached = attachedBooks.get(bot)?.book;
+    if (attached) {
+      const dim = dimensionOf(bot);
+      const entry = attached.at(dim, next.position.x, next.position.y, next.position.z);
+      if (entry && (AIR.has(next.name) || next.name !== entry.name)) {
+        attached.forget(dim, next.position.x, next.position.y, next.position.z);
+      }
     }
   });
   bot.on('chunkColumnUnload', (corner) => {
@@ -194,6 +216,24 @@ export function recordTemporaryScaffold(bot: Bot, proof: TemporaryScaffoldProof 
     tracker.pending.delete(`${oldest.dimension}:${cellKeyOf(oldest)}`);
   }
   for (const scope of proof.scopes) if (!scope.finished && tracker.scopes.has(scope)) scope.records.push(record);
+  const attached = attachedBooks.get(bot);
+  if (attached) {
+    const zones = attached.zonesFn?.() ?? [];
+    const siteKey = zones.length > 0
+      ? matchingSiteZoneKey(zones, record.x, record.y, record.z, 3)
+      : null;
+    attached.book.note(record.dimension, record.x, record.y, record.z, record.name, siteKey);
+  }
+}
+
+/** 将持久化临时垫脚账本挂载到当前 bot，确认放置/改建/拆除时同步落盘。 */
+export function attachTemporaryScaffoldBook(
+  bot: Bot,
+  book: ScaffoldBook,
+  zonesFn?: () => readonly SiteZone[],
+): void {
+  attachedBooks.set(bot, { book, zonesFn });
+  trackerOf(bot);
 }
 
 /** Only strict proofs from this bot instance are exposed; unknown historical placements are absent. */
@@ -242,21 +282,37 @@ export function borrowTemporaryScaffoldTracker(bot: Bot) {
 }
 
 /** Bounded, freshly checked housekeeping facts. Read-only: no digging, navigation or promotion. */
-export function temporaryScaffoldReadout(bot: Bot, limit = 6): string {
-  const pending = [...(trackers.get(bot)?.pending.values() ?? [])];
-  if (!pending.length) return '临时垫脚：本连接没有待清理记录；不代表历史工地已清理。';
+export function temporaryScaffoldReadout(bot: Bot, limit = 6, book?: ScaffoldBook | null): string {
+  const tracker = trackers.get(bot);
+  const pending = [...(tracker?.pending.values() ?? [])];
+  const dim = dimensionOf(bot);
   const pos = bot.entity?.position;
-  const distance = (r: SupportRecord): number => r.dimension !== dimensionOf(bot) ? Infinity
-    : pos ? Math.hypot(r.x + .5 - pos.x, r.y + .5 - pos.y, r.z + .5 - pos.z) : Infinity;
+  const distance = (r: { x: number; y: number; z: number; dimension?: string }): number =>
+    (r.dimension && r.dimension !== dim) ? Infinity
+      : pos ? Math.hypot(r.x + .5 - pos.x, r.y + .5 - pos.y, r.z + .5 - pos.z) : Infinity;
+  const liveKeys = new Set(pending.map((r) => `${r.dimension}:${cellKeyOf(r)}`));
+  const persistedExtra = (book?.list(dim) ?? [])
+    .filter((entry) => !liveKeys.has(`${dim}:${cellKeyOf(entry)}`))
+    .sort((a, b) => distance(a) - distance(b));
+  if (!pending.length && persistedExtra.length === 0) {
+    return '临时垫脚：本连接没有待清理记录；不代表历史工地已清理。';
+  }
+  if (!pending.length && persistedExtra.length > 0) {
+    const sample = persistedExtra.slice(0, 4).map((e) => `(${e.x},${e.y},${e.z}) ${e.name}`).join('；');
+    return `临时垫脚：本连接无新增记录，另有持久化待核验垫脚 ${persistedExtra.length} 块（如 ${sample}）。用 cleanup 可安全走过去逐一核验清理。`;
+  }
   pending.sort((a, b) => distance(a) - distance(b) || b.seq - a.seq);
   const ctx = { aborted: () => false } as SkillContext;
   const shown = pending.slice(0, Math.max(1, Math.min(12, limit))).map(record => {
     const reason = retainedReason(bot, record, ctx);
     return `${record.dimension}(${record.x},${record.y},${record.z}) ${record.name}：${reason ?? '当前可尝试清理，动手前仍会复核'}`;
   });
+  const persistedNote = persistedExtra.length > 0
+    ? `；另有历史待核验垫脚 ${persistedExtra.length} 块` : '';
   return `临时垫脚待处理 ${pending.length} 块：${shown.join('；')}`
     + (pending.length > shown.length ? `；另 ${pending.length - shown.length} 块` : '')
-    + '。安全收尾时用 cleanup；够不到先检查站位，不能拆脚下、承重或来源未确认的方块。';
+    + persistedNote
+    + '。安全收尾时用 cleanup；够不到会尝试安全走近，不能拆脚下、承重或无权破坏的方块。';
 }
 
 /** A trailing report or observation must not suppress cleanup after the final construction/travel step. */
@@ -272,10 +328,14 @@ export function scaffoldCleanupCheckpoint(steps: readonly { skill: string; walkO
 /** An explicit building or reusable-route intention permanently removes cleanup authority. */
 export function promoteTemporaryScaffold(bot: Bot, cells: Iterable<{ x: number; y: number; z: number } | string>): number {
   const tracker = trackers.get(bot);
+  const attached = attachedBooks.get(bot)?.book;
+  const dim = dimensionOf(bot);
+  const cellList = [...cells];
+  attached?.forgetMany(dim, cellList);
   if (!tracker) return 0;
   let promoted = 0;
-  for (const cell of cells) {
-    const key = `${dimensionOf(bot)}:${typeof cell === 'string' ? cell : cellKeyOf(cell)}`;
+  for (const cell of cellList) {
+    const key = `${dim}:${typeof cell === 'string' ? cell : cellKeyOf(cell)}`;
     const record = tracker.pending.get(key);
     if (!record) continue;
     record.promoted = true;
@@ -303,7 +363,47 @@ export function closeTemporaryScaffold(scope: TemporaryScaffoldScope): void {
   trackers.get(scope.bot)?.scopes.delete(scope);
 }
 
-function retainedReason(bot: Bot, record: SupportRecord, ctx: SkillContext): string | null {
+function structuralSafetyReason(
+  bot: Bot,
+  at: { x: number; y: number; z: number },
+  ctx: SkillContext,
+  block: ReadBlock,
+  isBlueprintSolid?: (x: number, y: number, z: number) => boolean,
+): string | null {
+  if (block.name === 'scaffolding') return '竹脚手架可能整柱坍塌，请显式指定本连接自建的整柱';
+  if (isBlueprintSolid?.(at.x, at.y, at.z)) return '位于已绑定蓝图结构格内，保留';
+  for (const [dx, dy, dz, direction, back] of FACES) {
+    const neighbour = bot.blockAt(new Vec3(at.x + dx, at.y + dy, at.z + dz));
+    if (!neighbour) return '相邻方块未加载，无法确认支撑关系';
+    if (LIQUIDS.has(neighbour.name) || neighbour.getProperties().waterlogged === true) {
+      return '相邻仍有液体，清理可能放出水或岩浆';
+    }
+    if (dy === 1 && !AIR.has(neighbour.name)) return '上方仍有承重方块或依附物';
+    if (dy === 0 && sideAttached(neighbour, direction, back)) return '侧面仍有梯子或其他依附结构';
+    if (dy === -1 && ceilingAttached(neighbour)) return '下方仍有悬挂依附结构';
+  }
+  for (const entity of [bot.entity, ...Object.values(bot.entities ?? {})]) {
+    if (!entity?.position) continue;
+    const p = entity.position;
+    const halfWidth = (entity.width ?? 0.6) / 2;
+    if (['item_frame', 'glow_item_frame', 'painting', 'leash_knot'].includes(entity.name ?? '')
+      && Math.abs(p.x - (at.x + .5)) < 1.5 + halfWidth
+      && Math.abs(p.z - (at.z + .5)) < 1.5 + halfWidth
+      && Math.abs(p.y - (at.y + .5)) < 1.5 + (entity.height ?? 1) / 2) return '附近仍有物品展示框或其他悬挂实体';
+    if (entity !== bot.entity && entity.type !== 'player' && entity.type !== 'mob') continue;
+    if (p.x + halfWidth > at.x && p.x - halfWidth < at.x + 1
+      && p.z + halfWidth > at.z && p.z - halfWidth < at.z + 1
+      && p.y >= at.y && p.y <= at.y + 1.6) return '仍在实体脚下或身位内';
+  }
+  return null;
+}
+
+function retainedReason(
+  bot: Bot,
+  record: SupportRecord,
+  ctx: SkillContext,
+  isBlueprintSolid?: (x: number, y: number, z: number) => boolean,
+): string | null {
   const tracker = trackerOf(bot);
   if (record.invalid) return record.invalid;
   if (record.generation !== tracker.generation || record.dimension !== dimensionOf(bot)) return '维度或连接已变化';
@@ -314,32 +414,46 @@ function retainedReason(bot: Bot, record: SupportRecord, ctx: SkillContext): str
   }
   const block = bot.blockAt(new Vec3(record.x, record.y, record.z));
   if (!block || block.stateId !== record.stateId || block.name !== record.name) return '当前方块身份未确认';
-  if (record.name === 'scaffolding') return '竹脚手架可能整柱坍塌，请显式指定本连接自建的整柱';
-  for (const [dx, dy, dz, direction, back] of FACES) {
-    const neighbour = bot.blockAt(new Vec3(record.x + dx, record.y + dy, record.z + dz));
-    if (!neighbour) return '相邻方块未加载，无法确认支撑关系';
-    if (LIQUIDS.has(neighbour.name) || neighbour.getProperties().waterlogged === true) {
-      return '相邻仍有液体，清理可能放出水或岩浆';
-    }
-    if (dy === 1 && !AIR.has(neighbour.name)) return '上方仍有承重方块或依附物';
-    if (dy === 0 && sideAttached(neighbour, direction, back)) return '侧面仍有梯子或其他依附结构';
-    if (dy === -1 && ceilingAttached(neighbour)) return '下方仍有悬挂依附结构';
-  }
-  for (const entity of [bot.entity, ...Object.values(bot.entities)]) {
-    if (!entity?.position) continue;
-    const p = entity.position;
-    const halfWidth = (entity.width ?? 0.6) / 2;
-    if (['item_frame', 'glow_item_frame', 'painting', 'leash_knot'].includes(entity.name ?? '')
-      && Math.abs(p.x - (record.x + .5)) < 1.5 + halfWidth
-      && Math.abs(p.z - (record.z + .5)) < 1.5 + halfWidth
-      && Math.abs(p.y - (record.y + .5)) < 1.5 + (entity.height ?? 1) / 2) return '附近仍有物品展示框或其他悬挂实体';
-    if (entity !== bot.entity && entity.type !== 'player' && entity.type !== 'mob') continue;
-    if (p.x + halfWidth > record.x && p.x - halfWidth < record.x + 1
-      && p.z + halfWidth > record.z && p.z - halfWidth < record.z + 1
-      && p.y >= record.y && p.y <= record.y + 1.6) return '仍在实体脚下或身位内';
-  }
+  const unsafe = structuralSafetyReason(bot, record, ctx, block, isBlueprintSolid);
+  if (unsafe) return unsafe;
   if (!bot.canDigBlock(block)) return '当前安全站位够不到';
   if (!canSeeBlockAt(bot, record)) return '当前安全站位看不见';
+  return null;
+}
+
+function persistedRetainedReason(
+  bot: Bot,
+  entry: ScaffoldHit,
+  ctx: SkillContext,
+  isBlueprintSolid: (x: number, y: number, z: number) => boolean,
+): string | null {
+  const dim = dimensionOf(bot);
+  if (ctx.intended?.has(cellKeyOf(entry))) {
+    ctx.scaffolds?.forget(dim, entry.x, entry.y, entry.z);
+    return '任务有意保留的落点';
+  }
+  if (ctx.works?.has(dim, entry.x, entry.y, entry.z)) {
+    ctx.scaffolds?.forget(dim, entry.x, entry.y, entry.z);
+    return '属于已登记成果';
+  }
+  if (isBlueprintSolid(entry.x, entry.y, entry.z)) return '位于已绑定蓝图结构格内，保留';
+  const block = bot.blockAt(new Vec3(entry.x, entry.y, entry.z));
+  if (!block) return '区块未加载';
+  if (AIR.has(block.name) || block.name !== entry.name) {
+    ctx.scaffolds?.forget(dim, entry.x, entry.y, entry.z);
+    return '当前方块已变化或已空';
+  }
+  if (block.boundingBox !== 'block' || LIQUIDS.has(block.name) || block.name === 'ladder') return '非实心临时支撑';
+  if (isStorageBlock(block.name) || isSpawnAnchorBlock(block.name)
+    || block.name.endsWith('_bed') || block.name.endsWith('_door') || block.name.endsWith('_fence_gate')) {
+    return '保留功能设施或建筑构件';
+  }
+  const perm = breakPermissionNote(bot, block);
+  if (perm) return perm;
+  const unsafe = structuralSafetyReason(bot, entry, ctx, block, isBlueprintSolid);
+  if (unsafe) return unsafe;
+  if (!bot.canDigBlock(block)) return '当前安全站位够不到';
+  if (!canSeeBlockAt(bot, entry)) return '当前安全站位看不见';
   return null;
 }
 
@@ -436,8 +550,324 @@ export async function reclaimBambooTower(bot: Bot, ctx: SkillContext,
   return `从柱外只挖了底座，已复读确认 ${tower.height} 格竹脚手架拆除；掉落回收需单独核对`;
 }
 
-/** Retry known retained supports from the current position, without pathfinding or new placements. */
-export async function reclaimPendingTemporaryScaffold(bot: Bot, ctx: SkillContext): Promise<string> {
+export interface ReclaimScaffoldOptions {
+  /** 允许用只走路模式（禁挖/禁垫新块）接近较远或遮挡的待清理垫脚。 */
+  move?: boolean;
+  /** 若当前直接站在待清理垫脚柱顶，先安全挪到旁边地面再从上往下拆。 */
+  stepOff?: boolean;
+  /** 同时核验并清理持久化账本中跨重连/卸载留存的同维度自建垫脚。 */
+  includePersisted?: boolean;
+  siteKey?: string;
+  maxRadius?: number;
+  maxMoveTargets?: number;
+}
+
+function makeBlueprintSolidChecker(ctx: SkillContext): (x: number, y: number, z: number) => boolean {
+  const desk = ctx.blueprints?.();
+  if (!desk) return () => false;
+  const bound: Array<{
+    minX: number; minY: number; minZ: number;
+    maxX: number; maxY: number; maxZ: number;
+    layers: string[][][];
+  }> = [];
+  for (const key of desk.keys()) {
+    const site = desk.get(key);
+    if (!site?.anchor) continue;
+    const [ax, ay, az] = site.anchor;
+    const [sx, sy, sz] = site.blueprint.size_xyz;
+    bound.push({
+      minX: ax, minY: ay, minZ: az,
+      maxX: ax + sx - 1, maxY: ay + sy - 1, maxZ: az + sz - 1,
+      layers: site.blueprint.layers,
+    });
+  }
+  if (bound.length === 0) return () => false;
+  return (x, y, z) => {
+    for (const b of bound) {
+      if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY || z < b.minZ || z > b.maxZ) continue;
+      const state = b.layers[y - b.minY]?.[z - b.minZ]?.[x - b.minX];
+      if (state && !isAirState(state) && !isStructureVoidState(state)) return true;
+    }
+    return false;
+  };
+}
+
+/** 若角色当前站在待拆垫脚柱顶，先在只走路模式下横向挪到旁边实心落脚，打破顶部承重死锁。 */
+async function stepOffScaffoldColumn(
+  bot: Bot,
+  ctx: SkillContext,
+  candidateKeys: ReadonlySet<string>,
+): Promise<boolean> {
+  const p = bot.entity?.position;
+  if (!p || !(bot as { pathfinder?: unknown }).pathfinder) return false;
+  const feet = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+  const standingOnCandidate = candidateKeys.has(cellKeyOf({ x: feet.x, y: feet.y - 1, z: feet.z }))
+    || candidateKeys.has(cellKeyOf(feet));
+  if (!standingOnCandidate) return false;
+  for (let radius = 1; radius <= 3; radius++) {
+    for (const dy of [0, -1, 1, -2]) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          const spot = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+          const below = { x: spot.x, y: spot.y - 1, z: spot.z };
+          if (candidateKeys.has(cellKeyOf(spot)) || candidateKeys.has(cellKeyOf(below))) continue;
+          const feetBlk = bot.blockAt(new Vec3(spot.x, spot.y, spot.z));
+          const headBlk = bot.blockAt(new Vec3(spot.x, spot.y + 1, spot.z));
+          if (!feetBlk || !headBlk || !AIR_NAMES.has(feetBlk.name) || !AIR_NAMES.has(headBlk.name)) continue;
+          if (!solidAt(bot, below)) continue;
+          const belowBlk = bot.blockAt(new Vec3(below.x, below.y, below.z));
+          if (!belowBlk || LIQUIDS.has(belowBlk.name)) continue;
+          if (nearLavaAt(bot, spot)) continue;
+          try {
+            await gotoGoalOnce(bot, new goals.GoalBlock(spot.x, spot.y, spot.z), ctx, 4_000);
+            const nowFeet = bot.entity.position.floored();
+            if (!candidateKeys.has(cellKeyOf({ x: nowFeet.x, y: nowFeet.y - 1, z: nowFeet.z }))) {
+              return true;
+            }
+          } catch (err) {
+            if (err instanceof Aborted || ctx.aborted()) throw err;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+interface ActiveCandidate {
+  key: string;
+  dimension: string;
+  x: number;
+  y: number;
+  z: number;
+  name: string;
+  seq: number;
+  live: SupportRecord | null;
+  persisted: ScaffoldHit | null;
+}
+
+const UNLOAD_OR_RESET_INVALID = new Set([
+  '区块已卸载，无法确认方块连续性',
+  '维度或出生位置已重置',
+  '连接状态已重置',
+]);
+
+async function reclaimActiveTemporaryScaffolds(
+  bot: Bot,
+  ctx: SkillContext,
+  options: ReclaimScaffoldOptions,
+): Promise<string> {
+  checkAbort(ctx);
+  const tracker = trackerOf(bot);
+  if (tracker.reclaiming) return ';临时垫脚清理已在进行，没有重复开挖';
+  const dim = dimensionOf(bot);
+  const book = ctx.scaffolds ?? attachedBooks.get(bot)?.book ?? null;
+  const ctxWithBook = !ctx.scaffolds && book ? { ...ctx, scaffolds: book } : ctx;
+  const pos = bot.entity?.position;
+  const maxRadius = options.maxRadius ?? PERSISTED_CLEANUP_RADIUS;
+
+  const byKey = new Map<string, ActiveCandidate>();
+  for (const record of tracker.pending.values()) {
+    if (record.reclaimed || record.promoted) continue;
+    const key = cellKeyOf(record);
+    byKey.set(key, {
+      key, dimension: record.dimension, x: record.x, y: record.y, z: record.z,
+      name: record.name, seq: record.seq, live: record, persisted: null,
+    });
+  }
+  if (options.includePersisted && book) {
+    const persistedList: ScaffoldHit[] = [];
+    if (pos) persistedList.push(...book.near(dim, pos, maxRadius));
+    if (options.siteKey) {
+      const zones = attachedBooks.get(bot)?.zonesFn?.() ?? [];
+      for (const hit of book.forSite(dim, options.siteKey, zones, 3)) {
+        if (!pos || Math.hypot(hit.x + .5 - pos.x, hit.y + .5 - pos.y, hit.z + .5 - pos.z) <= PERSISTED_SITE_CLEANUP_RADIUS) {
+          persistedList.push(hit);
+        }
+      }
+    }
+    for (const hit of persistedList) {
+      const key = cellKeyOf(hit);
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, {
+          key, dimension: dim, x: hit.x, y: hit.y, z: hit.z,
+          name: hit.name, seq: 0, live: null, persisted: hit,
+        });
+      } else if (!existing.persisted) {
+        existing.persisted = hit;
+      }
+    }
+  }
+  if (byKey.size === 0) return '';
+
+  const isBlueprintSolid = makeBlueprintSolidChecker(ctxWithBook);
+  const retained = new Map<string, { candidate: ActiveCandidate; reason: string }>();
+  const doneKeys = new Set<string>();
+  const before = invSnapshot(bot);
+  const removed: Array<{ x: number; y: number; z: number; name: string }> = [];
+  const removedCounts = new Map<string, number>();
+  const inventoryIncrease = (): Array<{ name: string; removed: number; increase: number }> => {
+    const after = invSnapshot(bot);
+    return [...removedCounts].map(([name, count]) => ({
+      name, removed: count,
+      increase: Math.min(count, Math.max(0, (after.get(name) ?? 0) - (before.get(name) ?? 0))),
+    }));
+  };
+
+  tracker.reclaiming = true;
+  const releaseWalkOnly = options.move ? walkOnlyPath(bot) : () => undefined;
+  let reclaimed = 0;
+  let moves = 0;
+  const maxMoveTargets = options.maxMoveTargets ?? RECLAIM_MOVE_MAX_TARGETS;
+  const limit = options.move ? RECLAIM_MOVE_LIMIT : RECLAIM_LIMIT;
+  const deadline = Date.now() + (options.move ? RECLAIM_MOVE_BUDGET_MS : RECLAIM_BUDGET_MS);
+
+  const checkCandidate = (cand: ActiveCandidate): string | null => {
+    if (cand.live && !cand.live.invalid && cand.live.generation === tracker.generation && cand.live.dimension === dim) {
+      return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid);
+    }
+    if (cand.persisted && (!cand.live?.invalid || UNLOAD_OR_RESET_INVALID.has(cand.live.invalid))) {
+      return persistedRetainedReason(bot, cand.persisted, ctxWithBook, isBlueprintSolid);
+    }
+    if (cand.live) return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid);
+    return '当前方块身份未确认';
+  };
+
+  try {
+    if (options.move && options.stepOff !== false) {
+      const candidateKeys = new Set(byKey.keys());
+      await stepOffScaffoldColumn(bot, ctxWithBook, candidateKeys);
+    }
+
+    for (let pass = 0; pass < 3; pass++) {
+      const todo = [...byKey.values()]
+        .filter((cand) => !doneKeys.has(cand.key))
+        .sort((a, b) => {
+          if (b.y !== a.y) return b.y - a.y;
+          const p = bot.entity?.position;
+          const da = p ? Math.hypot(a.x + .5 - p.x, a.z + .5 - p.z) : 0;
+          const db = p ? Math.hypot(b.x + .5 - p.x, b.z + .5 - p.z) : 0;
+          return da - db || b.seq - a.seq;
+        });
+      if (todo.length === 0) break;
+      let reclaimedInPass = 0;
+
+      for (const cand of todo) {
+        checkAbort(ctxWithBook);
+        let reason = checkCandidate(cand);
+        if (!reason && (reclaimed >= limit || Date.now() >= deadline)) {
+          reason = '本轮清理预算已到，留待下次';
+        }
+        if ((reason === '当前安全站位够不到' || reason === '当前安全站位看不见')
+          && options.move && (bot as { pathfinder?: unknown }).pathfinder
+          && moves < maxMoveTargets && reclaimed < limit && Date.now() < deadline) {
+          moves++;
+          try {
+            await gotoGoalOnce(bot, new goals.GoalNear(cand.x, cand.y, cand.z, 3), ctxWithBook, 4_000);
+          } catch (err) {
+            if (err instanceof Aborted || ctxWithBook.aborted()) throw err;
+          }
+          reason = checkCandidate(cand);
+        }
+        if (reason) {
+          retained.set(cand.key, { candidate: cand, reason });
+          continue;
+        }
+        try {
+          const targetBlock = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
+          if (!targetBlock) { retained.set(cand.key, { candidate: cand, reason: '区块未加载' }); continue; }
+          await equipToolFor(bot, targetBlock, ctxWithBook);
+          checkAbort(ctxWithBook);
+          reason = checkCandidate(cand);
+          if (reason) { retained.set(cand.key, { candidate: cand, reason }); continue; }
+          const reRead = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
+          if (!reRead || AIR.has(reRead.name)) {
+            doneKeys.add(cand.key);
+            book?.forget(dim, cand.x, cand.y, cand.z);
+            retained.delete(cand.key);
+            continue;
+          }
+          if (cand.live) {
+            const guardLive = cand.live;
+            digGuards.set(bot, { record: guardLive, ctx: ctxWithBook, reason: () => checkCandidate(cand) });
+          }
+          try { await digBlock(bot, reRead, ctxWithBook); }
+          finally { digGuards.delete(bot); }
+          const after = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
+          if (!after || !AIR.has(after.name)) throw new SkillBlocked('挖掘后没有确认目标变为空气，保留记录');
+          doneKeys.add(cand.key);
+          retained.delete(cand.key);
+          if (cand.live) {
+            cand.live.reclaimed = true;
+            const liveMapKey = `${cand.live.dimension}:${cand.key}`;
+            if (tracker.pending.get(liveMapKey) === cand.live) tracker.pending.delete(liveMapKey);
+          }
+          book?.forget(dim, cand.x, cand.y, cand.z);
+          reclaimed++;
+          reclaimedInPass++;
+          removed.push({ x: cand.x, y: cand.y, z: cand.z, name: cand.name });
+          removedCounts.set(cand.name, (removedCounts.get(cand.name) ?? 0) + 1);
+        } catch (err) {
+          if (err instanceof Aborted || ctxWithBook.aborted()) throw err;
+          retained.set(cand.key, { candidate: cand, reason: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      if (reclaimedInPass === 0) break;
+    }
+
+    if (reclaimed > 0) {
+      for (let elapsed = 0; elapsed < PICKUP_SETTLE_MS; elapsed += 100) {
+        checkAbort(ctxWithBook);
+        if (inventoryIncrease().every((item) => item.increase >= item.removed)) break;
+        await sleep(100);
+      }
+    }
+  } finally {
+    releaseWalkOnly();
+    tracker.reclaiming = false;
+  }
+
+  const remainingList = [...retained.values()];
+  const increase = inventoryIncrease();
+  const pendingPickup = increase.some((item) => item.increase < item.removed)
+    ? removed.map(({ x, y, z }) => ({ x, y, z })) : [];
+  ctxWithBook.diag?.write({
+    lane: 'skill', event: 'temporary-scaffold-reclaimed',
+    msg: `本步临时垫脚拆除 ${reclaimed} 块，保留 ${remainingList.length} 块`,
+    data: {
+      reclaimed, inventoryIncrease: increase, pendingPickup,
+      retained: remainingList.map(({ candidate, reason }) => ({
+        at: { x: candidate.x, y: candidate.y, z: candidate.z }, dimension: candidate.dimension, reason,
+      })),
+    },
+  });
+  const notice = JSON.stringify({
+    retained: remainingList.map(({ candidate, reason }) => ({
+      seq: candidate.seq, dimension: candidate.dimension, x: candidate.x, y: candidate.y, z: candidate.z, reason,
+    })),
+  });
+  const unchanged = reclaimed === 0 && tracker.lastNotice === notice;
+  tracker.lastNotice = notice;
+  if (unchanged) return '';
+  const kept = remainingList.slice(0, 12)
+    .map(({ candidate, reason }) => `(${candidate.x},${candidate.y},${candidate.z}) ${reason}`).join('；')
+    + (remainingList.length > 12 ? `；另有 ${remainingList.length - 12} 块留在临时台账` : '');
+  const stock = increase.length ? `；背包同名物品净增:${increase.map((item) => `${zhName(item.name)}×${item.increase}`).join('、')}(未单独确认掉落来源)` : '';
+  const pending = pendingPickup.length ? `；掉落入包尚未全部确认，拆除处:${pendingPickup.map((p) => `(${p.x},${p.y},${p.z})`).join('、')}` : '';
+  return `;本步临时垫脚拆除 ${reclaimed} 块${stock}${pending}${remainingList.length ? `；保留 ${remainingList.length} 块:${kept}` : ''}`;
+}
+
+/** Retry known retained supports; supports optional walkOnly approach, pillar step-off and persisted history. */
+export async function reclaimPendingTemporaryScaffold(
+  bot: Bot,
+  ctx: SkillContext,
+  options?: ReclaimScaffoldOptions,
+): Promise<string> {
+  if (options?.move || options?.includePersisted) {
+    return reclaimActiveTemporaryScaffolds(bot, ctx, options);
+  }
   const tracker = trackers.get(bot);
   if (!tracker || tracker.pending.size === 0) return '';
   const scope: TemporaryScaffoldScope = { bot, records: [...tracker.pending.values()], finished: false };
@@ -484,6 +914,7 @@ export async function reclaimTemporaryScaffold(bot: Bot, ctx: SkillContext, scop
           record.reclaimed = true;
           const key = `${record.dimension}:${cellKeyOf(record)}`;
           if (tracker.pending.get(key) === record) tracker.pending.delete(key);
+          attachedBooks.get(bot)?.book.forget(record.dimension, record.x, record.y, record.z);
           reclaimed++;
           removed.push(record);
           removedCounts.set(record.name, (removedCounts.get(record.name) ?? 0) + 1);

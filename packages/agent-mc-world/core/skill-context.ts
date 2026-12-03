@@ -9,6 +9,7 @@ import pathfinderPkg from 'mineflayer-pathfinder';
 import type { Logger } from './support/host-contract.ts';
 import type { ChestBook } from './chests.ts';
 import type { WorksBook } from './works.ts';
+import type { ScaffoldBook } from './scaffold-book.ts';
 import type { MinecraftLog } from './log.ts';
 import type { Direction } from './terrain.ts';
 import type { SkillCall } from './skills.ts';
@@ -280,6 +281,8 @@ export interface SkillContext {
    * 技能只往里记与读事实,不据此阻断任何动作。
    */
   works?: WorksBook;
+  /** 跨区块卸载与重连保留的自建临时垫脚账本(World 持有)。 */
+  scaffolds?: ScaffoldBook;
   /** 挂钟时刻 HH:MM:SS(与回执同一时区);账本里的 placedAt/到期估计都用它渲染 */
   clock?: (ms: number) => string;
   /** probe 差分的单槽记忆(执行器持有,跨任务;mc_stop 不清,重启清) */

@@ -10,8 +10,8 @@ import {
 } from './skill-context.ts';
 import {
   AIR_NAMES, EXCAVATE_CELL_CAP, FACE_ZH, LIQUIDS, NEIGHBORS6, NO_PLACE_REFERENCE, PLACE_REACH,
-  SHAPE_ZH, blockAtCell, cellKeyOf, cellText, dimensionOf, faceText, feetOf, nearLavaAt, refAt,
-  refCellOf, resolveAt, skyVisibleAt, solidAt,
+  SHAPE_ZH, blockAtCell, cellKeyOf, cellText, dimensionOf, faceText, feetOf, isReplaceableClutter,
+  nearLavaAt, refAt, refCellOf, resolveAt, skyVisibleAt, solidAt,
 } from './cell-facts.ts';
 import {
   Upkeep, buildSpots, ensureHolding, footprintOf, footprintScene, gotoPlaceable, hitboxBlocks,
@@ -19,7 +19,10 @@ import {
   occupiedByMe, permitPlacement, placeIntoCell, siteAtCellAnywhere, stationNotes,
   singlePlaceScene, placementReadback, stepOffCell, type BuildSpot,
 } from './placement.ts';
-import { digBlock, goals, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
+import { breakPermissionNote, digBlock, goals, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
+import { isStorageBlock } from './storage-removal.ts';
+import { isSpawnAnchorBlock } from './policy.ts';
+import { observedBlock } from './perception-sight.ts';
 import { nearbyAirColumns } from './executor-reflexes.ts';
 import { isProtectedBuiltBlock, MAX_SURFACE_CLIMB } from './navigation-stewardship.ts';
 import { zhName } from './names.ts';
@@ -268,6 +271,23 @@ class PlacementApproaches {
   }
 }
 
+function isAutoClearableBuildCell(
+  bot: Bot,
+  ctx: SkillContext,
+  cell: Cell,
+  block: NonNullable<ReturnType<Bot['blockAt']>>,
+): boolean {
+  if (isReplaceableClutter(block.name)) return true;
+  if (block.boundingBox !== 'block') return false;
+  const dim = dimensionOf(bot);
+  const ownedTemp = isTemporaryScaffoldBlock(bot, block)
+    || ctx.scaffolds?.has(dim, cell.x, cell.y, cell.z) === true;
+  if (!ownedTemp) return false;
+  if (ctx.works?.has(dim, cell.x, cell.y, cell.z)) return false;
+  if (isStorageBlock(block.name) || isSpawnAnchorBlock(block.name)) return false;
+  return breakPermissionNote(bot, block) === null;
+}
+
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
   approaches = new PlacementApproaches()): Promise<string> {
   const spots = buildSpots(bot, call);
@@ -294,6 +314,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     );
   }
   const stock = () => invCount(bot, (n) => matchMaterialName(bot.registry, call.material, n));
+  const clearFirstCells = new Set<string>();
   const classify = () => {
     const todo: BuildSpot[] = [];
     /** 开工前就定了局的那些格:一处一句,给逐处回报用 */
@@ -308,6 +329,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       else if (matchPlacedMaterialName(bot, call.material, b.name)) {
         already++;
         settled.set(cellKeyOf(s.cell), `本来就是${label}`);
+      }
+      else if (!call.dryRun && !call.temporary && isAutoClearableBuildCell(bot, ctx, s.cell, b)) {
+        clearFirstCells.add(cellKeyOf(s.cell));
+        todo.push(s);
       }
       else if (b.boundingBox === 'block') { occupied++; settled.set(cellKeyOf(s.cell), `现在是${zhName(b.name)}`); }
       else todo.push(s);
@@ -336,7 +361,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   // Even an already-matching target becomes part of the intended work. Dry runs above never promote it.
   if (!call.temporary) {
     for (const c of cells) ctx.intended?.add(cellKeyOf(c));
-    promoteTemporaryScaffold(bot, cells);
+    promoteTemporaryScaffold(bot, cells.filter((c) => !clearFirstCells.has(cellKeyOf(c))));
   }
   if (first.todo.length === 0) {
     if (first.already === cells.length) {
@@ -465,6 +490,31 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         && !(await stepOffCell(bot, ctx, c))) {
         approachFailures.set(key, `${cellText(c)} 未能避开自身碰撞箱，尚未发出对该目标的放置`);
         continue;
+      }
+      if (clearFirstCells.has(key)) {
+        let existing = blockAtCell(bot, c);
+        if (existing && !AIR_NAMES.has(existing.name) && !matchPlacedMaterialName(bot, call.material, existing.name)) {
+          if (!bot.canDigBlock(existing) || !observedBlock(bot, c)) {
+            await approach();
+            existing = blockAtCell(bot, c);
+          }
+          if (existing && !AIR_NAMES.has(existing.name) && !matchPlacedMaterialName(bot, call.material, existing.name)) {
+            if (!isAutoClearableBuildCell(bot, ctx, c, existing) || !bot.canDigBlock(existing) || !observedBlock(bot, c)) {
+              deferredPlacements.set(key, `${cellText(c)} 自动清障未就绪:${occupantOf(bot, c)}`);
+              continue;
+            }
+            await equipToolFor(bot, existing, ctx);
+            try {
+              await digBlock(bot, existing, ctx);
+            } catch (err) {
+              if (err instanceof Aborted) throw err;
+              deferredPlacements.set(key, `${cellText(c)} 自动清障失败:${(err as Error).message}`);
+              continue;
+            }
+            ctx.scaffolds?.forget(dimensionOf(bot), c.x, c.y, c.z);
+          }
+        }
+        clearFirstCells.delete(key);
       }
       if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
       const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);
@@ -874,6 +924,7 @@ export function noteBlueprintWork(bot: Bot, ctx: SkillContext, site: BlueprintSi
     }
   }
   ctx.works.noteMany(dimensionOf(bot), cells);
+  ctx.scaffolds?.forgetMany(dimensionOf(bot), cells);
 }
 
 export function blueprintCellDone(bot: Bot, step: BlueprintStep, pos: PositionXYZ): boolean {
@@ -1004,10 +1055,17 @@ export async function withBlueprintGain(
   return bits.length === 0 ? text : `${text}(${site.key} ${bits.join(';')})`;
 }
 
-/** Promote intended building cells, then reclaim proven temporary supports from this position. */
-export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext): Promise<string> {
+/** Promote intended building cells, then reclaim proven temporary supports around the site. */
+export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext, siteKey?: string): Promise<string> {
   promoteTemporaryScaffold(bot, ctx.intended ?? []);
-  return reclaimPendingTemporaryScaffold(bot, ctx);
+  const hasPathfinder = Boolean((bot as { pathfinder?: unknown }).pathfinder);
+  return reclaimPendingTemporaryScaffold(bot, ctx, {
+    move: hasPathfinder,
+    stepOff: hasPathfinder,
+    includePersisted: true,
+    siteKey,
+    maxRadius: 20,
+  });
 }
 
 /** Build compiled blueprint steps through the ordinary single-cell placement path. */
@@ -1153,19 +1211,28 @@ export async function skillBuildBlueprint(
   if (diff.unknown > 0) {
     throw new SkillBlocked(`${head}有 ${diff.unknown} 格区块没加载,不能安全清场或施工`);
   }
-  const conflictTotal = diff.conflictCounts['wrong-block'] + diff.conflictCounts['should-be-air'];
-  // 所有工地模式均对清除既有冲突格执行确认闸。
+  const activeMaxY = call.stopAfter === undefined ? Number.POSITIVE_INFINITY : call.stopAfter + 1;
+  const activeConflicts = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
+  const higherLayerConflicts = diff.conflicts.length - activeConflicts.length;
+  const conflictTotal = activeConflicts.length;
+  const pureClutter = conflictTotal > 0
+    && site.blueprint.site_mode === 'new'
+    && activeConflicts.every((c) => isReplaceableClutter(c.actual));
+  // 所有工地模式均对清除既有结构冲突格执行确认闸；新建工地纯地表轻植被可自动清场。
   /** 她显式要跳过的冲突格:不清场、不拦,放置阶段自然绕过它们 */
-  const skipped = conflictTotal > 0 && call.skipConflicts === true ? [...diff.conflicts] : [];
+  const skipped = conflictTotal > 0 && call.skipConflicts === true ? [...activeConflicts] : [];
   const skippedCells = new Set(skipped.map(conflict => conflict.pos.join(',')));
   const occupiedCompanionSteps = new Set(site.plan.checks
     .filter(check => skippedCells.has(toWorld(anchor, check.pos).join(',')))
     .map(check => check.mainStep));
-  if (conflictTotal > 0 && skipped.length === 0 && call.confirm !== true) {
+  if (conflictTotal > 0 && skipped.length === 0 && call.confirm !== true && !pureClutter) {
+    const activeSurvey = surveyFromDiff({ ...diff, conflicts: activeConflicts });
+    const higherNote = higherLayerConflicts > 0
+      ? `（另有 ${higherLayerConflicts} 个位于更高层的冲突留待后续层再处理）` : '';
     throw new SkillBlocked(
-      `${head}的现场比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉`,
+      `${head}${call.stopAfter === undefined ? '的现场' : `第 0–${activeMaxY} 层施工区`}比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉${higherNote}`,
       [
-        ...surveyFromDiff(diff).samples,
+        ...activeSurvey.samples,
         '接受清掉这些格就原调用加 confirm:true;'
         + '只想先把能放的放上就加 skipConflicts:true;要保留它们就修订设计并同键重新 save',
       ],
@@ -1185,7 +1252,7 @@ export async function skillBuildBlueprint(
     ? `蓝图清场阶段，原点 (${anchor.join(', ')})；${conflictReadback(bot, clearing)}；尚未开始放置蓝图`
     : `蓝图放置阶段，原点 (${anchor.join(', ')})`;
   if (conflictTotal > 0 && skipped.length === 0) {
-    const originalConflicts = [...diff.conflicts];
+    const originalConflicts = [...activeConflicts];
     clearing = originalConflicts;
     /** 清场每一段自己说了什么;受阻时并进外层文案,不然「没动它」这类原因就没了 */
     const clearNotes: string[] = [];
@@ -1213,25 +1280,27 @@ export async function skillBuildBlueprint(
         );
       }
     };
-    const before = new Set(diff.conflicts.map((c) => c.pos.join(',')));
-    await clear(diff.conflicts);
+    const before = new Set(activeConflicts.map((c) => c.pos.join(',')));
+    await clear(activeConflicts);
     cleared = conflictTotal;
     diff = readBlueprintWorld(bot, site, anchor);
     observeRemaining();
-    let left = diff.conflictCounts['wrong-block'] + diff.conflictCounts['should-be-air'];
+    let remainingActive = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
+    let left = remainingActive.length;
     // 可容忍的剩余冲突须全部为清场期间新出现的格，数量不超过 CLEAR_RESIDUE_CAP。
-    const fresh = diff.conflicts.every((c) => !before.has(c.pos.join(',')));
+    const fresh = remainingActive.every((c) => !before.has(c.pos.join(',')));
     if (left > 0 && left <= CLEAR_RESIDUE_CAP && fresh && diff.unknown === 0) {
-      await clear(diff.conflicts);
+      await clear(remainingActive);
       cleared += left;
       diff = readBlueprintWorld(bot, site, anchor);
       observeRemaining();
-      left = diff.conflictCounts['wrong-block'] + diff.conflictCounts['should-be-air'];
+      remainingActive = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
+      left = remainingActive.length;
     }
     if (diff.unknown > 0 || left > 0) {
       throw new SkillBlocked(
         `清场后回读仍有 ${left} 个冲突格、${diff.unknown} 格读不到,没有开始放置`,
-        [...conflictCellLines(diff.conflicts), ...said()],
+        [...conflictCellLines(remainingActive), ...said()],
       );
     }
   }
@@ -1263,7 +1332,7 @@ export async function skillBuildBlueprint(
       `${head}:${whole ? '整张图' : `到第 ${call.stopAfter} 层这一段`}已经跟世界对上了,`
         + `没有要补的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}。`,
       skipNote,
-      await reclaimSiteScaffold(bot, ctx),
+      await reclaimSiteScaffold(bot, ctx, site.key),
       roadmark,
     ].filter(Boolean).join('\n');
   }
@@ -1375,7 +1444,7 @@ export async function skillBuildBlueprint(
       + `${capped ? `(只回读了前 ${BLUEPRINT_READBACK_CAP} 格)` : ''}。`;
 
   // 回收放在回读之后:回读量的是施工结果,垫脚不该混进那一笔
-  const reclaimed = await reclaimSiteScaffold(bot, ctx);
+  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key);
   if (before && placed === 0 && failures.length > 0) {
     blueprintRetries.remember(bot, before, retryScene(), failures[0]!.text);
   }
