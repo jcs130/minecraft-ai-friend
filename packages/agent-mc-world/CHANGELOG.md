@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.217
+
+- Emit `flush` instead of `piggyback` on furnace and brewing stand estimated completion reminders (`furnaceTick()`).
+
 ## 0.5.7-rc.160-preview.216
 
 - React promptly to validated missing-column requests and coalesce block entity updates when columns arrive in bursts.
