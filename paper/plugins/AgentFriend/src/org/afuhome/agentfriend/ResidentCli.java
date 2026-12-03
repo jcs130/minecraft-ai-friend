@@ -49,6 +49,10 @@ public final class ResidentCli {
         catch(InvocationTargetException e){if(e.getCause() instanceof RuntimeException r)throw r;throw e;}
     }
     public static boolean isResident(UUID id){return NativeResidentIdentities.all().containsKey(id);}
+    static boolean sameParty(UUID actor,UUID partner){
+        try{return Boolean.TRUE.equals(nativeCall("sameParty",new Class[]{UUID.class,UUID.class},actor,partner));}
+        catch(ReflectiveOperationException|RuntimeException unavailable){return false;}
+    }
     public static Player residentPlayer(UUID id){if(!isResident(id))throw new IllegalArgumentException("native_resident_required");return find(id);}
     /** Shared targeting gate, including authored dungeon membership; actual damage events still decide land permissions. */
     public static boolean mayTarget(UUID id,UUID targetId){
@@ -142,6 +146,7 @@ public final class ResidentCli {
                 terminal=Set.of("success","denied","cancelled","stopped","expired","unknown").contains(status);success=status.equals("success");
             }else if(command.startsWith("inventory ")||command.startsWith("cast ")||command.startsWith("profession ")||command.startsWith("skills ")||command.startsWith("archive ")||command.startsWith("photo ")||command.startsWith("tasks ")||command.startsWith("arena ")||command.startsWith("dungeon ")||command.startsWith("land ")){
                 terminal=true;success=!value.has("errorCode")&&(!value.has("success")||value.get("success").getAsBoolean());
+                if(command.startsWith("dungeon join "))terminal=text.startsWith("MC_SITE_DUNGEON_RESULT ");
                 if(value.has("status")&&Set.of("denied","unavailable","error").contains(value.get("status").getAsString()))success=false;
             }
             boolean unchangedRefusal=value.has("success")&&!value.get("success").getAsBoolean()&&value.has("changed")&&!value.get("changed").getAsBoolean();
@@ -196,6 +201,10 @@ public final class ResidentCli {
     private static boolean reconciled(UUID id,UUID request)throws Exception {
         var path=file(id,request).resolveSibling(request+".reconciliation.json");if(!Files.exists(path))return false;
         var row=JsonParser.parseString(Files.readString(path)).getAsJsonObject();return id.toString().equals(row.get("actorId").getAsString())&&request.toString().equals(row.get("requestId").getAsString())&&!row.get("originalCompleted").getAsBoolean();
+    }
+    public static String joinDungeon(UUID id,UUID request,String site,UUID run,UUID partner)throws Exception{
+        if(!site.matches("[a-z0-9_]{1,32}"))throw new IllegalArgumentException("invalid_dungeon_site");
+        return run(id,request,"dungeon join "+site+" "+run+" "+partner);
     }
     public static String run(UUID id,UUID request,String command)throws Exception{
         if(!Bukkit.isPrimaryThread()||!isResident(id))throw new IllegalArgumentException("resident_identity_required");

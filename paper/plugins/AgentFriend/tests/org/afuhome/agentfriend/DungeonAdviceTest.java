@@ -59,6 +59,12 @@ public final class DungeonAdviceTest {
         check(paused.get("nextAction").toString().contains("正常维度通道")&&paused.get("nextCommand").equals(""),"no invalid travel for enrolled party, no coordinate-only cross-world walk");
         check(step(run("participant",true,"paused",true,"playable",true,"atSite",true)).get("kind").equals("await_unpause"),"arrival resumes the same run automatically");
         String firstRun="12345678-1234-1234-1234-123456789abc";
+        String partnerId="00000000-0000-4000-8000-000000000002";
+        var exactJoin=DungeonAdvice.parse(new String[]{"dungeon","join","undead_crypt",firstRun,partnerId,"--json"});
+        check(exactJoin.json()&&exactJoin.args()[3].equals(firstRun)&&exactJoin.args()[4].equals(partnerId),"companion join retains exact run and partner");
+        check(DungeonAdvice.parse(new String[]{"dungeon","join","undead_crypt"}).args().length==3,"ordinary join remains unchanged");
+        invalid("dungeon","join","undead_crypt",firstRun);
+        invalid("dungeon","join","undead_crypt",firstRun,"latest");
         String command="/mycli dungeon rejoin undead_crypt "+firstRun;
         var returnStep=run("participant",true,"phase","moving","returnAllowed",true,"runId",firstRun,
                 "returnBy",1234L,"world","aincrad","checkpoint",List.of(4,5,6));

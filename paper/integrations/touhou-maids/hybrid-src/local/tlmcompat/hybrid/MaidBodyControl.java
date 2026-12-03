@@ -11,7 +11,7 @@ final class MaidBodyControl {
     static final String PROTOCOL="qiandengji-maid-body/v1";
     static final long LEASE_MILLIS=120_000;
     static final Set<String> READS=Set.of("list","context","inventory","tasks","brain","receipt","inbox","spells","workshop");
-    static final Set<String> WRITES=Set.of("release_rendezvous","rendezvous","walk","stop","stay","sit","follow","guard","companion","cast","task","equip","pickup","schedule","speak","ack","dismount","make","fish","bag_clean","bag_store","bag_donate");
+    static final Set<String> WRITES=Set.of("release_rendezvous","rendezvous","walk","stop","stay","sit","follow","guard","companion","cast","task","equip","pickup","schedule","speak","ack","dismount","make","fish","bag_clean","bag_store","bag_donate","join_dungeon");
     static final Set<String> BAG_ACTIONS=Set.of("bag_clean","bag_store","bag_donate");
     static Set<String> fields(String action){
         var keys=new HashSet<>(Set.of("action","maidId","requestId"));
@@ -19,6 +19,7 @@ final class MaidBodyControl {
             case "task"->Set.of("taskId");case "equip"->Set.of("hand","slot");case "schedule"->Set.of("schedule");
             case "cast"->Set.of("spellId");case "pickup"->Set.of("enabled");case "speak"->Set.of("text");case "ack"->Set.of("eventId");
             case "bag_clean","bag_store","bag_donate"->Set.of("dryRun");
+            case "join_dungeon"->Set.of("siteId","runId","targetUuid");
             case "make"->Set.of("workshopId","recipeId","quantity","inventory");default->Set.of();});return keys;
     }
     static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
@@ -27,6 +28,10 @@ final class MaidBodyControl {
         if(input.has("dryRun")&&(!input.get("dryRun").isJsonPrimitive()||!input.getAsJsonPrimitive("dryRun").isBoolean()))throw new Fault(400,"INVALID_dryRun");
         for(String field:new TreeSet<>(requiredFields(action)))if(!input.has(field))throw new Fault(400,"INVALID_"+field);
         if (input.has("targetUuid")) uuid(input, "targetUuid");
+        if (action.equals("join_dungeon")) {
+            uuid(input,"runId");
+            if(!string(input,"siteId").matches("[a-z0-9_]{1,32}"))throw new Fault(400,"INVALID_siteId");
+        }
         for(String field:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory"))if(input.has(field))string(input,field);
     }
     static final class Fault extends RuntimeException {
@@ -143,7 +148,7 @@ final class MaidBodyControl {
         var schema=new JsonObject();schema.addProperty("type","object");schema.addProperty("additionalProperties",false);
         var p=new JsonObject();var action=new JsonObject();action.addProperty("type","string");var values=new JsonArray();
         new TreeSet<>(READS).forEach(values::add);new TreeSet<>(WRITES).forEach(values::add);action.add("enum",values);p.add("action",action);
-        for(String k:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory")){var field=new JsonObject();field.addProperty("type","string");p.add(k,field);}
+        for(String k:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory","siteId","runId")){var field=new JsonObject();field.addProperty("type","string");p.add(k,field);}
         var quantity = new JsonObject();quantity.addProperty("type","integer");quantity.addProperty("minimum",1);quantity.addProperty("description","Number of finished items. Omit for one batch.");p.add("quantity",quantity);
         for(String k:List.of("x","y","z")){var field=new JsonObject();field.addProperty("type","number");field.addProperty("description","Absolute world coordinate in blocks; all x,y,z required for walk. Loaded destination within 96 blocks, no digging or teleporting.");p.add(k,field);}
         var slot=new JsonObject();slot.addProperty("type","integer");slot.addProperty("minimum",0);p.add("slot",slot);

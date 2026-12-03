@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agenda import schedule
 from .body import adventure, commission_craft
-from .companion_adventure import mentions_activity
+from .companion_adventure import canonical_uuid, mentions_activity
 from .conversation import (
     COMPANION_SPEECH_POLICY,
     CONVERSATION_POLICY,
@@ -136,6 +136,8 @@ class NpcRole(NpcCharacterProfile, NpcBodyProfile):
             raise ValueError("expedition_wait_requires_reviewed_native_guard")
         if self.adventure_advice and (not self.default_native_guard or "body:chat" not in self.allowed_tools):
             raise ValueError("adventure_advice_requires_a_delegated_companion")
+        if "body:native:join_dungeon" in self.allowed_tools and (self.body_kind != "maid" or not self.adventure_advice):
+            raise ValueError("exact_dungeon_join_requires_an_adventure_companion")
         if self.native_items and (self.body_kind != "numen" or "body:use_item" not in self.allowed_tools):
             raise ValueError("reviewed_item_ids_require_numen_use_item")
         if self.adventure_partner and (self.body_kind != "numen" or "body:native:survey" not in self.allowed_tools):
@@ -450,6 +452,16 @@ def unnecessary_step(step: Step, context: PlanContext, native: dict[str, Any], r
     return False
 
 
+def companion_dungeon_joins(context: PlanContext) -> list[dict[str, str]]:
+    latest = next((result for result in context.body_results if result.get("action") == "join_dungeon"), {})
+    if latest and not latest.get("terminal"):
+        return []
+    receipt = ((latest.get("native") or {}).get("observation") or {}).get("dungeonReceipt") or {}
+    active = (context.companion_adventure or {}).get("activeWithPartner", [])
+    return [entry["join"] for entry in active if isinstance(entry.get("join"), dict)
+            and not (latest.get("status") == "completed" and receipt.get("run") == entry["join"].get("runId"))]
+
+
 def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Step]:
     if not isinstance(values, list) or len(values) > 3:
         raise ValueError("at_most_three_game_actions")
@@ -466,6 +478,8 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any) -> list[Ste
             raise ValueError("model_cannot_change_body_or_request_identity")
         if waiting_for_respawn and step.tool not in RESPAWN_SAFE_TOOLS:
             continue
+        if step.tool == "body:native:join_dungeon" and step.args not in companion_dungeon_joins(context):
+            raise ValueError("use_exact_observed_companion_dungeon_run")
         if role.body_kind == "maid" and step.tool == "body:follow" and step.args:
             raise ValueError("body_follow_means_owner_use_companion_with_a_name_or_uuid_from_the_skill_compass")
         if (step.tool in {"body:native:rendezvous", "body:native:release_rendezvous"}
@@ -852,6 +866,8 @@ class NpcPlanner:
                         delay = min(delay, max(0, upcoming[0]["startsAt"] - time.time()))
                     self.next_guard_review = now + delay
         tools = [tool for tool in role.allowed_tools if tool not in {"body:native:rendezvous", "body:native:release_rendezvous"} and not step_support(Step(tool=tool), caps)]
+        if "body:native:join_dungeon" in tools and not companion_dungeon_joins(context):
+            tools.remove("body:native:join_dungeon")
         if waiting_for_respawn:
             tools = [tool for tool in tools if tool in RESPAWN_SAFE_TOOLS]
         if not role.native_tasks and "body:native:task" in tools:
@@ -1068,7 +1084,9 @@ class NpcPlanner:
             "the hint, with no suggested mining, building or invented mechanics based on the site's name. "
             "A landmark is a horizontal structure reference, never a confirmed entrance. Use exact world and X/Z when asked. "
             "Use progress to make a relevant recommendation. In nearby speech skip unsolicited stats and personal details. "
-            "Keep invitations conversational. A conversation about adventure does not grant authority to enroll, move or change modes."
+            "An invitation is conversation, not enrollment. If you decide to join your registered expedition partner and "
+            "the join_dungeon tool is available, use the exact join arguments in activeWithPartner after meeting at the site. "
+            "Do not start a new run. Report shared admission only when the original action confirms both identities in the same run."
             if context.companion_adventure is not None else ""
         )
         mode_policy = (
@@ -1759,13 +1777,16 @@ class NpcHost:
             direct = next((event for event in dialogue if addressed_dialogue(event, body_id, (self.role.name, self.role.id))), None)
             if direct or (intent.goal == IDLE_GOAL and companion_check_in(self.role, context)):
                 expedition = (current_native_state(context).get("resident") or {}).get("expedition") or {}
+                leader = canonical_uuid(expedition.get("leaderId"))
                 if direct is None:
-                    audience = "nearby_partner" if expedition.get("leaderId") in (None, str(self.role.owner_id)) else "public"
+                    audience = "nearby_partner" if leader or expedition.get("leaderId") is None else "public"
                 else:
-                    audience = "addressed_partner" if direct.data.get("speakerId") == str(self.role.owner_id) else "public"
+                    speaker = direct.data.get("speakerId")
+                    audience = ("addressed_partner" if speaker == str(self.role.owner_id) else
+                                "nearby_partner" if leader and speaker == leader else "public")
                 context.companion_adventure = await self.companion_adventure.view(
                     audience=audience, dimension=context.snapshot.dimension, position=context.snapshot.position,
-                    recent_speech=context.recent_companion_speech)
+                    recent_speech=context.recent_companion_speech, expedition_partner=leader, actor_id=body_id)
         if self.social and self.role.social_memory and dialogue:
             contacts = [stamped_contact(event, body_id, self.social.registered) for event in dialogue]
             pairs = {(contact["peerType"], contact["peerId"]) for contact in contacts if contact}

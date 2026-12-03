@@ -1305,7 +1305,10 @@ final class SiteDungeonManager implements Listener {
                 case "start"->{Site scene=siteView(id);if(args.length<=3&&(wildCamp(scene)||sameArena(scene)))openDifficulty(p,scene);else start(p,scene,Mode.parse(args.length>3?args[3]:"normal"),confirmation);}
                 case "enter"->stationPassage(p,site(id),false,false,confirmation);
                 case "exit"->stationPassage(p,site(id),true);
-                case "join"->join(p,site(id),confirmation);
+                case "join"->{
+                    if(args.length==5)joinCompanion(p,site(id),args[3],UUID.fromString(args[4]));
+                    else join(p,site(id),confirmation);
+                }
                 case "status"->status(p,id);
                 case "choose"->chooseBeacon(p, args[2]);
                 case "resume"->resumePlayer(p);
@@ -1317,6 +1320,8 @@ final class SiteDungeonManager implements Listener {
         }catch(IllegalArgumentException e){
             if (action.equals("choose")) beaconResult(p, id, false, false, e.getMessage());
             else if(action.equals("rejoin"))rejoinResult(p,id,args[3],e.getMessage(),null);
+            else if(action.equals("join")&&args.length==5)result(p,action,id,e.getMessage(),Map.of("run",args[3],
+                    "actorUuid",p.getUniqueId().toString(),"partnerUuid",args[4],"changed",false));
             else result(p,action,id,e.getMessage());
         }
     }
@@ -1858,6 +1863,24 @@ final class SiteDungeonManager implements Listener {
             runResult(p,"join",s.id,r.id);return;
         }
         musterTravel(p,s,r);
+    }
+    private void joinCompanion(Player p,Site s,String originalRun,UUID partnerId){
+        UUID actor=p.getUniqueId();
+        require(ResidentCli.isResident(actor)&&!actor.equals(partnerId),"native_resident_required");
+        require(ResidentCli.sameParty(actor,partnerId),"untrusted_expedition_partner");
+        Run run=runs.get(s.id);
+        require(run!=null&&run.id.equals(originalRun),"original_run_unavailable");
+        Player partner=ResidentCli.find(partnerId);
+        require(playing(partner)&&!roomVisitor(partner)&&run.party.contains(partnerId)&&run.site.contains(partner.getLocation())
+                &&!atStation(s,partner.getLocation())&&!plugin.isDowned(partner),"partner_not_present_in_original_run");
+        require(run.pausedAt==0&&!run.invalid&&!run.phase.equals("retrying"),"challenge_not_accepting");
+        String problem=entryProblem(p,run,p.getLocation());
+        if(problem.equals("equipment_required")){permit(s,entryMember(s,p));problem="";}
+        require(problem.isEmpty(),problem);
+        boolean changed=!run.party.contains(actor);
+        require(enroll(p,run),"not_participating");
+        result(p,"join",s.id,"success",Map.of("run",run.id,"actorUuid",actor.toString(),
+                "partnerUuid",partnerId.toString(),"participant",true,"partnerPresent",true,"changed",changed));
     }
     private void conquestAdmission(Player p,Site s){
         if(s.conquestFloor==0)return;
