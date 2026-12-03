@@ -145,8 +145,13 @@ final class NativeMaidBodyActions {
                         new org.bukkit.Location(maid.getBukkitEntity().getWorld(),target.x,target.y,target.z)))
                     return blocked(owner,id,input,"team_target_moved_or_unavailable");
                 if(maid.position().distanceTo(target)>96||target.y<maid.level().getMinBuildHeight()||target.y>=maid.level().getMaxBuildHeight())return blocked(owner,id,input,"walk_out_of_range");
-                var pos=BlockPos.containing(target);if(!maid.level().hasChunkAt(pos))return blocked(owner,id,input,"destination_unloaded");
-                if(!maid.level().getWorldBorder().isWithinBounds(pos)||!canWalkTo(maid,pos))return blocked(owner,id,input,"path_blocked",position(maid));
+                var pos=BlockPos.containing(target);
+                if(!maid.level().hasChunkAt(pos))return blocked(owner,id,input,"destination_unloaded");
+                if(!maid.level().getWorldBorder().isWithinBounds(pos))
+                    return reject(owner,id,input,"path_blocked",walkGuidance(maid,pos,null,"outside_world_border"));
+                var route=checkWalkRoute(maid,pos,!input.has("targetUuid"));
+                if(!route.reachable())
+                    return reject(owner,id,input,"path_blocked",walkGuidance(maid,pos,route.waypoint(),walkObstruction(maid,pos)));
             }
             case "equip"->{int slot=integer(input,"slot");String hand=MaidBodyControl.string(input,"hand");if(!Set.of("main","off","head","chest","legs","feet").contains(hand))throw new MaidBodyControl.Fault(400,"INVALID_hand");value=hand+" "+slot;
                 try{plugin.nativeEquipmentValidate(maid,value);}catch(CompatibilityException refused){return blocked(owner,id,input,refused.code());}}
@@ -718,6 +723,8 @@ final class NativeMaidBodyActions {
     private void finishWalk(UUID id,EntityMaid maid,String status,String reason,boolean arrived)throws Exception {
         var walk=walks.remove(id);var observed=new JsonObject();observed.addProperty("reason",reason);observed.addProperty("arrived",arrived);
         if(maid!=null){stop(maid);if(!arrived||!control.active(id)||selectedCompanion(maid)==null)restore(maid);else maid.getSchedulePos().restrictTo(maid);observed.add("actualPosition",position(maid));observed.addProperty("distanceMoved",maid.position().distanceTo(walk.start));observed.addProperty("remainingDistance",maid.position().distanceTo(walk.target));}
+        if(reason.equals("walk_timeout"))observed.addProperty("nextStep",
+            "This walk ended at actualPosition. Observe the current route and choose a shorter, different waypoint before trying the destination again.");
         control.finish(id,walk.request,status,observed);
     }
     private static void stop(EntityMaid maid){maid.getNavigation().stop();maid.setTarget(null);maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);maid.getBrain().eraseMemory(MemoryModuleType.PATH);maid.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);}
@@ -733,7 +740,9 @@ final class NativeMaidBodyActions {
         // Match the effective input of the original companion's native owner follow.
         return base>0 ? (float)Math.clamp(.35/base, .35, 4) : .7f;
     }
-    private static boolean canWalkTo(EntityMaid maid, BlockPos pos) {
+    private record WalkRoute(boolean reachable, BlockPos waypoint) {}
+
+    private static WalkRoute checkWalkRoute(EntityMaid maid, BlockPos pos, boolean suggest) {
         boolean held = selectedCompanion(maid) != null && maid.isHomeModeEnable();
         BlockPos previousCenter = maid.getRestrictCenter();
         int previousRadius = (int) maid.getRestrictRadius();
@@ -742,14 +751,104 @@ final class NativeMaidBodyActions {
                 maid.setHomeModeEnable(false);
                 maid.restrictTo(BlockPos.ZERO, com.github.tartaricacid.touhoulittlemaid.config.subconfig.MaidConfig.MAID_NON_HOME_RANGE.get());
             }
-            var path = maid.getNavigation().createPath(pos,0);
-            return maid.getNavigation().isStableDestination(pos) && path != null && path.canReach();
+            var navigation = maid.getNavigation();
+            var path = navigation.createPath(pos,0);
+            if (navigation.isStableDestination(pos) && path != null && path.canReach()) return new WalkRoute(true,null);
+            if (!suggest) return new WalkRoute(false,null);
+            var waypoint = pathWaypoint(maid,pos,path);
+            return new WalkRoute(false, waypoint != null ? waypoint : localApproach(maid,pos));
         } finally {
             if (held) {
                 maid.setHomeModeEnable(true);
                 maid.restrictTo(previousCenter, previousRadius);
             }
         }
+    }
+    private static BlockPos pathWaypoint(EntityMaid maid, BlockPos goal, net.minecraft.world.level.pathfinder.Path path) {
+        if (path == null) return null;
+        var level = maid.level();
+        BlockPos waypoint = null;
+        // Reuse a short safe prefix of the existing native search. A suggestion is
+        // neither a second dispatch nor a guarantee of arrival.
+        for (int index = 0; index < Math.min(path.getNodeCount(),12); index++) {
+            var node = path.getNode(index);
+            var pos = new BlockPos(node.x,node.y,node.z);
+            if (pos.equals(maid.blockPosition())) continue;
+            var point = Vec3.atBottomCenterOf(pos);
+            double distance = maid.position().distanceTo(point);
+            if (pos.equals(goal) || distance > 96
+                    || pos.getY() <= level.getMinBuildHeight() || pos.getY() + 1 >= level.getMaxBuildHeight()
+                    || !level.hasChunkAt(pos) || !level.getWorldBorder().isWithinBounds(pos)
+                    || !level.getFluidState(pos).isEmpty() || !maid.getNavigation().isStableDestination(pos)
+                    || !loadedClearance(maid,maid.getBoundingBox().move(point.subtract(maid.position())))
+                    || !nativeSafeWalk(maid,pos)) break;
+            if (distance > 1.5) waypoint = pos;
+        }
+        return waypoint;
+    }
+    private static BlockPos localApproach(EntityMaid maid, BlockPos goal) {
+        var level = maid.level();
+        var start = maid.blockPosition();
+        if (!maid.onGround() || start.getY() <= level.getMinBuildHeight()
+                || start.getY() + 1 >= level.getMaxBuildHeight()) return null;
+        BlockPos best = null;
+        for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var middle = start.relative(direction);
+            var end = middle.relative(direction);
+            if (end.equals(goal) || !level.hasChunkAt(middle) || !level.hasChunkAt(end)
+                    || !level.getWorldBorder().isWithinBounds(middle) || !level.getWorldBorder().isWithinBounds(end)
+                    || !level.getFluidState(middle).isEmpty() || !level.getFluidState(end).isEmpty()) continue;
+            var first = middle.below();
+            var last = end.below();
+            if (!level.getBlockState(first).isFaceSturdy(level,first,net.minecraft.core.Direction.UP)
+                    || !level.getBlockState(last).isFaceSturdy(level,last,net.minecraft.core.Direction.UP)) continue;
+            var point = Vec3.atBottomCenterOf(end);
+            var body = maid.getBoundingBox();
+            // The whole two-block lane must clear the actual body's size. Never search a
+            // second path, add tickets or offer a point across a drop or a fluid.
+            if (loadedClearance(maid,body.minmax(body.move(point.subtract(maid.position()))))
+                    && nativeSafeWalk(maid,middle) && nativeSafeWalk(maid,end)
+                    && (best == null || end.distSqr(goal) < best.distSqr(goal))) best = end;
+        }
+        return best;
+    }
+    private static boolean nativeSafeWalk(EntityMaid maid, BlockPos pos) {
+        return net.minecraft.world.level.pathfinder.WalkNodeEvaluator.getPathTypeStatic(maid,pos)
+            == net.minecraft.world.level.pathfinder.PathType.WALKABLE;
+    }
+    private static boolean loadedClearance(EntityMaid maid, net.minecraft.world.phys.AABB body) {
+        // Collision shapes may look at adjacent blocks as well as the actual footprint.
+        var low = BlockPos.containing(body.minX - 1,body.minY,body.minZ - 1);
+        var high = BlockPos.containing(body.maxX + 1,body.maxY,body.maxZ + 1);
+        return maid.level().hasChunksAt(low,high) && maid.level().noCollision(maid,body);
+    }
+    private static String walkObstruction(EntityMaid maid, BlockPos goal) {
+        var level = maid.level();
+        if (goal.getY() + 1 >= level.getMaxBuildHeight()) return "insufficient_headroom";
+        if (!level.getBlockState(goal).getCollisionShape(level,goal).isEmpty()) return "occupied_feet_block";
+        var head = goal.above();
+        if (!level.getBlockState(head).getCollisionShape(level,head).isEmpty()) return "occupied_head_block";
+        if (!maid.getNavigation().isStableDestination(goal)) return "unstable_destination";
+        return "no_reachable_native_path";
+    }
+    private static JsonObject walkGuidance(EntityMaid maid, BlockPos goal, BlockPos waypoint, String diagnosis) {
+        var report = new JsonObject();
+        report.add("actualPosition",position(maid));
+        report.addProperty("destinationDiagnosis",diagnosis);
+        var requested = new JsonObject();
+        requested.addProperty("x",goal.getX());requested.addProperty("y",goal.getY());requested.addProperty("z",goal.getZ());
+        report.add("requestedBlock",requested);
+        if (waypoint != null) {
+            var point = Vec3.atBottomCenterOf(waypoint);
+            var suggestion = new JsonObject();
+            suggestion.addProperty("x",point.x);suggestion.addProperty("y",point.y);suggestion.addProperty("z",point.z);
+            suggestion.addProperty("dimension",maid.level().dimension().location().toString());
+            report.add("suggestedWaypoint",suggestion);
+        }
+        report.addProperty("nextStep",waypoint != null
+            ? "Try suggestedWaypoint as a separate walk, then observe before choosing the destination again."
+            : "Observe from actualPosition and choose another loaded waypoint with a clear feet and head space.");
+        return report;
     }
     private static void anchor(EntityMaid maid, BlockPos pos, UUID companion) {
         var saved=new CompoundTag();

@@ -21,6 +21,7 @@ parser.add_argument('--fixture',type=Path,required=True)
 parser.add_argument('--output',type=Path,required=True)
 parser.add_argument('--expiry-only',action='store_true')
 parser.add_argument('--residence-retention',action='store_true',help='Check a registered original in its synthetic offline residence')
+parser.add_argument('--walk-guidance',action='store_true',help='Check native blocked-walk guidance and the original receipt')
 parser.add_argument('--hosted-respawn-ring',action='store_true',help='Check pending offline respawn beside water on the synthetic hosted-respawn map')
 parser.add_argument('--rendezvous-players',type=Path,help='Online synthetic Mineflayer UUIDs for the non-owner follow test (MaidOwnerQA, MaidSocialOne, MaidSocialTwo)')
 args=parser.parse_args()
@@ -140,6 +141,66 @@ try:
         episode=place(150)
         time.sleep(1.5)
         check('absent_ground_preserves_episode_and_protection',pending(episode) and '1b' in field('NoAI') and '1b' in field('Invulnerable'))
+    elif args.walk_guidance:
+        assert props['level-name']=='world' and fixture['maidId']=='10000000-0000-0000-0000-000000000011'
+        c.bind();bound=True
+        command(f"companiontest position {fixture['maidId']} 180.5 81 100.5")
+        time.sleep(.25)
+        original=native()['position']
+        command('minecraft:setblock 186 82 100 minecraft:oak_leaves[persistent=true]')
+        requested={'x':186.5,'y':81,'z':100.5}
+        rid='blocked-roof-'+run
+        blocked=c.call('walk',requestId=rid,**requested)
+        observation=blocked['data']['observation']
+        check('roof_rejection_identifies_obstruction_and_preserves_actual_position',
+              blocked['status']=='rejected' and observation['reason']=='path_blocked'
+              and observation.get('destinationDiagnosis')=='occupied_head_block'
+              and observation.get('requestedBlock')=={'x':186,'y':81,'z':100}
+              and not observation['effectsApplied'] and math.dist(original,native()['position'])<.1,
+              observation=observation)
+        waypoint=observation.get('suggestedWaypoint')
+        check('obstruction_offers_distinct_loaded_waypoint',
+              waypoint and waypoint['dimension']=='minecraft:overworld'
+              and (waypoint['x'],waypoint['y'],waypoint['z'])!=(186.5,81,100.5))
+        follow_id='follow-hint-'+run
+        row=c.call('walk',requestId=follow_id,**waypoint)
+        check('distinct_waypoint_requires_explicit_new_walk',row['status']=='running')
+        reached=settle(follow_id)
+        check('suggested_waypoint_reaches_real_blocks',reached['status']=='completed' and reached['goalCompleted']
+              and math.dist(native()['position'],[waypoint[k] for k in 'xyz'])<=.91, receipt=reached)
+        command('minecraft:setblock 186 82 100 minecraft:air')
+        replay=c.call('walk',requestId=rid,**requested)['data']
+        check('original_rejection_stays_final_after_the_roof_changes',replay['observation']==observation)
+        command(f"companiontest position {fixture['maidId']} 180.5 81 100.5")
+        time.sleep(.25)
+        command('minecraft:fill 186 81 100 186 83 100 minecraft:stone')
+        feet=write('walk',**requested)
+        check('feet_obstruction_is_distinguished_from_headroom',feet['status']=='rejected'
+              and feet['data']['observation'].get('destinationDiagnosis')=='occupied_feet_block',receipt=feet['data'])
+        command('minecraft:fill 186 81 100 186 83 100 minecraft:air')
+        command('minecraft:setblock 186 82 100 minecraft:oak_leaves[persistent=true]')
+        for x,z in ((181,100),(179,100),(180,101),(180,99)):
+            command(f'minecraft:setblock {x} 80 {z} minecraft:magma_block')
+        risky=write('walk',**requested)
+        advice=risky['data']['observation']
+        check('native_danger_types_exclude_magma_local_lanes',risky['status']=='rejected'
+              and 'suggestedWaypoint' not in advice,observation=advice)
+        for x,z in ((181,100),(179,100),(180,101),(180,99)):
+            command(f'minecraft:setblock {x} 80 {z} minecraft:stone')
+        command('minecraft:setblock 186 82 100 minecraft:air')
+        timeout_id='guidance-timeout-'+run
+        check('valid_landing_still_admits_before_forced_timeout',
+              c.call('walk',requestId=timeout_id,x=185.5,y=81,z=100.5)['status']=='running')
+        probe('noai','true')
+        try:
+            timeout=settle(timeout_id)
+        finally:
+            probe('noai','false')
+        detail=timeout['observation']
+        check('timeout_reports_actual_stop_and_does_not_guess_new_route',
+              timeout['status']=='failed' and detail['reason']=='walk_timeout' and not timeout['goalCompleted']
+              and detail['remainingDistance']>.9 and isinstance(detail.get('actualPosition'),dict)
+              and 'shorter' in detail.get('nextStep','') and 'suggestedWaypoint' not in detail)
     elif args.residence_retention:
         assert fixture['maidId']=='10000000-0000-0000-0000-000000000011'
         assert props['level-name']=='world'
