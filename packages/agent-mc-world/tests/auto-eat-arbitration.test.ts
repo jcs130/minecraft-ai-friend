@@ -3,6 +3,7 @@ import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Executor } from '../core/executor.ts';
+import { PolicyBook } from '../core/policy.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { nullLogger } from '../src/client/index.ts';
 
@@ -28,6 +29,7 @@ function rig() {
   const world = Object.assign(Object.create(MinecraftWorld.prototype), {
     bridge: { bot, invSynced: true }, executor: exec, lastAutoEatAttemptAt: 0,
     escapeHoldUntil: 0, diag: { write: vi.fn() }, interruptIdle: vi.fn(),
+    policy: new PolicyBook(null),
   });
   return { bot, stack, exec, world, reports, tick: () => world.autoEatTick(bot) };
 }
@@ -146,4 +148,24 @@ it.each(['inventory', 'combat', 'environment', 'airborne', 'empty', 'hold'])('do
   await vi.advanceTimersByTimeAsync(1000);
   expect(r.bot.consume).not.toHaveBeenCalled();
   r.exec.shutdown();
+});
+
+it('does not take a meal lease while auto-eating is disabled and resumes after reset', async () => {
+  const r = rig();
+  try {
+    r.world.policy.set({ autoEat: 'off' });
+    r.tick();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(r.bot.equip).not.toHaveBeenCalled();
+    expect(r.bot.consume).not.toHaveBeenCalled();
+    expect(r.exec.status().running).toBeNull();
+
+    r.world.policy.set({ autoEat: 'default' });
+    r.tick();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(r.bot.consume).toHaveBeenCalledTimes(1);
+    expect(r.bot.food).toBe(3);
+  } finally {
+    r.exec.shutdown();
+  }
 });
