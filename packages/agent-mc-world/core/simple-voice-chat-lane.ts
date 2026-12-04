@@ -227,11 +227,11 @@ export class SimpleVoiceChatLane {
       return answer({cancelRequested,performance:this.performance.status(args.requestId)});
     }
     if (!cfg.enabled) {
-      return { text: '[mc_svc] 未启用。这是原生 Simple Voice Chat 客户端，不是 mc_voice/mcagent:voice。在配置中打开 simpleVoiceChat.enabled 并提供 officialJar（官方 Concentus）后，才能在已认证连接上上传 WAV。', data: { transport: 'simple-voice-chat', enabled: false, recipientHeard: 'unknown' } as Record<string, unknown> };
+      return { text: '[mc_svc] 未启用。这是原生 Simple Voice Chat 客户端，不是 mc_voice/mcagent:voice。在配置中打开 simpleVoiceChat.enabled 并提供 officialJar（官方 Concentus）后，才能在已认证连接上上传 WAV。', data: { transport: 'simple-voice-chat', enabled: false, asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     this.sync(this.context ?? undefined);
     if (!this.client) {
-      return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, recipientHeard: 'unknown' } as Record<string, unknown> };
+      return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     if (action === 'status' || !action) {
       const state = {...this.client.state(), hearing:this.hearing?.status()??null, asr:this.asr.status(), performance:this.performance.status(),

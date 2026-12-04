@@ -57,6 +57,14 @@ function fakeBot() {
   return { bot, client };
 }
 
+const localAsrConfig = {
+  enabled: true,
+  officialJar: '',
+  javaPath: '',
+  compatibilityVersion: 20,
+  asr: { executable: '/bin/whisper-server', model: '/models/turbo.bin' },
+};
+
 describe('resolveSvcAsrPlan', () => {
   it('disables hearing when SVC is off or asr.mode is off', () => {
     expect(resolveSvcAsrPlan({
@@ -119,6 +127,21 @@ describe('resolveSvcAsrPlan', () => {
     expect(remote.endpoint).toBe('https://asr.remote.example/inference');
   });
 
+  it.each([
+    { host: '0.0.0.0' },
+    { port: 8791 },
+    { healthUrl: 'https://asr.remote.example/health' },
+    { extraArgs: ['--host', '0.0.0.0'] },
+    { extraArgs: ['--port=8791'] },
+  ])('will not launch a local process with a conflicting endpoint or bind option (%o)', (overrides) => {
+    const plan = resolveSvcAsrPlan({
+      ...localAsrConfig,
+      transcriptionEndpoint: 'http://127.0.0.1:8790/inference',
+      asr: { ...localAsrConfig.asr, ...overrides },
+    });
+    expect(plan).toMatchObject({ hearingEnabled: true, canSpawnLocal: false });
+  });
+
   it('prepends extraPath into existing case-insensitive Path key without duplicating', () => {
     const merged = mergePathEnv({ Path: 'C:\\Windows\\System32' }, ['C:\\CUDA\\bin'], 'win32');
     expect(Object.keys(merged).filter((k) => /^path$/i.test(k))).toEqual(['Path']);
@@ -127,6 +150,87 @@ describe('resolveSvcAsrPlan', () => {
 });
 
 describe('SvcAsrManager', () => {
+  it('does not spawn on an occupied but unready port, nor adopt in managed mode', async () => {
+    let healthy = false;
+    const probePort = vi.fn(async () => true);
+    const spawnProcess = vi.fn();
+    const mgr = new SvcAsrManager({ probeHealth: async () => healthy, probePort, spawnProcess });
+    try {
+      expect(await mgr.ensureReady(localAsrConfig)).toBeNull();
+      expect(mgr.status()).toMatchObject({ state: 'error', lastError: 'ASR_PORT_IN_USE', owned: false });
+      healthy = true;
+      expect(await mgr.ensureReady({
+        ...localAsrConfig,
+        asr: { ...localAsrConfig.asr, mode: 'managed' },
+      })).toBeNull();
+      expect(mgr.status()).toMatchObject({ state: 'error', lastError: 'ASR_MANAGED_PORT_IN_USE', owned: false });
+      expect(probePort).toHaveBeenCalledTimes(1);
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      await mgr.stop();
+    }
+  });
+
+  it('cancels stale startup and opens the current config during a rapid stop and switch', async () => {
+    const children: FakeChildProcess[] = [];
+    let pendingProbe = false;
+    const mgr = new SvcAsrManager({
+      probePort: async () => false,
+      fileExists: () => true,
+      probeHealth: async (url, signal) => {
+        if (!url.includes(':18710') || children.length === 0) return children.some((child) => child.pid === 2);
+        pendingProbe = true;
+        return new Promise((resolve) => { signal.addEventListener('abort', () => resolve(false), { once: true }); });
+      },
+      spawnProcess: () => {
+        const child = new FakeChildProcess(children.length + 1);
+        children.push(child);
+        return child;
+      },
+    });
+    try {
+      const first = mgr.ensureReady({ ...localAsrConfig, asr: { ...localAsrConfig.asr, port: 18710 } });
+      await vi.waitFor(() => expect(pendingProbe).toBe(true));
+      const stop = mgr.stop();
+      const second = mgr.ensureReady({ ...localAsrConfig, asr: { ...localAsrConfig.asr, port: 18711 } });
+      await expect(first).resolves.toBeNull();
+      await stop;
+      await expect(second).resolves.toBe('http://127.0.0.1:18711/inference');
+      expect(children.map((child) => child.kills)).toEqual([['SIGTERM'], []]);
+      expect(mgr.status()).toMatchObject({ state: 'running', owned: true, pid: 2 });
+    } finally {
+      await mgr.stop();
+    }
+  });
+
+  it('serializes two local startups targeting the same port and reuses the owner', async () => {
+    const children: FakeChildProcess[] = [];
+    const options = {
+      fileExists: () => true,
+      probePort: async () => false,
+      probeHealth: async () => children.some((child) => child.signalCode === null),
+      spawnProcess: () => {
+        const child = new FakeChildProcess(children.length + 1);
+        children.push(child);
+        return child;
+      },
+    };
+    const owner = new SvcAsrManager(options);
+    const borrower = new SvcAsrManager(options);
+    const cfg = { ...localAsrConfig, asr: { ...localAsrConfig.asr, port: 18712 } };
+    try {
+      const endpoint = 'http://127.0.0.1:18712/inference';
+      await expect(Promise.all([owner.ensureReady(cfg), borrower.ensureReady(cfg)])).resolves.toEqual([endpoint, endpoint]);
+      expect(children).toHaveLength(1);
+      expect(owner.status()).toMatchObject({ owned: true, pid: 1 });
+      await borrower.stop();
+      expect(children[0]!.kills).toHaveLength(0);
+    } finally {
+      await Promise.all([owner.stop(), borrower.stop()]);
+    }
+    expect(children[0]!.kills).toEqual(['SIGTERM']);
+  });
+
   it('adopts an already-healthy external server without spawning or stopping it', async () => {
     const diags: SvcAsrDiagnostic[] = [];
     const spawnProcess = vi.fn();
@@ -165,6 +269,7 @@ describe('SvcAsrManager', () => {
     const mgr = new SvcAsrManager({
       onDiagnostic: (d) => diags.push(d),
       fileExists: () => true,
+      probePort: async () => false,
       pollIntervalMs: 5,
       probeHealth: async () => {
         probeCount++;
@@ -223,6 +328,7 @@ describe('SvcAsrManager', () => {
     const mgr = new SvcAsrManager({
       onDiagnostic: (d) => diags.push(d),
       probeHealth: async () => false,
+      probePort: async () => false,
       fileExists: () => false,
       spawnProcess,
     });
@@ -247,6 +353,7 @@ describe('SvcAsrManager', () => {
     let nextPid = 1000;
     const mgr = new SvcAsrManager({
       fileExists: () => true,
+      probePort: async () => false,
       pollIntervalMs: 5,
       backoffMs: [15, 25],
       probeHealth: async () => procs.some((p) => p.exitCode === null && p.signalCode === null) || externalUp,
@@ -292,6 +399,7 @@ describe('SvcAsrManager', () => {
     let adoptedHealthy = true;
     const fallbackMgr = new SvcAsrManager({
       fileExists: () => true,
+      probePort: async () => false,
       pollIntervalMs: 5,
       probeHealth: async () => (procs.length > 0 ? true : adoptedHealthy),
       spawnProcess: () => {
@@ -319,6 +427,7 @@ describe('SvcAsrManager', () => {
     const procs: FakeChildProcess[] = [];
     const mgr = new SvcAsrManager({
       fileExists: () => true,
+      probePort: async () => false,
       pollIntervalMs: 10,
       probeHealth: async () => probeReady,
       spawnProcess: () => {
@@ -413,6 +522,7 @@ describe('SimpleVoiceChatLane integrated ASR lifecycle', () => {
     const procs: FakeChildProcess[] = [];
     const asr = new SvcAsrManager({
       fileExists: () => true,
+      probePort: async () => false,
       pollIntervalMs: 5,
       probeHealth: async () => procs.length > 0,
       spawnProcess: () => {
@@ -486,6 +596,10 @@ describe('applyServerProfile simpleVoiceChat.asr inheritance', () => {
     },
     servers: {
       noSvc: { host: 'plain.example.test' },
+      disabledSvc: {
+        host: 'disabled.example.test',
+        simpleVoiceChat: { enabled: false, officialJar: '', javaPath: '', compatibilityVersion: 20 },
+      },
       withSvc: {
         host: 'svc.example.test',
         simpleVoiceChat: {
@@ -511,6 +625,8 @@ describe('applyServerProfile simpleVoiceChat.asr inheritance', () => {
   it('inherits top-level simpleVoiceChat.asr only when the server profile enables simpleVoiceChat and omits asr', () => {
     const plain = applyServerProfile({ ...base, server: 'noSvc' }, {});
     expect(plain.simpleVoiceChat).toBeUndefined();
+    const disabled = applyServerProfile({ ...base, server: 'disabledSvc' }, {});
+    expect(disabled.simpleVoiceChat?.asr).toBeUndefined();
 
     const withSvc = applyServerProfile({ ...base, server: 'withSvc' }, {});
     expect(withSvc.simpleVoiceChat?.asr).toEqual(base.simpleVoiceChat.asr);

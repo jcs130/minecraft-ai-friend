@@ -162,7 +162,7 @@ export function applyServerProfile<T extends object>(section: T, env: Record<str
   if (profile.simpleVoiceChat !== undefined) {
     const baseSvc = s.simpleVoiceChat as SimpleVoiceChatConfig | undefined;
     const outSvc = out.simpleVoiceChat as SimpleVoiceChatConfig;
-    if (outSvc.asr === undefined && baseSvc?.asr !== undefined) {
+    if (outSvc.enabled && outSvc.asr === undefined && baseSvc?.asr !== undefined) {
       outSvc.asr = structuredClone(baseSvc.asr);
     }
   }

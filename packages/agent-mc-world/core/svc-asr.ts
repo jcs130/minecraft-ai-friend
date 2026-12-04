@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { delimiter, dirname } from 'node:path';
 import type { SimpleVoiceChatConfig } from './simple-voice-chat-lane.ts';
 
@@ -87,6 +88,7 @@ export interface SvcAsrManagerOptions {
   onDiagnostic?: (diag: SvcAsrDiagnostic) => void;
   spawnProcess?: (executable: string, args: string[], options: SvcAsrSpawnOptions) => SvcAsrProcessLike;
   probeHealth?: (url: string, signal: AbortSignal) => Promise<boolean>;
+  probePort?: (host: string, port: number, signal: AbortSignal) => Promise<boolean>;
   fileExists?: (filePath: string) => boolean;
   killTree?: (child: SvcAsrProcessLike) => Promise<void>;
   now?: () => number;
@@ -106,13 +108,14 @@ const MAX_RESTARTS_IN_WINDOW = 5;
 const SELF_HEAL_ERROR_THRESHOLD = 3;
 const SELF_HEAL_COOLDOWN_MS = 30_000;
 const MAX_LOG_TAIL_CHARS = 2_000;
+const localStartups = new Map<number, Promise<string | null>>();
 
 function trimOr(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value.trim() : fallback;
 }
 
-function positiveInt(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : fallback;
+function positiveInt(value: unknown, fallback: number, max = 2_147_483_647): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= max ? value : fallback;
 }
 
 export function isLoopbackHost(host: string): boolean {
@@ -134,6 +137,12 @@ function parseHttpUrl(raw: string): URL | null {
   }
 }
 
+function diagnosticUrl(raw: string | null): string | null {
+  if (!raw) return null;
+  const url = parseHttpUrl(raw);
+  return url ? url.origin + url.pathname : null;
+}
+
 export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPlan {
   const asr = cfg.asr ?? {};
   const rawMode = asr.mode;
@@ -144,8 +153,8 @@ export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPla
   const language = trimOr(asr.language, DEFAULT_LANGUAGE) || DEFAULT_LANGUAGE;
   const threads = positiveInt(asr.threads, DEFAULT_THREADS);
   const convert = asr.convert === true;
-  const extraPath = (asr.extraPath ?? []).map((p) => trimOr(p)).filter(Boolean);
-  const extraArgs = (asr.extraArgs ?? []).map((a) => String(a)).filter((a) => a.length > 0);
+  const extraPath = Array.isArray(asr.extraPath) ? asr.extraPath.map((p) => trimOr(p)).filter(Boolean) : [];
+  const extraArgs = Array.isArray(asr.extraArgs) ? asr.extraArgs.map((a) => trimOr(a)).filter(Boolean) : [];
   const explicitCwd = trimOr(asr.cwd);
   const cwd = explicitCwd || (executable ? dirname(executable) : '');
   const startupTimeoutMs = positiveInt(asr.startupTimeoutMs, DEFAULT_STARTUP_TIMEOUT_MS);
@@ -159,7 +168,7 @@ export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPla
       executable,
       model,
       host: trimOr(asr.host, DEFAULT_HOST) || DEFAULT_HOST,
-      port: positiveInt(asr.port, DEFAULT_PORT),
+      port: positiveInt(asr.port, DEFAULT_PORT, 65535),
       language,
       threads,
       convert,
@@ -182,18 +191,23 @@ export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPla
     : DEFAULT_PORT;
   const explicitLoopbackHost = parsedEndpoint && isLoopbackHost(parsedEndpoint.hostname) ? parsedEndpoint.hostname : '';
 
-  const host = trimOr(asr.host) || explicitLoopbackHost || DEFAULT_HOST;
-  const port = positiveInt(asr.port, explicitLoopbackHost ? parsedPort : DEFAULT_PORT);
+  const host = (trimOr(asr.host) || explicitLoopbackHost || DEFAULT_HOST).replace(/^\[|\]$/g, '');
+  const port = positiveInt(asr.port, explicitLoopbackHost ? parsedPort : DEFAULT_PORT, 65535);
 
   const canDeriveLocalEndpoint = mode !== 'external' && Boolean(executable && model);
-  const endpoint = explicitEndpoint || (canDeriveLocalEndpoint ? `http://${formatUrlHost(host)}:${port}/inference` : null);
-  const endpointUrl = endpoint ? parseHttpUrl(endpoint) : null;
+  const localOrigin = isLoopbackHost(host) ? new URL(`http://${formatUrlHost(host)}:${port}`).origin : null;
+  const candidateEndpoint = explicitEndpoint || (canDeriveLocalEndpoint && localOrigin ? `${localOrigin}/inference` : '');
+  const endpointUrl = parseHttpUrl(candidateEndpoint);
+  const endpoint = endpointUrl ? candidateEndpoint : null;
   const explicitHealth = trimOr(asr.healthUrl);
-  const healthUrl = explicitHealth || (endpointUrl ? new URL('/health', endpointUrl).toString() : null);
+  const healthUrl = explicitHealth ? parseHttpUrl(explicitHealth)?.toString() ?? null
+    : endpointUrl ? new URL('/health', endpointUrl).toString() : null;
 
-  const endpointIsLoopback = endpointUrl !== null && isLoopbackHost(endpointUrl.hostname);
+  const hasBindingOverride = extraArgs.some((arg) => /^--(?:host|port)(?:=|$)/.test(arg));
   const canSpawnLocal =
-    (mode === 'auto' || mode === 'managed') && Boolean(executable && model) && endpointIsLoopback;
+    mode !== 'external' && Boolean(executable && model) && localOrigin !== null
+    && endpointUrl?.origin === localOrigin && parseHttpUrl(healthUrl ?? '')?.origin === localOrigin
+    && !hasBindingOverride;
   const hearingEnabled = Boolean(endpoint);
 
   const signature = JSON.stringify({
@@ -212,6 +226,8 @@ export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPla
     extraPath,
     cwd,
     extraArgs,
+    startupTimeoutMs,
+    requestTimeoutMs,
   });
 
   return {
@@ -281,6 +297,22 @@ async function defaultProbeHealth(url: string, signal: AbortSignal): Promise<boo
   } catch {
     return false;
   }
+}
+
+function defaultProbePort(host: string, port: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const socket = createConnection({ host, port });
+    const finish = (connected: boolean) => {
+      signal.removeEventListener('abort', cancel);
+      socket.destroy();
+      resolve(connected);
+    };
+    const cancel = () => finish(false);
+    socket.once('connect', () => finish(true));
+    socket.once('error', cancel);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
 }
 
 function defaultSpawnProcess(executable: string, args: string[], options: SvcAsrSpawnOptions): ChildProcess {
@@ -379,12 +411,13 @@ export class SvcAsrManager {
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartTimestamps: number[] = [];
   private lastHealAt = -Infinity;
-  private desired = false;
-  private generation = 0;
+  private lifetime = new AbortController();
+  private transition: Promise<unknown> = Promise.resolve();
   private reportedExternalSignature: string | null = null;
 
   private readonly spawnProcess: (executable: string, args: string[], options: SvcAsrSpawnOptions) => SvcAsrProcessLike;
   private readonly probeHealth: (url: string, signal: AbortSignal) => Promise<boolean>;
+  private readonly probePort: (host: string, port: number, signal: AbortSignal) => Promise<boolean>;
   private readonly fileExists: (filePath: string) => boolean;
   private readonly killTree: (child: SvcAsrProcessLike) => Promise<void>;
   private readonly now: () => number;
@@ -394,6 +427,7 @@ export class SvcAsrManager {
   constructor(private readonly options: SvcAsrManagerOptions = {}) {
     this.spawnProcess = options.spawnProcess ?? defaultSpawnProcess;
     this.probeHealth = options.probeHealth ?? defaultProbeHealth;
+    this.probePort = options.probePort ?? defaultProbePort;
     this.fileExists = options.fileExists ?? existsSync;
     this.killTree = options.killTree ?? defaultKillTree;
     this.now = options.now ?? Date.now;
@@ -410,6 +444,27 @@ export class SvcAsrManager {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+  }
+
+  private nextLifetime(): AbortSignal {
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
+    this.clearRestartTimer();
+    return this.lifetime.signal;
+  }
+
+  private enqueue<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.transition.then(run);
+    this.transition = result.catch(() => {});
+    return result;
+  }
+
+  private trackStartup(promise: Promise<string | null>): Promise<string | null> {
+    const tracked = promise.finally(() => {
+      if (this.startingPromise === tracked) this.startingPromise = null;
+    });
+    this.startingPromise = tracked;
+    return tracked;
   }
 
   private async releaseOwnedChild(reason: string): Promise<void> {
@@ -429,8 +484,8 @@ export class SvcAsrManager {
       mode: this.lastPlan?.mode ?? 'auto',
       state: this.state,
       owned: this.owned,
-      endpoint: this.lastPlan?.endpoint ?? null,
-      healthUrl: this.lastPlan?.healthUrl ?? null,
+      endpoint: diagnosticUrl(this.lastPlan?.endpoint ?? null),
+      healthUrl: diagnosticUrl(this.lastPlan?.healthUrl ?? null),
       pid: this.pid,
       restarts: this.restarts,
       consecutiveErrors: this.consecutiveErrors,
@@ -441,52 +496,43 @@ export class SvcAsrManager {
 
   async ensureReady(cfg: SimpleVoiceChatConfig): Promise<string | null> {
     const plan = resolveSvcAsrPlan(cfg);
-    if (!plan.hearingEnabled || !plan.endpoint) {
-      this.desired = false;
-      this.generation++;
-      this.clearRestartTimer();
-      this.lastCfg = structuredClone(cfg);
-      this.lastPlan = plan;
-      this.reportedExternalSignature = null;
-      await this.releaseOwnedChild('disabled');
-      this.state = 'idle';
-      this.startedAt = null;
-      return null;
+    const unchanged = this.lastPlan?.signature === plan.signature && !this.lifetime.signal.aborted;
+    if (unchanged) {
+      if (this.startingPromise) return this.startingPromise;
+      if ((this.state === 'running' && this.child && isProcessAlive(this.child)) || this.state === 'adopted-external') {
+        return plan.endpoint;
+      }
+      if (this.restartTimer || !plan.hearingEnabled) return null;
+      if (this.lastError === 'ASR_RESTART_LIMIT_EXCEEDED' && this.restartBudgetExhausted()) return null;
     }
-
-    const planChanged = this.lastPlan !== null && this.lastPlan.signature !== plan.signature;
-    if (planChanged) {
-      this.generation++;
-      this.clearRestartTimer();
-      this.reportedExternalSignature = null;
-      await this.releaseOwnedChild('config-changed');
-      this.state = 'idle';
-      this.startedAt = null;
-    }
-
-    this.desired = true;
+    const signal = unchanged ? this.lifetime.signal : this.nextLifetime();
     this.lastCfg = structuredClone(cfg);
     this.lastPlan = plan;
-
-    if (
-      (this.state === 'running' && this.owned && this.child && isProcessAlive(this.child)) ||
-      (this.state === 'adopted-external' && !planChanged)
-    ) {
-      return plan.endpoint;
-    }
-
-    if (this.startingPromise) return this.startingPromise;
-
-    const gen = this.generation;
-    const promise = this.startPlan(plan, gen).finally(() => {
-      if (this.startingPromise === promise) this.startingPromise = null;
-    });
-    this.startingPromise = promise;
-    return promise;
+    return this.trackStartup(this.enqueue(async () => {
+      if (signal.aborted) return null;
+      if (!unchanged) {
+        await this.releaseOwnedChild(plan.hearingEnabled ? 'config-changed' : 'disabled');
+        if (signal.aborted) return null;
+        this.state = 'idle';
+        this.startedAt = null;
+        this.lastError = null;
+        this.consecutiveErrors = 0;
+        this.reportedExternalSignature = null;
+        this.restartTimestamps = [];
+        this.lastHealAt = -Infinity;
+      }
+      return plan.hearingEnabled ? this.startPlan(plan, signal) : null;
+    }));
   }
 
-  private async startPlan(plan: ResolvedSvcAsrPlan, gen: number): Promise<string | null> {
+  private async startPlan(plan: ResolvedSvcAsrPlan, signal: AbortSignal): Promise<string | null> {
     if (!plan.canSpawnLocal) {
+      if (plan.mode === 'managed') {
+        this.state = 'error';
+        this.lastError = 'ASR_INVALID_MANAGED_CONFIG';
+        this.emit({ level: 'warn', event: 'svc-asr.invalid-config', msg: '受管 ASR 需要同源的 HTTP 回环监听、转写与健康检查地址，以及本地程序和模型。' });
+        return null;
+      }
       this.state = 'adopted-external';
       this.owned = false;
       this.pid = null;
@@ -497,18 +543,38 @@ export class SvcAsrManager {
         this.emit({
           level: 'info',
           event: 'svc-asr.external',
-          msg: `使用外部 SVC ASR 服务: ${plan.endpoint}`,
-          data: { endpoint: plan.endpoint, mode: plan.mode },
+          msg: `使用外部 SVC ASR 服务: ${diagnosticUrl(plan.endpoint)}`,
+          data: { endpoint: diagnosticUrl(plan.endpoint), mode: plan.mode },
         });
       }
       return plan.endpoint;
     }
 
+    const previous = localStartups.get(plan.port);
+    const startup = (async () => {
+      await previous?.catch(() => {});
+      return signal.aborted ? null : this.startLocal(plan, signal);
+    })();
+    localStartups.set(plan.port, startup);
+    try {
+      return await startup;
+    } finally {
+      if (localStartups.get(plan.port) === startup) localStartups.delete(plan.port);
+    }
+  }
+
+  private async startLocal(plan: ResolvedSvcAsrPlan, signal: AbortSignal): Promise<string | null> {
     this.state = 'starting';
     if (plan.healthUrl) {
-      const healthy = await this.probeWithTimeout(plan.healthUrl, 1_500);
-      if (!this.desired || gen !== this.generation) return null;
+      const healthy = await this.probeWithTimeout(plan.healthUrl, 1_500, signal);
+      if (signal.aborted) return null;
       if (healthy) {
+        if (plan.mode === 'managed') {
+          this.state = 'error';
+          this.lastError = 'ASR_MANAGED_PORT_IN_USE';
+          this.emit({ level: 'warn', event: 'svc-asr.port-in-use', msg: '受管 ASR 端口已有服务；如需复用，请用 auto 模式。' });
+          return null;
+        }
         this.state = 'adopted-external';
         this.owned = false;
         this.pid = null;
@@ -520,16 +586,26 @@ export class SvcAsrManager {
           this.emit({
             level: 'info',
             event: 'svc-asr.adopted',
-            msg: `复用本机已就绪的 ASR 服务: ${plan.endpoint}`,
-            data: { endpoint: plan.endpoint, healthUrl: plan.healthUrl },
+            msg: `复用本机已就绪的 ASR 服务: ${diagnosticUrl(plan.endpoint)}`,
+            data: { endpoint: diagnosticUrl(plan.endpoint), healthUrl: diagnosticUrl(plan.healthUrl) },
           });
         }
         return plan.endpoint;
       }
     }
 
+    const occupied = await this.probePort(plan.host, plan.port, AbortSignal.any([signal, AbortSignal.timeout(350)]));
+    if (signal.aborted) return null;
+    if (occupied) {
+      this.state = 'error';
+      this.lastError = 'ASR_PORT_IN_USE';
+      this.emit({ level: 'warn', event: 'svc-asr.port-in-use', msg: 'ASR 端口上已有服务，但健康检查尚未通过。' });
+      this.scheduleRestart(signal, this.lastError);
+      return null;
+    }
+
     if (!this.fileExists(plan.executable) || !this.fileExists(plan.model)) {
-      if (!this.desired || gen !== this.generation) return null;
+      if (signal.aborted) return null;
       this.state = 'error';
       this.owned = false;
       this.pid = null;
@@ -549,7 +625,7 @@ export class SvcAsrManager {
     try {
       child = this.spawnProcess(plan.executable, args, { cwd: plan.cwd, env });
     } catch (error) {
-      if (!this.desired || gen !== this.generation) return null;
+      if (signal.aborted) return null;
       this.state = 'error';
       this.owned = false;
       this.pid = null;
@@ -559,6 +635,7 @@ export class SvcAsrManager {
         event: 'svc-asr.spawn-failed',
         msg: `启动受管 ASR 进程失败: ${error instanceof Error ? error.message : String(error)}`,
       });
+      this.scheduleRestart(signal, this.lastError);
       return null;
     }
 
@@ -589,44 +666,33 @@ export class SvcAsrManager {
     try {
       const deadline = this.now() + plan.startupTimeoutMs;
       let ready = false;
-      while (this.desired && gen === this.generation) {
+      while (!signal.aborted) {
         if (startup.earlyExit || startup.spawnError || !isProcessAlive(child)) break;
+        const remaining = deadline - this.now();
+        if (remaining <= 0) break;
         if (plan.healthUrl) {
-          ready = await this.probeWithTimeout(plan.healthUrl, 1_500);
+          ready = await this.probeWithTimeout(plan.healthUrl, Math.min(1_500, remaining), signal);
         } else {
           ready = true;
         }
-        if (ready || !this.desired || gen !== this.generation) break;
-        const remaining = deadline - this.now();
-        if (remaining <= 0) break;
-        await abortableSleep(Math.min(this.pollIntervalMs, remaining)).catch(() => {});
+        if (ready || signal.aborted) break;
+        await abortableSleep(Math.min(this.pollIntervalMs, Math.max(0, deadline - this.now())), signal).catch(() => {});
       }
 
-      child.removeListener('exit', onStartupExit);
-      child.removeListener('error', onStartupError);
-
-      if (!this.desired || gen !== this.generation) {
-        await this.killTree(child);
-        if (this.child === child) {
-          this.child = null;
-          this.owned = false;
-          this.pid = null;
-        }
+      if (signal.aborted) {
+        await this.releaseOwnedChild('startup-cancelled');
         return null;
       }
 
       if (!ready || startup.earlyExit || startup.spawnError || !isProcessAlive(child)) {
-        await this.killTree(child);
-        if (this.child === child) {
-          this.child = null;
-          this.owned = false;
-          this.pid = null;
-        }
+        const earlyExit = startup.earlyExit;
+        await this.releaseOwnedChild('startup-failed');
+        if (signal.aborted) return null;
         this.state = 'error';
         this.lastError = startup.spawnError
           ? 'ASR_SPAWN_ERROR'
-          : startup.earlyExit
-            ? `ASR_EXIT_${startup.earlyExit.code ?? startup.earlyExit.signal ?? 'UNKNOWN'}`
+          : earlyExit
+            ? `ASR_EXIT_${earlyExit.code ?? earlyExit.signal ?? 'UNKNOWN'}`
             : 'ASR_STARTUP_TIMEOUT';
         this.emit({
           level: 'warn',
@@ -634,11 +700,12 @@ export class SvcAsrManager {
           msg: `受管 ASR 启动未就绪 (${this.lastError})`,
           data: {
             executable: plan.executable,
-            endpoint: plan.endpoint,
-            exit: startup.earlyExit,
+            endpoint: diagnosticUrl(plan.endpoint),
+            exit: earlyExit,
             logTail: logTail.slice(-600),
           },
         });
+        this.scheduleRestart(signal, this.lastError);
         return null;
       }
 
@@ -649,53 +716,58 @@ export class SvcAsrManager {
       this.startedAt = new Date(this.now()).toISOString();
       this.consecutiveErrors = 0;
 
-      child.on('exit', (code, signal) => {
+      child.on('error', (error) => {
+        if (this.child !== child || signal.aborted) return;
+        this.emit({ level: 'warn', event: 'svc-asr.process-error', msg: error.message });
+      });
+      child.on('exit', (code, exitSignal) => {
         if (this.child !== child) return;
         this.child = null;
         this.owned = false;
         this.pid = null;
-        if (!this.desired || gen !== this.generation) return;
+        if (signal.aborted) return;
         this.state = 'error';
-        this.lastError = `ASR_EXIT_${code ?? signal ?? 'UNKNOWN'}`;
+        this.lastError = `ASR_EXIT_${code ?? exitSignal ?? 'UNKNOWN'}`;
         this.emit({
           level: 'warn',
           event: 'svc-asr.exited',
           msg: `受管 ASR 进程意外退出 (${this.lastError})`,
-          data: { code, signal, logTail: logTail.slice(-600) },
+          data: { code, signal: exitSignal, logTail: logTail.slice(-600) },
         });
-        this.scheduleRestart(gen, this.lastError);
+        this.scheduleRestart(signal, this.lastError);
       });
 
       this.emit({
         level: 'info',
         event: 'svc-asr.ready',
-        msg: `受管 ASR 服务已就绪: ${plan.endpoint} (PID ${this.pid ?? 'unknown'})`,
-        data: { pid: this.pid, endpoint: plan.endpoint, host: plan.host, port: plan.port },
+        msg: `受管 ASR 服务已就绪: ${diagnosticUrl(plan.endpoint)} (PID ${this.pid ?? 'unknown'})`,
+        data: { pid: this.pid, endpoint: diagnosticUrl(plan.endpoint), host: plan.host, port: plan.port },
       });
       return plan.endpoint;
-    } catch {
+    } finally {
       child.removeListener('exit', onStartupExit);
       child.removeListener('error', onStartupError);
-      return null;
     }
   }
 
-  private async probeWithTimeout(url: string, timeoutMs: number): Promise<boolean> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref?.();
+  private async probeWithTimeout(url: string, timeoutMs: number, lifetime: AbortSignal): Promise<boolean> {
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(timeoutMs)]);
     try {
-      return await this.probeHealth(url, controller.signal);
-    } finally {
-      clearTimeout(timer);
+      return await this.probeHealth(url, signal);
+    } catch {
+      return false;
     }
+  }
+
+  private restartBudgetExhausted(): boolean {
+    const currentNow = this.now();
+    this.restartTimestamps = this.restartTimestamps.filter((ts) => currentNow - ts <= RESTART_WINDOW_MS);
+    return this.restartTimestamps.length >= MAX_RESTARTS_IN_WINDOW;
   }
 
   private consumeRestartBudget(reason: string): number | null {
-    const currentNow = this.now();
-    this.restartTimestamps = this.restartTimestamps.filter((ts) => currentNow - ts <= RESTART_WINDOW_MS);
-    if (this.restartTimestamps.length >= MAX_RESTARTS_IN_WINDOW) {
-      this.state = 'error';
+    if (this.restartBudgetExhausted()) {
+      if (!this.child) this.state = 'error';
       this.lastError = 'ASR_RESTART_LIMIT_EXCEEDED';
       this.emit({
         level: 'warn',
@@ -706,13 +778,13 @@ export class SvcAsrManager {
       return null;
     }
     const attempt = this.restartTimestamps.length;
-    this.restartTimestamps.push(currentNow);
+    this.restartTimestamps.push(this.now());
     this.restarts++;
     return this.backoffMs[Math.min(attempt, this.backoffMs.length - 1)]!;
   }
 
-  private scheduleRestart(gen: number, reason: string): void {
-    if (!this.desired || gen !== this.generation) return;
+  private scheduleRestart(signal: AbortSignal, reason: string): void {
+    if (signal.aborted) return;
     this.clearRestartTimer();
     const delayMs = this.consumeRestartBudget(reason);
     if (delayMs === null) return;
@@ -725,7 +797,7 @@ export class SvcAsrManager {
 
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      if (!this.desired || gen !== this.generation || !this.lastCfg) return;
+      if (signal.aborted || !this.lastCfg) return;
       void this.ensureReady(this.lastCfg);
     }, delayMs);
     this.restartTimer.unref?.();
@@ -734,29 +806,26 @@ export class SvcAsrManager {
   async waitReady(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) throw signal.reason ?? new Error('ABORTED');
     const pending = this.startingPromise;
-    if (!pending) return;
-    if (!signal) {
+    if (pending && signal) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new Error('ABORTED'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        pending.then(() => resolve(), reject).finally(() => signal.removeEventListener('abort', onAbort));
+      });
+    } else if (pending) {
       await pending;
-      return;
     }
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => reject(signal.reason ?? new Error('ABORTED'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      pending.then(
-        () => {
-          signal.removeEventListener('abort', onAbort);
-          resolve();
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(err);
-        },
-      );
-    });
+    if (this.lastPlan?.canSpawnLocal && this.state !== 'running' && this.state !== 'adopted-external') {
+      throw new Error(this.lastError ?? 'ASR_NOT_READY');
+    }
+    if (this.lastPlan?.mode === 'managed' && !this.lastPlan.canSpawnLocal) {
+      throw new Error(this.lastError ?? 'ASR_INVALID_MANAGED_CONFIG');
+    }
   }
 
   notifyTranscriptionSuccess(): void {
     this.consecutiveErrors = 0;
+    this.lastError = null;
   }
 
   notifyTranscriptionError(code: string, detail?: string): void {
@@ -775,64 +844,62 @@ export class SvcAsrManager {
       },
     });
 
-    if (this.consecutiveErrors < SELF_HEAL_ERROR_THRESHOLD || !this.desired || !this.lastPlan || !this.lastCfg) {
+    const signal = this.lifetime.signal;
+    if (this.consecutiveErrors < SELF_HEAL_ERROR_THRESHOLD || signal.aborted || !this.lastPlan) {
       return;
     }
+    if (!/^(?:ASR_TIMEOUT|ASR_PROCESSING_FAILED|ASR_HTTP_5\d\d)$/.test(code)) return;
     const currentNow = this.now();
     if (currentNow - this.lastHealAt < SELF_HEAL_COOLDOWN_MS || this.startingPromise) return;
     this.lastHealAt = currentNow;
 
-    const gen = this.generation;
     const plan = this.lastPlan;
-    const cfg = this.lastCfg;
 
     if (this.owned && this.state === 'running') {
-      void this.restartOwnedProcess(cfg, gen, `self-heal:${code}`);
+      void this.restartOwnedProcess(plan, signal, `self-heal:${code}`);
       return;
     }
 
     if (this.state === 'adopted-external' && plan.canSpawnLocal && plan.healthUrl) {
-      void this.probeWithTimeout(plan.healthUrl, 1_500).then((healthy) => {
-        if (!healthy && this.desired && gen === this.generation && this.state === 'adopted-external') {
+      void this.probeWithTimeout(plan.healthUrl, 1_500, signal).then((healthy) => {
+        if (!healthy && !signal.aborted && this.state === 'adopted-external') {
           this.state = 'error';
           this.reportedExternalSignature = null;
           this.emit({
             level: 'warn',
             event: 'svc-asr.external-down',
             msg: '外部 ASR 服务已失联，尝试拉起本地受管 ASR 接管',
-            data: { code, endpoint: plan.endpoint },
+            data: { code, endpoint: diagnosticUrl(plan.endpoint) },
           });
-          void this.ensureReady(cfg);
+          if (this.lastCfg) void this.ensureReady(this.lastCfg);
         }
       });
     }
   }
 
-  private async restartOwnedProcess(
-    cfg: SimpleVoiceChatConfig,
-    gen: number,
-    reason: string,
-  ): Promise<void> {
-    if (!this.desired || gen !== this.generation) return;
-    if (this.consumeRestartBudget(reason) === null) return;
-    this.emit({
-      level: 'warn',
-      event: 'svc-asr.restarting',
-      msg: `连续转写失败，正在重启受管 ASR (${reason})`,
-      data: { attempt: this.restarts, reason },
-    });
-    await this.releaseOwnedChild(reason);
-    if (!this.desired || gen !== this.generation) return;
-    this.state = 'idle';
-    await this.ensureReady(cfg);
+  private restartOwnedProcess(plan: ResolvedSvcAsrPlan, signal: AbortSignal, reason: string): Promise<string | null> {
+    return this.trackStartup(this.enqueue(async () => {
+      if (signal.aborted) return null;
+      if (this.consumeRestartBudget(reason) === null) return null;
+      this.emit({
+        level: 'warn',
+        event: 'svc-asr.restarting',
+        msg: `连续转写失败，正在重启受管 ASR (${reason})`,
+        data: { attempt: this.restarts, reason },
+      });
+      await this.releaseOwnedChild(reason);
+      return signal.aborted ? null : this.startPlan(plan, signal);
+    }));
   }
 
   async stop(): Promise<void> {
-    this.desired = false;
-    this.generation++;
+    this.lifetime.abort();
     this.clearRestartTimer();
-    this.reportedExternalSignature = null;
-    await this.releaseOwnedChild('shutdown');
-    this.state = 'stopped';
+    return this.enqueue(async () => {
+      this.reportedExternalSignature = null;
+      await this.releaseOwnedChild('shutdown');
+      this.state = 'stopped';
+      this.startedAt = null;
+    });
   }
 }
