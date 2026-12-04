@@ -1130,7 +1130,7 @@ export async function skillTakeAt(
   ctx: SkillContext,
 ): Promise<string> {
   const cell = resolveAt(bot, call.at!);
-  await approachContainer(bot, () => reachCell(bot, cell, ctx));
+  await approachContainer(bot, () => reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true }));
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);
@@ -1761,7 +1761,7 @@ export async function skillSmelt(
   if (pinAt) {
     // 指定了炉子就用那一座:她点名的决定不再被"就近"覆盖
     const cell = resolveAt(bot, pinAt);
-    await reachCell(bot, cell, ctx);
+    await reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true });
     const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
     if (!block || !FURNACE_KINDS.has(block.name)) {
       throw new SkillBlocked(
@@ -2120,7 +2120,7 @@ export async function skillEnchant(
   ctx: SkillContext,
 ): Promise<string> {
   const cell = resolveAt(bot, call.at);
-  await reachCell(bot, cell, ctx);
+  await reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true });
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);
@@ -2253,7 +2253,7 @@ export async function skillBrew(
   let at: StationAt;
   if (call.at) {
     const cell = resolveAt(bot, call.at);
-    await reachCell(bot, cell, ctx);
+    await reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true });
     const block = blockAtCell(bot, cell);
     if (!block || block.name !== 'brewing_stand') {
       throw new SkillBlocked(

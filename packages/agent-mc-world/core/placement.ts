@@ -1282,7 +1282,7 @@ export async function ensureStation(
     attempted = true;
     const release = candidate === walking ? walkOnlyPath(bot) : () => {};
     try {
-      await approachContainer(bot, () => reachCell(bot, candidate, ctx), label);
+      await approachContainer(bot, () => reachCell(bot, candidate, ctx, { preserveTerrainWhenObstructed: true }), label);
     } catch (err) {
       checkAbort(ctx);
       if (!(err instanceof SkillBlocked)) throw err;

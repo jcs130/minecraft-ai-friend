@@ -50,7 +50,7 @@ export function findStationCell(bot: Bot, names: readonly string[]): Cell | null
 export async function openStationWindow(
   bot: Bot, ctx: SkillContext, cell: Cell, blockNames: readonly string[], zhStation: string,
 ): Promise<{ win: StationWindow; blockName: string }> {
-  await reachCell(bot, cell, ctx);
+  await reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true });
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);
@@ -624,7 +624,7 @@ export async function openNearbyContainer(
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
   // 已够得到时直接开窗。近处强制寻路可能把人从箱边挪开甚至超时，
   // 令「先取大背包、再存箱」只做成前半步，反而重新塞满随身栏。
-  await approachContainer(bot, () => reachCell(bot, spot, ctx));
+  await approachContainer(bot, () => reachCell(bot, spot, ctx, { preserveTerrainWhenObstructed: true }));
   const block = bot.blockAt(new Vec3(spot.x, spot.y, spot.z));
   if (!block) throw new SkillBlocked(`${zhName(spot.name)}不见了`);
   return openContainerBlock(bot, block, ctx);
