@@ -154,7 +154,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'take'; item?: string; count?: number; at?: Anchor; all?: true; pick?: string; from?: 'open' }
   | { skill: 'server_travel'; command: string; at: Anchor; within: number; dimension?: string }
   | { skill: 'chat'; text: string }
-  | { skill: 'gesture'; name: string; motion: 'wave' | 'bow' | 'nod' | 'beckon' | 'shake_head' }
+  | { skill: 'gesture'; name?: string; motion: 'wave' | 'bow' | 'nod' | 'beckon' | 'shake_head' | 'jump_cheer' | 'crouch_greeting' | 'spin' }
   | { skill: 'menu_click'; slot?: number; name?: string; button?: 'left' | 'right' }
   | { skill: 'menu_close' }
   | { skill: 'swap_hands' }
@@ -2205,11 +2205,13 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
 {"skill":"gesture","name":"Alice","motion":"bow"}  面向玩家短暂蹲下致意。
 {"skill":"gesture","name":"Alice","motion":"nod"}  面向玩家点头。
 {"skill":"gesture","name":"Alice","motion":"beckon"} 向玩家招手并短暂蹲下，表达“跟我来”；之后可接 chat 和 goto 指明目的地。
-{"skill":"gesture","name":"Alice","motion":"shake_head"} 面向玩家摇头。动作需要玩家在本客户端视野内；不会移动过去，也不会发送聊天。`,
+{"skill":"gesture","name":"Alice","motion":"shake_head"} 面向玩家摇头。
+{"skill":"gesture","motion":"jump_cheer"} 原地开心轻跳两下（name 可选；省略 name 时朝当前方向表演，jump_cheer/crouch_greeting/spin 等均可独演）。
+{"skill":"gesture","motion":"crouch_greeting"} 友好连续轻蹲两下；{"skill":"gesture","motion":"spin"} 原地开心转一圈。不会移动走位，也不会发送聊天。`,
     fields: [
-      { key: 'name', kind: 'string', required: true, hint: '在线玩家名' },
-      { key: 'motion', kind: 'enum', required: true, values: ['wave', 'bow', 'nod', 'beckon', 'shake_head'],
-        error: 'gesture 的 motion 只认 wave/bow/nod/beckon/shake_head' },
+      { key: 'name', kind: 'string', hint: '可选；6 格内在线玩家名，省略则朝当前方向原地表演' },
+      { key: 'motion', kind: 'enum', required: true, values: ['wave', 'bow', 'nod', 'beckon', 'shake_head', 'jump_cheer', 'crouch_greeting', 'spin'],
+        error: 'gesture 的 motion 只认 wave/bow/nod/beckon/shake_head/jump_cheer/crouch_greeting/spin' },
     ],
   },
   {
