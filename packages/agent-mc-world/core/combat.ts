@@ -81,6 +81,10 @@ const REACH_MAX = 3.0;
 const RANGED_STOP = 1.7;
 /** 苦力怕引信触发 3 格,留 0.6 余量 */
 const CREEPER_SAFE = 3.6;
+/** 苦力怕已开始嘶嘶膨胀时立即拉开的危险半径(原版约 7 格熄火) */
+const CREEPER_FUSE_ESCAPE_RADIUS = 6.5;
+/** 击退苦力怕后的短时收步缓冲窗口 */
+const CREEPER_HIT_RECOVER_MS = 550;
 /** 贴身几只就改横扫(台架:sweepCrowd 2 全面优于 3) */
 const SWEEP_CROWD = 2;
 const KB_CROWD = 2;
@@ -438,6 +442,7 @@ export class CombatSession {
   private targetId = -1;
   private selectedTarget: { id: number; uuid: string | null; entity: Bot['entity'] } | null = null;
   private pathing = false;
+  private pathTargetId = -1;
   private pathUntil = 0;
   private lastReach = 99;
   private lastProgressAt = 0;
@@ -452,6 +457,7 @@ export class CombatSession {
   private ctxTerrainAt = 0;
   private readonly ctxCreeper: Map16 = newMap();
   private ctxCreeperAt = 0;
+  private ctxCreeperKey = '';
   private coverCell: { x: number; y: number; z: number } | null = null;
   private coverAt = 0;
   private trajectoryAt = 0;
@@ -867,9 +873,26 @@ export class CombatSession {
     // 逃生与主动攻击各自持有身体，巡检不重复接管。
     if (!t.enabled || this.opts.envBusy() || this.opts.taskEscaping?.() || this.opts.taskFighting?.() || this.opts.taskEquipping?.()) return;
     if (t.fight === 'off') return;
-    if (!t.arena && Date.now() < this.cooldownUntil) return;
     const bot = this.opts.getBot();
     if (!this.alive(bot)) { this.provokedPlayers.clear(); return; }
+    if (!t.arena && Date.now() < this.cooldownUntil) {
+      // 即使处于卡住/繁忙冷却窗口，贴近的引爆苦力怕仍必须立刻避险
+      if (!this.opts.taskEating?.()) {
+        const noFight = this.noFightSet(t);
+        const urgentCreeper = this.scan(bot, t, CREEPER_FUSE_ESCAPE_RADIUS + 2).find(
+          (f) => f.visible && f.name === 'creeper' && f.flat < CREEPER_FUSE_ESCAPE_RADIUS
+            && !noFight.has(f.name) && creeperFuseActive(bot, f.ent),
+        );
+        if (urgentCreeper) {
+          this.bot = bot;
+          this.opts.suspendTasks('战斗:苦力怕正在引爆,立刻拉开');
+          this.hook(bot);
+          this.opts.emit('苦力怕要炸了,先拉开!', true, false);
+          this.beginRetreat('flee');
+        }
+      }
+      return;
+    }
     // armed 模式仅在背包有可用近战武器或远程武器就绪时主动进场。
     if (t.fight === 'armed' && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) return;
     this.bot = bot;
@@ -986,6 +1009,7 @@ export class CombatSession {
     this.desperate = rangedPressureEntry;
     this.retreatBank = null;
     this.pathing = false;
+    this.pathTargetId = -1;
     this.pathRetryAfter = 0;
     this.blockedHeadings.length = 0;
     this.trajectoryAt = now;
@@ -1016,6 +1040,7 @@ export class CombatSession {
     this.ctxPrevD.fill(0);
     this.ctxTerrainAt = 0;
     this.ctxCreeperAt = 0;
+    this.ctxCreeperKey = '';
     this.coverAt = 0;
     this.coverCell = null;
     const trialClear = !hurt && this.opts.tuning().arena === true;
@@ -1195,18 +1220,29 @@ export class CombatSession {
     if (selected) { this.targetId = selected.id; return selected; }
     this.selectedTarget = null;
     if (pool.length === 0) return null;
-    const best = [...pool].sort((a, b) => a.reach - b.reach)[0];
+    const bot = this.bot;
+    const score = (f: Foe): number => {
+      let s = f.reach;
+      // 已引爆的苦力怕应躲避而非硬贴近战；贴身/近距已在输出的敌对目标优先清掉
+      if (bot && f.name === 'creeper' && creeperFuseActive(bot, f.ent)) s += 4.0;
+      if (this.provoked.has(f.id) && RANGED.has(f.name) && f.flat <= 14) s -= 1.5;
+      return Math.max(0.1, s);
+    };
+    const best = [...pool].sort((a, b) => score(a) - score(b))[0];
     const cur = pool.find((f) => f.id === this.targetId);
-    if (cur && best.id !== cur.id && !(cur.reach > best.reach * 1.3)) return cur;
+    const curFusing = Boolean(cur && bot && cur.name === 'creeper' && creeperFuseActive(bot, cur.ent));
+    const bestFusing = Boolean(bot && best.name === 'creeper' && creeperFuseActive(bot, best.ent));
+    if (cur && best.id !== cur.id && !(curFusing && !bestFusing) && score(cur) <= score(best) * 1.3) return cur;
     this.targetId = best.id;
     return best;
   }
 
-  /** 三形态:贴身 ≥2 只 → 横扫;否则暴击;远程怪贴脸暴击(推远了它就开始射) */
+  /** 三形态:贴身 ≥2 只 → 横扫;苦力怕走疾跑击退;否则暴击;远程怪贴脸暴击(推远了它就开始射) */
   private resolveMode(foes: Foe[], target: Foe): 'crit' | 'kb' | 'sweep' {
     const bot = this.bot!;
     // 水里 onGround 恒假，且无法保持横扫所需的站定状态，因此只用平 A。
     if (bodyInWater(bot)) return 'kb';
+    if (target.name === 'creeper') return 'kb';
     const sword = (bot.heldItem?.name ?? '').endsWith('_sword');
     const crowd = foes.filter((f) => f.reach <= 3.4).length;
     if (sword && crowd >= SWEEP_CROWD) return 'sweep';
@@ -1278,6 +1314,7 @@ export class CombatSession {
     this.stallSince = now;
     if (this.pathing) {
       this.pathing = false;
+      this.pathTargetId = -1;
       this.pathRetryAfter = now + 2_500;
       dropOwnedGoal(bot, 'combat', '战斗寻路顶墙,改为局部绕行', this.opts.diag);
     } else if (intent) {
@@ -1384,14 +1421,18 @@ export class CombatSession {
     }
     if (this.tryCombatFood(bot, foes, now)) return;
 
+    const fusedCreepers = this.swellingCreepers(bot, visibleFoes);
+
     // 出手相位一旦起了就必须走完:台架第一轮 crit/sweep 整场只挥得出 2–4 刀,
-    // 就是因为别的分支每 tick 把起跳/站定重置掉
+    // 就是因为别的分支每 tick 把起跳/站定重置掉;但若苦力怕已开始引爆则立即打断以躲避
     if (this.swingPhase !== 'idle') {
       const held = visibleFoes.find((f) => f.id === this.phaseTargetId);
-      if (!held) { this.swingPhase = 'idle'; bot.setControlState('jump', false); }
-      else {
+      if (!held || fusedCreepers.length > 0) {
+        this.swingPhase = 'idle';
+        bot.setControlState('jump', false);
+      } else {
         this.aimAt(bot, held);
-        this.tryOffense(held, this.resolveMode(visibleFoes, held), now);
+        this.tryOffense(held, this.resolveMode(visibleFoes, held), now, false);
         return;
       }
     }
@@ -1457,23 +1498,35 @@ export class CombatSession {
     }
 
     // 接近卡住 1.5s 交给寻路器,够得着立刻收回来自己打
-    if (!this.pathing && target.reach > 3.4 && now - this.lastProgressAt > STUCK_PATH_MS && now >= this.pathRetryAfter) {
+    if (!this.pathing && fusedCreepers.length === 0 && target.reach > 3.4
+      && now - this.lastProgressAt > STUCK_PATH_MS && now >= this.pathRetryAfter) {
       this.pathing = true;
+      this.pathTargetId = target.id;
       this.movementIntent = null;
       this.pathUntil = now + 4_000;
       setOwnedGoal(bot, new goals.GoalFollow(target.ent as never, 2), 'combat', '接近目标', { dynamic: true, diag: this.opts.diag });
     }
     if (this.pathing) {
-      if (target.reach <= 3.2 || now > this.pathUntil) {
+      const targetChanged = this.pathTargetId >= 0 && target.id !== this.pathTargetId;
+      if (fusedCreepers.length > 0 || targetChanged || target.reach <= 3.2 || now > this.pathUntil) {
         // 走到了才算进展;窗口空转到期不算,否则 E5 被这条无限续命
-        if (target.reach <= 3.2) {
+        if (target.reach <= 3.2 && !targetChanged) {
           this.lastProgressAt = now;
           this.lastRealProgressAt = now;
         }
+        const why = fusedCreepers.length > 0
+          ? '苦力怕引爆,先躲开'
+          : targetChanged
+          ? '切换交战目标,重建接近路径'
+          : target.reach <= 3.2
+          ? '够得着了,收回来自己打'
+          : '接近窗口到期,改由局部机动';
         this.pathing = false;
-        dropOwnedGoal(bot, 'combat', '够得着了,收回来自己打', this.opts.diag);
+        this.pathTargetId = -1;
+        dropOwnedGoal(bot, 'combat', why, this.opts.diag);
       } else {
-        // 寻路期间视线归寻路器:两边每 tick 各拧一次,镜头里就是原地疯狂旋转
+        // 寻路期间视线归寻路器:两边每 tick 各拧一次,镜头里就是原地疯狂旋转;远程火力仍在时允许举盾接近
+        this.shieldLogic(bot, visibleFoes, now);
         this.statusTick(bot, visibleFoes, now);
         return;
       }
@@ -1483,7 +1536,7 @@ export class CombatSession {
     const mode = this.resolveMode(visibleFoes, target);
     this.shieldLogic(bot, visibleFoes, now);
     this.driveContext(bot, t, target, mode, now, visibleFoes);
-    this.tryOffense(target, mode, now);
+    this.tryOffense(target, mode, now, fusedCreepers.length > 0);
     this.statusTick(bot, visibleFoes, now);
   }
 
@@ -1529,6 +1582,7 @@ export class CombatSession {
     if (next === 'ranged') {
       if (this.pathing) {
         this.pathing = false;
+        this.pathTargetId = -1;
         dropOwnedGoal(bot, 'combat', '改用远程,寻路器让位', this.opts.diag);
       }
       this.lowerShield(bot);
@@ -1728,6 +1782,41 @@ export class CombatSession {
 
   // —— v7 移动:上下文图 ————————————————————————————————————————
 
+  private swellingCreepers(bot: Bot, foes: Foe[], radius = CREEPER_FUSE_ESCAPE_RADIUS): Foe[] {
+    return foes
+      .filter((f) => f.name === 'creeper' && f.flat < radius && creeperFuseActive(bot, f.ent))
+      .sort((a, b) => a.flat - b.flat);
+  }
+
+  private creeperEscapeHeading(bot: Bot, foes: Foe[], ex: number, ez: number): { x: number; z: number } | null {
+    const me = bot.entity.position;
+    const len = Math.hypot(ex, ez);
+    if (len < 1e-6) return null;
+    const ux = ex / len, uz = ez / len;
+    const fused = foes.filter((f) => f.name === 'creeper' && f.flat < CREEPER_FUSE_ESCAPE_RADIUS + 2 && creeperFuseActive(bot, f.ent));
+    const nearby = foes.filter((f) => f.flat < 4.5 && !fused.some((c) => c.id === f.id));
+    let best: { x: number; z: number } | null = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < 16; i++) {
+      const d = slotDir(i);
+      if (!this.movementSafe(bot, d.x, d.z, false, 1.4)) continue;
+      const alignment = (d.x * ux + d.z * uz) * 2.0;
+      const creeperPenalty = fused.reduce((sum, f) => {
+        const vx = f.pos.x - me.x, vz = f.pos.z - me.z;
+        const vlen = Math.hypot(vx, vz) || 1;
+        return sum + Math.max(0, (d.x * vx + d.z * vz) / vlen) * 3.0;
+      }, 0);
+      const foePenalty = nearby.reduce((sum, f) => {
+        const vx = f.pos.x - me.x, vz = f.pos.z - me.z;
+        const vlen = Math.hypot(vx, vz) || 1;
+        return sum + Math.max(0, (d.x * vx + d.z * vz) / vlen) * 0.8;
+      }, 0);
+      const score = alignment - creeperPenalty - foePenalty;
+      if (score > bestScore) { bestScore = score; best = d; }
+    }
+    return best;
+  }
+
   private driveContext(bot: Bot, t: CombatTuning, target: Foe, mode: 'crit' | 'kb' | 'sweep', now: number, foes: Foe[]): void {
     const shortMove = this.tacticalMove;
     if (shortMove) {
@@ -1742,20 +1831,41 @@ export class CombatSession {
       this.movementIntent = null;
       return;
     }
+    const me = bot.entity.position;
+    // 引爆中的苦力怕最高优先级直接冲刺拉开；退路彻底被堵且有盾时正面举盾硬扛爆炸
+    const fusedCreepers = this.swellingCreepers(bot, foes);
+    if (fusedCreepers.length > 0) {
+      let ex = 0, ez = 0;
+      for (const f of fusedCreepers) {
+        const w = 1 / Math.max(0.5, f.flat);
+        ex += (me.x - f.pos.x) * w;
+        ez += (me.z - f.pos.z) * w;
+      }
+      if (Math.hypot(ex, ez) < 1e-6) {
+        const f0 = fusedCreepers[0];
+        ex = -(f0.pos.z - me.z);
+        ez = f0.pos.x - me.x;
+      }
+      const escape = this.creeperEscapeHeading(bot, foes, ex, ez);
+      if (escape) {
+        this.lowerShield(bot);
+        void bot.lookAt(new Vec3(me.x + escape.x * 4, me.y + EYE, me.z + escape.z * 4), true).catch(() => undefined);
+        this.pressToward(bot, escape.x, escape.z, !bodyInWater(bot));
+        this.autoJump(bot, escape.x, escape.z);
+      } else {
+        this.stopMovement(bot);
+        this.aimAt(bot, fusedCreepers[0]);
+        if ((bot.inventory?.slots?.[45] as { name?: string } | null)?.name === 'shield') {
+          this.raiseShield(bot);
+        }
+      }
+      return;
+    }
+
     const I = this.ctxI;
     const D = this.ctxD;
     I.fill(0);
     D.fill(0);
-    const me = bot.entity.position;
-
-    // Lit creeper fuse: hard-separate first. Approaching interest must not win
-    // the blend while the blast timer is running inside safe radius.
-    const fusedClose = foes.find((f) => f.name === 'creeper' && f.flat < CREEPER_SAFE + 0.8
-      && creeperFuseActive(bot, f.ent));
-    if (fusedClose) {
-      const fx = me.x - fusedClose.pos.x, fz = me.z - fusedClose.pos.z;
-      write(I, fx, fz, 1.0, 1);
-    }
 
     // interest:亚格间距。贴着攻击距离上沿做比例控制,把目标的接近速度补进误差——
     // 它以 v 逼近,我就以 v 后退(spacing,单独值 1.8×)
@@ -1765,11 +1875,8 @@ export class CombatSession {
     const tv = (target.ent as unknown as { velocity?: { x: number; z: number } }).velocity;
     const closing = tv ? -((tv.x * tx + tv.z * tz) / tlen) * 20 : 0;
     const err = (target.reach - closing * SPACE_PREDICT_S) - ideal;
-    // Do not write approach interest into a lit creeper's blast bubble.
-    if (!fusedClose || target.id !== fusedClose.id || err < -0.10) {
-      if (err > 0.10) write(I, tx, tz, Math.min(1.0, 0.45 + err), 1);
-      else if (err < -0.10) write(I, -tx, -tz, Math.min(1.0, 0.45 - err), 1);
-    }
+    if (err > 0.10) write(I, tx, tz, Math.min(1.0, 0.45 + err), 1);
+    else if (err < -0.10) write(I, -tx, -tz, Math.min(1.0, 0.45 - err), 1);
 
     // interest:公转。两侧切向都写,怪少的那侧写得更强——绕着走把它们叠成一个扇区,
     // 同时能碰到你的嘴变少,横扫一刀吃到的反而多
@@ -1799,7 +1906,7 @@ export class CombatSession {
     }
     // danger:苦力怕圈(往「走过去仍在圈内且它看得见我」的方向写重危险;
     // 被方块挡住视线的方向不写——「绕到柱子后面」是图的自然结果,不是一个模式)
-    this.writeCreeperDanger(bot, D, foes, now);
+    this.writeCreeperDanger(bot, D, foes, target, now);
     // danger:地形硬 masking
     this.writeTerrainDanger(bot, D, now);
 
@@ -1817,31 +1924,43 @@ export class CombatSession {
       choice = decide(I, D, 0.25);
     }
     if (!choice || !this.movementSafe(bot, choice.x, choice.z)) { this.release(bot); return; }
-    this.pressToward(bot, choice.x, choice.z, choice.strength > 0.7 && mode === 'kb');
+    this.pressToward(bot, choice.x, choice.z, choice.strength > 0.7 && !this.shieldUp && (mode === 'kb' || target.reach > REACH_MAX + 0.6));
     this.autoJump(bot, choice.x, choice.z);
   }
 
-  /** 每 150ms 重算:16 条射线不该每 tick 都打 */
-  private writeCreeperDanger(bot: Bot, D: Map16, foes: Foe[], now: number): void {
-    if (now - this.ctxCreeperAt > 150) {
+  /** 每 150ms 重算(或在引爆状态/目标状态变化时即时重算):未引爆目标接近准备出刀时放行突进，拉开方向永不写 HARD 以免 16 槽全灭锁死 */
+  private writeCreeperDanger(bot: Bot, D: Map16, foes: Foe[], target: Foe, now: number): void {
+    const postSwingBackoff = target.name === 'creeper' && this.lastSwingTargetId === target.id && now - this.lastSwingAt < CREEPER_HIT_RECOVER_MS ? 1 : 0;
+    const swingReadySoon = target.name === 'creeper' && !postSwingBackoff && this.hybridWeapon === 'melee' && this.canSwing(now + 220) ? 1 : 0;
+    const fusedMask = foes.filter((f) => f.name === 'creeper' && creeperFuseActive(bot, f.ent)).map((f) => f.id).join(',');
+    const key = `${target.id}:${postSwingBackoff}:${swingReadySoon}:${fusedMask}`;
+    if (now - this.ctxCreeperAt > 150 || key !== this.ctxCreeperKey) {
       this.ctxCreeperAt = now;
+      this.ctxCreeperKey = key;
       this.ctxCreeper.fill(0);
       const me = bot.entity.position;
       for (const f of foes) {
         if (f.name !== 'creeper' || f.flat > 10) continue;
         const fused = creeperFuseActive(bot, f.ent);
+        if (!fused && f.id === target.id && this.hybridWeapon === 'melee' && swingReadySoon) {
+          continue;
+        }
+        const curDist = Math.hypot(me.x - f.pos.x, me.z - f.pos.z);
+        const postHitOnly = !fused && f.id === target.id && this.hybridWeapon === 'melee';
         const safe = fused ? CREEPER_SAFE + 1.4 : CREEPER_SAFE;
-        const weight = fused ? HARD : 3.0;
         for (let i = 0; i < 16; i++) {
           const d = slotDir(i);
           const px = me.x + d.x * 2.2, pz = me.z + d.z * 2.2;
-          if (Math.hypot(px - f.pos.x, pz - f.pos.z) > safe) continue;
-          // Lit fuse: always treat the approach sector as hard danger; do not
-          // require LOS (a pillar does not stop the blast timer).
+          const nextDist = Math.hypot(px - f.pos.x, pz - f.pos.z);
+          if (nextDist > safe) continue;
+          if (postHitOnly && nextDist >= curDist) continue;
           if (!fused) {
             const eye = new Vec3(px, me.y + EYE, pz);
             if (!hasLosFrom(bot, eye, f.ent as never)) continue;
           }
+          const weight = nextDist > curDist + 0.35
+            ? Math.max(0.2, (safe - nextDist) / safe)
+            : postHitOnly ? 1.2 : (fused ? HARD : 2.5);
           writeSlot(this.ctxCreeper, i, weight);
         }
       }
@@ -2118,6 +2237,7 @@ export class CombatSession {
     this.opts.ranged?.abort();
     if (this.pathing) {
       this.pathing = false;
+      this.pathTargetId = -1;
       dropOwnedGoal(bot, 'combat', '进食时先停下', this.opts.diag);
     }
     this.stopMovement(bot);
@@ -2176,17 +2296,17 @@ export class CombatSession {
    * 出手。前摇排进冷却窗口(prep,单独值 1.6×):横扫站定 100ms、跳劈起跳约 300ms,
    * 不是冷却好了再准备——提前 lead 毫秒进入前摇,冷却一满正好在暴击/横扫的姿态上。
    */
-  private tryOffense(target: Foe, mode: 'crit' | 'kb' | 'sweep', now: number): void {
+  private tryOffense(target: Foe, mode: 'crit' | 'kb' | 'sweep', now: number, hasSwellingCreeper = false): void {
     const bot = this.bot!;
     if (!this.meleeHandReady(bot, now)) {
       this.swingPhase = 'idle';
       bot.setControlState('jump', false);
       return;
     }
-    // Stop the swing pipeline while a creeper fuse is live inside safe range:
-    // another melee tick pulls the body into the blast instead of clearing it.
-    if (target.name === 'creeper' && target.flat < CREEPER_SAFE
-      && creeperFuseActive(bot, target.ent)) {
+    // Stop the swing pipeline while any creeper fuse is live inside escape range:
+    // jumping or settling to swing locks movement and pulls the body into the blast.
+    if (hasSwellingCreeper || (target.name === 'creeper' && target.flat < CREEPER_FUSE_ESCAPE_RADIUS
+      && creeperFuseActive(bot, target.ent))) {
       this.swingPhase = 'idle';
       bot.setControlState('jump', false);
       return;
@@ -2300,7 +2420,7 @@ export class CombatSession {
     this.retreatStartedAt = now;
     this.retreatDirection = null;
     this.swingPhase = 'idle';
-    if (this.pathing) { this.pathing = false; dropOwnedGoal(bot, 'combat', '转撤退', this.opts.diag); }
+    if (this.pathing) { this.pathing = false; this.pathTargetId = -1; dropOwnedGoal(bot, 'combat', '转撤退', this.opts.diag); }
     this.lowerShield(bot);
     const foes = this.scan(bot, this.opts.tuning(), RETREAT_CLEAR_DIST);
     let cx = 0, cz = 0;
@@ -2373,8 +2493,9 @@ export class CombatSession {
     // RETREAT_MAX_MS 到期只升级撤退策略，不单独触发转身还手。
     const noFight = this.noFightSet();
     const fightable = foes.filter((f) => f.visible && !noFight.has(f.name)).sort((a, b) => a.reach - b.reach);
-    if (this.retreatWhy !== 'no-fight' && fightable.length > 0) {
-      const threat = fightable[0];
+    const counterable = fightable.filter((f) => !(f.name === 'creeper' && creeperFuseActive(bot, f.ent)));
+    if (this.retreatWhy !== 'no-fight' && counterable.length > 0) {
+      const threat = counterable[0];
       // 刚挨过打且 1.5 秒净位移仍为零，说明“看似可走”的侧路也未让身体脱险。
       // 不再等第二、第三次命中才回身；低血时那往往已经是致命一击。
       const retreatAge = now - this.retreatStartedAt;
@@ -2496,11 +2617,12 @@ export class CombatSession {
       const d = slotDir(i);
       if (!this.movementSafe(bot, d.x, d.z, false, 2.1)) continue;
       const alignment = d.x * ux + d.z * uz;
-      // 退路可侧移，但不能为了绕墙主动穿过贴身的怪。
-      const nearby = foes.filter((f) => f.flat < 5);
+      // 退路可侧移，但不能为了绕墙主动穿过贴身的怪，苦力怕额外扩大避让半径。
+      const nearby = foes.filter((f) => f.name === 'creeper' ? f.flat < 7.5 : f.flat < 5);
       const foePenalty = nearby.reduce((sum, f) => {
         const vx = f.pos.x - p.x, vz = f.pos.z - p.z;
-        return sum + Math.max(0, (d.x * vx + d.z * vz) / (Math.hypot(vx, vz) || 1)) * 0.8;
+        const w = f.name === 'creeper' ? (creeperFuseActive(bot, f.ent) ? 2.4 : 1.4) : 0.8;
+        return sum + Math.max(0, (d.x * vx + d.z * vz) / (Math.hypot(vx, vz) || 1)) * w;
       }, 0);
       const continuity = previous ? 0.12 * (previous.x*d.x + previous.z*d.z) : 0;
       const score = alignment - foePenalty + continuity;
@@ -2699,6 +2821,7 @@ export class CombatSession {
       releaseBody(bot, `战斗收工(${reason})`, this.opts.diag, 'combat');
     }
     this.pathing = false;
+    this.pathTargetId = -1;
     this.busyLog.push({ from: this.startedAt, to: Date.now() });
     this.provoked.clear();
     this.provokedPlayers.clear();

@@ -6666,18 +6666,32 @@ export class MinecraftWorld implements World {
       }
       this.tryArrivalIdle();
     });
-    // 爆炸仅写 diag，不投递成文事件。
+    // 爆炸仅写 diag，不投递成文事件。兼容 1.21.9+ (`center`/`blockCount`) 与旧包体 (`x`/`y`/`z`/`affectedBlockOffsets`)。
     bot._client.on('explosion', (packet: {
-      x: number; y: number; z: number; radius: number; affectedBlockOffsets?: unknown[];
+      x?: number; y?: number; z?: number;
+      center?: { x?: number; y?: number; z?: number };
+      radius?: number;
+      affectedBlockOffsets?: unknown[];
+      blockCount?: number;
     }) => {
+      const ex = packet.center?.x ?? packet.x;
+      const ey = packet.center?.y ?? packet.y;
+      const ez = packet.center?.z ?? packet.z;
+      const hasCoords = typeof ex === 'number' && Number.isFinite(ex)
+        && typeof ey === 'number' && Number.isFinite(ey)
+        && typeof ez === 'number' && Number.isFinite(ez);
+      const radius = typeof packet.radius === 'number' && Number.isFinite(packet.radius) ? packet.radius : null;
       const at = bot.entity?.position;
-      const distance = at ? Math.hypot(at.x - packet.x, at.y - packet.y, at.z - packet.z) : null;
-      const affected = Array.isArray(packet.affectedBlockOffsets) ? packet.affectedBlockOffsets.length : null;
+      const distance = hasCoords && at ? Math.hypot(at.x - ex!, at.y - ey!, at.z - ez!) : null;
+      const affected = typeof packet.blockCount === 'number' && Number.isFinite(packet.blockCount)
+        ? packet.blockCount
+        : Array.isArray(packet.affectedBlockOffsets) ? packet.affectedBlockOffsets.length : null;
+      const coordText = hasCoords ? `${Math.round(ex!)}, ${Math.round(ey!)}, ${Math.round(ez!)}` : '未知';
       this.diag.write({
         lane: 'world', event: 'explosion',
-        msg: `爆炸:(${Math.round(packet.x)}, ${Math.round(packet.y)}, ${Math.round(packet.z)}) 半径 ${packet.radius.toFixed(1)}`
+        msg: `爆炸:(${coordText}) 半径 ${radius === null ? '未知' : radius.toFixed(1)}`
           + `,炸掉 ${affected === null ? '未知' : `${affected} 格`}${distance === null ? '' : `,离我 ${distance.toFixed(1)} 格`}`,
-        data: { x: packet.x, y: packet.y, z: packet.z, radius: packet.radius, affected, distance },
+        data: { x: hasCoords ? ex : null, y: hasCoords ? ey : null, z: hasCoords ? ez : null, radius, affected, distance },
       });
     });
     if (typeof bot.inventory?.on === 'function') {

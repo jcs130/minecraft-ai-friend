@@ -23,7 +23,7 @@ import {
   renderPolicyEnv,
 } from '../core/policy.ts';
 import { parseSteps } from '../core/skills.ts';
-import { activeMovementPosture, registerMovementPostureSync, withMovementPosture } from '../core/travel.ts';
+import { activeMovementPosture, dropOwnedGoal, registerMovementPostureSync, setOwnedGoal, withMovementPosture } from '../core/travel.ts';
 import { Reflexes, runSkill, type TaskReport } from '../core/executor.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -773,6 +773,20 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
       raycast.mockReturnValue(h.bot.blockAt(new Vec3(2, 65, 0)));
       vi.setSystemTime(Date.now() + 51);
       expect(exclusionCost(wardenCell)).toBe(0);
+
+      h.set(2, 65, 0, 'air');
+      raycast.mockReturnValue(null);
+      bot.entities[77]!.position = new Vec3(4.5, 64, 0.5);
+      vi.setSystemTime(Date.now() + 51);
+      expect(exclusionCost(wardenCell)).toBeGreaterThan(0);
+
+      // Combat and escape pathfinding must not be penalized away from their own target/escape goal
+      setOwnedGoal(bot, new pathfinderPkg.goals.GoalBlock(4, 64, 0), 'combat', '接近目标');
+      expect(exclusionCost(wardenCell)).toBe(0);
+      setOwnedGoal(bot, new pathfinderPkg.goals.GoalBlock(10, 64, 0), 'escape', '脱险');
+      expect(exclusionCost(wardenCell)).toBe(0);
+      dropOwnedGoal(bot, 'escape', 'test done');
+      expect(exclusionCost(wardenCell)).toBeGreaterThan(0);
 
       bot.entities[77]!.position = new Vec3(45.5, 64, 0.5);
       raycast.mockClear();

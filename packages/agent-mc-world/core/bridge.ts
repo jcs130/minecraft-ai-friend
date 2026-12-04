@@ -52,7 +52,7 @@ import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
 import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
-import { activeMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
+import { activeMovementPosture, goalOwnerOf, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
 import { groundedBoatHulls, overlapsBoatHull, type GroundedBoatHull } from './boat-entities.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
@@ -1367,6 +1367,8 @@ export class Bridge {
         let threats: Array<{ x: number; y: number; z: number; curD: number }> = [];
         const stepAvoidFn = ({ position }: { position?: { x: number; y: number; z: number } }): number => {
           if (!position || !bot.entity?.position || typeof bot.world?.raycast !== 'function') return 0;
+          const goalOwner = goalOwnerOf(bot)?.kind;
+          if (goalOwner === 'combat' || goalOwner === 'escape') return 0;
           const now = Date.now();
           if (now - cachedAt >= 50) {
             cachedAt = now;
