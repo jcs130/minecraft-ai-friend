@@ -343,3 +343,47 @@ it('retains unknown inventory separately from synchronized empty and preserves e
   expect(operationObservation({...sample(),inventory:operationInventory([],false)})?.inventory).toBeNull();
   expect(operationInventory([{name:'__proto__',count:2},{name:'__proto__',count:3},{name:'constructor',count:1}],true)).toEqual(JSON.parse('{"__proto__":5,"constructor":1}'));
 });
+it('hydrates recent counterexamples in one index read across restarts without reading 64 individual files',()=>{
+  const directory=dir(),book=new OperationExperienceBook(directory),args={steps:[{skill:'goto',at:[3,64,0]}]};
+  const row1=book.begin(scope,'run','r-1','mc_do',args,sample());
+  book.finish(scope,row1.id,{text:'',execution:{...completed,id:'t-1',phase:'blocked'}},sample(),5);
+  const row2=book.begin(scope,'run','r-2','mc_do',args,sample());
+  book.finish(scope,row2.id,{text:'',execution:{...completed,id:'t-2',phase:'blocked'}},sample(),5);
+  const current=book.begin(scope,'run','r-now','mc_do',args,sample());
+
+  // Remove individual files to prove restart counterexamples hydrate from recent-index.json alone.
+  const scopeDir=join(directory,'operations',operationScopeKey(scope));
+  expect(readdirSync(scopeDir)).toContain('recent-index.json');
+  rmSync(join(scopeDir,row1.id+'.json'));
+  rmSync(join(scopeDir,row2.id+'.json'));
+
+  const restarted=new OperationExperienceBook(directory);
+  const found=restarted.counterexamples(scope,current);
+  expect(found).toHaveLength(2);
+  expect(found.map(f=>f.id)).toEqual([row2.id,row1.id]);
+});
+it('bounds uncached legacy cold reads by hotReadBudgetMs without throwing or losing earlier matches',()=>{
+  const directory=dir(),writer=new OperationExperienceBook(directory),args={steps:[{skill:'goto',at:[3,64,0]}]};
+  for(let i=0;i<5;i++){
+    const row=writer.begin(scope,'run',`legacy-${i}`,'mc_do',args,sample());
+    writer.finish(scope,row.id,{text:'',execution:{...completed,id:`legacy-t-${i}`,phase:'blocked'}},sample(),2);
+  }
+  const current=writer.begin(scope,'run','legacy-now','mc_do',args,sample());
+  rmSync(join(directory,'operations',operationScopeKey(scope),'recent-index.json'));
+
+  let ticks=0;
+  const boundedBook=new OperationExperienceBook(directory,{hotReadBudgetMs:50,now:()=>{ticks+=25;return ticks;}});
+  const spy=vi.spyOn(boundedBook,'get');
+  const found=boundedBook.counterexamples(scope,current);
+  expect(found.length).toBeGreaterThanOrEqual(1);
+  expect(spy.mock.calls.length).toBeLessThan(5);
+});
+it('invalidates cached rows when another OperationExperienceBook updates recent-index.json',()=>{
+  const directory=dir(),bookA=new OperationExperienceBook(directory),bookB=new OperationExperienceBook(directory);
+  const row=bookA.begin(scope,'run','shared-1','mc_do',{skill:'flight'},sample());
+  expect(bookB.get(scope,row.id).dispatch).toBe('pending');
+  bookA.finish(scope,row.id,{text:'done',execution:completed},sample(4),3);
+  const updated=bookB.get(scope,row.id);
+  expect(updated.dispatch).toBe('returned');
+  expect(updated.execution?.phase).toBe('completed');
+});

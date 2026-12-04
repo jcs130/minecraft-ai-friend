@@ -1,6 +1,6 @@
 /** Game-only operational evidence. No inference, scheduler or automatic skill activation. */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExecutionReceipt, ToolOutcome } from '../src/contracts/host.ts';
 import type { GameMemoryScope, GameMemoryContext } from './game-memory.ts';
@@ -167,12 +167,83 @@ function normalizedDecision(v: OperationDecision): OperationDecision {
     ...(v.policy ? {policy:normalizePolicyEvidence(v.policy)} : {}) };
 }
 
+export type OperationExperienceBookOptions = {
+  hotReadBudgetMs?: number;
+  now?: () => number;
+};
+
+const RECENT_INDEX_LIMIT = 64;
+const ROW_CACHE_LIMIT = 256;
+const DEFAULT_HOT_READ_BUDGET_MS = 100;
+
 /** One immutable identity per run/request; rows update atomically. A bounded recent index never deletes evidence files. */
 export class OperationExperienceBook {
-  constructor(private readonly directory: string) {}
+  private readonly hotReadBudgetMs: number;
+  private readonly now: () => number;
+  private readonly rowCache = new Map<string, OperationExperience>();
+  private readonly recentIdsCache = new Map<string, { sig: string; ids: string[] }>();
+  private readonly recentIndexSig = new Map<string, string>();
+
+  constructor(private readonly directory: string, options: OperationExperienceBookOptions = {}) {
+    this.hotReadBudgetMs = typeof options.hotReadBudgetMs === 'number' && options.hotReadBudgetMs > 0
+      ? options.hotReadBudgetMs : DEFAULT_HOT_READ_BUDGET_MS;
+    this.now = options.now ?? (() => performance.now());
+  }
   private folder(scope: GameMemoryScope) {
     for (const v of [scope.realm,scope.account,scope.agent]) bounded(v,'scope',500);
     return join(this.directory, 'operations', operationScopeKey(scope));
+  }
+  private cacheRow(scopeKey: string, row: OperationExperience): void {
+    const key = `${scopeKey}:${row.id}`;
+    if (this.rowCache.has(key)) this.rowCache.delete(key);
+    this.rowCache.set(key, structuredClone(row));
+    if (this.rowCache.size > ROW_CACHE_LIMIT) {
+      const oldest = this.rowCache.keys().next().value;
+      if (oldest !== undefined) this.rowCache.delete(oldest);
+    }
+  }
+  private statSig(file: string): string | null {
+    try {
+      const st = statSync(file);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+  }
+  private hydrateRecentIndex(scope: GameMemoryScope): void {
+    const scopeKey = operationScopeKey(scope);
+    const indexFile = join(this.folder(scope), 'recent-index.json');
+    const sig = this.statSig(indexFile);
+    if (!sig || this.recentIndexSig.get(scopeKey) === sig) return;
+    try {
+      const parsed = JSON.parse(readFileSync(indexFile, 'utf8')) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const row = item as OperationExperience;
+          if (row && typeof row === 'object' && row.schema === 'agent-mc-experience/v1'
+            && typeof row.id === 'string' && row.scopeKey === scopeKey) {
+            this.cacheRow(scopeKey, row);
+          }
+        }
+      }
+      this.recentIndexSig.set(scopeKey, sig);
+    } catch {
+      /* Companion cache may be mid-rotation or corrupt; authoritative per-id files remain intact. */
+    }
+  }
+  private readRecentIndex(indexFile: string, scopeKey: string): OperationExperience[] {
+    try {
+      if (!existsSync(indexFile)) return [];
+      const parsed = JSON.parse(readFileSync(indexFile, 'utf8')) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is OperationExperience =>
+        Boolean(item && typeof item === 'object'
+          && (item as OperationExperience).schema === 'agent-mc-experience/v1'
+          && typeof (item as OperationExperience).id === 'string'
+          && (item as OperationExperience).scopeKey === scopeKey));
+    } catch {
+      return [];
+    }
   }
   private write(file: string, value: unknown) {
     const bytes = JSON.stringify(value);
@@ -184,36 +255,71 @@ export class OperationExperienceBook {
   private save(scope: GameMemoryScope, row: OperationExperience, fresh = false) {
     const dir = this.folder(scope); mkdirSync(dir,{recursive:true});
     this.write(join(dir,row.id+'.json'),row);
+    this.cacheRow(row.scopeKey, row);
     if (fresh) {
       const path = join(dir,'recent.json');
       const ids: string[] = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : [];
-      this.write(path,[...ids.filter(id=>id!==row.id),row.id].slice(-1024));
+      const nextIds = [...ids.filter(id=>id!==row.id),row.id].slice(-1024);
+      this.write(path, nextIds);
+      const sig = this.statSig(path);
+      if (sig) this.recentIdsCache.set(row.scopeKey, { sig, ids: nextIds });
+    }
+    const indexPath = join(dir, 'recent-index.json');
+    const existing = this.readRecentIndex(indexPath, row.scopeKey);
+    const hasRow = existing.some(r => r.id === row.id);
+    if (fresh || hasRow) {
+      const nextIndex = fresh
+        ? [...existing.filter(r => r.id !== row.id), row].slice(-RECENT_INDEX_LIMIT)
+        : existing.map(r => (r.id === row.id ? row : r));
+      try {
+        this.write(indexPath, nextIndex);
+        const sig = this.statSig(indexPath);
+        if (sig) this.recentIndexSig.set(row.scopeKey, sig);
+      } catch {
+        /* Keep companion index best-effort; never fail an authoritative evidence save if 64 rows exceed 256 KB. */
+      }
     }
     return structuredClone(row);
   }
   get(scope: GameMemoryScope, id: string): OperationExperience {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid experience ID');
+    const scopeKey = operationScopeKey(scope);
+    this.hydrateRecentIndex(scope);
+    const cached = this.rowCache.get(`${scopeKey}:${id}`);
+    if (cached) return structuredClone(cached);
     const file = join(this.folder(scope),id+'.json');
     if (!existsSync(file)) throw new Error('Experience not found in this game scope');
     const row = JSON.parse(readFileSync(file,'utf8')) as OperationExperience;
-    if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== operationScopeKey(scope)) throw new Error('Experience identity mismatch');
-    return row;
+    if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== scopeKey) throw new Error('Experience identity mismatch');
+    this.cacheRow(scopeKey, row);
+    return structuredClone(row);
   }
   private recentIds(scope:GameMemoryScope):string[]{
+    const scopeKey = operationScopeKey(scope);
     const file = join(this.folder(scope),'recent.json');
-    return existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : [];
+    const sig = this.statSig(file);
+    if (!sig) return [];
+    const cached = this.recentIdsCache.get(scopeKey);
+    if (cached && cached.sig === sig) return [...cached.ids];
+    const ids = JSON.parse(readFileSync(file,'utf8')) as string[];
+    this.recentIdsCache.set(scopeKey, { sig, ids });
+    return [...ids];
   }
   /** Small, factual counterexamples for the same action in a comparable scene.
    * Not a policy veto, inferred lesson, reward, or permanent context. */
   counterexamples(scope: GameMemoryScope, current: OperationExperience) {
     const before = current.before;
-    if (current.scopeKey !== operationScopeKey(scope) || !current.actionHash || !before?.dimension || !before.position || !before.inventory
+    const scopeKey = operationScopeKey(scope);
+    if (current.scopeKey !== scopeKey || !current.actionHash || !before?.dimension || !before.position || !before.inventory
       || before.health === null || before.food === null) return [];
     if (current.execution?.terminal && current.execution.phase === 'completed' && current.after) return [];
+    this.hydrateRecentIndex(scope);
+    const startedAt = this.now();
     const found = [], physical = new Set<string>();
     // Keep hot-path work bounded independently of the durable evidence archive.
     for (const id of this.recentIds(scope).slice(-64).reverse()) {
       if (id === current.id) continue;
+      if (!this.rowCache.has(`${scopeKey}:${id}`) && this.now() - startedAt >= this.hotReadBudgetMs) break;
       const row = this.get(scope, id), prior = row.before, e = row.execution;
       if (row.kind !== 'operation' || row.actionHash !== current.actionHash || !prior?.position
         || prior.dimension !== before.dimension || !prior.inventory || prior.health === null || prior.food === null
