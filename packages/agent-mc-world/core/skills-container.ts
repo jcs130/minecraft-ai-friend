@@ -21,7 +21,7 @@ import { AIR_NAMES, LIQUIDS, blockAtCell, cellKeyOf, cellText, dimensionOf, feet
 import { droppedStackOf, type ItemStack } from './terrain.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { CONTAINER_FIND, FURNACE_KINDS, matchItemName, matchMaterialName, qualifiedItemKey } from './chests.ts';
-import { dropGoal, gotoGoal, reachCell } from './travel.ts';
+import { assertBlockVisibleForInteraction, dropGoal, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarget } from './item-pick.ts';
 import {
@@ -1162,6 +1162,7 @@ export async function takeFromFurnace(
   ctx: SkillContext,
 ): Promise<string> {
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) 的${zhName(block.name)}`;
+  assertBlockVisibleForInteraction(bot, cell, `打开${zhName(block.name)}`);
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   await show.openGap();
   let furnace: Awaited<ReturnType<Bot['openFurnace']>>;
@@ -1260,6 +1261,7 @@ export async function takeFromChestAt(
   ctx: SkillContext,
 ): Promise<string> {
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) 的${zhName(block.name)}`;
+  assertBlockVisibleForInteraction(bot, cell, `打开${zhName(block.name)}`);
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   await show.openGap();
   let chest: Awaited<ReturnType<Bot['openContainer']>>;
@@ -1785,6 +1787,7 @@ export async function skillSmelt(
   }
   // 用的是哪一座、包里还剩几个,由工作站那一步自己报;自备的不是路上的耗材
   const station = `${at.note};`;
+  assertBlockVisibleForInteraction(bot, at, `打开${zhName(at.name)}`);
   const atLog = { x: at.x, y: at.y, z: at.z, name: at.name };
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   await show.openGap();
@@ -2217,6 +2220,7 @@ export const BREW_STATION: Station = {
 async function openBrewingStand(
   bot: Bot, ctx: SkillContext, block: NonNullable<ReturnType<Bot['blockAt']>>,
 ): Promise<GenericWindow> {
+  assertBlockVisibleForInteraction(bot, block.position, '打开酿造台');
   const win = await openWindowGuarded(
     bot, ctx,
     () => (bot as unknown as { openBlock(b: unknown): Promise<GenericWindow> }).openBlock(block),

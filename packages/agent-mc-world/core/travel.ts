@@ -12,6 +12,7 @@ import {
   Aborted, SkillBlocked, checkAbort, sleep, type BodyInputContext, type RouteProbe, type SkillContext, type TargetDiag,
 } from './skill-context.ts';
 import { DIRECTION_ZH, WATER_BLOCKS, bearing, bodyInWater, headInWater } from './terrain.ts';
+import { firstBlockingBlock, observedBlock } from './perception-sight.ts';
 import { cellText, dimensionOf, feetOf } from './cell-facts.ts';
 import { MinecraftLog } from './log.ts';
 import { zhEntity, zhName } from './names.ts';
@@ -1517,12 +1518,57 @@ export class GoalWithinBlockReach extends goals.GoalNear {
   }
 }
 
-/** 走到够得着那一格的地方。原生交互仍负责手持物、目标和效果核验。 */
+export function canObserveCellFromFeet(
+  bot: Bot,
+  feet: { x: number; y: number; z: number },
+  target: Cell,
+): boolean {
+  const probeBot = {
+    blockAt: bot.blockAt?.bind(bot),
+    entity: {
+      position: new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5),
+      eyeHeight: (bot.entity as { eyeHeight?: number } | undefined)?.eyeHeight ?? 1.62,
+    },
+    canSeeBlock: () => false,
+  };
+  return observedBlock(probeBot, target);
+}
+
+/** 从寻路网格节点校验三维距离与真实视线，防止隔泥土/隔墙判定“已到达可交互”。 */
+export class GoalVisibleBlockReach extends GoalWithinBlockReach {
+  private readonly bot: Bot;
+  private readonly target: Cell;
+
+  constructor(bot: Bot, target: Cell, reach = PLACE_REACH) {
+    super(target.x, target.y, target.z, reach);
+    this.bot = bot;
+    this.target = target;
+  }
+
+  override isEnd(node: Parameters<InstanceType<typeof goals.GoalNear>['isEnd']>[0]): boolean {
+    return super.isEnd(node) && canObserveCellFromFeet(this.bot, node, this.target);
+  }
+}
+
+/** 交互方块（开熔炉/开箱子/工作台/右键方块）前的视线校验：隔着实心块直接拦截并指出遮挡物。 */
+export function assertBlockVisibleForInteraction(bot: Bot, c: Cell, actionLabel = '交互'): void {
+  if (observedBlock(bot, c)) return;
+  const blocker = firstBlockingBlock(bot, c);
+  const block = bot.blockAt?.(new Vec3(c.x, c.y, c.z));
+  const what = block ? zhName(block.name) : '目标格';
+  const detail = blocker
+    ? `${cellText(c)} 的${what}被 (${blocker.cell.x}, ${blocker.cell.y}, ${blocker.cell.z}) 的${zhName(blocker.name)}挡住视线，不能隔墙${actionLabel}；请走过去或挖开遮挡格`
+    : `${cellText(c)} 的${what}当前视线受阻或所在区块未加载，不能隔墙${actionLabel}；请先走到看得到该方块的位置`;
+  throw new SkillBlocked(detail, [], 'local', 'target-not-visible');
+}
+
+/** 走到够得着且看得见那一格的地方。原生交互仍负责手持物、目标和效果核验。 */
 export async function reachCell(bot: Bot, c: Cell, ctx: SkillContext): Promise<void> {
   checkAbort(ctx);
   const me = bot.entity.position;
   const d = Math.hypot(me.x - (c.x + 0.5), me.y - (c.y + 0.5), me.z - (c.z + 0.5));
-  if (d <= PLACE_REACH) return;
-  await gotoGoal(bot, new GoalWithinBlockReach(c.x, c.y, c.z, PLACE_REACH), ctx);
+  if (d <= PLACE_REACH && observedBlock(bot, c)) return;
+  await gotoGoal(bot, new GoalVisibleBlockReach(bot, c, PLACE_REACH), ctx);
   checkAbort(ctx);
+  assertBlockVisibleForInteraction(bot, c);
 }

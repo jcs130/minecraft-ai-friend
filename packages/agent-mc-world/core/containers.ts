@@ -7,7 +7,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { type Cell } from './geometry.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { reachCell } from './travel.ts';
+import { assertBlockVisibleForInteraction, reachCell } from './travel.ts';
 import { blockAtCell, cellText, dimensionOf } from './cell-facts.ts';
 import { zhName } from './names.ts';
 import { moveExactSlot, playerInvIn, type InvPred } from './inventory.ts';
@@ -57,6 +57,7 @@ export async function openStationWindow(
   if (!blockNames.includes(block.name)) {
     throw new SkillBlocked(`${cellText(cell)} 那一格是${zhName(block.name)},不是${zhStation}`);
   }
+  assertBlockVisibleForInteraction(bot, cell, `打开${zhStation}`);
   const open = () => (bot as unknown as { openBlock(b: unknown): Promise<StationWindow> }).openBlock(block);
   const expectedType = blockNames.some((name) => name.endsWith('anvil')) ? 'anvil' : 'grindstone';
   const matches = (win: StationWindow) => String(win.type).replace(/^minecraft:/, '') === expectedType;
@@ -630,6 +631,7 @@ export async function openNearbyContainer(
 export function openContainerBlock(
   bot: Bot, block: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext,
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  assertBlockVisibleForInteraction(bot, block.position, '打开容器');
   if (hasScopedStorageWindows(bot)) return openStorageWindow(bot, block, ctx);
   return openWindowGuarded(bot, ctx, () => bot.openContainer(block));
 }

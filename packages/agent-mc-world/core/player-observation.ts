@@ -5,9 +5,10 @@ import { itemCustomName } from './item-display.ts';
 
 export const PLAYER_OBSERVATION_LIMITS = {
   enterRange: 16, exitRange: 24, closeRange: 4, closeExitRange: 6, gestureRange: 6, movementRange: 8,
-  movementDistance: 4, movementNoticeMs: 12_000,
-  gesturePairMs: 1_800, gestureNoticeMs: 15_000,
-  facingAngleDegrees: 20, facingStableMs: 1_000, facingNoticeMs: 15_000,
+  movementDistance: 4, movementNoticeMs: 30_000,
+  occlusionResurfaceMs: 12_000, approachNoticeMs: 45_000,
+  gesturePairMs: 1_800, gestureNoticeMs: 25_000,
+  facingAngleDegrees: 20, facingStableMs: 1_000, facingNoticeMs: 35_000,
 } as const;
 
 export interface PlayerObservation {
@@ -28,8 +29,11 @@ export interface PlayerObservation {
 interface PlayerState {
   name: string;
   visible: boolean;
+  hiddenSinceMs: number | null;
   close: boolean;
+  closeAnnounced: boolean;
   lastNoticeAtMs: number;
+  lastApproachNoticeAtMs: number;
   lastPosition: { x: number; y: number; z: number };
   movementDistance: number;
   facingSinceMs: number | null;
@@ -105,8 +109,11 @@ export class PlayerObservations {
         playerName: entity.username!, entityId: id, visible, close,
         distance: visible ? Math.round(distance * 10) / 10 : null,
         direction: bearing(position.x - bot.entity.position.x, position.z - bot.entity.position.z) });
-      const state: PlayerState = previous ?? { name: entity.username, visible, close,
-        lastNoticeAtMs: nowMs, lastPosition: position, movementDistance: 0,
+      const state: PlayerState = previous ?? { name: entity.username, visible,
+        hiddenSinceMs: visible ? null : nowMs,
+        close, closeAnnounced: close,
+        lastNoticeAtMs: nowMs, lastApproachNoticeAtMs: nowMs,
+        lastPosition: position, movementDistance: 0,
         facingSinceMs: null, facingAnnounced: false, lastFacingNoticeAtMs: null };
       if (!previous) {
         out.push(fact('appearance'));
@@ -116,9 +123,22 @@ export class PlayerObservations {
           state.movementDistance += Math.hypot(position.x - state.lastPosition.x,
             position.y - state.lastPosition.y, position.z - state.lastPosition.z);
         } else state.movementDistance = 0;
-        if ((!state.visible && visible) || (!state.close && close)) {
+        let resurfaced = false;
+        if (!visible) {
+          state.hiddenSinceMs ??= nowMs;
+        } else {
+          resurfaced = !state.visible && state.hiddenSinceMs !== null
+            && nowMs - state.hiddenSinceMs >= limits.occlusionResurfaceMs;
+          state.hiddenSinceMs = null;
+        }
+        const closedIn = visible && !state.close && close;
+        const canApproach = (resurfaced && nowMs - state.lastApproachNoticeAtMs >= limits.approachNoticeMs)
+          || (closedIn && (!state.closeAnnounced || nowMs - state.lastApproachNoticeAtMs >= limits.approachNoticeMs));
+        if (canApproach) {
           out.push(fact('approach'));
           state.lastNoticeAtMs = nowMs;
+          state.lastApproachNoticeAtMs = nowMs;
+          if (close) state.closeAnnounced = true;
           state.movementDistance = 0;
         } else if (visible && distance <= limits.movementRange
           && nowMs - state.lastNoticeAtMs >= limits.movementNoticeMs

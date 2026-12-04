@@ -36,7 +36,7 @@ import {
 import { SEED_CROP, noteTilled, noteWork } from './placed-ledger.ts';
 import { isBabyPiglin } from './piglin.ts';
 import { DIRECTION_ZH, bearing, canSeeEntity, droppedStackOf } from './terrain.ts';
-import { findEntity, gotoGoal, reachCell } from './travel.ts';
+import { assertBlockVisibleForInteraction, findEntity, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
 import { renderScreen, serverScreen } from './server-screens.ts';
 import { skillTrade } from './skills-gather.ts';
@@ -1285,6 +1285,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     if (held && isBoat(held)) return await useBoat(bot, cell, held, label, activateItem);
     // 矿车须对已观察铁轨使用，并核验包里数量减少与新生成矿车实体 ID。
     if (held && MINECART_ITEMS.has(held)) {
+      assertBlockVisibleForInteraction(bot, cell, `对${zhName(target.name)}放矿车`);
       return await useMinecart(bot, cell, target.name, held, label, () => activateBlock(target));
     }
     const blockedNow = farmingUseBlockedFact(bot, held, cell, target.name, ctx, call.face, call.text !== undefined);
@@ -1302,10 +1303,14 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       );
     }
     // 写牌子先走独立牌面验收，不进入通用效果表的表外记录。
-    if (call.text !== undefined) return await writeSign(bot, cell, target, call.text, call.back === true,
-      () => activateBlock(target), ctx);
+    if (call.text !== undefined) {
+      assertBlockVisibleForInteraction(bot, cell, `写${zhName(target.name)}`);
+      return await writeSign(bot, cell, target, call.text, call.back === true,
+        () => activateBlock(target), ctx);
+    }
     // 空手右键告示牌打开 open_sign_editor；它不是窗口包，rememberWindow 无法观察。
     if (!held && SIGN_RE.test(target.name)) {
+      assertBlockVisibleForInteraction(bot, cell, `右键${zhName(target.name)}`);
       await activateBlock(target);
       await sleep(USE_SETTLE_MS);
       checkAbort(ctx);
@@ -1379,6 +1384,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     const beforeWindow = bot.currentWindow;
     const beforeDimension = dimensionOf(bot);
     const interactionStartedAt = Date.now();
+    assertBlockVisibleForInteraction(bot, cell, `右键${zhName(target.name)}`);
     await activateBlock(target, call.face ? faceVector(call.face) : undefined);
     const keepWindow = (call.times ?? 1) === 1 && consumesOpenWindow(nextStep);
     if (keepWindow && bot.currentWindow !== beforeWindow && storageWindow(bot.currentWindow)) {

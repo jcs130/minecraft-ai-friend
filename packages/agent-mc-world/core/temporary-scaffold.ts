@@ -405,6 +405,29 @@ export function closeTemporaryScaffold(scope: TemporaryScaffoldScope): void {
   trackers.get(scope.bot)?.scopes.delete(scope);
 }
 
+/** Any confirmed in-memory or persisted temporary scaffold cell at `at`. */
+export function isAnyTemporaryScaffoldCell(
+  bot: Bot,
+  at: { x: number; y: number; z: number },
+  ctx?: Pick<SkillContext, 'scaffolds'>,
+): boolean {
+  if (isTemporaryScaffoldCell(bot, at)) return true;
+  const scope = persistedScope(bot);
+  return Boolean(scope && ctx?.scaffolds?.at(scope, at.x, at.y, at.z));
+}
+
+const FACILITY_SUPPORT_BLOCKS = new Set([
+  'crafting_table', 'furnace', 'blast_furnace', 'smoker', 'anvil', 'chipped_anvil', 'damaged_anvil',
+  'brewing_stand', 'enchanting_table', 'smithing_table', 'stonecutter', 'grindstone', 'loom',
+  'cartography_table', 'lectern', 'campfire', 'soul_campfire', 'composter', 'cauldron', 'beacon',
+  'jukebox', 'note_block',
+]);
+
+function isSupportedFacility(name: string): boolean {
+  return isStorageBlock(name) || isSpawnAnchorBlock(name) || FACILITY_SUPPORT_BLOCKS.has(name)
+    || name.endsWith('_bed') || name.endsWith('_shulker_box');
+}
+
 function structuralSafetyReason(
   bot: Bot,
   at: { x: number; y: number; z: number },
@@ -420,7 +443,12 @@ function structuralSafetyReason(
     if (LIQUIDS.has(neighbour.name) || neighbour.getProperties().waterlogged === true) {
       return '相邻仍有液体，清理可能放出水或岩浆';
     }
-    if (dy === 1 && !AIR.has(neighbour.name)) return '上方仍有承重方块或依附物';
+    if (dy === 1 && !AIR.has(neighbour.name)) {
+      if (isSupportedFacility(neighbour.name)) {
+        return `上方承托着${zhName(neighbour.name)}，不能拆底造成悬空，请先移走或回收该设施`;
+      }
+      return '上方仍有承重方块或依附物';
+    }
     if (dy === 0 && sideAttached(neighbour, direction, back)) return '侧面仍有梯子或其他依附结构';
     if (dy === -1 && ceilingAttached(neighbour)) return '下方仍有悬挂依附结构';
   }

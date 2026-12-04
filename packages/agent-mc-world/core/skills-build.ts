@@ -15,9 +15,9 @@ import {
 } from './cell-facts.ts';
 import {
   Upkeep, buildSpots, ensureHolding, footprintOf, footprintScene, gotoPlaceable, hitboxBlocks,
-  jumpPlaceBelow, matchPlacedMaterialName, materialCollides, occupantOf, occupantText,
-  occupiedByMe, permitPlacement, placeIntoCell, siteAtCellAnywhere, stationNotes,
-  singlePlaceScene, placementReadback, stepOffCell, type BuildSpot,
+  isGroundedFacilityBlock, isGroundedStationSupport, jumpPlaceBelow, matchPlacedMaterialName,
+  materialCollides, occupantOf, occupantText, occupiedByMe, permitPlacement, placeIntoCell,
+  siteAtCellAnywhere, stationNotes, singlePlaceScene, placementReadback, stepOffCell, type BuildSpot,
 } from './placement.ts';
 import { breakPermissionNote, digBlock, goals, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
 import { isStorageBlock } from './storage-removal.ts';
@@ -290,12 +290,13 @@ function isAutoClearableBuildCell(
 }
 
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
-  approaches = new PlacementApproaches()): Promise<string> {
+  approaches = new PlacementApproaches(), options?: { inBlueprint?: boolean }): Promise<string> {
   const stillInScope = captureTemporaryScaffoldScope(bot);
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
   const verticalAccess = ['ladder', 'scaffolding'].includes(call.material.replace(/^minecraft:/u, ''));
-  const permitsJumpPlacement = !verticalAccess && (!guidance || (guidance.lookYaw === undefined
+  const requiresGroundSupport = !options?.inBlueprint && !call.temporary && isGroundedFacilityBlock(call.material);
+  const permitsJumpPlacement = !verticalAccess && !requiresGroundSupport && (!guidance || (guidance.lookYaw === undefined
     && guidance.preferredFaces?.includes('up') === true));
   const cells = spots.map((s) => s.cell);
   const shape = 'on' in call ? undefined : call.shape;
@@ -407,13 +408,26 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     }
     const me = bot.entity.position;
     let feet = feetOf(bot);
-    // 边界:贴得住的那些格才放得上。指名了面就只认那一面的参照方块,没指名就看六个面里有没有实心的
+    // 边界:贴得住的那些格才放得上。指名了面就只认那一面的参照方块,没指名就看六个面里有没有实心的;
+    // 非蓝图落地工作站/箱子未指名面时，必须正下方有非临时实心支撑面，不挂侧面悬空也不借临时垫脚。
+    const groundUnsupported = new Map<string, string>();
     const frontier = [...remaining.values()]
-      .filter((s) => (guidance?.preferredFaces
-        ? orderedPlacementFaces(guidance, s.face ?? undefined).some(face => refAt(bot, refCellOf(s.cell, face)))
-        : s.face !== null
-        ? refAt(bot, refCellOf(s.cell, s.face))
-        : NEIGHBORS6.some(([dx, dy, dz]) => refAt(bot, { x: s.cell.x + dx, y: s.cell.y + dy, z: s.cell.z + dz }))))
+      .filter((s) => {
+        if (requiresGroundSupport && s.face === null) {
+          const below = blockAtCell(bot, { x: s.cell.x, y: s.cell.y - 1, z: s.cell.z });
+          if (!isGroundedStationSupport(bot, below, ctx)) {
+            groundUnsupported.set(cellKeyOf(s.cell),
+              `${cellText(s.cell)} 下方是${below ? (below.boundingBox === 'block' ? `临时垫脚 ${zhName(below.name)}` : zhName(below.name)) : '未加载区块'}，不能把${label}悬空或放到临时支撑上；请先选稳定的永久实心地面`);
+            return false;
+          }
+          return true;
+        }
+        return guidance?.preferredFaces
+          ? orderedPlacementFaces(guidance, s.face ?? undefined).some(face => refAt(bot, refCellOf(s.cell, face)))
+          : s.face !== null
+          ? refAt(bot, refCellOf(s.cell, s.face))
+          : NEIGHBORS6.some(([dx, dy, dz]) => refAt(bot, { x: s.cell.x + dx, y: s.cell.y + dy, z: s.cell.z + dz }));
+      })
       // 自下而上,同层里近的先。按三维距离排会把几何层的顺序冲掉:同一柱先放上高处那格,
       // 低处那格就成了「贴着上面那格的下面吊着盖」,够不着的高处还要逼寻路垫脚
       // (0824 场 72 个跨层 build 段里 50 个先高后低)。
@@ -421,6 +435,12 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         || Math.hypot(a.cell.x + 0.5 - me.x, a.cell.z + 0.5 - me.z)
         - Math.hypot(b.cell.x + 0.5 - me.x, b.cell.z + 0.5 - me.z));
     if (frontier.length === 0) {
+      if (groundUnsupported.size > 0) {
+        for (const [k, reason] of groundUnsupported) deferredPlacements.set(k, reason);
+        halt = [...groundUnsupported.values()].slice(0, 2).join('；');
+        haltCode = 'placement-retry-cached';
+        break;
+      }
       // 六个面都贴不住时,还得说出占着那一格的是自己的脑袋——不然读起来像世界的问题
       const head = [...remaining.values()]
         .every((s) => s.cell.x === feet.x && s.cell.z === feet.z && s.cell.y === feet.y + 1);
@@ -534,7 +554,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       const temporaryProof = call.temporary ? prepareTemporaryScaffoldPlacement(bot, blockAtCell(bot, c)) : null;
       try {
         deferredPlacements.delete(key);
-        landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? undefined,
+        landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? (requiresGroundSupport ? 'up' : undefined),
           error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key), call.state);
         const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
         if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
@@ -981,7 +1001,7 @@ export async function runBlueprintStep(
     await skillBuild(bot, stepToBuildCall(step, anchor), {
       ...innerCtx,
       partial: (why) => { gap = why; },
-    }, approaches);
+    }, approaches, { inBlueprint: true });
     if (gap !== null) return gap;
     const postUse = step.method.postUse;
     for (const pos of stepWorldCells(step, anchor)) {
@@ -1015,7 +1035,7 @@ export async function runBlueprintStep(
           skill: 'build',
           material: step.method.baseItem[0],
           anchors: [[...pos]],
-        }, innerCtx, approaches);
+        }, innerCtx, approaches, { inBlueprint: true });
       }
     }
     const target: PositionXYZ = step.method.target === 'below'
