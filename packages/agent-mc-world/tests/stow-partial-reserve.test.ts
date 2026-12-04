@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { Vec3 } from 'vec3';
+import { fixtureTerrain } from './fixture-terrain.ts';
 import { expect, it } from 'vitest';
 import { skillStow } from '../core/skills-container.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
@@ -30,7 +31,7 @@ function rig(capacity = 44) {
   const bot: any = Object.assign(new EventEmitter(), { registry, version: '1.21.1', _client: client,
     QUICK_BAR_START: 36, supportFeature: (name: string) => registry.supportFeature(name),
     entity: { id: 1, position: new Vec3(0, 64, 0) }, game: { dimension: 'overworld' },
-    blockAt: (at: Vec3) => ({ name: 'chest', position: at, getProperties: () => ({ type: 'single' }) }),
+    blockAt: fixtureTerrain(registry, [[new Vec3(1, 64, 0), 'chest'], [new Vec3(2, 64, 0), 'chest']]),
     findBlocks: () => [new Vec3(1, 64, 0), new Vec3(2, 64, 0)],
   });
   mf('mineflayer/lib/plugins/inventory.js')(bot, { hideErrors: true });

@@ -64,7 +64,7 @@ it('does not retry every workstation or poison their route cache for one unchang
   await attempt;
   // The station itself was not disproved. After repairing inventory, its
   // already-reachable location remains usable without a two-minute blacklist.
-  h.bot.entity.position = positions[0].offset(0, 0, -1);
+  h.bot.entity.position = positions[0].offset(-1, 0, 0);
   h.bot.inventory.slots[9] = null as never;
   const next = ensureStation(h.bot, CRAFTING_STATION, { aborted: () => false } as never);
   await vi.advanceTimersByTimeAsync(500);
