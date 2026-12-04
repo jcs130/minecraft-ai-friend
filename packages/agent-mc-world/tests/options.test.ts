@@ -106,14 +106,17 @@ describe('outcome-oriented capability discovery', () => {
     expect(s.context.bodyTask).toBe('沿道路到河岸');
   });
 
-  it('surfaces actual boat stock and visible vehicles without inventing a horse driving implementation', () => {
-    const s = minecraftOptionsFromSnapshot(snapshot({ inventory: [{ name: 'oak_boat', count: 1 }], inWater: true, oxygen: 11,
-      entities: [{ name: 'horse', visible: true, distance: 3 }, { name: 'boat', visible: false, distance: 2 }] as WorldSnapshot['entities'] }), foods, state);
+  it('surfaces actual boat stock, mounts, and animal husbandry capabilities cleanly', () => {
+    const s = minecraftOptionsFromSnapshot(snapshot({ inventory: [{ name: 'oak_boat', count: 1 }, { name: 'saddle', count: 1 }], inWater: true, oxygen: 11,
+      entities: [{ name: 'horse', visible: true, distance: 3 }, { name: 'wolf', visible: true, distance: 4 }, { name: 'boat', visible: false, distance: 2 }] as WorldSnapshot['entities'] }), foods, state);
     expect(s.context.carriedBoats).toBe(1);
     const boats = s.options.find(o => o.id === 'core.boat')!;
     expect(boats.evidence.join('')).toContain('horse 3格');
     expect(boats.evidence.join('')).not.toContain('boat 2格');
-    expect(s.options.find(o => o.id === 'core.horse-travel')?.support).toBe('unsupported');
+    expect(s.options.find(o => o.id === 'core.horse-travel')?.support).toBe('supported');
+    const husbandry = s.options.find(o => o.id === 'core.animal-husbandry');
+    expect(husbandry?.support).toBe('supported');
+    expect(husbandry?.evidence.join('')).toContain('wolf#? 4格');
     expect(renderMinecraftOptionIndex(s)).toContain('水路与潜水');
     expect(s.options.find(o => o.id === 'core.swim')?.checks.join('')).toContain('不因碰水自动选上浮');
   });
@@ -121,9 +124,9 @@ describe('outcome-oriented capability discovery', () => {
   it('keeps a food option visible after a long unrelated catalogue and never lets a pack replace core support facts', () => {
     const s = minecraftOptionsFromSnapshot(snapshot(), foods, { ...state, travelling: true, freeSlots: 0 });
     const extras = [...Array.from({ length: 20 }, (_, i) => server(`server.scan${i}`, ['explore'])), server('server.give', ['food', 'inventory']),
-      { ...server('core.horse-travel', ['travel']), support: 'supported' as const }];
+      { ...server('core.horse-travel', ['travel']), support: 'unsupported' as const }];
     const merged = extendMinecraftOptions(s, extras);
-    expect(merged.options.find(o => o.id === 'core.horse-travel')?.support).toBe('unsupported');
+    expect(merged.options.find(o => o.id === 'core.horse-travel')?.support).toBe('supported');
     expect(merged.options.filter(o => o.id === 'server.give')).toHaveLength(1);
     const index = renderMinecraftOptionIndex(merged);
     expect(index).toContain('server.give');

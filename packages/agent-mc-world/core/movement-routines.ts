@@ -184,6 +184,69 @@ for(let i=0;i<params.portals.length;i++) {
 return finish(null,[]);
 `;
 
+const TAME_PET = `const ROUTINE_ID = 'tame_pet';\n` + COMMON + String.raw`
+const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
+  ?s.snapshot.inventory.filter(i=>i.name===params.item).reduce((n,i)=>n+i.count,0):null;
+const n=count(state);
+if(n!==null && n<1)return finish('tame_item_missing',[{entityId:params.entityId,target:params.target}]);
+const from=position(state),g=await mc.do([{skill:'use',target:params.target,entityId:params.entityId,item:params.item,times:params.maxAttempts||8}]);
+state=g.state;stop=unsafe();
+const tamed=!stop && g.done && /驯服.*归属本人|已成功驯服/.test(String(g.receipt||''));
+record(null,from,g,tamed);
+if(stop || !g.done || !tamed)return finish(stop || 'tame_unconfirmed',[{entityId:params.entityId,target:params.target}],{tamed:false});
+if(typeof params.sitAfter==='boolean') {
+  const fromSit=position(state),gs=await mc.do([{skill:'use',target:params.target,entityId:params.entityId,sit:params.sitAfter}]);
+  state=gs.state;stop=unsafe();
+  record(null,fromSit,gs,!stop && gs.done);
+  if(stop || !gs.done)return finish(stop || 'sit_state_unconfirmed',[],{tamed:true,sitAfter:params.sitAfter});
+}
+return finish(null,[],{tamed:true,entityId:params.entityId});
+`;
+
+const BREED_PAIR = `const ROUTINE_ID = 'breed_pair';\n` + COMMON + String.raw`
+if(params.entityIds[0]===params.entityIds[1])return finish('distinct_entity_ids_required',params.entityIds);
+const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
+  ?s.snapshot.inventory.filter(i=>i.name===params.item).reduce((n,i)=>n+i.count,0):null;
+const startCount=count(state);
+if(startCount!==null && startCount<2)return finish('breed_items_insufficient',params.entityIds);
+let fed=0;
+for(let i=0;i<params.entityIds.length;i++) {
+  const id=params.entityIds[i],from=position(state),before=count(state);
+  const g=await mc.do([{skill:'use',target:params.target,entityId:id,item:params.item}]);
+  state=g.state;stop=unsafe();
+  const spent=before===null || count(state)===null || count(state)<before;
+  record(null,from,g,!stop && g.done && spent);
+  if(stop || !g.done || !spent)return finish(stop || 'breed_feed_blocked',params.entityIds.slice(i),{fed});
+  fed+=1;
+}
+return finish(null,[],{fed,target:params.target,entityIds:params.entityIds});
+`;
+
+const TAME_AND_SADDLE_MOUNT = `const ROUTINE_ID = 'tame_and_saddle_mount';\n` + COMMON + String.raw`
+const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
+  ?s.snapshot.inventory.filter(i=>i.name==='saddle').reduce((n,i)=>n+i.count,0):null;
+let from=position(state),g=await mc.do([{skill:'ride',target:params.target,entityId:params.entityId,tame:true}]);
+state=g.state;stop=unsafe();
+const mounted=()=>state.snapshot && state.snapshot.vehicle;
+record(null,from,g,!stop && g.done);
+if(stop || !g.done)return finish(stop || 'mount_tame_blocked',[{entityId:params.entityId,target:params.target}]);
+let saddled=false;
+if(params.saddle!==false) {
+  const n=count(state);
+  if(n!==null && n<1)return finish('saddle_missing',[],{tamed:true,saddled:false,entityId:params.entityId});
+  if(!mounted()) {
+    from=position(state);g=await mc.do([{skill:'ride',target:params.target,entityId:params.entityId}]);
+    state=g.state;stop=unsafe();record(null,from,g,!stop && g.done);
+    if(stop || !g.done)return finish(stop || 'remount_blocked',[],{tamed:true,saddled:false,entityId:params.entityId});
+  }
+  from=position(state);g=await mc.do([{skill:'ride',equip:'saddle'}]);
+  state=g.state;stop=unsafe();saddled=!stop && g.done;
+  record(null,from,g,saddled);
+  if(!saddled)return finish(stop || 'mount_saddle_blocked',[],{tamed:true,saddled:false,entityId:params.entityId});
+}
+return finish(null,[],{tamed:true,saddled,entityId:params.entityId,vehicle:mounted()});
+`;
+
 const BOAT_TRIP = `const ROUTINE_ID = 'boat_trip';\n` + COMMON + String.raw`
 let firstBodyStep=true;
 const boatStep=async steps=>{const options=firstBodyStep&&params.queue?{queue:params.queue}:undefined;firstBodyStep=false;return mc.do(steps,options);};
@@ -290,10 +353,33 @@ export const MOVEMENT_ROUTINES = [
     parameters:{type:'object',additionalProperties:false,properties:{...shared,at:cell,reserveOxygen:{type:'integer',minimum:6,maximum:16},
       maxDurationMs:{type:'integer',minimum:1000,maximum:90000}},required:['dimension','at']},code:SWIM_ROUTE},
   {id:'ride_route',title:'指定载具多路点',description:'按当前连接实体ID上车并串联最多8个水平目的地，核验同一坐骑实际位置。',
-    conditions:['支持现有ride能驾驶的原版船/猪/炽足兽；不声称模组飞机可用',
+    conditions:['支持已驯有鞍马/驴/骡、有鞍骆驼、有鞍猪/炽足兽、船与铁轨上的矿车；羊驼不支持骑手转向',
       '坐骑身份变化立即停止；默认不下车，dismountAtEnd:true才明确下车；Y不作为驾驶到达条件'],
     parameters:{type:'object',additionalProperties:false,properties:{...shared,waypoints:route,target:{type:'string',minLength:1,maxLength:80,pattern:'^[a-z0-9_]+$'},
       entityId:{type:'integer',minimum:0,maximum:2147483647},dismountAtEnd:{type:'boolean'}},required:['dimension','waypoints','target','entityId']},code:RIDE_ROUTE},
+  {id:'tame_pet',title:'点名驯服宠物并设坐立状态',description:'用骨头/生鱼/种子对点名野生狼、猫或鹦鹉连续尝试驯服，归属本人后立刻停手，并可选设置坐下或跟随。',
+    conditions:['entityId 须来自当前连接实体观察；成功归属本人即停止后续投喂，不浪费道具也不误点坐下',
+      '狼用 bone，猫用 cod/salmon，鹦鹉用各类种子'],
+    parameters:{type:'object',additionalProperties:false,properties:{...shared,
+      target:{type:'string',enum:['wolf','cat','parrot']},
+      entityId:{type:'integer',minimum:0,maximum:2147483647},
+      item:{type:'string',minLength:1,maxLength:64,pattern:'^[a-z0-9_]+$'},
+      maxAttempts:{type:'integer',minimum:1,maximum:16},
+      sitAfter:{type:'boolean'}},required:['dimension','target','entityId','item']},code:TAME_PET},
+  {id:'breed_pair',title:'喂养一对动物触发繁殖',description:'按两个不同的 entityId 依次喂养两只成年同类动物，避免连续喂同一只导致无法繁殖。',
+    conditions:['entityIds 必须是两只不同的成年同类实体 ID；道具需至少 2 个',
+      '消耗道具后幼体出生存在短延迟，可随后观察附近实体确认新幼体'],
+    parameters:{type:'object',additionalProperties:false,properties:{...shared,
+      target:{type:'string',minLength:1,maxLength:64,pattern:'^[a-z0-9_]+$'},
+      item:{type:'string',minLength:1,maxLength:64,pattern:'^[a-z0-9_]+$'},
+      entityIds:{type:'array',items:{type:'integer',minimum:0,maximum:2147483647},minItems:2,maxItems:2}},required:['dimension','target','item','entityIds']},code:BREED_PAIR},
+  {id:'tame_and_saddle_mount',title:'驯服马/驴/骡并装鞍',description:'对点名马/驴/骡反复试骑直到驯服，再打开坐骑背包自动装鞍。',
+    conditions:['仅用于 horse / donkey / mule；saddle 默认 true，缺少鞍时保留已驯服状态并停止',
+      '完成后即可直接用 ride.to 驾驶赶路'],
+    parameters:{type:'object',additionalProperties:false,properties:{...shared,
+      target:{type:'string',enum:['horse','donkey','mule']},
+      entityId:{type:'integer',minimum:0,maximum:2147483647},
+      saddle:{type:'boolean'}},required:['dimension','target','entityId']},code:TAME_AND_SADDLE_MOUNT},
   {id:'portal_route',title:'连续穿门',description:'串联最多4次明确的穿门，按每段起始/目标维度与实际位置核验，传错维度立即停止。',
     conditions:['fromDimension/toDimension由当前世界实际路线给出，不猜坐标缩放或未发现的传送门',
       '同维度仅接受transit实测的大于64格折跃；不自动重复穿门'],

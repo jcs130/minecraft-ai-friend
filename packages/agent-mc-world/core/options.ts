@@ -46,8 +46,14 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
   const boatSupplies = supplies ? { stacks: supplies.slice(0, 8).map(([name, count]) => ({ name, count })),
     omitted: Math.max(0, supplies.length - 8),
     craftingTables: inventory!.filter(s => s.name === 'crafting_table').reduce((n, s) => n + s.count, 0) } : null;
-  const vehicles = snapshot.entities.filter(e => e.visible && /boat|raft|horse|donkey|mule|pig$|strider/.test(e.name))
+  const vehicles = snapshot.entities.filter(e => e.visible && /boat|raft|horse|donkey|mule|camel|llama|minecart|pig$|strider/.test(e.name))
     .slice(0, 4).map(e => `${e.name} ${e.distance}格`);
+  const animals = snapshot.entities.filter(e => e.visible && /^(wolf|cat|parrot|horse|donkey|mule|camel|llama|cow|mooshroom|sheep|pig|chicken|rabbit|goat|fox|bee)$/.test(e.name))
+    .slice(0, 4).map(e => `${e.name}#${e.entityId ?? '?'} ${e.distance}格`);
+  const animalTools = inventory ? ['bone', 'wheat', 'lead', 'saddle', 'shears', 'wolf_armor']
+    .map(name => ({ name, count: inventory.filter(s => s.name === name).reduce((n, s) => n + s.count, 0) }))
+    .filter(row => row.count > 0)
+    .map(row => `${row.name}×${row.count}`) : null;
   const nearbyBoats = snapshot.entities.filter(e => e.visible && boatItem(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
     .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? {entityId} : {}), name, distance }));
@@ -96,9 +102,21 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       checks: ['先确认已有船；没有再读当前船配方、材料及工作台', '核对放船水面、通航净空和上岸点；放船、上船、航行、上岸分别验收'],
       read: [{ tool: 'mc_bag', args: {} }, { tool: 'mc_knowledge', args: { kind: 'recipe', query: 'boat' } }, guide({ skills: ['craft', 'use', 'ride'] }),
         { tool: 'mc_script', args:{api:'mobility'} }, {tool:'mc_script',args:{routine:{op:'read',id:'boat_trip'}}}, method('ride')], source },
-    { id: 'core.horse-travel', intents: ['travel'], title: '骑马赶路（驾驶尚不支持）', purpose: '区分观察、上马/驯服与实际驾驶能力。',
-      support: 'unsupported', evidence: ['当前 ride 实现可上马和下马；不支持马/驴/骡驾驶'],
-      checks: ['不能把坐上去当成能骑行；驯服、鞍、归属和可通行路线还需现场核验'], read: [guide({ skill: 'ride' })], source },
+    { id: 'core.horse-travel', intents: ['travel'], title: '骑马、骆驼、矿车或猪/炽足兽赶路',
+      purpose: '可驯服并给马/驴/骡装鞍后驾驶、蓄力跳，或乘骆驼、挂钓竿骑猪/炽足兽、坐铁轨矿车赶路。',
+      support: 'supported', evidence: [`当前可见载具：${vehicles.join('、') || '本次近处未报告'}`],
+      checks: ['骑行前核验驯服与有鞍状态（`ride tame:true` 试骑驯服，`ride equip:"saddle"` 装鞍），羊驼牵队改用 `lead`；矿车需放在 `rail` 上'],
+      read: [guide({ skills: ['ride', 'lead', 'use'] }),
+        { tool: 'mc_script', args: { routine: { op: 'read', id: 'tame_and_saddle_mount' } } },
+        { tool: 'mc_script', args: { routine: { op: 'read', id: 'ride_route' } } }], source },
+    { id: 'core.animal-husbandry', intents: ['food', 'explore', 'travel'], title: '驯服宠物、喂养繁殖与拴绳牵引',
+      purpose: '可驯服狼/猫/鹦鹉并控坐立、穿狼铠，喂养繁殖两只不同动物、剪毛挤奶，以及用拴绳牵动物/羊驼回家或系栅栏。',
+      support: 'supported', evidence: [`近处可见动物：${animals.join('、') || '本次近处未报告'}`,
+        `随身相关道具：${animalTools === null ? '背包未同步' : animalTools.join('、') || '暂未见骨头/小麦/拴绳/鞍'}`],
+      checks: ['繁殖须依次喂两只不同 `entityId` 的成年动物（或用 `breed_pair` 例程）；驯宠物用 `use`+`times` 会在归属本人时自动停手'],
+      read: [guide({ skills: ['use', 'lead', 'ride'] }),
+        { tool: 'mc_script', args: { routine: { op: 'read', id: 'tame_pet' } } },
+        { tool: 'mc_script', args: { routine: { op: 'read', id: 'breed_pair' } } }], source },
     { id: 'core.swim', intents: ['water'], title: '游泳或有意潜水', purpose: '用 swim 持续执行已加载水体内的有界路线，或按实际氧气、生命和回程预算选择短步、下潜与换气。',
       support: 'supported', evidence: [`身体接触水=${context.inWater}；头部浸水=${snapshot.inWater}；水下氧气=${context.oxygen ?? '不适用'}`],
       checks: ['水流、净空、呼吸点、当前控制权及实测回程时间；不因碰水自动选上浮',

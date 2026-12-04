@@ -1,5 +1,6 @@
 /** 动物状态读取仅使用协议 registry 的元数据字段。 */
 import { entityCustomName, observedEntityIdentity, entityIdentityContext } from './entity-identity.ts';
+import { zhName } from './names.ts';
 export { entityCustomName } from './entity-identity.ts';
 
 export interface NamedStack { name?: string }
@@ -9,6 +10,7 @@ export interface FactEntity {
   uuid?: string;
   name?: string;
   metadata?: unknown[];
+  equipment?: Array<NamedStack | null | undefined>;
 }
 
 export interface FactBot {
@@ -71,12 +73,17 @@ export const FEED_ITEMS: Readonly<Record<string, readonly string[]>> = {
   horse: ['wheat', 'sugar', 'hay_block', 'apple', 'golden_carrot', 'golden_apple', 'enchanted_golden_apple'],
   donkey: ['wheat', 'sugar', 'hay_block', 'apple', 'golden_carrot', 'golden_apple', 'enchanted_golden_apple'],
   mule: ['wheat', 'sugar', 'hay_block', 'apple', 'golden_carrot', 'golden_apple', 'enchanted_golden_apple'],
-  llama: ['hay_block'],
+  llama: ['wheat', 'hay_block'],
+  trader_llama: ['wheat', 'hay_block'],
   armadillo: ['spider_eye'],
   panda: ['bamboo'],
   turtle: ['seagrass'],
   fox: ['sweet_berries', 'glow_berries'],
-  bee: ['dandelion', 'poppy', 'sunflower'],
+  bee: [
+    'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip', 'orange_tulip',
+    'white_tulip', 'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley',
+    'sunflower', 'lilac', 'rose_bush', 'peony', 'torchflower', 'pink_petals',
+  ],
   frog: ['slime_ball'],
   sniffer: ['torchflower_seeds'],
   camel: ['cactus'],
@@ -115,23 +122,70 @@ export function readSitting(bot: FactBot, entity: FactEntity): boolean | null {
   return (raw & 0x01) !== 0;
 }
 
-/** 猪和炽足兽读取 saddle；马科与骆驼读取 flags 的 0x04 位。字段不可用时返回 null。 */
+const SADDLE_FLAG_ENTITIES = new Set([
+  'horse', 'donkey', 'mule', 'camel', 'skeleton_horse', 'zombie_horse',
+]);
+const SADDLE_EQUIPMENT_ENTITIES = new Set([
+  'pig', 'strider', 'horse', 'donkey', 'mule', 'camel', 'skeleton_horse', 'zombie_horse',
+]);
+const EQUINE_TAMED_ENTITIES = new Set([
+  'horse', 'donkey', 'mule', 'llama', 'trader_llama', 'skeleton_horse', 'zombie_horse',
+]);
+const CHEST_MOUNT_ENTITIES = new Set(['donkey', 'mule', 'llama', 'trader_llama']);
+
+/**
+ * 兼容 1.20.6–1.21.11 读取是否装鞍：
+ * - 1.20.6–1.21.4 猪/炽足兽读 `saddle` 元数据，马科/骆驼读 `flags & 0x04`；
+ * - 1.21.5+（含 1.21.11）改由实体 `equipment` 槽位（槽 7）承载鞍。
+ */
 export function readSaddled(bot: FactBot, entity: FactEntity): boolean | null {
   const direct = metaOf(bot, entity, 'saddle');
   if (typeof direct === 'boolean') return direct;
   if (typeof direct === 'number') return direct !== 0;
-  if (entity.name === 'horse' || entity.name === 'donkey' || entity.name === 'mule' || entity.name === 'camel') {
-    const flags = metaOf(bot, entity, 'flags');
-    return typeof flags === 'number' ? (flags & 0x04) !== 0 : null;
+  if (!entity.name || !SADDLE_EQUIPMENT_ENTITIES.has(entity.name)) return null;
+  if (Array.isArray(entity.equipment) && entity.equipment.some(item => item?.name === 'saddle')) {
+    return true;
+  }
+  const flags = SADDLE_FLAG_ENTITIES.has(entity.name)
+    ? metaOf(bot, entity, 'flags')
+    : undefined;
+  if (typeof flags === 'number' && (flags & 0x04) !== 0) {
+    return true;
+  }
+  if (Array.isArray(entity.equipment) && entity.equipment.length > 7) {
+    return entity.equipment[7]?.name === 'saddle';
+  }
+  if (SADDLE_FLAG_ENTITIES.has(entity.name) && typeof flags === 'number') {
+    return false;
   }
   return null;
 }
 
-/** 马科的「驯服」位:'flags' 的 0x02。不是马科或读不到返回 null。 */
+/** 马科与羊驼系的「驯服」位：'flags' 的 0x02。不是该系或读不到返回 null。 */
 export function readHorseTamed(bot: FactBot, entity: FactEntity): boolean | null {
-  if (entity.name !== 'horse' && entity.name !== 'donkey' && entity.name !== 'mule') return null;
+  if (!entity.name || !EQUINE_TAMED_ENTITIES.has(entity.name)) return null;
   const flags = metaOf(bot, entity, 'flags');
   return typeof flags === 'number' ? (flags & 0x02) !== 0 : null;
+}
+
+/** 驴、骡、羊驼是否已装上箱子。 */
+export function readHasChest(bot: FactBot, entity: FactEntity): boolean | null {
+  if (!entity.name || !CHEST_MOUNT_ENTITIES.has(entity.name)) return null;
+  const raw = metaOf(bot, entity, 'chest');
+  return typeof raw === 'boolean' ? raw : null;
+}
+
+/** 读取动物身上穿戴的护甲/狼铠/马铠/羊驼地毯。 */
+export function readBodyArmor(entity: FactEntity): string | null {
+  if (!Array.isArray(entity.equipment)) return null;
+  for (const item of entity.equipment) {
+    const name = item?.name;
+    if (!name) continue;
+    if (name === 'wolf_armor' || name.endsWith('_horse_armor') || name.endsWith('_carpet')) {
+      return name;
+    }
+  }
+  return null;
 }
 
 export function readTrusting(bot: FactBot, entity: FactEntity): boolean | null {
@@ -170,6 +224,10 @@ export function animalStateNote(bot: FactBot, entity: FactEntity): string {
   if (horseTamed !== null) notes.push(horseTamed ? '已驯服' : '未驯服');
   const saddled = readSaddled(bot, entity);
   if (saddled !== null) notes.push(saddled ? '有鞍' : '无鞍');
+  const chested = readHasChest(bot, entity);
+  if (chested !== null) notes.push(chested ? '已装箱' : '未装箱');
+  const armor = readBodyArmor(entity);
+  if (armor) notes.push(`穿戴 ${zhName(armor)}`);
   const trusting = readTrusting(bot, entity);
   if (trusting !== null) notes.push(trusting ? '已信任玩家' : '尚未信任玩家');
   return notes.join('，');

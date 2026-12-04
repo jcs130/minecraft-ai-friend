@@ -42,6 +42,7 @@ import { readEnchants, type ItemEnchant } from './item-facts.ts';
 import { normalizeDimension } from './escape.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { isChestBoatEntityName } from './boat-entities.ts';
 import { withdrawStack } from './container-withdraw.ts';
 import { observedEntity } from './perception-sight.ts';
 import { enchantOnceConfirmed } from './enchantment-confirm.ts';
@@ -1477,7 +1478,8 @@ export function findChestMinecarts(
   const me = bot.entity.position;
   const out: Array<{ x: number; y: number; z: number; name: string; d: number; entity: BotEntity }> = [];
   for (const e of Object.values(bot.entities)) {
-    if (e?.name !== 'chest_minecart' || !e.position) continue;
+    if (!e?.position || !e.name) continue;
+    if (e.name !== 'chest_minecart' && e.name !== 'hopper_minecart' && !isChestBoatEntityName(e.name)) continue;
     const d = e.position.distanceTo(me);
     if (d > range) continue;
     const p = e.position.floored();
