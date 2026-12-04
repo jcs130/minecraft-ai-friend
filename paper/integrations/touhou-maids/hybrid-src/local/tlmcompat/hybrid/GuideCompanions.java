@@ -124,6 +124,17 @@ final class GuideCompanions implements Listener {
         return maid!=null&&maid.getOwnerUUID()!=null&&maid.getOwnerUUID().equals(owner(maid.getUUID()))
             &&maid.getOwnerUUID().toString().equals(maid.getPersistentData().getString(MARKER));
     }
+    Map<UUID,UUID> voiceListeners() {
+        Map<UUID,UUID> listeners = new LinkedHashMap<>();
+        if (!ready()) return listeners;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            Guide guide = owners.get(player.getUniqueId());
+            if (guide == null || !guide.confirmed || player.isDead() || player.isInvisible() || player.getGameMode() == GameMode.SPECTATOR) continue;
+            var maid = HybridMaidPlugin.nativeMaid(Bukkit.getEntity(guide.body));
+            if (maid != null && maid.isAlive() && plugin.guideVoice(maid)) listeners.put(guide.body, guide.owner);
+        }
+        return listeners;
+    }
     private EntityMaid loaded(Guide guide) {
         var maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(guide.body));
         if(maid==null||!maid.isAlive()||!guide.owner.equals(maid.getOwnerUUID())||!canonical(guide))return null;

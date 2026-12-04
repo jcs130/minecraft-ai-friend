@@ -154,7 +154,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             UUID session=sessions.computeIfAbsent(p.getUniqueId(),key->UUID.randomUUID());Location at=p.getLocation();
             all.put(p.getUniqueId(),new VoiceAudience.Actor(p.getUniqueId(),session,at.getWorld().getUID(),at.getX(),at.getY(),at.getZ(),p.getName(),profiles.getBoolean(p.getUniqueId()+".captions",getConfig().getBoolean("captions-default",true))));
         }
-        if(npcs!=null)npcs.sample(all);
+        if(npcs!=null){npcs.sample(all);npcs.samplePrivateGuides(all);}
         if(npcs!=null && Bukkit.getCurrentTick()%20==0){
             for(var profile:npcs.profiles())if(profile.kind().equals("numen")){
                 Player player=Bukkit.getPlayer(profile.id());
@@ -773,22 +773,32 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             try{
                 JsonObject result=jsonRequest("POST","/v1/asr",wav(pcm),Map.of("Content-Type","audio/wav","X-Actor",capture.actor.toString(),"X-Request-Id",capture.request.toString()));
                 String text=result.get("text").getAsString().replaceAll("[\\p{Cntrl}§]"," ").strip();if(text.isEmpty())return;
-                main(()->{Set<UUID> audience=new java.util.HashSet<>();for(UUID id:VoiceAudience.deliverable(listeners,world,snapshot))if(currentAsrListener(id,capture))audience.add(id);
+                main(()->{Set<UUID> audience=new HashSet<>(),privateGuides=new HashSet<>();
+                    for(UUID id:VoiceAudience.deliverable(listeners,world,snapshot)){
+                        if(listeners.get(id).ownerOnly())privateGuides.add(id);
+                        else if(currentAsrListener(id,capture))audience.add(id);
+                    }
                     for(UUID id:audience){Player target=Bukkit.getPlayer(id);if(target==null)continue;
                     JsonObject row=new JsonObject();row.addProperty("type","nearby_voice");row.addProperty("speaker",capture.name);row.addProperty("speakerUuid",capture.actor.toString());row.addProperty("utteranceId",capture.request.toString());row.addProperty("text",text);
                     // System text, not Player.chat(): ASR must not run commands,
                     // become a global shout or trigger chat-to-TTS a second time.
                     if(eventCaptions.contains(id)&&target.getListeningPluginChannels().contains(CHANNEL))send(target,row);else target.sendMessage("[附近][语音识别] "+capture.name+"："+text);
-                }maidHeard(capture,text,audience);});
+                }maidHeard(capture,text,audience,privateGuides);});
             }catch(Exception failure){getLogger().warning("ASR segment unavailable; no replay ("+failure.getClass().getSimpleName()+")");}
         });}catch(RejectedExecutionException busy){getLogger().warning("ASR queue full; segment dropped without blocking the server");}
     }
-    private void maidHeard(Capture capture,String text,Set<UUID> audience){
+    private void maidHeard(Capture capture,String text,Set<UUID> audience,Set<UUID> privateGuides){
         if(!capture.session.equals(sessions.get(capture.actor)))return;
         Player speaker=Bukkit.getPlayer(capture.actor);if(speaker==null||!speaker.getWorld().getUID().equals(capture.originWorld))return;
+        var maid=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+        if(maid!=null&&maid.isEnabled()&&!privateGuides.isEmpty()&&(npcs==null||!npcs.explicitlyAddressed(text)))try{
+            if(Boolean.TRUE.equals(maid.getClass().getMethod("routePrivateGuideVoice",UUID.class,UUID.class,UUID.class,long.class,long.class,double[].class,double.class,String.class,Set.class,Set.class)
+                .invoke(maid,capture.actor,capture.originWorld,capture.request,capture.startedAt,capture.last,capture.speakerBounds.clone(),capture.hearingRange,text,audience,privateGuides)))return;
+        }catch(NoSuchMethodException oldBridge){/* Only bridges with the private listener contract advertise it. */}
+        catch(ReflectiveOperationException failure){getLogger().warning("Private companion speech delivery unavailable; original ASR retained without replay");return;}
         boolean residents=npcs!=null&&npcs.enabled();
         if(residents&&npcs.voice(capture.actor,capture.originWorld,capture.request,capture.startedAt,text,audience))return;
-        var maid=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");if(maid==null||!maid.isEnabled())return;
+        if(maid==null||!maid.isEnabled())return;
         String method=residents?"acceptPersonalNearbyVoice":"acceptNearbyVoice";
         try{maid.getClass().getMethod(method,UUID.class,UUID.class,UUID.class,long.class,long.class,double[].class,double.class,String.class,Set.class)
             .invoke(maid,capture.actor,capture.originWorld,capture.request,capture.startedAt,capture.last,capture.speakerBounds.clone(),capture.hearingRange,text,audience);}
