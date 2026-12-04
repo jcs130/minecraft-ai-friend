@@ -58,7 +58,8 @@ import { piglinIsHostile } from './piglin.ts';
 import { corridorSafe } from './idle-actions.ts';
 import { consumeHeldFood } from './skills-craft.ts';
 import { SkillBlocked } from './skill-context.ts';
-import { itemsInReach } from './inventory.ts';
+import { heldInventoryCursor, itemsInReach } from './inventory.ts';
+import { inventoryStackKind } from './inventory-click-sync.ts';
 import { RISKY_FOODS } from './nutrition.ts';
 import {
   RANGED_EXIT_RANGE,
@@ -406,6 +407,7 @@ export class CombatSession {
   private retreatEscalated = false;
   /** 本场撤退是否因换武器失败触发（满包/游标卡住时用于及时交还身体处理库存）。 */
   private retreatFromEquipFailure = false;
+  private cursorRecovery: { bot: Bot; until: number; stack: string; count: number } | null = null;
   /** 空手低血挡下的那次转身还手,一场撤退只记一次(判据每 250ms 都会再成立一遍) */
   private retreatBarehandNoted = false;
   /** 这一场撤退有没有记过「前面没落脚」;一场只记一次 */
@@ -686,6 +688,7 @@ export class CombatSession {
 
   onConnectionLost(): void {
     this.provokedPlayers.clear();
+    this.cursorRecovery = null;
     if (this.state !== 'idle') this.end('gone');
     else this.cancelRanged();
   }
@@ -775,6 +778,16 @@ export class CombatSession {
     // 头在水里不接手:水下近战是另一回事,交回 surface/防溺水那条线
     const bot = this.opts.getBot();
     if (bot && headInWater(bot)) return false;
+    const recovery = this.cursorRecovery;
+    if (recovery) {
+      const cursor = heldInventoryCursor(current);
+      if (current === recovery.bot && Date.now() < recovery.until
+        && cursor && cursor.count === recovery.count && inventoryStackKind(cursor) === recovery.stack) {
+        recordProvocation();
+        return true;
+      }
+      this.cursorRecovery = null;
+    }
     if (onHurt === 'flee') {
       const activeBot = bot ?? this.opts.getBot();
       if (!activeBot) return false;
@@ -2404,6 +2417,12 @@ export class CombatSession {
         data: { nearest, hits: this.retreatHits, why: this.retreatWhy },
       });
       this.cooldownUntil = Math.max(this.cooldownUntil, now + STAND_DOWN_GRACE_MS);
+      const cursor = heldInventoryCursor(bot);
+      if (cursor) {
+        this.cursorRecovery = {
+          bot, until: now + STAND_DOWN_GRACE_MS, stack: inventoryStackKind(cursor), count: cursor.count,
+        };
+      }
       this.end('stuck');
       return;
     }

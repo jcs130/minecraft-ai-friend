@@ -288,6 +288,23 @@ async function settleToss(bot: Bot, ctx: SkillContext, origin: Vec3, yaw: number
   return moved > 0.1 ? `抛出后实测后退${moved.toFixed(1)}格` : `未确认后退（${reason}），仍有回拾可能`;
 }
 
+export function cursorTossIssue(
+  bot: Bot,
+  call: Extract<SkillCall, { skill: 'toss' }>,
+  cursor = heldInventoryCursor(bot),
+): string | null {
+  if (!cursor) return '当前光标没有物品；未操作背包槽。';
+  const query = call.item.trim().toLowerCase();
+  const exact = query === cursor.name || qualifiedItemKey(bot.registry, query) === cursor.name;
+  if (!exact || !itemMatchesPick(call.pick, cursor, bot.registry as never))
+    return `本次抛物未命中光标；当前不会操作背包槽。 ${inventoryCursorRecoveryHint(cursor)}`;
+  if (call.at !== undefined || call.target !== undefined)
+    return '光标物品只能原地丢弃。若要定向抛物或交付，先归还光标物品。';
+  if (!Number.isSafeInteger(call.count) || call.count < 1 || call.count > cursor.count)
+    return '光标没有指定数量的物品，未丢弃';
+  return null;
+}
+
 export async function skillToss(
   bot: Bot,
   call: Extract<SkillCall, { skill: 'toss' }>,
@@ -296,17 +313,14 @@ export async function skillToss(
   assertInventoryClicksReady(bot);
   const { item, count, pick } = call;
   const cursor = heldInventoryCursor(bot);
+  if (call.cursor || cursor) {
+    const issue = cursorTossIssue(bot, call, cursor);
+    if (issue) throw new SkillBlocked(issue);
+  }
   if (cursor) {
-    const query = item.trim().toLowerCase();
-    const exact = query === cursor.name || qualifiedItemKey(bot.registry, query) === cursor.name;
-    if (!exact || !itemMatchesPick(pick, cursor, bot.registry as never))
-      throw new SkillBlocked(`本次抛物未命中光标；当前不会操作背包槽。 ${inventoryCursorRecoveryHint(cursor)}`);
-    if (call.at !== undefined || call.target !== undefined)
-      throw new SkillBlocked('光标物品只能原地丢弃。若要定向抛物或交付，先归还光标物品。');
     const remaining = await discardCursorConfirmed(bot, count, ctx);
     return `已由服务端确认从光标丢弃${zhName(cursor.name)}×${count}；${remaining ? `光标仍有×${remaining}` : '光标已空'}。此操作不腾出背包槽，落点未核验。`;
   }
-  if (call.cursor) throw new SkillBlocked('当前光标没有物品；未操作背包槽。');
   const protectedItem = protectedTossItem(bot, item, pick, count);
   if (protectedItem) throw new SkillBlocked(protectedItem);
   const pickedBack = reacquiredTossNote(bot, item);

@@ -239,7 +239,7 @@ import {
 } from './skills-interact.ts';
 import { skillOrganize } from './skills-organize.ts';
 import {
-  LAPIS, protectedTossItem, reacquiredTossNote, skillBrew, skillCompact, skillEnchant, skillPickup, skillSmelt, skillStow, skillTake, skillToss,
+  LAPIS, cursorTossIssue, protectedTossItem, reacquiredTossNote, skillBrew, skillCompact, skillEnchant, skillPickup, skillSmelt, skillStow, skillTake, skillToss,
   skillTransit, PORTAL_BLOCKS,
 } from './skills-container.ts';
 import {
@@ -2565,6 +2565,7 @@ export class Executor {
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
       ?? refusal(this.storageWindowNote(task.steps), 'storage.access', 'correction')
       ?? refusal(this.opts.admissionCheck?.(task.steps) ?? null, 'extension.admission', 'correction')
+      ?? refusal(this.immediateCursorTossNote(task.steps, mode), 'toss.cursor', 'correction')
       ?? refusal(this.protectedTossNote(task.steps), 'toss.protected')
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
       ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
@@ -3284,6 +3285,14 @@ export class Executor {
       if (note) return `${note}；原队列保留`;
     }
     return null;
+  }
+
+  /** Validate the urgent first step before it can interrupt a retreat or task. */
+  private immediateCursorTossNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
+    const step = steps[0];
+    if (mode !== 'now' || step?.skill !== 'toss' || step.cursor !== true) return null;
+    const bot = this.opts.getBot();
+    return bot ? cursorTossIssue(bot, step) : null;
   }
 
   private reacquiredTossNote(steps: readonly SkillCall[]): string | null {

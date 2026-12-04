@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,9 +7,12 @@ import { CombatSession, type CombatTuning } from '../core/combat.ts';
 import { Executor, type TaskReport } from '../core/executor.ts';
 import { MinecraftLog } from '../core/log.ts';
 import { bestHotbarWeapon } from '../core/melee.ts';
+import { installInventoryClickSync } from '../core/inventory-click-sync.ts';
+import { installInventoryWindowSyncGuard } from '../core/inventory-window-sync.ts';
 import type { Logger } from '../src/client/contracts.ts';
 
 const log = { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} } as unknown as Logger;
+const mineflayerRequire = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
@@ -109,6 +113,32 @@ function makeTuning(over: Partial<CombatTuning> = {}): CombatTuning {
   };
 }
 
+function connectInventory(bot: Bot) {
+  const registry = mineflayerRequire('prismarine-registry')('1.21.11');
+  const Item = mineflayerRequire('prismarine-item')(registry);
+  const inventory = bot.inventory.items().map(item => [item.slot, new Item(registry.itemsByName[item.name].id, item.count)] as const);
+  const cursor = new Item(registry.itemsByName.diamond_pickaxe.id, 1);
+  const clicks: Array<{ slot: number; cursorItem: unknown }> = [];
+  const client = Object.assign(new EventEmitter(), {
+    write(name: string, packet: { slot: number; cursorItem: unknown }) {
+      if (name === 'window_click') clicks.push(packet);
+    },
+  });
+  Object.assign(bot, { _client: client, version: '1.21.11', registry, QUICK_BAR_START: 36,
+    supportFeature: (name: string) => registry.supportFeature(name) });
+  mineflayerRequire('mineflayer/lib/plugins/inventory.js')(bot, { hideErrors: true });
+  installInventoryWindowSyncGuard(bot);
+  installInventoryClickSync(bot);
+  let stateId = 0;
+  const slots = bot.inventory.slots.map(() => Item.toNotch(null));
+  for (const [slot, item] of inventory) slots[slot] = Item.toNotch(item);
+  const sendInventory = (carriedItem: unknown) => client.emit('window_items', {
+    windowId: bot.inventory.id, stateId: ++stateId, items: slots, carriedItem,
+  });
+  sendInventory(Item.toNotch(cursor));
+  return { clicks, acknowledgeEmptyCursor: () => sendInventory(Item.toNotch(null)) };
+}
+
 describe('combat cursor deadlock recovery', () => {
   it('falls back to a hotbar melee weapon via setQuickBarSlot when cursor-return fails on a full bag', async () => {
     const diag = new MinecraftLog();
@@ -151,6 +181,7 @@ describe('combat cursor deadlock recovery', () => {
   it('allows queue:"now" toss({ cursor: true }) to preempt hurt retreat and protects it via exec.equipping', async () => {
     const diag = new MinecraftLog();
     const { bot, attacks } = makeFullBagBot({ includeHotbarWeapon: false });
+    const { clicks, acknowledgeEmptyCursor } = connectInventory(bot);
     const reports: TaskReport[] = [];
     let nextId = 0;
     let exec!: Executor;
@@ -185,6 +216,14 @@ describe('combat cursor deadlock recovery', () => {
 
       // Even immediately after taking arrow damage during retreat, cursor toss must preempt!
       expect(session.onHurtBy(7, 'skeleton')).toBe(true);
+      const wrongItem = exec.submitDetailed([{ skill: 'toss', item: 'iron_pickaxe', count: 1, cursor: true }], 'now');
+      expect(wrongItem).toMatchObject({ accepted: false, rejection: { rule: 'toss.cursor' } });
+      const wrongCount = exec.submitDetailed([{ skill: 'toss', item: 'diamond_pickaxe', count: 2, cursor: true }], 'now');
+      expect(wrongCount).toMatchObject({ accepted: false, rejection: { rule: 'toss.cursor' } });
+      const directional = exec.submitDetailed([{ skill: 'toss', item: 'diamond_pickaxe', count: 1, cursor: true, at: [2, 64, 0] }], 'now');
+      expect(directional).toMatchObject({ accepted: false, rejection: { rule: 'toss.cursor' } });
+      expect(session.active).toBe(true);
+      expect(clicks).toEqual([]);
       const receipt = exec.submit([{ skill: 'toss', item: 'diamond_pickaxe', count: 1, cursor: true }], 'now');
       expect(receipt).toContain('已经放开手');
       expect(session.active).toBe(false);
@@ -195,7 +234,15 @@ describe('combat cursor deadlock recovery', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(session.active).toBe(false);
       expect(attacks).toEqual([]);
-      expect(reports).toBeDefined();
+      expect(clicks).toHaveLength(1);
+      expect(clicks[0].slot).toBe(-999);
+      expect(reports).toEqual([]);
+      acknowledgeEmptyCursor();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(bot.inventory.selectedItem).toBeNull();
+      expect(reports).toEqual([expect.objectContaining({ kind: 'done',
+        steps: [expect.objectContaining({ decision: expect.objectContaining({ status: 'completed' }) })] })]);
+      expect(exec.equipping).toBe(false);
     } finally {
       session.stop();
     }
@@ -250,6 +297,11 @@ describe('combat cursor deadlock recovery', () => {
     expect(results).toEqual([{ reason: 'stuck' }]);
     expect(events.some(t => t.includes('先交还身体处理游标或背包'))).toBe(true);
     expect(diag.after(0).find(e => e.event === 'retreat-equip-deadlock')).toBeDefined();
+    expect(session.onHurtBy(7, 'skeleton', true)).toBe(true);
+    expect(session.active).toBe(false);
+    bot.inventory.selectedItem = null;
+    expect(session.onHurtBy(7, 'skeleton', true)).toBe(true);
+    expect(session.active).toBe(true);
 
     // Verify normal low-HP stalled retreat (no equip failure) still emits retreat-extended and does not yield early.
     const normalDiag = new MinecraftLog();
