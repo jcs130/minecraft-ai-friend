@@ -70,6 +70,7 @@ it('advertises the correction on the same public mc_goal tool', () => {
   const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
   const tool = world.tools().find(t => t.name === 'mc_goal')!;
   const revision = (tool.parameters as any).properties.revise;
-  expect(revision.properties.progress.properties.current.minimum).toBe(0);
+  const progressObject = revision.properties.progress.anyOf.find((branch: any) => branch.type === 'object');
+  expect(progressObject.properties.current.minimum).toBe(0);
   expect(revision.properties.progress.description).toContain('非实时');
 });

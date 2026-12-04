@@ -20,6 +20,7 @@ import {textPageMeta,TextPageRangeError} from '../client/text-pages.ts';
 import { CALL_CAPABILITY_SCHEMA } from '../contracts/call-capability.ts';
 import { WORK_EVIDENCE_SCHEMA } from '../contracts/work-evidence.ts';
 import { workEvidenceProperties } from '../contracts/work-evidence-schema.ts';
+import { SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES, SPATIAL_RAY_MCP_RULE } from '../../core/spatial-query-schema.ts';
 
 const protocolSpec: Tool = {
   name: 'mc_protocol', description: 'Versioned host protocol: explicitly begin/end a real decision turn, cancel a request, query execution state, replace current facts, read original archives, or budget request context. inspect_call classifies exact tool arguments without executing; resolve_work matches scoped work occurrences and revisions without adopting completion. Tool RPC completion does not end a turn. Execution completion does not complete your goal.',
@@ -150,6 +151,12 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
     reportReviewAction:'report_review',executionWaitAction:'execution_wait',source:'caller-supplied'}} };
   const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
   const validators = new Map(tools.map(tool => [tool.name, ajv.compile(tool.inputSchema)]));
+  const exactStepRays = ajv.compile({ properties: { steps: { items: SPATIAL_RAY_MCP_RULE } } });
+  const spatialValidators = new Map([
+    [`${prefix}_observe`, ajv.compile({ allOf: [...SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES, SPATIAL_RAY_MCP_RULE] })],
+    [`${prefix}_do`, exactStepRays],
+    [`${prefix}_scout`, exactStepRays],
+  ]);
   const helpName = `${prefix}_tool_help`;
   const advertised: Tool[] = options.catalog !== 'compact' ? tools : tools.map(tool => {
     const compact = compactToolSchema(tool, tool.inputSchema, { helpTool: helpName, ...options.compact });
@@ -190,9 +197,11 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
         return outcome({ text, failed: true, data: { code: 'HOST_MANAGED_TURN', action: args.action,
           lifecycleSubmitted: false, gameActionSubmitted: false, retryable: false } });
       }
-       if (!validate(args)) {
+       const spatial = spatialValidators.get(name);
+       const errors = !validate(args) ? validate.errors : spatial && !spatial(args) ? spatial.errors : undefined;
+       if (errors) {
          const schema = tools.find(t => t.name === name)!.inputSchema;
-         const data = invalidToolArguments(name, validate.errors, schema, ajv.errorsText(validate.errors));
+         const data = invalidToolArguments(name, errors, schema, ajv.errorsText(errors));
          return outcome({ text: JSON.stringify(data), data, failed: true });
        }
       if (extra.signal.aborted) throw new Error('Request cancelled before submission.');

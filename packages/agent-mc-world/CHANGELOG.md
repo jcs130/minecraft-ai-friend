@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.226
+
+- Publish compatible full and compact tool schemas for OpenAI-compatible Responses endpoints. Retain exact ray and observation-mode validation before MCP dispatch.
+- Discover available mounts, minecarts and animal interactions from current game state, with scene-specific context and on-demand guides.
+
 ## 0.5.7-rc.160-preview.225
 
 - Stop boats at dry banks by default and identify safe dismount and recovery options. The explicit `ride.allowLand` option permits slow, flat-ground portage.

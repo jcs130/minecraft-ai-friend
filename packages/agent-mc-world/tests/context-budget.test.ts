@@ -181,6 +181,23 @@ it('collapsed field pools keep enums and array shapes of optional fields', () =>
     bounds: { type: 'array', minItems: 6, maxItems: 6, items: { type: 'integer' } }, keys: { type: 'array', items: { type: 'string', enum: ['jump'] } } });
 });
 
+it('keeps item schemas when collapsing deeply nested optional array alternatives', () => {
+  const coordinates = {
+    anyOf: [
+      { type: 'array', items: { type: 'array', items: { type: 'array', items: { type: 'integer', minimum: 0 } } } },
+      { type: 'string' },
+    ],
+  };
+  const schema = {
+    type: 'object', properties: { steps: { type: 'array', items: {
+      type: 'object', properties: { coordinates, malformed: { anyOf: [{ type: 'array' }, { type: 'string' }] } },
+    } } },
+  };
+  const { schema: compacted } = compactToolSchema({ name: 't' }, schema, { collapseProperties: 1 });
+  expect(compacted).toMatchObject({ properties: { steps: { items: { properties: { coordinates } } } } });
+  expect(compacted).not.toHaveProperty('properties.steps.items.properties.malformed');
+});
+
 it('MovementProgress counts repeated look-arounds that report nothing new', async () => {
   const { observationDigest } = await import('../src/client/index.ts');
   const progress = new MovementProgress();

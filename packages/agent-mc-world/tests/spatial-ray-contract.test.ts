@@ -1,4 +1,5 @@
 import Ajv from 'ajv';
+import Ajv2020 from 'ajv/dist/2020.js';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
@@ -8,18 +9,27 @@ import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
 import { compactToolSchema } from '../src/client/context-budget.ts';
 
 describe('public collision ray contract', () => {
-  it.each([SKILL_STEP_SCHEMA, SCOUT_STEP_SCHEMA])('advertises the exact parser tuple bounds', schema => {
-    const validate = new Ajv({ strict: false }).compile(schema);
+  it.each([SKILL_STEP_SCHEMA, SCOUT_STEP_SCHEMA])('accepts Draft-07 and Draft-2020-12 compilation while enforcing ray bounds', schema => {
+    const validate7 = new Ajv({ strict: false }).compile(schema);
+    const validate2020 = new Ajv2020({ strict: false }).compile(schema);
+    const observe2020 = new Ajv2020({ strict: false }).compile(SPATIAL_QUERY_SCHEMA);
     for (const ray of [[0, 0, 24], [90, 180, 64], [-90, -180, 0.1]]) {
       const step = { skill: 'observe', mode: 'rays', rays: [ray] };
-      expect(validate(step)).toBe(true);
+      expect(validate7(step)).toBe(true);
+      expect(validate2020(step)).toBe(true);
+      expect(observe2020({ mode: 'rays', rays: [ray] })).toBe(true);
       expect(parseSpatialObservation(step)).not.toHaveProperty('error');
       expect(parseScoutSteps([step])).not.toHaveProperty('error');
     }
+    for (const ray of [[0, 270, 24], [0, -181, 24], [0, 0], [0, 0, 24, 1]]) {
+      const step = { skill: 'observe', mode: 'rays', rays: [ray] };
+      expect(validate7(step), JSON.stringify(ray)).toBe(false);
+      expect(validate2020(step), JSON.stringify(ray)).toBe(false);
+    }
     for (const ray of [[0, 270, 24], [0, -181, 24], [91, 0, 24], [-91, 0, 24], [0, 0, 0], [0, 0, 65]]) {
       const step = { skill: 'observe', mode: 'rays', rays: [ray] };
-      expect(validate(step), JSON.stringify(ray)).toBe(false);
-      expect(parseSpatialObservation(step)).toHaveProperty('error');
+      expect(parseSpatialObservation(step), JSON.stringify(ray)).toHaveProperty('error');
+      expect(parseScoutSteps([step]), JSON.stringify(ray)).toHaveProperty('error');
     }
   });
 
