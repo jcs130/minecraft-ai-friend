@@ -98,6 +98,23 @@ export function bestWeapon(bot: Bot, order: readonly string[] = []): ReturnType<
   return best;
 }
 
+/** Select the best melee weapon already seated in the 9-slot hotbar (selectable without window clicks). */
+export function bestHotbarWeapon(bot: Bot, order: readonly string[] = []): ReturnType<Bot['inventory']['items']>[number] | null {
+  const start = bot.inventory?.hotbarStart ?? 36;
+  const items = meleeWeapons(bot).filter(item => typeof item.slot === 'number' && item.slot >= start && item.slot < start + 9);
+  for (const name of order) {
+    const preferred = items.find(item => item.name === name);
+    if (preferred) return preferred;
+  }
+  let best: ReturnType<Bot['inventory']['items']>[number] | null = null;
+  let score = -1;
+  for (const item of items) {
+    const s = weaponScore(item.name);
+    if (s > score) { score = s; best = item; }
+  }
+  return best;
+}
+
 /** 1.9+ 攻速换算的满伤间隔。剑 1.6、斧 1.0,不满就挥是软伤害。 */
 export function attackCooldownMs(bot: Bot): number {
   const name = bot.heldItem?.name ?? '';

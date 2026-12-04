@@ -5273,9 +5273,10 @@ export class Executor {
     return this.task?.steps[this.task.stepIndex]?.skill === 'eat';
   }
 
-  /** Explicit equipment changes own the slots until confirmation or failure. */
+  /** Explicit equipment changes and cursor-recovery tosses own inventory slots until confirmation or failure. */
   get equipping(): boolean {
-    return this.task?.steps[this.task.stepIndex]?.skill === 'equip';
+    const step = this.task?.steps[this.task.stepIndex];
+    return step?.skill === 'equip' || (step?.skill === 'toss' && step.cursor === true);
   }
 
   /**

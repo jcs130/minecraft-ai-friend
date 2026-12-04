@@ -41,7 +41,7 @@ import {
 } from './combat-context.ts';
 import { HOSTILE, bestWeapon, dropOwnedGoal, meleeCooldownMs, releaseBody, setOwnedGoal } from './executor.ts';
 import { deferredPlayerContact, inPlayerRound } from './sparring.ts';
-import { weaponScore } from './melee.ts';
+import { bestHotbarWeapon, weaponScore } from './melee.ts';
 import { createDefensiveWeaponSelector } from './defensive-weapon.ts';
 import { combatLoadout } from './combat-loadout.ts';
 import { equipHandConfirmed } from './equipment.ts';
@@ -404,6 +404,8 @@ export class CombatSession {
   private retreatProgressPos: { x: number; y: number; z: number } | null = null;
   /** 非可战目标/明确收手在超时后继续撤，只记一次策略升级 */
   private retreatEscalated = false;
+  /** 本场撤退是否因换武器失败触发（满包/游标卡住时用于及时交还身体处理库存）。 */
+  private retreatFromEquipFailure = false;
   /** 空手低血挡下的那次转身还手,一场撤退只记一次(判据每 250ms 都会再成立一遍) */
   private retreatBarehandNoted = false;
   /** 这一场撤退有没有记过「前面没落脚」;一场只记一次 */
@@ -414,6 +416,7 @@ export class CombatSession {
   private rangedUnavailable = false;
   private rangedBlocked: { firstAt: number; reason: string; cause?: string } | null = null;
   private meleeEquip: { bot: Bot; weapon: string; startedAt: number; failed: boolean } | null = null;
+  private meleeEquipFallbackWeapon: string | null = null;
 
   // —— v7 出手/移动状态
   private lastSwingAt = 0;
@@ -492,6 +495,10 @@ export class CombatSession {
 
   private bestMeleeWeapon(bot: Bot): ReturnType<typeof bestWeapon> {
     return bestWeapon(bot, this.opts.meleeWeapons?.() ?? []);
+  }
+
+  private bestHotbarMeleeWeapon(bot: Bot): ReturnType<typeof bestHotbarWeapon> {
+    return bestHotbarWeapon(bot, this.opts.meleeWeapons?.() ?? []);
   }
 
   start(): void {
@@ -929,6 +936,8 @@ export class CombatSession {
     this.bot = bot;
     this.state = initial;
     this.meleeEquip = null;
+    this.meleeEquipFallbackWeapon = null;
+    this.retreatFromEquipFailure = false;
     this.rangedUnavailable = false;
     this.rangedBlocked = null;
     this.trackingLease = null;
@@ -1502,6 +1511,7 @@ export class CombatSession {
   private switchWeapon(bot: Bot, next: HybridWeapon): void {
     this.hybridWeapon = next;
     this.swingPhase = 'idle';
+    this.meleeEquipFallbackWeapon = null;
     bot.setControlState('jump', false);
     if (next === 'ranged') {
       if (this.pathing) {
@@ -1530,6 +1540,31 @@ export class CombatSession {
     const was = heldText(bot);
     const miss = (why: string): void => {
       if (this.meleeEquip !== attempt || this.bot !== bot || this.state !== 'fighting') return;
+      const hotbarWeapon = this.bestHotbarMeleeWeapon(bot);
+      const hotbarStart = bot.inventory?.hotbarStart ?? 36;
+      if (
+        hotbarWeapon
+        && typeof hotbarWeapon.slot === 'number'
+        && hotbarWeapon.slot >= hotbarStart
+        && hotbarWeapon.slot < hotbarStart + 9
+        && typeof bot.setQuickBarSlot === 'function'
+      ) {
+        bot.setQuickBarSlot(hotbarWeapon.slot - hotbarStart);
+        if (bot.heldItem?.name === hotbarWeapon.name) {
+          this.meleeEquipFallbackWeapon = hotbarWeapon.name;
+          this.meleeEquip = null;
+          this.opts.emit(
+            `${zhName(weapon.name)}没换到手上(${why})，改用快捷栏里的${zhName(hotbarWeapon.name)}迎敌。`,
+            true, false,
+          );
+          this.opts.diag?.write({
+            lane: 'combat', event: 'arm-hotbar-fallback',
+            msg: `近战换${weapon.name}没成(${why})，改用快捷栏槽${hotbarWeapon.slot - hotbarStart}的${hotbarWeapon.name}`,
+            data: { weapon: weapon.name, fallback: hotbarWeapon.name, slot: hotbarWeapon.slot, why },
+          });
+          return;
+        }
+      }
       attempt.failed = true;
       const now = heldText(bot);
       this.opts.emit(`${zhName(weapon.name)}没换到手上(${why}),手里是${now}。`, true, false);
@@ -1558,7 +1593,10 @@ export class CombatSession {
   private meleeHandReady(bot: Bot, now: number): boolean {
     const selected = this.bestMeleeWeapon(bot);
     if (!selected) return true; // Existing unarmed/escape policy owns this case.
-    if (bot.heldItem?.name === selected.name) return true;
+    if (bot.heldItem?.name === selected.name
+      || (this.meleeEquipFallbackWeapon !== null && bot.heldItem?.name === this.meleeEquipFallbackWeapon)) {
+      return true;
+    }
     if (!this.meleeEquip) this.armMelee(bot);
     const attempt = this.meleeEquip;
     if (!attempt) return false;
@@ -1570,7 +1608,7 @@ export class CombatSession {
     // Cornered status cannot turn a failed equipment transaction into a
     // confirmed weapon. The truly unarmed policy was handled above.
     this.opts.emit('武器没能拿到手，先拉开距离再处理装备。', true, false);
-    this.beginRetreat('flee');
+    this.beginRetreat('flee', true);
     return false;
   }
 
@@ -2218,7 +2256,7 @@ export class CombatSession {
 
   // —— 撤退与收尾 ————————————————————————————————————————————
 
-  private beginRetreat(why: 'flee' | 'mc_stop' | 'no-fight'): void {
+  private beginRetreat(why: 'flee' | 'mc_stop' | 'no-fight', fromEquipFailure = false): void {
     this.cancelRanged();
     const bot = this.bot;
     if (!bot?.entity) { this.end('gone'); return; }
@@ -2244,6 +2282,7 @@ export class CombatSession {
     }
     this.state = 'retreating';
     this.retreatWhy = why;
+    this.retreatFromEquipFailure = fromEquipFailure;
     const now = Date.now();
     this.retreatStartedAt = now;
     this.retreatDirection = null;
@@ -2352,6 +2391,19 @@ export class CombatSession {
           `${Math.round((now - this.retreatLastHurtAt) / 1000)}s 无伤:收工,最近威胁 ${Math.round(nearest * 10) / 10} 格`,
         data: { nearest, hits: this.retreatHits, why: this.retreatWhy },
       });
+      this.end('stuck');
+      return;
+    }
+
+    // 换装失败且撤退卡死受击时尽早交还身体，让上层处理游标/满包而非空转 240s。
+    if (this.retreatFromEquipFailure && timedOut && stalled && this.retreatHits >= 2) {
+      this.opts.emit('撤退受阻且武器未拿到手，先交还身体处理游标或背包。', true, false);
+      this.opts.diag?.write({
+        lane: 'combat', event: 'retreat-equip-deadlock',
+        msg: `换装失败后撤退受阻(${Math.round((now - this.retreatStartedAt) / 1000)}s 无位移且受击 ${this.retreatHits} 次):交还身体`,
+        data: { nearest, hits: this.retreatHits, why: this.retreatWhy },
+      });
+      this.cooldownUntil = Math.max(this.cooldownUntil, now + STAND_DOWN_GRACE_MS);
       this.end('stuck');
       return;
     }
@@ -2524,7 +2576,7 @@ export class CombatSession {
     const now = Date.now();
     const retreatStillSaving = this.state === 'retreating' && now - this.retreatLastHurtAt < RETREAT_IDLE_MS;
     const survival = firstStep?.skill === 'eat' || firstStep?.skill === 'flee' || firstStep?.skill === 'surface'
-      || firstStep?.skill === 'equip';
+      || firstStep?.skill === 'equip' || (firstStep?.skill === 'toss' && firstStep.cursor === true);
     const explicitAttack = firstStep?.skill === 'attack'
       && (firstStep.noRetreat === true || this.retreatWhy === 'no-fight' || this.opts.tuning().fleeHealth <= 0);
     const environment = this.opts.envBusy();
@@ -2614,6 +2666,8 @@ export class CombatSession {
       && Date.parse(lifecycle.observedAt) >= this.startedAt ? lifecycle.episodeId : undefined;
     this.state = 'idle';
     this.meleeEquip = null;
+    this.meleeEquipFallbackWeapon = null;
+    this.retreatFromEquipFailure = false;
     this.trackingLease = null;
     this.desperate = false;
     this.retreatBank = null;
