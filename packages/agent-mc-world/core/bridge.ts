@@ -53,6 +53,7 @@ import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
 import { activeMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
+import { isAnyBoatEntityName } from './skills-interact.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
 import { installPartialBlockStartRepair } from './pathfinder-start.ts';
@@ -289,6 +290,7 @@ const SPRINT_WET_TICKS = 40;
 
 const WATER_BLOCKS = new Set(['water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
 const MOB_AVOID_TAG = Symbol('policyMobAvoid');
+const BOAT_AVOID_TAG = Symbol('boatAvoid');
 const MOB_AVOID_LOOKAHEAD = 16;
 const policyAvoidBlocksByMovements = new WeakMap<Movements, Set<number>>();
 const postureSyncByBot = new WeakMap<mineflayer.Bot, () => void>();
@@ -1308,12 +1310,55 @@ export class Bridge {
       }
     }
 
-    const mvAny = movements as unknown as { exclusionAreasStep: Array<((block: { position?: { x: number; y: number; z: number } }) => number) & { [MOB_AVOID_TAG]?: boolean }> };
+    const mvAny = movements as unknown as {
+      exclusionAreasStep: Array<((block: { position?: { x: number; y: number; z: number } }) => number) & {
+        [MOB_AVOID_TAG]?: boolean;
+        [BOAT_AVOID_TAG]?: boolean;
+      }>;
+    };
     if (Array.isArray(mvAny.exclusionAreasStep)) {
-      mvAny.exclusionAreasStep = mvAny.exclusionAreasStep.filter(fn => fn[MOB_AVOID_TAG] !== true);
+      mvAny.exclusionAreasStep = mvAny.exclusionAreasStep.filter(
+        fn => fn[MOB_AVOID_TAG] !== true && fn[BOAT_AVOID_TAG] !== true,
+      );
     } else {
       mvAny.exclusionAreasStep = [];
     }
+    let boatCachedAt = -Infinity;
+    let cachedBoats: Array<{ x: number; y: number; z: number; radius: number }> = [];
+    const boatAvoidFn = ({ position }: { position?: { x: number; y: number; z: number } }): number => {
+      const me = bot.entity?.position;
+      if (!position || !me) return 0;
+      const now = Date.now();
+      if (now - boatCachedAt >= 50) {
+        boatCachedAt = now;
+        cachedBoats = [];
+        const currentVehicle = (bot as mineflayer.Bot & { vehicle?: unknown }).vehicle;
+        for (const ent of Object.values(bot.entities ?? {})) {
+          if (!ent || ent === bot.entity || ent === currentVehicle || ent.isValid === false || !ent.position) continue;
+          if (!isAnyBoatEntityName(ent.name)) continue;
+          const { x, y, z } = ent.position;
+          if ((me.x - x) ** 2 + (me.y - y) ** 2 + (me.z - z) ** 2 > 48 * 48) continue;
+          const radius = Math.max(0.6875, (ent.width ?? 1.375) / 2) + 0.32;
+          cachedBoats.push({ x, y, z, radius });
+        }
+      }
+      let penalty = 0;
+      const bx = position.x + 0.5;
+      const bz = position.z + 0.5;
+      for (const boat of cachedBoats) {
+        if (position.y < boat.y - 0.5 || position.y > boat.y + 1.35) continue;
+        const d = Math.hypot(bx - boat.x, bz - boat.z);
+        if (d > boat.radius + 0.35) continue;
+        const curD = Math.hypot(me.x - boat.x, me.z - boat.z);
+        if (curD <= boat.radius + 0.35 && Math.abs(me.y - boat.y) <= 1.35 && d > curD + 0.25) continue;
+        penalty = Math.max(penalty, d <= boat.radius ? 45 : 15);
+        if (penalty >= 60) return 60;
+      }
+      return Math.min(60, penalty);
+    };
+    (boatAvoidFn as { [BOAT_AVOID_TAG]?: boolean })[BOAT_AVOID_TAG] = true;
+    mvAny.exclusionAreasStep.push(boatAvoidFn);
+
     const rawAvoidMobs = this.opts.avoidMobs?.() ?? [];
     const avoidMobRadius = this.opts.avoidMobRadius?.() ?? 0;
     if (rawAvoidMobs.length > 0 && avoidMobRadius > 0) {

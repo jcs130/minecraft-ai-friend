@@ -613,6 +613,9 @@ export function useEntityOf(bot: Bot, target: string, entityId?: number): NonNul
   return entity;
 }
 
+export const BOAT_ICE_BLOCKS = new Set(['ice', 'packed_ice', 'blue_ice', 'frosted_ice']);
+export const BOAT_LAND_STEP = 0.08;
+
 export function isChestBoatEntityName(name?: string | null): boolean {
   return Boolean(name && /(?:^|_)chest_(?:boat|raft)$/.test(name));
 }
@@ -621,6 +624,25 @@ export function isPlainBoatEntityName(name?: string | null): boolean {
 }
 export function isAnyBoatEntityName(name?: string | null): boolean {
   return isPlainBoatEntityName(name) || isChestBoatEntityName(name);
+}
+export function nearbyBlockingBoats(
+  bot: Bot,
+  pos: Vec3,
+  horizontalRadius = 1.85,
+  verticalRadius = 1.5,
+): NonNullable<Bot['entities'][string]>[] {
+  const currentVehicle = vehicleOf(bot);
+  const hits: Array<{ entity: NonNullable<Bot['entities'][string]>; dist: number }> = [];
+  for (const ent of Object.values(bot.entities ?? {})) {
+    if (!ent || ent === bot.entity || ent === currentVehicle || ent.isValid === false || !ent.position) continue;
+    if (!isAnyBoatEntityName(ent.name)) continue;
+    const dy = Math.abs(ent.position.y - pos.y);
+    if (dy > verticalRadius) continue;
+    const dist = Math.hypot(ent.position.x - pos.x, ent.position.z - pos.z);
+    if (dist <= horizontalRadius) hits.push({ entity: ent, dist });
+  }
+  hits.sort((a, b) => a.dist - b.dist);
+  return hits.map(h => h.entity);
 }
 export function rideStepOf(name?: string | null): number | undefined {
   if (isAnyBoatEntityName(name)) return 0.3;
@@ -1654,7 +1676,7 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     return `骑上${zhEntity(vehicle.name ?? '坐骑')}了(它在 ${cellText(cellOfVec(vehicle.position))})${saddleNote}${animalNote ? `；${animalNote}` : ''};`
       + rideHelp(vehicle.name ?? '');
   }
-  return await rideDrive(bot, ctx, resolveAt(bot, call.to));
+  return await rideDrive(bot, ctx, resolveAt(bot, call.to), { allowLand: call.allowLand });
 }
 
 export function cellOfVec(p: Vec3): Cell {
@@ -1976,6 +1998,80 @@ export function rideGroundY(bot: Bot, x: number, yNow: number, z: number): numbe
   return null;
 }
 
+/** 识别船底当前接触的水面/冰面/陆地支撑。 */
+export function boatSurfaceSupport(
+  bot: Bot,
+  x: number,
+  y: number,
+  z: number,
+): { kind: 'water' | 'ice' | 'land' | 'unknown'; blockName?: string } {
+  const fx = Math.floor(x);
+  const fz = Math.floor(z);
+  const at = blockAtCell(bot, { x: fx, y: Math.floor(y), z: fz });
+  const below = blockAtCell(bot, { x: fx, y: Math.floor(y - 0.01), z: fz });
+  const isWaterlogged = (b: ReturnType<typeof blockAtCell>): boolean =>
+    Boolean((b as { isWaterlogged?: boolean } | null)?.isWaterlogged);
+  if (at?.name === 'water' || below?.name === 'water' || isWaterlogged(below)) {
+    return { kind: 'water', blockName: below?.name ?? at?.name };
+  }
+  if (below && BOAT_ICE_BLOCKS.has(below.name)) {
+    return { kind: 'ice', blockName: below.name };
+  }
+  if (below && !AIR_NAMES.has(below.name) && !LIQUIDS.has(below.name)) {
+    return { kind: 'land', blockName: below.name };
+  }
+  return { kind: 'unknown' };
+}
+
+type BoatStepResult =
+  | { y: number; surface: 'water' | 'ice' | 'land'; blockName: string }
+  | { blockedLand: string; cell: Cell };
+
+/**
+ * 船专用落点：默认只允许水面、含水方块和冰面；即使显式传了 allowLand，船也不能爬 1 格实心坡。
+ */
+function boatRideGroundY(
+  bot: Bot,
+  x: number,
+  yNow: number,
+  z: number,
+  allowLand: boolean,
+): BoatStepResult | null {
+  const fx = Math.floor(x);
+  const fz = Math.floor(z);
+  const yBase = Math.floor(yNow);
+  for (let dy = 1; dy >= -3; dy -= 1) {
+    const yy = yBase + dy;
+    const here = blockAtCell(bot, { x: fx, y: yy, z: fz });
+    const below = blockAtCell(bot, { x: fx, y: yy - 1, z: fz });
+    if (!here || !below) return null;
+    if (AIR_NAMES.has(here.name) && below.name === 'water' && yy <= yNow + 1.0) {
+      return { y: Math.min(yNow, yy), surface: 'water', blockName: 'water' };
+    }
+    if (here.name === 'water' && yy + 1 <= yNow + 0.55) {
+      const above = blockAtCell(bot, { x: fx, y: yy + 1, z: fz });
+      if (above && AIR_NAMES.has(above.name)) {
+        return { y: Math.min(yNow, yy + 1), surface: 'water', blockName: 'water' };
+      }
+    }
+    const standable = !AIR_NAMES.has(below.name) && !LIQUIDS.has(below.name);
+    if (!AIR_NAMES.has(here.name) || !standable) continue;
+    // 船不能像步行一样直接跃上 1 格实心台阶（允许 yNow≈62.56 的浮船过渡到同层 yy=63 平面）。
+    if (yy > yNow + 0.55) continue;
+    if (BOAT_ICE_BLOCKS.has(below.name)) {
+      return { y: yy, surface: 'ice', blockName: below.name };
+    }
+    if ((below as { isWaterlogged?: boolean }).isWaterlogged === true) {
+      return { y: yy, surface: 'water', blockName: below.name };
+    }
+    if (allowLand) {
+      return { y: yy, surface: 'land', blockName: below.name };
+    }
+    return { blockedLand: below.name, cell: { x: fx, y: yy - 1, z: fz } };
+  }
+  return null;
+}
+
 /** 骑手脚底比坐骑 y 高出的量;骑手位置跟着坐骑写,埋头判定读的也是这个位置 */
 export const RIDER_OVER_VEHICLE = 0.6;
 /** 玩家眼高;原版窒息按眼睛那一点所在的方块判 */
@@ -2045,7 +2141,7 @@ export function rideObstacleText(hits: readonly RideObstacle[], zhV: string): st
   return `直走和贴墙滑都过不去:${parts.join(';')}`;
 }
 
-/** Swept, same-height water edges only. A detour cannot invent a climb, cross
+/** Swept, same-height water/ice edges only. A detour cannot invent a climb, cross
  * dry ground/lava/unloaded cells or squeeze a boat through a player-size gap. */
 export function boatWaterEdge(bot: Bot, from: BoatPoint, to: BoatPoint,
   hull: { width: number; height: number }): boolean {
@@ -2055,9 +2151,17 @@ export function boatWaterEdge(bot: Bot, from: BoatPoint, to: BoatPoint,
     const x = from.x + (to.x - from.x) * i / steps, z = from.z + (to.z - from.z) * i / steps;
     if (rideObstacle(bot, x, from.y, z, hull)) return false;
     const hw = hull.width / 2 - VEHICLE_HULL_EPS;
+    const fy = Math.floor(from.y);
+    const fyBelow = Math.floor(from.y - .01);
     for (let cx = Math.floor(x - hw); cx <= Math.floor(x + hw); cx++) {
       for (let cz = Math.floor(z - hw); cz <= Math.floor(z + hw); cz++) {
-        if (blockAtCell(bot, { x: cx, y: Math.floor(from.y - .01), z: cz })?.name !== 'water') return false;
+        const atCell = blockAtCell(bot, { x: cx, y: fy, z: cz });
+        const below = blockAtCell(bot, { x: cx, y: fyBelow, z: cz });
+        const navigable = atCell?.name === 'water'
+          || below?.name === 'water'
+          || (below as { isWaterlogged?: boolean } | null)?.isWaterlogged === true
+          || (below ? BOAT_ICE_BLOCKS.has(below.name) : false);
+        if (!navigable) return false;
       }
     }
     // Do not detour a rider under a water ceiling or through an unknown head cell.
@@ -2073,11 +2177,18 @@ export function boatWaterEdge(bot: Bot, from: BoatPoint, to: BoatPoint,
  *
  * 服务端对「落点和方块重叠」的包不记日志,只回一个 vehicle_move 把坐骑拽回原处。
  */
-export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<string> {
+export async function rideDrive(
+  bot: Bot,
+  ctx: SkillContext,
+  to: Cell,
+  options?: { allowLand?: boolean },
+): Promise<string> {
   const vehicle = vehicleOf(bot);
   if (!vehicle) throw new SkillBlocked('人不在坐骑上');
   const vname = vehicle.name ?? '';
   const zhV = zhEntity(vname || '坐骑');
+  const isBoatVehicle = vname === 'boat' || isAnyBoatEntityName(vname);
+  const allowLand = options?.allowLand === true;
   const configuredStep = rideStepOf(vname);
   if (configuredStep === undefined) {
     throw new SkillBlocked(
@@ -2101,6 +2212,8 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
   const client = (bot as unknown as { _client: RideClient })._client;
   const pos = vehicle.position.clone();
   const start = { x: pos.x, z: pos.z };
+  const initialSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
+  const pacingStep = isBoatVehicle && allowLand && initialSurface?.kind === 'land' ? BOAT_LAND_STEP : step;
   let corrections = 0;
   let detour: BoatPoint[] = [], detours = 0;
   const onCorrect = (p: { x: number; y: number; z: number }): void => {
@@ -2116,7 +2229,7 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
   const startedAt = Date.now();
   const startDist = Math.hypot(to.x + 0.5 - pos.x, to.z + 0.5 - pos.z);
   // 3 倍标称速度余量 + 15s 底;驾驭不该比走路更能耗时间
-  const capMs = 15_000 + (startDist / (step * 20)) * 3_000;
+  const capMs = 15_000 + (startDist / (pacingStep * 20)) * 3_000;
   let mark = { x: pos.x, z: pos.z, at: startedAt };
   let stalledWhy: string | null = null;
   try {
@@ -2141,22 +2254,38 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
         }
         mark = { x: pos.x, z: pos.z, at: Date.now() };
       }
-      const along = Math.min(step, dist);
+      const currentSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
+      const tickStep = isBoatVehicle && allowLand && currentSurface?.kind === 'land' ? BOAT_LAND_STEP : step;
+      const along = Math.min(tickStep, dist);
       const tries = [
         { mx: (dx / dist) * along, mz: (dz / dist) * along },
-        ...(!waypoint ? [{ mx: Math.sign(dx) * Math.min(step, Math.abs(dx)), mz: 0 },
-          { mx: 0, mz: Math.sign(dz) * Math.min(step, Math.abs(dz)) }] : []),
+        ...(!waypoint ? [{ mx: Math.sign(dx) * Math.min(tickStep, Math.abs(dx)), mz: 0 },
+          { mx: 0, mz: Math.sign(dz) * Math.min(tickStep, Math.abs(dz)) }] : []),
       ];
       let move: { nx: number; ny: number; nz: number; ux: number; uz: number } | null = null;
       const blocked: RideObstacle[] = [];
+      let landBlocked: { blockName: string; cell: Cell } | null = null;
       for (const t of tries) {
         const len = Math.hypot(t.mx, t.mz);
         if (len < RIDE_MIN_SLIDE) continue;
         const nx = pos.x + t.mx;
         const nz = pos.z + t.mz;
-        const ny = waypoint ? waypoint.y : rideGroundY(bot, nx, pos.y, nz);
-        if (ny === null) continue;
-        if (waypoint && !boatWaterEdge(bot, pos, { x: nx, y: ny, z: nz }, hull)) continue;
+        let ny: number | null;
+        if (waypoint) {
+          ny = waypoint.y;
+          if (!boatWaterEdge(bot, pos, { x: nx, y: ny, z: nz }, hull)) continue;
+        } else if (isBoatVehicle) {
+          const stepRes = boatRideGroundY(bot, nx, pos.y, nz, allowLand);
+          if (!stepRes) continue;
+          if ('blockedLand' in stepRes) {
+            landBlocked ??= { blockName: stepRes.blockedLand, cell: stepRes.cell };
+            continue;
+          }
+          ny = stepRes.y;
+        } else {
+          ny = rideGroundY(bot, nx, pos.y, nz);
+          if (ny === null) continue;
+        }
         const hit = rideObstacle(bot, nx, ny, nz, hull);
         // 原版只在「原处不重叠」时才拒重叠的落点;已经嵌着的身子往哪挪服务端都收
         const wedged = hit?.kind === 'hull' && rideObstacle(bot, pos.x, pos.y, pos.z, hull)?.kind === 'hull';
@@ -2166,15 +2295,37 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
       }
       if (!move) {
         detour = [];
-        if ((vname === 'boat' || isBoat(vname)) && detours < 4) {
+        const detourAllowed = isBoatVehicle && !allowLand && detours < 4
+          && (currentSurface?.kind === 'water' || currentSurface?.kind === 'ice');
+        if (detourAllowed) {
           const route = boatDetour(pos, { x: to.x + .5, y: pos.y, z: to.z + .5 }, (from, next) => {
             checkAbort(ctx); return boatWaterEdge(bot, from, next, hull);
           });
           if (route?.length) { detour = route; detours++; continue; }
         }
-        stalledWhy = blocked.length > 0
-          ? rideObstacleText(blocked, zhV)
-          : '前面那一格落不了脚(悬崖/墙/区块没加载)';
+        const boatId = (vehicle as VehicleEntity & { id?: number }).id;
+        const recoverHint = !isChestBoatEntityName(vname) && boatId !== undefined
+          ? `；不用船后空手收船 {"skill":"ride","target":"boat","entityId":${boatId},"recover":true}`
+          : '';
+        if (landBlocked && !allowLand) {
+          const alreadyOnLand = currentSurface?.kind === 'land';
+          stalledWhy = alreadyOnLand
+            ? `船当前已搁浅在陆地(${zhName(landBlocked.blockName)})上，默认不在陆地划行；`
+              + `可核对安全落点后直接下船 {"skill":"ride","off":true}${recoverHint}，`
+              + '或在平坦陆地确需短距移船时显式传入 {"skill":"ride","to":[x,y,z],"allowLand":true}（船仍不能爬 1 格坡）'
+            : `前方 ${cellText(landBlocked.cell)} 是陆地(${zhName(landBlocked.blockName)})，船默认只在水面和冰面行驶，已在岸边停船；`
+              + `可核对安全落脚点后下船 {"skill":"ride","off":true}${recoverHint}，`
+              + '改选水面/冰面航点，或平坦陆地短距移船时显式写 allowLand:true';
+        } else if (blocked.length > 0) {
+          stalledWhy = rideObstacleText(blocked, zhV)
+            + (isBoatVehicle && currentSurface?.kind === 'land'
+              ? `；船当前在陆地上无法翻越 1 格方块，建议下船 {"skill":"ride","off":true}${recoverHint}`
+              : '');
+        } else {
+          stalledWhy = isBoatVehicle && currentSurface?.kind === 'land'
+            ? `前面在陆地上过不去(船不能爬 1 格坡或前方区块未加载)；建议下船 {"skill":"ride","off":true}${recoverHint}`
+            : '前面那一格落不了脚(悬崖/墙/区块没加载)';
+        }
         break;
       }
       const { nx, ny, nz, ux, uz } = move;
@@ -2211,7 +2362,12 @@ export async function rideDrive(bot: Bot, ctx: SkillContext, to: Cell): Promise<
     );
   }
   if(vehicleOf(bot)!==vehicle || Math.hypot(to.x+.5-pos.x,to.z+.5-pos.z)>RIDE_ARRIVE_R)throw new SkillBlocked('到达后坐骑身份或位置被服务端修正，尚未确认抵达',[],'server');
-  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;下来用 {"skill":"ride","off":true}${fixNote}`;
+  const endSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
+  const boatId = (vehicle as VehicleEntity & { id?: number }).id;
+  const endLandNote = endSurface?.kind === 'land'
+    ? `；船停在陆地上，下船不用后建议${!isChestBoatEntityName(vname) && boatId !== undefined ? ` recover:true(entityId=${boatId}) ` : '及时'}收船，免得空船挡住步行寻路`
+    : '';
+  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;下来用 {"skill":"ride","off":true}${endLandNote}${fixNote}`;
 }
 
 // ======================== anvil / grindstone:通用窗口协议 ========================
