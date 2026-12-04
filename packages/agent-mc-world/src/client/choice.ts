@@ -61,6 +61,17 @@ function routeObservation(f: WorldRequestFacts) {
   // All other full source facts (including terrain, entities, goals, receipts and capability changes) expire advice.
   const parts = f.parts.filter(part => !['sample', 'realclock', 'place', 'clock', 'queue', 'taskProgress', 'players', 'life'].includes(part.key))
     .map(part => {
+      if (part.key === 'mountOptions' || part.key === 'animalOptions') {
+        const context = f.options?.context;
+        const mounts = part.key === 'mountOptions';
+        const entities = mounts ? context?.nearbyMounts : context?.nearbyAnimals;
+        if (!entities) return part;
+        // Relative distance/order changes as we walk. The typed route already
+        // binds each entity's visibility, state and absolute position.
+        const ids = entities.map(({ entityId, name }) => `${name}#${entityId ?? '?'}`).sort();
+        const supplies = mounts ? context?.mountSupplies : context?.animalSupplies;
+        return { key: part.key, text: JSON.stringify({ vehicle: mounts ? context?.currentVehicle : undefined, ids, supplies }) };
+      }
       if (part.key !== 'recoveryState') return part;
       try {
         const value: unknown = JSON.parse(part.text);

@@ -1803,8 +1803,8 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  target 不写 item = 用手上现在拿着的。写 villager/wandering_trader = 看报价菜单(只看不买);
                                                  再带 "index":1,"times":2 = 按菜单 1 号成交 2 次
                                                  喂鸡用 wheat_seeds；驯狼用 bone+times（一旦归属本人会自动停手），喂狼用肉、装狼铠用 wolf_armor；驯猫/喂猫用 cod/salmon；驯鹦鹉用种子。已驯服宠物用 sit:true 坐下 / sit:false 起立跟走（不填 item）。
-                                                 水桶对鱼/美西螈/蝌蚪可装入水桶；碗对哞菇可盛汤；箱子(chest)可给驴/骡/羊驼装箱；点箱船或运输/漏斗矿车可查看内容（再用 take/stow 存取）。对铁轨 at 使用 minecart/chest_minecart 等可放矿车并返回 entityId。
-                                                 繁殖需依次喂同物种的两只不同成年动物（分别填各自 entityId，或读 mc_script routine:{op:"read",id:"breed_pair"}）。
+                                                 水桶对鱼/美西螈/蝌蚪可装入水桶；碗对哞菇可盛汤；箱子(chest)可给驴/骡/羊驼装箱；先下车，再点名箱船或运输/漏斗矿车查看内容。同一批次后接 take from:"open" 或 stow into:"open" 可存取。对铁轨 at 使用 minecart/chest_minecart 等可放矿车并返回 entityId。
+                                                 为繁殖依次给两只不同成年同类动物喂食（各自 entityId）；breed_pair 核对饲料消耗，幼体出生另行观察。
                                                  多只同类可带现场读到的 entityId 精确点一只；ID 只在当前连接有效，失效后重新观察，不会改点别只。
 {"skill":"use","item":"团子","target":"cat","entityId":42}
                                                  使用铁砧改好名的命名牌。item 填背包里命名牌的显示名，entityId 填当前看到的实体编号；现场名称核对后才报告成功。村民同样使用这一写法。
@@ -1840,7 +1840,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'ride',
     doc: `{"skill":"ride","target":"pig","to":[120,64,-30]}
                                                  骑上坐骑并驾着走。能驾的是已驯且有鞍的马/驴/骡、有鞍骆驼、有鞍猪(+胡萝卜钓竿)、有鞍炽足兽(+诡异菌钓竿)、船和铁轨上的矿车。
-                                                 野生马/驴/骡/羊驼可写 {"skill":"ride","target":"horse","tame":true} 自动反复试骑直到驯服；驯服后可 {"skill":"ride","equip":"saddle"}（或马铠/地毯）打开坐骑背包放上去，再 {"skill":"ride","to":[x,y,z]} 骑行。
+                                                 野生马/驴/骡/羊驼可写 {"skill":"ride","target":"horse","tame":true} 试骑直到确认驯服；驯服后可 {"skill":"ride","target":"horse","entityId":42,"equip":"saddle"} 给指定坐骑装鞍，再 {"skill":"ride","to":[x,y,z]} 骑行。马铠、地毯按坐骑类型单独装入。
                                                  马/驴/骡/骆驼起跳用 {"skill":"ride","jump":80}（1–100）。羊驼上背不支持控制方向，牵队请用 lead。
                                                  to 只认水平目的地,到目标 2.5 格内算到;20 秒零推进会停驾并报告位置，受阻不自动下车；核对安全落脚点后可明确 off:true。
 {"skill":"ride","target":"boat"}                 只骑上不走;之后驾驭再来一步 {"skill":"ride","to":[x,y,z]}

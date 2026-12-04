@@ -345,7 +345,7 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
       bot.world.raycast = () => null;
       bot.lookAt = vi.fn(async () => {});
       bot.unequip = vi.fn(async () => { bot.heldItem = null; });
-      const saddle = addInvStack(bot, 'saddle', 1, 36);
+      const saddle = { ...addInvStack(bot, 'saddle', 1, 36), stackSize: 1 };
       const horse: any = {
         id: 41, name: 'horse', isValid: true, position: new Vec3(1.5, 64, 0.5),
         width: 1.4, height: 1.6, metadata: [],
@@ -378,24 +378,36 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
       const sentPackets: Array<{ name: string; data: any }> = [];
       const horseWin: any = {
         id: 9,
-        type: 'minecraft:horse',
+        type: 'HorseWindow',
         slots: [null, null, ...Array(36).fill(null)],
         inventoryStart: 2,
         inventoryEnd: 38,
+        selectedItem: null,
       };
       horseWin.slots[29] = saddle; // 2 + (36 - 9)
       bot._client.write = (name: string, data: any) => {
         sentPackets.push({ name, data });
         if (name === 'entity_action' && data.actionId === 'open_inventory') {
-          setTimeout(() => { bot.currentWindow = horseWin; }, 50);
+          setTimeout(() => {
+            bot.currentWindow = horseWin;
+            bot._client.emit('open_horse_window', { windowId: 9, nbSlots: 0, entityId: 41 });
+            bot._client.emit('window_items', { windowId: 9, items: horseWin.slots });
+          }, 50);
+        } else if (name === 'entity_action' && data.actionId === 'stop_riding_jump') {
+          setTimeout(() => { horse.position.y += 0.25; }, 50);
+        } else if (name === 'vehicle_move') {
+          horse.position.set(data.x, data.y, data.z);
+          bot.emit('entityMoved', horse);
         }
       };
       bot.closeWindow = vi.fn(() => { bot.currentWindow = null; });
       bot.clickWindow = vi.fn(async (slot: number, _btn: number, mode: number) => {
-        if (slot === 29 && mode === 1) {
-          horseWin.slots[0] = { name: 'saddle', count: 1 };
+        if (slot === 29 && mode === 0) {
+          horseWin.selectedItem = horseWin.slots[29];
           horseWin.slots[29] = null;
-          saddle.count = 0;
+        } else if (slot === 0 && mode === 0) {
+          horseWin.slots[0] = horseWin.selectedItem;
+          horseWin.selectedItem = null;
           setEntityMeta(bot, horse, 'flags', 0x02 | 0x04);
         }
       });
@@ -420,6 +432,7 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
         name: 'entity_action',
         data: { entityId: 1, actionId: 'stop_riding_jump', jumpBoost: 0 },
       });
+      horse.position.y = 64;
 
       // Drive saddled + tamed horse cleanly with onGround: true
       for (let x = -2; x <= 6; x++) {
@@ -536,7 +549,8 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
   });
 
   it('executes built-in tame_pet, breed_pair, and tame_and_saddle_mount routines via MethodRunner', async () => {
-    const runRig = async (id: string, params: Record<string, unknown>, initialInv: Record<string, number>) => {
+    const runRig = async (id: string, params: Record<string, unknown>, initialInv: Record<string, number>,
+      evidence?: { tameReceipt?: string; feedInventoryUnsynced?: boolean }) => {
       const inv = { ...initialInv };
       const actions: Array<Record<string, any>> = [];
       let tick = 0;
@@ -546,7 +560,7 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
         connectionGeneration: 1,
         combatActive: false,
         snapshot: {
-          invSynced: true,
+          invSynced: evidence?.feedInventoryUnsynced !== true || actions.length === 0,
           health: 20,
           food: 20,
           dimension: 'overworld',
@@ -572,7 +586,7 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
             receipt = '小麦右键了牛';
           } else if (step.skill === 'ride' && step.tame) {
             vehicle = { entityId: step.entityId, name: step.target };
-            receipt = '已驯服马 entityId=41';
+            receipt = evidence?.tameReceipt ?? '已驯服马 entityId=41';
           } else if (step.skill === 'ride' && step.equip === 'saddle') {
             inv.saddle -= 1;
             receipt = '已给马装上鞍';
@@ -596,14 +610,28 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
 
     const okBreed = await runRig('breed_pair', { dimension: 'overworld', target: 'cow', item: 'wheat', entityIds: [10, 11] }, { wheat: 4 });
     expect((okBreed.run.result as any).goalCompleted).toBe(true);
+    expect(okBreed.run.result).toMatchObject({ outcome: 'completed', fed: 2, offspringConfirmed: null });
     expect(okBreed.actions.map(a => a.entityId)).toEqual([10, 11]);
+
+    const unknownBreed = await runRig('breed_pair', { dimension: 'overworld', target: 'cow', item: 'wheat', entityIds: [10, 11] },
+      { wheat: 4 }, { feedInventoryUnsynced: true });
+    expect(unknownBreed.run.result).toMatchObject({ goalCompleted: false, reason: 'breed_feed_unconfirmed', fed: 0, offspringConfirmed: null });
+    expect(unknownBreed.actions.map(a => a.entityId)).toEqual([10]);
 
     const mountRes = await runRig('tame_and_saddle_mount', { dimension: 'overworld', target: 'horse', entityId: 41 }, { saddle: 1 });
     expect((mountRes.run.result as any).goalCompleted).toBe(true);
     expect(mountRes.actions).toEqual([
       { skill: 'ride', target: 'horse', entityId: 41, tame: true },
-      { skill: 'ride', equip: 'saddle' },
+      { skill: 'ride', target: 'horse', entityId: 41, equip: 'saddle' },
     ]);
+
+    const wrongMount = await runRig('tame_and_saddle_mount', { dimension: 'overworld', target: 'horse', entityId: 41 },
+      { saddle: 1 }, { tameReceipt: '已驯服马 entityId=410' });
+    expect(wrongMount.run.result).toMatchObject({ goalCompleted: false, reason: 'mount_tame_unconfirmed' });
+    expect(wrongMount.actions).toHaveLength(1);
+
+    expect(() => prepareWorkRoutine('breed_pair', { dimension: 'overworld', target: 'cow', item: 'lava_bucket', entityIds: [10, 11] }))
+      .toThrow(/不会对 cow 使用 lava_bucket/);
   });
 
   it('serves on-demand api manuals and scenario-filtered routine lists without polluting unrelated turns', () => {

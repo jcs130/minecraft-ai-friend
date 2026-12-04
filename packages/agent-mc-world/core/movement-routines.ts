@@ -35,11 +35,11 @@ const finish = (reason, remaining, extra = {}) => {
     connectionGeneration:initial.connectionGeneration,dimension:params.dimension,
     position:position(state),movement:state && state.movement,...extra};
 };
-const record = (at,from,group,met) => {
+const record = (at,from,group,met,verifiedChange=false) => {
   const to = position(state);
   records.push({at,from,to,sampledAt:state && state.sampledAt,taskId:group.taskId,
     outcome:group.done && met?'ok':group.done?'progress':'blocked',
-    changed:valid(to) && distance(from,to)>0.05,
+    changed:verifiedChange || (valid(to) && distance(from,to)>0.05),
     movement:state && state.movement,receipt:String(group.receipt||'').slice(0,400)});
 };
 let stop = unsafe();
@@ -185,14 +185,12 @@ return finish(null,[]);
 `;
 
 const TAME_PET = `const ROUTINE_ID = 'tame_pet';\n` + COMMON + String.raw`
-const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
-  ?s.snapshot.inventory.filter(i=>i.name===params.item).reduce((n,i)=>n+i.count,0):null;
-const n=count(state);
-if(n!==null && n<1)return finish('tame_item_missing',[{entityId:params.entityId,target:params.target}]);
 const from=position(state),g=await mc.do([{skill:'use',target:params.target,entityId:params.entityId,item:params.item,times:params.maxAttempts||8}]);
 state=g.state;stop=unsafe();
-const tamed=!stop && g.done && /驯服.*归属本人|已成功驯服/.test(String(g.receipt||''));
-record(null,from,g,tamed);
+const receipt=String(g.receipt||''), samePet=new RegExp('\\bentityId='+params.entityId+'(?!\\d)').test(receipt);
+const newlyTamed=samePet && receipt.includes('已成功驯服并归属本人');
+const tamed=!stop && g.done && (newlyTamed || (samePet && receipt.includes('已经驯服且归属本人')));
+record(null,from,g,tamed,tamed && newlyTamed);
 if(stop || !g.done || !tamed)return finish(stop || 'tame_unconfirmed',[{entityId:params.entityId,target:params.target}],{tamed:false});
 if(typeof params.sitAfter==='boolean') {
   const fromSit=position(state),gs=await mc.do([{skill:'use',target:params.target,entityId:params.entityId,sit:params.sitAfter}]);
@@ -208,39 +206,34 @@ if(params.entityIds[0]===params.entityIds[1])return finish('distinct_entity_ids_
 const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
   ?s.snapshot.inventory.filter(i=>i.name===params.item).reduce((n,i)=>n+i.count,0):null;
 const startCount=count(state);
-if(startCount!==null && startCount<2)return finish('breed_items_insufficient',params.entityIds);
+if(startCount===null)return finish('breed_inventory_unknown',params.entityIds,{fed:0,offspringConfirmed:null});
+if(startCount<2)return finish('breed_items_insufficient',params.entityIds,{fed:0,offspringConfirmed:null});
 let fed=0;
 for(let i=0;i<params.entityIds.length;i++) {
   const id=params.entityIds[i],from=position(state),before=count(state);
   const g=await mc.do([{skill:'use',target:params.target,entityId:id,item:params.item}]);
   state=g.state;stop=unsafe();
-  const spent=before===null || count(state)===null || count(state)<before;
-  record(null,from,g,!stop && g.done && spent);
-  if(stop || !g.done || !spent)return finish(stop || 'breed_feed_blocked',params.entityIds.slice(i),{fed});
+  const after=count(state), spent=before!==null && after!==null && after===before-1;
+  record(null,from,g,!stop && g.done && spent,!stop && g.done && spent);
+  if(stop || !g.done || !spent)return finish(stop || 'breed_feed_unconfirmed',params.entityIds.slice(i),{fed,offspringConfirmed:null});
   fed+=1;
 }
-return finish(null,[],{fed,target:params.target,entityIds:params.entityIds});
+return finish(null,[],{fed,target:params.target,entityIds:params.entityIds,offspringConfirmed:null});
 `;
 
 const TAME_AND_SADDLE_MOUNT = `const ROUTINE_ID = 'tame_and_saddle_mount';\n` + COMMON + String.raw`
-const count=s=>s && s.snapshot && s.snapshot.invSynced===true && Array.isArray(s.snapshot.inventory)
-  ?s.snapshot.inventory.filter(i=>i.name==='saddle').reduce((n,i)=>n+i.count,0):null;
 let from=position(state),g=await mc.do([{skill:'ride',target:params.target,entityId:params.entityId,tame:true}]);
 state=g.state;stop=unsafe();
 const mounted=()=>state.snapshot && state.snapshot.vehicle;
-record(null,from,g,!stop && g.done);
-if(stop || !g.done)return finish(stop || 'mount_tame_blocked',[{entityId:params.entityId,target:params.target}]);
+const tameReceipt=String(g.receipt||''), sameMount=new RegExp('\\bentityId='+params.entityId+'(?!\\d)').test(tameReceipt);
+const newlyTamed=sameMount && tameReceipt.includes('已驯服');
+const tamed=!stop && g.done && (newlyTamed || (sameMount && tameReceipt.includes('已经驯服')));
+record(null,from,g,tamed,tamed && newlyTamed);
+if(!tamed)return finish(stop || 'mount_tame_unconfirmed',[{entityId:params.entityId,target:params.target}]);
 let saddled=false;
 if(params.saddle!==false) {
-  const n=count(state);
-  if(n!==null && n<1)return finish('saddle_missing',[],{tamed:true,saddled:false,entityId:params.entityId});
-  if(!mounted()) {
-    from=position(state);g=await mc.do([{skill:'ride',target:params.target,entityId:params.entityId}]);
-    state=g.state;stop=unsafe();record(null,from,g,!stop && g.done);
-    if(stop || !g.done)return finish(stop || 'remount_blocked',[],{tamed:true,saddled:false,entityId:params.entityId});
-  }
-  from=position(state);g=await mc.do([{skill:'ride',equip:'saddle'}]);
-  state=g.state;stop=unsafe();saddled=!stop && g.done;
+  from=position(state);g=await mc.do([{skill:'ride',target:params.target,entityId:params.entityId,equip:'saddle'}]);
+  state=g.state;stop=unsafe();saddled=!stop && g.done && mounted()?.entityId===params.entityId;
   record(null,from,g,saddled);
   if(!saddled)return finish(stop || 'mount_saddle_blocked',[],{tamed:true,saddled:false,entityId:params.entityId});
 }
@@ -369,9 +362,9 @@ export const MOVEMENT_ROUTINES = [
       item:{type:'string',minLength:1,maxLength:64,pattern:'^[a-z0-9_]+$'},
       maxAttempts:{type:'integer',minimum:1,maximum:16},
       sitAfter:{type:'boolean'}},required:['dimension','target','entityId','item']},code:TAME_PET},
-  {id:'breed_pair',categories:['animals'] as readonly RoutineCategory[],title:'喂养一对动物触发繁殖',description:'按两个不同的 entityId 依次喂养两只成年同类动物，避免连续喂同一只导致无法繁殖。',
-    conditions:['entityIds 必须是两只不同的成年同类实体 ID；道具需至少 2 个',
-      '消耗道具后幼体出生存在短延迟，可随后观察附近实体确认新幼体'],
+  {id:'breed_pair',categories:['animals'] as readonly RoutineCategory[],title:'为繁殖逐只喂食',description:'按两个不同的 entityId 喂养两只同类动物，逐只核对饲料消耗。',
+    conditions:['调用者先确认两只成年、同种且可以繁殖；背包须已同步并持有至少 2 个对应饲料',
+      '流程验收喂食，幼体出生须随后观察确认'],
     parameters:{type:'object',additionalProperties:false,properties:{...shared,
       target:{type:'string',minLength:1,maxLength:64,pattern:'^[a-z0-9_]+$'},
       item:{type:'string',minLength:1,maxLength:64,pattern:'^[a-z0-9_]+$'},

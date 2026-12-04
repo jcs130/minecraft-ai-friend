@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Ajv } from 'ajv';
 import { METHOD_LIMITS, type MethodRequest } from './method-runner.ts';
 import { MOVEMENT_ROUTINES, ROUTINE_CATEGORIES, type RoutineCategory } from './movement-routines.ts';
+import { FEED_ITEMS, TAME_ITEMS } from './animal-state.ts';
 
 export { ROUTINE_CATEGORIES, type RoutineCategory };
 export const WORK_ROUTINE_VERSION = 1;
@@ -327,9 +328,16 @@ export function prepareWorkRoutine(id: unknown, params: unknown): MethodRequest 
   const routine = readWorkRoutine(id);
   const validate = validators.get(routine.id)!;
   if (!validate(params)) throw new Error(`工作脚本 ${routine.id} 参数无效：${ajv.errorsText(validate.errors, { separator: '; ' })}`);
-  const input = params as { items?: Array<{ item: string }> };
+  const input = params as { items?: Array<{ item: string }>; target?: string; item?: string };
   if (input.items && new Set(input.items.map(item => item.item)).size !== input.items.length) {
     throw new Error('items 不可重复列出同一物品名');
+  }
+  if (routine.id === 'tame_pet' || routine.id === 'breed_pair') {
+    const registry = routine.id === 'tame_pet' ? TAME_ITEMS : FEED_ITEMS;
+    const items = input.target && Object.hasOwn(registry, input.target) ? registry[input.target] : [];
+    if (!input.item || !items?.includes(input.item)) {
+      throw new Error(`工作脚本 ${routine.id} 不会对 ${input.target} 使用 ${input.item}；先查询对应动物的可用道具`);
+    }
   }
   return { name: `work:${routine.id}`, code: routine.code, params: structuredClone(params) as Record<string, unknown>,
     durationMs: METHOD_LIMITS.maxDurationMs, routine: { id: routine.id, version: WORK_ROUTINE_VERSION } };

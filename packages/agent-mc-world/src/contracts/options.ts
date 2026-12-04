@@ -35,7 +35,7 @@ export interface MinecraftOptionContext {
   mountSupplies?: readonly { name: string; count: number }[] | null;
   /** Bounded visible animal observations from this sample. */
   nearbyAnimals?: readonly { entityId?: number; name: string; distance: number }[];
-  /** Carried animal taming/husbandry gear/feed observed in current inventory only; null when inventory is unsynced. */
+  /** Carried animal gear/feed, with dedicated gear before ordinary food; null when inventory is unsynced. */
   animalSupplies?: readonly { name: string; count: number }[] | null;
   /** Observed inventory only, not a recipe or a claim of craftability. Omitted by older producers. */
   boatSupplies?: { stacks: readonly { name: string; count: number }[]; omitted: number; craftingTables: number } | null;
