@@ -36,6 +36,7 @@ import {
 import { SEED_CROP, noteTilled, noteWork } from './placed-ledger.ts';
 import { isBabyPiglin } from './piglin.ts';
 import { DIRECTION_ZH, bearing, canSeeEntity, droppedStackOf } from './terrain.ts';
+import { isGroundedFacilityBlock } from './placement.ts';
 import { assertBlockVisibleForInteraction, findEntity, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
 import { renderScreen, serverScreen } from './server-screens.ts';
@@ -1251,7 +1252,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
         desiredOpenProbe(bot, cell, beforeTravel.name, call.open));
       if (satisfied) return satisfied;
     }
-    await reachCell(bot, cell, ctx);
+    await reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: !!beforeTravel && isGroundedFacilityBlock(beforeTravel.name) });
     checkAbort(ctx);
     // 路上寻路器垫方块会把主手换成垫脚块;点名的东西不在手上就再拿一次,不然右键的是圆石
     if (call.item && held && bot.heldItem?.name !== held) held = await equipNamed(bot, call.item, () => checkAbort(ctx));

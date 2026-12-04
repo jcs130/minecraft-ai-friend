@@ -1558,12 +1558,20 @@ export function assertBlockVisibleForInteraction(bot: Bot, c: Cell, actionLabel 
 }
 
 /** 走到够得着且看得见那一格的地方。原生交互仍负责手持物、目标和效果核验。 */
-export async function reachCell(bot: Bot, c: Cell, ctx: SkillContext): Promise<void> {
+export async function reachCell(
+  bot: Bot, c: Cell, ctx: SkillContext, options?: { preserveTerrainWhenObstructed?: boolean },
+): Promise<void> {
   checkAbort(ctx);
   const me = bot.entity.position;
   const d = Math.hypot(me.x - (c.x + 0.5), me.y - (c.y + 0.5), me.z - (c.z + 0.5));
-  if (d <= PLACE_REACH && interactionBlockVisible(bot, c)) return;
-  await gotoGoal(bot, new GoalVisibleBlockReach(bot, c, PLACE_REACH), ctx);
+  const visible = interactionBlockVisible(bot, c);
+  if (d <= PLACE_REACH && visible) return;
+  const release = options?.preserveTerrainWhenObstructed && !visible ? walkOnlyPath(bot) : undefined;
+  try {
+    await gotoGoal(bot, new GoalVisibleBlockReach(bot, c, PLACE_REACH), ctx);
+  } finally {
+    release?.();
+  }
   checkAbort(ctx);
   assertBlockVisibleForInteraction(bot, c);
 }

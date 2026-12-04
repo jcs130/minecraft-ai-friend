@@ -41,7 +41,12 @@ describe('container occlusion & station support & player observation debounce', 
     set(-683, 62, 429, obstacle);
     set(-683, 62, 431, obstacle);
     const openFurnace = vi.fn();
-    const goto = vi.fn(async () => undefined);
+    const movements = { canDig: true, scafoldingBlocks: [registry.blocksByName.dirt.id] };
+    let failedRouteProfile: typeof movements | undefined;
+    const goto = vi.fn(async (): Promise<void> => {
+      failedRouteProfile = { canDig: movements.canDig, scafoldingBlocks: [...movements.scafoldingBlocks] };
+      throw new Error('No walking route');
+    });
     const bot = Object.assign(new EventEmitter(), {
       registry,
       version: '1.21.1',
@@ -52,7 +57,7 @@ describe('container occlusion & station support & player observation debounce', 
       canSeeBlock: () => false,
       canDigBlock: () => true,
       openFurnace,
-      pathfinder: { goal: null, goto, setGoal() {}, isMoving: () => false },
+      pathfinder: { goal: null, goto, movements, setGoal() {}, isMoving: () => false },
       inventory: { items: () => [], slots: [] },
     }) as unknown as Bot;
     const ctx = { aborted: () => false } as never;
@@ -66,18 +71,23 @@ describe('container occlusion & station support & player observation debounce', 
       expect(err?.code === 'target-not-visible' || /走不过去/.test(String(err?.message))).toBe(true);
     }
     expect(openFurnace).not.toHaveBeenCalled();
+    expect(goto).toHaveBeenCalledTimes(1);
+    expect(failedRouteProfile).toEqual({ canDig: false, scafoldingBlocks: [] });
+    expect(movements).toEqual({ canDig: true, scafoldingBlocks: [registry.blocksByName.dirt.id] });
 
     // Above on (-682, 63, 430) the furnace IS visible, whereas directly beneath at (-683, 60, 430) it is NOT
     expect(canObserveCellFromFeet(bot, { x: -683, y: 60, z: 430 }, { x: -683, y: 63, z: 430 })).toBe(false);
     expect(canObserveCellFromFeet(bot, { x: -682, y: 63, z: 430 }, { x: -683, y: 63, z: 430 })).toBe(true);
 
-    // If navigation moves to the visible spot next to the furnace, reachCell succeeds
+    // If navigation moves to the exposed face, the guarded approach succeeds and restores the policy.
     goto.mockClear();
     goto.mockImplementationOnce(async () => {
+      expect(movements.canDig).toBe(false);
       bot.entity.position = new Vec3(-682 + 0.5, 63, 430 + 0.5);
     });
-    await reachCell(bot, { x: -683, y: 63, z: 430 }, ctx);
+    await reachCell(bot, { x: -683, y: 63, z: 430 }, ctx, { preserveTerrainWhenObstructed: true });
     expect(goto).toHaveBeenCalledTimes(1);
+    expect(movements).toEqual({ canDig: true, scafoldingBlocks: [registry.blocksByName.dirt.id] });
   });
 
   it('refuses placing stations on temporary scaffolds, prevents midair padAdjacent for stations, and forbids floating non-blueprint chests', async () => {
