@@ -1,7 +1,7 @@
 import type { Bot } from 'mineflayer';
 import { canSeeEntity } from './terrain.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
-import { isPlainBoatEntityName } from './skills-interact.ts';
+import { isPlainBoatEntityName } from './boat-entities.ts';
 
 /** Explicit empty-boat recovery, never the combat target selector or an auto-dismount. */
 export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext): Promise<string> {

@@ -9,6 +9,8 @@ import { bedsWorkHere } from './world-scope.ts';
 import { observationView } from './perception-sight.ts';
 import { recoverBoat } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
+import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
+import { WATER_BLOCKS } from './fluid-blocks.ts';
 import type { Bot } from 'mineflayer';
 import { beginViewerInteraction, finishViewerInteraction } from './viewer-interaction.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -615,35 +617,9 @@ export function useEntityOf(bot: Bot, target: string, entityId?: number): NonNul
 
 export const BOAT_ICE_BLOCKS = new Set(['ice', 'packed_ice', 'blue_ice', 'frosted_ice']);
 export const BOAT_LAND_STEP = 0.08;
+const BOAT_LAND_LEVEL_EPS = 1 / 16;
 
-export function isChestBoatEntityName(name?: string | null): boolean {
-  return Boolean(name && /(?:^|_)chest_(?:boat|raft)$/.test(name));
-}
-export function isPlainBoatEntityName(name?: string | null): boolean {
-  return Boolean(name && !isChestBoatEntityName(name) && /(?:^|_)(?:boat|raft)$/.test(name));
-}
-export function isAnyBoatEntityName(name?: string | null): boolean {
-  return isPlainBoatEntityName(name) || isChestBoatEntityName(name);
-}
-export function nearbyBlockingBoats(
-  bot: Bot,
-  pos: Vec3,
-  horizontalRadius = 1.85,
-  verticalRadius = 1.5,
-): NonNullable<Bot['entities'][string]>[] {
-  const currentVehicle = vehicleOf(bot);
-  const hits: Array<{ entity: NonNullable<Bot['entities'][string]>; dist: number }> = [];
-  for (const ent of Object.values(bot.entities ?? {})) {
-    if (!ent || ent === bot.entity || ent === currentVehicle || ent.isValid === false || !ent.position) continue;
-    if (!isAnyBoatEntityName(ent.name)) continue;
-    const dy = Math.abs(ent.position.y - pos.y);
-    if (dy > verticalRadius) continue;
-    const dist = Math.hypot(ent.position.x - pos.x, ent.position.z - pos.z);
-    if (dist <= horizontalRadius) hits.push({ entity: ent, dist });
-  }
-  hits.sort((a, b) => a.dist - b.dist);
-  return hits.map(h => h.entity);
-}
+export { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
 export function rideStepOf(name?: string | null): number | undefined {
   if (isAnyBoatEntityName(name)) return 0.3;
   return name ? RIDE_STEP[name] : undefined;
@@ -1615,6 +1591,9 @@ export function vehicleOf(bot: Bot): VehicleEntity | null {
 }
 
 export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'ride' }>, ctx: SkillContext): Promise<string> {
+  if (call.allowLand && call.target && !isAnyBoatEntityName(call.target)) {
+    throw new SkillBlocked('ride.allowLand 只用于平坦陆地移船；其他坐骑请省略这个选项');
+  }
   if (call.recover) return recoverBoat(bot, call.entityId!, ctx);
   if (call.off) {
     const v = vehicleOf(bot);
@@ -1998,6 +1977,11 @@ export function rideGroundY(bot: Bot, x: number, yNow: number, z: number): numbe
   return null;
 }
 
+function boatWaterBlock(block: ReturnType<Bot['blockAt']>): boolean {
+  return !!block && (WATER_BLOCKS.has(block.name)
+    || block.isWaterlogged === true || blockProp(block, 'waterlogged') === 'true');
+}
+
 /** 识别船底当前接触的水面/冰面/陆地支撑。 */
 export function boatSurfaceSupport(
   bot: Bot,
@@ -2009,10 +1993,11 @@ export function boatSurfaceSupport(
   const fz = Math.floor(z);
   const at = blockAtCell(bot, { x: fx, y: Math.floor(y), z: fz });
   const below = blockAtCell(bot, { x: fx, y: Math.floor(y - 0.01), z: fz });
-  const isWaterlogged = (b: ReturnType<typeof blockAtCell>): boolean =>
-    Boolean((b as { isWaterlogged?: boolean } | null)?.isWaterlogged);
-  if (at?.name === 'water' || below?.name === 'water' || isWaterlogged(below)) {
-    return { kind: 'water', blockName: below?.name ?? at?.name };
+  if (at && boatWaterBlock(at)) {
+    return { kind: 'water', blockName: at.name };
+  }
+  if (below && boatWaterBlock(below)) {
+    return { kind: 'water', blockName: below.name };
   }
   if (below && BOAT_ICE_BLOCKS.has(below.name)) {
     return { kind: 'ice', blockName: below.name };
@@ -2045,13 +2030,13 @@ function boatRideGroundY(
     const here = blockAtCell(bot, { x: fx, y: yy, z: fz });
     const below = blockAtCell(bot, { x: fx, y: yy - 1, z: fz });
     if (!here || !below) return null;
-    if (AIR_NAMES.has(here.name) && below.name === 'water' && yy <= yNow + 1.0) {
-      return { y: Math.min(yNow, yy), surface: 'water', blockName: 'water' };
+    if (AIR_NAMES.has(here.name) && boatWaterBlock(below) && yy <= yNow + 1.0) {
+      return { y: Math.min(yNow, yy), surface: 'water', blockName: below.name };
     }
-    if (here.name === 'water' && yy + 1 <= yNow + 0.55) {
+    if (boatWaterBlock(here) && yy + 1 <= yNow + 0.55) {
       const above = blockAtCell(bot, { x: fx, y: yy + 1, z: fz });
       if (above && AIR_NAMES.has(above.name)) {
-        return { y: Math.min(yNow, yy + 1), surface: 'water', blockName: 'water' };
+        return { y: Math.min(yNow, yy + 1), surface: 'water', blockName: here.name };
       }
     }
     const standable = !AIR_NAMES.has(below.name) && !LIQUIDS.has(below.name);
@@ -2061,11 +2046,9 @@ function boatRideGroundY(
     if (BOAT_ICE_BLOCKS.has(below.name)) {
       return { y: yy, surface: 'ice', blockName: below.name };
     }
-    if ((below as { isWaterlogged?: boolean }).isWaterlogged === true) {
-      return { y: yy, surface: 'water', blockName: below.name };
-    }
     if (allowLand) {
-      return { y: yy, surface: 'land', blockName: below.name };
+      if (Math.abs(yy - yNow) <= BOAT_LAND_LEVEL_EPS) return { y: yy, surface: 'land', blockName: below.name };
+      continue;
     }
     return { blockedLand: below.name, cell: { x: fx, y: yy - 1, z: fz } };
   }
@@ -2157,9 +2140,8 @@ export function boatWaterEdge(bot: Bot, from: BoatPoint, to: BoatPoint,
       for (let cz = Math.floor(z - hw); cz <= Math.floor(z + hw); cz++) {
         const atCell = blockAtCell(bot, { x: cx, y: fy, z: cz });
         const below = blockAtCell(bot, { x: cx, y: fyBelow, z: cz });
-        const navigable = atCell?.name === 'water'
-          || below?.name === 'water'
-          || (below as { isWaterlogged?: boolean } | null)?.isWaterlogged === true
+        const navigable = boatWaterBlock(atCell)
+          || boatWaterBlock(below)
           || (below ? BOAT_ICE_BLOCKS.has(below.name) : false);
         if (!navigable) return false;
       }
@@ -2187,8 +2169,11 @@ export async function rideDrive(
   if (!vehicle) throw new SkillBlocked('人不在坐骑上');
   const vname = vehicle.name ?? '';
   const zhV = zhEntity(vname || '坐骑');
-  const isBoatVehicle = vname === 'boat' || isAnyBoatEntityName(vname);
+  const isBoatVehicle = isAnyBoatEntityName(vname);
   const allowLand = options?.allowLand === true;
+  if (allowLand && !isBoatVehicle) {
+    throw new SkillBlocked('ride.allowLand 只用于平坦陆地移船；其他坐骑请省略这个选项');
+  }
   const configuredStep = rideStepOf(vname);
   if (configuredStep === undefined) {
     throw new SkillBlocked(
@@ -2255,7 +2240,8 @@ export async function rideDrive(
         mark = { x: pos.x, z: pos.z, at: Date.now() };
       }
       const currentSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
-      const tickStep = isBoatVehicle && allowLand && currentSurface?.kind === 'land' ? BOAT_LAND_STEP : step;
+      const landPortage = allowLand && currentSurface?.kind === 'land';
+      const tickStep = landPortage ? BOAT_LAND_STEP : step;
       const along = Math.min(tickStep, dist);
       const tries = [
         { mx: (dx / dist) * along, mz: (dz / dist) * along },
@@ -2275,7 +2261,7 @@ export async function rideDrive(
           ny = waypoint.y;
           if (!boatWaterEdge(bot, pos, { x: nx, y: ny, z: nz }, hull)) continue;
         } else if (isBoatVehicle) {
-          const stepRes = boatRideGroundY(bot, nx, pos.y, nz, allowLand);
+          const stepRes = boatRideGroundY(bot, nx, pos.y, nz, landPortage);
           if (!stepRes) continue;
           if ('blockedLand' in stepRes) {
             landBlocked ??= { blockName: stepRes.blockedLand, cell: stepRes.cell };
@@ -2289,13 +2275,26 @@ export async function rideDrive(
         const hit = rideObstacle(bot, nx, ny, nz, hull);
         // 原版只在「原处不重叠」时才拒重叠的落点;已经嵌着的身子往哪挪服务端都收
         const wedged = hit?.kind === 'hull' && rideObstacle(bot, pos.x, pos.y, pos.z, hull)?.kind === 'hull';
-        if (hit && !wedged) { blocked.push(hit); continue; }
+        if (hit && !wedged) {
+          blocked.push(hit);
+          // A floating hull can meet the bank before its center leaves water.
+          if (hit.kind === 'hull' && hit.cell.y <= Math.floor(pos.y)
+            && (currentSurface?.kind === 'water' || currentSurface?.kind === 'ice')) {
+            const bank = blockAtCell(bot, hit.cell);
+            const above = blockAtCell(bot, { ...hit.cell, y: hit.cell.y + 1 });
+            if (bank && !boatWaterBlock(bank) && !BOAT_ICE_BLOCKS.has(bank.name)
+              && above && AIR_NAMES.has(above.name)) {
+              landBlocked ??= { blockName: hit.name, cell: hit.cell };
+            }
+          }
+          continue;
+        }
         move = { nx, ny, nz, ux: t.mx / len, uz: t.mz / len };
         break;
       }
       if (!move) {
         detour = [];
-        const detourAllowed = isBoatVehicle && !allowLand && detours < 4
+        const detourAllowed = detours < 4
           && (currentSurface?.kind === 'water' || currentSurface?.kind === 'ice');
         if (detourAllowed) {
           const route = boatDetour(pos, { x: to.x + .5, y: pos.y, z: to.z + .5 }, (from, next) => {
@@ -2307,7 +2306,7 @@ export async function rideDrive(
         const recoverHint = !isChestBoatEntityName(vname) && boatId !== undefined
           ? `；不用船后空手收船 {"skill":"ride","target":"boat","entityId":${boatId},"recover":true}`
           : '';
-        if (landBlocked && !allowLand) {
+        if (landBlocked) {
           const alreadyOnLand = currentSurface?.kind === 'land';
           stalledWhy = alreadyOnLand
             ? `船当前已搁浅在陆地(${zhName(landBlocked.blockName)})上，默认不在陆地划行；`
@@ -2315,7 +2314,7 @@ export async function rideDrive(
               + '或在平坦陆地确需短距移船时显式传入 {"skill":"ride","to":[x,y,z],"allowLand":true}（船仍不能爬 1 格坡）'
             : `前方 ${cellText(landBlocked.cell)} 是陆地(${zhName(landBlocked.blockName)})，船默认只在水面和冰面行驶，已在岸边停船；`
               + `可核对安全落脚点后下船 {"skill":"ride","off":true}${recoverHint}，`
-              + '改选水面/冰面航点，或平坦陆地短距移船时显式写 allowLand:true';
+              + '或改选水面/冰面航点；allowLand:true 仅用来短移已经在平地上的船';
         } else if (blocked.length > 0) {
           stalledWhy = rideObstacleText(blocked, zhV)
             + (isBoatVehicle && currentSurface?.kind === 'land'
@@ -2323,7 +2322,7 @@ export async function rideDrive(
               : '');
         } else {
           stalledWhy = isBoatVehicle && currentSurface?.kind === 'land'
-            ? `前面在陆地上过不去(船不能爬 1 格坡或前方区块未加载)；建议下船 {"skill":"ride","off":true}${recoverHint}`
+            ? `前方未找到同高度的平地支撑，船无法跨台阶；建议先核对安全落点再下船 {"skill":"ride","off":true}${recoverHint}`
             : '前面那一格落不了脚(悬崖/墙/区块没加载)';
         }
         break;

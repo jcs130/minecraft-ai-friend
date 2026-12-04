@@ -29,7 +29,7 @@ import { navigationInteractionFailureOf } from './hand-interaction.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { headWaterObservation, waterAtPoint } from './water-observation.ts';
 import type { MovementPosture } from './policy.ts';
-import { cellOfVec, isChestBoatEntityName, nearbyBlockingBoats } from './skills-interact.ts';
+import { groundedBoatHulls, isChestBoatEntityName, overlapsBoatHull } from './boat-entities.ts';
 
 export const { goals } = pathfinderPkg;
 
@@ -769,31 +769,6 @@ export class Wedged extends Error {
   constructor(readonly stall: Stall) { super('钉在原地'); }
 }
 
-const BOAT_ESCAPE_HAZARDS = new Set([
-  'lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'campfire', 'soul_campfire',
-  'sweet_berry_bush', 'wither_rose', 'powder_snow', 'water', 'bubble_column',
-]);
-
-function boatEscapeFloorSafe(bot: Bot, p: Vec3, dx: number, dz: number): boolean {
-  if (!bot.entity.onGround) return false;
-  const tx = Math.floor(p.x + dx * 0.65);
-  const tz = Math.floor(p.z + dz * 0.65);
-  const fy = Math.floor(p.y);
-  const below = bot.blockAt(new Vec3(tx, fy - 1, tz), false);
-  const body0 = bot.blockAt(new Vec3(tx, fy, tz), false);
-  const body1 = bot.blockAt(new Vec3(tx, fy + 1, tz), false);
-  if (!below || !body0 || !body1) return false;
-  const isWaterlogged = (b: NonNullable<ReturnType<Bot['blockAt']>>): boolean => {
-    const props = b.getProperties?.() as { waterlogged?: unknown } | undefined;
-    return props?.waterlogged === true || props?.waterlogged === 'true';
-  };
-  if (below.boundingBox !== 'block' || BOAT_ESCAPE_HAZARDS.has(below.name) || isWaterlogged(below)) return false;
-  for (const b of [body0, body1]) {
-    if (b.boundingBox === 'block' || BOAT_ESCAPE_HAZARDS.has(b.name) || isWaterlogged(b)) return false;
-  }
-  return true;
-}
-
 /**
  * 寻路卡住时只在已核实的干燥平地短程后退和侧移，不盲跳到崖边或未知地形。
  * 必须先撤寻路目标，避免寻路器逐 tick 覆盖控制键。
@@ -806,17 +781,15 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
     {key:'back',forward:-1,left:0,ms:400}, {key:'left',forward:0,left:1,ms:300},
     {key:'right',forward:0,left:-1,ms:300}, {key:'forward',forward:1,left:0,ms:300},
   ] as const;
-  const blockingBoats = nearbyBlockingBoats(bot, before, 1.45, 1.25);
-  const escapingBoat = blockingBoats.length > 0;
+  const boat = groundedBoatHulls(bot, before, 2).find(candidate => overlapsBoatHull(candidate, before));
   const moveVector = (move: typeof baseMoves[number], yaw: number): { dx: number; dz: number } => ({
     dx: -Math.sin(yaw) * move.forward - Math.cos(yaw) * move.left,
     dz: -Math.cos(yaw) * move.forward + Math.sin(yaw) * move.left,
   });
-  const moves = escapingBoat && Number.isFinite(bot.entity.yaw)
+  const moves = boat && Number.isFinite(bot.entity.yaw)
     ? [...baseMoves].sort((a, b) => {
-        const boatPos = blockingBoats[0]!.position;
-        const ax = before.x - boatPos.x;
-        const az = before.z - boatPos.z;
+        const ax = before.x - boat.position.x;
+        const az = before.z - boat.position.z;
         const va = moveVector(a, bot.entity.yaw);
         const vb = moveVector(b, bot.entity.yaw);
         return (vb.dx * ax + vb.dz * az) - (va.dx * ax + va.dz * az);
@@ -826,8 +799,14 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
     const p = bot.entity.position, yaw = bot.entity.yaw;
     if (!Number.isFinite(yaw)) return false;
     const { dx, dz } = moveVector(move, yaw);
-    if (corridorSafe(bot, p, p.offset(dx * 0.5, 0, dz * 0.5), { fractionalFooting: true })) return true;
-    return escapingBoat && boatEscapeFloorSafe(bot, p, dx, dz);
+    const destination = p.offset(dx * 0.5, 0, dz * 0.5);
+    if (!boat) return corridorSafe(bot, p, destination, { fractionalFooting: true });
+    const entity = bot.entities[boat.entity.id];
+    if (entity !== boat.entity || entity.isValid === false || entity.position.distanceTo(boat.position) > 0.02) return false;
+    const outward = (p.x - boat.position.x) * dx + (p.z - boat.position.z) * dz;
+    if (outward < -1e-6) return false;
+    const perched = Math.abs(p.y - (boat.position.y + boat.height)) <= 0.08;
+    return corridorSafe(bot, p, destination, { fractionalFooting: true, landingY: perched ? boat.floorY : undefined });
   };
   const rejected: string[] = [], pressed:string[] = [];
   try {
@@ -843,28 +822,17 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
       }
       attempted = true;
       pressed.push(direction);
-      if (!escapingBoat) bot.setControlState('sneak', true);
+      if (!boat) bot.setControlState('sneak', true);
       bot.setControlState(direction, true);
-      let jumped = false;
       try {
         for (let elapsed = 0; elapsed < ms; elapsed += 50) {
           checkAbort(ctx);
-          const pNow = bot.entity.position;
-          if (pNow.distanceTo(before) >= UNWEDGE_MOVED || !safe(move)) break;
-          if (escapingBoat && !jumped && elapsed >= Math.floor(ms / 2)
-            && pNow.distanceTo(before) < 0.05 && pNow.y > Math.floor(pNow.y) + 0.08) {
-            const headAbove = bot.blockAt(new Vec3(Math.floor(pNow.x), Math.floor(pNow.y) + 2, Math.floor(pNow.z)), false);
-            if (headAbove && headAbove.boundingBox !== 'block') {
-              jumped = true;
-              bot.setControlState('jump', true);
-            }
-          }
+          if (bot.entity.position.distanceTo(before) >= UNWEDGE_MOVED || !safe(move)) break;
           await sleep(50);
         }
       } finally {
-        if (jumped) bot.setControlState('jump', false);
         bot.setControlState(direction, false);
-        if (!escapingBoat) bot.setControlState('sneak', false);
+        if (!boat) bot.setControlState('sneak', false);
       }
     }
   } finally {
@@ -879,7 +847,7 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
     lane: 'path', event: 'goto-unwedge', taskId: ctx.taskId,
     msg: `钉在原地,核对平地支撑后短距解卡:挪了 ${moved.toFixed(2)} 格`,
     data: {
-      moved: Number(moved.toFixed(3)), rejected, pressed, escapingBoat,
+      moved: Number(moved.toFixed(3)), rejected, pressed, escapingBoat: boat !== undefined,
       from: { x: Number(before.x.toFixed(3)), y: Number(before.y.toFixed(3)), z: Number(before.z.toFixed(3)) },
       to: { x: Number(after.x.toFixed(3)), y: Number(after.y.toFixed(3)), z: Number(after.z.toFixed(3)) },
     },
@@ -1415,16 +1383,18 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
     : near
       ? `够不到${leg}: 已经到它旁边(${s.metric} ${fmtDist(s.best)} 格),${held} 没能再靠近一步${gate}`
       : `走不过去: ${held} 没能离${leg}更近一步${gate}`;
-  const boats = bot.entity?.position ? nearbyBlockingBoats(bot, bot.entity.position, 1.85, 1.5) : [];
-  const boatNote = boats.length > 0
-    ? (() => {
-        const b = boats[0]!;
-        const where = cellText(cellOfVec(b.position));
-        return isChestBoatEntityName(b.name)
-          ? `；附近有箱船实体挡路(${zhEntity(b.name ?? 'chest_boat')} entityId=${b.id} 在 ${where})，步行寻路容易被船碰撞箱卡住，建议绕开或挪离通道`
-          : `；附近有船实体挡路(${zhEntity(b.name ?? 'boat')} entityId=${b.id} 在 ${where})，步行寻路容易被船碰撞箱卡住；可先绕开，或在站稳后空手收船 {"skill":"ride","target":"boat","entityId":${b.id},"recover":true}`;
-      })()
-    : '';
+  const position = bot.entity?.position;
+  const boat = position && s.wedged && s.activity !== 'planning' ? groundedBoatHulls(bot, position, 2)
+    .find(candidate => overlapsBoatHull(candidate, position, 0.15))?.entity : undefined;
+  let boatNote = '';
+  if (boat) {
+    const name = boat.name ?? 'boat';
+    const where = cellText(boat.position.floored());
+    const canRecover = !isChestBoatEntityName(name) && Array.isArray(boat.passengers) && boat.passengers.length === 0
+      && !Object.values(bot.entities).some(entity => entity?.vehicle === boat);
+    boatNote = `；脚边贴近陆地${zhEntity(name)}的碰撞范围(entityId=${boat.id} 在 ${where})，建议绕开或挪离通道`;
+    if (canRecover) boatNote += `；站稳后可点名回收空船 {"skill":"ride","target":"boat","entityId":${boat.id},"recover":true}`;
+  }
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
     `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${boatNote}`,

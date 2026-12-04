@@ -192,11 +192,16 @@ describe('boat land guard, explicit allowLand opt-in, and pathfinder boat optimi
 
       // Mounted own vehicle should not trigger avoidance penalty
       (bot as unknown as { vehicle: unknown }).vehicle = boat;
-      const mvMounted = new Movements(bot);
-      mvMounted.canDig = false;
-      (bridge as unknown as { applyTuning: (b: Bot, m: Movements) => void }).applyTuning(bot, mvMounted);
-      const mountedStepPenalty = (mvMounted as unknown as { exclusionStep: (b: { position: Vec3 }) => number }).exclusionStep;
-      expect(mountedStepPenalty.call(mvMounted, { position: new Vec3(4, 64, 0) })).toBe(0);
+      expect(stepPenalty.call(mv, { position: new Vec3(4, 64, 0) })).toBe(0);
+      (bot as unknown as { vehicle: unknown }).vehicle = null;
+      expect(stepPenalty.call(mv, { position: new Vec3(4, 64, 0) })).toBeGreaterThan(0);
+
+      // A boat whose keel is over water should not penalize the adjoining dry step.
+      h.set(4, 63, 0, 'water');
+      boat.position.y = 63.8;
+      vi.useFakeTimers();
+      vi.advanceTimersByTime(60);
+      expect(stepPenalty.call(mv, { position: new Vec3(4, 64, 0) })).toBe(0);
     } finally {
       h.close();
     }
@@ -219,6 +224,7 @@ describe('boat land guard, explicit allowLand opt-in, and pathfinder boat optimi
         position: new Vec3(0.5, 64, 0.5),
         width: 1.375,
         height: 0.5625,
+        passengers: [],
       } as never;
 
       const pressed: string[] = [];
@@ -241,8 +247,9 @@ describe('boat land guard, explicit allowLand opt-in, and pathfinder boat optimi
           at: { x: 0, y: 64, z: 0 },
           ms: 10_000,
           metric: '水平',
-          gate: 'still',
+          gate: 'idle',
           wedged: true,
+          leg: null,
         },
         0,
       );
@@ -256,6 +263,7 @@ describe('boat land guard, explicit allowLand opt-in, and pathfinder boat optimi
         position: new Vec3(0.5, 64, 0.5),
         width: 1.375,
         height: 0.5625,
+        passengers: [],
       } as never;
       const errChest = stallBlocked(
         h.bot as unknown as Bot,
@@ -265,14 +273,48 @@ describe('boat land guard, explicit allowLand opt-in, and pathfinder boat optimi
           at: { x: 0, y: 64, z: 0 },
           ms: 10_000,
           metric: '水平',
-          gate: 'still',
+          gate: 'idle',
           wedged: true,
+          leg: null,
         },
         0,
       );
-      expect(errChest.message).toContain('箱船实体挡路');
       expect(errChest.message).toContain('entityId=301');
       expect(errChest.message).not.toContain('"recover":true');
+      Object.assign(h.bot.entities[301]!, { name: 'jungle_boat', passengers: undefined });
+      expect(stallBlocked(h.bot as unknown as Bot, {
+        best: 10, now: 10, at: { x: 0, y: 64, z: 0 }, ms: 10_000, metric: '水平',
+        gate: 'idle', wedged: true, leg: null,
+      }).message).not.toContain('"recover":true');
+    } finally {
+      h.close();
+    }
+  });
+
+  it('keeps shape-aware clearance when stepping from a boat and the ordinary crouch beside a nonoverlapping one', async () => {
+    const h = methodHarness('1.21.1');
+    try {
+      const controls: string[] = [];
+      const setControl = h.bot.setControlState.bind(h.bot);
+      h.bot.setControlState = (key: string, value: boolean) => {
+        if (value) controls.push(key);
+        setControl(key, value);
+      };
+      h.bot.entity.onGround = true;
+      h.bot.entity.position.set(0.5, 64.56, 0.5);
+      const hull = { id: 302, name: 'jungle_boat', isValid: true, position: new Vec3(0.5, 64, 0.5), width: 1.375, height: 0.5625 };
+      h.bot.entities[302] = hull as never;
+      for (let x = -1; x <= 1; x++) {
+        for (let z = -1; z <= 1; z++) h.set(x, 66, z, 'stone');
+      }
+      expect(await unwedgeBody(h.bot as unknown as Bot, { aborted: () => false })).toBe(0);
+      expect(controls).toEqual([]);
+
+      h.bot.entity.position.set(0.5, 64, 0.5);
+      hull.position.x = 1.8;
+      await unwedgeBody(h.bot as unknown as Bot, { aborted: () => false });
+      expect(controls).toContain('sneak');
+      expect(controls).not.toContain('jump');
     } finally {
       h.close();
     }

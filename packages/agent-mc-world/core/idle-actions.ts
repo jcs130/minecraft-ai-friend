@@ -55,7 +55,7 @@ const FLOWERS = new Set(['dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_b
   'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley',
   'sunflower', 'lilac', 'rose_bush', 'peony', 'torchflower', 'pink_petals']);
 const UNSAFE = new Set(['water', 'lava', 'bubble_column', 'fire', 'soul_fire', 'magma_block',
-  'cactus', 'sweet_berry_bush', 'powder_snow', 'cobweb', 'campfire', 'soul_campfire']);
+  'cactus', 'sweet_berry_bush', 'powder_snow', 'cobweb', 'campfire', 'soul_campfire', 'wither_rose']);
 const FRAME_MS = 50;
 const TURN_PEAK_SPEED = 3.6;
 const MIN_TURN_MS = 150;
@@ -95,9 +95,15 @@ function blockAction(name: string): IdleActionId | null {
   return null;
 }
 
-export function corridorSafe(bot: Bot, from: Point, to: Point, options?: { fractionalFooting: boolean }): boolean {
+export function corridorSafe(bot: Bot, from: Point, to: Point, options?: {
+  fractionalFooting: boolean;
+  /** A verified boat top may step down to a dry collision face within the same block. */
+  landingY?: number;
+}): boolean {
+  const landingY = options?.landingY ?? from.y;
   if (!bot.entity.onGround || (!options?.fractionalFooting && Math.abs(from.y - Math.round(from.y)) > 0.04)
-    || Math.abs(to.y - from.y) > 0.01) return false;
+    || Math.abs(to.y - from.y) > 0.01 || !Number.isFinite(landingY)
+    || landingY > from.y || from.y - landingY > 0.65) return false;
   const length = distance(from, to);
   if (length < 0.5 - 1e-6 || length > 1.6) return false;
   // A fence's occupied cell is not its entire collision volume. Use the same
@@ -125,12 +131,13 @@ export function corridorSafe(bot: Bot, from: Point, to: Point, options?: { fract
     const t = i / steps * (1 + 0.35 / length);
     const x = from.x + (to.x - from.x) * t;
     const z = from.z + (to.z - from.z) * t;
-    const current: Cell = [x, from.y, z], body = spatialBody(read, previous, current);
+    const current: Cell = [x, from.y, z];
+    const body = spatialBody(read, previous, [x, landingY, z]);
     if (body.unknown || body.collision || body.water || body.hazard || !body.supported) return false;
     // Preserve dry/hazard restrictions including cobweb, lit campfire and
     // waterlogged support, whose collision shape alone cannot certify safety.
     if (unsafe.some(cell => cell[0] < Math.max(previous[0], x) + .3 && cell[0] + 1 > Math.min(previous[0], x) - .3
-      && cell[1] < from.y + 1.8 && cell[1] + 1 > from.y - .05
+      && cell[1] < from.y + 1.8 && cell[1] + 1 > landingY - .05
       && cell[2] < Math.max(previous[2], z) + .3 && cell[2] + 1 > Math.min(previous[2], z) - .3)) return false;
     previous = current;
   }

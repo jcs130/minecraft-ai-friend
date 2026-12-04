@@ -9,7 +9,7 @@ import { installRespawnWatchdog } from './respawn-watchdog.ts';
 import { installPlayerLoadedAck } from './player-loaded.ts';
 import { installPacketTrace } from './packet-trace.ts';
 import { installServerScreens } from './server-screens.ts';
-import { installWorldIdentity, readWorldIdentity } from './world-scope.ts';
+import { installWorldIdentity, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 /** Protection replies name a server level; Mineflayer dimension is only its physics type.
  * Retain the legacy type key only when no native level name was received. */
 function protectionWorld(bot: mineflayer.Bot): string {
@@ -53,7 +53,7 @@ import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
 import { activeMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
-import { isAnyBoatEntityName } from './skills-interact.ts';
+import { groundedBoatHulls, overlapsBoatHull, type GroundedBoatHull } from './boat-entities.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
 import { installPartialBlockStartRepair } from './pathfinder-start.ts';
@@ -1324,37 +1324,34 @@ export class Bridge {
       mvAny.exclusionAreasStep = [];
     }
     let boatCachedAt = -Infinity;
-    let cachedBoats: Array<{ x: number; y: number; z: number; radius: number }> = [];
+    let cachedBoats: GroundedBoatHull[] = [];
+    let cachedBoatDimension: string | undefined;
+    let cachedVehicleId: number | undefined;
     const boatAvoidFn = ({ position }: { position?: { x: number; y: number; z: number } }): number => {
       const me = bot.entity?.position;
       if (!position || !me) return 0;
       const now = Date.now();
-      if (now - boatCachedAt >= 50) {
+      const dimension = worldDimensionOf(bot);
+      const vehicleId = (bot as mineflayer.Bot & { vehicle?: { id?: number } | null }).vehicle?.id;
+      if (now - boatCachedAt >= 50 || cachedBoatDimension !== dimension || cachedVehicleId !== vehicleId) {
         boatCachedAt = now;
-        cachedBoats = [];
-        const currentVehicle = (bot as mineflayer.Bot & { vehicle?: unknown }).vehicle;
-        for (const ent of Object.values(bot.entities ?? {})) {
-          if (!ent || ent === bot.entity || ent === currentVehicle || ent.isValid === false || !ent.position) continue;
-          if (!isAnyBoatEntityName(ent.name)) continue;
-          const { x, y, z } = ent.position;
-          if ((me.x - x) ** 2 + (me.y - y) ** 2 + (me.z - z) ** 2 > 48 * 48) continue;
-          const radius = Math.max(0.6875, (ent.width ?? 1.375) / 2) + 0.32;
-          cachedBoats.push({ x, y, z, radius });
-        }
+        cachedBoatDimension = dimension;
+        cachedVehicleId = vehicleId;
+        cachedBoats = groundedBoatHulls(bot, me, 48);
       }
       let penalty = 0;
-      const bx = position.x + 0.5;
-      const bz = position.z + 0.5;
+      const next = { x: position.x + 0.5, y: position.y, z: position.z + 0.5 };
       for (const boat of cachedBoats) {
-        if (position.y < boat.y - 0.5 || position.y > boat.y + 1.35) continue;
-        const d = Math.hypot(bx - boat.x, bz - boat.z);
-        if (d > boat.radius + 0.35) continue;
-        const curD = Math.hypot(me.x - boat.x, me.z - boat.z);
-        if (curD <= boat.radius + 0.35 && Math.abs(me.y - boat.y) <= 1.35 && d > curD + 0.25) continue;
-        penalty = Math.max(penalty, d <= boat.radius ? 45 : 15);
-        if (penalty >= 60) return 60;
+        if (position.y < Math.floor(boat.position.y) || !overlapsBoatHull(boat, next, 0.25)) continue;
+        const dx = me.x - boat.position.x;
+        const dz = me.z - boat.position.z;
+        const mx = next.x - me.x;
+        const mz = next.z - me.z;
+        if (overlapsBoatHull(boat, me) && dx * mx + dz * mz >= 0 && Math.hypot(mx, mz) > 0.05) continue;
+        // Forward movement queries feet twice and head once, with a hard cost cap of 100.
+        penalty = Math.max(penalty, overlapsBoatHull(boat, next) ? 30 : 10);
       }
-      return Math.min(60, penalty);
+      return penalty;
     };
     (boatAvoidFn as { [BOAT_AVOID_TAG]?: boolean })[BOAT_AVOID_TAG] = true;
     mvAny.exclusionAreasStep.push(boatAvoidFn);
