@@ -1,6 +1,7 @@
 /** Game-only operational evidence. No inference, scheduler or automatic skill activation. */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { open, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExecutionReceipt, ToolOutcome } from '../src/contracts/host.ts';
 import type { GameMemoryScope, GameMemoryContext } from './game-memory.ts';
@@ -167,87 +168,193 @@ function normalizedDecision(v: OperationDecision): OperationDecision {
     ...(v.policy ? {policy:normalizePolicyEvidence(v.policy)} : {}) };
 }
 
-export type OperationExperienceBookOptions = {
-  hotReadBudgetMs?: number;
-  now?: () => number;
-};
-
 const RECENT_INDEX_LIMIT = 64;
-const ROW_CACHE_LIMIT = 256;
-const DEFAULT_HOT_READ_BUDGET_MS = 100;
+const HOT_SCOPE_LIMIT = 4;
+const MAX_CONCURRENT_WARMUPS = 2;
+const HOT_REFRESH_MS = 30_000;
+const HOT_SNAPSHOT_DELAY_MS = 250;
+const HOT_SNAPSHOT_RETRIES = 3;
+const HOT_SNAPSHOT_FILE = 'counterexamples.v1.json';
+const HOT_SNAPSHOT_SCHEMA = 'agent-mc-counterexamples/v1';
+const MAX_EXPERIENCE_BYTES = 256_000;
+const EXPERIENCE_ID = /^[a-f0-9]{64}$/;
+
+type ComparableExperience = Pick<OperationExperience, 'id' | 'run' | 'updatedAt' | 'actionHash' | 'elapsedMs'> & {
+  before: { dimension: string; position: NonNullable<OperationObservation['position']>; health: number; food: number };
+  inventoryHash: string;
+  execution: NonNullable<OperationExperience['execution']>;
+  hasAfter: boolean;
+  observedDelta: { distance: number | null; health: number | null; food: number | null };
+};
+type HotEntry = { comparison: ComparableExperience | null; local?: true };
+type HotScope = {
+  ids: string[]; journalOrder: boolean; rows: Map<string, HotEntry>; nextRefreshAt: number; warming?: Promise<void>;
+  revision: number; published: number; retries: number; timer?: ReturnType<typeof setTimeout>; publishing?: boolean;
+};
+type HotSnapshot = { schema: string; scopeKey: string; ids: string[]; rows: Array<[string, ComparableExperience | null]> };
+
+function comparisonOf(row: OperationExperience): ComparableExperience | null {
+  const { before, execution, after } = row;
+  if (row.kind !== 'operation' || !row.actionHash || !before?.dimension || !before.position || !before.inventory
+    || before.health === null || before.food === null || !execution?.terminal
+    || !['blocked', 'failed', 'completed'].includes(execution.phase) || typeof execution.id !== 'string'
+    || !execution.id.length || execution.id.length > 500) return null;
+  const observed = after?.dimension === before.dimension ? after : null;
+  return {
+    id:row.id, run:row.run, updatedAt:row.updatedAt, actionHash:row.actionHash, elapsedMs:row.elapsedMs,
+    before:{dimension:before.dimension, position:{...before.position}, health:before.health, food:before.food},
+    inventoryHash:experienceHash(before.inventory), execution:structuredClone(execution), hasAfter:after != null,
+    observedDelta:{
+      distance:observed?.position ? Math.hypot(observed.position.x-before.position.x, observed.position.y-before.position.y, observed.position.z-before.position.z) : null,
+      health:observed?.health != null ? observed.health-before.health : null,
+      food:observed?.food != null ? observed.food-before.food : null,
+    },
+  };
+}
+
+function snapshotComparison(value: unknown, id: string): ComparableExperience | undefined {
+  const row = value as Partial<ComparableExperience> | null;
+  const before = row?.before, execution = row?.execution, delta = row?.observedDelta;
+  if (row?.id !== id || typeof row.run !== 'string' || row.run.length > 256
+    || typeof row.updatedAt !== 'string' || !Number.isFinite(Date.parse(row.updatedAt))
+    || typeof row.actionHash !== 'string' || !EXPERIENCE_ID.test(row.actionHash)
+    || typeof row.inventoryHash !== 'string' || !EXPERIENCE_ID.test(row.inventoryHash)
+    || (row.elapsedMs !== null && count(row.elapsedMs) === null) || typeof row.hasAfter !== 'boolean'
+    || !before || !name(before.dimension) || !before.position || ![before.position.x,before.position.y,before.position.z].every(Number.isFinite)
+    || count(before.health) === null || count(before.food) === null
+    || !delta || ![delta.distance,delta.health,delta.food].every(n => n === null || Number.isFinite(n))
+    || execution?.terminal !== true || !['blocked', 'failed', 'completed'].includes(execution.phase)
+    || !['task', 'method', 'observation'].includes(execution.kind) || typeof execution.id !== 'string'
+    || !execution.id.length || execution.id.length > 500) return undefined;
+  const code = cleanDiagText(execution.code, 64), reason = cleanDiagText(execution.reason, 160);
+  const failed = execution.failedStep;
+  const failedStep = failed && Number.isInteger(failed.index) && failed.index > 0
+    && typeof failed.skill === 'string' && /^[a-z_]{1,40}$/.test(failed.skill)
+    ? { index:failed.index, skill:failed.skill } : undefined;
+  return {
+    id, run:row.run, updatedAt:row.updatedAt, actionHash:row.actionHash, elapsedMs:row.elapsedMs ?? null, hasAfter:row.hasAfter,
+    inventoryHash:row.inventoryHash,
+    before:{dimension:before.dimension,health:before.health,food:before.food,position:{x:before.position.x,y:before.position.y,z:before.position.z}},
+    execution:{kind:execution.kind,id:execution.id,phase:execution.phase,terminal:true,
+      ...(code ? {code} : {}), ...(reason ? {reason} : {}), ...(failedStep ? {failedStep} : {})},
+    observedDelta:{distance:delta.distance,health:delta.health,food:delta.food},
+  };
+}
+
+async function readExperienceJson(file: string): Promise<unknown> {
+  const handle = await open(file, 'r');
+  try {
+    const size = (await handle.stat()).size;
+    if (!size || size > MAX_EXPERIENCE_BYTES) return null;
+    return JSON.parse(await handle.readFile('utf8'));
+  } finally {
+    await handle.close();
+  }
+}
 
 /** One immutable identity per run/request; rows update atomically. A bounded recent index never deletes evidence files. */
 export class OperationExperienceBook {
-  private readonly hotReadBudgetMs: number;
-  private readonly now: () => number;
-  private readonly rowCache = new Map<string, OperationExperience>();
-  private readonly recentIdsCache = new Map<string, { sig: string; ids: string[] }>();
-  private readonly recentIndexSig = new Map<string, string>();
+  private readonly hotScopes = new Map<string, HotScope>();
+  private activeWarmups = 0;
 
-  constructor(private readonly directory: string, options: OperationExperienceBookOptions = {}) {
-    this.hotReadBudgetMs = typeof options.hotReadBudgetMs === 'number' && options.hotReadBudgetMs > 0
-      ? options.hotReadBudgetMs : DEFAULT_HOT_READ_BUDGET_MS;
-    this.now = options.now ?? (() => performance.now());
-  }
+  constructor(private readonly directory: string) {}
   private folder(scope: GameMemoryScope) {
     for (const v of [scope.realm,scope.account,scope.agent]) bounded(v,'scope',500);
     return join(this.directory, 'operations', operationScopeKey(scope));
   }
-  private cacheRow(scopeKey: string, row: OperationExperience): void {
-    const key = `${scopeKey}:${row.id}`;
-    if (this.rowCache.has(key)) this.rowCache.delete(key);
-    this.rowCache.set(key, structuredClone(row));
-    if (this.rowCache.size > ROW_CACHE_LIMIT) {
-      const oldest = this.rowCache.keys().next().value;
-      if (oldest !== undefined) this.rowCache.delete(oldest);
+  private hotScope(scopeKey: string): HotScope {
+    const existing = this.hotScopes.get(scopeKey);
+    if (existing) this.hotScopes.delete(scopeKey);
+    const scope = existing ?? { ids: [], journalOrder: false, rows: new Map<string, HotEntry>(), nextRefreshAt: 0, revision: 0, published: 0, retries: 0 };
+    this.hotScopes.set(scopeKey, scope);
+    if (this.hotScopes.size > HOT_SCOPE_LIMIT) this.hotScopes.delete(this.hotScopes.keys().next().value!);
+    return scope;
+  }
+  private setHotIds(state: HotScope, ids: string[]): void {
+    state.ids = ids.slice(-RECENT_INDEX_LIMIT);
+    const retained = new Set(state.ids);
+    for (const id of state.rows.keys()) if (!retained.has(id)) state.rows.delete(id);
+  }
+  /** Optional history becomes available after a bounded background read. Live receipts never wait for it. */
+  warmCounterexamples(scope: GameMemoryScope): Promise<void> {
+    const scopeKey = operationScopeKey(scope), dir = this.folder(scope), state = this.hotScope(scopeKey);
+    if (state.warming) return state.warming;
+    if (performance.now() < state.nextRefreshAt || this.activeWarmups >= MAX_CONCURRENT_WARMUPS) return Promise.resolve();
+    this.activeWarmups++;
+    state.warming = this.loadRecent(dir, scopeKey, state).catch(() => {
+      // Missing or damaged warmup input is not an action failure and is retried on the next refresh.
+    }).finally(() => {
+      this.activeWarmups--;
+      state.warming = undefined;
+      state.nextRefreshAt = performance.now() + HOT_REFRESH_MS;
+    });
+    return state.warming;
+  }
+  private async loadRecent(dir: string, scopeKey: string, state: HotScope): Promise<void> {
+    // On Windows an asynchronous read handle can deny rename of a live journal file.
+    // The optional snapshot is the only file background recall opens.
+    const stored = await readExperienceJson(join(dir, HOT_SNAPSHOT_FILE)) as Partial<HotSnapshot> | null;
+    if (stored?.schema !== HOT_SNAPSHOT_SCHEMA || stored.scopeKey !== scopeKey
+      || !Array.isArray(stored.ids) || stored.ids.length > RECENT_INDEX_LIMIT
+      || !stored.ids.every(id => typeof id === 'string' && EXPERIENCE_ID.test(id))
+      || new Set(stored.ids).size !== stored.ids.length
+      || !Array.isArray(stored.rows) || stored.rows.length > RECENT_INDEX_LIMIT) return;
+    const ids = stored.ids;
+    const rows = new Map<string, HotEntry>();
+    for (const item of stored.rows) {
+      if (!Array.isArray(item) || item.length !== 2 || !ids.includes(item[0])) continue;
+      const [id, value] = item;
+      const comparison = value === null ? null : snapshotComparison(value, id);
+      if (comparison !== undefined) rows.set(id, { comparison });
+    }
+    if (this.hotScopes.get(scopeKey) !== state) return;
+    if (!state.journalOrder) this.setHotIds(state, ids);
+    for (const id of state.ids) {
+      // A snapshot may predate an already confirmed local journal write.
+      if (state.rows.get(id)?.local) continue;
+      const entry = rows.get(id);
+      if (entry) state.rows.set(id, entry);
+      else if (ids.includes(id)) state.rows.delete(id);
     }
   }
-  private statSig(file: string): string | null {
-    try {
-      const st = statSync(file);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return null;
-    }
+  private scheduleSnapshot(dir: string, scopeKey: string, state: HotScope): void {
+    if (state.timer || state.publishing) return;
+    state.timer = setTimeout(() => {
+      state.timer = undefined;
+      if (this.hotScopes.get(scopeKey) !== state) return;
+      state.publishing = true;
+      void this.publishSnapshot(dir, scopeKey, state).finally(() => {
+        state.publishing = false;
+        if (state.published !== state.revision && state.retries < HOT_SNAPSHOT_RETRIES)
+          this.scheduleSnapshot(dir, scopeKey, state);
+      });
+    }, HOT_SNAPSHOT_DELAY_MS);
+    state.timer.unref();
   }
-  private hydrateRecentIndex(scope: GameMemoryScope): void {
-    const scopeKey = operationScopeKey(scope);
-    const indexFile = join(this.folder(scope), 'recent-index.json');
-    const sig = this.statSig(indexFile);
-    if (!sig || this.recentIndexSig.get(scopeKey) === sig) return;
+  private async publishSnapshot(dir: string, scopeKey: string, state: HotScope): Promise<void> {
+    const temp = join(dir, `${HOT_SNAPSHOT_FILE}.${randomUUID()}.tmp`);
     try {
-      const parsed = JSON.parse(readFileSync(indexFile, 'utf8')) as unknown;
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          const row = item as OperationExperience;
-          if (row && typeof row === 'object' && row.schema === 'agent-mc-experience/v1'
-            && typeof row.id === 'string' && row.scopeKey === scopeKey) {
-            this.cacheRow(scopeKey, row);
-          }
-        }
+      await state.warming;
+      if (this.hotScopes.get(scopeKey) !== state) { state.published = state.revision; return; }
+      const revision = state.revision;
+      const snapshot: HotSnapshot = { schema:HOT_SNAPSHOT_SCHEMA, scopeKey, ids:state.ids,
+        rows:[...state.rows].map(([id, entry]) => [id, entry.comparison]) };
+      const data = JSON.stringify(snapshot);
+      if (Buffer.byteLength(data) <= MAX_EXPERIENCE_BYTES) {
+        await writeFile(temp, data, { flag:'wx', mode:0o600 });
+        await rename(temp, join(dir, HOT_SNAPSHOT_FILE));
       }
-      this.recentIndexSig.set(scopeKey, sig);
+      state.published = revision;
+      state.retries = 0;
     } catch {
-      /* Companion cache may be mid-rotation or corrupt; authoritative per-id files remain intact. */
-    }
-  }
-  private readRecentIndex(indexFile: string, scopeKey: string): OperationExperience[] {
-    try {
-      if (!existsSync(indexFile)) return [];
-      const parsed = JSON.parse(readFileSync(indexFile, 'utf8')) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((item): item is OperationExperience =>
-        Boolean(item && typeof item === 'object'
-          && (item as OperationExperience).schema === 'agent-mc-experience/v1'
-          && typeof (item as OperationExperience).id === 'string'
-          && (item as OperationExperience).scopeKey === scopeKey));
-    } catch {
-      return [];
+      state.retries++;
+      // This cache is not the journal. A held file or interrupted snapshot is safe to retry.
+      await unlink(temp).catch(() => {});
     }
   }
   private write(file: string, value: unknown) {
     const bytes = JSON.stringify(value);
-    if (Buffer.byteLength(bytes) > 256_000) throw new Error('Experience size limit');
+    if (Buffer.byteLength(bytes) > MAX_EXPERIENCE_BYTES) throw new Error('Experience size limit');
     const tmp = file + '.' + randomUUID() + '.tmp';
     try { writeFileSync(tmp,bytes,{flag:'wx',mode:0o600}); renameSync(tmp,file); }
     finally { if (existsSync(tmp)) unlinkSync(tmp); }
@@ -255,55 +362,33 @@ export class OperationExperienceBook {
   private save(scope: GameMemoryScope, row: OperationExperience, fresh = false) {
     const dir = this.folder(scope); mkdirSync(dir,{recursive:true});
     this.write(join(dir,row.id+'.json'),row);
-    this.cacheRow(row.scopeKey, row);
+    const state = this.hotScope(row.scopeKey);
     if (fresh) {
       const path = join(dir,'recent.json');
       const ids: string[] = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : [];
       const nextIds = [...ids.filter(id=>id!==row.id),row.id].slice(-1024);
       this.write(path, nextIds);
-      const sig = this.statSig(path);
-      if (sig) this.recentIdsCache.set(row.scopeKey, { sig, ids: nextIds });
+      this.setHotIds(state, nextIds);
+      state.journalOrder = true;
     }
-    const indexPath = join(dir, 'recent-index.json');
-    const existing = this.readRecentIndex(indexPath, row.scopeKey);
-    const hasRow = existing.some(r => r.id === row.id);
-    if (fresh || hasRow) {
-      const nextIndex = fresh
-        ? [...existing.filter(r => r.id !== row.id), row].slice(-RECENT_INDEX_LIMIT)
-        : existing.map(r => (r.id === row.id ? row : r));
-      try {
-        this.write(indexPath, nextIndex);
-        const sig = this.statSig(indexPath);
-        if (sig) this.recentIndexSig.set(row.scopeKey, sig);
-      } catch {
-        /* Keep companion index best-effort; never fail an authoritative evidence save if 64 rows exceed 256 KB. */
-      }
-    }
+    if (state.ids.includes(row.id)) state.rows.set(row.id, { comparison: comparisonOf(row), local:true });
+    if (fresh) void this.warmCounterexamples(scope);
+    state.revision++;
+    state.retries = 0;
+    this.scheduleSnapshot(dir, row.scopeKey, state);
     return structuredClone(row);
   }
   get(scope: GameMemoryScope, id: string): OperationExperience {
-    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid experience ID');
-    const scopeKey = operationScopeKey(scope);
-    this.hydrateRecentIndex(scope);
-    const cached = this.rowCache.get(`${scopeKey}:${id}`);
-    if (cached) return structuredClone(cached);
+    if (!EXPERIENCE_ID.test(id)) throw new Error('Invalid experience ID');
     const file = join(this.folder(scope),id+'.json');
     if (!existsSync(file)) throw new Error('Experience not found in this game scope');
     const row = JSON.parse(readFileSync(file,'utf8')) as OperationExperience;
-    if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== scopeKey) throw new Error('Experience identity mismatch');
-    this.cacheRow(scopeKey, row);
-    return structuredClone(row);
+    if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== operationScopeKey(scope)) throw new Error('Experience identity mismatch');
+    return row;
   }
   private recentIds(scope:GameMemoryScope):string[]{
-    const scopeKey = operationScopeKey(scope);
     const file = join(this.folder(scope),'recent.json');
-    const sig = this.statSig(file);
-    if (!sig) return [];
-    const cached = this.recentIdsCache.get(scopeKey);
-    if (cached && cached.sig === sig) return [...cached.ids];
-    const ids = JSON.parse(readFileSync(file,'utf8')) as string[];
-    this.recentIdsCache.set(scopeKey, { sig, ids });
-    return [...ids];
+    return existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : [];
   }
   /** Small, factual counterexamples for the same action in a comparable scene.
    * Not a policy veto, inferred lesson, reward, or permanent context. */
@@ -313,38 +398,35 @@ export class OperationExperienceBook {
     if (current.scopeKey !== scopeKey || !current.actionHash || !before?.dimension || !before.position || !before.inventory
       || before.health === null || before.food === null) return [];
     if (current.execution?.terminal && current.execution.phase === 'completed' && current.after) return [];
-    this.hydrateRecentIndex(scope);
-    const startedAt = this.now();
+    void this.warmCounterexamples(scope);
+    const state = this.hotScopes.get(scopeKey)!;
     const found = [], physical = new Set<string>();
-    // Keep hot-path work bounded independently of the durable evidence archive.
-    for (const id of this.recentIds(scope).slice(-64).reverse()) {
+    const inventoryHash = experienceHash(before.inventory);
+    const now = Date.parse(current.at);
+    // Only scan the contiguous known history. An unresolved row could be a
+    // more recent comparable success that supersedes older failures.
+    for (const id of state.ids.slice().reverse()) {
       if (id === current.id) continue;
-      if (!this.rowCache.has(`${scopeKey}:${id}`) && this.now() - startedAt >= this.hotReadBudgetMs) break;
-      const row = this.get(scope, id), prior = row.before, e = row.execution;
-      if (row.kind !== 'operation' || row.actionHash !== current.actionHash || !prior?.position
-        || prior.dimension !== before.dimension || !prior.inventory || prior.health === null || prior.food === null
-        || experienceHash(prior.inventory) !== experienceHash(before.inventory)
+      const entry = state.rows.get(id);
+      if (!entry) break;
+      const row = entry.comparison;
+      if (!row || row.actionHash !== current.actionHash || row.inventoryHash !== inventoryHash) continue;
+      const prior = row.before, e = row.execution;
+      if (prior.dimension !== before.dimension
         || Math.abs(prior.health - before.health) > 4 || Math.abs(prior.food - before.food) > 4
-        || Math.hypot(prior.position.x - before.position.x, prior.position.y - before.position.y, prior.position.z - before.position.z) > 16
-        || !e?.terminal) continue;
-      const age = Date.parse(current.at) - Date.parse(row.updatedAt);
+        || Math.hypot(prior.position.x - before.position.x, prior.position.y - before.position.y, prior.position.z - before.position.z) > 16) continue;
+      const age = now - Date.parse(row.updatedAt);
       if (!Number.isFinite(age) || age < 0 || age > 24 * 3600_000) continue;
       // A more recent comparable native completion supersedes the old failure
       // for this advisory only; original evidence and goal verification survive.
-      if (e.phase === 'completed' && row.after) break;
+      if (e.phase === 'completed' && row.hasAfter) break;
       if (!['failed', 'blocked'].includes(e.phase)) continue;
       const key = `${row.run}:${e.kind}:${e.id}`;
       if (current.execution && key === `${current.run}:${current.execution.kind}:${current.execution.id}`) continue;
       if (physical.has(key)) continue;
       physical.add(key);
-      const after = row.after?.dimension === prior.dimension ? row.after : null;
-      found.push({ id: row.id, run: row.run, at: row.updatedAt, execution: e,
-        rpcElapsedMs: row.elapsedMs,
-        observedDelta: {
-          distance: after?.position ? Math.hypot(after.position.x - prior.position.x, after.position.y - prior.position.y, after.position.z - prior.position.z) : null,
-          health: after?.health !== null && after?.health !== undefined ? after.health - prior.health : null,
-          food: after?.food !== null && after?.food !== undefined ? after.food - prior.food : null,
-        }, historical: true, goalVerified: false });
+      found.push({ id: row.id, run: row.run, at: row.updatedAt, execution: structuredClone(e),
+        rpcElapsedMs: row.elapsedMs, observedDelta:{...row.observedDelta}, historical: true, goalVerified: false });
       if (found.length === 3) break;
     }
     return found;

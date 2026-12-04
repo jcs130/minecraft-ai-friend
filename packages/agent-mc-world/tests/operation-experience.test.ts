@@ -1,9 +1,10 @@
-import {mkdtempSync,rmSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
+import {existsSync,mkdtempSync,rmSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,posix} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {afterEach,it,expect,vi} from 'vitest';
+import {open,rename} from 'node:fs/promises';
 import {OperationExperienceBook,operationScopeKey,operationObservation,operationInventory} from '../core/operation-experience.ts';
 import {GameMemoryBook} from '../core/game-memory.ts';
 import {GameMemoryService} from '../core/game-memory-service.ts';
@@ -18,6 +19,11 @@ const scope={realm:'weak:example.test:25565|',account:'offline:Test',agent:'Test
 const sample=(x=0)=>({at:new Date().toISOString(),dimension:'overworld',position:{x,y:64,z:0},health:20,food:18,inventory:{ender_pearl:2}});
 const accepted={kind:'task' as const,id:'epoch:1',phase:'accepted' as const,terminal:false,goalCompleted:false as const};
 const completed={...accepted,phase:'completed' as const,terminal:true};
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+});
 
 it('projects bounded failures into normal SDK replies without blocking or replaying the body',async()=>{
   const data=dir();let calls=0;
@@ -72,10 +78,10 @@ it('caps evidence reads and output and never manufactures missing effect observa
   }
   const row=book.begin(scope,'run','now','mc_do',args,sample());
   const spy=vi.spyOn(book,'get'),found=book.counterexamples(scope,row);
-  expect(found).toHaveLength(3);expect(spy.mock.calls.length).toBeLessThanOrEqual(64);
+  expect(found).toHaveLength(3);expect(spy).not.toHaveBeenCalled();
   expect(found[0]!.observedDelta).toEqual({distance:null,health:null,food:null});
   spy.mockClear();book.counterexamples(scope,{...row,actionHash:'different'});
-  expect(spy.mock.calls.length).toBeLessThanOrEqual(64);
+  expect(spy).not.toHaveBeenCalled();
 });
 
 it('honors observed top-level experience pagination and rejects conflicting or silently ignored arguments',async()=>{
@@ -343,7 +349,7 @@ it('retains unknown inventory separately from synchronized empty and preserves e
   expect(operationObservation({...sample(),inventory:operationInventory([],false)})?.inventory).toBeNull();
   expect(operationInventory([{name:'__proto__',count:2},{name:'__proto__',count:3},{name:'constructor',count:1}],true)).toEqual(JSON.parse('{"__proto__":5,"constructor":1}'));
 });
-it('hydrates recent counterexamples in one index read across restarts without reading 64 individual files',()=>{
+it('hydrates the separate comparison snapshot without synchronous reads on a cold receipt',async()=>{
   const directory=dir(),book=new OperationExperienceBook(directory),args={steps:[{skill:'goto',at:[3,64,0]}]};
   const row1=book.begin(scope,'run','r-1','mc_do',args,sample());
   book.finish(scope,row1.id,{text:'',execution:{...completed,id:'t-1',phase:'blocked'}},sample(),5);
@@ -351,34 +357,67 @@ it('hydrates recent counterexamples in one index read across restarts without re
   book.finish(scope,row2.id,{text:'',execution:{...completed,id:'t-2',phase:'blocked'}},sample(),5);
   const current=book.begin(scope,'run','r-now','mc_do',args,sample());
 
-  // Remove individual files to prove restart counterexamples hydrate from recent-index.json alone.
   const scopeDir=join(directory,'operations',operationScopeKey(scope));
-  expect(readdirSync(scopeDir)).toContain('recent-index.json');
-  rmSync(join(scopeDir,row1.id+'.json'));
-  rmSync(join(scopeDir,row2.id+'.json'));
-
+  const snapshot=join(scopeDir,'counterexamples.v1.json');
+  await vi.waitFor(()=>expect(existsSync(snapshot)).toBe(true),{timeout:3000});
+  const stored=JSON.parse(readFileSync(snapshot,'utf8'));
+  expect(stored.rows.filter(([, row]: [string, unknown]) => row !== null)).toHaveLength(2);
+  expect(stored.rows[0][1]).not.toHaveProperty('parameters');
   const restarted=new OperationExperienceBook(directory);
+  const lookup=vi.spyOn(restarted,'get');
+  expect(restarted.counterexamples(scope,current)).toEqual([]);
+  await restarted.warmCounterexamples(scope);
   const found=restarted.counterexamples(scope,current);
   expect(found).toHaveLength(2);
   expect(found.map(f=>f.id)).toEqual([row2.id,row1.id]);
+  expect(lookup).not.toHaveBeenCalled();
+  writeFileSync(snapshot,JSON.stringify({...stored,scopeKey:operationScopeKey({...scope,agent:'other'})}));
+  const wrongScope=new OperationExperienceBook(directory);
+  await wrongScope.warmCounterexamples(scope);
+  expect(wrongScope.counterexamples(scope,current)).toEqual([]);
 });
-it('bounds uncached legacy cold reads by hotReadBudgetMs without throwing or losing earlier matches',()=>{
-  const directory=dir(),writer=new OperationExperienceBook(directory),args={steps:[{skill:'goto',at:[3,64,0]}]};
-  for(let i=0;i<5;i++){
-    const row=writer.begin(scope,'run',`legacy-${i}`,'mc_do',args,sample());
-    writer.finish(scope,row.id,{text:'',execution:{...completed,id:`legacy-t-${i}`,phase:'blocked'}},sample(),2);
+it('does not hold the Windows journal open while a slow comparison snapshot is being read',async()=>{
+  const directory=dir(),writer=new OperationExperienceBook(directory),args={skill:'goto',at:[3,64,0]};
+  const pending=writer.begin(scope,'run','older','mc_do',args,sample());
+  const file=join(directory,'operations',operationScopeKey(scope),'counterexamples.v1.json');
+  await vi.waitFor(()=>expect(existsSync(file)).toBe(true),{timeout:3000});
+  const actual=await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  let release!:()=>void, readOld!:()=>void;
+  const slowRead=new Promise<void>(resolve=>{release=resolve;});
+  const captured=new Promise<void>(resolve=>{readOld=resolve;});
+  vi.mocked(open).mockImplementation(async (...args)=>{
+    const handle=await actual.open(...args);
+    if(args[0]===file){
+      const read=handle.readFile.bind(handle);
+      vi.spyOn(handle,'readFile').mockImplementation(async (...options)=>{
+        const bytes=await read(...options);
+        readOld();
+        await slowRead;
+        return bytes;
+      });
+    }
+    return handle;
+  });
+  const book=new OperationExperienceBook(directory);
+  const warm=book.warmCounterexamples(scope);
+  try {
+    await captured;
+    const current=book.begin(scope,'run','now','mc_do',args,sample());
+    expect(book.counterexamples(scope,current)).toEqual([]);
+    book.finish(scope,pending.id,{text:'',execution:{...completed,id:'t',phase:'blocked'}},sample(),2);
+    const comparable={...current,at:new Date().toISOString()};
+    expect(book.counterexamples(scope,comparable).map(row=>row.id)).toEqual([pending.id]);
+    release(); await warm;
+    expect(book.counterexamples(scope,comparable).map(row=>row.id)).toEqual([pending.id]);
+    await vi.waitFor(()=>expect(JSON.parse(readFileSync(file,'utf8')).rows).toEqual(expect.arrayContaining([
+      [pending.id, expect.objectContaining({ execution:expect.objectContaining({ phase:'blocked' }) })],
+    ])),{timeout:3000});
+  } finally {
+    release(); await warm;
+    vi.mocked(open).mockImplementation(actual.open);
   }
-  const current=writer.begin(scope,'run','legacy-now','mc_do',args,sample());
-  rmSync(join(directory,'operations',operationScopeKey(scope),'recent-index.json'));
-
-  let ticks=0;
-  const boundedBook=new OperationExperienceBook(directory,{hotReadBudgetMs:50,now:()=>{ticks+=25;return ticks;}});
-  const spy=vi.spyOn(boundedBook,'get');
-  const found=boundedBook.counterexamples(scope,current);
-  expect(found.length).toBeGreaterThanOrEqual(1);
-  expect(spy.mock.calls.length).toBeLessThan(5);
 });
-it('invalidates cached rows when another OperationExperienceBook updates recent-index.json',()=>{
+it('uses disk authority for exact reads and ignores stale companion files',async()=>{
   const directory=dir(),bookA=new OperationExperienceBook(directory),bookB=new OperationExperienceBook(directory);
   const row=bookA.begin(scope,'run','shared-1','mc_do',{skill:'flight'},sample());
   expect(bookB.get(scope,row.id).dispatch).toBe('pending');
@@ -386,4 +425,25 @@ it('invalidates cached rows when another OperationExperienceBook updates recent-
   const updated=bookB.get(scope,row.id);
   expect(updated.dispatch).toBe('returned');
   expect(updated.execution?.phase).toBe('completed');
+  const scopeDir=join(directory,'operations',operationScopeKey(scope));
+  writeFileSync(join(scopeDir,'recent-index.json'),JSON.stringify([updated]));
+  rmSync(join(scopeDir,row.id+'.json'));
+  expect(()=>bookB.get(scope,row.id)).toThrow('Experience not found');
+});
+it('retries a held comparison snapshot without failing the authoritative write',async()=>{
+  const directory=dir(),book=new OperationExperienceBook(directory),args={skill:'flight'};
+  const file=join(directory,'operations',operationScopeKey(scope),'counterexamples.v1.json');
+  const actual=await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  let attempts=0;
+  vi.mocked(rename).mockImplementation(async (from,to)=>{
+    if(to===file && ++attempts===1) throw Object.assign(new Error('fixture file is held'),{code:'EPERM'});
+    return actual.rename(from,to);
+  });
+  try {
+    const row=book.begin(scope,'run','held-snapshot','mc_do',args,sample());
+    book.finish(scope,row.id,{text:'',execution:{...completed,id:'blocked',phase:'blocked'}},sample(),3);
+    expect(book.get(scope,row.id).execution?.phase).toBe('blocked');
+    await vi.waitFor(()=>expect(existsSync(file)).toBe(true),{timeout:3000});
+    expect(attempts).toBe(2);
+  } finally { vi.mocked(rename).mockImplementation(actual.rename); }
 });
