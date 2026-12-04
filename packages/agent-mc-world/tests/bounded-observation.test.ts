@@ -46,7 +46,7 @@ describe('real bounded world reads (no mocked visibility)', () => {
     }) as never;
     Object.assign(r.bot.entities, { 33: { id: 33, username: 'NearPlayer', type: 'player',
       position: new Vec3(.5, 64, -1.5), height: 1.8, width: .6 } });
-    const args = { mode: 'voxels', format: 'dense', bounds: [-4, -3, -4, 4, 6, 4] };
+    const args = { mode: 'voxels', format: 'dense', bounds: [-4, -3, -4, 4, 6, 4], detail: 'full' };
     const raw = voxel(r, { bounds: args.bounds });
     expect(JSON.stringify(raw).length).toBeGreaterThan(7_500);
     const result = await tool.handler(args, { role: 'test', log: r.host.log });
@@ -75,7 +75,7 @@ describe('real bounded world reads (no mocked visibility)', () => {
       getProperties: () => ({ payload: 'x'.repeat(240) }),
     }) as never;
     const all = Array.from({length:64}, (_, index) => [0, index % 2 ? -index : index, 8]);
-    const result = await tool.handler({ mode: 'rays', rays: all }, { role: 'test', log: r.host.log }) as any;
+    const result = await tool.handler({ mode: 'rays', rays: all, detail: 'full' }, { role: 'test', log: r.host.log }) as any;
     expect(result.text.length).toBeLessThanOrEqual(7_500);
     const data = JSON.parse(result.text);
     expect(result.text).toBe(JSON.stringify(result.data));
@@ -111,7 +111,7 @@ describe('real bounded world reads (no mocked visibility)', () => {
   it('returns actual partial data on the first 2205-cell request, with consistent coverage and no automatic read of the remainder', async () => {
     const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
     r.set(-8,64,-8,'glass');
-    const out = await tool.handler({ mode: 'voxels', bounds: [-10,0,-10,10,4,10] }, { role:'test',log:r.host.log });
+    const out = await tool.handler({ mode: 'voxels', bounds: [-10,0,-10,10,4,10], detail: 'full' }, { role:'test',log:r.host.log });
     const data = (out as any).data;
     expect((out as any).failed).not.toBe(true);
     expect(data).toMatchObject({ status:'partial', requested_count:2205, complete:false,
@@ -125,7 +125,7 @@ describe('real bounded world reads (no mocked visibility)', () => {
     expect(data.remaining_count).toBe(2205-data.returned_count);
     expect(data.remaining_after_page).toBe(data.remaining_count);
     expect(data.unobserved_count).toBe(data.remaining_count+data.unknownCells);
-    expect(data.next_safe_read).toEqual({ mode:'voxels',format:'dense',cursor:data.next_cursor });
+    expect(data.next_safe_read).toEqual({ mode:'voxels',format:'dense',cursor:data.next_cursor,detail:'full' });
     expect(parseSpatialObservation({mode:'voxels',cursor:data.next_cursor})).not.toHaveProperty('error');
     expect(Date.parse(data.observed_at)).toBeGreaterThan(0);
     expect(r.exec.status().running).toBeNull();

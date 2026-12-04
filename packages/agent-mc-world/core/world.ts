@@ -160,7 +160,9 @@ import { Aborted, SkillBlocked, sleep, type BlueprintPlacementIntent } from './s
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
-  eyeInsideOpaqueBlock, nearCameraWall, observeSpatial, parseSpatialObservation, spatialArgumentDiagnostic, SPATIAL_QUERY_EXAMPLE, SPATIAL_TOOL_TEXT_CAP,
+  computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
+  parseSpatialObservation, spatialArgumentDiagnostic, SPATIAL_QUERY_EXAMPLE, SPATIAL_TOOL_TEXT_CAP,
+  summarizeSpatialObservation,
 } from './spatial-observation.ts';
 
 import { readToolHelp } from '../src/client/tool-help.ts';
@@ -806,6 +808,8 @@ export class MinecraftWorld implements World {
   protected shuttingDown = false;
   /** mc_escape 的落点流水:同一个点短时间反复逃回时,回执照实说这是第几次 */
   protected escapeLog: Array<{ key: string; at: number }> = [];
+  private observeScope = '';
+  private readonly observeCache = new Map<string, { observedAt: string; revision: string; summary: Record<string, unknown> }>();
 
   constructor(opts: MinecraftWorldOptions) {
     this.cfg = opts.cfg;
@@ -2997,8 +3001,51 @@ export class MinecraftWorld implements World {
           return reply(data);
         }
         try {
-          const data = observeSpatial(bot, parsed, { maxTextChars: SPATIAL_TOOL_TEXT_CAP });
-          return reply(data, false, data.readout);
+          const { detail = 'summary', ...query } = parsed;
+          // Reserve space to carry explicit full detail through the next page.
+          const sample = observeSpatial(bot, query, { maxTextChars: SPATIAL_TOOL_TEXT_CAP - 32 });
+          const data: Record<string, unknown> = sample;
+          const readout = sample.readout;
+          const summary = summarizeSpatialObservation(data);
+          const world = readWorldIdentity(bot);
+          const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
+          if (this.observeScope !== scope) {
+            this.observeCache.clear();
+            this.observeScope = scope;
+          }
+          const observedAt = sample.observedAt;
+          const anchor = data.query_anchor ?? bot.entity.position.floored().toArray();
+          const cacheKey = JSON.stringify([anchor, query]);
+          const previous = this.observeCache.get(cacheKey);
+          const unchanged = previous !== undefined && previous.revision === readout?.revision;
+          if (readout) {
+            this.observeCache.delete(cacheKey);
+            if (this.observeCache.size >= 16) {
+              const oldest = this.observeCache.keys().next().value;
+              if (oldest !== undefined) this.observeCache.delete(oldest);
+            }
+            this.observeCache.set(cacheKey, {
+              observedAt: unchanged ? previous.observedAt : observedAt, revision: readout.revision, summary,
+            });
+          }
+          const next = data.next_safe_read as Record<string, unknown> | null | undefined;
+          if (detail === 'full') {
+            return reply(next ? { ...data, next_safe_read: { ...next, detail } } : data, false, readout);
+          }
+          const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
+          const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
+          const digest = {
+            status: unchanged ? 'unchanged' : data.status ?? 'complete',
+            mode: parsed.mode, detail, changed: !unchanged,
+            readout, query_anchor: anchor, observed_at: observedAt, frame: data.frame,
+            ...(unchanged ? { since: previous.observedAt } : {}),
+            summary,
+            ...(footing ? { footing } : {}),
+            ...(next ? { next_safe_read: next } : {}),
+            note: '摘要仅覆盖本页可观察信息。需要逐格/逐射线/逐站位明细时传 detail:"full"。',
+          };
+          const withDelta = delta ? { ...digest, delta } : digest;
+          return reply(JSON.stringify(withDelta).length <= SPATIAL_TOOL_TEXT_CAP ? withDelta : digest, false, readout);
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
           const data = { status: 'blocked', reason: error.message, completed: 0, remaining: null,

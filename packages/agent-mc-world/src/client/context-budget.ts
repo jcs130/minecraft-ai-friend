@@ -206,7 +206,9 @@ function slim(schema: unknown, depth: number, o: SlimOptions, level = 0): unknow
   if ('collapseProperties' in o && isObject(schema.items) && isObject(schema.items.properties)
     && Object.keys(schema.items.properties).length > o.collapseProperties) {
     out.items = collapse(schema.items);
-    if (typeof schema.description === 'string') out.description = condenseText(schema.description, o.signatureChars);
+    if (typeof schema.description === 'string' && o.signatureChars > 0) {
+      out.description = condenseText(schema.description, o.signatureChars);
+    }
   } else if ('parameterChars' in o && depth === 1 && typeof schema.description === 'string' && o.parameterChars > 0) {
     out.description = condenseText(schema.description, o.parameterChars);
   }
