@@ -59,4 +59,24 @@ final class BedrockMenuForms {
         try{return Boolean.TRUE.equals(send.invoke(api,id,create(view,selected,closed)));}
         catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable){return false;}
     }
+    boolean rename(UUID player,String current,Consumer<String> entered,Runnable closed){
+        try{
+            ClassLoader loader=simple.getClassLoader();
+            Class<?> custom=Class.forName("org.geysermc.cumulus.form.CustomForm",true,loader);
+            Class<?> customBuilder=Class.forName("org.geysermc.cumulus.form.CustomForm$Builder",true,loader);
+            Method input=Class.forName("org.geysermc.cumulus.response.CustomFormResponse",true,loader)
+                .getMethod("asInput",int.class);
+            Object form=custom.getMethod("builder").invoke(null);
+            base.getMethod("title",String.class).invoke(form,"给伙伴改名");
+            customBuilder.getMethod("input",String.class,String.class,String.class)
+                .invoke(form,"新名字 · 附近说话时可用它呼唤伙伴","小灯",current);
+            Consumer<Object> valid=value->{
+                try { entered.accept((String)input.invoke(value,0)); }
+                catch(ReflectiveOperationException|RuntimeException invalid){closed.run();}
+            };
+            base.getMethod("validResultHandler",Consumer.class).invoke(form,valid);
+            base.getMethod("closedOrInvalidResultHandler",Consumer.class).invoke(form,(Consumer<Object>)value->closed.run());
+            return Boolean.TRUE.equals(send.invoke(api,player,base.getMethod("build").invoke(form)));
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable){return false;}
+    }
 }

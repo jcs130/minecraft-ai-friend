@@ -80,7 +80,10 @@ export class PlayerCompanions {
         body_name=excluded.body_name,observed_at=excluded.observed_at,loaded=excluded.loaded,active=excluded.active,
         level=coalesce(excluded.level,level),profession=coalesce(excluded.profession,profession),
         sound_pack=coalesce(excluded.sound_pack,sound_pack),
-        name=CASE WHEN excluded.applied_revision>revision THEN NULL ELSE name END,
+        name=CASE WHEN excluded.applied_revision>revision THEN NULL
+          WHEN excluded.applied_revision=revision AND applied_revision=revision
+            AND name IS NOT NULL THEN excluded.body_name
+          ELSE name END,
         persona=CASE WHEN excluded.applied_revision>revision THEN NULL ELSE persona END,
         revision=max(revision,excluded.applied_revision),
         applied_revision=max(applied_revision,excluded.applied_revision)
