@@ -29,7 +29,7 @@ import { GameMemoryBook } from './game-memory.ts';
 import { queryMinecraftKnowledge } from './knowledge.ts';
 import {
   minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex,
-  renderMinecraftTravelOptions,
+  renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
 } from './options.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { PlayerMemoryRecall } from './game-memory-player.ts';
@@ -288,7 +288,7 @@ const INTERNAL_TASK_SKILLS = new Set(['observe', 'probe', 'check', 'menu_close',
 // Capability discovery is independent of an optional observation's lifetime.
 // Declarations do not enter the factual text and never stand in for fresh data.
 const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players','socialRoster',
-  'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','explorationPulse','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
+  'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','mountOptions','animalOptions','explorationPulse','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
   'bodyRestriction','serverFeedback','lastTask','journey','hud','availability','observationBoundary','bodyAvailability'] as const;
 const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'taskProgress',
   'deathLifecycle', 'bodyRestriction', 'serverFeedback', 'lastTask', 'availability',
@@ -1268,6 +1268,10 @@ export class MinecraftWorld implements World {
     parts.splice(1, 0, { key: 'options', text: renderMinecraftOptionIndex(options) });
     const travelOptions = renderMinecraftTravelOptions(options);
     if (travelOptions) parts.push({ key: 'travelOptions', text: travelOptions });
+    const mountOptions = renderMinecraftMountOptions(options);
+    if (mountOptions) parts.push({ key: 'mountOptions', text: mountOptions });
+    const animalOptions = renderMinecraftAnimalOptions(options);
+    if (animalOptions) parts.push({ key: 'animalOptions', text: animalOptions });
     try { parts.push({ key: 'methods', text: this.methodLibrary().facts() }); }
     catch { parts.push({ key: 'methods', text: '[动作方法索引] 读取失败，已有方法状态未验证；mc_script {api:"authoring"} 可读编写及恢复入口。' }); }
     if (frontier) parts.push({ key: 'explorationPulse', text: renderExplorationPulse(frontier) });
@@ -1340,7 +1344,12 @@ export class MinecraftWorld implements World {
       decisionBoundary: JSON.stringify([this.connectionGeneration, this.decisionPositionEpoch,
         (bot as Bot & { deathLifecycle?: { episodeId?: string; phase?: string } })?.deathLifecycle?.episodeId ?? null,
         readWorldIdentity(bot).key, normalizeDimension(snap.dimension)]),
-      executionPartKeys: travelOptions ? [...EXECUTION_FACT_KEYS, 'travelOptions'] : EXECUTION_FACT_KEYS,
+      executionPartKeys: [
+        ...EXECUTION_FACT_KEYS,
+        ...(travelOptions ? ['travelOptions'] as const : []),
+        ...(mountOptions ? ['mountOptions'] as const : []),
+        ...(animalOptions ? ['animalOptions'] as const : []),
+      ],
       options, world, selfSkin: selfSkin(bot), ...(performanceActivity ? { performanceActivity } : {}),
       ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
@@ -2854,14 +2863,17 @@ export class MinecraftWorld implements World {
           if (args.routine !== undefined) {
             const input = args.routine as Record<string, unknown>;
             if (!input || typeof input !== 'object' || Array.isArray(input)
-              || Object.keys(input).some(key => key !== 'op' && key !== 'id')) throw new Error('routine 须为 {op,id?}');
+              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category')) throw new Error('routine 须为 {op,id?,category?}');
             if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('用 {routine:{op:"list"}} 查内置脚本；运行后用 {runId:编号,waitMs:1000} 等待。');
             if (input.op === 'list' || input.op === 'read') {
-              if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined)) throw new Error('用 {routine:{op:"list"}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加参数。');
+              if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined) || (input.op === 'read' && input.category !== undefined)) {
+                throw new Error('用 {routine:{op:"list",category?}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加无关参数。');
+              }
               if (input.op === 'read' && /^\d+$/.test(String(input.id))) throw new Error(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
-              return this.toolLog('mc_script', args, JSON.stringify(input.op === 'list' ? listWorkRoutines() : readWorkRoutine(input.id)));
+              return this.toolLog('mc_script', args, JSON.stringify(input.op === 'list' ? listWorkRoutines(input.category) : readWorkRoutine(input.id)));
             }
             if (input.op !== 'run') throw new Error('routine.op 只认 list/read/run');
+            if (input.category !== undefined) throw new Error('routine.category 仅用于 op:"list"');
             if (args.validate !== undefined && typeof args.validate !== 'boolean') throw new Error('validate须为布尔值');
             if (args.validate !== true && (!this.executor || !this.bridge?.bot?.entity)) throw new Error('Minecraft尚未连接');
             const request = prepareWorkRoutine(input.id, args.params);

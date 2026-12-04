@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { minecraftOptionsFromSnapshot, extendMinecraftOptions, readMinecraftOptions, renderMinecraftOptionIndex, renderMinecraftTravelOptions } from '../core/options.ts';
+import {
+  minecraftOptionsFromSnapshot, extendMinecraftOptions, readMinecraftOptions, renderMinecraftOptionIndex,
+  renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
+} from '../core/options.ts';
 import { readSkillHelp } from '../core/skills.ts';
 import type { WorldSnapshot } from '../core/terrain.ts';
 import type { MinecraftOption } from '../src/contracts/options.ts';
@@ -143,5 +146,56 @@ describe('outcome-oriented capability discovery', () => {
     expect(result.options.some(o => o.id === 'core.horse-travel')).toBe(false);
     expect(() => readMinecraftOptions(s, { intent: 'cast' })).toThrow('intent=');
     expect(() => readMinecraftOptions(s, { intent: 'food', execute: true })).toThrow();
+  });
+
+  it('dynamically loads mount/animal clues only in matching scenes while keeping explicit lookup always available', () => {
+    // Routine mining/travel or carrying ordinary food/crops with NO animals or mounts incurs 0 context overhead
+    const underground = minecraftOptionsFromSnapshot(snapshot({
+      food: 14,
+      inventory: [{ name: 'wheat', count: 8 }, { name: 'cod', count: 3 }, { name: 'iron_pickaxe', count: 1 }],
+      entities: [{ name: 'zombie', visible: true, distance: 8 }] as WorldSnapshot['entities'],
+    }), foods, { ...state, travelling: true });
+    expect(renderMinecraftMountOptions(underground)).toBeNull();
+    expect(renderMinecraftAnimalOptions(underground)).toBeNull();
+    const undergroundIdx = renderMinecraftOptionIndex(underground);
+    expect(undergroundIdx).not.toContain('core.horse-travel');
+    expect(undergroundIdx).not.toContain('core.animal-husbandry');
+
+    // Explicit mc_options intent still surfaces mounts & animals on demand before any entity is seen
+    const explicitTravel = readMinecraftOptions(underground, { intent: 'travel' }) as { options: MinecraftOption[] };
+    expect(explicitTravel.options.some(o => o.id === 'core.horse-travel')).toBe(true);
+    const explicitFood = readMinecraftOptions(underground, { intent: 'food' }) as { options: MinecraftOption[] };
+    expect(explicitFood.options.some(o => o.id === 'core.animal-husbandry')).toBe(true);
+
+    // Visible horse/minecart triggers focused mount clue even when stationary & full hunger, without spamming unrelated walk/explore
+    const horseSeen = minecraftOptionsFromSnapshot(snapshot({
+      food: 20,
+      inventory: [{ name: 'saddle', count: 1 }],
+      entities: [{ entityId: 12, name: 'horse', visible: true, distance: 5 }] as WorldSnapshot['entities'],
+    }), foods, state);
+    const mountNote = renderMinecraftMountOptions(horseSeen)!;
+    expect(mountNote).toContain('horse#12 5格');
+    expect(mountNote).toContain('saddle×1');
+    expect(mountNote.length).toBeLessThanOrEqual(420);
+    const horseIdx = renderMinecraftOptionIndex(horseSeen);
+    expect(horseIdx).toContain('core.horse-travel');
+    expect(horseIdx).toContain('core.animal-husbandry');
+    expect(horseIdx).not.toContain('core.walk-route');
+    expect(horseIdx).not.toContain('core.explore');
+
+    // Dedicated husbandry gear (lead/bone/shears) or visible pet/livestock triggers compact animal clue without unrelated exploration lines
+    const wolfSeen = minecraftOptionsFromSnapshot(snapshot({
+      food: 20,
+      inventory: [{ name: 'bone', count: 4 }],
+      entities: [{ entityId: 88, name: 'wolf', visible: true, distance: 3 }] as WorldSnapshot['entities'],
+    }), foods, state);
+    expect(renderMinecraftMountOptions(wolfSeen)).toBeNull();
+    const animalNote = renderMinecraftAnimalOptions(wolfSeen)!;
+    expect(animalNote).toContain('wolf#88 3格');
+    expect(animalNote).toContain('bone×4');
+    expect(animalNote.length).toBeLessThanOrEqual(420);
+    expect(renderMinecraftOptionIndex(wolfSeen)).toContain('core.animal-husbandry');
+    expect(renderMinecraftOptionIndex(wolfSeen)).not.toContain('core.horse-travel');
+    expect(renderMinecraftOptionIndex(wolfSeen)).not.toContain('core.explore');
   });
 });

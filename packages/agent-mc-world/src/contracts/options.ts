@@ -29,6 +29,14 @@ export interface MinecraftOptionContext {
   currentVehicle?: { entityId: number | null; name: string | null } | null;
   /** Bounded visible boat observations from this sample, never a claim of ownership or an empty seat. */
   nearbyBoats?: readonly { entityId?: number; name: string; distance: number }[];
+  /** Bounded visible mount/minecart observations from this sample. */
+  nearbyMounts?: readonly { entityId?: number; name: string; distance: number }[];
+  /** Carried mount equipment/gear observed in current inventory only; null when inventory is unsynced. */
+  mountSupplies?: readonly { name: string; count: number }[] | null;
+  /** Bounded visible animal observations from this sample. */
+  nearbyAnimals?: readonly { entityId?: number; name: string; distance: number }[];
+  /** Carried animal taming/husbandry gear/feed observed in current inventory only; null when inventory is unsynced. */
+  animalSupplies?: readonly { name: string; count: number }[] | null;
   /** Observed inventory only, not a recipe or a claim of craftability. Omitted by older producers. */
   boatSupplies?: { stacks: readonly { name: string; count: number }[]; omitted: number; craftingTables: number } | null;
   /** Recognized native melee gear and ordinary arrows in the current carried sample only. */

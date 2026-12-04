@@ -24,10 +24,35 @@ const title: Record<MinecraftOptionIntent, string> = {
   explore: '现场线索与交互', method: '已保存方法与经验',
 };
 const boatItem = (id: string) => /(?:^|_)(?:boat|chest_boat|raft|chest_raft)$/.test(id);
+const mountEntity = (id: string) =>
+  /^(?:horse|donkey|mule|camel|llama|trader_llama|skeleton_horse|zombie_horse|pig|strider|(?:chest_|hopper_|furnace_|tnt_)?minecart)$/.test(id);
+const mountSupplyItem = (id: string) =>
+  /^(?:saddle|(?:chest_|hopper_|furnace_|tnt_)?minecart|carrot_on_a_stick|warped_fungus_on_a_stick|.+_horse_armor)$/.test(id);
+const animalEntity = (id: string) =>
+  /^(?:wolf|cat|parrot|horse|donkey|mule|camel|llama|trader_llama|cow|mooshroom|sheep|pig|chicken|rabbit|goat|fox|bee|axolotl|turtle|panda|frog|sniffer|armadillo)$/.test(id);
+const animalGearItem = (id: string) => /^(?:lead|bone|wolf_armor|shears)$/.test(id);
+const animalSupplyItem = (id: string) =>
+  animalGearItem(id) || /^(?:wheat|wheat_seeds|carrot|cod|salmon|hay_block|bowl)$/.test(id);
 // Candidate inputs only: recipes still come from the actual connection. Custom
 // stacks are not declared unusable and mixed species are never summed as a boat.
 const boatSupply = (id: string) => /(?:_planks|_log|_wood|_stem|_hyphae|_bamboo_block)$/.test(id)
   || id === 'bamboo' || id === 'bamboo_block';
+
+function aggregateCounts(
+  inventory: readonly { name: string; count: number }[] | null,
+  pred: (id: string) => boolean,
+  limit: number,
+): readonly { name: string; count: number }[] | null {
+  if (!inventory) return null;
+  const counts = new Map<string, number>();
+  for (const s of inventory) {
+    if (s.count > 0 && pred(s.name)) counts.set(s.name, (counts.get(s.name) ?? 0) + s.count);
+  }
+  return [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, limit)
+    .map(([name, count]) => ({ name, count }));
+}
 
 /** Uses the same cheap snapshot and versioned food registry as current facts. Never reads blocks or files. */
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
@@ -48,12 +73,16 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     craftingTables: inventory!.filter(s => s.name === 'crafting_table').reduce((n, s) => n + s.count, 0) } : null;
   const vehicles = snapshot.entities.filter(e => e.visible && /boat|raft|horse|donkey|mule|camel|llama|minecart|pig$|strider/.test(e.name))
     .slice(0, 4).map(e => `${e.name} ${e.distance}格`);
-  const animals = snapshot.entities.filter(e => e.visible && /^(wolf|cat|parrot|horse|donkey|mule|camel|llama|cow|mooshroom|sheep|pig|chicken|rabbit|goat|fox|bee)$/.test(e.name))
-    .slice(0, 4).map(e => `${e.name}#${e.entityId ?? '?'} ${e.distance}格`);
-  const animalTools = inventory ? ['bone', 'wheat', 'lead', 'saddle', 'shears', 'wolf_armor']
-    .map(name => ({ name, count: inventory.filter(s => s.name === name).reduce((n, s) => n + s.count, 0) }))
-    .filter(row => row.count > 0)
-    .map(row => `${row.name}×${row.count}`) : null;
+  const nearbyMounts = snapshot.entities.filter(e => e.visible && mountEntity(e.name)
+    && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance }));
+  const mountSupplies = aggregateCounts(inventory, mountSupplyItem, 6);
+  const nearbyAnimals = snapshot.entities.filter(e => e.visible && animalEntity(e.name)
+    && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance }));
+  const animalSupplies = aggregateCounts(inventory, animalSupplyItem, 6);
+  const animals = nearbyAnimals.map(e => `${e.name}#${e.entityId ?? '?'} ${e.distance}格`);
+  const animalTools = animalSupplies ? animalSupplies.map(row => `${row.name}×${row.count}`) : null;
   const nearbyBoats = snapshot.entities.filter(e => e.visible && boatItem(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
     .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? {entityId} : {}), name, distance }));
@@ -65,6 +94,10 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     currentVehicle: snapshot.vehicle === undefined ? undefined : snapshot.vehicle === null ? null
       : { entityId: snapshot.vehicle.entityId, name: snapshot.vehicle.name },
     nearbyBoats,
+    nearbyMounts,
+    mountSupplies,
+    nearbyAnimals,
+    animalSupplies,
     boatSupplies,
     meleeEquipment: inventory ? [...new Set(inventory.filter(s => s.count > 0 && weaponScore(s.name) >= 0).map(s => s.name))] : null,
     arrows: inventory?.filter(s => s.name === 'arrow').reduce((n,s)=>n+s.count,0) ?? null,
@@ -107,6 +140,8 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       support: 'supported', evidence: [`当前可见载具：${vehicles.join('、') || '本次近处未报告'}`],
       checks: ['骑行前核验驯服与有鞍状态（`ride tame:true` 试骑驯服，`ride equip:"saddle"` 装鞍），羊驼牵队改用 `lead`；矿车需放在 `rail` 上'],
       read: [guide({ skills: ['ride', 'lead', 'use'] }),
+        { tool: 'mc_script', args: { api: 'mobility' } },
+        { tool: 'mc_script', args: { routine: { op: 'list', category: 'mounts' } } },
         { tool: 'mc_script', args: { routine: { op: 'read', id: 'tame_and_saddle_mount' } } },
         { tool: 'mc_script', args: { routine: { op: 'read', id: 'ride_route' } } }], source },
     { id: 'core.animal-husbandry', intents: ['food', 'explore', 'travel'], title: '驯服宠物、喂养繁殖与拴绳牵引',
@@ -115,6 +150,8 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         `随身相关道具：${animalTools === null ? '背包未同步' : animalTools.join('、') || '暂未见骨头/小麦/拴绳/鞍'}`],
       checks: ['繁殖须依次喂两只不同 `entityId` 的成年动物（或用 `breed_pair` 例程）；驯宠物用 `use`+`times` 会在归属本人时自动停手'],
       read: [guide({ skills: ['use', 'lead', 'ride'] }),
+        { tool: 'mc_script', args: { api: 'animals' } },
+        { tool: 'mc_script', args: { routine: { op: 'list', category: 'animals' } } },
         { tool: 'mc_script', args: { routine: { op: 'read', id: 'tame_pet' } } },
         { tool: 'mc_script', args: { routine: { op: 'read', id: 'breed_pair' } } }], source },
     { id: 'core.swim', intents: ['water'], title: '游泳或有意潜水', purpose: '用 swim 持续执行已加载水体内的有界路线，或按实际氧气、生命和回程预算选择短步、下潜与换气。',
@@ -183,6 +220,15 @@ export function extendMinecraftOptions(snapshot: MinecraftOptionsSnapshot, extra
   }
   return { ...snapshot, options: [...snapshot.options, ...additions] };
 }
+export function hasMountScene(c: MinecraftOptionsSnapshot['context']): boolean {
+  return Boolean((c.currentVehicle?.name && !boatItem(c.currentVehicle.name))
+    || (c.nearbyMounts?.length ?? 0) > 0
+    || (c.mountSupplies?.length ?? 0) > 0);
+}
+export function hasAnimalScene(c: MinecraftOptionsSnapshot['context']): boolean {
+  return Boolean((c.nearbyAnimals?.length ?? 0) > 0
+    || (c.animalSupplies?.some(s => animalGearItem(s.name)) ?? false));
+}
 export function relevantMinecraftOptionIntents(s: MinecraftOptionsSnapshot): MinecraftOptionIntent[] {
   const c = s.context, intents: MinecraftOptionIntent[] = [];
   if ((c.food !== null && c.food < 18) || c.carriedFood === 0) intents.push('food');
@@ -203,11 +249,53 @@ export function renderMinecraftTravelOptions(s: MinecraftOptionsSnapshot): strin
     + 'mc_options {"intent":"water"} 查入口；goto 只步行/游泳，不自动驾驶。'
     + '可用 mc_choose category:route 比较乘船与其他实际候选；mc_script routine:{op:"read",id:"boat_trip"} 有放船、驾驶、上岸及回收脚本。';
 }
+/** Focused discovery for visible/carried mount and minecart clues; zero cost when absent. */
+export function renderMinecraftMountOptions(s: MinecraftOptionsSnapshot): string | null {
+  if (!hasMountScene(s.context)) return null;
+  const mount = s.options.find(o => o.id === 'core.horse-travel' && o.support === 'supported');
+  if (!mount) return null;
+  const c = s.context;
+  const riding = c.currentVehicle?.name && !boatItem(c.currentVehicle.name)
+    ? `正在乘坐 ${c.currentVehicle.name}#${c.currentVehicle.entityId ?? '?'}` : '';
+  const nearby = c.nearbyMounts?.slice(0, 3).map(m => `${m.name}#${m.entityId ?? '?'} ${m.distance}格`).join('、') ?? '';
+  const gear = c.mountSupplies?.slice(0, 4).map(i => `${i.name}×${i.count}`).join('、') ?? '';
+  const clues = [riding, nearby ? `附近坐骑/矿车：${nearby}` : '', gear ? `随身道具：${gear}` : ''].filter(Boolean).join('；');
+  return `[坐骑/矿车候选] ${clues}。按需读：mc_options {"intent":"travel"}、mc_help {"skill":"ride"}、mc_script {"api":"mobility"} 或 routine tame_and_saddle_mount / ride_route。`.slice(0, 420);
+}
+/** Focused discovery for visible animals or dedicated husbandry gear; zero cost when absent. */
+export function renderMinecraftAnimalOptions(s: MinecraftOptionsSnapshot): string | null {
+  if (!hasAnimalScene(s.context)) return null;
+  const husbandry = s.options.find(o => o.id === 'core.animal-husbandry' && o.support === 'supported');
+  if (!husbandry) return null;
+  const c = s.context;
+  const nearby = c.nearbyAnimals?.slice(0, 3).map(a => `${a.name}#${a.entityId ?? '?'} ${a.distance}格`).join('、') ?? '';
+  const gear = c.animalSupplies?.slice(0, 4).map(i => `${i.name}×${i.count}`).join('、') ?? '';
+  const clues = [nearby ? `附近动物：${nearby}` : '', gear ? `随身道具：${gear}` : ''].filter(Boolean).join('；');
+  return `[动物互动候选] ${clues}。按需读：mc_options {"intent":"explore"}、mc_help {"skills":["use","lead"]}、mc_script {"api":"animals"} 或 routine list category:"animals"。`.slice(0, 420);
+}
 export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string {
   const intents = relevantMinecraftOptionIntents(s);
+  const mountScene = hasMountScene(s.context);
+  const animalScene = hasAnimalScene(s.context);
   const lead = '[可选办法索引] mc_options {intent:food|equipment|travel|water|inventory|explore|method} 按意图读用途、前提与工具入口；不是强制流程，不执行动作。';
-  const selected = intents.flatMap(intent => s.options.filter(o => o.intents.includes(intent) && o.id !== 'core.methods')
-    .slice(0, 6).map(o => `${title[intent]}→${o.id} ${o.title}：${o.purpose.slice(0, 105)}`));
+  const formatLine = (intent: MinecraftOptionIntent, o: MinecraftOption) =>
+    `${title[intent]}→${o.id} ${o.title}：${o.purpose.slice(0, 105)}`;
+  const selected = intents.flatMap(intent => s.options
+    .filter(o => o.intents.includes(intent)
+      && o.id !== 'core.methods'
+      && (o.id !== 'core.horse-travel' || mountScene)
+      && (o.id !== 'core.animal-husbandry' || animalScene))
+    .slice(0, 6).map(o => formatLine(intent, o)));
+  if (mountScene && !intents.includes('travel')) {
+    const horse = s.options.find(o => o.id === 'core.horse-travel');
+    if (horse) selected.push(formatLine('travel', horse));
+  }
+  if (animalScene) {
+    const animal = s.options.find(o => o.id === 'core.animal-husbandry');
+    if (animal && !selected.some(line => line.includes('→core.animal-husbandry '))) {
+      selected.push(formatLine('explore', animal));
+    }
+  }
   // Prefer an explicit server effect over generic second-line preparation details when space is tight.
   const ordered = [...selected.filter(line => line.includes('→server.')), ...selected.filter(line => !line.includes('→server.'))];
   let text = lead;

@@ -17,7 +17,8 @@ import { parseSteps } from '../core/skills.ts';
 import { findChestMinecarts } from '../core/skills-container.ts';
 import { rideDrive, skillLead, skillRide, skillUse } from '../core/skills-interact.ts';
 import { SkillBlocked, type SkillContext } from '../core/skill-context.ts';
-import { prepareWorkRoutine } from '../core/work-routines.ts';
+import { prepareWorkRoutine, listWorkRoutines } from '../core/work-routines.ts';
+import { methodApiHelp } from '../core/method-api.ts';
 import { methodHarness } from './method-harness.ts';
 
 const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
@@ -603,5 +604,24 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
       { skill: 'ride', target: 'horse', entityId: 41, tame: true },
       { skill: 'ride', equip: 'saddle' },
     ]);
+  });
+
+  it('serves on-demand api manuals and scenario-filtered routine lists without polluting unrelated turns', () => {
+    expect(methodApiHelp('index')).toContain('animals');
+    const mobility = methodApiHelp('mobility');
+    expect(mobility).not.toContain('不支持马/驴/骡驾驶');
+    expect(mobility).toContain('player_input');
+    expect(mobility).toContain('steer_vehicle');
+
+    const animals = methodApiHelp('animals');
+    expect(animals).toContain('tamedByMe');
+    expect(animals).toContain('breed_pair');
+    expect(animals).toContain('wolf_armor');
+
+    const mountList = listWorkRoutines('mounts').map(r => r.id);
+    expect(mountList).toEqual(['ride_route', 'tame_and_saddle_mount']);
+    const animalList = listWorkRoutines('animals').map(r => r.id);
+    expect(animalList).toEqual(['tame_pet', 'breed_pair', 'tame_and_saddle_mount']);
+    expect(() => listWorkRoutines('invented')).toThrow('未知工作脚本分类');
   });
 });

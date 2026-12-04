@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Vec3 } from 'vec3';
 import { executionFactParts, executionFactKeys, executionFeedbackContext, hasExecutionFeedbackContext, projectDecisionEvidence } from '../src/context.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -124,6 +125,39 @@ describe('source-owned execution context', () => {
       expect(ashore.executionPartKeys).not.toContain('travelOptions');
       expect(ashore.parts?.some(part=>part.key==='travelOptions')).toBe(false);
     } finally { rig.close(); }
+  });
+
+  it('delivers mountOptions and animalOptions dynamically to body owners and drops them once absent', () => {
+    const rig = methodHarness('1.21.1');
+    try {
+      const baseline = rig.world.requestFacts()!;
+      expect(baseline.executionPartKeys).not.toContain('mountOptions');
+      expect(baseline.executionPartKeys).not.toContain('animalOptions');
+      expect(baseline.parts?.some(p => p.key === 'mountOptions' || p.key === 'animalOptions')).toBe(false);
+
+      (rig.bot as any).entities = {
+        31: { id: 31, name: 'horse', isValid: true, position: new Vec3(3.5, 64, 0.5), height: 1.6 },
+        32: { id: 32, name: 'wolf', isValid: true, position: new Vec3(4.5, 64, 0.5), height: 0.85 },
+      };
+      (rig.bot.world as any).raycast = () => null;
+      const withEntities = rig.world.requestFacts()!;
+      expect(withEntities.partKeys).toContain('mountOptions');
+      expect(withEntities.partKeys).toContain('animalOptions');
+      expect(withEntities.executionPartKeys).toContain('mountOptions');
+      expect(withEntities.executionPartKeys).toContain('animalOptions');
+      const ownerParts = executionFactParts(withEntities, ['body', 'sample'], true);
+      expect(ownerParts.find(p => p.key === 'mountOptions')?.text).toContain('horse#31');
+      expect(ownerParts.find(p => p.key === 'animalOptions')?.text).toContain('wolf#32');
+      expect(executionFactParts(withEntities, ['body'], false).some(p => p.key === 'mountOptions' || p.key === 'animalOptions')).toBe(false);
+
+      (rig.bot as any).entities = {};
+      const cleared = rig.world.requestFacts()!;
+      expect(cleared.executionPartKeys).not.toContain('mountOptions');
+      expect(cleared.executionPartKeys).not.toContain('animalOptions');
+      expect(cleared.parts?.some(p => p.key === 'mountOptions' || p.key === 'animalOptions')).toBe(false);
+    } finally {
+      rig.close();
+    }
   });
 
   it('marks native server packets and excludes player chat, whispers and login messages', async () => {

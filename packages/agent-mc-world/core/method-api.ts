@@ -45,13 +45,17 @@ return {feet, placed:false, reason:"周围四格未观察到空气格和下方�
     + '弩的装填/发射、特殊投掷可由你编写原生方法：bot.inventory.items、bot.equip、bot.lookAt、bot.activateItem、bot.waitForTicks、bot.deactivateItem；逐项 api 查询真实契约。近战使用 mc.do 的 attack，不能假设原生脚本存在 bot.attack。'
     + '原生按键/发包不等于成功装填、命中、回收或安全落地；按物品与实体实际变化核验。取消蓄力须切槽，不能用松手假装取消而误发射。'
     + 'api:"authoring" 给校验、保存父版本、执行、证据、采用和回退链。保存后可用 mc_combat_tactic.routines 登记精确 procedure 给系统一选择，program 按现场重排。维护者支持某动作不等于你已学会。',
-  mobility: '交通能力按实际后端区分：ride 可上/下已观察到的载具；原生驾驶目前支持 boat/chest_boat、猪、炽足兽，不支持马/驴/骡驾驶。'
-    + '造船到水路：先 mc_bag 核对已有船和材料，mc_help {skills:["craft","use","ride"]} 查当前契约；没有船时用 craft 的 item:实际木种_boat,count:1，按本版本配方回执补材料/工作台，中间材料不会自动造。'
-    + '用 use 的 item:实际船物品ID,at:当前可达水面放船；回执给新船的 entityId 与类型，ride 必须点名它。消耗物品但未确认新实体时先观察，不重放放船，不把旁边旧船当本次产物。'
-    + '上船后 ride.to 分段开行，或用 ride_route 连续路点；每段按 vehicle 身份、实际位置、碰撞与服务端纠偏验收，不能把上船当抵达。受阻仍保持当前乘坐，不自动下水；改道或先核对干燥落脚点再 off:true。'
-    + '马可观察驯服/鞍、喂食、上马和下马；bot.moveVehicle 只发原生输入，Mineflayer没有马物理，不能用它宣称已骑行。'
-    + 'mc_script {routine:{op:"read",id:"boat_trip"}} 是可改写的放船→上船→分段驾驶→指定岸点下船→收船脚本；已有载具多路点也可读 ride_route。没有安全岸点就保持乘坐，收船须点名空船并核验物品净增加。自己编写前用 api:"authoring" 与 api:"mount"/"dismount"/"moveVehicle"。'
-    + '有明确交通目的且当前路段合适时可检索已有方法、改写、校验和使用；不强制为练习离开当前任务。',
+  mobility: '交通能力按实际载具分类与条件区分，仅在需要驾乘时按需读取：'
+    + '\n1. 船与箱船（boat / *_chest_boat）：先 mc_bag 核对已有船和木料，没有船再 craft 木种_boat；use item:船物品,at:水面 放船并读取新船 entityId；ride.to 沿水面/冰面分段划行（遇陆地默认在岸边停船，平地短移才显式传 allowLand:true），核对干燥岸点后 ride off:true，不用时点名空普通船 recover:true。标准流程读 routine:{op:"read",id:"boat_trip"}。'
+    + '\n2. 马/驴/骡/骆驼/骷髅马/僵尸马：野生马/驴/骡先 ride {target:"horse",entityId,tame:true} 反复试骑直到驯服（flags & 0x02）；再在骑乘状态下 ride {equip:"saddle"} 打开 HorseWindow 自动装鞍（也可同时装马铠），之后可用 ride.to 驾驶及 ride.jump 1..100 蓄力跳；标准流程读 routine tame_and_saddle_mount 与 ride_route。'
+    + '\n3. 羊驼/行商羊驼：ride {target:"llama",entityId,tame:true} 可驯服、ride {equip:"white_carpet"} 可铺地毯、use item:"chest" 可装箱，但羊驼不支持骑手转向（ride.to 会拒绝并引导），长途带走改用 lead {target:"llama",entityId,to:[x,y,z]} 牵引。'
+    + '\n4. 猪与炽足兽：use item:"saddle" 上鞍后骑上并手持 carrot_on_a_stick / warped_fungus_on_a_stick 驾驭；1.21.5+–1.21.11 的鞍已兼容从实体装备槽位读取。'
+    + '\n5. 矿车（minecart）：用 use item:"minecart",at:[铁轨格] 在 rail/powered_rail/detector_rail/activator_rail 上放置并返回 entityId；上车后 ride.to 须在铁轨上触发（1.21.2+ 发 player_input，1.21.1 发 steer_vehicle）。箱矿车/漏斗矿车支持 use / take / stow 读写内容物。',
+  animals: '宠物驯服、繁殖、动物交互与拴绳契约（按需读取，日常挖矿赶路不占上下文）：'
+    + '\n1. 宠物驯服与坐立：wolf(bone)、cat(cod/salmon)、parrot(seeds) 用 use {target,entityId,item,times:6} 尝试，只要 tamedByMe 变为 true 会立刻停手，不浪费多余道具也不会多点误坐；之后显式使用 use {target,entityId,sit:true|false} 控制坐下待命或站立跟随（仅限归属本人的宠物）。标准流程读 routine:{op:"read",id:"tame_pet"}。'
+    + '\n2. 动物繁殖：用 routine:{op:"read",id:"breed_pair"} 或分别点名两只**不同的 entityId** 的成年同类成年动物喂食，避免连续喂同一只；幼体出生存在短延迟，需等待并观察实体确认。'
+    + '\n3. 专属交互探针：wolf_armor 给驯服狼穿狼铠、shears 剪狼铠或剪羊毛、water_bucket 捞鱼/美西螈/蝌蚪、bowl 给哞菇盛蘑菇煲、chest 给已驯服驴/骡/羊驼装侧箱；1.21.5+–1.21.11 鞍、动物护甲与装箱状态均由 animalStateNote 如实报出。'
+    + '\n4. 拴绳与容器：多只同类用 lead {target,entityId,to,tie?} 精确牵引或系栅栏；缺少拴绳用 mc_knowledge {kind:"recipe",query:"lead"} 查当前版本配方（1.21.6+ 与旧版配方不同）。chest_boat 与 hopper_minecart/chest_minecart 可直接 use 打开读内容，并用 take / stow 存取。',
   authoring: '可以直接写新的 JavaScript async 函数体，不必等待现有脚本提供所需动作。'
     + '精确路线、逐段姿态及禁入格用 api:"routes" 按需读取；无需每个路点返回主人格派工。'
     + '保持按键、按实际读数计算、条件分支或重复编排适合写成有界方法；一次普通动作仍可直接用 mc_do。'
@@ -83,13 +87,13 @@ return {feet, placed:false, reason:"周围四格未观察到空气格和下方�
     + 'await bot.read("entity"), await bot.read("entities") and await bot.read("players") read the corresponding fresh projection. '
     + 'Online does not mean nearby; a tracked entity is not proof of line of sight. Compare positions yourself and preserve sampledAt. availability:false means the corresponding source is unavailable, not an empty world. '
     + 'Synchronous bot.entity/bot.entities/bot.players are unavailable in the isolated worker; never infer an empty world from that TypeError.',
-  work: 'mc_script 的内置工作脚本（非 mc 对象方法）：routine:{op:"list"} 查看目录；'
+  work: 'mc_script 的内置工作脚本（非 mc 对象方法）：routine:{op:"list",category?} 按场景分类筛选（work/travel/water/mounts/animals/building），省去一次读取全部目录；'
     + 'routine:{op:"read",id:"farm_harvest"} 读取参数 schema、源码、版本与适用条件。'
     + 'routine:{op:"run",id},params:{...} 显式执行，返回 runId 后继续等 minecraft.method 终态或按 runId 查询。'
-    + 'farm_harvest 收割补种；gather_logs 定点采木；deposit_surplus 保留指定数量并存余料；restock 补至目标随身数量。'
-    + 'navigate_route 依次走多路点；swim_to 短程三维游泳（非水下A*）；flight_route 使用已有服务端权限分段飞行。'
-    + 'swim_route 在已加载水体内按氧气预算三维绕障；ride_route 串联点名实体ID的驾乘路点；portal_route 串联并核验跨维度穿门。'
-    + '所有坐标为绝对坐标并要求 dimension；最多8格/物种，120秒；现有单写者队列、保护、取消/死亡/断线收尾保持。'
+    + 'work: craft_to_stock / farm_harvest / gather_logs / deposit_surplus / restock；'
+    + 'travel/water/mounts: boat_trip / navigate_route / swim_to / flight_route / swim_route / ride_route / tame_and_saddle_mount / portal_route；'
+    + 'animals: tame_pet / breed_pair / tame_and_saddle_mount；building: install_ladder_shaft / bamboo_scaffold_tower。'
+    + '所有坐标为绝对坐标并要求 dimension；现有单写者队列、保护、取消/死亡/断线收尾保持。'
     + '运行结果含 outcome/goalCompleted/reason/remaining/records/inventoryDelta；completed 脚本不等于工作成功。'
     + '停止或部分完成后先核验 remaining 的现场，不自动重放；这不是后台 NPC 自主循环。',
   'mc.state': 'await mc.state(): {sampledAt,connectionGeneration,snapshot,flight,movement,lastSwim,queue,temporaryScaffolds,combatActive,combat,method}. '
