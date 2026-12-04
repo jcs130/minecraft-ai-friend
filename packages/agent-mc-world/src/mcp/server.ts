@@ -20,6 +20,7 @@ import {textPageMeta,TextPageRangeError} from '../client/text-pages.ts';
 import { CALL_CAPABILITY_SCHEMA } from '../contracts/call-capability.ts';
 import { WORK_EVIDENCE_SCHEMA } from '../contracts/work-evidence.ts';
 import { workEvidenceProperties } from '../contracts/work-evidence-schema.ts';
+import { SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES } from '../../core/spatial-query-schema.ts';
 
 const protocolSpec: Tool = {
   name: 'mc_protocol', description: 'Versioned host protocol: explicitly begin/end a real decision turn, cancel a request, query execution state, replace current facts, read original archives, or budget request context. inspect_call classifies exact tool arguments without executing; resolve_work matches scoped work occurrences and revisions without adopting completion. Tool RPC completion does not end a turn. Execution completion does not complete your goal.',
@@ -149,7 +150,11 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
   protocol._meta = { [PROTOCOL]: {workEvidence:{schema:WORK_EVIDENCE_SCHEMA,tool:protocol.name,
     reportReviewAction:'report_review',executionWaitAction:'execution_wait',source:'caller-supplied'}} };
   const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
-  const validators = new Map(tools.map(tool => [tool.name, ajv.compile(tool.inputSchema)]));
+  const validators = new Map(tools.map(tool => [tool.name, ajv.compile(
+    tool.name === `${prefix}_observe`
+      ? { ...(tool.inputSchema as Record<string, unknown>), allOf: SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES }
+      : tool.inputSchema,
+  )]));
   const helpName = `${prefix}_tool_help`;
   const advertised: Tool[] = options.catalog !== 'compact' ? tools : tools.map(tool => {
     const compact = compactToolSchema(tool, tool.inputSchema, { helpTool: helpName, ...options.compact });

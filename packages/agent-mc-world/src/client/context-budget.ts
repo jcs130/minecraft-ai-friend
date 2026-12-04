@@ -124,13 +124,25 @@ export interface CompactCatalogOptions {
 interface Schema { [key: string]: unknown }
 const isObject = (value: unknown): value is Schema => !!value && typeof value === 'object' && !Array.isArray(value);
 
+const SCALAR_SCHEMA_TYPES = ['integer', 'number', 'string', 'boolean', 'null'];
+
+function isScalarOrScalarUnion(schema: Schema): boolean {
+  const types = Array.isArray(schema.type) ? schema.type : schema.type !== undefined ? [schema.type] : [];
+  if (types.length > 0 && types.every(t => SCALAR_SCHEMA_TYPES.includes(t as string))) return true;
+  const variants = schema.anyOf ?? schema.oneOf;
+  return Array.isArray(variants) && variants.length > 0
+    && variants.every(v => isObject(v) && isScalarOrScalarUnion(v));
+}
+
 /** Terse shape of a collapsed optional field: enums and array/tuple shapes the model must get right; undefined = omit. */
 export function terseField(schema: unknown, depth = 0): Schema | undefined {
   if (!isObject(schema)) return undefined;
   const variants = schema.anyOf ?? schema.oneOf;
-  if (Array.isArray(variants) && depth === 0) {
-    const kept = variants.map(v => terseField(v, 1) ?? (isObject(v) && v.type ? { type: v.type } : undefined));
-    return kept.every(Boolean) && kept.some(v => v!.enum || v!.type === 'array') ? { anyOf: kept } : undefined;
+  if (Array.isArray(variants) && depth < 2) {
+    const kept = variants.map(v => terseField(v, depth + 1)
+      ?? (isObject(v) && v.type ? { type: v.type } : undefined));
+    if (!kept.every(Boolean)) return undefined;
+    return depth === 0 ? (kept.some(v => v!.enum || v!.type === 'array') ? { anyOf: kept } : undefined) : { anyOf: kept };
   }
   if (Array.isArray(schema.enum)) return { ...(schema.type ? { type: schema.type } : {}), enum: schema.enum };
   const isArray = schema.type === 'array' || (Array.isArray(schema.type) && schema.type.includes('array'));
@@ -138,15 +150,20 @@ export function terseField(schema: unknown, depth = 0): Schema | undefined {
   const out: Schema = { type: schema.type };
   for (const k of ['minItems', 'maxItems', 'uniqueItems']) if (schema[k] !== undefined) out[k] = schema[k];
   const items = schema.items;
+  let inner: Schema | undefined;
   if (isObject(items)) {
     // Scalar item types alone lose constraints such as needs >= 1. Retain the
     // original validation keywords while removing only prose annotations.
-    const scalarTypes = Array.isArray(items.type) ? items.type : [items.type];
-    const scalar = scalarTypes.length > 0 && scalarTypes.every(t => ['integer','number','string','boolean','null'].includes(t as string));
-    const inner = Array.isArray(items.enum) || Object.hasOwn(items, 'const') || scalar ? slim(items, 0, {})
-      : items.type === 'array' && depth < 2 ? terseField(items, depth + 1) : undefined;
-    if (inner) out.items = inner;
+    if (Array.isArray(items.enum) || Object.hasOwn(items, 'const') || isScalarOrScalarUnion(items)) {
+      inner = slim(items, 0, {}) as Schema;
+    } else if ((items.type === 'array' || Array.isArray(items.anyOf) || Array.isArray(items.oneOf)) && depth < 2) {
+      inner = terseField(items, depth + 1);
+    } else if (typeof items.type === 'string') {
+      inner = { type: items.type };
+    }
   }
+  if (!inner) return undefined;
+  out.items = inner;
   return out;
 }
 

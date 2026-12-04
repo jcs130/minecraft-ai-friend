@@ -120,7 +120,7 @@ const REGION_SCHEMA = {
 };
 
 const COMPARE_SCHEMA = {
-  type: ['number', 'string'],
+  anyOf: [{ type: 'number' }, { type: 'string' }],
   description: '非负数表示恰好；也可写 ">=8" / "<=2"。',
 };
 
@@ -145,7 +145,7 @@ const GOAL_PROBE_SCHEMA = {
     dimension: { type: 'string', description: 'region 所在维度，如 minecraft:overworld。' },
     field: { type: 'string', enum: ['health', 'food', 'oxygen', 'burning'], description: 'status 只支持这四项；装备、任务或副本状态不在此字段中。' },
     equals: {
-      type: ['number', 'string', 'boolean'],
+      anyOf: [{ type: 'number' }, { type: 'string' }, { type: 'boolean' }],
       description: 'status 的目标值；数值状态也可写 ">=8" / "<=2"。',
     },
   },
@@ -162,16 +162,15 @@ export const GOAL_PLAN_SCHEMA = {
     properties: {
       do: { type: 'string', description: '这一步要实施什么。' },
       verify: {
-        type: ['object', 'array', 'null'],
+        anyOf: [
+          GOAL_PROBE_SCHEMA,
+          { type: 'array', items: GOAL_PROBE_SCHEMA, minItems: 1, maxItems: GOAL_PLAN_MAX_PROBES_PER_STEP },
+          { type: 'null' },
+        ],
         description: '直接证明本步成果的当前读数，或最多 8 个读数组成的 AND 数组。最近已通过的机械步骤会继续现读，条件不再符合时登记进度可退回。若要保存一次已经发生的动作及其回执，用 judgment；当前库存不等于历史采集、消耗或交付量，离开区域也不否定曾经到达。无关状态不能代替成果。',
-        properties: GOAL_PROBE_SCHEMA.properties,
-        required: ['source'],
-        items: GOAL_PROBE_SCHEMA,
-        minItems: 1,
-        maxItems: GOAL_PLAN_MAX_PROBES_PER_STEP,
       },
       judgment: {
-        type: ['string', 'null'],
+        anyOf: [{ type: 'string' }, { type: 'null' }],
         description: '说明需要核对的成果与证据来源；完成时用 milestone 引用实际观察、对方回复或服务端回执。适合已发生的动作与净变化，保留来源时间；它是宿主判断，不是核心独立证明。前提被新证据否定时用 reopen/revise 订正，不必填一个无关的 verify。',
       },
     },

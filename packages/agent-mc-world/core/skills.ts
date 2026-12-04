@@ -1281,9 +1281,13 @@ function parseCraft(c: Record<string, unknown>, at: string): ParseResult {
 }
 
 /** 锚点的 schema 片段([x,y,z],分量数字或 "~" 相对写法;整个给一个字符串 = mc_map 路标名) */
+const ANCHOR_COORD_SCHEMA = { anyOf: [{ type: 'number' }, { type: 'string' }] };
 const ANCHOR_SCHEMA = {
-  type: ['array', 'string'], items: { type: ['number', 'string'] }, minItems: 3, maxItems: 3,
-} as const;
+  anyOf: [
+    { type: 'array', items: { ...ANCHOR_COORD_SCHEMA }, minItems: 3, maxItems: 3 },
+    { type: 'string' },
+  ],
+};
 
 /** 注册表本体。顺序即 SKILL_NAMES 与 SKILL_DOC 的出场顺序 */
 const FIND_DIRECTION_VALUES = Object.keys(DIRECTIONS);
@@ -1379,7 +1383,12 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       {
         key: 'at', kind: 'anchor', required: true,
         error: `goto 要 at:[x,y,z] / [x,z](${RELATIVE_HINT}),或一个 mc_map 路标名`,
-        schema: { type: ['array', 'string'], items: { type: ['number', 'string'] }, minItems: 2, maxItems: 3 },
+        schema: {
+          anyOf: [
+            { type: 'array', items: { ...ANCHOR_COORD_SCHEMA }, minItems: 2, maxItems: 3 },
+            { type: 'string' },
+          ],
+        },
         doc: '只写 [x,z] = 到附近可达落脚点(不强制爬屋顶);指定楼层请给 [x,y,z];给字符串 = mc_map 路标名',
       },
       { key: 'dimension', kind: 'string', doc: '可选的当前维度前置条件(overworld/the_nether/the_end)' },
@@ -1904,7 +1913,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'item', kind: 'string', doc: '已知目标物品优先使用;按游戏配方表摆;与 grid 二选一' },
       {
         key: 'grid', kind: 'opaque',
-        schema: { type: 'array', items: { type: 'array', items: { type: ['string', 'null'] } } },
+        schema: { type: 'array', items: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'null' }] } } },
         doc: '与 item 二选一',
       },
       { key: 'count', kind: 'int', lo: 1, hi: 64, def: 1, doc: 'item=要新增的产物个数(按配方产量向上取整);grid=配方重复次数。不是原料数。' },
@@ -2381,41 +2390,83 @@ function fieldSchema(f: FieldSpec): Record<string, unknown> {
   return base;
 }
 
-/**
- * 同名字段跨技能的合并:区间、类型、枚举取并集;任一技能未限制则保持未限制。
- * 其余字段本就一致,留先出场的那份。放宽到并集不丢约束——真校验在 parseSteps,schema 只管别把
- * 合法值挡在门外。
- */
-function widenField(
+function expandSchemaBranches(schema: Record<string, unknown>): Record<string, unknown>[] {
+  if (Array.isArray(schema.anyOf)) {
+    const outer = Object.fromEntries(Object.entries(schema).filter(([k]) => k !== 'anyOf'));
+    return (schema.anyOf as Record<string, unknown>[]).flatMap(branch =>
+      expandSchemaBranches({ ...outer, ...branch }));
+  }
+  if (Array.isArray(schema.type)) {
+    return (schema.type as string[]).map(t => ({ ...schema, type: t }));
+  }
+  return [{ ...schema }];
+}
+
+function mergeSameTypeBranch(
   into: Record<string, unknown>,
   add: Record<string, unknown>,
 ): Record<string, unknown> {
-  const out = { ...into };
+  const out: Record<string, unknown> = { ...into };
   for (const [k, v] of Object.entries(add)) {
-    const prev = out[k];
-    if (['minimum', 'maximum', 'minItems', 'maxItems', 'enum', 'type', 'items'].includes(k)) continue;
-    if (prev === undefined) out[k] = v;
+    if (['minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength', 'enum', 'type', 'items',
+      'pattern', 'format', 'const', 'uniqueItems', 'exclusiveMinimum', 'exclusiveMaximum'].includes(k)) continue;
+    if (out[k] === undefined) out[k] = v;
   }
-  for (const k of ['minimum', 'minItems', 'maximum', 'maxItems', 'enum', 'type']) {
-    const prev = into[k], next = add[k];
-    // Missing means unrestricted, not that a later skill may add a restriction.
-    // In particular organize.target must not restrict find/attack/use targets.
-    if (prev === undefined || next === undefined) delete out[k];
-    else if (k === 'minimum' || k === 'minItems') out[k] = Math.min(prev as number, next as number);
-    else if (k === 'maximum' || k === 'maxItems') out[k] = Math.max(prev as number, next as number);
-    else if (k === 'type') {
-      const types = (v: unknown) => Array.isArray(v) ? v : [v];
-      out[k] = [...new Set([...types(prev), ...types(next)])];
+  if (into.type === 'number' || add.type === 'number') {
+    if ((into.type === 'integer' || into.type === 'number') && (add.type === 'integer' || add.type === 'number')) {
+      out.type = into.type === 'integer' && add.type === 'integer' ? 'integer' : 'number';
     }
-    else out[k] = [...new Set([...(prev as unknown[]), ...(next as unknown[])])];
+  }
+  for (const k of ['minimum', 'minItems', 'minLength'] as const) {
+    const prev = into[k], next = add[k];
+    if (prev === undefined || next === undefined) delete out[k];
+    else out[k] = Math.min(prev as number, next as number);
+  }
+  for (const k of ['maximum', 'maxItems', 'maxLength'] as const) {
+    const prev = into[k], next = add[k];
+    if (prev === undefined || next === undefined) delete out[k];
+    else out[k] = Math.max(prev as number, next as number);
+  }
+  for (const k of ['pattern', 'format', 'const', 'uniqueItems', 'exclusiveMinimum', 'exclusiveMaximum'] as const) {
+    const prev = into[k], next = add[k];
+    if (prev === undefined || next === undefined || prev !== next) delete out[k];
+  }
+  // Missing means unrestricted, not that a later skill may add a restriction.
+  // In particular organize.target must not restrict find/attack/use targets.
+  if (Array.isArray(into.enum) && Array.isArray(add.enum)) {
+    out.enum = [...new Set([...into.enum, ...add.enum])];
+  } else {
+    delete out.enum;
   }
   if (into.items !== undefined && add.items !== undefined) {
     out.items = widenField(
       into.items as Record<string, unknown>,
       add.items as Record<string, unknown>,
     );
+  } else if (into.items !== undefined || add.items !== undefined) {
+    out.items = into.items ?? add.items;
   }
   return out;
+}
+
+/**
+ * 同名字段跨技能的合并:区间、类型、枚举取并集;任一技能未限制则保持未限制。
+ * 统一输出 OpenAI / Draft-2020-12 兼容的单值 type 或 anyOf,绝不生成数组型 type。
+ * 放宽到并集不丢约束——真校验在 parseSteps,schema 只管别把合法值挡在门外。
+ */
+function widenField(
+  into: Record<string, unknown>,
+  add: Record<string, unknown>,
+): Record<string, unknown> {
+  const byType = new Map<string, Record<string, unknown>>();
+  for (const branch of [...expandSchemaBranches(into), ...expandSchemaBranches(add)]) {
+    const rawType = typeof branch.type === 'string' ? branch.type : '';
+    const key = rawType === 'integer' ? 'number' : rawType;
+    const prev = byType.get(key);
+    byType.set(key, prev ? mergeSameTypeBranch(prev, branch) : branch);
+  }
+  const merged = [...byType.values()];
+  return merged.length === 1 ? merged[0]! : { anyOf: merged };
 }
 
 /** 一个字段在某技能下的用处标注:「smelt」「goto(只写 [x,z] …)」「flee(1-128)」 */

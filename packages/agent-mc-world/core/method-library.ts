@@ -64,16 +64,16 @@ export const METHOD_LIBRARY_SCHEMA = { type: 'object', additionalProperties: fal
     op: { type: 'string', enum: ['list', 'read', 'save', 'evidence', 'review', 'adopt', 'promote', 'candidates'] }, id: { type: 'string' }, revision: { type: 'string' },
     code: { type: 'string', maxLength: 12000 }, description: { type: 'string', maxLength: 800 },
     conditions: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 400 } },
-    parent: { type: ['string', 'null'] }, validationRunId: { type: 'integer', minimum: 1 },
+    parent: { anyOf: [{ type: 'string' }, { type: 'null' }] }, validationRunId: { type: 'integer', minimum: 1 },
     query: { type: 'string', maxLength: 200 }, after: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 20 },
     dependencies: { type: 'object', maxProperties: 7, additionalProperties: REF_SCHEMA,
       description: 'Alias to an exact version returned by this scoped library; methods.run(alias,params) composes it.' },
     executionId: { type: 'string' }, reviewId: { type: 'string' }, selectionId: { type: 'string' }, call: { type: 'integer', minimum: 1, maximum: 32 },
     outcome: { type: 'string', enum: ['achieved', 'not-achieved', 'unknown'] }, assessment: { type: 'string', maxLength: 1600 },
-    context: { type: 'string', maxLength: 1600 }, measurements: { type: 'object', maxProperties: 12, additionalProperties: { type: ['number', 'null'] } },
+    context: { type: 'string', maxLength: 1600 }, measurements: { type: 'object', maxProperties: 12, additionalProperties: { anyOf: [{ type: 'number' }, { type: 'null' }] } },
     counterexamples: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 400 } },
     rule: { type:'object', additionalProperties:false, properties:{profile:{type:'string'},entryId:{type:'string'},revision:{type:'string'},digest:{type:'string'}},required:['profile','entryId','revision','digest'],description:'Optional on adoption. Copy rule from mc_knowledge source:server get for the active guide entry.' },
-    expectedAdopted: { type: ['string', 'null'] }, reason: { type: 'string', maxLength: 800 },
+    expectedAdopted: { anyOf: [{ type: 'string' }, { type: 'null' }] }, reason: { type: 'string', maxLength: 800 },
   }, required: ['op'] };
 
 export class MethodLibrary {

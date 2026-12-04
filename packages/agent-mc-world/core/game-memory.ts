@@ -103,7 +103,7 @@ export const GAME_MEMORY_TOOL: Omit<ToolDef, 'handler'> = {
       reference: stringField(300), speaker: stringField(120), observedAt: stringField(40),
     } },
     tags: { type: 'array', maxItems: 12, items: stringField(48) },
-    dimension: stringField(120), expiresAt: { type: ['string', 'null'] }, query: { type: 'string', maxLength: 200 },
+    dimension: stringField(120), expiresAt: { anyOf: [{ type: 'string' }, { type: 'null' }] }, query: { type: 'string', maxLength: 200 },
     limit: { type: 'integer', minimum: 1, maximum: 20 }, offset: { type: 'integer', minimum: 0 },
     includeArchived: { type: 'boolean' },
   } },

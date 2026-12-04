@@ -409,9 +409,20 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description:'Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion.',
           properties:{slot:{type:'integer',minimum:1,maximum:GOAL_SLOTS},expectedRevision:{type:'integer',minimum:1},
             text:{type:'string',minLength:1,maxLength:2000},reason:{type:'string',minLength:1,maxLength:2000},plan:GOAL_PLAN_SCHEMA,
-            progress:{type:['object','null'],additionalProperties:false,required:['current'],
-              description:'显式修订登记计数，非实时观测或成果证明；请在 reason 引用实际依据。省略整个 progress 保留旧计数，null 清除；对象里的 total/unit 省略则保留，null 表示未知。不适用于蓝图目标。',
-              properties:{current:{type:'number',minimum:0},total:{type:['number','null'],minimum:0},unit:{type:['string','null']}}}}},
+            progress: {
+              anyOf: [
+                {
+                  type: 'object', additionalProperties: false, required: ['current'],
+                  properties: {
+                    current: { type: 'number', minimum: 0 },
+                    total: { anyOf: [{ type: 'number', minimum: 0 }, { type: 'null' }] },
+                    unit: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+                  },
+                },
+                { type: 'null' },
+              ],
+              description: '显式修订登记计数，非实时观测或成果证明；请在 reason 引用实际依据。省略整个 progress 保留旧计数，null 清除；对象里的 total/unit 省略则保留，null 表示未知。不适用于蓝图目标。',
+            }}},
         milestone: {
           type: 'object',
           description: '完成当前最前面的 judgment 里程碑；机械里程碑不能用它代填。',
