@@ -19,10 +19,12 @@ import { bearing } from './terrain.ts';
 type Point = [number, number, number];
 type Box = [number, number, number, number, number, number];
 export type SpatialRay = [pitchDeg: number, yawDeg: number, range: number];
+export type SpatialDetailMode = 'summary' | 'full';
 export type SpatialObserveInput =
-  | VoxelInput
-  | { mode: 'rays'; rays: SpatialRay[] }
-  | { mode: 'sites'; sites: Point[] };
+  | (VoxelInput & { detail?: SpatialDetailMode })
+  | { mode: 'rays'; rays: SpatialRay[]; detail?: SpatialDetailMode }
+  | { mode: 'sites'; sites: Point[]; detail?: SpatialDetailMode }
+  | { mode: 'summary'; detail?: SpatialDetailMode };
 
 export const SPATIAL_OBSERVATION_LIMITS = SPATIAL_QUERY_LIMITS;
 /** Immediate host-tool budget. SDK and queued observation retain their existing ceilings. */
@@ -31,8 +33,18 @@ export const DEFAULT_SPATIAL_RAYS: SpatialRay[] = [-15, 0, 15].flatMap(pitch =>
   [-30, -15, 0, 15, 30].map(yaw => [pitch, yaw, 24] as SpatialRay));
 
 export function parseSpatialObservation(c: Record<string, unknown>): SpatialObserveInput | { error: string } {
-  const unexpected=Object.keys(c).find(k=>!['mode','bounds','cursor','format','sites','rays','skill','needs','expect'].includes(k));
+  const unexpected=Object.keys(c).find(k=>!['mode','bounds','cursor','format','sites','rays','detail','skill','needs','expect'].includes(k));
   if(unexpected)return {error:`observe 不收 ${unexpected}；没有改读为其他参数或选择目标`};
+  if (c.detail !== undefined && c.detail !== 'summary' && c.detail !== 'full') {
+    return { error: 'observe.detail 只认 summary 或 full' };
+  }
+  const detailOpt = c.detail === undefined ? {} : { detail: c.detail as SpatialDetailMode };
+  if (c.mode === 'summary') {
+    if (c.bounds !== undefined || c.rays !== undefined || c.sites != null || c.cursor !== undefined || c.format !== undefined) {
+      return { error: 'mode:summary 不收 bounds/rays/sites/cursor/format' };
+    }
+    return { mode: 'summary', ...detailOpt };
+  }
   if (c.format !== undefined && c.mode !== 'voxels') return { error: 'observe.format 只用于 mode:voxels' };
   if (c.cursor !== undefined && c.mode !== 'voxels') return { error: 'observe.cursor 只用于 mode:voxels；原样使用返回的 next.arguments，不与 sites/rays 混用' };
   if (c.mode === 'sites') {
@@ -42,7 +54,7 @@ export function parseSpatialObservation(c: Record<string, unknown>): SpatialObse
       return { error: `sites 要 1-${SPATIAL_OBSERVATION_LIMITS.sites} 组绝对整数坐标 [x,y,z]（每项 ±30000000）；每格分别检查，不投影前一步改造` };
     }
     if (new Set(c.sites.map(p => p.join(','))).size !== c.sites.length) return { error: 'sites 含重复坐标；同一格只查一次' };
-    return { mode: 'sites', sites: c.sites.map(p => [...p] as Point) };
+    return { mode: 'sites', sites: c.sites.map(p => [...p] as Point), ...detailOpt };
   }
   if (c.sites != null) return { error: 'sites 只用于 mode:sites' };
   if (c.mode === 'voxels') {
@@ -53,7 +65,7 @@ export function parseSpatialObservation(c: Record<string, unknown>): SpatialObse
       if (c.bounds !== undefined || typeof c.cursor !== 'string' || c.cursor.length > VOXEL_CURSOR_MAX_LENGTH || !VOXEL_CURSOR_PATTERN.test(c.cursor)) {
         return { error: 'observe.cursor 要返回的完整续读字符串（≤1024字符），与 bounds 互斥；例：原样提交 next.arguments' };
       }
-      return { mode: 'voxels', cursor: c.cursor, ...format };
+      return { mode: 'voxels', cursor: c.cursor, ...format, ...detailOpt };
     }
     const b = c.bounds ?? DEFAULT_VOXEL_BOUNDS;
     if (!Array.isArray(b) || b.length !== 6 || b.some(n => !Number.isInteger(n) || Math.abs(n) > SPATIAL_OBSERVATION_LIMITS.offset)) {
@@ -64,7 +76,7 @@ export function parseSpatialObservation(c: Record<string, unknown>): SpatialObse
         .concat([0, 1, 2].map(i => Math.max(b[i], b[i + 3])));
       return { error: `bounds 的最小值不能大于最大值；同一区域的升序边界为 ${JSON.stringify(ordered)}，请核对相对坐标后重新提交；尚未读取` };
     }
-    return { mode: 'voxels', bounds: [...b] as Box, ...format };
+    return { mode: 'voxels', bounds: [...b] as Box, ...format, ...detailOpt };
   }
   if (c.mode === 'rays') {
     if (c.bounds !== undefined) return { error: 'rays 不收 bounds' };
@@ -74,9 +86,9 @@ export function parseSpatialObservation(c: Record<string, unknown>): SpatialObse
         || Math.abs(r[0]) > 90 || Math.abs(r[1]) > 180 || r[2] <= 0 || r[2] > SPATIAL_OBSERVATION_LIMITS.range)) {
       return { error: `rays 要 1-${SPATIAL_OBSERVATION_LIMITS.rays} 组 [相对pitch角,相对yaw角,距离]；角度范围 ±90/±180，距离 >0 且 ≤${SPATIAL_OBSERVATION_LIMITS.range} 格` };
     }
-    return { mode: 'rays', rays: rays.map(r => [...r] as SpatialRay) };
+    return { mode: 'rays', rays: rays.map(r => [...r] as SpatialRay), ...detailOpt };
   }
-  return { error: 'observe 的 mode 要 sites/voxels/rays' };
+  return { error: 'observe 的 mode 要 summary/sites/voxels/rays' };
 }
 
 interface Material {
@@ -311,7 +323,9 @@ function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observ
 function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextChars?: number) {
   const parsed=parseSpatialObservation(input as unknown as Record<string,unknown>);
   if('error' in parsed)throw new SkillBlocked(parsed.error);
-  input=parsed;
+  input = parsed.mode === 'summary'
+    ? { mode: 'voxels', bounds: DEFAULT_VOXEL_BOUNDS, format: 'visible' }
+    : parsed;
   // Validate cursor scope before any block/entity read. No reanchoring on failure.
   const query = input.mode === 'voxels' ? openVoxelQuery(bot, input) : null;
   const position = pointOf(bot.entity.position), feet = position.map(Math.floor) as Point;
@@ -540,6 +554,122 @@ export function observeSpatial(bot: Bot, input: SpatialObserveInput, options: { 
     throw new SkillBlocked('当前观测超过字符预算，请缩小 bounds 或减少 sites。');
   }
   return result;
+}
+
+export function summarizeSpatialObservation(data: Record<string, unknown>): Record<string, unknown> {
+  const kind = String(data.kind ?? '');
+  if (kind === 'voxels') {
+    const counts = new Map<string, number>();
+    const existing = (data.summary as { materials?: Array<{ name?: string; cells?: number }>; observedCells?: number; unknownCells?: number; landmarks?: Array<{ at: unknown; name: string }> } | undefined);
+    if (Array.isArray(existing?.materials)) {
+      for (const m of existing.materials) {
+        if (typeof m?.name === 'string' && typeof m.cells === 'number') counts.set(m.name, (counts.get(m.name) ?? 0) + m.cells);
+      }
+    } else if (Array.isArray(data.palette) && Array.isArray(data.blocks)) {
+      const palette = data.palette as Array<{ name?: string }>;
+      for (const entry of data.blocks as Array<[number, number, number, number]>) {
+        const name = palette[entry[3]]?.name;
+        if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    const materials = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 8)
+      .map(([name, cells]) => ({ name, cells }));
+    const landmarks = Array.isArray(existing?.landmarks)
+      ? existing.landmarks.slice(0, 4).map(l => ({ at: l.at, name: l.name }))
+      : [];
+    const entities = Array.isArray(data.entities)
+      ? (data.entities as Array<{ name?: string; position?: unknown }>).slice(0, 5).map(e => ({ name: e.name ?? 'entity', position: e.position }))
+      : Array.isArray((data.focus as { entities?: Array<{ name?: string; distance?: number }> } | undefined)?.entities)
+        ? (data.focus as { entities: Array<{ name?: string; distance?: number }> }).entities.slice(0, 5).map(e => ({ name: e.name ?? 'entity', distance: e.distance }))
+        : [];
+    const cov = (data.coverage as { returnedCount?: number; unknownCount?: number; observedCount?: number } | undefined) ?? {};
+    return {
+      kind: 'voxels',
+      format: data.format ?? 'dense',
+      status: data.status ?? 'complete',
+      observedCells: existing?.observedCells ?? cov.observedCount ?? cov.returnedCount ?? null,
+      unknownCells: existing?.unknownCells ?? cov.unknownCount ?? null,
+      materials,
+      ...(landmarks.length ? { landmarks } : {}),
+      ...(entities.length ? { entities } : {}),
+    };
+  }
+  if (kind === 'rays') {
+    const rays = Array.isArray(data.rays) ? data.rays as Array<Record<string, any>> : [];
+    let blockHits = 0, entityHits = 0, clearRays = 0, unknownRays = 0;
+    let nearestHit: Record<string, unknown> | null = null;
+    for (const r of rays) {
+      if (r.first === 'entity' && r.entity) {
+        entityHits++;
+        const dist = Number(r.entity.distance);
+        if (!nearestHit || dist < Number(nearestHit.distance)) {
+          nearestHit = { kind: 'entity', name: r.entity.entity?.name ?? 'entity', distance: dist, worldBearing: r.worldBearing ?? null };
+        }
+      } else if (r.terrain?.kind === 'block') {
+        blockHits++;
+        const dist = Number(r.terrain.distance);
+        if (!nearestHit || dist < Number(nearestHit.distance)) {
+          nearestHit = { kind: 'block', name: r.terrain.material?.name ?? 'block', distance: dist, worldBearing: r.worldBearing ?? null };
+        }
+      } else if (r.terrain?.kind === 'clear') {
+        clearRays++;
+      } else {
+        unknownRays++;
+      }
+    }
+    return { kind: 'rays', status: data.status ?? 'complete', checked: rays.length, blockHits, entityHits, clearRays, unknownRays, ...(nearestHit ? { nearestHit } : {}) };
+  }
+  if (kind === 'sites') {
+    const pages = Array.isArray(data.sites) ? data.sites as Array<Record<string, any>> : [];
+    let unknownTargets = 0, bodyClearCount = 0;
+    const sites = pages.map(s => {
+      const targetBlock = s.target?.block ?? null;
+      if (targetBlock === null) unknownTargets++;
+      const clear = s.body?.unknown === 0 && Array.isArray(s.body?.hits) && s.body.hits.length === 0;
+      if (clear) bodyClearCount++;
+      return { at: s.at, target: targetBlock, clear, ...(s.landing?.next ? { next: s.landing.next } : {}) };
+    });
+    return { kind: 'sites', status: data.status ?? 'complete', total: sites.length, unknownTargets, bodyClearCount, sites };
+  }
+  return { kind, status: data.status ?? 'unknown' };
+}
+
+export function computeSpatialDelta(prevSummary: Record<string, unknown>, nextSummary: Record<string, unknown>): Record<string, unknown> | null {
+  const kind = String(nextSummary.kind ?? prevSummary.kind ?? '');
+  if (kind === 'voxels') {
+    const toMap = (s: Record<string, unknown>) => new Map(
+      (Array.isArray(s.materials) ? s.materials as Array<{ name: string; cells: number }> : []).map(m => [m.name, m.cells]),
+    );
+    const prev = toMap(prevSummary), next = toMap(nextSummary);
+    const materials: Record<string, { before: number; after: number; delta: number }> = {};
+    for (const key of new Set([...prev.keys(), ...next.keys()])) {
+      const a = prev.get(key) ?? 0, b = next.get(key) ?? 0;
+      if (a !== b) materials[key] = { before: a, after: b, delta: b - a };
+    }
+    const prevEnt = JSON.stringify(prevSummary.entities ?? []), nextEnt = JSON.stringify(nextSummary.entities ?? []);
+    const diff: Record<string, unknown> = {};
+    if (Object.keys(materials).length > 0) diff.materials = materials;
+    if (prevSummary.unknownCells !== nextSummary.unknownCells) diff.unknownCells = { before: prevSummary.unknownCells, after: nextSummary.unknownCells };
+    if (prevEnt !== nextEnt) diff.entities = { before: prevSummary.entities ?? [], after: nextSummary.entities ?? [] };
+    return Object.keys(diff).length > 0 ? diff : null;
+  }
+  if (kind === 'rays') {
+    const diff: Record<string, unknown> = {};
+    for (const k of ['blockHits', 'entityHits', 'clearRays', 'unknownRays'] as const) {
+      if (prevSummary[k] !== nextSummary[k]) diff[k] = { before: prevSummary[k], after: nextSummary[k] };
+    }
+    if (JSON.stringify(prevSummary.nearestHit ?? null) !== JSON.stringify(nextSummary.nearestHit ?? null)) {
+      diff.nearestHit = { before: prevSummary.nearestHit ?? null, after: nextSummary.nearestHit ?? null };
+    }
+    return Object.keys(diff).length > 0 ? diff : null;
+  }
+  if (kind === 'sites') {
+    if (JSON.stringify(prevSummary.sites ?? []) === JSON.stringify(nextSummary.sites ?? [])) return null;
+    return { sites: { before: prevSummary.sites ?? [], after: nextSummary.sites ?? [] } };
+  }
+  return null;
 }
 
 export function spatialObservationText(bot: Bot, input: SpatialObserveInput): string {
