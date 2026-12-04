@@ -18,6 +18,7 @@ import {
   itemsInReach, namedLike, noSuchItem, offHandItem, playerInvIn,
 } from './inventory.ts';
 import { CRAFTING_STATION, ensureStation, type Station } from './placement.ts';
+import { assertBlockVisibleForInteraction } from './travel.ts';
 import {
   WINDOW_SETTLE_MS, openStationWindow, putIntoStation, stationItemFacts,
 } from './containers.ts';
@@ -226,7 +227,10 @@ export async function skillCraft(
       checkAbort(ctx);
       const beforeOne = targetId === null ? null : invCountById(bot, targetId);
       try {
-        await withShowPacer(bot, show, () => bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined));
+        await withShowPacer(bot, show, () => {
+          if (table) assertBlockVisibleForInteraction(bot, table.position, '使用工作台');
+          return bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined);
+        });
       } catch (err) {
         if (err instanceof Aborted) throw err;
         const emptyGrid = !!call.grid && err instanceof CraftResultSlotTimeout;

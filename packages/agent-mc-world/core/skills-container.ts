@@ -21,7 +21,7 @@ import { AIR_NAMES, LIQUIDS, blockAtCell, cellKeyOf, cellText, dimensionOf, feet
 import { droppedStackOf, type ItemStack } from './terrain.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { CONTAINER_FIND, FURNACE_KINDS, matchItemName, matchMaterialName, qualifiedItemKey } from './chests.ts';
-import { dropGoal, gotoGoal, reachCell } from './travel.ts';
+import { assertBlockVisibleForInteraction, dropGoal, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarget } from './item-pick.ts';
 import {
@@ -1166,7 +1166,10 @@ export async function takeFromFurnace(
   await show.openGap();
   let furnace: Awaited<ReturnType<Bot['openFurnace']>>;
   try {
-    furnace = await openWindowGuarded(bot, ctx, () => bot.openFurnace(block));
+    furnace = await openWindowGuarded(bot, ctx, () => {
+      assertBlockVisibleForInteraction(bot, cell, `打开${zhName(block.name)}`);
+      return bot.openFurnace(block);
+    });
   } catch (err) {
     if (err instanceof Aborted || err instanceof SkillBlocked) throw err;
     throw new SkillBlocked(`打不开 ${where}: ${zhErrorText((err as Error).message)}`);
@@ -1260,6 +1263,7 @@ export async function takeFromChestAt(
   ctx: SkillContext,
 ): Promise<string> {
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) 的${zhName(block.name)}`;
+  assertBlockVisibleForInteraction(bot, cell, `打开${zhName(block.name)}`);
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   await show.openGap();
   let chest: Awaited<ReturnType<Bot['openContainer']>>;
@@ -1790,7 +1794,10 @@ export async function skillSmelt(
   await show.openGap();
   let furnace: Awaited<ReturnType<Bot['openFurnace']>>;
   try {
-    furnace = await openWindowGuarded(bot, ctx, () => bot.openFurnace(at.block));
+    furnace = await openWindowGuarded(bot, ctx, () => {
+      assertBlockVisibleForInteraction(bot, at, `打开${zhName(at.name)}`);
+      return bot.openFurnace(at.block);
+    });
   } catch (err) {
     if (err instanceof Aborted || err instanceof SkillBlocked) throw err;
     throw new SkillBlocked(`${station}打不开 (${at.x}, ${at.y}, ${at.z}) 的${zhName(at.name)}: ${zhErrorText((err as Error).message)}`);
@@ -2217,10 +2224,10 @@ export const BREW_STATION: Station = {
 async function openBrewingStand(
   bot: Bot, ctx: SkillContext, block: NonNullable<ReturnType<Bot['blockAt']>>,
 ): Promise<GenericWindow> {
-  const win = await openWindowGuarded(
-    bot, ctx,
-    () => (bot as unknown as { openBlock(b: unknown): Promise<GenericWindow> }).openBlock(block),
-  );
+  const win = await openWindowGuarded(bot, ctx, () => {
+    assertBlockVisibleForInteraction(bot, block.position, '打开酿造台');
+    return (bot as unknown as { openBlock(b: unknown): Promise<GenericWindow> }).openBlock(block);
+  });
   if (win.type !== undefined && !win.type.startsWith('minecraft:brewing_stand')) {
     win.close();
     throw new SkillBlocked(`开出来的窗口是 ${win.type},不是酿造台`);

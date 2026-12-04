@@ -27,7 +27,9 @@ function rig(version = '1.21.1') {
   const bot: any = Object.assign(new EventEmitter(), { registry, version, _client: client,
     QUICK_BAR_START: 36, supportFeature: (name: string) => registry.supportFeature(name),
     entity: { id: 1, position: feet.clone(), height: 1.8 }, game: { dimension: 'overworld' },
-    blockAt: (pos: Vec3) => ({ name: 'chest', position: pos, getProperties: () => ({ type: 'single' }) }),
+    blockAt: (pos: Vec3) => Math.floor(pos.x) === at[0] && Math.floor(pos.y) === at[1] && Math.floor(pos.z) === at[2]
+      ? { name: 'chest', position: pos, getProperties: () => ({ type: 'single' }) }
+      : { name: 'air', position: pos, getProperties: () => ({}) },
     pathfinder: { goal: null, goto, setGoal() {}, isMoving: () => false },
   });
   mf('mineflayer/lib/plugins/inventory.js')(bot, { hideErrors: true });

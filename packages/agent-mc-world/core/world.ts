@@ -156,7 +156,7 @@ import {
   type MarkLookup, type QueueHoldToken, type ResourcePlacementPermit, type SkillCall,
   type TaskAdmissionDecision, type TaskAdmissionRejection, type TaskQueueTail, type TaskReport,
 } from './executor.ts';
-import { Aborted, SkillBlocked, sleep, type BlueprintPlacementIntent } from './skill-context.ts';
+import { Aborted, SkillBlocked, SkillNoop, sleep, type BlueprintPlacementIntent } from './skill-context.ts';
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
@@ -2695,6 +2695,9 @@ export class MinecraftWorld implements World {
         + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
         + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
     } catch (error) {
+      if (error instanceof SkillNoop) {
+        return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}`) };
+      }
       return rejected(`${dispatchStarted ? '客户端发送调用异常，实际发送结果未知，请核对原回执后再决定是否重发' : '聊天未发送'}：${String(error)}`);
     }
   }
@@ -7827,7 +7830,7 @@ export class MinecraftWorld implements World {
 
   protected emitPlayerObservation(fact: PlayerObservation): void {
     if (!this.isCamera(fact.playerName) && fact.playerName !== this.chatName()) this.idleContext.notePlayer(fact);
-    const urgent = fact.kind === 'appearance' || fact.kind === 'approach'
+    const urgent = fact.kind === 'appearance' || (fact.kind === 'approach' && fact.close)
       || (fact.kind === 'gesture' && (fact.motion === 'crouch' || !fact.handItemName));
     this.emit('minecraft.event', `[Minecraft] ${renderPlayerObservation(fact)}。`, urgent,
       { meta: { uname: fact.playerName, socialScope: 'minecraft-server', minecraftPlayerObservation: playerObservationMeta(fact) } }, fact.playerName);
