@@ -150,9 +150,10 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
     case 'eat': return DRINKABLES[c.item] ? `喝${DRINKABLES[c.item]!.label}` : `吃${zhName(c.item)}`;
     case 'ride': {
       if (c.off) return '从坐骑上下来';
-      if (c.target && c.to) return `骑${zhEntity(c.target)}去 ${anchorsText([c.to])}`;
+      const landNote = c.allowLand ? '(允许陆地)' : '';
+      if (c.target && c.to) return `骑${zhEntity(c.target)}去 ${anchorsText([c.to])}${landNote}`;
       if (c.target) return `骑上${zhEntity(c.target)}`;
-      return `驾着坐骑去 ${anchorsText([c.to!])}`;
+      return `驾着坐骑去 ${anchorsText([c.to!])}${landNote}`;
     }
     case 'anvil':
       return c.op === 'rename'

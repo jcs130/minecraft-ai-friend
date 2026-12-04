@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.225
+
+- Stop boats at dry banks by default and identify safe dismount and recovery options. The explicit `ride.allowLand` option permits slow, flat-ground portage.
+- Route walking around grounded boat hulls and choose a safe outward step after dismounting.
+- Keep idle continuation tied to native body evidence so in-flight work can suppress premature wakeups.
+
 ## 0.5.7-rc.160-preview.224
 
 - Attach speech visibility and known skills to native task receipts. Cancelled tasks, script-owned substeps and pure preparation completions are silent. Substantive and unclassified actions retain normal commentary eligibility.

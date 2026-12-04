@@ -21,7 +21,8 @@ it('reports a broken explicitly matching pack independently of a ready 1.21.11 g
   try {
     (bridge as any).startViewer(bot,0);
     expect(bridge.viewerState.phase).toBe('starting');
-    await vi.waitFor(()=>expect(bridge.viewerState.phase).toBe('failed'));
+    // A cold renderer import can take longer than vi.waitFor's default polling window.
+    await vi.waitFor(()=>expect(bridge.viewerState.phase).toBe('failed'), { timeout: 4_000 });
     expect(bridge.connected).toBe(true);
     expect(bridge.viewerState).toMatchObject({version:'1.21.11',code:'VIEWER_ASSETS_MISSING'});
     expect(bridge.viewerState.message).toContain('1.21.11');
@@ -30,12 +31,12 @@ it('reports a broken explicitly matching pack independently of a ready 1.21.11 g
     const quit=vi.spyOn(bot,'quit');
     expect(bridge.viewerResources()).toMatchObject({directory,repair:{retry:expect.stringContaining('viewer-retry')}});
     expect(bridge.retryViewer().phase).toBe('starting');
-    await vi.waitFor(()=>expect(bridge.viewerState.phase).toBe('failed'));
+    await vi.waitFor(()=>expect(bridge.viewerState.phase).toBe('failed'), { timeout: 4_000 });
     expect(bridge.bot).toBe(bot);expect(bridge.connected).toBe(true);expect(quit).not.toHaveBeenCalled();
     Object.assign(bridge,{generation:1});
     expect(bridge.viewerState.phase).toBe('waiting');
   } finally {await bridge.stop();await rm(directory,{recursive:true,force:true});}
-});
+}, 10_000);
 it('retries a compatible picture once so exact resources can be adopted without reconnecting or replaying the body',async()=>{
   const {bridge,bot}=readyBridge(await freeViewerPort());
   let release!:()=>void;

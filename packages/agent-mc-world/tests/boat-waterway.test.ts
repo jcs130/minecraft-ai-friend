@@ -12,6 +12,7 @@ afterEach(() => vi.useRealTimers());
 
 it.each([true,false])('uses the native passenger acknowledgement before driving a chosen boat: acknowledged=%s',async acknowledge=>{
   vi.useFakeTimers();const h=methodHarness('1.21.1'),bot=h.bot as unknown as Bot;
+  for(let x=-2;x<=10;x++)for(let z=-2;z<=2;z++)h.set(x,63,z,'water');
   const req=createRequire(createRequire(import.meta.url).resolve('mineflayer'));
   Object.assign(bot,{supportFeature:bot.registry.supportFeature});const self=bot.entity;
   req('mineflayer/lib/plugins/entities.js')(bot);bot.entity=self;bot.entities[self.id]=self;
@@ -44,6 +45,7 @@ it.each([true,false])('uses the native passenger acknowledgement before driving 
 it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, driving, dismount and recovery through the Java %s codec', async version => {
   vi.useFakeTimers();
   const h = methodHarness(version), bot = h.bot as unknown as Bot;
+  for (let x = -2; x <= 10; x++) for (let z = -2; z <= 2; z++) h.set(x, 63, z, 'water');
   const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
   const protocol = req('minecraft-protocol');
   const session = { state: 'play', version };
@@ -157,6 +159,7 @@ it.each(['one', 'none', 'ambiguous', 'removed', 'other-wood', 'chest'] as const)
 it('refuses an apparent arrival that the server corrects during settlement', async () => {
   vi.useFakeTimers();
   const h = methodHarness('1.21.11'), bot = h.bot as unknown as Bot;
+  for (let x = -2; x <= 10; x++) for (let z = -2; z <= 2; z++) h.set(x, 63, z, 'water');
   const vehicle = { id: 9, name: 'spruce_boat', position: new Vec3(.5, 64, .5), width: 1.4, height: .6 };
   bot.physicsEnabled = false;
   Object.assign(bot, { vehicle });
@@ -177,6 +180,7 @@ it('refuses an apparent arrival that the server corrects during settlement', asy
 
 it('stops at a real boat hull obstacle while keeping the rider aboard and releasing the correction listener', async () => {
   const h = methodHarness('1.21.1'); h.bot.physicsEnabled = false;
+  for (let x = -2; x <= 10; x++) for (let z = -2; z <= 2; z++) h.set(x, 63, z, 'water');
   const vehicle = { id: 9, name: 'boat', isValid: true, position: new Vec3(.5, 64, .5), width: 1.4, height: .6 };
   const dismount = vi.fn(() => { (h.bot as any).vehicle = null; });
   Object.assign(h.bot, { vehicle, dismount });

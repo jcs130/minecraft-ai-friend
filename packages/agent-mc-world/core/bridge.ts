@@ -9,7 +9,7 @@ import { installRespawnWatchdog } from './respawn-watchdog.ts';
 import { installPlayerLoadedAck } from './player-loaded.ts';
 import { installPacketTrace } from './packet-trace.ts';
 import { installServerScreens } from './server-screens.ts';
-import { installWorldIdentity, readWorldIdentity } from './world-scope.ts';
+import { installWorldIdentity, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 /** Protection replies name a server level; Mineflayer dimension is only its physics type.
  * Retain the legacy type key only when no native level name was received. */
 function protectionWorld(bot: mineflayer.Bot): string {
@@ -53,6 +53,7 @@ import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
 import { activeMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
+import { groundedBoatHulls, overlapsBoatHull, type GroundedBoatHull } from './boat-entities.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
 import { installPartialBlockStartRepair } from './pathfinder-start.ts';
@@ -289,6 +290,7 @@ const SPRINT_WET_TICKS = 40;
 
 const WATER_BLOCKS = new Set(['water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
 const MOB_AVOID_TAG = Symbol('policyMobAvoid');
+const BOAT_AVOID_TAG = Symbol('boatAvoid');
 const MOB_AVOID_LOOKAHEAD = 16;
 const policyAvoidBlocksByMovements = new WeakMap<Movements, Set<number>>();
 const postureSyncByBot = new WeakMap<mineflayer.Bot, () => void>();
@@ -1308,12 +1310,52 @@ export class Bridge {
       }
     }
 
-    const mvAny = movements as unknown as { exclusionAreasStep: Array<((block: { position?: { x: number; y: number; z: number } }) => number) & { [MOB_AVOID_TAG]?: boolean }> };
+    const mvAny = movements as unknown as {
+      exclusionAreasStep: Array<((block: { position?: { x: number; y: number; z: number } }) => number) & {
+        [MOB_AVOID_TAG]?: boolean;
+        [BOAT_AVOID_TAG]?: boolean;
+      }>;
+    };
     if (Array.isArray(mvAny.exclusionAreasStep)) {
-      mvAny.exclusionAreasStep = mvAny.exclusionAreasStep.filter(fn => fn[MOB_AVOID_TAG] !== true);
+      mvAny.exclusionAreasStep = mvAny.exclusionAreasStep.filter(
+        fn => fn[MOB_AVOID_TAG] !== true && fn[BOAT_AVOID_TAG] !== true,
+      );
     } else {
       mvAny.exclusionAreasStep = [];
     }
+    let boatCachedAt = -Infinity;
+    let cachedBoats: GroundedBoatHull[] = [];
+    let cachedBoatDimension: string | undefined;
+    let cachedVehicleId: number | undefined;
+    const boatAvoidFn = ({ position }: { position?: { x: number; y: number; z: number } }): number => {
+      const me = bot.entity?.position;
+      if (!position || !me) return 0;
+      const now = Date.now();
+      const dimension = worldDimensionOf(bot);
+      const vehicleId = (bot as mineflayer.Bot & { vehicle?: { id?: number } | null }).vehicle?.id;
+      if (now - boatCachedAt >= 50 || cachedBoatDimension !== dimension || cachedVehicleId !== vehicleId) {
+        boatCachedAt = now;
+        cachedBoatDimension = dimension;
+        cachedVehicleId = vehicleId;
+        cachedBoats = groundedBoatHulls(bot, me, 48);
+      }
+      let penalty = 0;
+      const next = { x: position.x + 0.5, y: position.y, z: position.z + 0.5 };
+      for (const boat of cachedBoats) {
+        if (position.y < Math.floor(boat.position.y) || !overlapsBoatHull(boat, next, 0.25)) continue;
+        const dx = me.x - boat.position.x;
+        const dz = me.z - boat.position.z;
+        const mx = next.x - me.x;
+        const mz = next.z - me.z;
+        if (overlapsBoatHull(boat, me) && dx * mx + dz * mz >= 0 && Math.hypot(mx, mz) > 0.05) continue;
+        // Forward movement queries feet twice and head once, with a hard cost cap of 100.
+        penalty = Math.max(penalty, overlapsBoatHull(boat, next) ? 30 : 10);
+      }
+      return penalty;
+    };
+    (boatAvoidFn as { [BOAT_AVOID_TAG]?: boolean })[BOAT_AVOID_TAG] = true;
+    mvAny.exclusionAreasStep.push(boatAvoidFn);
+
     const rawAvoidMobs = this.opts.avoidMobs?.() ?? [];
     const avoidMobRadius = this.opts.avoidMobRadius?.() ?? 0;
     if (rawAvoidMobs.length > 0 && avoidMobRadius > 0) {

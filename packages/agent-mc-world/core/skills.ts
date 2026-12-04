@@ -24,6 +24,7 @@ import { VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
 import {parseWalkRoute,WALK_ROUTE_FIELDS,type WalkRoute} from './route-contract.ts';
 import type {FireCrossing} from './fire-route.ts';
 import { isRangedWeaponName } from './weapon-capabilities.ts';
+import { isAnyBoatEntityName } from './boat-entities.ts';
 import type { MovementPosture } from './policy.ts';
 import type { InventoryOrganization, InventoryDisposition } from './inventory-organization.ts';
 import { rankHybridDocuments, rankHybridDocumentsAsync, type RankedDocument, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
@@ -177,7 +178,7 @@ export type SkillCall = StepBounds & (
       face?: BlockFace;
     }
   /** 骑上/驾驭/下坐骑。off 单独一态;target 上坐骑;to 驾着走(可与 target 同给) */
-  | { skill: 'ride'; target?: string; entityId?: number; to?: Anchor; off?: true; recover?: true }
+  | { skill: 'ride'; target?: string; entityId?: number; to?: Anchor; off?: true; recover?: true; allowLand?: true }
   /**
    * 拴绳:拴住一只活物,牵着走到 to,到了松开(keep 就继续牵着)、或系到 tie 那根栅栏上。
    * off 单独一态 = 松开现在牵着的那只。
@@ -923,6 +924,8 @@ function parseAttack(c: Record<string, unknown>, at: string): ParseResult {
 function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
   const recover = c.recover === true;
   if (c.recover !== undefined && !recover) return { error: `${at} ride.recover 只认 true` };
+  const allowLand = c.allowLand === true;
+  if (c.allowLand !== undefined && !allowLand) return { error: `${at} ride.allowLand 只认 true` };
   const off = c.off === true;
   const target = str(c.target);
   const entityId = c.entityId;
@@ -941,6 +944,12 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   if (off && (target || to)) {
     return { error: `${at} ride 的 off 是下来,不能和 target/to 一起给` };
   }
+  if (allowLand && (off || recover || !to)) {
+    return { error: `${at} ride.allowLand 仅配合 to 在平坦陆地短距移船时使用，不能与 off/recover 同用` };
+  }
+  if (allowLand && target && !isAnyBoatEntityName(target)) {
+    return { error: `${at} ride.allowLand 只用于平坦陆地移船；其他坐骑请省略这个选项` };
+  }
   if (!off && !target && !to) {
     return { error: `${at} ride 要 target(骑上哪种)或 to(骑着现在的坐骑去哪),下来写 off:true` };
   }
@@ -952,6 +961,7 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
       ...(to ? { to } : {}),
       ...(off ? { off: true as const } : {}),
       ...(recover ? { recover: true as const } : {}),
+      ...(allowLand ? { allowLand: true as const } : {}),
     },
   };
 }
@@ -1780,7 +1790,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  to 只认水平目的地,到目标 2.5 格内算到;20 秒零推进会停驾并报告位置，受阻不自动下车；核对安全落脚点后可明确 off:true。
 {"skill":"ride","target":"boat"}                 只骑上不走;之后驾驭再来一步 {"skill":"ride","to":[x,y,z]}
                                                  较长水路可比较乘船、游泳、走桥或绕行；已有船先用，没有再核对 craft 材料和工作台，用 use 放船。1.21.1 的 oak_boat 是物品，boat 是实体；target 以当前版本与现场观察为准。
-                                                 先选已观察的水路与上岸点，分段驾到岸边再下船；骑着时 goto 不会驾船。放船、乘上、驶过水面和安全上岸分别核验，不把接口存在当作已经学会。
+                                                 先选已观察的水路与上岸点，分段驾到岸边再下船；骑着时 goto 不会驾船。船默认只在水面与冰面行驶，遇陆地停在岸边；仅当船已在平地、确需短移时显式写 allowLand:true，仍不能爬 1 格坡。岸边核对安全落点后下船，不用时 recover:true 收船。放船、乘上、驶过水面和安全上岸分别核验。
 {"skill":"ride","off":true}                      从坐骑上下来。骑着的时候寻路器不管坐骑,goto 走不了
 {"skill":"ride","target":"boat","entityId":123,"recover":true} 回收已点名、空置且在3格内可见的普通船；先下船站稳，再击碎。船消失不等于捡到；按物品净增加核验，未入包用pickup。箱船不在此快捷操作内。
                                                  mc_script routine:{op:"read",id:"boat_trip"} 可读取放船→上船→驾驶→指定岸点下船→收船的同队列脚本。`,
@@ -1791,6 +1801,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'to', kind: 'anchor', error: `ride 的 to 要 [x,y,z](${RELATIVE_HINT})`, doc: '驾着去哪;猪、炽足兽和船能驾，马科暂不支持驾驶' },
       { key: 'off', kind: 'flag', doc: '下坐骑;与 target/to 互斥' },
       { key: 'recover', kind: 'flag', doc: '下船后回收点名空普通船；须 target:boat 和 entityId，与 off/to 互斥' },
+      { key: 'allowLand', kind: 'flag', doc: '仅船+to可用；只慢速短移已经在平地上的船，不能从水面开上岸或爬 1 格高台' },
     ],
   },
   {
