@@ -23,7 +23,8 @@ export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additi
   examples: [SPATIAL_QUERY_EXAMPLE],
   properties: {
   mode: { type: 'string', enum: ['summary','voxels','sites','rays'] },
-  detail: { type: 'string', enum: ['summary', 'full'], description: 'summary returns compact digest and change delta without raw arrays; full forces complete arrays even when unchanged.' },
+  detail: { type: 'string', enum: ['summary', 'full'], default: 'summary',
+    description: 'summary returns a compact digest and change delta; full returns raw bounded page arrays even when unchanged.' },
   bounds: { ...VOXEL_BOUNDS_SCHEMA, description: VOXEL_QUERY_DOC },
   format: {type:'string',enum:['visible','dense'],default:'dense',description:'voxels only: dense (mc_observe default) or visible surfaces (queued observe default); continuation retains its format.'},
   cursor: { ...VOXEL_CURSOR_SCHEMA, description: 'Exact next_cursor from the prior page; mutually exclusive with bounds; absolute, dimension pinned. No automatic continuation.' },

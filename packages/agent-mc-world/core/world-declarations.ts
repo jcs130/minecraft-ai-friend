@@ -235,7 +235,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate spatial read (never changes world or queue). Prefer mode:"summary" or detail:"summary" first for a compact digest & change delta; repeated identical reads omit unchanged arrays unless detail:"full". modes: summary/voxels/rays/sites/camp. '
+    description: 'Immediate spatial read (never changes world or queue). Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp. '
       + VOXEL_QUERY_DOC,
     parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
       ...SPATIAL_QUERY_SCHEMA.properties,

@@ -160,7 +160,7 @@ import { Aborted, SkillBlocked, sleep, type BlueprintPlacementIntent } from './s
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
-  computeSpatialDelta, DEFAULT_VOXEL_BOUNDS, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
+  computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
   parseSpatialObservation, spatialArgumentDiagnostic, SPATIAL_QUERY_EXAMPLE, SPATIAL_TOOL_TEXT_CAP,
   summarizeSpatialObservation,
 } from './spatial-observation.ts';
@@ -808,8 +808,8 @@ export class MinecraftWorld implements World {
   protected shuttingDown = false;
   /** mc_escape 的落点流水:同一个点短时间反复逃回时,回执照实说这是第几次 */
   protected escapeLog: Array<{ key: string; at: number }> = [];
-  /** Bounding repeated mc_observe outputs at the same anchor and connection generation. */
-  private readonly observeCache = new Map<string, { observedAt: string; revision: string; summary: Record<string, unknown>; returnedFull: boolean; generation: number }>();
+  private observeScope = '';
+  private readonly observeCache = new Map<string, { observedAt: string; revision: string; summary: Record<string, unknown> }>();
 
   constructor(opts: MinecraftWorldOptions) {
     this.cfg = opts.cfg;
@@ -3001,94 +3001,51 @@ export class MinecraftWorld implements World {
           return reply(data);
         }
         try {
-          for (const [k, entry] of this.observeCache) {
-            if (entry.generation !== this.connectionGeneration) this.observeCache.delete(k);
+          const { detail = 'summary', ...query } = parsed;
+          // Reserve space to carry explicit full detail through the next page.
+          const sample = observeSpatial(bot, query, { maxTextChars: SPATIAL_TOOL_TEXT_CAP - 32 });
+          const data: Record<string, unknown> = sample;
+          const readout = sample.readout;
+          const summary = summarizeSpatialObservation(data);
+          const world = readWorldIdentity(bot);
+          const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
+          if (this.observeScope !== scope) {
+            this.observeCache.clear();
+            this.observeScope = scope;
           }
-          const cacheInsert = (key: string, val: { observedAt: string; revision: string; summary: Record<string, unknown>; returnedFull: boolean; generation: number }) => {
-            if (this.observeCache.has(key)) this.observeCache.delete(key);
-            else if (this.observeCache.size >= 16) {
+          const observedAt = sample.observedAt;
+          const anchor = data.query_anchor ?? bot.entity.position.floored().toArray();
+          const cacheKey = JSON.stringify([anchor, query]);
+          const previous = this.observeCache.get(cacheKey);
+          const unchanged = previous !== undefined && previous.revision === readout?.revision;
+          if (readout) {
+            this.observeCache.delete(cacheKey);
+            if (this.observeCache.size >= 16) {
               const oldest = this.observeCache.keys().next().value;
               if (oldest !== undefined) this.observeCache.delete(oldest);
             }
-            this.observeCache.set(key, val);
-          };
-          if (parsed.mode === 'summary') {
-            const raw = observeSpatial(bot, { mode: 'voxels', bounds: DEFAULT_VOXEL_BOUNDS, format: 'visible' }, { maxTextChars: SPATIAL_TOOL_TEXT_CAP }) as Record<string, unknown>;
-            const readout = raw.readout as { revision?: string; worldKey?: string | null; dimensionType?: string | null } | undefined;
-            const summary = summarizeSpatialObservation(raw);
-            const revision = readout?.revision ?? '';
-            const cacheKey = JSON.stringify([this.connectionGeneration, 'summary', readout?.worldKey ?? '', readout?.dimensionType ?? bot.game?.dimension ?? '', raw.query_anchor ?? null]);
-            const prev = this.observeCache.get(cacheKey);
-            const changed = !prev || prev.revision !== revision;
-            const delta = prev && changed ? computeSpatialDelta(prev.summary, summary) : null;
-            cacheInsert(cacheKey, { observedAt: String(raw.observed_at ?? ''), revision, summary, returnedFull: false, generation: this.connectionGeneration });
-            const focus = raw.focus as { footing?: unknown; entities?: unknown } | undefined;
-            return reply({
-              status: changed ? 'ok' : 'unchanged',
-              mode: 'summary',
-              changed,
-              ...(delta ? { delta } : {}),
-              readout,
-              query_anchor: raw.query_anchor ?? null,
-              observed_at: raw.observed_at,
-              ...(prev && !changed ? { since: prev.observedAt } : {}),
-              summary,
-              ...(focus?.footing ? { footing: focus.footing } : {}),
-              expand_hint: '需要逐格/射线/站位明细时调用 mc_observe 指定 voxels/rays/sites（重复未变化自动折叠，detail:"full" 强制展开）',
-            }, false, readout);
-          }
-          const data = observeSpatial(bot, parsed, { maxTextChars: SPATIAL_TOOL_TEXT_CAP }) as Record<string, unknown>;
-          const readout = data.readout as { revision?: string; worldKey?: string | null; dimensionType?: string | null } | undefined;
-          const summary = summarizeSpatialObservation(data);
-          const revision = readout?.revision ?? '';
-          const reqKey = { ...parsed } as Record<string, unknown>;
-          delete reqKey.detail;
-          const cacheKey = JSON.stringify([
-            this.connectionGeneration,
-            readout?.worldKey ?? '',
-            readout?.dimensionType ?? bot.game?.dimension ?? '',
-            data.query_anchor ?? null,
-            reqKey,
-          ]);
-          const prev = this.observeCache.get(cacheKey);
-          const changed = !prev || prev.revision !== revision;
-          const delta = prev && changed ? computeSpatialDelta(prev.summary, summary) : null;
-          if (parsed.detail === 'summary') {
-            cacheInsert(cacheKey, {
-              observedAt: String(data.observed_at ?? ''), revision, summary,
-              returnedFull: prev ? (prev.revision === revision && prev.returnedFull) : false,
-              generation: this.connectionGeneration,
+            this.observeCache.set(cacheKey, {
+              observedAt: unchanged ? previous.observedAt : observedAt, revision: readout.revision, summary,
             });
-            return reply({
-              status: data.status ?? 'complete',
-              mode: parsed.mode,
-              detail: 'summary',
-              changed,
-              ...(delta ? { delta } : {}),
-              readout,
-              query_anchor: data.query_anchor ?? null,
-              observed_at: data.observed_at,
-              summary,
-              ...(data.next_safe_read ? { next_safe_read: data.next_safe_read } : {}),
-              note: '已返回摘要与变化；如需完整明细数组请传 detail:"full"。',
-            }, false, readout);
           }
-          if (parsed.detail !== 'full' && prev && prev.returnedFull && prev.revision === revision) {
-            return reply({
-              status: 'unchanged',
-              unchanged: true,
-              mode: parsed.mode,
-              readout,
-              query_anchor: data.query_anchor ?? null,
-              since: prev.observedAt,
-              observed_at: data.observed_at,
-              summary: prev.summary,
-              ...(data.next_safe_read ? { next_safe_read: data.next_safe_read } : {}),
-              note: '现场与上次同锚点观测完全一致，已省略重复明细；如需完整数组请传 detail:"full"。',
-            }, false, readout);
+          const next = data.next_safe_read as Record<string, unknown> | null | undefined;
+          if (detail === 'full') {
+            return reply(next ? { ...data, next_safe_read: { ...next, detail } } : data, false, readout);
           }
-          cacheInsert(cacheKey, { observedAt: String(data.observed_at ?? ''), revision, summary, returnedFull: true, generation: this.connectionGeneration });
-          return reply(delta ? { ...data, changed: true, delta } : data, false, readout);
+          const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
+          const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
+          const digest = {
+            status: unchanged ? 'unchanged' : data.status ?? 'complete',
+            mode: parsed.mode, detail, changed: !unchanged,
+            readout, query_anchor: anchor, observed_at: observedAt, frame: data.frame,
+            ...(unchanged ? { since: previous.observedAt } : {}),
+            summary,
+            ...(footing ? { footing } : {}),
+            ...(next ? { next_safe_read: next } : {}),
+            note: '摘要仅覆盖本页可观察信息。需要逐格/逐射线/逐站位明细时传 detail:"full"。',
+          };
+          const withDelta = delta ? { ...digest, delta } : digest;
+          return reply(JSON.stringify(withDelta).length <= SPATIAL_TOOL_TEXT_CAP ? withDelta : digest, false, readout);
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
           const data = { status: 'blocked', reason: error.message, completed: 0, remaining: null,

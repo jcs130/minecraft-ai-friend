@@ -560,7 +560,8 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
   const kind = String(data.kind ?? '');
   if (kind === 'voxels') {
     const counts = new Map<string, number>();
-    const existing = (data.summary as { materials?: Array<{ name?: string; cells?: number }>; observedCells?: number; unknownCells?: number; landmarks?: Array<{ at: unknown; name: string }> } | undefined);
+    const existing = data.summary as { materials?: Array<{ name?: string; cells?: number }>; omittedMaterials?: number;
+      observedCells?: number; unknownCells?: number; landmarks?: Array<{ at: unknown; name: string }> } | undefined;
     if (Array.isArray(existing?.materials)) {
       for (const m of existing.materials) {
         if (typeof m?.name === 'string' && typeof m.cells === 'number') counts.set(m.name, (counts.get(m.name) ?? 0) + m.cells);
@@ -589,9 +590,10 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       kind: 'voxels',
       format: data.format ?? 'dense',
       status: data.status ?? 'complete',
-      observedCells: existing?.observedCells ?? cov.observedCount ?? cov.returnedCount ?? null,
-      unknownCells: existing?.unknownCells ?? cov.unknownCount ?? null,
+      observedCells: existing?.observedCells ?? data.observed_count ?? cov.observedCount ?? null,
+      unknownCells: existing?.unknownCells ?? (data.readout as { unknownCount?: number | null } | undefined)?.unknownCount ?? cov.unknownCount ?? null,
       materials,
+      omittedMaterials: (existing?.omittedMaterials ?? 0) + Math.max(0, counts.size - materials.length),
       ...(landmarks.length ? { landmarks } : {}),
       ...(entities.length ? { entities } : {}),
     };
@@ -643,14 +645,16 @@ export function computeSpatialDelta(prevSummary: Record<string, unknown>, nextSu
       (Array.isArray(s.materials) ? s.materials as Array<{ name: string; cells: number }> : []).map(m => [m.name, m.cells]),
     );
     const prev = toMap(prevSummary), next = toMap(nextSummary);
-    const materials: Record<string, { before: number; after: number; delta: number }> = {};
+    const materials: Record<string, { before: number | null; after: number | null; delta: number | null }> = {};
     for (const key of new Set([...prev.keys(), ...next.keys()])) {
-      const a = prev.get(key) ?? 0, b = next.get(key) ?? 0;
-      if (a !== b) materials[key] = { before: a, after: b, delta: b - a };
+      const a = prev.get(key) ?? (Number(prevSummary.omittedMaterials) > 0 ? null : 0);
+      const b = next.get(key) ?? (Number(nextSummary.omittedMaterials) > 0 ? null : 0);
+      if (a !== b) materials[key] = { before: a, after: b, delta: a === null || b === null ? null : b - a };
     }
     const prevEnt = JSON.stringify(prevSummary.entities ?? []), nextEnt = JSON.stringify(nextSummary.entities ?? []);
     const diff: Record<string, unknown> = {};
     if (Object.keys(materials).length > 0) diff.materials = materials;
+    if (prevSummary.observedCells !== nextSummary.observedCells) diff.observedCells = { before: prevSummary.observedCells, after: nextSummary.observedCells };
     if (prevSummary.unknownCells !== nextSummary.unknownCells) diff.unknownCells = { before: prevSummary.unknownCells, after: nextSummary.unknownCells };
     if (prevEnt !== nextEnt) diff.entities = { before: prevSummary.entities ?? [], after: nextSummary.entities ?? [] };
     return Object.keys(diff).length > 0 ? diff : null;
