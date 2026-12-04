@@ -76,7 +76,12 @@ Original operation records and personal memory are not rewritten.
 
 SDK and MCP action replies now include at most three comparable failed/blocked
 terminal receipts, when available, in both `meta.experience.counterexamples` and
-the text response. Collection reads at most 64 recent records. Exact action
+the text response. Replies scan at most 64 in-memory records. A separate compact
+snapshot is updated and loaded asynchronously. An early reply after restart may
+omit historical hints, and legacy journals without a snapshot begin collecting
+them on new activity. An SDK caller can await `book.warmCounterexamples(scope)`
+to preload an available snapshot. The original journal remains authoritative for
+exact reads. Exact action
 arguments, realm/account/agent, dimension and inventory must match; positions
 must be within 16 blocks and health/food within 4 points. Records older than 24
 hours, cancelled/accepted/unknown work and duplicate physical executions do not
