@@ -5,6 +5,7 @@ import { Vec3 } from 'vec3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { precheckStep, type PrecheckDeps } from '../core/precheck.ts';
 import { useOnce, useProbeAt } from '../core/skills-interact.ts';
+import { fixtureTerrain } from './fixture-terrain.ts';
 
 const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 const registry = req('prismarine-registry')('1.21.1');
@@ -31,13 +32,14 @@ function rig(target = 'composter', level = 0) {
   const slots = Array(46).fill(null);
   slots[36] = seeds;
   let current = block(target, target === 'composter' ? { level } : {});
+  const airAt = fixtureTerrain(registry, []);
   const bot = Object.assign(new EventEmitter(), {
     registry, entity: { id: 1, position: new Vec3(-502.5, 70, -449.5), onGround: true },
     game: { dimension: 'overworld' }, entities: {}, players: {},
     heldItem: seeds, currentWindow: null,
     inventory: { slots, items: () => slots.slice(9, 45).filter(Boolean), selectedItem: null },
     equip: vi.fn(async (item: typeof seeds) => { bot.heldItem = item; }),
-    blockAt: vi.fn(() => current),
+    blockAt: vi.fn((position: Vec3) => position.floored().equals(current.position) ? current : airAt(position)),
     _client: Object.assign(new EventEmitter(), { write: vi.fn() }),
     activateBlock: vi.fn(async () => {
       bot._client.write('block_place', { hand: 0, location: new Vec3(...at), sequence: 1 });

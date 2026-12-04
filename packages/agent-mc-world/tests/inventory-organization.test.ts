@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
+import { fixtureTerrain } from './fixture-terrain.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { planInventoryOrganization, inventoryOrganizationPlanView, planInventoryShortcutExchange, inventoryOrganizationKey, inventoryOrganizationTotals } from '../core/inventory-organization.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
@@ -52,7 +53,7 @@ function rig(version = '1.21.1') {
   const bot: any = Object.assign(new EventEmitter(), { registry, version, _client: client,
     QUICK_BAR_START: 36, supportFeature: (name: string) => registry.supportFeature(name),
     entity: { id: 1, position: new Vec3(0, 64, 0), yaw: 0, pitch: 0 }, game: { dimension: 'overworld' },
-    blockAt: () => ({ name: 'chest', getProperties: () => ({}) }),
+    blockAt: fixtureTerrain(registry, [[new Vec3(1, 64, 0), 'chest']]),
   });
   mf('mineflayer/lib/plugins/inventory.js')(bot, { hideErrors: true });
   installInventoryWindowSyncGuard(bot); installInventoryClickSync(bot);
