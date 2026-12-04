@@ -1319,6 +1319,7 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
+    const idleWork = performanceActivity?.mode === 'idle' ? this.idleWorkFacts(snap, goals, observedAt) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension
@@ -1341,6 +1342,7 @@ export class MinecraftWorld implements World {
         readWorldIdentity(bot).key, normalizeDimension(snap.dimension)]),
       executionPartKeys: travelOptions ? [...EXECUTION_FACT_KEYS, 'travelOptions'] : EXECUTION_FACT_KEYS,
       options, world, selfSkin: selfSkin(bot), ...(performanceActivity ? { performanceActivity } : {}),
+      ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
         connectionReadiness: () => this.connectionReadiness(), realmKey: () => this.realmKey(),
         restriction: this.bodyInhibitReason, fighting: this.combat?.active ?? false,
@@ -1352,6 +1354,27 @@ export class MinecraftWorld implements World {
         observation: { at: new Date().toISOString(), dimension: normalizeDimension(snap.dimension), position: snap.position,
           health: snap.health, food: snap.food, inventory: operationInventory(snap.inventory, snap.invSynced) } },
       snapshotTypes: ['minecraft.world.snapshot', 'minecraft.task.queue', 'minecraft.task.progress'] };
+  }
+
+  private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
+    now: number): WorldRequestFacts['idleWork'] {
+    const goal = goals.flatMap(g => {
+      const progress = goalPlanSummary(g.plan);
+      return progress.next ? [{ slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
+        next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total }] : [];
+    })[0];
+    const furnaces = this.chestBook().loadedFurnaces(snap.dimension)
+      .filter(record => Math.hypot(record.x - snap.position.x, record.y - snap.position.y, record.z - snap.position.z) <= 32);
+    const record = furnaces.find(({ furnace }) => {
+      if (!furnace || furnace.expectedDoneAt === null) return false;
+      const due = furnace.expectedDoneAt;
+      return due > now && due <= now + 20 * 60_000
+        && furnace.loadedAt <= now && now - furnace.loadedAt <= 20 * 60_000;
+    });
+    const furnace = record?.furnace && record.furnace.expectedDoneAt !== null
+      ? { at: [record.x, record.y, record.z] as const, loadedAtMs: record.furnace.loadedAt,
+        estimatedDoneAtMs: record.furnace.expectedDoneAt } : undefined;
+    return goal || furnace ? { sampledAtMs: now, ...(goal ? { goal } : {}), ...(furnace ? { furnace } : {}) } : undefined;
   }
 
   /** A loss of observation replaces current-state streams with explicit unknowns.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IdleReadinessWakePolicy as ExtensionWakePolicy } from '../src/extension.ts';
-import { IdleReadinessWakePolicy } from '../src/index.ts';
+import { acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, IdleReadinessWakePolicy } from '../src/index.ts';
 
 describe('IdleReadinessWakePolicy', () => {
   it('exposes the same controller through the SDK and the extension boundary', () => {
@@ -70,6 +70,22 @@ describe('IdleReadinessWakePolicy', () => {
     expect(tick(300_000)).toBe('retry');
   });
 
+  it('keeps an attested bounded wait quiet and caps recovery follow-up', () => {
+    const policy = new IdleReadinessWakePolicy({ initialIdleMs: 60, retryAfterCueMs: 120,
+      recheckAfterRetryMs: 120, maxRechecks: 1 });
+    const tick = (nowMs: number, waitingUntilMs?: number, ready = true) =>
+      policy.sample({ nowMs, ready, busy: false, recheck: true, waitingUntilMs });
+    expect(tick(0, 500)).toBeNull();
+    expect(tick(499, 500)).toBeNull();
+    expect(tick(500, 500)).toBeNull();
+    expect(tick(560)).toBe('initial');
+    expect(tick(680)).toBe('retry');
+    expect(tick(800)).toBe('recheck');
+    expect(tick(1_000)).toBeNull();
+    expect(tick(1_001, undefined, false)).toBeNull();
+    expect(tick(1_100)).toBeNull();
+  });
+
   it('starts a fresh quiet period after native work', () => {
     const policy = new IdleReadinessWakePolicy();
     const tick = (nowMs: number, busy = false) => policy.sample({ nowMs, ready: true, busy });
@@ -107,5 +123,39 @@ describe('IdleReadinessWakePolicy', () => {
     expect(tick(190_000)).toBe('initial');
     expect(tick(100_000)).toBeNull();
     expect(tick(370_000)).toBe('retry');
+  });
+});
+
+describe('idle work progress evidence', () => {
+  it('does not restart the idle interval for a read, chat, or accepted dry run', () => {
+    const execution = { kind: 'task', id: 'real:1', phase: 'accepted', terminal: false, goalCompleted: false } as const;
+    const reply = { text: 'same receipt', execution };
+    for (const step of [{ skill: 'observe' }, { skill: 'chat' }, { skill: 'build', dryRun: true }])
+      expect(acceptedIdleWork('mc_do', { steps: [step] }, reply)).toBe(false);
+    expect(acceptedIdleWork('mc_do', { steps: [{ skill: 'build' }] }, reply)).toBe(true);
+    expect(acceptedIdleWork('mc_do', { steps: [{ skill: 'build' }] }, { text: 'runtime returned early' })).toBe(false);
+  });
+
+  it('uses explicit partial effects and never counts a read-only or window-only terminal', () => {
+    const terminal = (skill: string, changed: Record<string, boolean>, outcome = 'ok') => ({
+      execution: { kind: 'task', id: 'real:1', phase: 'blocked', terminal: true, goalCompleted: false,
+        evidence: { steps: [{ skill, outcome, observedEffect: { schema: 'agent-mc-observed-effect/v1', changed } }] } } as const,
+    });
+    expect(idleTaskEffect(terminal('stow', { inventory: true }, 'partial'))).toBe(true);
+    expect(idleTaskEffect(terminal('use', { window: true }))).toBe(false);
+    expect(idleTaskEffect(terminal('observe', { position: true }))).toBe(false);
+    expect(idleTaskEffect(terminal('build', { target: true }, 'fail'))).toBe(false);
+  });
+
+  it('renders one fresh unfinished goal and a furnace estimate only as background work', () => {
+    const facts = { text: '', snapshotTypes: [], idleWork: { sampledAtMs: 30_000,
+      goal: { slot: 2, revision: 3, text: '备好远行工具', next: '补供给', completed: 0, total: 2 },
+      furnace: { at: [2, 64, 2] as const, loadedAtMs: 25_000, estimatedDoneAtMs: 90_000 } } };
+    expect(currentIdleWork(facts, 29_999)).toBeUndefined();
+    expect(currentIdleWork(facts, 40_001)).toBeUndefined();
+    const lines = describeIdleWork(currentIdleWork(facts, 30_000));
+    expect(lines[0]).toContain('#2 v3');
+    expect(lines[1]).toContain('预计剩 60 秒');
+    expect(lines[1]).toContain('身体可以同时做别的事');
   });
 });

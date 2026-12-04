@@ -29,6 +29,7 @@ export { readFallRecoverySurface, type FallRecoverySurface } from '../core/fall-
 export type { QueueStatus } from '../core/executor.ts';
 export { corridorSafe, loadedSight } from '../core/idle-actions.ts';
 export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue, type IdleReadinessWakeOptions } from './client/idle-readiness-wake.ts';
+export { acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, type IdleWorkFacts } from './client/idle-work.ts';
 export { preferExistingRoute, type TravelRoutePreference } from '../core/travel.ts';
 export type { RouteProbe } from '../core/skill-context.ts';
 export { HOSTILE } from '../core/melee.ts';
