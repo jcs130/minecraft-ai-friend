@@ -1,4 +1,5 @@
 import { SvcHearing, transcribeSvcWav, type VoiceSpeaker, type VoiceTranscript } from './svc-hearing.ts';
+import { SvcAsrManager, resolveSvcAsrPlan, type SimpleVoiceChatAsrConfig, type SvcAsrDiagnostic } from './svc-asr.ts';
 import { SvcPerformance, songEndpoint } from './svc-performance.ts';
 import { SvcPublicSpeech } from './svc-public-speech.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
@@ -25,6 +26,7 @@ export interface SimpleVoiceChatConfig {
   udpPort?: number;
   transcriptionEndpoint?: string;
   publicChatArtifactUrl?: string;
+  asr?: SimpleVoiceChatAsrConfig;
 }
 export interface NearbyVoiceReply {
   /** Stable ID of one authored reply, used for deduplication. */
@@ -118,6 +120,7 @@ export class SimpleVoiceChatLane {
     });
   }
   private hearing:SvcHearing | null=null;
+  private readonly asr: SvcAsrManager;
   private client: SimpleVoiceChatClient | null = null;
   private context: SimpleVoiceChatContext | null = null;
   private codec: (SimpleVoiceChatOpus & { close?(): void }) | null = null;
@@ -126,27 +129,50 @@ export class SimpleVoiceChatLane {
     serverHost?: () => string;
     performanceReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     publicSpeechReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
+    asrDiagnostic?: (diag: SvcAsrDiagnostic) => void;
+    asr?: SvcAsrManager;
     blob: (handle: string) => VoiceBlob | null | Promise<VoiceBlob | null>;
     /** Optional host-provided Opus codec; otherwise the official SVC jar's Concentus is used. */
     opus?: () => SimpleVoiceChatOpus & { close?(): void };
     /** Optional resolver override (tests / hosts); defaults to public-DNS fallback. */
     resolveUdpHost?: (host: string) => Promise<string>;
-  }) {}
+  }) {
+    this.asr = options.asr ?? new SvcAsrManager({ onDiagnostic: options.asrDiagnostic });
+  }
   sync(context?: SimpleVoiceChatContext) {
     if (this.client && this.context && !this.context.stillCurrent()) this.disconnect('connection-or-world-changed');
     if (context) this.context = context;
     const cfg = this.options.config();
-    if (!cfg.enabled || !this.context?.stillCurrent()) { this.disconnect('disabled-or-stale'); return; }
+    if (!cfg.enabled || !this.context?.stillCurrent()) {
+      this.disconnect('disabled-or-stale');
+      if (!cfg.enabled || cfg.asr?.mode === 'off') void this.asr.stop();
+      return;
+    }
     if (this.client) return;
     this.lastError = null;
     try {
       const decoder=()=>this.options.opus ? this.options.opus() : createOfficialOpusCodec({jar:cfg.officialJar,javaPath:cfg.javaPath||undefined});
       this.codec ??= decoder();
       const live=this.context;
-      const endpoint=cfg.transcriptionEndpoint;
-      if(endpoint && live.speaker && live.deliver){
-        this.hearing=new SvcHearing({decoder,transcribe:(wav,signal)=>transcribeSvcWav(endpoint,wav,signal),
-          speaker:live.speaker,deliver:live.deliver,current:live.stillCurrent});
+      const asrPlan=resolveSvcAsrPlan(cfg);
+      if(asrPlan.hearingEnabled && asrPlan.endpoint && live.speaker && live.deliver){
+        const endpoint=asrPlan.endpoint;
+        void this.asr.ensureReady(cfg);
+        this.hearing=new SvcHearing({
+          decoder,
+          timeoutMs:asrPlan.requestTimeoutMs,
+          transcribe:async(wav,signal)=>{
+            await this.asr.waitReady(signal);
+            return transcribeSvcWav(endpoint,wav,signal);
+          },
+          onError:(code,detail)=>this.asr.notifyTranscriptionError(code,detail),
+          onSuccess:()=>this.asr.notifyTranscriptionSuccess(),
+          speaker:live.speaker,
+          deliver:live.deliver,
+          current:live.stillCurrent,
+        });
+      } else if (!asrPlan.hearingEnabled) {
+        void this.asr.stop();
       }
       this.client = attachSimpleVoiceChat(this.context.bot, {
         opus: this.codec, isAuthenticated: () => this.context!.stillCurrent(),
@@ -172,7 +198,7 @@ export class SimpleVoiceChatLane {
       voiceChatDistance:state?.voiceChatDistance ?? null,recipientHeard:'unknown'};
   }
   status() {
-    return {...(this.client?.state() ?? {connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, publicSpeech:this.publicSpeech.status(),performance:this.performance.status()};
+    return {...(this.client?.state() ?? {connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status()};
   }
   disconnect(_reason?: string) {
     this.performance.cancel(undefined,'connection-closed');
@@ -183,6 +209,7 @@ export class SimpleVoiceChatLane {
   }
   async stop() {
     this.disconnect('stop');
+    await this.asr.stop();
     try { this.codec?.close?.(); } catch {}
     this.codec = null;
   }
@@ -200,14 +227,14 @@ export class SimpleVoiceChatLane {
       return answer({cancelRequested,performance:this.performance.status(args.requestId)});
     }
     if (!cfg.enabled) {
-      return { text: '[mc_svc] 未启用。这是原生 Simple Voice Chat 客户端，不是 mc_voice/mcagent:voice。在配置中打开 simpleVoiceChat.enabled 并提供 officialJar（官方 Concentus）后，才能在已认证连接上上传 WAV。', data: { transport: 'simple-voice-chat', enabled: false, recipientHeard: 'unknown' } as Record<string, unknown> };
+      return { text: '[mc_svc] 未启用。这是原生 Simple Voice Chat 客户端，不是 mc_voice/mcagent:voice。在配置中打开 simpleVoiceChat.enabled 并提供 officialJar（官方 Concentus）后，才能在已认证连接上上传 WAV。', data: { transport: 'simple-voice-chat', enabled: false, asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     this.sync(this.context ?? undefined);
     if (!this.client) {
-      return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, recipientHeard: 'unknown' } as Record<string, unknown> };
+      return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     if (action === 'status' || !action) {
-      const state = {...this.client.state(), hearing:this.hearing?.status()??null, performance:this.performance.status(),
+      const state = {...this.client.state(), hearing:this.hearing?.status()??null, asr:this.asr.status(), performance:this.performance.status(),
         publicSpeech:this.publicSpeech.status()};
       return { text: `[mc_svc] 原生 SVC 协议 ${state.compatibilityVersion}；${state.connected ? '已拿到密钥并解析语音地址' : '尚未完成握手'}；UDP 认证回执：${state.udpAuthenticated ? '已收到' : '未收到'}；recipientHeard=unknown。sent 不等于听见。`, data: { ...state } as Record<string, unknown> };
     }

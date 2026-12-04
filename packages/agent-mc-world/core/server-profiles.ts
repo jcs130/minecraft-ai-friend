@@ -159,6 +159,13 @@ export function applyServerProfile<T extends object>(section: T, env: Record<str
     if (value === undefined) delete out[key]; else out[key] = value;
   }
   for (const key of SERVER_PROFILE_FIELDS) if (profile[key] !== undefined) out[key] = structuredClone(profile[key]);
+  if (profile.simpleVoiceChat !== undefined) {
+    const baseSvc = s.simpleVoiceChat as SimpleVoiceChatConfig | undefined;
+    const outSvc = out.simpleVoiceChat as SimpleVoiceChatConfig;
+    if (outSvc.enabled && outSvc.asr === undefined && baseSvc?.asr !== undefined) {
+      outSvc.asr = structuredClone(baseSvc.asr);
+    }
+  }
   out.viewerServerTitle = profile.label;
   const knowledge = { ...(s.knowledge as MinecraftKnowledgeConfig | undefined) };
   delete knowledge.server;

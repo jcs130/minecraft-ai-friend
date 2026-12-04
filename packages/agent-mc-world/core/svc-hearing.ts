@@ -13,6 +13,9 @@ export interface SvcHearingOptions {
   transcribe: (wav:Buffer, signal:AbortSignal) => Promise<string>;
   deliver: (row:VoiceTranscript) => void;
   current: () => boolean;
+  timeoutMs?: number;
+  onError?: (code: string, detail?: string) => void;
+  onSuccess?: () => void;
 }
 
 // whisper.cpp accepts mono 16 kHz PCM16 WAV. The game packets are 48 kHz mono.
@@ -89,8 +92,12 @@ export class SvcHearing {
       while(this.queue.length && !this.stop.signal.aborted){
         const s=this.queue.shift()!;
         let decoder:ReturnType<SvcHearingOptions['decoder']>|undefined;
-        const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(25000)]);
+        const configured = this.options.timeoutMs ?? 25000;
+        const timeoutMs = Number.isInteger(configured) && configured > 0 && configured <= 2_147_483_647 ? configured : 25000;
+        const timeoutSignal = AbortSignal.timeout(timeoutMs);
+        const signal=AbortSignal.any([this.stop.signal,timeoutSignal]);
         const close=()=>decoder?.close?.();
+        let transcribing=false;
         try{
           decoder=this.options.decoder();
           signal.addEventListener('abort',close,{once:true});
@@ -105,12 +112,24 @@ export class SvcHearing {
             count+=pcm.length;chunks.push(pcm);
           }
           if(voiced<48000*0.16)continue;
+          transcribing=true;
           const text=(await this.options.transcribe(speechWav(chunks,count),signal)).trim();
-          if(text && !signal.aborted && this.options.current()){
-            this.options.deliver({speaker:s.speaker,observedAt:s.observedAt,text,utteranceId:randomUUID()});this.counters.transcripts++;
+          transcribing=false;
+          if(!signal.aborted && this.options.current()){
+            this.options.onSuccess?.();
+            if(text){
+              this.options.deliver({speaker:s.speaker,observedAt:s.observedAt,text,utteranceId:randomUUID()});this.counters.transcripts++;
+            }
           }
         }catch(error){
-          if(!this.stop.signal.aborted){this.counters.errors++;this.counters.lastError=error instanceof Error && /^ASR_[A-Z0-9_]+$/.test(error.message)?error.message:'ASR_PROCESSING_FAILED';}
+          if(!this.stop.signal.aborted && this.options.current()){
+            const rawMessage=error instanceof Error?error.message:String(error);
+            const isTimeout=timeoutSignal.aborted || (error!=null && typeof error==='object' && (error as {name?:unknown}).name==='TimeoutError');
+            const code=!transcribing?'SVC_HEARING_FAILED':isTimeout?'ASR_TIMEOUT':
+              (error instanceof Error && /^ASR_[A-Z0-9_]+$/.test(error.message)?error.message:'ASR_PROCESSING_FAILED');
+            this.counters.errors++;this.counters.lastError=code;
+            if(transcribing)this.options.onError?.(code,rawMessage);
+          }
         }finally{signal.removeEventListener('abort',close);close();}
       }
     }finally{this.active=false;}

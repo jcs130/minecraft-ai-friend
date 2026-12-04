@@ -87,3 +87,7 @@ export const SVC_CHANNELS = [
 ] as const;
 export { inspectVoiceWav };
 export { SvcHearing, transcribeSvcWav, type SvcHearingOptions, type VoiceSpeaker, type VoiceTranscript } from '../core/svc-hearing.ts';
+export {
+  SvcAsrManager, resolveSvcAsrPlan,
+  type SimpleVoiceChatAsrConfig, type SvcAsrDiagnostic, type SvcAsrMode, type SvcAsrState, type SvcAsrStatus,
+} from '../core/svc-asr.ts';
