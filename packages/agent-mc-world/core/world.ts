@@ -101,6 +101,7 @@ import { attachHearing, hearingReadout } from './perception-hearing.ts';
 import { AttentionReader, perceptionArgs, validDetection, type DetectionEvidence } from './perception-tools.ts';
 import { IdleBehaviorController, IdlePresentationContext, type IdleBehaviorScene } from './idle-behavior.ts';
 import { sampleIdleActions, executeIdleAction } from './idle-actions.ts';
+import { SpeechMotionWatcher, pickSpeechIdleAction, type SpeechMotionCue } from './speech-motion-bridge.ts';
 import { IdleRoamAttention, IdleRoamBlocked, idleRoamOwnsPath } from './idle-roam.ts';
 import { bossBarChange, classifyBossBarTitle, readBossBar, readBossBarHud, renderBossBarHud, type BossBarReading } from './boss-bar.ts';
 import { readServerDisplay, renderServerDisplayHud, scoreRowText } from './server-display.ts';
@@ -531,6 +532,8 @@ export class MinecraftWorld implements World {
   });
   protected nativeMethod: { runId: number; session: MineflayerMethod } | null = null;
   protected idleBehavior: IdleBehaviorController | null = null;
+  protected speechMotionWatcher: SpeechMotionWatcher | null = null;
+  protected chatSpeechMotionTimer: ReturnType<typeof setTimeout> | null = null;
   protected readonly idleContext = new IdlePresentationContext();
   protected idleActivityVersion = 0;
   protected idleQuietUntil = 0;
@@ -2356,6 +2359,17 @@ export class MinecraftWorld implements World {
           msg: event.actionId ?? event.reason ?? event.event, level: 'debug', data: { ...event } }),
       },
     });
+    this.speechMotionWatcher?.stop();
+    const endpoint = this.cfg.performanceBridge?.endpoint;
+    if (endpoint) {
+      this.speechMotionWatcher = new SpeechMotionWatcher({
+        endpoint,
+        onCue: (cue) => {
+          this.triggerSpeechIdleMotion(cue);
+        },
+      });
+      this.speechMotionWatcher.start();
+    }
     this.worldTimer = setInterval(() => this.worldTick(), 1_000);
     // 客户端自己会花几十秒加载,和连服务器并行起就行,不等它
     if (this.cfg.client.enabled) void this.client.start();
@@ -2364,6 +2378,11 @@ export class MinecraftWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.shuttingDown = true;
+    this.speechMotionWatcher?.stop();
+    this.speechMotionWatcher = null;
+    if (this.chatSpeechMotionTimer) clearTimeout(this.chatSpeechMotionTimer);
+    this.chatSpeechMotionTimer = null;
     await this.proximityVoice.stop();
     await this.simpleVoiceChat?.stop();
     this.serverQueries.reset('Minecraft World 已停止，查询结果未知');
@@ -2371,7 +2390,6 @@ export class MinecraftWorld implements World {
     this.photography.stop();
     this.initialSceneStop?.(); this.initialSceneStop = null;
     this.hearingDetach?.();this.hearingDetach=null;this.attention.reset();
-    this.shuttingDown = true;
     for (const auth of Object.values(this.accountAuth)) auth.stop();
     this.disposeExtension();
     this.methods.stop('Minecraft World 已停止');
@@ -2686,6 +2704,17 @@ export class MinecraftWorld implements World {
       }
       if (delivery?.channel === 'private' && delivery.to) {
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
+      }
+      if (!this.shuttingDown && dispatchStarted && !text.trimStart().startsWith('/')) {
+        if (this.chatSpeechMotionTimer) clearTimeout(this.chatSpeechMotionTimer);
+        const generation = this.idleGeneration();
+        this.chatSpeechMotionTimer = setTimeout(() => {
+          this.chatSpeechMotionTimer = null;
+          if (bot === this.bridge?.bot && generation === this.idleGeneration()) {
+            this.triggerSpeechIdleMotion({ text });
+          }
+        }, 60);
+        this.chatSpeechMotionTimer.unref?.();
       }
       return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${text}。当前任务和待办保留`
         + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
@@ -7152,6 +7181,15 @@ export class MinecraftWorld implements World {
         bot.getControlState(control as Parameters<Bot['getControlState']>[0]))) return 'movement-control';
     }
     return null;
+  }
+
+  protected triggerSpeechIdleMotion(cue: SpeechMotionCue): boolean {
+    if (this.shuttingDown || !this.canIdle() || !this.idleBehavior?.ready) return false;
+    const scene = this.idleScene();
+    if (!scene) return false;
+    const actionId = pickSpeechIdleAction(cue, scene.candidates);
+    if (!actionId) return false;
+    return this.idleBehavior.startSelected(actionId);
   }
 
   protected idleScene(): IdleBehaviorScene | null {
