@@ -9,6 +9,9 @@ export interface IdleReadinessSample {
   busy: boolean;
   /** The host has an unresolved body outcome worth checking again. */
   recheck?: boolean;
+  /** A host-attested bounded wait which currently owns the activity. A
+   * background timer, such as a furnace ETA, is not an exclusive wait. */
+  waitingUntilMs?: number;
 }
 
 export type IdleReadinessCue = 'initial' | 'retry' | 'recheck';
@@ -20,6 +23,8 @@ export interface IdleReadinessWakeOptions {
   retryAfterCueMs?: number;
   /** Minimum interval for further cues when the host requests a recheck. */
   recheckAfterRetryMs?: number;
+  /** Keep a recheck bounded in hosts which cannot establish repeated progress. */
+  maxRechecks?: number;
 }
 
 /** Measures one quiet period per ready connection. The host chooses what to do with a cue. */
@@ -27,14 +32,17 @@ export class IdleReadinessWakePolicy {
   private idleSinceMs: number | null = null;
   private lastCueAtMs: number | null = null;
   private retryIssued = false;
+  private rechecks = 0;
   private readonly initialIdleMs: number;
   private readonly retryAfterCueMs: number;
   private readonly recheckAfterRetryMs: number | undefined;
+  private readonly maxRechecks: number;
 
   constructor(options: IdleReadinessWakeOptions = {}) {
     this.initialIdleMs = options.initialIdleMs ?? INITIAL_IDLE_MS;
     this.retryAfterCueMs = options.retryAfterCueMs ?? RETRY_AFTER_CUE_MS;
     this.recheckAfterRetryMs = options.recheckAfterRetryMs;
+    this.maxRechecks = options.maxRechecks ?? Infinity;
     if (!Number.isSafeInteger(this.initialIdleMs) || this.initialIdleMs < 1) {
       throw new RangeError('initialIdleMs must be a positive integer');
     }
@@ -45,6 +53,9 @@ export class IdleReadinessWakePolicy {
       && (!Number.isSafeInteger(this.recheckAfterRetryMs) || this.recheckAfterRetryMs < this.retryAfterCueMs)) {
       throw new RangeError('recheckAfterRetryMs must be an integer at least as large as retryAfterCueMs');
     }
+    if (options.maxRechecks !== undefined && (!Number.isSafeInteger(this.maxRechecks) || this.maxRechecks < 0)) {
+      throw new RangeError('maxRechecks must be a nonnegative integer');
+    }
   }
 
   /** Also call when a connection changes, or when body work begins between samples. */
@@ -52,14 +63,19 @@ export class IdleReadinessWakePolicy {
     this.idleSinceMs = null;
     this.lastCueAtMs = null;
     this.retryIssued = false;
+    this.rechecks = 0;
   }
 
-  sample({ nowMs, ready, busy, recheck }: IdleReadinessSample): IdleReadinessCue | null {
+  sample({ nowMs, ready, busy, recheck, waitingUntilMs }: IdleReadinessSample): IdleReadinessCue | null {
     if (!ready || busy) {
       this.reset();
       return null;
     }
     if (!Number.isFinite(nowMs)) return null;
+    if (typeof waitingUntilMs === 'number' && Number.isFinite(waitingUntilMs) && waitingUntilMs > nowMs) {
+      this.reset();
+      return null;
+    }
     this.idleSinceMs ??= nowMs;
     if (this.lastCueAtMs === null) {
       if (nowMs - this.idleSinceMs < this.initialIdleMs) return null;
@@ -68,8 +84,10 @@ export class IdleReadinessWakePolicy {
     }
     const elapsedMs = nowMs - this.lastCueAtMs;
     if (this.retryIssued) {
-      if (!recheck || this.recheckAfterRetryMs === undefined || elapsedMs < this.recheckAfterRetryMs) return null;
+      if (!recheck || this.rechecks >= this.maxRechecks || this.recheckAfterRetryMs === undefined
+        || elapsedMs < this.recheckAfterRetryMs) return null;
       this.lastCueAtMs = nowMs;
+      this.rechecks++;
       return 'recheck';
     }
     if (elapsedMs < this.retryAfterCueMs) return null;

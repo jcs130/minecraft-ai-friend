@@ -120,6 +120,8 @@ export interface BodyPerformanceReading {
   scopeId: string;
 }
 export interface WorldRequestFacts {
+  /** Scoped unfinished work and background timers sampled with the live body. */
+  idleWork?: import('../client/idle-work.ts').IdleWorkFacts;
   /** Fresh motion and queue sample, independent of model or tool descriptions. */
   performanceActivity?: BodyPerformanceReading;
   /** Vanilla texture advertised for this connected account. Null/absent means unknown. */
