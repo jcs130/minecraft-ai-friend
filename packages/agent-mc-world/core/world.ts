@@ -859,6 +859,7 @@ export class MinecraftWorld implements World {
           this.emit('minecraft.voice', '[Minecraft SVC] Public speech transport result.', false,
             {deliver:false, trigger:'piggyback', meta:{svcPublicSpeech:data}});
       },
+      asrDiagnostic: diag => this.diag.write({ lane: 'link', event: diag.event, level: diag.level, msg: diag.msg, data: diag.data }),
       serverHost: () => this.cfg.host,
       config: () => ({enabled:false,officialJar:'',javaPath:'',compatibilityVersion:20,...this.cfg.simpleVoiceChat}),
       blob: handle => this.host?.blob(handle) ?? null,

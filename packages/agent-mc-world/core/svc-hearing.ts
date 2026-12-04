@@ -13,6 +13,9 @@ export interface SvcHearingOptions {
   transcribe: (wav:Buffer, signal:AbortSignal) => Promise<string>;
   deliver: (row:VoiceTranscript) => void;
   current: () => boolean;
+  timeoutMs?: number;
+  onError?: (code: string, detail?: string) => void;
+  onSuccess?: () => void;
 }
 
 // whisper.cpp accepts mono 16 kHz PCM16 WAV. The game packets are 48 kHz mono.
@@ -89,7 +92,9 @@ export class SvcHearing {
       while(this.queue.length && !this.stop.signal.aborted){
         const s=this.queue.shift()!;
         let decoder:ReturnType<SvcHearingOptions['decoder']>|undefined;
-        const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(25000)]);
+        const timeoutMs = typeof this.options.timeoutMs === 'number' && this.options.timeoutMs > 0 ? this.options.timeoutMs : 25000;
+        const timeoutSignal = AbortSignal.timeout(timeoutMs);
+        const signal=AbortSignal.any([this.stop.signal,timeoutSignal]);
         const close=()=>decoder?.close?.();
         try{
           decoder=this.options.decoder();
@@ -106,11 +111,18 @@ export class SvcHearing {
           }
           if(voiced<48000*0.16)continue;
           const text=(await this.options.transcribe(speechWav(chunks,count),signal)).trim();
+          this.options.onSuccess?.();
           if(text && !signal.aborted && this.options.current()){
             this.options.deliver({speaker:s.speaker,observedAt:s.observedAt,text,utteranceId:randomUUID()});this.counters.transcripts++;
           }
         }catch(error){
-          if(!this.stop.signal.aborted){this.counters.errors++;this.counters.lastError=error instanceof Error && /^ASR_[A-Z0-9_]+$/.test(error.message)?error.message:'ASR_PROCESSING_FAILED';}
+          if(!this.stop.signal.aborted){
+            const rawMessage=error instanceof Error?error.message:String(error);
+            const isTimeout=timeoutSignal.aborted || (error!=null && typeof error==='object' && (error as {name?:unknown}).name==='TimeoutError');
+            const code=isTimeout?'ASR_TIMEOUT':(error instanceof Error && /^ASR_[A-Z0-9_]+$/.test(error.message)?error.message:'ASR_PROCESSING_FAILED');
+            this.counters.errors++;this.counters.lastError=code;
+            this.options.onError?.(code,rawMessage);
+          }
         }finally{signal.removeEventListener('abort',close);close();}
       }
     }finally{this.active=false;}

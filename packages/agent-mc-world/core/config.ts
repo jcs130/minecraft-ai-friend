@@ -35,7 +35,10 @@ export const MINECRAFT_DEFAULTS = {
   /** Maximum gap between server keepalive packets; not an action retry budget. */
   keepAliveTimeoutMs: 60_000,
   proximityVoice: { enabled:false, audioProducerUrl:'', speechSource:'artifact' as const, outputMode:'game-only' as const },
-  simpleVoiceChat: { enabled:false, officialJar:'', javaPath:'', compatibilityVersion:20, udpPort:0, transcriptionEndpoint:'', publicChatArtifactUrl:'' },
+  simpleVoiceChat: {
+    enabled:false, officialJar:'', javaPath:'', compatibilityVersion:20, udpPort:0, transcriptionEndpoint:'', publicChatArtifactUrl:'',
+    asr: { mode: 'auto' as const, executable: '', model: '', host: '127.0.0.1', port: 8790, language: 'zh', threads: 8, convert: false, extraPath: [] as string[], startupTimeoutMs: 30_000, requestTimeoutMs: 25_000 },
+  },
   chatDuplicateWindowMs: 120_000,
   /** Honest mining throttle (budgets per rolling minute / 10 min, gaps, rest, warning back-off). */
   miningLimits: structuredClone(MINING_LIMIT_DEFAULTS),
@@ -617,6 +620,14 @@ export const MINECRAFT_RHYTHM_CONFIG_GROUP: ConfigGroup = {
       'worlds.minecraft.simpleVoiceChat.transcriptionEndpoint': {type:'string',title:'附近语音识别接口',description:'可选，接收 multipart WAV 并返回 JSON text 的识别地址。只对启用它的服务器转写附近玩家语音。'},
       'worlds.minecraft.simpleVoiceChat.publicChatArtifactUrl': {type:'string',title:'公屏配音服务',description:'可选，已发送的公屏文字从该服务取得同一份 WAV，通过原生 SVC 发给附近玩家。'},
       'worlds.minecraft.simpleVoiceChat.officialJar': {type:'string',title:'官方 SVC jar',description:'用于 48kHz 20ms VOIP Concentus 编解码的官方 Simple Voice Chat jar 路径。不是 TTS 凭据。'},
+      'worlds.minecraft.simpleVoiceChat.asr.mode': { type: 'string', enum: ['auto', 'managed', 'external', 'off'], title: 'SVC ASR 模式', description: 'auto：优先复用本机已运行 ASR，否则拉起受管本地进程；managed：由 MC 核心拉起与托管；external：仅连外部接口；off：关闭附近语音转写。' },
+      'worlds.minecraft.simpleVoiceChat.asr.executable': { type: 'string', title: 'ASR 可执行文件', description: '可选，whisper-server.exe 路径；配置了可执行文件与模型后，开启 SVC 即自动启动或托管 ASR。' },
+      'worlds.minecraft.simpleVoiceChat.asr.model': { type: 'string', title: 'ASR 模型文件', description: '可选，Whisper GGML/GGUF 模型文件路径。' },
+      'worlds.minecraft.simpleVoiceChat.asr.host': { type: 'string', title: 'ASR 监听地址', description: '受管本地 ASR 监听主机（仅允许回环地址），默认 127.0.0.1。' },
+      'worlds.minecraft.simpleVoiceChat.asr.port': { type: 'integer', minimum: 1, maximum: 65535, title: 'ASR 端口', description: '受管本地 ASR 监听端口，默认继承本机 transcriptionEndpoint 端口或 8790。' },
+      'worlds.minecraft.simpleVoiceChat.asr.language': { type: 'string', title: 'ASR 语言', description: '传给 whisper-server 的语言参数，默认 zh。' },
+      'worlds.minecraft.simpleVoiceChat.asr.threads': { type: 'integer', minimum: 1, maximum: 128, title: 'ASR 线程数', description: '传给 whisper-server 的 -t 线程数，默认 8。' },
+      'worlds.minecraft.simpleVoiceChat.asr.convert': { type: 'boolean', title: 'ASR ffmpeg 转码', description: '是否给 whisper-server 传递 --convert；SVC 听力输入已自带 16kHz mono PCM16 WAV，默认关闭。' },
       'worlds.minecraft.proximityVoice.audioProducerUrl': {type:'string',title:'演出音频服务',description:'显式配置的音频产物服务地址。音色与 TTS 由演出扩展维护。'},
       'worlds.minecraft.proximityVoice.speechSource': {type:'string',enum:['artifact','server'],title:'游戏语音生成',description:'artifact 使用音频产物服务；server 由游戏服务器合成，仅限游戏附近语音。'},
       'worlds.minecraft.proximityVoice.outputMode': {type:'string',enum:['game-only','live-and-game'],title:'游戏语音输出',description:'game-only 仅游戏；live-and-game 同一音频也进入直播队列。观众解说始终不转发游戏。','x-hot':true},
