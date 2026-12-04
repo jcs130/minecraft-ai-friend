@@ -84,7 +84,7 @@ type RayScanResult =
   | { clear: false; reason: 'unloaded' }
   | { clear: false; reason: 'blocked'; cell: Point; name: string };
 
-function scanObservationRay(bot:any,from:Point,to:Point):RayScanResult|null {
+function scanObservationRay(bot:any,from:Point,to:Point,interaction=false,ignoredTarget?:Point):RayScanResult|null {
   bot=observationSources.get(bot)??bot;
   if(!finite(from)||!finite(to)||typeof bot?.blockAt!=='function')return null;
   const a=[from.x,from.y,from.z],d=[to.x-from.x,to.y-from.y,to.z-from.z];
@@ -96,7 +96,8 @@ function scanObservationRay(bot:any,from:Point,to:Point):RayScanResult|null {
     for(let dy=-1;dy<=1;dy++){
       const p=[at[0]!,at[1]!+dy,at[2]!],key=p.join(',');if(tested.has(key))continue;tested.add(key);
       const block=bot.blockAt(new Vec3(p[0]!,p[1]!,p[2]!),false);if(!block)return {clear:false,reason:'unloaded'};
-      if(transparent(String(block.name)))continue;
+      if(ignoredTarget&&p[0]===ignoredTarget.x&&p[1]===ignoredTarget.y&&p[2]===ignoredTarget.z)continue;
+      if(interaction?['air','cave_air','void_air','water','lava'].includes(block.name):transparent(String(block.name)))continue;
       const shapes=Array.isArray(block.shapes)?block.shapes:[[0,0,0,1,1,1]];
       if(shapes.some((s:number[])=>intersects(a,d,s,p)))return {clear:false,reason:'blocked',cell:{x:p[0]!,y:p[1]!,z:p[2]!},name:String(block.name)};
     }
@@ -182,8 +183,25 @@ export function observedBlock(bot:any,position:Point):boolean {
   return points.some(p=>clearObservationRay(bot,eye,p));
 }
 
+/** A block can be seen through glass without being reachable by a click. */
+export function interactionBlockVisible(bot:Bot,position:Point,eyeOverride?:Point):boolean {
+  bot=observationSources.get(bot)??bot;
+  const eye=eyeOverride??(bot&&playerEye(bot));
+  if(!eye||!finite(position)||typeof bot.blockAt!=='function')return false;
+  const cell={x:Math.floor(position.x),y:Math.floor(position.y),z:Math.floor(position.z)};
+  const target=bot.blockAt(new Vec3(cell.x,cell.y,cell.z),false);
+  if(!target)return false;
+  const shapes=target.shapes?.length?target.shapes:[[0,0,0,1,1,1]];
+  return shapes.some(([x1,y1,z1,x2,y2,z2])=>{
+    const x=cell.x+(x1!+x2!)/2,y=cell.y+(y1!+y2!)/2,z=cell.z+(z1!+z2!)/2;
+    const points=[{x,y,z},{x:cell.x+x1!,y,z},{x:cell.x+x2!,y,z},{x,y:cell.y+y1!,z},
+      {x,y:cell.y+y2!,z},{x,y,z:cell.z+z1!},{x,y,z:cell.z+z2!}];
+    return points.some(p=>scanObservationRay(bot,eye,p,true,cell)?.clear===true);
+  });
+}
+
 /** Identify the first solid occluding block between the player's eye and a target cell center. */
-export function firstBlockingBlock(bot:any,position:Point):{cell:Point;name:string}|null {
+export function firstBlockingBlock(bot:any,position:Point,interaction=false):{cell:Point;name:string}|null {
   bot=observationSources.get(bot)??bot;
   const eye=bot && playerEye(bot);
   if(!eye||!finite(position)||typeof bot.blockAt!=='function')return null;
@@ -193,7 +211,7 @@ export function firstBlockingBlock(bot:any,position:Point):{cell:Point;name:stri
   if(Math.floor(eye.x)===cell.x&&Math.floor(eye.y)===cell.y&&Math.floor(eye.z)===cell.z)return null;
   const enclosing=opaqueEyeVoxel(bot);
   if(enclosing)return enclosing;
-  const res=scanObservationRay(bot,eye,center);
+  const res=scanObservationRay(bot,eye,center,interaction);
   if(!res||res.clear||res.reason!=='blocked')return null;
   if(res.cell.x===cell.x&&res.cell.y===cell.y&&res.cell.z===cell.z)return null;
   // The collision scan's vertical collar can encounter a protruding shape

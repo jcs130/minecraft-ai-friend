@@ -20,7 +20,7 @@ import {
   type SkillContext,
 } from './skill-context.ts';
 import { zhName } from './names.ts';
-import { gotoGoal, GoalWithinBlockReach, reachCell, walkOnlyPath } from './travel.ts';
+import { gotoGoal, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
 import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
 import { invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -29,8 +29,8 @@ import { contentsText, type PlaceCall, zhErrorText } from './receipt.ts';
 import { FALLBACK_DEFAULTS, isSpawnAnchorBlock } from './policy.ts';
 import { type PositionXYZ } from './blueprint.ts';
 import { assessScaffoldMaterials, isStableScaffoldMaterial } from './scaffold-material.ts';
-import { isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
-import { observedBlock } from './perception-sight.ts';
+import { captureTemporaryScaffoldScope, isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
+import { interactionBlockVisible } from './perception-sight.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { flightState } from './flight.ts';
 import { equipHandConfirmed } from './equipment.ts';
@@ -46,15 +46,18 @@ type PlacementClient = {
 };
 const observedPlacementClients = new WeakSet<PlacementClient>();
 const placementDispatch = new AsyncLocalStorage<{
-  client: PlacementClient; ref: Cell; direction: number; onSent: () => void; active: boolean;
+  client: PlacementClient; ref: Cell; direction: number; onSent?: () => void; beforeSend?: () => void; active: boolean;
 }>();
 
 /** Correlate only the native packet for this call, including across Mineflayer's awaited look. */
 async function placeWithDispatch(bot: Bot, ref: Parameters<Bot['placeBlock']>[0],
-  face: BlockFace, onSent?: () => void): Promise<void> {
+  face: BlockFace, onSent?: () => void, beforeSend?: () => void): Promise<void> {
   const client = bot._client as unknown as PlacementClient | undefined;
   const vector = new Vec3(...BLOCK_FACES[face]);
-  if (!onSent || !client?.write) return bot.placeBlock(ref, vector);
+  if ((!onSent && !beforeSend) || !client?.write) {
+    beforeSend?.();
+    return bot.placeBlock(ref, vector);
+  }
   if (!observedPlacementClients.has(client)) {
     const original = client.write;
     client.write = function (name, packet) {
@@ -63,13 +66,14 @@ async function placeWithDispatch(bot: Bot, ref: Parameters<Bot['placeBlock']>[0]
       const matches = name === 'block_place' && owner?.active && owner.client === client
         && client.serializer?.writable !== false && packet?.hand !== 1 && packet?.direction === owner.direction
         && at?.x === owner.ref.x && at?.y === owner.ref.y && at?.z === owner.ref.z;
+      if (matches) owner.beforeSend?.();
       const result = original.call(this, name, packet);
-      if (matches) owner.onSent();
+      if (matches) owner.onSent?.();
       return result;
     };
     observedPlacementClients.add(client);
   }
-  const owner = { client, ref: ref.position, direction: FACE_NAMES.indexOf(face), onSent, active: true };
+  const owner = { client, ref: ref.position, direction: FACE_NAMES.indexOf(face), onSent, beforeSend, active: true };
   try {
     await placementDispatch.run(owner, () => bot.placeBlock(ref, vector));
   } finally {
@@ -208,8 +212,9 @@ export async function placeIntoCell(
   onDeferred?: (error: PlacementRetryDeferred) => void,
   onSent?: () => void,
   targetState?: string,
+  beforeSend?: () => void,
 ): Promise<BlockFace | null> {
-  const outcome = await tryPlaceIntoCell(bot, cell, material, ctx, face, onSent, targetState);
+  const outcome = await tryPlaceIntoCell(bot, cell, material, ctx, face, onSent, targetState, beforeSend);
   if (outcome.kind === 'deferred') onDeferred?.(outcome.error);
   return outcome.kind === 'placed' ? outcome.face : null;
 }
@@ -219,7 +224,7 @@ type CellPlacement = { kind: 'placed'; face: BlockFace } | { kind: 'no-reference
 
 async function tryPlaceIntoCell(
   bot: Bot, cell: Cell, material: string, ctx: SkillContext, face?: BlockFace, onSent?: () => void,
-  targetState?: string,
+  targetState?: string, beforeSend?: () => void,
 ): Promise<CellPlacement> {
   const became = (): boolean => {
     const b = blockAtCell(bot, cell);
@@ -241,7 +246,7 @@ async function tryPlaceIntoCell(
       const ref = usableReference(bot, cell, f);
       if (!ref) continue;
       try {
-        await withPlacementStyle(guidance, () => placeWithDispatch(bot, ref, f, onSent));
+        await withPlacementStyle(guidance, () => placeWithDispatch(bot, ref, f, onSent, beforeSend));
         attempted = true;
       } catch (error) {
         if (error instanceof Aborted) throw error;
@@ -1071,6 +1076,7 @@ export async function placeBlockNearby(
 ): Promise<{ x: number; y: number; z: number; name: string; block: NonNullable<ReturnType<Bot['blockAt']>> }> {
   const item = bot.inventory.items().find((i) => i.name === block || i.name.endsWith(`_${block}`));
   if (!item) throw new SkillBlocked(`包里没有${zhName(block)}`);
+  const stillInScope = captureTemporaryScaffoldScope(bot);
   await equipHandConfirmed(bot, item, () => checkAbort(ctx));
   const me = bot.entity.position.floored();
   let tried = 0;
@@ -1105,8 +1111,15 @@ export async function placeBlockNearby(
       }
       tried++;
       try {
-        await bot.placeBlock(below, new Vec3(0, 1, 0));
+        await placeWithDispatch(bot, below, 'up', undefined, () => {
+          checkAbort(ctx);
+          if (!stillInScope()) throw new SkillBlocked('放置工作站前连接或世界已变化');
+          if (!isGroundedStationSupport(bot, bot.blockAt(spot.offset(0, -1, 0)), ctx)) {
+            throw new SkillBlocked('放置工作站前支撑已变化，请选稳定的永久实心地面');
+          }
+        });
       } catch (err) {
+        if (err instanceof Aborted || !stillInScope()) throw err;
         lastError = zhErrorText((err as Error).message);
         continue;
       }
@@ -1243,7 +1256,7 @@ export async function ensureStation(
   // Bound planning work; unknown/partial results retain the original fallback.
   const canInteractNow = (c: { x: number; y: number; z: number }): boolean =>
     bot.entity.position.distanceTo(new Vec3(c.x + 0.5, c.y + 0.5, c.z + 0.5)) <= PLACE_REACH
-    && observedBlock(bot, c);
+    && interactionBlockVisible(bot, c);
   let walking: (typeof candidates)[number] | undefined;
   if (!carried && ctx.probeRoutes && !candidates.some(canInteractNow)) {
     const deadline = performance.now() + 1000;
@@ -1251,7 +1264,7 @@ export async function ensureStation(
       checkAbort(ctx);
       if (performance.now() >= deadline) break;
       const probe = ctx.probeRoutes(candidate,
-        new GoalWithinBlockReach(candidate.x, candidate.y, candidate.z, PLACE_REACH), ['walk'])
+        new GoalVisibleBlockReach(bot, candidate, PLACE_REACH), ['walk'])
         ?.find(p => p.profile === 'walk');
       if (probe?.status === 'complete' && probe.breaks === 0 && probe.place === 0) {
         walking = candidate;

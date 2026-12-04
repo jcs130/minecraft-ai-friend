@@ -76,8 +76,13 @@ export function storageOpenBackoff(bot: Bot, cell: Cell, now = Date.now()): stri
 }
 
 /** Uses the installed Mineflayer window extensions and owns the wait itself. */
-export async function openStorageWindow(bot: Bot, block: Block, ctx: ActionContext): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
-  return openScopedStorageWindow(bot, ctx, () => bot.activateBlock(block), window =>
+export async function openStorageWindow(
+  bot: Bot, block: Block, ctx: ActionContext, assertReachable?: () => void,
+): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  return openScopedStorageWindow(bot, ctx, () => {
+    assertReachable?.();
+    return bot.activateBlock(block);
+  }, window =>
     /^minecraft:(generic|chest|dispenser|ender_chest|shulker_box|hopper|container|dropper|trapped_chest|barrel|[a-z_]+_shulker_box)/.test(String(window.type)),
     failedKey(bot, block.position));
 }

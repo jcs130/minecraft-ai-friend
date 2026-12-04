@@ -295,8 +295,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
   const verticalAccess = ['ladder', 'scaffolding'].includes(call.material.replace(/^minecraft:/u, ''));
-  const requiresGroundSupport = !options?.inBlueprint && !call.temporary && isGroundedFacilityBlock(call.material);
-  const permitsJumpPlacement = !verticalAccess && !requiresGroundSupport && (!guidance || (guidance.lookYaw === undefined
+  const permitsJumpPlacement = !verticalAccess && (!guidance || (guidance.lookYaw === undefined
     && guidance.preferredFaces?.includes('up') === true));
   const cells = spots.map((s) => s.cell);
   const shape = 'on' in call ? undefined : call.shape;
@@ -308,6 +307,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   const spanText = one ? cellText(cells[0])
     : shape ? `${SHAPE_ZH[shape]}那 ${cells.length} 格` : `这 ${cells.length} 格`;
   const label = zhName(call.material);
+  const stationSupportFailure = (cell: Cell): string | null => {
+    const below = blockAtCell(bot, { x: cell.x, y: cell.y - 1, z: cell.z });
+    if (isGroundedStationSupport(bot, below, ctx)) return null;
+    const support = below?.boundingBox === 'block' ? `临时垫脚 ${zhName(below.name)}`
+      : below ? zhName(below.name) : '未加载区块';
+    return `${cellText(cell)} 下方是${support}，不能把${label}悬空或放到临时支撑上；请先选稳定的永久实心地面`;
+  };
   // BoatItem 由服务端沿玩家视线处理 use_item，不响应普通方块的 use_item_on。
   // 此处指向 useBoat，不代为放置。
   if (isBoat(call.material)) {
@@ -406,21 +412,21 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (!(await ensureHolding(bot, call.material))) {
       halt = `${label}用完了`; haltCode = 'resource-unavailable'; break;
     }
+    const requiresGroundSupport = !options?.inBlueprint && isGroundedFacilityBlock(bot.heldItem?.name ?? item.name);
     const me = bot.entity.position;
     let feet = feetOf(bot);
     // 边界:贴得住的那些格才放得上。指名了面就只认那一面的参照方块,没指名就看六个面里有没有实心的;
-    // 非蓝图落地工作站/箱子未指名面时，必须正下方有非临时实心支撑面，不挂侧面悬空也不借临时垫脚。
+    // 非蓝图落地工作站/箱子都需要稳定支撑，即使指定了点击面。
     const groundUnsupported = new Map<string, string>();
     const frontier = [...remaining.values()]
       .filter((s) => {
-        if (requiresGroundSupport && s.face === null) {
-          const below = blockAtCell(bot, { x: s.cell.x, y: s.cell.y - 1, z: s.cell.z });
-          if (!isGroundedStationSupport(bot, below, ctx)) {
-            groundUnsupported.set(cellKeyOf(s.cell),
-              `${cellText(s.cell)} 下方是${below ? (below.boundingBox === 'block' ? `临时垫脚 ${zhName(below.name)}` : zhName(below.name)) : '未加载区块'}，不能把${label}悬空或放到临时支撑上；请先选稳定的永久实心地面`);
+        if (requiresGroundSupport) {
+          const reason = stationSupportFailure(s.cell);
+          if (reason) {
+            groundUnsupported.set(cellKeyOf(s.cell), reason);
             return false;
           }
-          return true;
+          if (s.face === null) return true;
         }
         return guidance?.preferredFaces
           ? orderedPlacementFaces(guidance, s.face ?? undefined).some(face => refAt(bot, refCellOf(s.cell, face)))
@@ -484,7 +490,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       }
       if (occupiedByMe(bot, c)) {
         if (c.y === feet.y + 1) { headOnly++; continue; }
-        if (permitsJumpPlacement && (s.face === null || s.face === 'up')) {
+        if (permitsJumpPlacement && !requiresGroundSupport && (s.face === null || s.face === 'up')) {
           // 挪不开的脚下格才跳起来垫;贴的永远是脚下那一块的上面,指名了别的面时这条路不适用
           if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
           const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);
@@ -555,7 +561,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       try {
         deferredPlacements.delete(key);
         landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? (requiresGroundSupport ? 'up' : undefined),
-          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key), call.state);
+          error => deferredPlacements.set(key, error.message), () => sentPlacements.add(key), call.state,
+          options?.inBlueprint ? undefined : () => {
+            checkAbort(ctx);
+            if (!stillInScope()) throw new SkillBlocked('放置前世界或连接已变化');
+            if (isGroundedFacilityBlock(bot.heldItem?.name ?? item.name)) {
+              const reason = stationSupportFailure(c);
+              if (reason) throw new SkillBlocked(reason);
+            }
+          });
         const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
         if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
       } finally {

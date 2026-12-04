@@ -196,7 +196,6 @@ export async function skillCraft(
     const station = await ensureStation(bot, CRAFTING_STATION, ctx);
     made.push(station.note);
     table = station.block;
-    assertBlockVisibleForInteraction(bot, table.position, '使用工作台');
   }
 
   // 产量一律按库存净增算:服务端给了什么就报什么,不照配方表复述。
@@ -228,7 +227,10 @@ export async function skillCraft(
       checkAbort(ctx);
       const beforeOne = targetId === null ? null : invCountById(bot, targetId);
       try {
-        await withShowPacer(bot, show, () => bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined));
+        await withShowPacer(bot, show, () => {
+          if (table) assertBlockVisibleForInteraction(bot, table.position, '使用工作台');
+          return bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined);
+        });
       } catch (err) {
         if (err instanceof Aborted) throw err;
         const emptyGrid = !!call.grid && err instanceof CraftResultSlotTimeout;

@@ -5,6 +5,7 @@ import { Vec3 } from 'vec3';
 import type { Bot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { assertBlockVisibleForInteraction, canObserveCellFromFeet, reachCell } from '../core/travel.ts';
+import { observedBlock } from '../core/perception-sight.ts';
 import { skillTakeAt } from '../core/skills-container.ts';
 import { skillBuild } from '../core/skills-build.ts';
 import { CRAFTING_STATION, ensureStation, placeBlockNearby } from '../core/placement.ts';
@@ -26,19 +27,19 @@ function makeBlock(name: string, pos: Vec3): Block {
 }
 
 describe('container occlusion & station support & player observation debounce', () => {
-  it('blocks opening or reaching an occluded furnace behind dirt instead of opening through walls', async () => {
+  it.each(['dirt', 'glass'])('blocks opening a furnace behind %s and reuses it after approaching an exposed face', async (obstacle) => {
     const cells = new Map<string, Block>();
     const set = (x: number, y: number, z: number, name: string) => {
       const p = new Vec3(x, y, z);
       cells.set(p.toString(), makeBlock(name, p));
     };
-    // Bot stands at (-683, 60, 430) with solid dirt roof at y=62 blocking the furnace at (-683, 63, 430)
+    // The roof blocks interaction even when its material is optically transparent.
     set(-683, 63, 430, 'furnace');
-    set(-683, 62, 430, 'dirt');
-    set(-684, 62, 430, 'dirt');
-    set(-682, 62, 430, 'dirt');
-    set(-683, 62, 429, 'dirt');
-    set(-683, 62, 431, 'dirt');
+    set(-683, 62, 430, obstacle);
+    set(-684, 62, 430, obstacle);
+    set(-682, 62, 430, obstacle);
+    set(-683, 62, 429, obstacle);
+    set(-683, 62, 431, obstacle);
     const openFurnace = vi.fn();
     const goto = vi.fn(async () => undefined);
     const bot = Object.assign(new EventEmitter(), {
@@ -56,6 +57,7 @@ describe('container occlusion & station support & player observation debounce', 
     }) as unknown as Bot;
     const ctx = { aborted: () => false } as never;
 
+    expect(observedBlock(bot, { x: -683, y: 63, z: 430 })).toBe(obstacle === 'glass');
     expect(() => assertBlockVisibleForInteraction(bot, { x: -683, y: 63, z: 430 }, '打开熔炉')).toThrow(/挡住视线/);
     try {
       await skillTakeAt(bot, { skill: 'take', at: [-683, 63, 430], item: 'copper_ingot', count: 1 }, ctx);
@@ -90,7 +92,8 @@ describe('container occlusion & station support & player observation debounce', 
     const furnaceItem = { name: 'furnace', count: 1, type: registry.itemsByName.furnace.id };
     const chestItem = { name: 'chest', count: 1, type: registry.itemsByName.chest.id };
     const stock = [furnaceItem, chestItem];
-    const placeBlock = vi.fn();
+    const placeBlock = vi.fn<(ref: Block, face: Vec3) => Promise<void>>();
+    const writePlacement = vi.fn();
     const bot = Object.assign(events, {
       registry,
       version: '1.21.1',
@@ -106,6 +109,7 @@ describe('container occlusion & station support & player observation debounce', 
       world: { raycast: () => null },
       equip: vi.fn(async (item: any) => { bot.heldItem = item; }),
       placeBlock,
+      _client: { write: writePlacement },
       setControlState: vi.fn(),
       pathfinder: { goal: null, goto: vi.fn(async () => undefined), setGoal() {}, isMoving: () => false },
     }) as unknown as Bot;
@@ -128,10 +132,33 @@ describe('container occlusion & station support & player observation debounce', 
     set(0, 64, 0, 'stone');
     await expect(skillBuild(bot, { skill: 'build', material: 'chest', anchors: [[-2, 65, 0]] }, ctx))
       .rejects.toThrow(/不能把.*悬空或放到临时支撑上/);
+    await expect(skillBuild(bot, { skill: 'build', material: 'chest', on: [{ at: [-1, 65, 0], face: 'west' }] }, ctx))
+      .rejects.toThrow(/不能把.*悬空或放到临时支撑上/);
     // Also refuse chest over the recorded temporary scaffold at (1, 64, 0)
     await expect(skillBuild(bot, { skill: 'build', material: 'chest', anchors: [[1, 65, 0]] }, ctx))
       .rejects.toThrow(/不能把.*悬空或放到临时支撑上/);
+    await expect(skillBuild(bot, { skill: 'build', material: 'chest', temporary: true, on: [{ at: [1, 64, 0], face: 'up' }] }, ctx))
+      .rejects.toThrow(/不能把.*悬空或放到临时支撑上/);
     expect(placeBlock).not.toHaveBeenCalled();
+
+    set(-2, 64, 0, 'stone');
+    placeBlock.mockImplementationOnce(async (ref) => {
+      await Promise.resolve(); // Mineflayer adjusts its look before writing the packet.
+      set(-2, 64, 0, 'air');
+      (bot._client as any).write('block_place', { location: ref.position, direction: 1 });
+    });
+    await expect(skillBuild(bot, { skill: 'build', material: 'chest', on: [{ at: [-2, 64, 0], face: 'up' }] }, ctx))
+      .rejects.toThrow(/不能把.*悬空或放到临时支撑上/);
+    expect(writePlacement).not.toHaveBeenCalled();
+
+    set(-2, 64, 0, 'stone');
+    placeBlock.mockImplementationOnce(async (ref) => {
+      (bot._client as any).write('block_place', { location: ref.position, direction: 1 });
+      set(-2, 65, 0, 'chest');
+    });
+    await expect(skillBuild(bot, { skill: 'build', material: 'chest', on: [{ at: [-2, 64, 0], face: 'up' }] }, ctx))
+      .resolves.toContain('放下了箱子');
+    expect(writePlacement).toHaveBeenCalledTimes(1);
 
     // Cleanup keeps the temporary dirt if a furnace is placed on top of it and explains why explicitly
     set(1, 65, 0, 'furnace');
