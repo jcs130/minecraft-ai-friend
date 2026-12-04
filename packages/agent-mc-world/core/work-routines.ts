@@ -2,12 +2,18 @@
 import { createHash } from 'node:crypto';
 import { Ajv } from 'ajv';
 import { METHOD_LIMITS, type MethodRequest } from './method-runner.ts';
-import { MOVEMENT_ROUTINES } from './movement-routines.ts';
+import { MOVEMENT_ROUTINES, ROUTINE_CATEGORIES, type RoutineCategory } from './movement-routines.ts';
+import { FEED_ITEMS, TAME_ITEMS } from './animal-state.ts';
 
+export { ROUTINE_CATEGORIES, type RoutineCategory };
 export const WORK_ROUTINE_VERSION = 1;
 export const WORK_ROUTINE_SCHEMA = {
   type: 'object', additionalProperties: false,
-  properties: { op: { type: 'string', enum: ['list', 'read', 'run'] }, id: { type: 'string' } }, required: ['op'],
+  properties: {
+    op: { type: 'string', enum: ['list', 'read', 'run'] },
+    id: { type: 'string' },
+    category: { type: 'string', enum: [...ROUTINE_CATEGORIES], description: '仅 op:"list" 可按场景分类筛选，减少返回目录长度。' },
+  }, required: ['op'],
 };
 const cellSchema = { type: 'array', items: { type: 'integer', minimum: -30_000_000, maximum: 30_000_000 },
   minItems: 3, maxItems: 3 };
@@ -162,11 +168,11 @@ return finish(null, []);
 }
 
 interface WorkRoutine {
-  id: string; title: string; description: string; conditions: string[];
+  id: string; categories: readonly RoutineCategory[]; title: string; description: string; conditions: string[];
   parameters: Record<string, unknown>; code: string;
 }
 const ROUTINES: WorkRoutine[] = [
-  { id: 'craft_to_stock', title: '按目标数量连续合成',
+  { id: 'craft_to_stock', categories: ['work'], title: '按目标数量连续合成',
     description: '从当前库存和版本配方推导中间材料，依次制作并核对净增量。count 是目标持有量。',
     conditions: ['缺原料先返回清单；不采集、不凭空补足，不自动重试失败的配方'],
     parameters: {type:'object',additionalProperties:false,properties:{...shared,
@@ -193,27 +199,27 @@ for (const step of plan.steps) {
 const met = (counts(state)[target] || 0) >= amount;
 return finish(met ? null : 'quantity_unconfirmed', met ? [] : [target]);
 ` },
-  { id: 'farm_harvest', title: '收割补种',
+  { id: 'farm_harvest', categories: ['work'], title: '收割补种',
     description: '逐格检查指定田地，只收成熟作物并补种；返回方块状态、库存净变化和未完成坐标。',
     conditions: ['原版四种耕地作物；at/cells 指植株格，不是土格', '预留种子；只用已存在的步行通路',
       '未成熟保留；未知、目标变化、缺料、保护、战斗或失败时停止，不自行重试'], parameters: cropSchema, code: harvestSource(true) },
-  { id: 'gather_logs', title: '定点采木',
+  { id: 'gather_logs', categories: ['work'], title: '定点采木',
     description: '只采指定自然原木格，不扩展到附近建筑或整片树林；报告实际入包结果。',
     conditions: ['调用者须确认是可采自然林木；未登记建筑的原木不能仅凭材质自动辨认',
       '只用已有步行通路，够不到的树冠停止；不自动挖路、搭高或补树', '每次最多8格，未加载或不可见不作为可采事实'],
     parameters: logSchema, code: harvestSource(false) },
-  { id: 'deposit_surplus', title: '余料入仓',
+  { id: 'deposit_surplus', categories: ['work'], title: '余料入仓',
     description: '将明确点名物资超过 count（随身保留量）的部分存到指定箱子；不自动清空整个背包。',
     conditions: ['count 是保留数量，不是本次移动数量；每项最多移动64个，多余仍需核验',
       '仅按精确物品名计数；命名、附魔或有耐久损耗的同名物品要求带 pick 的 stow；其他组件原样保留，不把传输标记当专属装备', '箱满、库存未同步或数量未达标返回部分完成，不丢物也不反复开箱'],
     parameters: storageSchema, code: storageSource(true) },
-  { id: 'restock', title: '按需补给',
+  { id: 'restock', categories: ['work'], title: '按需补给',
     description: '从指定箱子补足明确点名物资，使随身数量达到 count；已有足量时不取。',
     conditions: ['count 是目标随身总量，不是追加数量；每项0–64，最多8种',
       '缺货、背包满或数量未达标即返回；不会自动换箱或重复取物', '模组物品须有正确的原生物品身份，不能把投影 paper 当原生物品名'],
     parameters: storageSchema, code: storageSource(false) },
   ...MOVEMENT_ROUTINES,
-  { id: 'install_ladder_shaft', title: '竖井贴墙铺梯子',
+  { id: 'install_ladder_shaft', categories: ['building', 'travel'], title: '竖井贴墙铺梯子',
     description: '沿指定实心墙面从下到上逐格贴装 ladder，构建可重复攀爬且不破坏建筑的垂直通道。',
     conditions: ['base 为本段最低一格梯子的空气格，wallFace 为所贴实心墙的方向', '每格墙须为完整实心方块；分段施工，缺梯子或贴不住即返回剩余格'],
     parameters: ladderShaftSchema,
@@ -254,7 +260,7 @@ for (let i = 0; i < cells.length; i++) {
 }
 return finish(null, []);
 ` },
-  { id: 'bamboo_scaffold_tower', title: '竹脚手架搭建与底座一键拆除',
+  { id: 'bamboo_scaffold_tower', categories: ['building', 'travel'], title: '竹脚手架搭建与底座一键拆除',
     description: '用 scaffolding 分段搭设竖柱；完工落地后 mode:"teardown" 只尝试拆本连接自建、与其他结构隔离的整柱底座。',
     conditions: ['base 为本段最低脚手架格，须有实心底或已搭的竖柱支撑', '拆除须传整柱实际高度，并核对入包结果'],
     parameters: bambooScaffoldSchema,
@@ -298,8 +304,16 @@ return finish(null, []);
 const ajv = new Ajv({ allErrors: true, strict: true });
 const validators = new Map(ROUTINES.map(routine => [routine.id, ajv.compile(routine.parameters)]));
 
-export function listWorkRoutines() {
-  return ROUTINES.map(({ id, title, description }) => ({ id, title, description, version: WORK_ROUTINE_VERSION }));
+export function listWorkRoutines(category?: unknown) {
+  if (category !== undefined && (typeof category !== 'string' || !(ROUTINE_CATEGORIES as readonly string[]).includes(category))) {
+    throw new Error(`未知工作脚本分类 ${String(category)}；可用分类：${ROUTINE_CATEGORIES.join('、')}`);
+  }
+  const matched = category === undefined
+    ? ROUTINES
+    : ROUTINES.filter(routine => routine.categories.includes(category as RoutineCategory));
+  return matched.map(({ id, categories, title, description }) => ({
+    id, categories: [...categories], title, description, version: WORK_ROUTINE_VERSION,
+  }));
 }
 
 export function readWorkRoutine(id: unknown) {
@@ -314,9 +328,16 @@ export function prepareWorkRoutine(id: unknown, params: unknown): MethodRequest 
   const routine = readWorkRoutine(id);
   const validate = validators.get(routine.id)!;
   if (!validate(params)) throw new Error(`工作脚本 ${routine.id} 参数无效：${ajv.errorsText(validate.errors, { separator: '; ' })}`);
-  const input = params as { items?: Array<{ item: string }> };
+  const input = params as { items?: Array<{ item: string }>; target?: string; item?: string };
   if (input.items && new Set(input.items.map(item => item.item)).size !== input.items.length) {
     throw new Error('items 不可重复列出同一物品名');
+  }
+  if (routine.id === 'tame_pet' || routine.id === 'breed_pair') {
+    const registry = routine.id === 'tame_pet' ? TAME_ITEMS : FEED_ITEMS;
+    const items = input.target && Object.hasOwn(registry, input.target) ? registry[input.target] : [];
+    if (!input.item || !items?.includes(input.item)) {
+      throw new Error(`工作脚本 ${routine.id} 不会对 ${input.target} 使用 ${input.item}；先查询对应动物的可用道具`);
+    }
   }
   return { name: `work:${routine.id}`, code: routine.code, params: structuredClone(params) as Record<string, unknown>,
     durationMs: METHOD_LIMITS.maxDurationMs, routine: { id: routine.id, version: WORK_ROUTINE_VERSION } };

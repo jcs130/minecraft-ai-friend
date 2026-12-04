@@ -45,9 +45,12 @@ it('rejects a server attachment to another entity after an exact ride request an
  const other={...wanted,id:10};Object.assign(h.bot.entities,{9:wanted,10:other});
  Object.assign(h.bot.world,{raycast:()=>null});Object.assign(h.bot.pathfinder,{goto:async()=>{}});
  Object.assign(h.bot,{unequip:async()=>{},lookAt:async()=>{},mount(){(h.bot as any).vehicle=other;}});
+ const packets:string[]=[];
+ Object.assign(h.bot._client,{write(name:string){packets.push(name);}});
  await expect(skillRide(h.bot as unknown as Bot,{skill:'ride',target:'boat',entityId:9,to:[5,64,0]},
-   {aborted:()=>false} as any)).rejects.toThrow(/服务端确认的坐骑不是点名实体/);
+   {aborted:()=>false} as any)).rejects.toThrow(/服务端确认的坐骑不是本次交互实体/);
  expect((h.bot as any).vehicle).toBe(other);
+ expect(packets).not.toContain('vehicle_move');
 });
 it('neutralizes bounded native vehicle inputs on cancellation before another owner can steer',async()=>{
  const h=methodHarness();fixtures.push(h);const inputs:number[][]=[];

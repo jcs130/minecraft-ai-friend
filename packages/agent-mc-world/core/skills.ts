@@ -169,6 +169,8 @@ export type SkillCall = StepBounds & (
       times?: number;
       /** 门、活板门与栅栏门的期望开启状态；已符合时不再点击。 */
       open?: boolean;
+      /** 已驯服宠物（狼/猫/鹦鹉）的目标坐立状态；true 坐下，false 起立跟走。 */
+      sit?: boolean;
       sleep?: true;
       /** 只对告示牌:右键打开编辑框之后把这几行字写上去(\n 分行,最多 4 行) */
       text?: string;
@@ -177,15 +179,27 @@ export type SkillCall = StepBounds & (
       /** 右键落在哪一面;缺省顶面。贴墙的东西(展示框、画)靠它 */
       face?: BlockFace;
     }
-  /** 骑上/驾驭/下坐骑。off 单独一态;target 上坐骑;to 驾着走(可与 target 同给) */
-  | { skill: 'ride'; target?: string; entityId?: number; to?: Anchor; off?: true; recover?: true; allowLand?: true }
+  /** 骑上/驯马/装鞍铠/跳跃/驾驭/下坐骑/收船。 */
+  | {
+      skill: 'ride';
+      target?: string;
+      entityId?: number;
+      to?: Anchor;
+      off?: true;
+      recover?: true;
+      allowLand?: true;
+      tame?: true;
+      equip?: string;
+      jump?: number;
+    }
   /**
-   * 拴绳:拴住一只活物,牵着走到 to,到了松开(keep 就继续牵着)、或系到 tie 那根栅栏上。
+   * 拴绳:拴住一只活物(可指定 entityId),牵着走到 to,到了松开(keep 就继续牵着)、或系到 tie 那根栅栏上。
    * off 单独一态 = 松开现在牵着的那只。
    */
   | {
       skill: 'lead';
       target?: string;
+      entityId?: number;
       to?: Anchor;
       tolerance?: number;
       tie?: Anchor;
@@ -798,6 +812,9 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
   if (c.open !== undefined && (typeof c.open !== 'boolean' || !useAt || times !== 1)) {
     return { error: `${at} use 的 open 要布尔值，并与方块 at 一起给；明确开关状态只执行一次` };
   }
+  if (c.sit !== undefined && (typeof c.sit !== 'boolean' || !target || useAt || item || times !== 1 || c.index !== undefined || c.sleep !== undefined)) {
+    return { error: `${at} use 的 sit 要布尔值(true 坐下 / false 起立)，须与活物 target 同用，不能和 item/at/index/sleep/times 同用` };
+  }
   let index: number | undefined;
   if (c.index !== undefined) {
     if (!target) return { error: `${at} use 的 index 是报价菜单序号,要和 target 一起给` };
@@ -856,6 +873,7 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
       ...(times > 1 ? { times } : {}),
       ...(c.sleep === true ? {sleep:true as const} : {}),
       ...(typeof c.open === 'boolean' ? { open: c.open } : {}),
+      ...(typeof c.sit === 'boolean' ? { sit: c.sit } : {}),
       ...(text !== undefined ? { text } : {}),
       ...(back ? { back: true as const } : {}),
       ...(face ? { face } : {}),
@@ -920,12 +938,28 @@ function parseAttack(c: Record<string, unknown>, at: string): ParseResult {
   return parsed;
 }
 
-/** 骑乘:off / target / to 三个入参的横向规则都在这儿说清,不静默吃字段。 */
+/** 骑乘:off / tame / equip / jump / target / to 规则都在这儿说清,不静默吃字段。 */
 function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
   const recover = c.recover === true;
   if (c.recover !== undefined && !recover) return { error: `${at} ride.recover 只认 true` };
   const allowLand = c.allowLand === true;
   if (c.allowLand !== undefined && !allowLand) return { error: `${at} ride.allowLand 只认 true` };
+  const tame = c.tame === true;
+  if (c.tame !== undefined && !tame) return { error: `${at} ride.tame 只认 true` };
+  let equip: string | undefined;
+  if (c.equip !== undefined && c.equip !== null) {
+    const eq = str(c.equip);
+    if (!eq) {
+      return { error: `${at} ride.equip 要填要装上的物品英文 id（如 saddle / iron_horse_armor / white_carpet）` };
+    }
+    equip = eq;
+  }
+  let jump: number | undefined;
+  if (c.jump !== undefined && c.jump !== null) {
+    const j = intIn(c.jump, 1, 100, 1);
+    if (j === null || !Number.isInteger(c.jump)) return { error: `${at} ride.jump 要 1–100 的整数跳跃蓄力值` };
+    jump = j;
+  }
   const off = c.off === true;
   const target = str(c.target);
   const entityId = c.entityId;
@@ -933,7 +967,7 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     return {error:`${at} ride 的 entityId 须是非负实体ID，并与 target 一起给；不能用于下车`};
   }
   const to = c.to === undefined || c.to === null ? null : anchorOf(c.to, marks);
-  if (recover && (off || to || c.target !== 'boat' || !Number.isSafeInteger(entityId)))
+  if (recover && (off || to || allowLand || tame || equip !== undefined || jump !== undefined || c.target !== 'boat' || !Number.isSafeInteger(entityId)))
     return { error: `${at} 收船用 ride target:boat,entityId:当前空船编号,recover:true；不能同时上船、驾驶或下船，箱船需先处理内容物` };
   if (c.to !== undefined && c.to !== null && !to) {
     return { error: `${at} ride 的 to 要 [x,y,z](${RELATIVE_HINT})${markMissNote(c.to, marks)}` };
@@ -941,8 +975,17 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   if (c.off !== undefined && c.off !== true) {
     return { error: `${at} ride 的 off 只认 true(下坐骑写 {"skill":"ride","off":true})` };
   }
-  if (off && (target || to)) {
-    return { error: `${at} ride 的 off 是下来,不能和 target/to 一起给` };
+  if (off && (target || to || allowLand || tame || equip !== undefined || jump !== undefined)) {
+    return { error: `${at} ride 的 off 是下来,不能和 target/to/tame/equip/jump 一起给` };
+  }
+  if (tame && (!target || to || allowLand || equip !== undefined || jump !== undefined)) {
+    return { error: `${at} ride.tame 要配合 target(horse/donkey/mule/llama) 反复尝试驯服，不能与 to/equip/jump/allowLand 同用` };
+  }
+  if (equip !== undefined && (to || allowLand || jump !== undefined)) {
+    return { error: `${at} ride.equip 用于给坐骑装鞍/马铠/地毯，不能与 to/jump/allowLand 同用` };
+  }
+  if (jump !== undefined && (to || allowLand || target)) {
+    return { error: `${at} ride.jump 用于已骑乘状态下让马/驴/骡/骆驼起跳，只需写 jump(1–100)` };
   }
   if (allowLand && (off || recover || !to)) {
     return { error: `${at} ride.allowLand 仅配合 to 在平坦陆地短距移船时使用，不能与 off/recover 同用` };
@@ -950,8 +993,8 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   if (allowLand && target && !isAnyBoatEntityName(target)) {
     return { error: `${at} ride.allowLand 只用于平坦陆地移船；其他坐骑请省略这个选项` };
   }
-  if (!off && !target && !to) {
-    return { error: `${at} ride 要 target(骑上哪种)或 to(骑着现在的坐骑去哪),下来写 off:true` };
+  if (!off && !target && !to && equip === undefined && jump === undefined) {
+    return { error: `${at} ride 要 target(骑上哪种)、to(驾着去哪)、equip(装鞍铠)、jump(起跳)之一，下来写 off:true` };
   }
   return {
     step: {
@@ -962,6 +1005,9 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
       ...(off ? { off: true as const } : {}),
       ...(recover ? { recover: true as const } : {}),
       ...(allowLand ? { allowLand: true as const } : {}),
+      ...(tame ? { tame: true as const } : {}),
+      ...(equip !== undefined ? { equip } : {}),
+      ...(jump !== undefined ? { jump } : {}),
     },
   };
 }
@@ -972,6 +1018,10 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
  */
 function parseLead(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
   const target = str(c.target);
+  const rawId = c.entityId;
+  if (rawId !== undefined && (typeof rawId !== 'number' || !Number.isSafeInteger(rawId) || rawId < 0 || rawId > 2_147_483_647 || !target || c.off === true)) {
+    return { error: `${at} lead 的 entityId 须是非负整数实体 ID，并与 target 一起给；不能用于松绳` };
+  }
   const to = c.to === undefined || c.to === null ? null : anchorOf(c.to, marks);
   const tie = c.tie === undefined || c.tie === null ? null : anchorOf(c.tie, marks);
   const off = c.off === true;
@@ -1001,6 +1051,7 @@ function parseLead(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     step: {
       skill: 'lead',
       ...(target ? { target } : {}),
+      ...(rawId === undefined ? {} : { entityId: rawId }),
       ...(to ? { to, tolerance: tol } : {}),
       ...(tie ? { tie } : {}),
       ...(c.keep === true ? { keep: true as const } : {}),
@@ -1748,10 +1799,12 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  水坑坐标为[x,y,z]时，对坑底[x,y-1,z]的up面放水；同高土层围住水坑，放水后核验坑格为water且level=0。
                                                  收水用空桶点水源格本身；level>0是流水，点下方耕地不能收上方水。作物格被水覆盖时先收源水，不继续播种。
                                                  倒水走这条,build 的 material 不认水桶
-{"skill":"use","item":"shears","target":"sheep"} 右键活物:剪毛、挤奶、喂食、上鞍。
+{"skill":"use","item":"shears","target":"sheep"} 右键活物:剪毛、挤奶、喂食、繁殖、驯宠物、装箱子/狼铠、捞水生生物、开箱船/运输矿车。
                                                  target 不写 item = 用手上现在拿着的。写 villager/wandering_trader = 看报价菜单(只看不买);
                                                  再带 "index":1,"times":2 = 按菜单 1 号成交 2 次
-                                                 喂鸡用 wheat_seeds，驯狼用 bone、喂狼用肉，驯猫/喂猫用 cod 或 salmon。
+                                                 喂鸡用 wheat_seeds；驯狼用 bone+times（一旦归属本人会自动停手），喂狼用肉、装狼铠用 wolf_armor；驯猫/喂猫用 cod/salmon；驯鹦鹉用种子。已驯服宠物用 sit:true 坐下 / sit:false 起立跟走（不填 item）。
+                                                 水桶对鱼/美西螈/蝌蚪可装入水桶；碗对哞菇可盛汤；箱子(chest)可给驴/骡/羊驼装箱；先下车，再点名箱船或运输/漏斗矿车查看内容。同一批次后接 take from:"open" 或 stow into:"open" 可存取。对铁轨 at 使用 minecart/chest_minecart 等可放矿车并返回 entityId。
+                                                 为繁殖依次给两只不同成年同类动物喂食（各自 entityId）；breed_pair 核对饲料消耗，幼体出生另行观察。
                                                  多只同类可带现场读到的 entityId 精确点一只；ID 只在当前连接有效，失效后重新观察，不会改点别只。
 {"skill":"use","item":"团子","target":"cat","entityId":42}
                                                  使用铁砧改好名的命名牌。item 填背包里命名牌的显示名，entityId 填当前看到的实体编号；现场名称核对后才报告成功。村民同样使用这一写法。
@@ -1777,6 +1830,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'times', kind: 'int', lo: 1, hi: USE_TIMES_MAX, def: 1, doc: '连着右键几次;带 index 时是成交几次' },
       { key: 'sleep', kind: 'flag', doc: '就寝用 sleep:true 和近处可见床的 at；检查实际维度、床与原生入睡事件后等待醒来' },
       { key: 'open', kind: 'flag', doc: '门、活板门、栅栏门的期望状态；true 开、false 关，已符合不点击；与 at 一起给' },
+      { key: 'sit', kind: 'flag', doc: '已驯服宠物(狼/猫/鹦鹉)目标坐立状态；true 坐下、false 起立跟走；与 target 同用且不写 item' },
       { key: 'text', kind: 'string', doc: `写在告示牌上的字,\\n 分行;最多 ${SIGN_LINES} 行、每行 ${SIGN_LINE_CHARS} 字符` },
       { key: 'back', kind: 'flag', doc: '写在牌子背面;缺省正面' },
       { key: 'face', kind: 'enum', values: FACE_NAMES, error: `use 的 face 要是 ${FACE_NAMES.join('/')} 之一`, doc: '右键那一格的哪一面;缺省顶面' },
@@ -1785,20 +1839,24 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name: 'ride',
     doc: `{"skill":"ride","target":"pig","to":[120,64,-30]}
-                                                 骑上坐骑并驾着走。能驾的是猪(要鞍、胡萝卜钓竿)、炽足兽(要鞍、诡异菌钓竿)和船。
-                                                 马/驴/骡可空手上骑、尝试驯服和下车；尚不支持驾驶。坐上去不证明驯服成功。
+                                                 骑上坐骑并驾着走。能驾的是已驯且有鞍的马/驴/骡、有鞍骆驼、有鞍猪(+胡萝卜钓竿)、有鞍炽足兽(+诡异菌钓竿)、船和铁轨上的矿车。
+                                                 野生马/驴/骡/羊驼可写 {"skill":"ride","target":"horse","tame":true} 试骑直到确认驯服；驯服后可 {"skill":"ride","target":"horse","entityId":42,"equip":"saddle"} 给指定坐骑装鞍，再 {"skill":"ride","to":[x,y,z]} 骑行。马铠、地毯按坐骑类型单独装入。
+                                                 马/驴/骡/骆驼起跳用 {"skill":"ride","jump":80}（1–100）。羊驼上背不支持控制方向，牵队请用 lead。
                                                  to 只认水平目的地,到目标 2.5 格内算到;20 秒零推进会停驾并报告位置，受阻不自动下车；核对安全落脚点后可明确 off:true。
 {"skill":"ride","target":"boat"}                 只骑上不走;之后驾驭再来一步 {"skill":"ride","to":[x,y,z]}
                                                  较长水路可比较乘船、游泳、走桥或绕行；已有船先用，没有再核对 craft 材料和工作台，用 use 放船。1.21.1 的 oak_boat 是物品，boat 是实体；target 以当前版本与现场观察为准。
                                                  先选已观察的水路与上岸点，分段驾到岸边再下船；骑着时 goto 不会驾船。船默认只在水面与冰面行驶，遇陆地停在岸边；仅当船已在平地、确需短移时显式写 allowLand:true，仍不能爬 1 格坡。岸边核对安全落点后下船，不用时 recover:true 收船。放船、乘上、驶过水面和安全上岸分别核验。
 {"skill":"ride","off":true}                      从坐骑上下来。骑着的时候寻路器不管坐骑,goto 走不了
 {"skill":"ride","target":"boat","entityId":123,"recover":true} 回收已点名、空置且在3格内可见的普通船；先下船站稳，再击碎。船消失不等于捡到；按物品净增加核验，未入包用pickup。箱船不在此快捷操作内。
-                                                 mc_script routine:{op:"read",id:"boat_trip"} 可读取放船→上船→驾驶→指定岸点下船→收船的同队列脚本。`,
+                                                 mc_script routine:{op:"read",id:"boat_trip"} / "tame_and_saddle_mount" 可读取标准多步例程。`,
     parse: parseRide,
     fields: [
-      { key: 'target', kind: 'string', doc: '骑上哪种(实体英文 id:pig/boat/horse…);已骑着时可省' },
+      { key: 'target', kind: 'string', doc: '骑上哪种(实体英文 id:pig/boat/horse/donkey/mule/camel/minecart…);已骑着时可省' },
       { key: 'entityId', kind: 'int', lo:0,hi:2_147_483_647,def:0,doc:'与target一起指定本连接实体ID；只骑这只，不退回同类最近者' },
-      { key: 'to', kind: 'anchor', error: `ride 的 to 要 [x,y,z](${RELATIVE_HINT})`, doc: '驾着去哪;猪、炽足兽和船能驾，马科暂不支持驾驶' },
+      { key: 'to', kind: 'anchor', error: `ride 的 to 要 [x,y,z](${RELATIVE_HINT})`, doc: '驾着去哪;船/马/驴/骡/骆驼/猪/炽足兽/铁轨矿车可用' },
+      { key: 'tame', kind: 'flag', doc: '仅 true 配合 horse/donkey/mule/llama 使用，反复试骑直到驯服成功' },
+      { key: 'equip', kind: 'string', doc: '打开当前坐骑背包并装入包里的装备物品（如 saddle、diamond_horse_armor、white_carpet）' },
+      { key: 'jump', kind: 'int', lo: 1, hi: 100, def: 80, doc: '已骑在马/驴/骡/骆驼上时触发坐骑跳跃的蓄力值（1–100）' },
       { key: 'off', kind: 'flag', doc: '下坐骑;与 target/to 互斥' },
       { key: 'recover', kind: 'flag', doc: '下船后回收点名空普通船；须 target:boat 和 entityId，与 off/to 互斥' },
       { key: 'allowLand', kind: 'flag', doc: '仅船+to可用；只慢速短移已经在平地上的船，不能从水面开上岸或爬 1 格高台' },
@@ -1807,12 +1865,12 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name: 'lead',
     doc: `{"skill":"lead","target":"cow","to":[-146,71,103],"tolerance":3}
-                                                 **拴绳牵动物**:包里要有拴绳(lead)。走到最近的那只跟前拴上,
-                                                 分段牵着走到 to,到了就松开,它留在那儿。
+                                                 **拴绳牵动物**:包里要有拴绳(lead)。走到那只跟前拴上,
+                                                 分段牵着走到 to,到了就松开,它留在那儿。多只同类可附 entityId 精确点选。
                                                  tolerance = 牵到 to 多少格内算到(缺省 3;绳是软的,拉不到落脚点上)。
                                                  路上它掉队会停下等;绳绷断(超 10 格)当场停下报断在哪儿。
                                                  拴不上的:村民、幼崽以外的敌对生物、别人已经牵着的
-{"skill":"lead","target":"cow","to":[...],"tie":[-145,67,103]}
+{"skill":"lead","target":"cow","entityId":42,"to":[...],"tie":[-145,67,103]}
                                                  牵到了再**系到 tie 那一格的栅栏上**——这样它才真的圈住了,
                                                  松开只是它暂时站那儿
 {"skill":"lead","target":"cow"}                  只拴上不牵走(之后再来一步给 to)
@@ -1821,6 +1879,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     parse: parseLead,
     fields: [
       { key: 'target', kind: 'string', doc: '拴哪种(实体英文 id);已经牵着时可省' },
+      { key: 'entityId', kind: 'int', lo: 0, hi: 2_147_483_647, def: 0, doc: '可选；与 target 一起精确指定本连接实体 ID，避免多只动物时拴错' },
       { key: 'to', kind: 'anchor', error: `lead 的 to 要 [x,y,z](${RELATIVE_HINT})`, doc: '牵去哪' },
       {
         key: 'tolerance', kind: 'int', lo: LEAD_TOL.lo, hi: LEAD_TOL.hi, def: LEAD_TOL.def, unit: '格',

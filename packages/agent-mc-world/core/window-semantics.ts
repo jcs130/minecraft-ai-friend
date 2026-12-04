@@ -1,5 +1,6 @@
 import { minecraftTextComponent } from './text-component.ts';
 import type { SkillCall } from './skills.ts';
+import { isChestBoatEntityName } from './boat-entities.ts';
 
 /** Steps that consume the same open window, including explicitly dependent steps. */
 export function consumesOpenWindow(call: SkillCall | undefined): boolean {
@@ -15,6 +16,21 @@ export function storageWindow(window: {
 } | null | undefined): boolean {
   return !!window && window.inventoryStart > 0 && window.inventoryEnd > window.inventoryStart
     && selectionMenuTitle(window.title) === null;
+}
+
+export function entityStorageKind(name?: string): 'chest' | 'hopper' | undefined {
+  if (name === 'hopper_minecart') return 'hopper';
+  if (name === 'chest_minecart' || isChestBoatEntityName(name)) return 'chest';
+}
+
+export function entityStorageWindow(name: string | undefined, window: {
+  type?: string | number; inventoryStart: number; inventoryEnd: number; title?: unknown;
+} | null | undefined): boolean {
+  if (!window || !storageWindow(window)) return false;
+  const kind = entityStorageKind(name);
+  if (kind === 'hopper') return window.type === 'minecraft:hopper' && window.inventoryStart === 5;
+  return kind === 'chest' && /^(?:minecraft:)?(?:generic_9x3|chest|container)$/.test(String(window.type))
+    && window.inventoryStart === 27;
 }
 
 /** Explicit menu titles identify button GUIs; a chest name alone does not decide writability. */

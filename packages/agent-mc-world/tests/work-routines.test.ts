@@ -46,7 +46,8 @@ describe('reviewed Mineflayer work routines', () => {
   it('discovers source, conditions, schemas and stable source identity without a server or worker', () => {
     expect(listWorkRoutines().map(r => r.id)).toEqual([
       'craft_to_stock', 'farm_harvest', 'gather_logs', 'deposit_surplus', 'restock',
-      'boat_trip', 'navigate_route', 'swim_to', 'flight_route', 'swim_route', 'ride_route', 'portal_route',
+      'boat_trip', 'navigate_route', 'swim_to', 'flight_route', 'swim_route', 'ride_route',
+      'tame_pet', 'breed_pair', 'tame_and_saddle_mount', 'portal_route',
       'install_ladder_shaft', 'bamboo_scaffold_tower',
     ]);
     const read = readWorkRoutine('farm_harvest');

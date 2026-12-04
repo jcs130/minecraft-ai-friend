@@ -192,6 +192,36 @@ describe('bounded route advice while the original goto continues', () => {
     before.decisionStability!.route!.entities=[{id:55,name:'villager',kind:'other',visible:true,position:[4,64,0],health:20,note:null,item:null}];
     expect((await choiceDuring(f=>{f.decisionStability!.route!.entities[0]!.visible=false;},'route',before)).result.status).toBe('stale');
   });
+  it('sends the mount clue and keeps route advice through distance-only movement', async () => {
+    const before = walkingFacts();
+    before.parts = [...before.parts!, { key: 'mountOptions', text: 'horse#55 4格' }];
+    before.options = { schema: 'minecraft-options/v1', options: [], context: {
+      sampledAt: '', backend: 'mineflayer', food: 20, oxygen: null, inWater: false,
+      carriedFood: 0, carriedBoats: 0, nearbyMounts: [{ name: 'horse', entityId: 55, distance: 4 }],
+      mountSupplies: [{ name: 'saddle', count: 1 }], freeSlots: 4, travelling: true, bodyTask: null, bodyRestriction: null,
+    } };
+    before.decisionStability!.route!.entities = [
+      { id: 55, name: 'horse', kind: 'animal', visible: true, position: [4,64,0], health: 20, note: null, item: null },
+    ];
+    const moving = (facts: WorldRequestFacts) => {
+      facts.decisionStability!.position = [2,64,0];
+      facts.options!.context.nearbyMounts = [{ name: 'horse', entityId: 55, distance: 2 }];
+      facts.parts = facts.parts!.map(part => part.key === 'mountOptions' ? { ...part, text: 'horse#55 2格' } : part);
+    };
+    const live = await choiceDuring(moving, 'route', before);
+    expect(live.result.status).toBe('advice');
+    expect(live.request.mock.calls[0]![0].state.observed.facts).toContainEqual({
+      key: 'mountOptions', text: 'horse#55 4格', truncated: false,
+    });
+    const disappeared = await choiceDuring(facts => {
+      moving(facts);
+      facts.options!.context.nearbyMounts = [];
+      facts.options!.context.mountSupplies = [];
+      facts.decisionStability!.route!.entities = [];
+      facts.parts = facts.parts!.filter(part => part.key !== 'mountOptions');
+    }, 'route', before);
+    expect(disappeared.result.status).toBe('stale');
+  });
   it('does not reuse typed fallback advice after an unrendered forced move',async()=>{
     let facts=walkingFacts();facts.decisionStability!.route!.windowOpen=true;
     const owner:any=new FakeHost();owner.decisions={request:vi.fn(async()=>answer)};

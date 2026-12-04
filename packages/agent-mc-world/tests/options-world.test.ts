@@ -21,7 +21,8 @@ describe.each(['1.21.1', '1.20.6'])('live discovery port %s', version => {
       const result = await tool.handler({ intent: 'travel' }, { role: 'test', log: r.host.log });
       const output = JSON.parse(typeof result === 'string' ? result : result.text);
       expect(output.schema).toBe('minecraft-options/v1');
-      expect(output.options.find((o: { id: string }) => o.id === 'core.horse-travel').support).toBe('unsupported');
+      expect(output.options.find((o: { id: string }) => o.id === 'core.horse-travel').support).toBe('supported');
+      expect(output.options.find((o: { id: string }) => o.id === 'core.animal-husbandry').support).toBe('supported');
       expect(r.exec.status()).toEqual(before);
       expect(r.said).toEqual([]);
       r.bot.food = 7;

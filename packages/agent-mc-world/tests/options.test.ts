@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { minecraftOptionsFromSnapshot, extendMinecraftOptions, readMinecraftOptions, renderMinecraftOptionIndex, renderMinecraftTravelOptions } from '../core/options.ts';
+import {
+  minecraftOptionsFromSnapshot, extendMinecraftOptions, readMinecraftOptions, renderMinecraftOptionIndex,
+  renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
+} from '../core/options.ts';
 import { readSkillHelp } from '../core/skills.ts';
 import type { WorldSnapshot } from '../core/terrain.ts';
 import type { MinecraftOption } from '../src/contracts/options.ts';
@@ -106,14 +109,17 @@ describe('outcome-oriented capability discovery', () => {
     expect(s.context.bodyTask).toBe('沿道路到河岸');
   });
 
-  it('surfaces actual boat stock and visible vehicles without inventing a horse driving implementation', () => {
-    const s = minecraftOptionsFromSnapshot(snapshot({ inventory: [{ name: 'oak_boat', count: 1 }], inWater: true, oxygen: 11,
-      entities: [{ name: 'horse', visible: true, distance: 3 }, { name: 'boat', visible: false, distance: 2 }] as WorldSnapshot['entities'] }), foods, state);
+  it('surfaces actual boat stock, mounts, and animal husbandry capabilities cleanly', () => {
+    const s = minecraftOptionsFromSnapshot(snapshot({ inventory: [{ name: 'oak_boat', count: 1 }, { name: 'saddle', count: 1 }], inWater: true, oxygen: 11,
+      entities: [{ name: 'horse', visible: true, distance: 3 }, { name: 'wolf', visible: true, distance: 4 }, { name: 'boat', visible: false, distance: 2 }] as WorldSnapshot['entities'] }), foods, state);
     expect(s.context.carriedBoats).toBe(1);
     const boats = s.options.find(o => o.id === 'core.boat')!;
     expect(boats.evidence.join('')).toContain('horse 3格');
     expect(boats.evidence.join('')).not.toContain('boat 2格');
-    expect(s.options.find(o => o.id === 'core.horse-travel')?.support).toBe('unsupported');
+    expect(s.options.find(o => o.id === 'core.horse-travel')?.support).toBe('supported');
+    const husbandry = s.options.find(o => o.id === 'core.animal-husbandry');
+    expect(husbandry?.support).toBe('supported');
+    expect(husbandry?.evidence.join('')).toContain('wolf#? 4格');
     expect(renderMinecraftOptionIndex(s)).toContain('水路与潜水');
     expect(s.options.find(o => o.id === 'core.swim')?.checks.join('')).toContain('不因碰水自动选上浮');
   });
@@ -121,9 +127,9 @@ describe('outcome-oriented capability discovery', () => {
   it('keeps a food option visible after a long unrelated catalogue and never lets a pack replace core support facts', () => {
     const s = minecraftOptionsFromSnapshot(snapshot(), foods, { ...state, travelling: true, freeSlots: 0 });
     const extras = [...Array.from({ length: 20 }, (_, i) => server(`server.scan${i}`, ['explore'])), server('server.give', ['food', 'inventory']),
-      { ...server('core.horse-travel', ['travel']), support: 'supported' as const }];
+      { ...server('core.horse-travel', ['travel']), support: 'unsupported' as const }];
     const merged = extendMinecraftOptions(s, extras);
-    expect(merged.options.find(o => o.id === 'core.horse-travel')?.support).toBe('unsupported');
+    expect(merged.options.find(o => o.id === 'core.horse-travel')?.support).toBe('supported');
     expect(merged.options.filter(o => o.id === 'server.give')).toHaveLength(1);
     const index = renderMinecraftOptionIndex(merged);
     expect(index).toContain('server.give');
@@ -140,5 +146,94 @@ describe('outcome-oriented capability discovery', () => {
     expect(result.options.some(o => o.id === 'core.horse-travel')).toBe(false);
     expect(() => readMinecraftOptions(s, { intent: 'cast' })).toThrow('intent=');
     expect(() => readMinecraftOptions(s, { intent: 'food', execute: true })).toThrow();
+  });
+
+  it('dynamically loads mount/animal clues only in matching scenes while keeping explicit lookup always available', () => {
+    // Routine mining/travel or carrying ordinary food/crops with NO animals or mounts incurs 0 context overhead
+    const underground = minecraftOptionsFromSnapshot(snapshot({
+      food: 14,
+      inventory: [{ name: 'wheat', count: 8 }, { name: 'cod', count: 3 }, { name: 'iron_pickaxe', count: 1 }],
+      entities: [{ name: 'zombie', visible: true, distance: 8 }] as WorldSnapshot['entities'],
+    }), foods, { ...state, travelling: true });
+    expect(renderMinecraftMountOptions(underground)).toBeNull();
+    expect(renderMinecraftAnimalOptions(underground)).toBeNull();
+    const undergroundIdx = renderMinecraftOptionIndex(underground);
+    expect(undergroundIdx).not.toContain('core.horse-travel');
+    expect(undergroundIdx).not.toContain('core.animal-husbandry');
+
+    // Explicit mc_options intent still surfaces mounts & animals on demand before any entity is seen
+    const explicitTravel = readMinecraftOptions(underground, { intent: 'travel' }) as { options: MinecraftOption[] };
+    expect(explicitTravel.options.some(o => o.id === 'core.horse-travel')).toBe(true);
+    const explicitFood = readMinecraftOptions(underground, { intent: 'food' }) as { options: MinecraftOption[] };
+    expect(explicitFood.options.some(o => o.id === 'core.animal-husbandry')).toBe(true);
+
+    // Visible horse/minecart triggers focused mount clue even when stationary & full hunger, without spamming unrelated walk/explore
+    const horseSeen = minecraftOptionsFromSnapshot(snapshot({
+      food: 20,
+      inventory: [{ name: 'saddle', count: 1 }],
+      entities: [{ entityId: 12, name: 'horse', visible: true, distance: 5 }] as WorldSnapshot['entities'],
+    }), foods, state);
+    const mountNote = renderMinecraftMountOptions(horseSeen)!;
+    expect(mountNote).toContain('horse#12 5格');
+    expect(mountNote).toContain('saddle×1');
+    expect(mountNote.length).toBeLessThanOrEqual(420);
+    const horseIdx = renderMinecraftOptionIndex(horseSeen);
+    expect(horseIdx).toContain('core.horse-travel');
+    expect(horseIdx).toContain('core.animal-husbandry');
+    expect(horseIdx).not.toContain('core.walk-route');
+    expect(horseIdx).not.toContain('core.explore');
+
+    // Dedicated husbandry gear (lead/bone/shears) or visible pet/livestock triggers compact animal clue without unrelated exploration lines
+    const wolfSeen = minecraftOptionsFromSnapshot(snapshot({
+      food: 20,
+      inventory: [{ name: 'bone', count: 4 }],
+      entities: [{ entityId: 88, name: 'wolf', visible: true, distance: 3 }] as WorldSnapshot['entities'],
+    }), foods, state);
+    expect(renderMinecraftMountOptions(wolfSeen)).toBeNull();
+    const animalNote = renderMinecraftAnimalOptions(wolfSeen)!;
+    expect(animalNote).toContain('wolf#88 3格');
+    expect(animalNote).toContain('bone×4');
+    expect(animalNote.length).toBeLessThanOrEqual(420);
+    expect(renderMinecraftOptionIndex(wolfSeen)).toContain('core.animal-husbandry');
+    expect(renderMinecraftOptionIndex(wolfSeen)).not.toContain('core.horse-travel');
+    expect(renderMinecraftOptionIndex(wolfSeen)).not.toContain('core.explore');
+  });
+
+  it('preserves dedicated animal gear at the stack cap and exposes native fishing help', () => {
+    const food = ['bowl', 'carrot', 'cod', 'hay_block', 'salmon', 'wheat', 'wheat_seeds'];
+    const carrying = minecraftOptionsFromSnapshot(snapshot({ inventory: [...food, 'wolf_armor', 'fishing_rod']
+      .map(name => ({ name, count: 1 })) }), foods, { ...state, travelling: true });
+    expect(carrying.context.animalSupplies).toHaveLength(6);
+    expect(renderMinecraftAnimalOptions(carrying)).toContain('wolf_armor×1');
+    expect(renderMinecraftAnimalOptions(carrying)).toContain('fishing_rod×1');
+    expect(renderMinecraftAnimalOptions(carrying)).toContain('"fish"');
+    expect(renderMinecraftMountOptions(carrying)).toBeNull();
+    expect(renderMinecraftOptionIndex(carrying).match(/→core\.animal-husbandry/g)).toHaveLength(1);
+    const ordinaryFood = minecraftOptionsFromSnapshot(snapshot({ inventory: food.map(name => ({ name, count: 1 })) }), foods, state);
+    expect(renderMinecraftAnimalOptions(ordinaryFood)).toBeNull();
+    expect(renderMinecraftOptionIndex(ordinaryFood)).not.toContain('core.animal-husbandry');
+  });
+
+  it('requires current visible entity evidence for trust and bucket interactions', () => {
+    const s = minecraftOptionsFromSnapshot(snapshot({ entities: [
+      { entityId: 21, name: 'ocelot', visible: true, distance: 5 },
+      { entityId: 22, name: 'salmon', visible: false, distance: 2 },
+      { entityId: 23, name: 'tadpole', visible: true, distance: 3 },
+    ] as WorldSnapshot['entities'] }), foods, state);
+    expect(renderMinecraftAnimalOptions(s)).toContain('ocelot#21');
+    expect(renderMinecraftAnimalOptions(s)).toContain('tadpole#23');
+    expect(renderMinecraftAnimalOptions(s)).not.toContain('salmon#22');
+  });
+
+  it('does not treat a visible player with a vanilla entity name as a mount or animal', () => {
+    const s = minecraftOptionsFromSnapshot(snapshot({ entities: [
+      { entityId: 31, name: 'horse', kind: 'player', visible: true, distance: 2 },
+      { entityId: 32, name: 'wolf', kind: 'player', visible: true, distance: 3 },
+      { entityId: 33, name: 'oak_boat', kind: 'player', visible: true, distance: 4 },
+    ] as WorldSnapshot['entities'] }), foods, state);
+    expect(renderMinecraftMountOptions(s)).toBeNull();
+    expect(renderMinecraftAnimalOptions(s)).toBeNull();
+    expect(s.context.nearbyBoats).toEqual([]);
+    expect(s.options.find(option => option.id === 'core.horse-travel')?.evidence.join('')).not.toContain('horse');
   });
 });

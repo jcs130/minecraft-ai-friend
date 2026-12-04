@@ -212,10 +212,11 @@ it('updates, preserves and clears weapon preference through the actual shared ta
   expect(validCombatTactic({...prior,meleeWeapons:['trident','trident']})).toBe(false);
   const abilities=new CombatAbilities();abilities.setTactic(prior);expect(abilities.preferredMeleeWeapons()).toEqual(['trident','iron_axe']);
 });
-it('provides bounded capability and authoring routes without pretending native horse input is driving',()=>{
+it('documents supported ride skills separately from native mount input',()=>{
   expect(methodApiHelp('weapons')).toContain('meleeWeapons');
   expect(methodApiHelp('weapons')).toContain('routines');
-  expect(methodApiHelp('mobility')).toContain('不支持马/驴/骡驾驶');
+  expect(methodApiHelp('mobility')).toContain('ride.to 驾驶');
+  expect(methodApiHelp('mobility')).toContain('羊驼不支持骑手转向');
   expect(methodApiHelp('mobility')).toContain('ride_route');
   expect(methodApiHelp('mount')).toContain('mount(entityId)');
 });

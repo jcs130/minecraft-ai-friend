@@ -5,10 +5,11 @@
  * 右键的结果一律回读世界或背包再报,不按客户端预测说话。
  */
 import { Vec3 } from 'vec3';
-import { bedsWorkHere } from './world-scope.ts';
+import { bedsWorkHere, readWorldIdentity } from './world-scope.ts';
 import { observationView } from './perception-sight.ts';
 import { recoverBoat } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
+import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
 import { WATER_BLOCKS } from './fluid-blocks.ts';
 import type { Bot } from 'mineflayer';
@@ -24,7 +25,8 @@ import { zhDimension, zhEntity, zhName } from './names.ts';
 import { SIGN_RE, contentsText, signLinesText, zhThing } from './receipt.ts';
 import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import {
-  FEED_ITEMS, TAME_ITEMS, TRUST_ITEMS, animalStateNote, entityCustomName, dyeColorOf, isKnownTarget, readHorseTamed, readSaddled, readSheepColor,
+  FEED_ITEMS, TAME_ITEMS, TRUST_ITEMS, animalStateNote, entityCustomName, dyeColorOf, isKnownTarget,
+  readBodyArmor, readHasChest, readHorseTamed, readSaddled, readSheepColor, readSitting, readTamedBy, tamedByMe,
   unknownUseTargetText,
 } from './entity-facts.ts';
 import { HOE_TILLED, SHOVEL_PATH } from './blueprint-registry.ts';
@@ -51,7 +53,8 @@ import { itemMatchesPick } from './item-pick.ts';
 import { itemCustomName } from './item-display.ts';
 import { windowSnapshot } from './viewer-state.ts';
 import { minecraftTextComponent } from './text-component.ts';
-import { consumesOpenWindow, selectionMenuTitle, storageWindow } from './window-semantics.ts';
+import { consumesOpenWindow, entityStorageKind, selectionMenuTitle, storageWindow } from './window-semantics.ts';
+import { openEntityStorageWindow } from './storage-window.ts';
 import { clearHandForBlockInteraction, needsBareHandToInteract, withPreparedInteractionHand } from './hand-interaction.ts';
 import { farmingClickCell, floodedCropSpace } from './farming-target.ts';
 import { cellTarget, type BowShotResult } from './ranged.ts';
@@ -326,8 +329,18 @@ export const TOGGLES: ReadonlyArray<{ re: RegExp; prop: string }> = [
 /** 挤得出奶的(把握:牛/哞菇确定,山羊比较确定) */
 export const MILKABLE = new Set(['cow', 'mooshroom', 'goat']);
 
-/** 上得了鞍的。**没驯服的马驴上不了**,鞍留在包里,读数自己会说(把握:比较确定) */
-export const SADDLEABLE = new Set(['horse', 'donkey', 'mule', 'pig', 'strider', 'camel']);
+/** 上得了鞍的。**没驯服的马驴上不了**,鞍留在包里,读数自己会说 */
+export const SADDLEABLE = new Set([
+  'horse', 'donkey', 'mule', 'pig', 'strider', 'camel', 'skeleton_horse', 'zombie_horse',
+]);
+
+/** 铁轨方块与可放上铁轨的矿车物品 */
+export const RAIL_BLOCKS = new Set(['rail', 'powered_rail', 'detector_rail', 'activator_rail']);
+export const MINECART_ITEMS = new Set([
+  'minecart', 'chest_minecart', 'furnace_minecart', 'hopper_minecart', 'tnt_minecart',
+]);
+const WATER_BUCKET_CATCHABLE = new Set(['cod', 'salmon', 'pufferfish', 'tropical_fish', 'axolotl', 'tadpole']);
+const CHEST_EQUIP_MOBS = new Set(['donkey', 'mule', 'llama', 'trader_llama']);
 
 /**
  * 读一格变成了什么;本来就是那样也算办成(与 build「本来就是火把」同一条)。
@@ -571,6 +584,27 @@ export function useProbeOn(bot: Bot, item: string | null, target: string, entity
   if (item === 'saddle' && SADDLEABLE.has(target)) {
     return probeInv(bot, (n) => n === 'saddle', false, '鞍', '鞍从包里装到它身上');
   }
+  if (item === 'wolf_armor' && target === 'wolf') {
+    return probeInv(bot, (n) => n === 'wolf_armor', false, '狼铠', '狼铠从包里穿到狼身上');
+  }
+  if (item === 'shears' && target === 'wolf') {
+    return probeInv(bot, (n) => n === 'wolf_armor', true, '狼铠', '从狼身上剪下狼铠');
+  }
+  if (item === 'water_bucket' && WATER_BUCKET_CATCHABLE.has(target)) {
+    return probeInv(
+      bot,
+      (n) => n === `${target}_bucket`,
+      true,
+      `${zhEntity(target)}桶`,
+      `用水桶捞起${zhEntity(target)}`,
+    );
+  }
+  if (item === 'bowl' && target === 'mooshroom') {
+    return probeInv(bot, (n) => n === 'mushroom_stew' || n === 'suspicious_stew', true, '蘑菇煲', '从哞菇盛到碗里');
+  }
+  if (item === 'chest' && CHEST_EQUIP_MOBS.has(target)) {
+    return probeInv(bot, (n) => n === 'chest', false, '箱子', '箱子装到它身上');
+  }
   // 染羊:原版只在"颜色真的变了"时才消耗染料,所以读回它现在的颜色是精确判据
   const dye = dyeColorOf(item);
   if (dye !== null && target === 'sheep') {
@@ -603,8 +637,13 @@ export function useNoteOn(bot: Bot, item: string | null, target: string, entity:
 
 /** 指定 ID 失效时不改点另一只同类动物。 */
 export function useEntityOf(bot: Bot, target: string, entityId?: number): NonNullable<Bot['entities'][string]> {
-  const entity = findEntity(bot, target, 32, (candidate) =>
-    candidate.isValid !== false && (entityId === undefined || candidate.id === entityId));
+  const valid = (candidate: NonNullable<Bot['entities'][string]>) =>
+    candidate.isValid !== false && (entityId === undefined || candidate.id === entityId);
+  const entity = target === 'chest_boat'
+    ? Object.values(bot.entities).filter(candidate => candidate?.position && valid(candidate) && isChestBoatEntityName(candidate.name)
+      && candidate.position.distanceTo(bot.entity.position) <= 32)
+      .sort((a, b) => a.position.distanceSquared(bot.entity.position) - b.position.distanceSquared(bot.entity.position))[0]
+    : findEntity(bot, target, 32, valid);
   if (!entity) {
     if (entityId !== undefined) throw new SkillBlocked(`当前连接 32 格内没有 ${target} entityId=${entityId}；未改点其他实体，重新观察`);
     throw new SkillNoop(`附近 32 格内没有${zhEntity(target)}`);
@@ -852,11 +891,80 @@ export function nothingThere(bot: Bot, cell: Cell, name: string, label: string, 
  * 就停在那一次:做成几次是事实,报出来;一次都没做成才是受阻(与 build
  * 「一块都没放上就是受阻」同一条)。
  */
+async function useTameRepeatedly(
+  bot: Bot,
+  call: Extract<SkillCall, { skill: 'use' }>,
+  itemName: string,
+  target: string,
+  ctx: SkillContext,
+): Promise<string> {
+  const entity = useEntityOf(bot, target, call.entityId);
+  const scope = readWorldIdentity(bot);
+  const currentOwner = () => {
+    const now = readWorldIdentity(bot);
+    if (bot.entities[entity.id] !== entity || entity.isValid === false || now.key !== scope.key || now.revision !== scope.revision) {
+      throw new SkillBlocked(`原目标 entityId=${entity.id} 已失效或世界已变更，未换目标继续驯服`);
+    }
+    return readTamedBy(bot, entity);
+  };
+  const owner = currentOwner();
+  if (tamedByMe(bot, entity)) {
+    const state = animalStateNote(bot as never, entity as never);
+    return `${zhEntity(target)} entityId=${entity.id} 已经驯服且归属本人，未再消耗${zhName(itemName)}${state ? `；${state}` : ''}`;
+  }
+  if (owner) throw new SkillBlocked(`${zhEntity(target)} entityId=${entity.id} 已归属其他玩家，未继续投喂`);
+  const times = call.times ?? 1;
+  const beforeSpan = invSnapshot(bot);
+  let done = 0;
+  let stoppedReason = '';
+  for (let i = 0; i < times; i += 1) {
+    const observedOwner = currentOwner();
+    if (tamedByMe(bot, entity)) {
+      stoppedReason = '已确认驯服归属本人，停止继续投喂';
+      break;
+    }
+    if (observedOwner) { stoppedReason = '已归属其他玩家，未继续投喂'; break; }
+    if (invCount(bot, (n) => n === itemName) === 0) {
+      stoppedReason = `${zhName(itemName)}已用完`;
+      break;
+    }
+    try {
+      await useOnce(bot, { ...call, entityId: entity.id, times: 1 }, ctx, entity);
+      done += 1;
+    } catch (err) {
+      if (err instanceof Aborted) throw err;
+      if (currentOwner() && tamedByMe(bot, entity)) { stoppedReason = '已确认驯服归属本人'; break; }
+      if (done === 0) throw err;
+      stoppedReason = (err as Error).message;
+      break;
+    }
+    if (tamedByMe(bot, entity)) {
+      stoppedReason = '已成功驯服并归属本人';
+      break;
+    }
+  }
+  currentOwner();
+  const net = useInvNote(beforeSpan, bot);
+  const state = animalStateNote(bot as never, entity as never);
+  const outcomeNote = tamedByMe(bot, entity)
+    ? '已成功驯服并归属本人（可用 {"skill":"use","target":"' + target + '","entityId":' + entity.id + ',"sit":false} 让它站立跟随）'
+    : `仍未确认归属本人${stoppedReason ? `（${stoppedReason}）` : '，可备好道具继续尝试'}`;
+  if (!tamedByMe(bot, entity)) {
+    if (done === 0) throw new SkillBlocked(outcomeNote);
+    ctx.partial?.(outcomeNote);
+  }
+  return `${zhName(itemName)}右键${zhEntity(target)} entityId=${entity.id} 共 ${done}/${times} 次：${outcomeNote}`
+    + `${net ? `；${net}` : ''}${state ? `；${state}` : ''}`;
+}
+
 export async function skillUse(bot: Bot, call: Extract<SkillCall, { skill: 'use' }>, ctx: SkillContext): Promise<string> {
   // 商人的"右键"开出来的是报价窗口,交易两段式走自己那条路(times 在那边是成交几次)
   const held = call.item ? invItemNamed(bot, call.item) : bot.heldItem;
   if ((call.target === 'villager' || call.target === 'wandering_trader') && held?.name !== 'name_tag') {
     return skillTrade(bot, { ...call, target: call.target }, ctx);
+  }
+  if (call.target && call.sit === undefined && held?.name && (TAME_ITEMS[call.target] ?? []).includes(held.name)) {
+    return useTameRepeatedly(bot, call, held.name, call.target, ctx);
   }
   const times = call.times ?? 1;
   let last = '';
@@ -913,7 +1021,8 @@ function farmingUseBlockedFact(
 }
 
 /** 一次右键:三种宾语(某一格 / 某只活物 / 手上这样东西本身) */
-export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' }>, ctx: SkillContext): Promise<string> {
+export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' }>, ctx: SkillContext,
+  tameTarget?: NonNullable<Bot['entities'][string]>): Promise<string> {
   if (call.sleep && call.at) {
     checkAbort(ctx);
     if (!bedsWorkHere(bot)) throw new SkillBlocked('当前维度没有确认床可用，未点击');
@@ -958,12 +1067,13 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       () => withPreparedInteractionHand(bot, () => bot.activateBlock(block, direction)));
   const activateItem = (): Promise<void> =>
     dispatchUse(bot, hand, ctx, { kind: 'item' }, () => bot.activateItem());
-  const useOn = (entity: NonNullable<Bot['entities'][string]>): Promise<void> =>
+  const useOn = (entity: NonNullable<Bot['entities'][string]>, before?: () => boolean): Promise<void> =>
     dispatchUse(bot, hand, ctx, { kind: 'entity', id: entity.id }, () => {
-      if (held === 'name_tag' && (bot.entities[entity.id] !== entity || !entity.isValid || !canSeeEntity(bot, entity))) {
-        throw new SkillBlocked(`entityId=${entity.id} 命名发送前已失效或不可见；重新观察`);
+      if ((call.entityId !== undefined || before) && (bot.entities[entity.id] !== entity || entity.isValid === false
+        || !canSeeEntity(bot, entity) || entity.position.distanceTo(bot.entity.position) > 3.5)) {
+        throw new SkillBlocked(`entityId=${entity.id} 交互发送前已失效、被遮挡或超出可交互距离；重新观察`);
       }
-      return bot.useOn(entity);
+      if (!before || before()) return bot.useOn(entity);
     });
 
   if (call.target === 'piglin_brute' && held === 'gold_ingot') {
@@ -972,13 +1082,15 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
   if (call.target === 'piglin' && held === 'gold_ingot') return barterPiglinOnce(bot, ctx, useOn);
 
   if (call.target) {
-    const naming = held === 'name_tag';
+    const inspectStorage = !call.item && entityStorageKind(call.target) !== undefined;
+    const naming = held === 'name_tag' && call.sit === undefined && !inspectStorage;
     const tagName = naming ? itemCustomName(bot.heldItem ?? {}) : null;
     if (naming && (!tagName || call.entityId === undefined || (call.times ?? 1) !== 1 || call.index !== undefined)) {
       throw new SkillBlocked('命名请用铁砧改好名的命名牌、当前目标的 entityId 和一次右键，省略交易 index');
     }
-    if (!isKnownTarget(bot, call.target)) throw new SkillBlocked(unknownUseTargetText(bot, call.target));
+    if (!isKnownTarget(bot, call.target) && !isAnyBoatEntityName(call.target)) throw new SkillBlocked(unknownUseTargetText(bot, call.target));
     const entity = useEntityOf(bot, call.target, call.entityId);
+    if (tameTarget && entity !== tameTarget) throw new SkillBlocked(`原目标 entityId=${entity.id} 已被替换，未投喂其他实体`);
     if (naming && entity.type === 'player') throw new SkillBlocked('命名牌不能给玩家改名');
     if (tagName && entityCustomName(bot, entity) === tagName) return `${zhEntity(call.target)} entityId=${entity.id} 已叫「${tagName}」，未使用命名牌`;
     await gotoGoal(bot, new goals.GoalFollow(entity, 2), ctx).catch(() => undefined);
@@ -993,11 +1105,70 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     if (call.entityId !== undefined && !canSeeEntity(bot, entity)) {
       throw new SkillBlocked(`entityId=${call.entityId} 已被遮挡，未发送交互；重新观察`);
     }
+    if (inspectStorage) {
+      const window = await openEntityStorageWindow(bot, entity, ctx);
+      let retained = false;
+      try {
+        const contents = contentsText(containerStacks(window, bot.registry as never).items);
+        if ((call.times ?? 1) === 1 && consumesOpenWindow(ctx.batch?.steps[ctx.batch.index + 1])) {
+          ctx.holdWindow?.(window);
+          retained = true;
+        }
+        return `开出了它的箱子窗口：${zhEntity(entity.name ?? call.target)} entityId=${entity.id}，里面:${contents}`
+          + (retained ? '；保留本次窗口供下一步存取' : '；窗口已关，要存取请在同批接 take.from:open 或 stow.into:open');
+      } finally {
+        if (!retained && bot.currentWindow === window) bot.closeWindow(window);
+      }
+    }
     await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+    if (typeof call.sit === 'boolean') {
+      if (TAME_ITEMS[call.target] === undefined) {
+        throw new SkillBlocked(`${zhEntity(call.target)}不支持坐下/站立切换；sit 仅用于已驯服的狼、猫或鹦鹉`);
+      }
+      const owner = readTamedBy(bot as never, entity as never);
+      if (!owner) {
+        throw new SkillBlocked(`${zhEntity(call.target)} entityId=${entity.id} 尚未驯服，不能切换坐立；先用驯服道具驯服`);
+      }
+      if (!tamedByMe(bot as never, entity as never)) {
+        throw new SkillBlocked(`${zhEntity(call.target)} entityId=${entity.id} 的主人不是你，无法控制坐下或跟随`);
+      }
+      const beforeSit = readSitting(bot as never, entity as never);
+      if (beforeSit === null) throw new SkillBlocked('宠物坐立状态尚未同步，未盲目切换；重新观察');
+      if (beforeSit === call.sit) {
+        return `${zhEntity(call.target)} entityId=${entity.id} 已经${call.sit ? '坐着' : '站立跟随中'}，未重复点击`;
+      }
+      hand = null;
+      await useOn(entity, () => {
+        if (!tamedByMe(bot, entity)) throw new SkillBlocked('右键前宠物归属已变化，未切换坐立');
+        const sitting = readSitting(bot, entity);
+        if (sitting === null) throw new SkillBlocked('右键前坐立状态尚未同步，未盲目切换');
+        return sitting !== call.sit;
+      });
+      const sitCheck = await settleProbe({
+        want: `${zhEntity(call.target)}变为${call.sit ? '坐下' : '站立'}状态`,
+        read: () => {
+          const nowSit = bot.entities[entity.id] === entity && entity.isValid
+            ? readSitting(bot as never, entity as never)
+            : null;
+          return {
+            met: nowSit === call.sit,
+            actual: nowSit === null ? '坐立状态未同步' : `当前仍${nowSit ? '坐着' : '站立'}`,
+          };
+        },
+      });
+      checkAbort(ctx);
+      if (!sitCheck.met) {
+        throw new SkillBlocked(`空手右键了${zhEntity(call.target)} entityId=${entity.id}，${sitCheck.actual}`, [`要看到的是:${call.sit ? '坐下' : '站立'}`], 'server');
+      }
+      return `${zhEntity(call.target)} entityId=${entity.id} 已切换为${call.sit ? '坐下待命' : '站立跟随'}`;
+    }
     const beforeInv = invSnapshot(bot);
     const probe = useProbeOn(bot, held, call.target, entity);
     const beforeWindow = bot.currentWindow;
-    await useOn(entity);
+    await useOn(entity, tameTarget ? () => {
+      if (!readTamedBy(bot, entity)) return true;
+      throw new SkillBlocked('右键前已读到驯服归属，未继续投喂');
+    } : undefined);
     await sleep(USE_SETTLE_MS);
     checkAbort(ctx);
     const customName = entityCustomName(bot, entity);
@@ -1007,7 +1178,9 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     const win = bot.currentWindow;
     let boxNote = '';
     if (win && win !== beforeWindow && /^minecraft:(generic_9x\d|hopper)$/.test(String(win.type))) {
-      const knownStorage = ['chest_minecart', 'hopper_minecart'].includes(entity.name ?? '') && storageWindow(win);
+      const ename = entity.name ?? '';
+      const knownStorage = (ename === 'chest_minecart' || ename === 'hopper_minecart' || isChestBoatEntityName(ename))
+        && storageWindow(win);
       const title = minecraftTextComponent(win.title).slice(0, 160) || String(win.type);
       boxNote = knownStorage
         ? `。开出了它的箱子窗口,里面:${contentsText(containerStacks(win as never, bot.registry as never).items)};窗口已关,要取东西用 take`
@@ -1110,6 +1283,10 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     }
     // 船由 BoatItem 的 use 沿玩家视线生成，不能通过 use_item_on 放置。
     if (held && isBoat(held)) return await useBoat(bot, cell, held, label, activateItem);
+    // 矿车须对已观察铁轨使用，并核验包里数量减少与新生成矿车实体 ID。
+    if (held && MINECART_ITEMS.has(held)) {
+      return await useMinecart(bot, cell, target.name, held, label, () => activateBlock(target));
+    }
     const blockedNow = farmingUseBlockedFact(bot, held, cell, target.name, ctx, call.face, call.text !== undefined);
     if (blockedNow) throw new SkillBlocked(blockedNow);
     const bucketFluid = held === 'bucket' && (target.name === 'water' || target.name === 'lava');
@@ -1552,6 +1729,45 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   return `${direction}放${label}:包里 ${before} → ${after} 条,但附近 ${face ? 4 : BOAT_CURSOR_RANGE + 2} 格内未确认新的有效船实体;旧船不算本次放置,不自动重放放船`;
 }
 
+export async function useMinecart(
+  bot: Bot,
+  railCell: Cell,
+  railBlockName: string,
+  held: string,
+  label: string,
+  activate: () => Promise<void>,
+): Promise<string> {
+  if (!RAIL_BLOCKS.has(railBlockName)) {
+    throw new SkillBlocked(
+      `${cellText(railCell)} 是${zhName(railBlockName)}，不是铁轨；放${label}要把 at 指到 rail / powered_rail / detector_rail / activator_rail 那一格`,
+    );
+  }
+  const before = invCount(bot, (n) => n === held);
+  const existing = new Set(Object.keys(bot.entities));
+  const at = new Vec3(railCell.x + 0.5, railCell.y + 0.5, railCell.z + 0.5);
+  await activate();
+  await sleep(USE_SETTLE_MS);
+  const after = invCount(bot, (n) => n === held);
+  if (after >= before) {
+    throw new SkillBlocked(`对 ${cellText(railCell)} 的${zhName(railBlockName)}放${label}，未确认放置：包里还是 ${after} 个`, [], 'server');
+  }
+  const spawned = Object.entries(bot.entities)
+    .filter(([id, e]) => !existing.has(id) && e?.isValid !== false && e?.position
+      && (e.name === held || MINECART_ITEMS.has(e.name ?? '')) && e.position.distanceTo(at) < 3.5)
+    .map(([, e]) => e);
+  if (spawned.length === 1) {
+    const cart = spawned[0];
+    const hint = cart.name === 'chest_minecart' || cart.name === 'hopper_minecart'
+      ? `查看容器用 ${JSON.stringify({ skill: 'use', target: cart.name, entityId: cart.id })}`
+      : `上车可用 ${JSON.stringify({ skill: 'ride', target: cart.name, entityId: cart.id })}`;
+    return `${label}放到 ${cellText(railCell)} 后读到新矿车在 ${cellText(cart.position.floored())},entityId=${cart.id};包里 ${before} → ${after} 个;${hint}`;
+  }
+  if (spawned.length > 1) {
+    return `对 ${cellText(railCell)} 放${label}:包里 ${before} → ${after} 个,附近同时出现 ${spawned.length} 辆新矿车,先观察实体再选择`;
+  }
+  return `对 ${cellText(railCell)} 放${label}:包里 ${before} → ${after} 个,但附近未确认新的有效矿车实体;旧矿车不算本次放置`;
+}
+
 // ======================== ride:上/驾/下坐骑 ========================
 
 /** ride 找坐骑的半径,与 use 的活物半径一致 */
@@ -1564,10 +1780,20 @@ export const RIDE_STALL_MS = 20_000;
 export const RIDE_TICK_MS = 50;
 /**
  * 支持驾驭的载具及每物理 tick 的步长，单位为格。
- * 马的位置包受服务端纠偏，暂不支持驾驭；仍支持骑乘和下车。
+ * 羊驼不支持骑手控制方向（会报推荐用 lead 牵行）。
  */
 export const RIDE_STEP: Readonly<Record<string, number>> = {
-  pig: 0.12, strider: 0.12, boat: 0.3, chest_boat: 0.3,
+  pig: 0.12,
+  strider: 0.12,
+  boat: 0.3,
+  chest_boat: 0.3,
+  horse: 0.28,
+  donkey: 0.22,
+  mule: 0.25,
+  camel: 0.22,
+  skeleton_horse: 0.26,
+  zombie_horse: 0.26,
+  minecart: 0.25,
 };
 export const RIDE_STEP_DEFAULT = 0.12;
 /** 贴墙滑时某一轴剩下的分量短于这个就不算一种走法(只为跳过零长度那一轴) */
@@ -1578,6 +1804,9 @@ export const RIDE_HULL_DEFAULT = 0.9;
 export const RIDE_CONTROL_ITEM: Readonly<Record<string, string>> = {
   pig: 'carrot_on_a_stick', strider: 'warped_fungus_on_a_stick',
 };
+const EQUINE_TAME_MOBS = new Set(['horse', 'donkey', 'mule', 'llama', 'trader_llama']);
+const EQUINE_STEER_MOBS = new Set(['horse', 'donkey', 'mule', 'skeleton_horse', 'zombie_horse']);
+const JUMPABLE_MOUNTS = new Set(['horse', 'donkey', 'mule', 'camel', 'skeleton_horse', 'zombie_horse']);
 
 export interface VehicleEntity { id?: number; name?: string; position: Vec3; height?: number; width?: number }
 export interface RideClient {
@@ -1588,6 +1817,185 @@ export interface RideClient {
 
 export function vehicleOf(bot: Bot): VehicleEntity | null {
   return (bot as unknown as { vehicle?: VehicleEntity | null }).vehicle ?? null;
+}
+
+function resolveMountTarget(
+  bot: Bot,
+  target: string,
+  entityId: number | undefined,
+): NonNullable<Bot['entities'][string]> {
+  if (!isKnownTarget(bot, target) && !isAnyBoatEntityName(target)) throw new SkillBlocked(unknownUseTargetText(bot, target));
+  const entity = entityId === undefined ? findRideEntity(bot, target, RIDE_FIND_R) : bot.entities[entityId];
+  if (entityId !== undefined && (!entity || !matchesRideTarget(entity.name, target) || !entity.isValid
+    || entity.position.distanceTo(bot.entity.position) > RIDE_FIND_R || !canSeeEntity(bot, entity))) {
+    throw new SkillBlocked(`点名载具 ${entityId} 不在当前可交互范围或类型不符；未改骑附近同类`);
+  }
+  if (!entity) throw new SkillNoop(`附近 ${RIDE_FIND_R} 格内没有${zhEntity(target)}`);
+  return entity;
+}
+
+async function mountEntityOnce(
+  bot: Bot,
+  entity: NonNullable<Bot['entities'][string]>,
+  targetName: string,
+  ctx: SkillContext,
+): Promise<void> {
+  await gotoGoal(bot, new goals.GoalFollow(entity, 2), ctx).catch(() => undefined);
+  const requireReach = (): void => {
+    checkAbort(ctx);
+    if (!entity.isValid || bot.entities[entity.id] !== entity || !matchesRideTarget(entity.name, targetName)
+      || entity.position.distanceTo(bot.entity.position) > 4.5 || !canSeeEntity(bot, entity) || vehicleOf(bot)) {
+      throw new SkillBlocked('原坐骑位置、身份或当前乘骑状态已变化；未发送上坐骑指令');
+    }
+  };
+  requireReach();
+  // 手上拿着食物/鞍右键会变成喂食/上鞍,空手骑最稳;驾驭用的钓竿骑上之后再拿
+  try { await bot.unequip('hand'); } catch { /* 本来就空手 */ }
+  await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+  requireReach();
+  if (bot.heldItem) throw new SkillBlocked('主手尚未确认空出，未发送上坐骑指令');
+  bot.mount(entity as never);
+}
+
+async function tameMount(
+  bot: Bot,
+  call: Extract<SkillCall, { skill: 'ride' }>,
+  ctx: SkillContext,
+): Promise<string> {
+  const target = call.target!;
+  if (!EQUINE_TAME_MOBS.has(target)) {
+    throw new SkillBlocked(
+      `${zhEntity(target)}不用 ride.tame 试骑驯服；狼/猫/鹦鹉请用 {"skill":"use","item":"bone/cod/...","target":"${target}","times":6}`,
+    );
+  }
+  const currentlyMounted = vehicleOf(bot);
+  if (currentlyMounted && (!matchesRideTarget(currentlyMounted.name, target)
+    || (call.entityId !== undefined && currentlyMounted.id !== call.entityId))) {
+    throw new SkillBlocked(`人还骑在${zhEntity(currentlyMounted.name ?? '坐骑')}上;先 {"skill":"ride","off":true} 下来再驯服别的`);
+  }
+  const entity = currentlyMounted && currentlyMounted.id !== undefined
+    ? bot.entities[currentlyMounted.id] : resolveMountTarget(bot, target, call.entityId);
+  if (!entity || (currentlyMounted && currentlyMounted !== entity)) {
+    throw new SkillBlocked('无法确认当前坐骑的原生实体；请重新观察');
+  }
+  const verifyEntity = (): void => {
+    const mounted = vehicleOf(bot);
+    if (!entity.isValid || bot.entities[entity.id] !== entity || (mounted && mounted !== entity)) {
+      throw new SkillBlocked('原坐骑身份或状态已变化，未继续试骑', [], 'server');
+    }
+  };
+  verifyEntity();
+  if (readHorseTamed(bot as never, entity as never) === true) {
+    const state = animalStateNote(bot as never, entity as never);
+    return `${zhEntity(target)} entityId=${entity.id} 已经驯服${state ? `；${state}` : ''}`;
+  }
+  const maxAttempts = 8;
+  const deadline = Date.now() + 25_000;
+  let attempts = 0;
+  while (attempts < maxAttempts && Date.now() < deadline) {
+    checkAbort(ctx);
+    verifyEntity();
+    if (readHorseTamed(bot as never, entity as never) === true) break;
+    if (!vehicleOf(bot)) {
+      attempts += 1;
+      await mountEntityOnce(bot, entity, target, ctx);
+    }
+    const waitUntil = Math.min(deadline, Date.now() + 2_500);
+    let mountedSeen = Boolean(vehicleOf(bot));
+    while (Date.now() < waitUntil) {
+      checkAbort(ctx);
+      verifyEntity();
+      if (readHorseTamed(bot as never, entity as never) === true) break;
+      const cur = vehicleOf(bot);
+      if (cur) mountedSeen = true;
+      else if (mountedSeen) break; // 被颠下来了，立刻准备下一轮试骑
+      await sleep(100);
+    }
+    if (readHorseTamed(bot as never, entity as never) === true) break;
+    if (vehicleOf(bot)) {
+      // 坐上后在窗口内未见颠下也未见 tamed 位，等一小拍再核对；避免死等
+      await sleep(200);
+    }
+  }
+  checkAbort(ctx);
+  verifyEntity();
+  const tamed = readHorseTamed(bot as never, entity as never) === true;
+  const mountedNow = vehicleOf(bot);
+  const state = animalStateNote(bot as never, entity as never);
+  if (!tamed) {
+    throw new SkillBlocked(
+      `试骑${zhEntity(target)} entityId=${entity.id} ${attempts} 次后仍未确认驯服（可以先喂苹果/金胡萝卜/小麦提高驯服率后再试）${state ? `；${state}` : ''}`,
+      [], 'server',
+    );
+  }
+  const nextHint = target === 'llama' || target === 'trader_llama'
+    ? `；羊驼不支持骑手转向，可用 {"skill":"lead","target":"${target}","entityId":${entity.id},"to":[x,y,z]} 牵队`
+    : '；下一步可用 {"skill":"ride","equip":"saddle"} 装上鞍后再 {"skill":"ride","to":[x,y,z]}';
+  return `已驯服${zhEntity(target)} entityId=${entity.id}（试骑 ${attempts} 次${mountedNow ? '，人现在骑在上面' : ''}）${state ? `；${state}` : ''}${nextHint}`;
+}
+
+async function equipMountItem(
+  bot: Bot,
+  itemName: string,
+  ctx: SkillContext,
+): Promise<string> {
+  const vehicle = vehicleOf(bot);
+  if (!vehicle || vehicle.id === undefined) {
+    throw new SkillBlocked('给坐骑装鞍/马铠/地毯前需先骑在上面（可同一步带 target 或先 ride target:"horse"）');
+  }
+  const vname = vehicle.name ?? '';
+  if (EQUINE_TAME_MOBS.has(vname) && readHorseTamed(bot as never, vehicle as never) === false) {
+    throw new SkillBlocked(`${zhEntity(vname)}还没驯服，打不开坐骑背包；先用 {"skill":"ride","target":"${vname}","tame":true} 驯服`);
+  }
+  const resolved = invItemNamed(bot, itemName)?.name ?? itemName;
+  const player = bot.entity;
+  const requireSameMount = (): void => {
+    if (bot.entity !== player || vehicleOf(bot) !== vehicle || bot.entities[vehicle.id!] !== vehicle) {
+      throw new SkillBlocked('原坐骑或骑手身份已变化，未继续操作其背包', [], 'server', 'container-window-changed');
+    }
+  };
+  const placed = await equipHorseItem(bot, vehicle.id, resolved, mountEquipmentSlot(vname, resolved), requireSameMount, ctx);
+  const state = animalStateNote(bot as never, vehicle as never);
+  return `${placed ? '已给' : ''}${zhEntity(vname)}${placed ? '装上' : '已装备'}${zhName(resolved)}${state ? `；${state}` : ''}`;
+}
+
+async function jumpMount(bot: Bot, power: number, ctx: SkillContext): Promise<string> {
+  const vehicle = vehicleOf(bot);
+  if (!vehicle) throw new SkillBlocked('人不在坐骑上，无法起跳');
+  const vname = vehicle.name ?? '';
+  if (!JUMPABLE_MOUNTS.has(vname)) {
+    throw new SkillBlocked(`${zhEntity(vname || '当前坐骑')}不支持坐骑蓄力跳跃`);
+  }
+  if (EQUINE_STEER_MOBS.has(vname) && readHorseTamed(bot as never, vehicle as never) === false) {
+    throw new SkillBlocked(`${zhEntity(vname)}还没驯服，不能控制跳跃`);
+  }
+  if (readSaddled(bot as never, vehicle as never) !== true) {
+    throw new SkillBlocked(`${zhEntity(vname)}的鞍尚未确认，未发送起跳控制`);
+  }
+  const client = (bot as unknown as { _client?: { write?: (name: string, data: Record<string, unknown>) => void } })._client;
+  if (typeof client?.write !== 'function') {
+    throw new SkillBlocked('当前客户端不支持发送起跳控制包');
+  }
+  checkAbort(ctx);
+  const player = bot.entity;
+  const startY = vehicle.position.y;
+  const same = (): boolean => bot.entity === player && vehicleOf(bot) === vehicle;
+  client.write('entity_action', { entityId: player.id, actionId: 'start_riding_jump', jumpBoost: power });
+  try {
+    await sleep(150);
+    checkAbort(ctx);
+  } finally {
+    if (same()) client.write('entity_action', { entityId: player.id, actionId: 'stop_riding_jump', jumpBoost: 0 });
+  }
+  const until = Date.now() + 700;
+  while (same() && Date.now() < until && vehicle.position.y < startY + 0.12) {
+    await sleep(50);
+    checkAbort(ctx);
+  }
+  if (!same() || vehicle.position.y < startY + 0.12) {
+    throw new SkillBlocked(`已发送${zhEntity(vname)}蓄力 ${power} 的起跳控制，但未确认原坐骑离地`, [], 'server');
+  }
+  return `已观察到${zhEntity(vname)}起跳（蓄力 ${power}）`;
 }
 
 export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'ride' }>, ctx: SkillContext): Promise<string> {
@@ -1606,8 +2014,11 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     await sleep(300); // 等服务端把人摆到下车点
     return `从${name}上下来了,人在 ${cellText(feetOf(bot))}`;
   }
+  if (call.tame) return await tameMount(bot, call, ctx);
+  if (call.jump !== undefined) return await jumpMount(bot, call.jump, ctx);
 
   if (call.target) {
+    if (call.equip !== undefined) mountEquipmentSlot(call.target, invItemNamed(bot, call.equip)?.name ?? call.equip);
     const riding = vehicleOf(bot);
     if (riding) {
       if(call.entityId!==undefined && (riding as VehicleEntity & {id?:number}).id!==call.entityId)throw new SkillBlocked('当前坐骑不是点名的实体，先明确下车；未切换到别的载具');
@@ -1615,20 +2026,8 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
         throw new SkillBlocked(`人还骑在${zhEntity(riding.name ?? '坐骑')}上;先 {"skill":"ride","off":true} 下来再骑别的`);
       }
     } else {
-      if (!isKnownTarget(bot, call.target) && !isAnyBoatEntityName(call.target)) throw new SkillBlocked(unknownUseTargetText(bot, call.target));
-      const entity = call.entityId===undefined?findRideEntity(bot,call.target,RIDE_FIND_R):bot.entities[call.entityId];
-      if(call.entityId!==undefined && (!entity || !matchesRideTarget(entity.name, call.target) || !entity.isValid || entity.position.distanceTo(bot.entity.position)>RIDE_FIND_R || !canSeeEntity(bot,entity))) {
-        throw new SkillBlocked(`点名载具 ${call.entityId} 不在当前可交互范围或类型不符；未改骑附近同类`);
-      }
-      if (!entity) throw new SkillNoop(`附近 ${RIDE_FIND_R} 格内没有${zhEntity(call.target)}`);
-      await gotoGoal(bot, new goals.GoalFollow(entity, 2), ctx).catch(() => undefined);
-      checkAbort(ctx);
-      if (!entity.isValid) throw new SkillBlocked(`${zhEntity(call.target)}走了`);
-      if(entity.position.distanceTo(bot.entity.position)>4.5 || (call.entityId!==undefined && (bot.entities[call.entityId]!==entity || !canSeeEntity(bot,entity))))throw new SkillBlocked('尚未到达点名坐骑的可交互位置；没有远距离右键或改骑其他实体');
-      // 手上拿着食物/鞍右键会变成喂食/上鞍,空手骑最稳;驾驭用的钓竿骑上之后再拿
-      try { await bot.unequip('hand'); } catch { /* 本来就空手 */ }
-      await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
-      bot.mount(entity as never);
+      const entity = resolveMountTarget(bot, call.target, call.entityId);
+      await mountEntityOnce(bot, entity, call.target, ctx);
       const t0 = Date.now();
       while (!vehicleOf(bot) && Date.now() - t0 < 3000) {checkAbort(ctx);await sleep(100);}
       if (!vehicleOf(bot)) {
@@ -1636,8 +2035,11 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
         const tamed = readHorseTamed(bot as never, entity as never);
         const facts: string[] = [];
         if (saddled !== null) facts.push(`它身上${saddled ? '有' : '没有'}鞍`);
-        if (tamed !== null) facts.push(`${tamed ? '驯服过' : '还没驯服(没驯服的马会把人颠下来)'}`);
+        if (tamed !== null) facts.push(`${tamed ? '驯服过' : '还没驯服(没驯服的马会把人颠下来；可改用 {"skill":"ride","target":"' + call.target + '","tame":true})'}`);
         throw new SkillBlocked(`右键了${zhEntity(call.target)},3 秒内没坐上去${facts.length > 0 ? `。${facts.join(',')}` : ''}`, [], 'server');
+      }
+      if (vehicleOf(bot) !== entity || bot.entities[entity.id] !== entity) {
+        throw new SkillBlocked('服务端确认的坐骑不是本次交互实体；未继续操作，请重新观察', [], 'server');
       }
     }
   }
@@ -1647,10 +2049,15 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     throw new SkillBlocked('要驾着走得先骑上:同一步给 target,或先来一步 {"skill":"ride","target":"..."}');
   }
   if(call.entityId!==undefined && (vehicle as VehicleEntity & {id?:number}).id!==call.entityId)throw new SkillBlocked('服务端确认的坐骑不是点名实体；没有继续驾驶，请核对当前载具身份',[],'server');
+  if (call.equip !== undefined) return await equipMountItem(bot, call.equip, ctx);
   if (!call.to) {
     const animalNote = animalStateNote(bot as never, vehicle as never);
-    const saddleNote = readSaddled(bot as never, vehicle as never) === false && RIDE_CONTROL_ITEM[vehicle.name ?? '']
-      ? ';它没上鞍,原版没鞍驾驭不了'
+    const vname = vehicle.name ?? '';
+    const needSaddle = vname in RIDE_CONTROL_ITEM || EQUINE_STEER_MOBS.has(vname) || vname === 'camel';
+    const saddleNote = needSaddle && readSaddled(bot as never, vehicle as never) === false
+      ? (EQUINE_STEER_MOBS.has(vname) || vname === 'camel'
+        ? ';它没上鞍,可用 {"skill":"ride","equip":"saddle"} 装鞍后再驾驭'
+        : ';它没上鞍,原版没鞍驾驭不了')
       : '';
     return `骑上${zhEntity(vehicle.name ?? '坐骑')}了(它在 ${cellText(cellOfVec(vehicle.position))})${saddleNote}${animalNote ? `；${animalNote}` : ''};`
       + rideHelp(vehicle.name ?? '');
@@ -1727,30 +2134,52 @@ export function isLeashableFence(name: string): boolean {
 }
 
 /** 拴上:走到跟前、右键、等服务端认。两条独立证据(拴绳少一根 / 它的 vehicle 是我)。 */
-export async function leadAttach(bot: Bot, target: string, ctx: SkillContext): Promise<{
+export async function leadAttach(
+  bot: Bot,
+  target: string,
+  ctx: SkillContext,
+  entityId?: number,
+): Promise<{
   entity: NonNullable<Bot['entities'][string]>;
   text: string;
 }> {
   if (!isKnownTarget(bot, target)) throw new SkillBlocked(unknownUseTargetText(bot, target));
-  if (leadCount(bot) === 0) throw new SkillBlocked('包里没有拴绳(lead):四根线加一颗黏液球搓一根');
-  const entity = findEntity(bot, target, LEAD_FIND_R);
+  if (leadCount(bot) === 0) throw new SkillBlocked('包里没有拴绳(lead)；用 mc_knowledge {kind:"recipe",query:"lead"} 查当前版本配方');
+  const entity = entityId === undefined ? findEntity(bot, target, LEAD_FIND_R) : bot.entities[entityId];
+  if (entityId !== undefined && (!entity || (entity.name ?? '') !== target || !entity.isValid
+    || entity.position.distanceTo(bot.entity.position) > LEAD_FIND_R || !canSeeEntity(bot, entity))) {
+    throw new SkillBlocked(`点名实体 ${entityId} 不在可交互范围或不是${zhEntity(target)}；未改拴附近同类`);
+  }
   if (!entity) throw new SkillNoop(`附近 ${LEAD_FIND_R} 格内没有${zhEntity(target)}`);
   const already = (entity as { vehicle?: { id?: number } | null }).vehicle;
   if (already && already.id !== bot.entity?.id) {
     throw new SkillBlocked(`${zhEntity(target)}身上已经拴着别人的绳了,拴不上第二根`);
   }
+  const scope = readWorldIdentity(bot);
+  const validTarget = (): boolean => {
+    const now = readWorldIdentity(bot);
+    return now.key === scope.key && now.revision === scope.revision && bot.entities[entity.id] === entity
+      && entity.isValid !== false && canSeeEntity(bot, entity) && entity.position.distanceTo(bot.entity.position) <= 3.5;
+  };
   await gotoGoal(bot, new goals.GoalFollow(entity, 2), ctx).catch(() => undefined);
   checkAbort(ctx);
-  if (!entity.isValid) throw new SkillBlocked(`走到跟前时${zhEntity(target)}已经走了`);
+  if (!validTarget()) throw new SkillBlocked(`entityId=${entity.id} 已失效、被遮挡或不在交互距离内；未拴其他实体`);
 
-  await equipNamed(bot, LEAD_ITEM);
+  await equipNamed(bot, LEAD_ITEM, () => checkAbort(ctx));
+  const hand = useHandOf(bot.heldItem);
   const beforeLeads = leadCount(bot);
   await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
-  await bot.useOn(entity);
+  await dispatchUse(bot, hand, ctx, { kind: 'entity', id: entity.id }, () => {
+    if (!validTarget()) throw new SkillBlocked(`entityId=${entity.id} 发送前已失效或不可见；未拴其他实体`);
+    const holder = entity.vehicle;
+    if (holder && holder.id !== bot.entity.id) throw new SkillBlocked(`${zhEntity(target)}已被其他实体牵走，未发送右键`);
+    if (!holder) return bot.useOn(entity);
+  });
 
   const until = Date.now() + LEAD_ATTACH_MS;
   while (Date.now() < until) {
     checkAbort(ctx);
+    if (bot.entities[entity.id] !== entity || entity.isValid === false) throw new SkillBlocked('原牵引目标已失效，未确认拴住');
     if (stillLeashed(bot, entity)) break;
     await sleep(100);
   }
@@ -1929,13 +2358,13 @@ export async function skillLead(bot: Bot, call: Extract<SkillCall, { skill: 'lea
   const parts: string[] = [];
   let entity = leashedByMe(bot);
   if (call.target) {
-    if (entity && (entity.name ?? '') !== call.target) {
+    if (entity && ((entity.name ?? '') !== call.target || (call.entityId !== undefined && entity.id !== call.entityId))) {
       throw new SkillBlocked(
-        `手里还牵着${zhEntity(entity.name ?? '一只活物')};先 {"skill":"lead","off":true} 松开再拴别的`,
+        `手里还牵着${zhEntity(entity.name ?? '一只活物')}(entityId=${entity.id ?? '未知'});先 {"skill":"lead","off":true} 松开再拴别的`,
       );
     }
     if (!entity) {
-      const got = await leadAttach(bot, call.target, ctx);
+      const got = await leadAttach(bot, call.target, ctx, call.entityId);
       entity = got.entity;
       parts.push(got.text);
     }
@@ -2153,6 +2582,89 @@ export function boatWaterEdge(bot: Bot, from: BoatPoint, to: BoatPoint,
   return true;
 }
 
+async function rideMinecartDrive(
+  bot: Bot,
+  ctx: SkillContext,
+  to: Cell,
+  vehicle: VehicleEntity,
+): Promise<string> {
+  const b = bot as Bot & {
+    supportFeature?: (f: string) => boolean;
+    _client: RideClient;
+  };
+  const onRailNow = (): boolean => {
+    const c = cellOfVec(vehicle.position);
+    const at = blockAtCell(bot, c);
+    const below = blockAtCell(bot, { ...c, y: c.y - 1 });
+    return Boolean((at && RAIL_BLOCKS.has(at.name)) || (below && RAIL_BLOCKS.has(below.name)));
+  };
+  if (!onRailNow()) {
+    throw new SkillBlocked(
+      `矿车不在铁轨上（当前位置 ${cellText(cellOfVec(vehicle.position))}），无法沿铁轨行进；先 {"skill":"ride","off":true} 下车或放到 rail 上`,
+    );
+  }
+  const useNewInput = Boolean(b.supportFeature?.('newPlayerInputPacket'));
+  const sendForward = (active: boolean): void => {
+    if (useNewInput) {
+      b._client.write('player_input', { inputs: active ? { forward: true } : {} });
+    } else {
+      b._client.write('steer_vehicle', { sideways: 0, forward: active ? 0.98 : 0, jump: 0 });
+    }
+  };
+  const start = vehicle.position.clone();
+  const startedAt = Date.now();
+  const startDist = Math.hypot(to.x + 0.5 - start.x, to.z + 0.5 - start.z);
+  const capMs = Math.min(120_000, Math.max(15_000, startDist * 1_500));
+  let mark = { x: start.x, z: start.z, at: startedAt };
+  let stalledWhy: string | null = null;
+  try {
+    for (;;) {
+      checkAbort(ctx);
+      if (vehicleOf(bot) !== vehicle) {
+        stalledWhy = '已脱离矿车';
+        break;
+      }
+      const cur = vehicle.position;
+      if (Math.hypot(to.x + 0.5 - cur.x, to.z + 0.5 - cur.z) <= RIDE_ARRIVE_R) break;
+      if (!onRailNow()) {
+        stalledWhy = '矿车离开了铁轨';
+        break;
+      }
+      if (Date.now() - startedAt > capMs) {
+        stalledWhy = `矿车运行超出时限(${Math.round(capMs / 1000)}s)`;
+        break;
+      }
+      if (Date.now() - mark.at >= 6_000) {
+        const moved = Math.hypot(cur.x - mark.x, cur.z - mark.z);
+        if (moved < 0.4) {
+          stalledWhy = '矿车 6 秒内推进不足 0.4 格（可能到了断轨、未充能动力铁轨或被方块/实体挡住）';
+          break;
+        }
+        mark = { x: cur.x, z: cur.z, at: Date.now() };
+      }
+      const yaw = -Math.atan2(to.x + 0.5 - cur.x, to.z + 0.5 - cur.z) * (180 / Math.PI);
+      b._client.write('look', { yaw, pitch: 0, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } });
+      sendForward(true);
+      await sleep(RIDE_TICK_MS);
+    }
+  } finally {
+    sendForward(false);
+  }
+  if (vehicleOf(bot) !== vehicle && !stalledWhy) stalledWhy = '结束前已脱离原矿车';
+  const end = vehicle.position;
+  const ridden = Math.round(Math.hypot(end.x - start.x, end.z - start.z));
+  const left = Math.round(Math.hypot(to.x + 0.5 - end.x, to.z + 0.5 - end.z));
+  if (stalledWhy) {
+    throw new SkillBlocked(
+      `乘矿车走了 ${ridden} 格停在 ${cellText(cellOfVec(end))},离目标还 ${left} 格:${stalledWhy};当前`
+        + (vehicleOf(bot) === vehicle ? `仍坐在矿车 entityId=${vehicle.id ?? '未知'} 内，可核对现场或 {"skill":"ride","off":true} 下车` : '已下车'),
+      [], 'server',
+    );
+  }
+  const secs = Math.round((Date.now() - startedAt) / 1000);
+  return `乘矿车到了 ${cellText(cellOfVec(end))}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还坐在里面;下来用 {"skill":"ride","off":true}`;
+}
+
 /**
  * 玩家控制的载具由骑手客户端发送 vehicle_move 绝对坐标，服务端做碰撞和纠偏。
  * Mineflayer 无载具物理，此处每 tick 小步移动并转向；仅转头不能驱动载具。
@@ -2174,12 +2686,27 @@ export async function rideDrive(
   if (allowLand && !isBoatVehicle) {
     throw new SkillBlocked('ride.allowLand 只用于平坦陆地移船；其他坐骑请省略这个选项');
   }
+  if (vname === 'minecart') {
+    return await rideMinecartDrive(bot, ctx, to, vehicle);
+  }
+  if (vname === 'llama' || vname === 'trader_llama') {
+    throw new SkillBlocked(
+      `${zhV}背上不支持骑手控制方向；请先下背 {"skill":"ride","off":true} 再用 {"skill":"lead","target":"${vname}"${vehicle.id !== undefined ? `,"entityId":${vehicle.id}` : ''},"to":[${to.x},${to.y},${to.z}]} 牵走`,
+    );
+  }
   const configuredStep = rideStepOf(vname);
   if (configuredStep === undefined) {
     throw new SkillBlocked(
-      `${zhV}骑得上,但驾着走这版还不支持(位置协议在测试服务器上没验过关);`
-      + '能驾的是猪(要鞍+胡萝卜钓竿)、炽足兽(要鞍+诡异菌钓竿)和船;下来用 {"skill":"ride","off":true}',
+      `${zhV}骑得上,但驾着走这版还不支持;能驾的是船、已驯有鞍马/驴/骡、有鞍骆驼、猪(要鞍+胡萝卜钓竿)、炽足兽(要鞍+诡异菌钓竿)和铁轨上的矿车;下来用 {"skill":"ride","off":true}`,
     );
+  }
+  if (EQUINE_STEER_MOBS.has(vname) && readHorseTamed(bot as never, vehicle as never) === false) {
+    throw new SkillBlocked(
+      `这只${zhV}还没驯服，直接驾驭会被颠下来；先用 {"skill":"ride","target":"${vname}"${vehicle.id !== undefined ? `,"entityId":${vehicle.id}` : ''},"tame":true} 驯服`,
+    );
+  }
+  if ((EQUINE_STEER_MOBS.has(vname) || vname === 'camel') && readSaddled(bot as never, vehicle as never) === false) {
+    throw new SkillBlocked(`这只${zhV}还没上鞍，没有鞍控制不了方向；请先 {"skill":"ride","equip":"saddle"} 给它装鞍`);
   }
   const control = RIDE_CONTROL_ITEM[vname];
   if (control) {
@@ -2195,7 +2722,9 @@ export async function rideDrive(
   const step = configuredStep ?? RIDE_STEP_DEFAULT;
   const hull = { width: vehicle.width ?? RIDE_HULL_DEFAULT, height: vehicle.height ?? RIDE_HULL_DEFAULT };
   const client = (bot as unknown as { _client: RideClient })._client;
+  const requireNativeArrival = EQUINE_STEER_MOBS.has(vname) || vname === 'camel';
   const pos = vehicle.position.clone();
+  const observed = vehicle.position.clone();
   const start = { x: pos.x, z: pos.z };
   const initialSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
   const pacingStep = isBoatVehicle && allowLand && initialSurface?.kind === 'land' ? BOAT_LAND_STEP : step;
@@ -2206,16 +2735,23 @@ export async function rideDrive(
     detour = []; // A server correction invalidates the old local route origin.
     pos.set(p.x, p.y, p.z);
     if(vehicleOf(bot)===vehicle) {
+      observed.set(p.x, p.y, p.z);
       vehicle.position.set(p.x,p.y,p.z);
-      bot.entity.position.set(p.x,p.y+RIDER_OVER_VEHICLE,p.z);
+      if (!requireNativeArrival) bot.entity.position.set(p.x,p.y+RIDER_OVER_VEHICLE,p.z);
+    }
+  };
+  const onMove = (entity: Bot['entity']): void => {
+    if (entity === vehicle && vehicleOf(bot) === vehicle) {
+      observed.set(entity.position.x, entity.position.y, entity.position.z);
     }
   };
   client.on('vehicle_move', onCorrect);
+  if (requireNativeArrival) bot.on('entityMoved', onMove);
   const startedAt = Date.now();
   const startDist = Math.hypot(to.x + 0.5 - pos.x, to.z + 0.5 - pos.z);
   // 3 倍标称速度余量 + 15s 底;驾驭不该比走路更能耗时间
   const capMs = 15_000 + (startDist / (pacingStep * 20)) * 3_000;
-  let mark = { x: pos.x, z: pos.z, at: startedAt };
+  let mark = { x: pos.x, z: pos.z, at: startedAt, corrections: 0 };
   let stalledWhy: string | null = null;
   try {
     for (;;) {
@@ -2231,13 +2767,20 @@ export async function rideDrive(
         stalledWhy = `跑满了时限(${Math.round(capMs / 1000)}s)还没到`;
         break;
       }
+      if (!isBoatVehicle && corrections - mark.corrections >= 6 && Date.now() - mark.at >= 3_000) {
+        const moved = Math.hypot(pos.x - mark.x, pos.z - mark.z);
+        if (moved < 0.5) {
+          stalledWhy = `服务端连续拉回 ${corrections - mark.corrections} 次（3 秒内净推进 ${moved.toFixed(1)} 格），前方可能有障碍或服务端禁止该坐骑移动`;
+          break;
+        }
+      }
       if (Date.now() - mark.at >= RIDE_STALL_MS) {
         const moved = Math.hypot(pos.x - mark.x, pos.z - mark.z);
         if (moved < 1) {
           stalledWhy = `${Math.round(RIDE_STALL_MS / 1000)} 秒只挪了 ${moved.toFixed(1)} 格(前面多半有墙/深坑)`;
           break;
         }
-        mark = { x: pos.x, z: pos.z, at: Date.now() };
+        mark = { x: pos.x, z: pos.z, at: Date.now(), corrections };
       }
       const currentSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
       const landPortage = allowLand && currentSurface?.kind === 'land';
@@ -2330,23 +2873,27 @@ export async function rideDrive(
       const { nx, ny, nz, ux, uz } = move;
       // notchian yaw:0=+Z,-90=+X
       const yaw = -Math.atan2(ux, uz) * (180 / Math.PI);
-      // The modern look codec requires MovementFlags, while older codecs use onGround.
-      client.write('look', { yaw, pitch: 0, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } });
-      client.write('vehicle_move', { x: nx, y: ny, z: nz, yaw, pitch: 0, onGround: false });
+      const mountOnGround = !isBoatVehicle;
+      client.write('look', { yaw, pitch: 0, onGround: mountOnGround, flags: { onGround: mountOnGround, hasHorizontalCollision: false } });
+      client.write('vehicle_move', { x: nx, y: ny, z: nz, yaw, pitch: 0, onGround: mountOnGround });
       pos.set(nx, ny, nz);
-      vehicle.position.set(nx, ny, nz);
-      // 骑手位置跟着坐骑走:别的读数(距离、快照)不该停在上马那一格
-      bot.entity.position.set(nx, ny + RIDER_OVER_VEHICLE, nz);
+      if (!requireNativeArrival) {
+        vehicle.position.set(nx, ny, nz);
+        bot.entity.position.set(nx, ny + RIDER_OVER_VEHICLE, nz);
+      }
       await sleep(RIDE_TICK_MS);
     }
     if (!stalledWhy) { await sleep(200); checkAbort(ctx); }
   } finally {
     client.removeListener('vehicle_move', onCorrect);
+    if (requireNativeArrival) bot.removeListener('entityMoved', onMove);
   }
-  const ridden = Math.round(Math.hypot(pos.x - start.x, pos.z - start.z));
+  const confirmedPos = requireNativeArrival ? observed : pos;
+  const ridden = Math.round(Math.hypot(confirmedPos.x - start.x, confirmedPos.z - start.z));
   const secs = Math.round((Date.now() - startedAt) / 1000);
-  const where = cellText(cellOfVec(pos));
-  const left = Math.round(Math.hypot(to.x + 0.5 - pos.x, to.z + 0.5 - pos.z));
+  const where = cellText(cellOfVec(confirmedPos));
+  const remaining = Math.hypot(to.x + 0.5 - confirmedPos.x, to.z + 0.5 - confirmedPos.z);
+  const left = Math.round(remaining);
   const fixNote = (corrections > 0 ? `;路上服务端纠了 ${corrections} 次位置` : '')
     + (detours ? `;局部水面绕行 ${detours} 次（只代表本段，不证明整条水路畅通）` : '');
   if (stalledWhy) {
@@ -2361,6 +2908,12 @@ export async function rideDrive(
     );
   }
   if(vehicleOf(bot)!==vehicle || Math.hypot(to.x+.5-pos.x,to.z+.5-pos.z)>RIDE_ARRIVE_R)throw new SkillBlocked('到达后坐骑身份或位置被服务端修正，尚未确认抵达',[],'server');
+  if (requireNativeArrival && remaining > RIDE_ARRIVE_R) {
+    const gap = `已提交${zhV}移动，末次服务端可见位置 ${where}，还没有确认抵达；核对实际位置后再决定下一段`;
+    if (!ctx.partial) throw new SkillBlocked(gap, [], 'server');
+    ctx.partial(gap);
+    return gap;
+  }
   const endSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
   const boatId = (vehicle as VehicleEntity & { id?: number }).id;
   const endLandNote = endSurface?.kind === 'land'

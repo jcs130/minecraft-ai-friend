@@ -82,11 +82,16 @@ it('routes around an uncertified five-block drop and reaches the same goal', asy
     // face does not supply the full landing footprint required for a fall.
     for (let z = -3; z <= 3; z++) h.set(1, 58, z, 'stone_stairs');
     const goal = new pathfinder.goals.GoalBlock(4, 59, 0);
-    const result = h.bot.pathfinder.getPathTo(h.m, goal, 1000);
-    expect(result.status).toBe('success');
-    expect(checkGroundPath(h.bot, result.path)).toBeNull();
-    expect(result.path.some(node => node.y === 59 && Math.abs(Math.floor(node.z)) >= 4)).toBe(true);
-    expect(result.path.at(-1)).toMatchObject({ x: 4.5, y: 59, z: .5 });
+    // Read the completed native search across ticks, keeping the same total budget.
+    const search = h.bot.pathfinder.getPathFromTo(h.m, h.bot.entity.position, goal, { timeout: 1000 });
+    let sample = search.next();
+    while (!sample.done && sample.value.result.status === 'partial') sample = search.next();
+    const result = sample.done ? null : sample.value.result;
+    expect(result?.status).toBe('success');
+    const path = result?.path ?? [];
+    expect(checkGroundPath(h.bot, path)).toBeNull();
+    expect(path.some(node => node.y === 59 && Math.abs(Math.floor(node.z)) >= 4)).toBe(true);
+    expect(path.at(-1)).toMatchObject({ x: 4.5, y: 59, z: .5 });
 
     installDoorWaypointRepair(h.bot);
     Object.assign((h.exec as any).opts, { report: (r: TaskReport) => reports.push(r), fleeHealth: () => 0 });

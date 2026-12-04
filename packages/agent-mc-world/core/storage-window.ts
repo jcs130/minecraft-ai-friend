@@ -4,6 +4,10 @@ import { Aborted, SkillBlocked, checkAbort, sleep } from './skill-context.ts';
 import { assertInventoryClicksReady } from './inventory-click-sync.ts';
 import { inventoryReadConfirmed, observeInventoryDecodeFailure } from './inventory-window-sync.ts';
 import { readWorldIdentity } from './world-scope.ts';
+import { entityStorageKind, entityStorageWindow } from './window-semantics.ts';
+import { isChestBoatEntityName } from './boat-entities.ts';
+import { clearHandForBlockInteraction } from './hand-interaction.ts';
+import { canSeeEntity } from './terrain.ts';
 
 type Window = NonNullable<Bot['currentWindow']>;
 type Block = NonNullable<ReturnType<Bot['blockAt']>>;
@@ -73,11 +77,75 @@ export function storageOpenBackoff(bot: Bot, cell: Cell, now = Date.now()): stri
 
 /** Uses the installed Mineflayer window extensions and owns the wait itself. */
 export async function openStorageWindow(bot: Bot, block: Block, ctx: ActionContext): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  return openScopedStorageWindow(bot, ctx, () => bot.activateBlock(block), window =>
+    /^minecraft:(generic|chest|dispenser|ender_chest|shulker_box|hopper|container|dropper|trapped_chest|barrel|[a-z_]+_shulker_box)/.test(String(window.type)),
+    failedKey(bot, block.position));
+}
+
+/** Entity IDs are ephemeral; do not add them to coordinate storage backoff. */
+export async function openEntityStorageWindow(
+  bot: Bot, entity: NonNullable<Bot['entities'][string]>, ctx: ActionContext,
+): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  const name = entity.name;
+  const scope = scopeKey(bot);
+  const assertTarget = () => {
+    checkAbort(ctx);
+    if (scopeKey(bot) !== scope) throw new Aborted('开载具容器期间连接或世界变化');
+    if (!entityStorageKind(name) || bot.entities[entity.id] !== entity || entity.isValid === false
+      || entity.name !== name || entity.position.distanceTo(bot.entity.position) > 3.5 || !canSeeEntity(bot, entity)) {
+      throw new SkillBlocked(`载具容器 entityId=${entity.id} 已失效、被遮挡或不在交互距离内；重新观察`, [], 'local', 'container-window-changed');
+    }
+    if (isChestBoatEntityName(name) && (bot as Bot & { vehicle?: unknown }).vehicle) {
+      throw new SkillBlocked('请先下坐骑并站到箱船旁，再打开储物窗口');
+    }
+  };
+  const activate = async () => {
+    assertTarget();
+    await clearHandForBlockInteraction(bot, true);
+    await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+    assertTarget();
+    if (bot.heldItem) throw new SkillBlocked('打开载具容器前主手已改变；没有继续右键');
+    // Mineflayer openContainer(entity) forces sneaking:false. Empty chest boats
+    // would mount the player instead of opening their inventory.
+    const sneak = isChestBoatEntityName(name) && !(bot.getControlState?.('sneak') ?? bot.controlState?.sneak);
+    if (sneak) bot.setControlState('sneak', true);
+    try { await bot.useOn(entity); }
+    finally { if (sneak) bot.setControlState('sneak', false); }
+  };
+  const accept = (window: Window) => entityStorageWindow(name, window);
+  if (hasScopedStorageWindows(bot)) return openScopedStorageWindow(bot, ctx, activate, accept);
+  // Custom BodyPorts do not install the native window snapshot observer.
+  if (!isChestBoatEntityName(name)) {
+    assertTarget();
+    const window = await bot.openContainer(entity);
+    if (bot.currentWindow !== window || !accept(window)) {
+      if (window && bot.currentWindow === window) bot.closeWindow(window);
+      throw new StorageOpenError('window-mismatch');
+    }
+    return window;
+  }
+  const previous = bot.currentWindow;
+  await activate();
+  for (let i = 0; i < 15; i++) {
+    checkAbort(ctx);
+    const window = bot.currentWindow;
+    if (window && window !== previous) {
+      if (accept(window)) return window as Awaited<ReturnType<Bot['openContainer']>>;
+      bot.closeWindow(window);
+      throw new StorageOpenError('window-mismatch');
+    }
+    await sleep(100);
+  }
+  throw new StorageOpenError('timeout');
+}
+
+async function openScopedStorageWindow(
+  bot: Bot, ctx: ActionContext, activate: () => Promise<void>, accept: (window: Window) => boolean, key?: string,
+): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
   checkAbort(ctx);
   assertInventoryClicksReady(bot);
   if (active.has(bot)) throw new SkillBlocked('已有开箱正在等待回执');
   active.add(bot);
-  const key = failedKey(bot, block.position);
   const scope = scopeKey(bot);
   try {
     if (bot.currentWindow) {
@@ -131,7 +199,7 @@ export async function openStorageWindow(bot: Bot, block: Block, ctx: ActionConte
         if (window !== owned || decodeFailed) return;
         if (scopeKey(bot) !== scope) { onEnd(); return; }
         if (ctx.aborted()) { onAbort(); return; }
-        if (!/^minecraft:(generic|chest|dispenser|ender_chest|shulker_box|hopper|container|dropper|trapped_chest|barrel|[a-z_]+_shulker_box)/.test(String(window.type))
+        if (!accept(window)
           || typeof (window as Partial<Awaited<ReturnType<Bot['openContainer']>>>).withdraw !== 'function') {
           finish(undefined, new StorageOpenError('window-mismatch'));
         } else {
@@ -164,13 +232,13 @@ export async function openStorageWindow(bot: Bot, block: Block, ctx: ActionConte
       Promise.resolve().then(() => {
         if (finished) return;
         checkAbort(ctx);
-        return bot.activateBlock(block);
+        return activate();
       }).catch(error => finish(undefined, error));
     });
-    failed.get(bot)?.delete(key);
+    if (key !== undefined) failed.get(bot)?.delete(key);
     return window as Awaited<ReturnType<Bot['openContainer']>>;
   } catch (error) {
-    if (error instanceof StorageOpenError) {
+    if (key !== undefined && error instanceof StorageOpenError) {
       const history = failed.get(bot) ?? new Map();
       failed.set(bot, history);
       history.delete(key);

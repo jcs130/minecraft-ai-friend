@@ -124,6 +124,7 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
       const what = c.item ? `用${zhName(c.item)}` : c.at ? '空手' : heldItem ? `用${zhName(heldItem)}` : '空手';
       const n = (c.times ?? 1) > 1 ? ` ${c.times} 次` : '';
       if (c.target) {
+        if (typeof c.sit === 'boolean') return `让${zhEntity(c.target)}${c.sit ? '坐下' : '站起来'}`;
         if (c.index === undefined) return `${what}右键${zhEntity(c.target)}${n}`;
         return `按${zhEntity(c.target)}报价 ${c.index} 号成交${n}`;
       }
@@ -150,6 +151,9 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
     case 'eat': return DRINKABLES[c.item] ? `喝${DRINKABLES[c.item]!.label}` : `吃${zhName(c.item)}`;
     case 'ride': {
       if (c.off) return '从坐骑上下来';
+      if (c.tame && c.target) return `试骑驯服${zhEntity(c.target)}`;
+      if (c.equip !== undefined) return `给${c.target ? zhEntity(c.target) : '当前坐骑'}装上${zhName(c.equip)}`;
+      if (c.jump !== undefined) return `让当前坐骑蓄力起跳(${c.jump})`;
       const landNote = c.allowLand ? '(允许陆地)' : '';
       if (c.target && c.to) return `骑${zhEntity(c.target)}去 ${anchorsText([c.to])}${landNote}`;
       if (c.target) return `骑上${zhEntity(c.target)}`;
@@ -172,7 +176,7 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
       return `抛出 ${c.count} 个${zhName(c.item)}${c.at ? `,朝 ${anchorsText([c.at])}` : ''}`;
     case 'lead': {
       if (c.off) return '松开牵着的活物';
-      const who = c.target ? zhEntity(c.target) : '牵着的活物';
+      const who = c.target ? `${zhEntity(c.target)}${c.entityId !== undefined ? `#${c.entityId}` : ''}` : '牵着的活物';
       const tie = c.tie ? `,系到 ${anchorsText([c.tie])} 的栅栏上` : '';
       if (c.to) return `用拴绳把${who}牵去 ${anchorsText([c.to])}${tie}`;
       return c.tie ? `把${who}${tie.slice(1)}` : `用拴绳拴住${who}`;

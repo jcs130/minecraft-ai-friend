@@ -15,7 +15,7 @@ import {
   type InvPred,
 } from './inventory.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
-import { roman, zhDimension, zhEnchant, zhName } from './names.ts';
+import { roman, zhDimension, zhEnchant, zhEntity, zhName } from './names.ts';
 import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { AIR_NAMES, LIQUIDS, blockAtCell, cellKeyOf, cellText, dimensionOf, feetOf, resolveAt } from './cell-facts.ts';
 import { droppedStackOf, type ItemStack } from './terrain.ts';
@@ -33,14 +33,14 @@ import {
   brewStandText, potionText, windowProp, WINDOW_SETTLE_MS,
   type GenericWindow,
 } from './containers.ts';
-import { StorageOpenError } from './storage-window.ts';
+import { openEntityStorageWindow, StorageOpenError } from './storage-window.ts';
 import { contentsText, zhErrorText } from './receipt.ts';
 import { ShowPacer } from './show.ts';
 import { type Anchor, type Cell } from './geometry.ts';
 import { FURNACE_STATION, ensureStation, type Station, type StationAt } from './placement.ts';
 import { readEnchants, type ItemEnchant } from './item-facts.ts';
 import { normalizeDimension } from './escape.ts';
-import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
+import { consumesOpenWindow, entityStorageKind, selectionMenuTitle } from './window-semantics.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { withdrawStack } from './container-withdraw.ts';
 import { observedEntity } from './perception-sight.ts';
@@ -1468,8 +1468,7 @@ export async function takeFromOpenWindow(
 type BotEntity = NonNullable<Bot['entities'][string]>;
 
 /**
- * 附近的运输矿车(带箱子的矿车实体),由近到远。它是实体,findContainers 按方块找不到;
- * 右键开出来的是一扇 27 格的箱子窗口。只在客户端收到过的实体里找。
+ * 附近的实体储物容器，由近到远。它们会动，不写入方块容器账本。
  */
 export function findChestMinecarts(
   bot: Bot, range: number,
@@ -1477,7 +1476,7 @@ export function findChestMinecarts(
   const me = bot.entity.position;
   const out: Array<{ x: number; y: number; z: number; name: string; d: number; entity: BotEntity }> = [];
   for (const e of Object.values(bot.entities)) {
-    if (e?.name !== 'chest_minecart' || !e.position) continue;
+    if (!e?.position || e.isValid === false || !e.name || !entityStorageKind(e.name)) continue;
     const d = e.position.distanceTo(me);
     if (d > range) continue;
     const p = e.position.floored();
@@ -1486,14 +1485,13 @@ export function findChestMinecarts(
   return out.sort((a, b) => a.d - b.d);
 }
 
-/** 走到运输矿车跟前开它的箱子窗口 */
+/** 走到实体容器跟前，再用原实体和本次窗口来存取。 */
 async function openChestMinecart(
   bot: Bot, cart: BotEntity, ctx: SkillContext,
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
-  await approachContainer(bot, () => gotoGoal(bot, new goals.GoalNear(cart.position.x, cart.position.y, cart.position.z, 2), ctx));
+  await approachContainer(bot, () => gotoGoal(bot, new goals.GoalFollow(cart, 2), ctx));
   checkAbort(ctx);
-  if (!cart.isValid) throw new SkillBlocked('运输矿车不见了(被打碎或移出了视野)');
-  return openWindowGuarded(bot, ctx, () => bot.openContainer(cart as never));
+  return openEntityStorageWindow(bot, cart, ctx);
 }
 
 export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'take' }>, ctx: SkillContext): Promise<string> {
@@ -1521,7 +1519,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   for (const target of ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT)) {
     if (got >= count) break;
     checkAbort(ctx);
-    const at = `(${target.x}, ${target.y}, ${target.z})${target.entity ? ' 的运输矿车' : ''}`;
+    const at = `(${target.x}, ${target.y}, ${target.z})${target.entity ? ` 的${zhEntity(target.name)} entityId=${target.entity.id}` : ''}`;
     let chest;
     try {
       await show.openGap();
@@ -1537,18 +1535,18 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         break;
       }
       const why = zhErrorText((err as Error).message);
-      if (!(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
+        if (!target.entity && !(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
       notes.push(`${at} 打不开:${why}`);
       continue;
     }
     const menu = selectionMenuTitle(chest.title);
     if (menu) {
       show.closeWindow(chest as never, () => chest.close());
-      rememberNonStorageMenu(bot, target);
+      if (!target.entity) rememberNonStorageMenu(bot, target);
       notes.push(`${at} 打开的是${menu}选择菜单`);
       continue;
     }
-    clearStorageMenu(bot, target);
+    if (!target.entity) clearStorageMenu(bot, target);
     // 开窗期间 bot.inventory 冻在开窗前那本账,正好是 close() 之后要对的账底
     const invBefore = invCount(bot, pred);
     let took = 0;
