@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../src/client/index.ts';
 import { createMinecraftMcpServer } from '../src/mcp/server.ts';
 import { RequestLedger } from '../src/client/request-ledger.ts';
@@ -74,3 +75,42 @@ it('accepts explicit chunk-radius settings without silently changing defaults or
   for(const viewDistance of [2,6,32]) expect(()=>assertMinecraftReady({...cfg,viewDistance})).not.toThrow();
   for(const viewDistance of [0,1,33,6.2,NaN]) expect(()=>assertMinecraftReady({...cfg,viewDistance})).toThrow('viewDistance');
 });
+
+it.each(['full', 'compact'] as const)('keeps precise ray checks off the %s wire catalog and ahead of MCP dispatch', async catalog => {
+  const fixture = methodHarness('1.21.1');
+  const dir = await mkdtemp(join(tmpdir(), 'mc-ray-mcp-'));
+  const cfg = { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'fixture.invalid', username: 'Probe' };
+  const runtime = new MinecraftAgentClient({ dataDir: dir, cfg, log: nullLogger() }, fixture.world);
+  const dispatch = vi.spyOn(runtime, 'call');
+  const server = createMinecraftMcpServer(runtime, 'fixture', { catalog });
+  const client = new Client({ name: 'ray-reader', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(a);
+    await client.connect(b);
+    const listed = (await client.listTools()).tools;
+    const ajv = new Ajv2020({ strict: false });
+    for (const name of ['mc_observe', 'mc_do', 'mc_scout']) {
+      const tool = listed.find(candidate => candidate.name === name)!;
+      const validateAdvertised = ajv.compile(tool.inputSchema);
+      const argsFor = (ray: number[]) => name === 'mc_observe'
+        ? { mode: 'rays', rays: [ray] }
+        : { steps: [{ skill: 'observe', mode: 'rays', rays: [ray] }] };
+      expect(validateAdvertised(argsFor([90, 180, 64]))).toBe(true);
+      for (const [ray, axis] of [[[91, 0, 24], 0], [[0, 0, 0], 2], [[0, 0, 65], 2]] as const) {
+        const args = argsFor([...ray]);
+        expect(validateAdvertised(args)).toBe(true);
+        const invalid = await client.callTool({ name, arguments: args });
+        const path = (name === 'mc_observe' ? '/rays' : '/steps/0/rays') + `/0/${axis}`;
+        expect(invalid.isError).toBe(true);
+        expect(invalid.structuredContent).toMatchObject({ data: {
+          status: 'invalid_arguments', executed: false, errors: [expect.objectContaining({ path })],
+        } });
+      }
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally {
+    await client.close(); await server.close(); await runtime.disconnect(); fixture.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15_000);

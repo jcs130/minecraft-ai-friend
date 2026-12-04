@@ -2412,11 +2412,7 @@ function mergeSameTypeBranch(
       'pattern', 'format', 'const', 'uniqueItems', 'exclusiveMinimum', 'exclusiveMaximum'].includes(k)) continue;
     if (out[k] === undefined) out[k] = v;
   }
-  if (into.type === 'number' || add.type === 'number') {
-    if ((into.type === 'integer' || into.type === 'number') && (add.type === 'integer' || add.type === 'number')) {
-      out.type = into.type === 'integer' && add.type === 'integer' ? 'integer' : 'number';
-    }
-  }
+  if (add.type === 'number' && into.type === 'integer') out.type = 'number';
   for (const k of ['minimum', 'minItems', 'minLength'] as const) {
     const prev = into[k], next = add[k];
     if (prev === undefined || next === undefined) delete out[k];

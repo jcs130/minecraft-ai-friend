@@ -1,6 +1,16 @@
 import {VOXEL_BOUNDS_SCHEMA,VOXEL_CURSOR_SCHEMA,VOXEL_QUERY_DOC,SPATIAL_QUERY_LIMITS} from './voxel-query-contract.ts';
 export const SPATIAL_QUERY_EXAMPLE = { mode: 'voxels', bounds: [0,0,0,0,0,0] };
 export const SPATIAL_RAY_BOUNDS_DOC = `rays 1..${SPATIAL_QUERY_LIMITS.rays} [相对pitch -90..90°,yaw -180..180°,range>0,<=${SPATIAL_QUERY_LIMITS.range}格]`;
+const rayTuple = { type: 'array', minItems: 3, maxItems: 3 };
+// Ajv's Draft-07 validator can locate the rejected component of each ray.
+// Providers receive the homogeneous array schema below.
+export const SPATIAL_RAY_MCP_RULE = { properties: {
+  rays: { items: { ...rayTuple, items: [
+    { type: 'number', minimum: -90, maximum: 90 },
+    { type: 'number', minimum: -180, maximum: 180 },
+    { type: 'number', exclusiveMinimum: 0, maximum: SPATIAL_QUERY_LIMITS.range },
+  ] } },
+} };
 /** Internal Ajv rules for pre-dispatch MCP validation (kept off advertised LLM wire schemas). */
 export const SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES = [
   { if: { required: ['mode'], properties: { mode: { const: 'sites' } } }, then: { required: ['sites'], properties: { bounds: false, rays: false, cursor: false, format: false } } },
@@ -19,7 +29,7 @@ export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additi
     items: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'integer', minimum: -30_000_000, maximum: 30_000_000 } },
     description: 'sites only: 1..4 absolute integer block cells [x,y,z], no default. For a slab or stair, landing.next gives the measured feet cell as an exact goto or walk-only probe. body.clear tests 0.6×1.8 clearance; it does not prove a route or placement permission.' },
   rays: { type: 'array', minItems: 1, maxItems: SPATIAL_QUERY_LIMITS.rays,
-    items: { type: 'array', minItems: 3, maxItems: 3,
+    items: { ...rayTuple,
       items: { type: 'number', minimum: -180, maximum: 180 } },
     description: `${SPATIAL_RAY_BOUNDS_DOC}. Angles are relative and range is in blocks. [0,0,24] looks ahead. Each result includes its worldBearing. Default 3×5 fan at 24 blocks. Collision rays stop at glass even though vision can pass through it.` },
 } };

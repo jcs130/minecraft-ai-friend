@@ -140,7 +140,7 @@ export function terseField(schema: unknown, depth = 0): Schema | undefined {
   const variants = schema.anyOf ?? schema.oneOf;
   if (Array.isArray(variants) && depth < 2) {
     const kept = variants.map(v => terseField(v, depth + 1)
-      ?? (isObject(v) && v.type ? { type: v.type } : undefined));
+      ?? (isObject(v) && typeof v.type === 'string' && v.type !== 'array' ? { type: v.type } : undefined));
     if (!kept.every(Boolean)) return undefined;
     return depth === 0 ? (kept.some(v => v!.enum || v!.type === 'array') ? { anyOf: kept } : undefined) : { anyOf: kept };
   }
@@ -156,7 +156,8 @@ export function terseField(schema: unknown, depth = 0): Schema | undefined {
     // original validation keywords while removing only prose annotations.
     if (Array.isArray(items.enum) || Object.hasOwn(items, 'const') || isScalarOrScalarUnion(items)) {
       inner = slim(items, 0, {}) as Schema;
-    } else if ((items.type === 'array' || Array.isArray(items.anyOf) || Array.isArray(items.oneOf)) && depth < 2) {
+    } else if (items.type === 'array'
+      || (depth < 2 && (Array.isArray(items.anyOf) || Array.isArray(items.oneOf)))) {
       inner = terseField(items, depth + 1);
     } else if (typeof items.type === 'string') {
       inner = { type: items.type };
