@@ -277,6 +277,32 @@ function voxelReceipt<T extends {coverage:VoxelCoverage;observedAt:string;next:R
     retryable:false,retry_after:null,next_cursor:step?.cursor??null,next_safe_read};
 }
 
+const CARDINAL_EXITS: ReadonlyArray<readonly [string, number, number]> = [
+  ['north', 0, -1],
+  ['south', 0, 1],
+  ['east', 1, 0],
+  ['west', -1, 0],
+];
+
+/** Strictly factual walkable cardinal exits derived only from already-observed visibility-checked cells. */
+function observedCardinalExits(feet: Point, sampleMap: Map<string, Sample>): string[] {
+  const [fx, fy, fz] = feet;
+  const exits: string[] = [];
+  for (const [dir, dx, dz] of CARDINAL_EXITS) {
+    const f = sampleMap.get(`${fx + dx},${fy},${fz + dz}`);
+    const h = sampleMap.get(`${fx + dx},${fy + 1},${fz + dz}`);
+    const b = sampleMap.get(`${fx + dx},${fy - 1},${fz + dz}`);
+    if (
+      f && 'material' in f && f.material.air &&
+      h && 'material' in h && h.material.air &&
+      b && 'material' in b && !b.material.air && !b.material.liquid
+    ) {
+      exits.push(dir);
+    }
+  }
+  return exits;
+}
+
 /** Default Agent view: sparse visible non-air surfaces, no hidden/interior grid. */
 function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observedAt: string; dimension: string | null; frame: unknown }, read: (p: Point)=>Sample,
   textBudget: number) {
@@ -291,8 +317,10 @@ function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observ
   let take=samples.length, textLimited=false, omitDetail=false;
   for(;;) {
     const palette:Material[]=[], ids=new Map<string,number>(), blocks:Array<[number,number,number,number]>=[];
+    const sampleMap = new Map<string, Sample>();
     let invisibleCount=0,unloadedCount=0,airCount=0,omittedDetailCount=0;
     for(const {at,sample} of samples.slice(0,take)) {
+      sampleMap.set(`${at[0]},${at[1]},${at[2]}`, sample);
       if('unknown' in sample){if(sample.unknown==='unloaded')unloadedCount++;else invisibleCount++;continue;}
       if(sample.material.air){airCount++;continue;}
       if(omitDetail){omittedDetailCount++;continue;}
@@ -300,11 +328,14 @@ function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observ
       if(id===undefined){id=palette.length;ids.set(key,id);palette.push(sample.material);}
       blocks.push([...at,id]);
     }
+    const feet = (common.frame as { feet?: Point } | undefined)?.feet ?? q.origin;
+    const openExits = observedCardinalExits(feet, sampleMap);
     const end=q.offset+take,remaining=all.length-end;
     const partialReasons=[...(remaining?[textLimited?'text_budget':'scan_or_surface_budget']:[]),
       ...(invisibleCount?['不可见']:[]),...(unloadedCount?['未加载']:[]),...(omittedDetailCount?['细节未返回']:[])];
     const result=voxelReceipt({...common,kind:'voxels' as const,format:'visible' as const,
       status:partialReasons.length?'partial' as const:'complete' as const,complete:partialReasons.length===0,
+      ...(openExits.length > 0 ? { openExits } : {}),
       coverage:{coordinateFrame:'absolute block coordinates; inclusive bounds',origin:q.origin,
         requestedBounds:q.bounds.map((n,i)=>n+q.origin[i%3]),requestedCount:all.length,
         previouslyScannedCount:q.offset,scannedCount:take,remainingCount:remaining,
@@ -586,6 +617,9 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
         ? (data.focus as { entities: Array<{ name?: string; distance?: number }> }).entities.slice(0, 5).map(e => ({ name: e.name ?? 'entity', distance: e.distance }))
         : [];
     const cov = (data.coverage as { returnedCount?: number; unknownCount?: number; observedCount?: number } | undefined) ?? {};
+    const openExits = Array.isArray(data.openExits)
+      ? (data.openExits as unknown[]).filter((d): d is string => typeof d === 'string')
+      : [];
     return {
       kind: 'voxels',
       format: data.format ?? 'dense',
@@ -594,6 +628,7 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       unknownCells: existing?.unknownCells ?? (data.readout as { unknownCount?: number | null } | undefined)?.unknownCount ?? cov.unknownCount ?? null,
       materials,
       omittedMaterials: (existing?.omittedMaterials ?? 0) + Math.max(0, counts.size - materials.length),
+      ...(openExits.length ? { openExits } : {}),
       ...(landmarks.length ? { landmarks } : {}),
       ...(entities.length ? { entities } : {}),
     };
@@ -602,6 +637,9 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
     const rays = Array.isArray(data.rays) ? data.rays as Array<Record<string, any>> : [];
     let blockHits = 0, entityHits = 0, clearRays = 0, unknownRays = 0;
     let nearestHit: Record<string, unknown> | null = null;
+    let furthestHit: Record<string, unknown> | null = null;
+    const clearBearings = new Set<string>();
+    let furthestClear: { worldBearing: string | null; range: number } | null = null;
     for (const r of rays) {
       if (r.first === 'entity' && r.entity) {
         entityHits++;
@@ -612,16 +650,34 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       } else if (r.terrain?.kind === 'block') {
         blockHits++;
         const dist = Number(r.terrain.distance);
-        if (!nearestHit || dist < Number(nearestHit.distance)) {
-          nearestHit = { kind: 'block', name: r.terrain.material?.name ?? 'block', distance: dist, worldBearing: r.worldBearing ?? null };
-        }
+        const hit = { kind: 'block', name: r.terrain.material?.name ?? 'block', distance: dist, worldBearing: r.worldBearing ?? null };
+        if (!nearestHit || dist < Number(nearestHit.distance)) nearestHit = hit;
+        if (!furthestHit || dist > Number(furthestHit.distance)) furthestHit = hit;
       } else if (r.terrain?.kind === 'clear') {
         clearRays++;
+        if (typeof r.worldBearing === 'string' && r.worldBearing) clearBearings.add(r.worldBearing);
+        const range = Number(r.range ?? r.terrain?.distance ?? 0);
+        if (!furthestClear || range > furthestClear.range) {
+          furthestClear = { worldBearing: typeof r.worldBearing === 'string' ? r.worldBearing : null, range };
+        }
       } else {
         unknownRays++;
       }
     }
-    return { kind: 'rays', status: data.status ?? 'complete', checked: rays.length, blockHits, entityHits, clearRays, unknownRays, ...(nearestHit ? { nearestHit } : {}) };
+    const showFurthestHit = Boolean(
+      furthestHit &&
+      (!nearestHit ||
+        furthestHit.worldBearing !== nearestHit.worldBearing ||
+        Number(furthestHit.distance) > Number(nearestHit.distance) + 1),
+    );
+    return {
+      kind: 'rays', status: data.status ?? 'complete', checked: rays.length,
+      blockHits, entityHits, clearRays, unknownRays,
+      ...(clearBearings.size > 0 ? { clearBearings: [...clearBearings] } : {}),
+      ...(furthestClear ? { furthestClear } : {}),
+      ...(nearestHit ? { nearestHit } : {}),
+      ...(showFurthestHit && furthestHit ? { furthestHit } : {}),
+    };
   }
   if (kind === 'sites') {
     const pages = Array.isArray(data.sites) ? data.sites as Array<Record<string, any>> : [];

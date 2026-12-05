@@ -138,13 +138,53 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
     expect(first.meta?.gameMemory).toMatchObject({ saved: true, goalCompleted: false });
 
     const second = await memTool.handler(args, { role: 'main', log: r.host.log }) as { text: string; meta?: { gameMemory?: Record<string, unknown> } };
-    expect(second.text.length).toBeLessThan(260);
-    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用') });
+    expect(second.text.length).toBeLessThan(340);
+    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用'), loopHint: expect.stringContaining('记笔记不推进目标') });
     expect(second.meta?.gameMemory).toMatchObject({ deduplicated: true, written: false, goalCompleted: false });
     const third = await memTool.handler(args, { role: 'main', log: r.host.log });
     if (typeof third === 'string') throw Error('Expected structured memory receipt');
     expect(JSON.parse(third.text)).toMatchObject({ written: false, loopHint: expect.stringContaining('无新证据') });
     expect(third.meta?.gameMemory).not.toHaveProperty('loopHint');
+  } finally {
+    r.close();
+  }
+});
+
+it('keeps memory-write action warning across observe and rejected mc_do, and resets only after a real body action is admitted', async () => {
+  const dir = fixtureDir();
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
+  const r = methodHarness('1.21.1', () => world);
+  try {
+    const memTool = world.tools().find(t => t.name === 'mc_memory')!;
+    const obsTool = world.tools().find(t => t.name === 'mc_observe')!;
+    const doTool = world.tools().find(t => t.name === 'mc_do')!;
+
+    const mkArgs = (n: number) => ({
+      action: 'remember',
+      kind: 'note',
+      summary: `独立笔记 #${n}`,
+      content: `内容 ${n}`,
+      tags: ['test'],
+      source: { kind: 'agent_note', speaker: 'tester', reference: `run:note-${n}` },
+    });
+
+    const w1 = await memTool.handler(mkArgs(1), { role: 'main', log: r.host.log }) as { text: string };
+    expect(JSON.parse(w1.text)).not.toHaveProperty('loopHint');
+
+    // Interleaved observation and a rejected mc_do must NOT reset the body-action progress counter
+    await obsTool.handler({ mode: 'summary' }, { role: 'main', log: r.host.log });
+    const rejected = await doTool.handler({ steps: [{ skill: 'observe', mode: 'sites', radius: 24 }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
+    expect(rejected.failed).toBe(true);
+
+    const w2 = await memTool.handler(mkArgs(2), { role: 'main', log: r.host.log }) as { text: string };
+    expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已写 2 条记忆') });
+
+    // Admitting a real body movement task resets the counter
+    const admitted = await doTool.handler({ steps: [{ skill: 'goto', at: [2, 64, 0] }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
+    expect(admitted.failed).not.toBe(true);
+
+    const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string };
+    expect(JSON.parse(w3.text)).not.toHaveProperty('loopHint');
   } finally {
     r.close();
   }

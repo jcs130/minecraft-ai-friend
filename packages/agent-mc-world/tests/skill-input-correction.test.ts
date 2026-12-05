@@ -285,3 +285,22 @@ it('reports every unconditional missing field of the same rejected step without 
     expect(submit).not.toHaveBeenCalled();
   } finally {r.close();}
 });
+
+it('gives actionable same-turn recovery guidance on multi-step mc_do rejection without asking to re-call mc_help', async () => {
+  const r = methodHarness('1.21.1');
+  try {
+    const tool = r.world.tools().find(t => t.name === 'mc_do')!;
+    const result = await tool.handler({
+      steps: [
+        { skill: 'observe', mode: 'sites', radius: 24 },
+        { skill: 'goto', at: [-9, 87, 416] },
+      ],
+    }, {} as never);
+    if (typeof result === 'string') throw Error('Expected structured mc_do rejection');
+    expect(result.failed).toBe(true);
+    expect(result.text).toContain('整批未提交（共 2 步均未执行）');
+    expect(result.text).toContain('无需再调 mc_help {"skill":"observe"}');
+    expect(result.text).toContain('纯空间观察请直接用 mc_observe');
+    expect(result.text).toContain('重新调用 mc_do');
+  } finally { r.close(); }
+});

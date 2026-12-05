@@ -2857,7 +2857,6 @@ export class MinecraftWorld implements World {
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         ctx.signal?.throwIfAborted();
         const resolved = this.resolveOutgoingChatArgs(args);
         if ('error' in resolved) return { text: resolved.error, failed: true };
@@ -2916,8 +2915,6 @@ export class MinecraftWorld implements World {
       },
 
       mc_script: async (args, ctx) => {
-        this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         if(isMindcraftProgram(args)) {
           const {api:_library,...program}=args;
           args=program;
@@ -2949,6 +2946,10 @@ export class MinecraftWorld implements World {
             const request = prepareWorkRoutine(input.id, args.params);
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
+            if (args.validate !== true) {
+              this.consecutiveObserveCount = 0;
+              this.consecutiveMemoryWrites = 0;
+            }
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
               execution: { kind: 'method', id: `${this.executionEpoch}:${run.id}`, phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
           }
@@ -3010,6 +3011,10 @@ export class MinecraftWorld implements World {
               params: args.params as Record<string, unknown> | undefined,
               durationMs: args.durationMs as number | undefined, validate: args.validate === true,
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
+            if (args.validate !== true) {
+              this.consecutiveObserveCount = 0;
+              this.consecutiveMemoryWrites = 0;
+            }
             let waitingCancelled=false;
             try{await this.methods.wait(run.id,Number(args.waitMs??0),ctx.signal);}catch(error){if(ctx.signal?.aborted)waitingCancelled=true;else throw error;}
             const current=this.methods.read(run.id)[0],terminal=current.status!=='running';
@@ -3227,8 +3232,9 @@ export class MinecraftWorld implements World {
           }, this.cfg.memory, ctx.signal);
           const writeAction = ['remember', 'revise', 'archive', 'capture'].includes(String(args.action));
           if (writeAction) this.consecutiveMemoryWrites += 1;
-          else this.consecutiveMemoryWrites = 0;
-          const loopHint = this.consecutiveMemoryWrites >= 3 ? '已连续写入记忆，若无新证据请继续行动或结束本轮。' : undefined;
+          const loopHint = writeAction && this.consecutiveMemoryWrites >= 2
+            ? `自上次实际行动以来已写 ${this.consecutiveMemoryWrites} 条记忆；记笔记不推进目标，请查 mc_bag/mc_options 并用 mc_do 行动或脱困，无新证据勿续写。`
+            : undefined;
           return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint)), meta: { gameMemory: result } };
         } catch (error) {
           if(error instanceof TrajectoryScoreError){
@@ -3240,7 +3246,6 @@ export class MinecraftWorld implements World {
       },
       mc_goal: async (args) => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         const op = parseGoal(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
@@ -3369,7 +3374,6 @@ export class MinecraftWorld implements World {
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         this.methods.stop('mc_stop取消方法');
         this.interruptIdle('stop-command');
         if (!this.executor) return this.toolLog('mc_stop', {}, '[mc_stop 失败] World 未启动');
@@ -5573,8 +5577,6 @@ export class MinecraftWorld implements World {
     controller?: 'system1' | 'system2' | 'human' | 'unknown',
     callContext?: Pick<ToolCallContext, 'callId'>,
   ): string | ToolOutcome {
-    this.consecutiveObserveCount = 0;
-    this.consecutiveMemoryWrites = 0;
     // Proven pre-dispatch rejection: no queue mutation, navigation or interaction took place.
     const invalidArguments = (rule: string, text: string,
       correction?: ReturnType<typeof describeSkillInputCorrection>): ToolOutcome => ({
@@ -5621,7 +5623,14 @@ export class MinecraftWorld implements World {
       const visible = { errors: correction.errors.map(({ path, expected, problem }) => ({ path, expected, problem })),
         ...(correction.uncheckedSteps ? { uncheckedSteps: correction.uncheckedSteps } : {}),
         minimal_legal_example: correction.minimal_legal_example, ...(actionContract ? { actionContract } : {}) };
-      return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\nmc_help ${JSON.stringify(correction.helpArguments)}\n整批未提交，当前任务和待办保留。`, correction);
+      const stepCount = Array.isArray(args.steps) ? args.steps.length : 0;
+      const hasObserveStep = Array.isArray(args.steps)
+        && args.steps.some((step) => step && typeof step === 'object' && (step as { skill?: unknown }).skill === 'observe');
+      const helpHint = actionContract
+        ? `已内联 ${skill} 技能说明（无需再调 mc_help ${JSON.stringify(correction.helpArguments)}）`
+        : `mc_help ${JSON.stringify(correction.helpArguments)}`;
+      const recoveryLine = `${stepCount > 1 ? `整批未提交（共 ${stepCount} 步均未执行）` : '整批未提交'}，当前任务和待办保留。${helpHint}；请按上方参数说明修正后在本轮直接重新调用 ${name} 执行原计划${hasObserveStep ? '（纯空间观察请直接用 mc_observe，无需塞进 mc_do）' : ''}，勿仅记笔记后结束回合。`;
+      return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\n${recoveryLine}`, correction);
     }
     if (!this.executor) return { text: this.toolLog(name, args, `[${name} 失败] World 未启动`), failed: true };
     // A stopped login cannot execute a new body task. Reject before queue=replace
@@ -5692,6 +5701,12 @@ export class MinecraftWorld implements World {
       if (!methodAdmission && mode.mode === 'now' && this.methodOwnsBody()) this.methods.stop('紧急身体任务已受理，原身体方法取消');
       this.interruptIdle('task');
     }, name);
+    if (admitted) {
+      this.consecutiveObserveCount = 0;
+      if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
+        this.consecutiveMemoryWrites = 0;
+      }
+    }
     // 受理回执附当前队列状态，与结局回执和世界快照共用渲染。
     const queue = renderQueue(this.executor.status());
     const receipt = this.toolLog(
