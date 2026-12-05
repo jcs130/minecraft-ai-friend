@@ -2562,6 +2562,8 @@ export class MinecraftWorld implements World {
       inventorySynced: () => this.bridge?.invSynced === true,
       previewResourcePlacement: (item) => this.previewBlueprintResourcePlacement(item),
       probeRoutes: (target, goal, profiles) => this.bridge?.probeRoutes(target, goal, profiles) ?? null,
+      probeRoutesAsync: async (target, goal, profiles, cancelled) =>
+        this.bridge?.probeRoutesAsync(target, goal, profiles, cancelled) ?? null,
       protectedRegion: (cell) => this.protectedRegionAt(cell),
       probeTarget: (target, options) => this.bridge?.probeTarget(target, options) ?? null,
       digBackoffSince: (ts) => this.bridge?.digBackoffSince(ts) ?? [],

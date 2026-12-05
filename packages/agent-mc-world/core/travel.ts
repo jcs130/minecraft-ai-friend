@@ -497,10 +497,12 @@ export function withRouteScene(
     const startDist = goal instanceof goals.GoalNearXZ
       ? Math.hypot(me.x - target.x, me.z - target.z)
       : Math.hypot(me.x - target.x, me.y - target.y, me.z - target.z);
-    scene.push(renderRouteMenu(probes, target, { startDist, diag }));
+    const menu = renderRouteMenu(probes, target, { startDist, diag });
+    if (!err.message.includes(menu) && !err.scene.includes(menu)) scene.push(menu);
   }
   const lead = diagText(diag);
-  return new SkillBlocked(lead ? `${lead};${err.message}` : err.message, [...err.scene, ...scene], err.source, err.code, err.decision);
+  const message = lead && !err.message.includes(lead) ? `${lead};${err.message}` : err.message;
+  return new SkillBlocked(message, [...err.scene, ...scene], err.source, err.code, err.decision);
 }
 
 /**

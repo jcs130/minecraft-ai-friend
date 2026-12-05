@@ -263,6 +263,13 @@ export interface SkillContext {
     /** Optional bounded subset; omitted keeps the complete comparison menu. */
     profiles?: readonly RouteProbe['profile'][],
   ) => RouteProbe[] | null;
+  /** The same read-only query, yielding between bounded pathfinder slices. */
+  probeRoutesAsync?: (
+    target: { x: number; y: number; z: number },
+    goal?: InstanceType<typeof goals.Goal>,
+    profiles?: readonly RouteProbe['profile'][],
+    cancelled?: () => boolean,
+  ) => Promise<RouteProbe[] | null>;
   /** 目标点分诊(落脚预检+死角灌水);没连上服务器时 null */
   probeTarget?: (target: { x: number; y: number; z: number }, options?: { exact?: boolean }) => TargetDiag | null;
   /**
