@@ -3260,4 +3260,40 @@ describe('player retaliation and ambush guards', () => {
       r.session.stop();
     }
   });
+
+  it('does not trigger invisible-attacker retreat when hurt by a vanished creeper', () => {
+    const { bot } = combatRigBot([]);
+    const r = rig(bot);
+    try {
+      expect(r.session.onHurtBy(999, 'creeper')).toBe(false);
+      expect(r.session.active).toBe(false);
+      expect(r.calls.suspended).toBe(0);
+      expect(r.events).toHaveLength(0);
+    } finally {
+      r.session.stop();
+    }
+  });
+
+  it('keeps creeper-fuse retreat protected from standDown and clears past 8.5 blocks', () => {
+    vi.useFakeTimers();
+    try {
+      const creeper = foe(12, 'creeper', 4);
+      const { bot } = combatRigBot([creeper]);
+      const r = rig(bot);
+      (r.session as any).bot = bot;
+      (r.session as any).beginRetreat('creeper-fuse');
+      expect(r.session.state).toBe('retreating');
+      expect(r.session.standDown({ skill: 'attack', target: 'creeper' })).toBeNull();
+      // Move creeper out past 8.5m without swelling (still < 16m RETREAT_CLEAR_DIST)
+      creeper.position.x = 9.5;
+      vi.advanceTimersByTime(1000);
+      (r.session as any).retreatTick(bot, Date.now());
+      vi.advanceTimersByTime(900);
+      (r.session as any).retreatTick(bot, Date.now());
+      expect(r.session.state).toBe('idle');
+      r.session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

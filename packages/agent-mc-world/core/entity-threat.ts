@@ -74,10 +74,8 @@ export function suppressSpeciesThreat(bot: FactBot, entity: FactEntity, provoked
  */
 export function creeperFuseActive(bot: FactBot, entity: FactEntity): boolean {
   if (entity.name !== 'creeper') return false;
-  const flags = metaOf(bot, entity, 'mob_flags');
   const swell = metaOf(bot, entity, 'swell_dir');
-  return (typeof flags === 'number' && (flags & 4) !== 0)
-    || metaOf(bot, entity, 'is_ignited') === true
+  return metaOf(bot, entity, 'is_ignited') === true
     || (typeof swell === 'number' && swell > 0);
 }
 

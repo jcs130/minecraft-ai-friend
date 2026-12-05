@@ -508,6 +508,29 @@ interface VisualObservationJob {
   timedOut: boolean;
 }
 
+/** Compact LLM-facing spatial readout for summary digests while keeping structured data/meta intact. */
+function compactReadoutForText(readout: Record<string, unknown> | null | undefined): Record<string, unknown> | undefined {
+  if (!readout) return undefined;
+  const reasons = readout.unknownReasons as { notVisible?: number | null; unloaded?: number | null; notReturned?: number | null } | null | undefined;
+  const hasNonZeroReasons = reasons
+    && ((reasons.notVisible ?? 0) > 0 || (reasons.unloaded ?? 0) > 0 || (reasons.notReturned ?? 0) > 0);
+  const interpretation = readout.scanComplete === true
+    ? (String(readout.kind) === 'voxels' ? '扫描已读完；未知格为遮挡或未加载。' : '当前可读范围扫描已读完。')
+    : '扫描部分完成；仅按已读范围判断。';
+  return {
+    kind: readout.kind,
+    worldKey: readout.worldKey,
+    dimensionType: readout.dimensionType,
+    scanComplete: readout.scanComplete,
+    knownComplete: readout.knownComplete,
+    remainingCount: readout.remainingCount,
+    unknownCount: readout.unknownCount,
+    ...(hasNonZeroReasons ? { unknownReasons: reasons } : {}),
+    ...(readout.continuationAvailable ? { continuationAvailable: true } : {}),
+    interpretation,
+  };
+}
+
 export class MinecraftWorld implements World {
   readonly id = 'minecraft';
 
@@ -570,6 +593,8 @@ export class MinecraftWorld implements World {
   private carriedInventory?: CarriedInventoryObserver;
   private carriedInventoryBody?: WeakRef<Bot>;
   private carriedInventoryEpisode?: string;
+  private consecutiveObserveCount = 0;
+  private consecutiveMemoryWrites = 0;
 
   private inventoryReading(snap: WorldSnapshot | null, publish = false) {
     const bot = this.bridge?.bot as (Bot & {deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle}) | null | undefined;
@@ -2798,6 +2823,8 @@ export class MinecraftWorld implements World {
       [commands.name]: commands.handler,
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
+        this.consecutiveObserveCount = 0;
+        this.consecutiveMemoryWrites = 0;
         ctx.signal?.throwIfAborted();
         const resolved = this.resolveOutgoingChatArgs(args);
         if ('error' in resolved) return { text: resolved.error, failed: true };
@@ -2856,6 +2883,8 @@ export class MinecraftWorld implements World {
       },
 
       mc_script: async (args, ctx) => {
+        this.consecutiveObserveCount = 0;
+        this.consecutiveMemoryWrites = 0;
         if(isMindcraftProgram(args)) {
           const {api:_library,...program}=args;
           args=program;
@@ -2966,8 +2995,8 @@ export class MinecraftWorld implements World {
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
       mc_observe: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
-        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown) => {
-          const text = JSON.stringify(data);
+        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>) => {
+          const text = JSON.stringify(textData ?? data);
           if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
             ...(observation === undefined ? {} : { meta: { observation } }) };
           const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
@@ -3038,7 +3067,8 @@ export class MinecraftWorld implements World {
           }
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
-          const digest = {
+          this.consecutiveObserveCount += 1;
+          const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
             readout, query_anchor: anchor, observed_at: observedAt, frame: data.frame,
@@ -3046,10 +3076,32 @@ export class MinecraftWorld implements World {
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: '摘要仅覆盖本页可观察信息。需要逐格/逐射线/逐站位明细时传 detail:"full"。',
+            note: this.consecutiveObserveCount >= 3
+              ? '已连续观察多次，空间读数足够；请直接 mc_do 行动或 end_turn，勿反复扫描。'
+              : '仅摘要；明细传 detail:"full"。',
           };
-          const withDelta = delta ? { ...digest, delta } : digest;
-          return reply(JSON.stringify(withDelta).length <= SPATIAL_TOOL_TEXT_CAP ? withDelta : digest, false, readout);
+          const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
+            ? { ...baseDigest, delta }
+            : baseDigest;
+          const compactReadout = compactReadoutForText(readout as unknown as Record<string, unknown> | null);
+          const textBase = {
+            status: dataOut.status,
+            mode: dataOut.mode,
+            detail: dataOut.detail,
+            changed: dataOut.changed,
+            ...(compactReadout ? { readout: compactReadout } : {}),
+            query_anchor: anchor,
+            observed_at: observedAt,
+            ...(data.frame != null ? { frame: data.frame } : {}),
+            ...(unchanged ? { since: previous.observedAt } : {}),
+            summary,
+            ...(footing ? { footing } : {}),
+            ...(!unchanged && next ? { next_safe_read: next } : {}),
+            ...('delta' in dataOut ? { delta: dataOut.delta } : {}),
+            note: dataOut.note,
+          };
+          const textOut = JSON.stringify(textBase).length <= SPATIAL_TOOL_TEXT_CAP ? textBase : dataOut;
+          return reply(dataOut, false, readout, textOut);
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
           const data = { status: 'blocked', reason: error.message, completed: 0, remaining: null,
@@ -3124,7 +3176,13 @@ export class MinecraftWorld implements World {
                   inventorySync: snap.inventorySync ?? null }) };
             },
           }, this.cfg.memory, ctx.signal);
-          return { text: this.toolLog('mc_memory', args, JSON.stringify(result)), meta: { gameMemory: result } };
+          const writeAction = ['remember', 'revise', 'archive', 'capture'].includes(String(args.action));
+          if (writeAction) this.consecutiveMemoryWrites += 1;
+          else this.consecutiveMemoryWrites = 0;
+          const outResult = writeAction && this.consecutiveMemoryWrites >= 2 && result && typeof result === 'object' && !Array.isArray(result)
+            ? { ...(result as Record<string, unknown>), loopHint: '记忆已更新，请直接继续游戏行动或 end_turn，勿反复改写同一笔记。' }
+            : result;
+          return { text: this.toolLog('mc_memory', args, JSON.stringify(outResult)), meta: { gameMemory: result } };
         } catch (error) {
           if(error instanceof TrajectoryScoreError){
             const outcome=error.toolOutcome();
@@ -3134,6 +3192,8 @@ export class MinecraftWorld implements World {
         }
       },
       mc_goal: async (args) => {
+        this.consecutiveObserveCount = 0;
+        this.consecutiveMemoryWrites = 0;
         const op = parseGoal(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
@@ -3261,6 +3321,8 @@ export class MinecraftWorld implements World {
       },
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
+        this.consecutiveObserveCount = 0;
+        this.consecutiveMemoryWrites = 0;
         this.methods.stop('mc_stop取消方法');
         this.interruptIdle('stop-command');
         if (!this.executor) return this.toolLog('mc_stop', {}, '[mc_stop 失败] World 未启动');
@@ -3270,7 +3332,11 @@ export class MinecraftWorld implements World {
         const bits = [fight, cleared].filter(Boolean);
         return this.toolLog('mc_stop', {}, bits.length > 0 ? bits.join(';') : '手上本来就没有在做的事,队列也是空的');
       },
-      mc_escape: async () => this.toolLog('mc_escape', {}, await this.doEscape()),
+      mc_escape: async () => {
+        this.consecutiveObserveCount = 0;
+        this.consecutiveMemoryWrites = 0;
+        return this.toolLog('mc_escape', {}, await this.doEscape());
+      },
     };
     return [...minecraftToolDecls().map((decl) => ({
       ...(decl.name === 'mc_query' ? serverQueryTool(this.serverQueryDefinitions()) : decl),
@@ -5460,6 +5526,8 @@ export class MinecraftWorld implements World {
     controller?: 'system1' | 'system2' | 'human' | 'unknown',
     callContext?: Pick<ToolCallContext, 'callId'>,
   ): string | ToolOutcome {
+    this.consecutiveObserveCount = 0;
+    this.consecutiveMemoryWrites = 0;
     // Proven pre-dispatch rejection: no queue mutation, navigation or interaction took place.
     const invalidArguments = (rule: string, text: string,
       correction?: ReturnType<typeof describeSkillInputCorrection>): ToolOutcome => ({
@@ -5501,7 +5569,8 @@ export class MinecraftWorld implements World {
       // catalogue, invented target coordinates or another execution attempt.
       const skill = correction.helpArguments.skill;
       const help = typeof skill === 'string' ? readSkillHelp({ skill }) : null;
-      const actionContract = help && 'text' in help && help.text.length <= 6000 ? { skill, text: help.text } : null;
+      const trimmedHelp = help && 'text' in help ? help.text.split('\n坐标写成 [x,y,z]')[0] : null;
+      const actionContract = trimmedHelp && trimmedHelp.length <= 6000 ? { skill, text: trimmedHelp } : null;
       const visible = { errors: correction.errors.map(({ path, expected, problem }) => ({ path, expected, problem })),
         ...(correction.uncheckedSteps ? { uncheckedSteps: correction.uncheckedSteps } : {}),
         minimal_legal_example: correction.minimal_legal_example, ...(actionContract ? { actionContract } : {}) };
