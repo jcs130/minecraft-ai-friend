@@ -145,24 +145,3 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
     r.close();
   }
 });
-
-it('throttles identical explorationPulse facts within 5 minutes and emits immediately on change', () => {
-  class FixtureWorld extends MinecraftWorld {
-    record(distance: number) { this.explored.record('overworld', 'north', distance, 'forest'); }
-  }
-  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-  const world = new FixtureWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: fixtureDir() });
-  const r = methodHarness('1.21.1', () => world);
-  try {
-    expect(world.requestFacts()?.parts?.some(p => p.key === 'explorationPulse')).toBe(true);
-    expect(world.requestFacts()?.parts?.some(p => p.key === 'explorationPulse')).toBe(false);
-    nowSpy.mockReturnValue(1_000_000 + 299_000);
-    expect(world.requestFacts()?.parts?.some(p => p.key === 'explorationPulse')).toBe(false);
-    world.record(420);
-    expect(world.requestFacts()?.parts?.find(p => p.key === 'explorationPulse')?.text).toContain('420');
-    nowSpy.mockReturnValue(1_000_000 + 299_000 + 300_000);
-    expect(world.requestFacts()?.parts?.some(p => p.key === 'explorationPulse')).toBe(true);
-  } finally {
-    r.close();
-  }
-});

@@ -600,7 +600,6 @@ export class MinecraftWorld implements World {
   private carriedInventory?: CarriedInventoryObserver;
   private carriedInventoryBody?: WeakRef<Bot>;
   private carriedInventoryEpisode?: string;
-  private lastExplorationPulse: { text: string; at: number } | null = null;
 
   private inventoryReading(snap: WorldSnapshot | null, publish = false) {
     const bot = this.bridge?.bot as (Bot & {deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle}) | null | undefined;
@@ -1310,14 +1309,7 @@ export class MinecraftWorld implements World {
     if (animalOptions) parts.push({ key: 'animalOptions', text: animalOptions });
     try { parts.push({ key: 'methods', text: this.methodLibrary().facts() }); }
     catch { parts.push({ key: 'methods', text: '[动作方法索引] 读取失败，已有方法状态未验证；mc_script {api:"authoring"} 可读编写及恢复入口。' }); }
-    if (frontier) {
-      const pulseText = renderExplorationPulse(frontier);
-      const now = Date.now();
-      if (!this.lastExplorationPulse || this.lastExplorationPulse.text !== pulseText || now - this.lastExplorationPulse.at >= 300_000) {
-        this.lastExplorationPulse = { text: pulseText, at: now };
-        parts.push({ key: 'explorationPulse', text: pulseText });
-      }
-    }
+    if (frontier) parts.push({ key: 'explorationPulse', text: renderExplorationPulse(frontier) });
     if (bot) {
       parts.unshift({ key: 'identity', text: JSON.stringify({ realm: this.realmKey(), world: readWorldIdentity(bot),
         account: `${this.cfg.auth ?? 'offline'}:${bot.player?.uuid || bot.username}`, agent: this.cfg.memoryAgentId ?? this.botName }) });
@@ -3085,7 +3077,7 @@ export class MinecraftWorld implements World {
             ...(unchanged ? { since: previous.observedAt } : {}),
             summary,
             ...(footing ? { footing } : {}),
-            ...(!unchanged && next ? { next_safe_read: next } : {}),
+            ...(next ? { next_safe_read: next } : {}),
             note: '仅摘要；明细传 detail:"full"。',
           };
           const withDelta = delta ? { ...digest, delta } : digest;
