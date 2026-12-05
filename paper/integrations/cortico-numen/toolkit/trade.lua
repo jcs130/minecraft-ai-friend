@@ -136,14 +136,23 @@ return function(n, args)
             return finish('BLOCKED', 'Clear the current crafting grid before trading.')
         end
     end
+    local clear_errs = {}
     local before = n.status.self()
     if before.hands then
-        if before.hands.mainhand then pcall(n.gear.remove, {slot = 'mainhand'}) end
-        if before.hands.offhand then pcall(n.gear.remove, {slot = 'offhand'}) end
+        if before.hands.offhand then
+            local ok, err = pcall(n.gear.remove, {slot = 'offhand'})
+            if not ok and err ~= nil then clear_errs[#clear_errs + 1] = 'offhand:' .. tostring(err) end
+        end
+        before = n.status.self()
+        if before.hands and before.hands.mainhand then
+            local ok, err = pcall(n.gear.remove, {slot = 'mainhand'})
+            if not ok and err ~= nil then clear_errs[#clear_errs + 1] = 'mainhand:' .. tostring(err) end
+        end
     end
     before = n.status.self()
     if not before.hands or before.hands.mainhand or before.hands.offhand then
-        return finish('BLOCKED', 'Could not clear both hands before opening a merchant (free one backpack slot first).')
+        local detail = #clear_errs > 0 and (' [' .. table.concat(clear_errs, '; ') .. ']') or ''
+        return finish('BLOCKED', 'Could not clear both hands before opening a merchant (free one backpack slot first).' .. detail)
     end
 
     local target, reason = find_merchant(n, args.target)
