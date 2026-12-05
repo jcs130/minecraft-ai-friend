@@ -3416,7 +3416,11 @@ export class MinecraftWorld implements World {
           if (args.routine !== undefined) {
             const input = args.routine as Record<string, unknown>;
             if (!input || typeof input !== 'object' || Array.isArray(input)
-              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category')) throw new Error('routine 须为 {op,id?,category?}');
+              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category' && key !== 'params')) throw new Error('用 {routine:{op:"run",id},params:{...}}；category 仅用于 list。');
+            if (Object.hasOwn(input, 'params')) {
+              if (input.op !== 'run') throw new Error('routine.params 仅用于 run；查询用 {routine:{op:"read",id}} 或 {routine:{op:"list"}}。');
+              if (Object.hasOwn(args, 'params')) throw new Error('params 与 routine.params 只能传一处。用 {routine:{op:"run",id},params:{...}}。');
+            }
             if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('用 {routine:{op:"list"}} 查内置脚本；运行后用 {runId:编号,waitMs:1000} 等待。');
             if (input.op === 'list' || input.op === 'read') {
               if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined) || (input.op === 'read' && input.category !== undefined)) {
@@ -3429,7 +3433,7 @@ export class MinecraftWorld implements World {
             if (input.category !== undefined) throw new Error('routine.category 仅用于 op:"list"');
             if (args.validate !== undefined && typeof args.validate !== 'boolean') throw new Error('validate须为布尔值');
             if (args.validate !== true && (!this.executor || !this.bridge?.bot?.entity)) throw new Error('Minecraft尚未连接');
-            const request = prepareWorkRoutine(input.id, args.params);
+            const request = prepareWorkRoutine(input.id, Object.hasOwn(input, 'params') ? input.params : args.params);
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
             if (args.validate !== true) {

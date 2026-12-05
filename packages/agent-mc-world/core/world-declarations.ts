@@ -164,7 +164,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Procedure terminal events carry an execution UUID and persistent receipt for explicit goal review/adoption by the owning Persona; completion alone is not proof of improvement. '
       + '{library:{op:"list"}} lists your scoped editable methods; read uses id and optional revision. '
       + 'promote requires a completed mc.do with observed effect. candidates reads the safe System 1 pool without running code. '
-      + 'Reviewed built-in work scripts use {routine:{op:"list"}}, {routine:{op:"read",id:"farm_harvest"}} and {routine:{op:"run",id},params}. '
+      + 'Reviewed built-in work scripts use {routine:{op:"list"}}, {routine:{op:"read",id:"farm_harvest"}} and {routine:{op:"run",id},params}. Only run also accepts routine.params instead of top-level params. '
       + 'Read supplies the exact parameter schema/source/conditions; run uses the same queue, cancellation and runId receipts without copying code through the model. '
       + 'Built-in work result outcome/goalCompleted/remaining are observed task evidence; a completed JavaScript program can still report blocked or partial work. '
       + 'After a validated syntax run, save uses id, code, description, conditions, parent (null for new; current revision for edits), validationRunId. '

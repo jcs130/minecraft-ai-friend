@@ -89,7 +89,7 @@ return {feet, placed:false, reason:"周围四格未观察到空气格和下方�
     + 'Synchronous bot.entity/bot.entities/bot.players are unavailable in the isolated worker; never infer an empty world from that TypeError.',
   work: 'mc_script 的内置工作脚本（非 mc 对象方法）：routine:{op:"list",category?} 按场景分类筛选（work/travel/water/mounts/animals/building），省去一次读取全部目录；'
     + 'routine:{op:"read",id:"farm_harvest"} 读取参数 schema、源码、版本与适用条件。'
-    + 'routine:{op:"run",id},params:{...} 显式执行，返回 runId 后继续等 minecraft.method 终态或按 runId 查询。'
+    + 'routine:{op:"run",id},params:{...} 显式执行。仅 run 兼容 routine.params，与顶层 params 二选一。返回 runId 后继续等 minecraft.method 终态或按 runId 查询。'
     + 'work: craft_to_stock / farm_harvest / gather_logs / deposit_surplus / restock；'
     + 'travel/water/mounts: boat_trip / navigate_route / swim_to / flight_route / swim_route / ride_route / tame_and_saddle_mount / portal_route；'
     + 'animals: tame_pet / breed_pair / tame_and_saddle_mount；building: install_ladder_shaft / bamboo_scaffold_tower。'
