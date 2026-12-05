@@ -1,4 +1,5 @@
 /** 主进程中的 Minecraft World 代理。游戏连接、执行器和客户端管理在引擎子进程；此处转发工具、事件、控制台及存储请求，并每秒推送配置。 */
+import { classifyPublicChat } from './chat-classifier.ts';
 import { applyServerProfile, SERVER_PROFILE_FIELDS } from './server-profiles.ts';
 import { fork, type ChildProcess } from 'node:child_process';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
@@ -390,7 +391,7 @@ export class MinecraftWorldProxy implements World {
           timezone: this.opts.timezone ?? SYSTEM_TIMEZONE,
           botName: this.opts.botName ?? 'bot',
           hostCapabilities: { sceneReview: !!this.host?.reviewMinecraftScene, blueprintDesign: !!this.host?.designMinecraftBlueprint,
-            chatDraft: !!this.host?.draftMinecraftChat },
+            chatDraft: !!this.host?.draftMinecraftChat, chatClassification: !!this.host?.decisions },
           dataDir: this.opts.dataDir ?? null,
           // Executable admission predicates stay in the parent tool table.
           // The child imports its own engine module; init carries data only.
@@ -527,6 +528,10 @@ export class MinecraftWorldProxy implements World {
             value = await host.reviewMinecraftScene(req.review, request.signal);
           } else if (req.kind === 'blueprint-design' && host.designMinecraftBlueprint) {
             value = await host.designMinecraftBlueprint(req.request, request.signal);
+          } else if (req.kind === 'chat-classification' && host.decisions) {
+            // A fixed prompt and typed result keep provider options, raw output and credentials out of IPC.
+            if (Buffer.byteLength(JSON.stringify(req.input)) > 16_384) throw new Error('Chat classification input too large');
+            value = await classifyPublicChat(host.decisions, req.input, { allowAmbientPiggyback: true, signal: request.signal });
           } else if (req.kind === 'chat-draft' && host.draftMinecraftChat) {
             value = await host.draftMinecraftChat(req.input, request.signal);
           } else throw new Error('Minecraft model service is unavailable');

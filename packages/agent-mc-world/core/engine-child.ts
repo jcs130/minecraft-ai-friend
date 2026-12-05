@@ -1,4 +1,5 @@
 /** Minecraft 引擎子进程入口。创建 World 并通过 IPC 接收配置和工具请求，向主进程转发事件及 Core 请求。 */
+import { CHAT_CLASSIFICATION_TIMEOUT_MS, type ChatClassifierHost, type IncomingChatClassification } from './chat-classifier.ts';
 import { createIpcLogger } from './support/runtime.mjs';
 import { installChildSignalOwnership } from './support/child-signals.ts';
 import { withAnchors } from './support/runtime.mjs';
@@ -222,8 +223,14 @@ async function handleRequest(req: EngineRequest, signal: AbortSignal): Promise<u
     });
     if (!mod) throw new Error('Engine factory returned no engine');
     const capabilities = req.init.hostCapabilities;
+    const chat: ChatClassifierHost = capabilities?.chatClassification ? {
+      classifyMinecraftChat: (input, signal) => hostRpc(
+        { kind: 'chat-classification', input }, CHAT_CLASSIFICATION_TIMEOUT_MS + 200, signal,
+      ) as Promise<IncomingChatClassification>,
+    } : {};
     await mod.start({
       ...host,
+      ...chat,
       ...(capabilities?.sceneReview ? { reviewMinecraftScene: (review, cancel) =>
         hostRpc({ kind: 'scene-review', review }, 45_000, cancel) as Promise<string> } : {}),
       ...(capabilities?.blueprintDesign ? { designMinecraftBlueprint: (request, cancel) =>

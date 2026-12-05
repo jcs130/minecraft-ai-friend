@@ -142,6 +142,8 @@ import {
   buildChatAdvisory,
   classifyPublicChat,
   PublicChatFloorTracker,
+  type ChatClassifierHost,
+  type ChatClassifierInput,
   type ChatSpatialContext,
   type IncomingChatClassification,
 } from './chat-classifier.ts';
@@ -578,7 +580,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
 export class MinecraftWorld implements World {
   readonly id = 'minecraft';
 
-  protected host: WorldHost | null = null;
+  protected host: (WorldHost & ChatClassifierHost) | null = null;
   protected readonly cfg: MinecraftConfigSection;
   protected readonly timezone: string;
   protected readonly botName: string;
@@ -702,7 +704,10 @@ export class MinecraftWorld implements World {
     return { distanceBlocks, speakerLookingAtMe, otherPlayersNearSpeaker, onlineOtherPlayers };
   }
 
+  private publicChatAbort?: AbortController;
   private resetPublicChatContext(): void {
+    this.publicChatAbort?.abort();
+    this.publicChatAbort = undefined;
     this.publicChatFloor.reset();
     this.chatClassifierQueue = Promise.resolve();
     this.pendingChatClassifications = 0;
@@ -722,8 +727,8 @@ export class MinecraftWorld implements World {
     heuristicAddress: 'self' | 'other' | 'none',
     onResolved: (classified: IncomingChatClassification) => void,
   ): void {
-    const decisions = this.host?.decisions;
-    if (!decisions) return;
+    const host = this.host;
+    if (!host?.classifyMinecraftChat && !host?.decisions) return;
     const epoch = this.chatEpoch;
     const revision = readWorldIdentity(bot).revision;
     const current = () => epoch === this.chatEpoch && this.bridge?.bot === bot && !this.shuttingDown
@@ -785,7 +790,7 @@ export class MinecraftWorld implements World {
           });
           return;
         }
-        const classified = await classifyPublicChat(decisions, {
+        const input: ChatClassifierInput = {
           selfNames: this.selfChatNames(),
           recentTranscript,
           speaker,
@@ -798,7 +803,11 @@ export class MinecraftWorld implements World {
           botLastPublic: candidate.botLastPublic,
           thirdPartySpeakers,
           lastThirdPartyMessage,
-        }, { allowAmbientPiggyback: true });
+        };
+        const signal = (this.publicChatAbort ??= new AbortController()).signal;
+        const classified = host.classifyMinecraftChat
+          ? await host.classifyMinecraftChat(input, signal)
+          : await classifyPublicChat(host.decisions, input, { allowAmbientPiggyback: true, signal });
         if (!current()) return;
         const doneAt = Date.now();
         if (classified.advisoryKind === 'ambient' && !this.publicChatFloor.consumeAmbientPiggybackBudget(doneAt)) {
@@ -7112,7 +7121,7 @@ export class MinecraftWorld implements World {
         finishEmit();
         return;
       }
-      if (!this.isCamera(username) && this.policy.get().chatListen === 'mentioned' && this.host?.decisions) {
+      if (!this.isCamera(username) && this.policy.get().chatListen === 'mentioned' && (this.host?.classifyMinecraftChat || this.host?.decisions)) {
         this.enqueueContextualPublicChat(bot, username, message, address, finishEmit);
         return;
       }
@@ -7344,7 +7353,7 @@ export class MinecraftWorld implements World {
             finishFallback();
             return;
           }
-          if (sender && !this.isCamera(sender) && this.policy.get().chatListen === 'mentioned' && this.host?.decisions) {
+          if (sender && !this.isCamera(sender) && this.policy.get().chatListen === 'mentioned' && (this.host?.classifyMinecraftChat || this.host?.decisions)) {
             this.enqueueContextualPublicChat(bot, sender, rawBody || text, address, finishFallback);
             return;
           }

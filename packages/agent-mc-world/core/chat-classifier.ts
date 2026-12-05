@@ -88,6 +88,13 @@ export interface ChatClassifierInput {
   lastThirdPartyMessage?: ThirdPartyMessageSnapshot | null;
 }
 
+/** The child can classify public chat only. Credentials, provider choice and prompts stay in the parent. */
+export interface ChatClassifierHost {
+  classifyMinecraftChat?: (input: ChatClassifierInput, signal: AbortSignal) => Promise<IncomingChatClassification>;
+}
+
+export const CHAT_CLASSIFICATION_TIMEOUT_MS = 800;
+
 interface PublicChatTurn {
   at: number;
   speaker: string;
@@ -456,6 +463,7 @@ export async function classifyPublicChat(
   input: ChatClassifierInput,
   options: {
     timeoutMs?: number;
+    signal?: AbortSignal;
     minProbability?: number;
     maxOtherReplyProbability?: number;
     allowAmbientPiggyback?: boolean;
@@ -486,7 +494,7 @@ export async function classifyPublicChat(
   if (!decisions) return fallback();
   const minRespondProb = options.minProbability ?? 0.62;
   const maxOtherReplyProb = options.maxOtherReplyProbability ?? 0.50;
-  const timeoutMs = options.timeoutMs ?? 800;
+  const timeoutMs = options.timeoutMs ?? CHAT_CLASSIFICATION_TIMEOUT_MS;
   const started = performance.now();
 
   const incomingText = input.text.slice(0, 200);
@@ -511,12 +519,13 @@ export async function classifyPublicChat(
   try {
     // Custom host ports may ignore timeoutMs. Do not let one stuck request block all later chat.
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+    signal.throwIfAborted();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let rejectAbort!: () => void;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new Error('chat classification timed out'));
-        controller.abort();
-      }, timeoutMs);
+      rejectAbort = () => reject(new Error('chat classification cancelled'));
+      signal.addEventListener('abort', rejectAbort, { once: true });
     });
     const res = await Promise.race([Promise.resolve().then(() => decisions.request({
       state: {
@@ -532,7 +541,10 @@ export async function classifyPublicChat(
         },
       },
       questions: questions as Parameters<DecisionPort['request']>[0]['questions'],
-    }, { timeoutMs, signal: controller.signal })), timeout]).finally(() => clearTimeout(timer));
+    }, { timeoutMs, signal })), timeout]).finally(() => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', rejectAbort);
+    });
 
     const raw = res.answers?.chat_route as {
       choice?: unknown;

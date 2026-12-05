@@ -15,7 +15,7 @@ export interface EngineInit {
   detachedStorageOpeners?: import('./world.ts').MinecraftWorldOptions['detachedStorageOpeners'];
   timezone: string;
   botName: string;
-  hostCapabilities?: { sceneReview: boolean; blueprintDesign: boolean; chatDraft: boolean };
+  hostCapabilities?: { sceneReview: boolean; blueprintDesign: boolean; chatDraft: boolean; chatClassification?: boolean };
   /** 账本目录 data/;null = 只在内存 */
   dataDir: string | null;
   extension?: Omit<NonNullable<import('./world.ts').MinecraftWorldOptions['extension']>, 'tools'> & {
@@ -112,6 +112,7 @@ export type HostRequest =
   | { kind: 'drain' }
   | { kind: 'scene-review'; review: import('../src/contracts/host.ts').MinecraftSceneReview }
   | { kind: 'blueprint-design'; request: import('../src/contracts/host.ts').BlueprintDesignRequest }
+  | { kind: 'chat-classification'; input: import('./chat-classifier.ts').ChatClassifierInput }
   | { kind: 'chat-draft'; input: { instruction: string; payload: string } }
 ;
 
