@@ -194,7 +194,17 @@ it('creates a first native replica for a previously local-only revised note and 
   const synced = await s.service.execute({ action: 'sync', id, expectedRevision: 2 }, ctx, cfg);
   expect(synced).toMatchObject({ index: { status: 'stored', artifacts: [{ artifact_id: 'note-1', revision: 1 }] } });
   expect(JSON.parse(s.heads.get('note-1').content.text).mc_revision).toBe(2);
-  expect(await s.service.execute(revision(id, 2), ctx, cfg)).toMatchObject({ index: { status: 'stored', artifacts: [{ artifact_id: 'note-1', revision: 2 }] } });
+  const before = s.calls.length;
+  expect(await s.service.execute(revision(id, 2), ctx, cfg)).toMatchObject({
+    deduplicated: true, written: false, entry: { revision: 2 },
+    index: { status: 'stored', artifacts: [{ artifact_id: 'note-1', revision: 1 }] },
+  });
+  expect(s.calls).toHaveLength(before);
+  const correction = { ...revision(id, 2), content: 'A second independent observation changes the original conclusion.' };
+  expect(await s.service.execute(correction, ctx, cfg)).toMatchObject({
+    entry: { revision: 3 }, index: { status: 'stored', artifacts: [{ artifact_id: 'note-1', revision: 2 }] },
+  });
+  expect(JSON.parse(s.heads.get('note-1').content.text).mc_revision).toBe(3);
   expect(s.calls.filter(x => x.path === '/v1/memory/remember')).toHaveLength(0);
   expect(s.calls.filter(x => x.path.endsWith('/artifacts') && x.method === 'POST')).toHaveLength(1);
 });
