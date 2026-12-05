@@ -15,7 +15,7 @@ export interface SubmapHudOptions {
   food?: number | null;
   yaw?: number | null;
   goal?: { at: [number, number] | [number, number, number]; label?: string } | null;
-  clearances?: { north?: string; east?: string; south?: string; west?: string };
+  clearances?: { north?: string; east?: string; south?: string; west?: string; up?: string; down?: string };
 }
 
 export interface SubmapOptions {
@@ -46,7 +46,7 @@ export interface SubmapMetadata {
   coverage: { meshed: number; total: number };
   player: { at: [number, number, number]; pixel: [number, number]; inFrame: boolean };
   facingCardinal: 'north' | 'east' | 'south' | 'west' | null;
-  cardinals: Array<{ id: 'north' | 'east' | 'south' | 'west'; label: string; viewport: { x: number; y: number; width: number; height: number } }>;
+  cardinals: Array<{ id: 'north' | 'east' | 'south' | 'west' | 'up' | 'down'; label: string; viewport: { x: number; y: number; width: number; height: number } }>;
   source: 'client-loaded-world' | 'fallback-compositor';
 }
 
@@ -119,7 +119,7 @@ interface CapturePageCanvas {
 
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
-const SUBMAP_DEFAULT_WIDTH = 896;
+const SUBMAP_DEFAULT_WIDTH = 1008;
 const SUBMAP_DEFAULT_HEIGHT = 504;
 const DEFAULT_TIMEOUT_MS = 18_000;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
@@ -434,28 +434,32 @@ export class MinecraftViewCaptureManager {
           if (typeof g.__mcOverviewCapture !== 'function' || !g.world?.renderer || !g.world?.camera?.clone) {
             throw new Error('当前 viewer 未提供局部静态地图渲染接口（需 __mcSubmapCapture 或 __mcOverviewCapture）');
           }
-          const W = input.width ?? 896;
+          const W = input.width ?? 1008;
           const H = input.height ?? 504;
           const span = typeof input.span === 'number' && Number.isFinite(input.span) ? input.span : 64;
           const fovDeg = typeof input.fov === 'number' && Number.isFinite(input.fov) ? input.fov : 88;
           const eyeHeight = typeof input.eyeHeight === 'number' && Number.isFinite(input.eyeHeight) ? input.eyeHeight : 1.62;
-          const pitchDeg = typeof input.pitchDeg === 'number' && Number.isFinite(input.pitchDeg) ? input.pitchDeg : -8;
+          const pitchDeg = typeof input.pitchDeg === 'number' && Number.isFinite(input.pitchDeg) ? input.pitchDeg : -6;
           const hud = input.hud ?? {};
 
           const headerH = 34;
           const gap = 4;
           const bodyY = headerH;
           const bodyH = H - headerH;
-          const bevW = Math.min(bodyH, Math.floor(W * 0.52));
+          const bevW = Math.min(bodyH, Math.floor(W * 0.43));
           const rightX = bevW + gap;
           const rightW = W - rightX;
-          const tileW = Math.floor((rightW - gap) / 2);
+          const colW = Math.floor((rightW - 2 * gap) / 3);
+          const lastColW = rightW - 2 * colW - 2 * gap;
           const tileH = Math.floor((bodyH - gap) / 2);
+          const bottomH = bodyH - tileH - gap;
           const cardinals = [
-            { id: 'north' as const, label: '北 N (-Z)', dx: 0, dz: -1, color: '#60efff', x: rightX, y: bodyY, width: tileW, height: tileH },
-            { id: 'east' as const, label: '东 E (+X)', dx: 1, dz: 0, color: '#ffd166', x: rightX + tileW + gap, y: bodyY, width: rightW - tileW - gap, height: tileH },
-            { id: 'south' as const, label: '南 S (+Z)', dx: 0, dz: 1, color: '#ff9f68', x: rightX, y: bodyY + tileH + gap, width: tileW, height: bodyH - tileH - gap },
-            { id: 'west' as const, label: '西 W (-X)', dx: -1, dz: 0, color: '#c4a7ff', x: rightX + tileW + gap, y: bodyY + tileH + gap, width: rightW - tileW - gap, height: bodyH - tileH - gap },
+            { id: 'north' as const, label: '北(-Z)', dx: 0, dy: 0, dz: -1, up: [0, 1, 0] as const, vertical: false, color: '#60efff', x: rightX, y: bodyY, width: colW, height: tileH },
+            { id: 'east' as const, label: '东(+X)', dx: 1, dy: 0, dz: 0, up: [0, 1, 0] as const, vertical: false, color: '#ffd166', x: rightX + colW + gap, y: bodyY, width: colW, height: tileH },
+            { id: 'up' as const, label: '上(+Y)', dx: 0, dy: 1, dz: 0, up: [0, 0, 1] as const, vertical: true, color: '#7cf29c', x: rightX + 2 * (colW + gap), y: bodyY, width: lastColW, height: tileH },
+            { id: 'south' as const, label: '南(+Z)', dx: 0, dy: 0, dz: 1, up: [0, 1, 0] as const, vertical: false, color: '#ff9f68', x: rightX, y: bodyY + tileH + gap, width: colW, height: bottomH },
+            { id: 'west' as const, label: '西(-X)', dx: -1, dy: 0, dz: 0, up: [0, 1, 0] as const, vertical: false, color: '#c4a7ff', x: rightX + colW + gap, y: bodyY + tileH + gap, width: colW, height: bottomH },
+            { id: 'down' as const, label: '下(-Y)', dx: 0, dy: -1, dz: 0, up: [0, 0, -1] as const, vertical: true, color: '#f497da', x: rightX + 2 * (colW + gap), y: bodyY + tileH + gap, width: lastColW, height: bottomH },
           ];
 
           // 1) Capture clean top-down orthographic BEV via existing __mcOverviewCapture and crop below its top X ticks.
@@ -510,13 +514,13 @@ export class MinecraftViewCaptureManager {
           const drawBadge = (text: string, x: number, y: number, fg = '#ffffff', bg = 'rgba(7,16,24,0.86)', maxW = 300) => {
             if (!text) return;
             ctx.save();
-            ctx.font = 'bold 13px "Segoe UI", "Microsoft YaHei", sans-serif';
+            ctx.font = 'bold 12px "Segoe UI", "Microsoft YaHei", sans-serif';
             ctx.textBaseline = 'top';
             let out = text;
             while (ctx.measureText(out).width + 10 > maxW && out.length > 2) out = out.slice(0, -2) + '…';
             const bw = ctx.measureText(out).width + 10;
             ctx.fillStyle = bg;
-            ctx.fillRect(x, y, bw, 20);
+            ctx.fillRect(x, y, bw, 19);
             ctx.fillStyle = fg;
             ctx.fillText(out, x + 5, y + 3);
             ctx.restore();
@@ -559,8 +563,9 @@ export class MinecraftViewCaptureManager {
             const fdz = -Math.cos(yaw);
             let bestDot = -Infinity;
             for (const c of cardinals) {
+              if (c.vertical) continue;
               const dot = fdx * c.dx + fdz * c.dz;
-              if (dot > bestDot) { bestDot = dot; facingCardinal = c.id; }
+              if (dot > bestDot) { bestDot = dot; facingCardinal = c.id as 'north' | 'east' | 'south' | 'west'; }
             }
             if (selfProj.inFrame) {
               const [px, py] = selfProj.pixel;
@@ -639,17 +644,16 @@ export class MinecraftViewCaptureManager {
             for (const tile of cardinals) {
               const cam = oldCam.clone();
               cam.userData = { ...(cam.userData ?? {}), offscreenTerrain: true };
-              cam.fov = fovDeg;
+              cam.fov = tile.vertical ? Math.min(105, Math.max(fovDeg, 95)) : fovDeg;
               cam.aspect = tile.width / tile.height;
               cam.near = 0.1;
               cam.far = 180;
               cam.position.set(origin.toSceneX(eye[0]), origin.toSceneY(eye[1]), origin.toSceneZ(eye[2]));
-              cam.up.set(0, 1, 0);
-              cam.lookAt(
-                origin.toSceneX(eye[0] + tile.dx * 16),
-                origin.toSceneY(eye[1] + lookDy),
-                origin.toSceneZ(eye[2] + tile.dz * 16),
-              );
+              cam.up.set(tile.up[0], tile.up[1], tile.up[2]);
+              const tx = tile.vertical ? eye[0] : eye[0] + tile.dx * 16;
+              const ty = tile.vertical ? eye[1] + tile.dy * 16 : eye[1] + lookDy;
+              const tz = tile.vertical ? eye[2] : eye[2] + tile.dz * 16;
+              cam.lookAt(origin.toSceneX(tx), origin.toSceneY(ty), origin.toSceneZ(tz));
               cam.updateProjectionMatrix();
               cam.updateMatrixWorld(true);
               world.camera = cam;

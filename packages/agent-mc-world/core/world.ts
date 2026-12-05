@@ -657,22 +657,26 @@ export class MinecraftWorld implements World {
     return '陆地';
   }
 
+  private static readonly SUBMAP_PASSABLE_RE = /(?:grass|fern|flower|tulip|orchid|poppy|dandelion|rose|daisy|vine|kelp|seagrass|lily_pad|snow|torch|sapling|sugar_cane|reed|mushroom|carpet)$/i;
+
+  private isSubmapPassable(name: string): boolean {
+    return name === 'air' || name === 'cave_air' || name === 'void_air' || WATER_BLOCKS.has(name)
+      || MinecraftWorld.SUBMAP_PASSABLE_RE.test(name);
+  }
+
   private cardinalClearanceText(bot: Bot, dx: number, dz: number, eyeY: number, inWater: boolean): string {
     const pos = bot.entity.position;
     const ox = Math.floor(pos.x);
     const oy = Math.floor(pos.y);
     const oz = Math.floor(pos.z);
     const maxRange = 48;
-    const isPassable = (name: string) =>
-      name === 'air' || name === 'cave_air' || name === 'void_air' || WATER_BLOCKS.has(name)
-      || /(?:grass|fern|flower|tulip|orchid|poppy|dandelion|rose|daisy|vine|kelp|seagrass|lily_pad|snow|torch|sapling|sugar_cane|reed|mushroom|carpet)$/i.test(name);
     let firstShore: number | null = null;
     for (let d = 1; d <= maxRange; d++) {
       const bx = ox + dx * d;
       const bz = oz + dz * d;
       const eyeBlock = bot.blockAt(new Vec3(bx, eyeY, bz));
       if (!eyeBlock) return `通${d - 1}m(未载)`;
-      if (!isPassable(eyeBlock.name)) {
+      if (!this.isSubmapPassable(eyeBlock.name)) {
         const label = zhName(eyeBlock.name).replace(/\s+/g, '').slice(0, 4);
         return `${label || '障'}${d}m`;
       }
@@ -680,13 +684,60 @@ export class MinecraftWorld implements World {
         const feet = bot.blockAt(new Vec3(bx, oy, bz));
         const below = bot.blockAt(new Vec3(bx, oy - 1, bz));
         if (feet && below && !WATER_BLOCKS.has(feet.name) && !WATER_BLOCKS.has(below.name)
-          && isPassable(feet.name) && !isPassable(below.name)) {
+          && this.isSubmapPassable(feet.name) && !this.isSubmapPassable(below.name)) {
           firstShore = d;
         }
       }
     }
     if (firstShore !== null) return `岸${firstShore}m`;
     return inWater ? `水域${maxRange}m+` : `开阔${maxRange}m+`;
+  }
+
+  private upClearanceText(bot: Bot, eyeY: number, inWater: boolean): string {
+    const pos = bot.entity.position;
+    const ox = Math.floor(pos.x);
+    const oz = Math.floor(pos.z);
+    const maxRange = 48;
+    let firstSurface: number | null = null;
+    for (let d = 1; d <= maxRange; d++) {
+      const blk = bot.blockAt(new Vec3(ox, eyeY + d, oz));
+      if (!blk) return `通${d - 1}m(未载)`;
+      if (!this.isSubmapPassable(blk.name)) {
+        const label = zhName(blk.name).replace(/\s+/g, '').slice(0, 4);
+        return `${label || '顶'}${d}m`;
+      }
+      if (inWater && firstSurface === null && !WATER_BLOCKS.has(blk.name)) {
+        firstSurface = d;
+      }
+    }
+    if (firstSurface !== null) return `出水${firstSurface}m`;
+    return inWater ? `深水${maxRange}m+` : '露天';
+  }
+
+  private downClearanceText(bot: Bot, feetY: number): string {
+    const pos = bot.entity.position;
+    const ox = Math.floor(pos.x);
+    const oz = Math.floor(pos.z);
+    const maxRange = 48;
+    let waterDepth = 0;
+    for (let d = 1; d <= maxRange; d++) {
+      const blk = bot.blockAt(new Vec3(ox, feetY - d, oz));
+      if (!blk) return `通${d - 1}m(未载)`;
+      if (blk.name === 'lava' || blk.name === 'flowing_lava') return `岩浆${d}m`;
+      if (WATER_BLOCKS.has(blk.name)) {
+        waterDepth++;
+        continue;
+      }
+      if (!this.isSubmapPassable(blk.name)) {
+        if (waterDepth > 0) return `水深${d}m`;
+        if (d === 1) {
+          const label = zhName(blk.name).replace(/\s+/g, '').slice(0, 4);
+          return `${label || '地'}1m`;
+        }
+        return `悬空${d - 1}m`;
+      }
+    }
+    return waterDepth > 0 ? `水深${maxRange}m+` : `悬空${maxRange}m+`;
   }
 
   private buildSubmapOptions(bot: Bot): SubmapOptions {
@@ -728,6 +779,8 @@ export class MinecraftWorld implements World {
           east: this.cardinalClearanceText(bot, 1, 0, eyeY, inWater),
           south: this.cardinalClearanceText(bot, 0, 1, eyeY, inWater),
           west: this.cardinalClearanceText(bot, -1, 0, eyeY, inWater),
+          up: this.upClearanceText(bot, eyeY, inWater),
+          down: this.downClearanceText(bot, Math.floor(pos.y)),
         },
       },
     };
@@ -4150,7 +4203,7 @@ export class MinecraftWorld implements World {
         this.resetObserveCounters();
       }
       const description = capture.submap ? [
-        `[局部静态地图 ${submapKeyframeId}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；左=北上(-Z)BEV ${capture.submap.span}m（格${capture.submap.grid}m，青箭头=面朝，黄虚线=目标），右=固定北/东/南/西4向地平视界。`,
+        `[局部静态地图 ${submapKeyframeId}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；左=北上(-Z)BEV ${capture.submap.span}m（格${capture.submap.grid}m，青箭头=面朝，黄虚线=目标），右=固定六向无畸变视界（上排:北/东/上，下排:南/西/下）。`,
         `当前 XYZ=(${location})，${this.submapMedium(bot)}，群系 ${biomeAt(bot, after)}；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前将自动复用本图（0重拍），直接规划行动即可。${focus ? `关注：${focus}` : ''}`,
       ].join('\n') : capture.overview ? [
         `[mc_visual overview] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；北=-Z，右=+X。`,

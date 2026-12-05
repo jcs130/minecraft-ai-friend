@@ -23,7 +23,7 @@ function mockSubmapCapture(at: [number, number, number]): MinecraftViewCapture {
   return {
     png: samplePng,
     mode: 'submap',
-    width: 896,
+    width: 1008,
     height: 504,
     capturedAt: '2026-12-05T08:00:00.000Z',
     includesHud: false,
@@ -31,7 +31,7 @@ function mockSubmapCapture(at: [number, number, number]): MinecraftViewCapture {
       schema: 'mc-submap/v1',
       capturedAt: '2026-12-05T08:00:00.000Z',
       dimension: 'overworld',
-      width: 896,
+      width: 1008,
       height: 504,
       span: 64,
       grid: 16,
@@ -39,13 +39,15 @@ function mockSubmapCapture(at: [number, number, number]): MinecraftViewCapture {
       right: '+X',
       bounds: { minX: at[0] - 32, maxX: at[0] + 32, minZ: at[2] - 32, maxZ: at[2] + 32 },
       coverage: { meshed: 16, total: 16 },
-      player: { at, pixel: [233, 269], inFrame: true },
+      player: { at, pixel: [216, 269], inFrame: true },
       facingCardinal: 'north',
       cardinals: [
-        { id: 'north', label: '北 N (-Z)', viewport: { x: 470, y: 34, width: 211, height: 233 } },
-        { id: 'east', label: '东 E (+X)', viewport: { x: 685, y: 34, width: 211, height: 233 } },
-        { id: 'south', label: '南 S (+Z)', viewport: { x: 470, y: 271, width: 211, height: 233 } },
-        { id: 'west', label: '西 W (-X)', viewport: { x: 685, y: 271, width: 211, height: 233 } },
+        { id: 'north', label: '北 N (-Z)', viewport: { x: 437, y: 34, width: 187, height: 233 } },
+        { id: 'east', label: '东 E (+X)', viewport: { x: 628, y: 34, width: 187, height: 233 } },
+        { id: 'up', label: '上 U (+Y)', viewport: { x: 819, y: 34, width: 189, height: 233 } },
+        { id: 'south', label: '南 S (+Z)', viewport: { x: 437, y: 271, width: 187, height: 233 } },
+        { id: 'west', label: '西 W (-X)', viewport: { x: 628, y: 271, width: 187, height: 233 } },
+        { id: 'down', label: '下 D (-Y)', viewport: { x: 819, y: 271, width: 189, height: 233 } },
       ],
       source: 'client-loaded-world',
     },
@@ -153,6 +155,9 @@ describe('mc_review_view submap integration', () => {
         h.set(x, 62, 0, 'water');
         h.set(x, 63, 0, 'water');
       }
+      h.set(0, 61, 0, 'water');
+      h.set(0, 60, 0, 'stone');
+      h.set(0, 68, 0, 'air');
       h.set(6, 62, 0, 'sand');
       h.set(6, 63, 0, 'air');
       h.set(6, 64, 0, 'air');
@@ -175,6 +180,8 @@ describe('mc_review_view submap integration', () => {
       expect(firstOpts.submap?.eyeHeight).toBe(2.4);
       expect(firstOpts.submap?.hud?.medium).toBe('水面');
       expect(firstOpts.submap?.hud?.clearances?.east).toContain('岸6m');
+      expect(firstOpts.submap?.hud?.clearances?.up).toBeTruthy();
+      expect(firstOpts.submap?.hud?.clearances?.down).toContain('水深3m');
 
       // 2) Move only 6 blocks -> keyframe reused, 0 screenshots, 0 blobs
       h.bot.entity.position = new Vec3(6.5, 63, 0.5);

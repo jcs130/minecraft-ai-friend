@@ -264,7 +264,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review scene visuals. Prefer mode:"submap" for static local BEV+4-cardinal orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain, purpose:build_critique for buildings.',
+    description: 'Review scene visuals. Prefer mode:"submap" for static local BEV+6-view (N/E/S/W/Up/Down) orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain, purpose:build_critique for buildings.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -300,7 +300,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         mode: {
           type: 'string', enum: ['first', 'third', '3dview', 'overview', 'submap'],
-          description: 'Default first: eye view without avatar. submap=compact local BEV + fixed N/E/S/W 4-view HUD keyframe (auto-reused within 24m). third=external view, 3dview=angled spectator view, overview=north-up coordinate photograph.',
+          description: 'Default first: eye view without avatar. submap=compact local BEV + fixed 6-face N/E/S/W/Up/Down HUD keyframe (auto-reused within 24m). third=external view, 3dview=angled spectator view, overview=north-up coordinate photograph.',
         },
         overview: OVERVIEW_SCHEMA,
         fov: { type: 'number', minimum: 30, maximum: 140, description: 'first/third vertical field of view in degrees; default 120. Does not change look direction or reveal occluded terrain.' },
