@@ -1663,16 +1663,19 @@ export class Reflexes {
       const blockedAscent = passiveWaterAscentBlocked(bot);
       if (!lowOxygen && !hurtUnderwater && (progressingSwim(bot, now)
         || (!blockedAscent && submergedMs < SUBMERGED_TRIGGER_MS))) return;
+      const hp = bot.health ?? 20;
       const why = hurtUnderwater
         ? `头在水下、周围没有敌人却在掉血(生命 ${Math.ceil(bot.health ?? 0)}/20,已沉 ${Math.round(submergedMs / 1000)}s)`
         : lowOxygen
-        ? `快溺水了(氧气 ${oxygen}/20,已沉 ${Math.round(submergedMs / 1000)}s)`
+        ? (hp >= 16 && oxygen >= 4
+          ? `水下氧气偏低(氧气 ${oxygen}/20，血量充足 ${Math.ceil(hp)}/20，已沉 ${Math.round(submergedMs / 1000)}s),正在上浮换气`
+          : `快溺水了(氧气 ${oxygen}/20,已沉 ${Math.round(submergedMs / 1000)}s)`)
         : blockedAscent
         ? '短上浮没有抬高身体，改找可达的换气点或岸边'
         : `头在水下已 ${Math.round(submergedMs / 1000)} 秒${this.oxygenTrusted ? `,氧气读数 ${oxygen}/20` : ',氧气读数复活后没刷新'}`;
       this.opts.diag?.write({
         lane: 'reflex', event: 'drown-trigger',
-        msg: `${why},开始上浮`,
+        msg: `${why}${why.includes('正在上浮') ? '' : ',开始上浮'}`,
         data: {
           oxygen, rawOxygen, oxygenTrusted: this.oxygenTrusted, byTimer: !lowOxygen,
           position: bot.entity.position, submergedMs,
@@ -1684,7 +1687,11 @@ export class Reflexes {
       this.drownRouteTold = null;
       if (now - this.lastDrownReportAt > 20_000) {
         this.lastDrownReportAt = now;
-        this.opts.report({ kind: 'reflex', hurt: true, text: `[反射] ${why},正在上浮找岸。` });
+        this.opts.report({
+          kind: 'reflex',
+          hurt: hp < 16 || oxygen < 4 || hurtUnderwater,
+          text: `[反射] ${why}${why.includes('正在上浮') ? '。' : ',正在上浮找岸。'}`,
+        });
       }
     }
     // Revoke the previous owner before setting the rescue key. Its cleanup

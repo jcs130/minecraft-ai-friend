@@ -9253,9 +9253,12 @@ export class MinecraftWorld implements World {
     // 来由只报服务端 damage_event 给的事实;没收到就不说
     const source = selfDamageText(hits);
     const from = source ? `(${source})` : '';
+    const msg = health >= 16 && lost <= 2
+      ? `[Minecraft] 轻微扣血 ${Math.round(lost)} 点，当前生命仍很稳(${Math.ceil(health)}/20${from})。`
+      : `[Minecraft] 我在掉血!少了 ${Math.round(lost)} 点,现在 ${Math.ceil(health)}/20${from}。`;
     this.emit(
       'minecraft.event',
-      `[Minecraft] 我在掉血!少了 ${Math.round(lost)} 点,现在 ${Math.ceil(health)}/20${from}。`,
+      msg,
       urgent,
     );
   }
