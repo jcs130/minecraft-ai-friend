@@ -123,7 +123,19 @@ export interface BodyPerformanceReading {
   activityId: string;
   scopeId: string;
 }
+/** Native task sample. Elapsed time and queue admission do not establish progress. */
+export interface LiveQueueSample {
+  observedAt: number;
+  running: { id: number; stepIndex: number; stepCount: number; skill?: string;
+    pos: { x: number; y: number; z: number } | null;
+    elapsedMs: number; taskElapsedMs: number; count: { done: number; total: number } | null;
+    travel?: { destination: number[]; dimension: string } } | null;
+  waiting: Array<{ id: number }>;
+  hold: string | null;
+}
 export interface WorldRequestFacts {
+  /** Structured only. Never append this sample to the model prefix. */
+  liveQueue?: LiveQueueSample;
   /** Scoped unfinished work and background timers sampled with the live body. */
   idleWork?: import('../client/idle-work.ts').IdleWorkFacts;
   /** Fresh motion and queue sample, independent of model or tool descriptions. */

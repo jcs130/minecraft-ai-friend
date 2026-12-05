@@ -648,6 +648,17 @@ export class MinecraftAgentClient {
     return null;
   }
 
+  /** Last native queue sample, independent of accepted or unresolved requests.
+   * The child updates facts on its status tick and tool/terminal delivery. Never
+   * issue another tool call or infer a running action from the receipt ledger. */
+  liveQueue(): NonNullable<WorldRequestFacts['liveQueue']> | null {
+    if (this.phase !== 'started' || this.world.connectionReadiness?.()?.ready === false) return null;
+    const sample = (this.world.requestFacts?.() as WorldRequestFacts | null | undefined)?.liveQueue;
+    if (!sample || !Number.isFinite(sample.observedAt)) return null;
+    const age = Date.now() - sample.observedAt;
+    return age < -1000 || age > 5000 ? null : structuredClone(sample);
+  }
+
   /** Registered execution evidence only. Unresolved earlier generations are not silently cleared. */
   executionState() {
     return runtimeExecutionState(this.journal.run,this.epoch,this.phase,[...this.executions].map(([key,receipt])=>({

@@ -73,11 +73,29 @@ export const QUEUE_SCHEMA: Record<string, unknown> = {
   type: 'string',
   enum: [...QUEUE_MODES],
   description:
-    '这一单跟队列的关系。不写 = replace:撤掉排着的那些,接在正在做的那件后面(回执点名撤了谁);' +
+    '整单调度，只放顶层，与 steps 并列。不写 = replace:撤掉排着的那些,接在正在做的那件后面(回执点名撤了谁);' +
     'append:排到队尾,排着的都保留;now:中断正在做的那件、插到队头立刻开做,排着的保留' +
     '(低血战斗可让位给首步 eat/flee/surface;已在执行的逃命、进食或环境自保不抢);' +
     'afterCheckpoint:当前任务到安全检查点后先做这一单,再续做原任务;容器存取、交易等完整操作段结束前等待,不抢救命动作',
 };
+
+/** Never silently substitute replace/append for a per-step interruption.
+ * Redundant copies of an explicit top-level policy have no scheduling effect. */
+export function misplacedQueueFields(args: Record<string,unknown>) {
+  let steps = args.steps;
+  if (typeof steps === 'string') {
+    try { steps = JSON.parse(steps); } catch { return []; } // Normal parser owns malformed JSON.
+  }
+  if (!Array.isArray(steps)) return [];
+  const errors: Array<{path:string; actual:unknown}> = [];
+  for (const [i,step] of steps.entries()) {
+    if (!step || typeof step !== 'object' || !Object.hasOwn(step,'queue')) continue;
+    if (args.queue !== undefined && step.queue === args.queue) continue;
+    errors.push({path:'/steps/'+i+'/queue',actual:step.queue});
+    if (errors.length === 4) break;
+  }
+  return errors;
+}
 
 /** queue 字段的校验;不写 = replace */
 export function parseQueueMode(raw: unknown): { mode: QueueMode } | { error: string } {

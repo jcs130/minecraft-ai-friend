@@ -183,6 +183,32 @@ export function bagStamp(s: WorldSnapshot | null): string {
   ].join('|');
 }
 
+export function liveQueueSample(q: QueueStatus, observedAt: number): import('../src/contracts/host.ts').LiveQueueSample {
+  const r = q.running;
+  return { observedAt, running: r ? {
+    id: r.id, stepIndex: r.stepIndex, stepCount: r.stepCount, skill: r.skill,
+    elapsedMs: r.elapsedMs, taskElapsedMs: r.taskElapsedMs, pos: r.pos, count: r.count,
+    ...(r.travel ? { travel: r.travel } : {}),
+  } : null, waiting: q.waiting.map(({ id }) => ({ id })), hold: q.hold ?? null };
+}
+
+export const TASK_DELIVERY_HINT = '任务会继续，终态由事件流送达。无新需求可结束本轮，无需轮询或重交。';
+
+/** Repeat only volatile progress, never "nothing changed" just because IDs match. */
+export function renderQueueProgress(q: QueueStatus, method?: { id: number } | null): string {
+  const r = q.running;
+  const parts = [r
+    ? '执行中 #' + r.id + ' ' + clip(r.step || r.skill || r.label || '当前步骤', 90) + '（' + (r.stepIndex+1) + '/' + r.stepCount + '，本步 ' + Math.floor(r.elapsedMs/1000) + 's）'
+      + (r.pos ? ' 位置 (' + [r.pos.x,r.pos.y,r.pos.z].join(', ') + ')' : '')
+      + (r.count ? ' 进度 ' + r.count.done + '/' + r.count.total : '')
+    : '没有执行中的队列任务'];
+  if (method) parts.push('方法 #' + method.id + ' 仍在运行');
+  if (q.hold) parts.push('身体占用 ' + clip(q.hold, 60));
+  if (q.waiting.length) parts.push('等待 ' + q.waiting.slice(0,6).map(t => '#'+t.id).join('、')
+    + (q.waiting.length > 6 ? ' 等 ' + q.waiting.length + ' 项' : ''));
+  return '[队列现读] ' + parts.join('；') + (r ? '。' + TASK_DELIVERY_HINT : '。');
+}
+
 export interface TaskReadout {
   at: string;
   kind: string;
