@@ -4,6 +4,8 @@ import { nativeInvocation, nativeCallSource } from '../../core/mineflayer-call.t
 import { resolveMineflayerCall } from './mineflayer-call.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { outlineError } from '../contracts/tool-parameters.ts';
+import { readToolHelp, TOOL_HELP_TOOL } from './tool-help.ts';
 import { inspectToolCall } from '../contracts/call-capability.ts';
 import { resolveWorkReferences, type WorkReference } from '../contracts/work-state.ts';
 import { inspectReportReview, selectExecutionWait, type ReportRecord, type ReviewProposal,
@@ -372,7 +374,19 @@ export class MinecraftAgentClient {
       this.call(tool.name,args,{requestId:ctx.callId,signal:ctx.signal,turnId:ctx.turnId,attribution:ctx.attribution})}));
   }
 
-  private allTools() {
+  private allTools(): ToolDef[] {
+    const tools = this.mountedTools();
+    const gate = this.options.bodyGate;
+    if (!gate) return tools;
+    return tools.map(tool => tool.name !== this.toolPrefix + '_tool_help' || tool.helpFor !== TOOL_HELP_TOOL.helpFor ? tool : {
+      ...tool, handler: async (args, ctx) => {
+        ctx.signal?.throwIfAborted();
+        return readToolHelp(this.mountedTools().filter(t => gate.expose(t.name)), args);
+      },
+    });
+  }
+
+  private mountedTools() {
     const base = this.coreTools(), extra = this.options.extraTools;
     const core = this.handoff ? [this.handoff.tool(`${this.toolPrefix}_character_body`),...base.filter(tool=>tool.name!==`${this.toolPrefix}_character_body`)] : base;
     if (!extra?.length) return core;
@@ -761,6 +775,8 @@ export class MinecraftAgentClient {
     const tool = this.allTools().find(candidate => candidate.name === name)
       ?? (offlineKnowledge ? { ...KNOWLEDGE_TOOL, name, handler: async () => '' } : undefined);
     if (!tool) throw new Error(`Unknown game tool: ${name}`);
+    const invalid = outlineError(tool, args);
+    if (invalid) return invalid;
     const requiresBody = (this.taskBodyOwner || this.handoff) && inspectToolCall(tool, name, args).requiresBody !== false;
     if (this.taskBodyOwner && !ownedTaskCall && requiresBody)
       throw new Error('A managed goal owns the body; cancel it before issuing another body action.');

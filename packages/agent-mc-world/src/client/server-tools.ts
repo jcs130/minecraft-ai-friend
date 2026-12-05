@@ -1,3 +1,4 @@
+import { exactParameters } from '../contracts/tool-parameters.ts';
 import { Ajv, type ValidateFunction } from 'ajv';
 import type { ToolCallContext, ToolDef, ToolOutcome } from '../contracts/host.ts';
 
@@ -30,7 +31,7 @@ export function createServerToolRouter(tools: readonly ToolDef[]): ToolDef {
     if (!/^[a-z][a-z0-9_]{0,127}$/.test(tool.name) || entries.has(tool.name))
       throw new Error('Server tool names must be valid and unique');
     // Schemas are data; copying prevents a consumer of the capability index from changing validation.
-    const registered = { ...tool, tags: [...tool.tags], parameters: structuredClone(tool.parameters) };
+    const registered = { ...tool, tags: [...tool.tags], parameters: structuredClone(exactParameters(tool.parameters)) };
     entries.set(tool.name, { tool: registered, validate: ajv.compile(registered.parameters) });
   }
   const validateInput = ajv.compile(SERVER_TOOL_PORT_TOOL.parameters);

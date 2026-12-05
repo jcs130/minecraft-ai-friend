@@ -1,5 +1,4 @@
-import { Ajv } from 'ajv';
-import { invalidToolArguments } from '../contracts/tool-diagnostics.ts';
+import { exactParameters, fullParameterSchemas, outlineError, registerOutline } from '../contracts/tool-parameters.ts';
 import type { ToolDef, ToolOutcome, ToolSchema } from './contracts.ts';
 import { mineflayerCallHelp } from './mineflayer-call.ts';
 import { omitContextSchemaAnnotations, withSkillInputSignatures } from './schema-reading.ts';
@@ -19,10 +18,6 @@ export const TOOL_HELP_TOOL = {
 } satisfies Omit<ToolDef, 'handler'>;
 
 type CatalogTool = ToolSchema & Partial<Pick<ToolDef, 'tags'>>;
-const fullParameterSchemas = new WeakMap<object, ToolSchema['parameters']>();
-export function exactParameters(schema: ToolSchema['parameters']) {
-  return fullParameterSchemas.get(schema) ?? schema;
-}
 const pointer = (base: string, key: string) => `${base}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const container = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object';
 
@@ -163,21 +158,15 @@ export function withToolHelp(tools: readonly ToolDef[], name = TOOL_HELP_TOOL.na
   const result = tools.filter(tool => tool.name !== name);
   result.push(createToolHelpTool(() => result, name));
   const deferred = new Set(options.deferParametersFor);
-  const ajv = deferred.size ? new Ajv({ strict: false, validateFormats: false, ownProperties: true, addUsedSchema: false }) : undefined;
   return result.map(tool => {
     if (tool.name === name) return tool;
     const original = exactParameters(tool.parameters);
     const outline = deferred.has(tool.name) && parameterOutline(tool.name, tool.description, original, name);
-    if (outline && ajv) {
-      const validate = ajv.compile(original);
-      fullParameterSchemas.set(outline.parameters, original);
+    if (outline) {
+      registerOutline(outline.parameters, original);
       return { ...tool, ...outline, handler: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
-        if (!validate(args)) {
-          const data = invalidToolArguments(tool.name, validate.errors, original);
-          return { failed: true, text: JSON.stringify(data), data };
-        }
-        return tool.handler(args, ctx);
+        return outlineError({ name: tool.name, parameters: outline.parameters }, args) ?? tool.handler(args, ctx);
       } };
     }
     if (options.parameterDescriptions !== 'on-demand') return tool;

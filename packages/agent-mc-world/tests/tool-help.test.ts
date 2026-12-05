@@ -1,3 +1,5 @@
+import { createServerToolRouter } from '../src/client/server-tools.ts';
+import { inspectToolCall } from '../src/contracts/call-capability.ts';
 import { expect, it, vi } from 'vitest';
 import { createToolHelpTool, readToolHelp, withToolHelp, mapToolRecovery, TOOL_HELP_TOOL, nullLogger } from '../src/client/index.ts';
 import { MinecraftWorld, MINECRAFT_TOOL_DECLS, MINECRAFT_DEFAULTS } from '../src/extension.ts';
@@ -117,6 +119,10 @@ it('keeps native scheduling, validates before dispatch and resolves exact help a
   expect(JSON.stringify(mounted.parameters).length).toBeLessThan(JSON.stringify(schema).length);
   expect(JSON.parse((await help.handler({ name: 'mc_do', full: true }, ctx) as any).text).schema).toEqual(schema);
   expect(await help.handler({ name: 'absent' }, ctx)).toMatchObject({ failed: true });
+  const router = createServerToolRouter([mounted]);
+  expect(await router.handler({}, ctx)).toMatchObject({ data: { operations: [{ parameters: schema }] } });
+  expect(inspectToolCall(mounted, mounted.name, { steps: [{ skill: 'move', ticks: 500 }] }))
+    .toMatchObject({ valid: false, reason: 'invalid_arguments', dispatched: false });
   expect(await mounted.handler({ steps: [{ skill: 'move', ticks: 500 }] }, ctx))
     .toMatchObject({ failed: true, data: { executed: false } });
   expect(execute).not.toHaveBeenCalled();
