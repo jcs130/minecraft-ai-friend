@@ -919,7 +919,7 @@ export function dryLanding(bot: Bot, feet: Vec3, extraHeadroom = false): boolean
 export async function stepOffPartialBlock(bot: Bot, ctx: SkillContext): Promise<number> {
   if (typeof bot.blockAt !== 'function' || typeof bot.lookAt !== 'function'
     || typeof bot.setControlState !== 'function') return 0;
-  if (bot.entity?.onGround !== true || bot.vehicle || bot.getControlState?.('forward')) return 0;
+  if (bot.entity?.onGround !== true || (bot as Bot & { vehicle?: unknown }).vehicle || bot.getControlState?.('forward')) return 0;
   const p = bot.entity.position;
   const dy = p.y - Math.floor(p.y);
   if (!(dy > 0.05 && dy < 0.98)) return 0;
