@@ -7,6 +7,7 @@ final class VoiceAudience {
     record Actor(UUID id, UUID session, UUID world, double x, double y, double z, String name, boolean captions, double hearingRange, UUID partner, double visitorRange) {
         Actor(UUID id,UUID session,UUID world,double x,double y,double z,String name,boolean captions){this(id,session,world,x,y,z,name,captions,Double.POSITIVE_INFINITY);}
         Actor(UUID id,UUID session,UUID world,double x,double y,double z,String name,boolean captions,double range){this(id,session,world,x,y,z,name,captions,range,null,range);}
+        boolean ownerOnly(){return partner!=null&&visitorRange==0;}
     }
     record Snapshot(long at, Map<UUID,Actor> actors) {
         Snapshot { actors=Map.copyOf(actors); }

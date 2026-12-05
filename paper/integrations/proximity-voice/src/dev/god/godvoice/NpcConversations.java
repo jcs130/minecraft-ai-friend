@@ -2,6 +2,7 @@ package dev.god.godvoice;
 
 import com.google.gson.*;
 import io.papermc.paper.event.player.AsyncChatEvent;
+import java.lang.reflect.Method;
 import java.nio.file.*;
 import java.util.*;
 import java.util.function.Function;
@@ -38,6 +39,9 @@ final class NpcConversations implements Listener {
     private final Map<String,VillagerTurn> villagerTurns=new LinkedHashMap<>();
     private final Map<UUID,Binding> hosted=new HashMap<>();
     private final Map<UUID,Generation> generations=new HashMap<>();
+    private final Map<UUID,Generation> guideGenerations=new HashMap<>();
+    private Plugin guideBridge;
+    private Method guideListeners;
     private final NpcDialoguePolicy.Seen delivered=new NpcDialoguePolicy.Seen();
     private record PendingInput(Entity source,Entity recipient,NpcDialoguePolicy.Profile profile,UUID world,
                                 String event,String text,String channel,long occurredAt,long expiresAt) {}
@@ -181,6 +185,36 @@ final class NpcConversations implements Listener {
             var existing=all.get(p.id());
             all.put(p.id(),new VoiceAudience.Actor(p.id(),existing==null?generation.session():existing.session(),generation.world(),at.getX(),at.getY(),at.getZ(),p.name(),true,p.range(),p.kind().equals("maid")?p.owner():null,Math.min(8,p.range())));
         }
+    }
+    void samplePrivateGuides(Map<UUID,VoiceAudience.Actor> all){
+        var bridge=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+        if(bridge!=guideBridge){
+            guideBridge=bridge;guideListeners=null;guideGenerations.clear();
+            if(bridge!=null)try{guideListeners=bridge.getClass().getMethod("privateGuideVoiceListeners");}
+            catch(NoSuchMethodException unavailable){/* Older bridge keeps existing routes. */}
+        }
+        if(guideListeners==null)return;
+        Set<UUID> sampled=new HashSet<>();
+        if(bridge.isEnabled())try{
+            var bindings=(Map<?,?>)guideListeners.invoke(bridge);
+            for(var binding:bindings.entrySet()){
+                if(!(binding.getKey() instanceof UUID body)||!(binding.getValue() instanceof UUID owner)||all.containsKey(body))continue;
+                var entity=Bukkit.getEntity(body);
+                if(entity==null||!entity.isValid()||entity.isDead())continue;
+                var at=entity.getLocation();var world=at.getWorld().getUID();
+                var generation=guideGenerations.get(body);
+                if(generation==null||generation.entity()!=entity||!generation.world().equals(world)){
+                    generation=new Generation(entity,world,UUID.randomUUID());
+                    guideGenerations.put(body,generation);
+                }
+                sampled.add(body);
+                all.put(body,new VoiceAudience.Actor(body,generation.session(),world,at.getX(),at.getY(),at.getZ(),entity.getName(),true,24,owner,0));
+            }
+        }catch(ReflectiveOperationException unavailable){/* Older bridge keeps existing routes. */}
+        guideGenerations.keySet().retainAll(sampled);
+    }
+    boolean explicitlyAddressed(String text){
+        return NpcDialoguePolicy.group(profiles.values(),text)!=null||NpcDialoguePolicy.addressed(profiles.values(),text,true)!=null;
     }
     boolean voice(UUID actor,UUID world,UUID utterance,long occurredAt,String text,Set<UUID> audience){
         Player source=Bukkit.getPlayer(actor);

@@ -35,6 +35,10 @@ test('authored companion profiles are independent, revisioned and attributed by 
     profiles.poll({guides:[{...body,name:saved.name,profileRevision:1}]});
     assert.equal(profiles.list(owner)[0].actualName,saved.name);
     assert.equal(profiles.list(owner)[0].appliedRevision,1);
+    const renamed = {...body,name:'小焰',profileRevision:1};
+    profiles.poll({guides:[renamed]});
+    assert.equal(profiles.list(owner)[0].name,'小焰');
+    assert.equal(profiles.list(owner)[0].persona,saved.persona);
     assert.deepEqual(profiles.list(other),[]);
     now += 36_000;
     const [offline] = profiles.list(owner);

@@ -44,6 +44,10 @@ final class NativeMaidNearbyChat implements Listener {
     }
     private Address addressed(Player actor,EntityMaid maid,String text,boolean facing){
         boolean partner=actor.getUniqueId().equals(maid.getOwnerUUID());
+        if(plugin.guideDialogue(actor,maid)){
+            String wake=MaidAddressing.guideWake(maid.getName().getString(),text);
+            if(wake!=null)return new Address(wake,true);
+        }
         String direct=partner
             ?MaidAddressing.partnerAddressed(maid.getName().getString(),text)
             :MaidAddressing.addressed(maid.getName().getString(),text);
@@ -105,12 +109,16 @@ final class NativeMaidNearbyChat implements Listener {
         }
     }
     void voice(UUID actorId,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,boolean onlyPersonal){
+        routeVoice(actorId,world,utterance,start,end,bounds,range,text,audience,onlyPersonal,null,false);
+    }
+    boolean routeVoice(UUID actorId,UUID world,UUID utterance,long start,long end,double[] bounds,double range,String text,Set<UUID> audience,boolean onlyPersonal,Set<UUID> privateListeners,boolean explicitOnly){
         long now=System.currentTimeMillis();
-        if(bounds==null||bounds.length!=6||Arrays.stream(bounds).anyMatch(v->!Double.isFinite(v))||!Double.isFinite(range)||range<=0||start>end||end-start>25_000||now-end>120_000||end>now)return;
-        for(int i=0;i<3;i++)if(bounds[i]>bounds[i+3])return;
-        Player actor=Bukkit.getPlayer(actorId);if(actor==null||!actor.getWorld().getUID().equals(world)||actor.isDead()||actor.isInvisible()||actor.getGameMode()==GameMode.SPECTATOR)return;
+        if(bounds==null||bounds.length!=6||Arrays.stream(bounds).anyMatch(v->!Double.isFinite(v))||!Double.isFinite(range)||range<=0||start>end||end-start>25_000||now-end>120_000||end>now)return false;
+        for(int i=0;i<3;i++)if(bounds[i]>bounds[i+3])return false;
+        Player actor=Bukkit.getPlayer(actorId);if(actor==null||!actor.getWorld().getUID().equals(world)||actor.isDead()||actor.isInvisible()||actor.getGameMode()==GameMode.SPECTATOR)return false;
         for(var row:positions.entrySet()){
             EntityMaid maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(row.getKey()));
+            if(privateListeners!=null&&(!privateListeners.contains(row.getKey())||!plugin.guideDialogue(actor,maid)||!plugin.guideVoice(maid)))continue;
             if(maid==null|| (onlyPersonal ? !plugin.ownerDialogue(actor,maid)&&!plugin.guideDialogue(actor,maid) : !plugin.nearbyDialogue(actor,maid)) ||!world.equals(maid.getBukkitEntity().getWorld().getUID())||!actor.canSee(maid.getBukkitEntity())||!MaidConversationRange.within(maid,actor,MaidConversationRange.speaker(maid,actor)))continue;
             List<Pose> samples=row.getValue().stream().filter(p->p.time>=start-300&&p.time<=end+300).toList();
             if(samples.isEmpty()||samples.getFirst().time>start||samples.getLast().time<end-300)continue;
@@ -122,9 +130,11 @@ final class NativeMaidNearbyChat implements Listener {
             if(!heard)continue;
             // Choose whom the speaker faced during the utterance, before ASR latency.
             boolean facing=samples.stream().filter(p->p.time>=start&&p.time<=end).anyMatch(Pose::ownerFacing);
-            Address address=addressed(actor,maid,text,facing);
-            if(address!=null){plugin.nearbyConversation(actor,maid,address,audience,"voice_"+utterance);return;}
+            String wake=explicitOnly?MaidAddressing.guideWake(maid.getName().getString(),text):null;
+            Address address=explicitOnly?(wake==null?null:new Address(wake,true)):addressed(actor,maid,text,facing);
+            if(address!=null){plugin.nearbyConversation(actor,maid,address,audience,"voice_"+utterance);return true;}
         }
+        return false;
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void heard(AsyncChatEvent event){
