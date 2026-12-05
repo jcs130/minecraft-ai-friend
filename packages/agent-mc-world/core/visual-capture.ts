@@ -8,14 +8,27 @@ import { visualFov } from './visual-fov.ts';
 
 export type MinecraftViewMode = 'first' | 'third' | '3dview' | 'dungeon' | 'overview' | 'submap';
 
+export interface SubmapObservedEntityMarker {
+  at: [number, number, number];
+  kind: 'hostile' | 'boat' | 'player' | 'poi' | 'npc' | 'animal';
+  label: string;
+  dist?: number;
+}
+
 export interface SubmapHudOptions {
   biome?: string;
   medium?: string;
   health?: number | null;
   food?: number | null;
+  oxygen?: number | null;
   yaw?: number | null;
+  timeLight?: string;
+  gear?: string;
   goal?: { at: [number, number] | [number, number, number]; label?: string } | null;
+  trail?: Array<[number, number]>;
+  entities?: SubmapObservedEntityMarker[];
   clearances?: { north?: string; east?: string; south?: string; west?: string; up?: string; down?: string };
+  sectors?: { north?: string; east?: string; south?: string; west?: string; up?: string; down?: string };
 }
 
 export interface SubmapOptions {
@@ -50,6 +63,12 @@ export interface SubmapMetadata {
   source: 'client-loaded-world';
   layers: 'seen-top-surfaces-and-eye-views';
   eye: [number, number, number];
+  fov?: number;
+  effectiveHorizontalFov?: number;
+  seenTopCells?: number;
+  seenUnderCoverCells?: number;
+  seenFrontierCells?: number;
+  memoryCells?: number;
 }
 
 export interface MinecraftViewCaptureOptions {
@@ -121,8 +140,8 @@ interface CapturePageCanvas {
 
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
-const SUBMAP_DEFAULT_WIDTH = 1008;
-const SUBMAP_DEFAULT_HEIGHT = 504;
+const SUBMAP_DEFAULT_WIDTH = 1152;
+const SUBMAP_DEFAULT_HEIGHT = 576;
 const DEFAULT_TIMEOUT_MS = 18_000;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 const LEGACY_SESSION_MS = 50_000;
@@ -372,7 +391,7 @@ export class MinecraftViewCaptureManager {
         const pagePath = native && mode === 'first' ? '/?photo=1'
           : mode === 'overview' || mode === 'submap' ? '/third/?photo=1' : fov === undefined ? `/${mode}/?photo=1`
           : `${mode === 'first' ? '/' : '/third/'}?photo=1&fov=${fov}`;
-        const nearby = captureLane && !native ? (mode === 'submap' ? '&distance=3' : '&distance=2') : '';
+        const nearby = captureLane && !native ? (mode === 'submap' ? '&distance=4' : '&distance=2') : '';
         await session.page.goto(`${origin}${pagePath}${nearby}${options.includeHud === true ? '' : '&clean=1'}`, { waitUntil: 'domcontentloaded', timeout: remaining(deadlineAtMs) });
         session.openedAtMs = Date.now();
         await session.page.addStyleTag({ content: 'body[data-cortico-capture-hide-hud="true"] *{visibility:hidden!important}body[data-cortico-capture-hide-hud="true"] canvas[data-cortico-capture-scene="true"]{visibility:visible!important}' });
