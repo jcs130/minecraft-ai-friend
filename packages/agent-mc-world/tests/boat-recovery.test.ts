@@ -57,3 +57,13 @@ it('reports an ungrounded recovery without inventing a passenger, and rechecks a
  let failure='';try{await recoverBoat(h.bot as never,9,{aborted:()=>false} as never);}catch(e){failure=String(e);}
  expect(failure).toContain('自己尚未确认着地');expect(failure).not.toContain('已有乘客');expect(attack).not.toHaveBeenCalled();
 });
+it.each(['before','during-look'])('explains visible drift beyond reach and stops %s',async when=>{
+ const h=methodHarness('1.21.11');h.close();Object.assign(h.bot.world,{raycast:()=>null});
+ const boat={id:9,name:'oak_boat',position:new Vec3(1.5,64,.5),isValid:true,height:.6,width:1.4,passengers:[]};
+ const drift=()=>{boat.position=h.bot.entity.position.offset(4,0,0);};
+ const attack=vi.fn(),lookAt=vi.fn(async()=>drift());
+ Object.assign(h.bot,{entities:{9:boat},attack,lookAt});
+ if(when==='before')drift();
+ await expect(recoverBoat(h.bot as never,9,{aborted:()=>false} as never)).rejects.toThrow(/#9.*4\.00.*沿岸/);
+ expect(lookAt).toHaveBeenCalledTimes(when==='before'?0:1);expect(attack).not.toHaveBeenCalled();
+});
