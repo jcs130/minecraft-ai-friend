@@ -1,3 +1,5 @@
+import { visualFovError } from './visual-fov.ts';
+
 /** Compact camera request. Geometry and labels are rendered by mc-visual-console. */
 export interface OverviewOptions {
   center?: [number, number];
@@ -87,6 +89,22 @@ export function overviewArgumentError(mode: unknown, overview: unknown, includeH
         (r.label !== undefined && (typeof r.label !== 'string' || r.label.length > 24 || /[\u0000-\u001f\u007f]/u.test(r.label)))) ||
       (a.detail !== undefined && (typeof a.detail !== 'number' || !Number.isInteger(a.detail) || a.detail < 0 || a.detail > a.regions.length)))
       return 'overview.attention：regions 需1..32项，bounds=[minX,minZ,maxX,maxZ]，边长>0且≤2048；detail 为区域序号（从1起，0只高亮）';
+  }
+  return undefined;
+}
+
+/** Shared preflight for World, SDK and MCP visual requests. */
+export function visualRequestError(args: Record<string, unknown>): string | undefined {
+  const mode = args.mode === 'dungeon' ? '3dview' : args.mode === undefined ? 'first' : args.mode;
+  const fov = visualFovError(mode, args.fov);
+  if (fov) return fov;
+  if (typeof mode !== 'string' || !['first', 'third', '3dview', 'overview', 'submap'].includes(mode))
+    return 'mode 只能是 first、third、3dview、overview 或 submap';
+  const overview = overviewArgumentError(mode, args.overview, args.include_hud);
+  if (overview) return overview;
+  if (mode === 'submap' && args.include_hud === true) return 'submap 不支持 include_hud；状态栏与坐标标注始终包含在图中';
+  for (const key of ['include_hud', 'raw', 'background', 'force_image']) {
+    if (args[key] !== undefined && typeof args[key] !== 'boolean') return key + ' 只能是 boolean';
   }
   return undefined;
 }

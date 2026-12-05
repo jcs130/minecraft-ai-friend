@@ -1,6 +1,6 @@
 /** Game notes belong to the client; identity, personality and learning decisions belong to its caller. */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeDimension } from './escape.ts';
 import { LEARNING_OPERATIONS } from './game-memory-learning-contract.ts';
@@ -41,7 +41,43 @@ export interface GameMemoryContext {
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 1000;
 const MAX_REVISIONS = 32;
+const EVICTABLE_KINDS: readonly Kind[] = ['task', 'note', 'lesson'];
+
+/**
+ * Picks the oldest low-priority entry to rotate out into `<scope>.archive.jsonl` when
+ * `MAX_ENTRIES` is reached. Priority: explicitly archived entries -> expired entries ->
+ * oldest `task` -> oldest `note` -> oldest `lesson`. Active high-value `place`/`relationship`/
+ * `method`/`resource` entries are never auto-evicted.
+ */
+function pickEvictableEntryIndex(entries: readonly Entry[], now: number): number {
+  const latestOf = (e: Entry) => e.versions[e.versions.length - 1]!;
+  const tsOf = (e: Entry) => {
+    const t = Date.parse(latestOf(e).recordedAt);
+    return Number.isFinite(t) ? t : 0;
+  };
+  const oldestMatching = (pred: (rev: Revision) => boolean): number => {
+    let bestIdx = -1;
+    let bestTs = Infinity;
+    for (let i = 0; i < entries.length; i++) {
+      const rev = latestOf(entries[i]!);
+      if (!pred(rev)) continue;
+      const t = tsOf(entries[i]!);
+      if (t < bestTs) { bestTs = t; bestIdx = i; }
+    }
+    return bestIdx;
+  };
+  let idx = oldestMatching(rev => rev.archived);
+  if (idx >= 0) return idx;
+  idx = oldestMatching(rev => rev.expiresAt !== null && Date.parse(rev.expiresAt) <= now);
+  if (idx >= 0) return idx;
+  for (const kind of EVICTABLE_KINDS) {
+    idx = oldestMatching(rev => rev.kind === kind);
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
 const HELP = `Game memory is a historical notebook, not current world state, permission or verified success.
+At 1000 notes, new writes may move archived, expired, or old task/note/lesson records to a local cold archive. rotatedOutId identifies a moved record outside active search.
 search returns at most 20 summaries; use get(id) for content or get(id,revision) for an older version.
 Both local and configured remote memory coexist. Per search choose preference:local-first, balanced or remote-first
 for the current task; default balanced consults both. Local-first can avoid external lookup when local matches fill the page.
@@ -55,8 +91,8 @@ user_report also needs speaker and reference. reference is a pointer, not verifi
 Use action:help,topic:remember for an executable argument example and the required fields.
 capture records ONLY fresh position/health/food/inventory with engine-owned provenance; disconnected capture fails.
 capture accepts top-level summary/tags/expiresAt, never content/input/operation. An interpreted lesson belongs in remember.
-revise needs id and expectedRevision plus a complete replacement note; old versions remain readable.
-archive needs id and expectedRevision. No deletion or automatic eviction. Archived notes remain retrievable.
+revise needs id and expectedRevision plus a complete replacement note; old versions remain readable while the record is in the notebook.
+archive needs id and expectedRevision. Search with includeArchived:true or get by id until rotation. Cold archive JSONL requires offline access.
 Place/resource notes default to the current dimension. Other notes are server-wide unless dimension is supplied.
 search defaults to current dimension plus server-wide notes; dimension:"*" explicitly searches all dimensions.
 Every record is isolated by server, account and agent. Server addresses are weak identity: a reset/replaced
@@ -294,16 +330,27 @@ export class GameMemoryBook {
         saved: true, deduplicated: true, written: false, goalCompleted: false };
     }
     if (existing && existing.versions.length >= MAX_REVISIONS) throw new Error('Revision limit reached; create a new note referencing this history');
-    if (!existing && book.entries.length >= MAX_ENTRIES) throw new Error('Memory capacity reached; export/rotate the store explicitly. No notes evicted');
+    let rotatedEntry: Entry | null = null;
+    if (!existing && book.entries.length >= MAX_ENTRIES) {
+      const evictIdx = pickEvictableEntryIndex(book.entries, now);
+      if (evictIdx < 0) {
+        throw new Error('Memory capacity reached; export/rotate the store explicitly. No notes evicted');
+      }
+      rotatedEntry = book.entries.splice(evictIdx, 1)[0] ?? null;
+    }
     const entry = existing ?? { id: randomUUID(), versions: [] };
     entry.versions.push(version);
     if (!existing) book.entries.push(entry);
     const bytes = JSON.stringify(book);
     if (Buffer.byteLength(bytes) > MAX_BYTES) throw new Error('Memory byte capacity reached; existing file preserved');
     mkdirSync(this.directory, { recursive: true });
+    if (rotatedEntry) {
+      const archivePath = join(this.directory, `${scopeKey}.archive.jsonl`);
+      appendFileSync(archivePath, JSON.stringify({ rotatedAt: new Date(now).toISOString(), entry: rotatedEntry }) + '\n', { encoding: 'utf8', mode: 0o600 });
+    }
     const temp = path + '.' + randomUUID() + '.tmp';
     try { writeFileSync(temp, bytes, { encoding: 'utf8', flag: 'wx', mode: 0o600 }); renameSync(temp, path); }
     finally { rmSync(temp, { force: true }); }
-    return { ...envelope, entry: view(entry, version, true), saved: true, goalCompleted: false };
+    return { ...envelope, entry: view(entry, version, true), saved: true, ...(rotatedEntry ? { rotatedOutId: rotatedEntry.id } : {}), goalCompleted: false };
   }
 }

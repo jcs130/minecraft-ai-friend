@@ -75,12 +75,14 @@ import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
 import { normalizeAgentActivity, AgentActivityHistory } from './viewer-activity.mjs';
 import { publishAgentActivity as publishViewerActivity } from './viewer-agent.mjs';
-import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture } from './visual-capture.ts';
+import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture, type SubmapOptions } from './visual-capture.ts';
+import { submapMedium, cardinalClearanceText, upClearanceText, downClearanceText } from './submap-observation.ts';
+import { renderSubmapReuseNotice, SubmapKeyframeManager } from './submap-keyframe.ts';
 import { PhotographyService } from './photography.ts';
 import { captureVoxelScene } from './voxel-scene.ts';
 import { renderVoxelPhoto } from './voxel-photo.ts';
-import { overviewArgumentError, type OverviewOptions } from './visual-overview.ts';
-import { visualFov, visualFovError } from './visual-fov.ts';
+import { visualRequestError, type OverviewOptions } from './visual-overview.ts';
+import { visualFov } from './visual-fov.ts';
 import { PlayerObservations, playerObservationMeta, renderPlayerObservation, type PlayerObservation } from './player-observation.ts';
 import { precheckEmptyUseTarget } from './precheck.ts';
 import { blockAtCell, resolveAt, dimensionOf } from './cell-facts.ts';
@@ -136,9 +138,18 @@ import {
 } from './analysis-jobs.ts';
 import { gameChatAddress, GameChatLane, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatOutcome } from './game-chat-lane.ts';
+import {
+  buildChatAdvisory,
+  classifyPublicChat,
+  PublicChatFloorTracker,
+  type ChatClassifierHost,
+  type ChatClassifierInput,
+  type ChatSpatialContext,
+  type IncomingChatClassification,
+} from './chat-classifier.ts';
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
-import { observedBlock } from './perception-sight.ts';
+import { currentEyeHeight, observedBlock } from './perception-sight.ts';
 
 import {
   blueprintCheckText, parseChecks, renderChecks, type CheckMarkProbe, type CheckSite,
@@ -181,7 +192,7 @@ import {
   type BodyOwnerKind,
 } from './body-lease.ts';
 import {
-  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, isRaining,
+  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isRaining,
   droppedStackOf, narrateWorld, narrateWorldSegments, scanMatureCrops, snapshotFingerprint, snapshotFromBot,
   standCellsAround, worldDelta, DIRECTION_ZH, WATER_BLOCKS,
   type BlockReader, type WorldSnapshot,
@@ -502,6 +513,7 @@ interface VisualObservationJob {
   bot: Bot;
   viewerUrl: string;
   dimension: string;
+  worldRevision: number;
   generation: number;
   controller: AbortController;
   callId?: string;
@@ -559,6 +571,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
   return JSON.stringify({
     saved: r.saved !== false,
     written: r.written ?? (r.saved !== false),
+    ...(r.rotatedOutId ? { rotatedOutId: r.rotatedOutId } : {}),
     loopHint,
     entry,
   });
@@ -567,7 +580,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
 export class MinecraftWorld implements World {
   readonly id = 'minecraft';
 
-  protected host: WorldHost | null = null;
+  protected host: (WorldHost & ChatClassifierHost) | null = null;
   protected readonly cfg: MinecraftConfigSection;
   protected readonly timezone: string;
   protected readonly botName: string;
@@ -627,6 +640,421 @@ export class MinecraftWorld implements World {
   private carriedInventoryBody?: WeakRef<Bot>;
   private carriedInventoryEpisode?: string;
   private consecutiveObserveCount = 0;
+  private consecutiveSameModeObserve = 0;
+  private lastObserveMode = '';
+  protected readonly submapKeyframes = new SubmapKeyframeManager();
+  private lastAddressedSelfAt = 0;
+  private lastAdvisoryPublicAt = 0;
+  private lastOutboundMcChatAt = 0;
+  private lastGlobalUnsolicitedWhisperAt = 0;
+  private publicRepliesSinceAddress = 0;
+  private lastPublicReplyAt = 0;
+  private readonly lastDirectSpeakerAt = new Map<string, number>();
+  private readonly lastWhisperFrom = new Map<string, number>();
+  private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
+  private readonly unsolicitedPublicSentAt: number[] = [];
+  private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
+  private readonly publicChatFloor = new PublicChatFloorTracker();
+  private chatClassifierQueue: Promise<void> = Promise.resolve();
+  private pendingChatClassifications = 0;
+
+  private playerSpatialContext(bot: Bot, username: string): ChatSpatialContext {
+    const me = bot.entity?.position;
+    const selfLower = this.chatName().toLowerCase();
+    const targetLower = username.trim().toLowerCase();
+    const onlineOtherPlayers = this.resolveOnlineAccounts(bot).length;
+    if (!me || !bot.entities || !targetLower) {
+      return { distanceBlocks: null, speakerLookingAtMe: false, otherPlayersNearSpeaker: 0, onlineOtherPlayers };
+    }
+    let speakerEntity: Bot['entity'] | null = null;
+    const otherPlayerPositions: Array<{ x: number; y: number; z: number }> = [];
+    for (const entity of Object.values(bot.entities)) {
+      if (!entity || entity === bot.entity || entity.isValid === false) continue;
+      if (entity.type !== 'player' || !entity.position) continue;
+      const uname = String(entity.username ?? '').trim();
+      const lower = uname.toLowerCase();
+      if (!lower || lower === selfLower || this.isCamera(uname)) continue;
+      if (lower === targetLower) speakerEntity = entity;
+      else otherPlayerPositions.push(entity.position);
+    }
+    if (!speakerEntity?.position) {
+      return { distanceBlocks: null, speakerLookingAtMe: false, otherPlayersNearSpeaker: 0, onlineOtherPlayers };
+    }
+    const sp = speakerEntity.position;
+    const dx = me.x - sp.x;
+    const dy = me.y - sp.y;
+    const dz = me.z - sp.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const distanceBlocks = Math.round(dist * 10) / 10;
+    let speakerLookingAtMe = false;
+    if (dist <= 16 && typeof speakerEntity.yaw === 'number' && Number.isFinite(speakerEntity.yaw)) {
+      const horiz = Math.hypot(dx, dz);
+      if (horiz < 0.25) {
+        speakerLookingAtMe = true;
+      } else {
+        const fx = -Math.sin(speakerEntity.yaw);
+        const fz = -Math.cos(speakerEntity.yaw);
+        speakerLookingAtMe = (fx * dx + fz * dz) / horiz >= 0.65;
+      }
+    }
+    let otherPlayersNearSpeaker = 0;
+    for (const p of otherPlayerPositions) {
+      if (Math.hypot(p.x - sp.x, p.y - sp.y, p.z - sp.z) <= 10) otherPlayersNearSpeaker++;
+    }
+    return { distanceBlocks, speakerLookingAtMe, otherPlayersNearSpeaker, onlineOtherPlayers };
+  }
+
+  private publicChatAbort?: AbortController;
+  private resetPublicChatContext(): void {
+    this.publicChatAbort?.abort();
+    this.publicChatAbort = undefined;
+    this.publicChatFloor.reset();
+    this.chatClassifierQueue = Promise.resolve();
+    this.pendingChatClassifications = 0;
+    this.lastAddressedSelfAt = this.lastAdvisoryPublicAt = this.publicRepliesSinceAddress = 0;
+    this.lastDirectSpeakerAt.clear();
+    this.lastWhisperFrom.clear();
+    this.speakerRepliesSinceIncoming.clear();
+    // Keep unsolicited send cooldowns across reconnects so a world change cannot reset anti-spam.
+    this.chatEpoch++;
+  }
+  private chatEpoch = 0;
+
+  private enqueueContextualPublicChat(
+    bot: Bot,
+    speaker: string,
+    body: string,
+    heuristicAddress: 'self' | 'other' | 'none',
+    onResolved: (classified: IncomingChatClassification) => void,
+  ): void {
+    const host = this.host;
+    if (!host?.classifyMinecraftChat && !host?.decisions) return;
+    const epoch = this.chatEpoch;
+    const revision = readWorldIdentity(bot).revision;
+    const current = () => epoch === this.chatEpoch && this.bridge?.bot === bot && !this.shuttingDown
+      && this.policy.get().chatListen === 'mentioned' && revision === readWorldIdentity(bot).revision;
+    let emitted = false;
+    const deliver = (result: IncomingChatClassification) => {
+      if (!current() || emitted) return;
+      emitted = true;
+      onResolved(result);
+    };
+    this.pendingChatClassifications += 1;
+    this.chatClassifierQueue = this.chatClassifierQueue
+      .then(async () => {
+        if (!current()) return;
+        const now = Date.now();
+        const spatial = this.playerSpatialContext(bot, speaker);
+        const candidate = this.publicChatFloor.evaluateCandidate({
+          speaker,
+          heuristicAddress,
+          spatial,
+          now,
+        });
+        const { recentTranscript, thirdPartySpeakers, lastThirdPartyMessage } = this.publicChatFloor.snapshotTranscript(speaker, now);
+        // Record incoming turn AFTER taking prior snapshot so subsequent turns see full multi-party context.
+        this.publicChatFloor.recordPlayerPublic(speaker, body, now);
+
+        if (!candidate.admit) {
+          const allowAmbient = this.publicChatFloor.consumeAmbientPiggybackBudget(now);
+          const advisory = buildChatAdvisory({
+            route: 'ignore',
+            triggerReason: candidate.reason,
+            allowAmbientPiggyback: allowAmbient,
+          });
+          deliver({
+            route: 'ignore',
+            ...advisory,
+            confidence: 1,
+            probability: 1,
+            triggerReason: candidate.reason,
+            recentTranscript,
+            source: 'fallback',
+          });
+          return;
+        }
+        if (this.pendingChatClassifications > 6 && heuristicAddress !== 'self') {
+          const advisory = buildChatAdvisory({
+            route: 'ignore',
+            triggerReason: candidate.reason,
+            allowAmbientPiggyback: false,
+          });
+          deliver({
+            route: 'ignore',
+            ...advisory,
+            confidence: 0,
+            probability: 0,
+            triggerReason: candidate.reason,
+            recentTranscript,
+            source: 'fallback',
+          });
+          return;
+        }
+        const input: ChatClassifierInput = {
+          selfNames: this.selfChatNames(),
+          recentTranscript,
+          speaker,
+          text: body,
+          distanceBlocks: spatial.distanceBlocks,
+          spatial,
+          heuristicAddress,
+          triggerReason: candidate.reason,
+          activeDialogue: candidate.activeDialogue,
+          botLastPublic: candidate.botLastPublic,
+          thirdPartySpeakers,
+          lastThirdPartyMessage,
+        };
+        const signal = (this.publicChatAbort ??= new AbortController()).signal;
+        const classified = host.classifyMinecraftChat
+          ? await host.classifyMinecraftChat(input, signal)
+          : await classifyPublicChat(host.decisions, input, { allowAmbientPiggyback: true, signal });
+        if (!current()) return;
+        const doneAt = Date.now();
+        if (classified.advisoryKind === 'ambient' && !this.publicChatFloor.consumeAmbientPiggybackBudget(doneAt)) {
+          classified.deliveryTier = 'archive_only';
+          classified.adviceSuffix = '';
+        }
+        if (classified.advisoryKind === 'borderline' || classified.advisoryKind === 'mention_gossip') {
+          this.lastAdvisoryPublicAt = doneAt;
+        }
+        this.publicChatFloor.recordClassification(speaker, classified, doneAt);
+        this.diag.write({
+          lane: 'event',
+          event: 'chat-classifier',
+          msg: `${speaker}: ${classified.route}/${classified.deliveryTier} (${classified.advisoryKind}, ${classified.probability.toFixed(2)}, ${candidate.reason})`,
+          data: { speaker, text: body.slice(0, 120), ...classified },
+        });
+        deliver(classified);
+      })
+      .catch(() => {
+        const route = heuristicAddress === 'self' ? 'reply_public' : 'ignore';
+        const advisory = buildChatAdvisory({ route, allowAmbientPiggyback: true });
+        deliver({
+          route,
+          ...advisory,
+          confidence: 0,
+          probability: route === 'reply_public' ? 1 : 0,
+          source: 'fallback',
+        });
+      })
+      .finally(() => {
+        if (epoch === this.chatEpoch) this.pendingChatClassifications = Math.max(0, this.pendingChatClassifications - 1);
+      });
+  }
+
+  private playerDistanceBlocks(bot: Bot, username: string): number | null {
+    const me = bot.entity?.position;
+    if (!me || !bot.entities || !username) return null;
+    const target = username.trim().toLowerCase();
+    for (const entity of Object.values(bot.entities)) {
+      if (!entity || entity === bot.entity || entity.isValid === false) continue;
+      if (entity.type !== 'player' || !entity.position) continue;
+      if (String(entity.username ?? '').trim().toLowerCase() !== target) continue;
+      return Math.round(Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z) * 10) / 10;
+    }
+    return null;
+  }
+
+  private selfChatNames(): string[] {
+    const scope = this.socialScope();
+    const selfAccount = this.chatName();
+    return [
+      selfAccount,
+      this.botName,
+      ...this.botName.split(/\s+/u),
+      ...this.socialRoster.selfAliases(scope, selfAccount),
+    ].filter(Boolean);
+  }
+
+  private noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
+    this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
+    this.publicRepliesSinceAddress = 0;
+    if (speaker) {
+      const key = speaker.trim().toLowerCase();
+      if (key) {
+        this.lastDirectSpeakerAt.set(key, now);
+        if (channel === 'private') {
+          this.lastWhisperFrom.set(key, now);
+          this.lastUnsolicitedWhisperTo.delete(key);
+        }
+        this.speakerRepliesSinceIncoming.delete(key);
+      }
+    }
+  }
+
+  private noteAutoReplySent(channel: GameChatChannel, speaker?: string, replyText?: string, now = Date.now()): void {
+    this.lastOutboundMcChatAt = Math.max(this.lastOutboundMcChatAt, now);
+    if (channel === 'public') {
+      this.publicRepliesSinceAddress++;
+      this.lastPublicReplyAt = now;
+      if (replyText) this.publicChatFloor.recordBotPublic(replyText, now, speaker);
+    }
+    if (speaker) {
+      const key = speaker.trim().toLowerCase();
+      if (key) {
+        const prev = this.speakerRepliesSinceIncoming.get(key);
+        this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
+      }
+    }
+  }
+
+  private isPlayerNearby(bot: Bot, username: string, maxDist = 12): boolean {
+    const dist = this.playerDistanceBlocks(bot, username);
+    return dist !== null && dist <= maxDist;
+  }
+
+  private outboundChatThrottleReason(line: string, now = Date.now()): string | null {
+    // Enforce turn-based polite multiplayer cadence whenever chatListen filtering (mentioned/private) is active.
+    if (this.policy.get().chatListen === 'all') return null;
+    const parsed = chatDeliveryMessage(line);
+    if (!parsed) return null;
+    // Global anti-burst guard (prevents 1-3s machine-gun double sends).
+    if (this.lastOutboundMcChatAt > 0 && now - this.lastOutboundMcChatAt < 4_000) {
+      const waitSec = Math.ceil((4_000 - (now - this.lastOutboundMcChatAt)) / 1000);
+      return `刚刚发过游戏消息（间隔需 ≥4 秒，还需 ${waitSec} 秒），勿高频连发。`;
+    }
+    if (parsed.channel === 'public') {
+      if (now - this.lastAddressedSelfAt <= 120_000) {
+        if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 30_000) {
+          const waitSec = Math.ceil((30_000 - (now - this.lastPublicReplyAt)) / 1000);
+          return `刚才已在公屏回复过点名（冷却还需 ${waitSec} 秒），等对方再开口后再回，不要公屏刷屏。`;
+        }
+        return null;
+      }
+      // Allow System 2 (or a dedicated social LLM) to deliberately override a recent borderline/mention_gossip advisory
+      // with polite 30s spacing, instead of hard-blocking for 90s.
+      if (now - this.lastAdvisoryPublicAt <= 90_000 && now - this.lastPublicReplyAt >= 30_000) {
+        return null;
+      }
+      while (this.unsolicitedPublicSentAt.length && now - this.unsolicitedPublicSentAt[0]! > 600_000) {
+        this.unsolicitedPublicSentAt.shift();
+      }
+      const last = this.unsolicitedPublicSentAt[this.unsolicitedPublicSentAt.length - 1];
+      if (last !== undefined && now - last < 90_000) {
+        const waitSec = Math.ceil((90_000 - (now - last)) / 1000);
+        return `最近没有人点名找你，公屏主动发言冷却中（还需 ${waitSec} 秒）。别人闲聊不用插嘴。`;
+      }
+      if (this.unsolicitedPublicSentAt.length >= 2) {
+        return '最近 10 分钟内未被人点名的公屏主动发言已达上限（2 条）。不要在公屏高频插话。';
+      }
+      return null;
+    }
+    if (parsed.channel === 'private' && parsed.to) {
+      const key = parsed.to.trim().toLowerCase();
+      const lastWhisper = this.lastWhisperFrom.get(key) ?? 0;
+      if (now - lastWhisper <= 600_000) {
+        const replyState = this.speakerRepliesSinceIncoming.get(key);
+        if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
+          const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
+          return `刚才已经私聊回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再私聊），不要连发多条私聊刷屏。`;
+        }
+        return null;
+      }
+      // Target has NOT whispered us recently: strongly restrain unsolicited private DMs.
+      const lastPublicFromSpeaker = this.lastDirectSpeakerAt.get(key) ?? 0;
+      if (now - lastPublicFromSpeaker <= 180_000) {
+        const replyState = this.speakerRepliesSinceIncoming.get(key);
+        if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
+          const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
+          return `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏。`;
+        }
+      }
+      const lastOutTo = this.lastUnsolicitedWhisperTo.get(key);
+      if (lastOutTo !== undefined && now - lastOutTo < 900_000) {
+        const waitSec = Math.ceil((900_000 - (now - lastOutTo)) / 1000);
+        return `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰。`;
+      }
+      if (this.lastGlobalUnsolicitedWhisperAt > 0 && now - this.lastGlobalUnsolicitedWhisperAt < 300_000) {
+        const waitSec = Math.ceil((300_000 - (now - this.lastGlobalUnsolicitedWhisperAt)) / 1000);
+        return `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人。`;
+      }
+    }
+    return null;
+  }
+
+  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): void {
+    this.lastOutboundMcChatAt = now;
+    if (delivery.channel === 'public') {
+      if (delivery.text) this.publicChatFloor.recordBotPublic(delivery.text, now);
+      if (now - this.lastAddressedSelfAt <= 120_000 || now - this.lastAdvisoryPublicAt <= 90_000) {
+        this.publicRepliesSinceAddress++;
+        this.lastPublicReplyAt = now;
+        this.lastAdvisoryPublicAt = 0;
+      } else {
+        this.unsolicitedPublicSentAt.push(now);
+        while (this.unsolicitedPublicSentAt.length > 10) this.unsolicitedPublicSentAt.shift();
+      }
+    } else if (delivery.channel === 'private' && delivery.to) {
+      const key = delivery.to.trim().toLowerCase();
+      const lastWhisper = this.lastWhisperFrom.get(key) ?? 0;
+      if (now - lastWhisper > 600_000) {
+        this.lastUnsolicitedWhisperTo.set(key, now);
+        this.lastGlobalUnsolicitedWhisperAt = now;
+      }
+      const prev = this.speakerRepliesSinceIncoming.get(key);
+      this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
+    }
+  }
+  private resetObserveCounters(): void {
+    this.consecutiveObserveCount = 0;
+    this.consecutiveSameModeObserve = 0;
+    this.lastObserveMode = '';
+  }
+
+  private submapScopeState(bot: Bot): { scope: string; generation: string; dimension: string; position: [number, number, number] } {
+    const world = readWorldIdentity(bot);
+    const pos = bot.entity.position;
+    return {
+      scope: `${world.key}:${world.revision}`,
+      generation: String(this.connectionGeneration),
+      dimension: String(bot.game?.dimension ?? 'unknown'),
+      position: [pos.x, pos.y, pos.z],
+    };
+  }
+
+  private buildSubmapOptions(bot: Bot): SubmapOptions {
+    const pos = bot.entity.position;
+    const inWater = bodyInWater(bot) || headInWater(bot);
+    const eyeHeight = currentEyeHeight(bot);
+    const eyeY = Math.floor(pos.y + eyeHeight);
+    const dim = worldDimensionOf(bot);
+    const span = this.submapKeyframes.policy.span;
+    const travel = this.executor?.status()?.running?.travel;
+    const goalAt = travel && Array.isArray(travel.destination) && (travel.destination.length === 2 || travel.destination.length === 3)
+      ? (travel.destination as [number, number] | [number, number, number])
+      : null;
+    const markers = this.marks().list
+      .filter((m) => normalizeDimension(m.dimension ?? 'overworld') === dim
+        && Math.hypot(m.pos[0] - pos.x, m.pos[2] - pos.z) <= span)
+      .sort((a, b) => Math.hypot(a.pos[0] - pos.x, a.pos[2] - pos.z) - Math.hypot(b.pos[0] - pos.x, b.pos[2] - pos.z))
+      .slice(0, 8)
+      .map((m) => ({ at: [m.pos[0], m.pos[1], m.pos[2]] as [number, number, number], anchor: 'block' as const, label: m.name.slice(0, 16) }));
+    return {
+      span,
+      grid: 'auto',
+      labels: 'auto',
+      fov: 90,
+      eyeHeight,
+      pitchDeg: 0,
+      markers,
+      hud: {
+        biome: biomeAt(bot, pos),
+        medium: submapMedium(bot),
+        health: Number.isFinite(bot.health) ? Math.round(bot.health) : null,
+        food: Number.isFinite(bot.food) ? Math.round(bot.food) : null,
+        yaw: typeof bot.entity.yaw === 'number' && Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : null,
+        goal: goalAt ? { at: goalAt, label: '目标' } : null,
+        clearances: {
+          north: cardinalClearanceText(bot, 0, -1, eyeY, inWater),
+          east: cardinalClearanceText(bot, 1, 0, eyeY, inWater),
+          south: cardinalClearanceText(bot, 0, 1, eyeY, inWater),
+          west: cardinalClearanceText(bot, -1, 0, eyeY, inWater),
+          up: upClearanceText(bot, eyeY, inWater),
+          down: downClearanceText(bot, Math.floor(pos.y)),
+        },
+      },
+    };
+  }
   // Reserve before async indexing. Late completions belong to the old window,
   // even if a body action or a connection/world change has reset the budget.
   private memoryWindow?: { scope: string; attempts: number; pending: number };
@@ -745,10 +1173,16 @@ export class MinecraftWorld implements World {
     const self = this.chatName().toLowerCase();
     return Object.keys(bot.players).filter(name => name.toLowerCase() !== self && !this.isCamera(name));
   }
-  private publicChatReplyMode(bot: Bot, address: 'self' | 'other' | 'none'): { deliver?: boolean; trigger?: TriggerMode } {
+  private publicChatReplyMode(bot: Bot, address: 'self' | 'other' | 'none', speaker?: string): { deliver?: boolean; trigger?: TriggerMode } {
     const mode = this.policy.get().chatListen;
     if (mode === 'private') return { deliver: false };
-    if (mode === 'mentioned') return address === 'self' ? {} : { deliver: false };
+    if (mode === 'mentioned') {
+      if (address === 'self') return {};
+      if (address === 'none' && speaker && this.isPlayerNearby(bot, speaker, 12)) {
+        return { trigger: 'piggyback' };
+      }
+      return { deliver: false };
+    }
     if (address === 'other') return { deliver: false };
     if (address === 'none') return { trigger: 'piggyback' };
     return {};
@@ -1384,13 +1818,16 @@ export class MinecraftWorld implements World {
     const world = readWorldIdentity(bot);
     const velocity = bot?.entity?.velocity;
     const fleeFloor = this.resolveFleeHealth();
+    const riding = (bot as (Bot & { vehicle?: unknown }) | undefined)?.vehicle != null;
+    const swimmingOnTask = !riding && !!queue?.running && !!bot && typeof bot.blockAt === 'function' && bodyInWater(bot);
     const performanceActivity = queue && world.key && velocity ? readBodyPerformance({
       now: observedAt, scope: [this.connectionGeneration, world.key, normalizeDimension(snap.dimension)],
       horizontalVelocity: Math.hypot(velocity.x, velocity.z),
       navigating: bot?.pathfinder?.isMoving?.() === true,
-      riding: (bot as (Bot & { vehicle?: unknown }) | undefined)?.vehicle != null,
+      riding,
       needsAttention: this.bodyInhibitReason != null || !!bot?.currentWindow || !!bot?.inventory?.selectedItem
         || !!queue.hold || !!this.combat?.active || !!this.reflexes?.environmentOwnerKind
+        || swimmingOnTask
         || snap.health === null || (fleeFloor > 0 && snap.health <= fleeFloor)
         || !Number.isFinite(velocity.y) || velocity.y < -0.4
         || observedAt - Math.max(this.lastDamageNoticeAt, this.lastReflexHurtAt) < 12_000
@@ -2366,6 +2803,7 @@ export class MinecraftWorld implements World {
         this.visualInFlight?.controller.abort(new Error('游戏连接已断开'));
         this.analysisJobs.cancelAll();
         this.gameChat?.reset();
+        this.resetPublicChatContext();
         this.designCancellation?.abort();
         this.interruptIdle('disconnect');
         this.idleContext.clear();
@@ -2460,6 +2898,7 @@ export class MinecraftWorld implements World {
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
+    this.resetPublicChatContext();
     this.gameChat = null;
     this.designCancellation?.abort();
     this.requestFactsCache = null;
@@ -2720,6 +3159,7 @@ export class MinecraftWorld implements World {
     }
     this.emit('minecraft.chat.reply', '[MC 快速交流回执]', false, { deliver: false, meta });
     if (outcome === 'sent' || outcome === 'voice-queued') {
+      this.noteAutoReplySent(batch.channel, speaker?.speaker, reply);
       this.emit('minecraft.chat.reply',
         `[MC 原对话${outcome === 'sent' ? '已发出' : '语音已受理，播放待确认'}，无需重复答复] ${reply}`,
         false, { trigger: 'piggyback', meta }, 'minecraft-chat-reply');
@@ -2764,6 +3204,10 @@ export class MinecraftWorld implements World {
         ? '正在等待服务器登录或出生点就绪' : '当前没有已认证游戏连接';
       return rejected(reason + '，聊天未发送');
     }
+    if (name === 'mc_chat') {
+      const throttle = this.outboundChatThrottleReason(text);
+      if (throttle) return rejected(throttle);
+    }
     try {
       if (name === 'mc_do') this.interruptIdle('outgoing-chat');
       let delivery: ChatDeliveryReceipt | undefined;
@@ -2771,7 +3215,10 @@ export class MinecraftWorld implements World {
         delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId });
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
-      if (delivery) this.memoryWindow = undefined;
+      if (delivery) {
+        this.memoryWindow = undefined;
+        if (name === 'mc_chat') this.recordOutboundChatSent(delivery);
+      }
       const audio = delivery?.publicSpeechArtifactId;
       const scope = delivery && this.gameChatScene(bot)?.scope;
       if (delivery && scope) {
@@ -2789,7 +3236,7 @@ export class MinecraftWorld implements World {
         + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
     } catch (error) {
       if (error instanceof SkillNoop) {
-        return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}`) };
+        return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}（请勿重复调用 ${name}）`) };
       }
       return rejected(`${dispatchStarted ? '客户端发送调用异常，实际发送结果未知，请核对原回执后再决定是否重发' : '聊天未发送'}：${String(error)}`);
     }
@@ -2890,14 +3337,14 @@ export class MinecraftWorld implements World {
       [commands.name]: async (args, ctx) => {
         const res = await commands.handler(args, ctx);
         if (args.action === 'run' && typeof res !== 'string' && !res.failed && res.data?.status === 'client_submitted') {
-          this.consecutiveObserveCount = 0;
+          this.resetObserveCounters();
           this.memoryWindow = undefined;
         }
         return res;
       },
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         ctx.signal?.throwIfAborted();
         const resolved = this.resolveOutgoingChatArgs(args);
         if ('error' in resolved) return { text: resolved.error, failed: true };
@@ -2988,7 +3435,7 @@ export class MinecraftWorld implements World {
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
             if (args.validate !== true) {
-              this.consecutiveObserveCount = 0;
+              this.resetObserveCounters();
               this.memoryWindow = undefined;
             }
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
@@ -3053,7 +3500,7 @@ export class MinecraftWorld implements World {
               durationMs: args.durationMs as number | undefined, validate: args.validate === true,
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
             if (args.validate !== true) {
-              this.consecutiveObserveCount = 0;
+              this.resetObserveCounters();
               this.memoryWindow = undefined;
             }
             let waitingCancelled=false;
@@ -3114,17 +3561,23 @@ export class MinecraftWorld implements World {
         }
         try {
           const { detail = 'summary', ...query } = parsed;
+          const world = readWorldIdentity(bot);
+          const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
+          if (this.observeScope !== scope) {
+            this.observeCache.clear();
+            this.resetObserveCounters();
+            this.observeScope = scope;
+          }
+          const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
+          const nextSameMode = detail === 'summary'
+            ? (this.lastObserveMode === parsed.mode ? this.consecutiveSameModeObserve + 1 : 1)
+            : this.consecutiveSameModeObserve;
+          const nextTotal = this.consecutiveObserveCount + 1;
           // Reserve space to carry explicit full detail through the next page.
           const sample = observeSpatial(bot, query, { maxTextChars: SPATIAL_TOOL_TEXT_CAP - 32 });
           const data: Record<string, unknown> = sample;
           const readout = sample.readout;
           const summary = summarizeSpatialObservation(data);
-          const world = readWorldIdentity(bot);
-          const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
-          if (this.observeScope !== scope) {
-            this.observeCache.clear();
-            this.observeScope = scope;
-          }
           const observedAt = sample.observedAt;
           const rawAnchor = data.query_anchor ?? bot.entity.position.floored().toArray();
           const anchor = Array.isArray(rawAnchor) ? rawAnchor.map(v => typeof v === 'number' ? Math.round(v) : v) : rawAnchor;
@@ -3143,11 +3596,26 @@ export class MinecraftWorld implements World {
           }
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
           if (detail === 'full') {
+            if (!hasCursor) this.consecutiveObserveCount = nextTotal;
             return reply(next ? { ...data, next_safe_read: { ...next, detail } } : data, false, readout);
+          }
+          if (!hasCursor) {
+            this.consecutiveObserveCount = nextTotal;
+            this.consecutiveSameModeObserve = nextSameMode;
+            this.lastObserveMode = parsed.mode;
+          }
+          // A short move can reveal a wall, a shore, or a newly placed block.
+          // Only compress a verified repeat. Full reads and paging always remain available.
+          if (unchanged && !hasCursor && (nextSameMode > 4 || nextTotal > 10)) {
+            const brief = { status: 'throttled', mode: parsed.mode, detail, changed: false,
+              query_anchor: anchor, observed_at: observedAt, since: previous.observedAt,
+              ...(next ? { next_safe_read: next } : {}),
+              note: '同范围读数未变，已省略重复摘要。可继续行动，需明细传 detail:"full"。' };
+            return reply({ ...brief, readout }, false, readout, brief);
           }
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
-          this.consecutiveObserveCount += 1;
+          const activeSubmap = this.consecutiveObserveCount >= 2 ? this.submapKeyframes.active(this.submapScopeState(bot)) : null;
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
@@ -3157,9 +3625,11 @@ export class MinecraftWorld implements World {
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: !next && this.consecutiveObserveCount >= 3
-              ? '已连续观察多次，若信息足够请行动或结束本轮。'
-              : '仅摘要；明细传 detail:"full"。',
+            note: activeSubmap
+              ? `刚才对周围的环视印象仍有效（距原处 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接结合印象行动，勿反复扫体素。`
+              : !next && this.consecutiveObserveCount >= 3
+                ? '已连续观察多次；大地形/海岸定向优先用 mc_review_view({mode:"submap"})，否则请直接行动或结束本轮。'
+                : '仅摘要；明细传 detail:"full"。',
           };
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
             ? { ...baseDigest, delta }
@@ -3302,7 +3772,7 @@ export class MinecraftWorld implements World {
         }
       },
       mc_goal: async (args) => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         const op = parseGoal(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
@@ -3430,7 +3900,7 @@ export class MinecraftWorld implements World {
       },
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         this.methods.stop('mc_stop取消方法');
         this.interruptIdle('stop-command');
         if (!this.executor) return this.toolLog('mc_stop', {}, '[mc_stop 失败] World 未启动');
@@ -3441,7 +3911,7 @@ export class MinecraftWorld implements World {
         return this.toolLog('mc_stop', {}, bits.length > 0 ? bits.join(';') : '手上本来就没有在做的事,队列也是空的');
       },
       mc_escape: async () => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         const from = this.bridge?.bot?.entity?.position?.clone();
         const result = await this.doEscape();
         const to = this.bridge?.bot?.entity?.position;
@@ -3585,28 +4055,8 @@ export class MinecraftWorld implements World {
   }
 
   protected visualArgumentFailure(args: Record<string, unknown>): ToolOutcome | undefined {
-    const name = 'mc_visual';
-    const mode = args.mode === 'dungeon' ? '3dview' : args.mode === undefined ? 'first' : args.mode;
-    const fovError = visualFovError(mode, args.fov);
-    if (fovError) return { text: this.toolLog(name, args, `[mc_visual 失败] ${fovError}`), failed: true };
-    if (!['first', 'third', '3dview', 'overview'].includes(mode as string)) {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] mode 只能是 first、third、3dview 或 overview'), failed: true };
-    }
-    const overviewError = overviewArgumentError(mode, args.overview, args.include_hud);
-    if (overviewError) return { text: this.toolLog(name, args, `[mc_visual 失败] ${overviewError}`), failed: true };
-    if (args.include_hud !== undefined && typeof args.include_hud !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] include_hud 只能是 boolean'), failed: true };
-    }
-    if (args.raw !== undefined && typeof args.raw !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] raw 只能是 boolean'), failed: true };
-    }
-    if (args.force_image !== undefined && typeof args.force_image !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] force_image 只能是 boolean'), failed: true };
-    }
-    if (args.background !== undefined && typeof args.background !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] background 只能是 boolean'), failed: true };
-    }
-    return undefined;
+    const error = visualRequestError(args);
+    return error ? { text: this.toolLog('mc_visual', args, '[mc_visual 失败] ' + error), failed: true } : undefined;
   }
 
   private analyze(args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome {
@@ -3716,7 +4166,7 @@ export class MinecraftWorld implements World {
     if (ctx.signal?.aborted) {
       return { text: this.toolLog('mc_visual', args, '[mc_visual 未受理] 本次调用已取消'), failed: true };
     }
-    if (args.mode === undefined || args.mode === 'first') {
+    if (args.mode === undefined || args.mode === 'first' || args.mode === 'submap') {
       const inside = eyeInsideOpaqueBlock(bot);
       if (inside) {
         return {
@@ -3743,7 +4193,7 @@ export class MinecraftWorld implements World {
     }
     const job: VisualObservationJob = {
       id: `vis_${randomUUID()}`, host, bot, viewerUrl,
-      dimension: String(bot.game.dimension ?? 'unknown'), generation: this.connectionGeneration,
+      dimension: worldDimensionOf(bot), worldRevision: readWorldIdentity(bot).revision, generation: this.connectionGeneration,
       controller: new AbortController(), callId: ctx.callId, timedOut: false,
     };
     this.visualInFlight = job;
@@ -3769,7 +4219,7 @@ export class MinecraftWorld implements World {
     return !this.shuttingDown && this.host === job.host && this.bridge?.bot === job.bot
       && !!job.bot.entity && this.bridge?.viewerUrl === job.viewerUrl
       && this.connectionGeneration === job.generation
-      && String(job.bot.game.dimension ?? 'unknown') === job.dimension;
+      && worldDimensionOf(job.bot) === job.dimension && readWorldIdentity(job.bot).revision === job.worldRevision;
   }
 
   protected markVisualFrame(outcome: ToolOutcome, status: import('./viewer-agent-views.ts').AgentViewDelivery): void {
@@ -3876,7 +4326,7 @@ export class MinecraftWorld implements World {
     const name = 'mc_visual';
     const invalid = this.visualArgumentFailure(args);
     if (invalid) return invalid;
-    const mode = (args.mode === 'dungeon' ? '3dview' : args.mode ?? 'first') as 'first' | 'third' | '3dview' | 'overview';
+    const mode = (args.mode === 'dungeon' ? '3dview' : args.mode ?? 'first') as 'first' | 'third' | '3dview' | 'overview' | 'submap';
     const focus = typeof args.focus === 'string' ? args.focus.replace(/\s+/g, ' ').trim().slice(0, sceneReview ? 200 : 160) : '';
     const bot = this.bridge?.bot;
     const viewerUrl = this.bridge?.viewerUrl;
@@ -3887,6 +4337,30 @@ export class MinecraftWorld implements World {
       return { text: this.toolLog(name, args, '[mc_visual 暂不可用] 游戏或网页画面未连接；等画面恢复后再看'),
         failed: true };
     }
+    if (mode === 'submap') {
+      const submapState = this.submapScopeState(bot);
+      const evalRes = this.submapKeyframes.evaluate({ ...submapState, force: args.force_image === true });
+      if (!evalRes.shouldCapture) {
+        this.resetObserveCounters();
+        return {
+          text: this.toolLog(name, args, renderSubmapReuseNotice(evalRes, {
+            position: submapState.position,
+            medium: submapMedium(bot),
+            health: Number.isFinite(bot.health) ? bot.health : null,
+            food: Number.isFinite(bot.food) ? bot.food : null,
+          }, this.submapKeyframes.policy.retriggerHorizontalBlocks)),
+          meta: {
+            submapReused: {
+              id: evalRes.keyframe.id,
+              horizontalDist: evalRes.horizontalDist,
+              verticalDist: evalRes.verticalDist,
+              edgeMarginBlocks: evalRes.edgeMarginBlocks,
+              ageSec: evalRes.ageSec,
+            },
+          },
+        };
+      }
+    }
     if (sceneReview && mode === 'third') {
       const inside = eyeInsideOpaqueBlock(bot);
       if (inside) return { text: '[mc_review_view] 头部处于实心方块内，镜头可能穿模。请先脱困后再看。',
@@ -3894,14 +4368,23 @@ export class MinecraftWorld implements World {
     }
     const before = bot.entity.position.clone();
     const dimension = String(bot.game.dimension ?? 'unknown');
+    const world = readWorldIdentity(bot);
     const host = this.host;
     const generation = this.connectionGeneration;
     const current = () => !this.shuttingDown && this.host === host && this.connectionGeneration === generation
       && this.bridge?.bot === bot && !!bot.entity && this.bridge?.viewerUrl === viewerUrl
-      && String(bot.game.dimension ?? 'unknown') === dimension;
+      && String(bot.game.dimension ?? 'unknown') === dimension && readWorldIdentity(bot).revision === world.revision;
     try {
-      const capture = await captureMinecraftView({ viewerUrl, mode, fov: args.fov as number | undefined, overview: args.overview as OverviewOptions | undefined, includeHud: args.include_hud === true,
-        timeoutMs: 25_000, signal: ctx.signal });
+      const capture = await captureMinecraftView({
+        viewerUrl,
+        mode,
+        fov: args.fov as number | undefined,
+        overview: args.overview as OverviewOptions | undefined,
+        ...(mode === 'submap' ? { submap: this.buildSubmapOptions(bot) } : {}),
+        includeHud: args.include_hud === true,
+        timeoutMs: 25_000,
+        signal: ctx.signal,
+      });
       this.diag.write({ lane: 'world', event: 'visual-capture', msg: capture.mode,
         data: { ...capture.timings, capturedAt: capture.capturedAt, width: capture.width, height: capture.height } });
       if (!current()) {
@@ -3930,7 +4413,22 @@ export class MinecraftWorld implements World {
       const oxygen = headWet && Number.isFinite(bot.oxygenLevel)
         ? `；氧气 ${Math.max(0, Math.min(20, bot.oxygenLevel))}/20` : '';
       const coord = (n: number) => String(Math.round(n * 1000) / 1000);
-      const description = capture.overview ? [
+      let submapKeyframeId: string | undefined;
+      if (capture.submap) {
+        const kf = this.submapKeyframes.commit({
+          ...this.submapScopeState(bot),
+          position: capture.submap.player.at,
+          capturedAt: capture.capturedAt,
+          span: capture.submap.span,
+        });
+        submapKeyframeId = kf.id;
+        this.resetObserveCounters();
+      }
+      const submapNum = submapKeyframeId ? submapKeyframeId.replace(/^submap#/, '#') : '';
+      const description = capture.submap ? [
+        `[周围环视印象 ${submapNum}] ${capture.capturedAt} ${worldDimensionOf(bot)}，拍摄位置 (${capture.submap.player.at.map(coord).join(',')})，返回时 (${location})，${submapMedium(bot)}，群系 ${biomeAt(bot, after)}。仅依据当时可见内容，未显示的区域未知。${focus ? ` 关注：${focus}` : ''}`,
+        `覆盖半径 ${Math.round(capture.submap.span / 2)} 格（左=北上地形，右=北/东/上与南/西/下六向）；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前自动复用，无需重看。`,
+      ].join('\n') : capture.overview ? [
         `[mc_visual overview] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；北=-Z，右=+X。`,
         `范围 X[${coord(capture.overview.bounds.minX)},${coord(capture.overview.bounds.maxX)}] Z[${coord(capture.overview.bounds.minZ)},${coord(capture.overview.bounds.maxZ)}]；网格=${capture.overview.grid}；已渲染区块 ${capture.overview.coverage.meshed}/${capture.overview.coverage.total}。`,
         `本人 XYZ=${capture.overview.player.at.map(coord).join(',')}（${capture.overview.player.inFrame ? '图中 SELF' : '画面外'}）；像素原点在左上。block 标记加0.5落格中心，position/SELF 保留原值；P序号对应输入顺序，高度非测量。${capture.overview.source === 'client-loaded-world' ? '展示已接收区块的完整俯视地表，不等同于本人第一人称视线' : '旧版画面只展示本人视线及历史已见地表'}；斜线区未加载，屋顶等表面遮挡下层；支撑净空用 mc_scout 核对。`,
@@ -5762,7 +6260,7 @@ export class MinecraftWorld implements World {
       this.interruptIdle('task');
     }, name);
     if (admitted && !completedImmediately) {
-      this.consecutiveObserveCount = 0;
+      this.resetObserveCounters();
       if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
         this.memoryWindow = undefined;
       }
@@ -5842,6 +6340,7 @@ export class MinecraftWorld implements World {
     this.visualInFlight?.controller.abort(new Error('游戏连接代次已改变'));
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
+    this.resetPublicChatContext();
     this.designCancellation?.abort();
     // 新连接还没有现场读数，不能沿用上一代连接的事实。
     this.requestFactsCache = null;
@@ -6261,6 +6760,7 @@ export class MinecraftWorld implements World {
       this.proximityVoice.disconnect('Native world changed; do not replay game voice');
       this.simpleVoiceChat?.disconnect('Native world changed');
       this.gameChat?.reset();
+      this.resetPublicChatContext();
       this.serverQueries.reset('世界身份已改变，旧查询结果未知');
       this.spatialRealm = scope;
       this.spatialWorldKey = toWorld;
@@ -6566,7 +7066,7 @@ export class MinecraftWorld implements World {
       const audience = this.extensionChatAudience(message, rendered, 'incoming');
       const fromSelf = username.toLowerCase() === this.chatName().toLowerCase();
       const address = this.chatAddress(bot, message, username);
-      const mode = this.publicChatReplyMode(bot, address);
+      const mode = this.publicChatReplyMode(bot, address, username);
       const senderUuid = identity.identityEvidence === 'packet-sender' ? identity.senderUuid : bot.players[username]?.uuid;
       const socialProfile = !fromSelf && !this.isCamera(username)
         ? this.socialRoster.recordInteraction(this.socialScope(), username, address === 'self' ? 'mention' : 'public', senderUuid)
@@ -6574,19 +7074,59 @@ export class MinecraftWorld implements World {
       const socialNote = socialProfile
         ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
         : undefined;
-      const claimed = !fromSelf && address !== 'other' && mode.deliver !== false && this.receiveGameChat(bot, 'public', username,
-        identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined, message, undefined, undefined, address);
-      if (!fromSelf && address === 'self') noteChatInput(bot, username, false);
-      const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
-      this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : ''),
-        !fromSelf && !claimed && mode.deliver !== false && address === 'self',
-        { ...(fromSelf || claimed || mode.deliver === false ? { deliver: false } : mode.trigger ? { trigger: mode.trigger } : {}), meta: {
-          uname: username, channel: 'public', chatBody: message, address, socialScope: 'minecraft-server', ...identity,
-          ...(socialNote ? { socialNote } : {}),
-          ...(rendered ? { serverRenderedText: rendered } : {}), ...this.chatAudienceMeta(audience),
-          ...(speakerOrigin ? {channel:'nearby',chatChannel:'nearby',speakerOrigin,sourceWorld:speakerOrigin.world,chatBody:message,
-            deliveryWorld,deliveryWorldKey:deliveryWorld?.key} : {}),
-          ...(fromSelf ? { outgoing: true, direction: 'outgoing' } : {}) } }, username);
+      const finishEmit = (classified?: IncomingChatClassification) => {
+        const wakeByClassifier = classified?.deliveryTier === 'wake';
+        const piggybackByClassifier = classified?.deliveryTier === 'piggyback_advisory';
+        const effectiveDeliver = !fromSelf && (
+          wakeByClassifier
+          || piggybackByClassifier
+          || (!classified && mode.deliver !== false)
+        );
+        const effectiveAddress = wakeByClassifier
+          ? 'self'
+          : classified
+            ? 'none'
+            : address;
+        const bypassFastLane = classified?.route === 'action_request' || piggybackByClassifier;
+        const claimed = effectiveDeliver && !piggybackByClassifier && effectiveAddress !== 'other' && !bypassFastLane
+          && this.receiveGameChat(bot, 'public', username,
+            identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined, message, undefined, undefined, effectiveAddress);
+        if (effectiveDeliver && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier)) {
+          noteChatInput(bot, username, false);
+          this.noteDirectChatAddress(username, 'public');
+        } else if (effectiveDeliver && !piggybackByClassifier && effectiveAddress === 'none' && this.isPlayerNearby(bot, username, 12)) {
+          this.noteDirectChatAddress(username, 'public');
+        }
+        const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
+        const urgent = effectiveDeliver && !claimed && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier);
+        const deliverOpts = !effectiveDeliver || claimed
+          ? { deliver: false }
+          : piggybackByClassifier
+            ? { trigger: 'piggyback' as const }
+            : (mode.trigger && !wakeByClassifier ? { trigger: mode.trigger } : {});
+        const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? '\n[系统判断，非玩家原话，勿照读] ' + classified.adviceSuffix : '';
+        this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : '')+adviceSuffix,
+          urgent,
+          { ...deliverOpts, meta: {
+            uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
+            ...(classified ? { chatClassifier: classified } : {}),
+            ...(socialNote ? { socialNote } : {}),
+            ...(rendered ? { serverRenderedText: rendered } : {}), ...this.chatAudienceMeta(audience),
+            ...(speakerOrigin ? {channel:'nearby',chatChannel:'nearby',speakerOrigin,sourceWorld:speakerOrigin.world,chatBody:message,
+              deliveryWorld,deliveryWorldKey:deliveryWorld?.key} : {}),
+            ...(fromSelf ? { outgoing: true, direction: 'outgoing' } : {}) } }, username);
+      };
+      if (fromSelf) {
+        this.publicChatFloor.recordBotPublic(message);
+        finishEmit();
+        return;
+      }
+      if (!this.isCamera(username) && this.policy.get().chatListen === 'mentioned' && (this.host?.classifyMinecraftChat || this.host?.decisions)) {
+        this.enqueueContextualPublicChat(bot, username, message, address, finishEmit);
+        return;
+      }
+      this.publicChatFloor.recordPlayerPublic(username, message);
+      finishEmit();
     };
     bot.on('chat', (username: string, message: string, _translate: string, jsonMsg: unknown) => {
       const identity = chatProvenance.identify(username, jsonMsg, bot.players);
@@ -6634,6 +7174,7 @@ export class MinecraftWorld implements World {
         markMatched(jsonMsg); this.chatClaimed.add(jsonMsg);
         if (whisper.username.toLowerCase() === this.chatName().toLowerCase()) return;
         noteChatInput(bot, whisper.username, true);
+        this.noteDirectChatAddress(whisper.username, 'private');
         const whisperUuid = whisper.identity.senderUuid;
         const route = this.whisperReplyRoute(bot);
         if (route && !this.isCamera(whisper.username)) {
@@ -6768,21 +7309,56 @@ export class MinecraftWorld implements World {
               )
               : text);
           const address = this.chatAddress(bot, rawBody || text);
-          const mode = this.publicChatReplyMode(bot, address);
+          const mode = this.publicChatReplyMode(bot, address, sender);
           const senderUuid = identity?.identityEvidence === 'packet-sender' ? identity.senderUuid : (sender ? bot.players[sender]?.uuid : undefined);
           if (!fromSelf && sender && identity && !this.isCamera(sender)) {
             this.socialRoster.recordInteraction(this.socialScope(), sender, address === 'self' ? 'mention' : 'public', senderUuid);
           }
-          const deliverOpts = fromSelf || mode.deliver === false
-            ? { deliver: false }
-            : mode.trigger ? { trigger: mode.trigger } : {};
-          const urgent = !fromSelf && mode.deliver !== false && address === 'self';
-          this.emit('minecraft.chat', `[MC] ${text}`,
-            urgent,
-            { ...deliverOpts,
-              meta: { channel: 'public', address, chatBody: rawBody || text,
-                ...(identity ? { uname: sender, socialScope: 'minecraft-server', ...identity } : {}) } },
-            !fromSelf && identity ? sender : undefined);
+          const finishFallback = (classified?: IncomingChatClassification) => {
+            const wakeByClassifier = classified?.deliveryTier === 'wake';
+            const piggybackByClassifier = classified?.deliveryTier === 'piggyback_advisory';
+            const effectiveDeliver = !fromSelf && (
+              wakeByClassifier
+              || piggybackByClassifier
+              || (!classified && mode.deliver !== false)
+            );
+            const effectiveAddress = wakeByClassifier
+              ? 'self'
+              : classified
+                ? 'none'
+                : address;
+            if (effectiveDeliver && !piggybackByClassifier && sender && identity && !this.isCamera(sender)) {
+              if (effectiveAddress === 'self' || wakeByClassifier
+                || (effectiveAddress === 'none' && this.isPlayerNearby(bot, sender, 12))) {
+                this.noteDirectChatAddress(sender, 'public');
+              }
+            }
+            const deliverOpts = !effectiveDeliver
+              ? { deliver: false }
+              : piggybackByClassifier
+                ? { trigger: 'piggyback' as const }
+                : (mode.trigger && !wakeByClassifier ? { trigger: mode.trigger } : {});
+            const urgent = effectiveDeliver && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier);
+            const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? '\n[系统判断，非玩家原话，勿照读] ' + classified.adviceSuffix : '';
+            this.emit('minecraft.chat', `[MC] ${text}${adviceSuffix}`,
+              urgent,
+              { ...deliverOpts,
+                meta: { channel: 'public', address: effectiveAddress, chatBody: rawBody || text,
+                  ...(classified ? { chatClassifier: classified } : {}),
+                  ...(identity ? { uname: sender, socialScope: 'minecraft-server', ...identity } : {}) } },
+              !fromSelf && identity ? sender : undefined);
+          };
+          if (fromSelf) {
+            this.publicChatFloor.recordBotPublic(rawBody || text);
+            finishFallback();
+            return;
+          }
+          if (sender && !this.isCamera(sender) && this.policy.get().chatListen === 'mentioned' && (this.host?.classifyMinecraftChat || this.host?.decisions)) {
+            this.enqueueContextualPublicChat(bot, sender, rawBody || text, address, finishFallback);
+            return;
+          }
+          this.publicChatFloor.recordPlayerPublic(sender, rawBody || text);
+          finishFallback();
           return;
         }
         // 明确的方块保护拒绝会终止当前任务；其他插件回执按文本识别并即时投递。
@@ -8436,6 +9012,11 @@ export class MinecraftWorld implements World {
       : '';
     const feedback = r.taskId !== undefined && (r.kind === 'blocked' || r.kind === 'partial')
       ? this.serverFeedback.forTask(r.taskId) : '';
+    if ((r.kind === 'done' || r.kind === 'partial') && Array.isArray(r.steps)) {
+      const terrainSkills = new Set(['build', 'dig', 'excavate', 'tunnel', 'place', 'clear', 'gather', 'pillar', 'mine']);
+      const edits = r.steps.filter((s) => terrainSkills.has(String((s as { skill?: unknown }).skill ?? ''))).length;
+      if (edits > 0) this.submapKeyframes.recordTerrainEdit(edits);
+    }
     const recovery = r.taskId === undefined ? null : this.taskRecovery.record({
       scope: `${this.executionEpoch}:${this.connectionGeneration}`,
       executionId: `${this.executionEpoch}:${r.taskId}`,
@@ -8553,9 +9134,12 @@ export class MinecraftWorld implements World {
     // 来由只报服务端 damage_event 给的事实;没收到就不说
     const source = selfDamageText(hits);
     const from = source ? `(${source})` : '';
+    const msg = health >= 16 && lost <= 2
+      ? `[Minecraft] 轻微扣血 ${Math.round(lost)} 点，当前生命仍很稳(${Math.ceil(health)}/20${from})。`
+      : `[Minecraft] 我在掉血!少了 ${Math.round(lost)} 点,现在 ${Math.ceil(health)}/20${from}。`;
     this.emit(
       'minecraft.event',
-      `[Minecraft] 我在掉血!少了 ${Math.round(lost)} 点,现在 ${Math.ceil(health)}/20${from}。`,
+      msg,
       urgent,
     );
   }

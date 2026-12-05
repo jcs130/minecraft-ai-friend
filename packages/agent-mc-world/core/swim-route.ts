@@ -306,7 +306,15 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     const done=!reason && arrived();
     const result=save(done);
     if(!done)throw new SkillBlocked(`水路尚未完成: ${reason??'arrival_unconfirmed'}`,[JSON.stringify(result)]);
-    return `水路抵达；${JSON.stringify(result)}`;
+    let boatHint = '';
+    if (!call.seekBank && !movementReadout(bot).vehicleAttached && result.breathing.end.headWet === false) {
+      const dist = Math.hypot(result.position.x - from.x, result.position.z - from.z);
+      const boat = dist >= 16 ? bot.inventory?.items?.().find((i) => /_boat$|_raft$/.test(i.name) && i.count > 0) : undefined;
+      if (boat) {
+        boatHint = `（提示：背包已有 ${boat.name}，水面长距离移动建议直接 use item:${boat.name} 放船到身旁 2 格水面再 ride 划船，比持续游泳快得多）`;
+      }
+    }
+    return `水路抵达${boatHint}；${JSON.stringify(result)}`;
   } catch(error) {
     reason??=ctx.aborted()?'cancelled':error instanceof Error?error.message:'operation_failed';save(false);throw error;
   } finally {

@@ -6,13 +6,58 @@ import type { Browser, Page } from 'playwright-core';
 import { overviewArgumentError, type OverviewOptions, type OverviewMetadata } from './visual-overview.ts';
 import { visualFov } from './visual-fov.ts';
 
-export type MinecraftViewMode = 'first' | 'third' | '3dview' | 'dungeon' | 'overview';
+export type MinecraftViewMode = 'first' | 'third' | '3dview' | 'dungeon' | 'overview' | 'submap';
+
+export interface SubmapHudOptions {
+  biome?: string;
+  medium?: string;
+  health?: number | null;
+  food?: number | null;
+  yaw?: number | null;
+  goal?: { at: [number, number] | [number, number, number]; label?: string } | null;
+  clearances?: { north?: string; east?: string; south?: string; west?: string; up?: string; down?: string };
+}
+
+export interface SubmapOptions {
+  center?: [number, number];
+  span?: number;
+  grid?: number | 'auto';
+  labels?: 'auto' | 'full' | 'ids';
+  fov?: number;
+  eyeHeight?: number;
+  pitchDeg?: number;
+  width?: number;
+  height?: number;
+  markers?: Array<{ at: [number, number, number]; anchor?: 'block' | 'position'; label?: string }>;
+  hud?: SubmapHudOptions;
+}
+
+export interface SubmapMetadata {
+  schema: 'mc-submap/v1';
+  capturedAt: string;
+  dimension: string | null;
+  width: number;
+  height: number;
+  span: number;
+  grid: number;
+  north: '-Z';
+  right: '+X';
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  coverage: { meshed: number; total: number };
+  player: { at: [number, number, number]; pixel: [number, number]; inFrame: boolean };
+  facingCardinal: 'north' | 'east' | 'south' | 'west' | null;
+  cardinals: Array<{ id: 'north' | 'east' | 'south' | 'west' | 'up' | 'down'; label: string; viewport: { x: number; y: number; width: number; height: number } }>;
+  source: 'client-loaded-world';
+  layers: 'seen-top-surfaces-and-eye-views';
+  eye: [number, number, number];
+}
 
 export interface MinecraftViewCaptureOptions {
   viewerUrl: string;
   mode?: MinecraftViewMode;
   fov?: number;
   overview?: OverviewOptions;
+  submap?: SubmapOptions;
   width?: number;
   height?: number;
   includeHud?: boolean;
@@ -30,6 +75,7 @@ export interface MinecraftViewCapture {
   viewerVersion?: string;
   includesHud?: boolean;
   overview?: OverviewMetadata;
+  submap?: SubmapMetadata;
   timings?: { warmupMs: number; healthMs: number; browserMs: number; pageMs: number; sceneMs: number; pngMs: number; reusedPage: boolean };
 }
 
@@ -75,6 +121,8 @@ interface CapturePageCanvas {
 
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
+const SUBMAP_DEFAULT_WIDTH = 1008;
+const SUBMAP_DEFAULT_HEIGHT = 504;
 const DEFAULT_TIMEOUT_MS = 18_000;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 const LEGACY_SESSION_MS = 50_000;
@@ -221,12 +269,15 @@ export class MinecraftViewCaptureManager {
   async capture(options: MinecraftViewCaptureOptions): Promise<MinecraftViewCapture> {
     const origin = localViewerOrigin(options.viewerUrl);
     const mode = options.mode === 'dungeon' ? '3dview' : options.mode ?? 'first';
-    if (!['first', 'third', '3dview', 'overview'].includes(mode)) throw new RangeError('invalid Minecraft view mode');
+    if (!['first', 'third', '3dview', 'overview', 'submap'].includes(mode)) throw new RangeError('invalid Minecraft view mode');
     let fov = visualFov(mode, options.fov);
     const overviewError = overviewArgumentError(mode, options.overview, options.includeHud);
     if (overviewError) throw new RangeError(overviewError);
-    const width = viewportDimension(options.width, DEFAULT_WIDTH, 640, 1920);
-    const height = viewportDimension(options.height, DEFAULT_HEIGHT, 360, 1080);
+    if (mode === 'submap' && options.includeHud === true) {
+      throw new RangeError('submap 不支持 include_hud；状态栏与坐标标注始终包含在图中');
+    }
+    const width = viewportDimension(options.width, mode === 'submap' ? SUBMAP_DEFAULT_WIDTH : DEFAULT_WIDTH, 640, 1920);
+    const height = viewportDimension(options.height, mode === 'submap' ? SUBMAP_DEFAULT_HEIGHT : DEFAULT_HEIGHT, 360, 1080);
     const timeoutMs = viewportDimension(options.timeoutMs, DEFAULT_TIMEOUT_MS, 1_000, 60_000);
     const generation = this.generation;
     const deadlineAtMs = Date.now() + timeoutMs;
@@ -272,8 +323,8 @@ export class MinecraftViewCaptureManager {
       }
       if (!health.ok) throw new VisualCaptureError('unavailable', '本地 viewer 尚未就绪');
       const native = health.schemaVersion === 1 && health.mode === 'live_same_player_connection' && health.readOnly === true;
-      if (native && (mode === 'overview' || options.fov !== undefined)) {
-        throw new VisualCaptureError('unavailable', '当前原生观战支持 first、third、3dview 实景截图；坐标俯视照片和自定义视野角度尚未接入。请改用这些实际视角，精确地形用 mc_scout 核对。');
+      if (native && (mode === 'overview' || mode === 'submap' || options.fov !== undefined)) {
+        throw new VisualCaptureError('unavailable', '当前原生观战支持 first、third、3dview 实景截图；坐标俯视/局部静态地图和自定义视野角度尚未接入。请改用这些实际视角，精确地形用 mc_scout 核对。');
       }
       // Native cameras keep their actual configured angle. Do not claim the
       // legacy default was applied when no explicit angle was requested.
@@ -319,9 +370,9 @@ export class MinecraftViewCaptureManager {
         session.includeHud = options.includeHud === true;
         session.captureLane = captureLane;
         const pagePath = native && mode === 'first' ? '/?photo=1'
-          : mode === 'overview' ? '/third/?photo=1' : fov === undefined ? `/${mode}/?photo=1`
+          : mode === 'overview' || mode === 'submap' ? '/third/?photo=1' : fov === undefined ? `/${mode}/?photo=1`
           : `${mode === 'first' ? '/' : '/third/'}?photo=1&fov=${fov}`;
-        const nearby = captureLane && !native ? '&distance=2' : '';
+        const nearby = captureLane && !native ? (mode === 'submap' ? '&distance=3' : '&distance=2') : '';
         await session.page.goto(`${origin}${pagePath}${nearby}${options.includeHud === true ? '' : '&clean=1'}`, { waitUntil: 'domcontentloaded', timeout: remaining(deadlineAtMs) });
         session.openedAtMs = Date.now();
         await session.page.addStyleTag({ content: 'body[data-cortico-capture-hide-hud="true"] *{visibility:hidden!important}body[data-cortico-capture-hide-hud="true"] canvas[data-cortico-capture-scene="true"]{visibility:visible!important}' });
@@ -365,7 +416,30 @@ export class MinecraftViewCaptureManager {
       const screenshotOptions = { type: 'png' as const, timeout: remaining(deadlineAtMs) };
       let png: Buffer;
       let overview: OverviewMetadata | undefined;
-      if (mode === 'overview') {
+      let submap: SubmapMetadata | undefined;
+      if (mode === 'submap') {
+        const submapInput: SubmapOptions = { ...(options.submap ?? {}), width, height };
+        const rendered = await page.evaluate((input: SubmapOptions) => {
+          const capture = (globalThis as unknown as {
+            __mcSubmapCapture?: (opts: SubmapOptions) => { png: string; metadata: SubmapMetadata };
+          }).__mcSubmapCapture;
+          if (!capture) throw new Error('请升级匹配的 Viewer 以支持环视，或改用第一人称。');
+          return capture(input);
+        }, submapInput).catch(error => {
+          throw new VisualCaptureError('renderer', `局部静态地图渲染失败：${error instanceof Error ? error.message.slice(0, 240) : '未知错误'}`, { cause: error });
+        });
+        assertNotAborted(signal);
+        remaining(deadlineAtMs);
+        if (rendered.metadata?.schema !== 'mc-submap/v1'
+          || rendered.metadata.layers !== 'seen-top-surfaces-and-eye-views'
+          || !['north', 'east', 'up', 'south', 'west', 'down'].every(id => rendered.metadata.cardinals?.some(c => c.id === id))
+          || rendered.metadata.player?.at?.length !== 3 || !rendered.metadata.player.at.every(Number.isFinite))
+          throw new VisualCaptureError('renderer', '局部静态地图协议版本不匹配；需要同版共享可视化资源');
+        if (!rendered.png.startsWith('data:image/png;base64,') || rendered.png.length > MAX_PNG_BYTES * 1.4)
+          throw new VisualCaptureError('renderer', '局部静态地图返回格式异常');
+        png = Buffer.from(rendered.png.slice('data:image/png;base64,'.length), 'base64');
+        submap = rendered.metadata;
+      } else if (mode === 'overview') {
         const rendered = await page.evaluate((input: OverviewOptions) => {
           const capture = (globalThis as unknown as { __mcOverviewCapture?: (input: OverviewOptions) => { png: string; metadata: OverviewMetadata } }).__mcOverviewCapture;
           if (!capture) throw new Error('当前 viewer 未提供坐标俯视功能；需要匹配的共享可视化资源');
@@ -388,8 +462,8 @@ export class MinecraftViewCaptureManager {
       timings.pngMs = performance.now() - pngStarted;
       if (png.length === 0 || png.length > MAX_PNG_BYTES) throw new VisualCaptureError('renderer', 'viewer 截图大小异常');
       if (!captureLane) await this.closePage(origin, session);
-      return { png, mode, fov, width, height, capturedAt: overview?.capturedAt ?? new Date().toISOString(), viewerVersion: health.version,
-        includesHud: options.includeHud === true, ...(overview ? { overview } : {}), timings };
+      return { png, mode, fov, width, height, capturedAt: submap?.capturedAt ?? overview?.capturedAt ?? new Date().toISOString(), viewerVersion: health.version,
+        includesHud: options.includeHud === true, ...(overview ? { overview } : {}), ...(submap ? { submap } : {}), timings };
     } catch (error) {
       await close();
       if (this.generation !== generation) throw new VisualCaptureError('cancelled', 'viewer 截图已取消', { cause: error });

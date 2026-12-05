@@ -34,19 +34,29 @@ export interface JourneyOpportunity {
 const finite=(p:readonly number[])=>p.length===3&&p.every(Number.isFinite);
 export class JourneyObserver {
   private route:{key:string;long:boolean;startedAt:number;noticeAt:number;noticePosition:[number,number,number];waterSince:number|null;waterNoticeAt:number|null}|null=null;
+  /** 跨短途 goto 航段累计连续入水时长，防止 10-30 格碎片水步不断重置 route.waterSince。 */
+  private continuousWater:{scope:string;generation:string;dimension:string;since:number;noticeAt:number|null}|null=null;
   private readonly seen=new Map<string,number>();
   private lastAt=-Infinity;
   private serial=0;
   private latest:JourneyOpportunity|null=null;
-  constructor(private readonly options:{minTripBlocks?:number;minIntervalMs?:number;progressIntervalMs?:number}={}){}
+  constructor(private readonly options:{minTripBlocks?:number;minIntervalMs?:number;progressIntervalMs?:number;sustainedWaterMs?:number;sustainedWaterCooldownMs?:number}={}){}
   observe(sample:JourneySample):JourneyOpportunity|null {
     const {intent,position,dimension,atMs}=sample;
+    const inWater=(sample.bodyWater??sample.surfaceWater)===true;
+    if(inWater&&Number.isFinite(atMs)){
+      if(!this.continuousWater||this.continuousWater.scope!==sample.scope||this.continuousWater.generation!==sample.generation||this.continuousWater.dimension!==dimension){
+        this.continuousWater={scope:sample.scope,generation:sample.generation,dimension,since:atMs,noticeAt:null};
+      }
+    } else {
+      this.continuousWater=null;
+    }
     if(!intent||!finite(position)||!Number.isFinite(atMs)||intent.dimension!==dimension
       ||![2,3].includes(intent.destination.length)||!intent.destination.every(Number.isFinite)){this.route=null;this.latest=null;return null;}
     const at=intent.destination,dx=at[0]!-position[0],dz=at.at(-1)!-position[2],remaining=Math.hypot(dx,dz);
     const key=JSON.stringify([sample.scope,sample.generation,dimension,intent.taskId,intent.stepIndex,at]);
     if(this.route?.key!==key){this.route={key,long:remaining>=(this.options.minTripBlocks??48),startedAt:atMs,noticeAt:atMs,noticePosition:[...position],waterSince:null,waterNoticeAt:null};this.latest=null;}
-    if(sample.bodyWater??sample.surfaceWater){this.route.waterSince??=atMs;}
+    if(inWater){this.route.waterSince??=atMs;}
     else {this.route.waterSince=null;this.route.waterNoticeAt=null;}
     if(!sample.safeToConsider||atMs-this.lastAt<(this.options.minIntervalMs??20_000))return null;
     for(const [key,time] of this.seen)if(atMs-time>600_000)this.seen.delete(key);
@@ -55,13 +65,20 @@ export class JourneyObserver {
     const noveltyKey=(c:JourneyCue)=>JSON.stringify([sample.scope,dimension,c.kind,
       // Different villagers/sign boards in the same small area form one encounter, not a wake-up each.
       Math.floor(c.position[0]/32),Math.floor(c.position[2]/32),c.kind==='npc'?c.label:c.key]);
-    const water=sample.surfaceWater===true&&remaining>=40&&this.route.waterSince!==null&&atMs-this.route.waterSince>=10_000
+    const longWater=sample.surfaceWater===true&&remaining>=40&&this.route.waterSince!==null&&atMs-this.route.waterSince>=10_000
       &&(this.route.waterNoticeAt===null||atMs-this.route.waterNoticeAt>=120_000);
+    const sustainedWater=sample.surfaceWater===true&&this.continuousWater!==null
+      &&atMs-this.continuousWater.since>=(this.options.sustainedWaterMs??20_000)
+      &&(this.continuousWater.noticeAt===null||atMs-this.continuousWater.noticeAt>=(this.options.sustainedWaterCooldownMs??90_000));
+    const water=longWater||sustainedWater;
     const fresh=!water&&this.route.long?cues.filter(c=>!this.seen.has(noveltyKey(c))).slice(0,3):[];
     const elapsedMs=atMs-this.route.startedAt,netProgressBlocks=Math.hypot(position[0]-this.route.noticePosition[0],position[2]-this.route.noticePosition[2]);
     const progress=!fresh.length&&atMs-this.route.noticeAt>=(this.options.progressIntervalMs??60_000)&&netProgressBlocks>=16;
     if(!water&&!fresh.length&&!progress)return null;
-    if(water)this.route.waterNoticeAt=atMs;
+    if(water){
+      this.route.waterNoticeAt=atMs;
+      if(this.continuousWater)this.continuousWater.noticeAt=atMs;
+    }
     for(const c of fresh)this.seen.set(noveltyKey(c),atMs);
     while(this.seen.size>128)this.seen.delete(this.seen.keys().next().value!);
     this.lastAt=atMs;
@@ -82,8 +99,10 @@ export function journeyOpportunityText(value:JourneyOpportunity,options:{guidanc
   if(value.reason==='water')return `[水路交通复核 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
     +`原任务#${value.journey.taskId}仍在前往 [${value.journey.destination.join(',')}]，约余${value.remainingBlocks}格；身体持续经过水域，此刻在水面，未乘坐载具。`
     +'这是局部接触水的实测，不证明整段海域可通航。goto 正在游泳，不会自动造船或驾驶。'
-    +(options.guidance===false?'':'现在可在原执行任务内重新比较交通方式：mc_options {"intent":"water"} 读取现有船、材料和工具；mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。'
-      +'无船时先核对配方、材料或存放处；也可明确选择继续游泳/绕陆。选择乘船是替换行进方式，保留原目的地，不能把放船排到整条长途 goto 结束之后。身体转交用明确的 queue:"now"，先核对当前状态与被替换的队列；普通短暂进食可用 afterCheckpoint。');
+    +(options.guidance===false?'':(value.remainingBlocks<40
+      ?'短段水路先核对实际进度与近岸落脚点，可用二维 goto [x, z] 稳步上岸。若前方仍是大片可通航水域，用 mc_options {"intent":"water"} 核对船与材料，再决定是否换船。'
+      :'现在可在原执行任务内重新比较交通方式：若包里已有船（如 birch_boat/oak_boat），直接用 queue:"now" 调 use 放到身旁 2 格开阔水面并用 ride 划船比持续游泳快得多；也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。'
+        +'无船时先核对配方、材料或存放处；也可明确选择继续游泳/绕陆。选择乘船是替换行进方式，保留原目的地，不能把放船排到整条长途 goto 结束之后。身体转交用明确的 queue:"now"，先核对当前状态与被替换的队列；普通短暂进食可用 afterCheckpoint。'));
   if(value.reason==='progress')return `[旅途进度 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
     +`原任务#${value.journey.taskId}仍在执行。已观察这段任务约${Math.floor((value.elapsedMs??0)/1000)}秒，`
     +`自上次提示位置净移约${value.netProgressBlocks??0}格，当前位置 [${value.position.map(n=>Math.round(n*10)/10).join(',')}]，采样时约余${value.remainingBlocks}格。未宣称到达。`
