@@ -1,5 +1,7 @@
+import { dryLanding, goals, gotoGoalOnce, walkOnlyPath } from './travel.ts';
 import type { Bot } from 'mineflayer';
-import { canSeeEntity } from './terrain.ts';
+import { Vec3 } from 'vec3';
+import { canSeeEntity, WATER_BLOCKS } from './terrain.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
 import { boatContinuation, isAnyBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
 
@@ -16,6 +18,63 @@ export function localBoatHint(bot: Bot, previous?: { id?: number }): string {
   return seen ? boatContinuation(seen.name!, seen.id, false) : '';
 }
 
+function boatEyeReachDistance(bot: Bot, boat: { position: Vec3; width?: number; height?: number }, pos = bot.entity.position): number {
+  const maybeEye = (bot.entity as { eyeHeight?: number }).eyeHeight;
+  const eyeHeight = typeof maybeEye === 'number' ? maybeEye : 1.62;
+  const eyeY = pos.y + eyeHeight;
+  const hw = ((typeof boat.width === 'number' && boat.width > 0) ? boat.width : 1.375) / 2;
+  const h = (typeof boat.height === 'number' && boat.height > 0) ? boat.height : 0.5625;
+  const cx = Math.max(boat.position.x - hw, Math.min(pos.x, boat.position.x + hw));
+  const cy = Math.max(boat.position.y, Math.min(eyeY, boat.position.y + h));
+  const cz = Math.max(boat.position.z - hw, Math.min(pos.z, boat.position.z + hw));
+  return Math.hypot(pos.x - cx, eyeY - cy, pos.z - cz);
+}
+
+function isBoatWithinRecoverReach(bot: Bot, boat: { position: Vec3; width?: number; height?: number }): boolean {
+  return boatEyeReachDistance(bot, boat) <= 3
+    && boat.position.distanceTo(bot.entity.position) <= 4.5;
+}
+
+async function walkToRecoverShoreSpot(
+  bot: Bot,
+  boat: NonNullable<Bot['entities'][number]>,
+  ctx: SkillContext,
+): Promise<void> {
+  const movement = bot.pathfinder?.movements;
+  if (!movement || typeof bot.blockAt !== 'function' || !Array.isArray(movement.exclusionAreasStep) || typeof bot.pathfinder.goto !== 'function') return;
+  const base = boat.position.floored();
+  const candidates: Array<{ cell: Vec3; botDist: number }> = [];
+  for (let dx = -3; dx <= 3; dx++) {
+    for (let dz = -3; dz <= 3; dz++) {
+      for (let dy = -1; dy <= 2; dy++) {
+        const cx = base.x + dx;
+        const cy = base.y + dy;
+        const cz = base.z + dz;
+        const boatDist = Math.hypot(cx + 0.5 - boat.position.x, cz + 0.5 - boat.position.z);
+        if (boatDist < 1.1 || boatEyeReachDistance(bot, boat, new Vec3(cx + .5, cy, cz + .5)) > 2.85) continue;
+        const cell = new Vec3(cx, cy, cz);
+        const botDist = Math.hypot(cx + 0.5 - bot.entity.position.x, cy - bot.entity.position.y, cz + 0.5 - bot.entity.position.z);
+        if (botDist > 7.5 || cell.equals(bot.entity.position.floored()) || !dryLanding(bot, cell)) continue;
+        candidates.push({ cell, botDist });
+      }
+    }
+  }
+  if (!candidates.length) return;
+  const spot = candidates.sort((a, b) => a.botDist - b.botDist)[0].cell;
+  // One bounded approach. Never retry a cancelled or cross-world walk.
+  const dryOnly = (block: { name?: string; isWaterlogged?: boolean }) =>
+    block.isWaterlogged || WATER_BLOCKS.has(block.name ?? '') ? 100 : 0;
+  const release = walkOnlyPath(bot);
+  movement.exclusionAreasStep.push(dryOnly);
+  try {
+    await gotoGoalOnce(bot, new goals.GoalBlock(spot.x, spot.y, spot.z), ctx, 6_000);
+  } finally {
+    const index = movement.exclusionAreasStep.indexOf(dryOnly);
+    if (index >= 0) movement.exclusionAreasStep.splice(index, 1);
+    release();
+  }
+}
+
 /** Explicit empty-boat recovery, never the combat target selector or an auto-dismount. */
 export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext): Promise<string> {
   const mounted = () => (bot as Bot & { vehicle?: unknown }).vehicle;
@@ -25,7 +84,7 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
   const counts = () => bot.inventory.items().filter(i => /_boat$|_raft$/.test(i.name) && !i.name.includes('chest'))
     .reduce((sum, i) => sum + i.count, 0);
   const before = counts(); let hits = 0;
-  const requireEmptyGroundedBoat = () => {
+  const requireEmptyGroundedBoat = (allowApproach = false) => {
     const reasons: string[] = [];
     if (mounted()) reasons.push('自己当前仍乘坐载具');
     if (bot.entity.onGround !== true) reasons.push('自己尚未确认着地');
@@ -36,10 +95,18 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
     if (reasons.length) throw new SkillBlocked(`回收前提未满足：${reasons.join('；')}。已停止，未攻击；未报告的条件不是失败原因，不推测乘客身份。`);
     const distance = boat.position.distanceTo(bot.entity.position);
     if (!Number.isFinite(distance) || distance > 8 || !canSeeEntity(bot, boat))
-      throw new SkillBlocked('未确认近处可见原船 #' + entityId + '，未追船。先从岸边重新观察，勿替换船号或声称已回收。');
-    if (distance > 3)
-      throw new SkillBlocked('可见原船 #' + entityId + '，距离约 ' + distance.toFixed(2) + ' 格，超过回收范围。沿岸找距船不超过 3 格的干燥落脚点，站稳再用原船号回收；没有安全落点就记泊位。未自动追船。');
+      throw new SkillBlocked('未确认近处可见原船 #' + entityId + '，未继续追船。先从岸边重新观察，勿替换船号或声称已回收。');
+    if (!allowApproach && !isBoatWithinRecoverReach(bot, boat))
+      throw new SkillBlocked('可见原船 #' + entityId + ' 位于 (' + boat.position.floored().toArray().join(', ') + ')，距离约 ' + distance.toFixed(2) + ' 格，超过回收范围。沿岸找距船不超过 3 格的干燥落脚点，站稳再用原船号回收；没有安全落点就记泊位。未继续追船。');
   };
+  checkAbort(ctx);
+  requireEmptyGroundedBoat(true);
+  if (!isBoatWithinRecoverReach(bot, boat) && boat.position.distanceTo(bot.entity.position) <= 7.5) {
+    await walkToRecoverShoreSpot(bot, boat, ctx);
+    checkAbort(ctx);
+    if (bot.entities[entityId] !== boat || !boat.isValid) throw new SkillBlocked('接近时已失去原船，未确认回收；重新观察，不替换目标。');
+  }
+  const lastBoatPos = boat.position.clone();
   for (; hits < 8; hits++) {
     checkAbort(ctx);
     if (bot.entities[entityId] !== boat || !boat.isValid) break;
@@ -52,8 +119,18 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
   }
   checkAbort(ctx);
   if (bot.entities[entityId] === boat && boat.isValid) throw new SkillBlocked(`空船仍在（尝试${hits}次），服务端未确认破坏；没有无限攻击`, [], 'server');
-  await sleep(250); checkAbort(ctx);
+  const deadline = Date.now() + 500;
+  while (counts() <= before && Date.now() < deadline) {
+    await sleep(100);
+    checkAbort(ctx);
+  }
   const gained = counts() - before;
+  const nearbyDrop = gained > 0 ? null : Object.values(bot.entities ?? {}).find(e =>
+    e && e.isValid !== false && e.name === 'item'
+    && e.position && e.position.distanceTo(lastBoatPos) <= 6 && canSeeEntity(bot, e));
+  const dropHint = nearbyDrop
+    ? `附近有未核实种类的掉落物见于 (${Math.floor(nearbyDrop.position.x)}, ${Math.floor(nearbyDrop.position.y)}, ${Math.floor(nearbyDrop.position.z)})，先核对物品再用 pickup 收取；`
+    : '先观察掉落物，再用 pickup 点名原船物品，';
   return `点名空船 entityId=${entityId} 已从当前实体列表消失；随身普通船净变化 ${gained >= 0 ? '+' : ''}${gained}。`
-    + (gained > 0 ? '观察到船物品增加，按具体物品回读核验。' : '尚未确认收进背包；先观察掉落物，再用 pickup 点名原船物品，不能把消失当作已回收。');
+    + (gained > 0 ? '观察到船物品增加，按具体物品回读核验。' : `尚未确认收进背包；${dropHint}不能把消失当作已回收。`);
 }

@@ -899,6 +899,79 @@ async function recenterBeforePath(bot: Bot, ctx: SkillContext): Promise<void> {
     data: { from: { x: before.x, z: before.z }, to: { x: bot.entity.position.x, z: bot.entity.position.z } } });
 }
 
+const UNSAFE_LANDING = new Set([
+  'lava', 'flowing_lava', 'fire', 'soul_fire', 'cactus',
+  'powder_snow', 'cobweb', 'pointed_dripstone', 'magma_block', 'campfire', 'soul_campfire', 'sweet_berry_bush', 'wither_rose',
+]);
+
+export function dryLanding(bot: Bot, feet: Vec3, extraHeadroom = false): boolean {
+  for (let dy = -1; dy <= (extraHeadroom ? 2 : 1); dy++) {
+    const b = bot.blockAt(feet.offset(0, dy, 0));
+    if (!b || b.boundingBox !== (dy < 0 ? 'block' : 'empty') || b.isWaterlogged
+      || WATER_BLOCKS.has(b.name) || UNSAFE_LANDING.has(b.name)) return false;
+    if (dy < 0 && b.shapes && !b.shapes.some(([x, , z, maxX, maxY, maxZ]) =>
+      x <= .2 && z <= .2 && maxX >= .8 && maxY === 1 && maxZ >= .8)) return false;
+  }
+  return true;
+}
+
+/** 站在箱子/台阶等非整高实心方块上触发规划停滞时，尝试水平走下到相邻实心地面以解除起点高度 +1 死锁。 */
+export async function stepOffPartialBlock(bot: Bot, ctx: SkillContext): Promise<number> {
+  if (typeof bot.blockAt !== 'function' || typeof bot.lookAt !== 'function'
+    || typeof bot.setControlState !== 'function') return 0;
+  if (bot.entity?.onGround !== true || bot.vehicle || bot.getControlState?.('forward')) return 0;
+  const p = bot.entity.position;
+  const dy = p.y - Math.floor(p.y);
+  if (!(dy > 0.05 && dy < 0.98)) return 0;
+  const bx = Math.floor(p.x), by = Math.floor(p.y), bz = Math.floor(p.z);
+  const current = bot.blockAt(new Vec3(bx, by, bz));
+  if (!current || current.boundingBox !== 'block') return 0;
+
+  let chosen: Vec3 | null = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const nx = bx + dx, nz = bz + dz;
+    for (const floorY of [by, by - 1]) {
+      if (floorY + 1 - p.y > .6 || !dryLanding(bot, new Vec3(nx, floorY + 1, nz), floorY === by - 1)) continue;
+      chosen = new Vec3(nx, floorY + 1, nz);
+      break;
+    }
+    if (chosen) break;
+  }
+  if (!chosen) return 0;
+
+  const before = p.clone();
+  checkAbort(ctx);
+  assertMovementAllowed(bot, chosen);
+  await bot.lookAt(new Vec3(chosen.x + 0.5, p.y + 1.5, chosen.z + 0.5));
+  checkAbort(ctx);
+  if (!bot.entity.onGround || bot.entity.position.distanceTo(before) > .2 || !dryLanding(bot, chosen, chosen.y === by)) return 0;
+  try {
+    bot.setControlState('forward', true);
+    const until = Date.now() + 700;
+    while (Date.now() < until) {
+      checkAbort(ctx);
+      const cur = bot.entity.position;
+      if (!dryLanding(bot, chosen, chosen.y === by) || Math.hypot(cur.x - before.x, cur.z - before.z) >= 1.45
+        || (Math.floor(cur.x) === chosen.x && Math.floor(cur.z) === chosen.z)) break;
+      await sleep(50);
+    }
+  } finally {
+    bot.setControlState('forward', false);
+  }
+  await sleep(150);
+  checkAbort(ctx);
+  const after = bot.entity.position;
+  const moved = Math.hypot(after.x - before.x, after.z - before.z);
+  if (moved >= UNWEDGE_MOVED) {
+    ctx.diag?.write({
+      lane: 'path', event: 'step-off-partial-block', taskId: ctx.taskId,
+      msg: `从非整高方块(${zhName(current.name)})移下平地,挪了 ${moved.toFixed(2)} 格`,
+      data: { block: current.name, moved: Number(moved.toFixed(3)), target: [chosen.x, chosen.y, chosen.z] },
+    });
+  }
+  return moved;
+}
+
 /**
  * 寻路一段。钉在原地跳闸时先解卡:解卡挪动了就再来一遍,一动没动就直接受阻。
  *
@@ -919,6 +992,10 @@ export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, 
     } catch (err) {
       if (err instanceof PathSupportBlocked && err.support.backedOff
         && await tryWalkingAfterSupportMiss(bot, goal, ctx)) return;
+      if (err instanceof SkillBlocked && err.code === 'pathfinder-planning-stalled' && attempt === 0) {
+        const stepped = await stepOffPartialBlock(bot, ctx);
+        if (stepped >= UNWEDGE_MOVED) continue;
+      }
       if (!(err instanceof Wedged)) throw err;
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
       unwedged = await unwedgeBody(bot, ctx);
@@ -1396,9 +1473,14 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
     boatNote = `；脚边贴近陆地${zhEntity(name)}的碰撞范围(entityId=${boat.id} 在 ${where})，建议绕开或挪离通道`;
     if (canRecover) boatNote += `；站稳后可点名回收空船 {"skill":"ride","target":"boat","entityId":${boat.id},"recover":true}`;
   }
+  const perchedPartial = s.activity === 'planning' && position
+    && (position.y - Math.floor(position.y)) > 0.05 && (position.y - Math.floor(position.y)) < 0.98
+    && bot.blockAt?.(position.floored())?.boundingBox === 'block'
+    ? '；当前站在半高/容器方块上，先移到旁边平地或改用二维 [x, z] 寻路'
+    : '';
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
-    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${boatNote}`,
+    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${perchedPartial}${boatNote}`,
     [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled'
       : s.wedged ? 'control-no-progress' : undefined,
   );
