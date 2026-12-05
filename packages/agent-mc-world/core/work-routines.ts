@@ -12,6 +12,7 @@ export const WORK_ROUTINE_SCHEMA = {
   properties: {
     op: { type: 'string', enum: ['list', 'read', 'run'] },
     id: { type: 'string' },
+    params: { type: 'object', additionalProperties: true, description: '仅 run 可将顶层 params 放在此处，二选一。用 {routine:{op:"read",id}} 查参数。' },
     category: { type: 'string', enum: [...ROUTINE_CATEGORIES], description: '仅 op:"list" 可按场景分类筛选，减少返回目录长度。' },
   }, required: ['op'],
 };

@@ -1,3 +1,4 @@
+import { Ajv } from 'ajv';
 import { describe, expect, it } from 'vitest';
 import { MethodRunner, METHOD_LIMITS, type MethodRun } from '../core/method-runner.ts';
 import { listWorkRoutines, prepareWorkRoutine, readWorkRoutine } from '../core/work-routines.ts';
@@ -175,6 +176,30 @@ describe('reviewed Mineflayer work routines', () => {
       const read=await tool.handler({routine:{op:'read',id:'boat_trip'}},{role:'main',log:r.host.log});
       expect(String(read)).toContain('boat_trip');expect(r.runner.read()).toEqual([]);
     }finally{r.close();}
+  });
+
+  it('accepts the nested run payload through the declared schema without starting a second body path', async () => {
+    const r = methodHarness();
+    try {
+      const tool = r.world.tools().find(t => t.name === 'mc_script')!;
+      const call = (args:Record<string,unknown>) => tool.handler(args,{role:'main',log:r.host.log});
+      const params = {dimension, item:'oak_boat', placeAt:[-757,62,423], waypoints:[[-750,63,428]], queue:'now'};
+      const routine = {op:'run',id:'boat_trip',params};
+      const input = {routine,validate:true};
+      const validate = new Ajv({strict:false}).compile(tool.parameters);
+      expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+      expect(await call(input)).toMatchObject({execution:{terminal:false,goalCompleted:false}});
+      expect(await methodEnded(r,r.runner.read().at(-1)!.id)).toMatchObject({status:'validated',trace:[]});
+      expect(input.routine.params).toEqual(params);
+      expect(await call({...input,params})).toMatchObject({failed:true,text:expect.stringContaining('只能传一处')});
+      for (const invalid of [
+        {routine:{op:'read',id:'boat_trip',params}},
+        {routine:{op:'list',params}},
+        {routine:{...routine,params:{...params,extra:true}},validate:true},
+        {routine:{...routine,params:null},validate:true},
+      ]) expect(await call(invalid)).toMatchObject({failed:true});
+      expect(r.runner.read()).toHaveLength(1);
+    } finally {r.close();}
   });
 
   it('runs through the actual tool and preserves cancellation while queued work has not executed', async () => {
