@@ -7,6 +7,7 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { createRequire } from 'node:module';
+import { repairWaterWaypoints } from './water-navigation.ts';
 import { approveNavigationDrop, clearNavigationDrop, estimateFallDamage, finishNavigationDrop, isClimbableNavigationBlock, navigationFallBudget, verifiedDryLanding } from './navigation-fall.ts';
 
 const physicsRequire = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
@@ -177,6 +178,10 @@ export function installDoorWaypointRepair(bot: Bot): void {
     clearNavigationDrop(bot);
     if (!result.path) return;
     path = result.path;
+    // Pathfinder 2.4.5 resumes partial searches inside its movement tick. That
+    // bypasses getPathFromTo and can lower aquatic plant cells a second time.
+    // Restore the planned cell before ground checks and movement consume it.
+    repairWaterWaypoints(bot, result.path);
     repairDoorWaypoints(bot, result.path);
     const issue = checkGroundPath(bot, result.path);
     if (issue) {
