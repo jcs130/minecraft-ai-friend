@@ -115,6 +115,10 @@ export interface WorldHost {
 /** Factual body activity for optional local presentation subscribers. */
 export interface BodyPerformanceReading {
   mode: 'idle' | 'travel' | 'busy';
+  /** Quiet mounted sample, still busy for presentation. Confirm the same hull stays
+   * in place across samples before prompting. Neither ownership nor steering is implied. */
+  parkedBoatId?: number;
+  parkedBoatPosition?: { x: number; y: number; z: number };
   observedAt: number;
   activityId: string;
   scopeId: string;

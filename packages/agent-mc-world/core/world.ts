@@ -1816,13 +1816,14 @@ export class MinecraftWorld implements World {
     const world = readWorldIdentity(bot);
     const velocity = bot?.entity?.velocity;
     const fleeFloor = this.resolveFleeHealth();
-    const riding = (bot as (Bot & { vehicle?: unknown }) | undefined)?.vehicle != null;
+    const vehicle = (bot as (Bot & { vehicle?: Bot['entity'] | null }) | undefined)?.vehicle;
+    const riding = vehicle != null;
     const swimmingOnTask = !riding && !!queue?.running && !!bot && typeof bot.blockAt === 'function' && bodyInWater(bot);
     const performanceActivity = queue && world.key && velocity ? readBodyPerformance({
       now: observedAt, scope: [this.connectionGeneration, world.key, normalizeDimension(snap.dimension)],
       horizontalVelocity: Math.hypot(velocity.x, velocity.z),
       navigating: bot?.pathfinder?.isMoving?.() === true,
-      riding,
+      riding, vehicle,
       needsAttention: this.bodyInhibitReason != null || !!bot?.currentWindow || !!bot?.inventory?.selectedItem
         || !!queue.hold || !!this.combat?.active || !!this.reflexes?.environmentOwnerKind
         || swimmingOnTask
@@ -1832,7 +1833,8 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
-    const idleWork = performanceActivity?.mode === 'idle' ? this.idleWorkFacts(snap, goals, observedAt) : undefined;
+    const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined
+      ? this.idleWorkFacts(snap, goals, observedAt) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension

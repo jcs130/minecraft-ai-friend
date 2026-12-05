@@ -1,3 +1,4 @@
+import { isAnyBoatEntityName } from './boat-entities.ts';
 import { createHash } from 'node:crypto';
 import type { BodyPerformanceReading } from '../src/contracts/host.ts';
 
@@ -9,6 +10,8 @@ export function readBodyPerformance(input: {
   horizontalVelocity: number;
   navigating: boolean;
   riding: boolean;
+  vehicle?: { id: number; name?: string; isValid?: boolean;
+    position: { x: number; y: number; z: number } } | null;
   needsAttention: boolean;
   running?: { id: number; skill?: string } | null;
   waiting: number;
@@ -23,5 +26,18 @@ export function readBodyPerformance(input: {
     }
   }
   const scopeId = createHash('sha256').update(JSON.stringify(input.scope)).digest('hex').slice(0, 24);
-  return { mode, observedAt: input.now, scopeId, activityId: `${scopeId}:${input.running?.id ?? mode}` };
+  const reading: BodyPerformanceReading = { mode, observedAt: input.now, scopeId, activityId: `${scopeId}:${input.running?.id ?? mode}` };
+  // A passenger's velocity may remain stale after mounting. Hosts measure hull
+  // displacement over the entire quiet window. Never turn this into idle animation.
+  const hull = input.vehicle;
+  if (input.riding && !input.needsAttention && !input.running && !input.waiting && !input.navigating
+    && Number.isFinite(input.horizontalVelocity) && hull?.position && hull.isValid !== false
+    && isAnyBoatEntityName(hull.name) && Number.isSafeInteger(hull.id) && hull.id >= 0) {
+    const { x, y, z } = hull.position;
+    if ([x, y, z].every(Number.isFinite)) {
+      reading.parkedBoatId = hull.id;
+      reading.parkedBoatPosition = { x, y, z };
+    }
+  }
+  return reading;
 }
