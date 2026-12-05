@@ -3,7 +3,9 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { rideDrive, useBoat, skillRide } from '../core/skills-interact.ts';
-import { recoverBoat } from '../core/boat-recovery.ts';
+import { noSuchItem } from '../core/inventory.ts';
+import { skillPickup } from '../core/skills-container.ts';
+import { localBoatHint, recoverBoat } from '../core/boat-recovery.ts';
 import { methodHarness } from './method-harness.ts';
 import {createRequire} from 'node:module';
 import pathfinder from 'mineflayer-pathfinder';
@@ -113,7 +115,14 @@ it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, drivin
     const moved = writes.filter(packet => packet.name === 'vehicle_move');
     expect(moved.at(-1)?.params.x).toBeGreaterThan(6);
     if (version === '1.21.11') expect(writes.find(packet => packet.name === 'look')?.params.flags).toMatchObject({ onGround: false });
-    await settle('dismount', skillRide(bot, { skill: 'ride', off: true }, ctx));
+    expect(noSuchItem(bot, 'spruce_boat').message).toContain('正在乘船 #9');
+    item.count = 1;
+    const duplicate = vi.fn(async () => {});
+    await expect(useBoat(bot, null, item.name, '云杉木船', duplicate, ctx)).rejects.toThrow('明确给 at');
+    expect(duplicate).not.toHaveBeenCalled();
+    item.count = 0;
+    const dismounted = await settle('dismount', skillRide(bot, { skill: 'ride', off: true }, ctx));
+    expect(dismounted).toContain('下船不等于回收');
     expect(bot.vehicle).toBeFalsy();
     if (version === '1.21.11') {
       expect(writes.filter(packet => packet.name === 'player_input').map(packet => [packet.params.inputs.shift, packet.params.inputs.jump]))
@@ -121,6 +130,18 @@ it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, drivin
     }
     bot.entity.position.set(bot.entities[boatId].position.x - 1, 64, .5);
     bot.entity.onGround = true;
+    const hull = bot.entities[boatId]!;
+    expect(localBoatHint(bot, hull)).toContain('"entityId":9');
+    expect(localBoatHint(bot, hull)).toContain('"recover":true');
+    expect(localBoatHint(bot, {id:9})).toBe(''); // reused ID cannot authorize a different hull
+    const ray = bot.world.raycast;
+    Object.assign(bot.world, {raycast: () => ({name:'stone'})});
+    expect(localBoatHint(bot)).toBe('');
+    Object.assign(bot.world, {raycast:ray});
+    const pickup = skillPickup(bot,ctx).catch((e: Error)=>e.message);
+    expect(await settle('pickup without a dropped item', pickup)).toContain('整船 #9 不能用 pickup');
+    expect(bot.entities[boatId]).toBe(hull);
+    expect(item.count).toBe(0);
     const recovered = await settle('recovery', recoverBoat(bot, boatId, ctx));
     expect(recovered).toContain('1');
     expect(bot.entities[boatId]).toBeUndefined();

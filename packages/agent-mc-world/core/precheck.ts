@@ -9,6 +9,7 @@
  *
  * 不 equip、place、寻路或发包；goto 的路线试算成本较高，只由 dryRun 显式调用。
  */
+import { isAnyBoatEntityName } from './boat-entities.ts';
 import type { Bot } from 'mineflayer';
 import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 import type { SkillCall } from './skills.ts';
@@ -365,7 +366,7 @@ function precheckUseItemAt(
     };
   }
   const note = precheckHasItem(bot, item, '用', 'use.noStock', undefined, true);
-  if (note) note.text += ';item 指背包里拿在手上使用的物品，不是世界里的点击对象。点击已有方块用现场确认的 at，不填同名 item；缺货不代表附近没有该方块';
+  if (note && !isAnyBoatEntityName(item.replace(/^minecraft:/, ''))) note.text += ';item 指背包里拿在手上使用的物品，不是世界里的点击对象。点击已有方块用现场确认的 at，不填同名 item；缺货不代表附近没有该方块';
   return note;
 }
 

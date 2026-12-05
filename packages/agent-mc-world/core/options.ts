@@ -1,5 +1,6 @@
 import type { ToolDef } from './support/host-contract.ts';
 import type { WorldSnapshot } from './terrain.ts';
+import { boatContinuation } from './boat-entities.ts';
 import { WATER_BLOCKS } from './fluid-blocks.ts';
 import { summarizeExplorationFrontier, type ExplorationPulse } from './exploration-pulse.ts';
 import { RISKY_FOODS, type FoodValue } from './nutrition.ts';
@@ -241,14 +242,19 @@ export function relevantMinecraftOptionIntents(s: MinecraftOptionsSnapshot): Min
 }
 /** Focused discovery for the body owner, even when the assigned task only asked for other facts. */
 export function renderMinecraftTravelOptions(s: MinecraftOptionsSnapshot): string | null {
-  if (!s.context.inWater && !s.context.travelling && !boatItem(s.context.currentVehicle?.name ?? '')) return null;
-  const boat = s.options.find(option => option.id === 'core.boat' && option.support === 'supported');
-  if (!boat) return null;
-  const current = s.context.inWater ? '当前位置触水' : '正在赶路';
-  return `[水路候选] ${current}。随身船 ${s.context.carriedBoats ?? '未知'}；${renderBoatPresence(s.context)}；${renderBoatSupplies(s.context.boatSupplies, 3)}。`
-    + '随身无船≠已放船不存在；按现场比较已有船、造船、游泳或绕陆，核对通航及岸点。'
-    + 'mc_options {"intent":"water"} 查入口；goto 只步行/游泳，不自动驾驶。'
-    + '可用 mc_choose category:route 比较乘船与其他实际候选；mc_script routine:{op:"read",id:"boat_trip"} 有放船、驾驶、上岸及回收脚本。';
+  const c = s.context;
+  const riding = boatItem(c.currentVehicle?.name ?? '') ? c.currentVehicle : null;
+  const seen = c.nearbyBoats?.[0];
+  if (!c.inWater && !riding && !seen) return null;
+  if (!s.options.some(option => option.id === 'core.boat' && option.support === 'supported')) return null;
+  const current = c.inWater ? '当前位置触水' : riding ? '乘船中' : '附近有船';
+  const hull = riding ?? seen;
+  const next = hull?.name && Number.isSafeInteger(hull.entityId) ? boatContinuation(hull.name, hull.entityId!, !!riding)
+    : c.carriedBoats ? '长段通航水面优先用随身船，放船后按回执实体号乘坐。'
+    : '长段通航水面先找可用船，缺船查当前配方与木料。短涉水、窄流可游或绕陆。';
+  return `[水路候选] ${current}。随身船 ${c.carriedBoats ?? '未知'}；${renderBoatPresence(c)}。${next}`
+    + (hull || c.carriedBoats ? '' : renderBoatSupplies(c.boatSupplies, 3) + '。')
+    + 'goto 只步行/游泳。mc_options {"intent":"water"} 查入口；mc_script 的 boat_trip 可分段驾驶与回收。';
 }
 /** Focused discovery for visible/carried mount and minecart clues; zero cost when absent. */
 export function renderMinecraftMountOptions(s: MinecraftOptionsSnapshot): string | null {
