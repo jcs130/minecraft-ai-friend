@@ -429,6 +429,12 @@ final class TradeDirectory implements Listener {
             return "交易板 /mycli trade " + sub + " 是按物品名只读查报价，不能直接购买或填商人ID。查该商人报价请用 /mycli trade info "
                     + id + "，定位用 /mycli trade locate " + id + "，到场右键商人成交；金币商店购买用 /mycli trade shop buy <商品ID>。";
         }
+        if (trimmed.matches("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\\s+.*)?$")) {
+            String id = trimmed.split("\\s+", 2)[0];
+            String shortShopId = "s-" + id.substring(0, 8);
+            return "交易板 /mycli trade " + sub + " 是按物品名只读查报价，不能填商人UUID或直接购买。请改用物品名查询（如 /mycli trade find 面包），"
+                    + "查该商人报价请用 /mycli trade info " + shortShopId + "，到场右键商人或用 numen_trade 成交；金币商店购买用 /mycli trade shop buy <商品ID>。";
+        }
         if (trimmed.matches(".*\\s+[0-9]{1,5}$")) {
             return "交易板 /mycli trade " + sub + " <物品> [页码] 仅为只读查询，不接受购买数量。实际购买请步行到商人旁右键交易，金币商店购买请用 /mycli trade shop buy <商品ID>。";
         }

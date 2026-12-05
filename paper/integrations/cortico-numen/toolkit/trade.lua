@@ -40,7 +40,8 @@ local function find_dest_slot(window, output_item, output_count)
             if s.item == nil or s.item == '' then
                 return s.index
             end
-            if not stackable and s.item == output_item and whole(s.count, 1) and s.count + output_count <= 64 then
+            if not stackable and s.item == output_item and not s.detail
+                and whole(s.count, 1) and (output_count > 1 or s.count > 1) and s.count + output_count <= 64 then
                 stackable = s.index
             end
         end

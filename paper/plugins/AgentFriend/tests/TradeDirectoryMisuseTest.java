@@ -24,6 +24,17 @@ public final class TradeDirectoryMisuseTest {
                 && repeatedNumberHint.contains("/mycli trade shop buy"),
                 "trailing quantity arguments should be rejected with clear usage");
 
+        String uuidHint = TradeDirectory.misuseHint("buy", "0ca8e5d5-7ec0-48d6-94fc-5ec19c72e044");
+        check(uuidHint != null && uuidHint.contains("/mycli trade info s-0ca8e5d5")
+                && uuidHint.contains("numen_trade"),
+                "full UUID passed to trade buy should redirect to item query / info / numen_trade");
+
+        String uuidQtyHint = TradeDirectory.misuseHint("buy", "0ca8e5d5-7ec0-48d6-94fc-5ec19c72e044 1");
+        check(uuidQtyHint != null && uuidQtyHint.contains("/mycli trade info s-0ca8e5d5"),
+                "full UUID + trailing number passed to trade buy should be rejected");
+
+        check(TradeDirectory.misuseHint("buy", "emerald") == null, "English item query allowed");
+
         check(TradeDirectory.misuseHint("buy", "面包") == null, "normal Chinese item query allowed");
         check(TradeDirectory.misuseHint("buy", "minecraft:enchanted_book") == null, "namespaced item query allowed");
         check(TradeDirectory.misuseHint("sell", "小麦") == null, "sell item query allowed");

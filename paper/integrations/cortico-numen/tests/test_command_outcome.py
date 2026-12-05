@@ -92,3 +92,13 @@ class CommandOutcomeTest(unittest.TestCase):
         denied = self.receipt("/mycli trade buy bread 1",
                               'MC_TRADE {"schemaVersion":1,"status":"denied","reason":"usage"}')
         self.assertEqual((denied.status, denied.data["reason"]), ("rejected", "usage"))
+
+        denied_schema = self.receipt("/mycli trade buy 0ca8e5d5-7ec0-48d6-94fc-5ec19c72e044 1",
+                                     'MC_TRADE {"status":"denied","reason":"usage","nextStep":"x","schema":1,"type":"result"}')
+        self.assertEqual((denied_schema.status, denied_schema.terminal, denied_schema.data["reason"]),
+                         ("rejected", True, "usage"))
+
+        empty = self.receipt("/mycli trade buy nonexistent 1",
+                             'MC_TRADE {"total":0,"page":1,"pages":1,"offers":[],"schema":1,"type":"offers"}')
+        self.assertEqual((empty.status, empty.terminal, empty.data["reason"]),
+                         ("completed", True, "trade_empty_query"))

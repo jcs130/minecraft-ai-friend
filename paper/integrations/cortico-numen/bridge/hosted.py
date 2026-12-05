@@ -299,6 +299,7 @@ async def serve(file):
             command_goal(action.args["line"]) if action.verb == "command" else None)
         if goal is not None:
             is_shop_buy = goal[0].startswith("command:trade_shop_buy:")
+            is_trade_board = goal[0].startswith("command:trade_board:")
             if is_shop_buy:
                 broke = attempts.duplicate(SHOP_BROKE_GOAL, 180, rejected_only=True)
                 if broke is not None:
@@ -314,7 +315,12 @@ async def serve(file):
                         "text": "Gold balance was recently 0.0; do not repeat /mycli trade shop buy. Earn gold via quests or /mycli trade recycle list, or use numen_trade with a nearby villager/Shopkeeper using emeralds.",
                         "next_safe_command": "/mycli trade recycle list",
                     }
-            duplicate = attempts.duplicate(*goal, legacy_command=action.args["line"], rejected_only=is_shop_buy)
+            duplicate = attempts.duplicate(
+                *goal,
+                legacy_command=action.args["line"],
+                rejected_only=(is_shop_buy or is_trade_board),
+                reasons=({"trade_empty_query"} if is_trade_board else None),
+            )
             if duplicate is not None:
                 original_id, receipt, reason, retry_after_ms = duplicate
                 original_action = saved_action(original_id)
@@ -339,7 +345,9 @@ async def serve(file):
                 next_cmd = (receipt.data or {}).get("next_safe_command") if receipt and isinstance(receipt.data, dict) else None
                 if goal[0].startswith("command:guild exam start "):
                     next_cmd = "/mycli guild exam status"
-                return {**previous, "reason": "same_rejected_command_cooldown" if is_shop_buy else reason,
+                return {**previous,
+                        "reason": ("same_trade_board_cooldown" if is_trade_board
+                                   else ("same_rejected_command_cooldown" if is_shop_buy else reason)),
                         "dispatch_skipped": True, "retry_allowed": False, "retry_after_ms": retry_after_ms,
                         "next_safe_read": "numen_result",
                         **({"next_safe_command": next_cmd} if next_cmd else {})}

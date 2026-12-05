@@ -109,3 +109,35 @@ class GoalAttemptTest(unittest.TestCase):
         self.assertEqual((broke_dup[0], broke_dup[3]), ("shop_bad", 180_000))
         self.now += 190
         self.assertIsNone(self.guard.duplicate(SHOP_BROKE_GOAL, 180, rejected_only=True))
+
+    def test_trade_board_cooldown_only_blocks_denied_or_empty_queries(self):
+        cmd_ok = "/mycli trade find bread"
+        self.dispatch(cmd_ok, "board_ok")
+        self.journal.settle("test-body", ActionReceipt(
+            request_id="board_ok", verb="command", status="completed", terminal=True,
+            data={"kind": "gameplay_command", "reason": "ok"},
+        ))
+        self.assertIsNone(self.guard.duplicate(
+            *command_goal(cmd_ok), rejected_only=True, reasons={"trade_empty_query"}))
+
+        cmd_empty = "/mycli trade buy 0ca8e5d5-7ec0-48d6-94fc-5ec19c72e044 1"
+        self.dispatch(cmd_empty, "board_denied")
+        self.settle("board_denied", "rejected", terminal=True)
+        self.now += 10
+        dup = self.guard.duplicate(
+            *command_goal(cmd_empty), rejected_only=True, reasons={"trade_empty_query"})
+        self.assertEqual((dup[0], dup[1].status, dup[3]), ("board_denied", "rejected", 50_000))
+
+        cmd_zero = "/mycli trade buy nonexistent 1"
+        self.dispatch(cmd_zero, "board_zero")
+        self.journal.settle("test-body", ActionReceipt(
+            request_id="board_zero", verb="command", status="completed", terminal=True,
+            data={"kind": "gameplay_command", "reason": "trade_empty_query"},
+        ))
+        self.now += 10
+        dup_zero = self.guard.duplicate(
+            *command_goal(cmd_zero), rejected_only=True, reasons={"trade_empty_query"})
+        self.assertEqual((dup_zero[0], dup_zero[3]), ("board_zero", 50_000))
+        self.now += 60
+        self.assertIsNone(self.guard.duplicate(
+            *command_goal(cmd_zero), rejected_only=True, reasons={"trade_empty_query"}))

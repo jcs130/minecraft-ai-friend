@@ -179,7 +179,10 @@ def _records(lines: list[str], tag: str):
             value = json.loads(line[len(tag) + 1:])
         except ValueError:
             continue
-        if isinstance(value, dict) and type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1:
+        if isinstance(value, dict) and (
+            (type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1)
+            or (tag == "MC_TRADE" and type(value.get("schema")) is int and value["schema"] == 1)
+        ):
             yield value
 
 
@@ -250,7 +253,11 @@ def _command_outcomes(words: list[str], lines: list[str]):
     elif words and words[0] == "trade":
         for row in _records(lines, "MC_TRADE"):
             if row.get("status") == "denied":
-                yield "rejected", {"type": "MC_TRADE", "reason": str(row.get("reason") or "trade_denied"), **row}
+                yield "rejected", {"type": "MC_TRADE", "reason": str(row.get("reason") or "trade_denied"),
+                                   "next_safe_command": "/mycli trade find 面包", **row}
+            elif len(words) >= 2 and words[1] in {"buy", "sell", "find"} and row.get("type") == "offers" and row.get("total") == 0:
+                yield "completed", {"type": "MC_TRADE", "reason": "trade_empty_query",
+                                    "next_safe_command": "/mycli trade find 面包", **row}
         for line in lines:
             match = ECONOMY_REJECTION.fullmatch(line)
             if match:

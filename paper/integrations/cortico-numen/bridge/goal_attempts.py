@@ -43,7 +43,7 @@ class GoalAttempts:
                 (action.request_id, self.body_id, action.model_dump_json(), receipt.model_dump_json()),
             )
 
-    def duplicate(self, goal, cooldown, *, legacy_command=None, rejected_only=False):
+    def duplicate(self, goal, cooldown, *, legacy_command=None, rejected_only=False, reasons=None):
         original = self.original(goal)
         if original is None and legacy_command is not None:
             old = self.journal.db.execute(
@@ -60,7 +60,8 @@ class GoalAttempts:
         receipt = self.journal.receipt(self.body_id, request_id)
         if receipt is None or not receipt.terminal or receipt.status == "unknown":
             return None if rejected_only else (request_id, receipt, "same_goal_has_unconfirmed_outcome", None)
-        if rejected_only and receipt.status != "rejected":
+        reason = receipt.data.get("reason") if isinstance(receipt.data, dict) else None
+        if rejected_only and receipt.status != "rejected" and (not reasons or reason not in reasons):
             return None
         if cooldown and started is not None:
             retry_after_ms = round((started + cooldown - self.clock()) * 1000)
@@ -84,6 +85,8 @@ def command_goal(line):
         return "command:" + " ".join(words), 0
     if len(words) >= 4 and words[:3] == ["trade", "shop", "buy"]:
         return "command:trade_shop_buy:" + " ".join(word.casefold() for word in words[3:]), 120
+    if len(words) >= 3 and words[0] == "trade" and words[1] in {"buy", "sell", "find"}:
+        return "command:trade_board:" + " ".join(word.casefold() for word in words[1:]), 60
     # Asynchronous travel completion is delivered separately by the server.
     # Its command only advises checking live state while that event is unlinked.
     if len(words) >= 2 and words[0] == "cast":
