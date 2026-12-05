@@ -153,6 +153,19 @@ export function parameterOutline(name: string, description: string, schema: Reco
   return { description: description + hint, parameters };
 }
 
+/** For hosts that own dispatch and help. Advertise the returned schema only
+ * while retaining exact help. Call validate before any side effect and return
+ * its rejection if present. Undefined projection means keep the original. */
+export function deferToolParameters(tool: ToolSchema, helpName = TOOL_HELP_TOOL.name) {
+  if (!helpName || tool.name === helpName) return;
+  const original = exactParameters(tool.parameters);
+  const outline = parameterOutline(tool.name, tool.description, original, helpName);
+  if (!outline) return;
+  registerOutline(outline.parameters, original);
+  const target = { name: tool.name, parameters: outline.parameters };
+  return { ...outline, validate: (args: unknown) => outlineError(target, args) };
+}
+
 /** Rebuild after a host renames/mounts tools, so advertised names stay callable. */
 export function withToolHelp(tools: readonly ToolDef[], name = TOOL_HELP_TOOL.name, options: ToolHelpOptions = {}): ToolDef[] {
   const result = tools.filter(tool => tool.name !== name);
@@ -161,12 +174,12 @@ export function withToolHelp(tools: readonly ToolDef[], name = TOOL_HELP_TOOL.na
   return result.map(tool => {
     if (tool.name === name) return tool;
     const original = exactParameters(tool.parameters);
-    const outline = deferred.has(tool.name) && parameterOutline(tool.name, tool.description, original, name);
+    const outline = deferred.has(tool.name) && deferToolParameters(tool, name);
     if (outline) {
-      registerOutline(outline.parameters, original);
-      return { ...tool, ...outline, handler: async (args, ctx) => {
+      const { validate, ...advertised } = outline;
+      return { ...tool, ...advertised, handler: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
-        return outlineError({ name: tool.name, parameters: outline.parameters }, args) ?? tool.handler(args, ctx);
+        return validate(args) ?? tool.handler(args, ctx);
       } };
     }
     if (options.parameterDescriptions !== 'on-demand') return tool;

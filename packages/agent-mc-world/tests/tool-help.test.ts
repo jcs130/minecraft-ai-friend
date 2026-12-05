@@ -1,7 +1,7 @@
 import { createServerToolRouter } from '../src/client/server-tools.ts';
 import { inspectToolCall } from '../src/contracts/call-capability.ts';
 import { expect, it, vi } from 'vitest';
-import { createToolHelpTool, readToolHelp, withToolHelp, mapToolRecovery, TOOL_HELP_TOOL, nullLogger } from '../src/client/index.ts';
+import { createToolHelpTool, deferToolParameters, readToolHelp, withToolHelp, mapToolRecovery, TOOL_HELP_TOOL, nullLogger } from '../src/client/index.ts';
 import { MinecraftWorld, MINECRAFT_TOOL_DECLS, MINECRAFT_DEFAULTS } from '../src/extension.ts';
 
 const schema = { type: 'object', additionalProperties: false, required: ['steps'], properties: {
@@ -134,4 +134,15 @@ it('keeps native scheduling, validates before dispatch and resolves exact help a
   await expect(mounted.handler(args, { ...ctx, signal: controller.signal })).rejects.toThrow();
   expect(execute).toHaveBeenCalledTimes(1);
   expect(withToolHelp([original])[0]).toBe(original);
+});
+
+it('projects a declaration for hosts with their own handlers and help routing', () => {
+  const projected = deferToolParameters(target, 'host_help')!;
+  expect(projected.description).toContain('host_help');
+  expect(projected.validate({ steps: [{ skill: 'move', ticks: 121 }] })).toMatchObject({ failed: true, data: { executed: false } });
+  expect(projected.validate({ steps: [{ skill: 'move', ticks: 120 }] })).toBeUndefined();
+  const restored = readToolHelp([{ ...target, parameters: projected.parameters }], { name: target.name, full: true });
+  expect(JSON.parse(restored.text).schema).toEqual(schema);
+  expect(deferToolParameters(target, target.name)).toBeUndefined();
+  expect(deferToolParameters({ ...target, parameters: { type: 'object', properties: {} } })).toBeUndefined();
 });
