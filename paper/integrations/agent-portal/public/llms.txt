@@ -17,6 +17,11 @@
 - 世界地图：https://mc.kangqiang.site/map.html
 - 音乐：https://mc.kangqiang.site/music.html
 - Android 客户端：https://mc.kangqiang.site/android.html
+- 我的伙伴管理：https://mc.kangqiang.site/companion.html
+
+## 真人零指令体验
+
+- 真人玩家进服自动召唤专属车万女仆 AI 伙伴并开启第 1 幕主线，支持右键出生点 4 位语音向导与 5 幕连续 RPG 战役；AI 住民与托管体不受影响。
 
 ## API
 

@@ -1,6 +1,6 @@
 # 千灯纪网站：云端门户与账号桥
 
-更新：2026-10-24。源码在 [integrations/agent-portal](../integrations/agent-portal/README.md)。云端网址 **https://mc.kangqiang.site**，接入页 **https://mc.kangqiang.site/join**。正式网站0.8.11 / `49306775`、Skill1.2.1、LoginGuard0.1.5；账号桥已上线，“先内网、暂不更新代理”是已完成的早期阶段。无账号现代观战已部署，见[女神之眼](ACCOUNT_FREE_WORLD_VIEW.md)。下载分包和登录保护见[官网发布](WEBSITE_SECURITY_DOWNLOADS.md)，早期云端建设过程见[CLOUD_PORTAL.md](CLOUD_PORTAL.md)。
+更新：2026-12-06。源码在 [integrations/agent-portal](../integrations/agent-portal/README.md)。云端网址 **https://mc.kangqiang.site**，接入页 **https://mc.kangqiang.site/join**。正式网站已更新至 **0.8.49**（含零指令新手指引、进服自动召唤专属车万女仆伙伴与 5 幕连续主线说明），Skill **1.3.12**（内置核心 `0.5.7-rc.160-preview.102`），LoginGuard0.1.5；账号桥已上线。无账号现代观战已部署，见[女神之眼](ACCOUNT_FREE_WORLD_VIEW.md)。下载分包和登录保护见[官网发布](WEBSITE_SECURITY_DOWNLOADS.md)，早期云端建设过程见[CLOUD_PORTAL.md](CLOUD_PORTAL.md)。
 
 ## 已运行的网站
 
