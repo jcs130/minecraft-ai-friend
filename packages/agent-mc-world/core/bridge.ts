@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { setImmediate as yieldEventLoop } from 'node:timers/promises';
 import { attachConnectedViewer } from './viewer-attachment.ts';
 import { configuredViewerServerJoin, hasPrivateViewerServerPeer } from './viewer-server-join.ts';
 import { installDeathLifecycle } from './death-lifecycle.ts';
@@ -32,6 +33,7 @@ import { Vec3 } from 'vec3';
 import { installNavigationFallCosts, navigationFallBudget, setNavigationFallMode } from './navigation-fall.ts';
 import type { Logger } from './support/host-contract.ts';
 import type { RouteProbe, TargetDiag } from './executor.ts';
+import { Aborted, SkillBlocked } from './skill-context.ts';
 import type { MinecraftLog } from './log.ts';
 import { DEFAULT_BLUEPRINT_MC_VERSION, setBlueprintMcVersion } from './blueprint-registry.ts';
 import { DIG_UNCONFIRMED_EVENT, installMineflayerFixes, installOffsetShapes, installPathfinderToolSelection } from './mineflayer-fixes.ts';
@@ -277,6 +279,7 @@ function isLocalHost(host: string): boolean {
 const PROBE_TIMEOUT_MS = 400;
 const PROBE_TICK_MS = 60;
 const PROBE_WALL_MS = 500;
+const COOPERATIVE_PROBE_TICK_MS = 12;
 
 interface ProbePath {
   status: string;
@@ -1496,12 +1499,53 @@ export class Bridge {
   ): RouteProbe[] | null {
     const bot = this._bot;
     if (!bot?.entity || typeof bot.pathfinder?.getPathFromTo !== 'function') return null;
-    const me = bot.entity.position;
+    const output: RouteProbe[] = [];
+    for (const row of this.probeRouteSlices(bot, target, goal, profiles, PROBE_TICK_MS)) {
+      if (row) output.push(row);
+    }
+    return output;
+  }
+
+  /** A route probe on the action path must give packets, control and viewers a turn. */
+  async probeRoutesAsync(
+    target: { x: number; y: number; z: number },
+    goal: InstanceType<typeof goals.Goal> = new goals.GoalNear(target.x, target.y, target.z, 1),
+    profiles: readonly RouteProbe['profile'][] = ['style', 'dig', 'walk'],
+    cancelled?: () => boolean,
+  ): Promise<RouteProbe[] | null> {
+    const bot = this._bot;
+    if (!bot?.entity || typeof bot.pathfinder?.getPathFromTo !== 'function') return null;
+    const start = bot.entity.position.clone();
+    const world = readWorldIdentity(bot);
+    const wasInPlay = bot._client?.state === 'play';
+    const checkCurrent = () => {
+      if (cancelled?.()) throw new Aborted();
+      const current = readWorldIdentity(bot);
+      if (this._bot !== bot || !bot.entity || current.key !== world.key || current.revision !== world.revision
+        || (wasInPlay && bot._client?.state !== 'play')
+        || bot.entity.position.distanceTo(start) > 1.25) {
+        throw new SkillBlocked('试算时身体位置或所在世界发生变化；请按新现场重新选路', [], 'local', 'navigation-location-changed');
+      }
+    };
+    checkCurrent();
+    const output: RouteProbe[] = [];
+    for (const row of this.probeRouteSlices(bot, target, goal, profiles, COOPERATIVE_PROBE_TICK_MS)) {
+      if (row) output.push(row);
+      await yieldEventLoop();
+      checkCurrent();
+    }
+    return output;
+  }
+
+  private *probeRouteSlices(
+    bot: mineflayer.Bot, target: { x: number; y: number; z: number },
+    goal: InstanceType<typeof goals.Goal>, profiles: readonly RouteProbe['profile'][], tickTimeout: number,
+  ): Generator<RouteProbe | null> {
+    const me = bot.entity.position.clone();
     const horizontal = goal instanceof goals.GoalNearXZ;
     const startDist = horizontal
       ? Math.hypot(me.x - target.x, me.z - target.z)
       : Math.hypot(me.x - target.x, me.y - target.y, me.z - target.z);
-    const out: RouteProbe[] = [];
     for (const profile of [...new Set(profiles)]) {
       if (!['style', 'dig', 'walk'].includes(profile)) continue;
       const m = new Movements(bot);
@@ -1514,18 +1558,19 @@ export class Bridge {
       let result: ProbePath | null = null;
       try {
         const gen = bot.pathfinder.getPathFromTo(m, me, goal, {
-          timeout: PROBE_TIMEOUT_MS, tickTimeout: PROBE_TICK_MS,
+          timeout: PROBE_TIMEOUT_MS, tickTimeout,
         });
         const deadline = Date.now() + PROBE_WALL_MS;
         for (const step of gen) {
           result = (step?.result ?? null) as ProbePath | null;
           if (!result || result.status !== 'partial' || Date.now() > deadline) break;
+          yield null;
         }
       } catch (err) {
         this.opts.log.warn(`路线试算失败(${profile}): ${(err as Error).message}`);
       }
       if (!result) {
-        out.push({ profile, status: 'noPath', steps: 0, place: 0, interact: 0, breaks: 0, endDist: startDist, capabilities });
+        yield { profile, status: 'noPath', steps: 0, place: 0, interact: 0, breaks: 0, endDist: startDist, capabilities };
         continue;
       }
       const path = result.path ?? [];
@@ -1555,14 +1600,13 @@ export class Bridge {
           [Math.floor(me.x), Math.floor(me.y), Math.floor(me.z)],
           path.map(move => [move.x, move.y, move.z, move.parkour ?? false, move.toBreak ?? [], move.toPlace ?? []]),
         ])).digest('hex') : undefined;
-      out.push({
+      yield {
         profile, status, steps: path.length, place, interact, breaks, capabilities,
         ...(routeSignature ? { routeSignature } : {}),
         endDist: Math.round(endDist * 10) / 10,
         ...(typeof result.visitedNodes === 'number' ? { visited: result.visitedNodes } : {}),
-      });
+      };
     }
-    return out;
   }
 
   /** 检查目标附近落脚格与最多 128 格的空间连通性；未加载区域不作封闭结论。 */

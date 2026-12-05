@@ -177,7 +177,7 @@ import { dimensionOf } from './cell-facts.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { fmtDur } from './receipt.ts';
 import {
-  FLEE_DEADLINE_MS, clearEscapeGoalOwner, digBackoffScene, digBlock, dropGoal, escapeIntent,
+  FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, releaseBody,
   renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked,
@@ -755,16 +755,20 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           || bot.entity.position.distanceTo(new Vec3(at.x + 0.5, at.y, at.z + 0.5)) <= 8)
         && loadedDryBankCell(bot, at);
       const dryBankGoal = (at: Cell) => new goals.GoalBlock(at.x, at.y, at.z);
-      const travelContext: SkillContext = call.walkOnly && ctx.probeRoutes ? {
-        ...ctx, probeRoutes: (at, goal) => ctx.probeRoutes!(at, goal, ['walk'])?.filter((route) => route.profile === 'walk') ?? null,
-      } : ctx;
+      const probe = async (at: Cell, goal?: InstanceType<typeof goals.Goal>, profiles?: readonly RouteProbe['profile'][]) => {
+        const selected: readonly RouteProbe['profile'][] | undefined = call.walkOnly ? ['walk'] : profiles;
+        const rows = ctx.probeRoutesAsync ? await ctx.probeRoutesAsync(at, goal, selected, ctx.aborted)
+          : ctx.probeRoutes?.(at, goal, selected) ?? null;
+        checkAbort(ctx);
+        return rows && selected ? rows.filter(row => selected.includes(row.profile)) : rows;
+      };
       if (call.dryRun) {
         const water = waterLegFor(target, finalGoal);
         if (water) {
           const plan = await planSwim(bot, water.at, undefined, ctx.aborted, water);
           checkAbort(ctx);
           if (water.submerged && dryBankFallback(target, finalGoal, plan)) {
-            const probes = ctx.probeRoutes?.(target, dryBankGoal(target), ['walk']);
+            const probes = await probe(target, dryBankGoal(target), ['walk']);
             if (!probes?.length) throw new SkillBlocked('沿现有通路登岸的探路器不可用');
             return renderRouteMenu(probes, target, {
               startDist: bot.entity.position.distanceTo(new Vec3(target.x + 0.5, target.y, target.z + 0.5)),
@@ -776,7 +780,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               note: water.seekBank ? '仅试算出水段；站稳后另算到原目标的陆路' : '仅试算到水中目标；执行以实际坐标为准' });
           }
         }
-        const probes = travelContext.probeRoutes?.(target, call.groundY || call.exact ? finalGoal : undefined);
+        const probes = await probe(target, finalGoal);
         if (!probes || probes.length === 0) throw new SkillBlocked('探路器不可用(没连上服务器)');
         const me = bot.entity.position;
         const startDist = call.groundY
@@ -795,7 +799,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       let waterNote: string | null = null;
       let configuredLegs = 0;
       let dryBankPathAttempted = false;
+      let sceneProbes: RouteProbe[] | null = null;
       const runLeg = async (at: Cell, goal: InstanceType<typeof goals.Goal>, diagnoseTarget = false): Promise<void> => {
+        sceneProbes = null;
         const water = waterLegFor(at, goal);
         if (water) {
           // This substep never excavates or places. An actual bank landing
@@ -809,7 +815,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             dryBankPathAttempted = true;
             const release = walkOnlyPath(bot);
             try {
-              await gotoGoalOnce(bot, bank, travelContext, 8_000);
+              await gotoGoalOnce(bot, bank, ctx, 8_000);
               if (!await stableDryFooting(bot, ctx) || !travelGoalReached(bot, bank)) {
                 throw new SkillBlocked(`寻路停止在 ${cellText(feetOf(bot))}，未确认在 ${cellText(at)} 干地站稳`);
               }
@@ -831,15 +837,35 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         }
         const movements = bot.pathfinder?.movements;
         const permitsTerrain = movements?.canDig === true || (movements?.scafoldingBlocks?.length ?? 0) > 0;
-        let walkProbes = travelContext.probeRoutes?.(at, goal, ['walk'])?.filter(p => p.profile === 'walk') ?? null;
+        if (goal instanceof goals.GoalBlock && !flightState(bot).flying) {
+          const diag = ctx.probeTarget?.(at, { exact: true });
+          if (diag?.kind === 'occupied') {
+            const block = blockAtCell(bot, diag.at);
+            if (call.walkOnly || movements?.canDig === false
+              || (block?.name === diag.block && (block.diggable === false || movements?.blocksCantBreak?.has(block.type)))) {
+              throw new SkillBlocked(diagText(diag) ?? '精确落脚格被占用');
+            }
+          }
+        }
+        let walkProbes = await probe(at, goal, ['walk']);
+        sceneProbes = walkProbes;
         const preference = preferExistingRoute(walkProbes);
         let evidence: string = preference.evidence;
         let walk = call.walkOnly === true || !permitsTerrain || preference.walkOnly;
         let fallbackUsed = false;
         let failedWalk: { signature: string; error: SkillBlocked } | undefined;
+        let configuredProbes: RouteProbe[] | null | undefined;
+        const readConfigured = async () => {
+          if (configuredProbes !== undefined) return configuredProbes;
+          const earlierWalk = !fallbackUsed && walkProbes?.length ? walkProbes : null;
+          const alternatives = await probe(at, goal, earlierWalk ? ['style', 'dig'] : undefined);
+          configuredProbes = earlierWalk ? [...(alternatives ?? []), ...earlierWalk] : alternatives;
+          sceneProbes = configuredProbes;
+          return configuredProbes;
+        };
         for (;;) {
           checkAbort(ctx);
-          let probes = walk ? walkProbes : travelContext.probeRoutes?.(at, goal) ?? null;
+          let probes = walk ? walkProbes : await readConfigured();
           const freshPreference = !walk ? preferExistingRoute(probes) : null;
           if (freshPreference?.evidence === 'complete' || freshPreference?.evidence === 'partial') {
             const nextWalk = probes?.find(probe => probe.profile === 'walk');
@@ -853,7 +879,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             }
           }
           if (!walk) configuredLegs += 1;
-          const planning = { ...travelContext, probeRoutes: () => probes };
+          const planning = { ...ctx, probeRoutes: () => probes };
           try {
             note = routeNote(bot, planning, at, diagnoseTarget ? undefined : goal);
           } catch (error) {
@@ -863,7 +889,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             // An incomplete search alone still never grants a terrain fallback.
             if (!walk || fallbackUsed || call.walkOnly || !permitsTerrain || !(error instanceof SkillBlocked)
               || error.code === 'navigation-location-changed') throw error;
-            const configured = travelContext.probeRoutes?.(at, goal);
+            const configured = await readConfigured();
             if (!configured?.some(p => p.profile === 'style' && p.status === 'complete')) throw error;
             checkAbort(ctx);
             walk = false;
@@ -880,14 +906,18 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               permitsTerrain, strictWalkOnly: call.walkOnly === true } });
           const release = walk ? walkOnlyPath(bot) : undefined;
           try {
-            await gotoGoal(bot, goal, travelContext);
+            await gotoGoal(bot, goal, ctx);
             return;
           } catch (error) {
             if (!walk || fallbackUsed || call.walkOnly || !permitsTerrain || !(error instanceof SkillBlocked)
               || error.code === 'navigation-location-changed') throw error;
             const noPathError = error.code === 'pathfinder-no-path';
+            // The native walking attempt can move the body or change the scene.
+            // Never reuse the pre-departure route to authorize terrain changes.
+            configuredProbes = await probe(at, goal);
+            sceneProbes = configuredProbes;
             const provenTerrain = !noPathError
-              && (travelContext.probeRoutes?.(at, goal)?.some(p => (p.profile === 'style' || p.profile === 'dig') && p.status === 'complete') ?? false);
+              && (configuredProbes?.some(p => (p.profile === 'style' || p.profile === 'dig') && p.status === 'complete') ?? false);
             if (!noPathError && !provenTerrain) throw error;
             checkAbort(ctx);
             const signature = walkProbes?.[0]?.routeSignature;
@@ -932,9 +962,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           await runLeg(target, finalGoal, !call.groundY && !call.exact);
         }
       } catch (err) {
+        if (err instanceof SkillBlocked && err.code === 'navigation-location-changed') throw err;
         // 长途失败只试算当前短段，避免再次用远处终点耗尽寻路预算。
         throw withRouteScene(
-          bot, travelContext, err, sceneTarget,
+          bot, { ...ctx, probeRoutes: () => sceneProbes }, err, sceneTarget,
           [...digBackoffScene(ctx, startedAt), ...(portalNote ? [portalNote] : []), ...(note ? [note] : []),
             ...(waterNote ? [waterNote] : []),
             ...(sceneTarget !== target ? [
@@ -2121,6 +2152,7 @@ interface ExecutorOptions {
   previewResourcePlacement?: ResourcePlacementPreview;
   /** 路线试算(goto 的 dryRun 与受阻现场的三种走法用) */
   probeRoutes?: SkillContext['probeRoutes'];
+  probeRoutesAsync?: SkillContext['probeRoutesAsync'];
   /** 服务端声明过的方块保护区范围说明；区外返回 null。只用于受理刻试算提示。 */
   protectedRegion?: (cell: { x: number; y: number; z: number }) => string | null;
   /** 目标点分诊(探路误诊断的另一半) */
@@ -3952,9 +3984,7 @@ export class Executor {
     if (occupied) {
       const diag = this.opts.probeTarget?.(target);
       const stillOccupied = !this.opts.probeTarget || diag?.kind === 'noStand';
-      const reachable = stillOccupied && this.opts.probeRoutes?.(target)
-        ?.some((probe) => probe.status === 'complete');
-      if (stillOccupied && !reachable) return `目标格 (${target.x},${target.y},${target.z}) 上次读数不可站；该历史不能证明当前所有路线不可达。上次卡在:${occupied.why}${this.nearbyRouteHint(bot, target)}`;
+      if (stillOccupied) return `目标格 (${target.x},${target.y},${target.z}) 上次读数不可站；该历史不能证明当前所有路线不可达。上次卡在:${occupied.why}${this.nearbyRouteHint(bot, target)}`;
       this.spatialFailures = this.spatialFailures.filter((entry) => entry !== occupied);
     }
     // A pinned body proves a failure at its departure, including a fall in the same column.
@@ -5588,6 +5618,7 @@ export class Executor {
       previewResourcePlacement: this.opts.previewResourcePlacement,
       reserveHits: [],
       probeRoutes: this.opts.probeRoutes,
+      probeRoutesAsync: this.opts.probeRoutesAsync,
       probeTarget: this.opts.probeTarget,
       digBackoffSince: this.opts.digBackoffSince,
       bodyState: () => ({
