@@ -25,6 +25,8 @@ it.each(['stored', 'pending'])('does not repeat a remote %s write when the same 
   const first = await service.execute(note, ctx, config);
   const retry = await service.execute(note, ctx, config);
   expect(retry).toMatchObject({ saved: true, deduplicated: true, written: false, entry: { id: id(first) }, index: { status } });
+  const edit = await service.execute({ ...note, action: 'revise', id: id(first), expectedRevision: 1 }, ctx, config);
+  expect(edit).toMatchObject({ written: false, deduplicated: true, entry: { id: id(first), revision: 1 }, index: { status } });
   expect(request).toHaveBeenCalledTimes(1);
 });
 
