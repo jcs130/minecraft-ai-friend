@@ -382,12 +382,26 @@ describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social
     expect(r.host.pushOpts[beforeNearby]).toMatchObject({ trigger: 'piggyback' });
     delete (r.bot.entities as Record<string, unknown>).p1;
 
-    // Outbound mc_chat social etiquette rate-limiter: blocks rapid unsolicited whispers to non-responding players
+    // Outbound mc_chat social etiquette rate-limiter: blocks rapid unsolicited whispers & enforces 1-reply-per-turn cadence
+    Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     const firstUnsolicited = await mcChat.handler({ text: '你在哪呀', to: 'OtherPlayer' }, ctx);
     expect(firstUnsolicited.failed).not.toBe(true);
+    Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     const secondUnsolicited = await mcChat.handler({ text: '怎么不回我呀', to: 'OtherPlayer' }, ctx);
     expect(secondUnsolicited.failed).toBe(true);
     expect(secondUnsolicited.text).toContain('不要连续私聊打扰');
+
+    // Once LittleFish0510 calls us, 1 reply succeeds, then a second rapid follow-up before they speak again is throttled
+    Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
+    expect((await mcChat.handler({ text: '我马上过去', to: 'LittleFish0510' }, ctx)).failed).not.toBe(true);
+    Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
+    const secondFollowup = await mcChat.handler({ text: '再补一句', to: 'LittleFish0510' }, ctx);
+    expect(secondFollowup.failed).toBe(true);
+    expect(secondFollowup.text).toContain('不要连发多条私聊刷屏');
+    // When LittleFish0510 speaks again, reply budget resets immediately
+    r.bot.emit('chat', 'LittleFish0510', '@ag_cormy 好呀等你', '', { toString: () => '<LittleFish0510> @ag_cormy 好呀等你' });
+    Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
+    expect((await mcChat.handler({ text: '收到！', to: 'LittleFish0510' }, ctx)).failed).not.toBe(true);
 
     // Public unsolicited mc_chat cooldown: blocks rapid second unsolicited public chat when nobody addressed us, unlocks on explicit mention
     const pubHarness = methodHarness('1.21.1', () => new MinecraftWorld({
@@ -403,11 +417,13 @@ describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social
     const pCtx = { role: 'test', log: pubHarness.host.log, callId: 'p1' };
     await pubPolicy.handler({ chatListen: 'mentioned' }, pCtx);
     expect((await pubChat.handler({ text: '大家好呀' }, pCtx)).failed).not.toBe(true);
+    Reflect.set(pubWorld, 'lastOutboundMcChatAt', Date.now() - 10_000);
     const throttledPub = await pubChat.handler({ text: '有人在吗' }, pCtx);
     expect(throttledPub.failed).toBe(true);
     expect(throttledPub.text).toContain('公屏主动发言冷却中');
     // Once a player calls CorMy on public chat, public reply is immediately allowed
     pubHarness.bot.emit('chat', 'LittleFish0510', '@ag_cormy 你在哪', '', { toString: () => '<LittleFish0510> @ag_cormy 你在哪' });
+    Reflect.set(pubWorld, 'lastOutboundMcChatAt', Date.now() - 10_000);
     expect((await pubChat.handler({ text: '我就在丛林这边！' }, pCtx)).failed).not.toBe(true);
 
     // mc_policy chatListen:'private' suppresses unaddressed/mentioned public chat while keeping whispers delivered

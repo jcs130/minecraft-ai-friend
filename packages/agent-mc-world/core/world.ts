@@ -633,17 +633,38 @@ export class MinecraftWorld implements World {
   private readonly observeNearCache = new Map<string, { anchor: [number, number, number]; observedAt: string; atMs: number; next: Record<string, unknown> | null }>();
   protected readonly submapKeyframes = new SubmapKeyframeManager();
   private lastAddressedSelfAt = 0;
+  private lastOutboundMcChatAt = 0;
+  private publicRepliesSinceAddress = 0;
+  private lastPublicReplyAt = 0;
   private readonly lastDirectSpeakerAt = new Map<string, number>();
+  private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
   private readonly unsolicitedPublicSentAt: number[] = [];
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
 
   private noteDirectChatAddress(speaker?: string, now = Date.now()): void {
     this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
+    this.publicRepliesSinceAddress = 0;
     if (speaker) {
       const key = speaker.trim().toLowerCase();
       if (key) {
         this.lastDirectSpeakerAt.set(key, now);
+        this.speakerRepliesSinceIncoming.delete(key);
         this.lastUnsolicitedWhisperTo.delete(key);
+      }
+    }
+  }
+
+  private noteAutoReplySent(channel: GameChatChannel, speaker?: string, now = Date.now()): void {
+    this.lastOutboundMcChatAt = Math.max(this.lastOutboundMcChatAt, now);
+    if (channel === 'public') {
+      this.publicRepliesSinceAddress++;
+      this.lastPublicReplyAt = now;
+    }
+    if (speaker) {
+      const key = speaker.trim().toLowerCase();
+      if (key) {
+        const prev = this.speakerRepliesSinceIncoming.get(key);
+        this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
       }
     }
   }
@@ -662,12 +683,23 @@ export class MinecraftWorld implements World {
   }
 
   private outboundChatThrottleReason(line: string, now = Date.now()): string | null {
-    // Enforce unsolicited public/whisper cooldowns whenever polite chat filtering (mentioned/private) is active.
+    // Enforce turn-based polite multiplayer cadence whenever chatListen filtering (mentioned/private) is active.
     if (this.policy.get().chatListen === 'all') return null;
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
+    // Global anti-burst guard (prevents 1-3s machine-gun double sends).
+    if (this.lastOutboundMcChatAt > 0 && now - this.lastOutboundMcChatAt < 4_000) {
+      const waitSec = Math.ceil((4_000 - (now - this.lastOutboundMcChatAt)) / 1000);
+      return `刚刚发过游戏消息（间隔需 ≥4 秒，还需 ${waitSec} 秒），勿高频连发；给观众解说请直接用 avatar_voice。`;
+    }
     if (parsed.channel === 'public') {
-      if (now - this.lastAddressedSelfAt <= 120_000) return null;
+      if (now - this.lastAddressedSelfAt <= 120_000) {
+        if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 30_000) {
+          const waitSec = Math.ceil((30_000 - (now - this.lastPublicReplyAt)) / 1000);
+          return `刚才已在公屏回复过点名（冷却还需 ${waitSec} 秒），等对方再开口后再回，不要公屏刷屏；想补充感想请用 avatar_voice。`;
+        }
+        return null;
+      }
       while (this.unsolicitedPublicSentAt.length && now - this.unsolicitedPublicSentAt[0]! > 600_000) {
         this.unsolicitedPublicSentAt.shift();
       }
@@ -684,7 +716,14 @@ export class MinecraftWorld implements World {
     if (parsed.channel === 'private' && parsed.to) {
       const key = parsed.to.trim().toLowerCase();
       const lastIncoming = this.lastDirectSpeakerAt.get(key) ?? 0;
-      if (now - lastIncoming <= 180_000) return null;
+      if (now - lastIncoming <= 180_000) {
+        const replyState = this.speakerRepliesSinceIncoming.get(key);
+        if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
+          const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
+          return `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏；想向直播间观众补充请用 avatar_voice。`;
+        }
+        return null;
+      }
       const lastOut = this.lastUnsolicitedWhisperTo.get(key);
       if (lastOut !== undefined && now - lastOut < 180_000) {
         const waitSec = Math.ceil((180_000 - (now - lastOut)) / 1000);
@@ -695,16 +734,23 @@ export class MinecraftWorld implements World {
   }
 
   private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): void {
+    this.lastOutboundMcChatAt = now;
     if (delivery.channel === 'public') {
       if (now - this.lastAddressedSelfAt > 120_000) {
         this.unsolicitedPublicSentAt.push(now);
         while (this.unsolicitedPublicSentAt.length > 10) this.unsolicitedPublicSentAt.shift();
+      } else {
+        this.publicRepliesSinceAddress++;
+        this.lastPublicReplyAt = now;
       }
     } else if (delivery.channel === 'private' && delivery.to) {
       const key = delivery.to.trim().toLowerCase();
       const lastIncoming = this.lastDirectSpeakerAt.get(key) ?? 0;
       if (now - lastIncoming > 180_000) {
         this.lastUnsolicitedWhisperTo.set(key, now);
+      } else {
+        const prev = this.speakerRepliesSinceIncoming.get(key);
+        this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
       }
     }
   }
@@ -2963,6 +3009,7 @@ export class MinecraftWorld implements World {
     }
     this.emit('minecraft.chat.reply', '[MC 快速交流回执]', false, { deliver: false, meta });
     if (outcome === 'sent' || outcome === 'voice-queued') {
+      this.noteAutoReplySent(batch.channel, speaker?.speaker);
       this.emit('minecraft.chat.reply',
         `[MC 原对话${outcome === 'sent' ? '已发出' : '语音已受理，播放待确认'}，无需重复答复] ${reply}`,
         false, { trigger: 'piggyback', meta }, 'minecraft-chat-reply');
