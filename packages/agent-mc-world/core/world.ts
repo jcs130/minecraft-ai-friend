@@ -627,6 +627,14 @@ export class MinecraftWorld implements World {
   private carriedInventoryBody?: WeakRef<Bot>;
   private carriedInventoryEpisode?: string;
   private consecutiveObserveCount = 0;
+  private consecutiveSameModeObserve = 0;
+  private lastObserveMode = '';
+  private readonly observeNearCache = new Map<string, { anchor: [number, number, number]; observedAt: string; atMs: number; next: Record<string, unknown> | null }>();
+  private resetObserveCounters(): void {
+    this.consecutiveObserveCount = 0;
+    this.consecutiveSameModeObserve = 0;
+    this.lastObserveMode = '';
+  }
   // Reserve before async indexing. Late completions belong to the old window,
   // even if a body action or a connection/world change has reset the budget.
   private memoryWindow?: { scope: string; attempts: number; pending: number };
@@ -1384,13 +1392,16 @@ export class MinecraftWorld implements World {
     const world = readWorldIdentity(bot);
     const velocity = bot?.entity?.velocity;
     const fleeFloor = this.resolveFleeHealth();
+    const riding = (bot as (Bot & { vehicle?: unknown }) | undefined)?.vehicle != null;
+    const swimmingOnTask = !riding && !!queue?.running && !!bot && typeof bot.blockAt === 'function' && bodyInWater(bot);
     const performanceActivity = queue && world.key && velocity ? readBodyPerformance({
       now: observedAt, scope: [this.connectionGeneration, world.key, normalizeDimension(snap.dimension)],
       horizontalVelocity: Math.hypot(velocity.x, velocity.z),
       navigating: bot?.pathfinder?.isMoving?.() === true,
-      riding: (bot as (Bot & { vehicle?: unknown }) | undefined)?.vehicle != null,
+      riding,
       needsAttention: this.bodyInhibitReason != null || !!bot?.currentWindow || !!bot?.inventory?.selectedItem
         || !!queue.hold || !!this.combat?.active || !!this.reflexes?.environmentOwnerKind
+        || swimmingOnTask
         || snap.health === null || (fleeFloor > 0 && snap.health <= fleeFloor)
         || !Number.isFinite(velocity.y) || velocity.y < -0.4
         || observedAt - Math.max(this.lastDamageNoticeAt, this.lastReflexHurtAt) < 12_000
@@ -2890,14 +2901,14 @@ export class MinecraftWorld implements World {
       [commands.name]: async (args, ctx) => {
         const res = await commands.handler(args, ctx);
         if (args.action === 'run' && typeof res !== 'string' && !res.failed && res.data?.status === 'client_submitted') {
-          this.consecutiveObserveCount = 0;
+          this.resetObserveCounters();
           this.memoryWindow = undefined;
         }
         return res;
       },
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         ctx.signal?.throwIfAborted();
         const resolved = this.resolveOutgoingChatArgs(args);
         if ('error' in resolved) return { text: resolved.error, failed: true };
@@ -2988,7 +2999,7 @@ export class MinecraftWorld implements World {
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
             if (args.validate !== true) {
-              this.consecutiveObserveCount = 0;
+              this.resetObserveCounters();
               this.memoryWindow = undefined;
             }
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
@@ -3053,7 +3064,7 @@ export class MinecraftWorld implements World {
               durationMs: args.durationMs as number | undefined, validate: args.validate === true,
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
             if (args.validate !== true) {
-              this.consecutiveObserveCount = 0;
+              this.resetObserveCounters();
               this.memoryWindow = undefined;
             }
             let waitingCancelled=false;
@@ -3114,18 +3125,46 @@ export class MinecraftWorld implements World {
         }
         try {
           const { detail = 'summary', ...query } = parsed;
+          const world = readWorldIdentity(bot);
+          const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
+          if (this.observeScope !== scope) {
+            this.observeCache.clear();
+            this.observeNearCache.clear();
+            this.resetObserveCounters();
+            this.observeScope = scope;
+          }
+          const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
+          const nextSameMode = detail === 'summary'
+            ? (this.lastObserveMode === parsed.mode ? this.consecutiveSameModeObserve + 1 : 1)
+            : this.consecutiveSameModeObserve;
+          const nextTotal = this.consecutiveObserveCount + 1;
+          // 防止在无实际动作时连刷 mc_observe 撑爆上下文（同一模式连续非分页 summary > 4 次，或总连续非分页扫描 > 10 次）。
+          if (!hasCursor && ((detail === 'summary' && nextSameMode > 4) || nextTotal > 10)) {
+            this.consecutiveObserveCount = nextTotal;
+            if (detail === 'summary') {
+              this.consecutiveSameModeObserve = nextSameMode;
+              this.lastObserveMode = parsed.mode;
+            }
+            const throttledAnchor = bot.entity.position.floored().toArray();
+            const throttled = {
+              status: 'throttled',
+              mode: parsed.mode,
+              detail,
+              changed: false,
+              query_anchor: throttledAnchor,
+              observed_at: nowIso(this.timezone),
+              consecutive_observes: nextTotal,
+              note: '已连续多次纯空间扫描而未采取行动；已有足够周边信息，请直接调用 mc_do 执行一步、或 avatar_voice / end_turn，勿继续连刷 mc_observe。',
+            };
+            return reply(throttled);
+          }
           // Reserve space to carry explicit full detail through the next page.
           const sample = observeSpatial(bot, query, { maxTextChars: SPATIAL_TOOL_TEXT_CAP - 32 });
           const data: Record<string, unknown> = sample;
           const readout = sample.readout;
           const summary = summarizeSpatialObservation(data);
-          const world = readWorldIdentity(bot);
-          const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
-          if (this.observeScope !== scope) {
-            this.observeCache.clear();
-            this.observeScope = scope;
-          }
           const observedAt = sample.observedAt;
+          const nowMs = Date.now();
           const rawAnchor = data.query_anchor ?? bot.entity.position.floored().toArray();
           const anchor = Array.isArray(rawAnchor) ? rawAnchor.map(v => typeof v === 'number' ? Math.round(v) : v) : rawAnchor;
           const cacheKey = JSON.stringify([rawAnchor, query]);
@@ -3143,11 +3182,46 @@ export class MinecraftWorld implements World {
           }
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
           if (detail === 'full') {
+            if (!hasCursor) this.consecutiveObserveCount = nextTotal;
             return reply(next ? { ...data, next_safe_read: { ...next, detail } } : data, false, readout);
+          }
+          this.consecutiveObserveCount = nextTotal;
+          this.consecutiveSameModeObserve = nextSameMode;
+          this.lastObserveMode = parsed.mode;
+          // 水面起伏/原地微移 <= 2 格时的同 query 短期去重（精确同格改方块由上方 observeCache 精确检测 delta）。
+          const numericAnchor = Array.isArray(anchor) && anchor.length === 3 && anchor.every((v): v is number => typeof v === 'number')
+            ? anchor as [number, number, number]
+            : null;
+          const nearKey = !hasCursor ? JSON.stringify(query) : '';
+          const prevNear = nearKey ? this.observeNearCache.get(nearKey) : undefined;
+          const drift = numericAnchor && prevNear
+            ? Math.max(Math.abs(numericAnchor[0] - prevNear.anchor[0]), Math.abs(numericAnchor[1] - prevNear.anchor[1]), Math.abs(numericAnchor[2] - prevNear.anchor[2]))
+            : Infinity;
+          const nearDuplicate = !unchanged && prevNear !== undefined && drift > 0 && drift <= 2 && (nowMs - prevNear.atMs) <= 12_000;
+          if (nearKey && numericAnchor && !nearDuplicate) {
+            this.observeNearCache.delete(nearKey);
+            if (this.observeNearCache.size >= 16) {
+              const oldest = this.observeNearCache.keys().next().value;
+              if (oldest !== undefined) this.observeNearCache.delete(oldest);
+            }
+            this.observeNearCache.set(nearKey, { anchor: numericAnchor, observedAt, atMs: nowMs, next: next ?? null });
+          }
+          if (nearDuplicate && prevNear) {
+            const nearOut = {
+              status: 'unchanged',
+              mode: parsed.mode,
+              detail,
+              changed: false,
+              query_anchor: anchor,
+              ...(next ? { next_safe_read: next } : {}),
+              since: prevNear.observedAt,
+              observed_at: observedAt,
+              note: '位置仅微移≤2格（如水面起伏），同范围扫描复用近期读数；请直接 mc_do 行动或换方向，勿反复重扫。',
+            };
+            return reply(nearOut, false, readout, nearOut);
           }
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
-          this.consecutiveObserveCount += 1;
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
@@ -3302,7 +3376,7 @@ export class MinecraftWorld implements World {
         }
       },
       mc_goal: async (args) => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         const op = parseGoal(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
@@ -3430,7 +3504,7 @@ export class MinecraftWorld implements World {
       },
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         this.methods.stop('mc_stop取消方法');
         this.interruptIdle('stop-command');
         if (!this.executor) return this.toolLog('mc_stop', {}, '[mc_stop 失败] World 未启动');
@@ -3441,7 +3515,7 @@ export class MinecraftWorld implements World {
         return this.toolLog('mc_stop', {}, bits.length > 0 ? bits.join(';') : '手上本来就没有在做的事,队列也是空的');
       },
       mc_escape: async () => {
-        this.consecutiveObserveCount = 0;
+        this.resetObserveCounters();
         const from = this.bridge?.bot?.entity?.position?.clone();
         const result = await this.doEscape();
         const to = this.bridge?.bot?.entity?.position;
@@ -5762,7 +5836,7 @@ export class MinecraftWorld implements World {
       this.interruptIdle('task');
     }, name);
     if (admitted && !completedImmediately) {
-      this.consecutiveObserveCount = 0;
+      this.resetObserveCounters();
       if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
         this.memoryWindow = undefined;
       }
