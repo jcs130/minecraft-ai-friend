@@ -2,6 +2,7 @@ import { it, expect, vi, afterEach } from 'vitest';
 import { Vec3 } from 'vec3';
 import { recoverBoat } from '../core/boat-recovery.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matchesRideTarget, rideHelp, rideStepOf } from '../core/skills-interact.ts';
+import { parseSteps } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
 afterEach(()=>vi.useRealTimers());
 it.each(['occupied','unknown','far','chest','mounted','airborne'])('does not strike an unsafe recovery target: %s',async mode=>{
@@ -66,4 +67,58 @@ it.each(['before','during-look'])('explains visible drift beyond reach and stops
  if(when==='before')drift();
  await expect(recoverBoat(h.bot as never,9,{aborted:()=>false} as never)).rejects.toThrow(/#9.*4\.00.*沿岸/);
  expect(lookAt).toHaveBeenCalledTimes(when==='before'?0:1);expect(attack).not.toHaveBeenCalled();
+});
+
+it('allows recovering a shoreline boat within AABB reach (e.g. center 3.4 blocks away) and does not disclose distant boats', async () => {
+  vi.useFakeTimers();
+  const h = methodHarness('1.21.1'); h.close(); Object.assign(h.bot.world, { raycast: () => null });
+  const nearShoreBoat = { id: 15, name: 'oak_boat', position: new Vec3(3.9, 64, 0.5), isValid: true, height: 0.5625, width: 1.375, passengers: [] };
+  const attack = vi.fn(() => { nearShoreBoat.isValid = false; });
+  Object.assign(h.bot, { entities: { 15: nearShoreBoat }, attack, lookAt: vi.fn(async () => {}) });
+  const ok = recoverBoat(h.bot as never, 15, { aborted: () => false } as never);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await ok).toContain('已从当前实体列表消失');
+  expect(attack).toHaveBeenCalledTimes(1);
+
+  const farBoat = { id: 16, name: 'oak_boat', position: new Vec3(9.0, 64, 0.5), isValid: true, height: 0.5625, width: 1.375, passengers: [] };
+  const farAttack = vi.fn();
+  Object.assign(h.bot, { entities: { 16: farBoat }, attack: farAttack });
+  await expect(recoverBoat(h.bot as never, 16, { aborted: () => false } as never)).rejects.toThrow('未确认近处可见原船');
+  expect(farAttack).not.toHaveBeenCalled();
+});
+
+it('defaults ride.target to boat when recover:true and entityId are passed without target', () => {
+  const res = parseSteps([{ skill: 'ride', entityId: 54817, recover: true }]);
+  expect('steps' in res).toBe(true);
+  if ('steps' in res) {
+    expect(res.steps[0]).toEqual({ skill: 'ride', target: 'boat', entityId: 54817, recover: true });
+  }
+  const bad = parseSteps([{ skill: 'ride', target: 'horse', entityId: 54817, recover: true }]);
+  expect('error' in bad).toBe(true);
+});
+
+it.each(['arrive', 'boarded', 'lost', 'cancel'] as const)('bounds the dry approach and restores movement settings: %s', async mode => {
+  const h = methodHarness('1.21.1'); h.close();
+  const boat = {id: 8, name: 'oak_boat', position: new Vec3(5.5,64,.5), isValid: true, passengers: [] as unknown[]};
+  const movement = {canDig:true, scafoldingBlocks:[4], exclusionAreasStep:[] as Array<(block:{name:string})=>number>};
+  let cancelled = false;
+  const walk = vi.fn(async (goal:Vec3) => {
+    expect(movement.canDig).toBe(false);
+    expect(movement.scafoldingBlocks).toEqual([]);
+    expect(movement.exclusionAreasStep[0]({name:'water'})).toBe(100);
+    h.bot.entity.position = new Vec3(goal.x+.5,goal.y,goal.z+.5);
+    if (mode === 'boarded') boat.passengers.push({id:42});
+    if (mode === 'lost') boat.isValid = false;
+    if (mode === 'cancel') cancelled = true;
+  });
+  const attack = vi.fn(()=>{boat.isValid=false;});
+  Object.assign(h.bot.world,{raycast:()=>null});
+  Object.assign(h.bot,{entities:{8:boat}, attack, lookAt:async()=>{},pathfinder:{movements:movement,goto:walk},
+    blockAt:(p:Vec3)=>p.y===63?{name:'stone',boundingBox:'block'}:{name:'air',boundingBox:'empty'}});
+  const result = recoverBoat(h.bot as never,8,{aborted:()=>cancelled} as never);
+  if(mode==='arrive') expect(await result).toContain('尚未确认收进背包');
+  else await expect(result).rejects.toThrow();
+  expect(walk).toHaveBeenCalledTimes(1);
+  expect(attack).toHaveBeenCalledTimes(mode==='arrive'?1:0);
+  expect(movement).toEqual({canDig:true,scafoldingBlocks:[4],exclusionAreasStep:[]});
 });
