@@ -122,6 +122,7 @@ export const MINECRAFT_DEFAULTS = {
     minIdleMs: 6_000,
     minIntervalMs: 12_000,
     maxIntervalMs: 28_000,
+    minMovementIdleMs: 20_000,
     afterArrival: false,
     allowMovement: false,
   },
@@ -343,7 +344,7 @@ export interface MinecraftConfigSection {
   idle: {
     enabled: boolean; selector: 'random';
     afterArrival?: boolean;
-    minIdleMs: number; minIntervalMs: number; maxIntervalMs: number; allowMovement: boolean;
+    minIdleMs: number; minIntervalMs: number; maxIntervalMs: number; minMovementIdleMs?: number; allowMovement: boolean;
   };
   reflex: {
     sleepAtCamp?: boolean;
@@ -609,6 +610,10 @@ export const MINECRAFT_RHYTHM_CONFIG_GROUP: ConfigGroup = {
       },
       'worlds.minecraft.idle.maxIntervalMs': {
         type: 'integer', title: '小动作最长间隔', minimum: 5000, maximum: 300000, 'x-suffix': 'ms', 'x-hot': true,
+      },
+      'worlds.minecraft.idle.minMovementIdleMs': {
+        type: 'integer', title: '空闲踱步前最短静止时间', minimum: 1000, maximum: 120000, 'x-suffix': 'ms', 'x-hot': true,
+        description: '刚结束任务或到达时先保留原地转头等非位移小动作，持续静止满该时长后才允许随机短步走动。',
       },
       'worlds.minecraft.idle.allowMovement': {
         type: 'boolean', title: '允许空闲短步', 'x-hot': true,

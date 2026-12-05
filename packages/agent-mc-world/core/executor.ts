@@ -3734,7 +3734,7 @@ export class Executor {
     const bot = this.opts.getBot();
     const pos = bot?.entity?.position;
     if (!bot || !pos) return null;
-    const dimension = dimensionOf(bot);
+    const dimension = worldDimensionOf(bot);
     this.verticalTunnelTraversals = this.verticalTunnelTraversals.filter((row) => now - row.at < 180_000);
     let start = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
     const near = (a: Cell, b: Cell): boolean => Math.abs(a.y - b.y) <= 1
@@ -4561,7 +4561,7 @@ export class Executor {
       checkpointOwnerId: undefined,
       checkpointRequest: undefined,
       checkpointContinuation: true,
-      resumeDimension: normalizeDimension(dimensionOf(bot)),
+      resumeDimension: worldDimensionOf(bot),
     };
     drain.phase = 'yielded';
     task.flag.aborted = true;
@@ -5666,7 +5666,7 @@ export class Executor {
     let bagDue = false;
     const scenes: string[] = [];
     const steps = task.steps;
-    let expectedDimension = task.resumeDimension ?? normalizeDimension(dimensionOf(bot));
+    let expectedDimension = task.resumeDimension ?? worldDimensionOf(bot);
     let transitBoundary: number | null = null;
     /** 各步在验收后的结局。显式依赖要求 ok/partial；自动因果边还可凭现有入料放行。 */
     const outcomes: StepOutcome[] = [];
@@ -5726,7 +5726,7 @@ export class Executor {
             msg: `第 ${i + 1} 步「${describeSkill(call)}」跳过:${why}`,
             data: {
               call, transitStep: transitBoundary, expectedDimension,
-              actualDimension: normalizeDimension(dimensionOf(bot)),
+              actualDimension: worldDimensionOf(bot),
             },
           });
           continue;
@@ -5750,7 +5750,7 @@ export class Executor {
           blockedSteps.push(line);
           continue;
         }
-        const beforeDimension = normalizeDimension(dimensionOf(bot));
+        const beforeDimension = worldDimensionOf(bot);
         if (beforeDimension !== expectedDimension) {
           transitBoundary = i + 1;
           const why = `维度在没有成功 transit 的情况下从${zhDimension(expectedDimension)}变成了${zhDimension(beforeDimension)}`;
@@ -6148,7 +6148,7 @@ export class Executor {
             continue;
           }
           if (opensForNext) await windows.awaitOpeningReady(ctx);
-          const afterDimension = normalizeDimension(dimensionOf(bot));
+          const afterDimension = worldDimensionOf(bot);
           // server_travel has already verified its command-scoped arrival,
           // including the destination dimension when supplied.
           if (call.skill === 'transit' || call.skill === 'server_travel') {

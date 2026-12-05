@@ -565,8 +565,10 @@ export async function landFlight(bot: Bot, aborted: () => boolean): Promise<stri
   const start = bot.entity.position;
   if (hasSupport(bot, start) && openForPlayer(bot, start)) {
     if (controls.has(bot)) return flyToPosition(bot, start, aborted, { land: true });
+    const wasFlying = flightState(bot).flying === true;
     stopFlight(bot);
-    return `已在安全地面 (${start.x.toFixed(1)},${start.y.toFixed(1)},${start.z.toFixed(1)})`;
+    return `已在安全地面 (${start.x.toFixed(1)},${start.y.toFixed(1)},${start.z.toFixed(1)})`
+      + (wasFlying ? '' : '（当前未开启飞行，步行下台阶或踩雪层无需调用 land）');
   }
   for (let y = Math.floor(start.y); y >= Math.floor(start.y - MAX_FLIGHT_DISTANCE); y--) {
     const block = bot.blockAt(new Vec3(Math.floor(start.x), y, Math.floor(start.z)));

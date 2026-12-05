@@ -14,6 +14,7 @@ import { openVoxelQuery, voxelPage, visibleVoxelCells, voxelContinuation, type V
 import { spatialReadout, SPATIAL_READOUT_TEXT_RESERVE } from './spatial-readout.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { nativeBodyReadiness } from './body-readiness.ts';
+import { dryIdleSurface } from './hazard-geometry.ts';
 import { bearing } from './terrain.ts';
 
 type Point = [number, number, number];
@@ -277,6 +278,41 @@ function voxelReceipt<T extends {coverage:VoxelCoverage;observedAt:string;next:R
     retryable:false,retry_after:null,next_cursor:step?.cursor??null,next_safe_read};
 }
 
+const CARDINAL_EXITS: ReadonlyArray<readonly [string, number, number]> = [
+  ['north', 0, -1],
+  ['south', 0, 1],
+  ['east', 1, 0],
+  ['west', -1, 0],
+];
+
+// Same-level exit candidates, not route guarantees. Never fetch additional or hidden cells.
+function observedDryFloor(m: Material): boolean {
+  if (m.air || m.liquid || !dryIdleSurface(m.name, m.properties?.waterlogged) || !m.collision?.length) return false;
+  // Require a measured top under the cell centre. Reject fences and other shapes
+  // protruding into the 0.6-wide body, even when the owner's cell is below it.
+  return m.collision.every(s => s.length === 6 && s.every(Number.isFinite)
+      && !(s[4] > 1 && s[0] < .8 && s[3] > .2 && s[2] < .8 && s[5] > .2))
+    && m.collision.some(s => s[4] === 1 && s[1] < 1 && s[0] <= .5 && s[3] > .5 && s[2] <= .5 && s[5] > .5);
+}
+
+function observedCardinalExits(feet: Point, sampleMap: Map<string, Sample>): string[] {
+  const [fx, fy, fz] = feet;
+  const exits: string[] = [];
+  for (const [dir, dx, dz] of CARDINAL_EXITS) {
+    const f = sampleMap.get(`${fx + dx},${fy},${fz + dz}`);
+    const h = sampleMap.get(`${fx + dx},${fy + 1},${fz + dz}`);
+    const b = sampleMap.get(`${fx + dx},${fy - 1},${fz + dz}`);
+    if (
+      f && 'material' in f && f.material.air &&
+      h && 'material' in h && h.material.air &&
+      b && 'material' in b && observedDryFloor(b.material)
+    ) {
+      exits.push(dir);
+    }
+  }
+  return exits;
+}
+
 /** Default Agent view: sparse visible non-air surfaces, no hidden/interior grid. */
 function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observedAt: string; dimension: string | null; frame: unknown }, read: (p: Point)=>Sample,
   textBudget: number) {
@@ -291,8 +327,10 @@ function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observ
   let take=samples.length, textLimited=false, omitDetail=false;
   for(;;) {
     const palette:Material[]=[], ids=new Map<string,number>(), blocks:Array<[number,number,number,number]>=[];
+    const sampleMap = new Map<string, Sample>();
     let invisibleCount=0,unloadedCount=0,airCount=0,omittedDetailCount=0;
     for(const {at,sample} of samples.slice(0,take)) {
+      sampleMap.set(`${at[0]},${at[1]},${at[2]}`, sample);
       if('unknown' in sample){if(sample.unknown==='unloaded')unloadedCount++;else invisibleCount++;continue;}
       if(sample.material.air){airCount++;continue;}
       if(omitDetail){omittedDetailCount++;continue;}
@@ -300,11 +338,14 @@ function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observ
       if(id===undefined){id=palette.length;ids.set(key,id);palette.push(sample.material);}
       blocks.push([...at,id]);
     }
+    const feet = (common.frame as { feet?: Point } | undefined)?.feet ?? q.origin;
+    const openExits = observedCardinalExits(feet, sampleMap);
     const end=q.offset+take,remaining=all.length-end;
     const partialReasons=[...(remaining?[textLimited?'text_budget':'scan_or_surface_budget']:[]),
       ...(invisibleCount?['不可见']:[]),...(unloadedCount?['未加载']:[]),...(omittedDetailCount?['细节未返回']:[])];
     const result=voxelReceipt({...common,kind:'voxels' as const,format:'visible' as const,
       status:partialReasons.length?'partial' as const:'complete' as const,complete:partialReasons.length===0,
+      ...(openExits.length > 0 ? { openExits } : {}),
       coverage:{coordinateFrame:'absolute block coordinates; inclusive bounds',origin:q.origin,
         requestedBounds:q.bounds.map((n,i)=>n+q.origin[i%3]),requestedCount:all.length,
         previouslyScannedCount:q.offset,scannedCount:take,remainingCount:remaining,
@@ -421,11 +462,15 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
     let textLimited = false, omitDetail = false;
     for (;;) {
       const page = voxelPage(query!, cap), { bounds } = page;
+      const exitSamples = new Map<string, Sample>();
       const palette: Material[] = [], paletteIds = new Map<string, number>(), cells: number[] = [];
       const counts: number[] = [], landmarks: Array<{ at: Point; palette: number; distance: number }> = [];
       let unknownCells = 0, invisibleCount=0, unloadedCount=0, omittedDetailCount=0;
       for (let y = bounds[1]; y <= bounds[4]; y++) for (let z = bounds[2]; z <= bounds[5]; z++) for (let x = bounds[0]; x <= bounds[3]; x++) {
         const sample: Sample = omitDetail ? { unknown: 'read-budget' } : read([x, y, z]);
+        if (Math.abs(y - feet[1]) <= 1 && Math.abs(x - feet[0]) + Math.abs(z - feet[2]) === 1) {
+          exitSamples.set(`${x},${y},${z}`, sample);
+        }
         if ('unknown' in sample) {
           cells.push(-1); unknownCells++;
           if(sample.unknown==='unloaded')unloadedCount++;
@@ -470,13 +515,14 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
         ...(textLimited ? ['text_budget'] : []), ...(unknownCells ? ['unknown_cells'] : []),
         ...(nearby.length > entityCap ? ['entity_budget'] : []),
       ];
-      const result = voxelReceipt({ ...common, format:'dense' as const, kind: 'voxels' as const, status: partialReasons.length ? 'partial' as const : 'complete' as const,
+      const openExits = observedCardinalExits(feet, exitSamples);
+      const result = voxelReceipt({ ...common, ...(openExits.length ? { openExits } : {}), format:'dense' as const, kind: 'voxels' as const, status: partialReasons.length ? 'partial' as const : 'complete' as const,
         complete: partialReasons.length === 0, coverage: { ...page.coverage, observedCount: cells.length-unknownCells,
           unknownCount: unknownCells, invisibleCount, unloadedCount, omittedDetailCount, readAttemptedCount: attemptedCells.size,
           unreturnedAttemptedCount: Math.max(0,attemptedCells.size-cells.length),
           partialReasons, omittedEntityCount: Math.max(0,nearby.length-entityCap) }, next: page.next,
         bounds, summary, order: 'y,z,x; x fastest', palette, cells, unknownCells, entities: nearby.slice(0,entityCap),
-        geometry: 'collision boxes in local block coordinates; null=unread, []=no collision; liquids remain materials; no support/passability judgement' });
+        geometry: 'collision boxes in local block coordinates; null=unread, []=no collision; liquids remain materials; openExits are observed adjacent level candidates only, not verified routes' });
       if (JSON.stringify(result).length <= (maxTextChars ?? SPATIAL_OBSERVATION_LIMITS.text)-SPATIAL_READOUT_TEXT_RESERVE) return result;
       textLimited = true;
       // Keep closest entities after folding extra entities; shrink the contiguous
@@ -586,6 +632,9 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
         ? (data.focus as { entities: Array<{ name?: string; distance?: number }> }).entities.slice(0, 5).map(e => ({ name: e.name ?? 'entity', distance: e.distance }))
         : [];
     const cov = (data.coverage as { returnedCount?: number; unknownCount?: number; observedCount?: number } | undefined) ?? {};
+    const openExits = Array.isArray(data.openExits)
+      ? (data.openExits as unknown[]).filter((d): d is string => typeof d === 'string')
+      : [];
     return {
       kind: 'voxels',
       format: data.format ?? 'dense',
@@ -594,6 +643,7 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       unknownCells: existing?.unknownCells ?? (data.readout as { unknownCount?: number | null } | undefined)?.unknownCount ?? cov.unknownCount ?? null,
       materials,
       omittedMaterials: (existing?.omittedMaterials ?? 0) + Math.max(0, counts.size - materials.length),
+      ...(openExits.length ? { openExits } : {}),
       ...(landmarks.length ? { landmarks } : {}),
       ...(entities.length ? { entities } : {}),
     };
@@ -602,6 +652,9 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
     const rays = Array.isArray(data.rays) ? data.rays as Array<Record<string, any>> : [];
     let blockHits = 0, entityHits = 0, clearRays = 0, unknownRays = 0;
     let nearestHit: Record<string, unknown> | null = null;
+    let furthestHit: Record<string, unknown> | null = null;
+    const clearBearings = new Set<string>();
+    let furthestClear: { worldBearing: string | null; range: number } | null = null;
     for (const r of rays) {
       if (r.first === 'entity' && r.entity) {
         entityHits++;
@@ -612,16 +665,34 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       } else if (r.terrain?.kind === 'block') {
         blockHits++;
         const dist = Number(r.terrain.distance);
-        if (!nearestHit || dist < Number(nearestHit.distance)) {
-          nearestHit = { kind: 'block', name: r.terrain.material?.name ?? 'block', distance: dist, worldBearing: r.worldBearing ?? null };
-        }
+        const hit = { kind: 'block', name: r.terrain.material?.name ?? 'block', distance: dist, worldBearing: r.worldBearing ?? null };
+        if (!nearestHit || dist < Number(nearestHit.distance)) nearestHit = hit;
+        if (!furthestHit || dist > Number(furthestHit.distance)) furthestHit = hit;
       } else if (r.terrain?.kind === 'clear') {
         clearRays++;
+        if (typeof r.worldBearing === 'string' && r.worldBearing) clearBearings.add(r.worldBearing);
+        const range = Number(r.range ?? r.terrain?.distance ?? 0);
+        if (!furthestClear || range > furthestClear.range) {
+          furthestClear = { worldBearing: typeof r.worldBearing === 'string' ? r.worldBearing : null, range };
+        }
       } else {
         unknownRays++;
       }
     }
-    return { kind: 'rays', status: data.status ?? 'complete', checked: rays.length, blockHits, entityHits, clearRays, unknownRays, ...(nearestHit ? { nearestHit } : {}) };
+    const showFurthestHit = Boolean(
+      furthestHit &&
+      (!nearestHit ||
+        furthestHit.worldBearing !== nearestHit.worldBearing ||
+        Number(furthestHit.distance) > Number(nearestHit.distance) + 1),
+    );
+    return {
+      kind: 'rays', status: data.status ?? 'complete', checked: rays.length,
+      blockHits, entityHits, clearRays, unknownRays,
+      ...(clearBearings.size > 0 ? { clearBearings: [...clearBearings] } : {}),
+      ...(furthestClear ? { furthestClear } : {}),
+      ...(nearestHit ? { nearestHit } : {}),
+      ...(showFurthestHit && furthestHit ? { furthestHit } : {}),
+    };
   }
   if (kind === 'sites') {
     const pages = Array.isArray(data.sites) ? data.sites as Array<Record<string, any>> : [];

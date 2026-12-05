@@ -1,14 +1,12 @@
 import type { Bot } from 'mineflayer';
 import pathfinderPkg, { type Movements, type Move } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
+import { dryIdleSurface } from './hazard-geometry.ts';
 import { awaitPathGoal } from './navigation-result.ts';
 
 type Point = { x: number; y: number; z: number };
 export interface IdleRoam { origin: Point; destination: Point; anchor: Point }
 const active = new WeakMap<Bot, object>();
-const hazards = new Set(['water', 'lava', 'bubble_column', 'fire', 'soul_fire', 'magma_block',
-  'cactus', 'sweet_berry_bush', 'powder_snow', 'cobweb', 'campfire', 'soul_campfire',
-  'nether_portal', 'end_portal', 'end_gateway', 'tripwire']);
 const distance = (a: Point, b: Point) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 const plain = (p: Point): Point => ({x:p.x,y:p.y,z:p.z});
 
@@ -66,8 +64,7 @@ export function idleRoamOwnsPath(bot: Bot): boolean {
 
 function dryBlock(block: ReturnType<Bot['blockAt']>): boolean {
   const wet = block?.getProperties?.()?.waterlogged;
-  return Boolean(block && !hazards.has(block.name) && !block.name.endsWith('_pressure_plate')
-    && wet !== true && wet !== 'true');
+  return Boolean(block && dryIdleSurface(block.name, wet));
 }
 
 function dryCell(bot: Bot, p: Point): boolean {

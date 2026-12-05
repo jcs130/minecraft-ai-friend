@@ -627,7 +627,18 @@ export class MinecraftWorld implements World {
   private carriedInventoryBody?: WeakRef<Bot>;
   private carriedInventoryEpisode?: string;
   private consecutiveObserveCount = 0;
-  private consecutiveMemoryWrites = 0;
+  // Reserve before async indexing. Late completions belong to the old window,
+  // even if a body action or a connection/world change has reset the budget.
+  private memoryWindow?: { scope: string; attempts: number; pending: number };
+
+  private activeMemoryWindow() {
+    const bot = this.bridge?.bot;
+    if (!bot?.entity) return undefined; // Offline SDK notebooks have no body to advance.
+    const scope = JSON.stringify([this.connectionGeneration, this.realmKey(), worldDimensionOf(bot),
+      this.cfg.auth, this.cfg.username, this.cfg.memoryAgentId ?? this.botName]);
+    if (this.memoryWindow?.scope !== scope) this.memoryWindow = { scope, attempts: 0, pending: 0 };
+    return this.memoryWindow;
+  }
 
   private inventoryReading(snap: WorldSnapshot | null, publish = false) {
     const bot = this.bridge?.bot as (Bot & {deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle}) | null | undefined;
@@ -1401,6 +1412,10 @@ export class MinecraftWorld implements World {
         && Math.hypot(cue.position[0] - snap.position.x, cue.position[1] - snap.position.y, cue.position[2] - snap.position.z) <= 32);
       parts.push({ key: 'journey', text: movementPolicy + '\n' + journeyOpportunityText(journey, { guidance: false })
         + (current ? '' : '这是历史旅途线索，当前已过期或离开近场；可考虑回访，但须重新观察，不能据此判定当前位置仍可立即探访。') });
+    } else if (running?.travel) {
+      const dest = running.travel.destination.join(',');
+      parts.push({ key: 'journey', text: movementPolicy
+        + `\n当前没有活动旅途观察；原任务#${running.id} 正在前往 [${dest}]（赶路时大脑保持清醒：P0紧急危险用 now/stop，P1高价值发现如村庄/宝箱用 afterCheckpoint 顺路停看，P2常规行进勿打断、可边走边聊后 end_turn）；mc_policy 可查询和调整行走/垫脚/主动战斗策略。` });
     } else parts.push({ key: 'journey', text: movementPolicy + '\n当前没有活动旅途观察；mc_policy 可查询和调整行走/垫脚/主动战斗策略。' });
     return { text: parts.map(part => part.text).filter(Boolean).join('\n'), parts, partKeys: REQUEST_FACT_KEYS,
       partDependencies: { gear: ['equip', 'inventoryIds', 'carriedInventory'], equip: ['gear'], inventoryIds: ['gear'] },
@@ -2383,7 +2398,7 @@ export class MinecraftWorld implements World {
     this.reflexes.start();
     this.combat.start();
     this.idleBehavior = new IdleBehaviorController({
-      config: () => this.cfg.idle ?? MINECRAFT_DEFAULTS.idle,
+      config: () => ({ ...MINECRAFT_DEFAULTS.idle, ...this.cfg.idle }),
       host: {
         scene: () => this.idleScene(),
         execute: async (id, scene, signal) => {
@@ -2722,6 +2737,20 @@ export class MinecraftWorld implements World {
       speakerUuid, text, id, observedAt, opensConversation: channel === 'private' || address === 'self' });
   }
 
+  private hasNearbyOtherPlayer(bot: Bot, maxDist: number): boolean | undefined {
+    const me = bot.entity?.position;
+    if (!me || !bot.entities) return undefined;
+    const self = this.chatName().toLowerCase();
+    for (const entity of Object.values(bot.entities)) {
+      if (!entity || entity === bot.entity || entity.isValid === false) continue;
+      if (entity.type !== 'player' || !entity.position) continue;
+      const username = typeof entity.username === 'string' ? entity.username : '';
+      if (!username || username.toLowerCase() === self || this.isCamera(username)) continue;
+      if (Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z) <= maxDist) return true;
+    }
+    return false;
+  }
+
   private sendPlayerChat(name: 'mc_chat' | 'mc_do', args: Record<string, unknown>, text: string, callId?: string, notes: string[] = []): ToolOutcome {
     const bot = this.bridge?.bot;
     let dispatchStarted = false;
@@ -2742,6 +2771,7 @@ export class MinecraftWorld implements World {
         delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId });
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
+      if (delivery) this.memoryWindow = undefined;
       const audio = delivery?.publicSpeechArtifactId;
       const scope = delivery && this.gameChatScene(bot)?.scope;
       if (delivery && scope) {
@@ -2750,8 +2780,12 @@ export class MinecraftWorld implements World {
       if (delivery?.channel === 'private' && delivery.to) {
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
+      const soloPublicNote = name === 'mc_chat' && delivery?.channel === 'public' && this.hasNearbyOtherPlayer(bot, 48) === false
+        ? '。48 格内暂未观测到其他玩家，远处仍可能收到消息。游戏发送回执不能确认直播播音，面向观众的解说优先用宿主提供的播音工具'
+        : '';
       return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${text}。当前任务和待办保留`
         + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
+        + soloPublicNote
         + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
     } catch (error) {
       if (error instanceof SkillNoop) {
@@ -2853,11 +2887,17 @@ export class MinecraftWorld implements World {
         || this.reflexes?.envActive || bot.currentWindow || bot.isSleeping || bot.usingHeldItem),
     });
     const handlers: Record<string, ToolDef['handler']> = {
-      [commands.name]: commands.handler,
+      [commands.name]: async (args, ctx) => {
+        const res = await commands.handler(args, ctx);
+        if (args.action === 'run' && typeof res !== 'string' && !res.failed && res.data?.status === 'client_submitted') {
+          this.consecutiveObserveCount = 0;
+          this.memoryWindow = undefined;
+        }
+        return res;
+      },
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         ctx.signal?.throwIfAborted();
         const resolved = this.resolveOutgoingChatArgs(args);
         if ('error' in resolved) return { text: resolved.error, failed: true };
@@ -2916,8 +2956,6 @@ export class MinecraftWorld implements World {
       },
 
       mc_script: async (args, ctx) => {
-        this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         if(isMindcraftProgram(args)) {
           const {api:_library,...program}=args;
           args=program;
@@ -2949,6 +2987,10 @@ export class MinecraftWorld implements World {
             const request = prepareWorkRoutine(input.id, args.params);
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
+            if (args.validate !== true) {
+              this.consecutiveObserveCount = 0;
+              this.memoryWindow = undefined;
+            }
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
               execution: { kind: 'method', id: `${this.executionEpoch}:${run.id}`, phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
           }
@@ -3010,6 +3052,10 @@ export class MinecraftWorld implements World {
               params: args.params as Record<string, unknown> | undefined,
               durationMs: args.durationMs as number | undefined, validate: args.validate === true,
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
+            if (args.validate !== true) {
+              this.consecutiveObserveCount = 0;
+              this.memoryWindow = undefined;
+            }
             let waitingCancelled=false;
             try{await this.methods.wait(run.id,Number(args.waitMs??0),ctx.signal);}catch(error){if(ctx.signal?.aborted)waitingCancelled=true;else throw error;}
             const current=this.methods.read(run.id)[0],terminal=current.status!=='running';
@@ -3205,9 +3251,24 @@ export class MinecraftWorld implements World {
         }
       },
       mc_memory: async (args, ctx) => {
+        let reserved: ReturnType<MinecraftWorld['activeMemoryWindow']>;
         try {
           ctx.signal?.throwIfAborted();
+          const window = ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
+          if (window && window.attempts + window.pending >= 3) {
+            return {
+              text: this.toolLog('mc_memory', args, JSON.stringify({
+                saved: false,
+                written: false,
+                throttled: true,
+                writesSinceAction: window.attempts, pending: window.pending,
+                reason: '本轮已提交 3 次笔记（含处理中或去重）。先核对未完成步骤并采取可行行动；若参数被拒且未执行，修正后重提。读取仍可用，勿为解除限制而发言或传送。',
+              })),
+              failed: true,
+            };
+          }
           const bot = this.bridge?.bot;
+          if (window) { reserved = window; window.pending++; }
           const result = await this.gameMemoryService.execute(args, {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
             scope: { realm: args.action==='scene' ? this.learningRealm(this.realmKey()) : this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
@@ -3225,10 +3286,10 @@ export class MinecraftWorld implements World {
                   inventorySync: snap.inventorySync ?? null }) };
             },
           }, this.cfg.memory, ctx.signal);
-          const writeAction = ['remember', 'revise', 'archive', 'capture'].includes(String(args.action));
-          if (writeAction) this.consecutiveMemoryWrites += 1;
-          else this.consecutiveMemoryWrites = 0;
-          const loopHint = this.consecutiveMemoryWrites >= 3 ? '已连续写入记忆，若无新证据请继续行动或结束本轮。' : undefined;
+          if (reserved) reserved.attempts++;
+          const loopHint = reserved && reserved.attempts >= 2
+            ? `已提交 ${reserved.attempts} 次笔记（含去重）；记笔记不推进目标，请继续未完成的行动，无新证据勿续写。`
+            : undefined;
           return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint)), meta: { gameMemory: result } };
         } catch (error) {
           if(error instanceof TrajectoryScoreError){
@@ -3236,11 +3297,12 @@ export class MinecraftWorld implements World {
             return {...outcome,text:this.toolLog('mc_memory',args,outcome.text)};
           }
           return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true };
+        } finally {
+          if (reserved) reserved.pending--;
         }
       },
       mc_goal: async (args) => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         const op = parseGoal(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
@@ -3369,7 +3431,6 @@ export class MinecraftWorld implements World {
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
         this.methods.stop('mc_stop取消方法');
         this.interruptIdle('stop-command');
         if (!this.executor) return this.toolLog('mc_stop', {}, '[mc_stop 失败] World 未启动');
@@ -3381,8 +3442,11 @@ export class MinecraftWorld implements World {
       },
       mc_escape: async () => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
-        return this.toolLog('mc_escape', {}, await this.doEscape());
+        const from = this.bridge?.bot?.entity?.position?.clone();
+        const result = await this.doEscape();
+        const to = this.bridge?.bot?.entity?.position;
+        if (from && to && from.floored().distanceTo(to.floored()) > 0) this.memoryWindow = undefined;
+        return this.toolLog('mc_escape', {}, result);
       },
     };
     return [...minecraftToolDecls().map((decl) => ({
@@ -5573,8 +5637,6 @@ export class MinecraftWorld implements World {
     controller?: 'system1' | 'system2' | 'human' | 'unknown',
     callContext?: Pick<ToolCallContext, 'callId'>,
   ): string | ToolOutcome {
-    this.consecutiveObserveCount = 0;
-    this.consecutiveMemoryWrites = 0;
     // Proven pre-dispatch rejection: no queue mutation, navigation or interaction took place.
     const invalidArguments = (rule: string, text: string,
       correction?: ReturnType<typeof describeSkillInputCorrection>): ToolOutcome => ({
@@ -5621,7 +5683,14 @@ export class MinecraftWorld implements World {
       const visible = { errors: correction.errors.map(({ path, expected, problem }) => ({ path, expected, problem })),
         ...(correction.uncheckedSteps ? { uncheckedSteps: correction.uncheckedSteps } : {}),
         minimal_legal_example: correction.minimal_legal_example, ...(actionContract ? { actionContract } : {}) };
-      return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\nmc_help ${JSON.stringify(correction.helpArguments)}\n整批未提交，当前任务和待办保留。`, correction);
+      const stepCount = Array.isArray(args.steps) ? args.steps.length : 0;
+      const hasObserveStep = Array.isArray(args.steps)
+        && args.steps.some((step) => step && typeof step === 'object' && (step as { skill?: unknown }).skill === 'observe');
+      const helpHint = actionContract
+        ? `已内联 ${skill} 技能说明（无需再调 mc_help ${JSON.stringify(correction.helpArguments)}）`
+        : `mc_help ${JSON.stringify(correction.helpArguments)}`;
+      const recoveryLine = `${stepCount > 1 ? `整批未提交（共 ${stepCount} 步均未执行）` : '整批未提交'}，当前任务和待办保留。${helpHint}；请按上方参数说明修正后在本轮直接重新调用 ${name} 执行原计划${hasObserveStep ? '（纯空间观察请直接用 mc_observe，无需塞进 mc_do）' : ''}，勿仅记笔记后结束回合。`;
+      return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\n${recoveryLine}`, correction);
     }
     if (!this.executor) return { text: this.toolLog(name, args, `[${name} 失败] World 未启动`), failed: true };
     // A stopped login cannot execute a new body task. Reject before queue=replace
@@ -5692,6 +5761,12 @@ export class MinecraftWorld implements World {
       if (!methodAdmission && mode.mode === 'now' && this.methodOwnsBody()) this.methods.stop('紧急身体任务已受理，原身体方法取消');
       this.interruptIdle('task');
     }, name);
+    if (admitted && !completedImmediately) {
+      this.consecutiveObserveCount = 0;
+      if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
+        this.memoryWindow = undefined;
+      }
+    }
     // 受理回执附当前队列状态，与结局回执和世界快照共用渲染。
     const queue = renderQueue(this.executor.status());
     const receipt = this.toolLog(
@@ -6032,6 +6107,7 @@ export class MinecraftWorld implements World {
         const p=Array.isArray(a)?{x:a[0],y:a[1],z:a[2]}:{x:Math.floor(me.x),y:Math.floor(me.y),z:Math.floor(me.z)};
         this.campStock.register(scope,c.name,p,(c.radius===undefined?24:c.radius) as number);
         this.campScanAfter=0;
+        this.journeyCampCache=null;
       } else if(Object.keys(args).some(k=>!['detail','camp','item','offset'].includes(k)) ||
         (args.camp!==undefined && typeof args.camp!=='string') || (args.item!==undefined && typeof args.item!=='string'))throw Error('营地查询参数为 camp、item 和 offset。');
       const camps=this.campStock.camps(scope);
@@ -7784,13 +7860,29 @@ export class MinecraftWorld implements World {
   protected readonly journeyObserver=new JourneyObserver();
   protected journeyBlocks:{generation:number;dimension:string;cues:JourneyCue[]}|null=null;
   protected journeyScope():string{return `${this.realmKey()}:${this.cfg.auth}:${this.cfg.username}`;}
+  private journeyCampCache:{scope:string;until:number;camps:ReturnType<CampStockBook['camps']>}|null=null;
+  private outsideJourneyCamps(cues:JourneyCue[],now:number):JourneyCue[] {
+    const scope=this.campScope();
+    if(!scope)return cues;
+    // Entity and block observations share one current-world exclusion. Never read SQLite every tick.
+    if(this.journeyCampCache?.scope!==scope||now>=this.journeyCampCache.until){
+      let camps:ReturnType<CampStockBook['camps']>=[];
+      try{camps=this.campStock.camps(scope);}
+      catch(error){this.campObservationError=String(error);}
+      this.journeyCampCache={scope,until:now+12_000,camps};
+    }
+    const {camps}=this.journeyCampCache;
+    return cues.filter(({position:[x,y,z]})=>!camps.some(c=>Math.hypot(x-c.x,y-c.y,z-c.z)<=c.radius+12));
+  }
   protected journeyTick(bot:Bot,cues:JourneyCue[]):void {
     const queue=this.executor?.status(),running=queue?.running,p=bot.entity.position,now=Date.now();
     const movement=typeof bot.blockAt==='function'?movementReadout(bot):null;
     const surfaceWater=movement?.bodyWet===true&&movement.headWet===false&&!movement.vehicleAttached;
-    const cached=this.journeyBlocks?.generation===this.connectionGeneration&&this.journeyBlocks.dimension===normalizeDimension(dimensionOf(bot))?this.journeyBlocks.cues:[];
+    const dimension=worldDimensionOf(bot);
+    const cached=this.journeyBlocks?.generation===this.connectionGeneration&&this.journeyBlocks.dimension===dimension?this.journeyBlocks.cues:[];
+    const candidates=[...cues,...cached];
     const report=this.journeyObserver.observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),atMs:now,
-      dimension:normalizeDimension(dimensionOf(bot)),position:[p.x,p.y,p.z],
+      dimension,position:[p.x,p.y,p.z],
       intent:(this.cfg.journey??MINECRAFT_DEFAULTS.journey).enabled&&running?.travel
         ?{taskId:running.id,stepIndex:running.stepIndex,...running.travel}:null,
       safeToConsider:!queue?.hold&&!this.bodyInhibitReason&&!this.reflexes?.envActive&&!this.combat?.active
@@ -7798,7 +7890,7 @@ export class MinecraftWorld implements World {
         &&((bot.entity.onGround===true&&!bodyInWater(bot))||surfaceWater),
       surfaceWater,
       bodyWater: movement?.bodyWet===true&&!movement.vehicleAttached,
-      cues:[...cues,...cached]});
+      cues:running?.travel&&candidates.length?this.outsideJourneyCamps(candidates,now):[]});
     if(report)this.emit('minecraft.event',`[Minecraft] ${journeyOpportunityText(report)}`,false,{trigger:'debounce',meta:{journey:report}});
   }
   protected proximityTick(bot: any): void {
@@ -7868,7 +7960,7 @@ export class MinecraftWorld implements World {
         });
         continue;
       }
-      if(visible&&(name==='villager'||name==='wandering_trader')&&d<=24)journeyCues.push({kind:'npc',key:`entity:${eid}`,label:zhEntity(name),
+      if(visible&&(name==='villager'||name==='wandering_trader'||name==='iron_golem')&&d<=28)journeyCues.push({kind:'npc',key:`entity:${eid}`,label:zhEntity(name),
         position:[e.position.x,e.position.y,e.position.z],source:'visible-entity',observedAtMs:Date.now()});
       const stateKind = kind === 'hostile' ? 'hostile' : 'notable';
       const extendedVisible = stateKind === 'hostile' && rangedReady && visible;
@@ -8533,10 +8625,17 @@ export class MinecraftWorld implements World {
         if (owned) entity.companion = { key: entity.identity?.uuid ?? entity.uuid ?? `entity:${entity.entityId ?? label}`, label };
       }
       this.observeCamp(bot,snap);
-      if(snap.blocksScanned)this.journeyBlocks={generation:this.connectionGeneration,dimension:normalizeDimension(snap.dimension),cues:snap.nearbyBlocks
-        .filter(b=>/(?:^|_)sign$/.test(b.name)||['bell','spawner','trial_spawner','vault','lectern','enchanting_table','nether_portal','end_portal'].includes(b.name))
-        .slice(0,8).map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
-          position:[b.x,b.y,b.z] as [number,number,number],source:'visible-block' as const,observedAtMs:Date.now()}))};
+      if(snap.blocksScanned){
+        const landmarkBlocks=new Set([
+          'bell','spawner','trial_spawner','vault','lectern','enchanting_table','nether_portal','end_portal',
+          'chest','trapped_chest','barrel','brewing_stand','blast_furnace','smoker','cartography_table',
+          'smithing_table','hay_block','composter','lodestone','crying_obsidian','respawn_anchor',
+        ]);
+        this.journeyBlocks={generation:this.connectionGeneration,dimension:worldDimensionOf(bot),cues:snap.nearbyBlocks
+          .filter(b=>/(?:^|_)sign$/.test(b.name)||landmarkBlocks.has(b.name))
+          .map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
+            position:[b.x,b.y,b.z] as [number,number,number],source:'visible-block' as const,observedAtMs:Date.now()}))};
+      }
       return snap;
     } catch {
       return null; // 区块未加载完成时跳过该快照;下一 tick 重试。

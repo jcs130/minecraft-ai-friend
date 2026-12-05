@@ -1,3 +1,4 @@
+import { installWorldIdentity } from '../core/world-scope.ts';
 import type { Bot } from 'mineflayer';
 import pathfinder from 'mineflayer-pathfinder';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -298,12 +299,14 @@ it('keeps route advice usable during a measured progress notice with no new land
   expect(h.exec.status().waiting).toHaveLength(0);
 });
 
-it('a journey encounter wakes the host without stopping travel; an explicitly chosen detour resumes the same destination',async()=>{
+it.each(['minecraft:overworld','minecraft:world_new'])('in %s a journey encounter wakes the host without stopping travel; an explicitly chosen detour resumes the same destination',async dimension=>{
   const h=rig();rigs.push(h);h.bot.food=20;
+  installWorldIdentity(h.bot);
+  h.bot._client.emit('login',{worldState:{name:dimension}});
   h.exec.submit([{skill:'goto',at:[128,64,0],walkOnly:true}],'append');
   await vi.advanceTimersByTimeAsync(800);
   const original=h.exec.status().running!.id;
-  expect(h.exec.status().running!.travel).toEqual({destination:[128,64,0],dimension:'minecraft:overworld'});
+  expect(h.exec.status().running!.travel).toEqual({destination:[128,64,0],dimension});
   const here=h.bot.entity.position;
   (h.world as any).journeyTick(h.bot,[{kind:'npc',key:'entity:7',label:'villager',position:[here.x+4,64,here.z],source:'visible-entity',observedAtMs:Date.now()}]);
   const event=h.host.events.find(e=>e.meta?.journey);
@@ -322,6 +325,41 @@ it('a journey encounter wakes the host without stopping travel; an explicitly ch
   await vi.advanceTimersByTimeAsync(40_000);
   expect(h.reports.filter(r=>r.kind==='done'&&r.taskId===original)).toHaveLength(1);
   expect(h.bot.entity.position.x).toBeGreaterThan(126);
+});
+
+it('excludes both local camp NPCs and cached camp landmarks while retaining discoveries outside camp',async()=>{
+  const h=rig();rigs.push(h);h.bot.food=20;
+  const w=h.world as any;
+  installWorldIdentity(h.bot);
+  h.bot._client.emit('login',{worldState:{name:'minecraft:world_new'}});
+  w.cfg={...w.cfg,username:'Explorer'};
+  const scope=w.campScope();
+  expect(scope).toBeTruthy();
+  w.campStock.register(scope,'home',{x:0,y:64,z:0},4);
+  h.exec.submit([{skill:'goto',at:[128,64,0],walkOnly:true}],'append');
+  await vi.advanceTimersByTimeAsync(800);
+  const cue={kind:'landmark',key:'camp',label:'chest',position:[4,64,0],source:'visible-block',observedAtMs:Date.now()};
+  w.journeyBlocks={generation:w.connectionGeneration,dimension:'minecraft:world_new',cues:[cue,{...cue,key:'outside',position:[20,64,0]}]};
+  w.journeyTick(h.bot,[{...cue,kind:'npc',key:'golem',label:'iron_golem',source:'visible-entity'}]);
+  expect(h.host.events.find(e=>e.meta?.journey)?.meta?.journey).toMatchObject({observations:[{key:'outside'}]});
+});
+
+it('does not resume an old checkpoint in another world of the same dimension type',async()=>{
+  const h=rig();rigs.push(h);h.bot.food=20;
+  installWorldIdentity(h.bot);
+  h.bot._client.emit('login',{worldState:{name:'minecraft:world_new'}});
+  h.exec.submit([{skill:'goto',at:[128,64,0],walkOnly:true}],'append');
+  await vi.advanceTimersByTimeAsync(800);
+  const original=h.exec.status().running!.id;
+  h.internals.opts.report=(r:TaskReport)=>{
+    h.reports.push(r);
+    if(r.kind==='done'&&r.taskId!==original)h.bot._client.emit('respawn',{worldState:{name:'minecraft:other'}});
+  };
+  h.exec.submit([{skill:'chat',text:'detour inspected'}],'afterCheckpoint');
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(h.said).toEqual(['detour inspected']);
+  expect(h.reports.some(r=>r.taskId===original&&r.kind==='blocked')).toBe(true);
+  expect(h.bot.entity.position.x).toBeLessThan(100);
 });
 
 it('does not bind an earlier opportunity to a replacement task and marks aged cues as history',async()=>{

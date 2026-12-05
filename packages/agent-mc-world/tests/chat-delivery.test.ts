@@ -50,6 +50,25 @@ it('sends the dedicated public and private chat without taking a held body queue
   } finally { r.close(); }
 });
 
+it('keeps local presence distinct from public delivery and host playback', async () => {
+  const r = methodHarness('1.21.1');
+  try {
+    const bridge = Reflect.get(r.world, 'bridge');
+    bridge.connectionState = { ready: true };
+    const bot = bridge.bot;
+    const tool = r.world.tools().find(t => t.name === 'mc_chat')!;
+    const send = (text: string, to?: string) => tool.handler({ text, to }, { role: 'test', log: r.host.log });
+    const hint = '暂未观测到其他玩家';
+    expect(await send('早上好')).toMatchObject({ text: expect.stringContaining(hint) });
+    expect(await send('你好', 'Alex')).toMatchObject({ text: expect.not.stringContaining(hint) });
+    bot.entities[42] = { type: 'player', username: 'Alex', position: bot.entity.position.offset(48, 0, 0) };
+    expect(await send('一起走吗')).toMatchObject({ text: expect.not.stringContaining(hint) });
+    bot.entities[42].position.x += 1;
+    expect(await send('到村庄了')).toMatchObject({ text: expect.stringContaining(hint) });
+    expect(r.said).toHaveLength(4);
+  } finally { r.close(); }
+});
+
 it('relays nearby transcripts with identity and timing, and keeps transport receipts distinct', () => {
   const event: EventEnvelope = { cursor: 1, type: 'minecraft.chat', ts: '2026-11-30T01:02:03Z', source: 'minecraft',
     origin: 'external', senderKey: 'Alex', text: '[MC 附近语音] Alex: 你好', trigger: 'flush',

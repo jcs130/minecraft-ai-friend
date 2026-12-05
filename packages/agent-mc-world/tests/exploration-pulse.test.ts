@@ -138,8 +138,8 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
     expect(first.meta?.gameMemory).toMatchObject({ saved: true, goalCompleted: false });
 
     const second = await memTool.handler(args, { role: 'main', log: r.host.log }) as { text: string; meta?: { gameMemory?: Record<string, unknown> } };
-    expect(second.text.length).toBeLessThan(260);
-    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用') });
+    expect(second.text.length).toBeLessThan(340);
+    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用'), loopHint: expect.stringContaining('记笔记不推进目标') });
     expect(second.meta?.gameMemory).toMatchObject({ deduplicated: true, written: false, goalCompleted: false });
     const third = await memTool.handler(args, { role: 'main', log: r.host.log });
     if (typeof third === 'string') throw Error('Expected structured memory receipt');
@@ -148,4 +148,103 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
   } finally {
     r.close();
   }
+});
+
+it('keeps memory-write action warning across observe and rejected mc_do, and resets only after a real body action is admitted', async () => {
+  const dir = fixtureDir();
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
+  const r = methodHarness('1.21.1', () => world);
+  try {
+    const memTool = world.tools().find(t => t.name === 'mc_memory')!;
+    const obsTool = world.tools().find(t => t.name === 'mc_observe')!;
+    const doTool = world.tools().find(t => t.name === 'mc_do')!;
+
+    const mkArgs = (n: number) => ({
+      action: 'remember',
+      kind: 'note',
+      summary: `独立笔记 #${n}`,
+      content: `内容 ${n}`,
+      tags: ['test'],
+      source: { kind: 'agent_note', speaker: 'tester', reference: `run:note-${n}` },
+    });
+
+    const w1 = await memTool.handler(mkArgs(1), { role: 'main', log: r.host.log }) as { text: string };
+    expect(JSON.parse(w1.text)).not.toHaveProperty('loopHint');
+
+    // Interleaved observation and a rejected mc_do must NOT reset the body-action progress counter
+    await obsTool.handler({ mode: 'summary' }, { role: 'main', log: r.host.log });
+    const rejected = await doTool.handler({ steps: [{ skill: 'observe', mode: 'sites', radius: 24 }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
+    expect(rejected.failed).toBe(true);
+
+    const w2 = await memTool.handler(mkArgs(2), { role: 'main', log: r.host.log }) as { text: string };
+    expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已提交 2 次笔记') });
+
+    // A 3rd write succeeds with warning, and a 4th write without real body action is hard-throttled
+    const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w3.failed).not.toBe(true);
+    const w4 = await memTool.handler(mkArgs(4), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w4.failed).toBe(true);
+    expect(JSON.parse(w4.text)).toMatchObject({ saved: false, written: false, throttled: true });
+
+    // A no-op goto to current feet must NOT reset the throttle
+    const feet = r.bot.entity.position.floored();
+    await doTool.handler({ steps: [{ skill: 'goto', at: [feet.x, feet.y, feet.z] }] }, { role: 'main', log: r.host.log });
+    const w4b = await memTool.handler(mkArgs(5), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w4b.failed).toBe(true);
+
+    // Admitting a real body movement task resets the counter and lifts the throttle
+    const admitted = await doTool.handler({ steps: [{ skill: 'goto', at: [feet.x + 12, feet.y, feet.z] }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
+    expect(admitted.failed).not.toBe(true);
+
+    const w5 = await memTool.handler(mkArgs(6), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w5.failed).not.toBe(true);
+    expect(JSON.parse(w5.text)).not.toHaveProperty('loopHint');
+  } finally {
+    r.close();
+  }
+});
+
+it('bounds parallel note submissions, releases invalid reservations, and isolates world and connection changes', async () => {
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: fixtureDir() });
+  const r = methodHarness('1.21.1', () => world);
+  const ctx = { role: 'main', log: r.host.log };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const out = await world.tools().find(t => t.name === name)!.handler(args, ctx);
+    if (typeof out === 'string') throw Error('Expected structured result');
+    return out;
+  };
+  const note = (n: number) => call('mc_memory', { action: 'remember', kind: 'note',
+    summary: 'test', content: String(n), source: { kind: 'agent_note' } });
+  try {
+    expect((await call('mc_memory', { action: 'revise' })).failed).toBe(true);
+    const batch = await Promise.all([1, 2, 3, 4].map(note));
+    expect(batch.slice(0, 3).map(x => JSON.parse(x.text).saved)).toEqual([true, true, true]);
+    expect(JSON.parse(batch[3].text)).toMatchObject({ throttled: true, written: false });
+    Object.assign(Reflect.get(world, 'bridge'), { connectionState: { ready: true, phase: 'play' } });
+    Object.assign(r.bot, { tabComplete: async () => [] });
+    expect((await call('mc_command', { action: 'suggest', command: '/help' })).failed).not.toBe(true);
+    expect((await call('mc_memory', { action: 'search', query: 'test' })).failed).not.toBe(true);
+    expect(JSON.parse((await note(5)).text).throttled).toBe(true);
+    r.bot.game.dimension = 'the_nether';
+    expect(JSON.parse((await note(6)).text).saved).toBe(true);
+    await note(7);
+    await note(8);
+    expect(JSON.parse((await note(9)).text).throttled).toBe(true);
+    Reflect.set(world, 'connectionGeneration', 2);
+    expect(JSON.parse((await note(10)).text).saved).toBe(true);
+  } finally { r.close(); }
+});
+
+it('keeps disconnected notebook edits usable without forcing a game login', async () => {
+  const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: fixtureDir() }));
+  try {
+    Reflect.set(r.world, 'bridge', undefined);
+    const memory = r.world.tools().find(t => t.name === 'mc_memory')!;
+    for (let i = 0; i < 5; i++) {
+      const out = await memory.handler({ action: 'remember', kind: 'note', summary: 'offline', content: String(i),
+        source: { kind: 'agent_note' } }, { role: 'main', log: r.host.log });
+      if (typeof out === 'string') throw Error('Expected structured result');
+      expect(JSON.parse(out.text).saved).toBe(true);
+    }
+  } finally { r.close(); }
 });

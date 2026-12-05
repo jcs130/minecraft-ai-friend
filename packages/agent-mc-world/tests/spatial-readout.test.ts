@@ -126,4 +126,34 @@ describe('shared current spatial read feedback',()=>{
       r.close();
     }
   });
+
+  it('reports factual openExits for observed corridor voxels and clearBearings/furthestHit for rays summaries', async () => {
+    const r = methodHarness('1.21.1'), dispose = installWorldIdentity(r.bot);
+    r.bot._client.emit('login', { worldState: { name: 'minecraft:aincrad' } });
+    try {
+      const feet = r.bot.entity.position.floored();
+      // 1-wide north-south stone corridor: floor stone at y-1, walls east/west at x±1, open air along z (north/south)
+      r.bot.blockAt = ((p: Vec3) => {
+        if (p.y < feet.y) return { name: 'stone', stateId: 1, shapes: [[0, 0, 0, 1, 1, 1]], getProperties: () => ({}) };
+        if (p.y >= feet.y + 2) return { name: 'stone', stateId: 1, shapes: [[0, 0, 0, 1, 1, 1]], getProperties: () => ({}) };
+        if (p.x === feet.x) return { name: 'air', stateId: 0, shapes: [], getProperties: () => ({}) };
+        return { name: 'stone', stateId: 1, shapes: [[0, 0, 0, 1, 1, 1]], getProperties: () => ({}) };
+      }) as never;
+      const tool = r.world.tools().find(x => x.name === 'mc_observe')!;
+      const voxelsRes = await tool.handler({ mode: 'summary' }, { role: 'main', log: r.host.log });
+      if (typeof voxelsRes === 'string') throw Error('Expected structured voxels observe result');
+      expect((voxelsRes.data?.summary as { openExits?: string[] })?.openExits).toEqual(['north', 'south']);
+      expect(voxelsRes.text).toContain('"openExits":["north","south"]');
+
+      const raysRes = await tool.handler({ mode: 'rays', rays: [[0, 0, 12], [0, 90, 12], [0, -90, 12], [0, 180, 12]] }, { role: 'main', log: r.host.log });
+      if (typeof raysRes === 'string') throw Error('Expected structured rays observe result');
+      const raySummary = raysRes.data?.summary as { clearRays?: number; clearBearings?: string[]; furthestClear?: { worldBearing: string | null; range: number } };
+      expect(raySummary.clearRays).toBeGreaterThanOrEqual(2);
+      expect(raySummary.clearBearings).toEqual(expect.arrayContaining(['north', 'south']));
+      expect(raySummary.furthestClear?.range).toBeGreaterThanOrEqual(12);
+    } finally {
+      dispose();
+      r.close();
+    }
+  });
 });
