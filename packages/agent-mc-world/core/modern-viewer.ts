@@ -8,7 +8,51 @@ import { viewerBodyState } from './viewer-body-state.ts';
 import { viewerSleepState } from './viewer-sleep.ts';
 /** Read-only modern Minecraft picture served from the current Mineflayer bot. */
 import { createRequire } from 'node:module';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+
+// One stable capture URL. Only the selected camera owns a renderer and audio.
+export const liveViewerPage = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Minecraft 画面</title>
+<style>body{margin:0;background:#111820;color:white;font:16px system-ui}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}output{position:fixed;top:1rem;left:1rem;background:#141920dd;padding:.5rem 1rem;border-radius:.4rem;pointer-events:none}output:empty{display:none}</style>
+<script defer src="/live/shell.js"></script></head><body><iframe title="Minecraft" allow="autoplay; fullscreen" allowfullscreen></iframe><output>正在连接观战…</output></body></html>`;
+
+export const liveViewerScript = `(() => {
+  const frame = document.querySelector('iframe'), status = document.querySelector('output');
+  const views = ['/', '/third/', '/3dview/'];
+  let camera = '/third/', session = '', failed = false, misses = 0;
+  try {
+    const saved = localStorage.getItem('mc.live.camera');
+    if (views.includes(saved)) camera = saved;
+  } catch {}
+  frame.addEventListener('load', () => {
+    try {
+      const page = frame.contentWindow.location.pathname;
+      if (!views.includes(page)) { failed = true; return; }
+      camera = page;
+      failed = false;
+      status.textContent = '';
+      try { localStorage.setItem('mc.live.camera', camera); } catch {}
+    } catch { failed = true; }
+  });
+  async function check() {
+    try {
+      const res = await fetch('/live/session', {cache:'no-store', signal:AbortSignal.timeout(5000)});
+      if (!res.ok) throw Error();
+      const id = await res.text();
+      if (!id) throw Error();
+      if (session !== id || failed) {
+        frame.src = camera + location.search;
+        session = id;
+        failed = false;
+      }
+      misses = 0;
+      status.textContent = '';
+    } catch {
+      if (++misses >= 2) status.textContent = '观战连接暂断，正在自动重连…';
+    } finally { setTimeout(check, 2500); }
+  }
+  check();
+})();`;
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -847,6 +891,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const headTextures = createViewerHeadTextures();
   const captureLeases = new Map<string, ViewerCaptureLease>();
   const agentViews = new AgentViewGallery();
+  const viewerInstance = randomUUID();
   const server = createServer((req, res) => { void handleRequest(req, res); });
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
@@ -860,6 +905,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       }
       if (pathname === '/dungeon' || pathname.startsWith('/dungeon/')) {
         res.writeHead(308, { location: '/3dview' + (pathname.slice(8) || '/') + new URL(req.url ?? '/', origin).search }); res.end(); return;
+      }
+      if (pathname === '/live/' || pathname === '/live' || pathname === '/live/session' || pathname === '/live/shell.js') {
+        const session = pathname === '/live/session', script = pathname === '/live/shell.js';
+        res.writeHead(200, {
+          'content-type': (session ? 'text/plain' : script ? 'text/javascript' : 'text/html') + '; charset=utf-8',
+          'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; frame-src 'self'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'",
+        });
+        res.end(session ? viewerInstance : script ? liveViewerScript : liveViewerPage);
+        return;
       }
       if (pathname === '/' || pathname === '/third/' || pathname === '/3dview/' || pathname === '/photo/') {
         const viewMode = pathname === '/third/' ? 'third' : pathname === '/3dview/' ? '3dview' : 'first';
