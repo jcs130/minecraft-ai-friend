@@ -138,6 +138,7 @@ import {
 import { gameChatAddress, GameChatLane, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatOutcome } from './game-chat-lane.ts';
 import {
+  buildChatAdvisory,
   classifyPublicChat,
   PublicChatFloorTracker,
   type ChatSpatialContext,
@@ -639,6 +640,7 @@ export class MinecraftWorld implements World {
   private readonly observeNearCache = new Map<string, { anchor: [number, number, number]; observedAt: string; atMs: number; next: Record<string, unknown> | null }>();
   protected readonly submapKeyframes = new SubmapKeyframeManager();
   private lastAddressedSelfAt = 0;
+  private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
   private lastGlobalUnsolicitedWhisperAt = 0;
   private publicRepliesSinceAddress = 0;
@@ -723,21 +725,36 @@ export class MinecraftWorld implements World {
         this.publicChatFloor.recordPlayerPublic(speaker, body, now);
 
         if (!candidate.admit) {
+          const allowAmbient = this.publicChatFloor.consumeAmbientPiggybackBudget(now);
+          const advisory = buildChatAdvisory({
+            route: 'ignore',
+            triggerReason: candidate.reason,
+            allowAmbientPiggyback: allowAmbient,
+          });
           onResolved({
             route: 'ignore',
+            ...advisory,
             confidence: 1,
             probability: 1,
             triggerReason: candidate.reason,
+            recentTranscript,
             source: 'fallback',
           });
           return;
         }
         if (this.pendingChatClassifications > 6 && heuristicAddress !== 'self') {
+          const advisory = buildChatAdvisory({
+            route: 'ignore',
+            triggerReason: candidate.reason,
+            allowAmbientPiggyback: false,
+          });
           onResolved({
             route: 'ignore',
+            ...advisory,
             confidence: 0,
             probability: 0,
             triggerReason: candidate.reason,
+            recentTranscript,
             source: 'fallback',
           });
           return;
@@ -755,21 +772,32 @@ export class MinecraftWorld implements World {
           botLastPublic: candidate.botLastPublic,
           thirdPartySpeakers,
           lastThirdPartyMessage,
-        });
-        this.publicChatFloor.recordClassification(speaker, classified, Date.now());
+        }, { allowAmbientPiggyback: true });
+        const doneAt = Date.now();
+        if (classified.advisoryKind === 'ambient' && !this.publicChatFloor.consumeAmbientPiggybackBudget(doneAt)) {
+          classified.deliveryTier = 'archive_only';
+          classified.adviceSuffix = '';
+        }
+        if (classified.advisoryKind === 'borderline' || classified.advisoryKind === 'mention_gossip') {
+          this.lastAdvisoryPublicAt = doneAt;
+        }
+        this.publicChatFloor.recordClassification(speaker, classified, doneAt);
         this.diag.write({
           lane: 'event',
           event: 'chat-classifier',
-          msg: `${speaker}: ${classified.route} (${classified.probability.toFixed(2)}, ${candidate.reason})`,
+          msg: `${speaker}: ${classified.route}/${classified.deliveryTier} (${classified.advisoryKind}, ${classified.probability.toFixed(2)}, ${candidate.reason})`,
           data: { speaker, text: body.slice(0, 120), ...classified },
         });
         onResolved(classified);
       })
       .catch(() => {
+        const route = heuristicAddress === 'self' ? 'reply_public' : 'ignore';
+        const advisory = buildChatAdvisory({ route, allowAmbientPiggyback: true });
         onResolved({
-          route: heuristicAddress === 'self' ? 'reply_public' : 'ignore',
+          route,
+          ...advisory,
           confidence: 0,
-          probability: heuristicAddress === 'self' ? 1 : 0,
+          probability: route === 'reply_public' ? 1 : 0,
           source: 'fallback',
         });
       })
@@ -857,6 +885,11 @@ export class MinecraftWorld implements World {
         }
         return null;
       }
+      // Allow System 2 (or a dedicated social LLM) to deliberately override a recent borderline/mention_gossip advisory
+      // with polite 30s spacing, instead of hard-blocking for 90s.
+      if (now - this.lastAdvisoryPublicAt <= 90_000 && now - this.lastPublicReplyAt >= 30_000) {
+        return null;
+      }
       while (this.unsolicitedPublicSentAt.length && now - this.unsolicitedPublicSentAt[0]! > 600_000) {
         this.unsolicitedPublicSentAt.shift();
       }
@@ -907,12 +940,13 @@ export class MinecraftWorld implements World {
     this.lastOutboundMcChatAt = now;
     if (delivery.channel === 'public') {
       if (delivery.text) this.publicChatFloor.recordBotPublic(delivery.text, now);
-      if (now - this.lastAddressedSelfAt > 120_000) {
-        this.unsolicitedPublicSentAt.push(now);
-        while (this.unsolicitedPublicSentAt.length > 10) this.unsolicitedPublicSentAt.shift();
-      } else {
+      if (now - this.lastAddressedSelfAt <= 120_000 || now - this.lastAdvisoryPublicAt <= 90_000) {
         this.publicRepliesSinceAddress++;
         this.lastPublicReplyAt = now;
+        this.lastAdvisoryPublicAt = 0;
+      } else {
+        this.unsolicitedPublicSentAt.push(now);
+        while (this.unsolicitedPublicSentAt.length > 10) this.unsolicitedPublicSentAt.shift();
       }
     } else if (delivery.channel === 'private' && delivery.to) {
       const key = delivery.to.trim().toLowerCase();
@@ -7160,29 +7194,39 @@ export class MinecraftWorld implements World {
         ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
         : undefined;
       const finishEmit = (classified?: IncomingChatClassification) => {
-        const classifierApproved = classified?.route === 'reply_public' || classified?.route === 'action_request';
-        const suppressedByClassifier = classified?.route === 'ignore';
-        const effectiveDeliver = !fromSelf && (classifierApproved || (mode.deliver !== false && !suppressedByClassifier));
-        const effectiveAddress = suppressedByClassifier
-          ? 'none'
-          : classifierApproved
-            ? 'self'
+        const wakeByClassifier = classified?.deliveryTier === 'wake';
+        const piggybackByClassifier = classified?.deliveryTier === 'piggyback_advisory';
+        const effectiveDeliver = !fromSelf && (
+          wakeByClassifier
+          || piggybackByClassifier
+          || (!classified && mode.deliver !== false)
+        );
+        const effectiveAddress = wakeByClassifier
+          ? 'self'
+          : classified
+            ? 'none'
             : address;
-        const bypassFastLane = classified?.route === 'action_request';
-        const claimed = effectiveDeliver && effectiveAddress !== 'other' && !bypassFastLane
+        const bypassFastLane = classified?.route === 'action_request' || piggybackByClassifier;
+        const claimed = effectiveDeliver && !piggybackByClassifier && effectiveAddress !== 'other' && !bypassFastLane
           && this.receiveGameChat(bot, 'public', username,
             identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined, message, undefined, undefined, effectiveAddress);
-        if (effectiveDeliver && (effectiveAddress === 'self' || classifierApproved)) {
+        if (effectiveDeliver && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier)) {
           noteChatInput(bot, username, false);
           this.noteDirectChatAddress(username, 'public');
-        } else if (effectiveDeliver && effectiveAddress === 'none' && this.isPlayerNearby(bot, username, 12)) {
+        } else if (effectiveDeliver && !piggybackByClassifier && effectiveAddress === 'none' && this.isPlayerNearby(bot, username, 12)) {
           this.noteDirectChatAddress(username, 'public');
         }
         const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
-        const urgent = effectiveDeliver && !claimed && (effectiveAddress === 'self' || classifierApproved);
-        this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : ''),
+        const urgent = effectiveDeliver && !claimed && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier);
+        const deliverOpts = !effectiveDeliver || claimed
+          ? { deliver: false }
+          : piggybackByClassifier
+            ? { trigger: 'piggyback' as const }
+            : (mode.trigger && !wakeByClassifier ? { trigger: mode.trigger } : {});
+        const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+        this.emit('minecraft.chat', `[MC] ${username}: ${message}${adviceSuffix}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : ''),
           urgent,
-          { ...(!effectiveDeliver || claimed ? { deliver: false } : mode.trigger && !classifierApproved ? { trigger: mode.trigger } : {}), meta: {
+          { ...deliverOpts, meta: {
             uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
             ...(classified ? { chatClassifier: classified } : {}),
             ...(socialNote ? { socialNote } : {}),
@@ -7390,25 +7434,32 @@ export class MinecraftWorld implements World {
             this.socialRoster.recordInteraction(this.socialScope(), sender, address === 'self' ? 'mention' : 'public', senderUuid);
           }
           const finishFallback = (classified?: IncomingChatClassification) => {
-            const classifierApproved = classified?.route === 'reply_public' || classified?.route === 'action_request';
-            const suppressed = classified?.route === 'ignore';
-            const effectiveDeliver = !fromSelf && (classifierApproved || (mode.deliver !== false && !suppressed));
-            const effectiveAddress = suppressed
-              ? 'none'
-              : classifierApproved
-                ? 'self'
+            const wakeByClassifier = classified?.deliveryTier === 'wake';
+            const piggybackByClassifier = classified?.deliveryTier === 'piggyback_advisory';
+            const effectiveDeliver = !fromSelf && (
+              wakeByClassifier
+              || piggybackByClassifier
+              || (!classified && mode.deliver !== false)
+            );
+            const effectiveAddress = wakeByClassifier
+              ? 'self'
+              : classified
+                ? 'none'
                 : address;
-            if (effectiveDeliver && sender && identity && !this.isCamera(sender)) {
-              if (effectiveAddress === 'self' || classifierApproved
+            if (effectiveDeliver && !piggybackByClassifier && sender && identity && !this.isCamera(sender)) {
+              if (effectiveAddress === 'self' || wakeByClassifier
                 || (effectiveAddress === 'none' && this.isPlayerNearby(bot, sender, 12))) {
                 this.noteDirectChatAddress(sender, 'public');
               }
             }
             const deliverOpts = !effectiveDeliver
               ? { deliver: false }
-              : mode.trigger && !classifierApproved ? { trigger: mode.trigger } : {};
-            const urgent = effectiveDeliver && (effectiveAddress === 'self' || classifierApproved);
-            this.emit('minecraft.chat', `[MC] ${text}`,
+              : piggybackByClassifier
+                ? { trigger: 'piggyback' as const }
+                : (mode.trigger && !wakeByClassifier ? { trigger: mode.trigger } : {});
+            const urgent = effectiveDeliver && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier);
+            const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+            this.emit('minecraft.chat', `[MC] ${text}${adviceSuffix}`,
               urgent,
               { ...deliverOpts,
                 meta: { channel: 'public', address: effectiveAddress, chatBody: rawBody || text,

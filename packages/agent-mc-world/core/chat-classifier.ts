@@ -2,6 +2,16 @@ import type { DecisionPort } from './support/host-contract.ts';
 
 export type IncomingChatRoute = 'ignore' | 'reply_public' | 'action_request';
 
+export type ChatDeliveryTier = 'wake' | 'piggyback_advisory' | 'archive_only';
+
+export type ChatAdvisoryKind =
+  | 'action_request'
+  | 'direct_or_followup'
+  | 'borderline'
+  | 'mention_gossip'
+  | 'reply_to_other'
+  | 'ambient';
+
 export type ChatCandidateReason =
   | 'explicit_mention'
   | 'active_conversation'
@@ -39,12 +49,18 @@ export interface ChatCandidateEvaluation {
 
 export interface IncomingChatClassification {
   route: IncomingChatRoute;
+  deliveryTier: ChatDeliveryTier;
+  advisoryKind: ChatAdvisoryKind;
+  /** Concise inline advisory shown to System 2 (never raw floats or internal jargon). */
+  adviceSuffix: string;
   confidence: number;
   probability: number;
   respondProbability?: number;
   otherReplyProbability?: number;
   repliedToOtherPlayer?: boolean;
   triggerReason?: ChatCandidateReason;
+  /** Prior multi-turn transcript snapshot (also reusable by a dedicated cloud communication LLM). */
+  recentTranscript?: readonly string[];
   source: 'system1' | 'fallback';
   latencyMs?: number;
 }
@@ -94,6 +110,10 @@ const BOT_PUBLIC_REPLY_WINDOW_MS = 60_000;
 const THIRD_PARTY_LOOKBACK_MS = 60_000;
 const BOT_ECHO_DEDUP_MS = 5_000;
 const NEARBY_CANDIDATE_BLOCKS = 12;
+const AMBIENT_PIGGYBACK_WINDOW_MS = 60_000;
+const DEFAULT_MAX_AMBIENT_PIGGYBACK_PER_MIN = 6;
+const BORDERLINE_OVERRIDE_WINDOW_MS = 60_000;
+const BORDERLINE_MIN_RESPOND_PROB = 0.35;
 const SELF_DISPLAY_LABEL = '可米(我)';
 
 const EMPTY_ACTIVE_DIALOGUE: ActiveDialogueSnapshot = {
@@ -108,27 +128,93 @@ function cleanChatLine(raw: string, maxChars = 140): string {
 }
 
 /**
+ * Maps a System-1 classification outcome to a 3-tier soft routing decision and a concise
+ * natural-language advisory suffix for System 2 (or a dedicated cloud social LLM).
+ */
+export function buildChatAdvisory(args: {
+  route: IncomingChatRoute;
+  triggerReason?: ChatCandidateReason;
+  respondProbability?: number;
+  repliedToOtherPlayer?: boolean;
+  allowAmbientPiggyback?: boolean;
+}): { deliveryTier: ChatDeliveryTier; advisoryKind: ChatAdvisoryKind; adviceSuffix: string } {
+  if (args.route === 'action_request') {
+    return {
+      deliveryTier: 'wake',
+      advisoryKind: 'action_request',
+      adviceSuffix: '（提示：似乎在请你执行游戏动作）',
+    };
+  }
+  if (args.route === 'reply_public') {
+    return {
+      deliveryTier: 'wake',
+      advisoryKind: 'direct_or_followup',
+      adviceSuffix: '（提示：似乎在跟你说话/续聊）',
+    };
+  }
+  if (args.repliedToOtherPlayer) {
+    return {
+      deliveryTier: 'piggyback_advisory',
+      advisoryKind: 'reply_to_other',
+      adviceSuffix: '（旁听参考：似乎在接其他玩家的话，通常无需公屏回复，你可自行判断）',
+    };
+  }
+  if (args.triggerReason === 'explicit_mention') {
+    return {
+      deliveryTier: 'piggyback_advisory',
+      advisoryKind: 'mention_gossip',
+      adviceSuffix: '（旁听参考：提到了你但更像第三人称议论，通常无需公屏回复，你可自行判断）',
+    };
+  }
+  if (args.respondProbability !== undefined && args.respondProbability >= BORDERLINE_MIN_RESPOND_PROB) {
+    return {
+      deliveryTier: 'piggyback_advisory',
+      advisoryKind: 'borderline',
+      adviceSuffix: '（旁听参考：不确定是否在找你，结合上文自行决定是否公屏回应）',
+    };
+  }
+  if (args.allowAmbientPiggyback !== false) {
+    return {
+      deliveryTier: 'piggyback_advisory',
+      advisoryKind: 'ambient',
+      adviceSuffix: '（旁听｜建议不回公屏）',
+    };
+  }
+  return {
+    deliveryTier: 'archive_only',
+    advisoryKind: 'ambient',
+    adviceSuffix: '',
+  };
+}
+
+/**
  * Deterministic CPU-only multi-turn conversational floor tracker for public Minecraft chat.
- * Tracks timestamped turns (including the bot's own public replies) and per-player active dialogue
- * windows so follow-up messages that omit the bot's name still reach System-1 with full context,
- * while 3rd-person gossip or distant ambient chatter stays suppressed.
+ * Tracks timestamped turns (including the bot's own public replies), per-player active dialogue
+ * windows, ambient piggyback anti-flood budgets, and System-2 override promotions.
  */
 export class PublicChatFloorTracker {
   private readonly turns: PublicChatTurn[] = [];
   private readonly peers = new Map<string, PeerDialogueState>();
+  private readonly ambientPiggybackAt: number[] = [];
   private lastBotPublic: { at: number; text: string } | null = null;
   private lastActivePeerKey: string | null = null;
+  private lastAdvisoryCandidate: { speaker: string; key: string; at: number } | null = null;
 
   reset(): void {
     this.turns.length = 0;
     this.peers.clear();
+    this.ambientPiggybackAt.length = 0;
     this.lastBotPublic = null;
     this.lastActivePeerKey = null;
+    this.lastAdvisoryCandidate = null;
   }
 
   private prune(now: number): void {
     while (this.turns.length && now - this.turns[0]!.at > TRANSCRIPT_TTL_MS) {
       this.turns.shift();
+    }
+    while (this.ambientPiggybackAt.length && now - this.ambientPiggybackAt[0]! > AMBIENT_PIGGYBACK_WINDOW_MS) {
+      this.ambientPiggybackAt.shift();
     }
     for (const [key, peer] of this.peers) {
       if (now - Math.max(peer.lastConfirmedAt, peer.lastBotReplyAt) > ACTIVE_DIALOGUE_WINDOW_MS * 2) {
@@ -136,6 +222,14 @@ export class PublicChatFloorTracker {
         if (this.lastActivePeerKey === key) this.lastActivePeerKey = null;
       }
     }
+  }
+
+  /** Rolling 60s budget for low-signal ambient piggyback lines so server spam cannot bloat 64K context. */
+  consumeAmbientPiggybackBudget(now = Date.now(), maxPerMinute = DEFAULT_MAX_AMBIENT_PIGGYBACK_PER_MIN): boolean {
+    this.prune(now);
+    if (this.ambientPiggybackAt.length >= maxPerMinute) return false;
+    this.ambientPiggybackAt.push(now);
+    return true;
   }
 
   recordPlayerPublic(speaker: string | undefined, body: string, now = Date.now()): void {
@@ -181,7 +275,22 @@ export class PublicChatFloorTracker {
       if (peer && now - Math.max(peer.lastConfirmedAt, peer.lastBotReplyAt) <= ACTIVE_DIALOGUE_WINDOW_MS) {
         peer.lastBotReplyAt = now;
         peer.consecutiveIgnores = 0;
+        credited = true;
       }
+    }
+    // If System 2 deliberately overrode a recent borderline/mention_gossip advisory and replied publicly,
+    // promote that speaker into an active conversation floor so subsequent turns continue seamlessly!
+    if (!credited && this.lastAdvisoryCandidate && now - this.lastAdvisoryCandidate.at <= BORDERLINE_OVERRIDE_WINDOW_MS) {
+      const { speaker, key } = this.lastAdvisoryCandidate;
+      this.peers.set(key, {
+        speaker,
+        lastConfirmedAt: this.lastAdvisoryCandidate.at,
+        lastBotReplyAt: now,
+        consecutiveIgnores: 0,
+        turns: 1,
+      });
+      this.lastActivePeerKey = key;
+      this.lastAdvisoryCandidate = null;
     }
   }
 
@@ -259,7 +368,11 @@ export class PublicChatFloorTracker {
     return { recentTranscript, thirdPartySpeakers: [...thirdParties], lastThirdPartyMessage };
   }
 
-  recordClassification(speaker: string, result: Pick<IncomingChatClassification, 'route' | 'repliedToOtherPlayer'>, now = Date.now()): void {
+  recordClassification(
+    speaker: string,
+    result: Pick<IncomingChatClassification, 'route' | 'repliedToOtherPlayer' | 'advisoryKind'>,
+    now = Date.now(),
+  ): void {
     const key = speaker.trim().toLowerCase();
     if (!key) return;
     if (result.route === 'reply_public' || result.route === 'action_request') {
@@ -273,7 +386,11 @@ export class PublicChatFloorTracker {
         turns: stillActive ? prev.turns + 1 : 1,
       });
       this.lastActivePeerKey = key;
+      this.lastAdvisoryCandidate = null;
       return;
+    }
+    if (result.advisoryKind === 'borderline' || result.advisoryKind === 'mention_gossip') {
+      this.lastAdvisoryCandidate = { speaker, key, at: now };
     }
     // Never open a new active dialogue floor on ignore (prevents 3rd-person gossip hijacking).
     const existing = this.peers.get(key);
@@ -333,25 +450,44 @@ function readProb(raw: unknown, key: string): number | undefined {
 }
 
 /**
- * Fast (~60-150ms) multi-turn contextual System-1 chat classifier backed by DecisionPort
+ * Fast (~60-150ms) multi-turn contextual System-1 chat advisory classifier backed by DecisionPort
  * (e.g. StartLux-Decision-v1.1-2B-Instant).
  *
- * Uses summed response probability `P(reply_public) + P(action_request)` so reply/action split
- * never falsely suppresses clear requests, and adaptively adds a 2nd `replying_to_other_player`
- * check in the same forward pass whenever a third-party player spoke in the last 60s.
+ * Rather than blindly black-holing nuanced social speech, produces a 3-tier soft routing decision
+ * (`wake` / `piggyback_advisory` / `archive_only`) plus concise natural-language advice so System 2
+ * (or a future dedicated cloud communication LLM) retains full context and final social judgment.
  */
 export async function classifyPublicChat(
   decisions: DecisionPort | undefined,
   input: ChatClassifierInput,
-  options: { timeoutMs?: number; minProbability?: number; maxOtherReplyProbability?: number } = {},
+  options: {
+    timeoutMs?: number;
+    minProbability?: number;
+    maxOtherReplyProbability?: number;
+    allowAmbientPiggyback?: boolean;
+  } = {},
 ): Promise<IncomingChatClassification> {
-  const fallback = (): IncomingChatClassification => ({
-    route: input.heuristicAddress === 'self' ? 'reply_public' : 'ignore',
-    confidence: 0,
-    probability: input.heuristicAddress === 'self' ? 1 : 0,
-    triggerReason: input.triggerReason,
-    source: 'fallback',
-  });
+  const recentTranscript = (input.recentTranscript ?? input.recentPublicChat ?? []).slice(-8);
+  const triggerReason: ChatCandidateReason = input.triggerReason
+    ?? (input.heuristicAddress === 'self' ? 'explicit_mention' : 'nearby_player');
+
+  const fallback = (): IncomingChatClassification => {
+    const route: IncomingChatRoute = input.heuristicAddress === 'self' ? 'reply_public' : 'ignore';
+    const advisory = buildChatAdvisory({
+      route,
+      triggerReason,
+      allowAmbientPiggyback: options.allowAmbientPiggyback,
+    });
+    return {
+      route,
+      ...advisory,
+      confidence: 0,
+      probability: route === 'reply_public' ? 1 : 0,
+      triggerReason,
+      recentTranscript,
+      source: 'fallback',
+    };
+  };
 
   if (!decisions) return fallback();
   const minRespondProb = options.minProbability ?? 0.62;
@@ -359,7 +495,6 @@ export async function classifyPublicChat(
   const timeoutMs = options.timeoutMs ?? 800;
   const started = performance.now();
 
-  const recentTranscript = (input.recentTranscript ?? input.recentPublicChat ?? []).slice(-8);
   const incomingText = input.text.slice(0, 200);
   const lastThirdParty = input.heuristicAddress !== 'self'
     ? (input.lastThirdPartyMessage
@@ -373,8 +508,6 @@ export async function classifyPublicChat(
     otherPlayersNearSpeaker: 0,
     onlineOtherPlayers: 2,
   };
-  const triggerReason: ChatCandidateReason = input.triggerReason
-    ?? (input.heuristicAddress === 'self' ? 'explicit_mention' : 'nearby_player');
 
   const questions: Record<string, unknown> = {
     chat_route: CHAT_ROUTE_QUESTION,
@@ -436,13 +569,23 @@ export async function classifyPublicChat(
       }
     }
 
+    const advisory = buildChatAdvisory({
+      route,
+      triggerReason,
+      respondProbability: pRespond,
+      repliedToOtherPlayer,
+      allowAmbientPiggyback: options.allowAmbientPiggyback,
+    });
+
     return {
       route,
+      ...advisory,
       confidence,
       probability: route === 'ignore' ? (pIgnore ?? (1 - pRespond)) : pRespond,
       respondProbability: pRespond,
       ...(otherProb !== undefined ? { otherReplyProbability: otherProb, repliedToOtherPlayer } : {}),
       triggerReason,
+      recentTranscript,
       source: 'system1',
       latencyMs,
     };
