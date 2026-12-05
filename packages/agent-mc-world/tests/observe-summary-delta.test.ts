@@ -95,7 +95,13 @@ describe('mc_observe summary and incremental delta cache', () => {
     const repeated = await observe.handler(request, ctx) as any;
     expect(repeated.data).toMatchObject({ status: 'unchanged', changed: false });
     expect(repeated.data.next_safe_read).toEqual(first.data.next_safe_read);
-    const next = await observe.handler({ ...repeated.data.next_safe_read, detail: 'full' }, ctx) as any;
+    expect(repeated.meta.observation).toEqual(repeated.data.readout);
+    expect(repeated.data.readout.revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(repeated.text).not.toContain('"revision":');
+    const third = await observe.handler(request, ctx) as any;
+    expect(JSON.parse(third.text).next_safe_read).toEqual(first.data.next_safe_read);
+    expect(third.text).not.toContain('勿反复扫描');
+    const next = await observe.handler({ ...JSON.parse(third.text).next_safe_read, detail: 'full' }, ctx) as any;
     expect(next.data.cells.length).toBeGreaterThan(0);
     expect(next.data.query_anchor).toEqual(first.data.query_anchor);
     Reflect.set(r.world, 'connectionGeneration', 1);

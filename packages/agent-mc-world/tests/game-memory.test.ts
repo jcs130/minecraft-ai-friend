@@ -249,3 +249,19 @@ it('holds the offline writer lease until cancellation and releases it on journal
     expect(JSON.parse((await other.call('mc_memory', { action: 'help' })).text)).toHaveProperty('retrievalMode');
   } finally { await client.disconnect(); await other.disconnect(); }
 });
+
+it('does not spend revision slots on identical edits, even at capacity, and preserves conflicting/new evidence', () => {
+  const dir = directory(), book = new GameMemoryBook(dir);
+  const { id } = entry(book.execute(note, ctx));
+  const edit = { ...note, action: 'revise', id, expectedRevision: 1, tags: [...note.tags].reverse() };
+  const file = join(dir, readdirSync(dir)[0]), before = readFileSync(file, 'utf8');
+  expect(new GameMemoryBook(dir).execute(edit, ctx)).toMatchObject({ written: false, deduplicated: true, entry: { id, revision: 1 } });
+  expect(readFileSync(file, 'utf8')).toBe(before);
+  for (let n = 1; n < 32; n++) {
+    const next = { ...edit, expectedRevision: n, source: { ...note.source, reference: 'receipt:' + n } };
+    expect(entry(book.execute(next, ctx)).revision).toBe(n + 1);
+    expect(() => book.execute(next, ctx)).toThrow('Revision conflict');
+    expect(book.execute({ ...next, expectedRevision: n + 1 }, ctx)).toMatchObject({ written: false, entry: { id, revision: n + 1 } });
+  }
+  expect(() => book.execute({ ...edit, expectedRevision: 32 }, ctx)).toThrow('Revision limit');
+});

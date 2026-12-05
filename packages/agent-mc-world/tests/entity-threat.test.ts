@@ -39,11 +39,11 @@ it('bounds native-damage overrides and does not transfer them to reused IDs',()=
 });
 
 import { potentialCreeperOnly, creeperFuseActive } from '../core/entity-threat.ts';
-it.each(['is_ignited','swell_dir','mob_flags'] as const)('creeperFuseActive reads native %s fuse evidence without treating species alone as lit',key=>{
+it.each(['is_ignited','swell_dir'] as const)('creeperFuseActive reads native %s fuse evidence without treating species or aggression flags as lit',key=>{
   const r=rig();expect(creeperFuseActive(r.bot,r.entity)).toBe(false);
+  r.set('mob_flags',4);expect(creeperFuseActive(r.bot,r.entity)).toBe(false);
   if(key==='is_ignited')r.set('is_ignited',true);
   if(key==='swell_dir')r.set('swell_dir',1);
-  if(key==='mob_flags')r.set('mob_flags',4);
   expect(creeperFuseActive(r.bot,r.entity)).toBe(true);
   const other=rig('1.21.11','zombie');expect(creeperFuseActive(other.bot,other.entity)).toBe(false);
 });

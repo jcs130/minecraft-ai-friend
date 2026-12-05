@@ -395,7 +395,7 @@ export class CombatSession {
   private retreatFrom: { x: number; z: number } | null = null;
   private retreatStartedAt = 0;
   private retreatDirection: {x:number; z:number} | null = null;
-  private retreatWhy: 'flee' | 'mc_stop' | 'no-fight' = 'flee';
+  private retreatWhy: 'flee' | 'mc_stop' | 'no-fight' | 'creeper-fuse' = 'flee';
   /** 在水里撤退时的登岸目标;上岸或转身还手后清掉 */
   private retreatBank: { x: number; y: number; z: number } | null = null;
   /** 这一场撤退里挨的打:逃不掉(挨打且怪还贴着)就转身还手的判据 */
@@ -829,8 +829,13 @@ export class CombatSession {
       return true;
     }
     // A hit can arrive through a wall or after the attacker leaves the loaded
-    // entity table. Starting a fight with no visible target just holds the body
-    // for three seconds, then resumes the task into the next hit indefinitely.
+    // entity table. However a vanished creeper immediately after detonation
+    // is already gone, not hiding behind a wall waiting to strike again.
+    if (name === 'creeper' && (!attacker || !attacker.isValid || !attacker.position)) {
+      this.opts.diag?.write({ lane: 'combat', event: 'creeper-blast-vanished',
+        msg: '苦力怕受击源已消失(多为爆炸自毁)，不触发盲撤', data: { attackerId } });
+      return false;
+    }
     if (!bot || !attacker?.isValid || !attacker.position || !canSeeEntity(bot, attacker)) {
       if (!bot) return false;
       this.bot = bot;
@@ -888,7 +893,7 @@ export class CombatSession {
           this.opts.suspendTasks('战斗:苦力怕正在引爆,立刻拉开');
           this.hook(bot);
           this.opts.emit('苦力怕要炸了,先拉开!', true, false);
-          this.beginRetreat('flee');
+          this.beginRetreat('creeper-fuse');
         }
       }
       return;
@@ -2389,7 +2394,7 @@ export class CombatSession {
 
   // —— 撤退与收尾 ————————————————————————————————————————————
 
-  private beginRetreat(why: 'flee' | 'mc_stop' | 'no-fight', fromEquipFailure = false): void {
+  private beginRetreat(why: 'flee' | 'mc_stop' | 'no-fight' | 'creeper-fuse', fromEquipFailure = false): void {
     this.cancelRanged();
     const bot = this.bot;
     if (!bot?.entity) { this.end('gone'); return; }
@@ -2550,7 +2555,9 @@ export class CombatSession {
 
     // 计时只触发策略升级。打不过的目标和明确 mc_stop 不强行改成反击，但也不能
     // 把威胁还在附近的状态写成成功；继续持有撤退身体并只记一次升级事实。
-    if (timedOut && nearest <= RETREAT_CLEAR_DIST && !this.retreatEscalated) {
+    const clearDist = this.retreatWhy === 'creeper-fuse' ? 8.5 : RETREAT_CLEAR_DIST;
+    const safeHoldMs = this.retreatWhy === 'creeper-fuse' ? 800 : RETREAT_SAFE_HOLD_MS;
+    if (timedOut && nearest <= clearDist && !this.retreatEscalated) {
       this.retreatEscalated = true;
       this.opts.diag?.write({
         lane: 'combat', event: 'retreat-extended',
@@ -2564,7 +2571,9 @@ export class CombatSession {
     // the old attacker instead of resuming the selected journey/boat preparation.
     // Unknown breathing geometry is not evidence of surfacing.
     const breathingClear = headWaterObservation(bot).wet === false;
-    const distanceSafe = nearest > RETREAT_CLEAR_DIST && (!inWater || breathingClear);
+    const fuseNear = this.retreatWhy === 'creeper-fuse'
+      && foes.some((f) => f.name === 'creeper' && f.flat < clearDist && creeperFuseActive(bot, f.ent));
+    const distanceSafe = nearest > clearDist && !fuseNear && (!inWater || breathingClear);
     if (distanceSafe) {
       if (this.retreatSafeSince === 0) this.retreatSafeSince = now;
     } else {
@@ -2572,8 +2581,8 @@ export class CombatSession {
     }
     if (
       distanceSafe &&
-      now - this.retreatSafeSince >= RETREAT_SAFE_HOLD_MS &&
-      now - this.retreatLastHurtAt >= RETREAT_SAFE_HOLD_MS
+      now - this.retreatSafeSince >= safeHoldMs &&
+      now - this.retreatLastHurtAt >= safeHoldMs
     ) {
       const doneWhy = this.retreatWhy;
       this.opts.emit(
@@ -2715,7 +2724,8 @@ export class CombatSession {
     // queue:"now" 只更新普通任务意图，不清除受击和无进展记录。
     // 低血战斗也须让显式换装完成，否则「没拿武器→撤退→换装排队」会自锁。
     const now = Date.now();
-    const retreatStillSaving = this.state === 'retreating' && now - this.retreatLastHurtAt < RETREAT_IDLE_MS;
+    const retreatStillSaving = this.state === 'retreating'
+      && (this.retreatWhy === 'creeper-fuse' || now - this.retreatLastHurtAt < RETREAT_IDLE_MS);
     const survival = firstStep?.skill === 'eat' || firstStep?.skill === 'flee' || firstStep?.skill === 'surface'
       || firstStep?.skill === 'equip' || (firstStep?.skill === 'toss' && firstStep.cursor === true);
     const explicitAttack = firstStep?.skill === 'attack'
@@ -2725,7 +2735,7 @@ export class CombatSession {
       && (retreatStillSaving || this.desperate || (this.bot?.health ?? 0) < this.opts.tuning().fleeHealth))) {
       this.opts.diag?.write({
         lane: 'combat', event: 'stand-down-deferred',
-        msg: `queue:"now" 未夺走救命动作:${environment ? '环境自保' : retreatStillSaving ? '撤退中刚挨过打' : `生命 ${this.hp()}/20`}`,
+        msg: `queue:"now" 未夺走救命动作:${environment ? '环境自保' : retreatStillSaving ? (this.retreatWhy === 'creeper-fuse' ? '引爆避险尚未解除' : '撤退中刚挨过打') : `生命 ${this.hp()}/20`}`,
         data: { state: this.state, health: this.bot?.health, hits: this.retreatHits },
       });
       return null;

@@ -71,8 +71,10 @@ it.each([
   expect(result).toMatchObject({ failed: true, data: { executed: false } });
   const text = typeof result === 'string' ? result : result.text;
   const help = readSkillHelp({ skill: step.skill });
+  const helpText = 'text' in help ? help.text.split('\n坐标写成 [x,y,z]')[0] : 'unexpected';
   expect(text).toContain('actionContract');
-  expect(text).toContain(JSON.stringify('text' in help ? help.text : 'unexpected'));
+  expect(text).toContain(JSON.stringify(helpText));
+  expect(text).not.toContain('坐标写成 [x,y,z]');
   expect(text).not.toContain('技能目录');
   expect(r.said).toEqual([]);
   } finally { r.close(); }
@@ -272,6 +274,7 @@ it('reports every unconditional missing field of the same rejected step without 
     const both = await reject(steps);
     expect(both.paths).toEqual(['/steps/2/block','/steps/2/at']);
     expect(both.contract).toContain('就近采木用 collect');
+    expect(both.contract).not.toContain('坐标写成 [x,y,z]');
     expect((await reject([...steps.slice(0,2),{skill:'harvest',block:'oak_log',count:1}])).paths).toEqual(['/steps/2/at']);
     expect((await reject([{skill:'craft'}])).paths).toHaveLength(1);
     expect(parseSteps([{skill:'collect',block:'log',count:1},{skill:'harvest',block:'oak_log',at:[1,64,2]}])).toHaveProperty('steps');
