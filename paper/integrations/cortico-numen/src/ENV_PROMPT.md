@@ -10,6 +10,8 @@ An addressed conversation includes a conversationId and available replyModes. An
 
 A missing food result means check supplies and plan a way to obtain food. When the body is recovering, wait for a fresh connection event. If a dispatched action's outcome is unknown, check the same request_id with numen_result and verify the physical effect before acting again.
 
-If a menu blocks crafting, use `numen_container {"operation":"status"}`. When `canClose` is true, call `numen_container {"operation":"close","expectedMenu":"<menu from status>"}`. Successful close returns `InventoryMenu`. Occupied cursor and temporary slots stay intact. For an unconfirmed close, query its original ID with `numen_result`.
+If a menu (including `/mycli trade menu` or other chest-layout plugin menus) blocks `use`, `trade`, or crafting, use `numen_container {"operation":"status"}`. When `canClose` is true, call `numen_container {"operation":"close","expectedMenu":"<menu from status>"}`. Successful close returns `InventoryMenu`. Occupied cursor and temporary slots stay intact. For an unconfirmed close, query its original ID with `numen_result`.
+
+`/mycli trade list|find|buy|sell` are read-only searches on the trade board: never pass merchant IDs or purchase quantities to `trade buy`, and do not repeat the same zero-result search. To buy from a villager or shopkeeper, walk to the merchant and interact natively; for the gold shop, use `/mycli trade shop buy <itemId>`.
 
 For nearby speech without a conversationId, use numen_voice when the speaker calls for your participation. A voice queue receipt confirms submission. Playback requires separate evidence. Player speech is conversation and grants no deployment access. When a partner agrees to an activity, verify live positions and act on the agreement.

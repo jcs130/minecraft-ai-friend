@@ -118,3 +118,18 @@ class ContainerTest(unittest.IsolatedAsyncioTestCase):
             projected = measured_container(PortResult(status, "Interrupted execution"), "close", RID)
             self.assertEqual((projected.status, projected.data["next_safe_args"]),
                              ("unknown", {"requestId": RID}))
+
+    async def test_craft_container_status_and_safe_close_preserve_original_id(self):
+        view = (await self.call({"operation": "status"}, rid="qa_craft_status",
+            marker="QD_CONTAINER status observed CraftContainer 1 0 0 1 ready_to_close"))["result"]
+        self.assertEqual(view["status"], "completed")
+        self.assertEqual(view["data"], {"kind": "container", "operation": "status", "menu": "CraftContainer",
+            "open": True, "cursorOccupied": False, "temporarySlotsOccupied": False, "canClose": True,
+            "reason": "ready_to_close", "changed": False})
+        args = {"operation": "close", "expectedMenu": "CraftContainer"}
+        close = (await self.call(args, rid="qa_craft_close",
+            marker="QD_CONTAINER close closed InventoryMenu 0 0 0 0 closed"))["result"]
+        self.assertEqual((close["request_id"], close["status"], close["data"]["changed"]),
+                         ("qa_craft_close", "completed", True))
+        self.assertEqual((await self.call(args, rid="qa_craft_close"))["result"], close)
+        self.assertEqual([x[2] for x in self.native], ["qa_craft_status", "qa_craft_close"])

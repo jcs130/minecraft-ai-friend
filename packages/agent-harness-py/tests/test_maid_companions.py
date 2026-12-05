@@ -608,3 +608,31 @@ def test_explicit_overland_travel_uses_bounded_legs_without_charging_and_forbids
     now[0] += 8
     assert tracking.next_step(compass(player(dimension=NETHER)), can_teleport=True) is None
     assert tracking.status == "different_dimension_requires_rendezvous"
+
+
+def test_follow_blocked_walk_after_recent_rendezvous_waits_instead_of_looping(loop):
+    tracking, now = loop
+    first = compass(player(x=20), x=0)
+    assert tracking.choose("follow", ALICE, first)
+    leg1 = tracking.next_step(first, can_teleport=True)
+    assert leg1.tool == "body:move"
+    tracking.settle_walk(leg1, blocked_walk("walk-1"))
+    now[0] += 3
+    spell = tracking.next_step(first, can_teleport=True)
+    assert spell.tool == "body:native:rendezvous" and spell.args == {"targetUuid": ALICE}
+    tracking.settle_transfer(ALICE, ActionReceipt(request_id="rv-1", verb="native", status="completed", terminal=True))
+    # Rendezvous landed 6 blocks away (> FOLLOW_AGAIN_RANGE); walking to the unmoved target still blocks.
+    now[0] += 3
+    after_rv = compass(player(x=20), x=14)
+    leg2 = tracking.next_step(after_rv, can_teleport=True)
+    assert leg2.tool == "body:move"
+    tracking.settle_walk(leg2, blocked_walk("walk-2"))
+    now[0] += 3
+    # Must wait instead of recasting rendezvous or repeating the blocked move.
+    assert tracking.next_step(after_rv, can_teleport=True) is None
+    assert tracking.status == "path_blocked_waiting_for_change"
+    # Once the target moves >= 2 blocks, walking resumes normally.
+    now[0] += 3
+    moved_peer = compass(player(x=24), x=14)
+    leg3 = tracking.next_step(moved_peer, can_teleport=True)
+    assert leg3.tool == "body:move" and leg3.args["x"] == 24

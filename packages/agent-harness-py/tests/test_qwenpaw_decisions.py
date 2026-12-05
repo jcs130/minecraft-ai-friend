@@ -109,3 +109,56 @@ def test_missing_reset_acknowledgement_prevents_model_request(tmp_path):
         assert requests == ["/clear"]
         await paw.close()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["http_429", "stream_quota"])
+def test_paw_429_or_quota_error_triggers_shared_cooldown_and_resets_after_success(tmp_path, kind):
+    async def run():
+        maid = role(body_kind="maid", character_id=uuid4())
+        villager = role(body_kind="villager", character_id=uuid4(),
+                        allowed_tools=["body:observe", "body:chat", "body:move", "body:stop"])
+        now = [100.0]
+        requests = []
+        fail = [True]
+
+        def respond(request):
+            text = json.loads(request.content)["input"][0]["content"][0]["text"]
+            requests.append((request.headers["X-Agent-Id"], text))
+            if text == "/clear":
+                return httpx.Response(200, text=completed_reset())
+            if fail[0]:
+                if kind == "http_429":
+                    return httpx.Response(429, text="rate limit exceeded")
+                return httpx.Response(200, text=stream({
+                    "error": {"code": "throttling", "message": "Error code: 429 - usage allocated quota exceeded."}
+                }))
+            return httpx.Response(200, text=completed_plan())
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        paw = PawDecisions(config(tmp_path, [maid, villager]), "synthetic", http=http,
+                           clock=lambda: now[0], rate_limit_base_seconds=30.0, rate_limit_max_seconds=300.0)
+        maid_planner = NpcPlanner(maid, None, paw_decisions=paw)
+        villager_planner = NpcPlanner(villager, None, paw_decisions=paw)
+        with pytest.raises(RuntimeError, match="qwenpaw_decision_unavailable"):
+            await maid_planner.decision("plan", MESSAGES, 3)
+        assert maid_planner.last_decision_timings["plan"]["errorCode"] == "qwenpaw_rate_limited"
+        assert maid_planner.last_decision_timings["plan"]["retryAfterSeconds"] == 30
+        count_after_first = len(requests)
+        # Shared cooldown blocks a second resident immediately without hitting the network.
+        with pytest.raises(RuntimeError, match="qwenpaw_decision_unavailable"):
+            await villager_planner.decision("plan", MESSAGES, 3)
+        assert len(requests) == count_after_first
+        assert villager_planner.last_decision_timings["plan"]["errorCode"] == "qwenpaw_rate_limited"
+        # After cooldown expires, a second failure doubles backoff to 60s.
+        now[0] += 31.0
+        with pytest.raises(RuntimeError, match="qwenpaw_decision_unavailable"):
+            await maid_planner.decision("plan", MESSAGES, 3)
+        assert maid_planner.last_decision_timings["plan"]["retryAfterSeconds"] == 60
+        # After recovery and a successful response, backoff state resets.
+        now[0] += 61.0
+        fail[0] = False
+        result, source = await villager_planner.decision("plan", MESSAGES, 3)
+        assert source == "qwenpaw" and json.loads(result["choices"][0]["message"]["content"]) == {"steps": []}
+        assert paw.consecutive_rate_limits == 0 and paw.last_error_code is None
+        await paw.close()
+    asyncio.run(run())

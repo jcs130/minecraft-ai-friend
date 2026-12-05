@@ -1,7 +1,7 @@
 -- Inspect only this body's current native menu. Closing never clicks, moves, or drops items.
 local merchant = {ContainerMerchant=true, MerchantMenu=true}
 local crafting = {ContainerWorkbench=true, CraftingMenu=true}
-local chest = {ContainerChest=true, ChestMenu=true}
+local chest = {ContainerChest=true, ChestMenu=true, CraftContainer=true}
 
 local function inspect(window)
     local state = {menu='UnknownMenu', open=false, cursor=false, temporary=false, safe=false, reason='menu_unavailable'}

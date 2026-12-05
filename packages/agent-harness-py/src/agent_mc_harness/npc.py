@@ -726,7 +726,15 @@ class NpcPlanner:
                         raise TimeoutError("NPC model fallback timed out")
                     if self.paw_decisions:
                         self.last_route = {"provider": "qwenpaw", "model": self.role.model}
-                        response = await self.paw_decisions.request(self.role, payload, remaining)
+                        try:
+                            response = await self.paw_decisions.request(self.role, payload, remaining)
+                        except RuntimeError as error:
+                            if str(error.__cause__) == "qwenpaw_rate_limited":
+                                timing["errorCode"] = "qwenpaw_rate_limited"
+                                retry_after = math.ceil(self.paw_decisions.retry_after_seconds())
+                                if retry_after > 0:
+                                    timing["retryAfterSeconds"] = retry_after
+                            raise
                         timing["answerReceived"] = True
                         return response, "qwenpaw"
                     response = await self.model.request("/chat/completions", payload, remaining)
