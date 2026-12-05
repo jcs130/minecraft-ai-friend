@@ -137,6 +137,7 @@ import {
 } from './analysis-jobs.ts';
 import { gameChatAddress, GameChatLane, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatOutcome } from './game-chat-lane.ts';
+import { classifyPublicChat, type IncomingChatClassification } from './chat-classifier.ts';
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { observedBlock } from './perception-sight.ts';
@@ -634,22 +635,59 @@ export class MinecraftWorld implements World {
   protected readonly submapKeyframes = new SubmapKeyframeManager();
   private lastAddressedSelfAt = 0;
   private lastOutboundMcChatAt = 0;
+  private lastGlobalUnsolicitedWhisperAt = 0;
   private publicRepliesSinceAddress = 0;
   private lastPublicReplyAt = 0;
   private readonly lastDirectSpeakerAt = new Map<string, number>();
+  private readonly lastWhisperFrom = new Map<string, number>();
   private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
   private readonly unsolicitedPublicSentAt: number[] = [];
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
+  private readonly recentPublicChatLines: string[] = [];
 
-  private noteDirectChatAddress(speaker?: string, now = Date.now()): void {
+  private recordRecentPublicChat(speaker: string | undefined, body: string): void {
+    const clean = body.replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!clean) return;
+    this.recentPublicChatLines.push(speaker ? `${speaker}: ${clean}` : clean);
+    while (this.recentPublicChatLines.length > 5) this.recentPublicChatLines.shift();
+  }
+
+  private playerDistanceBlocks(bot: Bot, username: string): number | null {
+    const me = bot.entity?.position;
+    if (!me || !bot.entities || !username) return null;
+    const target = username.trim().toLowerCase();
+    for (const entity of Object.values(bot.entities)) {
+      if (!entity || entity === bot.entity || entity.isValid === false) continue;
+      if (entity.type !== 'player' || !entity.position) continue;
+      if (String(entity.username ?? '').trim().toLowerCase() !== target) continue;
+      return Math.round(Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z) * 10) / 10;
+    }
+    return null;
+  }
+
+  private selfChatNames(): string[] {
+    const scope = this.socialScope();
+    const selfAccount = this.chatName();
+    return [
+      selfAccount,
+      this.botName,
+      ...this.botName.split(/\s+/u),
+      ...this.socialRoster.selfAliases(scope, selfAccount),
+    ].filter(Boolean);
+  }
+
+  private noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
     this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
     this.publicRepliesSinceAddress = 0;
     if (speaker) {
       const key = speaker.trim().toLowerCase();
       if (key) {
         this.lastDirectSpeakerAt.set(key, now);
+        if (channel === 'private') {
+          this.lastWhisperFrom.set(key, now);
+          this.lastUnsolicitedWhisperTo.delete(key);
+        }
         this.speakerRepliesSinceIncoming.delete(key);
-        this.lastUnsolicitedWhisperTo.delete(key);
       }
     }
   }
@@ -670,16 +708,8 @@ export class MinecraftWorld implements World {
   }
 
   private isPlayerNearby(bot: Bot, username: string, maxDist = 12): boolean {
-    const me = bot.entity?.position;
-    if (!me || !bot.entities || !username) return false;
-    const target = username.trim().toLowerCase();
-    for (const entity of Object.values(bot.entities)) {
-      if (!entity || entity === bot.entity || entity.isValid === false) continue;
-      if (entity.type !== 'player' || !entity.position) continue;
-      if (String(entity.username ?? '').trim().toLowerCase() !== target) continue;
-      return Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z) <= maxDist;
-    }
-    return false;
+    const dist = this.playerDistanceBlocks(bot, username);
+    return dist !== null && dist <= maxDist;
   }
 
   private outboundChatThrottleReason(line: string, now = Date.now()): string | null {
@@ -715,19 +745,32 @@ export class MinecraftWorld implements World {
     }
     if (parsed.channel === 'private' && parsed.to) {
       const key = parsed.to.trim().toLowerCase();
-      const lastIncoming = this.lastDirectSpeakerAt.get(key) ?? 0;
-      if (now - lastIncoming <= 180_000) {
+      const lastWhisper = this.lastWhisperFrom.get(key) ?? 0;
+      if (now - lastWhisper <= 600_000) {
         const replyState = this.speakerRepliesSinceIncoming.get(key);
         if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
           const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
-          return `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏；想向直播间观众补充请用 avatar_voice。`;
+          return `刚才已经私聊回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再私聊），不要连发多条私聊刷屏；想向直播间观众补充请用 avatar_voice。`;
         }
         return null;
       }
-      const lastOut = this.lastUnsolicitedWhisperTo.get(key);
-      if (lastOut !== undefined && now - lastOut < 180_000) {
-        const waitSec = Math.ceil((180_000 - (now - lastOut)) / 1000);
-        return `刚才已主动私聊过 ${parsed.to}，对方尚未回复或点名找你（还需等待 ${waitSec} 秒），不要连续私聊打扰；想自言自语或给观众解说请直接用 avatar_voice。`;
+      // Target has NOT whispered us recently: strongly restrain unsolicited private DMs.
+      const lastPublicFromSpeaker = this.lastDirectSpeakerAt.get(key) ?? 0;
+      if (now - lastPublicFromSpeaker <= 180_000) {
+        const replyState = this.speakerRepliesSinceIncoming.get(key);
+        if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
+          const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
+          return `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏；想向观众补充请用 avatar_voice。`;
+        }
+      }
+      const lastOutTo = this.lastUnsolicitedWhisperTo.get(key);
+      if (lastOutTo !== undefined && now - lastOutTo < 900_000) {
+        const waitSec = Math.ceil((900_000 - (now - lastOutTo)) / 1000);
+        return `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰；对观众解说请直接用 avatar_voice。`;
+      }
+      if (this.lastGlobalUnsolicitedWhisperAt > 0 && now - this.lastGlobalUnsolicitedWhisperAt < 300_000) {
+        const waitSec = Math.ceil((300_000 - (now - this.lastGlobalUnsolicitedWhisperAt)) / 1000);
+        return `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人；想吐槽或解说请直接用 avatar_voice。`;
       }
     }
     return null;
@@ -745,13 +788,13 @@ export class MinecraftWorld implements World {
       }
     } else if (delivery.channel === 'private' && delivery.to) {
       const key = delivery.to.trim().toLowerCase();
-      const lastIncoming = this.lastDirectSpeakerAt.get(key) ?? 0;
-      if (now - lastIncoming > 180_000) {
+      const lastWhisper = this.lastWhisperFrom.get(key) ?? 0;
+      if (now - lastWhisper > 600_000) {
         this.lastUnsolicitedWhisperTo.set(key, now);
-      } else {
-        const prev = this.speakerRepliesSinceIncoming.get(key);
-        this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
+        this.lastGlobalUnsolicitedWhisperAt = now;
       }
+      const prev = this.speakerRepliesSinceIncoming.get(key);
+      this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
     }
   }
   private resetObserveCounters(): void {
@@ -6986,24 +7029,51 @@ export class MinecraftWorld implements World {
       const socialNote = socialProfile
         ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
         : undefined;
-      const claimed = !fromSelf && address !== 'other' && mode.deliver !== false && this.receiveGameChat(bot, 'public', username,
-        identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined, message, undefined, undefined, address);
-      if (!fromSelf && address === 'self') {
-        noteChatInput(bot, username, false);
-        this.noteDirectChatAddress(username);
-      } else if (!fromSelf && address === 'none' && this.isPlayerNearby(bot, username, 12)) {
-        this.noteDirectChatAddress(username);
+      const recentSnapshot = [...this.recentPublicChatLines];
+      if (!fromSelf) this.recordRecentPublicChat(username, message);
+      const finishEmit = (classified?: IncomingChatClassification) => {
+        const suppressedByClassifier = classified?.route === 'ignore';
+        const effectiveDeliver = !fromSelf && mode.deliver !== false && !suppressedByClassifier;
+        const effectiveAddress = classified?.route === 'ignore' ? 'none' : address;
+        const bypassFastLane = classified?.route === 'action_request';
+        const claimed = effectiveDeliver && effectiveAddress !== 'other' && !bypassFastLane
+          && this.receiveGameChat(bot, 'public', username,
+            identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined, message, undefined, undefined, effectiveAddress);
+        if (effectiveDeliver && (effectiveAddress === 'self' || classified?.route === 'action_request' || classified?.route === 'reply_public')) {
+          noteChatInput(bot, username, false);
+          this.noteDirectChatAddress(username, 'public');
+        } else if (effectiveDeliver && effectiveAddress === 'none' && this.isPlayerNearby(bot, username, 12)) {
+          this.noteDirectChatAddress(username, 'public');
+        }
+        const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
+        const urgent = effectiveDeliver && !claimed && (effectiveAddress === 'self' || classified?.route === 'action_request');
+        this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : ''),
+          urgent,
+          { ...(!effectiveDeliver || claimed ? { deliver: false } : mode.trigger && classified?.route !== 'action_request' ? { trigger: mode.trigger } : {}), meta: {
+            uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
+            ...(classified ? { chatClassifier: classified } : {}),
+            ...(socialNote ? { socialNote } : {}),
+            ...(rendered ? { serverRenderedText: rendered } : {}), ...this.chatAudienceMeta(audience),
+            ...(speakerOrigin ? {channel:'nearby',chatChannel:'nearby',speakerOrigin,sourceWorld:speakerOrigin.world,chatBody:message,
+              deliveryWorld,deliveryWorldKey:deliveryWorld?.key} : {}),
+            ...(fromSelf ? { outgoing: true, direction: 'outgoing' } : {}) } }, username);
+      };
+      if (!fromSelf && mode.deliver !== false && this.policy.get().chatListen === 'mentioned' && this.host?.decisions) {
+        const dist = this.playerDistanceBlocks(bot, username);
+        void classifyPublicChat(this.host.decisions, {
+          selfNames: this.selfChatNames(),
+          recentPublicChat: recentSnapshot,
+          speaker: username,
+          text: message,
+          distanceBlocks: dist,
+          heuristicAddress: address,
+        }).then((classified) => {
+          this.diag.write({ lane: 'event', event: 'chat-classifier', msg: `${username}: ${classified.route} (${classified.probability.toFixed(2)})`, data: { speaker: username, text: message.slice(0, 120), ...classified } });
+          finishEmit(classified);
+        });
+        return;
       }
-      const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
-      this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : ''),
-        !fromSelf && !claimed && mode.deliver !== false && address === 'self',
-        { ...(fromSelf || claimed || mode.deliver === false ? { deliver: false } : mode.trigger ? { trigger: mode.trigger } : {}), meta: {
-          uname: username, channel: 'public', chatBody: message, address, socialScope: 'minecraft-server', ...identity,
-          ...(socialNote ? { socialNote } : {}),
-          ...(rendered ? { serverRenderedText: rendered } : {}), ...this.chatAudienceMeta(audience),
-          ...(speakerOrigin ? {channel:'nearby',chatChannel:'nearby',speakerOrigin,sourceWorld:speakerOrigin.world,chatBody:message,
-            deliveryWorld,deliveryWorldKey:deliveryWorld?.key} : {}),
-          ...(fromSelf ? { outgoing: true, direction: 'outgoing' } : {}) } }, username);
+      finishEmit();
     };
     bot.on('chat', (username: string, message: string, _translate: string, jsonMsg: unknown) => {
       const identity = chatProvenance.identify(username, jsonMsg, bot.players);
@@ -7051,7 +7121,7 @@ export class MinecraftWorld implements World {
         markMatched(jsonMsg); this.chatClaimed.add(jsonMsg);
         if (whisper.username.toLowerCase() === this.chatName().toLowerCase()) return;
         noteChatInput(bot, whisper.username, true);
-        this.noteDirectChatAddress(whisper.username);
+        this.noteDirectChatAddress(whisper.username, 'private');
         const whisperUuid = whisper.identity.senderUuid;
         const route = this.whisperReplyRoute(bot);
         if (route && !this.isCamera(whisper.username)) {
@@ -7188,22 +7258,48 @@ export class MinecraftWorld implements World {
           const address = this.chatAddress(bot, rawBody || text);
           const mode = this.publicChatReplyMode(bot, address, sender);
           const senderUuid = identity?.identityEvidence === 'packet-sender' ? identity.senderUuid : (sender ? bot.players[sender]?.uuid : undefined);
+          const recentSnapshot = [...this.recentPublicChatLines];
+          if (!fromSelf) this.recordRecentPublicChat(sender, rawBody || text);
           if (!fromSelf && sender && identity && !this.isCamera(sender)) {
             this.socialRoster.recordInteraction(this.socialScope(), sender, address === 'self' ? 'mention' : 'public', senderUuid);
-            if (address === 'self' || (address === 'none' && this.isPlayerNearby(bot, sender, 12))) {
-              this.noteDirectChatAddress(sender);
-            }
           }
-          const deliverOpts = fromSelf || mode.deliver === false
-            ? { deliver: false }
-            : mode.trigger ? { trigger: mode.trigger } : {};
-          const urgent = !fromSelf && mode.deliver !== false && address === 'self';
-          this.emit('minecraft.chat', `[MC] ${text}`,
-            urgent,
-            { ...deliverOpts,
-              meta: { channel: 'public', address, chatBody: rawBody || text,
-                ...(identity ? { uname: sender, socialScope: 'minecraft-server', ...identity } : {}) } },
-            !fromSelf && identity ? sender : undefined);
+          const finishFallback = (classified?: IncomingChatClassification) => {
+            const suppressed = classified?.route === 'ignore';
+            const effectiveDeliver = !fromSelf && mode.deliver !== false && !suppressed;
+            const effectiveAddress = suppressed ? 'none' : address;
+            if (effectiveDeliver && sender && identity && !this.isCamera(sender)) {
+              if (effectiveAddress === 'self' || classified?.route === 'action_request' || classified?.route === 'reply_public'
+                || (effectiveAddress === 'none' && this.isPlayerNearby(bot, sender, 12))) {
+                this.noteDirectChatAddress(sender, 'public');
+              }
+            }
+            const deliverOpts = !effectiveDeliver
+              ? { deliver: false }
+              : mode.trigger && classified?.route !== 'action_request' ? { trigger: mode.trigger } : {};
+            const urgent = effectiveDeliver && (effectiveAddress === 'self' || classified?.route === 'action_request');
+            this.emit('minecraft.chat', `[MC] ${text}`,
+              urgent,
+              { ...deliverOpts,
+                meta: { channel: 'public', address: effectiveAddress, chatBody: rawBody || text,
+                  ...(classified ? { chatClassifier: classified } : {}),
+                  ...(identity ? { uname: sender, socialScope: 'minecraft-server', ...identity } : {}) } },
+              !fromSelf && identity ? sender : undefined);
+          };
+          if (!fromSelf && sender && mode.deliver !== false && this.policy.get().chatListen === 'mentioned' && this.host?.decisions) {
+            void classifyPublicChat(this.host.decisions, {
+              selfNames: this.selfChatNames(),
+              recentPublicChat: recentSnapshot,
+              speaker: sender,
+              text: rawBody || text,
+              distanceBlocks: this.playerDistanceBlocks(bot, sender),
+              heuristicAddress: address,
+            }).then((classified) => {
+              this.diag.write({ lane: 'event', event: 'chat-classifier', msg: `${sender}: ${classified.route} (${classified.probability.toFixed(2)})`, data: { speaker: sender, text: (rawBody || text).slice(0, 120), ...classified } });
+              finishFallback(classified);
+            });
+            return;
+          }
+          finishFallback();
           return;
         }
         // 明确的方块保护拒绝会终止当前任务；其他插件回执按文本识别并即时投递。

@@ -382,24 +382,25 @@ describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social
     expect(r.host.pushOpts[beforeNearby]).toMatchObject({ trigger: 'piggyback' });
     delete (r.bot.entities as Record<string, unknown>).p1;
 
-    // Outbound mc_chat social etiquette rate-limiter: blocks rapid unsolicited whispers & enforces 1-reply-per-turn cadence
+    // Outbound mc_chat social etiquette rate-limiter: blocks rapid unsolicited whispers & enforces 1-reply-per-whisper-turn cadence
     Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     const firstUnsolicited = await mcChat.handler({ text: '你在哪呀', to: 'OtherPlayer' }, ctx);
     expect(firstUnsolicited.failed).not.toBe(true);
     Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     const secondUnsolicited = await mcChat.handler({ text: '怎么不回我呀', to: 'OtherPlayer' }, ctx);
     expect(secondUnsolicited.failed).toBe(true);
-    expect(secondUnsolicited.text).toContain('不要连续私聊打扰');
+    expect(secondUnsolicited.text).toContain('主动私聊冷却中');
 
-    // Once LittleFish0510 calls us, 1 reply succeeds, then a second rapid follow-up before they speak again is throttled
+    // Once LittleFish0510 whispers us, 1 private reply succeeds, then a second rapid follow-up before they whisper again is throttled
+    r.bot.emit('message', { toString: () => '[LittleFish0510 -> 我] 你在哪呀' }, 'system', '00000000-0000-0000-0000-000000000000');
     Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     expect((await mcChat.handler({ text: '我马上过去', to: 'LittleFish0510' }, ctx)).failed).not.toBe(true);
     Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     const secondFollowup = await mcChat.handler({ text: '再补一句', to: 'LittleFish0510' }, ctx);
     expect(secondFollowup.failed).toBe(true);
     expect(secondFollowup.text).toContain('不要连发多条私聊刷屏');
-    // When LittleFish0510 speaks again, reply budget resets immediately
-    r.bot.emit('chat', 'LittleFish0510', '@ag_cormy 好呀等你', '', { toString: () => '<LittleFish0510> @ag_cormy 好呀等你' });
+    // When LittleFish0510 whispers again, reply budget resets immediately
+    r.bot.emit('message', { toString: () => '[LittleFish0510 -> 我] 好呀等你' }, 'system', '00000000-0000-0000-0000-000000000000');
     Reflect.set(world, 'lastOutboundMcChatAt', Date.now() - 10_000);
     expect((await mcChat.handler({ text: '收到！', to: 'LittleFish0510' }, ctx)).failed).not.toBe(true);
 
