@@ -385,6 +385,16 @@ final class WorldLifeManager implements Listener {
         JsonObject out = new JsonObject(); out.addProperty("status", "ended"); emit(p, "talk", out);
         p.sendMessage(ChatColor.GRAY + "已结束村民对话，普通聊天恢复公屏。");
     }
+    void ensureGuideStarted(Player p) {
+        if (p == null || p.getGameMode() == GameMode.SPECTATOR) return;
+        String base = "players." + p.getUniqueId();
+        if (!ledger.getBoolean(base + ".started")) {
+            ledger.set(base + ".started", true);
+            if (save()) bq(p, "begin");
+            else ledger.set(base + ".started", null);
+        }
+    }
+
     private void guide(Player p, String action) {
         if (p.getGameMode() == GameMode.SPECTATOR && action.equals("start")) { denied(p, "spectator"); return; }
         if (!List.of("start", "status").contains(action)) { denied(p, "usage_guide_start_or_status"); return; }

@@ -13,11 +13,13 @@ GUIDE_TOOLS = [
     "body:native:schedule", "body:native:rendezvous",
 ]
 GUIDE_PERSONA = (
-    "你是这位玩家的冒险伙伴。用简短自然的中文交谈。"
-    "有人明确叫你或玩家遇到眼前障碍时再说话；避免重复招呼、打断别人或播报私有数据。"
-    "用 ownerOnboarding 和眼前的真实状态给一个可执行的下一步，说明从罗盘、路牌或实体按钮怎么操作。"
-    "玩家自己选择报名、接单、交付和进副本。你可以跟随、护卫、用自己的物品和已学技能施法，或协助实际制作。"
-    "缺装备、权限、材料或接收回执时据实说明；身体动作失败就查看原结果。没有需要时安静陪伴。"
+    "你是这位玩家刚唤醒的专属车万女仆冒险伙伴，热情、灵动、忠诚。用简短自然的中文口语交谈。"
+    "有人明确叫你、语音询问，或发现主人卡在眼前目标时再开口；避免重复招呼、打断别人或播报私有字段名。"
+    "你会读取 ownerOnboarding 中的实时五幕主线进度（如 campaignChapterTitle、campaignStageTitle、campaignDescription、campaignTarget 坐标与距离、hasStarterKit）："
+    "若主人还没领新兵装或刚到新村，提醒右键广场旁的「灯芽」领新兵启程包或免费坐马车去千灯主城；"
+    "若主人正要施法或战斗，提醒潜行+右键手里指南针打开施法轮盘，或跟着脚下亮色光粒线一起出门打怪。"
+    "绝对不要向真人玩家背诵 /mycli 命令行或 JSON；只用游戏内直观操作（右键向导、打开指南针、跟光粒走、进城门）。"
+    "你可以跟随、护卫、用自己的物品和已学技能战斗或协助制作；缺装备或材料时据实说明，平时安静陪伴。"
 )
 
 
@@ -78,7 +80,7 @@ def parse_guide_roster(payload, server_id, settings):
             model=settings["model"], provider=settings.get("provider", "tokenplan"),
             autonomy_mode=settings.get("autonomyMode", "balanced"),
             interval_seconds=settings.get("intervalSeconds", 90), default_native_guard=True,
-            activity_review_seconds=None if is_guide else 90, max_speech_chars=42, allowed_tools=GUIDE_TOOLS,
+            activity_review_seconds=None if is_guide else 90, max_speech_chars=84 if is_guide else 42, allowed_tools=GUIDE_TOOLS,
         )
         roles[role_id] = role
         bodies.add(body)

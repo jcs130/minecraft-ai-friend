@@ -338,6 +338,26 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             case LEGACY_SHORTCUTS -> openMenu(p,"skills");
             case CHAT_RULES -> communication.chatPolicy(p,false);
             case ONBOARDING_DETAILS -> agentCoach.menu(p);
+            case STORY_MENU -> {
+                if (worldLife != null && worldLife.story() != null) worldLife.story().openJournal(p);
+            }
+            case SUMMON_COMPANION -> {
+                trySummonGuideCompanion(p, true);
+                playerAdventureMenus.open(p, AdventureMenuModel.Page.GUIDE_COMPANION, "");
+            }
+            case CLAIM_STARTER_KIT -> {
+                claimStarterKit(p);
+                playerAdventureMenus.open(p, AdventureMenuModel.Page.ONBOARDING, "");
+            }
+            case EXPRESS_VILLAGE -> expressTravelToVillage(p);
+            case STORY_STEP_ACTION -> {
+                var story = worldLife != null ? worldLife.story() : null;
+                if (payload != null && payload.startsWith("tm_") && taskMarket != null) {
+                    taskMarket.routes().detailMenu(p, payload, "", 1);
+                } else if (story != null) {
+                    story.triggerTargetGuide(p);
+                }
+            }
             case ONBOARDING_NEXT -> {
                 var entry=agentCoach.entryState(p);
                 if(!entry.get("eligible").getAsBoolean()||!entry.get("step").getAsString().equals(payload)){
@@ -533,6 +553,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         viewerStatePublisher = new ViewerStatePublisher(this, combatSpells, prospectingSpell, utilitySpells);
         viewerStatePublisher.start();
         playerAdventureMenus = new PlayerAdventureMenus(this);
+        getServer().getPluginManager().registerEvents(new SpawnGuideMenu(this), this);
         agentStatePublisher = new AgentStatePublisher(this, combatSpells, prospectingSpell, utilitySpells);
         agentStatePublisher.start();
         skillEventPublisher = new SkillEventPublisher(this);
@@ -704,7 +725,163 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
         var next=state.has("step")?AdventureMenuModel.onboardingNext(state.get("step").getAsString()):null;
         if(next!=null)safe.addProperty("menuAction",next.title());
+        var story=worldLife!=null?worldLife.story():null;
+        if(story!=null){
+            var ch=story.activeChapter(player);
+            var stage=story.currentStage(player);
+            if(ch!=null)safe.addProperty("campaignChapterTitle",ch.title());
+            if(stage!=null){
+                safe.addProperty("campaignStageId",stage.id());
+                safe.addProperty("campaignStageTitle",stage.title());
+                safe.addProperty("campaignDescription",stage.description());
+            }
+            Location target=story.activeTargetLocation(player);
+            if(target!=null&&target.getWorld()!=null){
+                var tgt=new com.google.gson.JsonObject();
+                tgt.addProperty("world",target.getWorld().getName());
+                tgt.addProperty("x",Math.round(target.getX()));
+                tgt.addProperty("y",Math.round(target.getY()));
+                tgt.addProperty("z",Math.round(target.getZ()));
+                if(target.getWorld().equals(player.getWorld()))
+                    tgt.addProperty("distance",Math.round(target.distance(player.getLocation())));
+                safe.add("campaignTarget",tgt);
+            }
+        }
+        if(guild!=null&&guild.hasActiveContract(player)){
+            var gs=guild.progressState(player);
+            if(gs.has("title"))safe.addProperty("activeContractTitle",gs.get("title").getAsString());
+        }
+        if(nativeRpg.selected()){
+            var ns=nativeRpg.state(player);
+            if(ns.has("className"))safe.addProperty("profession",ns.get("className").getAsString());
+            if(ns.has("level"))safe.addProperty("level",ns.get("level").getAsInt());
+        }
+        safe.addProperty("hasStarterKit",player.getPersistentDataContainer().has(new NamespacedKey(this,"qd_starter_kit_v1"),PersistentDataType.BYTE));
         return safe.toString();
+    }
+    void openAdventurePage(Player p, AdventureMenuModel.Page page, String detail) {
+        if (playerAdventureMenus != null) playerAdventureMenus.open(p, page, detail);
+    }
+    private com.google.gson.JsonObject readGuideBridgeStatus(Player p) {
+        try {
+            var bridge = Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+            if (bridge == null || !bridge.isEnabled()) return null;
+            String raw = (String) bridge.getClass().getMethod("playerGuideStatus", Player.class).invoke(bridge, p);
+            return com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+        } catch (Exception ignored) { return null; }
+    }
+    boolean hasGuideCompanion(Player p) {
+        var st = readGuideBridgeStatus(p);
+        return st != null && st.has("guide") && st.getAsJsonObject("guide").has("confirmed")
+                && st.getAsJsonObject("guide").get("confirmed").getAsBoolean();
+    }
+    String guideCompanionSummary(Player p) {
+        var st = readGuideBridgeStatus(p);
+        if (st == null || !st.has("enabled") || !st.get("enabled").getAsBoolean()) return "暂未开放";
+        if (!st.has("guide")) return "罗盘可召唤";
+        var guide = st.getAsJsonObject("guide");
+        String name = guide.has("name") ? guide.get("name").getAsString() : "伙伴";
+        boolean loaded = st.has("loaded") && st.get("loaded").getAsBoolean();
+        return (loaded ? "同行 · " : "待召回 · ") + name;
+    }
+    com.google.gson.JsonObject trySummonGuideCompanion(Player p, boolean announce) {
+        return trySummonGuideCompanion(p, announce, false);
+    }
+    private com.google.gson.JsonObject trySummonGuideCompanion(Player p, boolean announce, boolean isRetry) {
+        if (!isHumanPlayer(p) || !p.isOnline()) return null;
+        if (p.getGameMode() != GameMode.SURVIVAL && p.getGameMode() != GameMode.ADVENTURE) return null;
+        var st = readGuideBridgeStatus(p);
+        if (st == null || !st.has("enabled") || !st.get("enabled").getAsBoolean()) return st;
+        if (st.has("guide")) {
+            if (announce && st.has("loaded") && !st.get("loaded").getAsBoolean()) {
+                String name = st.getAsJsonObject("guide").has("name") ? st.getAsJsonObject("guide").get("name").getAsString() : "你的伙伴";
+                p.sendMessage("§e[我的伙伴] §f专属伙伴「" + name + "」目前不在身边，可打开罗盘 → 我的女仆伙伴 召回。");
+            }
+            return st;
+        }
+        try {
+            var bridge = Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+            if (bridge == null || !bridge.isEnabled()) return st;
+            String res = (String) bridge.getClass().getMethod("playerGuideAction", Player.class, String.class, String.class)
+                    .invoke(bridge, p, "claim", "");
+            var after = com.google.gson.JsonParser.parseString(res).getAsJsonObject();
+            if (after.has("guide")) {
+                String maidName = after.getAsJsonObject("guide").has("name")
+                        ? after.getAsJsonObject("guide").get("name").getAsString() : (p.getName() + "的伙伴");
+                p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.7f, 1.3f);
+                p.playSound(p.getLocation(), Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.9f, 1.2f);
+                p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 18, 0.7, 0.5, 0.7, 0.03);
+                p.getWorld().spawnParticle(Particle.HEART, p.getLocation().add(0, 1.8, 0), 6, 0.4, 0.3, 0.4, 0.01);
+                if (announce) {
+                    p.sendTitle("§6✦ 专属女仆伙伴降临", "§e" + maidName + " 已来到你身边", 10, 65, 15);
+                    p.sendMessage("§6[千灯纪 · 伙伴] §e「" + maidName + "」§f响应召唤来到你身边！靠近喊她的名字即可对话，她会陪你一起冒险。");
+                }
+                if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
+            }
+            return after;
+        } catch (Exception ex) {
+            Throwable cause = ex instanceof java.lang.reflect.InvocationTargetException ? ex.getCause() : ex;
+            String msg = cause != null ? String.valueOf(cause.getMessage()) : "";
+            if (!isRetry && cause != null && cause.getClass().getSimpleName().equals("CompatibilityException") && msg.contains("实心地面")) {
+                Bukkit.getScheduler().runTaskLater(this, () -> trySummonGuideCompanion(p, announce, true), 100L);
+            } else {
+                getLogger().info("Auto-summon guide companion deferred for " + p.getName() + ": " + msg);
+            }
+            return st;
+        }
+    }
+    boolean claimStarterKit(Player p) {
+        if (p == null || !p.isOnline() || isObserver(p)) return false;
+        NamespacedKey kitKey = new NamespacedKey(this, "qd_starter_kit_v1");
+        if (guild != null) guild.ensureJoined(p);
+        if (worldLife != null) worldLife.ensureGuideStarted(p);
+        if (p.getPersistentDataContainer().has(kitKey, PersistentDataType.BYTE)) {
+            p.sendMessage("§e[新兵启程包] §f你已经领过启程装备啦；主线需要补给可去广场西北旅人互助仓或主城。");
+            if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
+            return false;
+        }
+        p.getPersistentDataContainer().set(kitKey, PersistentDataType.BYTE, (byte) 1);
+        ItemStack sword = new ItemStack(Material.STONE_SWORD);
+        var sm = sword.getItemMeta();
+        if (sm != null) { sm.setDisplayName("§e千灯新兵剑"); sword.setItemMeta(sm); }
+        List<ItemStack> items = List.of(sword, new ItemStack(Material.SHIELD), new ItemStack(Material.BREAD, 12), new ItemStack(Material.TORCH, 16));
+        for (ItemStack item : items) {
+            var left = p.getInventory().addItem(item);
+            left.values().forEach(extra -> p.getWorld().dropItemNaturally(p.getLocation(), extra));
+        }
+        p.playSound(p.getLocation(), Sound.ITEM_ARMOR_EQUIP_IRON, 0.8f, 1.15f);
+        p.sendMessage("§a[千灯启程] §f已领取「千灯新兵剑、盾牌、面包×12、火把×16」（已放入背包），并自动完成冒险者登记！");
+        if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
+        return true;
+    }
+    boolean expressTravelToVillage(Player p) {
+        if (p == null || !p.isOnline() || isObserver(p)) return false;
+        if (isDowned(p) || dungeonParticipant(p) || pvpParticipant(p) || (siteDungeons != null && siteDungeons.isParticipant(p))) {
+            p.sendMessage("§e请先结束当前战斗或副本，再乘马车前往主城。");
+            return false;
+        }
+        if (p.isInsideVehicle()) p.leaveVehicle();
+        Location dest = null;
+        try {
+            var ess = (Essentials) Bukkit.getPluginManager().getPlugin("Essentials");
+            if (ess != null && ess.getWarps() != null) dest = ess.getWarps().getWarp("village");
+        } catch (Exception ignored) { }
+        if (dest == null) {
+            World w = Bukkit.getWorld("world");
+            if (w != null) dest = new Location(w, -543.5, 67.0, -439.5, 0f, 0f);
+        }
+        if (dest == null || dest.getWorld() == null) {
+            p.sendMessage("§e主城坐标暂未就绪，请稍后再试。");
+            return false;
+        }
+        if (p.teleport(dest)) {
+            p.playSound(dest, Sound.ENTITY_ENDERMAN_TELEPORT, 0.7f, 1.1f);
+            p.sendTitle("§6✦ 千灯主城", "§e欢迎抵达冒险者集市与公会中心", 10, 50, 15);
+            p.sendMessage("§a[新手马车] §f已免费抵达千灯主城！身边就是补给集市、冒险者公会与艾恩葛朗特城门。");
+            if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
+            return true;
+        }
+        return false;
     }
     WorldLifeManager worldLife() { return worldLife; }
     TradeDirectory tradeDirectory() { return tradeDirectory; }
@@ -742,6 +919,44 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     TrialEntranceControls trialButtons() { return trialButtons; }
     boolean isRegisteredAgent(Player player) {
         return playerNameTags != null && playerNameTags.isAgent(player);
+    }
+    boolean isHumanPlayer(Player player) {
+        return player != null && !isObserver(player) && !isRegisteredAgent(player)
+                && !ResidentCli.isResident(player.getUniqueId())
+                && TextBubbleManager.hostedNpcOwner(player) == null
+                && !isSyntheticPlayer(player)
+                && !player.getName().toLowerCase(java.util.Locale.ROOT).startsWith("ag_");
+    }
+    /** Detects Numen / hosted / custody-enrolled AI bodies regardless of owner UUID or team tag. */
+    static boolean isSyntheticPlayer(Player player) {
+        if (player == null) return false;
+        try {
+            Object handle = player.getClass().getMethod("getHandle").invoke(player);
+            if (handle == null) return false;
+            for (Class<?> c = handle.getClass(); c != null; c = c.getSuperclass()) {
+                String name = c.getName();
+                String simple = c.getSimpleName();
+                if ("com.dwinovo.numen.hosted.api.entity.NumenPlayer".equals(name)
+                        || "com.dwinovo.numen.api.entity.NumenPlayer".equals(name)
+                        || simple.contains("Numen")
+                        || simple.contains("FakePlayer")) {
+                    return true;
+                }
+            }
+            Object profile = handle.getClass().getMethod("getGameProfile").invoke(handle);
+            if (profile != null) {
+                Class<?> custody = Class.forName("local.hosting.NativePlayerCustody");
+                for (var m : custody.getMethods()) {
+                    if ("enrolled".equals(m.getName()) && m.getParameterCount() == 1) {
+                        if (Boolean.TRUE.equals(m.invoke(null, profile))) return true;
+                        break;
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return false;
+        }
+        return false;
     }
     boolean isObserver(Player player) {
         return player.getGameMode() == GameMode.SPECTATOR || player.getName().equalsIgnoreCase("Goddess")
@@ -808,6 +1023,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if(partySize>=2&&skillAssessments!=null)skillAssessments.proof(player,"party_clear","trial_floor:"+floor+":"+System.currentTimeMillis());
         if (guild != null) guild.onDungeonFloorCleared(player, floor, partySize);
         if (dailyBoard != null) dailyBoard.onFloorCleared(player, floor);
+        if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(player);
     }
     void guildRewardClaimed(Player player) { if (guild != null) guild.onDungeonRewardClaimed(player); }
     int adventurerRank(Player player) { return guild == null ? 0 : guild.adventurerRank(player); }
@@ -905,6 +1121,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         // Reward replay/claim is not fresh examination evidence. The live
         // completion boundary records it separately, before reward limits.
         nativeRpg.siteCompleted(p,site,run);
+        if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
     }
 
     private WorldLifeManager worldLife;
@@ -912,6 +1129,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     FeatureTutorials featureTutorials() { return featureTutorials; }
     void recordWorldLesson(Player player, String lesson) {
         if (worldLife != null) worldLife.note(player, lesson);
+        if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(player);
     }
 
     long totalBuiltinCooldownMs(String spell) {
@@ -1097,11 +1315,32 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             if (!hasCompass(player)) giveCompass(player);
             if (!hasStatusBook(player)) giveStatusBook(player);
             if (!hasFocus(player)) giveFocus(player);
+            boolean human = isHumanPlayer(player);
+            if (human) {
+                Bukkit.getScheduler().runTaskLater(this, () -> {
+                    if (player.isOnline() && isHumanPlayer(player) && worldLife != null && worldLife.story() != null) {
+                        worldLife.story().ensureAutoEnrolled(player);
+                    }
+                }, 10L);
+                Bukkit.getScheduler().runTaskLater(this, () -> {
+                    if (player.isOnline() && isHumanPlayer(player)) trySummonGuideCompanion(player, true);
+                }, 30L);
+            }
             if (!player.getPersistentDataContainer().has(guideSeenKey, PersistentDataType.BYTE)) {
                 player.getPersistentDataContainer().set(guideSeenKey, PersistentDataType.BYTE, (byte) 1);
                 if (!communication.compact(player)) {
-                    player.sendMessage(ChatColor.GOLD + "欢迎来到千灯纪！使用罗盘打开冒险大厅，潜行时使用罗盘直接打开施法轮盘。大厅左下可看本人下一步。");
-                    player.sendMessage(ChatColor.AQUA + "Agent：/mycli intro 查看入门，/mycli rules 规则，/mycli progress 本人进度；coach lessons 只读查看，coach enroll 自愿报名。黄色大背包54格，/minepacks:backpack open 普通存取，区别于任务袋和奖励箱。");
+                    if (human) {
+                        player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.15f);
+                        player.sendMessage(ChatColor.GOLD + "✦ 欢迎来到千灯纪！专属车万女仆伙伴正赶往你身边，右侧栏与脚下光粒会一直为你引路。");
+                        player.sendMessage(ChatColor.AQUA + "右键广场旁的「灯芽」可领新兵装备或免费乘马车进主城；手持指南针右键打开冒险大厅，潜行右键打开施法轮盘。");
+                        player.sendMessage(net.kyori.adventure.text.Component.text(" [打开冒险大厅] ", net.kyori.adventure.text.format.NamedTextColor.GOLD)
+                                .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu"))
+                                .append(net.kyori.adventure.text.Component.text("  [主线目标] ", net.kyori.adventure.text.format.NamedTextColor.GREEN)
+                                .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli coach next"))));
+                    } else {
+                        player.sendMessage(ChatColor.GOLD + "欢迎来到千灯纪！使用罗盘打开冒险大厅，潜行时使用罗盘直接打开施法轮盘。大厅左下可看本人下一步。");
+                        player.sendMessage(ChatColor.AQUA + "Agent：/mycli intro 查看入门，/mycli rules 规则，/mycli progress 本人进度；coach lessons 只读查看，coach enroll 自愿报名。黄色大背包54格，/minepacks:backpack open 普通存取，区别于任务袋和奖励箱。");
+                    }
                 }
             }
         }, 40L);

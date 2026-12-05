@@ -109,7 +109,7 @@ try {
         [IO.Compression.ZipFileExtensions]::ExtractToFile($archiveEntry,$archiveTarget,$true)
     }
 } finally { $archiveZip.Dispose() }
-$out = Join-Path $root 'AgentFriend-0.4.53-mob-death-source.jar'
+$out = Join-Path $root 'AgentFriend-0.4.82-rpg-onboarding-v1.jar'
 & $jar --create --file $out -C $build .
 if ($LASTEXITCODE -ne 0) { throw 'jar failed' }
 Get-FileHash -LiteralPath $out -Algorithm SHA256 | Select-Object Path,Hash

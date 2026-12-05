@@ -227,7 +227,11 @@ final class TaskMarketManager implements Listener {
             JsonObject data = new JsonObject(); data.addProperty("task", task.id()); data.addProperty("step", index(player) + 1);
             data.add("evidence", result.evidence());
             JsonObject guide=guidance(player,step,result);data.add("guidance",guide);send(player,"MC_MARKET_SURVEY",data);
-            player.sendMessage("§a走查证据已齐全。"+guide.get("summary").getAsString()+"；下一步 "+guide.get("nextCommand").getAsString());
+            if (plugin.isHumanPlayer(player)) {
+                plugin.guild().tryAutoAdvanceOrSettle(player);
+            } else {
+                player.sendMessage("§a走查证据已齐全。"+guide.get("summary").getAsString()+"；下一步 "+guide.get("nextCommand").getAsString());
+            }
         }
         return result;
     }
@@ -986,6 +990,10 @@ final class TaskMarketManager implements Listener {
         if (persist) plugin.saveConfig();
         if (persist && before != (int) Math.floor(total + .0001))
             actionFeedback(player, task, "counted", "PROGRESS_RECORDED", before, null);
+        if (persist && (int) Math.floor(total + .0001) >= target
+                && plugin.isHumanPlayer(player)) {
+            plugin.guild().tryAutoAdvanceOrSettle(player);
+        }
     }
     void abandoned(Player player) {
         Task task = frozen(player); if (task == null) return;

@@ -45,6 +45,27 @@ public final class RpgStoryRulesTest {
         check(!RpgStoryRules.matches(ready,new RpgStoryRules.Facts(false,false,false,false,false,"",Set.of(),Set.of(),false,1,Set.of(),true)),"preparation without active profession cannot pass");
         var conquest=stage("clear_floor",RpgStoryRules.Kind.CONQUEST_CLEAR,"1");
         check(!RpgStoryRules.matches(conquest,learnedPrepared),"preparation and browsing are not floor completion");
+        var partner=stage("summon_partner",RpgStoryRules.Kind.HAS_COMPANION,"");
+        var hunt=stage("first_hunt",RpgStoryRules.Kind.KILL_HOSTILE,"2");
+        var visit=stage("arrive_village",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67:-439:45");
+        var trial=stage("trial_warmup",RpgStoryRules.Kind.TRIAL_FLOOR,"1");
+        var site=stage("camp_clear",RpgStoryRules.Kind.SITE_CLEAR,"illager_camp");
+        check(!RpgStoryRules.matches(partner,empty),"missing companion blocked");
+        check(!RpgStoryRules.matches(visit,empty),"unvisited area blocked");
+        check(!RpgStoryRules.matches(hunt,empty),"insufficient hostile kills blocked");
+        check(!RpgStoryRules.matches(trial,empty),"uncleared trial floor blocked");
+        check(!RpgStoryRules.matches(site,empty),"uncleared site blocked");
+        var campaignFacts=new RpgStoryRules.Facts(true,true,true,true,true,"combat",Set.of(),Set.of(),true,3,Set.of(1),true,
+                true,Set.of("arrive_village"),2,2,Set.of("illager_camp"));
+        check(RpgStoryRules.matches(partner,campaignFacts),"confirmed companion passes");
+        check(RpgStoryRules.matches(visit,campaignFacts),"visited area passes");
+        check(RpgStoryRules.matches(hunt,campaignFacts),"hostile kills pass");
+        check(RpgStoryRules.matches(trial,campaignFacts),"trial floor clear passes");
+        check(RpgStoryRules.matches(site,campaignFacts),"site clear passes");
+        var tgt=new RpgStoryRules.Target("world",-543.5,67,-439.5,"主城");
+        var staged=new RpgStoryRules.Stage("t1","标题",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67:-439:45","说明","/mycli goto village",tgt);
+        check(staged.target().label().equals("主城"),"optional target preserved");
+        rejected(()->stage("bad_area",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67"));
         System.out.println("RpgStoryRulesTest: "+checks+" checks passed");
     }
 }

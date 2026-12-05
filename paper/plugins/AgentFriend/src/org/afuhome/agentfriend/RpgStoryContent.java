@@ -55,11 +55,27 @@ final class RpgStoryContent {
     }
     static RpgStoryRules.Chapter chapter(ConfigurationSection c,String id){
         var stages=new ArrayList<RpgStoryRules.Stage>();var gs=section(c,"stages");
-        for(String key:gs.getKeys(false)){var s=section(gs,key);stages.add(new RpgStoryRules.Stage(key,text(s,"title",60),RpgStoryRules.Kind.valueOf(s.getString("kind","").toUpperCase(Locale.ROOT)),s.getString("reference",""),text(s,"description",320),text(s,"next-command",180)));}
-        return new RpgStoryRules.Chapter(id,text(c,"title",60),text(c,"introduction",480),ids(c,"requires",8),stages);
+        for(String key:gs.getKeys(false)){
+            var s=section(gs,key);
+            RpgStoryRules.Target target=null;
+            if(s.isConfigurationSection("target")){
+                var t=s.getConfigurationSection("target");
+                target=new RpgStoryRules.Target(t.getString("world","world"),t.getDouble("x"),t.getDouble("y"),t.getDouble("z"),t.getString("label",""));
+            }
+            stages.add(new RpgStoryRules.Stage(key,text(s,"title",60),RpgStoryRules.Kind.valueOf(s.getString("kind","").toUpperCase(Locale.ROOT)),s.getString("reference",""),text(s,"description",320),text(s,"next-command",180),target));
+        }
+        var rewards=new ArrayList<RpgStoryRules.RewardItem>();
+        for(var entry:c.getMapList("rewards")){
+            Object item=entry.get("item"),amount=entry.get("amount");
+            if(item!=null)rewards.add(new RpgStoryRules.RewardItem(String.valueOf(item).toUpperCase(Locale.ROOT),amount instanceof Number n?n.intValue():1));
+        }
+        return new RpgStoryRules.Chapter(id,text(c,"title",60),text(c,"introduction",480),ids(c,"requires",8),stages,rewards);
     }
     static String freeze(RpgStoryRules.Chapter chapter){var y=new YamlConfiguration();y.set("id",chapter.id());y.set("title",chapter.title());y.set("introduction",chapter.introduction());y.set("requires",chapter.requires());
-        for(var stage:chapter.stages()){String b="stages."+stage.id()+".";y.set(b+"title",stage.title());y.set(b+"kind",stage.kind().name());y.set(b+"reference",stage.reference());y.set(b+"description",stage.description());y.set(b+"next-command",stage.nextCommand());}return y.saveToString();}
+        if(!chapter.rewards().isEmpty()){var list=new ArrayList<Map<String,Object>>();for(var r:chapter.rewards())list.add(Map.of("item",r.material(),"amount",r.amount()));y.set("rewards",list);}
+        for(var stage:chapter.stages()){String b="stages."+stage.id()+".";y.set(b+"title",stage.title());y.set(b+"kind",stage.kind().name());y.set(b+"reference",stage.reference());y.set(b+"description",stage.description());y.set(b+"next-command",stage.nextCommand());
+            if(stage.target()!=null){y.set(b+"target.world",stage.target().world());y.set(b+"target.x",stage.target().x());y.set(b+"target.y",stage.target().y());y.set(b+"target.z",stage.target().z());if(!stage.target().label().isEmpty())y.set(b+"target.label",stage.target().label());}
+        }return y.saveToString();}
     static RpgStoryRules.Chapter thaw(String text)throws Exception{if(text.length()>32768)throw new IllegalArgumentException("frozen chapter size");var y=new YamlConfiguration();y.loadFromString(text);return chapter(y,y.getString("id",""));}
     Npc npc(String id){return npcs.stream().filter(n->n.id.equals(id)).findFirst().orElse(null);}
     Side side(String id){return sides.stream().filter(s->s.id.equals(id)).findFirst().orElse(null);}

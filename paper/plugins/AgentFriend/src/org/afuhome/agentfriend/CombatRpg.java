@@ -39,10 +39,6 @@ final class CombatRpg implements Listener {
         this.plugin=plugin;ledger=new CombatRpgLedger(plugin.getDataFolder().toPath().resolve("combat-rpg-ledger.json"));
         origin=new NamespacedKey(plugin,"combat_origin");healthKey=new NamespacedKey(plugin,"combat_health");attackKey=new NamespacedKey(plugin,"combat_attack");
         Bukkit.getPluginManager().registerEvents(this,plugin);
-        if(plugin.nativeRpg().selected()){
-            Bukkit.getScheduler().runTaskTimer(plugin,this::tick,20,20);
-            return;
-        }
         Bukkit.getScheduler().runTaskTimer(plugin,this::tick,20,20);
         if(Bukkit.getPluginManager().isPluginEnabled("TAB"))tab=new RpgTabBridge(plugin,this);
     }

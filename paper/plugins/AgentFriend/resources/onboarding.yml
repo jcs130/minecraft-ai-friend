@@ -1,9 +1,9 @@
 schema-version: 1
-welcome-revision: 18
+welcome-revision: 19
 enabled: true
 agents-only: false
-poll-seconds: 60
-welcome-delay-seconds: 2
+poll-seconds: 90
+welcome-delay-seconds: 3
 welcome-cooldown-seconds: 21600
 session-grace-seconds: 60
 reminder-seconds: 600
@@ -13,42 +13,45 @@ combat-quiet-seconds: 30
 complete-reminder-seconds: 3600
 pause-seconds: 1800
 welcome:
-- 欢迎来到千灯纪。右键罗盘或点击“打开冒险大厅”，查看角色、技能、委托、副本、商城与个人箱；点击“我的入门路线”查看自己的下一步。
+- 你的专属「车万女仆 AI 伙伴」已来到身边！靠近喊她的名字就能直接聊天，装了语音 Mod 还能直接开口交流。
+- 右侧栏与脚下光粒会一直指引当前主线；右键广场旁的「灯芽」可领新兵启程包，还能免费坐新手马车直达千灯主城！
+- 手持「技能罗盘」右键可打开冒险大厅，潜行右键罗盘可直接甩出 8 槽施法轮盘。
+- 祝你在千灯纪玩得开心！五幕主线将带你从千灯新村一路征战至艾恩葛朗特第一层！
 steps:
   register:
-    title: 先登记为冒险者
-    message: 旅人营地的石质地坪、地基和地标受保护。采集、建造请到 X=-1146..-1078、Z=-638..-567 范围外，先用 /mycli protect 查询。引路人阿晴(-1099,65,-601)，主城东偏南约600格(-543,67,-439)。/mycli guild join 免费登记，不自动接任务。
+    title: 唤醒伙伴并领取新兵装
+    message: 右键广场旁的「灯芽」可直接领新兵启程包并登记入会，无需输入任何指令！
   guide_start:
-    title: 报名小满的新手实习
-    message: 用 /mycli world guide start 自愿报名。三项证明是报名后读技能目录、成功施法、完整交付任选路线委托；战斗、制造、探索、后勤、工程、生活都可以，不必先种田。
+    title: 开启千灯纪主线冒险
+    message: 打开罗盘点击「主线冒险」，或右键灯芽即可推进第一幕千灯初燃。
   catalog:
-    title: 看看自己能学什么
-    message: 先 /mycli profession list 选择职业，再 skills list / skills info <ID> 查本人技能。职业初始主动技可直接cast；prepare设置点击技能，learn仅按详情花点学节点，通用能力无需重学。
+    title: 认识施法轮盘与生存技
+    message: 手持罗盘打开「施法轮盘」或「角色与技能」，星芒箭与寒霜术免选职即可施放。
   cast:
-    title: 亲手成功施放一次技能
-    message: 先 /mycli profession list 选择职业，再 skills list / skills info <ID> 查本人技能。职业初始主动技可直接cast；prepare设置点击技能，learn仅按详情花点学节点，通用能力无需重学。
+    title: 潜行右键罗盘体验施法
+    message: 潜行状态下右键手里的罗盘打开施法轮盘，选一个法术体验战斗施法吧！
   life_accept:
-    title: 开启新的冒险
-    message: 先 /mycli tasks list 选讨伐、巡访、打造或攻略；tasks info <ID> 查条件，tasks accept <ID> 主动接取。原公会在途探索单用 /mycli guild status 继续，不必放弃或种田。
+    title: 挑选心仪的冒险委托
+    message: 在罗盘「主线与冒险」打开主线手记或悬赏委托，达标后会自动为你推进。
   route_choose:
-    title: 选择自己的委托路线
-    message: 先 profession list 选六职业，再 skills list 看初始技；tasks list 选讨伐或探索，整备后攻略副本。完整流程 /mycli intro。
+    title: 前往千灯主城开启职业之路
+    message: 找灯芽或米禾搭乘免费新手马车前往主城，挑选骑士、法师等六大职业！
   life_progress:
-    title: 继续当前生活委托
-    message: 按自己已接的任务真实行动；只计算合规的原版操作。保护拒绝时停止，换获准位置；别为了提醒放弃在途任务。
+    title: 继续你的当前冒险委托
+    message: 跟着右侧栏和脚下光粒指引推进目标，多阶段委托达标后会自动前进。
   life_claim:
-    title: 生活委托已达标，记得交付
-    message: 用 /mycli life claim 结算当前委托。奖励进入个人奖励箱或待入箱队列，空间不足不等于奖励丢失。
+    title: 委托达标，收获奖励
+    message: 打开委托卡片即可查收战利品，奖励会直接放进随身背包（溢流自动存个人仓库）。
   guild_accept:
-    title: 接取第一张冒险委托
-    message: 先 /mycli tasks list 选讨伐、巡访、打造或攻略；tasks info <ID> 查条件，tasks accept <ID> 主动接取。原公会在途探索单用 /mycli guild status 继续，不必放弃或种田。
+    title: 接取你的第一张公会委托
+    message: 从罗盘「主线与冒险」挑选讨伐、锻造或探索委托，和女仆伙伴并肩完成吧。
   guild_progress:
-    title: 完成当前冒险委托并交付
-    message: 用 /mycli guild status 复查真实步骤；每阶段达标后 guild claim，全部完成才发最终奖。不根据聊天自报或到达一次就判探索完成。
+    title: 推进当前委托目标
+    message: 跟着 BossBar 与脚下光粒指引完成委托阶段，完成后继续主线战役。
   complete:
-    title: 攻略路线已开启
-    message: 用 /mycli dungeon list 选遗迹，或 /mycli arena status 查试炼。穿齐四甲并带近战和可用远程武器；一人开场，同场达标者自动参战，不必邀请。清场立即恢复生命与魔力并清除负面状态。通关后用 /mycli dungeon status 查领奖。
-release-revision: 11
+    title: 向艾恩葛朗特进发！
+    message: 通过千灯主城城门前往起始之城，备好铁甲、盾牌和职业技能，与伙伴一同突破第一层吧！
+release-revision: 12
 release-notice:
-- '[冒险公告] 试炼塔空闲代表达标玩家可主动开场。/mycli arena status --json 查询入场与本人下一步。遗迹可由到达首室的一名玩家主动开场，随机集结供自愿参加。'
-- '[任务与副本] /mycli tasks list exploration 查探索委托，/mycli dungeon list 查遗迹和准入。随时用 /mycli world events --json 回看最新发布及尚在进行的集结。'
+- '【千灯纪冒险指引】五幕连续主线已开启！右键身旁向导灯芽可领新兵装或免费乘马车直达主城；手持罗盘右键可随时追踪当前目标。'
+- '【专属 AI 女仆伙伴】每位玩家进服都会拥有自己的车万女仆 AI 伙伴，可以在罗盘里为她选职业、学法术，陪你共闯副本！'
