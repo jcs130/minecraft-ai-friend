@@ -2737,16 +2737,16 @@ export class MinecraftWorld implements World {
       speakerUuid, text, id, observedAt, opensConversation: channel === 'private' || address === 'self' });
   }
 
-  private hasNearbyOtherPlayer(bot: Bot, maxDist = 48): boolean {
+  private hasNearbyOtherPlayer(bot: Bot, maxDist: number): boolean | undefined {
     const me = bot.entity?.position;
-    if (!me || !bot.entities) return false;
-    const self = this.chatName();
+    if (!me || !bot.entities) return undefined;
+    const self = this.chatName().toLowerCase();
     for (const entity of Object.values(bot.entities)) {
       if (!entity || entity === bot.entity || entity.isValid === false) continue;
       if (entity.type !== 'player' || !entity.position) continue;
       const username = typeof entity.username === 'string' ? entity.username : '';
-      if (!username || username === self || this.isCamera(username)) continue;
-      if (entity.position.distanceTo(me) <= maxDist) return true;
+      if (!username || username.toLowerCase() === self || this.isCamera(username)) continue;
+      if (Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z) <= maxDist) return true;
     }
     return false;
   }
@@ -2780,8 +2780,8 @@ export class MinecraftWorld implements World {
       if (delivery?.channel === 'private' && delivery.to) {
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
-      const soloPublicNote = name === 'mc_chat' && delivery?.channel === 'public' && !this.hasNearbyOtherPlayer(bot, 48)
-        ? '。注意：附近 48 格内没有其他玩家，mc_chat 仅发到游戏公屏/游戏内近距语音，直播间观众听不到；自言自语、播报探险进展或和观众聊天请改用 avatar_voice'
+      const soloPublicNote = name === 'mc_chat' && delivery?.channel === 'public' && this.hasNearbyOtherPlayer(bot, 48) === false
+        ? '。48 格内暂未观测到其他玩家，远处仍可能收到消息。游戏发送回执不能确认直播播音，面向观众的解说优先用宿主提供的播音工具'
         : '';
       return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${text}。当前任务和待办保留`
         + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
