@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import { parseSceneReview, SCENE_REVIEW_MODES } from '../core/analysis-jobs.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { DEFAULT_SUBMAP_POLICY, renderSubmapReuseNotice, SubmapKeyframeManager } from '../core/submap-keyframe.ts';
+import { submapMedium } from '../core/submap-observation.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { MINECRAFT_TOOL_DECLS, MinecraftWorld } from '../core/world.ts';
 import type { MinecraftViewCapture } from '../core/visual-capture.ts';
@@ -50,7 +51,7 @@ function mockSubmapCapture(at: [number, number, number]): MinecraftViewCapture {
         { id: 'west', label: '西 W (-X)', viewport: { x: 628, y: 271, width: 187, height: 233 } },
         { id: 'down', label: '下 D (-Y)', viewport: { x: 819, y: 271, width: 189, height: 233 } },
       ],
-      source: 'client-loaded-world',
+      source: 'client-loaded-world', layers: 'seen-top-surfaces-and-eye-views', eye: [at[0], at[1]+1.62, at[2]],
     },
   };
 }
@@ -76,6 +77,9 @@ afterEach(() => {
 });
 
 describe('SubmapKeyframeManager', () => {
+  it('reads the active Mineflayer vehicle even without a mirrored entity.vehicle', () => {
+    expect(submapMedium({ vehicle: { name: 'spruce_chest_boat' }, entity: {} } as Parameters<typeof submapMedium>[0])).toBe('乘船');
+  });
   it('reuses active keyframe within drift/vertical/edit/age thresholds and triggers refresh cleanly', () => {
     const mgr = new SubmapKeyframeManager();
     const t0 = 1_700_000_000_000;
@@ -170,7 +174,7 @@ describe('mc_review_view submap integration', () => {
         return mockSubmapCapture([p.x, p.y, p.z]);
       });
 
-      // 1) First call captures submap#1 with water medium, lifted eyeHeight, and East shore badge
+      // 1) First call captures submap#1 with water medium, player eyeHeight, and East shore badge
       const first = await reviewTool.handler({ mode: 'submap', focus: '确认登岸方向' }, ctx);
       expect(first.failed).toBeUndefined();
       expect(first.blobs).toHaveLength(1);
@@ -179,7 +183,7 @@ describe('mc_review_view submap integration', () => {
       expect(capture).toHaveBeenCalledTimes(1);
       const firstOpts = capture.mock.calls[0]![0];
       expect(firstOpts.mode).toBe('submap');
-      expect(firstOpts.submap?.eyeHeight).toBe(2.4);
+      expect(firstOpts.submap?.eyeHeight).toBe(1.62);
       expect(firstOpts.submap?.hud?.medium).toBe('水面');
       expect(firstOpts.submap?.hud?.clearances?.east).toContain('岸6m');
       expect(firstOpts.submap?.hud?.clearances?.up).toBeTruthy();
@@ -205,6 +209,23 @@ describe('mc_review_view submap integration', () => {
       expect(fourth.blobs).toHaveLength(1);
       expect(fourth.text).toContain('周围环视印象 #3');
       expect(capture).toHaveBeenCalledTimes(3);
+
+      // Even a forced capture must reject an embedded eye and never use an old-world image.
+      h.set(36, 64, 0, 'stone');
+      const buried = await reviewTool.handler({ mode: 'submap', force_image: true }, ctx);
+      expect(buried.meta?.visualPreflight).toMatchObject({ reason: 'eye-inside-opaque-block' });
+      expect(capture).toHaveBeenCalledTimes(3);
+      h.set(36, 64, 0, 'air');
+      capture.mockImplementationOnce(async () => {
+        h.bot._client.emit('respawn', { worldState: { name: 'minecraft:world_new' } });
+        return mockSubmapCapture([36.5, 63, 0.5]);
+      });
+      const stale = await reviewTool.handler({ mode: 'submap', force_image: true }, ctx);
+      expect(stale.failed).toBe(true);
+      expect(stale.blobs).toBeUndefined();
+      const fresh = await reviewTool.handler({ mode: 'submap' }, ctx);
+      expect(fresh.blobs).toHaveLength(1);
+      expect(fresh.text).toContain('minecraft:world_new');
     } finally {
       h.close();
       detach();

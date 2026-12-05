@@ -3,6 +3,7 @@ import { buildChatAdvisory, classifyPublicChat, PublicChatFloorTracker } from '.
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import type { DecisionPort } from '../src/contracts/decision.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { methodHarness } from './method-harness.ts';
 
 describe('PublicChatFloorTracker & 3-tier soft advisory', () => {
@@ -48,7 +49,7 @@ describe('PublicChatFloorTracker & 3-tier soft advisory', () => {
     expect(snap1.recentTranscript).toEqual([
       '[26秒前] erwt: 可米魔了',
       '[16秒前] LittleFish: 可米你在哪呀',
-      '[12秒前] 可米(我): 我在北边海滩找村子呢，你要过来吗？',
+      '[12秒前] 我: 我在北边海滩找村子呢，你要过来吗？',
     ]);
     expect(snap1.thirdPartySpeakers).toEqual(['erwt']);
 
@@ -125,7 +126,7 @@ describe('System-1 Decisions Chat Classifier', () => {
       selfNames: ['可米', 'ag_cormy'],
       recentTranscript: [
         '[20秒前] LittleFish: 可米你在海边吗',
-        '[15秒前] 可米(我): 对呀在北边海边',
+        '[15秒前] 我: 对呀在北边海边',
         '[4秒前] erwt: 喂我掉了半组圆石你帮我捡一下',
       ],
       speaker: 'LittleFish',
@@ -242,7 +243,7 @@ describe('System-1 Decisions Chat Classifier', () => {
       expect(r.host.events[idxTurn2]?.text).toContain('（提示：似乎在请你执行游戏动作）');
       const turn2Req = request.mock.calls[request.mock.calls.length - 1]![0].state as any;
       expect(turn2Req.activeDialogueWithSpeaker.active).toBe(true);
-      expect(turn2Req.recentTranscript.some((l: string) => l.includes('可米(我): 我在北边海滩上找村子呢'))).toBe(true);
+      expect(turn2Req.recentTranscript.some((l: string) => l.includes('我: 我在北边海滩上找村子呢'))).toBe(true);
 
       // 4) Borderline message from NearFriend (pResp = 0.48) -> Tier 2 piggyback_advisory (borderline)
       request.mockResolvedValueOnce({
@@ -281,4 +282,35 @@ describe('System-1 Decisions Chat Classifier', () => {
       r.close();
     }
   });
+});
+
+it('times out even a port ignoring cancellation and keeps chat text out of instructions', async () => {
+  const request = vi.fn<DecisionPort['request']>(() => new Promise(() => {}));
+  const result = await classifyPublicChat({ request }, {
+    selfNames: ['Alex'], speaker: 'Kai', text: 'player-payload', heuristicAddress: 'self', distanceBlocks: 2,
+  }, { timeoutMs: 15 });
+  expect(result).toMatchObject({ source: 'fallback', route: 'reply_public' });
+  expect(request.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+  expect(JSON.stringify(request.mock.calls[0]![0].questions)).not.toMatch(/可米|player-payload/);
+});
+
+it('discards delayed chat classification after an actual world change of the same dimension type', async () => {
+  const r = methodHarness('1.21.11');
+  const world = r.world as any;
+  const bot = r.bot as any;
+  const detach = installWorldIdentity(bot);
+  try {
+    bot._client.emit('login', { worldState: { name: 'minecraft:overworld' } });
+    let finish!: (answer: { answers: { chat_route: string } }) => void;
+    const request = vi.fn(() => new Promise<{ answers: { chat_route: string } }>(resolve => { finish = resolve; }));
+    Object.assign(r.host, { decisions: { request } });
+    await world.tools().find((t: any) => t.name === 'mc_policy').handler({ chatListen: 'mentioned' }, { role: 'test', log: r.host.log });
+    const emit = vi.fn();
+    world.enqueueContextualPublicChat(bot, 'Alex', '过来', 'self', emit);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    bot._client.emit('respawn', { worldState: { name: 'minecraft:world_new' } });
+    finish({ answers: { chat_route: 'reply_public' } });
+    await world.chatClassifierQueue;
+    expect(emit).not.toHaveBeenCalled();
+  } finally { detach(); r.close(); }
 });

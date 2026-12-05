@@ -76,12 +76,13 @@ import { Bridge } from './bridge.ts';
 import { normalizeAgentActivity, AgentActivityHistory } from './viewer-activity.mjs';
 import { publishAgentActivity as publishViewerActivity } from './viewer-agent.mjs';
 import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture, type SubmapOptions } from './visual-capture.ts';
+import { submapMedium, cardinalClearanceText, upClearanceText, downClearanceText } from './submap-observation.ts';
 import { renderSubmapReuseNotice, SubmapKeyframeManager } from './submap-keyframe.ts';
 import { PhotographyService } from './photography.ts';
 import { captureVoxelScene } from './voxel-scene.ts';
 import { renderVoxelPhoto } from './voxel-photo.ts';
-import { overviewArgumentError, type OverviewOptions } from './visual-overview.ts';
-import { visualFov, visualFovError } from './visual-fov.ts';
+import { visualRequestError, type OverviewOptions } from './visual-overview.ts';
+import { visualFov } from './visual-fov.ts';
 import { PlayerObservations, playerObservationMeta, renderPlayerObservation, type PlayerObservation } from './player-observation.ts';
 import { precheckEmptyUseTarget } from './precheck.ts';
 import { blockAtCell, resolveAt, dimensionOf } from './cell-facts.ts';
@@ -146,7 +147,7 @@ import {
 } from './chat-classifier.ts';
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
-import { observedBlock } from './perception-sight.ts';
+import { currentEyeHeight, observedBlock } from './perception-sight.ts';
 
 import {
   blueprintCheckText, parseChecks, renderChecks, type CheckMarkProbe, type CheckSite,
@@ -510,6 +511,7 @@ interface VisualObservationJob {
   bot: Bot;
   viewerUrl: string;
   dimension: string;
+  worldRevision: number;
   generation: number;
   controller: AbortController;
   callId?: string;
@@ -567,6 +569,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
   return JSON.stringify({
     saved: r.saved !== false,
     written: r.written ?? (r.saved !== false),
+    ...(r.rotatedOutId ? { rotatedOutId: r.rotatedOutId } : {}),
     loopHint,
     entry,
   });
@@ -637,7 +640,6 @@ export class MinecraftWorld implements World {
   private consecutiveObserveCount = 0;
   private consecutiveSameModeObserve = 0;
   private lastObserveMode = '';
-  private readonly observeNearCache = new Map<string, { anchor: [number, number, number]; observedAt: string; atMs: number; next: Record<string, unknown> | null }>();
   protected readonly submapKeyframes = new SubmapKeyframeManager();
   private lastAddressedSelfAt = 0;
   private lastAdvisoryPublicAt = 0;
@@ -700,6 +702,19 @@ export class MinecraftWorld implements World {
     return { distanceBlocks, speakerLookingAtMe, otherPlayersNearSpeaker, onlineOtherPlayers };
   }
 
+  private resetPublicChatContext(): void {
+    this.publicChatFloor.reset();
+    this.chatClassifierQueue = Promise.resolve();
+    this.pendingChatClassifications = 0;
+    this.lastAddressedSelfAt = this.lastAdvisoryPublicAt = this.publicRepliesSinceAddress = 0;
+    this.lastDirectSpeakerAt.clear();
+    this.lastWhisperFrom.clear();
+    this.speakerRepliesSinceIncoming.clear();
+    // Keep unsolicited send cooldowns across reconnects so a world change cannot reset anti-spam.
+    this.chatEpoch++;
+  }
+  private chatEpoch = 0;
+
   private enqueueContextualPublicChat(
     bot: Bot,
     speaker: string,
@@ -709,9 +724,20 @@ export class MinecraftWorld implements World {
   ): void {
     const decisions = this.host?.decisions;
     if (!decisions) return;
+    const epoch = this.chatEpoch;
+    const revision = readWorldIdentity(bot).revision;
+    const current = () => epoch === this.chatEpoch && this.bridge?.bot === bot && !this.shuttingDown
+      && this.policy.get().chatListen === 'mentioned' && revision === readWorldIdentity(bot).revision;
+    let emitted = false;
+    const deliver = (result: IncomingChatClassification) => {
+      if (!current() || emitted) return;
+      emitted = true;
+      onResolved(result);
+    };
     this.pendingChatClassifications += 1;
     this.chatClassifierQueue = this.chatClassifierQueue
       .then(async () => {
+        if (!current()) return;
         const now = Date.now();
         const spatial = this.playerSpatialContext(bot, speaker);
         const candidate = this.publicChatFloor.evaluateCandidate({
@@ -731,7 +757,7 @@ export class MinecraftWorld implements World {
             triggerReason: candidate.reason,
             allowAmbientPiggyback: allowAmbient,
           });
-          onResolved({
+          deliver({
             route: 'ignore',
             ...advisory,
             confidence: 1,
@@ -748,7 +774,7 @@ export class MinecraftWorld implements World {
             triggerReason: candidate.reason,
             allowAmbientPiggyback: false,
           });
-          onResolved({
+          deliver({
             route: 'ignore',
             ...advisory,
             confidence: 0,
@@ -773,6 +799,7 @@ export class MinecraftWorld implements World {
           thirdPartySpeakers,
           lastThirdPartyMessage,
         }, { allowAmbientPiggyback: true });
+        if (!current()) return;
         const doneAt = Date.now();
         if (classified.advisoryKind === 'ambient' && !this.publicChatFloor.consumeAmbientPiggybackBudget(doneAt)) {
           classified.deliveryTier = 'archive_only';
@@ -788,12 +815,12 @@ export class MinecraftWorld implements World {
           msg: `${speaker}: ${classified.route}/${classified.deliveryTier} (${classified.advisoryKind}, ${classified.probability.toFixed(2)}, ${candidate.reason})`,
           data: { speaker, text: body.slice(0, 120), ...classified },
         });
-        onResolved(classified);
+        deliver(classified);
       })
       .catch(() => {
         const route = heuristicAddress === 'self' ? 'reply_public' : 'ignore';
         const advisory = buildChatAdvisory({ route, allowAmbientPiggyback: true });
-        onResolved({
+        deliver({
           route,
           ...advisory,
           confidence: 0,
@@ -802,7 +829,7 @@ export class MinecraftWorld implements World {
         });
       })
       .finally(() => {
-        this.pendingChatClassifications = Math.max(0, this.pendingChatClassifications - 1);
+        if (epoch === this.chatEpoch) this.pendingChatClassifications = Math.max(0, this.pendingChatClassifications - 1);
       });
   }
 
@@ -875,13 +902,13 @@ export class MinecraftWorld implements World {
     // Global anti-burst guard (prevents 1-3s machine-gun double sends).
     if (this.lastOutboundMcChatAt > 0 && now - this.lastOutboundMcChatAt < 4_000) {
       const waitSec = Math.ceil((4_000 - (now - this.lastOutboundMcChatAt)) / 1000);
-      return `刚刚发过游戏消息（间隔需 ≥4 秒，还需 ${waitSec} 秒），勿高频连发；给观众解说请直接用 avatar_voice。`;
+      return `刚刚发过游戏消息（间隔需 ≥4 秒，还需 ${waitSec} 秒），勿高频连发。`;
     }
     if (parsed.channel === 'public') {
       if (now - this.lastAddressedSelfAt <= 120_000) {
         if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 30_000) {
           const waitSec = Math.ceil((30_000 - (now - this.lastPublicReplyAt)) / 1000);
-          return `刚才已在公屏回复过点名（冷却还需 ${waitSec} 秒），等对方再开口后再回，不要公屏刷屏；想补充感想请用 avatar_voice。`;
+          return `刚才已在公屏回复过点名（冷却还需 ${waitSec} 秒），等对方再开口后再回，不要公屏刷屏。`;
         }
         return null;
       }
@@ -896,10 +923,10 @@ export class MinecraftWorld implements World {
       const last = this.unsolicitedPublicSentAt[this.unsolicitedPublicSentAt.length - 1];
       if (last !== undefined && now - last < 90_000) {
         const waitSec = Math.ceil((90_000 - (now - last)) / 1000);
-        return `最近没有人点名找你，公屏主动发言冷却中（还需 ${waitSec} 秒）。别人闲聊不用插嘴，想吐槽或分享给观众请直接用 avatar_voice。`;
+        return `最近没有人点名找你，公屏主动发言冷却中（还需 ${waitSec} 秒）。别人闲聊不用插嘴。`;
       }
       if (this.unsolicitedPublicSentAt.length >= 2) {
-        return '最近 10 分钟内未被人点名的公屏主动发言已达上限（2 条）。不要在公屏高频插话，面向观众的解说请直接用 avatar_voice。';
+        return '最近 10 分钟内未被人点名的公屏主动发言已达上限（2 条）。不要在公屏高频插话。';
       }
       return null;
     }
@@ -910,7 +937,7 @@ export class MinecraftWorld implements World {
         const replyState = this.speakerRepliesSinceIncoming.get(key);
         if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
           const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
-          return `刚才已经私聊回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再私聊），不要连发多条私聊刷屏；想向直播间观众补充请用 avatar_voice。`;
+          return `刚才已经私聊回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再私聊），不要连发多条私聊刷屏。`;
         }
         return null;
       }
@@ -920,17 +947,17 @@ export class MinecraftWorld implements World {
         const replyState = this.speakerRepliesSinceIncoming.get(key);
         if (replyState && replyState.count >= 1 && now - replyState.lastSentAt < 60_000) {
           const waitSec = Math.ceil((60_000 - (now - replyState.lastSentAt)) / 1000);
-          return `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏；想向观众补充请用 avatar_voice。`;
+          return `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏。`;
         }
       }
       const lastOutTo = this.lastUnsolicitedWhisperTo.get(key);
       if (lastOutTo !== undefined && now - lastOutTo < 900_000) {
         const waitSec = Math.ceil((900_000 - (now - lastOutTo)) / 1000);
-        return `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰；对观众解说请直接用 avatar_voice。`;
+        return `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰。`;
       }
       if (this.lastGlobalUnsolicitedWhisperAt > 0 && now - this.lastGlobalUnsolicitedWhisperAt < 300_000) {
         const waitSec = Math.ceil((300_000 - (now - this.lastGlobalUnsolicitedWhisperAt)) / 1000);
-        return `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人；想吐槽或解说请直接用 avatar_voice。`;
+        return `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人。`;
       }
     }
     return null;
@@ -976,105 +1003,12 @@ export class MinecraftWorld implements World {
     };
   }
 
-  private submapMedium(bot: Bot): string {
-    const vehicle = (bot.entity as { vehicle?: { name?: string } } | undefined)?.vehicle;
-    if (vehicle?.name && /boat|raft/i.test(vehicle.name)) return '乘船';
-    if (headInWater(bot)) return '水下';
-    if (bodyInWater(bot)) return '水面';
-    return '陆地';
-  }
-
-  private static readonly SUBMAP_PASSABLE_RE = /(?:grass|fern|flower|tulip|orchid|poppy|dandelion|rose|daisy|vine|kelp|seagrass|lily_pad|snow|torch|sapling|sugar_cane|reed|mushroom|carpet)$/i;
-
-  private isSubmapPassable(name: string): boolean {
-    return name === 'air' || name === 'cave_air' || name === 'void_air' || WATER_BLOCKS.has(name)
-      || MinecraftWorld.SUBMAP_PASSABLE_RE.test(name);
-  }
-
-  private cardinalClearanceText(bot: Bot, dx: number, dz: number, eyeY: number, inWater: boolean): string {
-    const pos = bot.entity.position;
-    const ox = Math.floor(pos.x);
-    const oy = Math.floor(pos.y);
-    const oz = Math.floor(pos.z);
-    const maxRange = 48;
-    let firstShore: number | null = null;
-    for (let d = 1; d <= maxRange; d++) {
-      const bx = ox + dx * d;
-      const bz = oz + dz * d;
-      const eyeBlock = bot.blockAt(new Vec3(bx, eyeY, bz));
-      if (!eyeBlock) return `通${d - 1}m(未载)`;
-      if (!this.isSubmapPassable(eyeBlock.name)) {
-        const label = zhName(eyeBlock.name).replace(/\s+/g, '').slice(0, 4);
-        return `${label || '障'}${d}m`;
-      }
-      if (inWater && firstShore === null) {
-        const feet = bot.blockAt(new Vec3(bx, oy, bz));
-        const below = bot.blockAt(new Vec3(bx, oy - 1, bz));
-        if (feet && below && !WATER_BLOCKS.has(feet.name) && !WATER_BLOCKS.has(below.name)
-          && this.isSubmapPassable(feet.name) && !this.isSubmapPassable(below.name)) {
-          firstShore = d;
-        }
-      }
-    }
-    if (firstShore !== null) return `岸${firstShore}m`;
-    return inWater ? `水域${maxRange}m+` : `开阔${maxRange}m+`;
-  }
-
-  private upClearanceText(bot: Bot, eyeY: number, inWater: boolean): string {
-    const pos = bot.entity.position;
-    const ox = Math.floor(pos.x);
-    const oz = Math.floor(pos.z);
-    const maxRange = 48;
-    let firstSurface: number | null = null;
-    for (let d = 1; d <= maxRange; d++) {
-      const blk = bot.blockAt(new Vec3(ox, eyeY + d, oz));
-      if (!blk) return `通${d - 1}m(未载)`;
-      if (!this.isSubmapPassable(blk.name)) {
-        const label = zhName(blk.name).replace(/\s+/g, '').slice(0, 4);
-        return `${label || '顶'}${d}m`;
-      }
-      if (inWater && firstSurface === null && !WATER_BLOCKS.has(blk.name)) {
-        firstSurface = d;
-      }
-    }
-    if (firstSurface !== null) return `出水${firstSurface}m`;
-    return inWater ? `深水${maxRange}m+` : '露天';
-  }
-
-  private downClearanceText(bot: Bot, feetY: number): string {
-    const pos = bot.entity.position;
-    const ox = Math.floor(pos.x);
-    const oz = Math.floor(pos.z);
-    const maxRange = 48;
-    let waterDepth = 0;
-    for (let d = 1; d <= maxRange; d++) {
-      const blk = bot.blockAt(new Vec3(ox, feetY - d, oz));
-      if (!blk) return `通${d - 1}m(未载)`;
-      if (blk.name === 'lava' || blk.name === 'flowing_lava') return `岩浆${d}m`;
-      if (WATER_BLOCKS.has(blk.name)) {
-        waterDepth++;
-        continue;
-      }
-      if (!this.isSubmapPassable(blk.name)) {
-        if (waterDepth > 0) return `水深${d}m`;
-        if (d === 1) {
-          const label = zhName(blk.name).replace(/\s+/g, '').slice(0, 4);
-          return `${label || '地'}1m`;
-        }
-        return `悬空${d - 1}m`;
-      }
-    }
-    return waterDepth > 0 ? `水深${maxRange}m+` : `悬空${maxRange}m+`;
-  }
-
   private buildSubmapOptions(bot: Bot): SubmapOptions {
     const pos = bot.entity.position;
     const inWater = bodyInWater(bot) || headInWater(bot);
-    const aboveWaterBlock = inWater ? bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 2.4), Math.floor(pos.z))) : null;
-    const aboveWaterClear = !aboveWaterBlock || aboveWaterBlock.name === 'air' || aboveWaterBlock.name === 'cave_air' || WATER_BLOCKS.has(aboveWaterBlock.name);
-    const eyeHeight = inWater && aboveWaterClear ? 2.4 : 1.62;
+    const eyeHeight = currentEyeHeight(bot);
     const eyeY = Math.floor(pos.y + eyeHeight);
-    const dim = normalizeDimension(String(bot.game?.dimension ?? 'overworld'));
+    const dim = worldDimensionOf(bot);
     const span = this.submapKeyframes.policy.span;
     const travel = this.executor?.status()?.running?.travel;
     const goalAt = travel && Array.isArray(travel.destination) && (travel.destination.length === 2 || travel.destination.length === 3)
@@ -1090,24 +1024,24 @@ export class MinecraftWorld implements World {
       span,
       grid: 'auto',
       labels: 'auto',
-      fov: 88,
+      fov: 90,
       eyeHeight,
-      pitchDeg: -8,
+      pitchDeg: 0,
       markers,
       hud: {
         biome: biomeAt(bot, pos),
-        medium: this.submapMedium(bot),
+        medium: submapMedium(bot),
         health: Number.isFinite(bot.health) ? Math.round(bot.health) : null,
         food: Number.isFinite(bot.food) ? Math.round(bot.food) : null,
         yaw: typeof bot.entity.yaw === 'number' && Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : null,
         goal: goalAt ? { at: goalAt, label: '目标' } : null,
         clearances: {
-          north: this.cardinalClearanceText(bot, 0, -1, eyeY, inWater),
-          east: this.cardinalClearanceText(bot, 1, 0, eyeY, inWater),
-          south: this.cardinalClearanceText(bot, 0, 1, eyeY, inWater),
-          west: this.cardinalClearanceText(bot, -1, 0, eyeY, inWater),
-          up: this.upClearanceText(bot, eyeY, inWater),
-          down: this.downClearanceText(bot, Math.floor(pos.y)),
+          north: cardinalClearanceText(bot, 0, -1, eyeY, inWater),
+          east: cardinalClearanceText(bot, 1, 0, eyeY, inWater),
+          south: cardinalClearanceText(bot, 0, 1, eyeY, inWater),
+          west: cardinalClearanceText(bot, -1, 0, eyeY, inWater),
+          up: upClearanceText(bot, eyeY, inWater),
+          down: downClearanceText(bot, Math.floor(pos.y)),
         },
       },
     };
@@ -2860,7 +2794,7 @@ export class MinecraftWorld implements World {
         this.visualInFlight?.controller.abort(new Error('游戏连接已断开'));
         this.analysisJobs.cancelAll();
         this.gameChat?.reset();
-        this.publicChatFloor.reset();
+        this.resetPublicChatContext();
         this.designCancellation?.abort();
         this.interruptIdle('disconnect');
         this.idleContext.clear();
@@ -2955,6 +2889,7 @@ export class MinecraftWorld implements World {
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
+    this.resetPublicChatContext();
     this.gameChat = null;
     this.designCancellation?.abort();
     this.requestFactsCache = null;
@@ -3621,7 +3556,6 @@ export class MinecraftWorld implements World {
           const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
           if (this.observeScope !== scope) {
             this.observeCache.clear();
-            this.observeNearCache.clear();
             this.resetObserveCounters();
             this.observeScope = scope;
           }
@@ -3630,33 +3564,12 @@ export class MinecraftWorld implements World {
             ? (this.lastObserveMode === parsed.mode ? this.consecutiveSameModeObserve + 1 : 1)
             : this.consecutiveSameModeObserve;
           const nextTotal = this.consecutiveObserveCount + 1;
-          // 防止在无实际动作时连刷 mc_observe 撑爆上下文（同一模式连续非分页 summary > 4 次，或总连续非分页扫描 > 10 次）。
-          if (!hasCursor && ((detail === 'summary' && nextSameMode > 4) || nextTotal > 10)) {
-            this.consecutiveObserveCount = nextTotal;
-            if (detail === 'summary') {
-              this.consecutiveSameModeObserve = nextSameMode;
-              this.lastObserveMode = parsed.mode;
-            }
-            const throttledAnchor = bot.entity.position.floored().toArray();
-            const throttled = {
-              status: 'throttled',
-              mode: parsed.mode,
-              detail,
-              changed: false,
-              query_anchor: throttledAnchor,
-              observed_at: nowIso(this.timezone),
-              consecutive_observes: nextTotal,
-              note: '已连续多次纯空间扫描而未采取行动；已有足够周边信息，请直接调用 mc_do 执行一步、或 avatar_voice / end_turn，勿继续连刷 mc_observe。',
-            };
-            return reply(throttled);
-          }
           // Reserve space to carry explicit full detail through the next page.
           const sample = observeSpatial(bot, query, { maxTextChars: SPATIAL_TOOL_TEXT_CAP - 32 });
           const data: Record<string, unknown> = sample;
           const readout = sample.readout;
           const summary = summarizeSpatialObservation(data);
           const observedAt = sample.observedAt;
-          const nowMs = Date.now();
           const rawAnchor = data.query_anchor ?? bot.entity.position.floored().toArray();
           const anchor = Array.isArray(rawAnchor) ? rawAnchor.map(v => typeof v === 'number' ? Math.round(v) : v) : rawAnchor;
           const cacheKey = JSON.stringify([rawAnchor, query]);
@@ -3677,40 +3590,19 @@ export class MinecraftWorld implements World {
             if (!hasCursor) this.consecutiveObserveCount = nextTotal;
             return reply(next ? { ...data, next_safe_read: { ...next, detail } } : data, false, readout);
           }
-          this.consecutiveObserveCount = nextTotal;
-          this.consecutiveSameModeObserve = nextSameMode;
-          this.lastObserveMode = parsed.mode;
-          // 水面起伏/原地微移 <= 2 格时的同 query 短期去重（精确同格改方块由上方 observeCache 精确检测 delta）。
-          const numericAnchor = Array.isArray(anchor) && anchor.length === 3 && anchor.every((v): v is number => typeof v === 'number')
-            ? anchor as [number, number, number]
-            : null;
-          const nearKey = !hasCursor ? JSON.stringify(query) : '';
-          const prevNear = nearKey ? this.observeNearCache.get(nearKey) : undefined;
-          const drift = numericAnchor && prevNear
-            ? Math.max(Math.abs(numericAnchor[0] - prevNear.anchor[0]), Math.abs(numericAnchor[1] - prevNear.anchor[1]), Math.abs(numericAnchor[2] - prevNear.anchor[2]))
-            : Infinity;
-          const nearDuplicate = !unchanged && prevNear !== undefined && drift > 0 && drift <= 2 && (nowMs - prevNear.atMs) <= 12_000;
-          if (nearKey && numericAnchor && !nearDuplicate) {
-            this.observeNearCache.delete(nearKey);
-            if (this.observeNearCache.size >= 16) {
-              const oldest = this.observeNearCache.keys().next().value;
-              if (oldest !== undefined) this.observeNearCache.delete(oldest);
-            }
-            this.observeNearCache.set(nearKey, { anchor: numericAnchor, observedAt, atMs: nowMs, next: next ?? null });
+          if (!hasCursor) {
+            this.consecutiveObserveCount = nextTotal;
+            this.consecutiveSameModeObserve = nextSameMode;
+            this.lastObserveMode = parsed.mode;
           }
-          if (nearDuplicate && prevNear) {
-            const nearOut = {
-              status: 'unchanged',
-              mode: parsed.mode,
-              detail,
-              changed: false,
-              query_anchor: anchor,
+          // A short move can reveal a wall, a shore, or a newly placed block.
+          // Only compress a verified repeat. Full reads and paging always remain available.
+          if (unchanged && !hasCursor && (nextSameMode > 4 || nextTotal > 10)) {
+            const brief = { status: 'throttled', mode: parsed.mode, detail, changed: false,
+              query_anchor: anchor, observed_at: observedAt, since: previous.observedAt,
               ...(next ? { next_safe_read: next } : {}),
-              since: prevNear.observedAt,
-              observed_at: observedAt,
-              note: '位置仅微移≤2格（如水面起伏），同范围扫描复用近期读数；请直接 mc_do 行动或换方向，勿反复重扫。',
-            };
-            return reply(nearOut, false, readout, nearOut);
+              note: '同范围读数未变，已省略重复摘要。可继续行动，需明细传 detail:"full"。' };
+            return reply({ ...brief, readout }, false, readout, brief);
           }
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
@@ -4154,31 +4046,8 @@ export class MinecraftWorld implements World {
   }
 
   protected visualArgumentFailure(args: Record<string, unknown>): ToolOutcome | undefined {
-    const name = 'mc_visual';
-    const mode = args.mode === 'dungeon' ? '3dview' : args.mode === undefined ? 'first' : args.mode;
-    const fovError = visualFovError(mode, args.fov);
-    if (fovError) return { text: this.toolLog(name, args, `[mc_visual 失败] ${fovError}`), failed: true };
-    if (!['first', 'third', '3dview', 'overview', 'submap'].includes(mode as string)) {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] mode 只能是 first、third、3dview、overview 或 submap'), failed: true };
-    }
-    const overviewError = overviewArgumentError(mode, args.overview, args.include_hud);
-    if (overviewError) return { text: this.toolLog(name, args, `[mc_visual 失败] ${overviewError}`), failed: true };
-    if (mode === 'submap' && args.include_hud === true) {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] submap 不支持 include_hud；状态栏与坐标标注始终包含在图中'), failed: true };
-    }
-    if (args.include_hud !== undefined && typeof args.include_hud !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] include_hud 只能是 boolean'), failed: true };
-    }
-    if (args.raw !== undefined && typeof args.raw !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] raw 只能是 boolean'), failed: true };
-    }
-    if (args.force_image !== undefined && typeof args.force_image !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] force_image 只能是 boolean'), failed: true };
-    }
-    if (args.background !== undefined && typeof args.background !== 'boolean') {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] background 只能是 boolean'), failed: true };
-    }
-    return undefined;
+    const error = visualRequestError(args);
+    return error ? { text: this.toolLog('mc_visual', args, '[mc_visual 失败] ' + error), failed: true } : undefined;
   }
 
   private analyze(args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome {
@@ -4288,7 +4157,7 @@ export class MinecraftWorld implements World {
     if (ctx.signal?.aborted) {
       return { text: this.toolLog('mc_visual', args, '[mc_visual 未受理] 本次调用已取消'), failed: true };
     }
-    if (args.mode === undefined || args.mode === 'first') {
+    if (args.mode === undefined || args.mode === 'first' || args.mode === 'submap') {
       const inside = eyeInsideOpaqueBlock(bot);
       if (inside) {
         return {
@@ -4315,7 +4184,7 @@ export class MinecraftWorld implements World {
     }
     const job: VisualObservationJob = {
       id: `vis_${randomUUID()}`, host, bot, viewerUrl,
-      dimension: String(bot.game.dimension ?? 'unknown'), generation: this.connectionGeneration,
+      dimension: worldDimensionOf(bot), worldRevision: readWorldIdentity(bot).revision, generation: this.connectionGeneration,
       controller: new AbortController(), callId: ctx.callId, timedOut: false,
     };
     this.visualInFlight = job;
@@ -4341,7 +4210,7 @@ export class MinecraftWorld implements World {
     return !this.shuttingDown && this.host === job.host && this.bridge?.bot === job.bot
       && !!job.bot.entity && this.bridge?.viewerUrl === job.viewerUrl
       && this.connectionGeneration === job.generation
-      && String(job.bot.game.dimension ?? 'unknown') === job.dimension;
+      && worldDimensionOf(job.bot) === job.dimension && readWorldIdentity(job.bot).revision === job.worldRevision;
   }
 
   protected markVisualFrame(outcome: ToolOutcome, status: import('./viewer-agent-views.ts').AgentViewDelivery): void {
@@ -4467,7 +4336,7 @@ export class MinecraftWorld implements World {
         return {
           text: this.toolLog(name, args, renderSubmapReuseNotice(evalRes, {
             position: submapState.position,
-            medium: this.submapMedium(bot),
+            medium: submapMedium(bot),
             health: Number.isFinite(bot.health) ? bot.health : null,
             food: Number.isFinite(bot.food) ? bot.food : null,
           }, this.submapKeyframes.policy.retriggerHorizontalBlocks)),
@@ -4490,11 +4359,12 @@ export class MinecraftWorld implements World {
     }
     const before = bot.entity.position.clone();
     const dimension = String(bot.game.dimension ?? 'unknown');
+    const world = readWorldIdentity(bot);
     const host = this.host;
     const generation = this.connectionGeneration;
     const current = () => !this.shuttingDown && this.host === host && this.connectionGeneration === generation
       && this.bridge?.bot === bot && !!bot.entity && this.bridge?.viewerUrl === viewerUrl
-      && String(bot.game.dimension ?? 'unknown') === dimension;
+      && String(bot.game.dimension ?? 'unknown') === dimension && readWorldIdentity(bot).revision === world.revision;
     try {
       const capture = await captureMinecraftView({
         viewerUrl,
@@ -4538,6 +4408,7 @@ export class MinecraftWorld implements World {
       if (capture.submap) {
         const kf = this.submapKeyframes.commit({
           ...this.submapScopeState(bot),
+          position: capture.submap.player.at,
           capturedAt: capture.capturedAt,
           span: capture.submap.span,
         });
@@ -4546,7 +4417,7 @@ export class MinecraftWorld implements World {
       }
       const submapNum = submapKeyframeId ? submapKeyframeId.replace(/^submap#/, '#') : '';
       const description = capture.submap ? [
-        `[周围环视印象 ${submapNum}] ${capture.capturedAt} ${dimension}，当前 (${location})，${this.submapMedium(bot)}，群系 ${biomeAt(bot, after)}。（内部空间感知：对外发言/聊天/直播严禁提“submap/BEV/俯视图/六向/关键帧/分析回来”等系统词，只当自己亲眼环顾四周）${focus ? ` 关注：${focus}` : ''}`,
+        `[周围环视印象 ${submapNum}] ${capture.capturedAt} ${worldDimensionOf(bot)}，拍摄位置 (${capture.submap.player.at.map(coord).join(',')})，返回时 (${location})，${submapMedium(bot)}，群系 ${biomeAt(bot, after)}。仅依据当时可见内容，未显示的区域未知。${focus ? ` 关注：${focus}` : ''}`,
         `覆盖半径 ${Math.round(capture.submap.span / 2)} 格（左=北上地形，右=北/东/上与南/西/下六向）；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前自动复用，无需重看。`,
       ].join('\n') : capture.overview ? [
         `[mc_visual overview] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；北=-Z，右=+X。`,
@@ -6460,6 +6331,7 @@ export class MinecraftWorld implements World {
     this.visualInFlight?.controller.abort(new Error('游戏连接代次已改变'));
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
+    this.resetPublicChatContext();
     this.designCancellation?.abort();
     // 新连接还没有现场读数，不能沿用上一代连接的事实。
     this.requestFactsCache = null;
@@ -6879,7 +6751,7 @@ export class MinecraftWorld implements World {
       this.proximityVoice.disconnect('Native world changed; do not replay game voice');
       this.simpleVoiceChat?.disconnect('Native world changed');
       this.gameChat?.reset();
-      this.publicChatFloor.reset();
+      this.resetPublicChatContext();
       this.serverQueries.reset('世界身份已改变，旧查询结果未知');
       this.spatialRealm = scope;
       this.spatialWorldKey = toWorld;
@@ -7223,8 +7095,8 @@ export class MinecraftWorld implements World {
           : piggybackByClassifier
             ? { trigger: 'piggyback' as const }
             : (mode.trigger && !wakeByClassifier ? { trigger: mode.trigger } : {});
-        const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
-        this.emit('minecraft.chat', `[MC] ${username}: ${message}${adviceSuffix}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : ''),
+        const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? '\n[系统判断，非玩家原话，勿照读] ' + classified.adviceSuffix : '';
+        this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : '')+adviceSuffix,
           urgent,
           { ...deliverOpts, meta: {
             uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
@@ -7458,7 +7330,7 @@ export class MinecraftWorld implements World {
                 ? { trigger: 'piggyback' as const }
                 : (mode.trigger && !wakeByClassifier ? { trigger: mode.trigger } : {});
             const urgent = effectiveDeliver && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier);
-            const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+            const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? '\n[系统判断，非玩家原话，勿照读] ' + classified.adviceSuffix : '';
             this.emit('minecraft.chat', `[MC] ${text}${adviceSuffix}`,
               urgent,
               { ...deliverOpts,

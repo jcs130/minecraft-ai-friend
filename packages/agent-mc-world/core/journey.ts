@@ -100,7 +100,7 @@ export function journeyOpportunityText(value:JourneyOpportunity,options:{guidanc
     +`原任务#${value.journey.taskId}仍在前往 [${value.journey.destination.join(',')}]，约余${value.remainingBlocks}格；身体持续经过水域，此刻在水面，未乘坐载具。`
     +'这是局部接触水的实测，不证明整段海域可通航。goto 正在游泳，不会自动造船或驾驶。'
     +(options.guidance===false?'':(value.remainingBlocks<40
-      ?'当前已连续在水面逗留多步，不要继续 10-20 格短步在水里原地扑腾；请直接 mc_options {"intent":"water"} 造/放船，或用一条二维 goto [x, z]（80-120 格）稳步上岸。'
+      ?'短段水路先核对实际进度与近岸落脚点，可用二维 goto [x, z] 稳步上岸。若前方仍是大片可通航水域，用 mc_options {"intent":"water"} 核对船与材料，再决定是否换船。'
       :'现在可在原执行任务内重新比较交通方式：若包里已有船（如 birch_boat/oak_boat），直接用 queue:"now" 调 use 放到身旁 2 格开阔水面并用 ride 划船比持续游泳快得多；也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。'
         +'无船时先核对配方、材料或存放处；也可明确选择继续游泳/绕陆。选择乘船是替换行进方式，保留原目的地，不能把放船排到整条长途 goto 结束之后。身体转交用明确的 queue:"now"，先核对当前状态与被替换的队列；普通短暂进食可用 afterCheckpoint。'));
   if(value.reason==='progress')return `[旅途进度 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `

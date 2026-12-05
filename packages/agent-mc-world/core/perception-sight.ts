@@ -42,11 +42,15 @@ export const observationTransparent=(name:string)=>['air','cave_air','void_air',
   ||name.endsWith('_stained_glass')||name.endsWith('_stained_glass_pane');
 const transparent=observationTransparent;
 
+export function currentEyeHeight(bot: Bot): number {
+  const height = (bot.entity as (Bot['entity'] & { eyeHeight?: number }) | undefined)?.eyeHeight;
+  return Number.isFinite(height) && height! > 0 ? height! : 1.62;
+}
+
 function playerEye(bot: Bot): Point | null {
   const self = bot.entity as (Bot['entity'] & { eyeHeight?: number }) | undefined;
   if (!finite(self?.position)) return null;
-  const height = self.eyeHeight;
-  return { x: self.position.x, y: self.position.y + (Number.isFinite(height) ? height! : 1.62), z: self.position.z };
+  return { x: self.position.x, y: self.position.y + currentEyeHeight(bot), z: self.position.z };
 }
 
 function enclosedEye(block: NonNullable<ReturnType<Bot['blockAt']>>, cell: Point, eye: Point): boolean {

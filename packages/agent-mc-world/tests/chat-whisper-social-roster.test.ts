@@ -168,6 +168,10 @@ describe('gameChatAddress third-party detection and mc_policy.chatListen', () =>
     expect(gameChatAddress('LittleFish0510什么时候弄好', own, known)).toBe('other');
     expect(gameChatAddress('喂大肥鱼说话', own, known)).toBe('other');
     expect(gameChatAddress('我就是大肥鱼，等会儿找可米', own, known)).toBe('none');
+    expect(gameChatAddress('@可米你在哪', own, known)).toBe('self');
+    expect(gameChatAddress('@Alex你在哪', ['Alex'], [])).toBe('self');
+    expect(gameChatAddress('@AlexTwo你在哪', ['Alex'], [])).toBe('other');
+    expect(gameChatAddress('@可米快你在哪', ['可米'], ['可米快'])).toBe('other');
     expect(gameChatAddress('可米说话', own, known)).toBe('self');
     expect(gameChatAddress('可米快 在吗', ['可米快'], ['可米'])).toBe('self');
     expect(gameChatAddress('可米快 在吗', ['可米'], ['可米快'])).toBe('other');

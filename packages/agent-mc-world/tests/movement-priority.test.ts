@@ -202,7 +202,7 @@ describe('priority-driven travel and smooth movement guards', () => {
     for (const r of rigs.splice(0)) r.close();
   });
 
-  it('deduplicates water-bobbing mc_observe within 2 blocks and hard-throttles consecutive same-mode scans until action', async () => {
+  it('compresses only confirmed repeats and keeps changed terrain, new queries and full reads available', async () => {
     const r = methodHarness('1.21.1');
     rigs.push(r);
     const observe = r.world.tools().find(t => t.name === 'mc_observe')!;
@@ -214,17 +214,20 @@ describe('priority-driven travel and smooth movement guards', () => {
 
     // Simulate bobbing 1 block up in water and re-querying the exact same relative bounds
     r.bot.entity.position = r.bot.entity.position.offset(0, 1, 0);
+    r.set(1, 65, 0, 'stone');
     const bobbed = await observe.handler({ mode: 'voxels', bounds: [-2, 0, -2, 2, 1, 2] }, ctx) as any;
-    expect(bobbed.data).toMatchObject({ status: 'unchanged', mode: 'voxels', changed: false });
-    expect(bobbed.text).toContain('微移≤2格');
-    expect(bobbed.text.length).toBeLessThan(400);
-
-    // Calls 3 & 4 still execute; call 5 without any action gets hard-throttled
-    await observe.handler({ mode: 'voxels', bounds: [-1, 0, -1, 1, 1, 1] }, ctx);
-    await observe.handler({ mode: 'voxels', bounds: [-3, 0, -3, 3, 1, 3] }, ctx);
+    expect(bobbed.data).toMatchObject({ changed: true });
+    const repeated = { mode: 'voxels', bounds: [-2, 0, -2, 2, 2, 2] };
+    await observe.handler(repeated, ctx);
+    await observe.handler(repeated, ctx);
     const throttled = await observe.handler({ mode: 'voxels', bounds: [-2, 0, -2, 2, 2, 2] }, ctx) as any;
     expect(throttled.data).toMatchObject({ status: 'throttled', mode: 'voxels', changed: false });
     expect(throttled.text.length).toBeLessThan(400);
+
+    expect((await observe.handler({ ...repeated, detail: 'full' }, ctx) as any).data.status).not.toBe('throttled');
+    r.set(1, 65, 0, 'air');
+    expect((await observe.handler(repeated, ctx) as any).data).toMatchObject({ changed: true });
+    expect((await observe.handler({ mode: 'voxels', bounds: [-1, 0, -1, 1, 2, 1] }, ctx) as any).data.status).not.toBe('throttled');
 
     // Any real action resets the observe throttle cleanly
     await stop.handler({}, ctx);

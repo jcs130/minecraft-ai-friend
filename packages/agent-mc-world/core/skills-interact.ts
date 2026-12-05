@@ -6,7 +6,7 @@
  */
 import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity } from './world-scope.ts';
-import { observationView } from './perception-sight.ts';
+import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
@@ -1208,7 +1208,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     return `${head},${v.actual}${note ? `。${note}` : ''}${facts}`;
   }
 
-  // 未指定 at 就保留当前视线。普通方块拾取与 BoatItem 的液体射线不同，
+  // 在水中可自动选开阔水面，否则保留当前视线。普通方块拾取与 BoatItem 的液体射线不同，
   // 不能先拾取水后的方块再转向其中心，否则会改掉调用方选好的水面方向。
   if (held && isBoat(held) && !call.at) {
     return await useBoat(bot, null, held, label, activateItem, ctx);
@@ -1688,7 +1688,7 @@ export function endFrameNote(bot: Bot, cell: Cell, name = 'end_portal_frame'): s
  * 放一条船:瞄准托住它的那个面按「使用物品」,再按包里少没少、附近多没多出一条船来报。
  *
  * `at` 给空气格就瞄它脚下那格的顶面(船落进 `at` 这一格),给实心格就瞄这一格自己的
- * 顶面(船落在它上面)。null 保留调用方当前视线，由服务端按液体射线判定。
+ * 顶面(船落在它上面)。null 在水中优先选开阔水面，其他情况保留当前视线。
  * 瞄准点不是服务端命中回执；库存减少和新实体分别确认。
  */
 function isBotInWater(bot: Bot): boolean {
@@ -1709,7 +1709,7 @@ function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null): Cell | null {
   const fwdZ = -Math.cos(yaw);
   const baseX = Math.floor(pos.x);
   const baseZ = Math.floor(pos.z);
-  const minY = preferred ? Math.min(preferred.y - 1, Math.floor(pos.y)) : Math.floor(pos.y);
+  const minY = Math.floor(pos.y) - 1;
   const maxY = Math.floor(pos.y) + 2;
   let best: { cell: Cell; score: number } | null = null;
   for (let sy = minY; sy <= maxY; sy++) {
@@ -1724,7 +1724,7 @@ function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null): Cell | null {
         const above1 = blockAtCell(bot, { x: cx, y: sy + 1, z: cz });
         if (!above1 || !AIR_NAMES.has(above1.name)) continue;
         const above2 = blockAtCell(bot, { x: cx, y: sy + 2, z: cz });
-        if (above2 && !AIR_NAMES.has(above2.name)) continue;
+        if (!above2 || !AIR_NAMES.has(above2.name)) continue;
         let openNeighbors = 0;
         for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
           const nb = blockAtCell(bot, { x: cx + nx, y: sy, z: cz + nz });
@@ -1787,22 +1787,32 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
       : (face ? face.y : bot.entity.position.y);
   const at = face ? new Vec3(face.x + 0.5, aimY, face.z + 0.5) : bot.entity.position.clone();
   const direction = face ? `朝 ${cellText(face)}` : '沿当前视线';
-  const eyeHeight = 1.62;
+  const eyeYNow = () => bot.entity.position.y + currentEyeHeight(bot);
   const needSurfaceFloat = Boolean(botInWater && (isWaterSurface || underIsWater) && typeof bot.setControlState === 'function');
   let heldJump = false;
   try {
-    if (needSurfaceFloat && bot.entity?.position && bot.entity.position.y + eyeHeight <= aimY + 0.15) {
-      bot.setControlState('jump', true);
-      heldJump = true;
+    if (needSurfaceFloat && bot.entity?.position && eyeYNow() <= aimY + 0.15) {
+      if (!(bot.getControlState?.('jump') ?? bot.controlState?.jump)) {
+        bot.setControlState('jump', true);
+        heldJump = true;
+      }
       const deadline = Date.now() + 1500;
-      while (Date.now() < deadline && bot.entity.position.y + eyeHeight <= aimY + 0.15) {
+      while (Date.now() < deadline && eyeYNow() <= aimY + 0.15) {
         if (ctx) checkAbort(ctx);
         await sleep(50);
       }
     }
-    if (face) await aimThenUse(bot, at, activate);
-    else if (activate) await activate();
-    else await bot.activateItem();
+    if (needSurfaceFloat && eyeYNow() <= aimY + 0.15) {
+      throw new SkillBlocked('眼部尚未升到目标水面上方，未发出放船操作。请先上浮或靠岸。');
+    }
+    const dispatch = async () => {
+      if (ctx) checkAbort(ctx);
+      if (activate) await activate();
+      else await bot.activateItem();
+    };
+    if (ctx) checkAbort(ctx);
+    if (face) await aimThenUse(bot, at, dispatch);
+    else await dispatch();
   } finally {
     if (heldJump) bot.setControlState('jump', false);
   }
@@ -1811,7 +1821,7 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   if (after >= before) {
     const feet = bot.entity?.position ? feetOf(bot) : null;
     const selfOverlap = Boolean(face && feet && feet.x === face.x && feet.z === face.z && Math.abs(face.y - feet.y) <= 1);
-    const eyeY = bot.entity?.position ? (bot.entity.position.y + eyeHeight).toFixed(2) : '?';
+    const eyeY = bot.entity?.position ? eyeYNow().toFixed(2) : '?';
     throw new SkillBlocked(
       `${direction}放${label},未确认放置:包里还是 ${after} 条${selfOverlap ? '（目标格与当前站位重叠，可能被自身碰撞箱挡住；请退开 1–2 格再朝相邻水面格放船）' : ''}${shiftedNote}`,
       [face && (isWaterSurface || under)

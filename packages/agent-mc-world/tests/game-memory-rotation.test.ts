@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
   it('rotates oldest low-priority task/note entry into archive.jsonl instead of bricking remember while preserving place entries', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mc-mem-rot-'));
     try {
-      const scope = { realm: 'tig-test', account: 'ag_cormy', agent: 'cormy' };
+      const scope = { realm: 'realm-test', account: 'test_account', agent: 'test_agent' };
       const scopeKey = gameMemoryScopeKey(scope);
       const now = Date.now();
       const entries = [];
@@ -17,8 +17,8 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
         id: 'place-0',
         versions: [{
           revision: 1, recordedAt: new Date(now - 900_000_000).toISOString(), kind: 'place',
-          summary: '老家村庄', content: '千灯纪老家', dimension: 'minecraft:overworld',
-          tags: ['home'], source: { kind: 'agent_note', speaker: '可米', reference: 'seed' },
+          summary: '老家村庄', content: '旧村庄', dimension: 'minecraft:overworld',
+          tags: ['home'], source: { kind: 'agent_note', speaker: 'agent', reference: 'seed' },
           expiresAt: null, archived: false,
         }],
       });
@@ -28,7 +28,7 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
         versions: [{
           revision: 1, recordedAt: new Date(now - 500_000_000).toISOString(), kind: 'task',
           summary: '旧任务日志', content: '已完成旧任务', dimension: 'minecraft:world_new',
-          tags: ['task'], source: { kind: 'agent_note', speaker: '可米', reference: 'seed' },
+          tags: ['task'], source: { kind: 'agent_note', speaker: 'agent', reference: 'seed' },
           expiresAt: null, archived: false,
         }],
       });
@@ -39,7 +39,7 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
           versions: [{
             revision: 1, recordedAt: new Date(now - (1000 - i) * 1000).toISOString(), kind: 'note',
             summary: `note ${i}`, content: `content ${i}`, dimension: 'minecraft:world_new',
-            tags: [], source: { kind: 'agent_note', speaker: '可米', reference: 'seed' },
+            tags: [], source: { kind: 'agent_note', speaker: 'agent', reference: 'seed' },
             expiresAt: null, archived: false,
           }],
         });
@@ -47,19 +47,27 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
       writeFileSync(join(dir, `${scopeKey}.json`), JSON.stringify({ version: 1, scopeKey, entries }), 'utf8');
 
       const book = new GameMemoryBook(dir);
-      const res = book.execute({
+      const remember = () => book.execute({
         action: 'remember',
         kind: 'lesson',
         summary: '西边是深海换方向探险',
         content: '西边深海别硬游，改往南或东探陆地',
-        source: { kind: 'agent_note', speaker: '可米', reference: 'live-run' },
+        source: { kind: 'agent_note', speaker: 'agent', reference: 'live-run' },
         tags: ['ocean', 'explore'],
       }, { scope, dimension: 'minecraft:world_new' }, now) as any;
 
+      const archiveFile = join(dir, `${scopeKey}.archive.jsonl`);
+      // A directory at the append path fails consistently even on privileged CI runners.
+      mkdirSync(archiveFile);
+      const active = join(dir, `${scopeKey}.json`);
+      const before = readFileSync(active);
+      expect(remember).toThrow();
+      expect(readFileSync(active).equals(before)).toBe(true);
+      rmdirSync(archiveFile);
+      const res = remember();
       expect(res.saved).toBe(true);
       expect(res.rotatedOutId).toBe('task-oldest');
 
-      const archiveFile = join(dir, `${scopeKey}.archive.jsonl`);
       expect(existsSync(archiveFile)).toBe(true);
       const archived = JSON.parse(readFileSync(archiveFile, 'utf8').trim());
       expect(archived.entry.id).toBe('task-oldest');

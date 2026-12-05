@@ -7,6 +7,8 @@ import type { WorldHost } from '../src/client/contracts.ts';
 describe('coordinate overview contract', () => {
   it('accepts bounded cameras and rejects unsupported combinations before rendering', () => {
     expect(visualArgumentError({mode:'overview'})).toBeUndefined();
+    expect(visualArgumentError({mode:'submap'})).toBeUndefined();
+    expect(visualArgumentError({mode:'submap',include_hud:true})?.failed).toBe(true);
     expect(visualArgumentError({mode:'overview',overview:{center:[-545,-436],span:64,grid:4,markers:[{at:[-541,64,-438],label:'bridge'}]}})).toBeUndefined();
     for (const overview of [null,[],{center:[NaN,0]}, {span:2049}, {grid:1.5}, {grid:'dense'}, {labels:'all'}, {markers:Array(129).fill({at:[0,1,2]})},
       {markers:[{at:[0,1,2],label:'x\ny'}]}, {markers:[{at:[.5,1,2]}]}, {markers:[{at:[0,1,2],anchor:'corner'}]}, {unknown:true}])

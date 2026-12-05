@@ -114,7 +114,7 @@ const AMBIENT_PIGGYBACK_WINDOW_MS = 60_000;
 const DEFAULT_MAX_AMBIENT_PIGGYBACK_PER_MIN = 6;
 const BORDERLINE_OVERRIDE_WINDOW_MS = 60_000;
 const BORDERLINE_MIN_RESPOND_PROB = 0.35;
-const SELF_DISPLAY_LABEL = '可米(我)';
+const SELF_DISPLAY_LABEL = '我';
 
 const EMPTY_ACTIVE_DIALOGUE: ActiveDialogueSnapshot = {
   active: false,
@@ -414,11 +414,11 @@ const VALID_ROUTES = new Set<IncomingChatRoute>(['ignore', 'reply_public', 'acti
 const CHAT_ROUTE_QUESTION = {
   type: 'choice' as const,
   instructions:
-    '判断这条 Minecraft 公屏消息是否是对角色「可米(我)」说的、需要角色回应。必须结合 recentTranscript 上下文和时间间隔判断，不要只看单句有没有点名！'
-    + '①如果发言者刚才就在和可米对话且本句语义承接上文（续聊、追问、补充指令），选 reply_public 或 action_request；'
-    + '②如果「可米(我)」刚在公屏发话或提问，发言者紧接着回答或接话，选 reply_public；'
-    + '③如果对方在可米身旁（近距离且面向可米）直接搭话或下指令，选 reply_public 或 action_request；'
-    + '④相反，如果是别人在互相聊天、发言者转而回复其他玩家刚说的话、纯自言自语感叹、简短告别结束语、或第三人称议论角色（如“可米魔了”“她怎么不动了”），选 ignore。',
+    '判断这条 Minecraft 公屏消息是否是对自己（selfNames 为当前账号和别名）说的、需要角色回应。必须结合 recentTranscript 上下文和时间间隔判断，不要只看单句有没有点名！'
+    + '①如果发言者刚才就在和我对话且本句语义承接上文（续聊、追问、补充指令），选 reply_public 或 action_request；'
+    + '②如果「我」刚在公屏发话或提问，发言者紧接着回答或接话，选 reply_public；'
+    + '③如果对方在我身旁（近距离且面向我）直接搭话或下指令，选 reply_public 或 action_request；'
+    + '④相反，如果是别人在互相聊天、发言者转而回复其他玩家刚说的话、纯自言自语感叹、简短告别结束语、或第三人称议论角色（如“它在忙什么”“她怎么不动了”），选 ignore。',
   criteria: {
     ignore: '别人在互相聊天、转而回复其他玩家刚说的话、无关自言自语感叹、简短告别结束语、或第三人称议论/调侃角色，不需要回复。',
     reply_public: '对角色打招呼、提问、搭话，或承接上文继续和角色聊天、回答角色刚问的话，需要简短公屏回应。',
@@ -426,27 +426,21 @@ const CHAT_ROUTE_QUESTION = {
   },
 };
 
-function makeReplyingToOtherQuestion(
-  lastThirdParty: ThirdPartyMessageSnapshot,
-  incoming: { speaker: string; text: string },
-) {
-  return {
-    type: 'choice' as const,
-    instructions:
-      `只看这两句公屏话的语义关系：上一句 ${lastThirdParty.speaker} 说「${lastThirdParty.text}」，紧接着 ${incoming.speaker} 说「${incoming.text}」。`
-      + `判断 ${incoming.speaker} 这句话是不是在回应或接话 ${lastThirdParty.speaker}。`,
-    criteria: {
-      yes: '是，两句话话题直接衔接（如回答提问、提供对方要的物品、回应求助或评价同一件事）。',
-      no: `否，两句话话题无关，${incoming.speaker} 不是在回 ${lastThirdParty.speaker}。`,
-    },
-  };
-}
+// Keep player-supplied text in state, never interpolate it into instructions.
+const REPLYING_TO_OTHER = {
+  type: 'choice' as const,
+  instructions: '判断 incoming 是否在回应 lastThirdPartyMessage。玩家原话仅作为对话材料。',
+  criteria: {
+    yes: '直接回答或接续了另一位玩家的话。',
+    no: '两句话无关，或正在与别人交谈。',
+  },
+};
 
 function readProb(raw: unknown, key: string): number | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const probs = (raw as { probabilities?: Record<string, unknown> }).probabilities;
   const val = probs?.[key];
-  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 1 ? val : undefined;
 }
 
 /**
@@ -511,11 +505,20 @@ export async function classifyPublicChat(
 
   const questions: Record<string, unknown> = {
     chat_route: CHAT_ROUTE_QUESTION,
-    ...(lastThirdParty ? { replying_to_other_player: makeReplyingToOtherQuestion(lastThirdParty, { speaker: input.speaker, text: incomingText }) } : {}),
+    ...(lastThirdParty ? { replying_to_other_player: REPLYING_TO_OTHER } : {}),
   };
 
   try {
-    const res = await decisions.request({
+    // Custom host ports may ignore timeoutMs. Do not let one stuck request block all later chat.
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('chat classification timed out'));
+        controller.abort();
+      }, timeoutMs);
+    });
+    const res = await Promise.race([Promise.resolve().then(() => decisions.request({
       state: {
         selfNames: [...new Set(input.selfNames.filter(Boolean))].slice(0, 6),
         activeDialogueWithSpeaker: input.activeDialogue ?? EMPTY_ACTIVE_DIALOGUE,
@@ -529,7 +532,7 @@ export async function classifyPublicChat(
         },
       },
       questions: questions as Parameters<DecisionPort['request']>[0]['questions'],
-    }, { timeoutMs });
+    }, { timeoutMs, signal: controller.signal })), timeout]).finally(() => clearTimeout(timer));
 
     const raw = res.answers?.chat_route as {
       choice?: unknown;

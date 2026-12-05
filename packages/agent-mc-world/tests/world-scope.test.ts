@@ -279,6 +279,8 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
     matureAnnounced: { clear: vi.fn() }, emit: vi.fn(), resyncSpectatorForDimension: vi.fn(),
     executor: { cancelForDimensionChange: vi.fn() },
     combat: { onConnectionLost: vi.fn() }, reflexes: { stop: vi.fn(), start: vi.fn() },
+    publicChatFloor: { reset: vi.fn() }, lastDirectSpeakerAt: new Map([['Alex', 1]]),
+    lastWhisperFrom: new Map(), speakerRepliesSinceIncoming: new Map(), chatEpoch: 0,
     requestFactsCache: oldFacts, lastReported: oldFacts, journeyBlocks: { dimension: 'overworld' },
   });
   world.spatialRealm = world.realmKey();
@@ -287,6 +289,8 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
   expect(world.syncRealm).toHaveBeenCalledTimes(change ? 1 : 0);
   expect(world.proximityVoice.disconnect).toHaveBeenCalledTimes(change ? 1 : 0);
   expect(world.noteWorldSwitch).toHaveBeenCalledTimes(change ? 1 : 0);
+  expect(world.publicChatFloor.reset).toHaveBeenCalledTimes(change ? 1 : 0);
+  expect(world.lastDirectSpeakerAt.has('Alex')).toBe(!change);
   expect(world.executor.cancelForDimensionChange).toHaveBeenCalledTimes(change ? 1 : 0);
   expect(world.combat.onConnectionLost).toHaveBeenCalledTimes(change ? 1 : 0);
   expect(world.reflexes.stop).toHaveBeenCalledTimes(change ? 1 : 0);

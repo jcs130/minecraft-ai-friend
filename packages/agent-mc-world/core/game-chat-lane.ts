@@ -80,12 +80,19 @@ export function gameChatAddress(
   if (!names.length || !text) return 'none';
   const others = expandPlayerNames(playerNames)
     .filter(name => name.length >= 2 && !names.includes(name));
+  // A Chinese sentence may immediately follow @Account without a separator.
+  // Match known names longest first, retaining ASCII account boundaries.
+  const recipients = [...names, ...others].sort((a, b) => b.length - a.length);
+  if (text.startsWith('@')) {
+    const known = recipients.find(name => text.startsWith('@' + name)
+      && /^(?:$|[^a-z0-9_.-])/u.test(text.slice(1 + name.length)));
+    if (known) return names.includes(known) ? 'self' : 'other';
+  }
   const directed = /^@([\p{L}\p{N}_.-]{1,32})(?=$|[\s,，:：!?！？])/u.exec(text);
   if (directed) return names.includes(directed[1]) ? 'self' : 'other';
   const leading = /^([\p{L}\p{N}_.-]{1,32})[,，:：]\s*/u.exec(text);
   if (leading && names.includes(leading[1])) return 'self';
   if (leading && others.includes(leading[1])) return 'other';
-  const recipients = [...names, ...others].sort((a, b) => b.length - a.length);
   for (const name of recipients) {
     const exact = escaped(name);
     const asciiId = /^[a-z0-9_.-]{3,}$/u.test(name);

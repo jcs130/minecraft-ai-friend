@@ -283,3 +283,21 @@ it('bobs up via jump when eyes are submerged before placing boat on water surfac
     expect(controls.at(-1)).toEqual(['jump', false]);
   } finally { h.close(); }
 });
+
+it('uses swimming eye height, leaves an existing jump held and never places while still submerged', async () => {
+  const h = methodHarness('1.21.11');
+  try {
+    const bot = h.bot as unknown as Bot;
+    bot.physicsEnabled = false;
+    bot.entity.position.set(0.5, 62, 0.5);
+    Object.assign(bot.entity, { eyeHeight: 0.4 });
+    h.set(0, 62, 0, 'water');
+    h.set(0, 62, -2, 'water');
+    h.set(0, 63, -2, 'air');
+    bot.setControlState('jump', true);
+    const dispatch = vi.fn();
+    await expect(useBoat(bot, { x: 0, y: 62, z: -2 }, 'oak_boat', '船', dispatch)).rejects.toThrow('眼部尚未升到');
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(bot.controlState.jump).toBe(true);
+  } finally { h.close(); }
+});

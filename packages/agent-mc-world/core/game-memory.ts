@@ -46,7 +46,7 @@ const EVICTABLE_KINDS: readonly Kind[] = ['task', 'note', 'lesson'];
 /**
  * Picks the oldest low-priority entry to rotate out into `<scope>.archive.jsonl` when
  * `MAX_ENTRIES` is reached. Priority: explicitly archived entries -> expired entries ->
- * oldest `task` -> oldest `note` -> oldest `lesson`. High-value `place`/`relationship`/
+ * oldest `task` -> oldest `note` -> oldest `lesson`. Active high-value `place`/`relationship`/
  * `method`/`resource` entries are never auto-evicted.
  */
 function pickEvictableEntryIndex(entries: readonly Entry[], now: number): number {
@@ -77,6 +77,7 @@ function pickEvictableEntryIndex(entries: readonly Entry[], now: number): number
   return -1;
 }
 const HELP = `Game memory is a historical notebook, not current world state, permission or verified success.
+At 1000 notes, new writes may move archived, expired, or old task/note/lesson records to a local cold archive. rotatedOutId identifies a moved record outside active search.
 search returns at most 20 summaries; use get(id) for content or get(id,revision) for an older version.
 Both local and configured remote memory coexist. Per search choose preference:local-first, balanced or remote-first
 for the current task; default balanced consults both. Local-first can avoid external lookup when local matches fill the page.
@@ -90,8 +91,8 @@ user_report also needs speaker and reference. reference is a pointer, not verifi
 Use action:help,topic:remember for an executable argument example and the required fields.
 capture records ONLY fresh position/health/food/inventory with engine-owned provenance; disconnected capture fails.
 capture accepts top-level summary/tags/expiresAt, never content/input/operation. An interpreted lesson belongs in remember.
-revise needs id and expectedRevision plus a complete replacement note; old versions remain readable.
-archive needs id and expectedRevision. No deletion or automatic eviction. Archived notes remain retrievable.
+revise needs id and expectedRevision plus a complete replacement note; old versions remain readable while the record is in the notebook.
+archive needs id and expectedRevision. Search with includeArchived:true or get by id until rotation. Cold archive JSONL requires offline access.
 Place/resource notes default to the current dimension. Other notes are server-wide unless dimension is supplied.
 search defaults to current dimension plus server-wide notes; dimension:"*" explicitly searches all dimensions.
 Every record is isolated by server, account and agent. Server addresses are weak identity: a reset/replaced
