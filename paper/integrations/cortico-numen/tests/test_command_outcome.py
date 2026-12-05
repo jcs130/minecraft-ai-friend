@@ -75,3 +75,20 @@ class CommandOutcomeTest(unittest.TestCase):
                                                            "message": json.dumps({"success": True, "message": full})})
         view = command_display(action, old.model_dump(mode="json"))
         self.assertEqual((view["request_id"], view["status"], view["terminal"]), (action.request_id, "accepted", False))
+
+    def test_trade_and_economy_rejections_are_not_command_success(self):
+        broke = self.receipt("/mycli trade shop buy food",
+                             "[insufficient_balance] 金币不足（余额 0.0），未购买。完成冒险任务或回收多余装备赚金币：/mycli trade recycle list")
+        self.assertEqual((broke.status, broke.terminal, broke.data["reason"]),
+                         ("rejected", True, "insufficient_balance"))
+        self.assertEqual(broke.data["next_safe_command"], "/mycli trade recycle list")
+
+        bad = self.receipt("/mycli trade shop buy map",
+                           "[invalid_offer_or_quantity] 商品ID或份数不正确；未购买。")
+        self.assertEqual((bad.status, bad.terminal, bad.data["reason"]),
+                         ("rejected", True, "invalid_offer_or_quantity"))
+        self.assertEqual(bad.data["next_safe_command"], "/mycli trade shop list")
+
+        denied = self.receipt("/mycli trade buy bread 1",
+                              'MC_TRADE {"schemaVersion":1,"status":"denied","reason":"usage"}')
+        self.assertEqual((denied.status, denied.data["reason"]), ("rejected", "usage"))

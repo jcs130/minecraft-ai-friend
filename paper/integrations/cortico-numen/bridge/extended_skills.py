@@ -3,6 +3,7 @@ from dataclasses import replace
 import math
 import re
 
+from agent_mc_harness.body.numen import NPC_MEAL_FOODS
 from agent_mc_harness.models import BodyAction
 
 from gameplay import _stdout
@@ -11,11 +12,20 @@ from toolkit import MANIFEST
 EXTENDED = "cortico_toolkit_action"
 METHODS = MANIFEST["extended"]
 REGISTRY_ID = re.compile(r"(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+")
-TARGET = re.compile(r"[A-Za-z0-9_.:@/-]{1,80}")
+TARGET = re.compile(r"[^\x00-\x1f\x7f]{1,64}")
 PLAYER = re.compile(r"[A-Za-z0-9_]{1,16}")
 MERCHANT_TYPES = {"villager", "wandering_trader", "minecraft:villager", "minecraft:wandering_trader"}
 MERCHANT_ID = re.compile(r"(?:villager|wandering_trader)@[0-9a-f]+")
 TRADE_HEADER = re.compile(r"QD_TRADE_PREVIEW ((?:villager|wandering_trader)@[0-9a-f]+) (\d+)")
+EDIBLE_FORBIDDEN_FOR_USE = frozenset(NPC_MEAL_FOODS) | {
+    "minecraft:golden_apple", "minecraft:enchanted_golden_apple", "minecraft:bread",
+    "minecraft:apple", "minecraft:cooked_beef", "minecraft:cooked_porkchop",
+    "minecraft:cooked_chicken", "minecraft:cooked_mutton", "minecraft:cooked_rabbit",
+    "minecraft:cooked_salmon", "minecraft:cooked_cod", "minecraft:baked_potato",
+    "minecraft:golden_carrot", "minecraft:carrot", "minecraft:melon_slice",
+    "minecraft:sweet_berries", "minecraft:pumpkin_pie", "minecraft:cookie",
+    "minecraft:beef", "minecraft:porkchop", "minecraft:chicken", "minecraft:mutton",
+}
 COORDINATE = 30_000_000
 FUEL_TICKS = {
     "minecraft:coal": 1600, "minecraft:charcoal": 1600,
@@ -216,7 +226,10 @@ def extended_action(step, request_id):
         if "target" in step:
             args["target"] = target(step["target"])
         if "item" in step:
-            args["item"] = exact_id(step["item"])
+            item = exact_id(step["item"])
+            if item in EDIBLE_FORBIDDEN_FOR_USE:
+                raise ValueError("Consumable food cannot be eaten with use; call numen_nourish or skill 'eat' instead.")
+            args["item"] = item
         args["times"] = amount(step.get("times", 1), 1, 4)
         if "text" in step:
             value = step["text"]
@@ -236,7 +249,7 @@ def extended_action(step, request_id):
 def trade_preview(lines):
     headers = [m.groups() for line in lines if (m := TRADE_HEADER.fullmatch(line))]
     rows = [line.split()[1:] for line in lines if line.startswith("QD_TRADE_OFFER ")]
-    if len(headers) != 1 or int(headers[0][1]) != len(rows) or len(rows) > 16:
+    if len(headers) != 1 or int(headers[0][1]) != len(rows) or len(rows) > 32:
         return None
     offers = []
     for index, row in enumerate(rows, 1):

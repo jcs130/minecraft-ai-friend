@@ -124,13 +124,21 @@
         "lines",
         "back"
       ],
-      "sha256": "bb19a6293bd49f63ad9c4f2f5844ab3073fd78df83069c402094890329d03507"
+      "sha256": "a01a6daf224aeeb089fe018007802459e26089e4b110445a62d75b0932807629"
     },
     "trade": {
-      "skill": "use",
+      "skill": [
+        "use",
+        "trade"
+      ],
       "upstream": "skills-interact.ts",
-      "arguments": ["operation", "target"],
-      "sha256": "163ac45e8d8166bb77bc39b979619f153a3e127269b57140801104b15274b497"
+      "arguments": [
+        "operation",
+        "target",
+        "offer",
+        "count"
+      ],
+      "sha256": "0202075f49938451ca59b739b7fb85eb8d350bc7cfea50a8ab17c7add7dc526e"
     },
     "inventory_actions": {
       "skill": [
@@ -512,7 +520,7 @@
   },
   "releaseLimits": {
     "transfer": "counted_plain_item_at_up_to_three_reachable_containers_or_exact_completed_workstation_output",
-    "trade": "read_offers_only",
+    "trade": "bounded_1_to_4_native_merchant_trades",
     "transit": "attempt_only_unverified_in_launch_runtime",
     "ride": "mount_and_dismount_only",
     "attack": "numen_auto_combat",

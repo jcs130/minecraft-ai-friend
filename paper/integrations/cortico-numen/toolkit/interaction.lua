@@ -43,7 +43,9 @@ return function(n, args)
         local wanted=args.target:find(':',1,true) and args.target or 'minecraft:'..args.target
         local target
         for _,e in ipairs(n.scan.entities('all',{radius=5})) do
-            if e.type==wanted or e.category=='player' and e.name and e.name:lower()==args.target:lower() then
+            local clean=type(e.name)=='string' and e.name:gsub('§.','') or nil
+            if e.id==args.target or e.type==wanted or e.type==args.target
+                or (clean and clean:lower()==args.target:lower()) then
                 target=e
                 break
             end

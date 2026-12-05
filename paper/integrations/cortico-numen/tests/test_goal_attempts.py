@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import ActionReceipt, BodyAction
-from goal_attempts import GoalAttempts, command_goal
+from goal_attempts import GoalAttempts, SHOP_BROKE_GOAL, command_goal
 
 
 class GoalAttemptTest(unittest.TestCase):
@@ -89,3 +89,23 @@ class GoalAttemptTest(unittest.TestCase):
         self.assertEqual((duplicate[0], duplicate[1].status), ("existing_unknown", "unknown"))
         self.settle(action.request_id, "completed", terminal=True)
         self.assertIsNone(self.guard.duplicate(*gate, legacy_command=command))
+
+    def test_shop_buy_rejection_cooldown_and_allows_success_repeat(self):
+        cmd_food = "/mycli trade shop buy food"
+        cmd_map = "/mycli trade shop buy map"
+        self.dispatch(cmd_food, "shop_ok")
+        self.settle("shop_ok", "completed", terminal=True)
+        self.assertIsNone(self.guard.duplicate(*command_goal(cmd_food), rejected_only=True))
+
+        self.dispatch(cmd_map, "shop_bad")
+        self.settle("shop_bad", "rejected", terminal=True)
+        self.now += 20
+        dup = self.guard.duplicate(*command_goal(cmd_map), rejected_only=True)
+        self.assertEqual((dup[0], dup[1].status, dup[3]), ("shop_bad", "rejected", 100_000))
+        self.assertIsNone(self.guard.duplicate(*command_goal(cmd_food), rejected_only=True))
+
+        self.guard.remember(SHOP_BROKE_GOAL, "shop_bad")
+        broke_dup = self.guard.duplicate(SHOP_BROKE_GOAL, 180, rejected_only=True)
+        self.assertEqual((broke_dup[0], broke_dup[3]), ("shop_bad", 180_000))
+        self.now += 190
+        self.assertIsNone(self.guard.duplicate(SHOP_BROKE_GOAL, 180, rejected_only=True))

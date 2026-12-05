@@ -38,6 +38,13 @@ const tools = [
     expectedMenu: string('Required for close. Copy the exact menu returned by status.'),
     requestId: id,
   }, ['operation']),
+  definition('trade', 'Preview offers or execute bounded native trades (1..4) with a nearby visible villager or Shopkeeper.', ['read', 'act'], {
+    operation: {type: 'string', enum: ['preview', 'buy']},
+    target: string('Optional entity ID (villager@...) or visible name such as 村庄补给商. Auto-selects when one merchant is nearby.'),
+    offer: {type: 'integer', minimum: 1, maximum: 32, description: '1-based offer index from preview (required for buy).'},
+    count: {type: 'integer', minimum: 1, maximum: 4, description: 'Number of trades to execute (1..4, default 1).'},
+    requestId: id,
+  }, ['operation']),
   definition('backpack', 'Use your owned Minepacks backpack for practice. Status shows proofs and carried plain items. Deposit moves one plain item, closes the real backpack, and records the original receipt. Retrieve reopens it and returns the deposited item. Query numen_result after accepted or unknown.', ['act'], {
     operation: {type: 'string', enum: ['status', 'deposit', 'retrieve']},
     itemId: string('Exact namespaced plain Minecraft item ID. Required for deposit and retrieve.'),
@@ -255,13 +262,13 @@ class NumenWorld implements World {
             return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
           }
         }
-        const explicitRequest = verb === 'backpack' || verb === 'container';
+        const explicitRequest = verb === 'backpack' || verb === 'container' || verb === 'trade';
         if (explicitRequest && ('requestId' in input) &&
             (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,48}$/.test(input.requestId))) {
-          return {text: verb === 'backpack' ? 'Invalid original Minepacks request ID.' : 'Invalid original container request ID.', failed: true};
+          return {text: verb === 'backpack' ? 'Invalid original Minepacks request ID.' : verb === 'trade' ? 'Invalid original trade request ID.' : 'Invalid original container request ID.', failed: true};
         }
         const {requestId: explicitId, ...actionArgs} = input;
-        const native = ['nourish', 'survey', 'container'].includes(verb);
+        const native = ['nourish', 'survey', 'container', 'trade'].includes(verb);
         const details = verb === 'status' || verb === 'catalogue' ? {op: verb}
           : verb === 'result' ? {op: 'result', request_id: input.requestId}
           : verb === 'reply' ? {op: 'social_reply', conversation_id: input.conversationId, text: input.text, mode: input.mode}

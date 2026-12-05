@@ -165,6 +165,10 @@ DUNGEON_PRECONDITIONS = frozenset({
     "previous_floor_required", "already_in_site_dungeon",
 })
 LEGACY_DUNGEON_REASON = re.compile(r"\[地下城\] .+（([a-z0-9_]+)）。")
+ECONOMY_REJECTION = re.compile(
+    r"^\[(insufficient_balance|invalid_offer_or_quantity|shop_offer_expired|shop_stock_unavailable|"
+    r"shop_stock_pending|wallet_limit|shop_survival_required|economy_error|recycle_error)\]\s*(.*)$"
+)
 
 
 def _records(lines: list[str], tag: str):
@@ -243,6 +247,16 @@ def _command_outcomes(words: list[str], lines: list[str]):
                 reason = LEGACY_DUNGEON_REASON.fullmatch(line)
                 if reason and reason[1] in DUNGEON_PRECONDITIONS:
                     yield "rejected", {"action": operation, "id": target, "reason": reason[1]}
+    elif words and words[0] == "trade":
+        for row in _records(lines, "MC_TRADE"):
+            if row.get("status") == "denied":
+                yield "rejected", {"type": "MC_TRADE", "reason": str(row.get("reason") or "trade_denied"), **row}
+        for line in lines:
+            match = ECONOMY_REJECTION.fullmatch(line)
+            if match:
+                code = match[1]
+                next_cmd = "/mycli trade recycle list" if code == "insufficient_balance" else "/mycli trade shop list"
+                yield "rejected", {"type": "MC_ECONOMY", "reason": code, "next_safe_command": next_cmd}
 
 
 def _gameplay_command_receipt(receipt: ActionReceipt, line: str) -> ActionReceipt:
@@ -257,6 +271,8 @@ def _gameplay_command_receipt(receipt: ActionReceipt, line: str) -> ActionReceip
     statuses = {status for status, _ in terminal}
     status, record = (terminal or choices)[0]
     data = {"kind": "gameplay_command", "reason": record["reason"], "receipt": record}
+    if isinstance(record.get("next_safe_command"), str):
+        data["next_safe_command"] = record["next_safe_command"]
     output = "\n".join(lines)
     if len(statuses) > 1:
         status = "unknown"
