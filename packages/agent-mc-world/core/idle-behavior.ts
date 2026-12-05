@@ -79,6 +79,8 @@ export interface IdleBehaviorConfig {
   minIdleMs: number;
   minIntervalMs: number;
   maxIntervalMs: number;
+  /** Minimum idle dwell before displacement actions (`stroll`/`wander`) may run; non-movement looks still run at minIdleMs. */
+  minMovementIdleMs?: number;
   afterArrival?: boolean;
 }
 
@@ -191,9 +193,13 @@ export class IdleBehaviorController {
       this.sceneGeneration = scene.generation;
       this.idleSinceMs = now;
     }
+    const idleMs = now - this.idleSinceMs!;
     if (this.operation || now < this.nextAtMs
-      || now - this.idleSinceMs! < Math.max(0, config.minIdleMs)) return;
-    const candidates = this.available(scene.candidates);
+      || idleMs < Math.max(0, config.minIdleMs)) return;
+    const eligible = typeof config.minMovementIdleMs === 'number' && idleMs < Math.max(0, config.minMovementIdleMs)
+      ? scene.candidates.filter(candidate => candidate.category !== 'move')
+      : scene.candidates;
+    const candidates = this.available(eligible);
     if (!candidates.length) return;
     this.start(scene, config, candidates);
   }

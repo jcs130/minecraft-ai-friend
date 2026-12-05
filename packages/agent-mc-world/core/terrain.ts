@@ -1983,9 +1983,37 @@ export function snapshotFromBot(
   const speed = Math.hypot(vel.x, vel.z) * 20;
   const vy = vel.y * 20;
   const onGround = Boolean(me.onGround);
+  // Stepping down a 1-block ledge briefly produces vy ~ -3 to -5 b/s while solid
+  // ground is <= 1.5 blocks directly below; do not report a routine step-down as
+  // a cliff/aerial fall that triggers panic landing interrupts.
+  const hasNearGroundSupport = (maxDrop: number): boolean => {
+    if (typeof bot.blockAt !== 'function') return false;
+    const half = Number.isFinite(me.width) && me.width > 0 ? Math.min(me.width / 2, 2) : 0.3;
+    const eps = 1e-5;
+    const minY = Math.floor(pos.y - maxDrop);
+    const maxY = Math.floor(pos.y + eps);
+    for (let x = Math.floor(pos.x - half + eps); x <= Math.floor(pos.x + half - eps); x++) {
+      for (let z = Math.floor(pos.z - half + eps); z <= Math.floor(pos.z + half - eps); z++) {
+        for (let y = maxY; y >= minY; y--) {
+          const block = bot.blockAt(new Vec3(x, y, z));
+          if (!block || !Array.isArray(block.shapes)) continue;
+          for (const shape of block.shapes) {
+            if (!Array.isArray(shape) || shape.length !== 6 || !shape.every(Number.isFinite)) continue;
+            const topY = y + shape[4];
+            if (topY <= pos.y + eps && pos.y - topY <= maxDrop + eps) {
+              const dx = Math.min(pos.x + half, x + shape[3]) - Math.max(pos.x - half, x + shape[0]);
+              const dz = Math.min(pos.z + half, z + shape[5]) - Math.max(pos.z - half, z + shape[2]);
+              if (dx > eps && dz > eps) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
   const motion: Motion =
     inWater && speed > 0.5 ? 'swimming'
-      : !onGround && vy < -1.5 && footing.kind !== 'support' ? 'falling'
+      : !onGround && footing.kind !== 'support' && (vy < -6.5 || (vy < -1.5 && !hasNearGroundSupport(1.5))) ? 'falling'
         : !onGround && vy > 1.5 ? 'rising'
           : speed < 0.5 ? 'still'
             : speed > 5.2 ? 'sprinting' : 'walking';

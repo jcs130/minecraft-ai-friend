@@ -45,7 +45,7 @@ export class JourneyObserver {
       ||![2,3].includes(intent.destination.length)||!intent.destination.every(Number.isFinite)){this.route=null;this.latest=null;return null;}
     const at=intent.destination,dx=at[0]!-position[0],dz=at.at(-1)!-position[2],remaining=Math.hypot(dx,dz);
     const key=JSON.stringify([sample.scope,sample.generation,dimension,intent.taskId,intent.stepIndex,at]);
-    if(this.route?.key!==key){this.route={key,long:remaining>=(this.options.minTripBlocks??96),startedAt:atMs,noticeAt:atMs,noticePosition:[...position],waterSince:null,waterNoticeAt:null};this.latest=null;}
+    if(this.route?.key!==key){this.route={key,long:remaining>=(this.options.minTripBlocks??48),startedAt:atMs,noticeAt:atMs,noticePosition:[...position],waterSince:null,waterNoticeAt:null};this.latest=null;}
     if(sample.bodyWater??sample.surfaceWater){this.route.waterSince??=atMs;}
     else {this.route.waterSince=null;this.route.waterNoticeAt=null;}
     if(!sample.safeToConsider||atMs-this.lastAt<(this.options.minIntervalMs??20_000))return null;
@@ -87,9 +87,9 @@ export function journeyOpportunityText(value:JourneyOpportunity,options:{guidanc
   if(value.reason==='progress')return `[旅途进度 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
     +`原任务#${value.journey.taskId}仍在执行。已观察这段任务约${Math.floor((value.elapsedMs??0)/1000)}秒，`
     +`自上次提示位置净移约${value.netProgressBlocks??0}格，当前位置 [${value.position.map(n=>Math.round(n*10)/10).join(',')}]，采样时约余${value.remainingBlocks}格。未宣称到达。`
-    +(options.guidance===false?'':'可在不停止移动的情况下核对身体与补给、读取信息并回应交流；独立普通 chat 使用默认队列且不带 needs/expect，可即时发送。需要身体短行动才用 afterCheckpoint，保留原任务。');
+    +(options.guidance===false?'':'【P2 常规推进】大脑保持清醒但无新紧急危险或高价值发现时，勿用 mc_stop 或 queue:"replace" 掐断顺畅旅途；可在不停止移动的情况下核对身体与补给、读取信息、用 avatar_voice 边走边聊或回应交流，然后 end_turn 继续赶路；独立普通 chat 使用默认队列且不带 needs/expect，可即时发送。需要身体短行动才用 afterCheckpoint，保留原任务。');
   const facts=value.observations.map(c=>`${c.label} (${c.position.map(Math.floor).join(',')})，来源 ${c.source}`).join('；');
   const reading=`[旅途发现 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] ${facts}。这些线索不证明村庄边界、入口可达或探索已完成。`
     +`原任务#${value.journey.taskId}第${value.journey.stepIndex+1}步仍是前往 [${value.journey.destination.join(',')}]，采样时约余${value.remainingBlocks}格。`;
-  return reading+(options.guidance===false?'':'可继续赶路，也可先核对现场、告示牌与近期经历，判断是否值得停留。若选择短途探索，用 mc_do 的 queue:"afterCheckpoint" 插入一小段；安全落脚后让位，之后按原任务ID续程。不要用 stop/now 撤掉原旅途，也不要把这些线索当成新的强制目标。');
+  return reading+(options.guidance===false?'':'【P1 高价值发现】赶路时可主动权衡是否值得停下来看：若选择顺路短途探索（如查看村庄/箱子/遗迹），用 mc_do 的 queue:"afterCheckpoint" 插入一小段；安全落脚后让位，之后按原任务ID自动续程。若当前目标更紧迫，可记下坐标继续赶路；不要用 stop/now 撤掉原旅途，也不要把这些线索当成新的强制目标。');
 }

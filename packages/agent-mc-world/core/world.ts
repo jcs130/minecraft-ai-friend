@@ -1401,6 +1401,10 @@ export class MinecraftWorld implements World {
         && Math.hypot(cue.position[0] - snap.position.x, cue.position[1] - snap.position.y, cue.position[2] - snap.position.z) <= 32);
       parts.push({ key: 'journey', text: movementPolicy + '\n' + journeyOpportunityText(journey, { guidance: false })
         + (current ? '' : '这是历史旅途线索，当前已过期或离开近场；可考虑回访，但须重新观察，不能据此判定当前位置仍可立即探访。') });
+    } else if (running?.travel) {
+      const dest = running.travel.destination.join(',');
+      parts.push({ key: 'journey', text: movementPolicy
+        + `\n当前没有活动旅途观察；原任务#${running.id} 正在前往 [${dest}]（赶路时大脑保持清醒：P0紧急危险用 now/stop，P1高价值发现如村庄/宝箱用 afterCheckpoint 顺路停看，P2常规行进勿打断、可边走边聊后 end_turn）；mc_policy 可查询和调整行走/垫脚/主动战斗策略。` });
     } else parts.push({ key: 'journey', text: movementPolicy + '\n当前没有活动旅途观察；mc_policy 可查询和调整行走/垫脚/主动战斗策略。' });
     return { text: parts.map(part => part.text).filter(Boolean).join('\n'), parts, partKeys: REQUEST_FACT_KEYS,
       partDependencies: { gear: ['equip', 'inventoryIds', 'carriedInventory'], equip: ['gear'], inventoryIds: ['gear'] },
@@ -2383,7 +2387,7 @@ export class MinecraftWorld implements World {
     this.reflexes.start();
     this.combat.start();
     this.idleBehavior = new IdleBehaviorController({
-      config: () => this.cfg.idle ?? MINECRAFT_DEFAULTS.idle,
+      config: () => ({ ...MINECRAFT_DEFAULTS.idle, ...this.cfg.idle }),
       host: {
         scene: () => this.idleScene(),
         execute: async (id, scene, signal) => {
@@ -7904,7 +7908,7 @@ export class MinecraftWorld implements World {
         });
         continue;
       }
-      if(visible&&(name==='villager'||name==='wandering_trader')&&d<=24)journeyCues.push({kind:'npc',key:`entity:${eid}`,label:zhEntity(name),
+      if(visible&&(name==='villager'||name==='wandering_trader'||name==='iron_golem')&&d<=28)journeyCues.push({kind:'npc',key:`entity:${eid}`,label:zhEntity(name),
         position:[e.position.x,e.position.y,e.position.z],source:'visible-entity',observedAtMs:Date.now()});
       const stateKind = kind === 'hostile' ? 'hostile' : 'notable';
       const extendedVisible = stateKind === 'hostile' && rangedReady && visible;
@@ -8569,10 +8573,20 @@ export class MinecraftWorld implements World {
         if (owned) entity.companion = { key: entity.identity?.uuid ?? entity.uuid ?? `entity:${entity.entityId ?? label}`, label };
       }
       this.observeCamp(bot,snap);
-      if(snap.blocksScanned)this.journeyBlocks={generation:this.connectionGeneration,dimension:normalizeDimension(snap.dimension),cues:snap.nearbyBlocks
-        .filter(b=>/(?:^|_)sign$/.test(b.name)||['bell','spawner','trial_spawner','vault','lectern','enchanting_table','nether_portal','end_portal'].includes(b.name))
-        .slice(0,8).map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
-          position:[b.x,b.y,b.z] as [number,number,number],source:'visible-block' as const,observedAtMs:Date.now()}))};
+      if(snap.blocksScanned){
+        const scope=this.campScope();
+        const camps=scope && this.campStock ? this.campStock.camps(scope) : [];
+        const inOwnCamp=(b:{x:number;y:number;z:number})=>camps.some(c=>Math.hypot(b.x-c.x,b.y-c.y,b.z-c.z)<=c.radius+12);
+        const landmarkBlocks=new Set([
+          'bell','spawner','trial_spawner','vault','lectern','enchanting_table','nether_portal','end_portal',
+          'chest','trapped_chest','barrel','brewing_stand','blast_furnace','smoker','cartography_table',
+          'smithing_table','hay_block','composter','lodestone','crying_obsidian','respawn_anchor',
+        ]);
+        this.journeyBlocks={generation:this.connectionGeneration,dimension:normalizeDimension(snap.dimension),cues:snap.nearbyBlocks
+          .filter(b=>(/(?:^|_)sign$/.test(b.name)||landmarkBlocks.has(b.name))&&!inOwnCamp(b))
+          .slice(0,8).map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
+            position:[b.x,b.y,b.z] as [number,number,number],source:'visible-block' as const,observedAtMs:Date.now()}))};
+      }
       return snap;
     } catch {
       return null; // 区块未加载完成时跳过该快照;下一 tick 重试。
