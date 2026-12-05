@@ -2,71 +2,381 @@ import type { DecisionPort } from './support/host-contract.ts';
 
 export type IncomingChatRoute = 'ignore' | 'reply_public' | 'action_request';
 
+export type ChatCandidateReason =
+  | 'explicit_mention'
+  | 'active_conversation'
+  | 'bot_just_spoke'
+  | 'nearby_player'
+  | 'solo_other_player'
+  | 'addressed_other'
+  | 'unmentioned_ambient';
+
+export interface ChatSpatialContext {
+  distanceBlocks: number | null;
+  speakerLookingAtMe: boolean;
+  otherPlayersNearSpeaker: number;
+  onlineOtherPlayers: number;
+}
+
+export interface ActiveDialogueSnapshot {
+  active: boolean;
+  turns: number;
+  lastSpeakerToMeSecAgo: number | null;
+  lastMyReplySecAgo: number | null;
+}
+
+export interface BotPublicSnapshot {
+  secAgo: number;
+  text: string;
+}
+
+export interface ChatCandidateEvaluation {
+  admit: boolean;
+  reason: ChatCandidateReason;
+  activeDialogue: ActiveDialogueSnapshot;
+  botLastPublic: BotPublicSnapshot | null;
+}
+
 export interface IncomingChatClassification {
   route: IncomingChatRoute;
   confidence: number;
   probability: number;
+  respondProbability?: number;
+  otherReplyProbability?: number;
+  repliedToOtherPlayer?: boolean;
+  triggerReason?: ChatCandidateReason;
   source: 'system1' | 'fallback';
   latencyMs?: number;
 }
 
 export interface ChatClassifierInput {
   selfNames: readonly string[];
-  recentPublicChat: readonly string[];
+  recentTranscript?: readonly string[];
+  /** @deprecated Legacy alias kept for compatibility with callers/tests. */
+  recentPublicChat?: readonly string[];
   speaker: string;
   text: string;
   distanceBlocks: number | null;
+  spatial?: ChatSpatialContext;
   heuristicAddress: 'self' | 'other' | 'none';
+  triggerReason?: ChatCandidateReason;
+  activeDialogue?: ActiveDialogueSnapshot;
+  botLastPublic?: BotPublicSnapshot | null;
+  thirdPartySpeakers?: readonly string[];
+}
+
+interface PublicChatTurn {
+  at: number;
+  speaker: string;
+  role: 'self' | 'player';
+  text: string;
+}
+
+interface PeerDialogueState {
+  speaker: string;
+  lastConfirmedAt: number;
+  lastBotReplyAt: number;
+  consecutiveIgnores: number;
+  turns: number;
+}
+
+const MAX_RECENT_TURNS = 10;
+const TRANSCRIPT_TTL_MS = 300_000;
+const ACTIVE_DIALOGUE_WINDOW_MS = 120_000;
+const BOT_PUBLIC_REPLY_WINDOW_MS = 60_000;
+const THIRD_PARTY_LOOKBACK_MS = 60_000;
+const BOT_ECHO_DEDUP_MS = 5_000;
+const NEARBY_CANDIDATE_BLOCKS = 12;
+const SELF_DISPLAY_LABEL = '可米(我)';
+
+const EMPTY_ACTIVE_DIALOGUE: ActiveDialogueSnapshot = {
+  active: false,
+  turns: 0,
+  lastSpeakerToMeSecAgo: null,
+  lastMyReplySecAgo: null,
+};
+
+function cleanChatLine(raw: string, maxChars = 140): string {
+  return raw.replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+/**
+ * Deterministic CPU-only multi-turn conversational floor tracker for public Minecraft chat.
+ * Tracks timestamped turns (including the bot's own public replies) and per-player active dialogue
+ * windows so follow-up messages that omit the bot's name still reach System-1 with full context,
+ * while 3rd-person gossip or distant ambient chatter stays suppressed.
+ */
+export class PublicChatFloorTracker {
+  private readonly turns: PublicChatTurn[] = [];
+  private readonly peers = new Map<string, PeerDialogueState>();
+  private lastBotPublic: { at: number; text: string } | null = null;
+  private lastActivePeerKey: string | null = null;
+
+  reset(): void {
+    this.turns.length = 0;
+    this.peers.clear();
+    this.lastBotPublic = null;
+    this.lastActivePeerKey = null;
+  }
+
+  private prune(now: number): void {
+    while (this.turns.length && now - this.turns[0]!.at > TRANSCRIPT_TTL_MS) {
+      this.turns.shift();
+    }
+    for (const [key, peer] of this.peers) {
+      if (now - Math.max(peer.lastConfirmedAt, peer.lastBotReplyAt) > ACTIVE_DIALOGUE_WINDOW_MS * 2) {
+        this.peers.delete(key);
+        if (this.lastActivePeerKey === key) this.lastActivePeerKey = null;
+      }
+    }
+  }
+
+  recordPlayerPublic(speaker: string | undefined, body: string, now = Date.now()): void {
+    this.prune(now);
+    const clean = cleanChatLine(body);
+    if (!clean) return;
+    this.turns.push({ at: now, speaker: speaker?.trim() || '玩家', role: 'player', text: clean });
+    while (this.turns.length > MAX_RECENT_TURNS) this.turns.shift();
+  }
+
+  recordBotPublic(body: string, now = Date.now(), explicitTargetSpeaker?: string): void {
+    this.prune(now);
+    const clean = cleanChatLine(body);
+    if (!clean) return;
+    // Deduplicate immediate outbound record vs server echo within 5 seconds.
+    if (this.lastBotPublic && this.lastBotPublic.text === clean && now - this.lastBotPublic.at <= BOT_ECHO_DEDUP_MS) {
+      return;
+    }
+    this.lastBotPublic = { at: now, text: clean };
+    this.turns.push({ at: now, speaker: SELF_DISPLAY_LABEL, role: 'self', text: clean });
+    while (this.turns.length > MAX_RECENT_TURNS) this.turns.shift();
+
+    const lowerBody = clean.toLowerCase();
+    let credited = false;
+    if (explicitTargetSpeaker) {
+      const targetKey = explicitTargetSpeaker.trim().toLowerCase();
+      const peer = this.peers.get(targetKey);
+      if (peer) {
+        peer.lastBotReplyAt = now;
+        peer.consecutiveIgnores = 0;
+        credited = true;
+      }
+    }
+    for (const [key, peer] of this.peers) {
+      if (key.length >= 2 && lowerBody.includes(key)) {
+        peer.lastBotReplyAt = now;
+        peer.consecutiveIgnores = 0;
+        credited = true;
+      }
+    }
+    if (!credited && this.lastActivePeerKey) {
+      const peer = this.peers.get(this.lastActivePeerKey);
+      if (peer && now - Math.max(peer.lastConfirmedAt, peer.lastBotReplyAt) <= ACTIVE_DIALOGUE_WINDOW_MS) {
+        peer.lastBotReplyAt = now;
+        peer.consecutiveIgnores = 0;
+      }
+    }
+  }
+
+  evaluateCandidate(args: {
+    speaker: string;
+    heuristicAddress: 'self' | 'other' | 'none';
+    spatial: ChatSpatialContext;
+    now?: number;
+  }): ChatCandidateEvaluation {
+    const now = args.now ?? Date.now();
+    this.prune(now);
+    const key = args.speaker.trim().toLowerCase();
+
+    const botLastPublic: BotPublicSnapshot | null = this.lastBotPublic && now - this.lastBotPublic.at <= TRANSCRIPT_TTL_MS
+      ? { secAgo: Math.max(0, Math.round((now - this.lastBotPublic.at) / 1000)), text: this.lastBotPublic.text }
+      : null;
+
+    if (args.heuristicAddress === 'other') {
+      // Speaker explicitly addressed another player: break their active floor with the bot.
+      if (key) {
+        this.peers.delete(key);
+        if (this.lastActivePeerKey === key) this.lastActivePeerKey = null;
+      }
+      return { admit: false, reason: 'addressed_other', activeDialogue: EMPTY_ACTIVE_DIALOGUE, botLastPublic };
+    }
+
+    const peer = key ? this.peers.get(key) : undefined;
+    const lastExchangeAt = peer ? Math.max(peer.lastConfirmedAt, peer.lastBotReplyAt) : 0;
+    const isActive = Boolean(peer && peer.consecutiveIgnores < 2 && now - lastExchangeAt <= ACTIVE_DIALOGUE_WINDOW_MS);
+    const activeDialogue: ActiveDialogueSnapshot = isActive && peer
+      ? {
+          active: true,
+          turns: peer.turns,
+          lastSpeakerToMeSecAgo: peer.lastConfirmedAt > 0 ? Math.max(0, Math.round((now - peer.lastConfirmedAt) / 1000)) : null,
+          lastMyReplySecAgo: peer.lastBotReplyAt > 0 ? Math.max(0, Math.round((now - peer.lastBotReplyAt) / 1000)) : null,
+        }
+      : EMPTY_ACTIVE_DIALOGUE;
+
+    if (args.heuristicAddress === 'self') {
+      return { admit: true, reason: 'explicit_mention', activeDialogue, botLastPublic };
+    }
+    if (isActive) {
+      return { admit: true, reason: 'active_conversation', activeDialogue, botLastPublic };
+    }
+    if (botLastPublic && botLastPublic.secAgo * 1000 <= BOT_PUBLIC_REPLY_WINDOW_MS) {
+      return { admit: true, reason: 'bot_just_spoke', activeDialogue, botLastPublic };
+    }
+    if (args.spatial.distanceBlocks !== null && args.spatial.distanceBlocks <= NEARBY_CANDIDATE_BLOCKS) {
+      return { admit: true, reason: 'nearby_player', activeDialogue, botLastPublic };
+    }
+    if (args.spatial.onlineOtherPlayers === 1) {
+      return { admit: true, reason: 'solo_other_player', activeDialogue, botLastPublic };
+    }
+    return { admit: false, reason: 'unmentioned_ambient', activeDialogue, botLastPublic };
+  }
+
+  snapshotTranscript(speaker: string, now = Date.now(), limit = 8): {
+    recentTranscript: string[];
+    thirdPartySpeakers: string[];
+  } {
+    this.prune(now);
+    const recent = this.turns.filter(t => now - t.at <= 180_000).slice(-limit);
+    const speakerKey = speaker.trim().toLowerCase();
+    const thirdParties = new Set<string>();
+    const recentTranscript = recent.map(t => {
+      const sec = Math.max(0, Math.round((now - t.at) / 1000));
+      if (t.role === 'player' && now - t.at <= THIRD_PARTY_LOOKBACK_MS && t.speaker.trim().toLowerCase() !== speakerKey) {
+        thirdParties.add(t.speaker);
+      }
+      return `[${sec}秒前] ${t.speaker}: ${t.text}`;
+    });
+    return { recentTranscript, thirdPartySpeakers: [...thirdParties] };
+  }
+
+  recordClassification(speaker: string, result: Pick<IncomingChatClassification, 'route' | 'repliedToOtherPlayer'>, now = Date.now()): void {
+    const key = speaker.trim().toLowerCase();
+    if (!key) return;
+    if (result.route === 'reply_public' || result.route === 'action_request') {
+      const prev = this.peers.get(key);
+      const stillActive = prev && now - Math.max(prev.lastConfirmedAt, prev.lastBotReplyAt) <= ACTIVE_DIALOGUE_WINDOW_MS;
+      this.peers.set(key, {
+        speaker,
+        lastConfirmedAt: now,
+        lastBotReplyAt: stillActive ? prev.lastBotReplyAt : 0,
+        consecutiveIgnores: 0,
+        turns: stillActive ? prev.turns + 1 : 1,
+      });
+      this.lastActivePeerKey = key;
+      return;
+    }
+    // Never open a new active dialogue floor on ignore (prevents 3rd-person gossip hijacking).
+    const existing = this.peers.get(key);
+    if (!existing) return;
+    if (result.repliedToOtherPlayer) {
+      // Speaker clearly answered another player -> close active floor with bot immediately.
+      this.peers.delete(key);
+      if (this.lastActivePeerKey === key) this.lastActivePeerKey = null;
+      return;
+    }
+    existing.consecutiveIgnores += 1;
+    if (existing.consecutiveIgnores >= 2) {
+      this.peers.delete(key);
+      if (this.lastActivePeerKey === key) this.lastActivePeerKey = null;
+    }
+  }
 }
 
 const VALID_ROUTES = new Set<IncomingChatRoute>(['ignore', 'reply_public', 'action_request']);
 
+const CHAT_ROUTE_QUESTION = {
+  type: 'choice' as const,
+  instructions:
+    '判断这条 Minecraft 公屏消息是否是对角色「可米(我)」说的、需要角色回应。必须结合 recentTranscript 上下文和时间间隔判断，不要只看单句有没有点名！'
+    + '①如果发言者刚才就在和可米对话且本句语义承接上文（续聊、追问、补充指令），选 reply_public 或 action_request；'
+    + '②如果「可米(我)」刚在公屏发话或提问，发言者紧接着回答或接话，选 reply_public；'
+    + '③如果对方在可米身旁（近距离且面向可米）直接搭话或下指令，选 reply_public 或 action_request；'
+    + '④相反，如果是别人在互相聊天、发言者转而回复其他玩家刚说的话、纯自言自语感叹、简短告别结束语、或第三人称议论角色（如“可米魔了”“她怎么不动了”），选 ignore。',
+  criteria: {
+    ignore: '别人在互相聊天、转而回复其他玩家刚说的话、无关自言自语感叹、简短告别结束语、或第三人称议论/调侃角色，不需要回复。',
+    reply_public: '对角色打招呼、提问、搭话，或承接上文继续和角色聊天、回答角色刚问的话，需要简短公屏回应。',
+    action_request: '明确请求、补充或催促角色执行具体游戏动作（如开船、过来、等我、发坐标、帮忙挖矿、跟着走、交易等），含承接上文的无点名后续指令。',
+  },
+};
+
+function makeReplyingToOtherQuestion(thirdParties: readonly string[]) {
+  const names = thirdParties.slice(0, 4).join('、');
+  return {
+    type: 'choice' as const,
+    instructions:
+      `recentTranscript 中刚刚有其他玩家（${names}）发过言。判断 incoming 语义上是不是在直接回答或接话 ${names} 刚说的内容，而不是在跟「可米(我)」对话。`,
+    criteria: {
+      yes: `incoming 的内容明显是在回答、回应或接话 ${names} 刚发的消息（例如别人刚提问/求助/掉东西，本句顺着回对方）。`,
+      no: `incoming 不是在回 ${names}（而是在喊可米、承接和可米之前的对话、回答可米刚问的话、或自言自语）。`,
+    },
+  };
+}
+
+function readProb(raw: unknown, key: string): number | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const probs = (raw as { probabilities?: Record<string, unknown> }).probabilities;
+  const val = probs?.[key];
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
 /**
- * Fast (~100-200ms) System-1 chat intent classifier backed by DecisionPort (e.g. StartLux-Decision-v1.1-2B-Instant).
- * Distinguishes direct speech/action requests from 3rd-person gossip ("可米魔了") and ambient player chatter.
- * Falls back cleanly to the deterministic address heuristic when DecisionPort is absent or times out.
+ * Fast (~60-150ms) multi-turn contextual System-1 chat classifier backed by DecisionPort
+ * (e.g. StartLux-Decision-v1.1-2B-Instant).
+ *
+ * Uses summed response probability `P(reply_public) + P(action_request)` so reply/action split
+ * never falsely suppresses clear requests, and adaptively adds a 2nd `replying_to_other_player`
+ * check in the same forward pass whenever a third-party player spoke in the last 60s.
  */
 export async function classifyPublicChat(
   decisions: DecisionPort | undefined,
   input: ChatClassifierInput,
-  options: { timeoutMs?: number; minProbability?: number } = {},
+  options: { timeoutMs?: number; minProbability?: number; maxOtherReplyProbability?: number } = {},
 ): Promise<IncomingChatClassification> {
   const fallback = (): IncomingChatClassification => ({
     route: input.heuristicAddress === 'self' ? 'reply_public' : 'ignore',
     confidence: 0,
     probability: input.heuristicAddress === 'self' ? 1 : 0,
+    triggerReason: input.triggerReason,
     source: 'fallback',
   });
 
   if (!decisions) return fallback();
-  const minProb = options.minProbability ?? 0.65;
-  const timeoutMs = options.timeoutMs ?? 700;
+  const minRespondProb = options.minProbability ?? 0.62;
+  const maxOtherReplyProb = options.maxOtherReplyProbability ?? 0.65;
+  const timeoutMs = options.timeoutMs ?? 800;
   const started = performance.now();
+
+  const recentTranscript = (input.recentTranscript ?? input.recentPublicChat ?? []).slice(-8);
+  const thirdParties = [...new Set((input.thirdPartySpeakers ?? []).filter(Boolean))];
+  const spatial: ChatSpatialContext = input.spatial ?? {
+    distanceBlocks: input.distanceBlocks,
+    speakerLookingAtMe: false,
+    otherPlayersNearSpeaker: 0,
+    onlineOtherPlayers: 2,
+  };
+  const triggerReason: ChatCandidateReason = input.triggerReason
+    ?? (input.heuristicAddress === 'self' ? 'explicit_mention' : 'nearby_player');
+
+  const questions: Record<string, unknown> = {
+    chat_route: CHAT_ROUTE_QUESTION,
+    ...(thirdParties.length ? { replying_to_other_player: makeReplyingToOtherQuestion(thirdParties) } : {}),
+  };
+
   try {
     const res = await decisions.request({
       state: {
         selfNames: [...new Set(input.selfNames.filter(Boolean))].slice(0, 6),
-        recentPublicChat: input.recentPublicChat.slice(-5),
+        triggerReason,
+        activeDialogueWithSpeaker: input.activeDialogue ?? EMPTY_ACTIVE_DIALOGUE,
+        botLastPublicUtterance: input.botLastPublic ?? null,
+        spatial,
+        recentTranscript,
         incoming: {
-          channel: 'public',
           speaker: input.speaker,
           text: input.text.slice(0, 200),
-          distanceBlocks: input.distanceBlocks,
         },
       },
-      questions: {
-        chat_route: {
-          type: 'choice',
-          instructions:
-            '判断这条 Minecraft 公屏消息是否需要角色回应。别人互相聊天、无点名感叹、或第三人称议论角色（如“可米魔了”）选 ignore；'
-            + '明确对着角色打招呼、提问或搭话选 reply_public；明确让角色执行游戏动作（如开船、过来、帮忙）选 action_request。',
-          criteria: {
-            ignore: '别人在互相聊天、泛泛自言自语、或第三人称议论角色，不需要回复。',
-            reply_public: '明确对着角色打招呼、提问或搭话，需要简短公屏回应。',
-            action_request: '明确请求或催促角色执行游戏内具体动作（如开船、过来、帮忙、交易）。',
-          },
-        },
-      },
+      questions: questions as Parameters<DecisionPort['request']>[0]['questions'],
     }, { timeoutMs });
 
     const raw = res.answers?.chat_route as {
@@ -74,19 +384,49 @@ export async function classifyPublicChat(
       confidence?: unknown;
       probabilities?: Record<string, unknown>;
     } | string | undefined;
-    const choice = (typeof raw === 'string' ? raw : raw?.choice) as IncomingChatRoute | undefined;
-    if (!choice || !VALID_ROUTES.has(choice)) return fallback();
-    const probRaw = typeof raw === 'object' && raw?.probabilities ? raw.probabilities[choice] : undefined;
-    const confRaw = typeof raw === 'object' ? raw?.confidence : undefined;
-    const probability = typeof probRaw === 'number' && Number.isFinite(probRaw) ? probRaw : 1;
-    const confidence = typeof confRaw === 'number' && Number.isFinite(confRaw) ? confRaw : probability;
-    const latencyMs = Math.round(performance.now() - started);
+    const rawChoice = (typeof raw === 'string' ? raw : raw?.choice) as IncomingChatRoute | undefined;
+    if (!rawChoice || !VALID_ROUTES.has(rawChoice)) return fallback();
 
-    // Require high certainty before disturbing System 2 with public chat.
-    if (choice !== 'ignore' && probability < minProb) {
-      return { route: 'ignore', confidence, probability, source: 'system1', latencyMs };
+    const pReply = readProb(raw, 'reply_public');
+    const pAction = readProb(raw, 'action_request');
+    const pIgnore = readProb(raw, 'ignore');
+    const hasProbs = pReply !== undefined || pAction !== undefined || pIgnore !== undefined;
+    const pRespond = hasProbs
+      ? (pReply ?? 0) + (pAction ?? 0)
+      : (rawChoice === 'ignore' ? 0 : 1);
+
+    const rawOther = res.answers?.replying_to_other_player as {
+      choice?: unknown;
+      probabilities?: Record<string, unknown>;
+    } | string | undefined;
+    const otherProb = rawOther
+      ? (readProb(rawOther, 'yes') ?? (rawOther === 'yes' || (typeof rawOther === 'object' && rawOther?.choice === 'yes') ? 1 : 0))
+      : undefined;
+    const repliedToOtherPlayer = otherProb !== undefined && otherProb >= maxOtherReplyProb;
+
+    const latencyMs = Math.round(performance.now() - started);
+    const confRaw = typeof raw === 'object' ? raw?.confidence : undefined;
+    const confidence = typeof confRaw === 'number' && Number.isFinite(confRaw) ? confRaw : pRespond;
+
+    let route: IncomingChatRoute = 'ignore';
+    if (pRespond >= minRespondProb && !repliedToOtherPlayer) {
+      if (hasProbs) {
+        route = (pAction ?? 0) >= (pReply ?? 0) ? 'action_request' : 'reply_public';
+      } else {
+        route = rawChoice;
+      }
     }
-    return { route: choice, confidence, probability, source: 'system1', latencyMs };
+
+    return {
+      route,
+      confidence,
+      probability: route === 'ignore' ? (pIgnore ?? (1 - pRespond)) : pRespond,
+      respondProbability: pRespond,
+      ...(otherProb !== undefined ? { otherReplyProbability: otherProb, repliedToOtherPlayer } : {}),
+      triggerReason,
+      source: 'system1',
+      latencyMs,
+    };
   } catch {
     return fallback();
   }
