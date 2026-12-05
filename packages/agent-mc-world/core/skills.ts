@@ -1,3 +1,4 @@
+import { SWIM_RANGE } from './swim-limits.ts';
 /**
  * mc_do 的契约面:技能注册表。
  *
@@ -1437,10 +1438,10 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name:'swim',
     doc:'{"skill":"swim","at":[10,61,20],"dimension":"overworld"} 在已加载水体内规划并执行三维绕障路线；只用普通游泳物理，不挖路、不修改位置。\n'
-      + '                                                 干跑 dryRun:true 只返回路线/氧气预算。最多32格、4096搜索节点；未知格不通行，六向邻接不跳过中间障碍。\n'
+      + `                                                 dryRun:true 试算。脚位至目标格底面中心三维距离≤${SWIM_RANGE}格；更远按已知水格分段。4096搜索节点，未知格不通行。坐标和进度有现场与回执，无新发现无需逐段记笔记。\n`
       + '                                                 自动核验换气点与实际进展，最多两次有限重算；每段氧气保留reserveOxygen（默认6/20）。\n'
       + '                                                 完整结果在mc.state().lastSwim，包含实际位置、路径节点数、输入次数、重算次数和耗时；失败不自动重放。',
-    fields:[{key:'at',kind:'anchor',required:true,error:`swim 要 at:[x,y,z](${RELATIVE_HINT})`},
+    fields:[{key:'at',kind:'anchor',required:true,doc:`水格，脚位至格底中心三维距离≤${SWIM_RANGE}格，超出分段试算`,error:`swim 要 at:[x,y,z](${RELATIVE_HINT})`},
       {key:'dimension',kind:'string',doc:'当前维度前置条件，不符不移动'},
       {key:'reserveOxygen',kind:'int',lo:6,hi:16,def:6,unit:'氧气'},
       {key:'maxDurationMs',kind:'int',lo:1000,hi:90000,def:45000,unit:'毫秒'},

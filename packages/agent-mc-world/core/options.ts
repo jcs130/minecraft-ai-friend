@@ -1,3 +1,4 @@
+import { SWIM_RANGE } from './swim-limits.ts';
 import type { ToolDef } from './support/host-contract.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { boatContinuation } from './boat-entities.ts';
@@ -159,7 +160,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     { id: 'core.swim', intents: ['water'], title: '游泳或有意潜水', purpose: '用 swim 持续执行已加载水体内的有界路线，或按实际氧气、生命和回程预算选择短步、下潜与换气。',
       support: 'supported', evidence: [`身体接触水=${context.inWater}；头部浸水=${snapshot.inWater}；水下氧气=${context.oxygen ?? '不适用'}`],
       checks: ['水流、净空、呼吸点、当前控制权及实测回程时间；不因碰水自动选上浮',
-        'swim 单段最多32格；连续短输入可同单排队或由同一原生程序持有，每段按实际终态修订，停键等待模型不算持续游泳'],
+        `swim 到格底中心三维距离≤${SWIM_RANGE}格；连续短输入可同单排队或由同一原生程序持有，每段按实际终态修订，停键等待模型不算持续游泳`],
       read: [guide({ skills: ['swim', 'control', 'surface'] }), { tool: 'mc_script', args: { api: 'diving' } }, method('diving')], source },
     { id: 'core.inventory', intents: ['inventory'], title: '使用、整理、转存或丢弃', purpose: '按物品实际用途和补给需求取舍，核对净空位变化。',
       support: 'supported', evidence: [`随身空位=${context.freeSlots ?? '未知'}；这不是远处箱子或扩展背包容量`],

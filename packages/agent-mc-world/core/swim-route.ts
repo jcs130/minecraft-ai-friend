@@ -1,5 +1,7 @@
 /** Loaded water geometry only: bounded, oxygen-aware A* and ordinary water inputs. */
 import type { Bot } from 'mineflayer';
+import { SWIM_RANGE } from './swim-limits.ts';
+import { worldDimensionOf } from './world-scope.ts';
 import { Vec3 } from 'vec3';
 import { cancelControlInput, movementReadout, ownNativeControlInput, skillControl } from './skills-control.ts';
 import { checkAbort, sleep, SkillBlocked, type BodyInputContext } from './skill-context.ts';
@@ -19,6 +21,7 @@ export interface SwimBlockedSegment {
 export interface SwimPlan {
   schema: 'agent-mc.swim-plan/v1'; sampledAt: string; from: Point; at: Cell;
   complete: boolean; reason: string | null; waypoints: Array<{ at: Cell; breathe: boolean; bank?: true }>;
+  rangeFailure?: { distance: number; limit: number; guidance: string };
   expanded: number; planningMs: number; estimatedMs: number | null; reserveOxygen: number;
   terrainSource: 'loaded-collision-map'; unknownCells: number; waterBreathingMs: number;
 }
@@ -36,7 +39,7 @@ function swimBreathingSample(bot: Bot): SwimBreathingSample {
   return { oxygen, oxygenUpdatedAt, headWet, bodyWet };
 }
 const results = new WeakMap<Bot, SwimResult>();
-const owners = new WeakMap<Bot, { deadline: number; progressAt: number; reserve: number }>();
+const owners = new WeakMap<Bot, { deadline: number; progressAt: number; reserve: number; taskId?: number; dimension: string; surface?: Cell }>();
 export const lastSwimResult = (bot: Bot): SwimResult | null => results.get(bot) ?? null;
 
 /** A rescue can synchronously release the active swim pulse before issuing its own inputs. */
@@ -74,6 +77,19 @@ export function progressingSwim(bot: Bot, now: number): boolean {
   const breath = breathingReadout(bot, { attach: false });
   const updated = Date.parse(breath.oxygenUpdatedAt ?? '');
   return breath.oxygen !== null && breath.oxygen > owner.reserve && updated <= now && now - updated <= 2_000;
+}
+
+// Only surface-only legs with a live owner and measured movement may offer
+// progress to a host. A dive, replan or unknown oxygen never qualifies.
+export function activeSurfaceSwim(bot: Bot, taskId: number, now: number): Cell | null {
+  const owner=owners.get(bot);
+  if (!owner?.surface || owner.taskId!==taskId || !owner.progressAt || owner.progressAt>now
+    || now-owner.progressAt>1600 || now>=owner.deadline || owner.dimension!==worldDimensionOf(bot)) return null;
+  const b=breathingReadout(bot,{attach:false});
+  if (b.headWet!==false || (b.bodyWet!==true && !swimWaterlineCell(bot))
+    || b.oxygen===null || !Number.isFinite(b.oxygen) || b.oxygen<=owner.reserve
+    || Math.floor(bot.entity.position.y)!==owner.surface[1]) return null;
+  return [...owner.surface];
 }
 
 /** Does not expose block names or scan for materials. Unknown collision cells are impassable. */
@@ -153,8 +169,14 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
   if(movement.bodyWet===null || movement.headWet===null)return finish('water_state_unknown');
   const waterline = movement.bodyWet ? null : swimWaterlineCell(bot);
   if(movement.vehicleAttached || (!movement.bodyWet && !waterline))return finish(movement.vehicleAttached?'vehicle_attached':'not_in_water');
-  const seekBank=options.seekBank===true, range=seekBank?12:32;
-  if(!seekBank && p.distanceTo(target(at))>range)return finish('target_out_of_range');
+  const seekBank=options.seekBank===true, range=seekBank?12:SWIM_RANGE;
+  const distance=p.distanceTo(target(at));
+  if(!seekBank && distance>range){
+    const measured=distance.toFixed(2)===range.toFixed(2) ? String(distance) : distance.toFixed(2);
+    result.rangeFailure={distance,limit:range,guidance:
+      `从当前脚位到目标格底面中心的三维直线距离约 ${measured} 格，超过单段 ${range} 格。先选范围内已观察的中间水格，用 dryRun:true 核对路线和氧气，按实际到达位置续段；距离合规不代表可通行。`};
+    return finish('target_out_of_range');
+  }
   if(!seekBank && !geometry.point(at))return finish('target_not_swimmable_or_unloaded');
   if(movement.headWet && movement.oxygen===null && !breathingMs)return finish('oxygen_unknown');
   const oxygen=movement.oxygen;
@@ -213,7 +235,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
   const reserve=call.reserveOxygen??6,started=Date.now(),deadline=started+(call.maxDurationMs??45000);
   let plan:SwimPlan|null=null,reason:string|null=null,pulses=0,replans=0,breathStops=0;
   let release: (() => void) | undefined;
-  const owner={deadline,progressAt:0,reserve};
+  const owner: NonNullable<ReturnType<typeof owners.get>>={deadline,progressAt:0,reserve,taskId:ctx.taskId,dimension:worldDimensionOf(bot)};
   const from=bot.entity.position.clone();
   const startBreathing = swimBreathingSample(bot);
   const dimension = String(bot.game?.dimension ?? 'unknown');
@@ -230,9 +252,11 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     plan=initialPlan??await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank});
     checkAbort(ctx);
     if(call.dryRun)return JSON.stringify(plan);
-    if(!plan.complete) {reason=plan.reason;throw new SkillBlocked(`水路受阻: ${reason}`);}
+    if(!plan.complete) {reason=plan.reason;throw new SkillBlocked(`水路受阻: ${reason}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`);}
     dropGoal(bot,'task','水下路线接管',ctx.diag);
     release=ownNativeControlInput(bot);
+    if (!call.seekBank && plan.waypoints.length && Math.floor(plan.from.y)===plan.at[1]
+      && plan.waypoints.every(w=>w.breathe && !w.bank && w.at[1]===plan!.at[1])) owner.surface=[...plan.at];
     owners.set(bot,owner);
     let index=0,stalled=0,bestDistance=Infinity;
     const arrived = () => {
@@ -296,6 +320,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
         if(sampledCell.reduce((sum,value,axis)=>sum+Math.abs(value-waypoint.at[axis]!),0)===1)
           excludedEdges.add(edgeKey(sampledCell,waypoint.at));
         if(replans>=MAX_REPLANS) {reason='no_progress';break;}
+        owner.surface=undefined;
         replans++;plan=await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank,excludedEdges});checkAbort(ctx);
         if(!plan.complete) {reason=plan.reason;break;}
         index=0;stalled=0;bestDistance=Infinity;
@@ -305,7 +330,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     if(call.seekBank && !reason && !(await stableDryFooting(bot,ctx)))reason='bank_footing_unconfirmed';
     const done=!reason && arrived();
     const result=save(done);
-    if(!done)throw new SkillBlocked(`水路尚未完成: ${reason??'arrival_unconfirmed'}`,[JSON.stringify(result)]);
+    if(!done)throw new SkillBlocked(`水路尚未完成: ${reason??'arrival_unconfirmed'}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`,[JSON.stringify(result)]);
     let boatHint = '';
     if (!call.seekBank && !movementReadout(bot).vehicleAttached && result.breathing.end.headWet === false) {
       const dist = Math.hypot(result.position.x - from.x, result.position.z - from.z);
@@ -314,7 +339,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
         boatHint = `（提示：背包已有 ${boat.name}，水面长距离移动建议直接 use item:${boat.name} 放船到身旁 2 格水面再 ride 划船，比持续游泳快得多）`;
       }
     }
-    return `水路抵达${boatHint}；${JSON.stringify(result)}`;
+    return `水路抵达${boatHint}。现场和回执已有坐标与进度，无新发现无需逐段记笔记；${JSON.stringify(result)}`;
   } catch(error) {
     reason??=ctx.aborted()?'cancelled':error instanceof Error?error.message:'operation_failed';save(false);throw error;
   } finally {

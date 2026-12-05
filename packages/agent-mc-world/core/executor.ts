@@ -2078,6 +2078,7 @@ export interface TaskAdmissionRejection {
   kind: 'correction' | 'repeat' | 'wait';
   rule: string;
   review?: NoEffectPlanReview;
+  existingTask?: { id:number; phase:'running'|'waiting' };
 }
 
 export interface TaskAdmissionDecision {
@@ -2590,10 +2591,11 @@ export class Executor {
     // 受理刻驳回排在入队之前：队列一个字都不动；前置试算只报现场否定，不改变执行。
     const refusal = (text: string | null | undefined, rule: string,
       kind: TaskAdmissionRejection['kind'] = 'wait') => text ? { text, rule, kind } : null;
+    const duplicate=this.duplicatePendingNote(task.steps,mode);
     const refused = refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
-      ?? refusal(this.duplicatePendingNote(task.steps, mode), 'queue.pending')
+      ?? refusal(duplicate?.text, 'queue.pending')
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
       ?? refusal(this.storageWindowNote(task.steps), 'storage.access', 'correction')
       ?? refusal(this.opts.admissionCheck?.(task.steps) ?? null, 'extension.admission', 'correction')
@@ -2618,7 +2620,7 @@ export class Executor {
       return {
       receipt: `[${this.clock(at)}] 这一单我没接:${refused.text}${echoText ? `\n${echoText}` : ''}`,
       accepted: false,
-      rejection: { kind, rule: refused.rule },
+      rejection: { kind, rule: refused.rule, ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask } : {}) },
       };
     }
     // 受理了才进打转账;没接的那几单不算她"下过一次"。快照要在 pump 之前取
@@ -2726,22 +2728,24 @@ export class Executor {
   }
 
   /** 同一整单已经在途时不再入队；换坐标或数量的修正计划照常受理。 */
-  private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
+  private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode) {
+    const keep=(id:number,text:string)=>({text:text+'。终态由事件流送达，无新需求可结束本轮，无需轮询或重交。',
+      existingTask:{id,phase:this.task?.id===id?'running' as const:'waiting' as const}});
     const key = exactTaskKey(steps);
     const active = this.task;
     if (active && exactTaskKey(active.steps) === key) {
-      return `任务#${active.id} 正在做同一整单；等完成或受阻回执后再决定。原任务与队列保留`;
+      return keep(active.id,`任务#${active.id} 正在做同一整单；原任务与队列保留`);
     }
     const pending = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
       .find((task) => task && exactTaskKey(task.steps) === key);
-    if (pending) return `任务#${pending.id} 已在队列里；等它执行后再决定。原任务与队列保留`;
+    if (pending) return keep(pending.id,`任务#${pending.id} 已在队列里；原任务与队列保留`);
     // Replace may revise an unstarted task. It cannot replace the running
     // task, so resubmitting that route with one extra stop would walk it twice.
     const predecessor = mode === 'append' ? this.queue.at(-1) ?? active : active;
     if (mode !== 'now' && predecessor && predecessor.steps.length < steps.length
       && steps[0]?.skill === 'goto' && !steps[0].dryRun
       && exactTaskKey(predecessor.steps) === exactTaskKey(steps.slice(0, predecessor.steps.length))) {
-      return `前 ${predecessor.steps.length} 步已在任务#${predecessor.id} 中。本批未入队；要接着做，可只追加第 ${predecessor.steps.length + 1} 步及以后，或等原任务终态后调整。原任务与队列保留`;
+      return keep(predecessor.id,`前 ${predecessor.steps.length} 步已在任务#${predecessor.id} 中。本批未入队；要接着做，可只追加第 ${predecessor.steps.length + 1} 步及以后，或等原任务终态后调整。原任务与队列保留`);
     }
     return null;
   }
