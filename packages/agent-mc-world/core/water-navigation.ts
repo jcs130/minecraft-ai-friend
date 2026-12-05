@@ -32,9 +32,9 @@ export function repairWaterWaypoints(bot: Pick<Bot, 'blockAt'>, path: readonly W
     if (typeof point.hash !== 'string' || !/^-?\d+,-?\d+,-?\d+$/.test(point.hash)) continue;
     const [x, y, z] = point.hash.split(',').map(Number);
     if (![x, y, z].every(Number.isSafeInteger) || Math.floor(point.x) !== x || Math.floor(point.z) !== z) continue;
+    if (point.x === x + .5 && point.y === y && point.z === z + .5) continue;
     const block = bot.blockAt(new Vec3(x, y, z), false);
     if (!block || block.shapes.length !== 0 || !WATER_BLOCKS.has(block.name)) continue;
-    if (point.x === x + .5 && point.y === y && point.z === z + .5) continue;
     point.x = x + .5; point.y = y; point.z = z + .5;
     repaired++;
   }

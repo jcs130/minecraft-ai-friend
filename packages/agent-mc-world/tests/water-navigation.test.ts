@@ -136,3 +136,39 @@ it('captures actual accessor-backed movement keys in the stalled-water evidence'
     new goals.GoalBlock(0,66,-5),'stall');
   expect(captured?.controlState).toMatchObject({jump:true,forward:false,sneak:null});
 });
+
+it.each([false, true])('retains the planned swim height when live A* resumes (passive ascent %s)', async enabled => {
+  const h = pool('tall_seagrass');
+  installTreadWater(h.bot, () => enabled);
+  const neighbors = h.movements.getNeighbors.bind(h.movements);
+  let first = true;
+  h.movements.getNeighbors = node => {
+    const result = neighbors(node);
+    if (first) {
+      first = false;
+      const until = performance.now() + 12;
+      while (performance.now() < until) { /* exceed the real 5ms search slice once */ }
+    }
+    return result;
+  };
+  const updates: Array<{ status: string; y?: number }> = [];
+  h.bot.on('path_update', result => updates.push({ status: result.status, y: result.path.at(-1)?.y }));
+  let reached = false;
+  h.bot.on('goal_reached', () => { reached = true; });
+  h.bot.pathfinder.setGoal(new pathfinderPkg.goals.GoalBlock(0, 65, -5));
+  for (let i = 0; i < 200 && !reached; i++) await vi.advanceTimersByTimeAsync(50);
+  expect(updates.some(p => p.status === 'partial')).toBe(true);
+  expect(updates.at(-1)).toEqual({ status: 'success', y: 65 });
+  expect(reached).toBe(true);
+  expect(h.bot.blockAt(h.bot.entity.position.offset(0, 1.62, 0)).name).toBe('air');
+});
+
+it('repairs only the original wet cell, including intentional descent, and leaves unloaded cells alone', () => {
+  const h = pool('kelp');
+  const dive = { x:.5, y:63, z:.5, hash:'0,64,0' };
+  expect(repairWaterWaypoints(h.bot, [dive])).toBe(1);
+  expect(dive.y).toBe(64);
+  const unknown = { x:.5, y:63, z:.5, hash:'0,64,0' };
+  expect(repairWaterWaypoints({ blockAt: () => null }, [unknown])).toBe(0);
+  expect(unknown.y).toBe(63);
+});
