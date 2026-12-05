@@ -137,8 +137,13 @@ return function(n, args)
         end
     end
     local before = n.status.self()
+    if before.hands then
+        if before.hands.mainhand then pcall(n.gear.remove, {slot = 'mainhand'}) end
+        if before.hands.offhand then pcall(n.gear.remove, {slot = 'offhand'}) end
+    end
+    before = n.status.self()
     if not before.hands or before.hands.mainhand or before.hands.offhand then
-        return finish('BLOCKED', 'Empty both hands before opening a merchant.')
+        return finish('BLOCKED', 'Could not clear both hands before opening a merchant (free one backpack slot first).')
     end
 
     local target, reason = find_merchant(n, args.target)
