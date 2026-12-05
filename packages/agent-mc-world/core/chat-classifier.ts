@@ -49,6 +49,12 @@ export interface IncomingChatClassification {
   latencyMs?: number;
 }
 
+export interface ThirdPartyMessageSnapshot {
+  speaker: string;
+  secAgo: number;
+  text: string;
+}
+
 export interface ChatClassifierInput {
   selfNames: readonly string[];
   recentTranscript?: readonly string[];
@@ -63,6 +69,7 @@ export interface ChatClassifierInput {
   activeDialogue?: ActiveDialogueSnapshot;
   botLastPublic?: BotPublicSnapshot | null;
   thirdPartySpeakers?: readonly string[];
+  lastThirdPartyMessage?: ThirdPartyMessageSnapshot | null;
 }
 
 interface PublicChatTurn {
@@ -234,19 +241,22 @@ export class PublicChatFloorTracker {
   snapshotTranscript(speaker: string, now = Date.now(), limit = 8): {
     recentTranscript: string[];
     thirdPartySpeakers: string[];
+    lastThirdPartyMessage: ThirdPartyMessageSnapshot | null;
   } {
     this.prune(now);
     const recent = this.turns.filter(t => now - t.at <= 180_000).slice(-limit);
     const speakerKey = speaker.trim().toLowerCase();
     const thirdParties = new Set<string>();
+    let lastThirdPartyMessage: ThirdPartyMessageSnapshot | null = null;
     const recentTranscript = recent.map(t => {
       const sec = Math.max(0, Math.round((now - t.at) / 1000));
       if (t.role === 'player' && now - t.at <= THIRD_PARTY_LOOKBACK_MS && t.speaker.trim().toLowerCase() !== speakerKey) {
         thirdParties.add(t.speaker);
+        lastThirdPartyMessage = { speaker: t.speaker, secAgo: sec, text: t.text };
       }
       return `[${sec}秒前] ${t.speaker}: ${t.text}`;
     });
-    return { recentTranscript, thirdPartySpeakers: [...thirdParties] };
+    return { recentTranscript, thirdPartySpeakers: [...thirdParties], lastThirdPartyMessage };
   }
 
   recordClassification(speaker: string, result: Pick<IncomingChatClassification, 'route' | 'repliedToOtherPlayer'>, now = Date.now()): void {
@@ -299,15 +309,18 @@ const CHAT_ROUTE_QUESTION = {
   },
 };
 
-function makeReplyingToOtherQuestion(thirdParties: readonly string[]) {
-  const names = thirdParties.slice(0, 4).join('、');
+function makeReplyingToOtherQuestion(
+  lastThirdParty: ThirdPartyMessageSnapshot,
+  incoming: { speaker: string; text: string },
+) {
   return {
     type: 'choice' as const,
     instructions:
-      `recentTranscript 中刚刚有其他玩家（${names}）发过言。判断 incoming 语义上是不是在直接回答或接话 ${names} 刚说的内容，而不是在跟「可米(我)」对话。`,
+      `只看这两句公屏话的语义关系：上一句 ${lastThirdParty.speaker} 说「${lastThirdParty.text}」，紧接着 ${incoming.speaker} 说「${incoming.text}」。`
+      + `判断 ${incoming.speaker} 这句话是不是在回应或接话 ${lastThirdParty.speaker}。`,
     criteria: {
-      yes: `incoming 的内容明显是在回答、回应或接话 ${names} 刚发的消息（例如别人刚提问/求助/掉东西，本句顺着回对方）。`,
-      no: `incoming 不是在回 ${names}（而是在喊可米、承接和可米之前的对话、回答可米刚问的话、或自言自语）。`,
+      yes: '是，两句话话题直接衔接（如回答提问、提供对方要的物品、回应求助或评价同一件事）。',
+      no: `否，两句话话题无关，${incoming.speaker} 不是在回 ${lastThirdParty.speaker}。`,
     },
   };
 }
@@ -342,12 +355,18 @@ export async function classifyPublicChat(
 
   if (!decisions) return fallback();
   const minRespondProb = options.minProbability ?? 0.62;
-  const maxOtherReplyProb = options.maxOtherReplyProbability ?? 0.65;
+  const maxOtherReplyProb = options.maxOtherReplyProbability ?? 0.50;
   const timeoutMs = options.timeoutMs ?? 800;
   const started = performance.now();
 
   const recentTranscript = (input.recentTranscript ?? input.recentPublicChat ?? []).slice(-8);
-  const thirdParties = [...new Set((input.thirdPartySpeakers ?? []).filter(Boolean))];
+  const incomingText = input.text.slice(0, 200);
+  const lastThirdParty = input.heuristicAddress !== 'self'
+    ? (input.lastThirdPartyMessage
+      ?? (input.thirdPartySpeakers?.length
+        ? { speaker: input.thirdPartySpeakers[input.thirdPartySpeakers.length - 1]!, secAgo: 10, text: recentTranscript[recentTranscript.length - 1] ?? '' }
+        : null))
+    : null;
   const spatial: ChatSpatialContext = input.spatial ?? {
     distanceBlocks: input.distanceBlocks,
     speakerLookingAtMe: false,
@@ -359,21 +378,21 @@ export async function classifyPublicChat(
 
   const questions: Record<string, unknown> = {
     chat_route: CHAT_ROUTE_QUESTION,
-    ...(thirdParties.length ? { replying_to_other_player: makeReplyingToOtherQuestion(thirdParties) } : {}),
+    ...(lastThirdParty ? { replying_to_other_player: makeReplyingToOtherQuestion(lastThirdParty, { speaker: input.speaker, text: incomingText }) } : {}),
   };
 
   try {
     const res = await decisions.request({
       state: {
         selfNames: [...new Set(input.selfNames.filter(Boolean))].slice(0, 6),
-        triggerReason,
         activeDialogueWithSpeaker: input.activeDialogue ?? EMPTY_ACTIVE_DIALOGUE,
         botLastPublicUtterance: input.botLastPublic ?? null,
+        ...(lastThirdParty ? { lastThirdPartyMessage: lastThirdParty } : {}),
         spatial,
         recentTranscript,
         incoming: {
           speaker: input.speaker,
-          text: input.text.slice(0, 200),
+          text: incomingText,
         },
       },
       questions: questions as Parameters<DecisionPort['request']>[0]['questions'],

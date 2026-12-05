@@ -718,7 +718,7 @@ export class MinecraftWorld implements World {
           spatial,
           now,
         });
-        const { recentTranscript, thirdPartySpeakers } = this.publicChatFloor.snapshotTranscript(speaker, now);
+        const { recentTranscript, thirdPartySpeakers, lastThirdPartyMessage } = this.publicChatFloor.snapshotTranscript(speaker, now);
         // Record incoming turn AFTER taking prior snapshot so subsequent turns see full multi-party context.
         this.publicChatFloor.recordPlayerPublic(speaker, body, now);
 
@@ -754,6 +754,7 @@ export class MinecraftWorld implements World {
           activeDialogue: candidate.activeDialogue,
           botLastPublic: candidate.botLastPublic,
           thirdPartySpeakers,
+          lastThirdPartyMessage,
         });
         this.publicChatFloor.recordClassification(speaker, classified, Date.now());
         this.diag.write({
