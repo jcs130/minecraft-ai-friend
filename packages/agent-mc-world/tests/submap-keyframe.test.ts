@@ -6,6 +6,7 @@ import { DEFAULT_SUBMAP_POLICY, renderSubmapReuseNotice, SubmapKeyframeManager }
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { MINECRAFT_TOOL_DECLS, MinecraftWorld } from '../core/world.ts';
 import type { MinecraftViewCapture } from '../core/visual-capture.ts';
+import { createMinecraftSceneModel } from '../src/client/scene-model.ts';
 import { methodHarness } from './method-harness.ts';
 
 const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
@@ -94,7 +95,8 @@ describe('SubmapKeyframeManager', () => {
       expect(reuse.dz).toBe(5);
       expect(reuse.ageSec).toBe(15);
       const notice = renderSubmapReuseNotice(reuse, { position: [110, 66, -195], medium: '陆地', health: 20, food: 18 });
-      expect(notice).toContain('局部静态地图复用 submap#1');
+      expect(notice).toContain('周围环视印象复用 #1');
+      expect(notice).not.toMatch(/\bsubmap\b/i);
       expect(notice).toContain('force_image:true');
     }
 
@@ -172,7 +174,7 @@ describe('mc_review_view submap integration', () => {
       const first = await reviewTool.handler({ mode: 'submap', focus: '确认登岸方向' }, ctx);
       expect(first.failed).toBeUndefined();
       expect(first.blobs).toHaveLength(1);
-      expect(first.text).toContain('局部静态地图 submap#1');
+      expect(first.text).toContain('周围环视印象 #1');
       expect(first.text).toContain('关注：确认登岸方向');
       expect(capture).toHaveBeenCalledTimes(1);
       const firstOpts = capture.mock.calls[0]![0];
@@ -188,24 +190,42 @@ describe('mc_review_view submap integration', () => {
       const second = await reviewTool.handler({ mode: 'submap' }, ctx);
       expect(second.failed).toBeUndefined();
       expect(second.blobs).toBeUndefined();
-      expect(second.text).toContain('局部静态地图复用 submap#1');
+      expect(second.text).toContain('周围环视印象复用 #1');
       expect(capture).toHaveBeenCalledTimes(1);
 
       // 3) force_image: true -> forces fresh capture submap#2
       const third = await reviewTool.handler({ mode: 'submap', force_image: true }, ctx);
       expect(third.blobs).toHaveLength(1);
-      expect(third.text).toContain('局部静态地图 submap#2');
+      expect(third.text).toContain('周围环视印象 #2');
       expect(capture).toHaveBeenCalledTimes(2);
 
       // 4) Drift 30 blocks away -> auto-refreshes submap#3
       h.bot.entity.position = new Vec3(36.5, 63, 0.5);
       const fourth = await reviewTool.handler({ mode: 'submap' }, ctx);
       expect(fourth.blobs).toHaveLength(1);
-      expect(fourth.text).toContain('局部静态地图 submap#3');
+      expect(fourth.text).toContain('周围环视印象 #3');
       expect(capture).toHaveBeenCalledTimes(3);
     } finally {
       h.close();
       detach();
     }
+  });
+
+  it('prompts specialist scene-model to describe submap as embodied natural perception without UI/submap jargon', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '1) 站在河岸圆石旁，头顶露天。' }] }],
+    }));
+    const ask = createMinecraftSceneModel({
+      url: 'http://127.0.0.1:9123/v1/responses',
+      view: { model: 'view-model', reasoningEffort: 'low' },
+      battle: { model: 'battle-model', reasoningEffort: 'low' },
+    });
+    const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1);
+    const out = await ask({ kind: 'view', png, mode: 'submap', focus: '确认登岸方向' }, new AbortController().signal);
+    expect(out).toContain('河岸圆石');
+    const payload = JSON.parse(fetchSpy.mock.calls[0]![1]!.body as string);
+    expect(payload.input[0].content).toContain('严禁提及“submap/BEV/俯视图/六向窗/状态栏/青色箭头/虚线/截图/界面”');
+    expect(payload.input[1].content[0].text).toContain('不要提图片、窗口或界面标注词');
   });
 });

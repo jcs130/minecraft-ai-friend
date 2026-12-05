@@ -3383,9 +3383,9 @@ export class MinecraftWorld implements World {
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
             note: activeSubmap
-              ? `当前局部静态地图 ${activeSubmap.keyframe.id} 仍有效（距图心 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接对照旧图行动，勿反复扫体素。`
+              ? `刚才对周围的环视印象仍有效（距原处 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接结合印象行动，勿反复扫体素。`
               : !next && this.consecutiveObserveCount >= 3
-                ? '已连续观察多次；大地形/海岸定向优先用 mc_review_view({mode:"submap"})（1图复用24格），否则请直接行动或结束本轮。'
+                ? '已连续观察多次；大地形/海岸定向优先用 mc_review_view({mode:"submap"})，否则请直接行动或结束本轮。'
                 : '仅摘要；明细传 detail:"full"。',
           };
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
@@ -4202,9 +4202,10 @@ export class MinecraftWorld implements World {
         submapKeyframeId = kf.id;
         this.resetObserveCounters();
       }
+      const submapNum = submapKeyframeId ? submapKeyframeId.replace(/^submap#/, '#') : '';
       const description = capture.submap ? [
-        `[局部静态地图 ${submapKeyframeId}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；左=北上(-Z)BEV ${capture.submap.span}m（格${capture.submap.grid}m，青箭头=面朝，黄虚线=目标），右=固定六向无畸变视界（上排:北/东/上，下排:南/西/下）。`,
-        `当前 XYZ=(${location})，${this.submapMedium(bot)}，群系 ${biomeAt(bot, after)}；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前将自动复用本图（0重拍），直接规划行动即可。${focus ? `关注：${focus}` : ''}`,
+        `[周围环视印象 ${submapNum}] ${capture.capturedAt} ${dimension}，当前 (${location})，${this.submapMedium(bot)}，群系 ${biomeAt(bot, after)}。（内部空间感知：对外发言/聊天/直播严禁提“submap/BEV/俯视图/六向/关键帧/分析回来”等系统词，只当自己亲眼环顾四周）${focus ? ` 关注：${focus}` : ''}`,
+        `覆盖半径 ${Math.round(capture.submap.span / 2)} 格（左=北上地形，右=北/东/上与南/西/下六向）；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前自动复用，无需重看。`,
       ].join('\n') : capture.overview ? [
         `[mc_visual overview] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；北=-Z，右=+X。`,
         `范围 X[${coord(capture.overview.bounds.minX)},${coord(capture.overview.bounds.maxX)}] Z[${coord(capture.overview.bounds.minZ)},${coord(capture.overview.bounds.maxZ)}]；网格=${capture.overview.grid}；已渲染区块 ${capture.overview.coverage.meshed}/${capture.overview.coverage.total}。`,

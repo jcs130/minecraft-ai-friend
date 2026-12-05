@@ -186,8 +186,9 @@ export function renderSubmapReuseNotice(
     dynamic.health != null ? `HP ${Math.round(dynamic.health)}/20` : '',
     dynamic.food != null ? `饱食 ${Math.round(dynamic.food)}/20` : '',
   ].filter(Boolean).join('，');
-  return `[局部静态地图复用 ${kf.id}｜仍有效，未重拍] 当前位置 (${dynamic.position.map(r).join(', ')})，`
-    + `相对图心 (${kf.center.map(r).join(', ')}) 偏移 (${signed(evalResult.dx)}, ${signed(evalResult.dy)}, ${signed(evalResult.dz)})`
-    + `（水平 ${evalResult.horizontalDist.toFixed(1)} 格 < 刷新阈值 ${thresholdBlocks} 格，距图边约 ${evalResult.edgeMarginBlocks.toFixed(1)} 格，已拍 ${evalResult.ageSec}s`
-    + `${ego ? `；${ego}` : ''}）。直接对照上一张局部静态地图与实时动态状态行动即可，无需重拍或连刷 mc_observe；确需重拍传 force_image:true。`;
+  const num = kf.id.replace(/^submap#/, '#');
+  return `[周围环视印象复用 ${num}｜仍在同一片区域，未重看] 当前 (${dynamic.position.map(r).join(', ')})，`
+    + `相对刚才环视处 (${kf.center.map(r).join(', ')}) 偏移 (${signed(evalResult.dx)}, ${signed(evalResult.dy)}, ${signed(evalResult.dz)})`
+    + `（水平 ${evalResult.horizontalDist.toFixed(1)} 格 < ${thresholdBlocks} 格，距边缘约 ${evalResult.edgeMarginBlocks.toFixed(1)} 格，已过 ${evalResult.ageSec}s`
+    + `${ego ? `；${ego}` : ''}）。直接结合刚才对周围的印象行动即可，无需反复扫描；对外说话时只当自己记着周围地形，勿提“地图复用/关键帧”等系统词；确需重看传 force_image:true。`;
 }
