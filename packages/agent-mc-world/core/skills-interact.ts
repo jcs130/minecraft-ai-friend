@@ -7,7 +7,7 @@
 import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity } from './world-scope.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
-import { recoverBoat } from './boat-recovery.ts';
+import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
@@ -1052,7 +1052,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
           );
         }
       }
-      if (err instanceof SkillBlocked && !selected) {
+      if (err instanceof SkillBlocked && !selected && !isAnyBoatEntityName(call.item.replace(/^minecraft:/, ''))) {
         throw new SkillBlocked(`${err.message};item 指背包里拿在手上使用的物品，不是世界里的点击对象。点击已有方块用现场确认的 at，不填同名 item；缺货不代表附近没有该方块`);
       }
       throw err;
@@ -1743,6 +1743,14 @@ function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null): Cell | null {
 
 export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: string,
   activate?: () => Promise<void>, ctx?: SkillContext): Promise<string> {
+  // A queued automatic placement can outlive the swim that requested it.
+  // Explicit coordinates remain available when placing a second boat for a companion.
+  const checkAutomaticPlacement = () => {
+    if (!cell && isAnyBoatEntityName(vehicleOf(bot)?.name)) {
+      throw new SkillBlocked(`已在船上，未自动再放一条。${localBoatHint(bot)}确需另放一条请明确给 at 水面坐标。`);
+    }
+  };
+  checkAutomaticPlacement();
   const botInWater = isBotInWater(bot);
   let effectiveCell = cell;
   let shiftedNote = '';
@@ -1807,6 +1815,7 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
     }
     const dispatch = async () => {
       if (ctx) checkAbort(ctx);
+      checkAutomaticPlacement();
       if (activate) await activate();
       else await bot.activateItem();
     };
@@ -2128,7 +2137,9 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     while (vehicleOf(bot) && Date.now() - t0 < 3000) {checkAbort(ctx);await sleep(100);}
     if (vehicleOf(bot)) throw new SkillBlocked(`从${name}上下不来:发了下坐骑的包,3 秒后人还在上面`, [], 'server');
     await sleep(300); // 等服务端把人摆到下车点
-    return `从${name}上下来了,人在 ${cellText(feetOf(bot))}`;
+    const boatNote = isAnyBoatEntityName(v.name)
+      ? `；下船不等于回收。${localBoatHint(bot, v) || '原船当前未核实，先查附近实体和背包，不按旧编号操作。'}` : '';
+    return `从${name}上下来了,人在 ${cellText(feetOf(bot))}${boatNote}`;
   }
   if (call.tame) return await tameMount(bot, call, ctx);
   if (call.jump !== undefined) return await jumpMount(bot, call.jump, ctx);
@@ -3035,7 +3046,7 @@ export async function rideDrive(
   const endLandNote = endSurface?.kind === 'land'
     ? `；船停在陆地上，下船不用后建议${!isChestBoatEntityName(vname) && boatId !== undefined ? ` recover:true(entityId=${boatId}) ` : '及时'}收船，免得空船挡住步行寻路`
     : '';
-  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;下来用 {"skill":"ride","off":true}${endLandNote}${fixNote}`;
+  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;${isBoatVehicle && endSurface?.kind !== 'land' ? '继续水路直接 ride.to，无需再放船；下船不会自动收船。' : ''}下来用 {"skill":"ride","off":true}${endLandNote}${fixNote}`;
 }
 
 // ======================== anvil / grindstone:通用窗口协议 ========================

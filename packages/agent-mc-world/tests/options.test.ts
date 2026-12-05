@@ -27,10 +27,18 @@ describe('outcome-oriented capability discovery', () => {
     expect(s.context.nearbyBoats).toEqual([{entityId:493494,name:'boat',distance:3}]);
     const fact=renderMinecraftTravelOptions(s)!;
     expect(fact).toContain('随身船 0');expect(fact).toContain('boat#493494 3格');
+    expect(fact).toContain('"entityId":493494');
+    expect(fact).toContain('"recover":true');
+    expect(renderMinecraftTravelOptions(minecraftOptionsFromSnapshot(snapshot({entities}),foods,state))).toContain('附近有船');
+    expect(renderMinecraftTravelOptions(minecraftOptionsFromSnapshot(snapshot(),foods,{...state,travelling:true}))).toBeNull();
+    const chest=minecraftOptionsFromSnapshot(snapshot({entities:[{...entities[0],name:'oak_chest_boat'}]}),foods,state);
+    expect(renderMinecraftTravelOptions(chest)).toContain('"target":"chest_boat"');
+    expect(renderMinecraftTravelOptions(chest)).not.toContain('"recover":true');
     expect(fact).toContain('当前未乘坐');expect(fact).toContain('归属/空座待核');
     expect(fact).not.toContain('oak_boat');expect(fact).not.toContain('horse');
     const mounted=minecraftOptionsFromSnapshot(snapshot({vehicle:{entityId:493494,name:'boat',position:null,velocity:null}}),foods,state);
     expect(renderMinecraftTravelOptions(mounted)).toContain('正在乘坐 boat#493494');
+    expect(renderMinecraftTravelOptions(mounted)).toContain('无需重复放船');
     const unobserved=minecraftOptionsFromSnapshot(snapshot({inWater:true,invSynced:false}),foods,state);
     expect(renderMinecraftTravelOptions(unobserved)).toContain('乘坐未核验');
     expect(renderMinecraftTravelOptions(unobserved)).toContain('非全域搜索');

@@ -1,7 +1,20 @@
 import type { Bot } from 'mineflayer';
 import { canSeeEntity } from './terrain.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
-import { isPlainBoatEntityName } from './boat-entities.ts';
+import { boatContinuation, isAnyBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
+
+/** Bound visibility work to the closest hulls. Never substitute another boat after dismount. */
+export function localBoatHint(bot: Bot, previous?: { id?: number }): string {
+  const mounted = (bot as Bot & { vehicle?: { id: number; name?: string } }).vehicle;
+  if (mounted && isAnyBoatEntityName(mounted.name) && Number.isSafeInteger(mounted.id))
+    return boatContinuation(mounted.name!, mounted.id, true);
+  if (!bot.entity?.position || !bot.world?.raycast) return '';
+  const near = Object.values(bot.entities ?? {}).filter(e => e?.isValid !== false && Number.isSafeInteger(e?.id)
+    && (!previous || e === previous) && isAnyBoatEntityName(e.name) && e.position?.distanceTo(bot.entity.position) <= 8)
+    .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position)).slice(0, 4);
+  const seen = near.find(e => canSeeEntity(bot, e));
+  return seen ? boatContinuation(seen.name!, seen.id, false) : '';
+}
 
 /** Explicit empty-boat recovery, never the combat target selector or an auto-dismount. */
 export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext): Promise<string> {

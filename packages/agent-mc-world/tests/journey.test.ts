@@ -35,6 +35,7 @@ it('reports measured sustained water travel once, with retained task identity an
   input.atMs+=21_000;expect(observer.observe(input)).toBeNull();
   input.atMs+=99_000;expect(observer.observe(input)?.reason).toBe('water');
   input.surfaceWater=false;input.atMs+=21_000;expect(observer.observe(input)).toBeNull();
+  expect(observer.reading(input.scope,input.generation,input.atMs)).toBeNull();
   input.surfaceWater=true;input.atMs+=1_000;expect(observer.observe(input)).toBeNull();
   input.atMs+=10_000;expect(observer.observe(input)?.reason).toBe('water');
 });

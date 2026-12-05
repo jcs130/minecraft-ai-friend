@@ -9,6 +9,8 @@ import { assertInventoryClicksReady, inventoryClickState, inventoryCursorRecover
   isInventoryClickError } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
+import { localBoatHint } from './boat-recovery.ts';
+import { isAnyBoatEntityName } from './boat-entities.ts';
 import {
   INVENTORY_SLOTS, awaitInvConfirm, invCount, invCountIn, invGains, invGainsSplit, invSnapshot,
   heldInventoryCursor, itemAsked, itemIdHint, itemPredOf, lootNote, missingTossItem, moveExactSlot, noSuchItem, playerInvIn, type InvItem,
@@ -116,12 +118,14 @@ export async function skillPickup(bot: Bot, ctx: SkillContext, item?: string): P
   }
   const gains = invGains(before, bot);
   if (gains.length > 0) return `捡了 ${gains.join('、')}${anchorNote}`;
+  const boat = !item || isAnyBoatEntityName(item) ? localBoatHint(bot) : '';
+  const hint = boat ? `；${boat}` : '';
   if (walked > 0) {
     const occupied = bot.inventory.items().length;
-    throw new SkillBlocked(`尝试靠近 ${walked} 处掉落物,一样都没进包;当前主背包占用 ${occupied}/${INVENTORY_SLOTS},空 ${Math.max(0, INVENTORY_SLOTS - occupied)} 格`);
+    throw new SkillBlocked(`尝试靠近 ${walked} 处掉落物,一样都没进包;当前主背包占用 ${occupied}/${INVENTORY_SLOTS},空 ${Math.max(0, INVENTORY_SLOTS - occupied)} 格${hint}`);
   }
   // 地上本来就没有可捡的 = 无事可做,不是没做成(见 SkillNoop)
-  throw new SkillNoop(item ? `附近没有${zhName(item)}掉落物,包里也没多出什么` : '附近没有掉落物,包里也没多出什么');
+  throw new SkillNoop((item ? `附近没有${zhName(item)}掉落物,包里也没多出什么` : '附近没有掉落物,包里也没多出什么') + hint);
 }
 
 /**

@@ -14,6 +14,15 @@ export function isAnyBoatEntityName(name?: string | null): boolean {
   return isPlainBoatEntityName(name) || isChestBoatEntityName(name);
 }
 
+/** Describe a live boat, never infer ownership or treat a dismount as recovery. */
+export function boatContinuation(name: string, id: number, mounted: boolean): string {
+  const chest = isChestBoatEntityName(name);
+  const ride = JSON.stringify({ skill: 'ride', target: chest ? 'chest_boat' : 'boat', entityId: id });
+  if (mounted) return `正在乘船 #${id}，续航用 ${ride} 加 to 水面航点，无需重复放船；到安全岸点再下船。`;
+  return `整船 #${id} 不能用 pickup 收。核对使用权、空座并靠近后可 ${ride}，续航加 to。`
+    + (chest ? '箱船保留，先核对内容。' : `收自己的空船先靠岸站稳、留包位，3格内单独 {"skill":"ride","target":"boat","entityId":${id},"recover":true}，核对入包。`);
+}
+
 type BoatEntity = NonNullable<Bot['entities'][string]>;
 type Point = Pick<Vec3, 'x' | 'y' | 'z'>;
 const PLAYER_HALF_WIDTH = 0.3;
