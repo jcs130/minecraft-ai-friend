@@ -183,11 +183,15 @@ describe('mc_review_view submap integration', () => {
       expect(capture).toHaveBeenCalledTimes(1);
       const firstOpts = capture.mock.calls[0]![0];
       expect(firstOpts.mode).toBe('submap');
+      expect(firstOpts.submap?.fov).toBe(108);
       expect(firstOpts.submap?.eyeHeight).toBe(1.62);
       expect(firstOpts.submap?.hud?.medium).toBe('水面');
+      expect(firstOpts.submap?.hud?.timeLight).toBeTruthy();
       expect(firstOpts.submap?.hud?.clearances?.east).toContain('岸6m');
       expect(firstOpts.submap?.hud?.clearances?.up).toBeTruthy();
       expect(firstOpts.submap?.hud?.clearances?.down).toContain('水深3m');
+      expect(firstOpts.submap?.hud?.sectors?.up).toBeTruthy();
+      expect(firstOpts.submap?.hud?.sectors?.down).toBeTruthy();
 
       // 2) Move only 6 blocks -> keyframe reused, 0 screenshots, 0 blobs
       h.bot.entity.position = new Vec3(6.5, 63, 0.5);
@@ -248,5 +252,59 @@ describe('mc_review_view submap integration', () => {
     const payload = JSON.parse(fetchSpy.mock.calls[0]![1]!.body as string);
     expect(payload.input[0].content).toContain('严禁提及“submap/BEV/俯视图/六向窗/状态栏/青色箭头/虚线/截图/界面”');
     expect(payload.input[1].content[0].text).toContain('不要提图片、窗口或界面标注词');
+  });
+
+  it('builds structured submap overlays (entities, gear, trail, sectors) strictly from visible observations', async () => {
+    const world = new SubmapTestWorld();
+    const h = methodHarness('1.21.11', () => world);
+    const detach = world.attachViewer();
+    try {
+      const reviewTool = world.tools().find(t => t.name === 'mc_review_view')!;
+      const ctx = { role: 'test', log: h.host.log };
+      h.bot.entity.position = new Vec3(0.5, 64, 0.5);
+      for (let x = -12; x <= 12; x++) {
+        for (let z = -12; z <= 12; z++) {
+          h.set(x, 63, z, 'grass_block');
+          h.set(x, 64, z, 'air');
+          h.set(x, 65, z, 'air');
+          h.set(x, 66, z, 'air');
+        }
+      }
+      // Solid stone wall at z = -4 blocking a hidden zombie behind it at z = -7
+      for (let x = -2; x <= 2; x++) {
+        h.set(x, 64, -4, 'stone');
+        h.set(x, 65, -4, 'stone');
+        h.set(x, 66, -4, 'stone');
+      }
+      h.bot.entities[101] = { id: 101, name: 'oak_boat', type: 'object', position: new Vec3(6.5, 64, 0.5), height: 0.6 } as never;
+      h.bot.entities[102] = { id: 102, name: 'zombie', type: 'hostile', position: new Vec3(-6.5, 64, 0.5), height: 1.95 } as never;
+      h.bot.entities[103] = { id: 103, name: 'zombie', type: 'hostile', position: new Vec3(0.5, 64, -7.5), height: 1.95 } as never;
+      h.bot.inventory.items = () => [
+        { name: 'oak_boat', count: 1 },
+        { name: 'iron_pickaxe', count: 1 },
+        { name: 'bread', count: 12 },
+      ] as never;
+      h.bot.inventory.emptySlotCount = () => 18;
+      capture.mockImplementation(async () => mockSubmapCapture([h.bot.entity.position.x, h.bot.entity.position.y, h.bot.entity.position.z]));
+
+      const res = await reviewTool.handler({ mode: 'submap' }, ctx);
+      expect(res.failed, res.text).toBeUndefined();
+      const opts = capture.mock.calls[0]![0];
+      expect(opts.submap?.fov).toBe(108);
+      expect(opts.submap?.hud?.gear).toContain('船×1');
+      expect(opts.submap?.hud?.gear).toContain('铁镐');
+      expect(opts.submap?.hud?.gear).toContain('食12');
+      expect(opts.submap?.hud?.gear).toContain('空18格');
+      const labels = (opts.submap?.hud?.entities ?? []).map((e) => `${e.kind}:${e.label}:${Math.round(e.at[0])},${Math.round(e.at[2])}`);
+      expect(labels).toContain('boat:船:7,1');
+      expect(labels.some((l) => l.startsWith('hostile:') && l.endsWith('-6,1'))).toBe(true);
+      // Hidden zombie behind stone wall at (0.5, 64, -7.5) MUST NOT leak
+      expect(labels.some((l) => l.endsWith('1,-7') || l.endsWith('0,-8'))).toBe(false);
+      expect(opts.submap?.hud?.sectors?.east).toContain('▲船');
+      expect(opts.submap?.hud?.sectors?.west).toContain('◆');
+    } finally {
+      h.close();
+      detach();
+    }
   });
 });

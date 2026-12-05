@@ -27,8 +27,9 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
     if (focus.length > 200) throw new Error('分析关注点最多 200 字。');
     const subject = focus ? `\n关注点 ${focus}` : '';
     const instruction = submap
-      ? '把这张多视角环视合成图（左=北上俯视地形，右=北/东/上与南/西/下六个方向实景与距离读数）转成简洁的 Minecraft 具身第一人称空间感知，供角色内化理解环境。'
-        + '严禁提及“submap/BEV/俯视图/六向窗/状态栏/青色箭头/虚线/截图/界面”等工具或画面术语，只描述真实世界中的地貌、方向、通路、水域、头顶与脚下状况；'
+      ? '把这张多视角环视合成图（左=北上俯视已观测地形与8/16/32m距离圈、路径与实体标注，右=广角北/东/上与南/西/下六个方向实景与坡度/实体读数）转成简洁的 Minecraft 具身第一人称空间感知，供角色内化理解环境。'
+        + '充分利用图中已标注的距离、实体（船/怪物/玩家/地标）、地形坡度、来路轨迹与随身状态，综合提炼最可执行的真实空间判断；'
+        + '严禁提及“submap/BEV/俯视图/六向窗/状态栏/青色箭头/虚线/截图/界面”等工具或画面术语，只描述真实世界中的地貌、方向、通路、水域、附近船只/生物、头顶与脚下状况；'
         + '看不清或被遮挡处标明未知。用中文简答。'
       : view
         ? `评价 Minecraft 实景截图（视角模式：${scene.mode ?? 'first'}\）。`
@@ -44,7 +45,7 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
       const viewPrompt = critique
         ? '请按四维做建筑竣工审评并给出 2–3 条生存可落地的精装(retrofit)改进建议：1) 轮廓与屋顶（是否平顶、有无出檐收边）；2) 材质配色与层次（是否单色墙体，主/辅/点缀搭配）；3) 立面进深与门窗（柱梁凹凸、窗套、入口尺度）；4) 照明、入口与环境融合；以及 1 项画面外未知。'
         : submap
-          ? '用 3 条极短要点汇总当前环视所见：1) 所处环境、头顶与脚下状况；2) 北/东/南/西各方向地貌、陆地/水域/岸边与醒目建筑或地标；3) 最顺畅的可行方向与一处视线盲区。不要提图片、窗口或界面标注词。'
+          ? '用 3 条极短要点汇总当前环视所见：1) 所处环境、天色/介质、头顶与脚下状况；2) 北/东/南/西各方向地貌、陆地/水域/岸边坡度、醒目建筑与可见船只/生物及大概距离；3) 最顺畅的可行方向（避免原地兜圈）与一处视线盲区。不要提图片、窗口或界面标注词。'
           : '给出一到两项可见证据、一项可选的外观或通路改进和一项看不清的内容。';
       content.push({ type: 'input_text', text: viewPrompt + subject },
         { type: 'input_image', image_url: 'data:image/png;base64,' + Buffer.from(png).toString('base64'), detail: 'auto' });

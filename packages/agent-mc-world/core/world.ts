@@ -76,7 +76,16 @@ import { Bridge } from './bridge.ts';
 import { normalizeAgentActivity, AgentActivityHistory } from './viewer-activity.mjs';
 import { publishAgentActivity as publishViewerActivity } from './viewer-agent.mjs';
 import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture, type SubmapOptions } from './visual-capture.ts';
-import { submapMedium, cardinalClearanceText, upClearanceText, downClearanceText } from './submap-observation.ts';
+import {
+  submapMedium,
+  cardinalClearanceText,
+  upClearanceText,
+  downClearanceText,
+  submapTimeLightText,
+  submapGearSummary,
+  submapObservedEntities,
+  submapSectorSummaries,
+} from './submap-observation.ts';
 import { renderSubmapReuseNotice, SubmapKeyframeManager } from './submap-keyframe.ts';
 import { PhotographyService } from './photography.ts';
 import { captureVoxelScene } from './voxel-scene.ts';
@@ -643,6 +652,7 @@ export class MinecraftWorld implements World {
   private consecutiveSameModeObserve = 0;
   private lastObserveMode = '';
   protected readonly submapKeyframes = new SubmapKeyframeManager();
+  private submapTrail: Array<{ dim: string; x: number; z: number }> = [];
   private lastAddressedSelfAt = 0;
   private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
@@ -1012,7 +1022,32 @@ export class MinecraftWorld implements World {
     };
   }
 
+  private recordSubmapTrail(bot: Bot): void {
+    const pos = bot.entity?.position;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+    const dim = worldDimensionOf(bot);
+    const last = this.submapTrail[this.submapTrail.length - 1];
+    if (last && last.dim !== dim) {
+      this.submapTrail = [{ dim, x: pos.x, z: pos.z }];
+      return;
+    }
+    if (!last) {
+      this.submapTrail.push({ dim, x: pos.x, z: pos.z });
+      return;
+    }
+    const dist = Math.hypot(pos.x - last.x, pos.z - last.z);
+    if (dist > 96) {
+      this.submapTrail = [{ dim, x: pos.x, z: pos.z }];
+      return;
+    }
+    if (dist >= 3) {
+      this.submapTrail.push({ dim, x: pos.x, z: pos.z });
+      if (this.submapTrail.length > 14) this.submapTrail.shift();
+    }
+  }
+
   private buildSubmapOptions(bot: Bot): SubmapOptions {
+    this.recordSubmapTrail(bot);
     const pos = bot.entity.position;
     const inWater = bodyInWater(bot) || headInWater(bot);
     const eyeHeight = currentEyeHeight(bot);
@@ -1029,11 +1064,19 @@ export class MinecraftWorld implements World {
       .sort((a, b) => Math.hypot(a.pos[0] - pos.x, a.pos[2] - pos.z) - Math.hypot(b.pos[0] - pos.x, b.pos[2] - pos.z))
       .slice(0, 8)
       .map((m) => ({ at: [m.pos[0], m.pos[1], m.pos[2]] as [number, number, number], anchor: 'block' as const, label: m.name.slice(0, 16) }));
+    const entities = submapObservedEntities(bot, Math.min(32, Math.round(span / 2)), 12);
+    const sectors = submapSectorSummaries(bot, eyeY, inWater, entities);
+    const trail = this.submapTrail
+      .filter((p) => p.dim === dim && Math.hypot(p.x - pos.x, p.z - pos.z) <= span * 0.75)
+      .map((p): [number, number] => [p.x, p.z]);
+    const oxygen = headInWater(bot) && Number.isFinite(bot.oxygenLevel)
+      ? Math.max(0, Math.min(20, Math.round(bot.oxygenLevel)))
+      : null;
     return {
       span,
       grid: 'auto',
       labels: 'auto',
-      fov: 90,
+      fov: 108,
       eyeHeight,
       pitchDeg: 0,
       markers,
@@ -1042,8 +1085,13 @@ export class MinecraftWorld implements World {
         medium: submapMedium(bot),
         health: Number.isFinite(bot.health) ? Math.round(bot.health) : null,
         food: Number.isFinite(bot.food) ? Math.round(bot.food) : null,
+        oxygen,
         yaw: typeof bot.entity.yaw === 'number' && Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : null,
+        timeLight: submapTimeLightText(bot),
+        gear: submapGearSummary(bot),
         goal: goalAt ? { at: goalAt, label: '目标' } : null,
+        trail,
+        entities,
         clearances: {
           north: cardinalClearanceText(bot, 0, -1, eyeY, inWater),
           east: cardinalClearanceText(bot, 1, 0, eyeY, inWater),
@@ -1052,6 +1100,7 @@ export class MinecraftWorld implements World {
           up: upClearanceText(bot, eyeY, inWater),
           down: downClearanceText(bot, Math.floor(pos.y)),
         },
+        sectors,
       },
     };
   }
@@ -4392,7 +4441,19 @@ export class MinecraftWorld implements World {
         signal: ctx.signal,
       });
       this.diag.write({ lane: 'world', event: 'visual-capture', msg: capture.mode,
-        data: { ...capture.timings, capturedAt: capture.capturedAt, width: capture.width, height: capture.height } });
+        data: {
+          ...capture.timings,
+          capturedAt: capture.capturedAt,
+          width: capture.width,
+          height: capture.height,
+          ...(capture.submap ? {
+            seenTopCells: capture.submap.seenTopCells,
+            seenUnderCoverCells: capture.submap.seenUnderCoverCells,
+            seenFrontierCells: capture.submap.seenFrontierCells,
+            memoryCells: capture.submap.memoryCells,
+            effectiveHorizontalFov: capture.submap.effectiveHorizontalFov,
+          } : {}),
+        } });
       if (!current()) {
         return { text: this.toolLog(name, args, '[mc_visual 失败] 拍摄期间游戏连接或维度改变，旧画面已丢弃'), failed: true };
       }
@@ -9187,6 +9248,7 @@ export class MinecraftWorld implements World {
   protected snapshot(opts?: { scanBlocks?: boolean }): WorldSnapshot | null {
     const bot = this.bridge?.bot;
     if (!bot?.entity || nativeBodyBlockedReason(bot)) return null;
+    this.recordSubmapTrail(bot);
     try {
       const snap = snapshotFromBot(bot, {
         invSynced: this.bridge?.invSynced,
