@@ -194,3 +194,92 @@ it('stops at a real boat hull obstacle while keeping the rider aboard and releas
     expect(h.bot._client.listenerCount('vehicle_move')).toBe(before);
   } finally { h.close(); }
 });
+
+it('auto-shifts own-column water target and aims at y+0.88 water surface when floating', async () => {
+  const h = methodHarness('1.21.11');
+  const bot = h.bot as unknown as Bot;
+  bot.physicsEnabled = false;
+  for (let x = -4; x <= 4; x++) {
+    for (let z = -4; z <= 4; z++) {
+      h.set(x, 61, z, 'water');
+      h.set(x, 62, z, 'water');
+      h.set(x, 63, z, 'air');
+    }
+  }
+  bot.entity.position.set(0.5, 61.5, 0.5);
+  bot.entity.yaw = 0; // facing north (-z)
+  let count = 1;
+  bot.inventory.items = (() => count ? [{ name: 'birch_boat', count, type: bot.registry.itemsByName.birch_boat.id }] : []) as never;
+  const aimed: Vec3[] = [];
+  Object.assign(bot, {
+    lookAt: vi.fn(async (p: Vec3) => { aimed.push(p.clone()); }),
+    waitForTicks: vi.fn(async () => {}),
+    setControlState: vi.fn(() => {}),
+  });
+  try {
+    // Pass bot's own column water cell (0, 62, 0) while floating
+    const out = await useBoat(bot, { x: 0, y: 62, z: 0 }, 'birch_boat', '白桦船', async () => {
+      count = 0;
+      const p = aimed.at(-1)!;
+      Object.assign(bot.entities, { 42: { id: 42, name: 'birch_boat', isValid: true, position: new Vec3(p.x, 63, p.z) } });
+    });
+    expect(out).toContain('entityId=42');
+    expect(aimed.length).toBe(1);
+    expect(aimed[0].y).toBeCloseTo(62.88, 2);
+    expect(Math.hypot(aimed[0].x - 0.5, aimed[0].z - 0.5)).toBeGreaterThanOrEqual(1.35);
+
+    // Null cell in open water should also auto-select an open water surface cell ahead
+    aimed.length = 0;
+    count = 1;
+    const outAuto = await useBoat(bot, null, 'birch_boat', '白桦船', async () => {
+      count = 0;
+      const p = aimed.at(-1)!;
+      Object.assign(bot.entities, { 43: { id: 43, name: 'birch_boat', isValid: true, position: new Vec3(p.x, 63, p.z) } });
+    });
+    expect(outAuto).toContain('entityId=43');
+    expect(aimed[0].y).toBeCloseTo(62.88, 2);
+  } finally { h.close(); }
+});
+
+it('bobs up via jump when eyes are submerged before placing boat on water surface and releases jump', async () => {
+  const h = methodHarness('1.21.11');
+  const bot = h.bot as unknown as Bot;
+  bot.physicsEnabled = false;
+  for (let x = -4; x <= 4; x++) {
+    for (let z = -4; z <= 4; z++) {
+      h.set(x, 61, z, 'water');
+      h.set(x, 62, z, 'water');
+      h.set(x, 63, z, 'air');
+    }
+  }
+  bot.entity.position.set(0.5, 60.8, 0.5); // eyeY = 62.42 <= 62.88
+  let count = 1;
+  bot.inventory.items = (() => count ? [{ name: 'birch_boat', count, type: bot.registry.itemsByName.birch_boat.id }] : []) as never;
+  const controls: Array<[string, boolean]> = [];
+  const aimed: Vec3[] = [];
+  let eyeAtAim = 0;
+  Object.assign(bot, {
+    setControlState: vi.fn((k: string, v: boolean) => {
+      controls.push([k, v]);
+      if (k === 'jump' && v) {
+        setTimeout(() => { bot.entity.position.y = 61.6; }, 30);
+      }
+    }),
+    lookAt: vi.fn(async (p: Vec3) => {
+      eyeAtAim = bot.entity.position.y + 1.62;
+      aimed.push(p.clone());
+    }),
+    waitForTicks: vi.fn(async () => {}),
+  });
+  try {
+    const out = await useBoat(bot, { x: 0, y: 62, z: -2 }, 'birch_boat', '白桦船', async () => {
+      count = 0;
+      const p = aimed.at(-1)!;
+      Object.assign(bot.entities, { 44: { id: 44, name: 'birch_boat', isValid: true, position: new Vec3(p.x, 63, p.z) } });
+    });
+    expect(out).toContain('entityId=44');
+    expect(eyeAtAim).toBeGreaterThan(62.88 + 0.15);
+    expect(controls[0]).toEqual(['jump', true]);
+    expect(controls.at(-1)).toEqual(['jump', false]);
+  } finally { h.close(); }
+});
