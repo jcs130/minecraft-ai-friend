@@ -3084,22 +3084,34 @@ export class MinecraftWorld implements World {
             ? { ...baseDigest, delta }
             : baseDigest;
           const compactReadout = compactReadoutForText(readout as unknown as Record<string, unknown> | null);
-          const textBase = {
-            status: dataOut.status,
-            mode: dataOut.mode,
-            detail: dataOut.detail,
-            changed: dataOut.changed,
-            ...(compactReadout ? { readout: compactReadout } : {}),
-            query_anchor: anchor,
-            observed_at: observedAt,
-            ...(data.frame != null ? { frame: data.frame } : {}),
-            ...(unchanged ? { since: previous.observedAt } : {}),
-            summary,
-            ...(footing ? { footing } : {}),
-            ...(!unchanged && next ? { next_safe_read: next } : {}),
-            ...('delta' in dataOut ? { delta: dataOut.delta } : {}),
-            note: dataOut.note,
-          };
+          const textBase = unchanged
+            ? {
+                status: 'unchanged',
+                mode: dataOut.mode,
+                detail: dataOut.detail,
+                changed: false,
+                query_anchor: anchor,
+                since: previous.observedAt,
+                observed_at: observedAt,
+                note: this.consecutiveObserveCount >= 3
+                  ? '与上次读数完全一致；已连续观察多次，请直接 mc_do 行动或 end_turn，勿反复扫描。'
+                  : '与上次读数完全一致，无变化。',
+              }
+            : {
+                status: dataOut.status,
+                mode: dataOut.mode,
+                detail: dataOut.detail,
+                changed: dataOut.changed,
+                ...(compactReadout ? { readout: compactReadout } : {}),
+                query_anchor: anchor,
+                observed_at: observedAt,
+                ...(data.frame != null ? { frame: data.frame } : {}),
+                summary,
+                ...(footing ? { footing } : {}),
+                ...(next ? { next_safe_read: next } : {}),
+                ...('delta' in dataOut ? { delta: dataOut.delta } : {}),
+                note: dataOut.note,
+              };
           const textOut = JSON.stringify(textBase).length <= SPATIAL_TOOL_TEXT_CAP ? textBase : dataOut;
           return reply(dataOut, false, readout, textOut);
         } catch (error) {

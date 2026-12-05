@@ -110,7 +110,14 @@ describe('shared current spatial read feedback',()=>{
       expect(first.text).not.toContain('"revision":');
       expect((first.meta?.observation as { selection?: string })?.selection).toMatch(/^[0-9a-f]{64}$/);
       expect((first.data?.readout as { selection?: string })?.selection).toMatch(/^[0-9a-f]{64}$/);
-      await tool.handler({ mode: 'summary' }, { role: 'main', log: r.host.log });
+      const second = await tool.handler({ mode: 'summary' }, { role: 'main', log: r.host.log });
+      if (typeof second === 'string') throw Error('Expected structured observe result');
+      expect(second.text).toContain('"status":"unchanged"');
+      expect(second.text).not.toContain('"summary":');
+      expect(second.text).not.toContain('"readout":');
+      expect(second.text.length).toBeLessThan(first.text.length);
+      expect(second.data?.summary).toBeDefined();
+      expect((second.meta?.observation as { selection?: string })?.selection).toMatch(/^[0-9a-f]{64}$/);
       const third = await tool.handler({ mode: 'summary' }, { role: 'main', log: r.host.log });
       if (typeof third === 'string') throw Error('Expected structured observe result');
       expect(third.text).toContain('已连续观察多次');
