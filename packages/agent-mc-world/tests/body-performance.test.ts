@@ -26,3 +26,30 @@ it('keeps activity stable across refreshes and isolates native world changes', (
   expect(afterMove.scopeId).not.toBe(first.scopeId);
   expect(afterMove.activityId).not.toBe(first.activityId);
 });
+
+it('reports a detached hull sample for host wake checks without enabling idle presentation', () => {
+  for (const name of ['boat', 'oak_boat', 'spruce_chest_boat', 'bamboo_raft']) {
+    const position = { x: 2, y: 64, z: 3 };
+    const sample = readBodyPerformance({ ...state, riding: true, horizontalVelocity: 0.12,
+      vehicle: { id: 0, name, position } });
+    position.x++;
+    expect(sample).toEqual({ ...readBodyPerformance({ ...state, riding: true }),
+      parkedBoatId: 0, parkedBoatPosition: { x: 2, y: 64, z: 3 } });
+    expect(sample.mode).toBe('busy');
+  }
+});
+
+it('never suggests mounted continuation through a safety hold, pending work, stale mount or unknown position', () => {
+  const vehicle = { id: 13, name: 'oak_boat', position: { x: 2, y: 64, z: 3 } };
+  for (const change of [
+    { needsAttention: true }, { navigating: true }, { waiting: 1 }, { running: { id: 2, skill: 'ride' } },
+    { horizontalVelocity: NaN }, { riding: false }, { vehicle: null },
+    { vehicle: { ...vehicle, isValid: false } }, { vehicle: { ...vehicle, id: -1 } },
+    { vehicle: { ...vehicle, name: 'horse' } }, { vehicle: { ...vehicle, name: 'minecart' } },
+    { vehicle: { ...vehicle, position: { ...vehicle.position, x: Infinity } } },
+  ]) {
+    const sample = readBodyPerformance({ ...state, riding: true, vehicle, ...change });
+    expect(sample).not.toHaveProperty('parkedBoatId');
+    expect(sample).not.toHaveProperty('parkedBoatPosition');
+  }
+});
