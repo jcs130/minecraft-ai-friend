@@ -15,4 +15,8 @@
 .season-figure{margin:28px 0 38px}.aincrad-document .season-figure .season-art{margin:0;border:1px solid #b29a6533}
 .season-figure figcaption{font-size:12px;line-height:1.8;color:#9cb2a7;padding-top:12px}
 .aincrad-document h2[id]{scroll-margin-top:24px}.home-rescue-note a{color:#e1c78d}
-@media(max-width:700px){.season-figure{margin:24px 0 30px}.home-layout .world-hero-scene .world-art-label{padding:12px 14px}.season-update{margin-top:12px}}
+.aincrad-drawer{margin:24px 0;padding:18px 22px;border:1px solid #8a9d8533;border-radius:12px;background:#ffffff04}
+.aincrad-drawer>summary{cursor:pointer;font-size:18px;font-weight:650;color:#e4c58c;line-height:1.5}
+.aincrad-drawer[open]>summary{margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #8a9d8528}
+.aincrad-drawer h3{margin:24px 0 8px;color:#f0d6a6}
+@media(max-width:700px){.season-figure{margin:24px 0 30px}.home-layout .world-hero-scene .world-art-label{padding:12px 14px}.season-update{margin-top:12px}.aincrad-drawer{padding:14px 16px}}

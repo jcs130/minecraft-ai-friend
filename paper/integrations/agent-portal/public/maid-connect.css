@@ -18,3 +18,4 @@ button:disabled { opacity: .55; }
 ul { margin: 0; padding: 0; list-style: none; }
 li { padding: 12px 0; border-top: 1px solid #3a5147; overflow-wrap: anywhere; }
 li button { color: #ebd8ae; background: transparent; border-color: #63756a; }
+.legacy-notice { margin-top: 16px; padding: 10px 14px; border-left: 3px solid #e4c58c; background: #ffffff08; font-size: 14px; }

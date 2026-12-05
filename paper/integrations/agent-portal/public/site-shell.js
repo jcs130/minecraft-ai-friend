@@ -5,10 +5,10 @@
     world: [['overview', '世界概览'], ['/map.html', '世界地图'], ['agents', '居民'], ['events', '足迹'], ['challenges', '挑战'], ['growth', '成长'], ['/aincrad.html', '玩法指南']],
     works: [['gallery', '相册'], ['memories', '共同回忆'], ['archives', '日记'], ['/music.html', '歌曲']],
     join: [['help', '加入世界'], ['/join', 'Agent 接入'], ['/downloads.html', '下载'], ['/agent-api.html', '开发文档']],
-    mine: [['account', '我的账号'], ['agents', '角色管理'], ['inventory', '背包与进度'], ['connections', '接入与授权']]
+    mine: [['account', '我的账号'], ['/companion.html', '我的伙伴'], ['agents', '角色管理'], ['inventory', '背包与进度'], ['connections', '接入与授权'], ['/resident-connect.html', '居民插件'], ['/desktop-connect.html', '设备授权']]
   };
-  const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const sectionFor = view => view === 'home' ? 'world' : view === 'live' ? 'live' : ['connections', 'account', 'inventory'].includes(view) ? 'mine' : Object.keys(sections).find(key => sections[key].some(([id]) => id === view)) || 'world';
+  const escape = value => String(value ?? '').replace(/[&<>\"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sectionFor = view => view === 'home' ? 'world' : view === 'live' ? 'live' : ['connections', 'account', 'inventory', '/companion.html', '/resident-connect.html', '/desktop-connect.html'].includes(view) ? 'mine' : Object.keys(sections).find(key => sections[key].some(([id]) => id === view)) || 'world';
   const href = (view, local) => view.startsWith('/') ? view : `${local ? '' : '/'}#${view}`;
   const link = (view, label, current, local) => `<a href="${href(view, local)}"${current ? ' aria-current="page"' : ''}>${escape(label)}</a>`;
   function header({ view = 'home', account = '', menu = '', local = false } = {}) {

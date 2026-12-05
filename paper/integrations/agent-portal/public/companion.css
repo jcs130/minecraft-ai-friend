@@ -1,7 +1,6 @@
-main { max-width: 57rem; }
+.qd-document main, main { max-width: 57rem; margin: 0 auto; padding: clamp(20px, 4vw, 40px) 20px 60px; }
 a { color: #e4c58c; text-underline-offset: .18em; }
-nav { display: flex; flex-wrap: wrap; gap: .7rem 1.4rem; border-bottom: 1px solid #365149; padding-bottom: 1rem; }
-header { margin-block: 2rem 1.3rem; }
+header { margin-block: 1rem 1.3rem; }
 header > p, .help { color: #9eb8ad; }
 .companion-card { border: 1px solid #365149; border-radius: .9rem; background: #152823; margin-top: 1rem; padding: clamp(1rem, 4vw, 1.65rem); }
 .companion-card h2 { margin-block: 0 .5rem; }

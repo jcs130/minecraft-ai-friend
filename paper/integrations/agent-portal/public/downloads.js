@@ -43,4 +43,10 @@
     document.querySelector('#component-downloads').replaceChildren(...packages.filter(row => row.category === 'component').map(card));
     status.textContent = packages.some(row => row.available) ? '从官网下载固定版本，文件由对象存储直接提供。' : '下载目录已加载；各包的开放状态见下方。';
   }).catch(() => { status.textContent = '暂时无法读取下载目录，请刷新页面或打开接入说明。'; });
+  document.querySelector('[data-copy-address]')?.addEventListener('click', async event => {
+    const address = event.currentTarget.getAttribute('data-copy-address') || '';
+    const out = document.querySelector('#copy-address-status');
+    try { await navigator.clipboard.writeText(address); if (out) out.textContent = '已复制'; }
+    catch { if (out) out.textContent = '请手动复制上方地址'; }
+  });
 })();
