@@ -15,6 +15,14 @@ function directory() { const d = mkdtempSync(join(tmpdir(), 'mc-goals-')); dirs.
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 class World extends MinecraftWorld {
   map = 'map-a';
+  private notices: string[] = [];
+  protected override emit(_type: string, text: string) { this.notices.push(text); }
+  connectionSummary() {
+    this.syncRealm();
+    this.notices = [this.pwsr.statusLine() ?? ''];
+    this.noteWorldSwitch();
+    return this.notices.join('\n');
+  }
   goalsNow() { return this.goalTable().list; }
   protected realmKey() {return JSON.stringify([this.serverRealmKey(),this.map]);}
 }
@@ -128,4 +136,29 @@ it('the real SDK/MCP tool transport restores the goal without connecting Minecra
       expect(w.goalsNow()).toHaveLength(1);
     } finally { await client.close(); await server.close(); await runtime.disconnect(); }
   }
+});
+
+it('reports the restored goal once when the provisional login map resolves on reconnect', async () => {
+  const dir = directory(), first = world(dir);
+  await call(first, { add: { text: 'Continue west', plan } });
+  first.connectionSummary();
+  const next = world(dir);
+  next.map = 'login-placeholder';
+  expect(next.goalsNow()).toHaveLength(1);
+  next.map = 'map-a';
+  const notice = next.connectionSummary();
+  expect(notice.match(/Continue west/g)).toHaveLength(1);
+  expect(notice).not.toMatch(/暂态已清|下桌|世界身份已改变/);
+});
+
+it('warns about coordinates on a real map change without claiming the restored goal was cleared', async () => {
+  const w = world(directory());
+  await call(w, { add: { text: 'Continue west', plan } });
+  w.connectionSummary();
+  w.map = 'map-b';
+  const notice = w.connectionSummary();
+  expect(notice).toContain('世界身份已改变');
+  expect(notice).toContain('重新核实');
+  expect(notice).toContain('Continue west');
+  expect(notice).not.toMatch(/暂态已清|下桌/);
 });

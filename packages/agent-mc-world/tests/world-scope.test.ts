@@ -274,7 +274,7 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
     serverQueries: { reset: vi.fn() }, proximityVoice: {disconnect:vi.fn()}, setBodyInhibited: vi.fn(), attention: { reset: vi.fn() },
     extensionRespawn: vi.fn(), bodyLease: { revive: vi.fn() }, resetBodyOwners: vi.fn(),
     idleContext: { clear: vi.fn() }, setPersonalSpawn: vi.fn(), syncRealm: vi.fn(),
-    noteWorldSwitch: vi.fn(), scheduleRespawnConfirmation: vi.fn(),
+    goals: () => ({ list: [{}] }), noteWorldSwitch: vi.fn(), scheduleRespawnConfirmation: vi.fn(),
     proximity: { clear: vi.fn() }, playerObservations: { clear: vi.fn() }, flocks: { clear: vi.fn() },
     matureAnnounced: { clear: vi.fn() }, emit: vi.fn(), resyncSpectatorForDimension: vi.fn(),
     executor: { cancelForDimensionChange: vi.fn() },
@@ -303,6 +303,7 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
   if (change) {
     enter(b, 'minecraft:world_new', 'respawn');
     world.observeNativeWorldChange(b);
+    expect(world.emit.mock.calls.at(-1)[1]).toContain('本服仍有 1 条目标');
     expect(world.executor.cancelForDimensionChange).toHaveBeenLastCalledWith('minecraft:overworld', 'minecraft:overworld',
       { from: 'minecraft:aincrad', to: 'minecraft:world_new' });
     expect(world.emit).toHaveBeenLastCalledWith('minecraft.event', expect.stringContaining('从「minecraft:aincrad」'), true,

@@ -1268,8 +1268,6 @@ export class MinecraftWorld implements World {
   /** permit 存续时由完成回调统一观察库存，避免 updateSlot 与结算重复扣账。 */
   protected blueprintPlacementHolds = 0;
   protected blueprintPlacementBot: Bot | null = null;
-  /** 已经从旧命名空间「下桌」、还没公告出去的那几句 */
-  protected realmCleared: string[] = [];
   protected lastSpectateAt = 0;
   /** GUI 演出的卡屏兜底:关窗后去抖踢一次脱离→再附身 */
   protected guiKickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -6664,17 +6662,14 @@ export class MinecraftWorld implements World {
 
   /**
    * 把暂态骨架切到当前 realm 的命名空间(旧空间原样留着,不删)。
-   * 「下桌」清单攒在 `realmCleared` 里,由世界切换公告一并说出去 —— 静默地清是
-   * 这套东西最贵的失败方式(她会带着一份已经不在的清单继续干)。
+   * 旧表数量不能证明目标失效。连接公告只报告按服务器、账号和 Agent 恢复后的现状。
    */
   protected syncRealm(): void {
     const key = this.realmKey();
     this.extensionRealm(key);
     this.explored.useRealm(key);
-    // 蓝图表自己按 realm 分施工命名空间(设计跨世界),先切它再切骨架:
-    // 骨架的「下桌」那几句里有一句要问蓝图表旧世界那边还剩什么
     this.blueprints.useRealm(key, normalizeDimension(this.bridge?.bot?.game?.dimension));
-    const cleared = this.pwsr.switchTo(key);
+    this.pwsr.switchTo(key);
     // Goals are server/account intentions, including journeys through portals.
     // Only their runtime mechanical evidence belongs to a particular native map.
     const table = this.goals(), scope = this.goalCheckpointScope(), identity = JSON.stringify(scope);
@@ -6685,10 +6680,9 @@ export class MinecraftWorld implements World {
       try { table.list = this.goalCheckpoints.load(scope); }
       catch (error) { this.host?.log.warn('目标恢复记录读取失败，保留原文件', { err: String(error) }); }
     }
-    // 碰一下新命名空间里的蓝图视图:记录先存在,下一次换世界才说得出这边有什么下桌
+    // 建立当前命名空间的蓝图视图
     this.blueprintView();
     this.syncBlueprintResources();
-    if (cleared.length > 0) this.realmCleared.push(...cleared);
   }
 
   /** 当前世界的目标表;取之前先对一次命名空间(她可能在连上之前就登记过) */
@@ -6706,9 +6700,6 @@ export class MinecraftWorld implements World {
    * 暂态表已在 onSpawn 的 syncRealm 中切换命名空间，此处报告切换结果。
    */
   protected noteWorldSwitch(announce = true): void {
-    const cleared = this.realmCleared;
-    this.realmCleared = [];
-    const clearedText = cleared.length > 0 ? `暂态已清:${cleared.join('、')}随旧世界下桌。` : '';
     const cur = this.realmKey();
     let prev: string | null = null;
     if (this.worldFile) {
@@ -6727,13 +6718,10 @@ export class MinecraftWorld implements World {
       this.emit(
         'minecraft.event',
         `[Minecraft] 世界身份已改变:现在是「${readWorldIdentity(this.bridge?.bot).key ?? '未核实世界'}」。之前记的坐标、路线、据点需要在当前世界重新核实;`
-        + `做法经验照旧有效。${clearedText}`,
+        + `做法经验照旧有效，当前目标以本次连接清单为准。`,
         true,
       );
-      return;
     }
-    // 世界名没变而命名空间换了(弱身份补上了 uuid 一类):清单照样得有人说
-    if (announce && clearedText) this.emit('minecraft.event', `[Minecraft] ${clearedText}`, true);
   }
 
   /** Native world names can change while both worlds use the overworld physics type. */
@@ -6771,8 +6759,10 @@ export class MinecraftWorld implements World {
       this.reflexes?.stop();
       this.reflexes?.start();
       this.noteWorldSwitch(false);
+      const goals = this.goals().list.length;
+      const reminder = goals ? `本服仍有 ${goals} 条目标，按 mc_goal 核对，旧世界位置不作当前进度。` : '';
       this.emit('minecraft.event', worldChanged
-        ? `[Minecraft] 世界已切换：${fromWorld ? `从「${fromWorld}」` : ''}切换到「${toWorld ?? '身份未核实'}」（维度类型 ${dim || '未知'}）。不同世界坐标不通用，旧世界坐标与附近读数不能直接步行前往，需要重新观察或传回原世界。${cancelled ?? ''}`
+        ? `[Minecraft] 世界已切换：${fromWorld ? `从「${fromWorld}」` : ''}切换到「${toWorld ?? '身份未核实'}」（维度类型 ${dim || '未知'}）。不同世界坐标不通用，旧世界坐标与附近读数不能直接步行前往，需要重新观察或传回原世界。${cancelled ?? ''}${reminder}`
         : `[Minecraft] 从${zhDimension(from)}进入了${zhDimension(dim)}。${cancelled ? `${cancelled}。` : ''}`, true,
       { meta: { worldTransition: { from: fromWorld, to: toWorld, dimensionType: dim || null } } });
       this.resyncSpectatorForDimension(dim);
