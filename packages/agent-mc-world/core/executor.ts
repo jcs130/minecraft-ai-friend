@@ -2390,7 +2390,7 @@ export class Executor {
     const t = this.task;
     const bot=this.opts.getBot(),p=bot?.entity?.position,call=t?.steps[t.stepIndex];
     const travel=bot&&!t?.program&&call?.skill==='goto'&&call.at.every(c=>typeof c==='number'&&Number.isFinite(c))
-      ?{destination:[...call.at] as number[],dimension:normalizeDimension(call.dimension??worldDimensionOf(bot))}:null;
+      ?{destination:(call.groundY?[call.at[0],call.at[2]]:[...call.at]) as number[],dimension:normalizeDimension(call.dimension??worldDimensionOf(bot))}:null;
     return {
       running: t
         ? {

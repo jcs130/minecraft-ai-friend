@@ -181,6 +181,7 @@ it('does not end the host turn when a queue is busy or a screenshot is unavailab
     const tool = r.world.tools().find(tool => tool.name === 'mc_queue')!;
     for (let i=0;i<4;i++) {
       const result = await tool.handler({}, { role: 'test', log: r.host.log, round: 1 });
+      if (i > 0) expect(result).toHaveProperty('text', expect.stringContaining('wait'));
       expect(result).not.toHaveProperty('endsTurn', true);
     }
     const visual = await r.world.tools().find(tool => tool.name === 'mc_visual')!.handler({}, { role: 'test', log: r.host.log });

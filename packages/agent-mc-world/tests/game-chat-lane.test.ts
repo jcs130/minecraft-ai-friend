@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SocialRosterBook } from '../core/social-roster.ts';
+import { minecraftCommunicationEvent } from '../src/contracts/communication.ts';
 import {
-  GameChatLane, gameChatAddress, parseGameChatDraft, trustedGameChatSender, type GameChatMessage,
+  GameChatLane, gameChatAddress, parseGameChatDraft, requestsGameIdentity, trustedGameChatSender, type GameChatMessage,
 } from '../core/game-chat-lane.ts';
 
 const val = (id: string, override: Partial<GameChatMessage> = {}): GameChatMessage => ({
@@ -8,12 +10,12 @@ const val = (id: string, override: Partial<GameChatMessage> = {}): GameChatMessa
   text: '可米你好', observedAt: Date.now(), opensConversation: true, ...override,
 });
 
-function setup() {
+function setup(shouldHandoff?: ConstructorParameters<typeof GameChatLane>[0]['shouldHandoff']) {
   const state = { scope: 'overworld-1' };
   const reply = vi.fn(async () => '{"kind":"reply","text":"你好！"}');
   const send = vi.fn<ConstructorParameters<typeof GameChatLane>[0]['send']>(() => true);
   const settled = vi.fn<ConstructorParameters<typeof GameChatLane>[0]['settled']>();
-  const lane = new GameChatLane({ reply, send, settled, current: scope => scope === state.scope });
+  const lane = new GameChatLane({ reply, send, settled, shouldHandoff, current: scope => scope === state.scope });
   return { lane, state, reply, send, settled };
 }
 
@@ -151,4 +153,48 @@ it('cannot turn model output into commands or move a reply onto a different chan
   expect(() => parseGameChatDraft('{"kind":"reply","text":"／home"}')).toThrow();
   expect(() => parseGameChatDraft(JSON.stringify({ kind: 'reply', text: 'hi\n/spawn' }))).toThrow();
   expect(() => parseGameChatDraft('one freeform line')).toThrow();
+});
+
+it('preserves identity questions for the main loop when a speaker has no verified cue', async () => {
+  const known = vi.fn(() => false);
+  const { lane, reply, send, settled } = setup(batch => batch.messages.some(row => requestsGameIdentity(row.text) && !known()));
+  expect(lane.receive(val('identity', { text: '知道我是谁么' }))).toBe(true);
+  await vi.advanceTimersByTimeAsync(700);
+  expect(reply).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(settled).toHaveBeenCalledWith(expect.objectContaining({ messages: [expect.objectContaining({ text: '知道我是谁么' })] }),
+    'handoff', undefined, undefined);
+  known.mockReturnValue(true);
+  expect(lane.receive(val('known-identity', { text: '我说我就是 Alice' }))).toBe(true);
+  await vi.advanceTimersByTimeAsync(700);
+  expect(reply).toHaveBeenCalledOnce();
+  expect(requestsGameIdentity('可米，我名字拼音是扛枪。')).toBe(true);
+  expect(requestsGameIdentity('你是谁呀？')).toBe(false);
+});
+
+it('projects pinned, exact same-realm speaker identity without private notes or scores', () => {
+  const scope = { realm: 'test:one', account: 'bot', agent: 'chat' };
+  const uuid = '41e53157-df02-4c3b-afba-037a8e33fa39';
+  const other = '3f55f218-dc30-4396-8cb2-ab86d6389154';
+  const book = new SocialRosterBook(null);
+  book.setProfile(scope, { account: 'Alice', uuid, aliases: ['正名'], relation: '同伴', notes: '私密笔记' });
+  expect(book.chatIdentity(scope, 'Alice', uuid)).toBeNull();
+  book.setProfile(scope, { account: 'Alice', pinned: true });
+  expect(book.chatIdentity(scope, 'Alice', uuid.replaceAll('-', ''))).toEqual({ aliases: ['正名'], relation: '同伴' });
+  expect(book.chatIdentity(scope, 'Alice', other)).toBeNull();
+  expect(book.chatIdentity({ ...scope, realm: 'test:two' }, 'Alice', uuid)).toBeNull();
+  book.setProfile(scope, { account: 'Mallory', uuid });
+  expect(book.chatIdentity(scope, 'Alice', uuid)).toBeNull();
+});
+
+it('preserves verified contact metadata in the public host communication projection', () => {
+  const meta = { contactIdentityVerified: true, contactRealm: 'test:one', contactAccount: 'Alice',
+    senderUuid: '41e53157-df02-4c3b-afba-037a8e33fa39', observedAt: 100, notes: '私密笔记' };
+  const event = { type: 'minecraft.chat', origin: 'external', source: 'minecraft', ts: new Date(100).toISOString(),
+    senderKey: 'Alice', text: '可米，你好', meta } as const;
+  const projected = minecraftCommunicationEvent(event);
+  const { notes: _private, ...allowed } = meta;
+  expect(projected?.senderKey).toBe('Alice');
+  expect(projected?.meta).toEqual(allowed);
+  expect(minecraftCommunicationEvent({ ...event, meta: { ...meta, direction: 'outgoing' } })).toBeUndefined();
 });

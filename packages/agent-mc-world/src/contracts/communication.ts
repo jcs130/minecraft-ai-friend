@@ -25,6 +25,7 @@ export interface MinecraftCommunicationEvent {
 const incomingFields = [
   'channel', 'uname', 'senderUuid', 'speakerOrigin', 'identityEvidence', 'chatBody', 'source',
   'address', 'replyTo', 'socialNote',
+  'contactIdentityVerified', 'contactRealm', 'contactAccount',
   'chatChannel', 'chatScope', 'chatRoutingSource', 'chatRadius', 'chatPolicyObservedAt',
   'utteranceId', 'transcript', 'observedAt', 'sourceWorld', 'deliveryWorld', 'deliveryWorldKey',
 ] as const;

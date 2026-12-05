@@ -29,6 +29,7 @@ interface LaneOptions {
   send(batch: GameChatBatch, text: string): boolean | string;
   settled(batch: GameChatBatch, outcome: GameChatOutcome, text?: string, voiceRequestId?: string): void;
   current(scope: string): boolean;
+  shouldHandoff?(batch: GameChatBatch): boolean;
   now?: () => number;
   settleMs?: number;
   timeoutMs?: number;
@@ -116,6 +117,11 @@ export function trustedGameChatSender(packetUuid: string | undefined, playerUuid
 /** These utterances carry an action or commitment for the main game loop. */
 export function requestsGameAction(text: string): boolean {
   return /(?:传送我|传过来|跟我(?:去|来|走)|和我(?:一起|组队)|跟我(?:组队|一起)|一起(?:玩|去|打|下副本|探索)|帮我(?:挖|建|找|打|杀|拿|买|卖|做|搬|带|放|采|传送|清理|种|砍|送)|给我(?:点|一|个|些|装备|东西|道具)|(?:要不要|能不能|能否|可以|想和你).{0,8}(?:组队|交易|换物|传送)|\btpa\b|\bteleport (?:to|me)\b|\btrade with me\b|\bfollow me\b|\bjoin (?:me|my party)\b)/iu.test(text);
+}
+
+/** Direct questions about the speaker or a correction to their identity. */
+export function requestsGameIdentity(text: string): boolean {
+  return /(?:我是谁|认得我|认不认识我|认识我[吗么]|还记得我|记不记得我|知道(?:我是谁|我叫什么|我的名字)|我(?:说)?(?:可)?就是.{1,32}|我(?:的)?(?:名字|昵称|账号)(?:的)?(?:拼音)?(?:是|叫).{1,32}|拼音.{0,12}(?:中文|什么意思)|\bwho am i\b|\b(?:do you (?:know|remember) me|what(?:'s| is) my name)\b)/iu.test(text.normalize('NFKC'));
 }
 
 type ChatDraft = { kind: 'reply'; text: string } | { kind: 'ignore' | 'handoff' };
@@ -233,7 +239,7 @@ export class GameChatLane {
     let text: string | undefined;
     let voiceRequestId: string | undefined;
     try {
-      if (fresh.some(row => row.opensConversation && requestsGameAction(row.text))) {
+      if (fresh.some(row => row.opensConversation && requestsGameAction(row.text)) || this.options.shouldHandoff?.(batch)) {
         result = 'handoff';
       } else {
         const draft = parseGameChatDraft(await this.options.reply(batch, signal));

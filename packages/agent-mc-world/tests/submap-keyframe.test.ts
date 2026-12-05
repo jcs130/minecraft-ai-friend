@@ -232,6 +232,43 @@ describe('mc_review_view submap integration', () => {
     }
   });
 
+  it('answers cached reviews inline while preserving in-flight IDs and promised terminal events', async () => {
+    const world = new SubmapTestWorld();
+    const h = methodHarness('1.21.11', () => world);
+    const detach = world.attachViewer();
+    let finish!: (value: string) => void;
+    const review = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    Object.assign(h.host, { reviewMinecraftScene: review });
+    const ctx = { role: 'test', log: h.host.log };
+    const tool = world.tools().find(t => t.name === 'mc_review_view')!;
+    const ask = (force = false) => tool.handler({ mode: 'submap', force_image: force }, ctx);
+    const events = () => h.host.events.filter(e => e.type === 'minecraft.analysis');
+    capture.mockImplementation(async () => mockSubmapCapture([0.5, 64, 0.5]));
+    try {
+      const first = await ask();
+      expect(first.meta?.analysis).toMatchObject({ status: 'accepted' });
+      await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+      expect((await ask()).meta?.analysis).toMatchObject({ jobId: (first.meta?.analysis as { jobId: string }).jobId });
+      finish('reviewed');
+      await vi.waitFor(() => expect(events()).toHaveLength(1));
+      const reused = await ask();
+      expect(reused.meta?.submapReused).toMatchObject({ id: 'submap#1' });
+      expect(reused.meta?.analysis).toBeUndefined();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(events()).toHaveLength(1);
+      expect(capture).toHaveBeenCalledTimes(1);
+      const forced = await ask(true);
+      expect(forced.meta?.analysis).toMatchObject({ status: 'accepted' });
+      await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(2));
+      finish('fresh');
+      await vi.waitFor(() => expect(events()).toHaveLength(2));
+    } finally {
+      finish?.('cleanup');
+      h.close();
+      detach();
+    }
+  });
+
   it('prompts specialist scene-model to describe submap as embodied natural perception without UI/submap jargon', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       status: 'completed',

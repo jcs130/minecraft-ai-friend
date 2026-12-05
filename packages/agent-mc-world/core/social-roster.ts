@@ -315,6 +315,21 @@ export class SocialRosterBook {
     return found ? cloneProfile(found) : null;
   }
 
+  /** Short identity cues for one authenticated speaker. Private notes, scores and other profiles stay out. */
+  chatIdentity(scope: SocialScope, account: string, uuid: string): { aliases: string[]; relation?: string } | null {
+    if (!/^[0-9a-f]{32}$/iu.test(uuid.replaceAll('-', ''))) return null;
+    const profiles = this.storeOf(scope).profiles;
+    const key = normKey(account);
+    const profile = profiles[key];
+    const expected = uuid.replaceAll('-', '').toLowerCase();
+    if (!profile?.pinned || profile.uuid?.replaceAll('-', '').toLowerCase() !== expected
+      || Object.entries(profiles).some(([otherKey, other]) => otherKey !== key && other.uuid?.replaceAll('-', '').toLowerCase() === expected)) return null;
+    const aliases = profile.aliases.slice(0, 3);
+    const relation = cleanText(profile.relation, 48);
+    if (!aliases.length && !relation) return null;
+    return { aliases, ...(relation ? { relation } : {}) };
+  }
+
   setProfile(scope: SocialScope, args: Record<string, unknown>): SocialPlayerProfile {
     const rawAccount = cleanText(args.account ?? args.player, 40);
     if (!rawAccount) throw new Error('[mc_social] 请提供有效的玩家账号 account（或 player）。');

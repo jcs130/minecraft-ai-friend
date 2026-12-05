@@ -67,6 +67,10 @@ export class MinecraftAnalysisJobs {
   constructor(private readonly publish: (receipt: MinecraftAnalysisReceipt) => void,
     private readonly deadlineMs = DEADLINE_MS) {}
 
+  hasActive(kind: MinecraftAnalysisWork['kind']): boolean {
+    return [...this.active.values()].some(item => item.work.kind === kind);
+  }
+
   submit(work: MinecraftAnalysisWork): { receipt: MinecraftAnalysisReceipt; reused: boolean } | { error: string } {
     if (!work.current()) return { error: '现场已变化，请在当前世界重新提交。' };
     const sameLane = [...this.active.values()].find(item => item.work.kind === work.kind);
