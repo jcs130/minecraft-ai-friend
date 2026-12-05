@@ -81,6 +81,7 @@ import { observeViewerBossBars } from './viewer-boss-bars.ts';
 import { observeViewerContainer } from './viewer-container-observation.ts';
 import { viewerBiomeClimate, viewerExplosion, viewerPacketLane, viewerParticle, viewerWorldEvent } from './viewer-presentation.ts';
 import { ViewerAdvancementTracker } from './viewer-advancements.ts';
+import { observeViewerVehicles, viewerMount, viewerVehicleState } from './viewer-vehicle-state.ts';
 import { viewerRenderableMetadata } from './viewer-render-metadata.ts';
 import { ViewerSessionSlots } from './viewer-session-slots.ts';
 import { ViewerCaptureLease } from './viewer-capture-lease.ts';
@@ -373,7 +374,7 @@ export function ownEntity(bot: mineflayer.Bot, remoteTextures = false, localSkin
   const equipment = [slots[hotbarStart + selected], slots[45],
     equipped[2], equipped[3], equipped[4], equipped[5]].map(viewerItem);
   return { id: entity.id, name: 'player', type: 'player', pos: entity.position,
-    width: entity.width, height: entity.height, yaw: entity.yaw, pitch: entity.pitch,
+    width: entity.width, height: entity.height, ...viewerVehicleState(bot, entity), pitch: entity.pitch,
     username: bot.username, uuid, isSelf: true, equipment, skinUrl: null, skinModel: null,
     bodyState: viewerBodyState(bot), sleepState: viewerSleepState(bot),
     ...viewerPlayerSkin(bot, bot.username, uuid, remoteTextures),
@@ -440,7 +441,7 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
   const ownerEntityId = name === 'fishing_bobber' ? fishingBobberOwners?.get(entity.id) : undefined;
   return { id: entity.id, name, type: record.type, pos: entity.position, position: entity.position,
     width: entity.width || dimensions?.width || 0.6, height: entity.height || dimensions?.height || 1.8,
-    yaw: entity.yaw, pitch: entity.pitch, headYaw: record.headYaw,
+    ...viewerVehicleState(bot, entity), pitch: entity.pitch, headYaw: record.headYaw,
     velocity: entity.velocity ? { x: entity.velocity.x, y: entity.velocity.y, z: entity.velocity.z } : undefined,
     username: entity.username, uuid: entity.uuid, age: record.age,
     ...(name === 'player' ? { skinUrl: null, skinModel: null, ...viewerPlayerSkin(bot, entity.username, entity.uuid, remoteTextures) } : {}),
@@ -1259,11 +1260,14 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const lightTimer = setInterval(publishLight, 500);
     const pendingEntities = new Map<string, { entity: ViewerEntity; full: boolean }>();
     const knownEntities = new Set<string>();
+    const riders = new Set<number>();
+    let seatsChanged = false;
     const nearby = (entity: ViewerEntity) => entity !== bot.entity && entity.name !== 'text_display' && entity.position && bot.entity?.position &&
       Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z) <= viewDistance * 16;
     const removeEntity = (entity: ViewerEntity) => {
       const id = String(entity.id);
       pendingEntities.delete(id);
+      if (riders.delete(entity.id)) seatsChanged = true;
       if (knownEntities.delete(id) && socket.connected) socket.emit('entity', { id: entity.id, delete: true });
     };
     // Keep the shared viewer's short-lived projectile policy: real samples are
@@ -1283,10 +1287,12 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       const fullEntity = complete ? viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures) : null;
       if (fullEntity) headTextures.observeValue(fullEntity);
       socket.emit(complete ? 'entity' : 'entityMoved', fullEntity ??
-        { id: entity.id, pos: { x: entity.position.x, y: entity.position.y, z: entity.position.z }, yaw: entity.yaw, pitch: entity.pitch,
+        { id: entity.id, pos: { x: entity.position.x, y: entity.position.y, z: entity.position.z }, ...viewerVehicleState(bot, entity), pitch: entity.pitch,
           headYaw: (entity as unknown as { headYaw?: number }).headYaw,
           ...(transientEntity(entity) && velocity && [velocity.x, velocity.y, velocity.z].every(Number.isFinite)
             ? { velocity: { x: velocity.x, y: velocity.y, z: velocity.z } } : {}) });
+      if (entity.vehicle || entity.passengers?.length) riders.add(entity.id);
+      else riders.delete(entity.id);
       knownEntities.add(id);
     };
     const queueEntity = (entity: ViewerEntity, full = false) => {
@@ -1308,12 +1314,31 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       const entity=player.entity??(player.uuid?Object.values(bot.entities??{}).find(candidate=>candidate.name==='player'&&candidate.uuid===player.uuid):undefined);
       if(entity)queueEntity(entity,true);
     };
+    // set_passengers does not guarantee entityMoved or metadata events. Refresh
+    // both ends, including detached riders, on the next bounded transport tick.
+    const seats = () => { seatsChanged = true; };
+    protocol.on('set_passengers', seats);
+    let lastHull: ViewerEntity | null = null;
+    let lastPose = '';
     const flushEntities = () => {
       if (!entityTransportWritable()) return;
+      const hull = viewerMount(bot);
+      // Local vehicle_move advances the simulated hull without emitting entityMoved.
+      // Sample that pose for connected viewers, including the final paddle stop.
+      const pose = hull ? JSON.stringify([hull.position, viewerVehicleState(bot, hull), bot.entity?.position]) : '';
+      if (seatsChanged || hull !== lastHull || pose !== lastPose) {
+        if (lastHull && lastHull !== hull && bot.entities[lastHull.id] === lastHull) queueEntity(lastHull);
+        if (hull) queueEntity(hull);
+        position();
+        lastHull = hull;
+        lastPose = pose;
+      }
       for (const id of knownEntities) {
         const entity = bot.entities[id];
+        if (seatsChanged && entity && (riders.has(entity.id) || entity.vehicle || entity.passengers?.length)) queueEntity(entity);
         if (!entity || !nearby(entity)) removeEntity(entity ?? { id: Number(id) } as ViewerEntity);
       }
+      seatsChanged = false;
       const rows = [...pendingEntities.values()];
       pendingEntities.clear();
       for (const { entity, full } of rows) sendEntity(entity, full);
@@ -1565,7 +1590,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       clearInterval(scoreboardTimer);
       clearInterval(minimapTimer);
       clearInterval(lightTimer);
-      pendingEntities.clear(); knownEntities.clear();
+      protocol.off('set_passengers', seats);
+      pendingEntities.clear(); knownEntities.clear(); riders.clear();
       if (!overlay) worldView.removeListenersFromBot(bot);
       sessions.delete(stop);
       socket.disconnect(true);
@@ -1687,6 +1713,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   bot.on('respawn', resetSound);
   const detachEnd = onConnectionEnd(bot, resetSound);
   const stopMiningPackets = observeSentPackets(protocol, mining.outgoing);
+  const stopVehicles = observeViewerVehicles(bot);
 
   const stopArmAnimation = observeViewerArmAnimation(protocol, (hand) => {
     if (closed || !bot.entity) return;
@@ -1768,6 +1795,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       stopRangedUse();
       stopAttack();
       stopArmAnimation();
+      stopVehicles();
       stopMiningPackets();
       for (const stop of [...sessions]) stop();
       await Promise.all([new Promise<void>((resolve) => first.close(() => resolve())),
