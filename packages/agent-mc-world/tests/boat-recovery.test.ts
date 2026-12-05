@@ -2,6 +2,7 @@ import { it, expect, vi, afterEach } from 'vitest';
 import { Vec3 } from 'vec3';
 import { recoverBoat } from '../core/boat-recovery.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matchesRideTarget, rideHelp, rideStepOf } from '../core/skills-interact.ts';
+import { parseSteps } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
 afterEach(()=>vi.useRealTimers());
 it.each(['occupied','unknown','far','chest','mounted','airborne'])('does not strike an unsafe recovery target: %s',async mode=>{
@@ -56,4 +57,32 @@ it('reports an ungrounded recovery without inventing a passenger, and rechecks a
  const attack=vi.fn();Object.assign(h.bot,{entities:{9:boat},attack,lookAt:async()=>{h.bot.entity.onGround=false;}});
  let failure='';try{await recoverBoat(h.bot as never,9,{aborted:()=>false} as never);}catch(e){failure=String(e);}
  expect(failure).toContain('自己尚未确认着地');expect(failure).not.toContain('已有乘客');expect(attack).not.toHaveBeenCalled();
+});
+
+it('allows recovering a shoreline boat within AABB reach (e.g. center 3.5 blocks away) and includes boat coords when far', async () => {
+  vi.useFakeTimers();
+  const h = methodHarness('1.21.1'); h.close(); Object.assign(h.bot.world, { raycast: () => null });
+  const nearShoreBoat = { id: 15, name: 'oak_boat', position: new Vec3(4.0, 64, 0.5), isValid: true, height: 0.5625, width: 1.375, passengers: [] };
+  const attack = vi.fn(() => { nearShoreBoat.isValid = false; });
+  Object.assign(h.bot, { entities: { 15: nearShoreBoat }, attack, lookAt: vi.fn(async () => {}) });
+  const ok = recoverBoat(h.bot as never, 15, { aborted: () => false } as never);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await ok).toContain('已从当前实体列表消失');
+  expect(attack).toHaveBeenCalledTimes(1);
+
+  const farBoat = { id: 16, name: 'oak_boat', position: new Vec3(9.0, 64, 0.5), isValid: true, height: 0.5625, width: 1.375, passengers: [] };
+  const farAttack = vi.fn();
+  Object.assign(h.bot, { entities: { 16: farBoat }, attack: farAttack });
+  await expect(recoverBoat(h.bot as never, 16, { aborted: () => false } as never)).rejects.toThrow('(9, 64, 0)');
+  expect(farAttack).not.toHaveBeenCalled();
+});
+
+it('defaults ride.target to boat when recover:true and entityId are passed without target', () => {
+  const res = parseSteps([{ skill: 'ride', entityId: 54817, recover: true }]);
+  expect('steps' in res).toBe(true);
+  if ('steps' in res) {
+    expect(res.steps[0]).toEqual({ skill: 'ride', target: 'boat', entityId: 54817, recover: true });
+  }
+  const bad = parseSteps([{ skill: 'ride', target: 'horse', entityId: 54817, recover: true }]);
+  expect('error' in bad).toBe(true);
 });

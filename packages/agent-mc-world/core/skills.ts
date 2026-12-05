@@ -961,13 +961,14 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     jump = j;
   }
   const off = c.off === true;
-  const target = str(c.target);
+  const rawTarget = str(c.target);
   const entityId = c.entityId;
+  const target = rawTarget ?? (recover && !off && c.target === undefined && Number.isSafeInteger(entityId) && Number(entityId) >= 0 ? 'boat' : null);
   if(entityId!==undefined && (!Number.isSafeInteger(entityId) || Number(entityId)<0 || Number(entityId)>2_147_483_647 || !target || off)) {
     return {error:`${at} ride 的 entityId 须是非负实体ID，并与 target 一起给；不能用于下车`};
   }
   const to = c.to === undefined || c.to === null ? null : anchorOf(c.to, marks);
-  if (recover && (off || to || allowLand || tame || equip !== undefined || jump !== undefined || c.target !== 'boat' || !Number.isSafeInteger(entityId)))
+  if (recover && (off || to || allowLand || tame || equip !== undefined || jump !== undefined || target !== 'boat' || !Number.isSafeInteger(entityId)))
     return { error: `${at} 收船用 ride target:boat,entityId:当前空船编号,recover:true；不能同时上船、驾驶或下船，箱船需先处理内容物` };
   if (c.to !== undefined && c.to !== null && !to) {
     return { error: `${at} ride 的 to 要 [x,y,z](${RELATIVE_HINT})${markMissNote(c.to, marks)}` };
