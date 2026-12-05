@@ -98,7 +98,7 @@ import { nativeInvocation } from './mineflayer-call.ts';
 import { methodCapabilities } from './method-capabilities.ts';
 import { flightState } from './flight.ts';
 import { movementReadout } from './skills-control.ts';
-import { planSwim, lastSwimResult } from './swim-route.ts';
+import { planSwim, lastSwimResult, activeSurfaceSwim } from './swim-route.ts';
 import { attachHearing, hearingReadout } from './perception-hearing.ts';
 import { AttentionReader, perceptionArgs, validDetection, type DetectionEvidence } from './perception-tools.ts';
 import { IdleBehaviorController, IdlePresentationContext, type IdleBehaviorScene } from './idle-behavior.ts';
@@ -1885,7 +1885,7 @@ export class MinecraftWorld implements World {
         ...(mountOptions ? ['mountOptions'] as const : []),
         ...(animalOptions ? ['animalOptions'] as const : []),
       ],
-      options, world, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: liveQueueSample(queue, observedAt) } : {}),
+      options, world, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
       ...(performanceActivity ? { performanceActivity } : {}),
       ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
@@ -4667,6 +4667,23 @@ export class MinecraftWorld implements World {
   }
 
   /** mc_queue:队列现读 + 最近一单的终态 */
+  private sampleQueue(q: Parameters<typeof liveQueueSample>[0], now: number) {
+    const sample=liveQueueSample(q,now), running=sample.running, bot=this.bridge?.bot;
+    // Keep this optional poll hint separate from journey/interrupt ownership.
+    if (running?.skill!=='swim' || !bot?.entity || !this.bridge?.connected || sample.hold
+      || this.bodyInhibitReason || bot.currentWindow || bot.inventory?.selectedItem
+      || this.combat?.active || this.reflexes?.envActive || this.reflexes?.environmentOwnerKind
+      || now<this.escapeHoldUntil || now-Math.max(this.lastDamageNoticeAt,this.lastReflexHurtAt)<12000
+      || !Number.isFinite(bot.health) || bot.health<=Math.max(10,this.resolveFleeHealth())
+      || !Number.isFinite(bot.food) || bot.food<=6 || !Number.isFinite(bot.entity.velocity?.y)
+      || Math.abs(bot.entity.velocity.y)>.4) return sample;
+    const destination=activeSurfaceSwim(bot,running.id,now);
+    if (destination && this.canWander() && !hazardTouch(bot).touching) {
+      running.travel={destination,dimension:worldDimensionOf(bot)};
+    }
+    return sample;
+  }
+
   protected queueReadout(args: Record<string, unknown> = {}): { stamp: string; text: string; progress?: string; data?:Record<string,unknown> } {
     const ex = this.executor;
     if (!ex) return { stamp: 'nomod', text: '[mc_queue 失败] World 未启动' };
@@ -4684,7 +4701,7 @@ export class MinecraftWorld implements World {
     const method = this.methods.current;
     return {
       data:{protocol:'agent-mc/task-queue-read/v1',requestedId:requestedId??null,
-        current:liveQueueSample(q, Date.now()),
+        current:this.sampleQueue(q, Date.now()),
         last:last?{taskId:last.taskId,kind:last.kind,at:last.at,historical:true,
           evidence:compactWorkExecutionEvidence({steps:last.steps}),
           ...(!last.steps?.length?{text:last.text}:{})}:null,goalCompleted:false},
@@ -6383,9 +6400,9 @@ export class MinecraftWorld implements World {
     const admission = !admitted && rejection ? { accepted: false, ...rejection,
       recovery: help && 'text' in help ? [{ tool: 'mc_help', arguments: { skill: recoverySkill }, text: help.text }] : [] } : null;
     return {text:receipt, data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
-      reason: rejection?.rule ?? null, completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
+      reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
-      next_safe_read: recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
+      next_safe_read: rejection?.existingTask ? null : recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
         ?? { tool:'mc_queue', arguments:admittedTaskId === undefined
         ? rejection?.review ? { taskId:rejection.review.latestTaskId, detail:true } : {} : { taskId:admittedTaskId } },
       goal_completed:false }, ...(admission ? { meta: { admission } } : {}), ...(execution ? {execution} : {}),
