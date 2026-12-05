@@ -177,7 +177,7 @@ it('keeps memory-write action warning across observe and rejected mc_do, and res
     expect(rejected.failed).toBe(true);
 
     const w2 = await memTool.handler(mkArgs(2), { role: 'main', log: r.host.log }) as { text: string };
-    expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已写 2 条记忆') });
+    expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已提交 2 次笔记') });
 
     // A 3rd write succeeds with warning, and a 4th write without real body action is hard-throttled
     const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
@@ -202,4 +202,49 @@ it('keeps memory-write action warning across observe and rejected mc_do, and res
   } finally {
     r.close();
   }
+});
+
+it('bounds parallel note submissions, releases invalid reservations, and isolates world and connection changes', async () => {
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: fixtureDir() });
+  const r = methodHarness('1.21.1', () => world);
+  const ctx = { role: 'main', log: r.host.log };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const out = await world.tools().find(t => t.name === name)!.handler(args, ctx);
+    if (typeof out === 'string') throw Error('Expected structured result');
+    return out;
+  };
+  const note = (n: number) => call('mc_memory', { action: 'remember', kind: 'note',
+    summary: 'test', content: String(n), source: { kind: 'agent_note' } });
+  try {
+    expect((await call('mc_memory', { action: 'revise' })).failed).toBe(true);
+    const batch = await Promise.all([1, 2, 3, 4].map(note));
+    expect(batch.slice(0, 3).map(x => JSON.parse(x.text).saved)).toEqual([true, true, true]);
+    expect(JSON.parse(batch[3].text)).toMatchObject({ throttled: true, written: false });
+    Object.assign(Reflect.get(world, 'bridge'), { connectionState: { ready: true, phase: 'play' } });
+    Object.assign(r.bot, { tabComplete: async () => [] });
+    expect((await call('mc_command', { action: 'suggest', command: '/help' })).failed).not.toBe(true);
+    expect((await call('mc_memory', { action: 'search', query: 'test' })).failed).not.toBe(true);
+    expect(JSON.parse((await note(5)).text).throttled).toBe(true);
+    r.bot.game.dimension = 'the_nether';
+    expect(JSON.parse((await note(6)).text).saved).toBe(true);
+    await note(7);
+    await note(8);
+    expect(JSON.parse((await note(9)).text).throttled).toBe(true);
+    Reflect.set(world, 'connectionGeneration', 2);
+    expect(JSON.parse((await note(10)).text).saved).toBe(true);
+  } finally { r.close(); }
+});
+
+it('keeps disconnected notebook edits usable without forcing a game login', async () => {
+  const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: fixtureDir() }));
+  try {
+    Reflect.set(r.world, 'bridge', undefined);
+    const memory = r.world.tools().find(t => t.name === 'mc_memory')!;
+    for (let i = 0; i < 5; i++) {
+      const out = await memory.handler({ action: 'remember', kind: 'note', summary: 'offline', content: String(i),
+        source: { kind: 'agent_note' } }, { role: 'main', log: r.host.log });
+      if (typeof out === 'string') throw Error('Expected structured result');
+      expect(JSON.parse(out.text).saved).toBe(true);
+    }
+  } finally { r.close(); }
 });

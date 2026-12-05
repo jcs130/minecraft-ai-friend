@@ -87,7 +87,7 @@ export function journeyOpportunityText(value:JourneyOpportunity,options:{guidanc
   if(value.reason==='progress')return `[旅途进度 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
     +`原任务#${value.journey.taskId}仍在执行。已观察这段任务约${Math.floor((value.elapsedMs??0)/1000)}秒，`
     +`自上次提示位置净移约${value.netProgressBlocks??0}格，当前位置 [${value.position.map(n=>Math.round(n*10)/10).join(',')}]，采样时约余${value.remainingBlocks}格。未宣称到达。`
-    +(options.guidance===false?'':'【P2 常规推进】大脑保持清醒但无新紧急危险或高价值发现时，勿用 mc_stop 或 queue:"replace" 掐断顺畅旅途；可在不停止移动的情况下核对身体与补给、读取信息、用 avatar_voice 边走边聊或回应交流，然后 end_turn 继续赶路；独立普通 chat 使用默认队列且不带 needs/expect，可即时发送。需要身体短行动才用 afterCheckpoint，保留原任务。');
+    +(options.guidance===false?'':'【P2 常规推进】大脑保持清醒但无新紧急危险或高价值发现时，勿用 mc_stop 或 queue:"replace" 掐断顺畅旅途；可在不停止移动的情况下核对身体与补给、读取信息、使用当前可用的交流工具边走边聊，然后结束本轮继续赶路；独立普通 chat 使用默认队列且不带 needs/expect，可即时发送。需要身体短行动才用 afterCheckpoint，保留原任务。');
   const facts=value.observations.map(c=>`${c.label} (${c.position.map(Math.floor).join(',')})，来源 ${c.source}`).join('；');
   const reading=`[旅途发现 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] ${facts}。这些线索不证明村庄边界、入口可达或探索已完成。`
     +`原任务#${value.journey.taskId}第${value.journey.stepIndex+1}步仍是前往 [${value.journey.destination.join(',')}]，采样时约余${value.remainingBlocks}格。`;

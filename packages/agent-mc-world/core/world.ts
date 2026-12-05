@@ -627,7 +627,18 @@ export class MinecraftWorld implements World {
   private carriedInventoryBody?: WeakRef<Bot>;
   private carriedInventoryEpisode?: string;
   private consecutiveObserveCount = 0;
-  private consecutiveMemoryWrites = 0;
+  // Reserve before async indexing. Late completions belong to the old window,
+  // even if a body action or a connection/world change has reset the budget.
+  private memoryWindow?: { scope: string; attempts: number; pending: number };
+
+  private activeMemoryWindow() {
+    const bot = this.bridge?.bot;
+    if (!bot?.entity) return undefined; // Offline SDK notebooks have no body to advance.
+    const scope = JSON.stringify([this.connectionGeneration, this.realmKey(), worldDimensionOf(bot),
+      this.cfg.auth, this.cfg.username, this.cfg.memoryAgentId ?? this.botName]);
+    if (this.memoryWindow?.scope !== scope) this.memoryWindow = { scope, attempts: 0, pending: 0 };
+    return this.memoryWindow;
+  }
 
   private inventoryReading(snap: WorldSnapshot | null, publish = false) {
     const bot = this.bridge?.bot as (Bot & {deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle}) | null | undefined;
@@ -2746,6 +2757,7 @@ export class MinecraftWorld implements World {
         delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId });
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
+      if (delivery) this.memoryWindow = undefined;
       const audio = delivery?.publicSpeechArtifactId;
       const scope = delivery && this.gameChatScene(bot)?.scope;
       if (delivery && scope) {
@@ -2859,9 +2871,9 @@ export class MinecraftWorld implements World {
     const handlers: Record<string, ToolDef['handler']> = {
       [commands.name]: async (args, ctx) => {
         const res = await commands.handler(args, ctx);
-        if (typeof res === 'string' || !res.failed) {
+        if (args.action === 'run' && typeof res !== 'string' && !res.failed && res.data?.status === 'client_submitted') {
           this.consecutiveObserveCount = 0;
-          this.consecutiveMemoryWrites = 0;
+          this.memoryWindow = undefined;
         }
         return res;
       },
@@ -2873,9 +2885,7 @@ export class MinecraftWorld implements World {
         if ('error' in resolved) return { text: resolved.error, failed: true };
         const chat = playerChatLine(resolved.args);
         if ('error' in chat) return { text: chat.error, failed: true };
-        const outcome = this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes);
-        if (!outcome.failed) this.consecutiveMemoryWrites = 0;
-        return outcome;
+        return this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes);
       },
       mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
@@ -2961,7 +2971,7 @@ export class MinecraftWorld implements World {
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
             if (args.validate !== true) {
               this.consecutiveObserveCount = 0;
-              this.consecutiveMemoryWrites = 0;
+              this.memoryWindow = undefined;
             }
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
               execution: { kind: 'method', id: `${this.executionEpoch}:${run.id}`, phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
@@ -3026,7 +3036,7 @@ export class MinecraftWorld implements World {
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
             if (args.validate !== true) {
               this.consecutiveObserveCount = 0;
-              this.consecutiveMemoryWrites = 0;
+              this.memoryWindow = undefined;
             }
             let waitingCancelled=false;
             try{await this.methods.wait(run.id,Number(args.waitMs??0),ctx.signal);}catch(error){if(ctx.signal?.aborted)waitingCancelled=true;else throw error;}
@@ -3223,21 +3233,24 @@ export class MinecraftWorld implements World {
         }
       },
       mc_memory: async (args, ctx) => {
+        let reserved: ReturnType<MinecraftWorld['activeMemoryWindow']>;
         try {
           ctx.signal?.throwIfAborted();
-          if (['remember', 'revise'].includes(String(args.action)) && this.consecutiveMemoryWrites >= 3) {
+          const window = ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
+          if (window && window.attempts + window.pending >= 3) {
             return {
               text: this.toolLog('mc_memory', args, JSON.stringify({
                 saved: false,
                 written: false,
                 throttled: true,
-                writesSinceAction: this.consecutiveMemoryWrites,
-                reason: '自上次实际行动以来已连续写入 3 条记忆且无新推进，暂缓继续写笔记。请先采取真实行动：沿通路走到最远端查出口、用 mc_escape 脱困、用 mc_command 试 /spawn 或 /home、用 mc_chat 向在线朋友求助，或用 avatar_voice 和直播间聊聊现状。',
+                writesSinceAction: window.attempts, pending: window.pending,
+                reason: '本轮已提交 3 次笔记（含处理中或去重）。先核对未完成步骤并采取可行行动；若参数被拒且未执行，修正后重提。读取仍可用，勿为解除限制而发言或传送。',
               })),
               failed: true,
             };
           }
           const bot = this.bridge?.bot;
+          if (window) { reserved = window; window.pending++; }
           const result = await this.gameMemoryService.execute(args, {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
             scope: { realm: args.action==='scene' ? this.learningRealm(this.realmKey()) : this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
@@ -3255,10 +3268,9 @@ export class MinecraftWorld implements World {
                   inventorySync: snap.inventorySync ?? null }) };
             },
           }, this.cfg.memory, ctx.signal);
-          const writeAction = ['remember', 'revise', 'archive', 'capture'].includes(String(args.action));
-          if (writeAction) this.consecutiveMemoryWrites += 1;
-          const loopHint = writeAction && this.consecutiveMemoryWrites >= 2
-            ? `自上次实际行动以来已写 ${this.consecutiveMemoryWrites} 条记忆；记笔记不推进目标，请查 mc_bag/mc_options 并用 mc_do 行动或脱困，无新证据勿续写。`
+          if (reserved) reserved.attempts++;
+          const loopHint = reserved && reserved.attempts >= 2
+            ? `已提交 ${reserved.attempts} 次笔记（含去重）；记笔记不推进目标，请继续未完成的行动，无新证据勿续写。`
             : undefined;
           return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint)), meta: { gameMemory: result } };
         } catch (error) {
@@ -3267,6 +3279,8 @@ export class MinecraftWorld implements World {
             return {...outcome,text:this.toolLog('mc_memory',args,outcome.text)};
           }
           return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true };
+        } finally {
+          if (reserved) reserved.pending--;
         }
       },
       mc_goal: async (args) => {
@@ -3410,8 +3424,11 @@ export class MinecraftWorld implements World {
       },
       mc_escape: async () => {
         this.consecutiveObserveCount = 0;
-        this.consecutiveMemoryWrites = 0;
-        return this.toolLog('mc_escape', {}, await this.doEscape());
+        const from = this.bridge?.bot?.entity?.position?.clone();
+        const result = await this.doEscape();
+        const to = this.bridge?.bot?.entity?.position;
+        if (from && to && from.floored().distanceTo(to.floored()) > 0) this.memoryWindow = undefined;
+        return this.toolLog('mc_escape', {}, result);
       },
     };
     return [...minecraftToolDecls().map((decl) => ({
@@ -5729,7 +5746,7 @@ export class MinecraftWorld implements World {
     if (admitted && !completedImmediately) {
       this.consecutiveObserveCount = 0;
       if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
-        this.consecutiveMemoryWrites = 0;
+        this.memoryWindow = undefined;
       }
     }
     // 受理回执附当前队列状态，与结局回执和世界快照共用渲染。
@@ -6072,6 +6089,7 @@ export class MinecraftWorld implements World {
         const p=Array.isArray(a)?{x:a[0],y:a[1],z:a[2]}:{x:Math.floor(me.x),y:Math.floor(me.y),z:Math.floor(me.z)};
         this.campStock.register(scope,c.name,p,(c.radius===undefined?24:c.radius) as number);
         this.campScanAfter=0;
+        this.journeyCampCache=null;
       } else if(Object.keys(args).some(k=>!['detail','camp','item','offset'].includes(k)) ||
         (args.camp!==undefined && typeof args.camp!=='string') || (args.item!==undefined && typeof args.item!=='string'))throw Error('营地查询参数为 camp、item 和 offset。');
       const camps=this.campStock.camps(scope);
@@ -7824,13 +7842,29 @@ export class MinecraftWorld implements World {
   protected readonly journeyObserver=new JourneyObserver();
   protected journeyBlocks:{generation:number;dimension:string;cues:JourneyCue[]}|null=null;
   protected journeyScope():string{return `${this.realmKey()}:${this.cfg.auth}:${this.cfg.username}`;}
+  private journeyCampCache:{scope:string;until:number;camps:ReturnType<CampStockBook['camps']>}|null=null;
+  private outsideJourneyCamps(cues:JourneyCue[],now:number):JourneyCue[] {
+    const scope=this.campScope();
+    if(!scope)return cues;
+    // Entity and block observations share one current-world exclusion. Never read SQLite every tick.
+    if(this.journeyCampCache?.scope!==scope||now>=this.journeyCampCache.until){
+      let camps:ReturnType<CampStockBook['camps']>=[];
+      try{camps=this.campStock.camps(scope);}
+      catch(error){this.campObservationError=String(error);}
+      this.journeyCampCache={scope,until:now+12_000,camps};
+    }
+    const {camps}=this.journeyCampCache;
+    return cues.filter(({position:[x,y,z]})=>!camps.some(c=>Math.hypot(x-c.x,y-c.y,z-c.z)<=c.radius+12));
+  }
   protected journeyTick(bot:Bot,cues:JourneyCue[]):void {
     const queue=this.executor?.status(),running=queue?.running,p=bot.entity.position,now=Date.now();
     const movement=typeof bot.blockAt==='function'?movementReadout(bot):null;
     const surfaceWater=movement?.bodyWet===true&&movement.headWet===false&&!movement.vehicleAttached;
-    const cached=this.journeyBlocks?.generation===this.connectionGeneration&&this.journeyBlocks.dimension===normalizeDimension(dimensionOf(bot))?this.journeyBlocks.cues:[];
+    const dimension=worldDimensionOf(bot);
+    const cached=this.journeyBlocks?.generation===this.connectionGeneration&&this.journeyBlocks.dimension===dimension?this.journeyBlocks.cues:[];
+    const candidates=[...cues,...cached];
     const report=this.journeyObserver.observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),atMs:now,
-      dimension:normalizeDimension(dimensionOf(bot)),position:[p.x,p.y,p.z],
+      dimension,position:[p.x,p.y,p.z],
       intent:(this.cfg.journey??MINECRAFT_DEFAULTS.journey).enabled&&running?.travel
         ?{taskId:running.id,stepIndex:running.stepIndex,...running.travel}:null,
       safeToConsider:!queue?.hold&&!this.bodyInhibitReason&&!this.reflexes?.envActive&&!this.combat?.active
@@ -7838,7 +7872,7 @@ export class MinecraftWorld implements World {
         &&((bot.entity.onGround===true&&!bodyInWater(bot))||surfaceWater),
       surfaceWater,
       bodyWater: movement?.bodyWet===true&&!movement.vehicleAttached,
-      cues:[...cues,...cached]});
+      cues:running?.travel&&candidates.length?this.outsideJourneyCamps(candidates,now):[]});
     if(report)this.emit('minecraft.event',`[Minecraft] ${journeyOpportunityText(report)}`,false,{trigger:'debounce',meta:{journey:report}});
   }
   protected proximityTick(bot: any): void {
@@ -8574,17 +8608,14 @@ export class MinecraftWorld implements World {
       }
       this.observeCamp(bot,snap);
       if(snap.blocksScanned){
-        const scope=this.campScope();
-        const camps=scope && this.campStock ? this.campStock.camps(scope) : [];
-        const inOwnCamp=(b:{x:number;y:number;z:number})=>camps.some(c=>Math.hypot(b.x-c.x,b.y-c.y,b.z-c.z)<=c.radius+12);
         const landmarkBlocks=new Set([
           'bell','spawner','trial_spawner','vault','lectern','enchanting_table','nether_portal','end_portal',
           'chest','trapped_chest','barrel','brewing_stand','blast_furnace','smoker','cartography_table',
           'smithing_table','hay_block','composter','lodestone','crying_obsidian','respawn_anchor',
         ]);
-        this.journeyBlocks={generation:this.connectionGeneration,dimension:normalizeDimension(snap.dimension),cues:snap.nearbyBlocks
-          .filter(b=>(/(?:^|_)sign$/.test(b.name)||landmarkBlocks.has(b.name))&&!inOwnCamp(b))
-          .slice(0,8).map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
+        this.journeyBlocks={generation:this.connectionGeneration,dimension:worldDimensionOf(bot),cues:snap.nearbyBlocks
+          .filter(b=>/(?:^|_)sign$/.test(b.name)||landmarkBlocks.has(b.name))
+          .map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
             position:[b.x,b.y,b.z] as [number,number,number],source:'visible-block' as const,observedAtMs:Date.now()}))};
       }
       return snap;
