@@ -94,6 +94,10 @@ export interface IdleBehaviorCandidate {
   category?: 'look' | 'pose' | 'target' | 'move' | 'interface';
 }
 
+function isMovement(c: IdleBehaviorCandidate): boolean {
+  return c.category === 'move' || c.id === 'wander' || c.id === 'stroll' || c.id === 'short_walk';
+}
+
 export interface IdleBehaviorScene {
   /** Changes whenever the connection or the right to perform idle actions changes. */
   generation: string;
@@ -168,12 +172,20 @@ export class IdleBehaviorController {
   get actionId(): string | null { return this.operation?.actionId ?? null; }
   get ready(): boolean { return !this.stopped && !this.operation && this.now() >= this.nextAtMs; }
 
+  movementReady(generation: string): boolean {
+    const delay = Math.max(0, this.options.config().minMovementIdleMs ?? 0);
+    return delay === 0 || (this.sceneGeneration === generation && this.idleSinceMs !== null
+      && this.now() - this.idleSinceMs >= delay);
+  }
+
   /** Execute one host-selected observed action through the same cancellable body lease. */
   startSelected(id: string): boolean {
     const config = this.options.config(), scene = this.ready && config.enabled ? this.host.scene() : null;
     const candidate = scene?.candidates.find(c => c.id === id);
     if (!scene || !candidate) return false;
-    this.sceneGeneration = scene.generation; this.idleSinceMs = this.now();
+    if (this.sceneGeneration !== scene.generation) this.idleSinceMs = this.now();
+    this.sceneGeneration = scene.generation;
+    if (isMovement(candidate) && !this.movementReady(scene.generation)) return false;
     this.start(scene, config, [candidate]); return true;
   }
   get executing(): boolean { return this.operation?.actionId !== undefined; }
@@ -196,9 +208,8 @@ export class IdleBehaviorController {
     const idleMs = now - this.idleSinceMs!;
     if (this.operation || now < this.nextAtMs
       || idleMs < Math.max(0, config.minIdleMs)) return;
-    const eligible = typeof config.minMovementIdleMs === 'number' && idleMs < Math.max(0, config.minMovementIdleMs)
-      ? scene.candidates.filter(candidate => candidate.category !== 'move')
-      : scene.candidates;
+    const eligible = this.movementReady(scene.generation) ? scene.candidates
+      : scene.candidates.filter(candidate => !isMovement(candidate));
     const candidates = this.available(eligible);
     if (!candidates.length) return;
     this.start(scene, config, candidates);
@@ -210,7 +221,7 @@ export class IdleBehaviorController {
     if (this.stopped || !config.enabled || !config.afterArrival || this.operation) return false;
     const scene = this.host.scene();
     if (!scene) return false;
-    const candidates = scene.candidates.filter(candidate => actionIds.includes(candidate.id));
+    const candidates = scene.candidates.filter(candidate => !isMovement(candidate) && actionIds.includes(candidate.id));
     if (candidates.length === 0) return false;
     this.sceneGeneration = scene.generation;
     this.idleSinceMs = this.now();
@@ -230,6 +241,7 @@ export class IdleBehaviorController {
     }).finally(() => {
       if (this.operation !== operation) return;
       this.operation = null;
+      if (operation.candidates.some(c => c.id === operation.actionId && isMovement(c))) this.idleSinceMs = this.now();
       const cfg = this.options.config();
       const min = Math.max(0, cfg.minIntervalMs);
       const max = Math.max(min, cfg.maxIntervalMs);
@@ -275,8 +287,8 @@ export class IdleBehaviorController {
 
   private pick(candidates: readonly IdleBehaviorCandidate[]): string {
     const movement = candidates.some(c=>c.id==='stroll')
-      ? candidates.filter(c=>c.id==='stroll') : candidates.filter(c => c.category === 'move');
-    const other = candidates.filter(c => c.category !== 'move');
+      ? candidates.filter(c=>c.id==='stroll') : candidates.filter(isMovement);
+    const other = candidates.filter(c => !isMovement(c));
     // Select a behavior family first. Adding ten new glance variants should not
     // make authorized local strolling ten times less likely. Intervals and the
     // recent-action filter still leave pauses and prevent constant marching.

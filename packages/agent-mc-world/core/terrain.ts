@@ -1990,7 +1990,9 @@ export function snapshotFromBot(
     if (typeof bot.blockAt !== 'function') return false;
     const half = Number.isFinite(me.width) && me.width > 0 ? Math.min(me.width / 2, 2) : 0.3;
     const eps = 1e-5;
-    const minY = Math.floor(pos.y - maxDrop);
+    // A full block at exactly maxDrop has its origin one cell below that
+    // height. Extended shapes (fences) can also reach up from the lower cell.
+    const minY = Math.floor(pos.y - maxDrop) - 1;
     const maxY = Math.floor(pos.y + eps);
     for (let x = Math.floor(pos.x - half + eps); x <= Math.floor(pos.x + half - eps); x++) {
       for (let z = Math.floor(pos.z - half + eps); z <= Math.floor(pos.z + half - eps); z++) {
@@ -2003,7 +2005,11 @@ export function snapshotFromBot(
             if (topY <= pos.y + eps && pos.y - topY <= maxDrop + eps) {
               const dx = Math.min(pos.x + half, x + shape[3]) - Math.max(pos.x - half, x + shape[0]);
               const dz = Math.min(pos.z + half, z + shape[5]) - Math.max(pos.z - half, z + shape[2]);
-              if (dx > eps && dz > eps) return true;
+              // A sliver of the departing ledge under the trailing edge is
+              // not a landing when horizontal momentum clears it next tick.
+              const nx = pos.x + vel.x, nz = pos.z + vel.z;
+              if (dx > eps && dz > eps && nx + half > x + shape[0] + eps && nx - half < x + shape[3] - eps
+                && nz + half > z + shape[2] + eps && nz - half < z + shape[5] - eps) return true;
             }
           }
         }

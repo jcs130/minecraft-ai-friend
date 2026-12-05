@@ -320,7 +320,7 @@ protected sampleCombatDecision(): CombatDecisionFrame | null {
       && !queue?.hold && this.idleBehavior?.ready && !this.methodOwnsBody() && this.canWander()
       && !battlefield.actors.some(a => a.relation === 'hostile' && a.health.current !== 0
         && a.distance !== null && a.distance <= 32) ? this.idleScene() : null;
-    const walk = idle?.candidates.some(c => c.id === 'wander') ? idle.state.wander as
+    const walk = idle?.candidates.some(c => c.id === 'wander') && this.idleBehavior?.movementReady(idle.generation) ? idle.state.wander as
       { destination: { x: number; y: number; z: number } } | undefined : undefined;
     const stroll: CombatCandidate[] = walk ? [{ id: 'idle_wander', kind: 'idle', action: 'wander',
       destination: [walk.destination.x, walk.destination.y, walk.destination.z],

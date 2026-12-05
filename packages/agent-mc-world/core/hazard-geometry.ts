@@ -5,6 +5,13 @@ export const HAZARD_BODY_REACH = 0.3 + 0.1;
 export const HAZARD_FEET_OFFSET = 0.05;
 export const HAZARD_HEAD_OFFSET = 1.8 - 0.1;
 
+const hazards = new Set(['water', 'lava', 'bubble_column', 'fire', 'soul_fire', 'magma_block',
+  'cactus', 'sweet_berry_bush', 'powder_snow', 'cobweb', 'campfire', 'soul_campfire',
+  'nether_portal', 'end_portal', 'end_gateway', 'tripwire']);
+export function dryIdleSurface(name: string, waterlogged: unknown): boolean {
+  return !hazards.has(name) && !name.endsWith('_pressure_plate') && waterlogged !== true && waterlogged !== 'true';
+}
+
 interface Point { x: number; y: number; z: number }
 interface Bounds { min: Point; max: Point }
 const AXES = ['x', 'y', 'z'] as const;

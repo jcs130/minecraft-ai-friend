@@ -14,6 +14,7 @@ import { openVoxelQuery, voxelPage, visibleVoxelCells, voxelContinuation, type V
 import { spatialReadout, SPATIAL_READOUT_TEXT_RESERVE } from './spatial-readout.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { nativeBodyReadiness } from './body-readiness.ts';
+import { dryIdleSurface } from './hazard-geometry.ts';
 import { bearing } from './terrain.ts';
 
 type Point = [number, number, number];
@@ -284,7 +285,16 @@ const CARDINAL_EXITS: ReadonlyArray<readonly [string, number, number]> = [
   ['west', -1, 0],
 ];
 
-/** Strictly factual walkable cardinal exits derived only from already-observed visibility-checked cells. */
+// Same-level exit candidates, not route guarantees. Never fetch additional or hidden cells.
+function observedDryFloor(m: Material): boolean {
+  if (m.air || m.liquid || !dryIdleSurface(m.name, m.properties?.waterlogged) || !m.collision?.length) return false;
+  // Require a measured top under the cell centre. Reject fences and other shapes
+  // protruding into the 0.6-wide body, even when the owner's cell is below it.
+  return m.collision.every(s => s.length === 6 && s.every(Number.isFinite)
+      && !(s[4] > 1 && s[0] < .8 && s[3] > .2 && s[2] < .8 && s[5] > .2))
+    && m.collision.some(s => s[4] === 1 && s[1] < 1 && s[0] <= .5 && s[3] > .5 && s[2] <= .5 && s[5] > .5);
+}
+
 function observedCardinalExits(feet: Point, sampleMap: Map<string, Sample>): string[] {
   const [fx, fy, fz] = feet;
   const exits: string[] = [];
@@ -295,7 +305,7 @@ function observedCardinalExits(feet: Point, sampleMap: Map<string, Sample>): str
     if (
       f && 'material' in f && f.material.air &&
       h && 'material' in h && h.material.air &&
-      b && 'material' in b && !b.material.air && !b.material.liquid
+      b && 'material' in b && observedDryFloor(b.material)
     ) {
       exits.push(dir);
     }
@@ -452,11 +462,15 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
     let textLimited = false, omitDetail = false;
     for (;;) {
       const page = voxelPage(query!, cap), { bounds } = page;
+      const exitSamples = new Map<string, Sample>();
       const palette: Material[] = [], paletteIds = new Map<string, number>(), cells: number[] = [];
       const counts: number[] = [], landmarks: Array<{ at: Point; palette: number; distance: number }> = [];
       let unknownCells = 0, invisibleCount=0, unloadedCount=0, omittedDetailCount=0;
       for (let y = bounds[1]; y <= bounds[4]; y++) for (let z = bounds[2]; z <= bounds[5]; z++) for (let x = bounds[0]; x <= bounds[3]; x++) {
         const sample: Sample = omitDetail ? { unknown: 'read-budget' } : read([x, y, z]);
+        if (Math.abs(y - feet[1]) <= 1 && Math.abs(x - feet[0]) + Math.abs(z - feet[2]) === 1) {
+          exitSamples.set(`${x},${y},${z}`, sample);
+        }
         if ('unknown' in sample) {
           cells.push(-1); unknownCells++;
           if(sample.unknown==='unloaded')unloadedCount++;
@@ -501,13 +515,14 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
         ...(textLimited ? ['text_budget'] : []), ...(unknownCells ? ['unknown_cells'] : []),
         ...(nearby.length > entityCap ? ['entity_budget'] : []),
       ];
-      const result = voxelReceipt({ ...common, format:'dense' as const, kind: 'voxels' as const, status: partialReasons.length ? 'partial' as const : 'complete' as const,
+      const openExits = observedCardinalExits(feet, exitSamples);
+      const result = voxelReceipt({ ...common, ...(openExits.length ? { openExits } : {}), format:'dense' as const, kind: 'voxels' as const, status: partialReasons.length ? 'partial' as const : 'complete' as const,
         complete: partialReasons.length === 0, coverage: { ...page.coverage, observedCount: cells.length-unknownCells,
           unknownCount: unknownCells, invisibleCount, unloadedCount, omittedDetailCount, readAttemptedCount: attemptedCells.size,
           unreturnedAttemptedCount: Math.max(0,attemptedCells.size-cells.length),
           partialReasons, omittedEntityCount: Math.max(0,nearby.length-entityCap) }, next: page.next,
         bounds, summary, order: 'y,z,x; x fastest', palette, cells, unknownCells, entities: nearby.slice(0,entityCap),
-        geometry: 'collision boxes in local block coordinates; null=unread, []=no collision; liquids remain materials; no support/passability judgement' });
+        geometry: 'collision boxes in local block coordinates; null=unread, []=no collision; liquids remain materials; openExits are observed adjacent level candidates only, not verified routes' });
       if (JSON.stringify(result).length <= (maxTextChars ?? SPATIAL_OBSERVATION_LIMITS.text)-SPATIAL_READOUT_TEXT_RESERVE) return result;
       textLimited = true;
       // Keep closest entities after folding extra entities; shrink the contiguous
