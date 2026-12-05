@@ -10,6 +10,7 @@ import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
+import { loadedDryBankCell } from './water-reflex-route.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
 import { WATER_BLOCKS } from './fluid-blocks.ts';
 import type { Bot } from 'mineflayer';
@@ -2974,19 +2975,33 @@ export async function rideDrive(
         }
         const boatId = (vehicle as VehicleEntity & { id?: number }).id;
         const recoverHint = !isChestBoatEntityName(vname) && boatId !== undefined
-          ? `；不用船后空手收船 {"skill":"ride","target":"boat","entityId":${boatId},"recover":true}`
+          ? `；上岸站稳后，仅回收自己的普通空船，留包位并核对入包  {"skill":"ride","target":"boat","entityId":${boatId},"recover":true}`
           : '';
+        // A destination on foot and a hull waypoint are different. Only assess
+        // the contact cell itself. Never infer a safe dismount or finish the trip.
+        const contact = landBlocked?.cell ?? blocked.find(hit => hit.kind === 'hull' && hit.name !== '(区块没加载)')?.cell;
+        let landing = '';
+        if (isBoatVehicle && currentSurface?.kind === 'water' && contact) {
+          const feet = { ...contact, y: contact.y + 1 };
+          const floor = blockAtCell(bot, contact);
+          const low = feet.y - pos.y <= 1 && feet.y >= pos.y && floor && !boatWaterBlock(floor)
+            && !BOAT_ICE_BLOCKS.has(floor.name) && !['cactus','campfire','soul_campfire','powder_snow'].includes(floor.name)
+            && shapeBoxes(floor).some(box => box.join(',') === '0,0,0,1,1,1') && loadedDryBankCell(bot, feet);
+          landing = low
+            ? '；碰撞格上方 ' + cellText(feet) + ' 有支撑和两格净空，仅是上岸候选。核对下船落点，站稳后步行到原目标'
+            : '；碰撞处未核实可上岸。别反复朝墙或岸上坐标划，沿岸另选开阔水面航点，找低岸和两格净空再下船';
+        }
         if (landBlocked) {
           const alreadyOnLand = currentSurface?.kind === 'land';
           stalledWhy = alreadyOnLand
             ? `船当前已搁浅在陆地(${zhName(landBlocked.blockName)})上，默认不在陆地划行；`
               + `可核对安全落点后直接下船 {"skill":"ride","off":true}${recoverHint}，`
               + '或在平坦陆地确需短距移船时显式传入 {"skill":"ride","to":[x,y,z],"allowLand":true}（船仍不能爬 1 格坡）'
-            : `前方 ${cellText(landBlocked.cell)} 是陆地(${zhName(landBlocked.blockName)})，船默认只在水面和冰面行驶，已在岸边停船；`
-              + `可核对安全落脚点后下船 {"skill":"ride","off":true}${recoverHint}，`
+            : `前方 ${cellText(landBlocked.cell)} 是陆地(${zhName(landBlocked.blockName)})，船默认只在水面和冰面行驶，已在岸边停船`
+              + landing + `；可核对安全落脚点后下船 {"skill":"ride","off":true}${recoverHint}，`
               + '或改选水面/冰面航点；allowLand:true 仅用来短移已经在平地上的船';
         } else if (blocked.length > 0) {
-          stalledWhy = rideObstacleText(blocked, zhV)
+          stalledWhy = rideObstacleText(blocked, zhV) + landing
             + (isBoatVehicle && currentSurface?.kind === 'land'
               ? `；船当前在陆地上无法翻越 1 格方块，建议下船 {"skill":"ride","off":true}${recoverHint}`
               : '');
@@ -3029,7 +3044,7 @@ export async function rideDrive(
     // or explicitly dismount after checking the landing spot.
     throw new SkillBlocked(
       `骑着${zhV}走了 ${ridden} 格停在 ${where},离目标还 ${left} 格:${stalledWhy};当前`
-        + (vehicleOf(bot) === vehicle ? `仍乘坐原载具 entityId=${vehicle.id ?? '未知'}，本次未自动下车；核对现场后改道，或明确使用 {"skill":"ride","off":true}`
+        + (vehicleOf(bot) === vehicle ? `仍乘坐原载具 entityId=${vehicle.id ?? '未知'}，本次未自动下车；核对现场后改道，确认安全再下船 {"skill":"ride","off":true}`
           : vehicleOf(bot) ? '附着了其他载具，请核对身份' : '已脱离载具') + fixNote,
       [], 'server',
     );

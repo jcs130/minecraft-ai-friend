@@ -34,13 +34,16 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
       ...Object.values(bot.entities).filter(e => e?.vehicle === boat)];
     if (passengers.length) reasons.push(`船已有乘客（实体编号 ${[...new Set(passengers.map(e => e.id))].slice(0, 4).join('、')}）`);
     if (reasons.length) throw new SkillBlocked(`回收前提未满足：${reasons.join('；')}。已停止，未攻击；未报告的条件不是失败原因，不推测乘客身份。`);
+    const distance = boat.position.distanceTo(bot.entity.position);
+    if (!Number.isFinite(distance) || distance > 8 || !canSeeEntity(bot, boat))
+      throw new SkillBlocked('未确认近处可见原船 #' + entityId + '，未追船。先从岸边重新观察，勿替换船号或声称已回收。');
+    if (distance > 3)
+      throw new SkillBlocked('可见原船 #' + entityId + '，距离约 ' + distance.toFixed(2) + ' 格，超过回收范围。沿岸找距船不超过 3 格的干燥落脚点，站稳再用原船号回收；没有安全落点就记泊位。未自动追船。');
   };
   for (; hits < 8; hits++) {
     checkAbort(ctx);
     if (bot.entities[entityId] !== boat || !boat.isValid) break;
     requireEmptyGroundedBoat();
-    if (boat.position.distanceTo(bot.entity.position) > 3 || !canSeeEntity(bot, boat))
-      throw new SkillBlocked('点名空船不在3格内可见范围，未追船；在岸边重新观察落点');
     await bot.lookAt(boat.position.offset(0, .3, 0)); checkAbort(ctx);
     // Revalidate after the awaited look; a passenger may have boarded meanwhile.
     if (bot.entities[entityId] !== boat || !boat.isValid) break;

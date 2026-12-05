@@ -33,6 +33,7 @@ describe('boat ride shoreline and surface contract', () => {
       const result = await ride;
       expect(result).toBeInstanceOf(Error);
       expect(result.message).toContain('已在岸边停船');
+      expect(result.message).toContain('仅是上岸候选');
       expect(result.message).toContain('"off":true');
       expect(result.message).toContain('"entityId":821');
       expect(vehicle.position.x + hull.width / 2).toBeLessThanOrEqual(3);
@@ -42,6 +43,27 @@ describe('boat ride shoreline and surface contract', () => {
     } finally {
       h.close();
     }
+  });
+
+  it('keeps the rider aboard at a two-high quay and distinguishes a blocked wall from a landing', async () => {
+    vi.useFakeTimers();
+    const h = methodHarness('1.21.11');
+    const bot = h.bot as unknown as Bot;
+    const boat = mountedBoat(h);
+    try {
+      for (let z = -12; z <= 12; z++) {
+        for (let x = -8; x < 3; x++) h.set(x, 63, z, 'water');
+        for (const y of [63, 64]) h.set(3, y, z, 'cobblestone');
+      }
+      const drive = rideDrive(bot, ctx, {x:5,y:65,z:0}).catch(e => e);
+      await vi.advanceTimersByTimeAsync(5000);
+      const result = await drive;
+      expect(result).toBeInstanceOf(Error);
+      expect(result.message).toContain('碰撞处未核实可上岸');
+      expect(result.message).not.toContain('仅是上岸候选');
+      expect(result.message).toContain('entityId=821');
+      expect(bot.vehicle).toBe(boat);
+    } finally { h.close(); }
   });
 
   it('keeps water detours available when a driver opts into land portage', async () => {
