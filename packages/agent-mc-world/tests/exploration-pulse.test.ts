@@ -117,3 +117,31 @@ it('clusters mixed historical dimension forms and keeps the old lesson ID', () =
   const result = new RsiDistiller(directory).distillOperations(ctx);
   expect(result).toMatchObject({ clusters: 1, created: 0, deduplicated: 1, lessons: [{ id: legacyId, count: 2 }] });
 });
+
+it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-note without altering meta', async () => {
+  const dir = fixtureDir();
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
+  const r = methodHarness('1.21.1', () => world);
+  try {
+    const memTool = world.tools().find(t => t.name === 'mc_memory')!;
+    const args = {
+      action: 'remember',
+      kind: 'lesson',
+      summary: '不要重复记同一条笔记',
+      content: 'x'.repeat(500),
+      tags: ['test'],
+      source: { kind: 'agent_note', speaker: 'tester', reference: 'run:dedup-test' },
+    };
+    const first = await memTool.handler(args, { role: 'main', log: r.host.log }) as { text: string; meta?: { gameMemory?: Record<string, unknown> } };
+    expect(first.text.length).toBeLessThan(240);
+    expect(JSON.parse(first.text)).toMatchObject({ saved: true, written: true, entry: { summary: '不要重复记同一条笔记' } });
+    expect(first.meta?.gameMemory).toMatchObject({ saved: true, goalCompleted: false });
+
+    const second = await memTool.handler(args, { role: 'main', log: r.host.log }) as { text: string; meta?: { gameMemory?: Record<string, unknown> } };
+    expect(second.text.length).toBeLessThan(260);
+    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用') });
+    expect(second.meta?.gameMemory).toMatchObject({ deduplicated: true, written: false, goalCompleted: false });
+  } finally {
+    r.close();
+  }
+});

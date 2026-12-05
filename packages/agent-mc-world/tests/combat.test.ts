@@ -3047,15 +3047,100 @@ describe('Cormy survival: creeper fuse separation and ranged low-HP pressure', (
     expect(shouldPressureRangedInsteadOfFlee(5, 10, [{ name: 'skeleton', flat: 7 }], true, true)).toBe(false);
   });
 
-  it('ignited creeper inside safe range stops melee swings and keeps distance controls', async () => {
-    const enemy = creeperWithFuse(7, 2.2, true);
+  it('ignited creeper inside safe range stops melee swings and actively moves away without freezing', async () => {
+    for (const x of [1.5, 2.2]) {
+      const enemy = creeperWithFuse(7, x, true);
+      const { bot, attacks, controls } = combatRigBot([enemy]);
+      (bot as any).registry = { entitiesByName: { creeper: { metadataKeys: ['swell_dir', 'is_ignited', 'mob_flags'] } } };
+      const { session } = rig(bot);
+      expect(session.onHurtBy(7, 'creeper')).toBe(true);
+      await drive(bot as unknown as EventEmitter, 400);
+      expect(attacks).toEqual([]);
+      // yaw=0 faces -Z (North); creeper is at +X (East) so escaping toward -X (West) presses left
+      expect(controls.left).toBe(true);
+      expect(controls.right).not.toBe(true);
+      session.stop();
+    }
+  });
+
+  it('un-fused creeper at 4.3m closes in to knockback-swing instead of dancing with zero swings', async () => {
+    const enemy = creeperWithFuse(7, 4.8, false); // bot at 0.5 => flat=4.3m
     const { bot, attacks, controls } = combatRigBot([enemy]);
     (bot as any).registry = { entitiesByName: { creeper: { metadataKeys: ['swell_dir', 'is_ignited', 'mob_flags'] } } };
+    // Face +X toward the creeper (yaw = -PI/2)
+    (bot as any).entity.yaw = -Math.PI / 2;
     const { session } = rig(bot);
     expect(session.onHurtBy(7, 'creeper')).toBe(true);
+    await drive(bot as unknown as EventEmitter, 250);
+    expect(controls.forward).toBe(true);
+    expect(controls.sprint).toBe(true);
+    // Simulate closing into reach (2.7m) and verify knockback swing fires without hop-crit freeze
+    enemy.position = new Vec3(3.2, 64, 0.5);
     await drive(bot as unknown as EventEmitter, 900);
+    expect(attacks).toContain(7);
+    expect(controls.jump).not.toBe(true);
+    session.stop();
+  });
+
+  it('swelling creeper during stuck cooldown still triggers immediate evasion in watchTick', async () => {
+    const enemy = creeperWithFuse(7, 2.5, true);
+    const { bot, controls } = combatRigBot([enemy]);
+    (bot as any).registry = { entitiesByName: { creeper: { metadataKeys: ['swell_dir', 'is_ignited', 'mob_flags'] } } };
+    const { session, events } = rig(bot);
+    (session as any).cooldownUntil = Date.now() + 9_000;
+    session.start();
+    await drive(bot as unknown as EventEmitter, 350);
+    expect(session.reactionState().retreating).toBe(true);
+    expect(events.some((e) => e.text.includes('苦力怕要炸了'))).toBe(true);
+    expect(controls.forward || controls.back || controls.left || controls.right).toBe(true);
+    session.stop();
+  });
+
+  it('prefers non-fusing provoked ranged threat over swelling creeper and interrupts stale GoalFollow pathing', async () => {
+    const creeper = creeperWithFuse(7, 5.0, false); // bot at 0.5 => flat=4.5m
+    const skeleton = foe(8, 'skeleton', 8.0); // initially further
+    const { bot, controls } = combatRigBot([creeper, skeleton]);
+    (bot as any).registry = { entitiesByName: { creeper: { metadataKeys: ['swell_dir', 'is_ignited', 'mob_flags'] } } };
+    const setGoal = vi.fn();
+    (bot as any).pathfinder = { setGoal };
+    const { session } = rig(bot);
+    session.onHurtBy(8, 'skeleton', true);
+    // Force GoalFollow pathing onto the creeper
+    (session as any).targetId = 7;
+    (session as any).pathTargetId = 7;
+    (session as any).pathing = true;
+    (session as any).pathUntil = Date.now() + 4_000;
+    // Now move provoked skeleton closer and light the creeper fuse
+    skeleton.position = new Vec3(4.5, 64, 0.5);
+    creeper.metadata = [1, true, 4];
+    await drive(bot as unknown as EventEmitter, 150);
+    // Stale GoalFollow must be dropped immediately on swelling creeper / target switch,
+    // and target selection should switch away from the swelling creeper to the skeleton.
+    expect(setGoal).toHaveBeenCalledWith(null);
+    expect((session as any).pathing).toBe(false);
+    expect((session as any).targetId).toBe(8);
+    // Swelling creeper evasion overrides melee approach
+    expect(controls.forward || controls.back || controls.left || controls.right).toBe(true);
+    session.stop();
+  });
+
+  it('cornered retreat does not turnAndFight an actively swelling creeper', async () => {
+    const creeper = creeperWithFuse(7, 2.2, true);
+    const { bot, attacks } = combatRigBot([creeper]);
+    (bot as any).registry = { entitiesByName: { creeper: { metadataKeys: ['swell_dir', 'is_ignited', 'mob_flags'] } } };
+    const { session } = rig(bot);
+    session.onHurtBy(7, 'creeper');
+    (session as any).state = 'retreating';
+    (session as any).retreatWhy = 'flee';
+    (session as any).retreatFrom = { x: 2.2, z: 0.5 };
+    (session as any).retreatStartedAt = Date.now() - 2_000;
+    (session as any).retreatHits = 3;
+    (session as any).retreatProgressAt = Date.now() - 2_000;
+    (session as any).retreatProgressPos = { x: 0.5, y: 64, z: 0.5 };
+    (session as any).retreatLastHurtAt = Date.now();
+    await drive(bot as unknown as EventEmitter, 300);
+    expect(session.reactionState().retreating).toBe(true);
     expect(attacks).toEqual([]);
-    expect(controls.back === true || session.reactionState().retreating || session.active).toBe(true);
     session.stop();
   });
 
@@ -3087,6 +3172,7 @@ describe('Cormy survival: creeper fuse separation and ranged low-HP pressure', (
     session.onHurtBy(7, 'skeleton');
     (session as any).state = 'retreating';
     (session as any).retreatWhy = 'flee';
+    (session as any).retreatFrom = { x: 2.2, z: 0.5 };
     (session as any).retreatStartedAt = Date.now() - 2_000;
     (session as any).retreatHits = 2;
     (session as any).retreatProgressAt = Date.now() - 2_000;
@@ -3280,11 +3366,15 @@ describe('player retaliation and ambush guards', () => {
       const creeper = foe(12, 'creeper', 4);
       const { bot } = combatRigBot([creeper]);
       const r = rig(bot);
-      (r.session as any).bot = bot;
-      (r.session as any).beginRetreat('creeper-fuse');
+      (bot as any).registry = { entitiesByName: { creeper: { metadataKeys: ['swell_dir', 'is_ignited'] } } };
+      (creeper as any).metadata = [1, false];
+      (r.session as any).cooldownUntil = Date.now() + 9000;
+      (r.session as any).watchTick();
+      expect((r.session as any).retreatWhy).toBe('creeper-fuse');
       expect(r.session.state).toBe('retreating');
       expect(r.session.standDown({ skill: 'attack', target: 'creeper' })).toBeNull();
       // Move creeper out past 8.5m without swelling (still < 16m RETREAT_CLEAR_DIST)
+      (creeper as any).metadata = [-1, false];
       creeper.position.x = 9.5;
       vi.advanceTimersByTime(1000);
       (r.session as any).retreatTick(bot, Date.now());

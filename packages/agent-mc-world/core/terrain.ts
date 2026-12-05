@@ -438,7 +438,7 @@ export function narrateWorldSegments(
     ? `世界 ${worldKey}（${zhDimension(s.dimension)}类型，与 ${normalizeDimension(s.dimension)} 坐标不通用）`
     : `${zhDimension(s.dimension)}${s.world ? `，世界 ${worldKey ?? '身份未核实'}` : ''}`;
   const place =
-    `生物群系：${zhBiome(s.biome)}（地形类型，不是建筑或活动地点名称），${s.footing ? narrateFooting(s.footing, zhName)
+    `生物群系：${zhBiome(s.biome)}，${s.footing ? narrateFooting(s.footing, zhName)
       : s.standingOn ? `脚下是${zhName(s.standingOn)}` : '脚下支撑未知'}，` +
     `${s.vehicle ? '位于格' : '站在格'} (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})${near ? `，${near}` : ''}，` +
     `${dimPlace}。` +

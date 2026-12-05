@@ -4197,7 +4197,7 @@ export class Executor {
       const away = Math.round(Math.hypot(end.x - anchor.x, end.z - anchor.z));
       return `${head},走满时离重生点 ${cellText(anchor)} 约 ${away} 格${near ? `、${near}` : ''}`;
     };
-    return legs.map(one).join(';');
+    return [...new Set(legs.map(one))].join(';');
   }
 
   /** 受理时报告长途 goto 的直线距离和步行估时，不自动拆航点或阻断。 */

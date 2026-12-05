@@ -508,6 +508,7 @@ interface VisualObservationJob {
   timedOut: boolean;
 }
 
+
 /** Compact LLM-facing spatial readout for summary digests while keeping structured data/meta intact. */
 function compactReadoutForText(readout: Record<string, unknown> | null | undefined): Record<string, unknown> | undefined {
   if (!readout) return undefined;
@@ -529,6 +530,38 @@ function compactReadoutForText(readout: Record<string, unknown> | null | undefin
     ...(readout.continuationAvailable ? { continuationAvailable: true } : {}),
     interpretation,
   };
+}
+
+/** Compact LLM-facing receipt for mutating mc_memory actions while keeping meta.gameMemory intact. */
+function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: string): string {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return JSON.stringify(result);
+  const r = result as Record<string, unknown>;
+  if (!['remember', 'revise', 'archive', 'capture'].includes(String(action)) || !('entry' in r)) {
+    return JSON.stringify(result);
+  }
+  const e = r.entry && typeof r.entry === 'object' ? (r.entry as Record<string, unknown>) : null;
+  const entry = {
+    id: e?.id ?? null,
+    revision: e?.revision ?? null,
+    kind: e?.kind ?? null,
+    summary: e?.summary ?? null,
+  };
+  if (r.deduplicated === true) {
+    return JSON.stringify({
+      saved: true,
+      deduplicated: true,
+      written: false,
+      entry,
+      note: '该条记忆已存在，无需重复调用 mc_memory。',
+    });
+  }
+  return JSON.stringify({
+    saved: r.saved !== false,
+    written: r.written ?? (r.saved !== false),
+    loopHint,
+    entry,
+  });
+
 }
 
 export class MinecraftWorld implements World {
@@ -3047,8 +3080,9 @@ export class MinecraftWorld implements World {
             this.observeScope = scope;
           }
           const observedAt = sample.observedAt;
-          const anchor = data.query_anchor ?? bot.entity.position.floored().toArray();
-          const cacheKey = JSON.stringify([anchor, query]);
+          const rawAnchor = data.query_anchor ?? bot.entity.position.floored().toArray();
+          const anchor = Array.isArray(rawAnchor) ? rawAnchor.map(v => typeof v === 'number' ? Math.round(v) : v) : rawAnchor;
+          const cacheKey = JSON.stringify([rawAnchor, query]);
           const previous = this.observeCache.get(cacheKey);
           const unchanged = previous !== undefined && previous.revision === readout?.revision;
           if (readout) {
@@ -3071,13 +3105,14 @@ export class MinecraftWorld implements World {
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
-            readout, query_anchor: anchor, observed_at: observedAt, frame: data.frame,
+            readout, query_anchor: anchor, observed_at: observedAt,
+            ...(data.frame !== undefined && data.frame !== null ? { frame: data.frame } : {}),
             ...(unchanged ? { since: previous.observedAt } : {}),
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: this.consecutiveObserveCount >= 3
-              ? '已连续观察多次，空间读数足够；请直接 mc_do 行动或 end_turn，勿反复扫描。'
+            note: !next && this.consecutiveObserveCount >= 3
+              ? '已连续观察多次，若信息足够请行动或结束本轮。'
               : '仅摘要；明细传 detail:"full"。',
           };
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
@@ -3091,9 +3126,10 @@ export class MinecraftWorld implements World {
                 detail: dataOut.detail,
                 changed: false,
                 query_anchor: anchor,
+                ...(next ? { next_safe_read: next } : {}),
                 since: previous.observedAt,
                 observed_at: observedAt,
-                note: this.consecutiveObserveCount >= 3
+                note: !next && this.consecutiveObserveCount >= 3
                   ? '与上次读数完全一致；已连续观察多次，请直接 mc_do 行动或 end_turn，勿反复扫描。'
                   : '与上次读数完全一致，无变化。',
               }
@@ -3112,7 +3148,8 @@ export class MinecraftWorld implements World {
                 ...('delta' in dataOut ? { delta: dataOut.delta } : {}),
                 note: dataOut.note,
               };
-          const textOut = JSON.stringify(textBase).length <= SPATIAL_TOOL_TEXT_CAP ? textBase : dataOut;
+          const textOut = JSON.stringify(textBase).length <= SPATIAL_TOOL_TEXT_CAP ? textBase
+            : { ...textBase, delta: undefined, summary: undefined, note: '摘要较大，请缩小范围或分页读取。' };
           return reply(dataOut, false, readout, textOut);
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
@@ -3191,10 +3228,8 @@ export class MinecraftWorld implements World {
           const writeAction = ['remember', 'revise', 'archive', 'capture'].includes(String(args.action));
           if (writeAction) this.consecutiveMemoryWrites += 1;
           else this.consecutiveMemoryWrites = 0;
-          const outResult = writeAction && this.consecutiveMemoryWrites >= 2 && result && typeof result === 'object' && !Array.isArray(result)
-            ? { ...(result as Record<string, unknown>), loopHint: '记忆已更新，请直接继续游戏行动或 end_turn，勿反复改写同一笔记。' }
-            : result;
-          return { text: this.toolLog('mc_memory', args, JSON.stringify(outResult)), meta: { gameMemory: result } };
+          const loopHint = this.consecutiveMemoryWrites >= 3 ? '已连续写入记忆，若无新证据请继续行动或结束本轮。' : undefined;
+          return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint)), meta: { gameMemory: result } };
         } catch (error) {
           if(error instanceof TrajectoryScoreError){
             const outcome=error.toolOutcome();
@@ -6747,18 +6782,32 @@ export class MinecraftWorld implements World {
       }
       this.tryArrivalIdle();
     });
-    // 爆炸仅写 diag，不投递成文事件。
+    // 爆炸仅写 diag，不投递成文事件。兼容 1.21.9+ (`center`/`blockCount`) 与旧包体 (`x`/`y`/`z`/`affectedBlockOffsets`)。
     bot._client.on('explosion', (packet: {
-      x: number; y: number; z: number; radius: number; affectedBlockOffsets?: unknown[];
+      x?: number; y?: number; z?: number;
+      center?: { x?: number; y?: number; z?: number };
+      radius?: number;
+      affectedBlockOffsets?: unknown[];
+      blockCount?: number;
     }) => {
+      const ex = packet.center?.x ?? packet.x;
+      const ey = packet.center?.y ?? packet.y;
+      const ez = packet.center?.z ?? packet.z;
+      const hasCoords = typeof ex === 'number' && Number.isFinite(ex)
+        && typeof ey === 'number' && Number.isFinite(ey)
+        && typeof ez === 'number' && Number.isFinite(ez);
+      const radius = typeof packet.radius === 'number' && Number.isFinite(packet.radius) ? packet.radius : null;
       const at = bot.entity?.position;
-      const distance = at ? Math.hypot(at.x - packet.x, at.y - packet.y, at.z - packet.z) : null;
-      const affected = Array.isArray(packet.affectedBlockOffsets) ? packet.affectedBlockOffsets.length : null;
+      const distance = hasCoords && at ? Math.hypot(at.x - ex!, at.y - ey!, at.z - ez!) : null;
+      const affected = typeof packet.blockCount === 'number' && Number.isFinite(packet.blockCount)
+        ? packet.blockCount
+        : Array.isArray(packet.affectedBlockOffsets) ? packet.affectedBlockOffsets.length : null;
+      const coordText = hasCoords ? `${Math.round(ex!)}, ${Math.round(ey!)}, ${Math.round(ez!)}` : '未知';
       this.diag.write({
         lane: 'world', event: 'explosion',
-        msg: `爆炸:(${Math.round(packet.x)}, ${Math.round(packet.y)}, ${Math.round(packet.z)}) 半径 ${packet.radius.toFixed(1)}`
+        msg: `爆炸:(${coordText}) 半径 ${radius === null ? '未知' : radius.toFixed(1)}`
           + `,炸掉 ${affected === null ? '未知' : `${affected} 格`}${distance === null ? '' : `,离我 ${distance.toFixed(1)} 格`}`,
-        data: { x: packet.x, y: packet.y, z: packet.z, radius: packet.radius, affected, distance },
+        data: { x: hasCoords ? ex : null, y: hasCoords ? ey : null, z: hasCoords ? ez : null, radius, affected, distance },
       });
     });
     if (typeof bot.inventory?.on === 'function') {
