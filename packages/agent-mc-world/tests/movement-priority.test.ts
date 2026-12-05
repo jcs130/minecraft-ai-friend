@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
+import { landFlight } from '../core/flight.ts';
 import { IdleBehaviorController, type IdleBehaviorScene } from '../core/idle-behavior.ts';
 import { JourneyObserver, journeyOpportunityText, type JourneySample } from '../core/journey.ts';
 import { snapshotFromBot } from '../core/terrain.ts';
@@ -122,5 +123,20 @@ describe('priority-driven travel and smooth movement guards', () => {
     );
     const cliffSnap = snapshotFromBot(cliffDrop, { scanBlocks: false });
     expect(cliffSnap.motion).toBe('falling');
+  });
+
+  it('notes that land is unnecessary when already grounded and not flying', async () => {
+    const groundedBot: any = {
+      _client: { state: 'play' },
+      entity: { position: new Vec3(0.5, 64, 0.5), onGround: true, width: 0.6, height: 1.8, velocity: new Vec3(0, 0, 0) },
+      entities: {},
+      registry: {},
+      game: { dimension: 'overworld', gameMode: 'survival' },
+      blockAt: (p: Vec3) => p.floored().equals(new Vec3(0, 63, 0)) ? solid : air,
+      setControlState: () => {},
+    };
+    const msg = await landFlight(groundedBot, () => false);
+    expect(msg).toContain('已在安全地面');
+    expect(msg).toContain('无需调用 land');
   });
 });
