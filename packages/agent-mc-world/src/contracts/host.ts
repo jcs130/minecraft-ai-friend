@@ -85,7 +85,7 @@ export interface LLMUsage {
 }
 export interface ModelFacts { model(): string; accepts(mime: string): boolean; contextWindow(): number | undefined }
 export type MinecraftSceneReview =
-  | { kind: 'view'; png: Uint8Array; focus?: string; mode?: 'first' | 'third' | 'overview'; purpose?: 'general' | 'build_critique' }
+  | { kind: 'view'; png: Uint8Array; focus?: string; mode?: 'first' | 'third' | 'overview' | 'submap'; purpose?: 'general' | 'build_critique' }
   | { kind: 'battle'; facts: string; focus?: string };
 export interface BlueprintDesignRequest {
   brief: string;

@@ -75,7 +75,8 @@ import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
 import { normalizeAgentActivity, AgentActivityHistory } from './viewer-activity.mjs';
 import { publishAgentActivity as publishViewerActivity } from './viewer-agent.mjs';
-import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture } from './visual-capture.ts';
+import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture, type SubmapOptions } from './visual-capture.ts';
+import { renderSubmapReuseNotice, SubmapKeyframeManager } from './submap-keyframe.ts';
 import { PhotographyService } from './photography.ts';
 import { captureVoxelScene } from './voxel-scene.ts';
 import { renderVoxelPhoto } from './voxel-photo.ts';
@@ -181,7 +182,7 @@ import {
   type BodyOwnerKind,
 } from './body-lease.ts';
 import {
-  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, isRaining,
+  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isRaining,
   droppedStackOf, narrateWorld, narrateWorldSegments, scanMatureCrops, snapshotFingerprint, snapshotFromBot,
   standCellsAround, worldDelta, DIRECTION_ZH, WATER_BLOCKS,
   type BlockReader, type WorldSnapshot,
@@ -630,10 +631,106 @@ export class MinecraftWorld implements World {
   private consecutiveSameModeObserve = 0;
   private lastObserveMode = '';
   private readonly observeNearCache = new Map<string, { anchor: [number, number, number]; observedAt: string; atMs: number; next: Record<string, unknown> | null }>();
+  protected readonly submapKeyframes = new SubmapKeyframeManager();
   private resetObserveCounters(): void {
     this.consecutiveObserveCount = 0;
     this.consecutiveSameModeObserve = 0;
     this.lastObserveMode = '';
+  }
+
+  private submapScopeState(bot: Bot): { scope: string; generation: string; dimension: string; position: [number, number, number] } {
+    const world = readWorldIdentity(bot);
+    const pos = bot.entity.position;
+    return {
+      scope: `${world.key}:${world.revision}`,
+      generation: String(this.connectionGeneration),
+      dimension: String(bot.game?.dimension ?? 'unknown'),
+      position: [pos.x, pos.y, pos.z],
+    };
+  }
+
+  private submapMedium(bot: Bot): string {
+    const vehicle = (bot.entity as { vehicle?: { name?: string } } | undefined)?.vehicle;
+    if (vehicle?.name && /boat|raft/i.test(vehicle.name)) return '乘船';
+    if (headInWater(bot)) return '水下';
+    if (bodyInWater(bot)) return '水面';
+    return '陆地';
+  }
+
+  private cardinalClearanceText(bot: Bot, dx: number, dz: number, eyeY: number, inWater: boolean): string {
+    const pos = bot.entity.position;
+    const ox = Math.floor(pos.x);
+    const oy = Math.floor(pos.y);
+    const oz = Math.floor(pos.z);
+    const maxRange = 48;
+    const isPassable = (name: string) =>
+      name === 'air' || name === 'cave_air' || name === 'void_air' || WATER_BLOCKS.has(name)
+      || /(?:grass|fern|flower|tulip|orchid|poppy|dandelion|rose|daisy|vine|kelp|seagrass|lily_pad|snow|torch|sapling|sugar_cane|reed|mushroom|carpet)$/i.test(name);
+    let firstShore: number | null = null;
+    for (let d = 1; d <= maxRange; d++) {
+      const bx = ox + dx * d;
+      const bz = oz + dz * d;
+      const eyeBlock = bot.blockAt(new Vec3(bx, eyeY, bz));
+      if (!eyeBlock) return `通${d - 1}m(未载)`;
+      if (!isPassable(eyeBlock.name)) {
+        const label = zhName(eyeBlock.name).replace(/\s+/g, '').slice(0, 4);
+        return `${label || '障'}${d}m`;
+      }
+      if (inWater && firstShore === null) {
+        const feet = bot.blockAt(new Vec3(bx, oy, bz));
+        const below = bot.blockAt(new Vec3(bx, oy - 1, bz));
+        if (feet && below && !WATER_BLOCKS.has(feet.name) && !WATER_BLOCKS.has(below.name)
+          && isPassable(feet.name) && !isPassable(below.name)) {
+          firstShore = d;
+        }
+      }
+    }
+    if (firstShore !== null) return `岸${firstShore}m`;
+    return inWater ? `水域${maxRange}m+` : `开阔${maxRange}m+`;
+  }
+
+  private buildSubmapOptions(bot: Bot): SubmapOptions {
+    const pos = bot.entity.position;
+    const inWater = bodyInWater(bot) || headInWater(bot);
+    const aboveWaterBlock = inWater ? bot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 2.4), Math.floor(pos.z))) : null;
+    const aboveWaterClear = !aboveWaterBlock || aboveWaterBlock.name === 'air' || aboveWaterBlock.name === 'cave_air' || WATER_BLOCKS.has(aboveWaterBlock.name);
+    const eyeHeight = inWater && aboveWaterClear ? 2.4 : 1.62;
+    const eyeY = Math.floor(pos.y + eyeHeight);
+    const dim = normalizeDimension(String(bot.game?.dimension ?? 'overworld'));
+    const span = this.submapKeyframes.policy.span;
+    const travel = this.executor?.status()?.running?.travel;
+    const goalAt = travel && Array.isArray(travel.destination) && (travel.destination.length === 2 || travel.destination.length === 3)
+      ? (travel.destination as [number, number] | [number, number, number])
+      : null;
+    const markers = this.marks().list
+      .filter((m) => normalizeDimension(m.dimension ?? 'overworld') === dim
+        && Math.hypot(m.pos[0] - pos.x, m.pos[2] - pos.z) <= span)
+      .sort((a, b) => Math.hypot(a.pos[0] - pos.x, a.pos[2] - pos.z) - Math.hypot(b.pos[0] - pos.x, b.pos[2] - pos.z))
+      .slice(0, 8)
+      .map((m) => ({ at: [m.pos[0], m.pos[1], m.pos[2]] as [number, number, number], anchor: 'block' as const, label: m.name.slice(0, 16) }));
+    return {
+      span,
+      grid: 'auto',
+      labels: 'auto',
+      fov: 88,
+      eyeHeight,
+      pitchDeg: -8,
+      markers,
+      hud: {
+        biome: biomeAt(bot, pos),
+        medium: this.submapMedium(bot),
+        health: Number.isFinite(bot.health) ? Math.round(bot.health) : null,
+        food: Number.isFinite(bot.food) ? Math.round(bot.food) : null,
+        yaw: typeof bot.entity.yaw === 'number' && Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : null,
+        goal: goalAt ? { at: goalAt, label: '目标' } : null,
+        clearances: {
+          north: this.cardinalClearanceText(bot, 0, -1, eyeY, inWater),
+          east: this.cardinalClearanceText(bot, 1, 0, eyeY, inWater),
+          south: this.cardinalClearanceText(bot, 0, 1, eyeY, inWater),
+          west: this.cardinalClearanceText(bot, -1, 0, eyeY, inWater),
+        },
+      },
+    };
   }
   // Reserve before async indexing. Late completions belong to the old window,
   // even if a body action or a connection/world change has reset the budget.
@@ -3222,6 +3319,7 @@ export class MinecraftWorld implements World {
           }
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
+          const activeSubmap = this.consecutiveObserveCount >= 2 ? this.submapKeyframes.active(this.submapScopeState(bot)) : null;
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
@@ -3231,9 +3329,11 @@ export class MinecraftWorld implements World {
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: !next && this.consecutiveObserveCount >= 3
-              ? '已连续观察多次，若信息足够请行动或结束本轮。'
-              : '仅摘要；明细传 detail:"full"。',
+            note: activeSubmap
+              ? `当前局部静态地图 ${activeSubmap.keyframe.id} 仍有效（距图心 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接对照旧图行动，勿反复扫体素。`
+              : !next && this.consecutiveObserveCount >= 3
+                ? '已连续观察多次；大地形/海岸定向优先用 mc_review_view({mode:"submap"})（1图复用24格），否则请直接行动或结束本轮。'
+                : '仅摘要；明细传 detail:"full"。',
           };
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
             ? { ...baseDigest, delta }
@@ -3663,11 +3763,14 @@ export class MinecraftWorld implements World {
     const mode = args.mode === 'dungeon' ? '3dview' : args.mode === undefined ? 'first' : args.mode;
     const fovError = visualFovError(mode, args.fov);
     if (fovError) return { text: this.toolLog(name, args, `[mc_visual 失败] ${fovError}`), failed: true };
-    if (!['first', 'third', '3dview', 'overview'].includes(mode as string)) {
-      return { text: this.toolLog(name, args, '[mc_visual 失败] mode 只能是 first、third、3dview 或 overview'), failed: true };
+    if (!['first', 'third', '3dview', 'overview', 'submap'].includes(mode as string)) {
+      return { text: this.toolLog(name, args, '[mc_visual 失败] mode 只能是 first、third、3dview、overview 或 submap'), failed: true };
     }
     const overviewError = overviewArgumentError(mode, args.overview, args.include_hud);
     if (overviewError) return { text: this.toolLog(name, args, `[mc_visual 失败] ${overviewError}`), failed: true };
+    if (mode === 'submap' && args.include_hud === true) {
+      return { text: this.toolLog(name, args, '[mc_visual 失败] submap 不支持 include_hud；状态栏与坐标标注始终包含在图中'), failed: true };
+    }
     if (args.include_hud !== undefined && typeof args.include_hud !== 'boolean') {
       return { text: this.toolLog(name, args, '[mc_visual 失败] include_hud 只能是 boolean'), failed: true };
     }
@@ -3950,7 +4053,7 @@ export class MinecraftWorld implements World {
     const name = 'mc_visual';
     const invalid = this.visualArgumentFailure(args);
     if (invalid) return invalid;
-    const mode = (args.mode === 'dungeon' ? '3dview' : args.mode ?? 'first') as 'first' | 'third' | '3dview' | 'overview';
+    const mode = (args.mode === 'dungeon' ? '3dview' : args.mode ?? 'first') as 'first' | 'third' | '3dview' | 'overview' | 'submap';
     const focus = typeof args.focus === 'string' ? args.focus.replace(/\s+/g, ' ').trim().slice(0, sceneReview ? 200 : 160) : '';
     const bot = this.bridge?.bot;
     const viewerUrl = this.bridge?.viewerUrl;
@@ -3960,6 +4063,30 @@ export class MinecraftWorld implements World {
     if (!bot?.entity || !viewerUrl) {
       return { text: this.toolLog(name, args, '[mc_visual 暂不可用] 游戏或网页画面未连接；等画面恢复后再看'),
         failed: true };
+    }
+    if (mode === 'submap') {
+      const submapState = this.submapScopeState(bot);
+      const evalRes = this.submapKeyframes.evaluate({ ...submapState, force: args.force_image === true });
+      if (!evalRes.shouldCapture) {
+        this.resetObserveCounters();
+        return {
+          text: this.toolLog(name, args, renderSubmapReuseNotice(evalRes, {
+            position: submapState.position,
+            medium: this.submapMedium(bot),
+            health: Number.isFinite(bot.health) ? bot.health : null,
+            food: Number.isFinite(bot.food) ? bot.food : null,
+          }, this.submapKeyframes.policy.retriggerHorizontalBlocks)),
+          meta: {
+            submapReused: {
+              id: evalRes.keyframe.id,
+              horizontalDist: evalRes.horizontalDist,
+              verticalDist: evalRes.verticalDist,
+              edgeMarginBlocks: evalRes.edgeMarginBlocks,
+              ageSec: evalRes.ageSec,
+            },
+          },
+        };
+      }
     }
     if (sceneReview && mode === 'third') {
       const inside = eyeInsideOpaqueBlock(bot);
@@ -3974,8 +4101,16 @@ export class MinecraftWorld implements World {
       && this.bridge?.bot === bot && !!bot.entity && this.bridge?.viewerUrl === viewerUrl
       && String(bot.game.dimension ?? 'unknown') === dimension;
     try {
-      const capture = await captureMinecraftView({ viewerUrl, mode, fov: args.fov as number | undefined, overview: args.overview as OverviewOptions | undefined, includeHud: args.include_hud === true,
-        timeoutMs: 25_000, signal: ctx.signal });
+      const capture = await captureMinecraftView({
+        viewerUrl,
+        mode,
+        fov: args.fov as number | undefined,
+        overview: args.overview as OverviewOptions | undefined,
+        ...(mode === 'submap' ? { submap: this.buildSubmapOptions(bot) } : {}),
+        includeHud: args.include_hud === true,
+        timeoutMs: 25_000,
+        signal: ctx.signal,
+      });
       this.diag.write({ lane: 'world', event: 'visual-capture', msg: capture.mode,
         data: { ...capture.timings, capturedAt: capture.capturedAt, width: capture.width, height: capture.height } });
       if (!current()) {
@@ -4004,7 +4139,20 @@ export class MinecraftWorld implements World {
       const oxygen = headWet && Number.isFinite(bot.oxygenLevel)
         ? `；氧气 ${Math.max(0, Math.min(20, bot.oxygenLevel))}/20` : '';
       const coord = (n: number) => String(Math.round(n * 1000) / 1000);
-      const description = capture.overview ? [
+      let submapKeyframeId: string | undefined;
+      if (capture.submap) {
+        const kf = this.submapKeyframes.commit({
+          ...this.submapScopeState(bot),
+          capturedAt: capture.capturedAt,
+          span: capture.submap.span,
+        });
+        submapKeyframeId = kf.id;
+        this.resetObserveCounters();
+      }
+      const description = capture.submap ? [
+        `[局部静态地图 ${submapKeyframeId}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；左=北上(-Z)BEV ${capture.submap.span}m（格${capture.submap.grid}m，青箭头=面朝，黄虚线=目标），右=固定北/东/南/西4向地平视界。`,
+        `当前 XYZ=(${location})，${this.submapMedium(bot)}，群系 ${biomeAt(bot, after)}；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前将自动复用本图（0重拍），直接规划行动即可。${focus ? `关注：${focus}` : ''}`,
+      ].join('\n') : capture.overview ? [
         `[mc_visual overview] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；北=-Z，右=+X。`,
         `范围 X[${coord(capture.overview.bounds.minX)},${coord(capture.overview.bounds.maxX)}] Z[${coord(capture.overview.bounds.minZ)},${coord(capture.overview.bounds.maxZ)}]；网格=${capture.overview.grid}；已渲染区块 ${capture.overview.coverage.meshed}/${capture.overview.coverage.total}。`,
         `本人 XYZ=${capture.overview.player.at.map(coord).join(',')}（${capture.overview.player.inFrame ? '图中 SELF' : '画面外'}）；像素原点在左上。block 标记加0.5落格中心，position/SELF 保留原值；P序号对应输入顺序，高度非测量。${capture.overview.source === 'client-loaded-world' ? '展示已接收区块的完整俯视地表，不等同于本人第一人称视线' : '旧版画面只展示本人视线及历史已见地表'}；斜线区未加载，屋顶等表面遮挡下层；支撑净空用 mc_scout 核对。`,
@@ -8510,6 +8658,11 @@ export class MinecraftWorld implements World {
       : '';
     const feedback = r.taskId !== undefined && (r.kind === 'blocked' || r.kind === 'partial')
       ? this.serverFeedback.forTask(r.taskId) : '';
+    if ((r.kind === 'done' || r.kind === 'partial') && Array.isArray(r.steps)) {
+      const terrainSkills = new Set(['build', 'dig', 'excavate', 'tunnel', 'place', 'clear', 'gather', 'pillar', 'mine']);
+      const edits = r.steps.filter((s) => terrainSkills.has(String((s as { skill?: unknown }).skill ?? ''))).length;
+      if (edits > 0) this.submapKeyframes.recordTerrainEdit(edits);
+    }
     const recovery = r.taskId === undefined ? null : this.taskRecovery.record({
       scope: `${this.executionEpoch}:${this.connectionGeneration}`,
       executionId: `${this.executionEpoch}:${r.taskId}`,

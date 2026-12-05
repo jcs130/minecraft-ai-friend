@@ -1,0 +1,204 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Vec3 } from 'vec3';
+import { parseSceneReview, SCENE_REVIEW_MODES } from '../core/analysis-jobs.ts';
+import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+import { DEFAULT_SUBMAP_POLICY, renderSubmapReuseNotice, SubmapKeyframeManager } from '../core/submap-keyframe.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { MINECRAFT_TOOL_DECLS, MinecraftWorld } from '../core/world.ts';
+import type { MinecraftViewCapture } from '../core/visual-capture.ts';
+import { methodHarness } from './method-harness.ts';
+
+const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
+vi.mock('../core/visual-capture.ts', async original => ({
+  ...await original<typeof import('../core/visual-capture.ts')>(),
+  captureMinecraftView: capture,
+}));
+
+const samplePng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6NQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+function mockSubmapCapture(at: [number, number, number]): MinecraftViewCapture {
+  return {
+    png: samplePng,
+    mode: 'submap',
+    width: 896,
+    height: 504,
+    capturedAt: '2026-12-05T08:00:00.000Z',
+    includesHud: false,
+    submap: {
+      schema: 'mc-submap/v1',
+      capturedAt: '2026-12-05T08:00:00.000Z',
+      dimension: 'overworld',
+      width: 896,
+      height: 504,
+      span: 64,
+      grid: 16,
+      north: '-Z',
+      right: '+X',
+      bounds: { minX: at[0] - 32, maxX: at[0] + 32, minZ: at[2] - 32, maxZ: at[2] + 32 },
+      coverage: { meshed: 16, total: 16 },
+      player: { at, pixel: [233, 269], inFrame: true },
+      facingCardinal: 'north',
+      cardinals: [
+        { id: 'north', label: '北 N (-Z)', viewport: { x: 470, y: 34, width: 211, height: 233 } },
+        { id: 'east', label: '东 E (+X)', viewport: { x: 685, y: 34, width: 211, height: 233 } },
+        { id: 'south', label: '南 S (+Z)', viewport: { x: 470, y: 271, width: 211, height: 233 } },
+        { id: 'west', label: '西 W (-X)', viewport: { x: 685, y: 271, width: 211, height: 233 } },
+      ],
+      source: 'client-loaded-world',
+    },
+  };
+}
+
+class SubmapTestWorld extends MinecraftWorld {
+  constructor() { super({ cfg: structuredClone(MINECRAFT_DEFAULTS) }); }
+  attachViewer() {
+    Object.assign(this.bridge!, {
+      viewerUrl: 'http://127.0.0.1:7793',
+      viewerKind: 'modern',
+      connectionState: { ready: true, phase: 'connected' },
+    });
+    const bot = this.bridge!.bot!;
+    const detach = installWorldIdentity(bot);
+    bot._client.emit('login', { worldState: { name: 'minecraft:overworld' } });
+    return detach;
+  }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  capture.mockReset();
+});
+
+describe('SubmapKeyframeManager', () => {
+  it('reuses active keyframe within drift/vertical/edit/age thresholds and triggers refresh cleanly', () => {
+    const mgr = new SubmapKeyframeManager();
+    const t0 = 1_700_000_000_000;
+    const base = { scope: 'w1:1', generation: '1', dimension: 'overworld', position: [100, 64, -200] as [number, number, number], nowMs: t0 };
+
+    expect(mgr.evaluate(base)).toMatchObject({ shouldCapture: true, reason: 'none' });
+    const kf = mgr.commit(base);
+    expect(kf.id).toBe('submap#1');
+
+    // Within 24m horizontal & 10m vertical -> reuse (0 screenshot)
+    const reuse = mgr.evaluate({ ...base, position: [110, 66, -195], nowMs: t0 + 15_000 });
+    expect(reuse.shouldCapture).toBe(false);
+    if (!reuse.shouldCapture) {
+      expect(reuse.keyframe.id).toBe('submap#1');
+      expect(reuse.dx).toBe(10);
+      expect(reuse.dy).toBe(2);
+      expect(reuse.dz).toBe(5);
+      expect(reuse.ageSec).toBe(15);
+      const notice = renderSubmapReuseNotice(reuse, { position: [110, 66, -195], medium: '陆地', health: 20, food: 18 });
+      expect(notice).toContain('局部静态地图复用 submap#1');
+      expect(notice).toContain('force_image:true');
+    }
+
+    // Horizontal drift >= 24 blocks -> refresh
+    expect(mgr.evaluate({ ...base, position: [124, 64, -200], nowMs: t0 + 20_000 }))
+      .toMatchObject({ shouldCapture: true, reason: 'horizontal-drift' });
+
+    // Vertical shift >= 10 blocks -> refresh
+    expect(mgr.evaluate({ ...base, position: [102, 54, -200], nowMs: t0 + 20_000 }))
+      .toMatchObject({ shouldCapture: true, reason: 'vertical-shift' });
+
+    // Dimension / scope change -> refresh
+    expect(mgr.evaluate({ ...base, dimension: 'the_nether', nowMs: t0 + 20_000 }))
+      .toMatchObject({ shouldCapture: true, reason: 'scope-changed' });
+
+    // Expired >= 5 minutes -> refresh
+    expect(mgr.evaluate({ ...base, nowMs: t0 + DEFAULT_SUBMAP_POLICY.maxAgeMs }))
+      .toMatchObject({ shouldCapture: true, reason: 'expired' });
+
+    // Explicit force -> refresh
+    expect(mgr.evaluate({ ...base, force: true, nowMs: t0 + 5_000 }))
+      .toMatchObject({ shouldCapture: true, reason: 'forced' });
+
+    // Cumulative terrain edits >= 6 -> refresh
+    mgr.recordTerrainEdit(5);
+    expect(mgr.evaluate({ ...base, nowMs: t0 + 5_000 }).shouldCapture).toBe(false);
+    mgr.recordTerrainEdit(1);
+    expect(mgr.evaluate({ ...base, nowMs: t0 + 5_000 }))
+      .toMatchObject({ shouldCapture: true, reason: 'terrain-edited', terrainEditDelta: 6 });
+  });
+});
+
+describe('mc_review_view submap integration', () => {
+  it('exposes submap mode while keeping mc_review_view parameter schema compact (< 275 chars)', () => {
+    expect(SCENE_REVIEW_MODES).toContain('submap');
+    expect(parseSceneReview({ mode: 'submap', focus: '找最近的海岸' })).toEqual({
+      mode: 'submap',
+      purpose: undefined,
+      focus: '找最近的海岸',
+      force_image: undefined,
+    });
+    const decl = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_review_view')!;
+    expect(JSON.stringify(decl.parameters).length).toBeLessThan(275);
+  });
+
+  it('captures once, reuses within 24 blocks with 0 screenshots, and refreshes on force or drift', async () => {
+    const world = new SubmapTestWorld();
+    const h = methodHarness('1.21.11', () => world);
+    const detach = world.attachViewer();
+    try {
+      const reviewTool = world.tools().find(t => t.name === 'mc_review_view')!;
+      const ctx = { role: 'test', log: h.host.log };
+
+      // Put bot in water with dry shore 6 blocks to the East (+X)
+      h.bot.entity.position = new Vec3(0.5, 63, 0.5);
+      h.bot.entity.yaw = -Math.PI / 2; // facing East (+X)
+      for (let x = -2; x <= 5; x++) {
+        h.set(x, 62, 0, 'water');
+        h.set(x, 63, 0, 'water');
+      }
+      h.set(6, 62, 0, 'sand');
+      h.set(6, 63, 0, 'air');
+      h.set(6, 64, 0, 'air');
+      h.set(6, 65, 0, 'air');
+
+      capture.mockImplementation(async () => {
+        const p = h.bot.entity.position;
+        return mockSubmapCapture([p.x, p.y, p.z]);
+      });
+
+      // 1) First call captures submap#1 with water medium, lifted eyeHeight, and East shore badge
+      const first = await reviewTool.handler({ mode: 'submap', focus: '确认登岸方向' }, ctx);
+      expect(first.failed).toBeUndefined();
+      expect(first.blobs).toHaveLength(1);
+      expect(first.text).toContain('局部静态地图 submap#1');
+      expect(first.text).toContain('关注：确认登岸方向');
+      expect(capture).toHaveBeenCalledTimes(1);
+      const firstOpts = capture.mock.calls[0]![0];
+      expect(firstOpts.mode).toBe('submap');
+      expect(firstOpts.submap?.eyeHeight).toBe(2.4);
+      expect(firstOpts.submap?.hud?.medium).toBe('水面');
+      expect(firstOpts.submap?.hud?.clearances?.east).toContain('岸6m');
+
+      // 2) Move only 6 blocks -> keyframe reused, 0 screenshots, 0 blobs
+      h.bot.entity.position = new Vec3(6.5, 63, 0.5);
+      const second = await reviewTool.handler({ mode: 'submap' }, ctx);
+      expect(second.failed).toBeUndefined();
+      expect(second.blobs).toBeUndefined();
+      expect(second.text).toContain('局部静态地图复用 submap#1');
+      expect(capture).toHaveBeenCalledTimes(1);
+
+      // 3) force_image: true -> forces fresh capture submap#2
+      const third = await reviewTool.handler({ mode: 'submap', force_image: true }, ctx);
+      expect(third.blobs).toHaveLength(1);
+      expect(third.text).toContain('局部静态地图 submap#2');
+      expect(capture).toHaveBeenCalledTimes(2);
+
+      // 4) Drift 30 blocks away -> auto-refreshes submap#3
+      h.bot.entity.position = new Vec3(36.5, 63, 0.5);
+      const fourth = await reviewTool.handler({ mode: 'submap' }, ctx);
+      expect(fourth.blobs).toHaveLength(1);
+      expect(fourth.text).toContain('局部静态地图 submap#3');
+      expect(capture).toHaveBeenCalledTimes(3);
+    } finally {
+      h.close();
+      detach();
+    }
+  });
+});

@@ -5,7 +5,7 @@ import type { ToolDef } from './support/host-contract.ts';
 export type AnalysisKind = 'view' | 'blueprint' | 'battle';
 
 export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
-export const SCENE_REVIEW_MODES = ['first', 'third', 'overview'] as const;
+export const SCENE_REVIEW_MODES = ['first', 'third', 'overview', 'submap'] as const;
 export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique'] as const;
 type SceneReviewMode = typeof SCENE_REVIEW_MODES[number];
 type SceneReviewPurpose = typeof SCENE_REVIEW_PURPOSES[number];
@@ -27,7 +27,7 @@ export function parseSceneReview(args: Record<string, unknown>): {
   };
 }
 
-export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|overview), focus (<=200), purpose (general|build_critique).';
+export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|overview|submap), focus (<=200), purpose (general|build_critique).';
 type Terminal = 'completed' | 'failed' | 'cancelled' | 'stale' | 'timed_out';
 type Status = 'accepted' | 'running' | Terminal;
 
