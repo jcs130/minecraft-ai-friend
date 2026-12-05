@@ -179,12 +179,26 @@ it('keeps memory-write action warning across observe and rejected mc_do, and res
     const w2 = await memTool.handler(mkArgs(2), { role: 'main', log: r.host.log }) as { text: string };
     expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已写 2 条记忆') });
 
-    // Admitting a real body movement task resets the counter
-    const admitted = await doTool.handler({ steps: [{ skill: 'goto', at: [2, 64, 0] }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
+    // A 3rd write succeeds with warning, and a 4th write without real body action is hard-throttled
+    const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w3.failed).not.toBe(true);
+    const w4 = await memTool.handler(mkArgs(4), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w4.failed).toBe(true);
+    expect(JSON.parse(w4.text)).toMatchObject({ saved: false, written: false, throttled: true });
+
+    // A no-op goto to current feet must NOT reset the throttle
+    const feet = r.bot.entity.position.floored();
+    await doTool.handler({ steps: [{ skill: 'goto', at: [feet.x, feet.y, feet.z] }] }, { role: 'main', log: r.host.log });
+    const w4b = await memTool.handler(mkArgs(5), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w4b.failed).toBe(true);
+
+    // Admitting a real body movement task resets the counter and lifts the throttle
+    const admitted = await doTool.handler({ steps: [{ skill: 'goto', at: [feet.x + 12, feet.y, feet.z] }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
     expect(admitted.failed).not.toBe(true);
 
-    const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string };
-    expect(JSON.parse(w3.text)).not.toHaveProperty('loopHint');
+    const w5 = await memTool.handler(mkArgs(6), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w5.failed).not.toBe(true);
+    expect(JSON.parse(w5.text)).not.toHaveProperty('loopHint');
   } finally {
     r.close();
   }

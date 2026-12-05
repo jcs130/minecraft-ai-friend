@@ -2853,7 +2853,14 @@ export class MinecraftWorld implements World {
         || this.reflexes?.envActive || bot.currentWindow || bot.isSleeping || bot.usingHeldItem),
     });
     const handlers: Record<string, ToolDef['handler']> = {
-      [commands.name]: commands.handler,
+      [commands.name]: async (args, ctx) => {
+        const res = await commands.handler(args, ctx);
+        if (typeof res === 'string' || !res.failed) {
+          this.consecutiveObserveCount = 0;
+          this.consecutiveMemoryWrites = 0;
+        }
+        return res;
+      },
       mc_appearance: appearanceTool(() => this.connectionReadiness().ready ? {selfSkin:selfSkin(this.bridge?.bot)} : null).handler,
       mc_chat: async (args, ctx) => {
         this.consecutiveObserveCount = 0;
@@ -2862,7 +2869,9 @@ export class MinecraftWorld implements World {
         if ('error' in resolved) return { text: resolved.error, failed: true };
         const chat = playerChatLine(resolved.args);
         if ('error' in chat) return { text: chat.error, failed: true };
-        return this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes);
+        const outcome = this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes);
+        if (!outcome.failed) this.consecutiveMemoryWrites = 0;
+        return outcome;
       },
       mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
@@ -3212,6 +3221,18 @@ export class MinecraftWorld implements World {
       mc_memory: async (args, ctx) => {
         try {
           ctx.signal?.throwIfAborted();
+          if (['remember', 'revise'].includes(String(args.action)) && this.consecutiveMemoryWrites >= 3) {
+            return {
+              text: this.toolLog('mc_memory', args, JSON.stringify({
+                saved: false,
+                written: false,
+                throttled: true,
+                writesSinceAction: this.consecutiveMemoryWrites,
+                reason: '自上次实际行动以来已连续写入 3 条记忆且无新推进，暂缓继续写笔记。请先采取真实行动：沿通路走到最远端查出口、用 mc_escape 脱困、用 mc_command 试 /spawn 或 /home、用 mc_chat 向在线朋友求助，或用 avatar_voice 和直播间聊聊现状。',
+              })),
+              failed: true,
+            };
+          }
           const bot = this.bridge?.bot;
           const result = await this.gameMemoryService.execute(args, {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
@@ -5701,7 +5722,7 @@ export class MinecraftWorld implements World {
       if (!methodAdmission && mode.mode === 'now' && this.methodOwnsBody()) this.methods.stop('紧急身体任务已受理，原身体方法取消');
       this.interruptIdle('task');
     }, name);
-    if (admitted) {
+    if (admitted && !completedImmediately) {
       this.consecutiveObserveCount = 0;
       if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
         this.consecutiveMemoryWrites = 0;
