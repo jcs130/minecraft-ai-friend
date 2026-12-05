@@ -12,7 +12,7 @@ import { nullLogger } from '../../core/support/runtime.mjs';
 import { traceSchema } from '../client/metrics.ts';
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL, requireProtocol, type ArchiveQuery } from '../contracts/protocol.ts';
-import { readToolHelp } from '../client/tool-help.ts';
+import { exactParameters, parameterOutline, readToolHelp } from '../client/tool-help.ts';
 import { EventCursorError } from '../client/journal.ts';
 import { invalidToolArguments } from '../contracts/tool-diagnostics.ts';
 import { RequestOutcomeUnknownError } from '../client/request-ledger.ts';
@@ -93,6 +93,8 @@ export interface MinecraftMcpServerOptions {
   /** 'compact' advertises condensed tool text and collapsed wide field pools; validation and *_tool_help keep the exact schemas. */
   catalog?: 'full' | 'compact';
   compact?: CompactCatalogOptions;
+  /** Mounted names whose nested constraints are read through the existing help tool. */
+  deferParametersFor?: readonly string[];
   /** The host calls SDK turn/barrier methods; model-facing MCP cannot mutate those same lifecycle boundaries. Default: caller-owned standalone MCP. */
   turnOwnership?: 'caller' | 'host';
   /** Explicit model port for goal execution on this existing body. */
@@ -150,7 +152,7 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
   protocol._meta = { [PROTOCOL]: {workEvidence:{schema:WORK_EVIDENCE_SCHEMA,tool:protocol.name,
     reportReviewAction:'report_review',executionWaitAction:'execution_wait',source:'caller-supplied'}} };
   const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
-  const validators = new Map(tools.map(tool => [tool.name, ajv.compile(tool.inputSchema)]));
+  const validators = new Map(tools.map(tool => [tool.name, ajv.compile(exactParameters(tool.inputSchema))]));
   const exactStepRays = ajv.compile({ properties: { steps: { items: SPATIAL_RAY_MCP_RULE } } });
   const spatialValidators = new Map([
     [`${prefix}_observe`, ajv.compile({ allOf: [...SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES, SPATIAL_RAY_MCP_RULE] })],
@@ -158,7 +160,13 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
     [`${prefix}_scout`, exactStepRays],
   ]);
   const helpName = `${prefix}_tool_help`;
-  const advertised: Tool[] = options.catalog !== 'compact' ? tools : tools.map(tool => {
+  const deferred = new Set(options.deferParametersFor);
+  const hasHelp = tools.some(tool => tool.name === helpName);
+  const advertised: Tool[] = tools.map(tool => {
+    const outline = hasHelp && tool.name !== helpName && deferred.has(tool.name)
+      && parameterOutline(tool.name, tool.description ?? '', tool.inputSchema, helpName);
+    if (outline) return { ...tool, description: outline.description, inputSchema: outline.parameters as Tool['inputSchema'] };
+    if (options.catalog !== 'compact') return tool;
     const compact = compactToolSchema(tool, tool.inputSchema, { helpTool: helpName, ...options.compact });
     return { ...tool, description: compact.description, inputSchema: compact.schema as Tool['inputSchema'] };
   });

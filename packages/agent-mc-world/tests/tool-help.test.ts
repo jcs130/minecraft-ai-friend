@@ -106,3 +106,26 @@ it('maps recovery calls and tool-help selectors while preserving game arguments,
   expect(mapToolRecovery({ text: 'ordinary result' }, rename)).toEqual({ text: 'ordinary result' });
   expect(handler).not.toHaveBeenCalled();
 });
+
+it('keeps native scheduling, validates before dispatch and resolves exact help after an explicit opt-in', async () => {
+  const execute = vi.fn(async () => ({ text: 'accepted' }));
+  const original = { ...target, handler: execute, barrierAfter: true, interruptible: true };
+  const ctx = { role: 'test', log: nullLogger(), callId: 'native-call' };
+  const [mounted, help] = withToolHelp([original], 'mc_tool_help', { deferParametersFor: ['mc_do', 'absent', 'mc_tool_help'] });
+  expect(mounted).toMatchObject({ name: 'mc_do', barrierAfter: true, interruptible: true, tags: ['act'],
+    parameters: { required: ['steps'], properties: { steps: { type: 'array' } } } });
+  expect(JSON.stringify(mounted.parameters).length).toBeLessThan(JSON.stringify(schema).length);
+  expect(JSON.parse((await help.handler({ name: 'mc_do', full: true }, ctx) as any).text).schema).toEqual(schema);
+  expect(await help.handler({ name: 'absent' }, ctx)).toMatchObject({ failed: true });
+  expect(await mounted.handler({ steps: [{ skill: 'move', ticks: 500 }] }, ctx))
+    .toMatchObject({ failed: true, data: { executed: false } });
+  expect(execute).not.toHaveBeenCalled();
+  const args = { steps: [{ skill: 'move', ticks: 5 }] };
+  await mounted.handler(args, ctx);
+  expect(execute).toHaveBeenCalledWith(args, ctx);
+  const controller = new AbortController();
+  controller.abort();
+  await expect(mounted.handler(args, { ...ctx, signal: controller.signal })).rejects.toThrow();
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(withToolHelp([original])[0]).toBe(original);
+});

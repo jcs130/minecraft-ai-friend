@@ -149,6 +149,16 @@ observation, original evidence, memory and optional server-pack boundaries.
 points. `mc_tool_help` reads actual tool schemas progressively, including MCP
 transport tools at the MCP boundary. Neither invokes a model or replays actions.
 
+For a small context, pass `{ deferParametersFor: ['mc_blueprint_submit'] }`
+as the third argument of `withToolHelp(tools, 'mc_tool_help', options)` or
+`createMinecraftMcpServer(runtime, version, options)`. Select infrequent tools
+by mounted name. The default stays unchanged. When smaller, the outline keeps
+top-level names and simple bounds. Read nested constraints with
+`mc_tool_help({name: 'mc_blueprint_submit', full: true})` or expand a single
+JSON pointer. Calls keep the original name, turn, cancellation and local schema
+validation. Keep exact schemas for providers requiring strict nested properties.
+Rebuild the catalogue when the mounted tools change.
+
 The core supplies [versioned vanilla knowledge](docs/vanilla-knowledge.md) through
 `mc_knowledge`: search summaries, then read needed food/cooking/health, item,
 mining or crafting references locally without loading a manual into every turn.
