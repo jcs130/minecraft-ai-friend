@@ -88,7 +88,9 @@ export function gameChatAddress(
   const recipients = [...names, ...others].sort((a, b) => b.length - a.length);
   for (const name of recipients) {
     const exact = escaped(name);
-    if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么|快|还记得|在哪|干嘛|听得到)', 'u').test(text)
+    const asciiId = /^[a-z0-9_.-]{3,}$/u.test(name);
+    if (new RegExp('^' + exact + '(?=$|[\\s,，:：!?！？]|你|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么|快|还记得|在哪|干嘛|听得到|什么|啥|弄好|好了吗)', 'u').test(text)
+      || (asciiId && new RegExp('^' + exact + '[\\u4e00-\\u9fff]', 'u').test(text))
       || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢)', 'u').test(text)) {
       return names.includes(name) ? 'self' : 'other';
     }

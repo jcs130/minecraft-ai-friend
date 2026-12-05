@@ -165,6 +165,7 @@ describe('gameChatAddress third-party detection and mc_policy.chatListen', () =>
     const known = ['Fishy', 'LittleFish0510', '大肥鱼'];
     expect(gameChatAddress('大肥鱼说话', own, known)).toBe('other');
     expect(gameChatAddress('大肥鱼你还记得你哪里有营地吗', own, known)).toBe('other');
+    expect(gameChatAddress('LittleFish0510什么时候弄好', own, known)).toBe('other');
     expect(gameChatAddress('喂大肥鱼说话', own, known)).toBe('other');
     expect(gameChatAddress('我就是大肥鱼，等会儿找可米', own, known)).toBe('none');
     expect(gameChatAddress('可米说话', own, known)).toBe('self');
@@ -362,6 +363,52 @@ describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social
       '/msg Fishy 听得到',
       '/msg Fishy 马上去营地',
     ]);
+
+    // mc_policy chatListen:'mentioned' archives distant unaddressed chatter while allowing explicit mentions and <=12m face-to-face players
+    await mcPolicy.handler({ chatListen: 'mentioned' }, ctx);
+    const beforeMentioned = r.host.events.length;
+    r.bot.emit('chat', 'LittleFish0510', '好多怪啊', '', { toString: () => '<LittleFish0510> 好多怪啊' });
+    expect(r.host.pushOpts[beforeMentioned]).toMatchObject({ deliver: false });
+    const beforeMentionCall = r.host.events.length;
+    r.bot.emit('chat', 'LittleFish0510', '@ag_cormy 过来一下', '', { toString: () => '<LittleFish0510> @ag_cormy 过来一下' });
+    expect(r.host.pushOpts[beforeMentionCall]?.deliver).not.toBe(false);
+    // Nearby player within 12 blocks speaking unaddressed is delivered as piggyback
+    (r.bot.entities as Record<string, unknown>).p1 = {
+      type: 'player', username: 'LittleFish0510', isValid: true,
+      position: r.bot.entity.position.offset(5, 0, 0),
+    };
+    const beforeNearby = r.host.events.length;
+    r.bot.emit('chat', 'LittleFish0510', '走吧一起挖矿', '', { toString: () => '<LittleFish0510> 走吧一起挖矿' });
+    expect(r.host.pushOpts[beforeNearby]).toMatchObject({ trigger: 'piggyback' });
+    delete (r.bot.entities as Record<string, unknown>).p1;
+
+    // Outbound mc_chat social etiquette rate-limiter: blocks rapid unsolicited whispers to non-responding players
+    const firstUnsolicited = await mcChat.handler({ text: '你在哪呀', to: 'OtherPlayer' }, ctx);
+    expect(firstUnsolicited.failed).not.toBe(true);
+    const secondUnsolicited = await mcChat.handler({ text: '怎么不回我呀', to: 'OtherPlayer' }, ctx);
+    expect(secondUnsolicited.failed).toBe(true);
+    expect(secondUnsolicited.text).toContain('不要连续私聊打扰');
+
+    // Public unsolicited mc_chat cooldown: blocks rapid second unsolicited public chat when nobody addressed us, unlocks on explicit mention
+    const pubHarness = methodHarness('1.21.1', () => new MinecraftWorld({
+      cfg: structuredClone(MINECRAFT_DEFAULTS),
+    }));
+    rigs.push(pubHarness);
+    const pubWorld = pubHarness.world as any;
+    pubWorld.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+    Object.assign(pubHarness.bot, { players: { ...players }, username: 'ag_cormy' });
+    pubWorld.hookMessageEvents(pubHarness.bot);
+    const pubChat = pubWorld.tools().find((t: any) => t.name === 'mc_chat')!;
+    const pubPolicy = pubWorld.tools().find((t: any) => t.name === 'mc_policy')!;
+    const pCtx = { role: 'test', log: pubHarness.host.log, callId: 'p1' };
+    await pubPolicy.handler({ chatListen: 'mentioned' }, pCtx);
+    expect((await pubChat.handler({ text: '大家好呀' }, pCtx)).failed).not.toBe(true);
+    const throttledPub = await pubChat.handler({ text: '有人在吗' }, pCtx);
+    expect(throttledPub.failed).toBe(true);
+    expect(throttledPub.text).toContain('公屏主动发言冷却中');
+    // Once a player calls CorMy on public chat, public reply is immediately allowed
+    pubHarness.bot.emit('chat', 'LittleFish0510', '@ag_cormy 你在哪', '', { toString: () => '<LittleFish0510> @ag_cormy 你在哪' });
+    expect((await pubChat.handler({ text: '我就在丛林这边！' }, pCtx)).failed).not.toBe(true);
 
     // mc_policy chatListen:'private' suppresses unaddressed/mentioned public chat while keeping whispers delivered
     await mcPolicy.handler({ chatListen: 'private' }, ctx);
