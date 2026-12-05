@@ -141,6 +141,10 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
     expect(second.text.length).toBeLessThan(260);
     expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用') });
     expect(second.meta?.gameMemory).toMatchObject({ deduplicated: true, written: false, goalCompleted: false });
+    const third = await memTool.handler(args, { role: 'main', log: r.host.log });
+    if (typeof third === 'string') throw Error('Expected structured memory receipt');
+    expect(JSON.parse(third.text)).toMatchObject({ written: false, loopHint: expect.stringContaining('无新证据') });
+    expect(third.meta?.gameMemory).not.toHaveProperty('loopHint');
   } finally {
     r.close();
   }

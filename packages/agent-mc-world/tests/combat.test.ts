@@ -3378,7 +3378,10 @@ describe('player retaliation and ambush guards', () => {
       creeper.position.x = 9.5;
       vi.advanceTimersByTime(1000);
       (r.session as any).retreatTick(bot, Date.now());
-      vi.advanceTimersByTime(900);
+      vi.advanceTimersByTime(799);
+      (r.session as any).retreatTick(bot, Date.now());
+      expect(r.session.state).toBe('retreating');
+      vi.advanceTimersByTime(1);
       (r.session as any).retreatTick(bot, Date.now());
       expect(r.session.state).toBe('idle');
       r.session.stop();

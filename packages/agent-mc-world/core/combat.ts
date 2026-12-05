@@ -2735,7 +2735,7 @@ export class CombatSession {
       && (retreatStillSaving || this.desperate || (this.bot?.health ?? 0) < this.opts.tuning().fleeHealth))) {
       this.opts.diag?.write({
         lane: 'combat', event: 'stand-down-deferred',
-        msg: `queue:"now" 未夺走救命动作:${environment ? '环境自保' : retreatStillSaving ? '撤退中刚挨过打' : `生命 ${this.hp()}/20`}`,
+        msg: `queue:"now" 未夺走救命动作:${environment ? '环境自保' : retreatStillSaving ? (this.retreatWhy === 'creeper-fuse' ? '引爆避险尚未解除' : '撤退中刚挨过打') : `生命 ${this.hp()}/20`}`,
         data: { state: this.state, health: this.bot?.health, hits: this.retreatHits },
       });
       return null;

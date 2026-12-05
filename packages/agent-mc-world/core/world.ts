@@ -551,6 +551,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
       saved: true,
       deduplicated: true,
       written: false,
+      loopHint,
       entry,
       note: '该条记忆已存在，无需重复调用 mc_memory。',
     });
@@ -561,7 +562,6 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
     loopHint,
     entry,
   });
-
 }
 
 export class MinecraftWorld implements World {
