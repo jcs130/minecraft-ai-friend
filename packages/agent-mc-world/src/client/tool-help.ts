@@ -1,3 +1,4 @@
+import { exactParameters, fullParameterSchemas, outlineError, registerOutline } from '../contracts/tool-parameters.ts';
 import type { ToolDef, ToolOutcome, ToolSchema } from './contracts.ts';
 import { mineflayerCallHelp } from './mineflayer-call.ts';
 import { omitContextSchemaAnnotations, withSkillInputSignatures } from './schema-reading.ts';
@@ -17,7 +18,6 @@ export const TOOL_HELP_TOOL = {
 } satisfies Omit<ToolDef, 'handler'>;
 
 type CatalogTool = ToolSchema & Partial<Pick<ToolDef, 'tags'>>;
-const fullParameterSchemas = new WeakMap<object, ToolSchema['parameters']>();
 const pointer = (base: string, key: string) => `${base}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const container = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object';
 
@@ -102,7 +102,7 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
     const tool = tools.find(tool => tool.name === (alias?.canonicalTool ?? args.name));
     if (!tool) throw new Error(`Unknown Minecraft tool ${args.name}; omit name for the actual catalogue`);
     const path = args.path as string ?? '';
-    const node = schemaAt(fullParameterSchemas.get(tool.parameters) ?? tool.parameters, path);
+    const node = schemaAt(exactParameters(tool.parameters), path);
     return { text: JSON.stringify({ protocol, name: tool.name, ...(alias?{alias}:{}), description: tool.description, tags: tool.tags ?? [], path,
       ...(args.full ? { schema: node, complete: true } : { schemaSummary: summarize(node, path) }) }) };
   } catch (error) {
@@ -119,6 +119,8 @@ export function createToolHelpTool(catalogue: () => readonly CatalogTool[], name
 export interface ToolHelpOptions {
   /** Keep every parameter constraint; move prose annotations to the exact on-demand schema. */
   parameterDescriptions?: 'inline' | 'on-demand';
+  /** Explicit mounted names only. Keep native dispatch and validate the complete schema. */
+  deferParametersFor?: readonly string[];
 }
 
 function withoutParameterDescriptions(value: unknown): unknown {
@@ -131,13 +133,43 @@ function withoutParameterDescriptions(value: unknown): unknown {
   }));
 }
 
+// Only the advertised copy changes. Keep field names, simple bounds and required
+// keys visible. A host must still validate against the original before dispatch.
+export function parameterOutline(name: string, description: string, schema: Record<string, unknown>, help: string) {
+  if (schema.$async || schema.type !== 'object' || !schema.properties || typeof schema.properties !== 'object') return;
+  const fields = Object.entries(schema.properties).map(([key, value]) => {
+    if (!value || typeof value !== 'object') return [key, value];
+    const field = value as Record<string, unknown>;
+    const short = Object.fromEntries(Object.entries(field).filter(([k]) =>
+      ['type', 'enum', 'const', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength'].includes(k)));
+    if (short.type === 'array') short.items = {};
+    return [key, short];
+  });
+  const parameters = { type: 'object', properties: Object.fromEntries(fields),
+    ...(Array.isArray(schema.required) ? { required: schema.required } : {}),
+    ...(schema.additionalProperties === false && !schema.patternProperties ? { additionalProperties: false } : {}) };
+  const hint = ' Nested constraints and examples: ' + help + ' ' + JSON.stringify({ name, full: true }) + '.';
+  if (JSON.stringify(parameters).length + hint.length >= JSON.stringify(schema).length) return;
+  return { description: description + hint, parameters };
+}
+
 /** Rebuild after a host renames/mounts tools, so advertised names stay callable. */
 export function withToolHelp(tools: readonly ToolDef[], name = TOOL_HELP_TOOL.name, options: ToolHelpOptions = {}): ToolDef[] {
   const result = tools.filter(tool => tool.name !== name);
   result.push(createToolHelpTool(() => result, name));
-  return options.parameterDescriptions !== 'on-demand' ? result : result.map(tool => {
+  const deferred = new Set(options.deferParametersFor);
+  return result.map(tool => {
     if (tool.name === name) return tool;
-    const original = fullParameterSchemas.get(tool.parameters) ?? tool.parameters;
+    const original = exactParameters(tool.parameters);
+    const outline = deferred.has(tool.name) && parameterOutline(tool.name, tool.description, original, name);
+    if (outline) {
+      registerOutline(outline.parameters, original);
+      return { ...tool, ...outline, handler: async (args, ctx) => {
+        ctx.signal?.throwIfAborted();
+        return outlineError({ name: tool.name, parameters: outline.parameters }, args) ?? tool.handler(args, ctx);
+      } };
+    }
+    if (options.parameterDescriptions !== 'on-demand') return tool;
     const parameters = omitContextSchemaAnnotations(withoutParameterDescriptions(original)) as ToolDef['parameters'];
     fullParameterSchemas.set(parameters, original);
     return { ...tool,
@@ -147,7 +179,7 @@ export function withToolHelp(tools: readonly ToolDef[], name = TOOL_HELP_TOOL.na
 
 /** Keep input field relationships after prose compaction, including deferred full schemas. */
 export function preserveToolInputSignatures(source: Record<string, unknown>, projected: Record<string, unknown>): Record<string, unknown> {
-  return withSkillInputSignatures(fullParameterSchemas.get(source) ?? source, projected) as Record<string, unknown>;
+  return withSkillInputSignatures(exactParameters(source), projected) as Record<string, unknown>;
 }
 
 /** Map callable recovery identities at a host mount boundary, without editing action arguments. */

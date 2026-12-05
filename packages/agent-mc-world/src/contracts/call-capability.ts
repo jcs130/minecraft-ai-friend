@@ -1,4 +1,4 @@
-import { Ajv, type ValidateFunction } from 'ajv';
+import { parameterValidator } from './tool-parameters.ts';
 import type { ToolDef } from './host.ts';
 
 export const CALL_CAPABILITY_SCHEMA = 'agent-mc/call-capability/v1' as const;
@@ -14,8 +14,7 @@ export interface CallCapability {
   /** Classification is neither execution nor a lease/authorization to execute later. */
   dispatched: false;
 }
-const ajv = new Ajv({ strict: false, allErrors: false, validateFormats: false });
-const validators = new WeakMap<object, ValidateFunction>();
+
 
 /** Scheduling hint for the whole tool. Independent does not authorize a call,
  * permit it in a read-only worker, or bypass its own queue/deduplication. */
@@ -34,8 +33,7 @@ export function inspectToolCall(tool: ToolDef | undefined, name: string, args: u
     available: null, readOnly: null, backgroundLearning: null, requiresBody: null, reason: 'unknown_tool', dispatched: false };
   if (!tool) return result;
   try {
-    let validate = validators.get(tool.parameters);
-    if (!validate) { validate = ajv.compile(tool.parameters); validators.set(tool.parameters, validate); }
+    const validate = parameterValidator(tool.parameters);
     if (!args || typeof args !== 'object' || Array.isArray(args) || !validate(args))
       return { ...result, reason: 'invalid_arguments' };
     result.valid = true;
