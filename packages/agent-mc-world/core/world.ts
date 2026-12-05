@@ -508,6 +508,36 @@ interface VisualObservationJob {
   timedOut: boolean;
 }
 
+/** Compact LLM-facing receipt for mutating mc_memory actions while keeping meta.gameMemory intact. */
+function compactMemoryReceipt(action: unknown, result: unknown): string {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return JSON.stringify(result);
+  const r = result as Record<string, unknown>;
+  if (!['remember', 'revise', 'archive', 'capture'].includes(String(action)) || !('entry' in r)) {
+    return JSON.stringify(result);
+  }
+  const e = r.entry && typeof r.entry === 'object' ? (r.entry as Record<string, unknown>) : null;
+  const entry = {
+    id: e?.id ?? null,
+    revision: e?.revision ?? null,
+    kind: e?.kind ?? null,
+    summary: e?.summary ?? null,
+  };
+  if (r.deduplicated === true) {
+    return JSON.stringify({
+      saved: true,
+      deduplicated: true,
+      written: false,
+      entry,
+      note: '该条记忆已存在，无需重复调用 mc_memory。',
+    });
+  }
+  return JSON.stringify({
+    saved: r.saved !== false,
+    written: r.written ?? true,
+    entry,
+  });
+}
+
 export class MinecraftWorld implements World {
   readonly id = 'minecraft';
 
@@ -3018,7 +3048,8 @@ export class MinecraftWorld implements World {
             this.observeScope = scope;
           }
           const observedAt = sample.observedAt;
-          const anchor = data.query_anchor ?? bot.entity.position.floored().toArray();
+          const rawAnchor = data.query_anchor ?? bot.entity.position.floored().toArray();
+          const anchor = Array.isArray(rawAnchor) ? rawAnchor.map(v => typeof v === 'number' ? Math.round(v) : v) : rawAnchor;
           const cacheKey = JSON.stringify([anchor, query]);
           const previous = this.observeCache.get(cacheKey);
           const unchanged = previous !== undefined && previous.revision === readout?.revision;
@@ -3041,12 +3072,13 @@ export class MinecraftWorld implements World {
           const digest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
-            readout, query_anchor: anchor, observed_at: observedAt, frame: data.frame,
+            readout, query_anchor: anchor, observed_at: observedAt,
+            ...(data.frame !== undefined && data.frame !== null ? { frame: data.frame } : {}),
             ...(unchanged ? { since: previous.observedAt } : {}),
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: '摘要仅覆盖本页可观察信息。需要逐格/逐射线/逐站位明细时传 detail:"full"。',
+            note: '仅摘要；明细传 detail:"full"。',
           };
           const withDelta = delta ? { ...digest, delta } : digest;
           return reply(JSON.stringify(withDelta).length <= SPATIAL_TOOL_TEXT_CAP ? withDelta : digest, false, readout);
@@ -3124,7 +3156,7 @@ export class MinecraftWorld implements World {
                   inventorySync: snap.inventorySync ?? null }) };
             },
           }, this.cfg.memory, ctx.signal);
-          return { text: this.toolLog('mc_memory', args, JSON.stringify(result)), meta: { gameMemory: result } };
+          return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result)), meta: { gameMemory: result } };
         } catch (error) {
           if(error instanceof TrajectoryScoreError){
             const outcome=error.toolOutcome();
