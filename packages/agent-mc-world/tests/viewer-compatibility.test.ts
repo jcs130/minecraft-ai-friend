@@ -103,6 +103,35 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     expect(JSON.stringify(scope)).not.toContain(root);
     expect(await (await fetch(handle.url+'/mesher.js')).text()).toBe('importScripts("/viewer-runtime.js");\n'+worker);
     expect((await fetch(handle.url+'/blocksStates/1.21.4.json')).status).toBe(200);
+    const live=await fetch(handle.url+'/live/');
+    expect(live.headers.get('content-security-policy')).toContain("frame-src 'self'");
+    expect((await live.text()).match(/<iframe /g)).toHaveLength(1);
+    const session=()=>fetch(handle!.url+'/live/session').then(r=>r.text());
+    const id=await session();
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(await session()).toBe(id);
+    const shell=await (await fetch(handle.url+'/live/shell.js')).text();
+    {
+      const loads:string[]=[];
+      let current=id, next!:()=>Promise<void>, loaded!:()=>void, saved='https://invalid.example/';
+      const location={pathname:'/third/'};
+      const status={textContent:''};
+      const frame={contentWindow:{location},set src(url:string){loads.push(url)},addEventListener(_:string,f:()=>void){loaded=f}};
+      runInNewContext(shell,{
+        document:{querySelector:(key:string)=>key==='iframe'?frame:status},location:{search:'?clean=1'},
+        localStorage:{getItem:()=>saved,setItem:(_:string,v:string)=>{saved=v}},
+        fetch:async()=>({ok:!!current,text:async()=>current}),AbortSignal,
+        setTimeout:(fn:()=>Promise<void>)=>{next=fn},
+      });
+      await new Promise(resolve=>setImmediate(resolve));
+      expect(loads).toEqual(['/third/?clean=1']);
+      location.pathname='/';loaded();expect(saved).toBe('/');
+      await next();current='';await next();await next();
+      expect(status.textContent).toContain('重连');
+      current=id;await next();expect(loads).toHaveLength(1);
+      current='new';await next();await next();
+      expect(loads).toEqual(['/third/?clean=1','/?clean=1']);
+    }
     const health=await fetch(handle.url+'/healthz');
     expect(health.headers.get('cache-control')).toBe('no-store');
     const status=await health.json();
