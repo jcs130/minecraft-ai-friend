@@ -360,11 +360,16 @@ final class DungeonManager implements Listener {
         return committedCurrentRun();
     }
     private void joinedMessage(Player player) {
-        if (recentDefeats.containsKey(player.getUniqueId())
-                && !runId.equals(recentDefeats.get(player.getUniqueId()).run())) recentDefeats.remove(player.getUniqueId());
+        discardDefeatFromEarlierRun(player);
         player.sendMessage(ChatColor.GREEN + "已加入第 "+floor+" 层试炼；清层后随队前进。"
                 +(cleared?"本层已结算，从下一层开始获得奖励。":"本层通关后可领取个人奖励。"));
         player.sendMessage("MC_DUNGEON_JOIN floor="+floor+" participant=true rewardThisFloor="+!cleared+" nextFloorTogether=true"+attribution(player));
+    }
+
+    private void discardDefeatFromEarlierRun(Player player) {
+        UUID id = player.getUniqueId();
+        var defeat = recentDefeats.get(id);
+        if (defeat != null && !runId.equals(defeat.run())) recentDefeats.remove(id);
     }
     boolean isExpanded() { return expanded; }
     private int maxFloor() { return challengeBuilt ? FINAL_FLOOR : expanded ? OLD_MAX_FLOOR : BASE_FLOORS; }
@@ -886,6 +891,7 @@ final class DungeonManager implements Listener {
             throw failure;
         }
         for (Player player : joined) {
+            discardDefeatFromEarlierRun(player);
             player.sendMessage(ChatColor.GREEN + "你已加入第 " + floor + " 层试炼队伍；本层清怪后会随队自动进入下一层。"
                     + (cleared ? "本层奖励已结算，从下一层开始获得奖励。" : "本层通关后可领取个人奖励。"));
             player.sendMessage("MC_DUNGEON_JOIN floor=" + floor + " participant=true"
