@@ -45,6 +45,37 @@ public final class RpgStoryRulesTest {
         check(!RpgStoryRules.matches(ready,new RpgStoryRules.Facts(false,false,false,false,false,"",Set.of(),Set.of(),false,1,Set.of(),true)),"preparation without active profession cannot pass");
         var conquest=stage("clear_floor",RpgStoryRules.Kind.CONQUEST_CLEAR,"1");
         check(!RpgStoryRules.matches(conquest,learnedPrepared),"preparation and browsing are not floor completion");
+        var partner=stage("summon_partner",RpgStoryRules.Kind.HAS_COMPANION,"");
+        var hunt=stage("first_hunt",RpgStoryRules.Kind.KILL_HOSTILE,"2");
+        var visit=stage("arrive_village",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67:-439:45");
+        var trial=stage("trial_warmup",RpgStoryRules.Kind.TRIAL_FLOOR,"1");
+        var site=stage("camp_clear",RpgStoryRules.Kind.SITE_CLEAR,"illager_camp");
+        check(!RpgStoryRules.matches(partner,empty),"missing companion blocked");
+        check(!RpgStoryRules.matches(visit,empty),"unvisited area blocked");
+        check(!RpgStoryRules.matches(hunt,empty),"insufficient hostile kills blocked");
+        check(!RpgStoryRules.matches(trial,empty),"uncleared trial floor blocked");
+        check(!RpgStoryRules.matches(site,empty),"uncleared site blocked");
+        var campaignFacts=new RpgStoryRules.Facts(true,true,true,true,true,"combat",Set.of(),Set.of(),true,3,Set.of(1),true,
+                true,Set.of("arrive_village"),2,2,Set.of("illager_camp"));
+        check(RpgStoryRules.matches(partner,campaignFacts),"confirmed companion passes");
+        check(RpgStoryRules.matches(visit,campaignFacts),"visited area passes");
+        check(RpgStoryRules.matches(hunt,campaignFacts),"hostile kills pass");
+        check(RpgStoryRules.matches(trial,campaignFacts),"trial floor clear passes");
+        check(RpgStoryRules.matches(site,campaignFacts),"site clear passes");
+        var tgt=new RpgStoryRules.Target("world",-543.5,67,-439.5,"主城");
+        var staged=new RpgStoryRules.Stage("t1","标题",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67:-439:45","说明","/mycli goto village",tgt);
+        check(staged.target().label().equals("主城"),"optional target preserved");
+        var act1DaytimeOrder=new RpgStoryRules.Chapter("act1_first_flame","第一幕","简介",List.of(),List.of(
+                partner,stage("meet_dengya",RpgStoryRules.Kind.TALK,"dengya"),
+                stage("first_spell",RpgStoryRules.Kind.CAST,""),
+                visit,hunt));
+        var beforeCast=new RpgStoryRules.Facts(true,true,false,false,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of(),0,0,Set.of());
+        check(RpgStoryRules.evaluate(act1DaytimeOrder,beforeCast).currentId().equals("first_spell"),"act1 guides to first_spell after talking to dengya");
+        var afterVisit=new RpgStoryRules.Facts(true,true,true,true,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of("arrive_village"),1,0,Set.of());
+        check(RpgStoryRules.evaluate(act1DaytimeOrder,afterVisit).currentId().equals("first_hunt"),"act1 stays at first_hunt at 1/2 kills after village visit");
+        var act1Done=new RpgStoryRules.Facts(true,true,true,true,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of("arrive_village"),2,0,Set.of());
+        check(RpgStoryRules.evaluate(act1DaytimeOrder,act1Done).ready(),"act1 completes immediately on 2nd hostile kill");
+        rejected(()->stage("bad_area",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67"));
         System.out.println("RpgStoryRulesTest: "+checks+" checks passed");
     }
 }

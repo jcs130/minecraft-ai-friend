@@ -195,6 +195,7 @@ final class NpcSocial {
             throw new IllegalArgumentException("居民对话暂不可用");
         var entity = residents.live(body);
         var profile = residents.profile(body);
+        if(profile!=null&&profile.folkways())throw new IllegalArgumentException("请在居民附近直接叫她的名字交谈。");
         boolean directVillager = profile != null && profile.residentId() != null && !automatic && scope.equals("private");
         if (entity == null || body.equals(speaker.getUniqueId()))
             throw new IllegalArgumentException("居民对话暂不可用");

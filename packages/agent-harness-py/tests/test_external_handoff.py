@@ -195,3 +195,65 @@ def test_incomplete_handoff_never_opens_a_second_controller(tmp_path):
         assert not external_handoff(role, {"externalHandoffFile": str(marker)})
     with pytest.raises(ValueError, match="absolute"):
         external_handoff(role, {"externalHandoffFile": "relative"})
+
+
+def test_service_shutdown_cancels_external_vacancy_probe_without_blocking(run):
+    async def check():
+        probe_started = asyncio.Event()
+        release_forever = asyncio.Event()
+        close_calls = 0
+
+        async def close():
+            nonlocal close_calls
+            close_calls += 1
+
+        async def wait_for_release():
+            probe_started.set()
+            await release_forever.wait()
+
+        def build_resident():
+            host = SimpleNamespace(
+                role=SimpleNamespace(id="kirito", body_kind="numen", character_id=uuid4(),
+                                     body_id=uuid4(), model="m", provider="p"),
+                close=close,
+                journal=SimpleNamespace(closed=True),
+                closed_unknown_requests=0,
+                body=SimpleNamespace(
+                    port=SimpleNamespace(wait_voluntary_release=wait_for_release),
+                    health=lambda: SimpleNamespace(
+                        lifecycle="destroyed", connected=False,
+                        model_dump=lambda mode=None: {"lifecycle": "destroyed", "connected": False},
+                    ),
+                ),
+                planner=SimpleNamespace(last_route={}),
+                memory=SimpleNamespace(status={}),
+                companions=None,
+                autonomy_status=lambda: {},
+                runtime=SimpleNamespace(intents={}),
+            )
+            return ResidentRun(host, SimpleNamespace(done=lambda: True, cancelled=lambda: False, exception=lambda: None))
+
+        resident = build_resident()
+        resident.close_in_background(external=True)
+        await asyncio.wait_for(probe_started.wait(), 2)
+        resident.cancel_vacancy_wait()
+        await asyncio.wait_for(resident.closing, 2)
+        assert close_calls == 1
+        assert resident.host_closed is True
+        assert resident.released is False
+        assert resident.vacancy_interrupted is True
+        status = resident.status(holding=True)
+        assert status["cleanupComplete"] is True
+        assert status["error"] is None
+        assert status.get("controlMode") != "available_for_external_controller"
+
+        # Cancelling before the vacancy probe starts still closes the host and skips the probe.
+        second = build_resident()
+        second.cancel_vacancy_wait()
+        second.close_in_background(external=True)
+        await asyncio.wait_for(second.closing, 2)
+        assert close_calls == 2
+        assert second.host_closed is True
+        assert second.vacancy_interrupted is True
+
+    run(check())

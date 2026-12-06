@@ -107,8 +107,10 @@ final class TradeDirectory implements Listener {
                 String query = sub.equals("list") ? "" : String.join(" ", Arrays.copyOfRange(args, 2, end)).trim();
                 if ((sub.equals("find") && query.isEmpty()) || query.length() > 64
                         || (sub.equals("list") && end > 2)) {
-                    denied(p, "usage", "用法：/mycli trade list [页]；find <物品> [页]；buy|sell [物品] [页]。buy是买入，sell是卖出。"); return;
+                    denied(p, "usage", "用法：/mycli trade list [页]；find <物品> [页]；buy|sell [物品] [页]。这是只读查询：buy查谁在出售、sell查谁在收购（不会直接购买；到场右键商人成交，金币商店用 /mycli trade shop buy <商品ID>）。"); return;
                 }
+                String misuse = sub.equals("list") ? null : misuseHint(sub, query);
+                if (misuse != null) { denied(p, "usage", misuse); return; }
                 show(p, sub.equals("buy") || sub.equals("sell") ? sub : "all", query, page);
             }
             case "info", "locate" -> {
@@ -272,7 +274,7 @@ final class TradeDirectory implements Listener {
         out.addProperty("observedAt", snapshot.at()); out.addProperty("scope", "loaded_merchants_only");
         out.addProperty("truncated", snapshot.truncated()); out.addProperty("unavailableMerchants", snapshot.unavailable());
         out.addProperty("shopkeepers", shops.status); out.addProperty("nextStep", rows.isEmpty()
-                ? "换物品名或等商人所在区块加载后重查；这不代表全世界无人出售。" : "trade info <商人ID> 查看，trade locate <商人ID> 定位，步行到场右键交易。");
+                ? "换物品名或等商人所在区块加载后重查；这不代表全世界无人出售。注意 trade buy/sell 仅查报价不扣款，实际购买需到商人旁右键交易。" : "trade info <商人ID> 查看，trade locate <商人ID> 定位，步行到场右键交易。");
         JsonArray offers = new JsonArray();
         for (Offer offer : batches.get(page - 1)) {
             offers.add(json(offer));
@@ -419,6 +421,25 @@ final class TradeDirectory implements Listener {
     }
     private static void emit(Player p, String type, JsonObject out) { out.addProperty("schema", 1); out.addProperty("type", type); p.sendMessage("MC_TRADE " + out); }
     private static String clean(String text) { String value = ChatColor.stripColor(text).replaceAll("[\\p{Cntrl}]", " "); return value.substring(0, Math.min(96, value.length())); }
+    static String misuseHint(String sub, String query) {
+        if (query == null || query.isEmpty()) return null;
+        String trimmed = query.trim();
+        if (trimmed.matches("(?i)^[sv]-[0-9a-f]{8}(?:\\s+.*)?$")) {
+            String id = trimmed.split("\\s+", 2)[0];
+            return "交易板 /mycli trade " + sub + " 是按物品名只读查报价，不能直接购买或填商人ID。查该商人报价请用 /mycli trade info "
+                    + id + "，定位用 /mycli trade locate " + id + "，到场右键商人成交；金币商店购买用 /mycli trade shop buy <商品ID>。";
+        }
+        if (trimmed.matches("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\\s+.*)?$")) {
+            String id = trimmed.split("\\s+", 2)[0];
+            String shortShopId = "s-" + id.substring(0, 8);
+            return "交易板 /mycli trade " + sub + " 是按物品名只读查报价，不能填商人UUID或直接购买。请改用物品名查询（如 /mycli trade find 面包），"
+                    + "查该商人报价请用 /mycli trade info " + shortShopId + "，到场右键商人或用 numen_trade 成交；金币商店购买用 /mycli trade shop buy <商品ID>。";
+        }
+        if (trimmed.matches(".*\\s+[0-9]{1,5}$")) {
+            return "交易板 /mycli trade " + sub + " <物品> [页码] 仅为只读查询，不接受购买数量。实际购买请步行到商人旁右键交易，金币商店购买请用 /mycli trade shop buy <商品ID>。";
+        }
+        return null;
+    }
     private static String locationText(Location at) {
         String world = switch (at.getWorld().getEnvironment()) { case NORMAL -> "主世界"; case NETHER -> "下界"; case THE_END -> "末地"; default -> at.getWorld().getName(); };
         return world + "(" + at.getWorld().getName() + ") " + LocationOutput.shortForm(at);

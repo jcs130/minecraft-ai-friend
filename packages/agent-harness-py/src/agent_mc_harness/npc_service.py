@@ -54,19 +54,37 @@ class ResidentRun:
     external_release: bool = False
     host_closed: bool = False
     vacancy_retry_at: float | None = None
+    vacancy_task: asyncio.Task[None] | None = None
+    stop_vacancy: bool = False
+    vacancy_interrupted: bool = False
 
     def close_in_background(self, external=False):
         if self.closing is None:
             self.external_release = external
             self.closing = asyncio.create_task(self.close(external), name="npc-close-" + self.host.role.id)
 
+    def cancel_vacancy_wait(self):
+        self.stop_vacancy = True
+        if self.vacancy_task is not None and not self.vacancy_task.done():
+            self.vacancy_task.cancel()
+
     async def close(self, external):
         if not self.host_closed:
             await self.host.close()
             self.host_closed = True
         if external and self.host.role.body_kind == "numen":
+            if self.stop_vacancy:
+                self.vacancy_interrupted = True
+                return
+            task = asyncio.create_task(self.host.body.port.wait_voluntary_release())
+            self.vacancy_task = task
             try:
-                await self.host.body.port.wait_voluntary_release()
+                await task
+            except asyncio.CancelledError:
+                if self.stop_vacancy:
+                    self.vacancy_interrupted = True
+                    return
+                raise
             except Exception as error:
                 # A surviving external controller may hold its lease for hours.
                 # MCP transports can surface a timeout inside an ExceptionGroup;
@@ -75,6 +93,9 @@ class ResidentRun:
                     raise
                 self.vacancy_retry_at = time.monotonic() + 15
                 raise
+            finally:
+                if self.vacancy_task is task:
+                    self.vacancy_task = None
 
     def retry_external_vacancy(self, now: float):
         if (self.vacancy_retry_at is not None and now >= self.vacancy_retry_at and
@@ -92,7 +113,8 @@ class ResidentRun:
             elif failure := closing.exception():
                 error = "close_" + type(failure).__name__
             else:
-                self.released = True
+                if not self.vacancy_interrupted:
+                    self.released = True
                 error = self.restart_error or error
         body_id = str(host.role.body_id)
         journal = None if host.journal.closed else host.journal
@@ -637,6 +659,7 @@ async def serve(path: Path):
             task.cancel()
         await asyncio.gather(*slot_tasks.values(), *tasks, *social_tasks, return_exceptions=True)
         for resident in residents.values():
+            resident.cancel_vacancy_wait()
             resident.close_in_background()
         results = await asyncio.gather(*(resident.closing for resident in residents.values()), return_exceptions=True)
         for resident, result in zip(residents.values(), results, strict=True):

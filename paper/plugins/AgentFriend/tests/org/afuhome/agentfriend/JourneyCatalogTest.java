@@ -30,9 +30,11 @@ public final class JourneyCatalogTest {
         check("supplies available without farming", tower.getString("description").contains("guild shared"));
         var onboarding = new YamlConfiguration(); onboarding.load(new File(root, "onboarding.yml"));
         String complete = onboarding.getString("steps.complete.message");
-        check("graduate has dungeon and trial entrances", complete.contains("dungeon list") && complete.contains("arena status"));
-        check("graduate can join without invitation commands", complete.contains("自动参战") && complete.contains("不必邀请"));
-        check("current one-time welcome revision", onboarding.getInt("welcome-revision") == 18);
+        check("graduate has a route to the starting city", complete.contains("千灯主城城门") && complete.contains("起始之城"));
+        check("graduate knows what to bring to the first floor", complete.contains("盾牌") && complete.contains("职业技能")
+                && complete.contains("伙伴") && complete.contains("第一层"));
+        check("graduate guidance works without commands", !complete.contains("/mycli"));
+        check("current one-time welcome revision", onboarding.getInt("welcome-revision") >= 20);
         System.out.println("JourneyCatalogTest: " + checks + " passed");
     }
 }

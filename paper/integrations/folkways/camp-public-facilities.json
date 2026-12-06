@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "dimension": "minecraft:overworld",
+  "publicFacilities": [
+    {
+      "x": -1142,
+      "y": 64,
+      "z": -615,
+      "block": "minecraft:chest"
+    },
+    {
+      "x": -1102,
+      "y": 64,
+      "z": -573,
+      "block": "minecraft:chest"
+    },
+    {
+      "x": -1119,
+      "y": 65,
+      "z": -633,
+      "block": "minecraft:brewing_stand"
+    },
+    {
+      "x": -1119,
+      "y": 65,
+      "z": -625,
+      "block": "minecraft:brewing_stand"
+    },
+    {
+      "x": -1117,
+      "y": 64,
+      "z": -630,
+      "block": "minecraft:brewing_stand"
+    },
+    {
+      "x": -1120,
+      "y": 65,
+      "z": -629,
+      "block": "minecraft:brewing_stand"
+    },
+    {
+      "x": -1117,
+      "y": 64,
+      "z": -635,
+      "block": "minecraft:chest"
+    },
+    {
+      "x": -1117,
+      "y": 64,
+      "z": -623,
+      "block": "minecraft:chest"
+    },
+    {
+      "x": -1092,
+      "y": 64,
+      "z": -613,
+      "block": "minecraft:blast_furnace"
+    },
+    {
+      "x": -1088,
+      "y": 64,
+      "z": -615,
+      "block": "minecraft:chest"
+    },
+    {
+      "x": -1088,
+      "y": 67,
+      "z": -632,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1088,
+      "y": 72,
+      "z": -630,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1087,
+      "y": 88,
+      "z": -631,
+      "block": "minecraft:chest"
+    },
+    {
+      "x": -1086,
+      "y": 76,
+      "z": -632,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1086,
+      "y": 80,
+      "z": -630,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1088,
+      "y": 80,
+      "z": -632,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1086,
+      "y": 67,
+      "z": -630,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1085,
+      "y": 67,
+      "z": -586,
+      "block": "minecraft:barrel"
+    },
+    {
+      "x": -1080,
+      "y": 67,
+      "z": -592,
+      "block": "minecraft:barrel"
+    }
+  ]
+}

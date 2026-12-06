@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "voicePackCount": 102,
+  "packId": "8fb31fe1-7970-4fbe-92f2-e36b03ffbe26",
+  "inputs": {
+    "platform": {
+      "name": "qiandengji-native-platform-0.1.4.jar",
+      "sha256": "f08e83768ea917d3d40680be7e2e2e8c208b27316be11f810d58775b83ed2841"
+    },
+    "bridge": {
+      "name": "qiandengji-maid-native-0.1.12-conversation.jar",
+      "sha256": "0d51948773f42f882e89a75af61574ea9da2da1c2829fd58cfb4bff73e51e0b1"
+    },
+    "nativeVoiceArchives": {
+      "abstract_maid_pack-1.1.0.zip": "5364c47f8ea96106675a38d71e63e9cb595e0ecd728ed6e821d450c1d09c76db",
+      "byd_bvvd-2.1.0.zip": "59ca232b0ffcb428125958f0a40176d77864bccece30847f0033edd827ce6013",
+      "changchun-1.0.0.zip": "e4a781ff9d5a529de0f082970ff5d446ad1aa26595e601285664ea0bba6afd1e",
+      "danxin_sound-1.0.0.zip": "16effb7fe6761add63d1044eb831ad36cc39b5c1aef88b3c0c389cac295e2773",
+      "god_eagle_brother-1.0.0.zip": "523383cb0ccb556a7b0d30a8d36e99d662903fd6f210ee3675b3d9e19365be3d",
+      "nahida-1.0.0.zip": "7abe533d07a9668db01fce5cb98f86f4a3bf1986f557ab4b1311f68490b213ad",
+      "qdj-original-voices-20261204-v1.zip": "bde646d6777a1ee8738e146e8cdb91f5e1ef4660560a993a97313f73466dcdbb",
+      "qdj-original-voices-20261204-v2.zip": "887dd564ed80cdd67d8e0be5ac2b217e8b240d59baccc8dc5f29d079d5763294",
+      "qdj-original-voices-20261204-v3.zip": "4858c24d8e3c4943da935c0f37ab50e34803605625a3b63c53dd44d7e79ecb98",
+      "stonaphrospack-0.0.1.zip": "ae2df70fe0a947b65083216c98bebb5d280abce63b5a9645fca1549508042c38",
+      "tangyuan_sound-1.1.0.zip": "9fa9b71e2d0b168dc58f6bf5d98190f4cf0efc0d2a5aff73223a056be6abee3b",
+      "the_best_soldier-1.0.0.zip": "ea63b1e0bcf30f94fac3629e8cdbaaf6fbb83cfd8e822d2d8a10016d55f3cb97",
+      "xuanxuan_sound-1.1.0.zip": "df87a40de64cb0642f7f103a8a7337599c5c6c2357cf66afef2c2dcad24c41bd",
+      "yezi_sound-1.1.0.zip": "b2b8ffec7ec19bf0cdefe84489dd17aaca22c99bff2e4a79a89ed7d9e00f5b86",
+      "zi_min-1.2.2.zip": "bfaf11921261aa0a08c872ce3005532edf402068f2dc844977e3b0760f5360c6"
+    }
+  },
+  "artifacts": {
+    "qiandengji-maid-voice-java-20261207-r1.zip": "307c57f89678a90cf658b96cdaa265bdd1d272507901c497a97d39746b96664a",
+    "Qiandengji-Maid-Voices-TLM-20261207-r1.zip": "2c8e3568719a13046bb6b928f6c483731f65ed54be8487852f585bb21310395a",
+    "qiandengji-native-platform-0.1.4.jar": "7095981e527d875f749c1a87606541b0a4691721a9e8f4c7a3e08aa04b0b95cd",
+    "qiandengji-cosmetics.json": "e1ee860d48e65b501613dede5fdeb69b09c905f9d5e09ce06950fcc595e7672a"
+  },
+  "publishedJavaPack": {
+    "filename": "qiandengji-maid-voice-java-20261207-r1.zip",
+    "bytes": 45801429,
+    "sha256": "307c57f89678a90cf658b96cdaa265bdd1d272507901c497a97d39746b96664a",
+    "sha1": "596abfec5222840b0c514deb5a9d5f8f732b62b6",
+    "url": "https://qiandengji-downloads-hk-20261023.oss-cn-hongkong.aliyuncs.com/releases/307c57f89678a90cf658b96cdaa265bdd1d272507901c497a97d39746b96664a/qiandengji-maid-voice-java-20261207-r1.zip"
+  },
+  "voicePreviewOverlaySha256": "fe1916824c538cecad994f23ccd11452b3b23a00c71555e03e2990a6e2f1aba1"
+}

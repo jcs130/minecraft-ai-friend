@@ -146,6 +146,8 @@ final class AgentCommunication {
         out.addProperty("progressCommand", "/mycli journal");
         out.addProperty("routesCommand", "/mycli guild board");
         out.addProperty("storyCommand", "/mycli world story status");
+        JsonObject campaign = AgentEntry.campaignSummary(plugin, p);
+        if (campaign != null) out.add("campaign", campaign);
         out.addProperty("skillsCommand", "/mycli skills"); out.addProperty("inventoryCommand", "/mycli inventory status");
         out.addProperty("fullCommand", "/mycli status full");
         out.addProperty("downed", plugin.isDowned(p)); out.addProperty("inDungeon", plugin.dungeonParticipant(p));
@@ -232,6 +234,12 @@ final class AgentCommunication {
         if (raw.length == 3 && raw[0].equalsIgnoreCase("world") && raw[1].equalsIgnoreCase("board")) { plugin.worldLife().command(p, raw); return; }
         if (raw.length == 3 && raw[0].equalsIgnoreCase("coach") && Set.of("next", "guide").contains(raw[1])) { plugin.agentCoach().command(p, raw); return; }
         if(raw.length>=2&&raw[0].equalsIgnoreCase("world")&&raw[1].equalsIgnoreCase("story")){plugin.worldLife().command(p,raw);return;}
+        if(raw.length>=1&&Set.of("story","主线","剧情").contains(raw[0].toLowerCase(Locale.ROOT))){
+            String[] forwarded=new String[raw.length+1];
+            forwarded[0]="world";forwarded[1]="story";
+            System.arraycopy(raw,1,forwarded,2,raw.length-1);
+            plugin.worldLife().command(p,forwarded);return;
+        }
         String[] args=Arrays.stream(raw).filter(s->!s.equals("--json")).toArray(String[]::new);
         String root=args.length==0?"status":args[0].toLowerCase(Locale.ROOT);
         if(root.equals("arena") && args.length >= 2) {

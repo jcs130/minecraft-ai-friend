@@ -50,6 +50,11 @@ public final class AgentCliTextTest {
         check("volatile metadata never leaks into default text", status.equals(text(AgentCliText.state(state))));
         state.add("authentication", object("{\"status\":\"authenticated\",\"authorized\":true}")); state.addProperty("downed", true);
         check("actual auth and rescue state shown", text(AgentCliText.state(state)).contains("已验证；倒地"));
+        state.add("campaign", object("{\"status\":\"active\",\"chapterTitle\":\"第一幕\",\"stageTitle\":\"初战试锋\",\"progressCurrent\":0,\"progressTarget\":2,\"nextCommand\":\"/mycli story status\"}"));
+        String currentStory = text(AgentCliText.state(state));
+        check("current chapter appears next to independent onboarding", currentStory.contains("[五幕主线] 第一幕 · 初战试锋（0/2）") && currentStory.contains("/mycli story status"));
+        check("existing next action is still reachable", currentStory.contains("/mycli tasks status"));
+        check("idle chapter is reported as a choice", AgentCliText.campaign(object("{\"status\":\"not_started\",\"nextCommand\":\"/mycli story start act1_first_flame\"}")).contains("暂无进行中的章节"));
 
         List<JsonObject> progress = new ArrayList<>();
         progress.add(object("{\"section\":\"main\",\"title\":\"新手主线\",\"graduated\":false,\"nextCommand\":\"/mycli tasks list\",\"missingConditions\":[\"完整交付委托\",\"读目录\"]}"));

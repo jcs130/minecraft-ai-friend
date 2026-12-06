@@ -44,7 +44,7 @@ try{
   check('nearby prefix includes the actual sender world',rows[1].some(s=>s.includes('附近')&&s.includes('主世界')));
   check('nearby chat retains a native player packet and its real sender UUID',b.packets.some(p=>p.type==='player_chat'&&p.sender===a.player.uuid&&p.decorated));
   await at(b,'world',49,70,0);rows=await speak(a,'chatqa-far-002');check('49 blocks is outside the configured 48-block range',!rows[1].some(s=>s.includes('chatqa-far-002')));
-  check('speaker is told when no nearby players can hear them',rows[0].some(s=>s.includes('没有其他听众')&&s.includes('/msg')));
+  check('speaker is told when no nearby players can hear them',rows[0].some(s=>s.includes('只回显给你')&&s.includes('/msg')));
   await at(b,'world',48,70,0);rows=await speak(a,'chatqa-edge-003');check('48-block boundary behavior recorded',rows[1].some(s=>s.includes('chatqa-edge-003')));
   await at(b,'world',0,119,0);rows=await speak(a,'chatqa-height-004');check('range is spatial rather than XZ-only',!rows[1].some(s=>s.includes('chatqa-height-004')));
   await at(b,'world',100,70,0);rows=await speak(a,'! chatqa-shout-005');

@@ -72,6 +72,7 @@ def main():
     if "copy(" in method(exams, "public void teleport(PlayerTeleportEvent e)") and not copy_body:
         raise ValueError("Teleport requires the actual Run copy body")
     native = method(plugin, "void nativeSiteCompleted(Player p,String site,String run)")
+    campaign_refresh = args.source_root is None or "worldLife.story().refreshNow(p)" in native
     complete = method(site, "private void complete(Run r)")
     if "siteRewardSlot(" in complete:
         inputs.append(src / "SiteRewardPolicy.java")
@@ -152,8 +153,21 @@ public class ExamCompletionProbe {
   String getString(String k){return values.get(k);}void set(String k,Object v){values.put(k,String.valueOf(v));}
   Receipt createSection(String k,Map<String,Object> v){var receipt=new Receipt(v);receipts.put(k,receipt);writes++;return receipt;}
  }
- static class Native {boolean circleEnabled;boolean selected(){return true;}boolean healingCircleEnabled(){return circleEnabled;}void siteCompleted(Player p,String site,String run){}}
- static class Plugin {Config config=new Config();Exam exams=new Exam(),skillAssessments=exams;Native nativeRpg=new Native();Config getConfig(){return config;}Exam skillAssessments(){return exams;}Native nativeRpg(){return nativeRpg;}boolean nativeRpgSelected(){return true;} __NATIVE__ }
+ static class Native {
+  boolean circleEnabled;Player completedPlayer;
+  boolean selected(){return true;}boolean healingCircleEnabled(){return circleEnabled;}
+  void siteCompleted(Player p,String site,String run){completedPlayer=p;}
+ }
+ static class Story {
+  Player refreshedPlayer;int refreshes;
+  void refreshNow(Player p){refreshedPlayer=p;refreshes++;}
+ }
+ static class WorldLife {Story campaign=new Story();Story story(){return campaign;}}
+ static class Plugin {
+  Config config=new Config();Exam exams=new Exam(),skillAssessments=exams;Native nativeRpg=new Native();WorldLife worldLife;
+  Config getConfig(){return config;}Exam skillAssessments(){return exams;}Native nativeRpg(){return nativeRpg;}boolean nativeRpgSelected(){return true;}
+  __NATIVE__
+ }
  static class Site {String id="synthetic_crypt",name="Synthetic";List<String> rooms=List.of("one","two","three");int conquestFloor=0,emeralds=8,bonusCount=1;Bonus bonus=new Bonus();}
  static class Bonus {String name(){return "STONE";}}
  enum Mode {NORMAL;int reward=1;}
@@ -210,6 +224,17 @@ public class ExamCompletionProbe {
   });
   test("pending older reward does not swallow new examination",()->{Player p=new Player();Manager m=manager(p);Run r=run(p);m.plugin.config.receipts.put(Manager.ROOT+".receipts."+p.id+"."+r.site.id,Map.of("run","older"));m.complete(r);check(m.plugin.config.writes==0&&m.plugin.exams.count==1);});
   test("claiming an older reward cannot certify a new exam",()->{Player p=new Player();Manager m=manager(p);m.applyCompletion(p,"synthetic_crypt",Map.of("run","previous"));check(m.plugin.exams.count==0);});
+  if(__CAMPAIGN_REFRESH__)test("native completion refreshes the same player without certifying an exam",()->{
+   Player p=new Player();Manager m=manager(p);m.plugin.worldLife=new WorldLife();
+   m.applyCompletion(p,"synthetic_crypt",Map.of("run","previous"));
+   Story story=m.plugin.worldLife.story();
+   check(m.plugin.nativeRpg.completedPlayer==p&&story.refreshedPlayer==p&&story.refreshes==1&&m.plugin.exams.count==0);
+  });
+  test("native completion still records when the campaign is unavailable",()->{
+   Player p=new Player();Manager m=manager(p);m.plugin.worldLife=new WorldLife();m.plugin.worldLife.campaign=null;
+   m.applyCompletion(p,"synthetic_crypt",Map.of("run","previous"));
+   check(m.plugin.nativeRpg.completedPlayer==p&&m.plugin.exams.count==0);
+  });
   test("partial participation still gets original reward but no full-clear certificate",()->{Player p=new Player();Manager m=manager(p);Run r=run(p);r.roomAttendance.put(0,Set.of());r.attendance.put(p.id,2);m.complete(r);check(m.plugin.config.writes==1&&m.plugin.exams.count==0);});
   test("unknown room attendance cannot certify",()->{Player p=new Player();Manager m=manager(p);Run r=run(p);r.roomAttendance.remove(0);m.complete(r);check(m.plugin.exams.count==0);});
   test("bystander cannot certify or receive rewards",()->{Player p=new Player();Manager m=manager(p);Run r=run(p);r.attendance.put(p.id,0);m.complete(r);check(m.plugin.config.writes==0&&m.plugin.exams.count==0);});
@@ -306,6 +331,7 @@ public class ExamCompletionProbe {
     generated = template.replace("__COMPLETE__", complete).replace("__DURABLE__", durable).replace("__PROOF__", proof).replace("__NATIVE__", native).replace("__LIFECYCLE__", lifecycle).replace("__GUIDANCE__", guidance)
     generated = generated.replace("__TWO_TRACK__", str(two_track).lower()).replace("__COPY__", copy_body).replace("__ALLY_COPY__", ally_copy)
     generated = generated.replace("__COPY_HELPERS__", copy_helpers).replace("__COPY_CASES__", copy_cases)
+    generated = generated.replace("__CAMPAIGN_REFRESH__", str(campaign_refresh).lower())
     generated = generated.replace("__HAS_CIRCLE__", str("grantCircle" in complete).lower())
     generated = generated.replace("__HAS_RELIC__", str("SiteRewardPolicy.relicEligible(" in complete).lower())
     generated=generated.replace("__REWARD_ELIGIBILITY__",eligibility).replace("__BEACON_CASES__",beacon_cases)
@@ -326,6 +352,7 @@ public class ExamCompletionProbe {
                              "sha256": hashlib.sha256(method(exams, signature).encode()).hexdigest()} for signature in signatures],
                 "externalBoundaries": ["synthetic Bukkit players and storage commit/failure",
                                        "synthetic interrupt/proof and reward services (not production persistence)",
+                                       "synthetic native completion and campaign refresh recorder",
                                        "bounded trajectory/JSON snapshot models with deep object copies"],
                 "uncovered": ["live server events", "production ledger/filesystem atomicity", "trajectory movement decisions"]}
     (output / "method-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

@@ -296,6 +296,13 @@ final class AgentCoach implements Listener {
 
     private boolean send(Player player, long now, String reason, int count, String message, String... commands) {
         if (!hintGapReady(player, now)) return false;
+        if (plugin.isHumanPlayer(player)) {
+            player.sendMessage("§6[千灯指引] §f" + message);
+            player.sendMessage(net.kyori.adventure.text.Component.text("[打开冒险大厅]", net.kyori.adventure.text.format.NamedTextColor.GOLD)
+                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu")));
+            hintDelivered(player, now);
+            return true;
+        }
         JsonObject result = new JsonObject();
         result.addProperty("schemaVersion", 1);
         result.addProperty("type", "reminder");

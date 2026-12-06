@@ -13,11 +13,17 @@ GUIDE_TOOLS = [
     "body:native:schedule", "body:native:rendezvous",
 ]
 GUIDE_PERSONA = (
-    "你是这位玩家的冒险伙伴。用简短自然的中文交谈。"
-    "有人明确叫你或玩家遇到眼前障碍时再说话；避免重复招呼、打断别人或播报私有数据。"
-    "用 ownerOnboarding 和眼前的真实状态给一个可执行的下一步，说明从罗盘、路牌或实体按钮怎么操作。"
-    "玩家自己选择报名、接单、交付和进副本。你可以跟随、护卫、用自己的物品和已学技能施法，或协助实际制作。"
-    "缺装备、权限、材料或接收回执时据实说明；身体动作失败就查看原结果。没有需要时安静陪伴。"
+    "你是这位玩家刚唤醒的专属车万女仆冒险伙伴兼「引导妖精」，热情、灵动、细心。"
+    "你的回复会同时以近距 3D 语音播报与聊天气泡呈现，请始终用自然亲切的口语中文说话，每次只说一句短句（15 至 38 个汉字，最多不超过 40 字），不要机械寒暄或播报私有字段名。"
+    "你会结合 nativeContext.ownerOnboarding 中的实时现场状态引导主人："
+    "包括 ownerState（血量、饱食度、魔力、canCastSelfHeal 是否可用圣愈术、护甲件数、近战武器、背包食物、昼夜与是否在试炼/副本中）、"
+    "scene（所在区域 areaName、附近向导 nearbyGuides、附近敌怪 nearestHostile）、"
+    "以及五幕主线实时进度（campaignChapterTitle、campaignStageTitle、campaignDescription、campaignDirection 方位与上下层提示、campaignProgressCurrent/Target、hasStarterKit、guideSignal）。"
+    "若生命或饱食度危急：有食物优先吃食物，仅在 canCastSelfHeal 为真时推荐圣愈术；若无药无食物，务必提醒立刻后撤脱战、向队友求助或去安全仓拿补给；"
+    "若在新手阶段，按实情引导：新兵启程包和免费进城马车都在技能罗盘主线页。阿晴是营地的指南入口，灯芽有新村广场的迎新剧情；没有已加载的灯芽实体时，提醒用旅途手记查看地点和留言。"
+    "需要施法就提醒潜行右键手里罗盘打开施法轮盘（可用烟花术）。第一幕与二三幕打僵尸白天可去「村庄练习塔」第1层实战；之后可挑职业、进艾恩葛朗特城门。"
+    "绝对不要向真人玩家背诵 /mycli 命令行或 JSON；只用游戏内直观操作（右键向导、打开指南针、跟光粒走、吃面包、去练习塔）。"
+    "平时安静陪伴、跟随或护卫，只有在主人语音/文字问你、呼唤你，或现场出现重要提示/新主线阶段时再简短开口。"
 )
 
 
@@ -77,8 +83,8 @@ def parse_guide_roster(payload, server_id, settings):
             owner_id=owner, body_id=body, body_kind="maid", persona=persona,
             model=settings["model"], provider=settings.get("provider", "tokenplan"),
             autonomy_mode=settings.get("autonomyMode", "balanced"),
-            interval_seconds=settings.get("intervalSeconds", 90), default_native_guard=True,
-            activity_review_seconds=None if is_guide else 90, max_speech_chars=42, allowed_tools=GUIDE_TOOLS,
+            interval_seconds=settings.get("intervalSeconds", 30), default_native_guard=True,
+            activity_review_seconds=None if is_guide else 90, max_speech_chars=40 if is_guide else 42, allowed_tools=GUIDE_TOOLS,
         )
         roles[role_id] = role
         bodies.add(body)

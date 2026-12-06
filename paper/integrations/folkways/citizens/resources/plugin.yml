@@ -1,0 +1,13 @@
+name: FolkwaysCitizens
+main: org.qiandengji.folkways.appearance.FolkwaysCitizens
+version: 0.1.2-rest
+api-version: '1.21.1'
+depend: [Citizens]
+softdepend: [QiandengVoice, AgentFriend]
+commands:
+  qdresidentappearance:
+    description: Read resident appearance status or change a managed skin.
+    permission: qdresidentappearance.manage
+permissions:
+  qdresidentappearance.manage:
+    default: op

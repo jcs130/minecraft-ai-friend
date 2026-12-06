@@ -383,7 +383,7 @@ final class WaypointManager implements Listener {
         if (state == WaypointTravelReceipt.State.ARRIVED) {
             Location at = p.getLocation();
             arrival = new WaypointTravelReceipt.Arrival(at.getWorld().getKey().toString(), at.getX(), at.getY(), at.getZ());
-            mana = TravelMagic.LOCAL_MANA;
+            mana = outcome.reason().equals("already_at_destination") ? 0 : TravelMagic.LOCAL_MANA;
         } else if (state == WaypointTravelReceipt.State.DENIED) {
             mana = 0;
         }
@@ -414,7 +414,7 @@ final class WaypointManager implements Listener {
         if (denied != null) { reply.accept(new Outcome(false, denied)); return; }
         if (requests.containsKey(p.getUniqueId())) { reply.accept(new Outcome(false, "busy")); return; }
         if (at == null) { reply.accept(new Outcome(false, "world_unavailable")); return; }
-        if (!plugin.hasMana(p, mana)) { reply.accept(new Outcome(false, "not_enough_mana")); return; }
+        if (!alreadyAt(p.getLocation(), at) && !plugin.hasMana(p, mana)) { reply.accept(new Outcome(false, "not_enough_mana")); return; }
         Location origin = p.getLocation().clone();
         UUID request = UUID.randomUUID(), player = p.getUniqueId(); requests.put(player, request);
         reply.accept(new Outcome(false, "loading"));
@@ -453,6 +453,12 @@ final class WaypointManager implements Listener {
                         if (!query.testState(BukkitAdapter.adapt(online.getLocation()), WorldGuardPlugin.inst().wrapPlayer(online), Flags.EXIT)) reason = "protected_exit";
                     } catch (RuntimeException | LinkageError unavailable) { reason = "protection_unavailable"; }
                     if (reason != null) { reply.accept(new Outcome(false, reason)); return; }
+                    Double before = plugin.travelManaBalance(online);
+                    if (alreadyAt(online.getLocation(), landing)) {
+                        publishSettlement(online, raw, 0, before, before);
+                        reply.accept(new Outcome(true, "already_at_destination"));
+                        return;
+                    }
                     final String problem;
                     try { problem = plugin.travelMagic().teleportCheckedProblem(online, landing, raw, "传送点术·" + title, mana); }
                     catch (RuntimeException | LinkageError unconfirmed) {
@@ -467,7 +473,10 @@ final class WaypointManager implements Listener {
                         case "unsafe_destination", "charge_unconfirmed", "team_admission_unconfirmed" -> "travel_outcome_unconfirmed";
                         default -> "teleport_rejected";
                     };
-                    if (moved) online.sendMessage("MC_DESTINATION id=" + raw + " " + LocationOutput.fields(online.getLocation()));
+                    if (moved) {
+                        publishSettlement(online, raw, mana, before, plugin.travelManaBalance(online));
+                        online.sendMessage("MC_DESTINATION id=" + raw + " " + LocationOutput.fields(online.getLocation()));
+                    }
                     reply.accept(new Outcome(moved, outcome, moved ? "ok" : problem));
                     plugin.refreshAgentState(online);
                 } finally { if (ticket) chunk.removePluginChunkTicket(plugin); }
@@ -478,6 +487,21 @@ final class WaypointManager implements Listener {
             plugin.getLogger().warning("Waypoint chunk request failed: " + error);
         }
     }
+    static boolean alreadyAt(Location from, Location landing) {
+        return from.getWorld() == landing.getWorld() && from.getBlockX() == landing.getBlockX()
+                && from.getBlockY() == landing.getBlockY() && from.getBlockZ() == landing.getBlockZ();
+    }
+
+    private static void publishSettlement(Player player, String target, int spent, Double before, Double after) {
+        JsonObject receipt = new JsonObject();
+        receipt.addProperty("schemaVersion", 1);
+        receipt.addProperty("target", target);
+        receipt.addProperty("spentMana", spent);
+        if (before != null) receipt.addProperty("manaBefore", before);
+        if (after != null) receipt.addProperty("manaAfter", after);
+        player.sendMessage("MC_TRAVEL_SETTLEMENT " + receipt);
+    }
+
     JsonArray observationShares() {
         JsonArray out=new JsonArray();points.values().stream().filter(v->v.share!=null&&!v.share.isEmpty()).limit(128).forEach(v->{JsonObject j=json(v,true);j.addProperty("kind","public_waypoint");out.add(j);});return out;
     }
@@ -501,7 +525,7 @@ final class WaypointManager implements Listener {
         j.addProperty("success", success); j.addProperty("reason", reason); j.addProperty("manaCost", action.equals("teleport") ? 6 : 0);
         boolean uncertain = reason.equals("travel_outcome_unconfirmed");
         j.addProperty("status", reason.equals("loading") ? "pending" : uncertain ? "unknown" : success ? "success" : "denied");
-        if (!uncertain) j.addProperty("spentMana", success && action.equals("teleport") ? 6 : 0);
+        if (!uncertain) j.addProperty("spentMana", success && action.equals("teleport") && !reason.equals("already_at_destination") ? 6 : 0);
         if (v != null) j.add("point", json(v, action.equals("share") || action.equals("unshare")));
         ActionFeedback.Advice advice = !success && !reason.equals("loading") ? ActionFeedback.advice("waypoint", reason, "") : null;
         if (advice != null) advice.add(j);
@@ -514,6 +538,7 @@ final class WaypointManager implements Listener {
                 case "cancel" -> "已取消命名。";
                 default -> action.equals("teleport") ? "已到达「" + v.name + "」。" : "已保存「" + v.name + "」；/mycli goto personal:" + v.name + "。";
             };
+            case "already_at_destination" -> "你已经在该传送点，无需移动，魔力保持原值。";
             case "loading" -> "正在准备传送点，请稍候并留在原地；成功传送才消耗 6 魔力。";
             case "travel_outcome_unconfirmed" -> "传送结果未确认，请先查看当前位置和魔力。";
             case "invalid_name" -> "名字支持 1–24 个中文字、字母、数字、_、-，不含空格。";

@@ -154,11 +154,13 @@ def build(target, output, tools, component='all'):
         raise ValueError('Use a new output directory to avoid stale compiled classes.')
     output.mkdir(parents=True)
     classpath=os.pathsep.join(map(str,[paper,*sorted((target/'libraries').rglob('*.jar')),*sorted((target/'plugins').glob('*.jar'))]))
-    projects=['AgentFriend','CortiEyeMirror'] if component=='all' else [component]
+    projects=['AgentFriend','CortiEyeMirror','GuideLectern'] if component=='all' else [component]
     summaries=[]
     for name in projects:
         project=ROOT/'paper/plugins'/name; classes=output/(name+'-classes');classes.mkdir()
-        sources=[*sorted((project/'src').rglob('*.java')),*sorted((ROOT/'paper/plugins/shared/src').rglob('*.java'))]
+        sources=sorted((project/'src').rglob('*.java'))
+        if name != 'GuideLectern':
+            sources.extend(sorted((ROOT/'paper/plugins/shared/src').rglob('*.java')))
         args=['-proc:none','-encoding','UTF-8','--release','21','-cp',classpath,'-d',str(classes),*map(str,sources)]
         argfile=output/(name+'.args')
         argfile.write_text('\n'.join('"'+a.replace('\\','/').replace('"','\\"')+'"' for a in args),encoding='utf-8')
@@ -191,7 +193,7 @@ def main():
     parser.add_argument('--directory',type=Path)
     parser.add_argument('--output',type=Path)
     parser.add_argument('--jdk',type=Path)
-    parser.add_argument('--component',choices=['all','AgentFriend','CortiEyeMirror'],default='all')
+    parser.add_argument('--component',choices=['all','AgentFriend','CortiEyeMirror','GuideLectern'],default='all')
     parser.add_argument('--accept-eula',action='store_true')
     parser.add_argument('--resume',action='store_true')
     parser.add_argument('--port',type=int,default=25565)

@@ -202,6 +202,9 @@ class MaidCompanions:
         self.missing_since: float | None = None
         self.blocked_until: dict[str, float] = {}
         self.blocked_walk: _BlockedWalk | None = None
+        self.last_observed_target: tuple[str, str, Point] | None = None
+        self._pending_rendezvous: tuple[str, str, Point] | None = None
+        self.recent_rendezvous: tuple[str, str, Point, float] | None = None
 
     @property
     def active(self) -> bool:
@@ -219,6 +222,9 @@ class MaidCompanions:
         self.last_goal = self.last_origin = None
         self.attempts = 0
         self.missing_since = None
+        self.last_observed_target = None
+        self._pending_rendezvous = None
+        self.recent_rendezvous = None
 
     def _alongside(self):
         self.status = "alongside"
@@ -249,6 +255,7 @@ class MaidCompanions:
                     self._clear("target_lost")
             return
         self.missing_since = None
+        self.last_observed_target = (player.uuid, player.dimension, player.position)
         if player.distance is not None and player.distance <= ARRIVAL_RANGE:
             self.remote_sent = False
             if self.mode == "approach":
@@ -343,6 +350,10 @@ class MaidCompanions:
         elif self.mode == "approach":
             self._clear("arrived")
         else:
+            pending = self._pending_rendezvous or self.last_observed_target
+            self._pending_rendezvous = None
+            if pending is not None and pending[0] == target:
+                self.recent_rendezvous = (*pending, self.clock() + BLOCKED_COOLDOWN)
             self.remote_sent = False
             self.last_goal = self.last_origin = None
             self.attempts = 0
@@ -366,6 +377,14 @@ class MaidCompanions:
         origin = _point(observation.get("actualPosition")) or self.last_origin
         self.blocked_walk = _BlockedWalk(receipt.request_id, self.target, step.args["dimension"], origin,
                                          destination, reason, self.clock() + BLOCKED_COOLDOWN)
+
+    def _rendezvous_recently_tried(self, player: _Player, now: float) -> bool:
+        if not self.recent_rendezvous:
+            return False
+        uid, dim, pos, retry_at = self.recent_rendezvous
+        return (now < retry_at and uid == player.uuid and dim == player.dimension
+                and math.floor(pos[1]) == math.floor(player.position[1])
+                and math.dist(pos, player.position) < 2)
 
     def next_step(self, snapshot: BodySnapshot | None, *, busy: bool = False, can_teleport: bool = False) -> Step | None:
         """Generate one action from a fresh observation when the host can act."""
@@ -419,8 +438,12 @@ class MaidCompanions:
         blocked = self.blocked_walk
         same_blocked_walk = blocked and blocked.matches(player, snapshot.dimension, origin, destination, now)
         no_progress = self.attempts >= 2 and self.last_origin and math.dist(origin, self.last_origin) < 1.5
-        use_spell = not register and (self.travel == "teleport" or
-                                     (self.travel == "auto" and can_teleport and (remote or no_progress or same_blocked_walk)))
+        already_rendezvoused = self._rendezvous_recently_tried(player, now)
+        use_spell = not register and (
+            self.travel == "teleport"
+            or (self.travel == "auto" and can_teleport
+                and (remote or (not already_rendezvoused and (no_progress or same_blocked_walk))))
+        )
         if use_spell:
             if self.remote_sent:
                 self.status = "check_original_rendezvous_receipt"
@@ -429,6 +452,7 @@ class MaidCompanions:
                 self.fail_pending_transfer("rendezvous_skill_unavailable")
                 return None
             self.remote_sent = True
+            self._pending_rendezvous = (player.uuid, player.dimension, player.position)
             self.status = "check_original_rendezvous_receipt"
             self.last_walk = now
             return Step(tool="body:native:rendezvous", args={"targetUuid": player.uuid})

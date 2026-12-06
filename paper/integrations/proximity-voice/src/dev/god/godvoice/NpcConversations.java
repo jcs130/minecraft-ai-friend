@@ -43,6 +43,7 @@ final class NpcConversations implements Listener {
                                 String event,String text,String channel,long occurredAt,long expiresAt) {}
     private final Map<String,PendingInput> pendingInputs=new LinkedHashMap<>();
     private final Map<String,Long> recentChatRoutes=new LinkedHashMap<>();
+    private final Map<String,Long> recentResidentLocalRoutes=new LinkedHashMap<>();
     private final Map<UUID,long[]> inputCounts=new HashMap<>(); // accepted, expired, uncertain; no transcript in diagnostics
     private final Map<UUID,String> lastInputState=new HashMap<>();
     private final Map<UUID,Long> lastInputAt=new HashMap<>();
@@ -50,6 +51,7 @@ final class NpcConversations implements Listener {
             dialogueEligibilityRejections,dialogueDeliveryAttempts,inboxBindingRejections;
     private static final Set<String> CLOSINGS=Set.of("好","好的","嗯","嗯嗯","收到","明白了","知道了","谢谢","谢谢你","辛苦了","再见","拜拜","回头聊");
     private long lastWarning;
+    private boolean essentialsLocalActive;
     NpcConversations(PaperVoicePlugin plugin,Path file)throws Exception {
         this.plugin=plugin;
         Map<UUID,NpcDialoguePolicy.Profile> configured=Files.exists(file)?NpcDialoguePolicy.profiles(JsonParser.parseString(Files.readString(file)).getAsJsonObject()):Map.of();
@@ -59,6 +61,7 @@ final class NpcConversations implements Listener {
             Bukkit.getScheduler().runTaskTimerAsynchronously(plugin,()->profiles=NpcDialoguePolicy.residentNames(configured,names),1,100);
         }
         Bukkit.getPluginManager().registerEvents(this,plugin);
+        if (configured.values().stream().anyMatch(NpcDialoguePolicy.Profile::avatarResident)) registerResidentLocalChat();
         Bukkit.getScheduler().runTaskTimer(plugin,this::drainInputs,1,5);
     }
     boolean configured(UUID id){return profiles.containsKey(id);}
@@ -72,10 +75,22 @@ final class NpcConversations implements Listener {
             return matches.size() == 1 ? matches.getFirst() : null;
         }
     }
+    static Entity visibleBody(Player viewer, Entity body, NpcDialoguePolicy.Profile profile) {
+        if (profile != null && profile.avatarResident()) return FolkwaysAvatars.visibleFor(viewer, body);
+        return body != null && viewer.canSee(body) ? body : null;
+    }
+    private static boolean canAddressDirectly(Player viewer, Entity body, NpcDialoguePolicy.Profile profile) {
+        return viewer.canSee(body) || visibleBody(viewer, body, profile) != null;
+    }
+
+    static boolean seesBody(Player viewer, Entity body, NpcDialoguePolicy.Profile profile) {
+        Entity visible = visibleBody(viewer, body, profile);
+        return visible != null && viewer.hasLineOfSight(visible);
+    }
     boolean hears(Player player, Entity entity, NpcDialoguePolicy.Profile profile) {
         return entity != null && player.isOnline() && !player.isDead() && !player.isInvisible()
                 && player.getGameMode() != GameMode.SPECTATOR && player.getWorld().equals(entity.getWorld())
-                && player.canSee(entity)
+                && visibleBody(player,entity,profile)!=null
                 && NpcDialoguePolicy.nearby(player.getUniqueId(), entity.getUniqueId(), player.getWorld().getUID(),
                     entity.getWorld().getUID(), player.getLocation().distanceSquared(entity.getLocation()), profile.range());
     }
@@ -86,6 +101,7 @@ final class NpcConversations implements Listener {
                 && !villager.isInvisible()
                 && profile.residentId().equals(villager.getPersistentDataContainer().get(VILLAGER_ID,PersistentDataType.STRING))
                 && liveVillager(profile,villager)?villager:null;
+        if(profile.folkways())return FolkwaysTurns.isFolkwaysBody(entity)?entity:null;
         try{
             Object handle=entity.getClass().getMethod("getHandle").invoke(entity);
             String type=handle.getClass().getName();
@@ -134,10 +150,10 @@ final class NpcConversations implements Listener {
         var binding=hosted.get(entity.getUniqueId());
         return binding!=null && binding.current(entity,System.nanoTime()) && entity.isValid() && !entity.isDead();
     }
-    boolean bindVillager(UUID id,Function<String,Boolean> input){
+    boolean bindResident(UUID id,String kind,Function<String,Boolean> input){
         var profile=profiles.get(id);
         Entity body=live(id);
-        if(profile==null||!profile.kind().equals("villager")||body==null||input==null)return false;
+        if(profile==null||!profile.residentLane()||!profile.kind().equals(kind)||body==null||input==null)return false;
         long now=System.nanoTime();
         var prior=hosted.get(id);
         if(prior!=null&&prior.current(body,now))hosted.put(id,new Binding(body,input,now,prior.generation()));
@@ -150,11 +166,11 @@ final class NpcConversations implements Listener {
         var body=live(id);
         var player=Bukkit.getPlayer(listener);
         var binding=hosted.get(id);
-        if(profile==null||!profile.kind().equals("villager")||turn==null||body==null||player==null
+        if(profile==null||!profile.residentLane()||turn==null||body==null||player==null
                 ||binding==null||!binding.current(body,System.nanoTime())
                 ||!turn.current(body,player,body.getWorld().getUID(),binding.generation(),System.currentTimeMillis())
-                ||(turn.direct() ? !player.isOnline() || player.isDead() || !player.canSee(body)
-                                 : !hears(player,body,profile)||!player.hasLineOfSight(body)))return null;
+                ||(turn.direct() ? !player.isOnline() || player.isDead() || !canAddressDirectly(player,body,profile)
+                                 : !hears(player,body,profile)||!seesBody(player,body,profile)))return null;
         return player;
     }
     boolean privateVillagerTurn(UUID actor,UUID listener,String event){
@@ -186,23 +202,25 @@ final class NpcConversations implements Listener {
         Player source=Bukkit.getPlayer(actor);
         if(source==null||source.isDead()||source.isInvisible()||source.getGameMode()==GameMode.SPECTATOR||!source.getWorld().getUID().equals(world))return true;
         if(System.currentTimeMillis()-occurredAt>120_000||occurredAt>System.currentTimeMillis())return true;
-        if (groupChat(source, text, audience, utterance, "voice", occurredAt)) return true;
+        if (groupChat(source, text, audience, utterance, "voice", occurredAt, true)) return true;
         var named=NpcDialoguePolicy.addressed(profiles.values(),text,true);
         var address=named!=null?named:address(source,text,NpcDialoguePolicy.fresh(occurredAt,System.currentTimeMillis()));
         if(named!=null && named.profile().kind().equals("numen") && NpcDialoguePolicy.asksForAction(named.text())
                 && audience.contains(named.profile().id()) && hears(source,live(named.profile().id()),named.profile())
                 && deliver(source,named.profile().id(),"voice_direct_"+utterance+"_"+named.profile().id(),text,"voice",occurredAt)) return true;
         if(address!=null&&audience.contains(address.profile().id())&&
-            natural(source,address,"nearby",audience,"voice_"+utterance))return true;
+            natural(source,address,"nearby",audience,"voice_"+utterance,occurredAt))return true;
         for(UUID target:audience)deliver(source,target,"voice_"+utterance,text,"voice",occurredAt);
         return address!=null;
     }
 
-    private boolean groupChat(Player speaker, String text, Set<UUID> audience, UUID input, String channel, long at) {
+    private boolean groupChat(Player speaker, String text, Set<UUID> audience, UUID input, String channel, long at,
+                              boolean acceptsLocalResidents) {
         var group = NpcDialoguePolicy.group(profiles.values(), text);
         if (group == null) return false;
         if (closing(group.message())) return true;
         for (var profile : group.recipients()) {
+            if (!acceptsLocalResidents && localResidentOnly(profile)) continue;
             var body = live(profile.id());
             if (!hears(speaker, body, profile)) continue;
             // ASR listeners must have been present throughout the original utterance.
@@ -227,18 +245,25 @@ final class NpcConversations implements Listener {
         if(line.isEmpty()||line.startsWith("@")||line.startsWith("/")||line.startsWith("!"))return null;
         var facing=player.getTargetEntity(5);
         var profile=facing==null?null:profiles.get(facing.getUniqueId());
+        if(profile==null && facing!=null){
+            Entity origin=FolkwaysAvatars.origin(facing);
+            if(origin!=null){
+                var candidate=profiles.get(origin.getUniqueId());
+                if(candidate!=null && candidate.avatarResident() && live(candidate.id())==origin)profile=candidate;
+            }
+        }
         return profile==null?null:new NpcDialoguePolicy.Address(profile,line);
     }
 
-    private boolean natural(Player player,NpcDialoguePolicy.Address address,String scope,Set<UUID> audience,String input){
+    private boolean natural(Player player,NpcDialoguePolicy.Address address,String scope,Set<UUID> audience,String input,long capturedAt){
         var profile=address.profile();
         var body=live(profile.id());
-        if(configured(player.getUniqueId())||!hears(player,body,profile)||!player.hasLineOfSight(body))return false;
+        if(configured(player.getUniqueId())||!hears(player,body,profile)||!seesBody(player,body,profile))return false;
         if(profile.kind().equals("maid")&&!profile.owner().equals(player.getUniqueId())
                 &&player.getLocation().distanceSquared(body.getLocation())>64)return false;
         if(closing(address.text()))return true;
-        if(profile.kind().equals("villager")||profile.kind().equals("maid"))
-            return deliver(player,profile.id(),"addressed_"+input+"_"+profile.id(),address.text(),input.startsWith("voice_")?"voice":"chat",System.currentTimeMillis());
+        if(profile.residentLane()||profile.kind().equals("maid"))
+            return deliver(player,profile.id(),"addressed_"+input+"_"+profile.id(),address.text(),input.startsWith("voice_")?"voice":"chat",profile.folkways()?capturedAt:System.currentTimeMillis());
         if(!delivered.add(profile.id(),player.getUniqueId(),"natural_"+input,System.currentTimeMillis()))return true;
         return plugin.naturalNpcDialogue(profile,player,address.text(),scope,audience,input.startsWith("voice_")?"voice":"text");
     }
@@ -249,7 +274,7 @@ final class NpcConversations implements Listener {
         if (NpcDialoguePolicy.group(profiles.values(), text) != null) return true;
         var address=address(actor,text,true);
         return address!=null&&address.profile().kind().equals("maid")&&
-            natural(actor,address,"public",recipients,"chat_"+UUID.randomUUID());
+            natural(actor,address,"public",recipients,"chat_"+UUID.randomUUID(),System.currentTimeMillis());
     }
 
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
@@ -261,7 +286,7 @@ final class NpcConversations implements Listener {
         if(event.getHand()!=EquipmentSlot.HAND||player.isSneaking()||!player.getInventory().getItemInMainHand().getType().isAir())return;
         var profile=profiles.get(event.getRightClicked().getUniqueId());
         if(profile==null||!profile.kind().equals("numen")||player.getLocation().distanceSquared(event.getRightClicked().getLocation())>25)return;
-        natural(player,new NpcDialoguePolicy.Address(profile,"你好。"),"private",Set.of(),"greeting");
+        natural(player,new NpcDialoguePolicy.Address(profile,"你好。"),"private",Set.of(),"greeting",System.currentTimeMillis());
     }
     void said(UUID actor,String operation,String text,long occurredAt){
         Entity source=live(actor);if(source==null||!NpcDialoguePolicy.fresh(occurredAt,System.currentTimeMillis()))return;
@@ -305,7 +330,7 @@ final class NpcConversations implements Listener {
         return body != null && profile != null && listener.isOnline() && !listener.isDead() && !listener.isInvisible()
                 && listener.getGameMode() != GameMode.SPECTATOR && listener.getWorld() != null
                 && listener.getWorld().equals(body.getWorld()) && body.getWorld() != null
-                && listener.canSee(body) && listener.hasLineOfSight(body)
+                && seesBody(listener,body,profile)
                 && NpcDialoguePolicy.nearby(listener.getUniqueId(), body.getUniqueId(), listener.getWorld().getUID(),
                     body.getWorld().getUID(), listener.getLocation().distanceSquared(body.getLocation()), profile.range());
     }
@@ -317,7 +342,7 @@ final class NpcConversations implements Listener {
             if(!(target instanceof Player listener)||!listener.isOnline()||listener.getGameMode()==GameMode.SPECTATOR
                     ||!listener.canSee(speaker))return false;
         }else{
-            if(!profile.id().equals(target.getUniqueId())||!speaker.canSee(target)||!speaker.hasLineOfSight(target))return false;
+            if(!profile.id().equals(target.getUniqueId())||!seesBody(speaker,target,profile))return false;
             range=Math.min(range,profile.range());
             if(profile.kind().equals("maid")&&!speaker.getUniqueId().equals(profile.owner()))range=Math.min(range,8);
         }
@@ -327,13 +352,13 @@ final class NpcConversations implements Listener {
         if(source==null||entity==null||profile==null||!source.isValid()||source.isDead()
                 ||!source.getWorld().equals(entity.getWorld())||!NpcDialoguePolicy.nearby(source.getUniqueId(),profile.id(),
                 source.getWorld().getUID(),entity.getWorld().getUID(),source.getLocation().distanceSquared(entity.getLocation()),profile.range()))return false;
-        if(profile.kind().equals("villager")&&(!(source instanceof Player speaker)||!hears(speaker,entity,profile)
-                ||!speaker.hasLineOfSight(entity)||!(event.startsWith("addressed_")||event.startsWith("voice_group_")||event.startsWith("chat_group_"))))return false;
+        if(profile.residentLane()&&(!(source instanceof Player speaker)||!hears(speaker,entity,profile)
+                ||!seesBody(speaker,entity,profile)||!(event.startsWith("addressed_")||event.startsWith("voice_group_")||event.startsWith("chat_group_"))))return false;
         // Preserve original partner/visitor boundaries, including when a temporarily unavailable inbox recovers.
         if(channel.equals("voice")&&profile.kind().equals("maid")&&!source.getUniqueId().equals(profile.owner())
                 &&source.getLocation().distanceSquared(entity.getLocation())>64)return false;
         if(source instanceof Player player&&(Bukkit.getPlayer(player.getUniqueId())!=player||!player.isOnline()
-                ||player.isInvisible()||player.getGameMode()==GameMode.SPECTATOR||!player.canSee(entity)))return false;
+                ||player.isInvisible()||player.getGameMode()==GameMode.SPECTATOR||visibleBody(player,entity,profile)==null))return false;
         return true;
     }
     private boolean deliver(Entity source,UUID target,String event,String text,String channel,long occurredAt){
@@ -341,6 +366,8 @@ final class NpcConversations implements Listener {
         long now=System.currentTimeMillis();
         if(occurredAt>now||now-occurredAt>120_000||!eligible(source,entity,profile,event,channel)){dialogueEligibilityRejections++;return false;}
         try{NpcDialoguePolicy.text(text);}catch(IllegalArgumentException invalid){return false;}
+        if (profile.folkways() && source instanceof Player speaker
+                && plugin.explainFolkwaysUnavailable(speaker,entity,profile)) return true;
         String key=target+"/"+source.getUniqueId()+"/"+event;
         if(pendingInputs.containsKey(key))return true; // handled by the same queued input, not a second route
         if(pendingInputs.size()>=256){recordInput(target,"inbox_delivery_queue_full",occurredAt,1);return false;}
@@ -407,9 +434,10 @@ final class NpcConversations implements Listener {
         row.addProperty("countsScope","current_server_process");row.addProperty("actualHearingVerified",false);return row;
     }
     boolean tellVillager(NpcDialoguePolicy.Profile profile,Player speaker,UUID request,String text,long now){
+        if(!profile.kind().equals("villager"))return false;
         Entity entity=live(profile.id());
         if(profile.residentId()==null||entity==null||Bukkit.getPlayer(speaker.getUniqueId())!=speaker
-                ||speaker.isDead()||!speaker.canSee(entity))return false;
+                ||speaker.isDead()||!canAddressDirectly(speaker,entity,profile))return false;
         return deliverBound(profile,entity,speaker,request.toString(),text,"chat",now,true);
     }
     private boolean deliverBound(NpcDialoguePolicy.Profile profile,Entity entity,Entity source,String id,
@@ -454,25 +482,84 @@ final class NpcConversations implements Listener {
         catch(RuntimeException uncertain){warn();throw uncertain;}
     }
     private void warn(){long now=System.nanoTime();if(now-lastWarning>30_000_000_000L){lastWarning=now;plugin.getLogger().warning("NPC dialogue could not be delivered; no action or automatic replay was attempted");}}
-    private boolean claimChatRoute(UUID actor,String text,long now){
-        recentChatRoutes.entrySet().removeIf(entry->now-entry.getValue()>2_000);
-        String key=actor+"\0"+text;
-        Long prior=recentChatRoutes.get(key);
-        if(prior!=null&&now-prior<=2_000)return false;
-        recentChatRoutes.put(key,now);
-        while(recentChatRoutes.size()>256)recentChatRoutes.remove(recentChatRoutes.keySet().iterator().next());
-        return true;
+    private static boolean claimChatRoute(Map<String,Long> routes,UUID actor,String text,long now){
+        synchronized (routes) {
+            routes.entrySet().removeIf(entry->now-entry.getValue()>2_000);
+            String key=actor+"\0"+text;
+            Long prior=routes.get(key);
+            if(prior!=null&&now-prior<=2_000)return false;
+            routes.put(key,now);
+            while(routes.size()>256)routes.remove(routes.keySet().iterator().next());
+            return true;
+        }
     }
+
+    private void registerResidentLocalChat() {
+        var manager = Bukkit.getPluginManager();
+        var essentials = manager.getPlugin("Essentials");
+        var chat = manager.getPlugin("EssentialsChat");
+        if (essentials == null || chat == null || !essentials.isEnabled() || !chat.isEnabled()) return;
+        try {
+            // Essentials removes its shout prefix before Bukkit/Paper's final chat event.
+            // The typed Essentials event is its authoritative local-channel classification.
+            var type = Class.forName(NpcDialoguePolicy.ESSENTIALS_LOCAL_CHAT_EVENT, false,
+                    essentials.getClass().getClassLoader()).asSubclass(Event.class);
+            var player = type.getMethod("getPlayer");
+            var message = type.getMethod("getMessage");
+            var radius = type.getMethod("getRadius");
+            manager.registerEvent(type,this,EventPriority.MONITOR,(listener,event)->{
+                try {
+                    long distance = ((Number)radius.invoke(event)).longValue();
+                    if (!NpcDialoguePolicy.folkwaysNearbyText(event.getClass().getName(),distance)) return;
+                    var actor = (Player)player.invoke(event);
+                    var text = (String)message.invoke(event);
+                    long at = System.currentTimeMillis();
+                    Bukkit.getScheduler().runTask(plugin,()->{
+                        if (event instanceof Cancellable chatEvent && !chatEvent.isCancelled())
+                            routeResidentLocalText(actor,text,at);
+                    });
+                } catch (ReflectiveOperationException unavailable) {
+                    throw new EventException(unavailable);
+                }
+            },plugin,true);
+            essentialsLocalActive = true;
+            plugin.getLogger().info("Resident nearby text using EssentialsChat LocalChatEvent");
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            plugin.getLogger().warning("Resident nearby text unavailable: EssentialsChat LocalChatEvent missing");
+        }
+    }
+
+    private void routeResidentLocalText(Player actor,String text,long at) {
+        if (Bukkit.getPlayer(actor.getUniqueId())!=actor || !claimChatRoute(recentResidentLocalRoutes,actor.getUniqueId(),text,at)) return;
+        String input = "chat_" + UUID.randomUUID();
+        var group = NpcDialoguePolicy.group(profiles.values(),text);
+        if (group != null) {
+            for (var profile : group.recipients()) {
+                if (profile.avatarResident())
+                    natural(actor,new NpcDialoguePolicy.Address(profile,group.message()),"nearby",Set.of(),input,at);
+            }
+            return;
+        }
+        var address = address(actor,text,true);
+        if (address != null && address.profile().avatarResident())
+            natural(actor,address,"nearby",Set.of(),input,at);
+    }
+    private boolean localResidentOnly(NpcDialoguePolicy.Profile profile) {
+        return profile.folkways() || (essentialsLocalActive && profile.campGuide());
+    }
+
     private void routeChat(Player actor,String original,String text,Set<UUID> recipients,UUID input,long at){
         if(Bukkit.getPlayer(actor.getUniqueId())!=actor||actor.isDead()||actor.isInvisible()||actor.getGameMode()==GameMode.SPECTATOR){rejectedChatEvents++;return;}
         routedChatEvents++;
+        boolean nearbyChat=local(actor,original);
         var address=address(actor,text,true);
-        boolean addressedVillager=address!=null&&address.profile().kind().equals("villager")
-                &&hears(actor,live(address.profile().id()),address.profile())&&actor.hasLineOfSight(live(address.profile().id()));
+        if(address!=null&&localResidentOnly(address.profile()))address=null;
+        boolean addressedVillager=address!=null&&address.profile().residentLane()
+                &&hears(actor,live(address.profile().id()),address.profile())&&seesBody(actor,live(address.profile().id()),address.profile());
         if(addressedVillager)addressedVillagerRoutes++;
-        if(!local(actor,original)&&!addressedVillager&&NpcDialoguePolicy.group(profiles.values(),text)==null){rejectedChatEvents++;return;}
-        if (groupChat(actor, text, recipients, input, "chat", at)) return;
-        if(address!=null&&(address.profile().kind().equals("maid")||natural(actor,address,"public",recipients,"chat_"+input)))return;
+        if(!nearbyChat&&!addressedVillager&&NpcDialoguePolicy.group(profiles.values(),text)==null){rejectedChatEvents++;return;}
+        if (groupChat(actor, text, recipients, input, "chat", at, false)) return;
+        if(address!=null&&(address.profile().kind().equals("maid")||natural(actor,address,"public",recipients,"chat_"+input,at)))return;
         // Maids already receive their native local-chat path; do not duplicate it.
         for(var p:profiles.values())if(p.kind().equals("numen")&&recipients.contains(p.id()))deliver(actor,p.id(),"chat_"+input,text,"chat",at);
     }
@@ -483,7 +570,7 @@ final class NpcConversations implements Listener {
         String text=PlainTextComponentSerializer.plainText().serialize(event.message());Set<UUID> recipients=new HashSet<>();
         for(var viewer:event.viewers())if(viewer instanceof Player p)recipients.add(p.getUniqueId());
         UUID input=UUID.randomUUID();long at=System.currentTimeMillis();
-        if(!claimChatRoute(actor.getUniqueId(),text,at))return;
+        if(!claimChatRoute(recentChatRoutes,actor.getUniqueId(),text,at))return;
         Bukkit.getScheduler().runTask(plugin,()->routeChat(actor,original,text,recipients,input,at));
     }
     /** Youer/hybrid bridges may expose only the legacy event; explicit villager addressing still gets one route. */
@@ -492,7 +579,7 @@ final class NpcConversations implements Listener {
         legacyChatEvents++;
         Player actor=event.getPlayer();String text=event.getMessage();
         UUID input=UUID.randomUUID();long at=System.currentTimeMillis();
-        if(!claimChatRoute(actor.getUniqueId(),text,at))return;
+        if(!claimChatRoute(recentChatRoutes,actor.getUniqueId(),text,at))return;
         Bukkit.getScheduler().runTask(plugin,()->routeChat(actor,text,text,Set.of(),input,at));
     }
     static boolean privateMessageAllowed(Player speaker, Entity recipient, Plugin essentials) {

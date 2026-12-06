@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "channel": "candidate",
+  "minecraft": "1.21.1",
+  "javaVoicePackSha256": "307c57f89678a90cf658b96cdaa265bdd1d272507901c497a97d39746b96664a",
+  "artifacts": [
+    {
+      "artifact": "AgentFriend-0.4.86-guide-fairy-v4-folkways-travel-lectern.jar",
+      "sha256": "759a3eb0d279844b98083a361ba15b9bd6942318fa4ba7730787f334bf142d0f",
+      "source": "paper/plugins/AgentFriend",
+      "packaging": "overlay"
+    },
+    {
+      "artifact": "QiandengVoice-0.1.25.jar",
+      "sha256": "5383a0f2eaf2fe68f463069d752fc906d9e9f18a58e2fc34edbe3bdb04198f67",
+      "source": "paper/integrations/proximity-voice",
+      "packaging": "build"
+    },
+    {
+      "artifact": "qiandengji-maid-0.1.86-folkways-travel.jar",
+      "sha256": "3dcc9e833b2c1c13b75a711c37461568bcaa5147170553bd97688b3b525c70c7",
+      "source": "paper/integrations/touhou-maids",
+      "packaging": "overlay"
+    },
+    {
+      "artifact": "qiandeng-folkways-protection-0.1.2.jar",
+      "sha256": "84e368d58111c86355daf1d189f13218f03d3be7156ad7ed065e145779797c18",
+      "source": "paper/integrations/folkways/protection",
+      "packaging": "build"
+    },
+    {
+      "artifact": "qiandeng-folkways-settlement-0.1.1.jar",
+      "sha256": "19983f1e81905e50eea04373c3bd633961247a50de8b96636b84441cafa9e4eb",
+      "source": "paper/integrations/folkways/settlement",
+      "packaging": "build"
+    },
+    {
+      "artifact": "villager_service.py",
+      "sha256": "d6390922e1421b8dbbf04a71a5b39bfbe1c7df852f210765303349a7203e062e",
+      "source": "packages/agent-harness-py/src/agent_mc_harness/villager_service.py",
+      "packaging": "legacy-overlay"
+    },
+    {
+      "artifact": "FolkwaysCitizens-0.1.2-rest.jar",
+      "sha256": "e9bba0f7c71eeed1cd970c229e3950138444b6c66d4c55ec71f870a6b20dc6d2",
+      "source": "paper/integrations/folkways/citizens",
+      "packaging": "build"
+    },
+    {
+      "artifact": "all-residents.yml",
+      "sha256": "fb0f60e9c88c6503c52ffca877712d2cd329129fe5e533aa634c877fa53a5253",
+      "source": "paper/integrations/folkways/citizens/all-residents.yml",
+      "packaging": "copy"
+    },
+    {
+      "artifact": "qiandeng-villager-quests-0.1.6-camp.jar",
+      "sha256": "0c20744c6ba497b5b4e379ff485e9344d2398a09f2a31e6be0f53b24f768600d",
+      "source": "paper/plugins/VillagerQuests",
+      "packaging": "build"
+    },
+    {
+      "artifact": "qiandengji-native-platform-0.1.4.jar",
+      "sha256": "7095981e527d875f749c1a87606541b0a4691721a9e8f4c7a3e08aa04b0b95cd",
+      "source": "paper/integrations/touhou-maids/build_voice_assets.py",
+      "packaging": "asset-overlay"
+    },
+    {
+      "artifact": "qiandengji-player-skins-1.0.0.zip",
+      "sha256": "5535d6416c7febca9c4cf9df9a3b25e2841c4ad6ad249253f9604baf44be4c96",
+      "source": "paper/integrations/touhou-maids/tools/build-player-skin-pack.py",
+      "packaging": "asset-build"
+    },
+    {
+      "artifact": "maid-config.yml",
+      "sha256": "e3e94c74407feb3bcdf34109d38a4fa65b84938eb02a8968d6df74bdbd5a7dfb",
+      "source": "paper/integrations/touhou-maids/maid-voice-pack.lock.json",
+      "packaging": "runtime-value"
+    },
+    {
+      "artifact": "QiandengGuideLectern-0.1.0.jar",
+      "sha256": "2a218861234891ca80abef36bc0b22be57bc8839cf9c1d3217d5e36a54541d84",
+      "source": "paper/plugins/GuideLectern",
+      "packaging": "build"
+    }
+  ]
+}

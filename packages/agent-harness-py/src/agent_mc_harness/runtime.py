@@ -118,6 +118,8 @@ class PlanContext(BaseModel):
     nearby_speech_on_cooldown: bool = False
     recheck_nearby_speech: bool = False
     recent_companion_speech: list[str] = Field(default_factory=list, max_length=8)
+    planned_guide_signal: tuple[str, str, float] | None = None
+    guide_signal_state: tuple[float, int] | None = None
     party_context: dict[str, Any] | None = None
     personal_craft_stage: dict[str, Any] | None = None
     companion_adventure: dict[str, Any] | None = None

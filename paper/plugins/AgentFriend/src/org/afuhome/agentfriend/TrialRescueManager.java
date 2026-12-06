@@ -109,9 +109,15 @@ final class TrialRescueManager implements Listener {
                 && (p.getGameMode() == GameMode.SURVIVAL || p.getGameMode() == GameMode.ADVENTURE);
     }
     private boolean same(Team team, Down d) { return team != null && team.id.equals(d.team); }
+    private boolean onboardingPractice(Team team) {
+        return team != null && team.id.startsWith("tower:") && plugin.dungeon().isOnboardingPractice();
+    }
+    private boolean rescueEnabled(Team team, Player p) {
+        return team != null && (team.members.size() >= 2 || ResidentCli.isResident(p.getUniqueId())
+                || team.id.startsWith("site:") || onboardingPractice(team) || !companions(team).isEmpty());
+    }
     private boolean covers(Team team, Player p) {
-        return team != null && (team.members.size() >= 2 || ResidentCli.isResident(p.getUniqueId()) || team.id.startsWith("site:") || !companions(team).isEmpty())
-                && team.contains.test(p.getLocation());
+        return rescueEnabled(team, p) && team.contains.test(p.getLocation());
     }
     boolean rescueActive(Player p) {
         return p != null && rescueActive(team(p.getUniqueId()),p);
@@ -152,7 +158,11 @@ final class TrialRescueManager implements Listener {
         persist();
         audit(d, "downed", "lethal_damage");
         boolean alone=team.members.size()==1&&companions(team).isEmpty();
-        tell(team, alone?"§c本次遭到致命伤害，正在返回遗迹存档点；背包装备保留，整场第三次战败才结束。":"§c" + p.getName() + " 已倒地！队友或随行伙伴靠近4格并停留10秒可自动救起；清完本层/本室也会自动复活。");
+        boolean practiceExit = alone && onboardingPractice(team);
+        String downedMessage = "§c" + p.getName() + " 已倒地！队友或随行伙伴靠近4格并停留10秒可自动救起；清完本层/本室也会自动复活。";
+        if (practiceExit) downedMessage = "§c首战练习中倒地，将返回入口平台，背包装备保留。";
+        else if (alone) downedMessage = "§c本次遭到致命伤害，正在返回遗迹存档点；背包装备保留，整场第三次战败才结束。";
+        tell(team, downedMessage);
         for (UUID id : team.members) {
             Player member = ResidentCli.find(id);
             if (member != null) member.sendMessage("MC_TRIAL_RESCUE status=downed player=" + p.getUniqueId()
@@ -161,7 +171,7 @@ final class TrialRescueManager implements Listener {
                 member.sendMessage("§e[系统·队友救援] 用现有移动能力走到倒地队友4格内并连续停留10秒，无需点击或施法。"
                         + "救援离开范围会重新计时；也可清完本层/本室自动复活队友。arena status / dungeon status 可重新查询倒地坐标。");
         }
-        p.sendTitle(alone?"§e返回存档点":"§c倒地等待救援",alone?"§e正在恢复，背包装备保留":"§e队友/伙伴靠近10秒，或清场后自动复活", 5, 80, 10);
+        p.sendTitle(practiceExit ? "§e返回入口平台" : alone?"§e返回存档点":"§c倒地等待救援",alone?"§e正在恢复，背包装备保留":"§e队友/伙伴靠近10秒，或清场后自动复活", 5, 80, 10);
         display(p, d, team, System.currentTimeMillis());
     }
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -439,12 +449,13 @@ final class TrialRescueManager implements Listener {
         int count=team==null?0:team.members.size();
         state.addProperty("active",team!=null);state.addProperty("team",team==null?"":team.id);
         state.addProperty("rescueActive",rescueHere);
-        boolean rescueEnabled=team!=null&&(count>=2||ResidentCli.isResident(p.getUniqueId())||team.id.startsWith("site:")||!companions(team).isEmpty());
+        boolean rescueEnabled = rescueEnabled(team, p);
         state.addProperty("participants",count);state.addProperty("rescueEnabled",rescueEnabled);
         state.addProperty("lifeState",downed(p)?"downed":p.isDead()?"dead":"alive");
         state.addProperty("keepInventory",Boolean.TRUE.equals(p.getWorld().getGameRuleValue(GameRule.KEEP_INVENTORY)));
         if(count<2&&(team==null||companions(team).isEmpty()))state.addProperty("instruction",count==1?"当前本场仅登记1人，不启用队友救援；死亡是否掉物以实际死亡回执为准。想组队：先原生邀请并接受，全员到首室由队长开场。":"尚未参加试炼/遗迹场次。原生组队后全员到首室，由队长开场；本场登记2人以上才启用倒地救援。");
         if(count==1&&rescueEnabled&&ResidentCli.isResident(p.getUniqueId()))state.addProperty("instruction","当前只有你参加本场；致命伤害先进入倒地保护，随后按本场全队战败规则撤离或返回存档点。没有其他队员时不会等待不存在的队友救援；身体身份与装备保留。");
+        if (count == 1 && onboardingPractice(team)) state.addProperty("instruction", "单人首战练习触发倒地保护，随后返回入口平台，背包装备保留。");
         Map<String,Object> checkpoint=plugin.siteDungeons().checkpointState(p.getUniqueId());
         if(!checkpoint.isEmpty()){
             state.add("checkpoint",new Gson().toJsonTree(checkpoint));

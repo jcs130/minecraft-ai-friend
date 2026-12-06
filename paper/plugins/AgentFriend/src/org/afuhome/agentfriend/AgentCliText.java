@@ -65,12 +65,28 @@ final class AgentCliText {
         String mana = value(data, "mana", "未知") + "/" + value(data, "maxMana", "未知");
         JsonObject combat=data.has("combatRpg")?data.getAsJsonObject("combatRpg"):new JsonObject();
         String growth=combat.has("level")?" · 战斗Lv."+value(combat,"level","")+" · 正式攻略"+value(combat,"conquestFloor","0")+"层":"";
-        return List.of("[状态] " + value(data, "name", "本人") + " · " + value(data, "adventurerRank", "等级未知")+growth
+        var lines = new ArrayList<>(List.of("[状态] " + value(data, "name", "本人") + " · " + value(data, "adventurerRank", "等级未知")+growth
                         + " · 生命 " + value(data, "health", "未知") + "/" + value(data, "maxHealth", "未知")
                         + " · 饱食 " + value(data, "food", "未知") + " · 魔力 " + mana,
                 "认证：" + auth + "；" + activity + "；入门：" + (yes(data, "mainlineGraduated") ? "已毕业" : "未毕业或待核对")
                     +(combat.has("level")?"；升级还需"+value(combat,"xpToNext","未知")+"经验（"+switch(value(combat,"saveState","unavailable")){case "saved"->"已保存";case "pending"->"保存中";default->"保存异常，请勿重复领奖";}+"）":""),
-                "下一步：" + command(data, "nextCommand", "/mycli progress"));
+                "下一步：" + command(data, "nextCommand", "/mycli progress")));
+        if (data.has("campaign") && data.get("campaign").isJsonObject())
+            lines.add(2, campaign(data.getAsJsonObject("campaign")));
+        return List.copyOf(lines);
+    }
+
+    static String campaign(JsonObject data) {
+        String progress = data.has("progressCurrent") && data.has("progressTarget")
+                ? "（" + value(data, "progressCurrent", "") + "/" + value(data, "progressTarget", "") + "）" : "";
+        String objective = switch (value(data, "status", "")) {
+            case "active" -> value(data, "chapterTitle", "主线") + " · " + value(data, "stageTitle", "查看当前目标") + progress;
+            case "verification_pending" -> value(data, "chapterTitle", "当前章节") + " · 等待进度保存确认";
+            case "completed" -> "五幕已完成，可查看支线";
+            case "not_started" -> "暂无进行中的章节，可在旅途手记查看下一章";
+            default -> "打开旅途手记查看进度";
+        };
+        return "[五幕主线] " + shortText(objective, 100) + "。下一步：" + command(data, "nextCommand", "/mycli story status");
     }
 
     private static String status(JsonObject row) {

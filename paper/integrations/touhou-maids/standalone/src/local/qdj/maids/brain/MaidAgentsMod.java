@@ -169,8 +169,12 @@ public final class MaidAgentsMod {
     private static void chat(net.neoforged.neoforge.event.ServerChatEvent event) {
         if(event.isCanceled()||running==null||running.residents()==null||running.companions()==null)return;
         String raw=event.getRawText();
-        for(var id:running.residents().ids()) {
-            String prefix="@"+running.residents().settings.name(id)+" ";
+        if (!raw.startsWith("@")) return;
+        var residents = running.residents();
+        for (var id : residents.ids()) {
+            // Player guides receive addressed dialogue through the owner's nearby chat inbox.
+            if (residents.guide(id)) continue;
+            String prefix="@"+residents.settings.name(id)+" ";
             if(raw.startsWith(prefix)) {
                 var result=running.companions().ask(event.getPlayer(),id,raw.substring(prefix.length()),0,"public");
                 if(!"accepted".equals(result.get("status")))event.getPlayer().sendSystemMessage(net.minecraft.network.chat.Component.literal("暂时无法交谈："+result.get("reason")));

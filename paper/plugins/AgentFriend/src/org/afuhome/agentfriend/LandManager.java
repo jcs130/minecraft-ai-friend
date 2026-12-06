@@ -590,6 +590,10 @@ final class LandManager implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST) public void onUse(PlayerInteractEvent e) {
         Block b = e.getClickedBlock();
         if (b == null || e.getAction() == Action.LEFT_CLICK_BLOCK) return;
+        if (ProtectionAdvisor.isReadOnlyCampGuide(e, b)) {
+            e.setCancelled(true);
+            return;
+        }
         if (access != null && access.isBoard(b)) return;
         if (b.getState() instanceof BlockInventoryHolder holder) {
             Denial denied = deniedInventory(e.getPlayer(), holder.getInventory());
