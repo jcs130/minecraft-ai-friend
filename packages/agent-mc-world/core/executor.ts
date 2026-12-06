@@ -2091,9 +2091,10 @@ export function renderQueue(q: QueueStatus): string {
   // 两个耗时只在走起来之后才有读数:受理刻(replace 下单占 976/1338)两个数恒为
   // 「已跑 0s,整单已跑 0.0s」,印出来只是把「刚开跑」说第二遍
   const stepS = r ? Math.round(r.elapsedMs / 1000) : 0;
+  const sameSingleStep = Boolean(r && r.stepCount === 1 && r.step === r.label);
   const head = r
     ? `正在做任务#${r.id}「${r.label}」` +
-      `(第 ${r.stepIndex + 1}/${r.stepCount} 步:${r.step}` +
+      `(${sameSingleStep ? '第 1/1 步' : `第 ${r.stepIndex + 1}/${r.stepCount} 步:${r.step}`}` +
       `${stepS > 0 ? `,已跑 ${stepS}s` : ''}` +
       `${r.taskElapsedMs >= 1000 ? `,整单已跑 ${fmtDur(r.taskElapsedMs)}` : ''}` +
       `${r.count ? `,进度 ${r.count.done}/${r.count.total}` : ''})` +

@@ -1,0 +1,307 @@
+import { describe, expect, it, vi } from 'vitest';
+import { Vec3 } from 'vec3';
+import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+import { gameChatAddress } from '../core/game-chat-lane.ts';
+import { MinecraftWorld } from '../core/world.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { methodHarness } from './method-harness.ts';
+
+const UUID_SELF = '00000000-0000-4000-8000-000000000001';
+const UUID_SPEAKER = '11111111-1111-4111-8111-111111111111';
+const UUID_OTHER = '22222222-2222-4222-8222-222222222222';
+
+function createWorldFixture(native = true) {
+  const cfg = structuredClone(MINECRAFT_DEFAULTS);
+  cfg.simpleVoiceChat = {
+    enabled: native,
+    officialJar: '',
+    javaPath: '',
+    compatibilityVersion: 20,
+    publicChatArtifactUrl: 'http://127.0.0.1:18431',
+  };
+  if (!native) cfg.proximityVoice = { enabled: true, audioProducerUrl: '', speechSource: 'server', outputMode: 'game-only' };
+  const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg, botName: '栗子 Marlo' }));
+  const world = r.world as any;
+  world.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+  const sentLines: string[] = [];
+  const speakerEntity = { id: 10, type: 'player', username: 'PlayerOne', isValid: true, position: new Vec3(4, 64, 0) };
+  r.bot.entity.position.set(0, 64, 0);
+  Object.assign(r.bot, {
+    username: 'BotTester',
+    entities: { 10: speakerEntity },
+    players: {
+      BotTester: { username: 'BotTester', uuid: UUID_SELF, entity: r.bot.entity },
+      PlayerOne: { username: 'PlayerOne', uuid: UUID_SPEAKER, entity: speakerEntity },
+    },
+    world: { ...(r.bot.world ?? {}), raycast: () => null },
+    chat: (line: string) => sentLines.push(line),
+  });
+  installWorldIdentity(r.bot);
+  r.bot._client.emit('login', { worldName: 'minecraft:overworld' });
+  return { r, world, sentLines, speakerEntity };
+}
+
+describe('nearby voice routing, address detection, fast SVC reply & cooldown handling', () => {
+  it('recognizes repeated name callouts and common spoken follow-ups in gameChatAddress without false positives', () => {
+    const own = ['BotTester', '栗子', 'Marlo', '小.猫'];
+    const other = ['PlayerTwo', '斑纹鱼'];
+    expect(gameChatAddress('栗子栗子上船上船', own, other)).toBe('self');
+    expect(gameChatAddress('栗子 栗子 看这边', own, other)).toBe('self');
+    expect(gameChatAddress('栗子上船', own, other)).toBe('self');
+    expect(gameChatAddress('栗子听得到吗', own, other)).toBe('self');
+    expect(gameChatAddress('栗子听到没', own, other)).toBe('self');
+    expect(gameChatAddress('哎栗子你过来', own, other)).toBe('self');
+    expect(gameChatAddress('斑纹鱼斑纹鱼你在哪', own, other)).toBe('other');
+    expect(gameChatAddress('小猫看我', own, other)).toBe('none');
+    expect(gameChatAddress('栗子饼很好吃', own, other)).toBe('none');
+    expect(gameChatAddress('栗子栗子饼很好吃', own, other)).toBe('none');
+  });
+
+  it('auto-claims 1-on-1 nearby voice into GameChatLane and sends reply through native SVC nearbyReply', async () => {
+    const { r, world } = createWorldFixture();
+    try {
+      const nearbyReplies: Array<{ id: string; text: string; speakerUuid: string }> = [];
+      let capturedDeliver: ((row: any) => void) | undefined;
+      let capturedSpeaker: ((uuid: string) => any) | undefined;
+      world.simpleVoiceChat = {
+        sync: (ctx: any) => { capturedDeliver = ctx?.deliver; capturedSpeaker = ctx?.speaker; },
+        status: () => ({ voiceChatDistance: 48 }),
+        speechUpload: () => vi.fn(),
+        canReplyNearby: () => true,
+        publicChat: () => undefined,
+        nearbyReply: (reply: any, requireSoleNearby: boolean) => {
+          nearbyReplies.push({ ...reply, requireSoleNearby });
+          return 'req-nearby-1';
+        },
+        call: vi.fn(),
+        stop: vi.fn(),
+      };
+      const draftCalls: any[] = [];
+      const draftChat = vi.fn(async (input: any) => {
+        draftCalls.push(input);
+        return JSON.stringify({ kind: 'reply', text: '听得到呀，很清楚！' });
+      });
+      Object.assign(r.host, { draftMinecraftChat: draftChat });
+      world.startGameChat(draftChat);
+      world.worldTick();
+      expect(capturedDeliver).toBeTypeOf('function');
+      expect(capturedSpeaker!(UUID_SPEAKER)?.soleNearbyAtStart).toBe(true);
+
+      capturedDeliver!({
+        speaker: capturedSpeaker!(UUID_SPEAKER),
+        utteranceId: 'utt-1',
+        text: '可以听到我说话吗',
+        observedAt: new Date().toISOString(),
+      });
+
+      await vi.waitFor(() => expect(nearbyReplies).toHaveLength(1), { timeout: 2500 });
+      expect(nearbyReplies[0]).toMatchObject({ text: '听得到呀，很清楚！', speakerUuid: UUID_SPEAKER, requireSoleNearby: true });
+      expect(draftCalls[0]?.context?.channel).toBe('nearby');
+      expect(draftCalls[0]?.instruction).toContain('游戏内附近语音对话');
+      const archiveAt = r.host.events.findIndex(e => e.type === 'minecraft.chat' && e.meta?.utteranceId === 'utt-1');
+      expect(r.host.pushOpts[archiveAt]?.deliver).toBe(false);
+    } finally {
+      r.close();
+    }
+  });
+
+  it('keeps public and private limits separate from nearby voice and suggests voice only for verified direct speech', async () => {
+    const { r, world, sentLines } = createWorldFixture();
+    try {
+      let capturedDeliver: ((row: any) => void) | undefined;
+      world.simpleVoiceChat = {
+        sync: (ctx: any) => { capturedDeliver = ctx?.deliver; },
+        status: () => ({ voiceChatDistance: 48 }),
+        speechUpload: () => vi.fn(),
+        canReplyNearby: () => true,
+        publicChat: () => 'svc-pub-1',
+        nearbyReply: () => undefined,
+        call: vi.fn(),
+        stop: vi.fn(),
+      };
+      const otherEntity = { id: 11, type: 'player', username: 'PlayerTwo', isValid: true, position: new Vec3(6, 64, 0) };
+      r.bot.entities[11] = otherEntity;
+      r.bot.players.PlayerTwo = { username: 'PlayerTwo', uuid: UUID_OTHER, entity: otherEntity };
+
+      const mcPolicy = world.tools().find((t: any) => t.name === 'mc_policy')!;
+      const mcChat = world.tools().find((t: any) => t.name === 'mc_chat')!;
+      await mcPolicy.handler({ chatListen: 'mentioned' }, { role: 'test', log: r.host.log });
+
+      // Simulate already exhausted unsolicited public chat limit + private whisper cooldown.
+      const now = Date.now();
+      world.unsolicitedPublicSentAt.push(now - 20_000, now - 10_000);
+      world.lastUnsolicitedWhisperTo.set('playerone', now - 15_000);
+
+      world.worldTick();
+      expect(capturedDeliver).toBeTypeOf('function');
+
+      // 1) Bystander nearby voice addressed to PlayerTwo must NOT unlock unsolicited public chat.
+      capturedDeliver!({
+        speaker: { name: 'PlayerOne', uuid: UUID_SPEAKER },
+        utteranceId: 'utt-bystander',
+        text: 'PlayerTwo 你看这船',
+        observedAt: new Date().toISOString(),
+      });
+      const stillBlocked = await mcChat.handler({ text: '我来插句话' }, { role: 'test', log: r.host.log, callId: 'c-bystander' });
+      expect(stillBlocked.failed).toBe(true);
+      expect(sentLines).toHaveLength(0);
+
+      capturedDeliver!({
+        speaker: { name: 'PlayerOne', uuid: UUID_SPEAKER, soleNearbyAtStart: true },
+        utteranceId: 'utt-multi',
+        text: '这个工作台是不是你放的呀',
+        observedAt: new Date().toISOString(),
+      });
+      const archivedAt = r.host.events.findIndex(e => e.type === 'minecraft.chat' && e.meta?.utteranceId === 'utt-multi');
+      const archived = r.host.events[archivedAt];
+      expect(archived?.text).not.toContain('mc_voice');
+      expect(archived?.meta?.replyEligibility).toBe('ambiguous');
+      expect(r.host.pushOpts[archivedAt]?.deliver).toBe(false);
+
+      capturedDeliver!({
+        speaker: { name: 'PlayerOne', uuid: UUID_SPEAKER },
+        utteranceId: 'utt-direct',
+        text: '栗子，这个工作台是你的吗',
+        observedAt: new Date().toISOString(),
+      });
+      const addressed = r.host.events.find(e => e.type === 'minecraft.chat' && e.meta?.utteranceId === 'utt-direct');
+      expect(addressed?.meta?.replyEligibility).toBe('eligible');
+      expect(addressed?.text).toContain('mc_voice({action:"speak",text:"..."})');
+
+      const whisperRejected = await mcChat.handler(
+        { to: 'PlayerOne', text: '是我放的' },
+        { role: 'test', log: r.host.log, callId: 'c-whisper-reject' },
+      );
+      expect(whisperRejected.failed).toBe(true);
+      expect(whisperRejected.text).not.toContain('mc_voice');
+
+      const bound = await mcChat.handler(
+        { text: '是我放的', replyToMessageId: 'utt-direct' },
+        { role: 'test', log: r.host.log, callId: 'c-channel-mismatch' },
+      );
+      expect(bound.failed).toBe(true);
+      expect(bound.text).toContain('mc_voice({action:"speak",text:"..."})');
+
+      const publicBlocked = await mcChat.handler(
+        { text: '是我刚放的呀！' },
+        { role: 'test', log: r.host.log, callId: 'c-public-blocked' },
+      );
+      expect(publicBlocked.failed).toBe(true);
+      expect(sentLines).toHaveLength(0);
+    } finally {
+      r.close();
+    }
+  });
+
+  it('does not send an inferred reply if another player arrives during drafting', async () => {
+    const { r, world } = createWorldFixture();
+    try {
+      let context: any;
+      let finishDraft!: (draft: string) => void;
+      const draft = vi.fn(() => new Promise<string>(resolve => { finishDraft = resolve; }));
+      const nearbyReply = vi.fn(() => 'req-unused');
+      world.simpleVoiceChat = {
+        sync: (ctx: any) => { context = ctx; },
+        status: () => ({ voiceChatDistance: 48 }),
+        speechUpload: () => vi.fn(),
+        canReplyNearby: (uuid: string, sole: boolean) => context.nearbySpeaker(uuid, 48, sole),
+        nearbyReply,
+        stop: vi.fn(),
+      };
+      Object.assign(r.host, { draftMinecraftChat: draft });
+      world.startGameChat(draft);
+      world.worldTick();
+      context.deliver({
+        speaker: context.speaker(UUID_SPEAKER),
+        utteranceId: 'utt-presence-change',
+        text: '能听到我吗',
+        observedAt: new Date().toISOString(),
+      });
+      await vi.waitFor(() => expect(draft).toHaveBeenCalled(), { timeout: 2500 });
+      const arrival = { id: 11, type: 'player', username: 'PlayerTwo', isValid: true, position: new Vec3(6, 64, 0) };
+      r.bot.players.PlayerTwo = { username: 'PlayerTwo', uuid: UUID_OTHER, entity: arrival };
+      finishDraft(JSON.stringify({ kind: 'reply', text: '听得到' }));
+      await vi.waitFor(() => expect(r.host.events.some(e => e.type === 'minecraft.chat.intent')).toBe(true));
+      expect(nearbyReply).not.toHaveBeenCalled();
+      expect(r.host.events.find(e => e.type === 'minecraft.chat.intent')?.text).not.toContain('mc_voice');
+    } finally {
+      r.close();
+    }
+  });
+
+  it('does not cancel anyone else’s pending voice input when independent speech is only accepted', async () => {
+    const { r, world } = createWorldFixture();
+    try {
+      world.startGameChat(vi.fn());
+      const cancel = vi.spyOn(world.gameChat, 'ownerSent');
+      vi.spyOn(world.proximityVoice, 'call').mockResolvedValue({ data: { game: { state: 'accepted' } }, text: 'accepted' });
+      const mcVoice = world.tools().find((t: any) => t.name === 'mc_voice')!;
+      await mcVoice.handler({ action: 'speak', text: '我先看看这边。' }, { role: 'test', log: r.host.log });
+      expect(cancel).not.toHaveBeenCalled();
+    } finally {
+      r.close();
+    }
+  });
+
+  it('offers the installed server voice route only to a verified local addressee', () => {
+    const { r, world } = createWorldFixture(false);
+    try {
+      world.worldTick();
+      const speak = (suffix: string, speakerUuid: string, text: string) => {
+        const utteranceId = '99999999-9999-4999-8999-' + suffix.padStart(12, '0');
+        r.bot._client.emit('custom_payload', { channel: 'mcagent:voice', data: Buffer.concat([
+          Buffer.from([1]), Buffer.from(JSON.stringify({ type: 'nearby_voice', speaker: 'PlayerOne', speakerUuid, text, utteranceId })),
+        ]) });
+        return r.host.events.find(e => e.type === 'minecraft.chat' && e.meta?.utteranceId === utteranceId);
+      };
+      const spoofed = speak('1', UUID_OTHER, '栗子，你在吗');
+      expect(spoofed?.text).not.toContain('mc_voice');
+      expect(spoofed?.meta?.senderUuid).toBeUndefined();
+      const unattended = speak('2', UUID_SPEAKER, '这里有张桌子');
+      expect(unattended?.meta?.replyEligibility).toBe('ambiguous');
+      expect(r.host.pushOpts[r.host.events.indexOf(unattended!)]?.deliver).toBe(false);
+      const addressed = speak('3', UUID_SPEAKER, '栗子，你在吗');
+      expect(addressed?.meta?.replyEligibility).toBe('eligible');
+      expect(addressed?.text).toContain('mc_voice({action:"speak",text:"..."})');
+    } finally {
+      r.close();
+    }
+  });
+
+  it('guides GameChatLane nearby handoff to mc_voice when main loop must handle an action request', async () => {
+    const { r, world } = createWorldFixture();
+    try {
+      let capturedDeliver: ((row: any) => void) | undefined;
+      world.simpleVoiceChat = {
+        sync: (ctx: any) => { capturedDeliver = ctx?.deliver; },
+        status: () => ({ voiceChatDistance: 48 }),
+        speechUpload: () => vi.fn(),
+        canReplyNearby: () => true,
+        publicChat: () => undefined,
+        nearbyReply: () => 'req-unused',
+        call: vi.fn(),
+        stop: vi.fn(),
+      };
+      const draftChat = vi.fn(async () => JSON.stringify({ kind: 'handoff' }));
+      Object.assign(r.host, { draftMinecraftChat: draftChat });
+      world.startGameChat(draftChat);
+      world.worldTick();
+
+      capturedDeliver!({
+        speaker: { name: 'PlayerOne', uuid: UUID_SPEAKER },
+        utteranceId: 'utt-handoff',
+        text: '栗子，和我一起去村庄吧',
+        observedAt: new Date().toISOString(),
+      });
+
+      await vi.waitFor(() => {
+        expect(r.host.events.some(e => e.type === 'minecraft.chat.intent' && e.meta?.channel === 'nearby')).toBe(true);
+      }, { timeout: 2500 });
+      const handoff = r.host.events.find(e => e.type === 'minecraft.chat.intent' && e.meta?.channel === 'nearby');
+      expect(handoff?.text).toContain('mc_voice({action:"speak",text:"..."})');
+      expect(handoff?.text).toContain('勿只用宿主直播播音替代');
+    } finally {
+      r.close();
+    }
+  });
+});

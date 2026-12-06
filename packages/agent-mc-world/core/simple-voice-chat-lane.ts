@@ -39,7 +39,7 @@ export interface SimpleVoiceChatContext {
   bot: Parameters<typeof attachSimpleVoiceChat>[0];
   stillCurrent(): boolean;
   speaker?(uuid:string):VoiceSpeaker | undefined;
-  nearbySpeaker?(uuid: string, distance: number): boolean;
+  nearbySpeaker?(uuid: string, distance: number, requireSoleNearby?: boolean): boolean;
   deliver?(row:VoiceTranscript):void;
 }
 
@@ -96,13 +96,13 @@ export class SimpleVoiceChatLane {
       send:(bytes,requestId,signal)=>this.upload(client,bytes,{requestId,signal}),
     } : null);
   }
-  nearbyReply(reply: NearbyVoiceReply) {
+  private nearbyReplyRoute(speakerUuid: string, requireSoleNearby: boolean) {
     const cfg = this.options.config();
     const client = this.client, context = this.context;
     const nearbySpeaker = context?.nearbySpeaker;
     if (!cfg.enabled || !cfg.publicChatArtifactUrl || !client || !context || !nearbySpeaker
-        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reply.speakerUuid)) return;
-    const uuid = reply.speakerUuid.toLowerCase();
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(speakerUuid)) return;
+    const uuid = speakerUuid.toLowerCase();
     const expiresAt = Date.now() + 15_000;
     const current = () => {
       if (Date.now() >= expiresAt || this.client !== client || !context.stillCurrent()) return false;
@@ -111,12 +111,19 @@ export class SimpleVoiceChatLane {
       return state.udpAuthenticated && state.udpValidated && !state.ownPlayer?.groupId
         && !state.listener?.disabled && !state.listener?.disconnected && !state.listener?.groupId
         && typeof distance === 'number' && Number.isFinite(distance) && distance > 0
-        && nearbySpeaker(uuid, distance);
+        && nearbySpeaker(uuid, distance, requireSoleNearby);
     };
-    if (!current()) return;
-    return this.publicSpeech.enqueueNearby(reply, cfg.publicChatArtifactUrl, {
-      current,
-      send: (bytes, requestId, signal) => this.upload(client, bytes, { requestId, signal }, current),
+    if (current()) return {client, producer:cfg.publicChatArtifactUrl, current};
+  }
+  canReplyNearby(speakerUuid: string, requireSoleNearby = false): boolean {
+    return this.nearbyReplyRoute(speakerUuid, requireSoleNearby) !== undefined;
+  }
+  nearbyReply(reply: NearbyVoiceReply, requireSoleNearby = false) {
+    const route = this.nearbyReplyRoute(reply.speakerUuid, requireSoleNearby);
+    if (!route) return;
+    return this.publicSpeech.enqueueNearby(reply, route.producer, {
+      current: route.current,
+      send: (bytes, requestId, signal) => this.upload(route.client, bytes, { requestId, signal }, route.current),
     });
   }
   private hearing:SvcHearing | null=null;

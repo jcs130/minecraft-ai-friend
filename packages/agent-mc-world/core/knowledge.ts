@@ -5,13 +5,14 @@ import { zhName } from './names.ts';
 import type { ToolDef } from './support/host-contract.ts';
 import { FOOD_CAUTIONS, FOOD_COOKING, FOOD_EFFECTS, MOJANG_1211_SOURCE, VANILLA_GUIDES, VANILLA_KNOWLEDGE_VERSION } from './vanilla-food.ts';
 import { VANILLA_SURVIVAL_GUIDES } from './vanilla-survival.ts';
+import { hasVanillaActivityReferences, VANILLA_ACTIVITY_REFERENCES } from './vanilla-activities.ts';
 import { MINEDOJO_SOURCE, readReferenceIndex, type MinecraftKnowledgeConfig } from './reference-index.ts';
 import { readServerGuide, validateServerGuide } from './server-guide.ts';
 import { readServerRecipeBook } from './server-recipe-book.ts';
 import { rankHybridDocuments, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
 import { searchPublicSkills, searchSkillSummaries } from './skills.ts';
 
-const KINDS = ['guide', 'food', 'item', 'block', 'recipe'] as const;
+const KINDS = ['guide', 'activity', 'food', 'item', 'block', 'recipe'] as const;
 type Kind = typeof KINDS[number];
 type Entry = { id: string; kind: Kind; title: string; summary: string; detail: (offset: number) => Record<string, unknown> };
 const DATA_SOURCE = 'https://github.com/PrismarineJS/minecraft-data';
@@ -27,7 +28,7 @@ export interface KnowledgeAllProviders {
 
 export const KNOWLEDGE_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_knowledge', tags: ['read'],
-  description: 'Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks and crafting. '
+  description: 'Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks, crafting and optional lifestyle references (kind:"activity"). '
     + 'Use source:"all" with query for unified pre-action recall across vanilla guides, active server guide, skills, mc_memory lessons, and saved methods in one call. '
     + 'For current recipes search by item ID/name or a partial Chinese name, e.g. {source:"recipe_book",query:"铁胸"}. A connected kind:recipe search prefers observed server results and labels vanilla fallback. No game writes. '
     + 'Other searches return summaries; get(id) reads one reference. '
@@ -77,6 +78,16 @@ function catalogue(version: string): Entry[] {
     if (semantic || (version === '1.21.11' && guide.name === 'map_exploration')) {
       add('guide', guide.name, guide.title, guide.summary,
         () => ({ content: guide.content, sources: guide.sources }));
+    }
+  }
+  if (hasVanillaActivityReferences(version)) {
+    for (const activity of VANILLA_ACTIVITY_REFERENCES) {
+      add('activity', activity.name, activity.title, activity.summary, () => ({
+        content: activity.content,
+        relatedSkills: [...activity.relatedSkills],
+        relatedReads: activity.relatedReads.filter(id => entries.some(entry => entry.id === id)),
+        sources: activity.sources,
+      }));
     }
   }
   for (const food of data.foodsArray) add('food', food.name, `${zhName(food.name)} / ${food.displayName} (${food.name})`,
@@ -159,13 +170,15 @@ export function readMinecraftKnowledge(args: Record<string, unknown>, version: s
   if (Object.keys(args).some(key => key !== 'action' && !allowed[action].includes(key))) throw new Error('Field does not apply to knowledge action');
   const base = { protocol: 'agent-mc-knowledge/v1', version, currentWorldVerified: false, retrieval: 'local-reference', warning: WARNING };
   if (action === 'help') return { ...base, help: 'search(query,kind?,limit<=10,offset) returns summaries; get(id,offset?) reads one reference. '
-    + 'recipe variants page 4 at a time. Exact connected/configured Java version required. Java 1.21.1 food/cooking/health plus optional bed/night shelter/equipment/base/storage/farming guides and complete local item/block/food/crafting indexes. '
+    + 'recipe variants page 4 at a time. Exact connected/configured Java version required. Java 1.21.1 food/cooking/health plus optional bed/night shelter/equipment/base/storage/farming guides, optional sandbox lifestyle & adventure activity cards (kind:"activity", available on 1.21.1 and 1.21.11), and complete local item/block/food/crafting indexes. '
     + 'No model, network or embedding needed. For historical local/vector/remote experience use mc_memory.',
     examples: [{ action: 'search', query: '生肉 熟肉', limit: 3 }, { action: 'get', id: 'food/beef' },
-      ...['bed', 'night_shelter', 'equipment', 'base', 'camp_repair', 'storage', 'map_exploration', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` }))] };
+      ...['bed', 'night_shelter', 'equipment', 'base', 'camp_repair', 'storage', 'map_exploration', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` })),
+      ...(hasVanillaActivityReferences(version) ? [{ action: 'search', kind: 'activity', limit: 8 },
+        { action: 'get', id: 'activity/fishing' }] : [])] };
   const entries = catalogue(version), offset = bounded(args.offset, 0, 100000, 'offset');
   if (action === 'get') {
-    if (typeof args.id !== 'string' || !/^(guide|food|item|block|recipe)\/[a-z0-9_]+$/.test(args.id)) throw new Error('Invalid knowledge id');
+    if (typeof args.id !== 'string' || !/^(guide|activity|food|item|block|recipe)\/[a-z0-9_]+$/.test(args.id)) throw new Error('Invalid knowledge id');
     const entry = entries.find(entry => entry.id === args.id);
     if (!entry) throw new Error('Knowledge not found for this version');
     const { detail, ...summary } = entry;
@@ -194,7 +207,7 @@ export function readMinecraftKnowledge(args: Record<string, unknown>, version: s
           exactBoost: (doc, q) => {
             const e = doc.entry;
             const exact = e.id.split('/')[1] === q ? 100 : 0;
-            if (e.kind === 'guide') return exact;
+            if (e.kind === 'guide' || e.kind === 'activity') return exact;
             const native = e.id.split('/')[1].replaceAll('_', ' ');
             const chinese = e.title.split(' / ')[0];
             const named = Math.max(

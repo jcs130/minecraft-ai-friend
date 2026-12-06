@@ -6,6 +6,7 @@ import { WATER_BLOCKS } from './fluid-blocks.ts';
 import { summarizeExplorationFrontier, type ExplorationPulse } from './exploration-pulse.ts';
 import { RISKY_FOODS, type FoodValue } from './nutrition.ts';
 import { weaponScore } from './melee.ts';
+import { hasVanillaActivityReferences } from './vanilla-activities.ts';
 import { MINECRAFT_OPTION_INTENTS, type MinecraftOption, type MinecraftOptionIntent,
   type MinecraftOptionsSnapshot } from '../src/contracts/options.ts';
 
@@ -63,6 +64,7 @@ function aggregateCounts(
 /** Uses the same cheap snapshot and versioned food registry as current facts. Never reads blocks or files. */
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
   state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null;
+    version?: string;
     frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'> & {
       pacingLoop?: ExplorationPulse['pacingLoop'];
     };
@@ -82,21 +84,22 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
   const boatSupplies = supplies ? { stacks: supplies.slice(0, 8).map(([name, count]) => ({ name, count })),
     omitted: Math.max(0, supplies.length - 8),
     craftingTables: inventory!.filter(s => s.name === 'crafting_table').reduce((n, s) => n + s.count, 0) } : null;
+  const round1 = (n: number) => Math.round(n * 10) / 10;
   const vehicles = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && (boatItem(e.name) || mountEntity(e.name)))
-    .slice(0, 4).map(e => `${e.name} ${e.distance}格`);
+    .slice(0, 4).map(e => `${e.name} ${round1(e.distance)}格`);
   const nearbyMounts = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && mountEntity(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
-    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance }));
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance: round1(distance) }));
   const mountSupplies = aggregateCounts(inventory, mountSupplyItem, 6);
   const nearbyAnimals = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && animalEntity(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
-    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance }));
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance: round1(distance) }));
   const animalSupplies = aggregateCounts(inventory, animalSupplyItem, 6, animalGearItem);
   const animals = nearbyAnimals.map(e => `${e.name}#${e.entityId ?? '?'} ${e.distance}格`);
   const animalTools = animalSupplies ? animalSupplies.map(row => `${row.name}×${row.count}`) : null;
   const nearbyBoats = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && boatItem(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
-    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? {entityId} : {}), name, distance }));
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance: round1(distance) }));
   const carriedMaps = inventory ? {
     filled: inventory.filter(s => s.name === 'filled_map').reduce((n, s) => n + s.count, 0),
     empty: inventory.filter(s => s.name === 'map').reduce((n, s) => n + s.count, 0),
@@ -235,6 +238,14 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         { tool: 'mc_knowledge', args: { source: 'all', query: 'exploration boat enchant' } },
         { tool: 'mc_memory', args: { action: 'experience', operation: 'help' } },
         { tool: 'mc_script', args: { library: { op: 'list', query: '' } } }], source },
+    ...(hasVanillaActivityReferences(state.version) ? [{ id: 'core.sandbox-activities', intents: ['explore', 'food'], title: '原版生活与沙盒玩法参考目录（可选灵感）',
+      purpose: '按需查阅钓鱼、烟火烹饪、寻访村庄、选址建家、农牧养殖、宠物伴侣、制图慢旅行与探矿附魔等原版参考，自由决定下一阶段目标。',
+      support: 'supported', evidence: ['仅离线只读玩法参考，不代表当前材料、配方或本服权限已核验，也不替你指派任务'],
+      checks: ['先核对当前背包、本服规则与已有目标板，再按兴趣挑选有清晰里程碑的阶段玩法并实地验收'],
+      read: [{ tool: 'mc_knowledge', args: { kind: 'activity', limit: 8 } },
+        { tool: 'mc_goal', args: {} },
+        { tool: 'mc_blueprint', args: {} },
+        guide({ skills: ['fish', 'smelt', 'build', 'harvest'] })], source } satisfies MinecraftOption] : []),
     { id: 'core.methods', intents: [...MINECRAFT_OPTION_INTENTS], title: '检索已有方法和反例', purpose: '按当前困难查少量方法/经验，再选择匹配版本；必要时编写并验证修订。',
       support: 'supported', evidence: ['尚未为此次选择检索方法库；本索引不把维护者资料当作学会'],
       checks: ['适用条件、父版本、实际终态和世界净变化；语法校验或保存不是效果证明'],
@@ -352,6 +363,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
   const selected = intents.flatMap(intent => s.options
     .filter(o => o.intents.includes(intent)
       && o.id !== 'core.methods'
+      && o.id !== 'core.sandbox-activities'
       && (o.id !== 'core.horse-travel' || mountScene)
       && (o.id !== 'core.map-exploration' || mapScene)
       && (o.id !== 'core.animal-husbandry' || (animalScene && intent === animalIntent)))
@@ -383,4 +395,71 @@ export function readMinecraftOptions(s: MinecraftOptionsSnapshot | null | undefi
   return { schema: s.schema, context: s.context, intent, warning,
     options: s.options.filter(o => o.intents.includes(intent as MinecraftOptionIntent)).slice(0, 10),
     omitted: Math.max(0, s.options.filter(o => o.intents.includes(intent as MinecraftOptionIntent)).length - 10) };
+}
+
+/**
+ * Compact LLM-facing JSON view for mc_options text output while keeping full meta.discovery intact.
+ * Lifts repeated core source metadata, omits empty/unrelated context buckets for the queried intent,
+ * and drops zero-count pagination boilerplate.
+ */
+export function compactOptionsForText(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const r = result as Record<string, unknown>;
+  const intent = typeof r.intent === 'string' ? r.intent : 'index';
+  const out: Record<string, unknown> = { schema: r.schema };
+  if (r.status !== undefined) out.status = r.status;
+  if (r.intent !== undefined) out.intent = r.intent;
+  if (r.warning !== undefined) out.warning = r.warning;
+  if (r.index !== undefined) out.index = r.index;
+  if (r.currentClues !== undefined) out.currentClues = r.currentClues;
+
+  if (r.context && typeof r.context === 'object' && !Array.isArray(r.context)) {
+    const rawCtx = r.context as Record<string, unknown>;
+    const keepByIntent: Record<string, readonly string[]> = {
+      food: ['food', 'carriedFood', 'nearbyAnimals', 'animalSupplies'],
+      equipment: ['meleeEquipment', 'arrows'],
+      travel: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'boatSupplies', 'waterCrossing', 'confirmedShore', 'nearbyMounts', 'mountSupplies', 'carriedMaps', 'pacingLoop'],
+      water: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'boatSupplies', 'waterCrossing', 'confirmedShore'],
+      inventory: ['freeSlots'],
+      explore: ['carriedMaps', 'mapSupplies', 'pacingLoop', 'nearbyAnimals', 'animalSupplies'],
+      method: [],
+    };
+    const alwaysKeep = new Set(['sampledAt', 'food', 'freeSlots', 'travelling', 'bodyTask', 'bodyRestriction']);
+    const allowed = intent === 'index' ? null : new Set([...alwaysKeep, ...(keepByIntent[intent] ?? [])]);
+    const compactCtx: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawCtx)) {
+      if (allowed && !allowed.has(k)) continue;
+      if (v === undefined) continue;
+      if ((k === 'bodyTask' || k === 'bodyRestriction' || k === 'oxygen' || k === 'confirmedShore') && v === null) continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      compactCtx[k] = v;
+    }
+    out.context = compactCtx;
+  }
+
+  if (Array.isArray(r.options)) {
+    const usesDefaultSource = (candidate: unknown) => {
+      const src = candidate as Partial<MinecraftOption['source']> | null | undefined;
+      return src?.kind === source.kind && src.reference === source.reference && src.observedAt === undefined;
+    };
+    if (r.options.some(o => o && typeof o === 'object' && usesDefaultSource(o.source))) out.defaultSource = source;
+    out.options = r.options.map((raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+      const o = raw as Record<string, unknown>;
+      const compact: Record<string, unknown> = {
+        id: o.id,
+        title: o.title,
+        purpose: o.purpose,
+        support: o.support,
+        evidence: o.evidence,
+        checks: o.checks,
+        read: o.read,
+      };
+      if (intent === 'index' && o.intents !== undefined) compact.intents = o.intents;
+      if (o.source && !usesDefaultSource(o.source)) compact.source = o.source;
+      return compact;
+    });
+  }
+  if (typeof r.omitted === 'number' && r.omitted > 0) out.omitted = r.omitted;
+  return out;
 }

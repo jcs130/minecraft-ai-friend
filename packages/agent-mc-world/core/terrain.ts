@@ -416,6 +416,8 @@ export function snapshotFingerprint(s: WorldSnapshot): string {
  * 不给(全量锚那一拍、还没有基线)就整份印。比对键与它无关,始终按当刻存量算 ——
  * 否则"变了一次之后就不再重发"或"没变却每拍重发"两头都会出。
  */
+const SWARM_AMBIENT_MOBS = new Set(['cod', 'salmon', 'tropical_fish', 'pufferfish', 'squid', 'glow_squid', 'tadpole', 'bat']);
+
 export function narrateWorldSegments(
   s: WorldSnapshot,
   near?: string | null,
@@ -509,16 +511,56 @@ export function narrateWorldSegments(
   const seenMobs = seen.filter((e) => !isDroppedItem(e));
   const seenDrops = seen.filter((e) => isDroppedItem(e));
   const nearbyTracked = s.entities.filter(e => !e.visible && e.observation?.source === 'nearby-entity-tracking');
+  // 未命名的水生或环境小生物数量 ≥3 时按物种折叠，保留最近一只的方位与实体引用。
+  // 避免水域快照逐条刷屏十余条鱼并频繁因鱼群微移触发无意义的变化快照。
+  const isCollapsibleSwarm = (e: (typeof seenMobs)[number]): boolean =>
+    e.kind !== 'player' && e.kind !== 'hostile' && !e.customName && !e.identity
+    && (!e.note || /^entityId=\d+$/.test(e.note))
+    && SWARM_AMBIENT_MOBS.has(e.name);
+  const formatVisibleEntity = (e: (typeof seenMobs)[number]): string => {
+    const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
+    const notes = [e.kind === 'hostile' ? '敌对种类，攻击意图未确认' : e.kind === 'player' ? `玩家，${playerTag}` : '', e.note].filter(Boolean);
+    const tag = notes.length > 0 ? `（${notes.join('，')}）` : '';
+    return `${whereIs(e.direction, e.distance, e.dy)}有${entityDisplayLabel(e.name, e.kind === 'player' ? null : e.customName, e.identity)}${tag}`;
+  };
+  const groupSeenMobs = (mobs: typeof seenMobs) => {
+    const swarmCounts = new Map<string, typeof seenMobs>();
+    for (const e of mobs) {
+      if (!isCollapsibleSwarm(e)) continue;
+      const list = swarmCounts.get(e.name);
+      if (list) list.push(e);
+      else swarmCounts.set(e.name, [e]);
+    }
+    const emittedSwarms = new Set<string>();
+    const items: Array<{ kind: 'single'; entity: (typeof seenMobs)[number] } | { kind: 'swarm'; name: string; list: typeof seenMobs }> = [];
+    for (const e of mobs) {
+      const group = isCollapsibleSwarm(e) ? swarmCounts.get(e.name) : undefined;
+      if (group && group.length >= 3) {
+        if (!emittedSwarms.has(e.name)) {
+          emittedSwarms.add(e.name);
+          items.push({ kind: 'swarm', name: e.name, list: [...group].sort((a, b) => a.distance - b.distance) });
+        }
+      } else {
+        items.push({ kind: 'single', entity: e });
+      }
+    }
+    return items;
+  };
   const lifeText = (mobs: typeof seenMobs, tracked: typeof nearbyTracked): string => {
     const lines: string[] = s.entityObservation
       ? [`${s.entityObservation.view === 'camera' ? '朝向视野' : '周边视线'}（${s.entityObservation.range} 格；近处 ${s.entityObservation.nearbyOccludedRange ?? 0} 格内未直视实体另列，来自当前实体同步，不是声音）。`]
       : [];
-    if (mobs.length > 0) lines.push('看得见的：' + mobs.map((e) => {
-      const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
-      const notes = [e.kind === 'hostile' ? '敌对种类，攻击意图未确认' : e.kind === 'player' ? `玩家，${playerTag}` : '', e.note].filter(Boolean);
-      const tag = notes.length > 0 ? `（${notes.join('，')}）` : '';
-      return `${whereIs(e.direction, e.distance, e.dy)}有${entityDisplayLabel(e.name,e.kind === 'player' ? null : e.customName,e.identity)}${tag}`;
-    }).join('、') + '。');
+    if (mobs.length > 0) {
+      lines.push('看得见的：' + groupSeenMobs(mobs).map((entry) => {
+        if (entry.kind === 'single') return formatVisibleEntity(entry.entity);
+        const nearest = entry.list[0]!;
+        const farthest = entry.list[entry.list.length - 1]!;
+        const span = farthest.distance > nearest.distance
+          ? `${nearest.distance}–${farthest.distance} 格`
+          : `${nearest.distance} 格`;
+        return `${formatVisibleEntity(nearest)}等共 ${entry.list.length} 只（${span}）`;
+      }).join('、') + '。');
+    }
     if (tracked.length) lines.push('近处未直视：' + tracked.map(e => {
       const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
       return `${whereIs(e.direction,e.distance,e.dy)}有${e.identity?.label ?? zhEntity(e.name)}（${e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证'}${e.kind === 'player' ? `，玩家${playerTag}` : ''}${e.identity && e.note ? `，${e.note}` : ''}）`;
@@ -531,8 +573,16 @@ export function narrateWorldSegments(
   const lifeEntities = [
     ...nearbyTracked.map(e => companionObservation(e) ? `同伴:${JSON.stringify(companionObservation(e))}`
       : `近:${e.entityId}|${e.identity?.label ?? e.name}|${e.note ?? ''}|${e.observation?.visibility}|${e.direction}|${distBucket(e.distance)}|${dyBand(e.dy)}`),
-    ...seenMobs.map((e) => companionObservation(e) ? `同伴:${JSON.stringify(companionObservation(e))}`
-      : `见:${e.identity?.label ?? e.name}${e.note ? `(${e.note})` : ''}|${e.direction ?? '脚边'}|${distBucket(e.distance)}|${dyBand(e.dy)}`),
+    ...groupSeenMobs(seenMobs).map((entry) => {
+      if (entry.kind === 'swarm') {
+        const nearest = entry.list[0]!;
+        const countBand = entry.list.length >= 8 ? '8+' : entry.list.length >= 5 ? '5-7' : '3-4';
+        return `群:${entry.name}|${countBand}|${distBucket(nearest.distance)}`;
+      }
+      const e = entry.entity;
+      return companionObservation(e) ? `同伴:${JSON.stringify(companionObservation(e))}`
+        : `见:${e.identity?.label ?? e.name}${e.note ? `(${e.note})` : ''}|${e.direction ?? '脚边'}|${distBucket(e.distance)}|${dyBand(e.dy)}`;
+    }),
   ].sort();
   const lifeCmp = [
     ...(s.entityObservation ? [`范围:${s.entityObservation.view}|${s.entityObservation.range}|${s.entityObservation.nearbyOccludedRange}`] : []),
