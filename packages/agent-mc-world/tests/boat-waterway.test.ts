@@ -64,7 +64,7 @@ it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, drivin
   const boatId = 9;
   const item = { name: 'spruce_boat', count: 1, type: bot.registry.itemsByName.spruce_boat.id };
   const ctx = { aborted: () => false } as never;
-  Object.assign(bot, { supportFeature: bot.registry.supportFeature, unequip: async () => {}, lookAt: async () => {},
+  Object.assign(bot, { supportFeature: bot.registry.supportFeature, unequip: async () => {}, lookAt: async (p:Vec3) => pointEyes(bot,p),
     waitForTicks: async () => {}, getControlState: (key: string) => h.keys[key] });
   req('mineflayer/lib/plugins/entities.js')(bot);
   bot.entity = self;
@@ -121,8 +121,8 @@ it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, drivin
     await expect(useBoat(bot, null, item.name, '云杉木船', duplicate, ctx)).rejects.toThrow('明确给 at');
     expect(duplicate).not.toHaveBeenCalled();
     item.count = 0;
-    const dismounted = await settle('dismount', skillRide(bot, { skill: 'ride', off: true }, ctx));
-    expect(dismounted).toContain('下船不等于回收');
+    const dismounted = await settle('dismount', skillRide(bot, { skill: 'ride', off: true, keepBoat: true }, ctx));
+    expect(dismounted).toContain('保留原船');
     expect(bot.vehicle).toBeFalsy();
     if (version === '1.21.11') {
       expect(writes.filter(packet => packet.name === 'player_input').map(packet => [packet.params.inputs.shift, packet.params.inputs.jump]))
@@ -217,6 +217,12 @@ it('stops at a real boat hull obstacle while keeping the rider aboard and releas
   } finally { h.close(); }
 });
 
+function pointEyes(bot: Bot, target: Vec3) {
+  const d = target.minus(bot.entity.position.offset(0, 1.62, 0));
+  bot.entity.yaw = Math.atan2(-d.x,-d.z);
+  bot.entity.pitch = Math.atan2(d.y,Math.hypot(d.x,d.z));
+}
+
 it('auto-shifts own-column water target and aims at y+0.88 water surface when floating', async () => {
   const h = methodHarness('1.21.11');
   const bot = h.bot as unknown as Bot;
@@ -234,7 +240,7 @@ it('auto-shifts own-column water target and aims at y+0.88 water surface when fl
   bot.inventory.items = (() => count ? [{ name: 'birch_boat', count, type: bot.registry.itemsByName.birch_boat.id }] : []) as never;
   const aimed: Vec3[] = [];
   Object.assign(bot, {
-    lookAt: vi.fn(async (p: Vec3) => { aimed.push(p.clone()); }),
+    lookAt: vi.fn(async (p: Vec3) => { aimed.push(p.clone()); pointEyes(bot,p); }),
     waitForTicks: vi.fn(async () => {}),
     setControlState: vi.fn(() => {}),
   });
@@ -284,7 +290,7 @@ it.each(['clear', 'lower-water', 'glass', 'blocked-after-aim'] as const)(
     const aimed: Vec3[] = [];
     Object.assign(bot, {
       lookAt: vi.fn(async (point: Vec3) => {
-        aimed.push(point);
+        aimed.push(point); pointEyes(bot,point);
         if (mode === 'blocked-after-aim') addGlass();
       }),
       waitForTicks: vi.fn(async () => {}),
@@ -306,9 +312,9 @@ it.each(['clear', 'lower-water', 'glass', 'blocked-after-aim'] as const)(
         expect(aimed[0]?.y).toBeCloseTo(waterY + 0.88);
         expect(activate).toHaveBeenCalledOnce();
       } else if (mode === 'glass') {
-        await expect(result).rejects.toThrow('沿当前视线');
+        await expect(result).rejects.toThrow('未沿当前视线盲放');
         expect(aimed).toHaveLength(0);
-        expect(activate).toHaveBeenCalledOnce();
+        expect(activate).not.toHaveBeenCalled();
       } else {
         await expect(result).rejects.toThrow('已不可达');
         expect(aimed).toHaveLength(1);
@@ -343,6 +349,7 @@ it('bobs up via jump when eyes are submerged before placing boat on water surfac
       }
     }),
     lookAt: vi.fn(async (p: Vec3) => {
+      pointEyes(bot,p);
       eyeAtAim = bot.entity.position.y + 1.62;
       aimed.push(p.clone());
     }),

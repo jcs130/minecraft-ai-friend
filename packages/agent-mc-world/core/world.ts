@@ -10096,7 +10096,9 @@ export class MinecraftWorld implements World {
       const waterGen = String(this.connectionGeneration);
       this.shoreTracker.record(reportBot, waterScope, waterGen);
       this.waterFailureGuard.syncPosition(reportBot, waterScope, waterGen);
-      if ((r.kind === 'blocked' || r.kind === 'partial') && typeof reportBot.blockAt === 'function' && (bodyInWater(reportBot) || headInWater(reportBot))) {
+      const mounted = Boolean((reportBot as { vehicle?: unknown }).vehicle ?? reportBot.entity.vehicle);
+      if (!mounted && (r.kind === 'blocked' || r.kind === 'partial') && typeof reportBot.blockAt === 'function'
+        && (bodyInWater(reportBot) || headInWater(reportBot))) {
         const failedStep = r.steps?.find((step) => step.outcome !== 'ok' && step.outcome !== 'cut');
         const category = failedStep?.skill ? classifyWaterFailure(String(failedStep.skill), r.text) : null;
         if (category) {

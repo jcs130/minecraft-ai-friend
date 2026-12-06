@@ -162,7 +162,7 @@ for(let i=0;i<params.waypoints.length;i++) {
   if(stop || !group.done || !met)return finish(stop || 'vehicle_arrival_unconfirmed',params.waypoints.slice(i));
 }
 if(params.dismountAtEnd===true) {
-  const from=position(state),group=await mc.do([{skill:'ride',off:true}]);state=group.state;stop=unsafe();
+  const from=position(state),group=await mc.do([{skill:'ride',off:true,...(mounted()?.name?.match(/(?:boat|raft)$/)?{keepBoat:true}:{})}]);state=group.state;stop=unsafe();
   record(null,from,group,!mounted());
   if(stop || !group.done || mounted())return finish(stop || 'dismount_unconfirmed',[]);
 }
@@ -285,22 +285,35 @@ if(!vehicle()){
  if(stop || !g.done || !vehicle())return finish(stop || 'mount_unconfirmed',params.waypoints,{entityId});
 }
 for(let i=0;i<params.waypoints.length;i++){
- const at=params.waypoints[i],from=position(state),g=await boatStep([{skill:'ride',target:'boat',entityId,to:at}]);
+ const at=params.waypoints[i],from=position(state);
+ const within=params.shore && i===params.waypoints.length-1 ? .7 : 2.5;
+ const g=await boatStep([{skill:'ride',target:'boat',entityId,to:at,within}]);
  state=g.state;stop=unsafe();const p=mounted() && mounted().position;
- const met=!stop&&vehicle()&&valid(p)&&Math.hypot(p.x-at[0]-.5,p.z-at[2]-.5)<=2.5;
+ const met=!stop&&vehicle()&&valid(p)&&Math.hypot(p.x-at[0]-.5,p.z-at[2]-.5)<=within;
  record(at,from,g,met);if(stop || !g.done || !met)return finish(stop || 'vehicle_arrival_unconfirmed',params.waypoints.slice(i),{entityId});
 }
 if(!params.shore)return finish(null,[],{entityId,vehicle:mounted(),recovered:false});
 const shore=params.shore;
 if(distance(position(state),center(shore))>5)return finish('shore_out_of_reach_stay_aboard',[shore],{entityId});
-const feet=await bot.blockAt(shore),head=await bot.blockAt([shore[0],shore[1]+1,shore[2]]),floor=await bot.blockAt([shore[0],shore[1]-1,shore[2]]);
+const shoreFeet=new Vec3(...shore);
+const feet=await bot.blockAt(shoreFeet),head=await bot.blockAt(shoreFeet.offset(0,1,0)),floor=await bot.blockAt(shoreFeet.offset(0,-1,0));
 const clear=b=>b && b.boundingBox==='empty' && !['water','lava','fire','soul_fire','powder_snow'].includes(b.name);
 if(!clear(feet)||!clear(head)||!floor||floor.boundingBox!=='block'||['magma_block','campfire','soul_campfire','cactus'].includes(floor.name))
  return finish('shore_support_unverified_stay_aboard',[shore],{entityId});
-let from=position(state),g=await boatStep([{skill:'ride',off:true}]);state=g.state;stop=unsafe();record(shore,from,g,!mounted());
+let from=position(state),g=await boatStep([{skill:'ride',off:true,keepBoat:true}]);state=g.state;stop=unsafe();record(shore,from,g,!mounted());
 if(stop || !g.done || mounted())return finish(stop || 'dismount_unconfirmed',[shore],{entityId});
 from=position(state);g=await boatStep([{skill:'goto',at:shore,dimension:params.dimension,exact:true,walkOnly:true}]);
-state=g.state;stop=unsafe();const landed=!stop&&distance(position(state),center(shore))<1&&state.movement && state.movement.onGround===true;
+state=g.state;stop=unsafe();
+const overShore=()=>valid(position(state)) && distance(position(state),center(shore))<1;
+const onShore=()=>state.movement?.onGround===true && state.movement.bodyWet!==true
+  && overShore() && Math.abs(position(state).y-shore[1])<.1;
+// Native walking may settle its exact goal inside the target voxel while
+// still coming down from a jump. Await footing without sending movement.
+for(let i=0;i<5 && g.done && !stop && !mounted() && overShore() && !onShore();i++){
+ await bot.waitForTicks(3);
+ state=await mc.state();stop=unsafe();
+}
+const landed=!stop && !mounted() && onShore();
 record(shore,from,g,landed);if(!g.done||!landed)return finish(stop || 'shore_arrival_unconfirmed',[shore],{entityId});
 if(!params.recoverAtEnd)return finish(null,[],{entityId,shoreReached:true,recovered:false});
 const beforeRecovery=count(state);if(beforeRecovery===null)return finish('inventory_unverified_before_recovery',[],{entityId});

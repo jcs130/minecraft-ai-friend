@@ -9,6 +9,8 @@ import { itemsInReach } from './inventory.ts';
 import { readDurability } from './item-facts.ts';
 import { zhName } from './names.ts';
 import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
+import { attackCooldownMs } from './melee.ts';
+import { tryBoatShorePickup } from './boat-shore-pickup.ts';
 
 const BOAT_EYE_REACH = 3;
 const BOAT_CENTER_REACH = 4.5;
@@ -194,7 +196,8 @@ async function walkToRecoverShoreSpot(
 }
 
 /** Explicit empty-boat recovery, never the combat target selector or an auto-dismount. */
-export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext): Promise<string> {
+export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
+  options?: { stationaryGuard: () => boolean; pickupGuard: () => boolean }): Promise<string> {
   const mounted = () => (bot as Bot & { vehicle?: unknown }).vehicle;
   if (mounted()) throw new SkillBlocked('先确认安全岸点并下船，再回收空船；本次未攻击');
   const boat = bot.entities[entityId];
@@ -214,7 +217,8 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
   };
   let hits = 0;
   let attemptedApproach = false;
-  const reachFailure = () => deferRecovery(bot, boat,
+  // A skipped opportunistic pickup must not suppress a later explicit recovery.
+  const reachFailure = () => options ? new SkillBlocked('船不在原地可达范围内，不追船') : deferRecovery(bot, boat,
     `眼到船体 ${boatEyeReachDistance(bot, boat).toFixed(2)}/${BOAT_EYE_REACH} 格，脚到船心 ${boat.position.distanceTo(bot.entity.position).toFixed(2)}/${BOAT_CENTER_REACH} 格。`
       + (attemptedApproach ? '一次沿岸接近后仍未达到回收条件。' : '没有可用的短距干岸接近。'), 'reach');
   const recoverableWalkFailure = (error: unknown) => error instanceof Wedged
@@ -233,7 +237,7 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
     if (passengers.length) reasons.push(`船已有乘客（实体编号 ${[...new Set(passengers.map(e => e.id))].slice(0, 4).join('、')}）`);
     if (reasons.length) {
       const detail = `回收前提未满足：${reasons.join('；')}。已停止，未攻击。`;
-      if (!mounted() && !isDryFooting(bot) && boat.position.distanceTo(bot.entity.position) <= 8
+      if (!options && !mounted() && !isDryFooting(bot) && boat.position.distanceTo(bot.entity.position) <= 8
         && typeof bot.world?.raycast === 'function' && canSeeEntity(bot, boat)) {
         throw deferRecovery(bot, boat, detail, 'dry');
       }
@@ -247,7 +251,7 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
   if (bot.inventory.emptySlotCount?.() === 0) {
     throw new SkillBlocked('背包未给船留空格，本次未动船；有空格再顺路回收。', [], 'local', 'container-full');
   }
-  if (!isBoatWithinRecoverReach(bot, boat) && boat.position.distanceTo(bot.entity.position) <= RECOVERY_APPROACH_RANGE) {
+  if (!options && !isBoatWithinRecoverReach(bot, boat) && boat.position.distanceTo(bot.entity.position) <= RECOVERY_APPROACH_RANGE) {
     try {
       attemptedApproach = await walkToRecoverShoreSpot(bot, boat, ctx);
     } catch (error) {
@@ -260,68 +264,117 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
   }
   if (!isBoatWithinRecoverReach(bot, boat)) throw reachFailure();
   requireEmptyGroundedBoat();
-  const lastBoatPos = boat.position.clone();
+  if (options && !options.stationaryGuard()) throw new SkillBlocked('自动回收条件变化，停止收船');
   const equippedTool = await equipBoatRecoveryTool(bot, ctx);
   checkBody();
   if (bot.entities[entityId] !== boat || !boat.isValid) {
     throw new SkillBlocked('准备工具时已失去原船，未确认回收；重新观察，不替换目标。');
   }
   const before = counts();
-  const beforeDrops = new Set(Object.values(bot.entities));
-  let aimedPos: Vec3 | null = null;
-  // 船只伤害会按每 tick -1 衰减：优先用斧头 1–2 下拆船，空手/武器也用较快节奏避免回血。
-  const hitDelayMs = equippedTool?.isAxe ? 240 : equippedTool ? 200 : 180;
-  for (; hits < 8; hits++) {
-    checkBody();
-    if (bot.entities[entityId] !== boat || !boat.isValid) break;
-    requireEmptyGroundedBoat();
-    if (!isBoatWithinRecoverReach(bot, boat)) throw reachFailure();
-    if (!aimedPos || boat.position.distanceTo(aimedPos) > 0.2) {
-      await bot.lookAt(boat.position.offset(0, .3, 0)); checkAbort(ctx);
-      aimedPos = boat.position.clone();
-    }
-    // Revalidate after the awaited look; a passenger may have boarded meanwhile.
-    if (bot.entities[entityId] !== boat || !boat.isValid) break;
-    requireEmptyGroundedBoat();
-    if (!isBoatWithinRecoverReach(bot, boat)) throw reachFailure();
-    bot.attack(boat); await sleep(hitDelayMs);
-  }
-  checkBody();
-  if (bot.entities[entityId] === boat && boat.isValid) {
-    const toolNote = equippedTool ? `已手持${zhName(equippedTool.name)}` : '当前无斧头/近战工具，空手伤害衰减快';
-    throw deferRecovery(bot, boat, `服务端未确认破坏（${hits} 次，${toolNote}）。`, 'never');
-  }
-  if (hits === 0) throw new SkillBlocked('原船在攻击前离开了观测范围，未确认回收；继续原路线。');
-  const deadline = Date.now() + 750;
-  while (counts() <= before && Date.now() < deadline) {
-    await sleep(100);
-    checkBody();
-  }
-  const drops = Object.values(bot.entities).filter(e => {
-    if (beforeDrops.has(e) || !e.isValid || !e.position || e.position.distanceTo(lastBoatPos) > 1.5
-      || !canSeeEntity(bot, e)) return false;
+  const dryBank = bot.entity.position.clone();
+  const newDrops = new Map<Boat, Vec3>();
+  let lastBoatPos = boat.position.clone();
+  const noteSpawn = (entity: Boat) => {
+    if (hits && entity.name === 'item' && entity.position?.distanceTo(lastBoatPos) <= 2.25)
+      newDrops.set(entity, entity.position.clone());
+  };
+  const matchingDrops = () => [...newDrops].filter(([e, spawn]) => {
+    if (spawn.distanceTo(lastBoatPos) > 2.25) return false;
     try { return matchesItem(e.getDroppedItem?.()?.name ?? ''); } catch { return false; }
-  });
-  const drop = drops.length === 1 ? drops[0] : null;
-  if (counts() === before && hits > 0 && drop && drop.position.distanceTo(bot.entity.position) <= 3.5
-    && isDryFooting(bot) && dryLanding(bot, drop.position.floored())
-    && Array.isArray(bot.pathfinder?.movements?.exclusionAreasStep) && typeof bot.pathfinder.goto === 'function') {
-    const cell = drop.position.floored();
-    try {
-      await walkDryRecovery(bot, new goals.GoalBlock(cell.x, cell.y, cell.z), ctx, 2_000);
-    } catch (error) {
+  }).map(([e]) => e);
+  const identifyDrop = () => {
+    const candidates = matchingDrops();
+    if (candidates.length !== 1) return null;
+    const drop = candidates[0];
+    return drop.isValid && bot.entities[drop.id] === drop && canSeeEntity(bot, drop) ? drop : null;
+  };
+  let aimedPos: Vec3 | null = null;
+  // Charge the native attack, and sample disappearance before waiting for another swing.
+  // Fixed 180–240ms swings caused the real server's accumulated damage to decay below the break threshold.
+  const cooldown = attackCooldownMs(bot) + 50;
+  const removed = () => bot.entities[entityId] !== boat || !boat.isValid;
+  const attackDeadline = Date.now() + 3_650;
+  const keys = boat.name ? bot.registry?.entitiesByName?.[boat.name]?.metadataKeys : undefined;
+  const damageKey = keys?.indexOf('damage') ?? -1;
+  const observedDamage = () => damageKey >= 0 && typeof boat.metadata?.[damageKey] === 'number'
+    ? Number(boat.metadata[damageKey]) : null;
+  let consecutiveUnconfirmed = 0;
+  bot.on?.('entitySpawn', noteSpawn);
+  try {
+    while (hits < 12 && Date.now() < attackDeadline && consecutiveUnconfirmed < 3) {
       checkBody();
-      if (!recoverableWalkFailure(error)) throw error;
+      if (bot.entities[entityId] !== boat || !boat.isValid) break;
+      requireEmptyGroundedBoat();
+      if (!isBoatWithinRecoverReach(bot, boat)) throw reachFailure();
+      if (options && !options.stationaryGuard()) throw new SkillBlocked('自动回收条件变化，停止收船');
+      if (!aimedPos || boat.position.distanceTo(aimedPos) > 0.2) {
+        await bot.lookAt(boat.position.offset(0, .3, 0)); checkAbort(ctx);
+        aimedPos = boat.position.clone();
+      }
+      // Revalidate after the awaited look; a passenger may have boarded meanwhile.
+      if (bot.entities[entityId] !== boat || !boat.isValid) break;
+      requireEmptyGroundedBoat();
+      if (!isBoatWithinRecoverReach(bot, boat)) throw reachFailure();
+      if (options && !options.stationaryGuard()) throw new SkillBlocked('自动回收条件变化，停止收船');
+      lastBoatPos = boat.position.clone();
+      const beforeHit = observedDamage();
+      hits++;
+      bot.attack(boat);
+      for (let elapsed = 0; elapsed < cooldown && !removed(); elapsed += 50) {
+        await sleep(Math.min(50, cooldown-elapsed));
+        checkBody();
+        if (elapsed === 100) {
+          const afterHit = observedDamage();
+          consecutiveUnconfirmed = beforeHit !== null && afterHit !== null && afterHit <= beforeHit
+            ? consecutiveUnconfirmed + 1 : 0;
+        }
+      }
     }
     checkBody();
-    if (counts() === before) await sleep(250);
+    if (bot.entities[entityId] === boat && boat.isValid) {
+      const toolNote = equippedTool ? `已手持${zhName(equippedTool.name)}` : '当前无斧头/近战工具，空手伤害衰减快';
+      if (options) throw new SkillBlocked('本次原地收船未获确认，保留手动处理选择');
+      throw deferRecovery(bot, boat, `服务端未确认破坏（${hits} 次，${toolNote}）。`, 'never');
+    }
+    if (hits === 0) throw new SkillBlocked('原船在攻击前离开了观测范围，未确认回收；继续原路线。');
+    const deadline = Date.now() + 850;
+    let drop = identifyDrop();
+    while (counts() <= before && !drop && Date.now() < deadline) {
+      await sleep(50);
+      checkBody();
+      drop = identifyDrop();
+    }
+    let shallowPickup = '';
+    if (!options && counts() === before && hits > 0 && drop && drop.position.distanceTo(bot.entity.position) <= 3.5
+      && isDryFooting(bot) && dryLanding(bot, drop.position.floored())
+      && Array.isArray(bot.pathfinder?.movements?.exclusionAreasStep) && typeof bot.pathfinder.goto === 'function') {
+      const cell = drop.position.floored();
+      try {
+        await walkDryRecovery(bot, new goals.GoalBlock(cell.x, cell.y, cell.z), ctx, 2_000);
+      } catch (error) {
+        checkBody();
+        if (!recoverableWalkFailure(error)) throw error;
+      }
+      checkBody();
+    } else if (counts() === before && drop && isDryFooting(bot)) {
+      shallowPickup = await tryBoatShorePickup(bot, dryBank, drop, ctx,
+        () => bot.entity === player && scope === recoveryScope(bot) && (!options || options.pickupGuard()),
+        () => counts() > before || matchingDrops().length !== 1);
+    }
+    while (counts() <= before && Date.now() < deadline) {
+      await sleep(50);
+      checkBody();
+    }
     checkBody();
+    const gained = counts() - before;
+    const dropHint = drop?.isValid && bot.entities[drop.id] === drop
+      ? `对应物品最后见于 (${drop.position.floored().toArray().join(', ')})。`
+      : '';
+    const toolSummary = equippedTool ? `（使用${zhName(equippedTool.name)}）` : '';
+    return `点名空船 entityId=${entityId} 已从当前实体列表消失${toolSummary}；随身普通船净变化 ${gained >= 0 ? '+' : ''}${gained}。`
+      + (gained > 0 ? '已核实对应船物品入包。' : `尚未确认收进背包。${dropHint}本次回收结束。`)
+      + (shallowPickup || (gained > 0 ? '' : '继续原路线。'));
+  } finally {
+    bot.removeListener?.('entitySpawn', noteSpawn);
   }
-  const gained = counts() - before;
-  const dropHint = drop?.isValid && bot.entities[drop.id] === drop
-    ? `对应物品最后见于 (${drop.position.floored().toArray().join(', ')})。`
-    : '';
-  const toolSummary = equippedTool ? `（使用${zhName(equippedTool.name)}）` : '';
-  return `点名空船 entityId=${entityId} 已从当前实体列表消失${toolSummary}；随身普通船净变化 ${gained >= 0 ? '+' : ''}${gained}。`
-    + (gained > 0 ? '已核实对应船物品入包。' : `尚未确认收进背包。${dropHint}本次回收结束，继续原路线。`);
 }
