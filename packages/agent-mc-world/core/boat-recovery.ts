@@ -202,8 +202,6 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
   if (mounted()) throw new SkillBlocked('先确认安全岸点并下船，再回收空船；本次未攻击');
   const boat = bot.entities[entityId];
   if (!boat || !isPlainBoatEntityName(boat.name) || !boat.isValid) throw new SkillBlocked('点名的普通船已不可见；没有改打附近同类，先核对掉落物与库存');
-  const held = boatRecoveryHold(bot, entityId);
-  if (held) throw new SkillBlocked(held);
   const matchesItem = (name: string) => boat.name === 'boat' || boat.name === 'raft'
     ? isPlainBoatEntityName(name) : name === boat.name;
   const counts = () => bot.inventory.items().filter(i => matchesItem(i.name))
@@ -225,15 +223,40 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
     || (error instanceof SkillBlocked
       && (error.code === undefined
         || ['pathfinder-no-path', 'pathfinder-planning-stalled', 'route-timeout', 'route-obstructed', 'control-no-progress'].includes(error.code)));
-  const requireEmptyGroundedBoat = () => {
+  const occupants = () => [...(Array.isArray(boat.passengers) ? boat.passengers : []),
+    ...Object.values(bot.entities).filter(e => e?.vehicle === boat)];
+  const checkOriginal = () => {
     checkBody();
+    if (bot.entities[entityId] !== boat || !boat.isValid)
+      throw new SkillBlocked('接近时已失去原船，未确认回收；重新观察，不替换目标。');
+  };
+  // Exact goto can finish as the feet enter the target cell, a few ticks
+  // before landing. Share one wait budget across entry and the dry approach.
+  // The opportunistic docking path already settles independently.
+  let settleMs = 500;
+  const awaitDryContact = async () => {
+    const body = player as typeof player & { isInWater?: boolean };
+    while (settleMs > 0) {
+      checkOriginal();
+      if (player.onGround || body.isInWater || mounted()
+        || !Array.isArray(boat.passengers) || occupants().length
+        || typeof bot.blockAt !== 'function' || !player.position || boat.position.distanceTo(player.position) > 8) break;
+      const feet = player.position.floored();
+      if (!dryLanding(bot, feet) && !dryLanding(bot, feet.offset(0, -1, 0), true)) break;
+      const wait = Math.min(50, settleMs);
+      const started = Date.now();
+      await sleep(wait);
+      settleMs -= Math.max(wait, Date.now() - started);
+    }
+  };
+  const requireEmptyGroundedBoat = () => {
+    checkOriginal();
     const reasons: string[] = [];
     if (mounted()) reasons.push('自己当前仍乘坐载具');
     if (bot.entity.onGround !== true) reasons.push('自己尚未确认着地');
     else if (!isDryFooting(bot)) reasons.push('脚下未核实干燥地面（船顶也不算）');
     if (!Array.isArray(boat.passengers)) reasons.push('船的乘客名单未同步');
-    const passengers = [...(Array.isArray(boat.passengers) ? boat.passengers : []),
-      ...Object.values(bot.entities).filter(e => e?.vehicle === boat)];
+    const passengers = occupants();
     if (passengers.length) reasons.push(`船已有乘客（实体编号 ${[...new Set(passengers.map(e => e.id))].slice(0, 4).join('、')}）`);
     if (reasons.length) {
       const detail = `回收前提未满足：${reasons.join('；')}。已停止，未攻击。`;
@@ -247,6 +270,9 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
     if (!Number.isFinite(distance) || distance > 8 || typeof bot.world?.raycast !== 'function' || !canSeeEntity(bot, boat))
       throw new SkillBlocked('未确认近处可见原船 #' + entityId + '，未继续追船。先从岸边重新观察，勿替换船号或声称已回收。');
   };
+  if (!options && !player.onGround) await awaitDryContact();
+  const held = boatRecoveryHold(bot, entityId);
+  if (held) throw new SkillBlocked(held);
   requireEmptyGroundedBoat();
   if (bot.inventory.emptySlotCount?.() === 0) {
     throw new SkillBlocked('背包未给船留空格，本次未动船；有空格再顺路回收。', [], 'local', 'container-full');
@@ -259,8 +285,11 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
       if (!recoverableWalkFailure(error)) throw error;
       attemptedApproach = true;
     }
-    checkBody();
-    if (bot.entities[entityId] !== boat || !boat.isValid) throw new SkillBlocked('接近时已失去原船，未确认回收；重新观察，不替换目标。');
+    checkOriginal();
+    if (!player.onGround) {
+      await awaitDryContact();
+      requireEmptyGroundedBoat();
+    }
   }
   if (!isBoatWithinRecoverReach(bot, boat)) throw reachFailure();
   requireEmptyGroundedBoat();

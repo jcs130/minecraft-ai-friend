@@ -10,7 +10,8 @@ import { trackBoatDeltaBase } from './boat-delta.ts';
 import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
-import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers } from './boat-docking.ts';
+import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers,
+  verifiedBoatDock, verifiedBoatPlacement } from './boat-docking.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
 import { loadedDryBankCell } from './water-reflex-route.ts';
@@ -2172,7 +2173,18 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     const v = vehicleOf(bot);
     if (!v) throw new SkillNoop('没骑着任何东西');
     const name = zhEntity(v.name ?? '坐骑');
-    if (isPlainBoatEntityName(v.name)) trackBoatPassengers(bot);
+    if (isPlainBoatEntityName(v.name)) {
+      trackBoatPassengers(bot);
+      if (!call.leaveInWater && verifiedBoatPlacement(bot, v)) {
+        const bank = adjacentBoatBank(bot, v.position);
+        if (bank) {
+          if (!call.keepBoat) noteBoatDock(bot, v, bank);
+        } else if (boatSurfaceSupport(bot, v.position.x, v.position.y, v.position.z).kind === 'water'
+          && !verifiedBoatDock(bot, v)) {
+          throw new SkillBlocked(`船 #${v.id} 仍在开阔水面，未确认干岸，继续乘船。用 ride.to 到低岸；只有明确要下水才传 leaveInWater:true。`);
+        }
+      }
+    }
     await sendDismount(bot);
     const t0 = Date.now();
     while (vehicleOf(bot) && Date.now() - t0 < 3000) {checkAbort(ctx);await sleep(100);}
@@ -2180,7 +2192,7 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     await sleep(300); // 等服务端把人摆到下车点
     checkAbort(ctx);
     if (isPlainBoatEntityName(v.name)) {
-      if (call.keepBoat) {
+      if (call.keepBoat || call.leaveInWater) {
         clearBoatDock(bot, v);
         return `已从${name}下船，保留原船 #${v.id}；人在 ${cellText(feetOf(bot))}。`;
       }
@@ -2188,7 +2200,8 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
       if (dock) return `${dock}；已下船，人在 ${cellText(feetOf(bot))}。`;
     }
     const boatNote = isAnyBoatEntityName(v.name)
-      ? `；原船 #${v.id} 未回收。来源未核实的船保留；若还要走水路可继续用原船。` : '';
+      ? `；原船 #${v.id} 未回收。${isPlainBoatEntityName(v.name) && verifiedBoatPlacement(bot, v)
+        ? '本次未核实安全靠岸点，留在泊位。' : '来源未核实的船保留。'}若还要走水路可继续用原船。` : '';
     return `从${name}上下来了,人在 ${cellText(feetOf(bot))}${boatNote}`;
   }
   if (call.tame) return await tameMount(bot, call, ctx);
@@ -2771,7 +2784,9 @@ function lowBoatBank(bot: Bot, feet: Cell, y: number): boolean {
 function adjacentBoatBank(bot: Bot, pos: Vec3): Cell | undefined {
   const candidates: Cell[] = [];
   const distance = (p: Cell) => Math.hypot(p.x+.5-pos.x,p.z+.5-pos.z);
-  for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+  // The hull may be near the far edge of its cell. Include the next
+  // cardinal cell, still subject to the same real-distance limit.
+  for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1],[2,0],[-2,0],[0,2],[0,-2]] as const) {
     const feet = {x:Math.floor(pos.x)+dx,y:Math.ceil(pos.y),z:Math.floor(pos.z)+dz};
     if (distance(feet)<=1.65 && lowBoatBank(bot, feet, pos.y)) candidates.push(feet);
   }
