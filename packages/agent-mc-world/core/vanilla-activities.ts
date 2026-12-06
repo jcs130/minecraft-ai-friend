@@ -29,6 +29,10 @@ const mcNet = (slug: string, evidence: string): ActivityReferenceSource => ({
   evidence: `${evidence}; ${OFFICIAL_NOTE}`,
 });
 
+export function hasVanillaActivityReferences(version: string | undefined): boolean {
+  return version === '1.21.1' || version === '1.21.11';
+}
+
 export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
   {
     name: 'fishing',
@@ -36,13 +40,13 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
     summary: '在河湖海边搭一座简易木栈桥或钓鱼台，用钓竿垂钓收集生鱼、驯猫食材与附魔书/马鞍/命名牌等意外战利品。',
     content: [
       '可选玩法方向：选一处视野开阔、水深安全且便于上岸的河岸、湖畔或海岸，搭一段带栏杆和灯笼的小木栈桥，作为日常休闲或补给据点。',
-      '原版垂钓要点：钓竿基础合成通常为 3 根木棍 + 2 根线（以当前服配方书为准）。露天开阔水域、雨天及附魔（海之幸运 / 饵钓）会影响咬钩节奏与宝藏概率；宝藏池常见附魔书、命名牌、马鞍、弓等，生鳕鱼/生鲑鱼可烹饪或用于驯猫。',
+      '原版垂钓要点：钓竿基础合成通常为 3 根木棍 + 2 根线（以当前服配方书为准）。开阔水域影响能否钓到宝藏；雨天和饵钓缩短等待时间，海之幸运提高宝藏概率；宝藏池常见附魔书、命名牌、马鞍、弓等，生鳕鱼/生鲑鱼可烹饪或用于驯猫。',
       '现场核验与操作：先用 mc_bag 核对钓竿与耐久、背包空位，再查 mc_help {"skill":"fish"} 与 recipe/fishing_rod；站在干燥安全岸点或栈桥上甩竿，注意夜间照明与身后威胁，不把未确认的浮标状态当已上钩。',
     ].join('\n'),
     relatedSkills: ['fish', 'craft', 'build', 'smelt', 'use'],
     relatedReads: ['recipe/fishing_rod', 'guide/cooking', 'activity/cooking_hearth', 'activity/pets_companions'],
     sources: [
-      mcNet('en-us/article/taking-inventory--fishing-rod', 'Fishing rod crafting, casting and open-water treasure concepts'),
+      mcNet('en-us/article/fishing-rod', 'Fishing rod crafting, casting and open-water treasure concepts'),
     ],
   },
   {
@@ -55,10 +59,10 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
       '现场核验与操作：先用 mc_bag 查食材与燃料（煤炭/木炭/木板），按需读 mc_help {"skills":["craft","smelt","take","stow"]}、mc_knowledge {"kind":"food"} 及 recipe/<成品ID>；取出成品后核对背包实际数量再算备餐完成。',
     ].join('\n'),
     relatedSkills: ['craft', 'smelt', 'take', 'stow', 'build', 'use'],
-    relatedReads: ['guide/cooking', 'guide/food', 'activity/farming_ranch', 'activity/fishing'],
+    relatedReads: ['guide/cooking', 'guide/food', 'recipe/smoker', 'activity/farming_ranch', 'activity/fishing'],
     sources: [
       mcNet('en-us/article/taking-inventory--campfire', 'Campfire and hearth food cooking concepts'),
-      mcNet('en-us/article/taking-inventory--smoker', 'Smoker food processing and village kitchen workspace'),
+      mcNet('en-us/article/block-week--smoker', 'Smoker food processing and village kitchen workspace'),
     ],
   },
   {
@@ -73,7 +77,7 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
     relatedSkills: ['use', 'menu_click', 'menu_close', 'build', 'goto'],
     relatedReads: ['guide/base', 'guide/storage', 'activity/farming_ranch', 'activity/homestead_building'],
     sources: [
-      mcNet('en-us/article/minecraft-snapshot-19w11a', 'Villager professions, workstations and village trading overview'),
+      mcNet('en-us/article/village---pillage-out-java-', 'Villager professions, workstations and village trading overview'),
     ],
   },
   {
@@ -86,7 +90,7 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
       '现场核验与操作：先确认无他人领地冲突，再读 mc_help {"skills":["build","excavate","collect","organize"]} 与 mc_blueprint {} / {"catalog":{}}；每次施工前后用 mc_bag 核对材料、用 mc_review_view 检查外观轮廓和出入口通畅。',
     ].join('\n'),
     relatedSkills: ['build', 'excavate', 'collect', 'craft', 'organize', 'use'],
-    relatedReads: ['guide/base', 'guide/camp_repair', 'guide/storage', 'guide/bed'],
+    relatedReads: ['guide/base', 'guide/camp_repair', 'guide/storage', 'guide/bed', 'recipe/barrel'],
     sources: [
       mcNet('en-us/article/how-survive-your-first-night-minecraft', 'Shelter to permanent home building foundations'),
     ],
@@ -104,7 +108,7 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
     relatedReads: ['guide/farming', 'activity/cooking_hearth', 'activity/pets_companions'],
     sources: [
       mcNet('en-us/article/block-week-farmland', 'Farmland irrigation, lighting and crop care'),
-      mcNet('en-us/article/taking-inventory--beehive', 'Beekeeping, flowers and campfire harvesting concepts'),
+      mcNet('en-us/article/bee', 'Beekeeping, flowers and campfire harvesting concepts'),
     ],
   },
   {
@@ -112,7 +116,7 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
     title: '宠物相伴、驯养照看与坐骑出行 / pets wolf cat parrot horse donkey camel companion',
     summary: '驯服狼、猫、鹦鹉陪伴生活，或驯服马匹、带箱驴骡与骆驼一起远游；养成记位置与防走失习惯，避免把宠物遗落在船里或深水区。',
     content: [
-      '可选玩法方向：给家添几个活蹦乱跳的伙伴——用骨头驯狼看家护行（可穿狼铠）、用生鳕鱼/生鲑鱼在村庄驯猫（驱赶苦力怕与幻翼）、在丛林用种子驯鹦鹉；远行前还可驯服马、骆驼或给驴/骡装鞍挂箱当移动行囊。',
+      '可选玩法方向：给家添几个活蹦乱跳的伙伴——用骨头驯狼看家护行（可穿狼铠）、用生鳕鱼/生鲑鱼在村庄驯猫（驱赶苦力怕与幻翼）、在丛林用种子驯鹦鹉；远行前还可驯服并装鞍骑马、给骆驼装鞍载两人，或给驴/骡装鞍挂箱当移动行囊。',
       '安全照看要点：带宠物过海、乘船或进入危险洞穴前，先决定让它们留在安全基地坐下看家还是随行；若宠物上过船或停留在某处，离开前一定核实宠物已下船并跟上，并及时在 mc_memory 记录真实观察到的坐标与世界键。',
       '现场核验与操作：先查 mc_options {"intent":"explore"}、mc_help {"skills":["use","ride","lead"]} 以及 mc_script {"routine":{"op":"list","category":"animals"}} / {"op":"list","category":"mounts"}。',
     ].join('\n'),
@@ -121,6 +125,7 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
     sources: [
       mcNet('en-us/article/meet-cat', 'Taming cats with raw fish and village companions'),
       mcNet('en-us/article/meet-wolf', 'Taming wolves and companion care'),
+      mcNet('en-us/article/camel', 'Camel riding and companion care'),
     ],
   },
   {
@@ -151,7 +156,7 @@ export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [
     relatedSkills: ['tunnel', 'collect', 'enchant', 'anvil', 'grindstone', 'brew', 'swim'],
     relatedReads: ['guide/equipment', 'guide/storage', 'activity/fishing', 'activity/homestead_building'],
     sources: [
-      mcNet('en-us/article/taking-inventory--enchanting-table', 'Enchanting table, bookshelves and lapis overview'),
+      mcNet('en-us/article/block-week-bookshelf', 'Bookshelves enhance nearby enchanting tables'),
     ],
   },
 ];

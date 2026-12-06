@@ -154,18 +154,25 @@ describe('context budget & runtime performance optimizations', () => {
       expect(obsText.readout.remainingCount).toBeUndefined();
       // Full data still retains raw coordinates
       expect(obsRes.data.frame.position[0]).toBeCloseTo(-872.504287, 5);
+      const explicit = await observe.handler({ mode: 'summary', detail: 'full' }, { role: 'test', log: r.host.log });
+      expect(JSON.parse(explicit.text).frame.position).toEqual(obsRes.data.frame.position);
+      expect(JSON.parse(explicit.text).frame.eye).toBeDefined();
 
       // 3) mc_do parameter validation sends full actionContract on 1st failure, compact reminder on immediate repeat
       const mcDo = r.world.tools().find(t => t.name === 'mc_do')!;
       const bad = { steps: [{ skill: 'use', item: '大背包', open: true }] };
-      const firstErr = await mcDo.handler(bad, { role: 'test', log: r.host.log }) as { text: string; failed?: boolean };
-      const secondErr = await mcDo.handler(bad, { role: 'test', log: r.host.log }) as { text: string; failed?: boolean };
+      const context = { role: 'test', log: r.host.log, turnId: 'turn-first' };
+      const firstErr = await mcDo.handler(bad, context);
+      const secondErr = await mcDo.handler(bad, context);
+      const newTurnErr = await mcDo.handler(bad, { ...context, turnId: 'turn-next' });
       expect(firstErr.failed).toBe(true);
       expect(secondErr.failed).toBe(true);
       expect(firstErr.text).toContain('actionContract');
       expect(firstErr.text.length).toBeGreaterThan(1000);
-      expect(secondErr.text).toContain('近期回执已提供 use 完整参数说明');
+      expect(secondErr.text).toContain('本轮回执已提供 use 完整参数说明');
+      expect(secondErr.text).not.toContain('已内联');
       expect(secondErr.text.length).toBeLessThan(firstErr.text.length * 0.5);
+      expect(newTurnErr.text).toBe(firstErr.text);
     } finally {
       r.close();
     }

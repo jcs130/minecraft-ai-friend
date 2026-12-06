@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { queryMinecraftKnowledge, readMinecraftKnowledge } from '../core/knowledge.ts';
-import { minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex } from '../core/options.ts';
+import { compactOptionsForText, minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex } from '../core/options.ts';
 import { readSkillHelp } from '../core/skills.ts';
 import type { WorldSnapshot } from '../core/terrain.ts';
 import { VANILLA_ACTIVITY_REFERENCES } from '../core/vanilla-activities.ts';
@@ -25,6 +25,10 @@ describe('optional vanilla Minecraft lifestyle & sandbox activity references', (
         expect(full.entry.relatedSkills.length).toBeGreaterThan(0);
         for (const skill of full.entry.relatedSkills as string[]) {
           expect(readSkillHelp({ skill })).not.toHaveProperty('error');
+        }
+        expect(full.entry.relatedReads.length).toBeGreaterThan(0);
+        for (const id of full.entry.relatedReads as string[]) {
+          expect(readMinecraftKnowledge({ id }, version)).toMatchObject({ entry: { id } });
         }
       }
 
@@ -70,12 +74,12 @@ describe('optional vanilla Minecraft lifestyle & sandbox activity references', (
       inWater: false,
       oxygen: 20,
     } as unknown as WorldSnapshot;
-    const opts = minecraftOptionsFromSnapshot(snap, { bread: { foodPoints: 5 } }, {
-      freeSlots: 12,
-      task: null,
-      travelling: false,
-      restriction: null,
-    });
+    const state = { freeSlots: 12, task: null, travelling: false, restriction: null };
+    const opts = minecraftOptionsFromSnapshot(snap, { bread: { foodPoints: 5 } }, { ...state, version: '1.21.11' });
+    for (const version of [undefined, 'auto', '1.20.6', '1.21.5']) {
+      const unsupported = minecraftOptionsFromSnapshot(snap, {}, { ...state, version });
+      expect(unsupported.options.some(option => option.id === 'core.sandbox-activities')).toBe(false);
+    }
 
     // Zero context bloat in the compact always-on option index
     expect(renderMinecraftOptionIndex(opts)).not.toContain('core.sandbox-activities');
@@ -87,6 +91,26 @@ describe('optional vanilla Minecraft lifestyle & sandbox activity references', (
       expect(card).toBeDefined();
       expect(card!.read).toContainEqual({ tool: 'mc_knowledge', args: { kind: 'activity', limit: 8 } });
       expect(card!.read).toContainEqual({ tool: 'mc_blueprint', args: {} });
+      expect(compactOptionsForText(result)).toMatchObject({ options: expect.arrayContaining([
+        expect.objectContaining({ id: card!.id, read: card!.read }),
+      ]) });
     }
+  });
+
+  it('preserves water safety and distinct option provenance in compact travel text', () => {
+    const snap = { realTime: '2026-12-07T00:00:00+08:00', invSynced: false, entities: [],
+      inWater: true, oxygen: 8 } as unknown as WorldSnapshot;
+    const snapshot = minecraftOptionsFromSnapshot(snap, {}, {
+      version: '1.21.11', freeSlots: null, task: null, travelling: false, restriction: null,
+    });
+    const walk = snapshot.options.find(option => option.id === 'core.walk-route')!;
+    const custom = { ...walk, source: { ...walk.source, reference: 'independent-route-reference' } };
+    const discovery = readMinecraftOptions({
+      ...snapshot, options: snapshot.options.map(option => option === walk ? custom : option),
+    }, { intent: 'travel' });
+    expect(compactOptionsForText(discovery)).toMatchObject({
+      context: { inWater: true, headInWater: true, oxygen: 8 },
+      options: expect.arrayContaining([expect.objectContaining({ id: walk.id, source: custom.source })]),
+    });
   });
 });

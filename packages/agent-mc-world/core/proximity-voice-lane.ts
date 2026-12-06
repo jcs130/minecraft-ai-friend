@@ -163,7 +163,11 @@ export class ProximityVoiceLane {
     this.client=attachProximityVoice(context.bot,{timeoutMs:this.options.timeoutMs,
       isAuthenticated:()=>context.stillCurrent()&&this.context===context,
       seenUtterances:this.seen,
-      onHearing:row=>{if(context.stillCurrent())this.options.hearing(row,structuredClone(context.world));},
+      onHearing:row=>{
+        if (!context.stillCurrent()) return;
+        this.serverAcknowledged=true;
+        this.options.hearing(row,structuredClone(context.world));
+      },
       onResult:row=>this.serverResult(row,true),
     });
     context.disableAutoSpeech();this.autoSpeechOffRequested=true;this.connectionError=null;
@@ -172,6 +176,10 @@ export class ProximityVoiceLane {
   disconnect(reason='Game voice stopped') {
     this.connectionKey='';this.context=null;this.autoSpeechOffRequested=false;this.serverAcknowledged=false;
     this.active?.abort.abort(Error(reason));this.client?.close();this.client=null;
+  }
+  canSpeak(): boolean {
+    return this.options.config().enabled && Boolean(this.client && this.context?.stillCurrent()
+      && (this.context.nativeUpload || this.serverAcknowledged));
   }
   async stop() {this.disconnect();await this.job;await this.saveTail;}
   private serverResult(result:ProximityVoiceResult,attested=false) {

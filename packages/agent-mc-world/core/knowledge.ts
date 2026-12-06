@@ -5,7 +5,7 @@ import { zhName } from './names.ts';
 import type { ToolDef } from './support/host-contract.ts';
 import { FOOD_CAUTIONS, FOOD_COOKING, FOOD_EFFECTS, MOJANG_1211_SOURCE, VANILLA_GUIDES, VANILLA_KNOWLEDGE_VERSION } from './vanilla-food.ts';
 import { VANILLA_SURVIVAL_GUIDES } from './vanilla-survival.ts';
-import { VANILLA_ACTIVITY_REFERENCES } from './vanilla-activities.ts';
+import { hasVanillaActivityReferences, VANILLA_ACTIVITY_REFERENCES } from './vanilla-activities.ts';
 import { MINEDOJO_SOURCE, readReferenceIndex, type MinecraftKnowledgeConfig } from './reference-index.ts';
 import { readServerGuide, validateServerGuide } from './server-guide.ts';
 import { readServerRecipeBook } from './server-recipe-book.ts';
@@ -28,7 +28,7 @@ export interface KnowledgeAllProviders {
 
 export const KNOWLEDGE_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_knowledge', tags: ['read'],
-  description: 'Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, optional sandbox lifestyle & adventure activities (kind:"activity": fishing, cooking hearth, village life, homestead building, farming/ranching, pets/mounts, cartography travel, mining/enchanting), items, mining blocks and crafting. '
+  description: 'Read versioned vanilla Minecraft knowledge on demand: food/cooking/health, bed/sleep, night shelter, equipment, base, storage, farming, map-based exploration, items, mining blocks, crafting and optional lifestyle references (kind:"activity"). '
     + 'Use source:"all" with query for unified pre-action recall across vanilla guides, active server guide, skills, mc_memory lessons, and saved methods in one call. '
     + 'For current recipes search by item ID/name or a partial Chinese name, e.g. {source:"recipe_book",query:"铁胸"}. A connected kind:recipe search prefers observed server results and labels vanilla fallback. No game writes. '
     + 'Other searches return summaries; get(id) reads one reference. '
@@ -80,12 +80,12 @@ function catalogue(version: string): Entry[] {
         () => ({ content: guide.content, sources: guide.sources }));
     }
   }
-  if (semantic || version === '1.21.11') {
+  if (hasVanillaActivityReferences(version)) {
     for (const activity of VANILLA_ACTIVITY_REFERENCES) {
       add('activity', activity.name, activity.title, activity.summary, () => ({
         content: activity.content,
         relatedSkills: [...activity.relatedSkills],
-        relatedReads: [...activity.relatedReads],
+        relatedReads: activity.relatedReads.filter(id => entries.some(entry => entry.id === id)),
         sources: activity.sources,
       }));
     }
@@ -172,9 +172,10 @@ export function readMinecraftKnowledge(args: Record<string, unknown>, version: s
   if (action === 'help') return { ...base, help: 'search(query,kind?,limit<=10,offset) returns summaries; get(id,offset?) reads one reference. '
     + 'recipe variants page 4 at a time. Exact connected/configured Java version required. Java 1.21.1 food/cooking/health plus optional bed/night shelter/equipment/base/storage/farming guides, optional sandbox lifestyle & adventure activity cards (kind:"activity", available on 1.21.1 and 1.21.11), and complete local item/block/food/crafting indexes. '
     + 'No model, network or embedding needed. For historical local/vector/remote experience use mc_memory.',
-    examples: [{ action: 'search', query: '生肉 熟肉', limit: 3 }, { action: 'search', kind: 'activity', limit: 8 }, { action: 'get', id: 'food/beef' },
+    examples: [{ action: 'search', query: '生肉 熟肉', limit: 3 }, { action: 'get', id: 'food/beef' },
       ...['bed', 'night_shelter', 'equipment', 'base', 'camp_repair', 'storage', 'map_exploration', 'farming'].map(name => ({ action: 'get', id: `guide/${name}` })),
-      ...['fishing', 'cooking_hearth', 'village_life', 'homestead_building'].map(name => ({ action: 'get', id: `activity/${name}` }))] };
+      ...(hasVanillaActivityReferences(version) ? [{ action: 'search', kind: 'activity', limit: 8 },
+        { action: 'get', id: 'activity/fishing' }] : [])] };
   const entries = catalogue(version), offset = bounded(args.offset, 0, 100000, 'offset');
   if (action === 'get') {
     if (typeof args.id !== 'string' || !/^(guide|activity|food|item|block|recipe)\/[a-z0-9_]+$/.test(args.id)) throw new Error('Invalid knowledge id');

@@ -416,6 +416,8 @@ export function snapshotFingerprint(s: WorldSnapshot): string {
  * 不给(全量锚那一拍、还没有基线)就整份印。比对键与它无关,始终按当刻存量算 ——
  * 否则"变了一次之后就不再重发"或"没变却每拍重发"两头都会出。
  */
+const SWARM_AMBIENT_MOBS = new Set(['cod', 'salmon', 'tropical_fish', 'pufferfish', 'squid', 'glow_squid', 'tadpole', 'bat']);
+
 export function narrateWorldSegments(
   s: WorldSnapshot,
   near?: string | null,
@@ -509,11 +511,11 @@ export function narrateWorldSegments(
   const seenMobs = seen.filter((e) => !isDroppedItem(e));
   const seenDrops = seen.filter((e) => isDroppedItem(e));
   const nearbyTracked = s.entities.filter(e => !e.visible && e.observation?.source === 'nearby-entity-tracking');
-  // 未命名的集群水生/环境小生物（如大群鳕鱼/鲑鱼）数量 ≥3 时按物种折叠，保留最近一只的精确方向与 entityId，
+  // 未命名的水生或环境小生物数量 ≥3 时按物种折叠，保留最近一只的方位与实体引用。
   // 避免水域快照逐条刷屏十余条鱼并频繁因鱼群微移触发无意义的变化快照。
-  const SWARM_AMBIENT_MOBS = new Set(['cod', 'salmon', 'tropical_fish', 'pufferfish', 'squid', 'glow_squid', 'tadpole', 'bat']);
   const isCollapsibleSwarm = (e: (typeof seenMobs)[number]): boolean =>
     e.kind !== 'player' && e.kind !== 'hostile' && !e.customName && !e.identity
+    && (!e.note || /^entityId=\d+$/.test(e.note))
     && SWARM_AMBIENT_MOBS.has(e.name);
   const formatVisibleEntity = (e: (typeof seenMobs)[number]): string => {
     const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';

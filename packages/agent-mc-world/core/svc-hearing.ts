@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SimpleVoiceChatOptions, SimpleVoiceChatOpus } from '../src/simple-voice-chat.ts';
 
 type Frame = Parameters<NonNullable<SimpleVoiceChatOptions['onAudio']>>[0];
-export interface VoiceSpeaker { name: string; uuid: string }
+export interface VoiceSpeaker { name: string; uuid: string; soleNearbyAtStart?: boolean }
 export interface VoiceTranscript {
   speaker: VoiceSpeaker; text: string; utteranceId: string; observedAt: string;
 }

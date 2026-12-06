@@ -722,7 +722,6 @@ export class MinecraftWorld implements World {
   private lastPublicReplyAt = 0;
   private readonly lastDirectSpeakerAt = new Map<string, number>();
   private readonly lastWhisperFrom = new Map<string, number>();
-  private readonly lastNearbyVoiceFrom = new Map<string, number>();
   private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
   private readonly unsolicitedPublicSentAt: number[] = [];
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
@@ -790,7 +789,6 @@ export class MinecraftWorld implements World {
     this.lastAddressedSelfAt = this.lastAdvisoryPublicAt = this.publicRepliesSinceAddress = 0;
     this.lastDirectSpeakerAt.clear();
     this.lastWhisperFrom.clear();
-    this.lastNearbyVoiceFrom?.clear();
     this.speakerRepliesSinceIncoming.clear();
     this.incomingChatBindings.clear();
     this.publicBystanders.clear();
@@ -959,7 +957,7 @@ export class MinecraftWorld implements World {
     ].filter(Boolean);
   }
 
-  private noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' | 'nearby' = 'public', now = Date.now()): void {
+  private noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
     this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
     this.publicRepliesSinceAddress = 0;
     if (speaker) {
@@ -969,8 +967,6 @@ export class MinecraftWorld implements World {
         if (channel === 'private') {
           this.lastWhisperFrom.set(key, now);
           this.lastUnsolicitedWhisperTo.delete(key);
-        } else if (channel === 'nearby') {
-          this.lastNearbyVoiceFrom?.set(key, now);
         }
         this.speakerRepliesSinceIncoming.delete(key);
       }
@@ -984,7 +980,7 @@ export class MinecraftWorld implements World {
       this.lastPublicReplyAt = now;
       if (replyText) this.publicChatFloor.recordBotPublic(replyText, now, speaker);
     }
-    if (speaker) {
+    if (speaker && channel !== 'nearby') {
       const key = speaker.trim().toLowerCase();
       if (key) {
         const prev = this.speakerRepliesSinceIncoming.get(key);
@@ -998,7 +994,13 @@ export class MinecraftWorld implements World {
     return dist !== null && dist <= maxDist;
   }
 
-  private isSoleNearbyPlayer(bot: Bot, speaker: string, speakerUuid: string | undefined, maxDist: number): boolean {
+  private nativeVoiceDistance(): number | null {
+    const status = this.simpleVoiceChat?.status();
+    const distance = status && 'voiceChatDistance' in status ? status.voiceChatDistance : null;
+    return typeof distance === 'number' && Number.isFinite(distance) && distance > 0 ? distance : null;
+  }
+
+  private isSoleNearbyPlayer(bot: Bot, speakerUuid: string, maxDist: number): boolean {
     const me = bot.entity?.position;
     if (!me || !bot.players || !Number.isFinite(maxDist) || maxDist <= 0) return false;
     const self = this.chatName().toLowerCase();
@@ -1009,10 +1011,9 @@ export class MinecraftWorld implements World {
       if (!username || username.toLowerCase() === self || this.isCamera(username)) continue;
       const pos = player.entity?.isValid === false ? undefined : player.entity?.position;
       if (!pos) continue;
-      if (Math.hypot(pos.x - me.x, pos.y - me.y, pos.z - me.z) > maxDist) continue;
-      const isSpeaker = speakerUuid
-        ? Boolean(trustedGameChatSender(speakerUuid, player.uuid))
-        : username.toLowerCase() === speaker.toLowerCase();
+      const distance = Math.hypot(pos.x - me.x, pos.y - me.y, pos.z - me.z);
+      if (!Number.isFinite(distance) || distance > maxDist) continue;
+      const isSpeaker = trustedGameChatSender(speakerUuid, player.uuid);
       if (isSpeaker) speakerNearby = true;
       else otherNearbyCount++;
     }
@@ -1084,20 +1085,16 @@ export class MinecraftWorld implements World {
           return { remainingMs, reason: `刚才已经回复过 ${parsed.to} 了（还需等待 ${waitSec} 秒或等对方再开口），不要连发多条私聊刷屏。` };
         }
       }
-      const lastNearby = this.lastNearbyVoiceFrom?.get(key) ?? 0;
-      const nearbyVoiceTip = now - lastNearby <= 180_000 && this.inGameVoiceAvailable()
-        ? '对方刚在游戏内附近语音说话，请直接用 mc_voice({action:"speak",text:"..."}) 原频道语音回复（私聊文字不会发游戏语音）。'
-        : '';
       const lastOutTo = this.lastUnsolicitedWhisperTo.get(key);
       if (lastOutTo !== undefined && now - lastOutTo < 900_000) {
         const remainingMs = 900_000 - (now - lastOutTo);
         const waitSec = Math.ceil(remainingMs / 1000);
-        return { remainingMs, reason: `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰。${nearbyVoiceTip}` };
+        return { remainingMs, reason: `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰。` };
       }
       if (this.lastGlobalUnsolicitedWhisperAt > 0 && now - this.lastGlobalUnsolicitedWhisperAt < 300_000) {
         const remainingMs = 300_000 - (now - this.lastGlobalUnsolicitedWhisperAt);
         const waitSec = Math.ceil(remainingMs / 1000);
-        return { remainingMs, reason: `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人。${nearbyVoiceTip}` };
+        return { remainingMs, reason: `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人。` };
       }
     }
     return null;
@@ -1561,17 +1558,29 @@ export class MinecraftWorld implements World {
       blob:handle=>this.host?.blob(handle)??null,
       hearing:(row,world)=>{
         const bot = this.bridge?.bot;
-        const address = bot ? this.chatAddress(bot, row.text, row.speaker) : 'none';
-        if (address !== 'other') {
-          if (bot) noteChatInput(bot, row.speaker, false);
-          this.noteDirectChatAddress(row.speaker, 'nearby');
-        }
-        const voiceHint = address !== 'other' && this.inGameVoiceAvailable()
+        if (!bot || this.isCamera(row.speaker) || row.speaker.toLowerCase() === this.chatName().toLowerCase()) return;
+        const address = this.chatAddress(bot, row.text, row.speaker);
+        const verified = trustedGameChatSender(row.speakerUuid, bot.players?.[row.speaker]?.uuid);
+        const origin = row.speakerOrigin;
+        const now = Date.now();
+        const nearby = this.isPlayerNearby(bot, row.speaker);
+        const currentOrigin = !origin || (world.key?.replace(/^minecraft:/u, '') === origin.world.replace(/^minecraft:/u, '')
+          && origin.observedAt <= now && now - origin.observedAt <= 18_000);
+        const eligible = address === 'self' && Boolean(verified && nearby && currentOrigin);
+        const binding = verified && currentOrigin ? this.recordIncomingChatBinding({
+          bot, messageId: row.utteranceId, channel: 'nearby', address,
+          replyEligibility: address === 'other' ? 'bystander' : eligible ? 'eligible' : 'ambiguous',
+          speaker: row.speaker, packetUuid: verified, observedAt: origin?.observedAt ?? now, ttlMs: 18_000,
+        }) : null;
+        const voiceHint = eligible && this.proximityVoice.canSpeak()
           ? '\n[系统提示，非玩家原话，勿照读] 这是游戏内附近语音，请直接用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复对方（私聊文字与宿主直播播音都不会让游戏内玩家听到语音）。'
           : '';
         this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker}: ${row.text}`
-          +(row.speakerOrigin ? nearbySpeakerContext(row.speakerOrigin) : '')+voiceHint,address !== 'other',{...(address === 'other' ? { deliver: false } : {}),meta:{uname:row.speaker,senderUuid:row.speakerUuid,
+          +(row.speakerOrigin ? nearbySpeakerContext(row.speakerOrigin) : '')+voiceHint,eligible,{...(!eligible ? { deliver: false } : {}),meta:{uname:row.speaker,senderUuid:verified ?? undefined,
           utteranceId:row.utteranceId,channel:'nearby-voice',socialScope:'minecraft-server',address,
+          replyEligibility:address === 'other' ? 'bystander' : eligible ? 'eligible' : 'ambiguous',
+          ...(binding ? { messageId: binding.messageId, chatRouting: binding, serverRealm: binding.serverRealm,
+            connectionGeneration: binding.connectionGeneration, routingExpiresAt: binding.expiresAt } : {}),
           source:'mcagent:voice/nearby_voice',sourceWorld:row.speakerOrigin?.world??null,deliveryWorld:world,deliveryWorldKey:world.key,transcript:true,
           ...(row.speakerOrigin ? {speakerOrigin:row.speakerOrigin,chatBody:row.text} : {})}},row.speaker);
       },
@@ -2020,6 +2029,7 @@ export class MinecraftWorld implements World {
       ? this.shoreTracker.bestReturnShore(bot, waterScope, waterGen)
       : null;
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
+      version: bot?.version,
       freeSlots: snap.invSynced && typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null,
       task: running?.step ?? null, travelling: !!running?.skill && ['goto', 'find', 'follow', 'ride', 'transit'].includes(running.skill),
       restriction: this.bodyInhibitReason,
@@ -3419,9 +3429,9 @@ export class MinecraftWorld implements World {
     while (this.incomingChatBindings.size > 256) {
       this.incomingChatBindings.delete(this.incomingChatBindings.keys().next().value!);
     }
-    if (input.channel === 'public' || input.channel === 'nearby') {
+    if (input.channel === 'public') {
       if (binding.replyEligibility === 'eligible') this.publicBystanders.clear();
-      else if (input.channel === 'public' && binding.replyEligibility === 'bystander') {
+      else if (binding.replyEligibility === 'bystander') {
         const key = input.speaker.toLowerCase();
         this.publicBystanders.delete(key);
         this.publicBystanders.set(key, binding);
@@ -3491,7 +3501,9 @@ export class MinecraftWorld implements World {
       }
       const currentWorldKey = bot ? readWorldIdentity(bot).key : null;
       if (binding.channel === 'nearby') {
-        const voiceTip = this.inGameVoiceAvailable() ? '请改用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复。' : '';
+        const voiceTip = binding.replyEligibility === 'eligible' && binding.worldKey === currentWorldKey
+          && binding.verifiedSpeaker && this.canReplyInGameVoice(binding.verifiedSpeaker.uuid, binding.address === 'none')
+          ? '请改用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复。' : '';
         return { error: `[mc_chat] 原消息来自附近语音频道，请勿转到文字聊天。${voiceTip}聊天未发送。`,
           rejection: { reason: 'channel_mismatch_nearby', messageId: rawReplyTo, expectedChannel: 'nearby', actualChannel: args.to !== undefined || args.reply === true ? 'private' : 'public' } };
       }
@@ -3746,7 +3758,10 @@ export class MinecraftWorld implements World {
           if (speakers.size !== 1) return false;
           const speaker = openers[0];
           if (!speaker || !trustedGameChatSender(speaker.speakerUuid, scene.bot.players[speaker.speaker]?.uuid)) return false;
-          const queued = this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }) || false;
+          const requireSoleNearby = speaker.address === 'none';
+          const distance = requireSoleNearby ? this.nativeVoiceDistance() : null;
+          if (requireSoleNearby && (distance === null || !this.isSoleNearbyPlayer(scene.bot, speaker.speakerUuid, distance))) return false;
+          const queued = this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }, requireSoleNearby) || false;
           if (typeof queued === 'string' && queued && activeInv) {
             this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
               status: 'voice-queued', channel: 'nearby', callId: batch.id, text, at: now,
@@ -3827,13 +3842,13 @@ export class MinecraftWorld implements World {
         serverRealm: speaker.serverRealm ?? this.socialScope().realm,
         routingExpiresAt: speaker.expiresAt ?? (speaker.observedAt + 18_000) } : {}) };
     if (outcome === 'handoff' || outcome === 'failed') {
+      const oneSpeaker = speaker && messages.every(row => row.speaker === speaker.speaker && row.speakerUuid === speaker.speakerUuid);
       const to = batch.recipient ? `请沿原账号 ${batch.recipient.name} 私聊。`
         : batch.channel === 'nearby'
-          ? (this.inGameVoiceAvailable()
+          ? (oneSpeaker && this.canReplyInGameVoice(speaker.speakerUuid, speaker.address === 'none')
             ? '这是游戏内附近语音，请直接用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复对方，勿转公屏，也勿只用宿主直播播音替代。'
             : '这是附近语音，请勿转到公屏。')
           : '';
-      const oneSpeaker = speaker && messages.every(row => row.speaker === speaker.speaker && row.speakerUuid === speaker.speakerUuid);
       const identity = oneSpeaker ? this.verifiedChatContact(scene.bot, speaker.speaker, speaker.speakerUuid, speaker.observedAt)
         : { participants: [...new Set(messages.map(row => row.speaker))] };
       this.emit('minecraft.chat.intent', `[MC 对话待处理] ${to}\n`
@@ -4117,9 +4132,10 @@ export class MinecraftWorld implements World {
   private useNativeSpeech():boolean {
     return !this.cfg.proximityVoice?.enabled && !!this.cfg.simpleVoiceChat?.enabled && !!this.cfg.simpleVoiceChat.publicChatArtifactUrl;
   }
-  private inGameVoiceAvailable(): boolean {
-    return (this.useNativeSpeech() && Boolean(this.simpleVoiceChat?.speechUpload()))
-      || Boolean(this.cfg.proximityVoice?.enabled);
+  private canReplyInGameVoice(speakerUuid: string, requireSoleNearby = false): boolean {
+    return this.useNativeSpeech()
+      ? this.simpleVoiceChat.canReplyNearby(speakerUuid, requireSoleNearby)
+      : this.proximityVoice.canSpeak();
   }
   protected simpleVoiceChatGate(_bot: Bot): boolean { return true; }
   protected disposeExtension(): void {}
@@ -4167,32 +4183,7 @@ export class MinecraftWorld implements World {
           taskReceiptVersion: resolved.taskReceiptVersion,
         });
       },
-      mc_voice: async (args, ctx) => {
-        ctx.signal?.throwIfAborted();
-        const outcome = await this.proximityVoice.call(args);
-        const action = typeof args.action === 'string' ? args.action : 'status';
-        if (!outcome.failed && (action === 'speak' || action === 'upload')) {
-          this.resetObserveCounters();
-          const bot = this.bridge?.bot;
-          const chatSceneScope = bot && this.gameChatScene(bot)?.scope;
-          if (chatSceneScope) {
-            this.gameChat?.ownerSent(chatSceneScope, 'nearby', undefined, { sentAt: Date.now() });
-          }
-          if (!this.shuttingDown && bot && typeof args.text === 'string' && args.text.trim()) {
-            if (this.chatSpeechMotionTimer) clearTimeout(this.chatSpeechMotionTimer);
-            const generation = this.idleGeneration();
-            const spokenText = args.text;
-            this.chatSpeechMotionTimer = setTimeout(() => {
-              this.chatSpeechMotionTimer = null;
-              if (bot === this.bridge?.bot && generation === this.idleGeneration()) {
-                this.triggerSpeechIdleMotion({ text: spokenText });
-              }
-            }, 60);
-            this.chatSpeechMotionTimer.unref?.();
-          }
-        }
-        return outcome;
-      },
+      mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
       mc_query: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.queryServer(args,ctx.signal); },
       mc_query_receipt: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.serverQueries.readReceipt(args); },
@@ -7070,7 +7061,7 @@ export class MinecraftWorld implements World {
     methodAdmission?: (decision: TaskAdmissionDecision) => void,
     role?: string,
     controller?: 'system1' | 'system2' | 'human' | 'unknown',
-    callContext?: Pick<ToolCallContext, 'callId'>,
+    callContext?: Pick<ToolCallContext, 'callId' | 'turnId'>,
   ): string | ToolOutcome {
     // Proven pre-dispatch rejection: no queue mutation, navigation or interaction took place.
     const invalidArguments = (rule: string, text: string,
@@ -7127,15 +7118,22 @@ export class MinecraftWorld implements World {
       const help = typeof skill === 'string' ? readSkillHelp({ skill }) : null;
       const trimmedHelp = help && 'text' in help ? help.text.split('\n坐标写成 [x,y,z]')[0] : null;
       const nowContract = Date.now();
-      const recentlySentContract = typeof skill === 'string'
-        && (nowContract - (this.recentActionContracts.get(skill) ?? -Infinity)) < 60_000;
+      // A new turn or a separate caller can have a different context window.
+      const contractKey = typeof skill === 'string' && callContext?.turnId
+        ? JSON.stringify([callContext.turnId, role, name, skill]) : null;
+      const recentlySentContract = contractKey !== null
+        && (nowContract - (this.recentActionContracts.get(contractKey) ?? -Infinity)) < 60_000;
       const actionContract = trimmedHelp && trimmedHelp.length <= 6000
         ? (recentlySentContract
-          ? { skill, note: `近期回执已提供 ${skill} 完整参数说明，请回看或按需调 mc_help` }
+          ? { skill, note: `本轮回执已提供 ${skill} 完整参数说明，请回看或按需调 mc_help` }
           : { skill, text: trimmedHelp })
         : null;
-      if (typeof skill === 'string' && trimmedHelp && !recentlySentContract) {
-        this.recentActionContracts.set(skill, nowContract);
+      if (contractKey !== null && actionContract?.text && !recentlySentContract) {
+        this.recentActionContracts.delete(contractKey);
+        this.recentActionContracts.set(contractKey, nowContract);
+        while (this.recentActionContracts.size > 128) {
+          this.recentActionContracts.delete(this.recentActionContracts.keys().next().value!);
+        }
       }
       const visible = { errors: correction.errors.map(({ path, expected, problem }) => ({ path, expected, problem })),
         ...(correction.uncheckedSteps ? { uncheckedSteps: correction.uncheckedSteps } : {}),
@@ -7143,9 +7141,9 @@ export class MinecraftWorld implements World {
       const stepCount = Array.isArray(args.steps) ? args.steps.length : 0;
       const hasObserveStep = Array.isArray(args.steps)
         && args.steps.some((step) => step && typeof step === 'object' && (step as { skill?: unknown }).skill === 'observe');
-      const helpHint = actionContract
-        ? `已内联 ${skill} 技能说明（无需再调 mc_help ${JSON.stringify(correction.helpArguments)}）`
-        : `mc_help ${JSON.stringify(correction.helpArguments)}`;
+      const helpTool = `mc_help ${JSON.stringify(correction.helpArguments)}`;
+      const helpHint = actionContract?.text ? `已内联 ${skill} 技能说明（无需再调 ${helpTool}）`
+        : actionContract?.note ? `优先回看本轮已给出的说明，需展开可调 ${helpTool}` : helpTool;
       const recoveryLine = `${stepCount > 1 ? `整批未提交（共 ${stepCount} 步均未执行）` : '整批未提交'}，当前任务和待办保留。${helpHint}；请按上方参数说明修正后在本轮直接重新调用 ${name} 执行原计划${hasObserveStep ? '（纯空间观察请直接用 mc_observe，无需塞进 mc_do）' : ''}，勿仅记笔记后结束回合。`;
       return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\n${recoveryLine}`, correction);
     }
@@ -9324,25 +9322,28 @@ export class MinecraftWorld implements World {
         speaker:uuid=>{
           const player=Object.values(bot.players??{}).find(p=>p.uuid?.toLowerCase()===uuid);
           if(!player || player.username===bot.username)return;
-          return {name:player.username,uuid};
+          const distance = this.nativeVoiceDistance();
+          return {name:player.username,uuid,soleNearbyAtStart: distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance)};
         },
-        nearbySpeaker: (uuid, distance) => {
+        nearbySpeaker: (uuid, distance, requireSoleNearby) => {
+          if (requireSoleNearby) return this.isSoleNearbyPlayer(bot, uuid, distance);
           const player = Object.values(bot.players).find(row => trustedGameChatSender(uuid, row.uuid));
-          return !!player?.entity?.position && player.entity.position.distanceTo(bot.entity.position) <= distance;
+          return !!player?.entity?.position && player.entity.isValid !== false
+            && player.entity.position.distanceTo(bot.entity.position) <= distance;
         },
         deliver:row=>{
+          if (!svcCurrent(bot) || readWorldIdentity(bot).key !== world.key || readWorldIdentity(bot).revision !== world.revision) return;
+          if (!trustedGameChatSender(row.speaker.uuid, bot.players[row.speaker.name]?.uuid) || this.isCamera(row.speaker.name)
+            || row.speaker.name.toLowerCase() === this.chatName().toLowerCase()) return;
+          const observedAt = Date.parse(row.observedAt);
+          const now = Date.now();
+          if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt > 18_000) return;
           const address = this.chatAddress(bot, row.text, row.speaker.name);
-          const svcStatus = this.simpleVoiceChat?.status();
-          const voiceDist = svcStatus && 'voiceChatDistance' in svcStatus ? svcStatus.voiceChatDistance : null;
-          const maxDist = typeof voiceDist === 'number' && Number.isFinite(voiceDist) && voiceDist > 0 ? voiceDist : 48;
-          const soleNearby = address === 'none' && this.isSoleNearbyPlayer(bot, row.speaker.name, row.speaker.uuid, maxDist);
+          const distance = address === 'none' && row.speaker.soleNearbyAtStart ? this.nativeVoiceDistance() : null;
+          const soleNearby = distance !== null && this.isSoleNearbyPlayer(bot, row.speaker.uuid, distance);
           const replyEligibility: ChatReplyEligibility = address === 'other'
             ? 'bystander'
-            : (address === 'self' || soleNearby)
-              ? 'eligible'
-              : 'ambiguous';
-          const observedAtMs = Date.parse(row.observedAt);
-          const observedAt = Number.isFinite(observedAtMs) ? observedAtMs : Date.now();
+            : address === 'self' || soleNearby ? 'eligible' : 'ambiguous';
           const binding = this.recordIncomingChatBinding({
             bot,
             messageId: row.utteranceId,
@@ -9352,18 +9353,16 @@ export class MinecraftWorld implements World {
             speaker: row.speaker.name,
             packetUuid: row.speaker.uuid,
             observedAt,
+            ttlMs: 18_000,
           });
-          if (address !== 'other') {
-            noteChatInput(bot, row.speaker.name, false);
-            this.noteDirectChatAddress(row.speaker.name, 'nearby', observedAt);
-          }
-          const claimed = address !== 'other' && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
+          const eligible = replyEligibility === 'eligible';
+          const claimed = eligible && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
             row.text, observedAt, row.utteranceId, address, binding);
-          const voiceHint = !claimed && address !== 'other' && this.inGameVoiceAvailable()
-            ? '\n[系统提示，非玩家原话，勿照读] 这是游戏内附近语音，请直接用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复对方（私聊文字与宿主直播播音都不会让游戏内玩家听到语音）。'
+          const voiceHint = !claimed && eligible && this.canReplyInGameVoice(row.speaker.uuid, address === 'none')
+            ? '\n[系统提示，非玩家原话] 请用 mc_voice({action:"speak",text:"..."}) 在游戏内语音原频道回复。'
             : '';
-          this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker.name}: ${row.text}${voiceHint}`, !claimed && address !== 'other',
-          { ...(claimed || address === 'other' ? { deliver: false } : {}),
+          this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker.name}: ${row.text}${voiceHint}`, !claimed && eligible,
+          { ...(claimed || !eligible ? { deliver: false } : {}),
             meta:{uname:row.speaker.name,senderUuid:row.speaker.uuid,utteranceId:row.utteranceId,body:row.text,chatBody:row.text,
             messageId:binding.messageId,replyEligibility:binding.replyEligibility,connectionGeneration:binding.connectionGeneration,
             serverRealm:binding.serverRealm,routingExpiresAt:binding.expiresAt,chatRouting:binding,
