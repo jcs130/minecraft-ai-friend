@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers } from '../core/boat-docking.ts';
 import { boatRecoveryHold } from '../core/boat-recovery.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
+import { skillRide } from '../core/skills-interact.ts';
 import { methodHarness } from './method-harness.ts';
 
 afterEach(() => vi.useRealTimers());
@@ -49,6 +50,27 @@ it('recovers a proven plain boat at the marked bank once, without walking or cha
   expect(await finish()).toBeNull();
   expect(b.attack).toHaveBeenCalledTimes(1);
 });
+
+it.each(['fresh-bank', 'open-water', 'keep', 'unknown-source'] as const)(
+  'qualifies the actual shoreline directly before dismount (%s)', async mode => {
+    vi.useFakeTimers();
+    const { b, h, hull } = setup();
+    if (mode === 'open-water') {
+      for (const [x, z] of [[0, 0], [2, 0], [1, -1], [1, 1]]) h.set(x, 63, z, 'water');
+    }
+    if (mode !== 'unknown-source') recordPlacedBoat(b, hull);
+    b.vehicle = hull;
+    b.dismount = () => { b.vehicle = null; };
+    const result = skillRide(b, { skill: 'ride', off: true, ...(mode === 'keep' ? { keepBoat: true } : {}) },
+      { aborted: () => false } as never);
+    await vi.advanceTimersByTimeAsync(2000);
+    const receipt = await result;
+    expect(b.attack).toHaveBeenCalledTimes(mode === 'fresh-bank' ? 1 : 0);
+    if (mode === 'fresh-bank') expect(receipt).toContain('已核实对应船物品入包');
+    if (mode === 'open-water') expect(receipt).toContain('本次未核实安全靠岸点');
+    if (mode === 'unknown-source') expect(receipt).toContain('来源未核实');
+  },
+);
 
 it.each(['unproven','noBank','keep','expired','differentWorld','replacement','changedUuid','death',
   'shared','temporaryPassenger','water','airborne','moved','full','hurt','hostile','window','unknownPassengers','storage'])

@@ -5,6 +5,82 @@ import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matc
 import { parseSteps } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
 afterEach(()=>vi.useRealTimers());
+
+function landingFixture() {
+  vi.useFakeTimers();
+  const h = methodHarness('1.21.11'); h.close();
+  const bot = h.bot;
+  bot.entity.onGround = false;
+  bot.entity.position.y += .33;
+  const boat = { id: 9, name: 'oak_boat', position: new Vec3(1.5, 64, .5), isValid: true, passengers: [] as unknown[] };
+  const attack = vi.fn(() => { boat.isValid = false; });
+  Object.assign(bot.world, { raycast: () => null });
+  Object.assign(bot, { entities: { 9: boat }, attack, lookAt: async () => {},
+    blockAt: (p: Vec3) => p.y === 63 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' } });
+  const ctx = { aborted: () => false };
+  return { bot, boat, attack, ctx, run: () => recoverBoat(bot as never, 9, ctx as never) };
+}
+
+it('settles an exact-goto landing before explicit recovery without setting onGround itself', async () => {
+  const { bot, attack, run } = landingFixture();
+  const pending = run();
+  await vi.advanceTimersByTimeAsync(120);
+  expect(attack).not.toHaveBeenCalled();
+  expect(bot.entity.onGround).toBe(false);
+  bot.entity.position.y = 64;
+  bot.entity.onGround = true;
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(await pending).toContain('已从当前实体列表消失');
+  expect(attack).toHaveBeenCalledTimes(1);
+});
+
+it.each(['water', 'sky', 'unloaded'] as const)('does not wait above %s', async mode => {
+  const { bot, attack, run } = landingFixture();
+  if (mode === 'water') Object.assign(bot.entity, { isInWater: true });
+  if (mode === 'sky') bot.entity.position.y += 3;
+  if (mode === 'unloaded') Object.assign(bot, { blockAt: () => null });
+  await expect(run()).rejects.toThrow(/着地/);
+  expect(attack).not.toHaveBeenCalled();
+});
+
+it.each(['boat', 'player', 'world', 'passenger', 'mounted', 'abort'] as const)('stops on changed %s during landing', async mode => {
+  const { bot, boat, attack, ctx, run } = landingFixture();
+  const result = expect(run()).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(50);
+  bot.entity.onGround = true;
+  if (mode === 'boat') bot.entities = { 9: { ...boat } };
+  if (mode === 'player') bot.entity = { ...bot.entity };
+  if (mode === 'world') bot.game.dimension = 'the_nether';
+  if (mode === 'passenger') boat.passengers.push({ id: 11 });
+  if (mode === 'mounted') Object.assign(bot, { vehicle: boat });
+  if (mode === 'abort') ctx.aborted = () => true;
+  await vi.advanceTimersByTimeAsync(100);
+  await result;
+  expect(attack).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('shares the 500ms settling allowance across entry and approach (lands=%s)', async lands => {
+  const { bot, boat, attack, run } = landingFixture();
+  boat.position.x = 5.5;
+  const walk = vi.fn(async () => {
+    bot.entity.position = new Vec3(3.5, 64.2, .5);
+    bot.entity.onGround = false;
+    if (lands) setTimeout(() => { bot.entity.position.y = 64; bot.entity.onGround = true; }, 100);
+  });
+  Object.assign(bot.pathfinder, { movements: { canDig: true, scafoldingBlocks: [], exclusionAreasStep: [] }, goto: walk });
+  const done = vi.fn();
+  const result = run().then(text => done(text), error => done(error.message));
+  await vi.advanceTimersByTimeAsync(349);
+  bot.entity.position.y = 64;
+  bot.entity.onGround = true;
+  await vi.advanceTimersByTimeAsync(150);
+  expect(walk).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(lands ? 1500 : 1);
+  await result;
+  expect(done.mock.calls[0][0]).toMatch(lands ? /已从当前实体列表消失/ : /尚未确认着地/);
+  expect(attack).toHaveBeenCalledTimes(lands ? 1 : 0);
+});
 it.each(['occupied','unknown','far','chest','mounted','airborne'])('does not strike an unsafe recovery target: %s',async mode=>{
  const h=methodHarness('1.21.1');h.close();
  const boat={id:9,name:mode==='chest'?'chest_boat':'boat',position:new Vec3(mode==='far'?9:1.5,64,.5),isValid:true,height:.6,width:1.4,

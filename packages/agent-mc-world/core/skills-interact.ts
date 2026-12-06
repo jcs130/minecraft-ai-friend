@@ -10,7 +10,7 @@ import { trackBoatDeltaBase } from './boat-delta.ts';
 import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
-import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers } from './boat-docking.ts';
+import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers, verifiedBoatPlacement } from './boat-docking.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
 import { loadedDryBankCell } from './water-reflex-route.ts';
@@ -2172,7 +2172,13 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     const v = vehicleOf(bot);
     if (!v) throw new SkillNoop('没骑着任何东西');
     const name = zhEntity(v.name ?? '坐骑');
-    if (isPlainBoatEntityName(v.name)) trackBoatPassengers(bot);
+    if (isPlainBoatEntityName(v.name)) {
+      trackBoatPassengers(bot);
+      if (!call.keepBoat && verifiedBoatPlacement(bot, v)) {
+        const bank = adjacentBoatBank(bot, v.position);
+        if (bank) noteBoatDock(bot, v, bank);
+      }
+    }
     await sendDismount(bot);
     const t0 = Date.now();
     while (vehicleOf(bot) && Date.now() - t0 < 3000) {checkAbort(ctx);await sleep(100);}
@@ -2188,7 +2194,8 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
       if (dock) return `${dock}；已下船，人在 ${cellText(feetOf(bot))}。`;
     }
     const boatNote = isAnyBoatEntityName(v.name)
-      ? `；原船 #${v.id} 未回收。来源未核实的船保留；若还要走水路可继续用原船。` : '';
+      ? `；原船 #${v.id} 未回收。${isPlainBoatEntityName(v.name) && verifiedBoatPlacement(bot, v)
+        ? '本次未核实安全靠岸点，留在泊位。' : '来源未核实的船保留。'}若还要走水路可继续用原船。` : '';
     return `从${name}上下来了,人在 ${cellText(feetOf(bot))}${boatNote}`;
   }
   if (call.tame) return await tameMount(bot, call, ctx);

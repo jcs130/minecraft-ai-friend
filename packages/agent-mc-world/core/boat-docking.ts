@@ -85,6 +85,10 @@ export function clearBoatDock(bot: Bot, boat: object): void {
   if (proof) delete proof.dock;
 }
 
+export function verifiedBoatPlacement(bot: Bot, boat: object): boolean {
+  return custody(bot, boat as Boat) !== undefined;
+}
+
 /** Remember a confirmed adjacent exit only while aboard. A plain dismount elsewhere stays plain. */
 export function noteBoatDock(bot: Bot, boat: object, cell: { x: number; y: number; z: number } | readonly number[]): void {
   const hull = boat as Boat, proof = custody(bot, hull);
