@@ -408,7 +408,10 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
             var result=recall(actor,id,request,true);
             humanReply(actor,"recall",request,result,null);
             var status=guides.status(actor,true);
-            status.add("recall",result);
+            var recallStatus=new JsonObject();
+            recallStatus.addProperty("requestId",request);
+            recallStatus.add("status",result.get("status"));
+            status.add("recall",recallStatus);
             return status.toString();
         }
         var maid=guides.requireBody(actor);
