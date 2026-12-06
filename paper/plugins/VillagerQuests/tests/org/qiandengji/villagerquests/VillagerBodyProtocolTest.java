@@ -7,7 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
+import org.bukkit.util.BoundingBox;
 import org.qiandengji.villagerquests.BodyReceiptLedger.Entry;
 import org.qiandengji.villagerquests.BodyReceiptLedger.Status;
 
@@ -27,6 +29,18 @@ public final class VillagerBodyProtocolTest {
     }
 
     private static void rules() {
+        var observation = VillagerBodyPort.BodyAccess.OBSERVE;
+        var bindingAccess = VillagerBodyPort.BodyAccess.BIND;
+        var actionAccess = VillagerBodyPort.BodyAccess.ACT;
+        check(bindingAccess.allows(true, true, false), "healthy sleeping body may bind for observation");
+        check(observation.allows(true, true, false), "sleeping body may be observed");
+        check(!actionAccess.allows(true, true, false), "sleeping body cannot act");
+        check(actionAccess.allows(true, false, false), "same body can act after waking");
+        check(!bindingAccess.allows(false, true, false) && !actionAccess.allows(false, false, false),
+                "disabled AI blocks both binding and actions");
+        check(!bindingAccess.allows(true, true, true) && !actionAccess.allows(true, false, true),
+                "trading blocks both binding and actions");
+
         JsonArray counter = offered(true), ordinary = offered(false);
         check(counter.toString().equals("[\"context\",\"inbox\",\"speak\",\"receipt\"]"),
                 "counter lease keeps speech and receipt reads, not navigation");
@@ -37,6 +51,13 @@ public final class VillagerBodyProtocolTest {
         check(!VillagerBodyRules.walk(0, 64, 0, Double.NaN, 64, 0, -64, 320, true).allowed(), "NaN target is rejected");
         check(!VillagerBodyRules.walk(0, 64, 0, 1, 321, 0, -64, 320, true).allowed(), "outside world height is rejected");
         check(!VillagerBodyRules.walk(0, 64, 0, 1, 64, 0, -64, 320, false).allowed(), "unloaded target chunk is rejected");
+        var full = List.of(new BoundingBox(0, 0, 0, 1, 1, 1));
+        var slab = List.of(new BoundingBox(0, 0, 0, 1, 0.5, 1));
+        var fence = List.of(new BoundingBox(0.375, 0, 0.375, 0.625, 1.5, 0.625));
+        check("target_feet_blocked".equals(VillagerBodyPort.walkObstacle(full, List.of())), "full-block target feet are refused");
+        check("target_head_blocked".equals(VillagerBodyPort.walkObstacle(List.of(), full)), "full-block target head is refused");
+        check(VillagerBodyPort.walkObstacle(List.of(), List.of()) == null, "clear target is eligible for vanilla navigation");
+        check(VillagerBodyPort.walkObstacle(slab, fence) == null, "partial collision is left to vanilla navigation");
         check(VillagerBodyRules.near(0, 64, 0, 2, 64, 0).allowed(), "measured arrival tolerance is inclusive");
         check(!VillagerBodyRules.near(0, 64, 0, 2.01, 64, 0).allowed(), "distance alone never completes a walk");
         check(VillagerBodyRules.LEASE_MS == 30_000 && VillagerBodyRules.WALK_TIMEOUT_MS == 20_000, "lease and walk deadlines match protocol");

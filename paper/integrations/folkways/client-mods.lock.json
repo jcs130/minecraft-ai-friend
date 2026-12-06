@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "minecraft": "1.21.1",
+  "neoForge": "21.1.268",
+  "folkwaysRevision": "9c4de81f53b5b6e64bd95d12d154a51af3416fb7",
+  "requiredMods": [
+    {
+      "algorithm": "SHA256",
+      "hash": "30bfb73a7953397c86ac51b3845fa8501afc170dfcef34260f81fccd33d23118",
+      "url": "https://github.com/IzakyL/folkways/releases/download/nightly/folkways-core-neoforge-1.21.1-0.1.0-nightly.9c4de81.jar",
+      "name": "folkways-core-neoforge-1.21.1-0.1.0-nightly.9c4de81.jar"
+    },
+    {
+      "algorithm": "SHA256",
+      "hash": "56541f0cbcdd59deb2fe383b845330f8758b4be24bb0851d85632d4acac2f0c0",
+      "url": "https://github.com/IzakyL/folkways/releases/download/nightly/folkways-vanilla-neoforge-1.21.1-0.1.0-nightly.9c4de81.jar",
+      "name": "folkways-vanilla-neoforge-1.21.1-0.1.0-nightly.9c4de81.jar"
+    },
+    {
+      "algorithm": "SHA512",
+      "hash": "46114d746ed045bf9bfdab87877436bc24f3120362b89256aa4749ff794691988f58b694208aca4297f5042fd24cb3387590b9bc20b28d708c6e246aaa669c7b",
+      "url": "https://cdn.modrinth.com/data/B1CBVXHX/versions/bpcbGDy4/ldlib2-neoforge-1.21.1-2.2.37-all.jar",
+      "name": "ldlib2-neoforge-1.21.1-2.2.37-all.jar"
+    }
+  ]
+}

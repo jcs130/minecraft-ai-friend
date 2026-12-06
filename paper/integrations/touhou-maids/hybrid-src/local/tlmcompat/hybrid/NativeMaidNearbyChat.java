@@ -136,6 +136,7 @@ final class NativeMaidNearbyChat implements Listener {
         for(var viewer:event.viewers())if(viewer instanceof Player p)recipients.add(p.getUniqueId());
         Bukkit.getScheduler().runTask(plugin,()->{
             if(Bukkit.getPlayer(original.getUniqueId())!=original||!localChannel(original,originalText))return;
+            if (receiveGuide(original, text, recipients)) return;
             var voice=Bukkit.getPluginManager().getPlugin("QiandengVoice");
             if(voice!=null&&voice.isEnabled())try{
                 if(Boolean.TRUE.equals(voice.getClass().getMethod("acceptNaturalMaidChat",Player.class,String.class,Set.class)
@@ -157,6 +158,32 @@ final class NativeMaidNearbyChat implements Listener {
                 &&!(Boolean)user.getClass().getMethod("isToggleShout").invoke(user);
         }catch(ReflectiveOperationException|RuntimeException unknown){return false;}
     }
+    private boolean receiveGuide(Player actor, String text, Set<UUID> recipients) {
+        if (!actor.isOnline() || actor.isDead() || actor.isInvisible() || actor.getGameMode() == GameMode.SPECTATOR)
+            return false;
+        UUID id = plugin.playerGuide(actor.getUniqueId());
+        if (id == null) return false;
+        EntityMaid maid = HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));
+        String question = MaidAddressing.singleGuideAddress("伙伴", text);
+        if (question == null && maid != null)
+            question = MaidAddressing.singleGuideAddress(maid.getName().getString(), text);
+        boolean explicit = question != null;
+        if (!explicit && (!MaidAddressing.isolatedGuideQuestion(text)
+                || recipients.stream().anyMatch(recipient -> !actor.getUniqueId().equals(recipient))))
+            return false;
+        if (maid == null || !plugin.guideDialogue(actor, maid) || !maid.isAlive() || maid.isRemoved()
+                || !actor.getWorld().equals(maid.getBukkitEntity().getWorld()) || !actor.canSee(maid.getBukkitEntity())
+                || !MaidConversationRange.within(maid, actor, MaidConversationRange.speaker(maid, actor))) {
+            if (explicit) actor.sendMessage(net.kyori.adventure.text.Component.text("[伙伴] 伙伴还没到附近，可在伙伴菜单召回。"));
+            return explicit;
+        }
+        if (!explicit && (!MaidConversationRange.within(maid, actor, 5)
+                || !actor.hasLineOfSight(maid.getBukkitEntity()) || !onlyNearbyPersonalMaid(actor, maid)))
+            return false;
+        plugin.nearbyConversation(actor, maid, new Address(explicit ? question : text.strip(), true), recipients);
+        return true;
+    }
+
     private void receive(Player actor,String text,Set<UUID> recipients){
         if(!actor.isOnline()||actor.isDead()||actor.isInvisible()||actor.getGameMode()==GameMode.SPECTATOR)return;
         // Only registered, opted-in bodies take part in nearby chat.

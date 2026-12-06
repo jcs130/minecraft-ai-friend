@@ -1,5 +1,6 @@
 package org.afuhome.agentfriend;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -42,6 +43,9 @@ final class VillageTrades implements Listener {
     private final NamespacedKey balancedCountKey;
     private final NamespacedKey dungeonMerchantKey;
     private final NamespacedKey guildReceptionistKey;
+    private Object shopRegistry;
+    private Method shopIsKeeper;
+    private boolean shopResolved;
     private int nextJob;
 
     VillageTrades(AgentFriendPlugin plugin) {
@@ -57,10 +61,31 @@ final class VillageTrades implements Listener {
         Bukkit.getScheduler().runTaskTimer(plugin, this::scanLoaded, 6000L, 6000L);
     }
 
+    private boolean isShopkeeper(Villager villager) {
+        try {
+            if (!shopResolved) {
+                var owner = Bukkit.getPluginManager().getPlugin("Shopkeepers");
+                if (owner != null && owner.isEnabled()) {
+                    ClassLoader loader = owner.getClass().getClassLoader();
+                    Class<?> api = Class.forName("com.nisovin.shopkeepers.api.ShopkeepersAPI", true, loader);
+                    Class<?> regClass = Class.forName("com.nisovin.shopkeepers.api.shopkeeper.ShopkeeperRegistry", true, loader);
+                    shopRegistry = api.getMethod("getShopkeeperRegistry").invoke(null);
+                    shopIsKeeper = regClass.getMethod("isShopkeeper", Entity.class);
+                    shopResolved = true;
+                }
+            }
+            return shopRegistry != null && shopIsKeeper != null
+                    && Boolean.TRUE.equals(shopIsKeeper.invoke(shopRegistry, villager));
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private boolean eligible(Villager villager) {
         return villager.isValid() && villager.isAdult()
                 && !villager.getPersistentDataContainer().has(dungeonMerchantKey, PersistentDataType.BYTE)
-                && !villager.getPersistentDataContainer().has(guildReceptionistKey, PersistentDataType.BYTE);
+                && !villager.getPersistentDataContainer().has(guildReceptionistKey, PersistentDataType.BYTE)
+                && !isShopkeeper(villager);
     }
 
     private boolean noJob(Villager villager) {
@@ -198,6 +223,7 @@ final class VillageTrades implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onCareerChange(VillagerCareerChangeEvent event) {
         Villager villager = event.getEntity();
+        if (!eligible(villager)) return;
         if (villager.getPersistentDataContainer().has(assignedKey, PersistentDataType.BYTE)
                 && (event.getProfession() == Villager.Profession.NONE
                     || event.getProfession() == Villager.Profession.NITWIT)) {

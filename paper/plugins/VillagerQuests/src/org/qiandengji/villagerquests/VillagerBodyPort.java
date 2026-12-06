@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,7 @@ import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Enemy;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -37,6 +39,7 @@ import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.util.BoundingBox;
 import org.qiandengji.villagerquests.BodyReceiptLedger.Entry;
 import org.qiandengji.villagerquests.BodyReceiptLedger.Status;
 import org.qiandengji.villagerquests.core.Text;
@@ -309,7 +312,7 @@ final class VillagerBodyPort implements Listener {
         JsonArray rows = new JsonArray();
         for (VillagerBodyRules.Binding binding : bindings.values()) {
             Villagers.Spot spot = plugin.villagers.spot(binding.residentId());
-            EntityView view = body(binding, false);
+            EntityView view = body(binding, BodyAccess.OBSERVE);
             JsonObject row = new JsonObject();
             row.addProperty("residentId", binding.residentId());
             row.addProperty("bodyId", binding.bodyId().toString());
@@ -332,7 +335,7 @@ final class VillagerBodyPort implements Listener {
         Lease prior = leases.get(binding.bodyId());
         if (prior != null && !prior.binding().controllerId().equals(binding.controllerId()))
             return error(409, "controller_conflict", "Body already has a live controller generation");
-        EntityView view = body(binding, true);
+        EntityView view = body(binding, BodyAccess.BIND);
         if (view == null) return error(409, "body_unavailable", "Original body must be loaded, alive, native, AI-enabled and not trading");
         if (plugin.lives != null && plugin.lives.blocksHandoff(binding.residentId()))
             return error(409, "life_blocked", "Resident life/handoff state blocks control");
@@ -424,7 +427,7 @@ final class VillagerBodyPort implements Listener {
             default -> error(400, "bad_action", "Unknown read action");
         };
         if (operationId == null) return error(400, "request_id_mismatch", "Writes require matching outer and arguments requestId");
-        EntityView view = body(binding, true);
+        EntityView view = body(binding, BodyAccess.ACT);
         if (view == null) return rejected(binding, generation, action, operationId, fingerprint, "body_unavailable");
         if (plugin.lives != null && plugin.lives.blocksHandoff(binding.residentId()))
             return rejected(binding, generation, action, operationId, fingerprint, "life_blocked");
@@ -448,6 +451,10 @@ final class VillagerBodyPort implements Listener {
             return receiptReply(ledger.get(operationId));
         }
         if ("walk".equals(action)) {
+            if (data.has("reason")) {
+                finish(operationId, Status.REJECTED, data.get("reason").getAsString(), data);
+                return receiptReply(ledger.get(operationId));
+            }
             Entry current = ledger.get(operationId);
             Entry acceptedWithObservation = new Entry(current.residentId(), current.bodyId(), current.controllerId(), current.generation(),
                     current.operationId(), current.action(), Status.ACCEPTED, false, current.observedAt(), data, current.fingerprint());
@@ -509,7 +516,7 @@ final class VillagerBodyPort implements Listener {
     }
 
     private Reply context(VillagerBodyRules.Binding binding, String generation) {
-        EntityView view = body(binding, false);
+        EntityView view = body(binding, BodyAccess.OBSERVE);
         if (view == null) return error(409, "body_unavailable", "Original body is not loaded");
         Villager v = view.villager;
         Location at = v.getLocation();
@@ -620,6 +627,18 @@ final class VillagerBodyPort implements Listener {
         var decision = VillagerBodyRules.walk(at.getX(), at.getY(), at.getZ(), target.getX(), target.getY(), target.getZ(),
                 at.getWorld().getMinHeight(), at.getWorld().getMaxHeight(), target.isChunkLoaded());
         if (!decision.allowed()) throw new IllegalArgumentException(decision.reason());
+        var feet = target.getBlock();
+        var head = feet.getY() < at.getWorld().getMaxHeight() - 1
+                ? feet.getRelative(BlockFace.UP).getCollisionShape().getBoundingBoxes() : List.<BoundingBox>of();
+        String obstacle = walkObstacle(feet.getCollisionShape().getBoundingBoxes(), head);
+        if (obstacle != null) {
+            JsonObject blocked = observedWalkPosition(at, now);
+            blocked.addProperty("reason", obstacle);
+            blocked.addProperty("measuredArrival", false);
+            blocked.addProperty("effectsApplied", false);
+            blocked.add("target", position(target));
+            return blocked;
+        }
         if (!walk.move(view.villager, target)) throw new IllegalArgumentException("native_walk_unavailable");
         pendingWalks.put(binding.bodyId(), new Walk(binding.residentId(), binding.bodyId(), binding.controllerId().toString(),
                 generation, operationId, target, now + VillagerBodyRules.WALK_TIMEOUT_MS));
@@ -632,6 +651,23 @@ final class VillagerBodyPort implements Listener {
         return data;
     }
 
+    static String walkObstacle(Collection<BoundingBox> feet, Collection<BoundingBox> head) {
+        if (feet.stream().anyMatch(VillagerBodyPort::fullCollisionBlock)) return "target_feet_blocked";
+        if (head.stream().anyMatch(VillagerBodyPort::fullCollisionBlock)) return "target_head_blocked";
+        return null;
+    }
+
+    private static boolean fullCollisionBlock(BoundingBox box) {
+        return box.getWidthX() >= 1 && box.getHeight() >= 1 && box.getWidthZ() >= 1;
+    }
+
+    private static JsonObject observedWalkPosition(Location at, long now) {
+        JsonObject data = position(at);
+        data.addProperty("observedAt", now);
+        data.addProperty("dimension", at.getWorld().getKey().toString());
+        return data;
+    }
+
     private void observeWalk(Walk pending, long now) {
         Lease lease = leases.get(pending.bodyId());
         if (lease == null || !lease.generation().equals(pending.generation())) {
@@ -639,7 +675,7 @@ final class VillagerBodyPort implements Listener {
             finish(pending.operationId(), Status.FAILED, "lease_lost", pending.observation(now));
             return;
         }
-        EntityView view = body(lease.binding(), true);
+        EntityView view = body(lease.binding(), BodyAccess.ACT);
         if (view == null) {
             pendingWalks.remove(pending.bodyId());
             finish(pending.operationId(), Status.FAILED, "body_unavailable", pending.observation(now));
@@ -650,8 +686,7 @@ final class VillagerBodyPort implements Listener {
         var observation = VillagerBodyRules.walkObservation(measured.allowed(), now, pending.deadline());
         if (!observation.terminal()) return;
         pendingWalks.remove(pending.bodyId());
-        JsonObject data = position(at);
-        data.addProperty("observedAt", now);
+        JsonObject data = observedWalkPosition(at, now);
         data.addProperty("measuredArrival", observation.arrived());
         data.addProperty("distance", Math.sqrt(at.distanceSquared(pending.target())));
         finish(pending.operationId(), observation.arrived() ? Status.COMPLETED : Status.FAILED,
@@ -867,7 +902,7 @@ final class VillagerBodyPort implements Listener {
             String text = Text.clean(string(input, "text"), 300);
             String name = Text.clean(string(input, "speaker"), 64);
             if (text.isBlank() || name.isBlank() || findEvent(body, eventId) != null) return false;
-            EntityView view = body(lease.binding(), false);
+            EntityView view = body(lease.binding(), BodyAccess.OBSERVE);
             Player player = Bukkit.getPlayer(speaker);
             if (view == null || player == null || !name.equals(player.getName()) || !view.villager.getWorld().getKey().toString().equals(string(input, "world"))
                     || !eligibleListener(player, view.villager, "private".equals(scope))) return false;
@@ -885,7 +920,7 @@ final class VillagerBodyPort implements Listener {
     }
 
     private void bindInbox(Lease lease) {
-        EntityView view = body(lease.binding(), true);
+        EntityView view = body(lease.binding(), BodyAccess.ACT);
         if (view == null) return;
         try {
             connectVoice();
@@ -968,26 +1003,36 @@ final class VillagerBodyPort implements Listener {
     }
 
     private static boolean eligibleNearby(Player player, Villager body, boolean lineOfSight) {
-        return eligibleListener(player, body, false) && player.getWorld().equals(body.getWorld())
-                && player.getLocation().distanceSquared(body.getLocation()) <= 256.0 && (!lineOfSight || player.hasLineOfSight(body));
+        if (!eligibleListener(player, body, false)) return false;
+        if (!lineOfSight) return true;
+        var visible = VillagerPresentation.visible(player, body);
+        return visible != null && player.hasLineOfSight(visible);
     }
 
     private static boolean eligibleListener(Player player, Villager body, boolean direct) {
         return player != null && player.isOnline() && !player.isDead() && player.getGameMode() != GameMode.SPECTATOR
-                && player.canSee(body) && (direct || player.getWorld().equals(body.getWorld())
+                && VillagerPresentation.visible(player, body) != null && (direct || player.getWorld().equals(body.getWorld())
                 && player.getLocation().distanceSquared(body.getLocation()) <= 256.0);
     }
 
     private record EntityView(Villager villager) {}
 
-    private EntityView body(VillagerBodyRules.Binding binding, boolean requireReady) {
+    enum BodyAccess {
+        OBSERVE, BIND, ACT;
+
+        boolean allows(boolean aiEnabled, boolean sleeping, boolean trading) {
+            return this == OBSERVE || aiEnabled && !trading && (this == BIND || !sleeping);
+        }
+    }
+
+    private EntityView body(VillagerBodyRules.Binding binding, BodyAccess access) {
         if (!identityAllowed(binding) || plugin.lives != null && plugin.lives.blocksHandoff(binding.residentId())) return null;
         var entity = Bukkit.getEntity(binding.bodyId());
         if (!(entity instanceof Villager villager) || !villager.isValid() || villager.isDead() || villager.hasMetadata("NPC")
                 || plugin.villagers.isCitizensBody(villager) || !villager.getLocation().isChunkLoaded()) return null;
         String markedResident = villager.getPersistentDataContainer().get(residentKey, PersistentDataType.STRING);
         if (markedResident != null && !markedResident.equals(binding.residentId())) return null;
-        if (requireReady && (!villager.hasAI() || villager.isSleeping() || villager.getTrader() != null)) return null;
+        if (!access.allows(villager.hasAI(), villager.isSleeping(), villager.getTrader() != null)) return null;
         return new EntityView(villager);
     }
 

@@ -5,6 +5,7 @@ import com.github.tartaricacid.touhoulittlemaid.entity.task.TaskManager;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
 import java.util.*;
+import java.util.function.Consumer;
 import local.tlmcompat.core.CompatibilityException;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -145,7 +146,59 @@ public final class NativeMaidInventory implements Listener {
         view.inventory.setItem(45,button(Material.LIME_DYE,"跟随"));view.inventory.setItem(46,button(Material.RED_DYE,"停留"));
         view.inventory.setItem(47,button(Material.CLOCK,"日程："+maid.getSchedule()));view.inventory.setItem(48,button(Material.HOPPER,"拾取："+maid.isPickup()));
         view.inventory.setItem(49,button(Material.IRON_SWORD,"选择原生工作模式"));view.inventory.setItem(53,button(Material.ARMOR_STAND,"武器与护甲管理（先存进女仆背包）"));
-        view.inventory.setItem(50,button(Material.PLAYER_HEAD,"更换皮肤"));view.inventory.setItem(51,button(Material.NOTE_BLOCK,"更换语音 / 试听"));view.inventory.setItem(52,button(Material.BOOK,"加载原语音素材"));
+        view.inventory.setItem(50,button(Material.PLAYER_HEAD,"更换皮肤"));
+        view.inventory.setItem(51,button(Material.NOTE_BLOCK,"更换音色、试听和语音素材"));
+    }
+    private void openAfterClick(Player actor, View view, Consumer<EntityMaid> open) {
+        // Bukkit is still applying the old window's click when this event is raised.
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!actor.isOnline() || views.get(actor.getUniqueId()) != view
+                    || actor.getOpenInventory().getTopInventory() != view.inventory) return;
+            try {
+                EntityMaid maid = plugin.ownedLoaded(actor, view.maid);
+                plugin.requireNearby(actor, maid, 8);
+                open.accept(maid);
+            } catch (CompatibilityException rejected) {
+                actor.sendMessage(Component.text("未执行：" + rejected.getMessage()));
+            }
+        });
+    }
+    private boolean applyInventoryClick(Player actor, View view, String action, String args) {
+        String requestId = UUID.randomUUID().toString();
+        JsonObject receipt;
+        try {
+            receipt = plugin.dispatch(actor, action, view.maid, requestId, args);
+        } catch (CompatibilityException rejected) {
+            actor.sendMessage(Component.text("未执行：" + rejected.getMessage()));
+            return false;
+        } catch (Exception uncertain) {
+            actor.sendMessage(Component.text("物品操作未确认，请查询原回执 " + requestId + " 后再操作。"));
+            return false;
+        }
+        String status = receipt.has("status") ? receipt.get("status").getAsString() : "";
+        if ("applied".equals(status)) return true;
+        JsonObject observation = receipt.getAsJsonObject("observation");
+        if ("rejected".equals(status) && observation != null && observation.has("message")) {
+            actor.sendMessage(Component.text("未执行：" + observation.get("message").getAsString()));
+        } else {
+            actor.sendMessage(Component.text("物品操作未确认，请查询原回执 " + requestId + " 后再操作。"));
+        }
+        return false;
+    }
+    private void putFromPlayerSlot(Player actor, View view, EntityMaid maid, int playerSlot, boolean single) {
+        ItemStack source = CraftItemStack.asNMSCopy(actor.getInventory().getItem(playerSlot));
+        if (source.isEmpty()) return;
+        var handler = maid.getMaidInv();
+        for (int slot = 0; slot < Math.min(45, capacity(maid)); slot++) {
+            ItemStack old = handler.getStackInSlot(slot);
+            int room = Math.min(source.getMaxStackSize(), handler.getSlotLimit(slot)) - old.getCount();
+            if (room <= 0 || !handler.isItemValid(slot, source)
+                    || (!old.isEmpty() && !ItemStack.isSameItemSameComponents(source, old))) continue;
+            int count = single ? 1 : Math.min(Math.min(source.getCount(), room), 64);
+            applyInventoryClick(actor, view, "transfer", "put " + slot + " " + count + " " + playerSlot);
+            return;
+        }
+        actor.sendMessage(Component.text("女仆背包没有可用槽位。先取出一件物品，再放入这一件。"));
     }
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)public void click(InventoryClickEvent event){
         if(!(event.getView().getTopInventory().getHolder() instanceof View view))return;event.setCancelled(true);
@@ -154,24 +207,26 @@ public final class NativeMaidInventory implements Listener {
             EntityMaid maid=plugin.ownedLoaded(actor,view.maid);plugin.requireNearby(actor,maid,8);int raw=event.getRawSlot();
             if(event.getClick()!=ClickType.LEFT&&event.getClick()!=ClickType.RIGHT)return;
             if(view.equipment){
-                if(raw==49){open(actor,maid);return;}
+                if(raw==49){openAfterClick(actor,view,body->open(actor,body));return;}
                 if(raw>=0&&raw<capacity(maid)&&raw<36){view.selectedSlot=raw;actor.sendMessage("已选女仆背包槽 "+raw+"；点击下方装备部位。选择空槽可卸下。");return;}
-                if(raw>=36&&raw<42){if(view.selectedSlot<0)throw new CompatibilityException("select_slot","先点击上方一个女仆背包槽，再点击主手、副手或护甲部位。");String part=List.of("main","off","head","chest","legs","feet").get(raw-36);plugin.dispatch(actor,"equip",view.maid,UUID.randomUUID().toString(),part+" "+view.selectedSlot);openEquipment(actor,maid);return;}
+                if (raw >= 36 && raw < 42) {
+                    if (view.selectedSlot < 0)
+                        throw new CompatibilityException("select_slot", "先点击上方一个女仆背包槽，再点击主手、副手或护甲部位。");
+                    String part = List.of("main", "off", "head", "chest", "legs", "feet").get(raw - 36);
+                    if (applyInventoryClick(actor, view, "equip", part + " " + view.selectedSlot))
+                        openAfterClick(actor, view, body -> openEquipment(actor, body));
+                }
                 return;
             }
-            if(raw==53&&!view.tasks){openEquipment(actor,maid);return;}
-            if(view.tasks){if(raw==49){open(actor,maid);return;}if(raw>=0&&raw<view.taskIds.size()&&raw<45)plugin.dispatch(actor,"task",view.maid,UUID.randomUUID().toString(),view.taskIds.get(raw));return;}
-            if(raw==49){openTasks(actor,maid);return;}
-            if(raw==50||raw==51){plugin.openCosmetics(actor,maid,raw==51,0);return;}
-            if(raw==52){plugin.dispatch(actor,"resource-pack",view.maid,UUID.randomUUID().toString(),null);return;}
+            if(raw==53&&!view.tasks){openAfterClick(actor,view,body->openEquipment(actor,body));return;}
+            if(view.tasks){if(raw==49){openAfterClick(actor,view,body->open(actor,body));return;}if(raw>=0&&raw<view.taskIds.size()&&raw<45)plugin.dispatch(actor,"task",view.maid,UUID.randomUUID().toString(),view.taskIds.get(raw));return;}
+            if(raw==49){openAfterClick(actor,view,body->openTasks(actor,body));return;}
+            if(raw==50||raw==51){openAfterClick(actor,view,body->plugin.openCosmetics(actor,body,raw==51,0));return;}
             if(raw>=45&&raw<=48){String action=switch(raw){case 45->"follow";case 46->"stay";case 47->"schedule";default->"pickup";};String value=raw==47?com.github.tartaricacid.touhoulittlemaid.entity.ai.brain.MaidSchedule.values()[(maid.getSchedule().ordinal()+1)%3].name():raw==48?Boolean.toString(!maid.isPickup()):null;plugin.dispatch(actor,action,view.maid,UUID.randomUUID().toString(),value);}
             else if(raw>=0&&raw<capacity(maid)){
-                ItemStack stack=maid.getMaidInv().getStackInSlot(raw);if(!stack.isEmpty())plugin.dispatch(actor,"transfer",view.maid,UUID.randomUUID().toString(),"take "+raw+" "+(event.isRightClick()?1:Math.min(64,stack.getCount())));
+                ItemStack stack=maid.getMaidInv().getStackInSlot(raw);if(!stack.isEmpty())applyInventoryClick(actor,view,"transfer","take "+raw+" "+(event.isRightClick()?1:Math.min(64,stack.getCount())));
             }else if(event.getClickedInventory()==actor.getInventory()&&event.getSlot()>=0&&event.getSlot()<36){
-                ItemStack source=CraftItemStack.asNMSCopy(actor.getInventory().getItem(event.getSlot()));if(!source.isEmpty()){
-                    for(int slot=0;slot<Math.min(45,capacity(maid));slot++){ItemStack old=maid.getMaidInv().getStackInSlot(slot);int room=Math.min(source.getMaxStackSize(),maid.getMaidInv().getSlotLimit(slot))-old.getCount();
-                        if(room>0&&maid.getMaidInv().isItemValid(slot,source)&&(old.isEmpty()||ItemStack.isSameItemSameComponents(source,old))){plugin.dispatch(actor,"transfer",view.maid,UUID.randomUUID().toString(),"put "+slot+" "+(event.isRightClick()?1:Math.min(Math.min(source.getCount(),room),64))+" "+event.getSlot());break;}}
-                }
+                putFromPlayerSlot(actor,view,maid,event.getSlot(),event.isRightClick());
             }
             refresh(view,maid);
         }catch(Exception error){actor.sendMessage(Component.text("未执行："+(error instanceof CompatibilityException compat?compat.code()+"："+compat.getMessage():"操作未确认，请关闭菜单后查询原回执。")));}

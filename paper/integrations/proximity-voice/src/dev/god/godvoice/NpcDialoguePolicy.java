@@ -9,6 +9,18 @@ import java.util.regex.Pattern;
 
 /** Explicit NPC voice identities, never inferred from names or chat text. */
 final class NpcDialoguePolicy {
+    static final String ESSENTIALS_LOCAL_CHAT_EVENT = "net.essentialsx.api.v2.events.chat.LocalChatEvent";
+    static boolean folkwaysNearbyText(String eventType, long radius) {
+        return ESSENTIALS_LOCAL_CHAT_EVENT.equals(eventType) && radius > 0;
+    }
+
+    private static final Set<String> CAMP_GUIDES = Set.of(
+            "spawn-welcome-guide", "spawn-quest-guide", "spawn-skill-guide", "spawn-trade-guide");
+
+    static boolean isCampGuide(String residentId) {
+        return residentId != null && CAMP_GUIDES.contains(residentId);
+    }
+
     record Profile(UUID id,UUID owner,String kind,String name,String voice,double range,List<String> aliases,List<String> spokenAliases,String residentId,String serviceCounter) {
         Profile(UUID id,UUID owner,String kind,String name,String voice,double range,List<String> aliases,List<String> spokenAliases,String residentId) {
             this(id,owner,kind,name,voice,range,aliases,spokenAliases,residentId,null);
@@ -19,6 +31,10 @@ final class NpcDialoguePolicy {
         Profile(UUID id,UUID owner,String kind,String name,String voice,double range,List<String> aliases) {
             this(id,owner,kind,name,voice,range,aliases,List.of());
         }
+        boolean folkways(){return kind.equals("folkways");}
+        boolean residentLane(){return kind.equals("villager")||folkways();}
+        boolean campGuide(){return kind.equals("villager") && isCampGuide(residentId);}
+        boolean avatarResident(){return folkways() || campGuide();}
         boolean hasName(String value){return name.equalsIgnoreCase(value)||aliases.stream().anyMatch(value::equalsIgnoreCase);}
         String display(){return aliases.isEmpty()?name:aliases.getFirst();}
     }
@@ -71,7 +87,7 @@ final class NpcDialoguePolicy {
             UUID owner=null;
             String residentId=null;
             String serviceCounter=null;
-            if(kind.equals("villager")){
+            if(kind.equals("villager")||kind.equals("folkways")){
                 if(row.has("ownerId")||!row.has("residentId")||!row.get("residentId").isJsonPrimitive()||!row.get("residentId").getAsJsonPrimitive().isString())
                     throw new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_INVALID");
                 residentId=row.get("residentId").getAsString();
@@ -79,7 +95,7 @@ final class NpcDialoguePolicy {
                     throw new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_INVALID");
                 if(row.has("serviceCounter")){
                     var service=row.get("serviceCounter");
-                    if(!service.isJsonPrimitive()||!service.getAsJsonPrimitive().isString()
+                    if(kind.equals("folkways")||!service.isJsonPrimitive()||!service.getAsJsonPrimitive().isString()
                             ||!"guild-receptionist".equals(service.getAsString()))
                         throw new IllegalArgumentException("VILLAGER_VOICE_SERVICE_INVALID");
                     serviceCounter=service.getAsString();
@@ -91,7 +107,7 @@ final class NpcDialoguePolicy {
             }
             double range=row.has("range")?row.get("range").getAsDouble():24;
             if(id.equals(owner)||name.isBlank()||name.length()>48
-                ||!voice.matches("[A-Za-z0-9_.-]{1,96}")||!Double.isFinite(range)||range<1||range>48)throw new IllegalArgumentException("NPC_VOICE_PROFILE_INVALID");
+                ||!voice.matches("[A-Za-z0-9_.-]{1,96}")||!Double.isFinite(range)||range<1||range>48||(kind.equals("folkways")&&range>8))throw new IllegalArgumentException("NPC_VOICE_PROFILE_INVALID");
             var aliases=new ArrayList<String>(); var spokenAliases=new ArrayList<String>();
             for(String field:List.of("aliases","spokenAliases"))if(row.has(field)){
                 if(!row.get(field).isJsonArray())throw new IllegalArgumentException("NPC_VOICE_ALIAS_INVALID");

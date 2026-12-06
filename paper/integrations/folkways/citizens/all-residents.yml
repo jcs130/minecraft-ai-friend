@@ -1,0 +1,24 @@
+world: qiandengji:folkways_settlement
+hide-native: true
+skins:
+  farmer-01: afu_flower_girl
+  farmer-02: afu_anime_girl
+  farmer-03: afu_wizard_girl
+  farmer-04: afu_frog_girl
+  forester-01: afu_explorer
+  forester-02: afu_medieval
+  forester-03: afu_viking
+  smith-01: afu_anime_boy
+  smith-02: afu_old_wizard
+  porter-01: afu_pirate
+  porter-02: afu_wizard_boy
+  quartermaster-01: afu_knight
+  spawn-welcome-guide: afu_flower_girl
+  spawn-quest-guide: afu_medieval
+  spawn-skill-guide: afu_wizard_girl
+  spawn-trade-guide: afu_explorer
+camp-bodies:
+  spawn-welcome-guide: 4418dd8a-dcd6-4b78-9d12-da593c0c2a66
+  spawn-quest-guide: cfa83617-6260-4952-b99c-2f7c09a039d8
+  spawn-skill-guide: a9e67b91-f493-421f-a2fe-a9680f429a3d
+  spawn-trade-guide: ee0080a1-cf4a-4c08-86b5-78a250e35761

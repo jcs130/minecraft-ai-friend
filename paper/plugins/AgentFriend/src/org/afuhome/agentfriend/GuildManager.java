@@ -534,6 +534,16 @@ final class GuildManager implements Listener {
         }
     }
 
+    void ensureJoined(Player player) {
+        if (player == null || player.getGameMode() == GameMode.SPECTATOR || member(player)) return;
+        String path = base(player.getUniqueId());
+        plugin.getConfig().set(path + ".joined", today());
+        plugin.getConfig().set(path + ".fame", 0);
+        plugin.getConfig().set(path + ".completed", 0);
+        plugin.saveConfig();
+        plugin.getLogger().info("Guild auto-joined: player=" + player.getUniqueId());
+    }
+
     private void join(Player player) {
         if (player.getGameMode() == GameMode.SPECTATOR) {
             player.sendMessage(ChatColor.RED + "旁观者不能接公会任务；请使用生存角色，/mycli guild board 查看可接任务。"); return;
@@ -1253,9 +1263,34 @@ final class GuildManager implements Listener {
         plugin.getConfig().set(base(player.getUniqueId()) + ".active.progress", next);
         plugin.saveConfig();
         if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().progressRecorded(player,quest.goal(),current);
-        else if (next >= quest.target()) player.sendMessage(ChatColor.GOLD + "公会委托「" + quest.title()
-                + "」已达成！/mycli guild claim 交付，奖励进入个人试炼箱。");
+        else if (next >= quest.target()) {
+            if (plugin.isHumanPlayer(player)) {
+                tryAutoAdvanceOrSettle(player);
+            } else {
+                player.sendMessage(ChatColor.GOLD + "公会委托「" + quest.title()
+                        + "」已达成！/mycli guild claim 交付，奖励进入个人试炼箱。");
+            }
+        }
         else player.sendMessage(ChatColor.AQUA + "公会委托「" + quest.title() + "」进度 " + next + "/" + quest.target());
+    }
+
+    void tryAutoAdvanceOrSettle(Player player) {
+        if (player == null || !player.isOnline() || !plugin.isHumanPlayer(player)) return;
+        Contract quest = active(player);
+        if (quest == null || quest.goal() == Goal.DONATE || quest.goal() == Goal.SKILL_ASSESSMENT
+                || EngineeringSites.GOALS.contains(quest.goal())) return;
+        if (progress(player) < quest.target()) return;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!player.isOnline() || !plugin.isHumanPlayer(player)) return;
+            Contract now = active(player);
+            if (now == null || !now.id().equals(quest.id()) || progress(player) < now.target()) return;
+            if (now.goal() == Goal.DONATE || now.goal() == Goal.SKILL_ASSESSMENT || EngineeringSites.GOALS.contains(now.goal())) return;
+            if (plugin.taskMarket().isMarket(now.id())) {
+                plugin.taskMarket().verify(player, now, ready -> { if (ready) claimVerified(player); });
+            } else {
+                claimVerified(player);
+            }
+        });
     }
 
     private void abandon(Player player) {
@@ -1399,7 +1434,18 @@ final class GuildManager implements Listener {
         String path = base(player.getUniqueId());
         int emeraldGain = quest.emeralds();
         if (effectiveRank(player) >= 3) emeraldGain += Math.max(1, quest.emeralds() / 10); // 黄金特权：结算绿宝石 +10%
-        if (!dungeon.queueGuildRewards(player.getUniqueId(), emeraldGain, quest.bonus(), quest.bonusCount())) {
+        boolean human = plugin.isHumanPlayer(player);
+        boolean stashedOverflow = false;
+        if (human) {
+            List<ItemStack> overflow = new java.util.ArrayList<>();
+            if (emeraldGain > 0) overflow.addAll(player.getInventory().addItem(new ItemStack(Material.EMERALD, emeraldGain)).values());
+            if (quest.bonus() != null && quest.bonus().isItem() && quest.bonusCount() > 0)
+                overflow.addAll(player.getInventory().addItem(new ItemStack(quest.bonus(), quest.bonusCount())).values());
+            for (ItemStack extra : overflow) {
+                if (dungeon.queuePurchased(player.getUniqueId(), extra)) stashedOverflow = true;
+                else player.getWorld().dropItemNaturally(player.getLocation(), extra);
+            }
+        } else if (!dungeon.queueGuildRewards(player.getUniqueId(), emeraldGain, quest.bonus(), quest.bonusCount())) {
             if (playerBefore != null) player.getInventory().setStorageContents(playerBefore);
             if (delivery != null) delivery.rollback();
             player.sendMessage(ChatColor.RED + "个人奖励箱数据异常，交付未执行；请联系服主核对。");
@@ -1421,9 +1467,16 @@ final class GuildManager implements Listener {
         plugin.archives().syncSources();
         plugin.recordWorldLesson(player, "commission");
         if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().afterComplete(player, quest.id());
-        player.sendMessage(ChatColor.GREEN + "委托交付成功！声望 +" + gain
-                + (dims >= 3 ? "（含三维度 +20% 加成，今日已集 " + dims + " 个维度）" : "")
-                + "，绿宝石 ×" + emeraldGain + "及额外奖励已存入个人试炼箱。");
+        if (human) {
+            player.playSound(player.getLocation(), org.bukkit.Sound.ENTITY_PLAYER_LEVELUP, 0.7f, 1.25f);
+            player.sendMessage(ChatColor.GREEN + "委托「" + quest.title() + "」已完成！声望 +" + gain
+                    + "，绿宝石 ×" + emeraldGain + (stashedOverflow ? "（部分已存入个人仓库）。" : "（已放入随身背包）。"));
+        } else {
+            player.sendMessage(ChatColor.GREEN + "委托交付成功！声望 +" + gain
+                    + (dims >= 3 ? "（含三维度 +20% 加成，今日已集 " + dims + " 个维度）" : "")
+                    + "，绿宝石 ×" + emeraldGain + "及额外奖励已存入个人试炼箱。");
+        }
+        if (plugin.worldLife() != null && plugin.worldLife().story() != null) plugin.worldLife().story().refreshNow(player);
         if (finishedTask != null && java.util.Set.of("exploration", "combat").contains(finishedTask.route()))
             plugin.agentCoach().rememberAdventure(player, "这趟公会委托已经交付");
         if (dynamic != null) player.sendMessage(ChatColor.GREEN + dynamic.beneficiary()

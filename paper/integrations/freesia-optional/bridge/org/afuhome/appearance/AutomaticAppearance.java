@@ -138,7 +138,7 @@ final class AutomaticAppearance {
         nextDispatch = now + 3000; reasons.remove(id);
         return new Action(request.selection(), restoring ? "正在恢复原YSM选择；以实际模型回执为准。" :
             "正在分配初始YSM；以实际模型回执为准。" +
-            (counts.getOrDefault(selected.model, 0) > 0 ? "兼容模型池已用满，本次选用人数较少的模型；仍可自行更换。" : ""));
+            (counts.getOrDefault(selected.model, 0) > 0 ? "本次选用了较少玩家使用的款式。你可以在外观菜单更换。" : ""));
     }
     synchronized Map<String, Object> status(UUID id) {
         Entry row = entries.get(id);

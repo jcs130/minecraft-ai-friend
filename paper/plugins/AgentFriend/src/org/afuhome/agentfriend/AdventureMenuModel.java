@@ -17,6 +17,7 @@ final class AdventureMenuModel {
         BACKPACK,STASH,TIDY_BAG,TIDY_STASH,TIDY_BAG_CONFIRM,TIDY_STASH_CONFIRM,
         SHOP_MENU,RECYCLE_MENU,AUCTION_MENU,PARTY,PARTY_CONFIRM,PARTY_APPLY,PARTY_MENU,PLAYERS_MENU,WAYPOINTS_MENU,
         PHOTO_MENU,ARCHIVE_MENU,SKIN_MENU,LEGACY_SHORTCUTS,ONBOARDING,ONBOARDING_NEXT,ONBOARDING_DETAILS,CHAT_RULES,
+        STORY_MENU,STORY_STEP_ACTION,EXPRESS_VILLAGE,CLAIM_STARTER_KIT,SUMMON_COMPANION,
         GUIDE_COMPANION,GUIDE_CLASS,GUIDE_SKILLS,GUIDE_CLASS_DETAIL,GUIDE_SKILL_DETAIL,GUIDE_ACTION
     }
     record Button(int slot,Action action,String payload,String icon,String title,List<String> lore) {
@@ -55,12 +56,12 @@ final class AdventureMenuModel {
     }
     static List<Button> category(Page page){return switch(page){
         case HOME->List.of(
-            button(10,Action.GROWTH,"EXPERIENCE_BOTTLE","角色与技能","选择职业、学习技能、查看成长"),
-            button(13,Action.ADVENTURE,"FILLED_MAP","冒险与任务","练习塔、正式攻略与探索遗迹"),
-            button(16,Action.STORAGE,"CHEST","个人仓库与背包","个人仓库10页540格；随身大背包另计54格"),
-            button(19,Action.TRADE,"GOLD_INGOT","商城与交易","买补给、回收装备、玩家交易行"),
-            button(22,Action.SOCIAL,"PLAYER_HEAD","队伍与伙伴","组队、找队友、支援与传送点"),
-            button(25,Action.MEMORIES,"PAINTING","留影与生活","拍照、阅读日记与更换外观"));
+            button(10,Action.GROWTH,"EXPERIENCE_BOTTLE","角色与技能","选择六大职业、学习技能与天赋"),
+            button(13,Action.ADVENTURE,"FILLED_MAP","主线与冒险","五幕主线、公会悬赏、练习塔与艾恩葛朗特"),
+            button(16,Action.STORAGE,"CHEST","背包与仓库","随身大背包与十页个人仓库"),
+            button(19,Action.TRADE,"GOLD_INGOT","商城与交易","购买补给、装备回收与玩家交易行"),
+            button(22,Action.SOCIAL,"PLAYER_HEAD","队伍与伙伴","组队、寻找队友与个人传送点"),
+            button(25,Action.MEMORIES,"PAINTING","留影与日记","女神相机留影、日记档案与外观"));
         case TRAVEL->List.of(
             button(10,Action.PLACES_MENU,"COMPASS","公共地点传送","村庄、试炼塔入口与已开放的地标","成功传送才消耗魔力"),
             button(13,Action.WAYPOINTS_MENU,"LODESTONE","我的传送点","保存当前地点，选择已保存地点快速移动","先查看目的地和消耗"),
@@ -83,12 +84,12 @@ final class AdventureMenuModel {
             staffSpellButton(),
             button(24,Action.BOOK_READ,"WRITTEN_BOOK","翻阅命格书","查看原有旅途、成长和副本说明"));
         case ADVENTURE->List.of(
-            button(10,Action.TRAINING_MENU,"WOODEN_SWORD","村庄练习塔","练技能、协作与生存","每次新开从第一层开始"),
-            button(12,Action.CONQUEST_MENU,"IRON_SWORD","艾恩葛朗特攻略","查看正式楼层、准备条件与入口","与村庄练习塔分别结算"),
-            button(14,Action.DUNGEON_MENU,"MAP","遗迹地下城","查看路线、战备、难度与专属秘宝","传送后按入口石钮；同处可一起挑战"),
-            button(16,Action.QUEST_MENU,"WRITABLE_BOOK","RPG任务 · 5个接取名额","侧栏5/5表示接取名额已满，不是目标进度","查看每项目标；完成、放弃后名额才能释放"),
-            button(20,Action.CONTRACT_MENU,"LECTERN","公会委托","探索、讨伐、制作与工程委托","不要求先种田"),
-            button(24,Action.GUILD_MENU,"GOLD_NUGGET","冒险者公会","查看声望、晋级与考试","职业等级与公会段位分别查看"));
+            button(10,Action.STORY_MENU,"WRITTEN_BOOK","主线战役与支线","查看五幕主线进度、NPC对话与居民支线"),
+            button(12,Action.CONTRACT_MENU,"LECTERN","公会悬赏委托","战斗、探索、制造与远征委托"),
+            button(14,Action.DUNGEON_MENU,"MAP","遗迹地下城","团队秘宝挑战、黑旗营地与亡灵墓穴"),
+            button(16,Action.TRAINING_MENU,"WOODEN_SWORD","村庄练习塔","熟悉连招与团队救援的实战演练场"),
+            button(20,Action.CONQUEST_MENU,"IRON_SWORD","艾恩葛朗特攻略","正式浮空城第一层挑战与首领战"),
+            button(24,Action.GUILD_MENU,"GOLD_NUGGET","冒险者公会与任务","查看冒险者声望段位与公会看板"));
         case STORAGE->List.of(
             button(10,Action.BACKPACK,"BARREL","随身大背包","打开本人54格大背包","与远程个人箱分别存放"),
             button(12,Action.STASH,"ENDER_CHEST","个人仓库 · 10页540格","打开十个页码按钮，选择任意一页","任务奖励和购买商品也在这里"),

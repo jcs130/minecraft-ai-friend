@@ -6,6 +6,7 @@ import time
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from agent_mc_harness.npc import ModelClient
 from agent_mc_harness.villager_service import (
@@ -35,6 +36,71 @@ def data():
                   "gameTime": 120, "sleeping": False, "hostilesNearby": 0, "openCommissions": [{"title": "夜巡", "objective": "击败僵尸"}]},
         "utterance": "青禾，还有委托吗？", "conciseMemory": [{"player": "我刚刚回来。", "villager": "欢迎回来。"}],
     }
+
+
+def worksite_data():
+    event = data()
+    event["scene"].update(world="qiandengji:folkways_settlement", worksites={
+        "farm": [{"plot": 1, "soil": "farmland", "moisture": 7,
+                  "crop": {"id": "minecraft:wheat", "age": 3, "maxAge": 7}}],
+        "furnace": {"lit": False, "cooking": False},
+    })
+    event["utterance"] = "农地还用浇水吗？炉里在炼什么？"
+    return event
+
+
+def test_folkways_worksite_observations_reach_the_model_without_invented_activity(monkeypatch):
+    event = worksite_data()
+    seen = []
+
+    def respond(call):
+        payload = json.loads(call.content)
+        assert "湿度满值是 7" in payload["messages"][0]["content"]
+        assert "lit=false 表示炉已熄灭" in payload["messages"][0]["content"]
+        facts = json.loads(payload["messages"][1]["content"])
+        assert facts["scene"]["worksites"] == event["scene"]["worksites"]
+        seen.append(facts)
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+            "decision": {"kind": "reply", "text": "这格土是满湿的，炉子此刻熄着。"},
+        })}}]})
+
+    async def fixture(_self, profile, request):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            return await choose(client, profile, request, 2)
+
+    settings = Settings.model_validate({"profiles": [{"residentId": "qinghe", "bodyUuid": RESIDENT}]}).model_copy(update={"port": 0})
+    with Server(settings, KEY, KEY) as server:
+        monkeypatch.setattr(type(server.decisions), "evaluate", fixture)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as client:
+                response = client.post(DECIDE, headers={"Authorization": "Bearer " + KEY}, json=event)
+                assert response.status_code == 200
+                assert response.json() == {
+                    "schemaVersion": 1, "eventId": event["eventId"],
+                    "decision": {"kind": "reply", "text": "这格土是满湿的，炉子此刻熄着。"},
+                }
+        finally:
+            server.shutdown()
+            thread.join(timeout=4)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("world,worksites", [
+    ("minecraft:overworld", {"furnace": {"lit": False}}),
+    ("qiandengji:folkways_settlement", {"farm": [{"plot": 1, "soil": "farmland", "moisture": 8}]}),
+    ("qiandengji:folkways_settlement", {"furnace": {"lit": False, "smeltingMaterial": "minecraft:raw_iron"}}),
+    ("qiandengji:folkways_settlement", {"furnace": {"lit": True, "cooking": True, "itemCount": 32}}),
+    ("qiandengji:folkways_settlement", {"farm": [{"plot": 1, "soil": "other"}, {"plot": 1, "soil": "other"}]}),
+])
+def test_only_consistent_public_worksite_facts_are_accepted(world, worksites):
+    event = data()
+    event["scene"].update(world=world, worksites=worksites)
+    with pytest.raises(ValidationError):
+        Observation.model_validate(event)
+    assert Observation.model_validate(data()).scene.worksites is None
 
 
 @pytest.mark.parametrize("channel", ["voice", "chat", "private"])

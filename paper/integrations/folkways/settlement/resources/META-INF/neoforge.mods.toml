@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+[[mods]]
+modId="qiandeng_folkways_settlement"
+version="0.1.1"
+displayName="Qiandengji Folkways Settlement"
+[[dependencies.qiandeng_folkways_settlement]]
+modId="folkways_core"
+type="required"
+versionRange="[0.1.0-nightly.9c4de81]"
+ordering="AFTER"
+side="SERVER"
+[[dependencies.qiandeng_folkways_settlement]]
+modId="folkways_vanilla"
+type="required"
+versionRange="[0.1.0-nightly.9c4de81]"
+ordering="AFTER"
+side="SERVER"
+
+[[dependencies.qiandeng_folkways_settlement]]
+modId="qiandeng_folkways_protection"
+type="required"
+versionRange="[0.1.2]"
+ordering="AFTER"
+side="SERVER"

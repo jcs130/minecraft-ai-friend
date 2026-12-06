@@ -222,8 +222,9 @@ final class VillagerDialogue {
         if (p == null || p.isDead() || !p.isOnline() || p.getGameMode() == GameMode.SPECTATOR) return false;
         if (plugin.villagers.spot(spot.id()) != spot || plugin.villagers.location(spot.id()) == null) return false;
         if (!(Bukkit.getEntity(spot.entityUuid()) instanceof Villager v)) return false;
-        return p.canSee(v) && (direct || p.getWorld() == v.getWorld()
-                && p.getLocation().distanceSquared(v.getLocation()) <= 16 * 16 && p.hasLineOfSight(v));
+        var visible = VillagerPresentation.visible(p, v);
+        return visible != null && (direct || p.getWorld() == v.getWorld()
+                && p.getLocation().distanceSquared(v.getLocation()) <= 16 * 16 && p.hasLineOfSight(visible));
     }
 
     private void deliver(Villagers.Spot spot, Heard event, Player p, String answer) {

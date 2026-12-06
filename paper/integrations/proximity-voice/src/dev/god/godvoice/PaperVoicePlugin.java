@@ -55,6 +55,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private ScheduledExecutorService captureClock;
     private VoiceLedger ledger;
     private NpcConversations npcs;
+    private FolkwaysTurns folkways;
     private NpcSocial social;
     private YamlConfiguration profiles;
     private Path profileFile;
@@ -104,6 +105,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             ledger=new VoiceLedger(getDataFolder().toPath().resolve("receipts"));
             npcs=new NpcConversations(this,getDataFolder().toPath().resolve("npc-voices.json"));
             social=new NpcSocial(this,npcs);
+            folkways=FolkwaysTurns.configured(this,npcs,getDataFolder().toPath().resolve("folkways-dialogue.json"));
             io=Executors.newSingleThreadExecutor(r->new Thread(r,"qiandeng-voice-ledger"));
             media=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(32),r->new Thread(r,"qiandeng-voice-media"),new ThreadPoolExecutor.AbortPolicy());
             recognition=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16),r->new Thread(r,"qiandeng-voice-asr"),new ThreadPoolExecutor.AbortPolicy());
@@ -205,7 +207,10 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             if(job.session==null)return npcs.live(job.actor);
             return job.session.equals(sessions.get(job.actor))?Bukkit.getPlayer(job.actor):null;
         }
-        return npcs.villagerListener(job.actor,job.villager.listener(),job.villager.event())==null?null:npcs.live(job.actor);
+        if (npcs.villagerListener(job.actor, job.villager.listener(), job.villager.event()) == null) return null;
+        Entity body = npcs.live(job.actor);
+        var profile = npcs.profile(job.actor);
+        return profile != null && profile.folkways() && FolkwaysTurns.resting(body) ? null : body;
     }
     private boolean live(Job job){return !stopping&&!job.cancelled&&source(job)!=null;}
     private VoicechatConnection privateConnection(PrivateRecipient recipient){
@@ -419,7 +424,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     }
     /** Registered bridge only. The inbox must enqueue and return immediately on the server thread. */
     public boolean bindVillagerNpcVoice(Plugin caller,UUID actor,java.util.function.Function<String,Boolean> inbox){
-        return villagerBridge(caller)&&npcs.bindVillager(actor,inbox);
+        return villagerBridge(caller)&&npcs.bindResident(actor,"villager",inbox);
     }
     /** One shared nearby audience for managed text, bubbles and SVC; no player identity is inferred. */
     public String nearbyVillagerAudience(Plugin caller,UUID actor){
@@ -482,6 +487,16 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         submit(new Job(actor,null,request,fingerprint,text,profile.voice(),null,null,Map.copyOf(audience),profile.range(),null));
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
+    boolean explainFolkwaysUnavailable(Player speaker, Entity body, NpcDialoguePolicy.Profile profile) {
+        return folkways != null && folkways.explainedUnavailable(speaker, body, profile);
+    }
+
+    String submitFolkwaysSpeech(UUID actor,UUID listener,String heardEventId,String text){
+        var profile=npcs.profile(actor);
+        if(!Bukkit.isPrimaryThread()||profile==null||!profile.folkways())
+            throw new IllegalArgumentException("FOLKWAYS_VOICE_IDENTITY_MISMATCH");
+        return submitVillagerSpeech(actor,listener,heardEventId,text,false);
+    }
     private String submitVillagerSpeech(UUID actor,UUID listener,String heardEventId,String text,boolean direct){
         var profile=npcs.profile(actor);
         if(profile==null||profile.residentId()==null)throw new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_MISMATCH");
@@ -530,6 +545,28 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
                 .invoke(bubbles,this,profile.id(),profile.owner(),listener,text);
         }catch(ReflectiveOperationException|RuntimeException unavailable){
             getLogger().fine("Hosted NPC bubble unavailable: "+unavailable.getClass().getSimpleName());
+        }
+    }
+    /** Allows AgentFriend to preserve visibility-scoped bubbles for the original resident. */
+    public boolean campResidentAvatarSupport() { return true; }
+
+    public Entity folkwaysAvatarForViewer(UUID origin, Player viewer) {
+        if(!Bukkit.isPrimaryThread()||npcs==null||origin==null||viewer==null)return null;
+        var profile=npcs.profile(origin);
+        if(profile==null||!profile.avatarResident())return null;
+        return FolkwaysAvatars.visibleFor(viewer,npcs.live(origin));
+    }
+    boolean folkwaysNpcBubble(UUID body,Player listener,String event,String text){
+        if(!Bukkit.isPrimaryThread() || npcs.villagerListener(body,listener.getUniqueId(),event)!=listener) return false;
+        var bubbles=Bukkit.getPluginManager().getPlugin("AgentFriend");
+        if(bubbles==null || !bubbles.isEnabled()) return false;
+        try{
+            return Boolean.TRUE.equals(bubbles.getClass()
+                .getMethod("folkwaysNpcSpeech",Plugin.class,UUID.class,Player.class,String.class)
+                .invoke(bubbles,this,body,listener,text));
+        }catch(ReflectiveOperationException|RuntimeException unavailable){
+            getLogger().fine("Folkways bubble unavailable: "+unavailable.getClass().getSimpleName());
+            return false;
         }
     }
     boolean wantsCaptions(Player player){
@@ -676,6 +713,17 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             Entity speaker=source(job);job.channel=UUID.randomUUID();
             AudioChannel channel;
             if(job.recipient==null){
+                var profile=npcs==null?null:npcs.profile(job.actor);
+                if(profile!=null&&profile.avatarResident()&&job.audience!=null){
+                    Entity original = speaker;
+                    speaker = job.villager != null
+                            ? FolkwaysAvatars.visibleFor(Bukkit.getPlayer(job.villager.listener()), original)
+                            : job.audience.values().stream()
+                                .filter(listener -> NpcConversations.hearsNearbyListener(listener, original, profile))
+                                .map(listener -> FolkwaysAvatars.visibleFor(listener, original))
+                                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+                    if(speaker==null){finish(job,"cancelled","ACTOR_OR_VOICE_SESSION_CHANGED");return;}
+                }
                 var nearby=api.createEntityAudioChannel(job.channel,api.fromEntity(speaker));
                 if(nearby==null)throw new IllegalStateException("No entity audio channel");
                 nearby.setDistance((float)Math.min(job.range,Math.min(distanceCap,api.getVoiceChatDistance())));
@@ -852,6 +900,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private void error(Player p,String code){if(p!=null)p.sendMessage("[语音] "+(code==null?"VOICE_REQUEST_FAILED":code.replaceAll("[^A-Za-z0-9_]",""))+"。音色用 /voice voices；结果未知先查原请求，不重复发送。");}
     private static String hash(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}}
     @Override public void onDisable(){
+        if(folkways!=null)folkways.close();
         stopping=true;presence.close();closeCaptures();
         for(var lane:lanes.values()){Job job=lane.current();if(job!=null){job.cancelled=true;if(job.frames!=null)job.frames.cancel();if(job.player!=null)job.player.stopPlaying();}}
         if(captureClock!=null)captureClock.shutdownNow();if(media!=null)media.shutdownNow();if(recognition!=null)recognition.shutdownNow();if(io!=null)io.shutdown();

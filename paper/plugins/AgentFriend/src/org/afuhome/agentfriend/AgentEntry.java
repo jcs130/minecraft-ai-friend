@@ -27,6 +27,17 @@ final class AgentEntry {
     private static boolean flag(JsonObject o,String key){return o.has(key)&&o.get(key).getAsBoolean();}
     private static String label(String status){return switch(status){case "none"->"未接单";case "active"->"进行中";case "ready_to_submit"->"待交付";case "needs_verification"->"待主动验收";default->"需核对数据";};}
     private static JsonArray commands(String... values){JsonArray a=new JsonArray();for(String value:values)a.add(value);return a;}
+    static JsonObject campaignSummary(AgentFriendPlugin plugin, Player player) {
+        if (plugin.isObserver(player) || plugin.worldLife() == null || plugin.worldLife().story() == null) return null;
+        JsonObject source = plugin.worldLife().story().state(player);
+        if (!flag(source, "enabled")) return null;
+        JsonObject summary = new JsonObject();
+        for (String key : List.of("status", "chapter", "chapterTitle", "stage", "stageTitle",
+                "progressCurrent", "progressTarget", "nextCommand")) {
+            if (source.has(key)) summary.add(key, source.get(key).deepCopy());
+        }
+        return summary;
+    }
     void intro(Player p) {
         intro(p,false);
     }
@@ -45,6 +56,8 @@ final class AgentEntry {
         out.addProperty("helpCommand","/mycli --help");
         out.addProperty("routesCommand","/mycli guild board");
         if(plugin.worldLife()!=null&&plugin.worldLife().story()!=null){out.addProperty("storyCommand","/mycli world story status");out.addProperty("storyMenuCommand","/mycli world story menu");}
+        JsonObject campaign = campaignSummary(plugin, p);
+        if (campaign != null) out.add("campaign", campaign);
         out.addProperty("nextCommand",onboarding.has("nextCommand")?onboarding.get("nextCommand").getAsString():"/mycli rules");
         out.addProperty("nextAdvice",onboarding.has("message")?onboarding.get("message").getAsString():"这是观战账号；在对应生存角色的连接上进行任务和存取。");
         out.addProperty("mainlineGraduated",flag(onboarding,"completed"));
@@ -53,7 +66,8 @@ final class AgentEntry {
         if(!jsonOnly){p.sendMessage("§6【千灯纪入门】/mycli --help 查看命令；/mycli status 查本人状态；/mycli rules 读规则。");
         p.sendMessage("§b【本人】"+p.getName()+" · "+self.get("adventurerRank").getAsString()+" · 生命 "+Math.round(p.getHealth())+" · 饱食 "+p.getFoodLevel()
                 +(flag(self,"manaLoaded")?" · 魔力 "+Math.round(self.get("mana").getAsDouble())+"/"+Math.round(self.get("maxMana").getAsDouble()):" · 魔力尚未加载，等候后再查"));
-        p.sendMessage("§e【建议下一步】"+out.get("nextAdvice").getAsString()+" "+out.get("nextCommand").getAsString());}
+        p.sendMessage("§e【建议下一步】"+out.get("nextAdvice").getAsString()+" "+out.get("nextCommand").getAsString());
+        if (campaign != null) p.sendMessage(AgentCliText.campaign(campaign));}
         if(jsonOnly){plugin.communication().stamp(p,out);p.sendMessage("MC_INTRO "+out);}
     }
     void rules(Player p,String[] args) {

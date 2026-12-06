@@ -31,14 +31,21 @@ final class PlayerAdventureMenus implements Listener {
     void open(Player p,Page page,String detail){
         if(stopped||!p.isOnline())return;
         Session previous=sessions.get(p.getUniqueId());
-        // Close protected icons before revoking their click guard, even if the new open is canceled.
-        if(previous!=null&&previous.inventory!=null&&p.getOpenInventory().getTopInventory()==previous.inventory)p.closeInventory();
-        forget(p.getUniqueId());
-        View view=view(p,page,detail);
+        View view;
+        try {
+            view = view(p,page,detail);
+        } catch (RuntimeException failure) {
+            owner.getLogger().log(java.util.logging.Level.WARNING, "Player menu unavailable: " + page, failure);
+            closePrevious(p,previous);
+            p.sendMessage("§e该页面暂时无法读取，请稍后重新右键罗盘。");
+            if(page==Page.GUIDE_COMPANION)companionFallback(p);
+            return;
+        }
         var aim=page==Page.WHEEL?p.getEyeLocation():null;
         if(forms!=null&&forms.isPlayer(p.getUniqueId())){
             // Close a real container before sending a form; it must not outlive another screen.
             p.closeInventory();
+            forget(p.getUniqueId());
             Session s=new Session(new Ticket(p.getUniqueId(),System.currentTimeMillis()),view,null,aim);
             sessions.put(p.getUniqueId(),s);
             if(forms.show(p.getUniqueId(),view,index->onForm(p.getUniqueId(),s,index),()->onFormClosed(p.getUniqueId(),s))){
@@ -57,30 +64,48 @@ final class PlayerAdventureMenus implements Listener {
         // openInventory closes the previous screen synchronously; install this session afterwards.
         p.openInventory(inv);
         if(p.getOpenInventory().getTopInventory()==inv){
+            forget(p.getUniqueId());
             Session s=new Session(new Ticket(p.getUniqueId(),System.currentTimeMillis()),view,inv,aim);
             sessions.put(p.getUniqueId(),s);inventories.put(inv,s);
             if(page==Page.COMMON)owner.recordWorldLesson(p,"catalog");
+            if(page==Page.GUIDE_COMPANION&&detail.isBlank()&&owner.communication().compact(p))companionFallback(p);
+        }else{
+            closePrevious(p,previous);
+            p.sendMessage("§e该页面没有打开，请稍后重试。");
+            if(page==Page.GUIDE_COMPANION)companionFallback(p);
         }
     }
+
+    private void closePrevious(Player p,Session previous){
+        if(previous==null||sessions.get(p.getUniqueId())!=previous)return;
+        // Close protected icons before revoking the click guard if the replacement screen failed.
+        if(previous.inventory!=null&&p.getOpenInventory().getTopInventory()==previous.inventory)p.closeInventory();
+        if(sessions.get(p.getUniqueId())==previous)forget(p.getUniqueId());
+    }
+
+    private static void companionFallback(Player p){
+        p.sendMessage("§b看不到伙伴菜单？可用 /qdmaid guide status 核对伙伴 UUID、位置和距离，/qdmaid guide recall 召回。");
+    }
+
     View view(Player p,Page page,String detail){
-        var buttons=new ArrayList<Button>();String content="浏览不会选职、接任务或购买。";String title=switch(page){
-            case HOME->"千灯纪 · 冒险大厅";case TRAVEL->"传送与集合";case TRAVEL_CONFIRM->"确认传送";case GROWTH->"角色与技能";case BOOK->"命格书 · 角色与技能";case ADVENTURE->"冒险与任务";
+        var buttons=new ArrayList<Button>();String content="欢迎来到千灯纪！选择下方图标开始你的冒险。";String title=switch(page){
+            case HOME->"千灯纪 · 冒险大厅";case TRAVEL->"传送与集合";case TRAVEL_CONFIRM->"确认传送";case GROWTH->"角色与技能";case BOOK->"命格书 · 角色与技能";case ADVENTURE->"主线与冒险";
             case STORAGE->"背包与仓库";case TRADE->"商城与交易";case SOCIAL->"队伍与伙伴";
             case MEMORIES->"留影与生活";case COMMON->"通用生存技能";case COMMON_DETAIL->"技能说明";
             case WHEEL->"施法轮盘";case WHEEL_EDIT->"配置快捷施法";case WHEEL_PICK->"选择槽位技能";
-            case CHARACTER->"我的角色";case TIDY_BAG,TIDY_STASH->"确认无损合并";case PARTY->"组队大厅";case PARTY_CONFIRM->"确认组队操作";case HELP->"聊天与入门";case ONBOARDING->"初来千灯纪";case GUIDE_COMPANION->"我的伙伴";case GUIDE_CLASS->"伙伴 · 职业";case GUIDE_SKILLS->"伙伴 · 技能";case ERROR->"入口暂不可用";
+            case CHARACTER->"我的角色";case TIDY_BAG,TIDY_STASH->"确认无损合并";case PARTY->"组队大厅";case PARTY_CONFIRM->"确认组队操作";case HELP->"聊天与入门";case ONBOARDING->"千灯纪 · 主线冒险";case GUIDE_COMPANION->"我的女仆伙伴";case GUIDE_CLASS->"伙伴 · 职业";case GUIDE_SKILLS->"伙伴 · 技能";case ERROR->"入口暂不可用";
         };
         buttons.addAll(category(page));
         if(page==Page.HOME){
-            content="你好，"+p.getName()+"。\n使用罗盘打开大厅；潜行时使用罗盘打开施法轮盘。";
-            buttons.add(button(4,Action.NONE,"COMPASS","欢迎，"+p.getName(),"点击图标浏览；物品只是按钮","按 Esc 关闭；CLI仍可使用"));
-            buttons.add(button(28,Action.TRAVEL,"ENDER_PEARL","传送与集合","公共地标、个人传送点、归乡、战斗增援"));
-            buttons.add(button(30,Action.STASH,"ENDER_CHEST","个人仓库 · 10页540格","直接选择页码；与大背包、公共箱分开"));
-            buttons.add(button(29,Action.ONBOARDING,"BOOK","我的下一步","查看入门进度，继续当前目标"));
-            buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的伙伴","领取或管理自己的冒险伙伴"));
-            buttons.add(button(32,Action.WHEEL,"END_CRYSTAL","施法轮盘","八槽混排通用技与职业技；可按习惯配置"));
-            buttons.add(button(33,Action.WHEEL_EDIT,"REPEATER","选择快捷技能","选槽位，再选技能，立即保存"));
-        }else if(page!=Page.ONBOARDING&&page!=Page.GUIDE_COMPANION&&page!=Page.GUIDE_CLASS&&page!=Page.GUIDE_SKILLS&&page!=Page.WHEEL&&page!=Page.WHEEL_EDIT&&page!=Page.WHEEL_PICK)buttons.add(button(4,Action.NONE,"PAPER",title,"先查看内容与条件，再自行决定","下方箭头返回；罗盘回到大厅"));
+            content="你好，"+p.getName()+"。\n点击「主线冒险」跟着目标推进；潜行右键罗盘可直接打开施法轮盘。";
+            buttons.add(button(4,Action.NONE,"COMPASS","欢迎，"+p.getName(),"右键图标即可游玩，无需记忆指令","潜行+右键罗盘：直接打开施法轮盘"));
+            buttons.add(button(28,Action.TRAVEL,"ENDER_PEARL","传送与集合","主城、艾恩葛朗特、队友支援与归乡"));
+            buttons.add(button(30,Action.STASH,"ENDER_CHEST","个人仓库 · 10页540格","战利品、照片与商城购买物资都在这里"));
+            buttons.add(button(29,Action.ONBOARDING,"BOOK","主线冒险 · 当前目标","一键看当前主线进度、指引方向与下一步"));
+            buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴","管理、召唤或培养你的车万女仆 AI 伙伴"));
+            buttons.add(button(32,Action.WHEEL,"END_CRYSTAL","施法轮盘","八槽快捷施法（通用技与职业技）"));
+            buttons.add(button(33,Action.WHEEL_EDIT,"REPEATER","配置快捷技能","自由搭配 8 个施法槽位"));
+        }else if(page!=Page.ONBOARDING&&page!=Page.GUIDE_COMPANION&&page!=Page.GUIDE_CLASS&&page!=Page.GUIDE_SKILLS&&page!=Page.WHEEL&&page!=Page.WHEEL_EDIT&&page!=Page.WHEEL_PICK)buttons.add(button(4,Action.NONE,"PAPER",title,"点击下方功能图标操作","左下角返回上一页；正下方罗盘回到大厅"));
         if(page==Page.GROWTH){
             buttons.add(staffSpellButton());
             buttons.add(button(32,Action.WHEEL,"END_CRYSTAL","施法轮盘","八槽混排通用技与职业技；可按习惯配置"));
@@ -189,12 +214,52 @@ final class PlayerAdventureMenus implements Listener {
         return new View(page,detail,title,content,buttons);
     }
     private String onboarding(Player player,List<Button> buttons){
-        JsonObject state=owner.agentCoach().entryState(player);
-        if(!state.get("eligible").getAsBoolean()){
-            String reason="观战账号不参加新手实习。";
+        if(owner.isObserver(player)){
+            String reason="观战账号不参加主线冒险。";
             buttons.add(button(13,Action.NONE,"SPYGLASS",reason));
             return reason;
         }
+        var story=owner.worldLife()!=null?owner.worldLife().story():null;
+        if(story!=null){
+            var acts=story.chapters().stream().filter(c->c.id().startsWith("act")).toList();
+            if(!acts.isEmpty()){
+                var active=story.activeChapter(player);
+                for(int i=0;i<Math.min(5,acts.size());i++){
+                    var ch=acts.get(i);
+                    boolean done=story.isCompleted(player,ch.id());
+                    boolean cur=active!=null&&active.id().equals(ch.id());
+                    buttons.add(button(11+i,Action.STORY_MENU,
+                            done?"LIME_DYE":cur?"ENCHANTED_BOOK":"BOOK",
+                            (done?"✓ 已完成 · ":cur?"➤ 进行中 · ":"○ 待开启 · ")+ch.title(),
+                            ch.introduction()));
+                }
+                var stage=story.currentStage(player);
+                var prog=story.currentProgress(player);
+                if(active!=null&&stage!=null&&prog!=null){
+                    buttons.add(button(4,Action.NONE,"LANTERN",
+                            active.title()+" ("+prog.completed()+"/"+prog.total()+")",
+                            "当前目标："+stage.title(),stage.description()));
+                    buttons.add(storyActionButton(player,stage));
+                    buttons.add(button(20,Action.CLAIM_STARTER_KIT,"IRON_SWORD","领取新兵启程包","直接获得石剑、盾牌、面包与火把"));
+                    buttons.add(button(24,Action.EXPRESS_VILLAGE,"ENDER_PEARL","新手免费马车 · 直达主城","立即前往千灯主城广场、集市与公会"));
+                    buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","主线与支线手记","查看全部章节、居民故事与支线"));
+                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴","查看、召回或培养专属车万女仆"));
+                    return active.title()+" ("+prog.completed()+"/"+prog.total()+")\n当前目标 · "+stage.title();
+                }
+                if (!acts.stream().allMatch(chapter -> story.isCompleted(player, chapter.id()))) {
+                    buttons.add(button(4,Action.NONE,"BOOK","主线当前没有进行中的目标","在旅途手记中查看可开启或继续的章节"));
+                    buttons.add(button(22,Action.STORY_MENU,"WRITABLE_BOOK","查看主线目标"));
+                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴"));
+                    return "从旅途手记查看下一幕或恢复追踪。";
+                }
+                buttons.add(button(4,Action.NONE,"NETHER_STAR","千灯纪五幕主线已通关！","你已征服艾恩葛朗特第一层，欢迎挑战高阶遗迹与支线。"));
+                buttons.add(button(22,Action.ADVENTURE,"FILLED_MAP","探索高阶遗迹与悬赏","开启支线连载、亡灵墓穴与百层挑战"));
+                buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","主线与支线手记"));
+                buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴"));
+                return "千灯纪五幕主线已全部通关！欢迎挑战高阶遗迹与支线。";
+            }
+        }
+        JsonObject state=owner.agentCoach().entryState(player);
         var checklist=state.getAsJsonArray("checklist");
         int done=0;
         for(int i=0;i<checklist.size();i++){
@@ -208,9 +273,25 @@ final class PlayerAdventureMenus implements Listener {
         Button next=onboardingNext(state.get("step").getAsString());
         buttons.add(button(4,Action.NONE,"LANTERN",summary));
         if(next!=null)buttons.add(next);
-        buttons.add(button(30,Action.ONBOARDING_DETAILS,"WRITABLE_BOOK","查看详细清单与专项实练"));
+        buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","主线与支线手记"));
         buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的伙伴","可以和她一起完成入门"));
         return summary+(next==null?"":"\n当前目标 · "+next.title());
+    }
+    private Button storyActionButton(Player p, RpgStoryRules.Stage stage){
+        return switch(stage.kind()){
+            case HAS_COMPANION -> button(22,Action.SUMMON_COMPANION,"LANTERN","✦ 立即召唤专属女仆伙伴","点击召唤你的车万女仆 AI 伙伴");
+            case CAST -> button(22,Action.WHEEL,"END_CRYSTAL","✦ 打开施法轮盘 · 体验技能","选一个技能施放（如星芒箭/寒霜术）");
+            case COMBAT_ROLE -> button(22,Action.CLASS_MENU,"IRON_CHESTPLATE","✦ 选择战斗职业","从六大职业中选择属于你的流派");
+            case COMBAT_READY -> button(22,Action.SKILL_MENU,"ENCHANTED_BOOK","✦ 学习并准备职业技能","打开职业技能菜单装配技能");
+            case CONTRACT -> new Button(22,Action.STORY_STEP_ACTION,stage.reference(),"FILLED_MAP","✦ 前往并接取主线委托",List.of(stage.description(),"点击立即查看/接取该主线委托"));
+            case TRIAL_FLOOR -> button(22,Action.TRAINING_MENU,"WOODEN_SWORD","✦ 挑战村庄练习塔","进入或查看村庄练习塔入口");
+            case VISIT_AREA -> {
+                if("arrive_village".equals(stage.id()))yield button(22,Action.EXPRESS_VILLAGE,"ENDER_PEARL","✦ 一键乘马车前往千灯主城","免费直达主城集市、公会与矿洞");
+                yield new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 开启光粒指路 · "+stage.title(),List.of(stage.description()));
+            }
+            case CONQUEST_CLEAR -> button(22,Action.CONQUEST_MENU,"IRON_SWORD","✦ 前往艾恩葛朗特第一层","查看攻略条件与入口传送");
+            default -> new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 指引当前目标 · "+stage.title(),List.of(stage.description(),"点击开启脚下光粒寻路指引"));
+        };
     }
     private List<WheelSkill> wheelSkills(Player player, boolean profession) {
         List<WheelSkill> skills = new ArrayList<>();
@@ -451,7 +532,10 @@ final class PlayerAdventureMenus implements Listener {
         // Next tick avoids opening/closing inventories from inside a Bukkit click callback.
         Bukkit.getScheduler().runTask(owner,()->{
             if(stopped||!p.isOnline()||sessions.get(p.getUniqueId())!=s||p.getOpenInventory().getTopInventory()!=s.inventory)return;
-            forget(p.getUniqueId());p.closeInventory();run(p,s,b);
+            if(destination(b.action())!=null){run(p,s,b);return;}
+            p.closeInventory();
+            if(sessions.get(p.getUniqueId())==s)forget(p.getUniqueId());
+            run(p,s,b);
         });
     }
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=false) public void drag(InventoryDragEvent event){

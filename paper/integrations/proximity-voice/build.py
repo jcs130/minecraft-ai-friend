@@ -49,9 +49,12 @@ def main():
     test_arguments = output / "test.args"
     test_arguments.write_text("\n".join('"' + value.replace("\\", "/").replace('"', '\\"') + '"' for value in test_values), encoding="utf-8")
     subprocess.run([str(args.jdk / "bin/javac.exe"), "@" + str(test_arguments)], check=True)
-    for name in ("VoiceBoundaryTest", "VoiceLedgerTest", "VoiceDiagnosticsTest", "VoicePresenceTest", "VoiceUploadFailureTest", "VoiceUploadTraceTest", "NpcVoiceApiTest", "NpcDialoguePolicyTest", "NearbySpeechTurnsTest"):
+    for name in ("VoiceBoundaryTest", "VoiceLedgerTest", "VoiceDiagnosticsTest", "VoicePresenceTest", "VoiceUploadFailureTest", "VoiceUploadTraceTest", "NpcVoiceApiTest", "NpcDialoguePolicyTest", "NearbySpeechTurnsTest", "FolkwaysDialogueBoundaryTest", "FolkwaysAvatarBoundaryTest", "FolkwaysWorksiteFactsTest"):
         if (source / "tests" / (name + ".java")).exists():
-            subprocess.run([str(args.jdk / "bin/java.exe"), "-cp", str(test_classes) + ";" + classpath, "dev.god.godvoice." + name], check=True)
+            java_arguments = output / "java-test.args"
+            java_values = ["-cp", str(test_classes) + ";" + classpath, "dev.god.godvoice." + name]
+            java_arguments.write_text("\n".join('"' + value.replace("\\", "/").replace('"', '\\"') + '"' for value in java_values), encoding="utf-8")
+            subprocess.run([str(args.jdk / "bin/java.exe"), "@" + str(java_arguments)], check=True)
     qa = output / "qa"
     qa.mkdir(exist_ok=True)
     (qa / "plugin.yml").write_text("name: QiandengVoiceQA\nversion: 0.1.0\nmain: dev.god.godvoice.VoiceQaPlugin\napi-version: '1.21'\ndepend: [voicechat]\ncommands:\n  voiceqa: {}\n")

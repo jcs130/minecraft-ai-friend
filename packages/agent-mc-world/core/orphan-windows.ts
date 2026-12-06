@@ -9,7 +9,8 @@
  * - Every non-player window id the server opens or fills is recorded until the
  *   server or this client closes it, so close() can always release it.
  * - A window that appears within `commandHoldMs` of a player command (/rtp,
- *   /menu, /linggen) is a GUI the player asked for: it is adopted as a normal
+ *   /menu, /linggen), or replaces the window the player just clicked, is
+ *   a GUI the player asked for. It is adopted as a normal
  *   mineflayer window (synthetic open_window from the recorded packets) so it
  *   can be read and clicked, instead of being closed. Adopted windows the
  *   player never touches are released after `adoptedIdleMs`.
@@ -72,6 +73,7 @@ export function serverWindows(bot: object | null | undefined): ServerWindowApi |
 }
 
 const COMMAND_PACKETS = new Set(['chat_command', 'chat_command_signed']);
+const CLICK_SUCCESSOR_MS = 1000;
 
 export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowCloseOptions = {}): () => void {
   const client = bot._client as PacketClient | undefined;
@@ -86,6 +88,8 @@ export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowClos
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let commandAt = 0;
   let lastClickAt = 0;
+  let clickSource: { id: number; at: number } | null = null;
+  let clickSuccessor: number | null = null;
 
   const cancel = (windowId: number | undefined): void => {
     if (!Number.isInteger(windowId)) return;
@@ -96,6 +100,7 @@ export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowClos
     cancel(windowId);
     opens.delete(windowId);
     itemsById.delete(windowId);
+    if (clickSuccessor === windowId) clickSuccessor = null;
     if (open?.id === windowId) {
       open = null;
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
@@ -110,8 +115,16 @@ export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowClos
       || (name === 'chat_message' && typeof packet?.message === 'string' && packet.message.startsWith('/'))) {
       commandAt = Date.now();
     }
-    if (name === 'window_click') lastClickAt = Date.now();
-    if (name === 'close_window' && Number.isInteger(packet?.windowId)) forget(packet.windowId);
+    if (name === 'window_click') {
+      lastClickAt = Date.now();
+      if (open?.opened && packet?.windowId === open.id && Number.isInteger(packet.slot) && packet.slot >= 0) {
+        clickSource = { id: open.id, at: lastClickAt };
+      }
+    }
+    if (name === 'close_window' && Number.isInteger(packet?.windowId)) {
+      if (clickSource?.id === packet.windowId) clickSource = null;
+      forget(packet.windowId);
+    }
     return originalWrite.call(client, name, packet);
   };
 
@@ -161,9 +174,14 @@ export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowClos
 
   const settle = (id: number): void => {
     pending.delete(id);
+    // A late close for the old id can also close the server's current menu.
+    if (open?.id !== id) {
+      forget(id);
+      return;
+    }
     if (bot.currentWindow?.id === id) return;
     if (client.state && client.state !== 'play') return;
-    const requested = commandAt > 0 && (open?.at ?? Date.now()) - commandAt <= commandHoldMs;
+    const requested = clickSuccessor === id || (commandAt > 0 && open.at - commandAt <= commandHoldMs);
     if (requested && adopt(id)) return;
     if (requested) return; // keep it recorded; close() can still release it
     release(id);
@@ -204,6 +222,10 @@ export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowClos
     const id = packet.windowId;
     if (!Number.isInteger(id) || id === 0) return;
     lastSeenId = id!;
+    if (clickSource && clickSource.id !== id) {
+      clickSuccessor = Date.now() - clickSource.at <= CLICK_SUCCESSOR_MS ? id! : null;
+      clickSource = null;
+    }
     opens.set(id!, { windowTitle: packet.windowTitle, inventoryType: packet.inventoryType });
     record(id!, true);
     cancel(id);
@@ -219,7 +241,12 @@ export function installOrphanWindowClose(bot: BotLike, options: OrphanWindowClos
   const onServerClose = (packet: { windowId?: number }): void => {
     if (Number.isInteger(packet.windowId)) forget(packet.windowId!);
   };
-  const onRespawn = (): void => { for (const id of [...opens.keys(), ...itemsById.keys()]) forget(id); open = null; };
+  const onRespawn = (): void => {
+    for (const id of [...opens.keys(), ...itemsById.keys()]) forget(id);
+    open = null;
+    clickSource = null;
+    clickSuccessor = null;
+  };
 
   client.on('window_items', onItems);
   client.on('open_window', onOpen);

@@ -17,8 +17,12 @@ import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.UUID;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
+import org.bukkit.block.Lectern;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -27,6 +31,8 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.meta.BookMeta;
 
 /** A bounded, per-player preflight hint. The actual block event remains authoritative. */
 final class ProtectionAdvisor implements Listener {
@@ -389,8 +395,25 @@ final class ProtectionAdvisor implements Listener {
     @EventHandler(priority = EventPriority.MONITOR) public void onPlace(BlockPlaceEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "place", e.getBlock()); }
     @EventHandler(priority = EventPriority.MONITOR) public void onUse(PlayerInteractEvent e) {
         if (e.getClickedBlock() != null && e.useInteractedBlock() == org.bukkit.event.Event.Result.DENY
-                && e.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK)
+                && e.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
+                && !isReadOnlyCampGuide(e, e.getClickedBlock()))
             cancelled(e.getPlayer(), plugin.guildStorage().physicalContainer(e.getClickedBlock()) ? "container" : "use", e.getClickedBlock());
+    }
+
+    // The guide plugin owns the private screen. The physical interaction stays cancelled.
+    static boolean isReadOnlyCampGuide(PlayerInteractEvent e, Block block) {
+        if (e.getAction() != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
+                || e.getHand() != EquipmentSlot.HAND || e.getPlayer().isSneaking()
+                || block.getType() != Material.LECTERN
+                || block.getX() != -1101 || block.getY() != 65 || block.getZ() != -601
+                || !block.getWorld().getKey().equals(NamespacedKey.minecraft("overworld"))
+                || !Bukkit.getPluginManager().isPluginEnabled("QiandengGuideLectern")
+                || !(block.getState() instanceof Lectern desk)) return false;
+        var book = desk.getInventory().getItem(0);
+        return book != null && book.getType() == Material.WRITTEN_BOOK && book.getAmount() == 1
+                && book.getItemMeta() instanceof BookMeta meta && meta.hasTitle() && meta.hasAuthor()
+                && "千灯纪新手指引".equals(ChatColor.stripColor(meta.getTitle()))
+                && "千灯纪".equals(ChatColor.stripColor(meta.getAuthor()));
     }
 
     JsonObject observe(Player player,String action,int x,int y,int z) {

@@ -377,11 +377,29 @@ final class TextBubbleManager implements Listener {
     }
     private boolean canView(Key key, Entity speaker, Bubble bubble, UUID id) {
         Player viewer = Bukkit.getPlayer(id); Session session = sessions.get(id); Long token = bubble.viewers.get(id);
-        return viewer != null && session != null && token != null && session.token == token
-                && (key.recipient == null || id.equals(key.recipient) || plugin.attachedEyes(Bukkit.getPlayer(key.recipient)).contains(viewer))
-                && viewer.getWorld() == speaker.getWorld() && viewer.canSee(speaker)
-                && viewer.getLocation().distanceSquared(speaker.getLocation()) <= limits.range * limits.range
-                && (!limits.sight || viewer == speaker || viewer.hasLineOfSight(speaker));
+        if (viewer == null || session == null || token == null || session.token != token
+                || (key.recipient != null && !id.equals(key.recipient)
+                    && !plugin.attachedEyes(Bukkit.getPlayer(key.recipient)).contains(viewer))
+                || viewer.getWorld() != speaker.getWorld()
+                || viewer.getLocation().distanceSquared(speaker.getLocation()) > limits.range * limits.range) return false;
+        Entity visible = visibleActor(speaker, viewer, key.recipient != null);
+        return visible != null && (!limits.sight || viewer == visible || viewer.hasLineOfSight(visible));
+    }
+    private static Entity visibleActor(Entity speaker, Player viewer, boolean recipientScoped) {
+        if (viewer.canSee(speaker)) return speaker;
+        if (!recipientScoped || speaker instanceof Player) return null;
+        var voice = Bukkit.getPluginManager().getPlugin("QiandengVoice");
+        if (voice == null || !voice.isEnabled()) return null;
+        try {
+            Object projection = voice.getClass().getMethod("folkwaysAvatarForViewer", UUID.class, Player.class)
+                    .invoke(voice, speaker.getUniqueId(), viewer);
+            if (projection instanceof Player avatar && avatar.isValid() && !avatar.isInvisible()
+                    && avatar.getWorld() == speaker.getWorld() && viewer.canSee(avatar)
+                    && avatar.getLocation().distanceSquared(speaker.getLocation()) <= 4) return avatar;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            return null;
+        }
+        return null;
     }
     private void hide(Bubble bubble, UUID id) {
         Player viewer = Bukkit.getPlayer(id); if (viewer != null) viewer.hideEntity(plugin, bubble.entity);

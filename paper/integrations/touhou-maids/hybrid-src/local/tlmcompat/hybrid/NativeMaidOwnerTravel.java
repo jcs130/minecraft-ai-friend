@@ -176,14 +176,17 @@ final class NativeMaidOwnerTravel implements Listener {
         return landing;
     }
 
+    boolean canRecoverFollowing(EntityMaid maid) {
+        UUID id = maid.getUUID();
+        return plugin.nativeTravelAllowed(id) && !maid.isSleeping() && !maid.isPassenger() && !maid.isVehicle()
+            && !maid.isMaidInSittingPose() && !maid.isHomeModeEnable() && !maid.isNoAi() && maid.canBrainMoving()
+            && !plugin.editingMaidInventory(maid) && !plugin.workshops().busy(id) && idleOrAutoDefending(maid);
+    }
+
     boolean recoverFollowing(EntityMaid maid, Player owner) {
-        if(!plugin.nativeTravelAllowed(maid.getUUID()))return false;
+        if (!canTravel(owner) || !canRecoverFollowing(maid)) return false;
         Location origin = maid.getBukkitEntity().getLocation();
         Location target = owner.getLocation();
-        if (!canTravel(owner) || maid.isSleeping() || maid.isPassenger() || maid.isVehicle()
-                || maid.isMaidInSittingPose() || maid.isHomeModeEnable() || maid.isNoAi() || !maid.canBrainMoving()
-                || plugin.editingMaidInventory(maid) || plugin.workshops().busy(maid.getUUID())
-                || !idleOrAutoDefending(maid)) return false;
         int range;
         try {
             range = NativeMaidFollowSupport.limits(maid).recoverBeyond();
@@ -193,16 +196,27 @@ final class NativeMaidOwnerTravel implements Listener {
         boolean combat = plugin.companionCombatPosition(owner, target);
         if (origin.getWorld().equals(target.getWorld()) && origin.distanceSquared(target) <= range * range
                 && (!combat || plugin.companionCombatPosition(owner, origin))) return false;
+        return rejoinFollowing(maid, owner, target, combat);
+    }
+
+    boolean rejoinFollowing(EntityMaid maid, Player owner) {
+        if (!canTravel(owner) || !canRecoverFollowing(maid)) return false;
+        Location target = owner.getLocation();
+        return rejoinFollowing(maid, owner, target, plugin.companionCombatPosition(owner, target));
+    }
+
+    private boolean rejoinFollowing(EntityMaid maid, Player owner, Location target, boolean combat) {
         Location landing = safe(target, candidate -> !combat || plugin.companionCombatPosition(owner, candidate), true);
         if (landing == null || !transfer(maid, landing)) return false;
         EntityMaid arrived = HybridMaidPlugin.nativeMaid(Bukkit.getEntity(maid.getUUID()));
-        if (arrived != null) {
-            arrived.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
-            arrived.getBrain().eraseMemory(MemoryModuleType.PATH);
-            arrived.getNavigation().stop();
-            plugin.rememberResidenceDeparture(arrived);
-        }
-        return arrived != null;
+        if (arrived == null || !owner.getUniqueId().equals(arrived.getOwnerUUID())) return false;
+        Location actual = arrived.getBukkitEntity().getLocation();
+        if (!landing.getWorld().equals(actual.getWorld()) || landing.distanceSquared(actual) > 1) return false;
+        arrived.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+        arrived.getBrain().eraseMemory(MemoryModuleType.PATH);
+        arrived.getNavigation().stop();
+        plugin.rememberResidenceDeparture(arrived);
+        return true;
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

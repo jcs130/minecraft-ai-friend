@@ -40,7 +40,8 @@ public final class AutomaticAppearanceTest {
         check(second!=null && !second.selection().model().equals(firstModel),"pending assignment reserves its model despite default readback");
         tick(p,selections,id(3),connection,1,List.of());
         var third=tick(p,selections,id(3),connection,12001,List.of());
-        check(third!=null && third.message().contains("用满"),"only reuse after every compatible model is occupied, with an explicit explanation");
+        check(third!=null && third.message().contains("较少玩家使用的款式") && !third.message().contains("已用满"),
+                "reuse has a normal selection notice once all models are used");
         check(p.tick(id(1),connection,1,"Actor1",true,1,firstModel,"t",CATALOG,List.of(),selections,13001)!=null,"real matching native observation confirms application");
         check(p.status(id(1)).get("phase").equals("applied"),"applied is readback-based");
         p.left(id(1));

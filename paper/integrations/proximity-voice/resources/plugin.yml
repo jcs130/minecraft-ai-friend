@@ -1,8 +1,9 @@
 name: QiandengVoice
-version: 0.1.19
+version: 0.1.25
 main: dev.god.godvoice.PaperVoicePlugin
 api-version: '1.21'
 depend: [voicechat]
+softdepend: [Essentials, EssentialsChat]
 description: Nearby speech, local TTS and CPU ASR for players and Agents
 commands:
   voice:

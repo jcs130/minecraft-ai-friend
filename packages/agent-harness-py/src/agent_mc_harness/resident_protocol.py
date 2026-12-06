@@ -157,9 +157,20 @@ def speech_receipt(receipt):
         return row
     if type(observed.get("deliveredPlayers")) is int:
         row["captionRecipients"] = observed["deliveredPlayers"]
+    if isinstance(observed.get("ownerCaptionDelivered"), bool):
+        row["ownerCaptionDelivered"] = observed["ownerCaptionDelivered"]
+    if isinstance(observed.get("deliveredPlayerUuids"), list):
+        row["deliveredPlayerUuids"] = [uid for uid in observed["deliveredPlayerUuids"] if isinstance(uid, str)]
+    if isinstance(observed.get("bubbleShown"), bool):
+        row["bubbleShown"] = observed["bubbleShown"]
     voice = observed.get("voice") or {}
     digest = hashlib.md5(receipt.request_id.encode()).digest()  # Bukkit UUID.nameUUIDFromBytes
-    if isinstance(voice, dict) and voice.get("requestId") == "r_" + str(UUID(bytes=digest, version=3)):
+    expected_voice_id = "r_" + str(UUID(bytes=digest, version=3))
+    actual_voice_id = voice.get("requestId") if isinstance(voice, dict) else None
+    if isinstance(voice, dict) and (
+        actual_voice_id == expected_voice_id
+        or (not actual_voice_id and voice.get("state") in {"skipped", "unavailable"})
+    ):
         row["voice"] = {k: voice[k] for k in ("requestId", "state", "reason") if k in voice}
     return row
 
