@@ -128,6 +128,11 @@ export function observationRay(bot:any,from:Point,to:Point):boolean|null {
   return res.reason==='unloaded'?null:false;
 }
 export function clearObservationRay(bot:any,from:Point,to:Point):boolean { return observationRay(bot,from,to)===true; }
+
+/** Test the exact click ray with collision shapes, including transparent solids. */
+export function clearInteractionRay(bot:Bot,from:Point,to:Point):boolean {
+  return scanObservationRay(bot,from,to,true)?.clear===true;
+}
 export interface EntityAwareness {
   source: 'line-of-sight' | 'nearby-entity-tracking';
   visibility: 'visible' | 'occluded' | 'unknown';

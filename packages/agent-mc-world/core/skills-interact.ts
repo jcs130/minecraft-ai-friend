@@ -6,7 +6,7 @@
  */
 import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity } from './world-scope.ts';
-import { currentEyeHeight, observationView } from './perception-sight.ts';
+import { clearInteractionRay, currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
@@ -1689,7 +1689,7 @@ export function endFrameNote(bot: Bot, cell: Cell, name = 'end_portal_frame'): s
  * 放一条船:瞄准托住它的那个面按「使用物品」,再按包里少没少、附近多没多出一条船来报。
  *
  * `at` 给空气格就瞄它脚下那格的顶面(船落进 `at` 这一格),给实心格就瞄这一格自己的
- * 顶面(船落在它上面)。null 在水中优先选开阔水面，其他情况保留当前视线。
+ * 顶面(船落在它上面)。null 可在水中或干燥岸边选择开阔水面，没有候选时保留当前视线。
  * 瞄准点不是服务端命中回执；库存减少和新实体分别确认。
  */
 function isBotInWater(bot: Bot): boolean {
@@ -1701,8 +1701,20 @@ function isBotInWater(bot: Bot): boolean {
   return Boolean((atFeet && WATER_BLOCKS.has(atFeet.name)) || (aboveFeet && WATER_BLOCKS.has(aboveFeet.name)));
 }
 
+function reachableBoatWaterAim(bot: Bot, cell: Cell): boolean {
+  const pos = bot.entity?.position;
+  if (!pos) return false;
+  const water = blockAtCell(bot, cell);
+  const above = blockAtCell(bot, { ...cell, y: cell.y + 1 });
+  if (!water || !WATER_BLOCKS.has(water.name) || !above || !AIR_NAMES.has(above.name)) return false;
+  const eye = pos.offset(0, currentEyeHeight(bot), 0);
+  const aim = new Vec3(cell.x + 0.5, cell.y + 0.88, cell.z + 0.5);
+  return Math.hypot(aim.x - pos.x, aim.z - pos.z) >= 1.35
+    && eye.distanceTo(aim) <= BOAT_CURSOR_RANGE && clearInteractionRay(bot, eye, aim);
+}
+
 /** 在当前水面周围挑选一格远离自身碰撞箱、头顶通透且邻格开阔的水面格子用于放船。 */
-function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null): Cell | null {
+function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null, requireReachable = false): Cell | null {
   const pos = bot.entity?.position;
   if (!pos) return null;
   const yaw = typeof bot.entity.yaw === 'number' && Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : 0;
@@ -1710,7 +1722,9 @@ function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null): Cell | null {
   const fwdZ = -Math.cos(yaw);
   const baseX = Math.floor(pos.x);
   const baseZ = Math.floor(pos.z);
-  const minY = Math.floor(pos.y) - 1;
+  const minY = requireReachable
+    ? Math.ceil(pos.y + currentEyeHeight(bot) - BOAT_CURSOR_RANGE - 0.88)
+    : Math.floor(pos.y) - 1;
   const maxY = Math.floor(pos.y) + 2;
   let best: { cell: Cell; score: number } | null = null;
   for (let sy = minY; sy <= maxY; sy++) {
@@ -1735,7 +1749,10 @@ function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null): Cell | null {
         const dirDot = ((cx + 0.5 - pos.x) * fwdX + (cz + 0.5 - pos.z) * fwdZ) / dist;
         const score = dirDot * 2 - Math.abs(dist - 2.1)
           - (preferred && Math.hypot(cx - preferred.x, cz - preferred.z) > 4 ? 0.5 : 0);
-        if (!best || score > best.score) best = { cell: { x: cx, y: sy, z: cz }, score };
+        if (best && score <= best.score) continue;
+        const candidate = { x: cx, y: sy, z: cz };
+        if (requireReachable && !reachableBoatWaterAim(bot, candidate)) continue;
+        best = { cell: candidate, score };
       }
     }
   }
@@ -1753,13 +1770,17 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   };
   checkAutomaticPlacement();
   const botInWater = isBotInWater(bot);
+  const shoreAuto = cell === null && !botInWater && !vehicleOf(bot) && bot.entity?.onGround === true
+    && loadedDryBankCell(bot, feetOf(bot));
+  let automaticShoreCell: Cell | null = null;
   let effectiveCell = cell;
   let shiftedNote = '';
-  if (effectiveCell === null && botInWater) {
-    const autoCell = findOpenWaterBoatCell(bot);
+  if (effectiveCell === null && (botInWater || shoreAuto)) {
+    const autoCell = findOpenWaterBoatCell(bot, null, shoreAuto);
     if (autoCell) {
       effectiveCell = autoCell;
-      shiftedNote = `（水中未指定落点，已自动选择身旁开阔水面 ${cellText(autoCell)}）`;
+      if (shoreAuto) automaticShoreCell = autoCell;
+      shiftedNote = `（${shoreAuto ? '岸边' : '水中'}未指定落点，已自动选择身旁开阔水面 ${cellText(autoCell)}）`;
     }
   } else if (effectiveCell !== null) {
     const reqBlock = blockAtCell(bot, effectiveCell);
@@ -1817,6 +1838,9 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
     const dispatch = async () => {
       if (ctx) checkAbort(ctx);
       checkAutomaticPlacement();
+      if (automaticShoreCell && !reachableBoatWaterAim(bot, automaticShoreCell)) {
+        throw new SkillBlocked('岸边自动选中的水面已不可达，未发出放船操作。请重新观察近处水面。');
+      }
       if (activate) await activate();
       else await bot.activateItem();
     };

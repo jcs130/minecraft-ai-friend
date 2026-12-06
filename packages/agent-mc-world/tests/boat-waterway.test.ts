@@ -262,6 +262,61 @@ it('auto-shifts own-column water target and aims at y+0.88 water surface when fl
   } finally { h.close(); }
 });
 
+it.each(['clear', 'lower-water', 'glass', 'blocked-after-aim'] as const)(
+  'places an unspecified boat only toward reachable shore water: %s', async mode => {
+    const h = methodHarness('1.21.11');
+    const bot = h.bot as unknown as Bot;
+    bot.physicsEnabled = false;
+    const waterY = mode === 'lower-water' ? 62 : 63;
+    for (let x = 2; x <= 5; x++) {
+      for (let z = -5; z <= 5; z++) {
+        h.set(x, waterY, z, 'water');
+        h.set(x, waterY + 1, z, 'air');
+      }
+    }
+    const addGlass = () => {
+      for (let z = -5; z <= 5; z++) for (let y = 64; y <= 66; y++) h.set(1, y, z, 'glass');
+    };
+    if (mode === 'glass') addGlass();
+    const item = { name: 'birch_boat', count: 1, type: bot.registry.itemsByName.birch_boat.id };
+    bot.inventory.items = (() => item.count ? [item] : []) as never;
+    const aimed: Vec3[] = [];
+    Object.assign(bot, {
+      lookAt: vi.fn(async (point: Vec3) => {
+        aimed.push(point);
+        if (mode === 'blocked-after-aim') addGlass();
+      }),
+      waitForTicks: vi.fn(async () => {}),
+    });
+    const activate = vi.fn(async () => {
+      if (mode !== 'clear' && mode !== 'lower-water') return;
+      const p = aimed[0]!;
+      item.count--;
+      bot.entities[42] = {
+        id: 42, name: 'birch_boat', isValid: true, position: new Vec3(p.x, waterY + 1, p.z),
+      } as never;
+    });
+    try {
+      const result = useBoat(bot, null, item.name, '白桦船', activate);
+      if (mode === 'clear' || mode === 'lower-water') {
+        await expect(result).resolves.toContain('entityId=42');
+        expect(aimed).toHaveLength(1);
+        expect(aimed[0]?.x).toBeGreaterThanOrEqual(2.5);
+        expect(aimed[0]?.y).toBeCloseTo(waterY + 0.88);
+        expect(activate).toHaveBeenCalledOnce();
+      } else if (mode === 'glass') {
+        await expect(result).rejects.toThrow('沿当前视线');
+        expect(aimed).toHaveLength(0);
+        expect(activate).toHaveBeenCalledOnce();
+      } else {
+        await expect(result).rejects.toThrow('已不可达');
+        expect(aimed).toHaveLength(1);
+        expect(activate).not.toHaveBeenCalled();
+      }
+    } finally { h.close(); }
+  },
+);
+
 it('bobs up via jump when eyes are submerged before placing boat on water surface and releases jump', async () => {
   const h = methodHarness('1.21.11');
   const bot = h.bot as unknown as Bot;
