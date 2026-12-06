@@ -14,6 +14,31 @@ const UUID_ALPHA = '11111111-1111-4111-8111-111111111111';
 const scope = { realm: 'fixture.realm:25565', account: 'offline:BotTester', agent: 'BotTester' };
 
 describe('SocialInvitationBook & world invitation tracking', () => {
+  it('checks colloquial arrivals at exact live distance, permits ordinary talk and invalidates queued drafts on a new receipt', () => {
+    const book = new SocialInvitationBook(null);
+    const { invitationId } = book.accept(scope, { inviter: 'PlayerAlpha', channel: 'public' });
+    book.linkTask(scope, invitationId, 7, 1);
+    const check = (text: string, distance: number) => book.evaluateSpeechClaim(scope, {
+      invitationId, text, currentTaskReceiptVersion: 3, playerDistanceBlocks: distance,
+    }).allowed;
+    book.recordRateLimitedFollowUp(scope, invitationId, {
+      channel: 'public', draftText: '马上就到', cooldownRemainingMs: 1, reason: 'cooldown',
+    });
+    book.recordTaskReport(scope, { taskId: 7, kind: 'blocked', text: 'cliff', receiptVersion: 2 });
+    expect(book.dueFollowUps(scope, scope.realm, Date.now() + 2_000)).toEqual([]);
+    for (const text of ['到了到了', '喵，我到了！', '到啦', '我已经到了']) {
+      expect(check(text, 6.001)).toBe(false);
+      expect(check(text, 6)).toBe(true);
+    }
+    book.recordClientSend(scope, invitationId, { channel: 'public', status: 'sent', text: '过不去了' });
+    expect(check('你到了吗？', 40)).toBe(true);
+    expect(check('今天钓到什么鱼了？', 40)).toBe(true);
+    expect(check('我还没到', 40)).toBe(false);
+    expect(check('收到啦', 40)).toBe(true);
+    book.verifyProximity(scope, 'PlayerAlpha', 5);
+    expect(check('到了到了', 40)).toBe(false);
+  });
+
   it('never auto-commits on incoming invite text, persists explicit accepts across reload, expires overdue invites, and leaves GameMemoryBook clean', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mc-inv-persist-'));
     try {
@@ -106,7 +131,7 @@ describe('SocialInvitationBook & world invitation tracking', () => {
 
         const worldScope = world.socialScope();
         const inv = world.socialInvitations.accept(worldScope, {
-          invitationId: 'inv-kangqiang',
+          invitationId: 'inv-alpha',
           serverRealm: worldScope.realm,
           worldKey: 'minecraft:overworld',
           inviter: 'PlayerAlpha',
@@ -138,6 +163,24 @@ describe('SocialInvitationBook & world invitation tracking', () => {
 
         const mcChat = world.tools().find((t: any) => t.name === 'mc_chat')!;
         // Unverified arrival claim (>6 blocks) is also blocked!
+        const originalBinding = world.lastPublicChatBinding;
+        world.lastPublicChatBinding = { ...originalBinding, verifiedSpeaker: { account: 'PlayerBeta' }, expiresAt: Date.now() - 1 };
+        const unbound = await mcChat.handler(
+          { proactive: true, text: '到了到了' },
+          { role: 'test', log: r.host.log, callId: 'unbound-arrival' },
+        );
+        expect(unbound.failed).toBe(true);
+        expect(unbound.text).toContain('replyToMessageId');
+        expect(sentLines).toEqual([]);
+        world.lastPublicChatBinding = originalBinding;
+        const bareArrival = await mcChat.handler(
+          { text: '到了到了', invitationId: inv.invitationId },
+          { role: 'test', log: r.host.log, callId: 'bare-arrival' },
+        );
+        expect(bareArrival.failed).toBe(true);
+        const scripted = vi.fn();
+        expect(() => world.dispatchServerChat('到了到了', scripted, { taskId: 81 })).toThrow(/邀约/);
+        expect(scripted).not.toHaveBeenCalled();
         const arrivalBlocked = await mcChat.handler(
           { text: '我已经到了，就在你旁边！', invitationId: inv.invitationId },
           { role: 'test', log: r.host.log, callId: 'c-unverified-arrival' },
@@ -192,6 +235,25 @@ describe('SocialInvitationBook & world invitation tracking', () => {
           state: 'first-frame',
         });
         expect(finalRec.telemetry.audioPlayback!.firstFrameAt! - finalRec.telemetry.audioPlayback!.admittedAt!).toBe(35);
+
+        world.lastOutboundMcChatAt = Date.now() - 60_000;
+        const greeting = await mcChat.handler(
+          { proactive: true, text: '大家早呀！' },
+          { role: 'test', log: r.host.log, callId: 'ordinary-greeting' },
+        );
+        expect(greeting.failed).not.toBe(true);
+        expect(world.socialInvitations.get(worldScope, inv.invitationId).telemetry.clientSend.callId)
+          .toBe(finalRec.telemetry.clientSend!.callId);
+        expect(sentLines.pop()).toBe('大家早呀！');
+
+        // A recycled account must never receive a private draft queued for the old UUID.
+        world.socialInvitations.recordRateLimitedFollowUp(worldScope, inv.invitationId, {
+          channel: 'private', to: 'PlayerAlpha', draftText: 'private draft', reason: 'cooldown', cooldownRemainingMs: 1,
+        });
+        r.bot.players.PlayerAlpha!.uuid = '22222222-2222-4222-8222-222222222222';
+        world.tickSocialInvitations(r.bot, Date.now() + 2_000);
+        expect(sentLines).toHaveLength(1);
+        expect(world.socialInvitations.get(worldScope, inv.invitationId)?.pendingFollowUp).toBeUndefined();
       } finally {
         r.close();
       }
@@ -255,6 +317,8 @@ describe('SocialInvitationBook & world invitation tracking', () => {
         status: 'unknown-delivery', channel: 'public', callId: 'c-unk', text: '我在路上', at: now + 100,
       });
       expect(book.get(scope, invUnknown.invitationId)?.unknownDeliveryAt).toBe(now + 100);
+      expect(book.evaluateSpeechClaim(scope, { invitationId: invUnknown.invitationId,
+        text: '我在路上', currentTaskReceiptVersion: 1 })).toMatchObject({ allowed: false, reason: 'unknown_previous_delivery' });
       expect(book.recordRateLimitedFollowUp(scope, invUnknown.invitationId, {
         channel: 'public', draftText: '重发试试', cooldownRemainingMs: 5_000, reason: 'cooldown', at: now + 200,
       })).toBeNull();

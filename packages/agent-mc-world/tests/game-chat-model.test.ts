@@ -18,7 +18,8 @@ it('requests a stateless JSON game-chat draft and separates instructions from ob
       { role: 'user', content: [{ type: 'input_text', text: '{"speaker":"TestPlayer","text":"早"}' }] },
     ],
   });
-  await expect(draft({ instruction: 'Help', payload: 'x'.repeat(5001) }, ctl.signal)).rejects.toThrow('短对话预算');
+  await expect(draft({ instruction: 'Help', payload: 'x'.repeat(6001) }, ctl.signal)).rejects.toThrow('短对话预算');
+  await expect(draft({ instruction: 'x'.repeat(4001), payload: '{}' }, ctl.signal)).rejects.toThrow('短对话预算');
   ctl.abort();
   await expect(draft({ instruction: 'Help', payload: 'Hello' }, ctl.signal)).rejects.toThrow('aborted');
   expect(fetch).toHaveBeenCalledTimes(1);

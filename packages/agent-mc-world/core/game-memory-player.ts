@@ -40,10 +40,13 @@ function classifyChannelVisibility(candidate: MemoryCandidate): 'public' | 'priv
   const tags = candidate.tags.map(t => t.toLowerCase());
   const ref = candidate.source.reference?.toLowerCase() ?? '';
   if (tags.includes('channel:private') || tags.includes('visibility:private') || tags.includes('private-chat')
-    || ref.startsWith('whisper:') || ref.startsWith('private:')) {
+    || tags.some(tag => /^(?:channel:)?(?:whisper|dm|msg|private)$/u.test(tag))
+    || /^(?:whisper|private|dm|msg):/u.test(ref)) {
     return 'private';
   }
-  return 'public';
+  // Untagged legacy notes can contain private chat. Require affirmative public provenance.
+  return tags.includes('channel:public') || tags.includes('visibility:public') || ref.startsWith('public:')
+    ? 'public' : 'private';
 }
 
 function classifySourceKind(candidate: MemoryCandidate): FastChatMemorySourceKind {
@@ -94,11 +97,10 @@ export function migrateVerifiedPlayerTags(
       const missingName = !lowerTags.has(nameTag);
       const missingUuid = uuidTag !== null && !lowerTags.has(uuidTag);
       if (!missingName && !missingUuid) return false;
-      if (lowerTags.has(nameTag) || (uuidTag && lowerTags.has(uuidTag))) return true;
-      const legacyMatches = (b.legacyTags ?? []).some(tag => lowerTags.has(tag.toLowerCase()));
-      const exactSpeaker = candidate.source.kind === 'user_report'
-        && candidate.source.speaker?.trim().toLowerCase() === b.account.toLowerCase();
-      return legacyMatches || exactSpeaker;
+      // A reused account name cannot authenticate an older record. Only migrate an
+      // already pinned UUID or a legacy tag explicitly supplied by the operator.
+      if ([...lowerTags].some(tag => tag.startsWith('player-uuid:') && tag !== uuidTag)) return false;
+      return Boolean(uuidTag && lowerTags.has(uuidTag)) || (b.legacyTags ?? []).some(tag => lowerTags.has(tag.toLowerCase()));
     });
     if (!match) continue;
     const full = book.execute({ action: 'get', id: candidate.id }, context).entry as MemoryCandidate & { latestRevision?: number };
@@ -246,7 +248,7 @@ export class PlayerMemoryRecall {
           if (e.archived || (e.expiresAt && Date.parse(e.expiresAt) <= now)) return false;
           if (e.source.kind === 'hypothesis') return false;
           const ids = e.tags.filter(t => t.toLowerCase().startsWith('player-uuid:')).map(t => t.toLowerCase());
-          if (ids.length > 0 && !ids.includes(uuidTag)) return false;
+          if (ids.length !== 1 || ids[0] !== uuidTag) return false;
           const visibility = classifyChannelVisibility(e);
           if (visibility === 'private' && input.channel !== 'private') return false;
           return true;

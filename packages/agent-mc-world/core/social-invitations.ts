@@ -13,6 +13,7 @@ export interface InvitationPendingFollowUp {
   createdAt: number;
   earliestSendAt: number;
   coalescedCount: number;
+  receiptVersion?: number;
 }
 
 export interface InvitationTelemetry {
@@ -77,8 +78,14 @@ export const MEET_VERIFICATION_RADIUS_BLOCKS = 6;
 export const DEFAULT_INVITATION_TTL_MS = 10 * 60_000;
 const MAX_RECORDS = 64;
 
-const ARRIVAL_CLAIM_RE = /(?:我?已经?(?:到了|赶到了)|到你(?:这|边|身边|附近)了|见面了|找到你了|就在你旁边|\bI(?:'m| am) here\b|\barrived\b)/iu;
+const ARRIVAL_CLAIM_RE = /(?:(?:^|[\s，。！!?~～、,]|我|这边|终于|刚刚?|已经)(?:赶?到了|到啦|到咯|到喽|到你那儿?了)(?![吗没？?])|我?已经?(?:到了|赶到了)|到你(?:这|边|身边|附近)了|见面了|找到你了|就在你旁边|\bI(?:'m| am) here\b|\barrived\b)/iu;
 const PROGRESS_CLAIM_RE = /(?:正在(?:过来|过去|赶来|找你)|马上就?到|快到了|这就(?:过来|过去)|已经在路上|\bon my way\b|\bcoming now\b)/iu;
+
+const BLOCK_EXPLANATION = /(?:过不去|来不了|没法过去|走不了|到不了|被.{0,16}挡|受阻|卡住|绕不过|过不来|进不去|没到|路断|blocked|can(?:not|'t) reach)/iu;
+
+export function isMeetingClaim(text: string): boolean {
+  return ARRIVAL_CLAIM_RE.test(text) || PROGRESS_CLAIM_RE.test(text);
+}
 
 function normKey(value: string): string {
   return value.normalize('NFKC').trim().toLowerCase();
@@ -261,6 +268,7 @@ export class SocialInvitationBook {
         .filter(rec => !isTerminal(rec.status) && (normKey(rec.inviter) === needle || (rec.inviterUuid && normKey(rec.inviterUuid) === needle)))
         .sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
     if (!target || isTerminal(target.status)) return null;
+    target.pendingFollowUp = undefined;
     target.taskId = taskId;
     target.status = 'running';
     target.taskReceiptVersion = Math.max(target.taskReceiptVersion, receiptVersion);
@@ -284,6 +292,8 @@ export class SocialInvitationBook {
     const updated: SocialInvitationRecord[] = [];
     for (const rec of Object.values(store.invitations)) {
       if (rec.taskId !== input.taskId || isTerminal(rec.status)) continue;
+      if (input.receiptVersion <= rec.taskReceiptVersion) continue;
+      rec.pendingFollowUp = undefined;
       changed = true;
       rec.taskReceiptVersion = Math.max(rec.taskReceiptVersion, input.receiptVersion);
       rec.telemetry.taskTerminal = {
@@ -401,12 +411,16 @@ export class SocialInvitationBook {
           .filter(r => normKey(r.inviter) === normKey(input.inviter!))
           .sort((a, b) => b.acceptedAt - a.acceptedAt)[0]
         : undefined;
-    if (!rec) return { allowed: true };
+    if (!rec) return input.invitationId ? { allowed: false, reason: 'unknown_invitation' } : { allowed: true };
 
+    if (rec.unknownDeliveryAt !== undefined
+      && rec.telemetry.clientSend?.messagePreview === input.text.slice(0, 80)) {
+      return { allowed: false, reason: 'unknown_previous_delivery', invitationId: rec.invitationId, status: rec.status };
+    }
     const dist = input.playerDistanceBlocks ?? null;
-    const withinMeetRadius = dist !== null && Number.isFinite(dist) && dist <= MEET_VERIFICATION_RADIUS_BLOCKS;
+    const withinMeetRadius = dist !== null && Number.isFinite(dist) && dist >= 0 && dist <= MEET_VERIFICATION_RADIUS_BLOCKS;
 
-    if (ARRIVAL_CLAIM_RE.test(input.text) && rec.status !== 'fulfilled' && !withinMeetRadius) {
+    if (ARRIVAL_CLAIM_RE.test(input.text) && (!withinMeetRadius || rec.status === 'cancelled' || rec.status === 'expired')) {
       return {
         allowed: false,
         reason: 'arrival_claim_unverified',
@@ -434,7 +448,7 @@ export class SocialInvitationBook {
       }
     }
 
-    if (rec.status === 'blocked' && rec.blockedExplainedAt !== undefined && rec.blockedExplainedVersion === rec.taskReceiptVersion) {
+    if (rec.status === 'blocked' && BLOCK_EXPLANATION.test(input.text) && rec.blockedExplainedAt !== undefined && rec.blockedExplainedVersion === rec.taskReceiptVersion) {
       return {
         allowed: false,
         reason: 'duplicate_blocked_explanation',
@@ -461,7 +475,8 @@ export class SocialInvitationBook {
     rec.pendingFollowUp = {
       channel: input.channel,
       ...(input.to ? { to: input.to } : {}),
-      draftText: input.draftText.slice(0, 200),
+      draftText: input.draftText,
+      receiptVersion: rec.taskReceiptVersion,
       reason: input.reason.slice(0, 120),
       createdAt: rec.pendingFollowUp?.createdAt ?? now,
       earliestSendAt: now + Math.max(1_000, input.cooldownRemainingMs),
@@ -489,7 +504,8 @@ export class SocialInvitationBook {
     const due: Array<{ invitation: SocialInvitationRecord; followUp: InvitationPendingFollowUp }> = [];
     for (const rec of Object.values(store.invitations)) {
       if (!rec.pendingFollowUp) continue;
-      if (isTerminal(rec.status) || rec.serverRealm !== currentRealm || rec.unknownDeliveryAt !== undefined) {
+      if (isTerminal(rec.status) || rec.serverRealm !== currentRealm || rec.unknownDeliveryAt !== undefined
+        || rec.pendingFollowUp.receiptVersion !== rec.taskReceiptVersion) {
         rec.pendingFollowUp = undefined;
         changed = true;
         continue;
@@ -522,7 +538,7 @@ export class SocialInvitationBook {
     };
     if (input.status === 'sent' || input.status === 'voice-queued') {
       rec.pendingFollowUp = undefined;
-      if (rec.status === 'blocked') {
+      if (rec.status === 'blocked' && BLOCK_EXPLANATION.test(input.text ?? '')) {
         rec.blockedExplainedAt = now;
         rec.blockedExplainedVersion = rec.taskReceiptVersion;
       }

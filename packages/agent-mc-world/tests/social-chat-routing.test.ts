@@ -350,7 +350,7 @@ describe('social chat routing, bystander guards, multi-speaker isolation & on-de
         expectedRevision: 2,
         summary: '更正：StarFish 建的是北岸白色小屋，不是灯塔',
         content: '更正：StarFish 建的是北岸白色小屋，不是灯塔',
-        tags: ['player:starfish', `player-uuid:${UUID_STARFISH}`, 'verified-correction'],
+        tags: ['player:starfish', `player-uuid:${UUID_STARFISH}`, 'verified-correction', 'channel:public'],
         source: { kind: 'agent_note', reference: 'correction:starfish-1', observedAt: '2026-12-06T00:00:00.000Z', speaker: 'StarFish' },
       }, memCtx);
 
@@ -365,6 +365,14 @@ describe('social chat routing, bystander guards, multi-speaker isolation & on-de
       // Private fast chat may see both (capped at 2).
       const privateRecall = playerMem.recallForFastChat({ name: 'StarFish', uuid: UUID_STARFISH, channel: 'private' }, memCtx);
       expect(privateRecall.length).toBe(2);
+
+      book.execute({
+        action: 'remember', kind: 'relationship', dimension: 'overworld',
+        summary: 'An account name alone is not identity proof', content: 'Unverified history',
+        tags: ['player:starfish'],
+        source: { kind: 'user_report', speaker: 'StarFish', reference: 'whisper:old-owner' },
+      }, memCtx);
+      expect(playerMem.recallForFastChat({ name: 'StarFish', uuid: UUID_LITTLESTARFISH, channel: 'private' }, memCtx)).toEqual([]);
 
       // Without verified UUID, recallForFastChat returns nothing.
       expect(playerMem.recallForFastChat({ name: 'StarFish', channel: 'public' }, memCtx)).toEqual([]);
@@ -384,6 +392,7 @@ describe('social chat routing, bystander guards, multi-speaker isolation & on-de
       try {
         const world = r.world as any;
         world.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+        world.cfg.fakeHost = world.cfg.host;
         // Populate a dummy ledger file to prove ordinary greetings do NOT trigger shared-history recall.
         writeFileSync(join(dir, 'extra.json'), '{}');
         const recallSpy = vi.spyOn(world.playerMemory, 'recallForFastChat');
@@ -422,6 +431,11 @@ describe('social chat routing, bystander guards, multi-speaker isolation & on-de
         await new Promise(res => setTimeout(res, 900));
 
         expect(draftCalls).toHaveLength(1);
+        const verified = world.verifiedChatContact(r.bot, 'PlayerAlpha', UUID_ALPHA);
+        expect(verified.contactRealm).toBe(world.serverRealmKey());
+        expect((draftCalls[0] as any).context.serverRealm).toBe(verified.contactRealm);
+        world.cfg.fakeHost = 'another-vhost.invalid';
+        expect(world.contactRealm()).toBe(world.socialScope().realm);
         expect((draftCalls[0] as any).context).toMatchObject({
           channel: 'public',
           needsSharedHistory: false,
