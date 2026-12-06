@@ -206,8 +206,8 @@ final class GuideCompanions implements Listener {
             return;
         }
         resume(maid);
-        if (separated(maid.getBukkitEntity().getLocation(), actor.getLocation())
-                && plugin.guideCanFollowTravel(maid) && !plugin.recoverGuideTravel(maid, actor)) suggestRecall(actor);
+        if (!separated(maid.getBukkitEntity().getLocation(), actor.getLocation())) return;
+        if (!plugin.guideCanFollowTravel(maid) || !plugin.recoverGuideTravel(maid, actor)) suggestRecall(actor);
     }
 
     private void suggestRecall(Player actor) {
