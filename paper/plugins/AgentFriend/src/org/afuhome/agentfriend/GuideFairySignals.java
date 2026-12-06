@@ -1,0 +1,120 @@
+package org.afuhome.agentfriend;
+
+/** Pure situational guidance signal builder for player Guide Fairy companions. */
+final class GuideFairySignals {
+    record Signal(String key, String priority, String summary) { }
+
+    private static final String[] BEARINGS = {
+            "正东", "东南", "正南", "西南", "正西", "西北", "正北", "东北"
+    };
+
+    private GuideFairySignals() { }
+
+    static String areaName(String world, double x, double z) {
+        if ("world".equals(world) || "minecraft:overworld".equals(world)) {
+            if (distSq(x, z, -1112.0, -600.0) <= 90 * 90) return "千灯新村";
+            if (distSq(x, z, -590.0, -314.0) <= 55 * 55) return "村庄练习塔";
+            if (distSq(x, z, -543.0, -439.0) <= 140 * 140) return "千灯主城";
+            if (distSq(x, z, -1072.0, -1120.0) <= 80 * 80) return "北方黑旗林营";
+            return "主世界野外";
+        }
+        if ("aincrad".equals(world) || "minecraft:aincrad".equals(world)) {
+            if (distSq(x, z, -547.0, 911.0) <= 180 * 180) return "艾恩葛朗特·起始之城";
+            if (distSq(x, z, 856.0, -1144.0) <= 150 * 150) return "艾恩葛朗特第一层前哨";
+            return "艾恩葛朗特";
+        }
+        if ("world_nether".equals(world) || "minecraft:the_nether".equals(world)) return "下界";
+        if ("world_the_end".equals(world) || "minecraft:the_end".equals(world)) return "末地";
+        return world == null || world.isBlank() ? "未知区域" : world;
+    }
+
+    static String worldLabel(String world) {
+        return switch (world == null ? "" : world) {
+            case "world", "minecraft:overworld" -> "千灯主世界";
+            case "aincrad", "minecraft:aincrad" -> "艾恩葛朗特";
+            case "world_nether", "minecraft:the_nether" -> "下界";
+            case "world_the_end", "minecraft:the_end" -> "末地";
+            default -> world == null || world.isBlank() ? "目标世界" : world;
+        };
+    }
+
+    static String directionHint(String playerWorld, double px, double pz,
+                                String targetWorld, double tx, double tz) {
+        if (targetWorld == null || targetWorld.isBlank()) return "";
+        if (!sameWorld(playerWorld, targetWorld)) {
+            return "在「" + worldLabel(targetWorld) + "」，可通过城门或打开指南针传送";
+        }
+        double dx = tx - px;
+        double dz = tz - pz;
+        long dist = Math.round(Math.hypot(dx, dz));
+        if (dist <= 6) return "就在身旁";
+        double deg = Math.toDegrees(Math.atan2(dz, dx));
+        int idx = ((int) Math.floor((deg + 22.5) / 45.0)) & 7;
+        return BEARINGS[idx] + "方向约 " + dist + " 格";
+    }
+
+    static Signal selectSignal(boolean downed, boolean lowHealth, double health, double maxHealth,
+                               boolean hungry, boolean hasFoodInBag, boolean inDungeon,
+                               boolean isNightOutdoors, int armorPieces, boolean hasStarterKit,
+                               String areaName, String chapterTitle, String stageId,
+                               String stageTitle, String stageDescription, String directionHint,
+                               int progressCurrent, int progressTarget) {
+        if (downed) {
+            return new Signal("urgent:downed", "urgent",
+                    "伙伴已倒地，安抚对方保持冷静并等待队友或伙伴救援");
+        }
+        if (lowHealth) {
+            int hp = Math.max(0, (int) Math.round(health));
+            int maxHp = Math.max(1, (int) Math.round(maxHealth));
+            return new Signal("urgent:low_health", "urgent",
+                    "生命值偏低（" + hp + "/" + maxHp + "），提醒"
+                            + (hasFoodInBag ? "吃背包里的食物或" : "") + "施放圣愈术回血");
+        }
+        if (hungry && hasFoodInBag) {
+            return new Signal("urgent:hungry", "urgent",
+                    "饱食度偏低，提醒吃点背包里的食物补充体力");
+        }
+        if (!hasStarterKit && "千灯新村".equals(areaName)) {
+            return new Signal("guide:starter_kit", "guide",
+                    "还在千灯新村且未领新兵装，提醒右键身旁向导灯芽领取新兵启程包");
+        }
+        if (isNightOutdoors && armorPieces < 2 && !inDungeon && "主世界野外".equals(areaName)) {
+            return new Signal("urgent:night_no_armor", "urgent",
+                    "天黑了且野外护甲较少，提醒插火把照明、小心怪物或回主城整备");
+        }
+        if (stageId != null && !stageId.isBlank()) {
+            String key = "stage:" + stageId + (progressTarget > 0 ? ":" + progressCurrent + "/" + progressTarget : "");
+            String progress = progressTarget > 0 ? "（进度 " + progressCurrent + "/" + progressTarget + "）" : "";
+            String dir = directionHint != null && !directionHint.isBlank() ? "，目标" + directionHint : "";
+            String desc = stageDescription == null ? "" : stageDescription;
+            String chapter = chapterTitle == null || chapterTitle.isBlank() ? "主线" : chapterTitle;
+            return new Signal(key, "guide",
+                    "当前「" + chapter + " · " + stageTitle + "」" + progress + dir + "；" + desc);
+        }
+        if (inDungeon) {
+            return new Signal("guide:in_dungeon", "guide",
+                    "正在试炼或副本战斗中，简短鼓劲并提醒留意走位与回复");
+        }
+        return null;
+    }
+
+    private static boolean sameWorld(String a, String b) {
+        if (a == null || b == null) return false;
+        return normalizeWorld(a).equals(normalizeWorld(b));
+    }
+
+    private static String normalizeWorld(String w) {
+        return switch (w) {
+            case "minecraft:overworld" -> "world";
+            case "minecraft:the_nether" -> "world_nether";
+            case "minecraft:the_end" -> "world_the_end";
+            case "minecraft:aincrad" -> "aincrad";
+            default -> w;
+        };
+    }
+
+    private static double distSq(double x1, double z1, double x2, double z2) {
+        double dx = x1 - x2, dz = z1 - z2;
+        return dx * dx + dz * dz;
+    }
+}

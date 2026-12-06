@@ -310,3 +310,73 @@ def test_unreviewed_tasks_are_not_advertised_as_executable():
         finally:
             await client.close()
     asyncio.run(run())
+
+
+def test_native_first_guide_fairy_bypasses_routine_defer_and_speaks_once_per_stage():
+    async def run():
+        owner, maid = uuid4(), uuid4()
+        row = {'ownerId': str(owner), 'maidId': str(maid), 'name': '小灯', 'confirmed': True}
+        role = next(iter(parse_guide_roster(
+            {'protocol': 'qiandengji-maid-body/v1', 'guides': [row]},
+            'synthetic-server', {'model': 'fixture', 'autonomyMode': 'native_first', 'intervalSeconds': 30}).values()))
+        raw = {'nativeGuardDelegated': True, 'canMove': True, 'passenger': False, 'sitting': False,
+               'homeMode': False, 'taskId': 'touhou_little_maid:idle', 'ownerDistance': 3,
+               'schedule': 'ALL', 'activity': 'idle', 'taskEnabled': True,
+               'companion': {'enabled': False, 'state': 'disabled'},
+               'follow': {'active': True, 'temporaryWait': False},
+               'guideCompanion': {'source': 'native_player_guide', 'ownerId': str(owner), 'maidId': str(maid),
+                                  'ready': True, 'following': True, 'guardDelegated': True, 'state': 'following_ready'},
+               'ownerOnboarding': {'guideSignal': {'key': 'stage:first_hunt:0/2', 'priority': 'guide',
+                                                   'summary': '当前主线初战试锋，去村庄练习塔击败2只怪'}}}
+        caps = Capabilities(kind='maid', transport='fixture', actions={'chat': ActionSupport(native='speak')},
+                            perception='poll', lifecycle=LifecycleCaps(spawn='attach', reconnect=True, destroy='detach'),
+                            native_actions=[NativeAction(name='guard')])
+        context = PlanContext(capabilities=caps,
+                              snapshot=BodySnapshot(life_state='alive', position={'x': 0, 'y': 70, 'z': 0},
+                                                    dimension='minecraft:overworld', raw=raw),
+                              agenda={'current': {'goal': '陪主人冒险', 'startsAt': 100, 'endsAt': 9999999999}, 'upcoming': []},
+                              companion_adventure={'state': 'idle', 'activeWithPartner': False, 'lastActivityEndedAt': 0,
+                                                   'choices': [{'name': '练习塔', 'readCommand': '/mycli arena status'}]})
+        seen_facts = []
+        def answer(payload, facts):
+            seen_facts.append(facts)
+            return {'steps': [{'tool': 'body:chat', 'args': {'text': '前面的练习塔白天也能刷怪，我们一起去吧。'}}]}
+        client = model(answer)
+        planner = NpcPlanner(role, client)
+        try:
+            # First turn: native_first + active agenda + companionAdventure still fires guide_stage!
+            first = Intent(id='stage-1', agent=role.id, goal=IDLE_GOAL)
+            steps = await planner(first, context)
+            assert [s.tool for s in steps] == ['body:chat']
+            assert seen_facts[0]['companionOpportunity'] == 'guide_stage'
+            assert seen_facts[0]['guideFairySignal']['key'] == 'stage:first_hunt:0/2'
+            assert 'Guide Fairy' in seen_facts[0]['goal']
+            assert planner.pending_guide_signal_key == 'stage:first_hunt:0/2'
+
+            # Deliver caption receipt -> commits last_guide_signal_key and stays quiet on same signal
+            caption(first, context, request='req-guide-1')
+            planner._settle_companion_check_in(context, 200.0)
+            assert planner.last_guide_signal_key == 'stage:first_hunt:0/2'
+            assert planner.pending_guide_signal_key is None
+
+            planner.next_companion_attempt = 0.0
+            repeat = await planner(Intent(id='same-stage', agent=role.id, goal=IDLE_GOAL), context)
+            assert repeat == []
+            calls_after_first_review = len(seen_facts)
+            repeat_deferred = await planner(Intent(id='same-stage-2', agent=role.id, goal=IDLE_GOAL), context)
+            assert repeat_deferred == [] and len(seen_facts) == calls_after_first_review
+
+            # Advance guideSignal to urgent low health -> bypasses 900s routine defer & speaks again
+            raw['ownerOnboarding']['guideSignal'] = {'key': 'urgent:low_health', 'priority': 'urgent',
+                                                     'summary': '生命值偏低，提醒吃背包食物或施放圣愈术'}
+            planner.last_guide_signal_at = 0.0
+            urgent_intent = Intent(id='urgent-1', agent=role.id, goal=IDLE_GOAL)
+            urgent_steps = await planner(urgent_intent, context)
+            assert [s.tool for s in urgent_steps] == ['body:chat']
+            assert len(seen_facts) == calls_after_first_review + 1
+            assert seen_facts[-1]['companionOpportunity'] == 'guide_urgent'
+            assert seen_facts[-1]['guideFairySignal']['key'] == 'urgent:low_health'
+        finally:
+            await client.close()
+    asyncio.run(run())
+

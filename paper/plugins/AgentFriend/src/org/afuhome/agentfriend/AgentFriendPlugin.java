@@ -716,7 +716,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     AgentEntry agentEntry() { return agentEntry; }
     AgentCommunication communication() { return communication; }
     AgentCoach agentCoach() { return agentCoach; }
-    /** Owner progress used by that player's own guide through the server-only body bridge. */
+    /** Owner progress and live situational scene used by that player's own Guide Fairy companion. */
     public String playerGuideHints(Player player) {
         var state=agentCoach.entryState(player);
         var safe=new com.google.gson.JsonObject();
@@ -725,15 +725,28 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
         var next=state.has("step")?AdventureMenuModel.onboardingNext(state.get("step").getAsString()):null;
         if(next!=null)safe.addProperty("menuAction",next.title());
+        String chapterId="",chapterTitle="",stageId="",stageTitle="",stageDescription="",directionHint="";
+        int progressCurrent=-1,progressTarget=-1;
+        Location pLoc=player.getLocation();
+        World pWorld=pLoc.getWorld();
+        String worldName=pWorld!=null?pWorld.getName():"world";
         var story=worldLife!=null?worldLife.story():null;
         if(story!=null){
             var ch=story.activeChapter(player);
             var stage=story.currentStage(player);
-            if(ch!=null)safe.addProperty("campaignChapterTitle",ch.title());
+            var stState=story.state(player);
+            if(ch!=null){chapterId=ch.id();chapterTitle=ch.title();safe.addProperty("campaignChapterId",chapterId);safe.addProperty("campaignChapterTitle",chapterTitle);}
             if(stage!=null){
-                safe.addProperty("campaignStageId",stage.id());
-                safe.addProperty("campaignStageTitle",stage.title());
-                safe.addProperty("campaignDescription",stage.description());
+                stageId=stage.id();stageTitle=stage.title();stageDescription=stage.description();
+                safe.addProperty("campaignStageId",stageId);
+                safe.addProperty("campaignStageTitle",stageTitle);
+                safe.addProperty("campaignDescription",stageDescription);
+            }
+            if(stState.has("progressCurrent")&&stState.has("progressTarget")){
+                progressCurrent=stState.get("progressCurrent").getAsInt();
+                progressTarget=stState.get("progressTarget").getAsInt();
+                safe.addProperty("campaignProgressCurrent",progressCurrent);
+                safe.addProperty("campaignProgressTarget",progressTarget);
             }
             Location target=story.activeTargetLocation(player);
             if(target!=null&&target.getWorld()!=null){
@@ -742,8 +755,14 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 tgt.addProperty("x",Math.round(target.getX()));
                 tgt.addProperty("y",Math.round(target.getY()));
                 tgt.addProperty("z",Math.round(target.getZ()));
-                if(target.getWorld().equals(player.getWorld()))
-                    tgt.addProperty("distance",Math.round(target.distance(player.getLocation())));
+                if(stage!=null&&stage.target()!=null&&!stage.target().label().isEmpty()){
+                    tgt.addProperty("label",stage.target().label());
+                    safe.addProperty("campaignTargetLabel",stage.target().label());
+                }
+                if(target.getWorld().equals(pWorld))
+                    tgt.addProperty("distance",Math.round(target.distance(pLoc)));
+                directionHint=GuideFairySignals.directionHint(worldName,pLoc.getX(),pLoc.getZ(),target.getWorld().getName(),target.getX(),target.getZ());
+                safe.addProperty("campaignDirection",directionHint);
                 safe.add("campaignTarget",tgt);
             }
         }
@@ -756,8 +775,107 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             if(ns.has("className"))safe.addProperty("profession",ns.get("className").getAsString());
             if(ns.has("level"))safe.addProperty("level",ns.get("level").getAsInt());
         }
-        safe.addProperty("hasStarterKit",player.getPersistentDataContainer().has(new NamespacedKey(this,"qd_starter_kit_v1"),PersistentDataType.BYTE));
+        boolean hasStarterKit=player.getPersistentDataContainer().has(new NamespacedKey(this,"qd_starter_kit_v1"),PersistentDataType.BYTE);
+        safe.addProperty("hasStarterKit",hasStarterKit);
+
+        double maxHp=player.getAttribute(org.bukkit.attribute.Attribute.GENERIC_MAX_HEALTH)!=null
+                ?player.getAttribute(org.bukkit.attribute.Attribute.GENERIC_MAX_HEALTH).getValue():20.0;
+        double hp=player.getHealth();
+        boolean lowHealth=!player.isDead()&&hp>0&&hp<=Math.max(6.0,maxHp*0.4);
+        int food=player.getFoodLevel();
+        boolean hungry=food<=10;
+        boolean inTrial=dungeonParticipant(player),inSite=siteDungeons!=null&&siteDungeons.isParticipant(player),inPvp=pvpParticipant(player),downed=isDowned(player);
+        int armorPieces=0;
+        for(ItemStack piece:player.getInventory().getArmorContents())if(piece!=null&&!piece.getType().isAir())armorPieces++;
+        boolean hasMelee=false,hasFoodInBag=false,hasCompass=false;
+        for(ItemStack item:player.getInventory().getContents()){
+            if(item==null||item.getType().isAir())continue;
+            Material t=item.getType();
+            if(DungeonLoadoutRules.melee(t.name()))hasMelee=true;
+            if(t.isEdible())hasFoodInBag=true;
+            if(t==Material.COMPASS)hasCompass=true;
+        }
+        long dayTime=pWorld!=null?pWorld.getTime()%24000L:0L;
+        String period=dayTime<12000L?"白天":dayTime<13500L?"黄昏":"夜晚";
+        boolean isNight=dayTime>=13500L;
+        var ownerState=new com.google.gson.JsonObject();
+        ownerState.addProperty("health",Math.round(hp));
+        ownerState.addProperty("maxHealth",Math.round(maxHp));
+        ownerState.addProperty("lowHealth",lowHealth);
+        ownerState.addProperty("food",food);
+        ownerState.addProperty("hungry",hungry);
+        ownerState.addProperty("world",worldName);
+        if(pWorld!=null)ownerState.addProperty("biome",pWorld.getBiome(pLoc).getKey().toString());
+        ownerState.addProperty("period",period);
+        ownerState.addProperty("weather",pWorld!=null&&pWorld.hasStorm()?"降水":"晴");
+        ownerState.addProperty("inTrialTower",inTrial);
+        ownerState.addProperty("inSiteDungeon",inSite);
+        ownerState.addProperty("inPvp",inPvp);
+        ownerState.addProperty("downed",downed);
+        ownerState.addProperty("armorPieces",armorPieces);
+        ownerState.addProperty("hasMeleeWeapon",hasMelee);
+        ownerState.addProperty("hasFoodInBag",hasFoodInBag);
+        ownerState.addProperty("hasCompass",hasCompass);
+        if(nativeRpg.selected()){
+            var manaJson=nativeRpg.mana(player);
+            if(manaJson.isJsonObject()&&manaJson.getAsJsonObject().has("current")){
+                ownerState.add("mana",manaJson.getAsJsonObject().get("current"));
+                if(manaJson.getAsJsonObject().has("max"))ownerState.add("maxMana",manaJson.getAsJsonObject().get("max"));
+            }
+        }
+        safe.add("ownerState",ownerState);
+
+        String areaName=GuideFairySignals.areaName(worldName,pLoc.getX(),pLoc.getZ());
+        var scene=new com.google.gson.JsonObject();
+        scene.addProperty("areaName",areaName);
+        if(story!=null){
+            var nearbyGuides=new com.google.gson.JsonArray();
+            var guideMatches=new ArrayList<Map.Entry<Integer,String>>();
+            for(var elem:story.places()){
+                var row=elem.getAsJsonObject();
+                String w=row.has("world")?row.get("world").getAsString():"";
+                if(!w.equals(worldName)&&(pWorld==null||!w.equals(pWorld.getKey().toString())))continue;
+                if(!row.has("x")||!row.has("z"))continue;
+                double d=Math.hypot(row.get("x").getAsDouble()-pLoc.getX(),row.get("z").getAsDouble()-pLoc.getZ());
+                if(d<=20.0){
+                    String n=row.has("name")?row.get("name").getAsString():"向导";
+                    guideMatches.add(Map.entry((int)Math.round(d),n+"("+Math.round(d)+"格)"));
+                }
+            }
+            guideMatches.sort(Map.Entry.comparingByKey());
+            for(int i=0;i<Math.min(4,guideMatches.size());i++)nearbyGuides.add(guideMatches.get(i).getValue());
+            scene.add("nearbyGuides",nearbyGuides);
+        }
+        int hostiles=0;double nearestDist=Double.MAX_VALUE;String nearestHostile="";
+        for(Entity e:player.getNearbyEntities(14,6,14)){
+            if(!(e instanceof org.bukkit.entity.Enemy||e instanceof org.bukkit.entity.Monster)||!e.isValid()||e.isDead()||e.hasMetadata("NPC"))continue;
+            hostiles++;
+            double d=e.getLocation().distance(pLoc);
+            if(d<nearestDist){nearestDist=d;nearestHostile=friendlyHostileLabel(e.getType())+"("+Math.round(d)+"格)";}
+        }
+        scene.addProperty("nearbyHostilesCount",hostiles);
+        if(!nearestHostile.isEmpty())scene.addProperty("nearestHostile",nearestHostile);
+        safe.add("scene",scene);
+
+        var signal=GuideFairySignals.selectSignal(downed,lowHealth,hp,maxHp,hungry,hasFoodInBag,
+                inTrial||inSite,isNight,armorPieces,hasStarterKit,areaName,chapterTitle,
+                stageId,stageTitle,stageDescription,directionHint,progressCurrent,progressTarget);
+        if(signal!=null){
+            var sigObj=new com.google.gson.JsonObject();
+            sigObj.addProperty("key",signal.key());
+            sigObj.addProperty("priority",signal.priority());
+            sigObj.addProperty("summary",signal.summary());
+            safe.add("guideSignal",sigObj);
+        }
         return safe.toString();
+    }
+    private static String friendlyHostileLabel(org.bukkit.entity.EntityType type){
+        return switch(type){
+            case ZOMBIE,ZOMBIE_VILLAGER->"僵尸";case HUSK->"尸壳";case DROWNED->"溺尸";
+            case SKELETON->"骷髅";case STRAY->"流浪者";case SPIDER->"蜘蛛";case CAVE_SPIDER->"洞穴蜘蛛";
+            case CREEPER->"苦力怕";case WITCH->"女巫";case PILLAGER->"掠夺者";case VINDICATOR->"卫道士";
+            case ENDERMAN->"末影人";case BLAZE->"烈焰人";default->type.name().toLowerCase(Locale.ROOT);
+        };
     }
     void openAdventurePage(Player p, AdventureMenuModel.Page page, String detail) {
         if (playerAdventureMenus != null) playerAdventureMenus.open(p, page, detail);
@@ -813,8 +931,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 18, 0.7, 0.5, 0.7, 0.03);
                 p.getWorld().spawnParticle(Particle.HEART, p.getLocation().add(0, 1.8, 0), 6, 0.4, 0.3, 0.4, 0.01);
                 if (announce) {
-                    p.sendTitle("§6✦ 专属女仆伙伴降临", "§e" + maidName + " 已来到你身边", 10, 65, 15);
-                    p.sendMessage("§6[千灯纪 · 伙伴] §e「" + maidName + "」§f响应召唤来到你身边！靠近喊她的名字即可对话，她会陪你一起冒险。");
+                    p.sendTitle("§6✦ 专属引导妖精降临", "§e" + maidName + " 已来到你身边", 10, 65, 15);
+                    p.sendMessage("§6[千灯纪 · 伙伴] §e「" + maidName + "」§f作为你的专属引导妖精来到身边！看着她开麦或打字叫「伙伴」即可直接对话，她会根据你的状态与现场随时用语音和文字为你引路。");
                 }
                 if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
             }

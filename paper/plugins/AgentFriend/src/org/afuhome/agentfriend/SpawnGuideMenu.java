@@ -89,8 +89,8 @@ final class SpawnGuideMenu implements Listener {
                 inv.setItem(10, item(Material.IRON_SWORD, "§a领取千灯新兵启程包",
                         "立即获得石剑、盾牌、面包与火把", "同时自动登记成为冒险者"));
                 actions.put(10, "starter_kit");
-                inv.setItem(12, item(Material.EMERALD, "§d我的车万女仆 AI 伙伴",
-                        "查看、召唤或培养你的专属女仆伙伴", "靠近喊她的名字即可对话"));
+                inv.setItem(12, item(Material.EMERALD, "§d我的车万女仆 · 引导妖精",
+                        "她也是你的随行引导妖精，随时用语音或文字指引主线", "靠近喊她的名字即可对话，也可在罗盘为她选职学法术"));
                 actions.put(12, "companion");
                 inv.setItem(14, item(Material.COMPASS, "§e查看主线进度与光粒指路",
                         "开启脚下光粒指引当前主线目标", "或打开主线冒险面板"));

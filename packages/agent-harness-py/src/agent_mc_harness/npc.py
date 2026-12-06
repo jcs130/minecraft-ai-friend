@@ -48,6 +48,8 @@ VILLAGER_REPLY_TTL_MS = 25_000
 VILLAGER_CONTEXT_SECONDS = 180
 UUID_STRING = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 COMPANION_CHECK_IN_SECONDS = 180
+GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS = 35
+GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS = 45
 NATIVE_ROUTINE_REVIEW_SECONDS = 900
 NATIVE_DANGER_REVIEW_SECONDS = 15
 NATIVE_SCHEDULES = ("DAY", "NIGHT", "ALL")
@@ -185,6 +187,29 @@ def current_native_state(context: PlanContext) -> dict[str, Any]:
         return {}
     age = time.time() - snapshot.sampled_at.timestamp()
     return snapshot.raw if -1 <= age <= 5 else {}
+
+
+def is_player_guide(role: NpcRole, native: dict[str, Any]) -> bool:
+    guide = native.get("guideCompanion")
+    return (role.body_kind == "maid" and isinstance(guide, dict)
+            and guide.get("source") == "native_player_guide"
+            and guide.get("ownerId") == str(role.native_owner_id)
+            and guide.get("maidId") == str(role.body_id))
+
+
+def extract_guide_signal(native: dict[str, Any]) -> tuple[str, str, str] | None:
+    onboarding = native.get("ownerOnboarding")
+    if not isinstance(onboarding, dict):
+        return None
+    signal = onboarding.get("guideSignal")
+    if not isinstance(signal, dict):
+        return None
+    key, priority, summary = signal.get("key"), signal.get("priority"), signal.get("summary")
+    if (not isinstance(key, str) or not key.strip()
+            or priority not in {"urgent", "guide"}
+            or not isinstance(summary, str) or not summary.strip()):
+        return None
+    return key.strip(), priority, summary.strip()
 
 
 def owner_bond(role: NpcRole, context: PlanContext) -> dict[str, Any] | None:
@@ -608,6 +633,9 @@ class NpcPlanner:
         self.companion_anchor: tuple[str, tuple[float, float, float]] | None = None
         self.last_adventure_ending = 0
         self.pending_companion_check_in: tuple[Intent, tuple[str, tuple[float, float, float]], int, str] | None = None
+        self.last_guide_signal_key: str | None = None
+        self.last_guide_signal_at: float = 0.0
+        self.pending_guide_signal_key: str | None = None
         self.attempted_companion_speech: list[str] = []
         self.reported_companion_results: list[tuple[str, str]] = []
         self.pending_companion_result: tuple[str, str] | None = None
@@ -667,6 +695,7 @@ class NpcPlanner:
             if intent.state in {"completed", "failed", "cancelled"}:
                 self.pending_companion_check_in = None  # No body dispatch; the opportunity was not consumed.
                 self.pending_companion_result = None
+                self.pending_guide_signal_key = None
             return
         delivered = any(row.get("requestId") in requests and row.get("status") == "completed"
                         and requests[row["requestId"]].get("verb") == "chat"
@@ -681,8 +710,12 @@ class NpcPlanner:
             self.attempted_companion_speech = [line for line in self.attempted_companion_speech if line != text]
             if self.pending_companion_result is not None:
                 self.reported_companion_results = [*self.reported_companion_results, self.pending_companion_result][-16:]
+            if self.pending_guide_signal_key is not None:
+                self.last_guide_signal_key = self.pending_guide_signal_key
+                self.last_guide_signal_at = now
             self.pending_companion_check_in = None
             self.pending_companion_result = None
+            self.pending_guide_signal_key = None
         else:
             if text not in self.attempted_companion_speech:
                 self.attempted_companion_speech = [*self.attempted_companion_speech, text][-8:]
@@ -695,6 +728,7 @@ class NpcPlanner:
                 # Missing/mismatched evidence remains pending until the original receipt is queried.
                 self.pending_companion_check_in = None
                 self.pending_companion_result = None
+                self.pending_guide_signal_key = None
 
     async def decision(self, kind, payload, timeout, *, desktop_only=False):
         started = time.monotonic()
@@ -871,6 +905,23 @@ class NpcPlanner:
                 self.next_anchor_leave = now + JOURNEY_ANCHOR_RETRY_SECONDS
                 self.last_route = {"layer": "native-policy", "reason": "leave_expired_journey_anchor"}
                 return leave
+        guide_signal = extract_guide_signal(native) if is_player_guide(role, native) else None
+        guide_signal_fresh = False
+        if (guide_signal is not None and not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue
+                and available_for_routine and companion_check_in(role, context) is not None
+                and self.pending_companion_check_in is None and not context.nearby_speech_on_cooldown
+                and now >= self.next_companion_attempt):
+            sig_key, sig_prio, _ = guide_signal
+            if sig_prio == "urgent":
+                guide_signal_fresh = (
+                    sig_key != self.last_guide_signal_key
+                    or now >= self.last_guide_signal_at + GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS
+                )
+            else:
+                guide_signal_fresh = (
+                    sig_key != self.last_guide_signal_key
+                    and now >= self.last_guide_signal_at + GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS
+                )
         result_note = (recent_companion_result(context, self.reported_companion_results)
                        if companion_check_in(role, context) is not None else None)
         if not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
@@ -878,7 +929,7 @@ class NpcPlanner:
                 self.next_catch = now + 300.0
                 self.last_route = {"layer": "native-policy", "reason": "prepared_native_fishing"}
                 return [catch]
-        if quiet_routine and result_note is None and self._defer_native_review(native, now, current_agenda):
+        if quiet_routine and result_note is None and not guide_signal_fresh and self._defer_native_review(native, now, current_agenda):
             return self._native_routine_route(native, "native_routine_continuing")
         if not waiting_for_respawn and native_first and intent.goal == DANGER_GOAL and not context.dialogue:
             snapshot = context.snapshot
@@ -896,14 +947,24 @@ class NpcPlanner:
                 fresh_ending = self.last_adventure_ending < ending and 0 <= time.time() * 1000 - ending <= 15 * 60_000
                 anchor = self.companion_anchor
                 moved = anchor is None or anchor[0] != position[0] or math.dist(anchor[1], position[1]) >= COMPANION_TRAVEL_BLOCKS
-                if ((not current_agenda or result_note is not None) and self.pending_companion_check_in is None
-                        and not context.nearby_speech_on_cooldown
-                        and now >= max(self.next_companion_check_in, self.next_companion_attempt)
-                        and (moved or fresh_ending or result_note is not None)):
-                    check_in = ("action_result" if result_note is not None else "activity_ended" if fresh_ending
-                                else "near_partner" if anchor is None else "settled_after_travel")
+                regular_ready = ((not current_agenda or result_note is not None)
+                                 and now >= max(self.next_companion_check_in, self.next_companion_attempt)
+                                 and (moved or fresh_ending or result_note is not None))
+                if (self.pending_companion_check_in is None and not context.nearby_speech_on_cooldown
+                        and (regular_ready or guide_signal_fresh)):
+                    if result_note is not None:
+                        check_in = "action_result"
+                    elif guide_signal_fresh and guide_signal is not None:
+                        check_in = "guide_urgent" if guide_signal[1] == "urgent" else "guide_stage"
+                    elif fresh_ending:
+                        check_in = "activity_ended"
+                    elif anchor is None:
+                        check_in = "near_partner"
+                    else:
+                        check_in = "settled_after_travel"
                     # Reserve only this inference attempt. Actual caption receipt commits the anchor and cooldown.
-                    self.next_companion_attempt = now + min(role.interval_seconds, COMPANION_CHECK_IN_SECONDS)
+                    cooldown_window = GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS if check_in in {"guide_urgent", "guide_stage"} else COMPANION_CHECK_IN_SECONDS
+                    self.next_companion_attempt = now + min(role.interval_seconds, cooldown_window)
                 elif context.companion_adventure is not None and not review_company:
                     if context.agenda is None or now < self.next_guard_review:
                         self.last_route = {"layer": "native-policy", "reason": "guard_continuing",
@@ -1037,6 +1098,20 @@ class NpcPlanner:
                 facts["goal"] = ("Give one short, useful Chinese explanation of companionActionResult, from its original observed "
                                  "phase and outcome only. A mode or movement leg is not mission completion. A failed action did not "
                                  "succeed. Do not retry it, invent effects, expose request IDs, cancel the agenda or propose another outing.")
+            elif check_in in {"guide_urgent", "guide_stage"} and guide_signal is not None:
+                facts["guideFairySignal"] = {"key": guide_signal[0], "priority": guide_signal[1], "summary": guide_signal[2]}
+                facts["goal"] = ("You are acting as your companion's Guide Fairy. Give ONE warm, concise Chinese spoken tip "
+                                 "(15-38 Chinese characters) grounded in guideFairySignal and nativeContext.ownerOnboarding "
+                                 "(vitals, scene areaName/nearbyGuides/nearestHostile, and campaign progress/direction). "
+                                 "Use intuitive in-game actions only (never /mycli commands or internal field names). "
+                                 "If recentCompanionSpeech already covered the exact same hint, return empty steps.")
+        if addressed and is_player_guide(role, native) and isinstance(native.get("ownerOnboarding"), dict):
+            facts["guideFairyHint"] = (
+                "Answer as your partner's Guide Fairy using nativeContext.ownerOnboarding "
+                "(ownerState vitals/equipment, scene areaName/nearbyGuides/nearestHostile, and campaign progress/direction). "
+                "Speak warm, concise Chinese (15-38 Chinese characters) suitable for 3D voice TTS and chat bubble; "
+                "never mention /mycli commands or JSON field names."
+            )
         companion_style = (role.default_native_guard and isinstance(native_context, dict)
                            and (isinstance(native_context.get("conversation"), dict)
                                 or isinstance(native_context.get("guideCompanion"), dict)))
@@ -1044,7 +1119,7 @@ class NpcPlanner:
             facts["recentCompanionSpeech"] = context.recent_companion_speech
         if context.companion_adventure is not None:
             facts["companionAdventure"] = context.companion_adventure
-            if check_in and check_in != "action_result":
+            if check_in and check_in not in {"action_result", "guide_urgent", "guide_stage"}:
                 # The unsolicited turn needs the current activity and safe choices, not the whole directory.
                 facts["companionAdventure"] = {key: value for key, value in context.companion_adventure.items() if key != "dungeons"}
                 facts["goal"] = ("Share one fresh, scene-appropriate idea with your nearby partner. "
@@ -1305,13 +1380,16 @@ class NpcPlanner:
             previous = [*context.recent_companion_speech, *self.attempted_companion_speech]
             steps = [step for step in steps if step.tool == "body:chat"
                      and not repeats_companion_speech(step.args["text"], previous)][:1]
-            if check_in != "action_result" and context.companion_adventure and not context.companion_adventure["activeWithPartner"]:
+            if check_in not in {"action_result", "guide_urgent", "guide_stage"} and context.companion_adventure and not context.companion_adventure["activeWithPartner"]:
                 names = {choice["name"] for choice in context.companion_adventure["choices"]}
                 steps = [step for step in steps if any(mentions_activity(name, step.args["text"]) for name in names)]
             if steps:
                 self.pending_companion_check_in = (intent, position, ending, steps[0].args["text"])
                 self.pending_companion_result = ((result_note["requestId"], result_note["status"])
                                                  if check_in == "action_result" else None)
+                self.pending_guide_signal_key = (guide_signal[0]
+                                                 if check_in in {"guide_urgent", "guide_stage"} and guide_signal is not None
+                                                 else None)
         elif quiet_turn:
             nearby_greeting = (near_maid_listener or near_villager_listener) and not near_partner
             inactive = set() if near_partner or nearby_greeting else {"body:chat"}
@@ -1830,7 +1908,15 @@ class NpcHost:
         context.life_view = self.life_loop.view(self.role, life_state, life_view)
         context.life_state = life_state.model_dump() if life_state else None
         if self.role.body_kind in {"maid", "villager"} and intent.goal == IDLE_GOAL and not dialogue:
-            context.nearby_speech_on_cooldown = self.journal.contacted_recently(body_id, "speech", COMPANION_CHECK_IN_SECONDS)
+            speech_cooldown = COMPANION_CHECK_IN_SECONDS
+            native_for_cd = current_native_state(context)
+            if (is_player_guide(self.role, native_for_cd)
+                    and (sig := extract_guide_signal(native_for_cd)) is not None
+                    and isinstance(self.planner, NpcPlanner)
+                    and sig[0] != self.planner.last_guide_signal_key):
+                speech_cooldown = (GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS
+                                   if sig[1] == "urgent" else GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS)
+            context.nearby_speech_on_cooldown = self.journal.contacted_recently(body_id, "speech", speech_cooldown)
         inbox_at_start = set(self.pending_dialogue)
         if self.role.agenda_enabled and context.snapshot and context.snapshot.life_state == "alive":
             context.agenda = self.journal.agenda(str(self.role.character_id), time.time())
