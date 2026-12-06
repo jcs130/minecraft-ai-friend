@@ -831,12 +831,17 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
     }
     boolean claimStarterKit(Player p) {
+        return claimStarterKit(p, false);
+    }
+    boolean claimStarterKit(Player p, boolean silentIfClaimed) {
         if (p == null || !p.isOnline() || isObserver(p)) return false;
         NamespacedKey kitKey = new NamespacedKey(this, "qd_starter_kit_v1");
         if (guild != null) guild.ensureJoined(p);
         if (worldLife != null) worldLife.ensureGuideStarted(p);
         if (p.getPersistentDataContainer().has(kitKey, PersistentDataType.BYTE)) {
-            p.sendMessage("§e[新兵启程包] §f你已经领过启程装备啦；主线需要补给可去广场西北旅人互助仓或主城。");
+            if (!silentIfClaimed) {
+                p.sendMessage("§e[新兵启程包] §f你已经领过启程装备啦；主线需要补给可去广场西北旅人互助仓或主城。");
+            }
             if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
             return false;
         }
@@ -1115,6 +1120,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     }
     public void nativeKillConfirmed(Player p) {
         if(nativeRpg.selected()&&skillAssessments!=null)skillAssessments.proof(p,"native_kill","vortex_hostile_kill");
+        if(worldLife!=null&&worldLife.story()!=null)worldLife.story().recordNativeHostileKill(p);
     }
     void nativeSiteCompleted(Player p,String site,String run) {
         if(!nativeRpg.selected())return;
@@ -1926,6 +1932,13 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             case "commission", "commissions", "玩家委托" -> playerContracts.command(player,args);
             case "life", "生活" -> lifeGuild.command(player, args);
             case "world", "世界生活" -> worldLife.command(player, args);
+            case "story", "主线", "剧情" -> {
+                String[] forwarded = new String[args.length + 1];
+                forwarded[0] = "world";
+                forwarded[1] = "story";
+                System.arraycopy(args, 1, forwarded, 2, args.length - 1);
+                worldLife.command(player, forwarded);
+            }
             case "trade", "交易", "商旅" -> tradeDirectory.command(player, args);
             case "village", "村庄" -> villageWatch.command(player, args);
             case "goddess", "女神" -> goddess(player, args);

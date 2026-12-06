@@ -65,6 +65,16 @@ public final class RpgStoryRulesTest {
         var tgt=new RpgStoryRules.Target("world",-543.5,67,-439.5,"主城");
         var staged=new RpgStoryRules.Stage("t1","标题",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67:-439:45","说明","/mycli goto village",tgt);
         check(staged.target().label().equals("主城"),"optional target preserved");
+        var act1DaytimeOrder=new RpgStoryRules.Chapter("act1_first_flame","第一幕","简介",List.of(),List.of(
+                partner,stage("meet_dengya",RpgStoryRules.Kind.TALK,"dengya"),
+                stage("first_spell",RpgStoryRules.Kind.CAST,""),
+                visit,hunt));
+        var beforeCast=new RpgStoryRules.Facts(true,true,false,false,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of(),0,0,Set.of());
+        check(RpgStoryRules.evaluate(act1DaytimeOrder,beforeCast).currentId().equals("first_spell"),"act1 guides to first_spell after talking to dengya");
+        var afterVisit=new RpgStoryRules.Facts(true,true,true,true,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of("arrive_village"),1,0,Set.of());
+        check(RpgStoryRules.evaluate(act1DaytimeOrder,afterVisit).currentId().equals("first_hunt"),"act1 stays at first_hunt at 1/2 kills after village visit");
+        var act1Done=new RpgStoryRules.Facts(true,true,true,true,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of("arrive_village"),2,0,Set.of());
+        check(RpgStoryRules.evaluate(act1DaytimeOrder,act1Done).ready(),"act1 completes immediately on 2nd hostile kill");
         rejected(()->stage("bad_area",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67"));
         System.out.println("RpgStoryRulesTest: "+checks+" checks passed");
     }

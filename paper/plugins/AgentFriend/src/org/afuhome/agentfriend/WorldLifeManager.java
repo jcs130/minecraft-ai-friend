@@ -433,6 +433,7 @@ final class WorldLifeManager implements Listener {
         if (lesson.equals("commission")) lesson = "life";
         if (!LESSONS.contains(lesson) || p.getGameMode() == GameMode.SPECTATOR) return;
         String base = "players." + p.getUniqueId();
+        if (!ledger.getBoolean(base + ".started") && story != null && story.activeChapter(p) != null) ensureGuideStarted(p);
         if (!ledger.getBoolean(base + ".started") || ledger.getBoolean(base + ".proof." + lesson)) return;
         ledger.set(base + ".proof." + lesson, true);
         ledger.set(base + ".verified-at." + lesson, System.currentTimeMillis());

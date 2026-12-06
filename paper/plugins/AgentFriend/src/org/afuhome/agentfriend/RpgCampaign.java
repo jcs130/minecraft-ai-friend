@@ -9,8 +9,9 @@ import java.util.function.Consumer;
 import org.bukkit.*;
 import org.bukkit.boss.*;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.entity.Player;
+import org.bukkit.entity.*;
 import org.bukkit.event.*;
+import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.server.PluginDisableEvent;
@@ -21,12 +22,16 @@ import org.bukkit.inventory.*;
 final class RpgCampaign implements Listener {
     private record Menu(UUID owner,Inventory inventory,String npc,Map<Integer,String> actions) { }
     private record Frozen(String text,RpgStoryRules.Chapter chapter) { }
+    private record RecentHit(UUID playerId,long atMs) { }
     private final AgentFriendPlugin plugin;
     private final File contentFile,ledgerFile;
     private final YamlConfiguration ledger=new YamlConfiguration();
     private final Map<UUID,Frozen> frozen=new HashMap<>();
     private final Map<UUID,Menu> menus=new HashMap<>();
     private final Map<UUID,BossBar> bars=new HashMap<>();
+    private final Map<UUID,RecentHit> recentHostileHits=new HashMap<>();
+    private final Set<UUID> creditedHostileKills=new LinkedHashSet<>();
+    private final Map<UUID,Integer> lastKillCreditTick=new HashMap<>();
     private final RpgStoryNpcs npcs;
     private RpgStoryContent content;
     private String ledgerHash;
@@ -99,10 +104,21 @@ final class RpgCampaign implements Listener {
     boolean isCompleted(Player p,String id){return completed(p,id);}
     RpgStoryRules.Chapter activeChapter(Player p){return active(p);}
     RpgStoryRules.Progress currentProgress(Player p){var c=active(p);return c==null?null:RpgStoryRules.evaluate(c,facts(p,c));}
+    private RpgStoryRules.Stage presentedStage(RpgStoryRules.Chapter chapter,RpgStoryRules.Stage stage){
+        var liveChapter=content.chapter(chapter.id());
+        if(liveChapter==null)return stage;
+        for(var candidate:liveChapter.stages()){
+            if(candidate.id().equals(stage.id())&&candidate.kind()==stage.kind()){
+                return new RpgStoryRules.Stage(stage.id(),candidate.title(),stage.kind(),stage.reference(),
+                        candidate.description(),candidate.nextCommand(),candidate.target()!=null?candidate.target():stage.target());
+            }
+        }
+        return stage;
+    }
     RpgStoryRules.Stage currentStage(Player p){
         var c=active(p);if(c==null)return null;
         var prog=RpgStoryRules.evaluate(c,facts(p,c));
-        return prog.ready()?null:c.stages().get(prog.completed());
+        return prog.ready()?null:presentedStage(c,c.stages().get(prog.completed()));
     }
     String activeChapterShortTitle(Player p){var c=active(p);return c==null?"":c.title();}
     String activeGoalSummary(Player p){
@@ -178,14 +194,50 @@ final class RpgCampaign implements Listener {
         JsonArray completed=new JsonArray();for(var c:content.chapters)if(completed(p,c.id()))completed.add(c.id());out.add("completedChapters",completed);out.addProperty("completedChapterCount",completed.size());
         var chapter=active(p);if(chapter==null){var next=next(p);out.addProperty("status",next==null?"completed":"not_started");out.addProperty("nextCommand",next==null?"/mycli world story list side":"/mycli world story start "+next.id());out.addProperty("advice",next==null?"旅途仍在继续，可以看看居民支线、自由探索和公会委托。":"下一章："+next.title()+"。查看详情不会报名；用start自愿开始。");return out;}
         var progress=RpgStoryRules.evaluate(chapter,facts(p,chapter));out.addProperty("chapter",chapter.id());out.addProperty("chapterTitle",chapter.title());out.addProperty("acceptedRevision",ledger.getInt(base(p)+".active.revision"));out.addProperty("acceptedAt",ledger.getLong(base(p)+".active.started-at"));out.addProperty("verifiedSteps",ledger.getInt(base(p)+".active.cursor"));out.addProperty("eligibleSteps",progress.completed());out.addProperty("totalSteps",progress.total());out.addProperty("status",progress.ready()?"verification_pending":"active");
-        if(!progress.ready()){var stage=chapter.stages().get(progress.completed());out.addProperty("stage",stage.id());out.addProperty("stageTitle",stage.title());out.addProperty("advice",stage.description());out.addProperty("nextCommand",stage.nextCommand());var missing=new JsonArray();missing.add(stage.title());out.add("missingConditions",missing);
+        if(!progress.ready()){
+            var stage=chapter.stages().get(progress.completed());
+            var view=presentedStage(chapter,stage);
+            out.addProperty("stage",view.id());out.addProperty("stageTitle",view.title());
+            String advice=view.description();
+            int cur=-1,req=-1;
+            if(stage.kind()==RpgStoryRules.Kind.KILL_HOSTILE){
+                req=Integer.parseInt(stage.reference());
+                cur=Math.min(req,ledger.getInt(base(p)+".stats.hostile-kills",0));
+                advice+="（当前进度："+cur+"/"+req+"）";
+            }else if(stage.kind()==RpgStoryRules.Kind.TRIAL_FLOOR){
+                req=Integer.parseInt(stage.reference());
+                cur=Math.min(req,highestTrialFloor(p));
+            }else if(stage.kind()==RpgStoryRules.Kind.COMBAT_LEVEL){
+                req=Integer.parseInt(stage.reference());
+                var c=plugin.combatRpg();
+                cur=Math.min(req,c==null?1:c.level(p));
+            }
+            if(cur>=0){out.addProperty("progressCurrent",cur);out.addProperty("progressTarget",req);}
+            out.addProperty("advice",advice);out.addProperty("nextCommand",view.nextCommand());
+            var missing=new JsonArray();missing.add(view.title());out.add("missingConditions",missing);
             if(Set.of(RpgStoryRules.Kind.TALK,RpgStoryRules.Kind.TALK_OR_GRADUATE).contains(stage.kind())){
                 var target=npcs.view(stage.reference());
                 if(target!=null){
                     out.add("target",target);
                     if(npcs.retired())out.addProperty("advice","到「"+target.get("name").getAsString()+"」的剧情地点8格内，再用旅途手记打开留言。");
                 }
-            }}
+            }else if(view.target()!=null){
+                var t=new JsonObject();
+                t.addProperty("name",view.target().label().isEmpty()?view.title():view.target().label());
+                t.addProperty("world",view.target().world());
+                t.addProperty("x",view.target().x());t.addProperty("y",view.target().y());t.addProperty("z",view.target().z());
+                t.addProperty("kind",stage.kind().name().toLowerCase(Locale.ROOT));
+                if(stage.kind()==RpgStoryRules.Kind.VISIT_AREA)t.addProperty("radius",RpgStoryRules.parseArea(stage.reference()).radius());
+                out.add("target",t);
+            }else if(stage.kind()==RpgStoryRules.Kind.VISIT_AREA){
+                var area=RpgStoryRules.parseArea(stage.reference());
+                var t=new JsonObject();
+                t.addProperty("name",view.title());t.addProperty("world",area.world());
+                t.addProperty("x",area.x());t.addProperty("y",area.y());t.addProperty("z",area.z());
+                t.addProperty("radius",area.radius());t.addProperty("kind","visit_area");
+                out.add("target",t);
+            }
+        }
         else{out.addProperty("advice","真实条件已齐，正在保存章节回执；保存失败不会宣布完成。");out.addProperty("nextCommand","/mycli world story status");}
         // Point to the current commission; never replace it with a suggested side quest.
         String task=plugin.getConfig().getString("guild-players."+p.getUniqueId()+".active.id","");if(!task.isEmpty()){out.addProperty("activeCommission",task);out.addProperty("commissionCommand",plugin.nativeRpgSelected()?"/mycli guild status":"/mycli tasks status");}return out;
@@ -211,11 +263,15 @@ final class RpgCampaign implements Listener {
     private void emit(Player p,String type,JsonObject out,boolean readOnly,boolean json){out.addProperty("schemaVersion",1);out.addProperty("type",type);out.addProperty("scope","self");out.addProperty("playerUuid",p.getUniqueId().toString());out.addProperty("readOnly",readOnly);plugin.communication().stamp(p,out);
         if(!json){p.sendMessage("§6【千灯纪 · "+content.title+"】"+string(out,"chapterTitle",string(out,"title","旅途手记")));if(out.has("advice"))p.sendMessage("§f"+out.get("advice").getAsString());
             JsonObject target=out.has("target")&&out.get("target").isJsonObject()?out.getAsJsonObject("target"):out;
-            if(target.has("world")&&target.has("x")&&target.has("y")&&target.has("z"))p.sendMessage("§7"+string(target,"name","目标")+"："+target.get("world").getAsString()+" ("+target.get("x").getAsInt()+", "+target.get("y").getAsInt()+", "+target.get("z").getAsInt()+")，"+(flag(target,"loaded")?"走到8格内交谈。":"登记位置，走近后重查；不要挖掘寻找。"));
+            if(target.has("world")&&target.has("x")&&target.has("y")&&target.has("z")){
+                String coord=target.get("world").getAsString()+" ("+target.get("x").getAsInt()+", "+target.get("y").getAsInt()+", "+target.get("z").getAsInt()+")";
+                if(target.has("talkRange"))p.sendMessage("§7"+string(target,"name","目标")+"："+coord+"，"+(flag(target,"loaded")?"走到8格内交谈。":"登记位置，走近后重查；不要挖掘寻找。"));
+                else p.sendMessage("§7"+string(target,"name","目标")+"："+coord);
+            }
             if(out.has("nextCommand"))p.sendMessage("§e下一步 "+out.get("nextCommand").getAsString());}else p.sendMessage("MC_STORY "+out);}
     private void start(Player p,String id,boolean json){writeAllowed(p);var current=active(p);if(current!=null){if(!id.isEmpty()&&!current.id().equals(id))throw new IllegalStateException("当前章节仍在进行，先继续或取消剧情追踪；不会放弃你的公会委托。");emit(p,"start",state(p),false,json);return;}
         var chosen=id.isEmpty()?next(p):content.chapter(id);if(chosen==null)throw new IllegalArgumentException("暂无该章节，先 story list 查目录。");if(completed(p,chosen.id())){emit(p,"start",state(p),false,json);return;}if(chosen.requires().stream().anyMatch(prior->!completed(p,prior)))throw new IllegalStateException("先完成前置章节："+String.join("、",chosen.requires()));
-        long now=System.currentTimeMillis();if(!commit(y->{String b=base(p)+".active.";y.set(b+"definition",RpgStoryContent.freeze(chosen));y.set(b+"revision",content.revision);y.set(b+"started-at",now);y.set(b+"cursor",0);y.set(base(p)+".tracking",true);y.set(base(p)+".opted-out",false);} ))throw new IllegalStateException("章节报名未保存；原任务保持，请查询后再决定。");refresh(p,false);emit(p,"start",state(p),false,json);}
+        long now=System.currentTimeMillis();if(!commit(y->{String b=base(p)+".active.";y.set(b+"definition",RpgStoryContent.freeze(chosen));y.set(b+"revision",content.revision);y.set(b+"started-at",now);y.set(b+"cursor",0);y.set(base(p)+".tracking",true);y.set(base(p)+".opted-out",false);} ))throw new IllegalStateException("章节报名未保存；原任务保持，请查询后再决定。");if(plugin.worldLife()!=null)plugin.worldLife().ensureGuideStarted(p);refresh(p,false);updateBar(p);emit(p,"start",state(p),false,json);}
     private void choose(Player p,String route,boolean json){writeAllowed(p);if(!RpgStoryRules.ROUTES.contains(route))throw new IllegalArgumentException("路线为combat/crafting/exploration/supply/engineering/life；这是旅途偏好，不代选职业或接单。");if(!commit(y->y.set(base(p)+".route",route)))throw new IllegalStateException("路线偏好未保存");refresh(p,false);var out=state(p);out.addProperty("nextCommand","/mycli tasks list "+route);out.addProperty("advice","已记下你的旅途偏好。当前委托继续保留；先看实际条件，再自行接单。");emit(p,"choose",out,false,json);}
     private void info(Player p,String id,boolean json){var chapter=content.chapter(id);if(chapter!=null){var current=active(p);if(current!=null&&current.id().equals(id))chapter=current;
             var rows=new ArrayList<JsonObject>();for(var s:chapter.stages()){var j=new JsonObject();j.addProperty("id",s.id());j.addProperty("title",s.title());j.addProperty("description",s.description());j.addProperty("nextCommand",s.nextCommand());rows.add(j);}plugin.communication().list(p,"story_chapter","/mycli world story info "+id,rows,1);return;}
@@ -231,6 +287,7 @@ final class RpgCampaign implements Listener {
         RpgStoryContent.Topic chosen=topic.equals("greeting")?null:npc.topics().stream().filter(t->t.id().equals(topic)).findFirst().orElseThrow(()->new IllegalArgumentException("话题不存在，先 story info "+id));
         refresh(p,false);var chapter=active(p);RpgStoryRules.Stage talking=null;if(chapter!=null){var progress=RpgStoryRules.evaluate(chapter,facts(p,chapter));if(!progress.ready()){var s=chapter.stages().get(progress.completed());if(Set.of(RpgStoryRules.Kind.TALK,RpgStoryRules.Kind.TALK_OR_GRADUATE).contains(s.kind())&&s.reference().equals(id))talking=s;}}
         var proof=talking;if(proof!=null&&!commit(y->y.set(base(p)+".active.talks."+proof.id(),true)))throw new IllegalStateException("对话已经发生，但剧情记录未保存；请先查status，不宣布完成。");
+        if(id.equals("dengya"))plugin.claimStarterKit(p,true);
         String text=chosen==null?npc.greeting():chosen.text();String next="/mycli world story status";
         if(chosen!=null){switch(chosen.action()){
             case "route"->{choose(p,chosen.target(),json);next="/mycli tasks list "+chosen.target();}
@@ -264,10 +321,12 @@ final class RpgCampaign implements Listener {
                     },60L);
                 }
             }else if(announce){
-                var out=state(p);out.addProperty("advice","章节「"+chapter.title()+"」已完成，真实经历已记入旅途手记。");emit(p,"progress",out,false,false);
+                var out=state(p);var nextChap=next(p);
+                out.addProperty("advice","章节「"+chapter.title()+"」已完成！"+(nextChap!=null?"下一幕："+nextChap.title()+"，可用 "+string(out,"nextCommand","/mycli world story status")+" 继续。":"真实经历已记入旅途手记。"));
+                emit(p,"progress",out,false,false);
             }
         }else{
-            var stage=chapter.stages().get(result.completed());
+            var stage=presentedStage(chapter,chapter.stages().get(result.completed()));
             if(human){
                 p.playSound(p.getLocation(),Sound.ENTITY_EXPERIENCE_ORB_PICKUP,0.8f,1.2f);
                 p.sendActionBar(net.kyori.adventure.text.Component.text("§a✓ 阶段达成 → §e下一步："+stage.title()));
@@ -299,15 +358,93 @@ final class RpgCampaign implements Listener {
             p.sendMessage("§6[章节奖励] §f已获得通关奖励"+(stashed>0?"（背包已满的 "+stashed+" 项已安全放入个人仓库）":"，请查收背包！"));
         }
     }
+    private static boolean isHostileTarget(Entity entity){
+        return entity instanceof Enemy || entity instanceof Monster
+                || entity.getScoreboardTags().contains("afu_dungeon_mob")
+                || entity.getScoreboardTags().contains("qd_site_mob");
+    }
+    private Player resolveAttacker(Entity damager){
+        if(damager==null)return null;
+        if(damager instanceof Player p)return p;
+        if(damager instanceof Projectile proj&&proj.getShooter() instanceof Entity shooter){
+            if(shooter instanceof Player p)return p;
+            Player fromShooter=resolveCompanionOwner(shooter);
+            if(fromShooter!=null)return fromShooter;
+        }
+        return resolveCompanionOwner(damager);
+    }
+    private Player resolveCompanionOwner(Entity entity){
+        if(entity instanceof Tameable tame&&tame.getOwner() instanceof Player owner)return owner;
+        if(entity instanceof AreaEffectCloud cloud&&cloud.getSource() instanceof Entity src){
+            if(src instanceof Player p)return p;
+            return resolveCompanionOwnerByMethod(src);
+        }
+        return resolveCompanionOwnerByMethod(entity);
+    }
+    private Player resolveCompanionOwnerByMethod(Entity entity){
+        for(String method:List.of("getOwnerUUID","getOwnerId","getOwnerUniqueId")){
+            try{
+                Object res=entity.getClass().getMethod(method).invoke(entity);
+                if(res instanceof UUID uid)return Bukkit.getPlayer(uid);
+            }catch(ReflectiveOperationException|RuntimeException ignored){}
+        }
+        try{
+            Object handle=entity.getClass().getMethod("getHandle").invoke(entity);
+            if(handle!=null){
+                for(String method:List.of("getOwnerUUID","m_21805_","getOwner")){
+                    try{
+                        Object res=handle.getClass().getMethod(method).invoke(handle);
+                        if(res instanceof UUID uid)return Bukkit.getPlayer(uid);
+                    }catch(ReflectiveOperationException|RuntimeException ignored){}
+                }
+            }
+        }catch(ReflectiveOperationException|RuntimeException ignored){}
+        return null;
+    }
+    private boolean shouldTrackKills(Player p){
+        if(!completed(p,"act1_first_flame"))return true;
+        var chapter=active(p);
+        return chapter!=null&&chapter.stages().stream().anyMatch(s->s.kind()==RpgStoryRules.Kind.KILL_HOSTILE);
+    }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
-    public void onHostileKill(org.bukkit.event.entity.EntityDeathEvent event){
-        if(!(event.getEntity() instanceof org.bukkit.entity.Enemy))return;
+    public void onHostileDamaged(EntityDamageByEntityEvent event){
+        if(!content.enabled||!isHostileTarget(event.getEntity()))return;
+        Player attacker=resolveAttacker(event.getDamager());
+        if(attacker==null||!eligible(attacker)||!shouldTrackKills(attacker))return;
+        long now=System.currentTimeMillis();
+        if(recentHostileHits.size()>256)recentHostileHits.values().removeIf(h->now-h.atMs()>20_000L);
+        recentHostileHits.put(event.getEntity().getUniqueId(),new RecentHit(attacker.getUniqueId(),now));
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void onHostileKill(EntityDeathEvent event){
+        if(!content.enabled||!isHostileTarget(event.getEntity()))return;
+        RecentHit hit=recentHostileHits.remove(event.getEntity().getUniqueId());
         Player killer=event.getEntity().getKiller();
-        if(killer==null||!eligible(killer))return;
-        var chapter=active(killer);
-        if(chapter==null)return;
-        if(commit(y->y.set(base(killer)+".stats.hostile-kills",y.getInt(base(killer)+".stats.hostile-kills",0)+1)))
+        if(killer==null&&hit!=null&&System.currentTimeMillis()-hit.atMs()<=15_000L)killer=Bukkit.getPlayer(hit.playerId());
+        if(killer==null&&event.getEntity().getLastDamageCause() instanceof EntityDamageByEntityEvent last)killer=resolveAttacker(last.getDamager());
+        if(killer==null||!eligible(killer)||!shouldTrackKills(killer))return;
+        creditHostileKill(killer,event.getEntity().getUniqueId());
+    }
+    void recordNativeHostileKill(Player p){
+        if(!content.enabled||p==null||!eligible(p)||!shouldTrackKills(p))return;
+        int deathTick=Bukkit.getCurrentTick();
+        Bukkit.getScheduler().runTask(plugin,()->{
+            if(!p.isOnline()||!eligible(p)||!shouldTrackKills(p))return;
+            if(lastKillCreditTick.getOrDefault(p.getUniqueId(),-1)==deathTick)return;
+            creditHostileKill(p,null);
+        });
+    }
+    private void creditHostileKill(Player killer,UUID mobId){
+        if(mobId!=null){
+            if(creditedHostileKills.contains(mobId))return;
+            if(creditedHostileKills.size()>=256){var it=creditedHostileKills.iterator();if(it.hasNext()){it.next();it.remove();}}
+            creditedHostileKills.add(mobId);
+        }
+        lastKillCreditTick.put(killer.getUniqueId(),Bukkit.getCurrentTick());
+        if(commit(y->y.set(base(killer)+".stats.hostile-kills",y.getInt(base(killer)+".stats.hostile-kills",0)+1))){
             refresh(killer,!plugin.dungeonParticipant(killer)&&!plugin.pvpParticipant(killer));
+            updateBar(killer);
+        }
     }
     private static String hash(byte[] bytes)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
     private boolean commit(Consumer<YamlConfiguration> mutation){String before=ledger.saveToString();try{
@@ -422,5 +559,5 @@ final class RpgCampaign implements Listener {
     @EventHandler public void drag(InventoryDragEvent event){var menu=menus.get(event.getWhoClicked().getUniqueId());if(menu!=null&&menu.inventory==event.getView().getTopInventory()&&event.getRawSlots().stream().anyMatch(i->i<menu.inventory.getSize()))event.setCancelled(true);}
     @EventHandler public void close(InventoryCloseEvent event){var m=menus.get(event.getPlayer().getUniqueId());if(m!=null&&m.inventory==event.getInventory())menus.remove(event.getPlayer().getUniqueId());}
     @EventHandler public void quit(PlayerQuitEvent event){menus.remove(event.getPlayer().getUniqueId());frozen.remove(event.getPlayer().getUniqueId());removeBar(event.getPlayer().getUniqueId());}
-    @EventHandler public void disable(PluginDisableEvent event){if(event.getPlugin()==plugin){for(UUID id:Set.copyOf(bars.keySet()))removeBar(id);menus.clear();}}
+    @EventHandler public void disable(PluginDisableEvent event){if(event.getPlugin()==plugin){for(UUID id:Set.copyOf(bars.keySet()))removeBar(id);menus.clear();recentHostileHits.clear();creditedHostileKills.clear();lastKillCreditTick.clear();}}
 }

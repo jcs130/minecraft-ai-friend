@@ -393,6 +393,7 @@ final class NativeRpg {
             normalized[0]=switch(group){case "职业"->"profession";case "spells","技能"->"skills";case "任务路线"->"tasks";default->group;};
             if(normalized[0].equals("skills")&&normalized.length>2&&COMMON.contains(skillId(normalized[2])))normalized[2]=skillId(normalized[2]);
             boolean handled=delegate(p,normalized);
+            if(handled&&normalized[0].equals("skills")&&normalized.length>=2&&normalized[1].equalsIgnoreCase("list"))owner.recordWorldLesson(p,"catalog");
             if(handled&&normalized[0].equals("skills")&&(normalized.length==1||Set.of("status","list").contains(normalized[1].toLowerCase(Locale.ROOT)))
                 &&(normalized.length<3||normalized[2].equals("--json"))){
                 if(Arrays.asList(args).contains("--json"))invocationIndex(p);

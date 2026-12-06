@@ -1,6 +1,6 @@
 schema-version: 1
 enabled: true
-revision: 13
+revision: 14
 title: 千灯纪 · 冒险编年史
 npcs:
   dengya:
@@ -204,7 +204,7 @@ npcs:
 chapters:
   act1_first_flame:
     title: 第一幕 · 千灯初燃
-    introduction: 在千灯新村唤醒专属车万女仆伙伴，领齐新兵装并施放技能击退夜路游荡怪，随后乘马车抵达千灯主城！
+    introduction: 在千灯新村唤醒专属车万女仆伙伴、领齐新兵装并试放法术，乘马车抵达千灯主城后前往练习塔或野外击败 2 只敌对怪物！
     requires: []
     rewards:
     - item: EMERALD
@@ -229,7 +229,7 @@ chapters:
         title: 与新手引路人「灯芽」对话领新兵包
         kind: TALK
         reference: dengya
-        description: 右键身旁的灯芽打开迎新菜单，领取新兵启程包（石剑、盾牌、面包与火把），或直接开口对话。
+        description: 右键身旁的灯芽或执行 /mycli world story talk dengya 领取新兵启程包（石剑、盾牌、面包与火把），装有语音 Mod 也可直接开口交流。
         next-command: /mycli world story talk dengya
         target:
           world: world
@@ -240,31 +240,19 @@ chapters:
       first_spell:
         title: 打开施法轮盘施放一次技能
         kind: CAST
-        description: 潜行并右键手中罗盘打开「施法轮盘」，任选星芒箭、寒霜术或圣愈术释放一次。
-        next-command: /mycli cast starbolt
+        description: 潜行右键手中罗盘打开「施法轮盘」施放任意法术，或直接执行 /mycli cast fireworks（烟花术，仅需 1 魔力、无需锁定怪物）。
+        next-command: /mycli cast fireworks
         target:
           world: world
           x: -1111.5
           y: 65
           z: -596.5
           label: 星岚·施法教学处
-      first_hunt:
-        title: 村口实战：击败 2 只敌对怪物
-        kind: KILL_HOSTILE
-        reference: '2'
-        description: 带着女仆伙伴顺着光粒往村外走，用新兵剑或法术实战击败 2 只僵尸、骷髅等敌对怪物。
-        next-command: /mycli world story status
-        target:
-          world: world
-          x: -1085
-          y: 64
-          z: -600
-          label: 新村东口野外
       arrive_village:
         title: 乘免费马车抵达「千灯主城」
         kind: VISIT_AREA
         reference: world:-543:67:-439:45
-        description: 回新村右键灯芽或米禾选「新手免费马车」，直接抵达热闹的千灯主城广场！
+        description: 右键灯芽或米禾选「新手免费马车」，或执行 /mycli goto village 抵达热闹的千灯主城广场！
         next-command: /mycli goto village
         target:
           world: world
@@ -272,6 +260,18 @@ chapters:
           y: 67
           z: -439.5
           label: 千灯主城广场
+      first_hunt:
+        title: 初战试锋：击败 2 只敌对怪物
+        kind: KILL_HOSTILE
+        reference: '2'
+        description: 前往村庄练习塔（/mycli goto arena 后 /mycli arena start，白天随时刷 3 只僵尸，缺装可确认入场）或在野外击败 2 只敌对怪物（近战、法术或女仆合力皆计入）。
+        next-command: /mycli goto arena
+        target:
+          world: world
+          x: -590.5
+          y: 91
+          z: -314.5
+          label: 村庄练习塔入口
   act2_city_oath:
     title: 第二幕 · 择业铸兵
     introduction: 在千灯主城选定你的六大战斗职业，备好第一套战斗武装，并踏入村庄练习塔初试锋芒！
@@ -288,7 +288,7 @@ chapters:
       choose_class:
         title: 选择你的战斗职业
         kind: COMBAT_ROLE
-        description: 打开罗盘「角色与技能」→「选择职业」，从骑士、法师、游侠、牧师、驯兽师、工程师中选择流派。
+        description: 打开罗盘「角色与技能」→「选择职业」，或用 /mycli profession list 与 /mycli profession choose <ID> 从六大职业中择一。
         next-command: /mycli profession list
         target:
           world: world
@@ -299,7 +299,7 @@ chapters:
       prepare_combat_skill:
         title: 学会并装配一项职业战斗技
         kind: COMBAT_READY
-        description: 打开罗盘「角色与技能」→「职业技能」，学习技能并将其装进施法轮盘或法杖。
+        description: 学习一项本职业主动战斗技能并装配（CLI：/mycli skills list → /mycli skills learn <ID> → /mycli skills prepare <ID>）。
         next-command: /mycli skills list
         target:
           world: world
@@ -323,8 +323,8 @@ chapters:
         title: 通关村庄练习塔第 1 层
         kind: TRIAL_FLOOR
         reference: '1'
-        description: 从罗盘「主线与冒险」→「村庄练习塔」前往平台，按下开关通关第 1 层实战练手。
-        next-command: /mycli arena status
+        description: 前往村庄练习塔集合平台（/mycli goto arena），用 /mycli arena start（缺装按提示 confirm）通关第 1 层；若第一幕已通关会自动达成。
+        next-command: /mycli goto arena
         target:
           world: world
           x: -590.5
@@ -348,7 +348,7 @@ chapters:
         title: 完成巡夜讨伐委托（初试锋芒）
         kind: CONTRACT
         reference: tm_starter_blade
-        description: 接取巡夜委托，手持近战剑亲手击败 3 只僵尸或尸壳，证明你的剑术实力。
+        description: 接取巡夜委托，持近战剑击败 3 只僵尸或尸壳（白天可直接去村庄练习塔第 1 层刷僵尸！）。
         next-command: /mycli guild accept tm_starter_blade
         target:
           world: world
@@ -373,7 +373,7 @@ chapters:
         kind: COMBAT_LEVEL
         reference: '2'
         description: 通过野外讨伐、练习塔或黑旗营地积累战斗经验，使职业战斗等级达到 2 级。
-        next-command: /mycli status
+        next-command: /mycli goto arena
         target:
           world: world
           x: -590.5
@@ -409,8 +409,8 @@ chapters:
         title: 拜访起始之城公会大厅整备战备
         kind: VISIT_AREA
         reference: aincrad:-512:67:889:22
-        description: 在起始之城东侧拜访公会与工坊，备齐铁甲、盾牌、食物与药水。
-        next-command: /mycli world story status
+        description: 在起始之城广场向东步行至公会大厅 (-512, 67, 889) 整备铁甲、盾牌、食物与药水。
+        next-command: /mycli status
         target:
           world: aincrad
           x: -512.5
@@ -447,7 +447,7 @@ chapters:
         kind: COMBAT_LEVEL
         reference: '3'
         description: 穿齐四件铁质及以上护甲并升至 Lv.3，为女仆伙伴也装配趁手装备和技能。
-        next-command: /mycli status
+        next-command: /mycli dungeon list
         target:
           world: aincrad
           x: -512.5

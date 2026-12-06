@@ -53,7 +53,9 @@ final class AgentEntry {
         if(!jsonOnly){p.sendMessage("§6【千灯纪入门】/mycli --help 查看命令；/mycli status 查本人状态；/mycli rules 读规则。");
         p.sendMessage("§b【本人】"+p.getName()+" · "+self.get("adventurerRank").getAsString()+" · 生命 "+Math.round(p.getHealth())+" · 饱食 "+p.getFoodLevel()
                 +(flag(self,"manaLoaded")?" · 魔力 "+Math.round(self.get("mana").getAsDouble())+"/"+Math.round(self.get("maxMana").getAsDouble()):" · 魔力尚未加载，等候后再查"));
-        p.sendMessage("§e【建议下一步】"+out.get("nextAdvice").getAsString()+" "+out.get("nextCommand").getAsString());}
+        p.sendMessage("§e【建议下一步】"+out.get("nextAdvice").getAsString()+" "+out.get("nextCommand").getAsString());
+        if(plugin.worldLife()!=null&&plugin.worldLife().story()!=null)
+            p.sendMessage("§6【五幕主线】§f/mycli story status 查看当前主线与目标；新玩家可 /mycli story start act1_first_flame 开启第一幕。");}
         if(jsonOnly){plugin.communication().stamp(p,out);p.sendMessage("MC_INTRO "+out);}
     }
     void rules(Player p,String[] args) {
