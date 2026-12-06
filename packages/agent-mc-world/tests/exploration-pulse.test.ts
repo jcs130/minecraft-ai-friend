@@ -10,6 +10,8 @@ import { experienceHash, OperationExperienceBook } from '../core/operation-exper
 import { RsiDistiller } from '../core/rsi-loop.ts';
 import type { WorldSnapshot } from '../core/terrain.ts';
 import { MinecraftWorld } from '../core/world.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import type { Bot } from 'mineflayer';
 import { methodHarness } from './method-harness.ts';
 
 const dirs: string[] = [];
@@ -66,6 +68,32 @@ it('gives the live options handler the same new, read-only frontier as the curre
   } finally { r.close(); }
 });
 
+it('records live movement only on sampling and keeps both prompt and fact projections in the actual world', () => {
+  const r = methodHarness('1.21.1');
+  const bot = r.bot as unknown as Bot;
+  const dispose = installWorldIdentity(bot);
+  const sample = () => (r.world as unknown as { sampleExploration(bot: Bot): void }).sampleExploration(bot);
+  const facts = () => r.world.requestFacts()?.parts?.find(p => p.key === 'explorationPulse')?.text;
+  const prompt = () => r.world.envPromptVars()['minecraft.explored'];
+  try {
+    r.bot._client.emit('login', { worldName: 'minecraft:world_new' });
+    sample();
+    const write = vi.spyOn(ExploreBook.prototype, 'record');
+    r.bot.entity.position.x += 48;
+    facts(); facts();
+    expect(write).not.toHaveBeenCalled();
+    sample();
+    expect(write).toHaveBeenCalledWith('minecraft:world_new', 'east', 48, expect.any(String));
+    expect(facts()).toContain('历史单向最远 48 格');
+    expect(prompt()).toContain('东48');
+    r.bot._client.emit('respawn', { worldName: 'minecraft:overworld' });
+    expect(facts()).not.toContain('历史单向最远 48 格');
+    expect(prompt()).not.toContain('东48');
+    sample();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally { dispose(); r.close(); }
+});
+
 it('does not prescribe a new goal during current work or infer equipment from raw materials', () => {
   const snapshot = { inventory: [{ name: 'iron_ingot', count: 2 }, { name: 'bamboo_chest_raft', count: 1 }],
     equipment: [], invSynced: true } as unknown as WorldSnapshot;
@@ -97,6 +125,9 @@ it('detects prolonged circling in place without false-triggering on straight-lin
   }
   const loop = tracker.assess(t0 + (waypoints.length - 1) * 45_000);
   expect(loop).not.toBeNull();
+  expect(tracker.assess(t0 + 6 * 60_000, 'another world')).toBeNull();
+  expect(tracker.assess(t0 + 24 * 60_000)).toBeNull();
+  expect(tracker.assess(t0 + (waypoints.length - 1) * 45_000)).toEqual(loop);
   expect(loop!.pathBlocks).toBeGreaterThanOrEqual(160);
   expect(loop!.spanBlocks).toBeLessThanOrEqual(220);
 

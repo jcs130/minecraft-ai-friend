@@ -62,25 +62,26 @@ export class ExplorationLoopTracker {
     }
   }
 
-  assess(now = Date.now()): ExplorationPacingLoop | null {
-    this.prune(now);
-    if (this.points.length < 6) return null;
-    const first = this.points[0]!;
-    const last = this.points[this.points.length - 1]!;
+  assess(now = Date.now(), scope = this.scope): ExplorationPacingLoop | null {
+    if (scope !== this.scope) return null;
+    const points = this.points.filter(p => p.at >= now - ExplorationLoopTracker.WINDOW_MS);
+    if (points.length < 6) return null;
+    const first = points[0]!;
+    const last = points[points.length - 1]!;
     const elapsedMs = last.at - first.at;
     if (elapsedMs < ExplorationLoopTracker.MIN_SPAN_MS) return null;
     let pathBlocks = 0;
     let minX = first.x, maxX = first.x, minZ = first.z, maxZ = first.z;
     const chunks = new Set<string>();
-    for (let i = 0; i < this.points.length; i++) {
-      const p = this.points[i]!;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i]!;
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.z < minZ) minZ = p.z;
       if (p.z > maxZ) maxZ = p.z;
       chunks.add(`${Math.floor(p.x / 16)},${Math.floor(p.z / 16)}`);
       if (i > 0) {
-        const prev = this.points[i - 1]!;
+        const prev = points[i - 1]!;
         pathBlocks += Math.hypot(p.x - prev.x, p.z - prev.z);
       }
     }

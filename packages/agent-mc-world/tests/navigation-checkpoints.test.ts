@@ -50,6 +50,26 @@ function waterRig(){
   return h;
 }
 
+it.each([false,true])('records directional searches against the actual world only, changed mid-route=%s',async changed=>{
+  const h=rig();rigs.push(h);h.bot.food=20;
+  const dispose=installWorldIdentity(h.bot);
+  const record=vi.fn();h.internals.opts.explored=record;
+  try {
+    h.bot._client.emit('login',{worldName:'minecraft:world_new'});
+    h.exec.submit([{skill:'find',target:'water',direction:'east',distance:24}],'append');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.bot.entity.position.x).toBeGreaterThan(1);
+    if(changed) h.bot._client.emit('respawn',{worldName:'minecraft:overworld'});
+    await vi.advanceTimersByTimeAsync(20000);
+    if(changed) {
+      expect(record).not.toHaveBeenCalled();
+    } else {
+      expect(h.bot.entity.position.x).toBeGreaterThan(20);
+      expect(record).toHaveBeenCalledWith('minecraft:world_new','east',expect.any(Number),expect.any(String));
+    }
+  } finally {dispose();}
+});
+
 it('directional find keeps its original 64-block route through repeated combat suspension', async () => {
   const h=rig();rigs.push(h);h.bot.food=20;
   const origin=h.bot.entity.position.clone();

@@ -5,6 +5,7 @@
  * 包里没有地图中心与维度,本机服务端的存档 data/map_<id>.dat 里有,读得到就用它把图标换算成世界坐标。
  */
 import { deflateSync, crc32 } from 'node:zlib';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import type { Bot } from 'mineflayer';
 import { viewerMapPacket } from './viewer-content.mjs';
 
@@ -56,7 +57,7 @@ export interface MapState {
   /** 收到过像素数据没有;只收到图标的地图渲不出画面 */
   painted: boolean;
   updatedAtMs: number;
-  iconSample: { x: number; z: number; dimension: string; atMs: number } | null;
+  iconSample: { x: number; z: number; dimension: string; revision: number; atMs: number } | null;
 }
 
 const maps = new WeakMap<object, Map<number, MapState>>();
@@ -94,9 +95,10 @@ export function trackMaps(bot: Bot): void {
         label: labels.get(iconKey(i))?.replace(/\s+/gu, ' ').trim().slice(0, 128) || null,
       }));
       const pos = bot.entity?.position;
-      const dimension = bot.game?.dimension;
+      const world = readWorldIdentity(bot);
+      const dimension = world.key || world.dimensionType ? worldDimensionOf(bot) : null;
       m.iconSample = pos && Number.isFinite(pos.x) && Number.isFinite(pos.z) && dimension
-        ? { x: pos.x, z: pos.z, dimension, atMs: Date.now() } : null;
+        ? { x: pos.x, z: pos.z, dimension, revision: world.revision, atMs: Date.now() } : null;
     }
     if (p.columns > 0 && p.data && p.rows !== undefined && p.x !== undefined && p.y !== undefined) {
       for (let r = 0; r < p.rows; r++) {

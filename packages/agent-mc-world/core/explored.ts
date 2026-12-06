@@ -132,8 +132,8 @@ export class ExploreBook {
     this.save();
   }
 
-  summary(dimension: string): string {
-    const map = this.ledger.realms[this.ledger.currentRealm]?.[normalizeDimension(dimension)] ?? {};
+  summary(dimension: string, realm = this.ledger.currentRealm): string {
+    const map = this.ledger.realms[realm]?.[normalizeDimension(dimension)] ?? {};
     return renderExploredSummary(map);
   }
 

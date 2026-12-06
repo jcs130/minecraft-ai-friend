@@ -4,6 +4,7 @@ import type { Bot } from 'mineflayer';
 import { expect, it, vi } from 'vitest';
 import { readHeldMap } from '../core/map-inspect.ts';
 import { mapStateOf, trackMaps } from '../core/map-view.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { skillUse } from '../core/skills-interact.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 
@@ -22,13 +23,13 @@ function mapBot() {
   const main = filled(5);
   const off = filled(7);
   const client = new EventEmitter();
-  const fake = {
+  const fake = Object.assign(new EventEmitter(), {
     _client: client, heldItem: main,
     entity: { position: { x: 100, z: 200 } }, game: { dimension: 'overworld' },
     inventory: { slots: [off], items: () => [main, off, empty, legacy, { name: 'filled_map', count: 1 }] },
     getEquipmentDestSlot: () => 0,
     registry: { mapIcons: { 0: { name: 'player' }, 6: { name: 'player_off_map' }, 9: { name: 'monument' } } },
-  };
+  });
   const bot = fake as unknown as Bot;
   trackMaps(bot);
   return { fake, bot, client };
@@ -102,6 +103,34 @@ it('offers only a conditional relative bearing for a current lone player marker 
   try {
     expect(readHeldMap(bot, { target, image: false }).data.selected?.target?.offset).toBeUndefined();
   } finally { timer.mockRestore(); }
+});
+
+it('isolates sector origins and offsets across same-type worlds, even after returning at the same XYZ', () => {
+  const { bot, client } = mapBot();
+  const dispose = installWorldIdentity(bot);
+  try {
+    const read = (dimension?: string) => readHeldMap(bot, { target: [65, 62], image: false },
+      dimension ? { metadata: () => ({ xCenter: 100, zCenter: 200, dimension, scale: 2 }) } : {}).data.selected!;
+    client.emit('login', { worldName: 'minecraft:overworld' });
+    client.emit('map', { ...rect, icons: [own] });
+    expect(read().sectorOrigin).toBe('possible_player_marker');
+    client.emit('respawn', { worldName: 'minecraft:world_new' });
+    expect(read().target?.offset).toBeUndefined();
+    expect(read().sectorOrigin).toBe('map_center');
+    expect(read('minecraft:world_new').sectorOrigin).toBe('map_metadata');
+    expect(read('minecraft:world_new').target?.offset?.source).toBe('map_metadata');
+    client.emit('respawn', { worldName: 'minecraft:overworld' });
+    expect(read().target?.offset).toBeUndefined();
+    client.emit('map', { ...rect, icons: [own] });
+    expect(read().sectorOrigin).toBe('possible_player_marker');
+    expect(read('minecraft:world_new').sectorOrigin).toBe('map_center');
+    expect(read('minecraft:world_new').target?.offset).toBeUndefined();
+    const mismatched = readHeldMap(bot, { target: [65, 62], image: false }, {
+      metadata: () => ({ xCenter: 100, zCenter: 200, dimension: 'minecraft:world_new', scale: 1 }),
+    });
+    expect(mismatched.text).toContain('坐标不通用');
+    expect(mismatched.data.selected?.target?.offset).toBeUndefined();
+  } finally { dispose(); }
 });
 
 it('projects target coordinates only with matching authoritative metadata and checks the current dimension', () => {

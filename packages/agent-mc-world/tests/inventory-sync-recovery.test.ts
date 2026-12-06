@@ -627,6 +627,25 @@ it('reconciles a post-close player window_items snapshot instead of permanently 
   expect(inventoryClickState(r.bot).phase).toBe('ready');
 });
 
+it('keeps a player snapshot that overtakes local close without authorizing another active container click', async () => {
+  vi.useFakeTimers();
+  const r = rig('1.21.11');
+  const w = r.open(5);
+  r.full(5, w.slots.length, { [w.inventoryStart]: r.raw('oak_log', 4) });
+  const op = clickInventoryConfirmed(r.bot, w.inventoryStart, 0, 0, w);
+  const result = expect(op).rejects.toMatchObject({ reason: 'rollback' });
+  await Promise.resolve();
+  r.full(0, 46, { 36: r.raw('cooked_beef', 10) });
+  expect(inventoryClickState(r.bot).phase).toBe('pending');
+  await expect(clickInventoryConfirmed(r.bot, w.inventoryStart, 0, 0, w)).rejects.toMatchObject({ reason: 'pending' });
+  r.bot.closeWindow(w);
+  await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
+  await result;
+  expect(inventoryClickState(r.bot).phase).toBe('ready');
+  expect(r.bot.inventory.slots[36]?.name).toBe('cooked_beef');
+  expect(r.write.mock.calls.filter(([name]) => name === 'window_click')).toHaveLength(1);
+});
+
 it('defers closeStrayWindow while a container click is pending and closes once settled', async () => {
   vi.useFakeTimers();
   const r = rig('1.21.11');

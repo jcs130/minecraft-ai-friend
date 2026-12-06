@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { readMapId } from './item-facts.ts';
 import { MAP_SIZE, exploredShare, mapStateOf, renderMapPng, type MapIcon, type MapState } from './map-view.ts';
@@ -101,7 +102,8 @@ function dimensionName(value: string | null | undefined): string | null {
 function possiblePlayerMarker(bot: Bot, state: MapState): MapIcon | undefined {
   const position = bot.entity?.position;
   const sample = state.iconSample;
-  if (!sample || !position || sample.dimension !== bot.game?.dimension
+  if (!sample || !position || sample.dimension !== worldDimensionOf(bot)
+    || sample.revision !== readWorldIdentity(bot).revision
     || Date.now() - sample.atMs > MARKER_FRESH_MS
     || Math.hypot(position.x - sample.x, position.z - sample.z) > 1) return;
   const players = state.icons.filter(icon => icon.type === 'player' || icon.type === 'player_off_map' || icon.type === 'player_off_limits');
@@ -245,11 +247,14 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
   const carriedChoice = carried.get(choice)!;
   const position = bot.entity?.position;
   const metaDimension = dimensionName(metadata?.dimension);
+  const world = readWorldIdentity(bot);
+  const currentDimension = world.key || world.dimensionType ? dimensionName(worldDimensionOf(bot)) : null;
+  const foreignMap = Boolean(candidate?.dimension && currentDimension && dimensionName(candidate.dimension) !== currentDimension);
   let sectorOrigin: 'map_metadata' | 'possible_player_marker' | 'map_center' = 'map_center';
   let originPx = MAP_SIZE / 2;
   let originPz = MAP_SIZE / 2;
   if (metadata && position && Number.isFinite(position.x) && Number.isFinite(position.z)
-    && metaDimension && metaDimension === dimensionName(bot.game?.dimension)) {
+    && metaDimension && metaDimension === currentDimension) {
     const px = MAP_SIZE / 2 + (position.x - metadata.xCenter) / per;
     const pz = MAP_SIZE / 2 + (position.z - metadata.zCenter) / per;
     if (px >= 0 && px <= MAP_SIZE && pz >= 0 && pz <= MAP_SIZE) {
@@ -258,7 +263,7 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
       originPz = pz;
     }
   }
-  if (sectorOrigin === 'map_center') {
+  if (sectorOrigin === 'map_center' && !metadata && !foreignMap) {
     const markerForSectors = possiblePlayerMarker(bot, state);
     if (markerForSectors) {
       sectorOrigin = 'possible_player_marker';
@@ -283,9 +288,9 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
     const position = bot.entity?.position;
     const dimension = dimensionName(metadata?.dimension);
     if (world && position && Number.isFinite(position.x) && Number.isFinite(position.z)
-      && dimension && dimension === dimensionName(bot.game?.dimension)) {
+      && dimension && dimension === currentDimension) {
       selected.target.offset = offset(world[0] - position.x, world[1] - position.z, 'map_metadata');
-    } else if (!metadata) {
+    } else if (!metadata && !foreignMap) {
       const marker = possiblePlayerMarker(bot, state);
       if (marker) selected.target.offset = offset((targetPixel[0] - marker.px) * per,
         (targetPixel[1] - marker.pz) * per, 'possible_player_marker');
@@ -294,6 +299,7 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
   const sectorLine = renderSectorCoverageLine(sectors, sectorOrigin);
   const lines = [
     `地图 #${choice}（${LOCATION[carriedChoice.location]}），比例 1:${per}，每像素约 ${per} 格${state.locked ? '，已锁定' : ''}。收到画面 ${percent(state.knownPixels / MAP_AREA)}，已读到的着色区域占全图 ${percent(selected.exploredRatio)}。`,
+    ...(foreignMap ? [`地图属于 ${candidate!.dimension}，与当前世界 ${currentDimension} 坐标不通用，不推算相对方向。`] : []),
     ...(sectorLine ? [sectorLine] : []),
     ...(carriedChoice.location === 'inventory' ? [`地图 #${choice} 当前在背包中不会自动绘制，可 equip {item:"filled_map", hand:"off"} 放到副手边走边绘。`] : []),
     ...(selected.exploredRatio >= 0.85 && !state.locked ? ['该图大部分已绘完，可换新空白地图或在制图台加纸扩展比例继续探索。'] : []),
