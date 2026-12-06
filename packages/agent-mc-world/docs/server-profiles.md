@@ -73,12 +73,66 @@ to the source publication, and `entries` to an array of `id`, `title`, `summary`
 and `reference` records. Reference entries may point to book pages. The guide is read as
 data and recorded outcomes still determine which actions worked.
 
+With a matching guide, the exploration pulse includes one short, unverified topic.
+It cycles through the guide in 15-minute windows using the snapshot timestamp.
+Repeated reads of the same sample have no side effects. The topic is a suggestion,
+including during an existing journey. It never interrupts a task, issues a command,
+marks a place visited or authorizes spending.
+
+`mc_options {"intent":"explore"}` adds a single `core.server-guide` option with a
+bounded index and two read-only calls. One reads the highlighted entry. The other
+lists the first ten summaries. Pass the returned `nextOffset` as `offset` for the
+next page. Check current menus, permissions, prices and ownership before acting.
+For a trade, verify inventory and balance changes independently. On server changes,
+read the new options before following an entry ID.
+
 Use `mc_knowledge { "source": "server", "action": "search", "query": "shop" }`
 to see matching summaries and `get` with a returned entry ID to read its details.
 The knowledge tool takes its scope from the selected profile. The caller cannot read
 a different profile by supplying a server ID. Vanilla and explicitly configured
 MineDojo knowledge remain separate sources. The same tool is exposed to SDK, MCP
 and host adapters.
+
+## Optional single-item coin sales
+
+Ordinary menu clicks refuse transactions. A server operator who knows the official
+menu can opt in for one account and one surplus material. The Mineflayer adapter
+requires the exact nonblank lore template, including one explicit right-click
+single-item sale line and a positive unit price in a supported in-game currency
+(`coins`, `金币` or `游戏币`). Use a trusted plugin's custom data key as an
+additional marker. The marker alone cannot authenticate a shop.
+Omit `servers.<id>.safety.singleSale` unless the material, reserve, server and terms
+have been approved. Example for an illustrative profile, under its existing safety rules:
+
+```json
+{
+  "singleSale": {
+    "username": "example_player",
+    "command": "/market",
+    "title": "Trading post",
+    "slot": 12,
+    "item": "cobblestone",
+    "unitPrice": "0.1",
+    "keep": 64,
+    "currency": "coins",
+    "marker": "example:shop",
+    "lore": ["Price: {price} {currency}", "Right click: sell 1"]
+  }
+}
+```
+
+1. Use `mc_command` with `action:"run"` and the exact configured command, still
+   subject to normal permission checks. Read the resulting menu with
+   `mc_command {"action":"window"}`. A matching offer includes a short-lived
+   `sellOneQuote` in the text. Reading never clicks.
+2. Only for owned, expendable material, choose the quoted `mc_do` step explicitly.
+   The executor checks the connection, world, open window, slot, unit price, direction,
+   cursor, reserve and plain stock again. A quote expires 45 seconds after window
+   opening. It permits one ordinary right click. Buying and whole-stack sales remain
+   blocked. This trusts the configured server to implement its own advertised menu.
+3. Verify settlement separately using server feedback, stock and balance. A sent
+   click is insufficient. If the outcome is uncertain, do not reopen and repeat.
+   The per-window guard is not a cross-session transaction ledger.
 
 ## No secrets in profiles
 

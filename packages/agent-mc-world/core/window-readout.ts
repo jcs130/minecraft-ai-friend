@@ -89,7 +89,7 @@ export function renderWindowReadout(r: WindowReadout, maxChars = 6000): string {
 }
 
 /** Clicks that could spend currency, buy, sell or trade are refused by policy. */
-const SPEND = /点券|充值|购买|买入|出售|卖出|售出|交易|支付|付费|花费\s*[1-9]|消耗\s*[1-9]\d*\s*(?:游戏币|金币|点券|元)|价格\s*[:：]?\s*[1-9]|¥|￥/;
+const SPEND = /点券|充值|购买|买入|出售|卖出|售出|交易|支付|付费|花费\s*[1-9]|消耗\s*[1-9]\d*\s*(?:游戏币|金币|点券|元)|价格\s*[:：]?\s*[1-9]|\p{Sc}|\b(?:buy|sell|purchase|pay|price)\b/iu;
 
 export function spendingRisk(slot: WindowSlotReadout | undefined): string | null {
   if (!slot) return null;

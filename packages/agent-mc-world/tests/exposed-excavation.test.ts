@@ -1,3 +1,4 @@
+import { ChestBook } from '../core/chests.ts';
 import { Vec3 } from 'vec3';
 import type { Bot } from 'mineflayer';
 import { expect, it, vi } from 'vitest';
@@ -134,5 +135,29 @@ it('leaves the body available after two failed approaches to a visible wall inst
       anchors: [[6, 64, -3], [6, 64, 3]] }, r.ctx)).rejects.toThrow('连续 2 次接近仍没有挖成');
     expect(planFixtureApproach).toHaveBeenCalledTimes(2);
     expect(r.dug).toEqual([]);
+  } finally { r.close(); }
+});
+
+
+it.each([true, false])('retires old stock only after explicit removal is visible (removed=%s)', async removed => {
+  const r = excavationRig();
+  const at = new Vec3(1, 66, 0);
+  const retire = vi.fn();
+  const book = new ChestBook(null).forRealm('here', undefined, undefined, retire);
+  r.ctx.chests = book;
+  try {
+    r.set(1, 66, 0, 'chest');
+    book.remember('overworld', at, [{ name:'coal', count:7 }], 1, 27, 'chest');
+    if (!removed) r.bot.dig = vi.fn(async () => undefined);
+    const result = skillExcavate(r.bot, {skill:'excavate', shape:'box', anchors:[[1,66,0],[1,66,0]],storage:'remove'}, r.ctx);
+    if (removed) {
+      expect(await result).toMatch(/净增尚未覆盖 .*×7.*新址/);
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(book.get('overworld',at)).toBeUndefined();
+    } else {
+      await expect(result).rejects.toThrow(/未能在原世界确认/);
+      expect(retire).not.toHaveBeenCalled();
+      expect(book.get('overworld',at)?.items[0].count).toBe(7);
+    }
   } finally { r.close(); }
 });

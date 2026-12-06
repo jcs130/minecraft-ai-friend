@@ -60,7 +60,7 @@ function aggregateCounts(
 /** Uses the same cheap snapshot and versioned food registry as current facts. Never reads blocks or files. */
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
   state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null;
-    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'> }): MinecraftOptionsSnapshot {
+    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance' | 'guideTopic'> }): MinecraftOptionsSnapshot {
   const inventory = snapshot.invSynced ? [...snapshot.inventory,
     ...snapshot.equipment.filter(s => s.slot === 'offhand' && s.count !== undefined)
       .map(s => ({ name: s.name, count: s.count! }))] : null;
@@ -191,6 +191,15 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       checks: ['适用条件、父版本、实际终态和世界净变化；语法校验或保存不是效果证明'],
       read: [{ tool: 'mc_script', args: { api: 'methods' } }, method(''), { tool: 'mc_memory', args: { action: 'experience', operation: 'help' } }], source },
   ];
+  const topic = state.frontier?.guideTopic;
+  if (topic) options.unshift({
+    id: 'core.server-guide', intents: ['explore'], title: topic.title, purpose: topic.summary || '查阅当前服务器玩法',
+    support: 'unknown', evidence: [`本服手册目录（节选，按 id 读）：${topic.index}`],
+    checks: ['资料仅供参考。核对现场菜单、权限、归属和费用。交易看库存和余额变化，探索看实际到达或结算。'],
+    read: [{ tool: 'mc_knowledge', args: { source: 'server', id: topic.id } },
+      { tool: 'mc_knowledge', args: { source: 'server', action: 'search', limit: 10 } }],
+    source: { kind: 'core', reference: 'mc_knowledge source:server' },
+  });
   return { schema: 'minecraft-options/v1', context, options };
 }
 
@@ -294,6 +303,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
   const selected = intents.flatMap(intent => s.options
     .filter(o => o.intents.includes(intent)
       && o.id !== 'core.methods'
+      && o.id !== 'core.server-guide' // Already in explorationPulse. Expand only on explicit explore.
       && (o.id !== 'core.horse-travel' || mountScene)
       && (o.id !== 'core.animal-husbandry' || (animalScene && intent === animalIntent)))
     .slice(0, 6).map(o => formatLine(intent, o)));

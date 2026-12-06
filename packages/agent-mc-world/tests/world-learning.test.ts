@@ -160,3 +160,36 @@ it('old host callbacks after detach cannot attribute a new run observation to an
   expect(f.book.get(scope, experienceId(out))).toMatchObject({ execution: { terminal: false }, after: { position: { x: 0 } } });
   expect(f.sink).toHaveBeenCalledTimes(1);
 });
+
+
+it('attributes only explicit current same-scope lessons, with no change to body dispatch or comparable action identity',async()=>{
+  const f=setup(), memory=new GameMemoryBook(join(f.data,'minecraft-memory'));
+  const ctx={scope,dimension:'minecraft:overworld'};
+  const note={action:'remember',kind:'lesson',summary:'walk around',content:'try the path',dimension:ctx.dimension,source:{kind:'agent_note'}};
+  const save=(args={},identity=ctx)=> (memory.execute({...note,...args},identity).entry as {id:string}).id;
+  const id=save(), ref=`mc-memory:${id}:1`;
+  const handler=vi.fn(async()=>({text:'accepted',execution:accepted}));
+  const tool=f.wrap(handler,'mc_do');
+  const call=(lessonRef?:string)=>tool.handler({steps:[{skill:'goto',at:[2,64,0]}],...(lessonRef?{lessonRef}:{})},
+    {...f.ctx,callId:'action-'+handler.mock.calls.length,attribution:{memoryRefs:['host-ref']}});
+  expect(f.host.recallGameLessons!('walk around')[0].reference).toBe(ref);
+  const seen=f.book.get(scope,experienceId(await call()));
+  expect(seen.attribution.memoryRefs).toEqual(['host-ref']);
+  const applied=await call(ref);
+  expect(applied).toMatchObject({meta:{experience:{lessonAttribution:'recorded'}}});
+  await f.host.pushEvent({source:'minecraft',type:'minecraft.task',text:'terminal',execution:completed});
+  expect(f.book.get(scope,experienceId(applied))).toMatchObject({
+    attribution:{memoryRefs:['host-ref',ref]},execution:{terminal:true},goalVerified:false,actionHash:seen.actionHash});
+  memory.execute({...note,action:'revise',id,expectedRevision:1,summary:'revised lesson'},ctx);
+  const foreign=save({},{...ctx,scope:{...scope,realm:'different-world'}});
+  const archived=save({summary:'old lesson'});
+  memory.execute({action:'archive',id:archived,expectedRevision:1},ctx);
+  const invalid=['invented',ref,`mc-memory:${foreign}:1`,`mc-memory:${archived}:2`,
+    ...[save({kind:'note'}),save({dimension:'the_nether'}),save({expiresAt:'2000-01-01T00:00:00Z'})].map(i=>`mc-memory:${i}:1`)];
+  for(const stale of invalid){
+    const reply=await call(stale);
+    expect(reply).toMatchObject({text:'accepted',meta:{experience:{lessonAttribution:'ignored'}}});
+    expect(f.book.get(scope,experienceId(reply)).attribution.memoryRefs).toEqual(['host-ref']);
+  }
+  expect(handler).toHaveBeenCalledTimes(2+invalid.length);
+});

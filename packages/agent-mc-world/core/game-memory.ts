@@ -27,7 +27,25 @@ interface Revision {
 interface Entry { id: string; versions: Revision[] }
 export type MemoryCandidate = Revision & { id: string };
 interface Book { version: 1; scopeKey: string; entries: Entry[] }
+/** Older notes used the dimension type. Accept that alias only inside the
+ * exact native world partition that wrote them. Never widen the storage scope. */
+export function memoryDimension(context: GameMemoryContext, value: string): string {
+  const dimension = normalizeDimension(value);
+  if (!context.dimensionType || !context.dimension || dimension !== normalizeDimension(context.dimensionType))
+    return dimension;
+  try {
+    const realm = JSON.parse(context.scope.realm);
+    const key = realm?.[1];
+    if (Array.isArray(realm) && realm.length === 2 && typeof realm[0] === 'string' && realm[0]
+      && Array.isArray(key) && key.length === 2 && key[0] === 'vanilla-world'
+      && typeof key[1] === 'string' && key[1] && normalizeDimension(key[1]) === normalizeDimension(context.dimension))
+      return normalizeDimension(key[1]);
+  } catch { /* unscoped or opaque realm */ }
+  return dimension;
+}
+
 export interface GameMemoryContext {
+  dimensionType?: string | null;
   scope: GameMemoryScope;
   /** Host-owned stable service identity; local historical records can still be partitioned by native map. */
   serviceScope?: GameMemoryScope;
@@ -196,6 +214,24 @@ export function memorySearchTerms(value: string): string[] {
 export class GameMemoryBook {
   constructor(private readonly directory: string | null, private readonly now: () => number = Date.now) {}
 
+  /** An explicit citation must still name the active local lesson at dispatch.
+   * Reading a hint alone confers no attribution. Never guess a newer revision. */
+  currentLessonRef(ref: unknown, context: GameMemoryContext): string | null {
+    if (typeof ref !== 'string' || ref.length > 64 || !context.dimension || context.dimension === '*') return null;
+    const match = /^mc-memory:([a-f0-9-]{36}):([1-9]\d*)$/.exec(ref);
+    if (!match) return null;
+    try {
+      const row = this.execute({ action:'get', id:match[1] }, context).entry as MemoryCandidate & { expired:boolean };
+      if (row.kind !== 'lesson' || row.archived || row.expired || String(row.revision) !== match[2]) return null;
+      if (row.dimension === null ? row.tags.includes('rsi-lesson')
+        : !row.dimension.trim() || memoryDimension(context,row.dimension) !== normalizeDimension(context.dimension)) return null;
+      return ref;
+    } catch {
+      // Missing, foreign, evicted or unreadable references cannot invalidate a body request.
+      return null;
+    }
+  }
+
   execute(args: Record<string, unknown>, context: GameMemoryContext, retrieval?: {
     candidates?: (entries: MemoryCandidate[]) => void; lexical?: (entries: MemoryCandidate[]) => void; ranks?: Map<string, number>;
     include?: (entry: Readonly<MemoryCandidate>) => boolean;
@@ -252,7 +288,7 @@ export class GameMemoryBook {
         && (!tagFilter || v.tags.some(t => tagFilter.includes(t.toLocaleLowerCase())))
         && (dimension === '*' || v.dimension === null
           || (normalizedDimension !== null && typeof v.dimension === 'string' && v.dimension.trim()
-            && normalizeDimension(v.dimension) === normalizedDimension))
+            && (normalizeDimension(v.dimension) === normalizedDimension || memoryDimension(context,v.dimension) === normalizedDimension)))
         && (!retrieval?.include || retrieval.include({ id: e.id, ...v })));
       retrieval?.candidates?.(eligible.map(({ e, v }) => structuredClone({ id: e.id, ...v })));
       const matches = eligible.map(({ e, v }) => {

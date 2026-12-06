@@ -1,3 +1,5 @@
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { ClientOperationLearning } from '../src/client/operation-learning.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -345,6 +347,80 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
 
     const hint = distiller.blockedHints({ scope, dimension: 'overworld' }, 'harvest 掉落物没捡到');
     expect(hint.lesson?.summary).toContain('掉落物没捡到');
+  });
+
+  it('explains misplaced experience operations without converting a read into a write', async () => {
+    const dir = tempDir();
+    const book = new OperationExperienceBook(dir);
+    const ctx = { scope: { realm: 'server', account: 'user', agent: 'test' }, dimension: 'overworld' };
+    const notes = new GameMemoryBook(dir);
+    for (const input of [{ operation: 'list', limit: 20 }, { operation: 'reflect', ids: [] }, { ids: ['#42'] }]) {
+      await expect(book.query({ action: 'experience', input }, ctx, notes)).rejects.toThrow(/TOP level.*"operation":"list".*Nothing written/);
+    }
+    const page = await book.query({ action: 'experience', operation: 'list', input: { operation: 'goto', limit: 5 } }, ctx, notes);
+    expect(page.entries).toEqual([]);
+  });
+
+  it('projects a matching route diagnosis to task metadata, never a stale destination or unrelated lesson', async () => {
+    const dir = tempDir();
+    const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir }));
+    try {
+      const world = r.world as any;
+      installWorldIdentity(r.bot as any);
+      r.bot._client.emit('login', { worldName: 'minecraft:world_new' });
+      const facts = () => world.requestFacts();
+      const {scope,observation:obs} = facts().experience;
+      expect(obs.dimension).toBe('minecraft:world_new');
+      const memDir = join(dir, 'minecraft-memory');
+      const book = new OperationExperienceBook(memDir);
+      const notes = new GameMemoryBook(memDir);
+      const ctx = { scope, dimension: obs.dimension, dimensionType: 'overworld' };
+      const old = notes.execute({ action:'remember',kind:'lesson',dimension:'minecraft:overworld',summary:'legacy note',
+        content:'previous trip',source:{kind:'agent_note'} },ctx).entry as {id:string};
+      const oldRef = 'mc-memory:'+old.id+':1';
+      expect(notes.currentLessonRef(oldRef,{...ctx,dimensionType:null})).toBeNull();
+      expect(notes.currentLessonRef(oldRef,{...ctx,dimension:'minecraft:other'})).toBeNull();
+      const memory = world.tools().find((t:any)=>t.name==='mc_memory');
+      const invoke = async (args:object) => {
+        const response = await memory.handler(args,{role:'main',log:nullLogger()});
+        return JSON.parse(typeof response==='string'?response:response.text);
+      };
+      expect((await invoke({action:'search',query:'legacy note'})).entries[0].id).toBe(old.id);
+      const step = (n: number, diagnosis: string) => {
+        const why = '探路到 (' + n + ', 65, 285):';
+        return { step: 1, skill: 'goto', outcome: 'fail', why, decision: { reason: why + '\n以下仅为路径试算，未执行\n' + diagnosis } };
+      };
+      for (const i of [1, 2]) {
+        const op = book.begin(scope, 'test', String(i), 'mc_do', { steps: [{ skill: 'goto', at: [i,65,285] }] }, obs);
+        book.terminal(scope, op.id, { kind: 'task', id: String(i), phase: 'blocked', terminal: true, goalCompleted: false,
+          evidence: { steps: [step(i, '目标那一格站不进人')] } }, obs);
+        expect(book.get(scope, op.id).execution?.code).toBe('noStand');
+      }
+      const learned = await invoke({action:'experience',operation:'distill'});
+      expect((notes.execute({action:'get',id:learned.lessons[0].id},ctx).entry as any).dimension).toBe('minecraft:world_new');
+      expect(learned.created).toBe(1);
+      const report = (taskId: number, reason: string) => {
+        world.onTaskReport({ kind: 'blocked', taskId, text: 'goto', steps: [step(taskId, reason)] });
+        return r.host.events.filter((e: any) => e.type === 'minecraft.task').at(-1)?.meta;
+      };
+      const repeated = report(3, '目标那一格站不进人');
+      expect(repeated?.routeObstacle).toMatchObject({code:'noStand',reason:expect.stringContaining('二维')});
+      expect(repeated?.recoveryLesson)
+        .toEqual({ id: learned.lessons[0].id, ref: 'mc-memory:'+learned.lessons[0].id+':1', summary: expect.stringContaining('二维') });
+      expect(report(4, '目标附近有能容身的空位，但脚下缺少支撑')?.recoveryLesson).toBeUndefined();
+      expect(report(5, '未确定具体原因')?.recoveryLesson).toBeUndefined();
+      const client = new ClientOperationLearning(dir,'test',facts,()=>scope);
+      const cite = (lessonRef:string,id:string) => client.begin({name:'mc_do',tags:['act']} as any,
+        {steps:[{skill:'goto',at:[4,5]}],lessonRef},id);
+      const ref = (repeated as any).recoveryLesson.ref;
+      expect(cite(ref,'same')?.lessonAttribution).toBe('recorded');
+      expect(cite(oldRef,'legacy')?.lessonAttribution).toBe('recorded');
+      r.bot._client.emit('respawn',{worldName:'minecraft:overworld'});
+      expect(facts().experience.scope.realm).not.toEqual(scope.realm);
+      expect(cite(ref,'other')?.lessonAttribution).toBe('ignored');
+      expect(cite(oldRef,'other-old')?.lessonAttribution).toBe('ignored');
+      expect(report(6,'目标那一格站不进人')?.recoveryLesson).toBeUndefined();
+    } finally { r.close(); }
   });
 
   it('routes System 1 selections via OpenAI chat/responses adapters with strict closed-set validation and confidence gates', async () => {

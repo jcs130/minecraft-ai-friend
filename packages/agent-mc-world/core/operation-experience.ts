@@ -70,8 +70,20 @@ export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): Executio
   // Some decisions carry prose there instead, so only accept an identifier as a code.
   const nativeCode = typeof decision?.reason === 'string' && /^[a-z][a-z0-9_-]{1,63}$/u.test(decision.reason)
     ? decision.reason : undefined;
-  const code = cleanDiagText(failing?.code, 64) ?? nativeCode ?? cleanDiagText(ev.code, 64);
-  const reason = cleanDiagText(failing?.why ?? failing?.reason, 160)
+  // The first line of a route report is only its destination. Its diagnostic
+  // lives below the dry-run disclaimer. Never persist the whole route menu.
+  const heading = /^探路到\s*.*[:：]$/u.test(String(failing?.why ?? '').trim());
+  const detail = (failing?.detail as { text?: unknown } | undefined)?.text;
+  const route = heading ? [decision?.reason, detail].filter(v => typeof v === 'string')
+    .map(v => v.slice(0, 2500)).join('\n') : '';
+  const routeProblem = /目标那一格站不进人/u.test(route)
+    ? { code: 'noStand', reason: '目标格被占，若只需水平接近改用二维 [x,z]，精确落脚先核对高度' }
+    : /脚下缺少支撑/u.test(route)
+      ? { code: 'noSupport', reason: '目标脚下缺少支撑，若只需水平接近改用二维 [x,z]，精确落脚先核对高度' }
+      : /目标封在一个约/u.test(route)
+        ? { code: 'sealed', reason: '目标封在死角，先核对可达入口' } : undefined;
+  const code = cleanDiagText(failing?.code, 64) ?? nativeCode ?? cleanDiagText(ev.code, 64) ?? routeProblem?.code;
+  const reason = routeProblem?.reason ?? cleanDiagText((heading ? undefined : failing?.why) ?? failing?.reason, 160)
     ?? cleanDiagText(ev.reason ?? ev.why ?? ev.message, 160);
   const failedStep = failing && typeof failing.step === 'number' && Number.isSafeInteger(failing.step) && failing.step > 0
     && typeof failing.skill === 'string' && /^[a-z_]{1,40}$/u.test(failing.skill)
@@ -98,6 +110,11 @@ export const experienceHash = (v: unknown): string => createHash('sha256').updat
 /** Bind a proposed action to its exact execution, allowing host tool namespaces. */
 export function operationActionHash(tool: string, args: Record<string, unknown>): string {
   const suffix = /^(?:[a-zA-Z][\w.-]*_)?(script|do|act|combat_tactic|flight_plan|chat|interact|move)$/.exec(tool)?.[1];
+  // Citing a lesson changes attribution, never the physical action or its comparable failures.
+  if (suffix === 'do' && Object.hasOwn(args, 'lessonRef')) {
+    const { lessonRef: _ref, ...action } = args;
+    return experienceHash([suffix, action]);
+  }
   return experienceHash([suffix ?? tool, args]);
 }
 function stable(v: unknown): string {
@@ -498,6 +515,10 @@ export class OperationExperienceBook {
     if (!rawInput || typeof rawInput!=='object' || Array.isArray(rawInput)) throw new Error('Experience input must be an object');
     const input={...rawInput} as Record<string,unknown>;
     const operation=String(args.operation??'help');
+    // Never silently infer a write from a nested operation in a read-classified call.
+    if (operation === 'help' && Object.keys(input).length) {
+      throw new Error('Set operation at the TOP level. List evidence: {"action":"experience","operation":"list","input":{"limit":5}}. input.operation only filters by skill. Use returned evidence IDs for operation:"reflect" with top-level requestId, or operation:"distill" to group repeated failures. Nothing written.');
+    }
     const fields:Record<string,string[]>={help:[],list:['operation','controller','kind','run','limit','offset','detail'],
       get:['id'],stats:['operation','controller','kind','run'],reflect:['ids','summary','lesson','conditions','counterexample','verdict']};
     // The public memory schema exposes pagination at the top level for local
@@ -508,7 +529,7 @@ export class OperationExperienceBook {
       input[key]=args[key];
     }
     if(fields[operation])for(const key of Object.keys(input))if(!fields[operation].includes(key))throw new Error(`Unknown experience ${operation} input field: ${key}`);
-    if (args.operation==='help' || !args.operation) return {protocol:'agent-mc-experience/v1',operations:{
+    if (args.operation==='help' || !args.operation) return {protocol:'agent-mc-experience/v1',usage:'Set operation at top level, e.g. {"action":"experience","operation":"list","input":{"limit":5}}. input.operation filters by skill only.',operations:{
       list:'input:{operation?,controller?,kind?,run?,limit:1..20,offset?,detail?:summary|full}; bounded summaries by default. Top-level limit/offset are accepted when unambiguous. Follow nextOffset; get(input:{id}) expands one full record. Recent 1024 rows; exact get retains older rows.',
       get:'input:{id}; exact scope-bound evidence',stats:'input:{operation?,controller?,run?}; bounded window, not model accuracy',
       reflect:'Top-level requestId plus input:{ids,summary,lesson,conditions,counterexample,verdict}; see reflection for types, limits and a complete call. Attributed notebook lesson; no automatic activation'},
@@ -523,7 +544,7 @@ export class OperationExperienceBook {
         evidence:'Replace the example ID with real evidence. Helpful requires a completed operation with measured before/after. A saved interpretation is neither verified mastery nor a completed goal.'},
       privacy:'No prompts, model prose, code, chat or raw arguments. Hashes and allowlisted observations/choice metadata only.',
       meaning:'RPC return, choice probability, execution completion and goal success are different. Unknown effects are never replayed.',
-      next:'Search mc_memory lessons before acting; pass decisionId, exact method revision and memoryRefs in agent-mc/v1 attribution. distill groups distinct native failures as historical notes. Use bounded methods and discover server abilities from real help.'};
+      next:'When applying a lesson, pass mc_do.lessonRef as mc-memory:<id>:<revision>. Stale citations are ignored. Inspect attribution.memoryRefs with experience get and compare the actual terminal outcome. SDK callers can also pass decisionId and exact method revision. distill groups distinct native failures as historical notes. Use bounded methods and discover server abilities from real help.'};
     if (args.operation==='get') return {entry:this.get(ctx.scope,String(input.id)),historical:true};
     if (args.operation==='list') {
       if(input.detail!==undefined&&!['summary','full'].includes(String(input.detail)))throw new Error('Experience list detail must be summary or full');
