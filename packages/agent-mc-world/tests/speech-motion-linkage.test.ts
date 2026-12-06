@@ -138,6 +138,27 @@ it('ignores queued, unconfirmed, preview, and instrumental audio', () => {
   expect(extractAvatarStageCue(started)).toBeNull();
 });
 
+it('matches the active connection at delivery time before consuming a speech cue', async () => {
+  vi.useFakeTimers();
+  let source: string | undefined;
+  const onCue = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(stageState('scoped', { text: '早安' }))));
+  const watcher = new SpeechMotionWatcher({ endpoint: 'http://127.0.0.1:18431', intervalMs: 100, sourceId: () => source, onCue });
+  watcher.start();
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    source = 'another-avatar';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onCue).not.toHaveBeenCalled();
+    source = 'test';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onCue).toHaveBeenCalledTimes(1);
+  } finally {
+    watcher.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('drops cooldown cues and does not dispatch a late stage response after stop', async () => {
   vi.useFakeTimers();
   let state = stageState('speech-1', { text: '早安' });

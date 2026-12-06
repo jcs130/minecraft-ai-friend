@@ -2903,6 +2903,8 @@ export class MinecraftWorld implements World {
     if (endpoint) {
       this.speechMotionWatcher = new SpeechMotionWatcher({
         endpoint,
+        // Match the source selected for this connection by the viewer relay.
+        sourceId: () => this.bridge?.bot ? this.cfg.viewerSpeechSourceId || this.botName || this.bridge.bot.username : undefined,
         onCue: (cue) => {
           this.triggerSpeechIdleMotion(cue);
         },
@@ -8117,7 +8119,10 @@ export class MinecraftWorld implements World {
     if (!scene) return false;
     const actionId = pickSpeechIdleAction(cue, scene.candidates);
     if (!actionId) return false;
-    return this.idleBehavior.startSelected(actionId);
+    const admitted = this.idleBehavior.startSelected(actionId);
+    this.diag.write({ lane: 'body', event: 'speech-idle-gesture', msg: actionId, level: 'debug',
+      data: { actionId: cue.actionId, gesture: actionId, admitted, generation: scene.generation } });
+    return admitted;
   }
 
   protected idleScene(): IdleBehaviorScene | null {

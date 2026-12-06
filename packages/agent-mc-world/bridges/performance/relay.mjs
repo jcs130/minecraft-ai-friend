@@ -1,7 +1,7 @@
 /** Explicit performance endpoint, bound to the observed player's host identity. Never discovers ports. */
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-const routes = new Set(['/speech-source', '/overlay', '/overlay/app.js', '/overlay/styles.css', '/stream']);
+const routes = new Set(['/speech-source', '/overlay', '/overlay/app.js', '/overlay/styles.css', '/overlay/performance.json', '/stream']);
 
 export function createRelay({ endpoint, sourceId }) {
   const base = new URL(endpoint);

@@ -4,8 +4,8 @@
   "baseCommit": "8536b285",
   "path": "packages/modern-viewer/renderer-src/host/viewer-performance-relay.mjs",
   "localCopy": "bridges/performance/relay.mjs",
-  "sha256": "3e79bdfabd12aebb3c9171391170ae5d9774769adecc9c6927a3578e25b2491e",
+  "sha256": "e6b0e8fa96b38c07c7bfa9b385df51c55272ba13f849468ca024f0efe7a44237",
   "status": "committed shared source",
   "declaration": "bridges/performance/relay.d.mts",
-  "commit": "941e8160817b60df0a4fab981ea9e9e2ebe054b6"
+  "commit": "7a513a6cfbc701853e8baa05e75a11edb733f44d"
 }
