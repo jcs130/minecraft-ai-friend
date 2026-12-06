@@ -33,7 +33,7 @@ import { validateServerGuide } from './server-guide.ts';
 import { GameMemoryBook } from './game-memory.ts';
 import { queryMinecraftKnowledge } from './knowledge.ts';
 import {
-  minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex,
+  compactOptionsForText, minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex,
   renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
 } from './options.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
@@ -550,21 +550,42 @@ function compactReadoutForText(readout: Record<string, unknown> | null | undefin
   const reasons = readout.unknownReasons as { notVisible?: number | null; unloaded?: number | null; notReturned?: number | null } | null | undefined;
   const hasNonZeroReasons = reasons
     && ((reasons.notVisible ?? 0) > 0 || (reasons.unloaded ?? 0) > 0 || (reasons.notReturned ?? 0) > 0);
-  const interpretation = readout.scanComplete === true
+  const complete = readout.scanComplete === true;
+  const interpretation = complete
     ? (String(readout.kind) === 'voxels' ? '扫描已读完；未知格为遮挡或未加载。' : '当前可读范围扫描已读完。')
     : '扫描部分完成；仅按已读范围判断。';
   return {
     kind: readout.kind,
     worldKey: readout.worldKey,
-    dimensionType: readout.dimensionType,
+    ...(readout.dimensionType ? { dimensionType: readout.dimensionType } : {}),
     scanComplete: readout.scanComplete,
-    knownComplete: readout.knownComplete,
-    remainingCount: readout.remainingCount,
-    unknownCount: readout.unknownCount,
+    ...(readout.knownComplete !== undefined ? { knownComplete: readout.knownComplete } : {}),
+    ...(!complete || Number(readout.remainingCount ?? 0) > 0 ? { remainingCount: readout.remainingCount } : {}),
+    ...(!complete || Number(readout.unknownCount ?? 0) > 0 ? { unknownCount: readout.unknownCount } : {}),
     ...(hasNonZeroReasons ? { unknownReasons: reasons } : {}),
     ...(readout.continuationAvailable ? { continuationAvailable: true } : {}),
     interpretation,
   };
+}
+
+/** Compact LLM-facing pose frame for mc_observe summary text (keeps full precision in data.frame). */
+function compactFrameForText(frame: unknown, mode: string, anchor: unknown): Record<string, unknown> | undefined {
+  if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return undefined;
+  const f = frame as Record<string, unknown>;
+  const roundCoords = (v: unknown, digits = 2) => {
+    const scale = 10 ** digits;
+    return Array.isArray(v) ? v.map(n => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n * scale) / scale : n)) : v;
+  };
+  const sameFeet = Array.isArray(f.feet) && Array.isArray(anchor)
+    && f.feet.length === anchor.length && f.feet.every((v, i) => v === anchor[i]);
+  const out: Record<string, unknown> = {};
+  if (f.position !== undefined) out.position = roundCoords(f.position, 2);
+  if (f.feet !== undefined && !sameFeet) out.feet = f.feet;
+  if (mode !== 'summary' && f.eye !== undefined) out.eye = roundCoords(f.eye, 2);
+  if (f.eyeHeightSource !== undefined && f.eyeHeightSource !== 'client') out.eyeHeightSource = f.eyeHeightSource;
+  if (typeof f.yawDeg === 'number' && Number.isFinite(f.yawDeg)) out.yawDeg = Math.round(f.yawDeg * 10) / 10;
+  if (typeof f.pitchDeg === 'number' && Number.isFinite(f.pitchDeg)) out.pitchDeg = Math.round(f.pitchDeg * 10) / 10;
+  return out;
 }
 
 /** Compact LLM-facing receipt for mutating mc_memory actions while keeping meta.gameMemory intact. */
@@ -1476,6 +1497,8 @@ export class MinecraftWorld implements World {
   protected escapeLog: Array<{ key: string; at: number }> = [];
   private observeScope = '';
   private readonly observeCache = new Map<string, { observedAt: string; revision: string; summary: Record<string, unknown> }>();
+  /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
+  private readonly recentActionContracts = new Map<string, number>();
 
   constructor(opts: MinecraftWorldOptions) {
     this.cfg = opts.cfg;
@@ -3123,6 +3146,7 @@ export class MinecraftWorld implements World {
     this.taskProgressReading.clear();
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
+    this.recentActionContracts.clear();
     this.resetFocusWindow();
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
     this.analysisJobs.cancelAll();
@@ -4125,7 +4149,7 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         try {
           const result = readMinecraftOptions(this.requestFacts()?.options, args);
-          return { text: this.toolLog('mc_options', args, JSON.stringify(result)), meta: { discovery: result } };
+          return { text: this.toolLog('mc_options', args, JSON.stringify(compactOptionsForText(result))), meta: { discovery: result } };
         } catch (error) { return { text: String(error), failed: true }; }
       },
       mc_railway: async (args, ctx) => {
@@ -4377,6 +4401,7 @@ export class MinecraftWorld implements World {
             ? { ...baseDigest, delta }
             : baseDigest;
           const compactReadout = compactReadoutForText(readout as unknown as Record<string, unknown> | null);
+          const compactFrame = compactFrameForText(data.frame, parsed.mode, anchor);
           const textBase = unchanged
             ? {
                 status: 'unchanged',
@@ -4399,7 +4424,7 @@ export class MinecraftWorld implements World {
                 ...(compactReadout ? { readout: compactReadout } : {}),
                 query_anchor: anchor,
                 observed_at: observedAt,
-                ...(data.frame != null ? { frame: data.frame } : {}),
+                ...(compactFrame ? { frame: compactFrame } : {}),
                 summary,
                 ...(footing ? { footing } : {}),
                 ...(next ? { next_safe_read: next } : {}),
@@ -7023,7 +7048,17 @@ export class MinecraftWorld implements World {
       const skill = correction.helpArguments.skill;
       const help = typeof skill === 'string' ? readSkillHelp({ skill }) : null;
       const trimmedHelp = help && 'text' in help ? help.text.split('\n坐标写成 [x,y,z]')[0] : null;
-      const actionContract = trimmedHelp && trimmedHelp.length <= 6000 ? { skill, text: trimmedHelp } : null;
+      const nowContract = Date.now();
+      const recentlySentContract = typeof skill === 'string'
+        && (nowContract - (this.recentActionContracts.get(skill) ?? -Infinity)) < 60_000;
+      const actionContract = trimmedHelp && trimmedHelp.length <= 6000
+        ? (recentlySentContract
+          ? { skill, note: `近期回执已提供 ${skill} 完整参数说明，请回看或按需调 mc_help` }
+          : { skill, text: trimmedHelp })
+        : null;
+      if (typeof skill === 'string' && trimmedHelp && !recentlySentContract) {
+        this.recentActionContracts.set(skill, nowContract);
+      }
       const visible = { errors: correction.errors.map(({ path, expected, problem }) => ({ path, expected, problem })),
         ...(correction.uncheckedSteps ? { uncheckedSteps: correction.uncheckedSteps } : {}),
         minimal_legal_example: correction.minimal_legal_example, ...(actionContract ? { actionContract } : {}) };
@@ -7294,6 +7329,7 @@ export class MinecraftWorld implements World {
     this.taskProgressReading.clear();
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
+    this.recentActionContracts.clear();
     this.resetFocusWindow();
     this.idleContext.clear();
 

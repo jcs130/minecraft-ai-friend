@@ -82,21 +82,22 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
   const boatSupplies = supplies ? { stacks: supplies.slice(0, 8).map(([name, count]) => ({ name, count })),
     omitted: Math.max(0, supplies.length - 8),
     craftingTables: inventory!.filter(s => s.name === 'crafting_table').reduce((n, s) => n + s.count, 0) } : null;
+  const round1 = (n: number) => Math.round(n * 10) / 10;
   const vehicles = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && (boatItem(e.name) || mountEntity(e.name)))
-    .slice(0, 4).map(e => `${e.name} ${e.distance}格`);
+    .slice(0, 4).map(e => `${e.name} ${round1(e.distance)}格`);
   const nearbyMounts = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && mountEntity(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
-    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance }));
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance: round1(distance) }));
   const mountSupplies = aggregateCounts(inventory, mountSupplyItem, 6);
   const nearbyAnimals = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && animalEntity(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
-    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance }));
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance: round1(distance) }));
   const animalSupplies = aggregateCounts(inventory, animalSupplyItem, 6, animalGearItem);
   const animals = nearbyAnimals.map(e => `${e.name}#${e.entityId ?? '?'} ${e.distance}格`);
   const animalTools = animalSupplies ? animalSupplies.map(row => `${row.name}×${row.count}`) : null;
   const nearbyBoats = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && boatItem(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
-    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? {entityId} : {}), name, distance }));
+    .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? { entityId } : {}), name, distance: round1(distance) }));
   const carriedMaps = inventory ? {
     filled: inventory.filter(s => s.name === 'filled_map').reduce((n, s) => n + s.count, 0),
     empty: inventory.filter(s => s.name === 'map').reduce((n, s) => n + s.count, 0),
@@ -392,4 +393,70 @@ export function readMinecraftOptions(s: MinecraftOptionsSnapshot | null | undefi
   return { schema: s.schema, context: s.context, intent, warning,
     options: s.options.filter(o => o.intents.includes(intent as MinecraftOptionIntent)).slice(0, 10),
     omitted: Math.max(0, s.options.filter(o => o.intents.includes(intent as MinecraftOptionIntent)).length - 10) };
+}
+
+/**
+ * Compact LLM-facing JSON view for mc_options text output while keeping full meta.discovery intact.
+ * Lifts repeated core source metadata, omits empty/unrelated context buckets for the queried intent,
+ * and drops zero-count pagination boilerplate.
+ */
+export function compactOptionsForText(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const r = result as Record<string, unknown>;
+  const intent = typeof r.intent === 'string' ? r.intent : 'index';
+  const out: Record<string, unknown> = { schema: r.schema };
+  if (r.status !== undefined) out.status = r.status;
+  if (r.intent !== undefined) out.intent = r.intent;
+  if (r.warning !== undefined) out.warning = r.warning;
+  if (r.index !== undefined) out.index = r.index;
+  if (r.currentClues !== undefined) out.currentClues = r.currentClues;
+
+  if (r.context && typeof r.context === 'object' && !Array.isArray(r.context)) {
+    const rawCtx = r.context as Record<string, unknown>;
+    const keepByIntent: Record<string, readonly string[]> = {
+      food: ['food', 'carriedFood', 'nearbyAnimals', 'animalSupplies'],
+      equipment: ['meleeEquipment', 'arrows'],
+      travel: ['inWater', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'boatSupplies', 'waterCrossing', 'confirmedShore', 'nearbyMounts', 'mountSupplies', 'carriedMaps', 'pacingLoop'],
+      water: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'boatSupplies', 'waterCrossing', 'confirmedShore'],
+      inventory: ['freeSlots'],
+      explore: ['carriedMaps', 'mapSupplies', 'pacingLoop', 'nearbyAnimals', 'animalSupplies'],
+      method: [],
+    };
+    const alwaysKeep = new Set(['sampledAt', 'food', 'freeSlots', 'travelling', 'bodyTask', 'bodyRestriction']);
+    const allowed = intent === 'index' ? null : new Set([...alwaysKeep, ...(keepByIntent[intent] ?? [])]);
+    const compactCtx: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawCtx)) {
+      if (allowed && !allowed.has(k)) continue;
+      if (v === undefined) continue;
+      if ((k === 'bodyTask' || k === 'bodyRestriction' || k === 'oxygen' || k === 'confirmedShore') && v === null) continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      compactCtx[k] = v;
+    }
+    out.context = compactCtx;
+  }
+
+  if (Array.isArray(r.options)) {
+    const hasCoreSource = r.options.some((o) =>
+      o && typeof o === 'object' && (o as { source?: { kind?: unknown } }).source?.kind === 'core');
+    if (hasCoreSource) out.defaultSource = source;
+    out.options = r.options.map((raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+      const o = raw as Record<string, unknown>;
+      const src = o.source as { kind?: unknown } | undefined;
+      const compact: Record<string, unknown> = {
+        id: o.id,
+        title: o.title,
+        purpose: o.purpose,
+        support: o.support,
+        evidence: o.evidence,
+        checks: o.checks,
+        read: o.read,
+      };
+      if (intent === 'index' && o.intents !== undefined) compact.intents = o.intents;
+      if (src && src.kind !== 'core') compact.source = src;
+      return compact;
+    });
+  }
+  if (typeof r.omitted === 'number' && r.omitted > 0) out.omitted = r.omitted;
+  return out;
 }
