@@ -24,7 +24,7 @@ import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive } from '
  * 入队不启动;任务队列**挂起**不是抢占,战后从断点续做(非幂等步不重跑)。
  */
 import type { Bot } from 'mineflayer';
-import { nativeBodyBlockedReason } from './body-readiness.ts';
+import { nativeBodyBlockedReason, nativePhysicsDriverStale } from './body-readiness.ts';
 import { captureDeathTarget, matchesDeathTarget, type DeathTargetIdentity } from './entity-death-identity.ts';
 import type { MobDeathReceipt } from '../src/contracts/mob-death.ts';
 import { ownKillCredit } from './mob-death.ts';
@@ -370,6 +370,7 @@ export class CombatSession {
   private sceneBefore: CombatScene | undefined;
   /** 会话级总_cap 起点:仅 idle→engage 时重置,内部 fight/retreat 振荡不重置 */
   private sessionStartedAt = 0;
+  private readonly stalledDrivers = new WeakSet<Bot>();
   /** 总_cap 触发后的被动再进场冷却;受击自卫(hurt=true)不受此限 */
   private capCooldownUntil = 0;
   private deadlineAt = 0;
@@ -873,6 +874,15 @@ export class CombatSession {
       this.end('stuck');
       return;
     }
+    // The watcher may release an expired lease, but must never run a second
+    // physics loop. A mount remains usable by the queued vehicle controller.
+    if (this.state !== 'idle' && this.bot && nativePhysicsDriverStale(this.bot, this.sessionStartedAt)) {
+      if (this.bot !== this.opts.getBot()) { this.end('gone'); return; }
+      this.stalledDrivers.add(this.bot);
+      this.opts.emit('当前身体没有步行物理更新，交战驱动已停止，交还队列。未确认脱困或目标消失。', true, false);
+      this.end('stuck');
+      return;
+    }
     if (this.state !== 'idle') return;
     const t = this.opts.tuning();
     // 逃生与主动攻击各自持有身体，巡检不重复接管。
@@ -880,6 +890,10 @@ export class CombatSession {
     if (t.fight === 'off') return;
     const bot = this.opts.getBot();
     if (!this.alive(bot)) { this.provokedPlayers.clear(); return; }
+    if (this.stalledDrivers.has(bot)) {
+      if (nativePhysicsDriverStale(bot, 0)) return;
+      this.stalledDrivers.delete(bot);
+    }
     if (!t.arena && Date.now() < this.cooldownUntil) {
       // 即使处于卡住/繁忙冷却窗口，贴近的引爆苦力怕仍必须立刻避险
       if (!this.opts.taskEating?.()) {
