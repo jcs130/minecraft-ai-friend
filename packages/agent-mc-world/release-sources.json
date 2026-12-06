@@ -1,7 +1,7 @@
 {
   "viewer": {
     "repository": "https://github.com/jcs130/mc-visual-console",
-    "commit": "7a513a6cfbc701853e8baa05e75a11edb733f44d",
+    "commit": "5220e7d828cf9216e281393b5660be6a899b029d",
     "assetPack": "java-1.21.1",
     "additionalPacks": [
       "java-1.20.6",
@@ -9,8 +9,8 @@
       "java-1.21.5"
     ],
     "preset": null,
-    "artifact": "vendor/mc-visual-console-java-1.21.1-7a513a6c-compatible.tgz",
-    "sha256": "89b5f082e29ae0def0cc3f9d13fdbad5d3b162fabecd8029ff8d63472524eaa3",
+    "artifact": "vendor/mc-visual-console-java-1.21.1-5220e7d8-compatible.tgz",
+    "sha256": "e3a79d377980f7bdee6a1ce308f603768cf36bdcff89dfd8aee3fa59f1712143",
     "soundPacks": [
       "java-1.21.1-sounds",
       "java-1.20.6-sounds",
@@ -29,11 +29,11 @@
       {
         "version": "1.21.11",
         "distribution": "local overlay only, excluded from the archive",
-        "rendererUpstreamMerge": "7a513a6cfbc701853e8baa05e75a11edb733f44d",
-        "treeSha256": "bf976117fb185fe6c3a1a6ebec8ff14ec87dd2883bcca982dcf052fea195e970",
+        "rendererUpstreamMerge": "5220e7d828cf9216e281393b5660be6a899b029d",
+        "treeSha256": "ba731334f7a1b613c28ff3c0c83d24d731cf8450046589654360d12db896329b",
         "fileCount": 10731,
         "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "5b8d386f9d9004a7d7843f5d7653d4f0ef8413e084752ca4d1df54d2eb4e6150",
+        "browserBundleSha256": "14cfcc35a8b5e24d2c9b8c59b06cca87c81b6596c124d95f8b71224bd39d223b",
         "mesherSha256": "59f16d54e5b172e0c0f64b3697fad7eb8e5d52b34095a6bcf1d341c7593be57e",
         "viewerContentSha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
         "fontManifestSha256": "8c965d846c0aa12448a113475ea566d79a73961475e93b2142ad6849cf74cf7d",
@@ -47,8 +47,8 @@
       "filesCheckedAgainstCurrentSharedAssetPacks": 28
     },
     "previousFrozenInput": {
-      "commit": "cb444d2cf8169a655d284f5b4a0538dc161cd9a5",
-      "sha256": "0b99038907b2a62989032e1aaa37f78e69dd60c9fef467a2298d42f9424c1140"
+      "commit": "7a513a6cfbc701853e8baa05e75a11edb733f44d",
+      "sha256": "89b5f082e29ae0def0cc3f9d13fdbad5d3b162fabecd8029ff8d63472524eaa3"
     },
     "originalAssetInput": {
       "commit": "4da993d1d96e79c7ba195ef38d49976250a621aa",
@@ -63,10 +63,10 @@
       {
         "version": "1.21.1",
         "clientJarSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
-        "browserBundleSha256": "55d9f4f1a5267e1f26883538d457148fcec7183b8f0572a9cdd6fa9e51fbbb31",
+        "browserBundleSha256": "005dfcffb51c9be696859c9d08858efc8f6408854d99a8f48cdb2dceeb860723",
         "mesherSha256": "eccc36223eb41b696a3cbedf31a80b3b6b101323f2e71578fc77699fc38e5074",
         "buildSource": {
-          "sourceSha256": "f23c3ba66c06d0e79b4b9385973187e2c9507ddae841e9057f209d34bd4558c2",
+          "sourceSha256": "a5f9e3322be0dfce0a313e36dd6b460a67e89a4f466d7bd46db49b59af3a4682",
           "sourceFiles": 466,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -97,10 +97,10 @@
       {
         "version": "1.20.6",
         "clientJarSha256": "02dfd345ac1ad55692d5dbc8486ac7e4fea72cd54ac494a79cd48963048e56b2",
-        "browserBundleSha256": "c71c598489c5c5616002b931ad44084dd544bb13fee78907682adbd0cf6605db",
+        "browserBundleSha256": "3648b1495f14ce0a571539c1426c5c21df89d40cf84878bb8f50c83aa074297d",
         "mesherSha256": "0dce439b61fe1af9cdae6ee555c5ce4c64d138baee1cd0e3f4a903d204841683",
         "buildSource": {
-          "sourceSha256": "f23c3ba66c06d0e79b4b9385973187e2c9507ddae841e9057f209d34bd4558c2",
+          "sourceSha256": "a5f9e3322be0dfce0a313e36dd6b460a67e89a4f466d7bd46db49b59af3a4682",
           "sourceFiles": 466,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -131,10 +131,10 @@
       {
         "version": "1.21.11",
         "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "2c3608d91c5c09a9673c8cdf03014e39611f9ac3e58318eb06bb67253a2cceab",
+        "browserBundleSha256": "e97556232c9916cbb1818a4f66fa79006fe8d80dfd05ed3b56eaba64d06e05e9",
         "mesherSha256": "59f16d54e5b172e0c0f64b3697fad7eb8e5d52b34095a6bcf1d341c7593be57e",
         "buildSource": {
-          "sourceSha256": "f23c3ba66c06d0e79b4b9385973187e2c9507ddae841e9057f209d34bd4558c2",
+          "sourceSha256": "a5f9e3322be0dfce0a313e36dd6b460a67e89a4f466d7bd46db49b59af3a4682",
           "sourceFiles": 466,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -165,10 +165,10 @@
       {
         "version": "1.21.5",
         "clientJarSha256": "522672ad20b460c02c2e39b6c5035ef6a849af28eb11ab2ac7eb293d395a8c11",
-        "browserBundleSha256": "ed7a4faabf1ccd1318461666ca7bef0027d4ef72393475ce202c6ecf09a26835",
+        "browserBundleSha256": "335c8eb63cc815062181d03703fa6f28da8370e993c5a753165d74cdd2dd18dc",
         "mesherSha256": "9362f28e5aa484204b9fe16752912fedc61e02a75516ce3f995bfe06c36c8fd2",
         "buildSource": {
-          "sourceSha256": "f23c3ba66c06d0e79b4b9385973187e2c9507ddae841e9057f209d34bd4558c2",
+          "sourceSha256": "a5f9e3322be0dfce0a313e36dd6b460a67e89a4f466d7bd46db49b59af3a4682",
           "sourceFiles": 466,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -220,8 +220,8 @@
     ],
     "runtimeRegistryVersion": 1,
     "missingExactMaterials": "automatic-compatible-materials-with-actual-connection-registry",
-    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-7a513a6c/mc-visual-console-java-1.21.1-7a513a6c-compatible.tgz",
-    "distribution": "Viewer release 7a513a6c. Rebuilt all four browser versions. Console, monitor, game assets and audio remain from previousFrozenInput. External 26.1 overlay not rebuilt."
+    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-5220e7d8/mc-visual-console-java-1.21.1-5220e7d8-compatible.tgz",
+    "distribution": "Viewer release 5220e7d8. Rebuilt all four browser versions. Console, monitor, game assets and audio remain from previousFrozenInput. External 26.1 overlay not rebuilt."
   },
   "core": {
     "source": "core/",
