@@ -323,7 +323,7 @@ export function memorySearchTerms(value: string): string[] {
 interface NotebookHooks {
   candidates?: (entries: MemoryCandidate[]) => void; lexical?: (entries: MemoryCandidate[]) => void; ranks?: Map<string, number>;
   include?: (entry: Readonly<MemoryCandidate>) => boolean;
-  protectRotation?: (entry: MemoryCandidate) => boolean;
+  protectRotation?: (entries: readonly MemoryCandidate[]) => ReadonlySet<string>;
 }
 
 /** One serialized writer is supplied by the client's dataDir connection lease. Writes are atomic and bounded. */
@@ -564,8 +564,8 @@ export class GameMemoryBook {
     if (existing && existing.versions.length >= MAX_REVISIONS) throw new Error('Revision limit reached; create a new note referencing this history');
     let rotatedEntry: Entry | null = null;
     if (!existing && book.entries.length >= MAX_ENTRIES) {
-      const eligible = retrieval?.protectRotation
-        ? book.entries.filter(e => !retrieval.protectRotation!({ id: e.id, ...e.versions.at(-1)! })) : book.entries;
+      const protectedIds = retrieval?.protectRotation?.(book.entries.map(e => ({ id: e.id, ...e.versions.at(-1)! })));
+      const eligible = protectedIds?.size ? book.entries.filter(e => !protectedIds.has(e.id)) : book.entries;
       const victim = eligible[pickEvictableEntryIndex(eligible, now)];
       const evictIdx = victim ? book.entries.indexOf(victim) : -1;
       if (evictIdx < 0) {

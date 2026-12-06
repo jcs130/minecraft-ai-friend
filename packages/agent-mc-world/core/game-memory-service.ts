@@ -222,8 +222,10 @@ export class GameMemoryService {
     if (args.action === 'replication') {
       if (Object.keys(args).some(k => !['action', 'limit', 'offset'].includes(k))) throw new Error('replication only accepts limit and offset');
       const result = this.book.execute({ action: 'search', dimension: '*', includeArchived: true, limit: args.limit, offset: args.offset }, ctx);
-      const scope = String(result.scopeKey), ledger = cfg.mode === 'remote' ? new MemoryReplicaLedger(this.directory).entries(memoryTarget(cfg, scope), scope) : {};
-      const entries = (result.entries as MemoryCandidate[]).map(entry => {
+      const scope = String(result.scopeKey), page = result.entries as MemoryCandidate[];
+      const ledger = cfg.mode === 'remote'
+        ? new MemoryReplicaLedger(this.directory).getMany(memoryTarget(cfg, scope), scope, page.map(e => e.id)) : {};
+      const entries = page.map(entry => {
         const full = this.canonical(this.book.execute({ action: 'get', id: entry.id }, ctx).entry as MemoryCandidate);
         const receipt = ledger[entry.id], matches = receipt?.revision === entry.revision && receipt.contentHash === digest(full);
         return { id: entry.id, revision: entry.revision, summary: entry.summary, archived: entry.archived,
@@ -243,14 +245,14 @@ export class GameMemoryService {
       return { ...result, index: await this.tryIndex(cfg, String(result.scopeKey), this.canonical(current), ctx, signal, true) };
     }
     let candidates: MemoryCandidate[] = [], lexical: MemoryCandidate[] = [];
-    let rotationReceipts: Record<string, ReplicaReceipt> | undefined;
     const result = this.book.execute(args, ctx, {
       candidates: entries => { candidates = entries; }, lexical: entries => { lexical = entries; },
-      protectRotation: cfg.mode === 'remote' && cfg.provider === 'powercontext' ? entry => {
-        if (entry.revision <= 1) return false;
+      protectRotation: cfg.mode === 'remote' && cfg.provider === 'powercontext' ? entries => {
+        const revised = entries.filter(e => e.revision > 1);
+        if (!revised.length) return new Set();
         const scope = gameMemoryScopeKey(ctx.scope);
-        rotationReceipts ??= new MemoryReplicaLedger(this.directory).entries(memoryTarget(cfg, scope), scope);
-        return pendingCorrection(rotationReceipts[entry.id], entry.revision, digest(entry));
+        const receipts = new MemoryReplicaLedger(this.directory).getMany(memoryTarget(cfg, scope), scope, revised.map(e => e.id));
+        return new Set(revised.filter(e => pendingCorrection(receipts[e.id], e.revision, digest(e))).map(e => e.id));
       } : undefined,
     });
     if (args.action === 'help' || !args.action) return { ...result, retrievalMode: cfg.mode, serviceLearning: { enabled: cfg.learningEnabled, help: 'Use action:service,operation:help for optional evidence, reviewed experience and bounded context workflows.' },
@@ -371,7 +373,7 @@ export class GameMemoryService {
         if (Buffer.byteLength(serialized, 'utf8') > 8192) throw new Error('PowerContext memory exceeds 8192 UTF-8 bytes; local note preserved');
       }
       const ledger = new MemoryReplicaLedger(this.directory), target = memoryTarget(cfg, scope), contentHash = digest(e);
-      const old = ledger.entries(target, scope)[e.id];
+      const old = ledger.get(target, scope, e.id);
       if (old?.revision === e.revision && old.contentHash === contentHash) {
         const legacyCorrection = cfg.provider === 'powercontext' && e.revision > 1 && !old.nativeRevisions;
         if (old.status === 'stored' && !legacyCorrection) return { ...old, mode: 'remote', replayed: false };

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GameMemoryBook, type GameMemoryContext } from '../core/game-memory.ts';
 import { GAME_MEMORY_DEFAULTS, GameMemoryService, type GameMemoryConfig } from '../core/game-memory-service.ts';
-import { canonicalMemoryJson, KNOWLEDGE_CACHE_MAX_AGE_MS, MemoryKnowledgeCache, memoryHash } from '../core/game-memory-redundancy.ts';
+import { canonicalMemoryJson, KNOWLEDGE_CACHE_MAX_AGE_MS, MemoryKnowledgeCache, memoryHash, memoryTarget } from '../core/game-memory-redundancy.ts';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.unstubAllEnvs(); });
@@ -78,6 +78,34 @@ it('retains the exact PowerContext artifact receipt across restart without submi
   expect(await reopen().execute({ action: 'sync', id, expectedRevision: 1 }, ctx, config))
     .toMatchObject({ index: { status: 'stored', replayed: false, artifacts: [artifact], scopeId: 'game-only' } });
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('replicates a new note past the legacy cap and reopens its exact receipt', async () => {
+  const artifact = { family: 'atomic-memory', artifact_id: 'remote-after-cap', revision: 1 };
+  const { dir, service, reopen, request } = setup((url, body) => {
+    expect(url.pathname).toBe('/v1/memory/remember');
+    return json({ records: [{ text: body.text, artifact }] });
+  });
+  const config = { ...GAME_MEMORY_DEFAULTS, ...cfg, mode: 'remote' as const, provider: 'powercontext' as const, scopeId: 'game-only' };
+  const scope = String(new GameMemoryBook(dir).execute({ action: 'search' }, ctx).scopeKey);
+  const path = join(dir, 'replicas', memoryTarget(config, scope) + '.json');
+  const row = { revision: 1, contentHash: 'a'.repeat(64), at: new Date().toISOString(), status: 'stored', searchVerified: false,
+    nativeRevisions: true, artifacts: [artifact], scopeId: config.scopeId };
+  const entries = Object.fromEntries(Array.from({ length: 2000 }, (_, i) =>
+    [`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, row]));
+  const original = JSON.stringify({ version: 1, scope, entries });
+  mkdirSync(join(dir, 'replicas'));
+  writeFileSync(path, original);
+
+  const saved = await service.execute(note, ctx, config);
+  const { id } = saved.entry as { id: string };
+  expect(saved).toMatchObject({ saved: true, index: { status: 'stored', artifacts: [artifact] } });
+  expect(await reopen().execute({ action: 'replication' }, ctx, config))
+    .toMatchObject({ entries: [{ id, currentRevisionConfirmed: true, state: 'stored' }] });
+  expect(await reopen().execute({ action: 'sync', id, expectedRevision: 1 }, ctx, config))
+    .toMatchObject({ index: { status: 'stored', artifacts: [artifact], replayed: false } });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(readFileSync(path, 'utf8')).toBe(original);
 });
 
 it('preserves the newest revision receipt when an older dispatch finishes later and tracks archival separately', async () => {
