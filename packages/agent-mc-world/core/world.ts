@@ -11,6 +11,7 @@ import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-sc
 import { operationInventory } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
+import { viewerRiderLook } from './viewer-vehicle-state.ts';
 import { readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
 import { installServerChatPolicy } from './server-profiles.ts';
 import { fatalDamageText, observeMobDeaths, ownKillCredit } from './mob-death.ts';
@@ -80,7 +81,16 @@ import { Bridge } from './bridge.ts';
 import { normalizeAgentActivity, AgentActivityHistory } from './viewer-activity.mjs';
 import { publishAgentActivity as publishViewerActivity } from './viewer-agent.mjs';
 import { captureMinecraftView, closeMinecraftViewCapture, warmMinecraftViewCapture, type SubmapOptions } from './visual-capture.ts';
-import { submapMedium, cardinalClearanceText, upClearanceText, downClearanceText } from './submap-observation.ts';
+import {
+  submapMedium, submapOxygen,
+  cardinalClearanceText,
+  upClearanceText,
+  downClearanceText,
+  submapTimeLightText,
+  submapGearSummary,
+  submapObservedEntities,
+  submapSectorSummaries,
+} from './submap-observation.ts';
 import { renderSubmapReuseNotice, SubmapKeyframeManager } from './submap-keyframe.ts';
 import { PhotographyService } from './photography.ts';
 import { captureVoxelScene } from './voxel-scene.ts';
@@ -673,6 +683,9 @@ export class MinecraftWorld implements World {
   private consecutiveSameModeObserve = 0;
   private lastObserveMode = '';
   protected readonly submapKeyframes = new SubmapKeyframeManager();
+  private submapTrail: Array<{ x: number; z: number }> = [];
+  private trailBot?: WeakRef<Bot>;
+  private trailScope = '';
   private lastAddressedSelfAt = 0;
   private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
@@ -1077,7 +1090,28 @@ export class MinecraftWorld implements World {
     };
   }
 
+  private recordSubmapTrail(bot: Bot): void {
+    const pos = bot.entity?.position;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+    const { key, revision } = readWorldIdentity(bot);
+    const scope = JSON.stringify([this.connectionGeneration, key, revision, bot.game?.dimension]);
+    if (!key || this.trailBot?.deref() !== bot || this.trailScope !== scope) {
+      this.submapTrail = [];
+      this.trailBot = new WeakRef(bot);
+      this.trailScope = scope;
+    }
+    if (!key) return;
+    const last = this.submapTrail.at(-1);
+    const distance = last ? Math.hypot(pos.x - last.x, pos.z - last.z) : Infinity;
+    if (distance > 96) this.submapTrail = [];
+    if (distance >= 3) {
+      this.submapTrail.push({ x: pos.x, z: pos.z });
+      if (this.submapTrail.length > 14) this.submapTrail.shift();
+    }
+  }
+
   private buildSubmapOptions(bot: Bot): SubmapOptions {
+    this.recordSubmapTrail(bot);
     const pos = bot.entity.position;
     const inWater = bodyInWater(bot) || headInWater(bot);
     const eyeHeight = currentEyeHeight(bot);
@@ -1094,21 +1128,36 @@ export class MinecraftWorld implements World {
       .sort((a, b) => Math.hypot(a.pos[0] - pos.x, a.pos[2] - pos.z) - Math.hypot(b.pos[0] - pos.x, b.pos[2] - pos.z))
       .slice(0, 8)
       .map((m) => ({ at: [m.pos[0], m.pos[1], m.pos[2]] as [number, number, number], anchor: 'block' as const, label: m.name.slice(0, 16) }));
+    const entities = submapObservedEntities(bot, Math.min(32, Math.round(span / 2)), 12);
+    const sectors = submapSectorSummaries(bot, eyeY, inWater, entities);
+    let start = this.submapTrail.length;
+    while (start > 0 && Math.hypot(this.submapTrail[start - 1]!.x - pos.x, this.submapTrail[start - 1]!.z - pos.z) <= span * 0.75) start--;
+    const trail = this.submapTrail.slice(start).map((p): [number, number] => [p.x, p.z]);
+    const oxygen = headInWater(bot) ? submapOxygen(bot) : null;
+    const yaw = viewerRiderLook(bot).yaw;
+    const world = readWorldIdentity(bot);
     return {
       span,
       grid: 'auto',
       labels: 'auto',
-      fov: 90,
+      fov: 108,
       eyeHeight,
       pitchDeg: 0,
-      markers,
+      markers: world.key ? markers : [],
       hud: {
+        sampledAtPosition: [pos.x, pos.y, pos.z],
+        ...(world.key ? { worldKey: world.key, worldRevision: world.revision } : {}),
         biome: biomeAt(bot, pos),
         medium: submapMedium(bot),
         health: Number.isFinite(bot.health) ? Math.round(bot.health) : null,
         food: Number.isFinite(bot.food) ? Math.round(bot.food) : null,
-        yaw: typeof bot.entity.yaw === 'number' && Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : null,
-        goal: goalAt ? { at: goalAt, label: '目标' } : null,
+        oxygen,
+        yaw: Number.isFinite(yaw) ? yaw : null,
+        timeLight: submapTimeLightText(bot),
+        gear: this.bridge?.invSynced === false ? '' : submapGearSummary(bot),
+        goal: world.key && goalAt ? { at: goalAt, label: '目标' } : null,
+        trail,
+        entities,
         clearances: {
           north: cardinalClearanceText(bot, 0, -1, eyeY, inWater),
           east: cardinalClearanceText(bot, 1, 0, eyeY, inWater),
@@ -1117,6 +1166,7 @@ export class MinecraftWorld implements World {
           up: upClearanceText(bot, eyeY, inWater),
           down: downClearanceText(bot, Math.floor(pos.y)),
         },
+        sectors,
       },
     };
   }
@@ -5019,21 +5069,40 @@ export class MinecraftWorld implements World {
     const generation = this.connectionGeneration;
     const current = () => !this.shuttingDown && this.host === host && this.connectionGeneration === generation
       && this.bridge?.bot === bot && !!bot.entity && this.bridge?.viewerUrl === viewerUrl
-      && String(bot.game.dimension ?? 'unknown') === dimension && readWorldIdentity(bot).revision === world.revision;
+      && String(bot.game.dimension ?? 'unknown') === dimension && readWorldIdentity(bot).key === world.key && readWorldIdentity(bot).revision === world.revision;
     try {
       const capture = await captureMinecraftView({
         viewerUrl,
         mode,
         fov: args.fov as number | undefined,
         overview: args.overview as OverviewOptions | undefined,
-        ...(mode === 'submap' ? { submap: this.buildSubmapOptions(bot) } : {}),
+        ...(mode === 'submap' ? { sampleSubmap: () => {
+          if (!current()) throw new Error('拍摄期间游戏连接或世界改变，取消旧画面');
+          return this.buildSubmapOptions(bot);
+        } } : {}),
         includeHud: args.include_hud === true,
         timeoutMs: 25_000,
         signal: ctx.signal,
       });
       this.diag.write({ lane: 'world', event: 'visual-capture', msg: capture.mode,
-        data: { ...capture.timings, capturedAt: capture.capturedAt, width: capture.width, height: capture.height } });
-      if (!current()) {
+        data: {
+          ...capture.timings,
+          capturedAt: capture.capturedAt,
+          width: capture.width,
+          height: capture.height,
+          ...(capture.submap ? {
+            seenTopCells: capture.submap.seenTopCells,
+            seenUnderCoverCells: capture.submap.seenUnderCoverCells,
+            seenFrontierCells: capture.submap.seenFrontierCells,
+            memoryCells: capture.submap.memoryCells,
+            hudRejected: capture.submap.hudRejected,
+            coverage: capture.submap.coverage,
+            effectiveHorizontalFov: capture.submap.effectiveHorizontalFov,
+          } : {}),
+        } });
+      const map = capture.submap;
+      const scopedMap = map && (map.worldKey !== undefined || map.worldRevision !== undefined);
+      if (!current() || map?.hudRejected === 'world' || (scopedMap && (map.worldKey !== world.key || map.worldRevision !== world.revision))) {
         return { text: this.toolLog(name, args, '[mc_visual 失败] 拍摄期间游戏连接或维度改变，旧画面已丢弃'), failed: true };
       }
       if (sceneReview && mode === 'overview' && (capture.overview?.source !== 'eye-visible-and-visual-history'
@@ -5056,8 +5125,8 @@ export class MinecraftWorld implements World {
         : feetWet === true ? '脚部在水中，尚未确认登岸'
         : feetWet === undefined || headWet === undefined ? '水中状态未核实'
         : '头脚所在格未读到水';
-      const oxygen = headWet && Number.isFinite(bot.oxygenLevel)
-        ? `；氧气 ${Math.max(0, Math.min(20, bot.oxygenLevel))}/20` : '';
+      const oxygen = headWet && submapOxygen(bot) !== null
+        ? `；氧气 ${submapOxygen(bot)}/20` : '';
       const coord = (n: number) => String(Math.round(n * 1000) / 1000);
       let submapKeyframeId: string | undefined;
       if (capture.submap) {
@@ -5072,7 +5141,7 @@ export class MinecraftWorld implements World {
       }
       const submapNum = submapKeyframeId ? submapKeyframeId.replace(/^submap#/, '#') : '';
       const description = capture.submap ? [
-        `[周围环视印象 ${submapNum}] ${capture.capturedAt} ${worldDimensionOf(bot)}，拍摄位置 (${capture.submap.player.at.map(coord).join(',')})，返回时 (${location})，${submapMedium(bot)}，群系 ${biomeAt(bot, after)}。仅依据当时可见内容，未显示的区域未知。${focus ? ` 关注：${focus}` : ''}`,
+        `[周围环视印象 ${submapNum}] ${capture.capturedAt} ${worldDimensionOf(bot)}，拍摄位置 (${capture.submap.player.at.map(coord).join(',')})，返回时 (${location})，${submapMedium(bot)}，群系 ${biomeAt(bot, after)}。区分拍摄时所见与历史地形、标记、轨迹。未显示区域未知。${focus ? ` 关注：${focus}` : ''}`,
         `覆盖半径 ${Math.round(capture.submap.span / 2)} 格（左=北上地形，右=北/东/上与南/西/下六向）；位移<${this.submapKeyframes.policy.retriggerHorizontalBlocks}格且未大幅改地形前自动复用，无需重看。`,
       ].join('\n') : capture.overview ? [
         `[mc_visual overview] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}；北=-Z，右=+X。`,
@@ -9574,6 +9643,7 @@ export class MinecraftWorld implements World {
   protected reportWorldDelta(): void {
     const snap = this.snapshot();
     if (!snap) return;
+    if (this.bridge?.bot) this.recordSubmapTrail(this.bridge.bot);
     this.lastWorldEmitAt = Date.now();
     const inventory = this.inventoryReading(snap, true);
     if (!this.lastReported) {

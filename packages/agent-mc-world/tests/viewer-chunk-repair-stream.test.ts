@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { io } from 'socket.io-client';
 import { Vec3 } from 'vec3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { startModernViewer } from '../core/modern-viewer.ts';
 import { freeViewerPort, viewerBot } from './fixtures/viewer-bot.ts';
 
@@ -28,11 +29,11 @@ async function chunkFixture(assetsDir: string, version: string) {
   const viewer = await startModernViewer(bot as never, { assetsDir, port: await freeViewerPort(), remoteTextures: false });
   const sockets: Array<ReturnType<typeof io>> = [];
 
-  function connect(overlay = false) {
+  function connect(overlay = false, extraHeaders?: Record<string, string>) {
     const chunks: string[] = [];
     const states: Array<{ streamed: number; expected: number; retried: number }> = [];
     const socket = io(viewer.url, {
-      autoConnect: false, reconnection: false, transports: ['websocket'], query: overlay ? { overlay: '1' } : {},
+      extraHeaders, autoConnect: false, reconnection: false, transports: ['websocket'], query: overlay ? { overlay: '1' } : {},
     });
     sockets.push(socket);
     socket.on('loadChunk', value => chunks.push(keyAt(value)));
@@ -74,6 +75,22 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
     }
   });
   afterAll(async () => { if (assetsDir) await rm(assetsDir, { recursive: true, force: true }); });
+
+  it('negotiates four chunks only for submap captures and sends the actual world key', async () => {
+    const fixture = await chunkFixture(assetsDir, version);
+    const detach = installWorldIdentity(fixture.bot as never);
+    try {
+      fixture.protocol.emit('login', { worldState: { name: 'minecraft:custom' } });
+      const ordinary = fixture.connect(false, { 'x-mc-viewer-capture': '1' });
+      await expect.poll(() => ordinary.states[0]?.expected).toBe(25);
+      ordinary.socket.disconnect();
+      const map = fixture.connect(false, { 'x-mc-viewer-capture': '1', 'x-mc-viewer-submap': '1' });
+      let biome: unknown;
+      map.socket.on('biome', value => { biome = value; });
+      await expect.poll(() => map.states[0]?.expected).toBe(81);
+      expect(biome).toMatchObject({ worldKey: 'minecraft:custom', worldRevision: 1 });
+    } finally { detach(); await fixture.close(); }
+  });
 
   it('shares one repair budget, preserves streamed state and limits repeated browser requests', async () => {
     const fixture = await chunkFixture(assetsDir, version);
