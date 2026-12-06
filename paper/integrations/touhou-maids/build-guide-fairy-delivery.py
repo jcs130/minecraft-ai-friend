@@ -1,7 +1,7 @@
-"""Build the guide travel and conversation overlay over the pinned live bridge.
+"""Build the guide feedback overlay over the pinned live bridge.
 
-The deployed 0.1.83 bridge supplies the existing speech and body actions.
-Only the travel, addressing and guide classes and the plugin version are updated.
+The deployed 0.1.84 bridge supplies the existing speech and follow behavior.
+Only guide presence, nearby feedback and the plugin version are updated.
 """
 import argparse
 import hashlib
@@ -11,9 +11,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-BASE_SHA256 = "56118b0db4491d97b4e550d332dc05d4a8d6899fb28ec61fa0ebf97a9ada4165"
-VERSION = "0.1.84-guide-fairy-v3"
-CLASSES = ("GuideCompanions", "HybridMaidPlugin", "MaidAddressing", "NativeMaidNearbyChat", "NativeMaidOwnerTravel")
+BASE_SHA256 = "3134d71e4dee5653228a71aa11e922af52f582e4f46c9ccf28c0c3b7b2c9ead1"
+VERSION = "0.1.85-guide-fairy-v4"
+CLASSES = ("GuideCompanions", "HybridMaidPlugin", "NativeMaidNearbyChat")
 
 
 def main():

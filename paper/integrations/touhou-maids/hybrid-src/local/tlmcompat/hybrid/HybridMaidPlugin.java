@@ -486,7 +486,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
                     queueResidentConversation(maid.getUUID(), actor.getUniqueId(), actor.getName(), address.text(), event);
                     if (!inbox.contains(maid.getUUID(), event))
                         throw new IllegalStateException("guide_question_not_recorded");
-                    actor.sendActionBar(net.kyori.adventure.text.Component.text("伙伴已收到，正在查看现场。"));
+                    actor.sendMessage(Component.text("[伙伴] 已收到，正在查看现场。", NamedTextColor.GRAY));
                     getLogger().fine("Guide input queued for " + maid.getUUID() + " event " + event);
                 }
                 return;

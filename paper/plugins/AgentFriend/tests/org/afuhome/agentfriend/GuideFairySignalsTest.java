@@ -69,6 +69,12 @@ public final class GuideFairySignalsTest {
         }
         check(GuideFairySignals.supplyHint("千灯新村", false).contains("旅人互助仓"), "village supplies");
         check(GuideFairySignals.supplyHint("千灯主城", false).contains("主城公会"), "city supplies");
+        check(GuideFairySignals.supplyHint("村庄练习塔", false).contains("试炼管理员"), "tower supplies use the tower's own service");
+        check(GuideFairySignals.supplyHint("村庄练习塔", true).contains("安全离场"), "tower participants get safe exit advice before supplies");
+        check(!GuideFairySignals.armorWarningTime(11999) && GuideFairySignals.armorWarningTime(12000), "armor reminder starts at dusk");
+        check(GuideFairySignals.armorWarningTime(13500) && !GuideFairySignals.armorWarningTime(23000), "armor warning closes at dawn");
+        check(GuideFairySignals.guideDirectionHint("world", 0, 65, 0, "world", -10, 65, -4).startsWith("西偏北"),
+                "local guide uses a precise bearing from the current position");
         check(!GuideFairySignals.supplyHint("艾恩葛朗特·起始之城", false).contains("互助仓"), "different dimensions never get village supplies");
         check(GuideFairySignals.supplyHint("千灯新村", true).contains("安全离场"), "combat guidance prioritizes safe exit");
 

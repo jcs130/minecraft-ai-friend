@@ -174,7 +174,7 @@ final class NativeMaidNearbyChat implements Listener {
         if (maid == null || !plugin.guideDialogue(actor, maid) || !maid.isAlive() || maid.isRemoved()
                 || !actor.getWorld().equals(maid.getBukkitEntity().getWorld()) || !actor.canSee(maid.getBukkitEntity())
                 || !MaidConversationRange.within(maid, actor, MaidConversationRange.speaker(maid, actor))) {
-            if (explicit) actor.sendActionBar(net.kyori.adventure.text.Component.text("伙伴还没到附近，可在伙伴菜单召回。"));
+            if (explicit) actor.sendMessage(net.kyori.adventure.text.Component.text("[伙伴] 伙伴还没到附近，可在伙伴菜单召回。"));
             return explicit;
         }
         if (!explicit && (!MaidConversationRange.within(maid, actor, 5)

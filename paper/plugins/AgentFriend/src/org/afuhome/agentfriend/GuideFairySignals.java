@@ -7,6 +7,10 @@ final class GuideFairySignals {
     private static final String[] BEARINGS = {
             "正东", "东南", "正南", "西南", "正西", "西北", "正北", "东北"
     };
+    private static final String[] GUIDE_BEARINGS = {
+            "正东", "东偏南", "东南", "南偏东", "正南", "南偏西", "西南", "西偏南",
+            "正西", "西偏北", "西北", "北偏西", "正北", "北偏东", "东北", "东偏北"
+    };
 
     private GuideFairySignals() { }
 
@@ -33,8 +37,13 @@ final class GuideFairySignals {
         return switch (areaName) {
             case "千灯新村" -> "到新村广场西北的旅人互助仓补给";
             case "千灯主城" -> "到主城公会门前的公共补给箱";
+            case "村庄练习塔" -> "到练习塔入口找试炼管理员打开补给商店";
             default -> "先回最近的安全点补给";
         };
+    }
+
+    static boolean armorWarningTime(long dayTime) {
+        return dayTime >= 12000 && dayTime < 23000;
     }
 
     static String worldLabel(String world) {
@@ -55,6 +64,16 @@ final class GuideFairySignals {
     static String directionHint(String playerWorld, double px, double py, double pz,
                                 String targetWorld, double tx, double ty, double tz,
                                 double arrivalRadius) {
+        return directionHint(BEARINGS, playerWorld, px, py, pz, targetWorld, tx, ty, tz, arrivalRadius);
+    }
+
+    static String guideDirectionHint(String playerWorld, double px, double py, double pz,
+                                     String targetWorld, double tx, double ty, double tz) {
+        return directionHint(GUIDE_BEARINGS, playerWorld, px, py, pz, targetWorld, tx, ty, tz, 6.0);
+    }
+
+    private static String directionHint(String[] bearings, String playerWorld, double px, double py, double pz,
+                                         String targetWorld, double tx, double ty, double tz, double arrivalRadius) {
         if (targetWorld == null || targetWorld.isBlank()) return "";
         if (!sameWorld(playerWorld, targetWorld)) {
             return "在「" + worldLabel(targetWorld) + "」，可通过城门或打开指南针传送";
@@ -66,19 +85,20 @@ final class GuideFairySignals {
         double dist3d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         double absDy = Math.abs(dy);
         double deg = Math.toDegrees(Math.atan2(dz, dx));
-        int idx = ((int) Math.floor((deg + 22.5) / 45.0)) & 7;
+        double sectorWidth = 360.0 / bearings.length;
+        int idx = Math.floorMod((int) Math.floor((deg + sectorWidth / 2.0) / sectorWidth), bearings.length);
         if (absDy >= 5.0) {
             String vertical = dy > 0
                     ? "上方约 " + Math.round(dy) + " 格（需向上层或找阶梯/入口）"
                     : "下方约 " + Math.round(-dy) + " 格（需向下层或找阶梯/入口）";
             if (horiz <= 6.0) return vertical;
-            return BEARINGS[idx] + "方向约 " + Math.round(horiz) + " 格、" + vertical;
+            return bearings[idx] + "方向约 " + Math.round(horiz) + " 格、" + vertical;
         }
         if (dist3d <= 6.0) return "就在身旁";
         if (arrivalRadius > 6.0 && dist3d <= arrivalRadius) {
             return "已抵达目标区域附近（约 " + Math.round(dist3d) + " 格）";
         }
-        return BEARINGS[idx] + "方向约 " + Math.round(horiz) + " 格";
+        return bearings[idx] + "方向约 " + Math.round(horiz) + " 格";
     }
 
     static Signal selectSignal(boolean downed, boolean lowHealth, double health, double maxHealth,
@@ -129,7 +149,7 @@ final class GuideFairySignals {
         }
         if (isNightOutdoors && armorPieces < 2 && !inDungeon) {
             return new Signal("urgent:night_no_armor", "urgent",
-                    "天黑了且护甲较少，提醒先在安全处照明、穿上护甲，再外出冒险");
+                    "天色转暗且护甲较少，提醒先在安全处照明、穿上护甲，再外出冒险");
         }
         if (inDungeon) {
             return new Signal("guide:in_dungeon", "guide",

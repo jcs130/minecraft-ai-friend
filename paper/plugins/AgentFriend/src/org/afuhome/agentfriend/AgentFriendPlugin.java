@@ -790,10 +790,11 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         double maxHp=player.getAttribute(org.bukkit.attribute.Attribute.GENERIC_MAX_HEALTH)!=null
                 ?player.getAttribute(org.bukkit.attribute.Attribute.GENERIC_MAX_HEALTH).getValue():20.0;
         double hp=player.getHealth();
-        boolean lowHealth=!player.isDead()&&hp>0&&hp<=Math.max(6.0,maxHp*0.4);
+        boolean dead=player.isDead();
+        boolean lowHealth=!dead&&hp>0&&hp<=Math.max(6.0,maxHp*0.4);
         int food=player.getFoodLevel();
         boolean hungry=food<=10;
-        boolean inTrial=dungeonParticipant(player),inSite=siteDungeons!=null&&siteDungeons.isParticipant(player),inPvp=pvpParticipant(player),downed=isDowned(player);
+        boolean inTrial=dungeon!=null&&dungeon.isParticipant(player),inSite=siteDungeons!=null&&siteDungeons.isParticipant(player),inPvp=pvpParticipant(player),downed=isDowned(player);
         int armorPieces=0;
         for(ItemStack piece:player.getInventory().getArmorContents())if(piece!=null&&!piece.getType().isAir())armorPieces++;
         boolean hasMelee=false,hasFoodInBag=false,hasCompass=false;
@@ -806,12 +807,13 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
         long dayTime=pWorld!=null?pWorld.getTime()%24000L:0L;
         String period=dayTime<12000L?"白天":dayTime<13500L?"黄昏":"夜晚";
-        boolean isNight=pWorld!=null&&pWorld.getEnvironment()==World.Environment.NORMAL
-                &&dayTime>=13500L&&dayTime<23000L;
+        boolean armorWarning=pWorld!=null&&pWorld.getEnvironment()==World.Environment.NORMAL
+                &&GuideFairySignals.armorWarningTime(dayTime);
         var ownerState=new com.google.gson.JsonObject();
         ownerState.addProperty("health",Math.round(hp));
         ownerState.addProperty("maxHealth",Math.round(maxHp));
         ownerState.addProperty("lowHealth",lowHealth);
+        ownerState.addProperty("dead",dead);
         ownerState.addProperty("food",food);
         ownerState.addProperty("hungry",hungry);
         ownerState.addProperty("world",worldName);
@@ -819,6 +821,12 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         ownerState.addProperty("period",period);
         ownerState.addProperty("weather",pWorld!=null&&pWorld.hasStorm()?"降水":"晴");
         ownerState.addProperty("inTrialTower",inTrial);
+        if(dungeon!=null){
+            String trialRun=dungeon.trialRunId(player);
+            if(!trialRun.isBlank())ownerState.addProperty("trialRunId",trialRun);
+            String recentTrialDefeat=dead?"":dungeon.recentTrialDefeat(player);
+            if(!recentTrialDefeat.isBlank())ownerState.addProperty("recentTrialDefeat",recentTrialDefeat);
+        }
         ownerState.addProperty("inSiteDungeon",inSite);
         ownerState.addProperty("inPvp",inPvp);
         ownerState.addProperty("downed",downed);
@@ -866,8 +874,11 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 boolean isLoaded=row.has("loaded")&&row.get("loaded").getAsBoolean();
                 String posSource=row.has("positionSource")?row.get("positionSource").getAsString():"";
                 if("dengya".equals(gid)){
-                    dengyaHint=GuideFairySignals.directionHint(worldName,pLoc.getX(),pLoc.getY(),pLoc.getZ(),w,gx,gy,gz,8.0);
-                    dengyaNearby=isLoaded&&d3<=8.0;
+                    dengyaHint=GuideFairySignals.guideDirectionHint(worldName,pLoc.getX(),pLoc.getY(),pLoc.getZ(),w,gx,gy,gz);
+                    boolean liveGuide=isLoaded&&"live_entity".equals(posSource);
+                    dengyaNearby=liveGuide&&d3<=8.0;
+                    if(!dengyaHint.isBlank())scene.addProperty("dengyaDirection",dengyaHint);
+                    scene.addProperty("dengyaLoaded",liveGuide);
                 }
                 if(d3<=20.0){
                     String n=row.has("name")?row.get("name").getAsString():"向导";
@@ -902,7 +913,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         safe.add("scene",scene);
 
         var signal=GuideFairySignals.selectSignal(downed,lowHealth,hp,maxHp,hungry,hasFoodInBag,canCastSelfHeal,
-                inTrial||inSite,isNight&&!inPvp,armorPieces,hasStarterKit,areaName,dengyaHint,dengyaNearby,
+                inTrial||inSite,armorWarning&&!inPvp,armorPieces,hasStarterKit,areaName,dengyaHint,dengyaNearby,
                 chapterTitle,chapterId,stageId,stageTitle,stageDescription,directionHint,progressCurrent,progressTarget);
         if(signal!=null){
             var sigObj=new com.google.gson.JsonObject();
