@@ -155,20 +155,29 @@ it('reports directional uncharted sectors, offhand painting hint, and map crafti
   expect(east.unexploredRatio).toBeGreaterThan(0.9);
   expect(west.chartedRatio).toBeGreaterThan(0.9);
   expect(invRead.text).toContain('未绘较多');
+  expect(invRead.text).toContain('若唯一的图内玩家标记确实是你');
   expect(invRead.text).toContain('东(');
   expect(invRead.text).toContain('放到副手');
 
-  // Empty-handed bot receives actionable map crafting guidance
+  // With authoritative local metadata matching current dimension, sectorOrigin upgrades to map_metadata
+  const metaRead = readHeldMap(bot, { id: 4, image: false }, {
+    metadata: () => ({ xCenter: 100, zCenter: 200, dimension: 'minecraft:overworld', scale: 1 }),
+  });
+  expect(metaRead.data.selected?.sectorOrigin).toBe('map_metadata');
+  expect(metaRead.text).toContain('以当前所在位置为参考');
+
+  // Empty-handed bot receives actionable map crafting guidance without overclaiming server recipes
   fake.heldItem = null as any;
   fake.inventory.slots = [null as any];
   fake.inventory.items = () => [];
   const none = readHeldMap(bot, {});
   expect(none.data.status).toBe('no_maps');
   expect(none.text).toContain('8 张纸 + 1 个指南针');
+  expect(none.text).toContain('以当前服配方为准');
   expect(none.text).toContain('guide/map_exploration');
 });
 
-it('reports the newly created filled_map id and offhand painting guidance when activating an empty map', async () => {
+it('reports the newly created filled_map id and offhand painting guidance only when an empty map is actually consumed', async () => {
   vi.useFakeTimers();
   try {
     const items: any[] = [{ name: 'map', count: 1, slot: 36 }];
@@ -194,8 +203,7 @@ it('reports the newly created filled_map id and offhand painting guidance when a
     const pending = skillUse(bot, { skill: 'use', item: 'map' }, ctx);
     await vi.runAllTimersAsync();
     const receipt = await pending;
-    expect(receipt).toContain('已展开空白地图');
-    expect(receipt).toContain('成品地图 #12');
+    expect(receipt).toContain('消耗空白地图并新增成品地图 #12');
     expect(receipt).toContain('"hand":"off"');
     expect(receipt).toContain('mc_view_map {"id":12}');
   } finally {

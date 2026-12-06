@@ -210,7 +210,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         ...(pacingLoop ? [`近 ${pacingLoop.minutes} 分钟累计行进 ${pacingLoop.pathBlocks} 格但活动范围约 ${pacingLoop.spanBlocks} 格（存在反复绕行）`] : []),
       ],
       checks: [
-        '空白地图配方通常为 8 张纸 + 1 个指南针（4 铁锭 + 1 红石粉，甘蔗做纸）；先核对当前服配方与背包空位',
+        '原版空白地图通常需 8 张纸 + 1 个指南针（甘蔗做纸，铁锭与红石做指南针），实际以当前服配方书与背包空位为准',
         '到目标区后用 use {item:"map"} 开成 filled_map，再用 equip {item:"filled_map",hand:"off"} 放副手边走边绘，并用 mc_view_map 读未探索方向',
       ],
       read: [

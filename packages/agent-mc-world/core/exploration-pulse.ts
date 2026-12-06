@@ -197,10 +197,10 @@ export function renderExplorationPulse(pulse: ExplorationPulse): string {
   if (pulse.pacingLoop) {
     const loop = pulse.pacingLoop;
     const mapHint = pulse.carriedMaps?.filled
-      ? '用 mc_view_map 看未绘方向'
+      ? '用 mc_view_map 看图面未绘方向'
       : pulse.carriedMaps?.empty
         ? '用 use {item:"map"} 开随身空白地图'
-        : '可做原版地图(8纸+1指南针)开图记边界';
+        : '可核对配方做地图开图记边界（mc_options {intent:"explore"}）';
     parts.push(`近${loop.minutes}分钟累计行进${loop.pathBlocks}格但范围约${loop.spanBlocks}格（反复绕行）；${mapHint}或换方向突破`);
   }
   if (pulse.missingMilestones.length > 0) {

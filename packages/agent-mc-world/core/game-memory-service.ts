@@ -225,7 +225,8 @@ export class GameMemoryService {
     if (args.action === 'sync') {
       if (Object.keys(args).some(k => !['action', 'id', 'expectedRevision'].includes(k))) throw new Error('sync only accepts id and expectedRevision');
       const result = this.book.execute({ action: 'get', id: args.id }, ctx);
-      const current = result.entry as MemoryCandidate;
+      const current = result.entry as MemoryCandidate & { coldArchived?: boolean };
+      if (current.coldArchived) throw new Error('Memory was rotated to cold archive and is read-only; sync applies only to active notebook entries');
       if (args.expectedRevision !== current.revision) throw new Error('Revision conflict; get current note before sync');
       return { ...result, index: await this.tryIndex(cfg, String(result.scopeKey), this.canonical(current), ctx, signal, true) };
     }

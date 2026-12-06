@@ -104,7 +104,7 @@ it('detects prolonged circling in place without false-triggering on straight-lin
   const pulseNoMap = buildExplorationPulse({ snapshot: noMapSnap, activeGoalsCount: 1, working: false, pacingLoop: loop });
   expect(pulseNoMap.missingMilestones).toContain('探索地图');
   expect(renderExplorationPulse(pulseNoMap)).toContain('反复绕行');
-  expect(renderExplorationPulse(pulseNoMap)).toContain('原版地图');
+  expect(renderExplorationPulse(pulseNoMap)).toContain('核对配方做地图');
 
   const withMapSnap = { inventory: [{ name: 'filled_map', count: 1 }], equipment: [], invSynced: true } as unknown as WorldSnapshot;
   const pulseWithMap = buildExplorationPulse({ snapshot: withMapSnap, activeGoalsCount: 1, working: false, pacingLoop: loop });

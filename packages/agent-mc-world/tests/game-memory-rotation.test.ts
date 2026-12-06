@@ -253,6 +253,12 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
       expect(remoteRes.retrieval.acceptedRemoteMatches).toBe(1);
       expect(remoteRes.entries.map((e: any) => e.id)).toEqual([wolfId]);
       expect(remoteRes.entries[0].coldArchived).toBe(true);
+
+      // Blank-query replication scan remains scoped to active entries, and sync rejects read-only cold archive
+      const repl = await service.execute({ action: 'replication', limit: 20, offset: 0 }, ctx, cfg) as any;
+      expect(repl.entries).toEqual([]);
+      await expect(service.execute({ action: 'sync', id: wolfId, expectedRevision: 1 }, ctx, cfg))
+        .rejects.toThrow('cold archive');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

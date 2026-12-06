@@ -1487,9 +1487,11 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
   const note = useInvNote(beforeInv, bot);
   const handNote = handChangedAfterUse ? ';使用请求发送后主手发生变化，未对新主手发送松开使用' : '';
   if (held === 'map') {
+    const emptyBefore = beforeInv.get('map') ?? 0;
+    const emptyAfter = invCount(bot, (name) => name === 'map');
     const filledBefore = beforeInv.get('filled_map') ?? 0;
     const filledAfter = invCount(bot, (name) => name === 'filled_map');
-    if (filledAfter > filledBefore) {
+    if (emptyAfter < emptyBefore && filledAfter > filledBefore) {
       const afterIds = bot.inventory.items()
         .filter((item) => item.name === 'filled_map')
         .map((item) => readMapId(item as Parameters<typeof readMapId>[0]))
@@ -1497,7 +1499,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       const newIds = [...new Set(afterIds.filter((id) => !beforeMapIds?.has(id)))];
       const idText = newIds.length ? `成品地图 #${newIds.join('、#')}` : '新的成品地图';
       const viewArg = newIds.length === 1 ? ` {"id":${newIds[0]}}` : ' {"list":true}';
-      return `已展开空白地图，获得${idText}${note ? `（${note}）` : ''}；可放到副手 {"skill":"equip","item":"filled_map","hand":"off"} 边走边绘，用 mc_view_map${viewArg} 查看已探索与未探索方向${handNote}`;
+      return `使用空白地图后检测到背包消耗空白地图并新增${idText}${note ? `（${note}）` : ''}；可放到副手 {"skill":"equip","item":"filled_map","hand":"off"} 边走边绘，用 mc_view_map${viewArg} 查看已探索与未探索方向${handNote}`;
     }
   }
   const openedScreen = serverScreen(bot);

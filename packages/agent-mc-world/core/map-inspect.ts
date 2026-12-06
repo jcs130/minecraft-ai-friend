@@ -56,7 +56,7 @@ export type MapReadout = {
     updatedAtMs: number;
     dimension: string | null;
     centerXZ: Pixel | null;
-    sectorOrigin: 'possible_player_marker' | 'map_center';
+    sectorOrigin: 'map_metadata' | 'possible_player_marker' | 'map_center';
     sectors: MapSectorCoverage[];
     icons: Array<MapIcon & { worldXZ?: Pixel }>;
     target?: MapTarget;
@@ -146,7 +146,10 @@ function computeMapSectorCoverage(state: MapState, originPx: number, originPz: n
   });
 }
 
-function renderSectorCoverageLine(sectors: readonly MapSectorCoverage[], origin: 'possible_player_marker' | 'map_center'): string | null {
+function renderSectorCoverageLine(
+  sectors: readonly MapSectorCoverage[],
+  origin: 'map_metadata' | 'possible_player_marker' | 'map_center',
+): string | null {
   const unexplored = [...sectors]
     .filter(s => s.unexploredRatio >= 0.35)
     .sort((a, b) => b.unexploredRatio - a.unexploredRatio)
@@ -156,10 +159,16 @@ function renderSectorCoverageLine(sectors: readonly MapSectorCoverage[], origin:
     .sort((a, b) => b.chartedRatio - a.chartedRatio)
     .slice(0, 2);
   if (!unexplored.length && !charted.length) return null;
-  const ref = origin === 'possible_player_marker' ? '以当前图内玩家标记为参考' : '以图面中心为参考';
+  const ref = origin === 'map_metadata'
+    ? '以当前所在位置为参考'
+    : origin === 'possible_player_marker'
+      ? '若唯一的图内玩家标记确实是你，以其为参考'
+      : '以图面中心为参考';
   const parts: string[] = [];
   if (unexplored.length) {
-    parts.push(`未绘较多：${unexplored.map(s => `${s.direction}(${percent(s.unexploredRatio)})`).join('、')}`);
+    const hasUnreceived = unexplored.some(s => s.unreceivedRatio > 0);
+    const label = hasUnreceived ? '未绘/未收到较多' : '未绘较多';
+    parts.push(`${label}：${unexplored.map(s => `${s.direction}(${percent(s.unexploredRatio)})`).join('、')}`);
   }
   if (charted.length) {
     parts.push(`已绘较多：${charted.map(s => `${s.direction}(${percent(s.chartedRatio)})`).join('、')}`);
@@ -211,7 +220,7 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
     return reply('no_maps', [
       listText
         ? `身上没有可读编号的成品地图。目前有 ${listText}。`
-        : '身上没有地图。可用 8 张纸 + 1 个指南针合成空白地图（map），再用 use {item:"map"} 开成成品地图（filled_map）放副手边走边绘；配方和用法见 mc_knowledge {id:"guide/map_exploration"}。',
+        : '身上没有地图。原版通常用 8 张纸 + 1 个指南针合成空白地图（map，实际以当前服配方为准），再用 use {item:"map"} 开成成品地图（filled_map）放副手边走边绘；配方和用法见 mc_knowledge {id:"guide/map_exploration"}。',
       ...(data.emptyMaps ? ['需要开新图时，在希望记录的地点拿着空白地图执行 use {item:"map"} 开图，得到 filled_map 后可放到副手边走边绘。读地图本身不会开新图。'] : []),
     ].join('\n'));
   }
@@ -234,13 +243,30 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
     return world ? { ...icon, worldXZ: world } : { ...icon };
   });
   const carriedChoice = carried.get(choice)!;
-  const markerForSectors = possiblePlayerMarker(bot, state);
-  const sectorOrigin: 'possible_player_marker' | 'map_center' = markerForSectors ? 'possible_player_marker' : 'map_center';
-  const sectors = computeMapSectorCoverage(
-    state,
-    markerForSectors ? markerForSectors.px : MAP_SIZE / 2,
-    markerForSectors ? markerForSectors.pz : MAP_SIZE / 2,
-  );
+  const position = bot.entity?.position;
+  const metaDimension = dimensionName(metadata?.dimension);
+  let sectorOrigin: 'map_metadata' | 'possible_player_marker' | 'map_center' = 'map_center';
+  let originPx = MAP_SIZE / 2;
+  let originPz = MAP_SIZE / 2;
+  if (metadata && position && Number.isFinite(position.x) && Number.isFinite(position.z)
+    && metaDimension && metaDimension === dimensionName(bot.game?.dimension)) {
+    const px = MAP_SIZE / 2 + (position.x - metadata.xCenter) / per;
+    const pz = MAP_SIZE / 2 + (position.z - metadata.zCenter) / per;
+    if (px >= 0 && px <= MAP_SIZE && pz >= 0 && pz <= MAP_SIZE) {
+      sectorOrigin = 'map_metadata';
+      originPx = px;
+      originPz = pz;
+    }
+  }
+  if (sectorOrigin === 'map_center') {
+    const markerForSectors = possiblePlayerMarker(bot, state);
+    if (markerForSectors) {
+      sectorOrigin = 'possible_player_marker';
+      originPx = markerForSectors.px;
+      originPz = markerForSectors.pz;
+    }
+  }
+  const sectors = computeMapSectorCoverage(state, originPx, originPz);
   const selected: NonNullable<MapReadout['selected']> = {
     id: choice, location: carriedChoice.location, scale: state.scale, blocksPerPixel: per, locked: state.locked,
     knownPixels: state.knownPixels, totalPixels: MAP_AREA, exploredRatio: exploredShare(state),

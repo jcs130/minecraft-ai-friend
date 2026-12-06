@@ -114,8 +114,13 @@ function isValidEntry(value: unknown): value is Entry {
   return typeof e.id === 'string' && e.id.length > 0 && Array.isArray(e.versions) && e.versions.length > 0
     && e.versions.length <= MAX_REVISIONS
     && e.versions.every((v, i) => v && typeof v === 'object' && v.revision === i + 1
+      && typeof v.recordedAt === 'string' && KINDS.includes(v.kind)
       && typeof v.content === 'string' && typeof v.summary === 'string'
-      && Array.isArray(v.tags) && Boolean(v.source));
+      && (v.dimension === null || typeof v.dimension === 'string')
+      && (v.expiresAt === null || typeof v.expiresAt === 'string')
+      && typeof v.archived === 'boolean'
+      && Array.isArray(v.tags) && v.tags.every(t => typeof t === 'string')
+      && Boolean(v.source) && typeof v.source === 'object');
 }
 
 function readColdArchive(archivePath: string, activeIds: ReadonlySet<string>): ColdArchivedRecord[] {
@@ -325,7 +330,9 @@ export class GameMemoryBook {
       if (args.tags !== undefined && (!Array.isArray(args.tags) || !args.tags.length || args.tags.length > 12)) throw new Error('search tags: 1..12 exact tags');
       const tagFilter = (args.tags as unknown[] | undefined)?.map(t => text(t, 'tag', 48).toLocaleLowerCase());
       const activePool: Array<{ e: Entry; v: Revision; cold?: { rotatedAt: string | null } }> = book.entries.map(e => ({ e, v: e.versions.at(-1)! }));
-      const includeCold = query.length > 0 || tagFilter !== undefined || args.includeArchived === true;
+      // Keep blank-query pagination scans (e.g. replication / pending-correction audits)
+      // strictly scoped to active entries; recall cold-rotated entries on targeted queries/tags.
+      const includeCold = query.length > 0 || tagFilter !== undefined;
       const pool = includeCold
         ? [
           ...activePool,

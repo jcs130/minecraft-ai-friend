@@ -1124,10 +1124,11 @@ export class MinecraftWorld implements World {
     const dx = pos.x - this.exploreAnchor.x;
     const dz = pos.z - this.exploreAnchor.z;
     const displaced = Math.round(Math.hypot(dx, dz));
-    if (displaced >= 32) {
+    if (displaced >= 32 && this.bridge?.connectionState?.ready !== false) {
       const dir = bearing(dx, dz);
-      const dim = normalizeDimension(bot.game?.dimension);
+      const dim = worldDimensionOf(bot);
       if (dir && dim) {
+        this.explored.useRealm(this.realmKey());
         const existing = this.explored.currentDimensionMap(dim, this.realmKey())[dir];
         if (!existing || displaced >= existing.distance + 24) {
           const biome = typeof bot.blockAt === 'function' ? biomeAt(bot, pos) : 'unknown';
@@ -1918,7 +1919,7 @@ export class MinecraftWorld implements World {
     if (bot) this.recordSubmapTrail(bot);
     const frontier = bot ? buildExplorationPulse({
       snapshot: snap,
-      exploredMap: this.explored.currentDimensionMap(snap.dimension, this.realmKey()),
+      exploredMap: this.explored.currentDimensionMap(worldDimensionOf(bot), this.realmKey()),
       activeGoalsCount: goals.length,
       working: !!(running || activityQueue?.waiting.length || activityQueue?.hold || this.bodyInhibitReason
         || this.combat?.active || this.reflexes?.environmentOwnerKind),
@@ -7809,8 +7810,9 @@ export class MinecraftWorld implements World {
       });
       this.strayWindowTimer = setTimeout(() => {
         this.strayWindowTimer = null;
+        if (this.shuttingDown || this.methodOwnsBody() || this.combat?.active || this.reflexes?.environmentOwnerKind) return;
         const status = this.executor?.status();
-        if (status?.running || (status?.waiting.length ?? 0) > 0) return;
+        if (status?.running || (status?.waiting.length ?? 0) > 0 || status?.hold) return;
         if (this.bridge?.bot !== bot || bot.currentWindow !== w) return;
         this.closeStrayWindow(limit);
       }, 250);
@@ -10421,7 +10423,7 @@ export class MinecraftWorld implements World {
     const parts = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...segs.map(({key,text})=>({key,text})),
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'explored', text: this.explored.summary(normalizeDimension(snap.dimension)) }];
+      { key: 'explored', text: this.explored.summary(this.bridge?.bot ? worldDimensionOf(this.bridge.bot) : normalizeDimension(snap.dimension)) }];
     const journey=this.journeyObserver.reading(this.journeyScope(),String(this.connectionGeneration),now);
     if(journey)parts.push({key:'journey',text:journeyOpportunityText(journey,{guidance:false})});
     this.requestFactsCache = {
