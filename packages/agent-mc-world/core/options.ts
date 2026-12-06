@@ -235,6 +235,14 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         { tool: 'mc_knowledge', args: { source: 'all', query: 'exploration boat enchant' } },
         { tool: 'mc_memory', args: { action: 'experience', operation: 'help' } },
         { tool: 'mc_script', args: { library: { op: 'list', query: '' } } }], source },
+    { id: 'core.sandbox-activities', intents: ['explore', 'food'], title: '原版生活与沙盒玩法参考目录（可选灵感）',
+      purpose: '按需查阅钓鱼、烟火烹饪、寻访村庄、选址建家、农牧养殖、宠物伴侣、制图慢旅行与探矿附魔等原版参考，自由决定下一阶段目标。',
+      support: 'supported', evidence: ['仅离线只读玩法参考，不代表当前材料、配方或本服权限已核验，也不替你指派任务'],
+      checks: ['先核对当前背包、本服规则与已有目标板，再按兴趣挑选有清晰里程碑的阶段玩法并实地验收'],
+      read: [{ tool: 'mc_knowledge', args: { kind: 'activity', limit: 8 } },
+        { tool: 'mc_goal', args: {} },
+        { tool: 'mc_blueprint', args: {} },
+        guide({ skills: ['fish', 'smelt', 'build', 'harvest'] })], source },
     { id: 'core.methods', intents: [...MINECRAFT_OPTION_INTENTS], title: '检索已有方法和反例', purpose: '按当前困难查少量方法/经验，再选择匹配版本；必要时编写并验证修订。',
       support: 'supported', evidence: ['尚未为此次选择检索方法库；本索引不把维护者资料当作学会'],
       checks: ['适用条件、父版本、实际终态和世界净变化；语法校验或保存不是效果证明'],
@@ -352,6 +360,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
   const selected = intents.flatMap(intent => s.options
     .filter(o => o.intents.includes(intent)
       && o.id !== 'core.methods'
+      && o.id !== 'core.sandbox-activities'
       && (o.id !== 'core.horse-travel' || mountScene)
       && (o.id !== 'core.map-exploration' || mapScene)
       && (o.id !== 'core.animal-husbandry' || (animalScene && intent === animalIntent)))
