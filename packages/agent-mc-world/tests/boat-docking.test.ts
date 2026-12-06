@@ -51,23 +51,30 @@ it('recovers a proven plain boat at the marked bank once, without walking or cha
   expect(b.attack).toHaveBeenCalledTimes(1);
 });
 
-it.each(['fresh-bank', 'open-water', 'keep', 'unknown-source'] as const)(
+it.each(['fresh-bank', 'open-water', 'explicit-dive', 'keep', 'unknown-source'] as const)(
   'qualifies the actual shoreline directly before dismount (%s)', async mode => {
     vi.useFakeTimers();
     const { b, h, hull } = setup();
-    if (mode === 'open-water') {
-      for (const [x, z] of [[0, 0], [2, 0], [1, -1], [1, 1]]) h.set(x, 63, z, 'water');
+    if (mode === 'open-water' || mode === 'explicit-dive') {
+      for (const [x, z] of [[0, 0], [1, 0], [2, 0], [1, -1], [1, 1]]) h.set(x, 63, z, 'water');
     }
     if (mode !== 'unknown-source') recordPlacedBoat(b, hull);
     b.vehicle = hull;
     b.dismount = () => { b.vehicle = null; };
-    const result = skillRide(b, { skill: 'ride', off: true, ...(mode === 'keep' ? { keepBoat: true } : {}) },
+    const result = skillRide(b, { skill: 'ride', off: true,
+      ...(mode === 'keep' || mode === 'explicit-dive' ? { keepBoat: true } : {}) },
       { aborted: () => false } as never);
+    if (mode === 'open-water') {
+      await expect(result).rejects.toThrow('仍在开阔水面');
+      expect(b.vehicle).toBe(hull);
+      expect(b.attack).not.toHaveBeenCalled();
+      return;
+    }
     await vi.advanceTimersByTimeAsync(2000);
     const receipt = await result;
     expect(b.attack).toHaveBeenCalledTimes(mode === 'fresh-bank' ? 1 : 0);
     if (mode === 'fresh-bank') expect(receipt).toContain('已核实对应船物品入包');
-    if (mode === 'open-water') expect(receipt).toContain('本次未核实安全靠岸点');
+    if (mode === 'explicit-dive') expect(receipt).toContain('保留原船');
     if (mode === 'unknown-source') expect(receipt).toContain('来源未核实');
   },
 );

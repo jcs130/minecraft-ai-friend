@@ -10,7 +10,8 @@ import { trackBoatDeltaBase } from './boat-delta.ts';
 import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
-import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers, verifiedBoatPlacement } from './boat-docking.ts';
+import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers,
+  verifiedBoatDock, verifiedBoatPlacement } from './boat-docking.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
 import { loadedDryBankCell } from './water-reflex-route.ts';
@@ -2177,6 +2178,10 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
       if (!call.keepBoat && verifiedBoatPlacement(bot, v)) {
         const bank = adjacentBoatBank(bot, v.position);
         if (bank) noteBoatDock(bot, v, bank);
+        else if (boatSurfaceSupport(bot, v.position.x, v.position.y, v.position.z).kind === 'water'
+          && !verifiedBoatDock(bot, v)) {
+          throw new SkillBlocked(`船 #${v.id} 仍在开阔水面，未确认干岸，继续乘船。用 ride.to 到低岸；只有明确要下水且留船才传 keepBoat:true。`);
+        }
       }
     }
     await sendDismount(bot);

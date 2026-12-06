@@ -1898,7 +1898,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'off', kind: 'flag', doc: '下坐骑;与 target/to 互斥' },
       { key: 'within', kind: 'opaque', schema: { type: 'number', minimum: .6, maximum: 2.5 },
         doc: '仅配合 to，离目标格中心的水平到达半径，默认 2.5 格，精准靠岸可用 0.7 格；不会放宽碰撞检查' },
-      { key: 'keepBoat', kind: 'flag', doc: '仅配合 off:true，明确保留船供以后使用' },
+      { key: 'keepBoat', kind: 'flag', doc: '仅配合 off:true，明确保留船；想主动下水时也须明确使用' },
       { key: 'recover', kind: 'flag', doc: '下船后回收点名空普通船；须 target:boat 和 entityId，与 off/to 互斥' },
       { key: 'allowLand', kind: 'flag', doc: '仅船+to可用；只慢速短移已经在平地上的船，不能从水面开上岸或爬 1 格高台' },
     ],
