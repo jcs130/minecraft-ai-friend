@@ -80,6 +80,30 @@ describe('social chat routing, bystander guards, multi-speaker isolation & on-de
       expect(rejectWindow.meta?.chatRoutingRejection?.reason).toBe('bystander_only_context');
       expect(sentLines).toHaveLength(0);
 
+      // A delayed reply must not turn expired overheard speech into permission.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 168_000);
+      try {
+        const lateCtx = { role: 'test', log: r.host.log, callId: 'late' };
+        for (const args of [{ to: 'PlayerAlpha', text: '收到' }, { text: '收好了就行' }]) {
+          const late = await mcChat.handler(args, lateCtx);
+          expect(late.meta?.chatRoutingRejection?.reason).toBe('bystander_only_context');
+        }
+        const direct = vi.fn();
+        expect(() => world.dispatchServerChat('/msg PlayerAlpha 收到', direct)).toThrow(/公屏/);
+        expect(() => world.dispatchServerChat('收好了就行', direct, { taskId: 71 })).toThrow(/公屏/);
+        expect(direct).not.toHaveBeenCalled();
+        expect(sentLines).toEqual([]);
+        expect(world.resolveOutgoingChatArgs({ text: '你好', to: 'PlayerBeta' }).error).toBeUndefined();
+        expect(world.resolveOutgoingChatArgs({ text: '新话题', to: 'PlayerAlpha', proactive: true }).error).toBeUndefined();
+        world.lastIncomingWhisper = { bot: new WeakRef(r.bot), account: 'PlayerAlpha', uuid: UUID_ALPHA,
+          route: world.whisperReplyRoute(r.bot), at: Date.now() };
+        expect(world.resolveOutgoingChatArgs({ text: '你好', to: 'PlayerAlpha' }).error).toBeUndefined();
+        expect(world.resolveOutgoingChatArgs({ text: '收到', reply: true }).error).toBeUndefined();
+        expect(world.resolveOutgoingChatArgs({ text: '收好了就行' }).error).toBeDefined();
+      } finally {
+        clock.mockRestore();
+      }
+
       // Explicit proactive greeting remains allowed when permitted by cadence.
       const proactive = await mcChat.handler(
         { text: '大家好呀，今天准备一起挖矿吗？', proactive: true },
@@ -104,6 +128,7 @@ describe('social chat routing, bystander guards, multi-speaker isolation & on-de
       const selfEvent = [...r.host.events].reverse().find(e => e.type === 'minecraft.chat' && e.meta?.uname === 'PlayerAlpha');
       expect(selfEvent?.meta?.replyEligibility).toBe('eligible');
       expect(selfEvent?.meta?.address).toBe('self');
+      expect(world.resolveOutgoingChatArgs({ text: '好呀' }).error).toBeUndefined();
       const replyOk = await mcChat.handler(
         { text: '好呀，我马上过去！', replyToMessageId: String(selfEvent!.meta!.messageId) },
         { role: 'test', log: r.host.log, callId: 'c-self-ok' },

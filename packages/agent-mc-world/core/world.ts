@@ -684,8 +684,9 @@ export class MinecraftWorld implements World {
   private chatClassifierQueue: Promise<void> = Promise.resolve();
   private pendingChatClassifications = 0;
   private readonly incomingChatBindings = new Map<string, ChatRoutingBinding>();
-  private lastPublicChatBinding: ChatRoutingBinding | null = null;
-  private lastProactiveGreetingOpportunityAt = 0;
+  // Reply IDs expire for positive authorization. Negative routing survives expiry:
+  // only a new eligible public turn or a connection/world reset reopens that floor.
+  private readonly publicBystanders = new Map<string, ChatRoutingBinding>();
 
   private playerSpatialContext(bot: Bot, username: string): ChatSpatialContext {
     const me = bot.entity?.position;
@@ -745,8 +746,7 @@ export class MinecraftWorld implements World {
     this.lastWhisperFrom.clear();
     this.speakerRepliesSinceIncoming.clear();
     this.incomingChatBindings.clear();
-    this.lastPublicChatBinding = null;
-    this.lastProactiveGreetingOpportunityAt = 0;
+    this.publicBystanders.clear();
     // Keep unsolicited send cooldowns across reconnects so a world change cannot reset anti-spam.
     this.chatEpoch++;
   }
@@ -3069,14 +3069,14 @@ export class MinecraftWorld implements World {
   private chatDeliverySequence = 0;
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
-  private dispatchServerChat(text: string, send: () => void, context?: ChatDispatchContext): ChatDeliveryReceipt | undefined {
+  private dispatchServerChat(text: string, send: () => void, context?: ChatDispatchContext, routed = false): ChatDeliveryReceipt | undefined {
     // Queued chat steps and script calls also cross this boundary. Check at dispatch,
     // not only at admission, since invitations may change while the body is busy.
     const outbound = chatDeliveryMessage(text);
     const bot = this.bridge?.bot;
-    if (outbound?.channel === 'public' && context?.taskId !== undefined) {
-      const route = this.resolveOutgoingChatArgs({ text: outbound.text });
-      if ('error' in route) throw new Error(route.error);
+    if (outbound && !routed) {
+      const blocked = this.bystanderRejection(outbound.to, bot);
+      if (blocked) throw new Error(blocked.error);
     }
     if (outbound && bot && isMeetingClaim(outbound.text)) {
       const scope = this.socialScope();
@@ -3219,14 +3219,33 @@ export class MinecraftWorld implements World {
       this.incomingChatBindings.delete(this.incomingChatBindings.keys().next().value!);
     }
     if (input.channel === 'public') {
-      this.lastPublicChatBinding = binding;
-      if (input.replyEligibility === 'eligible') {
-        this.lastProactiveGreetingOpportunityAt = Math.max(this.lastProactiveGreetingOpportunityAt, observedAt);
+      if (binding.replyEligibility === 'eligible') this.publicBystanders.clear();
+      else if (binding.replyEligibility === 'bystander') {
+        const key = input.speaker.toLowerCase();
+        this.publicBystanders.delete(key);
+        this.publicBystanders.set(key, binding);
+        if (this.publicBystanders.size > 64) this.publicBystanders.delete(this.publicBystanders.keys().next().value!);
       }
-    } else if (input.channel === 'private' || input.replyEligibility === 'eligible') {
-      this.lastProactiveGreetingOpportunityAt = Math.max(this.lastProactiveGreetingOpportunityAt, observedAt);
     }
     return binding;
+  }
+
+  private bystanderRejection(to?: string, bot = this.bridge?.bot) {
+    if (!this.publicBystanders.size) return;
+    const binding = to ? this.publicBystanders.get(to.toLowerCase()) : [...this.publicBystanders.values()].at(-1);
+    if (!binding || binding.connectionGeneration !== this.connectionGeneration || binding.serverRealm !== this.socialScope().realm
+      || (binding.worldKey && bot && readWorldIdentity(bot).key !== binding.worldKey)) return;
+    if (to && bot) {
+      const whisper = this.lastIncomingWhisper;
+      const age = whisper ? Date.now() - whisper.at : Infinity;
+      if (whisper && whisper.account.toLowerCase() === to.toLowerCase() && whisper.bot.deref() === bot
+        && whisper.route === this.whisperReplyRoute(bot) && age >= 0 && age <= 15 * 60_000
+        && trustedGameChatSender(whisper.uuid, bot.players[whisper.account]?.uuid)) return;
+    }
+    return {
+      error: '[mc_chat] 这段公屏是在和别人说话，不能代答或换私聊接话。仅在主动开启新话题时用 proactive:true。',
+      rejection: { reason: 'bystander_only_context', messageId: binding.messageId, replyEligibility: 'bystander' as const },
+    };
   }
 
   private resolveOutgoingChatArgs(rawArgs: Record<string, unknown>, bot = this.bridge?.bot):
@@ -3305,14 +3324,6 @@ export class MinecraftWorld implements World {
         }
         matchedBinding = binding;
       }
-    } else if (args.to === undefined && args.reply !== true && !proactive) {
-      const last = this.lastPublicChatBinding;
-      if (last && last.replyEligibility === 'bystander' && last.connectionGeneration === this.connectionGeneration
-        && last.serverRealm === scope.realm && now - last.observedAt <= 15_000
-        && this.lastProactiveGreetingOpportunityAt < last.observedAt) {
-        return { error: '[mc_chat] 最近公屏对话是在叫其他玩家（旁听上下文），未点名你也没有可续聊话题，聊天未发送。如需主动打招呼请明确说明或等别人叫你。',
-          rejection: { reason: 'bystander_only_context', messageId: last.messageId, replyEligibility: 'bystander' } };
-      }
     }
 
     if (args.to === undefined && args.reply === true) {
@@ -3346,6 +3357,10 @@ export class MinecraftWorld implements World {
       } else {
         args.to = rawTo;
       }
+    }
+    if (!proactive && !matchedBinding) {
+      const blocked = this.bystanderRejection(typeof args.to === 'string' ? args.to : undefined, bot);
+      if (blocked) return blocked;
     }
     return {
       args,
@@ -3557,7 +3572,7 @@ export class MinecraftWorld implements World {
         let dispatchStarted = false;
         try {
           sendChat(scene.bot, chat.line, (line, send) => {
-            delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId: batch.id });
+            delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId: batch.id }, true);
           });
         } catch (err) {
           if (dispatchStarted && activeInv) {
@@ -3746,7 +3761,7 @@ export class MinecraftWorld implements World {
       if (name === 'mc_do') this.interruptIdle('outgoing-chat');
       let delivery: ChatDeliveryReceipt | undefined;
       sendChat(bot, text, (line, send) => {
-        delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId });
+        delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId }, name === 'mc_chat');
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
       if (delivery) {
@@ -8349,7 +8364,6 @@ export class MinecraftWorld implements World {
       if (this.cfg.player.teleportToBot && player.username === this.playerName().trim()) {
         setTimeout(() => this.teleportPlayer('玩家进服'), 2_000);
       }
-      this.lastProactiveGreetingOpportunityAt = Date.now();
       this.emit('minecraft.enter', `[Minecraft] 玩家 ${player.username} 进入了服务器。`, true,
         { meta: { uname: player.username, socialScope: 'minecraft-server' } }, player.username);
     });
@@ -9476,7 +9490,6 @@ export class MinecraftWorld implements World {
     if (!this.isCamera(fact.playerName) && fact.playerName !== this.chatName()) this.idleContext.notePlayer(fact);
     const urgent = fact.kind === 'appearance' || (fact.kind === 'approach' && fact.close)
       || (fact.kind === 'gesture' && (fact.motion === 'crouch' || !fact.handItemName));
-    if (fact.kind === 'appearance') this.lastProactiveGreetingOpportunityAt = Math.max(this.lastProactiveGreetingOpportunityAt, Date.now());
     this.emit('minecraft.event', `[Minecraft] ${renderPlayerObservation(fact)}。`, urgent,
       { meta: { uname: fact.playerName, socialScope: 'minecraft-server', minecraftPlayerObservation: playerObservationMeta(fact) } }, fact.playerName);
   }

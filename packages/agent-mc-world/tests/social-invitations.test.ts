@@ -163,8 +163,8 @@ describe('SocialInvitationBook & world invitation tracking', () => {
 
         const mcChat = world.tools().find((t: any) => t.name === 'mc_chat')!;
         // Unverified arrival claim (>6 blocks) is also blocked!
-        const originalBinding = world.lastPublicChatBinding;
-        world.lastPublicChatBinding = { ...originalBinding, verifiedSpeaker: { account: 'PlayerBeta' }, expiresAt: Date.now() - 1 };
+        world.recordIncomingChatBinding({ bot: r.bot, channel: 'public', speaker: 'PlayerBeta',
+          address: 'self', replyEligibility: 'eligible', observedAt: Date.now() - 168_000 });
         const unbound = await mcChat.handler(
           { proactive: true, text: '到了到了' },
           { role: 'test', log: r.host.log, callId: 'unbound-arrival' },
@@ -172,7 +172,6 @@ describe('SocialInvitationBook & world invitation tracking', () => {
         expect(unbound.failed).toBe(true);
         expect(unbound.text).toContain('replyToMessageId');
         expect(sentLines).toEqual([]);
-        world.lastPublicChatBinding = originalBinding;
         const bareArrival = await mcChat.handler(
           { text: '到了到了', invitationId: inv.invitationId },
           { role: 'test', log: r.host.log, callId: 'bare-arrival' },

@@ -281,7 +281,7 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
     combat: { onConnectionLost: vi.fn() }, reflexes: { stop: vi.fn(), start: vi.fn() },
     publicChatFloor: { reset: vi.fn() }, lastDirectSpeakerAt: new Map([['Alex', 1]]),
     lastWhisperFrom: new Map(), speakerRepliesSinceIncoming: new Map(), chatEpoch: 0,
-    incomingChatBindings: new Map([['old', {}]]),
+    publicBystanders: new Map(), incomingChatBindings: new Map([['old', {}]]),
     requestFactsCache: oldFacts, lastReported: oldFacts, journeyBlocks: { dimension: 'overworld' },
   });
   world.spatialRealm = world.realmKey();
