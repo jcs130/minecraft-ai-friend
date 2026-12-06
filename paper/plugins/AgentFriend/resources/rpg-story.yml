@@ -1,6 +1,6 @@
 schema-version: 1
 enabled: true
-revision: 14
+revision: 15
 title: 千灯纪 · 冒险编年史
 npcs:
   dengya:
@@ -11,7 +11,7 @@ npcs:
     x: -1112.5
     y: 64
     z: -600.5
-    greeting: 欢迎来到千灯纪！你的专属车万女仆伙伴已经来到身边。先领一套新兵装备，打几只怪试试身手，再随我前往热闹的千灯主城吧！
+    greeting: 欢迎来到千灯纪！站在安全地面时我会为你唤醒专属车万女仆伙伴（若暂未现身也可点罗盘召唤）。先领一套新兵装备，打几只怪试试身手，再随我前往热闹的千灯主城吧！
     topics:
       welcome:
         title: 初来千灯新村，我该先做什么？
@@ -229,7 +229,7 @@ chapters:
         title: 与新手引路人「灯芽」对话领新兵包
         kind: TALK
         reference: dengya
-        description: 右键身旁的灯芽或执行 /mycli world story talk dengya 领取新兵启程包（石剑、盾牌、面包与火把），装有语音 Mod 也可直接开口交流。
+        description: 右键身旁的向导「灯芽」领取新兵启程包（石剑、盾牌、面包与火把），装有语音 Mod 也可直接看着她开口交流。
         next-command: /mycli world story talk dengya
         target:
           world: world
@@ -240,7 +240,7 @@ chapters:
       first_spell:
         title: 打开施法轮盘施放一次技能
         kind: CAST
-        description: 潜行右键手中罗盘打开「施法轮盘」施放任意法术，或直接执行 /mycli cast fireworks（烟花术，仅需 1 魔力、无需锁定怪物）。
+        description: 潜行右键手中罗盘打开「施法轮盘」施放任意法术（推荐烟花术，仅需 1 魔力、无需锁定怪物）。
         next-command: /mycli cast fireworks
         target:
           world: world
@@ -252,7 +252,7 @@ chapters:
         title: 乘免费马车抵达「千灯主城」
         kind: VISIT_AREA
         reference: world:-543:67:-439:45
-        description: 右键灯芽或米禾选「新手免费马车」，或执行 /mycli goto village 抵达热闹的千灯主城广场！
+        description: 右键灯芽或米禾选择「新手免费马车」，或打开罗盘传送前往热闹的千灯主城广场！
         next-command: /mycli goto village
         target:
           world: world
@@ -264,7 +264,7 @@ chapters:
         title: 初战试锋：击败 2 只敌对怪物
         kind: KILL_HOSTILE
         reference: '2'
-        description: 前往村庄练习塔（/mycli goto arena 后 /mycli arena start，白天随时刷 3 只僵尸，缺装可确认入场）或在野外击败 2 只敌对怪物（近战、法术或女仆合力皆计入）。
+        description: 前往主城东北方向的村庄练习塔点击木牌开场（白天随时刷 3 只僵尸，缺装可确认入场），或在野外击败 2 只敌对怪物（近战、法术或女仆合力皆计入）。
         next-command: /mycli goto arena
         target:
           world: world
@@ -288,7 +288,7 @@ chapters:
       choose_class:
         title: 选择你的战斗职业
         kind: COMBAT_ROLE
-        description: 打开罗盘「角色与技能」→「选择职业」，或用 /mycli profession list 与 /mycli profession choose <ID> 从六大职业中择一。
+        description: 打开罗盘「角色与技能」→「选择职业」，或右键星岚从六大战斗职业中择一。
         next-command: /mycli profession list
         target:
           world: world
@@ -299,7 +299,7 @@ chapters:
       prepare_combat_skill:
         title: 学会并装配一项职业战斗技
         kind: COMBAT_READY
-        description: 学习一项本职业主动战斗技能并装配（CLI：/mycli skills list → /mycli skills learn <ID> → /mycli skills prepare <ID>）。
+        description: 打开罗盘「角色与技能」，选择并学习、装配一项本职业主动战斗技能。
         next-command: /mycli skills list
         target:
           world: world
@@ -323,7 +323,7 @@ chapters:
         title: 通关村庄练习塔第 1 层
         kind: TRIAL_FLOOR
         reference: '1'
-        description: 前往村庄练习塔集合平台（/mycli goto arena），用 /mycli arena start（缺装按提示 confirm）通关第 1 层；若第一幕已通关会自动达成。
+        description: 前往村庄练习塔集合平台点击木牌开场（缺装可按提示确认）通关第 1 层；若第一幕已通关会自动达成。
         next-command: /mycli goto arena
         target:
           world: world

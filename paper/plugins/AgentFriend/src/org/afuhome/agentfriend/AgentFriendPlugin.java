@@ -759,10 +759,19 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                     tgt.addProperty("label",stage.target().label());
                     safe.addProperty("campaignTargetLabel",stage.target().label());
                 }
-                if(target.getWorld().equals(pWorld))
-                    tgt.addProperty("distance",Math.round(target.distance(pLoc)));
-                directionHint=GuideFairySignals.directionHint(worldName,pLoc.getX(),pLoc.getZ(),target.getWorld().getName(),target.getX(),target.getZ());
-                safe.addProperty("campaignDirection",directionHint);
+                double arrivalRadius = 6.0;
+                if (stage != null) {
+                    if (stage.kind() == RpgStoryRules.Kind.VISIT_AREA) {
+                        arrivalRadius = RpgStoryRules.parseArea(stage.reference()).radius();
+                    } else if (stage.kind() == RpgStoryRules.Kind.TALK || stage.kind() == RpgStoryRules.Kind.TALK_OR_GRADUATE) {
+                        arrivalRadius = 8.0;
+                    }
+                }
+                if (target.getWorld().equals(pWorld))
+                    tgt.addProperty("distance", Math.round(target.distance(pLoc)));
+                directionHint = GuideFairySignals.directionHint(worldName, pLoc.getX(), pLoc.getY(), pLoc.getZ(),
+                        target.getWorld().getName(), target.getX(), target.getY(), target.getZ(), arrivalRadius);
+                safe.addProperty("campaignDirection", directionHint);
                 safe.add("campaignTarget",tgt);
             }
         }
@@ -816,50 +825,83 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         ownerState.addProperty("hasMeleeWeapon",hasMelee);
         ownerState.addProperty("hasFoodInBag",hasFoodInBag);
         ownerState.addProperty("hasCompass",hasCompass);
+        double currentMana = -1.0;
         if(nativeRpg.selected()){
             var manaJson=nativeRpg.mana(player);
             if(manaJson.isJsonObject()&&manaJson.getAsJsonObject().has("current")){
-                ownerState.add("mana",manaJson.getAsJsonObject().get("current"));
+                var curElem=manaJson.getAsJsonObject().get("current");
+                ownerState.add("mana",curElem);
+                if(curElem.isJsonPrimitive()&&curElem.getAsJsonPrimitive().isNumber())currentMana=curElem.getAsDouble();
                 if(manaJson.getAsJsonObject().has("max"))ownerState.add("maxMana",manaJson.getAsJsonObject().get("max"));
             }
+        } else {
+            SkillsUser user = skillsUser(player);
+            if (user != null) currentMana = user.getMana();
         }
+        Long healCd = readBasicCooldown(player, "selfheal");
+        boolean canCastSelfHeal = hasLearnedSkill(player, "selfheal") && currentMana >= 6.0 && healCd != null && healCd == 0L;
+        ownerState.addProperty("canCastSelfHeal", canCastSelfHeal);
         safe.add("ownerState",ownerState);
 
         String areaName=GuideFairySignals.areaName(worldName,pLoc.getX(),pLoc.getZ());
         var scene=new com.google.gson.JsonObject();
         scene.addProperty("areaName",areaName);
+        String dengyaHint = "";
+        boolean dengyaNearby = false;
         if(story!=null){
             var nearbyGuides=new com.google.gson.JsonArray();
+            var registeredSites=new com.google.gson.JsonArray();
             var guideMatches=new ArrayList<Map.Entry<Integer,String>>();
+            var siteMatches=new ArrayList<Map.Entry<Integer,String>>();
             for(var elem:story.places()){
                 var row=elem.getAsJsonObject();
+                String gid=row.has("id")?row.get("id").getAsString():"";
                 String w=row.has("world")?row.get("world").getAsString():"";
                 if(!w.equals(worldName)&&(pWorld==null||!w.equals(pWorld.getKey().toString())))continue;
-                if(!row.has("x")||!row.has("z"))continue;
-                double d=Math.hypot(row.get("x").getAsDouble()-pLoc.getX(),row.get("z").getAsDouble()-pLoc.getZ());
-                if(d<=20.0){
+                if(!row.has("x")||!row.has("y")||!row.has("z"))continue;
+                double gx=row.get("x").getAsDouble(),gy=row.get("y").getAsDouble(),gz=row.get("z").getAsDouble();
+                double d3=Math.sqrt(Math.pow(gx-pLoc.getX(),2)+Math.pow(gy-pLoc.getY(),2)+Math.pow(gz-pLoc.getZ(),2));
+                boolean isLoaded=row.has("loaded")&&row.get("loaded").getAsBoolean();
+                String posSource=row.has("positionSource")?row.get("positionSource").getAsString():"";
+                if("dengya".equals(gid)){
+                    dengyaHint=GuideFairySignals.directionHint(worldName,pLoc.getX(),pLoc.getY(),pLoc.getZ(),w,gx,gy,gz,8.0);
+                    dengyaNearby=isLoaded&&d3<=8.0;
+                }
+                if(d3<=20.0){
                     String n=row.has("name")?row.get("name").getAsString():"向导";
-                    guideMatches.add(Map.entry((int)Math.round(d),n+"("+Math.round(d)+"格)"));
+                    double dy=gy-pLoc.getY();
+                    String vert=Math.abs(dy)>=5.0?(dy>0?"·上方"+Math.round(dy)+"格":"·下方"+Math.round(-dy)+"格"):"";
+                    if(isLoaded&&"live_entity".equals(posSource)){
+                        guideMatches.add(Map.entry((int)Math.round(d3),n+"("+Math.round(d3)+"格"+vert+(d3<=8.0?"·可交谈":"")+")"));
+                    }else{
+                        siteMatches.add(Map.entry((int)Math.round(d3),n+"(未加载·登记位置 "+Math.round(d3)+"格"+vert+")"));
+                    }
                 }
             }
             guideMatches.sort(Map.Entry.comparingByKey());
+            siteMatches.sort(Map.Entry.comparingByKey());
             for(int i=0;i<Math.min(4,guideMatches.size());i++)nearbyGuides.add(guideMatches.get(i).getValue());
+            for(int i=0;i<Math.min(4,siteMatches.size());i++)registeredSites.add(siteMatches.get(i).getValue());
             scene.add("nearbyGuides",nearbyGuides);
+            if(registeredSites.size()>0)scene.add("registeredGuideSites",registeredSites);
         }
         int hostiles=0;double nearestDist=Double.MAX_VALUE;String nearestHostile="";
-        for(Entity e:player.getNearbyEntities(14,6,14)){
+        for(Entity e:player.getNearbyEntities(14,14,14)){
             if(!(e instanceof org.bukkit.entity.Enemy||e instanceof org.bukkit.entity.Monster)||!e.isValid()||e.isDead()||e.hasMetadata("NPC"))continue;
+            double dSq=e.getLocation().distanceSquared(pLoc);
+            if(dSq>196.0)continue;
+            if(dSq>16.0&&!player.hasLineOfSight(e))continue;
             hostiles++;
-            double d=e.getLocation().distance(pLoc);
+            double d=Math.sqrt(dSq);
             if(d<nearestDist){nearestDist=d;nearestHostile=friendlyHostileLabel(e.getType())+"("+Math.round(d)+"格)";}
         }
         scene.addProperty("nearbyHostilesCount",hostiles);
         if(!nearestHostile.isEmpty())scene.addProperty("nearestHostile",nearestHostile);
         safe.add("scene",scene);
 
-        var signal=GuideFairySignals.selectSignal(downed,lowHealth,hp,maxHp,hungry,hasFoodInBag,
-                inTrial||inSite,isNight,armorPieces,hasStarterKit,areaName,chapterTitle,
-                stageId,stageTitle,stageDescription,directionHint,progressCurrent,progressTarget);
+        var signal=GuideFairySignals.selectSignal(downed,lowHealth,hp,maxHp,hungry,hasFoodInBag,canCastSelfHeal,
+                inTrial||inSite,isNight,armorPieces,hasStarterKit,areaName,dengyaHint,dengyaNearby,
+                chapterTitle,chapterId,stageId,stageTitle,stageDescription,directionHint,progressCurrent,progressTarget);
         if(signal!=null){
             var sigObj=new com.google.gson.JsonObject();
             sigObj.addProperty("key",signal.key());
@@ -923,9 +965,21 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             String res = (String) bridge.getClass().getMethod("playerGuideAction", Player.class, String.class, String.class)
                     .invoke(bridge, p, "claim", "");
             var after = com.google.gson.JsonParser.parseString(res).getAsJsonObject();
-            if (after.has("guide")) {
-                String maidName = after.getAsJsonObject("guide").has("name")
-                        ? after.getAsJsonObject("guide").get("name").getAsString() : (p.getName() + "的伙伴");
+            boolean hasGuide = after.has("guide") && after.getAsJsonObject("guide").has("confirmed")
+                    && after.getAsJsonObject("guide").get("confirmed").getAsBoolean();
+            boolean loaded = after.has("loaded") && after.get("loaded").getAsBoolean();
+            if (hasGuide && !loaded) {
+                var refreshed = readGuideBridgeStatus(p);
+                if (refreshed != null) {
+                    after = refreshed;
+                    hasGuide = after.has("guide") && after.getAsJsonObject("guide").has("confirmed")
+                            && after.getAsJsonObject("guide").get("confirmed").getAsBoolean();
+                    loaded = after.has("loaded") && after.get("loaded").getAsBoolean();
+                }
+            }
+            String maidName = after.has("guide") && after.getAsJsonObject("guide").has("name")
+                    ? after.getAsJsonObject("guide").get("name").getAsString() : (p.getName() + "的伙伴");
+            if (hasGuide && loaded) {
                 p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.7f, 1.3f);
                 p.playSound(p.getLocation(), Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.9f, 1.2f);
                 p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 18, 0.7, 0.5, 0.7, 0.03);
@@ -935,6 +989,14 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                     p.sendMessage("§6[千灯纪 · 伙伴] §e「" + maidName + "」§f作为你的专属引导妖精来到身边！看着她开麦或打字叫「伙伴」即可直接对话，她会根据你的状态与现场随时用语音和文字为你引路。");
                 }
                 if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
+            } else if (hasGuide) {
+                if (!isRetry) {
+                    Bukkit.getScheduler().runTaskLater(this, () -> trySummonGuideCompanion(p, announce, true), 40L);
+                } else if (announce) {
+                    p.sendMessage("§e[千灯纪 · 伙伴] §f你的专属伙伴「" + maidName + "」暂未加载到身边，可打开罗盘「我的女仆伙伴」一键召回。");
+                    p.sendMessage(net.kyori.adventure.text.Component.text(" [打开我的女仆伙伴] ", net.kyori.adventure.text.format.NamedTextColor.AQUA)
+                            .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu")));
+                }
             }
             return after;
         } catch (Exception ex) {
@@ -944,6 +1006,11 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 Bukkit.getScheduler().runTaskLater(this, () -> trySummonGuideCompanion(p, announce, true), 100L);
             } else {
                 getLogger().info("Auto-summon guide companion deferred for " + p.getName() + ": " + msg);
+                if (announce) {
+                    p.sendMessage("§e[千灯纪 · 伙伴] §f专属引导伙伴暂未现身（" + (msg.isBlank() ? "请站到开阔的实心地面" : msg) + "），站稳后打开罗盘「我的女仆伙伴」即可召唤。");
+                    p.sendMessage(net.kyori.adventure.text.Component.text(" [打开伙伴召唤] ", net.kyori.adventure.text.format.NamedTextColor.AQUA)
+                            .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu")));
+                }
             }
             return st;
         }
@@ -1455,7 +1522,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 if (!communication.compact(player)) {
                     if (human) {
                         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.15f);
-                        player.sendMessage(ChatColor.GOLD + "✦ 欢迎来到千灯纪！专属车万女仆伙伴正赶往你身边，右侧栏与脚下光粒会一直为你引路。");
+                        player.sendMessage(ChatColor.GOLD + "✦ 欢迎来到千灯纪！右侧栏与脚下光粒会一直为你引路，系统也会在安全地面为你唤醒专属车万女仆伙伴。");
                         player.sendMessage(ChatColor.AQUA + "右键广场旁的「灯芽」可领新兵装备或免费乘马车进主城；手持指南针右键打开冒险大厅，潜行右键打开施法轮盘。");
                         player.sendMessage(net.kyori.adventure.text.Component.text(" [打开冒险大厅] ", net.kyori.adventure.text.format.NamedTextColor.GOLD)
                                 .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu"))

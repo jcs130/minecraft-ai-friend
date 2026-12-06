@@ -46,6 +46,7 @@ class ActionJournal:
                         "since REAL NOT NULL, cue TEXT, reviewed REAL, purpose TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS npc_wait_notes (request TEXT PRIMARY KEY, note TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS npc_agendas (character TEXT PRIMARY KEY, until REAL NOT NULL, slots TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS npc_guide_signals (body TEXT NOT NULL, signal_key TEXT NOT NULL, priority TEXT NOT NULL, delivered_at REAL NOT NULL, episode_active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (body, signal_key))")
         self.db.execute("CREATE INDEX IF NOT EXISTS npc_adventure_kind ON dispatch(body,json_extract(action,'$.args.kind')) "
                         "WHERE json_extract(action,'$.name') IN ('adventure_query','adventure_action')")
         self.db.commit()
@@ -248,6 +249,34 @@ class ActionJournal:
             AND rowid>(SELECT rowid FROM dispatch WHERE id=? AND body=?) ORDER BY rowid DESC LIMIT 1
         """, (body, request_id, body)).fetchone()
         return ((json.loads(row[0]).get("data") or {}).get("inventory") or []) if row else []
+
+    def guide_signal_state(self, body: str, signal_key: str) -> tuple[float, int] | None:
+        if self.closed:
+            return None
+        row = self.db.execute(
+            "SELECT delivered_at, episode_active FROM npc_guide_signals WHERE body=? AND signal_key=?",
+            (body, signal_key),
+        ).fetchone()
+        return (float(row[0]), int(row[1])) if row else None
+
+    def mark_guide_signal_delivered(self, body: str, signal_key: str, priority: str, now: float) -> None:
+        if self.closed:
+            return
+        with self.db:
+            self.db.execute(
+                "INSERT INTO npc_guide_signals (body, signal_key, priority, delivered_at, episode_active) VALUES (?, ?, ?, ?, 1) "
+                "ON CONFLICT(body, signal_key) DO UPDATE SET priority=excluded.priority, delivered_at=excluded.delivered_at, episode_active=1",
+                (body, signal_key, priority, now),
+            )
+
+    def observe_guide_signal(self, body: str, active_key: str | None) -> None:
+        if self.closed:
+            return
+        with self.db:
+            if active_key is None:
+                self.db.execute("UPDATE npc_guide_signals SET episode_active=0 WHERE body=? AND priority='urgent' AND episode_active=1", (body,))
+            else:
+                self.db.execute("UPDATE npc_guide_signals SET episode_active=0 WHERE body=? AND priority='urgent' AND signal_key!=? AND episode_active=1", (body, active_key))
 
     def close(self) -> None:
         if not self.closed:

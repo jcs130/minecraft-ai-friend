@@ -1,5 +1,5 @@
 name: AgentFriend
-version: '0.4.82-rpg-onboarding-v1'
+version: '0.4.83-guide-fairy-v2'
 main: org.afuhome.agentfriend.AgentFriendPlugin
 api-version: '1.21.1'
 description: Agent-friendly /mycli, Goddess skill path, vanilla compass, and village trial arena.

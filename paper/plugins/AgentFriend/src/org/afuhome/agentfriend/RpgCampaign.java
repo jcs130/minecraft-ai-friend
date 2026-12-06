@@ -55,6 +55,11 @@ final class RpgCampaign implements Listener {
     private String base(Player p){return "players."+p.getUniqueId();}
     private boolean eligible(Player p){return p.isOnline()&&!p.isDead()&&!plugin.isObserver(p)&&Set.of(GameMode.SURVIVAL,GameMode.ADVENTURE).contains(p.getGameMode());}
     private static boolean flag(JsonObject o,String key){return o.has(key)&&!o.get(key).isJsonNull()&&o.get(key).getAsBoolean();}
+    static String humanDescription(String raw) {
+        if (raw == null) return "";
+        String clean = raw.replaceAll("/(?:mycli|minepacks:backpack)(?:\\s+[A-Za-z0-9_:<>/.-]+)*", "罗盘对应功能");
+        return clean.replaceAll("\\s{2,}", " ").strip();
+    }
     private static String string(JsonObject o,String key,String fallback){return o.has(key)&&!o.get(key).isJsonNull()?o.get(key).getAsString():fallback;}
     private RpgStoryRules.Chapter active(Player p){String text=ledger.getString(base(p)+".active.definition","");if(text.isEmpty())return null;
         Frozen old=frozen.get(p.getUniqueId());if(old!=null&&old.text.equals(text))return old.chapter;
@@ -182,9 +187,9 @@ final class RpgCampaign implements Listener {
             p.sendActionBar(net.kyori.adventure.text.Component.text("§e✦ 当前目标："+activeGoalSummary(p)));
             if(loc!=null&&loc.getWorld()!=null){
                 if(loc.getWorld().equals(p.getWorld()))p.setCompassTarget(loc);
-                p.sendMessage("§b[指引] §f"+s.description()+(s.target()!=null&&!s.target().label().isEmpty()?"（位置："+s.target().label()+"）":""));
+                p.sendMessage("§b[指引] §f"+humanDescription(s.description())+(s.target()!=null&&!s.target().label().isEmpty()?"（位置："+s.target().label()+"）":""));
             }else{
-                p.sendMessage("§b[指引] §f"+s.description());
+                p.sendMessage("§b[指引] §f"+humanDescription(s.description()));
             }
         }
     }
@@ -330,7 +335,7 @@ final class RpgCampaign implements Listener {
             if(human){
                 p.playSound(p.getLocation(),Sound.ENTITY_EXPERIENCE_ORB_PICKUP,0.8f,1.2f);
                 p.sendActionBar(net.kyori.adventure.text.Component.text("§a✓ 阶段达成 → §e下一步："+stage.title()));
-                p.sendMessage("§a[主线推进] §f新目标：§e"+stage.title()+" §7("+stage.description()+")");
+                p.sendMessage("§a[主线推进] §f新目标：§e"+stage.title()+" §7("+humanDescription(stage.description())+")");
             }else if(announce){
                 var out=state(p);out.addProperty("advice","新的旅途目标："+string(out,"stageTitle","查看手记"));emit(p,"progress",out,false,false);
             }

@@ -40,17 +40,36 @@ final class GuideFairySignals {
 
     static String directionHint(String playerWorld, double px, double pz,
                                 String targetWorld, double tx, double tz) {
+        return directionHint(playerWorld, px, 0.0, pz, targetWorld, tx, 0.0, tz, 6.0);
+    }
+
+    static String directionHint(String playerWorld, double px, double py, double pz,
+                                String targetWorld, double tx, double ty, double tz,
+                                double arrivalRadius) {
         if (targetWorld == null || targetWorld.isBlank()) return "";
         if (!sameWorld(playerWorld, targetWorld)) {
             return "在「" + worldLabel(targetWorld) + "」，可通过城门或打开指南针传送";
         }
         double dx = tx - px;
+        double dy = ty - py;
         double dz = tz - pz;
-        long dist = Math.round(Math.hypot(dx, dz));
-        if (dist <= 6) return "就在身旁";
+        double horiz = Math.hypot(dx, dz);
+        double dist3d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double absDy = Math.abs(dy);
         double deg = Math.toDegrees(Math.atan2(dz, dx));
         int idx = ((int) Math.floor((deg + 22.5) / 45.0)) & 7;
-        return BEARINGS[idx] + "方向约 " + dist + " 格";
+        if (absDy >= 5.0) {
+            String vertical = dy > 0
+                    ? "上方约 " + Math.round(dy) + " 格（需向上层或找阶梯/入口）"
+                    : "下方约 " + Math.round(-dy) + " 格（需向下层或找阶梯/入口）";
+            if (horiz <= 6.0) return vertical;
+            return BEARINGS[idx] + "方向约 " + Math.round(horiz) + " 格、" + vertical;
+        }
+        if (dist3d <= 6.0) return "就在身旁";
+        if (arrivalRadius > 6.0 && dist3d <= arrivalRadius) {
+            return "已抵达目标区域附近（约 " + Math.round(dist3d) + " 格）";
+        }
+        return BEARINGS[idx] + "方向约 " + Math.round(horiz) + " 格";
     }
 
     static Signal selectSignal(boolean downed, boolean lowHealth, double health, double maxHealth,
@@ -59,6 +78,19 @@ final class GuideFairySignals {
                                String areaName, String chapterTitle, String stageId,
                                String stageTitle, String stageDescription, String directionHint,
                                int progressCurrent, int progressTarget) {
+        return selectSignal(downed, lowHealth, health, maxHealth, hungry, hasFoodInBag,
+                false, inDungeon, isNightOutdoors, armorPieces, hasStarterKit, areaName,
+                "", true, chapterTitle, "", stageId, stageTitle, stageDescription, directionHint,
+                progressCurrent, progressTarget);
+    }
+
+    static Signal selectSignal(boolean downed, boolean lowHealth, double health, double maxHealth,
+                               boolean hungry, boolean hasFoodInBag, boolean canCastSelfHeal,
+                               boolean inDungeon, boolean isNightOutdoors, int armorPieces,
+                               boolean hasStarterKit, String areaName, String dengyaHint,
+                               boolean dengyaNearby, String chapterTitle, String chapterId,
+                               String stageId, String stageTitle, String stageDescription,
+                               String directionHint, int progressCurrent, int progressTarget) {
         if (downed) {
             return new Signal("urgent:downed", "urgent",
                     "伙伴已倒地，安抚对方保持冷静并等待队友或伙伴救援");
@@ -66,34 +98,50 @@ final class GuideFairySignals {
         if (lowHealth) {
             int hp = Math.max(0, (int) Math.round(health));
             int maxHp = Math.max(1, (int) Math.round(maxHealth));
-            return new Signal("urgent:low_health", "urgent",
-                    "生命值偏低（" + hp + "/" + maxHp + "），提醒"
-                            + (hasFoodInBag ? "吃背包里的食物或" : "") + "施放圣愈术回血");
+            String advice;
+            if (hasFoodInBag && canCastSelfHeal) {
+                advice = "生命值偏低（" + hp + "/" + maxHp + "），提醒吃背包里的食物或施放圣愈术回血";
+            } else if (hasFoodInBag) {
+                advice = "生命值偏低（" + hp + "/" + maxHp + "），提醒先拉开距离吃背包里的食物回血";
+            } else if (canCastSelfHeal) {
+                advice = "生命值偏低（" + hp + "/" + maxHp + "），提醒拉开距离施放圣愈术回血";
+            } else {
+                advice = "生命值偏低（" + hp + "/" + maxHp + "）且暂无食物与可用治疗技，提醒立刻后撤脱战、向队友或伙伴求助并回安全点补给";
+            }
+            return new Signal("urgent:low_health", "urgent", advice);
         }
-        if (hungry && hasFoodInBag) {
-            return new Signal("urgent:hungry", "urgent",
-                    "饱食度偏低，提醒吃点背包里的食物补充体力");
-        }
-        if (!hasStarterKit && "千灯新村".equals(areaName)) {
-            return new Signal("guide:starter_kit", "guide",
-                    "还在千灯新村且未领新兵装，提醒右键身旁向导灯芽领取新兵启程包");
+        if (hungry) {
+            if (hasFoodInBag) {
+                return new Signal("urgent:hungry", "urgent",
+                        "饱食度偏低，提醒吃点背包里的食物补充体力");
+            }
+            return new Signal("urgent:hungry_no_food", "urgent",
+                    "饱食度偏低且背包没有食物，提醒先回安全区、去广场旅人互助仓或主城补给商拿干粮");
         }
         if (isNightOutdoors && armorPieces < 2 && !inDungeon && "主世界野外".equals(areaName)) {
             return new Signal("urgent:night_no_armor", "urgent",
                     "天黑了且野外护甲较少，提醒插火把照明、小心怪物或回主城整备");
         }
+        if (inDungeon) {
+            return new Signal("guide:in_dungeon", "guide",
+                    "正在试炼或副本战斗中，简短鼓劲并提醒留意走位与回复");
+        }
+        if (!hasStarterKit && "千灯新村".equals(areaName)) {
+            String where = dengyaNearby
+                    ? "身旁向导「灯芽」"
+                    : ((dengyaHint == null || dengyaHint.isBlank() ? "新村广场" : dengyaHint) + "的向导「灯芽」");
+            return new Signal("guide:starter_kit", "guide",
+                    "还在千灯新村且未领新兵装，提醒右键" + where + "领取新兵启程包");
+        }
         if (stageId != null && !stageId.isBlank()) {
-            String key = "stage:" + stageId + (progressTarget > 0 ? ":" + progressCurrent + "/" + progressTarget : "");
+            String chapterPrefix = chapterId != null && !chapterId.isBlank() ? chapterId + ":" : "";
+            String key = "stage:" + chapterPrefix + stageId;
             String progress = progressTarget > 0 ? "（进度 " + progressCurrent + "/" + progressTarget + "）" : "";
             String dir = directionHint != null && !directionHint.isBlank() ? "，目标" + directionHint : "";
             String desc = stageDescription == null ? "" : stageDescription;
             String chapter = chapterTitle == null || chapterTitle.isBlank() ? "主线" : chapterTitle;
             return new Signal(key, "guide",
                     "当前「" + chapter + " · " + stageTitle + "」" + progress + dir + "；" + desc);
-        }
-        if (inDungeon) {
-            return new Signal("guide:in_dungeon", "guide",
-                    "正在试炼或副本战斗中，简短鼓劲并提醒留意走位与回复");
         }
         return null;
     }

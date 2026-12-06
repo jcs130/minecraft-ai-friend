@@ -1,8 +1,9 @@
 """Synthetic native observations and model responses; no game or real player is impersonated."""
 import asyncio
+import hashlib
 import json
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -10,8 +11,19 @@ from simbody import SimBody
 
 from agent_mc_harness.guide_roles import parse_guide_roster
 from agent_mc_harness.journal import ActionJournal
-from agent_mc_harness.models import ActionSupport, BodySnapshot, Capabilities, LifecycleCaps, NativeAction
-from agent_mc_harness.npc import IDLE_GOAL, ModelClient, NpcHost, NpcPlanner, companion_check_in, recent_companion_result
+from agent_mc_harness.models import ActionReceipt, ActionSupport, BodyAction, BodySnapshot, Capabilities, LifecycleCaps, NativeAction
+from agent_mc_harness.npc import (
+    DANGER_GOAL,
+    IDLE_GOAL,
+    ModelClient,
+    NpcHost,
+    NpcPlanner,
+    canonical_guide_speech,
+    companion_check_in,
+    guide_fairy_opportunity,
+    recent_companion_result,
+)
+from agent_mc_harness.resident_protocol import speech_receipt
 from agent_mc_harness.runtime import Intent, PlanContext
 
 
@@ -376,6 +388,262 @@ def test_native_first_guide_fairy_bypasses_routine_defer_and_speaks_once_per_sta
             assert len(seen_facts) == calls_after_first_review + 1
             assert seen_facts[-1]['companionOpportunity'] == 'guide_urgent'
             assert seen_facts[-1]['guideFairySignal']['key'] == 'urgent:low_health'
+        finally:
+            await client.close()
+    asyncio.run(run())
+
+
+def test_guide_fairy_urgent_fires_in_combat_and_within_24_blocks():
+    async def run():
+        role, context = guide_context()
+        role = role.model_copy(update={'autonomy_mode': 'native_first', 'interval_seconds': 30})
+        raw = context.snapshot.raw
+        raw['ownerDistance'] = 20
+        raw['guideCompanion']['ready'] = False
+        raw['resident'] = {'combat': {'targetId': 'mob-1'}}
+        raw['ownerOnboarding'] = {'guideSignal': {'key': 'urgent:low_health', 'priority': 'urgent',
+                                                  'summary': '生命值偏低，提醒先拉开距离回复'}}
+        context.snapshot = context.snapshot.model_copy(update={
+            'health': 20.0,
+            'max_health': 20.0,
+            'entities': [{'id': 'mob-1', 'hostile': True, 'distance': 3}],
+        })
+        assert guide_fairy_opportunity(role, context, urgent=False) is None
+        assert guide_fairy_opportunity(role, context, urgent=True) == ('minecraft:overworld', (0, 70, 0))
+
+        seen_facts = []
+        client = model(lambda payload, facts: (seen_facts.append(facts),
+                                              {'steps': [{'tool': 'body:chat', 'args': {'text': '血量危险啦，先拉开距离吃面包回血！'}}]})[1])
+        planner = NpcPlanner(role, client)
+        try:
+            steps = await planner(Intent(id='combat-urgent', agent=role.id, goal=DANGER_GOAL), context)
+            assert [s.tool for s in steps] == ['body:chat']
+            assert seen_facts[0]['companionOpportunity'] == 'guide_urgent'
+            assert seen_facts[0]['guideFairySignal']['key'] == 'urgent:low_health'
+        finally:
+            await client.close()
+    asyncio.run(run())
+
+
+def test_guide_fairy_owner_caption_required_and_bystander_only_does_not_consume():
+    async def run():
+        role, context = guide_context()
+        owner_id = str(role.native_owner_id)
+        bystander_id = str(uuid4())
+        raw = context.snapshot.raw
+        raw['ownerOnboarding'] = {'guideSignal': {'key': 'stage:act1:first_hunt', 'priority': 'guide',
+                                                  'summary': '去练习塔击败2只怪'}}
+        replies = iter([
+            '前面练习塔白天就能挑战，我们一起去吧。',
+            '主城东北方向就是练习塔，过去打两只怪！',
+        ])
+        client = model(lambda payload, facts: {'steps': [{'tool': 'body:chat', 'args': {'text': next(replies)}}]})
+        planner = NpcPlanner(role, client)
+        try:
+            first = Intent(id='stage-bystander', agent=role.id, goal=IDLE_GOAL)
+            steps = await planner(first, context)
+            assert [s.tool for s in steps] == ['body:chat']
+            assert planner.pending_guide_signal_key == 'stage:act1:first_hunt'
+
+            first.action_receipts['req-bystander'] = {'verb': 'chat', 'status': 'completed', 'terminal': True}
+            first.state = 'completed'
+            receipt_obj = ActionReceipt(
+                request_id='req-bystander',
+                verb='chat',
+                status='completed',
+                terminal=True,
+                data={'reply': {'data': {'operationId': 'req-bystander', 'observation': {
+                    'deliveredPlayers': 1,
+                    'deliveredPlayerUuids': [bystander_id],
+                    'ownerCaptionDelivered': False,
+                    'voice': {'state': 'skipped', 'reason': 'no_connected_voice_listener'},
+                }}}},
+            )
+            parsed = speech_receipt(receipt_obj)
+            assert parsed['hearingVerified'] is False
+            assert parsed['ownerCaptionDelivered'] is False
+            assert parsed['voice']['state'] == 'skipped'
+            context.communication_receipts = [parsed]
+            planner._settle_companion_check_in(context, 100.0)
+            assert planner.last_guide_signal_key is None
+            assert planner.pending_guide_signal_key is None
+
+            planner.next_companion_attempt = 0.0
+            retry = Intent(id='stage-owner', agent=role.id, goal=IDLE_GOAL)
+            steps2 = await planner(retry, context)
+            assert [s.tool for s in steps2] == ['body:chat']
+            retry.action_receipts['req-owner'] = {'verb': 'chat', 'status': 'completed', 'terminal': True}
+            retry.state = 'completed'
+            expected_voice_id = 'r_' + str(UUID(bytes=hashlib.md5(b'req-owner').digest(), version=3))
+            owner_receipt = speech_receipt(ActionReceipt(
+                request_id='req-owner',
+                verb='chat',
+                status='completed',
+                terminal=True,
+                data={'reply': {'data': {'operationId': 'req-owner', 'observation': {
+                    'deliveredPlayers': 1,
+                    'deliveredPlayerUuids': [owner_id],
+                    'ownerCaptionDelivered': True,
+                    'voice': {'requestId': expected_voice_id, 'state': 'sent', 'reason': 'hearing_unverified'},
+                }}}},
+            ))
+            context.communication_receipts = [owner_receipt]
+            planner._settle_companion_check_in(context, 110.0)
+            assert planner.last_guide_signal_key == 'stage:act1:first_hunt'
+        finally:
+            await client.close()
+    asyncio.run(run())
+
+
+def test_guide_fairy_recheck_drops_stale_health_prompt_after_recovery(tmp_path):
+    async def run():
+        role, context = guide_context()
+        role = role.model_copy(update={'interval_seconds': 30})
+        raw = json.loads(json.dumps(context.snapshot.raw))
+        raw['ownerOnboarding'] = {'guideSignal': {'key': 'urgent:low_health', 'priority': 'urgent',
+                                                  'summary': '生命值偏低'}}
+        context.snapshot.raw = json.loads(json.dumps(raw))
+
+        class _HealedBody(SimBody):
+            async def snapshot(self):
+                snap = await super().snapshot()
+                snap.position = dict(context.snapshot.position)
+                snap.raw = json.loads(json.dumps(raw))
+                return snap
+
+        body = _HealedBody(body_id=str(role.body_id))
+        await body.spawn()
+        def answer(payload, facts):
+            # Owner heals while LLM inference is running -> stage signal replaces low_health
+            raw['ownerOnboarding'] = {'guideSignal': {'key': 'stage:act1:first_hunt', 'priority': 'guide',
+                                                      'summary': '去练习塔'}}
+            return {'steps': [{'tool': 'body:chat', 'args': {'text': '血量危险啦，快吃面包回血！'}}]}
+
+        client = model(answer)
+        journal = ActionJournal(tmp_path / 'stale.db')
+        host = NpcHost(role, body, NpcPlanner(role, client), None, journal)
+        try:
+            intent = Intent(id='stale-1', agent=role.id, goal=IDLE_GOAL, state='active')
+            steps = await host._plan(intent, context)
+            assert steps == []
+            assert host.planner.pending_companion_check_in is None
+            assert host.planner.last_guide_signal_key is None
+            assert journal.guide_signal_state(str(role.body_id), 'urgent:low_health') is None
+        finally:
+            await client.close()
+            journal.close()
+    asyncio.run(run())
+
+
+def test_guide_fairy_episode_persistence_recover_recur_and_escalation(tmp_path):
+    async def run():
+        role, context = guide_context()
+        journal = ActionJournal(tmp_path / 'guide.db')
+        body_id = str(role.body_id)
+        try:
+            raw = context.snapshot.raw
+            raw['ownerOnboarding'] = {'guideSignal': {'key': 'urgent:low_health', 'priority': 'urgent', 'summary': '残血'}}
+            client = model(lambda payload, facts: {'steps': [{'tool': 'body:chat', 'args': {'text': '血量偏低啦，先拉开距离补给！'}}]})
+
+            # Deliver once -> persistent ledger remembers episode_active = 1 across planner restart
+            p1 = NpcPlanner(role, client)
+            i1 = Intent(id='u1', agent=role.id, goal=IDLE_GOAL)
+            s1 = await p1(i1, context)
+            assert len(s1) == 1
+            caption(i1, context, request='req-u1')
+            p1._settle_companion_check_in(context, 100.0)
+            journal.mark_guide_signal_delivered(body_id, 'urgent:low_health', 'urgent', 1000.0)
+
+            # New planner instance after restart while still low_health -> stays silent
+            p2 = NpcPlanner(role, client)
+            ctx_active = context.model_copy(update={'guide_signal_state': journal.guide_signal_state(body_id, 'urgent:low_health')})
+            assert await p2(Intent(id='u2', agent=role.id, goal=IDLE_GOAL), ctx_active) == []
+
+            # Escalation to downed -> new key, triggers immediately even without waiting
+            raw['ownerOnboarding'] = {'guideSignal': {'key': 'urgent:downed', 'priority': 'urgent', 'summary': '倒地救援'}}
+            ctx_down = context.model_copy(update={'guide_signal_state': journal.guide_signal_state(body_id, 'urgent:downed')})
+            d1 = Intent(id='d1', agent=role.id, goal=IDLE_GOAL)
+            assert len(await p2(d1, ctx_down)) == 1
+            caption(d1, context, request='req-d1')
+            p2._settle_companion_check_in(context, 110.0)
+
+            # Recovery clears urgent episode -> later recurrence after cooldown triggers again
+            journal.observe_guide_signal(body_id, 'stage:act1:first_hunt')
+            journal.db.execute("UPDATE npc_guide_signals SET delivered_at=? WHERE body=? AND signal_key=?",
+                               (10.0, body_id, 'urgent:low_health'))
+            journal.db.commit()
+            raw['ownerOnboarding'] = {'guideSignal': {'key': 'urgent:low_health', 'priority': 'urgent', 'summary': '再次残血'}}
+            ctx_recur = context.model_copy(update={'guide_signal_state': journal.guide_signal_state(body_id, 'urgent:low_health')})
+            p2.next_companion_attempt = 0.0
+            assert len(await p2(Intent(id='u3', agent=role.id, goal=IDLE_GOAL), ctx_recur)) == 1
+            await client.close()
+        finally:
+            journal.close()
+    asyncio.run(run())
+
+
+def test_guide_fairy_canonical_speech_sanitizes_jargon_and_truncation():
+    clean = canonical_guide_speech('主人先 /mycli goto arena 再打开菜单', ('guide:starter_kit', 'guide', '去灯芽'))
+    assert '/mycli' not in clean and len(clean) <= 40
+    short = canonical_guide_speech('血量危险啦，先拉开距离，再吃背包里的面包或者回村找向导灯芽补给一下再回来战斗吧。')
+    assert len(short) <= 40 and short.endswith(('。', '！', '？', '…'))
+
+
+def test_guide_fairy_host_wakes_immediately_on_signal_edge_without_waiting_life_delay(tmp_path):
+    async def run():
+        role, context = guide_context()
+        role = role.model_copy(update={'autonomy_mode': 'native_first', 'interval_seconds': 30})
+        raw = json.loads(json.dumps(context.snapshot.raw))
+        raw['ownerOnboarding'] = {'guideSignal': {'key': 'stage:act1:first_hunt', 'priority': 'guide', 'summary': '去练习塔'}}
+
+        class _WakeBody(SimBody):
+            async def snapshot(self):
+                snap = await super().snapshot()
+                snap.position = dict(context.snapshot.position)
+                snap.raw = json.loads(json.dumps(raw))
+                return snap
+
+            def capabilities(self):
+                return context.capabilities
+
+            async def act(self, action):
+                return ActionReceipt(
+                    request_id=action.request_id,
+                    verb=action.verb,
+                    status='completed',
+                    terminal=True,
+                    data={'reply': {'data': {'operationId': action.request_id, 'observation': {
+                        'deliveredPlayers': 1, 'ownerCaptionDelivered': True,
+                    }}}},
+                )
+
+        body = _WakeBody(body_id=str(role.body_id))
+        await body.spawn()
+        orig_id = body.identity()
+        body.identity = lambda: orig_id.model_copy(update={
+            'owner_id': str(role.native_owner_id),
+            'scope': orig_id.scope.model_copy(update={'character': str(role.character_id)}),
+        })
+        journal = ActionJournal(tmp_path / 'wake.db')
+        seen_calls = []
+        client = model(lambda payload, facts: (seen_calls.append(facts),
+                                              {'steps': [{'tool': 'body:chat', 'args': {'text': '前面的练习塔白天也能刷怪，走吧！'}}]})[1])
+        planner = NpcPlanner(role, client)
+        host = NpcHost(role, body, planner, None, journal)
+        host.runtime.start()
+        host.next_plan = 9999999999.0  # Simulate 90-300s life_loop delay still far in the future
+        try:
+            task = asyncio.create_task(host._actor_loop(body.identity()))
+            for _ in range(70):
+                if seen_calls and journal.guide_signal_state(str(role.body_id), 'stage:act1:first_hunt') is not None:
+                    break
+                await asyncio.sleep(0.05)
+            persisted = journal.guide_signal_state(str(role.body_id), 'stage:act1:first_hunt')
+            await host.close()
+            await asyncio.wait_for(task, timeout=2.0)
+            assert len(seen_calls) == 1
+            assert seen_calls[0]['companionOpportunity'] == 'guide_stage'
+            assert persisted is not None
         finally:
             await client.close()
     asyncio.run(run())

@@ -287,15 +287,37 @@ final class NativeMaidBodyActions {
                 case "schedule"->maid.setSchedule(MaidSchedule.valueOf(value));
                 case "pickup"->maid.setPickup(input.get("enabled").getAsBoolean());
                 case "speak"->{
-                    plugin.publishNativeSpeech(maid,request,value);
-                    Set<UUID> audience=new HashSet<>();for(var player:maid.getBukkitEntity().getLocation().getNearbyPlayers(16))if(player.canSee(maid.getBukkitEntity())){player.sendMessage(net.kyori.adventure.text.Component.text("<"+maid.getName().getString()+"> "+value));audience.add(player.getUniqueId());}
-                    if(!plugin.presentPublicSpeech(maid,request,value,audience.size())) {
+                    String spoken=MaidShortReply.text(value);
+                    if(spoken.isEmpty())return reply(false,control.finish(id,request,"rejected",observed),"empty_speech_after_canonicalization");
+                    boolean isPlayerGuide=owner.equals(plugin.guideOwner(id));
+                    Set<UUID> audience=new HashSet<>();
+                    for(var player:maid.getBukkitEntity().getLocation().getNearbyPlayers(MaidConversationRange.PARTNER)){
+                        if(!player.canSee(maid.getBukkitEntity()))continue;
+                        boolean allowed=isPlayerGuide
+                                ?MaidConversationRange.hears(maid,player)
+                                :(MaidConversationRange.hears(maid,player)||player.getLocation().distanceSquared(maid.getBukkitEntity().getLocation())<=16.0*16.0);
+                        if(!allowed)continue;
+                        player.sendMessage(net.kyori.adventure.text.Component.text("<"+maid.getName().getString()+"> "+spoken));
+                        audience.add(player.getUniqueId());
+                    }
+                    plugin.publishNativeSpeech(maid,request,spoken);
+                    boolean bubbleShown=plugin.presentPublicSpeech(maid,request,spoken,audience.size());
+                    if(!bubbleShown) {
                         // The audience already received text. Keep the fallback bubble visual only.
                         maid.getChatBubbleManager().addChatBubble(com.github.tartaricacid.touhoulittlemaid.entity.chatbubble.implement.TextChatBubbleData.type2(
-                                net.minecraft.network.chat.Component.literal(value)));
+                                net.minecraft.network.chat.Component.literal(spoken)));
+                        bubbleShown=true;
                     }
-                    plugin.speakPublicReply(maid,request,value,audience);
-                    observed.addProperty("deliveredPlayers",audience.size());observed.add("voice",plugin.nativeSpeechState(maid));observed.addProperty("hearingVerified",false);
+                    plugin.speakPublicReply(maid,request,spoken,audience);
+                    var deliveredUuids=new JsonArray();
+                    audience.stream().sorted().forEach(uid->deliveredUuids.add(uid.toString()));
+                    observed.addProperty("deliveredPlayers",audience.size());
+                    observed.add("deliveredPlayerUuids",deliveredUuids);
+                    observed.addProperty("ownerCaptionDelivered",audience.contains(owner));
+                    observed.addProperty("bubbleShown",bubbleShown);
+                    observed.addProperty("spokenText",spoken);
+                    observed.add("voice",plugin.nativeSpeechState(maid));
+                    observed.addProperty("hearingVerified",false);
                 }
                 case "ack"->plugin.nativeAck(id,value);
             }
