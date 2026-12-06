@@ -13,7 +13,7 @@ export interface ExplorationPulseInput {
   exploredMap?: ExploreMap;
   activeGoalsCount: number;
   working: boolean;
-  serverGuideEntries?: ReadonlyArray<Pick<MinecraftServerGuide['entries'][number], 'id' | 'title'>>;
+  serverGuideEntries?: ReadonlyArray<Pick<MinecraftServerGuide['entries'][number], 'id' | 'title'> & { summary?: string }>;
 }
 
 export interface ExplorationPulse {
@@ -24,6 +24,7 @@ export interface ExplorationPulse {
   missingMilestones: string[];
   hasVerticalTools: boolean;
   serverHighlights: string[];
+  guideTopic?: { id: string; title: string; summary: string; index: string };
   activeGoalsCount: number;
   working: boolean;
 }
@@ -66,9 +67,19 @@ export function buildExplorationPulse(input: ExplorationPulseInput): Exploration
     }
   }
 
-  const serverHighlights = (input.serverGuideEntries ?? [])
-    .slice(0, 3)
-    .map(e => e.title.slice(0, 18));
+  // Sample time, never poll count. Re-reading facts must not advance a cursor,
+  // change the current suggestion or manufacture an "explored" achievement.
+  const entries = input.serverGuideEntries ?? [];
+  const slot = Math.max(0, Math.floor((Date.parse(input.snapshot.realTime) || 0) / 900_000));
+  const topic = entries.length ? entries[slot % entries.length] : undefined;
+  const short = (value: string, max: number) => {
+    const chars = Array.from(value.replace(/\s+/gu, ' ').trim());
+    return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('');
+  };
+  const guideTopic = topic && {
+    id: topic.id, title: short(topic.title, 24), summary: short(topic.summary ?? '', 70),
+    index: short(entries.map(e => `${e.id} ${short(e.title, 18)}`).join(' / '), 190),
+  };
 
   return {
     gearTier,
@@ -78,7 +89,8 @@ export function buildExplorationPulse(input: ExplorationPulseInput): Exploration
     maxDistance,
     missingMilestones,
     hasVerticalTools,
-    serverHighlights,
+    serverHighlights: guideTopic ? [guideTopic.title] : [],
+    ...(guideTopic ? { guideTopic } : {}),
     activeGoalsCount: input.activeGoalsCount,
     working: input.working,
   };
@@ -95,7 +107,9 @@ export function renderExplorationPulse(pulse: ExplorationPulse): string {
   if (pulse.missingMilestones.length > 0) {
     parts.push(`当前${pulse.gearTier === 'basic' ? '仍处基础石木档' : `档位 ${pulse.gearTier}`}，随身未备：${pulse.missingMilestones.slice(0, 4).join('、')}`);
   }
-  if (pulse.serverHighlights.length > 0) {
+  if (pulse.guideTopic) {
+    parts.unshift(`本服手册待核实「${pulse.guideTopic.title}」${pulse.guideTopic.summary}（目录见 mc_options {intent:"explore"}）`);
+  } else if (pulse.serverHighlights.length > 0) {
     parts.push(`本服玩法参考：${pulse.serverHighlights.join(' / ')}`);
   }
   const hint = pulse.working || pulse.activeGoalsCount > 0

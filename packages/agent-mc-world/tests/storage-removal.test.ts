@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { expect, it } from 'vitest';
-import { assertStorageDigAllowed, withStorageRemoval } from '../core/storage-removal.ts';
+import { assertStorageDigAllowed, storageRecoveryNote, withStorageRemoval } from '../core/storage-removal.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { parseSteps } from '../core/skills.ts';
 
@@ -56,4 +56,15 @@ it('only accepts storage:remove for a box naming one exact cell', () => {
   const call = { skill: 'excavate', shape: 'box', anchors: [at, at], storage: 'remove' };
   expect(parseSteps([call])).toMatchObject({ steps: [call] });
   expect(parseSteps([{ ...call, anchors: [at, [4, 63, 5]] }])).toMatchObject({ error: expect.stringContaining('一格容器') });
+});
+
+
+it('does not count the chest shell, preowned stacks or sealed contents as recovered stock', () => {
+  const record={x:1,y:2,z:3,dimension:'overworld',name:'chest',observedAt:1,usedSlots:3,slots:27,
+    items:[{name:'coal',count:2},{name:'coal',count:5},{name:'chest',count:1}]};
+  const before=new Map([['coal',100]]);
+  const after=new Map([['coal',103],['chest',1]]);
+  expect(storageRecoveryNote('chest',record,null,before,after)).toMatch(/×4.*×1.*不能据此断定丢失/);
+  expect(storageRecoveryNote('shulker_box',record,null,before,after)).toContain('重放');
+  expect(storageRecoveryNote('ender_chest',record,null,before,after)).toContain('账号共享');
 });

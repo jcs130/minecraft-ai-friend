@@ -28,7 +28,9 @@ import { chooseTool, equipToolFor, miningToolPlan, nearBreak } from './tools.ts'
 import { UNTIL_DIG_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote } from './until.ts';
 import { spiralAlignmentError } from './tunnel-alignment.ts';
 import { observedBlock, observationView } from './perception-sight.ts';
-import { isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
+import { chestPartnerCell } from './skills-container.ts';
+import { readWorldIdentity } from './world-scope.ts';
+import { storageRecoveryNote, isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
 
 const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
@@ -107,7 +109,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
 
   const keep = new Upkeep(bot, ctx);
   let invBefore = invSnapshot(bot);
-  let removalNote = '';
+  let removalNote: (() => string) | undefined;
   // 仍有物料的工作站保留；储物容器以原生方块身份为准。
   const ledgered = new Set(
     (ctx.chests?.inCells(dimensionOf(bot), targets) ?? [])
@@ -215,10 +217,22 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       if (call.storage === 'remove') {
         const beforeIds = new Set(Object.keys(bot.entities ?? {}));
         invBefore = invSnapshot(bot);
-        await withStorageRemoval(bot, b, ctx, () => digBlock(bot, b!, ctx));
-        ctx.chests?.forget(dimensionOf(bot), c);
+        const identity = readWorldIdentity(bot);
+        const dimension = dimensionOf(bot);
+        const name = b.name;
+        const partner = ['chest', 'trapped_chest'].includes(name) ? chestPartnerCell(bot, c) : null;
+        const record = ctx.chests?.get(dimension, c) ?? (partner ? ctx.chests?.get(dimension, partner) : undefined);
+        await withStorageRemoval(bot, b, ctx, () => digBlock(bot, b!, ctx, true));
         await sleep(100);
-        removalNote = storageRemovalDropNote(bot, c, beforeIds);
+        const now = readWorldIdentity(bot);
+        const after = blockAtCell(bot, c);
+        if (identity.revision !== now.revision || identity.key !== now.key || identity.dimensionType !== now.dimensionType
+          || !after || after.name === name) {
+          throw new SkillBlocked('拆除后未能在原世界确认容器消失，保留旧账待核对，先查看原位再决定是否重试');
+        }
+        ctx.chests?.removedStorage(dimension, c, partner);
+        const drops = storageRemovalDropNote(bot, c, beforeIds);
+        removalNote = () => storageRecoveryNote(name, record, partner, invBefore, invSnapshot(bot)) + '。' + drops;
       } else await digBlock(bot, b, ctx);
     } catch (err) {
       // A physics tick or another player can block the ray after preflight.
@@ -277,13 +291,13 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   if (dug > 0) await sweepDrops(bot, ctx);
   const notes: string[] = [];
   if (dug > 0) notes.push(lootNote(invBefore, bot));
-  if (removalNote) notes.push(removalNote, '原有内容是否全部回收未知');
+  if (removalNote) notes.push(removalNote());
   if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})手上的工具挖了不掉东西,挖碎了就没了`);
   if (guarded > 0) {
     // 工作台不适用 take；拆除须先接近到可见位置，再 collect 指名方块。
     const how = guardedStation && guardedAt
       ? `要拆的话先 goto 到它跟前(挨着 ${cellText(guardedAt)} 那一格)再 collect 指名方块`
-      : '如决定拆除，另用两个相同 box 锚点和 storage:"remove"';
+      : '搬家可先 take 分批转存，核对新址后用两个相同 box 锚点和 storage:"remove" 主动拆除';
     notes.push(`${guarded} 格是保留的容器或工作站(${guardedSample}),没动它;${how}`);
   }
   const worksLine = worksNote(worksHit, (ms) => ctx.clock?.(ms) ?? new Date(ms).toISOString().slice(11, 19));

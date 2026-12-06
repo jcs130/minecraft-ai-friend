@@ -66,6 +66,64 @@ it('gives the live options handler the same new, read-only frontier as the curre
   } finally { r.close(); }
 });
 
+it('exposes every guide topic over stable sample windows without injecting the book or advancing on reads', () => {
+  const entries = Array.from({ length: 40 }, (_, i) => ({
+    id: 'topic-' + i, title: '主题' + i, summary: '示例\n' + '摘要'.repeat(95), text: 'private full guide text',
+  }));
+  const sample = (seconds: number) => buildExplorationPulse({
+    snapshot: { realTime: new Date(seconds * 1000).toISOString(), invSynced: false } as WorldSnapshot,
+    activeGoalsCount: 1, working: true, serverGuideEntries: entries,
+  });
+  expect(sample(0)).toEqual(sample(899));
+  expect(sample(0)).toEqual(sample(40 * 900));
+  expect(entries.map((_, i) => sample(i * 900).guideTopic?.id)).toEqual(entries.map(e => e.id));
+  const pulse = sample(7 * 900);
+  expect(pulse.guideTopic?.index.length).toBeLessThanOrEqual(190);
+  const line = renderExplorationPulse(pulse);
+  expect(line).toContain('主题7');
+  expect(line).toContain('mc_options');
+  expect(line).toContain('按现有任务');
+  expect(line).not.toContain('private full');
+  expect(line).not.toContain('\n');
+  expect(line.length).toBeLessThanOrEqual(380);
+});
+
+it('routes real explore suggestions to read-only active guide calls and removes them on profile mismatch', async () => {
+  const guide = { profile: 'island', title: 'Guide', revision: '8',
+    entries: Array.from({ length: 7 }, (_, i) => ({ id: 'entry-' + i, title: '主题' + i,
+      summary: '核对交易菜单', text: 'Only when requested', reference: 'p.' + i })) };
+  const r = methodHarness('1.21.11', () => new MinecraftWorld({
+    cfg: { ...structuredClone(MINECRAFT_DEFAULTS), activeServer: 'island', knowledge: { server: guide } },
+    dataDir: fixtureDir(),
+  }));
+  try {
+    const run = async (tool: string, args: Record<string, unknown>) => {
+      const out = await r.world.tools().find(t => t.name === tool)!.handler(args, { role: 'test', log: r.host.log });
+      return JSON.parse(typeof out === 'string' ? out : out.text);
+    };
+    const before = r.exec.status();
+    const parts = r.world.requestFacts()!.parts!;
+    expect(parts.find(p => p.key === 'explorationPulse')?.text).toContain('核对交易菜单');
+    expect(parts.find(p => p.key === 'options')?.text).not.toContain('核对交易菜单');
+    const result = await run('mc_options', { intent: 'explore' });
+    const candidate = result.options[0];
+    expect(candidate).toMatchObject({ id: 'core.server-guide', support: 'unknown' });
+    expect(candidate.evidence[0]).toContain('entry-6 主题6');
+    expect(JSON.stringify(result)).not.toContain('Only when requested');
+    expect(JSON.stringify(await run('mc_options', { intent: 'travel' }))).not.toContain('entry-6');
+    const [detail, list] = candidate.read;
+    expect(await run(detail.tool, detail.args)).toMatchObject({ currentWorldVerified: false,
+      entry: { id: detail.args.id, text: 'Only when requested' } });
+    expect(await run(list.tool, list.args)).toMatchObject({ profile: 'island', total: 7 });
+    expect(r.exec.status()).toEqual(before);
+    expect(r.said).toEqual([]);
+    Reflect.get(r.world, 'cfg').activeServer = 'other';
+    expect(JSON.stringify(await run('mc_options', { intent: 'explore' }))).not.toContain('core.server-guide');
+    expect(r.world.requestFacts()!.text).not.toContain('核对交易菜单');
+    expect(await run(detail.tool, detail.args)).toMatchObject({ status: 'unavailable' });
+  } finally { r.close(); }
+});
+
 it('does not prescribe a new goal during current work or infer equipment from raw materials', () => {
   const snapshot = { inventory: [{ name: 'iron_ingot', count: 2 }, { name: 'bamboo_chest_raft', count: 1 }],
     equipment: [], invSynced: true } as unknown as WorldSnapshot;
@@ -94,7 +152,7 @@ it('filters dimension and unverified origin before the bounded hint page', () =>
   for (let i = 0; i < 21; i++)
     remember(book, { ...ctx, dimension: 'minecraft:the_nether' }, `tunnel in the nether ${i}`, tags);
   const distiller = new RsiDistiller(directory);
-  expect(distiller.blockedHints(ctx, 'tunnel', { skills: ['tunnel'] }).lesson?.id).toBe(id);
+  expect(distiller.blockedHints(ctx, 'tunnel', { skills: ['tunnel'] }).lesson).toMatchObject({id,ref:`mc-memory:${id}:1`});
   expect(distiller.blockedHints({ ...ctx, dimension: null }, 'tunnel', { skills: ['tunnel'] }).lesson).toBeNull();
 });
 

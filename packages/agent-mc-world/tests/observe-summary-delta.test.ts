@@ -121,5 +121,6 @@ describe('mc_observe summary and incremental delta cache', () => {
     });
     const steps = (schema as { properties: { steps: { description?: unknown } } }).properties.steps;
     expect(steps.description).toBeUndefined();
+    expect(schema).toMatchObject({properties:{lessonRef:{type:'string'}},required:['steps']});
   });
 });

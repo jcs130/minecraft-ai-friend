@@ -18,8 +18,42 @@ import type { ProximityVoiceConfig } from './proximity-voice-lane.ts';
 import type { SimpleVoiceChatConfig } from './simple-voice-chat-lane.ts';
 import { viewerServerAddressError } from './viewer-server-join.ts';
 
+/** Trusted operator describes one exact right-click sale. Never infer a grant from a book or chat. */
+export interface SingleSaleRule {
+  username: string;
+  command: string;
+  title: string;
+  slot: number;
+  item: string;
+  unitPrice: string;
+  keep: number;
+  currency: '金币' | '游戏币' | 'coins';
+  marker: string;
+  lore: string[];
+}
+
+export function validSingleSale(r: SingleSaleRule | undefined): r is SingleSaleRule {
+  return !!r && typeof r.username === 'string' && /^[\w]{1,16}$/.test(r.username)
+    && typeof r.command === 'string' && /^\/[a-z0-9_:-]{1,48}$/.test(r.command)
+    && typeof r.title === 'string' && !!r.title.trim() && r.title.length <= 80
+    && Number.isInteger(r.slot) && r.slot >= 0 && r.slot < 54
+    && typeof r.item === 'string' && /^[a-z0-9_]{1,64}$/.test(r.item)
+    && typeof r.unitPrice === 'string' && /^\d{1,8}(?:\.\d{1,4})?$/.test(r.unitPrice) && Number(r.unitPrice) > 0
+    && Number.isSafeInteger(r.keep) && r.keep >= 0
+    && ['金币', '游戏币', 'coins'].includes(r.currency)
+    && typeof r.marker === 'string' && /^[\w:.-]{1,48}$/.test(r.marker)
+    && Array.isArray(r.lore) && r.lore.length >= 2 && r.lore.length <= 20
+    && r.lore.every(line => typeof line === 'string' && !!line.trim() && line.length <= 120)
+    && r.lore.filter(line => /\{price\}\s*\{currency\}/u.test(line)).length === 1
+    && r.lore.filter(line => /^(?:右键(?:点击)?(?:出售|卖出)1个|rightclick[:=-]?sell1(?:item)?)$/i.test(line.replace(/[\s-]/g, ''))).length === 1
+    && !r.lore.some(line => !/shift|潜行/i.test(line) && /右键|right[ -]*click/i.test(line) && /买|购买|支付|buy|pay/i.test(line))
+    && !/点券|充值|人民币|现金|付费|美元|元\/|\p{Sc}|usd|cny|rmb|cash|premium|credit/iu.test([r.title, ...r.lore].join(' '));
+}
+
 /** Per-server conduct rules; enforcement of chat/commands lives in installServerChatPolicy. */
 export interface ServerSafetyRules {
+  /** Optional, account-specific permission for one quoted right-click sale of surplus plain stock. */
+  singleSale?: SingleSaleRule;
   /** Ordinary public chat. Default true. */
   publicChat?: boolean;
   chat?: { minIntervalMs?: number; perMinute?: number; dedupMs?: number; maxChars?: number };
@@ -124,6 +158,7 @@ export function validateServerProfile(id: string, profile: MinecraftServerProfil
     for (const avoid of rules.avoidNames ?? []) if (avoid && lower === avoid.toLowerCase()) errors.push(`${id}: username ${name} is reserved on this server`);
   }
   const safety = profile.safety;
+  if (safety?.singleSale !== undefined && !validSingleSale(safety.singleSale)) errors.push(`${id}: invalid safety.singleSale rule`);
   for (const c of safety?.protectedCircles ?? []) {
     if (![c?.x, c?.z, c?.r].every((n) => typeof n === 'number' && Number.isFinite(n)) || c.r <= 0) errors.push(`${id}: protectedCircles need finite x, z and r > 0`);
   }

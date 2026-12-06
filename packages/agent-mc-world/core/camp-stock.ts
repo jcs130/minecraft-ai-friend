@@ -57,6 +57,7 @@ export class CampStockBook {
           PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS camps(scope TEXT NOT NULL,name TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,radius INTEGER NOT NULL,registeredAt INTEGER NOT NULL,PRIMARY KEY(scope,name)) WITHOUT ROWID;
           CREATE TABLE IF NOT EXISTS sites(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,kind TEXT NOT NULL,seenAt INTEGER NOT NULL,source TEXT NOT NULL,openedAt INTEGER,contents TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS storage_changes(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,changedAt INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
           CREATE TABLE IF NOT EXISTS deposits(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,item TEXT NOT NULL,count INTEGER NOT NULL,observedAt INTEGER NOT NULL,PRIMARY KEY(scope,x,y,z,item)) WITHOUT ROWID;`);
         db.function('stock_mentions',{deterministic:true},(id,display,query)=>Number(mentionsStock(String(id),display==null?undefined:String(display),String(query))));
         this.db = db;
@@ -97,6 +98,30 @@ export class CampStockBook {
     if(!scope || !validCell(p) || !/^[a-z0-9_:.\/-]+$/.test(item) || !Number.isSafeInteger(count) || count<1 || !Number.isSafeInteger(time)) return;
     this.query(`INSERT INTO deposits VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,x,y,z,item) DO UPDATE SET count=excluded.count,observedAt=excluded.observedAt WHERE excluded.observedAt>=deposits.observedAt`).run(scope,p.x,p.y,p.z,item,count,time);
   }
+  /** Retire obsolete stock without inventing a destination or losing the last window evidence. */
+  removedStorage(scope: string, cell: Cell, partner: Cell | null, time: number) {
+    if (!scope || !validCell(cell) || (partner && !validCell(partner)) || !Number.isSafeInteger(time)) throw new Error('Invalid storage removal');
+    this.query('BEGIN IMMEDIATE').run();
+    try {
+      for (const p of partner ? [cell, partner] : [cell]) {
+        const reason = p === cell ? 'removed' : 'double-chest-split';
+        const keys = [scope,p.x,p.y,p.z] as const;
+        const old = this.query('SELECT seenAt,contents FROM sites WHERE scope=? AND x=? AND y=? AND z=?').get(...keys);
+        if (old && Number(old.seenAt) > time) continue;
+        this.query(`INSERT INTO storage_changes VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,x,y,z) DO UPDATE SET
+          changedAt=excluded.changedAt,reason=excluded.reason,previous=excluded.previous WHERE excluded.changedAt>storage_changes.changedAt`)
+          .run(...keys,time,reason,typeof old?.contents === 'string' ? old.contents : null);
+        // Clear both even if the other half still looks like a chest. Reopen before counting.
+        this.query(`INSERT INTO sites VALUES(?,?,?,?,'',?,?,NULL,NULL) ON CONFLICT(scope,x,y,z) DO UPDATE SET
+          kind='',seenAt=excluded.seenAt,source=excluded.source,openedAt=NULL,contents=NULL`).run(...keys,time,reason);
+      }
+      this.query('COMMIT').run();
+    } catch (error) {
+      this.query('ROLLBACK').run();
+      throw error;
+    }
+  }
+
   recallStorage(scope: string, query: string, at?: Cell) {
     const match = "stock_mentions(json_extract(j.value,'$.name'), json_extract(j.value,'$.displayName'), $query)";
     const fields = 'SELECT x,y,z,kind,openedAt,contents FROM sites WHERE scope=$scope AND kind IN (SELECT value FROM json_each($kinds))';
@@ -116,9 +141,18 @@ export class CampStockBook {
         kind:row.kind,openedAt:row.openedAt,items:items===null?null:sorted.slice(0,8).map(([id,total])=>({id,label:zhName(id),total})),omittedItems:Math.max(0,sorted.length-8)};
     });
     const location=at ? ' AND x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1' : ' AND stock_mentions(item,NULL,$query)';
-    const deposits=this.query('SELECT x,y,z,item,count,observedAt FROM deposits WHERE scope=$scope'+location+' ORDER BY observedAt DESC,x,y,z,item LIMIT 7').all(at?{$scope:scope,$x:at.x,$y:at.y,$z:at.z}:{$scope:scope,$query:query});
-    const lastSelfDeposits=deposits.slice(0,6).map(d=>({at:[d.x,d.y,d.z],item:d.item,count:d.count,observedAt:d.observedAt}));
-    return {lastSelfDeposits,moreDeposits:deposits.length>6,protocol:'agent-mc/storage-recall/v1',historical:true,requestedAt:at?[at.x,at.y,at.z]:null,containers,moreContainers:rows.length>6};
+    const deposits=this.query(`SELECT x,y,z,item,count,observedAt,
+      COALESCE(
+        (SELECT changedAt FROM storage_changes c WHERE c.scope=d.scope AND c.x=d.x AND c.y=d.y AND c.z=d.z AND c.changedAt>=d.observedAt),
+        (SELECT seenAt FROM sites s WHERE s.scope=d.scope AND s.x=d.x AND s.y=d.y AND s.z=d.z AND s.kind='' AND s.seenAt>=d.observedAt)
+      ) AS invalidatedAt
+      FROM deposits d WHERE scope=$scope`+location+' ORDER BY observedAt DESC,x,y,z,item LIMIT 7').all(at?{$scope:scope,$x:at.x,$y:at.y,$z:at.z}:{$scope:scope,$query:query});
+    const lastSelfDeposits=deposits.slice(0,6).map(d=>({at:[d.x,d.y,d.z],item:d.item,count:d.count,observedAt:d.observedAt,...(d.invalidatedAt===null?{}:{invalidatedAt:d.invalidatedAt})}));
+    const changes = this.query('SELECT x,y,z,changedAt,reason FROM storage_changes WHERE scope=$scope AND ' +
+      (at ? 'x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1' : 'EXISTS (SELECT 1 FROM json_each(previous) j WHERE '+match+')') +
+      ' ORDER BY changedAt DESC,x,y,z LIMIT 6').all(at ? {$scope:scope,$x:at.x,$y:at.y,$z:at.z} : {$scope:scope,$query:query});
+    const invalidatedReadings = changes.map(c => ({at:[c.x,c.y,c.z],changedAt:c.changedAt,reason:c.reason}));
+    return {...(invalidatedReadings.length ? { invalidatedReadings } : {}),lastSelfDeposits,moreDeposits:deposits.length>6,protocol:'agent-mc/storage-recall/v1',historical:true,requestedAt:at?[at.x,at.y,at.z]:null,containers,moreContainers:rows.length>6};
   }
   read(scope: string, name?: string, item?: string, offset=0, limit=24) {
     if (!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>64) throw new Error('Invalid camp result page');
