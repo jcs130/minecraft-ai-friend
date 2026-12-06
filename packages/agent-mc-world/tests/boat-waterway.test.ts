@@ -256,9 +256,10 @@ it('auto-shifts own-column water target and aims at y+0.88 water surface when fl
     expect(aimed[0].y).toBeCloseTo(62.88, 2);
     expect(Math.hypot(aimed[0].x - 0.5, aimed[0].z - 0.5)).toBeGreaterThanOrEqual(1.35);
 
-    // Null cell in open water should also auto-select an open water surface cell ahead
+    // With no safe water hit in the current view, null selects an open surface.
     aimed.length = 0;
     count = 1;
+    bot.entity.pitch = 0;
     const outAuto = await useBoat(bot, null, 'birch_boat', '白桦船', async () => {
       count = 0;
       const p = aimed.at(-1)!;
