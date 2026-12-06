@@ -51,20 +51,21 @@ it('recovers a proven plain boat at the marked bank once, without walking or cha
   expect(b.attack).toHaveBeenCalledTimes(1);
 });
 
-it.each(['fresh-bank', 'open-water', 'explicit-dive', 'keep', 'unknown-source'] as const)(
+it.each(['fresh-bank', 'open-water', 'open-water-keep', 'explicit-dive', 'keep', 'unknown-source'] as const)(
   'qualifies the actual shoreline directly before dismount (%s)', async mode => {
     vi.useFakeTimers();
     const { b, h, hull } = setup();
-    if (mode === 'open-water' || mode === 'explicit-dive') {
+    if (mode.startsWith('open-water') || mode === 'explicit-dive') {
       for (const [x, z] of [[0, 0], [1, 0], [2, 0], [1, -1], [1, 1]]) h.set(x, 63, z, 'water');
     }
     if (mode !== 'unknown-source') recordPlacedBoat(b, hull);
     b.vehicle = hull;
     b.dismount = () => { b.vehicle = null; };
     const result = skillRide(b, { skill: 'ride', off: true,
-      ...(mode === 'keep' || mode === 'explicit-dive' ? { keepBoat: true } : {}) },
+      ...(mode === 'keep' || mode === 'open-water-keep' ? { keepBoat: true } : {}),
+      ...(mode === 'explicit-dive' ? { leaveInWater: true } : {}) },
       { aborted: () => false } as never);
-    if (mode === 'open-water') {
+    if (mode.startsWith('open-water')) {
       await expect(result).rejects.toThrow('仍在开阔水面');
       expect(b.vehicle).toBe(hull);
       expect(b.attack).not.toHaveBeenCalled();

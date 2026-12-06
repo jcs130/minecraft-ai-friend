@@ -2175,12 +2175,13 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     const name = zhEntity(v.name ?? '坐骑');
     if (isPlainBoatEntityName(v.name)) {
       trackBoatPassengers(bot);
-      if (!call.keepBoat && verifiedBoatPlacement(bot, v)) {
+      if (!call.leaveInWater && verifiedBoatPlacement(bot, v)) {
         const bank = adjacentBoatBank(bot, v.position);
-        if (bank) noteBoatDock(bot, v, bank);
-        else if (boatSurfaceSupport(bot, v.position.x, v.position.y, v.position.z).kind === 'water'
+        if (bank) {
+          if (!call.keepBoat) noteBoatDock(bot, v, bank);
+        } else if (boatSurfaceSupport(bot, v.position.x, v.position.y, v.position.z).kind === 'water'
           && !verifiedBoatDock(bot, v)) {
-          throw new SkillBlocked(`船 #${v.id} 仍在开阔水面，未确认干岸，继续乘船。用 ride.to 到低岸；只有明确要下水且留船才传 keepBoat:true。`);
+          throw new SkillBlocked(`船 #${v.id} 仍在开阔水面，未确认干岸，继续乘船。用 ride.to 到低岸；只有明确要下水才传 leaveInWater:true。`);
         }
       }
     }
@@ -2191,7 +2192,7 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     await sleep(300); // 等服务端把人摆到下车点
     checkAbort(ctx);
     if (isPlainBoatEntityName(v.name)) {
-      if (call.keepBoat) {
+      if (call.keepBoat || call.leaveInWater) {
         clearBoatDock(bot, v);
         return `已从${name}下船，保留原船 #${v.id}；人在 ${cellText(feetOf(bot))}。`;
       }
