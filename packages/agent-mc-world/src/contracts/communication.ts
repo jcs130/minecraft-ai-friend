@@ -34,6 +34,8 @@ export const MINECRAFT_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
     reply: { type: 'boolean', description: 'true = use the most recent verified incoming whisper on this connection (within 15 minutes).' },
     replyToMessageId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional incoming messageId to verify speaker, channel, expiry and connection match before sending.' },
     proactive: { type: 'boolean', description: 'Optional true when explicitly initiating a proactive greeting rather than replying to bystander chatter.' },
+    invitationId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional accepted meet/visit invitationId to validate progress or blocked follow-up claims.' },
+    taskReceiptVersion: { type: 'integer', minimum: 0, description: 'Optional taskReceiptVersion observed when composing an invitation follow-up.' },
   } },
 };
 
