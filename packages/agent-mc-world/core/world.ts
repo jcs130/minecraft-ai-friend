@@ -32,7 +32,7 @@ import {
   renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
 } from './options.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
-import { PlayerMemoryRecall } from './game-memory-player.ts';
+import { PlayerMemoryRecall, requestsCurrentFact, requestsSharedHistory } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
 import { RsiDistiller } from './rsi-loop.ts';
 import { buildExplorationPulse, renderExplorationPulse } from './exploration-pulse.ts';
@@ -139,6 +139,8 @@ import {
 } from './analysis-jobs.ts';
 import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
+import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
+import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
   buildChatAdvisory,
   classifyPublicChat,
@@ -677,6 +679,9 @@ export class MinecraftWorld implements World {
   private readonly publicChatFloor = new PublicChatFloorTracker();
   private chatClassifierQueue: Promise<void> = Promise.resolve();
   private pendingChatClassifications = 0;
+  private readonly incomingChatBindings = new Map<string, ChatRoutingBinding>();
+  private lastPublicChatBinding: ChatRoutingBinding | null = null;
+  private lastProactiveGreetingOpportunityAt = 0;
 
   private playerSpatialContext(bot: Bot, username: string): ChatSpatialContext {
     const me = bot.entity?.position;
@@ -735,6 +740,9 @@ export class MinecraftWorld implements World {
     this.lastDirectSpeakerAt.clear();
     this.lastWhisperFrom.clear();
     this.speakerRepliesSinceIncoming.clear();
+    this.incomingChatBindings.clear();
+    this.lastPublicChatBinding = null;
+    this.lastProactiveGreetingOpportunityAt = 0;
     // Keep unsolicited send cooldowns across reconnects so a world change cannot reset anti-spam.
     this.chatEpoch++;
   }
@@ -3093,26 +3101,150 @@ export class MinecraftWorld implements World {
     return JSON.stringify([realm, account, this.connectionGeneration]);
   }
 
+  private recordIncomingChatBinding(input: {
+    bot: Bot;
+    messageId?: string;
+    channel: 'public' | 'private' | 'nearby';
+    address: 'self' | 'other' | 'none';
+    replyEligibility: ChatReplyEligibility;
+    speaker: string;
+    packetUuid?: string;
+    observedAt?: number;
+    ttlMs?: number;
+  }): ChatRoutingBinding {
+    const observedAt = input.observedAt ?? Date.now();
+    const messageId = input.messageId || randomUUID();
+    const playerRow = input.bot.players?.[input.speaker];
+    const verifiedUuid = trustedGameChatSender(input.packetUuid, playerRow?.uuid);
+    const displayName = playerRow?.displayName?.toString();
+    const world = readWorldIdentity(input.bot);
+    const binding: ChatRoutingBinding = {
+      messageId,
+      channel: input.channel,
+      address: input.address,
+      replyEligibility: input.replyEligibility,
+      verifiedSpeaker: verifiedUuid
+        ? { account: input.speaker, uuid: verifiedUuid, ...(displayName && displayName !== input.speaker ? { displayName } : {}) }
+        : null,
+      serverRealm: this.socialScope().realm,
+      worldKey: world.key ?? null,
+      connectionGeneration: this.connectionGeneration,
+      observedAt,
+      expiresAt: observedAt + (input.ttlMs ?? (input.channel === 'private' ? 15 * 60_000 : 120_000)),
+    };
+    this.incomingChatBindings.set(messageId, binding);
+    while (this.incomingChatBindings.size > 256) {
+      this.incomingChatBindings.delete(this.incomingChatBindings.keys().next().value!);
+    }
+    if (input.channel === 'public') {
+      this.lastPublicChatBinding = binding;
+      if (input.replyEligibility === 'eligible') {
+        this.lastProactiveGreetingOpportunityAt = Math.max(this.lastProactiveGreetingOpportunityAt, observedAt);
+      }
+    } else if (input.channel === 'private' || input.replyEligibility === 'eligible') {
+      this.lastProactiveGreetingOpportunityAt = Math.max(this.lastProactiveGreetingOpportunityAt, observedAt);
+    }
+    return binding;
+  }
+
   private resolveOutgoingChatArgs(rawArgs: Record<string, unknown>, bot = this.bridge?.bot):
-    { args: Record<string, unknown>; notes: string[] } | { error: string } {
-    const args: Record<string, unknown> = { ...rawArgs };
+    { args: Record<string, unknown>; notes: string[]; binding?: ChatRoutingBinding; repliedMessageIds?: string[]; recipientUuid?: string }
+    | { error: string; rejection?: ChatRoutingRejection } {
+    const rawReplyTo = typeof rawArgs.replyToMessageId === 'string' ? rawArgs.replyToMessageId.trim() : undefined;
+    const proactive = rawArgs.proactive === true;
+    const args: Record<string, unknown> = { text: rawArgs.text };
+    if (rawArgs.to !== undefined) args.to = rawArgs.to;
+    if (rawArgs.reply !== undefined) args.reply = rawArgs.reply;
     const notes: string[] = [];
     const scope = this.socialScope();
     const online = this.resolveOnlineAccounts(bot);
+    const now = Date.now();
+    let matchedBinding: ChatRoutingBinding | undefined;
+
+    if (rawReplyTo !== undefined) {
+      const binding = this.incomingChatBindings.get(rawReplyTo);
+      if (!binding) {
+        return { error: `[mc_chat] 消息绑定 ${rawReplyTo} 不存在或已失效，聊天未发送。`,
+          rejection: { reason: 'unknown_message_id', messageId: rawReplyTo } };
+      }
+      if (binding.replyEligibility === 'bystander' || binding.address === 'other') {
+        return { error: '[mc_chat] 该公屏消息明确在叫其他玩家（旁听消息），不得代答或接话。聊天未发送。',
+          rejection: { reason: 'bystander_addressed_other', messageId: rawReplyTo, replyEligibility: binding.replyEligibility } };
+      }
+      if (binding.replyEligibility === 'system' || binding.channel === 'system') {
+        return { error: '[mc_chat] 系统消息不可作为回复对象，聊天未发送。',
+          rejection: { reason: 'system_message_not_replyable', messageId: rawReplyTo, replyEligibility: 'system' } };
+      }
+      if (now > binding.expiresAt) {
+        return { error: '[mc_chat] 原消息已过期，聊天未发送。',
+          rejection: { reason: 'expired_message', messageId: rawReplyTo } };
+      }
+      if (binding.connectionGeneration !== this.connectionGeneration || binding.serverRealm !== scope.realm) {
+        return { error: '[mc_chat] 连接代次或服务器已切换，原消息绑定失效，聊天未发送。',
+          rejection: { reason: 'connection_or_realm_mismatch', messageId: rawReplyTo } };
+      }
+      const currentWorldKey = bot ? readWorldIdentity(bot).key : null;
+      if (binding.channel === 'nearby') {
+        return { error: '[mc_chat] 原消息来自附近语音频道，请勿转到文字聊天。聊天未发送。',
+          rejection: { reason: 'channel_mismatch_nearby', messageId: rawReplyTo, expectedChannel: 'nearby', actualChannel: args.to !== undefined || args.reply === true ? 'private' : 'public' } };
+      }
+      if (binding.channel === 'private') {
+        if (args.to === undefined && args.reply !== true) {
+          return { error: '[mc_chat] 原消息是私聊，不能转发到公屏；请用 reply:true 或明确私聊账号 to。聊天未发送。',
+            rejection: { reason: 'channel_mismatch_private', messageId: rawReplyTo, expectedChannel: 'private', actualChannel: 'public' } };
+        }
+        if (!binding.verifiedSpeaker || !bot
+          || !trustedGameChatSender(binding.verifiedSpeaker.uuid, bot.players[binding.verifiedSpeaker.account]?.uuid)) {
+          return { error: '[mc_chat] 原私聊发言者身份已失效或已离线，聊天未发送。',
+            rejection: { reason: 'unverified_speaker', messageId: rawReplyTo, expectedChannel: 'private' } };
+        }
+        if (typeof args.to === 'string') {
+          const target = this.socialRoster.resolveAccount(scope, args.to.trim(), online);
+          const targetName = target.status === 'ok' ? target.account : args.to.trim();
+          if (targetName.toLowerCase() !== binding.verifiedSpeaker.account.toLowerCase()) {
+            return { error: `[mc_chat] 回复绑定收件人 ${binding.verifiedSpeaker.account} 与指定的 ${args.to} 不符，聊天未发送。`,
+              rejection: { reason: 'recipient_mismatch', messageId: rawReplyTo, expectedChannel: 'private' } };
+          }
+        }
+        matchedBinding = binding;
+        args.to = binding.verifiedSpeaker.account;
+      } else if (binding.channel === 'public') {
+        if (args.to !== undefined || args.reply === true) {
+          return { error: '[mc_chat] 原消息是公屏消息，频道与私聊参数不符，聊天未发送。',
+            rejection: { reason: 'channel_mismatch_public', messageId: rawReplyTo, expectedChannel: 'public', actualChannel: 'private' } };
+        }
+        if (binding.worldKey && currentWorldKey && binding.worldKey !== currentWorldKey) {
+          return { error: '[mc_chat] 所在世界已切换，原公屏绑定失效，聊天未发送。',
+            rejection: { reason: 'world_mismatch', messageId: rawReplyTo } };
+        }
+        matchedBinding = binding;
+      }
+    } else if (args.to === undefined && args.reply !== true && !proactive) {
+      const last = this.lastPublicChatBinding;
+      if (last && last.replyEligibility === 'bystander' && last.connectionGeneration === this.connectionGeneration
+        && last.serverRealm === scope.realm && now - last.observedAt <= 15_000
+        && this.lastProactiveGreetingOpportunityAt < last.observedAt) {
+        return { error: '[mc_chat] 最近公屏对话是在叫其他玩家（旁听上下文），未点名你也没有可续聊话题，聊天未发送。如需主动打招呼请明确说明或等别人叫你。',
+          rejection: { reason: 'bystander_only_context', messageId: last.messageId, replyEligibility: 'bystander' } };
+      }
+    }
+
     if (args.to === undefined && args.reply === true) {
       const whisper = this.lastIncomingWhisper;
-      const now = Date.now();
       if (!whisper || !bot || whisper.bot.deref() !== bot || whisper.route !== this.whisperReplyRoute(bot)
         || now < whisper.at || now - whisper.at > 15 * 60_000
         || bot.players[whisper.account]?.uuid !== whisper.uuid) {
-        return { error: '[mc_chat] 当前连接没有身份核对通过的近期私聊对象，请使用明确的游戏账号或昵称 to。聊天未发送。' };
+        return { error: '[mc_chat] 当前连接没有身份核对通过的近期私聊对象，请使用明确的游戏账号或昵称 to。聊天未发送。',
+          rejection: { reason: whisper ? 'expired_or_route_changed' : 'no_verified_whisper', expectedChannel: 'private' } };
       }
       // The received account and UUID already identify the recipient. Do not
       // re-resolve it through mutable aliases.
-      return { args: { ...args, to: whisper.account }, notes };
+      return { args: { ...args, to: whisper.account }, notes, binding: matchedBinding,
+        ...(matchedBinding ? { repliedMessageIds: [matchedBinding.messageId], recipientUuid: whisper.uuid } : { recipientUuid: whisper.uuid }) };
     }
     if (args.to === undefined && this.cfg.serverSafety?.publicChat === false) {
-      return { error: '[mc_chat] 当前关闭了公屏发言。请提供明确的私聊账号或昵称 to，或用 reply:true 回复近期私聊。聊天未发送。' };
+      return { error: '[mc_chat] 当前关闭了公屏发言。请提供明确的私聊账号或昵称 to，或用 reply:true 回复近期私聊。聊天未发送。',
+        rejection: { reason: 'public_chat_disabled', expectedChannel: 'private' } };
     }
     if (typeof args.to === 'string') {
       const rawTo = args.to.trim();
@@ -3128,7 +3260,11 @@ export class MinecraftWorld implements World {
         args.to = rawTo;
       }
     }
-    return { args, notes };
+    return {
+      args,
+      notes,
+      ...(matchedBinding ? { binding: matchedBinding, repliedMessageIds: [matchedBinding.messageId] } : {}),
+    };
   }
 
   private verifiedChatContact(bot: Bot, account: string, packetUuid: string | undefined, observedAt = Date.now()): Record<string, unknown> {
@@ -3154,10 +3290,60 @@ export class MinecraftWorld implements World {
       },
       reply: (batch, signal) => {
         const scene = this.gameChatScene();
+        const scope = this.socialScope();
+        const needsSharedHistory = batch.messages.some(row => row.opensConversation && requestsSharedHistory(row.text));
+        const needsCurrentFacts = batch.messages.some(row => row.opensConversation && requestsCurrentFact(row.text));
+        const contextMessages: MinecraftChatDraftContextMessage[] = [];
+        const memDim = scene?.bot.entity && scene?.bot.game?.dimension ? normalizeDimension(scene.bot.game.dimension) : null;
         const messages = batch.messages.map(row => {
-          const identity = scene?.scope === batch.scope ? this.fastChatIdentity(scene.bot, row) : null;
-          return { speaker: row.speaker, text: row.text, directed: row.opensConversation, ...(identity ? { identity } : {}) };
+          const verifiedUuid = scene?.scope === batch.scope
+            ? trustedGameChatSender(row.speakerUuid, scene.bot.players[row.speaker]?.uuid)
+            : null;
+          const identity = verifiedUuid ? this.fastChatIdentity(scene!.bot, row) : null;
+          const displayName = row.displayName ?? (scene ? scene.bot.players[row.speaker]?.displayName?.toString() : undefined);
+          const sharedHistory = verifiedUuid && needsSharedHistory && requestsSharedHistory(row.text)
+            ? this.playerMemory.recallForFastChat({
+              name: row.speaker,
+              uuid: verifiedUuid,
+              channel: batch.channel,
+              limit: 2,
+            }, { scope, dimension: memDim })
+            : [];
+          const address = row.address ?? (row.opensConversation ? 'self' : 'none');
+          const replyEligibility = row.replyEligibility ?? (row.opensConversation ? 'eligible' : 'ambiguous');
+          contextMessages.push({
+            messageId: row.id,
+            speaker: row.speaker,
+            ...(verifiedUuid ? { speakerUuid: verifiedUuid } : {}),
+            ...(displayName && displayName !== row.speaker ? { displayName } : {}),
+            verified: Boolean(verifiedUuid),
+            address,
+            replyEligibility,
+            observedAt: row.observedAt,
+          });
+          return {
+            messageId: row.id,
+            speaker: row.speaker,
+            ...(displayName && displayName !== row.speaker ? { displayName } : {}),
+            text: row.text,
+            directed: row.opensConversation,
+            address,
+            replyEligibility,
+            ...(identity ? { identity } : {}),
+            ...(sharedHistory.length ? { sharedHistory } : {}),
+          };
         });
+        const currentFacts = needsCurrentFacts && scene ? {
+          worldKey: scene.world.key,
+          dimension: memDim,
+          ...(this.lastFinishedTask ? {
+            recentTask: {
+              taskId: this.lastFinishedTask.taskId,
+              kind: this.lastFinishedTask.kind,
+              text: this.lastFinishedTask.text.slice(0, 140),
+            },
+          } : {}),
+        } : undefined;
         return draft({
           instruction: [
             `以 ${this.botName} 的身份自然地参加 Minecraft 对话，通常只回答一句。`,
@@ -3166,15 +3352,45 @@ export class MinecraftWorld implements World {
             '需要移动、组队、交易、传送、承诺，或核对现场、未知联系人和过往经历时交回主循环。不要编造身份、物资、位置或结果。',
             '只输出 JSON：{"kind":"reply","text":"短回复"}，{"kind":"ignore"} 或 {"kind":"handoff"}。',
           ].join('\n'),
-          payload: JSON.stringify({ channel: batch.channel, messages }),
+          payload: JSON.stringify({ channel: batch.channel, messages, ...(currentFacts ? { currentFacts } : {}) }),
+          context: {
+            channel: batch.channel,
+            serverRealm: scope.realm,
+            worldKey: scene?.world.key ?? null,
+            connectionGeneration: this.connectionGeneration,
+            messages: contextMessages,
+            needsSharedHistory,
+            needsCurrentFacts,
+          },
         }, signal);
       },
       send: (batch, text) => {
         const scene = this.gameChatScene();
         if (!scene || scene.scope !== batch.scope) return false;
+        const now = Date.now();
+        const scope = this.socialScope();
+        const openers = batch.messages.filter(row => row.opensConversation);
+        if (!openers.length) return false;
+        for (const row of openers) {
+          const binding = this.incomingChatBindings.get(row.id);
+          if (binding && (binding.replyEligibility === 'bystander' || binding.address === 'other'
+            || binding.connectionGeneration !== this.connectionGeneration || binding.serverRealm !== scope.realm
+            || (binding.worldKey && binding.worldKey !== scene.world.key) || now > binding.expiresAt)) {
+            return false;
+          }
+          if ((row.connectionGeneration !== undefined && row.connectionGeneration !== this.connectionGeneration)
+            || (row.serverRealm !== undefined && row.serverRealm !== scope.realm)
+            || (row.worldKey && row.worldKey !== scene.world.key)
+            || (row.expiresAt !== undefined && now > row.expiresAt)) {
+            return false;
+          }
+        }
         if (batch.channel === 'nearby') {
-          const speaker = batch.messages.find(row => row.opensConversation);
-          return speaker && this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }) || false;
+          const speakers = new Set(openers.map(row => row.speakerUuid));
+          if (speakers.size !== 1) return false;
+          const speaker = openers[0];
+          if (!speaker || !trustedGameChatSender(speaker.speakerUuid, scene.bot.players[speaker.speaker]?.uuid)) return false;
+          return this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }) || false;
         }
         if (batch.recipient && !trustedGameChatSender(batch.recipient.uuid, scene.bot.players[batch.recipient.name]?.uuid)) return false;
         const chat = playerChatLine({ text, ...(batch.recipient ? { to: batch.recipient.name } : {}) });
@@ -3192,10 +3408,16 @@ export class MinecraftWorld implements World {
   private settleGameChat(batch: GameChatBatch, outcome: GameChatOutcome, reply?: string, voiceRequestId?: string): void {
     const scene = this.gameChatScene();
     if (!scene || scene.scope !== batch.scope) return;
-    const speaker = batch.messages.find(row => row.opensConversation);
-    const messages = batch.messages.map(({ speaker, speakerUuid, text, observedAt }) => ({ speaker, speakerUuid, text, observedAt }));
+    const speaker = batch.messages.find(row => row.opensConversation && row.replyEligibility !== 'bystander');
+    const messages = batch.messages.map(({ id, speaker, speakerUuid, text, observedAt, replyEligibility }) => ({
+      messageId: id, speaker, speakerUuid, text, observedAt, ...(replyEligibility ? { replyEligibility } : {}),
+    }));
     const meta = { gameChatBatchId: batch.id, channel: batch.channel, senderUuid: speaker?.speakerUuid,
-      uname: speaker?.speaker, deliveryWorldKey: scene.world.key, messages, outcome, voiceRequestId };
+      uname: speaker?.speaker, deliveryWorldKey: scene.world.key, messages, outcome, voiceRequestId,
+      ...(speaker ? { messageId: speaker.id, replyEligibility: speaker.replyEligibility ?? 'eligible',
+        connectionGeneration: speaker.connectionGeneration ?? this.connectionGeneration,
+        serverRealm: speaker.serverRealm ?? this.socialScope().realm,
+        routingExpiresAt: speaker.expiresAt ?? (speaker.observedAt + 18_000) } : {}) };
     if (outcome === 'handoff' || outcome === 'failed') {
       const to = batch.recipient ? `请沿原账号 ${batch.recipient.name} 私聊。`
         : batch.channel === 'nearby' ? '这是附近语音，请勿转到公屏。' : '';
@@ -3217,14 +3439,32 @@ export class MinecraftWorld implements World {
   }
 
   private receiveGameChat(bot: Bot, channel: GameChatChannel, username: string, uuid: string | undefined, text: string,
-    observedAt = Date.now(), id: string = randomUUID(), address = this.chatAddress(bot, text)): boolean {
+    observedAt = Date.now(), id: string = randomUUID(), address = this.chatAddress(bot, text),
+    binding?: ChatRoutingBinding): boolean {
     if (!this.gameChat || this.isCamera(username) || username.toLowerCase() === this.chatName().toLowerCase()) return false;
     const chatListen = this.policy.get().chatListen;
     if (channel === 'public' && (chatListen === 'private' || (chatListen === 'mentioned' && address !== 'self'))) return false;
     const scene = this.gameChatScene(bot);
     const speakerUuid = trustedGameChatSender(uuid, bot.players[username]?.uuid);
-    return !!scene && !!speakerUuid && this.gameChat.receive({ scope: scene.scope, channel, speaker: username,
-      speakerUuid, text, id, observedAt, opensConversation: channel === 'private' || address === 'self' });
+    const replyEligibility = binding?.replyEligibility ?? (address === 'other' ? 'bystander' : channel === 'private' || address === 'self' ? 'eligible' : 'ambiguous');
+    const opensConversation = (channel === 'private' || address === 'self') && replyEligibility !== 'bystander' && address !== 'other';
+    return !!scene && !!speakerUuid && this.gameChat.receive({
+      scope: scene.scope,
+      channel,
+      speaker: username,
+      speakerUuid,
+      ...(bot.players[username]?.displayName ? { displayName: bot.players[username]!.displayName!.toString() } : {}),
+      text,
+      id,
+      observedAt,
+      opensConversation,
+      address,
+      replyEligibility: replyEligibility === 'system' ? 'bystander' : replyEligibility,
+      serverRealm: binding?.serverRealm ?? this.socialScope().realm,
+      worldKey: binding?.worldKey ?? scene.world.key,
+      connectionGeneration: binding?.connectionGeneration ?? this.connectionGeneration,
+      expiresAt: binding?.expiresAt,
+    });
   }
 
   private hasNearbyOtherPlayer(bot: Bot, maxDist: number): boolean | undefined {
@@ -3241,7 +3481,14 @@ export class MinecraftWorld implements World {
     return false;
   }
 
-  private sendPlayerChat(name: 'mc_chat' | 'mc_do', args: Record<string, unknown>, text: string, callId?: string, notes: string[] = []): ToolOutcome {
+  private sendPlayerChat(
+    name: 'mc_chat' | 'mc_do',
+    args: Record<string, unknown>,
+    text: string,
+    callId?: string,
+    notes: string[] = [],
+    routing?: { repliedMessageIds?: string[]; recipientUuid?: string },
+  ): ToolOutcome {
     const bot = this.bridge?.bot;
     let dispatchStarted = false;
     const rejected = (reason: string) => ({
@@ -3272,7 +3519,15 @@ export class MinecraftWorld implements World {
       const audio = delivery?.publicSpeechArtifactId;
       const scope = delivery && this.gameChatScene(bot)?.scope;
       if (delivery && scope) {
-        this.gameChat?.ownerSent(scope, delivery.channel, delivery.to ? bot.players[delivery.to]?.uuid : undefined);
+        const targetUuid = routing?.recipientUuid ?? (delivery.to ? bot.players[delivery.to]?.uuid : undefined);
+        this.gameChat?.ownerSent(
+          scope,
+          delivery.channel,
+          targetUuid,
+          routing?.repliedMessageIds?.length || targetUuid
+            ? { repliedMessageIds: routing?.repliedMessageIds, speakerUuid: targetUuid, sentAt: Date.now() }
+            : undefined,
+        );
       }
       if (delivery?.channel === 'private' && delivery.to) {
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
@@ -3397,10 +3652,19 @@ export class MinecraftWorld implements World {
         this.resetObserveCounters();
         ctx.signal?.throwIfAborted();
         const resolved = this.resolveOutgoingChatArgs(args);
-        if ('error' in resolved) return { text: resolved.error, failed: true };
+        if ('error' in resolved) {
+          return {
+            text: resolved.error,
+            failed: true,
+            ...(resolved.rejection ? { data: { chatRoutingRejection: resolved.rejection }, meta: { chatRoutingRejection: resolved.rejection } } : {}),
+          };
+        }
         const chat = playerChatLine(resolved.args);
         if ('error' in chat) return { text: chat.error, failed: true };
-        return this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes);
+        return this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes, {
+          repliedMessageIds: resolved.repliedMessageIds,
+          recipientUuid: resolved.recipientUuid,
+        });
       },
       mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
@@ -7177,13 +7441,36 @@ export class MinecraftWorld implements World {
         );
         const effectiveAddress = wakeByClassifier
           ? 'self'
-          : classified
-            ? 'none'
-            : address;
+          : (address === 'other' || classified?.repliedToOtherPlayer === true)
+            ? 'other'
+            : classified
+              ? 'none'
+              : address;
+        const replyEligibility: ChatReplyEligibility = fromSelf
+          ? 'system'
+          : effectiveAddress === 'other'
+            ? 'bystander'
+            : effectiveAddress === 'self'
+              ? 'eligible'
+              : 'ambiguous';
+        const packetUuid = identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined;
+        const observedAt = Date.now();
+        const channel: 'public' | 'nearby' = speakerOrigin ? 'nearby' : 'public';
+        const routingBinding = !fromSelf && !this.isCamera(username)
+          ? this.recordIncomingChatBinding({
+            bot,
+            channel,
+            address: effectiveAddress,
+            replyEligibility,
+            speaker: username,
+            packetUuid,
+            observedAt,
+          })
+          : undefined;
         const bypassFastLane = classified?.route === 'action_request' || piggybackByClassifier;
         const claimed = effectiveDeliver && !piggybackByClassifier && effectiveAddress !== 'other' && !bypassFastLane
           && this.receiveGameChat(bot, 'public', username,
-            identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined, message, undefined, undefined, effectiveAddress);
+            packetUuid, message, observedAt, routingBinding?.messageId, effectiveAddress, routingBinding);
         if (effectiveDeliver && !piggybackByClassifier && (effectiveAddress === 'self' || wakeByClassifier)) {
           noteChatInput(bot, username, false);
           this.noteDirectChatAddress(username, 'public');
@@ -7202,6 +7489,15 @@ export class MinecraftWorld implements World {
           urgent,
           { ...deliverOpts, meta: {
             uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
+            ...(routingBinding ? {
+              messageId: routingBinding.messageId,
+              replyEligibility: routingBinding.replyEligibility,
+              connectionGeneration: routingBinding.connectionGeneration,
+              serverRealm: routingBinding.serverRealm,
+              routingExpiresAt: routingBinding.expiresAt,
+              chatRouting: routingBinding,
+              ...(routingBinding.verifiedSpeaker?.displayName ? { senderDisplayName: routingBinding.verifiedSpeaker.displayName } : {}),
+            } : {}),
             ...(!fromSelf && identity.identityEvidence === 'packet-sender' ? this.verifiedChatContact(bot, username, identity.senderUuid) : {}),
             ...(classified ? { chatClassifier: classified } : {}),
             ...(socialNote ? { socialNote } : {}),
@@ -7280,11 +7576,33 @@ export class MinecraftWorld implements World {
         const socialNote = socialProfile
           ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
           : undefined;
+        const whisperObservedAt = Date.now();
+        const whisperPacketUuid = whisper.identity.identityEvidence === 'packet-sender' ? whisper.identity.senderUuid : undefined;
+        const whisperBinding = !this.isCamera(whisper.username)
+          ? this.recordIncomingChatBinding({
+            bot,
+            channel: 'private',
+            address: 'self',
+            replyEligibility: 'eligible',
+            speaker: whisper.username,
+            packetUuid: whisperPacketUuid,
+            observedAt: whisperObservedAt,
+          })
+          : undefined;
         const claimed = this.receiveGameChat(bot, 'private', whisper.username,
-          whisper.identity.identityEvidence === 'packet-sender' ? whisper.identity.senderUuid : undefined, whisper.message);
+          whisperPacketUuid, whisper.message, whisperObservedAt, whisperBinding?.messageId, 'self', whisperBinding);
         this.emit('minecraft.chat', `[MC 私聊] ${whisper.username}: ${whisper.message}`, !claimed,
           { ...(claimed ? { deliver: false } : {}), meta: { uname: whisper.username, replyTo: whisper.username, channel: 'private',
             chatBody: whisper.message, socialScope: 'minecraft-server', ...(socialNote ? { socialNote } : {}), ...whisper.identity,
+            ...(whisperBinding ? {
+              messageId: whisperBinding.messageId,
+              replyEligibility: whisperBinding.replyEligibility,
+              connectionGeneration: whisperBinding.connectionGeneration,
+              serverRealm: whisperBinding.serverRealm,
+              routingExpiresAt: whisperBinding.expiresAt,
+              chatRouting: whisperBinding,
+              ...(whisperBinding.verifiedSpeaker?.displayName ? { senderDisplayName: whisperBinding.verifiedSpeaker.displayName } : {}),
+            } : {}),
             ...(whisper.identity.identityEvidence === 'packet-sender' ? this.verifiedChatContact(bot, whisper.username, whisperUuid) : {}) } }, whisper.username);
         return;
       }
@@ -7716,6 +8034,7 @@ export class MinecraftWorld implements World {
       if (this.cfg.player.teleportToBot && player.username === this.playerName().trim()) {
         setTimeout(() => this.teleportPlayer('玩家进服'), 2_000);
       }
+      this.lastProactiveGreetingOpportunityAt = Date.now();
       this.emit('minecraft.enter', `[Minecraft] 玩家 ${player.username} 进入了服务器。`, true,
         { meta: { uname: player.username, socialScope: 'minecraft-server' } }, player.username);
     });
@@ -8170,12 +8489,27 @@ export class MinecraftWorld implements World {
           return !!player?.entity?.position && player.entity.position.distanceTo(bot.entity.position) <= distance;
         },
         deliver:row=>{
-          const address = this.chatAddress(bot, row.text);
+          const address = this.chatAddress(bot, row.text, row.speaker.name);
+          const replyEligibility: ChatReplyEligibility = address === 'other' ? 'bystander' : address === 'self' ? 'eligible' : 'ambiguous';
+          const observedAtMs = Date.parse(row.observedAt);
+          const observedAt = Number.isFinite(observedAtMs) ? observedAtMs : Date.now();
+          const binding = this.recordIncomingChatBinding({
+            bot,
+            messageId: row.utteranceId,
+            channel: 'nearby',
+            address,
+            replyEligibility,
+            speaker: row.speaker.name,
+            packetUuid: row.speaker.uuid,
+            observedAt,
+          });
           const claimed = address !== 'other' && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
-            row.text, Date.parse(row.observedAt), row.utteranceId, address);
+            row.text, observedAt, row.utteranceId, address, binding);
           this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker.name}: ${row.text}`, !claimed && address !== 'other',
           { ...(claimed || address === 'other' ? { deliver: false } : {}),
             meta:{uname:row.speaker.name,senderUuid:row.speaker.uuid,utteranceId:row.utteranceId,body:row.text,chatBody:row.text,
+            messageId:binding.messageId,replyEligibility:binding.replyEligibility,connectionGeneration:binding.connectionGeneration,
+            serverRealm:binding.serverRealm,routingExpiresAt:binding.expiresAt,chatRouting:binding,
             channel:'nearby-voice',socialScope:'minecraft-server',source:'simple-voice-chat/asr',transcript:true,
             address,observedAt:row.observedAt,deliveryWorld:world,deliveryWorldKey:world.key}},row.speaker.name);
         }});
@@ -8726,6 +9060,7 @@ export class MinecraftWorld implements World {
     if (!this.isCamera(fact.playerName) && fact.playerName !== this.chatName()) this.idleContext.notePlayer(fact);
     const urgent = fact.kind === 'appearance' || (fact.kind === 'approach' && fact.close)
       || (fact.kind === 'gesture' && (fact.motion === 'crouch' || !fact.handItemName));
+    if (fact.kind === 'appearance') this.lastProactiveGreetingOpportunityAt = Math.max(this.lastProactiveGreetingOpportunityAt, Date.now());
     this.emit('minecraft.event', `[Minecraft] ${renderPlayerObservation(fact)}。`, urgent,
       { meta: { uname: fact.playerName, socialScope: 'minecraft-server', minecraftPlayerObservation: playerObservationMeta(fact) } }, fact.playerName);
   }
