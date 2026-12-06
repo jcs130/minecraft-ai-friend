@@ -39,6 +39,10 @@ export interface MinecraftOptionContext {
   animalSupplies?: readonly { name: string; count: number }[] | null;
   /** Observed inventory only, not a recipe or a claim of craftability. Omitted by older producers. */
   boatSupplies?: { stacks: readonly { name: string; count: number }[]; omitted: number; craftingTables: number } | null;
+  /** Observed local water crossing scale along heading/route; 'ditch' skips boat prompts. */
+  waterCrossing?: 'none' | 'ditch' | 'long_water';
+  /** Most recent confirmed dry shore (or nearby observed bank) for safe water fallback. */
+  confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
   /** Recognized native melee gear and ordinary arrows in the current carried sample only. */
   meleeEquipment?: readonly string[] | null;
   arrows?: number | null;

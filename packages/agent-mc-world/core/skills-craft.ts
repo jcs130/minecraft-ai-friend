@@ -35,6 +35,9 @@ import { clearOffHandConfirmed, equipHandConfirmed, equipSlotConfirmed } from '.
 import { takeWornItem } from './equipment-access.ts';
 import { CraftResultSlotTimeout, observeCraftGrid } from './craft-grid-observation.ts';
 import { beginViewerInteraction, finishViewerInteraction } from './viewer-interaction.ts';
+import { bodyInWater } from './terrain.ts';
+import { isAnyBoatEntityName } from './boat-entities.ts';
+import { carriedBoatItems, isPlainBoatItemName, visibleEmptyBoatsNear } from './water-voyage.ts';
 
 /**
  * `bot.craft` 吃的配方数据面(见 mineflayer-fixes 的覆写版):
@@ -115,6 +118,30 @@ export async function skillCraft(
     if (!def) throw new SkillBlocked(unknownCraftItemText(bot, call.item ?? ''));
     targetId = def.id;
     label = zhName(def.name);
+    if (isPlainBoatItemName(def.name)) {
+      const mounted = (bot as Bot & { vehicle?: { name?: string; id?: number } }).vehicle;
+      if (mounted && isAnyBoatEntityName(mounted.name)) {
+        throw new SkillBlocked(
+          `当前已经坐在船上（${mounted.name}#${mounted.id ?? '?'}），继续 ride.to 划行即可，无需再造船。`,
+        );
+      }
+      if (call.count === 1) {
+        const carriedBoats = carriedBoatItems(bot, true);
+        if (carriedBoats.length > 0) {
+          const list = carriedBoats.map((b) => `${zhName(b.name)}×${b.count}`).join('、');
+          throw new SkillBlocked(
+            `背包里已有可用船只（${list}），无需重复造船；长距离水路请在岸边直接用 {"skill":"use","item":"${carriedBoats[0]!.name}","at":[水面坐标]} 放船再 ride，小水沟不用船。若确需多造备用，请明确指定 count≥2。`,
+          );
+        }
+        const nearbyBoats = visibleEmptyBoatsNear(bot, 8, true);
+        if (nearbyBoats.length > 0) {
+          const near = nearbyBoats[0]!;
+          throw new SkillBlocked(
+            `身旁 ${near.distance} 格已有可见空船 ${near.name}#${near.entityId}（[${near.at.join(', ')}]），优先直接 ride 上船或回收复用，无需重复造船；若确需多造备用，请明确指定 count≥2。`,
+          );
+        }
+      }
+    }
     const smithing = smithingInputs(def.name);
     if (smithing) return smithNetherite(bot, def.name, smithing, call.count, ctx);
     // 配方表里同一样东西可能有好几种摆法(木棍:竹子/木板)。挑手上材料齐的那一种;
@@ -193,6 +220,14 @@ export async function skillCraft(
   const doneSoFar = (): string => (made.length > 0 ? `已完成: ${made.join('、')}。` : '');
   let table: ReturnType<Bot['blockAt']> = null;
   if (recipe.requiresTable) {
+    if (bodyInWater(bot)) {
+      const reachableTable = tableNear.find((p) => p.distanceTo(bot.entity.position) <= 4.5);
+      if (!reachableTable) {
+        throw new SkillBlocked(
+          `当前泡在水里且伸手范围内没有岸上工作台，无法在水中放置工作台合成${label}；请勿在水里 excavate/build 或反复重试，先返回已确认的干燥岸点站稳后再合成。`,
+        );
+      }
+    }
     const station = await ensureStation(bot, CRAFTING_STATION, ctx);
     made.push(station.note);
     table = station.block;

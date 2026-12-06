@@ -60,7 +60,10 @@ function aggregateCounts(
 /** Uses the same cheap snapshot and versioned food registry as current facts. Never reads blocks or files. */
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
   state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null;
-    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'> }): MinecraftOptionsSnapshot {
+    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'>;
+    waterCrossing?: 'none' | 'ditch' | 'long_water';
+    confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
+  }): MinecraftOptionsSnapshot {
   const inventory = snapshot.invSynced ? [...snapshot.inventory,
     ...snapshot.equipment.filter(s => s.slot === 'offhand' && s.count !== undefined)
       .map(s => ({ name: s.name, count: s.count! }))] : null;
@@ -102,6 +105,8 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     nearbyAnimals,
     animalSupplies,
     boatSupplies,
+    ...(state.waterCrossing ? { waterCrossing: state.waterCrossing } : {}),
+    ...(state.confirmedShore !== undefined ? { confirmedShore: state.confirmedShore } : {}),
     meleeEquipment: inventory ? [...new Set(inventory.filter(s => s.count > 0 && weaponScore(s.name) >= 0).map(s => s.name))] : null,
     arrows: inventory?.filter(s => s.name === 'arrow').reduce((n,s)=>n+s.count,0) ?? null,
     freeSlots: snapshot.invSynced ? state.freeSlots : null, travelling: state.travelling,
@@ -132,10 +137,11 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     { id: 'core.walk-route', intents: ['travel'], title: '步行、现有道路或绕行', purpose: '沿已测通路分段到达，比较距离、危险和挖放成本。',
       support: 'supported', evidence: [state.task ? `当前身体任务：${state.task.slice(0, 140)}` : '当前无身体任务'],
       checks: ['实际通路和落脚点；有效任务继续，不因查看候选重复接管'], read: [guide({ skill: 'goto' })], source },
-    { id: 'core.boat', intents: ['water', 'travel'], title: '乘已有船或造船', purpose: '较长河流、湖面和沿岸交通；短涉水也可走桥或绕陆。',
+    { id: 'core.boat', intents: ['water', 'travel'], title: '乘已有船或岸上造船', purpose: '长距离河流、湖面和海域交通；小水沟（≤10格且可见对岸）直接涉水/游过，不用船。',
       support: 'supported', evidence: [`随身船 ${context.carriedBoats ?? '未知'}`, renderBoatPresence(context), renderBoatSupplies(boatSupplies),
         `当前可见载具：${vehicles.join('、') || '本次近处列表未报告；非全域搜索'}`],
-      checks: ['先确认已有船；没有再读当前船配方、材料及工作台', '核对放船水面、通航净空和上岸点；放船、上船、航行、上岸分别验收'],
+      checks: ['长距离水路先在干燥岸上确认已有船（随身或岸边可见空船优先复用，不重复造船）；无船先在岸上备木造 1 条再下水，切勿在水里造船',
+        '核对放船水面、通航净空和上岸点；放船、上船、航行、上岸与回收（recover:true 自动优先用斧头）分别验收'],
       read: [{ tool: 'mc_bag', args: {} }, { tool: 'mc_knowledge', args: { kind: 'recipe', query: 'boat' } }, guide({ skills: ['craft', 'use', 'ride'] }),
         { tool: 'mc_script', args:{api:'mobility'} }, {tool:'mc_script',args:{routine:{op:'read',id:'boat_trip'}}}, method('ride')], source },
     { id: 'core.horse-travel', intents: ['travel'], title: '骑马、骆驼、矿车或猪/炽足兽赶路',
@@ -236,7 +242,7 @@ export function relevantMinecraftOptionIntents(s: MinecraftOptionsSnapshot): Min
   const c = s.context, intents: MinecraftOptionIntent[] = [];
   if ((c.food !== null && c.food < 18) || c.carriedFood === 0) intents.push('food');
   if (c.meleeEquipment?.length === 0) intents.push('equipment');
-  if (c.inWater === true) intents.push('water');
+  if (c.inWater === true || c.waterCrossing === 'long_water') intents.push('water');
   if (c.travelling) intents.push('travel');
   if (c.freeSlots === 0) intents.push('inventory');
   return intents;
@@ -246,13 +252,20 @@ export function renderMinecraftTravelOptions(s: MinecraftOptionsSnapshot): strin
   const c = s.context;
   const riding = boatItem(c.currentVehicle?.name ?? '') ? c.currentVehicle : null;
   const seen = c.nearbyBoats?.[0];
-  if (!c.inWater && !riding && !seen) return null;
+  if (c.waterCrossing === 'ditch' && !riding && !seen) return null;
+  const shoreLongWater = !c.inWater && c.waterCrossing === 'long_water';
+  if (!c.inWater && !riding && !seen && !shoreLongWater) return null;
   if (!s.options.some(option => option.id === 'core.boat' && option.support === 'supported')) return null;
-  const current = c.inWater ? '当前位置触水' : riding ? '乘船中' : '附近有船';
+  const current = shoreLongWater ? '岸边前方有长距离水路' : c.inWater ? '当前位置触水' : riding ? '乘船中' : '附近有船';
   const hull = riding ?? seen;
+  const shoreText = c.confirmedShore
+    ? `已确认干燥岸点 [${c.confirmedShore.at.join(', ')}]（${c.confirmedShore.direction}约 ${c.confirmedShore.distanceBlocks} 格）`
+    : '最近干燥岸点';
   const next = hull?.name && Number.isSafeInteger(hull.entityId) ? boatContinuation(hull.name, hull.entityId!, !!riding)
-    : c.carriedBoats ? '长段通航水面优先用随身船，放船后按回执实体号乘坐。'
-    : '长段通航水面先找可用船，缺船查当前配方与木料。短涉水、窄流可游或绕陆。';
+    : c.carriedBoats ? '长段通航水面优先用随身船，无需再造；放船后按回执实体号乘坐。'
+    : c.inWater
+      ? `当前泡在水中不能放工作台造船；先回${shoreText}站稳再造船，小水沟/窄流直接游过即可。`
+      : '长段通航水面先在岸上确认可用船，无船先在岸上造 1 条再下水；小水沟不用船。';
   return `[水路候选] ${current}。随身船 ${c.carriedBoats ?? '未知'}；${renderBoatPresence(c)}。${next}`
     + (hull || c.carriedBoats ? '' : renderBoatSupplies(c.boatSupplies, 3) + '。')
     + 'goto 只步行/游泳。mc_options {"intent":"water"} 查入口；mc_script 的 boat_trip 可分段驾驶与回收。';

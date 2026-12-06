@@ -10,7 +10,7 @@ import { Vec3 } from 'vec3';
 import { chestBlockName, matchItemName, matchMaterialName } from './chests.ts';
 import { blockStateItem, cropPlantingItem } from './blueprint-registry.ts';
 import { BLOCK_FACES, FACE_NAMES, cellOnFace, resolveAnchors, type BlockFace, type Cell } from './geometry.ts';
-import { isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
+import { bodyInWater, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
 import {
   AIR_NAMES, BUILD_CELL_CAP, FACE_TRY_ORDER, LIQUIDS, NO_PLACE_REFERENCE, PLACE_REACH, blockAtCell, cellKeyOf,
   cellText, chebyshev, dimensionOf, feetOf, refCellOf, shapeCells, skyBlocked, solidAt,
@@ -1076,6 +1076,12 @@ export async function placeBlockNearby(
 ): Promise<{ x: number; y: number; z: number; name: string; block: NonNullable<ReturnType<Bot['blockAt']>> }> {
   const item = bot.inventory.items().find((i) => i.name === block || i.name.endsWith(`_${block}`));
   if (!item) throw new SkillBlocked(`包里没有${zhName(block)}`);
+  if (station !== null && typeof bot.blockAt === 'function' && bodyInWater(bot)) {
+    const left = invCount(bot, (n) => n === block || n.endsWith(`_${block}`));
+    throw new SkillBlocked(
+      `当前泡在水里，无法在水中放置${station.label}（包里还有 ${left} 个）；请勿在水中 excavate 或 build 垫脚，先返回已确认的干燥岸点站稳后再合成。`,
+    );
+  }
   const stillInScope = captureTemporaryScaffoldScope(bot);
   await equipHandConfirmed(bot, item, () => checkAbort(ctx));
   const me = bot.entity.position.floored();
@@ -1154,6 +1160,11 @@ export async function placeBlockNearby(
     throw new SkillBlocked(`脚边 ${tried} 个位置都放不下${zhName(block)}(${lastError || '放置被拒'})。${stock}`);
   }
   if (station !== null || skippedScaffold > 0) {
+    if (station !== null && bodyInWater(bot)) {
+      throw new SkillBlocked(
+        `当前泡在水里，无法在水中放置${station.label}（${stock}）；请勿在水中 excavate 或 build 垫脚，先返回已确认的干燥岸点站稳后再合成。`,
+      );
+    }
     const why = skippedScaffold > 0
       ? '脚边仅有临时垫脚可借力，为防设施悬空或卡死支撑，不在临时垫脚上放工作站'
       : '脚边没有稳定的永久实心落脚地面，不会为了放工作站凭空在半空伸临时垫脚';

@@ -1873,10 +1873,10 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  马/驴/骡/骆驼起跳用 {"skill":"ride","jump":80}（1–100）。羊驼上背不支持控制方向，牵队请用 lead。
                                                  to 只认水平目的地,到目标 2.5 格内算到;20 秒零推进会停驾并报告位置，受阻不自动下车；核对安全落脚点后可明确 off:true。
 {"skill":"ride","target":"boat"}                 只骑上不走;之后驾驭再来一步 {"skill":"ride","to":[x,y,z]}
-                                                 较长水路可比较乘船、游泳、走桥或绕行；已有船先用，没有再核对 craft 材料和工作台，用 use 放船。1.21.1 的 oak_boat 是物品，boat 是实体；target 以当前版本与现场观察为准。
+                                                 长距离水路先在干燥岸上确认已有船（小水沟≤10格直接涉水/游过，不用船）；已有船或岸边空船直接用、不要重造，没有就在岸上核对 craft 材料与工作台先造 1 条再用 use 放船（严禁在水里造船）。1.21.1 的 oak_boat 是物品，boat 是实体；target 以当前版本与现场观察为准。
                                                  先选已观察的水路与上岸点，分段驾到岸边再下船；骑着时 goto 不会驾船。船默认只在水面与冰面行驶，遇陆地停在岸边；仅当船已在平地、确需短移时显式写 allowLand:true，仍不能爬 1 格坡。岸边核对安全落点后下船，不用时 recover:true 收船。放船、乘上、驶过水面和安全上岸分别核验。
 {"skill":"ride","off":true}                      从坐骑上下来。骑着的时候寻路器不管坐骑,goto 走不了
-{"skill":"ride","target":"boat","entityId":123,"recover":true} 回收点名可见的普通空船（recover 时 target 可省）。先下船站稳；近岸够不到时最多尝试一次步行接近，重查可见、空置和触及距离再击碎。船消失不等于捡到；按物品净增加核验，未入包用pickup。箱船不在此快捷操作内。
+{"skill":"ride","target":"boat","entityId":123,"recover":true} 回收点名可见的普通空船（recover 时 target 可省）。先下船站稳；会自动优先装备包里最好的斧头拆船，近岸够不到时最多尝试一次步行接近，重查可见、空置和触及距离再击碎。船消失不等于捡到；按物品净增加核验，未入包用pickup。箱船不在此快捷操作内。
                                                  mc_script routine:{op:"read",id:"boat_trip"} / "tame_and_saddle_mount" 可读取标准多步例程。`,
     parse: parseRide,
     fields: [

@@ -46,7 +46,7 @@ return {feet, placed:false, reason:"周围四格未观察到空气格和下方�
     + '原生按键/发包不等于成功装填、命中、回收或安全落地；按物品与实体实际变化核验。取消蓄力须切槽，不能用松手假装取消而误发射。'
     + 'api:"authoring" 给校验、保存父版本、执行、证据、采用和回退链。保存后可用 mc_combat_tactic.routines 登记精确 procedure 给系统一选择，program 按现场重排。维护者支持某动作不等于你已学会。',
   mobility: '交通能力按实际载具分类与条件区分，仅在需要驾乘时按需读取：'
-    + '\n1. 船与箱船（boat / *_chest_boat）：先 mc_bag 核对已有船和木料，没有船再 craft 木种_boat；use item:船物品,at:水面 放船并读取新船 entityId；ride.to 沿水面/冰面分段划行（遇陆地默认在岸边停船，平地短移才显式传 allowLand:true），核对干燥岸点后 ride off:true，不用时点名空普通船 recover:true。标准流程读 routine:{op:"read",id:"boat_trip"}。'
+    + '\n1. 船与箱船（boat / *_chest_boat）：小水沟（≤10格且可见对岸）直接涉水/游过，不用船；长距离水路先在干燥岸上 mc_bag 核对已有船和木料，已有船或岸边空船优先复用不重造，确无船先在岸上造 1 条（严禁在水中造船）；use item:船物品,at:水面 放船并读取新船 entityId；ride.to 沿水面/冰面分段划行（遇陆地默认在岸边停船，平地短移才显式传 allowLand:true），核对干燥岸点后 ride off:true，不用时点名空普通船 recover:true（会自动优先装备斧头快速拆船）。标准流程读 routine:{op:"read",id:"boat_trip"}。'
     + '\n2. 马/驴/骡/骆驼/骷髅马/僵尸马：野生马/驴/骡先 ride {target:"horse",entityId,tame:true} 试骑并核对驯服状态；随后 ride {target:"horse",entityId,equip:"saddle"} 核对原生装鞍槽，可另用 equip 装马铠。ride.to 驾驶与 ride.jump 1..100 蓄力跳按实际到达或起跳证据回执；标准流程读 routine tame_and_saddle_mount 与 ride_route。'
     + '\n3. 羊驼/行商羊驼：ride {target:"llama",entityId,tame:true} 可驯服、ride {equip:"white_carpet"} 可铺地毯、use item:"chest" 可装箱，但羊驼不支持骑手转向（ride.to 会拒绝并引导），长途带走改用 lead {target:"llama",entityId,to:[x,y,z]} 牵引。'
     + '\n4. 猪与炽足兽：use item:"saddle" 上鞍后骑上并手持 carrot_on_a_stick / warped_fungus_on_a_stick 驾驭；1.21.5+–1.21.11 的鞍已兼容从实体装备槽位读取。'

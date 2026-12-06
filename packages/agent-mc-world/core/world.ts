@@ -24,6 +24,10 @@ import { serverLoginFailureText } from './server-login.mjs';
 import { readBodyPerformance } from './body-performance.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
+import {
+  assessSurroundingWaterCrossing, carriedBoatItems, classifyWaterFailure, ConfirmedShoreTracker,
+  formatReturnShoreHint, WaterFailureGuard,
+} from './water-voyage.ts';
 import { validateServerGuide } from './server-guide.ts';
 import { GameMemoryBook } from './game-memory.ts';
 import { queryMinecraftKnowledge } from './knowledge.ts';
@@ -1347,6 +1351,8 @@ export class MinecraftWorld implements World {
   protected taskSeq = 0;
   protected readonly executionEpoch = randomUUID();
   private readonly taskRecovery = new TaskRecoveryBook();
+  protected readonly shoreTracker = new ConfirmedShoreTracker();
+  protected readonly waterFailureGuard = new WaterFailureGuard();
   protected readonly taskReportVersions = new Map<number, number>();
   protected taskReportVersion = 0;
   /** 每次真实 spawn 递增；断线前后的工具、事件与连接日志据此分代。 */
@@ -1840,11 +1846,27 @@ export class MinecraftWorld implements World {
         || this.combat?.active || this.reflexes?.environmentOwnerKind),
       serverGuideEntries: this.activeGuide()?.entries,
     }) : undefined;
+    const waterScope = this.journeyScope();
+    const waterGen = String(this.connectionGeneration);
+    if (bot) {
+      this.shoreTracker.record(bot, waterScope, waterGen);
+      this.waterFailureGuard.syncPosition(bot, waterScope, waterGen);
+    }
+    const rawCrossing = bot ? assessSurroundingWaterCrossing(bot, running?.travel?.destination ?? null) : null;
+    const waterCrossing = !rawCrossing ? undefined
+      : rawCrossing.kind === 'long_water' ? 'long_water'
+      : rawCrossing.kind === 'ditch' && rawCrossing.oppositeBank !== null && rawCrossing.waterBlocks >= 2 ? 'ditch'
+      : undefined;
+    const confirmedShore = bot && typeof bot.blockAt === 'function' && (bodyInWater(bot) || headInWater(bot))
+      ? this.shoreTracker.bestReturnShore(bot, waterScope, waterGen)
+      : null;
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       freeSlots: snap.invSynced && typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null,
       task: running?.step ?? null, travelling: !!running?.skill && ['goto', 'find', 'follow', 'ride', 'transit'].includes(running.skill),
       restriction: this.bodyInhibitReason,
       frontier,
+      ...(waterCrossing ? { waterCrossing } : {}),
+      ...(confirmedShore ? { confirmedShore } : {}),
     });
     parts.splice(1, 0, { key: 'options', text: renderMinecraftOptionIndex(options) });
     const travelOptions = renderMinecraftTravelOptions(options);
@@ -2990,6 +3012,8 @@ export class MinecraftWorld implements World {
     this.taskReadouts.clear();
     this.lastFinishedTask = null;
     this.taskProgressReading.clear();
+    this.shoreTracker.clear();
+    this.waterFailureGuard.clear();
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
@@ -6891,6 +6915,32 @@ export class MinecraftWorld implements World {
       const wait = this.serverActionWait.blockChat(directChat);
       if (wait) return { text: this.toolLog(name, args, `[${name} 暂缓] ${wait}`), failed: true };
     }
+    if (name === 'mc_do' && this.bridge?.bot) {
+      const bot = this.bridge.bot;
+      const waterScope = this.journeyScope();
+      const waterGen = String(this.connectionGeneration);
+      const returnShore = this.shoreTracker.bestReturnShore(bot, waterScope, waterGen);
+      const waterRetryBlock = this.waterFailureGuard.checkBlockedRetry(
+        bot, waterScope, waterGen, parsed.steps as ReadonlyArray<{ skill: string; item?: string; at?: unknown }>, returnShore,
+      );
+      if (waterRetryBlock) {
+        const rejection = this.executor.noteAdmissionRejection(parsed.steps, `water-repeat:${waterRetryBlock.category}`, waterRetryBlock.message);
+        return {
+          text: this.toolLog(name, args, `[${name} 未受理] ${waterRetryBlock.message}`),
+          failed: true,
+          data: {
+            status: 'blocked',
+            reason: `water-repeat:${waterRetryBlock.category}`,
+            completed: 0,
+            remaining: parsed.steps.length,
+            retryable: false,
+            retry_after: null,
+            ...(returnShore ? { confirmedShore: returnShore } : {}),
+          },
+          meta: { admission: { accepted: false, dispatched: false, ...rejection } },
+        };
+      }
+    }
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
     const repeatedSuccess = name === 'mc_do'
@@ -7027,6 +7077,8 @@ export class MinecraftWorld implements World {
     this.requestFactsCache = null;
     const connectionGeneration = ++this.connectionGeneration;
     this.taskProgressReading.clear();
+    this.shoreTracker.clear();
+    this.waterFailureGuard.clear();
     this.idleContext.clear();
 
     this.resetBodyOwners();
@@ -9321,7 +9373,16 @@ export class MinecraftWorld implements World {
     const dimension=worldDimensionOf(bot);
     const cached=this.journeyBlocks?.generation===this.connectionGeneration&&this.journeyBlocks.dimension===dimension?this.journeyBlocks.cues:[];
     const candidates=[...cues,...cached];
-    const report=this.journeyObserver.observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),atMs:now,
+    const scope = this.journeyScope();
+    const generation = String(this.connectionGeneration);
+    this.shoreTracker.record(bot, scope, generation, now);
+    this.waterFailureGuard.syncPosition(bot, scope, generation);
+    const crossing = assessSurroundingWaterCrossing(bot, running?.travel?.destination ?? null);
+    const carriedBoat = carriedBoatItems(bot)[0]?.name ?? null;
+    const confirmedShore = typeof bot.blockAt === 'function' && (bodyInWater(bot) || headInWater(bot))
+      ? this.shoreTracker.bestReturnShore(bot, scope, generation)
+      : null;
+    const report=this.journeyObserver.observe({scope,generation,atMs:now,
       dimension,position:[p.x,p.y,p.z],
       intent:(this.cfg.journey??MINECRAFT_DEFAULTS.journey).enabled&&running?.travel
         ?{taskId:running.id,stepIndex:running.stepIndex,...running.travel}:null,
@@ -9330,6 +9391,9 @@ export class MinecraftWorld implements World {
         &&((bot.entity.onGround===true&&!bodyInWater(bot))||surfaceWater),
       surfaceWater,
       bodyWater: movement?.bodyWet===true&&!movement.vehicleAttached,
+      waterCrossing: crossing.kind,
+      carriedBoat,
+      confirmedShore,
       cues:running?.travel&&candidates.length?this.outsideJourneyCamps(candidates,now):[]});
     if(report)this.emit('minecraft.event',`[Minecraft] ${journeyOpportunityText(report)}`,false,{trigger:'debounce',meta:{journey:report}});
   }
@@ -9912,7 +9976,27 @@ export class MinecraftWorld implements World {
         // Preserve the original body receipt when optional history reads fail.
       }
     }
-    const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}`;
+    let waterFallbackText = '';
+    const reportBot = this.bridge?.bot;
+    if (reportBot?.entity) {
+      const waterScope = this.journeyScope();
+      const waterGen = String(this.connectionGeneration);
+      this.shoreTracker.record(reportBot, waterScope, waterGen);
+      this.waterFailureGuard.syncPosition(reportBot, waterScope, waterGen);
+      if ((r.kind === 'blocked' || r.kind === 'partial') && typeof reportBot.blockAt === 'function' && (bodyInWater(reportBot) || headInWater(reportBot))) {
+        const failedStep = r.steps?.find((step) => step.outcome !== 'ok' && step.outcome !== 'cut');
+        const category = failedStep?.skill ? classifyWaterFailure(String(failedStep.skill), r.text) : null;
+        if (category) {
+          const tracked = this.waterFailureGuard.recordFailure(reportBot, waterScope, waterGen, category, r.text);
+          const shore = this.shoreTracker.bestReturnShore(reportBot, waterScope, waterGen);
+          const repeatHead = tracked.shouldStopRetrying
+            ? `水中同类受阻已连续 ${tracked.count} 次，停止重复重试：`
+            : '当前在水中受阻，勿原地反复重试：';
+          waterFallbackText = `\n[水中回岸引导] ${repeatHead}${formatReturnShoreHint(shore)}`;
+        }
+      }
+    }
+    const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`;
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     this.lastFinishedTask = { at: Date.now(), kind: r.kind, taskId: r.taskId, text: reportText, steps: r.steps };
     if (r.taskId !== undefined) {

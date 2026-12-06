@@ -22,6 +22,12 @@ export interface JourneySample {
   surfaceWater?:boolean;
   /** Separates a brief submerged head from actually leaving the water. */
   bodyWater?:boolean;
+  /** Local observed crossing scale; 'ditch' suppresses unnecessary boat interrupts. */
+  waterCrossing?:'none'|'ditch'|'long_water';
+  /** Carried boat item name if already available in inventory. */
+  carriedBoat?:string|null;
+  /** Confirmed dry shore for safe regrouping if in water without a boat. */
+  confirmedShore?:{at:[number,number,number];distanceBlocks:number;direction:string}|null;
 }
 export interface JourneyOpportunity {
   schema:'agent-mc-journey-observation/v1';reason:'cue'|'progress'|'water';
@@ -30,6 +36,8 @@ export interface JourneyOpportunity {
   /** Novel to this bounded notification index; not proof that the agent has never visited. */
   novelty:'not-recently-announced'|'progress-sample';choices:readonly ['continue','inspect'];goalCompleted:false;
   elapsedMs?:number;netProgressBlocks?:number;
+  carriedBoat?:string|null;
+  confirmedShore?:{at:[number,number,number];distanceBlocks:number;direction:string}|null;
 }
 const finite=(p:readonly number[])=>p.length===3&&p.every(Number.isFinite);
 export class JourneyObserver {
@@ -68,9 +76,10 @@ export class JourneyObserver {
     const noveltyKey=(c:JourneyCue)=>JSON.stringify([sample.scope,dimension,c.kind,
       // Different villagers/sign boards in the same small area form one encounter, not a wake-up each.
       Math.floor(c.position[0]/32),Math.floor(c.position[2]/32),c.kind==='npc'?c.label:c.key]);
-    const longWater=sample.surfaceWater===true&&remaining>=40&&this.route.waterSince!==null&&atMs-this.route.waterSince>=10_000
+    const isDitch=sample.waterCrossing==='ditch';
+    const longWater=!isDitch&&sample.surfaceWater===true&&remaining>=40&&this.route.waterSince!==null&&atMs-this.route.waterSince>=10_000
       &&(this.route.waterNoticeAt===null||atMs-this.route.waterNoticeAt>=120_000);
-    const sustainedWater=sample.surfaceWater===true&&this.continuousWater!==null
+    const sustainedWater=!isDitch&&sample.surfaceWater===true&&remaining>=12&&this.continuousWater!==null
       &&atMs-this.continuousWater.since>=(this.options.sustainedWaterMs??20_000)
       &&(this.continuousWater.noticeAt===null||atMs-this.continuousWater.noticeAt>=(this.options.sustainedWaterCooldownMs??90_000));
     const water=longWater||sustainedWater;
@@ -90,7 +99,9 @@ export class JourneyObserver {
       id:`journey:${sample.generation}:${intent.taskId}:${intent.stepIndex}:${++this.serial}`,atMs,scope:sample.scope,
       generation:sample.generation,dimension,position:[...position],journey:structuredClone(intent),remainingBlocks:Math.round(remaining),
       observations:structuredClone(fresh),novelty:progress?'progress-sample':'not-recently-announced',choices:['continue','inspect'],goalCompleted:false,
-      ...(progress?{elapsedMs,netProgressBlocks:Math.round(netProgressBlocks)}:{})};
+      ...(progress?{elapsedMs,netProgressBlocks:Math.round(netProgressBlocks)}:{}),
+      ...(water&&sample.carriedBoat!==undefined?{carriedBoat:sample.carriedBoat}:{}),
+      ...(water&&sample.confirmedShore!==undefined?{confirmedShore:sample.confirmedShore?{...sample.confirmedShore,at:[...sample.confirmedShore.at]}:null}:{})};
     return structuredClone(this.latest);
   }
   reading(scope:string,generation:string,atMs=Date.now()):JourneyOpportunity|null {
@@ -99,13 +110,23 @@ export class JourneyObserver {
   }
 }
 export function journeyOpportunityText(value:JourneyOpportunity,options:{guidance?:boolean}={}):string {
-  if(value.reason==='water')return `[水路交通复核 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
-    +`原任务#${value.journey.taskId}仍在前往 [${value.journey.destination.join(',')}]，约余${value.remainingBlocks}格；采样时持续经过水域、在水面且未乘坐载具。`
-    +'这是局部接触水的实测，不证明整段海域可通航。当时 goto 正在游泳，不会自动造船或驾驶。先核对现在的乘坐与附近船，已乘船就继续 ride.to，能复用先复用。'
-    +(options.guidance===false?'':(value.remainingBlocks<40
-      ?'短段水路先核对实际进度与近岸落脚点，可用二维 goto [x, z] 稳步上岸。若前方仍是大片可通航水域，用 mc_options {"intent":"water"} 核对船与材料，再决定是否换船。'
-      :'若仍未乘船、无可复用船且前方长段通航，可用随身船在开阔水面放置并按回执编号 ride；也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。'
-        +'无船时先核对配方、材料或存放处；也可明确选择继续游泳/绕陆。选择乘船是替换行进方式，保留原目的地，不能把放船排到整条长途 goto 结束之后。身体转交用明确的 queue:"now"，先核对当前状态与被替换的队列；普通短暂进食可用 afterCheckpoint。'));
+  if(value.reason==='water'){
+    const shoreText=value.confirmedShore
+      ?`已确认干燥岸点 [${value.confirmedShore.at.join(',')}]（${value.confirmedShore.direction}约${value.confirmedShore.distanceBlocks}格）`
+      :'最近干燥岸点';
+    const boatPart=value.carriedBoat
+      ?`随身已有 ${value.carriedBoat}，切勿重复造船；直接在身旁开阔水面 use item:${value.carriedBoat} 放船并按回执编号 ride。`
+      :value.carriedBoat===null
+        ?`当前在水中且身上无船，严禁在水里放工作台造船；先回${shoreText}站稳再造 1 条船，或明确继续游向近岸。`
+        :'若仍未乘船、无可复用船且前方长段通航，可用随身船在开阔水面放置并按回执编号 ride；无船时先回干燥岸点再核对配方与材料，切勿在水中造船。';
+    return `[水路交通复核 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
+      +`原任务#${value.journey.taskId}仍在前往 [${value.journey.destination.join(',')}]，约余${value.remainingBlocks}格；采样时持续经过水域、在水面且未乘坐载具。`
+      +'这是局部接触水的实测，不证明整段海域可通航。当时 goto 正在游泳，不会自动造船或驾驶。先核对现在的乘坐与附近船，已乘船就继续 ride.to，能复用先复用。'
+      +(options.guidance===false?'':(value.remainingBlocks<40
+        ?`短段水路先核对实际进度与近岸落脚点，可用二维 goto [x, z] 稳步上岸（${shoreText}）。小水沟直接游过，不要折腾造船；若前方仍是大片可通航水域，用 mc_options {"intent":"water"} 核对船与材料。`
+        :`${boatPart}也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。`
+          +'选择乘船是替换行进方式，保留原目的地，不能把放船排到整条长途 goto 结束之后。身体转交用明确的 queue:"now"，先核对当前状态与被替换的队列；普通短暂进食可用 afterCheckpoint。'));
+  }
   if(value.reason==='progress')return `[旅途进度 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
     +`原任务#${value.journey.taskId}仍在执行。已观察这段任务约${Math.floor((value.elapsedMs??0)/1000)}秒，`
     +`自上次提示位置净移约${value.netProgressBlocks??0}格，当前位置 [${value.position.map(n=>Math.round(n*10)/10).join(',')}]，采样时约余${value.remainingBlocks}格。未宣称到达。`

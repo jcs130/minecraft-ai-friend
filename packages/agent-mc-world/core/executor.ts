@@ -14,6 +14,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.t
 import { localHazardExit } from './hazard-exit.ts';
 import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
 import { findWaterReflexBankCell, findWaterReflexBreathingCell, loadedDryBankCell } from './water-reflex-route.ts';
+import { assessShoreEmbarkation } from './water-voyage.ts';
 import { breathingReadout } from './breathing.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -791,6 +792,12 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           startDist, diag: call.groundY || waterNote ? null : ctx.probeTarget?.(target, call.exact ? {exact:true} : undefined) ?? null,
         })].filter(Boolean).join('\n');
       }
+      if (!call.dryRun && !call.walkOnly && !flightState(bot).flying) {
+        const embark = assessShoreEmbarkation(bot, target);
+        if (embark.action === 'use_carried_boat' || embark.action === 'use_nearby_boat' || embark.action === 'craft_boat_on_shore') {
+          throw new SkillBlocked(embark.message, [], 'local', 'shore-boat-prep-required');
+        }
+      }
       const releasePosture = withMovementPosture(bot, call.posture);
       try {
       const startedAt = Date.now();
@@ -932,6 +939,12 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         let legs = 0;
         const runDirectionalLegs = async (legBlocks: number, directBlocks: number): Promise<void> => {
           for (;;) {
+            if (!call.walkOnly && !flightState(bot).flying) {
+              const embark = assessShoreEmbarkation(bot, target);
+              if (embark.action === 'use_carried_boat' || embark.action === 'use_nearby_boat' || embark.action === 'craft_boat_on_shore') {
+                throw new SkillBlocked(embark.message, [], 'local', 'shore-boat-prep-required');
+              }
+            }
             const from = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
             const leg = nextLongTravelLeg(from, target, legBlocks, directBlocks);
             if (!leg) break;
@@ -962,7 +975,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           await runLeg(target, finalGoal, !call.groundY && !call.exact);
         }
       } catch (err) {
-        if (err instanceof SkillBlocked && err.code === 'navigation-location-changed') throw err;
+        if (err instanceof SkillBlocked && (err.code === 'navigation-location-changed' || err.code === 'shore-boat-prep-required')) throw err;
         // 长途失败只试算当前短段，避免再次用远处终点耗尽寻路预算。
         throw withRouteScene(
           bot, { ...ctx, probeRoutes: () => sceneProbes }, err, sceneTarget,

@@ -4,6 +4,71 @@ import { Vec3 } from 'vec3';
 import { canSeeEntity, WATER_BLOCKS } from './terrain.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
 import { boatContinuation, isAnyBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
+import { equipHandConfirmed } from './equipment.ts';
+import { itemsInReach } from './inventory.ts';
+import { readDurability } from './item-facts.ts';
+import { zhName } from './names.ts';
+
+const BOAT_RECOVERY_TOOL_SCORE: Readonly<Record<string, number>> = {
+  netherite_axe: 60,
+  diamond_axe: 50,
+  iron_axe: 40,
+  stone_axe: 30,
+  golden_axe: 25,
+  wooden_axe: 20,
+  netherite_sword: 12,
+  diamond_sword: 11,
+  iron_sword: 10,
+  stone_sword: 9,
+  golden_sword: 8,
+  wooden_sword: 7,
+  trident: 6,
+  mace: 6,
+};
+
+/** 优先挑选耐久可用的斧头拆船（1–2 下即破），无斧头时再回退近战武器或空手。 */
+export function selectBoatRecoveryTool(bot: Bot): ReturnType<Bot['inventory']['items']>[number] | null {
+  if (typeof bot.inventory?.items !== 'function') return null;
+  const candidates = itemsInReach(bot).filter((item) => {
+    if (!item?.name || !(item.count > 0)) return false;
+    const dur = readDurability(item);
+    return dur === null || dur.left > 0;
+  });
+  let best: ReturnType<Bot['inventory']['items']>[number] | null = null;
+  let bestScore = -1;
+  for (const item of candidates) {
+    const score = BOAT_RECOVERY_TOOL_SCORE[item.name] ?? (item.name.endsWith('_axe') ? 15 : -1);
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
+async function equipBoatRecoveryTool(
+  bot: Bot,
+  ctx: SkillContext,
+): Promise<{ name: string; isAxe: boolean } | null> {
+  const tool = selectBoatRecoveryTool(bot);
+  if (!tool) return null;
+  if (bot.heldItem?.name === tool.name) {
+    return { name: tool.name, isAxe: tool.name.endsWith('_axe') };
+  }
+  if (typeof bot.equip !== 'function') return null;
+  try {
+    if (typeof bot.getEquipmentDestSlot === 'function' && Array.isArray(bot.inventory?.slots)) {
+      await equipHandConfirmed(bot, tool, () => checkAbort(ctx));
+    } else {
+      await bot.equip(tool, 'hand');
+    }
+    return { name: tool.name, isAxe: tool.name.endsWith('_axe') };
+  } catch (err) {
+    // 换装被取消或受阻时按正常中断处理；其余非关键同步异常降级当前主手继续核验。
+    if (err instanceof SkillBlocked && err.source === 'server') throw err;
+    return bot.heldItem?.name === tool.name ? { name: tool.name, isAxe: tool.name.endsWith('_axe') } : null;
+  }
+}
 
 /** Bound visibility work to the closest hulls. Never substitute another boat after dismount. */
 export function localBoatHint(bot: Bot, previous?: { id?: number }): string {
@@ -106,19 +171,34 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
     checkAbort(ctx);
     if (bot.entities[entityId] !== boat || !boat.isValid) throw new SkillBlocked('接近时已失去原船，未确认回收；重新观察，不替换目标。');
   }
+  requireEmptyGroundedBoat();
   const lastBoatPos = boat.position.clone();
+  const equippedTool = await equipBoatRecoveryTool(bot, ctx);
+  checkAbort(ctx);
+  if (bot.entities[entityId] !== boat || !boat.isValid) {
+    throw new SkillBlocked('准备工具时已失去原船，未确认回收；重新观察，不替换目标。');
+  }
+  let aimedPos: Vec3 | null = null;
+  // 船只伤害会按每 tick -1 衰减：优先用斧头 1–2 下拆船，空手/武器也用较快节奏避免回血。
+  const hitDelayMs = equippedTool?.isAxe ? 240 : equippedTool ? 200 : 180;
   for (; hits < 8; hits++) {
     checkAbort(ctx);
     if (bot.entities[entityId] !== boat || !boat.isValid) break;
     requireEmptyGroundedBoat();
-    await bot.lookAt(boat.position.offset(0, .3, 0)); checkAbort(ctx);
+    if (!aimedPos || boat.position.distanceTo(aimedPos) > 0.2) {
+      await bot.lookAt(boat.position.offset(0, .3, 0)); checkAbort(ctx);
+      aimedPos = boat.position.clone();
+    }
     // Revalidate after the awaited look; a passenger may have boarded meanwhile.
     if (bot.entities[entityId] !== boat || !boat.isValid) break;
     requireEmptyGroundedBoat();
-    bot.attack(boat); await sleep(350);
+    bot.attack(boat); await sleep(hitDelayMs);
   }
   checkAbort(ctx);
-  if (bot.entities[entityId] === boat && boat.isValid) throw new SkillBlocked(`空船仍在（尝试${hits}次），服务端未确认破坏；没有无限攻击`, [], 'server');
+  if (bot.entities[entityId] === boat && boat.isValid) {
+    const toolNote = equippedTool ? `已手持${zhName(equippedTool.name)}` : '当前无斧头/近战工具，空手伤害衰减快';
+    throw new SkillBlocked(`空船仍在（尝试${hits}次，${toolNote}），服务端未确认破坏；没有无限攻击`, [], 'server');
+  }
   const deadline = Date.now() + 500;
   while (counts() <= before && Date.now() < deadline) {
     await sleep(100);
@@ -131,6 +211,7 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext)
   const dropHint = nearbyDrop
     ? `附近有未核实种类的掉落物见于 (${Math.floor(nearbyDrop.position.x)}, ${Math.floor(nearbyDrop.position.y)}, ${Math.floor(nearbyDrop.position.z)})，先核对物品再用 pickup 收取；`
     : '先观察掉落物，再用 pickup 点名原船物品，';
-  return `点名空船 entityId=${entityId} 已从当前实体列表消失；随身普通船净变化 ${gained >= 0 ? '+' : ''}${gained}。`
+  const toolSummary = equippedTool ? `（使用${zhName(equippedTool.name)}）` : '';
+  return `点名空船 entityId=${entityId} 已从当前实体列表消失${toolSummary}；随身普通船净变化 ${gained >= 0 ? '+' : ''}${gained}。`
     + (gained > 0 ? '观察到船物品增加，按具体物品回读核验。' : `尚未确认收进背包；${dropHint}不能把消失当作已回收。`);
 }

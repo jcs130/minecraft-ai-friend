@@ -1,6 +1,6 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { Vec3 } from 'vec3';
-import { recoverBoat } from '../core/boat-recovery.ts';
+import { recoverBoat, selectBoatRecoveryTool } from '../core/boat-recovery.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matchesRideTarget, rideHelp, rideStepOf } from '../core/skills-interact.ts';
 import { parseSteps } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
@@ -121,4 +121,68 @@ it.each(['arrive', 'boarded', 'lost', 'cancel'] as const)('bounds the dry approa
   expect(walk).toHaveBeenCalledTimes(1);
   expect(attack).toHaveBeenCalledTimes(mode==='arrive'?1:0);
   expect(movement).toEqual({canDig:true,scafoldingBlocks:[4],exclusionAreasStep:[]});
+});
+
+it('prefers highest-tier usable axe over swords and skips broken axes when selecting boat recovery tool', () => {
+  const h = methodHarness('1.21.1'); h.close();
+  const brokenDiamondAxe = {
+    name: 'diamond_axe',
+    count: 1,
+    componentMap: new Map([['damage', { data: 1561 }]]),
+  };
+  const ironAxe = {
+    name: 'iron_axe',
+    count: 1,
+    componentMap: new Map([['damage', { data: 50 }]]),
+  };
+  const diamondSword = {
+    name: 'diamond_sword',
+    count: 1,
+    componentMap: new Map([['damage', { data: 10 }]]),
+  };
+  const woodenAxe = {
+    name: 'wooden_axe',
+    count: 1,
+    componentMap: new Map([['damage', { data: 0 }]]),
+  };
+  h.bot.inventory.items = () => [diamondSword, woodenAxe, brokenDiamondAxe, ironAxe] as never;
+  expect(selectBoatRecoveryTool(h.bot as never)?.name).toBe('iron_axe');
+
+  h.bot.inventory.items = () => [diamondSword, brokenDiamondAxe] as never;
+  expect(selectBoatRecoveryTool(h.bot as never)?.name).toBe('diamond_sword');
+
+  h.bot.inventory.items = () => [{ name: 'oak_planks', count: 16 }] as never;
+  expect(selectBoatRecoveryTool(h.bot as never)).toBeNull();
+});
+
+it('automatically equips an axe before striking an empty boat and reports the tool used', async () => {
+  vi.useFakeTimers();
+  const h = methodHarness('1.21.1'); h.close();
+  Object.assign(h.bot.world, { raycast: () => null });
+  const ironAxe = { name: 'iron_axe', count: 1, slot: 36, maxDurability: 250, durabilityUsed: 10 };
+  const diamondSword = { name: 'diamond_sword', count: 1, slot: 37, maxDurability: 1561, durabilityUsed: 0 };
+  const order: string[] = [];
+  const boat = { id: 21, name: 'oak_boat', position: new Vec3(1.5, 64, 0.5), isValid: true, height: 0.5625, width: 1.375, passengers: [] };
+  const equip = vi.fn(async (item: { name: string }, dest: string) => {
+    order.push(`equip:${item.name}:${dest}`);
+    (h.bot as unknown as { heldItem: unknown }).heldItem = item;
+  });
+  const attack = vi.fn(() => {
+    order.push(`attack:${(h.bot.heldItem as { name?: string } | null)?.name ?? 'hand'}`);
+    boat.isValid = false;
+  });
+  h.bot.inventory.items = () => [diamondSword, ironAxe] as never;
+  Object.assign(h.bot, {
+    entities: { 21: boat },
+    heldItem: null,
+    equip,
+    attack,
+    lookAt: vi.fn(async () => {}),
+  });
+  const resPromise = recoverBoat(h.bot as never, 21, { aborted: () => false } as never);
+  await vi.advanceTimersByTimeAsync(1000);
+  const receipt = await resPromise;
+  expect(equip).toHaveBeenCalledWith(ironAxe, 'hand');
+  expect(order).toEqual(['equip:iron_axe:hand', 'attack:iron_axe']);
+  expect(receipt).toContain('铁斧');
 });
