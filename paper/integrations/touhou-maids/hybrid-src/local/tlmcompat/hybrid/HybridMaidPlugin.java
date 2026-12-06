@@ -312,6 +312,10 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
     }
     boolean guideVoice(EntityMaid maid){return personal!=null&&personal.allOwned()&&guides!=null&&guides.matches(maid);}
     UUID guideOwner(UUID id){return guides==null?null:guides.owner(id);}
+    UUID playerGuide(UUID owner) {
+        UUID id = guides == null ? null : guides.reservedBody(owner);
+        return id != null && owner.equals(guideOwner(id)) ? id : null;
+    }
     JsonArray onlineGuides(){return guides==null?new JsonArray():guides.online();}
     boolean singlePlayerPartner(){return bodyPort!=null&&bodyPort.singlePartner();}
     Set<UUID> registeredBodies(UUID owner){
@@ -466,8 +470,13 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
         try{
             if(guideDialogue(actor,maid)){
                 String event=actor.getUniqueId()+":"+operation;
-                if(!inbox.contains(maid.getUUID(),event))
-                    queueResidentConversation(maid.getUUID(),actor.getUniqueId(),actor.getName(),address.text(),event);
+                if (!inbox.contains(maid.getUUID(), event)) {
+                    queueResidentConversation(maid.getUUID(), actor.getUniqueId(), actor.getName(), address.text(), event);
+                    if (!inbox.contains(maid.getUUID(), event))
+                        throw new IllegalStateException("guide_question_not_recorded");
+                    actor.sendActionBar(net.kyori.adventure.text.Component.text("伙伴已收到，正在查看现场。"));
+                    getLogger().fine("Guide input queued for " + maid.getUUID() + " event " + event);
+                }
                 return;
             }
             if(receipts.read(maid.getUUID(),operation)!=null)return;

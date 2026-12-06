@@ -23,6 +23,25 @@ final class MaidAddressing {
         if(after.isEmpty()||"，,:：!！?？、～~".indexOf(after.codePointAt(0))<0)return null;
         return value;
     }
+    /** An explicit name belongs to one guide. A list of names belongs to the group chat route. */
+    static String singleGuideAddress(String name, String text) {
+        String answer = addressed(name, text);
+        if (answer == null) return null;
+        String line = text.strip();
+        if (line.startsWith("@")) line = line.substring(1);
+        return line.substring(name.length()).stripLeading().startsWith("、") ? null : answer;
+    }
+
+    /** A short guide question can be resolved without raycast when the player is alone with their guide. */
+    static boolean isolatedGuideQuestion(String text) {
+        if (text == null || text.isBlank() || text.length() > 40) return false;
+        String line = text.strip().replaceFirst("[？?。！!]+$", "");
+        return line.matches("(?:我)?(?:现在)?(?:该|应该|要)?(?:干什么|做什么|干嘛|往哪(?:里)?走|去哪(?:里)?)")
+            || line.matches("(?:附近|周围)(?:有)?(?:什么|哪些)(?:怪(?:物)?|敌人)")
+            || line.matches("(?:练习塔|试炼塔|互助仓|补给箱|冒险者公会)(?:在哪(?:儿|里)?|怎么走)")
+            || line.equals("天黑了吗");
+    }
+
     static String addressed(String name,String text){
         if(name==null||name.isBlank()||text==null)return null;
         String value=text.strip();
