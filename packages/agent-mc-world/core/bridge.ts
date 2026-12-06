@@ -1518,12 +1518,16 @@ export class Bridge {
     const start = bot.entity.position.clone();
     const world = readWorldIdentity(bot);
     const wasInPlay = bot._client?.state === 'play';
+    // 在水里漂浮/游动时，多配置协程式探路切片期间的正常浮力起伏很容易超过 1.25 格；
+    // 水中适当放宽位移容差，避免误触发 navigation-location-changed 掐断返岸路线，
+    // 同时仍即时拦停真实传送、跨世界切换与断线。
+    const maxProbeDrift = typeof bot.blockAt === 'function' && bodyInWater(bot) ? 2.5 : 1.25;
     const checkCurrent = () => {
       if (cancelled?.()) throw new Aborted();
       const current = readWorldIdentity(bot);
       if (this._bot !== bot || !bot.entity || current.key !== world.key || current.revision !== world.revision
         || (wasInPlay && bot._client?.state !== 'play')
-        || bot.entity.position.distanceTo(start) > 1.25) {
+        || bot.entity.position.distanceTo(start) > maxProbeDrift) {
         throw new SkillBlocked('试算时身体位置或所在世界发生变化；请按新现场重新选路', [], 'local', 'navigation-location-changed');
       }
     };

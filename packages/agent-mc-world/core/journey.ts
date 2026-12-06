@@ -38,6 +38,8 @@ export interface JourneyOpportunity {
   elapsedMs?:number;netProgressBlocks?:number;
   carriedBoat?:string|null;
   confirmedShore?:{at:[number,number,number];distanceBlocks:number;direction:string}|null;
+  waterCrossing?:'none'|'ditch'|'long_water';
+  continuousWaterMs?:number;
 }
 const finite=(p:readonly number[])=>p.length===3&&p.every(Number.isFinite);
 export class JourneyObserver {
@@ -72,7 +74,9 @@ export class JourneyObserver {
     if(!sample.safeToConsider||atMs-this.lastAt<(this.options.minIntervalMs??20_000))return null;
     for(const [key,time] of this.seen)if(atMs-time>600_000)this.seen.delete(key);
     const cues=sample.cues.filter(c=>finite(c.position)&&atMs>=c.observedAtMs&&atMs-c.observedAtMs<=10_000
-      &&Math.hypot(...c.position.map((v,i)=>v-position[i]!))<=32&&c.key.length<=160&&c.label.length<=100);
+      &&Math.hypot(...c.position.map((v,i)=>v-position[i]!))<=32&&c.key.length<=160&&c.label.length<=100
+      // 未乘船在水面游泳时，不拿水下 ≥4 格深的海底遗迹/箱子方块去打断回岸或航行。
+      &&!(sample.surfaceWater===true&&c.source==='visible-block'&&position[1]-c.position[1]>=4));
     const noveltyKey=(c:JourneyCue)=>JSON.stringify([sample.scope,dimension,c.kind,
       // Different villagers/sign boards in the same small area form one encounter, not a wake-up each.
       Math.floor(c.position[0]/32),Math.floor(c.position[2]/32),c.kind==='npc'?c.label:c.key]);
@@ -101,7 +105,9 @@ export class JourneyObserver {
       observations:structuredClone(fresh),novelty:progress?'progress-sample':'not-recently-announced',choices:['continue','inspect'],goalCompleted:false,
       ...(progress?{elapsedMs,netProgressBlocks:Math.round(netProgressBlocks)}:{}),
       ...(water&&sample.carriedBoat!==undefined?{carriedBoat:sample.carriedBoat}:{}),
-      ...(water&&sample.confirmedShore!==undefined?{confirmedShore:sample.confirmedShore?{...sample.confirmedShore,at:[...sample.confirmedShore.at]}:null}:{})};
+      ...(water&&sample.confirmedShore!==undefined?{confirmedShore:sample.confirmedShore?{...sample.confirmedShore,at:[...sample.confirmedShore.at]}:null}:{}),
+      ...(water&&sample.waterCrossing!==undefined?{waterCrossing:sample.waterCrossing}:{}),
+      ...(water&&this.continuousWater?{continuousWaterMs:Math.max(0,atMs-this.continuousWater.since)}:{})};
     return structuredClone(this.latest);
   }
   reading(scope:string,generation:string,atMs=Date.now()):JourneyOpportunity|null {
@@ -119,10 +125,11 @@ export function journeyOpportunityText(value:JourneyOpportunity,options:{guidanc
       :value.carriedBoat===null
         ?`当前在水中且身上无船，严禁在水里放工作台造船；先回${shoreText}站稳再造 1 条船，或明确继续游向近岸。`
         :'若仍未乘船、无可复用船且前方长段通航，可用随身船在开阔水面放置并按回执编号 ride；无船时先回干燥岸点再核对配方与材料，切勿在水中造船。';
+    const isShortWaterLeg=value.remainingBlocks<40&&value.waterCrossing!=='long_water'&&(value.continuousWaterMs??0)<40_000;
     return `[水路交通复核 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
       +`原任务#${value.journey.taskId}仍在前往 [${value.journey.destination.join(',')}]，约余${value.remainingBlocks}格；采样时持续经过水域、在水面且未乘坐载具。`
       +'这是局部接触水的实测，不证明整段海域可通航。当时 goto 正在游泳，不会自动造船或驾驶。先核对现在的乘坐与附近船，已乘船就继续 ride.to，能复用先复用。'
-      +(options.guidance===false?'':(value.remainingBlocks<40
+      +(options.guidance===false?'':(isShortWaterLeg
         ?`短段水路先核对实际进度与近岸落脚点，可用二维 goto [x, z] 稳步上岸（${shoreText}）。小水沟直接游过，不要折腾造船；若前方仍是大片可通航水域，用 mc_options {"intent":"water"} 核对船与材料。`
         :`${boatPart}也可 mc_options {"intent":"water"} 读取现有船、材料和工具或 mc_script routine:{op:"read",id:"boat_trip"} 读取放船→上船→分段驾驶流程。`
           +'选择乘船是替换行进方式，保留原目的地，不能把放船排到整条长途 goto 结束之后。身体转交用明确的 queue:"now"，先核对当前状态与被替换的队列；普通短暂进食可用 afterCheckpoint。'));

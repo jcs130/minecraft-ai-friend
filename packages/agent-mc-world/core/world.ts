@@ -286,13 +286,15 @@ import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
   GOAL_SLOTS, type GoalTable, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
-  GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, staleGoalNotice,
+  GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
+  GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice,
   goalTableStatus, GOAL_TABLE_DECL,
 } from './goal-board.ts';
 export {
   type MinecraftGoal, type GoalTable, type GoalStamp, goalLine, goalAge, goalSnapshotLine,
   parseGoal, applyGoal, GOAL_STALE_MS, GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS,
-  GOAL_NOTICE_HOURLY_CAP, staleGoalNotice, GOAL_TABLE_DECL,
+  GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS, GOAL_HIGH_CHURN_COOLDOWN_MS,
+  GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, GOAL_TABLE_DECL,
 } from './goal-board.ts';
 import {
   type MapTable, type BlockPeek, checkMark, nearestMark, nearMarkText, dangerZonesAt, parseMap,
@@ -1444,6 +1446,8 @@ export class MinecraftWorld implements World {
   private readonly taskRecovery = new TaskRecoveryBook();
   protected readonly shoreTracker = new ConfirmedShoreTracker();
   protected readonly waterFailureGuard = new WaterFailureGuard();
+  /** 非紧急状态下用 queue:"now" 连续主动打断行进任务的滑窗时间戳（仅用于回执观测提示，绝不拦停）。 */
+  protected readonly voluntaryTravelCutTimes: number[] = [];
   protected readonly taskReportVersions = new Map<number, number>();
   protected taskReportVersion = 0;
   /** 每次真实 spawn 递增；断线前后的工具、事件与连接日志据此分代。 */
@@ -3110,6 +3114,7 @@ export class MinecraftWorld implements World {
     this.taskProgressReading.clear();
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
+    this.voluntaryTravelCutTimes.length = 0;
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
@@ -7077,8 +7082,9 @@ export class MinecraftWorld implements World {
       const waterScope = this.journeyScope();
       const waterGen = String(this.connectionGeneration);
       const returnShore = this.shoreTracker.bestReturnShore(bot, waterScope, waterGen);
+      const waterSteps = parsed.steps as ReadonlyArray<{ skill: string; item?: string; at?: unknown }>;
       const waterRetryBlock = this.waterFailureGuard.checkBlockedRetry(
-        bot, waterScope, waterGen, parsed.steps as ReadonlyArray<{ skill: string; item?: string; at?: unknown }>, returnShore,
+        bot, waterScope, waterGen, waterSteps, returnShore,
       );
       if (waterRetryBlock) {
         const rejection = this.executor.noteAdmissionRejection(parsed.steps, `water-repeat:${waterRetryBlock.category}`, waterRetryBlock.message);
@@ -7097,9 +7103,32 @@ export class MinecraftWorld implements World {
           meta: { admission: { accepted: false, dispatched: false, ...rejection } },
         };
       }
+      const waterDriftBlock = !flightState(bot).flying
+        ? this.waterFailureGuard.checkOpenWaterDrift(bot, waterScope, waterGen, waterSteps, returnShore)
+        : null;
+      if (waterDriftBlock) {
+        const rejection = this.executor.noteAdmissionRejection(parsed.steps, waterDriftBlock.reason, waterDriftBlock.message);
+        return {
+          text: this.toolLog(name, args, `[${name} 未受理] ${waterDriftBlock.message}`),
+          failed: true,
+          data: {
+            status: 'blocked',
+            reason: waterDriftBlock.reason,
+            completed: 0,
+            remaining: parsed.steps.length,
+            retryable: false,
+            retry_after: null,
+            ...(returnShore ? { confirmedShore: returnShore } : {}),
+          },
+          meta: { admission: { accepted: false, dispatched: false, ...rejection } },
+        };
+      }
     }
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
+    const prevRunningForCut = name === 'mc_do' && mode.mode === 'now'
+      ? this.executor.status().running
+      : null;
     const repeatedSuccess = name === 'mc_do'
       ? this.executor.repeatSuccessHold(parsed.steps,
         this.cfg.repeatSuccessFallback ?? MINECRAFT_DEFAULTS.repeatSuccessFallback) : null;
@@ -7123,6 +7152,23 @@ export class MinecraftWorld implements World {
       this.interruptIdle('task');
     }, name);
     if (admitted && !completedImmediately) {
+      if (name === 'mc_do' && mode.mode === 'now'
+        && prevRunningForCut?.skill && ['goto', 'ride', 'swim', 'follow', 'goto_player', 'transit'].includes(prevRunningForCut.skill)
+        && parsed.steps[0]?.skill && (parsed.steps[0].skill === 'goto' || parsed.steps[0].skill === 'swim')
+        && !this.combat?.active && !this.reflexes?.envActive) {
+        const nowCut = Date.now();
+        this.voluntaryTravelCutTimes.push(nowCut);
+        while (this.voluntaryTravelCutTimes.length > 0 && nowCut - this.voluntaryTravelCutTimes[0]! > 180_000) {
+          this.voluntaryTravelCutTimes.shift();
+        }
+        if (this.voluntaryTravelCutTimes.length >= 2) {
+          notes.push(
+            `本次 queue:"now" 已中断进行中的 #${prevRunningForCut.id}(${prevRunningForCut.skill})，`
+            + `近 3 分钟内已连续主动打断移动 ${this.voluntaryTravelCutTimes.length} 次；`
+            + `非紧急换向建议等当前段完成或用 append/afterCheckpoint，避免碎片化打断`,
+          );
+        }
+      }
       this.resetObserveCounters();
       if (parsed.steps.some((step) => !['observe', 'wait', 'chat'].includes(step.skill))) {
         this.memoryWindow = undefined;
@@ -7236,6 +7282,7 @@ export class MinecraftWorld implements World {
     this.taskProgressReading.clear();
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
+    this.voluntaryTravelCutTimes.length = 0;
     this.idleContext.clear();
 
     this.resetBodyOwners();
@@ -9387,9 +9434,8 @@ export class MinecraftWorld implements World {
       return;
     }
     const since = now - this.lastGoalWriteAt;
-    if (since < GOAL_STALE_MS) return;
-    if (this.tasksSinceGoalWrite < GOAL_STALE_TASKS) return;
-    if (now - this.lastStaleNoticeAt < GOAL_STALE_COOLDOWN_MS) return;
+    const sinceNotice = this.lastStaleNoticeAt === 0 ? Infinity : now - this.lastStaleNoticeAt;
+    if (!isGoalBoardStale(since, this.tasksSinceGoalWrite, sinceNotice)) return;
     while (this.noticeTimes.length > 0 && now - this.noticeTimes[0] >= 3_600_000) this.noticeTimes.shift();
     if (this.noticeTimes.length >= GOAL_NOTICE_HOURLY_CAP) return;
     this.lastStaleNoticeAt = now;
@@ -9563,7 +9609,7 @@ export class MinecraftWorld implements World {
     const scope = this.journeyScope();
     const generation = String(this.connectionGeneration);
     this.shoreTracker.record(bot, scope, generation, now);
-    this.waterFailureGuard.syncPosition(bot, scope, generation);
+    this.waterFailureGuard.syncPosition(bot, scope, generation, now);
     const crossing = assessSurroundingWaterCrossing(bot, running?.travel?.destination ?? null);
     const carriedBoat = carriedBoatItems(bot)[0]?.name ?? null;
     const confirmedShore = typeof bot.blockAt === 'function' && (bodyInWater(bot) || headInWater(bot))

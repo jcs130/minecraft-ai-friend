@@ -74,6 +74,10 @@ export const LONG_WATER_MIN_BLOCKS = 14;
 export const LONG_WATER_OPEN_ENDED_BLOCKS = 10;
 /** 小水沟上限：连续水面 ≤10 格且可见对岸干燥落脚点时直接涉水/游过，不造船不放船。 */
 export const DITCH_MAX_WATER_BLOCKS = 10;
+/** 无船连续泡水超过此时长（或 15 秒内已漂移 ≥48 格）后，拦停继续用 goto 往开阔远海漂移。 */
+export const OPEN_WATER_DRIFT_MS = 45_000;
+export const OPEN_WATER_DRIFT_FAST_MS = 15_000;
+export const OPEN_WATER_DRIFT_BLOCKS = 48;
 
 export function compassDirectionFromDelta(dx: number, dz: number): string {
   if (!Number.isFinite(dx) || !Number.isFinite(dz) || (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6)) return '原地';
@@ -251,7 +255,8 @@ export function classifyWaterCrossing(
     dz = rawDz / targetDistance;
   }
 
-  const maxScan = Math.min(opts?.maxScan ?? 32, Math.max(1, Math.ceil(targetDistance)));
+  const scanLimit = opts?.maxScan ?? 32;
+  const targetScan = Math.min(scanLimit, Math.max(1, Math.ceil(targetDistance)));
   const baseY = Math.floor(pos.y);
   let waterBlocks = 0;
   let maxWaterRun = 0;
@@ -263,7 +268,12 @@ export function classifyWaterCrossing(
   let openEnded = false;
   let lastColumnKey = '';
 
-  for (let d = 0; d <= maxScan; d++) {
+  // 先扫描到目标距离；若目标恰好落在未见对岸的水面中，沿同一方向继续前探至 scanLimit，
+  // 防止 12-20 格短途入海 goto 因提前截断而被误判为小水沟。
+  for (let d = 0; d <= scanLimit; d++) {
+    if (d > targetScan && (entryDistance === null || oppositeBank !== null || currentWaterRun === 0)) {
+      break;
+    }
     const cx = Math.floor(pos.x + dx * d);
     const cz = Math.floor(pos.z + dz * d);
     const key = `${cx},${cz}`;
@@ -370,7 +380,15 @@ export function assessShoreEmbarkation(
     };
   }
   const crossing = classifyWaterCrossing(bot, target, { maxScan: 32 });
-  if (crossing.kind !== 'long_water' || crossing.targetDistance < 20) {
+  const waterIntoTarget = crossing.entryDistance !== null
+    ? Math.max(0, crossing.targetDistance - crossing.entryDistance)
+    : 0;
+  // 短途 12-19 格直接往未见对岸的开阔深海走（目标深入水体 ≥8 格）同样属于下海硬游，须在干岸先核验准备。
+  const shortOpenWaterPlunge = crossing.openEnded
+    && crossing.oppositeBank === null
+    && crossing.targetDistance >= 12
+    && waterIntoTarget >= 8;
+  if (crossing.kind !== 'long_water' || (crossing.targetDistance < 20 && !shortOpenWaterPlunge)) {
     return { action: 'proceed', crossing };
   }
   // 只有当水体确实就在前方近岸处（≤12格）才提前在岸上拦住做准备，远处的湖海留待走到岸边再准备。
@@ -420,11 +438,34 @@ export function assessShoreEmbarkation(
         + `请先留在当前干燥岸点 ${shoreCell} 完成出海准备：${spaceHint}${stepHint}，然后放船下水；切勿下水后再造船。`,
     };
   }
+  const openSeaWarning = crossing.openEnded && crossing.oppositeBank === null
+    ? '不要空身用 goto 下海硬游，请先沿陆路寻找木材造船、改沿干岸绕行；如确需下水涉险请显式使用 swim。'
+    : '建议先在岸上备木造船或沿陆路绕行。';
   return {
     action: 'warn_no_wood',
     crossing,
-    message: `前方为长距离水路（约 ${crossing.waterBlocks} 格），当前无船且随身木料不足（${wood.summary}）；建议先在岸上备木造船或沿陆路绕行。`,
+    message: `前方为长距离水路（已观测连续水面约 ${crossing.waterBlocks} 格${crossing.openEnded ? '且延伸至视野边缘' : ''}），当前无船且随身木料不足（${wood.summary}）；${openSeaWarning}`,
   };
+}
+
+/**
+ * 判断干岸出发前的出海核验是否应拦停本次 goto：
+ * - 有随身船 / 岸边空船 / 岸上木料可造船时一律先完成出海准备；
+ * - 无船无木料时，若前方为无对岸的开阔海域（openEnded && !oppositeBank）同样拦停误下海，
+ *   但仍保留显式 swim 与可见对岸水域通道，避免荒岛死锁。
+ */
+export function shouldBlockShoreEmbarkation(
+  decision: ShoreEmbarkationDecision,
+): decision is Exclude<ShoreEmbarkationDecision, { action: 'proceed' }> {
+  if (decision.action === 'use_carried_boat'
+    || decision.action === 'use_nearby_boat'
+    || decision.action === 'craft_boat_on_shore') {
+    return true;
+  }
+  if (decision.action === 'warn_no_wood') {
+    return decision.crossing.openEnded && decision.crossing.oppositeBank === null;
+  }
+  return false;
 }
 
 function hasWaterNearCell(bot: Bot, x: number, y: number, z: number, radius = 4): boolean {
@@ -596,25 +637,43 @@ interface WaterFailureEntry {
 export class WaterFailureGuard {
   private entries = new Map<WaterFailureCategory, WaterFailureEntry>();
   private scopeKey = '';
+  private wetSinceMs: number | null = null;
+  private wetStartPos: [number, number, number] | null = null;
 
   clear(): void {
     this.entries.clear();
     this.scopeKey = '';
+    this.wetSinceMs = null;
+    this.wetStartPos = null;
   }
 
-  syncPosition(bot: Bot, scope: string, generation: string): void {
+  continuousWaterDurationMs(nowMs = Date.now()): number {
+    return this.wetSinceMs === null ? 0 : Math.max(0, nowMs - this.wetSinceMs);
+  }
+
+  syncPosition(bot: Bot, scope: string, generation: string, nowMs = Date.now()): void {
     const dim = worldDimensionOf(bot);
     const key = `${scope}|${generation}|${dim}`;
     if (this.scopeKey !== key) {
       this.scopeKey = key;
       this.entries.clear();
-      return;
+      this.wetSinceMs = null;
+      this.wetStartPos = null;
     }
     const mounted = (bot as Bot & { vehicle?: { name?: string } }).vehicle;
     const wet = typeof bot.blockAt === 'function' ? (bodyInWater(bot) || headInWater(bot)) : false;
     if ((bot.entity?.onGround === true && !wet)
       || (mounted && isAnyBoatEntityName(mounted.name))) {
       this.entries.clear();
+      this.wetSinceMs = null;
+      this.wetStartPos = null;
+      return;
+    }
+    if (wet && !mounted && bot.entity?.position) {
+      if (this.wetSinceMs === null) {
+        this.wetSinceMs = nowMs;
+        this.wetStartPos = [bot.entity.position.x, bot.entity.position.y, bot.entity.position.z];
+      }
     }
   }
 
@@ -626,7 +685,7 @@ export class WaterFailureGuard {
     reasonText: string,
     nowMs = Date.now(),
   ): { count: number; shouldStopRetrying: boolean } {
-    this.syncPosition(bot, scope, generation);
+    this.syncPosition(bot, scope, generation, nowMs);
     const pos = bot.entity?.position;
     const at: [number, number, number] = pos ? [pos.x, pos.y, pos.z] : [0, 0, 0];
     const prev = this.entries.get(category);
@@ -659,7 +718,7 @@ export class WaterFailureGuard {
     shore: ReturnShoreGuidance | null,
     nowMs = Date.now(),
   ): { blocked: true; category: WaterFailureCategory; count: number; message: string } | null {
-    this.syncPosition(bot, scope, generation);
+    this.syncPosition(bot, scope, generation, nowMs);
     if (typeof bot.blockAt !== 'function' || (!bodyInWater(bot) && !headInWater(bot))) return null;
     const pos = bot.entity?.position;
     if (!pos || steps.length === 0) return null;
@@ -709,6 +768,90 @@ export class WaterFailureGuard {
       count: entry.count,
       message: `当前泡在水里，「${categoryLabel[category]}」已在附近连续受阻 ${entry.count} 次，已停止重复重试。`
         + formatReturnShoreHint(shore),
+    };
+  }
+
+  /**
+   * 持续无船泡在开阔水域中的防漂移断路器：
+   * 防止通过连续 15-30 格成功回执的短途 goto 在深海中无限游离岸线。
+   * 始终放行返岸 goto、朝可见对岸登岸、靠向可见空船以及显式 swim 下潜。
+   */
+  checkOpenWaterDrift(
+    bot: Bot,
+    scope: string,
+    generation: string,
+    steps: ReadonlyArray<{ skill: string; item?: string; at?: unknown }>,
+    shore: ReturnShoreGuidance | null,
+    nowMs = Date.now(),
+  ): { blocked: true; reason: 'water-open-sea-no-boat'; wetDurationMs: number; message: string } | null {
+    this.syncPosition(bot, scope, generation, nowMs);
+    const mounted = (bot as Bot & { vehicle?: unknown }).vehicle;
+    if (mounted || typeof bot.blockAt !== 'function' || (!bodyInWater(bot) && !headInWater(bot))) return null;
+    const pos = bot.entity?.position;
+    if (!pos || steps.length === 0 || this.wetSinceMs === null || !this.wetStartPos) return null;
+
+    const first = steps[0]!;
+    if (first.skill !== 'goto' || !Array.isArray(first.at) || first.at.length < 2) return null;
+    const tx = Number(first.at[0]);
+    const tz = Number(first.at[first.at.length - 1]);
+    if (!Number.isFinite(tx) || !Number.isFinite(tz)) return null;
+
+    const wetDurationMs = Math.max(0, nowMs - this.wetSinceMs);
+    const driftBlocks = Math.hypot(pos.x - this.wetStartPos[0], pos.z - this.wetStartPos[2]);
+    const sustained = wetDurationMs >= OPEN_WATER_DRIFT_MS
+      || (wetDurationMs >= OPEN_WATER_DRIFT_FAST_MS && driftBlocks >= OPEN_WATER_DRIFT_BLOCKS);
+    if (!sustained) return null;
+
+    // 放行朝已确认干燥岸点返航的 goto
+    if (shore) {
+      const currentShoreDist = Math.hypot(shore.at[0] - pos.x, shore.at[2] - pos.z);
+      const targetShoreDist = Math.hypot(shore.at[0] - tx, shore.at[2] - tz);
+      if (targetShoreDist <= 10 || targetShoreDist < currentShoreDist - 2) return null;
+    }
+
+    // 放行朝近处可见空船靠拢的 goto
+    const nearbyBoats = visibleEmptyBoatsNear(bot, 12);
+    if (nearbyBoats.some((b) => {
+      const cur = Math.hypot(b.at[0] - pos.x, b.at[2] - pos.z);
+      const next = Math.hypot(b.at[0] - tx, b.at[2] - tz);
+      return next <= 6 || next < cur - 1.5;
+    })) {
+      return null;
+    }
+
+    // 放行沿目标方向已实测可见干燥对岸的登岸 goto
+    const crossing = classifyWaterCrossing(bot, { x: tx, z: tz }, { maxScan: 32 });
+    if (crossing.kind !== 'long_water' || crossing.oppositeBank !== null) return null;
+
+    const secs = Math.max(1, Math.round(wetDurationMs / 1000));
+    const dwellText = secs >= 60 ? `${Math.floor(secs / 60)}分${secs % 60}秒` : `${secs}秒`;
+    const carried = carriedBoatItems(bot);
+    if (carried.length > 0) {
+      const boat = carried[0]!;
+      return {
+        blocked: true,
+        reason: 'water-open-sea-no-boat',
+        wetDurationMs,
+        message: `你已在水中无船持续游动约 ${dwellText}，前方 [${Math.round(tx)}, ${Math.round(tz)}] 仍为未见对岸的开阔水面，已拦停继续用 goto 空身向远海漂移。`
+          + `你随身已有 ${zhName(boat.name)}×${boat.count}，无需再造船；请直接在身旁开阔水面 use item:${boat.name} 放船并按回执 entityId 用 ride 划船，或先返航上岸：${formatReturnShoreHint(shore)}`,
+      };
+    }
+    if (nearbyBoats.length > 0) {
+      const boat = nearbyBoats[0]!;
+      return {
+        blocked: true,
+        reason: 'water-open-sea-no-boat',
+        wetDurationMs,
+        message: `你已在水中无船持续游动约 ${dwellText}，前方仍为开阔水面，已拦停继续用 goto 向远海漂移。`
+          + `身旁 ${boat.distance} 格已有空船 ${boat.name}#${boat.entityId}（[${boat.at.join(', ')}]），请优先靠近并 ride 上船，或先回岸：${formatReturnShoreHint(shore)}`,
+      };
+    }
+    return {
+      blocked: true,
+      reason: 'water-open-sea-no-boat',
+      wetDurationMs,
+      message: `你已在水中无船持续游动约 ${dwellText}，前方 [${Math.round(tx)}, ${Math.round(tz)}] 仍为未见对岸的开阔水面（已测约 ${crossing.waterBlocks} 格），已拦停继续用 goto 空身向远海硬游。`
+        + `${formatReturnShoreHint(shore)}如确需在当前水域下潜或短距涉水，请改用显式 swim。`,
     };
   }
 }

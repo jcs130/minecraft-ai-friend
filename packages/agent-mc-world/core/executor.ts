@@ -14,7 +14,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.t
 import { localHazardExit } from './hazard-exit.ts';
 import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
 import { findWaterReflexBankCell, findWaterReflexBreathingCell, loadedDryBankCell } from './water-reflex-route.ts';
-import { assessShoreEmbarkation } from './water-voyage.ts';
+import { assessShoreEmbarkation, shouldBlockShoreEmbarkation } from './water-voyage.ts';
 import { boatRecoveryHold } from './boat-recovery.ts';
 import { isAnyBoatEntityName } from './boat-entities.ts';
 import { breathingReadout } from './breathing.ts';
@@ -796,7 +796,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       }
       if (!call.dryRun && !call.walkOnly && !flightState(bot).flying) {
         const embark = assessShoreEmbarkation(bot, target);
-        if (embark.action === 'use_carried_boat' || embark.action === 'use_nearby_boat' || embark.action === 'craft_boat_on_shore') {
+        if (shouldBlockShoreEmbarkation(embark)) {
           throw new SkillBlocked(embark.message, [], 'local', 'shore-boat-prep-required');
         }
       }
@@ -943,7 +943,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           for (;;) {
             if (!call.walkOnly && !flightState(bot).flying) {
               const embark = assessShoreEmbarkation(bot, target);
-              if (embark.action === 'use_carried_boat' || embark.action === 'use_nearby_boat' || embark.action === 'craft_boat_on_shore') {
+              if (shouldBlockShoreEmbarkation(embark)) {
                 throw new SkillBlocked(embark.message, [], 'local', 'shore-boat-prep-required');
               }
             }
