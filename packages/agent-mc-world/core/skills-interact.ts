@@ -7,7 +7,7 @@
 import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { trackBoatDeltaBase } from './boat-delta.ts';
-import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss } from './boat-placement.ts';
+import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers } from './boat-docking.ts';
@@ -1766,7 +1766,8 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
     return !interrupted && player === bot.entity && player.id === playerId && player.uuid === playerUuid
       && scope.key === now.key && scope.revision === now.revision && scope.dimensionType === now.dimensionType;
   };
-  let effectiveCell = cell;
+  const selectedView = cell === null ? selectedBoatWaterCell(bot) : null;
+  let effectiveCell = cell ?? selectedView;
   let shiftedNote = '';
   if (effectiveCell === null && (botInWater || shoreAuto)) {
     const autoCell = findOpenWaterBoatCell(bot, null, shoreAuto);
@@ -1775,7 +1776,7 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
       automaticCell = autoCell;
       shiftedNote = `（${shoreAuto ? '岸边' : '水中'}未指定落点，已自动选择身旁开阔水面 ${cellText(autoCell)}）`;
     }
-  } else if (effectiveCell !== null) {
+  } else if (cell !== null && effectiveCell !== null) {
     const reqBlock = blockAtCell(bot, effectiveCell);
     const me = bot.entity?.position;
     const nearSelf = Boolean(me && Math.hypot(effectiveCell.x + 0.5 - me.x, effectiveCell.z + 0.5 - me.z) < 1.15);
@@ -1854,7 +1855,8 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
       else await bot.activateItem();
     };
     if (ctx) checkAbort(ctx);
-    await aimThenUse(bot, at, dispatch);
+    if (selectedView) await dispatch();
+    else await aimThenUse(bot, at, dispatch);
     if (heldJump) { bot.setControlState('jump', false); heldJump = false; }
     await sleep(USE_SETTLE_MS);
   } finally {
@@ -1865,7 +1867,7 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   if (!samePlayerWorld()) throw new SkillBlocked('放船期间角色或世界已改变，无法确认原落点。先核对，不要重复投放。');
   const after = invCount(bot, (n) => n === held);
   if (after >= before) {
-    if (automaticCell) noteBoatMiss(bot, automaticCell);
+    if (automaticCell || selectedView) noteBoatMiss(bot, (automaticCell ?? selectedView)!);
     const feet = bot.entity?.position ? feetOf(bot) : null;
     const selfOverlap = Boolean(feet && feet.x === face.x && feet.z === face.z && Math.abs(face.y - feet.y) <= 1);
     const eyeY = bot.entity?.position ? eyeYNow().toFixed(2) : '?';

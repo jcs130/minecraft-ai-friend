@@ -74,6 +74,23 @@ export function reachableBoatWaterAim(bot: Bot, cell: Cell, phase: 'select' | 's
     && clearHull(bot,hit) && clearInteractionRay(bot,eye,hit) && clearFluidRay(bot,eye,hit);
 }
 
+/** Keep a player's existing view when it already selects a verified water surface. */
+export function selectedBoatWaterCell(bot: Bot): Cell | null {
+  const { yaw, pitch, position } = bot.entity;
+  if (!Number.isFinite(yaw) || !Number.isFinite(pitch) || pitch >= 0) return null;
+  const eye = position.offset(0, currentEyeHeight(bot), 0);
+  const ray = new Vec3(-Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw)*Math.cos(pitch));
+  const checked = new Set<string>();
+  for (let t = .2; t <= 5.01; t += .2) {
+    const cell = eye.plus(ray.scaled(t)).floored();
+    const key = cell.toString();
+    if (checked.has(key)) continue;
+    checked.add(key);
+    if (!recentBoatMiss(bot, cell) && reachableBoatWaterAim(bot, cell, 'explicit-send')) return cell;
+  }
+  return null;
+}
+
 const misses=new WeakMap<Bot,Map<string,number>>();
 function placementKey(bot: Bot, cell: Cell): string {
   const world=readWorldIdentity(bot);
