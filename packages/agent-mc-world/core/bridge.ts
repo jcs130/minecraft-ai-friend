@@ -1518,23 +1518,38 @@ export class Bridge {
     const start = bot.entity.position.clone();
     const world = readWorldIdentity(bot);
     const wasInPlay = bot._client?.state === 'play';
+    // 在水里漂浮/游动时，多配置协程式探路切片期间的正常浮力起伏很容易超过 1.25 格；
+    // 水中适当放宽位移容差，避免误触发 navigation-location-changed 掐断返岸路线，
+    // 同时仍即时拦停真实传送、跨世界切换与断线。
+    const startedWet = typeof bot.blockAt === 'function' && bodyInWater(bot);
+    let corrected = false;
+    const onPosition = () => { corrected = true; };
     const checkCurrent = () => {
       if (cancelled?.()) throw new Aborted();
       const current = readWorldIdentity(bot);
-      if (this._bot !== bot || !bot.entity || current.key !== world.key || current.revision !== world.revision
-        || (wasInPlay && bot._client?.state !== 'play')
-        || bot.entity.position.distanceTo(start) > 1.25) {
+      const p = bot.entity?.position;
+      if (corrected || this._bot !== bot || !p || current.key !== world.key || current.revision !== world.revision
+        || current.dimensionType !== world.dimensionType || (wasInPlay && bot._client?.state !== 'play')
+        || !(p.distanceTo(start) <= 1.25 || (startedWet && p.distanceTo(start) <= 2.5
+          && Math.hypot(p.x - start.x, p.z - start.z) <= 1.75 && bodyInWater(bot)))) {
         throw new SkillBlocked('试算时身体位置或所在世界发生变化；请按新现场重新选路', [], 'local', 'navigation-location-changed');
       }
     };
-    checkCurrent();
-    const output: RouteProbe[] = [];
-    for (const row of this.probeRouteSlices(bot, target, goal, profiles, COOPERATIVE_PROBE_TICK_MS)) {
-      if (row) output.push(row);
-      await yieldEventLoop();
+    // A same-world position correction can be smaller than natural bobbing.
+    const client = bot._client;
+    client?.on?.('position', onPosition);
+    try {
       checkCurrent();
+      const output: RouteProbe[] = [];
+      for (const row of this.probeRouteSlices(bot, target, goal, profiles, COOPERATIVE_PROBE_TICK_MS)) {
+        if (row) output.push(row);
+        await yieldEventLoop();
+        checkCurrent();
+      }
+      return output;
+    } finally {
+      client?.off?.('position', onPosition);
     }
-    return output;
   }
 
   private *probeRouteSlices(

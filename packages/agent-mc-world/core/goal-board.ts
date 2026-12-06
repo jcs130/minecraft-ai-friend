@@ -401,18 +401,33 @@ export const GOAL_STALE_MS = 45 * 60_000;
 export const GOAL_STALE_TASKS = 3;
 /** 响过一次之后的冷却;她不记账就每 45 分钟再提一次,由每小时预算兜底 */
 export const GOAL_STALE_COOLDOWN_MS = 45 * 60_000;
+/** 高频碎片执行（15 分钟内完成 ≥20 单却零次 mc_goal 写入）的较早提醒线，仍受每小时上限约束。 */
+export const GOAL_HIGH_CHURN_MS = 15 * 60_000;
+export const GOAL_HIGH_CHURN_TASKS = 20;
+export const GOAL_HIGH_CHURN_COOLDOWN_MS = 20 * 60_000;
 /** 更新类提醒的每小时预算。超了静默跳过 —— 补一句"我本来还想提醒"就是又一条提醒 */
 export const GOAL_NOTICE_HOURLY_CAP = 2;
 
+export function isGoalBoardStale(sinceMs: number, tasks: number, sinceNoticeMs: number, recentTasks = tasks, hasGoal = true): boolean {
+  const normalStale = hasGoal && sinceMs >= GOAL_STALE_MS && tasks >= GOAL_STALE_TASKS && sinceNoticeMs >= GOAL_STALE_COOLDOWN_MS;
+  const highChurnStale = sinceMs >= GOAL_HIGH_CHURN_MS
+    && recentTasks >= GOAL_HIGH_CHURN_TASKS
+    && sinceNoticeMs >= GOAL_HIGH_CHURN_COOLDOWN_MS;
+  return normalStale || highChurnStale;
+}
+
 /**
- * 陈旧提醒的措辞:说清多久没动、这中间做完了几件活、最上面那条还挂着。
+ * 行动回执包含部分完成，不能据此声称目标已完成。
  * **只陈述,不指派** —— 要不要记、记哪一条是她的事。
  */
 export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number, tasks: number): string {
   const mins = Math.round(sinceMs / 60_000);
   const top = list[0];
+  const activity = `这段时间有 ${tasks} 条行动回执（含部分完成，目标进度以实际结果为准）`;
+  if (!top) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
   const rest = list.length > 1 ? `(另有 ${list.length - 1} 条)` : '';
-  return `目标表 ${mins} 分钟没动了,这中间做完了 ${tasks} 件活;${goalBody(top)} 还挂着${rest}。`;
+  return `目标表 ${mins} 分钟没动了，${activity}。${goalBody(top)} 还挂着${rest}。`
+    + `若现状或地形已变，可用 mc_goal 登记 milestone、revise 调整阶段步骤，或 done/drop 整理目标板。`;
 }
 
 /** 目标表在「暂态:」现状一行里那一段 */

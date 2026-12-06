@@ -350,7 +350,11 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     if(call.seekBank && !reason && !(await stableDryFooting(bot,ctx)))reason='bank_footing_unconfirmed';
     const done=!reason && arrived();
     const result=save(done);
-    if(!done)throw new SkillBlocked(`水路尚未完成: ${reason??'arrival_unconfirmed'}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`,[JSON.stringify(result)]);
+    if (!done) {
+      const leftWater = reason === 'left_water_or_vehicle_changed' && !movementReadout(bot).vehicleAttached;
+      throw new SkillBlocked(`水路尚未完成: ${reason??'arrival_unconfirmed'}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`,
+        [JSON.stringify(result)], 'local', leftWater ? 'swim-left-water' : undefined);
+    }
     let boatHint = '';
     if (!call.seekBank && !movementReadout(bot).vehicleAttached && result.breathing.end.headWet === false) {
       const dist = Math.hypot(result.position.x - from.x, result.position.z - from.z);

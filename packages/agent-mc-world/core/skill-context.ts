@@ -64,7 +64,8 @@ export class SkillBlocked extends Error {
   readonly scene: string[];
   /** 机器可读原因；调用方不靠中文回执做重复失败判定。 */
   readonly code?: 'target-not-visible' | 'target-not-ready' | 'container-window-changed' | 'container-window-rollback' | 'container-transfer-unconfirmed' | 'inventory-click-sync' | 'use-hand-changed' | 'resource-unavailable'
-    | 'fishing-loot-unconfirmed' | 'fishing-reel-unconfirmed' | 'fishing-no-bite' | 'execution-context-changed' | 'pathfinder-no-path' | 'pathfinder-planning-stalled' | 'navigation-location-changed' | 'control-no-progress' | 'container-full' | 'protection-denied' | 'interaction-hand-unavailable' | 'food-consumption-unconfirmed' | 'attack-target-unconfirmed' | 'route-obstructed' | 'route-timeout' | 'placement-retry-cached' | 'shore-boat-prep-required';
+    | 'fishing-loot-unconfirmed' | 'fishing-reel-unconfirmed' | 'fishing-no-bite' | 'execution-context-changed' | 'pathfinder-no-path' | 'pathfinder-planning-stalled' | 'navigation-location-changed' | 'control-no-progress' | 'container-full' | 'protection-denied' | 'interaction-hand-unavailable' | 'food-consumption-unconfirmed' | 'attack-target-unconfirmed' | 'route-obstructed' | 'route-timeout' | 'placement-retry-cached' | 'shore-boat-prep-required'
+    | 'control-left-water' | 'swim-left-water' | 'water-open-sea-no-boat';
   readonly decision?: Partial<StepDecision>;
   /**
    * 受阻来源：server 表示操作后的回读或服务端结果，local 表示本地前置判断。
@@ -270,6 +271,8 @@ export interface SkillContext {
     profiles?: readonly RouteProbe['profile'][],
     cancelled?: () => boolean,
   ) => Promise<RouteProbe[] | null>;
+  /** Recheck ordinary goto against the actual water position at each execution leg. */
+  blockOpenWaterTravel?: (target: { x: number; y: number; z: number }) => string | null;
   /** 目标点分诊(落脚预检+死角灌水);没连上服务器时 null */
   probeTarget?: (target: { x: number; y: number; z: number }, options?: { exact?: boolean }) => TargetDiag | null;
   /**
