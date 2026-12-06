@@ -941,19 +941,36 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (!st.has("guide")) return "罗盘可召唤";
         var guide = st.getAsJsonObject("guide");
         String name = guide.has("name") ? guide.get("name").getAsString() : "伙伴";
-        boolean loaded = st.has("loaded") && st.get("loaded").getAsBoolean();
-        return (loaded ? "同行 · " : "待召回 · ") + name;
+        return (guideWithinReach(p, st) ? "同行 · " : "待召回 · ") + name;
     }
+
+    private boolean guideWithinReach(Player owner, com.google.gson.JsonObject status) {
+        if (!status.has("loaded") || !status.get("loaded").getAsBoolean()) return false;
+        var guideId = status.getAsJsonObject("guide").get("maidId");
+        if (guideId == null) return false;
+        try {
+            var body = Bukkit.getEntity(UUID.fromString(guideId.getAsString()));
+            return body instanceof LivingEntity && body.isValid() && !body.isDead() && owner.canSee(body)
+                    && body.getWorld().equals(owner.getWorld())
+                    && body.getLocation().distanceSquared(owner.getLocation()) <= 24 * 24;
+        } catch (IllegalArgumentException invalidIdentity) { return false; }
+    }
+
     com.google.gson.JsonObject trySummonGuideCompanion(Player p, boolean announce) {
         return trySummonGuideCompanion(p, announce, false);
     }
     private com.google.gson.JsonObject trySummonGuideCompanion(Player p, boolean announce, boolean isRetry) {
-        if (!isHumanPlayer(p) || !p.isOnline()) return null;
-        if (p.getGameMode() != GameMode.SURVIVAL && p.getGameMode() != GameMode.ADVENTURE) return null;
+        if (!canUsePlayerGuide(p)) {
+            if (announce && p.isOnline()) p.sendMessage("§e[我的伙伴] §f请用普通玩家在生存或冒险模式召唤伙伴。");
+            return null;
+        }
         var st = readGuideBridgeStatus(p);
-        if (st == null || !st.has("enabled") || !st.get("enabled").getAsBoolean()) return st;
+        if (st == null || !st.has("enabled") || !st.get("enabled").getAsBoolean()) {
+            if (announce) p.sendMessage("§e[我的伙伴] §f伙伴服务暂不可用，请稍后从罗盘查看状态。");
+            return st;
+        }
         if (st.has("guide")) {
-            if (announce && st.has("loaded") && !st.get("loaded").getAsBoolean()) {
+            if (announce && !guideWithinReach(p, st)) {
                 String name = st.getAsJsonObject("guide").has("name") ? st.getAsJsonObject("guide").get("name").getAsString() : "你的伙伴";
                 p.sendMessage("§e[我的伙伴] §f专属伙伴「" + name + "」目前不在身边，可打开罗盘 → 我的女仆伙伴 召回。");
             }
@@ -979,7 +996,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             }
             String maidName = after.has("guide") && after.getAsJsonObject("guide").has("name")
                     ? after.getAsJsonObject("guide").get("name").getAsString() : (p.getName() + "的伙伴");
-            if (hasGuide && loaded) {
+            if (hasGuide && guideWithinReach(p, after)) {
                 p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.7f, 1.3f);
                 p.playSound(p.getLocation(), Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.9f, 1.2f);
                 p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 18, 0.7, 0.5, 0.7, 0.03);
@@ -1110,12 +1127,21 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     boolean isRegisteredAgent(Player player) {
         return playerNameTags != null && playerNameTags.isAgent(player);
     }
-    boolean isHumanPlayer(Player player) {
-        return player != null && !isObserver(player) && !isRegisteredAgent(player)
+    private boolean isPlayerControlledBody(Player player) {
+        return player != null && !isObserver(player)
                 && !ResidentCli.isResident(player.getUniqueId())
                 && TextBubbleManager.hostedNpcOwner(player) == null
-                && !isSyntheticPlayer(player)
+                && !isSyntheticPlayer(player);
+    }
+
+    boolean isHumanPlayer(Player player) {
+        return isPlayerControlledBody(player) && !isRegisteredAgent(player)
                 && !player.getName().toLowerCase(java.util.Locale.ROOT).startsWith("ag_");
+    }
+
+    boolean canUsePlayerGuide(Player player) {
+        return isPlayerControlledBody(player) && player.isOnline() && !player.isDead()
+                && (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE);
     }
     /** Detects Numen / hosted / custody-enrolled AI bodies regardless of owner UUID or team tag. */
     static boolean isSyntheticPlayer(Player player) {
@@ -1513,8 +1539,10 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                         worldLife.story().ensureAutoEnrolled(player);
                     }
                 }, 10L);
+            }
+            if (canUsePlayerGuide(player)) {
                 Bukkit.getScheduler().runTaskLater(this, () -> {
-                    if (player.isOnline() && isHumanPlayer(player)) trySummonGuideCompanion(player, true);
+                    if (canUsePlayerGuide(player)) trySummonGuideCompanion(player, true);
                 }, 30L);
             }
             if (!player.getPersistentDataContainer().has(guideSeenKey, PersistentDataType.BYTE)) {
@@ -1523,7 +1551,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                     if (human) {
                         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.15f);
                         player.sendMessage(ChatColor.GOLD + "✦ 欢迎来到千灯纪！右侧栏与脚下光粒会一直为你引路，系统也会在安全地面为你唤醒专属车万女仆伙伴。");
-                        player.sendMessage(ChatColor.AQUA + "右键广场旁的「灯芽」可领新兵装备或免费乘马车进主城；手持指南针右键打开冒险大厅，潜行右键打开施法轮盘。");
+                        player.sendMessage(ChatColor.AQUA + "营地引路人「阿晴」可打开入门指南。手持指南针右键，在主线页领新兵装备或乘免费马车；潜行右键打开施法轮盘。");
                         player.sendMessage(net.kyori.adventure.text.Component.text(" [打开冒险大厅] ", net.kyori.adventure.text.format.NamedTextColor.GOLD)
                                 .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu"))
                                 .append(net.kyori.adventure.text.Component.text("  [主线目标] ", net.kyori.adventure.text.format.NamedTextColor.GREEN)

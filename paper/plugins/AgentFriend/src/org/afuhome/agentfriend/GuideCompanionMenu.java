@@ -24,8 +24,9 @@ final class GuideCompanionMenu {
     GuideCompanionMenu(AgentFriendPlugin plugin,PlayerAdventureMenus menus){this.plugin=plugin;this.menus=menus;}
 
     String view(Player player,Page page,String detail,List<Button> buttons){
+        if (!plugin.canUsePlayerGuide(player)) return message(buttons,"普通玩家在生存或冒险模式可领取和管理伙伴。");
         JsonObject state=status(player);
-        if(!bool(state,"enabled"))return message(buttons,"伙伴暂未开放。");
+        if(!bool(state,"enabled"))return message(buttons,"伙伴服务暂不可用，请稍后再试。");
         if(!state.has("guide")){
             buttons.add(action(22,"claim","LANTERN","领取我的伙伴"));
             return message(buttons,"领一位冒险伙伴。她可以陪你找路、练技能，也能听懂附近的文字和语音。");
@@ -140,6 +141,15 @@ final class GuideCompanionMenu {
     }
 
     void perform(Player actor,String payload){
+        if (!plugin.canUsePlayerGuide(actor)) {
+            actor.sendMessage("§e[我的伙伴] §f请在生存或冒险模式管理伙伴。");
+            return;
+        }
+        if (payload.equals("claim")) {
+            plugin.trySummonGuideCompanion(actor, true);
+            menus.open(actor, Page.GUIDE_COMPANION, "");
+            return;
+        }
         if(payload.startsWith("voices:")){
             menus.open(actor,Page.GUIDE_COMPANION,payload);
             return;
@@ -154,7 +164,7 @@ final class GuideCompanionMenu {
             if(result.has("requestId")&&args.length==2){
                 complete(actor,result.get("requestId").getAsString(),args[0].equals("choose")?Page.GUIDE_CLASS:Page.GUIDE_SKILLS,0);
             }else if(args[0].equals("voice-select"))menus.open(actor,Page.GUIDE_COMPANION,"voices:0");
-            else if(args[0].equals("claim"))menus.open(actor,Page.GUIDE_COMPANION,"");
+            else if(args[0].equals("recall"))menus.open(actor,Page.GUIDE_COMPANION,"");
         }catch(Exception error){
             Throwable cause=error instanceof InvocationTargetException?error.getCause():error;
             actor.sendMessage("§e伙伴 · "+(cause.getClass().getSimpleName().equals("CompatibilityException")

@@ -1,5 +1,7 @@
 package org.afuhome.agentfriend;
 import java.util.*;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 public final class TrialGuideTest {
     static int checks;
     static void check(boolean value,String name){if(!value)throw new AssertionError(name);checks++;}
@@ -15,7 +17,7 @@ public final class TrialGuideTest {
         check(TrialGuide.next(facts("unbuilt")).get("startAvailability").equals("unavailable"),"unbuilt tower remains unavailable");
         check(TrialGuide.next(facts("busy")).get("startAvailability").equals("in_progress"),"other teams still hold the live run");
         check(TrialGuide.next(facts("far_ready")).get("startAvailability").equals("open")&&!Boolean.TRUE.equals(TrialGuide.next(facts("far_ready")).get("canStart")),"global opening independent of personal eligibility");
-        check(ready.get("groupRule").equals("lobby_platform")&&!ready.containsKey("radius"),"whole platform instead of a misleading button radius");
+        check(ready.get("groupRule").equals("party_on_platform")&&!ready.containsKey("radius"),"accepted party meets on the full platform");
         check(TrialGuide.route().contains("先点名")&&TrialGuide.route().contains("桥上不计入"),"grouping boundary and rejection feedback explained");
         check(TrialGuide.next(facts("far_ready")).get("nextCommand").equals(TrialGuide.TRAVEL),"no crypt routing");
         check(TrialGuide.next(facts("participant_fighting")).get("requiresWorldAction").equals(true),"query is not fighting");
@@ -32,6 +34,24 @@ public final class TrialGuideTest {
         }
         check(TrialGuide.route().contains("全部通关自动返回入口平台"),"route explains automatic final exit");
         for(var goal:GuildManager.Goal.values())check(TrialGuide.goal(goal)==Set.of("FLOOR","PARTY_FLOOR","FAST_FLOOR","NO_DEATH","LIGHT_FLOOR","STONE_FLOOR","WITCH_KILLS","CLAIMS").contains(goal.name()),"goal "+goal);
+        var starter = UUID.randomUUID();
+        var member = UUID.randomUUID();
+        var visitor = UUID.randomUUID();
+        var roster = new JsonObject();
+        var names = new JsonArray();
+        names.add(member.toString());
+        names.add("0-0-0-0-1");
+        var pending = new JsonObject();
+        pending.addProperty("inviterUuid", visitor.toString());
+        roster.add("pendingInvite", pending);
+        roster.add("members", names);
+        check(TrialGuide.acceptedParty(starter, null).equals(Set.of(starter)), "unavailable party data admits only the starter");
+        check(TrialGuide.acceptedParty(starter, roster).equals(Set.of(starter)), "invitation does not opt a visitor in");
+        roster.addProperty("inParty", true);
+        check(TrialGuide.acceptedParty(starter, roster).equals(Set.of(starter, member)), "only genuinely accepted canonical UUIDs are admitted");
+        check(TrialGuide.entryCooldown(100, 90, 120) == 20, "failed first hunt has a short private retry deadline");
+        check(TrialGuide.entryCooldown(100, 90, 0) == 0, "other parties do not inherit a failed first hunt cooldown");
+        check(TrialGuide.entryCooldown(100, 280, 120) == 180, "ordinary global cooldown still applies");
         System.out.println("TrialGuideTest: "+checks+" passed");
     }
 }

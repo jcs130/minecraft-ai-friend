@@ -485,6 +485,7 @@ public final class VortexBridge extends JavaPlugin {
                 out.put("class",intro?id:id.isEmpty()?"none":id);out.put("level",state.level());out.put("xp",state.experience());out.put("location",PlayerLocationView.location(p));
                 out.putAll(io.vortexcore.rpg.ExperienceProgress.of(state,vortex.playerProfileService().experienceCurve()).fields());out.put("health",p.getHealth());out.put("maxHealth",p.getMaxHealth());out.put("food",p.getFoodLevel());out.put("mode",p.getGameMode().name());out.put("activeEffects",activeEffects(p));
                 if(context.has("keepInventory"))out.put("keepInventory",context.get("keepInventory").getAsBoolean());
+                if(context.has("campaign")&&context.get("campaign").isJsonObject())out.put("campaign",context.get("campaign"));
                 if(context.has("rescue"))out.put("rescue",gson.fromJson(context.get("rescue"),Map.class));
                 out.put("mana",Math.round(mana.getMana(p.getUniqueId())));out.put("maxMana",Math.round(mana.getMaxMana(p)));out.put("pending",pending.contains(p.getUniqueId()));
                 boolean economyReady=vortex.qiandengjiVault().isAvailable();
@@ -496,6 +497,8 @@ public final class VortexBridge extends JavaPlugin {
                 out.put("inventory",Map.of("freeStorageSlots",freeSlots,"storageCommand","/mycli arena stash","recycleCommand","/mycli arena recycle list"));
                 if(json){p.sendMessage((intro?"MC_INTRO ":"MC_RPG ")+gson.toJson(out));return;}
                 p.sendMessage("[RPG] "+(intro?"[破晓攻略] ":"[状态] ")+BridgeRules.className(id)+" Lv."+state.level()+"；本级经验 "+io.vortexcore.rpg.ExperienceProgress.of(state,vortex.playerProfileService().experienceCurve()).display()+"；位置 "+PlayerLocationView.text(p)+"；生命 "+Math.round(p.getHealth())+"/"+Math.round(p.getMaxHealth())+"；饱食 "+p.getFoodLevel()+"/20；魔力 "+out.get("mana")+"/"+out.get("maxMana")+"；金币 "+(economyReady?vortex.qiandengjiVault().balance(p):"未就绪")+activeEffectsText(p)+(Boolean.TRUE.equals(out.get("keepInventory"))?"；死亡保留背包装备":""));
+                if(context.has("campaignText")&&context.get("campaignText").isJsonPrimitive())
+                    p.sendMessage(context.get("campaignText").getAsString());
                 p.sendMessage("[RPG] "+advice.text());
                 if(intro){
                     var starter=vortex.classSkillService().classProfile(id).map(c->c.starterSpellId()).filter(s->s!=null&&!s.isBlank());

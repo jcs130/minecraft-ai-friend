@@ -131,7 +131,7 @@ final class GuideFairySignals {
                     ? "身旁向导「灯芽」"
                     : ((dengyaHint == null || dengyaHint.isBlank() ? "新村广场" : dengyaHint) + "的向导「灯芽」");
             return new Signal("guide:starter_kit", "guide",
-                    "还在千灯新村且未领新兵装，提醒右键" + where + "领取新兵启程包");
+                    "还在千灯新村且未领新兵装，提醒用罗盘主线页领取新兵启程包；可了解" + where + "的迎新指引");
         }
         if (stageId != null && !stageId.isBlank()) {
             String chapterPrefix = chapterId != null && !chapterId.isBlank() ? chapterId + ":" : "";

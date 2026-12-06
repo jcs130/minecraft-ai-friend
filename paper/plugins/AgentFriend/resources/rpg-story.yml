@@ -15,7 +15,7 @@ npcs:
     topics:
       welcome:
         title: 初来千灯新村，我该先做什么？
-        text: 右键点我就能直接领取新兵启程包，还能开启前往千灯主城的免费马车。装了语音 Mod 也可以直接看着我说话。
+        text: 你在灯芽负责的迎新地点，可以领取新兵启程包。营地里挂名「阿晴」的引路人负责打开旅途指南。想进城时，用罗盘主线页的免费马车。
         action: guide
       companion:
         title: 我的专属女仆伙伴能做什么？
@@ -27,7 +27,7 @@ npcs:
         action: supplies
       village:
         title: 千灯主城怎么去？
-        text: 主城就在东偏南约 600 格。右键点我就能免费坐新手马车直达，主城有集市、矿洞、试炼塔和艾恩葛朗特城门。
+        text: 主城就在东偏南约 600 格。打开罗盘，选择主线页的「新手免费马车」就能直达，城里有集市、矿洞、试炼塔和艾恩葛朗特城门。
         action: none
     offers:
     - tm_trail_supply
@@ -217,7 +217,7 @@ chapters:
       summon_partner:
         title: 唤醒你的专属女仆 AI 伙伴
         kind: HAS_COMPANION
-        description: 专属车万女仆伙伴会自动降临在你身边；也可打开罗盘「我的女仆伙伴」一键召唤。
+        description: 在安全的地面上等待伙伴现身，也可打开罗盘「我的女仆伙伴」尝试召唤或召回。
         next-command: /mycli menu
         target:
           world: world
@@ -229,7 +229,7 @@ chapters:
         title: 与新手引路人「灯芽」对话领新兵包
         kind: TALK
         reference: dengya
-        description: 右键身旁的向导「灯芽」领取新兵启程包（石剑、盾牌、面包与火把），装有语音 Mod 也可直接看着她开口交流。
+        description: 到新村广场的灯芽迎新地点，从旅途手记打开留言，领取含石剑、盾牌、面包与火把的新兵启程包。
         next-command: /mycli world story talk dengya
         target:
           world: world
@@ -252,7 +252,7 @@ chapters:
         title: 乘免费马车抵达「千灯主城」
         kind: VISIT_AREA
         reference: world:-543:67:-439:45
-        description: 右键灯芽或米禾选择「新手免费马车」，或打开罗盘传送前往热闹的千灯主城广场！
+        description: 打开罗盘主线页，选择「新手免费马车」直达千灯主城广场。
         next-command: /mycli goto village
         target:
           world: world

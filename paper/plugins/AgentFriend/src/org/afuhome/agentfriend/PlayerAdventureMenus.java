@@ -34,7 +34,14 @@ final class PlayerAdventureMenus implements Listener {
         // Close protected icons before revoking their click guard, even if the new open is canceled.
         if(previous!=null&&previous.inventory!=null&&p.getOpenInventory().getTopInventory()==previous.inventory)p.closeInventory();
         forget(p.getUniqueId());
-        View view=view(p,page,detail);
+        View view;
+        try {
+            view = view(p,page,detail);
+        } catch (RuntimeException failure) {
+            owner.getLogger().log(java.util.logging.Level.WARNING, "Player menu unavailable: " + page, failure);
+            p.sendMessage("§e该页面暂时无法读取，请稍后重新右键罗盘。");
+            return;
+        }
         var aim=page==Page.WHEEL?p.getEyeLocation():null;
         if(forms!=null&&forms.isPlayer(p.getUniqueId())){
             // Close a real container before sending a form; it must not outlive another screen.
@@ -220,6 +227,12 @@ final class PlayerAdventureMenus implements Listener {
                     buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","主线与支线手记","查看全部章节、居民故事与支线"));
                     buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴","查看、召回或培养专属车万女仆"));
                     return active.title()+" ("+prog.completed()+"/"+prog.total()+")\n当前目标 · "+stage.title();
+                }
+                if (!acts.stream().allMatch(chapter -> story.isCompleted(player, chapter.id()))) {
+                    buttons.add(button(4,Action.NONE,"BOOK","主线当前没有进行中的目标","在旅途手记中查看可开启或继续的章节"));
+                    buttons.add(button(22,Action.STORY_MENU,"WRITABLE_BOOK","查看主线目标"));
+                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴"));
+                    return "从旅途手记查看下一幕或恢复追踪。";
                 }
                 buttons.add(button(4,Action.NONE,"NETHER_STAR","千灯纪五幕主线已通关！","你已征服艾恩葛朗特第一层，欢迎挑战高阶遗迹与支线。"));
                 buttons.add(button(22,Action.ADVENTURE,"FILLED_MAP","探索高阶遗迹与悬赏","开启支线连载、亡灵墓穴与百层挑战"));

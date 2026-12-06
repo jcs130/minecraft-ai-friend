@@ -6,6 +6,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -338,8 +339,9 @@ final class WorldLifeManager implements Listener {
         return value.getClass().getMethod(getter).invoke(value);
     }
     private void npcs(Player p) throws ReflectiveOperationException {
-        if (!enabled("NPCSpeak")) { denied(p, "npcs_unavailable"); return; }
-        Object manager = manager(); Collection<?> all = (Collection<?>) property(manager, "getAll");
+        boolean liveChat = enabled("NPCSpeak");
+        if (!liveChat && story == null) { denied(p, "npcs_unavailable"); return; }
+        Collection<?> all = liveChat ? (Collection<?>) property(manager(), "getAll") : List.of();
         JsonArray entries = new JsonArray(); int count = 0;
         for (Object npc : all) {
             if (++count > 32) break;
@@ -354,9 +356,18 @@ final class WorldLifeManager implements Listener {
             }
             item.addProperty("command", "/mycli world talk " + id + " 你好"); entries.add(item);
         }
-        JsonObject out = new JsonObject(); out.add("npcs", entries); out.addProperty("talkRange", 8);
-        out.addProperty("instruction", "亲自走到 NPC 8 格内，用 talk 发问；右键村民也可开始对话。答复可显示头顶8秒气泡，仅本人及当前附身Eye可见，完整对白在聊天栏。/mycli world end 结束，普通聊天恢复公屏。");
-        emit(p, "npcs", out);
+        // Story sites may remain usable as authored notes after their old entity is retired.
+        JsonArray storyEntries = story == null ? new JsonArray() : story.places(p);
+        JsonObject out = new JsonObject(); out.add("npcs", entries); out.add("storyNpcs", storyEntries);
+        out.addProperty("talkRange", 8);
+        out.addProperty("instruction", "动态村民和剧情地点各用目录里的指令。引路人阿晴负责营地操作入口，灯芽是剧情和新兵补给入口；标为剧情地点时，在实地8格内从旅途手记打开留言。");
+        out.addProperty("storyDirectoryCommand", "/mycli world story list npc");
+        if (out.toString().length() > 3100) {
+            var rows = new ArrayList<JsonObject>();
+            for (var row : storyEntries) rows.add(row.getAsJsonObject());
+            for (var row : entries) rows.add(row.getAsJsonObject());
+            plugin.communication().list(p, "world_npcs", "/mycli world npcs", rows, 1);
+        } else emit(p, "npcs", out);
     }
     private void talk(Player p, String[] args) throws ReflectiveOperationException {
         if (p.getGameMode() == GameMode.SPECTATOR) { denied(p, "spectator"); return; }

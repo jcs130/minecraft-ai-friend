@@ -52,6 +52,14 @@ final class RpgCampaign implements Listener {
         content=next;npcs.reload(next);return "success";
     }catch(Exception invalid){plugin.getLogger().warning("RPG content retained: "+invalid.getMessage());return "invalid_configuration";}}
     JsonArray places(){return npcs.places();}
+    JsonArray places(Player player) {
+        JsonArray places = npcs.places();
+        for (var value : places) {
+            JsonObject place = value.getAsJsonObject();
+            place.addProperty("nearby", npcs.nearby(player, place.get("id").getAsString()));
+        }
+        return places;
+    }
     private String base(Player p){return "players."+p.getUniqueId();}
     private boolean eligible(Player p){return p.isOnline()&&!p.isDead()&&!plugin.isObserver(p)&&Set.of(GameMode.SURVIVAL,GameMode.ADVENTURE).contains(p.getGameMode());}
     private static boolean flag(JsonObject o,String key){return o.has(key)&&!o.get(key).isJsonNull()&&o.get(key).getAsBoolean();}

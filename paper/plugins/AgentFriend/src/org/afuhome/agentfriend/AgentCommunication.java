@@ -146,6 +146,8 @@ final class AgentCommunication {
         out.addProperty("progressCommand", "/mycli journal");
         out.addProperty("routesCommand", "/mycli guild board");
         out.addProperty("storyCommand", "/mycli world story status");
+        JsonObject campaign = AgentEntry.campaignSummary(plugin, p);
+        if (campaign != null) out.add("campaign", campaign);
         out.addProperty("skillsCommand", "/mycli skills"); out.addProperty("inventoryCommand", "/mycli inventory status");
         out.addProperty("fullCommand", "/mycli status full");
         out.addProperty("downed", plugin.isDowned(p)); out.addProperty("inDungeon", plugin.dungeonParticipant(p));

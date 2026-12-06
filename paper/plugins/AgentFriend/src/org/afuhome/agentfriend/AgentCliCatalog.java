@@ -88,7 +88,7 @@ final class AgentCliCatalog {
         add(specs,"trade.info","life","read","/mycli trade info <商人ID> [页]","查看指定已加载商人的全部可见交易，最多32项，按消息长度分页","ID来自trade查询；村民显示当前配方参考价，个人折扣以现场窗口为准；Shopkeepers按本人权限读取","MC_TRADE type=offers mode=merchant；costs可能包含两种物品");
         add(specs,"trade.locate","life","read","/mycli trade locate <商人ID>；trade stop；trade hall","定位商人：罗盘和顶部方向每秒跟随位置，步行到场右键成交；hall显示溪畔商栈门牌","不传送、不代购；离开加载范围或死亡会结束定位；会替换本人队友追踪，可重新locate队友","MC_TRADE type=locate|hall；失效给出中文原因与下一步");
         add(specs,"world.menu","life","gui","/mycli world menu","打开Java、基岩和Agent共用的原版生活菜单","在线玩家","27格原版菜单");
-        add(specs,"world.npcs","life","read","/mycli world npcs","查看可聊天村民的ID、真实位置和是否在八格内","查询免费；先步行靠近，不自动传送","MC_WORLD type=npcs");
+        add(specs,"world.npcs","life","read","/mycli world npcs","查看可聊天村民及灯芽等剧情地点，区分现役实体与留言点","查询免费；按目录用法走近互动，不自动传送","MC_WORLD type=npcs 或 MC_PAGE kind=world_npcs");
         add(specs,"world.talk","life","chat","/mycli world talk <NPC ID> <话>","与附近村民自然交谈，NPC有独立性格与对话记录","生存角色；NPC八格内；180字内；等待实际答复；对话不替代任务验收","MC_WORLD type=talk status=submitted或denied；NPC实际答复另到达");
         add(specs,"world.end","life","write","/mycli world end","结束村民对话，恢复普通公屏聊天","本人的当前对话","MC_WORLD type=talk status=ended");
         add(specs,"world.guide","life","write","/mycli world guide start|status","新手实习：读技能目录、成功施法、完整交付任选路线委托；旧生活证明保留","主动开始；tasks list看路线，不必种田；失败施法/自称完成不计进度；不代学不花点","MC_WORLD type=guide/guide_progress");

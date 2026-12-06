@@ -278,6 +278,11 @@ final class NativeRpg {
             var context=new JsonObject();context.addProperty("canAct",owner.nativeRpgMayAct(p));
             context.addProperty("downed",owner.isDowned(p));context.addProperty("inDungeon",owner.dungeonParticipant(p));
             context.addProperty("keepInventory",Boolean.TRUE.equals(p.getWorld().getGameRuleValue(org.bukkit.GameRule.KEEP_INVENTORY)));
+            JsonObject campaign = AgentEntry.campaignSummary(owner, p);
+            if (campaign != null) {
+                context.add("campaign", campaign);
+                context.addProperty("campaignText", AgentCliText.campaign(campaign));
+            }
             if(owner.trialRescue()!=null)context.add("rescue",owner.trialRescue().state(p));
             if(owner.dungeon().isParticipant(p))context.add("trial",owner.dungeon().guidance(p));
             var guild=owner.guild().progressState(p);
