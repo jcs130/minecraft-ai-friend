@@ -129,6 +129,13 @@ export function installNativeBodyReadiness(bot: BodyBot,
 /** No installation retains a legacy consumer's explicit compatibility behavior. */
 export function nativeBodyReadiness(bot: object): NativeBodyReadiness | null { return readers.get(bot)?.() ?? null; }
 
+/** A usable vehicle or flight controller can stay live without driving physicsTick consumers. */
+export function nativePhysicsDriverStale(bot: object, since: number): boolean {
+  const state = nativeBodyReadiness(bot);
+  return !!state && (state.phase === 'mounted' || state.phase === 'controlled-flight')
+    && Date.now() - Math.max(since, state.boundaryAt, state.physicsAt ?? 0) > TICK_STALE_MS;
+}
+
 /** @internal Flight-controller handoff; never creates position or physics evidence. */
 export function trackNativeFlightControl(bot: object, active: () => boolean): (() => void) | null {
   const track = flightTrackers.get(bot);

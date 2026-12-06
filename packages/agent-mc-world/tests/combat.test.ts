@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { configureNpcThreatPolicy } from '../core/entity-threat.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { installDeathLifecycle } from '../core/death-lifecycle.ts';
-import { installNativeBodyReadiness } from '../core/body-readiness.ts';
+import { installNativeBodyReadiness, trackNativeFlightControl } from '../core/body-readiness.ts';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
@@ -156,6 +156,85 @@ it('reports a blocked combat and releases its hold on wall time when native phys
     expect(r.calls.resumed).toBe(1); expect(Object.values(controls).some(Boolean)).toBe(false);
     expect(r.events.some(e => /跑开了|撤出来了/.test(e.text))).toBe(false);
     expect(r.events.some(e => e.text.includes('没有确认撤离成功'))).toBe(true);
+  } finally { r.session.stop(); observer.dispose(); vi.useRealTimers(); }
+});
+
+it('releases a stranded mounted hold once, preserves ride readiness and waits for the driver before reacquiring', async () => {
+  vi.useFakeTimers();
+  const { bot } = combatRigBot([foe(7, 'zombie', 2.5)]), b = bot as any;
+  b._client = Object.assign(new EventEmitter(), { state: 'play' });
+  const observer = installNativeBodyReadiness(b), r = rig(bot);
+  try {
+    b._client.emit('position', {}); b.emit('physicsTick');
+    b.vehicle = { id: 12, position: b.entity.position.clone() }; b.emit('mount');
+    r.session.start();
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(true);
+    // Mineflayer suppresses walking physics on mount even while positions arrive.
+    await vi.advanceTimersByTimeAsync(4500);
+    b._client.emit('position', {});
+    expect(r.session.active).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(observer.read().phase).toBe('mounted');
+    expect(r.session.active).toBe(false);
+    expect(r.combatReports.map(x => x.reason)).toEqual(['stuck']);
+    expect(r.calls.resumed).toBe(1);
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(false);
+    expect(r.session.react({kind: 'retreat'})).toBe(false);
+    b.vehicle = { id: 13, position: b.entity.position.clone() }; b.emit('mount');
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(r.calls.suspended).toBe(1);
+    expect(r.calls.resumed).toBe(1);
+    b.vehicle = null; b.emit('dismount'); b.emit('physicsTick');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(r.calls.suspended).toBe(2);
+  } finally { r.session.stop(); observer.dispose(); vi.useRealTimers(); }
+});
+
+it.each(['mount', 'flight'])('respects driver handoff to %s during an older session', async mode => {
+  vi.useFakeTimers();
+  const { bot } = combatRigBot([foe(7, 'zombie', 2.5)]), b = bot as any;
+  b._client = Object.assign(new EventEmitter(), { state: 'play' });
+  const observer = installNativeBodyReadiness(b), r = rig(bot);
+  try {
+    b._client.emit('position', {}); b.emit('physicsTick');
+    r.session.start();
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(true);
+    await vi.advanceTimersByTimeAsync(4000); b.emit('physicsTick');
+    if (mode === 'mount') {
+      b.vehicle = { id: 12, position: b.entity.position.clone() }; b.emit('mount');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(r.session.active).toBe(true);
+      await vi.advanceTimersByTimeAsync(3500);
+    } else {
+      expect(trackNativeFlightControl(b, () => true)).toBeTypeOf('function');
+      b.physicsEnabled = false;
+      for (let i = 0; i < 6; i++) { b.emit('move'); await vi.advanceTimersByTimeAsync(1000); }
+      expect(observer.read().phase).toBe('controlled-flight');
+    }
+    expect(r.calls.resumed).toBe(1);
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(false);
+    expect(r.calls.suspended).toBe(1);
+  } finally { r.session.stop(); observer.dispose(); vi.useRealTimers(); }
+});
+
+it('does not expire a mounted hold on elapsed session time when the driver still ticks', async () => {
+  vi.useFakeTimers();
+  const { bot } = combatRigBot([foe(7, 'zombie', 2.5)]), b = bot as any;
+  b._client = Object.assign(new EventEmitter(), { state: 'play' });
+  const observer = installNativeBodyReadiness(b), r = rig(bot);
+  try {
+    b._client.emit('position', {});
+    b.vehicle = { id: 12, position: b.entity.position.clone() }; b.emit('mount');
+    r.session.start();
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(true);
+    await vi.advanceTimersByTimeAsync(4000);
+    b.emit('physicsTick');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(r.session.active).toBe(true);
+    expect(r.calls.resumed).toBe(0);
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(r.calls.resumed).toBe(1);
   } finally { r.session.stop(); observer.dispose(); vi.useRealTimers(); }
 });
 

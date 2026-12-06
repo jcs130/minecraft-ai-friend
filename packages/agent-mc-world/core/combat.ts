@@ -24,7 +24,7 @@ import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive } from '
  * 入队不启动;任务队列**挂起**不是抢占,战后从断点续做(非幂等步不重跑)。
  */
 import type { Bot } from 'mineflayer';
-import { nativeBodyBlockedReason } from './body-readiness.ts';
+import { nativeBodyBlockedReason, nativeBodyReadiness, nativePhysicsDriverStale } from './body-readiness.ts';
 import { captureDeathTarget, matchesDeathTarget, type DeathTargetIdentity } from './entity-death-identity.ts';
 import type { MobDeathReceipt } from '../src/contracts/mob-death.ts';
 import { ownKillCredit } from './mob-death.ts';
@@ -370,6 +370,7 @@ export class CombatSession {
   private sceneBefore: CombatScene | undefined;
   /** 会话级总_cap 起点:仅 idle→engage 时重置,内部 fight/retreat 振荡不重置 */
   private sessionStartedAt = 0;
+  private readonly stalledDrivers = new WeakSet<Bot>();
   /** 总_cap 触发后的被动再进场冷却;受击自卫(hurt=true)不受此限 */
   private capCooldownUntil = 0;
   private deadlineAt = 0;
@@ -873,6 +874,15 @@ export class CombatSession {
       this.end('stuck');
       return;
     }
+    // The watcher may release an expired lease, but must never run a second
+    // physics loop. A mount remains usable by the queued vehicle controller.
+    if (this.state !== 'idle' && this.bot && nativePhysicsDriverStale(this.bot, this.sessionStartedAt)) {
+      if (this.bot !== this.opts.getBot()) { this.end('gone'); return; }
+      this.stalledDrivers.add(this.bot);
+      this.opts.emit('当前身体没有步行物理更新，交战驱动已停止，交还队列。未确认脱困或目标消失。', true, false);
+      this.end('stuck');
+      return;
+    }
     if (this.state !== 'idle') return;
     const t = this.opts.tuning();
     // 逃生与主动攻击各自持有身体，巡检不重复接管。
@@ -922,6 +932,11 @@ export class CombatSession {
   private alive(bot: Bot | null | undefined): bot is Bot {
     if (!bot?.entity || !Number.isFinite(bot.health) || bot.health <= 0) return false;
     if (nativeBodyBlockedReason(bot)) return false;
+    // All acquisition paths need a real driver after expiry. A new mount alone is insufficient.
+    if (this.stalledDrivers.has(bot)) {
+      if (nativeBodyReadiness(bot)?.physicsAt == null || nativePhysicsDriverStale(bot, 0)) return false;
+      this.stalledDrivers.delete(bot);
+    }
     const phase = this.life(bot)?.phase;
     return phase === undefined || phase === 'alive';
   }
