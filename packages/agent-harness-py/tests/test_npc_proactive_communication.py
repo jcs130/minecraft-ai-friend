@@ -663,6 +663,8 @@ def test_guide_current_answers_use_height_hazards_and_local_supply():
         'scene': {'areaName': '千灯主城', 'supplyHint': '找主城的补给商', 'nearestHostile': '僵尸(3格)'},
     }
     assert question_line(state, '伙伴，往哪走？') == '目标在东北约58格、上方约23格，跟光粒找路。'
+    assert question_line({**state, 'campaignTargetLabel': '灯芽'}, '练习塔怎么走？') is None
+    assert question_line({**state, 'campaignTargetLabel': '村庄练习塔入口'}, '练习塔怎么走？') == '目标在东北约58格、上方约23格，跟光粒找路。'
     assert '1/2' in question_line(state, '我现在该干嘛？')
     assert '僵尸(3格)' in question_line(state, '附近有什么怪？')
     assert '已经领过' in question_line(state, '新兵包在哪领？')

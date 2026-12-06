@@ -104,6 +104,10 @@ def question_line(onboarding: dict, text: str) -> str | None:
         if onboarding.get("hasStarterKit") is True:
             return "你的新兵启程包已经领过了，可以继续当前主线。"
         return signal_line(onboarding, "guide:starter_kit")
+    place = re.search(r"(练习塔|试炼塔|互助仓|补给箱|冒险者公会)(?:在哪(?:儿|里)?|怎么走)", question)
+    if place:
+        target_label = onboarding.get("campaignTargetLabel")
+        return _direction_line(onboarding) if isinstance(target_label, str) and place[1] in target_label else None
     if re.search(r"往[哪那]|怎么走|去哪|哪个方向", question):
         return _direction_line(onboarding) or _next_step(onboarding)
     if re.search(r"我在[哪那]|这是哪", question):
