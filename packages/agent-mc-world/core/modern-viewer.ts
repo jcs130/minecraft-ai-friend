@@ -61,6 +61,7 @@ import { Server as SocketServer, type Socket } from 'socket.io';
 import type mineflayer from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { footingFromBot } from './footing.ts';
+import { readWorldIdentity } from './world-scope.ts';
 import { biomeIdMap, remapViewerChunkBiomes } from './viewer-biome.ts';
 import { viewerLight } from './viewer-light.ts';
 import { minimapSnapshot } from './viewer-minimap.ts';
@@ -1089,7 +1090,14 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
 
   function accept(socket: Socket, view: 'first' | 'third'): void {
     const capture = socket.handshake.headers['x-mc-viewer-capture'] === '1';
-    const viewDistance = capture ? CAPTURE_VIEW_DISTANCE : VIEW_DISTANCE;
+    const submapCapture = capture && socket.handshake.headers['x-mc-viewer-submap'] === '1';
+    // WorldView's distance is exclusive. The submap requests four rings (9×9);
+    // ordinary photos still use two rings (5×5).
+    const viewDistance = capture && !submapCapture ? CAPTURE_VIEW_DISTANCE : VIEW_DISTANCE;
+    const biomeScope = () => {
+      const { key, revision } = readWorldIdentity(bot);
+      return { worldKey: key, worldRevision: revision };
+    };
     const overlay = socket.handshake.query.overlay === '1';
     const releaseSlot = !closed && bot.entity ? sessionSlots.reserve(capture) : null;
     if (!releaseSlot) {
@@ -1538,10 +1546,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         Number.isInteger(id) ? entry.id === id : entry.name === name));
       if (!name) name = 'unknown';
       const dimension = String(bot.game.dimension || 'minecraft:overworld');
-      const key = `${dimension}:${name}:${id ?? ''}`;
+      const scope = biomeScope();
+      const key = JSON.stringify([dimension, name, id, scope]);
       if (key === lastBiome) return;
       lastBiome = key;
-      socket.emit('biome', { name, dimension, id: Number.isInteger(id) ? id : null, ...climate });
+      socket.emit('biome', { ...scope, name, dimension, id: Number.isInteger(id) ? id : null, ...climate });
       weather();
     };
     const biomeTimer = setInterval(biome, 1200);
@@ -1627,7 +1636,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       socket.emit('presentationEvent', { kind: 'effect', self: true, active: true, id: effect.id,
         ...effectDetails(effect.id), amplifier: effect.amplifier, durationTicks: remainingEffectTicks(effect) });
     }
-    socket.emit('biome', { name: 'unknown', dimension: String(bot.game.dimension || 'minecraft:overworld'), id: null });
+    socket.emit('biome', { ...biomeScope(), name: 'unknown', dimension: String(bot.game.dimension || 'minecraft:overworld'), id: null });
     socket.emit(view === 'third' ? 'entity' : 'playerEntity', ownEntity(bot, options.remoteTextures, ownSkin));
     bot.on('move', moved); bot.on('forcedMove', forcedPosition);
     bot.on('time', time);

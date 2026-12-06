@@ -78,6 +78,36 @@ describe('coordinate overview contract', () => {
     expect(closed).toBe(1);
   });
 
+  it('samples submap overlays after startup and negotiates the wider capture without altering ordinary photo requests', async () => {
+    let ready = false, url = '', headers: Record<string, string> = {};
+    const manager = new MinecraftViewCaptureManager({
+      fetcher: (async () => new Response(JSON.stringify({ ok: true, maxCaptureSessions: 1, captureSessions: 0 }))) as typeof fetch,
+      launchBrowser: async () => ({ isConnected: () => true, close: async () => {}, newPage: async (options: { extraHTTPHeaders: typeof headers }) => {
+        headers = options.extraHTTPHeaders;
+        return {
+          isClosed: () => false, close: async () => {}, goto: async (value: string) => { url = value; }, addStyleTag: async () => {},
+          waitForFunction: async () => ({ jsonValue: async () => { ready = true; return 'ready'; }, dispose: async () => {} }),
+          evaluate: async (_fn: unknown, input: unknown) => {
+            if (typeof input === 'boolean') return;
+            expect(input).toMatchObject({ width: 700, height: 410, hud: { medium: '水面' } });
+            return { png: 'data:image/png;base64,iVBORw0KGgo=', metadata: {
+              schema: 'mc-submap/v1', source: 'client-loaded-world', layers: 'seen-top-surfaces-and-eye-views',
+              width: 700, height: 410, span: 64, player: { at: [0,64,0] },
+              cardinals: ['north','east','up','south','west','down'].map(id => ({ id })),
+            } };
+          },
+        };
+      } }) as never,
+    });
+    try {
+      const frame = await manager.capture({ viewerUrl: 'http://127.0.0.1:7793', mode: 'submap', submap: { width: 700, height: 410 },
+        sampleSubmap: () => ({ hud: { medium: ready ? '水面' : '陆地' } }) });
+      expect(frame.width).toBe(700);
+      expect(url).toContain('distance=4');
+      expect(headers['x-mc-viewer-submap']).toBe('1');
+    } finally { await manager.stop(); }
+  });
+
   it('unsupported renderer gives an explicit failure, not a mislabeled normal photograph', async () => {
     let closed=false;
     const manager=new MinecraftViewCaptureManager({fetcher:(async()=>new Response(JSON.stringify({ok:true}))) as typeof fetch,

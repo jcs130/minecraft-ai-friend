@@ -16,6 +16,9 @@ export interface SubmapObservedEntityMarker {
 }
 
 export interface SubmapHudOptions {
+  sampledAtPosition?: [number, number, number];
+  worldKey?: string;
+  worldRevision?: number;
   biome?: string;
   medium?: string;
   health?: number | null;
@@ -47,6 +50,8 @@ export interface SubmapOptions {
 
 export interface SubmapMetadata {
   schema: 'mc-submap/v1';
+  worldKey?: string | null;
+  worldRevision?: number;
   capturedAt: string;
   dimension: string | null;
   width: number;
@@ -59,12 +64,13 @@ export interface SubmapMetadata {
   coverage: { meshed: number; total: number };
   player: { at: [number, number, number]; pixel: [number, number]; inFrame: boolean };
   facingCardinal: 'north' | 'east' | 'south' | 'west' | null;
-  cardinals: Array<{ id: 'north' | 'east' | 'south' | 'west' | 'up' | 'down'; label: string; viewport: { x: number; y: number; width: number; height: number } }>;
+  cardinals: Array<{ id: 'north' | 'east' | 'south' | 'west' | 'up' | 'down'; label: string; horizontalFov?: number; verticalFov?: number; viewport: { x: number; y: number; width: number; height: number } }>;
   source: 'client-loaded-world';
   layers: 'seen-top-surfaces-and-eye-views';
   eye: [number, number, number];
   fov?: number;
   effectiveHorizontalFov?: number;
+  hudRejected?: 'world' | 'position';
   seenTopCells?: number;
   seenUnderCoverCells?: number;
   seenFrontierCells?: number;
@@ -77,6 +83,8 @@ export interface MinecraftViewCaptureOptions {
   fov?: number;
   overview?: OverviewOptions;
   submap?: SubmapOptions;
+  /** Read moving-world overlays only after renderer readiness. Never serialized to the browser. */
+  sampleSubmap?: () => SubmapOptions;
   width?: number;
   height?: number;
   includeHud?: boolean;
@@ -295,8 +303,10 @@ export class MinecraftViewCaptureManager {
     if (mode === 'submap' && options.includeHud === true) {
       throw new RangeError('submap 不支持 include_hud；状态栏与坐标标注始终包含在图中');
     }
-    const width = viewportDimension(options.width, mode === 'submap' ? SUBMAP_DEFAULT_WIDTH : DEFAULT_WIDTH, 640, 1920);
-    const height = viewportDimension(options.height, mode === 'submap' ? SUBMAP_DEFAULT_HEIGHT : DEFAULT_HEIGHT, 360, 1080);
+    const width = mode === 'submap' ? viewportDimension(options.width ?? options.submap?.width, SUBMAP_DEFAULT_WIDTH, 640, 1280)
+      : viewportDimension(options.width, DEFAULT_WIDTH, 640, 1920);
+    const height = mode === 'submap' ? viewportDimension(options.height ?? options.submap?.height, SUBMAP_DEFAULT_HEIGHT, 360, 720)
+      : viewportDimension(options.height, DEFAULT_HEIGHT, 360, 1080);
     const timeoutMs = viewportDimension(options.timeoutMs, DEFAULT_TIMEOUT_MS, 1_000, 60_000);
     const generation = this.generation;
     const deadlineAtMs = Date.now() + timeoutMs;
@@ -384,7 +394,7 @@ export class MinecraftViewCaptureManager {
         const pageStarted = performance.now();
         session.leaseKey = randomUUID();
         session.page = await session.browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1,
-          ...(captureLane ? { extraHTTPHeaders: { 'x-mc-viewer-capture': '1', 'x-mc-viewer-capture-key': session.leaseKey } } : {}) });
+          ...(captureLane ? { extraHTTPHeaders: { ...(mode === 'submap' ? { 'x-mc-viewer-submap': '1' } : {}), 'x-mc-viewer-capture': '1', 'x-mc-viewer-capture-key': session.leaseKey } } : {}) });
         session.mode = mode; session.fov = fov; session.width = width; session.height = height;
         session.includeHud = options.includeHud === true;
         session.captureLane = captureLane;
@@ -437,7 +447,7 @@ export class MinecraftViewCaptureManager {
       let overview: OverviewMetadata | undefined;
       let submap: SubmapMetadata | undefined;
       if (mode === 'submap') {
-        const submapInput: SubmapOptions = { ...(options.submap ?? {}), width, height };
+        const submapInput: SubmapOptions = { ...options.submap, ...options.sampleSubmap?.(), width, height };
         const rendered = await page.evaluate((input: SubmapOptions) => {
           const capture = (globalThis as unknown as {
             __mcSubmapCapture?: (opts: SubmapOptions) => { png: string; metadata: SubmapMetadata };
@@ -450,6 +460,11 @@ export class MinecraftViewCaptureManager {
         assertNotAborted(signal);
         remaining(deadlineAtMs);
         if (rendered.metadata?.schema !== 'mc-submap/v1'
+          || rendered.metadata.source !== 'client-loaded-world'
+          || rendered.metadata.width !== width || rendered.metadata.height !== height
+          || !Number.isFinite(rendered.metadata.span) || rendered.metadata.span < 16 || rendered.metadata.span > 256
+          || !Array.isArray(rendered.metadata.cardinals) || rendered.metadata.cardinals.length !== 6
+          || !rendered.metadata.cardinals.every(c => [c.horizontalFov, c.verticalFov].every(f => f === undefined || (Number.isFinite(f) && f > 0 && f < 180)))
           || rendered.metadata.layers !== 'seen-top-surfaces-and-eye-views'
           || !['north', 'east', 'up', 'south', 'west', 'down'].every(id => rendered.metadata.cardinals?.some(c => c.id === id))
           || rendered.metadata.player?.at?.length !== 3 || !rendered.metadata.player.at.every(Number.isFinite))

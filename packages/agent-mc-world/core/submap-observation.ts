@@ -1,13 +1,20 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
-import { observedBlock, observedEntity } from './perception-sight.ts';
+import { RISKY_FOODS } from './nutrition.ts';
+import { isAnyBoatEntityName } from './boat-entities.ts';
+import { entityObservationScope, observedBlock, observedEntity } from './perception-sight.ts';
 import { bodyInWater, classifyEntity, headInWater, isRaining, WATER_BLOCKS } from './terrain.ts';
 import { zhName } from './names.ts';
 import type { SubmapObservedEntityMarker } from './visual-capture.ts';
 
+export function submapOxygen(bot: Bot): number | null {
+  const level = bot.oxygenLevel;
+  return Number.isFinite(level) && level >= 0 && level <= 20 ? Math.round(level) : null;
+}
+
 export function submapMedium(bot: Bot): string {
   const vehicle = (bot as Bot & { vehicle?: { name?: string } }).vehicle ?? (bot.entity as { vehicle?: { name?: string } } | undefined)?.vehicle;
-  if (vehicle?.name && /boat|raft/i.test(vehicle.name)) return '乘船';
+  if (isAnyBoatEntityName(vehicle?.name)) return '乘船';
   if (headInWater(bot)) return '水下';
   if (bodyInWater(bot)) return '水面';
   return '陆地';
@@ -25,40 +32,41 @@ export function cardinalClearanceText(bot: Bot, dx: number, dz: number, eyeY: nu
   const ox = Math.floor(pos.x);
   const oy = Math.floor(pos.y);
   const oz = Math.floor(pos.z);
-  const maxRange = 48;
-  let firstShore: number | null = null;
+  const maxRange = Math.min(48, Math.floor(entityObservationScope(bot).range));
   for (let d = 1; d <= maxRange; d++) {
     const bx = ox + dx * d;
     const bz = oz + dz * d;
     const eyeBlock = bot.blockAt(new Vec3(bx, eyeY, bz));
     if (!eyeBlock) return `通${d - 1}m(未载)`;
     if (!isSubmapPassable(eyeBlock.name)) {
+      if (!observedBlock(bot, { x: bx, y: eyeY, z: bz })) return '未核实';
       const label = zhName(eyeBlock.name).replace(/\s+/g, '').slice(0, 4);
       return `${label || '障'}${d}m`;
     }
-    if (inWater && firstShore === null) {
+    if (inWater) {
       const feet = bot.blockAt(new Vec3(bx, oy, bz));
       const below = bot.blockAt(new Vec3(bx, oy - 1, bz));
-      if (feet && below && observedBlock(bot, { x: bx, y: oy - 1, z: bz }) && !WATER_BLOCKS.has(feet.name) && !WATER_BLOCKS.has(below.name)
-        && isSubmapPassable(feet.name) && !isSubmapPassable(below.name)) {
-        firstShore = d;
+      if (feet && below && !WATER_BLOCKS.has(feet.name) && !below.name.includes('lava')
+        && isSubmapPassable(feet.name) && !isSubmapPassable(below.name)
+        && observedBlock(bot, { x: bx, y: oy - 1, z: bz }) && observedBlock(bot, { x: bx, y: oy, z: bz })) {
+        return `疑岸${d}m`;
       }
     }
   }
-  if (firstShore !== null) return `岸${firstShore}m`;
-  return inWater ? `水域${maxRange}m+` : `开阔${maxRange}m+`;
+  return `视线开阔${maxRange}m+`;
 }
 
 export function upClearanceText(bot: Bot, eyeY: number, inWater: boolean): string {
   const pos = bot.entity.position;
   const ox = Math.floor(pos.x);
   const oz = Math.floor(pos.z);
-  const maxRange = 48;
+  const maxRange = Math.min(48, Math.floor(entityObservationScope(bot).range));
   let firstSurface: number | null = null;
   for (let d = 1; d <= maxRange; d++) {
     const blk = bot.blockAt(new Vec3(ox, eyeY + d, oz));
     if (!blk) return `通${d - 1}m(未载)`;
     if (!isSubmapPassable(blk.name)) {
+      if (!observedBlock(bot, { x: ox, y: eyeY + d, z: oz })) return '未核实';
       const label = zhName(blk.name).replace(/\s+/g, '').slice(0, 4);
       return `${label || '顶'}${d}m`;
     }
@@ -67,18 +75,19 @@ export function upClearanceText(bot: Bot, eyeY: number, inWater: boolean): strin
     }
   }
   if (firstSurface !== null) return `出水${firstSurface}m`;
-  return inWater ? `深水${maxRange}m+` : '露天';
+  return inWater ? `深水${maxRange}m+` : `上方开阔${maxRange}m+`;
 }
 
 export function downClearanceText(bot: Bot, feetY: number): string {
   const pos = bot.entity.position;
   const ox = Math.floor(pos.x);
   const oz = Math.floor(pos.z);
-  const maxRange = 48;
+  const maxRange = Math.min(48, Math.floor(entityObservationScope(bot).range));
   let waterDepth = 0;
   for (let d = 1; d <= maxRange; d++) {
     const blk = bot.blockAt(new Vec3(ox, feetY - d, oz));
     if (!blk) return `通${d - 1}m(未载)`;
+    if (!observedBlock(bot, { x: ox, y: feetY - d, z: oz })) return '未核实';
     if (blk.name === 'lava' || blk.name === 'flowing_lava') return `岩浆${d}m`;
     if (WATER_BLOCKS.has(blk.name)) {
       waterDepth++;
@@ -113,10 +122,9 @@ export function submapTimeLightText(bot: Bot): string {
   const eyeBlk = pos ? bot.blockAt?.(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 1), Math.floor(pos.z))) : null;
   const light = typeof eyeBlk?.light === 'number' && Number.isFinite(eyeBlk.light) ? eyeBlk.light : null;
   const base = phase ? `${phase}·${weather}` : weather;
-  return light !== null && light <= 7 ? `${base}·光${light}` : base;
+  return light !== null && light <= 7 ? `${base}·方块光${light}` : base;
 }
 
-const FOOD_RE = /(?:bread|apple|cooked_|steak|porkchop|mutton|chicken|rabbit|salmon|cod|potato|carrot|melon_slice|sweet_berries|glow_berries|pumpkin_pie|cookie|cake|beetroot_soup|mushroom_stew|rabbit_stew|golden_apple|dried_kelp)/i;
 const TOOL_TIER_ORDER = ['netherite', 'diamond', 'iron', 'golden', 'stone', 'wooden'];
 
 function bestToolLabel(items: ReadonlyArray<{ name?: string }>, kind: 'pickaxe' | 'sword' | 'axe'): string | null {
@@ -141,7 +149,8 @@ export function submapGearSummary(bot: Bot): string {
     const n = String(item.name ?? '');
     const count = Number.isFinite(item.count) ? item.count : 1;
     if (/(?:_boat|_chest_boat|_raft|_chest_raft|^boat)$/i.test(n)) boats += count;
-    if (FOOD_RE.test(n) && !/poisonous_potato|rotten_flesh/i.test(n)) food += count;
+    // Some minecraft-data versions classify fish buckets as the fish inside.
+    if ((bot.registry?.foodsByName?.[n]?.foodPoints ?? 0) > 0 && !n.endsWith('_bucket') && !RISKY_FOODS.has(n)) food += count;
     if (n.endsWith('_bed')) beds += count;
     if (n === 'torch' || n === 'soul_torch') torches += count;
   }
@@ -170,27 +179,29 @@ const ENTITY_PRIORITY: Record<SubmapObservedEntityMarker['kind'], number> = {
 /** Strictly eye-visible entities (via canSeeEntity) within range, classified for BEV & sector badges. */
 export function submapObservedEntities(bot: Bot, maxRange = 32, maxItems = 12): SubmapObservedEntityMarker[] {
   const me = bot.entity?.position;
-  if (!me || !bot.entities) return [];
+  if (!me || !bot.entities || !Number.isFinite(maxItems) || maxItems < 1 || !Number.isFinite(maxRange)) return [];
+  maxItems = Math.min(12, Math.floor(maxItems));
+  maxRange = Math.min(32, maxRange);
   const selfVehicleId = (bot as Bot & { vehicle?: { id?: number } }).vehicle?.id;
-  const rows: Array<SubmapObservedEntityMarker & { priority: number; rawDist: number }> = [];
+  const rows: Array<SubmapObservedEntityMarker & { priority: number; rawDist: number; entity: Bot['entity'] }> = [];
 
   for (const entity of Object.values(bot.entities)) {
     if (!entity || entity === bot.entity || !entity.position) continue;
     if (selfVehicleId !== undefined && entity.id === selfVehicleId) continue;
     const rawDist = entity.position.distanceTo(me);
     if (!Number.isFinite(rawDist) || rawDist > maxRange) continue;
-    const rawName = String(entity.name ?? '').toLowerCase();
+    const rawName = String(entity.name || entity.type || '').toLowerCase();
     if (!rawName || rawName === 'item' || rawName === 'experience_orb' || rawName === 'arrow'
       || rawName === 'falling_block' || rawName === 'fishing_bobber') continue;
 
     let kind: SubmapObservedEntityMarker['kind'] | null = null;
     let label = '';
-    if (/(?:^|_)(?:boat|chest_boat|raft|chest_raft)$/.test(rawName)) {
+    if (isAnyBoatEntityName(rawName)) {
       kind = 'boat';
       label = '船';
     } else if (entity.type === 'player' || rawName === 'player') {
       kind = 'player';
-      label = String((entity as { username?: string }).username ?? '玩家').slice(0, 8);
+      label = String((entity as { username?: string }).username ?? '玩家').replace(/[\p{C}\s]/gu, '').slice(0, 8) || '玩家';
     } else {
       const cls = classifyEntity(entity.type ?? '', rawName);
       if (cls === 'hostile') {
@@ -205,8 +216,8 @@ export function submapObservedEntities(bot: Bot, maxRange = 32, maxItems = 12): 
       }
     }
     if (!kind) continue;
-    if (!observedEntity(bot, entity, false)) continue;
     rows.push({
+      entity,
       at: [entity.position.x, entity.position.y, entity.position.z],
       kind,
       label,
@@ -219,7 +230,9 @@ export function submapObservedEntities(bot: Bot, maxRange = 32, maxItems = 12): 
   rows.sort((a, b) => a.priority - b.priority || a.rawDist - b.rawDist);
   const kept: SubmapObservedEntityMarker[] = [];
   let animalCount = 0;
-  for (const r of rows) {
+  // Limit expensive line-of-sight rays even in crowded scenes. No unseen candidate reaches the HUD.
+  for (const r of rows.slice(0, 96)) {
+    if (!observedEntity(bot, r.entity, false)) continue;
     if (r.kind === 'animal') {
       if (animalCount >= 4) continue;
       animalCount++;
@@ -257,20 +270,16 @@ function horizontalSlopeSummary(bot: Bot, dx: number, dz: number, inWater: boole
     for (let y = oy + 5; y >= oy - 6; y--) {
       const blk = bot.blockAt(new Vec3(bx, y, bz));
       if (!blk) break;
-      if (WATER_BLOCKS.has(blk.name)) {
-        if (observedBlock(bot, { x: bx, y, z: bz })) {
-          waterHits++;
-          foundY = y;
-        }
-        break;
-      }
-      if (!isSubmapPassable(blk.name)) {
-        if (observedBlock(bot, { x: bx, y, z: bz })) {
-          if (blk.name.includes('ice')) iceHits++;
-          foundY = y + 1;
-        }
-        break;
-      }
+      const water = WATER_BLOCKS.has(blk.name);
+      if ((!water && isSubmapPassable(blk.name)) || !observedBlock(bot, { x: bx, y, z: bz })) continue;
+      if (water) { waterHits++; foundY = y; break; }
+      // A visible underside can be a cave ceiling, not a walkable surface.
+      const above = bot.blockAt(new Vec3(bx, y + 1, bz));
+      if (!above || !isSubmapPassable(above.name) || !observedBlock(bot, { x: bx, y: y + 1, z: bz })) continue;
+      if (blk.name.includes('lava')) return '见岩浆';
+      if (/(?:^|_)ice$/.test(blk.name)) iceHits++;
+      foundY = y + 1;
+      break;
     }
     if (foundY !== null) {
       const dy = foundY - oy;
@@ -282,10 +291,10 @@ function horizontalSlopeSummary(bot: Bot, dx: number, dz: number, inWater: boole
   if (iceHits >= 2) return '冰面';
   if (waterHits >= 2) return inWater ? '水域' : '前有水';
   if (samples === 0) return '';
-  if (maxDelta >= 3) return `上坡+${Math.round(maxDelta)}m`;
-  if (minDelta <= -3) return `下坡${Math.round(minDelta)}m`;
+  if (maxDelta >= 3) return `高差+${Math.round(maxDelta)}m`;
+  if (minDelta <= -3) return `高差${Math.round(minDelta)}m`;
   if (waterHits >= 1 && !inWater) return '临水';
-  return '平地';
+  return samples >= 2 && maxDelta - minDelta <= 1 ? '采样近齐' : '';
 }
 
 function sectorEntitiesTag(
@@ -324,15 +333,13 @@ export function submapSectorSummaries(
 
   const feetY = Math.floor(me.y);
   const underfoot = bot.blockAt(new Vec3(Math.floor(me.x), feetY - 1, Math.floor(me.z)));
-  const downNote = underfoot && !isSubmapPassable(underfoot.name)
-    ? `${zhName(underfoot.name).replace(/\s+/g, '').slice(0, 5)}·稳固`
-    : WATER_BLOCKS.has(underfoot?.name ?? '')
-      ? '水体悬浮'
-      : '脚下非实心';
+  const downNote = underfoot && observedBlock(bot, { x: me.x, y: feetY - 1, z: me.z })
+    ? `脚下${zhName(underfoot.name).replace(/\s+/g, '').slice(0, 5)}`
+    : '脚下未知';
 
   const upNote = submapTimeLightText(bot);
   const overhead = bot.blockAt(new Vec3(Math.floor(me.x), eyeY + 1, Math.floor(me.z)));
-  const upExtra = overhead && !isSubmapPassable(overhead.name)
+  const upExtra = overhead && !isSubmapPassable(overhead.name) && observedBlock(bot, { x: me.x, y: eyeY + 1, z: me.z })
     ? `头顶${zhName(overhead.name).replace(/\s+/g, '').slice(0, 4)}`
     : '';
 

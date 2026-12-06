@@ -3,17 +3,17 @@ import { Vec3 } from 'vec3';
 import { parseSceneReview, SCENE_REVIEW_MODES } from '../core/analysis-jobs.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { DEFAULT_SUBMAP_POLICY, renderSubmapReuseNotice, SubmapKeyframeManager } from '../core/submap-keyframe.ts';
-import { submapMedium } from '../core/submap-observation.ts';
+import { submapMedium, submapOxygen, submapObservedEntities, submapSectorSummaries } from '../core/submap-observation.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { MINECRAFT_TOOL_DECLS, MinecraftWorld } from '../core/world.ts';
-import type { MinecraftViewCapture } from '../core/visual-capture.ts';
+import type { MinecraftViewCapture, MinecraftViewCaptureOptions } from '../core/visual-capture.ts';
 import { createMinecraftSceneModel } from '../src/client/scene-model.ts';
 import { methodHarness } from './method-harness.ts';
 
 const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
 vi.mock('../core/visual-capture.ts', async original => ({
   ...await original<typeof import('../core/visual-capture.ts')>(),
-  captureMinecraftView: capture,
+  captureMinecraftView: (opts: MinecraftViewCaptureOptions) => capture({ ...opts, submap: opts.sampleSubmap?.() ?? opts.submap }),
 }));
 
 const samplePng = Buffer.from(
@@ -61,7 +61,7 @@ class SubmapTestWorld extends MinecraftWorld {
   attachViewer() {
     Object.assign(this.bridge!, {
       viewerUrl: 'http://127.0.0.1:7793',
-      viewerKind: 'modern',
+      viewerKind: 'modern', invSynced: true,
       connectionState: { ready: true, phase: 'connected' },
     });
     const bot = this.bridge!.bot!;
@@ -185,6 +185,7 @@ describe('mc_review_view submap integration', () => {
       expect(firstOpts.mode).toBe('submap');
       expect(firstOpts.submap?.fov).toBe(108);
       expect(firstOpts.submap?.eyeHeight).toBe(1.62);
+      expect(firstOpts.submap?.hud).toMatchObject({ worldKey: 'minecraft:overworld', worldRevision: 1, sampledAtPosition: [0.5, 63, 0.5] });
       expect(firstOpts.submap?.hud?.medium).toBe('水面');
       expect(firstOpts.submap?.hud?.timeLight).toBeTruthy();
       expect(firstOpts.submap?.hud?.clearances?.east).toContain('岸6m');
@@ -291,6 +292,44 @@ describe('mc_review_view submap integration', () => {
     expect(payload.input[1].content[0].text).toContain('不要提图片、窗口或界面标注词');
   });
 
+  it('does not infer a safe floor or oxygen from unknown readings', () => {
+    const h = methodHarness('1.21.11', () => new SubmapTestWorld());
+    try {
+      h.bot.entity.position = new Vec3(0.5, 64, 0.5);
+      h.bot.oxygenLevel = -1;
+      expect(submapOxygen(h.bot)).toBeNull();
+      h.bot.oxygenLevel = 0;
+      expect(submapOxygen(h.bot)).toBe(0);
+      h.set(0, 63, 0, 'lava');
+      expect(submapSectorSummaries(h.bot, 65, false, []).down).not.toContain('稳固');
+      h.bot.blockAt = () => null;
+      expect(submapSectorSummaries(h.bot, 65, false, []).down).toBe('脚下未知');
+    } finally { h.close(); }
+  });
+
+  it('resets the trail across an overworld-to-overworld transfer and drops a stale renderer frame', async () => {
+    const world = new SubmapTestWorld();
+    const h = methodHarness('1.21.11', () => world);
+    const detach = world.attachViewer();
+    try {
+      const tool = world.tools().find(t => t.name === 'mc_review_view')!;
+      const ask = () => tool.handler({ mode: 'submap', force_image: true }, { role: 'test', log: h.host.log });
+      h.bot.entity.position = new Vec3(0.5, 64, 0.5);
+      capture.mockImplementation(async () => mockSubmapCapture([h.bot.entity.position.x, 64, 0.5]));
+      await ask();
+      h.bot.entity.position.x += 4;
+      await ask();
+      expect(capture.mock.calls[1]![0].submap.hud.trail).toHaveLength(2);
+      h.bot._client.emit('respawn', { worldState: { name: 'minecraft:other' } });
+      const stale = mockSubmapCapture([4.5, 64, 0.5]);
+      Object.assign(stale.submap!, { worldKey: 'minecraft:overworld', worldRevision: 1 });
+      capture.mockResolvedValueOnce(stale);
+      expect((await ask()).failed).toBe(true);
+      expect(capture.mock.calls[2]![0].submap.hud.trail).toEqual([[4.5, 0.5]]);
+      expect((await ask()).failed).toBeUndefined();
+    } finally { detach(); h.close(); }
+  });
+
   it('builds structured submap overlays (entities, gear, trail, sectors) strictly from visible observations', async () => {
     const world = new SubmapTestWorld();
     const h = methodHarness('1.21.11', () => world);
@@ -319,7 +358,7 @@ describe('mc_review_view submap integration', () => {
       h.bot.inventory.items = () => [
         { name: 'oak_boat', count: 1 },
         { name: 'iron_pickaxe', count: 1 },
-        { name: 'bread', count: 12 },
+        { name: 'bread', count: 12 }, { name: 'rabbit_hide', count: 8 }, { name: 'cod_bucket', count: 1 },
       ] as never;
       h.bot.inventory.emptySlotCount = () => 18;
       capture.mockImplementation(async () => mockSubmapCapture([h.bot.entity.position.x, h.bot.entity.position.y, h.bot.entity.position.z]));
@@ -336,7 +375,8 @@ describe('mc_review_view submap integration', () => {
       expect(labels).toContain('boat:船:7,1');
       expect(labels.some((l) => l.startsWith('hostile:') && l.endsWith('-6,1'))).toBe(true);
       // Hidden zombie behind stone wall at (0.5, 64, -7.5) MUST NOT leak
-      expect(labels.some((l) => l.endsWith('1,-7') || l.endsWith('0,-8'))).toBe(false);
+      expect(labels).toHaveLength(2);
+      expect(submapObservedEntities(h.bot, 32, 0)).toEqual([]);
       expect(opts.submap?.hud?.sectors?.east).toContain('▲船');
       expect(opts.submap?.hud?.sectors?.west).toContain('◆');
     } finally {
