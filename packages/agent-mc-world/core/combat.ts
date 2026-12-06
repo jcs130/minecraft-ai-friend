@@ -24,7 +24,7 @@ import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive } from '
  * 入队不启动;任务队列**挂起**不是抢占,战后从断点续做(非幂等步不重跑)。
  */
 import type { Bot } from 'mineflayer';
-import { nativeBodyBlockedReason, nativePhysicsDriverStale } from './body-readiness.ts';
+import { nativeBodyBlockedReason, nativeBodyReadiness, nativePhysicsDriverStale } from './body-readiness.ts';
 import { captureDeathTarget, matchesDeathTarget, type DeathTargetIdentity } from './entity-death-identity.ts';
 import type { MobDeathReceipt } from '../src/contracts/mob-death.ts';
 import { ownKillCredit } from './mob-death.ts';
@@ -890,10 +890,6 @@ export class CombatSession {
     if (t.fight === 'off') return;
     const bot = this.opts.getBot();
     if (!this.alive(bot)) { this.provokedPlayers.clear(); return; }
-    if (this.stalledDrivers.has(bot)) {
-      if (nativePhysicsDriverStale(bot, 0)) return;
-      this.stalledDrivers.delete(bot);
-    }
     if (!t.arena && Date.now() < this.cooldownUntil) {
       // 即使处于卡住/繁忙冷却窗口，贴近的引爆苦力怕仍必须立刻避险
       if (!this.opts.taskEating?.()) {
@@ -936,6 +932,11 @@ export class CombatSession {
   private alive(bot: Bot | null | undefined): bot is Bot {
     if (!bot?.entity || !Number.isFinite(bot.health) || bot.health <= 0) return false;
     if (nativeBodyBlockedReason(bot)) return false;
+    // All acquisition paths need a real driver after expiry. A new mount alone is insufficient.
+    if (this.stalledDrivers.has(bot)) {
+      if (nativeBodyReadiness(bot)?.physicsAt == null || nativePhysicsDriverStale(bot, 0)) return false;
+      this.stalledDrivers.delete(bot);
+    }
     const phase = this.life(bot)?.phase;
     return phase === undefined || phase === 'alive';
   }

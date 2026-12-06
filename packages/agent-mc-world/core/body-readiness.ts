@@ -133,7 +133,7 @@ export function nativeBodyReadiness(bot: object): NativeBodyReadiness | null { r
 export function nativePhysicsDriverStale(bot: object, since: number): boolean {
   const state = nativeBodyReadiness(bot);
   return !!state && (state.phase === 'mounted' || state.phase === 'controlled-flight')
-    && Date.now() - Math.max(since, state.physicsAt ?? 0) > TICK_STALE_MS;
+    && Date.now() - Math.max(since, state.boundaryAt, state.physicsAt ?? 0) > TICK_STALE_MS;
 }
 
 /** @internal Flight-controller handoff; never creates position or physics evidence. */

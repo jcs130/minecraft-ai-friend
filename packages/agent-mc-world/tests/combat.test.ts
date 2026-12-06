@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { configureNpcThreatPolicy } from '../core/entity-threat.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { installDeathLifecycle } from '../core/death-lifecycle.ts';
-import { installNativeBodyReadiness } from '../core/body-readiness.ts';
+import { installNativeBodyReadiness, trackNativeFlightControl } from '../core/body-readiness.ts';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
@@ -178,12 +178,43 @@ it('releases a stranded mounted hold once, preserves ride readiness and waits fo
     expect(r.session.active).toBe(false);
     expect(r.combatReports.map(x => x.reason)).toEqual(['stuck']);
     expect(r.calls.resumed).toBe(1);
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(false);
+    expect(r.session.react({kind: 'retreat'})).toBe(false);
+    b.vehicle = { id: 13, position: b.entity.position.clone() }; b.emit('mount');
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(false);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(r.calls.suspended).toBe(1);
     expect(r.calls.resumed).toBe(1);
     b.vehicle = null; b.emit('dismount'); b.emit('physicsTick');
     await vi.advanceTimersByTimeAsync(300);
     expect(r.calls.suspended).toBe(2);
+  } finally { r.session.stop(); observer.dispose(); vi.useRealTimers(); }
+});
+
+it.each(['mount', 'flight'])('respects driver handoff to %s during an older session', async mode => {
+  vi.useFakeTimers();
+  const { bot } = combatRigBot([foe(7, 'zombie', 2.5)]), b = bot as any;
+  b._client = Object.assign(new EventEmitter(), { state: 'play' });
+  const observer = installNativeBodyReadiness(b), r = rig(bot);
+  try {
+    b._client.emit('position', {}); b.emit('physicsTick');
+    r.session.start();
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(true);
+    await vi.advanceTimersByTimeAsync(4000); b.emit('physicsTick');
+    if (mode === 'mount') {
+      b.vehicle = { id: 12, position: b.entity.position.clone() }; b.emit('mount');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(r.session.active).toBe(true);
+      await vi.advanceTimersByTimeAsync(3500);
+    } else {
+      expect(trackNativeFlightControl(b, () => true)).toBeTypeOf('function');
+      b.physicsEnabled = false;
+      for (let i = 0; i < 6; i++) { b.emit('move'); await vi.advanceTimersByTimeAsync(1000); }
+      expect(observer.read().phase).toBe('controlled-flight');
+    }
+    expect(r.calls.resumed).toBe(1);
+    expect(r.session.onHurtBy(7, 'zombie')).toBe(false);
+    expect(r.calls.suspended).toBe(1);
   } finally { r.session.stop(); observer.dispose(); vi.useRealTimers(); }
 });
 
