@@ -1,0 +1,185 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Vec3 } from 'vec3';
+import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+import { MinecraftWorld } from '../core/world.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { methodHarness } from './method-harness.ts';
+
+const dirs: string[] = [];
+const rigs: ReturnType<typeof methodHarness>[] = [];
+
+afterEach(() => {
+  for (const r of rigs.splice(0)) r.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'mc-obs-mem-gate-'));
+  dirs.push(dir);
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
+  const r = methodHarness('1.21.1', () => world);
+  rigs.push(r);
+  installWorldIdentity(r.bot);
+  r.bot._client.emit('login', { worldName: 'minecraft:overworld' });
+  return { r, world };
+}
+
+describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', () => {
+  it('reuses nearby overlapping voxel/summary reads with compact text while breaking reuse on new structures, water, entities, or detail:full', async () => {
+    const { r, world } = fixture();
+    const observe = world.tools().find(t => t.name === 'mc_observe')!;
+    const ctx = { role: 'test', log: r.host.log };
+
+    // 1) Initial voxel summary scan at (0, 64, 0)
+    const first = await observe.handler({ mode: 'voxels', bounds: [-10, -1, -10, 10, 4, 10], format: 'visible' }, ctx) as any;
+    expect(first.data).toMatchObject({ mode: 'voxels', changed: true });
+    // Compact readout trims redundant kind and verbose boilerplate interpretation
+    const firstText = JSON.parse(first.text);
+    expect(firstText.readout.kind).toBeUndefined();
+    expect(String(firstText.readout.interpretation).length).toBeLessThanOrEqual(6);
+
+    // 2) Move 2 blocks and query slightly smaller overlapping box on unchanged terrain -> reused!
+    r.bot.entity.position = new Vec3(2.5, 64, 1.5);
+    const reused = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    expect(reused.data).toMatchObject({
+      status: 'reused',
+      reused: true,
+      changed: false,
+      reused_from: { query_anchor: [0, 64, 0], mode: 'voxels' },
+    });
+    expect(reused.text.length).toBeLessThan(first.text.length * 0.65);
+    expect(JSON.parse(reused.text)).not.toHaveProperty('summary');
+    expect(JSON.parse(reused.text)).not.toHaveProperty('next_safe_read');
+    // Structured data still carries complete verified summary & readout
+    expect(reused.data.summary).toBeDefined();
+    expect(reused.data.readout.revision).toMatch(/^[a-f0-9]{64}$/);
+
+    // 3) Explicit detail:"full" AND dense requests after visible-only scans ALWAYS bypass reuse
+    const denseAfterVisible = await observe.handler({ mode: 'voxels', bounds: [-4, -1, -4, 4, 2, 4], format: 'dense' }, ctx) as any;
+    expect(denseAfterVisible.data.status).not.toBe('reused');
+    const full = await observe.handler({ mode: 'voxels', bounds: [-4, -1, -4, 4, 2, 4], detail: 'full' }, ctx) as any;
+    expect(full.data.status).not.toBe('reused');
+    expect(Array.isArray(full.data.cells)).toBe(true);
+
+    // 4) New non-ambient structural block (oak_planks) breaks reuse immediately!
+    r.set(4, 64, 2, 'oak_planks');
+    const withStructure = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    expect(withStructure.data.status).not.toBe('reused');
+    expect(withStructure.data.changed).toBe(true);
+
+    // 5) New nearby hostile entity breaks reuse immediately!
+    r.bot.entities[77] = {
+      id: 77, type: 'mob', name: 'zombie', isValid: true,
+      position: new Vec3(5.5, 64, 1.5), height: 1.95, width: 0.6,
+    } as any;
+    const withHostile = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    expect(withHostile.data.status).not.toBe('reused');
+    expect(withHostile.data.changed).toBe(true);
+    // Entity distances in text are rounded to 1 decimal
+    const hostileText = JSON.parse(withHostile.text);
+    const zEnt = hostileText.summary.entities.find((e: any) => e.name === 'zombie');
+    expect(zEnt).toBeDefined();
+    expect(String(zEnt.distance)).toMatch(/^\d+(?:\.\d)?$/);
+  });
+
+  it('reuses rapid summary polling during an active movement task across mid-jump air flicker, but breaks on water footing', async () => {
+    const { r, world } = fixture();
+    const observe = world.tools().find(t => t.name === 'mc_observe')!;
+    const ctx = { role: 'test', log: r.host.log };
+
+    // Start a real running movement task in the executor
+    r.exec.submitDetailed([{ skill: 'control', keys: ['forward'], durationMs: 3000, mode: 'ground' }], 'append');
+    expect(r.exec.status().running).not.toBeNull();
+
+    const a = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    expect(a.data.changed).toBe(true);
+
+    // Move 6 blocks forward across flat terrain while jumping (y=64.5 mid-jump air footing) -> reused!
+    r.bot.entity.position = new Vec3(6.5, 64.5, 0.5);
+    const midJump = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    expect(midJump.data).toMatchObject({ status: 'reused', reused: true, changed: false });
+    expect(midJump.text).toContain('终态');
+
+    // Step into water (fluid footing change) -> MUST break reuse immediately!
+    r.set(8, 63, 0, 'water');
+    r.set(8, 64, 0, 'water');
+    r.bot.entity.position = new Vec3(8.5, 64, 0.5);
+    const inWater = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    expect(inWater.data.status).not.toBe('reused');
+    expect(inWater.data.changed).toBe(true);
+  });
+
+  it('does not reopen mc_memory on mc_chat, dryRun, scout, or unchanged blocked tasks, and reopens full 3-write budget on real work terminal or new evidence', async () => {
+    const { r, world } = fixture();
+    const mem = world.tools().find(t => t.name === 'mc_memory')!;
+    const chat = world.tools().find(t => t.name === 'mc_chat')!;
+    const doTool = world.tools().find(t => t.name === 'mc_do')!;
+    const ctx = { role: 'main', log: r.host.log };
+    (world as any).bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+    r.bot.chat = () => {};
+
+    const writeNote = (n: number) => mem.handler({
+      action: 'remember', kind: 'note', summary: `note-${n}`, content: `body-${n}`,
+      source: { kind: 'agent_note', speaker: 'tester', reference: `ref:${n}` },
+    }, ctx) as Promise<{ text: string; failed?: boolean }>;
+
+    // Exhaust initial 3-write budget
+    for (let i = 1; i <= 3; i++) expect((await writeNote(i)).failed).not.toBe(true);
+    expect((await writeNote(4)).failed).toBe(true);
+
+    // 1) Sending mc_chat must NOT reopen memory write budget
+    const chatted = await chat.handler({ text: '测试发言', proactive: true }, ctx) as any;
+    expect(chatted.failed).not.toBe(true);
+    expect((await writeNote(5)).failed).toBe(true);
+
+    // 2) dryRun mc_do completion must NOT reopen memory write budget
+    const dry = await doTool.handler({ steps: [{ skill: 'goto', at: [12, 64, 0], dryRun: true }] }, ctx) as any;
+    expect(dry.failed).not.toBe(true);
+    expect((await writeNote(6)).failed).toBe(true);
+
+    // 3) Unchanged blocked task report must NOT reopen memory write budget
+    (world as any).onTaskReport({
+      kind: 'blocked',
+      taskId: 8001,
+      text: '目标占着',
+      steps: [{
+        step: 1, skill: 'goto', outcome: 'fail', why: 'occupied',
+        observedEffect: {
+          schema: 'agent-mc-observed-effect/v1', skill: 'goto', dimension: 'overworld', status: 'unchanged',
+          before: { at: '2026-12-07T00:00:00Z', position: [0, 64, 0] },
+          after: { at: '2026-12-07T00:00:01Z', position: [0, 64, 0] },
+          changed: { position: false },
+        },
+      }],
+      progress: { protocol: 'agent-mc-task-effect-progress/v1', observation: 'unchanged', workObservation: 'unknown', workSteps: 0, workNoopSteps: 0, measuredSteps: 1, unknownSteps: 0, noopSteps: 0, goalVerified: false },
+    });
+    expect((await writeNote(7)).failed).toBe(true);
+
+    // 4) Micro-movement (< 8 blocks from last write) must NOT reopen memory write budget
+    r.bot.entity.position = new Vec3(3.5, 64, 0.5);
+    (world as any).onTaskReport({
+      kind: 'done',
+      taskId: 8002,
+      text: '短步完成',
+      steps: [{ step: 1, skill: 'goto', outcome: 'ok', why: null, observedEffect: { schema: 'agent-mc-observed-effect/v1', status: 'changed', changed: { position: true } } }],
+      progress: { protocol: 'agent-mc-task-effect-progress/v1', observation: 'changed', workObservation: 'unknown', workSteps: 0, workNoopSteps: 0, measuredSteps: 1, unknownSteps: 0, noopSteps: 0, goalVerified: false },
+    });
+    expect((await writeNote(8)).failed).toBe(true);
+
+    // 5) Real work terminal (e.g. craft/build/collect done) reopens full 3-write budget!
+    (world as any).onTaskReport({
+      kind: 'done',
+      taskId: 8003,
+      text: '合成完成',
+      steps: [{ step: 1, skill: 'craft', outcome: 'ok', why: null, observedEffect: { schema: 'agent-mc-observed-effect/v1', status: 'changed', changed: { inventory: true } } }],
+      progress: { protocol: 'agent-mc-task-effect-progress/v1', observation: 'changed', workObservation: 'changed', workSteps: 1, workNoopSteps: 0, measuredSteps: 1, unknownSteps: 0, noopSteps: 0, goalVerified: false },
+    });
+    expect((await writeNote(9)).failed).not.toBe(true);
+    expect((await writeNote(10)).failed).not.toBe(true);
+    expect((await writeNote(11)).failed).not.toBe(true);
+    expect((await writeNote(12)).failed).toBe(true);
+  });
+});
