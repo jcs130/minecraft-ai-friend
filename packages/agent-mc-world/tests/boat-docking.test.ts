@@ -51,12 +51,17 @@ it('recovers a proven plain boat at the marked bank once, without walking or cha
   expect(b.attack).toHaveBeenCalledTimes(1);
 });
 
-it.each(['fresh-bank', 'open-water', 'open-water-keep', 'explicit-dive', 'keep', 'unknown-source'] as const)(
+it.each(['fresh-bank', 'fractional-bank', 'open-water', 'open-water-keep', 'explicit-dive', 'keep', 'unknown-source'] as const)(
   'qualifies the actual shoreline directly before dismount (%s)', async mode => {
     vi.useFakeTimers();
     const { b, h, hull } = setup();
     if (mode.startsWith('open-water') || mode === 'explicit-dive') {
       for (const [x, z] of [[0, 0], [1, 0], [2, 0], [1, -1], [1, 1]]) h.set(x, 63, z, 'water');
+    }
+    if (mode === 'fractional-bank') {
+      hull.position.set(11.905, 63.75, .62);
+      b.entity.position.set(13.5, 64, .5);
+      for (const [x, z] of [[11, 0], [10, 0], [12, 0], [11, 1], [11, -1]]) h.set(x, 63, z, 'water');
     }
     if (mode !== 'unknown-source') recordPlacedBoat(b, hull);
     b.vehicle = hull;
@@ -73,8 +78,9 @@ it.each(['fresh-bank', 'open-water', 'open-water-keep', 'explicit-dive', 'keep',
     }
     await vi.advanceTimersByTimeAsync(2000);
     const receipt = await result;
-    expect(b.attack).toHaveBeenCalledTimes(mode === 'fresh-bank' ? 1 : 0);
-    if (mode === 'fresh-bank') expect(receipt).toContain('已核实对应船物品入包');
+    const atBank = mode === 'fresh-bank' || mode === 'fractional-bank';
+    expect(b.attack).toHaveBeenCalledTimes(atBank ? 1 : 0);
+    if (atBank) expect(receipt).toContain('已核实对应船物品入包');
     if (mode === 'explicit-dive') expect(receipt).toContain('保留原船');
     if (mode === 'unknown-source') expect(receipt).toContain('来源未核实');
   },

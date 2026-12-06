@@ -2784,7 +2784,9 @@ function lowBoatBank(bot: Bot, feet: Cell, y: number): boolean {
 function adjacentBoatBank(bot: Bot, pos: Vec3): Cell | undefined {
   const candidates: Cell[] = [];
   const distance = (p: Cell) => Math.hypot(p.x+.5-pos.x,p.z+.5-pos.z);
-  for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+  // The hull may be near the far edge of its cell. Include the next
+  // cardinal cell, still subject to the same real-distance limit.
+  for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1],[2,0],[-2,0],[0,2],[0,-2]] as const) {
     const feet = {x:Math.floor(pos.x)+dx,y:Math.ceil(pos.y),z:Math.floor(pos.z)+dz};
     if (distance(feet)<=1.65 && lowBoatBank(bot, feet, pos.y)) candidates.push(feet);
   }
