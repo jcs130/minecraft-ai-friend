@@ -95,6 +95,13 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
     boolean nativeGuard(UUID id){return bodyPort!=null&&bodyPort.guarding(id);}
     long nativeControlEpoch(UUID id){return bodyPort==null?0:bodyPort.epoch(id);}
     boolean nativeTravelAllowed(UUID id){return bodyPort==null||bodyPort.travelAllowed(id);}
+    boolean guideRecallPending(UUID id){return loadingRecalls.containsKey(id);}
+    boolean guideCanFollowTravel(EntityMaid maid) {
+        return bodyPort != null && !bodyPort.busy(maid.getUUID()) && ownerTravel.canRecoverFollowing(maid);
+    }
+    boolean recoverGuideTravel(EntityMaid maid, Player actor) {
+        return ownerTravel.rejoinFollowing(maid, actor);
+    }
     boolean personalTravel(UUID id){return !nativeExclusive(id) && !nativeControlled(id) && (brains==null || !id.equals(brains.boundMaid()));}
     void nativeTakeover(Player actor,UUID id){if(bodyPort!=null)bodyPort.ownerTakeover(actor.getUniqueId(),id);}
     void nativeReady(UUID owner,UUID id){owned(owner,id);var maid=ownedLoaded(owner,id);agentSupport.validateIdle(maid);
@@ -397,10 +404,12 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
             UUID id=guides.requireId(actor);
             if(bodyPort.busy(id))throw new CompatibilityException("guide_busy","伙伴正在完成当前动作，请稍候。");
             String request=fresh();
-            var result=recall(actor,id,request);
-            String status=result.get("status").getAsString();
-            actor.sendMessage(status.equals("applied")?"§a原伙伴已到达。":"§e召回结果 "+status+"，原请求 "+request);
-            return guides.status(actor,true).toString();
+            humanConversation(actor,request);
+            var result=recall(actor,id,request,true);
+            humanReply(actor,"recall",request,result,null);
+            var status=guides.status(actor,true);
+            status.add("recall",result);
+            return status.toString();
         }
         var maid=guides.requireBody(actor);
         switch(action){
@@ -895,7 +904,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
             if (value != null && !value.isBlank()) {
                 throw new CompatibilityException("bad_arguments", "/qdmaid recall <女仆ID> [请求ID]");
             }
-            return recall(actor, id, operation);
+            return recall(actor, id, operation, false);
         }
         EntityMaid maid;
         boolean visitor=action.equals("chat")&&!actor.getUniqueId().toString().equals(records().has(id.toString())?records().getAsJsonObject(id.toString()).get("ownerId").getAsString():"");
@@ -988,7 +997,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
         return receipts.finish(id,operation,action.equals("talk")?"queued":"applied",observation);
     }
 
-    private JsonObject recall(Player actor, UUID id, String operation) throws Exception {
+    private JsonObject recall(Player actor, UUID id, String operation, boolean playerGuide) throws Exception {
         UUID owner = actor.getUniqueId();
         owned(owner, id);
         if (loadingRecalls.containsKey(id)) {
@@ -1003,19 +1012,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
         }
         List<Chunk> tickets = new ArrayList<>();
         try {
-            Location indexed = NativeMaidLocation.indexed(owner, id);
-            var ticket = NativeMaidLocation.loadExisting(indexed, this);
-            if (ticket != null) tickets.add(ticket);
-            var last = lastResidenceLocation(owner, id);
-            if (last != null && Bukkit.getEntity(id) == null) {
-                var world = Bukkit.getWorld(NamespacedKey.fromString(last.get("dimension").getAsString()));
-                var p = last.getAsJsonArray("position");
-                if (world != null) {
-                    var old = new Location(world, p.get(0).getAsDouble(), p.get(1).getAsDouble(), p.get(2).getAsDouble());
-                    var fallback = NativeMaidLocation.loadExisting(old, this);
-                    if (fallback != null) tickets.add(fallback);
-                }
-            }
+            holdRecallSource(owner, id, tickets);
             if (Bukkit.getEntity(id) != null) {
                 try {
                     var body = ownedLoaded(actor, id);
@@ -1036,9 +1033,10 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
             loadingRecalls.put(id, operation);
             // Owner may change dimension while the maid chunk loads; completion re-reads the
             // live world instead of pinning the one captured at request time.
+            long epoch = nativeControlEpoch(id);
             NativeMaidLocation.whenTracked(this, List.of(id),
                 () -> Bukkit.getPlayer(owner) == actor,
-                () -> completeLoadedRecall(actor, id, operation, tickets));
+                () -> completeLoadedRecall(actor, id, operation, tickets, playerGuide, epoch));
             return receipts.read(id, operation);
         } catch (Exception error) {
             loadingRecalls.remove(id, operation);
@@ -1047,7 +1045,21 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
         }
     }
 
-    private void releaseRecallTickets(List<Chunk> tickets) {
+    void holdRecallSource(UUID owner, UUID id, List<Chunk> tickets) {
+        Location indexed = NativeMaidLocation.indexed(owner, id);
+        var ticket = NativeMaidLocation.loadExisting(indexed, this);
+        if (ticket != null) tickets.add(ticket);
+        var last = lastResidenceLocation(owner, id);
+        if (last == null || Bukkit.getEntity(id) != null) return;
+        var world = Bukkit.getWorld(NamespacedKey.fromString(last.get("dimension").getAsString()));
+        var p = last.getAsJsonArray("position");
+        if (world == null) return;
+        var fallback = NativeMaidLocation.loadExisting(
+            new Location(world, p.get(0).getAsDouble(), p.get(1).getAsDouble(), p.get(2).getAsDouble()), this);
+        if (fallback != null) tickets.add(fallback);
+    }
+
+    void releaseRecallTickets(List<Chunk> tickets) {
         for (var ticket : tickets) NativeMaidLocation.release(ticket, this);
         tickets.clear();
     }
@@ -1067,14 +1079,18 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
         return receipts.finish(id, request, status, result);
     }
 
-    private void completeLoadedRecall(Player actor, UUID id, String operation, List<Chunk> tickets) {
+    private void completeLoadedRecall(Player actor, UUID id, String operation, List<Chunk> tickets,
+                                      boolean playerGuide, long epoch) {
         boolean attempted = false;
         try {
             try {
                 // Only require the owner to still be the same connected player; the landing
                 // below is derived from the owner's CURRENT world, so a dimension change during
                 // the chunk load no longer rejects the recall.
-                if (Bukkit.getPlayer(actor.getUniqueId()) != actor || nativeExclusive(id)) {
+                UUID owner = actor.getUniqueId();
+                boolean sameGuide = playerGuide && owner.equals(guideOwner(id)) && !explicitUnifiedBody(id)
+                    && nativeControlEpoch(id) == epoch && !bodyPort.busy(id);
+                if (Bukkit.getPlayer(owner) != actor || nativeExclusive(id) && !sameGuide) {
                     throw new CompatibilityException("actor_unavailable", "召回期间连接或控制权已变，请查原请求。");
                 }
                 var body = ownedLoaded(actor, id);
@@ -1195,7 +1211,14 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
                 String verb=args.length>1?args[1].toLowerCase(Locale.ROOT):"status";
                 if(verb.equals("status")&&args.length<=2)
                     actor.sendMessage("QD_GUIDE "+playerGuideStatus(actor));
-                else if(Set.of("claim","recall","voice","bag").contains(verb)&&args.length==2)
+                else if (verb.equals("recall") && args.length == 2) {
+                    try { playerGuideAction(actor, verb, ""); }
+                    catch (CompatibilityException error) {
+                        actor.sendMessage(Component.text("[伙伴] "+error.getMessage(), NamedTextColor.YELLOW));
+                    }
+                } else if (verb.equals("recall") && args.length == 3 && args[2].equals("--json"))
+                    actor.sendMessage("QD_GUIDE "+playerGuideAction(actor,verb,""));
+                else if(Set.of("claim","voice","bag").contains(verb)&&args.length==2)
                     actor.sendMessage("QD_GUIDE "+playerGuideAction(actor,verb,""));
                 else if(verb.equals("rename")&&args.length>2)
                     actor.sendMessage("QD_GUIDE "+playerGuideAction(actor,verb,String.join(" ",Arrays.copyOfRange(args,2,args.length))));
@@ -1277,6 +1300,17 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
     public void openCommonMenu(Player actor,EntityMaid maid){menus.open(actor,maid);}
     public void openCosmetics(Player actor,EntityMaid maid,boolean voices,int page){cosmeticsMenu.open(actor,maid,voices,page);}
     private void humanReply(Player actor,String action,String operation,JsonObject data,String error){
+        if (action.equals("recall")) {
+            String status = data == null || !data.has("status") ? "" : data.get("status").getAsString();
+            String line = switch (status) {
+                case "applied" -> "原伙伴已到达。";
+                case "pending" -> "正在加载原伙伴，请稍候。";
+                case "unknown" -> "召回结果待确认，请先查看伙伴位置。";
+                default -> "暂未召回原伙伴。请在附近找有净空的平地后再试。";
+            };
+            actor.sendMessage(Component.text("[伙伴] "+line, status.equals("applied") ? NamedTextColor.AQUA : NamedTextColor.YELLOW));
+            return;
+        }
         if(MaidReplyPresentation.alreadyShown(action,data,error))return;
         if(error!=null){
             String message=switch(error){

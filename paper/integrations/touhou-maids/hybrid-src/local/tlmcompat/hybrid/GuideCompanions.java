@@ -7,14 +7,21 @@ import com.google.gson.JsonParser;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import local.qdj.maids.brain.MaidAgentsMod;
 import local.qdj.maids.brain.ResidentBodyAccess;
 import local.tlmcompat.core.CompatibilityException;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.entity.Player;
@@ -28,6 +35,10 @@ final class GuideCompanions implements Listener {
     private static final String MARKER = "qiandengji_player_guide";
     private static final String PARKED = "qiandengji_companion_offline";
     private static final String DEFAULT_SUFFIX = "的伙伴";
+    // Large same-world moves may come from a vehicle without a player teleport event.
+    private static final int TRAVEL_DISTANCE = 64;
+    private static final long RECALL_HINT_MILLIS = 120_000;
+    private record OwnerPresence(Player player, Location location) {}
     private record Guide(UUID owner, UUID body, String name, boolean confirmed, long revision, boolean retained) {
         Guide confirm() { return new Guide(owner, body, name, true, revision, retained); }
         JsonObject json() {
@@ -46,6 +57,9 @@ final class GuideCompanions implements Listener {
     private final Path file;
     private final Map<UUID,Guide> owners = new LinkedHashMap<>();
     private final Map<UUID,Guide> bodies = new LinkedHashMap<>();
+    private final Map<UUID,OwnerPresence> presences = new LinkedHashMap<>();
+    private final Map<UUID,Player> returning = new LinkedHashMap<>();
+    private final Map<UUID,Long> recallHintTimes = new LinkedHashMap<>();
     private boolean available;
 
     GuideCompanions(HybridMaidPlugin plugin) {
@@ -134,10 +148,77 @@ final class GuideCompanions implements Listener {
         if (!ready()) return;
         for (var actor:Bukkit.getOnlinePlayers()) {
             var guide=owners.get(actor.getUniqueId());
-            if (guide!=null&&guide.confirmed&&canonical(guide)&&!plugin.explicitUnifiedBody(guide.body))
+            if (guide!=null&&guide.confirmed&&canonical(guide)&&!plugin.explicitUnifiedBody(guide.body)) {
                 MaidAgentsMod.registerPlayerGuide(guide.body,guide.owner,guide.name);
+                if (!allowed(actor)) continue;
+                var location = actor.getLocation();
+                var previous = presences.put(guide.owner, new OwnerPresence(actor, location));
+                if (previous == null || previous.player != actor || separated(previous.location, location)) catchUp(actor, guide);
+            }
         }
     }
+
+    private static boolean separated(Location from, Location to) {
+        return !from.getWorld().equals(to.getWorld()) || from.distanceSquared(to) >= TRAVEL_DISTANCE * TRAVEL_DISTANCE;
+    }
+
+    private boolean current(Player actor, Guide guide) {
+        var binding = owners.get(guide.owner);
+        return Bukkit.getPlayer(guide.owner) == actor && allowed(actor) && binding != null && binding.confirmed
+            && binding.body.equals(guide.body) && canonical(binding) && !plugin.explicitUnifiedBody(guide.body);
+    }
+
+    private void catchUp(Player actor, Guide guide) {
+        if (!current(actor, guide) || returning.containsKey(guide.owner) || plugin.guideRecallPending(guide.body)) return;
+        var maid = loaded(guide);
+        if (maid != null) {
+            finishTravel(actor, guide, maid);
+            return;
+        }
+        var tickets = new ArrayList<Chunk>();
+        try {
+            plugin.holdRecallSource(guide.owner, guide.body, tickets);
+            if (tickets.isEmpty() && Bukkit.getEntity(guide.body) == null) {
+                suggestRecall(actor);
+                return;
+            }
+            returning.put(guide.owner, actor);
+            NativeMaidLocation.whenTracked(plugin, List.of(guide.body), () -> current(actor, guide), () -> {
+                try {
+                    if (current(actor, guide)) finishTravel(actor, guide, loaded(guide));
+                } finally {
+                    returning.remove(guide.owner, actor);
+                    plugin.releaseRecallTickets(tickets);
+                }
+            });
+        } catch (RuntimeException error) {
+            returning.remove(guide.owner, actor);
+            plugin.releaseRecallTickets(tickets);
+            plugin.getLogger().warning("Cannot load original guide for travel: " + error.getClass().getSimpleName());
+            if (current(actor, guide)) suggestRecall(actor);
+        }
+    }
+
+    private void finishTravel(Player actor, Guide guide, EntityMaid maid) {
+        if (plugin.guideRecallPending(guide.body)) return;
+        if (maid == null) {
+            suggestRecall(actor);
+            return;
+        }
+        resume(maid);
+        if (separated(maid.getBukkitEntity().getLocation(), actor.getLocation())
+                && plugin.guideCanFollowTravel(maid) && !plugin.recoverGuideTravel(maid, actor)) suggestRecall(actor);
+    }
+
+    private void suggestRecall(Player actor) {
+        var owner = actor.getUniqueId();
+        var now = System.currentTimeMillis();
+        if (now - recallHintTimes.getOrDefault(owner, 0L) < RECALL_HINT_MILLIS) return;
+        recallHintTimes.put(owner, now);
+        actor.sendMessage(Component.text("[伙伴] 尚未确认原伙伴到达。请站到平地后 ", NamedTextColor.YELLOW)
+            .append(Component.text("[召回伙伴]", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdmaid guide recall"))));
+    }
+
     void seen(EntityMaid maid) throws Exception {
         var guide=bodies.get(maid.getUUID());
         if (!ready()||guide==null||loaded(guide)!=maid) return;
@@ -302,6 +383,9 @@ final class GuideCompanions implements Listener {
     }
 
     @EventHandler public void quit(PlayerQuitEvent event){
+        presences.remove(event.getPlayer().getUniqueId());
+        recallHintTimes.remove(event.getPlayer().getUniqueId());
+        returning.remove(event.getPlayer().getUniqueId(), event.getPlayer());
         var guide=owners.get(event.getPlayer().getUniqueId());
         var maid=guide==null?null:loaded(guide);
         if(guide!=null&&canonical(guide)&&!plugin.explicitUnifiedBody(guide.body))plugin.nativeTakeover(event.getPlayer(),guide.body);
