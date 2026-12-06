@@ -674,6 +674,59 @@ def test_guide_current_answers_use_height_hazards_and_local_supply():
     assert '圣愈术' in signal_line({**state, 'ownerState': {'canCastSelfHeal': True}}, 'urgent:low_health')
 
 
+def test_guide_uses_local_supply_and_real_guide_bearing_without_offering_items():
+    from agent_mc_harness.guide_feedback import ground_model_reply, question_line
+
+    state = {
+        'hasStarterKit': True,
+        'ownerState': {'hasFoodInBag': True},
+        'scene': {'areaName': '村庄练习塔', 'supplyHint': '到试炼塔入口的共享补给箱',
+                  'dengyaDirection': '西偏北方向约 10 格', 'dengyaLoaded': False},
+        'campaignDirection': '东北方向约 400 格',
+    }
+    for question in ('伙伴，哪里能补给？', '到哪里可以补给？', '附近有补给吗？', '补给点在哪儿？'):
+        assert question_line(state, question) == '要补给的话，到试炼塔入口的共享补给箱。'
+    assert question_line(state, '能给我点面包吗？') == '我暂时不能分发物资。要补给的话，到试炼塔入口的共享补给箱。'
+    assert question_line(state, '怎么找灯芽？') == '灯芽的登记位置在西偏北约10格。'
+    assert ground_model_reply(state, '去找阿晴，我这有面包也能分你。') == '我暂时不能分发物资。要补给的话，到试炼塔入口的共享补给箱。'
+    assert ground_model_reply(state, '我给你指路，先跟着光粒走。') == '我给你指路，先跟着光粒走。'
+
+
+def test_guide_recent_speech_budget_and_current_encounter_wording():
+    from agent_mc_harness.guide_feedback import signal_line
+    from agent_mc_harness.npc import guide_speech_gap
+
+    assert guide_speech_gap(('urgent:low_health', 'urgent', '残血')) < 5
+    assert guide_speech_gap(('urgent:trial_defeat:abc', 'urgent', '战败复活')) < 5
+    assert guide_speech_gap(('urgent:night_no_armor', 'urgent', '入夜')) < 12
+    assert signal_line({'ownerState': {'armorPieces': 0}}, 'guide:in_dungeon:formal') == '这场还没穿护甲，先拉开距离，打不过就后撤。'
+    assert '护甲' in signal_line({}, 'urgent:trial_defeat:abc')
+    village = signal_line({'scene': {'areaName': '千灯新村'}}, 'urgent:night_no_armor')
+    tower = signal_line({'scene': {'areaName': '村庄练习塔'}}, 'urgent:night_no_armor')
+    assert village != tower
+    assert '天色暗下来' in signal_line({'ownerState': {'period': '黄昏'}}, 'urgent:night_no_armor')
+
+
+def test_guide_rearms_for_new_trial_and_only_uses_confirmed_post_respawn_defeat():
+    from agent_mc_harness.npc import extract_guide_signal, guide_signal_actionable
+
+    def signal(owner_state, key="guide:in_dungeon", priority="guide"):
+        return extract_guide_signal({"ownerOnboarding": {"ownerState": owner_state,
+                                     "guideSignal": {"key": key, "priority": priority, "summary": "试炼提示"}}})
+
+    first = signal({"inTrialTower": True, "trialRunId": "practice"})
+    second = signal({"inTrialTower": True, "trialRunId": "normal", "recentTrialDefeat": "old", "dead": False})
+    assert first[0] != second[0] == "guide:in_dungeon:normal"
+    assert not guide_signal_actionable(first, state=(10, 1), last_delivered_at=10, wall_now=20)
+    assert guide_signal_actionable(second, state=None, last_delivered_at=10, wall_now=20)
+    after = {"dead": False, "inTrialTower": False, "recentTrialDefeat": "normal"}
+    assert signal({**after, "dead": True})[0] == "guide:in_dungeon"
+    assert signal(after, "urgent:low_health", "urgent")[0] == "urgent:low_health"
+    recovered = signal(after)
+    assert recovered == ("urgent:trial_defeat:normal", "urgent", "主角刚从试炼失败后复活，提醒先整备再挑战")
+    assert not guide_signal_actionable(recovered, state=(10, 0), last_delivered_at=10, wall_now=80)
+
+
 def test_guide_host_answers_original_owner_from_latest_snapshot_without_model(tmp_path):
     from agent_mc_harness.models import BodyEvent, utcnow
     from agent_mc_harness.npc import DIALOGUE_GOAL

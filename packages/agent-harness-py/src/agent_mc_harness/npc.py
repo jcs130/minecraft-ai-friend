@@ -29,7 +29,7 @@ from .conversation import (
     repeats_companion_speech,
     whale_speech,
 )
-from .guide_feedback import question_line, signal_line
+from .guide_feedback import ground_model_reply, question_line, signal_line
 from .journal import ActionJournal, work_key
 from .life_loop import WAITING_FOR_RESPAWN, LifeLoop, native_respawn_state, next_delay, observe as observe_life, validate_proposal
 from .maid_companions import WALK_TIMEOUT, MaidCompanions, nearby_maid_listener, parse_choice, walk_available
@@ -53,7 +53,7 @@ GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS = 8
 GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS = 5
 GUIDE_FAIRY_REPLY_TTL_MS = 15_000
 GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS = 45
-GUIDE_FAIRY_URGENT_BURST_COOLDOWN = 12
+GUIDE_FAIRY_URGENT_BURST_COOLDOWN = 8
 GUIDE_FAIRY_MAX_STALE_SECONDS = 20
 GUIDE_FAIRY_PARTNER_RANGE = 24
 GUIDE_TECH_PATTERN = re.compile(r"(/mycli\b|/minepacks\b|MC_[A-Z_]+|ownerOnboarding|guideSignal|ownerState|campaignStage|campaignDirection|\{[^}]*\})")
@@ -209,6 +209,14 @@ def extract_guide_signal(native: dict[str, Any]) -> tuple[str, str, str] | None:
     if not isinstance(onboarding, dict):
         return None
     signal = onboarding.get("guideSignal")
+    state = onboarding.get("ownerState")
+    state = state if isinstance(state, dict) else {}
+    defeat = state.get("recentTrialDefeat")
+    current_key = signal.get("key") if isinstance(signal, dict) else None
+    if (isinstance(defeat, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", defeat)
+            and state.get("dead") is False and state.get("inTrialTower") is False
+            and current_key not in ("urgent:low_health", "urgent:downed")):
+        return f"urgent:trial_defeat:{defeat}", "urgent", "主角刚从试炼失败后复活，提醒先整备再挑战"
     if not isinstance(signal, dict):
         return None
     key, priority, summary = signal.get("key"), signal.get("priority"), signal.get("summary")
@@ -216,6 +224,10 @@ def extract_guide_signal(native: dict[str, Any]) -> tuple[str, str, str] | None:
             or priority not in {"urgent", "guide"}
             or not isinstance(summary, str) or not summary.strip()):
         return None
+    run = state.get("trialRunId")
+    if (key == "guide:in_dungeon" and state.get("inTrialTower") is True
+            and isinstance(run, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run)):
+        key = f"{key}:{run}"
     return key.strip(), priority, summary.strip()
 
 
@@ -253,10 +265,12 @@ def guide_signal_actionable(signal: tuple[str, str, str] | None, *, state: tuple
                             last_delivered_at: float, wall_now: float) -> bool:
     if signal is None:
         return False
-    _, sig_prio, _ = signal
+    key, sig_prio, _ = signal
     if sig_prio == "urgent":
         if state is None:
             return True
+        if key.startswith("urgent:trial_defeat:"):
+            return False
         delivered_at, episode_active = state
         if episode_active == 1:
             return False
@@ -361,7 +375,15 @@ def guide_question_current(event: BodyEvent) -> bool:
 
 
 def guide_speech_available(role: NpcRole, context: PlanContext, signal: tuple[str, str, str]) -> tuple[str, tuple[float, float, float]] | None:
-    return guide_fairy_opportunity(role, context, urgent=signal[1] == "urgent" or signal[0] == "guide:in_dungeon")
+    return guide_fairy_opportunity(role, context,
+                                   urgent=signal[1] == "urgent" or signal[0].startswith("guide:in_dungeon"))
+
+
+def guide_speech_gap(signal: tuple[str, str, str]) -> int:
+    key, priority, _ = signal
+    if key in {"urgent:low_health", "urgent:downed"} or key.startswith("urgent:trial_defeat:"):
+        return 2
+    return GUIDE_FAIRY_URGENT_BURST_COOLDOWN if priority == "urgent" else GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS
 
 
 def quiet_native_guard(context: PlanContext) -> bool:
@@ -666,6 +688,8 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any, *, enforce_
             if not isinstance(text, str) or any(ord(c) < 32 for c in text):
                 raise ValueError("short_single_line_speech_required")
             if is_player_guide(role, native) and text.strip():
+                onboarding = native.get("ownerOnboarding")
+                text = ground_model_reply(onboarding if isinstance(onboarding, dict) else {}, text)
                 text = canonical_guide_speech(text, extract_guide_signal(native))
                 step.args["text"] = text
             if not 1 <= len(text) <= role.max_speech_chars:
@@ -1299,6 +1323,8 @@ class NpcPlanner:
             facts["guideFairyHint"] = (
                 "Answer as your partner's Guide Fairy using nativeContext.ownerOnboarding "
                 "(ownerState vitals/equipment, scene areaName/nearbyGuides/nearestHostile, and campaign progress/direction). "
+                "Use the current scene supplyHint for supplies and never promise to hand out items. "
+                "Use an observed or registered direction for a named place. Never invent a bearing or distance. "
                 "Speak warm, concise Chinese (15-38 Chinese characters) suitable for 3D voice TTS and chat bubble; "
                 "never mention /mycli commands or JSON field names."
             )
@@ -2126,8 +2152,7 @@ class NpcHost:
                         last_delivered_at=(self.planner.last_guide_signal_at if isinstance(self.planner, NpcPlanner) else 0.0),
                         wall_now=time.time(),
                     ):
-                        speech_cooldown = (GUIDE_FAIRY_URGENT_BURST_COOLDOWN
-                                           if sig[1] == "urgent" else GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS)
+                        speech_cooldown = guide_speech_gap(sig)
             context.nearby_speech_on_cooldown = self.journal.contacted_recently(body_id, "speech", speech_cooldown)
         inbox_at_start = set(self.pending_dialogue)
         if self.role.agenda_enabled and context.snapshot and context.snapshot.life_state == "alive":
@@ -2746,7 +2771,7 @@ class NpcHost:
                     if cur_sig is not None and planner_ready:
                         sig_state = self.journal.guide_signal_state(identity.body_id, cur_sig[0])
                         last_at = self.planner.last_guide_signal_at if isinstance(self.planner, NpcPlanner) else 0.0
-                        burst_cd = GUIDE_FAIRY_URGENT_BURST_COOLDOWN if cur_sig[1] == "urgent" else GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS
+                        burst_cd = guide_speech_gap(cur_sig)
                         guide_wake = (
                             guide_signal_actionable(cur_sig, state=sig_state, last_delivered_at=last_at, wall_now=time.time())
                             and guide_speech_available(self.role, PlanContext(snapshot=snapshot, capabilities=self.body.capabilities()), cur_sig) is not None

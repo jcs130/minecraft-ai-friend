@@ -4,6 +4,16 @@ from __future__ import annotations
 import re
 
 
+_SUPPLY_QUESTION = re.compile(r"(?:哪(?:里|儿|边)?|何处)(?:还?能|能够|可以|有)?补给|补给(?:点|箱)?(?:在)?哪|附近(?:还)?有补给")
+_ITEM_REQUEST = re.compile(r"(?:给我|分我|借我|分给我).{0,8}(?:面包|食物|干粮|补给|护甲|物资|装备)")
+_ITEM_PROMISE = re.compile(
+    r"(?:分|递)(?:给)?你|(?:我(?:来|能|可以|会|已经)?[给发]|[给发]你)(?:你)?"
+    r"(?:一些|一点|一份|点|些|个|份|件|套|[一二三两0-9]|\s){0,4}"
+    r"(?:面包|食物|干粮|补给|护甲|物资|装备)|(?:我(?:来|能|可以|会|已经)?(?:拿|带|留))"
+    r".{0,8}(?:面包|食物|干粮|补给|护甲|物资|装备).{0,6}给你"
+)
+
+
 def _scene(onboarding: dict) -> dict:
     scene = onboarding.get("scene")
     return scene if isinstance(scene, dict) else {}
@@ -56,16 +66,42 @@ def _supply(onboarding: dict) -> str:
     return "先回最近的安全区找补给"
 
 
+def _offering_fallback(onboarding: dict) -> str:
+    return f"我暂时不能分发物资。要补给的话，{_supply(onboarding)}。"
+
+
+def ground_model_reply(onboarding: dict, text: str) -> str:
+    """A guide has no item-transfer action. Do not promise an unsupported effect."""
+    return _offering_fallback(onboarding) if _ITEM_PROMISE.search(text) else text
+
+
 def signal_line(onboarding: dict, key: str) -> str | None:
     state = _state(onboarding)
+    key = ":".join(key.split(":", 2)[:2])
     if key.startswith("stage:"):
         return _next_step(onboarding)
     if key == "guide:starter_kit" and onboarding.get("hasStarterKit") is False:
         return "新兵启程包还没领，可以用罗盘打开主线页领取。"
     if key == "guide:in_dungeon":
+        if state.get("armorPieces") == 0:
+            return "这场还没穿护甲，先拉开距离，打不过就后撤。"
+        nearest = _scene(onboarding).get("nearestHostile")
+        if isinstance(nearest, str) and nearest:
+            return f"附近有{nearest}，注意拉开距离和看紧血量。"
         return "进场先拉开距离，注意走位和血量，打不过就先后撤。"
     if key == "urgent:night_no_armor":
-        return "外面天黑了，护甲还没备齐，先照明或进安全区整备。"
+        place = _scene(onboarding).get("areaName")
+        dusk = state.get("period") == "黄昏"
+        warning = "天色暗下来了" if dusk else "天黑了"
+        if place == "千灯新村":
+            return f"新村{warning}，先在广场附近穿好护甲再出发。"
+        if place == "千灯主城":
+            return f"主城{warning}，在安全处把护甲穿好再出发。"
+        if place == "村庄练习塔":
+            return f"塔外{warning}，先在入口平台整备好护甲。"
+        return f"{warning}，护甲还没备齐，先照明或进安全区整备。"
+    if key == "urgent:trial_defeat":
+        return "先别急着重进试炼，穿好护甲、补足食物再来。"
     if key == "urgent:downed":
         return "你倒地了，先别乱动，可以呼叫附近的队友救援。"
     if key == "urgent:hungry":
@@ -84,6 +120,19 @@ def signal_line(onboarding: dict, key: str) -> str | None:
 def question_line(onboarding: dict, text: str) -> str | None:
     question = re.sub(r"[\s，。？！、,?!]", "", text)
     state, scene = _state(onboarding), _scene(onboarding)
+    if _ITEM_REQUEST.search(question):
+        return _offering_fallback(onboarding)
+    if _SUPPLY_QUESTION.search(question):
+        return f"要补给的话，{_supply(onboarding)}。"
+    if re.search(r"灯芽(?:在)?哪|怎么找灯芽|(?:能|去哪里)找到灯芽", question):
+        direction = scene.get("dengyaDirection")
+        if isinstance(direction, str) and direction.strip():
+            direction = _short_direction(direction)
+            source = "灯芽的登记位置" if scene.get("dengyaLoaded") is False else "灯芽的位置"
+            if not direction.startswith(("在", "就在", "已抵达")):
+                direction = "在" + direction
+            return f"{source}{direction}。"
+        return "我还没确认灯芽的位置，可以先看旅途手记里的登记点。"
     if re.search(r"附近(?:有|什么|的)(?:没有|哪些|什么)?(?:敌人|怪物|怪)|周围(?:有|什么)(?:什么)?怪", question):
         nearest = scene.get("nearestHostile")
         if isinstance(nearest, str) and nearest:
