@@ -369,7 +369,10 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     tags: ['write'],
     bodyControl: 'independent',
     description:
-      'Optionally track projects in this world in five slots (#1..#5). Actions can run without a slot. '
+      'Optionally track projects in this world in five slots (#1..#5). '
+      + 'Operations (one per call): {} lists slots; add:{text,plan:[{do,verify|judgment}],kind?,target?}; '
+      + 'revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; '
+      + 'reopen:{slot,step,reason}; done:slot; drop:slot. Actions can run without a slot. '
       + 'Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, '
       + 'redstone work, survival time, or any other project. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
@@ -382,6 +385,26 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Without dataDir this table is temporary. Personal memories remain in your own notes.' + GOAL_CLOSURE_CONTRACT,
     parameters: {
       type: 'object',
+      examples: [
+        {
+          add: {
+            text: 'Have a diamond sword',
+            kind: '收集',
+            target: 'diamond_sword',
+            plan: [{ do: 'Have a diamond sword in inventory', verify: { source: 'inventory', item: 'minecraft:diamond_sword', count: '>=1' } }],
+          },
+        },
+        {
+          revise: {
+            slot: 1,
+            expectedRevision: 1,
+            text: 'Updated project goal',
+            reason: 'Observed terrain or priorities changed',
+            plan: [{ do: 'Complete the updated milestone', judgment: 'Confirm from live observation' }],
+          },
+        },
+        { milestone: { slot: 1, step: 1, judgment: 'Verified from live observation' } },
+      ],
       properties: {
         add: {
           type: 'object',

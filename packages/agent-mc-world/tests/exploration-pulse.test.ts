@@ -215,7 +215,7 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
   }
 });
 
-it('keeps memory-write action warning across observe and rejected mc_do, and resets only after a real body action is admitted', async () => {
+it('keeps memory-write throttle across observe, admission, scout and blocked tasks, reopening only after actual terminal progress', async () => {
   const dir = fixtureDir();
   const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
   const r = methodHarness('1.21.1', () => world);
@@ -223,6 +223,7 @@ it('keeps memory-write action warning across observe and rejected mc_do, and res
     const memTool = world.tools().find(t => t.name === 'mc_memory')!;
     const obsTool = world.tools().find(t => t.name === 'mc_observe')!;
     const doTool = world.tools().find(t => t.name === 'mc_do')!;
+    const scoutTool = world.tools().find(t => t.name === 'mc_scout')!;
 
     const mkArgs = (n: number) => ({
       action: 'remember',
@@ -244,26 +245,45 @@ it('keeps memory-write action warning across observe and rejected mc_do, and res
     const w2 = await memTool.handler(mkArgs(2), { role: 'main', log: r.host.log }) as { text: string };
     expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已提交 2 次笔记') });
 
-    // A 3rd write succeeds with warning, and a 4th write without real body action is hard-throttled
+    // A 3rd write succeeds with warning, and a 4th write without real body terminal is hard-throttled
     const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
     expect(w3.failed).not.toBe(true);
     const w4 = await memTool.handler(mkArgs(4), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
     expect(w4.failed).toBe(true);
     expect(JSON.parse(w4.text)).toMatchObject({ saved: false, written: false, throttled: true });
 
-    // A no-op goto to current feet must NOT reset the throttle
+    // A no-op goto to current feet, a scout probe, and mere task admission must NOT reset the throttle
     const feet = r.bot.entity.position.floored();
     await doTool.handler({ steps: [{ skill: 'goto', at: [feet.x, feet.y, feet.z] }] }, { role: 'main', log: r.host.log });
+    await scoutTool.handler({ steps: [{ skill: 'observe', mode: 'summary' }] }, { role: 'main', log: r.host.log });
     const w4b = await memTool.handler(mkArgs(5), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
     expect(w4b.failed).toBe(true);
 
-    // Admitting a real body movement task resets the counter and lifts the throttle
     const admitted = await doTool.handler({ steps: [{ skill: 'goto', at: [feet.x + 12, feet.y, feet.z] }] }, { role: 'main', log: r.host.log }) as { failed?: boolean };
     expect(admitted.failed).not.toBe(true);
+    const whileRunning = await memTool.handler(mkArgs(51), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(whileRunning.failed).toBe(true);
+    expect(JSON.parse(whileRunning.text)).toMatchObject({ throttled: true, written: false });
+
+    // Once the movement task actually completes with real displacement, 1 fresh write is unlocked without loopHint
+    const onTaskReport = (world as any).onTaskReport.bind(world);
+    r.bot.entity.position = r.bot.entity.position.offset(12, 0, 0);
+    onTaskReport({
+      kind: 'done',
+      taskId: 9001,
+      text: '任务#9001完成',
+      steps: [{ step: 1, skill: 'goto', outcome: 'ok', why: null, observedEffect: { schema: 'agent-mc-observed-effect/v1', status: 'changed', changed: { position: true } } }],
+      progress: { protocol: 'agent-mc-task-effect-progress/v1', observation: 'changed', workObservation: 'unknown', workSteps: 0, workNoopSteps: 0, measuredSteps: 1, unknownSteps: 0, noopSteps: 0, goalVerified: false },
+    });
 
     const w5 = await memTool.handler(mkArgs(6), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
     expect(w5.failed).not.toBe(true);
     expect(JSON.parse(w5.text)).not.toHaveProperty('loopHint');
+
+    // A 2nd write after a single pure movement terminal is throttled until another real action finishes
+    const w6 = await memTool.handler(mkArgs(7), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
+    expect(w6.failed).toBe(true);
+    expect(JSON.parse(w6.text)).toMatchObject({ throttled: true, written: false });
   } finally {
     r.close();
   }

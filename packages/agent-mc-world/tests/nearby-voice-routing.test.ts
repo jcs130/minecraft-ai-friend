@@ -268,21 +268,22 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
     }
   });
 
-  it('guides GameChatLane nearby handoff to mc_voice when main loop must handle an action request', async () => {
-    const { r, world } = createWorldFixture();
+  it('hands a nearby goal suggestion to the main loop without a fast model call or outbound voice', async () => {
+    const { r, world, sentLines } = createWorldFixture();
     try {
       let capturedDeliver: ((row: any) => void) | undefined;
+      const nearbyReply = vi.fn(() => 'req-unused');
       world.simpleVoiceChat = {
         sync: (ctx: any) => { capturedDeliver = ctx?.deliver; },
         status: () => ({ voiceChatDistance: 48 }),
         speechUpload: () => vi.fn(),
         canReplyNearby: () => true,
         publicChat: () => undefined,
-        nearbyReply: () => 'req-unused',
+        nearbyReply,
         call: vi.fn(),
         stop: vi.fn(),
       };
-      const draftChat = vi.fn(async () => JSON.stringify({ kind: 'handoff' }));
+      const draftChat = vi.fn(async () => JSON.stringify({ kind: 'reply', text: '好呀' }));
       Object.assign(r.host, { draftMinecraftChat: draftChat });
       world.startGameChat(draftChat);
       world.worldTick();
@@ -290,7 +291,7 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
       capturedDeliver!({
         speaker: { name: 'PlayerOne', uuid: UUID_SPEAKER },
         utteranceId: 'utt-handoff',
-        text: '栗子，和我一起去村庄吧',
+        text: '栗子，要不你也自己给自己做一个钻石剑吧，用着这个当作一个目标',
         observedAt: new Date().toISOString(),
       });
 
@@ -298,6 +299,10 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
         expect(r.host.events.some(e => e.type === 'minecraft.chat.intent' && e.meta?.channel === 'nearby')).toBe(true);
       }, { timeout: 2500 });
       const handoff = r.host.events.find(e => e.type === 'minecraft.chat.intent' && e.meta?.channel === 'nearby');
+      expect(draftChat).not.toHaveBeenCalled();
+      expect(nearbyReply).not.toHaveBeenCalled();
+      expect(sentLines).toEqual([]);
+      expect(handoff?.meta).toMatchObject({ messageId: 'utt-handoff', senderUuid: UUID_SPEAKER, outcome: 'handoff' });
       expect(handoff?.text).toContain('mc_voice({action:"speak",text:"..."})');
       expect(handoff?.text).toContain('勿只用宿主直播播音替代');
     } finally {

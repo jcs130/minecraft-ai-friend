@@ -26,6 +26,8 @@ import { signTextSnapshot } from './sign-read.ts';
 import { flightState } from './flight.ts';
 import { bodyInWater } from './terrain.ts';
 import { sendDismount } from './skills-interact.ts';
+import { observedEffect, sampleEffect } from './observed-effect.ts';
+import { readWorldIdentity } from './world-scope.ts';
 
 const nativeCalls = new AsyncLocalStorage<() => void>();
 const guarded = new WeakSet<object>();
@@ -125,6 +127,7 @@ function face(value: unknown): Vec3 {
 export class MineflayerMethod {
   private readonly connectionBot: Bot | null;
   private body: Promise<{ bot: Bot; ctx: SkillContext }> | null = null;
+  private bodyBaseline?: { world: ReturnType<typeof readWorldIdentity>; sample: ReturnType<typeof sampleEffect> };
   private release: (() => void) | null = null;
   private taskId: number | null = null;
   private terminalError: Error | null = null;
@@ -148,6 +151,14 @@ export class MineflayerMethod {
     }, { once: true });
   }
   get ownsBody(): boolean { return this.body !== null; }
+  get bodyEffect() {
+    const bot = this.connectionBot;
+    const baseline = this.bodyBaseline;
+    if (!bot || this.opts.getBot() !== bot || !baseline) return;
+    const world = readWorldIdentity(bot);
+    if (world.key !== baseline.world.key || world.revision !== baseline.world.revision) return;
+    return observedEffect('mineflayer', bot.game.dimension, null, baseline.sample, sampleEffect(bot, null));
+  }
   private releaseNativeInput(): void {
     this.releaseInput?.(); this.releaseInput = null;
   }
@@ -164,7 +175,11 @@ export class MineflayerMethod {
         const events = ['death', 'respawn', 'forcedMove'] as const;
         const detachEnd = onConnectionEnd(bot, revoke);
         for (const event of events) bot.on(event, revoke);
-        try { enter({ bot, ctx }); await untilFinished; }
+        try {
+          this.bodyBaseline = { world: readWorldIdentity(bot), sample: sampleEffect(bot, null) };
+          enter({ bot, ctx });
+          await untilFinished;
+        }
         finally { this.releaseNativeInput(); detachEnd(); for (const event of events) bot.off(event, revoke); }
       },
       cancel: reason => {

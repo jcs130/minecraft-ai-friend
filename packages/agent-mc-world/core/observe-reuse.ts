@@ -1,0 +1,188 @@
+/**
+ * Compact the model-facing text of overlapping visible samples. The caller
+ * still supplies freshly sampled readout, summary and continuation data.
+ */
+
+import { createHash } from 'node:crypto';
+
+type Bounds = [number, number, number, number, number, number];
+
+export interface ObserveHistoryEntry {
+  mode: string;
+  anchor: [number, number, number];
+  worldBounds: Bounds;
+  observedAt: string;
+  observedAtMs: number;
+  footingExact: string;
+  footingClass: string;
+  entitiesKey: string;
+  structuresKey: string;
+  geometryKey: string;
+  coverageKey: string;
+  materials: ReadonlyMap<string, number>;
+  openExitsKey: string;
+}
+
+interface ObserveReuseMatch {
+  entry: ObserveHistoryEntry;
+  ageMs: number;
+  movedBlocks: number;
+}
+
+const AMBIENT_TERRAIN_MATERIAL_RE = /^(?:grass_block|short_grass|tall_grass|dirt|coarse_dirt|rooted_dirt|podzol|mud|sand|red_sand|gravel|clay|snow|snow_block|ice|packed_ice|blue_ice|stone|deepslate|granite|diorite|andesite|tuff|calcite|.*terracotta|.*leaves|fern|large_fern|dead_bush|dandelion|poppy|seagrass|tall_seagrass|kelp|moss_block|moss_carpet|mycelium|sandstone|red_sandstone)$/;
+
+function footingSignatures(footing: unknown) {
+  const f = footing && typeof footing === 'object' ? footing as { kind?: unknown; block?: unknown; grounded?: unknown } : {};
+  const exact = JSON.stringify([f.kind ?? null, f.block ?? null, f.grounded ?? null]);
+  // A moving body can briefly alternate between supported and airborne.
+  // Unverified support and fluid contact stay distinct.
+  const coarse = f.kind === 'support' || f.kind === 'air' ? 'terrestrial' : exact;
+  return { exact, coarse };
+}
+
+function entitiesSignature(entities: unknown): string {
+  if (!Array.isArray(entities)) return '[]';
+  const rows = entities
+    .filter((e): e is { id?: unknown; name?: unknown; distance?: unknown } => Boolean(e && typeof e === 'object'))
+    .map((e) => JSON.stringify([e.id ?? null, e.name ?? null,
+      typeof e.distance === 'number' && e.distance <= 4 ? 'near' : 'visible']));
+  return JSON.stringify(rows.sort());
+}
+
+function materialsMapFromSummary(summary: Record<string, unknown>): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!Array.isArray(summary.materials)) return out;
+  for (const row of summary.materials) {
+    if (!row || typeof row !== 'object') continue;
+    const material = row as { name?: unknown; cells?: unknown };
+    if (typeof material.name === 'string' && typeof material.cells === 'number' && Number.isFinite(material.cells)) {
+      out.set(material.name, material.cells);
+    }
+  }
+  return out;
+}
+
+function surfaceSignatures(data: Record<string, unknown>): { structures: string; geometry: string } {
+  if (!Array.isArray(data.blocks) || !Array.isArray(data.palette)) return { structures: '', geometry: '' };
+  const palette = data.palette as Array<{ name: string; stateId: number; sign?: unknown }>;
+  const structures: string[] = [];
+  const geometry: string[] = [];
+  for (const [x, y, z, index] of data.blocks as Array<[number, number, number, number]>) {
+    const material = palette[index];
+    if (!material) continue;
+    const cell = JSON.stringify([x, y, z, material.name, material.stateId, material.sign ?? null]);
+    geometry.push(cell);
+    if (!AMBIENT_TERRAIN_MATERIAL_RE.test(material.name)) structures.push(cell);
+  }
+  const digest = (items: string[]) => createHash('sha256').update(items.sort().join('\n')).digest('hex');
+  return { structures: digest(structures), geometry: digest(geometry) };
+}
+
+function fractionCoveredByPrevious(previous: Bounds, current: Bounds): number {
+  const x = Math.max(0, Math.min(previous[3], current[3]) - Math.max(previous[0], current[0]) + 1);
+  const y = Math.max(0, Math.min(previous[4], current[4]) - Math.max(previous[1], current[1]) + 1);
+  const z = Math.max(0, Math.min(previous[5], current[5]) - Math.max(previous[2], current[2]) + 1);
+  const volume = (current[3] - current[0] + 1) * (current[4] - current[1] + 1) * (current[5] - current[2] + 1);
+  return x * y * z / volume;
+}
+
+export function buildObserveHistoryEntry(input: {
+  mode: string;
+  anchor: [number, number, number];
+  observedAt: string;
+  observedAtMs: number;
+  footing: unknown;
+  summary: Record<string, unknown>;
+  data: Record<string, unknown>;
+}): ObserveHistoryEntry | null {
+  const { data, summary } = input;
+  if (data.kind !== 'voxels' || data.format !== 'visible'
+    || (input.mode !== 'summary' && input.mode !== 'voxels')) return null;
+  const bounds = data.requested_bounds;
+  if (!Array.isArray(bounds) || bounds.length !== 6 || !bounds.every(Number.isInteger)) return null;
+  const focus = data.focus as { entities?: unknown } | undefined;
+  const coverage = data.coverage as { unloadedCount?: number; omittedDetailCount?: number; remainingCount?: number } | undefined;
+  const footing = footingSignatures(input.footing);
+  const surface = surfaceSignatures(data);
+  return {
+    mode: input.mode,
+    anchor: input.anchor,
+    worldBounds: [...bounds] as Bounds,
+    observedAt: input.observedAt,
+    observedAtMs: input.observedAtMs,
+    footingExact: footing.exact,
+    footingClass: footing.coarse,
+    entitiesKey: entitiesSignature(focus?.entities),
+    structuresKey: surface.structures,
+    geometryKey: surface.geometry,
+    coverageKey: JSON.stringify([coverage?.unloadedCount ?? null, coverage?.omittedDetailCount ?? null,
+      coverage?.remainingCount === undefined ? null : coverage.remainingCount > 0]),
+    materials: materialsMapFromSummary(summary),
+    openExitsKey: JSON.stringify(Array.isArray(summary.openExits) ? [...summary.openExits].sort() : []),
+  };
+}
+
+export function findReusableObservation(
+  history: readonly ObserveHistoryEntry[],
+  current: ObserveHistoryEntry,
+  options: { nowMs: number; movingTask: boolean },
+): ObserveReuseMatch | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const prev = history[i]!;
+    const ageMs = options.nowMs - prev.observedAtMs;
+    if (ageMs < 0) continue;
+    const horizontal = Math.hypot(current.anchor[0] - prev.anchor[0], current.anchor[2] - prev.anchor[2]);
+    const vertical = Math.abs(current.anchor[1] - prev.anchor[1]);
+    const activeWindow = options.movingTask && ageMs <= 5_000 && horizontal <= 14 && vertical <= 5;
+    const calmWindow = ageMs <= 12_000 && horizontal <= 4 && vertical <= 2;
+    if ((!activeWindow && !calmWindow) || fractionCoveredByPrevious(prev.worldBounds, current.worldBounds) < 0.5) continue;
+
+    // Compare the newest relevant sample only. Skipping a changed sample in
+    // favour of an older match would hide a change the caller last saw.
+    if (activeWindow ? prev.footingClass !== current.footingClass : prev.footingExact !== current.footingExact) return null;
+    const sameBounds = current.worldBounds.every((coordinate, i) => coordinate === prev.worldBounds[i]);
+    if (prev.entitiesKey !== current.entitiesKey || prev.structuresKey !== current.structuresKey
+      || prev.openExitsKey !== current.openExitsKey || prev.coverageKey !== current.coverageKey
+      || (sameBounds && prev.geometryKey !== current.geometryKey)) return null;
+    if (!activeWindow) {
+      const newMaterial = [...current.materials].some(([name, cells]) => !prev.materials.has(name)
+        && (cells >= 8 || horizontal <= 1));
+      const removedMaterial = horizontal <= 1 && [...prev.materials.keys()].some(name => !current.materials.has(name));
+      if (newMaterial || removedMaterial) return null;
+    }
+
+    const movedBlocks = Math.round(Math.hypot(horizontal, vertical) * 10) / 10;
+    return { entry: prev, ageMs, movedBlocks };
+  }
+  return null;
+}
+
+/** Compact summary payload for LLM text (full raw summary remains in data). */
+export function compactSummaryForText(summary: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...summary };
+  if (out.omittedMaterials === 0) delete out.omittedMaterials;
+  if (Array.isArray(out.entities)) {
+    out.entities = out.entities.map((row) => {
+      if (!row || typeof row !== 'object') return row;
+      const e = row as Record<string, unknown>;
+      if (typeof e.distance === 'number' && Number.isFinite(e.distance)) {
+        return { ...e, distance: Math.round(e.distance * 10) / 10 };
+      }
+      return e;
+    });
+  }
+  return out;
+}
+
+/** Compact footing object for LLM text (omits redundant `at` when directly below query_anchor). */
+export function compactFootingForText(footing: unknown, anchor: unknown): unknown {
+  if (!footing || typeof footing !== 'object' || Array.isArray(footing)) return footing;
+  const f = footing as Record<string, unknown>;
+  const at = f.at as { x?: unknown; y?: unknown; z?: unknown } | undefined;
+  if (at && Array.isArray(anchor) && anchor.length === 3
+    && at.x === anchor[0] && at.y === Number(anchor[1]) - 1 && at.z === anchor[2]) {
+    const { at: _omitted, ...rest } = f;
+    return rest;
+  }
+  return f;
+}
