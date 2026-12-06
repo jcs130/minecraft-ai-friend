@@ -10,7 +10,7 @@ import { SceneKnowledgeLibrary } from './scene-knowledge.ts';
 import { artifactRef } from './game-memory-learning-contract.ts';
 import { memoryRequest, validateMemoryTransport } from './game-memory-http.ts';
 import { CPU_MEMORY_VECTOR_VERSION, cpuMemoryVector, cpuMemorySimilarity } from './memory-cpu-vector.ts';
-import { GameMemoryBook, gameMemoryScopeKey, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
+import { GameMemoryBook, gameMemoryScopeKey, gameMemoryDigest as digest, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
 import { MemoryKnowledgeCache, MemoryReplicaLedger, memoryKnowledgeBinding, memoryTarget, type ReplicaReceipt } from './game-memory-redundancy.ts';
 import { revisePowerNotebook } from './powercontext-notebook-native.ts';
 import { RsiDistiller } from './rsi-loop.ts';
@@ -45,8 +45,18 @@ export const GAME_MEMORY_CONFIG_SCHEMA = Object.fromEntries(Object.entries({
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const idOf = (e: Pick<MemoryCandidate, 'id' | 'revision'>) => `${e.id}:${e.revision}`;
-const digest = (e: MemoryCandidate) => hash(JSON.stringify([e.id, e.revision, e.recordedAt, e.kind, e.summary, e.content,
-  e.dimension, e.tags, e.source.kind, e.source.reference, e.source.speaker, e.source.observedAt, e.expiresAt, e.archived]));
+type RemoteClaim = { id: string; revision: number; hash: string };
+function verifiedMatches(claims: RemoteClaim[], entries: MemoryCandidate[]) {
+  const byId = new Map(entries.map(e => [e.id, e]));
+  return [...new Set(claims.flatMap(claim => {
+    const entry = byId.get(claim.id);
+    return entry && entry.revision === claim.revision && digest(entry) === claim.hash ? [idOf(entry)] : [];
+  }))];
+}
+function pendingCorrection(receipt: ReplicaReceipt | undefined, revision: number, contentHash: string): boolean {
+  return !!receipt && revision > 1 && (receipt.revision !== revision || receipt.contentHash !== contentHash
+    || receipt.status !== 'stored' || !!receipt.pendingCorrection || receipt.nativeRevisions !== true);
+}
 const vector = (v: unknown): number[] => {
   if (!Array.isArray(v) || v.length < 1 || v.length > 8192 || v.some(n => typeof n !== 'number' || !Number.isFinite(n))) throw new Error('Invalid embedding vector');
   const norm = Math.hypot(...v);
@@ -129,7 +139,7 @@ export class GameMemoryService {
       eventId: typeof reply.event_id === 'string' ? reply.event_id.slice(0, 120) : null, searchVerified: false };
   }
 
-  private async remoteSearch(cfg: GameMemoryConfig, scope: string, query: string, candidates: MemoryCandidate[], signal?: AbortSignal) {
+  private async remoteClaims(cfg: GameMemoryConfig, scope: string, query: string, signal?: AbortSignal): Promise<RemoteClaim[]> {
     let reply: Record<string, unknown>;
     if (cfg.provider === 'powercontext') {
       if (!['text', 'vector', 'hybrid'].includes(cfg.searchMode)) throw new Error('Invalid PowerContext search mode');
@@ -146,8 +156,7 @@ export class GameMemoryService {
     else throw new Error('Unknown memory provider');
     const rows = cfg.provider === 'powercontext' ? reply.hits : cfg.provider === 'bailian' ? reply.memory_nodes : reply.results;
     if (!Array.isArray(rows)) throw new Error('Memory service search returned no result list');
-    const byId = new Map(candidates.map(e => [idOf(e), e]));
-    return [...new Set(rows.slice(0, 100).flatMap(row => {
+    return rows.slice(0, 100).flatMap(row => {
       let meta = row?.metadata ?? row?.meta_data;
       if (cfg.provider === 'powercontext') {
         if (row?.memory?.artifact?.family !== 'atomic-memory' || row?.memory?.kind !== `agent-mc:${scope}`
@@ -155,9 +164,11 @@ export class GameMemoryService {
         try { const data = JSON.parse(row.memory.text); if (data.protocol !== 'agent-mc-memory/v1') return []; meta = data; }
         catch { return []; }
       }
-      const entry = meta && byId.get(`${meta.mc_id}:${meta.mc_revision}`);
-      return entry && meta.mc_scope === scope && meta.mc_hash === digest(entry) ? [idOf(entry)] : [];
-    }))];
+      if (meta?.mc_scope !== scope || typeof meta.mc_id !== 'string' || !/^[\w-]{1,48}$/.test(meta.mc_id)
+        || !Number.isInteger(meta.mc_revision) || meta.mc_revision < 1 || meta.mc_revision > 32
+        || typeof meta.mc_hash !== 'string' || !/^[a-f0-9]{64}$/.test(meta.mc_hash)) return [];
+      return [{ id: meta.mc_id, revision: meta.mc_revision, hash: meta.mc_hash }];
+    });
   }
 
   async execute(args: Record<string, unknown>, ctx: GameMemoryContext, config: Partial<GameMemoryConfig> = {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -203,8 +214,8 @@ export class GameMemoryService {
       const scope = this.book.execute({ action: 'search', limit: 1, query: '' }, serviceContext).scopeKey;
       const localScope = this.book.execute({ action: 'search', limit: 1, query: '' }, ctx).scopeKey;
       if (args.operation === 'prepare' && cfg.mode === 'remote' && cfg.provider === 'powercontext'
-        && (this.hasPendingPowerCorrection(cfg, String(scope), serviceContext)
-          || (scope !== localScope && this.hasPendingPowerCorrection(cfg, String(localScope), ctx))))
+        && (await this.hasPendingPowerCorrection(cfg, String(scope), serviceContext, signal)
+          || (scope !== localScope && await this.hasPendingPowerCorrection(cfg, String(localScope), ctx, signal))))
         throw new Error('A local notebook correction has unconfirmed remote replication; use local search and explicitly reconcile sync before prepared remote recall');
       return new GameMemoryLearning(this.directory, this.request).execute(args, String(scope), cfg, signal);
     }
@@ -222,15 +233,26 @@ export class GameMemoryService {
       return { ...result, entries, remoteConfigured: cfg.mode === 'remote', localAuthoritative: true,
         recovery: 'sync one id with expectedRevision. Pending/unknown dispatches are reconciled by an exact remote match, never automatically re-sent. not-recorded may include pre-ledger writes. This is replication of current notes, not a full disaster-recovery backup.' };
     }
+    if (args.action === 'get') return this.book.getHistorical(args, ctx, signal);
     if (args.action === 'sync') {
       if (Object.keys(args).some(k => !['action', 'id', 'expectedRevision'].includes(k))) throw new Error('sync only accepts id and expectedRevision');
-      const result = this.book.execute({ action: 'get', id: args.id }, ctx);
-      const current = result.entry as MemoryCandidate;
+      const result = await this.book.getHistorical({ action: 'get', id: args.id }, ctx, signal);
+      const current = result.entry as MemoryCandidate & { coldArchived?: boolean };
+      if (current.coldArchived) throw new Error('Memory was rotated to cold archive and is read-only; sync applies only to active notebook entries');
       if (args.expectedRevision !== current.revision) throw new Error('Revision conflict; get current note before sync');
       return { ...result, index: await this.tryIndex(cfg, String(result.scopeKey), this.canonical(current), ctx, signal, true) };
     }
     let candidates: MemoryCandidate[] = [], lexical: MemoryCandidate[] = [];
-    const result = this.book.execute(args, ctx, { candidates: entries => { candidates = entries; }, lexical: entries => { lexical = entries; } });
+    let rotationReceipts: Record<string, ReplicaReceipt> | undefined;
+    const result = this.book.execute(args, ctx, {
+      candidates: entries => { candidates = entries; }, lexical: entries => { lexical = entries; },
+      protectRotation: cfg.mode === 'remote' && cfg.provider === 'powercontext' ? entry => {
+        if (entry.revision <= 1) return false;
+        const scope = gameMemoryScopeKey(ctx.scope);
+        rotationReceipts ??= new MemoryReplicaLedger(this.directory).entries(memoryTarget(cfg, scope), scope);
+        return pendingCorrection(rotationReceipts[entry.id], entry.revision, digest(entry));
+      } : undefined,
+    });
     if (args.action === 'help' || !args.action) return { ...result, retrievalMode: cfg.mode, serviceLearning: { enabled: cfg.learningEnabled, help: 'Use action:service,operation:help for optional evidence, reviewed experience and bounded context workflows.' },
       redundancy: { local: 'authoritative versioned evidence and offline retrieval', remote: 'replica, semantic retrieval and explicitly requested learning', readPreference: cfg.readPreference,
         syncStatus: 'action:replication', serviceReadFallback: 'Exact previously read historical prepare/artifact/source results may fall back to a bounded local cache during service outages; stale results stay labelled.' },
@@ -256,7 +278,12 @@ export class GameMemoryService {
       return { ...result, retrieval: { mode: 'local', requested: cfg.mode, readPreference: cfg.readPreference, remoteConsulted: false, reason: 'Local matches fill the requested page; external retrieval remains available with balanced or remote-first preference.' } };
     const scope = String(result.scopeKey);
     try {
-      let semantic: string[], indexed = 0;
+      let semantic: string[] = [], indexed = 0;
+      const ranks = new Map<string, number>();
+      const weights = cfg.readPreference === 'local-first' ? [3, 1] : cfg.readPreference === 'remote-first' ? [1, 3] : [1, 1];
+      const fuse = () => [lexical.map(idOf), semantic].forEach((list, index) => list.forEach((id, i) =>
+        ranks.set(id, (ranks.get(id) ?? 0) + weights[index] / (60 + i + 1))));
+      let resolved: Record<string, unknown> | undefined;
       if (cfg.mode === 'vector') {
         const query = await this.embed(cfg, String(args.query), signal);
         semantic = candidates.flatMap(e => {
@@ -267,13 +294,22 @@ export class GameMemoryService {
             return score > 0 ? [{ id: idOf(e), score }] : [];
           } catch { return []; }
         }).sort((a, b) => b.score - a.score).map(e => e.id);
-      } else semantic = await this.remoteSearch(cfg, scope, String(args.query), candidates, signal);
+      } else {
+        const claims = await this.remoteClaims(cfg, scope, String(args.query), signal);
+        if (gameMemoryScopeKey(ctx.scope) !== scope) throw new Error('Game memory scope changed during lookup');
+        if (cfg.provider === 'powercontext') {
+          const known = new Set(candidates.map(entry => entry.id));
+          const ids = new Set(claims.map(c => c.id).filter(id => !known.has(id)));
+          resolved = await this.book.searchReferenced(args, ctx, ids, { ranks, candidates: current => {
+            semantic = verifiedMatches(claims, current);
+            fuse();
+          } }, signal);
+        } else semantic = verifiedMatches(claims, candidates);
+      }
       signal?.throwIfAborted();
-      const ranks = new Map<string, number>();
-      const weights = cfg.readPreference === 'local-first' ? [3, 1] : cfg.readPreference === 'remote-first' ? [1, 3] : [1, 1];
-      [lexical.map(idOf), semantic].forEach((list, index) => list.forEach((id, i) => ranks.set(id, (ranks.get(id) ?? 0) + weights[index] / (60 + i + 1))));
+      if (!resolved) fuse();
       // Re-read after network wait: revisions/archives may have changed. Never return old remote copies as current notes.
-      return { ...this.book.execute(args, ctx, { ranks }), retrieval: { mode: cfg.mode, fusion: 'reciprocal-rank', readPreference: cfg.readPreference, remoteConsulted: true,
+      return { ...(resolved ?? this.book.execute(args, ctx, { ranks })), retrieval: { mode: cfg.mode, fusion: 'reciprocal-rank', readPreference: cfg.readPreference, remoteConsulted: true,
         ...(cfg.mode === 'vector' ? { indexed, candidates: candidates.length, incompleteIndex: indexed < candidates.length } : { acceptedRemoteMatches: semantic.length }) } };
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -286,22 +322,31 @@ export class GameMemoryService {
     return { id, revision, recordedAt, kind, summary, content, dimension, tags, source, expiresAt, archived };
   }
 
-  private hasPendingPowerCorrection(cfg: GameMemoryConfig, scope: string, ctx: GameMemoryContext): boolean {
+  private async hasPendingPowerCorrection(cfg: GameMemoryConfig, scope: string, ctx: GameMemoryContext, signal?: AbortSignal) {
     const receipts = new MemoryReplicaLedger(this.directory).entries(memoryTarget(cfg, scope), scope);
-    let offset = 0;
-    for (;;) {
-      const page = this.book.execute({ action: 'search', dimension: '*', includeArchived: true, limit: 20, offset }, ctx);
-      for (const entry of page.entries as MemoryCandidate[]) {
-        if (entry.revision <= 1) continue;
-        const receipt = receipts[entry.id];
-        if (!receipt) continue; // Local-only historical notes do not block independent service recall.
-        const full = this.canonical(this.book.execute({ action: 'get', id: entry.id }, ctx).entry as MemoryCandidate);
-        if (receipt.revision !== entry.revision || receipt.contentHash !== digest(full)
-          || receipt.status !== 'stored' || receipt.pendingCorrection || receipt.nativeRevisions !== true) return true;
-      }
-      if (page.nextOffset === null) return false;
-      offset = Number(page.nextOffset);
+    const remaining = new Set(Object.keys(receipts));
+    if (!remaining.size) return false;
+    let pending = false;
+    // One active snapshot, not a full file re-read per page and per revision.
+    this.book.execute({ action: 'search', dimension: '*', includeArchived: true, limit: 1 }, ctx, {
+      include: entry => {
+        if (remaining.delete(entry.id) && pendingCorrection(receipts[entry.id], entry.revision, digest(entry))) pending = true;
+        return false;
+      },
+    });
+    if (pending || !remaining.size) return pending;
+    // Older rotations or writes made with another provider must not silently
+    // lift the correction fence. Missing evidence fails closed.
+    const cold = await this.book.coldFingerprints(ctx, remaining, signal);
+    const latest = new MemoryReplicaLedger(this.directory).entries(memoryTarget(cfg, scope), scope);
+    if (JSON.stringify(latest) !== JSON.stringify(receipts))
+      throw new Error('Replication changed during the correction audit; retry prepare');
+    for (const id of remaining) {
+      const row = cold.get(id);
+      if (!row || pendingCorrection(receipts[id], row.revision, row.digest))
+        throw new Error('A local notebook correction or missing replica source requires restoring and reconciling the archived record before remote prepare: ' + id);
     }
+    return false;
   }
 
   private invalidateNotebookContext(cfg: GameMemoryConfig, scope: string, ctx: GameMemoryContext) {
@@ -339,7 +384,7 @@ export class GameMemoryService {
               searchVerified: false, pendingCorrection: false, nativeRevisions: true, artifacts: corrected.artifacts, scopeId: cfg.scopeId });
             return { ...corrected, reconciled: true, replayed: false };
           }
-          const matches = await this.remoteSearch(cfg, scope, e.summary, [e], signal);
+          const matches = verifiedMatches(await this.remoteClaims(cfg, scope, e.summary, signal), [e]);
           signal?.throwIfAborted();
           if (matches.includes(idOf(e))) {
             const receipt: ReplicaReceipt = { ...old, at: new Date().toISOString(), status: 'stored', searchVerified: true };

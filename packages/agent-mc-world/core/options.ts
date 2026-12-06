@@ -39,6 +39,9 @@ const animalSupplyItem = (id: string) =>
 // stacks are not declared unusable and mixed species are never summed as a boat.
 const boatSupply = (id: string) => /(?:_planks|_log|_wood|_stem|_hyphae|_bamboo_block)$/.test(id)
   || id === 'bamboo' || id === 'bamboo_block';
+const mapSupplyItem = (id: string) =>
+  /^(?:compass|paper|sugar_cane|iron_ingot|redstone|cartography_table)$/.test(id);
+const mapSupplyPriority = (id: string) => /^(?:compass|paper|cartography_table)$/.test(id);
 
 function aggregateCounts(
   inventory: readonly { name: string; count: number }[] | null,
@@ -60,7 +63,9 @@ function aggregateCounts(
 /** Uses the same cheap snapshot and versioned food registry as current facts. Never reads blocks or files. */
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
   state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null;
-    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'>;
+    frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance'> & {
+      pacingLoop?: ExplorationPulse['pacingLoop'];
+    };
     waterCrossing?: 'none' | 'ditch' | 'long_water';
     confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
   }): MinecraftOptionsSnapshot {
@@ -92,11 +97,27 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
   const nearbyBoats = snapshot.entities.filter(e => e.visible && e.kind !== 'player' && boatItem(e.name)
     && Number.isFinite(e.distance) && e.distance >= 0).slice(0, 4)
     .map(({ entityId, name, distance }) => ({ ...(Number.isSafeInteger(entityId) ? {entityId} : {}), name, distance }));
+  const carriedMaps = inventory ? {
+    filled: inventory.filter(s => s.name === 'filled_map').reduce((n, s) => n + s.count, 0),
+    empty: inventory.filter(s => s.name === 'map').reduce((n, s) => n + s.count, 0),
+  } : null;
+  const mapSupplies = aggregateCounts(inventory, mapSupplyItem, 6, mapSupplyPriority);
+  const pacingLoop = state.frontier?.pacingLoop
+    ? {
+      minutes: state.frontier.pacingLoop.minutes,
+      pathBlocks: state.frontier.pacingLoop.pathBlocks,
+      spanBlocks: state.frontier.pacingLoop.spanBlocks,
+      netBlocks: state.frontier.pacingLoop.netBlocks,
+    }
+    : null;
   const context = { sampledAt: snapshot.realTime, backend: 'mineflayer' as const, food: snapshot.food,
     oxygen: snapshot.inWater ? snapshot.oxygen : null, headInWater: snapshot.inWater,
     inWater: snapshot.inWater || WATER_BLOCKS.has(snapshot.footing?.block ?? snapshot.standingOn ?? ''),
     carriedFood: edible?.reduce((n, s) => n + s.count, 0) ?? null,
     carriedBoats: boats?.reduce((n, s) => n + s.count, 0) ?? null,
+    carriedMaps,
+    mapSupplies,
+    ...(pacingLoop ? { pacingLoop } : {}),
     currentVehicle: snapshot.vehicle === undefined ? undefined : snapshot.vehicle === null ? null
       : { entityId: snapshot.vehicle.entityId, name: snapshot.vehicle.name },
     nearbyBoats,
@@ -176,6 +197,28 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       support: 'supported', evidence: ['本索引没有额外扫描；没报告的地点与文字保持未知'],
       checks: ['文字保留外部来源；看、开编辑器和真正读到文字不同；操作拒绝不等于路线封死'],
       read: [guide({ skills: ['observe', 'look', 'use'] })], source },
+    { id: 'core.map-exploration', intents: ['explore', 'travel'], title: '制作、开启与查看原版地图（记录已探索区域）',
+      purpose: '用原版地图（filled_map）直观区分已探索与未探索方向，放副手即可边走边绘，避免原地绕圈。',
+      support: 'supported',
+      evidence: [
+        carriedMaps
+          ? `已同步随身地图：成品地图×${carriedMaps.filled}、空白地图×${carriedMaps.empty}`
+          : '随身地图未同步，不能推定没有地图',
+        mapSupplies
+          ? `已同步随身制图材料：${mapSupplies.map(s => `${s.name}×${s.count}`).join('、') || '未见指南针/纸/甘蔗/铁/红石'}。原料≠可合成；附近/存放处未查询`
+          : '制图材料未同步，不能推定没有材料',
+        ...(pacingLoop ? [`近 ${pacingLoop.minutes} 分钟累计行进 ${pacingLoop.pathBlocks} 格但活动范围约 ${pacingLoop.spanBlocks} 格（存在反复绕行）`] : []),
+      ],
+      checks: [
+        '原版空白地图通常需 8 张纸 + 1 个指南针（甘蔗做纸，铁锭与红石做指南针），实际以当前服配方书与背包空位为准',
+        '到目标区后用 use {item:"map"} 开成 filled_map，再用 equip {item:"filled_map",hand:"off"} 放副手边走边绘，并用 mc_view_map 读未探索方向',
+      ],
+      read: [
+        { tool: 'mc_view_map', args: { list: true } },
+        { tool: 'mc_knowledge', args: { id: 'guide/map_exploration' } },
+        { tool: 'mc_knowledge', args: { kind: 'recipe', query: 'map' } },
+        guide({ skills: ['craft', 'use', 'equip'] }),
+      ], source },
     { id: 'core.vertical-access', intents: ['travel', 'explore'], title: '梯子竖井与竹脚手架（替代 1×1 垫柱）',
       purpose: '矿道与高处施工可比较贴墙梯子和竹脚手架；需要拆除时先核对底座归属和影响范围。',
       support: 'supported', evidence: ['有梯井和竹脚手架例程；当前用料、承重、路线与权限仍需确认'],
@@ -245,6 +288,7 @@ export function relevantMinecraftOptionIntents(s: MinecraftOptionsSnapshot): Min
   if (c.inWater === true || c.waterCrossing === 'long_water') intents.push('water');
   if (c.travelling) intents.push('travel');
   if (c.freeSlots === 0) intents.push('inventory');
+  if (c.pacingLoop) intents.push('explore');
   return intents;
 }
 /** Focused discovery for the body owner, even when the assigned task only asked for other facts. */
@@ -300,6 +344,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
   const intents = relevantMinecraftOptionIntents(s);
   const mountScene = hasMountScene(s.context);
   const animalScene = hasAnimalScene(s.context);
+  const mapScene = Boolean(s.context.pacingLoop || (s.context.carriedMaps?.filled ?? 0) > 0 || (s.context.carriedMaps?.empty ?? 0) > 0);
   const animalIntent = intents.find(intent => intent === 'food' || intent === 'travel') ?? 'explore';
   const lead = '[可选办法索引] mc_options {intent:food|equipment|travel|water|inventory|explore|method} 按意图读用途、前提与工具入口；不是强制流程，不执行动作。';
   const formatLine = (intent: MinecraftOptionIntent, o: MinecraftOption) =>
@@ -308,6 +353,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
     .filter(o => o.intents.includes(intent)
       && o.id !== 'core.methods'
       && (o.id !== 'core.horse-travel' || mountScene)
+      && (o.id !== 'core.map-exploration' || mapScene)
       && (o.id !== 'core.animal-husbandry' || (animalScene && intent === animalIntent)))
     .slice(0, 6).map(o => formatLine(intent, o)));
   if (mountScene && !intents.includes('travel')) {

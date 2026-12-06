@@ -162,6 +162,22 @@ function applyAuthoritativeFrame(state: SyncState, window: Window, frame: {items
   window.selectedItem=state.decode!(frame.cursor);
 }
 
+/** A fresh player snapshot after dispatch can restore access, never prove a closed container click. */
+function reconcileClosedContainerClick(bot: Bot, state: SyncState, pending: PendingClick): boolean {
+  if (!pending.sent || pending.window === bot.inventory || activeWindow(bot) !== bot.inventory || !state.decode) return false;
+  const frame = state.authority.get(bot.inventory);
+  if (!frame || frame.fullSeq <= pending.sentSeq) return false;
+  applyAuthoritativeFrame(state, bot.inventory, frame);
+  state.phase = 'ready'; state.reason = undefined; state.pending = null;
+  record(state, 'click-reconciled', { packetSeq: state.packetSeq, sentSeq: pending.sentSeq, slot: pending.slot,
+    windowId: pending.window.id, recoveredWindowId: bot.inventory.id, fullSnapshotSeq: frame.fullSeq,
+    windowClosedBeforeConfirm: true });
+  pending.complete(new InventoryClickSyncError(
+    '容器窗口已关闭，已按完整服务端背包快照恢复库存访问；本次点击未确认成功，未重试',
+    'rollback'));
+  return true;
+}
+
 /** A complete authoritative frame may be finished by later slot/cursor packets. */
 function confirmPendingClick(bot: Bot, state: SyncState, source: 'window_items' | 'set_slot', stateId: unknown): void {
   const pending = state.pending, window = activeWindow(bot), frame = state.authority.get(window);
@@ -292,14 +308,19 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
       if (packet.carriedItem !== undefined) previousFrame.cursor = structuredClone(packet.carriedItem);
       previousFrame.seq = seq;
     }
-    if (!items || items.length < target.slots.length || packet.carriedItem === undefined || target !== window) return;
-    state.authority.set(target, { seq, fullSeq: seq, items: structuredClone(items), cursor: structuredClone(packet.carriedItem) });
+    if (!items || items.length < target.slots.length || packet.carriedItem === undefined) return;
+    const frame = { seq, fullSeq: seq, items: structuredClone(items), cursor: structuredClone(packet.carriedItem) };
+    state.authority.set(target, frame);
+    // A full player snapshot can also race with the local close. Keep it for
+    // rollback, but never unlock an active container based on player slots.
+    if (target !== window) return;
     const pending = state.pending;
     if (pending && !pending.sent) {
       if (state.phase === 'quarantined' && pending.nativeSettled) restoreUnsentInventoryClick(bot, state, pending);
       return;
     }
     if (pending && seq <= pending.sentSeq) return;
+    if (pending && reconcileClosedContainerClick(bot, state, pending)) return;
     // The failed operation has already returned. A later complete server view
     // can restore inventory access without claiming that the click succeeded.
     // Once the one click packet is sent, the pinned Mineflayer clickWindow only
@@ -391,6 +412,7 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
   state.phase = 'pending'; state.pending = pending;
   const timer = setTimeout(() => {
     if (state.pending !== pending) return;
+    if (reconcileClosedContainerClick(bot, state, pending)) return;
     const frame = state.authority.get(window);
     const fullAfterDispatch = pending.sent && !!frame && frame.fullSeq > pending.sentSeq;
     const mismatchedSlots = fullAfterDispatch

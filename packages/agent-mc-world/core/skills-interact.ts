@@ -34,6 +34,7 @@ import {
   readBodyArmor, readHasChest, readHorseTamed, readSaddled, readSheepColor, readSitting, readTamedBy, tamedByMe,
   unknownUseTargetText,
 } from './entity-facts.ts';
+import { readMapId } from './item-facts.ts';
 import { HOE_TILLED, SHOVEL_PATH } from './blueprint-registry.ts';
 import {
   askedLabel, invCount, invGains, invItemNamed, invLosses, invSnapshot, itemAsked, noSuchItem, type InvPred,
@@ -1463,6 +1464,12 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
   }
   // 通用使用按整包前后差值回报；无变化时明确无法确认效果。
   const beforeInv = invSnapshot(bot);
+  const beforeMapIds = held === 'map'
+    ? new Set(bot.inventory.items()
+      .filter((item) => item.name === 'filled_map')
+      .map((item) => readMapId(item as Parameters<typeof readMapId>[0]))
+      .filter((id): id is number => typeof id === 'number' && Number.isInteger(id)))
+    : null;
   const beforeWindow = bot.currentWindow;
   await activateItem();
   if (bot.currentWindow !== beforeWindow && consumesOpenWindow(ctx.batch?.steps[ctx.batch.index + 1])
@@ -1479,6 +1486,22 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
   checkAbort(ctx);
   const note = useInvNote(beforeInv, bot);
   const handNote = handChangedAfterUse ? ';使用请求发送后主手发生变化，未对新主手发送松开使用' : '';
+  if (held === 'map') {
+    const emptyBefore = beforeInv.get('map') ?? 0;
+    const emptyAfter = invCount(bot, (name) => name === 'map');
+    const filledBefore = beforeInv.get('filled_map') ?? 0;
+    const filledAfter = invCount(bot, (name) => name === 'filled_map');
+    if (emptyAfter < emptyBefore && filledAfter > filledBefore) {
+      const afterIds = bot.inventory.items()
+        .filter((item) => item.name === 'filled_map')
+        .map((item) => readMapId(item as Parameters<typeof readMapId>[0]))
+        .filter((id): id is number => typeof id === 'number' && Number.isInteger(id));
+      const newIds = [...new Set(afterIds.filter((id) => !beforeMapIds?.has(id)))];
+      const idText = newIds.length ? `成品地图 #${newIds.join('、#')}` : '新的成品地图';
+      const viewArg = newIds.length === 1 ? ` {"id":${newIds[0]}}` : ' {"list":true}';
+      return `使用空白地图后检测到背包消耗空白地图并新增${idText}${note ? `（${note}）` : ''}；可放到副手 {"skill":"equip","item":"filled_map","hand":"off"} 边走边绘，用 mc_view_map${viewArg} 查看已探索与未探索方向${handNote}`;
+    }
+  }
   const openedScreen = serverScreen(bot);
   if (openedScreen && (openedScreen.kind === 'book' || openedScreen.kind === 'dialog')) {
     return `用了${label};${renderScreen(openedScreen)}\n用 mc_window 读，用 menu_close 关闭${note ? `；${note}` : ''}${handNote}`;

@@ -40,7 +40,8 @@ import { FOOD_COOKING } from './vanilla-food.ts';
 import { PlayerMemoryRecall, requestsCurrentFact, requestsSharedHistory } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
 import { RsiDistiller } from './rsi-loop.ts';
-import { buildExplorationPulse, renderExplorationPulse } from './exploration-pulse.ts';
+import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse } from './exploration-pulse.ts';
+import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-click-sync.ts';
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
@@ -687,6 +688,9 @@ export class MinecraftWorld implements World {
   private submapTrail: Array<{ x: number; z: number }> = [];
   private trailBot?: WeakRef<Bot>;
   private trailScope = '';
+  private readonly explorationLoop = new ExplorationLoopTracker();
+  private exploreAnchor: { scope: string; x: number; z: number; lastX: number; lastZ: number } | null = null;
+  private strayWindowTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAddressedSelfAt = 0;
   private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
@@ -1108,6 +1112,42 @@ export class MinecraftWorld implements World {
     if (distance >= 3) {
       this.submapTrail.push({ x: pos.x, z: pos.z });
       if (this.submapTrail.length > 14) this.submapTrail.shift();
+    }
+  }
+
+  private explorationScope(bot: Bot): string {
+    const { key, revision } = readWorldIdentity(bot);
+    return key ? JSON.stringify([this.connectionGeneration, this.realmKey(), key, revision]) : '';
+  }
+
+  /** Only the live tick advances history. UI and model reads must never write the exploration ledger. */
+  private sampleExploration(bot: Bot): void {
+    const pos = bot.entity?.position;
+    const scope = this.explorationScope(bot);
+    if (!scope || !pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)
+      || this.bridge?.connectionState?.ready === false || bot._client?.state !== 'play') return;
+    let anchor = this.exploreAnchor;
+    if (!anchor || anchor.scope !== scope || Math.hypot(pos.x - anchor.lastX, pos.z - anchor.lastZ) > 96) {
+      this.explorationLoop.reset();
+      this.exploreAnchor = anchor = { scope, x: pos.x, z: pos.z, lastX: pos.x, lastZ: pos.z };
+    }
+    anchor.lastX = pos.x;
+    anchor.lastZ = pos.z;
+    this.explorationLoop.observe(scope, pos.x, pos.z);
+    const dx = pos.x - anchor.x;
+    const dz = pos.z - anchor.z;
+    const displaced = Math.round(Math.hypot(dx, dz));
+    if (displaced >= 32) {
+      const dir = bearing(dx, dz);
+      const dim = worldDimensionOf(bot);
+      if (dir && dim) {
+        this.explored.useRealm(this.realmKey());
+        const existing = this.explored.currentDimensionMap(dim, this.realmKey())[dir];
+        if (!existing || displaced >= existing.distance + 24) {
+          const biome = typeof bot.blockAt === 'function' ? biomeAt(bot, pos) : 'unknown';
+          this.explored.record(dim, dir, displaced, biome);
+        }
+      }
     }
   }
 
@@ -1830,7 +1870,7 @@ export class MinecraftWorld implements World {
     return {
       'minecraft.version': this.bridge?.bot?.version ?? this.cfg.version,
       'minecraft.world': worldEnvLine(this.worldIdentity()),
-      'minecraft.explored': this.explored.summary(normalizeDimension(this.bridge?.bot?.game?.dimension)),
+      'minecraft.explored': this.explored.summary(worldDimensionOf(this.bridge?.bot), this.realmKey()),
       // 上下文截断时读取当前非默认设置，同时注明被蓝图预留收口的垫脚料。
       'minecraft.policy': renderPolicyEnv(this.policy.get(), false, this.blueprintHeldScaffold(), this.bridge?.bot?.registry),
       'minecraft.camera': this.cfg.client.enabled
@@ -1891,11 +1931,12 @@ export class MinecraftWorld implements World {
     const running = activityQueue?.running;
     const frontier = bot ? buildExplorationPulse({
       snapshot: snap,
-      exploredMap: this.explored.currentDimensionMap(snap.dimension, this.realmKey()),
+      exploredMap: this.explored.currentDimensionMap(worldDimensionOf(bot), this.realmKey()),
       activeGoalsCount: goals.length,
       working: !!(running || activityQueue?.waiting.length || activityQueue?.hold || this.bodyInhibitReason
         || this.combat?.active || this.reflexes?.environmentOwnerKind),
       serverGuideEntries: this.activeGuide()?.entries,
+      pacingLoop: this.explorationLoop.assess(Date.now(), this.explorationScope(bot)),
     }) : undefined;
     const waterScope = this.journeyScope();
     const waterGen = String(this.connectionGeneration);
@@ -2742,7 +2783,11 @@ export class MinecraftWorld implements World {
       directionalSweeps: this.directionalSweeps,
       works: this.works,
       scaffolds: this.scaffolds,
-      explored: (dimension, direction, distance, biome) => this.explored.record(dimension, direction, distance, biome),
+      explored: (dimension, direction, distance, biome) => {
+        if (dimension !== worldDimensionOf(this.bridge?.bot)) return;
+        this.explored.useRealm(this.realmKey());
+        this.explored.record(dimension, direction, distance, biome);
+      },
       searchContext: () => ({
         connectionGeneration: this.connectionGeneration,
         realm: this.realmKey(),
@@ -3086,6 +3131,7 @@ export class MinecraftWorld implements World {
     this.serverLifecycleTarget = null;
     this.host = null;
     if (this.worldTimer) clearInterval(this.worldTimer);
+    if (this.strayWindowTimer) { clearTimeout(this.strayWindowTimer); this.strayWindowTimer = null; }
     this.worldTimer = null;
     if (this.guiKickTimer) clearTimeout(this.guiKickTimer);
     this.guiKickTimer = null;
@@ -7762,10 +7808,35 @@ export class MinecraftWorld implements World {
   }
 
   /** 队列清空后的窗口卫生:忘关的窗口服务端一直记着开,同步屏就一直糊在画面上 */
-  protected closeStrayWindow(): void {
+  protected closeStrayWindow(deadlineMs?: number): void {
+    if (this.strayWindowTimer) {
+      clearTimeout(this.strayWindowTimer);
+      this.strayWindowTimer = null;
+    }
     const bot = this.bridge?.bot;
     const w = bot?.currentWindow;
-    if (!bot || !w) return;
+    const status = this.executor?.status();
+    if (!bot || !w || this.shuttingDown || this.methodOwnsBody() || this.combat?.active
+      || this.reflexes?.environmentOwnerKind || status?.running || status?.waiting.length || status?.hold) return;
+    const now = Date.now();
+    const limit = deadlineMs ?? (now + INVENTORY_CLICK_CONFIRM_MS + 500);
+    if (inventoryClickState(bot).phase === 'pending') {
+      if (now >= limit) return;
+      if (deadlineMs === undefined) this.diag.write({
+        lane: 'skill', event: 'stray-window-close-deferred',
+        msg: `队列空了但容器窗口(${w.type})仍有未决库存点击,暂缓关闭等待服务端回包`,
+      });
+      this.strayWindowTimer = setTimeout(() => {
+        this.strayWindowTimer = null;
+        if (this.bridge?.bot !== bot || bot.currentWindow !== w) return;
+        try { this.closeStrayWindow(limit); }
+        catch (error) {
+          this.diag.write({ lane: 'skill', event: 'stray-window-close-failed', msg: String(error), level: 'warn' });
+        }
+      }, 250);
+      this.strayWindowTimer.unref?.();
+      return;
+    }
     this.diag.write({
       lane: 'skill', event: 'stray-window-close',
       msg: `队列空了容器窗口还开着(${w.type}),兜底关掉`,
@@ -9158,6 +9229,10 @@ export class MinecraftWorld implements World {
     this.furnaceTick();
     // 只有表里存在 plan 才会现读；状态边沿去抖唤醒，稳定态每秒检查不发文字。
     this.publishGoalPlanEdges('debounce');
+    try { this.sampleExploration(bot); }
+    catch (error) {
+      this.diag.write({ lane: 'world', event: 'exploration-sample-failed', msg: String(error), level: 'warn' });
+    }
     this.collectGoalExploration(Date.now());
     this.staleGoalTick(Date.now());
     const now0 = Date.now();
@@ -10370,7 +10445,7 @@ export class MinecraftWorld implements World {
     const parts = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...segs.map(({key,text})=>({key,text})),
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'explored', text: this.explored.summary(normalizeDimension(snap.dimension)) }];
+      { key: 'explored', text: this.explored.summary(this.bridge?.bot ? worldDimensionOf(this.bridge.bot) : normalizeDimension(snap.dimension), this.realmKey()) }];
     const journey=this.journeyObserver.reading(this.journeyScope(),String(this.connectionGeneration),now);
     if(journey)parts.push({key:'journey',text:journeyOpportunityText(journey,{guidance:false})});
     this.requestFactsCache = {

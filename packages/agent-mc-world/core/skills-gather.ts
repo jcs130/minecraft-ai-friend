@@ -1,4 +1,5 @@
 import { observationView, observedBlock } from './perception-sight.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
 /**
@@ -744,6 +745,8 @@ export async function skillFind(
   ctx.search.history.sync(ctx.search.scope());
   const continuation = direction === undefined ? undefined : ctx.findContinuation;
   const start = continuation?.origin ?? { x: bot.entity.position.x, z: bot.entity.position.z };
+  const startWorld = readWorldIdentity(bot);
+  const startDimension = worldDimensionOf(bot);
   const finish = (text: string, hit: ExploreHit | null): string => {
     if (hit) rememberFindHit(ctx, target, hit);
     return text;
@@ -874,9 +877,10 @@ export async function skillFind(
   const settle = (): void => {
     // Combat/escape movement is not scanned coverage. Keep hits, but do not
     // promote an interrupted route into a complete directional sweep.
-    if (continuation?.interrupted) return;
+    if (continuation?.interrupted || readWorldIdentity(bot).revision !== startWorld.revision
+      || worldDimensionOf(bot) !== startDimension) return;
     const d = Math.round(walked());
-    if (d > 0) ctx.explored?.(dimensionOf(bot), direction, d, biomeAt(bot, bot.entity.position));
+    if (d > 0) ctx.explored?.(startDimension, direction, d, biomeAt(bot, bot.entity.position));
   };
 
   const [dx, dz] = DIRECTIONS[direction];

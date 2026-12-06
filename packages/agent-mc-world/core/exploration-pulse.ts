@@ -8,12 +8,106 @@ const COMPASS_ORDER: Direction[] = [
   'north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest',
 ];
 
+export interface ExplorationPacingLoop {
+  minutes: number;
+  pathBlocks: number;
+  spanBlocks: number;
+  netBlocks: number;
+  distinctChunks: number;
+}
+
+/** Tracks recent real observed XZ positions to detect prolonged in-place pacing / circling. */
+export class ExplorationLoopTracker {
+  private scope = '';
+  private points: Array<{ x: number; z: number; at: number }> = [];
+  private static readonly WINDOW_MS = 12 * 60_000;
+  private static readonly MIN_SPAN_MS = 2 * 60_000;
+  private static readonly MIN_STEP_BLOCKS = 6;
+  private static readonly TELEPORT_RESET_BLOCKS = 96;
+  private static readonly MAX_POINTS = 160;
+
+  reset(): void {
+    this.scope = '';
+    this.points = [];
+  }
+
+  observe(scope: string, x: number, z: number, now = Date.now()): void {
+    if (!scope || !Number.isFinite(x) || !Number.isFinite(z)) return;
+    if (this.scope !== scope) {
+      this.scope = scope;
+      this.points = [{ x, z, at: now }];
+      return;
+    }
+    const last = this.points.at(-1);
+    if (!last) {
+      this.points.push({ x, z, at: now });
+      return;
+    }
+    const dist = Math.hypot(x - last.x, z - last.z);
+    if (dist > ExplorationLoopTracker.TELEPORT_RESET_BLOCKS) {
+      this.points = [{ x, z, at: now }];
+      return;
+    }
+    if (dist >= ExplorationLoopTracker.MIN_STEP_BLOCKS) {
+      this.points.push({ x, z, at: now });
+      if (this.points.length > ExplorationLoopTracker.MAX_POINTS) this.points.shift();
+    }
+    this.prune(now);
+  }
+
+  private prune(now: number): void {
+    const cutoff = now - ExplorationLoopTracker.WINDOW_MS;
+    while (this.points.length > 2 && this.points[0]!.at < cutoff) {
+      this.points.shift();
+    }
+  }
+
+  assess(now = Date.now(), scope = this.scope): ExplorationPacingLoop | null {
+    if (scope !== this.scope) return null;
+    const points = this.points.filter(p => p.at >= now - ExplorationLoopTracker.WINDOW_MS);
+    if (points.length < 6) return null;
+    const first = points[0]!;
+    const last = points[points.length - 1]!;
+    const elapsedMs = last.at - first.at;
+    if (elapsedMs < ExplorationLoopTracker.MIN_SPAN_MS) return null;
+    let pathBlocks = 0;
+    let minX = first.x, maxX = first.x, minZ = first.z, maxZ = first.z;
+    const chunks = new Set<string>();
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i]!;
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+      chunks.add(`${Math.floor(p.x / 16)},${Math.floor(p.z / 16)}`);
+      if (i > 0) {
+        const prev = points[i - 1]!;
+        pathBlocks += Math.hypot(p.x - prev.x, p.z - prev.z);
+      }
+    }
+    const spanBlocks = Math.hypot(maxX - minX, maxZ - minZ);
+    const netBlocks = Math.hypot(last.x - first.x, last.z - first.z);
+    const pathToSpan = pathBlocks / Math.max(24, spanBlocks);
+    if (pathBlocks < 160 || spanBlocks > 220 || pathToSpan < 2.2 || netBlocks > Math.max(80, spanBlocks * 0.65)) {
+      return null;
+    }
+    return {
+      minutes: Math.max(2, Math.round(elapsedMs / 60_000)),
+      pathBlocks: Math.round(pathBlocks),
+      spanBlocks: Math.round(spanBlocks),
+      netBlocks: Math.round(netBlocks),
+      distinctChunks: chunks.size,
+    };
+  }
+}
+
 export interface ExplorationPulseInput {
   snapshot: WorldSnapshot;
   exploredMap?: ExploreMap;
   activeGoalsCount: number;
   working: boolean;
   serverGuideEntries?: ReadonlyArray<Pick<MinecraftServerGuide['entries'][number], 'id' | 'title'>>;
+  pacingLoop?: ExplorationPacingLoop | null;
 }
 
 export interface ExplorationPulse {
@@ -23,6 +117,8 @@ export interface ExplorationPulse {
   maxDistance: number;
   missingMilestones: string[];
   hasVerticalTools: boolean;
+  carriedMaps: { filled: number; empty: number } | null;
+  pacingLoop: ExplorationPacingLoop | null;
   serverHighlights: string[];
   activeGoalsCount: number;
   working: boolean;
@@ -30,10 +126,14 @@ export interface ExplorationPulse {
 
 export function buildExplorationPulse(input: ExplorationPulseInput): ExplorationPulse {
   const { inventory, equipment, invSynced } = input.snapshot;
-  const carried = invSynced ? [...inventory, ...equipment]
-    .filter(item => item.name && (item.count ?? 1) > 0)
-    .map(item => item.name.replace(/^minecraft:/u, '')) : [];
+  const carriedItems = invSynced ? [...inventory, ...equipment]
+    .filter(item => item.name && (item.count ?? 1) > 0) : [];
+  const carried = carriedItems.map(item => item.name.replace(/^minecraft:/u, ''));
   const hasAny = (re: RegExp) => carried.some(name => re.test(name));
+  const countOf = (target: string) => carriedItems
+    .filter(item => item.name.replace(/^minecraft:/u, '') === target)
+    .reduce((sum, item) => sum + (item.count ?? 1), 0);
+  const carriedMaps = invSynced ? { filled: countOf('filled_map'), empty: countOf('map') } : null;
   const gearTier: ExplorationPulse['gearTier'] = hasAny(/(?:diamond|netherite)_(?:pickaxe|sword|chestplate)/)
     ? 'diamond+'
     : hasAny(/iron_(?:pickaxe|sword|chestplate)/)
@@ -47,6 +147,7 @@ export function buildExplorationPulse(input: ExplorationPulseInput): Exploration
     if (!hasAny(/(?:^|_)(?:boat|chest_boat|raft|chest_raft)$/)) missingMilestones.push('船或木筏');
     if (!hasAny(/(?:ladder|scaffolding)/)) missingMilestones.push('梯子/脚手架');
     if (!hasAny(/(?:^|_)bed$/)) missingMilestones.push('随身床');
+    if (carriedMaps && carriedMaps.filled === 0 && carriedMaps.empty === 0) missingMilestones.push('探索地图');
   }
 
   const hasVerticalTools = input.snapshot.invSynced && hasAny(/(?:ladder|scaffolding)/);
@@ -78,6 +179,8 @@ export function buildExplorationPulse(input: ExplorationPulseInput): Exploration
     maxDistance,
     missingMilestones,
     hasVerticalTools,
+    carriedMaps,
+    pacingLoop: input.pacingLoop ?? null,
     serverHighlights,
     activeGoalsCount: input.activeGoalsCount,
     working: input.working,
@@ -92,6 +195,15 @@ export function summarizeExplorationFrontier(pulse: Pick<ExplorationPulse, 'shal
 /** Bounded present-tense factual summary encouraging exploration, clean vertical tools, and RSI self-evolution. */
 export function renderExplorationPulse(pulse: ExplorationPulse): string {
   const parts = [summarizeExplorationFrontier(pulse)];
+  if (pulse.pacingLoop) {
+    const loop = pulse.pacingLoop;
+    const mapHint = pulse.carriedMaps?.filled
+      ? '用 mc_view_map 看图面未绘方向'
+      : pulse.carriedMaps?.empty
+        ? '用 use {item:"map"} 开随身空白地图'
+        : '可核对配方做地图开图记边界（mc_options {intent:"explore"}）';
+    parts.push(`近${loop.minutes}分钟累计行进${loop.pathBlocks}格但范围约${loop.spanBlocks}格（反复绕行）；${mapHint}或换方向突破`);
+  }
   if (pulse.missingMilestones.length > 0) {
     parts.push(`当前${pulse.gearTier === 'basic' ? '仍处基础石木档' : `档位 ${pulse.gearTier}`}，随身未备：${pulse.missingMilestones.slice(0, 4).join('、')}`);
   }
@@ -102,5 +214,6 @@ export function renderExplorationPulse(pulse: ExplorationPulse): string {
     ? '按现有任务和目标安排探索；前沿记录不代表路线已验证。'
     : '空闲时可用 mc_options {intent:"explore"} 比较新方向，按需用 mc_goal 登记，核验路线后行动。';
   const text = `[探索与成长脉搏] ${parts.join('；')}。${hint}`;
-  return text.length > 380 ? `${text.slice(0, 377)}...` : text;
+  const cap = pulse.pacingLoop ? 440 : 380;
+  return text.length > cap ? `${text.slice(0, cap - 3)}...` : text;
 }

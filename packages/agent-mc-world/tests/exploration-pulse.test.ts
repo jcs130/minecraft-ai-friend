@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { ExploreBook } from '../core/explored.ts';
-import { buildExplorationPulse, renderExplorationPulse } from '../core/exploration-pulse.ts';
+import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse } from '../core/exploration-pulse.ts';
 import { GameMemoryBook, type GameMemoryContext } from '../core/game-memory.ts';
 import { experienceHash, OperationExperienceBook } from '../core/operation-experience.ts';
 import { RsiDistiller } from '../core/rsi-loop.ts';
 import type { WorldSnapshot } from '../core/terrain.ts';
 import { MinecraftWorld } from '../core/world.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import type { Bot } from 'mineflayer';
 import { methodHarness } from './method-harness.ts';
 
 const dirs: string[] = [];
@@ -66,6 +68,32 @@ it('gives the live options handler the same new, read-only frontier as the curre
   } finally { r.close(); }
 });
 
+it('records live movement only on sampling and keeps both prompt and fact projections in the actual world', () => {
+  const r = methodHarness('1.21.1');
+  const bot = r.bot as unknown as Bot;
+  const dispose = installWorldIdentity(bot);
+  const sample = () => (r.world as unknown as { sampleExploration(bot: Bot): void }).sampleExploration(bot);
+  const facts = () => r.world.requestFacts()?.parts?.find(p => p.key === 'explorationPulse')?.text;
+  const prompt = () => r.world.envPromptVars()['minecraft.explored'];
+  try {
+    r.bot._client.emit('login', { worldName: 'minecraft:world_new' });
+    sample();
+    const write = vi.spyOn(ExploreBook.prototype, 'record');
+    r.bot.entity.position.x += 48;
+    facts(); facts();
+    expect(write).not.toHaveBeenCalled();
+    sample();
+    expect(write).toHaveBeenCalledWith('minecraft:world_new', 'east', 48, expect.any(String));
+    expect(facts()).toContain('历史单向最远 48 格');
+    expect(prompt()).toContain('东48');
+    r.bot._client.emit('respawn', { worldName: 'minecraft:overworld' });
+    expect(facts()).not.toContain('历史单向最远 48 格');
+    expect(prompt()).not.toContain('东48');
+    sample();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally { dispose(); r.close(); }
+});
+
 it('does not prescribe a new goal during current work or infer equipment from raw materials', () => {
   const snapshot = { inventory: [{ name: 'iron_ingot', count: 2 }, { name: 'bamboo_chest_raft', count: 1 }],
     equipment: [], invSynced: true } as unknown as WorldSnapshot;
@@ -76,6 +104,43 @@ it('does not prescribe a new goal during current work or infer equipment from ra
   expect(rendered).toContain('按现有任务和目标安排探索');
   expect(rendered).not.toContain('mc_goal');
   expect(rendered).not.toContain('继续推进当前探索目标');
+});
+
+it('detects prolonged circling in place without false-triggering on straight-line travel and surfaces map hints', () => {
+  const tracker = new ExplorationLoopTracker();
+  const t0 = Date.parse('2026-12-06T18:22:00+08:00');
+  // Straight-line travel west for 300 blocks -> never triggers loop
+  for (let i = 0; i <= 15; i++) {
+    tracker.observe('s1', -1700 - i * 20, -700, t0 + i * 15_000);
+  }
+  expect(tracker.assess(t0 + 15 * 15_000)).toBeNull();
+
+  // Back-and-forth circling inside a ~120x80 block peninsula over 6 minutes -> triggers loop
+  const waypoints: Array<[number, number]> = [
+    [-1710, -780], [-1660, -730], [-1740, -700], [-1650, -720],
+    [-1720, -770], [-1670, -740], [-1730, -710], [-1690, -750],
+  ];
+  for (let i = 0; i < waypoints.length; i++) {
+    tracker.observe('s2', waypoints[i]![0], waypoints[i]![1], t0 + i * 45_000);
+  }
+  const loop = tracker.assess(t0 + (waypoints.length - 1) * 45_000);
+  expect(loop).not.toBeNull();
+  expect(tracker.assess(t0 + 6 * 60_000, 'another world')).toBeNull();
+  expect(tracker.assess(t0 + 24 * 60_000)).toBeNull();
+  expect(tracker.assess(t0 + (waypoints.length - 1) * 45_000)).toEqual(loop);
+  expect(loop!.pathBlocks).toBeGreaterThanOrEqual(160);
+  expect(loop!.spanBlocks).toBeLessThanOrEqual(220);
+
+  const noMapSnap = { inventory: [{ name: 'iron_sword', count: 1 }], equipment: [], invSynced: true } as unknown as WorldSnapshot;
+  const pulseNoMap = buildExplorationPulse({ snapshot: noMapSnap, activeGoalsCount: 1, working: false, pacingLoop: loop });
+  expect(pulseNoMap.missingMilestones).toContain('探索地图');
+  expect(renderExplorationPulse(pulseNoMap)).toContain('反复绕行');
+  expect(renderExplorationPulse(pulseNoMap)).toContain('核对配方做地图');
+
+  const withMapSnap = { inventory: [{ name: 'filled_map', count: 1 }], equipment: [], invSynced: true } as unknown as WorldSnapshot;
+  const pulseWithMap = buildExplorationPulse({ snapshot: withMapSnap, activeGoalsCount: 1, working: false, pacingLoop: loop });
+  expect(pulseWithMap.missingMilestones).not.toContain('探索地图');
+  expect(renderExplorationPulse(pulseWithMap)).toContain('mc_view_map');
 });
 
 function remember(book: GameMemoryBook, context: GameMemoryContext, summary: string, tags: string[]) {
