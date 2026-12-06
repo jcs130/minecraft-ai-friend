@@ -120,6 +120,10 @@ export function extractAvatarStageCue(state: unknown, sourceId?: string): Speech
     .find(
       (a) =>
         a?.kind === 'presentation' &&
+        (!a.avatarId || a.avatarId === avatarId) &&
+        (a.command as Record<string, unknown> | undefined)?.scope !== 'preview' &&
+        (!(a.command as Record<string, unknown> | undefined)?.targetSession ||
+          (a.command as Record<string, unknown>).targetSession === row.audioOwner) &&
         (a.command as Record<string, unknown> | undefined)?.audioActionId === fg.id &&
         ['queued', 'playing'].includes(String(a.status)),
     );
@@ -147,7 +151,7 @@ export class SpeechMotionWatcher {
   constructor(
     private readonly options: {
       endpoint: string;
-      sourceId?: string;
+      sourceId?: string | (() => string | undefined);
       intervalMs?: number;
       cooldownMs?: number;
       onCue: (cue: SpeechMotionCue) => void;
@@ -175,7 +179,10 @@ export class SpeechMotionWatcher {
         if (!res.ok) return;
         const data = await res.json();
         if (this.controller.signal.aborted) return;
-        const cue = extractAvatarStageCue(data, this.options.sourceId);
+        const source = this.options.sourceId;
+        const sourceId = typeof source === 'function' ? source() : source;
+        if (typeof source === 'function' && !sourceId) return;
+        const cue = extractAvatarStageCue(data, sourceId);
         if (!cue?.actionId || cue.actionId === this.lastActionId) return;
         this.lastActionId = cue.actionId;
         const now = Date.now();
