@@ -244,6 +244,18 @@ final class GuideCompanions implements Listener {
         if (maid!=null) {
             out.getAsJsonObject("guide").addProperty("name",maid.getName().getString());
             out.addProperty("soundPackId",maid.getSoundPackId());
+            var entity=maid.getBukkitEntity();
+            var at=entity.getLocation();
+            var presence=new JsonObject();
+            presence.addProperty("observedAtMs",System.currentTimeMillis());
+            presence.addProperty("world",at.getWorld().getKey().toString());
+            presence.addProperty("x",rounded(at.getX()));
+            presence.addProperty("y",rounded(at.getY()));
+            presence.addProperty("z",rounded(at.getZ()));
+            var ownerAt=actor.getLocation();
+            if(ownerAt.getWorld().equals(at.getWorld()))presence.addProperty("distance",rounded(ownerAt.distance(at)));
+            presence.addProperty("trackedByOwner",entity.getTrackedBy().contains(actor));
+            out.add("presence",presence);
             if (guide.confirmed&&ready()) {
                 try { out.add("rpg",JsonParser.parseString(ResidentBodyAccess.rpg(guide.body))); }
                 catch (RuntimeException loading) { /* The body or profile may still be starting. */ }
@@ -251,6 +263,8 @@ final class GuideCompanions implements Listener {
         }
         return out;
     }
+
+    private static double rounded(double value){return Math.round(value*100.0)/100.0;}
 
     JsonArray online() {
         var rows=new JsonArray();

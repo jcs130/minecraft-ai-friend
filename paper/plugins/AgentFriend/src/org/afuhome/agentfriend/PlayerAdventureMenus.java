@@ -84,7 +84,7 @@ final class PlayerAdventureMenus implements Listener {
     }
 
     private static void companionFallback(Player p){
-        p.sendMessage("§b看不到伙伴菜单？可用 /qdmaid guide status 查看，/qdmaid guide recall 召回。");
+        p.sendMessage("§b看不到伙伴菜单？可用 /qdmaid guide status 核对伙伴 UUID、位置和距离，/qdmaid guide recall 召回。");
     }
 
     View view(Player p,Page page,String detail){

@@ -70,7 +70,10 @@ final class GuideCompanionMenu {
                 buttons.add(button(20,Action.GUIDE_CLASS,"IRON_SWORD","选择职业"));
                 buttons.add(button(24,Action.GUIDE_SKILLS,"ENCHANTED_BOOK","查看与学习技能"));
             }
-            return message(buttons,summary+(bool(state,"loaded")?"\n靠近后叫她的名字，就可以说话。":"\n原伙伴暂未加载，可以尝试召回。"));
+            String instruction=bool(state,"loaded")?"靠近后叫她的名字，就可以说话。":"原伙伴暂未加载，可以尝试召回。";
+            String maidId=guide.get("maidId").getAsString();
+            buttons.add(button(4,Action.NONE,"LANTERN",summary,instruction,"伙伴 UUID",maidId));
+            return summary+"\n"+instruction+"\n伙伴 UUID\n"+maidId;
         }
         if(!bool(rpg,"available"))return message(buttons,summary+" · 正在读取职业档案。");
         if(page==Page.GUIDE_CLASS){
