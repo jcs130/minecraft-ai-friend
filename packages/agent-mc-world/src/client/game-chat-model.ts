@@ -1,4 +1,4 @@
-import type { LLMUsage } from '../contracts/host.ts';
+import type { LLMUsage, MinecraftChatDraftInput } from '../contracts/host.ts';
 import { createSpecialistResponses, validateSpecialistRoute, type SpecialistRoute } from './specialist-responses.ts';
 
 export interface MinecraftChatModelOptions extends SpecialistRoute {
@@ -12,8 +12,8 @@ export interface MinecraftChatModelOptions extends SpecialistRoute {
 export function createMinecraftChatModel(options: MinecraftChatModelOptions) {
   const ask = createSpecialistResponses(options.url, options.apiKey);
   validateSpecialistRoute(options);
-  return async ({ instruction, payload }: { instruction: string; payload: string }, signal: AbortSignal): Promise<string> => {
-    if (!instruction.trim() || instruction.length > 3000 || !payload.trim() || payload.length > 5000) {
+  return async ({ instruction, payload }: MinecraftChatDraftInput, signal: AbortSignal): Promise<string> => {
+    if (!instruction.trim() || instruction.length > 4000 || !payload.trim() || payload.length > 6000) {
       throw new Error('游戏交流请求超出短对话预算。');
     }
     const text = await ask({ model: options.model, reasoningEffort: options.reasoningEffort, instruction,

@@ -533,6 +533,7 @@ export class MinecraftWorldProxy implements World {
             if (Buffer.byteLength(JSON.stringify(req.input)) > 16_384) throw new Error('Chat classification input too large');
             value = await classifyPublicChat(host.decisions, req.input, { allowAmbientPiggyback: true, signal: request.signal });
           } else if (req.kind === 'chat-draft' && host.draftMinecraftChat) {
+            if (Buffer.byteLength(JSON.stringify(req.input)) > 32_768) throw new Error('Chat draft input too large');
             value = await host.draftMinecraftChat(req.input, request.signal);
           } else throw new Error('Minecraft model service is unavailable');
           request.signal.throwIfAborted();

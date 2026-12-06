@@ -1,14 +1,41 @@
 import type { EventEnvelope, ToolDef } from './host.ts';
 
+export type ChatReplyEligibility = 'eligible' | 'bystander' | 'ambiguous' | 'system';
+
+export interface ChatRoutingBinding {
+  messageId: string;
+  channel: 'public' | 'private' | 'nearby' | 'system';
+  address: 'self' | 'other' | 'none';
+  replyEligibility: ChatReplyEligibility;
+  verifiedSpeaker: { account: string; uuid: string; displayName?: string } | null;
+  serverRealm: string;
+  worldKey: string | null;
+  connectionGeneration: number;
+  observedAt: number;
+  expiresAt: number;
+}
+
+export interface ChatRoutingRejection {
+  reason: string;
+  messageId?: string;
+  expectedChannel?: string;
+  actualChannel?: string;
+  replyEligibility?: string;
+}
+
 export const MINECRAFT_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_chat',
   tags: ['speak'],
   bodyControl: 'independent',
-  description: 'Send one game message while movement continues. Use {text} for the server default channel, {text,to} for a private reply (exact account name or unique mc_social nickname), or {text,reply:true} to reply directly on the same private /msg channel to the most recent verified whisper sender on this connection (within 15 minutes). A text send does not prove the player read or heard it.',
+  description: 'Send one game message while movement continues. Use {text} for the server default channel, {text,to} for a private reply (exact account name or unique mc_social nickname), or {text,reply:true} to reply directly on the same private /msg channel to the most recent verified whisper sender on this connection (within 15 minutes). Optional replyToMessageId binds this reply to a specific incoming message for strict channel/speaker/expiry checks. A text send does not prove the player read or heard it.',
   parameters: { type: 'object', additionalProperties: false, required: ['text'], properties: {
     text: { type: 'string', minLength: 1, maxLength: 256 },
     to: { type: 'string', minLength: 1, maxLength: 32, description: 'Exact in-game account name or unique mc_social nickname for a private reply.' },
     reply: { type: 'boolean', description: 'true = use the most recent verified incoming whisper on this connection (within 15 minutes).' },
+    replyToMessageId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional incoming messageId to verify speaker, channel, expiry and connection match before sending.' },
+    proactive: { type: 'boolean', description: 'Optional true when explicitly initiating a proactive greeting rather than replying to bystander chatter.' },
+    invitationId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional accepted meet/visit invitationId to validate progress or blocked follow-up claims.' },
+    taskReceiptVersion: { type: 'integer', minimum: 0, description: 'Optional taskReceiptVersion observed when composing an invitation follow-up.' },
   } },
 };
 
@@ -23,8 +50,9 @@ export interface MinecraftCommunicationEvent {
 }
 
 const incomingFields = [
-  'channel', 'uname', 'senderUuid', 'speakerOrigin', 'identityEvidence', 'chatBody', 'source',
-  'address', 'replyTo', 'socialNote',
+  'channel', 'uname', 'senderUuid', 'senderDisplayName', 'speakerOrigin', 'identityEvidence', 'chatBody', 'source',
+  'address', 'replyTo', 'socialNote', 'messageId', 'replyEligibility', 'chatRouting',
+  'connectionGeneration', 'serverRealm', 'routingExpiresAt',
   'contactIdentityVerified', 'contactRealm', 'contactAccount',
   'chatChannel', 'chatScope', 'chatRoutingSource', 'chatRadius', 'chatPolicyObservedAt',
   'utteranceId', 'transcript', 'observedAt', 'sourceWorld', 'deliveryWorld', 'deliveryWorldKey',

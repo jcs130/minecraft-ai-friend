@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import type { ChatReplyEligibility } from '../src/contracts/communication.ts';
+
 export type GameChatChannel = 'public' | 'private' | 'nearby';
 
 export interface GameChatMessage {
@@ -8,10 +10,17 @@ export interface GameChatMessage {
   channel: GameChatChannel;
   speaker: string;
   speakerUuid: string;
+  displayName?: string;
   text: string;
   observedAt: number;
   /** Only an explicit mention or authenticated private message may open a batch. */
   opensConversation: boolean;
+  address?: 'self' | 'other' | 'none';
+  replyEligibility?: ChatReplyEligibility;
+  serverRealm?: string;
+  worldKey?: string | null;
+  connectionGeneration?: number;
+  expiresAt?: number;
 }
 
 export interface GameChatBatch {
@@ -116,7 +125,7 @@ export function trustedGameChatSender(packetUuid: string | undefined, playerUuid
 
 /** These utterances carry an action or commitment for the main game loop. */
 export function requestsGameAction(text: string): boolean {
-  return /(?:传送我|传过来|跟我(?:去|来|走)|和我(?:一起|组队)|跟我(?:组队|一起)|一起(?:玩|去|打|下副本|探索)|帮我(?:挖|建|找|打|杀|拿|买|卖|做|搬|带|放|采|传送|清理|种|砍|送)|给我(?:点|一|个|些|装备|东西|道具)|(?:要不要|能不能|能否|可以|想和你).{0,8}(?:组队|交易|换物|传送)|\btpa\b|\bteleport (?:to|me)\b|\btrade with me\b|\bfollow me\b|\bjoin (?:me|my party)\b)/iu.test(text);
+  return /(?:传送我|传过来|过来找我|来找我玩|到我这(?:边|里)来|去我(?:家|那)参观|来参观我|跟我(?:去|来|走)|和我(?:一起|组队)|跟我(?:组队|一起)|一起(?:玩|去|打|下副本|探索)|帮我(?:挖|建|找|打|杀|拿|买|卖|做|搬|带|放|采|传送|清理|种|砍|送)|给我(?:点|一|个|些|装备|东西|道具)|(?:要不要|能不能|能否|可以|想和你).{0,8}(?:组队|交易|换物|传送)|\btpa\b|\bteleport (?:to|me)\b|\btrade with me\b|\bfollow me\b|\bjoin (?:me|my party)\b)/iu.test(text);
 }
 
 /** Direct questions about the speaker or a correction to their identity. */
@@ -147,7 +156,13 @@ export function parseGameChatDraft(raw: string): ChatDraft {
 interface Thread {
   timer?: ReturnType<typeof setTimeout>;
   waiting: GameChatMessage[];
-  running?: { controller: AbortController };
+  running?: { controller: AbortController; messageIds: Set<string>; speakerUuids: Set<string> };
+}
+
+export interface OwnerSentScope {
+  repliedMessageIds?: readonly string[];
+  speakerUuid?: string;
+  sentAt?: number;
 }
 
 export class GameChatLane {
@@ -165,13 +180,16 @@ export class GameChatLane {
 
   /** True means this exact input is now owned by this lane, and should only be archived. */
   receive(input: GameChatMessage): boolean {
+    const now = this.now();
+    const effectiveExpiresAt = input.expiresAt ?? (input.observedAt + MESSAGE_TTL_MS);
     if (!this.options.current(input.scope) || !input.speakerUuid || !input.text.trim() || input.text.length > MAX_INPUT_CHARS
-      || !Number.isFinite(input.observedAt) || input.observedAt + MESSAGE_TTL_MS < this.now()) return false;
+      || !Number.isFinite(input.observedAt) || !Number.isFinite(effectiveExpiresAt) || effectiveExpiresAt < now) return false;
     const messageId = JSON.stringify([input.scope, input.channel, input.id]);
     if (this.seen.has(messageId)) return true;
+    const opensConversation = input.opensConversation && input.replyEligibility !== 'bystander' && input.address !== 'other';
     const key = this.key(input.scope, input.channel, input.speakerUuid);
     let thread = this.threads.get(key);
-    if ((!thread?.waiting.length && !input.opensConversation)
+    if ((!thread?.waiting.length && !opensConversation)
       || (thread?.waiting.length ?? 0) >= MAX_MESSAGES
       || (!thread && this.threads.size >= MAX_THREADS)) return false;
     if (!thread) {
@@ -180,15 +198,42 @@ export class GameChatLane {
     }
     this.seen.add(messageId);
     if (this.seen.size > MAX_RECORDED_IDS) this.seen.delete(this.seen.values().next().value!);
-    thread.waiting.push(input);
+    thread.waiting.push({ ...input, opensConversation });
     this.arm(key, thread);
     return true;
   }
 
-  ownerSent(scope: string, channel: GameChatChannel, recipientUuid?: string): void {
+  ownerSent(scope: string, channel: GameChatChannel, recipientUuid?: string, target?: OwnerSentScope): void {
     const key = this.key(scope, channel, recipientUuid ?? '');
     const thread = this.threads.get(key);
-    if (thread) this.resetThread(key, thread);
+    if (!thread) return;
+    if (!target || channel === 'private') {
+      this.resetThread(key, thread);
+      return;
+    }
+    const idSet = target.repliedMessageIds?.length ? new Set(target.repliedMessageIds) : null;
+    const cutoff = target.sentAt ?? this.now();
+    const matchesMessage = (row: GameChatMessage): boolean => {
+      if (idSet) return idSet.has(row.id);
+      if (target.speakerUuid) return row.speakerUuid === target.speakerUuid && row.observedAt <= cutoff;
+      return row.observedAt <= cutoff;
+    };
+    thread.waiting = thread.waiting.filter(row => !matchesMessage(row));
+    if (thread.running) {
+      const running = thread.running;
+      const allCovered = idSet
+        ? [...running.messageIds].every(id => idSet.has(id))
+        : target.speakerUuid
+          ? [...running.speakerUuids].every(uuid => uuid === target.speakerUuid)
+          : true;
+      if (allCovered) running.controller.abort();
+    }
+    if (!thread.waiting.length && !thread.running) {
+      this.resetThread(key, thread);
+    } else if (!thread.waiting.some(row => row.opensConversation) && !thread.running) {
+      clearTimeout(thread.timer);
+      thread.timer = undefined;
+    }
   }
 
   reset(): void {
@@ -216,13 +261,17 @@ export class GameChatLane {
   }
 
   private async run(key: string, thread: Thread): Promise<void> {
-    const fresh = thread.waiting.splice(0).filter(row => row.observedAt + MESSAGE_TTL_MS >= this.now())
+    const notExpired = (row: GameChatMessage, at: number) => (row.expiresAt ?? (row.observedAt + MESSAGE_TTL_MS)) >= at;
+    const nowStart = this.now();
+    const fresh = thread.waiting.splice(0).filter(row => notExpired(row, nowStart))
       .sort((left, right) => left.observedAt - right.observedAt);
-    const first = fresh.find(row => row.opensConversation);
+    const first = fresh.find(row => row.opensConversation && row.replyEligibility !== 'bystander' && row.address !== 'other');
     if (!first || this.threads.get(key) !== thread || !this.options.current(first.scope)) {
       if (this.threads.get(key) === thread) this.threads.delete(key);
       return;
     }
+    const openerSpeakers = new Set(fresh.filter(row => row.opensConversation).map(row => row.speakerUuid));
+    const ambiguousNearby = first.channel === 'nearby' && new Set(fresh.map(row => row.speakerUuid)).size > 1;
     const batch: GameChatBatch = {
       id: randomUUID(), scope: first.scope, channel: first.channel,
       ...(first.channel === 'private' ? { recipient: { name: first.speaker, uuid: first.speakerUuid } } : {}),
@@ -233,18 +282,22 @@ export class GameChatLane {
     const timer = setTimeout(() => timeout.abort(), this.timeoutMs);
     timer.unref?.();
     const signal = AbortSignal.any([timeout.signal, controller.signal]);
-    thread.running = { controller };
+    thread.running = {
+      controller,
+      messageIds: new Set(fresh.filter(row => row.opensConversation).map(row => row.id)),
+      speakerUuids: openerSpeakers,
+    };
     const stillCurrent = () => this.threads.get(key) === thread && this.options.current(first.scope);
     let result: GameChatOutcome = 'cancelled';
     let text: string | undefined;
     let voiceRequestId: string | undefined;
     try {
-      if (fresh.some(row => row.opensConversation && requestsGameAction(row.text)) || this.options.shouldHandoff?.(batch)) {
+      if (ambiguousNearby || fresh.some(row => row.opensConversation && requestsGameAction(row.text)) || this.options.shouldHandoff?.(batch)) {
         result = 'handoff';
       } else {
         const draft = parseGameChatDraft(await this.options.reply(batch, signal));
         signal.throwIfAborted();
-        if (!stillCurrent() || first.observedAt + MESSAGE_TTL_MS < this.now()) return;
+        if (!stillCurrent() || !notExpired(first, this.now())) return;
         if (draft.kind === 'ignore') result = 'ignored';
         else if (draft.kind === 'handoff') result = 'handoff';
         else if (draft.kind === 'reply') {
@@ -265,9 +318,9 @@ export class GameChatLane {
       clearTimeout(timer);
       thread.running = undefined;
       if (stillCurrent()) {
-        if (thread.waiting.length) this.arm(key, thread);
-        else this.threads.delete(key);
-        if (first.observedAt + MESSAGE_TTL_MS < this.now() && !['sent', 'voice-queued', 'unknown-delivery'].includes(result)) result = 'cancelled';
+        if (thread.waiting.some(row => row.opensConversation)) this.arm(key, thread);
+        else if (!thread.waiting.length) this.threads.delete(key);
+        if (!notExpired(first, this.now()) && !['sent', 'voice-queued', 'unknown-delivery'].includes(result)) result = 'cancelled';
         this.options.settled(batch, result, text, voiceRequestId);
       }
     }

@@ -92,6 +92,30 @@ export interface BlueprintDesignRequest {
   tools: readonly string[];
   hint: { rounds: number };
 }
+export interface MinecraftChatDraftContextMessage {
+  messageId: string;
+  speaker: string;
+  speakerUuid?: string;
+  displayName?: string;
+  verified: boolean;
+  address: 'self' | 'other' | 'none';
+  replyEligibility: import('./communication.ts').ChatReplyEligibility;
+  observedAt: number;
+}
+export interface MinecraftChatDraftContext {
+  channel: 'public' | 'private' | 'nearby';
+  serverRealm: string;
+  worldKey: string | null;
+  connectionGeneration: number;
+  messages: readonly MinecraftChatDraftContextMessage[];
+  needsSharedHistory: boolean;
+  needsCurrentFacts: boolean;
+}
+export interface MinecraftChatDraftInput {
+  instruction: string;
+  payload: string;
+  context?: MinecraftChatDraftContext;
+}
 export interface WorldHost {
   pushEvent(event: Omit<EventEnvelope, 'cursor' | 'origin' | 'contextDelivery' | 'blobs'> & {
     origin?: EventOrigin; blobs?: BlobInput[] }, options?: PushOptions): Promise<EventEnvelope>;
@@ -105,7 +129,7 @@ export interface WorldHost {
   reviewMinecraftScene?(review: MinecraftSceneReview, signal: AbortSignal): Promise<string>;
   /** Optional host-owned model loop with a restricted design submission toolset. */
   designMinecraftBlueprint?(request: BlueprintDesignRequest, signal: AbortSignal): Promise<{ text: string } | { error: string }>;
-  draftMinecraftChat?(input: { instruction: string; payload: string }, signal: AbortSignal): Promise<string>;
+  draftMinecraftChat?(input: MinecraftChatDraftInput, signal: AbortSignal): Promise<string>;
   recallGameLessons?(query:string): {reference:string;summary:string;content:string;truncated:boolean;trust:string;currentWorldVerified:boolean}[];
   blob(handle: string): { bytes: Uint8Array; mime: string } | null;
   reportUsage(usage: LLMUsage, options?: { model?: string; label?: string }): void;
