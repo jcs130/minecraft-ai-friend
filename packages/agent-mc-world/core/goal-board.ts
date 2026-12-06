@@ -134,7 +134,14 @@ function optionalText(value: unknown): string | null | { error: true } {
 export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' } {
   const operations = ['add', 'revise', 'milestone', 'reopen', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
-  if (extras.length > 0) return { error: `mc_goal 有未知字段: ${extras.join(', ')}` };
+  if (extras.length > 0) {
+    return {
+      error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
+        + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
+        + 'revise:{slot,expectedRevision,text,plan,reason}；'
+        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；done:槽位号；drop:槽位号。',
+    };
+  }
   const given = operations.filter((k) => args[k] !== undefined && args[k] !== null);
   if (given.length === 0) return { kind: 'query' };
   if (given.length > 1) {
@@ -186,9 +193,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   }
   if (which === 'revise') {
     const value=args.revise;
-    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires slot, expectedRevision, text, plan and reason'};
+    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, progress?}'};
     const r=value as Record<string,unknown>;
-    if(Object.keys(r).some(k=>!['slot','expectedRevision','text','plan','reason','progress'].includes(k)))return {error:'Unknown revision field'};
+    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','progress'].includes(k));
+    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, progress)`};
     if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
       return {error:'Invalid goal slot or expectedRevision'};
     for (const field of ['text', 'reason'] as const) {
@@ -427,7 +435,7 @@ export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number,
   if (!top) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
   const rest = list.length > 1 ? `(另有 ${list.length - 1} 条)` : '';
   return `目标表 ${mins} 分钟没动了，${activity}。${goalBody(top)} 还挂着${rest}。`
-    + `若现状或地形已变，可用 mc_goal 登记 milestone、revise 调整阶段步骤，或 done/drop 整理目标板。`;
+    + `若现状或地形已变，可用 mc_goal 登记 milestone、revise 调整阶段步骤、add 登记新具体目标，或 done/drop 整理目标板。`;
 }
 
 /** 目标表在「暂态:」现状一行里那一段 */
