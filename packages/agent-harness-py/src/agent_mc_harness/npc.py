@@ -29,6 +29,7 @@ from .conversation import (
     repeats_companion_speech,
     whale_speech,
 )
+from .guide_feedback import question_line, signal_line
 from .journal import ActionJournal, work_key
 from .life_loop import WAITING_FOR_RESPAWN, LifeLoop, native_respawn_state, next_delay, observe as observe_life, validate_proposal
 from .maid_companions import WALK_TIMEOUT, MaidCompanions, nearby_maid_listener, parse_choice, walk_available
@@ -48,7 +49,9 @@ VILLAGER_REPLY_TTL_MS = 25_000
 VILLAGER_CONTEXT_SECONDS = 180
 UUID_STRING = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 COMPANION_CHECK_IN_SECONDS = 180
-GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS = 35
+GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS = 8
+GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS = 5
+GUIDE_FAIRY_REPLY_TTL_MS = 15_000
 GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS = 45
 GUIDE_FAIRY_URGENT_BURST_COOLDOWN = 12
 GUIDE_FAIRY_MAX_STALE_SECONDS = 20
@@ -275,7 +278,7 @@ def canonical_guide_speech(text: str, guide_signal: tuple[str, str, str] | None 
             "urgent:hungry": "肚子饿啦，快吃点背包里的干粮补充体力！",
             "urgent:hungry_no_food": "快饿扁且没干粮啦，回互助仓或主城补给吧！",
             "urgent:night_no_armor": "天黑啦，野外危险，快插火把或回主城穿好甲！",
-            "guide:starter_kit": "先去找到向导灯芽，右键她领取新兵启程包吧！",
+            "guide:starter_kit": "新兵启程包还没领，可以用罗盘打开主线页领取。",
             "guide:in_dungeon": "试炼战斗中注意走位躲避技能，及时回复血量哦！",
         }
         cleaned = templates.get(sig_key, "跟着右侧栏和脚下光粒指引往前走，我陪着你！")
@@ -341,6 +344,24 @@ def addressed_dialogue(event: BodyEvent, body_id: str, aliases: tuple[str, ...] 
             and data.get("deliveryScope") == "nearby" and data.get("channel") in {"npc_chat", "chat", "public", "voice"}
             and isinstance(speaker, str) and speaker != body_id
             and event_id.startswith(f"qdvoice:{speaker}:") and (named_event or named_addressed or names_listener(event.text, aliases)))
+
+
+def guide_owner_question(role: NpcRole, event: BodyEvent) -> bool:
+    return (
+        role.native_owner_id is not None
+        and event.data.get("speakerId") == str(role.native_owner_id)
+        and event.data.get("channel") not in {"private", "public"}
+        and addressed_dialogue(event, str(role.body_id), (role.name, role.id))
+    )
+
+
+def guide_question_current(event: BodyEvent) -> bool:
+    received = timestamp(event.data.get("receivedAt"))
+    return received is not None and -1_000 <= time.time() * 1000 - received <= GUIDE_FAIRY_REPLY_TTL_MS
+
+
+def guide_speech_available(role: NpcRole, context: PlanContext, signal: tuple[str, str, str]) -> tuple[str, tuple[float, float, float]] | None:
+    return guide_fairy_opportunity(role, context, urgent=signal[1] == "urgent" or signal[0] == "guide:in_dungeon")
 
 
 def quiet_native_guard(context: PlanContext) -> bool:
@@ -721,6 +742,7 @@ class NpcPlanner:
         self.pending_companion_check_in: tuple[Intent, tuple[str, tuple[float, float, float]], int, str] | None = None
         self.last_guide_signal_key: str | None = None
         self.last_guide_signal_at: float = 0.0
+        self.next_guide_attempt = 0.0
         self.pending_guide_signal_key: str | None = None
         self.pending_guide_signal: tuple[str, str] | None = None
         self.delivered_guide_signals: dict[str, tuple[float, int]] = {}
@@ -970,6 +992,13 @@ class NpcPlanner:
     async def __call__(self, intent: Intent, context: PlanContext):
         intent.resident_turn_hash = None
         try:
+            if intent.goal in (IDLE_GOAL, DANGER_GOAL) and is_player_guide(self.role, current_native_state(context)):
+                try:
+                    return await asyncio.wait_for(self._plan_decision(intent, context), GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS)
+                except TimeoutError:
+                    # A speculative plan must release the body before it starves a fresh question or alert.
+                    self.last_route = {"layer": "native-policy", "reason": "guide_routine_budget"}
+                    return []
             return await self._plan_decision(intent, context)
         except ResidentDecisionError as error:
             self.last_route = {"provider": "desktop", "turnHash": error.turn_hash}
@@ -1003,6 +1032,28 @@ class NpcPlanner:
         current_agenda = (context.agenda or {}).get("current")
         native_first = role.autonomy_mode == "native_first"
         quiet_routine = native_first and intent.goal == IDLE_GOAL and not context.dialogue and not (context.party_context or {}).get("message")
+        is_guide = is_player_guide(role, native)
+        guide_signal = extract_guide_signal(native) if is_guide else None
+        if is_guide:
+            self._observe_guide_signal_memory(guide_signal[0] if guide_signal else None)
+        if (guide_signal and not waiting_for_respawn and not context.dialogue
+                and intent.goal in (IDLE_GOAL, DANGER_GOAL)
+                and not context.nearby_speech_on_cooldown and self.pending_companion_check_in is None
+                and now >= self.next_guide_attempt
+                and guide_signal_actionable(
+                    guide_signal, state=self._guide_signal_state(guide_signal[0], context),
+                    last_delivered_at=self.last_guide_signal_at, wall_now=time.time())
+                and (position := guide_speech_available(role, context, guide_signal))
+                and (line := signal_line(native["ownerOnboarding"], guide_signal[0]))):
+            text = canonical_guide_speech(line)
+            self.pending_companion_check_in = (intent, position, self.last_adventure_ending, text)
+            self.pending_guide_signal_key = guide_signal[0]
+            self.pending_guide_signal = guide_signal[:2]
+            self.next_guide_attempt = now + 3
+            context.planned_guide_signal = (*guide_signal[:2], now)
+            context.recheck_nearby_speech = True
+            self.last_route = {"layer": "native-policy", "reason": "guide_verified_signal"}
+            return [Step(tool="body:chat", args={"text": text})]
         if quiet_routine and not native:
             return self._native_routine_route(native, "native_observation_unavailable")
         if quiet_routine and (native.get("sleeping") is True or native.get("activity") == "rest"
@@ -1036,14 +1087,7 @@ class NpcPlanner:
                 self.next_anchor_leave = now + JOURNEY_ANCHOR_RETRY_SECONDS
                 self.last_route = {"layer": "native-policy", "reason": "leave_expired_journey_anchor"}
                 return leave
-        is_guide = is_player_guide(role, native)
-        guide_signal = extract_guide_signal(native) if is_guide else None
-        if is_guide:
-            self._observe_guide_signal_memory(guide_signal[0] if guide_signal else None)
-        guide_position = (
-            guide_fairy_opportunity(role, context, urgent=(guide_signal[1] == "urgent"))
-            if guide_signal is not None else None
-        )
+        guide_position = guide_speech_available(role, context, guide_signal) if guide_signal is not None else None
         guide_signal_fresh = False
         if (guide_signal is not None and not waiting_for_respawn and not context.dialogue
                 and (intent.goal == IDLE_GOAL or (intent.goal == DANGER_GOAL and guide_signal[1] == "urgent"))
@@ -2230,7 +2274,47 @@ class NpcHost:
                     self.next_quest_check = time.monotonic() + adventure.QUEST_OBSERVATION_SECONDS
                     self.next_plan = time.monotonic() + 3
                     return [Step(tool="body:native:adventure_query", args={"kind": "quest_status"})]
-        steps = [opening] if opening else await self.planner(intent, context)
+        owner_turn = next((event for event in dialogue if guide_owner_question(self.role, event)), None)
+        native = current_native_state(context)
+        guide_turn = owner_turn is not None and is_player_guide(self.role, native)
+        if guide_turn and isinstance(self.planner, NpcPlanner):
+            if not guide_question_current(owner_turn):
+                self.journal.listen(body_id, intent.source_events, "guide-question-expired")
+                return self._ack_steps(intent.source_events)
+            onboarding = native.get("ownerOnboarding")
+            line = question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None
+            if line:
+                self.planner.last_route = {"layer": "native-policy", "reason": "guide_verified_answer"}
+                steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(line)})]
+            else:
+                try:
+                    steps = await asyncio.wait_for(self.planner(intent, context), GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS)
+                except (TimeoutError, httpx.HTTPError, ValueError, KeyError, ResidentDecisionError):
+                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
+                    steps = [Step(tool="body:chat", args={"text": "我在，可以再说具体一点吗？"})]
+                if steps == [] and re.search(r"[？?]|[哪怎么吗嘛]", owner_turn.text):
+                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
+                    steps = [Step(tool="body:chat", args={"text": "我没听明白，可以换种说法吗？"})]
+            if steps and any(step.tool == "body:chat" for step in steps):
+                latest = await self.body.snapshot()
+                latest_context = context.model_copy(update={"snapshot": latest, "dialogue": []})
+                latest_native = current_native_state(latest_context)
+                if (self.pausing or not guide_question_current(owner_turn) or latest is None
+                        or latest.dimension != context.snapshot.dimension
+                        or guide_fairy_opportunity(self.role, latest_context, urgent=True) is None):
+                    self.journal.listen(body_id, intent.source_events, "guide-question-scene-changed")
+                    return self._ack_steps(intent.source_events)
+                if line:
+                    updated = latest_native.get("ownerOnboarding")
+                    answer = question_line(updated, owner_turn.text) if isinstance(updated, dict) else None
+                    steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(answer)})] if answer else []
+                elif latest_native.get("ownerOnboarding") != onboarding:
+                    # Do not tell the player to repeat a step finished during a slow model call.
+                    steps = [step for step in steps if step.tool != "body:chat"]
+                    if not steps:
+                        steps = [Step(tool="body:chat", args={"text": "情况刚有变化，你想先确认哪一步？"})]
+        else:
+            steps = [opening] if opening else await self.planner(intent, context)
         if isinstance(self.planner, NpcPlanner) and self.planner.last_settled_guide_signal is not None:
             settled_key, settled_prio, settled_at = self.planner.last_settled_guide_signal
             self.journal.mark_guide_signal_delivered(body_id, settled_key, settled_prio, settled_at)
@@ -2249,11 +2333,18 @@ class NpcHost:
                 latest_native = current_native_state(latest_context)
                 latest_sig = extract_guide_signal(latest_native)
                 audience_ready = (
-                    guide_fairy_opportunity(self.role, latest_context, urgent=(planned_prio == "urgent")) is not None
-                    and latest_sig is not None
-                    and latest_sig[0] == planned_key
+                    latest_sig is not None
+                    and latest_sig[:2] == (planned_key, planned_prio)
+                    and guide_speech_available(self.role, latest_context, latest_sig) is not None
                     and time.monotonic() - planned_at <= GUIDE_FAIRY_MAX_STALE_SECONDS
                 )
+                if audience_ready and isinstance(self.planner, NpcPlanner) and self.planner.last_route.get("reason") == "guide_verified_signal":
+                    line = signal_line(latest_native["ownerOnboarding"], planned_key)
+                    audience_ready = line is not None
+                    if line:
+                        for step in steps:
+                            if step.tool == "body:chat":
+                                step.args["text"] = canonical_guide_speech(line)
                 danger_blocked = False
             else:
                 audience_ready = (companion_check_in(self.role, latest_context) is not None
@@ -2651,14 +2742,14 @@ class NpcHost:
                     cur_sig = extract_guide_signal(native)
                     self.journal.observe_guide_signal(identity.body_id, cur_sig[0] if cur_sig else None)
                     planner_ready = (not isinstance(self.planner, NpcPlanner)
-                                     or (self.planner.pending_companion_check_in is None and now >= self.planner.next_companion_attempt))
+                                     or (self.planner.pending_companion_check_in is None and now >= self.planner.next_guide_attempt))
                     if cur_sig is not None and planner_ready:
                         sig_state = self.journal.guide_signal_state(identity.body_id, cur_sig[0])
                         last_at = self.planner.last_guide_signal_at if isinstance(self.planner, NpcPlanner) else 0.0
                         burst_cd = GUIDE_FAIRY_URGENT_BURST_COOLDOWN if cur_sig[1] == "urgent" else GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS
                         guide_wake = (
                             guide_signal_actionable(cur_sig, state=sig_state, last_delivered_at=last_at, wall_now=time.time())
-                            and guide_fairy_opportunity(self.role, PlanContext(snapshot=snapshot, capabilities=self.body.capabilities()), urgent=(cur_sig[1] == "urgent")) is not None
+                            and guide_speech_available(self.role, PlanContext(snapshot=snapshot, capabilities=self.body.capabilities()), cur_sig) is not None
                             and not self.journal.contacted_recently(identity.body_id, "speech", burst_cd)
                         )
                 if acknowledged and self.role.body_kind == "maid":

@@ -311,8 +311,8 @@ def test_unreviewed_tasks_are_not_advertised_as_executable():
         context.snapshot.raw['guideCompanion']['ready'] = False
         context.capabilities.native_actions += [NativeAction(name='task'), NativeAction(name='tasks', read_only=True)]
         def answer(payload, facts):
-            policy = payload['messages'][0]['content'].split('Only these tools: ', 1)[1].split('. Never invent', 1)[0]
-            tools = json.loads(policy)
+            policy = payload['messages'][0]['content'].split('Only these tools: ', 1)[1]
+            tools, _ = json.JSONDecoder().raw_decode(policy)
             assert 'body:native:task' not in tools and 'body:native:tasks' in tools
             return {'steps': []}
         client = model(answer)
@@ -646,5 +646,129 @@ def test_guide_fairy_host_wakes_immediately_on_signal_edge_without_waiting_life_
             assert persisted is not None
         finally:
             await client.close()
+    asyncio.run(run())
+
+
+
+def test_guide_current_answers_use_height_hazards_and_local_supply():
+    from agent_mc_harness.guide_feedback import question_line, signal_line
+
+    state = {
+        'hasStarterKit': True,
+        'campaignStageTitle': '初战试锋：击败 2 只敌对怪物',
+        'campaignDirection': '东北方向约 58 格、上方约 23 格（需向上层或找阶梯/入口）',
+        'campaignProgressCurrent': 1,
+        'campaignProgressTarget': 2,
+        'ownerState': {'period': '夜晚', 'armorPieces': 0, 'hasFoodInBag': False},
+        'scene': {'areaName': '千灯主城', 'supplyHint': '找主城的补给商', 'nearestHostile': '僵尸(3格)'},
+    }
+    assert question_line(state, '伙伴，往哪走？') == '目标在东北约58格、上方约23格，跟光粒找路。'
+    assert '1/2' in question_line(state, '我现在该干嘛？')
+    assert '僵尸(3格)' in question_line(state, '附近有什么怪？')
+    assert '已经领过' in question_line(state, '新兵包在哪领？')
+    assert signal_line(state, 'guide:starter_kit') is None
+    assert '主城的补给商' in signal_line(state, 'urgent:hungry_no_food')
+    assert '圣愈术' not in signal_line(state, 'urgent:low_health')
+    assert '圣愈术' in signal_line({**state, 'ownerState': {'canCastSelfHeal': True}}, 'urgent:low_health')
+
+
+def test_guide_host_answers_original_owner_from_latest_snapshot_without_model(tmp_path):
+    from agent_mc_harness.models import BodyEvent, utcnow
+    from agent_mc_harness.npc import DIALOGUE_GOAL
+
+    async def run():
+        role, context = guide_context()
+        initial = {**context.snapshot.raw, 'ownerOnboarding': {'hasStarterKit': False}}
+        latest = {**context.snapshot.raw, 'ownerOnboarding': {'hasStarterKit': True}}
+        context.snapshot.raw = initial
+
+        class GuideBody(SimBody):
+            async def snapshot(self):
+                snap = await super().snapshot()
+                snap.raw = latest
+                return snap
+
+        def no_model(*_):
+            pytest.fail('Known factual guide questions should not use a model')
+
+        client = model(no_model)
+        journal = ActionJournal(tmp_path / 'guide-answer.db')
+        body = GuideBody(body_id=str(role.body_id))
+        host = NpcHost(role, body, NpcPlanner(role, client), None, journal)
+        try:
+            event = BodyEvent(kind='dialogue', body_id=str(role.body_id), body_kind='maid',
+                              text='新兵包在哪领？',
+                              data={'eventId': 'original-nearby-question', 'serverAttributed': True,
+                                    'speakerId': str(role.native_owner_id), 'maidId': str(role.body_id),
+                                    'recipientId': str(role.body_id), 'deliveryScope': 'addressed',
+                                    'channel': 'chat', 'receivedAt': utcnow().isoformat()})
+            host._event(event)
+            intent = Intent(id='guide-question', agent=role.id, goal=DIALOGUE_GOAL,
+                            state='active', source_events=['original-nearby-question'])
+            steps = await host._plan(intent, context)
+            assert [step.tool for step in steps] == ['body:chat', 'body:native:ack']
+            assert '已经领过' in steps[0].args['text']
+            assert steps[1].args == {'eventId': 'original-nearby-question'}
+            intent = intent.model_copy(update={'id': 'guide-question-too-late', 'source_events': ['expired-question']})
+            event.data.update(eventId='expired-question', receivedAt=(utcnow()-timedelta(seconds=16)).isoformat())
+            host._event(event)
+            steps = await host._plan(intent, context)
+            assert [step.tool for step in steps] == ['body:native:ack']
+            assert journal.handled(str(role.body_id), 'expired-question')
+        finally:
+            await client.close()
+            journal.close()
+    asyncio.run(run())
+
+
+def test_current_guide_stage_skips_native_idle_and_model_queue():
+    async def run():
+        role, context = guide_context()
+        raw = context.snapshot.raw
+        raw['ownerOnboarding'] = {
+            'hasStarterKit': True,
+            'campaignStageTitle': '前往练习塔',
+            'campaignDirection': '东南方向约 8 格、上方约 8 格',
+            'guideSignal': {'key': 'stage:act1:first_hunt', 'priority': 'guide', 'summary': '前往练习塔'},
+        }
+        def no_model(*_):
+            pytest.fail('Current server guide signal used a model')
+        client = model(no_model)
+        planner = NpcPlanner(role, client)
+        try:
+            planner.next_companion_attempt = float('inf')
+            intent = Intent(id='native-guide-stage', agent=role.id, goal=IDLE_GOAL, state='active')
+            steps = await planner(intent, context)
+            assert len(steps) == 1
+            assert steps[0].args['text'] == '下一步是前往练习塔，目标在东南约8格、上方约8格，跟光粒找路。'
+            assert planner.pending_guide_signal_key == 'stage:act1:first_hunt'
+            assert planner.last_route['reason'] == 'guide_verified_signal'
+        finally:
+            await client.close()
+    asyncio.run(run())
+
+
+
+def test_guide_routine_budget_releases_the_queue_for_new_dialogue(monkeypatch):
+    import agent_mc_harness.npc as npc
+
+    async def run():
+        role, context = guide_context()
+        cancelled = asyncio.Event()
+
+        async def long_inference(*_):
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cancelled.set()
+
+        planner = NpcPlanner(role, None)
+        monkeypatch.setattr(planner, '_plan_decision', long_inference)
+        monkeypatch.setattr(npc, 'GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS', .01)
+        intent = Intent(id='guide-speculation', agent=role.id, goal=IDLE_GOAL, state='active')
+        assert await planner(intent, context) == []
+        assert cancelled.is_set()
+        assert planner.last_route['reason'] == 'guide_routine_budget'
+
     asyncio.run(run())
 
