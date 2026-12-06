@@ -53,8 +53,10 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
     expect(requestsGameAction('你给自己做一套钻石套装吧')).toBe(true);
     expect(requestsGameAction('先去盖一间小屋当基地')).toBe(true);
     expect(requestsGameAction('craft yourself a diamond sword as a goal')).toBe(true);
-    // Casual remarks about someone else finding diamonds must remain casual chat (not forced action handoff).
+    // Reporting an action is still ordinary chat, even when talking to the bot.
     expect(requestsGameAction('哇，挖到钻石啦，厉害，呜')).toBe(false);
+    expect(requestsGameAction('可米，我先去盖一间小屋了')).toBe(false);
+    expect(requestsGameAction('Cormy, I want to craft a diamond sword today.')).toBe(false);
     expect(requestsGameAction('哈哈今天天气真不错')).toBe(false);
   });
 });

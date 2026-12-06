@@ -128,7 +128,14 @@ export function trustedGameChatSender(packetUuid: string | undefined, playerUuid
 
 /** These utterances carry an action or commitment for the main game loop. */
 export function requestsGameAction(text: string): boolean {
-  return /(?:传送我|传过来|过来找我|来找我玩|到我这(?:边|里)来|去我(?:家|那)参观|来参观我|跟我(?:去|来|走)|和我(?:一起|组队)|跟我(?:组队|一起)|一起(?:玩|去|打|下副本|探索)|帮我(?:挖|建|找|打|杀|拿|买|卖|做|搬|带|放|采|传送|清理|种|砍|送)|给我(?:点|一|个|些|装备|东西|道具)|(?:要不要|能不能|能否|可以|想和你).{0,8}(?:组队|交易|换物|传送)|(?:当(?:作|成)?|定|设|换)(?:一?个)?目标|(?:自己|给自己|你去|去|先去|试着)(?:做|合成|造|盖|建|挖|钓|打)(?:一(?:把|套|个|间|座|点)|些)?.{0,10}(?:剑|镐|斧|甲|套装|装备|房子|小屋|庇护所|家|基地|农场|鱼|钻石|铁|矿|床|船)|\btpa\b|\bteleport (?:to|me)\b|\btrade with me\b|\bfollow me\b|\bjoin (?:me|my party)\b|\b(?:set|make|add)\s+(?:a\s+|this\s+as\s+a\s+)?goal\b|\b(?:craft|make|build|mine)\s+(?:yourself\s+)?(?:a\s+)?(?:diamond|iron|netherite)\s+(?:sword|pickaxe|armor|gear|set)\b)/iu.test(text);
+  if (/(?:传送我|传过来|过来找我|来找我玩|到我这(?:边|里)来|去我(?:家|那)参观|来参观我|跟我(?:去|来|走)|和我(?:一起|组队)|跟我(?:组队|一起)|一起(?:玩|去|打|下副本|探索)|帮我(?:们)?(?:挖|建|盖|找|打|杀|拿|买|卖|做|搬|带|放|采|传送|清理|种|砍|送)|给我(?:点|一|个|些|装备|东西|道具)|(?:要不要|能不能|能否|可以|想和你).{0,8}(?:组队|交易|换物|传送)|\btpa\b|\bteleport (?:to|me)\b|\btrade with me\b|\bfollow me\b|\bjoin (?:me|my party)\b)/iu.test(text)) return true;
+
+  // Only hand off recognizable requests here. The fast conversation model
+  // can hand off open-ended requests that this short grammar does not recognize.
+  const proposal = /(?:^|[，。！？,!?:：]\s*|(?:请|建议|要不)\s*|你(?:也|先|就)?\s*)(?:(?:把|用)这(?:个|件事)?(?:当作?|当成)|定|设|换)(?:一?个)?(?:新)?目标/u;
+  const crafting = /(?:^|[，。！？,!?:：]\s*|(?:请|建议|要不)\s*|你(?:也|先|就)?\s*)(?:(?:不要|别|可以|试着|自己|给自己|先去|去)\s*){0,4}(?:做|合成|造|盖|建|挖|钓|打)(?![到完了])[^，。！？,!?:：]{0,12}(?:剑|镐|斧|甲|套装|装备|房子|小屋|庇护所|基地|农场|鱼|钻石|铁|矿|床|船)/u;
+  const english = /(?:^|[,.!?:]\s*|\b(?:please|could you|can you|would you|you should|why not)\s+)(?:(?:set|make|add)\s+(?:a\s+|this\s+as\s+a\s+)?goal\b|(?:craft|make|build|mine)\s+(?:yourself\s+)?(?:a\s+)?(?:diamond|iron|netherite)\s+(?:sword|pickaxe|armor|gear|set)\b)/iu;
+  return proposal.test(text) || crafting.test(text) || english.test(text);
 }
 
 /** Direct questions about the speaker or a correction to their identity. */

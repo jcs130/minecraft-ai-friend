@@ -388,10 +388,10 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       examples: [
         {
           add: {
-            text: 'Craft a diamond sword',
+            text: 'Have a diamond sword',
             kind: '收集',
             target: 'diamond_sword',
-            plan: [{ do: 'Craft a diamond sword', verify: { source: 'inventory', item: 'minecraft:diamond_sword', count: '>=1' } }],
+            plan: [{ do: 'Have a diamond sword in inventory', verify: { source: 'inventory', item: 'minecraft:diamond_sword', count: '>=1' } }],
           },
         },
         {

@@ -34,7 +34,7 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     const ctx = { role: 'test', log: r.host.log };
 
     // 1) Initial voxel summary scan at (0, 64, 0)
-    const first = await observe.handler({ mode: 'voxels', bounds: [-10, -1, -10, 10, 4, 10], format: 'visible' }, ctx) as any;
+    const first = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
     expect(first.data).toMatchObject({ mode: 'voxels', changed: true });
     // Compact readout trims redundant kind and verbose boilerplate interpretation
     const firstText = JSON.parse(first.text);
@@ -43,7 +43,7 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
 
     // 2) Move 2 blocks and query slightly smaller overlapping box on unchanged terrain -> reused!
     r.bot.entity.position = new Vec3(2.5, 64, 1.5);
-    const reused = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
+    const reused = await observe.handler({ mode: 'voxels', bounds: [-7, -1, -7, 7, 4, 7], format: 'visible' }, ctx) as any;
     expect(reused.data).toMatchObject({
       status: 'reused',
       reused: true,
@@ -99,6 +99,7 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
 
     // Move 6 blocks forward across flat terrain while jumping (y=64.5 mid-jump air footing) -> reused!
     r.bot.entity.position = new Vec3(6.5, 64.5, 0.5);
+    r.bot.entity.onGround = false;
     const midJump = await observe.handler({ mode: 'voxels', bounds: [-8, -1, -8, 8, 4, 8], format: 'visible' }, ctx) as any;
     expect(midJump.data).toMatchObject({ status: 'reused', reused: true, changed: false });
     expect(midJump.text).toContain('终态');

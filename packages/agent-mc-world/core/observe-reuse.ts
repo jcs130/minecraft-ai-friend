@@ -1,239 +1,157 @@
 /**
- * Pure helpers for honest mc_observe reuse and LLM-facing summary text compaction.
- *
- * Reuse is only granted AFTER a fresh in-memory spatial sample confirms that
- * footing, notable nearby entities, non-ambient materials, and corridor exits did
- * not introduce new facts. Full reads (`detail:"full"`) and cursor continuations
- * always bypass reuse.
+ * Compact the model-facing text of overlapping visible samples. The caller
+ * still supplies freshly sampled readout, summary and continuation data.
  */
+
+import { createHash } from 'node:crypto';
+
+type Bounds = [number, number, number, number, number, number];
 
 export interface ObserveHistoryEntry {
   mode: string;
-  format?: string;
   anchor: [number, number, number];
-  worldBounds?: [number, number, number, number, number, number];
+  worldBounds: Bounds;
   observedAt: string;
   observedAtMs: number;
-  revision: string;
   footingExact: string;
   footingClass: string;
   entitiesKey: string;
+  structuresKey: string;
+  geometryKey: string;
+  coverageKey: string;
   materials: ReadonlyMap<string, number>;
   openExitsKey: string;
-  raysKey?: string;
-  sitesKey?: string;
 }
 
-export interface ObserveReuseMatch {
+interface ObserveReuseMatch {
   entry: ObserveHistoryEntry;
   ageMs: number;
   movedBlocks: number;
 }
 
-const AMBIENT_TERRAIN_MATERIAL_RE = /^(?:grass_block|short_grass|tall_grass|dirt|coarse_dirt|rooted_dirt|podzol|mud|sand|red_sand|gravel|clay|snow|snow_block|powder_snow|ice|packed_ice|blue_ice|stone|deepslate|granite|diorite|andesite|tuff|calcite|.*terracotta|.*leaves|fern|large_fern|dead_bush|dandelion|poppy|seagrass|tall_seagrass|kelp|moss_block|moss_carpet|mycelium|sandstone|red_sandstone)$/;
+const AMBIENT_TERRAIN_MATERIAL_RE = /^(?:grass_block|short_grass|tall_grass|dirt|coarse_dirt|rooted_dirt|podzol|mud|sand|red_sand|gravel|clay|snow|snow_block|ice|packed_ice|blue_ice|stone|deepslate|granite|diorite|andesite|tuff|calcite|.*terracotta|.*leaves|fern|large_fern|dead_bush|dandelion|poppy|seagrass|tall_seagrass|kelp|moss_block|moss_carpet|mycelium|sandstone|red_sandstone)$/;
 
-const SUMMARY_DEFAULT_BOUNDS: readonly [number, number, number, number, number, number] = [-3, -1, -3, 3, 2, 3];
-
-export function footingExactSignature(footing: unknown): string {
-  if (!footing || typeof footing !== 'object') return 'none';
-  const f = footing as { kind?: unknown; block?: unknown; grounded?: unknown };
-  return JSON.stringify([f.kind ?? null, f.block ?? null, f.grounded ?? null]);
+function footingSignatures(footing: unknown) {
+  const f = footing && typeof footing === 'object' ? footing as { kind?: unknown; block?: unknown; grounded?: unknown } : {};
+  const exact = JSON.stringify([f.kind ?? null, f.block ?? null, f.grounded ?? null]);
+  // A moving body can briefly alternate between supported and airborne.
+  // Unverified support and fluid contact stay distinct.
+  const coarse = f.kind === 'support' || f.kind === 'air' ? 'terrestrial' : exact;
+  return { exact, coarse };
 }
 
-/**
- * Coarse safety class used while a movement task is actively running so normal
- * mid-jump `support <-> air` flicker does not look like a terrain/hazard change,
- * whereas entering or leaving water/lava/hazards ALWAYS breaks reuse.
- */
-export function footingSafetyClass(footing: unknown): string {
-  if (!footing || typeof footing !== 'object') return 'none';
-  const f = footing as { kind?: unknown; block?: unknown };
-  if (f.kind === 'fluid' || f.kind === 'hazard') return `${String(f.kind)}:${String(f.block ?? '')}`;
-  if (f.kind === 'support' || f.kind === 'air' || f.kind === 'unknown') return 'terrestrial';
-  return `${String(f.kind ?? 'other')}:${String(f.block ?? '')}`;
-}
-
-export function entitiesSignature(summary: Record<string, unknown>, runningTask: boolean): string {
-  const entities = summary.entities;
-  if (!Array.isArray(entities) || entities.length === 0) return '[]';
+function entitiesSignature(entities: unknown): string {
+  if (!Array.isArray(entities)) return '[]';
   const rows = entities
-    .filter((e): e is { name?: unknown; distance?: unknown } => Boolean(e && typeof e === 'object'))
-    .map((e) => {
-      const name = String(e.name ?? '');
-      const d = typeof e.distance === 'number' && Number.isFinite(e.distance) ? e.distance : 999;
-      const band = runningTask
-        ? (d <= 6 ? 'c' : 'n')
-        : (d <= 4 ? 'c' : d <= 10 ? 'n' : 'm');
-      return `${name}:${band}`;
-    })
-    .sort();
-  return JSON.stringify(rows);
+    .filter((e): e is { id?: unknown; name?: unknown; distance?: unknown } => Boolean(e && typeof e === 'object'))
+    .map((e) => JSON.stringify([e.id ?? null, e.name ?? null,
+      typeof e.distance === 'number' && e.distance <= 4 ? 'near' : 'visible']));
+  return JSON.stringify(rows.sort());
 }
 
-export function materialsMapFromSummary(summary: Record<string, unknown>): Map<string, number> {
+function materialsMapFromSummary(summary: Record<string, unknown>): Map<string, number> {
   const out = new Map<string, number>();
-  const mats = summary.materials;
-  if (!Array.isArray(mats)) return out;
-  for (const row of mats) {
+  if (!Array.isArray(summary.materials)) return out;
+  for (const row of summary.materials) {
     if (!row || typeof row !== 'object') continue;
-    const m = row as { name?: unknown; cells?: unknown };
-    if (typeof m.name === 'string' && typeof m.cells === 'number' && Number.isFinite(m.cells)) {
-      out.set(m.name, m.cells);
+    const material = row as { name?: unknown; cells?: unknown };
+    if (typeof material.name === 'string' && typeof material.cells === 'number' && Number.isFinite(material.cells)) {
+      out.set(material.name, material.cells);
     }
   }
   return out;
 }
 
-export function openExitsSignature(summary: Record<string, unknown>): string {
-  const exits = summary.openExits;
-  if (!Array.isArray(exits) || exits.length === 0) return '';
-  return [...exits].map(String).sort().join(',');
+function surfaceSignatures(data: Record<string, unknown>): { structures: string; geometry: string } {
+  if (!Array.isArray(data.blocks) || !Array.isArray(data.palette)) return { structures: '', geometry: '' };
+  const palette = data.palette as Array<{ name: string; stateId: number; sign?: unknown }>;
+  const structures: string[] = [];
+  const geometry: string[] = [];
+  for (const [x, y, z, index] of data.blocks as Array<[number, number, number, number]>) {
+    const material = palette[index];
+    if (!material) continue;
+    const cell = JSON.stringify([x, y, z, material.name, material.stateId, material.sign ?? null]);
+    geometry.push(cell);
+    if (!AMBIENT_TERRAIN_MATERIAL_RE.test(material.name)) structures.push(cell);
+  }
+  const digest = (items: string[]) => createHash('sha256').update(items.sort().join('\n')).digest('hex');
+  return { structures: digest(structures), geometry: digest(geometry) };
 }
 
-export function raysSignature(summary: Record<string, unknown>): string {
-  const bearings = Array.isArray(summary.clearBearings) ? [...summary.clearBearings].map(String).sort() : [];
-  const hitCount = typeof summary.blockHits === 'number' ? summary.blockHits : 0;
-  const entityHits = typeof summary.entityHits === 'number' ? summary.entityHits : 0;
-  const unknownRays = typeof summary.unknownRays === 'number' ? summary.unknownRays : 0;
-  return JSON.stringify([bearings, hitCount > 0, entityHits, unknownRays > 0]);
-}
-
-export function worldBoundsForObserve(
-  anchor: [number, number, number],
-  mode: string,
-  query: Record<string, unknown>,
-): [number, number, number, number, number, number] | undefined {
-  const b = mode === 'voxels' && Array.isArray(query.bounds) && query.bounds.length === 6
-    ? query.bounds
-    : mode === 'summary'
-      ? SUMMARY_DEFAULT_BOUNDS
-      : null;
-  if (!b || !b.every((v) => typeof v === 'number' && Number.isFinite(v))) return undefined;
-  return [
-    anchor[0] + Number(b[0]),
-    anchor[1] + Number(b[1]),
-    anchor[2] + Number(b[2]),
-    anchor[0] + Number(b[3]),
-    anchor[1] + Number(b[4]),
-    anchor[2] + Number(b[5]),
-  ];
-}
-
-function boxContainsWithMargin(
-  outer: [number, number, number, number, number, number],
-  inner: [number, number, number, number, number, number],
-  hMargin: number,
-  vMargin: number,
-): boolean {
-  return inner[0] >= outer[0] - hMargin && inner[3] <= outer[3] + hMargin
-    && inner[2] >= outer[2] - hMargin && inner[5] <= outer[5] + hMargin
-    && inner[1] >= outer[1] - vMargin && inner[4] <= outer[4] + vMargin;
-}
-
-function overlapRatioOfInner(
-  a: [number, number, number, number, number, number],
-  inner: [number, number, number, number, number, number],
-): number {
-  const ix = Math.max(0, Math.min(a[3], inner[3]) - Math.max(a[0], inner[0]) + 1);
-  const iy = Math.max(0, Math.min(a[4], inner[4]) - Math.max(a[1], inner[1]) + 1);
-  const iz = Math.max(0, Math.min(a[5], inner[5]) - Math.max(a[2], inner[2]) + 1);
-  const innerVol = Math.max(1, (inner[3] - inner[0] + 1) * (inner[4] - inner[1] + 1) * (inner[5] - inner[2] + 1));
-  return (ix * iy * iz) / innerVol;
+function fractionCoveredByPrevious(previous: Bounds, current: Bounds): number {
+  const x = Math.max(0, Math.min(previous[3], current[3]) - Math.max(previous[0], current[0]) + 1);
+  const y = Math.max(0, Math.min(previous[4], current[4]) - Math.max(previous[1], current[1]) + 1);
+  const z = Math.max(0, Math.min(previous[5], current[5]) - Math.max(previous[2], current[2]) + 1);
+  const volume = (current[3] - current[0] + 1) * (current[4] - current[1] + 1) * (current[5] - current[2] + 1);
+  return x * y * z / volume;
 }
 
 export function buildObserveHistoryEntry(input: {
   mode: string;
-  query: Record<string, unknown>;
   anchor: [number, number, number];
   observedAt: string;
   observedAtMs: number;
-  revision: string;
   footing: unknown;
   summary: Record<string, unknown>;
-  runningTask: boolean;
-}): ObserveHistoryEntry {
+  data: Record<string, unknown>;
+}): ObserveHistoryEntry | null {
+  const { data, summary } = input;
+  if (data.kind !== 'voxels' || data.format !== 'visible'
+    || (input.mode !== 'summary' && input.mode !== 'voxels')) return null;
+  const bounds = data.requested_bounds;
+  if (!Array.isArray(bounds) || bounds.length !== 6 || !bounds.every(Number.isInteger)) return null;
+  const focus = data.focus as { entities?: unknown } | undefined;
+  const coverage = data.coverage as { unloadedCount?: number; omittedDetailCount?: number; remainingCount?: number } | undefined;
+  const footing = footingSignatures(input.footing);
+  const surface = surfaceSignatures(data);
   return {
     mode: input.mode,
-    format: typeof input.query.format === 'string' ? input.query.format : undefined,
     anchor: input.anchor,
-    worldBounds: worldBoundsForObserve(input.anchor, input.mode, input.query),
+    worldBounds: [...bounds] as Bounds,
     observedAt: input.observedAt,
     observedAtMs: input.observedAtMs,
-    revision: input.revision,
-    footingExact: footingExactSignature(input.footing),
-    footingClass: footingSafetyClass(input.footing),
-    entitiesKey: entitiesSignature(input.summary, input.runningTask),
-    materials: materialsMapFromSummary(input.summary),
-    openExitsKey: openExitsSignature(input.summary),
-    ...(input.mode === 'rays' ? { raysKey: raysSignature(input.summary) } : {}),
-    ...(input.mode === 'sites' ? { sitesKey: JSON.stringify(input.query.sites ?? []) } : {}),
+    footingExact: footing.exact,
+    footingClass: footing.coarse,
+    entitiesKey: entitiesSignature(focus?.entities),
+    structuresKey: surface.structures,
+    geometryKey: surface.geometry,
+    coverageKey: JSON.stringify([coverage?.unloadedCount ?? null, coverage?.omittedDetailCount ?? null,
+      coverage?.remainingCount === undefined ? null : coverage.remainingCount > 0]),
+    materials: materialsMapFromSummary(summary),
+    openExitsKey: JSON.stringify(Array.isArray(summary.openExits) ? [...summary.openExits].sort() : []),
   };
-}
-
-function modesCompatible(a: string, b: string): boolean {
-  if (a === b) return true;
-  return (a === 'voxels' || a === 'summary') && (b === 'voxels' || b === 'summary');
 }
 
 export function findReusableObservation(
   history: readonly ObserveHistoryEntry[],
   current: ObserveHistoryEntry,
-  options: { nowMs: number; runningTask: boolean },
+  options: { nowMs: number; movingTask: boolean },
 ): ObserveReuseMatch | null {
   for (let i = history.length - 1; i >= 0; i--) {
     const prev = history[i]!;
-    if (!modesCompatible(prev.mode, current.mode)) continue;
-    // Never satisfy a dense geometry request with an earlier visible-only scan.
-    if (current.format === 'dense' && prev.format !== 'dense') continue;
     const ageMs = options.nowMs - prev.observedAtMs;
     if (ageMs < 0) continue;
-    const hDist = Math.hypot(current.anchor[0] - prev.anchor[0], current.anchor[2] - prev.anchor[2]);
-    const vDist = Math.abs(current.anchor[1] - prev.anchor[1]);
-    const activeWindow = options.runningTask && ageMs <= 5_000 && hDist <= 14 && vDist <= 5;
-    const calmWindow = ageMs <= 12_000 && hDist <= 4 && vDist <= 2;
-    if (!activeWindow && !calmWindow) continue;
+    const horizontal = Math.hypot(current.anchor[0] - prev.anchor[0], current.anchor[2] - prev.anchor[2]);
+    const vertical = Math.abs(current.anchor[1] - prev.anchor[1]);
+    const activeWindow = options.movingTask && ageMs <= 5_000 && horizontal <= 14 && vertical <= 5;
+    const calmWindow = ageMs <= 12_000 && horizontal <= 4 && vertical <= 2;
+    if ((!activeWindow && !calmWindow) || fractionCoveredByPrevious(prev.worldBounds, current.worldBounds) < 0.5) continue;
 
-    if (activeWindow) {
-      if (prev.footingClass !== current.footingClass) continue;
-    } else if (prev.footingExact !== current.footingExact) {
-      continue;
-    }
-    if (prev.entitiesKey !== current.entitiesKey) continue;
-
-    if (current.mode === 'sites') {
-      if (prev.sitesKey !== current.sitesKey) continue;
-    } else if (current.mode === 'rays') {
-      if (prev.raysKey !== current.raysKey) continue;
-    } else {
-      // Voxels / summary: never mask collapsed corridor exits or new structural/hazard/fluid blocks.
-      if (prev.openExitsKey !== '' && current.openExitsKey === '') continue;
-      let materialChanged = false;
-      for (const [name, cells] of current.materials) {
-        if (!prev.materials.has(name)) {
-          if (!AMBIENT_TERRAIN_MATERIAL_RE.test(name)) { materialChanged = true; break; }
-          if (!activeWindow && (cells >= 8 || hDist <= 1)) { materialChanged = true; break; }
-        }
-      }
-      if (materialChanged) continue;
-      for (const [name] of prev.materials) {
-        if (!current.materials.has(name)) {
-          if (!AMBIENT_TERRAIN_MATERIAL_RE.test(name)) { materialChanged = true; break; }
-          if (!activeWindow && hDist <= 1) { materialChanged = true; break; }
-        }
-      }
-      if (materialChanged) continue;
-      if (prev.worldBounds && current.worldBounds && !activeWindow) {
-        const covered = boxContainsWithMargin(prev.worldBounds, current.worldBounds, 2, 1)
-          || overlapRatioOfInner(prev.worldBounds, current.worldBounds) >= 0.5;
-        if (!covered) continue;
-      }
+    // Compare the newest relevant sample only. Skipping a changed sample in
+    // favour of an older match would hide a change the caller last saw.
+    if (activeWindow ? prev.footingClass !== current.footingClass : prev.footingExact !== current.footingExact) return null;
+    const sameBounds = current.worldBounds.every((coordinate, i) => coordinate === prev.worldBounds[i]);
+    if (prev.entitiesKey !== current.entitiesKey || prev.structuresKey !== current.structuresKey
+      || prev.openExitsKey !== current.openExitsKey || prev.coverageKey !== current.coverageKey
+      || (sameBounds && prev.geometryKey !== current.geometryKey)) return null;
+    if (!activeWindow) {
+      const newMaterial = [...current.materials].some(([name, cells]) => !prev.materials.has(name)
+        && (cells >= 8 || horizontal <= 1));
+      const removedMaterial = horizontal <= 1 && [...prev.materials.keys()].some(name => !current.materials.has(name));
+      if (newMaterial || removedMaterial) return null;
     }
 
-    const movedBlocks = Math.round(Math.hypot(
-      current.anchor[0] - prev.anchor[0],
-      current.anchor[1] - prev.anchor[1],
-      current.anchor[2] - prev.anchor[2],
-    ) * 10) / 10;
+    const movedBlocks = Math.round(Math.hypot(horizontal, vertical) * 10) / 10;
     return { entry: prev, ageMs, movedBlocks };
   }
   return null;
