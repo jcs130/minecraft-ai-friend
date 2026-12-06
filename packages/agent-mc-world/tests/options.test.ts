@@ -244,4 +244,24 @@ describe('outcome-oriented capability discovery', () => {
     expect(s.context.nearbyBoats).toEqual([]);
     expect(s.options.find(option => option.id === 'core.horse-travel')?.evidence.join('')).not.toContain('horse');
   });
+
+  it('surfaces vanilla map exploration supplies and pacing loop guidance without cluttering unrelated scenes', () => {
+    const plain = minecraftOptionsFromSnapshot(snapshot({ food: 20, inventory: [{ name: 'iron_sword', count: 1 }] }), foods, state);
+    expect(renderMinecraftOptionIndex(plain)).not.toContain('core.map-exploration');
+
+    const explicitExplore = readMinecraftOptions(plain, { intent: 'explore' }) as { options: MinecraftOption[] };
+    const mapOpt = explicitExplore.options.find((o) => o.id === 'core.map-exploration');
+    expect(mapOpt).toBeDefined();
+    expect(mapOpt!.read).toContainEqual({ tool: 'mc_view_map', args: { list: true } });
+    expect(mapOpt!.read).toContainEqual({ tool: 'mc_knowledge', args: { id: 'guide/map_exploration' } });
+
+    const pacing = minecraftOptionsFromSnapshot(
+      snapshot({ food: 20, inventory: [{ name: 'paper', count: 12 }, { name: 'compass', count: 1 }, { name: 'iron_sword', count: 1 }] }),
+      foods,
+      { ...state, frontier: { shallowDirections: ['西'], maxDistance: 120, pacingLoop: { minutes: 6, pathBlocks: 320, spanBlocks: 95, netBlocks: 25, distinctChunks: 6 } } },
+    );
+    expect(pacing.context.carriedMaps).toEqual({ filled: 0, empty: 0 });
+    expect(pacing.context.mapSupplies).toEqual([{ name: 'compass', count: 1 }, { name: 'paper', count: 12 }]);
+    expect(renderMinecraftOptionIndex(pacing)).toContain('core.map-exploration');
+  });
 });

@@ -17,6 +17,8 @@ import { precheckStep } from '../core/precheck.ts';
 import { parseSteps } from '../core/skills.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 import { methodHarness } from './method-harness.ts';
+import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+import { MinecraftWorld } from '../core/world.ts';
 import { installDeathLifecycle } from '../core/death-lifecycle.ts';
 import { Bridge } from '../core/bridge.ts';
 
@@ -590,4 +592,69 @@ it('retains a partially synced crafting window without clicking it or opening an
   expect(r.bot.currentWindow).toBe(table);
   expect(table?.type).toBe('minecraft:crafting');
   expect(r.write.mock.calls).toHaveLength(0);
+});
+
+it('reconciles a post-close player window_items snapshot instead of permanently quarantining after a locally closed container click', async () => {
+  vi.useFakeTimers();
+  const r = rig('1.21.11');
+  const w = r.open(5);
+  r.full(5, w.slots.length, { [w.inventoryStart]: r.raw('oak_log', 4) });
+  // Dispatch a click on crafting/container window 5
+  const op = clickInventoryConfirmed(r.bot, w.inventoryStart, 0, 0, w);
+  const settled = op.then(() => ({ ok: true as const }), (error) => ({ ok: false as const, error }));
+  await Promise.resolve();
+  expect(inventoryClickState(r.bot).phase).toBe('pending');
+  expect(r.write.mock.calls.filter(([name]) => name === 'window_click')).toHaveLength(1);
+
+  // Local caller closes window 5 before server replies to window 5 (the 19ms live race)
+  r.bot.closeWindow(w);
+  expect(r.bot.currentWindow).toBeNull();
+  // Server returns authoritative player inventory (window 0) after the close
+  r.full(0, 46, { 9: r.raw('oak_log', 4), 36: r.raw('cooked_beef', 10) });
+
+  const outcome = await settled;
+  expect(outcome).toMatchObject({ ok: false, error: { code: 'inventory-click-sync', reason: 'rollback' } });
+  expect(inventoryClickState(r.bot).phase).toBe('ready');
+  expect(r.bot.inventory.slots[36]?.name).toBe('cooked_beef');
+
+  // Subsequent click on player inventory proceeds cleanly without permanent deadlock
+  await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS + 500);
+  expect(inventoryClickState(r.bot).phase).toBe('ready');
+  const next = clickInventoryConfirmed(r.bot, 36, 0, 0);
+  await Promise.resolve();
+  r.full(0, 46, { 9: r.raw('oak_log', 4) }, r.raw('cooked_beef', 10));
+  await next;
+  expect(inventoryClickState(r.bot).phase).toBe('ready');
+});
+
+it('defers closeStrayWindow while a container click is pending and closes once settled', async () => {
+  vi.useFakeTimers();
+  const r = rig('1.21.11');
+  const w = r.open(5);
+  r.full(5, w.slots.length, { [w.inventoryStart]: r.raw('oak_log', 4) });
+  class TestWorld extends MinecraftWorld {
+    attachBot(bot: Bot) { Reflect.set(this, 'bridge', { bot, connected: true, stop: async () => {} }); }
+    drainStray() { this.closeStrayWindow(); }
+  }
+  const world = new TestWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: null });
+  world.attachBot(r.bot);
+  try {
+    const op = clickInventoryConfirmed(r.bot, w.inventoryStart, 0, 0, w);
+    await Promise.resolve();
+    expect(inventoryClickState(r.bot).phase).toBe('pending');
+    // Queue drains mid-click: closeStrayWindow must defer instead of killing window 5 early
+    world.drainStray();
+    expect(r.bot.currentWindow).toBe(w);
+
+    // Server replies to window 5 -> click confirms cleanly!
+    r.full(5, w.slots.length, {}, r.raw('oak_log', 4));
+    await op;
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+
+    // Deferred stray-window timer fires after click settles and closes the stray window
+    await vi.advanceTimersByTimeAsync(300);
+    expect(r.bot.currentWindow).toBeNull();
+  } finally {
+    await world.stop();
+  }
 });

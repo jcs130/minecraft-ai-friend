@@ -40,7 +40,8 @@ import { FOOD_COOKING } from './vanilla-food.ts';
 import { PlayerMemoryRecall, requestsCurrentFact, requestsSharedHistory } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
 import { RsiDistiller } from './rsi-loop.ts';
-import { buildExplorationPulse, renderExplorationPulse } from './exploration-pulse.ts';
+import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse } from './exploration-pulse.ts';
+import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-click-sync.ts';
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
@@ -687,6 +688,9 @@ export class MinecraftWorld implements World {
   private submapTrail: Array<{ x: number; z: number }> = [];
   private trailBot?: WeakRef<Bot>;
   private trailScope = '';
+  private readonly explorationLoop = new ExplorationLoopTracker();
+  private exploreAnchor: { scope: string; x: number; z: number } | null = null;
+  private strayWindowTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAddressedSelfAt = 0;
   private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
@@ -1100,14 +1104,36 @@ export class MinecraftWorld implements World {
       this.submapTrail = [];
       this.trailBot = new WeakRef(bot);
       this.trailScope = scope;
+      this.exploreAnchor = key ? { scope, x: pos.x, z: pos.z } : null;
     }
     if (!key) return;
     const last = this.submapTrail.at(-1);
     const distance = last ? Math.hypot(pos.x - last.x, pos.z - last.z) : Infinity;
-    if (distance > 96) this.submapTrail = [];
+    if (distance > 96) {
+      this.submapTrail = [];
+      this.exploreAnchor = { scope, x: pos.x, z: pos.z };
+    }
     if (distance >= 3) {
       this.submapTrail.push({ x: pos.x, z: pos.z });
       if (this.submapTrail.length > 14) this.submapTrail.shift();
+    }
+    this.explorationLoop.observe(scope, pos.x, pos.z);
+    if (!this.exploreAnchor || this.exploreAnchor.scope !== scope) {
+      this.exploreAnchor = { scope, x: pos.x, z: pos.z };
+    }
+    const dx = pos.x - this.exploreAnchor.x;
+    const dz = pos.z - this.exploreAnchor.z;
+    const displaced = Math.round(Math.hypot(dx, dz));
+    if (displaced >= 32) {
+      const dir = bearing(dx, dz);
+      const dim = normalizeDimension(bot.game?.dimension);
+      if (dir && dim) {
+        const existing = this.explored.currentDimensionMap(dim, this.realmKey())[dir];
+        if (!existing || displaced >= existing.distance + 24) {
+          const biome = typeof bot.blockAt === 'function' ? biomeAt(bot, pos) : 'unknown';
+          this.explored.record(dim, dir, displaced, biome);
+        }
+      }
     }
   }
 
@@ -1889,6 +1915,7 @@ export class MinecraftWorld implements World {
     if (hud) parts.push({ key: 'hud', text: hud });
     const activityQueue = this.executor?.status();
     const running = activityQueue?.running;
+    if (bot) this.recordSubmapTrail(bot);
     const frontier = bot ? buildExplorationPulse({
       snapshot: snap,
       exploredMap: this.explored.currentDimensionMap(snap.dimension, this.realmKey()),
@@ -1896,6 +1923,7 @@ export class MinecraftWorld implements World {
       working: !!(running || activityQueue?.waiting.length || activityQueue?.hold || this.bodyInhibitReason
         || this.combat?.active || this.reflexes?.environmentOwnerKind),
       serverGuideEntries: this.activeGuide()?.entries,
+      pacingLoop: this.explorationLoop.assess(),
     }) : undefined;
     const waterScope = this.journeyScope();
     const waterGen = String(this.connectionGeneration);
@@ -3086,6 +3114,7 @@ export class MinecraftWorld implements World {
     this.serverLifecycleTarget = null;
     this.host = null;
     if (this.worldTimer) clearInterval(this.worldTimer);
+    if (this.strayWindowTimer) { clearTimeout(this.strayWindowTimer); this.strayWindowTimer = null; }
     this.worldTimer = null;
     if (this.guiKickTimer) clearTimeout(this.guiKickTimer);
     this.guiKickTimer = null;
@@ -7762,10 +7791,32 @@ export class MinecraftWorld implements World {
   }
 
   /** 队列清空后的窗口卫生:忘关的窗口服务端一直记着开,同步屏就一直糊在画面上 */
-  protected closeStrayWindow(): void {
+  protected closeStrayWindow(deadlineMs?: number): void {
+    if (this.strayWindowTimer) {
+      clearTimeout(this.strayWindowTimer);
+      this.strayWindowTimer = null;
+    }
     const bot = this.bridge?.bot;
     const w = bot?.currentWindow;
     if (!bot || !w) return;
+    const clickState = inventoryClickState(bot);
+    const now = Date.now();
+    const limit = deadlineMs ?? (now + INVENTORY_CLICK_CONFIRM_MS + 500);
+    if (clickState.phase === 'pending' && now < limit) {
+      this.diag.write({
+        lane: 'skill', event: 'stray-window-close-deferred',
+        msg: `队列空了但容器窗口(${w.type})仍有未决库存点击,暂缓关闭等待服务端回包`,
+      });
+      this.strayWindowTimer = setTimeout(() => {
+        this.strayWindowTimer = null;
+        const status = this.executor?.status();
+        if (status?.running || (status?.waiting.length ?? 0) > 0) return;
+        if (this.bridge?.bot !== bot || bot.currentWindow !== w) return;
+        this.closeStrayWindow(limit);
+      }, 250);
+      this.strayWindowTimer.unref?.();
+      return;
+    }
     this.diag.write({
       lane: 'skill', event: 'stray-window-close',
       msg: `队列空了容器窗口还开着(${w.type}),兜底关掉`,

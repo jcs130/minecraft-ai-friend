@@ -4,6 +4,8 @@ import type { Bot } from 'mineflayer';
 import { expect, it, vi } from 'vitest';
 import { readHeldMap } from '../core/map-inspect.ts';
 import { mapStateOf, trackMaps } from '../core/map-view.ts';
+import { skillUse } from '../core/skills-interact.ts';
+import type { SkillContext } from '../core/skill-context.ts';
 
 const filled = (id: number) => ({
   name: 'filled_map', count: 1, componentMap: new Map([['map_id', { data: id }]]),
@@ -131,4 +133,72 @@ it('discards cached maps after a connection state change and never reads a cache
   client.emit('map', rect);
   client.emit('end');
   expect(mapStateOf(bot, 5)).toBeNull();
+});
+
+it('reports directional uncharted sectors, offhand painting hint, and map crafting guidance when empty-handed', () => {
+  const { bot, fake, client } = mapBot();
+  // Paint the entire west half (x < 64) as charted terrain and leave east half (x >= 64) uncharted map paper
+  const data = Buffer.alloc(128 * 128);
+  for (let z = 0; z < 128; z++) {
+    for (let x = 0; x < 128; x++) {
+      data[z * 128 + x] = x < 64 ? 4 : 0; // 4 => base color 1 (grass), 0 => uncharted paper
+    }
+  }
+  client.emit('map', { itemDamage: 4, scale: 1, locked: false, columns: 128, rows: 128, x: 0, y: 0, data, icons: [own] });
+  // Map #4 is sitting in inventory (not main/off hand)
+  const invRead = readHeldMap(bot, { id: 4, image: false });
+  expect(invRead.data.status).toBe('ready');
+  expect(invRead.data.selected?.location).toBe('inventory');
+  expect(invRead.data.selected?.sectors).toHaveLength(8);
+  const east = invRead.data.selected?.sectors.find((s) => s.direction === '东')!;
+  const west = invRead.data.selected?.sectors.find((s) => s.direction === '西')!;
+  expect(east.unexploredRatio).toBeGreaterThan(0.9);
+  expect(west.chartedRatio).toBeGreaterThan(0.9);
+  expect(invRead.text).toContain('未绘较多');
+  expect(invRead.text).toContain('东(');
+  expect(invRead.text).toContain('放到副手');
+
+  // Empty-handed bot receives actionable map crafting guidance
+  fake.heldItem = null as any;
+  fake.inventory.slots = [null as any];
+  fake.inventory.items = () => [];
+  const none = readHeldMap(bot, {});
+  expect(none.data.status).toBe('no_maps');
+  expect(none.text).toContain('8 张纸 + 1 个指南针');
+  expect(none.text).toContain('guide/map_exploration');
+});
+
+it('reports the newly created filled_map id and offhand painting guidance when activating an empty map', async () => {
+  vi.useFakeTimers();
+  try {
+    const items: any[] = [{ name: 'map', count: 1, slot: 36 }];
+    const bot = {
+      _client: { write: vi.fn() },
+      heldItem: items[0],
+      currentWindow: null,
+      inventory: {
+        items: () => items,
+        slots: Array.from({ length: 46 }, (_, i) => (i === 36 ? items[0] : null)),
+      },
+      registry: { foodsByName: {}, blocksByName: {} },
+      equip: vi.fn(async () => {}),
+      activateItem: vi.fn(() => {
+        items.length = 0;
+        const created = filled(12);
+        items.push(created);
+        bot.heldItem = created;
+      }),
+      deactivateItem: vi.fn(),
+    } as unknown as Bot;
+    const ctx = { aborted: () => false } as SkillContext;
+    const pending = skillUse(bot, { skill: 'use', item: 'map' }, ctx);
+    await vi.runAllTimersAsync();
+    const receipt = await pending;
+    expect(receipt).toContain('已展开空白地图');
+    expect(receipt).toContain('成品地图 #12');
+    expect(receipt).toContain('"hand":"off"');
+    expect(receipt).toContain('mc_view_map {"id":12}');
+  } finally {
+    vi.useRealTimers();
+  }
 });

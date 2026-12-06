@@ -41,13 +41,21 @@ export interface GameMemoryContext {
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 1000;
 const MAX_REVISIONS = 32;
-const EVICTABLE_KINDS: readonly Kind[] = ['task', 'note', 'lesson'];
+const EVICTABLE_KINDS = ['task', 'note', 'lesson'] as const;
+type EvictableKind = typeof EVICTABLE_KINDS[number];
+const EVICTABLE_FLOOR: Record<EvictableKind, number> = { task: 30, note: 60, lesson: 60 };
+const EVICTABLE_WEIGHT: Record<EvictableKind, number> = { task: 3, note: 1.2, lesson: 1 };
+
+function isEvictableKind(kind: Kind): kind is EvictableKind {
+  return kind === 'task' || kind === 'note' || kind === 'lesson';
+}
 
 /**
- * Picks the oldest low-priority entry to rotate out into `<scope>.archive.jsonl` when
+ * Picks a low-priority entry to rotate out into `<scope>.archive.jsonl` when
  * `MAX_ENTRIES` is reached. Priority: explicitly archived entries -> expired entries ->
- * oldest `task` -> oldest `note` -> oldest `lesson`. Active high-value `place`/`relationship`/
- * `method`/`resource` entries are never auto-evicted.
+ * weighted age & quota balance across `task`/`note`/`lesson` so no evictable kind
+ * starves to 0-1 active slots while another holds hundreds of older entries.
+ * Active high-value `place`/`relationship`/`method`/`resource` entries are never auto-evicted.
  */
 function pickEvictableEntryIndex(entries: readonly Entry[], now: number): number {
   const latestOf = (e: Entry) => e.versions[e.versions.length - 1]!;
@@ -70,14 +78,81 @@ function pickEvictableEntryIndex(entries: readonly Entry[], now: number): number
   if (idx >= 0) return idx;
   idx = oldestMatching(rev => rev.expiresAt !== null && Date.parse(rev.expiresAt) <= now);
   if (idx >= 0) return idx;
-  for (const kind of EVICTABLE_KINDS) {
-    idx = oldestMatching(rev => rev.kind === kind);
-    if (idx >= 0) return idx;
+  const counts: Record<EvictableKind, number> = { task: 0, note: 0, lesson: 0 };
+  for (const e of entries) {
+    const k = latestOf(e).kind;
+    if (isEvictableKind(k)) counts[k]++;
   }
-  return -1;
+  let bestIdx = -1;
+  let bestScore = -1;
+  let bestTs = Infinity;
+  for (let i = 0; i < entries.length; i++) {
+    const rev = latestOf(entries[i]!);
+    if (!isEvictableKind(rev.kind)) continue;
+    const count = counts[rev.kind];
+    const floor = EVICTABLE_FLOOR[rev.kind];
+    const ts = tsOf(entries[i]!);
+    const ageMs = Math.max(1, now - ts);
+    const quotaFactor = count > floor ? Math.min(8, count / floor)
+      : count <= Math.floor(floor / 3) ? 0.25 : 1;
+    const score = ageMs * EVICTABLE_WEIGHT[rev.kind] * quotaFactor;
+    if (score > bestScore || (score === bestScore && ts < bestTs)) {
+      bestScore = score; bestTs = ts; bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+interface ColdArchivedRecord {
+  entry: Entry;
+  rotatedAt: string | null;
+}
+
+function isValidEntry(value: unknown): value is Entry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const e = value as Entry;
+  return typeof e.id === 'string' && e.id.length > 0 && Array.isArray(e.versions) && e.versions.length > 0
+    && e.versions.length <= MAX_REVISIONS
+    && e.versions.every((v, i) => v && typeof v === 'object' && v.revision === i + 1
+      && typeof v.content === 'string' && typeof v.summary === 'string'
+      && Array.isArray(v.tags) && Boolean(v.source));
+}
+
+function readColdArchive(archivePath: string, activeIds: ReadonlySet<string>): ColdArchivedRecord[] {
+  if (!existsSync(archivePath)) return [];
+  let textContent: string;
+  try {
+    const buf = readFileSync(archivePath);
+    const maxScan = MAX_BYTES * 2;
+    if (buf.length > maxScan) {
+      const slice = buf.subarray(buf.length - maxScan);
+      const nl = slice.indexOf(0x0a);
+      textContent = (nl >= 0 ? slice.subarray(nl + 1) : slice).toString('utf8');
+    } else {
+      textContent = buf.toString('utf8');
+    }
+  } catch {
+    return [];
+  }
+  const byId = new Map<string, ColdArchivedRecord>();
+  for (const line of textContent.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { rotatedAt?: unknown; entry?: unknown };
+      if (!isValidEntry(parsed.entry) || activeIds.has(parsed.entry.id)) continue;
+      byId.set(parsed.entry.id, {
+        entry: parsed.entry,
+        rotatedAt: typeof parsed.rotatedAt === 'string' ? parsed.rotatedAt : null,
+      });
+    } catch {
+      // Ignore truncated or malformed lines in append-only cold archive.
+    }
+  }
+  return [...byId.values()];
 }
 const HELP = `Game memory is a historical notebook, not current world state, permission or verified success.
-At 1000 notes, new writes may move archived, expired, or old task/note/lesson records to a local cold archive. rotatedOutId identifies a moved record outside active search.
+At 1000 notes, new writes may move archived, expired, or old task/note/lesson records to a local cold archive (balanced so no evictable kind starves). rotatedOutId identifies a moved record; search with query/tags and get(id) still recall cold-archived records (marked coldArchived:true).
 search returns at most 20 summaries; use get(id) for content or get(id,revision) for an older version.
 Both local and configured remote memory coexist. Per search choose preference:local-first, balanced or remote-first
 for the current task; default balanced consults both. Local-first can avoid external lookup when local matches fill the page.
@@ -225,9 +300,11 @@ export class GameMemoryBook {
               || typeof v.content !== 'string' || typeof v.summary !== 'string' || !Array.isArray(v.tags) || !v.source))) throw new Error('Invalid schema');
       } catch { throw new Error('Memory file is invalid; preserved without modification. Restore a verified backup.'); }
     }
+    const archivePath = join(this.directory, `${scopeKey}.archive.jsonl`);
     let now = this.now();
-    const view = (e: Entry, v: Revision, full = false) => ({
+    const view = (e: Entry, v: Revision, full = false, cold?: { rotatedAt: string | null }) => ({
       id: e.id, ...v, ...(full ? {} : { content: undefined }),
+      ...(cold ? { coldArchived: true, ...(cold.rotatedAt ? { rotatedAt: cold.rotatedAt } : {}) } : {}),
       historical: true, ageMs: v.source.observedAt ? Math.max(0, now - Date.parse(v.source.observedAt)) : null,
       expired: v.expiresAt !== null && Date.parse(v.expiresAt) <= now,
       evidence: v.source.kind === 'runtime_observation' ? 'runtime-sample-at-recorded-time' : 'attributed-unverified-note',
@@ -247,7 +324,16 @@ export class GameMemoryBook {
       const query = (args.query as string | undefined)?.trim().toLocaleLowerCase() ?? '', tokens = memorySearchTerms(query);
       if (args.tags !== undefined && (!Array.isArray(args.tags) || !args.tags.length || args.tags.length > 12)) throw new Error('search tags: 1..12 exact tags');
       const tagFilter = (args.tags as unknown[] | undefined)?.map(t => text(t, 'tag', 48).toLocaleLowerCase());
-      const eligible = book.entries.map(e => ({ e, v: e.versions.at(-1)! })).filter(({ e, v }) =>
+      const activePool: Array<{ e: Entry; v: Revision; cold?: { rotatedAt: string | null } }> = book.entries.map(e => ({ e, v: e.versions.at(-1)! }));
+      const includeCold = query.length > 0 || tagFilter !== undefined || args.includeArchived === true;
+      const pool = includeCold
+        ? [
+          ...activePool,
+          ...readColdArchive(archivePath, new Set(book.entries.map(e => e.id)))
+            .map(rec => ({ e: rec.entry, v: rec.entry.versions.at(-1)!, cold: { rotatedAt: rec.rotatedAt } })),
+        ]
+        : activePool;
+      const eligible = pool.filter(({ e, v }) =>
         (!v.archived || args.includeArchived === true) && (!kind || v.kind === kind)
         && (!tagFilter || v.tags.some(t => tagFilter.includes(t.toLocaleLowerCase())))
         && (dimension === '*' || v.dimension === null
@@ -255,18 +341,33 @@ export class GameMemoryBook {
             && normalizeDimension(v.dimension) === normalizedDimension))
         && (!retrieval?.include || retrieval.include({ id: e.id, ...v })));
       retrieval?.candidates?.(eligible.map(({ e, v }) => structuredClone({ id: e.id, ...v })));
-      const matches = eligible.map(({ e, v }) => {
+      const matches = eligible.map(({ e, v, cold }) => {
           const hay = `${v.summary} ${v.tags.join(' ')} ${v.content}`.toLocaleLowerCase();
           const lexical = !query ? 1 : (hay.includes(query) ? 10 : 0) + tokens.filter(t => hay.includes(t)).length;
-          return { e, v, score: retrieval?.ranks ? retrieval.ranks.get(`${e.id}:${v.revision}`) ?? 0 : lexical };
-        }).filter(x => x.score > 0).sort((a, b) => b.score - a.score || b.v.recordedAt.localeCompare(a.v.recordedAt) || a.e.id.localeCompare(b.e.id));
+          return { e, v, cold, score: retrieval?.ranks ? retrieval.ranks.get(`${e.id}:${v.revision}`) ?? 0 : lexical };
+        }).filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score || Number(Boolean(a.cold)) - Number(Boolean(b.cold))
+          || b.v.recordedAt.localeCompare(a.v.recordedAt) || a.e.id.localeCompare(b.e.id));
       retrieval?.lexical?.(matches.map(({ e, v }) => structuredClone({ id: e.id, ...v })));
       return { ...envelope, total: matches.length, nextOffset: offset + limit < matches.length ? offset + limit : null,
-        entries: matches.slice(offset, offset + limit).map(({ e, v }) => view(e, v)) };
+        entries: matches.slice(offset, offset + limit).map(({ e, v, cold }) => view(e, v, false, cold)) };
     }
-    const existing = ['get', 'revise', 'archive'].includes(action)
-      ? book.entries.find(e => e.id === text(args.id, 'id', 48)) : undefined;
-    if (['get', 'revise', 'archive'].includes(action) && !existing) throw new Error('Memory not found in this server/account/agent scope');
+    const targetId = ['get', 'revise', 'archive'].includes(action) ? text(args.id, 'id', 48) : undefined;
+    const existing = targetId !== undefined ? book.entries.find(e => e.id === targetId) : undefined;
+    if (action === 'get' && !existing && targetId !== undefined) {
+      const cold = readColdArchive(archivePath, new Set(book.entries.map(e => e.id))).find(r => r.entry.id === targetId);
+      if (cold) {
+        const revision = integer(args.revision, cold.entry.versions.length, cold.entry.versions.length, 'revision');
+        return { ...envelope, entry: view(cold.entry, cold.entry.versions[revision - 1]!, true, { rotatedAt: cold.rotatedAt }) };
+      }
+    }
+    if (['get', 'revise', 'archive'].includes(action) && !existing) {
+      if (targetId !== undefined && action !== 'get'
+        && readColdArchive(archivePath, new Set(book.entries.map(e => e.id))).some(r => r.entry.id === targetId)) {
+        throw new Error('Memory was rotated to cold archive and is read-only; create a new remember note referencing its id if needed');
+      }
+      throw new Error('Memory not found in this server/account/agent scope');
+    }
     if (action === 'get') {
       const revision = integer(args.revision, existing!.versions.length, existing!.versions.length, 'revision');
       return { ...envelope, entry: view(existing!, existing!.versions[revision - 1], true) };
@@ -345,7 +446,6 @@ export class GameMemoryBook {
     if (Buffer.byteLength(bytes) > MAX_BYTES) throw new Error('Memory byte capacity reached; existing file preserved');
     mkdirSync(this.directory, { recursive: true });
     if (rotatedEntry) {
-      const archivePath = join(this.directory, `${scopeKey}.archive.jsonl`);
       appendFileSync(archivePath, JSON.stringify({ rotatedAt: new Date(now).toISOString(), entry: rotatedEntry }) + '\n', { encoding: 'utf8', mode: 0o600 });
     }
     const temp = path + '.' + randomUUID() + '.tmp';

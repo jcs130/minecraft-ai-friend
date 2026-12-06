@@ -31,6 +31,14 @@ interface MapTarget {
   offset?: { x: number; z: number; distance: number; bearing: string; source: 'map_metadata' | 'possible_player_marker' };
 }
 
+export interface MapSectorCoverage {
+  direction: typeof COMPASS[number];
+  chartedRatio: number;
+  unchartedRatio: number;
+  unreceivedRatio: number;
+  unexploredRatio: number;
+}
+
 export type MapReadout = {
   status: 'invalid' | 'inventory_syncing' | 'no_maps' | 'not_carried' | 'waiting' | 'listed' | 'ready';
   maps: CarriedMap[];
@@ -38,6 +46,7 @@ export type MapReadout = {
   unresolvedMaps: number;
   selected?: {
     id: number;
+    location: CarriedMap['location'];
     scale: number;
     blocksPerPixel: number;
     locked: boolean;
@@ -47,6 +56,8 @@ export type MapReadout = {
     updatedAtMs: number;
     dimension: string | null;
     centerXZ: Pixel | null;
+    sectorOrigin: 'possible_player_marker' | 'map_center';
+    sectors: MapSectorCoverage[];
     icons: Array<MapIcon & { worldXZ?: Pixel }>;
     target?: MapTarget;
   };
@@ -103,6 +114,59 @@ function offset(x: number, z: number, source: NonNullable<MapTarget['offset']>['
   return { x: Math.round(x), z: Math.round(z), distance, bearing: distance === 0 ? '所在格附近' : COMPASS[(octant + 8) % 8], source };
 }
 
+function computeMapSectorCoverage(state: MapState, originPx: number, originPz: number): MapSectorCoverage[] {
+  const buckets = Array.from({ length: 8 }, () => ({ total: 0, charted: 0, uncharted: 0, unreceived: 0 }));
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const dx = x + 0.5 - originPx;
+      const dz = z + 0.5 - originPz;
+      if (dx * dx + dz * dz < 16) continue;
+      const octant = ((Math.round(Math.atan2(dx, -dz) * 4 / Math.PI) % 8) + 8) % 8;
+      const b = buckets[octant]!;
+      b.total++;
+      const idx = z * MAP_SIZE + x;
+      if (!state.known[idx]) b.unreceived++;
+      else if (state.colors[idx] >> 2) b.charted++;
+      else b.uncharted++;
+    }
+  }
+  return COMPASS.map((direction, i) => {
+    const b = buckets[i]!;
+    const denom = Math.max(1, b.total);
+    const chartedRatio = Number((b.charted / denom).toFixed(3));
+    const unchartedRatio = Number((b.uncharted / denom).toFixed(3));
+    const unreceivedRatio = Number((b.unreceived / denom).toFixed(3));
+    return {
+      direction,
+      chartedRatio,
+      unchartedRatio,
+      unreceivedRatio,
+      unexploredRatio: Number(((b.uncharted + b.unreceived) / denom).toFixed(3)),
+    };
+  });
+}
+
+function renderSectorCoverageLine(sectors: readonly MapSectorCoverage[], origin: 'possible_player_marker' | 'map_center'): string | null {
+  const unexplored = [...sectors]
+    .filter(s => s.unexploredRatio >= 0.35)
+    .sort((a, b) => b.unexploredRatio - a.unexploredRatio)
+    .slice(0, 3);
+  const charted = [...sectors]
+    .filter(s => s.chartedRatio >= 0.5)
+    .sort((a, b) => b.chartedRatio - a.chartedRatio)
+    .slice(0, 2);
+  if (!unexplored.length && !charted.length) return null;
+  const ref = origin === 'possible_player_marker' ? '以当前图内玩家标记为参考' : '以图面中心为参考';
+  const parts: string[] = [];
+  if (unexplored.length) {
+    parts.push(`未绘较多：${unexplored.map(s => `${s.direction}(${percent(s.unexploredRatio)})`).join('、')}`);
+  }
+  if (charted.length) {
+    parts.push(`已绘较多：${charted.map(s => `${s.direction}(${percent(s.chartedRatio)})`).join('、')}`);
+  }
+  return `图面覆盖（${ref}）：${parts.join('；')}。`;
+}
+
 /** The original Java map in the player's inventory. No inventory or world mutations. */
 export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: MapReadOptions = {}): HeldMapRead {
   const data: MapReadout = { status: 'invalid', maps: [], emptyMaps: 0, unresolvedMaps: 0 };
@@ -145,8 +209,10 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
   const choice = id ?? data.maps[0]?.id;
   if (choice === undefined) {
     return reply('no_maps', [
-      listText ? `身上没有可读编号的成品地图。目前有 ${listText}。` : '身上没有地图。',
-      ...(data.emptyMaps ? ['需要开新图时，在希望记录的地点明确拿着一张空白地图使用。读地图本身不会开新图。'] : []),
+      listText
+        ? `身上没有可读编号的成品地图。目前有 ${listText}。`
+        : '身上没有地图。可用 8 张纸 + 1 个指南针合成空白地图（map），再用 use {item:"map"} 开成成品地图（filled_map）放副手边走边绘；配方和用法见 mc_knowledge {id:"guide/map_exploration"}。',
+      ...(data.emptyMaps ? ['需要开新图时，在希望记录的地点拿着空白地图执行 use {item:"map"} 开图，得到 filled_map 后可放到副手边走边绘。读地图本身不会开新图。'] : []),
     ].join('\n'));
   }
   if (!carried.has(choice)) {
@@ -167,11 +233,19 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
     const world = icon.type === 'player_off_map' || icon.type === 'player_off_limits' ? undefined : worldXZ(icon.px, icon.pz);
     return world ? { ...icon, worldXZ: world } : { ...icon };
   });
+  const carriedChoice = carried.get(choice)!;
+  const markerForSectors = possiblePlayerMarker(bot, state);
+  const sectorOrigin: 'possible_player_marker' | 'map_center' = markerForSectors ? 'possible_player_marker' : 'map_center';
+  const sectors = computeMapSectorCoverage(
+    state,
+    markerForSectors ? markerForSectors.px : MAP_SIZE / 2,
+    markerForSectors ? markerForSectors.pz : MAP_SIZE / 2,
+  );
   const selected: NonNullable<MapReadout['selected']> = {
-    id: choice, scale: state.scale, blocksPerPixel: per, locked: state.locked,
+    id: choice, location: carriedChoice.location, scale: state.scale, blocksPerPixel: per, locked: state.locked,
     knownPixels: state.knownPixels, totalPixels: MAP_AREA, exploredRatio: exploredShare(state),
     updatedAtMs: state.updatedAtMs, dimension: metadata?.dimension ?? null,
-    centerXZ: metadata ? [metadata.xCenter, metadata.zCenter] : null, icons,
+    centerXZ: metadata ? [metadata.xCenter, metadata.zCenter] : null, sectorOrigin, sectors, icons,
   };
   data.selected = selected;
   const targetPixel = target as Pixel | undefined;
@@ -191,8 +265,12 @@ export function readHeldMap(bot: Bot, args: Record<string, unknown>, options: Ma
         (targetPixel[1] - marker.pz) * per, 'possible_player_marker');
     }
   }
+  const sectorLine = renderSectorCoverageLine(sectors, sectorOrigin);
   const lines = [
-    `地图 #${choice}，比例 1:${per}，每像素约 ${per} 格${state.locked ? '，已锁定' : ''}。收到画面 ${percent(state.knownPixels / MAP_AREA)}，已读到的着色区域占全图 ${percent(selected.exploredRatio)}。`,
+    `地图 #${choice}（${LOCATION[carriedChoice.location]}），比例 1:${per}，每像素约 ${per} 格${state.locked ? '，已锁定' : ''}。收到画面 ${percent(state.knownPixels / MAP_AREA)}，已读到的着色区域占全图 ${percent(selected.exploredRatio)}。`,
+    ...(sectorLine ? [sectorLine] : []),
+    ...(carriedChoice.location === 'inventory' ? [`地图 #${choice} 当前在背包中不会自动绘制，可 equip {item:"filled_map", hand:"off"} 放到副手边走边绘。`] : []),
+    ...(selected.exploredRatio >= 0.85 && !state.locked ? ['该图大部分已绘完，可换新空白地图或在制图台加纸扩展比例继续探索。'] : []),
     '图上为北(-Z)、右为东(+X)。地图左上为 [0,0]；米色是服务端已发送的未着色区，灰色格纹是未收到的数据。',
     metadata
       ? `地图中心世界 XZ 为 [${metadata.xCenter},${metadata.zCenter}]${metadata.dimension ? `，维度 ${metadata.dimension}` : ''}。`

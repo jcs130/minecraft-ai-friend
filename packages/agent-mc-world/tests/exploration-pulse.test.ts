@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { ExploreBook } from '../core/explored.ts';
-import { buildExplorationPulse, renderExplorationPulse } from '../core/exploration-pulse.ts';
+import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse } from '../core/exploration-pulse.ts';
 import { GameMemoryBook, type GameMemoryContext } from '../core/game-memory.ts';
 import { experienceHash, OperationExperienceBook } from '../core/operation-experience.ts';
 import { RsiDistiller } from '../core/rsi-loop.ts';
@@ -76,6 +76,40 @@ it('does not prescribe a new goal during current work or infer equipment from ra
   expect(rendered).toContain('按现有任务和目标安排探索');
   expect(rendered).not.toContain('mc_goal');
   expect(rendered).not.toContain('继续推进当前探索目标');
+});
+
+it('detects prolonged circling in place without false-triggering on straight-line travel and surfaces map hints', () => {
+  const tracker = new ExplorationLoopTracker();
+  const t0 = Date.parse('2026-12-06T18:22:00+08:00');
+  // Straight-line travel west for 300 blocks -> never triggers loop
+  for (let i = 0; i <= 15; i++) {
+    tracker.observe('s1', -1700 - i * 20, -700, t0 + i * 15_000);
+  }
+  expect(tracker.assess(t0 + 15 * 15_000)).toBeNull();
+
+  // Back-and-forth circling inside a ~120x80 block peninsula over 6 minutes -> triggers loop
+  const waypoints: Array<[number, number]> = [
+    [-1710, -780], [-1660, -730], [-1740, -700], [-1650, -720],
+    [-1720, -770], [-1670, -740], [-1730, -710], [-1690, -750],
+  ];
+  for (let i = 0; i < waypoints.length; i++) {
+    tracker.observe('s2', waypoints[i]![0], waypoints[i]![1], t0 + i * 45_000);
+  }
+  const loop = tracker.assess(t0 + (waypoints.length - 1) * 45_000);
+  expect(loop).not.toBeNull();
+  expect(loop!.pathBlocks).toBeGreaterThanOrEqual(160);
+  expect(loop!.spanBlocks).toBeLessThanOrEqual(220);
+
+  const noMapSnap = { inventory: [{ name: 'iron_sword', count: 1 }], equipment: [], invSynced: true } as unknown as WorldSnapshot;
+  const pulseNoMap = buildExplorationPulse({ snapshot: noMapSnap, activeGoalsCount: 1, working: false, pacingLoop: loop });
+  expect(pulseNoMap.missingMilestones).toContain('探索地图');
+  expect(renderExplorationPulse(pulseNoMap)).toContain('反复绕行');
+  expect(renderExplorationPulse(pulseNoMap)).toContain('原版地图');
+
+  const withMapSnap = { inventory: [{ name: 'filled_map', count: 1 }], equipment: [], invSynced: true } as unknown as WorldSnapshot;
+  const pulseWithMap = buildExplorationPulse({ snapshot: withMapSnap, activeGoalsCount: 1, working: false, pacingLoop: loop });
+  expect(pulseWithMap.missingMilestones).not.toContain('探索地图');
+  expect(renderExplorationPulse(pulseWithMap)).toContain('mc_view_map');
 });
 
 function remember(book: GameMemoryBook, context: GameMemoryContext, summary: string, tags: string[]) {

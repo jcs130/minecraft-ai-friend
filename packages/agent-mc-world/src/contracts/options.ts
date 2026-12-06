@@ -43,6 +43,12 @@ export interface MinecraftOptionContext {
   waterCrossing?: 'none' | 'ditch' | 'long_water';
   /** Most recent confirmed dry shore (or nearby observed bank) for safe water fallback. */
   confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
+  /** Carried vanilla maps observed in synced inventory/offhand only; null when inventory is unsynced. */
+  carriedMaps?: { filled: number; empty: number } | null;
+  /** Observed map-crafting/extension materials in current inventory only; null when unsynced. */
+  mapSupplies?: readonly { name: string; count: number }[] | null;
+  /** Observed recent pacing/circling telemetry in the current world/dimension when detected. */
+  pacingLoop?: { minutes: number; pathBlocks: number; spanBlocks: number; netBlocks: number } | null;
   /** Recognized native melee gear and ordinary arrows in the current carried sample only. */
   meleeEquipment?: readonly string[] | null;
   arrows?: number | null;
