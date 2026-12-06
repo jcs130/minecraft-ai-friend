@@ -1,0 +1,88 @@
+import { createHash } from 'node:crypto';
+import type { MinecraftGoal } from './goal-board.ts';
+import { goalPlanSummary } from './goal-plan.ts';
+
+type Point = [number, number, number];
+export interface ExplorationObservation {
+  world: string;
+  seenAt: number;
+  observer: Point;
+  source: 'native-biome' | 'visible-block';
+  label: string;
+  at: Point;
+}
+export interface ExplorationEvidence extends ExplorationObservation {
+  id: string;
+  revision: number;
+  step: number;
+}
+const point = (p: unknown): p is Point => Array.isArray(p) && p.length === 3 && p.every(Number.isSafeInteger);
+const valid = (o: ExplorationObservation) => !!o && typeof o.world === 'string' && /^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(o.world)
+  && Number.isSafeInteger(o.seenAt) && o.seenAt > 0 && o.seenAt <= 8.64e15 && point(o.at) && point(o.observer)
+  && typeof o.label === 'string' && /^[a-z0-9_.:/-]{1,96}$/.test(o.label) && o.label !== 'unknown'
+  && (o.source === 'visible-block' || (o.source === 'native-biome' && String(o.at) === String(o.observer)));
+const limit = 16;
+
+export function wantsExploration(g: MinecraftGoal): boolean {
+  const step = goalPlanSummary(g.plan).next;
+  return !!step?.judgment && /探索|探险|地标|探路|\b(?:explor\w*|landmarks?|scout)\b/iu.test(
+    [g.kind, g.text, step.do, step.judgment].join(' '));
+}
+
+function idOf(g: MinecraftGoal, e: Omit<ExplorationEvidence, 'id'>): string {
+  return createHash('sha256').update(JSON.stringify([g.slot, g.at, g.realTime, e.revision, e.step, e.world,
+    e.source, e.label, e.at, e.observer, e.seenAt])).digest('hex').slice(0, 16);
+}
+
+// Evidence belongs to this goal revision. A sighting is neither arrival at the block nor proof of novelty.
+export function validateExploration(g: MinecraftGoal): void {
+  const list = g.exploration;
+  if (list === undefined) return;
+  if (!Array.isArray(list) || list.length > limit || list.some(e => !valid(e) || e.seenAt < g.at || e.revision !== (g.revision ?? 1)
+    || !Number.isInteger(e.step) || !g.plan.steps[e.step - 1]?.judgment || e.id !== idOf(g, e))) {
+    throw Error('Invalid exploration evidence');
+  }
+}
+
+export function recordExploration(g: MinecraftGoal, observations: ExplorationObservation[]): ExplorationEvidence[] {
+  if (!wantsExploration(g)) return [];
+  const step = goalPlanSummary(g.plan).completed + 1, revision = g.revision ?? 1;
+  const fresh: ExplorationEvidence[] = [];
+  for (const o of observations) {
+    if (!valid(o) || o.seenAt < g.at) continue;
+    // Keep local first sightings stable, including at biome boundaries. The same
+    // biome far away can still provide a distinct observation beyond a goal anchor.
+    if (g.exploration?.some(e => e.step === step && e.revision === revision && e.world === o.world
+      && e.source === o.source && e.label === o.label
+      && Math.hypot(e.at[0] - o.at[0], e.at[2] - o.at[2]) < (o.source === 'native-biome' ? 256 : 64))) continue;
+    // Do not perpetually rotate a dense site through the bounded buffer. Reserve
+    // capacity for new biomes and limit repeated sightings of the same block.
+    const local = currentExploration(g, o.world);
+    if (o.source === 'visible-block' && (local.filter(e => e.source === o.source).length >= 8
+      || local.filter(e => e.source === o.source && e.label === o.label).length >= 2)) continue;
+    const data = { ...o, step, revision };
+    const e = { ...data, id: idOf(g, data) };
+    g.exploration = [...g.exploration ?? [], e].slice(-limit);
+    fresh.push(e);
+  }
+  return fresh;
+}
+
+export function currentExploration(g: MinecraftGoal, world?: string | null): ExplorationEvidence[] {
+  const step = goalPlanSummary(g.plan).completed + 1;
+  return (g.exploration ?? []).filter(e => e.world === world && e.step === step && e.revision === (g.revision ?? 1));
+}
+export function sighting(e: ExplorationEvidence): string {
+  return e.id + ' ' + new Date(e.seenAt).toISOString() + ' ' + e.world + ' '
+    + (e.source === 'native-biome' ? '到访群系 ' : '从 (' + e.observer + ') 看见方块 ') + e.label + ' (' + e.at + ')';
+}
+export function explorationSummary(g: MinecraftGoal, world?: string | null, full = false): string {
+  const entries = currentExploration(g, world);
+  if (!entries.length) return wantsExploration(g) ? '本世界本步暂无自动旁证；请核对具体地点、时间与所见，单凭赶路不能结案。' : '';
+  const step = entries[0].step;
+  if (!full) return '待判断的历史观察 ' + sighting(entries.at(-1)!)
+    + '（非完成证明，mc_goal {} 查看，符合才用 milestone.evidenceId 引用）';
+  return '历史观察待判断（不证明当前仍在场、首次发现或目标完成）：' + entries.map(sighting).join('；')
+    + '。对照「' + g.plan.steps[step - 1].judgment?.slice(0, 96) + '」，符合才用 mc_goal.milestone'
+    + '（slot=' + g.slot + '、step=' + step + '、evidenceId、judgment）；否则继续。';
+}

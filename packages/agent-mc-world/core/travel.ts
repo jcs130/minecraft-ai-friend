@@ -30,7 +30,8 @@ import { navigationInteractionFailureOf } from './hand-interaction.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { headWaterObservation, waterAtPoint } from './water-observation.ts';
 import type { MovementPosture } from './policy.ts';
-import { groundedBoatHulls, isChestBoatEntityName, overlapsBoatHull } from './boat-entities.ts';
+import { readWorldIdentity } from './world-scope.ts';
+import { withFloatingHullCollision, floatingBoatUnderfoot, type FloatingSupport, groundedBoatHulls, isChestBoatEntityName, overlapsBoatHull } from './boat-entities.ts';
 
 export const { goals } = pathfinderPkg;
 
@@ -777,6 +778,8 @@ export class Wedged extends Error {
  * 必须先撤寻路目标，避免寻路器逐 tick 覆盖控制键。
  */
 export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<number> {
+  const support = floatingBoatUnderfoot(bot);
+  if (support) return stepOffFloatingBoat(bot, ctx, support);
   bot.clearControlStates();
   const before = bot.entity.position.clone();
   let attempted = false;
@@ -917,6 +920,107 @@ export function dryLanding(bot: Bot, feet: Vec3, extraHeadroom = false): boolean
   return true;
 }
 
+// A recently dismounted rider can be grounded on a floating hull. Validate that
+// specific short crossing only. Ordinary dry corridors and water travel keep
+// their existing requirements. Never replace a missing floor with invented land.
+function boatShoreCorridor(bot: Bot, hull: FloatingSupport, from: Vec3, to: Vec3): boolean {
+  const rise = to.y - from.y;
+  if (rise < -0.6 || rise > 1.05 || !dryLanding(bot, to, rise > .5)) return false;
+  const jumping = rise > .5;
+  const ceiling = Math.floor(Math.max(to.y + 1.8, from.y + 1.8 + (jumping ? 1.26 : 0)) - 1e-6);
+  const visited = new Set<string>();
+  for (let i = 0; i <= 20; i++) {
+    const x = from.x + (to.x - from.x) * i / 20, z = from.z + (to.z - from.z) * i / 20;
+    // At least 0.1 blocks of the footprint must stay over the hull or landing.
+    const overHull = Math.abs(x - hull.position.x) <= hull.halfWidth + .2 && Math.abs(z - hull.position.z) <= hull.halfWidth + .2;
+    const overBank = Math.abs(x - to.x) <= .7 && Math.abs(z - to.z) <= .7;
+    if (!overHull && !overBank) return false;
+    for (let bx = Math.floor(x - .3); bx <= Math.floor(x + .3); bx++) {
+      for (let bz = Math.floor(z - .3); bz <= Math.floor(z + .3); bz++) {
+        const key = bx + ',' + bz;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        const landing = bx === Math.floor(to.x) && bz === Math.floor(to.z);
+        for (let y = landing ? to.y : Math.floor(from.y); y <= ceiling; y++) {
+          const b = bot.blockAt(new Vec3(bx, y, bz), false);
+          if (!b || b.boundingBox !== 'empty' || b.isWaterlogged || WATER_BLOCKS.has(b.name) || UNSAFE_LANDING.has(b.name)) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+async function stepOffFloatingBoat(bot: Bot, ctx: BodyInputContext, hull: FloatingSupport,
+  toward?: { x: number; z: number }): Promise<number> {
+  const controlsBusy = () => (['forward','back','left','right','jump','sprint'] as const)
+    .some(key => bot.getControlState?.(key) || bot.controlState?.[key]);
+  if (typeof bot.lookAt !== 'function' || bot.pathfinder?.goal || controlsBusy()) return 0;
+  const player = bot.entity, start = player.position.clone(), world = readWorldIdentity(bot);
+  const options: Vec3[] = [];
+  const remaining = (p: Vec3) => toward ? Math.hypot(toward.x - p.x, toward.z - p.z) : 0;
+  for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+    for (const dy of [0,1]) {
+      const p = start.floored().offset(dx + .5, dy, dz + .5);
+      if (remaining(p) > remaining(start) || Math.hypot(p.x-start.x,p.z-start.z) > 1.65) continue;
+      if (boatShoreCorridor(bot, hull, start, p)) options.push(p);
+    }
+  }
+  const to = options.sort((a,b) => remaining(a)-remaining(b) || a.distanceTo(start)-b.distanceTo(start))[0];
+  if (!to) return 0;
+  const sameOwner = () => {
+    const now = readWorldIdentity(bot);
+    return bot.entity === player && now.key === world.key && now.revision === world.revision && now.dimensionType === world.dimensionType
+      && !(bot as Bot & { vehicle?: unknown }).vehicle && !bot.entity.vehicle && !bot.pathfinder?.goal;
+  };
+  const current = () => {
+    checkAbort(ctx);
+    if (!sameOwner())
+      throw new Aborted('离船期间世界、乘骑状态或身体控制已改变');
+    return bot.entities[hull.entity.id] === hull.entity && hull.entity.isValid !== false
+      && hull.position.distanceTo(hull.entity.position) <= .12 && boatShoreCorridor(bot, hull, start, to);
+  };
+  checkAbort(ctx);
+  assertMovementAllowed(bot, to);
+  await bot.lookAt(to.offset(0, 1.5, 0), true);
+  if (!current() || controlsBusy() || bot.entity.position.distanceTo(start) > .12) return 0;
+  const jump = to.y - start.y > .5;
+  const restorePhysics = withFloatingHullCollision(bot, hull, sameOwner);
+  let jumping = false, walking = false;
+  try {
+    // Let the native integrator settle onto the actual deck before jumping.
+    for (let i = 0; !bot.entity.onGround && i < 8; i++) {
+      await sleep(50);
+      if (!current()) return 0;
+    }
+    if (!bot.entity.onGround || controlsBusy() || floatingBoatUnderfoot(bot)?.entity !== hull.entity) return 0;
+    if (jump) { jumping = true; bot.setControlState('jump', true); }
+    walking = true;
+    bot.setControlState('forward', true);
+    for (let tick = 0; tick < 13; tick++) {
+      await sleep(50);
+      if (!current()) break;
+      if (jumping && tick >= 2) { bot.setControlState('jump', false); jumping = false; }
+      const p = bot.entity.position;
+      if (Math.hypot(p.x-to.x,p.z-to.z) < .38 || Math.hypot(p.x-start.x,p.z-start.z) > 1.7) break;
+    }
+  } finally {
+    restorePhysics();
+    if (jumping) bot.setControlState('jump', false);
+    if (walking) bot.setControlState('forward', false);
+  }
+  for (let i = 0; i < 10 && !bot.entity.onGround; i++) { checkAbort(ctx); await sleep(50); }
+  checkAbort(ctx);
+  const end = bot.entity.position;
+  const landed = sameOwner() && bot.entity.onGround && !floatingBoatUnderfoot(bot)
+    && end.floored().equals(to.floored()) && Math.abs(end.y - to.y) < .08 && dryLanding(bot, end.floored());
+  const moved = Math.hypot(end.x - start.x, end.z - start.z);
+  ctx.diag?.write({ lane: 'path', event: 'step-off-floating-boat', taskId: ctx.taskId,
+    msg: landed ? '下船后已从浮船顶部移到干岸' : '离船移动未确认干岸落脚',
+    data: { entityId: hull.entity.id, target: to.toArray(), landed, jump, moved } });
+  return landed ? moved : 0;
+}
+
 /** 站在箱子/台阶等非整高实心方块上触发规划停滞时，尝试水平走下到相邻实心地面以解除起点高度 +1 死锁。 */
 export async function stepOffPartialBlock(bot: Bot, ctx: SkillContext): Promise<number> {
   if (typeof bot.blockAt !== 'function' || typeof bot.lookAt !== 'function'
@@ -986,6 +1090,15 @@ export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, 
     throw new SkillBlocked('当前正在空中悬停；先用 land 安全落地，或用 flight 改变空中位置，再进行地面寻路');
   }
   let unwedged: number | null = null;
+  let initialHull: FloatingSupport | undefined;
+  if (goal instanceof goals.GoalBlock || goal instanceof goals.GoalNear || goal instanceof goals.GoalNearXZ) {
+    const hull = floatingBoatUnderfoot(bot);
+    if (hull && !travelGoalReached(bot, goal)) {
+      initialHull = hull;
+      const moved = await stepOffFloatingBoat(bot, ctx, hull, { x: goal.x + .5, z: goal.z + .5 });
+      if (moved && travelGoalReached(bot, goal)) return;
+    }
+  }
   for (let attempt = 0; ; attempt++) {
     try {
       await recenterBeforePath(bot, ctx);
@@ -1000,6 +1113,7 @@ export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, 
       }
       if (!(err instanceof Wedged)) throw err;
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
+      if (initialHull && floatingBoatUnderfoot(bot)?.entity === initialHull.entity) throw stallBlocked(bot, err.stall, 0);
       unwedged = await unwedgeBody(bot, ctx);
       if (unwedged < UNWEDGE_MOVED) throw stallBlocked(bot, err.stall, unwedged);
     }
@@ -1475,6 +1589,8 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
     boatNote = `；脚边贴近陆地${zhEntity(name)}的碰撞范围(entityId=${boat.id} 在 ${where})，建议绕开或挪离通道`;
     if (canRecover) boatNote += `；站稳后可点名回收空船 {"skill":"ride","target":"boat","entityId":${boat.id},"recover":true}`;
   }
+  const floating = floatingBoatUnderfoot(bot);
+  if (floating) boatNote = `；已下船但脚底仍贴浮船顶部(entityId=${floating.entity.id})，下方是水不等于身体浸水。先核实相邻干岸与净空再移步；无落点时可重新乘原船靠低岸，勿在船顶拆船`;
   const perchedPartial = s.activity === 'planning' && position
     && (position.y - Math.floor(position.y)) > 0.05 && (position.y - Math.floor(position.y)) < 0.98
     && bot.blockAt?.(position.floored())?.boundingBox === 'block'
