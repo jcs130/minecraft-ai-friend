@@ -115,4 +115,3 @@ def question_line(onboarding: dict, text: str) -> str | None:
     if re.fullmatch(r"(?:伙伴|女仆)?(?:你)?(?:在吗|在不在|听得到吗|听得到我说话吗)", question):
         return "我在这里，想问方向、任务进度或附近的情况都可以。"
     return None
-
