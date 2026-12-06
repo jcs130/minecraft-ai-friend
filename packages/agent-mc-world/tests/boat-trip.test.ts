@@ -2,8 +2,8 @@ import { it, expect } from 'vitest';
 import { MethodRunner, type MethodRun } from '../core/method-runner.ts';
 import { prepareWorkRoutine } from '../core/work-routines.ts';
 
-async function trip(options:{occupied?:boolean;blocked?:boolean;ambiguous?:boolean;spawnName?:string;shoreUnknown?:boolean;pickup?:boolean;changed?:boolean;queue?:'now'}={}){
- let p={x:.5,y:64,z:.5},vehicle:any=null,count=1,tick=0,generation=1;
+async function trip(options:{occupied?:boolean;blocked?:boolean;ambiguous?:boolean;spawnName?:string;shoreUnknown?:boolean;pickup?:boolean;changed?:boolean;queue?:'now';dock?:boolean;docked?:boolean}={}){
+ let p={x:options.dock?5.5:.5,y:64,z:.5},vehicle:any=options.dock&&options.docked?{entityId:9,name:'oak_boat',position:{...p}}:null,count=options.dock?0:1,tick=0,generation=1;
  const entities:any={},calls:any[]=[],queues:unknown[]=[];
  const state=()=>({sampledAt:new Date(++tick).toISOString(),connectionGeneration:generation,combatActive:false,
   snapshot:{position:{...p},dimension:'overworld',health:20,invSynced:true,inventory:[{name:'oak_boat',count}],vehicle:vehicle?structuredClone(vehicle):null},
@@ -18,15 +18,15 @@ async function trip(options:{occupied?:boolean;blocked?:boolean;ambiguous?:boole
   const step=(args.steps as any[])[0];calls.push(step);queues.push(args.queue);let done=true;
   if(step.skill==='use'){count--;entities[9]={id:9,name:options.spawnName??'boat',position:{x:1.5,y:64,z:.5},isValid:true};
    if(options.ambiguous)entities[10]={...entities[9],id:10};}
-  else if(step.recover){done=!options.occupied;if(done)delete entities[9];}
-  else if(step.skill==='pickup'){if(options.pickup!==false)count++;}
+  else if(step.recover){done=!options.occupied;if(done){delete entities[9];if(options.pickup!==false)count++;}}
   else if(step.off){vehicle=null;}
   else if(step.to){done=!options.blocked;if(done){p={x:step.to[0]+.5,y:64,z:step.to[2]+.5};vehicle.position={...p};}if(options.changed)generation++;}
   else if(step.skill==='ride')vehicle={entityId:step.entityId,name:'boat',position:{...p}};
   else if(step.skill==='goto')p={x:step.at[0]+.5,y:step.at[1],z:step.at[2]+.5};
   return{accepted:true,done,taskId:calls.length,state:state(),receipt:done?'native operation confirmed':'blocked'};
  }});
- runner.start(prepareWorkRoutine('boat_trip',{dimension:'overworld',item:'oak_boat',placeAt:[1,64,0],waypoints:[[5,64,0]],shore:[6,64,0],recoverAtEnd:true,...(options.queue?{queue:options.queue}:{})}));
+ const vessel=options.dock?{entityId:9,waypoints:[]}:{placeAt:[1,64,0],waypoints:[[5,64,0]]};
+ runner.start(prepareWorkRoutine('boat_trip',{dimension:'overworld',item:'oak_boat',...vessel,shore:[6,64,0],recoverAtEnd:true,...(options.queue?{queue:options.queue}:{})}));
  return{end:await ended,calls,queues,vehicle:()=>vehicle};
 }
 it('applies an explicit route handoff to only the first body group, then keeps native acknowledgement sequencing',async()=>{
@@ -39,7 +39,7 @@ it('runs placement, identity-bound boarding, drive, landing and inventory-confir
  expect(r.calls).toEqual([{skill:'use',item:'oak_boat',at:[1,64,0]},{skill:'ride',target:'boat',entityId:9},
   {skill:'ride',target:'boat',entityId:9,to:[5,64,0]},{skill:'ride',off:true},
   {skill:'goto',at:[6,64,0],dimension:'overworld',exact:true,walkOnly:true},
-  {skill:'ride',target:'boat',entityId:9,recover:true},{skill:'pickup',item:'oak_boat'}]);
+  {skill:'ride',target:'boat',entityId:9,recover:true}]);
 });
 it.each(['blocked','shoreUnknown','changed'] as const)('keeps the boat attached after %s and never starts recovery',async key=>{
  const r=await trip({[key]:true});expect(r.end.result).toMatchObject({goalCompleted:false});
@@ -54,7 +54,21 @@ it.each(['chest_boat','spruce_boat'])('does not adopt a nearby %s as the newly p
  expect(r.calls).toHaveLength(1);
 });
 it('cannot report a successful trip when the empty boat disappeared but the item did not arrive',async()=>{
- const r=await trip({pickup:false});expect(r.end.result).toMatchObject({goalCompleted:false,recovered:false,reason:'boat_pickup_unconfirmed'});
+ const r=await trip({pickup:false});
+ expect(r.end.result).toMatchObject({goalCompleted:false,shoreReached:true,recovered:false,reason:'boat_pickup_unconfirmed'});
+ expect(r.calls.at(-1).recover).toBe(true);
+});
+it('docks the current boat and recovers it immediately, without another sailing segment',async()=>{
+ const r=await trip({dock:true,docked:true});
+ expect(r.end.result).toMatchObject({goalCompleted:true,shoreReached:true,recovered:true,boatInventoryDelta:1});
+ expect(r.calls).toEqual([{skill:'ride',off:true},
+  {skill:'goto',at:[6,64,0],dimension:'overworld',exact:true,walkOnly:true},
+  {skill:'ride',target:'boat',entityId:9,recover:true}]);
+});
+it('cannot use the docking-only routine to board a different empty boat',async()=>{
+ const r=await trip({dock:true});
+ expect(r.end.result).toMatchObject({goalCompleted:false,reason:'docking_requires_current_boat_and_shore'});
+ expect(r.calls).toEqual([]);
 });
 it('stops on occupied recovery instead of issuing an unrelated pickup',async()=>{
  const r=await trip({occupied:true});expect(r.end.result).toMatchObject({goalCompleted:false,reason:'boat_recovery_blocked'});

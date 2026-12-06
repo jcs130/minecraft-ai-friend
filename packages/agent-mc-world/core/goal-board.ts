@@ -1,3 +1,4 @@
+import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import {
   goalPlanDoneIssue, goalPlanSummary, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalPlan,
@@ -14,6 +15,7 @@ export const GOAL_SLOTS = 5;
 
 /** 一条目标。`slot` 是她认的号(#1..#5);撤掉之后那个号空出来,下一次 add 补上 */
 export interface MinecraftGoal {
+  exploration?: ExplorationEvidence[];
   /** Saved intention checkpoint time; never the time of a current observation. */
   recoveredAt?: number;
   revision?: number;
@@ -94,9 +96,9 @@ export function goalAge(g: MinecraftGoal, now: number): string {
 }
 
 /** 世界快照的目标尾行；空表也渲染，其内容参与快照指纹。 */
-export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: BlueprintNote): string {
+export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: BlueprintNote, world?: string | null): string {
   if (list.length === 0) return `目标:0 条(${GOAL_SLOTS} 格全空,用 mc_goal 挂)`;
-  return `目标:${list.map((g) => goalLine(g, note)).join(' · ')}`;
+  return `目标:${list.map((g) => [goalLine(g, note), explorationSummary(g, world)].filter(Boolean).join(' ')).join(' · ')}`;
 }
 
 type GoalProgressRevision = { current: number; total?: number | null; unit?: string | null };
@@ -114,7 +116,7 @@ type GoalOp =
     }
   | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null }
   | { kind: 'done'; slot: number }
-  | { kind: 'milestone'; slot: number; step: number; judgment: string }
+  | { kind: 'milestone'; slot: number; step: number; judgment: string; evidenceId?: string }
   | { kind: 'reopen'; slot: number; step: number; reason: string }
   | { kind: 'drop'; slot: number };
 
@@ -226,7 +228,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       return { error: `${which} 要一个 {slot,step,${which === 'milestone' ? 'judgment' : 'reason'}} 对象` };
     }
     const record = body as Record<string, unknown>;
-    const allowed = which === 'milestone' ? ['slot', 'step', 'judgment'] : ['slot', 'step', 'reason'];
+    const allowed = which === 'milestone' ? ['slot', 'step', 'judgment', 'evidenceId'] : ['slot', 'step', 'reason'];
     const extras = Object.keys(record).filter((key) => !allowed.includes(key));
     if (extras.length > 0) return { error: `${which} 有未知字段: ${extras.join(', ')}` };
     const slot = record.slot;
@@ -241,8 +243,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (note === null || typeof note === 'object') {
       return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
     }
+    const id = record.evidenceId;
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 要用当前目标给出的观察编号' };
     return which === 'milestone'
-      ? { kind: which, slot, step, judgment: note }
+      ? { kind: which, slot, step, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
       : { kind: which, slot, step, reason: note };
   }
   const n = args[which];
@@ -253,7 +257,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
 }
 
 /** 查询那一份:列全,每条带登记时长。不带过夜提醒 —— 看一眼不是写 */
-function renderGoalQuery(list: readonly MinecraftGoal[], now: number, note?: BlueprintNote): string {
+function renderGoalQuery(list: readonly MinecraftGoal[], now: number, note?: BlueprintNote, world?: string | null): string {
   if (list.length === 0) {
     return `暂态里一条目标都没有(${GOAL_SLOTS} 格全空)。`
       + '要接着上次干,从你的笔记里读回来重新挂(mc_goal 的 add)。';
@@ -264,11 +268,13 @@ function renderGoalQuery(list: readonly MinecraftGoal[], now: number, note?: Blu
       const head = `${goalLine(g, note)} —— ${goalAge(g, now)}`;
       return [
         head,
+        ...[explorationSummary(g, world, true)].filter(Boolean),
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
           const state = step.state === 'verified' ? '机械旁证符合'
             : step.state === 'judged' ? '已判断' : '待完成';
-          return `  ${index + 1}. [${state}] ${step.do}`;
+          const observed = step.evidence && 'note' in step.evidence && step.evidence.observation;
+          return `  ${index + 1}. [${state}] ${step.do}` + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
         }),
       ];
     }),
@@ -302,8 +308,9 @@ export function applyGoal(
   stamp: GoalStamp,
   note?: BlueprintNote,
   survey?: GoalSurvey,
+  world?: string | null,
 ): string {
-  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note);
+  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world);
   if (op.kind === 'add') {
     const slot = nextGoalSlot(table);
     if (slot === undefined) return GOAL_BOARD_FULL;
@@ -327,7 +334,7 @@ export function applyGoal(
   }
   const hit = table.list.find((g) => g.slot === op.slot);
   if (!hit) {
-    return `#${op.slot} 那一格本来就空着,什么都没动。\n${renderGoalQuery(table.list, stamp.at, note)}`;
+    return `#${op.slot} 那一格本来就空着,什么都没动。\n${renderGoalQuery(table.list, stamp.at, note, world)}`;
   }
   if(op.kind==='revise') {
     const revision=hit.revision??1;
@@ -341,18 +348,24 @@ export function applyGoal(
       unit: op.progress.unit === undefined ? hit.progress?.unit ?? null : op.progress.unit,
     };
     hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    delete hit.exploration;
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'milestone') {
+    const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);
+    if (op.evidenceId && !evidence) return '判断未登记：观察编号不属于当前世界、目标版本或步骤。请用 mc_goal {} 核对。';
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) return `#${op.slot} 判断没登记：${result.error}。`;
+    const judgment = hit.plan.steps[op.step - 1].evidence;
+    if (evidence && judgment && 'note' in judgment) judgment.observation = structuredClone(evidence);
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
     return `这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'reopen') {
     const result = reopenGoalJudgment(hit.plan, op.step);
     if (!result.ok) return `#${op.slot} 没有重开：${result.error}。`;
+    if (hit.exploration) hit.exploration = hit.exploration.filter(e => e.step < op.step);
     return `这次重开 #${op.slot} 第 ${op.step}/${result.total} 项判断（${op.reason}）；进度回到 ${result.completed}/${result.total}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'done') {

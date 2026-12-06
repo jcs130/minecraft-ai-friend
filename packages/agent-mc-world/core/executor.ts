@@ -15,6 +15,7 @@ import { localHazardExit } from './hazard-exit.ts';
 import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
 import { findWaterReflexBankCell, findWaterReflexBreathingCell, loadedDryBankCell } from './water-reflex-route.ts';
 import { assessShoreEmbarkation } from './water-voyage.ts';
+import { boatRecoveryHold } from './boat-recovery.ts';
 import { breathingReadout } from './breathing.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -2539,8 +2540,17 @@ export class Executor {
       };
     }
     const at = Date.now();
+    const bot = this.opts.getBot();
+    const first = steps[0];
+    if (bot && first?.skill === 'ride' && first.recover && first.entityId !== undefined) {
+      const hold = boatRecoveryHold(bot, first.entityId);
+      if (hold) return {
+        receipt: `[${this.clock(at)}] ${hold} 原队列保留。`, accepted: false,
+        rejection: { kind: 'repeat', rule: 'boat.recovery-deferred' },
+      };
+    }
     // 首步的相对锚点按受理位置冻结；后续步骤仍按各自执行时的位置解析。
-    const p = this.opts.getBot()?.entity?.position;
+    const p = bot?.entity?.position;
     const frozen = p ? freezeFirstStep(steps, { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) }) : null;
     const calls = frozen?.steps ?? steps;
     const noEffect = this.noEffectPlans.review(this.noEffectKey(calls), this.noEffectContext(calls));

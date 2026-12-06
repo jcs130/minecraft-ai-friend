@@ -430,6 +430,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
             step: { type: 'integer', minimum: 1, maximum: 12 },
             judgment: { type: 'string', description: '现场复看后的明确判断及依据。' },
+            evidenceId: { type: 'string', description: '可选。引用本世界当前步骤的历史观察编号（mc_goal 空参查），绑定原始位置和时间。' },
           },
           required: ['slot', 'step', 'judgment'],
         },

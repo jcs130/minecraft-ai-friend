@@ -5,7 +5,7 @@
  * 右键的结果一律回读世界或背包再报,不按客户端预测说话。
  */
 import { Vec3 } from 'vec3';
-import { bedsWorkHere, readWorldIdentity } from './world-scope.ts';
+import { bedsWorkHere, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { clearInteractionRay, currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
@@ -3014,6 +3014,12 @@ export async function rideDrive(
           landing = low
             ? '；碰撞格上方 ' + cellText(feet) + ' 有支撑和两格净空，仅是上岸候选。核对下船落点，站稳后步行到原目标'
             : '；碰撞处未核实可上岸。别反复朝墙或岸上坐标划，沿岸另选开阔水面航点，找低岸和两格净空再下船';
+          if (low && boatId !== undefined && isPlainBoatEntityName(vname) && bot.registry.itemsByName[vname]) {
+            const params = { dimension: worldDimensionOf(bot), item: vname, entityId: boatId,
+              waypoints: [], shore: [feet.x, feet.y, feet.z], recoverAtEnd: true };
+            landing += '。若这是自己的船，用同一段靠岸和收船：mc_script '
+              + JSON.stringify({ routine: { op: 'run', id: 'boat_trip', params } });
+          }
         }
         if (landBlocked) {
           const alreadyOnLand = currentSurface?.kind === 'land';

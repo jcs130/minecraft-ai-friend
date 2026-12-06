@@ -1,6 +1,6 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { Vec3 } from 'vec3';
-import { recoverBoat, selectBoatRecoveryTool } from '../core/boat-recovery.ts';
+import { boatRecoveryHold, recoverBoat, selectBoatRecoveryTool } from '../core/boat-recovery.ts';
 import { isAnyBoatEntityName, isChestBoatEntityName, isPlainBoatEntityName, matchesRideTarget, rideHelp, rideStepOf } from '../core/skills-interact.ts';
 import { parseSteps } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
@@ -65,7 +65,7 @@ it.each(['before','during-look'])('explains visible drift beyond reach and stops
  const attack=vi.fn(),lookAt=vi.fn(async()=>drift());
  Object.assign(h.bot,{entities:{9:boat},attack,lookAt});
  if(when==='before')drift();
- await expect(recoverBoat(h.bot as never,9,{aborted:()=>false} as never)).rejects.toThrow(/#9.*4\.00.*沿岸/);
+ await expect(recoverBoat(h.bot as never,9,{aborted:()=>false} as never)).rejects.toThrow(/#9.*眼到船体.*脚到船心 4\.00\/4\.5.*继续原路线/);
  expect(lookAt).toHaveBeenCalledTimes(when==='before'?0:1);expect(attack).not.toHaveBeenCalled();
 });
 
@@ -102,11 +102,12 @@ it.each(['arrive', 'boarded', 'lost', 'cancel'] as const)('bounds the dry approa
   const boat = {id: 8, name: 'oak_boat', position: new Vec3(5.5,64,.5), isValid: true, passengers: [] as unknown[]};
   const movement = {canDig:true, scafoldingBlocks:[4], exclusionAreasStep:[] as Array<(block:{name:string})=>number>};
   let cancelled = false;
-  const walk = vi.fn(async (goal:Vec3) => {
+  const walk = vi.fn(async (goal:Vec3 & {goals?:Vec3[]}) => {
     expect(movement.canDig).toBe(false);
     expect(movement.scafoldingBlocks).toEqual([]);
     expect(movement.exclusionAreasStep[0]({name:'water'})).toBe(100);
-    h.bot.entity.position = new Vec3(goal.x+.5,goal.y,goal.z+.5);
+    const spot = goal.goals?.[0] ?? goal;
+    h.bot.entity.position = new Vec3(spot.x+.5,spot.y,spot.z+.5);
     if (mode === 'boarded') boat.passengers.push({id:42});
     if (mode === 'lost') boat.isValid = false;
     if (mode === 'cancel') cancelled = true;
@@ -121,6 +122,67 @@ it.each(['arrive', 'boarded', 'lost', 'cancel'] as const)('bounds the dry approa
   expect(walk).toHaveBeenCalledTimes(1);
   expect(attack).toHaveBeenCalledTimes(mode==='arrive'?1:0);
   expect(movement).toEqual({canDig:true,scafoldingBlocks:[4],exclusionAreasStep:[]});
+});
+
+it('defers drifting original boat before admitting another body task and reopens only at a reachable dry bank', async () => {
+  const h = methodHarness('1.21.11');
+  try {
+    const boat = { id: 26, name: 'oak_boat', position: new Vec3(4.7, 63.4, .5), isValid: true, passengers: [] };
+    const attack = vi.fn(), walk = vi.fn(async () => { boat.position.x += 1; });
+    Object.assign(h.bot.world, { raycast: () => null });
+    Object.assign(h.bot, { entities: { 26: boat }, attack });
+    Object.assign(h.bot.pathfinder, { goto: walk, movements: { canDig: true, scafoldingBlocks: [], exclusionAreasStep: [] } });
+    const ctx = { aborted: () => false } as never;
+    await expect(recoverBoat(h.bot as never, 26, ctx)).rejects.toThrow(/一次沿岸接近.*继续原路线/);
+    await expect(recoverBoat(h.bot as never, 26, ctx)).rejects.toThrow('本次不再追船');
+    expect(h.exec.submitDetailed([{ skill:'ride', target:'boat', entityId:26, recover:true }], 'now'))
+      .toMatchObject({ accepted:false, rejection:{ kind:'repeat', rule:'boat.recovery-deferred' } });
+    expect(attack).not.toHaveBeenCalled();
+    expect(walk).toHaveBeenCalledTimes(1);
+    h.bot.entity.position = new Vec3(4.5, 64, .5);
+    expect(boatRecoveryHold(h.bot as never, 26)).toBeNull();
+  } finally { h.close(); }
+});
+
+it('requires an actual shore after dismount even if the boat top reports onGround', async () => {
+  const h = methodHarness('1.21.11');
+  h.close(); h.set(0, 63, 0, 'water');
+  const boat = { id: 26, name: 'oak_boat', position: new Vec3(.5, 63.4375, .5), isValid: true, passengers: [] };
+  const attack = vi.fn();
+  Object.assign(h.bot.world, { raycast: () => null });
+  Object.assign(h.bot, { entities: { 26: boat }, attack });
+  await expect(recoverBoat(h.bot as never, 26, { aborted: () => false } as never)).rejects.toThrow('船顶也不算');
+  expect(attack).not.toHaveBeenCalled();
+});
+
+it.each(['shore', 'water', 'unrelated', 'world-changed'])('checks an inventory delta without chasing a drop: %s', async (scene) => {
+  vi.useFakeTimers();
+  const h = methodHarness('1.21.11');
+  h.close();
+  if (scene === 'water') h.set(2, 63, 0, 'water');
+  const boat = { id: 26, name: 'oak_boat', position: new Vec3(1.7, 64, .5), isValid: true, passengers: [] };
+  const drop = { id: 27, name: 'item', position: new Vec3(2.2, 64, .5), isValid: true,
+    getDroppedItem: () => ({ name: scene === 'unrelated' ? 'spruce_boat' : 'oak_boat' }) };
+  const walk = vi.fn(async () => {
+    h.bot.entity.position = new Vec3(2.5, 64, .5);
+    h.bot.inventory.items = () => [{ name: 'oak_boat', count: 1 }] as never;
+  });
+  const attack = vi.fn(() => {
+    boat.isValid = false;
+    Object.assign(h.bot.entities, { 27: drop });
+    if (scene === 'world-changed') h.bot.game.dimension = 'the_nether';
+  });
+  Object.assign(h.bot.world, { raycast: () => null });
+  Object.assign(h.bot, { entities: { 26: boat }, attack, lookAt: async () => {} });
+  Object.assign(h.bot.pathfinder, { goto: walk, movements: { canDig: true, scafoldingBlocks: [], exclusionAreasStep: [] } });
+  const result = recoverBoat(h.bot as never, 26, { aborted: () => false } as never);
+  const inspected = result.catch(error => error as Error);
+  await vi.advanceTimersByTimeAsync(1600);
+  const receipt = await inspected;
+  expect(String(receipt)).toContain(scene === 'shore' ? '已核实对应船物品入包'
+    : scene === 'world-changed' ? '世界已变化' : '尚未确认收进背包');
+  expect(attack).toHaveBeenCalledTimes(1);
+  expect(walk).toHaveBeenCalledTimes(scene === 'shore' ? 1 : 0);
 });
 
 it('prefers highest-tier usable axe over swords and skips broken axes when selecting boat recovery tool', () => {
@@ -180,7 +242,7 @@ it('automatically equips an axe before striking an empty boat and reports the to
     lookAt: vi.fn(async () => {}),
   });
   const resPromise = recoverBoat(h.bot as never, 21, { aborted: () => false } as never);
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(1250);
   const receipt = await resPromise;
   expect(equip).toHaveBeenCalledWith(ironAxe, 'hand');
   expect(order).toEqual(['equip:iron_axe:hand', 'attack:iron_axe']);

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
+import { validateExploration } from './goal-exploration.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 
 export interface GoalCheckpointScope { realm: string; account: string; agent: string }
@@ -81,10 +82,17 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
         step.evidence = { note: previous.evidence.note, judgedAt: previous.evidence.judgedAt };
+        if (previous.evidence.observation) {
+          const observed = previous.evidence.observation;
+          validateExploration({ ...goal, exploration: [observed] });
+          if (observed.step !== i + 1) throw Error('Wrong exploration step');
+          step.evidence.observation = structuredClone(observed);
+        }
         step.completedAt = previous.evidence.judgedAt;
       }
     });
-    return { slot: goal.slot, revision: goal.revision ?? 1, text: goal.text, kind: goal.kind ?? null,
+    validateExploration(goal);
+    return { ...(goal.exploration ? { exploration: structuredClone(goal.exploration) } : {}), slot: goal.slot, revision: goal.revision ?? 1, text: goal.text, kind: goal.kind ?? null,
       target: goal.target ?? null, blueprint: goal.blueprint ?? null, progress: progress ? { ...progress } : null,
       day: goal.day, realTime: goal.realTime, at: goal.at, plan, recoveredAt: saved.savedAt };
   });

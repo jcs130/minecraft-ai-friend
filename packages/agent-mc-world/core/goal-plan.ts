@@ -43,6 +43,7 @@ interface GoalEvidence {
 }
 
 interface GoalJudgmentEvidence {
+  observation?: import('./goal-exploration.ts').ExplorationEvidence;
   judgedAt: number;
   note: string;
 }

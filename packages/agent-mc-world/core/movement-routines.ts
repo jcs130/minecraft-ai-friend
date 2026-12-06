@@ -252,6 +252,8 @@ const mounted=()=>state.snapshot && state.snapshot.vehicle;
 let entityId=params.entityId;
 if(params.recoverAtEnd && !params.shore)return finish('shore_required_for_recovery',params.waypoints);
 if(mounted() && (entityId===undefined || mounted().entityId!==entityId))return finish('different_vehicle_attached',params.waypoints);
+if(!params.waypoints.length && (!params.shore || !mounted() || mounted().entityId!==entityId))
+  return finish('docking_requires_current_boat_and_shore',[]);
 if(entityId===undefined){
   if(!params.placeAt)return finish('placement_or_entity_required',params.waypoints);
   const before=await all(),n=count(state);if(n===null)return finish('placement_observation_unavailable',params.waypoints);
@@ -300,15 +302,13 @@ if(stop || !g.done || mounted())return finish(stop || 'dismount_unconfirmed',[sh
 from=position(state);g=await boatStep([{skill:'goto',at:shore,dimension:params.dimension,exact:true,walkOnly:true}]);
 state=g.state;stop=unsafe();const landed=!stop&&distance(position(state),center(shore))<1&&state.movement && state.movement.onGround===true;
 record(shore,from,g,landed);if(!g.done||!landed)return finish(stop || 'shore_arrival_unconfirmed',[shore],{entityId});
-if(!params.recoverAtEnd)return finish(null,[],{entityId,recovered:false});
+if(!params.recoverAtEnd)return finish(null,[],{entityId,shoreReached:true,recovered:false});
 const beforeRecovery=count(state);if(beforeRecovery===null)return finish('inventory_unverified_before_recovery',[],{entityId});
 from=position(state);g=await boatStep([{skill:'ride',target:'boat',entityId,recover:true}]);state=g.state;stop=unsafe();record(null,from,g,false);
-if(stop || !g.done)return finish(stop || 'boat_recovery_blocked',[],{entityId});
-if(count(state)<=beforeRecovery){
- from=position(state);g=await boatStep([{skill:'pickup',item:params.item}]);state=g.state;stop=unsafe();record(null,from,g,count(state)>beforeRecovery);
-}
+if(stop || !g.done)return finish(stop || 'boat_recovery_blocked',[],{entityId,shoreReached:true,recovered:false});
 const recovered=!stop && count(state)!==null && count(state)>beforeRecovery;
-return finish(recovered?null:stop || 'boat_pickup_unconfirmed',[],{entityId,recovered,boatInventoryDelta:count(state)===null?null:count(state)-beforeRecovery});
+records[records.length-1].changed ||= recovered;
+return finish(recovered?null:stop || 'boat_pickup_unconfirmed',[],{entityId,shoreReached:true,recovered,boatInventoryDelta:count(state)===null?null:count(state)-beforeRecovery});
 `;
 
 export const ROUTINE_CATEGORIES = ['work', 'travel', 'water', 'mounts', 'animals', 'building'] as const;
@@ -318,11 +318,12 @@ export const MOVEMENT_ROUTINES = [
   {id:'boat_trip',categories:['water','travel'] as readonly RoutineCategory[],title:'放船、驾驶与岸边回收',description:'单身体队列执行一段已观察的水路；分别核验新船身份、乘坐、路点、上岸及回收物品。',
     conditions:['item指定实际普通船物品，不自动猜木种或造中间材料；placeAt放新船，或entityId复用已确认的船',
       '已有长途任务时明确 queue:"now" 才在首个身体步骤替换它；默认append等待旧任务，可能超过脚本预算。替换前核对队列并自行保留目的地；后续步骤按原生回执顺序执行',
-      'waypoints最多8段；没有shore就留在船上；shore须是5格内已加载且实测支撑/净空的干燥岸点',
+      'waypoints最多8段；已在原船上且抵达岸边可传 []，用给定岸点完成靠岸、下船、站稳和回收；没有shore就留在船上',
+      'shore须是5格内已加载且实测支撑/净空的干燥岸点',
       'recoverAtEnd:true只回收点名空普通船；箱船与其他乘客不会被清除。所有失败保留实体ID/剩余路线，不重放放船或强制下水'],
     parameters:{type:'object',additionalProperties:false,properties:{...shared,queue:{enum:['append','now','afterCheckpoint']},
       item:{type:'string',pattern:'^(oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak)_boat$|^bamboo_raft$'},
-      placeAt:cell,entityId:{type:'integer',minimum:0,maximum:2147483647},waypoints:route,shore:cell,recoverAtEnd:{type:'boolean'}},
+      placeAt:cell,entityId:{type:'integer',minimum:0,maximum:2147483647},waypoints:{...route,minItems:0},shore:cell,recoverAtEnd:{type:'boolean'}},
       required:['dimension','item','waypoints'],oneOf:[{properties:{placeAt:cell,entityId:false},required:['placeAt']},
         {properties:{entityId:{type:'integer'},placeAt:false},required:['entityId']}]},code:BOAT_TRIP},
   { id:'navigate_route',categories:['travel'] as readonly RoutineCategory[],title:'多路点行走',description:'一次提交依次到达的绝对落脚格；每段以实际三维位置核验，失败保留剩余路段。',

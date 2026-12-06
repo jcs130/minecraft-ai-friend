@@ -152,6 +152,7 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
         : `给${zhName(c.item)}按第 ${c.index} 档附魔`;
     case 'eat': return DRINKABLES[c.item] ? `喝${DRINKABLES[c.item]!.label}` : `吃${zhName(c.item)}`;
     case 'ride': {
+      if (c.recover) return `回收指定空船 #${c.entityId}`;
       if (c.off) return '从坐骑上下来';
       if (c.tame && c.target) return `试骑驯服${zhEntity(c.target)}`;
       if (c.equip !== undefined) return `给${c.target ? zhEntity(c.target) : '当前坐骑'}装上${zhName(c.equip)}`;

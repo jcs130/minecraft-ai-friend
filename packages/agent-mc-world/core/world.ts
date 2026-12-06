@@ -174,6 +174,7 @@ import {
   blueprintCheckText, parseChecks, renderChecks, type CheckMarkProbe, type CheckSite,
   type CheckWorld,
 } from './check.ts';
+import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
 import { coordinateGoalPlan, goalPlanSummary, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
@@ -1847,7 +1848,7 @@ export class MinecraftWorld implements World {
         return (this.executor?.current ?? '(手上没有在做的事)')
           + (method ? `；自主方法#${method.id}「${method.name}」仍在运行，包含自己的后续动作；mc_script可查终态或取消` : '');
       } catch { return '(读取当前任务失败)'; } })(),
-      'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list); } catch { return '(读取目标表失败)'; } })(),
+      'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list, undefined, this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
     };
   }
 
@@ -1878,7 +1879,7 @@ export class MinecraftWorld implements World {
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: goalSnapshotLine(goals) },
+      { key: 'goals', text: goalSnapshotLine(goals, undefined, this.goalWorld()) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
@@ -2074,7 +2075,7 @@ export class MinecraftWorld implements World {
         : 'Minecraft 当前现场读数不可用；位置、维度、生命、背包、周围环境及身体任务进展均未验证，null 表示未知，不表示空或没有任务。历史快照和增量不能充当当前状态；原文仍在事件账本。恢复后重新读取现场，并核对原动作终态再决定下一步。' },
       ...(reason === 'body-not-ready' && this.bridge?.bot
         ? [{ key: 'bodyAvailability', text: '游戏连接与身体可行动状态分别判断；body-not-ready 不表示服务器断线。' + nativeBodyBlockedReason(this.bridge.bot)! }] : []),
-      { key: 'goals', text: goalSnapshotLine(this.goalTable().list) },
+      { key: 'goals', text: goalSnapshotLine(this.goalTable().list, undefined, this.goalWorld()) },
       { key: 'lastTask', text: renderLastTaskReadout(last
         ? { ...last, at: nowIso(this.timezone, new Date(last.at)) } : null) },
     ];
@@ -5503,19 +5504,23 @@ export class MinecraftWorld implements World {
       day: typeof day === 'number' ? Math.floor(day) : null,
       realTime: nowIso(this.timezone),
       at: Date.now(),
-    }, (k) => this.blueprints.noteOf(k), (k) => this.goalDoneSurvey(k));
+    }, (k) => this.blueprints.noteOf(k), (k) => this.goalDoneSurvey(k), this.goalWorld());
     if(op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{'))
       this.emit('minecraft.goal.revision',receipt,false,{trigger:'piggyback',meta:{goalRevision:JSON.parse(receipt)}});
 
     if (closingGoal && !table.list.includes(closingGoal) && (op.kind === 'done' || op.kind === 'drop')) {
+      const judgmentObservations = closingGoal.plan.steps.flatMap(step =>
+        step.evidence && 'note' in step.evidence && step.evidence.observation ? [step.evidence.observation] : []);
       this.emit('minecraft.goal.metrics', '', false, { deliver: false,
-        meta: { taskVerification: goalClosureMetadata(closingGoal, op.kind, Date.now()) } });
+        meta: { taskVerification: goalClosureMetadata(closingGoal, op.kind, Date.now()),
+          ...(judgmentObservations.length ? { judgmentObservations } : {}) } });
     }
     const after = op.kind === 'done' ? [] : this.coordinateGoalPlans();
     const notices = [...before, ...after];
     if (notices.length > 0) receipt += `\n[目标旁证] ${notices.join('；')}`;
     if (writeState() !== writeBefore) {
       this.markGoalWrite();
+      this.pendingGoalSightings = undefined;
       try {
         if (op.kind !== 'query') this.goalCheckpoints.save(this.goalCheckpointScope(), table.list);
         if (this.dataDir) receipt = receipt.replaceAll(PWSR_OVERNIGHT_NOTE, '(目标意图已保存；重启后重新核验现场条件，不重放动作。)');
@@ -5698,8 +5703,13 @@ export class MinecraftWorld implements World {
   }
 
   /** Goal 只经这个现读面取得旁证；动作执行结果不在这张接口里。 */
+  private goalWorld(): string | null {
+    const bot = this.bridge?.bot;
+    return bot && readWorldIdentity(bot).key ? worldDimensionOf(bot) : null;
+  }
+
   protected goalProbeContext(bot: NonNullable<Bridge['bot']>): GoalProbeContext {
-    const dimension = normalizeDimension(bot.game?.dimension);
+    const dimension = worldDimensionOf(bot);
     return {
       observedAt: Date.now(),
       connectionGeneration: this.connectionGeneration,
@@ -5762,6 +5772,38 @@ export class MinecraftWorld implements World {
     }
     if (moved) this.markGoalWrite();
     return notices;
+  }
+
+  private pendingGoalSightings?: { bot: object; generation: number; revision: number; rows: ExplorationObservation[] };
+  private goalEvidenceRetryAt = 0;
+
+  // Sample on the existing heartbeat. Never save or emit while rendering requestFacts.
+  protected collectGoalExploration(now: number): void {
+    const goals = this.goalTable().list;
+    if (!goals.some(wantsExploration) || now < this.goalEvidenceRetryAt) return;
+    const bot = this.bridge?.bot, world = this.goalWorld();
+    if (!bot?.entity || !world || nativeBodyBlockedReason(bot)) return;
+    const p = bot.entity.position;
+    const observer: [number,number,number] = [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)];
+    const rows: ExplorationObservation[] = [{ source: 'native-biome', world, seenAt: now, observer,
+      label: biomeAt(bot, p), at: observer }];
+    const cached = this.pendingGoalSightings;
+    this.pendingGoalSightings = undefined;
+    if (cached?.bot === bot && cached.generation === this.connectionGeneration && cached.revision === readWorldIdentity(bot).revision) {
+      rows.push(...cached.rows.filter(e => e.world === world && e.seenAt <= now && now - e.seenAt <= 5_000));
+    }
+    const updated = goals.map(g => ({ ...g }));
+    const changes = updated.map(g => recordExploration(g, rows).length);
+    if (!changes.some(Boolean)) return;
+    try {
+      this.goalCheckpoints.save(this.goalCheckpointScope(), updated);
+    } catch (error) {
+      this.goalEvidenceRetryAt = now + 60_000;
+      this.host?.log.warn('探索旁证未保存', { err: String(error) });
+      return;
+    }
+    for (let i = 0; i < goals.length; i++) if (changes[i]) goals[i].exploration = updated[i].exploration;
+    // The normal goals snapshot carries the edge. No additional wake-up or stale-goal timer reset.
   }
 
   protected publishGoalPlanEdges(trigger: 'piggyback' | 'debounce'): void {
@@ -9116,6 +9158,7 @@ export class MinecraftWorld implements World {
     this.furnaceTick();
     // 只有表里存在 plan 才会现读；状态边沿去抖唤醒，稳定态每秒检查不发文字。
     this.publishGoalPlanEdges('debounce');
+    this.collectGoalExploration(Date.now());
     this.staleGoalTick(Date.now());
     const now0 = Date.now();
     if (now0 - this.lastCropScanAt >= this.cropScanMs) {
@@ -10266,6 +10309,15 @@ export class MinecraftWorld implements World {
           .filter(b=>/(?:^|_)sign$/.test(b.name)||landmarkBlocks.has(b.name))
           .map(b=>({kind:/(?:^|_)sign$/.test(b.name)?'sign' as const:'landmark' as const,key:`${b.name}:${b.x},${b.y},${b.z}`,label:b.name,
             position:[b.x,b.y,b.z] as [number,number,number],source:'visible-block' as const,observedAtMs:Date.now()}))};
+        const identity = readWorldIdentity(bot);
+        if (identity.key && this.journeyBlocks.cues.length) {
+          const p = bot.entity.position;
+          const observer: [number,number,number] = [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)];
+          const world = this.journeyBlocks.dimension;
+          this.pendingGoalSightings = { bot, generation: this.connectionGeneration, revision: identity.revision,
+            rows: this.journeyBlocks.cues.slice(0, 12).map(c => ({ world, observer, source: 'visible-block',
+              seenAt: c.observedAtMs, label: c.label, at: c.position })) };
+        }
       }
       return snap;
     } catch {
@@ -10298,7 +10350,7 @@ export class MinecraftWorld implements World {
     // 目标与路标两行:空表也报一行事实(表空着是有信息的,静默 = 那张表不存在)。
     // 它们是暂态的机械投影,不是世界读数,所以进不了 WorldSnapshot —— 与重生点
     // 同一个待遇,由持有它们的 World 自己拼进段表与比对键
-    const goals = goalSnapshotLine(this.goals().list, (k) => this.blueprints.noteOf(k));
+    const goals = goalSnapshotLine(this.goals().list, (k) => this.blueprints.noteOf(k), this.goalWorld());
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);

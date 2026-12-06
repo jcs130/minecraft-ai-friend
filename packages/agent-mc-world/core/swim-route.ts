@@ -51,7 +51,7 @@ const key = (at: Cell): string => at.join(',');
 const edgeKey = (from: Cell, to: Cell): string => `${key(from)}>${key(to)}`;
 const floorCell = (position: Point): Cell => [Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)];
 const HORIZONTAL_MS = 800, VERTICAL_MS = 1200, SEARCH_NODES = 4096;
-const STALL_PULSES = 6, MIN_PROGRESS = .05, MAX_REPLANS = 2;
+const STALL_INPUT_MS = 1_200, MIN_PROGRESS = .05, MAX_REPLANS = 2;
 const finite = (p: Point) => [p.x,p.y,p.z].every(Number.isFinite);
 
 /** Test the line of body centers against a collision shape expanded by body width. */
@@ -277,7 +277,20 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
       }
       if(reading.headWet && !remainingWaterBreathingMs(bot) && (reading.oxygen===null || reading.oxygen<=reserve)) {reason=reading.oxygen===null?'oxygen_unknown':'low_oxygen';break;}
       const destination=target(waypoint.at),before=bot.entity.position.clone(),dist=before.distanceTo(destination);
-      if(!waypoint.bank && dist<=.55 && (!waypoint.breathe || reading.headWet===false)) {
+      // A surface node may be the water cell OR the air cell immediately
+      // above it. Chasing the latter's integer Y made the swimmer turn back to
+      // each cell centre every time buoyancy took it outside the 3-D sphere.
+      // Keep exact arrival, dive/refill, bank and unknown terrain checks intact.
+      const next=plan.waypoints[index+1];
+      const surfaceLeg=waypoint.breathe && !waypoint.bank && (!next || (next.breathe && !next.bank));
+      const cell=surfaceLeg ? bot.blockAt(destination,false) : null;
+      const sourceY=cell?.name==='water' ? destination.y
+        : /^(?:air|cave_air|void_air)$/.test(cell?.name ?? '') && bot.blockAt(destination.offset(0,-1,0),false)?.name==='water' ? destination.y-1 : null;
+      const surface=sourceY!==null && before.y>=sourceY-.35 && before.y<=sourceY+1.35;
+      const horizontal=Math.hypot(destination.x-before.x,destination.z-before.z);
+      const passedSurface=surface && next && next.at[1]===waypoint.at[1] && horizontal<=.5
+        && waterGeometry(bot).lateral(waypoint.at,next.at,before);
+      if(!waypoint.bank && (dist<=.55 || passedSurface) && (!waypoint.breathe || reading.headWet===false)) {
         // Surface travel does not spend the planner's underwater air budget.
         // Verify a refill before the next submerged leg, not at every surface cell.
         if(waypoint.breathe && plan.waypoints[index+1]?.breathe===false && !remainingWaterBreathingMs(bot) && (reading.oxygen===null || reading.oxygen<20)) {
@@ -294,15 +307,22 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
         }
         index++;stalled=0;bestDistance=Infinity;continue;
       }
-      const dx=destination.x-before.x,dz=destination.z-before.z,horizontal=Math.hypot(dx,dz);
+      const dx=destination.x-before.x,dz=destination.z-before.z;
       const desired=Math.atan2(-dx,-dz),delta=desired-(reading.yaw??0);
       const keys:Array<'forward'|'jump'>=[];
-      if(horizontal>.2)keys.push('forward');
-      if(reading.bodyWet && (destination.y-before.y>.18 || (waypoint.breathe && (reading.headWet===true || before.y<destination.y+.25))))keys.push('jump');
+      const steer=horizontal>(surface ? .34 : .2);
+      if(steer)keys.push('forward');
+      const vy=bot.entity.velocity?.y ?? 0;
+      // A short stroke and three ticks of vertical velocity lookahead damp
+      // bobbing. Stay inside the same .8 final tolerance for either Y encoding.
+      const lift=surface ? before.y+3*vy<sourceY+.42
+        : destination.y-before.y>.18 || (waypoint.breathe && before.y<destination.y+.25);
+      if(reading.bodyWet && (lift || (waypoint.breathe && reading.headWet===true)))keys.push('jump');
       // Vertical travel must not aim at tiny horizontal drift: atan2 around the
       // waypoint centre flips by pi while no horizontal input is even active.
-      await skillControl(bot,{skill:'control',mode:'water',keys,durationMs:200,
-        ...(horizontal>.2 ? {yawDeg:Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI} : {})},ctx,
+      const durationMs=surface ? 100 : 200;
+      await skillControl(bot,{skill:'control',mode:'water',keys,durationMs,
+        ...(steer ? {yawDeg:Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI} : {})},ctx,
         {finishAtBank:waypoint.bank,allowWaterline:true});
       pulses++;
       if(bestDistance===Infinity)bestDistance=dist;
@@ -311,8 +331,8 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
       // forth cannot make the same segment appear to progress indefinitely.
       if(bestDistance-remaining>=MIN_PROGRESS) {
         bestDistance=remaining;owner.progressAt=Date.now();stalled=0;
-      } else stalled++;
-      if(stalled>=STALL_PULSES) {
+      } else stalled+=durationMs;
+      if(stalled>=STALL_INPUT_MS) {
         const startCell=plan.waypoints[index-1]?.at ?? floorCell(plan.from);
         const sampledCell=floorCell(p);
         failedSegments.push({from:startCell,to:waypoint.at,position:{x:p.x,y:p.y,z:p.z},reason:'no_progress'});

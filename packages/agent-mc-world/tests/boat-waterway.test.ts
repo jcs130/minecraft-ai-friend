@@ -129,6 +129,7 @@ it.each(['1.21.1', '1.21.11'])('round-trips placement identity, boarding, drivin
         .toEqual([[true, false], [false, false]]);
     }
     bot.entity.position.set(bot.entities[boatId].position.x - 1, 64, .5);
+    h.set(Math.floor(bot.entity.position.x), 63, 0, 'stone');
     bot.entity.onGround = true;
     const hull = bot.entities[boatId]!;
     expect(localBoatHint(bot, hull)).toContain('"entityId":9');
