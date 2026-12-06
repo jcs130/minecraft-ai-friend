@@ -274,6 +274,7 @@ it.each([false, true])('World invalidates spatial facts only when the native wor
     serverQueries: { reset: vi.fn() }, proximityVoice: {disconnect:vi.fn()}, setBodyInhibited: vi.fn(), attention: { reset: vi.fn() },
     extensionRespawn: vi.fn(), bodyLease: { revive: vi.fn() }, resetBodyOwners: vi.fn(),
     idleContext: { clear: vi.fn() }, setPersonalSpawn: vi.fn(), syncRealm: vi.fn(),
+    voluntaryTravelCutTimes: [], recentGoalActions: [],
     goals: () => ({ list: [{}] }), noteWorldSwitch: vi.fn(), scheduleRespawnConfirmation: vi.fn(),
     proximity: { clear: vi.fn() }, playerObservations: { clear: vi.fn() }, flocks: { clear: vi.fn() },
     matureAnnounced: { clear: vi.fn() }, emit: vi.fn(), resyncSpectatorForDimension: vi.fn(),

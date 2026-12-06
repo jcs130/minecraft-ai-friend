@@ -2,6 +2,8 @@
 export interface JourneyCue {
   kind:'npc'|'sign'|'landmark'; key:string; label:string; position:[number,number,number];
   source:'visible-entity'|'visible-block'|'server-event'; observedAtMs:number;
+  /** Positive observation of water directly above the landmark. Height alone is insufficient. */
+  submerged?:boolean;
 }
 export interface JourneyIntent {taskId:number;stepIndex:number;destination:number[];dimension:string}
 /** Short-lived route advice expiry; never overrides navigation or checkpoint safety. */
@@ -57,6 +59,14 @@ export class JourneyObserver {
     // Boarding, reaching land or diving invalidates the old surface-swim fact,
     // even when the notice cooldown suppresses the next sample.
     if(this.latest?.reason==='water' && (!inWater || !sample.surfaceWater))this.latest=null;
+    const deferSubmerged=(c:JourneyCue)=>sample.surfaceWater===true&&c.source==='visible-block'
+      &&c.submerged===true&&position[1]-c.position[1]>=4;
+    // A cue sampled just before entering water can outlive its own wake-up.
+    // Prune cached facts before the cadence gate while preserving nearby dry cues.
+    if(this.latest?.reason==='cue'&&sample.surfaceWater){
+      this.latest.observations=this.latest.observations.filter(c=>!deferSubmerged(c));
+      if(!this.latest.observations.length)this.latest=null;
+    }
     if(inWater&&Number.isFinite(atMs)){
       if(!this.continuousWater||this.continuousWater.scope!==sample.scope||this.continuousWater.generation!==sample.generation||this.continuousWater.dimension!==dimension){
         this.continuousWater={scope:sample.scope,generation:sample.generation,dimension,since:atMs,noticeAt:null};
@@ -76,7 +86,7 @@ export class JourneyObserver {
     const cues=sample.cues.filter(c=>finite(c.position)&&atMs>=c.observedAtMs&&atMs-c.observedAtMs<=10_000
       &&Math.hypot(...c.position.map((v,i)=>v-position[i]!))<=32&&c.key.length<=160&&c.label.length<=100
       // 未乘船在水面游泳时，不拿水下 ≥4 格深的海底遗迹/箱子方块去打断回岸或航行。
-      &&!(sample.surfaceWater===true&&c.source==='visible-block'&&position[1]-c.position[1]>=4));
+      &&!deferSubmerged(c));
     const noveltyKey=(c:JourneyCue)=>JSON.stringify([sample.scope,dimension,c.kind,
       // Different villagers/sign boards in the same small area form one encounter, not a wake-up each.
       Math.floor(c.position[0]/32),Math.floor(c.position[2]/32),c.kind==='npc'?c.label:c.key]);

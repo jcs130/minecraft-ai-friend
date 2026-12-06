@@ -156,7 +156,9 @@ export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: '
     if (lease.reason) throw new SkillBlocked(lease.reason, [], lease.source);
     checkAbort(ctx);
     if (call.mode === 'water') {
-      if (!stillInWater() && !options.finishAtBank) throw new SkillBlocked('已离开水体，停止水中输入；重新观察');
+      if (!stillInWater() && !options.finishAtBank) {
+        throw new SkillBlocked('已离开水体，停止水中输入；重新观察', [], 'local', 'control-left-water');
+      }
       if ((bot as Bot & { vehicle?: unknown }).vehicle != null) throw new SkillBlocked('载具状态已改变，停止水中输入');
     }
   };

@@ -209,8 +209,8 @@ describe('open-water swim guards, journey cues, bobbing tolerance & goal focus',
       bodyWater: true,
       intent: { taskId: 11, stepIndex: 0, destination: [120, 63, 0], dimension: 'overworld' },
       cues: [
-        { kind: 'landmark', key: 'crying_obsidian:4,52,2', label: '哭泣的黑曜石', position: [4, 52, 2], source: 'visible-block', observedAtMs: 1_000 },
-        { kind: 'landmark', key: 'chest:5,52,2', label: '箱子', position: [5, 52, 2], source: 'visible-block', observedAtMs: 1_000 },
+        { kind: 'landmark', key: 'crying_obsidian:4,52,2', label: '哭泣的黑曜石', position: [4, 52, 2], submerged: true, source: 'visible-block', observedAtMs: 1_000 },
+        { kind: 'landmark', key: 'chest:5,52,2', label: '箱子', position: [5, 52, 2], submerged: true, source: 'visible-block', observedAtMs: 1_000 },
       ],
     };
     expect(cueObs.observe(submergedCueSample)).toBeNull();
@@ -314,7 +314,7 @@ describe('open-water swim guards, journey cues, bobbing tolerance & goal focus',
     };
     const notice = staleGoalNotice([sampleGoal], 20 * 60_000, 24);
     expect(notice).toContain('20 分钟没动了');
-    expect(notice).toContain('24 件活');
+    expect(notice).toContain('24 条行动回执');
     expect(notice).toContain('mc_goal');
     expect(notice).toContain('revise');
 
@@ -332,12 +332,12 @@ describe('open-water swim guards, journey cues, bobbing tolerance & goal focus',
       // 1st voluntary now-cut -> allowed without churn warning
       const r2 = await mcDo.handler({ queue: 'now', steps: [{ skill: 'goto', at: [120, 64, 0] }] }, ctx) as { failed?: boolean; text: string };
       expect(r2.failed).not.toBe(true);
-      expect(r2.text).not.toContain('已连续主动打断移动');
+      expect(r2.text).not.toContain('已累计主动打断移动');
 
       // 2nd voluntary now-cut within 3 minutes -> still admitted, appends observational churn note
       const r3 = await mcDo.handler({ queue: 'now', steps: [{ skill: 'goto', at: [140, 64, 0] }] }, ctx) as { failed?: boolean; text: string };
       expect(r3.failed).not.toBe(true);
-      expect(r3.text).toContain('已连续主动打断移动 2 次');
+      expect(r3.text).toContain('已累计主动打断移动 2 次');
       expect(r3.text).toContain('append/afterCheckpoint');
     } finally {
       r.close();

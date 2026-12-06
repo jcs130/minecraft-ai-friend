@@ -12,6 +12,7 @@ import { loadedDryBankCell } from './water-reflex-route.ts';
 import { worldDimensionOf } from './world-scope.ts';
 import { zhName } from './names.ts';
 import { itemsInReach } from './inventory.ts';
+import { resolveAnchors, type Anchor } from './geometry.ts';
 
 export type WaterCrossingKind = 'none' | 'ditch' | 'long_water';
 
@@ -395,6 +396,9 @@ export function assessShoreEmbarkation(
   if (crossing.entryDistance === null || crossing.entryDistance > 12) {
     return { action: 'proceed', crossing };
   }
+  // Reaching a visible empty boat is itself preparation. A boat near the
+  // starting point must not exempt an unrelated destination farther out.
+  if (approachingBoat(bot, target.x, target.z)) return { action: 'proceed', crossing };
   const shoreCell = `[${Math.floor(pos.x)}, ${Math.floor(pos.y)}, ${Math.floor(pos.z)}]`;
   const carried = carriedBoatItems(bot);
   if (carried.length > 0) {
@@ -622,12 +626,54 @@ export function classifyWaterFailure(skill: string, reasonText: string): WaterFa
 }
 
 interface WaterFailureEntry {
+  movementKey?: string;
   scopeKey: string;
   category: WaterFailureCategory;
   count: number;
   lastAtMs: number;
   lastPos: [number, number, number];
   lastReason: string;
+}
+
+type WaterStep = { skill: string; item?: string; at?: unknown; dryRun?: boolean; groundY?: boolean; walkOnly?: boolean; exact?: boolean };
+
+// Internal only. Never infer retry identity by parsing translated task prose.
+export const WATER_RETRY_KEY = Symbol('waterRetryKey');
+export function waterRetryKey(step?: WaterStep): string | null | undefined {
+  if (step?.dryRun) return null;
+  if (!step || !['goto', 'swim'].includes(step.skill) || !Array.isArray(step.at)) return undefined;
+  return JSON.stringify([step.skill, step.at, !!step.groundY, !!step.walkOnly, !!step.exact]);
+}
+
+function waterDestination(bot: Bot, step: WaterStep) {
+  const at = step.at;
+  if (!Array.isArray(at) || ![2, 3].includes(at.length)
+    || !at.every(v => typeof v === 'number' || typeof v === 'string')) return null;
+  const origin = bot.entity.position.floored();
+  const cells = resolveAnchors([(at.length === 2 ? [at[0], '~', at[1]] : at) as Anchor], origin);
+  return Array.isArray(cells) ? cells[0] : null;
+}
+
+function headingToSafety(bot: Bot, tx: number, tz: number, shore: ReturnShoreGuidance | null): boolean {
+  const pos = bot.entity.position;
+  if (shore) {
+    const cur = Math.hypot(shore.at[0] - pos.x, shore.at[2] - pos.z);
+    const next = Math.hypot(shore.at[0] - tx, shore.at[2] - tz);
+    if (next <= 2 || next < cur - 2) return true;
+  }
+  if (Math.hypot(tx - pos.x, tz - pos.z) <= 12 && columnDryLandingAt(bot, tx, Math.floor(pos.y), tz)) return true;
+  return approachingBoat(bot, tx, tz);
+}
+
+function approachingBoat(bot: Bot, tx: number, tz: number): boolean {
+  const pos = bot.entity.position;
+  return visibleEmptyBoatsNear(bot, 12).some(({ at }) => {
+    const next = Math.hypot(at[0] - tx, at[2] - tz);
+    // A destination well beyond the boat can still be closer to it than the
+    // starting point. Only exempt boarding range or an approach before it.
+    const bx = at[0] - pos.x, bz = at[2] - pos.z;
+    return next <= 2 || (next < Math.hypot(bx, bz) - 1.5 && (tx - at[0]) * bx + (tz - at[2]) * bz <= 0);
+  });
 }
 
 /**
@@ -684,6 +730,7 @@ export class WaterFailureGuard {
     category: WaterFailureCategory,
     reasonText: string,
     nowMs = Date.now(),
+    movementKey?: string,
   ): { count: number; shouldStopRetrying: boolean } {
     this.syncPosition(bot, scope, generation, nowMs);
     const pos = bot.entity?.position;
@@ -691,6 +738,7 @@ export class WaterFailureGuard {
     const prev = this.entries.get(category);
     const sameEpisode = Boolean(
       prev && prev.scopeKey === this.scopeKey
+        && prev.movementKey === movementKey
         && nowMs - prev.lastAtMs <= 300_000
         && Math.hypot(at[0] - prev.lastPos[0], at[2] - prev.lastPos[2]) <= 24,
     );
@@ -702,6 +750,7 @@ export class WaterFailureGuard {
       lastAtMs: nowMs,
       lastPos: at,
       lastReason: reasonText.slice(0, 120),
+      movementKey,
     });
     return { count, shouldStopRetrying: count >= 2 };
   }
@@ -714,7 +763,7 @@ export class WaterFailureGuard {
     bot: Bot,
     scope: string,
     generation: string,
-    steps: ReadonlyArray<{ skill: string; item?: string; at?: unknown }>,
+    steps: readonly WaterStep[],
     shore: ReturnShoreGuidance | null,
     nowMs = Date.now(),
   ): { blocked: true; category: WaterFailureCategory; count: number; message: string } | null {
@@ -724,17 +773,7 @@ export class WaterFailureGuard {
     if (!pos || steps.length === 0) return null;
     const first = steps[0]!;
 
-    // 允许正在往已确认岸点靠拢的 goto / swim 通过，绝不拦住回岸自救！
-    if ((first.skill === 'goto' || first.skill === 'swim') && shore && Array.isArray(first.at) && first.at.length >= 2) {
-      const tx = Number(first.at[0]);
-      const tz = Number(first.at[first.at.length - 1]);
-      if (Number.isFinite(tx) && Number.isFinite(tz)) {
-        const currentDist = Math.hypot(shore.at[0] - pos.x, shore.at[2] - pos.z);
-        const targetDist = Math.hypot(shore.at[0] - tx, shore.at[2] - tz);
-        // 目标明显朝已确认岸点移动（或就在岸点 8 格内）时放行
-        if (targetDist <= 8 || targetDist < currentDist - 2) return null;
-      }
-    }
+    if (first.dryRun) return null;
 
     let category: WaterFailureCategory | null = null;
     if (first.skill === 'craft') category = 'craft_in_water';
@@ -748,6 +787,11 @@ export class WaterFailureGuard {
     if (!category) return null;
     const entry = this.entries.get(category);
     if (!entry || entry.scopeKey !== this.scopeKey || nowMs - entry.lastAtMs > 300_000) return null;
+    if (entry.movementKey && entry.movementKey !== waterRetryKey(first)) return null;
+    if (first.skill === 'goto' || first.skill === 'swim') {
+      const target = waterDestination(bot, first);
+      if (target && headingToSafety(bot, target.x, target.z, shore)) return null;
+    }
     if (Math.hypot(pos.x - entry.lastPos[0], pos.z - entry.lastPos[2]) > 24) return null;
 
     // 水中造船/水中挖搭从第 1 次失败后就立即拦停重复，其余水中移动同类连续失败 ≥2 次后拦停。
@@ -780,7 +824,7 @@ export class WaterFailureGuard {
     bot: Bot,
     scope: string,
     generation: string,
-    steps: ReadonlyArray<{ skill: string; item?: string; at?: unknown }>,
+    steps: readonly WaterStep[],
     shore: ReturnShoreGuidance | null,
     nowMs = Date.now(),
   ): { blocked: true; reason: 'water-open-sea-no-boat'; wetDurationMs: number; message: string } | null {
@@ -791,10 +835,10 @@ export class WaterFailureGuard {
     if (!pos || steps.length === 0 || this.wetSinceMs === null || !this.wetStartPos) return null;
 
     const first = steps[0]!;
-    if (first.skill !== 'goto' || !Array.isArray(first.at) || first.at.length < 2) return null;
-    const tx = Number(first.at[0]);
-    const tz = Number(first.at[first.at.length - 1]);
-    if (!Number.isFinite(tx) || !Number.isFinite(tz)) return null;
+    if (first.skill !== 'goto' || first.dryRun) return null;
+    const target = waterDestination(bot, first);
+    if (!target) return null;
+    const { x: tx, z: tz } = target;
 
     const wetDurationMs = Math.max(0, nowMs - this.wetSinceMs);
     const driftBlocks = Math.hypot(pos.x - this.wetStartPos[0], pos.z - this.wetStartPos[2]);
@@ -802,22 +846,7 @@ export class WaterFailureGuard {
       || (wetDurationMs >= OPEN_WATER_DRIFT_FAST_MS && driftBlocks >= OPEN_WATER_DRIFT_BLOCKS);
     if (!sustained) return null;
 
-    // 放行朝已确认干燥岸点返航的 goto
-    if (shore) {
-      const currentShoreDist = Math.hypot(shore.at[0] - pos.x, shore.at[2] - pos.z);
-      const targetShoreDist = Math.hypot(shore.at[0] - tx, shore.at[2] - tz);
-      if (targetShoreDist <= 10 || targetShoreDist < currentShoreDist - 2) return null;
-    }
-
-    // 放行朝近处可见空船靠拢的 goto
-    const nearbyBoats = visibleEmptyBoatsNear(bot, 12);
-    if (nearbyBoats.some((b) => {
-      const cur = Math.hypot(b.at[0] - pos.x, b.at[2] - pos.z);
-      const next = Math.hypot(b.at[0] - tx, b.at[2] - tz);
-      return next <= 6 || next < cur - 1.5;
-    })) {
-      return null;
-    }
+    if (headingToSafety(bot, tx, tz, shore)) return null;
 
     // 放行沿目标方向已实测可见干燥对岸的登岸 goto
     const crossing = classifyWaterCrossing(bot, { x: tx, z: tz }, { maxScan: 32 });
@@ -836,6 +865,7 @@ export class WaterFailureGuard {
           + `你随身已有 ${zhName(boat.name)}×${boat.count}，无需再造船；请直接在身旁开阔水面 use item:${boat.name} 放船并按回执 entityId 用 ride 划船，或先返航上岸：${formatReturnShoreHint(shore)}`,
       };
     }
+    const nearbyBoats = visibleEmptyBoatsNear(bot, 12);
     if (nearbyBoats.length > 0) {
       const boat = nearbyBoats[0]!;
       return {

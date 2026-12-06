@@ -14,7 +14,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.t
 import { localHazardExit } from './hazard-exit.ts';
 import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
 import { findWaterReflexBankCell, findWaterReflexBreathingCell, loadedDryBankCell } from './water-reflex-route.ts';
-import { assessShoreEmbarkation, shouldBlockShoreEmbarkation } from './water-voyage.ts';
+import { assessShoreEmbarkation, shouldBlockShoreEmbarkation, WATER_RETRY_KEY, waterRetryKey } from './water-voyage.ts';
 import { boatRecoveryHold } from './boat-recovery.ts';
 import { isAnyBoatEntityName } from './boat-entities.ts';
 import { breathingReadout } from './breathing.ts';
@@ -67,7 +67,7 @@ import {
   PLAYER_SLOTS, edibleInBag, notFoodText, precheckSteps, renderPrecheckNotes, unknownCraftItemText, type PrecheckDeps,
 } from './precheck.ts';
 import { normalizeDimension } from './escape.ts';
-import { worldDimensionOf } from './world-scope.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { InspectionGuard } from './inspection-guard.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { farmingClickCell, isHoeUseItem } from './farming-target.ts';
@@ -811,6 +811,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       let sceneProbes: RouteProbe[] | null = null;
       const runLeg = async (at: Cell, goal: InstanceType<typeof goals.Goal>, diagnoseTarget = false): Promise<void> => {
         sceneProbes = null;
+        if (!ctx.escape?.active && !flightState(bot).flying) {
+          const blocked = ctx.blockOpenWaterTravel?.(at);
+          if (blocked) throw new SkillBlocked(blocked, [], 'local', 'water-open-sea-no-boat');
+        }
         const water = waterLegFor(at, goal);
         if (water) {
           // This substep never excavates or places. An actual bank landing
@@ -835,7 +839,22 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             return;
           }
           if (plan.complete || water.submerged) {
-            await skillSwim(bot, { ...water, maxDurationMs: water.seekBank ? 18_000 : 45_000 }, ctx, plan);
+            const swimWorld = readWorldIdentity(bot);
+            try {
+              await skillSwim(bot, { ...water, maxDurationMs: water.seekBank ? 18_000 : 45_000 }, ctx, plan);
+            } catch (error) {
+              if (!water.seekBank || !(error instanceof SkillBlocked)
+                || (error.code !== 'control-left-water' && error.code !== 'swim-left-water')) throw error;
+              if (!await stableDryFooting(bot, ctx)) throw error;
+              const landed = readWorldIdentity(bot);
+              if (landed.key !== swimWorld.key || landed.revision !== swimWorld.revision) {
+                throw new SkillBlocked('出水时所在世界改变，须按新位置重新选择路线', [], 'server', 'navigation-location-changed');
+              }
+              // Passing onto a dry bank can happen before the planned shoreline
+              // node. Preserve the parent goto and analyze walking from live footing.
+              ctx.diag?.write({ lane: 'path', event: 'goto-landed-before-bank', taskId: ctx.taskId,
+                msg: '已核实提前登岸，保留原目的地继续走陆路', data: { from: feetOf(bot), target: at } });
+            }
             const actual = feetOf(bot);
             waterNote = water.seekBank ? `先从水里游到 ${cellText(actual)} 并站稳` : `水路推进至 ${cellText(actual)}`;
             if (travelGoalReached(bot, goal)) return;
@@ -969,7 +988,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           const from = { x: bot.entity.position.x, z: bot.entity.position.z };
           const rem = Math.hypot(target.x - from.x, target.z - from.z);
           // Native relocation invalidates this original request, not just its current leg.
-          if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed' || dryBankPathAttempted
+          if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed'
+            || err.code === 'water-open-sea-no-boat' || dryBankPathAttempted
             || !Number.isFinite(rem) || rem <= 28) throw err;
           checkAbort(ctx);
           await runDirectionalLegs(24, 28);
@@ -977,7 +997,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           await runLeg(target, finalGoal, !call.groundY && !call.exact);
         }
       } catch (err) {
-        if (err instanceof SkillBlocked && (err.code === 'navigation-location-changed' || err.code === 'shore-boat-prep-required')) throw err;
+        if (err instanceof SkillBlocked && (err.code === 'navigation-location-changed'
+          || err.code === 'shore-boat-prep-required' || err.code === 'water-open-sea-no-boat')) throw err;
         // 长途失败只试算当前短段，避免再次用远处终点耗尽寻路预算。
         throw withRouteScene(
           bot, { ...ctx, probeRoutes: () => sceneProbes }, err, sceneTarget,
@@ -1302,6 +1323,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
 
 /** 执行器 → World 的汇报。text 已渲染好,World 包成 minecraft.task 事件。 */
 export interface TaskReport {
+  [WATER_RETRY_KEY]?: string | null;
   /** partial 表示动作已有成果，但声明的量未完成。 */
   /** cancelled 表示被叫停、顶替或停机取消，未经过正常 finish 的任务终态。 */
   kind: 'done' | 'partial' | 'blocked' | 'superseded' | 'reflex' | 'cancelled' | 'suspended' | 'resumed';
@@ -2172,6 +2194,7 @@ interface ExecutorOptions {
   /** 路线试算(goto 的 dryRun 与受阻现场的三种走法用) */
   probeRoutes?: SkillContext['probeRoutes'];
   probeRoutesAsync?: SkillContext['probeRoutesAsync'];
+  blockOpenWaterTravel?: SkillContext['blockOpenWaterTravel'];
   /** 服务端声明过的方块保护区范围说明；区外返回 null。只用于受理刻试算提示。 */
   protectedRegion?: (cell: { x: number; y: number; z: number }) => string | null;
   /** 目标点分诊(探路误诊断的另一半) */
@@ -5650,6 +5673,7 @@ export class Executor {
       reserveHits: [],
       probeRoutes: this.opts.probeRoutes,
       probeRoutesAsync: this.opts.probeRoutesAsync,
+      blockOpenWaterTravel: this.opts.blockOpenWaterTravel,
       probeTarget: this.opts.probeTarget,
       digBackoffSince: this.opts.digBackoffSince,
       bodyState: () => ({
@@ -6728,7 +6752,10 @@ export class Executor {
       lane: 'task', event: report.kind, taskId: report.taskId, msg: text,
     });
     const lastLanding = t?.stepLog.at(-1);
+    const failedWaterStep = t?.stepLog.find(step => step.outcome === 'fail' || step.outcome === 'partial');
+    const retryKey = t && failedWaterStep ? waterRetryKey(t.steps[failedWaterStep.step - 1]) : undefined;
     this.opts.report({ ...report, text,
+      ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
       ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
         ...(decision ? { decision } : {}), ...(observation ? { observation } : {}),
         ...(detail ? { detail } : {}),
