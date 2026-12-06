@@ -31,6 +31,13 @@ final class TrialGuide {
         return Math.max(0L, Math.max(globalDeadline, personalDeadline) - now);
     }
 
+    static boolean firstHuntContinuation(boolean stillNeedsPractice, boolean firstChapterComplete, boolean established,
+                                         boolean clearedFirstFloor, boolean clearedSecondFloor, boolean practiceClear) {
+        // Older builds kept only the most recent run outcome. The Act I and first-floor ledgers survive later defeats.
+        return !stillNeedsPractice && !established && clearedFirstFloor && !clearedSecondFloor
+                && (practiceClear || firstChapterComplete);
+    }
+
     enum Opening {
         OPEN, COOLDOWN, IN_PROGRESS, UNAVAILABLE
     }
@@ -56,6 +63,9 @@ final class TrialGuide {
         return next(f,false);
     }
     static Map<String,Object> next(Facts f,boolean practice){
+        return next(f, practice, 1);
+    }
+    static Map<String,Object> next(Facts f,boolean practice,int targetFloor){
         String reason,action,command;boolean worldAction=false;
         if(!f.built()){reason="trial_unavailable";action="试炼场尚未开放，先选其他冒险";command="/mycli dungeon list";}
         else if(f.observer()){reason="observer";action="观战账号不能开场或参赛；请用本人存活的生存角色";command="/mycli status";}
@@ -64,7 +74,7 @@ final class TrialGuide {
         else if(f.participant()){
             if(f.paused()){reason="waiting_reconnect";action="本场暂停等待队友重连；不要重新开场";}
             else if(f.selfFloor()!=f.floor()){reason="participant_outside_floor";action="本人离开登记楼层；记录当前楼层并联系服主，不凿墙或重新开场";}
-            else if(f.cleared() && practice){reason="wait_return";action="首战练习已完成，正在返回入口平台。补齐护甲后可开始正式挑战。";}
+            else if(f.cleared() && practice){reason="wait_return";action="首战练习已完成，正在返回入口平台。补齐护甲后可在普通挑战中继续第二层。";}
             else if(f.cleared() && f.floor()==f.maxFloor()){reason="wait_return";action="全部通关，正在结算并自动返回入口平台；奖励保存在个人箱子，不要重复开场";}
             else if(f.cleared()){reason="wait_next_floor";action=f.floor()==7?"驿站可补给；用 /mycli arena next 提前出发":"本层已清，现场队员立即恢复；约10秒自动下楼";}
             else if(!f.spawned()){reason="wait_spawn";action="已参赛，等待本层刷怪，不重复start";}
@@ -73,12 +83,12 @@ final class TrialGuide {
         }else if(f.inOtherActivity()){reason="other_activity";action="仍在遗迹或竞技场中；先核对并本人决定完成或退出，不混入试炼场";command="/mycli status";}
         else if(f.active()){reason="trial_busy";action="已有队伍挑战，不能加入另一场；先选其他遗迹，不在入口反复start";command="/mycli dungeon list";}
         else if(f.cooldownMs()>0){reason="trial_cooldown";action="试炼开场冷却还剩"+((f.cooldownMs()+999)/1000)+"秒，先做其他冒险";command="/mycli dungeon list";}
-        else if(!f.missing().isEmpty() && f.nearEntrance()){reason="equipment_warning";action="缺少"+String.join("、",f.missing())+"。可先补给，或发起集结后确认缺装入场。";command="/mycli arena start";}
+        else if(!f.missing().isEmpty() && f.nearEntrance()){reason="equipment_warning";action="第"+targetFloor+"层开场，缺少"+String.join("、",f.missing())+"。可先补给，或发起集结后确认缺装入场。";command="/mycli arena start";}
         else if(!f.nearEntrance()){
             if(f.mana()<0){reason="mana_unknown";action="入口传送需6魔力，当前读数未知；先核对状态，不重复传送";command="/mycli status";}
             else if(f.mana()<6){reason="travel_mana_required";action="沿入口桥走进主世界 world（-590,91,-314）的集合平台；传送需6魔力，当前不足";command="/mycli status";worldAction=true;}
             else{reason="reach_trial_entrance";action="可直接传送到主世界 world（-590,91,-314）的试炼塔集合平台，成功才耗6魔力。creeping_crypt是另一处遗迹";command=TRAVEL;}
-        }else{reason="ready_to_start";action="已到集合平台。发起人与同平台的已组队队友可免费入场，装备不足会先点名，可再确认。桥上不计入队伍。每次新开从第1层开始，历史通关不自动跳层；清层恢复并自动下楼，全部通关自动返回入口平台。";command="/mycli arena start";}
+        }else{reason="ready_to_start";action="已到集合平台。发起人与同平台的已组队队友可免费入场，装备不足会先点名，可再确认。桥上不计入队伍。本队从第"+targetFloor+"层开场。清层恢复并自动下楼，全部通关自动返回入口平台。";command="/mycli arena start";}
         var out=new LinkedHashMap<String,Object>();out.put("reason",reason);out.put("nextAction",action);out.put("nextCommand",command);
         var opening = opening(f.built(), f.active(), f.cooldownMs());
         out.put("startAvailability", opening.name().toLowerCase(Locale.ROOT));
@@ -94,5 +104,5 @@ final class TrialGuide {
         GuildManager.Goal.FAST_FLOOR,GuildManager.Goal.NO_DEATH,GuildManager.Goal.LIGHT_FLOOR,GuildManager.Goal.STONE_FLOOR,
         GuildManager.Goal.WITCH_KILLS,GuildManager.Goal.CLAIMS).contains(goal);}
     static String route(){return "试炼塔集合平台在主世界 world（-590,91,-314），先 /mycli arena status；/mycli goto arena 直达平台（6魔力）。"
-        +"推荐"+DungeonLoadoutRules.REQUIREMENTS+"。已接受组队的队友到围墙内集合，或一人单独开场。使用菜单开始或 /mycli arena start；有缺装时先点名，再点菜单确认或用回执中的 confirm 命令入场。桥上不计入队伍。每次新开从第1层开始。主线首战练习清层后回入口，正式挑战清层自动下楼，全部通关自动返回入口平台，奖励在个人箱。已解锁第7层驿站可用 arena rest（8魔力）。";}
+        +"推荐"+DungeonLoadoutRules.REQUIREMENTS+"。已接受组队的队友到围墙内集合，或一人单独开场。使用菜单开始或 /mycli arena start；有缺装时先点名，再点菜单确认或用回执中的 confirm 命令入场。桥上不计入队伍。一般从第1层开场。首战练习清层后回入口，全队符合新手续练条件时，普通挑战从第2层继续。正式挑战清层自动下楼，全部通关自动返回入口平台，奖励在个人箱。已解锁第7层驿站可用 arena rest（8魔力）。";}
 }

@@ -24,8 +24,18 @@ public final class TrialGuideTest {
         check(TrialGuide.next(facts("busy")).get("nextCommand").equals("/mycli dungeon list"),"busy chooses alternative");
         check(TrialGuide.next(facts("dead")).get("reason").equals("actor_unavailable"),"dead cannot be ready");
         check(TrialGuide.route().contains("从第1层")&&!TrialGuide.route().contains("各有8"),"accurate tower route");
-        check(ready.get("nextAction").toString().contains("每次新开从第1层开始")&&ready.get("nextAction").toString().contains("历史通关不自动跳层"),"repeat start cannot be mistaken for automatic checkpoint resume");
-        check(TrialGuide.route().contains("每次新开从第1层开始")&&TrialGuide.route().contains("已解锁第7层驿站"),"ordinary start distinguished from unlocked rest entry");
+        check(ready.get("nextAction").toString().contains("本队从第1层开场"),"ordinary repeats still start on floor one");
+        check(TrialGuide.route().contains("普通挑战从第2层继续")&&TrialGuide.route().contains("已解锁第7层驿站"),"beginner continuation distinguished from unlocked rest entry");
+        var secondFloorWarning = TrialGuide.next(facts("missing"), false, 2);
+        check(secondFloorWarning.get("nextAction").toString().contains("第2层开场")
+                && secondFloorWarning.get("nextCommand").equals("/mycli arena start"),"floor two reports warning and ordinary confirmation command");
+        check(TrialGuide.firstHuntContinuation(false, false, false, true, false, true), "an actual new practice clear opens continuation");
+        check(TrialGuide.firstHuntContinuation(false, true, false, true, false, false), "Act I plus floor one survive a legacy loss overwriting last outcome");
+        check(!TrialGuide.firstHuntContinuation(false, false, false, true, false, false), "a regular first-floor clear alone does not change the starting floor");
+        check(!TrialGuide.firstHuntContinuation(false, true, false, false, false, true), "a practice outcome alone is not a verified first-floor clear");
+        check(!TrialGuide.firstHuntContinuation(false, true, true, true, false, true), "an established adventurer repeats from floor one");
+        check(!TrialGuide.firstHuntContinuation(false, true, false, true, true, true), "the floor-two clear ends the introductory continuation");
+        check(!TrialGuide.firstHuntContinuation(true, true, false, true, false, true), "a player with first-hunt work still pending stays in practice");
         for(int last:List.of(6,10,15)) {
             var ending=TrialGuide.next(new TrialGuide.Facts(true,true,true,false,true,true,last,last,0,last,false,true,false,false,false,20,0,List.of()));
             check(ending.get("reason").equals("wait_return"),"last floor returns instead of waiting for a nonexistent floor "+last);
