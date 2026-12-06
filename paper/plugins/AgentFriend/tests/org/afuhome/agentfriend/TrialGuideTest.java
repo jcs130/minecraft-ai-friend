@@ -33,6 +33,14 @@ public final class TrialGuideTest {
             check(ending.get("nextCommand").equals(TrialGuide.STATUS)&&!Boolean.TRUE.equals(ending.get("canStart")),"no duplicate start at final settlement "+last);
         }
         check(TrialGuide.route().contains("全部通关自动返回入口平台"),"route explains automatic final exit");
+        var practiceFighting = new TrialGuide.Facts(true,true,true,false,true,false,1,1,2,15,false,true,false,false,false,20,0,List.of());
+        var practiceCleared = new TrialGuide.Facts(true,true,true,false,true,true,1,1,0,15,false,true,false,false,false,20,0,List.of());
+        check(TrialGuide.next(practiceFighting, true).get("nextAction").toString().contains("清层后返回入口平台"),
+                "first-hunt practice advice never promises a second floor");
+        var practiceExit = TrialGuide.next(practiceCleared, true);
+        check(practiceExit.get("reason").equals("wait_return") && practiceExit.get("nextAction").toString().contains("补齐护甲"),
+                "cleared practice advises return and gearing");
+        check(TrialGuide.next(practiceCleared).get("reason").equals("wait_next_floor"), "standard runs continue after floor one");
         for(var goal:GuildManager.Goal.values())check(TrialGuide.goal(goal)==Set.of("FLOOR","PARTY_FLOOR","FAST_FLOOR","NO_DEATH","LIGHT_FLOOR","STONE_FLOOR","WITCH_KILLS","CLAIMS").contains(goal.name()),"goal "+goal);
         var starter = UUID.randomUUID();
         var member = UUID.randomUUID();

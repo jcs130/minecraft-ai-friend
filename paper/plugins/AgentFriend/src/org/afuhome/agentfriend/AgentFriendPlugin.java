@@ -806,7 +806,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
         long dayTime=pWorld!=null?pWorld.getTime()%24000L:0L;
         String period=dayTime<12000L?"白天":dayTime<13500L?"黄昏":"夜晚";
-        boolean isNight=dayTime>=13500L;
+        boolean isNight=pWorld!=null&&pWorld.getEnvironment()==World.Environment.NORMAL
+                &&dayTime>=13500L&&dayTime<23000L;
         var ownerState=new com.google.gson.JsonObject();
         ownerState.addProperty("health",Math.round(hp));
         ownerState.addProperty("maxHealth",Math.round(maxHp));
@@ -846,6 +847,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         String areaName=GuideFairySignals.areaName(worldName,pLoc.getX(),pLoc.getZ());
         var scene=new com.google.gson.JsonObject();
         scene.addProperty("areaName",areaName);
+        scene.addProperty("supplyHint",GuideFairySignals.supplyHint(areaName,inTrial||inSite||inPvp));
         String dengyaHint = "";
         boolean dengyaNearby = false;
         if(story!=null){
@@ -900,7 +902,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         safe.add("scene",scene);
 
         var signal=GuideFairySignals.selectSignal(downed,lowHealth,hp,maxHp,hungry,hasFoodInBag,canCastSelfHeal,
-                inTrial||inSite,isNight,armorPieces,hasStarterKit,areaName,dengyaHint,dengyaNearby,
+                inTrial||inSite,isNight&&!inPvp,armorPieces,hasStarterKit,areaName,dengyaHint,dengyaNearby,
                 chapterTitle,chapterId,stageId,stageTitle,stageDescription,directionHint,progressCurrent,progressTarget);
         if(signal!=null){
             var sigObj=new com.google.gson.JsonObject();
@@ -2098,7 +2100,9 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 else if(args.length==2&&args[1].equalsIgnoreCase("quick"))openMenu(player,"skills");
                 else if(args.length==2&&args[1].equalsIgnoreCase("places"))openPlacesMenu(player);
                 else if(args.length==2&&args[1].equalsIgnoreCase("wheel"))openSpellWheel(player);
-                else player.sendMessage("§e打开冒险大厅：/mycli menu；快捷栏：/mycli menu quick；施法轮盘：/mycli menu wheel。");
+                else if(args.length==2&&args[1].equalsIgnoreCase("companion"))
+                    playerAdventureMenus.open(player,AdventureMenuModel.Page.GUIDE_COMPANION,"");
+                else player.sendMessage("§e冒险大厅 /mycli menu；快捷栏 /mycli menu quick；施法轮盘 /mycli menu wheel；伙伴 /mycli menu companion。");
             }
             case "compass", "指南针" -> giveCompass(player);
             case "focus", "法杖" -> focusCommand(player, args);

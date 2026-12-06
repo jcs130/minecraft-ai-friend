@@ -31,21 +31,21 @@ final class PlayerAdventureMenus implements Listener {
     void open(Player p,Page page,String detail){
         if(stopped||!p.isOnline())return;
         Session previous=sessions.get(p.getUniqueId());
-        // Close protected icons before revoking their click guard, even if the new open is canceled.
-        if(previous!=null&&previous.inventory!=null&&p.getOpenInventory().getTopInventory()==previous.inventory)p.closeInventory();
-        forget(p.getUniqueId());
         View view;
         try {
             view = view(p,page,detail);
         } catch (RuntimeException failure) {
             owner.getLogger().log(java.util.logging.Level.WARNING, "Player menu unavailable: " + page, failure);
+            closePrevious(p,previous);
             p.sendMessage("§e该页面暂时无法读取，请稍后重新右键罗盘。");
+            if(page==Page.GUIDE_COMPANION)companionFallback(p);
             return;
         }
         var aim=page==Page.WHEEL?p.getEyeLocation():null;
         if(forms!=null&&forms.isPlayer(p.getUniqueId())){
             // Close a real container before sending a form; it must not outlive another screen.
             p.closeInventory();
+            forget(p.getUniqueId());
             Session s=new Session(new Ticket(p.getUniqueId(),System.currentTimeMillis()),view,null,aim);
             sessions.put(p.getUniqueId(),s);
             if(forms.show(p.getUniqueId(),view,index->onForm(p.getUniqueId(),s,index),()->onFormClosed(p.getUniqueId(),s))){
@@ -64,11 +64,29 @@ final class PlayerAdventureMenus implements Listener {
         // openInventory closes the previous screen synchronously; install this session afterwards.
         p.openInventory(inv);
         if(p.getOpenInventory().getTopInventory()==inv){
+            forget(p.getUniqueId());
             Session s=new Session(new Ticket(p.getUniqueId(),System.currentTimeMillis()),view,inv,aim);
             sessions.put(p.getUniqueId(),s);inventories.put(inv,s);
             if(page==Page.COMMON)owner.recordWorldLesson(p,"catalog");
+            if(page==Page.GUIDE_COMPANION&&detail.isBlank()&&owner.communication().compact(p))companionFallback(p);
+        }else{
+            closePrevious(p,previous);
+            p.sendMessage("§e该页面没有打开，请稍后重试。");
+            if(page==Page.GUIDE_COMPANION)companionFallback(p);
         }
     }
+
+    private void closePrevious(Player p,Session previous){
+        if(previous==null||sessions.get(p.getUniqueId())!=previous)return;
+        // Close protected icons before revoking the click guard if the replacement screen failed.
+        if(previous.inventory!=null&&p.getOpenInventory().getTopInventory()==previous.inventory)p.closeInventory();
+        if(sessions.get(p.getUniqueId())==previous)forget(p.getUniqueId());
+    }
+
+    private static void companionFallback(Player p){
+        p.sendMessage("§b看不到伙伴菜单？可用 /qdmaid guide status 查看，/qdmaid guide recall 召回。");
+    }
+
     View view(Player p,Page page,String detail){
         var buttons=new ArrayList<Button>();String content="欢迎来到千灯纪！选择下方图标开始你的冒险。";String title=switch(page){
             case HOME->"千灯纪 · 冒险大厅";case TRAVEL->"传送与集合";case TRAVEL_CONFIRM->"确认传送";case GROWTH->"角色与技能";case BOOK->"命格书 · 角色与技能";case ADVENTURE->"主线与冒险";
@@ -514,7 +532,10 @@ final class PlayerAdventureMenus implements Listener {
         // Next tick avoids opening/closing inventories from inside a Bukkit click callback.
         Bukkit.getScheduler().runTask(owner,()->{
             if(stopped||!p.isOnline()||sessions.get(p.getUniqueId())!=s||p.getOpenInventory().getTopInventory()!=s.inventory)return;
-            forget(p.getUniqueId());p.closeInventory();run(p,s,b);
+            if(destination(b.action())!=null){run(p,s,b);return;}
+            p.closeInventory();
+            if(sessions.get(p.getUniqueId())==s)forget(p.getUniqueId());
+            run(p,s,b);
         });
     }
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=false) public void drag(InventoryDragEvent event){

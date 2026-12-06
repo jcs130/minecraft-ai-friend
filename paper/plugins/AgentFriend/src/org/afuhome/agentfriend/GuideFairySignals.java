@@ -28,6 +28,15 @@ final class GuideFairySignals {
         return world == null || world.isBlank() ? "未知区域" : world;
     }
 
+    static String supplyHint(String areaName, boolean inDungeon) {
+        if (inDungeon) return "先脱战，安全离场后再补给";
+        return switch (areaName) {
+            case "千灯新村" -> "到新村广场西北的旅人互助仓补给";
+            case "千灯主城" -> "到主城公会门前的公共补给箱";
+            default -> "先回最近的安全点补给";
+        };
+    }
+
     static String worldLabel(String world) {
         return switch (world == null ? "" : world) {
             case "world", "minecraft:overworld" -> "千灯主世界";
@@ -116,11 +125,11 @@ final class GuideFairySignals {
                         "饱食度偏低，提醒吃点背包里的食物补充体力");
             }
             return new Signal("urgent:hungry_no_food", "urgent",
-                    "饱食度偏低且背包没有食物，提醒先回安全区、去广场旅人互助仓或主城补给商拿干粮");
+                    "饱食度偏低且背包没有食物，提醒" + supplyHint(areaName, inDungeon));
         }
-        if (isNightOutdoors && armorPieces < 2 && !inDungeon && "主世界野外".equals(areaName)) {
+        if (isNightOutdoors && armorPieces < 2 && !inDungeon) {
             return new Signal("urgent:night_no_armor", "urgent",
-                    "天黑了且野外护甲较少，提醒插火把照明、小心怪物或回主城整备");
+                    "天黑了且护甲较少，提醒先在安全处照明、穿上护甲，再外出冒险");
         }
         if (inDungeon) {
             return new Signal("guide:in_dungeon", "guide",

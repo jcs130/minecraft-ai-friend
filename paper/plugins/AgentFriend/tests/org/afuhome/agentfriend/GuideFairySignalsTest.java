@@ -62,6 +62,16 @@ public final class GuideFairySignalsTest {
                 "主世界野外", "", false, "第一幕", "act1_first_flame", "first_hunt", "击杀", "说明", "正北方向约 50 格", 0, 2);
         check(nightWild != null && nightWild.key().equals("urgent:night_no_armor"), "night low armor outdoors");
 
+        for (String area : new String[]{"千灯新村", "千灯主城", "村庄练习塔"}) {
+            var nightUnarmored = GuideFairySignals.selectSignal(false, false, 20, 20, false, false, false,
+                    false, true, 0, true, area, "", false, "", "", "", "", "", "", 0, 0);
+            check(nightUnarmored != null && nightUnarmored.key().equals("urgent:night_no_armor"), "night reminder in " + area);
+        }
+        check(GuideFairySignals.supplyHint("千灯新村", false).contains("旅人互助仓"), "village supplies");
+        check(GuideFairySignals.supplyHint("千灯主城", false).contains("主城公会"), "city supplies");
+        check(!GuideFairySignals.supplyHint("艾恩葛朗特·起始之城", false).contains("互助仓"), "different dimensions never get village supplies");
+        check(GuideFairySignals.supplyHint("千灯新村", true).contains("安全离场"), "combat guidance prioritizes safe exit");
+
         var dungeonBeatsStage = GuideFairySignals.selectSignal(false, false, 20, 20, false, false, false, true, false, 4, true,
                 "村庄练习塔", "", false, "第一幕 · 千灯初燃", "act1_first_flame", "first_hunt", "初战试锋", "打怪", "就在身旁", 1, 2);
         check(dungeonBeatsStage != null && dungeonBeatsStage.key().equals("guide:in_dungeon"), "entering dungeon fires even when stage is active");

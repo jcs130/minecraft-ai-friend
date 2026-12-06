@@ -143,6 +143,7 @@ final class AgentCliCatalog {
         add(specs,"book","item","item","/mycli book","补领命格书","背包有空位；已有时不重复发放","领取结果");
         add(specs,"kit","item","item","/mycli kit","补领罗盘和命格书","背包有空位","领取结果");
         add(specs,"menu","item","gui","/mycli menu","打开技能罗盘原版箱子界面","在线玩家","原版菜单");
+        add(specs,"menu.companion","item","gui","/mycli menu companion","直接打开本人的伙伴管理页","生存或冒险角色","无界面时用 /qdmaid guide status 查看，/qdmaid guide recall 召回");
         add(specs,"protect","safety","read","/mycli protect <break|place|container|use|batch> [参数] [--verbose] [--json]","查询保护权限；多个目标用batch聚合，详情按需展开","同维度、眼睛16格内、已加载；不执行操作、不加载新区块","本人私有结果；deny停止，unknown暂缓，allow_likely仍以真实操作为准");
         add(specs,"protect.batch","safety","read","/mycli protect batch <break|place|container|use> <x,y,z> [x,y,z ...] [--verbose] [--json]","批量聚合保护结果；也可用 --box x1 y1 z1 x2 y2 z2 查询含边界范围","最多64个目标；绝对整数；同维度、眼睛16格内、已加载；重复坐标只查一次","一份MC_PROTECTION_BATCH：counts、groups按精确判定合并，indices为从0开始的闭区间；targets编码box时x最快、再z、再y；不把外包范围当整块禁区；完整规则--verbose，超大详情nextCommand分页");
         add(specs,"goto","travel","teleport","/mycli goto <公共地点ID|arena|guild|personal:名字|shared:分享码> [--request-id UUID]","传送术前往公共、本人或分享地点","安全落点；只在到达时消耗 6 魔力；活动和保护区规则生效","带原请求 UUID 时返回 MC_TRAVEL_REQUEST；pending 只表示受理，用 goto result 查询最终到达或拒绝");
