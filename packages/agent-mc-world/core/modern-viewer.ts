@@ -81,7 +81,7 @@ import { observeViewerBossBars } from './viewer-boss-bars.ts';
 import { observeViewerContainer } from './viewer-container-observation.ts';
 import { viewerBiomeClimate, viewerExplosion, viewerPacketLane, viewerParticle, viewerWorldEvent } from './viewer-presentation.ts';
 import { ViewerAdvancementTracker } from './viewer-advancements.ts';
-import { observeViewerVehicles, viewerMount, viewerVehicleState } from './viewer-vehicle-state.ts';
+import { observeViewerVehicles, viewerDrivenBoat, viewerMount, viewerRiderLook, viewerVehicleState } from './viewer-vehicle-state.ts';
 import { viewerRenderableMetadata } from './viewer-render-metadata.ts';
 import { ViewerSessionSlots } from './viewer-session-slots.ts';
 import { ViewerCaptureLease } from './viewer-capture-lease.ts';
@@ -374,7 +374,7 @@ export function ownEntity(bot: mineflayer.Bot, remoteTextures = false, localSkin
   const equipment = [slots[hotbarStart + selected], slots[45],
     equipped[2], equipped[3], equipped[4], equipped[5]].map(viewerItem);
   return { id: entity.id, name: 'player', type: 'player', pos: entity.position,
-    width: entity.width, height: entity.height, ...viewerVehicleState(bot, entity), pitch: entity.pitch,
+    width: entity.width, height: entity.height, ...viewerVehicleState(bot, entity),
     username: bot.username, uuid, isSelf: true, equipment, skinUrl: null, skinModel: null,
     bodyState: viewerBodyState(bot), sleepState: viewerSleepState(bot),
     ...viewerPlayerSkin(bot, bot.username, uuid, remoteTextures),
@@ -441,7 +441,7 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
   const ownerEntityId = name === 'fishing_bobber' ? fishingBobberOwners?.get(entity.id) : undefined;
   return { id: entity.id, name, type: record.type, pos: entity.position, position: entity.position,
     width: entity.width || dimensions?.width || 0.6, height: entity.height || dimensions?.height || 1.8,
-    ...viewerVehicleState(bot, entity), pitch: entity.pitch, headYaw: record.headYaw,
+    headYaw: record.headYaw, ...viewerVehicleState(bot, entity),
     velocity: entity.velocity ? { x: entity.velocity.x, y: entity.velocity.y, z: entity.velocity.z } : undefined,
     username: entity.username, uuid: entity.uuid, age: record.age,
     ...(name === 'player' ? { skinUrl: null, skinModel: null, ...viewerPlayerSkin(bot, entity.username, entity.uuid, remoteTextures) } : {}),
@@ -1287,8 +1287,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       const fullEntity = complete ? viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures) : null;
       if (fullEntity) headTextures.observeValue(fullEntity);
       socket.emit(complete ? 'entity' : 'entityMoved', fullEntity ??
-        { id: entity.id, pos: { x: entity.position.x, y: entity.position.y, z: entity.position.z }, ...viewerVehicleState(bot, entity), pitch: entity.pitch,
-          headYaw: (entity as unknown as { headYaw?: number }).headYaw,
+        { id: entity.id, pos: { x: entity.position.x, y: entity.position.y, z: entity.position.z },
+          headYaw: (entity as unknown as { headYaw?: number }).headYaw, ...viewerVehicleState(bot, entity),
           ...(transientEntity(entity) && velocity && [velocity.x, velocity.y, velocity.z].every(Number.isFinite)
             ? { velocity: { x: velocity.x, y: velocity.y, z: velocity.z } } : {}) });
       if (entity.vehicle || entity.passengers?.length) riders.add(entity.id);
@@ -1320,22 +1320,34 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     protocol.on('set_passengers', seats);
     let lastHull: ViewerEntity | null = null;
     let lastPose = '';
+    // Local driving advances every 50 ms. Keep the general entity scan at
+    // 100 ms, sampling only the driver's changed pose on intervening ticks.
+    let driverOnly = false;
     const flushEntities = () => {
-      if (!entityTransportWritable()) return;
+      driverOnly = !driverOnly;
       const hull = viewerMount(bot);
+      if ((driverOnly && (seatsChanged || !viewerDrivenBoat(bot))) || !entityTransportWritable()) return;
       // Local vehicle_move advances the simulated hull without emitting entityMoved.
       // Sample that pose for connected viewers, including the final paddle stop.
-      const pose = hull ? JSON.stringify([hull.position, viewerVehicleState(bot, hull), bot.entity?.position]) : '';
+      const pose = hull ? JSON.stringify([hull.position, viewerVehicleState(bot, hull), bot.entity?.position, viewerRiderLook(bot)]) : '';
       if (seatsChanged || hull !== lastHull || pose !== lastPose) {
         if (lastHull && lastHull !== hull && bot.entities[lastHull.id] === lastHull) queueEntity(lastHull);
-        if (hull) queueEntity(hull);
+        if (hull) {
+          // Emit hull, camera and rider from one synchronous sample. A pending
+          // full refresh carries metadata and must not be lost on a fast tick.
+          const id = String(hull.id);
+          const pending = pendingEntities.get(id);
+          pendingEntities.delete(id);
+          sendEntity(hull, pending?.full === true);
+        }
         position();
         lastHull = hull;
         lastPose = pose;
       }
+      if (driverOnly) return;
       for (const id of knownEntities) {
         const entity = bot.entities[id];
-        if (seatsChanged && entity && (riders.has(entity.id) || entity.vehicle || entity.passengers?.length)) queueEntity(entity);
+        if (seatsChanged && entity && entity !== hull && (riders.has(entity.id) || entity.vehicle || entity.passengers?.length)) queueEntity(entity);
         if (!entity || !nearby(entity)) removeEntity(entity ?? { id: Number(id) } as ViewerEntity);
       }
       seatsChanged = false;
@@ -1343,7 +1355,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       pendingEntities.clear();
       for (const { entity, full } of rows) sendEntity(entity, full);
     };
-    const entityTimer = setInterval(flushEntities, 100);
+    const entityTimer = setInterval(flushEntities, 50);
     const publishDigging = () => {
       const block = bot.targetDigBlock;
       const pos = block?.position;
@@ -1471,11 +1483,12 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     };
     const position = (_position?: unknown, teleport = false) => {
       if (!active || !bot.entity) return;
-      socket.emit('position', { pos: bot.entity.position, yaw: bot.entity.yaw, pitch: bot.entity.pitch,
+      socket.emit('position', { pos: bot.entity.position, ...viewerRiderLook(bot),
         addMesh: view === 'third', teleport: teleport === true });
       socket.emit(view === 'third' ? 'entityMoved' : 'playerEntity', ownEntity(bot, options.remoteTextures, ownSkin));
       updateChunkPosition();
     };
+    const moved = () => { if (!viewerDrivenBoat(bot)) position(); };
     const forcedPosition = () => position(undefined, true);
     const time = () => { socket.emit('time', bot.time.timeOfDay); };
     let climate: ReturnType<typeof viewerBiomeClimate> = {};
@@ -1562,7 +1575,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (captureKey && captureLeases.get(captureKey) === captureLease) captureLeases.delete(captureKey);
       releaseSlot();
       viewerSockets.delete(socket);
-      bot.off('move', position); bot.off('forcedMove', forcedPosition);
+      bot.off('move', moved); bot.off('forcedMove', forcedPosition);
       bot.off('time', time);
       protocol.off('game_state_change', weather);
       bot.off('respawn', resetWorld);
@@ -1616,7 +1629,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     }
     socket.emit('biome', { name: 'unknown', dimension: String(bot.game.dimension || 'minecraft:overworld'), id: null });
     socket.emit(view === 'third' ? 'entity' : 'playerEntity', ownEntity(bot, options.remoteTextures, ownSkin));
-    bot.on('move', position); bot.on('forcedMove', forcedPosition);
+    bot.on('move', moved); bot.on('forcedMove', forcedPosition);
     bot.on('time', time);
     protocol.on('game_state_change', weather);
     bot.on('respawn', resetWorld);

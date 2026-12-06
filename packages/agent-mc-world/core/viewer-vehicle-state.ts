@@ -7,32 +7,73 @@ import { observeSentPackets } from './viewer-agent.mjs';
 type Entity = Bot['entity'] & { vehicle?: Entity | null; passengers?: Entity[] };
 type Heading = { hull: Entity; nativeYaw: number; yaw: number; until: number };
 const poses = new WeakMap<Bot, Heading>();
+type RiderLook = { hull: Entity; rider: Entity; nativeYaw: number; nativePitch: number; yaw: number; pitch: number };
+const looks = new WeakMap<Bot, RiderLook>();
 const valid = (e?: Entity | null) => e && e.isValid !== false && Number.isSafeInteger(e.id) && e.id >= 0 ? e : null;
 export const viewerMount = (bot: Bot) => valid((bot as Bot & { vehicle?: Entity | null }).vehicle);
 const nameOf = (e: Entity | null) => e?.name?.replace(/^minecraft:/, '') || null;
 
+const wireYaw = (degrees: number) => {
+  const angle = Math.PI - degrees * Math.PI / 180, turn = 2 * Math.PI;
+  return ((angle % turn) + turn) % turn;
+};
+
+export function viewerDrivenBoat(bot: Bot) {
+  const hull = viewerMount(bot);
+  return hull && isAnyBoatEntityName(nameOf(hull))
+    && (!hull.passengers?.length || hull.passengers[0]?.id === bot.entity?.id) ? hull : null;
+}
+
+// rideDrive sends look directly without mutating Mineflayer's player angles.
+// Keep independent rider look (including looking sideways) distinct from hull yaw.
+export function viewerRiderLook(bot: Bot) {
+  const look = looks.get(bot), rider = bot.entity;
+  if (look && look.rider === rider && look.hull === viewerDrivenBoat(bot)
+      && Object.is(rider.yaw, look.nativeYaw) && Object.is(rider.pitch, look.nativePitch))
+    return { yaw: look.yaw, pitch: look.pitch };
+  if (look) looks.delete(bot);
+  return { yaw: rider?.yaw, pitch: rider?.pitch };
+}
+
 /** Read the packets already sent by the driver. Never write to the server or
  * change Mineflayer's simulation. A server correction supersedes local yaw. */
 export function observeViewerVehicles(bot: Bot) {
-  const reset = () => { poses.delete(bot); };
+  const clearLook = () => { looks.delete(bot); };
+  const reset = () => { poses.delete(bot); clearLook(); };
+  const seats = (p: { entityId: number; passengers?: number[] }) => {
+    const look = looks.get(bot);
+    if (look && (look.hull !== viewerDrivenBoat(bot)
+      || (p.entityId === look.hull.id && p.passengers?.[0] !== look.rider.id))) clearLook();
+  };
   const observe = (p: { yaw?: number; x?: number; z?: number }, outgoing: boolean) => {
-    const hull = viewerMount(bot);
-    if (!hull || !isAnyBoatEntityName(nameOf(hull)) || !Number.isFinite(p?.yaw)) return;
-    if (hull.passengers?.length && hull.passengers[0]?.id !== bot.entity?.id) return;
-    const angle = Math.PI - p.yaw! * Math.PI / 180;
-    const turn = 2 * Math.PI;
+    const hull = viewerDrivenBoat(bot);
+    if (!hull || !Number.isFinite(p?.yaw)) return;
     const moving = outgoing && Math.hypot(p.x! - hull.position.x, p.z! - hull.position.z) > 0.0001;
-    poses.set(bot, { hull, nativeYaw: hull.yaw, yaw: ((angle % turn) + turn) % turn,
+    poses.set(bot, { hull, nativeYaw: hull.yaw, yaw: wireYaw(p.yaw!),
       until: moving ? Date.now() + 350 : 0 });
   };
   const corrected = (p: { yaw: number }) => observe(p, false);
   const stop = observeSentPackets(bot._client, (name: string, data: unknown) => {
     if (name === 'vehicle_move') observe(data as {yaw?: number}, true);
+    if (name !== 'look' && name !== 'position_look') return;
+    const hull = viewerDrivenBoat(bot), rider = bot.entity;
+    const p = data as { yaw: number; pitch: number };
+    if (!hull || !rider || !Number.isFinite(p?.yaw) || !Number.isFinite(p?.pitch)) return;
+    looks.set(bot, { hull, rider, nativeYaw: rider.yaw, nativePitch: rider.pitch,
+      yaw: wireYaw(p.yaw), pitch: -p.pitch * Math.PI / 180 });
   });
   bot._client.on('vehicle_move', corrected);
+  bot._client.on('player_rotation', clearLook);
+  bot._client.on('position', clearLook);
+  bot._client.on('set_passengers', seats);
+  bot.on('dismount', clearLook);
   bot.on('respawn', reset);
   return () => {
     bot.off('respawn', reset);
+    bot.off('dismount', clearLook);
+    bot._client.off('set_passengers', seats);
+    bot._client.off('position', clearLook);
+    bot._client.off('player_rotation', clearLook);
     bot._client.off('vehicle_move', corrected);
     stop();
     reset();
@@ -75,8 +116,11 @@ export function viewerVehicleState(bot: Bot, entity: Entity) {
   const local = pose && pose.hull === entity
     && Object.is(entity.yaw, pose.nativeYaw) && (!passengerIds.length || passengerIds[0] === bot.entity?.id) ? pose : null;
   const rowing = local !== null && viewerMount(bot) === entity && Date.now() < local.until;
+  const riderLook = entity === bot.entity ? viewerRiderLook(bot) : null;
   return {
-    yaw: local?.yaw ?? entity.yaw,
+    ...(riderLook ?? { yaw: local?.yaw ?? entity.yaw, pitch: entity.pitch }),
+    // Send the current head angle on detach too, so delta consumers cannot retain a stale seated turn.
+    ...(riderLook ? { headYaw: riderLook.yaw } : {}),
     boatWaterPatchVisible: !!(boat && !name?.endsWith('raft') && waterPatch(bot, entity)),
     riding: !!mount, vehicleId: mount?.id ?? null, vehicleType: nameOf(mount),
     seatIndex: index >= 0 ? index : null, passengerIds,
