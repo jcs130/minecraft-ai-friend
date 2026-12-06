@@ -16,6 +16,7 @@ import { planSwim, progressingSwim, skillSwim } from './swim-route.ts';
 import { findWaterReflexBankCell, findWaterReflexBreathingCell, loadedDryBankCell } from './water-reflex-route.ts';
 import { assessShoreEmbarkation } from './water-voyage.ts';
 import { boatRecoveryHold } from './boat-recovery.ts';
+import { isAnyBoatEntityName } from './boat-entities.ts';
 import { breathingReadout } from './breathing.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -237,7 +238,7 @@ import { isKnownTarget, unknownUseTargetText } from './entity-facts.ts';
 import { inPlayerRound } from './sparring.ts';
 import { skillAttack } from './melee.ts';
 import {
-  LEAD_ITEM, USE_SETTLE_MS, aimThenUse, isBoat, skillAnvil, skillGrindstone, skillLead, skillRide, skillUse,
+  LEAD_ITEM, USE_SETTLE_MS, aimThenUse, isBoat, skillAnvil, skillGrindstone, skillLead, skillRide, skillUse, vehicleOf,
 } from './skills-interact.ts';
 import { skillOrganize } from './skills-organize.ts';
 import {
@@ -1067,6 +1068,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       throw new Aborted(ctx.abortedBy?.() ?? null);
     }
     case 'flee': {
+      if (isAnyBoatEntityName(vehicleOf(bot)?.name)) {
+        throw new SkillBlocked('仍在船上。水中脱险用 ride.to 朝开阔水面划离；有干岸才下船后步行脱险。');
+      }
       const me = bot.entity.position;
       const nearest = nearestHostileTo(bot, me);
       if (!nearest) throw new SkillNoop('附近 32 格内没有敌对生物,不用逃');

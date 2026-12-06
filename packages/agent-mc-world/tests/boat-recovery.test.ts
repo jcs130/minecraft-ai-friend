@@ -170,6 +170,7 @@ it.each(['shore', 'water', 'unrelated', 'world-changed'])('checks an inventory d
   const attack = vi.fn(() => {
     boat.isValid = false;
     Object.assign(h.bot.entities, { 27: drop });
+    h.bot.emit('entitySpawn', drop);
     if (scene === 'world-changed') h.bot.game.dimension = 'the_nether';
   });
   Object.assign(h.bot.world, { raycast: () => null });

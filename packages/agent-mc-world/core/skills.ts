@@ -205,6 +205,8 @@ export type SkillCall = StepBounds & (
       entityId?: number;
       to?: Anchor;
       off?: true;
+      keepBoat?: true;
+      within?: number;
       recover?: true;
       allowLand?: true;
       tame?: true;
@@ -980,6 +982,8 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     jump = j;
   }
   const off = c.off === true;
+  const keepBoat = c.keepBoat === true;
+  if (c.keepBoat !== undefined && (!keepBoat || !off)) return { error: `${at} ride.keepBoat:true 仅配合 off:true，明确保留自己的船` };
   const rawTarget = str(c.target);
   const entityId = c.entityId;
   const target = rawTarget ?? (recover && !off && c.target === undefined && Number.isSafeInteger(entityId) && Number(entityId) >= 0 ? 'boat' : null);
@@ -987,6 +991,9 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     return {error:`${at} ride 的 entityId 须是非负实体ID，并与 target 一起给；不能用于下车`};
   }
   const to = c.to === undefined || c.to === null ? null : anchorOf(c.to, marks);
+  const within = c.within;
+  if (within !== undefined && (!to || typeof within !== 'number' || !Number.isFinite(within) || within < .6 || within > 2.5))
+    return { error: `${at} ride.within 仅配合 to，水平到达半径为 0.6–2.5 格（默认 2.5）` };
   if (recover && (off || to || allowLand || tame || equip !== undefined || jump !== undefined || target !== 'boat' || !Number.isSafeInteger(entityId)))
     return { error: `${at} 收船用 ride target:boat,entityId:当前空船编号,recover:true；不能同时上船、驾驶或下船，箱船需先处理内容物` };
   if (c.to !== undefined && c.to !== null && !to) {
@@ -1023,6 +1030,8 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
       ...(entityId===undefined ? {} : {entityId:Number(entityId)}),
       ...(to ? { to } : {}),
       ...(off ? { off: true as const } : {}),
+      ...(within !== undefined ? { within } : {}),
+      ...(keepBoat ? { keepBoat: true as const } : {}),
       ...(recover ? { recover: true as const } : {}),
       ...(allowLand ? { allowLand: true as const } : {}),
       ...(tame ? { tame: true as const } : {}),
@@ -1875,7 +1884,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
 {"skill":"ride","target":"boat"}                 只骑上不走;之后驾驭再来一步 {"skill":"ride","to":[x,y,z]}
                                                  长距离水路先在干燥岸上确认已有船（小水沟≤10格直接涉水/游过，不用船）；已有船或岸边空船直接用、不要重造，没有就在岸上核对 craft 材料与工作台先造 1 条再用 use 放船（严禁在水里造船）。1.21.1 的 oak_boat 是物品，boat 是实体；target 以当前版本与现场观察为准。
                                                  先选已观察的水路与上岸点，分段驾到岸边再下船；骑着时 goto 不会驾船。船默认只在水面与冰面行驶，遇陆地停在岸边；仅当船已在平地、确需短移时显式写 allowLand:true，仍不能爬 1 格坡。岸边核对安全落点后下船，不用时 recover:true 收船。放船、乘上、驶过水面和安全上岸分别核验。
-{"skill":"ride","off":true}                      从坐骑上下来。骑着的时候寻路器不管坐骑,goto 走不了
+{"skill":"ride","off":true}                      从坐骑上下来。本人放置且已靠干岸的空船会顺手回收；要留船就加 keepBoat:true。骑着的时候 goto 走不了。
 {"skill":"ride","target":"boat","entityId":123,"recover":true} 回收点名可见的普通空船（recover 时 target 可省）。先下船站稳；会自动优先装备包里最好的斧头拆船，近岸够不到时最多尝试一次步行接近，重查可见、空置和触及距离再击碎。船消失不等于捡到；按物品净增加核验，未入包用pickup。箱船不在此快捷操作内。
                                                  mc_script routine:{op:"read",id:"boat_trip"} / "tame_and_saddle_mount" 可读取标准多步例程。`,
     parse: parseRide,
@@ -1887,6 +1896,9 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'equip', kind: 'string', doc: '打开当前坐骑背包并装入包里的装备物品（如 saddle、diamond_horse_armor、white_carpet）' },
       { key: 'jump', kind: 'int', lo: 1, hi: 100, def: 80, doc: '已骑在马/驴/骡/骆驼上时触发坐骑跳跃的蓄力值（1–100）' },
       { key: 'off', kind: 'flag', doc: '下坐骑;与 target/to 互斥' },
+      { key: 'within', kind: 'opaque', schema: { type: 'number', minimum: .6, maximum: 2.5 },
+        doc: '仅配合 to，离目标格中心的水平到达半径，默认 2.5 格，精准靠岸可用 0.7 格；不会放宽碰撞检查' },
+      { key: 'keepBoat', kind: 'flag', doc: '仅配合 off:true，明确保留船供以后使用' },
       { key: 'recover', kind: 'flag', doc: '下船后回收点名空普通船；须 target:boat 和 entityId，与 off/to 互斥' },
       { key: 'allowLand', kind: 'flag', doc: '仅船+to可用；只慢速短移已经在平地上的船，不能从水面开上岸或爬 1 格高台' },
     ],
