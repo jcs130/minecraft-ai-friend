@@ -30,6 +30,8 @@ export const IDLE_ACTIONS = [
   { id: 'shake_head', label: '轻轻摇头', category: 'pose' },
   { id: 'wave', label: '空手挥一下', category: 'pose' },
   { id: 'wave_twice', label: '空手挥两下', category: 'pose' },
+  { id: 'jump_cheer', label: '开心原地轻跳两下', category: 'pose' },
+  { id: 'spin', label: '开心原地转一小圈', category: 'pose' },
   { id: 'inventory_preview', label: '短暂查看背包', category: 'interface' },
   { id: 'wander', label: '在已核验的平地闲逛两三步', category: 'move' },
   { id: 'stroll', label: '沿附近可达路线散步', category: 'move' },
@@ -62,6 +64,20 @@ const MIN_TURN_MS = 150;
 const point = (p: Point): Point => ({ x: p.x, y: p.y, z: p.z });
 const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const yawDelta = (from: number, to: number): number => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/** Opt-in gestures require known dry footing. Only jumps also need overhead clearance. */
+export function canPoseOnGround(bot: Bot, jumping = false): boolean {
+  if (!bot.entity.onGround || (bot as Bot & { vehicle?: unknown }).vehicle) return false;
+  const foot = bot.entity.position;
+  const feet = bot.blockAt?.(foot);
+  const below = bot.blockAt?.(foot.offset(0, -0.01, 0));
+  if (!feet || !below) return false;
+  const waterlogged = feet.getProperties?.().waterlogged;
+  if (UNSAFE.has(feet.name) || UNSAFE.has(below.name) || waterlogged === true || waterlogged === 'true') return false;
+  if (!jumping) return true;
+  const above = bot.blockAt?.(foot.offset(0, 2, 0));
+  return Boolean(below.shapes?.length && above && !above.shapes?.length && !UNSAFE.has(above.name));
+}
 
 function eye(bot: Bot): Vec3 {
   const height = (bot.entity as Bot['entity'] & { eyeHeight?: number }).eyeHeight ?? 1.62;
@@ -171,6 +187,8 @@ export function sampleIdleActions(bot: Bot, options: {
   if (!bot.heldItem) allowed.delete('look_hand');
   else { allowed.delete('wave'); allowed.delete('wave_twice'); }
   if (bot.getControlState('sneak')) { allowed.delete('crouch'); allowed.delete('crouch_twice'); }
+  if (!canPoseOnGround(bot, true) || bot.getControlState('jump')) allowed.delete('jump_cheer');
+  if (!canPoseOnGround(bot)) allowed.delete('spin');
   if (!bot.currentWindow) allowed.add('inventory_preview');
 
   const entities = Object.values(bot.entities ?? {}).filter(e => visibleEntity(bot, e)
@@ -364,6 +382,18 @@ export async function executeIdleAction(bot: Bot, id: string, sceneState: Record
       for (let i = 0; i < (id === 'nod_twice' ? 2 : 1); i++) {
         await turn(original.yaw, original.pitch - 0.2); await pause(120);
         await turn(original.yaw, original.pitch); await pause(180);
+      }
+    } else if (id === 'jump_cheer') {
+      for (let i = 0; i < 2; i++) {
+        if (!canPoseOnGround(bot, true) || bot.getControlState('jump')) break;
+        enable('jump'); await pause(160); release('jump');
+        if (i === 0) await pause(480);
+      }
+    } else if (id === 'spin') {
+      for (let i = 1; i <= 4; i++) {
+        if (!canPoseOnGround(bot)) break;
+        await turn(original.yaw + (i * Math.PI) / 2, original.pitch);
+        await pause(60);
       }
     } else if (id === 'shake_head' || id === 'scan') {
       const angle = id === 'scan' ? 0.65 : 0.23;

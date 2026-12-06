@@ -196,7 +196,20 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
     case 'menu_click': return typeof c.slot === 'number' && c.slot >= 0 ? `点菜单第 ${c.slot} 格` : `点菜单「${c.name ?? ''}」`;
     case 'menu_close': return '关闭服务端菜单';
     case 'swap_hands': return '按交换主副手键（F）';
-    case 'gesture': return `向 ${c.name}${c.motion === 'wave' ? '挥手' : c.motion === 'bow' ? '鞠躬' : '点头'}`;
+    case 'gesture': {
+      const motionLabel: Record<string, string> = {
+        wave: '挥手',
+        bow: '鞠躬',
+        nod: '点头',
+        beckon: '招手',
+        shake_head: '摇头',
+        jump_cheer: '开心连跳',
+        crouch_greeting: '连蹲致意',
+        spin: '转圈',
+      };
+      const action = motionLabel[c.motion] ?? c.motion;
+      return c.name ? `向 ${c.name} ${action}` : `原地${action}`;
+    }
   }
 }
 
