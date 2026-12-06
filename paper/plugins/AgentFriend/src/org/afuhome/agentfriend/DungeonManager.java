@@ -1277,14 +1277,17 @@ final class DungeonManager implements Listener {
         for (UUID id : participants) {
             Player player = ResidentCli.find(id);
             if (player == null || !player.isOnline()) continue;
-            player.sendTitle(ChatColor.GOLD + difficulty.label + "试炼",
+            player.sendTitle(ChatColor.GOLD + (onboardingPractice ? "首战练习" : difficulty.label + "试炼"),
                     ChatColor.YELLOW + "由 " + starter.getName() + " 发起 · " + participants.size() + " 人同队",
                     10, 65, 15);
             sendStart(player, starter);
         }
-        announce(ChatColor.GOLD + "" + maxFloor() + " 层" + difficulty.label + "试炼开始！集合平台内 " + participants.size()
-                + " 人已组队进入。每层清怪立刻恢复生命、魔力并清除负面状态，10 秒后自动下楼；奖励留在个人箱子。");
-        if (onboardingPractice) announce("§e首战练习：约 6 秒后出现 3 只未持武器的练习僵尸。拿好武器和盾牌逐只应对，清层后返回入口整备。");
+        if (onboardingPractice) {
+            announce("§e首战练习：约 6 秒后出现 3 只未持武器的练习僵尸。拿好武器和盾牌逐只应对，清层后返回入口整备。");
+        } else {
+            announce(ChatColor.GOLD + "" + maxFloor() + " 层" + difficulty.label + "试炼开始！集合平台内 " + participants.size()
+                    + " 人已组队进入。每层清怪立刻恢复生命、魔力并清除负面状态，10 秒后自动下楼；奖励留在个人箱子。");
+        }
     }
 
     private void startAtRest(Player starter, String confirmation) {
@@ -1593,9 +1596,12 @@ final class DungeonManager implements Listener {
             .filter(p -> p != null && inFloor(p.getLocation(), floor)).toList(), "trial_tower", floor);
         if(plugin.lifeChallenges()!=null)plugin.lifeChallenges().roomCleared(rescueKey()+":"+floor,
                 participants.stream().map(ResidentCli::find).filter(p->p!=null&&p.isOnline()&&!p.isDead()&&inFloor(p.getLocation(),floor)).map(Player::getUniqueId).collect(java.util.stream.Collectors.toSet()));
+        if (isOnboardingPractice()) {
+            finishPractice();
+            return;
+        }
         announce(ChatColor.GREEN + "第 " + floor + "/" + maxFloor() + " 层已通关！奖励已放进个人箱子（" + credited + " 人）。");
-        if (isOnboardingPractice()) finishPractice();
-        else if (floor == maxFloor()) finish(true, "cleared", maxFloor() + " 层完成！奖励已存入个人箱子，正在自动返回入口平台。");
+        if (floor == maxFloor()) finish(true, "cleared", maxFloor() + " 层完成！奖励已存入个人箱子，正在自动返回入口平台。");
         else announce(ChatColor.YELLOW + "10 秒后全队自动进入下一层；奖励留在个人箱子，不必现在领取。");
     }
 
@@ -3563,7 +3569,8 @@ final class DungeonManager implements Listener {
     }
 
     String playerTrialProgress(Player player) {
-        if (isParticipant(player) && committedCurrentRun()) return "本次试炼 · 第 " + floor + " / " + maxFloor() + " 层";
+        if (isParticipant(player) && committedCurrentRun())
+            return isOnboardingPractice() ? "首战练习 · 第一层" : "本次试炼 · 第 " + floor + " / " + maxFloor() + " 层";
         var outcome = ownOutcome(player);
         if (outcome == null || !outcome.has("floor") || !outcome.has("outcome")) {
             int milestone = clearedMilestone(player);
