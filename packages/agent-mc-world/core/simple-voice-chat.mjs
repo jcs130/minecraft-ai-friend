@@ -70,6 +70,12 @@ function requestSecretBody(version = SVC_COMPATIBILITY_VERSION) {
 
 /** RFC 2544 benchmark range used by fake-IP / intercepting resolvers; never a real voice server. */
 const fakeAddress = (ip) => /^198\.(18|19)\./.test(ip);
+const normalizeUdpPeer = (host) => {
+  if (typeof host !== 'string') return null;
+  const trimmed = host.trim();
+  const unwrapped = trimmed.toLowerCase().startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+  return isIP(unwrapped) === 4 && !fakeAddress(unwrapped) ? unwrapped : null;
+};
 async function defaultResolveUdpHost(host) {
   if (isIP(host)) return host;
   const { address } = await dnsLookup(host, { family: 4 });
@@ -78,9 +84,10 @@ async function defaultResolveUdpHost(host) {
 
 export function attachSimpleVoiceChat(bot, {
   onAudio, onState, onPublicAudio, publicAudioActive, isAuthenticated, opus, bindHost = '0.0.0.0', resolveUdpHost = defaultResolveUdpHost,
-  serverHost, udpPort,
+  serverHost, udpPort, pinnedAddresses,
   compatibilityVersion = SVC_COMPATIBILITY_VERSION, timeoutMs = 15000,
 } = {}) {
+  const pinnedSet = new Set((pinnedAddresses ?? []).map(normalizeUdpPeer).filter(Boolean));
   const ready = () => bot?._client?.state === 'play' && (!isAuthenticated || isAuthenticated());
   if (!ready()) throw Error('SVC_AUTHENTICATED_PLAY_REQUIRED');
   if (!opus || typeof opus.encode !== 'function') throw Error('SVC_OPUS_CODEC_REQUIRED');
@@ -218,9 +225,10 @@ export function attachSimpleVoiceChat(bot, {
       return;
     }
     stopSecretTimer();
-    const socketPeer = bot._client?.socket?.remoteAddress;
-    udpTargetSource = parsed.udpHost ? 'advertised' : serverHost ? 'configured-server' : socketPeer ? 'socket-peer' : 'bind-host';
-    if (!parsed.udpHost) parsed.udpHost = serverHost || socketPeer || bindHost;
+    const socketPeer = normalizeUdpPeer(bot._client?.socket?.remoteAddress);
+    const socketPeerSource = socketPeer && pinnedSet.has(socketPeer) ? 'pinned-socket-peer' : 'socket-peer';
+    udpTargetSource = parsed.udpHost ? 'advertised' : socketPeer ? socketPeerSource : serverHost ? 'configured-server' : 'bind-host';
+    if (!parsed.udpHost) parsed.udpHost = socketPeer || serverHost || bindHost;
     if (udpPort !== undefined) parsed.udpPort = udpPort;
     const same = key?.equals(packet.data.subarray(0,16)) && uuid?.equals(packet.data.subarray(20,36))
       && parsed.udpHost === secretMeta?.udpHost && parsed.udpPort === secretMeta?.udpPort;

@@ -40,7 +40,7 @@ export interface SimpleVoiceChatState {
   /** Last observed native handshake stage, independent of speech synthesis. */
   handshakePhase?: string;
   /** Where the UDP target came from. Does not expose the resolved address. */
-  udpTargetSource?: 'advertised' | 'configured-server' | 'socket-peer' | 'bind-host' | null;
+  udpTargetSource?: 'advertised' | 'pinned-socket-peer' | 'socket-peer' | 'configured-server' | 'bind-host' | null;
   codec: number | null;
   keepAlive: number | null;
   receivedAudioFrames: number;
@@ -75,6 +75,7 @@ export interface SimpleVoiceChatOptions {
   bindHost?: string;
   serverHost?: string;
   udpPort?: number;
+  pinnedAddresses?: readonly string[];
   /** Resolve the SecretPacket voice host (may be a DNS name) to an IPv4 address. Fake 198.18/15 answers are rejected. */
   resolveUdpHost?: (host: string) => Promise<string>;
   compatibilityVersion?: number;

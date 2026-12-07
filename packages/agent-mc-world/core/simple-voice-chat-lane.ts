@@ -189,6 +189,7 @@ export class SimpleVoiceChatLane {
   constructor(private readonly options: {
     config: () => SimpleVoiceChatConfig;
     serverHost?: () => string;
+    pinnedAddresses?: () => readonly string[] | undefined;
     performanceReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     publicSpeechReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     speechFloorReceipt?:(receipt:Readonly<SvcSpeechFloorEvent>)=>void;
@@ -249,6 +250,7 @@ export class SimpleVoiceChatLane {
         opus: this.codec, isAuthenticated: () => this.context!.stillCurrent(),
         compatibilityVersion: cfg.compatibilityVersion || 20, bindHost: cfg.bindHost || '0.0.0.0',
         serverHost:this.options.serverHost?.(), udpPort:cfg.udpPort === 0 ? undefined : cfg.udpPort,
+        pinnedAddresses: this.options.pinnedAddresses?.(),
         onAudio: this.hearing ? row=>this.hearing?.receive(row) : undefined,
         onState: row => {
           const phase = String(row.state);

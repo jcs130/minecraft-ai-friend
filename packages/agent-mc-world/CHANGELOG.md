@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.251
+
+- Route Simple Voice Chat UDP traffic through the active game TCP socket peer (normalized IPv4, tagged `pinned-socket-peer` when matching `connectAddresses`) when `voicechat:secret` omits a voice hostname, instead of re-resolving an unreachable configured domain.
+- Apply initial visible watch filtering to explicit `tunnel(..., until)` calls as well so restarting beside an exposed wall ore does not trigger a 1-step stall loop.
+
 ## 0.5.7-rc.160-preview.250
 
 - Ship the shared Viewer audio playback and drain acknowledgements with the exact Java overlays and console assets.

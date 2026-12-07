@@ -1682,6 +1682,7 @@ export class MinecraftWorld implements World {
       },
       asrDiagnostic: diag => this.diag.write({ lane: 'link', event: diag.event, level: diag.level, msg: diag.msg, data: diag.data }),
       serverHost: () => this.cfg.host,
+      pinnedAddresses: () => this.cfg.connectAddresses,
       config: () => ({enabled:false,officialJar:'',javaPath:'',compatibilityVersion:20,...this.cfg.simpleVoiceChat}),
       blob: handle => this.host?.blob(handle) ?? null,
     });

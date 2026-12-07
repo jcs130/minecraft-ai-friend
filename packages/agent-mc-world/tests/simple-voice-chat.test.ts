@@ -716,3 +716,123 @@ it('cancels an outstanding fetch on connection loss and never sends on reconnect
   await finished.promise;
   expect(service.status(id)).toMatchObject({state:'cancelled',frames:0,reason:'connection-closed'});
 });
+
+describe('SVC UDP peer routing over connected game socket', () => {
+  it('prefers pinned connected game TCP socket peer over configured serverHost when voicechat:secret omits host', async () => {
+    const { bot, client, writes } = fakeBot();
+    (client as { socket?: { remoteAddress?: string } }).socket = { remoteAddress: '223.112.227.130' };
+    const asked: string[] = [];
+    const states: Array<Record<string, unknown>> = [];
+    const voice = attachSimpleVoiceChat(bot, {
+      opus: { encode: () => Buffer.from([1]) },
+      serverHost: 'play.simpfun.cn',
+      pinnedAddresses: ['223.112.227.130'],
+      bindHost: '127.0.0.1',
+      timeoutMs: 2000,
+      resolveUdpHost: async (host) => { asked.push(host); throw Error('SVC_UDP_HOST_UNRESOLVED'); },
+      onState: (event) => states.push(event),
+    });
+    clean.push(() => voice.close());
+    await expect.poll(() => writes.some((row) => row.channel === 'voicechat:request_secret')).toBe(true);
+    client.emit('custom_payload', {
+      channel: 'voicechat:secret',
+      data: secretPacket({ port: 35527, key: randomBytes(16), uuid: randomBytes(16), host: '' }),
+    });
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    expect(asked[0]).toBe('223.112.227.130');
+    expect(voice.state().udpTargetSource).toBe('pinned-socket-peer');
+    expect(states).toContainEqual(expect.objectContaining({ udpTargetSource: 'pinned-socket-peer' }));
+  });
+
+  it('normalizes IPv4-mapped IPv6 socket peer as socket-peer when unpinned and preserves advertised voiceHost priority', async () => {
+    const first = fakeBot();
+    (first.client as { socket?: { remoteAddress?: string } }).socket = { remoteAddress: '::ffff:127.0.0.1' };
+    const askedFirst: string[] = [];
+    const v1 = attachSimpleVoiceChat(first.bot, {
+      opus: { encode: () => Buffer.from([1]) },
+      serverHost: 'play.simpfun.cn',
+      bindHost: '127.0.0.1',
+      timeoutMs: 2000,
+      resolveUdpHost: async (host) => { askedFirst.push(host); throw Error('SVC_UDP_HOST_UNRESOLVED'); },
+    });
+    clean.push(() => v1.close());
+    await expect.poll(() => first.writes.some((row) => row.channel === 'voicechat:request_secret')).toBe(true);
+    first.client.emit('custom_payload', {
+      channel: 'voicechat:secret',
+      data: secretPacket({ port: 35527, key: randomBytes(16), uuid: randomBytes(16), host: '' }),
+    });
+    await expect.poll(() => askedFirst.length).toBeGreaterThan(0);
+    expect(askedFirst[0]).toBe('127.0.0.1');
+    expect(v1.state().udpTargetSource).toBe('socket-peer');
+
+    const second = fakeBot();
+    (second.client as { socket?: { remoteAddress?: string } }).socket = { remoteAddress: '223.112.227.130' };
+    const askedSecond: string[] = [];
+    const v2 = attachSimpleVoiceChat(second.bot, {
+      opus: { encode: () => Buffer.from([1]) },
+      serverHost: 'play.simpfun.cn',
+      pinnedAddresses: ['223.112.227.130'],
+      bindHost: '127.0.0.1',
+      timeoutMs: 2000,
+      resolveUdpHost: async (host) => { askedSecond.push(host); throw Error('SVC_UDP_HOST_UNRESOLVED'); },
+    });
+    clean.push(() => v2.close());
+    await expect.poll(() => second.writes.some((row) => row.channel === 'voicechat:request_secret')).toBe(true);
+    second.client.emit('custom_payload', {
+      channel: 'voicechat:secret',
+      data: secretPacket({ port: 35527, key: randomBytes(16), uuid: randomBytes(16), host: 'voice.example.net' }),
+    });
+    await expect.poll(() => askedSecond.length).toBeGreaterThan(0);
+    expect(askedSecond[0]).toBe('voice.example.net');
+    expect(v2.state().udpTargetSource).toBe('advertised');
+  });
+
+  it('rejects RFC 2544 fake-IP socket peers and falls back to configured serverHost', async () => {
+    const { bot, client, writes } = fakeBot();
+    (client as { socket?: { remoteAddress?: string } }).socket = { remoteAddress: '198.18.0.1' };
+    const asked: string[] = [];
+    const voice = attachSimpleVoiceChat(bot, {
+      opus: { encode: () => Buffer.from([1]) },
+      serverHost: 'play.simpfun.cn',
+      pinnedAddresses: ['198.18.0.1'],
+      bindHost: '127.0.0.1',
+      timeoutMs: 2000,
+      resolveUdpHost: async (host) => { asked.push(host); throw Error('SVC_UDP_HOST_UNRESOLVED'); },
+    });
+    clean.push(() => voice.close());
+    await expect.poll(() => writes.some((row) => row.channel === 'voicechat:request_secret')).toBe(true);
+    client.emit('custom_payload', {
+      channel: 'voicechat:secret',
+      data: secretPacket({ port: 35527, key: randomBytes(16), uuid: randomBytes(16), host: '' }),
+    });
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    expect(asked[0]).toBe('play.simpfun.cn');
+    expect(voice.state().udpTargetSource).toBe('configured-server');
+  });
+
+  it('forwards pinnedAddresses through SimpleVoiceChatLane to tag connected peer as pinned-socket-peer', async () => {
+    const { bot, client, writes } = fakeBot();
+    (client as { socket?: { remoteAddress?: string } }).socket = { remoteAddress: '::ffff:223.112.227.130' };
+    const asked: string[] = [];
+    const diagnostics: Array<Record<string, unknown>> = [];
+    const lane = new SimpleVoiceChatLane({
+      config: () => ({ enabled: true, officialJar: '', javaPath: '', compatibilityVersion: 20, viewerAudio: false }),
+      blob: () => null,
+      opus: () => ({ encode: () => Buffer.from([1]) }),
+      serverHost: () => 'play.simpfun.cn',
+      pinnedAddresses: () => ['223.112.227.130'],
+      resolveUdpHost: async (host) => { asked.push(host); throw Error('SVC_UDP_HOST_UNRESOLVED'); },
+      connectionDiagnostic: (event) => diagnostics.push(event),
+    });
+    clean.push(() => lane.disconnect());
+    lane.sync({ bot, stillCurrent: () => true });
+    await expect.poll(() => writes.some((row) => row.channel === 'voicechat:request_secret'), { timeout: 4_000 }).toBe(true);
+    client.emit('custom_payload', {
+      channel: 'voicechat:secret',
+      data: secretPacket({ port: 35527, key: randomBytes(16), uuid: randomBytes(16), host: '' }),
+    });
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    expect(asked[0]).toBe('223.112.227.130');
+    expect(diagnostics).toContainEqual(expect.objectContaining({ udpTargetSource: 'pinned-socket-peer' }));
+  });
+});

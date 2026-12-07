@@ -669,8 +669,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       : null;
   const stopIdSet = new Set(stop2?.ids ?? []);
   const stopNote = explicitUntil && stop2 ? untilUnknownNote(stop2.unknown) : '';
-  const initialVisibleOreKeys = autoOreWatch && oreWatch.ids.length > 0
-    ? new Set(visibleUntilHits(bot, oreWatch.ids, UNTIL_DIG_RADIUS).map(cellKeyOf))
+  const initialVisibleWatchKeys = stop2 && stop2.ids.length > 0
+    ? new Set(visibleUntilHits(bot, stop2.ids, UNTIL_DIG_RADIUS).map(cellKeyOf))
     : new Set<string>();
   const underground = vertical && !spiral && rise > 0 ? null : new UndergroundDiscoveryTracker(bot);
   const newCuts = new Set<string>();
@@ -755,7 +755,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       bot,
       stop2.ids,
       UNTIL_DIG_RADIUS,
-      autoOreWatch ? initialVisibleOreKeys : undefined,
+      initialVisibleWatchKeys,
     );
     if (visible.length === 0 && stepDugWatchHits.length === 0) return null;
     if (bot.entities && Object.keys(bot.entities).length > 0) {

@@ -273,3 +273,18 @@ it('lands executor-driven descending spiral ore early-stop as done instead of fa
     r.close();
   }
 });
+
+it('ignores ore cells already visible at tunnel start even when until:["#ores"] is passed explicitly', async () => {
+  const r = tunnelOreRig([{ name: 'stone_pickaxe', count: 1 }]);
+  try {
+    // 起步时在 (-1, 64, 0) 眼皮底下就露着难以立即开采的青金石矿石；显式传入 until:['#ores'] 续挖时不应第 1 步原地死循环，直到第 3 步旁 (-1, 61, 1) 露出新铁矿才停
+    r.set(-1, 64, 0, 'lapis_ore');
+    r.set(-1, 61, 1, 'iron_ore');
+    const receipt = await skillTunnel(r.bot, { skill: 'tunnel', at: [0, 58, 0], spiral: true, until: ['#ores'] }, r.ctx);
+    expect(receipt).toContain('螺旋楼梯挖了 3/6 格');
+    expect(receipt).toContain('在 (-1, 61, 1) 碰到了铁矿石');
+    expect(receipt).not.toContain('(-1, 64, 0) 碰到了');
+  } finally {
+    r.close();
+  }
+});
