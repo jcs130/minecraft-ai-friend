@@ -5,7 +5,7 @@ import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { MINECRAFT_TOOL_DECLS, MinecraftWorld } from '../core/world.ts';
 import type { MinecraftViewCapture } from '../core/visual-capture.ts';
-import type { WorldHost } from '../src/contracts/host.ts';
+import type { MinecraftSceneReview, WorldHost } from '../src/contracts/host.ts';
 import { createMinecraftSceneModel } from '../src/client/scene-model.ts';
 import { compileBlueprintOps } from '../src/extension.ts';
 import { methodHarness } from './method-harness.ts';
@@ -218,6 +218,62 @@ describe('P2/P3 architectural aesthetics audit & build critique view', () => {
         expect(end).toMatchObject({ data: { status: 'failed', text: expect.stringContaining('1 MiB') } });
       });
       expect(review).not.toHaveBeenCalled();
+    } finally { h.close(); }
+  });
+
+  it('pairs a structure survey image with confirmed blocks in front of the player', async () => {
+    const review = vi.fn(async (_scene: MinecraftSceneReview) => '石砖排列整齐，来源未核实。');
+    const h = reviewFixture(review);
+    try {
+      h.set(0, 65, -2, 'stone_bricks');
+      h.set(0, 65, -3, 'oak_planks');
+      capture.mockResolvedValueOnce({ ...frame, mode: 'first' });
+      const submitted = await h.call({ purpose: 'structure_survey', focus: '面前的石砖和入口' });
+      const jobId = submitted.data?.jobId;
+      expect(jobId, submitted.text).toEqual(expect.any(String));
+      await vi.waitFor(async () => {
+        expect(await h.analyze({ op: 'status', job_id: jobId })).toMatchObject({ data: { status: 'completed',
+          text: expect.stringContaining('归属与拆除权限未知') } });
+      });
+      const scene = review.mock.calls.at(0)?.[0];
+      expect(scene).toMatchObject({ kind: 'view', purpose: 'structure_survey', structureEvidence:
+        expect.arrayContaining([{ at: [0, 65, -2], block: 'stone_bricks' }]) });
+      expect(scene && 'structureEvidence' in scene && scene.structureEvidence?.map(entry => entry.block)).not.toContain('oak_planks');
+    } finally { h.close(); }
+  });
+
+  it('withholds voxel evidence if the camera turns before the structure image returns', async () => {
+    const h = reviewFixture();
+    try {
+      h.set(0, 65, -2, 'stone_bricks');
+      capture.mockImplementationOnce(async () => {
+        h.bot.entity.yaw += Math.PI / 2;
+        return { ...frame, mode: 'first' };
+      });
+      const result = await h.call({ purpose: 'structure_survey' });
+      expect(result.text).toContain('无可配对的视线读数');
+      expect(result.text).toContain('归属与拆除权限未知');
+      expect(result.text).not.toContain('stone_bricks');
+    } finally { h.close(); }
+  });
+
+  it('includes front-facing mineshaft signs even where forward rays miss thin rails', async () => {
+    const h = reviewFixture();
+    try {
+      h.bot.physicsEnabled = false;
+      h.bot.entity.position.y = 60;
+      h.set(0, 60, 0, 'air');
+      h.set(0, 61, 0, 'air');
+      for (const z of [-1, -2, -3]) {
+        h.set(0, 60, z, z === -3 ? 'air' : 'rail');
+        h.set(0, 61, z, 'air');
+      }
+      h.set(0, 62, -2, 'oak_planks');
+      capture.mockResolvedValueOnce({ ...frame, mode: 'first' });
+      const result = await h.call({ purpose: 'structure_survey' });
+      expect(result.text).toContain('rail [0,60,-1]');
+      expect(result.text).toContain('oak_planks [0,62,-2]');
+      expect(result.text).toContain('归属与拆除权限未知');
     } finally { h.close(); }
   });
 

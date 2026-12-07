@@ -25,6 +25,7 @@ import { Movements } from 'mineflayer-pathfinder';
 import AStar from 'mineflayer-pathfinder/lib/astar.js';
 import type { Logger } from './support/host-contract.ts';
 import { movementTouchesHazard } from './hazard-geometry.ts';
+import { isNavigationFixture, protectsStructureSupport } from './navigation-stewardship.ts';
 
 // prismarine-nbt / vec3 是 mineflayer-pathfinder 的依赖而非本包的,要顺它的依赖链拿
 const req = createRequire(import.meta.url);
@@ -480,11 +481,16 @@ export function installPathfinderPerf(log?: Logger): void {
   // safeToBreak 是纯世界判断(液体邻查 5 次读块),同一堵墙被相邻节点反复评估,按位置记忆化
   const origSafeToBreak = mProto.safeToBreak;
   const ladderNeighbors = [[-1, 0, 'west'], [1, 0, 'east'], [0, -1, 'north'], [0, 1, 'south']] as const;
-  const safeBreakPreservingLadders = function (
+  const safeBreakPreservingFixtures = function (
     this: PatchedMovements, block: BlockLike & { position: { x: number; y: number; z: number } },
   ): boolean {
     if (this.climbables.has(block.type) || !origSafeToBreak.call(this, block)) return false;
     if (!block.position) return true;
+    if (protectsStructureSupport(this as unknown as Movements)) {
+      const above = mProto.getBlock.call(this, block.position, 0, 1, 0) as { name?: string };
+      // This is a route cost check only. The solver does not report neighboring block identities.
+      if (above.name && isNavigationFixture(above.name)) return false;
+    }
     for (const [dx, dz, facing] of ladderNeighbors) {
       const neighbor = mProto.getBlock.call(this, block.position, dx, 0, dz) as { name?: string };
       if (neighbor.name !== 'ladder') continue;
@@ -508,11 +514,11 @@ export function installPathfinderPerf(log?: Logger): void {
     const backoff = this.__digBackoffFn;
     if (backoff && block.position
       && backoff(block.position.x, block.position.y, block.position.z)) return false;
-    if (!cache || !block.position) return safeBreakPreservingLadders.call(this, block);
+    if (!cache || !block.position) return safeBreakPreservingFixtures.call(this, block);
     const key = packPos(block.position.x, block.position.y, block.position.z);
     let ok = cache.breakable.get(key);
     if (ok === undefined) {
-      ok = safeBreakPreservingLadders.call(this, block);
+      ok = safeBreakPreservingFixtures.call(this, block);
       cache.breakable.set(key, ok);
     }
     return ok;

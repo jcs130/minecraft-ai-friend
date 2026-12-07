@@ -115,6 +115,22 @@ slices only there. Retain the short measured change and receipt handle; request
 another image when new visual evidence matters. Highlighting by itself does not
 reduce image tokens, provide collision facts or prove faster/better decisions.
 
+## Underground openings and structures
+
+An excavation or tunnel can report a newly visible underground opening. Visible
+rails together with wooden supports can indicate a possible mineshaft. Save the
+world key and entrance position if you want to return after the current objective.
+Check the ledge, two-block clearance and floor with `mc_observe` sites before
+entering. If there may be a drop, observe from the stable side first.
+
+For an unclear structure, use `mc_review_view` with `purpose:"structure_survey"`
+and a short `focus` in `first` or `third` view. It attaches a small, current set of
+line-of-sight block readings when the body stays near the capture pose. With a
+scene model configured, the optional review distinguishes visible evidence,
+plausible style, and unknowns. A matching screenshot, block material, or
+vanilla style cannot establish origin, ownership, or permission to dismantle.
+Keep uncertain structures and their supports intact while exploring around them.
+
 ## Keep feedback small and useful
 
 Feed back task identity, terminal state, measured change, supported cause and the

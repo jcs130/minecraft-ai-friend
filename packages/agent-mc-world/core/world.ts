@@ -202,6 +202,7 @@ import {
   parseSpatialObservation, spatialArgumentDiagnostic, spatialLegalExampleForMode, SPATIAL_TOOL_TEXT_CAP,
   summarizeSpatialObservation,
 } from './spatial-observation.ts';
+import { visibleUndergroundDiscoveries } from './underground-discovery.ts';
 
 import { readToolHelp } from '../src/client/tool-help.ts';
 import {
@@ -4778,10 +4779,7 @@ export class MinecraftWorld implements World {
         const review = parseSceneReview(args);
         if (!review) return { text: SCENE_REVIEW_ARGUMENT_ERROR, failed: true };
         if (this.host?.reviewMinecraftScene) return this.analyze({ ...review, op: 'view' }, ctx);
-        const outcome = await this.visualObservation({
-          mode: review.mode ?? 'first', raw: true, background: false,
-          force_image: review.force_image, focus: review.focus,
-        }, ctx, true);
+        const { outcome } = await this.captureSceneReview(review, ctx);
         if (review.purpose === 'build_critique' && outcome.blobs?.length) {
           outcome.text += '\n建筑外观原图。可核对轮廓与屋顶、配色、立面进深、照明与入口。';
         }
@@ -5159,6 +5157,58 @@ export class MinecraftWorld implements World {
     return error ? { text: this.toolLog('mc_visual', args, '[mc_visual 失败] ' + error), failed: true } : undefined;
   }
 
+  private async captureSceneReview(request: NonNullable<ReturnType<typeof parseSceneReview>>, ctx: ToolCallContext) {
+    const bot = request.purpose === 'structure_survey' ? this.bridge?.bot : undefined;
+    const before = bot?.entity?.position.clone();
+    const world = before && bot ? worldDimensionOf(bot) : undefined;
+    const yaw = bot?.entity?.yaw;
+    const pitch = bot?.entity?.pitch;
+    const outcome = await this.visualObservation({
+      mode: request.mode ?? 'first', raw: true, background: false,
+      force_image: request.force_image, focus: request.focus,
+    }, ctx, true);
+    const structureEvidence: { at: PositionXYZ; block: string }[] = [];
+    if (!bot || !outcome.blobs?.length) return { outcome, structureEvidence };
+    const entity = bot.entity;
+    if (before && entity && bot === this.bridge?.bot && world === worldDimensionOf(bot)
+      && before.distanceTo(entity.position) < 1 && yaw !== undefined && Math.cos(entity.yaw - yaw) >= 0.98
+      && pitch !== undefined && Math.abs(entity.pitch - pitch) < 0.2) {
+      const seen = new Set<string>();
+      const remember = (at: PositionXYZ, block: string) => {
+        const key = at.join(',');
+        if (seen.has(key) || structureEvidence.length >= 8) return;
+        seen.add(key);
+        structureEvidence.push({ at, block });
+      };
+      for (const finding of visibleUndergroundDiscoveries(bot)) {
+        if (finding.kind !== 'possible-mineshaft') continue;
+        const { x, z } = finding.at;
+        const dx = x + 0.5 - entity.position.x, dz = z + 0.5 - entity.position.z;
+        if (-Math.sin(yaw) * dx - Math.cos(yaw) * dz < 0.7 * Math.hypot(dx, dz)) continue;
+        for (const { at, name } of finding.evidence) remember([at.x, at.y, at.z], name);
+      }
+      try {
+        const result = observeSpatial(bot, { mode: 'rays', rays: [
+          [0, 0, 12], [0, -20, 12], [0, 20, 12], [-15, 0, 12],
+          [-15, -20, 12], [-15, 20, 12], [15, 0, 12], [15, -20, 12], [15, 20, 12],
+        ] });
+        if ('rays' in result) {
+          for (const { first, terrain } of result.rays) {
+            if (first !== 'block' || terrain.kind !== 'block') continue;
+            const at = terrain.cell;
+            if (observedBlock(bot, { x: at[0], y: at[1], z: at[2] })) remember(at, terrain.material.name);
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof SkillBlocked)) throw error;
+      }
+    }
+    const evidence = structureEvidence.map(({ at, block }) => `${block} [${at.join(',')}]`).join('、');
+    outcome.text += `\n结构勘察（${world ?? '世界未知'}）${evidence ? `可见方块：${evidence}。` : '无可配对的视线读数。'}`
+      + '生成风格、实际归属和拆除权限分开核对。仅凭画面或这些材料读数，归属与拆除权限未知。';
+    return { outcome, structureEvidence };
+  }
+
   private analyze(args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome {
     const fail = (text: string): ToolOutcome => ({ text, failed: true });
     const { op, job_id, blueprint, at } = args;
@@ -5240,19 +5290,20 @@ export class MinecraftWorld implements World {
       work = { kind: op, scope, current: sceneCurrent, subject: JSON.stringify([question, request.force_image ?? false, resolvedMode, purpose ?? 'general']),
         run: async signal => {
           if (battle) return '取自提交时的战况。\n' + await review({ kind: 'battle', facts: battle, focus: question }, signal);
-          const capture = await this.visualObservation({
-            mode: resolvedMode, raw: true, background: false, force_image: request.force_image, focus: question,
-          }, { ...ctx, signal }, true);
+          const { outcome: capture, structureEvidence } = await this.captureSceneReview(request, { ...ctx, signal });
           if (!sceneCurrent()) throw new Error('视图所属的世界已变化。');
           if (capture.failed) throw new Error(capture.text);
           const image = capture.blobs?.find(blob => 'bytes' in blob && blob.mime === 'image/png');
           if (!image || !('bytes' in image)) return '未拍摄或评估外观。\n' + capture.text;
           if (image.bytes.byteLength > SCENE_REVIEW_PNG_LIMIT) throw new Error('截图超过 1 MiB 专项审评预算。');
-          return capture.text.split('\n')[0] + '\n' + await review({
+          const summary = await review({
             kind: 'view', png: image.bytes, focus: question,
             ...(mode ? { mode: resolvedMode } : {}),
             ...(purpose ? { purpose } : {}),
+            ...(structureEvidence.length ? { structureEvidence } : {}),
           }, signal);
+          const evidence = purpose === 'structure_survey' ? capture.text.split('\n').at(-1) : undefined;
+          return [capture.text.split('\n')[0], evidence, summary].filter(Boolean).join('\n');
         } };
     } else return fail('请选择 view、battle、blueprint、status 或 cancel。');
     const accepted = this.analysisJobs.submit(work);

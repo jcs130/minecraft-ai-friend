@@ -264,7 +264,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review scene visuals. Prefer mode:"submap" for static local BEV+6-view (N/E/S/W/Up/Down) orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain, purpose:build_critique for buildings.',
+    description: 'Review scene visuals. Prefer mode:"submap" for static local BEV+6-view (N/E/S/W/Up/Down) orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain. purpose:build_critique reviews a build; structure_survey compares first/third view against visible blocks for cave or structure clues without inferring ownership or permission.',
     parameters: {
       type: 'object',
       additionalProperties: false,
