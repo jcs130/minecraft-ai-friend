@@ -21,6 +21,7 @@ import {
 } from '../core/runtime-registry.ts';
 import { readEnchants, readInstrument } from '../core/item-facts.ts';
 import { biomeAt } from '../core/terrain.ts';
+import { viewerRuntimeRegistry } from '../core/viewer-runtime-registry.mjs';
 import { biomeIdMap } from '../core/viewer-biome.ts';
 import { trackDamageSources, takeSelfDamage } from '../core/damage-source.ts';
 
@@ -80,6 +81,15 @@ function rig() {
 }
 
 describe('26.2 core runtime registry consumption', () => {
+  it('serves the canonical packaged 26.2 tables to the Viewer', async () => {
+    const registry = await viewerRuntimeRegistry('26.2');
+    const canonical = require(join(experimental26_2VendorRoot(), 'minecraft-data/overlay/pc/26.2/version.json'));
+    expect(registry.minecraftVersion).toBe('26.2');
+    expect(registry.data.version).toEqual(canonical);
+    expect(registry.data.biomes).toHaveLength(66);
+    expect(registry.data.enchantments).toEqual(require(join(experimental26_2VendorRoot(), 'minecraft-data/overlay/pc/26.2/enchantments.json')));
+  });
+
   it('keeps incrementedChatType off so 26.2 chat packet ids stay 0-based', () => {
     const { registry } = rig();
     expect(registry.supportFeature('incrementedChatType')).toBe(false);
