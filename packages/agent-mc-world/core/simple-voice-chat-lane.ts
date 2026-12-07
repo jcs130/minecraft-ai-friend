@@ -126,8 +126,13 @@ export class SimpleVoiceChatLane {
     const client=this.client, context=this.context;
     return this.publicSpeech.enqueue(chat,cfg.publicChatArtifactUrl,client && context ? {
       current:()=>this.client===client && context.stillCurrent() && client.state().udpAuthenticated && client.state().udpValidated,
+      canReuseForPublicVoice:()=>client.state().publicProximity === true,
       send:(bytes,requestId,signal)=>this.upload(client,bytes,{requestId,signal}),
     } : null);
+  }
+  recentPublicChatSpeech(text: string) {
+    const { enabled, publicChatArtifactUrl } = this.options.config();
+    if (enabled && publicChatArtifactUrl) return this.publicSpeech.recentChatSpeech(text, publicChatArtifactUrl);
   }
   private nearbyReplyRoute(speakerUuid: string, requireSoleNearby: boolean) {
     const cfg = this.options.config();

@@ -47,6 +47,8 @@ export interface SimpleVoiceChatState {
   udpAuthenticated: boolean;
   /** Server answered ConnectionCheck (official AuthThread second phase). Not hearing evidence. */
   udpValidated: boolean;
+  /** The server disabled groups or authenticated self state confirms an ungrouped microphone. */
+  publicProximity?: boolean;
   recipientHeard: 'unknown';
 }
 export interface SimpleVoiceChatClient {
