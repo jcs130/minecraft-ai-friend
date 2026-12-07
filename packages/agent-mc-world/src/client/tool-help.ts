@@ -4,14 +4,16 @@ import { mineflayerCallHelp } from './mineflayer-call.ts';
 import { omitContextSchemaAnnotations, withSkillInputSignatures } from './schema-reading.ts';
 import { rankHybridDocuments } from '../../core/unified-retrieval.ts';
 
+const TOOL_HELP_INLINE_CHARS = 3_000;
+
 export const TOOL_HELP_TOOL = {
   name: 'mc_tool_help', tags: ['read'],
   helpFor: (args: Record<string, unknown>) => typeof args.name === 'string' ? args.name : null,
-  description: 'Read the actual Minecraft tool catalogue, search by intent query, or inspect one tool description/schema. Omit name/query for a short index. name returns the root constraints and child JSON pointers; path expands a documented subtree. full:true returns that exact original schema node. No tool is executed and no model is called. For supported bot.* or mineflayer_* calls, name returns native argument order and the canonical tool. mc_help reads action/skill manuals; this tool reads tool parameter contracts.',
+  description: 'Read the Minecraft tool catalogue or a parameter schema by JSON pointer. full:true returns the exact selected node in structured data if it is too large to show inline. For one Minecraft action, prefer mc_help with its skill name. For bot.* or mineflayer_* calls, name describes the native arguments and canonical tool. Read-only.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', minLength: 1 },
     path: { type: 'string', description: 'JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root. Use only returned child pointers.' },
-    full: { type: 'boolean', description: 'Return the complete selected schema node instead of its progressive summary.' },
+    full: { type: 'boolean', description: 'Include the exact node in structured data when too large for text. Expand a smaller child path for inline details.' },
     query: { type: 'string', minLength: 1, maxLength: 200, description: 'Natural-language intent query (zh/en) to find matching Minecraft tools.' },
     limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max tools returned for query (default 5).' },
   } },
@@ -49,6 +51,23 @@ function summarize(value: unknown, path: string) {
       keys: keys.slice(0, 32), omittedKeys: Math.max(0, keys.length - 32) });
   }
   return { scalarFields: scalars, complete: children.length === 0, children };
+}
+
+function boundedSchemaSummary(node: unknown, path: string) {
+  const summary = summarize(node, path);
+  if ('value' in summary) {
+    return { valueExcerpt: String(summary.value).slice(0, 500), complete: false };
+  }
+  const children = summary.children.slice(0, 6).map(child => ({
+    ...child, keys: child.keys.slice(0, 8), omittedKeys: child.omittedKeys + Math.max(0, child.keys.length - 8),
+  }));
+  const fields = Object.entries(summary.scalarFields);
+  const scalarFields = Object.fromEntries(fields.filter(entry => JSON.stringify(entry).length <= 180).slice(0, 8));
+  return {
+    scalarFields, childValuePaths: fields.filter(([key]) => !Object.hasOwn(scalarFields, key))
+      .slice(0, 6).map(([key]) => pointer(path, key)),
+    complete: false, children, omittedChildren: summary.children.length - children.length,
+  };
 }
 
 /** Uses effective definitions, never a second handwritten schema or host registry. */
@@ -103,8 +122,21 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
     if (!tool) throw new Error(`Unknown Minecraft tool ${args.name}; omit name for the actual catalogue`);
     const path = args.path as string ?? '';
     const node = schemaAt(exactParameters(tool.parameters), path);
-    return { text: JSON.stringify({ protocol, name: tool.name, ...(alias?{alias}:{}), description: tool.description, tags: tool.tags ?? [], path,
-      ...(args.full ? { schema: node, complete: true } : { schemaSummary: summarize(node, path) }) }) };
+    const identity = { protocol, name: tool.name, path };
+    const selected = { ...identity, ...(alias ? { alias } : {}), ...(path === '' ? { description: tool.description } : {}), tags: tool.tags ?? [],
+      ...(args.full ? { schema: node, complete: true } : { schemaSummary: summarize(node, path) }) };
+    const text = JSON.stringify(selected);
+    if (text.length <= TOOL_HELP_INLINE_CHARS) return { text };
+    const skillTool = prefix && tools.find(tool => tool.name === prefix + '_help')?.name;
+    const guidance = skillTool && (tool.name === `${prefix}_do` || tool.name === `${prefix}_scout`)
+      ? `For one action, use ${skillTool} with its skill name. For schema constraints, read a narrower child path.`
+      : 'Read a narrower child path for exact inline constraints.';
+    const page = { ...identity, ...(alias ? { alias } : {}), complete: false, guidance, ...(args.full ? { exactSchema: 'data.schema' } : {}) };
+    const preview = JSON.stringify({ ...page, schemaSummary: boundedSchemaSummary(node, path) });
+    const pageText = JSON.stringify(page);
+    return { text: preview.length <= TOOL_HELP_INLINE_CHARS ? preview
+      : pageText.length <= TOOL_HELP_INLINE_CHARS ? pageText : JSON.stringify({ protocol, complete: false, guidance }),
+      ...(args.full ? { data: selected } : {}) };
   } catch (error) {
     return { text: JSON.stringify({ protocol, error: String(error), executed: false }), failed: true };
   }
@@ -148,7 +180,7 @@ export function parameterOutline(name: string, description: string, schema: Reco
   const parameters = { type: 'object', properties: Object.fromEntries(fields),
     ...(Array.isArray(schema.required) ? { required: schema.required } : {}),
     ...(schema.additionalProperties === false && !schema.patternProperties ? { additionalProperties: false } : {}) };
-  const hint = ' Nested constraints and examples: ' + help + ' ' + JSON.stringify({ name, full: true }) + '.';
+  const hint = ' Nested constraints and examples: ' + help + ' ' + JSON.stringify({ name }) + '.';
   if (JSON.stringify(parameters).length + hint.length >= JSON.stringify(schema).length) return;
   return { description: description + hint, parameters };
 }
@@ -186,7 +218,7 @@ export function withToolHelp(tools: readonly ToolDef[], name = TOOL_HELP_TOOL.na
     const parameters = omitContextSchemaAnnotations(withoutParameterDescriptions(original)) as ToolDef['parameters'];
     fullParameterSchemas.set(parameters, original);
     return { ...tool,
-      description: `${tool.description}\nParameter notes: ${name} {"name":${JSON.stringify(tool.name)},"full":true}.`, parameters };
+      description: `${tool.description}\nParameter notes: ${name} {"name":${JSON.stringify(tool.name)}}.`, parameters };
   });
 }
 

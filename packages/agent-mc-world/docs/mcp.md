@@ -73,7 +73,7 @@ Mineflayer 的即时地形读取使用 `mc_observe`：超限体素请求直接�
 | --- | --- |
 | 这个 MCP/SDK 身体连上了吗 | `mc_connection action:status`；SDK `status()` |
 | 当前实际读到什么 | `mc_protocol action:facts`、对应观察工具与事件 |
-| 工具参数怎么填 | `mc_tool_help name:工具名`，仅展开返回的子路径；full:true 查完整选中节点 |
+| 工具参数怎么填 | `mc_tool_help name:工具名`，按需展开相关子路径。full:true 的大节点完整保留在 `structuredContent.data.schema`，文本只给索引 |
 | 原生动作、技能或脚本接口怎么用 | `mc_help`，或已提供的 `mc_script api:index` / routine list/read |
 | 服务器有哪些玩法命令 | 该服务器自己的帮助；通用核心不预置千灯纪职业/公会规则 |
 

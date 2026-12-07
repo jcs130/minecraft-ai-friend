@@ -154,8 +154,11 @@ as the third argument of `withToolHelp(tools, 'mc_tool_help', options)` or
 `createMinecraftMcpServer(runtime, version, options)`. Select infrequent tools
 by mounted name. The default stays unchanged. When smaller, the outline keeps
 top-level names and simple bounds. Read nested constraints with
-`mc_tool_help({name: 'mc_blueprint_submit', full: true})` or expand a single
-JSON pointer. Calls keep the original name, turn, cancellation and local schema
+`mc_tool_help({name: 'mc_blueprint_submit'})` and expand the relevant JSON pointer.
+For `full:true`, a schema that exceeds the inline budget is available as
+`data.schema` in the SDK and `structuredContent.data.schema` over MCP.
+The inline response lists paths and guidance instead of copying the large node.
+Calls keep the original name, turn, cancellation and local schema
 validation. Keep exact schemas for providers requiring strict nested properties.
 Rebuild the catalogue when the mounted tools change.
 

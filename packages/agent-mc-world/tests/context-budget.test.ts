@@ -94,7 +94,11 @@ it('compact MCP catalogue advertises small schemas but validates and documents t
     const bad = await b.client.callTool({ name: 'mc_do', arguments: { steps: [{ skill: 'goto', distance: 999999 }] } });
     expect(bad.isError).toBe(true); expect(JSON.stringify(bad.content)).toContain('Invalid arguments');
     const help = await b.client.callTool({ name: 'mc_tool_help', arguments: { name: 'mc_do', path: '/properties/steps/items', full: true } });
-    expect(JSON.parse((help.structuredContent as any).text).schema).toEqual(SKILL_STEP_SCHEMA);
+    expect((help.structuredContent as any).data.schema).toEqual(SKILL_STEP_SCHEMA);
+    const inline = (help.structuredContent as any).text;
+    expect(inline.length).toBeLessThanOrEqual(3_000);
+    expect(JSON.parse(inline)).toMatchObject({ complete: false, exactSchema: 'data.schema',
+      guidance: expect.stringContaining('mc_help') });
     await a.client.close(); await b.client.close();
   } finally {
     await full.close(); await compact.close(); await runtime.disconnect(); await rm(dir, { recursive: true, force: true });
