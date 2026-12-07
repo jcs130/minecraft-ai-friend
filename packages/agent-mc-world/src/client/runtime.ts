@@ -37,7 +37,7 @@ import { GameMemoryBook } from '../../core/game-memory.ts';
 import { GameMemoryService } from '../../core/game-memory-service.ts';
 import { TrajectoryScoreError } from '../../core/jitrl-trajectory.ts';
 import { mountServerProfile } from '../../core/server-profiles.ts';
-import { KNOWLEDGE_TOOL, queryMinecraftKnowledge } from '../../core/knowledge.ts';
+import { KNOWLEDGE_TOOL, compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from '../../core/knowledge.ts';
 import { worldIdentityOf } from '../../core/server-config.ts';
 import { readRealmMarker } from '../../core/server.ts';
 import { CommandRepetitionGuard } from './command-repetition.ts';
@@ -855,7 +855,10 @@ export class MinecraftAgentClient {
       const result = denied ?? await cancellable<string | ToolOutcome>(offlineKnowledge
         ? queryMinecraftKnowledge(args, this.options.cfg.version, this.options.cfg.knowledge, combined,
           this.options.cfg.activeServer, undefined, { embeddings: this.options.cfg.retrievalEmbeddings })
-          .then(value => ({ text: JSON.stringify(value) }))
+          .then(value => {
+            const textData = compactMinecraftKnowledgeForText(value);
+            return { text: JSON.stringify(textData), ...(textData !== value ? { meta: { knowledge: value } } : {}) };
+          })
         : offlineMemory && this.options.cfg.provider !== 'java-client' ? this.callOfflineMemory(args, combined) : tool.handler(args, {
         role: this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
         ...(turn ? { turnId: turn.id, round: turn.round } : {}), queueExternalEvents: events => queued.push(...events) }), combined);

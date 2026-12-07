@@ -64,6 +64,16 @@ describe('optional survival references', () => {
     expect(entry.content).toContain('use {item:"map"}');
     expect(currentWorldVerified).toBe(false);
   });
+  it('supports world-scoped field storage on Java 1.21.11 with discoverable evidence links', () => {
+    const { entry, currentWorldVerified } = read('storage', '1.21.11');
+    expect(currentWorldVerified).toBe(false);
+    expect(entry.content).toContain('用 stow 指定箱格存整组余料');
+    expect(entry.content).toContain('实际世界键、箱格与返程落脚点');
+    expect(entry.content.length).toBeLessThan(200);
+    expect(entry.sources).toContainEqual(expect.objectContaining({ url: 'https://minecraft.wiki/w/Mining_techniques' }));
+    const found = readMinecraftKnowledge({ query: '野外周转箱', kind: 'guide' }, '1.21.11') as any;
+    expect(found.entries[0].id).toBe('guide/storage');
+  });
   it('offers a camp repair procedure on the supported 1.21.11 body', () => {
     const { entry, currentWorldVerified } = read('camp_repair', '1.21.11');
     expect(entry.id).toBe('guide/camp_repair');
@@ -120,11 +130,17 @@ describe('optional survival references', () => {
       const help = JSON.parse((await runtime.call(tool, {})).text);
       expect(help.examples.map((e: any) => e.id)).toEqual(expect.arrayContaining(topics.map(([name]) => `guide/${name}`)));
       for (const [name, zh, en] of topics) {
-        const sdk = JSON.parse((await runtime.call(tool, { id: `guide/${name}` })).text);
+        const receipt = await runtime.call(tool, { id: `guide/${name}` });
+        const sdk = JSON.parse(receipt.text);
         const response = await client.callTool({ name: tool, arguments: { id: `guide/${name}` } });
         expect(response.isError).not.toBe(true);
         const mcp = JSON.parse((response.content as Array<{ text: string }>)[0].text);
         expect(mcp).toEqual(sdk);
+        if (name === 'storage') {
+          expect(receipt.text.length).toBeLessThan(300);
+          expect(sdk.entry).not.toHaveProperty('sources');
+          expect(receipt.meta?.knowledge).toMatchObject({ entry: { sources: expect.any(Array) } });
+        }
         for (const query of [zh, en]) {
           const found = await client.callTool({ name: tool, arguments: { query, kind: 'guide', limit: 1 } });
           expect(JSON.parse((found.content as Array<{ text: string }>)[0].text).entries[0].id).toBe(`guide/${name}`);

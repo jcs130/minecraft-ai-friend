@@ -136,7 +136,9 @@ export function renderStorageReadout(s: WorldSnapshot, records: readonly ChestRe
   const free = PLAYER_SLOTS - s.inventory.length;
   if (free === 0 && s.cursorItem)
     return `[收纳事务] 背包已满，先处理光标再合成、整理或从槽位丢弃。 ${inventoryCursorRecoveryHint(s.cursorItem)}`;
-  if (records.length === 0) return null;
+  const cache = '有箱或能现场合成时，可在安全且返程顺路的位置设周转箱，核对存入后登记位置。';
+  if (records.length === 0) return free <= 2
+    ? `[收纳事务] 随身只余 ${free} 格，本世界暂无箱账。${cache}` : null;
   const ordered = [...records].sort((a, b) =>
     Math.hypot(a.x - s.position.x, a.y - s.position.y, a.z - s.position.z)
     - Math.hypot(b.x - s.position.x, b.y - s.position.y, b.z - s.position.z));
@@ -164,7 +166,7 @@ export function renderStorageReadout(s: WorldSnapshot, records: readonly ChestRe
     ? ` [收纳事务] 随身只余 ${free} 格。满箱也可能并堆：可先试把${zhName(merge.held.name)}×${merge.held.count}存进` +
       `(${merge.r.x},${merge.r.y},${merge.r.z})，开窗确认净减少后再继续；不要拿弓、盔甲等不可堆叠装备撞满箱。`
     : free <= 2 && !nearbyWithSpace
-      ? ` [收纳事务] 随身只余 ${free} 格，附近已知箱子没有可确认的空位或并堆目标。可制作新箱；若手边没有材料或通往其他仓库的路线已失败，暂缓清空随身容器，保留其中物品，改做不依赖空栏的事。不要为收纳反复走已失败的路线。`
+      ? ` [收纳事务] 随身只余 ${free} 格，附近已知箱子没有可确认的空位或并堆目标。${cache}若材料不足或去旧仓的路线已失败，可保留物资并改做不依赖空格的事。`
       : '';
   return `[仓储账] 本维度记过 ${records.length} 口容器,上次占满 ${count} 口；${shown}。槽位是上次开窗读数,到场需重查。${rescue}`;
 }

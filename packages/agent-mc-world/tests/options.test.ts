@@ -19,6 +19,18 @@ const server = (id: string, intents: MinecraftOption['intents']): MinecraftOptio
   source: { kind: 'server-observation', reference: 'test', observedAt: '2026-10-17T00:00:00Z' } });
 
 describe('outcome-oriented capability discovery', () => {
+  it('offers a field cache guide before the last inventory slot is used', () => {
+    const ready = minecraftOptionsFromSnapshot(snapshot(), foods, { ...state, freeSlots: 2, version: '1.21.11' });
+    const view = readMinecraftOptions(ready, { intent: 'inventory' }) as { options: MinecraftOption[] };
+    expect(view.options.find(option => option.id === 'core.inventory')?.read).toContainEqual({
+      tool: 'mc_knowledge', args: { id: 'guide/storage' },
+    });
+    expect(renderMinecraftOptionIndex(ready)).toContain('比较途中周转箱');
+    expect(renderMinecraftOptionIndex(minecraftOptionsFromSnapshot(snapshot(), foods, state))).not.toContain('比较途中周转箱');
+    expect(renderMinecraftOptionIndex(minecraftOptionsFromSnapshot(snapshot({ invSynced: false }), foods, state)))
+      .not.toContain('比较途中周转箱');
+  });
+
   it('offers contextual signposts only on demand with readback and separate map and camp records', () => {
     const s = minecraftOptionsFromSnapshot(snapshot(), foods, { ...state, version: '1.21.11',
       frontier: { shallowDirections: [], maxDistance: 0,
