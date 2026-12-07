@@ -101,6 +101,7 @@ profile cannot accidentally use a reserved admin name.
 | `privateMessages` | `false` refuses /msg, /tell, /r ... . Private commands are independent of `publicChat` and still follow `commands` rules. |
 | `protectedCircles` | `{name,x,z,r,world?}` areas for body guards (`insideProtectedCircle`). |
 | `structureGuard` | hints for ownership-based structure guards: `radius`, `relaxedWorlds` (native world keys such as `minecraft:resource`). |
+| `worldRestriction` | Optional `allowedWorlds` of native world keys. Stop all body work in an unverified or unlisted world. `returnFrom` and `returnCommand` can recover specified worlds. |
 | `stopOnWarning`, `warningKeywords` | merged into `miningLimits` (`hardStopOnWarning`, `warningKeywords`). |
 
 Refusals throw `LOCAL_*: ...` before anything is sent, so the agent sees a local refusal
@@ -114,6 +115,15 @@ a command that opens a screen, `{ "action": "window" }` reads its current title
 and slots. An accepted send leaves the command's game effect unverified.
 Configure `safety.commands` on the server profile before enabling execution.
 Keep plugin command names, including aliases, in that profile's guide.
+
+For example, `"worldRestriction": { "allowedWorlds": ["example:play"], "returnFrom":
+["minecraft:overworld"], "returnCommand": "/warp play" }` permits execution in
+`example:play`. Entry into any other world cancels active and queued body work.
+Only an authoritative `minecraft:overworld` login or transition triggers recovery.
+The return command follows the profile's ordinary command policy and has a
+bounded retry window. Execution resumes when the server reports an allowed
+world, with fresh body readiness required for actions. A profile can omit
+`returnFrom` and `returnCommand` to require manual recovery.
 
 ## Server pack boundary
 

@@ -17,6 +17,7 @@ import { validateServerGuide, type MinecraftServerGuide } from './server-guide.t
 import type { ProximityVoiceConfig } from './proximity-voice-lane.ts';
 import type { SimpleVoiceChatConfig } from './simple-voice-chat-lane.ts';
 import { viewerServerAddressError } from './viewer-server-join.ts';
+import { validServerWorldRestriction, type ServerWorldRestriction } from './world-restriction.ts';
 
 /** Per-server conduct rules; enforcement of chat/commands lives in installServerChatPolicy. */
 export interface ServerSafetyRules {
@@ -37,6 +38,8 @@ export interface ServerSafetyRules {
   /** Stop mining/pathing when the server or an admin warns (merged into miningLimits). Default true. */
   stopOnWarning?: boolean;
   warningKeywords?: string[];
+  /** Trusted native world keys in which this profile is allowed to act. */
+  worldRestriction?: ServerWorldRestriction;
 }
 
 /** Account rules checked by validateServerProfile; they never touch credentials. */
@@ -124,6 +127,8 @@ export function validateServerProfile(id: string, profile: MinecraftServerProfil
     for (const avoid of rules.avoidNames ?? []) if (avoid && lower === avoid.toLowerCase()) errors.push(`${id}: username ${name} is reserved on this server`);
   }
   const safety = profile.safety;
+  if (safety?.worldRestriction !== undefined && !validServerWorldRestriction(safety.worldRestriction))
+    errors.push(`${id}: worldRestriction requires distinct native world keys and, when configured, one single-line return command for explicitly forbidden worlds`);
   for (const c of safety?.protectedCircles ?? []) {
     if (![c?.x, c?.z, c?.r].every((n) => typeof n === 'number' && Number.isFinite(n)) || c.r <= 0) errors.push(`${id}: protectedCircles need finite x, z and r > 0`);
   }

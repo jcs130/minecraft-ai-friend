@@ -19,6 +19,7 @@ export interface NativeBodyReadiness {
 }
 
 const readers = new WeakMap<object, () => NativeBodyReadiness>();
+const restrictions = new WeakMap<object, () => string | null>();
 const flightTrackers = new WeakMap<object, (active: () => boolean) => (() => void) | null>();
 /** Normal native physics is 20 Hz; this is a liveness bound, not an FPS estimate. */
 const TICK_STALE_MS = 5_000;
@@ -129,6 +130,11 @@ export function installNativeBodyReadiness(bot: BodyBot,
 /** No installation retains a legacy consumer's explicit compatibility behavior. */
 export function nativeBodyReadiness(bot: object): NativeBodyReadiness | null { return readers.get(bot)?.() ?? null; }
 
+/** Attach a profile's location restriction to the actual execution boundary for this body. */
+export function setNativeBodyRestriction(bot: object, read: () => string | null): void {
+  restrictions.set(bot, read);
+}
+
 /** A usable vehicle or flight controller can stay live without driving physicsTick consumers. */
 export function nativePhysicsDriverStale(bot: object, since: number): boolean {
   const state = nativeBodyReadiness(bot);
@@ -144,6 +150,8 @@ export function trackNativeFlightControl(bot: object, active: () => boolean): ((
 
 /** A chat packet needs transport/authentication, but does not need locomotion physics. */
 export function nativeBodyBlockedReason(bot: object, skill?: string): string | null {
+  const restricted = restrictions.get(bot)?.();
+  if (restricted) return restricted;
   if (skill === 'chat') return null;
   const state = nativeBodyReadiness(bot);
   if (!state || state.phase === 'ready') return null;

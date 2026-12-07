@@ -5,7 +5,8 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.ts';
+import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
+import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
 import { operationInventory } from './operation-experience.ts';
@@ -651,6 +652,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
 
 export class MinecraftWorld implements World {
   readonly id = 'minecraft';
+  private worldReturnGuard: WorldReturnGuard | null = null;
 
   protected host: (WorldHost & ChatClassifierHost) | null = null;
   protected readonly cfg: MinecraftConfigSection;
@@ -1627,6 +1629,8 @@ export class MinecraftWorld implements World {
     });
     this.simpleVoiceChat = new SimpleVoiceChatLane({
       performanceReceipt: data=>this.diag.write({lane:'link',event:'svc-performance',level:'info',msg:String(data.state),data:{...data}}),
+      speechFloorReceipt: data => this.diag.write({ lane: 'link', event: 'svc-speech-floor',
+        level: data.state === 'failed' ? 'warn' : 'info', msg: data.state, data: { ...data } }),
       publicSpeechReceipt: data=>{
         this.diag.write({lane:'link',event:'svc-public-speech',level:'info',msg:String(data.state),data:{...data}});
         const reqId = typeof data.requestId === 'string' ? data.requestId : undefined;
@@ -2841,7 +2845,7 @@ export class MinecraftWorld implements World {
         const match = this.extensionInventoryArrival(command);
         if (match) return this.commandInventoryArrival.send(bot, match, this.serverQueryMessageSequence, send, signal);
       },
-      admissionCheck: steps => this.extensionAdmission(steps),
+      admissionCheck: steps => this.restrictedWorld() ?? this.extensionAdmission(steps),
       report: (r) => this.onTaskReport(r),
       log,
       nextId: () => ++this.taskSeq,
@@ -2882,7 +2886,7 @@ export class MinecraftWorld implements World {
       probeTarget: (target, options) => this.bridge?.probeTarget(target, options) ?? null,
       digBackoffSince: (ts) => this.bridge?.digBackoffSince(ts) ?? [],
       // 战斗会话在场时队列闸住:受理照收,腾出手(resume)再跑
-      busyWith: () => this.bodyInhibitReason ?? (this.combat?.active ? '正在跟怪打' : null),
+      busyWith: () => this.restrictedWorld() ?? this.bodyInhibitReason ?? (this.combat?.active ? '正在跟怪打' : null),
       // 零位移探针里执行器看不见的那两格;只读,不参与任何判据
       bodyState: () => ({
         combatActive: this.combat?.active ?? false,
@@ -3099,6 +3103,8 @@ export class MinecraftWorld implements World {
       workCell: (x, y, z) => this.works.has(this.bridge?.bot?.game?.dimension ?? 'overworld', x, y, z),
       showTempo: () => this.showTempo(),
       onBotCreated: (bot) => { installHealthSources(bot); installEntityNativeState(bot); configureObservationPolicy(bot,()=>this.cfg.perception);
+        if (this.cfg.serverSafety?.worldRestriction)
+          setNativeBodyRestriction(bot, () => this.restrictedWorld(bot));
         configureNpcThreatPolicy(bot, `${this.cfg.fakeHost || this.cfg.host}:${this.cfg.port}`, () => this.cfg.perception?.npcThreatAnchors);
         attachTemporaryScaffoldBook(bot, this.scaffolds, () => this.blueprintPathZones(), {
           server: JSON.stringify([this.serverRealmKey(), this.cfg.fakeHost ?? null]),
@@ -3111,6 +3117,7 @@ export class MinecraftWorld implements World {
       // 第一次掉线值得叫醒她(手上的事全废了);之后每一次重连没成只是同一件事的
       // 复述,压成不唤醒的一条,免得连不上的那半小时里每隔几十秒炸一次
       onDisconnect: (reason, willReconnect, attempt) => {
+        this.worldReturnGuard?.clear();
         this.proximityVoice.disconnect('Minecraft disconnected; query original voice request');
         this.simpleVoiceChat?.disconnect('Minecraft disconnected');
         this.serverQueries.reset('游戏连接已断开，查询结果未知；重连后需重新读取');
@@ -3211,6 +3218,7 @@ export class MinecraftWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.worldReturnGuard?.clear();
     this.shuttingDown = true;
     this.speechMotionWatcher?.stop();
     this.speechMotionWatcher = null;
@@ -3317,6 +3325,8 @@ export class MinecraftWorld implements World {
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
   private dispatchServerChat(text: string, send: () => void, context?: ChatDispatchContext, routed = false): ChatDeliveryReceipt | undefined {
+    const restricted = this.restrictedWorld();
+    if (restricted) throw new Error(restricted);
     // Queued chat steps and script calls also cross this boundary. Check at dispatch,
     // not only at admission, since invitations may change while the body is busy.
     const outbound = chatDeliveryMessage(text);
@@ -4093,6 +4103,8 @@ export class MinecraftWorld implements World {
 
   protected queryServer(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
     const bot = this.bridge?.bot;
+    const restricted = this.restrictedWorld(bot);
+    if (restricted) return Promise.resolve({ text: restricted, failed: true });
     const connected = bot && this.bridge?.connected && this.bridge.connectionState?.ready !== false;
     return this.serverQueries.callAndWait(args, this.serverQueryDefinitions(), connected ? {
       generation: this.queryGeneration(), username: bot.username || this.chatName(),
@@ -4104,6 +4116,75 @@ export class MinecraftWorld implements World {
   }
   protected bodyInhibitReason: string | null = null;
   private bodyInhibitHold: QueueHoldToken | null = null;
+
+  private restrictedWorld(bot = this.bridge?.bot): string | null {
+    const rule = this.cfg?.serverSafety?.worldRestriction;
+    return rule ? worldRestrictionReason(rule, readWorldIdentity(bot).key) : null;
+  }
+
+  private observeWorldRestriction(): void {
+    const rule = this.cfg?.serverSafety?.worldRestriction;
+    if (!rule || this.shuttingDown) return;
+    this.worldReturnGuard ??= new WorldReturnGuard({
+      rule,
+      read: () => {
+        const bot = this.bridge?.bot;
+        return bot && !this.shuttingDown ? { bot, key: readWorldIdentity(bot).key } : null;
+      },
+      stop: (body, reason) => {
+        const bot = this.bridge?.bot;
+        if (!bot || bot !== body) return;
+        this.interruptIdle('world-restriction');
+        this.methods.stop(reason);
+        this.executor?.onConnectionLost(reason);
+        this.combat?.inhibit();
+        this.reflexes?.stop();
+        releaseBody(bot, reason, this.diag, 'link');
+      },
+      send: (body, command) => {
+        const bot = this.bridge?.bot;
+        if (!bot || bot !== body || !this.connectionReadiness().ready || this.bridge?.spawnPositionPending
+          || bot._client?.state !== 'play'
+          || !bot.entity || !(bot.health > 0) || nativeBodyReadiness(bot)?.positionAt == null) return 'waiting';
+        // Close only a known open container, and never discard an in-flight click confirmation.
+        const windows = serverWindows(bot);
+        if (bot.currentWindow || windows?.current()) {
+          if (inventoryClickState(bot).phase === 'pending') return 'waiting';
+          try {
+            if (windows) windows.close();
+            else if (bot.currentWindow) bot.closeWindow(bot.currentWindow);
+          } catch { /* Wait for the authoritative window state. */ }
+          return 'waiting';
+        }
+        try {
+          sendChat(bot, command); // Through the existing scoped player-command policy.
+          return 'submitted';
+        } catch (error) {
+          if (!(error instanceof Error)) return 'submitted'; // Dispatch is unknown; verify before a retry.
+          if (error.message.startsWith('LOCAL_COMMAND_PACING:')) return 'retry';
+          if (/^LOCAL_COMMAND_(?:BLOCKED|NOT_ALLOWED):/u.test(error.message)) return 'rejected';
+          return 'submitted'; // An exception after client dispatch does not prove it wasn't sent.
+        }
+      },
+      event: (event, key, attempts) => {
+        const text = event === 'blocked' ? worldRestrictionReason(rule, key)
+          : event === 'restored' ? `服务端已确认到达允许的世界 ${key}，身体可按新现场恢复。`
+          : event === 'command' ? '自动返回指令已交客户端，等待服务端世界键确认。'
+          : event === 'send-failed' ? '自动返回命令本次未获准发送，身体继续停手。'
+          : '自动返回未获服务端确认；身体继续停手，等待操作者处理。';
+        const name = event === 'blocked' || event === 'restored' ? `world-restriction-${event}` : `world-return-${event}`;
+        this.diag.write({ lane: 'link', event: name, msg: text ?? name,
+          data: { world: key, attempts, connectionGeneration: this.connectionGeneration } });
+        if (event === 'restored' && !this.bodyInhibitReason) this.reflexes?.start();
+        if (text && (event === 'blocked' || event === 'restored' || event === 'exhausted')) {
+          this.requestFactsCache = null;
+          this.emit('minecraft.body', `[活动世界限制] ${text}`, true,
+            { meta: { worldRestriction: { state: event, world: key, attempts } } });
+        }
+      },
+    });
+    this.worldReturnGuard.observe();
+  }
 
   /** Optional server adapters translate authoritative incapacitation/recovery into this generic lifecycle. */
   protected setBodyInhibited(reason: string | null, pose: 'downed' | null = null): void {
@@ -4122,7 +4203,7 @@ export class MinecraftWorld implements World {
       const hold = this.bodyInhibitHold;
       this.bodyInhibitHold = null;
       if (!this.shuttingDown && this.bridge?.connected) {
-        this.reflexes?.start();
+        if (!this.restrictedWorld()) this.reflexes?.start();
         if (hold) this.executor?.resumeAfterExternal(hold);
       }
     }
@@ -4189,6 +4270,8 @@ export class MinecraftWorld implements World {
     });
     const handlers: Record<string, ToolDef['handler']> = {
       [commands.name]: async (args, ctx) => {
+        const restricted = args.action === 'run' ? this.restrictedWorld() : null;
+        if (restricted) return { text: restricted, failed: true };
         const res = await commands.handler(args, ctx);
         if (args.action === 'run' && typeof res !== 'string' && !res.failed && res.data?.status === 'client_submitted') {
           this.resetObserveCounters();
@@ -4298,6 +4381,8 @@ export class MinecraftWorld implements World {
             if (input.op !== 'run') throw new Error('routine.op 只认 list/read/run');
             if (input.category !== undefined) throw new Error('routine.category 仅用于 op:"list"');
             if (args.validate !== undefined && typeof args.validate !== 'boolean') throw new Error('validate须为布尔值');
+            const restricted = args.validate === true ? null : this.restrictedWorld();
+            if (restricted) throw new Error(restricted);
             if (args.validate !== true && (!this.executor || !this.bridge?.bot?.entity)) throw new Error('Minecraft尚未连接');
             const request = prepareWorkRoutine(input.id, Object.hasOwn(input, 'params') ? input.params : args.params);
             const run = this.methods.start({ ...request,
@@ -4350,6 +4435,8 @@ export class MinecraftWorld implements World {
             return this.toolLog('mc_script', args, this.methods.stop('mc_script明确取消') ? '已取消当前方法' : '当前没有运行中的方法');
           }
           if (native || args.code !== undefined || args.procedure !== undefined) {
+            const restricted = args.validate === true ? null : this.restrictedWorld();
+            if (restricted) throw new Error(restricted);
             if (args.runId !== undefined || args.call !== undefined) throw new Error('code不能与runId或call合用');
             if (args.code !== undefined && args.procedure !== undefined) throw new Error('code和procedure不能合用');
             if (args.validate !== true && (!this.executor || !this.bridge?.bot?.entity)) throw new Error('Minecraft尚未连接');
@@ -7183,6 +7270,11 @@ export class MinecraftWorld implements World {
     controller?: 'system1' | 'system2' | 'human' | 'unknown',
     callContext?: Pick<ToolCallContext, 'callId' | 'turnId'>,
   ): string | ToolOutcome {
+    const restricted = this.restrictedWorld();
+    if (restricted) return {
+      text: restricted, failed: true, data: { status: 'blocked', reason: 'world_restricted', executed: false },
+      meta: { admission: { accepted: false, dispatched: false, kind: 'blocked', rule: 'world.restriction' } },
+    };
     // Proven pre-dispatch rejection: no queue mutation, navigation or interaction took place.
     const invalidArguments = (rule: string, text: string,
       correction?: ReturnType<typeof describeSkillInputCorrection>): ToolOutcome => ({
@@ -7514,7 +7606,7 @@ export class MinecraftWorld implements World {
     this.pendingDeathCause = null;
     this.deathRespawnConfirmation = null;
     this.bodyInhibitReason = null; this.bodyInhibitHold = null;
-    this.reflexes?.start();
+    if (!this.restrictedWorld()) this.reflexes?.start();
     this.initialSceneStop?.();
     const bot = this.bridge?.bot;
     if (!bot) return;
@@ -7551,6 +7643,7 @@ export class MinecraftWorld implements World {
     this.setPersonalSpawn(undefined, '重连,等待核实', { announce: false });
     this.hydratePersonalSpawn();
     this.hookBotEvents(bot);
+    this.observeWorldRestriction();
     for (const record of this.viewerActivity.snapshot()) publishViewerActivity(bot, record);
     this.extensionSpawn(bot);
     this.diag.write({
@@ -7617,6 +7710,7 @@ export class MinecraftWorld implements World {
     this.resetBodyOwners();
     if (this.spatialRealm !== null && this.spatialRealm !== undefined && this.spatialRealm !== this.realmKey())
       this.observeNativeWorldChange(this.bridge?.bot);
+    this.observeWorldRestriction();
     const lifecycle = (this.bridge?.bot as (Bot & { deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle }) | null)?.deathLifecycle;
     if (lifecycle?.phase === 'alive' && this.deathRespawnConfirmation) this.emit('minecraft.event', '[Minecraft] 已收到重生后的生命读数。', false,
       { trigger: 'flush', meta: { deathLifecycle: lifecycle } });
@@ -7626,6 +7720,7 @@ export class MinecraftWorld implements World {
 
   /** Rebase spatial facts at the first applied server position of this boundary. */
   protected onSpawnPosition(landing: DimensionPoint): void {
+    this.observeWorldRestriction();
     const dimension = normalizeDimension(landing.dimension);
     if (this.lastReported) this.lastReported = { ...this.lastReported,
       position: { x: landing.x, y: landing.y, z: landing.z }, dimension,
@@ -7946,7 +8041,7 @@ export class MinecraftWorld implements World {
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;
       this.combat?.onConnectionLost();
       this.reflexes?.stop();
-      this.reflexes?.start();
+      if (!this.restrictedWorld(bot)) this.reflexes?.start();
       this.noteWorldSwitch(false);
       const goals = this.goals().list.length;
       const reminder = goals ? `本服仍有 ${goals} 条目标，按 mc_goal 核对，旧世界位置不作当前进度。` : '';
@@ -7957,6 +8052,7 @@ export class MinecraftWorld implements World {
       this.resyncSpectatorForDimension(dim);
     }
     if (dim) this.lastDimension = dim;
+    this.observeWorldRestriction();
   }
 
   /** 将服务器相位变化投递为事件。 */
@@ -9219,7 +9315,7 @@ export class MinecraftWorld implements World {
   }
 
   protected allowPassiveWaterAscent(): boolean {
-    return (this.resolveReflexPolicy('antiDrown', this.cfg.reflex.antiDrown)
+    return !this.restrictedWorld() && (this.resolveReflexPolicy('antiDrown', this.cfg.reflex.antiDrown)
       || this.reflexes?.needsIdleFlotation(this.bridge?.bot) === true)
       && !this.executor?.currentTask && !this.methodOwnsBody() &&
       !this.combat?.active && !this.reflexes?.envActive && !this.bodyInhibitReason &&
@@ -9244,6 +9340,7 @@ export class MinecraftWorld implements World {
     const queue = this.executor?.status();
     if (this.shuttingDown || !this.host || !(this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).enabled) return 'world-unavailable';
     if (!this.bridge?.connected || !this.bridge.invSynced || !bot?.entity || !queue) return 'connection-unavailable';
+    if (this.restrictedWorld(bot)) return 'world-restricted';
     if (queue.running || queue.waiting.length || queue.hold) return 'task';
     if (this.bridge?.spawnHold && !this.bridge.spawnHold.stable()) return 'spawn-hold';
     if (this.methodOwnsBody()) return 'method';
@@ -10137,6 +10234,8 @@ export class MinecraftWorld implements World {
    * session 里也有,但那份要跟事件、执行器轨迹分头对时间戳才拼得起来。
    */
   protected async doEscape(): Promise<string> {
+    const restricted = this.restrictedWorld();
+    if (restricted) return restricted;
     this.interruptIdle('escape');
     if (!this.executor) return '[mc_escape 失败] World 未启动';
     const bot = this.bridge?.bot;
