@@ -8,11 +8,15 @@ export const VIEWER_REGISTRY_FIELDS=Object.freeze(['attributes','blocks','blockC
 
 export async function viewerRuntimeRegistry(version,require=createRequire(import.meta.url)) {
   assertViewerVersion(version);
-  const paths=require('minecraft-data/minecraft-data/data/dataPaths.json').pc[version];
-  if(!paths)throw Error('VIEWER_REGISTRY_VERSION_MISMATCH');
+  // The experimental stack resolves minecraft-data to its installed overlay.
+  // Its old dataPaths aliases can point at unshipped or 26.1 registry copies.
+  const overlay=version==='26.2'?'minecraft-data/overlay/pc/26.2':null;
+  const paths=overlay?null:require('minecraft-data/minecraft-data/data/dataPaths.json').pc[version];
+  if(!overlay&&!paths)throw Error('VIEWER_REGISTRY_VERSION_MISMATCH');
   const data={};
   for(const field of VIEWER_REGISTRY_FIELDS){
-    const file=require.resolve(`minecraft-data/minecraft-data/data/${paths[field]}/${field}.json`);
+    const directory=overlay??`minecraft-data/minecraft-data/data/${paths[field]}`;
+    const file=require.resolve(`${directory}/${field}.json`);
     data[field]=JSON.parse(await readFile(file,'utf8'));
   }
   if(data.version.minecraftVersion!==version||!Array.isArray(data.blocks)||!Array.isArray(data.items)||!Array.isArray(data.biomes))
