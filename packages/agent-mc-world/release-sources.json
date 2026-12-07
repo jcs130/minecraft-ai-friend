@@ -1,7 +1,7 @@
 {
   "viewer": {
     "repository": "https://github.com/jcs130/mc-visual-console",
-    "commit": "55301c59ad927f307751ac82eb9b6435b734038d",
+    "commit": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c",
     "assetPack": "java-1.21.1",
     "additionalPacks": [
       "java-1.20.6",
@@ -9,8 +9,8 @@
       "java-1.21.5"
     ],
     "preset": null,
-    "artifact": "vendor/mc-visual-console-java-1.21.1-55301c59-compatible.tgz",
-    "sha256": "5c18067702eb43d7da441bce3a3bd88add46914365df86ab05a5a086364b34a3",
+    "artifact": "vendor/mc-visual-console-java-1.21.1-b7d46fb9-compatible.tgz",
+    "sha256": "39230991657f0bc33a791eadbcbc01aca53dac8bb73639254ac1bf9da466c310",
     "soundPacks": [
       "java-1.21.1-sounds",
       "java-1.20.6-sounds",
@@ -25,30 +25,14 @@
       "1.21.5": "disabled-no-original-audio-pack",
       "26.1": "official-index-hash-verified-local-generated-overlay"
     },
-    "localVersionOverlays": [
-      {
-        "version": "1.21.11",
-        "distribution": "local overlay only, excluded from the archive",
-        "rendererUpstreamMerge": "55301c59ad927f307751ac82eb9b6435b734038d",
-        "treeSha256": "e1ee0d8ed4ef16b75dab4072129e1718fd3afeb691f5a6013778f3c28d13a565",
-        "fileCount": 10731,
-        "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "09a21dc4e0f3cc3a0824382ebdf80bfb1fe01f683a92d6cf2b111427f45135e6",
-        "mesherSha256": "59f16d54e5b172e0c0f64b3697fad7eb8e5d52b34095a6bcf1d341c7593be57e",
-        "viewerContentSha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
-        "fontManifestSha256": "8c965d846c0aa12448a113475ea566d79a73961475e93b2142ad6849cf74cf7d",
-        "audioManifestSha256": "b479dbb619f07606d0cbcc7c4cf930560c3fbb518123e9ee9601de191988c6f5",
-        "officialAudioIndexSha1": "2cad63b294a82994828491a126a38598833e7303"
-      }
-    ],
     "deferredAudioInput": {
       "package": "agent-mc-world@0.5.7-rc.85",
       "sha256": "8bb01430f2f8e9a8259df5f3105449bfdcc3b0c77a7fd8a46c33a72fa52b3936",
       "filesCheckedAgainstCurrentSharedAssetPacks": 28
     },
     "previousFrozenInput": {
-      "commit": "5220e7d828cf9216e281393b5660be6a899b029d",
-      "sha256": "e3a79d377980f7bdee6a1ce308f603768cf36bdcff89dfd8aee3fa59f1712143"
+      "commit": "55301c59ad927f307751ac82eb9b6435b734038d",
+      "sha256": "5c18067702eb43d7da441bce3a3bd88add46914365df86ab05a5a086364b34a3"
     },
     "originalAssetInput": {
       "commit": "4da993d1d96e79c7ba195ef38d49976250a621aa",
@@ -63,11 +47,11 @@
       {
         "version": "1.21.1",
         "clientJarSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
-        "browserBundleSha256": "411bca86f592bdaccf9d447c05eac6962cf51a460b6ee2160ef301613977d6ef",
+        "browserBundleSha256": "8cf227b26984d468317777c566ebac900f4abc121a4c7d19e0eafb25b5cc155b",
         "mesherSha256": "eccc36223eb41b696a3cbedf31a80b3b6b101323f2e71578fc77699fc38e5074",
         "buildSource": {
-          "sourceSha256": "02ee8fd12aa34463f3611158c715b50c07e2266811a44a3eb13a70b5696a56ef",
-          "sourceFiles": 466,
+          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
@@ -92,16 +76,18 @@
           "assetIndexSha1": "e5cb391af96038a8af638bf7cc7f2be44bc4b843",
           "defaultFontSourceVerified": true,
           "javaTextPixelParityVerified": false
-        }
+        },
+        "rebuiltForThisArchive": true,
+        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
       },
       {
         "version": "1.20.6",
         "clientJarSha256": "02dfd345ac1ad55692d5dbc8486ac7e4fea72cd54ac494a79cd48963048e56b2",
-        "browserBundleSha256": "18708581ae01c5e59be310d2b7167878077865b65be836a9db42c1272141be36",
+        "browserBundleSha256": "ae1496ac4ce22347572879ace2fd9f820497895a3d4b5d2113ad2a7ff9fbd0b9",
         "mesherSha256": "0dce439b61fe1af9cdae6ee555c5ce4c64d138baee1cd0e3f4a903d204841683",
         "buildSource": {
-          "sourceSha256": "02ee8fd12aa34463f3611158c715b50c07e2266811a44a3eb13a70b5696a56ef",
-          "sourceFiles": 466,
+          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
@@ -126,16 +112,18 @@
           "assetIndexSha1": "2395c5add7c32697a5c80a29898ff5921340f92b",
           "defaultFontSourceVerified": true,
           "javaTextPixelParityVerified": false
-        }
+        },
+        "rebuiltForThisArchive": true,
+        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
       },
       {
         "version": "1.21.11",
         "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "ac477da3af3a776b6f0b2fef2478db71dc668c7dd29fcb92c4d6f572b566f8e6",
+        "browserBundleSha256": "3f0cf11d65188f5900dd3d608d5d6e0a40aebc73e88641aba6b7a89e195e3271",
         "mesherSha256": "59f16d54e5b172e0c0f64b3697fad7eb8e5d52b34095a6bcf1d341c7593be57e",
         "buildSource": {
-          "sourceSha256": "02ee8fd12aa34463f3611158c715b50c07e2266811a44a3eb13a70b5696a56ef",
-          "sourceFiles": 466,
+          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
@@ -160,22 +148,26 @@
           "assetIndexSha1": "a2f0558bd140ae4f8f6a48d0ea6f1dbc16a84baa",
           "defaultFontSourceVerified": true,
           "javaTextPixelParityVerified": false
-        }
+        },
+        "rebuiltForThisArchive": true,
+        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
       },
       {
         "version": "1.21.5",
         "clientJarSha256": "522672ad20b460c02c2e39b6c5035ef6a849af28eb11ab2ac7eb293d395a8c11",
-        "browserBundleSha256": "2dd8cc2eb8fc61861d9830c0bd9bcba88997b541594a1d775eb41afd7e685ca5",
+        "browserBundleSha256": "a9e156cbb057b86ee2aaf4237cae477a2a5aca51b0e6a9612e74eecbc68fa27b",
         "mesherSha256": "9362f28e5aa484204b9fe16752912fedc61e02a75516ce3f995bfe06c36c8fd2",
         "buildSource": {
-          "sourceSha256": "02ee8fd12aa34463f3611158c715b50c07e2266811a44a3eb13a70b5696a56ef",
-          "sourceFiles": 466,
+          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
         "preset": null,
         "armorTextureCount": 15,
         "viewerContent": null,
-        "textDisplays": null
+        "textDisplays": null,
+        "rebuiltForThisArchive": true,
+        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
       },
       {
         "version": "26.1",
@@ -220,8 +212,8 @@
     ],
     "runtimeRegistryVersion": 1,
     "missingExactMaterials": "automatic-compatible-materials-with-actual-connection-registry",
-    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-55301c59/mc-visual-console-java-1.21.1-55301c59-compatible.tgz",
-    "distribution": "Viewer release 55301c59. Rebuilt all four browser versions. Console, monitor, game assets and audio remain from previousFrozenInput. External 26.1 overlay not rebuilt."
+    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-b7d46fb9/mc-visual-console-java-1.21.1-b7d46fb9-compatible.tgz",
+    "distribution": "Viewer release b7d46fb9. Rebuilt Java 1.20.6, 1.21.1, 1.21.5 and 1.21.11 browser bundles. Console, monitor, game assets and deferred audio remain from previousFrozenInput. External 26.1 overlay was not rebuilt."
   },
   "core": {
     "source": "core/",

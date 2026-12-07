@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.250
+
+- Ship the shared Viewer audio playback and drain acknowledgements with the exact Java overlays and console assets.
+- Preserve native proximity voice independently of the broadcast speech queue and surface authenticated transport readiness.
+- Keep scoped storage, navigation experience, cave progression, and idle visual capture grounded in current world evidence.
+- Serve the canonical Java 26.2 runtime registry when the experimental protocol stack is selected.
+
 ## 0.5.7-rc.160-preview.226
 
 - Publish compatible full and compact tool schemas for OpenAI-compatible Responses endpoints. Retain exact ray and observation-mode validation before MCP dispatch.
