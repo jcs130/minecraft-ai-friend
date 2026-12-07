@@ -74,7 +74,7 @@ export type BlueprintOp =
   | { kind: 'query' }
   | { kind: 'catalog'; query?: string }
   | { kind: 'import'; id: string; label: BlueprintLabel }
-  | { kind: 'inspect'; key: string; cells: BlueprintCellPosition[] }
+  | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
   | {
       kind: 'save'; submission: Record<string, unknown>; label: BlueprintLabel; append: boolean;
@@ -156,10 +156,15 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
   }
   if (which === 'inspect') {
     const { cells } = body;
-    if (Object.keys(body).some(key => key !== 'key' && key !== 'cells')
-      || !Array.isArray(cells) || cells.length < 1 || cells.length > BLUEPRINT_CELL_INSPECT_LIMIT
+    if (Object.keys(body).some(key => key !== 'key' && key !== 'cells')) {
+      return { error: `inspect 只接受 key 和可选的 cells（1–${BLUEPRINT_CELL_INSPECT_LIMIT} 个局部 [x,y,z] 整数坐标）` };
+    }
+    if (cells === undefined) {
+      return { kind: 'inspect', key: label.key };
+    }
+    if (!Array.isArray(cells) || cells.length < 1 || cells.length > BLUEPRINT_CELL_INSPECT_LIMIT
       || ![...cells].every(isBlueprintCellPosition)) {
-      return { error: `inspect 要 key 和 1–${BLUEPRINT_CELL_INSPECT_LIMIT} 个局部 [x,y,z] 整数坐标` };
+      return { error: `inspect.cells 要 1–${BLUEPRINT_CELL_INSPECT_LIMIT} 个局部 [x,y,z] 整数坐标，查整张摘要时省略 cells` };
     }
     return { kind: 'inspect', key: label.key, cells };
   }

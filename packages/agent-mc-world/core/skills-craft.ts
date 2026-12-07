@@ -23,7 +23,7 @@ import {
   WINDOW_SETTLE_MS, openStationWindow, putIntoStation, stationItemFacts,
 } from './containers.ts';
 import { HANDHELD_SUFFIXES, equipDestOf, equippedAlready } from './tools.ts';
-import { DRINKABLES } from './item-facts.ts';
+import { DRINKABLES, maxDurabilityOf, readDamage, readEnchants } from './item-facts.ts';
 import { noteAte } from './placed-ledger.ts';
 import { edibleInBag, notFoodText, precheckCraft, unknownCraftItemText } from './precheck.ts';
 import { pickLabel, pickTargetOf } from './item-pick.ts';
@@ -48,6 +48,8 @@ export interface CraftRecipeLike {
   inShape?: Array<Array<{ id: number } | null>> | null;
   ingredients?: Array<{ id: number }> | null;
   requiresTable: boolean;
+  /** Optional ordered inventory slots to draw ingredients from (e.g. most-damaged plain tools for 2x2 repair). */
+  preferredSlots?: Map<number, number[]>;
 }
 
 /** 一份配方一次要吃掉的材料(按 id 计数) */
@@ -91,6 +93,87 @@ export function recipeFromGrid(bot: Bot, grid: string[][]): CraftRecipeLike {
   };
 }
 
+function itemDamageUsed(item: { name: string; durabilityUsed?: unknown; componentMap?: Map<string, { data?: unknown }>; components?: Array<{ type?: string; data?: unknown }>; nbt?: unknown }): number {
+  const d = readDamage(item as never);
+  if (d !== null) return Math.max(0, d);
+  return typeof item.durabilityUsed === 'number' && Number.isFinite(item.durabilityUsed)
+    ? Math.max(0, item.durabilityUsed)
+    : 0;
+}
+
+interface RepairCombineInfo {
+  itemId: number;
+  itemName: string;
+  preferredSlots: Map<number, number[]>;
+  beforeCount: number;
+  beforeTotalDamage: number;
+}
+
+/**
+ * Safely selects the 2 most-damaged unenchanted, unnamed copies when merging
+ * duplicate durability items in a bare-hand 2x2 grid, refusing to strip
+ * enchantments/custom names or waste full-durability tools.
+ */
+function repairCombineSelection(
+  bot: Bot,
+  grid: string[][],
+  count: number,
+): RepairCombineInfo | null {
+  const width = Math.max(...grid.map((r) => r.length));
+  if (grid.length > 2 || width > 2) return null;
+  const cells = grid.flatMap((row) => row).filter((name): name is string => typeof name === 'string' && name.length > 0);
+  if (cells.length !== 2) return null;
+  const firstDef = registeredCraftItem(bot, cells[0]!);
+  const secondDef = registeredCraftItem(bot, cells[1]!);
+  if (!firstDef || !secondDef || firstDef.id !== secondDef.id) return null;
+  if (maxDurabilityOf(firstDef.name) === null) return null;
+  if (count !== 1) {
+    throw new SkillBlocked('徒手 2×2 合并修理每次只合成 1 件，请在结果确认后再决定是否继续合并。');
+  }
+
+  const label = zhName(firstDef.name);
+  const matches = playerInvIn(bot, bot.currentWindow).items().filter((item) => item.type === firstDef.id && item.count > 0);
+  const totalCount = matches.reduce((sum, item) => sum + item.count, 0);
+  if (totalCount < 2) {
+    throw new SkillBlocked(`合并修理${label}至少需要 2 把同类工具，当前包里只有 ${totalCount} 把。`);
+  }
+
+  const plain: typeof matches = [];
+  for (const item of matches) {
+    const enchanted = readEnchants(item as never, bot.registry as never).length > 0;
+    const named = itemCustomName(item as never) !== null;
+    if (!enchanted && !named) plain.push(item);
+  }
+  const plainCount = plain.reduce((sum, item) => sum + item.count, 0);
+  if (plainCount < 2) {
+    throw new SkillBlocked(
+      `包里的${label}含附魔或自定义命名（徒手 2×2 合并会清空附魔和名字，且至少需要 2 把普通未附魔的受损工具）；请用铁砧 anvil {"op":"repair",...} 修理，避免损失附魔。`,
+    );
+  }
+
+  const ranked = [...plain].sort((a, b) => itemDamageUsed(b) - itemDamageUsed(a));
+  const pickedSlots: number[] = [];
+  let anyDamaged = false;
+  for (const item of ranked) {
+    if (itemDamageUsed(item) > 0) anyDamaged = true;
+    for (let k = 0; k < item.count && pickedSlots.length < 2; k++) {
+      pickedSlots.push(item.slot);
+    }
+    if (pickedSlots.length >= 2) break;
+  }
+  if (!anyDamaged) {
+    throw new SkillBlocked(`包里的普通${label}均为满耐久，无需合并修理。`);
+  }
+  const beforeTotalDamage = matches.reduce((sum, item) => sum + itemDamageUsed(item) * item.count, 0);
+  return {
+    itemId: firstDef.id,
+    itemName: firstDef.name,
+    preferredSlots: new Map([[firstDef.id, pickedSlots]]),
+    beforeCount: totalCount,
+    beforeTotalDamage,
+  };
+}
+
 export async function skillCraft(
   bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>, ctx: SkillContext,
 ): Promise<string> {
@@ -110,8 +193,11 @@ export async function skillCraft(
   let recipe: CraftRecipeLike;
   let label: string;
   let targetId: number | null = null;
+  let repairInfo: RepairCombineInfo | null = null;
   if (call.grid) {
     recipe = recipeFromGrid(bot, call.grid);
+    repairInfo = repairCombineSelection(bot, call.grid, call.count);
+    if (repairInfo) recipe.preferredSlots = repairInfo.preferredSlots;
     label = gridText(call.grid);
   } else {
     const def = craftItemDef(bot, call.item ?? '');
@@ -296,6 +382,17 @@ export async function skillCraft(
         });
       } else {
         await sleep(CRAFT_SETTLE_MS);
+      }
+    }
+
+    if (repairInfo) {
+      const afterMatches = playerInvIn(bot, bot.currentWindow).items().filter((item) => item.type === repairInfo!.itemId && item.count > 0);
+      const afterCount = afterMatches.reduce((sum, item) => sum + item.count, 0);
+      const afterTotalDamage = afterMatches.reduce((sum, item) => sum + itemDamageUsed(item) * item.count, 0);
+      if (afterCount === repairInfo.beforeCount - 1 && afterTotalDamage < repairInfo.beforeTotalDamage) {
+        observeCraftGrid(bot, call.grid!, 'produced');
+        finishViewerInteraction(bot, view, 'confirmed', `合并修理 ${zhName(repairInfo.itemName)}×1`);
+        return `徒手 2×2 合并修理了 1 把${zhName(repairInfo.itemName)}（2 把受损合一，当前包里共有 ${afterCount} 把）`;
       }
     }
 

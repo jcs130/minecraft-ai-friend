@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.254
+
+- Make `mc_blueprint` `inspect` accept `{ inspect: { key } }` without mandatory `cells` to return a concise blueprint overview/progress summary, while preserving cell-level inspection when `cells` is passed.
+- Add anti-poll `hint` to unchanged/throttled `mc_observe` readouts.
+- Support safe bare-hand 2×2 tool-repair combining in `craft`: automatically selects the 2 most-damaged unenchanted, unnamed copies, refuses to strip enchanted/custom-named items (pointing to `anvil`) or undamaged copies, verifies durability reduction when 2 items combine into 1, and documents this in `craft` / `mc_knowledge`.
+
 ## 0.5.7-rc.160-preview.253
 
 - Enforce `structureProtectionEvidence` and natural-tree foliage verification in `skillCollect` so logging/collection never dismantles player-built log pillars, beams, cabins, or architectural blocks.

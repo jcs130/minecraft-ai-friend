@@ -71,6 +71,11 @@ describe('blueprint cell patches', () => {
     await call({});
     book.bind('castle', [10, 64, 20]);
     book.progress('castle', 1);
+    const summary = await call({ inspect: { key: 'castle' } });
+    expect(summary.failed).not.toBe(true);
+    expect(summary.meta).toMatchObject({ blueprintSummary: {
+      key: 'castle', contentHash: design.contentHash, anchor: [10, 64, 20], cursor: 1,
+    } });
     const read = await call({ inspect: { key: 'castle', cells: [[0, 2, 0]] } });
     expect(read.meta).toMatchObject({ blueprintCells: {
       contentHash: design.contentHash, anchor: [10, 64, 20], cells: [{ at: [0, 2, 0], state: stone }],

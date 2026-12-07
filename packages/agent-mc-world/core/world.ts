@@ -4672,6 +4672,7 @@ export class MinecraftWorld implements World {
             const brief = { status: 'throttled', mode: parsed.mode, detail, changed: false,
               query_anchor: anchor, observed_at: observedAt, since: previous.observedAt,
               ...(next ? { next_safe_read: next } : {}),
+              ...(!next ? { hint: '场景未变，勿连续轮询 mc_observe；请直接提交动作或 end_turn。' } : {}),
               note: runningTask ? '同范围读数未变。' + TASK_DELIVERY_HINT : '同范围读数未变，已省略重复摘要。可继续行动，需明细传 detail:"full"。' };
             return reply({ ...brief, readout }, false, readout, brief);
           }
@@ -4754,6 +4755,7 @@ export class MinecraftWorld implements World {
                 changed: false,
                 query_anchor: anchor,
                 ...(next ? { next_safe_read: next } : {}),
+                ...(!next ? { hint: '场景未变，勿连续轮询 mc_observe；请直接提交动作或 end_turn。' } : {}),
                 since: previous.observedAt,
                 observed_at: observedAt,
                 note: !next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 3
@@ -7077,9 +7079,35 @@ export class MinecraftWorld implements World {
   private blueprintInspect(op: Extract<BlueprintOp, { kind: 'inspect' }>): ToolOutcome {
     const current = this.blueprints.get(op.key);
     if (!current) return { text: `[mc_blueprint 失败] 蓝图「${op.key}」未装载`, failed: true };
+    const binding = this.blueprints.binding(op.key);
+    const anchor = binding?.anchor ?? null;
+    if (!op.cells) {
+      const cursor = binding?.cursor ?? 0;
+      const progress = blueprintProgress(current.plan.steps, cursor);
+      const pct = Math.round(progress.ratio * 100);
+      const billNote = this.blueprints.noteOf(op.key);
+      const top = materialsTop(current.plan);
+      const blueprintSummary = {
+        key: current.key, name: current.name,
+        siteMode: current.blueprint.site_mode, sizeXYZ: current.blueprint.size_xyz,
+        totalSteps: progress.steps.total, placeCells: current.plan.placeCells,
+        versionId: current.versionId, contentHash: current.contentHash,
+        anchor, cursor, progressPct: pct, topMaterials: top,
+      };
+      return {
+        text: `[mc_blueprint] 「${op.key}」${current.name ? `「${current.name}」` : ''} `
+          + `${current.blueprint.size_xyz.join('×')} [${blueprintModeText(current.blueprint)}]，`
+          + `版本 ${current.versionId}，摘要 ${current.contentHash}；`
+          + `${current.plan.placeCells} 格/${progress.steps.total} 步，`
+          + (anchor ? `锚点 [${anchor.join(',')}]，进度 ${cursor}/${progress.steps.total}（${pct}%，${CURSOR_AS_OF}）` : '当前世界未开工')
+          + (billNote ? `（${billNote}）` : '')
+          + `；用料 top: ${top}。`
+          + '\n查局部格填 inspect:{key,cells:[[x,y,z]]}；施工用 mc_do build。',
+        meta: { blueprintSummary },
+      };
+    }
     const result = readBlueprintCellStates(current.blueprint, op.cells);
     if (!result.ok) return { text: `[mc_blueprint 失败] ${result.error}`, failed: true };
-    const anchor = this.blueprints.binding(op.key)?.anchor ?? null;
     const blueprintCells = {
       key: current.key, versionId: current.versionId, contentHash: current.contentHash,
       sizeXYZ: current.blueprint.size_xyz, anchor, cells: result.cells,

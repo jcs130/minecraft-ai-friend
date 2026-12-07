@@ -5,7 +5,7 @@ import { cpuMemorySimilarity, cpuMemoryVector } from './memory-cpu-vector.ts';
 
 /** Curated bilingual Minecraft domain intent aliases (expanding user intent to exact skill/guide concepts without any LLM). */
 export const MC_INTENT_ALIASES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/修耐久|修理|耐久|修复|合书|附魔书|铁砧|repair|rename/iu, 'anvil repair combine enchant book durability 铁砧 修理 耐久 附魔'],
+  [/修耐久|修理|耐久|修复|合并|合书|附魔书|铁砧|repair|rename/iu, 'anvil repair combine craft grid 徒手合并 enchant book durability 铁砧 修理 耐久 附魔'],
   [/洗附魔|去附魔|砂轮|grindstone|disenchant/iu, 'grindstone remove enchantment'],
   [/附魔台|附魔|enchanting|enchant/iu, 'enchant enchantment table lapis'],
   [/烧炼|冶炼|熔炉|烧铁|烧肉|smelt|furnace|cook/iu, 'smelt furnace fuel cook'],

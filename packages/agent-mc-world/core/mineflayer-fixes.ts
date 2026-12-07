@@ -97,6 +97,7 @@ interface CraftRecipe {
   inShape?: Array<Array<{ id: number } | null>> | null;
   ingredients?: Array<{ id: number }> | null;
   requiresTable: boolean;
+  preferredSlots?: Map<number, number[]>;
 }
 
 /** 挖掘目标方块;免得为一个类型引入 prismarine-block 依赖 */
@@ -1555,12 +1556,27 @@ async function craftOnce(
   }
 
   for (const [id, destSlots] of bySource) {
+    const preferred = recipe.preferredSlots?.get(id);
+    let pickIndex = 0;
     let from: number | null = null;
     for (const dest of destSlots) {
       if (!window.selectedItem || window.selectedItem.type !== id) {
         await stashCursor(bot, window, from, id);
-        const src = window.findInventoryItem(id, null, false);
-        if (!src) throw new Error(`包里没有可用的${itemLabel(bot, id)}`);
+        let src: { slot: number } | null = null;
+        if (preferred) {
+          while (pickIndex < preferred.length) {
+            const slotNum = preferred[pickIndex++]!;
+            const candidate = window.slots[slotNum];
+            if (candidate && candidate.type === id && candidate.count > 0) {
+              src = { slot: slotNum };
+              break;
+            }
+          }
+          if (!src) throw new Error(`指定耐久或槽位的${itemLabel(bot, id)}已不在原位，先重查背包`);
+        } else {
+          src = window.findInventoryItem(id, null, false);
+          if (!src) throw new Error(`包里没有可用的${itemLabel(bot, id)}`);
+        }
         from = src.slot;
         // Keep part of the source stack in its slot until it is fully needed.
         // Otherwise a delayed pickup can fill the temporarily empty slot and

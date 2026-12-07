@@ -556,13 +556,13 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         },
         inspect: {
           type: 'object',
-          description: '读取局部蓝图状态和版本摘要，不查询或修改世界。',
+          description: '读取蓝图摘要（仅传 key）或指定格状态（加传 cells:[[x,y,z],...]），不查询或修改世界。',
           additionalProperties: false,
           properties: {
             key: { type: 'string' },
             cells: { type: 'array', items: BLUEPRINT_CELL_SCHEMA, minItems: 1, maxItems: BLUEPRINT_CELL_INSPECT_LIMIT },
           },
-          required: ['key', 'cells'],
+          required: ['key'],
         },
         patch: {
           type: 'object',
