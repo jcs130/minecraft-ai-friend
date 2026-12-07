@@ -224,7 +224,7 @@ export function chooseTool(
       pick: null,
       canDrop: false,
       need,
-      error: `能保住${zhName(block.name)}掉落的工具都临近损坏(${worn});节约模式没动方块;本步写 tool:"fastest" 或具体工具名可临时覆盖`,
+      error: `能保住${zhName(block.name)}掉落的工具都临近损坏(${worn});节约模式没动方块;先补一把合适的备用工具，紧急时可用 tool:"fastest" 或具体工具名临时覆盖`,
     };
   }
   const pool = usable.sort(toolOrder(plan.mode));
