@@ -88,7 +88,7 @@ describe('Gentle Multiplayer Navigation, Vertical Access, Exploration Pulse & RS
         escape: { active: false },
       } as unknown as SkillContext;
       Object.assign(h.bot, { dig: async () => { throw new Error('Should not dig protected roof'); } });
-      await expect(skillSurfaceLand(h.bot as unknown as Bot, ctx)).rejects.toThrow(/人工建筑方块/);
+      await expect(skillSurfaceLand(h.bot as unknown as Bot, ctx)).rejects.toThrow(/来源未核实，没拆/);
 
       // Check MAX_SURFACE_CLIMB constant and ensure ladder/scaffolding guidance is intact
       expect(MAX_SURFACE_CLIMB).toBe(8);

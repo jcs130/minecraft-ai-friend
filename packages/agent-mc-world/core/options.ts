@@ -203,6 +203,17 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       support: 'supported', evidence: ['本索引没有额外扫描；没报告的地点与文字保持未知'],
       checks: ['文字保留外部来源；看、开编辑器和真正读到文字不同；操作拒绝不等于路线封死'],
       read: [guide({ skills: ['observe', 'look', 'use'] })], source },
+    { id: 'core.signposts', intents: ['explore'], title: '给探索入口、基地和补给点留牌',
+      purpose: '给值得重访的地方留一块朝向来路的告示牌，简写地名、用途、返程方向或已确认的危险。',
+      support: 'supported', evidence: ['可查牌文与读回写入结果。当前牌子、位置与放置权限需现场核对。'],
+      checks: [
+        '只在有权限的安全空位用 build 放新牌。确认是本次新放的牌，再用 use 的 text 写字。保留他人的牌文与结构。',
+        '牌文用短行。等服务端回读文字相符，再用 mc_observe mode:"sites" 复核。仅放置成功或打开编辑框不算写好。',
+        '用 mc_map set 登记已核实的坐标，dimension 填当前实际世界键。路标表是暂态，长留的复访点另存同世界地点记忆。',
+        '已建立的基地和固定补给点可用 mc_map camp 按当前世界登记，并用 mc_bag detail:"camp" 回查。库存以最近实查为准。',
+      ],
+      read: [guide({ skills: ['build', 'use'] }), { tool: 'mc_map', args: {} },
+        { tool: 'mc_bag', args: { detail: 'camp' } }], source },
     { id: 'core.map-exploration', intents: ['explore', 'travel'], title: '制作、开启与查看原版地图（记录已探索区域）',
       purpose: '用原版地图（filled_map）直观区分已探索与未探索方向，放副手即可边走边绘，避免原地绕圈。',
       support: 'supported',
@@ -367,6 +378,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
     .filter(o => o.intents.includes(intent)
       && o.id !== 'core.methods'
       && o.id !== 'core.sandbox-activities'
+      && o.id !== 'core.signposts'
       && (o.id !== 'core.horse-travel' || mountScene)
       && (o.id !== 'core.map-exploration' || mapScene)
       && (o.id !== 'core.animal-husbandry' || (animalScene && intent === animalIntent)))

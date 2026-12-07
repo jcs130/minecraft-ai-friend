@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
-import { parseSceneReview, SCENE_REVIEW_MODES } from '../core/analysis-jobs.ts';
+import { parseSceneReview, SCENE_REVIEW_MODES, SCENE_REVIEW_PURPOSES } from '../core/analysis-jobs.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { DEFAULT_SUBMAP_POLICY, renderSubmapReuseNotice, SubmapKeyframeManager } from '../core/submap-keyframe.ts';
 import { submapMedium, submapOxygen, submapObservedEntities, submapSectorSummaries } from '../core/submap-observation.ts';
@@ -134,7 +134,7 @@ describe('SubmapKeyframeManager', () => {
 });
 
 describe('mc_review_view submap integration', () => {
-  it('exposes submap mode while keeping mc_review_view parameter schema compact (< 275 chars)', () => {
+  it('exposes submap mode without using schema budget beyond the added survey enum value', () => {
     expect(SCENE_REVIEW_MODES).toContain('submap');
     expect(parseSceneReview({ mode: 'submap', focus: '找最近的海岸' })).toEqual({
       mode: 'submap',
@@ -143,7 +143,8 @@ describe('mc_review_view submap integration', () => {
       force_image: undefined,
     });
     const decl = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_review_view')!;
-    expect(JSON.stringify(decl.parameters).length).toBeLessThan(275);
+    expect(SCENE_REVIEW_PURPOSES).toContain('structure_survey');
+    expect(JSON.stringify(decl.parameters).length).toBeLessThan(275 + ',"structure_survey"'.length);
   });
 
   it('captures once, reuses within 24 blocks with 0 screenshots, and refreshes on force or drift', async () => {

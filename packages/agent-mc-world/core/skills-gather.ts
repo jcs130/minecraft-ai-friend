@@ -221,7 +221,7 @@ export async function skillCollect(
   if (exact && count !== 1) throw new SkillBlocked('精确采集一次只处理一个指定格');
   block = registryTargetName(bot, block);
   if (/^stripped_.*_log$/.test(block)) {
-    throw new SkillBlocked('去皮原木是加工过的建筑材料，不能作为自动采木目标；请找天然未去皮原木。若是明确拆除建筑，改用精确坐标的挖掘操作');
+    throw new SkillBlocked('去皮原木是加工过的建筑材料，采木时请保留并寻找天然未去皮原木');
   }
   const ids = matchBlockIds(bot, block);
   if (ids.length === 0) throw new SkillBlocked(categoryScopeText(block) ?? `不认识「${block}」这种方块`);
@@ -249,7 +249,7 @@ export async function skillCollect(
   };
   const structureNote = (): string => skippedStructures.size === 0 ? ''
     : `登记蓝图${[...new Set(skippedStructures.values())].map((key) => `「${key}」`).join('、')}`
-      + '的结构材料已保留，不作为批量采集来源；明确拆改请用精确坐标的 dig';
+      + '的结构材料已保留。需要拆改时先核对归属与权限。';
   const skippedSupports = new Set<string>();
   const isSupport = (candidate: ReturnType<Bot['blockAt']>): boolean => {
     if (!candidate || !isTemporaryScaffoldBlock(bot, candidate)) return false;

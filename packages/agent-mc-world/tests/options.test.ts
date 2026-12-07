@@ -31,6 +31,21 @@ describe('outcome-oriented capability discovery', () => {
       .not.toContain('比较途中周转箱');
   });
 
+  it('offers contextual signposts only on demand with readback and separate map and camp records', () => {
+    const s = minecraftOptionsFromSnapshot(snapshot(), foods, { ...state, version: '1.21.11',
+      frontier: { shallowDirections: [], maxDistance: 0,
+        pacingLoop: { minutes: 2, spanBlocks: 9, pathBlocks: 64, netBlocks: 1, distinctChunks: 2 } } });
+    const result = readMinecraftOptions(s, { intent: 'explore' }) as { options: MinecraftOption[] };
+    const signposts = result.options.find(o => o.id === 'core.signposts')!;
+    expect(signposts.checks).toEqual(expect.arrayContaining([
+      expect.stringContaining('服务端回读文字相符'), expect.stringContaining('当前实际世界键'), expect.stringContaining('路标表是暂态'),
+    ]));
+    expect(signposts.read).toContainEqual({ tool: 'mc_bag', args: { detail: 'camp' } });
+    expect(renderMinecraftOptionIndex(s)).toBe(renderMinecraftOptionIndex({
+      ...s, options: s.options.filter(o => o.id !== 'core.signposts'),
+    }));
+  });
+
   it('keeps a placed boat and current mount in the focused travel facts when carried boats are zero', () => {
     const entities = [{entityId:493494,name:'boat',visible:true,distance:3},
       {entityId:2,name:'oak_boat',visible:false,distance:2},

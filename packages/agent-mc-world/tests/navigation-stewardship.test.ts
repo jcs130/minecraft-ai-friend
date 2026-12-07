@@ -68,7 +68,7 @@ it.each(['1.21.11', '1.21.1'])('protects fixture blocks from automatic digging a
   try {
     const { moves } = bridge();
     const optOut = bridge({ protectBuiltBlocks: () => false }).moves;
-    for (const name of ['oak_door', 'oak_fence_gate', 'crafting_table', 'furnace', 'white_bed', 'chest']) {
+    for (const name of ['oak_door', 'oak_fence_gate', 'crafting_table', 'furnace', 'white_bed', 'chest', 'rail', 'spawner']) {
       expect(isProtectedBuiltBlock(name), name).toBe(true);
       expect(moves.blocksCantBreak.has(bot.registry.blocksByName[name].id), name).toBe(true);
       expect(optOut.blocksCantBreak.has(bot.registry.blocksByName[name].id), name).toBe(true);
@@ -83,6 +83,9 @@ it.each(['1.21.11', '1.21.1'])('protects fixture blocks from automatic digging a
     expect(checkSafeToBreak(optOut, 'spruce_planks')).toBe(true);
     for (const name of ['stone', 'dirt', 'deepslate', 'coal_ore', 'oak_log'])
       expect(checkSafeToBreak(moves, name), name).toBe(true);
+    h.set(1, 65, 0, 'rail');
+    expect(checkSafeToBreak(moves, 'stone')).toBe(false);
+    expect(checkSafeToBreak(optOut, 'stone')).toBe(true);
   } finally {
     h.close();
   }
