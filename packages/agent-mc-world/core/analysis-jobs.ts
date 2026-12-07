@@ -6,7 +6,7 @@ export type AnalysisKind = 'view' | 'blueprint' | 'battle';
 
 export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
 export const SCENE_REVIEW_MODES = ['first', 'third', 'overview', 'submap'] as const;
-export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique'] as const;
+export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique', 'structure_survey'] as const;
 type SceneReviewMode = typeof SCENE_REVIEW_MODES[number];
 type SceneReviewPurpose = typeof SCENE_REVIEW_PURPOSES[number];
 
@@ -18,7 +18,8 @@ export function parseSceneReview(args: Record<string, unknown>): {
     || (force_image !== undefined && typeof force_image !== 'boolean')
     || (mode !== undefined && !SCENE_REVIEW_MODES.some(value => value === mode))
     || (focus !== undefined && (typeof focus !== 'string' || focus.length > 200))
-    || (purpose !== undefined && !SCENE_REVIEW_PURPOSES.some(value => value === purpose))) return null;
+    || (purpose !== undefined && !SCENE_REVIEW_PURPOSES.some(value => value === purpose))
+    || (purpose === 'structure_survey' && mode !== undefined && mode !== 'first' && mode !== 'third')) return null;
   return {
     mode: mode as SceneReviewMode | undefined,
     purpose: purpose as SceneReviewPurpose | undefined,
@@ -27,7 +28,7 @@ export function parseSceneReview(args: Record<string, unknown>): {
   };
 }
 
-export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|overview|submap), focus (<=200), purpose (general|build_critique).';
+export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|overview|submap), focus (<=200), purpose (general|build_critique|structure_survey). structure_survey requires first or third view.';
 type Terminal = 'completed' | 'failed' | 'cancelled' | 'stale' | 'timed_out';
 type Status = 'accepted' | 'running' | Terminal;
 
@@ -171,7 +172,7 @@ export const MINECRAFT_ANALYSIS_TOOL = {
       force_image: { type: 'boolean' },
       focus: { type: 'string', maxLength: 200 },
       mode: { type: 'string', enum: [...SCENE_REVIEW_MODES], description: 'view only. Overview requires a viewer restricted to seen terrain.' },
-      purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES], description: 'view only.' },
+      purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES], description: 'view only. structure_survey compares visible geometry and blocks without assigning ownership or permission.' },
       job_id: { type: 'string', maxLength: 40 },
     },
     required: ['op'],

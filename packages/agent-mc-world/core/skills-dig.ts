@@ -31,7 +31,9 @@ import {
 } from './until.ts';
 import { spiralAlignmentError } from './tunnel-alignment.ts';
 import { observedBlock, observationView } from './perception-sight.ts';
+import { UndergroundDiscoveryTracker } from './underground-discovery.ts';
 import { isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
+import { structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 
 const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
@@ -57,11 +59,21 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   { approachOccluded = true }: { approachOccluded?: boolean } = {}): Promise<string> {
   const cells = shapeCells(bot, call.shape, call.anchors, call.fill, EXCAVATE_CELL_CAP);
   if (call.storage === 'remove' && cells.length !== 1) throw new SkillBlocked('主动拆除储物容器必须指定一格');
+  const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) =>
+    structureProtectionEvidence(bot, block, call.storage === 'remove' && isStorageBlock(block.name));
   if (call.dryRun) {
     const reading = readRegion(observationView(bot), cells);
     const lines = [`试算${SHAPE_ZH[call.shape]}(共 ${cells.length} 格): ${compositionText(reading)}。`];
     const permission = firstProtectedBreak(bot, cells);
     if (permission) lines.push(`${permission}。`);
+    for (const cell of cells) {
+      const block = blockAtCell(bot, cell);
+      if (!block || AIR_NAMES.has(block.name) || LIQUIDS.has(block.name)) continue;
+      const preservation = preserveStructure(block);
+      if (!preservation) continue;
+      lines.push(`${structureProtectionNote(preservation)}。`);
+      break;
+    }
     const noDrop = noDropMaterials(bot, reading);
     if (noDrop.length > 0) lines.push(`现在的家伙挖 ${noDrop.join('、')} 不掉东西,挖碎就没了。`);
     lines.push(...miningToolPlanNotes(bot, reading, ctx, call.tool));
@@ -110,6 +122,9 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
 
   const keep = new Upkeep(bot, ctx);
   let invBefore = invSnapshot(bot);
+  const underground = call.storage === 'remove' ? null : new UndergroundDiscoveryTracker(bot);
+  const newCuts = new Set<string>();
+  let lastSurveyAt = cellKeyOf(feetAtStart);
   let removalNote = '';
   // 仍有物料的工作站保留；储物容器以原生方块身份为准。
   const ledgered = new Set(
@@ -124,6 +139,13 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   /** 护住的里面有没有 take 掏不了的工作站(工作台):出路跟箱/炉不是同一条 */
   let guardedStation = false;
   let guardedAt: Cell | null = null;
+  let preserved = 0;
+  let preservedExample = '';
+  const recordPreserved = (value: NonNullable<ReturnType<typeof preserveStructure>>) => {
+    preserved++;
+    if (!preservedExample) preservedExample = structureProtectionNote(value);
+    return 'skipped' as const;
+  };
   let dug = 0;
   let noDrop = 0;
   let noDropSample = '';
@@ -159,6 +181,8 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       if (!retainStorage && !FURNACE_KINDS.has(b.name) && !CONTAINER_FIND.includes(b.name)) guardedStation = true;
       return 'skipped';
     }
+    const initiallyPreserved = initiallyVisible ? preserveStructure(b) : null;
+    if (initiallyPreserved) return recordPreserved(initiallyPreserved);
     if (b.diggable === false) { undiggable++; undiggableSample = b.name; return 'skipped'; }
     // 邻接危险闸只检查岩浆，不因相邻水格阻断。
     if (nearLavaAt(bot, c)) { nearLava++; return 'skipped'; }
@@ -214,6 +238,8 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     await equipToolFor(bot, b, ctx, miningToolPlan(call.tool));
     const losesDrop = typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null);
     checkAbort(ctx);
+    const currentlyPreserved = preserveStructure(b);
+    if (currentlyPreserved) return recordPreserved(currentlyPreserved);
     try {
       if (call.storage === 'remove') {
         const beforeIds = new Set(Object.keys(bot.entities ?? {}));
@@ -237,6 +263,14 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     dug++;
     approachesSinceDig = 0;
     ctx.progress?.(dug, targets.length);
+    if (underground) {
+      newCuts.add(cellKeyOf(c));
+      const from = cellKeyOf(feetNow);
+      if (dug % 4 === 0 || from !== lastSurveyAt) {
+        underground.sample(newCuts);
+        lastSurveyAt = from;
+      }
+    }
     await keep.light((cc) => inRegion.has(cellKeyOf(cc)));
     return 'dug';
   };
@@ -275,10 +309,13 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     if (dug === before) break;
   }
   const invisible = pending.length;
+  if (dug > 0) underground?.sample(newCuts);
   // 收尾走一趟掉落物:挖是站在坑外挖的,东西落进坑里没人捡。不扫的话 5×5×5 那种体量
   // 只有七成进包 —— 挖掉了不等于到手,而回执报的是到手那个数。
   if (dug > 0) await sweepDrops(bot, ctx);
   const notes: string[] = [];
+  const discovery = underground?.receiptNote();
+  if (discovery) notes.push(discovery);
   if (dug > 0) notes.push(lootNote(invBefore, bot));
   if (removalNote) notes.push(removalNote, '原有内容是否全部回收未知');
   if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})手上的工具挖了不掉东西,挖碎了就没了`);
@@ -289,6 +326,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       : '如决定拆除，另用两个相同 box 锚点和 storage:"remove"';
     notes.push(`${guarded} 格是保留的容器或工作站(${guardedSample}),没动它;${how}`);
   }
+  if (preserved > 0) notes.push(`保留 ${preserved} 格（${preservedExample}）。沿现有通路绕开，必要时用 mc_observe sites 核对`);
   const worksLine = worksNote(worksHit, (ms) => ctx.clock?.(ms) ?? new Date(ms).toISOString().slice(11, 19));
   if (worksLine) notes.push(worksLine);
   if (nearLava > 0) notes.push(`${nearLava} 块紧贴着岩浆,没动`);
@@ -300,12 +338,12 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   notes.push(...keep.tally());
   const tail = `${notes.length > 0 ? `${notes.join(';')}。` : ''}挖完人在 ${cellText(feetOf(bot))}`;
   if (dug === 0) {
-    const visibilityOnly = invisible > 0 && guarded + undiggable + nearLava + underfoot + unreachable.length + approachBudgetDeferred === 0;
+    const visibilityOnly = invisible > 0 && guarded + preserved + undiggable + nearLava + underfoot + unreachable.length + approachBudgetDeferred === 0;
     throw new SkillBlocked(`一块都没挖成:${notes.join(';') || '全都够不着'}`, [], 'local',
-      visibilityOnly ? 'target-not-visible' : undefined);
+      visibilityOnly ? 'target-not-visible' : preserved > 0 ? 'protection-denied' : undefined);
   }
-  if (invisible + approachBudgetDeferred + guarded > 0) {
-    ctx.partial?.(`挖开了 ${dug}/${targets.length} 块，仍有 ${invisible + approachBudgetDeferred} 格待换站位或重查视线，保留 ${guarded} 个容器或工作站`);
+  if (invisible + approachBudgetDeferred + guarded + preserved > 0) {
+    ctx.partial?.(`挖开了 ${dug}/${targets.length} 块，仍有 ${invisible + approachBudgetDeferred} 格待换站位或重查视线，保留 ${guarded + preserved} 格设施或结构`);
   }
   return `挖开了 ${dug}/${targets.length} 块。${tail}`;
 }
@@ -619,6 +657,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const initialVisibleOreKeys = autoOreWatch && oreWatch.ids.length > 0
     ? new Set(visibleUntilHits(bot, oreWatch.ids, UNTIL_DIG_RADIUS).map(cellKeyOf))
     : new Set<string>();
+  const underground = vertical && !spiral && rise > 0 ? null : new UndergroundDiscoveryTracker(bot);
+  const newCuts = new Set<string>();
   const dugOres: UntilHit[] = [];
   let stepDugWatchHits: UntilHit[] = [];
 
@@ -627,6 +667,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (!b || b.boundingBox !== 'block') return;
     const permission = breakPermissionNote(bot, b);
     if (permission) stop(permission);
+    const preservation = structureProtectionEvidence(bot, b);
+    if (preservation) stop(`${structureProtectionNote(preservation)}。沿现有通路绕行或另选开挖面`, 'protection-denied');
     // 挖开前检查六个正邻格的岩浆，覆盖侧面和后方。
     if (nearLavaAt(bot, c)) stop(`(${c.x}, ${c.y}, ${c.z}) 紧贴着岩浆,不敢挖,停在这。`);
     await equipToolFor(bot, b, ctx, miningToolPlan(call.tool));
@@ -637,6 +679,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     const dugName = b.name;
     const dugType = b.type;
     await digBlock(bot, b, ctx);
+    if (underground) newCuts.add(cellKeyOf(c));
     if (oreIdSet.has(dugType)) {
       dugOres.push({ x: c.x, y: c.y, z: c.z, what: zhName(dugName), name: dugName });
     }
@@ -650,6 +693,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     // (螺旋楼梯往上也是挖出来的,只有塌空那几格才垫)
     const did = !spiral && vertical && rise > 0 ? '垫了' : '挖了';
     const notes = [`${kind}${did} ${steps}/${planned} ${vertical ? '格' : '步'},人在 ${cellText(feetOf(bot))}`];
+    const discovery = underground?.receiptNote();
+    if (discovery) notes.push(discovery);
     if (steps > 0) notes.push(lootNote(invBefore, bot));
     if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})挖了不掉东西`);
     if (includeOreSightings && dugOres.length > 0) {
@@ -713,8 +758,13 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       + `${collectHint}，停在这${tailTag}`;
   };
   /** 未到终点即受阻，分别报告实际挖掘位置、垫脚量和停止原因。 */
-  const stop = (why: string, code?: SkillBlocked['code']): never => {
-    throw new SkillBlocked(`${kind}没${arrive}:${why}`, facts(), 'local', code);
+  const stop = (why: string, code?: SkillBlocked['code'], blockedFooting?: Cell): never => {
+    if (newCuts.size > 0 || blockedFooting) underground?.sample(newCuts, blockedFooting);
+    const discovery = underground?.receiptNote();
+    const reason = `${kind}没${arrive}:${why}`;
+    if (!discovery) throw new SkillBlocked(reason, facts(), 'local', code);
+    const [sighting, followUp] = discovery.split('\n');
+    throw new SkillBlocked(`${sighting}\n${reason}\n${followUp}`, facts(), 'local', code);
   };
   const carveExposedFaces = async (cells: readonly Cell[]): Promise<void> => {
     const pending = [...cells];
@@ -780,7 +830,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       if (LIQUIDS.has(below.name)) return stop(`下一级台阶底下 (${under.x}, ${under.y}, ${under.z}) 碰上${zhName(below.name)},停在这。`);
       if (below.boundingBox !== 'block' && !(await keep.footing(under,
         '若脚下有实心支撑，可另行试算直塔（at 放正上方、不带 spiral）'))) {
-        return stop(`下一级台阶 (${next.x}, ${next.y}, ${next.z}) 底下塌空,垫也没垫上(${keep.why('footing')})，楼梯断在这一格。`);
+        return stop(`下一级台阶 (${next.x}, ${next.y}, ${next.z}) 底下塌空,垫也没垫上(${keep.why('footing')})，楼梯断在这一格。`,
+          undefined, next);
       }
       stepDugWatchHits = [];
       await carveExposedFaces(carve);
@@ -792,6 +843,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       }
       steps++;
       ctx.progress?.(steps, planned);
+      underground?.sample(newCuts);
       const hitText = await checkEarlyStop();
       if (hitText) return hitText;
       // 火把不贴在接下来要挖的格子上(与斜通道同一条教训)
@@ -835,7 +887,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         if (!below) return stop(`再往下 (${under.x}, ${under.y}, ${under.z}) 的区块还没加载出来。`);
         if (LIQUIDS.has(below.name)) return stop(`再往下 (${under.x}, ${under.y}, ${under.z}) 碰上${zhName(below.name)},停在这。`);
         if (below.boundingBox !== 'block' && !(await keep.footing(under))) {
-          return stop(`挖开 (${next.x}, ${next.y}, ${next.z}) 下面就是空的,垫也没垫上(${keep.why('footing')}),再挖就是往下掉。`);
+          return stop(`挖开 (${next.x}, ${next.y}, ${next.z}) 下面就是空的,垫也没垫上(${keep.why('footing')}),再挖就是往下掉。`,
+            undefined, next);
         }
       }
       stepDugWatchHits = [];
@@ -861,6 +914,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       }
       steps++;
       ctx.progress?.(steps, planned);
+      underground?.sample(newCuts);
       const hitText = await checkEarlyStop();
       if (hitText) return hitText;
       // 塔不插:下一格垫的正是现在脚底这一格,插在这儿就是自己占住自己的垫脚格
@@ -883,7 +937,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     let replanned = false;
     if (support.boundingBox !== 'block') {
       const fixed = await footing(next, cur);
-      if (!fixed) return stop(`前面 (${next.x}, ${next.y}, ${next.z}) 脚下悬空,垫脚也没垫上(${keep.why('footing')}),路断在这一格。`);
+      if (!fixed) return stop(`前面 (${next.x}, ${next.y}, ${next.z}) 脚下悬空,垫脚也没垫上(${keep.why('footing')}),路断在这一格。`,
+        undefined, next);
       replanned = fixed.y !== next.y;
       next = fixed;
     }
@@ -910,6 +965,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     cur = next;
     steps++;
     ctx.progress?.(steps, planned);
+    underground?.sample(newCuts);
     const hitText = await checkEarlyStop();
     if (hitText) return hitText;
     if (replanned) {

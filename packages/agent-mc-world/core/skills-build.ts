@@ -24,7 +24,7 @@ import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
 import { observedBlock } from './perception-sight.ts';
 import { nearbyAirColumns } from './executor-reflexes.ts';
-import { isProtectedBuiltBlock, MAX_SURFACE_CLIMB } from './navigation-stewardship.ts';
+import { MAX_SURFACE_CLIMB, structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 import { zhName } from './names.ts';
 import { equipToolFor } from './tools.ts';
 import { bodyInWater, headInWater } from './terrain.ts';
@@ -151,9 +151,10 @@ export async function skillSurfaceLand(bot: Bot, ctx: SkillContext): Promise<str
       }
       if (b.boundingBox !== 'block') continue;
       if (b.diggable === false) throw new SkillBlocked(`我往上爬了 ${climbed} 格,头顶是${zhName(b.name)},挖不动${where()}`);
-      if (isProtectedBuiltBlock(b.name)) {
+      const preservation = structureProtectionEvidence(bot, b);
+      if (preservation) {
         throw new SkillBlocked(
-          `头顶 (${cc.x}, ${cc.y}, ${cc.z}) 是人工建筑方块${zhName(b.name)}，不从下方捅穿屋顶${where()}；请走门/楼梯或用梯子/竹脚手架`,
+          `${structureProtectionNote(preservation)}。不从下方捅穿疑似屋顶${where()}；请走已有门或楼梯`,
         );
       }
       const above = blockAtCell(bot, { x: cc.x, y: cc.y + 1, z: cc.z });

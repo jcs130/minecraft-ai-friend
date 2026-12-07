@@ -1579,8 +1579,8 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     doc: `{"skill":"collect","block":"oak_log","count":3}  采集方块,只挖看得见的——埋在石头里的看不见,得先挖开或者找暴露的。
                                                  加 "buried":true = 看得见但走不过去时,允许挖条路过去(最多 4 次)。
                                                  作物默认只收 age 到顶的,没长成的留着；mature:true 也可显式写出。
-                                                 已开工蓝图中材质已对上的非作物格不作为采集来源；明确拆改用 excavate 指定形状和 anchors；单格用 shape:"box" 加两个相同坐标。
-                                                 collect 不支持 at，带指定坐标时整单拒绝；精确挖掘用 excavate 或 mymc_script 的原生 bot.dig。
+                                                 已开工蓝图中材质已对上的非作物格不作为采集来源。疑似结构先保留，再核对归属和权限。
+                                                 collect 不支持 at，带指定坐标时整单拒绝。普通方块精确挖掘用 excavate，单格用 shape:"box" 加两个相同坐标。
                                                  tool 不写=节约耐久;"fastest"=本步最快;物品 id=本步精确指定,都不改长期设置`,
     fields: [
       { key: 'block', kind: 'string', required: true, hint: getResourceActionContract('block').hint },
@@ -1725,6 +1725,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'excavate',
     doc: `{"skill":"excavate","shape":"box","anchors":[[160,-58,95],[168,-52,102]]}
                                                  按形状挖空间,shape/锚点同 build。一单最多 512 块;
+                                                 保留可见结构材料和设施下方的支撑格。坐标和材料匹配不能证明归属。
                                                  保留储物容器。主动拆除可用两个相同锚点指定一格并加 storage:"remove"，本步会报告确认的掉落和入包。
                                                  紧贴液体的格子不挖。tool 不写=节约耐久;"fastest"=本步最快;
                                                  物品 id=本步精确指定,都不改长期设置`,
