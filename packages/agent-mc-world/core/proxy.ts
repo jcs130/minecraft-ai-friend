@@ -115,6 +115,7 @@ export class MinecraftWorldProxy implements World {
     'minecraft.current_task': '(引擎尚未报告任务状态；用 mc_queue 现查)',
     'minecraft.goals': '(引擎尚未报告目标状态；用 mc_goal 现查)',
   };
+  private sceneHintCache: 'mc-building' | null | undefined = undefined;
   private lastConfigJson = '';
   private lastCaps: boolean | null = null;
   private configTimer: ReturnType<typeof setInterval> | null = null;
@@ -173,6 +174,13 @@ export class MinecraftWorldProxy implements World {
     if (!this.ready || !this.child?.connected || !cached || Date.now() - cached.observedAt > 5000
         || cached.observedAt - Date.now() > 1000) return null;
     return { ready: cached.ready, phase: cached.phase };
+  }
+
+  /** Forwarded or inferred scene hint for Cortico progressive tool disclosure. */
+  disclosureSceneHint(): 'mc-building' | null {
+    if (this.sceneHintCache !== undefined) return this.sceneHintCache;
+    const goalsLine = this.promptVars['minecraft.goals'] ?? '';
+    return /(?:^|[;[])\s*类型:(?:build|建造)\b|\(蓝图\s+[^:)]+:/.test(goalsLine) ? 'mc-building' : null;
   }
 
   tools(): ToolDef[] {
@@ -587,6 +595,7 @@ export class MinecraftWorldProxy implements World {
         this.storageCache = note.storage;
         this.promptVars = note.promptVars;
         this.requestFactsCache = note.requestFacts;
+        if (note.sceneHint !== undefined) this.sceneHintCache = note.sceneHint;
         this.connectionCache = note.connection && typeof note.connection.ready === 'boolean'
           && typeof note.connection.phase === 'string' && Number.isFinite(note.connection.observedAt)
           ? { ready: note.connection.ready, phase: note.connection.phase, observedAt: note.connection.observedAt } : null;

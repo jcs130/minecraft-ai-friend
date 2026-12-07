@@ -193,7 +193,7 @@ import { Aborted, SkillBlocked, SkillNoop, sleep, type BlueprintPlacementIntent 
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
-  buildObserveHistoryEntry, compactFootingForText, compactSummaryForText, findReusableObservation,
+  buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
   type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
@@ -552,6 +552,15 @@ interface VisualObservationJob {
   timedOut: boolean;
 }
 
+
+const ACTION_CONTRACT_MAX_CHARS = 1400;
+function compactActionContractText(text: string): string {
+  if (text.length <= ACTION_CONTRACT_MAX_CHARS) return text;
+  const head = text.slice(0, ACTION_CONTRACT_MAX_CHARS);
+  const nl = head.lastIndexOf('\n');
+  const cut = nl >= 700 ? head.slice(0, nl) : head;
+  return `${cut}\n…（完整说明可调 mc_tool_help / mc_help）`;
+}
 
 /** Compact LLM-facing spatial readout for summary digests while keeping structured data/meta intact. */
 function compactReadoutForText(readout: Record<string, unknown> | null | undefined): Record<string, unknown> | undefined {
@@ -2008,6 +2017,18 @@ export class MinecraftWorld implements World {
       } catch { return '(读取当前任务失败)'; } })(),
       'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list, undefined, this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
     };
+  }
+
+  /** Suggests `mc-building` toolset when active goals include building or linked blueprints. */
+  disclosureSceneHint(): 'mc-building' | null {
+    try {
+      const goals = this.goalTable().list;
+      return goals.some((g) => g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint))
+        ? 'mc-building'
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   private currentFoodReserve(snap: WorldSnapshot, includeIds = false): string {
@@ -4415,6 +4436,7 @@ export class MinecraftWorld implements World {
               retryable: false, next_safe_read: null }, true);
           }
         }
+        const explicitDense = args.format === 'dense';
         const parsed = parseSpatialObservation(args.mode === 'voxels' && args.format === undefined && args.cursor === undefined ? {...args,format:'dense'} : args);
         if ('error' in parsed) {
           return reply(spatialArgumentDiagnostic(args, parsed.error), true);
@@ -4462,8 +4484,8 @@ export class MinecraftWorld implements World {
           const movingTask = currentTask?.skill !== undefined && PURE_MOVEMENT_SKILLS.has(currentTask.skill);
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
           let historyEntry: ObserveHistoryEntry | null = null;
-          if (detail === 'summary' && !hasCursor && anchorTuple && readout
-            && data.kind === 'voxels' && data.format === 'visible') {
+          if (detail === 'summary' && !explicitDense && !hasCursor && anchorTuple && readout
+            && data.kind === 'voxels' && (data.format === 'visible' || data.format === 'dense')) {
             const hazard = hazardTouch(bot);
             if (bodyInWater(bot) || hazard.touching || hazard.onFire || hazard.submerged) {
               this.recentObserveHistory.length = 0;
@@ -4476,7 +4498,7 @@ export class MinecraftWorld implements World {
           const withinFullBurst = detail === 'full' && !hasCursor
             && unchanged
             && previous?.lastFullObservedAtMs !== undefined
-            && nowMs - previous.lastFullObservedAtMs <= 8_000;
+            && nowMs - previous.lastFullObservedAtMs <= 15_000;
           const nextFullRepeat = withinFullBurst ? (previous.fullRepeatCount ?? 1) + 1 : 1;
           if (readout) {
             this.observeCache.delete(cacheKey);
@@ -4504,7 +4526,7 @@ export class MinecraftWorld implements World {
           if (detail === 'full') {
             if (!hasCursor) this.consecutiveObserveCount = nextTotal;
             const fullData = next ? { ...data, next_safe_read: { ...next, detail } } : data;
-            if (!hasCursor && unchanged && previous && nextFullRepeat >= 3) {
+            if (!hasCursor && unchanged && previous && nextFullRepeat >= 2) {
               const compactText = {
                 status: 'reused',
                 reused: true,
@@ -4520,7 +4542,8 @@ export class MinecraftWorld implements World {
               };
               return reply(fullData, false, readout, compactText);
             }
-            return reply(fullData, false, readout);
+            const compactReadout = compactReadoutForText(readout as unknown as Record<string, unknown> | null);
+            return reply(fullData, false, readout, compactFullObserveForText(fullData, compactReadout));
           }
           if (!hasCursor) {
             this.consecutiveObserveCount = nextTotal;
@@ -7278,10 +7301,10 @@ export class MinecraftWorld implements World {
         ? JSON.stringify([callContext.turnId, role, name, skill]) : null;
       const recentlySentContract = contractKey !== null
         && (nowContract - (this.recentActionContracts.get(contractKey) ?? -Infinity)) < 60_000;
-      const actionContract = trimmedHelp && trimmedHelp.length <= 6000
+      const actionContract = trimmedHelp
         ? (recentlySentContract
           ? { skill, note: `本轮回执已提供 ${skill} 完整参数说明，请回看或按需调 mc_help` }
-          : { skill, text: trimmedHelp })
+          : { skill, text: compactActionContractText(trimmedHelp) })
         : null;
       if (contractKey !== null && actionContract?.text && !recentlySentContract) {
         this.recentActionContracts.delete(contractKey);
@@ -7299,7 +7322,10 @@ export class MinecraftWorld implements World {
       const helpTool = `mc_help ${JSON.stringify(correction.helpArguments)}`;
       const helpHint = actionContract?.text ? `已内联 ${skill} 技能说明（无需再调 ${helpTool}）`
         : actionContract?.note ? `优先回看本轮已给出的说明，需展开可调 ${helpTool}` : helpTool;
-      const recoveryLine = `${stepCount > 1 ? `整批未提交（共 ${stepCount} 步均未执行）` : '整批未提交'}，当前任务和待办保留。${helpHint}；请按上方参数说明修正后在本轮直接重新调用 ${name} 执行原计划${hasObserveStep ? '（纯空间观察请直接用 mc_observe，无需塞进 mc_do）' : ''}，勿仅记笔记后结束回合。`;
+      const buildBlueprintNote = skill === 'build'
+        ? ' 盖房/搭大结构优先用 mc_blueprint 查看或设计蓝图，再用 mc_do build {blueprint, at} 施工。'
+        : '';
+      const recoveryLine = `${stepCount > 1 ? `整批未提交（共 ${stepCount} 步均未执行）` : '整批未提交'}，当前任务和待办保留。${helpHint}；请按上方参数说明修正后在本轮直接重新调用 ${name} 执行原计划${hasObserveStep ? '（纯空间观察请直接用 mc_observe，无需塞进 mc_do）' : ''}，勿仅记笔记后结束回合。${buildBlueprintNote}`;
       return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\n${recoveryLine}`, correction);
     }
     if (!this.executor) return { text: this.toolLog(name, args, `[${name} 失败] World 未启动`), failed: true };

@@ -9,6 +9,7 @@ type Bounds = [number, number, number, number, number, number];
 
 export interface ObserveHistoryEntry {
   mode: string;
+  format: string;
   anchor: [number, number, number];
   worldBounds: Bounds;
   observedAt: string;
@@ -63,16 +64,47 @@ function materialsMapFromSummary(summary: Record<string, unknown>): Map<string, 
 }
 
 function surfaceSignatures(data: Record<string, unknown>): { structures: string; geometry: string } {
-  if (!Array.isArray(data.blocks) || !Array.isArray(data.palette)) return { structures: '', geometry: '' };
-  const palette = data.palette as Array<{ name: string; stateId: number; sign?: unknown }>;
+  const palette = Array.isArray(data.palette)
+    ? data.palette as Array<{ name: string; stateId?: number; properties?: unknown; sign?: unknown }>
+    : null;
+  if (!palette) return { structures: '', geometry: '' };
   const structures: string[] = [];
   const geometry: string[] = [];
-  for (const [x, y, z, index] of data.blocks as Array<[number, number, number, number]>) {
-    const material = palette[index];
-    if (!material) continue;
-    const cell = JSON.stringify([x, y, z, material.name, material.stateId, material.sign ?? null]);
-    geometry.push(cell);
-    if (!AMBIENT_TERRAIN_MATERIAL_RE.test(material.name)) structures.push(cell);
+  if (data.format === 'visible' && Array.isArray(data.blocks)) {
+    for (const [x, y, z, index] of data.blocks as Array<[number, number, number, number]>) {
+      const material = palette[index];
+      if (!material) continue;
+      const cell = JSON.stringify([x, y, z, material.name, material.stateId ?? null, material.sign ?? null]);
+      geometry.push(cell);
+      if (!AMBIENT_TERRAIN_MATERIAL_RE.test(material.name)) structures.push(cell);
+    }
+  } else if (data.format === 'dense' && Array.isArray(data.cells)
+    && Array.isArray(data.bounds) && data.bounds.length === 6 && data.bounds.every(Number.isInteger)) {
+    const bounds = data.bounds as Bounds;
+    const nx = bounds[3] - bounds[0] + 1;
+    const nz = bounds[5] - bounds[2] + 1;
+    const cells = data.cells as number[];
+    for (let idx = 0; idx < cells.length; idx++) {
+      const index = cells[idx]!;
+      if (index < 0) continue;
+      const material = palette[index];
+      if (!material) continue;
+      const dx = idx % nx;
+      const rem = (idx - dx) / nx;
+      const dz = rem % nz;
+      const dy = (rem - dz) / nz;
+      const cell = JSON.stringify([
+        bounds[0] + dx, bounds[1] + dy, bounds[2] + dz,
+        material.name, material.stateId ?? null, material.sign ?? null,
+      ]);
+      geometry.push(cell);
+      if (material.name !== 'air' && material.name !== 'cave_air' && material.name !== 'void_air'
+        && !AMBIENT_TERRAIN_MATERIAL_RE.test(material.name)) {
+        structures.push(cell);
+      }
+    }
+  } else {
+    return { structures: '', geometry: '' };
   }
   const digest = (items: string[]) => createHash('sha256').update(items.sort().join('\n')).digest('hex');
   return { structures: digest(structures), geometry: digest(geometry) };
@@ -96,7 +128,7 @@ export function buildObserveHistoryEntry(input: {
   data: Record<string, unknown>;
 }): ObserveHistoryEntry | null {
   const { data, summary } = input;
-  if (data.kind !== 'voxels' || data.format !== 'visible'
+  if (data.kind !== 'voxels' || (data.format !== 'visible' && data.format !== 'dense')
     || (input.mode !== 'summary' && input.mode !== 'voxels')) return null;
   const bounds = data.requested_bounds;
   if (!Array.isArray(bounds) || bounds.length !== 6 || !bounds.every(Number.isInteger)) return null;
@@ -106,6 +138,7 @@ export function buildObserveHistoryEntry(input: {
   const surface = surfaceSignatures(data);
   return {
     mode: input.mode,
+    format: data.format,
     anchor: input.anchor,
     worldBounds: [...bounds] as Bounds,
     observedAt: input.observedAt,
@@ -129,6 +162,7 @@ export function findReusableObservation(
 ): ObserveReuseMatch | null {
   for (let i = history.length - 1; i >= 0; i--) {
     const prev = history[i]!;
+    if (prev.format !== current.format) continue;
     const ageMs = options.nowMs - prev.observedAtMs;
     if (ageMs < 0) continue;
     const horizontal = Math.hypot(current.anchor[0] - prev.anchor[0], current.anchor[2] - prev.anchor[2]);
@@ -185,4 +219,62 @@ export function compactFootingForText(footing: unknown, anchor: unknown): unknow
     return rest;
   }
   return f;
+}
+
+function isUnitCollision(collision: unknown): boolean {
+  if (!Array.isArray(collision) || collision.length !== 1) return false;
+  const box = collision[0];
+  return Array.isArray(box) && box.length === 6
+    && box[0] === 0 && box[1] === 0 && box[2] === 0 && box[3] === 1 && box[4] === 1 && box[5] === 1;
+}
+
+/** Compact LLM-facing `detail:"full"` payload while leaving `result.data` & `meta.observation` untouched. */
+export function compactFullObserveForText(
+  fullData: Record<string, unknown>,
+  compactReadout?: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...fullData };
+  const hasNextSafeRead = Boolean(out.next_safe_read);
+  for (const key of ['source', 'geometry', 'complete_scope', 'coordinate_system', 'units']) {
+    delete out[key];
+  }
+  if (hasNextSafeRead) {
+    delete out.next;
+    delete out.next_cursor;
+  }
+  if (compactReadout) out.readout = compactReadout;
+  if (out.world && typeof out.world === 'object' && !Array.isArray(out.world)) {
+    const w = out.world as Record<string, unknown>;
+    out.world = { key: w.key, ...(w.dimension ? { dimension: w.dimension } : {}) };
+  }
+  if (out.summary && typeof out.summary === 'object' && !Array.isArray(out.summary)) {
+    const { unknownMeaning: _u, note: _n, ...restSummary } = compactSummaryForText(out.summary as Record<string, unknown>);
+    out.summary = restSummary;
+  }
+  if (out.coverage && typeof out.coverage === 'object' && !Array.isArray(out.coverage)) {
+    const cov = out.coverage as Record<string, unknown>;
+    const compactCov: Record<string, unknown> = {};
+    if (cov.remainingCount !== undefined) compactCov.remainingCount = cov.remainingCount;
+    if (cov.unknownCount !== undefined) compactCov.unknownCount = cov.unknownCount;
+    if (Array.isArray(cov.partialReasons) && cov.partialReasons.length > 0) compactCov.partialReasons = cov.partialReasons;
+    out.coverage = compactCov;
+  }
+  if (Array.isArray(out.palette)) {
+    out.palette = out.palette.map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+      const p = entry as Record<string, unknown>;
+      const compact: Record<string, unknown> = { name: p.name };
+      if (p.air === true) compact.air = true;
+      if (p.liquid === true) compact.liquid = true;
+      if (p.properties && typeof p.properties === 'object' && Object.keys(p.properties).length > 0) {
+        compact.properties = p.properties;
+      }
+      if (p.sign !== undefined) compact.sign = p.sign;
+      if (p.collision !== undefined && !isUnitCollision(p.collision)) {
+        compact.collision = p.collision;
+      }
+      return compact;
+    });
+  }
+  return out;
 }

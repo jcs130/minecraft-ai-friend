@@ -1,9 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
-import { parseGoal } from '../core/goal-board.ts';
+import { applyGoal, parseGoal, type GoalTable } from '../core/goal-board.ts';
 import { requestsGameAction } from '../core/game-chat-lane.ts';
+import { MinecraftWorld } from '../core/world.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { deferToolParameters } from '../src/client/tool-help.ts';
 import { parameterValidator } from '../src/contracts/tool-parameters.ts';
+import { methodHarness } from './method-harness.ts';
+
+const tmpDirs: string[] = [];
+const harnesses: ReturnType<typeof methodHarness>[] = [];
+
+afterEach(() => {
+  for (const r of harnesses.splice(0)) r.close();
+  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 describe('mc_goal usability and player goal-suggestion handoff', () => {
   it('advertises valid mc_goal examples and returns minimal_legal_example on deferred schema errors', () => {
@@ -58,5 +73,59 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
     expect(requestsGameAction('可米，我先去盖一间小屋了')).toBe(false);
     expect(requestsGameAction('Cormy, I want to craft a diamond sword today.')).toBe(false);
     expect(requestsGameAction('哈哈今天天气真不错')).toBe(false);
+  });
+
+  it('warns on duplicate goal topics, hints blueprint usage for build goals, guides mechanical milestone repair, and emits disclosureSceneHint', async () => {
+    const table: GoalTable = { list: [] };
+    const stamp = { day: 1, realTime: '2026-12-07T09:00:00+08:00', at: 1_000_000 };
+
+    const add1 = parseGoal({
+      add: {
+        text: '建雪林小屋',
+        kind: 'build',
+        target: 'shelter',
+        plan: [{ do: '放下工作台', verify: { source: 'inventory', item: 'crafting_table', count: 1 } }],
+      },
+    });
+    expect('error' in add1).toBe(false);
+    const msg1 = applyGoal(table, add1 as never, stamp);
+    expect(msg1).toContain('mc_blueprint');
+
+    const add2 = parseGoal({
+      add: {
+        text: '再建一个雪林小屋',
+        kind: 'build',
+        target: 'shelter',
+        plan: [{ do: '搭屋顶', judgment: '确认屋顶封顶' }],
+      },
+    });
+    expect('error' in add2).toBe(false);
+    const msg2 = applyGoal(table, add2 as never, stamp);
+    expect(msg2).toContain('已挂同类目标');
+    expect(msg2).toContain('#1(v1)');
+
+    const badMilestone = parseGoal({ milestone: { slot: 1, step: 1, judgment: '放好了' } }, table);
+    expect('error' in badMilestone).toBe(false);
+    const mMsg = applyGoal(table, badMilestone as never, stamp);
+    expect(mMsg).toContain('判断没登记');
+    expect(mMsg).toContain('revise');
+    expect(mMsg).toContain('"expectedRevision":1');
+
+    // Live MinecraftWorld disclosureSceneHint switches to 'mc-building' when a build goal is added and back to null when dropped
+    const dir = mkdtempSync(join(tmpdir(), 'mc-goal-hint-'));
+    tmpDirs.push(dir);
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
+    const r = methodHarness('1.21.1', () => world);
+    harnesses.push(r);
+    installWorldIdentity(r.bot);
+    r.bot._client.emit('login', { worldName: 'minecraft:overworld' });
+    const goalTool = world.tools().find((t) => t.name === 'mc_goal')!;
+    expect(world.disclosureSceneHint()).toBeNull();
+
+    await goalTool.handler({ add: { text: '盖前哨站', kind: 'build', target: 'shelter', plan: [{ do: '放蓝图', judgment: '确认蓝图就位' }] } }, { role: 'test', log: r.host.log });
+    expect(world.disclosureSceneHint()).toBe('mc-building');
+
+    await goalTool.handler({ drop: 1 }, { role: 'test', log: r.host.log });
+    expect(world.disclosureSceneHint()).toBeNull();
   });
 });
