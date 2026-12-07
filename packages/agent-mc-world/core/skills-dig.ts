@@ -25,7 +25,10 @@ import { corridorSafe } from './idle-actions.ts';
 import { LEDGER_GUARD_BLOCKS, ledgerBlockFact } from './placed-ledger.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
 import { chooseTool, equipToolFor, miningToolPlan, nearBreak } from './tools.ts';
-import { UNTIL_DIG_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote } from './until.ts';
+import {
+  UNTIL_DIG_RADIUS, type UntilHit, formatUntilVeinSummary, summarizeUntilHits,
+  untilBlockIds, untilUnknownNote, visibleUntilHits,
+} from './until.ts';
 import { spiralAlignmentError } from './tunnel-alignment.ts';
 import { observedBlock, observationView } from './perception-sight.ts';
 import { isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
@@ -601,6 +604,24 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   let steps = 0;
   let noDrop = 0;
   let noDropSample = '';
+  const explicitUntil = call.until !== undefined && call.until.length > 0;
+  // 下行通道/螺旋楼梯省略 until 时默认遇新矿石(#ores)停步；显式传 until:[] 时才跳过矿石直挖到底。
+  const autoOreWatch = call.until === undefined && rise < 0;
+  const oreWatch = bot.registry?.blocksByName ? untilBlockIds(bot, ['#ores']) : { ids: [], unknown: [] };
+  const oreIdSet = new Set(oreWatch.ids);
+  const stop2 = explicitUntil
+    ? untilBlockIds(bot, call.until!)
+    : autoOreWatch && oreWatch.ids.length > 0
+      ? oreWatch
+      : null;
+  const stopIdSet = new Set(stop2?.ids ?? []);
+  const stopNote = explicitUntil && stop2 ? untilUnknownNote(stop2.unknown) : '';
+  const initialVisibleOreKeys = autoOreWatch && oreWatch.ids.length > 0
+    ? new Set(visibleUntilHits(bot, oreWatch.ids, UNTIL_DIG_RADIUS).map(cellKeyOf))
+    : new Set<string>();
+  const dugOres: UntilHit[] = [];
+  let stepDugWatchHits: UntilHit[] = [];
+
   const digCell = async (c: Cell): Promise<void> => {
     const b = blockAtCell(bot, c);
     if (!b || b.boundingBox !== 'block') return;
@@ -613,16 +634,33 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       noDrop++;
       noDropSample = b.name;
     }
+    const dugName = b.name;
+    const dugType = b.type;
     await digBlock(bot, b, ctx);
+    if (oreIdSet.has(dugType)) {
+      dugOres.push({ x: c.x, y: c.y, z: c.z, what: zhName(dugName), name: dugName });
+    }
+    if (stopIdSet.has(dugType)) {
+      stepDugWatchHits.push({ x: c.x, y: c.y, z: c.z, what: zhName(dugName), name: dugName });
+    }
   };
-  /** 挖到哪一格、维持条件补了什么、掉了什么:挖通与没挖通两边共用的现场事实 */
-  const facts = (): string[] => {
+  /** 挖到哪一格、维持条件补了什么、掉了什么、沿途/壁面矿脉:挖通与没挖通两边共用的现场事实 */
+  const facts = (includeOreSightings = true): string[] => {
     // 塔的每一格是垫出来的,不是挖出来的;单位也跟着换,免得读成"挖了几步"
     // (螺旋楼梯往上也是挖出来的,只有塌空那几格才垫)
     const did = !spiral && vertical && rise > 0 ? '垫了' : '挖了';
     const notes = [`${kind}${did} ${steps}/${planned} ${vertical ? '格' : '步'},人在 ${cellText(feetOf(bot))}`];
     if (steps > 0) notes.push(lootNote(invBefore, bot));
     if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})挖了不掉东西`);
+    if (includeOreSightings && dugOres.length > 0) {
+      notes.push(`沿途挖过矿石:${formatUntilVeinSummary(summarizeUntilHits(bot, dugOres))}`);
+    }
+    if (includeOreSightings && steps > 0 && oreWatch.ids.length > 0) {
+      const exposed = visibleUntilHits(bot, oreWatch.ids, UNTIL_DIG_RADIUS);
+      if (exposed.length > 0) {
+        notes.push(`当前壁面露出矿石:${formatUntilVeinSummary(summarizeUntilHits(bot, exposed))}`);
+      }
+    }
     notes.push(...keep.tally());
     return notes;
   };
@@ -630,16 +668,50 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const arrive = !vertical ? '挖通' : rise > 0 ? '到顶' : '到底';
   const through = (): string => `${facts().join(';')}。${arrive}了`;
   /**
-   * 早停名单:每挖完一格看一眼周身。只有目标已经露出、与 collect 的可见性
-   * 判据一致时才收束；区块索引能查到的埋藏矿石不能当成已经碰到。
+   * 早停名单:每挖完一格看一眼周身（包含本步通道内直接挖到的目标与壁面新露出的目标）。
+   * 只认与 collect 一致的可见性判据；区块索引能查到的埋藏矿石不能当成已经碰到。
    */
-  const stop2 = call.until && call.until.length > 0 ? untilBlockIds(bot, call.until) : null;
-  const stopNote = stop2 ? untilUnknownNote(stop2.unknown) : '';
-  const earlyText = (h: UntilHit): string =>
-    `${facts().join(';')}。在 (${h.x}, ${h.y}, ${h.z}) 碰到了${h.what},停在这` +
-    `(没${arrive},until 说到这儿为止)${stopNote}`;
-  const early = (): UntilHit | null =>
-    (stop2 ? untilHit(bot, stop2.ids, UNTIL_DIG_RADIUS) : null);
+  const checkEarlyStop = async (): Promise<string | null> => {
+    if (!stop2) return null;
+    const visible = visibleUntilHits(
+      bot,
+      stop2.ids,
+      UNTIL_DIG_RADIUS,
+      autoOreWatch ? initialVisibleOreKeys : undefined,
+    );
+    if (visible.length === 0 && stepDugWatchHits.length === 0) return null;
+    if (bot.entities && Object.keys(bot.entities).length > 0) {
+      await sweepDrops(bot, ctx);
+    }
+    const primary = visible[0] ?? stepDugWatchHits[0];
+    const details: string[] = [];
+    const visibleSummary = visible.length > 0 ? summarizeUntilHits(bot, visible) : [];
+    const dugSummary = stepDugWatchHits.length > 0 ? summarizeUntilHits(bot, stepDugWatchHits) : [];
+    if (visibleSummary.length > 0) {
+      details.push(`壁面露出:${formatUntilVeinSummary(visibleSummary)}`);
+    }
+    if (dugSummary.length > 0) {
+      details.push(
+        `本步通道内已挖到:${formatUntilVeinSummary(dugSummary)}`
+        + (visibleSummary.length === 0 ? '，周围壁面暂未露出更多同类矿石，可留意周边一格是否还有矿脉延伸' : ''),
+      );
+    }
+    let collectHint = '';
+    if (visibleSummary.length > 0) {
+      const harvestable = visibleSummary.find((g) => !g.needTool);
+      if (harvestable?.name) {
+        collectHint = `；可用 collect 指定方块英文 id(如 ${harvestable.name})顺手把露出的矿脉挖干净`;
+      } else {
+        collectHint = '；当前随身镐等级不够采集所露矿石，先记下坐标或换高一级镐再来挖';
+      }
+    }
+    const tailTag = autoOreWatch
+      ? `(没${arrive},下行默认遇新矿停步;要跳过矿石直挖到底可传 until:[])`
+      : `(没${arrive},until 说到这儿为止)${stopNote}`;
+    return `${facts(false).join(';')}。在 (${primary.x}, ${primary.y}, ${primary.z}) 碰到了${primary.what}`
+      + (details.length > 0 ? `;${details.join(';')}` : '')
+      + `${collectHint}，停在这${tailTag}`;
+  };
   /** 未到终点即受阻，分别报告实际挖掘位置、垫脚量和停止原因。 */
   const stop = (why: string, code?: SkillBlocked['code']): never => {
     throw new SkillBlocked(`${kind}没${arrive}:${why}`, facts(), 'local', code);
@@ -710,6 +782,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         '若脚下有实心支撑，可另行试算直塔（at 放正上方、不带 spiral）'))) {
         return stop(`下一级台阶 (${next.x}, ${next.y}, ${next.z}) 底下塌空,垫也没垫上(${keep.why('footing')})，楼梯断在这一格。`);
       }
+      stepDugWatchHits = [];
       await carveExposedFaces(carve);
       try {
         await gotoGoal(bot, new goals.GoalBlock(next.x, next.y, next.z), ctx);
@@ -719,8 +792,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       }
       steps++;
       ctx.progress?.(steps, planned);
-      const h = early();
-      if (h) return earlyText(h);
+      const hitText = await checkEarlyStop();
+      if (hitText) return hitText;
       // 火把不贴在接下来要挖的格子上(与斜通道同一条教训)
       const ahead = new Set(all.slice(steps * 3).map(cellKeyOf));
       await keep.light((c) => ahead.has(cellKeyOf(c)));
@@ -765,6 +838,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
           return stop(`挖开 (${next.x}, ${next.y}, ${next.z}) 下面就是空的,垫也没垫上(${keep.why('footing')}),再挖就是往下掉。`);
         }
       }
+      stepDugWatchHits = [];
       await carveExposedFaces(carve);
       if (up) {
         // 上升前检查新脚格和头格的正邻岩浆；原为空气时 digCell 不会检查它们。
@@ -787,8 +861,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       }
       steps++;
       ctx.progress?.(steps, planned);
-      const h = early();
-      if (h) return earlyText(h);
+      const hitText = await checkEarlyStop();
+      if (hitText) return hitText;
       // 塔不插:下一格垫的正是现在脚底这一格,插在这儿就是自己占住自己的垫脚格
       if (!up) await keep.light();
     }
@@ -825,6 +899,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     }
     const permission = firstProtectedBreak(bot, carve);
     if (permission) return stop(permission);
+    stepDugWatchHits = [];
     await carveExposedFaces(carve);
     try {
       await gotoGoal(bot, new goals.GoalBlock(next.x, next.y, next.z), ctx);
@@ -835,8 +910,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     cur = next;
     steps++;
     ctx.progress?.(steps, planned);
-    const h = early();
-    if (h) return earlyText(h);
+    const hitText = await checkEarlyStop();
+    if (hitText) return hitText;
     if (replanned) {
       const rest = rasterize('line', [cur, target], 'solid');
       if (!Array.isArray(rest) || rest.length < 2) {

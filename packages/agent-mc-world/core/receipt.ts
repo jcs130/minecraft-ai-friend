@@ -114,8 +114,13 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
       const y = c.at[1];
       const delta = typeof y === 'string' && /^~[+-]?\d+$/.test(y) ? Number(y.slice(1)) : 0;
       const vertical = delta > 0 ? `（向上 ${delta} 格）` : delta < 0 ? `（向下 ${-delta} 格）` : '';
+      const untilTag = c.until && c.until.length > 0
+        ? `(${untilText(c.until).replace(/^,/, '')})`
+        : Array.isArray(c.until) && c.until.length === 0
+          ? '(遇矿不停)'
+          : '';
       return `${c.dryRun ? '试算:' : ''}挖${c.spiral ? '螺旋楼梯' : '通道'}到 ${anchorsText([c.at])}${vertical}` +
-        `${c.until && c.until.length > 0 ? `(${untilText(c.until).replace(/^,/, '')})` : ''}${tool}`;
+        `${untilTag}${tool}`;
     }
     case 'probe': return `探查${fillText(c)}${SHAPE_ZH[c.shape]} ${anchorsText(c.anchors)}`;
     case 'observe': return c.mode === 'sites' ? `检查落点 ${anchorsText(c.sites)}`

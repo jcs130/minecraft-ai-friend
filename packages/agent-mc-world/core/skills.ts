@@ -414,8 +414,8 @@ type FieldSpec = {
   schema?: Record<string, unknown>;
 } & (
   | { kind: 'string'; required?: true; hint?: string }
-  /** 一串英文 id(可带 `#类别`);空数组等于没写 */
-  | { kind: 'names'; hint?: string }
+  /** 一串英文 id(可带 `#类别`);默认空数组等于没写,设 retainEmpty 时保留显式 [] 用于关闭默认早停 */
+  | { kind: 'names'; hint?: string; retainEmpty?: true }
   | { kind: 'int'; lo: number; hi: number; def: number; unit?: string }
   | { kind: 'anchor'; required?: true; error: string }
   | { kind: 'flag'; retainFalse?: true }
@@ -671,7 +671,8 @@ export const PROBE_WHERE_SHOWN = 6;
  * 漏掉新方块。执行器先探一次 registry 的 tag 面(将来有了就走那条),取不到才落到这里。
  */
 export const UNTIL_CATEGORIES: Readonly<Record<string, (name: string) => boolean>> = {
-  ores: (n) => n.endsWith('_ore') || n === 'ancient_debris',
+  ores: (n) => n.endsWith('_ore') || n === 'ancient_debris'
+    || n === 'raw_iron_block' || n === 'raw_copper_block' || n === 'raw_gold_block',
   logs: (n) => n.endsWith('_log') || n.endsWith('_stem'),
   leaves: (n) => n.endsWith('_leaves'),
   chests: (n) => n === 'chest' || n === 'trapped_chest' || n === 'barrel',
@@ -1626,8 +1627,9 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  正上/正下 + "spiral" = 螺旋楼梯:绕脚下 2×2 井筒边挖边转,每格升降 1,
                                                  挖完上下都能走——下矿要能自己走回来就用这个,别用竖井
 {"skill":"tunnel","at":["~","~-30","~"],"until":["#ores"]}
-                                                 加 "until" = 挖的路上周围碰到这里头任何一样就停下来报坐标(算做完,
+                                                 加 "until" = 挖的路上周围碰到这里头任何一样就停下来报坐标与可见矿脉统计(算做完,
                                                  不再往终点挖)。名单写方块英文 id,也认类别 ${UNTIL_CATEGORY_DOC}。
+                                                 下行通道/螺旋楼梯（终点低于起点）不写 until 时，默认在挖到或壁面新露出矿石(${UNTIL_CATEGORY_DOC.split('/')[0]})时自动停步并报出坐标、方块英文 id、可见块数与当前镐等级提示，方便直接 collect 挖干净；若确实要跳过矿石直挖到底，本步显式传 "until":[]。
                                                  tool 不写=节约耐久;"fastest"=本步最快;物品 id=本步精确指定`,
     fields: [
       { key: 'at', kind: 'anchor', required: true, error: `tunnel 要 at:[x,y,z](通道终点;${RELATIVE_HINT})`, doc: '通道终点' },
@@ -1635,8 +1637,8 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'dryRun', kind: 'flag', doc: '试算施工材料。水平和斜向通道同时检查预定脚格的支撑、液体和未知格，有缺口时报告背包垫材。' },
       { key: 'tool', kind: 'string', hint: '物品英文 id 或 fastest', doc: '只覆盖本步;不写时节约耐久' },
       {
-        key: 'until', kind: 'names', hint: `方块英文 id 或类别 ${UNTIL_CATEGORY_DOC}`,
-        doc: '挖的路上碰到这里头任何一样就停',
+        key: 'until', kind: 'names', retainEmpty: true, hint: `方块英文 id 或类别 ${UNTIL_CATEGORY_DOC}`,
+        doc: '挖的路上碰到这里头任何一样就停；下行通道/螺旋楼梯省略时默认遇新矿石(#ores)停步，显式传 [] 可跳过矿石直挖到底',
       },
     ],
   },
@@ -2653,8 +2655,9 @@ function parseByFields(
           return { error: `${at} ${spec.name} 的 ${f.key} 最多 ${UNTIL_NAMES_MAX} 项` };
         }
         const names = (v as string[]).map((s) => s.trim()).filter(Boolean);
-        // 空数组不是「关掉」也不是错写:这一格本来就可以不给,收成没写
+        // 空数组不是「关掉」也不是错写:这一格本来就可以不给,收成没写;设 retainEmpty 时保留显式 []
         if (names.length > 0) out[f.key] = names;
+        else if (v.length === 0 && f.retainEmpty) out[f.key] = [];
         else if (v.length > 0) notes.push({ field: f.key, given: v, kind: 'dropped', why: '全是空名字' });
         break;
       }

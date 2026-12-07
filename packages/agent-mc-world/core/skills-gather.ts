@@ -68,7 +68,8 @@ export const DROP_SOURCE_HINT: Record<string, string> = {
 export function collectVisible(bot: Bot, p: { x: number; y: number; z: number }): boolean {
   if (canSeeBlockAt(bot, p)) return true;
   const b = blockAtCell(bot, p);
-  if (!b || b.boundingBox !== 'empty' || b.name === 'air') return false;
+  if (!b || b.name === 'air') return false;
+  if (b.boundingBox !== 'empty') return observedBlock(bot, p);
   const me = bot.entity.position;
   if (Math.hypot(me.x - (p.x + 0.5), me.y - (p.y + 0.5), me.z - (p.z + 0.5)) > 4.5) return false;
   const eye = me.offset(0, (bot.entity as {eyeHeight?: number}).eyeHeight ?? 1.62, 0);
