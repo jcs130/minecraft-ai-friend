@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
-import type { TaskReport } from '../core/executor.ts';
+import { causalNeeds, type TaskReport } from '../core/executor.ts';
 import { describeSkill } from '../core/receipt.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 import { parseSteps, type SkillCall } from '../core/skills.ts';
@@ -9,12 +9,18 @@ import { skillTunnel } from '../core/skills-dig.ts';
 import { collectVisible } from '../core/skills-gather.ts';
 import { methodHarness } from './method-harness.ts';
 import { summarizeUntilHits } from '../core/until.ts';
+import { gotoGoalOnce } from '../core/travel.ts';
 
 vi.mock('../core/travel.ts', async (original) => ({
   ...await original<typeof import('../core/travel.ts')>(),
   gotoGoal: async (bot: Bot, goal: { x: number; y: number; z: number }) => {
     bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
   },
+  gotoGoalOnce: vi.fn(async (bot: Bot, goal: { x: number; y: number; z: number }) => {
+    expect(bot.pathfinder.movements.canDig).toBe(false);
+    expect(bot.pathfinder.movements.scafoldingBlocks).toEqual([]);
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
+  }),
 }));
 
 afterEach(() => vi.restoreAllMocks());
@@ -76,6 +82,63 @@ function tunnelOreRig(items: Array<{ name: string; count: number }> = [{ name: '
   const ctx: SkillContext = { aborted: () => false, escape: { active: false }, noLight: true };
   return { ...h, bot, dug, ctx };
 }
+
+it('uses one walk-only lateral step to expose a spiral face and finishes at the original height', async () => {
+  const r = tunnelOreRig();
+  try {
+    r.set(-1, 64, 0, 'stone');
+    r.set(0, 64, -1, 'stone');
+    const moves = { canDig: true, scafoldingBlocks: [1] };
+    Object.assign(r.bot.pathfinder, { movements: moves, goto: vi.fn() });
+    r.bot.canDigBlock = () => r.bot.entity.position.z >= 1;
+    const before = vi.mocked(gotoGoalOnce).mock.calls.length;
+    const result = await skillTunnel(r.bot, { skill: 'tunnel', at: [0, 63, 0], spiral: true, until: [] }, r.ctx);
+    expect(vi.mocked(gotoGoalOnce).mock.calls).toHaveLength(before + 1);
+    expect(r.dug).toEqual(['1,63,0:stone']);
+    expect(r.bot.entity.position).toEqual(new Vec3(1.5, 63, 0.5));
+    expect(result).toContain('螺旋楼梯挖了 1/1 格');
+    expect(moves).toEqual({ canDig: true, scafoldingBlocks: [1] });
+  } finally { r.close(); }
+});
+
+it('keeps an unchanged spiral face blocked without re-digging a wall or moving into an unknown route', async () => {
+  const r = tunnelOreRig();
+  try {
+    r.bot.canDigBlock = () => false;
+    const before = vi.mocked(gotoGoalOnce).mock.calls.length;
+    await expect(skillTunnel(r.bot, { skill: 'tunnel', at: [0, 62, 0], spiral: true, until: [] }, r.ctx))
+      .rejects.toMatchObject({
+        code: 'target-not-visible',
+        decision: { completed: 0, remaining: 2, unit: 'cells', continue_when: expect.stringContaining('落脚') },
+      });
+    expect(vi.mocked(gotoGoalOnce).mock.calls).toHaveLength(before);
+    expect(r.dug).toEqual([]);
+  } finally { r.close(); }
+});
+
+it('returns original spiral progress and a concrete bag check when the exact pickaxe is absent', async () => {
+  const r = tunnelOreRig();
+  try {
+    await expect(skillTunnel(r.bot, { skill: 'tunnel', at: [0, 60, 0], spiral: true, tool: 'iron_pickaxe' }, r.ctx))
+      .rejects.toMatchObject({
+        code: 'resource-unavailable',
+        decision: {
+          completed: 0, remaining: 4, unit: 'cells',
+          continue_when: expect.stringContaining('iron_pickaxe'),
+          next_safe_read: { tool: 'mc_bag', arguments: { detail: 'slots' } },
+        },
+      });
+    expect(r.dug).toEqual([]);
+  } finally { r.close(); }
+});
+
+it('binds a performed spiral to preceding exact-tool crafting but keeps independent previews', () => {
+  const craft: SkillCall = { skill: 'craft', item: 'stone_pickaxe', count: 1 };
+  const tunnel: SkillCall = { skill: 'tunnel', at: ['~', 30, '~'], spiral: true, tool: 'stone_pickaxe' };
+  expect(causalNeeds([craft, tunnel], 1, null)).toEqual([{ step: 1, items: ['stone_pickaxe'] }]);
+  expect(causalNeeds([craft, { ...tunnel, dryRun: true }], 1, null)).toEqual([]);
+  expect(causalNeeds([craft, { ...tunnel, tool: 'fastest' }], 1, null)).toEqual([]);
+});
 
 it('auto-stops a descending spiral on an exposed foot-level lapis vein even without until and when single center-ray fails', async () => {
   const r = tunnelOreRig();

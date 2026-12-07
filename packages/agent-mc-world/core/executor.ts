@@ -345,6 +345,10 @@ export function skillNeeds(call: SkillCall, bot: Bot | null): string[] {
     case 'lead': return call.target ? [LEAD_ITEM] : [];
     case 'use': return call.item ? [call.item] : [];
     case 'equip': return call.item ? [call.item] : [];
+    case 'tunnel': {
+      const plan = miningToolPlan(call.tool);
+      return !call.dryRun && plan.mode === 'exact' ? [plan.item] : [];
+    }
     case 'eat': return [call.item];
     case 'toss': case 'stow': return [call.item];
     default: return [];
