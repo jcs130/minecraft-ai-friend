@@ -24,8 +24,11 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ContainerLevelAccess;
 import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.FurnaceMenu;
+import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -33,7 +36,6 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.fml.common.Mod;
@@ -46,6 +48,7 @@ import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.ExplosionEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.slf4j.Logger;
+import qiandeng.folkways.protection.mixin.FurnaceReadback;
 
 @Mod("qiandeng_folkways_protection")
 public final class SettlementProtection {
@@ -211,18 +214,27 @@ public final class SettlementProtection {
             player.sendSystemMessage(Component.literal("青穗里的生产库存暂时无法查看。"));
             return;
         }
-        boolean chest = Site.chest(at.getX(), at.getY(), at.getZ());
-        String name = chest ? "青穗里生产仓 · 仅查看" : "青穗里熔炉 · 仅查看";
-        if (!chest) {
-            String fire = level.getBlockState(at).getValue(BlockStateProperties.LIT) ? "燃烧中" : "未点燃";
-            player.sendSystemMessage(Component.literal("青穗里熔炉：" + fire + "。前三格依次为原料、燃料、成品。"));
+        if (inventory instanceof FurnaceBlockEntity furnace) {
+            // CraftFurnaceView requires a furnace block entity. This copy is detached from the level.
+            var snapshot = new FurnaceBlockEntity(at, furnace.getBlockState());
+            snapshot.loadWithComponents(furnace.saveWithoutMetadata(level.registryAccess()), level.registryAccess());
+            var progress = new SimpleContainerData(FurnaceMenu.DATA_COUNT);
+            var active = ((FurnaceReadback) furnace).qiandengji$furnaceProgress();
+            for (int index = 0; index < progress.getCount(); index++) {
+                progress.set(index, active.get(index));
+            }
+            player.openMenu(new SimpleMenuProvider(
+                    (id, slots, ignored) -> new FurnaceSnapshotMenu(id, slots, snapshot, progress, level, at),
+                    Component.literal("青穗里熔炉 · 仅查看")));
+            return;
         }
         var snapshot = new SimpleContainer(27);
         for (int slot = 0; slot < Math.min(inventory.getContainerSize(), snapshot.getContainerSize()); slot++) {
             snapshot.setItem(slot, inventory.getItem(slot).copy());
         }
         player.openMenu(new SimpleMenuProvider(
-                (id, slots, ignored) -> new StockSnapshotMenu(id, slots, snapshot, level, at), Component.literal(name)));
+                (id, slots, ignored) -> new StockSnapshotMenu(id, slots, snapshot, level, at),
+                Component.literal("青穗里生产仓 · 仅查看")));
     }
 
     private static final class StockSnapshotMenu extends ChestMenu {
@@ -254,6 +266,44 @@ public final class SettlementProtection {
         @Override
         public ItemStack quickMoveStack(Player player, int slot) {
             return ItemStack.EMPTY;
+        }
+    }
+
+    private static final class FurnaceSnapshotMenu extends FurnaceMenu {
+        private final ServerLevel level;
+        private final BlockPos at;
+        private boolean explained;
+
+        FurnaceSnapshotMenu(int id, Inventory slots, FurnaceBlockEntity snapshot, SimpleContainerData progress,
+                            ServerLevel level, BlockPos at) {
+            super(id, slots, snapshot, progress);
+            this.level = level;
+            this.at = at.immutable();
+        }
+
+        @Override
+        public boolean stillValid(Player player) {
+            return player.level() == level && player.distanceToSqr(at.getCenter()) <= 64 && mayResolveStock(level, at);
+        }
+
+        @Override
+        public void clicked(int slot, int button, ClickType type, Player player) {
+            if (!explained) {
+                explained = true;
+                player.displayClientMessage(Component.literal("生产库存仅供查看，不能取放物品。"), false);
+            }
+            broadcastFullState();
+        }
+
+        @Override
+        public ItemStack quickMoveStack(Player player, int slot) {
+            return ItemStack.EMPTY;
+        }
+
+        @Override
+        public void handlePlacement(boolean max, RecipeHolder<?> recipe, ServerPlayer player) {
+            // The recipe book may fill real player slots before an ordinary slot click is issued.
+            broadcastFullState();
         }
     }
 

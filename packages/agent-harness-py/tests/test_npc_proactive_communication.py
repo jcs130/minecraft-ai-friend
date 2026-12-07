@@ -692,6 +692,30 @@ def test_guide_uses_local_supply_and_real_guide_bearing_without_offering_items()
     assert ground_model_reply(state, '我给你指路，先跟着光粒走。') == '我给你指路，先跟着光粒走。'
 
 
+def test_guide_folkways_location_and_city_cart_do_not_reuse_the_old_spawn_scene():
+    from agent_mc_harness.guide_feedback import ground_model_reply, question_line
+
+    stale_scene = {
+        "scene": {"areaName": "千灯新村"},
+        "ownerState": {"worldKey": "qiandengji:folkways_settlement"},
+        "campaignDirection": "西南方向约 80 格",
+    }
+    for question in ("伙伴，这里是什么地方？", "我们现在在哪儿？", "这是哪里？"):
+        assert question_line(stale_scene, question) == "我们现在在青穗里。"
+    legacy = {"ownerState": {"world": "folkways_settlement"}}
+    assert question_line(legacy, "这里是哪？") == "我们现在在青穗里。"
+    assert question_line({}, "这里是什么地方？") == "我还没确认区域名称，可以先看罗盘上的当前位置。"
+    cart = "打开罗盘的主线页乘免费马车去千灯主城，乘车免登记。"
+    for question in ("伙伴，怎么去主城？", "进城之前要找书衡登记吗？", "免费马车在哪？"):
+        assert question_line(stale_scene, question) == cart
+    assert question_line(stale_scene, "主城里的公会怎么登记？") is None
+    assert question_line(stale_scene, "主城的书衡在哪？") is None
+    false_scene = "这里是千灯纪的新村广场，夜里挺安全的；先找书衡登记再进城。"
+    assert ground_model_reply(stale_scene, false_scene) == "我们现在在青穗里。"
+    assert ground_model_reply({}, "去主城得先找书衡登记，登记完才能坐马车。") == cart
+    assert ground_model_reply(stale_scene, "可以回新村广场补给。") == "可以回新村广场补给。"
+
+
 def test_guide_recent_speech_budget_and_current_encounter_wording():
     from agent_mc_harness.guide_feedback import signal_line
     from agent_mc_harness.npc import guide_speech_gap

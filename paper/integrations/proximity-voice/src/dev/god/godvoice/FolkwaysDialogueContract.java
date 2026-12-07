@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +40,17 @@ final class FolkwaysDialogueContract {
     }
 
     record Remembered(String input, String reply) {}
+
+    static final class HttpFailure extends IOException {
+        private final int status;
+
+        HttpFailure(String lane, int status) {
+            super(lane + " unavailable (HTTP " + status + ")");
+            this.status = status;
+        }
+
+        int status() { return status; }
+    }
 
     FolkwaysDialogueContract(String address, Path tokenFile) throws IOException {
         endpoint = loopback(address, "/v1/villager/decide");
@@ -85,18 +97,19 @@ final class FolkwaysDialogueContract {
         try {
             var response = future.get(request.timeout().orElseThrow().toMillis(), TimeUnit.MILLISECONDS);
             if (response.statusCode() != 200) {
-                throw new IOException(lane + " unavailable (HTTP " + response.statusCode() + ")");
+                throw new HttpFailure(lane, response.statusCode());
             }
             byte[] body = response.body();
             if (body.length == 0 || body.length > limit) throw new IOException(lane + " has invalid response size");
             return body;
         } catch (TimeoutException timeout) {
             future.cancel(true);
-            throw new IOException(lane + " deadline elapsed", timeout);
+            throw new HttpTimeoutException(lane + " deadline elapsed");
         } catch (InterruptedException interrupted) {
             future.cancel(true);
             throw interrupted;
         } catch (ExecutionException transport) {
+            if (transport.getCause() instanceof HttpTimeoutException timeout) throw timeout;
             throw new IOException(lane + " transport failed", transport.getCause());
         }
     }

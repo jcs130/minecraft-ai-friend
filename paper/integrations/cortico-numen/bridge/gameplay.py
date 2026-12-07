@@ -203,9 +203,28 @@ def _travel_outcomes(lines: list[str], target: str):
             yield "rejected", row
 
 
+DELIVERY_BLOCKS = frozenset({
+    "public_storage_full", "public_storage_unavailable", "public_storage_full_or_unavailable",
+})
+
+
+def _guild_delivery_outcomes(lines: list[str]):
+    for row in _records(lines, "MC_GUILD_DELIVERY"):
+        reason, category = row.get("reason"), row.get("category")
+        if (row.get("status") == "denied" and row.get("itemsDebited") is False
+                and isinstance(reason, str) and reason in DELIVERY_BLOCKS):
+            yield "rejected", row
+        elif (row.get("status") == "success" and isinstance(category, str)
+                and category in {"weapons", "armor", "supplies", "misc"} and isinstance(row.get("item"), str) and type(row.get("amount")) is int and row["amount"] > 0
+                and isinstance(row.get("boxes"), list) and row["boxes"]):
+            yield "completed", {**row, "reason": "delivered"}
+
+
 def _command_outcomes(words: list[str], lines: list[str]):
     if len(words) == 2 and words[0] in {"goto", "teleport"}:
         yield from _travel_outcomes(lines, words[1].casefold())
+    elif words == ["guild", "claim"]:
+        yield from _guild_delivery_outcomes(lines)
     elif len(words) >= 3 and words[:2] == ["guild", "exam"] and words[2] in {"start", "submit"}:
         for row in _records(lines, "MC_GUILD_EXAM"):
             exam = row.get("examId")
@@ -261,6 +280,12 @@ def _gameplay_command_receipt(receipt: ActionReceipt, line: str) -> ActionReceip
     if len(statuses) > 1:
         status = "unknown"
         data = {"kind": "gameplay_command", "reason": "conflicting_server_results"}
+    if status == "rejected" and record["reason"] in DELIVERY_BLOCKS:
+        data["alternative_probes"] = ["numen_status", "numen_inventory", "numen_survey"]
+        output += ("\nDelivery is blocked without debiting items; keep the commission and leave its slot alone. "
+                   "Wait for evidence of storage availability before retrying. Choose one independent next action "
+                   "this turn: check an immediate body need, or survey a reachable place and make a safe useful move. "
+                   "Do not retry an exam that is blocked by the occupied slot.")
     if status in {"accepted", "unknown"}:
         data["next_safe_read"] = "numen_status" if words[1] in {"goto", "teleport"} else "numen_result"
         if words[1:3] == ["dungeon", "rejoin"]:

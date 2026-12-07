@@ -897,7 +897,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const server = createServer((req, res) => { void handleRequest(req, res); });
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
-      const pathname = new URL(req.url ?? '/', origin).pathname;
+      const requestUrl = new URL(req.url ?? '/', origin);
+      const pathname = requestUrl.pathname;
       if ((req.method !== 'GET' && !(req.method === 'DELETE' && pathname === '/capture-lease'))
           || req.headers.host !== `127.0.0.1:${options.port}`) { res.writeHead(403); res.end(); return; }
       if (localSkin && pathname === localSkin.skinUrl) {
@@ -950,7 +951,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       }
       if (pathname === '/server-screen') {
         let body: unknown = { kind: 'none' };
-        try { body = viewerServerScreen(bot); } catch { body = { kind: 'none' }; }
+        try { body = viewerServerScreen(bot, Number(requestUrl.searchParams.get('page') ?? 1),
+          requestUrl.searchParams.has('openedAt') ? Number(requestUrl.searchParams.get('openedAt')) : null); } catch { body = { kind: 'none' }; }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         res.end(JSON.stringify(body)); return;
       }

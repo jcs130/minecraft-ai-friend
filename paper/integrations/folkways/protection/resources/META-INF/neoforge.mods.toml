@@ -3,7 +3,7 @@ loaderVersion="[4,)"
 license="MIT"
 [[mods]]
 modId="qiandeng_folkways_protection"
-version="0.1.2"
+version="0.1.3"
 displayName="Qiandengji Folkways Settlement Protection"
 
 [[dependencies.qiandeng_folkways_protection]]

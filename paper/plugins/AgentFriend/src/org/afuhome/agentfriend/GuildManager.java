@@ -1408,10 +1408,25 @@ final class GuildManager implements Listener {
             int deliveryChest = dynamic != null ? dynamic.chest() : plugin.taskMarket().isMarket(quest.id())
                     ? plugin.taskMarket().chest(player) : -1;
             if (deliveryChest >= 0) {
-                delivery = plugin.guildShared().deposit(deliveryChest, new ItemStack(offer, quest.target()));
+                GuildSharedStorage.Deposit deposit = plugin.guildShared().deposit(deliveryChest, new ItemStack(offer, quest.target()));
+                delivery = deposit.receipt();
                 if (delivery == null) {
-                    player.sendMessage(ChatColor.YELLOW + "同类公共仓库已满或不可用；未扣物，任务保留。/mycli guild shared 查同类全部箱；将可用公共物资领取到本人库存腾位后再 claim，箱体或权限异常请联系服主，其他公共箱先核对权限。");
-                    player.sendMessage("MC_GUILD_DELIVERY {\"schemaVersion\":1,\"status\":\"denied\",\"reason\":\"public_storage_full_or_unavailable\",\"itemsDebited\":false}");
+                    boolean full = "public_storage_full".equals(deposit.reason());
+                    player.sendMessage(ChatColor.YELLOW + (full
+                            ? "同类公共仓库放不下本次供货。补给有空间后可再交；现在可以先做别的活动。"
+                            : "同类公共仓库暂不可用。请让管理者核对箱体与公共权限；现在可以先做别的活动。")
+                            + "未扣物，任务保留。/mycli guild shared 可查询同类仓库。");
+                    var result = new com.google.gson.JsonObject();
+                    result.addProperty("schemaVersion", 1);
+                    result.addProperty("status", "denied");
+                    result.addProperty("reason", deposit.reason());
+                    result.addProperty("itemsDebited", false);
+                    result.addProperty("taskId", quest.id());
+                    result.addProperty("category", GuildSharedStorage.IDS.get(deliveryChest));
+                    result.addProperty("item", offer.getKey().toString());
+                    result.addProperty("requested", quest.target());
+                    result.addProperty("availableCapacity", deposit.capacity());
+                    player.sendMessage("MC_GUILD_DELIVERY " + result);
                     return;
                 }
                 deliveryCategory = deliveryChest; deliveredMaterial = offer;

@@ -20,7 +20,7 @@ $argfile = Join-Path $destination 'javac.args'
     Set-Content -LiteralPath $argfile -Encoding utf8NoBOM
 & (Join-Path $Jdk 'bin/javac.exe') "@$argfile"
 if ($LASTEXITCODE -ne 0) { throw "javac failed with exit $LASTEXITCODE" }
-$artifact = Join-Path $destination 'qiandeng-folkways-settlement-0.1.1.jar'
+$artifact = Join-Path $destination 'qiandeng-folkways-settlement-0.1.2.jar'
 & (Join-Path $Jdk 'bin/jar.exe') --create --file $artifact -C $classes . `
     -C (Join-Path $PSScriptRoot 'resources') . -C (Split-Path $PSScriptRoot -Parent) resident-cohort.json
 if ($LASTEXITCODE -ne 0) { throw "jar failed with exit $LASTEXITCODE" }

@@ -3,6 +3,7 @@ package org.qiandengji.guidelectern;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import net.kyori.adventure.text.Component;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -58,10 +59,11 @@ public final class GuideLecternPlugin extends JavaPlugin implements Listener {
     private void openGuide(Player player, ItemStack original) {
         ItemStack readingCopy = original.clone();
         BookMeta meta = (BookMeta) readingCopy.getItemMeta();
-        if (!meta.hasPages()) {
-            meta.setPages(fallbackPages);
-            readingCopy.setItemMeta(meta);
-        }
+        meta.setTitle(TITLE);
+        meta.setAuthor(AUTHOR);
+        meta.displayName(Component.text(TITLE));
+        if (!meta.hasPages()) meta.setPages(fallbackPages);
+        readingCopy.setItemMeta(meta);
         getServer().getScheduler().runTask(this, () -> {
             if (player.isOnline() && player.getWorld().getKey().equals(WORLD)) player.openBook(readingCopy);
         });

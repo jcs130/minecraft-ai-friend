@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import { isAuthMeLoginDialog, minecraftTextComponent, unwrapNbt } from './nbt-text.mjs';
-import { bookPage, readOpenedBook, type ReadableBook } from './window-protocol.ts';
+import { bookPage, readBookItem, readOpenedBook, type ReadableBook } from './window-protocol.ts';
 import { beginViewerInteraction, clearViewerInteraction } from './viewer-interaction.ts';
 
 /**
@@ -28,6 +28,7 @@ export interface ServerScreen {
 
 interface ScreenBot extends EventEmitter {
   _client: EventEmitter & { write: (name: string, params: unknown) => unknown };
+  quickBarSlot?: number;
   heldItem?: { name?: string; components?: unknown; nbt?: unknown } | null;
 }
 
@@ -86,8 +87,21 @@ export function installServerScreens(bot: ScreenBot): () => void {
     set(parseDialog(packet));
   };
   const onClear = () => { if (st.current?.kind === 'dialog') set(null); };
+  // Paper temporarily presents the written item in the active slot, then restores
+  // the original stack. Read the exact slot before it is restored by the next packet.
+  const bookSlots = new Map<number, ReadableBook>();
+  const onSlot = (packet: { windowId?: number; slot?: number; item?: unknown }) => {
+    if (packet.windowId !== 0 || !Number.isInteger(packet.slot) || packet.slot! < 36 || packet.slot! > 45) return;
+    const book = readBookItem(packet.item);
+    if (book) bookSlots.set(packet.slot!, book);
+    else bookSlots.delete(packet.slot!);
+  };
+  const onItems = (packet: { windowId?: number }) => { if (packet.windowId === 0) bookSlots.clear(); };
   const onBook = (packet: Record<string, unknown> = {}) => {
-    const book = readOpenedBook(bot, packet);
+    const offhand = packet.hand === 1 || packet.hand === 'off_hand' || packet.hand === 'offhand';
+    const slot = offhand ? 45 : Number.isInteger(bot.quickBarSlot) && bot.quickBarSlot! >= 0 && bot.quickBarSlot! < 9
+      ? 36 + bot.quickBarSlot! : null;
+    const book = (slot === null ? null : bookSlots.get(slot)) ?? readOpenedBook(bot, packet);
     const title = book.title || '书本';
     const body: string[] = [];
     if (book.author) body.push(`作者 ${book.author}`);
@@ -105,14 +119,17 @@ export function installServerScreens(bot: ScreenBot): () => void {
     set({ kind: 'death', openedAt: Date.now(), title: '你死了', body: [], buttons: [{ index: 0, label: '重生', tooltip: null, action: { type: 'respawn' } }],
       dialogType: null, canCloseWithEscape: false, exitAction: null, inputs: [], reference: null });
   };
-  const onRespawn = () => { clearViewerInteraction(bot); if (st.current) set(null); };
+  const onRespawn = () => { bookSlots.clear(); clearViewerInteraction(bot); if (st.current) set(null); };
   const onEnd = () => dispose();
   bot._client.on('show_dialog', onDialog); bot._client.on('clear_dialog', onClear); bot._client.on('open_book', onBook);
+  bot._client.on('set_slot', onSlot); bot._client.on('window_items', onItems);
   bot.on('death', onDeath); bot.on('respawn', onRespawn); bot.on('spawn', onRespawn); bot.once('end', onEnd);
   let disposed = false;
   const dispose = () => {
     if (disposed) return; disposed = true;
     bot._client.off('show_dialog', onDialog); bot._client.off('clear_dialog', onClear); bot._client.off('open_book', onBook);
+    bot._client.off('set_slot', onSlot); bot._client.off('window_items', onItems);
+    bookSlots.clear();
     bot.off('death', onDeath); bot.off('respawn', onRespawn); bot.off('spawn', onRespawn); bot.off('end', onEnd);
     clearViewerInteraction(bot);
     STATES.delete(bot);

@@ -48,3 +48,20 @@ select,input[type=search]{display:block;width:100%;min-width:0;border:1px solid 
 #map-container .bm-marker-player .bm-player-name{font:500 12px/1.5 system-ui,sans-serif;border-radius:6px;padding:3px 8px;background:#13261eeb;border:1px solid #cdbb9255;white-space:nowrap}
 #map-container .bm-marker-player[distance-data=med] img,#map-container .bm-marker-player[distance-data=far] img{width:28px;height:28px}
 #map-container .atlas-address-pin-home .bm-marker-poi-icon{filter:drop-shadow(0 0 4px #e4c58c)}
+
+.atlas-canvas iframe[hidden], .settlement-map[hidden], .atlas-footer[hidden] { display: none; }
+.settlement-map { box-sizing: border-box; flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 16px; padding: clamp(16px, 4vw, 40px); background: #132622; color: #efe8d3; }
+.settlement-map h2 { margin: 0; font-size: clamp(20px, 4vw, 32px); }
+.settlement-map header p { margin: 2px 0 0; color: #a5c0ae; }
+.settlement-grid { position: relative; width: min(100%, 580px); aspect-ratio: 1.35; margin: auto; border: 1px solid #657f66; border-radius: 8px; background-color: #21372e; background-image: linear-gradient(#8cb69725 1px, transparent 1px), linear-gradient(90deg, #8cb69725 1px, transparent 1px); background-size: 12.5% 12.5%; }
+.settlement-pin { position: absolute; z-index: 2; transform: translate(-50%, -50%); display: grid; justify-items: center; min-width: 8px; min-height: 8px; color: #dcf4ed; font-size: 11px; }
+.settlement-pin::before { content: ''; width: 8px; height: 8px; background: #acd8df; border: 1px solid #1d352e; border-radius: 50%; }
+.settlement-pin span { position: absolute; top: 9px; max-width: 85px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 3px; border-radius: 3px; background: #142620; }
+.settlement-pin.is-fixture { z-index: 1; color: #f4d394; }
+.settlement-pin.is-fixture::before { background: #d4aa6e; }
+.settlement-pin.is-furnace span { top: auto; bottom: 10px; }
+.settlement-pin.is-selected { z-index: 3; }
+.settlement-pin.is-selected::before { outline: 3px solid #f2c982; }
+.settlement-sites { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 6px 16px; padding: 0; margin: 0; list-style: none; }
+.settlement-sites li { display: grid; padding: 4px 0; border-bottom: 1px solid #436256; }
+.settlement-sites small { color: #b3c6ac; }

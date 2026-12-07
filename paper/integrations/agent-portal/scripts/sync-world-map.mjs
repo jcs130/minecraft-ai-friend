@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mapFileKey, MAP_FILE_LIMIT } from '../src/world-map.mjs';
 import { residentReply } from './npc-worker.mjs';
-import { parseMapObservation, readCommands, fileDigest } from './world-map-source.mjs';
+import { activeMapLease, parseFolkwaysObservation, parseMapObservation, readCommands, fileDigest } from './world-map-source.mjs';
 
 const configPath = process.argv[process.argv.indexOf('--config') + 1];
 if (!process.argv.includes('--config') || !path.isAbsolute(configPath)) throw Error('Use --config with an absolute private configuration path');
@@ -23,10 +23,9 @@ let lock;
 try { lock = await fs.open(lockPath, 'wx'); }
 catch (error) {
   if (error.code !== 'EEXIST') throw error;
-  const previous = JSON.parse(await fs.readFile(lockPath, 'utf8'));
-  if (!Number.isInteger(previous.pid) || previous.pid < 1) throw Error('Inspect world map lock');
-  try { process.kill(previous.pid, 0); throw Error('World map synchronization is already running'); }
-  catch (reason) { if (reason.code !== 'ESRCH') throw reason; }
+  const previous = await fs.readFile(lockPath, 'utf8');
+  if (await activeMapLease(JSON.parse(previous))) throw Error('World map synchronization is already running');
+  if (await fs.readFile(lockPath, 'utf8') !== previous) throw Error('World map lock changed during inspection');
   await fs.unlink(lockPath); lock = await fs.open(lockPath, 'wx');
 }
 await lock.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
@@ -49,8 +48,15 @@ async function publishState() {
   let npcs=[];
   if(settings.residentNpcs===true) {
     try {const v=residentReply(await command('maidagent resident-map',8000));
-      if(v.schemaVersion===1&&Array.isArray(v.npcs)&&Math.abs(Date.now()-Date.parse(v.observedAt))<10000)npcs=v.npcs;
+      if(v.schemaVersion===1&&Array.isArray(v.npcs)&&Math.abs(Date.now()-Date.parse(v.observedAt))<10000)npcs=v.npcs.slice(0,64);
     }catch{/* Missing NPC observations are unknown, never old positions. Players still update. */}
+  }
+  if (settings.residentNpcs === true) {
+    try {
+      const folkways = parseFolkwaysObservation(await command('qd-folkways-settlement status', 8000));
+      const known = new Set([...npcs, ...players].map(row => row.uuid.toLowerCase()));
+      npcs = [...npcs, ...folkways.filter(row => !known.has(row.uuid))].slice(0, 64);
+    } catch { /* An unavailable settlement never blocks player locations. */ }
   }
   const state = { schemaVersion: 1, sequence: ledger.sequence, observedAt: new Date().toISOString(), players, npcs, maps: settings.maps };
   if (settings.aincradResidences === true) {

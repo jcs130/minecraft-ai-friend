@@ -8,6 +8,7 @@
     "BlockWrites",
     "ResidentCommit",
     "PhysicalContainers",
+    "FurnaceReadback",
     "ResourcePorts",
     "CharterChooser"
   ],

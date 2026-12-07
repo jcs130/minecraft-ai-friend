@@ -206,20 +206,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
         Player partner = Bukkit.getPlayer(config.owner());
         if (sourceChunk != null && now >= sourceDeadline) releaseSource();
         if (!canRunResidence()) {
-            state = "external_controller";
-            if (plugin.unifiedBody(config.maid()) && retainUnifiedHome(maid, now)) return;
-            releaseHome();
-            // Make the last confirmed original reachable for rebinding after
-            // a restart. Loading an existing generated chunk grants no control.
-            if (plugin.unifiedBody(config.maid()) && !plugin.nativeControlled(config.maid())
-                    && (partner == null || playable(partner))) {
-                if (maid == null && Bukkit.getEntity(config.maid()) == null && sourceChunk == null && now >= nextSourceAttempt) {
-                    nextSourceAttempt = now + SOURCE_RETRY;
-                    findOriginal(now);
-                }
-            } else {
-                releaseSource();
-            }
+            externalResidence(maid, partner, now);
             return;
         }
         passiveHomeDeadline = 0;
@@ -278,6 +265,47 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
         patrol(maid, world, now);
     }
 
+    private void externalResidence(EntityMaid maid, Player partner, long now) {
+        state = "external_controller";
+        if (!plugin.unifiedBody(config.maid())) {
+            releaseHome();
+            releaseSource();
+            return;
+        }
+        if (retainUnifiedHome(maid, now)) return;
+        releaseHome();
+        if (partner != null && !playable(partner)) {
+            releaseSource();
+            return;
+        }
+        if (maid == null) {
+            // Read-only acquisition of the saved body is safe even with an active controller.
+            if (Bukkit.getEntity(config.maid()) == null && sourceChunk == null && now >= nextSourceAttempt) {
+                nextSourceAttempt = now + SOURCE_RETRY;
+                findOriginal(now);
+            }
+            return;
+        }
+        if (partner != null || plugin.nativeControlled(config.maid()) || !eligible(maid)
+                || now - offlineSince < RECONNECT_GRACE || now < nextAttempt) return;
+        // Return this registered offline original before another controller takes control.
+        // Preserve its native task and schedule. The controller can resume at the residence.
+        World world = Bukkit.getWorld(config.world());
+        if (world == null) return;
+        homeChunk = hold(world, config.home().getX() >> 4, config.home().getZ() >> 4);
+        if (homeChunk == null) {
+            state = "home_unavailable";
+            nextAttempt = now + 30 * SECOND;
+            return;
+        }
+        EntityMaid arrived = transferHome(maid, world, now);
+        if (arrived == null) {
+            releaseHome();
+            return;
+        }
+        plugin.rememberResidenceDeparture(arrived);
+    }
+
     private boolean reunite(EntityMaid maid, Player partner, long now) {
         if (now < nextReunionAttempt) return false;
         nextReunionAttempt = now + REUNION_RETRY;
@@ -319,10 +347,16 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
     }
 
     private HeldChunk hold(World world, int x, int z) {
+        HeldChunk held = null;
         try {
             if (!world.isChunkGenerated(x, z) || !world.isChunkLoaded(x, z) && !world.loadChunk(x, z, false)) return null;
-            return new HeldChunk(world, x, z, world.addPluginChunkTicket(x, z, plugin));
+            held = new HeldChunk(world, x, z, world.addPluginChunkTicket(x, z, plugin));
+            var chunk = world.getChunkAt(x, z);
+            // The physical chunk can be present before Youer loads its entity section.
+            if (!chunk.isEntitiesLoaded()) chunk.getEntities();
+            return held;
         } catch (RuntimeException error) {
+            if (held != null) held.release(plugin);
             plugin.getLogger().warning("Maid residence chunk unavailable: " + error.getClass().getSimpleName());
             return null;
         }
@@ -346,7 +380,7 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
 
     private boolean retainUnifiedHome(EntityMaid maid, long now) {
         // The residence contains a single registered body. Keep occupancy independent of its
-        // action lease, and never use it to start a patrol, change its task or reload an away chunk.
+        // action lease, and never use the home ticket to start a patrol or change its task.
         if (maid == null && homeChunk == null && now < nextPassiveHomeAttempt) return true;
         if (!knownHomeOccupant(maid)) return false;
         releaseSource();

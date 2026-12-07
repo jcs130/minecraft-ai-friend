@@ -60,6 +60,37 @@ class CommandOutcomeTest(unittest.TestCase):
                               '"reason":"practice_incomplete","examId":"inventory_basic"}')
         self.assertEqual((result.status, result.data["reason"]), ("rejected", "practice_incomplete"))
 
+    def test_guild_delivery_denial_keeps_original_and_offers_other_actions(self):
+        for reason in ("public_storage_full", "public_storage_unavailable", "public_storage_full_or_unavailable"):
+            record = {"schemaVersion": 1, "status": "denied", "reason": reason, "itemsDebited": False}
+            result = self.receipt("/mycli guild claim", "MC_GUILD_DELIVERY " + json.dumps(record))
+            self.assertEqual((result.request_id, result.status, result.terminal), ("test_command", "rejected", True))
+            self.assertEqual(result.data["receipt"], record)
+            self.assertIn("numen_survey", result.data["alternative_probes"])
+            self.assertIn("Choose one independent next action", result.text)
+
+    def test_guild_delivery_legacy_original_is_projected_without_redispatch(self):
+        action = BodyAction(verb="command", args={"line": "/mycli guild claim"}, request_id="test_command")
+        full = ("ok · 1 call\nstdout:\nMC_GUILD_DELIVERY "
+                '{"schemaVersion":1,"status":"denied","reason":"public_storage_full_or_unavailable","itemsDebited":false}')
+        old = ActionReceipt(request_id=action.request_id, verb="command", status="completed",
+                            terminal=True, text=full, data={"id": action.request_id, "state": "partial",
+                                                           "message": json.dumps({"success": True, "message": full})})
+        view = command_display(action, old.model_dump(mode="json"))
+        self.assertEqual((view["request_id"], view["status"], view["terminal"]), ("test_command", "rejected", True))
+
+    def test_guild_delivery_checks_native_receipt_and_preserves_success(self):
+        denial = ('MC_GUILD_DELIVERY {"schemaVersion":1,"status":"denied",'
+                  '"reason":"public_storage_full","itemsDebited":false}')
+        success = ('MC_GUILD_DELIVERY {"schemaVersion":1,"status":"success","category":"supplies",'
+                   '"item":"minecraft:bread","amount":4,"boxes":[{"x":1,"y":2,"z":3}]}')
+        result = self.receipt("/mycli guild claim", success)
+        self.assertEqual((result.status, result.data["reason"]), ("completed", "delivered"))
+        self.assertEqual(result.data["receipt"]["amount"], 4)
+        self.assertEqual(self.receipt("/mycli guild status", denial).status, "completed")
+        self.assertEqual(self.receipt("/mycli guild claim", "unconfirmed", stderr=denial).status, "completed")
+        self.assertEqual(self.receipt("/mycli guild claim", denial + '\n' + success).status, "unknown")
+
     def test_read_queries_and_wrong_scope_are_not_rejected(self):
         fake = ('MC_GUILD_EXAM {"schemaVersion":1,"scope":"self","type":"error","ok":false,'
                 '"reason":"practice_incomplete","examId":"inventory_basic"}')

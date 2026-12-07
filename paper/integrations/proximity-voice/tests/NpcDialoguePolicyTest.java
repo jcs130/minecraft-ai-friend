@@ -33,6 +33,19 @@ public final class NpcDialoguePolicyTest {
         foreignCounter.getAsJsonArray("roles").get(0).getAsJsonObject().addProperty("serviceCounter","guild-receptionist");
         rejected(()->NpcDialoguePolicy.profiles(foreignCounter));
         check(NpcDialoguePolicy.addressed(List.of(farmer),"青禾，你在忙什么？",true).profile().equals(farmer));
+
+        var trial = villagers.deepCopy();
+        var trialBody = trial.getAsJsonArray("roles").get(0).getAsJsonObject();
+        trialBody.addProperty("residentId", "trial-platform-manager");
+        trialBody.addProperty("name", "试炼管理员·祁岳");
+        trialBody.add("aliases", JsonParser.parseString("[\"试炼官\"]"));
+        var trialProfiles = NpcDialoguePolicy.profiles(trial).values();
+        for (String name : List.of("祁岳", "试炼管理员", "试炼管理员·祁岳", "试炼官")) {
+            var addressed = NpcDialoguePolicy.addressed(trialProfiles, name + "，怎么开始试炼？");
+            check(addressed != null && addressed.profile().id().equals(a) && addressed.text().equals("怎么开始试炼？"));
+        }
+        check(NpcDialoguePolicy.addressed(trialProfiles, "我刚见到祁岳，过会儿再去") == null);
+        check(NpcDialoguePolicy.addressed(List.of(farmer), "祁岳，怎么开始试炼？") == null);
         var mixed=villagers.deepCopy();mixed.getAsJsonArray("roles").get(0).getAsJsonObject().addProperty("ownerId",b.toString());
         rejected(()->NpcDialoguePolicy.profiles(mixed));
         var unmarked=villagers.deepCopy();unmarked.getAsJsonArray("roles").get(0).getAsJsonObject().remove("residentId");

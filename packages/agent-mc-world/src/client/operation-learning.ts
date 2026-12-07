@@ -19,6 +19,7 @@ export class ClientOperationLearning {
   private sample(scope?:GameMemoryScope) { const e=this.facts()?.experience;return e&&(!scope||operationScopeKey(scope)===operationScopeKey(e.scope))?e.observation:null; }
   private safe<T>(fn:()=>T):T|null {try{return fn();}catch{this.failures++;return null;}}
   status(){return {recordingFailures:this.failures,pendingExecutions:this.pending.size,protocol:'agent-mc-experience/v1'};}
+  flushSnapshots(): Promise<void> { return this.book.flushSnapshots(); }
   recordDecision(value:OperationDecision) {return this.safe(()=>this.book.decision(this.scope(),this.run,value,this.sample()));}
   validateMemoryRefs(refs:string[]){
     if(!Array.isArray(refs)||refs.length>8)throw new Error('Select at most eight exact shared memory revisions');

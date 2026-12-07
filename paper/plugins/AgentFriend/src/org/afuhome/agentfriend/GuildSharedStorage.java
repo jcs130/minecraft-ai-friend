@@ -167,16 +167,24 @@ final class GuildSharedStorage {
         }
     }
 
-    /** Same server tick as the debit/reward; failed or partially fitting additions restore every box. */
-    static Receipt place(List<Inventory> pool, ItemStack offered) {
-        if (pool == null || offered == null || offered.getAmount() <= 0) return null;
+    private static long capacity(List<Inventory> pool, ItemStack offered) {
         long free = 0;
         for (Inventory inventory : pool) for (ItemStack existing : inventory.getContents()) {
             int limit = Math.min(inventory.getMaxStackSize(), offered.getMaxStackSize());
             if (existing == null || existing.getType().isAir()) free += limit;
             else if (existing.isSimilar(offered)) free += Math.max(0, limit - existing.getAmount());
         }
-        if (free < offered.getAmount()) return null;
+        return free;
+    }
+
+    /** Same server tick as the debit/reward; failed or partially fitting additions restore every box. */
+    static Receipt place(List<Inventory> pool, ItemStack offered) {
+        if (pool == null || offered == null || offered.getAmount() <= 0 || capacity(pool, offered) < offered.getAmount())
+            return null;
+        return placeAvailable(pool, offered);
+    }
+
+    private static Receipt placeAvailable(List<Inventory> pool, ItemStack offered) {
         Map<Inventory, ItemStack[]> before = new LinkedHashMap<>();
         Receipt receipt = new Receipt(before); ItemStack remaining = offered.clone();
         try {
@@ -193,7 +201,16 @@ final class GuildSharedStorage {
         receipt.rollback(); return null;
     }
 
-    Receipt deposit(int category, ItemStack item) { return place(inventories(category), item); }
+    record Deposit(Receipt receipt, String reason, long capacity) {}
+
+    Deposit deposit(int category, ItemStack item) {
+        List<Inventory> pool = inventories(category);
+        if (pool == null) return new Deposit(null, "public_storage_unavailable", 0);
+        long free = capacity(pool, item);
+        if (free < item.getAmount()) return new Deposit(null, "public_storage_full", free);
+        Receipt receipt = placeAvailable(pool, item);
+        return new Deposit(receipt, receipt == null ? "public_storage_unavailable" : null, free);
+    }
 
     void storageInfo(Player player) {
         for (int c = 0; c < 4; c++) {

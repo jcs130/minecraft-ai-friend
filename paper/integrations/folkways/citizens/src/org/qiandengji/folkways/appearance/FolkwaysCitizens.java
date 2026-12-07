@@ -1,6 +1,7 @@
 package org.qiandengji.folkways.appearance;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
@@ -34,6 +35,7 @@ import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.metadata.FixedMetadataValue;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public final class FolkwaysCitizens extends JavaPlugin implements Listener {
@@ -57,6 +59,9 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
     private SkinPresets presets;
     private NamespacedKey worldKey;
     private boolean hideNative;
+    private Plugin voice;
+    private Plugin friend;
+    private Method dialogueReady;
     private int update;
 
     @Override
@@ -69,13 +74,9 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
             return;
         }
         hideNative = getConfig().getBoolean("hide-native", true);
-        var voice = getServer().getPluginManager().getPlugin("QiandengVoice");
-        var friend = getServer().getPluginManager().getPlugin("AgentFriend");
-        if (hideNative && (!hasAvatarVoice(voice) || friend == null || !friend.isEnabled()
-                || !friend.getDescription().getVersion().endsWith("-citizens-bubbles"))) {
-            getLogger().warning("Appearance pilot is waiting for compatible dialogue and bubble versions.");
-            return;
-        }
+        voice = getServer().getPluginManager().getPlugin("QiandengVoice");
+        friend = getServer().getPluginManager().getPlugin("AgentFriend");
+        dialogueReady = findDialogueBridge();
         presets = new SkinPresets(getDataFolder().toPath().getParent().resolve("SkinsRestorer/skins"));
         var configured = getConfig().getConfigurationSection("skins");
         if (configured != null) {
@@ -101,36 +102,48 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
                 }
             }
         }
-        if (hideNative && !campBodies.isEmpty() && !hasCampVoice(voice)) {
-            getLogger().warning("Camp player appearances need the matching camp dialogue version.");
-            campBodies.keySet().forEach(skins::remove);
-            campBodies.clear();
+        if (hideNative && !bridgesReady()) {
+            getLogger().warning("Resident appearances require working dialogue and visibility-scoped bubbles. Native bodies stay visible.");
+            return;
         }
         registry = CitizensAPI.createInMemoryNPCRegistry(getName());
         getServer().getPluginManager().registerEvents(this, this);
         Bukkit.getScheduler().runTaskTimer(this, this::pulse, 1L, 2L);
     }
 
-    static boolean hasAvatarVoice(org.bukkit.plugin.Plugin plugin) {
-        if (plugin == null || !plugin.isEnabled()) return false;
+    private Method findDialogueBridge() {
+        if (voice == null || friend == null || !voice.isEnabled() || !friend.isEnabled()) return null;
         try {
-            return plugin.getClass().getMethod("folkwaysAvatarForViewer", UUID.class, Player.class)
-                    .getReturnType() == Entity.class;
-        } catch (NoSuchMethodException unavailable) {
-            return false;
+            Method ready = voice.getClass().getMethod("residentAvatarDialogueReady", UUID.class);
+            Method visible = voice.getClass().getMethod("folkwaysAvatarForViewer", UUID.class, Player.class);
+            Method bubbles = friend.getClass().getMethod("residentAvatarBubblesReady");
+            return ready.getReturnType() == boolean.class && visible.getReturnType() == Entity.class
+                    && bubbles.getReturnType() == boolean.class && Boolean.TRUE.equals(bubbles.invoke(friend))
+                    ? ready : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
         }
     }
 
-    private static boolean hasCampVoice(org.bukkit.plugin.Plugin plugin) {
-        if (!hasAvatarVoice(plugin)) return false;
+    private boolean bridgesReady() {
+        return dialogueReady != null && voice.isEnabled() && friend.isEnabled();
+    }
+
+    private boolean canReplace(LivingEntity body) {
+        if (!hideNative) return true;
+        if (!bridgesReady()) return false;
         try {
-            return plugin.getClass().getMethod("campResidentAvatarSupport").getReturnType() == boolean.class;
-        } catch (NoSuchMethodException unavailable) {
+            return Boolean.TRUE.equals(dialogueReady.invoke(voice, body.getUniqueId()));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             return false;
         }
     }
 
     private void pulse() {
+        if (hideNative && !bridgesReady()) {
+            closeAll();
+            return;
+        }
         World settlement = Bukkit.getWorld(worldKey);
         World camp = campBodies.isEmpty() ? null : Bukkit.getWorld(CAMP_WORLD);
         Map<World, List<Player>> viewersByWorld = new HashMap<>();
@@ -187,7 +200,7 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
     private void spawnVisible(String role, LivingEntity body, List<Player> viewers) {
         if (role == null || !skins.containsKey(role) || active.containsKey(body.getUniqueId())
                 || viewers.stream().noneMatch(viewer -> nearby(viewer, body))
-                || nextSpawn.getOrDefault(role, 0L) > System.nanoTime()) return;
+                || nextSpawn.getOrDefault(role, 0L) > System.nanoTime() || !canReplace(body)) return;
         try {
             spawn(role, body);
         } catch (RuntimeException failure) {
@@ -250,7 +263,7 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
 
     private boolean update(Appearance appearance, List<Player> viewers, World world) {
         LivingEntity body = appearance.body();
-        if (!body.isValid() || body.isDead() || !body.getWorld().equals(world)) return false;
+        if (!body.isValid() || body.isDead() || !body.getWorld().equals(world) || !canReplace(body)) return false;
         List<Player> nearby = viewers.stream().filter(viewer -> nearby(viewer, body)).toList();
         if (nearby.isEmpty()) return false;
         if (!(appearance.npc().getEntity() instanceof Player avatar) || !avatar.isValid()
@@ -361,7 +374,8 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 1 && args[0].equalsIgnoreCase("status")) {
-            sender.sendMessage("FolkwaysCitizens configured=" + skins.size() + " active=" + active.size() + " hideNative=" + hideNative);
+            sender.sendMessage("FolkwaysCitizens configured=" + skins.size() + " active=" + active.size()
+                    + " hideNative=" + hideNative + " bridgesReady=" + bridgesReady());
             active.values().stream().sorted(java.util.Comparator.comparing(Appearance::role)).forEach(appearance -> {
                 Entity avatar = appearance.npc().getEntity();
                 sender.sendMessage(appearance.role() + " body=" + appearance.body().getUniqueId()

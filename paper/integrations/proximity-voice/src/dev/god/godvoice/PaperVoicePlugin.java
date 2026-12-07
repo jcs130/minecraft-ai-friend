@@ -547,8 +547,16 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             getLogger().fine("Hosted NPC bubble unavailable: "+unavailable.getClass().getSimpleName());
         }
     }
-    /** Allows AgentFriend to preserve visibility-scoped bubbles for the original resident. */
-    public boolean campResidentAvatarSupport() { return true; }
+    /** Permit a skin to replace a native display only while its original dialogue is available. */
+    public boolean residentAvatarDialogueReady(UUID origin) {
+        if (!Bukkit.isPrimaryThread() || stopping || origin == null
+                || npcs == null || !npcs.residentLocalTextReady()) return false;
+        var profile = npcs.profile(origin);
+        var body = npcs.live(origin);
+        if (profile == null || body == null) return false;
+        if (profile.folkways()) return folkways != null && folkways.supportsResident(origin);
+        return profile.campGuide() && npcs.hostedReady(body);
+    }
 
     public Entity folkwaysAvatarForViewer(UUID origin, Player viewer) {
         if(!Bukkit.isPrimaryThread()||npcs==null||origin==null||viewer==null)return null;

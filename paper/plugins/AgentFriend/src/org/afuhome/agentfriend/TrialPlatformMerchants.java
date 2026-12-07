@@ -64,7 +64,7 @@ final class TrialPlatformMerchants {
     Villager manager() { return body(SUPPLY_KIND); }
 
     void updateManagerName(Villager body) {
-        String title = ChatColor.GOLD + "试炼管理员";
+        String title = ChatColor.GOLD + "试炼管理员·祁岳";
         if (!title.equals(body.getCustomName())) body.setCustomName(title);
         if (!body.isCustomNameVisible()) body.setCustomNameVisible(true);
     }

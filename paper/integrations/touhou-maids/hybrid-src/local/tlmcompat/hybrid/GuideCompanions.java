@@ -32,6 +32,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import io.papermc.paper.event.player.PlayerTrackEntityEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
 /** A self-service owner index. One reservation always names one original native entity. */
@@ -539,6 +540,16 @@ final class GuideCompanions implements Listener {
             if(other!=null&&known(other.getUUID())&&other.getPersistentData().contains(PARKED))actor.hideEntity(plugin,entity);
         }
     }
+    @EventHandler(priority = org.bukkit.event.EventPriority.HIGHEST, ignoreCancelled = true)
+    public void trackGuide(PlayerTrackEntityEvent event) {
+        var guide = bodies.get(event.getEntity().getUniqueId());
+        if (guide == null || guide.retained || !guide.confirmed || !canonical(guide)) return;
+        var maid = HybridMaidPlugin.nativeMaid(event.getEntity());
+        if (maid != null && guide.owner.equals(maid.getOwnerUUID())
+                && (Bukkit.getPlayer(guide.owner) == null || maid.getPersistentData().contains(PARKED))) {
+            event.setCancelled(true);
+        }
+    }
     private void park(EntityMaid maid){
         var data=maid.getPersistentData();
         if(!data.contains(PARKED)){
@@ -547,6 +558,12 @@ final class GuideCompanions implements Listener {
             flags.putBoolean("invulnerable",maid.isInvulnerable());flags.putBoolean("silent",maid.isSilent());
             data.put(PARKED,flags);
         }
+        var flags = data.getCompound(PARKED);
+        if (!flags.contains("customNameVisible")) {
+            flags.putBoolean("customNameVisible", maid.isCustomNameVisible());
+            data.put(PARKED, flags);
+        }
+        maid.setCustomNameVisible(false);
         maid.getNavigation().stop();maid.setTarget(null);
         maid.setNoAi(true);maid.setInvisible(true);maid.setInvulnerable(true);maid.setSilent(true);
         for(var viewer:Bukkit.getOnlinePlayers())viewer.hideEntity(plugin,maid.getBukkitEntity());
@@ -557,6 +574,7 @@ final class GuideCompanions implements Listener {
         var flags=data.getCompound(PARKED);
         maid.setNoAi(flags.getBoolean("noAi"));maid.setInvisible(flags.getBoolean("invisible"));
         maid.setInvulnerable(flags.getBoolean("invulnerable"));maid.setSilent(flags.getBoolean("silent"));
+        if (flags.contains("customNameVisible")) maid.setCustomNameVisible(flags.getBoolean("customNameVisible"));
         data.remove(PARKED);
         for(var viewer:Bukkit.getOnlinePlayers())viewer.showEntity(plugin,maid.getBukkitEntity());
     }

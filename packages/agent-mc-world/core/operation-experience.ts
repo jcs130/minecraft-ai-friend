@@ -255,6 +255,7 @@ async function readExperienceJson(file: string): Promise<unknown> {
 /** One immutable identity per run/request; rows update atomically. A bounded recent index never deletes evidence files. */
 export class OperationExperienceBook {
   private readonly hotScopes = new Map<string, HotScope>();
+  private readonly background = new Set<Promise<void>>();
   private activeWarmups = 0;
 
   constructor(private readonly directory: string) {}
@@ -281,14 +282,17 @@ export class OperationExperienceBook {
     if (state.warming) return state.warming;
     if (performance.now() < state.nextRefreshAt || this.activeWarmups >= MAX_CONCURRENT_WARMUPS) return Promise.resolve();
     this.activeWarmups++;
-    state.warming = this.loadRecent(dir, scopeKey, state).catch(() => {
+    const warming = this.loadRecent(dir, scopeKey, state).catch(() => {
       // Missing or damaged warmup input is not an action failure and is retried on the next refresh.
     }).finally(() => {
       this.activeWarmups--;
       state.warming = undefined;
       state.nextRefreshAt = performance.now() + HOT_REFRESH_MS;
+      this.background.delete(warming);
     });
-    return state.warming;
+    state.warming = warming;
+    this.background.add(warming);
+    return warming;
   }
   private async loadRecent(dir: string, scopeKey: string, state: HotScope): Promise<void> {
     // On Windows an asynchronous read handle can deny rename of a live journal file.
@@ -319,17 +323,32 @@ export class OperationExperienceBook {
   }
   private scheduleSnapshot(dir: string, scopeKey: string, state: HotScope): void {
     if (state.timer || state.publishing) return;
-    state.timer = setTimeout(() => {
-      state.timer = undefined;
-      if (this.hotScopes.get(scopeKey) !== state) return;
-      state.publishing = true;
-      void this.publishSnapshot(dir, scopeKey, state).finally(() => {
-        state.publishing = false;
-        if (state.published !== state.revision && state.retries < HOT_SNAPSHOT_RETRIES)
-          this.scheduleSnapshot(dir, scopeKey, state);
-      });
-    }, HOT_SNAPSHOT_DELAY_MS);
+    state.timer = setTimeout(() => this.startSnapshot(dir, scopeKey, state), HOT_SNAPSHOT_DELAY_MS);
     state.timer.unref();
+  }
+  private startSnapshot(dir: string, scopeKey: string, state: HotScope): void {
+    state.timer = undefined;
+    if (this.hotScopes.get(scopeKey) !== state) return;
+    state.publishing = true;
+    const publication = this.publishSnapshot(dir, scopeKey, state).finally(() => {
+      state.publishing = false;
+      this.background.delete(publication);
+      if (this.hotScopes.get(scopeKey) === state && state.published !== state.revision && state.retries < HOT_SNAPSHOT_RETRIES)
+        this.scheduleSnapshot(dir, scopeKey, state);
+    });
+    this.background.add(publication);
+  }
+  /** Call after stopping new operations, before releasing a shared data directory. */
+  async flushSnapshots(): Promise<void> {
+    while (true) {
+      for (const [scopeKey, state] of this.hotScopes) {
+        if (!state.timer) continue;
+        clearTimeout(state.timer);
+        this.startSnapshot(join(this.directory, 'operations', scopeKey), scopeKey, state);
+      }
+      if (!this.background.size) return;
+      await Promise.all(this.background);
+    }
   }
   private async publishSnapshot(dir: string, scopeKey: string, state: HotScope): Promise<void> {
     const temp = join(dir, `${HOT_SNAPSHOT_FILE}.${randomUUID()}.tmp`);
