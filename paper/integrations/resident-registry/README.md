@@ -11,6 +11,8 @@
 
 在已安装 `agent-mc-harness-py[server-npc]` 的隔离环境运行 `python migrate.py --help` 查看所需证据。无需连接模型或写入游戏数据。
 
+角色设计位于 `characters.zh-CN.json`。角色按原 `residentId` 维护岗位、年龄段、性格、表达习惯和已确认的音色。用 `apply_character_designs.py --help` 构建发布名册。脚本需要已核对的实装音色列表 `{"schema":1,"voices":[{"id":"音色ID","gender":"female"}]}`，拒绝角色遗漏、重复配置、未知音色和男女音色错配，保留原 UUID、标签、外观与岗位绑定。
+
 ## 运行
 
 游戏服将原生现场和提问锁定到同一原实体与提问人，并在游戏主线程再次确认可见范围后交付回复。文字、SVC 识别结果、居民菜单及 `world talk` 使用同一个队列。队列记录原事件回执，重启后查询原事件，语音或对话失败不会再投递。游戏内的收件确认与最终回复分别记录。
