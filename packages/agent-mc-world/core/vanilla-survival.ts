@@ -68,14 +68,14 @@ export const VANILLA_SURVIVAL_GUIDES: readonly SurvivalGuide[] = [
     sources: [night, article('de-de/article/how-survive-your-first-day', 'Illustrative shelter and usable work space'), craft,
       ...original('data/minecraft/recipe/{crafting_table,furnace,torch,charcoal}.json; data/minecraft/tags/item/stone_crafting_materials.json'),
       executor('placement', 'Supported placement and collision constraints')] },
-  { name: 'storage', title: '箱子、收纳与背包存取 / chest storage inventory stow take',
-    summary: '容量限制当前工作时可做可达箱子；验证开盖及真实存取，随身保留口粮、关键工具和退出材料，仓储不产生食物。',
-    content: '背包容量妨碍当前目标时，可以选择可达箱子或已有获准使用的容器；整理方式按兴趣和工作需要决定。查 recipe/chest：8 个 minecraft:planks 标签木板围一圈，中间空，产出 1 箱子，需工作台。按实际物品和材料查配方，不默认自动制作中间物。'
-      + '\n在安全地面与可达位置放置，保持开盖上方可用空间和接近路线；实心阻挡或猫等条件可能影响开启。看真实交互/容器反馈，不把摆下箱子等同于已能存取。当前库存用 mc_bag，mc_help 的 stow/take、容器观察和 build/goto 契约按实际能力读取。'
-      + '\n存放冗余材料时，仍随身保留可用口粮、必要工具、照明与退路方块；别把一切都存进去再无补给远行。食物选择查 guide/food、guide/health；仓储不产生新食物，也不证明已经补饱。'
-      + '\n经常使用的自有仓库可按常拿的类别增设箱子。把简短的木牌放在能看清、不会挡箱盖和通路的地方，写箱名和物资类别；同类多个箱子可加编号。牌面写稳定用途，具体现存数量查箱账和窗口。先读 mc_help 的 build/use 契约，写完回读牌面。'
-      + '\n存取回执核对目标箱、物品和净变化。找物资先用 mc_bag {detail:"storage",item:"实际物品名"} 查本维度箱账；到场开窗确认再取。值得回访的仓库在本服笔记记下箱名、维度、坐标、日期和原回执。支持写书时可用可编辑的书与笔整理住处说明、仓库索引或探险短记；回读成功再当成已写。结果未知先核对，保留当前工具、口粮和退路材料。',
-    sources: [article('en-us/article/block-week-chest', 'Storage and optional organization examples'), craft,
+  { name: 'storage', title: '箱子、收纳、野外周转箱与返程取货 / chest storage inventory stow take field cache',
+    summary: '出发备箱，沿安全返程路线存整组余料、登记位置，回访时重开箱核对。',
+    content: '出发带 1–2 个箱子或木料（查 recipe/chest）。剩两格时优先复用自有箱，或在允许放置的安全返程路口放箱。'
+      + '用 stow 指定箱格存整组余料，留口粮、镐、火把和垫脚块，按回执核对数量和空格。'
+      + '路牌标用途和方向，箱账记实际世界键、箱格与返程落脚点，固定点可用 mc_map camp。回来开箱复查后再 take。',
+    sources: [craft,
+      { url: 'https://minecraft.wiki/w/Mining_techniques', version: VANILLA_KNOWLEDGE_VERSION, evidence: 'Field stashing and preserving the chest coordinates for retrieval' },
+      { url: 'https://minecraft.wiki/w/Chests', version: VANILLA_KNOWLEDGE_VERSION, evidence: 'Chest capacity, crafting, and access checks' },
       ...original('data/minecraft/recipe/chest.json; ChestBlock.isChestBlockedAt/isBlockedChestByBlock and cat obstruction handling'),
       executor('skills-container', 'stow/take and actual container/inventory effects')] },
   { name: 'map_exploration', title: '地图、探险地图与寻路 / filled map explorer map navigation cartography',

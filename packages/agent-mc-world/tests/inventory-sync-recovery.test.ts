@@ -557,6 +557,15 @@ describe('explicit cursor discard recovery', () => {
     expect(note).toContain(JSON.stringify(shears));
     expect(note).not.toContain('可制作新箱');
   });
+
+  it('surfaces a field cache when a synced bag is near full and no storage is known', () => {
+    const s = {
+      invSynced: true, inventory: Array.from({ length: 34 }, () => ({ name: 'cobbled_deepslate', count: 64 })),
+    } as ReturnType<typeof snapshotFromBot>;
+    expect(renderStorageReadout(s!, [])).toContain('随身只余 2 格');
+    expect(renderStorageReadout(s!, [])).toContain('返程顺路的位置设周转箱');
+    expect(renderStorageReadout({ ...s!, inventory: s!.inventory.slice(0, 33) }, [])).toBeNull();
+  });
 });
 
 it('keeps a silent 1.21.11 click unknown, never retries, then recovers only from a fresh full view',async()=>{

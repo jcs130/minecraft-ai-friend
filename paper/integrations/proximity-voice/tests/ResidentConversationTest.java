@@ -219,7 +219,27 @@ public final class ResidentConversationTest {
             var rpc=new ResidentDialogueContract("http://127.0.0.1:"+server.getAddress().getPort()+"/v1/resident/decide",token);
             var request=new ResidentDialogueContract.Request("original",FOLK,BODY,PLAYER,"chat",100,"你好",
                     "minecraft:aincrad","minecraft:none",500,0,FolkwaysWorksiteFacts.EMPTY);
-            check(rpc.decide(request).equals("我在这里。"),"actual loopback gateway reply");
+            var reply=rpc.decide(request);
+            check(reply.text().equals("我在这里。")&&reply.reuseAudio()==ResidentDialogueContract.AudioReuse.NONE,
+                    "actual loopback gateway reply without opt-in");
+            var decision=new JsonObject();
+            decision.addProperty("kind","reply");
+            decision.addProperty("text","这条路通往公会。");
+            var wire=new JsonObject();
+            wire.addProperty("schemaVersion",1);
+            wire.addProperty("eventId","original");
+            wire.add("decision",decision);
+            decision.addProperty("reuseAudio","shared");
+            check(ResidentDialogueContract.parse(wire.toString(),"original").reuseAudio()==ResidentDialogueContract.AudioReuse.SHARED,
+                    "approved authored line enables shared compiled audio");
+            decision.addProperty("reuseAudio","private");
+            check(ResidentDialogueContract.parse(wire.toString(),"original").reuseAudio()==ResidentDialogueContract.AudioReuse.PRIVATE,
+                    "observed history enables only listener-bound compiled audio");
+            for (String invalid : Set.of("public","true","cached")) {
+                decision.addProperty("reuseAudio",invalid);
+                try { ResidentDialogueContract.parse(wire.toString(),"original"); throw new AssertionError("Invalid audio scope accepted"); }
+                catch (IOException expected) { checks++; }
+            }
             var requestPacket=requests.get();
             check(requestPacket.get("characterId").getAsString().equals(FOLK.toString())
                     && requestPacket.get("bodyUuid").getAsString().equals(BODY.toString())

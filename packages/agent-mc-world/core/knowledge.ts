@@ -75,7 +75,7 @@ function catalogue(version: string): Entry[] {
   if (semantic) for (const guide of VANILLA_GUIDES) add('guide', guide.name, guide.title, guide.content.slice(0, 160),
     () => ({ content: guide.content, sources: semanticSources }));
   for (const guide of VANILLA_SURVIVAL_GUIDES) {
-    if (semantic || (version === '1.21.11' && guide.name === 'map_exploration')) {
+    if (semantic || (version === '1.21.11' && (guide.name === 'map_exploration' || guide.name === 'storage'))) {
       add('guide', guide.name, guide.title, guide.summary,
         () => ({ content: guide.content, sources: guide.sources }));
     }
@@ -220,6 +220,17 @@ export function readMinecraftKnowledge(args: Record<string, unknown>, version: s
       ).map(({ doc, score }) => ({ entry: doc.entry, score }));
   return { ...base, total: matches.length, nextOffset: offset + limit < matches.length ? offset + limit : null,
     entries: matches.slice(offset, offset + limit).map(({ entry: { detail: _detail, ...summary } }) => summary) };
+}
+
+/** Keep quick local guides short in the prompt; the tool metadata retains the cited reference. */
+export function compactMinecraftKnowledgeForText(result: Record<string, unknown>): Record<string, unknown> {
+  const entry = result.entry as { id?: unknown; kind?: unknown; content?: unknown } | undefined;
+  if (result.retrieval === 'local-reference' && entry?.kind === 'guide'
+    && typeof entry.content === 'string' && entry.content.length <= 240) {
+    return { version: result.version, currentWorldVerified: false,
+      entry: { id: entry.id, kind: entry.kind, content: entry.content } };
+  }
+  return result;
 }
 
 /** The asynchronous public dispatch preserves the original vanilla-only sync SDK. */
