@@ -414,7 +414,7 @@ final class WaypointManager implements Listener {
         if (denied != null) { reply.accept(new Outcome(false, denied)); return; }
         if (requests.containsKey(p.getUniqueId())) { reply.accept(new Outcome(false, "busy")); return; }
         if (at == null) { reply.accept(new Outcome(false, "world_unavailable")); return; }
-        if (!alreadyAt(p.getLocation(), at) && !plugin.hasMana(p, mana)) { reply.accept(new Outcome(false, "not_enough_mana")); return; }
+        if (!alreadyAt(raw, p.getLocation(), at) && !plugin.hasMana(p, mana)) { reply.accept(new Outcome(false, "not_enough_mana")); return; }
         Location origin = p.getLocation().clone();
         UUID request = UUID.randomUUID(), player = p.getUniqueId(); requests.put(player, request);
         reply.accept(new Outcome(false, "loading"));
@@ -454,7 +454,7 @@ final class WaypointManager implements Listener {
                     } catch (RuntimeException | LinkageError unavailable) { reason = "protection_unavailable"; }
                     if (reason != null) { reply.accept(new Outcome(false, reason)); return; }
                     Double before = plugin.travelManaBalance(online);
-                    if (alreadyAt(online.getLocation(), landing)) {
+                    if (alreadyAt(raw, online.getLocation(), landing)) {
                         publishSettlement(online, raw, 0, before, before);
                         reply.accept(new Outcome(true, "already_at_destination"));
                         return;
@@ -487,9 +487,19 @@ final class WaypointManager implements Listener {
             plugin.getLogger().warning("Waypoint chunk request failed: " + error);
         }
     }
-    static boolean alreadyAt(Location from, Location landing) {
-        return from.getWorld() == landing.getWorld() && from.getBlockX() == landing.getBlockX()
-                && from.getBlockY() == landing.getBlockY() && from.getBlockZ() == landing.getBlockZ();
+    static boolean alreadyAt(String target, Location from, Location landing) {
+        World world = from.getWorld();
+        if (world == null || world != landing.getWorld() || from.getBlockY() != landing.getBlockY()) return false;
+        if (from.getBlockX() == landing.getBlockX() && from.getBlockZ() == landing.getBlockZ()) return true;
+        if (!"folkways".equals(target)) return false;
+        // The public settlement landing has room to walk. Do not treat a nearby point across a wall as arrived.
+        var start = from.clone().add(0, .6, 0);
+        var direction = landing.clone().add(0, .6, 0).subtract(start).toVector();
+        double distance = direction.length();
+        return distance <= 2.0 && world.isChunkLoaded(from.getBlockX() >> 4, from.getBlockZ() >> 4)
+                && world.isChunkLoaded(landing.getBlockX() >> 4, landing.getBlockZ() >> 4)
+                && world.rayTraceBlocks(start, direction.normalize(), distance,
+                org.bukkit.FluidCollisionMode.NEVER, true) == null;
     }
 
     private static void publishSettlement(Player player, String target, int spent, Double before, Double after) {
@@ -538,7 +548,7 @@ final class WaypointManager implements Listener {
                 case "cancel" -> "已取消命名。";
                 default -> action.equals("teleport") ? "已到达「" + v.name + "」。" : "已保存「" + v.name + "」；/mycli goto personal:" + v.name + "。";
             };
-            case "already_at_destination" -> "你已经在该传送点，无需移动，魔力保持原值。";
+            case "already_at_destination" -> "你已经到达该地点，无需移动，魔力保持原值。";
             case "loading" -> "正在准备传送点，请稍候并留在原地；成功传送才消耗 6 魔力。";
             case "travel_outcome_unconfirmed" -> "传送结果未确认，请先查看当前位置和魔力。";
             case "invalid_name" -> "名字支持 1–24 个中文字、字母、数字、_、-，不含空格。";

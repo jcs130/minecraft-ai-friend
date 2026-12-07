@@ -29,9 +29,10 @@ export function validateMapAvatar(bytes) {
 }
 const fail = (status, reason) => Object.assign(new Error(reason), { status, reason });
 const mapIds = new Set(['overworld', 'nether', 'end', 'aincrad']);
-const dimensions = { overworld: 'minecraft:overworld', nether: 'minecraft:the_nether', end: 'minecraft:the_end', aincrad: 'minecraft:aincrad' };
+const dimensions = { overworld: 'minecraft:overworld', nether: 'minecraft:the_nether', end: 'minecraft:the_end', aincrad: 'minecraft:aincrad', folkways: 'qiandengji:folkways_settlement' };
 // The live producer uses ResidentConfig's native profession keys.
 const residentProfessions = new Set(['guardian', 'ranger', 'mage', 'healer', 'artisan', 'farmer', 'knight', 'cleric', 'engineer', 'beastmaster']);
+const folkwaysProfessions = new Set(['farmer', 'forester', 'smith', 'porter', 'quartermaster']);
 const services = /^(?:goddess|live|ag_photolens|cortieye|corticam)$/i;
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.conf': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.prbm': 'application/octet-stream', '.webmanifest': 'application/manifest+json' };
 
@@ -66,7 +67,7 @@ export function validateMapState(value, now = Date.now()) {
   const npcs=npcRows.map(r=>{
     if(r?.kind!=='npc'||typeof r.name!=='string'||!r.name.trim()||[...r.name].length>24||/[\x00-\x1f\x7f]/.test(r.name)
        ||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(r.uuid)||npcIds.has(r.uuid)
-       ||!residentProfessions.has(r.profession)||!Object.values(dimensions).includes(r.dimension)
+       ||!(r.dimension === dimensions.folkways ? folkwaysProfessions : residentProfessions).has(r.profession)||!Object.values(dimensions).includes(r.dimension)
        ||!['x','y','z','yaw','pitch'].every(k=>Number.isFinite(r[k]))||Math.abs(r.x)>30000000||Math.abs(r.z)>30000000||Math.abs(r.y)>100000)throw fail(400,'MAP_NPC_FORMAT');
     npcIds.add(r.uuid);return Object.fromEntries(['uuid','name','kind','profession','dimension','x','y','z','yaw','pitch'].map(k=>[k,r[k]]));
   });

@@ -68,6 +68,7 @@ final class NpcConversations implements Listener {
     boolean enabled(){return !profiles.isEmpty();}
     NpcDialoguePolicy.Profile profile(UUID id){return profiles.get(id);}
     Collection<NpcDialoguePolicy.Profile> profiles(){return profiles.values();}
+    boolean residentLocalTextReady(){return essentialsLocalActive;}
     NpcDialoguePolicy.Profile find(String key) {
         try { return profiles.get(UUID.fromString(key)); }
         catch (IllegalArgumentException name) {

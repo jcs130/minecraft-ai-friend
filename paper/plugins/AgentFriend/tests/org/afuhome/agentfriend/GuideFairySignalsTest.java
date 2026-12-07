@@ -19,6 +19,14 @@ public final class GuideFairySignalsTest {
         check(GuideFairySignals.areaName("world_nether", 0, 0).equals("下界"), "nether");
         check(GuideFairySignals.areaName("world_the_end", 0, 0).equals("末地"), "the end");
 
+        check(GuideFairySignals.areaName("qiandengji:folkways_settlement", -1112, -600).equals("青穗里"),
+                "overworld coordinates alone never identify the Folkways settlement as spawn village");
+        check(GuideFairySignals.areaName("folkways_settlement", 0, 10).equals("青穗里"), "legacy Folkways world folder");
+        check(GuideFairySignals.directionHint("world", 0, 0, "qiandengji:folkways_settlement", 0, 10)
+                .startsWith("在「青穗里」"), "Folkways cross-world target uses public place name");
+        check(GuideFairySignals.directionHint("folkways_settlement", 0, 10, "qiandengji:folkways_settlement", 0, 10)
+                .equals("就在身旁"), "world folder and key represent the same settlement");
+
         check(GuideFairySignals.directionHint("world", 0, 0, "world", 3, 4).equals("就在身旁"), "within 6 blocks");
         check(GuideFairySignals.directionHint("aincrad", 856, 29, -1144, "aincrad", 856, 69, -1144, 28).contains("上方约 40 格"), "vertical offset above prevents fake nearby");
         check(!GuideFairySignals.directionHint("aincrad", 856, 29, -1144, "aincrad", 856, 69, -1144, 28).contains("就在身旁"), "vertical offset 40 must not claim nearby");

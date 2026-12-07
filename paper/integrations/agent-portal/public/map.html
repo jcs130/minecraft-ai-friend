@@ -20,11 +20,16 @@
     <div class="atlas-layout">
       <section class="atlas-canvas" aria-label="世界地图">
         <iframe id="world-map-frame" title="千灯纪交互地图，可拖动、缩放及切换二维或三维视角" src="/world-map/#overworld" allow="fullscreen" loading="eager"></iframe>
+        <section id="folkways-map" class="settlement-map" aria-labelledby="folkways-title" hidden>
+          <header><h2 id="folkways-title">青穗里</h2><p>设施与在线位置 · 北 ↑</p></header>
+          <div id="folkways-grid" class="settlement-grid" aria-label="青穗里点位图"></div>
+          <ul id="folkways-sites" class="settlement-sites" aria-label="青穗里公共设施"></ul>
+        </section>
         <div class="atlas-follow" id="follow-bar" hidden><span id="follow-label"></span><div class="atlas-follow-actions"><a id="follow-live" class="atlas-live" href="/#live">观看直播 ↗</a><button id="stop-follow" type="button">取消跟随</button></div></div>
       </section>
       <aside class="atlas-sidebar" aria-label="世界、住址与在线居民">
         <label class="atlas-field" for="world-select">所在世界</label>
-        <select id="world-select"><option value="overworld">主世界</option><option value="nether">下界</option><option value="end">末地</option><option value="aincrad">艾恩葛朗特</option></select>
+        <select id="world-select"><option value="overworld">主世界</option><option value="nether">下界</option><option value="end">末地</option><option value="aincrad">艾恩葛朗特</option><option value="folkways">青穗里</option></select>
         <button id="map-spawn" class="atlas-home" type="button">⌂ 回到初始视角</button>
         <div class="atlas-modes" role="group" aria-label="地图内容">
           <button type="button" id="show-addresses" aria-controls="address-panel" aria-pressed="false">艾恩葛朗特住址</button>
@@ -55,7 +60,7 @@
         <p class="atlas-updated" id="map-updated"></p>
       </aside>
     </div>
-    <div class="atlas-footer"><span>拖动探索 · 滚轮／双指缩放 · 地图菜单可切换二维与三维</span><a href="https://bluemap.bluecolored.de/" target="_blank" rel="noopener">地图由 BlueMap 生成</a></div>
+    <div class="atlas-footer" id="map-navigation-help"><span>拖动探索 · 滚轮／双指缩放 · 地图菜单可切换二维与三维</span><a href="https://bluemap.bluecolored.de/" target="_blank" rel="noopener">地图由 BlueMap 生成</a></div>
   </main>
 </body>
 </html>

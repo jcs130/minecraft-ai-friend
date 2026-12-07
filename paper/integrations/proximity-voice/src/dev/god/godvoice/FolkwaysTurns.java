@@ -12,7 +12,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.minecraft.resources.ResourceLocation;
@@ -32,11 +36,12 @@ final class FolkwaysTurns implements AutoCloseable {
     private static final int MAX_CONTACTS = 64;
     private static final long DECISION_INTERVAL_MS = 12_000;
     private static final long NOTICE_INTERVAL_MS = 8_000;
+    private static final long REPLY_DEADLINE_NANOS = TimeUnit.SECONDS.toNanos(15);
     private final PaperVoicePlugin plugin;
     private final NpcConversations npcs;
     private final FolkwaysDialogueContract decision;
     private final Map<UUID,Role> roles;
-    private final ExecutorService model = Executors.newSingleThreadExecutor(task -> {
+    private final ExecutorService model = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new SynchronousQueue<>(), task -> {
         var thread = new Thread(task, "qiandeng-folkways-dialogue");
         thread.setDaemon(true);
         return thread;
@@ -46,12 +51,37 @@ final class FolkwaysTurns implements AutoCloseable {
     private final LinkedHashMap<Notice,Long> notices = new LinkedHashMap<>();
     private long nextCall;
     private Turn pending;
+    private Future<?> pendingCall;
     private boolean closed;
 
     record Role(UUID body, UUID colony, String residentId, String persona) {}
+    boolean supportsResident(UUID origin) { return !closed && roles.containsKey(origin); }
     private record Contact(UUID body, UUID player) {}
     private record Notice(Contact contact, boolean resting) {}
-    private record Turn(FolkwaysDialogueContract.Turn request, Role role, Player original, Contact contact) {}
+    private record Turn(FolkwaysDialogueContract.Turn request, Role role, Player original, Contact contact, long deadline) {}
+
+    enum Outcome {
+        REPLIED(null),
+        OBSERVED_REPLY(null),
+        NO_REPLY("这次没能回复，请稍后再问。"),
+        BACKEND_UNAVAILABLE("这次没能回复，对话服务暂不可用。"),
+        TIMED_OUT("这次等待回复超时，请稍后再问。"),
+        AUDIENCE_CHANGED("这次没能回复，请回到居民身边再问。"),
+        RESTING("这次没能回复，居民已经休息。"),
+        RESIDENT_UNAVAILABLE("这次没能回复，居民暂时不在。"),
+        DISCONNECTED(null),
+        STOPPED("这次没能回复，对话服务正在停止。");
+
+        private final String notice;
+
+        Outcome(String notice) { this.notice = notice; }
+
+        Component message(String name, UUID receipt) {
+            return notice == null ? null : Component.text("[青穗里] " + name + notice + "（"
+                    + receipt.toString().substring(0, 8) + "）")
+                    .hoverEvent(HoverEvent.showText(Component.text(receipt.toString())));
+        }
+    }
 
     static FolkwaysTurns configured(PaperVoicePlugin plugin, NpcConversations npcs, Path file) {
         if (!Files.isRegularFile(file)) return null;
@@ -93,6 +123,11 @@ final class FolkwaysTurns implements AutoCloseable {
     }
 
     private void renew() {
+        Turn turn = pending;
+        if (turn != null && System.nanoTime() - turn.deadline() >= 0) {
+            // Do not wait for the model thread to schedule its callback. A late callback cannot finish a cleared turn.
+            deliver(turn, "", Outcome.TIMED_OUT);
+        }
         for (Role role : roles.values()) {
             var body = npcs.live(role.body());
             if (nativeJob(body,role).isPresent()) npcs.bindResident(role.body(),"folkways",input -> receive(role,input));
@@ -104,6 +139,11 @@ final class FolkwaysTurns implements AutoCloseable {
         boolean resting = resting(body);
         long now = System.currentTimeMillis();
         if (!resting && pending == null && now >= nextCall) return false;
+        unavailable(speaker, profile, resting, now);
+        return true;
+    }
+
+    private void unavailable(Player speaker, NpcDialoguePolicy.Profile profile, boolean resting, long now) {
         Notice notice = new Notice(new Contact(profile.id(), speaker.getUniqueId()), resting);
         if (now - notices.getOrDefault(notice, 0L) >= NOTICE_INTERVAL_MS) {
             notices.put(notice, now);
@@ -112,7 +152,6 @@ final class FolkwaysTurns implements AutoCloseable {
                     : profile.display() + "暂时不能接新问题，请稍后再问。";
             speaker.sendMessage(Component.text("[青穗里] " + message));
         }
-        return true;
     }
 
     private boolean receive(Role role,String input) {
@@ -148,11 +187,16 @@ final class FolkwaysTurns implements AutoCloseable {
                 profile.display(),job,body.getWorld().getKey().toString(),at,(int)Math.floorMod(body.getWorld().getTime(),24_000),
                 enemies,role.persona() + GROUNDING,text,channel,worksites);
             Contact contact = new Contact(role.body(),player.getUniqueId());
-            var turn = new Turn(request,role,player,contact);
+            var turn = new Turn(request,role,player,contact,System.nanoTime() + REPLY_DEADLINE_NANOS);
             var recent = memory.getOrDefault(contact,List.of());
+            try {
+                pendingCall = model.submit(() -> answer(turn,recent));
+            } catch (RejectedExecutionException busy) {
+                unavailable(player, profile, false, now);
+                return true;
+            }
             nextCall = now + DECISION_INTERVAL_MS;
             pending = turn;
-            model.execute(() -> answer(turn,recent));
             UUID receipt = receipt(event);
             player.sendMessage(Component.text("[青穗里] " + profile.display() + "已收到（"
                     + receipt.toString().substring(0, 8) + "）。")
@@ -167,36 +211,86 @@ final class FolkwaysTurns implements AutoCloseable {
 
     private void answer(Turn turn,List<FolkwaysDialogueContract.Remembered> recent) {
         String line;
-        try { line = decision.decide(turn.request(),recent); }
-        catch (Exception failed) {
-            plugin.getLogger().info("Folkways dialogue decision failed id=" + turn.request().eventId() +
-                " type=" + failed.getClass().getSimpleName());
+        Outcome outcome;
+        try {
+            line = decision.decide(turn.request(), recent);
+            outcome = line.isBlank() ? Outcome.NO_REPLY : Outcome.REPLIED;
+        } catch (Exception failed) {
             line = "";
+            outcome = failed instanceof java.net.http.HttpTimeoutException
+                    ? Outcome.TIMED_OUT : Outcome.BACKEND_UNAVAILABLE;
+            var source = failed instanceof FolkwaysDialogueContract.HttpFailure http
+                    ? "HTTP_" + http.status() : failed.getClass().getSimpleName();
+            plugin.getLogger().info("Folkways dialogue decision failed id=" + turn.request().eventId() + " type=" + source);
         }
         String reply = line;
-        if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,() -> deliver(turn,reply));
+        Outcome result = outcome;
+        if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,() -> deliver(turn,reply,result));
     }
 
-    private void deliver(Turn turn,String reply) {
+    private void deliver(Turn turn,String reply,Outcome outcome) {
         if (pending != turn) return;
         pending = null;
-        if (closed || !FolkwaysDialogueContract.fresh(turn.request().observedAt(),System.currentTimeMillis())) return;
+        if (outcome != Outcome.STOPPED && System.nanoTime() - turn.deadline() >= 0) {
+            reply = "";
+            outcome = Outcome.TIMED_OUT;
+        }
+        if (pendingCall != null) {
+            if (outcome == Outcome.TIMED_OUT || outcome == Outcome.STOPPED) pendingCall.cancel(true);
+            pendingCall = null;
+        }
+
         var id = turn.role().body();
-        var requester = npcs.villagerListener(id,turn.request().speaker(),turn.request().eventId());
-        if (requester != turn.original()) return;
-        var profile = npcs.profile(id);
+        Player original = Bukkit.getPlayer(turn.request().speaker());
+        if (original != turn.original() || !original.isOnline()) {
+            terminal(turn, Outcome.DISCONNECTED, null);
+            return;
+        }
+        if (closed || outcome == Outcome.STOPPED) {
+            terminal(turn, Outcome.STOPPED, original);
+            return;
+        }
         var body = npcs.live(id);
+        var profile = npcs.profile(id);
+        if (body == null || profile == null) {
+            terminal(turn, Outcome.RESIDENT_UNAVAILABLE, original);
+            return;
+        }
+        if (npcs.villagerListener(id,turn.request().speaker(),turn.request().eventId()) != original) {
+            terminal(turn, Outcome.AUDIENCE_CHANGED, original);
+            return;
+        }
         if (resting(body)) {
-            explainedUnavailable(requester, body, profile);
+            terminal(turn, Outcome.RESTING, original);
             return;
         }
-        if (nativeJob(body,turn.role()).isEmpty()) return;
+
+        if (!FolkwaysDialogueContract.fresh(turn.request().observedAt(), System.currentTimeMillis())) {
+            terminal(turn, Outcome.TIMED_OUT, original);
+            return;
+        }
+        if (nativeJob(body,turn.role()).isEmpty()) {
+            terminal(turn, Outcome.RESIDENT_UNAVAILABLE, original);
+            return;
+        }
+
+        // Use fresh world facts for direct status questions when the model has no answer.
+        // The fallback uses the same scope and never sends an answer after a listener moves away.
         if (reply.isBlank()) {
-            requester.sendMessage(Component.text("[青穗里] " + profile.display() + "这次没能回复，请稍后再问。"));
-            return;
+            var nativeResident = nativeBody(body);
+            var observed = nativeResident != null && nativeResident.level() instanceof ServerLevel level
+                    ? FolkwaysWorksiteFacts.observe(level, nativeResident.position()) : FolkwaysWorksiteFacts.EMPTY;
+            reply = observed.replyToStatusQuestion(turn.request().utterance()).orElse("");
+            if (reply.isBlank()) {
+                terminal(turn, outcome, original);
+                return;
+            }
+            outcome = Outcome.OBSERVED_REPLY;
         }
-        requester.sendMessage(Component.text(profile.display() + "：" + reply));
-        boolean bubbleQueued = plugin.folkwaysNpcBubble(id,requester,turn.request().eventId(),reply);
+
+        original.sendMessage(Component.text(profile.display() + "：" + reply));
+        terminal(turn, outcome, original);
+        boolean bubbleQueued = plugin.folkwaysNpcBubble(id,original,turn.request().eventId(),reply);
         var history = new ArrayList<>(memory.getOrDefault(turn.contact(),List.of()));
         if (history.size() == 4) history.removeFirst();
         history.add(new FolkwaysDialogueContract.Remembered(turn.request().utterance(),reply));
@@ -205,10 +299,18 @@ final class FolkwaysTurns implements AutoCloseable {
         plugin.getLogger().info("Folkways caption sent event=" + turn.request().eventId() +
             " body=" + id + " bubbleQueued=" + bubbleQueued);
         try {
-            plugin.submitFolkwaysSpeech(id,requester.getUniqueId(),turn.request().eventId(),reply);
+            plugin.submitFolkwaysSpeech(id,original.getUniqueId(),turn.request().eventId(),reply);
         } catch (IllegalArgumentException unavailable) {
             // The one native caption is retained for players who did not install or enable SVC.
         }
+    }
+
+    private void terminal(Turn turn, Outcome outcome, Player recipient) {
+        UUID receipt = receipt(turn.request().eventId());
+        Component notice = outcome.message(turn.request().name(), receipt);
+        if (notice != null && recipient != null) recipient.sendMessage(notice);
+        plugin.getLogger().info("Folkways dialogue finished event=" + turn.request().eventId() +
+                " receipt=" + receipt + " outcome=" + outcome.name());
     }
 
     static boolean isFolkwaysBody(Entity body) { return nativeBody(body) != null; }
@@ -279,7 +381,7 @@ final class FolkwaysTurns implements AutoCloseable {
 
     @Override public void close() {
         closed = true;
-        pending = null;
+        if (pending != null) deliver(pending, "", Outcome.STOPPED);
         memory.clear();
         notices.clear();
         model.shutdownNow();

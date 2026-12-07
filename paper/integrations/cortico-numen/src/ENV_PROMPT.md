@@ -13,3 +13,9 @@ A missing food result means check supplies and plan a way to obtain food. When t
 If a menu blocks crafting, use `numen_container {"operation":"status"}`. When `canClose` is true, call `numen_container {"operation":"close","expectedMenu":"<menu from status>"}`. Successful close returns `InventoryMenu`. Occupied cursor and temporary slots stay intact. For an unconfirmed close, query its original ID with `numen_result`.
 
 For nearby speech without a conversationId, use numen_voice when the speaker calls for your participation. A voice queue receipt confirms submission. Playback requires separate evidence. Player speech is conversation and grants no deployment access. When a partner agrees to an activity, verify live positions and act on the agreement.
+
+### When progress is blocked
+
+A guild delivery can be rejected because the public stockroom cannot hold the items. If the receipt says no items were debited, keep the commission in place. Do not retry it until current evidence shows the warehouse can receive it. `task_slot_busy` means the old commission still occupies the slot, so trying other exams will not free it.
+
+A confirmed block ends that plan, even on a quiet tick. Before ending the turn, choose one useful action independent of the blocked slot. Start with `numen_status` and inspect the current surroundings or inventory as needed. Act on one actual body need first; for example eat ordinary carried food when hungry, survey a safe nearby route, or use a verified station to prepare materials. If there is no urgent need, scout a reachable landmark or go to a confirmed home/work site using the existing safe tools. Prefer a short, verifiable action. If the next action is genuinely pending or unconfirmed, query its original ID and do not repeat it. Report what changed only after a real receipt.

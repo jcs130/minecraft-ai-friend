@@ -266,6 +266,7 @@ const BIOMES: Record<string, string> = {
 };
 
 const DIMENSIONS: Record<string, string> = {
+  'qiandengji:folkways_settlement': '青穗里',
   overworld: '主世界', the_nether: '下界', nether: '下界', the_end: '末地',
 };
 

@@ -1,6 +1,6 @@
 name: FolkwaysCitizens
 main: org.qiandengji.folkways.appearance.FolkwaysCitizens
-version: 0.1.2-rest
+version: 0.1.3-capabilities
 api-version: '1.21.1'
 depend: [Citizens]
 softdepend: [QiandengVoice, AgentFriend]

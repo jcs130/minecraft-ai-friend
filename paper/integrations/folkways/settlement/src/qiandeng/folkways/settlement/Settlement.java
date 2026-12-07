@@ -283,7 +283,7 @@ public final class Settlement {
     }
 
     private int report(CommandSourceStack source, ServerLevel level, Colony colony) {
-        var residents = new ArrayList<Map<String, String>>();
+        var residents = new ArrayList<Map<String, Object>>();
         var seen = new LinkedHashSet<String>();
         for (var resident : colony.residents()) {
             if (level.getEntity(resident.id()) instanceof ResidentEntity body) {
@@ -291,7 +291,8 @@ public final class Settlement {
                         .map(tag -> tag.substring(ROLE_TAG.length())).findFirst().orElse("");
                 if (body.getName().getString().equals(roles.get(role)) && seen.add(role)) {
                     residents.add(Map.of("roleId", role, "bodyUuid", body.getUUID().toString(),
-                            "name", body.getName().getString()));
+                            "name", body.getName().getString(), "x", body.getX(), "y", body.getY(), "z", body.getZ(),
+                            "yaw", body.getYRot(), "pitch", body.getXRot()));
                 }
             }
         }

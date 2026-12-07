@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -93,6 +94,44 @@ final class FolkwaysWorksiteFacts {
         var input = furnace.getItem(0);
         String material = input.is(Items.RAW_IRON) ? "minecraft:raw_iron" : null;
         return new Furnace(true, true, material);
+    }
+
+    Optional<String> replyToStatusQuestion(String question) {
+        if (!mentions(question, "？", "?", "吗", "多少", "几成", "有没有", "是否", "什么", "怎么样"))
+            return Optional.empty();
+        boolean forgeQuestion = mentions(question, "炉子", "熔炉", "炉里", "炉火");
+        boolean moistureQuestion = mentions(question, "湿度", "够湿", "浇水");
+        boolean cropQuestion = mentions(question, "小麦", "作物", "庄稼");
+        if (forgeQuestion) {
+            if (furnace == null || moistureQuestion || cropQuestion) return Optional.empty();
+            if (!furnace.lit()) return Optional.of("我看到的熔炉没点火，现在没在冶炼。");
+            if (Boolean.FALSE.equals(furnace.cooking())) return Optional.of("熔炉还亮着，现在没在冶炼。");
+            if ("minecraft:raw_iron".equals(furnace.smeltingMaterial())) return Optional.of("熔炉正在炼粗铁。");
+            if (Boolean.TRUE.equals(furnace.cooking())) return Optional.of("熔炉正在冶炼，我看不清材料。");
+            return Optional.of("我看到熔炉亮着，暂时看不出有没有在冶炼。");
+        }
+        if (moistureQuestion && mentions(question, "田", "土", "地", "小麦", "作物")) {
+            var moisture = farm.stream().map(Plot::moisture).filter(java.util.Objects::nonNull).toList();
+            if (moisture.isEmpty()) return Optional.empty();
+            if (moisture.stream().allMatch(n -> n == 7))
+                return Optional.of("我看得到的农田湿度都是 7/7，暂时不用浇水。");
+            return Optional.of("我看到的农田湿度有 "
+                    + String.join("、", moisture.stream().map(n -> n + "/7").toList()) + "。");
+        }
+        if (!cropQuestion || !mentions(question, "长", "成", "熟", "收")) return Optional.empty();
+        boolean wheat = question.contains("小麦");
+        var crops = farm.stream().map(Plot::crop).filter(java.util.Objects::nonNull)
+                .filter(crop -> !wheat || crop.id().equals("minecraft:wheat")).toList();
+        if (crops.isEmpty()) return Optional.empty();
+        long ripe = crops.stream().filter(crop -> crop.age() == crop.maxAge()).count();
+        String stages = String.join("、", crops.stream().map(crop -> crop.age() + "/" + crop.maxAge()).toList());
+        return Optional.of("我看到 " + crops.size() + " 块地种了" + (wheat ? "小麦" : "作物") + "，成熟了 " + ripe
+                + " 块。生长阶段是 " + stages + "。");
+    }
+
+    private static boolean mentions(String question, String... terms) {
+        for (String term : terms) if (question.contains(term)) return true;
+        return false;
     }
 
     JsonObject toJson() {

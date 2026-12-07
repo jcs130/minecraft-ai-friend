@@ -109,7 +109,7 @@ export function minecraftTextComponent(value, { trim = true, limit = 500 } = {})
 export function windowTitleText(title, rawTitle) {
   for (const candidate of [rawTitle, title]) {
     if (candidate == null) continue;
-    const text = minecraftTextComponent(candidate);
+    const text = minecraftTextComponent(candidate).replace(/§[\da-fk-orx]/gi, '').trim();
     if (text && text !== '[object Object]') return text;
   }
   return '';

@@ -1,6 +1,6 @@
 import { serverScreen, renderScreen, type ServerScreen } from './server-screens.ts';
 import { itemCustomName, itemLoreText, itemEvidenceFields } from './item-display.ts';
-import { minecraftTextComponent } from './text-component.ts';
+import { windowTitleText } from './nbt-text.mjs';
 import { serverWindows } from './orphan-windows.ts';
 
 export interface WindowSlotReadout {
@@ -40,7 +40,7 @@ export function readOpenWindow(bot: any, options: { loreLines?: number } = {}): 
   const screen = currentScreen?.kind === 'book' ? { ...currentScreen, book: undefined } : currentScreen;
   if (!win) {
     return { schema: 'agent-mc/window-read/v1', open: !!tracked, state: tracked ? 'server-only' : 'none',
-      windowId: tracked?.id ?? null, title: tracked ? minecraftTextComponent(tracked.title) || null : null,
+      windowId: tracked?.id ?? null, title: tracked ? windowTitleText(tracked.title) || null : null,
       containerSlots: tracked?.itemCount != null ? tracked.itemCount - 36 : null, slots: [], adopted: false,
       screen };
   }
@@ -53,7 +53,7 @@ export function readOpenWindow(bot: any, options: { loreLines?: number } = {}): 
       lore: itemLoreText(item).slice(0, loreLines), ...itemEvidenceFields(item, loreLines) });
   }
   return { schema: 'agent-mc/window-read/v1', open: true, state: 'tracked', windowId: win.id ?? null,
-    title: minecraftTextComponent(win.title) || null, containerSlots: end, slots,
+    title: windowTitleText(win.title) || null, containerSlots: end, slots,
     adopted: tracked && tracked.id === win.id ? tracked.adopted : false, screen };
 }
 

@@ -730,6 +730,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         Location pLoc=player.getLocation();
         World pWorld=pLoc.getWorld();
         String worldName=pWorld!=null?pWorld.getName():"world";
+        String worldKey=pWorld!=null?pWorld.getKey().toString():worldName;
         var story=worldLife!=null?worldLife.story():null;
         if(story!=null){
             var ch=story.activeChapter(player);
@@ -817,6 +818,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         ownerState.addProperty("food",food);
         ownerState.addProperty("hungry",hungry);
         ownerState.addProperty("world",worldName);
+        ownerState.addProperty("worldKey",worldKey);
         if(pWorld!=null)ownerState.addProperty("biome",pWorld.getBiome(pLoc).getKey().toString());
         ownerState.addProperty("period",period);
         ownerState.addProperty("weather",pWorld!=null&&pWorld.hasStorm()?"降水":"晴");
@@ -852,7 +854,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         ownerState.addProperty("canCastSelfHeal", canCastSelfHeal);
         safe.add("ownerState",ownerState);
 
-        String areaName=GuideFairySignals.areaName(worldName,pLoc.getX(),pLoc.getZ());
+        String areaName=GuideFairySignals.areaName(worldKey,pLoc.getX(),pLoc.getZ());
         var scene=new com.google.gson.JsonObject();
         scene.addProperty("areaName",areaName);
         scene.addProperty("supplyHint",GuideFairySignals.supplyHint(areaName,inTrial||inSite||inPvp));
@@ -1108,6 +1110,11 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     PhotoCameraManager photoCamera() { return photoCamera; }
     void npcSpeech(String id, org.bukkit.entity.LivingEntity npc, Player player, String text) {
         if (textBubbles != null) textBubbles.npc(id, npc, player, text);
+    }
+
+    /** The active bubble manager can follow a registered resident's visible avatar. */
+    public boolean residentAvatarBubblesReady() {
+        return textBubbles != null;
     }
 
     /** Public, recipient-scoped bubble entry for the registered native villager body bridge. */

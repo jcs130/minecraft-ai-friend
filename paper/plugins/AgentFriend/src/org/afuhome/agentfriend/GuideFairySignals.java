@@ -27,6 +27,7 @@ final class GuideFairySignals {
             if (distSq(x, z, 856.0, -1144.0) <= 150 * 150) return "艾恩葛朗特第一层前哨";
             return "艾恩葛朗特";
         }
+        if ("folkways_settlement".equals(world) || "qiandengji:folkways_settlement".equals(world)) return "青穗里";
         if ("world_nether".equals(world) || "minecraft:the_nether".equals(world)) return "下界";
         if ("world_the_end".equals(world) || "minecraft:the_end".equals(world)) return "末地";
         return world == null || world.isBlank() ? "未知区域" : world;
@@ -38,6 +39,7 @@ final class GuideFairySignals {
             case "千灯新村" -> "到新村广场西北的旅人互助仓补给";
             case "千灯主城" -> "到主城公会门前的公共补给箱";
             case "村庄练习塔" -> "到练习塔入口找试炼管理员打开补给商店";
+            case "青穗里" -> "回新村旅人互助仓补给";
             default -> "先回最近的安全点补给";
         };
     }
@@ -52,6 +54,7 @@ final class GuideFairySignals {
             case "aincrad", "minecraft:aincrad" -> "艾恩葛朗特";
             case "world_nether", "minecraft:the_nether" -> "下界";
             case "world_the_end", "minecraft:the_end" -> "末地";
+            case "folkways_settlement", "qiandengji:folkways_settlement" -> "青穗里";
             default -> world == null || world.isBlank() ? "目标世界" : world;
         };
     }
@@ -186,6 +189,7 @@ final class GuideFairySignals {
             case "minecraft:the_nether" -> "world_nether";
             case "minecraft:the_end" -> "world_the_end";
             case "minecraft:aincrad" -> "aincrad";
+            case "folkways_settlement" -> "qiandengji:folkways_settlement";
             default -> w;
         };
     }

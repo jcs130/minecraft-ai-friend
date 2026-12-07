@@ -1,5 +1,19 @@
-export const dimensionIds = Object.freeze({ 'minecraft:overworld': 'overworld', 'minecraft:the_nether': 'nether', 'minecraft:the_end': 'end', 'minecraft:aincrad': 'aincrad' });
-export const worldNames = Object.freeze({ overworld: '主世界', nether: '下界', end: '末地', aincrad: '艾恩葛朗特' });
+export const dimensionIds = Object.freeze({ 'minecraft:overworld': 'overworld', 'minecraft:the_nether': 'nether', 'minecraft:the_end': 'end', 'minecraft:aincrad': 'aincrad', 'qiandengji:folkways_settlement': 'folkways' });
+export const worldNames = Object.freeze({ overworld: '主世界', nether: '下界', end: '末地', aincrad: '艾恩葛朗特', folkways: '青穗里' });
+export const folkwaysDimension = 'qiandengji:folkways_settlement';
+export const folkwaysSites = Object.freeze([
+  { name: '集结落点', x: 0, y: 64, z: 10 },
+  { name: '生产仓', x: 0, y: 64, z: 4 },
+  { name: '工作台', x: 7, y: 64, z: 2 },
+  { name: '熔炉', x: 8, y: 64, z: 2 },
+  { name: '农地', x: 6, y: 63, z: 7 },
+  { name: '林地', x: -6, y: 64, z: 7 },
+]);
+export function folkwaysPoint(row) {
+  if (!Number.isFinite(row.x) || !Number.isFinite(row.z) || Math.abs(row.x) > 12 || Math.abs(row.z) > 12) return null;
+  return { x: (row.x + 12) / 24 * 100, z: (row.z + 12) / 24 * 100 };
+}
+
 export function positionText(row) { return `X ${Math.floor(row.x)} · Y ${Math.floor(row.y)} · Z ${Math.floor(row.z)}`; }
 export function visiblePlayers(state, search = '', now = Date.now()) {
   const observed = Date.parse(state?.observedAt || '');

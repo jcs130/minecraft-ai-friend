@@ -13,6 +13,11 @@ _ITEM_PROMISE = re.compile(
     r".{0,8}(?:面包|食物|干粮|补给|护甲|物资|装备).{0,6}给你"
 )
 
+_CITY_CART = "打开罗盘的主线页乘免费马车去千灯主城，乘车免登记。"
+_CITY_TRAVEL_TOPIC = re.compile(r"进城|马车|(?:去|到|前往|抵达)(?:千灯)?主城|(?:千灯)?主城(?:怎么|如何)(?:去|走|到)|(?:千灯)?主城(?:在)?哪")
+_FALSE_CITY_GATE = re.compile(r"(?:书衡|任务向导).{0,8}登记|登记.{0,5}(?:才|才能|方可).{0,6}(?:进城|乘车|坐车|马车)")
+_VILLAGE_LOCATION_CLAIM = re.compile(r"(?:这里|这儿|我们(?:现在)?)(?:是|在)(?:千灯纪的?)?(?:千灯新村|新村广场)")
+
 
 def _scene(onboarding: dict) -> dict:
     scene = onboarding.get("scene")
@@ -22,6 +27,16 @@ def _scene(onboarding: dict) -> dict:
 def _state(onboarding: dict) -> dict:
     state = onboarding.get("ownerState")
     return state if isinstance(state, dict) else {}
+
+
+def _area(onboarding: dict) -> str | None:
+    state = _state(onboarding)
+    # Read the canonical dimension first. Older servers may only send the world folder name.
+    if any(state.get(field) in ("qiandengji:folkways_settlement", "folkways_settlement")
+           for field in ("worldKey", "world")):
+        return "青穗里"
+    area = _scene(onboarding).get("areaName")
+    return area if isinstance(area, str) and area.strip() and ":" not in area else None
 
 
 def _short_direction(value: str) -> str:
@@ -58,8 +73,8 @@ def _supply(onboarding: dict) -> str:
     supply = _scene(onboarding).get("supplyHint")
     if isinstance(supply, str) and supply.strip():
         return supply.strip().rstrip("。！？")
-    area = _scene(onboarding).get("areaName")
-    if area == "千灯新村":
+    area = _area(onboarding)
+    if area in {"千灯新村", "青穗里"}:
         return "回新村广场的旅人互助仓补给"
     if area == "千灯主城":
         return "找主城的补给商买些吃的"
@@ -71,8 +86,15 @@ def _offering_fallback(onboarding: dict) -> str:
 
 
 def ground_model_reply(onboarding: dict, text: str) -> str:
-    """A guide has no item-transfer action. Do not promise an unsupported effect."""
-    return _offering_fallback(onboarding) if _ITEM_PROMISE.search(text) else text
+    """Correct unsupported item promises, travel requirements and location claims."""
+    if _ITEM_PROMISE.search(text):
+        return _offering_fallback(onboarding)
+    area = _area(onboarding)
+    if area and area != "千灯新村" and _VILLAGE_LOCATION_CLAIM.search(text):
+        return f"我们现在在{area}。"
+    if _CITY_TRAVEL_TOPIC.search(text) and _FALSE_CITY_GATE.search(text):
+        return _CITY_CART
+    return text
 
 
 def signal_line(onboarding: dict, key: str) -> str | None:
@@ -90,7 +112,7 @@ def signal_line(onboarding: dict, key: str) -> str | None:
             return f"附近有{nearest}，注意拉开距离和看紧血量。"
         return "进场先拉开距离，注意走位和血量，打不过就先后撤。"
     if key == "urgent:night_no_armor":
-        place = _scene(onboarding).get("areaName")
+        place = _area(onboarding)
         dusk = state.get("period") == "黄昏"
         warning = "天色暗下来了" if dusk else "天黑了"
         if place == "千灯新村":
@@ -157,12 +179,15 @@ def question_line(onboarding: dict, text: str) -> str | None:
     if place:
         target_label = onboarding.get("campaignTargetLabel")
         return _direction_line(onboarding) if isinstance(target_label, str) and place[1] in target_label else None
+    if re.search(r"(?:我|我们)(?:现在)?在[哪那]|这(?:里|儿)?是(?:哪|什么地方)|(?:这(?:里|儿)|现在)在哪|这里叫什么", question):
+        area = _area(onboarding)
+        return f"我们现在在{area}。" if area else "我还没确认区域名称，可以先看罗盘上的当前位置。"
+    if (_CITY_TRAVEL_TOPIC.search(question)
+            and re.search(r"怎么|如何|怎样|哪|登记|需要|能不|能否|不用|必须|是不是|要先", question)
+            and ("公会" not in question or re.search(r"马车|进城", question))):
+        return _CITY_CART
     if re.search(r"往[哪那]|怎么走|去哪|哪个方向", question):
         return _direction_line(onboarding) or _next_step(onboarding)
-    if re.search(r"我在[哪那]|这是哪", question):
-        area = scene.get("areaName")
-        if isinstance(area, str) and area:
-            return f"我们现在在{area}。"
     if re.search(r"该干(?:嘛|什么)|下一步|当前目标|主线进度|现在做什么", question):
         return _next_step(onboarding)
     if re.fullmatch(r"(?:伙伴|女仆)?(?:你)?(?:在吗|在不在|听得到吗|听得到我说话吗)", question):

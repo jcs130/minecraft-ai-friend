@@ -2,6 +2,14 @@ package dev.god.godvoice;
 
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import com.sun.net.httpserver.HttpServer;
+import net.kyori.adventure.text.TextComponent;
 import java.util.List;
 import java.util.UUID;
 
@@ -63,6 +71,45 @@ public final class FolkwaysDialogueBoundaryTest {
         rejected(IOException.class,()->FolkwaysDialogueContract.parse(accepted,"alien"));
         rejected(IOException.class,()->FolkwaysDialogueContract.parse(accepted.replace("你好。","/execute"),EVENT));
         rejected(IllegalArgumentException.class,()->FolkwaysDialogueContract.loopback("http://localhost:29636/v1/villager/decide","/v1/villager/decide"));
+        var receipt = FolkwaysTurns.receipt(EVENT);
+        var notice = (TextComponent) FolkwaysTurns.Outcome.TIMED_OUT.message("吉尔", receipt);
+        require(notice.content().contains("回复超时") && notice.content().contains(receipt.toString().substring(0, 8))
+                && ((TextComponent) notice.hoverEvent().value()).content().equals(receipt.toString()),
+                "terminal timeout message has the original receipt");
+        require(((TextComponent) FolkwaysTurns.Outcome.AUDIENCE_CHANGED.message("吉尔", receipt)).content()
+                .contains("回到居民身边"), "movement produces a receipt without the private answer");
+        require(FolkwaysTurns.Outcome.REPLIED.message("吉尔", receipt)==null
+                && FolkwaysTurns.Outcome.DISCONNECTED.message("吉尔", receipt)==null,
+                "successful replies and disconnected sessions do not get extra player messages");
+        httpOutcomes();
         System.out.println("Folkways voice identity/routing: "+checks+" checks passed");
     }
+    private static void httpOutcomes() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/unavailable", exchange -> {
+            exchange.sendResponseHeaders(503,-1);
+            exchange.close();
+        });
+        server.createContext("/slow", exchange -> {
+            try { Thread.sleep(400); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            exchange.close();
+        });
+        server.start();
+        try (var http=HttpClient.newHttpClient()) {
+            String base="http://127.0.0.1:"+server.getAddress().getPort();
+            var unavailable=HttpRequest.newBuilder(URI.create(base+"/unavailable")).timeout(Duration.ofSeconds(2)).build();
+            try {
+                FolkwaysDialogueContract.exchange(http,unavailable,128,"test");
+                throw new AssertionError("Expected HTTP failure");
+            } catch(FolkwaysDialogueContract.HttpFailure error) {
+                require(error.status()==503,"known HTTP status preserved without reading response details");
+            }
+            var slow=HttpRequest.newBuilder(URI.create(base+"/slow")).timeout(Duration.ofMillis(100)).build();
+            rejected(HttpTimeoutException.class,()->FolkwaysDialogueContract.exchange(http,slow,128,"test"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
 }

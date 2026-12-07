@@ -1,9 +1,44 @@
-import { addressKinds, covered, dimensionIds, directoryIndex, matchingPlaces, placeAddress, placeStreetId, positionText, visiblePlayers, worldNames } from './world-map-model.js';
+import { addressKinds, covered, dimensionIds, directoryIndex, folkwaysDimension, folkwaysPoint, folkwaysSites, matchingPlaces, placeAddress, placeStreetId, positionText, visiblePlayers, worldNames } from './world-map-model.js';
 const $ = id => document.getElementById(id);
 const frame = $('world-map-frame');
 let state = null, following = null, stopped = false, timer, busy = false;
 let addressDirectory, addressesById, selectedPlace, pendingLocation;
 let addressFreeFlight = false;
+function renderFolkways() {
+  const grid = $('folkways-grid');
+  grid.replaceChildren();
+  const markers = [
+    ...folkwaysSites.map(site => ({ ...site, fixture: true })),
+    ...visiblePlayers(state).filter(row => row.dimension === folkwaysDimension),
+  ];
+  for (const row of markers) {
+    const point = folkwaysPoint(row);
+    if (!point) continue;
+    const pin = document.createElement('span');
+    pin.className = 'settlement-pin' + (row.fixture ? ' is-fixture' : row.uuid === following ? ' is-selected' : '');
+    if (row.fixture && row.name === '熔炉') pin.classList.add('is-furnace');
+    pin.style.left = point.x + '%'; pin.style.top = point.z + '%';
+    pin.title = row.name + ' · ' + positionText(row);
+    pin.setAttribute('aria-label', pin.title);
+    const text = document.createElement('span');
+    text.textContent = row.name;
+    pin.append(text); grid.append(pin);
+  }
+}
+function settlementMode(enabled) {
+  frame.hidden = enabled;
+  $('folkways-map').hidden = !enabled;
+  $('map-navigation-help').hidden = enabled;
+  if (enabled) renderFolkways();
+}
+for (const site of folkwaysSites) {
+  const item = document.createElement('li');
+  const name = document.createElement('strong');
+  name.textContent = site.name;
+  const coordinates = document.createElement('small');
+  coordinates.textContent = positionText(site);
+  item.append(name, coordinates); $('folkways-sites').append(item);
+}
 function engine() { try { return frame.contentWindow?.bluemap; } catch { return null; } }
 function stopFollowing() {
   following = null; $('follow-bar').hidden = true;
@@ -11,6 +46,9 @@ function stopFollowing() {
 }
 async function selectWorld(id) {
   if (!worldNames[id]) return;
+  settlementMode(id === 'folkways');
+  $('world-select').value = id;
+  if (id === 'folkways') return;
   const app = engine();
   if (app?.mapsMap?.has(id)) await app.switchMap(id);
   else frame.contentWindow.location.hash = id;
@@ -21,7 +59,10 @@ async function follow(row) {
   following = row.uuid; $('follow-label').textContent = `正在跟随 ${row.name}`; $('follow-bar').hidden = false;
   $('follow-live').hidden=row.kind==='npc';
   $('follow-live').href = '/#live?player=' + encodeURIComponent(row.name);
-  const id = dimensionIds[row.dimension], app = engine();
+  const id = dimensionIds[row.dimension];
+  if (id === 'folkways' || !$('folkways-map').hidden) await selectWorld(id);
+  if (id === 'folkways') return;
+  const app = engine();
   if (!app?.mapViewer) return;
   if (app.mapViewer.map?.data.id !== id) await selectWorld(id);
   if (addressFreeFlight) {
@@ -178,7 +219,7 @@ function render() {
     const details = document.createElement('span'); details.className = 'atlas-player-info';
     const name = document.createElement('strong'); name.textContent = row.name + (row.kind === 'npc' ? ' · 智能 NPC' : '');
     const place = document.createElement('small'); place.textContent = `${worldNames[dimensionIds[row.dimension]]} · ${positionText(row)}`;
-    const hint = document.createElement('small'); hint.className = 'atlas-player-hint'; hint.textContent = covered(row, state.maps) ? '在线 · 点击头像定位' : '在线 · 此处尚未制图';
+    const hint = document.createElement('small'); hint.className = 'atlas-player-hint'; hint.textContent = (row.dimension === folkwaysDimension ? folkwaysPoint(row) : covered(row, state.maps)) ? '在线 · 点击头像定位' : '在线 · 此处尚未制图';
     details.append(name, place, hint); button.append(avatar, details);
     const live = document.createElement('a'); live.className = 'atlas-live'; live.textContent = '观看直播 ↗'; live.href = '/#live?player=' + encodeURIComponent(row.name);
     live.setAttribute('aria-label', `观看 ${row.name} 的直播`);
@@ -190,6 +231,7 @@ function render() {
   }
   $('map-empty').hidden = rows.length > 0;
   $('map-empty').textContent = !state?.available ? '实时位置暂不可用，等待游戏服同步。' : all.length ? '没有匹配的在线居民。' : '此刻没有可显示的在线居民。';
+  if (!$('folkways-map').hidden) renderFolkways();
   $('map-status').textContent = state?.available ? '● 实时位置已连接' : '○ 实时位置暂不可用';
   $('map-status').classList.toggle('is-live', !!state?.available);
   $('map-updated').textContent = state?.observedAt ? `位置观测：${new Date(state.observedAt).toLocaleTimeString('zh-CN')}` : '';
@@ -223,7 +265,10 @@ $('world-select').addEventListener('change', () => {
   showAddresses(id === 'aincrad');
   void selectWorld(id).catch(showMapError);
 });
-$('map-spawn').addEventListener('click', () => { pendingLocation = null; addressFreeFlight = false; stopFollowing(); engine()?.resetCamera?.(); });
+$('map-spawn').addEventListener('click', () => {
+  pendingLocation = null; addressFreeFlight = false; stopFollowing();
+  if (!$('folkways-map').hidden) renderFolkways(); else engine()?.resetCamera?.();
+});
 $('show-addresses').addEventListener('click', openAddresses);
 $('show-players').addEventListener('click', () => { pendingLocation = null; showAddresses(false); });
 $('address-district').addEventListener('change', () => {

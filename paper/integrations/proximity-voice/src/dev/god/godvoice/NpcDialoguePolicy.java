@@ -122,6 +122,12 @@ final class NpcDialoguePolicy {
                     (field.equals("aliases")?aliases:spokenAliases).add(alias);
                 }
             }
+            // Preserve both names used on the original trial service body, including existing profiles with only 试炼官.
+            if (kind.equals("villager") && "trial-platform-manager".equals(residentId) && "试炼管理员·祁岳".equals(name)) {
+                for (String label : List.of("祁岳", "试炼管理员")) {
+                    if (!aliases.contains(label)) aliases.add(label);
+                }
+            }
             var profile=new Profile(id,owner,kind,name,voice,range,List.copyOf(aliases),List.copyOf(spokenAliases),residentId,serviceCounter);
             if(result.putIfAbsent(id,profile)!=null)throw new IllegalArgumentException("NPC_VOICE_DUPLICATE_ID");
             for(String label:labels(profile,true)){

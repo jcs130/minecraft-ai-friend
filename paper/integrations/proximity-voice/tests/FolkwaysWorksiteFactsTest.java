@@ -66,6 +66,19 @@ public final class FolkwaysWorksiteFactsTest {
         var idle = facts.getAsJsonObject("furnace");
         require(!idle.get("lit").getAsBoolean() && !idle.get("cooking").getAsBoolean()
             && !idle.has("smeltingMaterial"), "cold furnace without inventory data");
+        require(snapshot.replyToStatusQuestion("塔洛，熔炉里现在有东西在炼吗？").orElseThrow().contains("没在冶炼"),
+                "cold forge can answer the exact reported question without the model");
+        require(snapshot.replyToStatusQuestion("禾铃，小麦熟了吗？").orElseThrow().contains("成熟了 0 块")
+                && snapshot.replyToStatusQuestion("田里的小麦现在长到几成了？").orElseThrow().contains("3/7"),
+                "only observed wheat ages are used by the fallback");
+        require(snapshot.replyToStatusQuestion("禾铃，田里要浇水吗？").orElseThrow().contains("7/7"),
+                "fallback uses observed soil moisture");
+        require(snapshot.replyToStatusQuestion("今天在忙什么？").isEmpty()
+                && snapshot.replyToStatusQuestion("熔炉里的东西拿出来").isEmpty()
+                && snapshot.replyToStatusQuestion("熔炉里在炼小麦吗？").isEmpty(),
+                "ambiguous questions, actions and unrelated dialogue stay with the model");
+        require(FolkwaysWorksiteFacts.EMPTY.replyToStatusQuestion("炉子点火了吗？").isEmpty(),
+                "unloaded forge generates no claim");
         require(reads.equals(Set.of(FORGE, FIRST_PLOT, FIRST_PLOT.above(), SECOND_PLOT,
             SECOND_PLOT.above(), SECOND_PLOT.south())), "strict spatial worksite allowlist");
         world.put(FORGE, Blocks.FURNACE.defaultBlockState().setValue(AbstractFurnaceBlock.LIT, true));
