@@ -4325,7 +4325,19 @@ export class MinecraftWorld implements World {
           taskReceiptVersion: resolved.taskReceiptVersion,
         });
       },
-      mc_voice: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.proximityVoice.call(args); },
+      mc_voice: async (args, ctx) => {
+        ctx.signal?.throwIfAborted();
+        if (args.action === 'speak' && typeof args.text === 'string' && args.text.length <= 2000
+          && args.audio_handle === undefined && args.requestId === undefined && this.useNativeSpeech()) {
+          const existing = this.simpleVoiceChat.recentPublicChatSpeech(args.text);
+          if (existing) return {
+            text: `同一句已由刚才的公屏配音受理，本次未重复合成或发送。用 mc_svc {"action":"status","requestId":"${existing.requestId}"} 查询原回执。`,
+            data: { status: 'reused-public-speech', requestId: existing.requestId, chatId: existing.chatId,
+              state: existing.state, goal_completed: false, recipientHeard: 'unknown' },
+          };
+        }
+        return this.proximityVoice.call(args);
+      },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
       mc_query: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.queryServer(args,ctx.signal); },
       mc_query_receipt: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.serverQueries.readReceipt(args); },

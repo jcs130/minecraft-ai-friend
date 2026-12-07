@@ -243,6 +243,31 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
     }
   });
 
+  it('reuses the native public speech request before an identical implicit mc_voice call', async () => {
+    const { r, world } = createWorldFixture();
+    try {
+      const text = '我先看看这边。';
+      const requestId = '99999999-9999-4999-8999-000000000001';
+      const recent = vi.spyOn(world.simpleVoiceChat, 'recentPublicChatSpeech').mockReturnValue({
+        chatId: 'public-1', requestId, state: 'uploading', recipientHeard: 'unknown', at: new Date().toISOString(),
+      });
+      const voice = vi.spyOn(world.proximityVoice, 'call').mockResolvedValue({ text: 'no match' });
+      const mcVoice = world.tools().find((t: any) => t.name === 'mc_voice')!;
+      const ctx = { role: 'test', log: r.host.log };
+      const result = await mcVoice.handler({ action: 'speak', text }, ctx);
+      expect(result.data).toMatchObject({ status: 'reused-public-speech', state: 'uploading', requestId, recipientHeard: 'unknown' });
+      expect(result.text).toContain('mc_svc');
+      expect(recent).toHaveBeenCalledWith(text);
+      expect(voice).not.toHaveBeenCalled();
+      await mcVoice.handler({ action: 'speak', text, requestId }, ctx);
+      await mcVoice.handler({ action: 'upload', text, audio_handle: 'blob:existing' }, ctx);
+      expect(recent).toHaveBeenCalledTimes(1);
+      expect(voice).toHaveBeenCalledTimes(2);
+    } finally {
+      r.close();
+    }
+  });
+
   it('offers the installed server voice route only to a verified local addressee', () => {
     const { r, world } = createWorldFixture(false);
     try {

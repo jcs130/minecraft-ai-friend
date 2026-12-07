@@ -5,6 +5,8 @@ import type { SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
 
 interface Connection {
   current(): boolean;
+  /** An outbound public send can only stand in for an untargeted nearby voice call. */
+  canReuseForPublicVoice?(): boolean;
   send(bytes:Buffer, requestId:string, signal:AbortSignal):Promise<{state:string;frames?:number;reason?:string;timing?:SimpleVoiceChatResult['timing']}>;
 }
 type SpeechSource = { chatId: string } | { nearbyReplyId: string };
@@ -13,12 +15,15 @@ type Receipt = SpeechSource & {
   sha256?:string; reason?:string; at:string;
   timing?: SimpleVoiceChatResult['timing'];
 };
+const crossToolWindowMs = 5_000;
+const speechKey = (text: string) => createHash('sha256').update(text.trim()).digest('hex');
 
 /** A confirmed text send or scoped voice reply owns one artifact and no body lease. */
 export class SvcPublicSpeech {
   private tail:Promise<void> = Promise.resolve();
   private lifetime = new AbortController();
   private recent = new Map<string,Receipt>();
+  private readonly chatMatches = new Map<string, { key: string; admittedAt: number; producer: string; current: () => boolean }>();
   private pending = 0;
 
   constructor(private readonly publish:(receipt:Readonly<Receipt>)=>void = ()=>{}) {}
@@ -27,9 +32,17 @@ export class SvcPublicSpeech {
     const row = [...this.recent.values()].find(receipt => receipt.requestId === requestId);
     return row ? { ...row } : null;
   }
+  /** Reuse only recently admitted public chat sent through this exact microphone route. */
+  recentChatSpeech(text: string, producer: string, now = Date.now()) {
+    const match = this.chatMatches.get(speechKey(text));
+    if (!match || match.producer !== producer || now < match.admittedAt || now - match.admittedAt >= crossToolWindowMs || !match.current()) return;
+    const row = this.recent.get(match.key);
+    if (row && 'chatId' in row && ['queued', 'synthesizing', 'uploading', 'sent'].includes(row.state)) return { ...row };
+  }
   disconnect() {
     this.lifetime.abort();
     this.lifetime = new AbortController();
+    this.chatMatches.clear();
   }
   enqueue(chat:ChatDeliveryReceipt, producer:string|undefined, connection:Connection|null) {
     if (!producer || chat.channel!=='public' || chat.to || chat.voiceRequestId || chat.status!=='sent') return;
@@ -58,6 +71,13 @@ export class SvcPublicSpeech {
     };
     if (!connection || !connection.current()) { record('failed','SVC_NOT_READY'); return requestId; }
     if(this.pending>=8){record('failed','SVC_PUBLIC_QUEUE_FULL');return requestId;}
+    if ('chatId' in source && connection.canReuseForPublicVoice?.() !== false) {
+      const digest = speechKey(text);
+      this.chatMatches.delete(digest);
+      this.chatMatches.set(digest, { key, admittedAt: Date.now(), producer,
+        current: () => connection.current() && connection.canReuseForPublicVoice?.() !== false });
+      while (this.chatMatches.size > 128) this.chatMatches.delete(this.chatMatches.keys().next().value!);
+    }
     this.pending++;
     const signal=AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(60_000)]);
     const current=()=>{signal.throwIfAborted();if(!connection.current())throw Error('SVC_CONNECTION_CHANGED');};

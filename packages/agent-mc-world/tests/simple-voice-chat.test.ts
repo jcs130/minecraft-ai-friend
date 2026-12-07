@@ -481,6 +481,49 @@ describe('confirmed public speech to native SVC',()=>{
     await vi.waitFor(()=>expect(lane.status()[0]?.state).toBe('cancelled'));
     expect(send).not.toHaveBeenCalled();
   });
+
+  it('exposes the admitted public speech receipt only for the same current native route and recent exact line', async () => {
+    const lane = new SvcPublicSpeech();
+    const url = 'http://localhost';
+    let current = true;
+    let publicAudience = true;
+    const send = vi.fn(async () => ({ state: 'sent', frames: 10 }));
+    const connection = { current: () => current, canReuseForPublicVoice: () => publicAudience, send };
+    const wav = makeWav();
+    vi.stubGlobal('fetch', async (_url: URL, options: RequestInit) => {
+      const { requestId } = JSON.parse(String(options.body));
+      return new Response(new Uint8Array(wav), { headers: { 'x-voice-artifact-id': requestId } });
+    });
+    try {
+      const original = lane.enqueue(chat, url, connection);
+      expect(lane.recentChatSpeech(chat.text, url)).toMatchObject({ chatId: chat.id, requestId: original, state: 'queued' });
+      expect(lane.recentChatSpeech(chat.text + '!', url)).toBeUndefined();
+      expect(lane.recentChatSpeech(chat.text, 'http://localhost:2')).toBeUndefined();
+      expect(lane.recentChatSpeech(chat.text, url, Date.now() + 5000)).toBeUndefined();
+      current = false;
+      expect(lane.recentChatSpeech(chat.text, url)).toBeUndefined();
+      current = true;
+      publicAudience = false;
+      expect(lane.recentChatSpeech(chat.text, url)).toBeUndefined();
+      publicAudience = true;
+      await vi.waitFor(() => expect(lane.recentChatSpeech(chat.text, url)).toMatchObject({ requestId: original, state: 'sent' }));
+      lane.disconnect();
+      expect(lane.recentChatSpeech(chat.text, url)).toBeUndefined();
+      expect(lane.receipt(original!)).toMatchObject({ state: 'sent' });
+      current = false;
+      lane.enqueue({ ...chat, id: 'offline' }, url, connection);
+      expect(lane.recentChatSpeech(chat.text, url)).toBeUndefined();
+      current = true;
+      vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }));
+      const failed = lane.enqueue({ ...chat, id: 'failed' }, url, connection);
+      await vi.waitFor(() => expect(lane.receipt(failed!)).toMatchObject({ state: 'failed' }));
+      expect(lane.recentChatSpeech(chat.text, url)).toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      lane.disconnect();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 it('sends a long performance once, yields the microphone and resumes on the exact next frame',async()=>{
