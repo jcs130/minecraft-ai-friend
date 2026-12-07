@@ -7,6 +7,7 @@ import { Vec3 } from 'vec3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { startModernViewer } from '../core/modern-viewer.ts';
+import { SvcViewerAudio, type ViewerSvcFrame } from '../core/svc-viewer-audio.ts';
 import { freeViewerPort, viewerBot } from './fixtures/viewer-bot.ts';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -26,7 +27,8 @@ async function chunkFixture(assetsDir: string, version: string) {
     getColumnAt: async (pos: Vec3) => getColumn(pos.x / 16, pos.z / 16),
   };
   Object.assign(bot, { world });
-  const viewer = await startModernViewer(bot as never, { assetsDir, port: await freeViewerPort(), remoteTextures: false });
+  const svc = new SvcViewerAudio();
+  const viewer = await startModernViewer(bot as never, { assetsDir, port: await freeViewerPort(), remoteTextures: false, svcViewerAudio: svc });
   const sockets: Array<ReturnType<typeof io>> = [];
 
   function connect(overlay = false, extraHeaders?: Record<string, string>) {
@@ -35,11 +37,15 @@ async function chunkFixture(assetsDir: string, version: string) {
     const socket = io(viewer.url, {
       extraHeaders, autoConnect: false, reconnection: false, transports: ['websocket'], query: overlay ? { overlay: '1' } : {},
     });
+    const voice: { available: boolean | null; frames: ViewerSvcFrame[]; resets: number } = { available: null, frames: [], resets: 0 };
     sockets.push(socket);
     socket.on('loadChunk', value => chunks.push(keyAt(value)));
     socket.on('chunkStreamState', value => states.push(value));
+    socket.on('svcVoiceAvailable', value => { voice.available = value; });
+    socket.on('svcVoice', value => voice.frames.push(value));
+    socket.on('svcVoiceReset', () => { voice.resets++; });
     socket.connect();
-    return { socket, chunks, states };
+    return { socket, chunks, states, voice };
   }
 
   async function close() {
@@ -47,7 +53,7 @@ async function chunkFixture(assetsDir: string, version: string) {
     await viewer.close();
   }
 
-  return { bot, protocol, columns, columnEntities, world, getColumn, connect, close };
+  return { bot, protocol, columns, columnEntities, world, getColumn, connect, close, svc };
 }
 
 describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', version => {
@@ -75,6 +81,40 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
     }
   });
   afterAll(async () => { if (assetsDir) await rm(assetsDir, { recursive: true, force: true }); });
+
+  it('delivers native SVC audio only to live opted-in audience sockets', async () => {
+    const fixture = await chunkFixture(assetsDir, version);
+    try {
+      const audience = fixture.connect();
+      const muted = fixture.connect(true);
+      const capture = fixture.connect(false, { 'x-mc-viewer-capture': '1', 'x-mc-viewer-submap': '1' });
+      await expect.poll(() => [audience.voice.available, muted.voice.available, capture.voice.available]).toEqual([true, true, false]);
+      capture.socket.emit('svcVoiceSubscribe', true);
+      expect(fixture.svc.active).toBe(false);
+      audience.socket.emit('svcVoiceSubscribe', true);
+      await expect.poll(() => fixture.svc.active).toBe(true);
+      const opus = Buffer.from([0xf8, 0xff, 0xfe]);
+      const self = { kind: 'outgoing' as const, requestId: 'private-internal-request', ended: false, opus };
+      const peer = { kind: 'incoming' as const, speakerUuid: 'private-peer-uuid', channelUuid: 'private-channel', distance: 48, ended: false, opus };
+      let sequence = 0;
+      await expect.poll(() => {
+        fixture.svc.publish({ ...self, sequence: String(sequence++) });
+        return audience.voice.frames.some(frame => frame.self);
+      }).toBe(true);
+      await expect.poll(() => {
+        fixture.svc.publish({ ...peer, sequence: String(sequence++) });
+        return audience.voice.frames.some(frame => !frame.self);
+      }).toBe(true);
+      expect(audience.voice.frames.every(frame => Buffer.from(frame.opus).equals(opus))).toBe(true);
+      expect(audience.voice.frames.every(frame => Object.keys(frame).sort().join() === 'ended,opus,self,sequence,stream')).toBe(true);
+      expect(muted.voice.frames).toEqual([]);
+      expect(capture.voice.frames).toEqual([]);
+      fixture.svc.reset();
+      await expect.poll(() => audience.voice.resets).toBe(1);
+      audience.socket.emit('svcVoiceSubscribe', false);
+      await expect.poll(() => fixture.svc.active).toBe(false);
+    } finally { await fixture.close(); }
+  });
 
   it('negotiates four chunks only for submap captures and sends the actual world key', async () => {
     const fixture = await chunkFixture(assetsDir, version);

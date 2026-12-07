@@ -19,6 +19,7 @@ import { fatalDamageText, observeMobDeaths, ownKillCredit } from './mob-death.ts
 import { projectWorldDecisionFacts } from './world-decision-facts.ts';
 import { ProximityVoiceLane } from './proximity-voice-lane.ts';
 import { SimpleVoiceChatLane } from './simple-voice-chat-lane.ts';
+import { SvcViewerAudio } from './svc-viewer-audio.ts';
 import { TaskProgressReading } from './task-progress-reading.ts';
 import { TaskRecoveryBook } from './task-recovery.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
@@ -1374,6 +1375,15 @@ export class MinecraftWorld implements World {
   protected readonly attention = new AttentionReader();
   protected readonly proximityVoice: ProximityVoiceLane;
   protected readonly simpleVoiceChat: SimpleVoiceChatLane;
+  private readonly svcViewerAudio = new SvcViewerAudio({
+    speechFloor: () => this.cfg.simpleVoiceChat?.viewerAudio ? this.cfg.simpleVoiceChat.speechFloor : undefined,
+    floorReceipt: data => this.diag.write({ lane: 'link', event: 'svc-speech-floor',
+      level: data.state === 'failed' ? 'warn' : 'info', msg: data.state, data: { ...data, scope: 'broadcast' } }),
+    mirrorReceipt: data => this.diag.write({ lane: 'link', event: 'svc-broadcast-mirror',
+      level: 'info', msg: data.state, data: { ...data } }),
+    viewerDrain: (requestId, viewers) => this.diag.write({ lane: 'link', event: 'svc-viewer-drain',
+      level: 'info', msg: 'SVC viewer playback drain', data: { requestId, viewers, state: viewers ? 'confirmed' : 'no-viewer-playback' } }),
+  });
   protected hearingDetach: (() => void) | null = null;
   protected hookedMessageBots = new WeakSet<object>();
   /** 服务端同一条系统提示在短时间连发时只投递首条；原始重复次数进诊断。 */
@@ -1647,9 +1657,13 @@ export class MinecraftWorld implements World {
       file:this.dataDir?join(this.dataDir,'minecraft-voice',createHash('sha256').update(JSON.stringify([this.cfg.host,this.cfg.port,this.cfg.auth,this.cfg.username])).digest('hex')+'.json'):null,
     });
     this.simpleVoiceChat = new SimpleVoiceChatLane({
+      viewerAudio: this.svcViewerAudio,
+      nativeSendReceipt: data => this.diag.write({ lane: 'link', event: 'svc-native-send',
+        level: 'info', msg: data.state, data: { ...data } }),
+      connectionDiagnostic: data => this.diag.write({ lane: 'link', event: 'svc-connection',
+        level: /failed|timeout|invalid|unresolved/.test(data.phase) ? 'warn' : 'info',
+        msg: data.phase, data: { ...data } }),
       performanceReceipt: data=>this.diag.write({lane:'link',event:'svc-performance',level:'info',msg:String(data.state),data:{...data}}),
-      speechFloorReceipt: data => this.diag.write({ lane: 'link', event: 'svc-speech-floor',
-        level: data.state === 'failed' ? 'warn' : 'info', msg: data.state, data: { ...data } }),
       publicSpeechReceipt: data=>{
         this.diag.write({lane:'link',event:'svc-public-speech',level:'info',msg:String(data.state),data:{...data}});
         const reqId = typeof data.requestId === 'string' ? data.requestId : undefined;
@@ -3098,6 +3112,7 @@ export class MinecraftWorld implements World {
       viewerAssetsDir: this.cfg.viewerAssetsDir,
       viewerSpeakerName: this.cfg.viewerSpeakerName,
       viewerSpeechSourceId: this.cfg.viewerSpeechSourceId || this.botName,
+      svcViewerAudio: this.cfg.simpleVoiceChat?.enabled && this.cfg.simpleVoiceChat.viewerAudio ? this.svcViewerAudio : undefined,
       viewerServerAddress: this.cfg.viewerServerAddress,
       viewerServerTitle: this.cfg.viewerServerTitle,
       performanceBridge: this.cfg.performanceBridge, remoteTextures: this.cfg.remoteTextures,

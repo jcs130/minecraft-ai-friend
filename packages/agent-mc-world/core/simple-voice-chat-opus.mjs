@@ -15,6 +15,13 @@ export function pcm16Mono48kFromWav(wav) {
   return pcm.read(0,pcm.length);
 }
 
+export function* voiceWavFrames(wav) {
+  const pcm = wavSamples(wav, inspectVoiceWav(wav));
+  for (let offset = 0; offset < pcm.length; offset += SVC_FRAME_SAMPLES) {
+    yield pcm.read(offset, SVC_FRAME_SAMPLES);
+  }
+}
+
 export function programFrames(wav) {
   const pcm=wavSamples(wav,inspectPcmWav(wav,64*1024*1024,300000));
   const total=Math.ceil(pcm.length/SVC_FRAME_SAMPLES);
@@ -76,6 +83,12 @@ function frameBytes(frame) {
  * Used as an independent codec (not a second invented Opus). Requires a JDK at runtime.
  */
 const compiledOracles = new Set();
+const workerCodecs = new WeakMap();
+
+export function officialOpusWorkerOptions(codec) {
+  return workerCodecs.get(codec);
+}
+
 export function createOfficialOpusCodec({ jar, javaPath, classDir, sourcePath } = {}) {
   if (!jar || !existsSync(jar)) throw Error('SVC_OFFICIAL_OPUS_JAR_REQUIRED');
   const java = javaPath || process.env.JAVA_HOME && join(process.env.JAVA_HOME, 'bin/java') || 'java';
@@ -92,9 +105,21 @@ export function createOfficialOpusCodec({ jar, javaPath, classDir, sourcePath } 
       compiledOracles.add(buildKey);
     }
   }
-  const child = spawn(java, ['-cp', `${out}${sep()}${jar}`, 'OfficialSvcOpusOracle'], { windowsHide:true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const prepared = { java, jar, classDir: out };
+  const codec = createPreparedOfficialOpusCodec(prepared);
+  const path = process.env.PATH || process.env.Path;
+  const systemRoot = process.env.SystemRoot;
+  workerCodecs.set(codec, { ...prepared, env: {
+    ...(path ? { PATH: path } : {}), ...(systemRoot ? { SystemRoot: systemRoot } : {}),
+  } });
+  return codec;
+}
+
+/** The originating process has already validated the JAR and built the oracle. */
+export function createPreparedOfficialOpusCodec({ java, jar, classDir, env }) {
+  let child, closed = false;
   let leftover = Buffer.alloc(0), waiters = [];
-  child.stdout.on('data', (chunk) => {
+  const receive = chunk => {
     leftover = Buffer.concat([leftover, chunk]);
     for (;;) {
       if (!waiters.length || leftover.length < 2) return;
@@ -104,13 +129,23 @@ export function createOfficialOpusCodec({ jar, javaPath, classDir, sourcePath } 
       leftover = leftover.subarray(2 + size);
       waiters.shift().resolve(body);
     }
-  });
+  };
   const fail = (error) => { for (const waiter of waiters) waiter.reject(error); waiters = []; };
-  child.on('error', fail);
-  child.stdin.on('error', fail);
-  let stderr=''; child.stderr.on('data', (chunk)=>{stderr+=chunk.toString(); if(stderr.length>4000)stderr=stderr.slice(-4000);});
-  child.on('exit', (code) => fail(Error(`SVC_OFFICIAL_OPUS_EXIT_${code}${stderr?': '+stderr.slice(0,800):''}`)));
+  function open() {
+    const process = spawn(java, ['-cp', `${classDir}${sep()}${jar}`, 'OfficialSvcOpusOracle'], {
+      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env,
+    });
+    process.stdout.on('data', receive);
+    process.on('error', fail);
+    process.stdin.on('error', fail);
+    let stderr = '';
+    process.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-4000); });
+    process.on('exit', code => fail(Error(`SVC_OFFICIAL_OPUS_EXIT_${code}${stderr ? ': ' + stderr.slice(0, 800) : ''}`)));
+    return process;
+  }
   const request = (payload) => new Promise((resolve, reject) => {
+    if (closed) return reject(Error('SVC_OFFICIAL_OPUS_CLOSED'));
+    child ??= open();
     if (!child.stdin.writable) return reject(Error('SVC_OFFICIAL_OPUS_CLOSED'));
     waiters.push({ resolve, reject });
     child.stdin.write(payload);
@@ -137,6 +172,8 @@ export function createOfficialOpusCodec({ jar, javaPath, classDir, sourcePath } 
       return out;
     },
     close() {
+      closed = true;
+      if (!child) return;
       try { child.stdin.write(Buffer.from([3])); } catch {}
       try { child.kill(); } catch {}
     },

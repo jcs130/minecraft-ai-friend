@@ -234,6 +234,7 @@ export interface ModernViewerOptions {
   fallbackAssetsDir?: string;
   speakerName?: string;
   speechSourceId?: string;
+  svcViewerAudio?: import('./svc-viewer-audio.ts').SvcViewerAudio;
   /** Current connection's explicitly shareable join information. */
   serverJoin?: () => ViewerServerJoin | null;
   relay?: ViewerRelay;
@@ -983,6 +984,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         const join = closed ? null : options.serverJoin?.();
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: !closed, version: bot.version, resources, ...sessionSlots.status(), content: content?.stats() ?? null,
+          svcPlaybackDrainSubscribers: options.svcViewerAudio?.drainSubscribers ?? 0,
           serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
           appearance: appearance ? { states: appearance.snapshot().length } : null })); return;
       }
@@ -1092,6 +1094,27 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
 
   function accept(socket: Socket, view: 'first' | 'third'): void {
     const capture = socket.handshake.headers['x-mc-viewer-capture'] === '1';
+    const svcViewerAudio = capture ? undefined : options.svcViewerAudio;
+    let stopSvcAudio: (() => void) | undefined;
+    const toggleSvcAudio = (enabled: unknown, drainVersion: unknown) => {
+      if (!svcViewerAudio) return;
+      if (enabled === true && !stopSvcAudio) {
+        stopSvcAudio = svcViewerAudio.subscribe(frame => {
+          if (!socket.connected) return;
+          if (frame) socket.volatile.emit('svcVoice', frame);
+          else socket.emit('svcVoiceReset');
+        }, drainVersion === 1 ? (stream: number) => new Promise<void>((resolve, reject) => {
+          if (!socket.connected) { reject(Error('SVC viewer disconnected during playback')); return; }
+          socket.timeout(8000).emit('svcVoiceDrain', stream, (error: Error | null, receipt?: { stream?: unknown }) => {
+            if (error || receipt?.stream !== stream) reject(Error('SVC viewer did not confirm audio drain'));
+            else resolve();
+          });
+        }) : undefined);
+      } else if (enabled === false) {
+        stopSvcAudio?.();
+        stopSvcAudio = undefined;
+      }
+    };
     const submapCapture = capture && socket.handshake.headers['x-mc-viewer-submap'] === '1';
     // WorldView's distance is exclusive. The submap requests four rings (9×9);
     // ordinary photos still use two rings (5×5).
@@ -1586,6 +1609,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (captureKey && captureLeases.get(captureKey) === captureLease) captureLeases.delete(captureKey);
       releaseSlot();
       viewerSockets.delete(socket);
+      stopSvcAudio?.();
+      socket.off('svcVoiceSubscribe', toggleSvcAudio);
       bot.off('move', moved); bot.off('forcedMove', forcedPosition);
       bot.off('time', time);
       protocol.off('game_state_change', weather);
@@ -1627,8 +1652,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     }
     viewerSockets.add(socket);
     socket.on('requestMissingChunks', onRequestMissingChunks);
+    if (svcViewerAudio) socket.on('svcVoiceSubscribe', toggleSvcAudio);
     socket.once('disconnect', stop);
     socket.emit('version', bot.version);
+    socket.emit('svcVoiceAvailable', !!svcViewerAudio);
     publishInteraction();
     socket.emit('tacticalRoute', latestRoute);
     if (latestSkills) socket.emit('skillsState', latestSkills);

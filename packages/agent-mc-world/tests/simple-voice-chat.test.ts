@@ -2,14 +2,15 @@ import { SvcPerformance, songEndpoint } from '../core/svc-performance.ts';
 import { SvcPublicSpeech } from '../core/svc-public-speech.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
 import { EventEmitter } from 'node:events';
-import { createSocket, Socket } from 'node:dgram';
+import { createSocket } from 'node:dgram';
 import { createDecipheriv, createCipheriv, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
   attachSimpleVoiceChat, parseVoicechatSecret, createOfficialOpusCodec,
-  inspectVoiceWav, SVC_COMPATIBILITY_VERSION, SVC_CHANNELS,
+  inspectVoiceWav, SVC_COMPATIBILITY_VERSION, SVC_CHANNELS, type SimpleVoiceChatPublicAudio,
 } from '../src/simple-voice-chat.ts';
 import { SIMPLE_VOICE_CHAT_TOOL, SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
 import { MinecraftWorld } from '../core/world.ts';
@@ -84,6 +85,72 @@ const clean: Array<() => void> = [];
 afterEach(() => { for (const fn of clean.splice(0)) try { fn(); } catch {} });
 
 describe('native Simple Voice Chat client (jcs130 contract + official codec)', () => {
+  it('mirrors only authenticated public proximity frames and actual local UDP writes', async () => {
+    const { sock, port } = await listenUdp();
+    clean.push(() => sock.close());
+    const key = randomBytes(16), uuid = randomBytes(16);
+    const packetOpus = Buffer.from([0xf8, 0xff, 0xfe]);
+    const incoming: string[] = [], gameWrites: Buffer[] = [], monitored: SimpleVoiceChatPublicAudio[] = [];
+    let sendToClient: ((plain: Buffer) => void) | undefined;
+    sock.on('message', (packet, { port: peerPort, address }) => {
+      const [len, at] = readv(packet, 17);
+      const enc = packet.subarray(at, at + len);
+      const decipher = createDecipheriv('aes-128-gcm', key, enc.subarray(0, 12));
+      decipher.setAuthTag(enc.subarray(-16));
+      const plain = Buffer.concat([decipher.update(enc.subarray(12, -16)), decipher.final()]);
+      const send = (data: Buffer) => sock.send(serverDatagram(encryptFor(key, data)), peerPort, address);
+      if (plain[0] === 5) send(Buffer.from([6]));
+      if (plain[0] === 9) { sendToClient = send; send(Buffer.from([10])); }
+      if (plain[0] === 1) {
+        const [size, start] = readv(plain, 1);
+        if (size) gameWrites.push(plain.subarray(start, start + size));
+      }
+    });
+    const { bot, client } = fakeBot();
+    const voice = attachSimpleVoiceChat(bot, { opus: { encode: () => packetOpus }, bindHost: '127.0.0.1', timeoutMs: 8000,
+      onAudio: row => incoming.push(row.kind), onPublicAudio: frame => monitored.push(frame) });
+    clean.push(() => voice.close());
+    client.emit('custom_payload', { channel: 'voicechat:secret', data: secretPacket({ port, key, uuid, host: `127.0.0.1:${port}` }) });
+    await expect.poll(() => voice.state().udpValidated, { timeout: 5000 }).toBe(true);
+
+    const ids = Buffer.concat([randomBytes(16), randomBytes(16)]);
+    const sendAudio = (kind: number, sequence: number, whisper = false) => {
+      const tail = Buffer.alloc(8); tail.writeBigInt64BE(BigInt(sequence));
+      const range = Buffer.alloc(4); range.writeFloatBE(48);
+      sendToClient!(Buffer.concat([Buffer.from([kind]), ids, vint(packetOpus.length), packetOpus, tail,
+        kind === 2 ? range : Buffer.alloc(0), Buffer.from([whisper ? 1 : 0])]));
+    };
+    const ownState = (group?: Buffer) => client.emit('custom_payload', { channel: 'voicechat:state', data: Buffer.concat([
+      Buffer.from([0, 0]), uuid, vint(4), Buffer.from('Self'), Buffer.from([group ? 1 : 0]), ...(group ? [group] : []),
+    ]) });
+
+    sendAudio(2, 1); // An unknown local group does not authorize relaying.
+    await expect.poll(() => incoming.length).toBe(1);
+    expect(monitored).toEqual([]);
+    ownState();
+    sendAudio(2, 2);
+    sendAudio(3, 3);
+    sendAudio(2, 4, true);
+    await expect.poll(() => incoming.length).toBe(4);
+    expect(monitored).toEqual([expect.objectContaining({ kind: 'incoming', opus: packetOpus, sequence: '2', distance: 48 })]);
+
+    const normal = await voice.upload(makeWav(110));
+    expect(normal.state).toBe('sent');
+    await expect.poll(() => gameWrites.length).toBe(normal.frames);
+    const outgoing = monitored.filter(frame => frame.kind === 'outgoing');
+    expect(outgoing.filter(frame => !frame.ended).map(frame => frame.opus)).toEqual(gameWrites);
+    expect(outgoing.at(-1)).toMatchObject({ ended: true, opus: Buffer.alloc(0), requestId: normal.requestId });
+
+    const monitorCount = monitored.length;
+    ownState(randomBytes(16));
+    sendAudio(2, 5);
+    expect((await voice.upload(makeWav(110))).state).toBe('sent');
+    ownState();
+    expect((await voice.upload(makeWav(110), { whisper: true })).state).toBe('sent');
+    expect(monitored).toHaveLength(monitorCount);
+    expect(incoming).toHaveLength(5);
+  }, 15_000);
+
   it('parses official SecretPacket order including voiceHost, without exposing the key', () => {
     const key = randomBytes(16), uuid = randomBytes(16);
     const body = secretPacket({ port: 24454, key, uuid, host: '127.0.0.1:24454' });
@@ -95,6 +162,44 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     expect(parseVoicechatSecret(secretPacket({port:24454,key,uuid,host:'65536'}))).toBeNull();
     expect(SVC_COMPATIBILITY_VERSION).toBe(20);
     expect(SVC_CHANNELS).toContain('voicechat:request_secret');
+  });
+
+  it('reports a missing secret response without a synthesis or upload request', async () => {
+    const { bot, writes } = fakeBot();
+    const observed: unknown[] = [];
+    const voice = attachSimpleVoiceChat(bot, {
+      opus: { encode: () => Buffer.from([1]) },
+      bindHost: '127.0.0.1',
+      timeoutMs: 60,
+      onState: event => observed.push(event),
+    });
+    clean.push(() => voice.close());
+    await expect.poll(() => voice.state().handshakePhase, { timeout: 4_000 }).toBe('secret-timeout');
+    expect(writes.filter(row => row.channel === 'voicechat:request_secret')).toHaveLength(1);
+    expect(voice.state()).toMatchObject({ udpAuthenticated: false, udpValidated: false, udpTargetSource: null });
+    expect(observed).toContainEqual(expect.objectContaining({ state: 'secret-timeout', reason: 'SVC_HANDSHAKE_TIMEOUT' }));
+  });
+
+  it('emits a redacted UDP route failure even without a Viewer audio subscription', async () => {
+    const { bot, client, writes } = fakeBot();
+    const host = 'private-voice.example.test';
+    const key = randomBytes(16);
+    const diagnostics: unknown[] = [];
+    const lane = new SimpleVoiceChatLane({
+      config: () => ({ enabled: true, officialJar: '', javaPath: '', compatibilityVersion: 20, viewerAudio: false }),
+      blob: () => null,
+      opus: () => ({ encode: () => Buffer.from([1]) }),
+      resolveUdpHost: async () => { throw Error('SVC_UDP_HOST_UNRESOLVED'); },
+      connectionDiagnostic: event => diagnostics.push(event),
+    });
+    clean.push(() => lane.disconnect());
+    lane.sync({ bot, stillCurrent: () => true });
+    await expect.poll(() => writes.some(row => row.channel === 'voicechat:request_secret'), { timeout: 4_000 }).toBe(true);
+    client.emit('custom_payload', { channel: 'voicechat:secret', data: secretPacket({ port: 24454, key, uuid: randomBytes(16), host }) });
+    await expect.poll(() => lane.status().handshakePhase).toBe('udp-host-unresolved');
+    expect(diagnostics).toContainEqual(expect.objectContaining({ phase: 'udp-host-unresolved', udpTargetSource: 'advertised', reason: 'SVC_UDP_HOST_UNRESOLVED' }));
+    expect(JSON.stringify(diagnostics)).not.toContain(host);
+    expect(JSON.stringify(diagnostics)).not.toContain(key.toString('hex'));
   });
 
   it('resamples recorded-style WAV to official 960-sample 48 kHz frames', () => {
@@ -156,7 +261,7 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     clean.push(() => codec.close?.());
     const voice = attachSimpleVoiceChat(bot, { opus: codec, bindHost: '127.0.0.1', timeoutMs: 8000 });
     clean.push(() => voice.close());
-    await new Promise((r) => setTimeout(r, 80));
+    await expect.poll(() => writes.some((w) => w.channel === 'voicechat:request_secret'), { timeout: 2500 }).toBe(true);
     expect(writes.some((w) => w.channel === 'voicechat:request_secret' && w.data.readInt32BE(0) === 20)).toBe(true);
     expect(writes.some((w) => w.channel === 'minecraft:register' && w.data.includes('voicechat:secret'))).toBe(true);
     client.emit('custom_payload', { channel: 'voicechat:secret', data: secretPacket({ port, key, uuid, host: `127.0.0.1:${port}` }) });
@@ -432,6 +537,16 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
         if (plain[0]===5 || plain[0]===9) sock.send(serverDatagram(encryptFor(key,Buffer.from([plain[0]===5?6:10]))),peer.port,peer.address);
       } catch { /* The original voice service cannot authenticate the new secret. */ }
     });
+    let endpoint: Record<string, unknown> | undefined;
+    let transport: Worker | undefined;
+    let brokenPort = false;
+    const realPost = Worker.prototype.postMessage;
+    const post = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(function (this: Worker, message, transferList) {
+      if (message.type === 'configure') { endpoint = message; transport = this; }
+      if (brokenPort && message.type === 'start' && endpoint) realPost.call(this, { ...endpoint, port: 0 });
+      realPost.call(this, message, transferList);
+    });
+    clean.push(() => post.mockRestore());
     const voice=attachSimpleVoiceChat(bot,{opus:{encode:()=>Buffer.from([1])},bindHost:'127.0.0.1',timeoutMs:2500});
     clean.push(()=>voice.close());
     const secret=(k:Buffer)=>client.emit('custom_payload',{channel:'voicechat:secret',data:secretPacket({port,key:k,uuid,host:'127.0.0.1'})});
@@ -440,13 +555,14 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     secret(key);
     await vi.waitFor(()=>expect(voice.state().udpValidated).toBe(true));
     expect(writes.filter(w=>w.channel==='voicechat:update_state').map(w=>[...w.data])).toEqual([[0]]);
-    const send=vi.spyOn(Socket.prototype,'send');
     try {
-      send.mockImplementationOnce(((...args:any[])=>{
-        setImmediate(()=>args.at(-1)(Object.assign(new Error('simulated local write failure'),{code:'EIO'})));
-      }) as typeof Socket.prototype.send);
+      expect(endpoint).toBeDefined();
+      brokenPort = true;
       await expect(voice.upload(makeWav(120))).rejects.toThrow('SVC_UDP_WRITE_FAILED');
-    } finally {send.mockRestore();}
+    } finally {
+      if (transport && endpoint) realPost.call(transport, endpoint);
+      post.mockRestore();
+    }
     let audio!:ReadableStreamDefaultController<Int16Array>;
     const stream=new ReadableStream<Int16Array>({start(c){audio=c;}});
     const active=voice.uploadFrames(stream);
