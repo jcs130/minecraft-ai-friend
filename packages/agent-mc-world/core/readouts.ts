@@ -11,7 +11,7 @@ import type { QueueStatus, BlockedRecord } from './executor.ts';
 import { matchItemName, type ChestRecord, type NameRegistry } from './chests.ts';
 import { renderQueue } from './executor.ts';
 import type { GearPiece, GearSlot, ItemStack, WorldSnapshot } from './terrain.ts';
-import { enchantSuffix, gearPhrase, narrateCursor, narrateInventory } from './terrain.ts';
+import { enchantSuffix, gearPhrase, itemDisplayLabel, narrateCursor, narrateInventory } from './terrain.ts';
 import { zhName } from './names.ts';
 import { PLAYER_SLOTS } from './precheck.ts';
 import { narrateInventorySync } from './inventory-window-sync.ts';
@@ -58,19 +58,19 @@ const WORN_ORDER: readonly GearSlot[] = ['head', 'chest', 'legs', 'feet'];
 export function renderBagReadout(s: WorldSnapshot): string {
   if (!s.invSynced) return `[背包] ${narrateInventorySync(s.inventorySync)}`;
   const used = s.inventory.length;
-  const held = s.heldItem ? `手里拿着${s.heldItemDisplayName ?? zhName(s.heldItem)}` : '手里空着';
+  const held = s.heldItem ? `手里拿着${itemDisplayLabel(s.heldItem, s.heldItemDisplayName)}` : '手里空着';
   const worn = WORN_ORDER
     .map((slot) => s.equipment.find((p) => p.slot === slot))
     .filter((p): p is GearPiece => p !== undefined);
   const off = s.equipment.find((p) => p.slot === 'offhand');
   const lines = [
     `[背包] ${used}/${PLAYER_SLOTS} 格占着,空 ${PLAYER_SLOTS - used} 格。`,
-    used > 0 ? `包里:${narrateInventory(s.inventory)}。\n工具物品名:${[...new Set(s.inventory.map((i) => i.name))].join('、')}。` : '包里什么都没有。',
-    `${held}。`,
-    narrateCursor(s),
     worn.length > 0 ? `穿着:${worn.map(gearPhrase).join('、')}。` : '身上没穿护甲。',
+    `${held}。`,
+    off ? `${gearPhrase(off)}。` : '副手空着。',
+    narrateCursor(s),
+    used > 0 ? `包里:${narrateInventory(s.inventory)}。\n工具物品名:${[...new Set(s.inventory.map((i) => i.name))].join('、')}。` : '包里什么都没有。',
   ];
-  lines.push(off ? `${gearPhrase(off)}。` : '副手空着。');
   return lines.join('\n');
 }
 

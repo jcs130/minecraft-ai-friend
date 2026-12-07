@@ -488,7 +488,7 @@ export function narrateWorldSegments(
     : '包里什么都没有。';
   let gear: string;
   if (s.invSynced) {
-    const held = s.heldItem ? `手里拿着${s.heldItemDisplayName ?? zhName(s.heldItem)}` : '两手空空';
+    const held = s.heldItem ? `手里拿着${itemDisplayLabel(s.heldItem, s.heldItemDisplayName)}` : '两手空空';
     gear = `${held}。${inventoryDetail === 'full' && prevBag ? narrateBagChange(prevBag, s.inventory) : bagFull}${narrateCursor(s)}`;
   } else {
     gear = narrateInventorySync(s.inventorySync);
@@ -794,13 +794,21 @@ const GEAR_SLOT_ZH: Record<GearSlot, string> = {
 };
 const WORN_ORDER: GearSlot[] = ['head', 'chest', 'legs', 'feet'];
 
+/** Format custom item display names with their base Chinese item type when helpful. */
+export function itemDisplayLabel(name: string, displayName?: string | null): string {
+  const base = zhName(name);
+  const custom = displayName?.trim();
+  if (!custom || custom === base || custom.includes(base)) return custom || base;
+  return `${custom}（${base}）`;
+}
+
 /** Worn equipment summary; the underlying snapshot retains every enchantment. */
 export function gearPhrase(p: GearPiece): string {
   const dura = p.durability ? ` ${p.durability.left}/${p.durability.max}` : '';
   const ench = p.enchantments && p.enchantments.length > 2
     ? `（${p.enchantments.length}项附魔）`
     : enchantSuffix(p.enchantments);
-  return `${GEAR_SLOT_ZH[p.slot]}${p.displayName ?? zhName(p.name)}${ench}${dura}`;
+  return `${GEAR_SLOT_ZH[p.slot]}${itemDisplayLabel(p.name, p.displayName)}${ench}${dura}`;
 }
 
 function effectPhrase(e: StatusEffect): string {
@@ -870,7 +878,7 @@ function mergedStacks(items: ItemStack[]): Map<string, { count: number; label: s
     const key = `${it.name}:${it.displayName ?? ''}${suffix}${wear}`;
     const cur = merged.get(key);
     if (cur) cur.count += it.count;
-    else merged.set(key, { count: it.count, label: `${it.displayName ?? zhName(it.name)}${suffix}${wear}` });
+    else merged.set(key, { count: it.count, label: `${itemDisplayLabel(it.name, it.displayName)}${suffix}${wear}` });
   }
   return merged;
 }
@@ -902,7 +910,7 @@ function countByName(items: ItemStack[]): Map<string, number> {
 
 function inventoryLabel(items: ItemStack[], name: string): string {
   const labels = [...new Set(items.filter((item) => item.name === name)
-    .map((item) => item.displayName ?? zhName(name)))];
+    .map((item) => itemDisplayLabel(name, item.displayName)))];
   return labels.length > 1 ? `${labels.join(' / ')}（同ID合计）` : labels[0] ?? zhName(name);
 }
 

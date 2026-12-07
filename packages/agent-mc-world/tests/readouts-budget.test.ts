@@ -71,11 +71,12 @@ function sampleSnapshot(): WorldSnapshot {
 describe('readout context budgets', () => {
   it('compacts equipment enchantment lists with more than 2 entries while preserving short lists verbatim', () => {
     const bag = renderBagReadout(sampleSnapshot());
-    expect(bag).toContain('头银月清歌（9项附魔） 407/407');
+    expect(bag).toContain('头银月清歌（下界合金头盔）（9项附魔） 407/407');
     expect(bag).not.toContain('水下速掘');
-    expect(bag).toContain('胸护胸（保护IV·耐久III） 500/528');
+    expect(bag).toContain('胸护胸（钻石胸甲）（保护IV·耐久III） 500/528');
+    expect(bag.indexOf('穿着:')).toBeLessThan(bag.indexOf('包里:'));
     expect(narrateWorldSegments(sampleSnapshot()).find(segment => segment.key === 'equip')?.text)
-      .toContain('头银月清歌（9项附魔） 407/407');
+      .toContain('头银月清歌（下界合金头盔）（9项附魔） 407/407');
   });
 
   it('bounds default summary queue readout while preserving taskId pointer and full mode', () => {

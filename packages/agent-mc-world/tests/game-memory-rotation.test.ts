@@ -34,12 +34,12 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
           expiresAt: null, archived: false,
         }],
       });
-      // Fill remaining 998 slots with notes so total === 1000
-      for (let i = 0; i < 998; i++) {
+      // Fill remaining 1998 slots with notes so total === 2000
+      for (let i = 0; i < 1998; i++) {
         entries.push({
           id: `note-${i}`,
           versions: [{
-            revision: 1, recordedAt: new Date(now - (1000 - i) * 1000).toISOString(), kind: 'note',
+            revision: 1, recordedAt: new Date(now - (2000 - i) * 1000).toISOString(), kind: 'note',
             summary: `note ${i}`, content: `content ${i}`, dimension: 'minecraft:fixture_island',
             tags: [], source: { kind: 'agent_note', speaker: 'agent', reference: 'seed' },
             expiresAt: null, archived: false,
@@ -76,7 +76,7 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
 
       // Permanent place entry must still exist intact!
       const savedBook = JSON.parse(readFileSync(join(dir, `${scopeKey}.json`), 'utf8'));
-      expect(savedBook.entries.length).toBe(1000);
+      expect(savedBook.entries.length).toBe(2000);
       expect(savedBook.entries.some((e: any) => e.id === 'place-0')).toBe(true);
       expect(savedBook.entries.some((e: any) => e.id === 'task-oldest')).toBe(true);
     } finally {
@@ -113,11 +113,11 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
           }],
         });
       }
-      for (let i = 0; i < 480; i++) {
+      for (let i = 0; i < 1480; i++) {
         entries.push({
           id: `lesson-${i}`,
           versions: [{
-            revision: 1, recordedAt: new Date(now - (500 - i) * 60_000).toISOString(), kind: 'lesson',
+            revision: 1, recordedAt: new Date(now - (1500 - i) * 60_000).toISOString(), kind: 'lesson',
             summary: `old lesson ${i}`, content: `old lesson ${i}`, dimension: 'minecraft:fixture_island',
             tags: [], source: { kind: 'agent_note', speaker: 'agent', reference: 'seed' },
             expiresAt: null, archived: false,
@@ -143,7 +143,7 @@ describe('GameMemoryBook auto-rotation at MAX_ENTRIES', () => {
           expiresAt: null, archived: false,
         }],
       });
-      expect(entries.length).toBe(1000);
+      expect(entries.length).toBe(2000);
       writeFileSync(join(dir, `${scopeKey}.json`), JSON.stringify({ version: 1, scopeKey, entries }), 'utf8');
 
       const book = new GameMemoryBook(dir, () => now);
@@ -318,7 +318,7 @@ describe('bounded cold retrieval and correction safety', () => {
         at:rev.recordedAt,status:'unverified',searchVerified:false,pendingCorrection:true});
       const file = join(dir,scope+'.json');
       const fill = (kind: string) => writeFileSync(file, JSON.stringify({version:1,scopeKey:scope,entries:[correction,
-        ...Array.from({length:999},(_,i)=>({id:'item-'+i,versions:[{...rev,kind}]}))]}));
+        ...Array.from({length:1999},(_,i)=>({id:'item-'+i,versions:[{...rev,kind}]}))]}));
       const request = vi.fn<typeof fetch>(async()=>new Response('{}',{status:503}));
       const open = () => new GameMemoryService(new GameMemoryBook(dir),dir,request);
       const prepare = {action:'service',operation:'prepare',input:{}};

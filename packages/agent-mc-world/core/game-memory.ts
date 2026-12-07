@@ -59,7 +59,7 @@ export interface GameMemoryContext {
   capture?: () => { observedAt: string; dimension: string; content: string; reference: string };
 }
 const MAX_BYTES = 16 * 1024 * 1024;
-const MAX_ENTRIES = 1000;
+const MAX_ENTRIES = 2000;
 const MAX_REVISIONS = 32;
 const EVICTABLE_KINDS = ['task', 'note', 'lesson'] as const;
 type EvictableKind = typeof EVICTABLE_KINDS[number];
@@ -223,7 +223,7 @@ async function scanCold(path: string, visit: (row: ColdArchivedRecord) => void, 
   consume(Buffer.alloc(0), true);
 }
 const HELP = `Game memory is a historical notebook, not current world state, permission or verified success.
-At 1000 notes, new writes may move archived, expired, or old task/note/lesson records to a local cold archive (over-quota kinds rotate first). rotatedOutId identifies a moved record; targeted search includes recent cold records (coldArchived:true, coldArchivePartial:true if older rows omitted). Use the service get(id) for older records.
+At 2000 notes, new writes may move archived, expired, or old task/note/lesson records to a local cold archive (over-quota kinds rotate first). rotatedOutId identifies a moved record; targeted search includes recent cold records (coldArchived:true, coldArchivePartial:true if older rows omitted). Use the service get(id) for older records.
 search returns at most 20 summaries; use get(id) for content or get(id,revision) for an older version.
 Both local and configured remote memory coexist. Per search choose preference:local-first, balanced or remote-first
 for the current task; default balanced consults both. Local-first can avoid external lookup when local matches fill the page.

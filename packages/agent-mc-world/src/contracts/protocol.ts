@@ -15,6 +15,8 @@ export interface ExecutionReceipt {
   evidence?: Record<string, unknown>;
 }
 export interface CallOptions { requestId?: string; turnId?: string; signal?: AbortSignal; attribution?: import('../../core/operation-experience.ts').OperationAttribution;
+  /** Caller session role when distinct from main (for example `dream`). */
+  callerRole?: string;
   /** Capability for MinecraftClientOptions.bodyGate; never serialized. */
   bodyKey?: object;
   /** SDK-local capability for the currently reserved goal body. */

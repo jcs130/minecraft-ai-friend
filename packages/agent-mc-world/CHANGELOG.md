@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.252
+
+- Preserve the base Chinese item/material type alongside custom `displayName` across equipment, held item, and bag readouts (`银月清歌（下界合金头盔）`), and place worn equipment/held/offhand before the 36-slot bag list in `mc_bag`.
+- Support array, nested `{ enchantments }`, `{ levels }`, and map enchantment component layouts in `readEnchants`.
+- Raise active `mc_memory` capacity (`MAX_ENTRIES = 2000`) and allow out-of-turn unthrottled curation when called with `callerRole: 'dream'`.
+
 ## 0.5.7-rc.160-preview.251
 
 - Route Simple Voice Chat UDP traffic through the active game TCP socket peer (normalized IPv4, tagged `pinned-socket-peer` when matching `connectAddresses`) when `voicechat:secret` omits a voice hostname, instead of re-resolving an unreachable configured domain.

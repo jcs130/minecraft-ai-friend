@@ -4832,7 +4832,7 @@ export class MinecraftWorld implements World {
         let reserved: ReturnType<MinecraftWorld['activeMemoryWindow']>;
         try {
           ctx.signal?.throwIfAborted();
-          const window = ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
+          const window = ctx.role !== 'dream' && ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
           if (window && window.attempts + window.pending >= window.limit) {
             return {
               text: this.toolLog('mc_memory', args, JSON.stringify({

@@ -763,10 +763,11 @@ export class MinecraftAgentClient {
   async call(name: string, args: Record<string, unknown>, options: string | CallOptions = {}, legacySignal?: AbortSignal): Promise<ToolOutcome> {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
-    const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution, taskOwner } = typeof options === 'string' ? { requestId: options } : options;
+    const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution, taskOwner, callerRole } = typeof options === 'string' ? { requestId: options } : options;
     const ownedTaskCall = taskOwner !== undefined && taskOwner === this.taskBodyOwner;
     const environmentalPolicy = name === `${this.toolPrefix}_policy` && Object.keys(args).every(isEnvironmentReflexPolicy);
-    const outOfTurn = turnId === undefined && (environmentalPolicy
+    const dreamMemoryCall = callerRole === 'dream' && name === `${this.toolPrefix}_memory`;
+    const outOfTurn = turnId === undefined && (environmentalPolicy || dreamMemoryCall
       || ['chat', 'voice', 'svc', 'blueprint_submit', 'analyze', 'review_view', 'options']
         .some(suffix => name === this.toolPrefix + '_' + suffix));
     const gate = this.options.bodyGate;
@@ -860,7 +861,7 @@ export class MinecraftAgentClient {
             return { text: JSON.stringify(textData), ...(textData !== value ? { meta: { knowledge: value } } : {}) };
           })
         : offlineMemory && this.options.cfg.provider !== 'java-client' ? this.callOfflineMemory(args, combined) : tool.handler(args, {
-        role: this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
+        role: callerRole ?? this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
         ...(turn ? { turnId: turn.id, round: turn.round } : {}), queueExternalEvents: events => queued.push(...events) }), combined);
       const outcome: ToolOutcome = typeof result === 'string' ? { text: result } : { ...result };
       if (command) outcome.meta = { ...outcome.meta, commandRepetition: command };

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GameMemoryBook, GAME_MEMORY_TOOL, type GameMemoryContext } from '../core/game-memory.ts';
 import { MinecraftWorldProxy } from '../core/proxy.ts';
+import { MinecraftWorld } from '../core/world.ts';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../src/client/index.ts';
 import { FakeHost } from './method-host.ts';
 
@@ -57,7 +58,7 @@ it('deduplicates a retry even at capacity without evicting older notes', () => {
   const dir = directory(), book = new GameMemoryBook(dir), saved = entry(book.execute(note, ctx));
   const file = join(dir, readdirSync(dir)[0]), raw = JSON.parse(readFileSync(file, 'utf8'));
   const original = raw.entries[0];
-  raw.entries = Array.from({ length: 1000 }, (_, i) => i === 0 ? original : {
+  raw.entries = Array.from({ length: 2000 }, (_, i) => i === 0 ? original : {
     id: `fixture-${i}`, versions: [{ ...original.versions[0], summary: `Other note ${i}` }] });
   writeFileSync(file, JSON.stringify(raw));
   expect(book.execute(note, ctx)).toMatchObject({ deduplicated: true, entry: { id: saved.id } });
@@ -264,4 +265,46 @@ it('does not spend revision slots on identical edits, even at capacity, and pres
     expect(book.execute({ ...next, expectedRevision: n + 1 }, ctx)).toMatchObject({ written: false, entry: { id, revision: n + 1 } });
   }
   expect(() => book.execute({ ...edit, expectedRevision: 32 }, ctx)).toThrow('Revision limit');
+});
+
+it('allows dream callerRole mc_memory curation out-of-turn and bypasses main-loop write throttling', async () => {
+  const dir = directory();
+  const world = new MinecraftWorld({ dataDir: dir, cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+  const memoryTool = world.tools().find(t => t.name === 'mc_memory')!;
+  Object.assign(world, {
+    bridge: {
+      bot: {
+        entity: { position: { x: 10, y: 64, z: 20, clone: () => ({ x: 10, y: 64, z: 20 }) } },
+        game: { dimension: 'minecraft:overworld' },
+      },
+    },
+  });
+  const mkNote = (n: number) => ({
+    action: 'remember',
+    kind: 'note',
+    summary: `记录${n}`,
+    content: `内容${n}`,
+    source: { kind: 'agent_note', reference: `run:${n}` },
+  });
+  // Main role hits activeMemoryWindow limit=3 after 3 writes
+  for (let i = 1; i <= 3; i++) {
+    const res = await memoryTool.handler(mkNote(i), { role: 'main', log: nullLogger() });
+    expect((res as { failed?: boolean }).failed).not.toBe(true);
+  }
+  const throttled = await memoryTool.handler(mkNote(4), { role: 'main', log: nullLogger() });
+  expect(throttled).toMatchObject({ failed: true });
+  expect((throttled as { text: string }).text).toContain('throttled');
+  // Dream role bypasses activeMemoryWindow throttle completely
+  for (let i = 5; i <= 7; i++) {
+    const res = await memoryTool.handler(mkNote(i), { role: 'dream', log: nullLogger() });
+    expect((res as { failed?: boolean }).failed).not.toBe(true);
+  }
+  const client = new MinecraftAgentClient({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS), dataDir: dir, log: nullLogger() });
+  try {
+    Object.assign(client, { phase: 'started', turn: { id: 't-1', round: 1 }, endRequested: true });
+    const spy = vi.fn(async (_args, callCtx: { role?: string }) => ({ text: JSON.stringify({ role: callCtx.role }) }));
+    Object.assign(client, { allTools: () => [{ ...GAME_MEMORY_TOOL, name: 'mc_memory', handler: spy }] });
+    const out = await client.call('mc_memory', { action: 'help' }, { callerRole: 'dream' });
+    expect(JSON.parse(out.text)).toEqual({ role: 'dream' });
+  } finally { await client.disconnect(); }
 });

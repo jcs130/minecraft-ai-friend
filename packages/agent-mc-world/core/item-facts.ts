@@ -19,6 +19,7 @@ export interface ItemLike {
   name: string;
   count?: number;
   componentMap?: Map<string, { type?: string; data?: unknown }>;
+  components?: Array<{ type?: string; data?: unknown }>;
   nbt?: unknown;
 }
 
@@ -64,7 +65,9 @@ export function maxDurabilityOf(id: string): number | null {
 }
 
 function componentData(item: ItemLike, type: string): unknown {
-  return item.componentMap?.get(type)?.data;
+  return item.componentMap?.get(type)?.data
+    ?? item.componentMap?.get(`minecraft:${type}`)?.data
+    ?? item.components?.find((entry) => entry.type === type || entry.type === `minecraft:${type}`)?.data;
 }
 
 /** NBT compound 里取一个键的裸值;层级对不上就返回 undefined */
@@ -88,15 +91,40 @@ export function readDurability(item: ItemLike): Durability | null {
   return { left: Math.max(0, max - (readDamage(item) ?? 0)), max };
 }
 
+function collectComponentEnchants(raw: unknown, out: ItemEnchant[], registry?: EnchantRegistry | null): void {
+  if (!raw) return;
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const e = entry as { id?: unknown; level?: unknown };
+      const name = enchantName(e.id, registry);
+      if (name !== null && typeof e.level === 'number') out.push({ name, level: e.level });
+    }
+    return;
+  }
+  if (typeof raw !== 'object') return;
+  const obj = raw as Record<string, unknown>;
+  if (obj.enchantments !== undefined) {
+    collectComponentEnchants(obj.enchantments, out, registry);
+    return;
+  }
+  if (obj.levels !== undefined) {
+    collectComponentEnchants(obj.levels, out, registry);
+    return;
+  }
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === 'showInTooltip' || key === 'show_in_tooltip' || typeof value !== 'number') continue;
+    const id = /^\d+$/u.test(key) ? Number(key) : key;
+    const name = enchantName(id, registry);
+    if (name !== null) out.push({ name, level: value });
+  }
+}
+
 /** 从 stored_enchantments 和 enchantments 读取附魔。 */
 export function readEnchants(item: ItemLike, registry?: EnchantRegistry | null): ItemEnchant[] {
   const out: ItemEnchant[] = [];
   for (const type of ['enchantments', 'stored_enchantments']) {
-    const data = componentData(item, type) as { enchantments?: Array<{ id?: unknown; level?: unknown }> } | undefined;
-    for (const e of data?.enchantments ?? []) {
-      const name = enchantName(e.id, registry);
-      if (name !== null && typeof e.level === 'number') out.push({ name, level: e.level });
-    }
+    collectComponentEnchants(componentData(item, type), out, registry);
   }
   if (out.length > 0) return out;
   for (const key of ['Enchantments', 'StoredEnchantments']) {

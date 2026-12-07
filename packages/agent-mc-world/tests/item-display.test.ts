@@ -2,12 +2,13 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
 import { itemCustomName, itemLoreText } from '../core/item-display.ts';
+import { readEnchants } from '../core/item-facts.ts';
 import { bagNow } from '../core/receipt.ts';
 import { containerStacks, potionText, slotStack } from '../core/containers.ts';
 import { askedLabel, invItemNamed } from '../core/inventory.ts';
 import { skillEquip } from '../core/skills-craft.ts';
 import { bagStamp, renderBagReadout, renderStoredItemReadout } from '../core/readouts.ts';
-import { droppedStackOf, narrateWorld, narrateWorldSegments, snapshotFingerprint, snapshotFromBot, worldDelta } from '../core/terrain.ts';
+import { droppedStackOf, itemDisplayLabel, narrateWorld, narrateWorldSegments, snapshotFingerprint, snapshotFromBot, worldDelta } from '../core/terrain.ts';
 
 const worldRequire = createRequire(import.meta.url);
 const require = createRequire(worldRequire.resolve('mineflayer'));
@@ -49,7 +50,7 @@ describe('item instance display names', () => {
     const plain = new Item(registry.itemsByName.player_head.id, 1);
     bot.inventory.items = () => [plain, backpack];
     const text = bagNow(bot as never);
-    expect(text).toContain('大背包×1');
+    expect(text).toContain('大背包（玩家头）×1');
     expect(text).toContain('玩家头×1');
   });
   it.each([
@@ -84,10 +85,10 @@ describe('item instance display names', () => {
       expect.objectContaining({ slot: 'head', name: 'iron_helmet', displayName: '巡林者头盔' }),
     ]));
     for (const text of [narrateWorld(snapshot), renderBagReadout(snapshot)]) {
-      expect(text).toContain('副手大背包');
-      expect(text).toContain('头巡林者头盔');
-      expect(text).toContain('手里拿着星灯誓约');
-      expect(text).toContain('远行卷轴×2');
+      expect(text).toContain('副手大背包（玩家头）');
+      expect(text).toContain('头巡林者头盔（铁头盔）');
+      expect(text).toContain('手里拿着星灯誓约（钻石剑）');
+      expect(text).toContain('远行卷轴（纸）×2');
       expect(text).not.toContain('副手玩家头');
     }
     expect(renderBagReadout(snapshot)).toContain('diamond_sword');
@@ -140,8 +141,8 @@ describe('item instance display names', () => {
     expect(scene).toContain('收藏猫头×2');
     expect(scene).not.toContain('玩家头×3');
     const before = { ...snapshot, inventory: [] };
-    expect(worldDelta(before, snapshot, 24).notes.join(' ')).toContain('远行卷轴×2');
-    expect(worldDelta(snapshot, before, 24).notes.join(' ')).toContain('远行卷轴×2');
+    expect(worldDelta(before, snapshot, 24).notes.join(' ')).toContain('远行卷轴（纸）×2');
+    expect(worldDelta(snapshot, before, 24).notes.join(' ')).toContain('远行卷轴（纸）×2');
     const renamed = { ...snapshot, inventory: snapshot.inventory.map(item => ({ ...item, displayName: '新名字' })) };
     expect(worldDelta(snapshot, renamed, 24).notes).toEqual([]);
     expect(scroll.name).toBe('paper');
@@ -167,5 +168,32 @@ describe('item lore unwrap', () => {
         ] } } } },
       ],
     })).toEqual(['熟悉手脚, 也熟悉这方天地。']);
+  });
+});
+
+describe('custom display labels and enchantment component shapes', () => {
+  it('appends base material without duplicating when custom displayName already contains it', () => {
+    expect(itemDisplayLabel('netherite_helmet', '银月清歌')).toBe('银月清歌（下界合金头盔）');
+    expect(itemDisplayLabel('netherite_helmet', '超级下界合金头盔')).toBe('超级下界合金头盔');
+    expect(itemDisplayLabel('netherite_helmet', '下界合金头盔')).toBe('下界合金头盔');
+  });
+
+  it('reads enchantments from wrapped, direct array, components array, and map shapes', () => {
+    const wrapped = {
+      name: 'netherite_helmet',
+      componentMap: new Map([['enchantments', { data: { enchantments: [{ id: 5, level: 4 }] } }]]),
+    };
+    const directArray = {
+      name: 'netherite_helmet',
+      componentMap: new Map([['minecraft:enchantments', { data: [{ id: 'minecraft:protection', level: 4 }] }]]),
+    };
+    const componentsArr = {
+      name: 'netherite_helmet',
+      components: [{ type: 'minecraft:enchantments', data: { levels: { 'minecraft:unbreaking': 3, showInTooltip: true } } }],
+    };
+    const enchantRegistry = { enchantments: { 5: { name: 'protection' } } };
+    expect(readEnchants(wrapped, enchantRegistry)).toEqual([{ name: 'protection', level: 4 }]);
+    expect(readEnchants(directArray, enchantRegistry)).toEqual([{ name: 'protection', level: 4 }]);
+    expect(readEnchants(componentsArr, enchantRegistry)).toEqual([{ name: 'unbreaking', level: 3 }]);
   });
 });

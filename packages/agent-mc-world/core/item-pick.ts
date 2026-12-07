@@ -4,7 +4,7 @@
  */
 import { roman, zhEnchant, zhName } from './names.ts';
 import { readDurability, readEnchants, type Durability, type EnchantRegistry, type ItemEnchant, type ItemLike } from './item-facts.ts';
-import { enchantSuffix } from './terrain.ts';
+import { enchantSuffix, itemDisplayLabel } from './terrain.ts';
 import { itemCustomName } from './item-display.ts';
 
 export interface PickTarget {
@@ -16,7 +16,7 @@ export interface PickTarget {
 
 export function pickLabel(it: PickTarget): string {
   const wear = it.durability ? ` 耐久${it.durability.left}/${it.durability.max}` : '';
-  return `${it.displayName ?? zhName(it.name)}${enchantSuffix(it.enchantments)}${wear}`;
+  return `${itemDisplayLabel(it.name, it.displayName)}${enchantSuffix(it.enchantments)}${wear}`;
 }
 
 export function pickTargetOf(item: ItemLike, registry?: EnchantRegistry | null): PickTarget {
