@@ -15,11 +15,20 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
+from urllib.parse import urlsplit, urlunsplit
 import uuid
 import wave
 
 MAX_AUDIO = 4 * 1024 * 1024
 MAX_SECONDS = 30
+RESIDENT_AUDIO_MAX_AGE = 30 * 24 * 60 * 60
+RESIDENT_AUDIO_MAX_FILES = 512
+RESIDENT_AUDIO_MAX_BYTES = 256 * 1024 * 1024
+RENDER_FIELDS = (
+    "backend", "version", "runtime_patch", "model_revision", "package", "prompt_mode",
+    "default_instructions", "sentence_segmentation", "terminal_wave_policy", "acoustic_tag_aliases",
+    "latin_word_reading", "terminal_particle_reading", "optimization",
+)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -80,6 +89,74 @@ def normalized_wav(blob):
     return output.getvalue()
 
 
+def fingerprint_json(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+class ResidentAudio:
+    """Bounded completed WAVs, independently of each playback request's original receipt."""
+
+    def __init__(self, root, config):
+        self.root = root / "resident-audio"
+        self.maximum = max(MAX_AUDIO, int(config.get("resident_audio_cache_bytes", RESIDENT_AUDIO_MAX_BYTES)))
+        self.maximum_files = max(1, int(config.get("resident_audio_cache_files", RESIDENT_AUDIO_MAX_FILES)))
+        self.maximum_age = max(1, int(config.get("resident_audio_cache_seconds", RESIDENT_AUDIO_MAX_AGE)))
+        self.disk = threading.Lock()
+        self.flights = tuple(threading.Lock() for _ in range(32))
+
+    def get(self, key):
+        path = self.root / (key + ".wav-cache")
+        with self.disk:
+            try:
+                if time.time() - path.stat().st_mtime > self.maximum_age:
+                    path.unlink()
+                    return None
+                with path.open("rb") as candidate:
+                    digest, audio = candidate.read(32), candidate.read(MAX_AUDIO + 1)
+                if not audio or len(audio) > MAX_AUDIO or hashlib.sha256(audio).digest() != digest:
+                    path.unlink()
+                    return None
+                os.utime(path)
+                return audio
+            except OSError:
+                return None
+
+    def put(self, key, audio):
+        with self.disk:
+            temporary = self.root / (key + ".writing")
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                temporary.write_bytes(hashlib.sha256(audio).digest() + audio)
+                temporary.replace(self.root / (key + ".wav-cache"))
+                self.prune_unlocked()
+                return True
+            except OSError:
+                return False  # Optional media cache failure must not affect delivery.
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def prune_unlocked(self):
+        records = sorted(((path.stat(), path) for path in self.root.glob("[0-9a-f]" * 64 + ".wav-cache")),
+                         key=lambda row: row[0].st_mtime, reverse=True)
+        total = 0
+        for count, (info, path) in enumerate(records):
+            total += info.st_size
+            if count >= self.maximum_files or total > self.maximum or time.time() - info.st_mtime > self.maximum_age:
+                path.unlink()
+
+    def prune(self):
+        with self.disk:
+            try:
+                self.prune_unlocked()
+                for partial in self.root.glob("[0-9a-f]" * 64 + ".writing"):
+                    partial.unlink()
+            except OSError:
+                pass
+
+
 class ReceiptStore:
     """Durable identity and unknown-result barrier; failed requests are not replayed."""
     def __init__(self, root):
@@ -116,7 +193,6 @@ class VoiceService:
     def __init__(self, config, *, recognizer=None, opener=None):
         self.config = config
         endpoint = config["tts_endpoint"]
-        from urllib.parse import urlsplit
         import ipaddress
         parts = urlsplit(endpoint)
         try:
@@ -131,22 +207,25 @@ class VoiceService:
         self.recognizer = recognizer
         self.asr_lock = threading.Lock()
         self.tts_lock = threading.Lock()
+        self.audio_cache_lock = threading.Lock()
+        self.resident_audio = ResidentAudio(self.store.root, config)
         self.started = time.time()
-        self.counts = {"tts": 0, "asr": 0, "silence": 0, "errors": 0}
+        self.counts = {"tts": 0, "asr": 0, "silence": 0, "errors": 0, "residentAudioHit": 0, "residentAudioStored": 0}
         self.prune_audio()
+        self.resident_audio.prune()
 
     def prune_audio(self):
         # Evict audio, never receipt tombstones: an old request cannot synthesize again.
-        files = sorted(self.store.root.glob("[0-9a-f]" * 64 + ".wav"), key=lambda p: p.stat().st_mtime, reverse=True)
-        total = 0
-        maximum = max(MAX_AUDIO, int(self.config.get("audio_cache_bytes", 64 * 1024 * 1024)))
-        for index, file in enumerate(files):
-            total += file.stat().st_size
-            if index >= 64 or total > maximum or time.time() - file.stat().st_mtime > 3600:
-                file.unlink()
+        with self.audio_cache_lock:
+            files = sorted(self.store.root.glob("[0-9a-f]" * 64 + ".wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+            total = 0
+            maximum = max(MAX_AUDIO, int(self.config.get("audio_cache_bytes", 64 * 1024 * 1024)))
+            for index, file in enumerate(files):
+                total += file.stat().st_size
+                if index >= 64 or total > maximum or time.time() - file.stat().st_mtime > 3600:
+                    file.unlink()
 
     def voices(self):
-        from urllib.parse import urlsplit, urlunsplit
         parts = urlsplit(self.config["tts_endpoint"])
         endpoint = urlunsplit((parts.scheme, parts.netloc, "/v1/audio/voices", "", ""))
         with self.opener(endpoint, timeout=10) as response:
@@ -157,6 +236,100 @@ class VoiceService:
         rows = catalog.get("voices", catalog.get("data", []))
         rows = [{"id": row} if isinstance(row, str) else row for row in rows[:128]]
         return {"voices": [{"id": row["id"], "label": str(row.get("label", row["id"]))[:96]} for row in rows if isinstance(row, dict) and re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", str(row.get("id", "")))]}
+
+    def resident_metadata(self, route):
+        parts = urlsplit(self.config["tts_endpoint"])
+        endpoint = urlunsplit((parts.scheme, parts.netloc, route, "", ""))
+        with self.opener(urllib.request.Request(endpoint), timeout=2) as response:
+            blob = response.read(512 * 1024 + 1)
+        if len(blob) > 512 * 1024:
+            raise ValueError("resident render metadata is oversized")
+        return json.loads(blob)
+
+    def resident_identity(self, content, audience):
+        try:
+            voice = content["voice"]
+            health = self.resident_metadata("/health")
+            details = self.resident_metadata("/v1/audio/voices/" + voice)
+            reference = details.get("reference_sha256", "")
+            transcript = details.get("reference_text")
+            if (health.get("status") != "ok" or not health.get("backend") or not health.get("model_revision")
+                    or details.get("id") != voice or not isinstance(transcript, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", reference)):
+                return None
+            render = {field: health.get(field) for field in RENDER_FIELDS}
+            pronunciation = health.get("pronunciation") or {}
+            render["pronunciation"] = {field: pronunciation.get(field) for field in
+                                       ("policy", "annotation_policy", "context_hint_characters", "dictionary_policy", "term_policy", "term_count", "context_ready")}
+            identity = fingerprint_json([1, self.config["tts_endpoint"],
+                                         self.config.get("resident_audio_render_epoch", "1"), content,
+                                         audience, reference, hashlib.sha256(transcript.encode()).hexdigest(), render])
+            return identity, reference, health.get("last_request")
+        except (AttributeError, OSError, ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def resident_render_matches(raw, content, reference, trace):
+        if not isinstance(trace, dict):
+            return False
+        if (trace.get("outcome") != "completed" or trace.get("voice") != content["voice"]
+                or trace.get("reference_sha256") != reference
+                or trace.get("input_sha256") != hashlib.sha256(content["input"].encode()).hexdigest()):
+            return False
+        try:
+            with wave.open(io.BytesIO(raw), "rb") as audio:
+                return hashlib.sha256(audio.readframes(audio.getnframes())).hexdigest() == trace.get("pcm_sha256")
+        except (wave.Error, EOFError):
+            return False
+
+    def synthesize_tts(self, content):
+        request = urllib.request.Request(self.config["tts_endpoint"], data=json.dumps(content, ensure_ascii=False).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+        with self.tts_lock, self.opener(request, timeout=90) as response:
+            return response.read(MAX_AUDIO + 1)
+
+    def resident_wav(self, content, audience):
+        identity = self.resident_identity(content, audience)
+        if identity is None:
+            return normalized_wav(self.synthesize_tts(content))
+        key, reference, _ = identity
+        flight = self.resident_audio.flights[int(key[:2], 16) % len(self.resident_audio.flights)]
+        acquired = flight.acquire(blocking=False)
+        if not acquired:
+            flight.acquire()
+        try:
+            if not acquired:
+                current = self.resident_identity(content, audience)
+                if current is None or current[0] != key:
+                    return normalized_wav(self.synthesize_tts(content))
+            if audio := self.resident_audio.get(key):
+                self.counts["residentAudioHit"] += 1
+                return audio
+            raw = self.synthesize_tts(content)
+            audio = normalized_wav(raw)
+            verified = self.resident_identity(content, audience)
+            if verified and verified[0] == key:
+                if not self.resident_render_matches(raw, content, reference, verified[2]):
+                    # Buffered TTS sends the WAV just before publishing its completion receipt.
+                    time.sleep(0.04)
+                    verified = self.resident_identity(content, audience)
+                if verified and verified[0] == key and self.resident_render_matches(raw, content, reference, verified[2]):
+                    if self.resident_audio.put(key, audio):
+                        self.counts["residentAudioStored"] += 1
+            return audio
+        finally:
+            flight.release()
+
+    @staticmethod
+    def resident_reuse_scope(data, content):
+        reuse = data.get("reuseResidentAudio", False)
+        audience = data.get("residentAudioAudience")
+        if not isinstance(reuse, bool) or (not reuse and audience is not None):
+            raise MediaError("INVALID_RESIDENT_AUDIO_SCOPE")
+        if audience is not None:
+            audience = [identifier(data.get("actor")), identifier(audience)]
+        fingerprint = fingerprint_json([content, "resident", audience]) if reuse else fingerprint_json(content)
+        return reuse, audience, fingerprint
 
     def load_asr(self):
         if self.recognizer is None:
@@ -193,13 +366,10 @@ class VoiceService:
         if not isinstance(voice, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", voice):
             raise MediaError("VOICE_ID_REQUIRED")
         content = {"input": text, "voice": voice, "model": self.config.get("tts_model", "Cormy-TTS"), "response_format": "wav"}
-        fingerprint = hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        reuse, audience, fingerprint = self.resident_reuse_scope(data, content)
 
         def synthesize(key):
-            request = urllib.request.Request(self.config["tts_endpoint"], data=json.dumps(content, ensure_ascii=False).encode(), headers={"Content-Type": "application/json"}, method="POST")
-            with self.tts_lock, self.opener(request, timeout=90) as response:
-                raw = response.read(MAX_AUDIO + 1)
-            audio = normalized_wav(raw)
+            audio = self.resident_wav(content, audience) if reuse else normalized_wav(self.synthesize_tts(content))
             name = hashlib.sha256(key.encode()).hexdigest() + ".wav"
             destination = self.store.root / name
             temporary = destination.with_suffix(".writing")
@@ -258,7 +428,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             service = self.server.service
-            return self.answer(200, {"ok": True, "version": "0.1.0", "asrDevice": "cpu", "asrLoaded": service.recognizer is not None, "counts": service.counts})
+            return self.answer(200, {"ok": True, "version": "0.1.0", "residentAudioSchema": 1,
+                                     "asrDevice": "cpu", "asrLoaded": service.recognizer is not None, "counts": service.counts})
         if self.path == "/v1/voices":
             if self.headers.get("Origin") or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token):
                 return self.answer(403, {"error": "BRIDGE_AUTH_REQUIRED"})

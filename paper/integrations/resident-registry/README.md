@@ -19,7 +19,29 @@
 
 名册放在 `plugins/QiandengVoice/resident-roster.json`。QiandengVoice 读取同目录的 `resident-dialogue.json`，包含 `schema: 1`、`decideEndpoint` 和本地专用 `decideTokenFile`。同一个名册路径用于 `agent_mc_harness.resident_dialogue --config` 的 `rosterFile`，以及托管进程配置的 `residentRosterFile`。Folkways 的耕作、仓库和作息仍由其游戏内驱动执行，Citizens 只读取原 UUID 的皮肤并投影画面。
 
-每个居民同一时间处理一轮，默认最多三位居民同时调用模型。原事件 ID 贯穿接收、推理、交付结果及按原 ID 的查询。回执保留七天；每位居民与每位玩家最多保留四轮已实际交付的简短对话。当前策略仅保存玩家实际看到的模型回复。定时过期和未投递事件没有对话正文。原历史记忆库保留在独立的受保护路径。
+每个居民同一时间处理一轮，默认最多三位居民同时调用模型。原事件 ID 贯穿接收、推理、交付结果及按原 ID 的查询。最近四轮实际交付的对话可进入同一对话的生成上下文，原事件的查询和内容复用窗口均为七天。
+
+## 台词与音频复用
+
+`resident-lines.zh-CN.json` 为现有 25 位居民提供 199 句常用台词。8 位常被问到的居民各 10 句，其余各 7 句。普通问答按关键词筛选，每轮最多送给快速模型七句，其中为符合条件的历史回答保留最多两个位置。纯问候和告别会从相应台词中轮换。没有合适的选项、概率不足 0.8 或快速服务不可用时，继续用原模型生成。要求现场数据的问题直接走原流程。快速选择和完整生成共享原轮次的时间预算。
+
+生成模型可标记适合长期复用的短句。只有成功交付的候选会进入历史，最多保留每位居民与每位玩家的十二条。历史需要同一居民原身体、玩家、频道、问题和现场摘要才可参加选择。话库台词的音频允许共享，历史音频只服务于同一居民与原听众。每次正常发言都有新的播放回执。
+
+媒体服务按台词、音色参考及渲染参数复用 WAV。启用后，首次生成和现有专用预热都能填充公共缓存。音色参考或渲染版本变化时使用新的音频。缓存容量和过期由媒体服务配置约束。预热入口为 `python prewarm_resident_lines.py --help`，通过内部媒体接口预先合成公开台词。
+
+升级媒体服务和 `QiandengVoice 0.1.28` 后，在居民对话服务原有私有配置中增加以下设置。示例中的 Token Plan 地址及 `providerFile` 对应已有 NPC 快速模型配置。也支持单独的纯文本 `tokenFile`。凭据文件指向环回服务或 HTTPS 服务的已核验端点。
+
+```json
+{
+  "replyLibraryFile": "E:/path/to/resident-lines.zh-CN.json",
+  "selector": {
+    "endpoint": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone",
+    "model": "decision-model-preview",
+    "providerFile": "E:/private/path/to/tokenplan.json",
+    "timeoutSeconds": 1.5
+  }
+}
+```
 
 ## 运维与验收
 

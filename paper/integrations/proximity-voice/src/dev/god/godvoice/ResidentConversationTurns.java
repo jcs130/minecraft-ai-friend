@@ -47,7 +47,9 @@ final class ResidentConversationTurns implements AutoCloseable {
     private record Turn(ResidentDialogueContract.Request request, UUID id, Entity body, Player speaker,
                         NpcDialoguePolicy.Profile profile, boolean direct, long deadline) {}
     private record Receipt(UUID speaker, UUID character, UUID body, String event, String outcome) {}
-    private record Decision(String text, String outcome) {}
+    private record Decision(String text, String outcome, ResidentDialogueContract.AudioReuse reuseAudio) {
+        Decision(String text,String outcome) { this(text,outcome,ResidentDialogueContract.AudioReuse.NONE); }
+    }
 
     static ResidentConversationTurns configured(PaperVoicePlugin plugin, NpcConversations npcs, Path config) {
         if (npcs.roles().isEmpty()) return null;
@@ -202,8 +204,8 @@ final class ResidentConversationTurns implements AutoCloseable {
             pending.put(entry,decisions.submit(()->{
                 Decision result;
                 try {
-                    String line=gateway.decide(turn.request());
-                    result=new Decision(line,line.isBlank()?"continued":"reply_delivered");
+                    var answer=gateway.decide(turn.request());
+                    result=new Decision(answer.text(),answer.text().isBlank()?"continued":"reply_delivered",answer.reuseAudio());
                 } catch (java.net.http.HttpTimeoutException failure) {
                     result=new Decision("","timed_out");
                 } catch (InterruptedException cancelled) {
@@ -252,7 +254,8 @@ final class ResidentConversationTurns implements AutoCloseable {
             plugin.folkwaysNpcBubble(turn.request().body(),turn.speaker(),turn.request().event(),reply);
             try {
                 speech=plugin.submitUnifiedResidentSpeech(turn.request().body(),turn.request().speaker(),
-                        turn.request().event(),reply,turn.direct());
+                        turn.request().event(),reply,turn.direct(),
+                        outcome.equals("reply_delivered")?decision.reuseAudio():ResidentDialogueContract.AudioReuse.NONE);
             } catch (IllegalArgumentException unavailable) { /* Native text delivery is independent of SVC. */ }
         } else if (!outcome.equals("disconnected") && !turn.direct()) {
             String label=switch (outcome) {

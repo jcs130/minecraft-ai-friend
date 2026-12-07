@@ -18,10 +18,13 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import Field, ValidationError
 
 from .npc import ModelClient
+from .resident_lines import Candidate, Library, may_save_reply, needs_live_facts, reusable_context, select_line, shortlist, social_reply
 from .resident_roster import Personality, ResidentRoster
+from .typed_choice import SystemOneClient
 from .villager_service import (
     EVENT_ID,
     KEY,
@@ -52,6 +55,7 @@ STATUS = "/v1/resident/status"
 HEALTH = "/v1/resident/health"
 WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 RECENT_LIMIT = 4
+REUSABLE_LIMIT = 12
 Outcome = Literal[
     "reply_delivered",
     "continued",
@@ -95,6 +99,42 @@ class ResidentProfile(Profile):
     persona: Personality
 
 
+class ResidentReply(Reply):
+    audio_scope: Literal["shared", "private"] = Field(exclude=True)
+
+
+class SelectorSettings(Strict):
+    endpoint: str
+    model: str
+    token_file: str | None = Field(default=None, alias="tokenFile")
+    provider_file: str | None = Field(default=None, alias="providerFile")
+    timeout_seconds: float = Field(default=1.5, alias="timeoutSeconds", ge=0.2, le=3)
+
+    def client(self) -> SystemOneClient:
+        if self.provider_file is None:
+            return SystemOneClient(self.endpoint, self.model, api_key_file=self.token_file, timeout=self.timeout_seconds)
+        provider = strict_json(Path(self.provider_file).read_bytes())
+        if (
+            not isinstance(provider, dict)
+            or not isinstance(provider.get("baseUrl"), str)
+            or provider["baseUrl"].rstrip("/") + "/systemone" != self.endpoint
+            or not isinstance(provider.get("apiKey"), str)
+            or not provider["apiKey"].strip()
+        ):
+            raise ValueError("selector endpoint does not match its provider")
+        return SystemOneClient(
+            self.endpoint,
+            self.model,
+            timeout=self.timeout_seconds,
+            http=httpx.AsyncClient(
+                headers={"Authorization": "Bearer " + provider["apiKey"]},
+                timeout=self.timeout_seconds,
+                trust_env=False,
+                follow_redirects=False,
+            ),
+        )
+
+
 class Settings(Strict):
     port: int = Field(default=19122, ge=1, le=65535)
     roster_file: str = Field(alias="rosterFile")
@@ -104,6 +144,8 @@ class Settings(Strict):
     model_base_url: str = Field(default="http://127.0.0.1:4000/v1", alias="modelBaseUrl")
     model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=13)
     workers: int = Field(default=3, ge=1, le=6)
+    reply_library_file: str | None = Field(default=None, alias="replyLibraryFile")
+    selector: SelectorSettings | None = None
 
 
 def settings_at(path: Path) -> Settings:
@@ -120,6 +162,18 @@ def settings_at(path: Path) -> Settings:
         raise ValueError("modelBaseUrl must be an explicit loopback OpenAI /v1 base URL")
     if not all(Path(value).is_absolute() for value in (settings.roster_file, settings.journal_file)):
         raise ValueError("roster and journal require absolute local paths")
+    if (settings.reply_library_file is None) != (settings.selector is None):
+        raise ValueError("replyLibraryFile and selector must be configured together")
+    if settings.reply_library_file is not None and not Path(settings.reply_library_file).is_absolute():
+        raise ValueError("replyLibraryFile must be an absolute local path")
+    if settings.selector is not None:
+        selector = settings.selector
+        if selector.token_file is not None and selector.provider_file is not None:
+            raise ValueError("configure one selector credential source")
+        for value in (selector.token_file, selector.provider_file):
+            if value is not None and not Path(value).is_absolute():
+                raise ValueError("selector credentials require an absolute local path")
+        SystemOneClient(selector.endpoint, selector.model)  # Validate the endpoint without connecting.
     return settings
 
 
@@ -135,13 +189,22 @@ class DialogueJournal:
                     event_id TEXT PRIMARY KEY, character_id TEXT NOT NULL,
                     body_uuid TEXT NOT NULL, speaker_uuid TEXT NOT NULL,
                     fingerprint TEXT NOT NULL, received_at INTEGER NOT NULL,
-                    decision TEXT, outcome TEXT, question TEXT, answer TEXT
+                    decision TEXT, outcome TEXT, question TEXT, answer TEXT, reuse_context TEXT
                 );
                 CREATE INDEX IF NOT EXISTS resident_turns_recent
                     ON resident_turns(character_id,speaker_uuid,received_at DESC)
                     WHERE outcome='reply_delivered';
                 CREATE INDEX IF NOT EXISTS resident_turns_age ON resident_turns(received_at);
             """)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if "reuse_context" not in {row["name"] for row in db.execute("PRAGMA table_info(resident_turns)")}:
+                    db.execute("ALTER TABLE resident_turns ADD COLUMN reuse_context TEXT")
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS resident_turns_reusable
+                    ON resident_turns(character_id,speaker_uuid,body_uuid,reuse_context,received_at DESC)
+                    WHERE reuse_context IS NOT NULL AND outcome='reply_delivered'
+                """)
 
     def connection(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=3)
@@ -196,17 +259,30 @@ class DialogueJournal:
             ).fetchall()
         return [MemoryTurn(player=row["question"], villager=row["answer"]) for row in reversed(rows)]
 
-    def decision(self, turn: Turn, choice: Reply | Continue) -> bool:
+    def reusable(self, observation: Observation, character_id: str, context: str, now: int) -> list[str]:
+        with closing(self.connection()) as db:
+            rows = db.execute(
+                """
+                SELECT answer FROM resident_turns WHERE character_id=? AND speaker_uuid=? AND body_uuid=?
+                    AND reuse_context=? AND outcome='reply_delivered' AND received_at>=? AND answer IS NOT NULL
+                GROUP BY answer ORDER BY MAX(received_at) DESC LIMIT ?
+                """,
+                (character_id, observation.speaker_uuid, observation.body_uuid, context, now - WINDOW_MS, REUSABLE_LIMIT),
+            ).fetchall()
+        return [row["answer"] for row in rows]
+
+    def decision(self, turn: Turn, choice: Reply | Continue, reuse_context: str | None = None) -> bool:
         with closing(self.connection()) as db, db:
             cursor = db.execute(
                 """
-                UPDATE resident_turns SET decision=?,question=?,answer=?
+                UPDATE resident_turns SET decision=?,question=?,answer=?,reuse_context=?
                 WHERE event_id=? AND outcome IS NULL AND received_at>=?
             """,
                 (
                     choice.kind,
                     turn.utterance if isinstance(choice, Reply) else None,
                     choice.text if isinstance(choice, Reply) else None,
+                    reuse_context,
                     turn.event_id,
                     int(time.time() * 1000) - MAX_AGE_MS,
                 ),
@@ -271,7 +347,17 @@ class DialogueJournal:
                 db.execute("UPDATE resident_turns SET outcome=? WHERE event_id=?", (delivery.outcome, delivery.event_id))
                 db.execute(
                     """
-                    UPDATE resident_turns SET question=NULL,answer=NULL WHERE event_id IN (
+                    UPDATE resident_turns SET reuse_context=NULL WHERE event_id IN (
+                        SELECT event_id FROM resident_turns WHERE character_id=? AND speaker_uuid=?
+                            AND outcome='reply_delivered' AND reuse_context IS NOT NULL
+                        ORDER BY received_at DESC,rowid DESC LIMIT -1 OFFSET ?
+                    )
+                """,
+                    (delivery.character_id, delivery.speaker_uuid, REUSABLE_LIMIT),
+                )
+                db.execute(
+                    """
+                    UPDATE resident_turns SET question=NULL,answer=NULL WHERE reuse_context IS NULL AND event_id IN (
                         SELECT event_id FROM resident_turns WHERE character_id=? AND speaker_uuid=?
                             AND outcome='reply_delivered' AND question IS NOT NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT -1 OFFSET ?
@@ -290,6 +376,11 @@ class ResidentDecisions:
         self.settings = settings
         self.profiles = {profile.character_id: profile for profile in roster.residents}
         self.model_token = model_token
+        self.library = (
+            Library.read(Path(settings.reply_library_file), {row.body.resident_id for row in roster.residents})
+            if settings.reply_library_file is not None
+            else None
+        )
         self.journal = DialogueJournal(settings.journal_file)
         self.lanes = {key: threading.Lock() for key in self.profiles}
         self.slots = threading.BoundedSemaphore(settings.workers)
@@ -301,9 +392,32 @@ class ResidentDecisions:
         return resident
 
     async def evaluate(self, profile: Profile, observation: Observation) -> Reply | Continue:
+        deadline = time.monotonic() + self.settings.model_timeout_seconds
+        resident = self.profiles[profile.memory_character_id]
+        selector = self.settings.selector
+        library = self.library
+        interchangeable = not needs_live_facts(observation)
+        if library is not None and selector is not None and interchangeable:
+            authored = library.residents.get(observation.resident_id, [])
+            social = social_reply(resident, observation, authored)
+            if social is not None:
+                return ResidentReply(kind="reply", text=social.text, audio_scope="shared")
+            context = reusable_context(resident, observation)
+            historical = self.journal.reusable(observation, resident.character_id, context, int(time.time() * 1000))
+            candidates = shortlist(observation, authored, historical)
+            if candidates:
+                time_left = MAX_AGE_MS / 1000 - (time.time() - observation.scene.observed_at / 1000)
+                timeout = min(selector.timeout_seconds, time_left - 0.5, deadline - time.monotonic() - 0.5)
+                selected = await pick_candidate(selector, observation, candidates, timeout)
+                if selected is not None and time.time() * 1000 - observation.scene.observed_at < MAX_AGE_MS:
+                    return ResidentReply(kind="reply", text=selected.text, audio_scope=selected.audio_scope)
+        can_reuse = library is not None and selector is not None and interchangeable
         model = ModelClient(self.settings.model_base_url, self.model_token)
         try:
-            return await choose(model, profile, observation, self.settings.model_timeout_seconds)
+            choice = await choose(model, profile, observation, max(0, deadline - time.monotonic()), review_reuse=can_reuse)
+            if isinstance(choice, Reply) and choice.reusable and can_reuse and may_save_reply(choice.text):
+                return ResidentReply(kind="reply", text=choice.text, audio_scope="private", reusable=True)
+            return choice
         finally:
             await model.close()
 
@@ -356,9 +470,13 @@ class ResidentDecisions:
                     conciseMemory=self.journal.recent(request, now),
                 )
                 choice = asyncio.run(self.evaluate(profile, observation))
-                if not self.journal.decision(request, choice):
+                context = reusable_context(resident, observation) if isinstance(choice, ResidentReply) and choice.reusable else None
+                if not self.journal.decision(request, choice, context):
                     raise ServiceError(409, "event_already_finished")
-                return envelope(request.event_id, choice)
+                result = envelope(request.event_id, choice)
+                if isinstance(choice, ResidentReply):
+                    result["decision"]["reuseAudio"] = choice.audio_scope
+                return result
             finally:
                 self.slots.release()
         finally:
@@ -447,6 +565,24 @@ class ResidentHandler(Handler):
 
 def revision(roster: ResidentRoster) -> str:
     return hashlib.sha256(roster.model_dump_json(by_alias=True).encode()).hexdigest()
+
+
+async def pick_candidate(
+    selector: SelectorSettings,
+    observation: Observation,
+    candidates: tuple[Candidate, ...],
+    budget_s: float,
+) -> Candidate | None:
+    if budget_s <= 0:
+        return None
+    try:
+        client = selector.client()
+    except (OSError, ValueError):
+        return None
+    try:
+        return await select_line(client, observation, candidates, budget_s)
+    finally:
+        await client.aclose()
 
 
 def main() -> int:
