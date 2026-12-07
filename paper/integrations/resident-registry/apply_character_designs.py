@@ -42,7 +42,7 @@ class CharacterDesign(StrictRosterModel):
         return (
             f"身份：{self.role}，{AGE_LABELS[self.age_band]}{gender}。\n"
             f"{self.personality}\n"
-            f"说话方式：{self.voice_direction}。"
+            f"说话方式：{self.voice_direction}。答复优先一句，通常控制在 38 个汉字以内。"
         )
 
 
