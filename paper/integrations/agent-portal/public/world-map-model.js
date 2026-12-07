@@ -9,9 +9,14 @@ export const folkwaysSites = Object.freeze([
   { name: '农地', x: 6, y: 63, z: 7 },
   { name: '林地', x: -6, y: 64, z: 7 },
 ]);
-export function folkwaysPoint(row) {
-  if (!Number.isFinite(row.x) || !Number.isFinite(row.z) || Math.abs(row.x) > 12 || Math.abs(row.z) > 12) return null;
-  return { x: (row.x + 12) / 24 * 100, z: (row.z + 12) / 24 * 100 };
+export function folkwaysExtent(rows) {
+  const residents = rows.filter(row => row.dimension === folkwaysDimension && row.kind === 'npc');
+  const limit = Math.max(8, ...residents.map(row => Math.max(Math.abs(row.x), Math.abs(row.z))));
+  return Math.min(512, Math.max(12, Math.ceil((limit + 3) / 8) * 8));
+}
+export function folkwaysPoint(row, extent = 12) {
+  if (!Number.isFinite(row.x) || !Number.isFinite(row.z) || Math.abs(row.x) > extent || Math.abs(row.z) > extent) return null;
+  return { x: (row.x + extent) / (2 * extent) * 100, z: (row.z + extent) / (2 * extent) * 100 };
 }
 
 export function positionText(row) { return `X ${Math.floor(row.x)} · Y ${Math.floor(row.y)} · Z ${Math.floor(row.z)}`; }

@@ -1,4 +1,4 @@
-import { addressKinds, covered, dimensionIds, directoryIndex, folkwaysDimension, folkwaysPoint, folkwaysSites, matchingPlaces, placeAddress, placeStreetId, positionText, visiblePlayers, worldNames } from './world-map-model.js';
+import { addressKinds, covered, dimensionIds, directoryIndex, folkwaysDimension, folkwaysExtent, folkwaysPoint, folkwaysSites, matchingPlaces, placeAddress, placeStreetId, positionText, visiblePlayers, worldNames } from './world-map-model.js';
 const $ = id => document.getElementById(id);
 const frame = $('world-map-frame');
 let state = null, following = null, stopped = false, timer, busy = false;
@@ -7,12 +7,14 @@ let addressFreeFlight = false;
 function renderFolkways() {
   const grid = $('folkways-grid');
   grid.replaceChildren();
+  const residents = visiblePlayers(state).filter(row => row.dimension === folkwaysDimension);
+  const extent = folkwaysExtent(residents);
   const markers = [
     ...folkwaysSites.map(site => ({ ...site, fixture: true })),
-    ...visiblePlayers(state).filter(row => row.dimension === folkwaysDimension),
+    ...residents,
   ];
   for (const row of markers) {
-    const point = folkwaysPoint(row);
+    const point = folkwaysPoint(row, extent);
     if (!point) continue;
     const pin = document.createElement('span');
     pin.className = 'settlement-pin' + (row.fixture ? ' is-fixture' : row.uuid === following ? ' is-selected' : '');
@@ -207,6 +209,7 @@ async function loadAddresses() {
 }
 function render() {
   const rows = visiblePlayers(state, $('player-search').value), all = visiblePlayers(state);
+  const settlementExtent = folkwaysExtent(all);
   $('player-count').textContent = state?.available ? all.length : '—';
   const list = $('map-player-list'); list.replaceChildren();
   for (const row of rows) {
@@ -219,7 +222,7 @@ function render() {
     const details = document.createElement('span'); details.className = 'atlas-player-info';
     const name = document.createElement('strong'); name.textContent = row.name + (row.kind === 'npc' ? ' · 智能 NPC' : '');
     const place = document.createElement('small'); place.textContent = `${worldNames[dimensionIds[row.dimension]]} · ${positionText(row)}`;
-    const hint = document.createElement('small'); hint.className = 'atlas-player-hint'; hint.textContent = (row.dimension === folkwaysDimension ? folkwaysPoint(row) : covered(row, state.maps)) ? '在线 · 点击头像定位' : '在线 · 此处尚未制图';
+    const hint = document.createElement('small'); hint.className = 'atlas-player-hint'; hint.textContent = (row.dimension === folkwaysDimension ? folkwaysPoint(row, settlementExtent) : covered(row, state.maps)) ? '在线 · 点击头像定位' : '在线 · 此处尚未制图';
     details.append(name, place, hint); button.append(avatar, details);
     const live = document.createElement('a'); live.className = 'atlas-live'; live.textContent = '观看直播 ↗'; live.href = '/#live?player=' + encodeURIComponent(row.name);
     live.setAttribute('aria-label', `观看 ${row.name} 的直播`);

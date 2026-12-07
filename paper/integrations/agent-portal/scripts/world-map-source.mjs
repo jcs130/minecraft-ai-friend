@@ -56,7 +56,8 @@ export function parseFolkwaysObservation(output) {
     if (!residentRoles.test(roleId) || roles.has(roleId)
         || typeof name !== 'string' || !name.trim() || [...name].length > 24 || /[\x00-\x1f\x7f]/.test(name) || names.has(name)
         || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(bodyUuid) || bodies.has(bodyUuid)
-        || ![x, y, z, yaw, pitch].every(Number.isFinite) || Math.abs(x) > 12 || Math.abs(z) > 12 || y < 48 || y > 100) return [];
+        || ![x, y, z, yaw, pitch].every(Number.isFinite)
+        || Math.abs(x) > 30000000 || Math.abs(z) > 30000000 || Math.abs(y) > 100000) return [];
     roles.add(roleId); names.add(name); bodies.add(bodyUuid);
     rows.push({ kind: 'npc', uuid: bodyUuid, name, profession: roleId.split('-')[0],
       dimension: folkwaysDimension, x, y, z, yaw, pitch });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activeMapLease, parseFolkwaysObservation, parseMapObservation } from '../scripts/world-map-source.mjs';
 import { validateMapState } from '../src/world-map.mjs';
-import { folkwaysDimension, folkwaysPoint, visiblePlayers } from '../public/world-map-model.js';
+import { folkwaysDimension, folkwaysExtent, folkwaysPoint, visiblePlayers } from '../public/world-map-model.js';
 
 const now = Date.now();
 const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
@@ -25,10 +25,13 @@ test('a Chinese RCON readback includes Folkways without dropping another known d
   assert.deepEqual(visiblePlayers({...payload,available:true},'',now+20001),[]);
 });
 
-test('unloaded or ambiguous residents are not drawn', () => {
+test('residents at working positions beyond the square still render', () => {
   assert.deepEqual(parseFolkwaysObservation(reply({status:'incomplete_or_unloaded'})),[]);
   assert.deepEqual(parseFolkwaysObservation(reply({residents:[...residents.slice(1),residents[1]]})),[]);
-  assert.deepEqual(parseFolkwaysObservation(reply({residents:residents.map(row=>({...row,x:100}))})),[]);
+  const working = parseFolkwaysObservation(reply({residents:residents.map(row=>({...row,x:46,z:-24}))}));
+  assert.equal(working.length,12);
+  assert.ok(folkwaysPoint(working[0],folkwaysExtent(working)));
+  assert.deepEqual(parseFolkwaysObservation(reply({residents:residents.map(row=>({...row,x:30000001}))})),[]);
   assert.deepEqual(folkwaysPoint({x:0,z:0}),{x:50,z:50});
   assert.equal(folkwaysPoint({x:33,z:0}),null);
 });

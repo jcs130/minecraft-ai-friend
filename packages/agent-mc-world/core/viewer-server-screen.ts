@@ -44,6 +44,9 @@ export function viewerServerScreen(bot: unknown, page = 1, bookOpenedAt: number 
 export const SERVER_SCREEN_SCRIPT = String.raw`(() => {
   const style = document.createElement('style');
   style.textContent = '.corti-server-screen{position:fixed;z-index:9;left:14px;top:22%;width:min(360px,40vw);max-height:56vh;overflow:auto;box-sizing:border-box;padding:12px;border:1px solid #c9b37a88;border-left:3px solid #e6c773;border-radius:6px;background:#141a22f2;box-shadow:0 4px 16px #000a;color:#f4f1e8;font:13px/1.5 system-ui;pointer-events:auto}.corti-server-screen[hidden]{display:none}.corti-server-screen header{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;margin-bottom:8px}.corti-server-screen header strong{font-size:15px;color:#ffe7a8}.corti-server-screen small{color:#a9c3d0}.corti-server-screen .k{padding:0 5px;border-radius:3px;background:#2d3b49;color:#bfe0ef;font-size:11px}.corti-server-screen p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}.corti-server-screen ol,.corti-server-screen ul{margin:6px 0;padding-left:20px}.corti-server-screen .book-page{min-height:5em;color:#eedeb5}.corti-server-screen nav{display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px}.corti-server-screen button{min-height:32px;border:1px solid #806f49;border-radius:4px;background:#302b22;color:#ffe7a8;font:inherit}.corti-server-screen button:disabled{opacity:.45}.corti-server-screen .process{display:grid;grid-template-columns:repeat(auto-fit,minmax(75px,1fr));gap:6px;margin:8px 0}.corti-server-screen .process div{padding:6px;border:1px solid #34444f;border-radius:4px;min-width:0}.corti-server-screen .process strong{display:block;overflow-wrap:anywhere}@media(max-width:720px){.corti-server-screen{width:min(280px,75vw);top:15%;font-size:12px}}';
+  // The locked renderer hides the fallback book when its interaction overlay is present.
+  // This panel owns the controls for a known multi-page book, so show only its copy.
+  style.textContent += 'body[data-server-book-paging][data-interaction-view=true] #corti-server-screen[data-kind=book]:not([hidden]){display:block}body[data-server-book-paging] .corti-interaction[data-kind=book-read]{display:none}';
   document.head.appendChild(style);
   const panel = document.createElement('section');
   panel.className = 'corti-server-screen';
@@ -65,6 +68,7 @@ export const SERVER_SCREEN_SCRIPT = String.raw`(() => {
     if (key === last) return;
     last = key;
     panel.dataset.kind = screen?.kind || 'none';
+    document.body.toggleAttribute('data-server-book-paging', (screen?.book?.count || 0) > 1);
     panel.replaceChildren();
     if (!screen || screen.kind === 'none') { panel.hidden = true; at = null; page = 1; return; }
     const header = document.createElement('header');
