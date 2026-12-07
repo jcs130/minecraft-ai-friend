@@ -1,11 +1,13 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
+import { SvcViewerAudio } from '../core/svc-viewer-audio.ts';
+import type { SimpleVoiceChatOptions } from '../src/simple-voice-chat.ts';
 import { withSvcSpeechFloor, type SvcSpeechFloorEvent } from '../core/svc-speech-floor.ts';
 
-const media = vi.hoisted(() => ({ state: vi.fn(), upload: vi.fn(), close: vi.fn() }));
+const media = vi.hoisted(() => ({ state: vi.fn(), upload: vi.fn(), close: vi.fn(), attach: vi.fn() }));
 vi.mock('../src/simple-voice-chat.ts', () => ({
-  attachSimpleVoiceChat: () => media,
+  attachSimpleVoiceChat: (_bot: unknown, options: SimpleVoiceChatOptions) => { media.attach(options); return media; },
   createOfficialOpusCodec: () => ({}),
 }));
 
@@ -62,6 +64,58 @@ function floorFixture({ grant = true, failAcquire = false } = {}) {
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 describe('native SVC shares the playback floor', () => {
+  it('sends live nearby and direct game speech promptly while only their broadcast mirrors queue', async () => {
+    const f = floorFixture({ grant: false });
+    const heldPlayback = Promise.withResolvers<void>();
+    const viewerAudio = new SvcViewerAudio({ speechFloor: () => config, floorReceipt: f.publish });
+    const nativeSendReceipt = vi.fn(), viewerWrites = vi.fn(), drain = vi.fn(() => heldPlayback.promise);
+    viewerAudio.subscribe(viewerWrites, drain);
+    media.state.mockReturnValue({ udpAuthenticated: true, udpValidated: true, voiceChatDistance: 16 });
+    media.upload.mockImplementation(async (_wav, options) => {
+      const native = media.attach.mock.lastCall![0] as SimpleVoiceChatOptions;
+      if (!options.whisper) {
+        native.onPublicAudio?.({ kind: 'outgoing', requestId: options.requestId, sequence: '0',
+          opus: Buffer.of(1), ended: false });
+        native.onPublicAudio?.({ kind: 'outgoing', requestId: options.requestId, sequence: '1',
+          opus: Buffer.alloc(0), ended: true });
+      }
+      return { requestId: options.requestId, state: 'sent', frames: 1 };
+    });
+    const lane = new SimpleVoiceChatLane({
+      config: () => ({ enabled: true, officialJar: '', javaPath: '', compatibilityVersion: 20,
+        publicChatArtifactUrl: 'http://127.0.0.1:25111', viewerAudio: true, speechFloor: config, asr: { mode: 'off' } }),
+      blob: () => ({ bytes: f.wav }), viewerAudio, nativeSendReceipt,
+    });
+    const bot = Object.assign(new EventEmitter(), { _client: Object.assign(new EventEmitter(), { state: 'play' }) });
+    lane.sync({ bot: bot as never, stillCurrent: () => true, nearbySpeaker: () => true });
+    try {
+      const nearby = lane.nearbyReply({ id: 'nearby', text: '我听到了。', speakerUuid });
+      expect(nearby).toBeTruthy();
+      await vi.waitFor(() => expect(lane.status().publicSpeech).toContainEqual(expect.objectContaining({
+        requestId: nearby, state: 'sent',
+      })));
+      expect(f.events.map(event => event.state)).toEqual(['waiting']);
+      expect(drain).not.toHaveBeenCalled();
+      expect(viewerWrites).not.toHaveBeenCalled();
+
+      const caller = new AbortController();
+      const direct = await lane.speechUpload()!(f.wav, { signal: caller.signal });
+      expect(direct.state).toBe('sent');
+      caller.abort();
+      const whisper = await lane.speechUpload()!(f.wav, { whisper: true });
+      expect(whisper.state).toBe('sent');
+      expect(nativeSendReceipt.mock.calls.map(([result]) => result.requestId)).toEqual([nearby, direct.requestId, whisper.requestId]);
+      expect(f.existingLease).toBeUndefined();
+      f.grant();
+      await vi.waitFor(() => expect(drain).toHaveBeenCalledTimes(1));
+      expect(f.existingLease).toBeDefined();
+      expect(f.events.map(event => event.state)).toEqual(['waiting', 'granted', 'draining']);
+      heldPlayback.resolve();
+      await viewerAudio.settled();
+      expect(f.events.filter(event => event.state === 'released').map(event => event.requestId)).toEqual([nearby, direct.requestId]);
+      expect(lane.status().speechFloor).toMatchObject({ configured: true, mode: 'broadcast-only' });
+    } finally { heldPlayback.resolve(); viewerAudio.reset(); await lane.stop(); }
+  });
   it('synthesizes speech without owning the floor and holds the same lease until the renderer acknowledges drain', async () => {
     const f = floorFixture({ grant: false });
     const tail = Promise.withResolvers<void>();

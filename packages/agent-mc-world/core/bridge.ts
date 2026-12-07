@@ -163,6 +163,7 @@ export interface BridgeOptions {
   viewerAssetsDir?: string;
   viewerSpeakerName?: string;
   viewerSpeechSourceId?: string;
+  svcViewerAudio?: import('./svc-viewer-audio.ts').SvcViewerAudio;
   viewerServerAddress?: string;
   viewerServerTitle?: string;
   performanceBridge?: import('./relay-port.ts').RelayConfiguration;
@@ -1736,6 +1737,7 @@ export class Bridge {
             remoteTextures: this.opts.remoteTextures, localPlayerSkin: this.opts.localPlayerSkin?.(),
             port, maxSessions: this.opts.viewerMaxSessions, assetsDir: modernAssets, speakerName: this.opts.viewerSpeakerName,
             speechSourceId: this.opts.viewerSpeechSourceId,
+            svcViewerAudio: this.opts.svcViewerAudio,
             serverJoin: () => {
               if (this.stopped || this._bot !== bot || this.generation !== gen || startup.signal.aborted || !this.connected) return null;
               const socket = (bot._client as { socket?: { remoteAddress?: string } }).socket;

@@ -7,9 +7,10 @@ import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ToolDef } from './support/host-contract.ts';
-import { attachSimpleVoiceChat, createOfficialOpusCodec, type SimpleVoiceChatClient, type SimpleVoiceChatOpus, type SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
+import { attachSimpleVoiceChat, createOfficialOpusCodec, type SimpleVoiceChatClient, type SimpleVoiceChatOpus, type SimpleVoiceChatPublicAudio, type SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
 import { inspectVoiceWav } from './proximity-voice.mjs';
 import { resolveMinecraftConnectEndpoint } from './connect-endpoint.ts';
+import type { SvcViewerAudio } from './svc-viewer-audio.ts';
 
 /** Resolve an SVC voice host with the same public-DNS fallback as the game connection (box/fake-IP resolvers). */
 export async function resolveSvcUdpHost(host: string): Promise<string> {
@@ -28,6 +29,8 @@ export interface SimpleVoiceChatConfig {
   udpPort?: number;
   transcriptionEndpoint?: string;
   publicChatArtifactUrl?: string;
+  /** Opt in to live public proximity audio in this connection's web viewer. */
+  viewerAudio?: boolean;
   /** Opt in to the host's shared audible playback queue. */
   speechFloor?: SvcSpeechFloorConfig;
   asr?: SimpleVoiceChatAsrConfig;
@@ -87,10 +90,23 @@ export class SimpleVoiceChatLane {
     };
     const requestId = options?.requestId ?? randomUUID();
     return this.microphone(() => this.sendWithFloor(requestId, options?.signal, check,
-      signal => client.upload(wav, { ...options, requestId, signal })));
+      signal => client.upload(wav, { ...options, requestId, signal }), options?.whisper !== true));
   }
   private async sendWithFloor(requestId: string, signal: AbortSignal | undefined, check: () => void,
-      transmit: (signal?: AbortSignal) => Promise<SimpleVoiceChatResult>) {
+      transmit: (signal?: AbortSignal) => Promise<SimpleVoiceChatResult>, monitor = true) {
+    if (this.options.viewerAudio) {
+      signal?.throwIfAborted();
+      check();
+      const finish = monitor ? this.options.viewerAudio.beginNativeSend(requestId, signal) : undefined;
+      try {
+        const result = await transmit(signal);
+        try { this.options.nativeSendReceipt?.(result); } catch { /* Native delivery already settled. */ }
+        finish?.(result);
+        return result;
+      } finally {
+        finish?.();
+      }
+    }
     const config = this.options.config().speechFloor;
     if (!config) {
       signal?.throwIfAborted();
@@ -113,6 +129,7 @@ export class SimpleVoiceChatLane {
     });
   }
   private floorStatus() {
+    if (this.options.viewerAudio) return this.options.viewerAudio.floorStatus();
     return { configured: !!this.options.config().speechFloor, recent: [...this.recentFloor.values()].map(row => ({ ...row })) };
   }
   speechUpload() {
@@ -175,6 +192,8 @@ export class SimpleVoiceChatLane {
     performanceReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     publicSpeechReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     speechFloorReceipt?:(receipt:Readonly<SvcSpeechFloorEvent>)=>void;
+    connectionDiagnostic?:(event:Readonly<Record<string,unknown>> & { phase: string })=>void;
+    nativeSendReceipt?(receipt: Readonly<SimpleVoiceChatResult>): void;
     /** Optional playback acknowledgement for hosts mirroring a microphone stream.
      * The returned function drains this send attempt even after its cancellation.
      */
@@ -184,6 +203,7 @@ export class SimpleVoiceChatLane {
     blob: (handle: string) => VoiceBlob | null | Promise<VoiceBlob | null>;
     /** Optional host-provided Opus codec; otherwise the official SVC jar's Concentus is used. */
     opus?: () => SimpleVoiceChatOpus & { close?(): void };
+    viewerAudio?: SvcViewerAudio;
     /** Optional resolver override (tests / hosts); defaults to public-DNS fallback. */
     resolveUdpHost?: (host: string) => Promise<string>;
   }) {
@@ -204,6 +224,7 @@ export class SimpleVoiceChatLane {
       const decoder=()=>this.options.opus ? this.options.opus() : createOfficialOpusCodec({jar:cfg.officialJar,javaPath:cfg.javaPath||undefined});
       this.codec ??= decoder();
       const live=this.context;
+      const viewerAudio = cfg.viewerAudio ? this.options.viewerAudio : undefined;
       const asrPlan=resolveSvcAsrPlan(cfg);
       if(asrPlan.hearingEnabled && asrPlan.endpoint && live.speaker && live.deliver){
         const endpoint=asrPlan.endpoint;
@@ -229,12 +250,35 @@ export class SimpleVoiceChatLane {
         compatibilityVersion: cfg.compatibilityVersion || 20, bindHost: cfg.bindHost || '0.0.0.0',
         serverHost:this.options.serverHost?.(), udpPort:cfg.udpPort === 0 ? undefined : cfg.udpPort,
         onAudio: this.hearing ? row=>this.hearing?.receive(row) : undefined,
+        onState: row => {
+          const phase = String(row.state);
+          if (phase === 'secret-received' || phase === 'closed') viewerAudio?.reset();
+          this.options.connectionDiagnostic?.({
+            phase,
+            ...(typeof row.reason === 'string' && /^[A-Z0-9_]{1,60}$/.test(row.reason) ? { reason: row.reason } : {}),
+            ...(typeof row.udpTargetSource === 'string' ? { udpTargetSource: row.udpTargetSource } : {}),
+            ...(Number.isInteger(row.udpPort) ? { udpPort: row.udpPort } : {}),
+            ...(Number.isInteger(row.tries) ? { tries: row.tries } : {}),
+            ...(typeof row.udpAuthenticated === 'boolean' ? { udpAuthenticated: row.udpAuthenticated } : {}),
+            ...(typeof row.udpValidated === 'boolean' ? { udpValidated: row.udpValidated } : {}),
+          });
+        },
+        ...(viewerAudio ? {
+          publicAudioActive: () => viewerAudio.active,
+          onPublicAudio: (row: SimpleVoiceChatPublicAudio) => {
+            if (!live.stillCurrent()) return;
+            if (row.kind === 'incoming' && (!live.speaker?.(row.speakerUuid) || !Number.isFinite(row.distance) || row.distance <= 0
+                || !live.nearbySpeaker?.(row.speakerUuid, row.distance))) return;
+            viewerAudio.publish(row);
+          },
+        } : {}),
         resolveUdpHost: this.options.resolveUdpHost ?? resolveSvcUdpHost,
       });
     } catch (error) {
       this.client = null;
       this.hearing?.close();this.hearing=null;
       this.lastError = error instanceof Error ? error.message : 'SVC_ATTACH_FAILED';
+      this.options.connectionDiagnostic?.({ phase: 'attach-failed', reason: 'SVC_ATTACH_FAILED' });
     }
   }
   private lastError: string | null = null;
@@ -248,7 +292,7 @@ export class SimpleVoiceChatLane {
       voiceChatDistance:state?.voiceChatDistance ?? null,recipientHeard:'unknown'};
   }
   status() {
-    return {...(this.client?.state() ?? {connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status(),speechFloor:this.floorStatus()};
+    return {...(this.client?.state() ?? {handshakePhase:this.lastError?'attach-failed':'unattached',connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status(),speechFloor:this.floorStatus()};
   }
   disconnect(_reason?: string) {
     this.floorLifetime.abort();
@@ -261,7 +305,8 @@ export class SimpleVoiceChatLane {
   }
   async stop() {
     this.disconnect('stop');
-    if (this.options.config().speechFloor) await this.uploadTail;
+    if (this.options.config().speechFloor || this.options.viewerAudio) await this.uploadTail;
+    await this.options.viewerAudio?.settled();
     await this.asr.stop();
     try { this.codec?.close?.(); } catch {}
     this.codec = null;

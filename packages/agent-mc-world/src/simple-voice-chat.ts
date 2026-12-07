@@ -24,7 +24,7 @@ export interface SimpleVoiceChatResult {
   state: 'sent' | 'cancelled' | 'failed' | 'unknown';
   frames?: number;
   /** Local successful UDP writes of media frames. The ending empty packet is excluded. */
-  timing?: { firstFrameAt:string; frameSpanMs:number; maxFrameGapMs:number };
+  timing?: { firstFrameAt:string; frameSpanMs:number; maxFrameGapMs:number; underrunCount?:number; maxBufferWaitMs?:number };
   reason?: string;
   recipientHeard: 'unknown';
 }
@@ -37,6 +37,10 @@ export interface SimpleVoiceChatState {
   connected: boolean;
   udpPort: number | null;
   voiceHost: string;
+  /** Last observed native handshake stage, independent of speech synthesis. */
+  handshakePhase?: string;
+  /** Where the UDP target came from. Does not expose the resolved address. */
+  udpTargetSource?: 'advertised' | 'configured-server' | 'socket-peer' | 'bind-host' | null;
   codec: number | null;
   keepAlive: number | null;
   receivedAudioFrames: number;
@@ -61,6 +65,10 @@ export interface SimpleVoiceChatClient {
   uploadFrames(source:ReadableStream<Int16Array>, options?:{requestId?:string; signal?:AbortSignal; whisper?:boolean; program?:boolean}):Promise<SimpleVoiceChatResult>;
   close(unregister?: boolean): void;
 }
+export type SimpleVoiceChatPublicAudio = { sequence: string; opus: Buffer; ended: boolean } & (
+  { kind: 'incoming'; speakerUuid: string; channelUuid: string; distance: number }
+  | { kind: 'outgoing'; requestId: string }
+);
 export interface SimpleVoiceChatOptions {
   opus: SimpleVoiceChatOpus;
   isAuthenticated?: () => boolean;
@@ -72,6 +80,9 @@ export interface SimpleVoiceChatOptions {
   compatibilityVersion?: number;
   timeoutMs?: number;
   onAudio?: (row: { kind: string; bytes: number; heard: 'unknown'; opus: Buffer; speakerUuid: string; channelUuid: string; sequence: string; ended: boolean }) => void;
+  /** Optional in-process monitor of validated proximity packets and successful local writes. */
+  publicAudioActive?: () => boolean;
+  onPublicAudio?: (row: SimpleVoiceChatPublicAudio) => void;
   onState?: (row: Record<string, unknown>) => void;
 }
 export const attachSimpleVoiceChat: (bot: SimpleVoiceChatBot, options: SimpleVoiceChatOptions) => SimpleVoiceChatClient = attach;
