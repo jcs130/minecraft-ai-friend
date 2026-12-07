@@ -125,6 +125,11 @@ bounded retry window. Execution resumes when the server reports an allowed
 world, with fresh body readiness required for actions. A profile can omit
 `returnFrom` and `returnCommand` to require manual recovery.
 
+A deployment with a local playback coordinator can explicitly set
+`simpleVoiceChat.speechFloor` on the selected server profile. Supply both
+the loopback HTTP `url` and the coordinator's `agent` identifier. Leave
+the object absent for deployments without a coordinator.
+
 ## Server pack boundary
 
 Bind the selected profile before exposing tools or creating the client. An operator can provide a data-only guide in `servers.<id>.guide`. It has `profile` (equal to the profile ID), `title`, `revision` and an array of `{id,title,summary,text,reference}` entries. Use `mc_knowledge({source:"server",query:"travel"})` and then `mc_knowledge({source:"server",id:"travel"})`. Each result identifies the reference and whether the current world verified it. A profile without a guide returns `unavailable`. Shared vanilla and MineDojo sources are independent.
