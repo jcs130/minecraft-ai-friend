@@ -14,7 +14,8 @@ import { withToolHelp } from './tool-help.ts';
 import { applyServerProfile } from '../../core/server-profiles.ts';
 
 type EnginePort = World & { requestFacts?(): WorldRequestFacts | null; publishAgentActivity?(value: unknown): void;
-  sendHandoffWitness?(playerUuid:string,channel:string,nonce:string):Promise<void> };
+  sendHandoffWitness?(playerUuid:string,channel:string,nonce:string):Promise<void>;
+  disclosureSceneHint?(): 'mc-building' | null | undefined };
 /** Generic game facade. No Qiandengji command rewriting, catalog, identity or progress policy. */
 export class MinecraftClientWorld implements World {
   readonly id: string = 'minecraft';
@@ -37,6 +38,7 @@ export class MinecraftClientWorld implements World {
     }), options.dataDir);
   }
   envPromptVars() { return this.engine.envPromptVars(); }
+  disclosureSceneHint() { return this.engine.disclosureSceneHint?.() ?? null; }
   publishAgentActivity(value: unknown): void { this.engine.publishAgentActivity?.(value); }
   async sendHandoffWitness(playerUuid:string,channel:string,nonce:string) {
     if (!this.engine.sendHandoffWitness) throw Error('This Minecraft engine does not support a connection witness');

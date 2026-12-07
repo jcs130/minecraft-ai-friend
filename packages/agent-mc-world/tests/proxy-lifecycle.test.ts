@@ -79,6 +79,50 @@ it('forwards fresh server readiness through the child proxy and expires missing 
   status();expect(proxy.connectionReadiness()).toBeNull();
   await proxy.stop();expect(proxy.connectionReadiness()).toBeNull();
 });
+it('uses only a fresh scene hint from the currently connected engine', async () => {
+  vi.useFakeTimers();
+  const cfg = structuredClone(MINECRAFT_CLIENT_DEFAULTS);
+  const proxy = new MinecraftWorldProxy({ cfg });
+  const host = new FakeHost();
+  async function startChild() {
+    const starting = proxy.start(host);
+    const child = state.children.at(-1);
+    const init = child.sent.find((m: any) => m.req?.kind === 'init');
+    child.emit('message', { t: 'rep', id: init.id, ok: true, value: null });
+    await starting;
+    return child;
+  }
+  const facade = new MinecraftClientWorld({ cfg }, proxy);
+  const first = await startChild();
+  function status(child: any, ready: boolean, sceneHint?: string): void {
+    child.emit('message', { t: 'note', note: {
+      kind: 'status', decl: {}, storage: [], promptVars: {}, requestFacts: null, sceneHint,
+      connection: { ready, phase: ready ? 'online' : 'retrying', observedAt: Date.now() },
+    } });
+  }
+  try {
+    const sent = first.sent.length;
+    status(first, true, 'mc-building');
+    expect(facade.disclosureSceneHint()).toBe('mc-building');
+    expect(first.sent).toHaveLength(sent);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(facade.disclosureSceneHint()).toBeNull();
+    status(first, false, 'mc-building');
+    expect(facade.disclosureSceneHint()).toBeNull();
+    status(first, true, 'mc-building');
+    expect(facade.disclosureSceneHint()).toBe('mc-building');
+    status(first, true);
+    expect(facade.disclosureSceneHint()).toBeNull();
+    status(first, true, 'mc-building');
+    await proxy.stop();
+    expect(facade.disclosureSceneHint()).toBeNull();
+    const second = await startChild();
+    status(second, true);
+    status(first, true, 'mc-building');
+    expect(facade.disclosureSceneHint()).toBeNull();
+  } finally { await proxy.stop(); }
+});
+
 it.each(['SIGINT','SIGTERM'])('does not auto-restart an interrupted child (%s)',async signal=>{
   vi.useFakeTimers();
   const proxy=new MinecraftWorldProxy({cfg:structuredClone(MINECRAFT_CLIENT_DEFAULTS)}),host=new FakeHost();

@@ -100,6 +100,7 @@ export type ClientEnvironment = World & {
   sendHandoffWitness?(playerUuid:string,channel:string,nonce:string):Promise<void>;
   publishAgentActivity?(value: unknown): void;
   requestFacts?(): unknown;
+  disclosureSceneHint?(): 'mc-building' | null | undefined;
   refreshFacts?(signal: AbortSignal): Promise<void>;
   connectionReadiness?(): { ready: boolean; phase: string; disconnectStopsBody?: boolean } | null;
 };
@@ -108,6 +109,12 @@ export type ClientEnvironment = World & {
 export class MinecraftAgentClient {
   /** Read-only activity projection for spectators. Never submits game actions. */
   publishAgentActivity(value: unknown): void { this.world.publishAgentActivity?.(value); }
+  /** Read the current game toolset hint without calling tools or rendering facts. */
+  disclosureSceneHint(): 'mc-building' | null {
+    if (this.phase !== 'started' || this.world.connectionReadiness?.()?.ready === false) return null;
+    return this.world.disclosureSceneHint?.() ?? null;
+  }
+
   /** Inspect a durable original request, including across reconnects; never resubmit it. */
   request(requestId: string) { return this.requests.inspect(requestId); }
   /** Publish hosted-task lifecycle events on the same cursor as native game events. */

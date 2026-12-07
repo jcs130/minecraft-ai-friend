@@ -186,6 +186,7 @@ function pushStatus(): void {
   if (!mod) return;
   const decl = mod.console();
   const connection = typeof mod.connectionReadiness === 'function' ? mod.connectionReadiness() : null;
+  const sceneHint = typeof mod.disclosureSceneHint === 'function' ? mod.disclosureSceneHint() : null;
   const note = {
     kind: 'status' as const,
     decl: { lamps: decl.lamps, badges: decl.badges, links: decl.links },
@@ -193,6 +194,7 @@ function pushStatus(): void {
     promptVars: mod.envPromptRuntimeVars(),
     requestFacts: sampleRequestFacts(),
     ...(connection ? { connection: { ...connection, observedAt: Date.now() } } : {}),
+    sceneHint,
   };
   const key = JSON.stringify(note);
   if (key === lastStatus) return;

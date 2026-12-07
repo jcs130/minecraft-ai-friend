@@ -57,12 +57,25 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     expect(reused.data.summary).toBeDefined();
     expect(reused.data.readout.revision).toMatch(/^[a-f0-9]{64}$/);
 
-    // 3) Explicit detail:"full" AND dense requests after visible-only scans ALWAYS bypass reuse
+    // 3) Explicit detail:"full" AND explicit format:"dense" bypass reuse,
+    // while consecutive default mode:"voxels" scans (no explicit format) reuse nearby overlapping scans!
     const denseAfterVisible = await observe.handler({ mode: 'voxels', bounds: [-4, -1, -4, 4, 2, 4], format: 'dense' }, ctx) as any;
     expect(denseAfterVisible.data.status).not.toBe('reused');
+    r.bot.entity.position = new Vec3(5.5, 64, 1.5);
+    const defaultVoxels1 = await observe.handler({ mode: 'voxels', bounds: [-4, -1, -4, 4, 2, 4] }, ctx) as any;
+    expect(defaultVoxels1.data.status).not.toBe('reused');
+    r.bot.entity.position = new Vec3(6.5, 64, 1.5);
+    const denseReused = await observe.handler({ mode: 'voxels', bounds: [-4, -1, -4, 4, 2, 4] }, ctx) as any;
+    expect(denseReused.data).toMatchObject({ status: 'reused', reused: true, changed: false });
+    r.bot.entity.position = new Vec3(2.5, 64, 1.5);
     const full = await observe.handler({ mode: 'voxels', bounds: [-4, -1, -4, 4, 2, 4], detail: 'full' }, ctx) as any;
     expect(full.data.status).not.toBe('reused');
     expect(Array.isArray(full.data.cells)).toBe(true);
+    const fullTextObj = JSON.parse(full.text);
+    expect(fullTextObj.readout.selection).toBeUndefined();
+    expect(fullTextObj.geometry).toBe(full.data.geometry);
+    expect(fullTextObj.coverage).not.toHaveProperty('coordinateFrame');
+    expect(full.data.readout.selection).toMatch(/^[a-f0-9]{64}$/);
 
     // 4) New non-ambient structural block (oak_planks) breaks reuse immediately!
     r.set(4, 64, 2, 'oak_planks');
@@ -182,5 +195,66 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     expect((await writeNote(10)).failed).not.toBe(true);
     expect((await writeNote(11)).failed).not.toBe(true);
     expect((await writeNote(12)).failed).toBe(true);
+  });
+
+  it('returns mode-matched minimal_legal_example on invalid spatial args, compresses 2nd+ unchanged detail:full burst within 15s, and bounds mc_do build actionContract', async () => {
+    const { r, world } = fixture();
+    const observe = world.tools().find(t => t.name === 'mc_observe')!;
+    const mcDo = world.tools().find(t => t.name === 'mc_do')!;
+    const ctx = { role: 'test', log: r.host.log, turnId: 't-build-err' };
+
+    // 1) Mode-aware diagnostic examples (unit-vector mistake on rays, missing/oversized sites, invalid summary)
+    const badRays = await observe.handler({ mode: 'rays', rays: [[0, 1, 0], [-1, 0, 0]] }, ctx) as any;
+    expect(badRays.failed).toBe(true);
+    expect(badRays.data.minimal_legal_example).toEqual({ mode: 'rays', rays: [[0, 0, 16]] });
+
+    const badSites = await observe.handler({ mode: 'sites' }, ctx) as any;
+    expect(badSites.failed).toBe(true);
+    expect(badSites.data.minimal_legal_example).toEqual({ mode: 'sites', sites: [[0, 64, 0]] });
+
+    const badSummary = await observe.handler({ mode: 'summary', bounds: [-1, 0, -1, 1, 1, 1] }, ctx) as any;
+    expect(badSummary.failed).toBe(true);
+    expect(badSummary.data.minimal_legal_example).toEqual({ mode: 'summary' });
+
+    const badVoxels = await observe.handler({ mode: 'voxels', bounds: [0, 0] }, ctx) as any;
+    expect(badVoxels.failed).toBe(true);
+    expect(badVoxels.data.minimal_legal_example).toEqual({ mode: 'voxels', bounds: [0, 0, 0, 0, 0, 0] });
+
+    // 2) Rapid identical detail:"full" sites burst at unchanged position:
+    // call 1 preserves compact full readout text; call 2+ within 15s returns compact reused text while keeping full structured data
+    const query = { mode: 'sites', sites: [[1, 64, 0]], detail: 'full' };
+    const full1 = await observe.handler(query, ctx) as any;
+    expect(full1.failed).not.toBe(true);
+    expect(JSON.parse(full1.text).readout).toBeDefined();
+
+    const full2 = await observe.handler(query, ctx) as any;
+    expect(full2.failed).not.toBe(true);
+    const full2Text = JSON.parse(full2.text);
+    expect(full2Text.status).toBe('reused');
+    expect(full2Text.reused).toBe(true);
+    expect(full2Text.repeat_count).toBe(2);
+    expect(full2.text.length).toBeLessThan(full1.text.length);
+    // Structured data and observation metadata remain complete (never throttled)
+    expect(full2.data.status).not.toBe('throttled');
+    expect(full2.data.readout.revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(full2.meta?.observation?.revision).toBe(full2.data.readout.revision);
+
+    // 3) Once a target block changes, the next detail:"full" query returns fresh full text immediately
+    r.set(1, 64, 0, 'stone');
+    const afterChange = await observe.handler(query, ctx) as any;
+    expect(afterChange.failed).not.toBe(true);
+    expect(JSON.parse(afterChange.text).status).not.toBe('reused');
+    expect(JSON.parse(afterChange.text).readout).toBeDefined();
+
+    // 4) mc_do build schema rejection bounds inlined actionContract and points to mc_blueprint
+    const buildErr = await mcDo.handler({
+      steps: [{ skill: 'build', at: [1, 64, 0], shape: 'rect', material: 'cobblestone' }],
+    }, ctx) as any;
+    expect(buildErr.failed).toBe(true);
+    expect(buildErr.text).toContain('mc_blueprint');
+    const match = /\{.*\}/.exec(buildErr.text);
+    expect(match).not.toBeNull();
+    const visible = JSON.parse(match![0]);
+    expect(String(visible.actionContract?.text ?? '').length).toBeLessThanOrEqual(1400);
   });
 });
