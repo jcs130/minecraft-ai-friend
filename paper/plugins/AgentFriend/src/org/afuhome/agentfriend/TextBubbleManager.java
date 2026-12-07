@@ -81,7 +81,6 @@ final class TextBubbleManager implements Listener {
     private static final Set<String> DEFAULT_NPCS = Set.of("storyteller", "botanist", "guild-receptionist", "life-mentors");
     private volatile Limits limits = new Limits(true,24,8,32,64,120,36,3,5,650,true,true,DEFAULT_NPCS,DEFAULT_PALETTE);
     private BukkitTask task;
-    private final NpcBubbleBridge npcBridge;
     private long admitted, replaced, expired, errors, frames, peakMicros;
 
     TextBubbleManager(AgentFriendPlugin plugin) {
@@ -112,7 +111,6 @@ final class TextBubbleManager implements Listener {
             }
         };
         ProtocolLibrary.getProtocolManager().addPacketListener(bedrockPalette);
-        npcBridge = new NpcBubbleBridge(plugin, this);
         startTask();
     }
     private void startTask() {
@@ -175,8 +173,6 @@ final class TextBubbleManager implements Listener {
         return Set.copyOf(ids);
     }
     boolean npcEnabled(String id) { return limits.enabled && limits.npcs && limits.speakers.contains(id); }
-    boolean wantsNpcs() { return limits.enabled && limits.npcs && !limits.speakers.isEmpty(); }
-    Set<String> npcSpeakers() { return limits.speakers; }
     private void refresh(Player player) {
         UUID id = player.getUniqueId(), world = player.getWorld().getUID();
         boolean speaker = !plugin.isObserver(player) && !player.isDead() && !player.isInvisible();
@@ -417,7 +413,7 @@ final class TextBubbleManager implements Listener {
         for (Key key : new ArrayList<>(active.keySet())) if (key.speaker.equals(id) || id.equals(key.recipient)) remove(key);
     }
     private void clear() { synchronized (pending) { pending.clear(); } for (Key id : new ArrayList<>(active.keySet())) remove(id); }
-    void stop() { npcBridge.stop(); if (task != null) task.cancel(); clear(); sessions.clear(); bedrockViewers.clear(); bedrockCaptions.clear();
+    void stop() { if (task != null) task.cancel(); clear(); sessions.clear(); bedrockViewers.clear(); bedrockCaptions.clear();
         if (bedrockPalette != null) ProtocolLibrary.getProtocolManager().removePacketListener(bedrockPalette); }
     @EventHandler public void join(PlayerJoinEvent e) { refresh(e.getPlayer()); }
     @EventHandler public void quit(PlayerQuitEvent e) { forget(e.getPlayer().getUniqueId()); }
@@ -443,7 +439,6 @@ final class TextBubbleManager implements Listener {
         o.addProperty("playerPublicChatOnly",true); o.addProperty("npcEnabled",limits.npcs);
         o.addProperty("npcAudience","recipient-and-current-attached-eye");
         o.addProperty("npcActive",active.keySet().stream().filter(key -> key.recipient != null).count());
-        o.addProperty("npcSpeakHook",npcBridge.ready());
         o.addProperty("backgroundColor",String.format("#%06x",limits.palette.background));
         o.addProperty("backgroundOpacity",limits.palette.opacity); o.addProperty("textShadow",false);
         o.addProperty("playerTextColor",String.format("#%06x",limits.palette.player));

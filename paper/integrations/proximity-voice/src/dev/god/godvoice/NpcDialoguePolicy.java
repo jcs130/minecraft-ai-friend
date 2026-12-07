@@ -75,12 +75,13 @@ final class NpcDialoguePolicy {
         }
         return new Group(List.copyOf(recipients), message);
     }
-    static Map<UUID,Profile> profiles(JsonObject config) {
+    static Map<UUID,Profile> profiles(JsonObject config) { return profiles(config,32); }
+    static Map<UUID,Profile> profiles(JsonObject config,int limit) {
         if(!config.has("schema")||config.get("schema").getAsInt()!=1||!config.has("roles"))throw new IllegalArgumentException("NPC_VOICE_CONFIG_INVALID");
         var result=new LinkedHashMap<UUID,Profile>();
         var names=new HashMap<String,UUID>();
         var residents=new HashSet<String>();
-        var roles=config.getAsJsonArray("roles");if(roles.size()>32)throw new IllegalArgumentException("NPC_VOICE_LIMIT");
+        var roles=config.getAsJsonArray("roles");if(roles.size()>limit)throw new IllegalArgumentException("NPC_VOICE_LIMIT");
         for(var value:roles){
             var row=value.getAsJsonObject();UUID id=UUID.fromString(row.get("id").getAsString());
             String kind=row.get("kind").getAsString(),name=row.get("name").getAsString(),voice=row.get("voice").getAsString();

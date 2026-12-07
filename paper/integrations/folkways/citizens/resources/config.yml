@@ -1,6 +1,2 @@
-# Enable only the residents listed here.
-world: qiandengji:folkways_settlement
+# Appearance choices come from QiandengVoice/resident-roster.json.
 hide-native: true
-skins:
-  farmer-01: afu_flower_girl
-  smith-01: afu_anime_boy

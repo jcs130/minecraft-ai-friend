@@ -27,7 +27,7 @@ final class GameplayGuide {
         add(out,"rank","冒险者公会与晋级","/mycli guild status",enabled.contains("AgentFriend"),"交付委托积累声望和本阶晋级分；公会晋级页可确认小段、报名大段实操，或用 guild exam promotion 查看下一步");
         add(out,"trade","金币、交易与回收","/mycli trade --help",enabled.contains("Vault"),"RPG商店/委托/回收/玩家交易行共用金币；村民仍用实物；交易行 /mycli trade auction，商品送个人箱");
         add(out,"storage","远程个人箱与补给","/mycli arena stash inventory",enabled.contains("AgentFriend"),"按真实槽位putslot；公共补给guild shared，箱子与随身背包分开");
-        add(out,"npc","NPC与剧情","/mycli world npcs",enabled.contains("NPCSpeak"),"先读人物ID与实际位置，再靠近world talk；剧情不由客户端编造");
+        add(out,"npc","居民与剧情","/mycli world npcs",enabled.contains("QiandengVoice"),"先读居民ID与实际位置，再走近点名或使用 world talk；剧情可查旅途手记");
         add(out,"explore","洞穴、天然遗迹与地标","/mycli tasks list exploration",enabled.contains("AgentFriend"),"从矿坑灯阶到自然洞穴、废弃矿井与地表遗迹；传送地点用 waypoint list，核对世界");
         add(out,"photos","女神相机与旅行纪念册","/mycli photo status",cameraReady,"在安全处拍照，可用 --story 记见闻；成片入个人箱，默认私有");
         add(out,"archive","日记、公告与档案","/mycli archive status",enabled.contains("AgentFriend"),"写书、署名、持久归档与恢复；作者内容不等于任务证明");

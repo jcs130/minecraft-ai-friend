@@ -1,12 +1,12 @@
-# 青穗里居民外观
+# 居民外观
 
 Folkways 居民的名字、原 UUID、作息、作业、背包、身份和对话沿用原生记录。安装协调版本后，Citizens 为有访客的已加载居民显示玩家外形。视线、语音和气泡能对应同一人物。外观在旁人离开后销毁，现有 Citizens NPC 保持原名册。
 
 ## 配置与换肤
 
-- `config.yml` 默认只启用禾铃和塔洛。完整配置 `all-residents.yml` 为 12 位居民指定了不同的现有皮肤。
+- `plugins/QiandengVoice/resident-roster.json` 的 `appearance.skin` 为指定原 UUID 启用已安装的签名皮肤预设。`FolkwaysCitizens/config.yml` 配置是否隐藏原外形。
 - `/qdresidentappearance status` 查询角色 ID、原生 UUID、当前外观 UUID 与皮肤。
-- 管理员可用 `/qdresidentappearance skin <角色ID> <皮肤预设ID>`。皮肤取自 SkinsRestorer 已安装的签名预设，例如 `/qdresidentappearance skin farmer-01 afu_flower_girl`。保存成功后，下次附近有玩家时更新外观。
+- 换肤随统一名册正常发布。没有皮肤配置、原体未加载、签名皮肤不可用或对话桥未就绪时，相应居民继续由原实体显示。
 - 外观适配针对正式 Citizens `2.0.35-b3592`。默认隐藏原生外观时，需同时启用具备居民对话就绪接口的 QiandengVoice 和支持向外观投递气泡的 AgentFriend。状态里的 `bridgesReady` 显示两个接口是否已连接；单个居民的对话未就绪时继续显示原生外观。
 
 正式服务器请使用正常维护切换配套制品。停用外观插件后，玩家重新看到原生外观。只保留现有领地和访客权限，玩家们可以照常在附近与居民交谈。

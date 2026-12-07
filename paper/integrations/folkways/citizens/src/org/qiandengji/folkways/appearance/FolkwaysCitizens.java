@@ -2,14 +2,13 @@ package org.qiandengji.folkways.appearance;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.event.NPCRightClickEvent;
 import net.citizensnpcs.api.npc.NPC;
@@ -51,13 +50,11 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
 
     private record Appearance(String role, LivingEntity body, NPC npc, Set<UUID> hiddenFrom) {}
 
-    private final Map<String, SkinPresets.Skin> skins = new HashMap<>();
-    private final Map<String, UUID> campBodies = new HashMap<>();
+    private final Map<UUID, SkinPresets.Skin> skins = new HashMap<>();
+    private Map<UUID, ResidentAppearances.Binding> bindings = Map.of();
     private final Map<UUID, Appearance> active = new HashMap<>();
     private final Map<String, Long> nextSpawn = new HashMap<>();
     private NPCRegistry registry;
-    private SkinPresets presets;
-    private NamespacedKey worldKey;
     private boolean hideNative;
     private Plugin voice;
     private Plugin friend;
@@ -67,39 +64,27 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        worldKey = NamespacedKey.fromString(getConfig().getString("world", ""));
-        if (worldKey == null || !worldKey.toString().equals("qiandengji:folkways_settlement")) {
-            getLogger().severe("The appearance pilot requires the dedicated Folkways settlement.");
-            getServer().getPluginManager().disablePlugin(this);
-            return;
-        }
+        skins.clear();
         hideNative = getConfig().getBoolean("hide-native", true);
         voice = getServer().getPluginManager().getPlugin("QiandengVoice");
         friend = getServer().getPluginManager().getPlugin("AgentFriend");
         dialogueReady = findDialogueBridge();
-        presets = new SkinPresets(getDataFolder().toPath().getParent().resolve("SkinsRestorer/skins"));
-        var configured = getConfig().getConfigurationSection("skins");
-        if (configured != null) {
-            for (String role : configured.getKeys(false)) {
-                if (!role.matches("[a-z0-9][a-z0-9-]{0,31}")) continue;
-                try {
-                    skins.put(role, presets.load(configured.getString(role, "")));
-                } catch (IllegalArgumentException missing) {
-                    getLogger().warning("Skin preset unavailable for " + role + ": " + missing.getMessage());
-                }
-            }
+        if (voice == null) {
+            getLogger().warning("Canonical resident roster is unavailable. Native bodies stay visible.");
+            return;
         }
-        var camp = getConfig().getConfigurationSection("camp-bodies");
-        if (camp != null) {
-            for (String role : camp.getKeys(false)) {
-                if (!CAMP_ROLES.contains(role) || !skins.containsKey(role)) continue;
-                try {
-                    UUID body = UUID.fromString(camp.getString(role, ""));
-                    if (campBodies.containsValue(body)) throw new IllegalArgumentException("duplicate UUID");
-                    campBodies.put(role, body);
-                } catch (IllegalArgumentException invalid) {
-                    getLogger().warning("Invalid camp body for " + role);
-                }
+        try {
+            bindings = ResidentAppearances.read(voice.getDataFolder().toPath().resolve("resident-roster.json"));
+        } catch (IOException | RuntimeException invalid) {
+            getLogger().warning("Canonical resident roster could not be read. Native bodies stay visible.");
+            return;
+        }
+        var presets = new SkinPresets(getDataFolder().toPath().getParent().resolve("SkinsRestorer/skins"));
+        for (var binding : bindings.values()) {
+            try {
+                skins.put(binding.body(), presets.load(binding.skin()));
+            } catch (IllegalArgumentException missing) {
+                getLogger().warning("Skin preset unavailable for " + binding.residentId() + "; native body stays visible.");
             }
         }
         if (hideNative && !bridgesReady()) {
@@ -144,28 +129,19 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
             closeAll();
             return;
         }
-        World settlement = Bukkit.getWorld(worldKey);
-        World camp = campBodies.isEmpty() ? null : Bukkit.getWorld(CAMP_WORLD);
-        Map<World, List<Player>> viewersByWorld = new HashMap<>();
-        addViewers(viewersByWorld, settlement);
-        addViewers(viewersByWorld, camp);
+        var viewersByWorld = Bukkit.getOnlinePlayers().stream().filter(p -> p.isOnline() && !p.hasMetadata("NPC"))
+                .map(Player.class::cast).collect(Collectors.groupingBy(Player::getWorld));
         if (viewersByWorld.isEmpty()) {
             closeAll();
             return;
         }
         if (update++ % 10 == 0) {
-            List<Player> settlementViewers = viewersByWorld.get(settlement);
-            if (settlementViewers != null) {
-                for (LivingEntity body : settlement.getLivingEntities()) {
-                    if (body.getType().getKey().toString().equals(BODY_TYPE)) spawnVisible(role(body), body, settlementViewers);
-                }
-            }
-            List<Player> campViewers = viewersByWorld.get(camp);
-            if (campViewers != null) {
-                for (var entry : campBodies.entrySet()) {
-                    if (Bukkit.getEntity(entry.getValue()) instanceof Villager guide && campBody(entry.getKey(), guide)) {
-                        spawnVisible(entry.getKey(), guide, campViewers);
-                    }
+            // Inspect only configured original UUIDs. Looking up an unloaded entity does not load chunks.
+            for (UUID id : skins.keySet()) {
+                var binding = bindings.get(id);
+                if (Bukkit.getEntity(id) instanceof LivingEntity body && matches(binding, body)) {
+                    var viewers = viewersByWorld.get(body.getWorld());
+                    if (viewers != null) spawnVisible(binding.residentId(), body, viewers);
                 }
             }
         }
@@ -174,31 +150,33 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
             Appearance appearance = iter.next();
             World world = appearance.body().getWorld();
             var viewers = viewersByWorld.get(world);
-            boolean inRoleWorld = campBodies.containsKey(appearance.role())
-                    ? campBody(appearance.role(), appearance.body())
-                    : world.equals(settlement);
-            if (viewers == null || !inRoleWorld || !update(appearance, viewers, world)) {
+            if (viewers == null || !matches(bindings.get(appearance.body().getUniqueId()), appearance.body())
+                    || !update(appearance, viewers, world)) {
                 hide(appearance);
                 iter.remove();
             }
         }
     }
 
-    private static void addViewers(Map<World, List<Player>> viewers, World world) {
-        if (world == null) return;
-        var players = world.getPlayers().stream().filter(p -> p.isOnline() && !p.hasMetadata("NPC")).toList();
-        if (!players.isEmpty()) viewers.put(world, players);
-    }
-
-    private static boolean campBody(String role, LivingEntity body) {
-        if (!(body instanceof Villager) || !body.getWorld().getKey().equals(CAMP_WORLD)
-                || !role.equals(body.getPersistentDataContainer().get(RESIDENT_ID, PersistentDataType.STRING))) return false;
+    private static boolean matches(ResidentAppearances.Binding binding, LivingEntity body) {
+        if (binding == null || !binding.body().equals(body.getUniqueId()) || !body.isValid() || body.isDead()
+                || binding.world() != null && !binding.world().equals(body.getWorld().getKey())) return false;
+        if (binding.driver().equals("folkways_native")) {
+            return body.getType().getKey().toString().equals(BODY_TYPE) && role(body) != null;
+        }
+        if (!(body instanceof Villager)) return false;
+        if (binding.driver().equals("service_villager")) {
+            return body.getLocation().toVector().distanceSquared(binding.anchor()) <= 4;
+        }
+        String role = binding.residentId();
+        if (!role.equals(body.getPersistentDataContainer().get(RESIDENT_ID, PersistentDataType.STRING))) return false;
+        if (!CAMP_ROLES.contains(role)) return true;
         Location at = body.getLocation();
-        return Math.abs(at.getX() + 1112) <= 42 && Math.abs(at.getZ() + 600) <= 42;
+        return body.getWorld().getKey().equals(CAMP_WORLD) && Math.abs(at.getX() + 1112) <= 42 && Math.abs(at.getZ() + 600) <= 42;
     }
 
     private void spawnVisible(String role, LivingEntity body, List<Player> viewers) {
-        if (role == null || !skins.containsKey(role) || active.containsKey(body.getUniqueId())
+        if (active.containsKey(body.getUniqueId())
                 || viewers.stream().noneMatch(viewer -> nearby(viewer, body))
                 || nextSpawn.getOrDefault(role, 0L) > System.nanoTime() || !canReplace(body)) return;
         try {
@@ -233,7 +211,7 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
             npc.data().set(NPC.Metadata.REMOVE_FROM_TABLIST, true);
             npc.data().set(NPC.Metadata.KEEP_CHUNK_LOADED, false);
             npc.data().set(NPC.Metadata.PICKUP_ITEMS, false);
-            apply(npc, skins.get(role));
+            apply(npc, skins.get(body.getUniqueId()));
             if (!npc.spawn(body.getLocation()) || !(npc.getEntity() instanceof Player player) || !player.isValid()) {
                 throw new IllegalStateException("Citizens appearance did not spawn");
             }
@@ -293,14 +271,14 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void clickCampGuide(NPCRightClickEvent event) {
+    public void clickOriginalResident(NPCRightClickEvent event) {
         var viewer = event.getClicker();
         for (Appearance appearance : active.values()) {
-            if (appearance.npc() != event.getNPC() || !campBodies.containsKey(appearance.role())) continue;
+            if (appearance.npc() != event.getNPC()) continue;
             var body = appearance.body();
             var avatar = appearance.npc().getEntity();
             if (avatar == null || !appearance.hiddenFrom().contains(viewer.getUniqueId())
-                    || !body.isValid() || body.isDead() || !campBody(appearance.role(), body)
+                    || !matches(bindings.get(body.getUniqueId()), body) || !canReplace(body)
                     || !viewer.getWorld().equals(body.getWorld()) || !viewer.canSee(avatar)
                     || viewer.getLocation().distanceSquared(body.getLocation()) > 25
                     || !viewer.hasLineOfSight(avatar)) return;
@@ -354,23 +332,6 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
     }
 
 
-    private void saveChoice(String role, String name) throws IOException {
-        var config = getConfig();
-        var key = "skins." + role;
-        String previous = config.getString(key);
-        var target = getDataFolder().toPath().resolve("config.yml");
-        var pending = Files.createTempFile(target.getParent(), "resident-skin-", ".yml");
-        try {
-            config.set(key, name);
-            config.save(pending.toFile());
-            Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException failure) {
-            config.set(key, previous);
-            throw failure;
-        } finally {
-            Files.deleteIfExists(pending);
-        }
-    }
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 1 && args[0].equalsIgnoreCase("status")) {
@@ -380,31 +341,12 @@ public final class FolkwaysCitizens extends JavaPlugin implements Listener {
                 Entity avatar = appearance.npc().getEntity();
                 sender.sendMessage(appearance.role() + " body=" + appearance.body().getUniqueId()
                         + " avatar=" + (avatar == null ? "unloaded" : avatar.getUniqueId())
-                        + " skin=" + skins.get(appearance.role()).name() + " viewers=" + appearance.hiddenFrom().size());
+                        + " skin=" + skins.get(appearance.body().getUniqueId()).name() + " viewers=" + appearance.hiddenFrom().size());
             });
             return true;
         }
-        if (args.length == 3 && args[0].equalsIgnoreCase("skin") && skins.containsKey(args[1])) {
-            try {
-                SkinPresets.Skin skin = presets.load(args[2]);
-                saveChoice(args[1], skin.name());
-                skins.put(args[1], skin);
-                active.values().removeIf(appearance -> {
-                    if (!appearance.role().equals(args[1])) return false;
-                    hide(appearance);
-                    return true;
-                });
-                sender.sendMessage("皮肤已保存，下次有玩家靠近时应用到居民外观。");
-            } catch (IllegalArgumentException invalid) {
-                sender.sendMessage("皮肤预设不可用：" + invalid.getMessage());
-            } catch (IOException error) {
-                getLogger().warning("Could not save the resident skin: " + error.getClass().getSimpleName());
-                sender.sendMessage("皮肤配置写入失败，居民将继续使用当前皮肤。");
-            }
-            return true;
-        }
         sender.sendMessage("/qdresidentappearance status  查看启用的外观");
-        sender.sendMessage("/qdresidentappearance skin <居民角色ID> <已安装的皮肤预设ID>  更换皮肤");
+        sender.sendMessage("居民皮肤由统一名册管理，更新 appearance.skin 后随正常发布加载。");
         return true;
     }
 }

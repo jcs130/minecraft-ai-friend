@@ -35,6 +35,7 @@ from .qwenpaw_association import PawAssociations
 from .qwenpaw_decisions import PawDecisions
 from .resident_numen import admit_numen
 from .resident_protocol import social_receipt
+from .resident_roster import ResidentRoster
 from .resident_slots import BirthRegistry, activate, slot_templates
 from .resident_turns import ResidentTurnsClient
 from .runtime import intent_health
@@ -266,6 +267,14 @@ async def serve(path: Path):
     guide_client = None
     guide_portal = None
     villager_config = settings.get("villagerBodies")
+    registered_villagers = None
+    if roster_file := settings.get("residentRosterFile"):
+        roster_path = Path(roster_file)
+        if not roster_path.is_absolute():
+            raise ValueError("resident_roster_requires_absolute_path")
+        canonical = ResidentRoster.model_validate_json(roster_path.read_bytes())
+        registered_villagers = {row.body.resident_id: row for row in canonical.residents
+                                if row.driver == "hosted_villager"}
     villager_online: dict[str, dict] | None = None
     villager_ids = set()
     villager_client = None
@@ -567,7 +576,9 @@ async def serve(path: Path):
                     response = await villager_client.post(villager_endpoint, json={"operation": "roster"})
                     response.raise_for_status()
                     roster = response.json()
-                    online, controllers = parse_villager_roster(roster, settings["serverId"], villager_config)
+                    online, controllers = parse_villager_roster(
+                        roster, settings["serverId"], villager_config, registered_villagers,
+                    )
                     native_residents = {villager_role_id(row["residentId"]): row["residentId"]
                                         for row in roster["villagers"] if row["managed"] and row["loaded"]}
                     previous = villager_online or {}

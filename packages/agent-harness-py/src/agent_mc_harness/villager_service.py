@@ -122,10 +122,10 @@ class Scene(Strict):
     profession: KEY
     world: KEY
     observed_at: int = Field(alias="observedAt", ge=0, le=9_999_999_999_999)
-    game_time: int = Field(alias="gameTime", ge=0, le=23999)
-    sleeping: bool
-    hostiles_nearby: int = Field(alias="hostilesNearby", ge=0, le=65536)
-    open_commissions: list[CommissionFact] = Field(alias="openCommissions", max_length=3)
+    game_time: int | None = Field(alias="gameTime", ge=0, le=23999)
+    sleeping: bool | None
+    hostiles_nearby: int | None = Field(alias="hostilesNearby", ge=0, le=65536)
+    open_commissions: list[CommissionFact] | None = Field(alias="openCommissions", max_length=3)
     worksites: Worksites | None = None
 
     @model_validator(mode="after")

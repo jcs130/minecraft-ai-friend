@@ -449,6 +449,34 @@ def test_villager_roles_are_stable_managed_only_and_never_player_owned():
     assert empty == {} and empty_controllers == {}
 
 
+def test_canonical_residents_provide_persona_and_fence_the_native_binding():
+    from agent_mc_harness.resident_roster import Resident
+
+    original = row()
+    original_roster = {"protocol": PROTOCOL, "villagers": [original]}
+    settings = {"model": "fixture"}
+    previous = next(iter(parse_villager_roster(original_roster, "server-a", settings)[0].values()))
+    profile = Resident.model_validate({
+        "characterId": str(previous.character_id), "displayName": "河禾", "personality": "住在河边。",
+        "voice": "voice", "body": {"kind": "villager", "residentId": original["residentId"], "uuid": str(BODY)},
+        "driver": "hosted_villager", "capabilities": ["observe", "walk", "stop"],
+    })
+    registered = {original["residentId"]: profile}
+    resulting, controllers = parse_villager_roster(original_roster, "server-a", settings, registered)
+    role = resulting[previous.id]
+    assert (role.character_id, role.body_id, role.owner_id) == (
+        previous.character_id, previous.body_id, previous.owner_id,
+    )
+    assert role.name == "河禾" and "住在河边" in role.persona
+    assert controllers[role.id] == CONTROLLER
+    assert parse_villager_roster(original_roster, "server-a", settings, {}) == ({}, {})
+    with pytest.raises(ValueError, match="villager_roster_identity_conflict"):
+        parse_villager_roster(
+            {"protocol": PROTOCOL, "villagers": [original | {"bodyId": str(uuid4())}]},
+            "server-a", settings, registered,
+        )
+
+
 @pytest.mark.parametrize("rows", [
     [row(), row()],
     [row(), row(bodyId=str(uuid4()))],

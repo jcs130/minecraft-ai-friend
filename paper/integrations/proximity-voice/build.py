@@ -49,7 +49,7 @@ def main():
     test_arguments = output / "test.args"
     test_arguments.write_text("\n".join('"' + value.replace("\\", "/").replace('"', '\\"') + '"' for value in test_values), encoding="utf-8")
     subprocess.run([str(args.jdk / "bin/javac.exe"), "@" + str(test_arguments)], check=True)
-    for name in ("VoiceBoundaryTest", "VoiceLedgerTest", "VoiceDiagnosticsTest", "VoicePresenceTest", "VoiceUploadFailureTest", "VoiceUploadTraceTest", "NpcVoiceApiTest", "NpcDialoguePolicyTest", "NearbySpeechTurnsTest", "FolkwaysDialogueBoundaryTest", "FolkwaysAvatarBoundaryTest", "FolkwaysWorksiteFactsTest"):
+    for name in ("VoiceBoundaryTest", "VoiceLedgerTest", "VoiceDiagnosticsTest", "VoicePresenceTest", "VoiceUploadFailureTest", "VoiceUploadTraceTest", "NpcVoiceApiTest", "NpcDialoguePolicyTest", "NearbySpeechTurnsTest", "FolkwaysDialogueBoundaryTest", "FolkwaysAvatarBoundaryTest", "FolkwaysWorksiteFactsTest", "ResidentConversationTest"):
         if (source / "tests" / (name + ".java")).exists():
             java_arguments = output / "java-test.args"
             java_values = ["-cp", str(test_classes) + ";" + classpath, "dev.god.godvoice." + name]

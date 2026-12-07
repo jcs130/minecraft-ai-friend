@@ -36,6 +36,7 @@ $pendingContentDeploy = Join-Path $opsDir 'content-plugins.pending.json'
 $pendingPaperCoreUpgrade = Join-Path $opsDir 'paper-core-upgrade.pending.json'
 $pendingRuntimeRelocation = Join-Path $opsDir 'runtime-relocation.pending.json'
 . (Join-Path $PSScriptRoot 'independent-process.ps1')
+. (Join-Path $PSScriptRoot 'resident-dialogue-service.ps1')
 . (Join-Path $PSScriptRoot 'content-deploy.ps1')
 . (Join-Path $PSScriptRoot 'paper-core-upgrade.ps1')
 . (Join-Path $PSScriptRoot 'ysm-services.ps1')
@@ -502,6 +503,7 @@ function Apply-AuraSkillsCachePatch {
 }
 
 function Start-Server {
+    try { Ensure-ResidentDialogue -ServerDirectory $serverDir } catch { Log "WARN resident dialogue unavailable: $_" }
     if (Test-Path -LiteralPath (Join-Path $opsDir 'runtime-relocation.recovery.blocked')) {
         throw 'Runtime relocation recovery requires inspection; refusing startup'
     }
@@ -1166,7 +1168,15 @@ try {
             if (Test-Path -LiteralPath $auraCachePatchRequest) { Apply-AuraSkillsCachePatch; break }
             if (Test-Path -LiteralPath $jvmDiagnosticRequest) { Collect-JvmDiagnostics; break }
             if (Test-Path -LiteralPath $gatewayReloadFile) { Reload-Gateway; break }
-            if (Listener) { $null = Probe; $null = Rcon 'minecraft:list'; Start-Gateway; Start-Goddess; EnsureSpectatorBinding; Check-BedrockHealth }
+            if (Listener) {
+                $null = Probe
+                $null = Rcon 'minecraft:list'
+                Start-Gateway
+                Start-Goddess
+                EnsureSpectatorBinding
+                Check-BedrockHealth
+                try { Ensure-ResidentDialogue -ServerDirectory $serverDir } catch { Log "WARN resident dialogue unavailable: $_" }
+            }
             else { Start-Server }
         }
     }

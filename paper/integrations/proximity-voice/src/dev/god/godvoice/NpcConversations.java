@@ -20,6 +20,7 @@ import org.bukkit.plugin.Plugin;
 final class NpcConversations implements Listener {
     private final PaperVoicePlugin plugin;
     private volatile Map<UUID,NpcDialoguePolicy.Profile> profiles;
+    private final Map<UUID,ResidentDialogueRoster.Role> roles;
     // The native speech adapter renews every five game ticks, including during silence.
     static final long BINDING_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     record Binding(Entity entity,Function<String,Boolean> input,long renewedAt,UUID generation){
@@ -35,7 +36,8 @@ final class NpcConversations implements Listener {
         }
     }
     private static final NamespacedKey VILLAGER_ID=Objects.requireNonNull(NamespacedKey.fromString("qiandeng-villager-quests:resident-id"));
-    private final Map<String,VillagerTurn> villagerTurns=new LinkedHashMap<>();
+    private record TurnKey(UUID body,String event) {}
+    private final Map<TurnKey,VillagerTurn> villagerTurns=new LinkedHashMap<>();
     private final Map<UUID,Binding> hosted=new HashMap<>();
     private final Map<UUID,Generation> generations=new HashMap<>();
     private final NpcDialoguePolicy.Seen delivered=new NpcDialoguePolicy.Seen();
@@ -54,14 +56,22 @@ final class NpcConversations implements Listener {
     private boolean essentialsLocalActive;
     NpcConversations(PaperVoicePlugin plugin,Path file)throws Exception {
         this.plugin=plugin;
-        Map<UUID,NpcDialoguePolicy.Profile> configured=Files.exists(file)?NpcDialoguePolicy.profiles(JsonParser.parseString(Files.readString(file)).getAsJsonObject()):Map.of();
+        ResidentDialogueRoster.Loaded identity;
+        try { identity=ResidentDialogueRoster.read(file.getParent(),file); }
+        catch(java.io.IOException | RuntimeException invalid) {
+            plugin.getLogger().warning("Canonical resident roster invalid; resident dialogue unavailable");
+            var prior=Files.isRegularFile(file) ? NpcDialoguePolicy.profiles(ResidentDialogueRoster.json(file)) : Map.<UUID,NpcDialoguePolicy.Profile>of();
+            identity=new ResidentDialogueRoster.Loaded(Map.of(),prior);
+        }
+        roles=identity.roles();
+        Map<UUID,NpcDialoguePolicy.Profile> configured=identity.profiles();
         profiles=configured;
         if(!configured.isEmpty()){
             Path names=file.resolveSibling("resident-names");
             Bukkit.getScheduler().runTaskTimerAsynchronously(plugin,()->profiles=NpcDialoguePolicy.residentNames(configured,names),1,100);
         }
         Bukkit.getPluginManager().registerEvents(this,plugin);
-        if (configured.values().stream().anyMatch(NpcDialoguePolicy.Profile::avatarResident)) registerResidentLocalChat();
+        if (!roles.isEmpty() || configured.values().stream().anyMatch(NpcDialoguePolicy.Profile::avatarResident)) registerResidentLocalChat();
         Bukkit.getScheduler().runTaskTimer(plugin,this::drainInputs,1,5);
     }
     boolean configured(UUID id){return profiles.containsKey(id);}
@@ -69,6 +79,8 @@ final class NpcConversations implements Listener {
     NpcDialoguePolicy.Profile profile(UUID id){return profiles.get(id);}
     Collection<NpcDialoguePolicy.Profile> profiles(){return profiles.values();}
     boolean residentLocalTextReady(){return essentialsLocalActive;}
+    Map<UUID,ResidentDialogueRoster.Role> roles(){return roles;}
+    boolean unified(UUID id){return roles.containsKey(id);}
     NpcDialoguePolicy.Profile find(String key) {
         try { return profiles.get(UUID.fromString(key)); }
         catch (IllegalArgumentException name) {
@@ -98,10 +110,17 @@ final class NpcConversations implements Listener {
     Entity live(UUID id){
         var profile=profiles.get(id);if(profile==null)return null;
         Entity entity=Bukkit.getEntity(id);if(!(entity instanceof LivingEntity living)||living.isDead()||!living.isValid())return null;
-        if(profile.kind().equals("villager"))return entity instanceof Villager villager
-                && !villager.isInvisible()
-                && profile.residentId().equals(villager.getPersistentDataContainer().get(VILLAGER_ID,PersistentDataType.STRING))
-                && liveVillager(profile,villager)?villager:null;
+        var role=roles.get(id);
+        if (role!=null&&!role.inWorld(entity.getWorld().getKey().toString())) return null;
+        if (profile.kind().equals("villager")) {
+            if (!(entity instanceof Villager villager) || villager.isInvisible()) return null;
+            if (role!=null && role.service() && profile.serviceCounter()==null) {
+                var location=villager.getLocation();
+                return role.anchor().at(location.getX(),location.getY(),location.getZ())?villager:null;
+            }
+            return profile.residentId().equals(villager.getPersistentDataContainer().get(VILLAGER_ID,PersistentDataType.STRING))
+                    && liveVillager(profile,villager)?villager:null;
+        }
         if(profile.folkways())return FolkwaysTurns.isFolkwaysBody(entity)?entity:null;
         try{
             Object handle=entity.getClass().getMethod("getHandle").invoke(entity);
@@ -152,6 +171,13 @@ final class NpcConversations implements Listener {
         return binding!=null && binding.current(entity,System.nanoTime()) && entity.isValid() && !entity.isDead();
     }
     boolean bindResident(UUID id,String kind,Function<String,Boolean> input){
+        return unified(id) && hostedReady(live(id));
+    }
+    boolean bindSharedResident(UUID id,Function<String,Boolean> input){
+        var role=roles.get(id);
+        return role!=null && role.dialogue() && bindResidentInput(id,role.kind(),input);
+    }
+    private boolean bindResidentInput(UUID id,String kind,Function<String,Boolean> input){
         var profile=profiles.get(id);
         Entity body=live(id);
         if(profile==null||!profile.residentLane()||!profile.kind().equals(kind)||body==null||input==null)return false;
@@ -163,7 +189,7 @@ final class NpcConversations implements Listener {
     }
     Player villagerListener(UUID id,UUID listener,String event){
         var profile=profiles.get(id);
-        var turn=villagerTurns.get(event);
+        var turn=villagerTurns.get(new TurnKey(id,event));
         var body=live(id);
         var player=Bukkit.getPlayer(listener);
         var binding=hosted.get(id);
@@ -175,7 +201,7 @@ final class NpcConversations implements Listener {
         return player;
     }
     boolean privateVillagerTurn(UUID actor,UUID listener,String event){
-        var turn=villagerTurns.get(event);
+        var turn=villagerTurns.get(new TurnKey(actor,event));
         return turn!=null&&turn.direct()&&villagerListener(actor,listener,event)!=null;
     }
     void invalidateVillagerListener(Player player){
@@ -188,6 +214,8 @@ final class NpcConversations implements Listener {
     }
     void sample(Map<UUID,VoiceAudience.Actor> all){
         for(var p:profiles.values()){
+            var role=roles.get(p.id());
+            if (role!=null && !role.voice()) continue;
             Entity entity=live(p.id());if(entity==null){generations.remove(p.id());hosted.remove(p.id());continue;}
             if(p.residentId()!=null&&!hostedReady(entity)){generations.remove(p.id());continue;}
             Location at=entity.getLocation();var generation=generations.get(p.id());
@@ -264,7 +292,7 @@ final class NpcConversations implements Listener {
                 &&player.getLocation().distanceSquared(body.getLocation())>64)return false;
         if(closing(address.text()))return true;
         if(profile.residentLane()||profile.kind().equals("maid"))
-            return deliver(player,profile.id(),"addressed_"+input+"_"+profile.id(),address.text(),input.startsWith("voice_")?"voice":"chat",profile.folkways()?capturedAt:System.currentTimeMillis());
+            return deliver(player,profile.id(),"addressed_"+input+"_"+profile.id(),address.text(),input.startsWith("voice_")?"voice":"chat",(profile.folkways()||unified(profile.id()))?capturedAt:System.currentTimeMillis());
         if(!delivered.add(profile.id(),player.getUniqueId(),"natural_"+input,System.currentTimeMillis()))return true;
         return plugin.naturalNpcDialogue(profile,player,address.text(),scope,audience,input.startsWith("voice_")?"voice":"text");
     }
@@ -353,6 +381,8 @@ final class NpcConversations implements Listener {
         if(source==null||entity==null||profile==null||!source.isValid()||source.isDead()
                 ||!source.getWorld().equals(entity.getWorld())||!NpcDialoguePolicy.nearby(source.getUniqueId(),profile.id(),
                 source.getWorld().getUID(),entity.getWorld().getUID(),source.getLocation().distanceSquared(entity.getLocation()),profile.range()))return false;
+        var role=roles.get(profile.id());
+        if (role!=null && (!role.dialogue() || channel.equals("voice") && !role.voice())) return false;
         if(profile.residentLane()&&(!(source instanceof Player speaker)||!hears(speaker,entity,profile)
                 ||!seesBody(speaker,entity,profile)||!(event.startsWith("addressed_")||event.startsWith("voice_group_")||event.startsWith("chat_group_"))))return false;
         // Preserve original partner/visitor boundaries, including when a temporarily unavailable inbox recovers.
@@ -367,7 +397,7 @@ final class NpcConversations implements Listener {
         long now=System.currentTimeMillis();
         if(occurredAt>now||now-occurredAt>120_000||!eligible(source,entity,profile,event,channel)){dialogueEligibilityRejections++;return false;}
         try{NpcDialoguePolicy.text(text);}catch(IllegalArgumentException invalid){return false;}
-        if (profile.folkways() && source instanceof Player speaker
+        if (profile.residentLane() && source instanceof Player speaker
                 && plugin.explainFolkwaysUnavailable(speaker,entity,profile)) return true;
         String key=target+"/"+source.getUniqueId()+"/"+event;
         if(pendingInputs.containsKey(key))return true; // handled by the same queued input, not a second route
@@ -468,10 +498,7 @@ final class NpcConversations implements Listener {
                 }
                 if(Boolean.TRUE.equals(binding.input().apply(payload.toString()))){
                     if(profile.residentId()!=null){
-                        long now=System.currentTimeMillis();
-                        villagerTurns.values().removeIf(turn->turn.expiresAt()<now);
-                        villagerTurns.put(id,new VillagerTurn(entity,(Player)source,entity.getWorld().getUID(),binding.generation(),now+30_000,direct));
-                        while(villagerTurns.size()>128)villagerTurns.remove(villagerTurns.keySet().iterator().next());
+                        trackResidentTurn(target,entity,(Player)source,id,binding,direct);
                     }
                     return true;
                 }
@@ -481,6 +508,16 @@ final class NpcConversations implements Listener {
             warn();throw new IllegalStateException("NPC_INBOX_ACCEPTANCE_UNKNOWN",uncertain);
         }catch(ReflectiveOperationException unavailable){warn();return false;}
         catch(RuntimeException uncertain){warn();throw uncertain;}
+    }
+    void trackResidentTurn(UUID target,Entity entity,Player source,String event,boolean direct){
+        var binding=hosted.get(target);
+        if (binding!=null && binding.current(entity,System.nanoTime())) trackResidentTurn(target,entity,source,event,binding,direct);
+    }
+    private void trackResidentTurn(UUID target,Entity entity,Player source,String event,Binding binding,boolean direct){
+        long now=System.currentTimeMillis();
+        villagerTurns.values().removeIf(turn->turn.expiresAt()<now);
+        villagerTurns.put(new TurnKey(target,event),new VillagerTurn(entity,source,entity.getWorld().getUID(),binding.generation(),now+30_000,direct));
+        while(villagerTurns.size()>128)villagerTurns.remove(villagerTurns.keySet().iterator().next());
     }
     private void warn(){long now=System.nanoTime();if(now-lastWarning>30_000_000_000L){lastWarning=now;plugin.getLogger().warning("NPC dialogue could not be delivered; no action or automatic replay was attempted");}}
     private static boolean claimChatRoute(Map<String,Long> routes,UUID actor,String text,long now){
@@ -536,17 +573,17 @@ final class NpcConversations implements Listener {
         var group = NpcDialoguePolicy.group(profiles.values(),text);
         if (group != null) {
             for (var profile : group.recipients()) {
-                if (profile.avatarResident())
+                if (profile.avatarResident() || unified(profile.id()))
                     natural(actor,new NpcDialoguePolicy.Address(profile,group.message()),"nearby",Set.of(),input,at);
             }
             return;
         }
         var address = address(actor,text,true);
-        if (address != null && address.profile().avatarResident())
+        if (address != null && (address.profile().avatarResident() || unified(address.profile().id())))
             natural(actor,address,"nearby",Set.of(),input,at);
     }
     private boolean localResidentOnly(NpcDialoguePolicy.Profile profile) {
-        return profile.folkways() || (essentialsLocalActive && profile.campGuide());
+        return unified(profile.id()) || profile.folkways() || (essentialsLocalActive && profile.campGuide());
     }
 
     private void routeChat(Player actor,String original,String text,Set<UUID> recipients,UUID input,long at){

@@ -1146,6 +1146,15 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
     }
 
+    /** Recipient-scoped caption on the original entity in the unified resident registry. */
+    public boolean residentNpcSpeech(org.bukkit.plugin.Plugin caller, UUID bodyId, Player recipient, String text) {
+        if (!Bukkit.isPrimaryThread() || textBubbles == null || worldLife == null || caller == null || !caller.isEnabled()
+                || Bukkit.getPluginManager().getPlugin("QiandengVoice") != caller
+                || bodyId == null || recipient == null || !(Bukkit.getEntity(bodyId) instanceof org.bukkit.entity.LivingEntity body)) return false;
+        String id = worldLife.registeredResidentId(bodyId, recipient);
+        return id != null && textBubbles.managedNpc(id, body, recipient, text);
+    }
+
     LifeGuildManager lifeGuild() { return lifeGuild; }
     TrialRescueManager trialRescue() { return trialRescue; }
     CombatRpg combatRpg() { return combatRpg; }

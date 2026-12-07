@@ -55,7 +55,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private ScheduledExecutorService captureClock;
     private VoiceLedger ledger;
     private NpcConversations npcs;
-    private FolkwaysTurns folkways;
+    private ResidentConversationTurns residentDialogue;
     private NpcSocial social;
     private YamlConfiguration profiles;
     private Path profileFile;
@@ -105,7 +105,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             ledger=new VoiceLedger(getDataFolder().toPath().resolve("receipts"));
             npcs=new NpcConversations(this,getDataFolder().toPath().resolve("npc-voices.json"));
             social=new NpcSocial(this,npcs);
-            folkways=FolkwaysTurns.configured(this,npcs,getDataFolder().toPath().resolve("folkways-dialogue.json"));
+            residentDialogue=ResidentConversationTurns.configured(this,npcs,getDataFolder().toPath().resolve("resident-dialogue.json"));
             io=Executors.newSingleThreadExecutor(r->new Thread(r,"qiandeng-voice-ledger"));
             media=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(32),r->new Thread(r,"qiandeng-voice-media"),new ThreadPoolExecutor.AbortPolicy());
             recognition=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16),r->new Thread(r,"qiandeng-voice-asr"),new ThreadPoolExecutor.AbortPolicy());
@@ -488,15 +488,29 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
     boolean explainFolkwaysUnavailable(Player speaker, Entity body, NpcDialoguePolicy.Profile profile) {
-        return folkways != null && folkways.explainedUnavailable(speaker, body, profile);
+        if (residentDialogue!=null && npcs.unified(profile.id())) return residentDialogue.explainUnavailable(speaker,body,profile);
+        speaker.sendMessage(net.kyori.adventure.text.Component.text("[居民] 对话服务暂不可用。"));
+        return true;
     }
 
-    String submitFolkwaysSpeech(UUID actor,UUID listener,String heardEventId,String text){
-        var profile=npcs.profile(actor);
-        if(!Bukkit.isPrimaryThread()||profile==null||!profile.folkways())
-            throw new IllegalArgumentException("FOLKWAYS_VOICE_IDENTITY_MISMATCH");
-        return submitVillagerSpeech(actor,listener,heardEventId,text,false);
+    String submitUnifiedResidentSpeech(UUID actor,UUID listener,String event,String text,boolean direct){
+        var role=npcs.roles().get(actor);
+        if (!Bukkit.isPrimaryThread() || role==null || !role.voice()) throw new IllegalArgumentException("RESIDENT_VOICE_IDENTITY");
+        return com.google.gson.JsonParser.parseString(submitVillagerSpeech(actor,listener,event,text,direct))
+                .getAsJsonObject().get("requestId").getAsString();
     }
+
+    void finishUnifiedPrivate(UUID actor,UUID listener,String event,String reply,String speech,String outcome){
+        if (social==null) return;
+        try {
+            UUID id=UUID.fromString(event);
+            if (!reply.isBlank()) social.managedVillagerReply(actor,listener,id,reply,1,speech);
+            else social.finishVillager(actor,listener,id,outcome.equals("continued")?"":null);
+        } catch (IllegalArgumentException | java.io.IOException unavailable) {
+            getLogger().fine("Resident private dialogue status unavailable ("+unavailable.getClass().getSimpleName()+")");
+        }
+    }
+
     private String submitVillagerSpeech(UUID actor,UUID listener,String heardEventId,String text,boolean direct){
         var profile=npcs.profile(actor);
         if(profile==null||profile.residentId()==null)throw new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_MISMATCH");
@@ -554,8 +568,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         var profile = npcs.profile(origin);
         var body = npcs.live(origin);
         if (profile == null || body == null) return false;
-        if (profile.folkways()) return folkways != null && folkways.supportsResident(origin);
-        return profile.campGuide() && npcs.hostedReady(body);
+        return npcs.unified(origin) && profile.avatarResident() && residentDialogue!=null && npcs.hostedReady(body);
     }
 
     public Entity folkwaysAvatarForViewer(UUID origin, Player viewer) {
@@ -569,6 +582,15 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         var bubbles=Bukkit.getPluginManager().getPlugin("AgentFriend");
         if(bubbles==null || !bubbles.isEnabled()) return false;
         try{
+            if (npcs.unified(body)) {
+                try {
+                    return Boolean.TRUE.equals(bubbles.getClass()
+                        .getMethod("residentNpcSpeech",Plugin.class,UUID.class,Player.class,String.class).invoke(bubbles,this,body,listener,text));
+                } catch (NoSuchMethodException older) {
+                    var profile=npcs.profile(body);
+                    if (profile==null || !profile.folkways()) return false;
+                }
+            }
             return Boolean.TRUE.equals(bubbles.getClass()
                 .getMethod("folkwaysNpcSpeech",Plugin.class,UUID.class,Player.class,String.class)
                 .invoke(bubbles,this,body,listener,text));
@@ -907,8 +929,101 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private void send(Player p,JsonObject row){byte[] data=gson.toJson(row).getBytes(StandardCharsets.UTF_8);if(data.length>16_000)return;byte[] payload=new byte[data.length+1];payload[0]=1;System.arraycopy(data,0,payload,1,data.length);p.sendPluginMessage(this,CHANNEL,payload);}
     private void error(Player p,String code){if(p!=null)p.sendMessage("[语音] "+(code==null?"VOICE_REQUEST_FAILED":code.replaceAll("[^A-Za-z0-9_]",""))+"。音色用 /voice voices；结果未知先查原请求，不重复发送。");}
     private static String hash(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}}
+    /** Read-only check used by the recipient-scoped bubble port. */
+    public boolean residentDialogueBodyVerified(UUID body,Player viewer) {
+        if (!Bukkit.isPrimaryThread() || stopping || npcs==null || viewer==null || body==null
+                || Bukkit.getPlayer(viewer.getUniqueId())!=viewer || !npcs.unified(body)) return false;
+        var original=npcs.live(body);
+        var profile=npcs.profile(body);
+        return npcs.hostedReady(original) && npcs.hears(viewer,original,profile) && NpcConversations.seesBody(viewer,original,profile);
+    }
+
+    public String residentDirectory(Player actor) {
+        var response=new JsonObject();
+        response.addProperty("schemaVersion",1);
+        var residents=new JsonArray();
+        response.add("residents",residents);
+        if (!Bukkit.isPrimaryThread() || npcs==null
+                || actor!=null && Bukkit.getPlayer(actor.getUniqueId())!=actor) return response.toString();
+        for (var role:npcs.roles().values()) {
+            var profile=npcs.profile(role.body());
+            var body=npcs.live(role.body());
+            if (profile==null) continue;
+            boolean nearby=actor!=null && body!=null && npcs.hears(actor,body,profile)
+                    && NpcConversations.seesBody(actor,body,profile);
+            var row=new JsonObject();
+            row.addProperty("id",role.id());
+            row.addProperty("characterId",role.character().toString());
+            row.addProperty("bodyId",role.body().toString());
+            row.addProperty("name",profile.name());
+            row.addProperty("kind",role.kind());
+            row.addProperty("driver",role.driver());
+            row.addProperty("loaded",body!=null);
+            row.addProperty("nearby",nearby);
+            row.addProperty("world",body!=null?body.getWorld().getKey().toString():role.world());
+            if (body!=null && (nearby || role.service())) {
+                var location=body.getLocation();
+                row.addProperty("x",location.getX()); row.addProperty("y",location.getY()); row.addProperty("z",location.getZ());
+            } else if (role.service() && role.anchor()!=null) {
+                var at=role.anchor();
+                row.addProperty("x",at.x()); row.addProperty("y",at.y()); row.addProperty("z",at.z());
+            }
+            residents.add(row);
+        }
+        return response.toString();
+    }
+
+    public String submitResidentDialogue(Player actor,String residentId,String message) {
+        var response=new JsonObject();
+        response.addProperty("schemaVersion",1);
+        response.addProperty("ok",false);
+        response.addProperty("status","unavailable");
+        if (!Bukkit.isPrimaryThread() || stopping || residentDialogue==null || actor==null
+                || Bukkit.getPlayer(actor.getUniqueId())!=actor || npcs.configured(actor.getUniqueId()))
+            return response.toString();
+        var target=npcs.roles().values().stream().filter(role->role.id().equals(residentId)).findFirst().orElse(null);
+        if (target==null || !target.dialogue()) { response.addProperty("status","resident_not_found"); return response.toString(); }
+        var body=npcs.live(target.body());
+        var profile=npcs.profile(target.body());
+        if (!npcs.hostedReady(body)) return response.toString();
+        if (!npcs.hears(actor,body,profile) || !NpcConversations.seesBody(actor,body,profile)) {
+            response.addProperty("status","out_of_range");
+            return response.toString();
+        }
+        String text;
+        try { text=FolkwaysDialogueContract.checkedText(message,400); }
+        catch (IllegalArgumentException | NullPointerException invalid) {
+            response.addProperty("status","invalid_message");
+            return response.toString();
+        }
+        if (ResidentConversationTurns.resting(body)) {
+            response.addProperty("status","resting");
+            return response.toString();
+        }
+        String event="qdvoice:"+actor.getUniqueId()+":cli_"+UUID.randomUUID();
+        UUID request=residentDialogue.admit(target,profile,body,actor,event,text,"chat",System.currentTimeMillis(),false);
+        if (request==null) { response.addProperty("status","busy"); return response.toString(); }
+        npcs.trackResidentTurn(target.body(),body,actor,event,false);
+        response.addProperty("ok",true);
+        response.addProperty("status","accepted");
+        response.addProperty("requestId",request.toString());
+        response.addProperty("eventId",event);
+        response.addProperty("id",target.id());
+        response.addProperty("characterId",target.character().toString());
+        response.addProperty("bodyId",target.body().toString());
+        return response.toString();
+    }
+
+    public String residentDialogueStatus(Player actor,String receiptId) {
+        if (Bukkit.isPrimaryThread() && residentDialogue!=null && actor!=null) {
+            try { return residentDialogue.status(actor,UUID.fromString(receiptId)); }
+            catch (IllegalArgumentException | NullPointerException invalid) { /* Unknown receipt. */ }
+        }
+        return "{\"schemaVersion\":1,\"status\":\"unknown\"}";
+    }
+
     @Override public void onDisable(){
-        if(folkways!=null)folkways.close();
+        if(residentDialogue!=null)residentDialogue.close();
         stopping=true;presence.close();closeCaptures();
         for(var lane:lanes.values()){Job job=lane.current();if(job!=null){job.cancelled=true;if(job.frames!=null)job.frames.cancel();if(job.player!=null)job.player.stopPlaying();}}
         if(captureClock!=null)captureClock.shutdownNow();if(media!=null)media.shutdownNow();if(recognition!=null)recognition.shutdownNow();if(io!=null)io.shutdown();

@@ -51,8 +51,8 @@ public final class FolkwaysDialogueBoundaryTest {
             "Paper chat without confirmed Essentials scope fails closed");
         require(!FolkwaysTurns.isFolkwaysBody(null),"missing original native body denied");
         require(!FolkwaysTurns.resting(null),"unavailable body is not a sleeping body");
-        require(FolkwaysTurns.receipt(EVENT).equals(FolkwaysTurns.receipt(EVENT)),"same original event keeps its receipt");
-        require(!FolkwaysTurns.receipt(EVENT).equals(FolkwaysTurns.receipt(EVENT+"_another")),"reply receipts distinguish events");
+        require(ResidentConversationTurns.receipt(BODY,SPEAKER,EVENT).equals(ResidentConversationTurns.receipt(BODY,SPEAKER,EVENT)),"same original event keeps its receipt");
+        require(!ResidentConversationTurns.receipt(BODY,SPEAKER,EVENT).equals(ResidentConversationTurns.receipt(BODY,SPEAKER,EVENT+"_another")),"reply receipts distinguish events");
         for(String alteration:List.of(ROLE.replace("\"range\":8","\"range\":9"),
             ROLE.replace("\"range\":8","\"range\":8,\"serviceCounter\":\"guild-receptionist\""),
             ROLE.replace("\"range\":8","\"range\":8,\"ownerId\":\"da05120e-28ee-4d12-a83a-88504a6f0a74\""))){
@@ -61,9 +61,9 @@ public final class FolkwaysDialogueBoundaryTest {
         long now=System.currentTimeMillis();
         require(FolkwaysDialogueContract.fresh(now,now+23999),"valid boundary");
         require(!FolkwaysDialogueContract.fresh(now,now+24000),"expired boundary");
-        var turn=new FolkwaysDialogueContract.Turn(EVENT,"folkways-qa-gile",BODY,SPEAKER,"吉尔",
-            "folkways_vanilla:resident","minecraft:overworld",now,3000,0,"语气温和","你好，今天怎么样？","voice");
-        var payload=FolkwaysDialogueContract.observe(turn,List.of());
+        var turn=new ResidentDialogueContract.Request(EVENT,BODY,BODY,SPEAKER,"voice",now,
+                "你好，今天怎么样？","minecraft:overworld","folkways_vanilla:resident",3000,0,FolkwaysWorksiteFacts.EMPTY);
+        var payload=turn.json();
         require(payload.get("eventId").getAsString().equals(EVENT)&&payload.get("channel").getAsString().equals("voice"),"original channel and event ID");
         require(payload.get("bodyUuid").getAsString().equals(BODY.toString())&&payload.get("speakerUuid").getAsString().equals(SPEAKER.toString()),"body/speaker partition");
         String accepted="{\"schemaVersion\":1,\"eventId\":\""+EVENT+"\",\"decision\":{\"kind\":\"reply\",\"text\":\"你好。\"}}";
@@ -71,16 +71,11 @@ public final class FolkwaysDialogueBoundaryTest {
         rejected(IOException.class,()->FolkwaysDialogueContract.parse(accepted,"alien"));
         rejected(IOException.class,()->FolkwaysDialogueContract.parse(accepted.replace("你好。","/execute"),EVENT));
         rejected(IllegalArgumentException.class,()->FolkwaysDialogueContract.loopback("http://localhost:29636/v1/villager/decide","/v1/villager/decide"));
-        var receipt = FolkwaysTurns.receipt(EVENT);
-        var notice = (TextComponent) FolkwaysTurns.Outcome.TIMED_OUT.message("吉尔", receipt);
+        var receipt = ResidentConversationTurns.receipt(BODY,SPEAKER,EVENT);
+        var notice=(TextComponent) ResidentConversationTurns.receiptNotice("吉尔 等待回复超时。",receipt);
         require(notice.content().contains("回复超时") && notice.content().contains(receipt.toString().substring(0, 8))
                 && ((TextComponent) notice.hoverEvent().value()).content().equals(receipt.toString()),
                 "terminal timeout message has the original receipt");
-        require(((TextComponent) FolkwaysTurns.Outcome.AUDIENCE_CHANGED.message("吉尔", receipt)).content()
-                .contains("回到居民身边"), "movement produces a receipt without the private answer");
-        require(FolkwaysTurns.Outcome.REPLIED.message("吉尔", receipt)==null
-                && FolkwaysTurns.Outcome.DISCONNECTED.message("吉尔", receipt)==null,
-                "successful replies and disconnected sessions do not get extra player messages");
         httpOutcomes();
         System.out.println("Folkways voice identity/routing: "+checks+" checks passed");
     }
