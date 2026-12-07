@@ -4,7 +4,7 @@ public final class GameplayGuideTest {
     static int checks;
     static void check(boolean value,String name){if(!value)throw new AssertionError(name);checks++;}
     public static void main(String[] args){
-        var entries=GameplayGuide.entries(Set.of("AgentFriend","VortexRPG","WorldEvents","Vault","Citizens","NPCSpeak","QiandengVoice"),true,true,true);
+        var entries=GameplayGuide.entries(Set.of("AgentFriend","VortexRPG","WorldEvents","Vault","Citizens","QiandengVoice"),true,true,true);
         check(entries.size()==18,"bounded complete discovery index");
         check(entries.stream().map(GameplayGuide.Entry::id).distinct().count()==18,"unique stable feature IDs");
         for(var entry:entries){check(entry.command().startsWith("/"),"actual route "+entry.id());check(!entry.state().equals("unavailable"),"ready provider "+entry.id());}

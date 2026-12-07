@@ -19,7 +19,7 @@ $argFile = Join-Path $destination 'javac.args'
 ) | Set-Content -LiteralPath $argFile -Encoding utf8NoBOM
 & (Join-Path $Jdk 'bin/javac.exe') "@$argFile"
 if ($LASTEXITCODE -ne 0) { throw "javac exited $LASTEXITCODE" }
-$artifact = Join-Path $destination 'FolkwaysCitizens-0.1.2-rest.jar'
+$artifact = Join-Path $destination 'FolkwaysCitizens-0.1.4-resident-registry.jar'
 & (Join-Path $Jdk 'bin/jar.exe') --create --file $artifact -C $classes . -C (Join-Path $PSScriptRoot 'resources') .
 if ($LASTEXITCODE -ne 0) { throw "jar exited $LASTEXITCODE" }
 Get-FileHash -Algorithm SHA256 -LiteralPath $artifact

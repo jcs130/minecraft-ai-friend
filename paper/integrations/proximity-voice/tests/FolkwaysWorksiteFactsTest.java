@@ -49,10 +49,9 @@ public final class FolkwaysWorksiteFactsTest {
             reads.add(at);
             return world.get(at);
         }, at -> {throw new AssertionError("read idle furnace contents");});
-        var turn = new FolkwaysDialogueContract.Turn("test_event", "folkways-test", BODY, SPEAKER, "禾铃",
-            "folkways_vanilla:farming", WORLD, 4000, 2000, 0, "温和", "土地湿吗？", "chat", snapshot);
-        var scene = FolkwaysDialogueContract.observe(turn, List.of()).getAsJsonObject("scene");
-        var facts = scene.getAsJsonObject("worksites");
+        var turn = new ResidentDialogueContract.Request("test_event",BODY,BODY,SPEAKER,"chat",4000,
+                "土地湿吗？",WORLD,"folkways_vanilla:farming",2000,0,snapshot);
+        var facts=turn.json().getAsJsonObject("worksites");
         var farm = facts.getAsJsonArray("farm");
         require(farm.size() == 2, "unloaded third plot is unobserved");
         var first = farm.get(0).getAsJsonObject();

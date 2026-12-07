@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,15 +15,18 @@ import java.util.Set;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.GameMode;
-import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Villager;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -39,13 +41,17 @@ final class WorldLifeManager implements Listener {
     private final File contentFile;
     private YamlConfiguration content;
     private RpgCampaign story;
+    private final ResidentDialogue residents = new ResidentDialogue();
     private static final List<String> DEPENDENCIES = List.of("BetonQuest", "FancyNpcs", "Citizens", "Denizen",
-            "ConditionalEvents", "WorldEvents", "MythicMobs", "Shopkeepers", "NPCSpeak", "ImageFrame");
+            "ConditionalEvents", "WorldEvents", "MythicMobs", "Shopkeepers", "QiandengVoice", "ImageFrame");
     private static final List<String> LESSONS = List.of("catalog", "cast", "life");
     private record MenuHolder(java.util.UUID owner) implements InventoryHolder {
         @Override public Inventory getInventory() { return null; }
     }
     private record BoardHolder(java.util.UUID owner, List<String> ids) implements InventoryHolder {
+        @Override public Inventory getInventory() { return null; }
+    }
+    private record ResidentMenuHolder(java.util.UUID owner, String id) implements InventoryHolder {
         @Override public Inventory getInventory() { return null; }
     }
     WorldLifeManager(AgentFriendPlugin plugin) {
@@ -311,7 +317,16 @@ final class WorldLifeManager implements Listener {
     }
     JsonArray observationPlaces() {
         JsonArray out=new JsonArray();for(java.util.Map<?,?> row:content.getMapList("shops")){JsonObject j=new JsonObject();for(String k:List.of("name","world","x","y","z")){Object value=row.get(k);if(value instanceof Number n)j.addProperty(k,n);else if(value!=null)j.addProperty(k,value.toString());}j.addProperty("kind","registered_shop");out.add(j);}
-        try{int count=0;for(Object npc:(Collection<?>)property(manager(),"getAll")){if(++count>32)break;Location at=(Location)property(npc,"getSpawnLocation");if(at==null||at.getWorld()==null)continue;JsonObject j=new JsonObject();j.addProperty("id",String.valueOf(property(npc,"getId")));j.addProperty("name",String.valueOf(property(npc,"getDisplayName")));j.addProperty("kind","registered_npc");j.addProperty("world",at.getWorld().getKey().toString());j.addProperty("x",at.getX());j.addProperty("y",at.getY());j.addProperty("z",at.getZ());out.add(j);}}catch(ReflectiveOperationException|RuntimeException unavailable){ /* Registered shops remain available when NPCSpeak is not ready. */ }
+        try {
+            for (var resident : residents.directory(null)) {
+                JsonObject row = resident.getAsJsonObject();
+                if (row.has("world") && row.has("x") && row.has("y") && row.has("z")) {
+                    row.add("bodyKind", row.remove("kind"));
+                    row.addProperty("kind", "registered_npc");
+                    out.add(row);
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { /* Keep shops and story locations available. */ }
         if (story != null) for (var place : story.places()) out.add(place);
         return out;
     }
@@ -325,76 +340,69 @@ final class WorldLifeManager implements Listener {
         out.addProperty("instruction", "亲自到场右键原版商人；Agent用商人窗口选择配方并提交真实物品。收购价不会返还成本；公共物资不能冒充私产倒卖。");
         emit(p, "shops", out);
     }
-    private Object manager() throws ReflectiveOperationException {
-        Plugin npc = Bukkit.getPluginManager().getPlugin("NPCSpeak");
-        if (npc == null || !npc.isEnabled()) throw new IllegalStateException("NPCSpeak unavailable");
-        return npc.getClass().getMethod("getNpcManager").invoke(npc);
-    }
-    private Object conversations() throws ReflectiveOperationException {
-        Plugin npc = Bukkit.getPluginManager().getPlugin("NPCSpeak");
-        if (npc == null || !npc.isEnabled()) throw new IllegalStateException("NPCSpeak unavailable");
-        return npc.getClass().getMethod("getConversationManager").invoke(npc);
-    }
     private Object property(Object value, String getter) throws ReflectiveOperationException {
         return value.getClass().getMethod(getter).invoke(value);
     }
-    private void npcs(Player p) throws ReflectiveOperationException {
-        boolean liveChat = enabled("NPCSpeak");
-        if (!liveChat && story == null) { denied(p, "npcs_unavailable"); return; }
-        Collection<?> all = liveChat ? (Collection<?>) property(manager(), "getAll") : List.of();
-        JsonArray entries = new JsonArray(); int count = 0;
-        for (Object npc : all) {
-            if (++count > 32) break;
-            Location at = (Location) property(npc, "getSpawnLocation");
-            String id = (String) property(npc, "getId");
-            JsonObject item = new JsonObject(); item.addProperty("id", id);
-            item.addProperty("name", (String) property(npc, "getDisplayName"));
-            if (at != null && at.getWorld() != null) {
-                item.addProperty("world", at.getWorld().getName());
-                item.addProperty("x", at.getX()); item.addProperty("y", at.getY()); item.addProperty("z", at.getZ());
-                item.addProperty("nearby", p.getWorld().equals(at.getWorld()) && p.getLocation().distanceSquared(at) <= 64);
-            }
-            item.addProperty("command", "/mycli world talk " + id + " 你好"); entries.add(item);
+    private void npcs(Player p) {
+        JsonArray entries;
+        boolean available = true;
+        try { entries = residents.directory(p); }
+        catch (ReflectiveOperationException | RuntimeException unavailable) {
+            available = false;
+            entries = new JsonArray();
         }
         // Story sites may remain usable as authored notes after their old entity is retired.
         JsonArray storyEntries = story == null ? new JsonArray() : story.places(p);
         JsonObject out = new JsonObject(); out.add("npcs", entries); out.add("storyNpcs", storyEntries);
+        out.addProperty("residentsAvailable", available);
         out.addProperty("talkRange", 8);
-        out.addProperty("instruction", "动态村民和剧情地点各用目录里的指令。引路人阿晴负责营地操作入口，灯芽是剧情和新兵补给入口；标为剧情地点时，在实地8格内从旅途手记打开留言。");
+        out.addProperty("instruction", available
+                ? "走近居民后点名说话，或使用目录里的对话指令。剧情地点保留旅途手记入口。"
+                : "居民对话暂时不可用，仍可按旅途手记查看剧情地点。");
         out.addProperty("storyDirectoryCommand", "/mycli world story list npc");
         if (out.toString().length() > 3100) {
             var rows = new ArrayList<JsonObject>();
-            for (var row : storyEntries) rows.add(row.getAsJsonObject());
             for (var row : entries) rows.add(row.getAsJsonObject());
+            for (var row : storyEntries) rows.add(row.getAsJsonObject());
             plugin.communication().list(p, "world_npcs", "/mycli world npcs", rows, 1);
         } else emit(p, "npcs", out);
     }
     private void talk(Player p, String[] args) throws ReflectiveOperationException {
         if (p.getGameMode() == GameMode.SPECTATOR) { denied(p, "spectator"); return; }
-        if (args.length < 4 || !args[2].matches("[A-Za-z0-9_-]{1,40}")) { denied(p, "usage_talk_id_message"); return; }
+        if (args.length == 4 && args[2].equalsIgnoreCase("status") && args[3].matches("[A-Za-z0-9_-]{1,96}")) {
+            JsonObject receipt = residents.status(p, args[3]);
+            emit(p, "talk", receipt);
+            return;
+        }
+        if (args.length < 4 || !ResidentDialogue.residentId(args[2])) { denied(p, "usage_talk_id_message"); return; }
         String message = String.join(" ", Arrays.copyOfRange(args, 3, args.length));
-        if (message.length() > 180 || message.chars().anyMatch(c -> Character.isISOControl(c))) { denied(p, "message_too_long"); return; }
-        Object manager = manager();
-        Object npc = manager.getClass().getMethod("getById", String.class).invoke(manager, args[2]);
-        if (npc == null) { denied(p, "npc_not_found"); return; }
-        Location at = (Location) property(npc, "getSpawnLocation");
-        if (at == null || !p.getWorld().equals(at.getWorld()) || p.getLocation().distanceSquared(at) > 64) { denied(p, "npc_too_far"); return; }
-        Object talk = conversations();
-        boolean active = (Boolean) talk.getClass().getMethod("isInConversation", java.util.UUID.class).invoke(talk, p.getUniqueId());
-        String activeName = (String) talk.getClass().getMethod("getActiveNpcName", java.util.UUID.class).invoke(talk, p.getUniqueId());
-        if (!active || !property(npc, "getDisplayName").equals(activeName))
-            talk.getClass().getMethod("startConversation", Player.class, npc.getClass()).invoke(talk, p, npc);
-        talk.getClass().getMethod("handleChatInput", Player.class, String.class).invoke(talk, p, message);
-        JsonObject out = new JsonObject(); out.addProperty("status", "submitted"); out.addProperty("npc", args[2]);
-        out.addProperty("instruction", "等待该 NPC 的实际答复；submitted 只表示送入对话，不代表答复成功或任务完成。");
+        if (!ResidentDialogue.validMessage(message)) { denied(p, "message_too_long"); return; }
+        JsonObject out = residents.submit(p, args[2], message);
+        out.addProperty("npc", args[2]);
+        String status = ResidentDialogue.string(out, "status");
+        String instruction = switch (status) {
+            case "accepted" -> "居民已收到，请等实际答复。";
+            case "resident_not_found" -> "用 /mycli world npcs 核对居民 ID。";
+            case "out_of_range" -> "和居民在同一处，走到对方看得见的位置再说。";
+            case "resting" -> "这位居民暂在休息。可以等候或找另一位居民。";
+            case "busy" -> "这位居民正忙，请稍等或找另一位居民。";
+            case "invalid_message" -> "请发一条 180 字符以内的普通文字。";
+            default -> "暂时无法确认收到。若有原请求编号，可查询当前回执。";
+        };
+        if (status.equals("accepted")) {
+            out.addProperty("deliveryStatus", status);
+            out.addProperty("status", "submitted");
+        }
+        String requestId = ResidentDialogue.string(out, "requestId");
+        if (!requestId.isEmpty()) out.addProperty("nextCommand", "/mycli world talk status " + requestId);
+        out.addProperty("instruction", instruction);
         emit(p, "talk", out);
+        if (plugin.isHumanPlayer(p)) p.sendMessage(ChatColor.AQUA + instruction);
     }
-    private void end(Player p) throws ReflectiveOperationException {
-        if (!enabled("NPCSpeak")) { denied(p, "npcs_unavailable"); return; }
-        Object talk = conversations();
-        talk.getClass().getMethod("clearPlayer", java.util.UUID.class).invoke(talk, p.getUniqueId());
+    private void end(Player p) {
+        if (p.getOpenInventory().getTopInventory().getHolder() instanceof ResidentMenuHolder) p.closeInventory();
         JsonObject out = new JsonObject(); out.addProperty("status", "ended"); emit(p, "talk", out);
-        p.sendMessage(ChatColor.GRAY + "已结束村民对话，普通聊天恢复公屏。");
+        p.sendMessage(ChatColor.GRAY + "已退出居民对话界面。要继续聊，可以再点名或右键。");
     }
     void ensureGuideStarted(Player p) {
         if (p == null || p.getGameMode() == GameMode.SPECTATOR) return;
@@ -478,13 +486,54 @@ final class WorldLifeManager implements Listener {
         inv.setItem(13, item(Material.SPYGLASS, "§b女神相机 · 拍照与相册", "无需空地图；成片自动存入个人奖励箱", "/mycli photo menu；拍摄默认耗2魔力，个人箱取照片"));
         inv.setItem(14, item(Material.EMERALD, "§a商旅公会 · 交易信息板", "汇总已加载村民与集市商店的出售/收购", "查询报价、售罄状态，点击定位商人", "/mycli trade menu；成交需亲自到场"));
         inv.setItem(15, item(Material.LADDER, "§a开门与爬梯实练", "亲手开门穿过、沿现有梯子爬升3格", "不拆墙、不垫块，不代操作或授予技能", "/mycli world practice start"));
-        inv.setItem(16, item(Material.OAK_DOOR, "§7结束聊天", "恢复普通公屏聊天"));
+        inv.setItem(16, item(Material.OAK_DOOR, "§7结束聊天", "关闭居民对话界面"));
         inv.setItem(22, item(Material.BELL, "§6居民事务板", "近郊探索、讨伐、照片和遗迹调查", "/mycli world board"));
         inv.setItem(20, item(Material.WRITTEN_BOOK, "§e灯火归途 · RPG旅途手记", "剧情章节、人物对话、六条路线与居民支线", "按真实进度给出下一步；自愿开始", "/mycli world story menu"));
         inv.setItem(24, item(Material.WRITABLE_BOOK, "§b生活能力挑战", "行囊存取、木匠互助、同队救援", "自愿报名；查看真实进度与证据", "/mycli challenge menu"));
         p.openInventory(inv);
     }
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onResidentInteract(PlayerInteractEntityEvent event) {
+        if (event.getHand() != EquipmentSlot.HAND || !(event.getRightClicked() instanceof Villager villager)) return;
+        Player player = event.getPlayer();
+        if (player.getGameMode() == GameMode.SPECTATOR) return;
+        try {
+            JsonObject row = residents.residentBody(player, villager.getUniqueId());
+            if (row == null || !ResidentDialogue.legacyPost(row)) return;
+            event.setCancelled(true);
+            String id = ResidentDialogue.string(row, "id");
+            Inventory inv = Bukkit.createInventory(new ResidentMenuHolder(player.getUniqueId(), id), 27,
+                    ResidentDialogue.string(row, "name"));
+            inv.setItem(11, item(Material.PAPER, "§a打声招呼"));
+            inv.setItem(13, item(Material.WRITABLE_BOOK, "§e问问附近有什么值得做的事"));
+            inv.setItem(15, item(Material.BELL, "§b用自己的话交谈", "在附近点名打字或开麦；也可使用居民对话指令。"));
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (player.isOnline() && villager.isValid() && player.getWorld().equals(villager.getWorld())
+                        && player.getLocation().distanceSquared(villager.getLocation()) <= 64) player.openInventory(inv);
+            });
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { /* Ordinary village interactions remain available. */ }
+    }
+
+    String registeredResidentId(java.util.UUID bodyId, Player recipient) {
+        try {
+            JsonObject row = residents.residentBody(recipient, bodyId);
+            if (row == null || !Set.of("service_villager", "folkways_native", "hosted_villager").contains(ResidentDialogue.string(row, "driver"))) return null;
+            return ResidentDialogue.string(row, "id");
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { return null; }
+    }
     @EventHandler public void onClick(InventoryClickEvent event) {
+        if (event.getView().getTopInventory().getHolder() instanceof ResidentMenuHolder holder) {
+            event.setCancelled(true);
+            if (!(event.getWhoClicked() instanceof Player player) || !holder.owner().equals(player.getUniqueId())) return;
+            int slot = event.getRawSlot();
+            if (slot == 11 || slot == 13 || slot == 15) Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!player.isOnline() || player.getOpenInventory().getTopInventory().getHolder() != holder) return;
+                player.closeInventory();
+                if (slot == 15) player.sendMessage("§b在附近点名打字或开麦。对话指令：/mycli world talk " + holder.id() + " <内容>。");
+                else command(player, new String[]{"world", "talk", holder.id(), slot == 11 ? "你好！" : "附近有什么值得做的事？"});
+            });
+            return;
+        }
         if (event.getView().getTopInventory().getHolder() instanceof BoardHolder holder) {
             event.setCancelled(true);
             if (event.getWhoClicked() instanceof Player p && holder.owner.equals(p.getUniqueId())
@@ -501,7 +550,9 @@ final class WorldLifeManager implements Listener {
         if (!action.isEmpty()) { p.closeInventory(); command(p, ("world " + action).split(" ")); }
     }
     @EventHandler public void onDrag(InventoryDragEvent event) {
-        if ((event.getView().getTopInventory().getHolder() instanceof MenuHolder || event.getView().getTopInventory().getHolder() instanceof BoardHolder)
+        if ((event.getView().getTopInventory().getHolder() instanceof MenuHolder
+                || event.getView().getTopInventory().getHolder() instanceof BoardHolder
+                || event.getView().getTopInventory().getHolder() instanceof ResidentMenuHolder)
                 && event.getRawSlots().stream().anyMatch(slot -> slot < event.getView().getTopInventory().getSize())) event.setCancelled(true);
     }
 }

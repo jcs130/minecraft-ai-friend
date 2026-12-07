@@ -7,7 +7,6 @@ import { readFileSync, writeFileSync, unlinkSync, writeSync } from 'node:fs';
 import { parseCreationDecision } from './goddess-creation.mjs';
 import { deliverGift, giftCatalog } from './goddess-delivery.mjs';
 import { fix1206PotionProtocol } from './minecraft-1206-potion.mjs';
-import { startNpcDialogueAdapter } from './npc-dialogue-adapter.mjs';
 import { startGoddessPhotoCamera } from './goddess-photo-camera.mjs';
 import { collectPlayerObservation, buildGoddessChatPrompt, parseGoddessChatAnswer, cacheObservedPhoto } from './goddess-perception.mjs';
 import { installLoginGate } from './mineflayer-login-gate.mjs';
@@ -33,14 +32,12 @@ let connected = false;
 let draining = false;
 let stopping = false;
 let control;
-let npcDialogue;
 
 function shutdown() {
   if (stopping) return;
   stopping = true;
   try { bot?.quit('Goddess bridge stopping'); } catch {}
   try { control?.close(); } catch {}
-  try { npcDialogue?.close(); } catch {}
   try {
     if (JSON.parse(readFileSync(controlFile, 'utf8')).token === controlToken) unlinkSync(controlFile);
   } catch {}
@@ -75,7 +72,6 @@ function startControl() {
   control.listen(controlPort, '127.0.0.1', () => {
     writeFileSync(controlFile, JSON.stringify({ pid: process.pid, token: controlToken }));
     log(`control ready on 127.0.0.1:${controlPort}`);
-    npcDialogue = startNpcDialogueAdapter({ log });
     connect();
   });
 }

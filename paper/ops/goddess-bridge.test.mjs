@@ -28,7 +28,7 @@ async function harness(answer = {decision:'approve',item:'minecraft:diamond',amo
     fix1206PotionProtocol() {}, installRecipePacketBypass() {}, randomBytes, privateGoddessMessage, listenPrivateGoddessMessages, parseCreationDecision,
     process:{env:{},on(){},exit:unexpected},setInterval:()=>({unref(){}}),setTimeout:unexpected,
     sleep:async()=>{},AbortSignal,readFileSync:unexpected,writeFileSync:unexpected,unlinkSync:unexpected,createServer:unexpected,writeSync(){},
-    startGoddessPhotoCamera(){},startNpcDialogueAdapter(){},giftCatalog:async()=>({gifts:{}}),
+    startGoddessPhotoCamera(){},giftCatalog:async()=>({gifts:{}}),
     deliverGift:async(...args)=>{deliveries.push(args);return {ok:true};},
     collectPlayerObservation:async player=>{observations.push(player);return {};},
     buildGoddessChatPrompt:item=>{prompts.push(item);return 'local public dialogue';},parseGoddessChatAnswer:options.parseAnswer??(()=> 'local reply'),cacheObservedPhoto(){},

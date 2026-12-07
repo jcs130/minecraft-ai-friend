@@ -1,21 +1,17 @@
 package dev.god.godvoice;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonObject;
+import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
-import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -24,22 +20,7 @@ final class FolkwaysDialogueContract {
 
     static final long TURN_MS = 24_000;
     private static final int MAX_REPLY = 140;
-    private final HttpClient http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER).build();
-    private final URI endpoint;
-    private final String key;
-
-    record Turn(String eventId, String residentId, UUID body, UUID speaker, String name, String profession,
-                String world, long observedAt, int dayTime, int hostiles, String persona, String utterance, String channel,
-                FolkwaysWorksiteFacts worksites) {
-        Turn(String eventId, String residentId, UUID body, UUID speaker, String name, String profession,
-             String world, long observedAt, int dayTime, int hostiles, String persona, String utterance, String channel) {
-            this(eventId, residentId, body, speaker, name, profession, world, observedAt, dayTime, hostiles,
-                    persona, utterance, channel, FolkwaysWorksiteFacts.EMPTY);
-        }
-    }
-
-    record Remembered(String input, String reply) {}
+    private FolkwaysDialogueContract() {}
 
     static final class HttpFailure extends IOException {
         private final int status;
@@ -50,11 +31,6 @@ final class FolkwaysDialogueContract {
         }
 
         int status() { return status; }
-    }
-
-    FolkwaysDialogueContract(String address, Path tokenFile) throws IOException {
-        endpoint = loopback(address, "/v1/villager/decide");
-        key = token(tokenFile);
     }
 
     static URI loopback(String address, String path) {
@@ -74,16 +50,6 @@ final class FolkwaysDialogueContract {
         String value = Files.readString(file, StandardCharsets.UTF_8).strip();
         if (!value.matches("[A-Za-z0-9._~-]{32,512}")) throw new IOException("Invalid token file format");
         return value;
-    }
-
-    String decide(Turn turn, List<Remembered> recent) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(endpoint)
-            .timeout(Duration.ofSeconds(14))
-            .header("Authorization", "Bearer " + key)
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(observe(turn, recent).toString(), StandardCharsets.UTF_8))
-            .build();
-        return parse(new String(exchange(http, request, 4096, "Decision"), StandardCharsets.UTF_8), turn.eventId());
     }
 
     static byte[] exchange(HttpClient http, HttpRequest request, int limit, String lane)
@@ -112,39 +78,6 @@ final class FolkwaysDialogueContract {
             if (transport.getCause() instanceof HttpTimeoutException timeout) throw timeout;
             throw new IOException(lane + " transport failed", transport.getCause());
         }
-    }
-
-    static JsonObject observe(Turn turn, List<Remembered> recent) {
-        JsonObject root = new JsonObject();
-        root.addProperty("schemaVersion", 1);
-        root.addProperty("residentId", turn.residentId());
-        root.addProperty("bodyUuid", turn.body().toString());
-        root.addProperty("eventId", turn.eventId());
-        root.addProperty("speakerUuid", turn.speaker().toString());
-        root.addProperty("channel", turn.channel());
-        root.addProperty("persona", turn.persona());
-        root.addProperty("utterance", turn.utterance());
-        JsonObject scene = new JsonObject();
-        scene.addProperty("name", turn.name());
-        scene.addProperty("profession", turn.profession());
-        scene.addProperty("world", turn.world());
-        scene.addProperty("observedAt", turn.observedAt());
-        scene.addProperty("gameTime", turn.dayTime());
-        scene.addProperty("sleeping", false);
-        scene.addProperty("hostilesNearby", turn.hostiles());
-        scene.add("openCommissions", new JsonArray());
-        JsonObject worksiteFacts = turn.worksites().toJson();
-        if (worksiteFacts.size() != 0) scene.add("worksites", worksiteFacts);
-        root.add("scene", scene);
-        JsonArray memory = new JsonArray();
-        for (Remembered line : recent) {
-            JsonObject row = new JsonObject();
-            row.addProperty("player", line.input());
-            row.addProperty("villager", line.reply());
-            memory.add(row);
-        }
-        root.add("conciseMemory", memory);
-        return root;
     }
 
     static String parse(String raw, String event) throws IOException {

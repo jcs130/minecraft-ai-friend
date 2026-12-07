@@ -8,8 +8,10 @@ from base64 import b32decode, b32encode
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .npc import NpcRole
+from .resident_roster import Resident
 
 VILLAGER_TOOLS = ["body:observe", "body:chat", "body:move", "body:stop"]
+HOSTED_ACTIVITY_CAPABILITIES = {"observe", "dialogue", "walk", "stop"}
 VILLAGER_POLICY = (
     "你是服务器登记管理的原村民，保留自己的人设、职业和日常。用简短自然的中文与附近玩家交谈。"
     "有人明确叫你或眼前确实需要帮助时再回应；没有需要时安静生活，避免重复招呼和播报私有信息。"
@@ -57,7 +59,9 @@ def villager_resident_id(role_id: str) -> str:
     return resident
 
 
-def parse_villager_roster(payload, server_id: str, settings) -> tuple[dict[str, NpcRole], dict[str, str]]:
+def parse_villager_roster(
+    payload, server_id: str, settings, registered: dict[str, Resident] | None = None,
+) -> tuple[dict[str, NpcRole], dict[str, str]]:
     """Return managed roles and their server-issued controller IDs as separate trust metadata."""
     if not isinstance(payload, dict) or payload.get("protocol") != "qiandengji-villager-body/v1":
         raise ValueError("villager_roster_invalid")
@@ -90,6 +94,15 @@ def parse_villager_roster(payload, server_id: str, settings) -> tuple[dict[str, 
         if not isinstance(row.get("managed"), bool) or not isinstance(row.get("loaded"), bool):
             raise ValueError("villager_roster_invalid_managed")
         if row.get("managed") is True and row.get("loaded") is True:
+            registration = registered.get(resident) if registered is not None else None
+            if registered is not None and registration is None:
+                continue
+            if registration is not None and (
+                registration.driver != "hosted_villager" or registration.body.uuid != str(body)
+            ):
+                raise ValueError("villager_roster_identity_conflict")
+            if registration is not None and not HOSTED_ACTIVITY_CAPABILITIES.issubset(registration.capabilities):
+                continue
             if resident in residents or body in bodies or (body, str(controller)) in body_controllers:
                 raise ValueError("villager_roster_identity_conflict")
             name = row.get("name")
@@ -104,6 +117,10 @@ def parse_villager_roster(payload, server_id: str, settings) -> tuple[dict[str, 
             character = uuid5(NAMESPACE_URL, f"villager-resident/{server_id}/{resident}/{body}")
             profession = row.get("profession")
             native_persona = row.get("persona") if isinstance(row.get("persona"), str) else ""
+            if registration is not None:
+                character = UUID(registration.character_id)
+                name = registration.display_name
+                native_persona = registration.personality
             if not isinstance(profession, str) or not profession or len(profession) > 160:
                 raise ValueError("villager_roster_invalid_profession")
             persona = (native_persona.strip()[:3500] + "\n" if native_persona.strip() else "") + VILLAGER_POLICY
