@@ -198,7 +198,7 @@ import {
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
-  parseSpatialObservation, spatialArgumentDiagnostic, SPATIAL_QUERY_EXAMPLE, SPATIAL_TOOL_TEXT_CAP,
+  parseSpatialObservation, spatialArgumentDiagnostic, spatialLegalExampleForMode, SPATIAL_TOOL_TEXT_CAP,
   summarizeSpatialObservation,
 } from './spatial-observation.ts';
 
@@ -1557,7 +1557,13 @@ export class MinecraftWorld implements World {
   /** mc_escape 的落点流水:同一个点短时间反复逃回时,回执照实说这是第几次 */
   protected escapeLog: Array<{ key: string; at: number }> = [];
   private observeScope = '';
-  private readonly observeCache = new Map<string, { observedAt: string; revision: string; summary: Record<string, unknown> }>();
+  private readonly observeCache = new Map<string, {
+    observedAt: string;
+    revision: string;
+    summary: Record<string, unknown>;
+    lastFullObservedAtMs?: number;
+    fullRepeatCount?: number;
+  }>();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
   private readonly recentActionContracts = new Map<string, number>();
@@ -4390,7 +4396,7 @@ export class MinecraftWorld implements World {
           const minimal = { status, reason: 'text_budget', retryable: false,
             next_safe_read: { mode: 'voxels', bounds: [0, 0, 0, 0, 0, 0] },
             ...(status === 'invalid_arguments' ? {
-              executed: false, minimal_legal_example: SPATIAL_QUERY_EXAMPLE,
+              executed: false, minimal_legal_example: spatialLegalExampleForMode(args.mode),
               errors: [{ path: typeof problem?.path === 'string' ? problem.path.slice(0, 160) : '/mode',
                 problem: '参数未通过验证，过长的诊断细节已省略。' }],
             } : {}),
@@ -4467,6 +4473,11 @@ export class MinecraftWorld implements World {
               });
             }
           }
+          const withinFullBurst = detail === 'full' && !hasCursor
+            && unchanged
+            && previous?.lastFullObservedAtMs !== undefined
+            && nowMs - previous.lastFullObservedAtMs <= 8_000;
+          const nextFullRepeat = withinFullBurst ? (previous.fullRepeatCount ?? 1) + 1 : 1;
           if (readout) {
             this.observeCache.delete(cacheKey);
             if (this.observeCache.size >= 16) {
@@ -4474,7 +4485,14 @@ export class MinecraftWorld implements World {
               if (oldest !== undefined) this.observeCache.delete(oldest);
             }
             this.observeCache.set(cacheKey, {
-              observedAt: unchanged ? previous.observedAt : observedAt, revision: readout.revision, summary,
+              observedAt: unchanged ? previous.observedAt : observedAt,
+              revision: readout.revision,
+              summary,
+              ...(detail === 'full' && !hasCursor
+                ? { lastFullObservedAtMs: nowMs, fullRepeatCount: nextFullRepeat }
+                : unchanged && previous?.lastFullObservedAtMs !== undefined
+                  ? { lastFullObservedAtMs: previous.lastFullObservedAtMs, fullRepeatCount: previous.fullRepeatCount }
+                  : {}),
             });
           }
           const recordFreshHistory = () => {
@@ -4485,7 +4503,24 @@ export class MinecraftWorld implements World {
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
           if (detail === 'full') {
             if (!hasCursor) this.consecutiveObserveCount = nextTotal;
-            return reply(next ? { ...data, next_safe_read: { ...next, detail } } : data, false, readout);
+            const fullData = next ? { ...data, next_safe_read: { ...next, detail } } : data;
+            if (!hasCursor && unchanged && previous && nextFullRepeat >= 3) {
+              const compactText = {
+                status: 'reused',
+                reused: true,
+                mode: parsed.mode,
+                detail,
+                changed: false,
+                query_anchor: anchor,
+                observed_at: observedAt,
+                since: previous.observedAt,
+                repeat_count: nextFullRepeat,
+                ...(next ? { next_safe_read: { ...next, detail } } : {}),
+                note: '数秒内连续重复同一 detail:"full" 查询且读数未变（revision 一致），已省略重复全文；请基于已有结果行动或更换坐标/模式，勿连刷同一查询。',
+              };
+              return reply(fullData, false, readout, compactText);
+            }
+            return reply(fullData, false, readout);
           }
           if (!hasCursor) {
             this.consecutiveObserveCount = nextTotal;

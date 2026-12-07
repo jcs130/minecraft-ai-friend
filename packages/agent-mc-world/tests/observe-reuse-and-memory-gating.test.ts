@@ -183,4 +183,57 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     expect((await writeNote(11)).failed).not.toBe(true);
     expect((await writeNote(12)).failed).toBe(true);
   });
+
+  it('returns mode-matched minimal_legal_example on invalid spatial args and compresses 3rd+ unchanged detail:full burst within 8s', async () => {
+    const { r, world } = fixture();
+    const observe = world.tools().find(t => t.name === 'mc_observe')!;
+    const ctx = { role: 'test', log: r.host.log };
+
+    // 1) Mode-aware diagnostic examples (unit-vector mistake on rays, missing/oversized sites, invalid summary)
+    const badRays = await observe.handler({ mode: 'rays', rays: [[0, 1, 0], [-1, 0, 0]] }, ctx) as any;
+    expect(badRays.failed).toBe(true);
+    expect(badRays.data.minimal_legal_example).toEqual({ mode: 'rays', rays: [[0, 0, 16]] });
+
+    const badSites = await observe.handler({ mode: 'sites' }, ctx) as any;
+    expect(badSites.failed).toBe(true);
+    expect(badSites.data.minimal_legal_example).toEqual({ mode: 'sites', sites: [[0, 64, 0]] });
+
+    const badSummary = await observe.handler({ mode: 'summary', bounds: [-1, 0, -1, 1, 1, 1] }, ctx) as any;
+    expect(badSummary.failed).toBe(true);
+    expect(badSummary.data.minimal_legal_example).toEqual({ mode: 'summary' });
+
+    const badVoxels = await observe.handler({ mode: 'voxels', bounds: [0, 0] }, ctx) as any;
+    expect(badVoxels.failed).toBe(true);
+    expect(badVoxels.data.minimal_legal_example).toEqual({ mode: 'voxels', bounds: [0, 0, 0, 0, 0, 0] });
+
+    // 2) Rapid identical detail:"full" sites burst at unchanged position:
+    // calls 1 & 2 preserve full readout text; call 3+ returns compact reused text while keeping full structured data
+    const query = { mode: 'sites', sites: [[1, 64, 0]], detail: 'full' };
+    const full1 = await observe.handler(query, ctx) as any;
+    expect(full1.failed).not.toBe(true);
+    expect(JSON.parse(full1.text).readout).toBeDefined();
+
+    const full2 = await observe.handler(query, ctx) as any;
+    expect(full2.failed).not.toBe(true);
+    expect(JSON.parse(full2.text).readout).toBeDefined();
+
+    const full3 = await observe.handler(query, ctx) as any;
+    expect(full3.failed).not.toBe(true);
+    const full3Text = JSON.parse(full3.text);
+    expect(full3Text.status).toBe('reused');
+    expect(full3Text.reused).toBe(true);
+    expect(full3Text.repeat_count).toBe(3);
+    expect(full3.text.length).toBeLessThan(full1.text.length);
+    // Structured data and observation metadata remain complete (never throttled)
+    expect(full3.data.status).not.toBe('throttled');
+    expect(full3.data.readout.revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(full3.meta?.observation?.revision).toBe(full3.data.readout.revision);
+
+    // 3) Once a target block changes, the next detail:"full" query returns fresh full text immediately
+    r.set(1, 64, 0, 'stone');
+    const afterChange = await observe.handler(query, ctx) as any;
+    expect(afterChange.failed).not.toBe(true);
+    expect(JSON.parse(afterChange.text).status).not.toBe('reused');
+    expect(JSON.parse(afterChange.text).readout).toBeDefined();
+  });
 });

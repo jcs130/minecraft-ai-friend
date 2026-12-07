@@ -37,6 +37,13 @@ export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additi
     description: `${SPATIAL_RAY_BOUNDS_DOC}. Angles are relative and range is in blocks. [0,0,24] looks ahead. Each result includes its worldBearing. Default 3×5 fan at 24 blocks. Collision rays stop at glass even though vision can pass through it.` },
 } };
 
+export function spatialLegalExampleForMode(mode: unknown): Record<string, unknown> {
+  if (mode === 'rays') return { mode: 'rays', rays: [[0, 0, 16]] };
+  if (mode === 'sites') return { mode: 'sites', sites: [[0, 64, 0]] };
+  if (mode === 'summary') return { mode: 'summary' };
+  return SPATIAL_QUERY_EXAMPLE;
+}
+
 export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem: string) {
   const fields = ['cursor','bounds','format','rays','sites','mode'];
   const field = Object.keys(args).find(k => !(k in SPATIAL_QUERY_SCHEMA.properties))
@@ -46,5 +53,5 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
     errors: [{ path: `/${field}`, expected: SPATIAL_QUERY_SCHEMA.properties[field as keyof typeof SPATIAL_QUERY_SCHEMA.properties]
       ?? { allowed_fields: Object.keys(SPATIAL_QUERY_SCHEMA.properties), additionalProperties: false },
       problem, actual: args[field] ?? null }],
-    minimal_legal_example: SPATIAL_QUERY_EXAMPLE, executed: false };
+    minimal_legal_example: spatialLegalExampleForMode(args.mode), executed: false };
 }
