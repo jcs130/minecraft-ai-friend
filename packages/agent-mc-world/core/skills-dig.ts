@@ -14,7 +14,7 @@ import {
 import { compositionText, noDropMaterials } from './receipt.ts';
 import {
   Upkeep, hitboxBlocks, permittedStockFor, placeReferenceFace, scaffoldNames, stationNotes,
-  standableCell, sweepDrops,
+  standableCell, stepOffCandidates, sweepDrops,
 } from './placement.ts';
 import { worksNote } from './works.ts';
 import { zhName } from './names.ts';
@@ -30,12 +30,13 @@ import {
   untilBlockIds, untilUnknownNote, visibleUntilHits,
 } from './until.ts';
 import { spiralAlignmentError } from './tunnel-alignment.ts';
-import { observedBlock, observationView } from './perception-sight.ts';
+import { currentEyeHeight, firstBlockingBlock, interactionBlockVisible, observedBlock, observationView } from './perception-sight.ts';
 import { chestPartnerCell } from './skills-container.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { storageRecoveryNote, isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
 import { UndergroundDiscoveryTracker } from './underground-discovery.ts';
 import { structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
+import type { StepDecision } from './step-decision.ts';
 
 const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
@@ -675,17 +676,35 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const newCuts = new Set<string>();
   const dugOres: UntilHit[] = [];
   let stepDugWatchHits: UntilHit[] = [];
+  const toolPlan = miningToolPlan(call.tool);
+  let lateralApproachUsed = false;
 
   const digCell = async (c: Cell): Promise<void> => {
     const b = blockAtCell(bot, c);
-    if (!b || b.boundingBox !== 'block') return;
+    if (!b) return stop(`${cellText(c)} 的区块已不可读，停在这。`);
+    if (LIQUIDS.has(b.name)) return stop(`${cellText(c)} 碰上${zhName(b.name)}，停在这。`);
+    if (b.boundingBox !== 'block') return;
     const permission = breakPermissionNote(bot, b);
     if (permission) stop(permission);
     const preservation = structureProtectionEvidence(bot, b);
     if (preservation) stop(`${structureProtectionNote(preservation)}。沿现有通路绕行或另选开挖面`, 'protection-denied');
     // 挖开前检查六个正邻格的岩浆，覆盖侧面和后方。
     if (nearLavaAt(bot, c)) stop(`(${c.x}, ${c.y}, ${c.z}) 紧贴着岩浆,不敢挖,停在这。`);
-    await equipToolFor(bot, b, ctx, miningToolPlan(call.tool));
+    try {
+      await equipToolFor(bot, b, ctx, toolPlan);
+    } catch (error) {
+      if (!(error instanceof SkillBlocked)) throw error;
+      const tool = chooseTool(bot, b, ctx, toolPlan);
+      if (!tool.error || tool.error !== error.message) throw error;
+      const required = toolPlan.mode === 'exact' ? toolPlan.item : tool.need;
+      const remedy = required
+        ? `先到安全落脚点补充 ${required}${toolPlan.mode === 'exact' ? '' : ' 或能保住掉落的更高等级工具'}；需合成时核对工作台及材料。`
+        : '先到安全落脚点检查工具耐久和装备。';
+      return stop(`${cellText(c)}：${error.message}；${remedy}`, 'resource-unavailable', undefined, {
+        continue_when: remedy,
+        next_safe_read: { tool: 'mc_bag', arguments: { detail: 'slots' } },
+      });
+    }
     if (typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null)) {
       noDrop++;
       noDropSample = b.name;
@@ -772,15 +791,43 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       + `${collectHint}，停在这${tailTag}`;
   };
   /** 未到终点即受阻，分别报告实际挖掘位置、垫脚量和停止原因。 */
-  const stop = (why: string, code?: SkillBlocked['code'], blockedFooting?: Cell): never => {
+  const stop = (why: string, code?: SkillBlocked['code'], blockedFooting?: Cell,
+    decision?: Partial<StepDecision>): never => {
     if (newCuts.size > 0 || blockedFooting) underground?.sample(newCuts, blockedFooting);
     const discovery = underground?.receiptNote();
     const reason = `${kind}没${arrive}:${why}`;
-    if (!discovery) throw new SkillBlocked(reason, facts(), 'local', code);
+    const progress = { completed: steps, remaining: planned - steps, unit: 'cells' as const, ...decision };
+    if (!discovery) throw new SkillBlocked(reason, facts(), 'local', code, progress);
     const [sighting, followUp] = discovery.split('\n');
-    throw new SkillBlocked(`${sighting}\n${reason}\n${followUp}`, facts(), 'local', code);
+    throw new SkillBlocked(`${sighting}\n${reason}\n${followUp}`, facts(), 'local', code, progress);
   };
-  const carveExposedFaces = async (cells: readonly Cell[]): Promise<void> => {
+  const repositionForSpiralFace = async (pending: readonly Cell[]): Promise<boolean> => {
+    if (lateralApproachUsed || !canApproachWalkOnly(bot) || !bot.entity.onGround) return false;
+    const from = bot.entity.position;
+    const eyeHeight = currentEyeHeight(bot);
+    const first = pending[0];
+    const spot = stepOffCandidates(bot, first).find((candidate) => {
+      const center = { x: candidate.x + 0.5, y: candidate.y, z: candidate.z + 0.5 };
+      const eye = { ...center, y: center.y + eyeHeight };
+      return !nearLavaAt(bot, candidate) && corridorSafe(bot, from, center)
+        && pending.some(cell => interactionBlockVisible(bot, cell, eye));
+    });
+    if (!spot) return false;
+    lateralApproachUsed = true;
+    const releaseWalkOnly = walkOnlyPath(bot);
+    try {
+      await gotoGoalOnce(bot, new goals.GoalBlock(spot.x, spot.y, spot.z), ctx, 2_000);
+      await settleOnGround(bot, ctx, 500);
+    } catch (error) {
+      if (error instanceof Aborted || error instanceof SkillBlocked && error.code === 'navigation-location-changed') throw error;
+      return false;
+    } finally {
+      releaseWalkOnly();
+    }
+    checkAbort(ctx);
+    return bot.entity.onGround && cellKeyOf(feetOf(bot)) === cellKeyOf(spot);
+  };
+  const carveExposedFaces = async (cells: readonly Cell[], allowReposition = false): Promise<void> => {
     const pending = [...cells];
     while (pending.length > 0) {
       checkAbort(ctx);
@@ -791,12 +838,25 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         return block && (block.boundingBox !== 'block'
           || (observedBlock(bot, cell) && bot.canDigBlock(block)));
       });
-      if (index === -1) return stop(
-        `下一步 ${pending.map(cellText).join('、')} 没有可见且够得着的施工面；未对遮挡方块发包。`,
-        'target-not-visible',
+      if (index !== -1) {
+        const cell = pending[index];
+        try {
+          await digCell(cell);
+          pending.splice(index, 1);
+          continue;
+        } catch (error) {
+          if (!allowReposition || !(error instanceof SkillBlocked) || error.code !== 'target-not-visible') throw error;
+        }
+      }
+      if (allowReposition && await repositionForSpiralFace(pending)) continue;
+      const blocker = firstBlockingBlock(bot, pending[0], true);
+      const remedy = blocker
+        ? `可见遮挡：${cellText(blocker.cell)} 的${zhName(blocker.name)}。先选安全站位或核对能否移除遮挡格。`
+        : '先核对当前落脚和可见断面，再选择新开挖面或沿现成通路绕行。';
+      return stop(
+        `下一步 ${pending.map(cellText).join('、')} 没有可见且够得着的施工面；${remedy}未对不可见方块发包。`,
+        'target-not-visible', undefined, { continue_when: remedy },
       );
-      const [cell] = pending.splice(index, 1);
-      await digCell(cell);
     }
   };
   /**
@@ -848,7 +908,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
           undefined, next);
       }
       stepDugWatchHits = [];
-      await carveExposedFaces(carve);
+      await carveExposedFaces(carve, true);
       try {
         await gotoGoal(bot, new goals.GoalBlock(next.x, next.y, next.z), ctx);
       } catch (err) {
