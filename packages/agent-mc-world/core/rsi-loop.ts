@@ -1,6 +1,6 @@
 /** Distill bounded local failure evidence and recall it as unverified historical guidance. */
 import { normalizeDimension } from './escape.ts';
-import { GameMemoryBook, type GameMemoryContext } from './game-memory.ts';
+import { GameMemoryBook, memoryDimension, type GameMemoryContext } from './game-memory.ts';
 import type { MethodLibrary } from './method-library.ts';
 import { experienceHash, OperationExperienceBook, type OperationExperience } from './operation-experience.ts';
 import type { MinecraftServerGuide } from './server-guide.ts';
@@ -15,12 +15,13 @@ export interface DistillResult {
 }
 
 export interface BlockedHint {
-  lesson: { id: string; summary: string; score: number } | null;
+  lesson: { id: string; ref: string; summary: string; score: number } | null;
   method: { id: string; description: string; revision: string; winRate: number | null; score: number } | null;
 }
 
-function normalizeFailureCause(execution: NonNullable<OperationExperience['execution']>): { key: string; label: string | null } {
-  const raw = (execution.reason || execution.code || '').replace(/[\x00-\x1f\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+function normalizeFailureCause(execution: { code?: string; reason?: string }): { key: string; label: string | null } {
+  const reason = /^探路到\s*.*[:：]$/u.test(execution.reason?.trim() ?? '') ? undefined : execution.reason;
+  const raw = (reason || execution.code || '').replace(/[\x00-\x1f\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!raw) return { key: 'generic', label: null };
   // Strip specific block coordinates and numeric counts so repeated blockers at different locations cluster together.
   const clusterText = raw
@@ -31,7 +32,11 @@ function normalizeFailureCause(execution: NonNullable<OperationExperience['execu
   return { key: `${execution.code ?? ''}:${clusterText}`, label };
 }
 
-function failureSignature(row: OperationExperience) {
+function causeTagFor(skill: string, cause: ReturnType<typeof normalizeFailureCause>): string | null {
+  return cause.label ? 'cause:' + experienceHash([skill, cause.key]).slice(0, 24) : null;
+}
+
+function failureSignature(row: OperationExperience, context: GameMemoryContext) {
   const execution = row.execution;
   if (!execution?.terminal || !['blocked', 'partial', 'failed'].includes(execution.phase)) return null;
   const failedStep = execution.failedStep;
@@ -40,8 +45,9 @@ function failureSignature(row: OperationExperience) {
   const skill = failedStep?.skill ?? hesitant?.skill ?? row.operations.at(-1);
   if (!skill || !/^[a-z_]{1,40}$/u.test(skill)) return null;
   const rawDim = row.before?.dimension?.trim() || row.after?.dimension?.trim();
-  const dimension = rawDim ? normalizeDimension(rawDim) : null;
+  const dimension = rawDim ? memoryDimension(context,rawDim) : null;
   const phase = execution.phase;
+  if (/^探路到\s*.*[:：]$/u.test(execution.reason?.trim() ?? '') && !execution.code) return null;
   const observed = hesitant?.status ?? 'unavailable';
   const cause = normalizeFailureCause(execution);
   const key = experienceHash([execution.kind, row.tool, skill, phase, dimension, cause.key]);
@@ -49,7 +55,18 @@ function failureSignature(row: OperationExperience) {
     ? (dimension?.startsWith('minecraft:') ? [dimension, dimension.slice('minecraft:'.length)] : [dimension])
         .flatMap(dim => ['unchanged', 'unknown', 'unavailable'].map(obs => experienceHash([execution.kind, row.tool, skill, phase, dim, obs])))
     : [];
-  return { key, legacyKeys, skill, dimension, phase, observed, causeLabel: cause.label, identity: `${row.run}:${execution.kind}:${execution.id}` };
+  if (rawDim && normalizeDimension(rawDim) !== dimension)
+    legacyKeys.push(experienceHash([execution.kind, row.tool, skill, phase, normalizeDimension(rawDim), cause.key]));
+  const causeTag = causeTagFor(skill, cause);
+  return { key, legacyKeys, skill, dimension, phase, observed, causeTag, causeLabel: cause.label, identity: `${row.run}:${execution.kind}:${execution.id}` };
+}
+
+function matchesPreviousCause(summary: string, skill: string, reason: string): boolean {
+  // Legacy lessons lack a cause tag. Accept only the exact normalized diagnosis,
+  // never a route heading, a generic blocked note or a shared skill alone.
+  const previous = /^([a-z_]+) 多次因「(.+?)」/u.exec(summary);
+  return previous?.[1] === skill
+    && normalizeFailureCause({ reason: previous[2] }).key === normalizeFailureCause({ reason }).key;
 }
 
 const bounded = (value: number | undefined, fallback: number, min: number, max: number) => {
@@ -90,7 +107,7 @@ export class RsiDistiller {
     const seen = new Set<string>();
     for (const row of recentRows) {
       if (row.kind !== 'operation') continue;
-      const sig = failureSignature(row);
+      const sig = failureSignature(row,context);
       if (!sig || seen.has(sig.identity)) continue;
       seen.add(sig.identity);
       const prev = clusters.get(sig.key);
@@ -118,7 +135,7 @@ export class RsiDistiller {
     const lessons: DistillResult['lessons'] = [];
 
     for (const [key, cluster] of repeated) {
-      const { skill, dimension, phase, observed, legacyKeys, causeLabel } = cluster.signature;
+      const { skill, dimension, phase, observed, legacyKeys, causeTag, causeLabel } = cluster.signature;
       const tag = `rsi:${key.slice(0, 24)}`;
       const tags = [...new Set([tag, ...legacyKeys.map(k => `rsi:${k.slice(0, 24)}`)])].slice(0, 12);
       const prior = this.book.execute({ action: 'search', kind: 'lesson', tags,
@@ -142,7 +159,7 @@ export class RsiDistiller {
         kind: 'lesson',
         summary,
         content,
-        tags: ['rsi-lesson', tag, `skill:${skill}`],
+        tags: ['rsi-lesson', tag, `skill:${skill}`, ...(causeTag ? [causeTag] : [])],
         ...(dimension ? { dimension } : {}),
         source: {
           kind: 'agent_note',
@@ -170,7 +187,7 @@ export class RsiDistiller {
   blockedHints(
     context: GameMemoryContext,
     query: string,
-    options: { minScore?: number; methodLibrary?: MethodLibrary; guide?: MinecraftServerGuide; skills?: readonly string[] } = {},
+    options: { minScore?: number; methodLibrary?: MethodLibrary; guide?: MinecraftServerGuide; skills?: readonly string[]; failure?: { skill: string; code?: string; reason?: string } } = {},
   ): BlockedHint {
     const clean = query.trim().slice(0, 200);
     const minScore = options.minScore ?? 0.016;
@@ -180,13 +197,26 @@ export class RsiDistiller {
     if (this.directory) {
       try {
         const skills = options.skills?.slice(0, 12);
+        // Passive injection needs matching evidence, not just a shared verb.
+        // Explicit searches may still recall broader or older historical notes.
+        const failure = options.failure;
+        const cause = failure && normalizeFailureCause(failure);
+        const required = failure && cause && causeTagFor(failure.skill, cause);
+        const matchesFailure = (item: { tags: string[]; summary: string }) => {
+          if (!failure) return true;
+          if (!required || !cause?.label) return false;
+          if (item.tags.includes(required)) return true;
+          return item.tags.includes('rsi-lesson') && !item.tags.some(t => t.startsWith('cause:'))
+            && matchesPreviousCause(item.summary, failure.skill, cause.label);
+        };
         const now = Date.now();
         const matches = this.book.execute({ action: 'search', kind: 'lesson', limit: 20,
           ...(skills?.length ? { tags: skills.map(skill => `skill:${skill}`) } : { query: clean }) }, context, {
-          include: item => (!item.expiresAt || Date.parse(item.expiresAt) > now)
+          include: item => matchesFailure(item)
+            && (!item.expiresAt || Date.parse(item.expiresAt) > now)
             && (item.dimension !== null || !item.tags.includes('rsi-lesson')),
         });
-        const candidates = matches.entries as Array<{ id: string; summary: string; tags: string[] }>;
+        const candidates = matches.entries as Array<{ id: string; revision: number; summary: string; tags: string[] }>;
         if (candidates.length > 0) {
           const ranked = rankHybridDocuments(
             candidates.map(c => ({ id: c.id, title: c.summary, text: c.summary, tags: c.tags, raw: c })),
@@ -196,6 +226,7 @@ export class RsiDistiller {
           if (ranked[0] && ranked[0].score >= minScore && ranked[0].lexicalScore > 0) {
             lesson = {
               id: ranked[0].doc.id,
+              ref: `mc-memory:${ranked[0].doc.id}:${ranked[0].doc.raw.revision}`,
               summary: ranked[0].doc.title,
               score: Number(ranked[0].score.toFixed(4)),
             };

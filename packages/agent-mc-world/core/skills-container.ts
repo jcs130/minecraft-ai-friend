@@ -753,7 +753,7 @@ const COUNTER_CLOCKWISE: Record<string, Cell> = {
  * 顺时针一侧,type=right 在逆时针一侧。两半开出来是同一扇窗。
  */
 export function chestPartnerCell(bot: Bot, cell: Cell): Cell | null {
-  const props = blockAtCell(bot, cell)?.getProperties() as { facing?: string; type?: string } | undefined;
+  const props = blockAtCell(bot, cell)?.getProperties?.() as { facing?: string; type?: string } | undefined;
   const side = props?.type === 'left' ? CLOCKWISE : props?.type === 'right' ? COUNTER_CLOCKWISE : null;
   const d = side && props?.facing ? side[props.facing] : undefined;
   return d ? { x: cell.x + d.x, y: cell.y, z: cell.z + d.z } : null;

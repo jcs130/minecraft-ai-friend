@@ -20,7 +20,7 @@ import { type ItemStack } from './terrain.ts';
 import { contentsText } from './receipt.ts';
 import { selectionMenuTitle } from './window-semantics.ts';
 import { approachContainer } from './container-water-footing.ts';
-import { canonicalStorageTargetKey, hasScopedStorageWindows, openStorageWindow, storageOpenBackoff } from './storage-window.ts';
+import { canonicalStorageTargetKey, checkStorageTaskOpenRetry, hasScopedStorageWindows, openStorageWindow, storageOpenBackoff } from './storage-window.ts';
 
 
 /** 三种磨损态的铁砧都认 */
@@ -624,6 +624,8 @@ export async function openNearbyContainer(
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
   // 已够得到时直接开窗。近处强制寻路可能把人从箱边挪开甚至超时，
   // 令「先取大背包、再存箱」只做成前半步，反而重新塞满随身栏。
+  checkAbort(ctx);
+  if (hasScopedStorageWindows(bot)) checkStorageTaskOpenRetry(bot, spot, ctx);
   await approachContainer(bot, () => reachCell(bot, spot, ctx, { preserveTerrainWhenObstructed: true }));
   const block = bot.blockAt(new Vec3(spot.x, spot.y, spot.z));
   if (!block) throw new SkillBlocked(`${zhName(spot.name)}不见了`);

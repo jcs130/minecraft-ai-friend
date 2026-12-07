@@ -8,6 +8,7 @@ import { nowIso } from './support/runtime.mjs';
 
 /** 死亡时刻、服务端死因原文与坐标；未获取死因时为 null。 */
 interface DeathFact {
+  scope?: string;
   at: string;
   cause: string | null;
   /** `维度:x,y,z`(floor 口径);读不到死亡点为 null */
@@ -59,6 +60,7 @@ export function loadDeaths(file: string | null): DeathToll {
         .filter((f): f is DeathFact => !!f && typeof (f as DeathFact).at === 'string')
         .map((f) => ({
           at: f.at,
+          ...(typeof f.scope === 'string' ? { scope: f.scope } : {}),
           cause: typeof f.cause === 'string' ? f.cause : null,
           cell: typeof f.cell === 'string' ? f.cell : null,
         }))
@@ -86,13 +88,13 @@ export class DeathBook {
   record(
     world: string,
     at: Date = new Date(),
-    fact?: { cause?: string | null; cell?: string | null },
+    fact?: { scope?: string; cause?: string | null; cell?: string | null },
   ): { today: number; total: number; hereToday: number } {
     const day = dayKey(this.timezone, at);
     if (this.toll.world !== world) this.toll = { world, day, today: 0, total: 0, lastCauses: [] };
     if (this.toll.day !== day) this.toll = { ...this.toll, day, today: 0 };
     const cell = fact?.cell ?? null;
-    const entry: DeathFact = { at: nowIso(this.timezone, at), cause: fact?.cause ?? null, cell };
+    const entry: DeathFact = { ...(fact?.scope ? { scope: fact.scope } : {}), at: nowIso(this.timezone, at), cause: fact?.cause ?? null, cell };
     const lastCauses = [...this.toll.lastCauses, entry].slice(-LAST_CAUSES_CAP);
     this.toll = { ...this.toll, today: this.toll.today + 1, total: this.toll.total + 1, lastCauses };
     this.save();
@@ -109,6 +111,29 @@ export class DeathBook {
     if (Math.abs(at.getTime() - new Date(last.at).getTime()) > 15_000) return;
     last.cause = cause;
     this.save();
+  }
+
+  /** Only recent scoped history. Never assume that a previous location is still occupied. */
+  challenge(scope: string, dimension: string, now = Date.now()): import('../src/contracts/options.ts').MinecraftOption | null {
+    if (!scope || !dimension) return null;
+    const rows = this.toll.lastCauses.filter(f => {
+      const age = now - Date.parse(f.at);
+      return f.scope === scope && f.cell?.slice(0, f.cell.lastIndexOf(':')) === dimension
+        && age >= 0 && age <= 48 * 3600_000 && f.cause?.trim();
+    });
+    const last = [...rows].reverse().find(f => rows.some(g => g !== f && g.cause === f.cause)) ?? rows.at(-1);
+    if (!last) return null;
+    const matches = rows.filter(f => f.cause === last.cause);
+    return {
+      id: 'core.revisit-challenge', intents: ['explore', 'method'], title: '回来突破上次的难关',
+      purpose: '可以把值得再去的地方列为挑战。先定一个能验证的小目标，换一种做法，比较这次多探索到了什么。也可先准备或搁置。',
+      support: 'unknown',
+      evidence: [`近48小时记录中同一死因 ${matches.length} 次，${last.cause!.replace(/\s+/gu, ' ').slice(0,96)}`,
+        ...matches.slice(-2).map(f => `${f.at} 历史位置 ${f.cell}`)],
+      checks: ['核对原目标、当前物资和路线。旧记录不证明现场未变。以实际发现、抵达或带回物资验收。'],
+      read: [{ tool: 'mc_goal', args: {} }, { tool: 'mc_bag', args: {} }],
+      source: { kind: 'core', reference: 'death-history', observedAt: last.at },
+    };
   }
 
   count(at: Date = new Date()): { today: number; total: number } {

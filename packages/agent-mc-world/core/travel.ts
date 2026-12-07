@@ -1617,7 +1617,7 @@ export function breakPermissionNote(bot: Bot, block: NonNullable<ReturnType<Bot[
     : `(${x}, ${y}, ${z}) 的破坏权限尚未从服务端同步，先不挖`;
 }
 
-export async function digBlock(bot: Bot, target: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext): Promise<void> {
+export async function digBlock(bot: Bot, target: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext, deferLedger = false): Promise<void> {
   const permission = breakPermissionNote(bot, target);
   if (permission) throw new SkillBlocked(permission, [], 'server', 'protection-denied', { completed: 0, remaining: 1, unit: 'cells' });
   // Mineflayer's range check does not test line of sight. The native dig
@@ -1648,7 +1648,7 @@ export async function digBlock(bot: Bot, target: NonNullable<ReturnType<Bot['blo
     clearTimeout(guard);
   }
   // 挖掉的那一格若在容器账本上,账跟着划掉——不然几何族试算还会点名一座已经不在的工作台
-  ctx.chests?.forget(dimensionOf(bot), target.position);
+  if (!deferLedger) ctx.chests?.forget(dimensionOf(bot), target.position);
 }
 
 export function findEntity(

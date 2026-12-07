@@ -174,7 +174,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'server_travel'; command: string; at: Anchor; within: number; dimension?: string }
   | { skill: 'chat'; text: string }
   | { skill: 'gesture'; name?: string; motion: 'wave' | 'bow' | 'nod' | 'beckon' | 'shake_head' | 'jump_cheer' | 'crouch_greeting' | 'spin' }
-  | { skill: 'menu_click'; slot?: number; name?: string; button?: 'left' | 'right' }
+  | { skill: 'menu_click'; slot?: number; name?: string; button?: 'left' | 'right'; sellOneQuote?: string }
   | { skill: 'menu_close' }
   | { skill: 'swap_hands' }
   | {
@@ -1726,7 +1726,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     doc: `{"skill":"excavate","shape":"box","anchors":[[160,-58,95],[168,-52,102]]}
                                                  按形状挖空间,shape/锚点同 build。一单最多 512 块;
                                                  保留可见结构材料和设施下方的支撑格。坐标和材料匹配不能证明归属。
-                                                 保留储物容器。主动拆除可用两个相同锚点指定一格并加 storage:"remove"，本步会报告确认的掉落和入包。
+                                                 保留储物容器。主动拆除可用两个相同锚点指定一格并加 storage:"remove"，搬家宜先 take、stow 至新址并开箱核对。拆除只报告掉落与入包净增。
                                                  紧贴液体的格子不挖。tool 不写=节约耐久;"fastest"=本步最快;
                                                  物品 id=本步精确指定,都不改长期设置`,
     parse: parseShaped('excavate'),
@@ -2259,11 +2259,12 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'menu_click',
     doc: `{"skill":"menu_click","slot":13}           点当前服务端菜单的第 13 格；先用 mc_window 读格子名与说明
 {"skill":"menu_click","name":"返回"}       按名称或说明文字点唯一匹配的格子；多格匹配时改用 slot
-只点菜单区，不点背包格。名称或说明含点券/购买/出售/交易/价格等的格子会被拒绝，不花钱。点完读服务端消息和位置确认效果。`,
+只点菜单区，不点背包格。默认拒绝交易。仅当前服显式许可且 mc_command window 给出 sellOneQuote 时，可核对自有余料后按报价右键卖一个。点击后查服务端消息、库存和余额，未知勿重试。`,
     fields: [
       { key: 'slot', kind: 'int', lo: -1, hi: 89, def: -1, unit: '格', doc: '-1 或不写 = 按 name 选' },
       { key: 'name', kind: 'string', hint: '格子显示名或说明中的文字' },
       { key: 'button', kind: 'enum', values: ['left', 'right'], error: 'menu_click 的 button 只认 left/right' },
+      { key: 'sellOneQuote', kind: 'string', hint: '仅卖一个时照抄当前报价，须同时指定 slot 和 button:right' },
     ],
   },
   {

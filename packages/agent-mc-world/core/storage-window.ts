@@ -12,23 +12,27 @@ import { canSeeEntity } from './terrain.ts';
 type Window = NonNullable<Bot['currentWindow']>;
 type Block = NonNullable<ReturnType<Bot['blockAt']>>;
 type Cell = { x: number; y: number; z: number };
-type ActionContext = { aborted(): boolean; abortedBy?(): string | null };
+type ActionContext = { aborted(): boolean; abortedBy?(): string | null; taskId?: number; signal?: AbortSignal };
+type TaskOpenTimeout = { taskId: number; signal?: AbortSignal; from: Vec3 };
+type StorageOpenFailure = { until: number; reason: string; taskTimeout?: TaskOpenTimeout };
 const OPEN_DEADLINE_MS = 20_000;
 const OPEN_BACKOFF_MS = 120_000;
 const MAX_FAILED_STORAGE_TARGETS = 256;
+const SAME_OPEN_ORIGIN_DISTANCE = 0.75;
 const connected = new WeakSet<Bot>();
 const active = new WeakSet<Bot>();
-const failed = new WeakMap<Bot, Map<string, { until: number; reason: string }>>();
+const failed = new WeakMap<Bot, Map<string, StorageOpenFailure>>();
 
 /** Marks bodies using the native Minecraft core connection while retaining custom openContainer adapters. */
 export function enableScopedStorageWindows(bot: Bot): void { connected.add(bot); }
 export function hasScopedStorageWindows(bot: Bot): boolean { return connected.has(bot); }
 
 export class StorageOpenError extends SkillBlocked {
-  constructor(readonly reason: 'decode' | 'timeout' | 'window-mismatch' | 'server-closed') {
+  constructor(readonly reason: 'decode' | 'timeout' | 'window-mismatch' | 'server-closed' | 'task-timeout-backoff') {
     const detail = {
       decode: '窗口物品包解码失败，容器内容未知',
       timeout: '等待窗口物品包超时，容器内容未知',
+      'task-timeout-backoff': '同一任务刚才在相同站位打开这个容器时等待窗口物品包超时，本步未再次开窗或存取；内容仍未知，可换箱或确认现场后另起任务复查',
       'window-mismatch': '收到的窗口与储物交互不符，容器内容未知',
       'server-closed': '服务器在窗口物品到达前关闭了窗口，容器内容未知',
     }[reason];
@@ -65,20 +69,37 @@ export function canonicalStorageTargetKey(bot: Bot, cell: Cell): string {
 
 function failedKey(bot: Bot, cell: Cell): string { return `${scopeKey(bot)}:${canonicalStorageTargetKey(bot, cell)}`; }
 
-export function storageOpenBackoff(bot: Bot, cell: Cell, now = Date.now()): string | undefined {
+function liveStorageOpenFailure(bot: Bot, cell: Cell, now = Date.now()): StorageOpenFailure | undefined {
   const history = failed.get(bot);
   const key = failedKey(bot, cell);
   const value = history?.get(key);
   if (!value) return undefined;
-  if (value.until > now) return value.reason;
+  if (value.until > now) return value;
   history?.delete(key);
   return undefined;
+}
+
+export function storageOpenBackoff(bot: Bot, cell: Cell, now = Date.now()): string | undefined {
+  return liveStorageOpenFailure(bot, cell, now)?.reason;
+}
+
+/** A native timeout only blocks an identical follow-on attempt within the same task. */
+export function checkStorageTaskOpenRetry(bot: Bot, cell: Cell, ctx: ActionContext): void {
+  if (ctx.taskId === undefined) return;
+  const timeout = liveStorageOpenFailure(bot, cell)?.taskTimeout;
+  const position = bot.entity?.position;
+  if (timeout?.taskId === ctx.taskId && timeout.signal === ctx.signal
+    && position && position.distanceTo(timeout.from) < SAME_OPEN_ORIGIN_DISTANCE) {
+    throw new StorageOpenError('task-timeout-backoff');
+  }
 }
 
 /** Uses the installed Mineflayer window extensions and owns the wait itself. */
 export async function openStorageWindow(
   bot: Bot, block: Block, ctx: ActionContext, assertReachable?: () => void,
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  checkAbort(ctx);
+  checkStorageTaskOpenRetry(bot, block.position, ctx);
   return openScopedStorageWindow(bot, ctx, () => {
     assertReachable?.();
     return bot.activateBlock(block);
@@ -152,6 +173,7 @@ async function openScopedStorageWindow(
   if (active.has(bot)) throw new SkillBlocked('已有开箱正在等待回执');
   active.add(bot);
   const scope = scopeKey(bot);
+  let attemptedFrom: Vec3 | undefined;
   try {
     if (bot.currentWindow) {
       if (!inventoryReadConfirmed(bot)) {
@@ -237,6 +259,7 @@ async function openScopedStorageWindow(
       Promise.resolve().then(() => {
         if (finished) return;
         checkAbort(ctx);
+        attemptedFrom = bot.entity?.position?.clone();
         return activate();
       }).catch(error => finish(undefined, error));
     });
@@ -247,7 +270,9 @@ async function openScopedStorageWindow(
       const history = failed.get(bot) ?? new Map();
       failed.set(bot, history);
       history.delete(key);
-      history.set(key, { until: Date.now() + OPEN_BACKOFF_MS, reason: error.message });
+      history.set(key, { until: Date.now() + OPEN_BACKOFF_MS, reason: error.message,
+        ...(error.reason === 'timeout' && ctx.taskId !== undefined && attemptedFrom
+          ? { taskTimeout: { taskId: ctx.taskId, signal: ctx.signal, from: attemptedFrom } } : {}) });
       while (history.size > MAX_FAILED_STORAGE_TARGETS) history.delete(history.keys().next().value!);
     }
     throw error;

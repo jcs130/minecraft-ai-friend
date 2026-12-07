@@ -208,6 +208,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           items: SKILL_STEP_SCHEMA,
         },
         queue: QUEUE_SCHEMA,
+        lessonRef: { type: 'string', description: 'Only when applying a lesson: mc-memory:<id>:<revision>.' },
       },
       examples: [{ steps: [{ skill: 'observe', ...SPATIAL_QUERY_EXAMPLE }] }],
       required: ['steps'],

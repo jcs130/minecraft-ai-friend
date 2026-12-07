@@ -5,7 +5,7 @@ import { GameMemoryBook } from '../../core/game-memory.ts';
 import type { GameMemoryScope } from '../../core/game-memory.ts';
 import type { ExecutionReceipt, ToolDef, ToolOutcome, WorldRequestFacts } from './contracts.ts';
 
-type Pending = { id: string; scope: GameMemoryScope; started: number };
+type Pending = { id: string; scope: GameMemoryScope; started: number; lessonAttribution?: 'recorded' | 'ignored' };
 /** Shared SDK/MCP collector. Recording failures never turn a dispatched body operation into a retryable RPC error. */
 export class ClientOperationLearning {
   private readonly book: OperationExperienceBook;
@@ -51,9 +51,17 @@ export class ClientOperationLearning {
     const own = typeof reference?.handle==='string' ? /^mem:mc-method\/([a-z][a-z0-9-]{0,63})\/([a-f0-9]{64})$/.exec(reference.handle) : null;
     const method = own&&reference?.revision===own[2] ? {id:own[1],revision:own[2]}
       : script&&typeof args.code==='string' ? {id:typeof args.name==='string'?args.name:'inline-script',revision:createHash('sha256').update(args.code).digest('hex')} : undefined;
-    return this.safe(()=>{const scope=this.scope();const row=this.book.begin(scope,this.run,requestId,tool.name,args,this.sample(),
-      {...attribution,...(!attribution?.method&&method?{method}:{})});
-      return {id:row.id,scope,started:performance.now()};});
+    return this.safe(()=>{
+      const facts=this.facts(), scope=facts?.experience?.scope ?? this.fallbackScope();
+      const before=facts?.experience?.observation ?? null;
+      const cited=tool.name.endsWith('_do') && args.lessonRef!==undefined;
+      const ref=cited ? this.notebook.currentLessonRef(args.lessonRef,{scope,dimension:before?.dimension ?? null,dimensionType:facts?.world?.dimensionType}) : null;
+      const refs=ref ? [...new Set([...(attribution?.memoryRefs ?? []),ref])] : null;
+      const recorded=refs && refs.length<=12;
+      const row=this.book.begin(scope,this.run,requestId,tool.name,args,before,
+        {...attribution,...(recorded?{memoryRefs:refs}:{}),...(!attribution?.method&&method?{method}:{})});
+      return {id:row.id,scope,started:performance.now(),...(cited?{lessonAttribution:recorded?'recorded' as const:'ignored' as const}:{})};
+    });
   }
   finish(p:Pending|null,outcome:ToolOutcome|null) {
     if(!p)return null;
@@ -68,6 +76,7 @@ export class ClientOperationLearning {
       // dispatched body call look retryable. Only factual failures are projected.
       const counterexamples=this.safe(()=>this.book.counterexamples(p.scope,row))??[];
       return {id:row.id,protocol:row.schema,dispatch:row.dispatch,goalVerified:false,
+        ...(p.lessonAttribution ? {lessonAttribution:p.lessonAttribution} : {}),
         ...(counterexamples.length?{counterexamples,
           policyHelp:{action:'experience',operation:'policy_help'},
           interpretation:'Historical failures of the same arguments in a comparable scene; not current blockers or learned rewards. Read original evidence, check changed prerequisites, or compare executable alternatives with rank. No action was prevented or replaced.'}:{})};

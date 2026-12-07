@@ -1,17 +1,18 @@
+import { fixtureTerrain } from './fixture-terrain.ts';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
-import { canonicalStorageTargetKey, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
+import { canonicalStorageTargetKey, enableScopedStorageWindows, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
 import { installBorrowedCraftTransactions } from '../core/mineflayer-fixes.ts';
 import { clickInventoryConfirmed, installInventoryClickSync, inventoryClickState,
   INVENTORY_CLICK_CONFIRM_MS } from '../core/inventory-click-sync.ts';
 import { snapshotFromBot, narrateWorld, snapshotFingerprint } from '../core/terrain.ts';
 import { bagStamp, renderBagReadout, renderStorageReadout, renderStoredItemReadout } from '../core/readouts.ts';
 import { skillCraft } from '../core/skills-craft.ts';
-import { skillToss } from '../core/skills-container.ts';
+import { skillStow, skillToss } from '../core/skills-container.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
 import { precheckStep } from '../core/precheck.ts';
 import { parseSteps } from '../core/skills.ts';
@@ -21,6 +22,7 @@ import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { installDeathLifecycle } from '../core/death-lifecycle.ts';
 import { Bridge } from '../core/bridge.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 
 const require = createRequire(import.meta.url);
 const mf = createRequire(require.resolve('mineflayer'));
@@ -104,6 +106,76 @@ it.each([true, false])('uses real 1.21.1 inventory packets for episode freshness
 });
 
 describe('inventory read recovery', () => {
+  it('settles five same-task stows after one native no-window timeout without touching any bag slot', async () => {
+    vi.useFakeTimers();
+    const r = rig('1.21.11');
+    const position = new Vec3(-805, 105, 102);
+    const activateBlock = vi.fn(async () => { /* the server never opens a window */ });
+    Object.assign(r.bot, { entity: { position: position.offset(1, 0, 0) }, blockAt: fixtureTerrain(r.bot.registry, [[position, 'chest']]), activateBlock });
+    enableScopedStorageWindows(r.bot);
+    const names = ['oak_log', 'cobblestone', 'dirt', 'torch', 'apple'];
+    r.full(0, 46, Object.fromEntries(names.map((item, i) => [9 + i, r.raw(item)])));
+    const signal = new AbortController().signal;
+    const ctx = { aborted: () => false, signal, taskId: 1 } as SkillContext;
+    const steps = names.map(item => ({ skill: 'stow' as const, item, count: 1,
+      at: [position.x, position.y, position.z] as [number, number, number] }));
+    const started = Date.now();
+    const pending = (async () => {
+      const receipts: string[] = [];
+      for (const [index, step] of steps.entries()) {
+        receipts.push(await skillStow(r.bot, step, { ...ctx, batch: {
+          taskId: ctx.taskId, index, steps, absorb: vi.fn(),
+        } }).catch((err: Error) => err.message));
+      }
+      return receipts;
+    })();
+    await vi.runAllTimersAsync();
+    const receipts = await pending;
+    expect(activateBlock).toHaveBeenCalledTimes(1);
+    expect(Date.now() - started).toBe(20_000);
+    expect(receipts[0]).toContain('等待窗口物品包超时');
+    expect(receipts.slice(1)).toHaveLength(4);
+    expect(receipts.slice(1).every(text => text.includes('本步未再次开窗或存取'))).toBe(true);
+    expect(r.bot.currentWindow).toBeNull();
+    expect(r.bot.inventory.items().map(item => item.name)).toEqual(names);
+    expect(r.write.mock.calls.some(([name]) => name === 'window_click')).toBe(false);
+  });
+
+  it.each(['target', 'task', 'stand', 'state', 'world'] as const)('allows a real open after %s changes', async changed => {
+    vi.useFakeTimers();
+    const r = rig('1.21.11');
+    const first = new Vec3(-805, 105, 102);
+    const target = changed === 'target' ? first.offset(1, 0, 0) : first;
+    let stateId = 5;
+    const blockAt = (position: Vec3) => ({ name: 'chest', stateId, position, getProperties: () => ({ type: 'single' }) });
+    const activateBlock = vi.fn(async () => {});
+    Object.assign(r.bot, { entity: { position: first.offset(0, 0, 1) }, blockAt, activateBlock });
+    const detach = installWorldIdentity(r.bot);
+    r.client.emit('login', { worldState: { name: 'minecraft:world_new' } });
+    const ctx = { aborted: () => false, signal: new AbortController().signal, taskId: 1 };
+    try {
+      const timeout = expect(openStorageWindow(r.bot, blockAt(first) as never, ctx)).rejects.toMatchObject({ reason: 'timeout' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      await timeout;
+      await expect(openStorageWindow(r.bot, blockAt(first) as never, ctx)).rejects.toMatchObject({ reason: 'task-timeout-backoff' });
+      if (changed === 'stand') r.bot.entity.position.x += 1;
+      if (changed === 'state') stateId++;
+      if (changed === 'world') r.client.emit('respawn', { worldState: { name: 'minecraft:overworld' } });
+      activateBlock.mockImplementation(async () => {
+        const window = r.open(5);
+        r.full(window.id, window.slots.length, { [window.inventoryStart]: r.raw('oak_log', 8) });
+      });
+      const fresh = await openStorageWindow(r.bot, blockAt(target) as never, { ...ctx, taskId: changed === 'task' ? 2 : 1 });
+      expect(fresh).toBe(r.bot.currentWindow);
+      expect(inventoryReadConfirmed(r.bot)).toBe(true);
+      expect(storageOpenBackoff(r.bot, target)).toBeUndefined();
+      expect(activateBlock).toHaveBeenCalledTimes(2);
+      fresh.close();
+    } finally {
+      detach();
+    }
+  });
+
   it('retires the exact Mineflayer opener on a scoped 1.21.11 decode failure and safely reopens a reused window ID', async () => {
     const r = rig('1.21.11');
     const registry = r.bot.registry as any;

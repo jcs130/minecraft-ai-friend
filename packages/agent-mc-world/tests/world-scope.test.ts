@@ -207,7 +207,8 @@ it('actual World request facts keep service scope stable across native levels an
       expect(next.world?.key).toBe(key);
       expect(next.experience?.scope.realm).not.toBe(first.experience?.scope.realm);
       expect(next.experience?.serviceScope).toEqual(first.experience?.serviceScope);
-      expect(next.experience?.observation?.dimension).toBe(`minecraft:${dimension}`);
+      expect(next.experience?.observation?.dimension).toBe(key);
+      expect(next.world?.dimensionType).toBe(dimension);
       expect(next.experience?.scope.account).toBe(next.experience?.serviceScope?.account);
       expect(next.experience?.scope.agent).toBe(next.experience?.serviceScope?.agent);
     }
