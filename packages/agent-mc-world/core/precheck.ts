@@ -279,9 +279,12 @@ function precheckSlots(bot: Bot, call: SkillCall): PrecheckNote | null {
   if (item) {
     const need = slotsNeeded(bot, item, count);
     if (need <= free) return null;
+    const craftFullHint = free === 0 && call.skill === 'craft'
+      ? '；只丢部分数量不会腾格，须整组丢弃至少 1 格杂物或先 stow 进箱子'
+      : '';
     return {
       level: 'soft',
-      text: `包里剩 ${free} 格空位,这一步${zhName(item)}×${count} 预计要占 ${need} 格`,
+      text: `包里剩 ${free} 格空位,这一步${zhName(item)}×${count} 预计要占 ${need} 格${craftFullHint}`,
       rule: `${call.skill}.slots`,
     };
   }

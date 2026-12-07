@@ -463,6 +463,8 @@ export function deriveExpect(bot: Bot, call: SkillCall): Expectation | null {
       // 终点为当前脚下格时，near 恒真，不能用于核验是否挖通；冻结后的相对锚点也适用。
       const c = anchorCell(call.at);
       const p = bot.entity?.position;
+      // 下行隧道省略 until 时默认遇新矿石(#ores)早停，因此同样不再拿「必须到达终点」作后置否决判据。
+      if (call.until === undefined && p && c.y < Math.floor(p.y)) return null;
       if (p && Math.floor(p.x) === c.x && Math.floor(p.y) === c.y && Math.floor(p.z) === c.z) return null;
       return { near: call.at };
     }

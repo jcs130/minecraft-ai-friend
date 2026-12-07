@@ -52,13 +52,20 @@ describe('real bounded world reads (no mocked visibility)', () => {
     const result = await tool.handler(args, { role: 'test', log: r.host.log });
     if (typeof result === 'string') throw new Error('Expected a structured geometry page');
     expect(result.text.length).toBeLessThanOrEqual(7_500);
-    expect(result.text).toBe(JSON.stringify(result.data));
+    const model = JSON.parse(result.text);
     expect(result.data).toMatchObject({ status: 'partial',
       focus: { footing: { kind: 'support' }, cells: [{ at: [0, 64, 0], block: 'glass' }, { at: [0, 65, 0], block: 'glass' }],
         entities: [{ name: 'NearPlayer', position: [.5, 64, -1.5], distance: 2 }] },
       coverage: { requestedCount: 810 }, next_safe_read: { mode: 'voxels', format: 'dense', cursor: expect.any(String) },
     });
     const data = result.data as any;
+    expect(model).toMatchObject({ status: 'partial', frame: data.frame, focus: data.focus,
+      coverage: { requestedCount: 810, returnedCount: data.returned_count, remainingCount: data.remaining_after_page },
+      next_safe_read: data.next_safe_read, cells: data.cells,
+    });
+    expect(data.palette[0]).toHaveProperty('stateId');
+    expect(data.readout).toMatchObject({ protocol: 'agent-mc-spatial-read/v1' });
+    expect(model.readout).not.toHaveProperty('revision');
     expect(data.cells).toHaveLength(data.returned_count);
     expect(data.remaining_after_page).toBe(810 - data.returned_count);
     expect(data.partial_reason).toContain('text_budget');
@@ -78,8 +85,12 @@ describe('real bounded world reads (no mocked visibility)', () => {
     const result = await tool.handler({ mode: 'rays', rays: all, detail: 'full' }, { role: 'test', log: r.host.log }) as any;
     expect(result.text.length).toBeLessThanOrEqual(7_500);
     const data = JSON.parse(result.text);
-    expect(result.text).toBe(JSON.stringify(result.data));
-    expect(data).toMatchObject({ status:'partial', partial_reason:'text_budget', coverage:{requestedRays:64} });
+    expect(data).toMatchObject({ status:'partial', partial_reason:'text_budget', coverage:{requestedRays:64},
+      next_safe_read: result.data.next_safe_read, frame: result.data.frame });
+    expect(JSON.stringify(data.rays)).toBe(JSON.stringify(result.data.rays));
+    expect(data.coverage).toEqual(result.data.coverage);
+    expect(result.data.readout).toMatchObject({ protocol: 'agent-mc-spatial-read/v1' });
+    expect(data.readout).not.toHaveProperty('revision');
     expect(data.rays[0]).toMatchObject({ pitchDeg: 0, yawDeg: 0, range: 8 });
     const returned = data.rays.map((ray: any) => ray.yawDeg);
     const omitted = data.next_safe_read.rays.map((ray: number[]) => ray[1]);

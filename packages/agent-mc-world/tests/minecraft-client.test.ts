@@ -162,6 +162,43 @@ describe('generic Minecraft client boundary', () => {
     } finally { await client.disconnect(); }
   });
 
+  it('exposes a scene hint only while the current client can read its connected body', async () => {
+    let ready = true;
+    let attach!: () => void;
+    let detach!: () => void;
+    let hintReads = 0;
+    let scene: 'mc-building' | null = 'mc-building';
+    const environment = {
+      id: 'scene-world', tools: () => [], envPromptVars: () => ({}),
+      start: () => new Promise<void>(resolve => { attach = resolve; }),
+      stop: () => new Promise<void>(resolve => { detach = resolve; }),
+      connectionReadiness: () => ({ ready, phase: ready ? 'online' : 'retrying' }),
+      requestFacts: () => { throw new Error('A disclosure hint must not render facts.'); },
+      disclosureSceneHint: () => { hintReads++; return scene; },
+    };
+    const cfg = { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'fixture.test', username: 'SceneFixture' };
+    const client = new MinecraftAgentClient({ cfg, dataDir: dir(), log: nullLogger() }, environment);
+    expect(client.disclosureSceneHint()).toBeNull();
+    const starting = client.connect();
+    expect(client.disclosureSceneHint()).toBeNull();
+    attach();
+    await starting;
+    expect(client.disclosureSceneHint()).toBe('mc-building');
+    scene = null;
+    expect(client.disclosureSceneHint()).toBeNull();
+    ready = false;
+    scene = 'mc-building';
+    expect(client.disclosureSceneHint()).toBeNull();
+    ready = true;
+    const stopping = client.disconnect();
+    expect(client.disclosureSceneHint()).toBeNull();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    detach();
+    await stopping;
+    expect(client.disclosureSceneHint()).toBeNull();
+    expect(hintReads).toBe(2);
+  });
+
   it('uses a neutral account/configuration and discovers only available native tools before connecting', async () => {
     const path = join(dir(), 'client.json');
     writeFileSync(path, JSON.stringify({ dataDir: './data', world: { host: 'example.test', username: 'Alice' } }));

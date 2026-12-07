@@ -429,7 +429,10 @@ export async function skillToss(
   const selfCollected = collectors.has(bot.entity.id) ? '；观察到本人拾取同类掉落物' : '';
   const delivery = recipient ? (seenPickup ? `；${call.target}拾取过同类掉落物，本次交付数量未确认，不自动重投`
     : '；对方领取未确认，先查回执/询问，不自动重投') : '；走近仍可能捡回';
-  return `${pickedBack ? `上次记录：${pickedBack}。` : ''}抛出${picked.length ? pickedText(picked) : zhName(item)}×${tossed}；4秒后净少${netAway}${selfCollected}${delivery}${anchor}。${retreat}。${where}`;
+  const stillFullNote = !recipient && typeof bot.inventory?.items === 'function' && bot.inventory.items().length >= 36
+    ? '；背包空位仍为 0，如需腾格须整组丢完该格'
+    : '';
+  return `${pickedBack ? `上次记录：${pickedBack}。` : ''}抛出${picked.length ? pickedText(picked) : zhName(item)}×${tossed}；4秒后净少${netAway}${selfCollected}${delivery}${anchor}${stillFullNote}。${retreat}。${where}`;
   } finally { bot.off('entitySpawn', track); bot.off('entityUpdate', track); bot.off('playerCollect', collect); }
 }
 

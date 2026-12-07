@@ -322,6 +322,11 @@ export function applyGoal(
   if (op.kind === 'add') {
     const slot = nextGoalSlot(table);
     if (slot === undefined) return GOAL_BOARD_FULL;
+    const dupSlots = op.trackingKind && op.target
+      ? table.list
+          .filter((g) => g.kind === op.trackingKind && g.target === op.target)
+          .map((g) => `#${g.slot}(v${g.revision ?? 1})`)
+      : [];
     const goal: MinecraftGoal = {
       slot, revision:1,
       text: op.text,
@@ -338,7 +343,13 @@ export function applyGoal(
     const rest = table.list.filter((g) => g.slot !== slot);
     const dropped = op.blueprint && op.progress
       ? `(计数没收:这条的进度以蓝图游标为准)` : '';
-    return `这次挂上 ${goalLine(goal, note)}${dropped};${restText(rest)}。${PWSR_OVERNIGHT_NOTE}`;
+    const dupNote = dupSlots.length > 0
+      ? ` ⚠ 槽位 ${dupSlots.join('、')} 已挂同类目标，建议用 revise 合并或 drop 清理重复旧项，避免占满 ${GOAL_SLOTS} 格。`
+      : '';
+    const bpHint = (op.trackingKind === 'build' || op.trackingKind === '建造') && !op.blueprint
+      ? ' 建造目标建议先用 mc_blueprint 查看/设计蓝图并绑定 blueprint，再用 mc_do build {blueprint, at} 施工。'
+      : '';
+    return `这次挂上 ${goalLine(goal, note)}${dropped};${restText(rest)}。${PWSR_OVERNIGHT_NOTE}${dupNote}${bpHint}`;
   }
   const hit = table.list.find((g) => g.slot === op.slot);
   if (!hit) {
@@ -364,7 +375,9 @@ export function applyGoal(
     const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);
     if (op.evidenceId && !evidence) return '判断未登记：观察编号不属于当前世界、目标版本或步骤。请用 mc_goal {} 核对。';
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
-    if (!result.ok) return `#${op.slot} 判断没登记：${result.error}。`;
+    if (!result.ok) {
+      return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
+    }
     const judgment = hit.plan.steps[op.step - 1].evidence;
     if (evidence && judgment && 'note' in judgment) judgment.observation = structuredClone(evidence);
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';

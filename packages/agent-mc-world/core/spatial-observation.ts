@@ -9,7 +9,12 @@ import { signTextSnapshot, type SignTextSnapshot } from './sign-read.ts';
 import { footingFromBot } from './footing.ts';
 import {SPATIAL_QUERY_LIMITS,DEFAULT_VOXEL_BOUNDS,VOXEL_CURSOR_MAX_LENGTH,VOXEL_CURSOR_PATTERN} from './voxel-query-contract.ts';
 export {DEFAULT_VOXEL_BOUNDS} from './voxel-query-contract.ts';
-export {SPATIAL_QUERY_SCHEMA,SPATIAL_QUERY_EXAMPLE,spatialArgumentDiagnostic} from './spatial-query-schema.ts';
+export {
+  SPATIAL_QUERY_SCHEMA,
+  SPATIAL_QUERY_EXAMPLE,
+  spatialArgumentDiagnostic,
+  spatialLegalExampleForMode,
+} from './spatial-query-schema.ts';
 import { openVoxelQuery, voxelPage, visibleVoxelCells, voxelContinuation, type VoxelInput, type VoxelQuery } from './voxel-paging.ts';
 import { spatialReadout, SPATIAL_READOUT_TEXT_RESERVE } from './spatial-readout.ts';
 import { readWorldIdentity } from './world-scope.ts';

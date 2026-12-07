@@ -268,4 +268,25 @@ describe('toss receipt and aim', () => {
     bot.inventory.items = () => [a, { ...a, customName: 'B', slot: 10 }];
     expect(protectedTossItem(bot, 'cobblestone', undefined, 1)).toBeNull();
   });
+  it('warns when a partial toss still leaves all 36 inventory slots full, and craft precheck advises whole-stack discard', async () => {
+    vi.useFakeTimers();
+    const { bot } = rig(false, '1.21.1');
+    const stock = Array.from({ length: 36 }, (_, i) => ({
+      name: i === 0 ? 'diorite' : 'cobblestone',
+      count: i === 0 ? 38 : 64,
+      type: bot.registry.itemsByName[i === 0 ? 'diorite' : 'cobblestone'].id,
+      metadata: 0,
+      slot: 9 + i,
+    }));
+    bot.inventory.items = () => stock;
+    bot.toss = vi.fn(async (_t, _m, n) => { stock[0].count -= n; });
+
+    const craftHint = precheckStep(bot, { skill: 'craft', item: 'furnace', count: 1 } as never, {} as never);
+    expect(craftHint?.text).toContain('整组丢弃至少 1 格杂物');
+
+    const task = skillToss(bot, { skill: 'toss', item: 'diorite', count: 20 }, ctx);
+    const settled = expect(task).resolves.toContain('背包空位仍为 0');
+    await vi.advanceTimersByTimeAsync(4100);
+    await settled;
+  });
 });

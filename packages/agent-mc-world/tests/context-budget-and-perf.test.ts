@@ -158,7 +158,7 @@ describe('context budget & runtime performance optimizations', () => {
       expect(JSON.parse(explicit.text).frame.position).toEqual(obsRes.data.frame.position);
       expect(JSON.parse(explicit.text).frame.eye).toBeDefined();
 
-      // 3) mc_do parameter validation sends full actionContract on 1st failure, compact reminder on immediate repeat
+      // 3) mc_do parameter validation sends bounded guidance first and a compact reminder on immediate repeat
       const mcDo = r.world.tools().find(t => t.name === 'mc_do')!;
       const bad = { steps: [{ skill: 'use', item: '大背包', open: true }] };
       const context = { role: 'test', log: r.host.log, turnId: 'turn-first' };
@@ -169,7 +169,7 @@ describe('context budget & runtime performance optimizations', () => {
       expect(secondErr.failed).toBe(true);
       expect(firstErr.text).toContain('actionContract');
       expect(firstErr.text.length).toBeGreaterThan(1000);
-      expect(secondErr.text).toContain('本轮回执已提供 use 完整参数说明');
+      expect(secondErr.text).toContain('本轮回执已提供 use 参数摘要');
       expect(secondErr.text).not.toContain('已内联');
       expect(secondErr.text.length).toBeLessThan(firstErr.text.length * 0.5);
       expect(newTurnErr.text).toBe(firstErr.text);

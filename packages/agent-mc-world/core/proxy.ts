@@ -115,6 +115,7 @@ export class MinecraftWorldProxy implements World {
     'minecraft.current_task': '(引擎尚未报告任务状态；用 mc_queue 现查)',
     'minecraft.goals': '(引擎尚未报告目标状态；用 mc_goal 现查)',
   };
+  private sceneHintCache: 'mc-building' | null = null;
   private lastConfigJson = '';
   private lastCaps: boolean | null = null;
   private configTimer: ReturnType<typeof setInterval> | null = null;
@@ -173,6 +174,11 @@ export class MinecraftWorldProxy implements World {
     if (!this.ready || !this.child?.connected || !cached || Date.now() - cached.observedAt > 5000
         || cached.observedAt - Date.now() > 1000) return null;
     return { ready: cached.ready, phase: cached.phase };
+  }
+
+  /** Only the current, connected engine can advise the host to expand a toolset. */
+  disclosureSceneHint(): 'mc-building' | null {
+    return this.connectionReadiness()?.ready === true ? this.sceneHintCache : null;
   }
 
   tools(): ToolDef[] {
@@ -419,6 +425,7 @@ export class MinecraftWorldProxy implements World {
     this.storageCache = [];
     this.requestFactsCache = null;
     this.connectionCache = null;
+    this.sceneHintCache = null;
     this.promptVars = {
       'minecraft.current_task': '(引擎尚未报告任务状态；用 mc_queue 现查)',
       'minecraft.goals': '(引擎尚未报告目标状态；用 mc_goal 现查)',
@@ -587,6 +594,7 @@ export class MinecraftWorldProxy implements World {
         this.storageCache = note.storage;
         this.promptVars = note.promptVars;
         this.requestFactsCache = note.requestFacts;
+        this.sceneHintCache = note.sceneHint === 'mc-building' ? note.sceneHint : null;
         this.connectionCache = note.connection && typeof note.connection.ready === 'boolean'
           && typeof note.connection.phase === 'string' && Number.isFinite(note.connection.observedAt)
           ? { ready: note.connection.ready, phase: note.connection.phase, observedAt: note.connection.observedAt } : null;

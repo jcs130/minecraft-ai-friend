@@ -72,8 +72,16 @@ it.each([
   const text = typeof result === 'string' ? result : result.text;
   const help = readSkillHelp({ skill: step.skill });
   const helpText = 'text' in help ? help.text.split('\n坐标写成 [x,y,z]')[0] : 'unexpected';
-  expect(text).toContain('actionContract');
-  expect(text).toContain(JSON.stringify(helpText));
+  const visible = JSON.parse(text.split('\n').find(line => line.startsWith('{"errors":'))!);
+  expect(visible.actionContract).toMatchObject({ skill: step.skill, text: expect.any(String) });
+  expect(visible.actionContract.text.length).toBeLessThanOrEqual(1400);
+  expect(parseSteps(visible.minimal_legal_example.steps)).toHaveProperty('steps');
+  if (step.skill === 'use') {
+    expect(visible.actionContract.text).toContain('open:true 开启');
+    expect(visible.actionContract.text).toContain('at 是要点击的方块坐标');
+  } else {
+    expect(visible.actionContract.text).toBe(helpText);
+  }
   expect(text).not.toContain('坐标写成 [x,y,z]');
   expect(text).not.toContain('技能目录');
   expect(r.said).toEqual([]);
@@ -299,7 +307,9 @@ it('gives actionable same-turn recovery guidance on multi-step mc_do rejection w
     if (typeof result === 'string') throw Error('Expected structured mc_do rejection');
     expect(result.failed).toBe(true);
     expect(result.text).toContain('整批未提交（共 2 步均未执行）');
-    expect(result.text).toContain('无需再调 mc_help {"skill":"observe"}');
+    expect(result.text).toContain('已内联 observe 参数摘要（按需查看 mc_help {"skill":"observe"}）');
+    const visible = JSON.parse(result.text.split('\n').find(line => line.startsWith('{"errors":'))!);
+    expect(parseSteps(visible.minimal_legal_example.steps)).toHaveProperty('steps');
     expect(result.text).toContain('纯空间观察请直接用 mc_observe');
     expect(result.text).toContain('重新调用 mc_do');
   } finally { r.close(); }
