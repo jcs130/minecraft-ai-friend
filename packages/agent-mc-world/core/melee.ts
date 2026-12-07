@@ -318,6 +318,15 @@ interface ExplosionPacket {
   center?: { x: number; y: number; z: number };
 }
 
+const BOSS_ATTACK_DEADLINE_MS = 180_000;
+const DEFAULT_ATTACK_DEADLINE_MS = 45_000;
+const HIGH_HP_BOSS_TARGETS = new Set(['warden', 'wither', 'ender_dragon', 'elder_guardian', 'ravager']);
+
+/** High-HP boss targets need longer than 45s to resolve cleanly in melee or kiting. */
+export function attackDeadlineMs(targetName: string): number {
+  return HIGH_HP_BOSS_TARGETS.has(targetName) ? BOSS_ATTACK_DEADLINE_MS : DEFAULT_ATTACK_DEADLINE_MS;
+}
+
 export async function skillAttack(
   bot: Bot,
   target: string,
@@ -408,7 +417,7 @@ export async function skillAttack(
     || (attackName === 'piglin' && piglinIsHostile(bot, entity, true));
   const stats = ctx.attack.acquire(entity.id);
   const endPlayerRound = beginPlayerRound(bot, entity, unarmed || times !== undefined);
-  const deadline = Date.now() + 45_000;
+  const deadline = Date.now() + attackDeadlineMs(attackName);
   let lastSwing = 0;
   let inMelee = false;
   let strafeLeft = false;

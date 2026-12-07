@@ -6,10 +6,10 @@ import type { Bot } from 'mineflayer';
 import pathfinderPkg, { Movements } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Bridge } from '../core/bridge.ts';
+import { Bridge, installMovementPostureDriver } from '../core/bridge.ts';
 import { CombatSession, type CombatTuning } from '../core/combat.ts';
 import { installWallGap } from '../core/mineflayer-fixes.ts';
-import { skillAttack } from '../core/melee.ts';
+import { attackDeadlineMs, skillAttack } from '../core/melee.ts';
 import { installPathfinderPerf } from '../core/pathfinder-perf.ts';
 import { installPartialBlockStartRepair } from '../core/pathfinder-start.ts';
 import { installDoorWaypointRepair } from '../core/path-waypoints.ts';
@@ -94,6 +94,7 @@ function makeCombatBot(foes: FakeFoe[] = [], health = 20, extraItems: Array<{ na
   bot.consume = vi.fn(async () => {});
   bot.attack = (e: { id: number }) => { attacks.push(e.id); };
   bot.setControlState = (k: string, v: boolean) => { controls[k] = v; };
+  bot.getControlState = (k: string) => Boolean(controls[k]);
   bot.clearControlStates = () => { for (const k of Object.keys(controls)) controls[k] = false; };
   bot.controlState = controls;
   bot.blockAt = (p: { y: number }) => ({
@@ -793,6 +794,85 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
       vi.setSystemTime(Date.now() + 51);
       expect(exclusionCost(h.bot.blockAt(new Vec3(45, 64, 0)))).toBe(0);
       expect(raycast).not.toHaveBeenCalled();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('extends attackDeadlineMs for high-HP bosses while keeping 45s default', () => {
+    expect(attackDeadlineMs('warden')).toBe(180_000);
+    expect(attackDeadlineMs('wither')).toBe(180_000);
+    expect(attackDeadlineMs('ender_dragon')).toBe(180_000);
+    expect(attackDeadlineMs('zombie')).toBe(45_000);
+    expect(attackDeadlineMs('skeleton')).toBe(45_000);
+  });
+
+  it('does not sprint during no-fight retreat when posture is sneak and surfaces mc_policy hints', async () => {
+    const { bot, controls } = makeCombatBot([makeFoe(9, 'warden', 4.5)]);
+    const { session, events } = makeCombatSession(bot, { posture: 'sneak' });
+    session.start();
+    try {
+      expect(session.onHurtBy(9, 'warden')).toBe(true);
+      expect(session.active).toBe(true);
+      expect(session.reactionState().retreating).toBe(true);
+      expect(events[0]?.text).toContain('noFight');
+      expect(events[0]?.text).toContain('posture');
+
+      (bot as unknown as Bot).setControlState('sneak', true);
+      (bot as EventEmitter).emit('physicsTick');
+      await vi.advanceTimersByTimeAsync(150);
+      expect(controls.sprint).toBeFalsy();
+      expect(controls.sneak).toBe(true);
+    } finally {
+      session.stop();
+    }
+  });
+
+  it('installMovementPostureDriver disables parkour and keeps sneak during flee, clearing only when blocked', () => {
+    const h = methodHarness('1.21.1');
+    try {
+      const bot = h.bot as unknown as Bot & EventEmitter;
+      bot.entity.position = new Vec3(0.5, 64, 0.5);
+      h.set(0, 64, 0, 'air');
+      const movements = new Movements(bot);
+      let policyPosture: 'auto' | 'sneak' = 'auto';
+      let envActive = false;
+      let combatFighting = false;
+      let combatActive = false;
+      const detach = installMovementPostureDriver(bot, movements, {
+        posture: () => policyPosture,
+        jumpMode: () => 'gap',
+        sneakBlocked: () => envActive || combatFighting || (combatActive && policyPosture !== 'sneak'),
+      });
+      try {
+        // Per-step sneak (e.g. flee with posture: "sneak") keeps crouch and disables parkour.
+        const relStep = withMovementPosture(bot, 'sneak');
+        bot.emit('physicsTick');
+        expect(h.keys.sneak).toBe(true);
+        expect(movements.allowSprinting).toBe(false);
+        expect(movements.allowParkour).toBe(false);
+        relStep();
+
+        // Policy sneak stays crouched during passive combat retreat, stands up only when fighting or env-busy.
+        policyPosture = 'sneak';
+        combatActive = true;
+        bot.emit('physicsTick');
+        expect(h.keys.sneak).toBe(true);
+
+        combatFighting = true;
+        bot.emit('physicsTick');
+        expect(h.keys.sneak).toBe(false);
+
+        combatFighting = false;
+        bot.emit('physicsTick');
+        expect(h.keys.sneak).toBe(true);
+
+        envActive = true;
+        bot.emit('physicsTick');
+        expect(h.keys.sneak).toBe(false);
+      } finally {
+        detach();
+      }
     } finally {
       h.close();
     }

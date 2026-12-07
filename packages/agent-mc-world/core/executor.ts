@@ -1106,28 +1106,63 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const startedAt = Date.now();
       const away = me.minus(nearest.e.position);
       const flat = Math.hypot(away.x, away.z) || 1;
-      const x = Math.round(me.x + (away.x / flat) * call.distance);
-      const z = Math.round(me.z + (away.z / flat) * call.distance);
-      const fleeGoal = levelTravelGoal(x, z);
+      const ux = away.x / flat;
+      const uz = away.z / flat;
+      const candidates: Array<{ x: number; z: number }> = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2]
+        .map((angle) => {
+          const cos = Math.cos(angle);
+          const sin = Math.sin(angle);
+          return {
+            x: Math.round(me.x + (ux * cos - uz * sin) * call.distance),
+            z: Math.round(me.z + (ux * sin + uz * cos) * call.distance),
+          };
+        });
+      if (call.distance > 12) {
+        const half = Math.max(10, Math.round(call.distance * 0.5));
+        candidates.push({ x: Math.round(me.x + ux * half), z: Math.round(me.z + uz * half) });
+      }
       // 脱险只沿现有通路移动。边跑边挖/搭会在保护区反复预检，
       // 还会让寻路器停在原地换工具，正好耽误逃命。
       const releasePosture = withMovementPosture(bot, call.posture);
       const releaseWalkOnly = walkOnlyPath(bot);
+      let lastGoal = levelTravelGoal(candidates[0]!.x, candidates[0]!.z);
+      let lastTarget = candidates[0]!;
       try {
-        // 这一步自己的时限(见 FLEE_DEADLINE_MS):到点撤目标、按事实收工,
-        // 不熬满 gotoGoal 借来的两分钟。迟到的 gotoGoal 拒绝单独接住,
-        // 不让它在超时胜出之后变成未捕获拒绝。
-        const travel = gotoGoal(bot, fleeGoal, ctx).then(() => 'arrived' as const);
-        travel.catch(() => undefined);
-        const outcome = await Promise.race([travel, fleeDeadline(startedAt)]);
-        if (outcome === 'timeout') {
-          dropGoal(bot, 'task', 'flee 到了自身时限', ctx.diag);
-          throw new SkillBlocked(fleeTimeoutText(bot, call.distance, nearest, from, startedAt));
+        let escaped = false;
+        let lastErr: unknown = null;
+        for (const cand of candidates) {
+          if (ctx.aborted()) throw new Aborted(ctx.abortedBy?.() ?? null);
+          lastTarget = cand;
+          lastGoal = levelTravelGoal(cand.x, cand.z);
+          // 这一步自己的时限(见 FLEE_DEADLINE_MS):到点撤目标、按事实收工,
+          // 不熬满 gotoGoal 借来的两分钟。迟到的 gotoGoal 拒绝单独接住,
+          // 不让它在超时胜出之后变成未捕获拒绝。
+          let routeError: unknown = null;
+          const travel = gotoGoal(bot, lastGoal, ctx)
+            .then(() => 'arrived' as const)
+            .catch((err: unknown) => {
+              routeError = err;
+              return 'error' as const;
+            });
+          const outcome = await Promise.race([travel, fleeDeadline(startedAt)]);
+          if (outcome === 'arrived') {
+            escaped = true;
+            break;
+          }
+          if (outcome === 'timeout') {
+            dropGoal(bot, 'task', 'flee 到了自身时限', ctx.diag);
+            throw new SkillBlocked(fleeTimeoutText(bot, call.distance, nearest, from, startedAt));
+          }
+          if (routeError instanceof Aborted) throw routeError;
+          lastErr = routeError;
+        }
+        if (!escaped) {
+          throw lastErr ?? new SkillBlocked('找不到可行逃离路线');
         }
       } catch (err) {
         // 试算与行军判同一个目标(见 levelTravelGoal):逃跑受阻的现场要说得出
         // 这条路到底能推进到哪儿
-        throw withRouteScene(bot, ctx, err, { x, y: feetOf(bot).y, z }, [], fleeGoal);
+        throw withRouteScene(bot, ctx, err, { x: lastTarget.x, y: feetOf(bot).y, z: lastTarget.z }, [], lastGoal);
       } finally {
         releaseWalkOnly();
         releasePosture();

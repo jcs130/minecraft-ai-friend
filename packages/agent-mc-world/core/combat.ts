@@ -48,7 +48,7 @@ import { equipHandConfirmed } from './equipment.ts';
 import { walkOnlyPath } from './travel.ts';
 import {
   DEFAULT_NO_FIGHT, DEFAULT_REPORT_ONLY,
-  type FightMode, type OnHurtMode, type StopMode,
+  type FightMode, type MovementPosture, type OnHurtMode, type StopMode,
 } from './policy.ts';
 import { zhEntity, zhName } from './names.ts';
 import { zhErrorText } from './receipt.ts';
@@ -262,6 +262,8 @@ export interface CombatTuning {
   stopMode?: StopMode;
   /** 是否允许战斗间隙自动进食。 */
   autoEat?: boolean;
+  /** 当前常驻移动姿态；sneak 模式下撤退不强制触发疾跑。 */
+  posture?: MovementPosture;
 }
 
 interface CombatSessionOptions {
@@ -817,7 +819,10 @@ export class CombatSession {
       if (!this.bot) return false;
       this.opts.suspendTasks(`战斗:${zhEntity(name)}打不过,撤退`);
       this.hook(this.bot);
-      this.opts.emit(`是${zhEntity(name)}!这个打不过,快跑!(生命 ${this.hp()}/20)`, true, true);
+      this.opts.emit(
+        `是${zhEntity(name)}!按当前拒战名单(noFight)打不过默认撤退(生命 ${this.hp()}/20)；如需交战可用 mc_policy {"noFight":[]} 或 mc_do attack(noRetreat:true)，如需潜行规避可用 mc_policy {"posture":"sneak"}`,
+        true, true,
+      );
       this.beginRetreat('no-fight');
       return true;
     }
@@ -1460,7 +1465,10 @@ export class CombatSession {
     const target = this.pick(visibleFoes);
     if (!target) {
       // 场上只剩打不过的(E7):撤
-      this.opts.emit(`剩下的是${zhEntity(foes[0].name)},这个打不过,撤!`, true, false);
+      this.opts.emit(
+        `剩下的是${zhEntity(foes[0].name)},按当前拒战名单(noFight)打不过默认撤退；如需交战可用 mc_policy {"noFight":[]}`,
+        true, false,
+      );
       this.beginRetreat('no-fight');
       return;
     }
@@ -2162,7 +2170,10 @@ export class CombatSession {
     bot.setControlState('back', f < -0.35);
     bot.setControlState('left', l > 0.35);
     bot.setControlState('right', l < -0.35);
-    const wantSprint = sprint && f > 0.35 && Date.now() >= this.wtapUntil;
+    const sneaking = typeof bot.getControlState === 'function'
+      ? bot.getControlState('sneak')
+      : Boolean((bot as unknown as { controlState?: Record<string, boolean> }).controlState?.sneak);
+    const wantSprint = sprint && !sneaking && f > 0.35 && Date.now() >= this.wtapUntil;
     if (wantSprint && this.sprintSince === 0) this.sprintSince = Date.now();
     if (!wantSprint) this.sprintSince = 0;
     bot.setControlState('sprint', wantSprint);
@@ -2625,7 +2636,8 @@ export class CombatSession {
     }
     this.retreatDirection = heading;
     void bot.lookAt(new Vec3(p.x + heading.x * 4, p.y + EYE, p.z + heading.z * 4), true).catch(() => undefined);
-    this.pressToward(bot, heading.x, heading.z, true);
+    const sneakRetreat = this.opts.tuning().posture === 'sneak';
+    this.pressToward(bot, heading.x, heading.z, !sneakRetreat);
     this.autoJump(bot, heading.x, heading.z);
   }
 

@@ -299,11 +299,11 @@ const MOB_AVOID_LOOKAHEAD = 16;
 const policyAvoidBlocksByMovements = new WeakMap<Movements, Set<number>>();
 const postureSyncByBot = new WeakMap<mineflayer.Bot, () => void>();
 
-/** 水面附近与移动姿态控制：按 activeMovementPosture / mc_policy.posture 同步疾跑与蹲伏状态。 */
-function installMovementPostureDriver(
+/** 水面附近与移动姿态控制：按 activeMovementPosture / mc_policy.posture 同步疾跑、跑酷与蹲伏状态。 */
+export function installMovementPostureDriver(
   bot: mineflayer.Bot,
   movements: Movements,
-  opts: Pick<BridgeOptions, 'posture' | 'sneakBlocked'>,
+  opts: Pick<BridgeOptions, 'posture' | 'sneakBlocked' | 'jumpMode'>,
 ): () => void {
   let wet = 0;
   let heldSneak = false;
@@ -314,6 +314,7 @@ function installMovementPostureDriver(
     const soaked = inWater() || (feet !== null && WATER_BLOCKS.has(feet.name));
     const effective = activeMovementPosture(bot) ?? opts.posture?.() ?? 'auto';
     movements.allowSprinting = (effective === 'auto' || effective === 'sprint') && wet === 0;
+    movements.allowParkour = effective === 'sneak' ? false : (opts.jumpMode?.() ?? 'gap') !== 'off';
     if (effective === 'sneak' && !soaked && !bodyInWater(bot) && !opts.sneakBlocked?.()) {
       if (typeof bot.setControlState === 'function') {
         bot.setControlState('sprint', false);

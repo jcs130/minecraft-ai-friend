@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.255
+
+- Preserve `posture: 'sneak'` (and `movements.allowParkour = false`) during `flee` and non-fighting combat retreat so Deep Dark stealth no longer pops out of crouch into a sprint.
+- Add rotated lateral and shorter cave-escape candidate headings inside `flee` when the direct away vector is blocked by cavern walls.
+- Extend `attackDeadlineMs` to 180s for high-HP boss targets (`warden`, `wither`, `ender_dragon`, `elder_guardian`, `ravager`), and surface `mc_policy {"noFight":[]}` / `mc_policy {"posture":"sneak"}` guidance on `noFight` warden retreat notices.
+
 ## 0.5.7-rc.160-preview.254
 
 - Make `mc_blueprint` `inspect` accept `{ inspect: { key } }` without mandatory `cells` to return a concise blueprint overview/progress summary, while preserving cell-level inspection when `cells` is passed.

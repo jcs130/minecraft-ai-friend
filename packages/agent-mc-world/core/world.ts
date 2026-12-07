@@ -3004,6 +3004,7 @@ export class MinecraftWorld implements World {
         onHurt: this.policy.get().onHurt,
         stopMode: this.policy.get().stopMode,
         autoEat: this.resolveAutoEat(),
+        posture: this.policy.get().posture,
       }),
       // 环境自保与任务逃生分别持有身体，战斗不重复接管。
       envBusy: () => this.bodyInhibitReason !== null || (this.reflexes?.envActive ?? false) || Date.now() < this.escapeHoldUntil,
@@ -3131,7 +3132,12 @@ export class MinecraftWorld implements World {
       avoidBlocks: () => this.policy.get().avoidBlocks,
       avoidMobs: () => this.policy.get().avoidMobs,
       avoidMobRadius: () => this.policy.get().avoidMobRadius,
-      sneakBlocked: () => Boolean(this.combat?.active || this.reflexes?.envActive || this.executor?.escaping),
+      sneakBlocked: () => {
+        if (this.reflexes?.envActive) return true;
+        if (this.combat?.fighting) return true;
+        if (this.combat?.active && this.policy.get().posture !== 'sneak') return true;
+        return false;
+      },
       protectBuiltBlocks: () => this.cfg.protectBuiltBlocks !== false,
       allow1by1towers: () => this.cfg.allow1by1towers === true,
       taskId: () => this.executor?.currentTask?.id ?? null,
