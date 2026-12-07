@@ -36,15 +36,20 @@ it('projects bounded failures into normal SDK replies without blocking or replay
   try{
     const args={steps:[{skill:'goto',at:[3,64,0]}]};
     const first=await client.call('mc_do',args,'failure-1');
-    const second=await client.call('mc_do',args,'failure-2');
+    const memory=new GameMemoryBook(join(data,'minecraft-memory'));
+    const entry=memory.execute({action:'remember',kind:'lesson',dimension:'minecraft:overworld',summary:'retry on new path',
+      content:'check ground',source:{kind:'agent_note'}},ctx).entry as {id:string};
+    const lessonRef=`mc-memory:${entry.id}:1`;
+    const second=await client.call('mc_do',{...args,lessonRef},'failure-2');
+    expect(second.meta?.experience).toMatchObject({lessonAttribution:'recorded'});
     expect(first.text).not.toContain('Comparable operation');
     expect(second.text).toContain('Comparable operation evidence');
-    const data=second.meta!.experience as any;
-    expect(data.counterexamples).toHaveLength(1);
-    expect(data.counterexamples[0]).toMatchObject({id:(first.meta!.experience as any).id,execution:{phase:'blocked'},observedDelta:{distance:0},historical:true,goalVerified:false});
-    expect(JSON.stringify(data).length).toBeLessThan(2400);
+    const recorded=second.meta!.experience as any;
+    expect(recorded.counterexamples).toHaveLength(1);
+    expect(recorded.counterexamples[0]).toMatchObject({id:(first.meta!.experience as any).id,execution:{phase:'blocked'},observedDelta:{distance:0},historical:true,goalVerified:false});
+    expect(JSON.stringify(recorded).length).toBeLessThan(2400);
     expect(second.execution).toMatchObject({id:'task:2',phase:'blocked'});
-    expect(await client.call('mc_do',args,'failure-2')).toEqual(second);
+    expect(await client.call('mc_do',{...args,lessonRef},'failure-2')).toEqual(second);
     expect(calls).toBe(2);
   }finally{await client.disconnect();}
 });

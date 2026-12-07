@@ -154,6 +154,7 @@ const DEFAULT_TIMEOUT_MS = 18_000;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 const LEGACY_SESSION_MS = 50_000;
 const LEASE_INTERVAL_MS = 15_000;
+const CAPTURE_PAGE_IDLE_MS = 10_000;
 const activeOrigins = new Set<string>();
 
 function viewportDimension(value: number | undefined, fallback: number, minimum: number, maximum: number): number {
@@ -270,6 +271,8 @@ interface CaptureSession {
   renewable?: boolean;
   includeHud?: boolean;
   leaseTimer?: ReturnType<typeof setInterval>;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  closingPage?: Promise<void>;
 }
 
 async function waitForWarmup(pending: Promise<void>, deadlineAtMs: number, signal?: AbortSignal): Promise<void> {
@@ -328,6 +331,12 @@ export class MinecraftViewCaptureManager {
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       assertNotAborted(signal);
+      if (session) {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+        // An on-demand capture can arrive while idle cleanup is releasing the old slot.
+        await session.closingPage;
+      }
       if (session && !session.browser.isConnected()) {
         await close();
         closePromise = undefined;
@@ -430,7 +439,9 @@ export class MinecraftViewCaptureManager {
         const leaseKey = session.leaseKey;
         session.leaseTimer = setInterval(() => {
           void this.renewLease(origin, current).then(ok => {
-            if (!ok && current.leaseKey === leaseKey && this.sessions.get(origin) === current) void this.closePage(origin, current);
+            if (!ok && current.leaseKey === leaseKey && this.sessions.get(origin) === current && !activeOrigins.has(origin)) {
+              void this.closePage(origin, current);
+            }
           });
         }, LEASE_INTERVAL_MS);
         session.leaseTimer.unref();
@@ -495,7 +506,16 @@ export class MinecraftViewCaptureManager {
       }
       timings.pngMs = performance.now() - pngStarted;
       if (png.length === 0 || png.length > MAX_PNG_BYTES) throw new VisualCaptureError('renderer', 'viewer 截图大小异常');
-      if (!captureLane) await this.closePage(origin, session);
+      assertNotAborted(signal);
+      if (this.generation !== generation) throw new VisualCaptureError('cancelled', 'viewer 截图已取消');
+      if (captureLane) {
+        const current = session;
+        // Keep the browser ready for another capture without rendering an unused scene.
+        current.idleTimer = setTimeout(() => { void this.closePage(origin, current); }, CAPTURE_PAGE_IDLE_MS);
+        current.idleTimer.unref();
+      } else {
+        await this.closePage(origin, session);
+      }
       return { png, mode, fov, width, height, capturedAt: submap?.capturedAt ?? overview?.capturedAt ?? new Date().toISOString(), viewerVersion: health.version,
         includesHud: options.includeHud === true, ...(overview ? { overview } : {}), ...(submap ? { submap } : {}), timings };
     } catch (error) {
@@ -541,25 +561,31 @@ export class MinecraftViewCaptureManager {
   }
 
   private async closePage(origin: string, session: CaptureSession): Promise<void> {
+    clearTimeout(session.idleTimer);
+    session.idleTimer = undefined;
     clearInterval(session.leaseTimer);
     session.leaseTimer = undefined;
-    const page = session.page;
-    const leaseKey = session.leaseKey;
-    const releaseLease = page && session.captureLane && session.renewable && leaseKey;
+    if (session.closingPage) return session.closingPage;
+    const { page, leaseKey } = session;
+    if (!page) return;
+    const releaseLease = session.captureLane && session.renewable && leaseKey;
     session.page = undefined;
     session.leaseKey = undefined;
     session.renewable = false;
-    // A page close can return before its socket disconnect reaches the server. Release the
-    // keyed slot first so an immediate viewpoint change cannot collide with our own connection.
-    if (releaseLease) {
-      try {
-        await (this.dependencies.fetcher ?? fetch)(`${origin}/capture-lease`, {
-          method: 'DELETE', headers: { 'x-mc-viewer-capture': '1', 'x-mc-viewer-capture-key': leaseKey },
-          signal: AbortSignal.timeout(3_000),
-        });
-      } catch { /* Page closure still disconnects an unavailable or legacy viewer. */ }
-    }
-    await page?.close().catch(() => undefined);
+    session.closingPage = (async () => {
+      // Release the keyed slot before closing the page because socket disconnect can lag.
+      if (releaseLease) {
+        try {
+          await (this.dependencies.fetcher ?? fetch)(`${origin}/capture-lease`, {
+            method: 'DELETE', headers: { 'x-mc-viewer-capture': '1', 'x-mc-viewer-capture-key': leaseKey },
+            signal: AbortSignal.timeout(3_000),
+          });
+        } catch { /* Page closure still disconnects an unavailable or legacy viewer. */ }
+      }
+      await page.close().catch(() => undefined);
+    })();
+    try { await session.closingPage; }
+    finally { session.closingPage = undefined; }
   }
 
   private async closeSession(origin: string): Promise<void> {

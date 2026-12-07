@@ -29,6 +29,16 @@ describe('fast exploration through the existing body tool',()=>{
     expect(native).toHaveBeenCalledWith(expect.objectContaining({queue:'append',steps:[{skill:'goto',at:[53,20],dimension:'overworld'}]}),
       expect.objectContaining({callId:'test-call',attribution:{controller:'system1'}}));
   });
+  it('passes a lesson citation through exploration without relaxing steps or queue exclusivity',async()=>{
+    const {call,request,native}=setup();
+    const explore={direction:'east'},lessonRef='mc-memory:12345678-1234-1234-1234-123456789abc:2';
+    expect(await call({explore,lessonRef})).toMatchObject({execution:{taskId:2}});
+    expect(native.mock.calls[0]![0]).toMatchObject({lessonRef,queue:'append',steps:[{skill:'goto'}]});
+    for (const extra of [{steps:[]},{queue:'now'},{unknown:true}])
+      expect(await call({explore,lessonRef,...extra})).toMatchObject({failed:true});
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(native).toHaveBeenCalledTimes(1);
+  });
   it('respects exact feet coordinates and a diagonal heading',async()=>{
     const {call,native,setPick}=setup();setPick('destination');
     await call({explore:{at:[10,65,23]}});

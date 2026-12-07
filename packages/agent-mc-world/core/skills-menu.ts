@@ -2,6 +2,7 @@ import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { readOpenWindow, spendingRisk } from './window-readout.ts';
+import { submitSingleSale } from './single-sale.ts';
 import { serverWindows } from './orphan-windows.ts';
 import { minecraftTextComponent } from './text-component.ts';
 import { serverScreen, closeLocalScreen, type ScreenButton } from './server-screens.ts';
@@ -59,8 +60,12 @@ const posText = (bot: Bot): string => {
   return p ? `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})` : '(未知)';
 };
 
-/** Click one slot of the open plugin menu. Never clicks player-inventory slots or spending options. */
+/** Ordinary clicks cannot trade. An explicitly quoted single sale has a separate fail-closed path. */
 export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: MenuAbort): Promise<string> {
+  if (call.sellOneQuote !== undefined) {
+    checkAbort(ctx);
+    return submitSingleSale(bot, call);
+  }
   if (serverScreen(bot)?.kind === 'dialog' && !bot.currentWindow) return dialogClick(bot, call, ctx);
   const before = readOpenWindow(bot);
   if (before.state === 'none') throw new SkillBlocked('当前没有打开的服务端菜单；按当前服务器的资料或现场提示打开菜单，再用 mc_window 读格子');
@@ -85,7 +90,7 @@ export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: MenuAbort):
   }
   const risk = spendingRisk(target);
   if (risk) {
-    throw new SkillBlocked(`拒绝点击 #${target.slot}「${target.name ?? target.id}」：说明含「${risk}」，可能花费点券/游戏币或交易；按规则不点`);
+    throw new SkillBlocked(`拒绝点击 #${target.slot}「${target.name ?? target.id}」：说明含「${risk}」，可能花费点券/游戏币或交易。普通点击不交易。仅当本服已配置单件出售且 mc_command window 返回有效报价，才可按报价卖一个。没有报价请换办法。`);
   }
   checkAbort(ctx);
   const win = bot.currentWindow!;

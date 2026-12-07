@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Bot } from 'mineflayer';
-import { CHEST_BLOCKS, FURNACE_BLOCKS } from './chests.ts';
+import { CHEST_BLOCKS, FURNACE_BLOCKS, type ChestRecord } from './chests.ts';
 import { zhName } from './names.ts';
 import { SkillBlocked, checkAbort } from './skill-context.ts';
 import { readWorldIdentity } from './world-scope.ts';
@@ -70,4 +70,27 @@ export function storageRemovalDropNote(bot: Bot, cell: Cell, beforeIds: Readonly
   return items.length
     ? `拆除后附近新见掉落 ${items.slice(0, 8).join('、')}${items.length > 8 ? `等 ${items.length} 堆` : ''}`
     : '拆除后未确认附近新掉落';
+}
+
+
+/** Compare net inventory gains only. Drops, the old reading and deposits are independent evidence. */
+export function storageRecoveryNote(name: string, record: ChestRecord | undefined, partner: Cell | null,
+  before: ReadonlyMap<string, number>, after: ReadonlyMap<string, number>): string {
+  const next = '搬家需以新址开箱核对为准，可用 mc_bag detail:storage + at 查记录';
+  if (partner) return `原大箱已拆分，重看另一半 (${partner.x},${partner.y},${partner.z})。${next}`;
+  if (name === 'ender_chest') return '末影箱内容按账号共享，另开末影箱核对';
+  if (name.endsWith('shulker_box')) return `潜影盒可携物，核对盒子入包和重放后的内容。${next}`;
+  if (!record?.observedAt || (record.name ?? 'chest') !== name) return '旧内容未知，核对附近掉落和背包。' + next;
+  if (!record.items.length) return '上次读到空箱。' + next;
+  const totals = new Map<string, number>();
+  for (const item of record.items) totals.set(item.name, (totals.get(item.name) ?? 0) + item.count);
+  const gaps: string[] = [];
+  for (const [id, count] of totals) {
+    const gained = Math.max(0, (after.get(id) ?? 0) - (before.get(id) ?? 0));
+    const missing = count - Math.max(0, gained - Number(id === name));
+    if (missing > 0) gaps.push(`${zhName(id)}×${missing}`);
+  }
+  return (gaps.length
+    ? `对照上次读数，背包净增尚未覆盖 ${gaps.slice(0, 5).join('、')}${gaps.length > 5 ? '等 ' + gaps.length + ' 类' : ''}，核对地面与已转存物资，不能据此断定丢失。`
+    : '背包净增覆盖上次读数，物品来源未核实。') + next;
 }

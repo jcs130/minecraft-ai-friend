@@ -2,6 +2,7 @@ import type { Bot } from 'mineflayer';
 import type { ToolDef } from './support/host-contract.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { installServerChatPolicy, type ServerSafetyRules } from './server-profiles.ts';
+import { armSingleSale, quoteSingleSale } from './single-sale.ts';
 
 const COMMAND_ROOT = /^[a-z0-9_-]+(?::[a-z0-9_-]+)?$/i;
 const AUTH_COMMANDS = new Set(['login', 'l', 'register', 'reg']);
@@ -22,6 +23,7 @@ export const PLAYER_COMMAND_TOOL = {
 } satisfies Omit<ToolDef, 'handler'>;
 
 export function playerCommandTool(options: {
+  activeProfile?(): string | undefined;
   currentBot(): Bot | null;
   rules(): ServerSafetyRules | undefined;
   busy(bot: Bot): boolean;
@@ -41,7 +43,8 @@ export function playerCommandTool(options: {
         if (command !== undefined) return fail('读取窗口只需 action:window。');
         const window = readOpenWindow(bot, { loreLines: 5 });
         const next = window.windowId === null ? '' : `\n已读窗口 #${window.windowId}。通过 mc_do 点选时带上 windowId:${window.windowId} 和 slot；关闭时带当前 windowId。`;
-        return { text: renderWindowReadout(window, 2500) + next, data: { ...window, slots: window.slots.slice(0, 54) } };
+        const sale = quoteSingleSale(bot);
+        return { text: (sale ? sale + '\n' : '') + renderWindowReadout(window, 2500) + (sale ? '' : next), data: { ...window, slots: window.slots.slice(0, 54) } };
       }
       if ((action !== 'suggest' && action !== 'run') || typeof command !== 'string' || !command.startsWith('/')
         || command.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)) return fail('请提供一条以 / 开头的单行命令。');
@@ -68,6 +71,7 @@ export function playerCommandTool(options: {
       const rules = options.rules();
       if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
       if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。已有动作结束后再决定是否执行。');
+      const disarm = armSingleSale(bot, command, options);
       try {
         if (options.policyInstalled) {
           bot.chat(command);
@@ -82,6 +86,7 @@ export function playerCommandTool(options: {
           entry.send(command);
         }
       } catch (error) {
+        disarm?.();
         if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message)) return fail(error.message);
         return fail('客户端调用出错，发送结果未知。先核对原请求的窗口、位置或服务端消息。');
       }

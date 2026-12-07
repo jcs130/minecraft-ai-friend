@@ -59,7 +59,7 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
       parameters: { ...tool.parameters, required: [], properties: { ...properties, explore:schema } },
       handler: async (args,ctx) => {
         if (!Object.hasOwn(args,'explore')) return tool.handler(args,ctx);
-        if (Object.keys(args).some(k=>k!=='explore')) return refused('探路单独传 explore，不混入 steps 或 queue。');
+        if (Object.keys(args).some(k=>k!=='explore' && k!=='lessonRef')) return refused('探路单独传 explore，不混入 steps 或 queue。');
         const host=getHost(), initial=facts(), scene=available(initial);
         if (!scene) return refused('当前身体或位置未就绪；沿用现有动作。');
         const before=structuredClone(scene);
@@ -96,7 +96,7 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
             return refused('选择期间位置、连接或身体状态已改变；旧目的地未提交。');
           const info={ choice:choice.choice, at:endpoint.at, origin:before.position, dimension:before.dimension, model:result.model??null };
           submitted=true;
-          const reply=await tool.handler({steps:[{skill:'goto',at:endpoint.at,dimension:before.dimension,
+          const reply=await tool.handler({...(args.lessonRef!==undefined ? {lessonRef:args.lessonRef} : {}),steps:[{skill:'goto',at:endpoint.at,dimension:before.dimension,
             ...(endpoint.at.length===3 ? {exact:true} : {})}],queue:'append',explorationOrigin:{
               position:before.position,dimension:before.dimension,generation:before.route.generation,epoch:before.route.positionEpoch
             }}, {...ctx,attribution:{...ctx.attribution,controller:'system1'}});

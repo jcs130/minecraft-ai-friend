@@ -9,7 +9,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { operationInventory } from './operation-experience.ts';
+import { extractExecutionDiagnostic, operationInventory } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
@@ -2197,7 +2197,7 @@ export class MinecraftWorld implements World {
         ...(mountOptions ? ['mountOptions'] as const : []),
         ...(animalOptions ? ['animalOptions'] as const : []),
       ],
-      options, world, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
+      options: this.withChallenge(options, bot), world, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
       ...(performanceActivity ? { performanceActivity } : {}),
       ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
@@ -2208,7 +2208,7 @@ export class MinecraftWorld implements World {
         journeyPolicy: this.cfg.journey }),
       experience: { scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
         serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
-        observation: { at: new Date().toISOString(), dimension: normalizeDimension(snap.dimension), position: snap.position,
+        observation: { at: new Date().toISOString(), dimension: worldDimensionOf(bot), position: snap.position,
           health: snap.health, food: snap.food, inventory: operationInventory(snap.inventory, snap.invSynced) } },
       snapshotTypes: ['minecraft.world.snapshot', 'minecraft.task.queue', 'minecraft.task.progress'] };
   }
@@ -4288,6 +4288,7 @@ export class MinecraftWorld implements World {
 
   tools(): ToolDef[] {
     const commands = playerCommandTool({
+      activeProfile: () => this.cfg.activeServer,
       currentBot: () => this.connectionReadiness().ready ? this.bridge?.bot ?? null : null,
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
@@ -4344,7 +4345,7 @@ export class MinecraftWorld implements World {
                   {
                     scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
-                    dimension: bot?.entity && bot.game?.dimension ? normalizeDimension(bot.game.dimension) : null,
+                    dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
                   },
                   { mode: 'local-vector' },
                   ctx.signal,
@@ -4828,14 +4829,14 @@ export class MinecraftWorld implements World {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
             scope: { realm: args.action==='scene' ? this.learningRealm(this.realmKey()) : this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
             serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
-            dimension: bot?.entity && bot.game?.dimension ? normalizeDimension(bot.game.dimension) : null,
+            dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
             observation: () => this.requestFacts()?.experience?.observation ?? null,
             capture: () => {
               const snap = this.snapshot({ scanBlocks: false });
               if (!snap || !bot?.entity || !bot.game?.dimension) throw new Error('Minecraft not connected; cannot capture historical cached facts as current');
-              return { observedAt: new Date().toISOString(), dimension: normalizeDimension(snap.dimension),
+              return { observedAt: new Date().toISOString(), dimension: worldDimensionOf(bot),
                 reference: `runtime:${this.executionEpoch}:connection:${this.connectionGeneration}`,
-                content: JSON.stringify({ world: readWorldIdentity(bot), position: snap.position, dimension: snap.dimension,
+                content: JSON.stringify({ world: readWorldIdentity(bot), position: snap.position, dimension: worldDimensionOf(bot),
                   health: snap.health, food: snap.food, inventorySynced: snap.invSynced,
                   inventory: snap.invSynced ? snap.inventory.map(i => ({ name: i.name, count: i.count })) : null,
                   inventorySync: snap.inventorySync ?? null }) };
@@ -8053,6 +8054,9 @@ export class MinecraftWorld implements World {
     } : undefined,scope ? (at,item,count,time)=>{
       try {this.campStock.recordDeposit(scope,at,item,count,time);}
       catch(error){this.campObservationError=String(error);}
+    } : undefined,scope ? (cell,partner,time)=>{
+      try {this.campStock.removedStorage(scope,cell,partner,time);}
+      catch(error){this.campObservationError=String(error);}
     } : undefined);
   }
 
@@ -9303,7 +9307,7 @@ export class MinecraftWorld implements World {
       this.activeEffects.clear();
       // 死亡点坐标随事件报出,她自己决定记不记(地标机制已裁撤)
       const at = bot.entity?.position;
-      const deathDimension = normalizeDimension(bot.game?.dimension);
+      const deathDimension = worldDimensionOf(bot);
       this.diag.write({
         lane: 'world', event: 'death',
         msg: `死了${at ? `,死亡点 [${zhDimension(deathDimension)}] (${Math.round(at.x)}, ${Math.round(at.y)}, ${Math.round(at.z)})` : ''}`
@@ -9324,6 +9328,7 @@ export class MinecraftWorld implements World {
         : null;
       this.pendingDeathCause = null;
       const toll = this.deaths.record(this.worldIdentity().key, undefined, {
+        scope: this.challengeScope(bot),
         cause: cause?.text ?? null,
         cell: dropAt
           ? `${dropAt.dimension}:${Math.floor(dropAt.x)},${Math.floor(dropAt.y)},${Math.floor(dropAt.z)}`
@@ -10527,6 +10532,16 @@ export class MinecraftWorld implements World {
     return `从现在起死了会回世界出生点 [主世界] (${Math.round(w.x)}, ${Math.round(w.y)}, ${Math.round(w.z)})${far}。`;
   }
 
+  private withChallenge(options: ReturnType<typeof minecraftOptionsFromSnapshot>, bot: Bot | null | undefined) {
+    const challenge = bot && this.deaths?.challenge?.(this.challengeScope(bot), worldDimensionOf(bot));
+    return challenge ? { ...options, options: [challenge, ...options.options] } : options;
+  }
+
+  private challengeScope(bot: Bot): string {
+    return JSON.stringify([this.realmKey(), this.cfg.auth ?? 'offline', bot.player?.uuid || bot.username,
+      this.cfg.memoryAgentId ?? this.botName]);
+  }
+
   /**
    * 三秒后报告原生位置包捕获的重生落点。空间基线已在那个同步边界重设；
    * 此处不能再读当前位置或改基线，否则会把其间真实行走吞掉。
@@ -10685,19 +10700,27 @@ export class MinecraftWorld implements World {
         + '。核对原回执与当前条件后选择下一步；没有自动重放。'
       : '';
     let rsiHintText = '';
+    let recoveryLesson: { id: string; ref: string; summary: string } | undefined;
+    const diag = r.kind === 'blocked' || r.kind === 'partial'
+      ? extractExecutionDiagnostic({ kind: 'task', id: String(r.taskId), phase: r.kind,
+          terminal: true, goalCompleted: false, evidence: { steps: r.steps ?? [] } }) : {};
     const failedSkills = [...new Set(r.steps?.flatMap(step => step.skill && step.outcome !== 'ok' && step.outcome !== 'cut' ? [step.skill] : []))];
     if (this.dataDir && failedSkills.length && (r.kind === 'blocked' || r.kind === 'partial')) {
       try {
         const bot = this.bridge?.bot;
         const scope = { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
-        const dim = bot?.entity && bot.game?.dimension ? normalizeDimension(bot.game.dimension) : null;
+        const dim = bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null;
         const hints = new RsiDistiller(join(this.dataDir, 'minecraft-memory')).blockedHints(
-          { scope, dimension: dim },
+          { scope, dimension: dim, dimensionType: bot?.game?.dimension },
           `${failedSkills.join(' ')} ${r.text}`,
-          { methodLibrary: this.methodLibrary(), guide: this.activeGuide(), skills: failedSkills },
+          { methodLibrary: this.methodLibrary(), guide: this.activeGuide(), skills: failedSkills,
+            failure: { skill: diag.failedStep?.skill ?? failedSkills[0]!, code: diag.code, reason: diag.reason } },
         );
         const parts: string[] = [];
-        if (hints.lesson) parts.push(`历史教训(${hints.lesson.id}): ${hints.lesson.summary}`);
+        if (hints.lesson) {
+          recoveryLesson = { id: hints.lesson.id, ref: hints.lesson.ref, summary: hints.lesson.summary };
+          parts.push(`历史教训（实际采用时可传 mc_do.lessonRef=${hints.lesson.ref}）：${hints.lesson.summary}`);
+        }
         if (hints.method) parts.push(`候选方法(${hints.method.id}@${hints.method.revision}): ${hints.method.description.slice(0, 80)}`);
         if (parts.length) rsiHintText = `\n[关联经验] ${parts.join('；')}（历史参考，可用 mc_memory get / mc_script library read 查看详情）`;
       } catch {
@@ -10805,6 +10828,9 @@ export class MinecraftWorld implements World {
       ...(taskSkills.length ? { taskSkills } : {}),
       taskSpeechVisibility: isInternalActionReceipt ? 'silent' : 'ambient',
       ...(isInternalActionReceipt ? { internalActionReceipt: true } : {}),
+      ...(recoveryLesson ? { recoveryLesson } : {}),
+      ...(diag.reason && /^(noStand|noSupport|sealed)$/.test(diag.code ?? '')
+        ? { routeObstacle: { code: diag.code, reason: diag.reason } } : {}),
       ...(recovery ? { taskRecovery: recovery } : {}),
       ...(updatedInvs.length ? { socialInvitations: updatedInvs.map(inv => ({
         invitationId: inv.invitationId, status: inv.status, taskReceiptVersion: inv.taskReceiptVersion,

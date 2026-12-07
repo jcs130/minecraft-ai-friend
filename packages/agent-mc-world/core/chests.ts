@@ -126,19 +126,22 @@ export function hasItem(rec: ChestRecord, item: string, reg?: NameRegistry | nul
 
 type DepositObserver = (at:{x:number;y:number;z:number}, item:string, count:number, observedAt:number)=>void;
 
+type Cell = { x: number; y: number; z: number };
+type RemovalObserver = (cell: Cell, partner: Cell | null, at: number) => void;
+
 export class ChestBook {
   private readonly map: Map<string, ChestRecord>;
   private readonly realm: string | null;
 
-  constructor(private readonly file: string | null, shared?: { records: Map<string, ChestRecord>; realm: string }, private readonly onContents?: (record: ChestRecord)=>void, readonly confirmedDeposit?:DepositObserver) {
+  constructor(private readonly file: string | null, shared?: { records: Map<string, ChestRecord>; realm: string }, private readonly onContents?: (record: ChestRecord)=>void, readonly confirmedDeposit?:DepositObserver, private readonly onRemoval?:RemovalObserver) {
     this.map = shared?.records ?? new Map();
     this.realm = shared?.realm ?? null;
     if (!shared) this.load();
   }
 
   /** Frozen operation view: a late result keeps its original world, even after a world switch. */
-  forRealm(realm: string, onContents?: (record:ChestRecord)=>void, onDeposit?:DepositObserver): ChestBook {
-    return new ChestBook(this.file, { records: this.map, realm },onContents,onDeposit);
+  forRealm(realm: string, onContents?: (record:ChestRecord)=>void, onDeposit?:DepositObserver, onRemoval?:RemovalObserver): ChestBook {
+    return new ChestBook(this.file, { records: this.map, realm },onContents,onDeposit,onRemoval);
   }
 
   private belongs(rec: ChestRecord): boolean {
@@ -261,6 +264,13 @@ export class ChestBook {
       if (CHEST_KINDS.has(chestBlockName(rec))) out.push(rec);
     }
     return out;
+  }
+
+  /** A split double chest loses its combined window reading on both halves. */
+  removedStorage(dimension: string, cell: Cell, partner: Cell | null, at = Date.now()): void {
+    this.onRemoval?.(cell, partner, at);
+    this.forget(dimension, cell);
+    if (partner) this.forget(dimension, partner);
   }
 
   forget(dimension: string, p: { x: number; y: number; z: number }): boolean {

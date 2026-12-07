@@ -34,6 +34,8 @@ describe('scoped camp supplies',()=>{
       expect(db.recallStorage(k,'腐肉').containers).toEqual([]);
       expect(db.recallStorage(k,'腐肉',at).containers[0]).toMatchObject({items:[],openedAt:110});
       expect(db.recallStorage(k,'腐肉',{...at,x:99}).containers).toEqual([]);
+      db.observe(k,at,'air','visible-block',200);
+      expect(db.recallStorage(k,'腐肉').lastSelfDeposits[0]).toMatchObject({observedAt:104,invalidatedAt:200});
     }finally{db.close();}
   });
   it('persists observed sites apart from carried items and from another world or account',()=>{
@@ -72,10 +74,43 @@ describe('scoped camp supplies',()=>{
       exposed.campStock.observe(exposed.campScope(),at,'white_bed','visible-block',1000);
       expect(await tool('mc_bag',{camp:'base',detail:'camp',item:'床'})).toMatchObject({data:{records:[{kind:'white_bed',seenAt:1000}]}});
       expect(exposed.bagReadout('bed').data).toMatchObject({campEvidence:[{kind:'white_bed'}]});
+      const chests=(world as unknown as {chestBook():ChestBook}).chestBook();
+      const box={...at,x:at.x+1};
+      chests.remember('overworld',box,[{name:'coal',count:3}],1,27,'chest');
+      expect(await tool('mc_bag',{detail:'storage',query:'coal'})).toMatchObject({data:{containers:[{kind:'chest'}]}});
+      client.emit('respawn',{worldState:{name:'world-b'}});
+      chests.removedStorage('overworld',box,null);
+      expect(await tool('mc_bag',{detail:'storage',query:'coal'})).toMatchObject({data:{containers:[]}});
+      expect(await tool('mc_bag',{detail:'storage',query:'coal'})).not.toHaveProperty('data.invalidatedReadings');
+      client.emit('respawn',{worldState:{name:'world-a'}});
+      expect(await tool('mc_bag',{detail:'storage',query:'coal'})).toMatchObject({data:{containers:[],invalidatedReadings:[{reason:'removed'}]}});
       client.emit('respawn',{worldState:{name:'world-b'}});
       expect(await tool('mc_bag',{detail:'camp'})).toMatchObject({data:{camps:[]}});
       exposed.campStock.close();
     } finally {detach();}
+  });
+  it('invalidates both double chest readings, retains history, and only learns a destination from a fresh window',()=>{
+    const db=new CampStockBook(null), k=scope(), other=scope('other'), partner={...at,x:at.x+1}, dest={...at,x:50};
+    const book=new ChestBook(null).forRealm('here',
+      r=>db.observe(k,r,r.name!,'window',r.observedAt!,r.items),undefined,
+      (cell,half,time)=>db.removedStorage(k,cell,half,time));
+    const stock=[{name:'coal',count:7}];
+    try {
+      for(const cell of [at,partner]) book.remember('overworld',cell,stock,1,54,'chest');
+      db.observe(other,at,'chest','window',5,stock);
+      db.recordDeposit(k,at,'coal',7,6);
+      const changedAt=Date.now();
+      book.removedStorage('overworld',at,partner,changedAt);
+      db.observe(k,at,'chest','late',changedAt-1,stock);
+      expect(book.tally('overworld')).toEqual({});
+      expect(db.recallStorage(other,'coal').containers).toHaveLength(1);
+      expect(db.recallStorage(k,'coal')).toMatchObject({containers:[],lastSelfDeposits:[{count:7,invalidatedAt:changedAt}],
+        invalidatedReadings:[{reason:'removed'},{reason:'double-chest-split'}]});
+      book.rememberStation('overworld',dest,'chest',changedAt);
+      expect(db.recallStorage(k,'coal').containers).toEqual([]);
+      book.remember('overworld',dest,stock,1,27,'chest');
+      expect(db.recallStorage(k,'coal').containers).toMatchObject([{at:[dest.x,dest.y,dest.z]}]);
+    } finally { db.close(); }
   });
   it('maps bed halves to one physical bed',()=>{
     expect(bedFoot({...at,z:1},'head','north')).toEqual(bedFoot(at,'foot','north'));
