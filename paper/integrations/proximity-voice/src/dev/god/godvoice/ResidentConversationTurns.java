@@ -31,6 +31,7 @@ final class ResidentConversationTurns implements AutoCloseable {
     private final NpcConversations npcs;
     private final ResidentDialogueContract gateway;
     private final Path outbox;
+    private final ResidentOutcomeArchive archive;
     private final ResidentTurnQueue<Turn> queue = new ResidentTurnQueue<>(3,3,48);
     private final ThreadPoolExecutor decisions = workers(3,3,"qiandeng-resident-dialogue");
     private final ThreadPoolExecutor reports = workers(1,256,"qiandeng-resident-outbox");
@@ -41,6 +42,7 @@ final class ResidentConversationTurns implements AutoCloseable {
     private final Map<UUID,Receipt> receipts = new LinkedHashMap<>();
     private final Map<UUID,Long> busyNotices = new LinkedHashMap<>();
     private boolean closed;
+    private volatile boolean restored;
 
     private record Turn(ResidentDialogueContract.Request request, UUID id, Entity body, Player speaker,
                         NpcDialoguePolicy.Profile profile, boolean direct, long deadline) {}
@@ -55,6 +57,7 @@ final class ResidentConversationTurns implements AutoCloseable {
             var gateway=new ResidentDialogueContract(ResidentDialogueRoster.string(row,"decideEndpoint"),
                     Path.of(ResidentDialogueRoster.string(row,"decideTokenFile")));
             var turns=new ResidentConversationTurns(plugin,npcs,gateway,config.resolveSibling("resident-dialogue-outcomes"));
+            turns.reports.execute(turns::restoreReceipts);
             Bukkit.getScheduler().runTaskTimer(plugin,turns::renew,1,10);
             return turns;
         } catch (IOException | RuntimeException ex) {
@@ -68,6 +71,16 @@ final class ResidentConversationTurns implements AutoCloseable {
         this.npcs=npcs;
         this.gateway=gateway;
         this.outbox=outbox;
+        this.archive=new ResidentOutcomeArchive(outbox);
+    }
+
+    private void restoreReceipts() {
+        try {
+            archive.load();
+            restored=true;
+        } catch (IOException | RuntimeException unavailable) {
+            plugin.getLogger().warning("Resident terminal receipts unavailable; dialogue paused");
+        }
     }
 
     private static ThreadPoolExecutor workers(int count,int queue,String name) {
@@ -94,7 +107,7 @@ final class ResidentConversationTurns implements AutoCloseable {
     }
 
     private void renew() {
-        if (closed) return;
+        if (closed || !restored) return;
         for (var role:npcs.roles().values()) {
             Entity body=npcs.live(role.body());
             if (role.dialogue() && body!=null && (!role.folkways() || FolkwaysTurns.nativeJob(body,role.body(),role.colony()).isPresent()))
@@ -143,7 +156,7 @@ final class ResidentConversationTurns implements AutoCloseable {
 
     UUID admit(ResidentDialogueRoster.Role role,NpcDialoguePolicy.Profile profile,Entity body,Player speaker,
                String event,String text,String channel,long at,boolean direct) {
-        if (closed || !role.dialogue() || channel.equals("voice") && !role.voice() || !FolkwaysDialogueContract.fresh(at,System.currentTimeMillis())
+        if (closed || !restored || !role.dialogue() || channel.equals("voice") && !role.voice() || !FolkwaysDialogueContract.fresh(at,System.currentTimeMillis())
             || Bukkit.getPlayer(speaker.getUniqueId())!=speaker || !speaker.isOnline()
             || (!direct && (!npcs.hears(speaker,body,profile) || !NpcConversations.seesBody(speaker,body,profile)))) return null;
         if (resting(body)) {
@@ -158,7 +171,7 @@ final class ResidentConversationTurns implements AutoCloseable {
             profession=villager.getProfession().getKey().toString();
         } else return null;
         var id=receipt(role.character(),speaker.getUniqueId(),event);
-        if (receipts.containsKey(id)) return id;
+        if (receipts.containsKey(id) || archive.lookup(speaker.getUniqueId(),id)!=null) return id;
         String world=body.getWorld().getKey().toString();
         int threats=(int)body.getNearbyEntities(8,8,8).stream().filter(entity->entity instanceof Monster&&!entity.isDead()).count();
         var request=new ResidentDialogueContract.Request(event,role.character(),role.body(),speaker.getUniqueId(),channel,
@@ -265,17 +278,28 @@ final class ResidentConversationTurns implements AutoCloseable {
     String status(Player speaker,UUID id) {
         var row=new JsonObject();
         row.addProperty("schemaVersion",1);
-        var found=receipts.get(id);
-        if (Bukkit.getPlayer(speaker.getUniqueId())!=speaker || found==null || !found.speaker().equals(speaker.getUniqueId())) {
+        UUID owner=speaker.getUniqueId();
+        if (Bukkit.getPlayer(owner)!=speaker) {
             row.addProperty("status","unknown");
+            return row.toString();
+        }
+        var found=receipts.get(id);
+        if (found!=null && found.speaker().equals(owner)) {
+            writeStatus(row,id,found.event(),found.character(),found.body(),found.outcome());
         } else {
-            row.addProperty("status",found.outcome());
-            row.addProperty("requestId",id.toString());
-            row.addProperty("eventId",found.event());
-            row.addProperty("characterId",found.character().toString());
-            row.addProperty("bodyId",found.body().toString());
+            var preserved=archive.lookup(owner,id);
+            if (preserved!=null) writeStatus(row,id,preserved.event(),preserved.character(),preserved.body(),preserved.outcome());
+            else row.addProperty("status",restored?"unknown":"unavailable");
         }
         return row.toString();
+    }
+
+    private static void writeStatus(JsonObject row,UUID id,String event,UUID character,UUID body,String outcome) {
+        row.addProperty("status",outcome);
+        row.addProperty("requestId",id.toString());
+        row.addProperty("eventId",event);
+        row.addProperty("characterId",character.toString());
+        row.addProperty("bodyId",body.toString());
     }
 
     private void remember(Turn turn,String status) {
@@ -297,6 +321,7 @@ final class ResidentConversationTurns implements AutoCloseable {
                         Files.writeString(stage,payload.toString(),StandardCharsets.UTF_8);
                         Files.move(stage,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
                     } finally { Files.deleteIfExists(stage); }
+                    archive.remember(target,payload);
                     sweepOutcomes();
                 } catch (IOException failure) {
                     plugin.getLogger().warning("Resident outcome persistence unavailable receipt="+id);
@@ -323,8 +348,11 @@ final class ResidentConversationTurns implements AutoCloseable {
         if (!Files.isDirectory(outbox)) return;
         try (var files=Files.list(outbox)) {
             for (Path path:files.filter(file->file.getFileName().toString().matches("[a-f0-9-]{36}\\.json")).limit(12).toList()) {
-                try { deliverReport(path,ResidentDialogueRoster.json(path)); }
-                catch (IOException | RuntimeException malformed) {
+                try {
+                    if (Files.size(path)>4096) continue;
+                    var payload=ResidentDialogueRoster.json(path);
+                    if (archive.remember(path,payload)) deliverReport(path,payload);
+                } catch (IOException | RuntimeException malformed) {
                     plugin.getLogger().warning("Unreadable pending resident outcome "+path.getFileName());
                 }
             }
@@ -334,13 +362,13 @@ final class ResidentConversationTurns implements AutoCloseable {
     private void deliverReport(Path path,JsonObject payload) {
         try {
             gateway.outcome(payload);
-            Files.deleteIfExists(path);
+            archive.finish(path,false);
         } catch (InterruptedException stopping) {
             Thread.currentThread().interrupt();
         } catch (FolkwaysDialogueContract.HttpFailure rejected) {
             if (rejected.status()>=400 && rejected.status()<500 && rejected.status()!=408 && rejected.status()!=429) {
                 try {
-                    Files.move(path,path.resolveSibling(path.getFileName()+".rejected"),StandardCopyOption.REPLACE_EXISTING);
+                    archive.finish(path,true);
                     plugin.getLogger().warning("Resident outcome rejected for original receipt "+path.getFileName()+" HTTP "+rejected.status());
                 } catch (IOException unavailable) {
                     plugin.getLogger().fine("Resident outcome retained for delivery "+path.getFileName());

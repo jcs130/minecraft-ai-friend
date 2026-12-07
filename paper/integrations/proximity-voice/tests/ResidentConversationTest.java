@@ -72,6 +72,7 @@ public final class ResidentConversationTest {
             } catch (IllegalArgumentException expected) { checks++; }
             checkRosterCapacity(roster,temp.resolve("npc-voices.json"));
             http(token);
+            receiptRestart(temp.resolve("receipts"));
         } finally {
             Files.deleteIfExists(token);
             Files.deleteIfExists(roster);
@@ -135,6 +136,56 @@ public final class ResidentConversationTest {
             throw new AssertionError("Canonical roster limit exceeded");
         } catch (IllegalArgumentException excess) {
             check("RESIDENT_ROSTER_LIMIT".equals(excess.getMessage()),"roster rejects 2049 canonical residents");
+        }
+    }
+
+    private static void receiptRestart(java.nio.file.Path directory) throws IOException {
+        Files.createDirectory(directory);
+        try {
+            var archive=new ResidentOutcomeArchive(directory);
+            var turn=new ResidentDialogueContract.Request("delivered",FOLK,BODY,PLAYER,"chat",100,"private text",
+                    "minecraft:aincrad","minecraft:none",500,0,FolkwaysWorksiteFacts.EMPTY);
+            var terminal=turn.identity();
+            terminal.addProperty("outcome","reply_delivered");
+            var id=ResidentConversationTurns.receipt(FOLK,PLAYER,turn.event());
+            var pending=directory.resolve(id+".json");
+            Files.writeString(pending,terminal.toString());
+            archive.remember(pending,terminal);
+            archive.finish(pending,false);
+            check(Files.isRegularFile(directory.resolve(id+".done")) && !Files.exists(pending),
+                    "a reported terminal stops delivery retries but keeps its original receipt");
+            var restarted=new ResidentOutcomeArchive(directory);
+            restarted.load();
+            var original=restarted.lookup(PLAYER,id);
+            check(original!=null && original.event().equals(turn.event()) && original.outcome().equals("reply_delivered")
+                    && original.character().equals(FOLK) && original.body().equals(BODY),"offline restart restores terminal receipt and idempotency key");
+            check(restarted.lookup(SERVICE,id)==null,"another player cannot read the original receipt");
+
+            terminal.addProperty("eventId","unfinished");
+            terminal.addProperty("outcome","accepted");
+            var unfinished=ResidentConversationTurns.receipt(FOLK,PLAYER,"unfinished");
+            Files.writeString(directory.resolve(unfinished+".json"),terminal.toString());
+            terminal.addProperty("eventId","timed-out");
+            terminal.addProperty("outcome","timed_out");
+            var unsent=ResidentConversationTurns.receipt(FOLK,PLAYER,"timed-out");
+            Files.writeString(directory.resolve(unsent+".json"),terminal.toString());
+            var resumed=new ResidentOutcomeArchive(directory);
+            resumed.load();
+            check(resumed.lookup(PLAYER,unfinished)==null,"half-completed acceptance is not restored");
+            check(resumed.lookup(PLAYER,unsent)!=null && resumed.lookup(PLAYER,unsent).outcome().equals("timed_out"),
+                    "actual terminal already saved in the outbox survives before the remote acknowledgement");
+
+            Files.setLastModifiedTime(directory.resolve(id+".done"),java.nio.file.attribute.FileTime.fromMillis(
+                    System.currentTimeMillis()-java.time.Duration.ofDays(8).toMillis()));
+            var afterRetention=new ResidentOutcomeArchive(directory);
+            afterRetention.load();
+            check(afterRetention.lookup(PLAYER,id)==null && !Files.exists(directory.resolve(id+".done")),
+                    "completed receipt expiry prunes expired metadata");
+        } finally {
+            try(var paths=Files.list(directory)) {
+                for (var file:paths.toList()) Files.deleteIfExists(file);
+            }
+            Files.deleteIfExists(directory);
         }
     }
 
