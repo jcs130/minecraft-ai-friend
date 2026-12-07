@@ -9,7 +9,7 @@ import {
   applyServerProfile, describeServerProfiles, insideProtectedCircle, installServerChatPolicy,
   selectedServerId, validateServerProfile, type MinecraftServerProfile,
 } from '../core/server-profiles.ts';
-import { MINECRAFT_CONFIG_GROUP } from '../core/config.ts';
+import { MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP } from '../core/config.ts';
 
 const base = {
   host: 'legacy.example.test', port: 25565, version: 'auto', username: 'ag_old', loginConfigFile: '',
@@ -23,6 +23,17 @@ const base = {
 };
 
 describe('server profiles', () => {
+  it('keeps the optional speech coordinator in the profile instead of adding empty editor defaults', () => {
+    const speechFloor = { url: 'http://127.0.0.1:31850', agent: 'fixture' };
+    const profile = { host: 'fixture.example.test', simpleVoiceChat: {
+      enabled: true, officialJar: '', javaPath: '', compatibilityVersion: 20, speechFloor,
+    } };
+    expect(applyServerProfile({ ...base, server: 'fixture', servers: { fixture: profile } }, {}))
+      .toMatchObject({ simpleVoiceChat: { speechFloor } });
+    const visibleKeys = Object.keys(MINECRAFT_RHYTHM_CONFIG_GROUP.schema.properties);
+    expect(visibleKeys.some(key => key.startsWith('worlds.minecraft.simpleVoiceChat.speechFloor.'))).toBe(false);
+  });
+
   it('leaves a section without profiles untouched', () => {
     const plain = { host: 'x', port: 1 };
     expect(applyServerProfile(plain, {})).toBe(plain);
