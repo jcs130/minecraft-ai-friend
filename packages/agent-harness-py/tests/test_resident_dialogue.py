@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import json
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+import agent_mc_harness.resident_dialogue as dialogue
 from agent_mc_harness.resident_dialogue import (
     DECIDE,
     HEALTH,
@@ -18,10 +21,12 @@ from agent_mc_harness.resident_dialogue import (
     EventKey,
     ResidentDecisions,
     ResidentServer,
+    SelectorSettings,
     Settings,
     Turn,
 )
 from agent_mc_harness.resident_roster import ResidentRoster
+from agent_mc_harness.typed_choice import SystemOneClient
 from agent_mc_harness.villager_service import Reply, ServiceError
 
 
@@ -227,3 +232,238 @@ def test_real_http_authority_and_result_contract(settings, roster, monkeypatch):
         server.shutdown()
         worker.join(5)
         server.server_close()
+
+
+@pytest.fixture
+def enabled(settings, tmp_path):
+    path = tmp_path / "resident-lines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "residents": {
+                    "resident-1": [
+                        {"intent": "greeting", "text": "你好，欢迎来村里。", "when": "只对普通问候回答。"},
+                        {"intent": "role", "text": "我是村里的向导。", "when": "询问居民的工作。"},
+                    ],
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return settings.model_copy(
+        update={
+            "reply_library_file": str(path),
+            "selector": SelectorSettings(endpoint="http://127.0.0.1:8090/v1/systemone", model="selector", timeoutSeconds=0.2),
+        }
+    )
+
+
+def fixture_selector(monkeypatch, answer):
+    calls = []
+
+    async def provider(request):
+        payload = json.loads(request.content)
+        calls.append(payload)
+        selected = await answer(payload["questions"]["line"]["criteria"])
+        probabilities = dict.fromkeys(payload["questions"]["line"]["criteria"], 0)
+        if selected in probabilities:
+            probabilities[selected] = 1
+        return httpx.Response(
+            200,
+            json={
+                "answers": {
+                    "line": {
+                        "type": "choice",
+                        "choice": selected,
+                        "confidence": 1,
+                        "probabilities": probabilities,
+                    }
+                }
+            },
+        )
+
+    def client(setting):
+        return SystemOneClient(setting.endpoint, setting.model, http=httpx.AsyncClient(transport=httpx.MockTransport(provider)))
+
+    monkeypatch.setattr(SelectorSettings, "client", client)
+    return calls
+
+
+async def select_first(_criteria):
+    return "line_1"
+
+
+def test_authored_selection_uses_only_registered_text_and_zero_live_generations(enabled, roster, monkeypatch):
+    calls = fixture_selector(monkeypatch, select_first)
+
+    async def unexpected(*_args, **_kwargs):
+        pytest.fail("an exact authored reply must not invoke generation")
+
+    monkeypatch.setattr(dialogue, "choose", unexpected)
+    service = ResidentDecisions(enabled, roster, "fixture-secret")
+    request = Turn.model_validate(turn("authored", question="居民1，你的工作是什么？"))
+    assert service.decide(request)["decision"] == {"kind": "reply", "text": "我是村里的向导。", "reuseAudio": "shared"}
+    with pytest.raises(ServiceError, match="event_already_claimed"):
+        service.decide(request)
+    assert len(calls) == 1
+    assert calls[0]["state"] == {"resident": "居民1", "playerUtterance": "居民1，你的工作是什么？"}
+    assert set(calls[0]["questions"]["line"]["criteria"]) == {"line_1", "line_2", "generate"}
+
+
+def test_greeting_followed_by_a_question_keeps_relevant_options(enabled, roster, monkeypatch):
+    async def choose_role(criteria):
+        return next(key for key, value in criteria.items() if "我是村里的向导。" in value)
+
+    fixture_selector(monkeypatch, choose_role)
+    request = Turn.model_validate(turn("multiple-intents", question="居民1，你好，请问你负责什么？"))
+    result = ResidentDecisions(enabled, roster, "fixture-secret").decide(request)
+    assert result["decision"]["text"] == "我是村里的向导。"
+
+
+def test_expanded_library_keeps_relevant_late_line_and_delivered_history(enabled, roster, monkeypatch):
+    path = Path(enabled.reply_library_file)
+    library = json.loads(path.read_text(encoding="utf-8"))
+    lines = library["residents"]["resident-1"]
+    lines.extend(
+        {"intent": "guidance", "text": f"补充说明第{index}条。", "when": "询问普通路线。"}
+        for index in range(8)
+    )
+    authored = "打开技能罗盘，选择法术轮盘即可。"
+    remembered = "用罗盘的技能页打开轮盘。"
+    lines.append({"intent": "guidance", "text": authored, "when": "询问手柄怎么快速选择法术。"})
+    path.write_text(json.dumps(library, ensure_ascii=False), encoding="utf-8")
+    service = ResidentDecisions(enabled, roster, "fixture-secret")
+    monkeypatch.setattr(service.journal, "reusable", lambda *_: [remembered])
+
+    async def answer(criteria):
+        assert len(criteria) == 4
+        assert any(remembered in value for value in criteria.values())
+        return next(key for key, value in criteria.items() if authored in value)
+
+    fixture_selector(monkeypatch, answer)
+    request = Turn.model_validate(turn("expanded", question="手柄怎么快速选择法术？"))
+    assert service.decide(request)["decision"] == {"kind": "reply", "text": authored, "reuseAudio": "shared"}
+
+
+def test_pure_greeting_rotates_single_authored_option(enabled, roster, monkeypatch):
+    path = Path(enabled.reply_library_file)
+    library = json.loads(path.read_text(encoding="utf-8"))
+    library["residents"]["resident-1"].append(
+        {"intent": "greeting", "text": "你好呀，进村歇歇吧。", "when": "只对普通问候回答。"}
+    )
+    path.write_text(json.dumps(library, ensure_ascii=False), encoding="utf-8")
+    calls = fixture_selector(monkeypatch, select_first)
+    service = ResidentDecisions(enabled, roster, "fixture-secret")
+    replies = {
+        service.decide(Turn.model_validate(turn(f"hello-{index}", question="居民1，你好！")))["decision"]["text"]
+        for index in range(8)
+    }
+    assert replies == {"你好，欢迎来村里。", "你好呀，进村歇歇吧。"}
+    assert not calls
+
+
+@pytest.mark.parametrize("mode", ["miss", "invalid_id", "timeout"])
+def test_selection_miss_bad_id_or_timeout_generates_once(enabled, roster, monkeypatch, mode):
+    async def answer(_criteria):
+        if mode == "timeout":
+            await asyncio.sleep(10)
+        return "generate" if mode == "miss" else "unlisted_phrase"
+
+    calls = fixture_selector(monkeypatch, answer)
+    budgets = []
+
+    async def generate(_model, _profile, _observation, timeout, **_kwargs):
+        budgets.append(timeout)
+        return Reply(kind="reply", text="我可以帮你了解活动。")
+
+    monkeypatch.setattr(dialogue, "choose", generate)
+    result = ResidentDecisions(enabled, roster, "fixture-secret").decide(Turn.model_validate(turn("miss", question="村里的建筑是什么风格？")))
+    assert result["decision"] == {"kind": "reply", "text": "我可以帮你了解活动。"}
+    assert len(calls) == len(budgets) == 1
+    assert 0.5 < budgets[0] <= enabled.model_timeout_seconds
+    if mode == "timeout":
+        assert budgets[0] < enabled.model_timeout_seconds - 0.1
+
+
+def test_history_only_reuses_delivered_same_speaker_channel_and_context_after_restart(enabled, roster, monkeypatch):
+    old_line = "公共菜单有基础路线说明。"
+
+    async def choose_archive(criteria):
+        return next((key for key, value in criteria.items() if old_line in value), "generate")
+
+    def request(event, **updates):
+        return Turn.model_validate(turn(event, question="有什么一般引导？") | updates)
+
+    calls = fixture_selector(monkeypatch, choose_archive)
+    generations = []
+
+    async def generate(_model, _profile, _observation, _timeout, *, review_reuse):
+        assert review_reuse
+        generations.append(True)
+        return Reply(kind="reply", text=old_line, reusable=True)
+
+    monkeypatch.setattr(dialogue, "choose", generate)
+    original = ResidentDecisions(enabled, roster, "fixture-secret")
+    unconfirmed = request("undelivered")
+    assert original.decide(unconfirmed)["decision"]["reuseAudio"] == "private"
+    settled = request("will-be-delivered")
+    original.decide(settled)
+    assert len(generations) == 2
+    assert all(old_line not in str(call["questions"]) for call in calls)
+    original.journal.finish(
+        Delivery.model_validate(
+            {
+                **key(settled.model_dump(by_alias=True)),
+                "outcome": "reply_delivered",
+            }
+        )
+    )
+    restarted = ResidentDecisions(enabled, roster, "fixture-secret")
+    assert restarted.decide(request("same"))["decision"] == {"kind": "reply", "text": old_line, "reuseAudio": "private"}
+    assert len(generations) == 2
+    variants = [
+        request("other-speaker", speakerUuid=uid(401)),
+        request("private-channel", channel="private"),
+        request("changed-world", world="minecraft:the_nether"),
+        request("changed-question", utterance="怎样买卖装备呢？"),
+        request("different-resident", characterId=uid(2), bodyUuid=uid(102)),
+    ]
+    for variant in variants:
+        restarted.decide(variant)
+    assert len(generations) == 2 + len(variants)
+    assert all(old_line not in str(call["questions"]) for call in calls[3:])
+
+
+def test_dynamic_questions_use_live_facts_and_never_mark_audio_reusable(enabled, roster, monkeypatch):
+    calls = fixture_selector(monkeypatch, select_first)
+
+    async def generate(_model, _profile, _observation, _timeout, *, review_reuse):
+        assert not review_reuse
+        return Reply(kind="reply", text="现在已经冶炼完了。", reusable=True)
+
+    monkeypatch.setattr(dialogue, "choose", generate)
+    service = ResidentDecisions(enabled, roster, "fixture-secret")
+    result = service.decide(Turn.model_validate(turn("live-facts", question="炉子现在还在冶炼吗？")))
+    assert "reuseAudio" not in result["decision"]
+    assert not calls
+
+
+def test_journal_schema_migration_keeps_existing_reply_receipt(settings, roster):
+    with sqlite3.connect(settings.journal_file) as db:
+        db.execute("""
+            CREATE TABLE resident_turns (
+                event_id TEXT PRIMARY KEY, character_id TEXT NOT NULL, body_uuid TEXT NOT NULL, speaker_uuid TEXT NOT NULL,
+                fingerprint TEXT NOT NULL, received_at INTEGER NOT NULL, decision TEXT, outcome TEXT, question TEXT, answer TEXT
+            )
+        """)
+        db.execute(
+            "INSERT INTO resident_turns VALUES (?,?,?,?,?,?, 'reply','reply_delivered',?,?)",
+            ("legacy", uid(1), uid(101), uid(400), "", int(time.time() * 1000), "你好", "你好，旅人。"),
+        )
+    service = ResidentDecisions(settings, roster, "fixture-secret")
+    event = EventKey.model_validate(key(turn("legacy")))
+    assert service.journal.context(event)["outcome"] == "reply_delivered"
+    with sqlite3.connect(settings.journal_file) as db:
+        assert db.execute("SELECT reuse_context FROM resident_turns WHERE event_id='legacy'").fetchone() == (None,)

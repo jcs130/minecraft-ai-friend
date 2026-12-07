@@ -1,15 +1,19 @@
 import io
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 import time
 from pathlib import Path
 import tempfile
+import threading
 import unittest
+from urllib import error, request
 import uuid
 import wave
 
 import numpy as np
-from voice_service import MediaError, ReceiptStore, VoiceService, normalized_wav, read_wav
+from voice_service import Handler, MediaError, ReceiptStore, ThreadingHTTPServer, VoiceService, normalized_wav, read_wav
 
 
 def wav(rate=24000, seconds=0.5, channels=1, silent=False):
@@ -36,6 +40,39 @@ class FakeRecognizer:
         return Stream()
     def decode_stream(self, _stream):
         self.calls += 1
+
+
+class ResidentRenderer:
+    def __init__(self):
+        self.audio = wav(rate=48000)
+        self.reference = "1" * 64
+        self.transcript = "原始参考声音。"
+        self.version = "candidate-a"
+        self.last = None
+        self.calls = []
+        self.unavailable = False
+        self.wrong_trace = False
+        self.delay = 0
+
+    def __call__(self, packet, timeout):
+        if self.unavailable and packet.get_method() == "GET":
+            raise OSError("catalogue not ready")
+        if packet.full_url.endswith("/health"):
+            health = {"status": "ok", "backend": "nvvspeech-voxcpm2", "model_revision": self.version,
+                      "pronunciation": {"policy": "deterministic", "last_ms": len(self.calls)}, "last_request": self.last}
+            return io.BytesIO(json.dumps(health).encode())
+        if "/v1/audio/voices/" in packet.full_url:
+            identity = {"id": packet.full_url.rsplit("/", 1)[1], "reference_sha256": self.reference, "reference_text": self.transcript}
+            return io.BytesIO(json.dumps(identity).encode())
+        content = json.loads(packet.data)
+        self.calls.append(content)
+        time.sleep(self.delay)
+        with wave.open(io.BytesIO(self.audio), "rb") as samples:
+            digest = sha256(samples.readframes(samples.getnframes())).hexdigest()
+        self.last = {"outcome": "completed", "voice": content["voice"], "reference_sha256": self.reference,
+                     "input_sha256": sha256(content["input"].encode()).hexdigest(),
+                     "pcm_sha256": "2" * 64 if self.wrong_trace else digest}
+        return io.BytesIO(self.audio)
 
 
 class VoiceServiceTests(unittest.TestCase):
@@ -134,6 +171,127 @@ class VoiceServiceTests(unittest.TestCase):
             self.assertEqual(calls, [1])
         finally:
             service.store.close()
+
+
+class ResidentAudioTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.config = {"state_directory": folder.name, "tts_endpoint": "http://127.0.0.1:8017/v1/audio/speech"}
+        self.renderer = ResidentRenderer()
+        self.actor = str(uuid.uuid4())
+
+    def service(self):
+        service = VoiceService(self.config, opener=self.renderer)
+        self.addCleanup(service.store.close)
+        return service
+
+    def delivery(self, **changes):
+        return {"actor": self.actor, "requestId": str(uuid.uuid4()), "voice": "resident-test",
+                "text": "沿石板路到公会。", "reuseResidentAudio": True} | changes
+
+    def test_durable_content_has_fresh_delivery_receipts(self):
+        one = self.service()
+        original = self.delivery()
+        raw = one.tts(original)
+        original_copy = one.tts(original)
+        self.assertEqual(raw, original_copy)
+        self.assertEqual(one.counts["tts"], 1)
+        with self.assertRaisesRegex(MediaError, "REQUEST_ID_REUSED"):
+            one.tts(original | {"reuseResidentAudio": False})
+        another = self.delivery(actor=str(uuid.uuid4()))
+        two = self.service()  # A new instance with a fresh process-local cache view.
+        self.assertEqual(two.tts(another), raw)
+        self.assertEqual(len(self.renderer.calls), 1)
+        self.assertEqual(two.counts["residentAudioHit"], 1)
+        for row in (original, another):
+            key = f"tts:{row['actor']}:{row['requestId']}"
+            receipt = two.store.db.execute("SELECT state,result FROM jobs WHERE key=?", (key,)).fetchone()
+            self.assertEqual(receipt[0], "done")
+            self.assertEqual(json.loads(receipt[1])["sha256"], sha256(raw).hexdigest())
+        self.assertEqual(len(list(two.store.root.glob("*.wav"))), 2)
+
+    def test_private_reuse_is_scoped_to_resident_and_original_listener(self):
+        service = self.service()
+        listener = str(uuid.uuid4())
+        service.tts(self.delivery(residentAudioAudience=listener))
+        service.tts(self.delivery(residentAudioAudience=listener))
+        self.assertEqual(len(self.renderer.calls), 1)
+        service.tts(self.delivery(residentAudioAudience=str(uuid.uuid4())))
+        service.tts(self.delivery(residentAudioAudience=listener, actor=str(uuid.uuid4())))
+        service.tts(self.delivery())
+        service.tts(self.delivery(reuseResidentAudio=False))
+        self.assertEqual(len(self.renderer.calls), 5)
+        self.assertEqual(service.counts["residentAudioHit"], 1)
+
+    def test_reference_transcript_render_update_and_expiry_invalidate(self):
+        service = self.service()
+        original = self.delivery()
+        service.tts(original)
+        self.renderer.reference = "3" * 64
+        service.tts(self.delivery())
+        self.renderer.transcript = "改过参考的文本。"
+        service.tts(self.delivery())
+        self.renderer.version = "candidate-b"
+        service.tts(self.delivery())
+        self.assertEqual(len(self.renderer.calls), 4)
+        for path in service.resident_audio.root.glob("*.wav-cache"):
+            stale = time.time() - service.resident_audio.maximum_age - 2
+            os.utime(path, (stale, stale))
+        service.tts(self.delivery())
+        self.assertEqual(len(self.renderer.calls), 5)
+        self.assertEqual(len(list(service.resident_audio.root.glob("*.wav-cache"))), 1)
+
+    def test_unavailable_identity_or_unverified_native_receipt_never_uses_wav_cache(self):
+        service = self.service()
+        service.tts(self.delivery())
+        self.renderer.unavailable = True
+        service.tts(self.delivery())
+        self.renderer.unavailable = False
+        self.renderer.wrong_trace = True
+        self.renderer.reference = "4" * 64
+        service.tts(self.delivery())
+        service.tts(self.delivery())
+        self.assertEqual(len(self.renderer.calls), 4)
+        self.assertEqual(service.counts["residentAudioHit"], 0)
+        self.assertEqual(service.counts["residentAudioStored"], 1)
+
+    def test_concurrent_new_deliveries_synthesize_once(self):
+        service = self.service()
+        self.renderer.delay = .08
+        jobs = [self.delivery(), self.delivery(), self.delivery()]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(service.tts, jobs))
+        self.assertTrue(all(result == results[0] for result in results))
+        self.assertEqual(len(self.renderer.calls), 1)
+        self.assertEqual(service.counts["residentAudioHit"], 2)
+        self.assertEqual(service.counts["tts"], 3)
+
+    def test_cached_wav_still_requires_http_auth_and_no_origin(self):
+        service = self.service()
+        service.tts(self.delivery())
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.token, server.service = "synthetic-test-secret", service
+            server.capacity = threading.BoundedSemaphore(8)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                endpoint = f"http://127.0.0.1:{server.server_port}/v1/tts"
+                payload = json.dumps(self.delivery()).encode()
+                for headers in ({}, {"Authorization": "Bearer synthetic-test-secret", "Origin": "http://127.0.0.1"}):
+                    with self.assertRaises(error.HTTPError) as blocked:
+                        request.urlopen(request.Request(endpoint, data=payload, headers=headers), timeout=2)
+                    self.assertEqual(blocked.exception.code, 403)
+                    blocked.exception.close()
+                signed = request.Request(endpoint, data=payload, headers={"Authorization": "Bearer synthetic-test-secret"})
+                with request.urlopen(signed, timeout=2) as result:
+                    self.assertEqual(result.headers.get_content_type(), "audio/wav")
+                    self.assertTrue(result.read().startswith(b"RIFF"))
+                self.assertEqual(len(self.renderer.calls), 1)
+                self.assertEqual(service.counts["tts"], 2)
+            finally:
+                server.shutdown()
+                worker.join()
 
 
 if __name__ == "__main__":

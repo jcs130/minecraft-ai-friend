@@ -76,12 +76,14 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         final Map<UUID,Player> audience;
         final double range;
         final VillagerReply villager;
+        final ResidentDialogueContract.AudioReuse reuseAudio;
         AudioPlayer player;SpeechFrames frames;OpusEncoder encoder;boolean cancelled;String cancelReason="PLAYBACK_INTERRUPTED";
         UUID channel;VoiceDelivery delivery;
         boolean waitingForTurn;
-        Job(UUID a,UUID s,UUID r,String f,String t,String v,byte[] b,PrivateRecipient recipient,Map<UUID,Player> audience,double range,VillagerReply villager){
+        Job(UUID a,UUID s,UUID r,String f,String t,String v,byte[] b,PrivateRecipient recipient,Map<UUID,Player> audience,double range,
+            VillagerReply villager,ResidentDialogueContract.AudioReuse reuseAudio){
             actor=a;session=s;request=r;fingerprint=f;text=t;voice=v;audio=b;this.recipient=recipient;
-            this.audience=audience;this.range=range;this.villager=villager;
+            this.audience=audience;this.range=range;this.villager=villager;this.reuseAudio=reuseAudio;
         }
         public String id(){return request.toString();}public long createdAt(){return created;}
     }
@@ -445,7 +447,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     /** Managed villagers preserve the original private/nearby scope instead of downgrading private replies. */
     public String speakVillagerReply(Plugin caller,UUID actor,UUID listener,String heardEventId,String text,boolean direct){
         if(!villagerBridge(caller))throw new IllegalArgumentException("VILLAGER_VOICE_BRIDGE_REQUIRED");
-        return submitVillagerSpeech(actor,listener,heardEventId,text,direct);
+        return submitVillagerSpeech(actor,listener,heardEventId,text,direct,ResidentDialogueContract.AudioReuse.NONE);
     }
     public boolean finishVillagerPrivateReply(Plugin caller,UUID actor,UUID listener,String event,String text) throws java.io.IOException {
         if(!villagerBridge(caller)||social==null)return false;
@@ -484,7 +486,8 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         npcs.said(actor,operation,text,occurredAt);
         // VillagerQuests owns the one text caption and recipient-scoped bubble for this operation.
         // This API owns only SVC audio, so voice-connected players never receive duplicate captions.
-        submit(new Job(actor,null,request,fingerprint,text,profile.voice(),null,null,Map.copyOf(audience),profile.range(),null));
+        submit(new Job(actor,null,request,fingerprint,text,profile.voice(),null,null,Map.copyOf(audience),profile.range(),null,
+                ResidentDialogueContract.AudioReuse.NONE));
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
     boolean explainFolkwaysUnavailable(Player speaker, Entity body, NpcDialoguePolicy.Profile profile) {
@@ -493,10 +496,11 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         return true;
     }
 
-    String submitUnifiedResidentSpeech(UUID actor,UUID listener,String event,String text,boolean direct){
+    String submitUnifiedResidentSpeech(UUID actor,UUID listener,String event,String text,boolean direct,
+                                       ResidentDialogueContract.AudioReuse reuseAudio){
         var role=npcs.roles().get(actor);
         if (!Bukkit.isPrimaryThread() || role==null || !role.voice()) throw new IllegalArgumentException("RESIDENT_VOICE_IDENTITY");
-        return com.google.gson.JsonParser.parseString(submitVillagerSpeech(actor,listener,event,text,direct))
+        return com.google.gson.JsonParser.parseString(submitVillagerSpeech(actor,listener,event,text,direct,reuseAudio))
                 .getAsJsonObject().get("requestId").getAsString();
     }
 
@@ -511,7 +515,8 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         }
     }
 
-    private String submitVillagerSpeech(UUID actor,UUID listener,String heardEventId,String text,boolean direct){
+    private String submitVillagerSpeech(UUID actor,UUID listener,String heardEventId,String text,boolean direct,
+                                        ResidentDialogueContract.AudioReuse reuseAudio){
         var profile=npcs.profile(actor);
         if(profile==null||profile.residentId()==null)throw new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_MISMATCH");
         NpcDialoguePolicy.text(text);
@@ -529,7 +534,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(session==null||privateConnection(new PrivateRecipient(player,session))==null)
             throw new IllegalArgumentException("VOICE_LISTENER_UNAVAILABLE");
         submit(new Job(actor,null,request,fingerprint,text,profile.voice(),null,direct?new PrivateRecipient(player,session):null,
-                Map.of(listener,player),profile.range(),new VillagerReply(listener,heardEventId)));
+                Map.of(listener,player),profile.range(),new VillagerReply(listener,heardEventId),reuseAudio));
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
     public void publishNpcSpeech(UUID actor,String original,String text,long occurredAt){
@@ -640,7 +645,8 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
                             boolean privateDialogue,Map<UUID,Player> textAudience){
         if(profile.residentId()!=null){
             if(!privateDialogue || textAudience.size()!=1 || textAudience.get(requester.getUniqueId())!=requester)return null;
-            submitVillagerSpeech(profile.id(),requester.getUniqueId(),conversation.toString(),reply,true);
+            submitVillagerSpeech(profile.id(),requester.getUniqueId(),conversation.toString(),reply,true,
+                    ResidentDialogueContract.AudioReuse.NONE);
             return NpcDialoguePolicy.speechId(profile.id(),conversation.toString()).toString();
         }
         if(profile.kind().equals("maid")){
@@ -663,7 +669,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private void submit(Player p,UUID id,String fingerprint,String text,String voice,byte[] audio,PrivateRecipient recipient,
                         Map<UUID,Player> audience,double range){
         UUID actor=p.getUniqueId(),session=sessions.computeIfAbsent(actor,k->UUID.randomUUID());
-        submit(new Job(actor,session,id,fingerprint,text,voice,audio,recipient,audience,range,null));
+        submit(new Job(actor,session,id,fingerprint,text,voice,audio,recipient,audience,range,null,ResidentDialogueContract.AudioReuse.NONE));
     }
     private void submit(Job job){
         UUID actor=job.actor,id=job.request;
@@ -694,7 +700,15 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             String stage="prepare";
             try{
                 byte[] wav;
-                if(job.audio==null){JsonObject request=new JsonObject();request.addProperty("actor",job.actor.toString());request.addProperty("requestId",job.request.toString());request.addProperty("voice",job.voice);request.addProperty("text",job.text);wav=request("POST","/v1/tts",gson.toJson(request).getBytes(StandardCharsets.UTF_8),Map.of("Content-Type","application/json"));}
+                if(job.audio==null){
+                    JsonObject request=new JsonObject();
+                    request.addProperty("actor",job.actor.toString());request.addProperty("requestId",job.request.toString());
+                    request.addProperty("voice",job.voice);request.addProperty("text",job.text);
+                    if(job.reuseAudio!=ResidentDialogueContract.AudioReuse.NONE)request.addProperty("reuseResidentAudio",true);
+                    if(job.reuseAudio==ResidentDialogueContract.AudioReuse.PRIVATE)
+                        request.addProperty("residentAudioAudience",job.villager.listener().toString());
+                    wav=request("POST","/v1/tts",gson.toJson(request).getBytes(StandardCharsets.UTF_8),Map.of("Content-Type","application/json"));
+                }
                 else wav=request("POST","/v1/normalize",job.audio,Map.of("Content-Type","audio/wav"));
                 stage="decode";short[] pcm=pcm(wav);
                 main(()->awaitSpeechTurn(job,pcm));

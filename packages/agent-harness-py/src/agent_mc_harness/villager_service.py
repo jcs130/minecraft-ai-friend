@@ -152,6 +152,7 @@ class Observation(Strict):
 class Reply(Strict):
     kind: Literal["reply"]
     text: str = Field(min_length=1, max_length=140)
+    reusable: bool = Field(default=False, exclude=True)
 
 
 class Continue(Strict):
@@ -324,7 +325,8 @@ async def village_memory(path: str | None, identity: BodyIdentity, request: Obse
             await memory.close()
 
 
-async def choose(model: ModelClient, profile: Profile, request: Observation, timeout: float, *, memory_file: str | None = None) -> Reply | Continue:
+async def choose(model: ModelClient, profile: Profile, request: Observation, timeout: float, *,
+                 memory_file: str | None = None, review_reuse: bool = False) -> Reply | Continue:
     body = VillagerTurnBody(request, profile)
     elapsed = time.time() - request.scene.observed_at / 1000
     deadline = min(timeout, MAX_AGE_MS / 1000 - elapsed)
@@ -332,13 +334,14 @@ async def choose(model: ModelClient, profile: Profile, request: Observation, tim
         return Continue()
     persona = profile.persona if profile.persona is not None else request.persona
     failure: ServiceError | None = None
+    reusable = False
     recalled = await village_memory(memory_file, body.identity(), request)
     deadline = min(deadline, MAX_AGE_MS / 1000 - (time.time() - request.scene.observed_at / 1000))
     if deadline < 0.5:
         return Continue()
 
     async def plan(intent: Intent, context: PlanContext) -> list[Step]:
-        nonlocal failure
+        nonlocal failure, reusable
         if context.snapshot is None or not context.capabilities or not context.capabilities.supports("native", ACTION):
             return []
         context.dialogue = [
@@ -363,6 +366,12 @@ async def choose(model: ModelClient, profile: Profile, request: Observation, tim
             '严格返回 JSON {"decision":{"kind":"reply","text":"答复"}} 或 {"decision":{"kind":"continue"}}。'
             f"\n角色设定：{persona}"
         )
+        if review_reuse:
+            instructions += (
+                '\n答复可以额外包含布尔值 "reusable"。只有能独立回答这条问题的通用寒暄、身份介绍或稳定规则说明，'
+                '且不含玩家姓名、个人信息、现场数据、位置、进度、承诺及上下文指代时才填 true；不确定填 false。'
+                '例如 {"decision":{"kind":"reply","text":"我是试炼场的管理员。","reusable":true}}。'
+            )
         payload = {
             "model": MODEL, "max_tokens": 280, "enable_thinking": False, "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}],
@@ -384,6 +393,7 @@ async def choose(model: ModelClient, profile: Profile, request: Observation, tim
         text = choice.text.strip()
         if not text or not text.isprintable() or text.startswith("/") or "§" in text:
             return []
+        reusable = review_reuse and choice.reusable
         return [Step(tool=f"body:native:{ACTION}", args={"eventId": request.event_id, "text": text})]
 
     runtime = HarnessRuntime(body=body, planner=plan, execute=True, private_mailbox=True, max_workers=1)
@@ -399,7 +409,7 @@ async def choose(model: ModelClient, profile: Profile, request: Observation, tim
         receipt = intent.receipts[0]
         if receipt.status != "completed" or receipt.data["eventId"] != request.event_id:
             return Continue()
-        return Reply(kind="reply", text=receipt.data["text"])
+        return Reply(kind="reply", text=receipt.data["text"], reusable=reusable)
     finally:
         await body.destroy()
         await runtime.close()
