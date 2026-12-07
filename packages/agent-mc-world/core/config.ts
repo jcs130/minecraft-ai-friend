@@ -624,6 +624,8 @@ export const MINECRAFT_RHYTHM_CONFIG_GROUP: ConfigGroup = {
       'worlds.minecraft.simpleVoiceChat.udpPort': {type:'integer',minimum:0,maximum:65535,title:'SVC UDP 端口',description:'服务器档案可覆盖公布的 UDP 端口；0 或省略时使用服务端协商值。'},
       'worlds.minecraft.simpleVoiceChat.transcriptionEndpoint': {type:'string',title:'附近语音识别接口',description:'可选，接收 multipart WAV 并返回 JSON text 的识别地址。只对启用它的服务器转写附近玩家语音。'},
       'worlds.minecraft.simpleVoiceChat.publicChatArtifactUrl': {type:'string',title:'公屏配音服务',description:'可选，已发送的公屏文字从该服务取得同一份 WAV，通过原生 SVC 发给附近玩家。'},
+      'worlds.minecraft.simpleVoiceChat.speechFloor.url': { type: 'string', title: '统一发言队列', description: '可选，本机回环协调器地址。取得播放许可后才发送自己的 SVC 语音。' },
+      'worlds.minecraft.simpleVoiceChat.speechFloor.agent': { type: 'string', title: '队列参与者', description: '使用与本机直播播音相同的参与者标识。' },
       'worlds.minecraft.simpleVoiceChat.officialJar': {type:'string',title:'官方 SVC jar',description:'用于 48kHz 20ms VOIP Concentus 编解码的官方 Simple Voice Chat jar 路径。不是 TTS 凭据。'},
       'worlds.minecraft.simpleVoiceChat.asr.mode': { type: 'string', enum: ['auto', 'managed', 'external', 'off'], title: 'SVC ASR 模式', description: 'auto：优先复用本机已运行 ASR，否则拉起受管本地进程；managed：由 MC 核心拉起与托管；external：仅连外部接口；off：关闭附近语音转写。' },
       'worlds.minecraft.simpleVoiceChat.asr.executable': { type: 'string', title: 'ASR 可执行文件', description: '可选，whisper-server.exe 路径；配置了可执行文件与模型后，开启 SVC 即自动启动或托管 ASR。' },

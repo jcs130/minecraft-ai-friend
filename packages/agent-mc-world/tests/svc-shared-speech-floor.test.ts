@@ -1,0 +1,154 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
+import { withSvcSpeechFloor, type SvcSpeechFloorEvent } from '../core/svc-speech-floor.ts';
+
+const media = vi.hoisted(() => ({ state: vi.fn(), upload: vi.fn(), close: vi.fn() }));
+vi.mock('../src/simple-voice-chat.ts', () => ({
+  attachSimpleVoiceChat: () => media,
+  createOfficialOpusCodec: () => ({}),
+}));
+
+const url = 'http://127.0.0.1:25280';
+const agent = 'example';
+const speakerUuid = 'd9fe149f-1775-45a3-8ef9-d5e194235c73';
+const config = { url, agent };
+const now = () => new Date().toISOString();
+
+function speechWav() {
+  const rate = 48_000;
+  const n = rate / 5 * 2;
+  const wav = Buffer.alloc(44 + n);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  return wav;
+}
+
+function floorFixture({ grant = true, failAcquire = false } = {}) {
+  const rows: { action: string; id: string; secret: string }[] = [];
+  const wav = speechWav();
+  const events: SvcSpeechFloorEvent[] = [];
+  let granted = grant;
+  let existingLease: string | undefined;
+  let synthesis = 0;
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, req: RequestInit) => {
+    const endpoint = new URL(input);
+    const payload = JSON.parse(String(req.body));
+    if (endpoint.pathname === '/api/voice-artifacts') {
+      synthesis++;
+      return new Response(new Uint8Array(wav), { headers: { 'x-voice-artifact-id': payload.requestId } });
+    }
+    const action = endpoint.pathname.split('/').at(-1)!;
+    expect(endpoint.origin).toBe(url);
+    expect(req.redirect).toBe('error');
+    expect(payload.agent).toBe(agent);
+    expect(payload.id).toMatch(/^svc-/);
+    rows.push({ action, id: payload.id, secret: payload.secret });
+    if (action === 'release') {
+      if (existingLease === payload.id) existingLease = undefined;
+      return Response.json({ ok: true });
+    }
+    expect(action).toBe('acquire');
+    if (failAcquire) return Response.json({}, { status: 503 });
+    if (granted && !existingLease) existingLease = payload.id;
+    return Response.json({ id: payload.id, state: existingLease === payload.id ? 'granted' : 'queued' });
+  }));
+  return { events, rows, wav, get synthesis() { return synthesis; }, get existingLease() { return existingLease; },
+    grant: () => { granted = true; }, publish: (event: SvcSpeechFloorEvent) => { events.push(event); } };
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
+
+describe('native SVC shares the playback floor', () => {
+  it('synthesizes speech without owning the floor and holds the same lease until the renderer acknowledges drain', async () => {
+    const f = floorFixture({ grant: false });
+    const tail = Promise.withResolvers<void>();
+    const drain = vi.fn(() => tail.promise);
+    const beginPlaybackDrain = vi.fn(() => drain);
+    media.state.mockReturnValue({ udpAuthenticated: true, udpValidated: true, voiceChatDistance: 16 });
+    media.upload.mockImplementation(async (_wav, opts) => ({ requestId: opts.requestId, state: 'sent', frames: 10 }));
+    const lane = new SimpleVoiceChatLane({
+      config: () => ({ enabled: true, officialJar: '', javaPath: '', compatibilityVersion: 20,
+        publicChatArtifactUrl: 'http://127.0.0.1:25111', speechFloor: config, asr: { mode: 'off' } }),
+      blob: () => ({ bytes: f.wav }), beginPlaybackDrain, speechFloorReceipt: f.publish,
+    });
+    const bot = Object.assign(new EventEmitter(), { _client: Object.assign(new EventEmitter(), { state: 'play' }) });
+    lane.sync({ bot: bot as never, stillCurrent: () => true, nearbySpeaker: () => true });
+    try {
+      const publicId = lane.publicChat({ protocol: 'agent-mc/chat-delivery/v1', id: 'chat-1', channel: 'public',
+        boundary: 'client-transport', recipientRead: 'unknown', sentAt: now(), status: 'sent', text: '早上好。' });
+      expect(publicId).toBeTruthy();
+      await vi.waitFor(() => expect(f.rows.some(r => r.action === 'acquire')).toBe(true));
+      expect(f.synthesis).toBe(1);
+      expect(media.upload).not.toHaveBeenCalled();
+      const nearbyId = lane.nearbyReply({ id: 'reply-2', text: '我听到了。', speakerUuid });
+      expect(nearbyId).toBeTruthy();
+      f.grant();
+      await vi.waitFor(() => expect(drain).toHaveBeenCalledTimes(1));
+      expect(beginPlaybackDrain).toHaveBeenCalledWith(publicId);
+      expect(f.existingLease).toBeTruthy();
+      expect(f.rows.some(r => r.action === 'release')).toBe(false);
+      tail.resolve();
+      await vi.waitFor(() => expect(lane.status().publicSpeech.filter(r => r.state === 'sent')).toHaveLength(2));
+      const direct = await lane.speechUpload()!(f.wav);
+      const upload = await lane.call({ action: 'upload', audio_handle: 'clip' });
+      expect(upload.data.state).toBe('sent');
+      expect(beginPlaybackDrain.mock.calls.map(args => (args as unknown[])[0])).toEqual([
+        publicId, nearbyId, direct.requestId, media.upload.mock.calls[3][1].requestId,
+      ]);
+      expect(f.events.filter(r => r.state === 'released')).toHaveLength(4);
+      expect(f.events.every(r => !Object.hasOwn(r, 'secret'))).toBe(true);
+      const acquired = f.rows.filter(r => r.action === 'acquire');
+      expect(f.rows.filter(r => r.action === 'release').map(({ id, secret }) => ({ id, secret }))).toEqual(
+        [...new Map(acquired.map(({ id, secret }) => [id, { id, secret }])).values()]);
+      expect(f.existingLease).toBeUndefined();
+    } finally { tail.resolve(); await lane.stop(); }
+  });
+
+  it('releases a queued lease without sending when the recipient or connection has changed', async () => {
+    const f = floorFixture({ grant: false });
+    const transmit = vi.fn(), drain = vi.fn();
+    let current = true;
+    const pending = withSvcSpeechFloor({ config, requestId: 'expired', signal: new AbortController().signal,
+      check: () => { if (!current) throw Error('stale'); }, transmit, drain, publish: f.publish });
+    const rejected = expect(pending).rejects.toThrow('stale');
+    await vi.waitFor(() => expect(f.rows).toHaveLength(1));
+    current = false;
+    await rejected;
+    expect(transmit).not.toHaveBeenCalled();
+    expect(drain).not.toHaveBeenCalled();
+    expect(f.rows.map(row => row.action)).toEqual(['acquire', 'release']);
+    expect(f.rows[0].id).toBe(f.rows[1].id);
+  });
+
+  it('keeps exclusive ownership if an interrupted transmission cannot prove its buffered audio stopped', async () => {
+    const f = floorFixture();
+    const scope = new AbortController();
+    await expect(withSvcSpeechFloor({ config, requestId: 'drain', signal: scope.signal, check() {},
+      transmit: async signal => { scope.abort(); signal.throwIfAborted(); },
+      drain: async () => { throw Error('viewer-unresponsive'); }, publish: f.publish })).rejects.toThrow('viewer-unresponsive');
+    expect(f.rows.map(row => row.action)).toEqual(['acquire']);
+    expect(f.events.at(-1)).toMatchObject({ state: 'failed', reason: 'audio-drain-unconfirmed' });
+    expect(f.existingLease).toBeTruthy();
+  });
+
+  it('fails closed on coordinator outage and cleans up even if the claim response was lost', async () => {
+    const f = floorFixture({ failAcquire: true });
+    const transmit = vi.fn(), drain = vi.fn();
+    await expect(withSvcSpeechFloor({ config, requestId: 'outage', signal: new AbortController().signal,
+      check() {}, transmit, drain, publish: f.publish })).rejects.toThrow('SVC_SPEECH_FLOOR_HTTP_503');
+    expect(transmit).not.toHaveBeenCalled();
+    expect(drain).not.toHaveBeenCalled();
+    expect(f.rows.map(row => row.action)).toEqual(['acquire', 'release']);
+  });
+
+  it('does not contact a non-loopback coordinator', async () => {
+    const f = floorFixture();
+    await expect(withSvcSpeechFloor({ config: { ...config, url: 'http://192.0.2.1:25280' }, requestId: 'wrong-origin',
+      signal: new AbortController().signal, check() {}, transmit: vi.fn(), drain: vi.fn(), publish: f.publish }))
+      .rejects.toThrow('SVC_SPEECH_FLOOR_CONFIG_INVALID');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

@@ -2,10 +2,12 @@ import { SvcHearing, transcribeSvcWav, type VoiceSpeaker, type VoiceTranscript }
 import { SvcAsrManager, resolveSvcAsrPlan, type SimpleVoiceChatAsrConfig, type SvcAsrDiagnostic } from './svc-asr.ts';
 import { SvcPerformance, songEndpoint } from './svc-performance.ts';
 import { SvcPublicSpeech } from './svc-public-speech.ts';
+import { withSvcSpeechFloor, type SvcSpeechFloorConfig, type SvcSpeechFloorEvent } from './svc-speech-floor.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { ToolDef } from './support/host-contract.ts';
-import { attachSimpleVoiceChat, createOfficialOpusCodec, type SimpleVoiceChatClient, type SimpleVoiceChatOpus } from '../src/simple-voice-chat.ts';
+import { attachSimpleVoiceChat, createOfficialOpusCodec, type SimpleVoiceChatClient, type SimpleVoiceChatOpus, type SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
 import { inspectVoiceWav } from './proximity-voice.mjs';
 import { resolveMinecraftConnectEndpoint } from './connect-endpoint.ts';
 
@@ -26,6 +28,8 @@ export interface SimpleVoiceChatConfig {
   udpPort?: number;
   transcriptionEndpoint?: string;
   publicChatArtifactUrl?: string;
+  /** Opt in to the host's shared audible playback queue. */
+  speechFloor?: SvcSpeechFloorConfig;
   asr?: SimpleVoiceChatAsrConfig;
 }
 export interface NearbyVoiceReply {
@@ -64,6 +68,8 @@ export const SIMPLE_VOICE_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
 export class SimpleVoiceChatLane {
   private readonly publicSpeech = new SvcPublicSpeech(row=>this.options.publicSpeechReceipt?.({...row}));
   private uploadTail:Promise<void>=Promise.resolve();
+  private floorLifetime = new AbortController();
+  private readonly recentFloor = new Map<string, SvcSpeechFloorEvent>();
   private readonly performance=new SvcPerformance(row=>this.options.performanceReceipt?.({...row}));
   private microphone<T>(run:()=>Promise<T>):Promise<T>{
     const result=this.uploadTail.then(run);
@@ -75,12 +81,39 @@ export class SimpleVoiceChatLane {
       nearbyStillAvailable?: () => boolean) {
     const scope=this.context;
     this.performance.yieldToSpeech();
-    return this.microphone(()=>{
-      options?.signal?.throwIfAborted();
-      if(this.client!==client || !scope?.stillCurrent()) throw Error('SVC_CONNECTION_CHANGED');
+    const check = () => {
+      if (this.client !== client || !scope?.stillCurrent()) throw Error('SVC_CONNECTION_CHANGED');
       if (nearbyStillAvailable && !nearbyStillAvailable()) throw Error('SVC_NEARBY_SPEAKER_STALE');
-      return client.upload(wav,options);
+    };
+    const requestId = options?.requestId ?? randomUUID();
+    return this.microphone(() => this.sendWithFloor(requestId, options?.signal, check,
+      signal => client.upload(wav, { ...options, requestId, signal })));
+  }
+  private async sendWithFloor(requestId: string, signal: AbortSignal | undefined, check: () => void,
+      transmit: (signal?: AbortSignal) => Promise<SimpleVoiceChatResult>) {
+    const config = this.options.config().speechFloor;
+    if (!config) {
+      signal?.throwIfAborted();
+      check();
+      return transmit(signal);
+    }
+    const lifetime = AbortSignal.any([this.floorLifetime.signal, ...(signal ? [signal] : [])]);
+    let drain = () => delay(400);
+    return withSvcSpeechFloor({ config, requestId, signal: lifetime, check,
+      transmit: playback => {
+        drain = this.options.beginPlaybackDrain?.(requestId) ?? drain;
+        return transmit(playback);
+      },
+      drain: () => drain(),
+      publish: event => {
+        this.recentFloor.set(event.leaseId, event);
+        if (this.recentFloor.size > 8) this.recentFloor.delete(this.recentFloor.keys().next().value!);
+        this.options.speechFloorReceipt?.(event);
+      },
     });
+  }
+  private floorStatus() {
+    return { configured: !!this.options.config().speechFloor, recent: [...this.recentFloor.values()].map(row => ({ ...row })) };
   }
   speechUpload() {
     const client=this.client;
@@ -136,6 +169,11 @@ export class SimpleVoiceChatLane {
     serverHost?: () => string;
     performanceReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
     publicSpeechReceipt?:(receipt:Readonly<Record<string,unknown>>)=>void;
+    speechFloorReceipt?:(receipt:Readonly<SvcSpeechFloorEvent>)=>void;
+    /** Optional playback acknowledgement for hosts mirroring a microphone stream.
+     * The returned function drains this send attempt even after its cancellation.
+     */
+    beginPlaybackDrain?: (requestId: string) => () => Promise<void>;
     asrDiagnostic?: (diag: SvcAsrDiagnostic) => void;
     asr?: SvcAsrManager;
     blob: (handle: string) => VoiceBlob | null | Promise<VoiceBlob | null>;
@@ -205,9 +243,11 @@ export class SimpleVoiceChatLane {
       voiceChatDistance:state?.voiceChatDistance ?? null,recipientHeard:'unknown'};
   }
   status() {
-    return {...(this.client?.state() ?? {connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status()};
+    return {...(this.client?.state() ?? {connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status(),speechFloor:this.floorStatus()};
   }
   disconnect(_reason?: string) {
+    this.floorLifetime.abort();
+    this.floorLifetime = new AbortController();
     this.performance.cancel(undefined,'connection-closed');
     this.publicSpeech.disconnect();
     this.hearing?.close();this.hearing=null;
@@ -216,6 +256,7 @@ export class SimpleVoiceChatLane {
   }
   async stop() {
     this.disconnect('stop');
+    if (this.options.config().speechFloor) await this.uploadTail;
     await this.asr.stop();
     try { this.codec?.close?.(); } catch {}
     this.codec = null;
@@ -242,7 +283,7 @@ export class SimpleVoiceChatLane {
     }
     if (action === 'status' || !action) {
       const state = {...this.client.state(), hearing:this.hearing?.status()??null, asr:this.asr.status(), performance:this.performance.status(),
-        publicSpeech:this.publicSpeech.status()};
+        publicSpeech:this.publicSpeech.status(),speechFloor:this.floorStatus()};
       return { text: `[mc_svc] 原生 SVC 协议 ${state.compatibilityVersion}；${state.connected ? '已拿到密钥并解析语音地址' : '尚未完成握手'}；UDP 认证回执：${state.udpAuthenticated ? '已收到' : '未收到'}；recipientHeard=unknown。sent 不等于听见。`, data: { ...state } as Record<string, unknown> };
     }
     if(action==='songs' || action==='perform'){
@@ -258,8 +299,21 @@ export class SimpleVoiceChatLane {
       const requestId=args.requestId??randomUUID();
       if(typeof requestId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId))throw Error('SVC_REQUEST_UUID_REQUIRED');
       if(typeof args.trackId!=='string')throw Error('SVC_SONG_ID_REQUIRED');
-      return answer(this.performance.start(origin,args.trackId,requestId,{current:()=>client===this.client && !!scope?.stillCurrent() && client.state().udpValidated,
-        send:client.uploadFrames.bind(client),microphone:run=>this.microphone(run)}));
+      const current = () => client === this.client && !!scope?.stillCurrent() && client.state().udpValidated;
+      return answer(this.performance.start(origin,args.trackId,requestId,{current,
+        send: async (frames, options) => {
+          // A foreground utterance may interrupt a queued song segment. The
+          // segment owner will resume at the last sent frame.
+          const id = options?.requestId ?? requestId;
+          try {
+            return await this.sendWithFloor(id, options?.signal, () => {
+              if (!current()) throw Error('SVC_CONNECTION_CHANGED');
+            }, signal => client.uploadFrames(frames, { ...options, requestId: id, signal }));
+          } catch (error) {
+            if (!options?.signal?.aborted) throw error;
+            return { requestId: id, state: 'cancelled', transport: 'simple-voice-chat', frames: 0, recipientHeard: 'unknown' };
+          }
+        },microphone:run=>this.microphone(run)}));
     }
     if (action === 'upload') {
       if (typeof args.audio_handle !== 'string' || !args.audio_handle) return { text: '[mc_svc] 需要 audio_handle 指向 PCM16 WAV。', data: { state: 'failed', reason: 'SVC_WAV_HANDLE_REQUIRED', recipientHeard: 'unknown' } as Record<string, unknown> };
