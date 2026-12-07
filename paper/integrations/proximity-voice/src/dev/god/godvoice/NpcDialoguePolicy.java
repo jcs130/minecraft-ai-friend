@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 
 /** Explicit NPC voice identities, never inferred from names or chat text. */
 final class NpcDialoguePolicy {
+    static final int LEGACY_PROFILE_LIMIT = 32;
     static final String ESSENTIALS_LOCAL_CHAT_EVENT = "net.essentialsx.api.v2.events.chat.LocalChatEvent";
     static boolean folkwaysNearbyText(String eventType, long radius) {
         return ESSENTIALS_LOCAL_CHAT_EVENT.equals(eventType) && radius > 0;
@@ -75,7 +76,7 @@ final class NpcDialoguePolicy {
         }
         return new Group(List.copyOf(recipients), message);
     }
-    static Map<UUID,Profile> profiles(JsonObject config) { return profiles(config,32); }
+    static Map<UUID,Profile> profiles(JsonObject config) { return profiles(config,LEGACY_PROFILE_LIMIT); }
     static Map<UUID,Profile> profiles(JsonObject config,int limit) {
         if(!config.has("schema")||config.get("schema").getAsInt()!=1||!config.has("roles"))throw new IllegalArgumentException("NPC_VOICE_CONFIG_INVALID");
         var result=new LinkedHashMap<UUID,Profile>();

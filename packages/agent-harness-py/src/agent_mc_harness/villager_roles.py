@@ -11,6 +11,7 @@ from .npc import NpcRole
 from .resident_roster import Resident
 
 VILLAGER_TOOLS = ["body:observe", "body:chat", "body:move", "body:stop"]
+HOSTED_ACTIVITY_CAPABILITIES = {"observe", "dialogue", "walk", "stop"}
 VILLAGER_POLICY = (
     "你是服务器登记管理的原村民，保留自己的人设、职业和日常。用简短自然的中文与附近玩家交谈。"
     "有人明确叫你或眼前确实需要帮助时再回应；没有需要时安静生活，避免重复招呼和播报私有信息。"
@@ -100,6 +101,8 @@ def parse_villager_roster(
                 registration.driver != "hosted_villager" or registration.body.uuid != str(body)
             ):
                 raise ValueError("villager_roster_identity_conflict")
+            if registration is not None and not HOSTED_ACTIVITY_CAPABILITIES.issubset(registration.capabilities):
+                continue
             if resident in residents or body in bodies or (body, str(controller)) in body_controllers:
                 raise ValueError("villager_roster_identity_conflict")
             name = row.get("name")

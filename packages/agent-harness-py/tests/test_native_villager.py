@@ -459,7 +459,7 @@ def test_canonical_residents_provide_persona_and_fence_the_native_binding():
     profile = Resident.model_validate({
         "characterId": str(previous.character_id), "displayName": "河禾", "personality": "住在河边。",
         "voice": "voice", "body": {"kind": "villager", "residentId": original["residentId"], "uuid": str(BODY)},
-        "driver": "hosted_villager", "capabilities": ["observe", "walk", "stop"],
+        "driver": "hosted_villager", "capabilities": ["observe", "dialogue", "walk", "stop"],
     })
     registered = {original["residentId"]: profile}
     resulting, controllers = parse_villager_roster(original_roster, "server-a", settings, registered)
@@ -470,6 +470,10 @@ def test_canonical_residents_provide_persona_and_fence_the_native_binding():
     assert role.name == "河禾" and "住在河边" in role.persona
     assert controllers[role.id] == CONTROLLER
     assert parse_villager_roster(original_roster, "server-a", settings, {}) == ({}, {})
+    read_only = profile.model_copy(update={"capabilities": ("observe", "dialogue")})
+    assert parse_villager_roster(
+        original_roster, "server-a", settings, {original["residentId"]: read_only},
+    ) == ({}, {})
     with pytest.raises(ValueError, match="villager_roster_identity_conflict"):
         parse_villager_roster(
             {"protocol": PROTOCOL, "villagers": [original | {"bodyId": str(uuid4())}]},

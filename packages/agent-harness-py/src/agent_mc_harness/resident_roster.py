@@ -98,6 +98,8 @@ class Resident(StrictRosterModel):
         capabilities = frozenset(self.capabilities)
         if len(self.capabilities) != len(capabilities) or not capabilities <= DRIVER_CAPABILITIES[self.driver]:
             raise ValueError("capabilities exceed the resident driver")
+        if "nearby_voice" in capabilities and "dialogue" not in capabilities:
+            raise ValueError("nearby voice requires dialogue")
         expected_kind = "folkways" if self.driver == "folkways_native" else "villager"
         if self.body.kind != expected_kind:
             raise ValueError("resident body kind does not match driver")

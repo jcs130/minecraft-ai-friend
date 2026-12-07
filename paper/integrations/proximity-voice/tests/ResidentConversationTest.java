@@ -1,5 +1,6 @@
 package dev.god.godvoice;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -69,13 +70,72 @@ public final class ResidentConversationTest {
                 ResidentDialogueRoster.read(temp,temp.resolve("npc-voices.json"));
                 throw new AssertionError("Duplicate character allowed");
             } catch (IllegalArgumentException expected) { checks++; }
+            checkRosterCapacity(roster,temp.resolve("npc-voices.json"));
             http(token);
         } finally {
             Files.deleteIfExists(token);
             Files.deleteIfExists(roster);
+            Files.deleteIfExists(temp.resolve("npc-voices.json"));
             Files.deleteIfExists(temp);
         }
         System.out.println("Unified resident conversation: "+checks+" checks passed");
+    }
+
+    private static void checkRosterCapacity(java.nio.file.Path roster,java.nio.file.Path legacy) throws IOException {
+        var root=new JsonObject();
+        root.addProperty("schema",1);
+        var residents=new JsonArray();
+        root.add("residents",residents);
+        var old=new JsonObject();
+        old.addProperty("schema",1);
+        var oldProfiles=new JsonArray();
+        old.add("roles",oldProfiles);
+        for (int id=1; id<=NpcDialoguePolicy.LEGACY_PROFILE_LIMIT; id++) {
+            var profile=new JsonObject();
+            profile.addProperty("id",new UUID(3,id).toString());
+            profile.addProperty("ownerId",new UUID(4,id).toString());
+            profile.addProperty("kind","maid");
+            profile.addProperty("name","legacy-"+id);
+            profile.addProperty("voice","test-voice");
+            oldProfiles.add(profile);
+        }
+        Files.writeString(legacy,old.toString());
+        for (int id=1; id<=ResidentDialogueRoster.CANONICAL_RESIDENT_LIMIT+1; id++) {
+            var resident=new JsonObject();
+            resident.addProperty("characterId",new UUID(1,id).toString());
+            resident.addProperty("displayName","resident-"+id);
+            resident.addProperty("personality","L".repeat(512));
+            resident.addProperty("voice","test-voice");
+            resident.addProperty("driver","hosted_villager");
+            var aliases=new JsonObject();
+            aliases.add("text",new JsonArray());
+            aliases.add("spoken",new JsonArray());
+            resident.add("aliases",aliases);
+            var capabilities=new JsonArray();
+            capabilities.add("dialogue");
+            resident.add("capabilities",capabilities);
+            var body=new JsonObject();
+            body.addProperty("kind","villager");
+            body.addProperty("residentId","resident-"+id);
+            body.addProperty("uuid",new UUID(2,id).toString());
+            resident.add("body",body);
+            residents.add(resident);
+            if (id==200 || id==ResidentDialogueRoster.CANONICAL_RESIDENT_LIMIT) {
+                Files.writeString(roster,root.toString());
+                var loaded=ResidentDialogueRoster.read(roster.getParent(),legacy);
+                check(loaded.roles().size()==id && loaded.profiles().size()==id+NpcDialoguePolicy.LEGACY_PROFILE_LIMIT,
+                        id+" residents and separate legacy profiles are loaded");
+                check(loaded.roles().containsKey(new UUID(2,id)) && loaded.profiles().containsKey(new UUID(3,32)),
+                        "last canonical body and last independent voice profile are retained");
+            }
+        }
+        Files.writeString(roster,root.toString());
+        try {
+            ResidentDialogueRoster.read(roster.getParent(),legacy);
+            throw new AssertionError("Canonical roster limit exceeded");
+        } catch (IllegalArgumentException excess) {
+            check("RESIDENT_ROSTER_LIMIT".equals(excess.getMessage()),"roster rejects 2049 canonical residents");
+        }
     }
 
     private static void http(java.nio.file.Path token) throws Exception {

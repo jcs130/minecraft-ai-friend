@@ -13,6 +13,8 @@ import java.util.UUID;
 
 /** The same server-issued identity used by the dialogue service and resident directory. */
 final class ResidentDialogueRoster {
+    static final int CANONICAL_RESIDENT_LIMIT = 2048;
+    private static final long ROSTER_FILE_LIMIT = 64L * 1024 * 1024;
     record Role(UUID character, UUID body, String id, String kind, String driver, String world, UUID colony,
                 Anchor anchor, boolean dialogue, boolean voice) {
         boolean folkways() { return kind.equals("folkways"); }
@@ -32,7 +34,7 @@ final class ResidentDialogueRoster {
         if (!Files.isRegularFile(roster)) {
             return new Loaded(Map.of(), prior.isEmpty() ? Map.of() : NpcDialoguePolicy.profiles(prior));
         }
-        var root = json(roster);
+        var root = json(roster, ROSTER_FILE_LIMIT);
         if (root.get("schema").getAsInt() != 1) throw new IllegalArgumentException("RESIDENT_ROSTER_SCHEMA");
         Map<UUID, JsonObject> rows = new LinkedHashMap<>();
         if (!prior.isEmpty()) {
@@ -45,7 +47,7 @@ final class ResidentDialogueRoster {
         Map<UUID, Role> roles = new LinkedHashMap<>();
         var characters = new HashSet<UUID>();
         var residents = root.getAsJsonArray("residents");
-        if (residents.isEmpty() || residents.size() > 64) throw new IllegalArgumentException("RESIDENT_ROSTER_LIMIT");
+        if (residents.isEmpty() || residents.size() > CANONICAL_RESIDENT_LIMIT) throw new IllegalArgumentException("RESIDENT_ROSTER_LIMIT");
         for (var element : residents) {
             var record = element.getAsJsonObject();
             var body = record.getAsJsonObject("body");
@@ -95,7 +97,7 @@ final class ResidentDialogueRoster {
         rows.values().forEach(profiles::add);
         voice.addProperty("schema",1);
         voice.add("roles", profiles);
-        return new Loaded(Map.copyOf(roles), NpcDialoguePolicy.profiles(voice, 96));
+        return new Loaded(Map.copyOf(roles), NpcDialoguePolicy.profiles(voice, residents.size() + NpcDialoguePolicy.LEGACY_PROFILE_LIMIT));
     }
 
     private static Anchor anchor(JsonArray row) {
@@ -105,7 +107,11 @@ final class ResidentDialogueRoster {
     }
 
     static JsonObject json(Path file) throws IOException {
-        if (Files.size(file) > 1_048_576) throw new IOException("RESIDENT_CONFIG_TOO_LARGE");
+        return json(file, 1_048_576);
+    }
+
+    private static JsonObject json(Path file, long maxBytes) throws IOException {
+        if (Files.size(file) > maxBytes) throw new IOException("RESIDENT_CONFIG_TOO_LARGE");
         return JsonParser.parseString(Files.readString(file)).getAsJsonObject();
     }
 
