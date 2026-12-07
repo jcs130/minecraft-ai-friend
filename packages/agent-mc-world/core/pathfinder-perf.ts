@@ -25,7 +25,7 @@ import { Movements } from 'mineflayer-pathfinder';
 import AStar from 'mineflayer-pathfinder/lib/astar.js';
 import type { Logger } from './support/host-contract.ts';
 import { movementTouchesHazard } from './hazard-geometry.ts';
-import { isNavigationFixture, protectsStructureSupport } from './navigation-stewardship.ts';
+import { isAttachedFixtureOnFace, isNavigationFixture, protectsStructureSupport } from './navigation-stewardship.ts';
 
 // prismarine-nbt / vec3 是 mineflayer-pathfinder 的依赖而非本包的,要顺它的依赖链拿
 const req = createRequire(import.meta.url);
@@ -490,6 +490,15 @@ export function installPathfinderPerf(log?: Logger): void {
       const above = mProto.getBlock.call(this, block.position, 0, 1, 0) as { name?: string };
       // This is a route cost check only. The solver does not report neighboring block identities.
       if (above.name && isNavigationFixture(above.name)) return false;
+      for (const [dx, dy, dz] of [[0, 1, 0], [0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]] as const) {
+        const neighbor = mProto.getBlock.call(this, block.position, dx, dy, dz) as { name?: string };
+        if (!neighbor.name || neighbor.name === 'air' || neighbor.name === 'cave_air' || neighbor.name === 'void_air') continue;
+        if (!isAttachedFixtureOnFace(neighbor.name, dx, dy, dz)) continue;
+        const full = origGetBlock.call(this, block.position, dx, dy, dz) as {
+          name?: string; getProperties?(): Record<string, unknown>;
+        };
+        if (full?.name && isAttachedFixtureOnFace(full.name, dx, dy, dz, full.getProperties?.())) return false;
+      }
     }
     for (const [dx, dz, facing] of ladderNeighbors) {
       const neighbor = mProto.getBlock.call(this, block.position, dx, 0, dz) as { name?: string };

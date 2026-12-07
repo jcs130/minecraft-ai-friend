@@ -45,6 +45,7 @@ import { minecraftTextComponent } from './text-component.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { beginTemporaryScaffold, closeTemporaryScaffold, isTemporaryScaffoldBlock, reclaimTemporaryScaffold,
   type TemporaryScaffoldScope } from './temporary-scaffold.ts';
+import { connectedNaturalTreeCells, isNaturalLogName, structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { blockIdOf, isAirState, normalizeBlockName } from './blueprint.ts';
 import { PROBE_SLICE_CELL_CAP, renderSpatialSlices } from './spatial-slices.ts';
@@ -243,6 +244,7 @@ export async function skillCollect(
   let ranOut = false;
   let ranOutProtected = 0;
   let ranOutStructure = 0;
+  let ranOutPreserved = 0;
   const skippedStructures = new Map<string, string>();
   const rememberStructure = (position: Vec3, key: string): void => {
     skippedStructures.set(`${position.x},${position.y},${position.z}`, key);
@@ -250,6 +252,31 @@ export async function skillCollect(
   const structureNote = (): string => skippedStructures.size === 0 ? ''
     : `登记蓝图${[...new Set(skippedStructures.values())].map((key) => `「${key}」`).join('、')}`
       + '的结构材料已保留。需要拆改时先核对归属与权限。';
+  const skippedPreserved = new Map<string, string>();
+  const verifiedNaturalTreeCells = new Set<string>();
+  const rememberPreserved = (position: Vec3, reason: string): void => {
+    skippedPreserved.set(cellKeyOf(position), reason);
+  };
+  const preservedReason = (position: Vec3): string | null => {
+    const candidate = bot.blockAt(position);
+    if (!candidate) return null;
+    const evidence = structureProtectionEvidence(bot, candidate);
+    if (evidence) return structureProtectionNote(evidence);
+    if (!exact && isNaturalLogName(candidate.name)) {
+      const key = cellKeyOf(position);
+      if (!verifiedNaturalTreeCells.has(key)) {
+        const treeCells = connectedNaturalTreeCells(bot, candidate);
+        if (!treeCells) return `${cellText(position)} 的${zhName(candidate.name)}未连接天然树叶冠层，疑似建筑原木，已保留`;
+        for (const k of treeCells) verifiedNaturalTreeCells.add(k);
+      }
+    }
+    return null;
+  };
+  const preservedNote = (): string => {
+    if (skippedPreserved.size === 0) return '';
+    const first = skippedPreserved.values().next().value!;
+    return `已保留 ${skippedPreserved.size} 处疑似建筑或关联构件（如${first}），未拆卸`;
+  };
   const skippedSupports = new Set<string>();
   const isSupport = (candidate: ReturnType<Bot['blockAt']>): boolean => {
     if (!candidate || !isTemporaryScaffoldBlock(bot, candidate)) return false;
@@ -282,7 +309,8 @@ export async function skillCollect(
   const finish = async (receipt: string): Promise<string> => receipt
     + (harvested.length > 0 ? `;${harvestCellsNote()}` : '')
     + (skippedSupports.size > 0 ? `;${supportNote()}` : '')
-    + (skippedStructures.size > 0 ? `;${structureNote()}` : '') + (scaffold
+    + (skippedStructures.size > 0 ? `;${structureNote()}` : '')
+    + (skippedPreserved.size > 0 ? `;${preservedNote()}` : '') + (scaffold
     ? await reclaimTemporaryScaffold(bot, ctx, scaffold) : '');
   try {
     for (let i = 0; i < count; i++) {
@@ -297,18 +325,21 @@ export async function skillCollect(
       const near = !exact && !onlyMature ? visibleBlocks(bot, ids, 5).find(p => {
         const candidate = bot.blockAt(p);
         return candidate && bot.canDigBlock(candidate) && !isSupport(candidate) && !knownProtectedBreakTarget(bot,p)
-          && blueprintCollectSource(bot,p,ctx) === null;
+          && blueprintCollectSource(bot,p,ctx) === null && preservedReason(p) === null;
       }) : undefined;
       const scanned = exact ? [new Vec3(exact.x, exact.y, exact.z)]
         : near ? [near] : visibleBlocks(bot,ids,48);
       const found: typeof scanned = [];
       let protectedVisible = 0;
       let structureVisible = 0;
+      let preservedVisible = 0;
       for (const q of scanned) {
         if (isSupport(bot.blockAt(q))) continue;
         const structure = blueprintCollectSource(bot, q, ctx);
-        if (structure !== null) { structureVisible++; rememberStructure(q, structure); }
-        else if (knownProtectedBreakTarget(bot, q)) protectedVisible++;
+        if (structure !== null) { structureVisible++; rememberStructure(q, structure); continue; }
+        const preserved = preservedReason(q);
+        if (preserved !== null) { preservedVisible++; rememberPreserved(q, preserved); continue; }
+        if (knownProtectedBreakTarget(bot, q)) protectedVisible++;
         else found.push(q);
       }
       // 已经够得着的目标先动手，避免索引首项位于树冠而地面原木仍未采完。
@@ -339,6 +370,11 @@ export async function skillCollect(
               + `${protectedVisible > 0 ? `，另有 ${protectedVisible} 处已知受服务端保护` : ''}`
               + `${immature > 0 ? `，另有 ${immature} 处未成熟` : ''}`, [], 'local');
           }
+          if (preservedVisible > 0) {
+            throw new SkillBlocked(`${preservedNote()}；附近没有可用的自然采集来源`
+              + `${protectedVisible > 0 ? `，另有 ${protectedVisible} 处已知受服务端保护` : ''}`
+              + `${immature > 0 ? `，另有 ${immature} 处未成熟` : ''}`, [], 'local', 'protection-denied');
+          }
           if (protectedVisible > 0) {
             throw new SkillBlocked(`附近看见 ${protectedVisible} 处${zhName(block)}已知受保护，不能作为采集目标` +
               `${immature > 0 ? `；另有 ${immature} 处未成熟` : ''}；换一处寻找`, [], 'server');
@@ -368,6 +404,7 @@ export async function skillCollect(
         if (immature > 0) ranOutImmature = immature;
         ranOutProtected = protectedVisible;
         ranOutStructure = structureVisible;
+        ranOutPreserved = preservedVisible;
         ranOut = true;
         break;
       }
@@ -425,6 +462,8 @@ export async function skillCollect(
       if (isSupport(target)) { i--; continue; }
       const structure = blueprintCollectSource(bot, pos, ctx);
       if (structure !== null) { rememberStructure(pos, structure); i--; continue; }
+      const preservedBeforeEquip = preservedReason(pos);
+      if (preservedBeforeEquip !== null) { rememberPreserved(pos, preservedBeforeEquip); i--; continue; }
       if (!collectVisible(bot, pos)) throw new SkillBlocked(`现在看不见${zhName(target.name)},没挖它`,
         [], 'local', 'target-not-visible');
       // 走近途中目标可能被其他玩家收获后重新播种；执行刻必须再核验。
@@ -439,6 +478,8 @@ export async function skillCollect(
       if (isSupport(live)) { i--; continue; }
       const liveStructure = blueprintCollectSource(bot, pos, ctx);
       if (liveStructure !== null) { rememberStructure(pos, liveStructure); i--; continue; }
+      const preservedBeforeDig = preservedReason(pos);
+      if (preservedBeforeDig !== null) { rememberPreserved(pos, preservedBeforeDig); i--; continue; }
       const mark = countGains();
       checkAbort(ctx);
       await digBlock(bot, live, ctx);
@@ -501,12 +542,14 @@ export async function skillCollect(
     if (dug < count) {
       const why = ranOutStructure > 0
         ? `剩下看见的 ${ranOutStructure} 处是登记蓝图结构材料`
+        : ranOutPreserved > 0
+        ? `剩下看见的 ${ranOutPreserved} 处是疑似建筑或关联构件`
         : ranOutProtected > 0
         ? `剩下看见的 ${ranOutProtected} 处已知受保护，不能采集`
         : ranOutImmature > 0
         ? `熟着的就这些,还有 ${ranOutImmature} 格没长成的留在地里`
         : ranOut ? '近处再没有看得见的了' : '有几块走到跟前就不在了';
-      const spent = ranOut && ranOutImmature === 0 && ranOutStructure === 0
+      const spent = ranOut && ranOutImmature === 0 && ranOutStructure === 0 && ranOutPreserved === 0
         ? exhaustedMarkNote(bot, ctx, block) : '';
       ctx.partial?.(`要 ${count} 块只挖到 ${dug} 块`);
       return await finish(`挖了 ${dug} 块${zhName(block)}(要 ${count} 块),入包 ${gained} 个;${why}${spent}${toolTail}${litTail()}`);

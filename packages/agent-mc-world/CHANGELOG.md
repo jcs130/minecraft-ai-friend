@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.253
+
+- Enforce `structureProtectionEvidence` and natural-tree foliage verification in `skillCollect` so logging/collection never dismantles player-built log pillars, beams, cabins, or architectural blocks.
+- Expand `structureProtectionEvidence` and pathfinder `safeToBreak` to protect blocks supporting wall/floor/ceiling-mounted fixtures (`stone_button`, `wall_torch`, `torch`, `lantern`, ladders, signs, trapdoors, levers) and crafted `*_wood`/`*_hyphae` blocks.
+
 ## 0.5.7-rc.160-preview.252
 
 - Preserve the base Chinese item/material type alongside custom `displayName` across equipment, held item, and bag readouts (`银月清歌（下界合金头盔）`), and place worn equipment/held/offhand before the 36-slot bag list in `mc_bag`.
