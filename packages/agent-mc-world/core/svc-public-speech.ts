@@ -71,11 +71,11 @@ export class SvcPublicSpeech {
     };
     if (!connection || !connection.current()) { record('failed','SVC_NOT_READY'); return requestId; }
     if(this.pending>=8){record('failed','SVC_PUBLIC_QUEUE_FULL');return requestId;}
-    if ('chatId' in source && connection.canReuseForPublicVoice?.() !== false) {
+    if ('chatId' in source && connection.canReuseForPublicVoice?.() === true) {
       const digest = speechKey(text);
       this.chatMatches.delete(digest);
       this.chatMatches.set(digest, { key, admittedAt: Date.now(), producer,
-        current: () => connection.current() && connection.canReuseForPublicVoice?.() !== false });
+        current: () => connection.current() && connection.canReuseForPublicVoice?.() === true });
       while (this.chatMatches.size > 128) this.chatMatches.delete(this.chatMatches.keys().next().value!);
     }
     this.pending++;

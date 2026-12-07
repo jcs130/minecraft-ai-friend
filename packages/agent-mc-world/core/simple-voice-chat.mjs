@@ -125,6 +125,11 @@ export function attachSimpleVoiceChat(bot, {
   const peers = new SvcPlayerStates();
   let closed = false, key, uuid, secretMeta = null, sock = null, sequence = 0n, keepalive = null, uploading = false, udpAuthenticated = false, udpValidated = false, udpAddress = null, resolveError = null, authTimer = null, authTries = 0;
   let receivedAudioFrames = 0;
+  const isPublicProximity = () => {
+    if (!secretMeta || !uuid) return false;
+    const self = peers.get(formatUuid(uuid, 0));
+    return !self?.groupId && (secretMeta.groupsEnabled === false || Boolean(self && !self.disconnected));
+  };
   const stateOf = (listenerUuid) => ({
     transport: 'simple-voice-chat',
     compatibilityVersion,
@@ -140,6 +145,7 @@ export function attachSimpleVoiceChat(bot, {
     udpAuthenticated: !closed && udpAuthenticated,
     /** Server answered ConnectionCheck (official AuthThread second phase). */
     udpValidated: !closed && udpValidated,
+    publicProximity: !closed && isPublicProximity(),
     recipientHeard: 'unknown',
   });
   const emitState = (row) => { try { onState?.(row); } catch {} };

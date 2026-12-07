@@ -126,7 +126,7 @@ export class SimpleVoiceChatLane {
     const client=this.client, context=this.context;
     return this.publicSpeech.enqueue(chat,cfg.publicChatArtifactUrl,client && context ? {
       current:()=>this.client===client && context.stillCurrent() && client.state().udpAuthenticated && client.state().udpValidated,
-      canReuseForPublicVoice:()=>!client.state().ownPlayer?.groupId,
+      canReuseForPublicVoice:()=>client.state().publicProximity === true,
       send:(bytes,requestId,signal)=>this.upload(client,bytes,{requestId,signal}),
     } : null);
   }
