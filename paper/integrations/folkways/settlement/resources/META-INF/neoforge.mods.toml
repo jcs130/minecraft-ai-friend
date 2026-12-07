@@ -21,6 +21,6 @@ side="SERVER"
 [[dependencies.qiandeng_folkways_settlement]]
 modId="qiandeng_folkways_protection"
 type="required"
-versionRange="[0.1.2]"
+versionRange="[0.1.3]"
 ordering="AFTER"
 side="SERVER"
