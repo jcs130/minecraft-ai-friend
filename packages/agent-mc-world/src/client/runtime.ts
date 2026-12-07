@@ -474,13 +474,19 @@ export class MinecraftAgentClient {
   async disconnect(): Promise<void> {
     if (this.phase === 'stopping') return this.transition;
     const practice=this.practiceService;this.practiceService=null;
-    if (this.phase === 'disconnected') { this.lifetime.abort(new Error('Runtime stopped')); this.journal.clearDeferred();await practice?.close(); return; }
+    if (this.phase === 'disconnected') {
+      this.lifetime.abort(new Error('Runtime stopped'));
+      this.journal.clearDeferred();
+      try { await practice?.close(); } finally { await this.learning.flushSnapshots(); }
+      return;
+    }
     ++this.epoch;
     this.phase = 'stopping';
     this.lifetime.abort(new Error('Runtime stopped'));
     this.turn = null; this.barrier = null; this.endRequested = false;
     this.journal.clearDeferred();
-    this.transition = Promise.resolve().then(()=>practice?.close()).finally(()=>this.world.stop()).finally(() => { this.phase = 'disconnected'; this.lease.release(); });
+    this.transition = Promise.resolve().then(() => practice?.close()).finally(() => this.world.stop())
+      .finally(() => this.learning.flushSnapshots()).finally(() => { this.phase = 'disconnected'; this.lease.release(); });
     return this.transition;
   }
 

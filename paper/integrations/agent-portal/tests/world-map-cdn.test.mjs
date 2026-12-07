@@ -8,7 +8,7 @@ import {MapTileCdn} from '../src/world-map-tile-cdn.mjs';
 import {createWorldMapService} from '../src/world-map-service.mjs';
 import {validateMapState} from '../src/world-map.mjs';
 import {parseMapObservation} from '../scripts/world-map-source.mjs';
-import {dimensionIds,worldNames,visiblePlayers,covered} from '../public/world-map-model.js';
+import {dimensionIds,folkwaysDimension,worldNames,visiblePlayers,covered} from '../public/world-map-model.js';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const key='maps/aincrad/tiles/0/x1/z2.prbm.gz',baseUrl='https://assets.example.invalid/map-release';
 const nested='maps/aincrad/tiles/0/x-1/0/z-1/0.prbm.gz';
@@ -25,9 +25,10 @@ async function fixture(t,{bytes=manifest(),digest=sha(bytes)}={}){
  t.after(async()=>{await new Promise(resolve=>service.server.close(resolve));await fs.rm(root,{recursive:true,force:true});});
  return{...service,root,origin:'http://127.0.0.1:'+service.server.address().port};
 }
-test('four worlds retain exact dimensions and an Aincrad position is never treated as overworld',()=>{
+test('four terrain maps retain their exact dimensions alongside the Folkways overview',()=>{
  const at=Date.now(),uuid='11111111-1111-3111-8111-111111111111';
- const maps=Object.entries(dimensionIds).map(([dimension,id])=>({id,dimension,label:worldNames[id],bounds:{minX:-4096,maxX:16384,minZ:-4096,maxZ:16384}}));
+ const maps=Object.entries(dimensionIds).filter(([dimension])=>dimension!==folkwaysDimension)
+  .map(([dimension,id])=>({id,dimension,label:worldNames[id],bounds:{minX:-4096,maxX:16384,minZ:-4096,maxZ:16384}}));
  const player={name:'ag_Example',uuid,dimension:'minecraft:aincrad',x:9000,y:70,z:8200,yaw:20,pitch:-5};
  const state=validateMapState({schemaVersion:1,sequence:1,observedAt:new Date(at).toISOString(),players:[player],maps},at);
  assert.equal(state.maps.length,4);assert.equal(visiblePlayers({...state,available:true},'',at)[0].dimension,'minecraft:aincrad');
@@ -36,6 +37,7 @@ test('four worlds retain exact dimensions and an Aincrad position is never treat
  assert.deepEqual(parsed,[player]);
  const xixi={...player,dimension:'minecraft:overworld',x:-1136.5,z:-574.5};assert.equal(covered(xixi,maps),true);
  assert.throws(()=>validateMapState({...state,maps:[...maps,{...maps[0],id:'unknown'}]},at));
+ assert.throws(()=>validateMapState({...state,maps:[...maps,{...maps[0],id:'folkways',dimension:folkwaysDimension}]},at));
 });
 test('HTTP terrain redirects use verified immutable objects; missing terrain never falls back to an old tile',async t=>{
  const f=await fixture(t);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readdir,rm} from 'node:fs/promises';
 import {coreClientFactory} from '../src/core-client.mjs';
 import {openCoreRpc} from '../src/core-rpc.mjs';
 import {fail} from '../src/protocol.mjs';
@@ -38,4 +38,8 @@ test('real shared MC core carries stable turn/request IDs through private HTTP a
   assert.deepEqual(await stale.json(),{error:'CONTROL_CHANGED'});
   assert.equal((await request('tool',['mc_connection',{action:'connect'}])).status,409);
   assert.equal(calls.length,1);
+  await rpc.close();rpc=null;
+  await client.stop();client=null;
+  const files=await readdir(directory,{recursive:true});
+  assert.ok(files.some(path=>path.endsWith('counterexamples.v1.json')),'the hosted core publishes pending memory before stopping');
 });
