@@ -1,6 +1,77 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertSafeSelectorRanges, command } from './rcon-client.mjs';
+import net from 'node:net';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { assertSafeSelectorRanges, closeAll, command } from './rcon-client.mjs';
+
+function encodePacket(id, type, body) {
+  const payload = Buffer.from(body, 'utf8');
+  const out = Buffer.alloc(payload.length + 14);
+  out.writeInt32LE(out.length - 4, 0);
+  out.writeInt32LE(id, 4);
+  out.writeInt32LE(type, 8);
+  payload.copy(out, 12);
+  return out;
+}
+
+async function startMockRcon(handler) {
+  const stats = { connections: 0, auths: 0, commands: [] };
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    stats.connections += 1;
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    let buffer = Buffer.alloc(0);
+    let authed = false;
+    socket.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 4) {
+        const length = buffer.readInt32LE(0);
+        if (buffer.length < length + 4) break;
+        const id = buffer.readInt32LE(4);
+        const type = buffer.readInt32LE(8);
+        const body = buffer.subarray(12, length + 2).toString('utf8');
+        buffer = buffer.subarray(length + 4);
+        if (type === 3) {
+          stats.auths += 1;
+          if (body === 'secret-pass') {
+            authed = true;
+            socket.write(encodePacket(id, 2, ''));
+          } else {
+            socket.write(encodePacket(-1, 2, ''));
+          }
+        } else if (authed && type === 2) {
+          stats.commands.push(body);
+          const reply = handler(body, socket, stats);
+          if (reply !== null && reply !== undefined) {
+            socket.write(encodePacket(id, 0, reply));
+          }
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rcon-test-'));
+  const propFile = path.join(tempDir, 'server.properties');
+  await fs.writeFile(propFile, 'rcon.password=secret-pass\n', 'utf8');
+
+  return {
+    port,
+    propFile,
+    stats,
+    sockets,
+    async stop() {
+      closeAll();
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => server.close(resolve));
+      await fs.rm(tempDir, { recursive: true, force: true });
+    },
+  };
+}
 
 test('world-sized spatial diagnostics fail before credentials or a socket are opened', () => {
   for (const selector of ['distance=0..60000000', 'distance=6e7', 'distance=..6000', 'dx=6000', 'dy=-512', 'dz=1e6']) {
@@ -11,4 +82,54 @@ test('world-sized spatial diagnostics fail before credentials or a socket are op
 
 test('bounded local queries, loaded-entity censuses and far-away coordinates stay available', () => {
   for (const text of ['execute if entity @e[type=enderman]', 'execute if entity @e[distance=0..64]', 'execute if entity @e[distance=..256]', 'execute if entity @e[distance=32..]', 'execute if entity @e[x=6000000,z=-6000000,dx=32,dy=32,dz=-32]', 'data get entity LittleFish0510 SelectedItem']) assert.doesNotThrow(() => assertSafeSelectorRanges(text));
+});
+
+test('sequential and concurrent commands reuse one persistent RCON connection', async () => {
+  const mock = await startMockRcon((cmd) => `ok:${cmd}`);
+  try {
+    const conn = { port: mock.port, properties: mock.propFile, settleMs: 10, idleMs: 5000 };
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+    assert.equal(await command('time query daytime', 2000, conn), 'ok:time query daytime');
+    const batch = await Promise.all([
+      command('cmd1', 2000, conn),
+      command('cmd2', 2000, conn),
+      command('cmd3', 2000, conn),
+    ]);
+    assert.deepEqual(batch, ['ok:cmd1', 'ok:cmd2', 'ok:cmd3']);
+    assert.equal(mock.stats.connections, 1);
+    assert.equal(mock.stats.auths, 1);
+    assert.equal(mock.stats.commands.length, 5);
+  } finally {
+    await mock.stop();
+  }
+});
+
+test('reconnects cleanly when server closes idle connection between commands', async () => {
+  const mock = await startMockRcon((cmd) => `reply:${cmd}`);
+  try {
+    const conn = { port: mock.port, properties: mock.propFile, settleMs: 10, idleMs: 5000 };
+    assert.equal(await command('first', 2000, conn), 'reply:first');
+    for (const s of [...mock.sockets]) s.destroy();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(await command('second', 2000, conn), 'reply:second');
+    assert.equal(mock.stats.connections, 2);
+    assert.equal(mock.stats.auths, 2);
+  } finally {
+    await mock.stop();
+  }
+});
+
+test('idle timeout and closeAll release pooled sockets', async () => {
+  const mock = await startMockRcon((cmd) => `reply:${cmd}`);
+  try {
+    const conn = { port: mock.port, properties: mock.propFile, settleMs: 10, idleMs: 40 };
+    assert.equal(await command('ping', 2000, conn), 'reply:ping');
+    assert.equal(mock.sockets.size, 1);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(mock.sockets.size, 0);
+    assert.equal(await command('pong', 2000, conn), 'reply:pong');
+    assert.equal(mock.stats.connections, 2);
+  } finally {
+    await mock.stop();
+  }
 });

@@ -1,6 +1,10 @@
 import net from 'node:net';
 import { readFileSync } from 'node:fs';
 
+const sessions = new Map();
+const DEFAULT_IDLE_MS = 60000;
+const DEFAULT_SETTLE_MS = 150;
+
 // Paper's spatial entity lookup scans the bounding-box sections, even when
 // almost all of them are empty. Never turn a loaded-entity census into a
 // world-sized spatial query (the 2026-10-26 diagnostic caused a watchdog stop).
@@ -14,55 +18,250 @@ export function assertSafeSelectorRanges(text) {
   }
 }
 
-export function command(text, timeoutMs = 60000, connection = {}) {
-  assertSafeSelectorRanges(text);
-  const properties = readFileSync(connection.properties ?? 'E:/MC/server/server.properties', 'utf8');
+function encodePacket(id, type, body) {
+  const payload = Buffer.from(body, 'utf8');
+  const out = Buffer.alloc(payload.length + 14);
+  out.writeInt32LE(out.length - 4, 0);
+  out.writeInt32LE(id, 4);
+  out.writeInt32LE(type, 8);
+  payload.copy(out, 12);
+  return out;
+}
+
+function readPassword(propertiesPath) {
+  const properties = readFileSync(propertiesPath, 'utf8');
   const password = properties.match(/^rcon\.password=(.*)$/m)?.[1].trim();
   if (!password) throw new Error('RCON password is not configured');
-  const packet = (id, type, body) => {
-    const payload = Buffer.from(body, 'utf8');
-    const out = Buffer.alloc(payload.length + 14);
-    out.writeInt32LE(out.length - 4, 0);
-    out.writeInt32LE(id, 4);
-    out.writeInt32LE(type, 8);
-    payload.copy(out, 12);
-    return out;
+  return password;
+}
+
+function createSession(key, host, port, propertiesPath) {
+  const session = {
+    key,
+    host,
+    port,
+    propertiesPath,
+    socket: null,
+    authed: false,
+    buffer: Buffer.alloc(0),
+    nextId: 2,
+    pending: 0,
+    queue: Promise.resolve(),
+    active: null,
+    idleTimer: null,
+    closed: false,
   };
-  return new Promise((resolve, reject) => {
-    const socket = net.connect(connection.port ?? 25575, '127.0.0.1');
-    let buffer = Buffer.alloc(0);
-    let authed = false;
-    let answer = '';
-    let settle;
-    const finish = (error) => {
-      clearTimeout(timer);
-      clearTimeout(settle);
-      socket.destroy();
-      if (error) reject(error); else resolve(answer);
-    };
-    const timer = setTimeout(() => finish(new Error('RCON command timed out')), timeoutMs);
-    socket.on('error', finish);
-    socket.on('connect', () => socket.write(packet(1, 3, password)));
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (buffer.length >= 4) {
-        const length = buffer.readInt32LE(0);
-        if (length < 10 || length > 16777216) return finish(new Error('Invalid RCON frame'));
-        if (buffer.length < length + 4) break;
-        const id = buffer.readInt32LE(4);
-        const type = buffer.readInt32LE(8);
-        const body = buffer.subarray(12, length + 2).toString('utf8');
-        buffer = buffer.subarray(length + 4);
-        if (id === -1) return finish(new Error('RCON authentication failed'));
-        if (!authed && id === 1 && type === 2) {
-          authed = true;
-          socket.write(packet(2, 2, text));
-        } else if (authed && id === 2 && type === 0) {
-          answer += body;
+
+  const drop = (error) => {
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+    session.closed = true;
+    session.authed = false;
+    if (sessions.get(key) === session) sessions.delete(key);
+    const active = session.active;
+    session.active = null;
+    if (active) active.fail(error ?? new Error('RCON connection closed'));
+    if (session.socket && !session.socket.destroyed) session.socket.destroy();
+    session.socket = null;
+  };
+
+  const ensureSocket = (timeoutMs) => {
+    if (session.socket && !session.socket.destroyed && session.authed) {
+      return Promise.resolve();
+    }
+    if (session.socket && !session.socket.destroyed) {
+      session.socket.destroy();
+    }
+    session.socket = null;
+    session.authed = false;
+    session.buffer = Buffer.alloc(0);
+
+    let password;
+    try {
+      password = readPassword(session.propertiesPath);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(session.port, session.host);
+      session.socket = socket;
+      let settled = false;
+
+      const finishAuth = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(authTimer);
+        if (error) {
+          drop(error);
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+
+      const authTimer = setTimeout(() => finishAuth(new Error('RCON command timed out')), timeoutMs);
+
+      socket.on('error', (error) => {
+        if (!settled) finishAuth(error);
+        else drop(error);
+      });
+
+      socket.on('close', () => {
+        if (!settled) finishAuth(new Error('RCON connection closed'));
+        else drop(new Error('RCON connection closed'));
+      });
+
+      socket.on('connect', () => {
+        socket.write(encodePacket(1, 3, password));
+      });
+
+      socket.on('data', (chunk) => {
+        session.buffer = Buffer.concat([session.buffer, chunk]);
+        while (session.buffer.length >= 4) {
+          const length = session.buffer.readInt32LE(0);
+          if (length < 10 || length > 16777216) {
+            const invalid = new Error('Invalid RCON frame');
+            if (!settled) finishAuth(invalid);
+            else drop(invalid);
+            return;
+          }
+          if (session.buffer.length < length + 4) break;
+          const id = session.buffer.readInt32LE(4);
+          const type = session.buffer.readInt32LE(8);
+          const body = session.buffer.subarray(12, length + 2).toString('utf8');
+          session.buffer = session.buffer.subarray(length + 4);
+          if (id === -1) {
+            const authFailed = new Error('RCON authentication failed');
+            if (!settled) finishAuth(authFailed);
+            else drop(authFailed);
+            return;
+          }
+          if (!session.authed && id === 1 && type === 2) {
+            session.authed = true;
+            finishAuth();
+            continue;
+          }
+          const active = session.active;
+          if (session.authed && active && id === active.id && type === 0) {
+            active.onChunk(body);
+          }
+        }
+      });
+    });
+  };
+
+  session.run = (text, timeoutMs, settleMs, idleMs) => {
+    session.pending += 1;
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+    if (session.socket && !session.socket.destroyed) session.socket.ref();
+
+    const execute = async () => {
+      if (session.closed) {
+        // Re-create via caller if evicted while queued.
+        throw Object.assign(new Error('RCON session recycled'), { _retryFresh: true });
+      }
+      await ensureSocket(timeoutMs);
+      return await new Promise((resolve, reject) => {
+        const reqId = session.nextId;
+        session.nextId = reqId >= 0x7ffffffe ? 2 : reqId + 1;
+        let answer = '';
+        let done = false;
+        let settle;
+
+        const cleanup = () => {
+          clearTimeout(timer);
           clearTimeout(settle);
-          settle = setTimeout(() => finish(), 150);
+          if (session.active?.id === reqId) session.active = null;
+        };
+
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          cleanup();
+          const err = new Error('RCON command timed out');
+          drop(err);
+          reject(err);
+        }, timeoutMs);
+
+        session.active = {
+          id: reqId,
+          onChunk(body) {
+            if (done) return;
+            answer += body;
+            clearTimeout(settle);
+            settle = setTimeout(() => {
+              if (done) return;
+              done = true;
+              cleanup();
+              resolve(answer);
+            }, settleMs);
+          },
+          fail(error) {
+            if (done) return;
+            done = true;
+            cleanup();
+            reject(error);
+          },
+        };
+
+        session.socket.write(encodePacket(reqId, 2, text));
+      });
+    };
+
+    const task = session.queue.then(execute, execute).finally(() => {
+      session.pending -= 1;
+      if (session.pending === 0 && !session.closed && session.socket && !session.socket.destroyed) {
+        session.socket.unref();
+        if (idleMs > 0) {
+          session.idleTimer = setTimeout(() => drop(), idleMs);
+          session.idleTimer.unref();
         }
       }
     });
+
+    session.queue = task.catch(() => {});
+    return task;
+  };
+
+  session.close = () => drop();
+  return session;
+}
+
+export function closeAll() {
+  for (const session of [...sessions.values()]) session.close();
+  sessions.clear();
+}
+
+export function command(text, timeoutMs = 60000, connection = {}) {
+  assertSafeSelectorRanges(text);
+  const host = connection.host ?? '127.0.0.1';
+  const port = connection.port ?? 25575;
+  const propertiesPath = connection.properties ?? 'E:/MC/server/server.properties';
+  const settleMs = connection.settleMs ?? DEFAULT_SETTLE_MS;
+  const keepAlive = connection.keepAlive !== false;
+  const idleMs = connection.idleMs ?? DEFAULT_IDLE_MS;
+
+  if (!keepAlive) {
+    const temp = createSession(Symbol('oneshot'), host, port, propertiesPath);
+    return temp.run(text, timeoutMs, settleMs, 0).finally(() => temp.close());
+  }
+
+  const key = `${host}:${port}:${propertiesPath}`;
+  let session = sessions.get(key);
+  if (!session || session.closed) {
+    session = createSession(key, host, port, propertiesPath);
+    sessions.set(key, session);
+  }
+  return session.run(text, timeoutMs, settleMs, idleMs).catch((error) => {
+    if (error && error._retryFresh) {
+      return command(text, timeoutMs, connection);
+    }
+    throw error;
   });
 }

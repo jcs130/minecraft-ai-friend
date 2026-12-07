@@ -248,6 +248,7 @@ final class ResidentConversationTurns implements AutoCloseable {
             reply=FolkwaysTurns.worksites(turn.body()).replyToStatusQuestion(turn.request().utterance()).orElse("");
         }
         boolean observedReply=!reply.isBlank() && !outcome.equals("reply_delivered");
+        String terminalOutcome=observedReply?"observed_reply":outcome;
         String speech=null;
         if (!reply.isBlank()) {
             turn.speaker().sendMessage(Component.text(turn.profile().display()+"："+reply));
@@ -271,11 +272,11 @@ final class ResidentConversationTurns implements AutoCloseable {
         }
         if (turn.direct() && !outcome.equals("disconnected"))
             plugin.finishUnifiedPrivate(turn.request().body(),turn.request().speaker(),turn.request().event(),reply,speech,outcome);
-        remember(turn,observedReply?"observed_reply":outcome);
+        remember(turn,terminalOutcome);
         var payload=turn.request().identity();
-        payload.addProperty("outcome",outcome);
+        payload.addProperty("outcome",terminalOutcome);
         report(turn.id(),payload);
-        plugin.getLogger().info("Resident dialogue finished receipt="+turn.id()+" body="+turn.request().body()+" outcome="+outcome);
+        plugin.getLogger().info("Resident dialogue finished receipt="+turn.id()+" body="+turn.request().body()+" outcome="+terminalOutcome);
     }
 
     String status(Player speaker,UUID id) {

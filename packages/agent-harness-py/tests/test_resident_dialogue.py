@@ -228,6 +228,12 @@ def test_real_http_authority_and_result_contract(settings, roster, monkeypatch):
             assert browser.post(OUTCOME, json={**queued_key, "outcome": "disconnected"}).status_code == 200
             assert browser.post(STATUS, json=queued_key).json()["outcome"] == "disconnected"
             assert browser.post(DECIDE, json=queued).status_code == 409
+            observed = {**original, "eventId": "observed-fallback-reply"}
+            observed_key = key(observed)
+            observed_resp = browser.post(OUTCOME, json={**observed_key, "outcome": "observed_reply"})
+            assert observed_resp.status_code == 200
+            assert observed_resp.json()["outcome"] == "observed_reply"
+            assert browser.post(STATUS, json=observed_key).json()["outcome"] == "observed_reply"
     finally:
         server.shutdown()
         worker.join(5)

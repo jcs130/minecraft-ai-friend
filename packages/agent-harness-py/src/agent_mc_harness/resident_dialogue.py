@@ -58,6 +58,7 @@ RECENT_LIMIT = 4
 REUSABLE_LIMIT = 12
 Outcome = Literal[
     "reply_delivered",
+    "observed_reply",
     "continued",
     "no_reply",
     "timed_out",

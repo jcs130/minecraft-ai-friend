@@ -175,6 +175,18 @@ public final class ResidentConversationTest {
             check(resumed.lookup(PLAYER,unsent)!=null && resumed.lookup(PLAYER,unsent).outcome().equals("timed_out"),
                     "actual terminal already saved in the outbox survives before the remote acknowledgement");
 
+            terminal.addProperty("eventId","observed-fallback");
+            terminal.addProperty("outcome","observed_reply");
+            var observedId=ResidentConversationTurns.receipt(FOLK,PLAYER,"observed-fallback");
+            var observedPending=directory.resolve(observedId+".json");
+            Files.writeString(observedPending,terminal.toString());
+            archive.remember(observedPending,terminal);
+            archive.finish(observedPending,false);
+            var afterObserved=new ResidentOutcomeArchive(directory);
+            afterObserved.load();
+            check(afterObserved.lookup(PLAYER,observedId)!=null && afterObserved.lookup(PLAYER,observedId).outcome().equals("observed_reply"),
+                    "observed fallback reply receipt survives restart");
+
             Files.setLastModifiedTime(directory.resolve(id+".done"),java.nio.file.attribute.FileTime.fromMillis(
                     System.currentTimeMillis()-java.time.Duration.ofDays(8).toMillis()));
             var afterRetention=new ResidentOutcomeArchive(directory);

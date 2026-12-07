@@ -1,5 +1,5 @@
 name: QiandengGuideLectern
-version: 0.1.1
+version: 0.1.2
 main: org.qiandengji.guidelectern.GuideLecternPlugin
 api-version: '1.21'
 description: Opens a private reading view of the public beginner guide.

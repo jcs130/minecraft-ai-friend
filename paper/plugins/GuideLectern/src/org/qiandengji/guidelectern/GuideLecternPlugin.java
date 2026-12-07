@@ -62,7 +62,9 @@ public final class GuideLecternPlugin extends JavaPlugin implements Listener {
         meta.setTitle(TITLE);
         meta.setAuthor(AUTHOR);
         meta.displayName(Component.text(TITLE));
-        if (!meta.hasPages()) meta.setPages(fallbackPages);
+        boolean staleGuide = !meta.hasPages()
+                || meta.getPages().stream().anyMatch(page -> page != null && page.contains("阿晴"));
+        if (staleGuide) meta.setPages(fallbackPages);
         readingCopy.setItemMeta(meta);
         getServer().getScheduler().runTask(this, () -> {
             if (player.isOnline() && player.getWorld().getKey().equals(WORLD)) player.openBook(readingCopy);

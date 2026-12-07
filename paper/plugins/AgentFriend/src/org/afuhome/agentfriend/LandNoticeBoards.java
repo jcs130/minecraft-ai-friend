@@ -47,7 +47,7 @@ final class LandNoticeBoards implements Listener {
                 for(var entry:entries.entrySet()) {
                     if(!entry.getKey().matches("[a-z0-9][a-z0-9_-]{0,39}"))throw new IllegalArgumentException("board_land");
                     JsonObject b=entry.getValue().getAsJsonObject();String world=b.get("world").getAsString();
-                    if(!Set.of("world","world_nether","world_the_end").contains(world))throw new IllegalArgumentException("board_world");
+                    if(!validWorldName(world, Bukkit.getWorld(world) != null))throw new IllegalArgumentException("board_world");
                     Spot spot=new Spot(world,b.get("x").getAsInt(),b.get("y").getAsInt(),b.get("z").getAsInt());
                     if(Math.abs((long)spot.x)>29999984||Math.abs((long)spot.z)>29999984||spot.y< -64||spot.y>320)throw new IllegalArgumentException("board_bounds");
                     if(positions.containsValue(spot))throw new IllegalArgumentException("duplicate_board_position");positions.put(entry.getKey(),spot);
@@ -56,6 +56,10 @@ final class LandNoticeBoards implements Listener {
         }catch(Exception failure){healthy=false;positions.clear();plugin.getLogger().warning("Land board index unavailable; automatic placement paused: "+failure.getClass().getSimpleName());}
         rebuild();Bukkit.getPluginManager().registerEvents(this,plugin);
         try{refresh();}catch(RuntimeException failure){plugin.getLogger().warning("Land board placement deferred: "+failure);}
+    }
+    static boolean validWorldName(String world, boolean loaded) {
+        if (world == null || world.contains("..") || !world.matches("[a-z0-9][a-z0-9_.:-]{0,63}")) return false;
+        return loaded || Set.of("world", "world_nether", "world_the_end", "aincrad").contains(world);
     }
     private void rebuild(){protectedBlocks.clear();positions.forEach((id,s)->{protectedBlocks.put(s,id);protectedBlocks.put(s.below(),id);});}
     private boolean save(Map<String,Spot> next) {

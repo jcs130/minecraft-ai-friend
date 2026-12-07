@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Durable terminal metadata. Loaded off the game thread and scoped to the original player. */
 final class ResidentOutcomeArchive {
     private static final Set<String> FIELDS=Set.of("schemaVersion","eventId","characterId","bodyUuid","speakerUuid","outcome");
-    private static final Set<String> OUTCOMES=Set.of("reply_delivered","continued","no_reply","timed_out","audience_changed",
+    private static final Set<String> OUTCOMES=Set.of("reply_delivered","observed_reply","continued","no_reply","timed_out","audience_changed",
             "resident_unavailable","resting","disconnected","backend_unavailable","stopped");
     private static final long RETENTION=Duration.ofDays(7).toMillis();
     private static final int MAX_COMPLETED=4096;
