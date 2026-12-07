@@ -32,7 +32,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide } from './server-guide.ts';
 import { GameMemoryBook } from './game-memory.ts';
-import { queryMinecraftKnowledge } from './knowledge.ts';
+import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import {
   compactOptionsForText, minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex,
   renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
@@ -4352,7 +4352,8 @@ export class MinecraftWorld implements World {
               },
               recallMethods: (query, limit) => this.dataDir ? this.methodLibrary().recall(query, limit, this.activeGuide()) : [],
             });
-          return { text: this.toolLog('mc_knowledge', args, JSON.stringify(result)), meta: { knowledge: result } };
+          return { text: this.toolLog('mc_knowledge', args, JSON.stringify(compactMinecraftKnowledgeForText(result))),
+            meta: { knowledge: result } };
         } catch (error) { return { text: String(error), failed: true }; }
       },
       mc_options: async (args, ctx) => {

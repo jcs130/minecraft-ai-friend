@@ -192,10 +192,13 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       checks: ['水流、净空、呼吸点、当前控制权及实测回程时间；不因碰水自动选上浮',
         `swim 到格底中心三维距离≤${SWIM_RANGE}格；连续短输入可同单排队或由同一原生程序持有，每段按实际终态修订，停键等待模型不算持续游泳`],
       read: [guide({ skills: ['swim', 'control', 'surface'] }), { tool: 'mc_script', args: { api: 'diving' } }, method('diving')], source },
-    { id: 'core.inventory', intents: ['inventory'], title: '使用、整理、转存或丢弃', purpose: '按物品实际用途和补给需求取舍，核对净空位变化。',
+    { id: 'core.inventory', intents: ['inventory'], title: '使用、整理、转存或丢弃', purpose: '空位快用完时，比较途中周转箱与回已有仓库，核对实际净空位。',
       support: 'supported', evidence: [`随身空位=${context.freeSlots ?? '未知'}；这不是远处箱子或扩展背包容量`],
-      checks: ['保留当前目标需要的物品；自定义物品先读说明；抛出后可能自动捡回'],
-      read: [{ tool: 'mc_bag', args: {} }, guide({ skills: ['organize', 'take', 'stow', 'toss'] })], source },
+      checks: ['还留两三格时可复用自己的沿途周转箱，存完核对实际数量并留下返程坐标',
+        '保留当前目标需要的物品；自定义物品先读说明；抛出后可能自动捡回'],
+      read: [{ tool: 'mc_bag', args: {} },
+        ...(state.version === '1.21.1' || state.version === '1.21.11' ? [{ tool: 'mc_knowledge', args: { id: 'guide/storage' } }] : []),
+        guide({ skills: ['organize', 'take', 'stow', 'toss'] })], source },
     { id: 'core.explore', intents: ['explore'], title: '读现场线索再选择交互', purpose: '查看牌文、容器、实体或局部几何，沿新证据推进探索。',
       support: 'supported', evidence: ['本索引没有额外扫描；没报告的地点与文字保持未知'],
       checks: ['文字保留外部来源；看、开编辑器和真正读到文字不同；操作拒绝不等于路线封死'],
@@ -298,7 +301,7 @@ export function relevantMinecraftOptionIntents(s: MinecraftOptionsSnapshot): Min
   if (c.meleeEquipment?.length === 0) intents.push('equipment');
   if (c.inWater === true || c.waterCrossing === 'long_water') intents.push('water');
   if (c.travelling) intents.push('travel');
-  if (c.freeSlots === 0) intents.push('inventory');
+  if (c.freeSlots !== null && c.freeSlots <= 2) intents.push('inventory');
   if (c.pacingLoop) intents.push('explore');
   return intents;
 }
