@@ -143,6 +143,22 @@ export class WorksBook {
     return out;
   }
 
+  /** 显式认领旧版无 world 标记的记录；不会放宽 isVerifiedOwn 的严格校验。 */
+  claimLegacyWorld(dimension: string, worldKey: string, filterSites?: ReadonlySet<string>): number {
+    if (!worldKey) return 0;
+    const dim = this.works[dimension];
+    if (!dim) return 0;
+    let claimed = 0;
+    for (const cell of Object.values(dim)) {
+      if (cell.world !== null) continue;
+      if (filterSites && filterSites.size > 0 && (!cell.site || !filterSites.has(cell.site))) continue;
+      cell.world = worldKey;
+      claimed++;
+    }
+    if (claimed > 0) this.save();
+    return claimed;
+  }
+
   /** 撤销一格的登记:她把它拆了/挖了,登记不该留着骗下一次 */
   forget(dimension: string, x: number, y: number, z: number): void {
     const dim = this.works[dimension];

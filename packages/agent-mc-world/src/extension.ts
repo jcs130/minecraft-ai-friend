@@ -152,3 +152,4 @@ export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, Pro
 
 export { mountServerProfile } from '../core/server-profiles.ts';
 export { validateServerGuide } from '../core/server-guide.ts';
+export * from '../core/spatial-contracts.ts';

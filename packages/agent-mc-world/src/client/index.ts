@@ -124,3 +124,4 @@ export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, Pro
 export { applyServerProfile, mountServerProfile, selectedServerId, type MinecraftServerProfile } from '../../core/server-profiles.ts';
 export { configuredViewerServerJoin, formatViewerServerJoinAddress, resolvedPublicServerAddress, type ViewerServerJoin } from '../../core/viewer-server-join.ts';
 export { validateServerGuide, type MinecraftServerGuide } from '../../core/server-guide.ts';
+export * from '../../core/spatial-contracts.ts';

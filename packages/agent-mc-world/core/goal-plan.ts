@@ -49,12 +49,15 @@ interface GoalJudgmentEvidence {
 }
 
 interface GoalPlanStep {
+  id?: string;
+  dependsOn?: string[];
   do: string;
   verify: GoalProbe[] | null;
   judgment: string | null;
   state: 'pending' | 'verified' | 'judged';
   evidence: GoalEvidence | GoalJudgmentEvidence | null;
   completedAt: number | null;
+  blocker?: { reason: string; blockedAt: number } | null;
 }
 
 export interface GoalPlan {
@@ -161,6 +164,8 @@ export const GOAL_PLAN_SCHEMA = {
   items: {
     type: 'object',
     properties: {
+      id: { type: 'string', description: '可选步骤 ID（用于 DAG dependsOn）。' },
+      dependsOn: { type: 'array', items: { type: 'string' }, maxItems: 8, description: '可选前置步骤 ID 或 1-based 序号；无循环依赖，可并行推进。' },
       do: { type: 'string', description: '这一步要实施什么。' },
       verify: {
         anyOf: [
@@ -362,12 +367,39 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
     if (probe !== undefined && issues.length <= GOAL_PLAN_MAX_REPORTED_ERRORS) hints.add(probeRepairHint(probe));
   };
   let probeCount = 0;
+  const rawStepIds: Array<string | undefined> = [];
+  const rawDepends: Array<string[] | undefined> = [];
+  const seenIds = new Set<string>();
   for (const [index, raw] of value.entries()) {
     const path = `${planPath}[${index}]`;
     const body = objectOf(raw);
     if (!body) { reject(`${path} 要一个对象`); continue; }
-    const extras = unknownFields(body, ['do', 'verify', 'judgment']);
+    const extras = unknownFields(body, ['do', 'verify', 'judgment', 'id', 'dependsOn']);
     if (extras.length > 0) reject(`${path} 有未知字段: ${extras.join(', ')}`);
+    let stepId: string | undefined;
+    if (body.id !== undefined && body.id !== null) {
+      const parsedId = text(body.id);
+      if (!parsedId || parsedId.length > 48) { reject(`${path}.id 要 1..48 字符的非空字符串`); }
+      else if (seenIds.has(parsedId)) { reject(`${path}.id "${parsedId}" 重复`); }
+      else { seenIds.add(parsedId); stepId = parsedId; }
+    }
+    let depsRaw: string[] | undefined;
+    if (body.dependsOn !== undefined && body.dependsOn !== null) {
+      if (!Array.isArray(body.dependsOn) || body.dependsOn.length > 8) {
+        reject(`${path}.dependsOn 要最多 8 项的数组`);
+      } else {
+        const list: string[] = [];
+        for (const [di, d] of body.dependsOn.entries()) {
+          if (typeof d === 'number' && Number.isInteger(d) && d >= 1) list.push(String(d));
+          else {
+            const ds = text(d);
+            if (!ds || ds.length > 48) reject(`${path}.dependsOn[${di}] 要步骤 ID 或正整数序号`);
+            else list.push(ds);
+          }
+        }
+        if (list.length > 0) depsRaw = [...new Set(list)];
+      }
+    }
     const action = text(body.do);
     if (!action) reject(`${path}.do 不能空`);
     // Public snapshots represent the unused branch as null. Accept that exact
@@ -378,7 +410,15 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
     if (hasJudgment) {
       const judgment = text(body.judgment);
       if (!judgment) reject(`${path}.judgment 不能空`);
-      if (action && judgment) steps.push({ do: action, verify: null, judgment, state: 'pending', evidence: null, completedAt: null });
+      if (action && judgment) {
+        steps.push({
+          ...(stepId ? { id: stepId } : {}),
+          ...(depsRaw ? { dependsOn: depsRaw } : {}),
+          do: action, verify: null, judgment, state: 'pending', evidence: null, completedAt: null,
+        });
+        rawStepIds.push(stepId);
+        rawDepends.push(depsRaw);
+      }
       continue;
     }
     const rawProbes = Array.isArray(body.verify) ? body.verify : [body.verify];
@@ -397,7 +437,66 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
       if ('error' in parsed) reject(parsed.error, rawProbe);
       else probes.push(parsed);
     }
-    if (action) steps.push({ do: action, verify: probes, judgment: null, state: 'pending', evidence: null, completedAt: null });
+    if (action) {
+      steps.push({
+        ...(stepId ? { id: stepId } : {}),
+        ...(depsRaw ? { dependsOn: depsRaw } : {}),
+        do: action, verify: probes, judgment: null, state: 'pending', evidence: null, completedAt: null,
+      });
+      rawStepIds.push(stepId);
+      rawDepends.push(depsRaw);
+    }
+  }
+  if (issues.length === 0 && steps.some(s => (s.dependsOn?.length ?? 0) > 0)) {
+    const idToIndex = new Map<string, number>();
+    steps.forEach((s, idx) => {
+      if (s.id) idToIndex.set(s.id, idx);
+    });
+    const edges = new Map<number, number[]>();
+    for (let i = 0; i < steps.length; i++) {
+      const deps = rawDepends[i];
+      if (!deps?.length) continue;
+      const resolvedIndices: number[] = [];
+      const canonicalDeps: string[] = [];
+      for (const dep of deps) {
+        let targetIdx = idToIndex.get(dep);
+        if (targetIdx === undefined && /^[1-9]\d*$/.test(dep)) {
+          const n = Number(dep) - 1;
+          if (n >= 0 && n < steps.length) targetIdx = n;
+        }
+        if (targetIdx === undefined) {
+          reject(`${planPath}[${i}].dependsOn 引用了不存在的步骤 "${dep}"`);
+          continue;
+        }
+        if (targetIdx === i) {
+          reject(`${planPath}[${i}].dependsOn 不能依赖自己`);
+          continue;
+        }
+        resolvedIndices.push(targetIdx);
+        canonicalDeps.push(steps[targetIdx]!.id ?? String(targetIdx + 1));
+      }
+      if (canonicalDeps.length > 0) steps[i]!.dependsOn = [...new Set(canonicalDeps)];
+      edges.set(i, [...new Set(resolvedIndices)]);
+    }
+    // 3-color DFS cycle detection across DAG dependencies
+    const color = new Uint8Array(steps.length);
+    const hasCycle = (node: number): boolean => {
+      color[node] = 1;
+      for (const depIdx of edges.get(node) ?? []) {
+        if (color[depIdx] === 1) return true;
+        if (color[depIdx] === 0 && hasCycle(depIdx)) return true;
+      }
+      color[node] = 2;
+      return false;
+    };
+    if (issues.length === 0) {
+      for (let i = 0; i < steps.length; i++) {
+        if (color[i] === 0 && hasCycle(i)) {
+          reject(`${planPath} 的 dependsOn 存在循环依赖`);
+          break;
+        }
+      }
+    }
   }
   if (issues.length > 0) {
     const visible = issues.slice(0, GOAL_PLAN_MAX_REPORTED_ERRORS);
@@ -521,17 +620,58 @@ function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEviden
   };
 }
 
+function hasDag(plan: GoalPlan): boolean {
+  return plan.steps.some(s => (s.dependsOn?.length ?? 0) > 0);
+}
+
+function resolveDependencyIndex(plan: GoalPlan, dep: string): number {
+  const byId = plan.steps.findIndex(s => s.id === dep);
+  if (byId >= 0) return byId;
+  if (/^[1-9]\d*$/.test(dep)) {
+    const idx = Number(dep) - 1;
+    if (idx >= 0 && idx < plan.steps.length) return idx;
+  }
+  return -1;
+}
+
+/** True when step `stepIndex` can be worked on (pending, not blocked, dependencies satisfied). */
+export function isStepReady(plan: GoalPlan, stepIndex: number): boolean {
+  const step = plan.steps[stepIndex];
+  if (!step || step.state !== 'pending' || step.blocker) return false;
+  if (step.dependsOn?.length) {
+    return step.dependsOn.every((dep) => {
+      const idx = resolveDependencyIndex(plan, dep);
+      return idx >= 0 && plan.steps[idx]!.state !== 'pending';
+    });
+  }
+  if (hasDag(plan)) return true;
+  for (let i = 0; i < stepIndex; i++) {
+    if (plan.steps[i]!.state === 'pending') return false;
+  }
+  return true;
+}
+
 export function completedGoalSteps(plan: GoalPlan): number {
+  if (hasDag(plan)) return plan.steps.filter(s => s.state !== 'pending').length;
   const first = plan.steps.findIndex((step) => step.state === 'pending');
   return first < 0 ? plan.steps.length : first;
 }
 
 export function goalPlanSummary(plan: GoalPlan): { completed: number; total: number; next: GoalPlanStep | null } {
   const completed = completedGoalSteps(plan);
-  return { completed, total: plan.steps.length, next: plan.steps[completed] ?? null };
+  if (!hasDag(plan)) return { completed, total: plan.steps.length, next: plan.steps[completed] ?? null };
+  const readyIdx = plan.steps.findIndex((_, idx) => isStepReady(plan, idx));
+  const next = readyIdx >= 0 ? plan.steps[readyIdx]! : (plan.steps.find(s => s.state === 'pending') ?? null);
+  return { completed, total: plan.steps.length, next };
 }
 
 function latestMechanicalFrontier(plan: GoalPlan): number | null {
+  if (hasDag(plan)) {
+    for (let i = plan.steps.length - 1; i >= 0; i--) {
+      if (plan.steps[i]!.state === 'verified' && plan.steps[i]!.verify) return i;
+    }
+    return null;
+  }
   const completed = completedGoalSteps(plan);
   const index = completed - 1;
   return index >= 0 && plan.steps[index].verify ? index : null;
@@ -545,28 +685,49 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
   const transitions: GoalPlanTransition[] = [];
   const before = completedGoalSteps(plan);
   const sampled = new Map<number, GoalEvidence>();
-  let cursor = before;
-  while (cursor < plan.steps.length) {
-    const step = plan.steps[cursor];
-    if (!step.verify) break;
-    const evidence = evaluateGoalStep(step, ctx);
-    sampled.set(cursor, evidence);
-    step.evidence = evidence;
-    if (evidence.verdict !== 'ok') break;
-    step.state = 'verified';
-    step.completedAt = ctx.observedAt;
-    cursor++;
+  const dagMode = hasDag(plan);
+  if (!dagMode) {
+    let cursor = before;
+    while (cursor < plan.steps.length) {
+      const step = plan.steps[cursor];
+      if (!step.verify || step.blocker) break;
+      const evidence = evaluateGoalStep(step, ctx);
+      sampled.set(cursor, evidence);
+      step.evidence = evidence;
+      if (evidence.verdict !== 'ok') break;
+      step.state = 'verified';
+      step.completedAt = ctx.observedAt;
+      cursor++;
+    }
+  } else {
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (let i = 0; i < plan.steps.length; i++) {
+        const step = plan.steps[i]!;
+        if (step.state !== 'pending' || !step.verify || !isStepReady(plan, i)) continue;
+        const evidence = evaluateGoalStep(step, ctx);
+        sampled.set(i, evidence);
+        step.evidence = evidence;
+        if (evidence.verdict === 'ok') {
+          step.state = 'verified';
+          step.completedAt = ctx.observedAt;
+          progressed = true;
+        }
+      }
+    }
   }
   const advanced = completedGoalSteps(plan);
   if (advanced > before) {
     const evidence: string[] = [];
-    for (let index = before; index < advanced; index++) {
+    for (let index = dagMode ? 0 : before; index < (dagMode ? plan.steps.length : advanced); index++) {
+      if (dagMode && plan.steps[index]!.state !== 'verified') continue;
       const sampledEvidence = sampled.get(index);
       if (sampledEvidence) evidence.push(...evidenceText(sampledEvidence));
     }
     transitions.push({
       kind: 'advance', from: before, to: advanced, total: plan.steps.length,
-      next: plan.steps[advanced]?.do ?? null, evidence,
+      next: goalPlanSummary(plan).next?.do ?? null, evidence,
     });
   }
 
@@ -580,10 +741,28 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
       const from = completedGoalSteps(plan);
       step.state = 'pending';
       step.completedAt = null;
-      for (let index = frontier + 1; index < plan.steps.length; index++) {
-        if (plan.steps[index].state === 'verified') {
-          plan.steps[index].state = 'pending';
-          plan.steps[index].completedAt = null;
+      if (!dagMode) {
+        for (let index = frontier + 1; index < plan.steps.length; index++) {
+          if (plan.steps[index].state === 'verified') {
+            plan.steps[index].state = 'pending';
+            plan.steps[index].completedAt = null;
+          }
+        }
+      } else {
+        const regressed = new Set<number>([frontier]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (let i = 0; i < plan.steps.length; i++) {
+            const depStep = plan.steps[i]!;
+            if (depStep.state !== 'verified' || !depStep.dependsOn?.length) continue;
+            if (depStep.dependsOn.some(d => regressed.has(resolveDependencyIndex(plan, d)))) {
+              depStep.state = 'pending';
+              depStep.completedAt = null;
+              regressed.add(i);
+              changed = true;
+            }
+          }
         }
       }
       const to = completedGoalSteps(plan);
@@ -649,7 +828,21 @@ export function recordGoalJudgment(
     return { ok: false, error: `本目标共 ${plan.steps.length} 步，均已有里程碑记录，没有下一步。`
       + '请核对实际成果：判断记录有误用 reopen 重开对应步骤；计划改变用 revise 修订；只有目标实际达成才用 done 结案。原记录未改动。' };
   }
-  if (completed !== index) {
+  if (hasDag(plan)) {
+    if (step.state !== 'pending') {
+      return { ok: false, error: `第 ${stepNumber} 步已登记过完成状态；若要重开请用 reopen` };
+    }
+    if (!isStepReady(plan, index)) {
+      const pendingDeps = (step.dependsOn ?? [])
+        .map(d => ({ d, idx: resolveDependencyIndex(plan, d) }))
+        .filter(x => x.idx >= 0 && plan.steps[x.idx]!.state === 'pending')
+        .map(x => `第 ${x.idx + 1} 步「${plan.steps[x.idx]!.do}」`);
+      return {
+        ok: false,
+        error: `第 ${stepNumber} 步的前置依赖尚未完成：${pendingDeps.join('、') || '步骤当前阻塞'}`,
+      };
+    }
+  } else if (completed !== index) {
     const blocker = plan.steps[completed];
     return {
       ok: false,

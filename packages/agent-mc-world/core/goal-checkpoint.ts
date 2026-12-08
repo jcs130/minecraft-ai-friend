@@ -20,7 +20,10 @@ const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFi
 /** Convert the internal normalized predicates back through the public parser.
  * Recovery must not invent a weaker predicate or reuse a stale observation. */
 function planInput(plan: GoalPlan): unknown[] {
-  return plan.steps.map(step => ({ do: step.do, judgment: step.judgment,
+  return plan.steps.map(step => ({
+    ...(step.id ? { id: step.id } : {}),
+    ...(step.dependsOn?.length ? { dependsOn: [...step.dependsOn] } : {}),
+    do: step.do, judgment: step.judgment,
     verify: step.verify?.map(probe => {
       const value = structuredClone(probe) as unknown as Record<string, unknown>;
       for (const key of ['count', 'matched', 'equals']) {
@@ -66,8 +69,17 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       || (goal.revision !== undefined && (!Number.isInteger(goal.revision) || goal.revision < 1))
       || !goal.plan || !Array.isArray(goal.plan.steps) || goal.plan.steps.length > 12) throw Error('Invalid goal checkpoint entry');
     slots.add(goal.slot);
-    for (const key of ['kind', 'target', 'blueprint'] as const) {
+    for (const key of ['kind', 'target', 'blueprint', 'projectId', 'siteId', 'structureId', 'blockerReason'] as const) {
       if (goal[key] != null && typeof goal[key] !== 'string') throw Error('Invalid goal checkpoint metadata');
+    }
+    if (goal.status !== undefined && !['active', 'paused', 'blocked'].includes(goal.status)) throw Error('Invalid goal checkpoint status');
+    if (goal.lastProgressAt !== undefined && !finite(goal.lastProgressAt)) throw Error('Invalid goal checkpoint lastProgressAt');
+    if (goal.signAnchor !== undefined && goal.signAnchor !== null) {
+      const a = goal.signAnchor;
+      if (!finite(a.x) || !finite(a.y) || !finite(a.z) || typeof a.dimension !== 'string' || !a.dimension
+        || (a.text !== undefined && typeof a.text !== 'string')) {
+        throw Error('Invalid goal checkpoint signAnchor');
+      }
     }
     const progress = goal.progress;
     if (progress != null && (!finite(progress.current) || progress.current < 0
@@ -77,6 +89,9 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     if ('error' in plan) throw Error(`Invalid checkpoint plan: ${plan.error}`);
     plan.steps.forEach((step, i) => {
       const previous = goal.plan.steps[i];
+      if (previous?.blocker && typeof previous.blocker.reason === 'string' && previous.blocker.reason.trim() && finite(previous.blocker.blockedAt)) {
+        step.blocker = { reason: previous.blocker.reason, blockedAt: previous.blocker.blockedAt };
+      }
       if (step.judgment && previous.state === 'judged' && previous.evidence && 'note' in previous.evidence
         && typeof previous.evidence.note === 'string' && previous.evidence.note.trim()
         && finite(previous.evidence.judgedAt)) {
@@ -94,6 +109,13 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     validateExploration(goal);
     return { ...(goal.exploration ? { exploration: structuredClone(goal.exploration) } : {}), slot: goal.slot, revision: goal.revision ?? 1, text: goal.text, kind: goal.kind ?? null,
       target: goal.target ?? null, blueprint: goal.blueprint ?? null, progress: progress ? { ...progress } : null,
+      ...(goal.projectId !== undefined ? { projectId: goal.projectId } : {}),
+      ...(goal.siteId !== undefined ? { siteId: goal.siteId } : {}),
+      ...(goal.structureId !== undefined ? { structureId: goal.structureId } : {}),
+      ...(goal.status !== undefined ? { status: goal.status } : {}),
+      ...(goal.blockerReason !== undefined ? { blockerReason: goal.blockerReason } : {}),
+      ...(goal.signAnchor !== undefined ? { signAnchor: goal.signAnchor ? { ...goal.signAnchor } : null } : {}),
+      ...(goal.lastProgressAt !== undefined ? { lastProgressAt: goal.lastProgressAt } : {}),
       day: goal.day, realTime: goal.realTime, at: goal.at, plan, recoveredAt: saved.savedAt };
   });
 }

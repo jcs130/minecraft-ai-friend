@@ -29,6 +29,17 @@ export interface MinecraftGoal {
   plan: GoalPlan;
   /** 关联的蓝图键；未绑定为 null。 */
   blueprint: string | null;
+  /** 关联的项目/工地/结构标识（可选）。 */
+  projectId?: string | null;
+  siteId?: string | null;
+  structureId?: string | null;
+  /** 目标板调度状态（缺省视为 active）。 */
+  status?: 'active' | 'paused' | 'blocked';
+  blockerReason?: string | null;
+  /** 实体告示牌/成书锚点坐标。 */
+  signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
+  /** 最近一次推进时间戳。 */
+  lastProgressAt?: number;
   /** 登记那一刻的游戏内天数;拿不到(没连上/服务端没给)为 null */
   day: number | null;
   /** 登记那一刻的现实时刻(部署时区的 nowIso 串) */
@@ -68,6 +79,9 @@ type BlueprintNote = (key: string) => string | null;
 /** 一条目标怎么念,不带蓝图尾巴(蓝图事实自己占一句的地方用它) */
 function goalBody(g: MinecraftGoal): string {
   const plan = goalPlanSummary(g.plan);
+  const statusTag = g.status === 'blocked'
+    ? `[阻塞${g.blockerReason ? `:${g.blockerReason}` : ''}]`
+    : g.status === 'paused' ? '[暂停]' : '';
   const facts = [
     g.kind ? `类型:${g.kind}` : '',
     g.target ? `对象:${g.target}` : '',
@@ -77,7 +91,7 @@ function goalBody(g: MinecraftGoal): string {
       : '',
     `里程碑:${plan.completed}/${plan.total}${plan.next ? `;下一步:${plan.next.do}` : ''}`,
   ].filter(Boolean);
-  return `#${g.slot} v${g.revision??1} ${g.text}[${facts.join(';')}]`;
+  return `#${g.slot} v${g.revision??1}${statusTag} ${g.text}[${facts.join(';')}]`;
 }
 
 /** 一条目标怎么念 */
@@ -111,13 +125,20 @@ type GoalOp =
       blueprint: string | null;
       trackingKind: string | null;
       target: string | null;
+      projectId: string | null;
+      siteId: string | null;
+      structureId: string | null;
       progress: { current: number; total: number | null; unit: string | null } | null;
       plan: GoalPlan;
     }
-  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null }
+  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null; projectId?: string | null; siteId?: string | null; structureId?: string | null }
   | { kind: 'done'; slot: number }
   | { kind: 'milestone'; slot: number; step: number; judgment: string; evidenceId?: string }
   | { kind: 'reopen'; slot: number; step: number; reason: string }
+  | { kind: 'block'; slot: number; reason: string; step?: number }
+  | { kind: 'pause'; slot: number; reason?: string }
+  | { kind: 'resume'; slot: number }
+  | { kind: 'anchorSign'; slot: number; pos: readonly [number, number, number]; dimension?: string; text?: string }
   | { kind: 'drop'; slot: number };
 
 function nonNegativeNumber(value: unknown): number | null {
@@ -132,14 +153,14 @@ function optionalText(value: unknown): string | null | { error: true } {
 
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
 export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' } {
-  const operations = ['add', 'revise', 'milestone', 'reopen', 'done', 'drop'] as const;
+  const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
   if (extras.length > 0) {
     return {
       error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
         + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
         + 'revise:{slot,expectedRevision,text,plan,reason}；'
-        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；done:槽位号；drop:槽位号。',
+        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/resume/anchorSign；done:槽位号；drop:槽位号。',
     };
   }
   const given = operations.filter((k) => args[k] !== undefined && args[k] !== null);
@@ -151,16 +172,16 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   if (which === 'add') {
     const obj = args.add;
     if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
-      return { error: 'add 要一个 {text, plan, kind?, target?, blueprint?, current?, total?, unit?} 对象' };
+      return { error: 'add 要一个 {text, plan, kind?, target?, blueprint?, current?, total?, unit?, projectId?, siteId?, structureId?} 对象' };
     }
     if (table && nextGoalSlot(table) === undefined) return { error: GOAL_BOARD_FULL, code: 'GOAL_BOARD_FULL' };
     const body = obj as Record<string, unknown>;
-    const fields = ['text', 'plan', 'blueprint', 'kind', 'target', 'current', 'total', 'unit'];
+    const fields = ['text', 'plan', 'blueprint', 'kind', 'target', 'current', 'total', 'unit', 'projectId', 'siteId', 'structureId'];
     const extras = Object.keys(body)
       .filter((key) => !fields.includes(key));
     if (extras.length > 0) return { error: `add 有未知字段: ${extras.join(', ')}；支持字段：${fields.join(', ')}。`
       + (extras.includes('type') ? '追踪类型使用 kind，不能写 type；本次未登记新目标。' : '本次未登记新目标。') };
-    const { text, plan, blueprint, kind, target, current, total, unit } = body;
+    const { text, plan, blueprint, kind, target, current, total, unit, projectId, siteId, structureId } = body;
     if (typeof text !== 'string' || text.trim() === '') return { error: 'add.text 要一句话,不能空' };
     if (blueprint !== undefined && blueprint !== null && typeof blueprint !== 'string') {
       return { error: 'add.blueprint 要一个蓝图键(字符串)' };
@@ -169,9 +190,15 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     const trackingKind = optionalText(kind);
     const trackedTarget = optionalText(target);
     const trackedUnit = optionalText(unit);
+    const parsedProjectId = optionalText(projectId);
+    const parsedSiteId = optionalText(siteId);
+    const parsedStructureId = optionalText(structureId);
     if (trackingKind !== null && typeof trackingKind === 'object') return { error: 'add.kind 要一个字符串' };
     if (trackedTarget !== null && typeof trackedTarget === 'object') return { error: 'add.target 要一个字符串' };
     if (trackedUnit !== null && typeof trackedUnit === 'object') return { error: 'add.unit 要一个字符串' };
+    if (parsedProjectId !== null && typeof parsedProjectId === 'object') return { error: 'add.projectId 要一个字符串' };
+    if (parsedSiteId !== null && typeof parsedSiteId === 'object') return { error: 'add.siteId 要一个字符串' };
+    if (parsedStructureId !== null && typeof parsedStructureId === 'object') return { error: 'add.structureId 要一个字符串' };
     const hasProgress = current !== undefined || total !== undefined || trackedUnit !== null;
     const currentNumber = current === undefined ? 0 : nonNegativeNumber(current);
     const totalNumber = total === undefined || total === null ? null : nonNegativeNumber(total);
@@ -185,6 +212,9 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       blueprint: key === '' ? null : key,
       trackingKind,
       target: trackedTarget,
+      projectId: parsedProjectId,
+      siteId: parsedSiteId,
+      structureId: parsedStructureId,
       progress: hasProgress
         ? { current: currentNumber, total: totalNumber, unit: trackedUnit }
         : null,
@@ -193,10 +223,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   }
   if (which === 'revise') {
     const value=args.revise;
-    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, progress?}'};
+    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, progress?, projectId?, siteId?, structureId?}'};
     const r=value as Record<string,unknown>;
-    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','progress'].includes(k));
-    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, progress)`};
+    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','progress','projectId','siteId','structureId'].includes(k));
+    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, progress, projectId, siteId, structureId)`};
     if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
       return {error:'Invalid goal slot or expectedRevision'};
     for (const field of ['text', 'reason'] as const) {
@@ -227,8 +257,59 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
         progress.unit = unit;
       }
     }
+    const parsedProjectId = r.projectId === undefined ? undefined : optionalText(r.projectId);
+    const parsedSiteId = r.siteId === undefined ? undefined : optionalText(r.siteId);
+    const parsedStructureId = r.structureId === undefined ? undefined : optionalText(r.structureId);
+    if (parsedProjectId && typeof parsedProjectId === 'object') return { error: 'revise.projectId 要字符串或 null' };
+    if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
+    if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
     const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
-    return {kind:'revise',slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),...(progress !== undefined ? {progress} : {})};
+    return {kind:'revise',slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),
+      ...(progress !== undefined ? {progress} : {}),
+      ...(parsedProjectId !== undefined ? { projectId: parsedProjectId } : {}),
+      ...(parsedSiteId !== undefined ? { siteId: parsedSiteId } : {}),
+      ...(parsedStructureId !== undefined ? { structureId: parsedStructureId } : {})};
+  }
+  if (which === 'block') {
+    const body = args.block;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'block 要 {slot, reason, step?}' };
+    const b = body as Record<string, unknown>;
+    if (Object.keys(b).some(k => !['slot', 'reason', 'step'].includes(k))) return { error: 'block 有未知字段' };
+    if (typeof b.slot !== 'number' || !Number.isInteger(b.slot) || b.slot < 1 || b.slot > GOAL_SLOTS) return { error: `block.slot 要 1..${GOAL_SLOTS}` };
+    const reason = optionalText(b.reason);
+    if (!reason || typeof reason === 'object') return { error: 'block.reason 要非空说明' };
+    if (b.step !== undefined && (typeof b.step !== 'number' || !Number.isInteger(b.step) || b.step < 1)) return { error: 'block.step 要正整数步骤号' };
+    return { kind: 'block', slot: b.slot, reason, ...(b.step !== undefined ? { step: b.step } : {}) };
+  }
+  if (which === 'pause') {
+    const val = args.pause;
+    if (typeof val === 'number') {
+      if (!Number.isInteger(val) || val < 1 || val > GOAL_SLOTS) return { error: `pause 要 1..${GOAL_SLOTS} 的槽位号` };
+      return { kind: 'pause', slot: val };
+    }
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return { error: 'pause 要槽位号或 {slot, reason?}' };
+    const p = val as Record<string, unknown>;
+    if (Object.keys(p).some(k => !['slot', 'reason'].includes(k))) return { error: 'pause 有未知字段' };
+    if (typeof p.slot !== 'number' || !Number.isInteger(p.slot) || p.slot < 1 || p.slot > GOAL_SLOTS) return { error: `pause.slot 要 1..${GOAL_SLOTS}` };
+    const reason = p.reason === undefined ? undefined : optionalText(p.reason);
+    if (reason && typeof reason === 'object') return { error: 'pause.reason 要字符串' };
+    return { kind: 'pause', slot: p.slot, ...(typeof reason === 'string' ? { reason } : {}) };
+  }
+  if (which === 'anchorSign') {
+    const val = args.anchorSign;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return { error: 'anchorSign 要 {slot, pos:[x,y,z], dimension?, text?}' };
+    const a = val as Record<string, unknown>;
+    if (Object.keys(a).some(k => !['slot', 'pos', 'dimension', 'text'].includes(k))) return { error: 'anchorSign 有未知字段' };
+    if (typeof a.slot !== 'number' || !Number.isInteger(a.slot) || a.slot < 1 || a.slot > GOAL_SLOTS) return { error: `anchorSign.slot 要 1..${GOAL_SLOTS}` };
+    if (!Array.isArray(a.pos) || a.pos.length !== 3 || !a.pos.every(n => typeof n === 'number' && Number.isSafeInteger(n))) {
+      return { error: 'anchorSign.pos 要三个整数 [x,y,z]' };
+    }
+    const dim = a.dimension === undefined ? undefined : optionalText(a.dimension);
+    if (dim && typeof dim === 'object') return { error: 'anchorSign.dimension 要字符串' };
+    const signText = a.text === undefined ? undefined : optionalText(a.text);
+    if (signText && typeof signText === 'object') return { error: 'anchorSign.text 要字符串' };
+    return { kind: 'anchorSign', slot: a.slot, pos: [a.pos[0] as number, a.pos[1] as number, a.pos[2] as number] as const,
+      ...(typeof dim === 'string' ? { dimension: dim } : {}), ...(typeof signText === 'string' ? { text: signText } : {}) };
   }
   if (which === 'milestone' || which === 'reopen') {
     const body = args[which];
@@ -265,7 +346,13 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
 }
 
 /** 查询那一份:列全,每条带登记时长。不带过夜提醒 —— 看一眼不是写 */
-function renderGoalQuery(list: readonly MinecraftGoal[], now: number, note?: BlueprintNote, world?: string | null): string {
+function renderGoalQuery(
+  list: readonly MinecraftGoal[],
+  now: number,
+  note?: BlueprintNote,
+  world?: string | null,
+  materialSummary?: (g: MinecraftGoal) => string | null,
+): string {
   if (list.length === 0) {
     return `暂态里一条目标都没有(${GOAL_SLOTS} 格全空)。`
       + '要接着上次干,从你的笔记里读回来重新挂(mc_goal 的 add)。';
@@ -274,15 +361,30 @@ function renderGoalQuery(list: readonly MinecraftGoal[], now: number, note?: Blu
     `挂着 ${list.length} 条(共 ${GOAL_SLOTS} 格):`,
     ...list.flatMap((g) => {
       const head = `${goalLine(g, note)} —— ${goalAge(g, now)}`;
+      const refs = [
+        g.projectId ? `project:${g.projectId}` : '',
+        g.siteId ? `site:${g.siteId}` : '',
+        g.structureId ? `structure:${g.structureId}` : '',
+      ].filter(Boolean);
+      const anchorLine = g.signAnchor
+        ? `  告示牌锚点: (${g.signAnchor.x},${g.signAnchor.y},${g.signAnchor.z}) [${g.signAnchor.dimension}]${g.signAnchor.text ? ` "${g.signAnchor.text}"` : ''}`
+        : null;
+      const matLine = materialSummary?.(g) ?? null;
       return [
         head,
+        ...(refs.length ? [`  归属标识: ${refs.join(', ')}`] : []),
+        ...(anchorLine ? [anchorLine] : []),
+        ...(matLine ? [`  ${matLine}`] : []),
         ...[explorationSummary(g, world, true)].filter(Boolean),
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
           const state = step.state === 'verified' ? '机械旁证符合'
-            : step.state === 'judged' ? '已判断' : '待完成';
+            : step.state === 'judged' ? '已判断'
+              : step.blocker ? `阻塞:${step.blocker.reason}` : '待完成';
+          const stepIdTag = step.id ? `#${step.id} ` : '';
+          const depTag = step.dependsOn?.length ? ` [依赖:${step.dependsOn.join(',')}]` : '';
           const observed = step.evidence && 'note' in step.evidence && step.evidence.observation;
-          return `  ${index + 1}. [${state}] ${step.do}` + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
+          return `  ${index + 1}. ${stepIdTag}[${state}] ${step.do}${depTag}` + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
         }),
       ];
     }),
@@ -317,8 +419,9 @@ export function applyGoal(
   note?: BlueprintNote,
   survey?: GoalSurvey,
   world?: string | null,
+  materialSummary?: (g: MinecraftGoal) => string | null,
 ): string {
-  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world);
+  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world, materialSummary);
   if (op.kind === 'add') {
     const slot = nextGoalSlot(table);
     if (slot === undefined) return GOAL_BOARD_FULL;
@@ -333,6 +436,10 @@ export function applyGoal(
       blueprint: op.blueprint,
       kind: op.trackingKind,
       target: op.target,
+      ...(op.projectId ? { projectId: op.projectId } : {}),
+      ...(op.siteId ? { siteId: op.siteId } : {}),
+      ...(op.structureId ? { structureId: op.structureId } : {}),
+      lastProgressAt: stamp.at,
       // 绑了蓝图就只有一套账:计数器那一套当场丢掉,不进表
       progress: op.blueprint ? null : op.progress,
       plan: op.plan,
@@ -353,7 +460,7 @@ export function applyGoal(
   }
   const hit = table.list.find((g) => g.slot === op.slot);
   if (!hit) {
-    return `#${op.slot} 那一格本来就空着,什么都没动。\n${renderGoalQuery(table.list, stamp.at, note, world)}`;
+    return `#${op.slot} 那一格本来就空着,什么都没动。\n${renderGoalQuery(table.list, stamp.at, note, world, materialSummary)}`;
   }
   if(op.kind==='revise') {
     const revision=hit.revision??1;
@@ -366,10 +473,42 @@ export function applyGoal(
       total: op.progress.total === undefined ? hit.progress?.total ?? null : op.progress.total,
       unit: op.progress.unit === undefined ? hit.progress?.unit ?? null : op.progress.unit,
     };
-    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    if (op.projectId !== undefined) hit.projectId = op.projectId;
+    if (op.siteId !== undefined) hit.siteId = op.siteId;
+    if (op.structureId !== undefined) hit.structureId = op.structureId;
+    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;hit.lastProgressAt=stamp.at;
     delete hit.exploration;
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
+  }
+  if (op.kind === 'block') {
+    if (op.step !== undefined) {
+      const targetStep = hit.plan.steps[op.step - 1];
+      if (!targetStep) return `#${op.slot} 未标记阻塞：没有第 ${op.step} 步。`;
+      targetStep.blocker = { reason: op.reason, blockedAt: stamp.at };
+    }
+    hit.status = 'blocked';
+    hit.blockerReason = op.reason;
+    return `已将 #${op.slot} 标记为阻塞（${op.reason}），暂不计入材料预留。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  if (op.kind === 'pause') {
+    hit.status = 'paused';
+    if (op.reason !== undefined) hit.blockerReason = op.reason;
+    return `已暂停 #${op.slot}${op.reason ? `（${op.reason}）` : ''}，可随时用 resume 恢复。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  if (op.kind === 'resume') {
+    hit.status = 'active';
+    hit.blockerReason = null;
+    hit.lastProgressAt = stamp.at;
+    for (const step of hit.plan.steps) {
+      if (step.blocker) delete step.blocker;
+    }
+    return `已恢复 #${op.slot} 为活动状态。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  if (op.kind === 'anchorSign') {
+    const dim = op.dimension ?? world ?? 'overworld';
+    hit.signAnchor = { x: op.pos[0], y: op.pos[1], z: op.pos[2], dimension: dim, ...(op.text ? { text: op.text } : {}) };
+    return `已登记 #${op.slot} 的告示牌锚点 (${op.pos.join(',')}) [${dim}]。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'milestone') {
     const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);
@@ -378,6 +517,7 @@ export function applyGoal(
     if (!result.ok) {
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
     }
+    hit.lastProgressAt = stamp.at;
     const judgment = hit.plan.steps[op.step - 1].evidence;
     if (evidence && judgment && 'note' in judgment) judgment.observation = structuredClone(evidence);
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';

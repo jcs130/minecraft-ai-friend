@@ -369,11 +369,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_goal',
     tags: ['write'],
     bodyControl: 'independent',
-    description:
+      description:
       'Optionally track projects in this world in five slots (#1..#5). '
-      + 'Operations (one per call): {} lists slots; add:{text,plan:[{do,verify|judgment}],kind?,target?}; '
+      + 'Operations (one per call): {} lists slots; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
       + 'revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; '
-      + 'reopen:{slot,step,reason}; done:slot; drop:slot. Actions can run without a slot. '
+      + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; drop:slot. Actions can run without a slot. '
       + 'Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, '
       + 'redstone work, survival time, or any other project. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
@@ -426,6 +426,9 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             current: { type: 'number', minimum: 0, description: '可选初始进度,默认 0。' },
             total: { type: 'number', minimum: 0, description: '可选目标总数。' },
             unit: { type: 'string', description: '可选单位,如 个/只/格/趟/分钟/阶段。' },
+            projectId: { type: 'string', description: '可选项目 ID。' },
+            siteId: { type: 'string', description: '可选营地/工地 ID。' },
+            structureId: { type: 'string', description: '可选建筑结构 ID。' },
           },
           required: ['text', 'plan'],
         },
@@ -468,6 +471,35 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           },
           required: ['slot', 'step', 'reason'],
         },
+        block: {
+          type: 'object',
+          description: '标记目标或步骤受阻（暂停材料预留）。',
+          properties: {
+            slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
+            reason: { type: 'string' },
+            step: { type: 'integer', minimum: 1, maximum: 12 },
+          },
+          required: ['slot', 'reason'],
+        },
+        pause: {
+          anyOf: [
+            { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
+            { type: 'object', properties: { slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS }, reason: { type: 'string' } }, required: ['slot'] },
+          ],
+          description: '暂停挂起目标（保留计划并释放材料预留）。',
+        },
+        resume: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS, description: '恢复已暂停或阻塞的目标。' },
+        anchorSign: {
+          type: 'object',
+          description: '登记目标对应的实体告示牌/成书锚点坐标。',
+          properties: {
+            slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
+            pos: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
+            dimension: { type: 'string' },
+            text: { type: 'string' },
+          },
+          required: ['slot', 'pos'],
+        },
         done: {
           type: 'integer',
           description: '明确结案,槽位号 1..5。plan 的每项里程碑都有新鲜旁证后才受理。',
@@ -495,7 +527,10 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       description: '一次只受理一件事。set 收数组 = 一次把笔记里那份地图整个装载回来。',
       properties: {
         camp: {type:'object',additionalProperties:false,required:['name'],properties:{
-          name:{type:'string',minLength:1,maxLength:64},pos:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'Defaults to your current block.'},
+          action:{type:'string',enum:['register','archive','merge'],description:'Default register.'},
+          name:{type:'string',minLength:1,maxLength:64},
+          mergeFrom:{type:'string',minLength:1,maxLength:64,description:'Camp to merge & archive when action=merge.'},
+          pos:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'Defaults to your current block.'},
           radius:{type:'integer',minimum:1,maximum:128,description:'3D radius in blocks, default 24.'}}},
         // schema 中 set 一律为数组；受理侧也兼容单个对象。
         set: {

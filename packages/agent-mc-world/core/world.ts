@@ -232,7 +232,7 @@ import {
 import { ensureOps, loadProperties, readProperty, settingsFrom, worldEnvLine, worldIdentityOf, type WorldIdentity } from './server-config.ts';
 import { createWorldConsole, createAccessConsole } from './server-console.ts';
 export type { MinecraftWorldState, MinecraftAccessMember, MinecraftAccessState } from './server-console.ts';
-import { ChestBook, type ChestRecord } from './chests.ts';
+import { ChestBook, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
 import { bedsWorkHere } from './world-scope.ts';
 import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from './camp-stock.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
@@ -662,6 +662,7 @@ function compactMemoryReceipt(action: unknown, result: unknown, loopHint?: strin
     saved: r.saved !== false,
     written: r.written ?? (r.saved !== false),
     ...(r.rotatedOutId ? { rotatedOutId: r.rotatedOutId } : {}),
+    ...(Array.isArray(r.supersededIds) && r.supersededIds.length ? { supersededIds: r.supersededIds } : {}),
     loopHint,
     entry,
   });
@@ -4380,7 +4381,7 @@ export class MinecraftWorld implements World {
               recallMemory: async (query, limit) => {
                 if (!this.dataDir) return [];
                 const memRes = await this.gameMemoryService.execute(
-                  { action: 'search', kind: 'lesson', query, limit, dimension: '*' },
+                  { action: 'search', query, limit, dimension: '*' },
                   {
                     scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
@@ -4886,11 +4887,23 @@ export class MinecraftWorld implements World {
           const writeSequence = window ? ++this.memoryWriteSequence : 0;
           const position = window ? bot?.entity?.position?.clone() : undefined;
           if (window) { reserved = window; window.pending++; }
+          const rosterProfiles = this.socialRoster
+            ? ((this.socialRoster.execute({ action: 'list', all: true }, this.socialScope()).profiles as Array<{
+                account?: unknown; uuid?: unknown; aliases?: unknown;
+              }> | undefined) ?? [])
+              .filter(p => typeof p.account === 'string' && p.account.trim())
+              .map(p => ({
+                account: String(p.account),
+                uuid: typeof p.uuid === 'string' ? p.uuid : null,
+                aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
+              }))
+            : [];
           const result = await this.gameMemoryService.execute(args, {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
             scope: { realm: args.action==='scene' ? this.learningRealm(this.realmKey()) : this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
             serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
             dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
+            knownPlayers: rosterProfiles,
             observation: () => this.requestFacts()?.experience?.observation ?? null,
             capture: () => {
               const snap = this.snapshot({ scanBlocks: false });
@@ -5890,7 +5903,7 @@ export class MinecraftWorld implements World {
         }
         return {stamp:JSON.stringify(data), text:text + riskText,data};
       }
-      const records = this.chestBook().chestsIn(snap.dimension);
+      const records = this.mergedStorageRecords(snap.dimension);
       const bot = this.bridge?.bot;
       const win = bot?.currentWindow;
       const opened = win && !selectionMenuTitle(win.title)
@@ -5902,7 +5915,7 @@ export class MinecraftWorld implements World {
         data: { ...data, storageHistory: history } };
     }
     if (!item?.trim() && (storageHistory || category !== undefined)) {
-      const records = this.chestBook().chestsIn(snap.dimension);
+      const records = this.mergedStorageRecords(snap.dimension);
       const { text, data: overview } = renderStorageOverviewReadout(snap, records, category, this.bridge?.bot?.registry);
       return {
         stamp: `${bagStamp(snap)}|storage-overview:${category ?? 'all'}|${text}`,
@@ -5910,7 +5923,7 @@ export class MinecraftWorld implements World {
         data: overview,
       };
     }
-    const records = this.chestBook().chestsIn(snap.dimension);
+    const records = this.mergedStorageRecords(snap.dimension);
     const storage = renderStorageReadout(snap, records);
     const foodReserve = this.currentFoodReserve(snap, true);
     const weaponHint = strongerStoredWeaponHint(snap, records, this.bridge?.bot?.registry);
@@ -6086,11 +6099,20 @@ export class MinecraftWorld implements World {
       target: goal.target,
       progress: goal.progress,
       blueprint: goal.blueprint,
+      projectId: goal.projectId ?? null,
+      siteId: goal.siteId ?? null,
+      structureId: goal.structureId ?? null,
+      status: goal.status ?? 'active',
+      blockerReason: goal.blockerReason ?? null,
+      signAnchor: goal.signAnchor ?? null,
       plan: goal.plan.steps.map((step) => ({
+        id: step.id ?? null,
+        dependsOn: step.dependsOn ?? null,
         do: step.do,
         verify: step.verify,
         state: step.state,
         judgment: step.judgment,
+        blocker: step.blocker ?? null,
         note: step.evidence && 'note' in step.evidence ? step.evidence.note : null,
       })),
     })));
@@ -6111,7 +6133,18 @@ export class MinecraftWorld implements World {
       day: typeof day === 'number' ? Math.floor(day) : null,
       realTime: nowIso(this.timezone),
       at: Date.now(),
-    }, (k) => this.blueprints.noteOf(k), (k) => this.goalDoneSurvey(k), this.goalWorld());
+    }, (k) => this.blueprints.noteOf(k), (k) => this.goalDoneSurvey(k), this.goalWorld(), (g) => {
+      if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
+      const remaining = this.blueprintRemainingBill(g.blueprint);
+      if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
+      const bill = billForSteps(remaining, this.stockNow());
+      const readyKinds = bill.lines.filter(l => l.missing === 0).length;
+      const missing = bill.lines.filter(l => l.missing > 0).slice(0, 4).map(l => `${zhName(l.item)}×${l.missing}`);
+      const missingCount = bill.lines.filter(l => l.missing > 0).length;
+      return missingCount === 0
+        ? `材料就绪: ${readyKinds}/${bill.lines.length} 项在账齐备`
+        : `材料就绪: ${readyKinds}/${bill.lines.length} 项齐备，按历史账尚缺 ${missing.join('、')}${missingCount > 4 ? ' 等' : ''}`;
+    });
     if(op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{'))
       this.emit('minecraft.goal.revision',receipt,false,{trigger:'piggyback',meta:{goalRevision:JSON.parse(receipt)}});
 
@@ -6128,6 +6161,7 @@ export class MinecraftWorld implements World {
     if (writeState() !== writeBefore) {
       this.markGoalWrite();
       this.pendingGoalSightings = undefined;
+      this.syncBlueprintResources();
       try {
         if (op.kind !== 'query') this.goalCheckpoints.save(this.goalCheckpointScope(), table.list);
         if (this.dataDir) receipt = receipt.replaceAll(PWSR_OVERNIGHT_NOTE, '(目标意图已保存；重启后重新核验现场条件，不重放动作。)');
@@ -6369,6 +6403,7 @@ export class MinecraftWorld implements World {
     const notices: string[] = [];
     let moved = false;
     for (const goal of list) {
+      if (goal.status === 'paused') continue;
       const coordinated = coordinateGoalPlan(goal.plan, ctx);
       if (coordinated.transitions.some((transition) => transition.kind === 'advance' || transition.kind === 'regress')) {
         moved = true;
@@ -6496,7 +6531,9 @@ export class MinecraftWorld implements World {
     // 槽位事务中光标所持栈不在 items() 中，须计入随身库存以免误记消耗。
     const cursor = bot?.currentWindow?.selectedItem ?? bot?.inventory?.selectedItem;
     if (cursor) carried[cursor.name] = (carried[cursor.name] ?? 0) + cursor.count;
-    return { carried, stored: this.chestBook().tally(String(bot?.game?.dimension ?? 'overworld')) };
+    const dim = String(bot?.game?.dimension ?? 'overworld');
+    const stored = this.mergedStoredTally(dim);
+    return { carried, stored };
   }
 
   /**
@@ -6507,16 +6544,28 @@ export class MinecraftWorld implements World {
     const settled = this.settleBlueprintOwnedConsumptions(this.stockNow().carried);
     const consumption = { ...projectConsumption };
     for (const [item, count] of Object.entries(settled)) consumption[item] = (consumption[item] ?? 0) + count;
-    const changed = this.blueprintResources.sync(this.blueprints.list().flatMap((design) => {
+    const goals = typeof this.goals === 'function' ? this.goals().list : [];
+    const activeGoalKeys = new Set(goals.filter(g => g.blueprint && g.status !== 'paused' && g.status !== 'blocked').map(g => g.blueprint!));
+    const inactiveGoalKeys = new Set(goals.filter(g => g.blueprint && (g.status === 'paused' || g.status === 'blocked')).map(g => g.blueprint!));
+    let started = this.blueprints.list().flatMap((design) => {
       const bound = this.blueprints.binding(design.key);
       if (!bound || bound.startedAt === null) return [];
-      const remaining = this.blueprintRemainingBill(design.key);
-      return [{
-        key: design.key,
-        versionId: design.versionId,
-        remaining,
-      }];
-    }));
+      return [{ design, startedAt: bound.startedAt }];
+    });
+    if (activeGoalKeys.size > 0) {
+      started = started.filter(s => activeGoalKeys.has(s.design.key));
+    } else {
+      started = started.filter(s => !inactiveGoalKeys.has(s.design.key));
+      if (started.length > 1) {
+        started.sort((a, b) => b.startedAt - a.startedAt || a.design.key.localeCompare(b.design.key));
+        started = started.slice(0, 1);
+      }
+    }
+    const changed = this.blueprintResources.sync(started.map(({ design }) => ({
+      key: design.key,
+      versionId: design.versionId,
+      remaining: this.blueprintRemainingBill(design.key),
+    })));
     const observed = this.blueprintResources.observe(this.stockNow().carried, Date.now(), consumption);
     this.recordBlueprintResourceObservation(observed, changed);
   }
@@ -8170,28 +8219,84 @@ export class MinecraftWorld implements World {
     return Object.keys(this.bridge?.bot?.registry?.itemsByName??{}).find(key=>zhName(key)===query)??query;
   }
 
+  protected mergedStorageRecords(dimension: string): ChestRecord[] {
+    const chestRecs = this.chestBook().uniqueChestsIn(dimension);
+    const byPos = new Map<string, ChestRecord>();
+    const keyOf = (x: number, y: number, z: number) => `${x},${y},${z}`;
+    for (const r of chestRecs) byPos.set(keyOf(r.x, r.y, r.z), r);
+    const scope = this.campScope();
+    const curDim = this.bridge?.bot?.game?.dimension ? worldDimensionOf(this.bridge.bot) : null;
+    if (scope && this.campStock && (!curDim || curDim === dimension)) {
+      try {
+        for (const s of this.campStock.openedStorageSites(scope)) {
+          if (!s.items || s.openedAt === null) continue;
+          const k = keyOf(s.x, s.y, s.z);
+          const existing = byPos.get(k);
+          if (!existing || (existing.observedAt ?? 0) < s.openedAt) {
+            byPos.set(k, {
+              x: s.x, y: s.y, z: s.z, dimension,
+              items: s.items, usedSlots: s.items.length, slots: existing?.slots ?? 27,
+              observedAt: s.openedAt, name: s.kind, provenance: 'camp_sync',
+              ...(existing?.partner ? { partner: existing.partner } : {}),
+            });
+          }
+        }
+      } catch (error) {
+        this.campObservationError = String(error);
+      }
+    }
+    return deduplicateDoubleChests([...byPos.values()]);
+  }
+
+  protected mergedStoredTally(dimension: string): Record<string, number> {
+    const out: Record<string, number> = {};
+    const chests = this.mergedStorageRecords(dimension);
+    for (const rec of chests) {
+      for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
+    }
+    for (const rec of this.chestBook().loadedFurnaces(dimension)) {
+      for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
+    }
+    return out;
+  }
+
   private campTool(args:Record<string,unknown>,register:boolean): {failed?:true;text:string;data?:Record<string,unknown>} {
     const scope=this.campScope();
     if(!scope)return {failed:true,text:'尚无已确认的当前世界和角色，营地账本不可读写。'};
     try {
+      let actionResult: Record<string, unknown> | undefined;
+      let campAction: 'register' | 'archive' | 'merge' = 'register';
       if(register) {
-        const c=args.camp as {name?:unknown;pos?:unknown;radius?:unknown}|null;
-        if(Object.keys(args).length!==1 || !c || typeof c.name!=='string' || Object.keys(c).some(k=>!['name','pos','radius'].includes(k)))throw Error('单独使用 camp:{name,pos?,radius?}。');
-        const a=c.pos,me=this.bridge!.bot!.entity.position;
-        if(a!==undefined && (!Array.isArray(a)||a.length!==3||!a.every(Number.isSafeInteger)))throw Error('pos 需要三个整数。');
-        const p=Array.isArray(a)?{x:a[0],y:a[1],z:a[2]}:{x:Math.floor(me.x),y:Math.floor(me.y),z:Math.floor(me.z)};
-        this.campStock.register(scope,c.name,p,(c.radius===undefined?24:c.radius) as number);
+        const c=args.camp as {action?:unknown;name?:unknown;mergeFrom?:unknown;pos?:unknown;radius?:unknown}|null;
+        if(Object.keys(args).length!==1 || !c || typeof c.name!=='string'
+          || Object.keys(c).some(k=>!['action','name','mergeFrom','pos','radius'].includes(k))) {
+          throw Error('单独使用 camp:{action?,name,mergeFrom?,pos?,radius?}。');
+        }
+        campAction = c.action === undefined ? 'register' : String(c.action) as 'register' | 'archive' | 'merge';
+        if (!['register', 'archive', 'merge'].includes(campAction)) throw Error('camp.action 仅支持 register / archive / merge。');
+        if (campAction === 'archive') {
+          actionResult = this.campStock.archiveCamp(scope, c.name);
+        } else if (campAction === 'merge') {
+          if (typeof c.mergeFrom !== 'string' || !c.mergeFrom.trim()) throw Error('camp merge 需要提供 mergeFrom。');
+          actionResult = this.campStock.mergeCamps(scope, c.mergeFrom, c.name);
+        } else {
+          const a=c.pos,me=this.bridge!.bot!.entity.position;
+          if(a!==undefined && (!Array.isArray(a)||a.length!==3||!a.every(Number.isSafeInteger)))throw Error('pos 需要三个整数。');
+          const p=Array.isArray(a)?{x:a[0],y:a[1],z:a[2]}:{x:Math.floor(me.x),y:Math.floor(me.y),z:Math.floor(me.z)};
+          this.campStock.register(scope,c.name,p,(c.radius===undefined?24:c.radius) as number);
+        }
         this.campScanAfter=0;
         this.journeyCampCache=null;
       } else if(Object.keys(args).some(k=>!['detail','camp','item','offset'].includes(k)) ||
         (args.camp!==undefined && typeof args.camp!=='string') || (args.item!==undefined && typeof args.item!=='string'))throw Error('营地查询参数为 camp、item 和 offset。');
       const camps=this.campStock.camps(scope);
-      const name=register?(args.camp as {name:string}).name.trim():args.camp as string|undefined;
+      const name=register && campAction !== 'archive' ? (args.camp as {name:string}).name.trim() : (!register ? args.camp as string|undefined : undefined);
       if(name && !camps.some(c=>c.name===name))throw Error('当前世界没有这个名称的已登记营地。');
       const item=args.item?this.campItem(String(args.item)):undefined;
       const [realm,dimension,account,agent]=JSON.parse(scope);
       const [server,world]=JSON.parse(realm);
       const data={scope:{server,world:world[1],dimension,account,agent},camps:name?camps.filter(c=>c.name===name):camps,
+        ...(actionResult ?? {}),
         ...(name||item?this.campStock.read(scope,name,item,(args.offset??0) as number):{}),
         source:'last-observed',contentsRule:'items=null 表示内容未知；[] 表示上次开窗时为空。重叠营地或同一双箱的入口不可累加。',observationError:this.campObservationError};
       return {text:JSON.stringify(data),data};

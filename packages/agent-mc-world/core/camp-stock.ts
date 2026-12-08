@@ -4,9 +4,10 @@ import { dirname } from 'node:path';
 import { CHEST_BLOCKS, FURNACE_BLOCKS } from './chests.ts';
 import type { ItemStack } from './terrain.ts';
 import { zhName } from './names.ts';
+import { stablePrefixedId } from './spatial-contracts.ts';
 
 export interface Cell { x: number; y: number; z: number }
-export interface Camp extends Cell { name: string; radius: number; registeredAt: number }
+export interface Camp extends Cell { name: string; radius: number; registeredAt: number; siteId?: string; archivedAt?: number | null }
 export interface Site extends Cell { kind: string; seenAt: number; source: string; openedAt: number | null; items: ItemStack[] | null }
 export interface AssetScope { realm: string; dimension: string; account: string; agent: string }
 export const campScopeKey = (s: AssetScope) => JSON.stringify([s.realm,s.dimension,s.account,s.agent]);
@@ -59,6 +60,11 @@ export class CampStockBook {
           CREATE TABLE IF NOT EXISTS sites(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,kind TEXT NOT NULL,seenAt INTEGER NOT NULL,source TEXT NOT NULL,openedAt INTEGER,contents TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
           CREATE TABLE IF NOT EXISTS storage_changes(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,changedAt INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
           CREATE TABLE IF NOT EXISTS deposits(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,item TEXT NOT NULL,count INTEGER NOT NULL,observedAt INTEGER NOT NULL,PRIMARY KEY(scope,x,y,z,item)) WITHOUT ROWID;`);
+        const campCols = new Set(
+          (db.prepare('PRAGMA table_info(camps)').all() as Array<{ name?: unknown }>).map(c => String(c.name)),
+        );
+        if (!campCols.has('siteId')) db.exec('ALTER TABLE camps ADD COLUMN siteId TEXT');
+        if (!campCols.has('archivedAt')) db.exec('ALTER TABLE camps ADD COLUMN archivedAt INTEGER');
         db.function('stock_mentions',{deterministic:true},(id,display,query)=>Number(mentionsStock(String(id),display==null?undefined:String(display),String(query))));
         this.db = db;
       } catch(error) { db.close(); throw error; }
@@ -71,11 +77,53 @@ export class CampStockBook {
   register(scope: string,name: string,p: Cell,radius=24,at=Date.now()) {
     const label=name.trim();
     if (!scope || !label || label.length>64 || /[\x00-\x1f]/.test(label) || !validCell(p) || !Number.isInteger(radius) || radius<1 || radius>128) throw new Error('营地需要名称、整数坐标和 1–128 格范围。');
-    this.query('INSERT INTO camps VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,name) DO UPDATE SET x=excluded.x,y=excluded.y,z=excluded.z,radius=excluded.radius,registeredAt=excluded.registeredAt WHERE excluded.registeredAt>=camps.registeredAt')
-      .run(scope,label,p.x,p.y,p.z,radius,at);
+    const siteId = stablePrefixedId('site', [scope, label]);
+    this.query(`INSERT INTO camps(scope,name,x,y,z,radius,registeredAt,siteId,archivedAt) VALUES(?,?,?,?,?,?,?,?,NULL)
+      ON CONFLICT(scope,name) DO UPDATE SET x=excluded.x,y=excluded.y,z=excluded.z,radius=excluded.radius,registeredAt=excluded.registeredAt,siteId=COALESCE(camps.siteId,excluded.siteId),archivedAt=NULL
+      WHERE excluded.registeredAt>=camps.registeredAt`)
+      .run(scope,label,p.x,p.y,p.z,radius,at,siteId);
   }
-  camps(scope: string): Camp[] {
-    return this.query('SELECT name,x,y,z,radius,registeredAt FROM camps WHERE scope=? ORDER BY name').all(scope) as unknown as Camp[];
+  camps(scope: string, includeArchived = false): Camp[] {
+    const rows = this.query('SELECT name,x,y,z,radius,registeredAt,siteId,archivedAt FROM camps WHERE scope=? AND (? = 1 OR archivedAt IS NULL) ORDER BY name')
+      .all(scope, includeArchived ? 1 : 0) as Array<Record<string, unknown>>;
+    return rows.map(r => ({
+      name: String(r.name),
+      x: Number(r.x),
+      y: Number(r.y),
+      z: Number(r.z),
+      radius: Number(r.radius),
+      registeredAt: Number(r.registeredAt),
+      siteId: typeof r.siteId === 'string' && r.siteId ? r.siteId : stablePrefixedId('site', [scope, String(r.name)]),
+      ...(r.archivedAt != null ? { archivedAt: Number(r.archivedAt) } : {}),
+    }));
+  }
+  archiveCamp(scope: string, name: string, at = Date.now()): { archived: boolean; name: string } {
+    const label = name.trim();
+    if (!scope || !label) throw new Error('归档营地需要名称。');
+    const info = this.query('UPDATE camps SET archivedAt=? WHERE scope=? AND name=? AND archivedAt IS NULL').run(at, scope, label);
+    return { archived: Number(info.changes ?? 0) > 0, name: label };
+  }
+  removeCamp(scope: string, name: string): { removed: boolean; name: string } {
+    const label = name.trim();
+    if (!scope || !label) throw new Error('删除营地需要名称。');
+    const info = this.query('DELETE FROM camps WHERE scope=? AND name=?').run(scope, label);
+    return { removed: Number(info.changes ?? 0) > 0, name: label };
+  }
+  mergeCamps(scope: string, fromName: string, intoName: string, at = Date.now()): { archivedFrom: string; kept: string; siteId: string } {
+    const src = fromName.trim(), dst = intoName.trim();
+    if (!src || !dst || src === dst) throw new Error('merge 需要两个不同的营地名称。');
+    const active = this.camps(scope, false);
+    const fromCamp = active.find(c => c.name === src);
+    const intoCamp = active.find(c => c.name === dst);
+    if (!fromCamp) throw new Error(`找不到活动营地: ${src}`);
+    if (!intoCamp) throw new Error(`找不到目标营地: ${dst}`);
+    this.query('UPDATE camps SET archivedAt=? WHERE scope=? AND name=?').run(at, scope, src);
+    return { archivedFrom: src, kept: dst, siteId: intoCamp.siteId ?? stablePrefixedId('site', [scope, dst]) };
+  }
+  openedStorageSites(scope: string): Site[] {
+    const rows = this.query('SELECT x,y,z,kind,seenAt,source,openedAt,contents FROM sites WHERE scope=? AND openedAt IS NOT NULL AND kind<>\'\' AND kind IN (SELECT value FROM json_each(?)) ORDER BY openedAt DESC')
+      .all(scope, JSON.stringify(CHEST_BLOCKS)) as Array<Record<string, unknown>>;
+    return rows.map(site);
   }
   nearby(scope: string,p: Cell,r: number): Cell[] {
     return this.query('SELECT x,y,z FROM sites WHERE scope=? AND kind<>\'\' AND '+near).all(scope,p.x-r,p.x+r,p.y-r,p.y+r,p.z-r,p.z+r) as unknown as Cell[];
@@ -159,7 +207,7 @@ export class CampStockBook {
     const key=item?.trim().replace(/^minecraft:/,'')||'';
     const matches=(field:string)=>'('+field+'=$item OR substr('+field+',-length($item)-1)=\'_\'||$item)';
     const rows=this.query(`SELECT c.name AS camp,s.* FROM camps c JOIN sites s ON c.scope=s.scope AND ${inCamp}
-      WHERE c.scope=$scope AND ($camp='' OR c.name=$camp) AND s.kind<>'' AND
+      WHERE c.scope=$scope AND c.archivedAt IS NULL AND ($camp='' OR c.name=$camp) AND s.kind<>'' AND
       ($item='' OR ${matches('s.kind')} OR EXISTS (SELECT 1 FROM json_each(s.contents) j WHERE ${matches("json_extract(j.value,'$.name')")} OR json_extract(j.value,'$.displayName')=$item))
       ORDER BY c.name,s.x,s.y,s.z LIMIT $limit OFFSET $offset`).all({$scope:scope,$camp:name??'',$item:key,$limit:limit+1,$offset:offset});
     return { records:rows.slice(0,limit).map(row=>({camp:String(row.camp),...site(row)})),nextOffset:rows.length>limit?offset+limit:null };

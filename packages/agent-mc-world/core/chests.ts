@@ -4,6 +4,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { OwnershipKind } from './spatial-contracts.ts';
 import type { ItemStack } from './terrain.ts';
 
 /** 炉子族方块名(原版三种炉子;槽位名照原版 input/fuel/output) */
@@ -51,6 +52,67 @@ export interface ChestRecord {
   placedAt?: number;
   /** 炉子族的三槽位;箱子族没有 */
   furnace?: FurnaceState;
+  /** 另一半大箱子的坐标（仅 54 格双箱关联）。 */
+  partner?: { x: number; y: number; z: number };
+  owner?: OwnershipKind | 'unknown';
+  label?: string;
+  provenance?: 'placed' | 'opened' | 'camp_sync' | 'legacy';
+}
+
+function sameBlockPos(a: { x: number; y: number; z: number } | undefined, b: { x: number; y: number; z: number }): boolean {
+  return Boolean(a && a.x === b.x && a.y === b.y && a.z === b.z);
+}
+
+function itemsSignature(items: readonly ItemStack[]): string {
+  return [...items]
+    .map(i => `${i.name}:${i.count}`)
+    .sort()
+    .join('|');
+}
+
+/** Deduplicate paired 54-slot double-chest halves so contents are never double-counted. */
+export function deduplicateDoubleChests(records: readonly ChestRecord[]): ChestRecord[] {
+  if (records.length <= 1) return [...records];
+  const byPos = new Map<string, ChestRecord>();
+  const posKey = (r: { dimension: string; x: number; y: number; z: number }) => `${r.dimension}:${r.x},${r.y},${r.z}`;
+  for (const r of records) byPos.set(posKey(r), r);
+  // Sort deterministically: most recently observed first, then canonical xyz so primary choice is stable.
+  const ordered = [...records].sort((a, b) =>
+    (b.observedAt ?? 0) - (a.observedAt ?? 0) || posKey(a).localeCompare(posKey(b)));
+  const suppressed = new Set<string>();
+  const out: ChestRecord[] = [];
+  for (const rec of ordered) {
+    const k = posKey(rec);
+    if (suppressed.has(k)) continue;
+    out.push(rec);
+    if (rec.furnace) continue;
+    if (rec.partner) {
+      const pk = posKey({ dimension: rec.dimension, ...rec.partner });
+      if (byPos.has(pk)) suppressed.add(pk);
+    }
+    if (rec.slots !== 54) continue;
+    const neighbors = [
+      { x: rec.x + 1, y: rec.y, z: rec.z },
+      { x: rec.x - 1, y: rec.y, z: rec.z },
+      { x: rec.x, y: rec.y, z: rec.z + 1 },
+      { x: rec.x, y: rec.y, z: rec.z - 1 },
+    ];
+    for (const n of neighbors) {
+      const nk = posKey({ dimension: rec.dimension, ...n });
+      if (suppressed.has(nk)) continue;
+      const other = byPos.get(nk);
+      if (!other || other.furnace || other.slots !== 54) continue;
+      if (chestBlockName(other) !== chestBlockName(rec)) continue;
+      if (other.partner && !sameBlockPos(other.partner, rec)) continue;
+      const closeInTime = rec.observedAt !== undefined && other.observedAt !== undefined
+        && Math.abs(rec.observedAt - other.observedAt) <= 10_000;
+      if (sameBlockPos(rec.partner, other) || sameBlockPos(other.partner, rec)
+        || closeInTime || itemsSignature(rec.items) === itemsSignature(other.items)) {
+        suppressed.add(nk);
+      }
+    }
+  }
+  return out;
 }
 
 export interface StoredItemSource {
@@ -167,14 +229,46 @@ export class ChestBook {
     usedSlots: number,
     slots: number,
     blockName?: string,
+    meta?: { owner?: OwnershipKind | 'unknown'; label?: string; provenance?: 'placed' | 'opened' | 'camp_sync' | 'legacy'; partner?: { x: number; y: number; z: number } },
   ): void {
-    /** 刷新内容时保留原 placedAt。 */
+    /** 刷新内容时保留原 placedAt 与归属元数据。 */
     const prev = this.map.get(this.key(dimension, p));
+    const resolvedName = blockName || prev?.name;
+    let partner = meta?.partner ?? prev?.partner;
+    if (slots === 54 && !partner) {
+      const bName = resolvedName ?? 'chest';
+      const neighbors = [
+        { x: p.x + 1, y: p.y, z: p.z },
+        { x: p.x - 1, y: p.y, z: p.z },
+        { x: p.x, y: p.y, z: p.z + 1 },
+        { x: p.x, y: p.y, z: p.z - 1 },
+      ];
+      const match = neighbors
+        .map(n => this.map.get(this.key(dimension, n)))
+        .find(o => o && !o.furnace && o.slots === 54 && chestBlockName(o) === bName
+          && (!o.partner || sameBlockPos(o.partner, p))
+          && itemsSignature(o.items) === itemsSignature(items));
+      if (match) {
+        partner = { x: match.x, y: match.y, z: match.z };
+        match.partner = { x: p.x, y: p.y, z: p.z };
+      }
+    } else if (slots > 0 && slots < 54 && partner) {
+      const oldPartner = this.map.get(this.key(dimension, partner));
+      if (oldPartner && sameBlockPos(oldPartner.partner, p)) delete oldPartner.partner;
+      partner = undefined;
+    }
+    const owner = meta?.owner ?? prev?.owner;
+    const label = meta?.label ?? prev?.label;
+    const provenance = meta?.provenance ?? prev?.provenance ?? 'opened';
     const rec: ChestRecord = {
       x: p.x, y: p.y, z: p.z, dimension, items, usedSlots, slots, ...this.scope(),
       observedAt: Date.now(),
-      ...(blockName || prev?.name ? {name:blockName || prev?.name} : {}),
+      ...(resolvedName ? { name: resolvedName } : {}),
       ...(prev?.placedAt !== undefined ? { placedAt: prev.placedAt } : {}),
+      ...(partner ? { partner } : {}),
+      ...(owner ? { owner } : {}),
+      ...(label ? { label } : {}),
+      ...(provenance ? { provenance } : {}),
     };
     this.map.set(this.key(dimension, p), rec);
     this.save();
@@ -266,6 +360,11 @@ export class ChestBook {
     return out;
   }
 
+  /** Deduplicated chests in `dimension` (paired 54-slot double-chest halves collapsed to one entry). */
+  uniqueChestsIn(dimension: string): ChestRecord[] {
+    return deduplicateDoubleChests(this.chestsIn(dimension));
+  }
+
   /** A split double chest loses its combined window reading on both halves. */
   removedStorage(dimension: string, cell: Cell, partner: Cell | null, at = Date.now()): void {
     this.onRemoval?.(cell, partner, at);
@@ -289,11 +388,11 @@ export class ChestBook {
     return out;
   }
 
-  /** 汇总当前维度容器的上次观测数量，供蓝图材料统计使用。 */
+  /** 汇总当前维度容器的上次观测数量，供蓝图材料统计使用（自动去重双箱半边）。 */
   tally(dimension: string): Record<string, number> {
     const out: Record<string, number> = {};
-    for (const rec of this.map.values()) {
-      if (!this.belongs(rec) || rec.dimension !== dimension) continue;
+    const dimRecs = [...this.map.values()].filter(rec => this.belongs(rec) && rec.dimension === dimension);
+    for (const rec of deduplicateDoubleChests(dimRecs)) {
       for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
     }
     return out;
@@ -301,7 +400,8 @@ export class ChestBook {
 
   /** Exact item counts from each recorded container; absence of a timestamp remains unknown. */
   itemSources(dimension: string, item: string): StoredItemSource[] {
-    return [...this.map.values()].filter((rec) => this.belongs(rec) && rec.dimension === dimension).flatMap((rec) => {
+    const dimRecs = [...this.map.values()].filter(rec => this.belongs(rec) && rec.dimension === dimension);
+    return deduplicateDoubleChests(dimRecs).flatMap((rec) => {
       const count = rec.items.reduce((total, entry) => total + (entry.name === item ? entry.count : 0), 0);
       return count > 0 ? [{ x: rec.x, y: rec.y, z: rec.z, count, observedAt: rec.observedAt }] : [];
     });
@@ -350,6 +450,11 @@ export class ChestBook {
           ...(typeof v.observedAt === 'number' ? { observedAt: v.observedAt } : {}),
           ...(typeof v.name === 'string' ? { name: v.name } : {}),
           ...(typeof v.placedAt === 'number' ? { placedAt: v.placedAt } : {}),
+          ...(v.partner && typeof (v.partner as { x?: unknown }).x === 'number' && typeof (v.partner as { y?: unknown }).y === 'number' && typeof (v.partner as { z?: unknown }).z === 'number'
+            ? { partner: { x: (v.partner as { x: number }).x, y: (v.partner as { y: number }).y, z: (v.partner as { z: number }).z } } : {}),
+          ...(typeof v.owner === 'string' ? { owner: v.owner as OwnershipKind | 'unknown' } : {}),
+          ...(typeof v.label === 'string' ? { label: v.label } : {}),
+          ...(typeof v.provenance === 'string' ? { provenance: v.provenance as ChestRecord['provenance'] } : {}),
           ...(f && typeof f === 'object' ? {
             furnace: {
               input: f.input ?? null,

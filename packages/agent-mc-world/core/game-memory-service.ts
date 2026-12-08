@@ -259,6 +259,7 @@ export class GameMemoryService {
       redundancy: { local: 'authoritative versioned evidence and offline retrieval', remote: 'replica, semantic retrieval and explicitly requested learning', readPreference: cfg.readPreference,
         syncStatus: 'action:replication', serviceReadFallback: 'Exact previously read historical prepare/artifact/source results may fall back to a bounded local cache during service outages; stale results stay labelled.' },
       retrievalHelp: 'Local storage remains active in every mode. Only game notes are sent. replication lists current revision sync receipts across restart; sync(id,expectedRevision) indexes a pre-existing note or reconciles pending/unknown writes without replay. Remote matches must agree with local scope, revision and content hash. This is not a full-history backup: restore/migrate local notebooks for another machine.' };
+    if (args.action === 'consolidate') return result;
     if (cfg.mode === 'local') return result;
     if (cfg.mode === 'local-vector') {
       if (args.action !== 'search' || !String(args.query ?? '').trim()) return result;
@@ -320,8 +321,18 @@ export class GameMemoryService {
   }
 
   private canonical(e: MemoryCandidate): MemoryCandidate {
-    const { id, revision, recordedAt, kind, summary, content, dimension, tags, source, expiresAt, archived } = e;
-    return { id, revision, recordedAt, kind, summary, content, dimension, tags, source, expiresAt, archived };
+    const { id, revision, recordedAt, kind, summary, content, dimension, tags, source, expiresAt, archived,
+      validFrom, validUntil, supersededBy, claimKey, ttlClass, verifiedAt, entityRefs } = e;
+    return {
+      id, revision, recordedAt, kind, summary, content, dimension, tags, source, expiresAt, archived,
+      ...(validFrom !== undefined ? { validFrom } : {}),
+      ...(validUntil !== undefined ? { validUntil } : {}),
+      ...(supersededBy !== undefined ? { supersededBy } : {}),
+      ...(claimKey !== undefined ? { claimKey } : {}),
+      ...(ttlClass !== undefined ? { ttlClass } : {}),
+      ...(verifiedAt !== undefined ? { verifiedAt } : {}),
+      ...(entityRefs !== undefined ? { entityRefs } : {}),
+    };
   }
 
   private async hasPendingPowerCorrection(cfg: GameMemoryConfig, scope: string, ctx: GameMemoryContext, signal?: AbortSignal) {
