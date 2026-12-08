@@ -142,8 +142,10 @@ import {
 } from './round.ts';
 import {
   bagStamp, blockedStamp, queueStamp, liveQueueSample, renderQueueProgress, TASK_DELIVERY_HINT,
-  renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout, renderStoredItemReadout, inventorySlotReadout,
+  renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
+  renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, strongerStoredWeaponHint,
 } from './readouts.ts';
+import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
 import { listBlueprintCatalog, selectBlueprintCatalog } from './blueprint-catalog.ts';
@@ -4995,9 +4997,19 @@ export class MinecraftWorld implements World {
           return {text:carriedInventoryText(reading) + detailHint, data:reading ? {...reading} : {protocol:'agent-mc-carried-inventory/v1',kind:'unknown',usedSlots:null,freeSlots:null,
             next_safe_read:{tool:'mc_bag',arguments:{detail:'slots'}}}};
         }
-        if (args.detail === 'storage' && !(typeof args.item === 'string' && args.item.trim()))
-          return {failed:true,text:'查容器库存记录请提供 item。'};
-        const readout=this.bagReadout(typeof args.item === 'string' ? args.item : undefined,args.detail==='slots',args.detail==='storage');
+        let category: ItemCategory | undefined;
+        if (typeof args.category === 'string' && args.category.trim()) {
+          const parsedCategory = parseItemCategory(args.category);
+          if (!parsedCategory) {
+            return {
+              failed: true,
+              text: 'category 不认识；请填 weapon_gear(武器装备)、tool(工具)、consumable(消耗品)、material(耗材/建材)、misc(杂物) 或 special(特殊/纪念品)。',
+            };
+          }
+          category = parsedCategory;
+        }
+        const itemArg = typeof args.item === 'string' && args.item.trim() ? args.item.trim() : undefined;
+        const readout=this.bagReadout(itemArg,args.detail==='slots',args.detail==='storage',category);
         const result=this.readOnce('mc_bag',ctx,()=>readout);
         return readout.data ? {text:typeof result==='string'?result:result.text,data:readout.data} : result;
       },
@@ -5241,9 +5253,42 @@ export class MinecraftWorld implements World {
         if (!(error instanceof SkillBlocked)) throw error;
       }
     }
-    const evidence = structureEvidence.map(({ at, block }) => `${block} [${at.join(',')}]`).join('、');
-    outcome.text += `\n结构勘察（${world ?? '世界未知'}）${evidence ? `可见方块：${evidence}。` : '无可配对的视线读数。'}`
-      + '生成风格、实际归属和拆除权限分开核对。仅凭画面或这些材料读数，归属与拆除权限未知。';
+    if (bot) this.syncRealm();
+    const dim = bot ? dimensionOf(bot) : null;
+    const worldKey = bot ? readWorldIdentity(bot).key : null;
+    const classified = structureEvidence.map(({ at, block }) => {
+      const work = dim ? this.works.at(dim, at[0], at[1], at[2]) : null;
+      const verifiedOwn = dim ? this.works.isVerifiedOwn(dim, at[0], at[1], at[2], block, worldKey) : false;
+      const legacyMatch = !verifiedOwn && work !== null && (!work.world || !worldKey || work.world === worldKey);
+      const bpSite = !verifiedOwn && !legacyMatch ? this.blueprints.siteAt(at) : null;
+      const tag = verifiedOwn
+        ? `(本人自建${work?.site ? `:${work.site}` : ''})`
+        : legacyMatch
+          ? `(历史成果账本${work?.site ? `:${work.site}` : ''})`
+          : bpSite
+            ? `(本人已绑定蓝图:${bpSite.key})`
+            : '';
+      return { at, block, work, verifiedOwn, legacyMatch, bpSite, label: `${block} [${at.join(',')}]${tag}` };
+    });
+    const evidence = classified.map(item => item.label).join('、');
+    const verifiedWorks = classified.filter(item => item.verifiedOwn);
+    const bpSites = classified.filter(item => item.bpSite !== null);
+    let ownershipFooter = '生成风格、实际归属和拆除权限分开核对。仅凭画面或这些材料读数，归属与拆除权限未知。';
+    if (classified.length > 0 && verifiedWorks.length === classified.length) {
+      ownershipFooter = '以上可见方块均在本人自建成果账本（minecraft-works）中，归属本人，可安全续建、修改或拆除（容器/床等设施拆前请先确认）。';
+    } else {
+      const notes: string[] = [];
+      if (verifiedWorks.length > 0) {
+        const ownText = verifiedWorks.map(item => `[${item.at.join(',')}]`).join('、');
+        notes.push(`其中已登记本人自建方块（归属本人，可安全修改/续建）：${ownText}。`);
+      }
+      if (bpSites.length > 0) {
+        const keys = [...new Set(bpSites.map(item => item.bpSite!.key))].join('、');
+        notes.push(`其中部分方块位于本人已绑定蓝图范围（${keys}），可对照蓝图进度核实是否为自己未完工建筑。`);
+      }
+      if (notes.length > 0) ownershipFooter += '\n' + notes.join('');
+    }
+    outcome.text += `\n结构勘察（${world ?? '世界未知'}）${evidence ? `可见方块：${evidence}。` : '无可配对的视线读数。'}${ownershipFooter}`;
     return { outcome, structureEvidence };
   }
 
@@ -5760,7 +5805,7 @@ export class MinecraftWorld implements World {
   }
 
   /** mc_bag:背包现读。与快照走同一份渲染口径(见 readouts.renderBagReadout) */
-  protected bagReadout(item?: string, slots=false, storageHistory=false): { stamp: string; text: string; data?: Record<string,unknown> } {
+  protected bagReadout(item?: string, slots=false, storageHistory=false, category?: ItemCategory): { stamp: string; text: string; data?: Record<string,unknown> } {
     const snap = this.snapshot({ scanBlocks: false });
     if (!snap) {
       return {
@@ -5810,12 +5855,22 @@ export class MinecraftWorld implements World {
       return { stamp: `${bagStamp(snap)}|stock:${item}|${text}${riskText}`, text: text + riskText,
         data: { ...data, storageHistory: history } };
     }
+    if (!item?.trim() && (storageHistory || category !== undefined)) {
+      const records = this.chestBook().chestsIn(snap.dimension);
+      const { text, data: overview } = renderStorageOverviewReadout(snap, records, category, this.bridge?.bot?.registry);
+      return {
+        stamp: `${bagStamp(snap)}|storage-overview:${category ?? 'all'}|${text}`,
+        text,
+        data: overview,
+      };
+    }
     const records = this.chestBook().chestsIn(snap.dimension);
     const storage = renderStorageReadout(snap, records);
     const foodReserve = this.currentFoodReserve(snap, true);
+    const weaponHint = strongerStoredWeaponHint(snap, records, this.bridge?.bot?.registry);
     return {
-      stamp: `${bagStamp(snap)}|${storage ?? ''}|${foodReserve}`,
-      text: `${renderBagReadout(snap)}\n${foodReserve}${storage ? `\n${storage}` : ''}`,
+      stamp: `${bagStamp(snap)}|${storage ?? ''}|${foodReserve}|${weaponHint ?? ''}`,
+      text: `${renderBagReadout(snap)}\n${foodReserve}${storage ? `\n${storage}` : ''}${weaponHint ? `\n${weaponHint}` : ''}`,
     };
   }
 

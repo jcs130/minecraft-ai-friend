@@ -62,7 +62,7 @@ import { windowSnapshot } from './viewer-state.ts';
 import { minecraftTextComponent } from './text-component.ts';
 import { consumesOpenWindow, entityStorageKind, selectionMenuTitle, storageWindow } from './window-semantics.ts';
 import { openEntityStorageWindow } from './storage-window.ts';
-import { clearHandForBlockInteraction, needsBareHandToInteract, withPreparedInteractionHand } from './hand-interaction.ts';
+import { clearHandForBlockInteraction, needsBareHandToInteract, safeEmptyHand, withPreparedInteractionHand } from './hand-interaction.ts';
 import { farmingClickCell, floodedCropSpace } from './farming-target.ts';
 import { cellTarget, type BowShotResult } from './ranged.ts';
 import { rangedBlockedText } from './melee.ts';
@@ -2037,7 +2037,7 @@ async function mountEntityOnce(
   };
   requireReach();
   // 手上拿着食物/鞍右键会变成喂食/上鞍,空手骑最稳;驾驭用的钓竿骑上之后再拿
-  try { await bot.unequip('hand'); } catch { /* 本来就空手 */ }
+  await safeEmptyHand(bot, '上坐骑');
   await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
   requireReach();
   if (bot.heldItem) throw new SkillBlocked('主手尚未确认空出，未发送上坐骑指令');
@@ -2502,7 +2502,7 @@ export async function leadDrag(
 /** 松开:空手右键它。绳会掉在地上,照实说要捡。 */
 export async function leadRelease(bot: Bot, entity: NonNullable<Bot['entities'][string]>, ctx: SkillContext): Promise<string> {
   const who = zhEntity(entity.name ?? '它');
-  try { await bot.unequip('hand'); } catch { /* 本来就空手 */ }
+  await safeEmptyHand(bot, '松开拴绳');
   checkAbort(ctx);
   await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
   await bot.useOn(entity);

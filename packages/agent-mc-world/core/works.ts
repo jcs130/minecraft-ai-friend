@@ -2,14 +2,14 @@
  * 按维度与坐标持久化已完成成果，跨任务保留。
  * 寻路禁止在登记格头顶垫脚、也不挖登记格；显式挖掘与放置仍执行，并在回执中报告涉及的成果数量。
  */
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-/** 登记的三类。`blueprint` 是完工蓝图占的格,`farmland` 是锄成的耕地,`crop` 是种下的作物 */
-type WorkKind = 'blueprint' | 'farmland' | 'crop';
+/** 登记的四类。`blueprint` 是蓝图施工占的格,`built` 是手工 build 放置的方块,`farmland` 是锄成的耕地,`crop` 是种下的作物 */
+type WorkKind = 'blueprint' | 'built' | 'farmland' | 'crop';
 
 const WORK_KIND_ZH: Record<WorkKind, string> = {
-  blueprint: '建成的蓝图', farmland: '耕地', crop: '作物',
+  blueprint: '建成的蓝图', built: '自建方块', farmland: '耕地', crop: '作物',
 };
 
 interface WorkCell {
@@ -18,6 +18,8 @@ interface WorkCell {
   block: string;
   /** 蓝图记图名,别的为 null */
   site: string | null;
+  /** 原生世界标识(用于多世界同名维度隔离;历史条目可能为 null) */
+  world?: string | null;
   /** 登记时刻(epoch ms) */
   at: number;
 }
@@ -25,7 +27,7 @@ interface WorkCell {
 /** 落盘形状:维度 → "x,y,z" → 一格 */
 type WorksFile = Record<string, Record<string, WorkCell>>;
 
-const WORK_KINDS = new Set<string>(['blueprint', 'farmland', 'crop']);
+const WORK_KINDS = new Set<string>(['blueprint', 'built', 'farmland', 'crop']);
 
 export function cellKey(x: number, y: number, z: number): string {
   return `${x},${y},${z}`;
@@ -50,6 +52,7 @@ function parseFile(raw: string): WorksFile {
         kind: c.kind as WorkKind,
         block: c.block,
         site: typeof c.site === 'string' ? c.site : null,
+        world: typeof c.world === 'string' && c.world.trim() ? c.world : null,
         at: typeof c.at === 'number' ? c.at : 0,
       };
     }
@@ -84,7 +87,7 @@ export class WorksBook {
   /** 登记一格。同一格重登(耕地被踩回去又锄一遍)覆盖旧的,时刻跟着刷新 */
   note(dimension: string, x: number, y: number, z: number, cell: Omit<WorkCell, 'at'>, now = Date.now()): void {
     const dim = (this.works[dimension] ??= {});
-    dim[cellKey(x, y, z)] = { ...cell, at: now };
+    dim[cellKey(x, y, z)] = { ...cell, world: cell.world ?? null, at: now };
     this.save();
   }
 
@@ -97,7 +100,7 @@ export class WorksBook {
     if (cells.length === 0) return;
     const dim = (this.works[dimension] ??= {});
     for (const c of cells) {
-      dim[cellKey(c.x, c.y, c.z)] = { kind: c.kind, block: c.block, site: c.site, at: now };
+      dim[cellKey(c.x, c.y, c.z)] = { kind: c.kind, block: c.block, site: c.site, world: c.world ?? null, at: now };
     }
     this.save();
   }
@@ -108,6 +111,21 @@ export class WorksBook {
 
   has(dimension: string, x: number, y: number, z: number): boolean {
     return this.at(dimension, x, y, z) !== null;
+  }
+
+  /** True only when this cell was recorded in the exact same native world with the same block name. */
+  isVerifiedOwn(
+    dimension: string,
+    x: number,
+    y: number,
+    z: number,
+    blockName: string,
+    worldKey: string | null,
+  ): boolean {
+    if (!worldKey) return false;
+    const cell = this.at(dimension, x, y, z);
+    if (!cell || !cell.world) return false;
+    return cell.world === worldKey && cell.block === blockName;
   }
 
   /** 这一批格子里哪些在登记上;按传入顺序返回 */
@@ -159,7 +177,9 @@ export class WorksBook {
   private save(): void {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
-    writeFileSync(this.file, `${JSON.stringify(this.works)}\n`, 'utf8');
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(this.works)}\n`, 'utf8');
+    renameSync(tmp, this.file);
   }
 }
 

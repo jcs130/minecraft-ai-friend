@@ -687,6 +687,14 @@ export async function emptyHand(bot: Bot): Promise<string> {
   if (!held) return '主手本来就是空的';
   const label = itemCustomName(held) ?? zhName(held.name);
   const slots = bot.inventory.slots;
+  if (Array.isArray(slots) && typeof bot.setQuickBarSlot === 'function') {
+    for (let i = 0; i < 9; i++) {
+      if (!slots[36 + i]) {
+        bot.setQuickBarSlot(i);
+        if (!bot.heldItem) return `主手腾空了(原来拿的是${label})`;
+      }
+    }
+  }
   const emptyQuickBar = slots.slice(36, 45).some((item) => !item);
   if (!emptyQuickBar && bot.inventory.firstEmptyInventorySlot() == null) {
     throw new SkillBlocked(

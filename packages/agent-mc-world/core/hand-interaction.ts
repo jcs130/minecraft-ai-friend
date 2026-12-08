@@ -60,6 +60,34 @@ export async function clearHandForBlockInteraction(bot: Bot, requireEmpty = fals
   return true;
 }
 
+/** 切到空快捷栏或在有背包空格时 unequip；绝不在满包时直接调 unequip 扔掉主手物品。 */
+export async function safeEmptyHand(bot: Bot, actionLabel: string): Promise<void> {
+  if (!bot.heldItem) return;
+  const slots = bot.inventory?.slots;
+  if (Array.isArray(slots) && typeof bot.setQuickBarSlot === 'function') {
+    for (let i = 0; i < 9; i++) {
+      if (slots[36 + i] == null) {
+        bot.setQuickBarSlot(i);
+        if (!bot.heldItem) return;
+      }
+    }
+  }
+  const hasRoom = Array.isArray(slots)
+    ? slots.slice(9, 45).some((item) => item == null)
+    : typeof bot.inventory?.items === 'function' && bot.inventory.items().length < 36;
+  if (!hasRoom || typeof bot.unequip !== 'function') {
+    const label = itemCustomName(bot.heldItem) ?? bot.heldItem.name;
+    throw new SkillBlocked(
+      `主手拿着${label}，背包已满（0 空格）无法安全腾空主手；为防止误丢装备，未继续${actionLabel}。请先存箱或清理杂物留出空位`,
+      [], 'local', 'interaction-hand-unavailable',
+    );
+  }
+  await bot.unequip('hand');
+  if (bot.heldItem) {
+    throw new SkillBlocked(`主手尚未确认空出，未继续${actionLabel}`, [], 'local', 'interaction-hand-unavailable');
+  }
+}
+
 interface NavigationInteractionFailure {
   sequence: number;
   goal: NonNullable<Bot['pathfinder']['goal']>;

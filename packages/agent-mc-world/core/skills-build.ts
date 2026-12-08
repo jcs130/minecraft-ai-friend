@@ -20,6 +20,7 @@ import {
   siteAtCellAnywhere, stationNotes, singlePlaceScene, placementReadback, stepOffCell, type BuildSpot,
 } from './placement.ts';
 import { breakPermissionNote, digBlock, goals, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
+import { readWorldIdentity } from './world-scope.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
 import { observedBlock } from './perception-sight.ts';
@@ -291,7 +292,7 @@ function isAutoClearableBuildCell(
 }
 
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
-  approaches = new PlacementApproaches(), options?: { inBlueprint?: boolean }): Promise<string> {
+  approaches = new PlacementApproaches(), options?: { inBlueprint?: boolean; site?: string }): Promise<string> {
   const stillInScope = captureTemporaryScaffoldScope(bot);
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
@@ -503,6 +504,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             await permit.finish(landed);
           }
           if (landed) {
+            if (!call.temporary && ctx.works) {
+              const placedBlock = blockAtCell(bot, c)?.name ?? call.material.replace(/^minecraft:/u, '');
+              ctx.works.note(dimensionOf(bot), c.x, c.y, c.z, {
+                kind: options?.site ? 'blueprint' : 'built',
+                block: placedBlock,
+                site: options?.site ?? null,
+                world: readWorldIdentity(bot).key,
+              });
+            }
             remaining.delete(key);
             stuck.set(key, faceText(refCellOf(c, 'up'), 'up'));
             progressed = true;
@@ -578,6 +588,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         await permit.finish(landed !== null);
       }
       if (landed) {
+        if (!call.temporary && ctx.works) {
+          const placedBlock = blockAtCell(bot, c)?.name ?? call.material.replace(/^minecraft:/u, '');
+          ctx.works.note(dimensionOf(bot), c.x, c.y, c.z, {
+            kind: options?.site ? 'blueprint' : 'built',
+            block: placedBlock,
+            site: options?.site ?? null,
+            world: readWorldIdentity(bot).key,
+          });
+        }
         deferredPlacements.delete(key);
         remaining.delete(key);
         stuck.set(key, faceText(refCellOf(c, landed), landed));
@@ -961,12 +980,13 @@ export function stepWorldCells(step: BlueprintStep, anchor: PositionXYZ): Positi
  */
 export function noteBlueprintWork(bot: Bot, ctx: SkillContext, site: BlueprintSite, anchor: PositionXYZ): void {
   if (!ctx.works) return;
-  const cells: Array<{ x: number; y: number; z: number; kind: 'blueprint'; block: string; site: string }> = [];
+  const worldKey = readWorldIdentity(bot).key;
+  const cells: Array<{ x: number; y: number; z: number; kind: 'blueprint'; block: string; site: string; world: string | null }> = [];
   for (const step of site.plan.steps) {
     for (const pos of stepWorldCells(step, anchor)) {
       const b = blockAtCell(bot, { x: pos[0], y: pos[1], z: pos[2] });
       if (!b || AIR_NAMES.has(b.name)) continue;
-      cells.push({ x: pos[0], y: pos[1], z: pos[2], kind: 'blueprint', block: b.name, site: site.key });
+      cells.push({ x: pos[0], y: pos[1], z: pos[2], kind: 'blueprint', block: b.name, site: site.key, world: worldKey });
     }
   }
   ctx.works.noteMany(dimensionOf(bot), cells);
@@ -1017,7 +1037,7 @@ export async function runBlueprintStep(
     await skillBuild(bot, stepToBuildCall(step, anchor), {
       ...innerCtx,
       partial: (why) => { gap = why; },
-    }, approaches, { inBlueprint: true });
+    }, approaches, { inBlueprint: true, site: site?.key });
     if (gap !== null) return gap;
     const postUse = step.method.postUse;
     for (const pos of stepWorldCells(step, anchor)) {
@@ -1051,7 +1071,7 @@ export async function runBlueprintStep(
           skill: 'build',
           material: step.method.baseItem[0],
           anchors: [[...pos]],
-        }, innerCtx, approaches, { inBlueprint: true });
+        }, innerCtx, approaches, { inBlueprint: true, site: site?.key });
       }
     }
     const target: PositionXYZ = step.method.target === 'below'

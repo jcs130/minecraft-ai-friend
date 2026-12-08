@@ -700,7 +700,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'what is in your hand, and what armour you are wearing. Read-only and instant — '
       + 'it never moves you, never touches the world and never touches the work queue. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '
-      + 'Set item to a material ID, Chinese material name, or exact custom display name to count current carried stock. Use detail:"storage" with item to also locate equipment, open container and historical chest records. '
+      + 'Set item to a material ID, Chinese material name, or exact custom display name to count current carried stock. Use detail:"storage" with item to also locate equipment, open container and historical chest records, or detail:"storage" (optionally with category:"weapon_gear"|"tool"|"consumable"|"material"|"misc"|"special") without item for a structured warehouse overview. '
       + 'To recall a specific chest or look for items mentioned in a question, use detail:"storage" with at:[x,y,z] and/or query. Counts are the last window totals, not trade amounts. '
       + 'Closed virtual backpacks are not included. Chest locations and counts are historical until reopened; they remain available when carried inventory is still syncing. '
       + 'Use detail:"slots" for both identifiers of each carried stack: inventorySlot for player inventory 0–35, windowSlot for the player window 9–44. Use the field required by the transfer. item optionally filters stacks; freeSlots always covers the entire carried inventory. '
@@ -711,7 +711,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Once per turn: asking again in the same turn returns a one-line pointer to the answer above.',
     parameters: { type: 'object', properties: {
       item: { type: 'string', description: 'Optional focused stock lookup by material ID, Chinese material name, or exact custom display name.' },
-      detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage locates an item; book lists or reads carried books; equipment expands worn items and the offhand.' },
+      detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage gives a categorized warehouse overview or locates a specific item; book lists or reads carried books; equipment expands worn items and the offhand.' },
+      category: { type: 'string', description: 'For detail:storage without item. Filter remembered chests by item category: weapon_gear(武器装备), tool(实用工具), consumable(消耗品), material(耗材建材), misc(杂物), or special(特殊珍贵).' },
       at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
       query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},

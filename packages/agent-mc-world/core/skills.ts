@@ -28,6 +28,7 @@ import { isRangedWeaponName } from './weapon-capabilities.ts';
 import { isAnyBoatEntityName } from './boat-entities.ts';
 import type { MovementPosture } from './policy.ts';
 import type { InventoryOrganization, InventoryDisposition } from './inventory-organization.ts';
+import { parseItemCategory } from './item-categories.ts';
 import { rankHybridDocuments, rankHybridDocumentsAsync, type RankedDocument, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
 
 const STEP_DEPENDENCY_DOC = '依赖本次 steps 内更早步骤的1起序号；第一步只能省略或写[]。'
@@ -1196,14 +1197,26 @@ function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLooku
     const rules: InventoryDisposition[] = [];
     for (const [index, raw] of c.rules.entries()) {
       const err = (why: string): ParseResult => ({ error: `${at} organize rules[${index}] ${why}` });
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return err('要 item、keep 和 action');
-      const r = raw as Record<string, unknown>, item = str(r.item), pick = str(r.pick);
-      if (Object.keys(r).some(k => !['item', 'keep', 'action', 'pick'].includes(k))) return err('包含不支持的字段；取舍规则不能忽略字段');
-      if (!item) return err('item 要物品 id 或类别');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return err('要 item 或 category、keep 和 action');
+      const r = raw as Record<string, unknown>, item = str(r.item), catRaw = str(r.category), pick = str(r.pick);
+      if (Object.keys(r).some(k => !['item', 'category', 'keep', 'action', 'pick'].includes(k))) return err('包含不支持的字段；取舍规则不能忽略字段');
+      if (item && catRaw) return err('item 与 category 只能二选一');
+      if (!item && !catRaw) return err('要写 item（物品 id/类别）或 category（weapon_gear/tool/consumable/material/misc/special）');
+      let category: InventoryDisposition['category'];
+      if (catRaw) {
+        const parsed = parseItemCategory(catRaw);
+        if (!parsed) return err(`未知分类 "${catRaw}"；可用 weapon_gear(武器装备)/tool(实用工具)/consumable(消耗品)/material(耗材建材)/misc(杂物)/special(特殊珍贵)`);
+        category = parsed;
+      }
       if (!Number.isSafeInteger(r.keep) || (r.keep as number) < 0) return err('keep 要大于等于 0 的整数');
       if (r.action !== 'stow' && r.action !== 'toss') return err('action 只认 stow 或 toss');
+      if (category && (category === 'weapon_gear' || category === 'special') && r.action === 'toss')
+        return err('武器装备/特殊珍贵分类禁止按类别批量丢弃，请用 stow 存箱或按 item 交付给玩家');
       if (r.pick != null && !pick) return err('pick 要非空挑选词');
-      rules.push({ item, keep: r.keep as number, action: r.action, ...(pick ? { pick } : {}) });
+      rules.push({
+        ...(item ? { item } : { category }),
+        keep: r.keep as number, action: r.action, ...(pick ? { pick } : {}),
+      });
     }
     if (rules.length) out.rules = rules;
   }
@@ -2179,8 +2192,8 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'organize',
     doc: `{"skill":"organize"} 自动合堆并按物品 id 和数据排序随身背包；默认不动快捷栏、装备、副手及合成格，不丢东西。
 {"skill":"organize","sort":false,"includeHotbar":true} 只合堆，包含快捷栏。
-{"skill":"organize","rules":[{"item":"cobblestone","keep":64,"action":"stow"},{"item":"rotten_flesh","keep":0,"action":"toss"}],"at":[103,63,-31]}
-                                                 仅按给出的顺序处理指定多余物品，不额外挪动其它物品；keep 是此选择范围的保留数量，核心没有垃圾名单。存放默认附近箱子，可给 at 点名箱子，或在同一单 use 后 into:open 存进自定义背包。
+{"skill":"organize","rules":[{"item":"cobblestone","keep":64,"action":"stow"},{"category":"misc","keep":0,"action":"toss"}],"at":[103,63,-31]}
+                                                 按给出顺序处理指定物品或分类（weapon_gear/tool/consumable/material/misc/special）的多余库存；keep 是保留数量。分类 rule 自动跳过附魔/命名/稀有/装备等受保护物品（weapon_gear 存箱则按战力保留最强前 keep 件）。存放默认附近箱子，可给 at 点名箱子，或在同一单 use 后 into:open 存进自定义背包。
                                                  带 rules 还要合堆须显式 sort:false；还要合堆并排序须显式 sort:true。服务器可能固定入口道具的位置，不应为一次取舍附带整包排序。
                                                  规则可按 pick 选具体标签；取舍会使用随身所有主背包槽（包括快捷栏），不脱装备或副手。没有规则就不会存放或丢弃。
 {"skill":"use","item":"大背包"},{"skill":"organize","target":"open"} 整理当前真实储物容器，不是选择菜单或工作站输入/输出格；不自动跨容器搬物。
@@ -2193,9 +2206,11 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'sort', kind: 'flag', retainFalse: true, doc: '无 rules 默认 true；有 rules 时省略则只取舍；显式 false 额外合堆、true 额外合堆和排序' },
       { key: 'dryRun', kind: 'flag', retainFalse: true, doc: '只读计划，不点击、不存放或丢弃' },
       { key: 'rules', kind: 'opaque', schema: { type: 'array', items: { type: 'object', additionalProperties: false,
-        required: ['item', 'keep', 'action'], properties: { item: { type: 'string', minLength: 1 },
+        required: ['keep', 'action'], properties: {
+          item: { type: 'string', minLength: 1 },
+          category: { type: 'string', minLength: 1, description: 'weapon_gear/tool/consumable/material/misc/special (与 item 二选一)' },
           keep: { type: 'integer', minimum: 0 }, action: { type: 'string', enum: ['stow', 'toss'] }, pick: { type: 'string', minLength: 1 } } } },
-        doc: '按顺序执行显式取舍；未指定的物品不会存放或丢弃' },
+        doc: '按顺序执行显式取舍（指定 item 或 category）；未指定的物品不会存放或丢弃' },
       { key: 'at', kind: 'anchor', error: 'at 要 [x,y,z]', doc: 'rules 的 stow 只存指定箱子；与 into 互斥' },
       { key: 'into', kind: 'enum', values: ['open'], error: 'into 只认 open', doc: 'rules 的 stow 存进当前容器；不写则找附近箱子' },
     ],

@@ -9,6 +9,9 @@
  */
 import type { QueueStatus, BlockedRecord } from './executor.ts';
 import { matchItemName, type ChestRecord, type NameRegistry } from './chests.ts';
+import {
+  classifyItem, ITEM_CATEGORIES, ITEM_CATEGORY_LABELS, meleeWeaponScore, type ItemCategory,
+} from './item-categories.ts';
 import { renderQueue } from './executor.ts';
 import type { GearPiece, GearSlot, ItemStack, WorldSnapshot } from './terrain.ts';
 import { enchantSuffix, gearPhrase, itemDisplayLabel, narrateCursor, narrateInventory } from './terrain.ts';
@@ -128,6 +131,156 @@ export function renderStoredItemReadout(
     : `本维度容器账本没记到${label}；不等于其他容器里没有。`;
   return { text: `[物资查询] ${carriedText}${names}${cursor}${currentWindow}${storageText}`,
     history: { source: 'container-ledger', historical: true, dimension: s.dimension, matchedContainers: found.length, locations } };
+}
+
+function formatStoredStackBrief(
+  stack: ItemStack,
+  at: [number, number, number],
+): string {
+  const parts = [itemDisplayLabel(stack.name, stack.displayName)];
+  if (stack.enchantments?.length) {
+    parts.push(`(${stack.enchantments.map((e) => `${e.name}${e.level}`).join('·')})`);
+  }
+  if (stack.durability) parts.push(`${stack.durability.left}/${stack.durability.max}`);
+  if (stack.count > 1) parts.push(`×${stack.count}`);
+  return `${parts.join(' ')} @(${at.join(',')})`;
+}
+
+/** Category-structured warehouse overview across all remembered chests in this dimension. */
+export function renderStorageOverviewReadout(
+  s: WorldSnapshot,
+  records: readonly ChestRecord[],
+  categoryFilter?: ItemCategory | null,
+  registry?: (NameRegistry & EnchantRegistry) | null,
+): { text: string; data: Record<string, unknown> } {
+  const dimRecords = records.filter((r) => r.dimension === s.dimension);
+  if (dimRecords.length === 0) {
+    return {
+      text: '[仓储总览] 本维度暂未开过任何储物箱；开箱一次即可自动记入仓储账本。',
+      data: {
+        protocol: 'agent-mc/storage-overview/v1',
+        historical: true,
+        dimension: s.dimension,
+        containerCount: 0,
+        category: categoryFilter ?? 'all',
+        byCategory: {},
+      },
+    };
+  }
+  type StoredEntry = { stack: ItemStack; at: [number, number, number]; observedAt: number | null; score: number };
+  const buckets = new Map<ItemCategory, StoredEntry[]>();
+  for (const cat of ITEM_CATEGORIES) buckets.set(cat, []);
+  for (const rec of dimRecords) {
+    const at: [number, number, number] = [rec.x, rec.y, rec.z];
+    const observedAt = Number.isFinite(rec.observedAt) ? rec.observedAt! : null;
+    for (const stack of rec.items) {
+      if (!stack || stack.count <= 0) continue;
+      const cls = classifyItem(stack, registry);
+      if (categoryFilter && cls.category !== categoryFilter) continue;
+      buckets.get(cls.category)!.push({ stack, at, observedAt, score: meleeWeaponScore(stack, registry) });
+    }
+  }
+
+  const targetCats = categoryFilter ? [categoryFilter] : ITEM_CATEGORIES;
+  const sections: string[] = [];
+  const byCategory: Record<string, unknown> = {};
+
+  for (const cat of targetCats) {
+    const entries = buckets.get(cat)!;
+    const label = ITEM_CATEGORY_LABELS[cat];
+    if (cat === 'weapon_gear' || cat === 'tool' || cat === 'special') {
+      entries.sort((a, b) => b.score - a.score
+        || Number(Boolean(b.stack.enchantments?.length || b.stack.displayName))
+           - Number(Boolean(a.stack.enchantments?.length || a.stack.displayName))
+        || b.stack.count - a.stack.count
+        || a.stack.name.localeCompare(b.stack.name));
+      byCategory[cat] = entries.slice(0, 32).map((e) => ({
+        name: e.stack.name,
+        label: itemDisplayLabel(e.stack.name, e.stack.displayName),
+        count: e.stack.count,
+        durability: e.stack.durability ?? null,
+        enchantments: e.stack.enchantments ?? [],
+        at: e.at,
+      }));
+      if (entries.length) {
+        const shown = entries.slice(0, 12).map((e) => formatStoredStackBrief(e.stack, e.at)).join('；');
+        const more = entries.length > 12 ? `；…共 ${entries.length} 件` : '';
+        sections.push(`[${label}] ${shown}${more}`);
+      } else if (categoryFilter) {
+        sections.push(`[${label}] 仓库账本暂未记到此类物品`);
+      }
+    } else {
+      const grouped = new Map<string, { total: number; chests: Map<string, { at: [number, number, number]; count: number }> }>();
+      for (const e of entries) {
+        let g = grouped.get(e.stack.name);
+        if (!g) { g = { total: 0, chests: new Map() }; grouped.set(e.stack.name, g); }
+        g.total += e.stack.count;
+        const key = e.at.join(',');
+        const prev = g.chests.get(key);
+        g.chests.set(key, { at: e.at, count: (prev?.count ?? 0) + e.stack.count });
+      }
+      const rows = [...grouped.entries()].sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]));
+      byCategory[cat] = rows.slice(0, 32).map(([name, info]) => ({
+        name,
+        label: zhName(name),
+        total: info.total,
+        locations: [...info.chests.values()].sort((a, b) => b.count - a.count).slice(0, 3),
+      }));
+      if (rows.length) {
+        const shown = rows.slice(0, 10).map(([name, info]) => {
+          const topCoords = [...info.chests.values()].sort((a, b) => b.count - a.count).slice(0, 2)
+            .map((c) => `(${c.at.join(',')})×${c.count}`).join('/');
+          return `${zhName(name)}×${info.total}[${topCoords}]`;
+        }).join('、');
+        const more = rows.length > 10 ? ` 等 ${rows.length} 种` : '';
+        sections.push(`[${label}] ${shown}${more}`);
+      } else if (categoryFilter) {
+        sections.push(`[${label}] 仓库账本暂未记到此类物品`);
+      }
+    }
+  }
+
+  const header = `[仓储总览] 本维度已记 ${dimRecords.length} 口箱子（按分类上次开窗记录，到场开窗重查后再取）：`;
+  const body = sections.length ? `${header}\n${sections.join('\n')}` : `${header}\n暂无已记录物品。`;
+  return {
+    text: body,
+    data: {
+      protocol: 'agent-mc/storage-overview/v1',
+      historical: true,
+      dimension: s.dimension,
+      containerCount: dimRecords.length,
+      category: categoryFilter ?? 'all',
+      byCategory,
+    },
+  };
+}
+
+/** Notice when remembered chests hold a clearly stronger melee weapon than what is currently carried. */
+export function strongerStoredWeaponHint(
+  s: WorldSnapshot,
+  records: readonly ChestRecord[],
+  registry?: (NameRegistry & EnchantRegistry) | null,
+): string | null {
+  if (!s.invSynced) return null;
+  const carried: ItemStack[] = [
+    ...s.inventory,
+    ...s.equipment.map((p) => ({ ...p, count: p.count ?? 1, durability: p.durability ?? undefined })),
+  ];
+  const bestCarriedScore = carried.reduce((best, stack) => Math.max(best, meleeWeaponScore(stack, registry)), 0);
+  let bestStored: { score: number; stack: ItemStack; record: ChestRecord } | null = null;
+  for (const rec of records) {
+    if (rec.dimension !== s.dimension) continue;
+    for (const stack of rec.items) {
+      if (!stack || stack.count <= 0) continue;
+      if (stack.durability && stack.durability.left <= 3) continue;
+      const score = meleeWeaponScore(stack, registry);
+      if (score < 500 || score <= bestCarriedScore + 80) continue;
+      if (!bestStored || score > bestStored.score) bestStored = { score, stack, record: rec };
+    }
+  }
+  if (!bestStored) return null;
+  const label = itemDisplayLabel(bestStored.stack.name, bestStored.stack.displayName);
+  return `[装备提醒] 仓库有更强武器：${label} 在 (${bestStored.record.x},${bestStored.record.y},${bestStored.record.z})（查全仓装备用 mc_bag {"detail":"storage","category":"weapon_gear"}）。`;
 }
 
 /** 背包接近满时，把容器账本中的槽位读数和距离带给收纳决策。 */

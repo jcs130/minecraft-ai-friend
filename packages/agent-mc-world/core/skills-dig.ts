@@ -34,6 +34,7 @@ import { currentEyeHeight, firstBlockingBlock, interactionBlockVisible, observed
 import { chestPartnerCell } from './skills-container.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { storageRecoveryNote, isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
+import { isSpawnAnchorBlock } from './policy.ts';
 import { UndergroundDiscoveryTracker } from './underground-discovery.ts';
 import { structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 import type { StepDecision } from './step-decision.ts';
@@ -62,8 +63,19 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   { approachOccluded = true }: { approachOccluded?: boolean } = {}): Promise<string> {
   const cells = shapeCells(bot, call.shape, call.anchors, call.fill, EXCAVATE_CELL_CAP);
   if (call.storage === 'remove' && cells.length !== 1) throw new SkillBlocked('主动拆除储物容器必须指定一格');
-  const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) =>
-    structureProtectionEvidence(bot, block, call.storage === 'remove' && isStorageBlock(block.name));
+  const dim = dimensionOf(bot);
+  const worldKey = readWorldIdentity(bot).key;
+  const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
+    const evidence = structureProtectionEvidence(bot, block, call.storage === 'remove' && isStorageBlock(block.name));
+    if (!evidence) return null;
+    if ((evidence.role === 'material' || evidence.role === 'built-log')
+      && !isStorageBlock(block.name)
+      && !isSpawnAnchorBlock(block.name)
+      && ctx.works?.isVerifiedOwn(dim, block.position.x, block.position.y, block.position.z, block.name, worldKey)) {
+      return null;
+    }
+    return evidence;
+  };
   if (call.dryRun) {
     const reading = readRegion(observationView(bot), cells);
     const lines = [`试算${SHAPE_ZH[call.shape]}(共 ${cells.length} 格): ${compositionText(reading)}。`];

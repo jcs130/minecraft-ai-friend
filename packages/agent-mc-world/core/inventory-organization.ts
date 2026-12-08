@@ -1,4 +1,5 @@
 import type { Anchor } from './geometry.ts';
+import type { ItemCategory } from './item-categories.ts';
 /** Portable inventory organization planning. No Bot, model, click or storage policy is implicit. */
 export interface OrganizationStack {
   type: number;
@@ -13,7 +14,8 @@ export interface OrganizationStack {
 }
 
 export interface InventoryDisposition {
-  item: string;
+  item?: string;
+  category?: ItemCategory;
   keep: number;
   action: 'stow' | 'toss';
   pick?: string;

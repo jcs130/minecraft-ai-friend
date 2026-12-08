@@ -41,6 +41,8 @@ import { ShowPacer } from './show.ts';
 import { type Anchor, type Cell } from './geometry.ts';
 import { FURNACE_STATION, ensureStation, type Station, type StationAt } from './placement.ts';
 import { readEnchants, type ItemEnchant } from './item-facts.ts';
+import { itemCustomName } from './item-display.ts';
+import { meleeWeaponScore } from './item-categories.ts';
 import { normalizeDimension } from './escape.ts';
 import { consumesOpenWindow, entityStorageKind, selectionMenuTitle } from './window-semantics.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -329,7 +331,15 @@ export async function skillToss(
   if (protectedItem) throw new SkillBlocked(protectedItem);
   const pickedBack = reacquiredTossNote(bot, item);
   const pred = itemPredOf(bot, item, pick);
-  const registryName = bot.inventory.items().find((stack) => pred(stack.name, stack))?.name ?? item;
+  const matched = typeof bot.inventory?.items === 'function' ? bot.inventory.items().filter((stack) => pred(stack.name, stack)) : [];
+  if (!call.target && !pick) {
+    const special = matched.find((stack) => Boolean(itemCustomName(stack)) || readEnchants(stack, bot.registry as never).length > 0);
+    if (special) {
+      const label = itemCustomName(special) ?? zhName(special.name);
+      throw new SkillBlocked(`${label}带有附魔或自定义名称，为防误丢禁止直接原地丢弃；请用 stow 存进箱子，或带 target 交付给玩家，或在 pick 中写明名称确认`);
+    }
+  }
+  const registryName = matched[0]?.name ?? item;
   const have = invCount(bot, pred);
   if (have === 0) throw missingTossItem(bot, item, pick);
   const want = Math.min(count, have);
@@ -783,6 +793,9 @@ export async function skillStow(
   })();
   if (found.length === 0) throw noContainerNearby(bot, ctx);
   const pred = itemPredOf(bot, item, pick);
+  const bestCarriedWeaponScoreBefore = typeof bot.inventory?.items === 'function'
+    ? bot.inventory.items().reduce((best, s) => Math.max(best, meleeWeaponScore(s, bot.registry as never)), 0)
+    : 0;
   const want = Math.min(count, invCount(bot, pred));
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   const ordered = call.at === undefined ? orderForStow(found, ctx, bot, item) : found;
@@ -837,7 +850,13 @@ export async function skillStow(
     ctx.recordDecision?.({ ...waterBlocked.decision, status: 'partial', unit: 'items', completed: null, remaining: null });
   }
   const anchor = isSpawnAnchorBlock(item) ? anchorInHandNote(bot, ctx, [zhName(item)], '存走') : '';
-  return `${text}${anchor}`;
+  const remainingBestWeapon = stored > 0 && bestCarriedWeaponScoreBefore >= 500 && typeof bot.inventory?.items === 'function'
+    ? bot.inventory.items().reduce((best, s) => Math.max(best, meleeWeaponScore(s, bot.registry as never)), 0)
+    : bestCarriedWeaponScoreBefore;
+  const weaponWarn = stored > 0 && bestCarriedWeaponScoreBefore >= 500 && remainingBestWeapon < bestCarriedWeaponScoreBefore - 50
+    ? `（⚠ 提示：已将当前最强武器${zhName(item)}存入仓库，随身剩余武器较弱，下次外出记得取回）`
+    : '';
+  return `${text}${anchor}${weaponWarn}`;
 }
 
 /** 存进已经打开的服务端容器窗口；物品名和位置都从窗口读，不猜玩家头或槽位。 */

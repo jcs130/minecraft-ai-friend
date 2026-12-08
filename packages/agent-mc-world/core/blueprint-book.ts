@@ -213,6 +213,30 @@ export class BlueprintBook {
     return this.sites.get(this.currentRealm)?.get(this.currentDimension)?.get(key);
   }
 
+  /** Return bound blueprint metadata if `pos` falls inside an active/bound design footprint here. */
+  siteAt(pos: PositionXYZ): { key: string; name: string | null; anchor: PositionXYZ; cursor: number; total: number } | null {
+    const space = this.sites.get(this.currentRealm)?.get(this.currentDimension);
+    if (!space) return null;
+    for (const [key, bound] of space.entries()) {
+      const design = this.designs.get(key);
+      if (!design) continue;
+      const [sx, sy, sz] = design.blueprint.size_xyz;
+      const [ax, ay, az] = bound.anchor;
+      if (pos[0] >= ax && pos[0] < ax + sx
+        && pos[1] >= ay && pos[1] < ay + sy
+        && pos[2] >= az && pos[2] < az + sz) {
+        return {
+          key,
+          name: design.name,
+          anchor: bound.anchor,
+          cursor: bound.cursor,
+          total: design.plan.steps.length,
+        };
+      }
+    }
+    return null;
+  }
+
   hasBinding(key: string): boolean {
     return [...this.sites.values()].some(dimensions => [...dimensions.values()].some(space => space.has(key)));
   }

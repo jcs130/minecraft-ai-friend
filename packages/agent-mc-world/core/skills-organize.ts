@@ -4,11 +4,13 @@ import { SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts'
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError } from './inventory-click-sync.ts';
-import { itemPredOf, invCountIn, playerInvIn } from './inventory.ts';
+import { itemPredOf, invCountIn, playerInvIn, type InvItem } from './inventory.ts';
 import { skillStow, skillToss } from './skills-container.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
+import { classifyItem, ITEM_CATEGORY_LABELS, meleeWeaponScore } from './item-categories.ts';
 import { inventoryOrganizationKey, inventoryOrganizationLimit, inventoryOrganizationTotals, organizationSlotState,
-  planInventoryOrganization, inventoryOrganizationPlanView, planInventoryShortcutExchange, type OrganizationMove, type OrganizationStack } from './inventory-organization.ts';
+  planInventoryOrganization, inventoryOrganizationPlanView, planInventoryShortcutExchange,
+  type InventoryDisposition, type OrganizationMove, type OrganizationStack } from './inventory-organization.ts';
 
 type Call = Extract<SkillCall, { skill: 'organize' }>;
 type Window = NonNullable<Bot['currentWindow']>;
@@ -140,10 +142,50 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
       expectedFree: cells(initial).slice(initialRange.start, initialRange.end).filter(x => !x).length,
       merges: 0, swaps: 0, moves: [] };
   if ((call.target ?? 'inventory') === 'open' && rules.length) throw new SkillBlocked('取舍 rules 针对随身背包；target:open 只整理当前容器');
+  const summarizeCategoryRule = (win: Window, rule: InventoryDisposition) => {
+    const category = rule.category!;
+    const reg = bot.registry as never;
+    const stacks = playerInvIn(bot, win).items().filter(s => classifyItem(s, reg).category === category);
+    const eligible: InvItem[] = [];
+    const skippedNames = new Set<string>();
+    for (const s of stacks) {
+      const cls = classifyItem(s, reg);
+      const skip = rule.action === 'toss' ? cls.protected : (category !== 'weapon_gear' && cls.protected);
+      if (skip) skippedNames.add(s.name);
+      else eligible.push(s);
+    }
+    if (category === 'weapon_gear') {
+      eligible.sort((a, b) => meleeWeaponScore(b, reg) - meleeWeaponScore(a, reg) || a.name.localeCompare(b.name));
+      const kept = eligible.slice(0, rule.keep);
+      const excess = eligible.slice(rule.keep);
+      const byName = new Map<string, number>();
+      for (const s of excess) byName.set(s.name, (byName.get(s.name) ?? 0) + s.count);
+      return { totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: kept.reduce((n, s) => n + s.count, 0),
+        surplus: excess.reduce((n, s) => n + s.count, 0), byName, skippedProtected: [...skippedNames] };
+    }
+    const totalEligible = eligible.reduce((n, s) => n + s.count, 0);
+    let toRemove = Math.max(0, totalEligible - rule.keep);
+    const byName = new Map<string, number>();
+    for (const s of eligible) {
+      if (toRemove <= 0) break;
+      const take = Math.min(s.count, toRemove);
+      byName.set(s.name, (byName.get(s.name) ?? 0) + take);
+      toRemove -= take;
+    }
+    return { totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: Math.min(totalEligible, rule.keep),
+      surplus: [...byName.values()].reduce((n, c) => n + c, 0), byName, skippedProtected: [...skippedNames] };
+  };
   if (call.dryRun) return JSON.stringify({ schema: 'minecraft-inventory-organization/v1', dryRun: true,
     target: call.target ?? 'inventory', includeHotbar: call.includeHotbar ?? false, plan: inventoryOrganizationPlanView(preview),
-    rules: rules.map(rule => ({ ...rule, surplus: Math.max(0, invCountIn(playerInvIn(bot, initial),
-      itemPredOf(bot, rule.item, rule.pick)) - rule.keep) })), boundary: '只读计划，未点击、存放或丢弃；执行重新读取当前槽位。' });
+    rules: rules.map(rule => {
+      if (rule.category) {
+        const s = summarizeCategoryRule(initial, rule);
+        return { ...rule, categoryLabel: ITEM_CATEGORY_LABELS[rule.category], surplus: s.surplus,
+          ...(s.skippedProtected.length ? { skippedProtected: s.skippedProtected } : {}) };
+      }
+      return { ...rule, surplus: Math.max(0, invCountIn(playerInvIn(bot, initial),
+        itemPredOf(bot, rule.item!, rule.pick)) - rule.keep) };
+    }), boundary: '只读计划，未点击、存放或丢弃；执行重新读取当前槽位。' });
 
   const notes: string[] = [];
   // Rules are caller decisions, evaluated in order against fresh stock. The core has no junk whitelist.
@@ -151,26 +193,61 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     const rule = rules[ruleIndex];
     checkAbort(ctx);
     const win = activeWindow(bot); sameWindow(bot, win);
-    const pred = itemPredOf(bot, rule.item, rule.pick), before = invCountIn(playerInvIn(bot, win), pred);
+    if (rule.category) {
+      const summary = summarizeCategoryRule(win, rule);
+      const label = ITEM_CATEGORY_LABELS[rule.category];
+      if (summary.skippedProtected.length) {
+        notes.push(`${label}已跳过受保护物品：${summary.skippedProtected.join('、')}`);
+      }
+      if (summary.surplus === 0) {
+        notes.push(`${label} 当前符合条件 ${summary.totalCount}，保留 ${rule.keep}；无需移出`);
+        continue;
+      }
+      for (const [itemName, moveCount] of summary.byName) {
+        if (moveCount <= 0) continue;
+        checkAbort(ctx);
+        const stepList: SkillCall[] = [{ skill: rule.action, item: itemName, count: moveCount }, { skill: 'organize' }];
+        const childCtx: SkillContext = { ...ctx, holdWindow: undefined,
+          batch: { index: 0, steps: stepList, absorb: () => {} } };
+        try {
+          const text = rule.action === 'stow'
+            ? await skillStow(bot, { skill: 'stow', item: itemName, count: moveCount,
+              ...(call.at ? { at: call.at } : {}), ...(call.into ? { into: call.into } : {}) }, childCtx)
+            : await (async () => {
+              if (bot.currentWindow) { sameWindow(bot, bot.currentWindow); bot.closeWindow(bot.currentWindow); }
+              return skillToss(bot, { skill: 'toss', item: itemName, count: moveCount }, childCtx);
+            })();
+          notes.push(text);
+        } catch (error) {
+          ctx.diag?.write({ lane: 'skill', event: 'inventory-organize-partial', taskId: ctx.taskId,
+            msg: '分类取舍步骤未完成，保留已发生的结果，不自动重复', data: { rule, itemName, notes, error: String(error) } });
+          if (error instanceof SkillBlocked) throw new SkillBlocked(error.message, [...notes, ...error.scene], error.source, error.code, error.decision);
+          throw error;
+        }
+      }
+      continue;
+    }
+    const targetItem = rule.item!;
+    const pred = itemPredOf(bot, targetItem, rule.pick), before = invCountIn(playerInvIn(bot, win), pred);
     const surplus = Math.max(0, before - rule.keep);
-    if (surplus === 0) { notes.push(`${rule.item} 当前 ${before}，保留 ${rule.keep}；无需移出`); continue; }
+    if (surplus === 0) { notes.push(`${targetItem} 当前 ${before}，保留 ${rule.keep}；无需移出`); continue; }
     // Do not absorb future rules using stale counts: overlapping selectors have ordered semantics.
     // A retained open storage window is consumed by the next rule or the final arrangement phase.
-    const steps: SkillCall[] = [{ skill: 'stow', item: rule.item, count: surplus }, { skill: 'organize' }];
+    const steps: SkillCall[] = [{ skill: 'stow', item: targetItem, count: surplus }, { skill: 'organize' }];
     const childCtx: SkillContext = { ...ctx, holdWindow: undefined,
       batch: { index: 0, steps, absorb: () => {} } };
     try {
       const text = rule.action === 'stow'
-        ? await skillStow(bot, { skill: 'stow', item: rule.item, count: surplus, pick: rule.pick,
+        ? await skillStow(bot, { skill: 'stow', item: targetItem, count: surplus, pick: rule.pick,
           ...(call.at ? { at: call.at } : {}), ...(call.into ? { into: call.into } : {}) }, childCtx)
         : await (async () => {
           if (bot.currentWindow) { sameWindow(bot, bot.currentWindow); bot.closeWindow(bot.currentWindow); }
-          return skillToss(bot, { skill: 'toss', item: rule.item, count: surplus, pick: rule.pick }, childCtx);
+          return skillToss(bot, { skill: 'toss', item: targetItem, count: surplus, pick: rule.pick }, childCtx);
         })();
       notes.push(text);
       const after = invCountIn(playerInvIn(bot, activeWindow(bot)), pred);
       const expected = Math.min(before, rule.keep);
-      if (after !== expected) throw new SkillBlocked(`${rule.item} 预期保留 ${expected}，实际 ${after}；取舍结果不符，后续动作未执行`);
+      if (after !== expected) throw new SkillBlocked(`${targetItem} 预期保留 ${expected}，实际 ${after}；取舍结果不符，后续动作未执行`);
     } catch (error) {
       ctx.diag?.write({ lane: 'skill', event: 'inventory-organize-partial', taskId: ctx.taskId,
         msg: '取舍步骤未完成，保留已发生的结果，不自动重复', data: { rule, notes, error: String(error) } });

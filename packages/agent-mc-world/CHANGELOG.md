@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.257
+
+- Add unified 6-category item classification (`weapon_gear`, `tool`, `consumable`, `material`, `misc`, `special`), `safeEmptyHand` protection against full-bag `bot.unequip('hand')` drops, category-based `organize` rules, enchanted/custom-named `toss` guardrails, best-weapon `stow` reminders, and category-filtered `mc_bag {"detail":"storage"}` warehouse overviews + stronger-stored-weapon notices.
+- Persist non-temporary `build` and in-progress blueprint placements into `minecraft-works.json` with native world-identity verification (`isVerifiedOwn`) and atomic saves, allow modifying verified same-world self-built blocks in `skillExcavate` / `clearBlueprintConflicts`, and annotate self-owned blocks & bound blueprint footprints in `mc_review_view` `structure_survey`.
+
 ## 0.5.7-rc.160-preview.256
 
 - Allow blueprint site clearing (`clearBlueprintConflicts`) and single-block auto-clear (`skillBuild`) to clear replaceable ground clutter (such as `snow` layers, `leaf_litter`, vines, grass) without requiring a drop-preserving tool like a shovel.
