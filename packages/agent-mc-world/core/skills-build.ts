@@ -905,46 +905,53 @@ export async function clearBlueprintConflicts(
         + zhName(entry.actual.replace('minecraft:', ''))),
     );
   }
-  const deferrals = new Set<string>();
-  const clearRun = async ([from, to]: [PositionXYZ, PositionXYZ]): Promise<void> => {
-    let visibilityBlocked = false;
-    try {
-      notes.push(await skillExcavate(bot, {
-        skill: 'excavate',
-        shape: 'box',
-        fill: 'solid',
-        anchors: [[...from], [...to]],
-      }, {
-        ...ctx,
-        progress: undefined,
-        partial: () => { visibilityBlocked = true; },
-        batch: undefined,
-        noLight: true,
-        clearing: true,
-      }, { approachOccluded: false }));
-    } catch (err) {
-      if (!(err instanceof SkillBlocked) || err.code !== 'target-not-visible') throw err;
-      visibilityBlocked = true;
-      notes.push(`清场段 ${from.join(',')} 到 ${to.join(',')} 暂留：${err.message}`);
-    }
-    if (visibilityBlocked) {
-      for (let x = from[0]; x <= to[0]; x++) deferrals.add(`${x},${from[1]},${from[2]}`);
+  const MAX_CLEAR_PASSES = 6;
+  const isClearDeferral = (err: unknown): boolean => {
+    if (!(err instanceof SkillBlocked)) return false;
+    if (err.code === 'target-not-visible') return true;
+    return err.code === undefined && err.source === 'local'
+      && /够不着|支撑|站位|遮挡|未加载|够格范围/u.test(err.message);
+  };
+  const stillConflicting = (entry: BlueprintConflict): boolean => {
+    const actual = worldStateAt(bot, { x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] });
+    return actual !== null && !AIR_NAMES.has(actual) && actual !== entry.expect;
+  };
+  const clearPass = async (targets: readonly BlueprintConflict[], approachOccluded: boolean): Promise<void> => {
+    const runs = conflictRuns(targets);
+    for (const [index, [from, to]] of runs.entries()) {
+      try {
+        notes.push(await skillExcavate(bot, {
+          skill: 'excavate',
+          shape: 'box',
+          fill: 'solid',
+          anchors: [[...from], [...to]],
+        }, {
+          ...ctx,
+          progress: undefined,
+          partial: undefined,
+          batch: undefined,
+          noLight: true,
+          clearing: true,
+        }, { approachOccluded }));
+      } catch (err) {
+        if (!isClearDeferral(err)) throw err;
+        notes.push(`清场段 ${from.join(',')} 到 ${to.join(',')} 暂留：${(err as Error).message}`);
+      }
+      if (index + 1 < runs.length) await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
     }
   };
-  const runs = conflictRuns(conflicts);
-  for (const [index, run] of runs.entries()) {
-    await clearRun(run);
-    if (index + 1 < runs.length) await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
+  let pending = [...conflicts];
+  let approachOccluded = false;
+  for (let pass = 0; pass < MAX_CLEAR_PASSES && pending.length > 0; pass++) {
+    await clearPass(pending, approachOccluded);
+    const nextPending = pending.filter(stillConflicting);
+    if (nextPending.length === 0) return;
+    if (nextPending.length >= pending.length) {
+      if (approachOccluded) break;
+      approachOccluded = true;
+    }
+    pending = nextPending;
   }
-  if (deferrals.size === 0) return;
-  // Give a previously hidden row one more chance only after some approved
-  // conflicts actually cleared. The caller still verifies the entire blueprint.
-  const read = (entry: BlueprintConflict) =>
-    worldStateAt(bot, { x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] });
-  if (!conflicts.some(entry => AIR_NAMES.has(read(entry) ?? ''))) return;
-  const pending = conflicts.filter(entry => deferrals.has(entry.pos.join(','))
-    && read(entry) === entry.actual);
-  for (const run of conflictRuns(pending)) await clearRun(run);
 }
 
 /** 只报告原冲突格当前读数，不将空格归因为本次挖掘。 */
@@ -1034,10 +1041,22 @@ export async function runBlueprintStep(
   };
   if (step.method.kind === 'place') {
     let gap: string | null = null;
-    await skillBuild(bot, stepToBuildCall(step, anchor), {
-      ...innerCtx,
-      partial: (why) => { gap = why; },
-    }, approaches, { inBlueprint: true, site: site?.key });
+    const placeCall = stepToBuildCall(step, anchor);
+    const placeOpts = { inBlueprint: true, site: site?.key };
+    try {
+      await skillBuild(bot, placeCall, {
+        ...innerCtx,
+        partial: (why) => { gap = why; },
+      }, approaches, placeOpts);
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'inventory-click-sync') throw err;
+      gap = null;
+      await sleep(150);
+      await skillBuild(bot, placeCall, {
+        ...innerCtx,
+        partial: (why) => { gap = why; },
+      }, approaches, placeOpts);
+    }
     if (gap !== null) return gap;
     const postUse = step.method.postUse;
     for (const pos of stepWorldCells(step, anchor)) {
@@ -1262,16 +1281,20 @@ export async function skillBuildBlueprint(
     const survey = surveyFromDiff(diff);
     desk.survey(site.key, anchor, survey);
     const conflicts = survey.wrongBlock + survey.shouldBeAir;
-    return [
-      `${head}:我完成并保存了初始探测;这一次没有改动任何方块。`,
-      `已符合 ${survey.matched} 格,待施工 ${survey.missing} 格,冲突 ${conflicts} 格`
-        + `${survey.unknown > 0 ? `,另有 ${survey.unknown} 格区块没加载` : ''}。`,
-      survey.samples.length > 0 ? `冲突样本:${survey.samples.join('、')}。` : '',
-      conflicts > 0
-        ? '先审阅现场；接受清掉这些冲突格就用同一锚点再 build 并带 confirm:true，'
-          + '要保留现场就按探测结果修订设计，用同一个键重新 save。'
-        : '现场没有冲突；用同一锚点再 build 就会正式施工。',
-    ].filter(Boolean).join('\n');
+    const trivialRetrofit = call.confirm === true && diff.unknown === 0
+      && diff.conflicts.every((c) => isReplaceableClutter(c.actual));
+    if (!trivialRetrofit) {
+      return [
+        `${head}:我完成并保存了初始探测;这一次没有改动任何方块。`,
+        `已符合 ${survey.matched} 格,待施工 ${survey.missing} 格,冲突 ${conflicts} 格`
+          + `${survey.unknown > 0 ? `,另有 ${survey.unknown} 格区块没加载` : ''}。`,
+        survey.samples.length > 0 ? `冲突样本:${survey.samples.join('、')}。` : '',
+        conflicts > 0
+          ? '先审阅现场；接受清掉这些冲突格就用同一锚点再 build 并带 confirm:true，'
+            + '要保留现场就按探测结果修订设计，用同一个键重新 save。'
+          : '现场没有冲突；用同一锚点再 build 就会正式施工。',
+      ].filter(Boolean).join('\n');
+    }
   }
 
   if (diff.unknown > 0) {
@@ -1313,6 +1336,8 @@ export async function skillBuildBlueprint(
   promoteTemporaryScaffold(bot, intended);
 
   let cleared = 0;
+  let effectiveLimit = limit;
+  let canopyDeferNote = '';
   let clearing: readonly BlueprintConflict[] | null = null;
   ctx.progressDetail = () => clearing
     ? `蓝图清场阶段，原点 (${anchor.join(', ')})；${conflictReadback(bot, clearing)}；尚未开始放置蓝图`
@@ -1363,11 +1388,29 @@ export async function skillBuildBlueprint(
       remainingActive = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
       left = remainingActive.length;
     }
-    if (diff.unknown > 0 || left > 0) {
+    if (diff.unknown > 0) {
       throw new SkillBlocked(
         `清场后回读仍有 ${left} 个冲突格、${diff.unknown} 格读不到,没有开始放置`,
         [...conflictCellLines(remainingActive), ...said()],
       );
+    }
+    if (left > 0) {
+      const minConflictLocalY = call.stopAfter === undefined
+        ? Math.min(...remainingActive.map((c) => c.local[1]))
+        : -1;
+      const lowerLimit = minConflictLocalY >= 2 ? stepCountThroughLayer(site.plan.steps, minConflictLocalY - 1) : 0;
+      const cappedLimit = Math.min(limit, lowerLimit);
+      const doneBefore = new Set(diff.doneSteps);
+      const hasLowerTodo = minConflictLocalY >= 2 && cappedLimit > 0
+        && site.plan.steps.some((s) => s.index < cappedLimit && !doneBefore.has(s.index));
+      if (!hasLowerTodo) {
+        throw new SkillBlocked(
+          `清场后回读仍有 ${left} 个冲突格、${diff.unknown} 格读不到,没有开始放置`,
+          [...conflictCellLines(remainingActive), ...said()],
+        );
+      }
+      effectiveLimit = cappedLimit;
+      canopyDeferNote = `高层（第 ${minConflictLocalY} 层及以上）还有 ${left} 个冲突格暂够不到，本趟先完成第 0–${minConflictLocalY - 1} 层施工；搭起墙体后再原调用续建并清高层封顶。`;
     }
   }
   clearing = null;
@@ -1379,13 +1422,16 @@ export async function skillBuildBlueprint(
       + `${conflictCellLines(skipped).join(';')}。`;
 
   // ── 开工 ────────────────────────────────────────────────────────────────
-  if (firstStart) desk.bind(site.key, anchor);
-  observeRemaining();
-  const roadmark = firstStart
-    ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
-    : '';
+  let bound = !firstStart;
+  const ensureBound = (): void => {
+    if (bound) return;
+    desk.bind(site.key, anchor);
+    bound = true;
+  };
   const done = new Set(diff.doneSteps);
-  const todo = site.plan.steps.filter((s) => s.index < limit && !done.has(s.index));
+  const todo = site.plan.steps.filter((s) => s.index < effectiveLimit && !done.has(s.index));
+  if (todo.length === 0 || cleared > 0) ensureBound();
+  observeRemaining();
   const cursorOf = (): number => {
     let n = 0;
     while (done.has(n)) n++;
@@ -1393,7 +1439,10 @@ export async function skillBuildBlueprint(
   };
   if (todo.length === 0) {
     desk.progress(site.key, cursorOf());
-    const whole = limit >= total;
+    const whole = effectiveLimit >= total;
+    const roadmark = firstStart && bound
+      ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
+      : '';
     return [
       `${head}:${whole ? '整张图' : `到第 ${call.stopAfter} 层这一段`}已经跟世界对上了,`
         + `没有要补的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}。`,
@@ -1409,7 +1458,7 @@ export async function skillBuildBlueprint(
     key: site.key,
     versionId,
     anchor,
-    limit,
+    limit: effectiveLimit,
     mode: JSON.stringify([Boolean(call.confirm), Boolean(call.skipConflicts), ctx.policy?.get(), desk.retryResourceState?.()]),
     steps: todo.slice(0, BLUEPRINT_FAIL_STREAK),
     stock: carriedTally(bot),
@@ -1453,6 +1502,7 @@ export async function skillBuildBlueprint(
       continue;
     }
     streak = 0;
+    ensureBound();
     done.add(step.index);
     placed++;
     placedSteps.push(step.index);
@@ -1463,7 +1513,7 @@ export async function skillBuildBlueprint(
   }
   const cursor = cursorOf();
   // 进度是**机械变化**:写回缓存,但一个字都不催她去改笔记(PWSR 收紧第二条)
-  desk.progress(site.key, cursor);
+  if (bound) desk.progress(site.key, cursor);
 
   // ── 回读验收(完成或阶段停都做) ────────────────────────────────────────
   const entries: ReadbackEntry[] = [];
@@ -1523,7 +1573,7 @@ export async function skillBuildBlueprint(
     ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined,
   );
   const left = total - cursor;
-  if (failures.length > 0) {
+  if (failures.length > 0 || canopyDeferNote) {
     ctx.partial?.(`蓝图「${site.key}」还差 ${left} 步没完成(游标 ${cursor}/${total})`);
   }
   const failNote = failures.length === 0
@@ -1532,10 +1582,10 @@ export async function skillBuildBlueprint(
       + `${failures.length > 5
         ? `;另有第 ${failures.slice(5).map((f) => f.index + 1).join('、')} 步同样没推进`
         : ''}${halt ? `。${halt}` : ''}。`;
-  const stopNote = call.stopAfter !== undefined && failures.length === 0 && cursor >= limit
-    ? `按你说的停在第 ${call.stopAfter} 层(第 ${limit}/${total} 步)`
+  const stopNote = call.stopAfter !== undefined && failures.length === 0 && cursor >= effectiveLimit
+    ? `按你说的停在第 ${call.stopAfter} 层(第 ${effectiveLimit}/${total} 步)`
     : '';
-  const doneNote = failures.length === 0 && !stopNote && cursor >= total ? '整张图施工完了' : '';
+  const doneNote = failures.length === 0 && !stopNote && !canopyDeferNote && cursor >= total ? '整张图施工完了' : '';
   // 完工后写入长期成果登记；activeSites 在施工游标完成时结束。
   if (cursor >= total) noteBlueprintWork(bot, ctx, site, anchor);
   // placed 计已完成步骤，不要求连续；cursor 是 done 的连续前缀长度，两者分别报告。
@@ -1544,8 +1594,11 @@ export async function skillBuildBlueprint(
       + `${placedSteps.length > 8 ? ` 等 ${placedSteps.length} 步` : ''})`;
   // 游标停在哪一步、为什么停:第 cursor+1 步没做成,它后面做成的都不计进游标。
   // 「放上了 4 步而游标只到 3」不是数字打架,是这一句没说出口
-  const gapNote = cursor < limit
+  const gapNote = cursor < effectiveLimit
     ? `;游标卡在第 ${cursor + 1} 步没做成上,排在它后面的步就算放上了也不往前推游标`
+    : '';
+  const roadmark = firstStart && bound
+    ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
     : '';
   return [
     `${head}:我这一趟放上了 ${placed} 步${placedList}`
@@ -1553,6 +1606,7 @@ export async function skillBuildBlueprint(
       + `(${Math.round(progress.ratio * 100)}%${progress.layer.y === null ? '' : `,正在第 ${progress.layer.y} 层`})`
       + `${gapNote}`
       + `${doneNote ? `,${doneNote}` : ''}${stopNote ? `,${stopNote}` : ''}。`,
+    canopyDeferNote,
     failNote,
     cleared > 0 ? `开工前清掉了 ${cleared} 个冲突格。` : '',
     skipNote,

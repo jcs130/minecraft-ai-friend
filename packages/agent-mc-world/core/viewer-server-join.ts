@@ -79,3 +79,20 @@ export function hasPrivateViewerServerPeer(address: string | undefined): boolean
   const peer = address.replace(/^::ffff:(?=[0-9.]+$)/i, '');
   return isIP(peer) !== 0 && publicHost(peer) === null;
 }
+
+export function formatViewerServerJoinAddress(join: Pick<ViewerServerJoin, 'address' | 'port'>): string {
+  const host = join.address.includes(':') ? `[${join.address}]` : join.address;
+  return join.port === 25565 ? host : `${host}:${join.port}`;
+}
+
+export function resolvedPublicServerAddress(
+  config: { host: string; port: number; viewerServerAddress?: string; viewerServerTitle?: string },
+  peerAddress?: string,
+): { join: ViewerServerJoin | null; address: string | null } {
+  const join = configuredViewerServerJoin(config);
+  if (!join) return { join: null, address: null };
+  if (!config.viewerServerAddress && hasPrivateViewerServerPeer(peerAddress)) {
+    return { join: null, address: null };
+  }
+  return { join, address: formatViewerServerJoinAddress(join) };
+}

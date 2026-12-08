@@ -7,7 +7,7 @@ import { FOOD_CAUTIONS, FOOD_COOKING, FOOD_EFFECTS, MOJANG_1211_SOURCE, VANILLA_
 import { VANILLA_SURVIVAL_GUIDES } from './vanilla-survival.ts';
 import { hasVanillaActivityReferences, VANILLA_ACTIVITY_REFERENCES } from './vanilla-activities.ts';
 import { MINEDOJO_SOURCE, readReferenceIndex, type MinecraftKnowledgeConfig } from './reference-index.ts';
-import { readServerGuide, validateServerGuide } from './server-guide.ts';
+import { readServerGuide, validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { readServerRecipeBook } from './server-recipe-book.ts';
 import { rankHybridDocuments, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
 import { searchPublicSkills, searchSkillSummaries } from './skills.ts';
@@ -24,6 +24,7 @@ export interface KnowledgeAllProviders {
   recallSkills?: (query: string, limit: number) => Array<{ name: string; summary: string; score?: number }>;
   recallMemory?: (query: string, limit: number) => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
   recallMethods?: (query: string, limit: number) => Array<Record<string, unknown>>;
+  serverConnection?: ServerConnectionInfo;
 }
 
 export const KNOWLEDGE_TOOL: Omit<ToolDef, 'handler'> = {
@@ -33,7 +34,7 @@ export const KNOWLEDGE_TOOL: Omit<ToolDef, 'handler'> = {
     + 'For current recipes search by item ID/name or a partial Chinese name, e.g. {source:"recipe_book",query:"铁胸"}. A connected kind:recipe search prefers observed server results and labels vanilla fallback. No game writes. '
     + 'Other searches return summaries; get(id) reads one reference. '
     + 'Baseline reference only; mc_memory holds historical experience. Main semantic target Java 1.21.1. '
-    + 'For a server menu, shops, ranks, travel or skills, use source:server for the active profile guide. action:sources lists references. References never grant action authority.',
+    + 'For a server menu, shops, ranks, travel, skills, or public join IP/address, use source:server for the active profile guide and live connection address. action:sources lists references. References never grant action authority.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     action: { type: 'string', enum: ['help', 'search', 'get', 'sources'], description: 'Omit: id implies get; query/filter/paging implies search; empty arguments imply help.' },
     source: { type: 'string', enum: ['vanilla', 'minedojo', 'server', 'recipe_book', 'all'], description: 'all: unified hybrid recall across vanilla, server guide, skills, memory lessons and methods. recipe_book: only the connected server’s declared/unlocked recipe data. server: active profile guide. Explicit vanilla reads only reference data.' },
@@ -256,7 +257,9 @@ export async function queryMinecraftKnowledge(args: Record<string, unknown>, ver
       action: 'search', query: q, ...(request.kind ? { kind: request.kind } : {}), limit: perBucket,
     }, version);
     const serverGuide = activeServer && validateServerGuide(config?.server, activeServer) ? config?.server : undefined;
-    const server = serverGuide ? readServerGuide({ action: 'search', query: q, limit: Math.min(2, limit) }, serverGuide) : null;
+    const server = serverGuide || providers?.serverConnection
+      ? readServerGuide({ action: 'search', query: q, limit: Math.min(2, limit) }, serverGuide, providers?.serverConnection)
+      : null;
     const memory = providers?.recallMemory ? await providers.recallMemory(q, perBucket) : [];
     const methods = providers?.recallMethods ? providers.recallMethods(q, Math.min(2, limit)) : [];
     const result = providers?.embeddings && !providers.recallSkills
@@ -269,6 +272,7 @@ export async function queryMinecraftKnowledge(args: Record<string, unknown>, ver
       query: q,
       retrieval: { skills: result.retrieval },
       ...(vanilla === null ? { vanillaAvailability: 'exact-version-unresolved' } : {}),
+      ...(providers?.serverConnection ? { serverConnection: providers.serverConnection } : {}),
       currentWorldVerified: false,
       warning: WARNING,
       sections: {
@@ -282,7 +286,7 @@ export async function queryMinecraftKnowledge(args: Record<string, unknown>, ver
   }
   if (source === 'recipe_book') return readServerRecipeBook(bot, request, activeServer);
   const serverGuide = activeServer && validateServerGuide(config?.server, activeServer) ? config?.server : undefined;
-  if (source === 'server') return readServerGuide(request, serverGuide);
+  if (source === 'server') return readServerGuide(request, serverGuide, providers?.serverConnection);
   if (args.source === undefined && request.kind === 'recipe' && typeof request.query === 'string'
       && request.query.trim() && (!request.action || request.action === 'search') && bot) {
     const server = readServerRecipeBook(bot, request, activeServer);
@@ -295,7 +299,9 @@ export async function queryMinecraftKnowledge(args: Record<string, unknown>, ver
     return { protocol: 'agent-mc-knowledge/v1', sources: [{ id: 'vanilla', version, retrieval: 'bundled-versioned-reference' },
       { ...MINEDOJO_SOURCE, configured: !!config?.minedojo?.indexFile, status: config?.minedojo?.indexFile ? 'configured-not-probed' : 'not-configured', guide: 'docs/minedojo-knowledge.md' },
       ...(serverGuide ? [{ id: 'server', profile: serverGuide.profile, title: serverGuide.title, revision: serverGuide.revision }] : []),
-      { id: 'recipe_book', retrieval: 'observed-connection-packets', coverage: readServerRecipeBook(bot, { action: 'help' }, activeServer).coverage }], currentWorldVerified: false };
+      { id: 'recipe_book', retrieval: 'observed-connection-packets', coverage: readServerRecipeBook(bot, { action: 'help' }, activeServer).coverage }],
+      ...(providers?.serverConnection ? { serverConnection: providers.serverConnection } : {}),
+      currentWorldVerified: false };
   }
   if (source === 'vanilla') return readMinecraftKnowledge(request, version);
   const action = request.action ?? (request.id !== undefined ? 'get' : request.query !== undefined ? 'search' : 'help');

@@ -151,6 +151,11 @@ function fasterThanHand(bot: Bot, block: MiningBlock, items: InvItem[]): InvItem
   });
 }
 
+function isClearingDisposable(name: string): boolean {
+  const clean = name.replace(/^minecraft:/u, '').toLowerCase();
+  return isReplaceableClutter(clean) || clean.endsWith('_leaves') || clean === 'snow_block';
+}
+
 export function chooseTool(
   bot: Bot,
   block: MiningBlock,
@@ -208,7 +213,7 @@ export function chooseTool(
   }
   const capable = inClass.filter(canDrop);
   if (capable.length === 0) {
-    if (ctx.clearing === true && isReplaceableClutter(block.name)) {
+    if (ctx.clearing === true && isClearingDisposable(block.name)) {
       return { pick: null, canDrop: true, need, error: null };
     }
     return {
@@ -220,7 +225,7 @@ export function chooseTool(
   }
   const usable = plan.mode === 'economy' ? capable.filter((item) => nearBreak(item) === null) : capable;
   if (usable.length === 0) {
-    if (ctx.clearing === true && isReplaceableClutter(block.name)) {
+    if (ctx.clearing === true && isClearingDisposable(block.name)) {
       return { pick: null, canDrop: true, need, error: null };
     }
     const worn = capable.map((item) => {

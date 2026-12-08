@@ -179,6 +179,13 @@ export const REPLACEABLE_CLUTTER = new Set<string>([
   'vine', 'glow_lichen', 'leaf_litter', 'pink_petals', 'wildflowers',
   'short_dry_grass', 'tall_dry_grass', 'bush', 'firefly_bush', 'cactus_flower',
   'crimson_roots', 'warped_roots', 'nether_sprouts', 'seagrass', 'tall_seagrass',
+  'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip',
+  'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy', 'cornflower',
+  'lily_of_the_valley', 'sunflower', 'lilac', 'rose_bush', 'peony',
+  'pitcher_plant', 'torchflower', 'open_eyeblossom', 'closed_eyeblossom',
+  'brown_mushroom', 'red_mushroom', 'moss_carpet', 'sweet_berry_bush',
+  'azalea', 'flowering_azalea', 'hanging_roots', 'spore_blossom',
+  'big_dripleaf', 'small_dripleaf', 'lily_pad',
 ]);
 
 export function isReplaceableClutter(blockStateOrName: string): boolean {

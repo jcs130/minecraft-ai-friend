@@ -31,9 +31,10 @@ import {
   assessSurroundingWaterCrossing, carriedBoatItems, classifyWaterFailure, ConfirmedShoreTracker, WATER_RETRY_KEY,
   formatReturnShoreHint, WaterFailureGuard,
 } from './water-voyage.ts';
-import { validateServerGuide } from './server-guide.ts';
+import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { GameMemoryBook } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
+import { resolvedPublicServerAddress } from './viewer-server-join.ts';
 import {
   compactOptionsForText, minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex,
   renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
@@ -4391,6 +4392,7 @@ export class MinecraftWorld implements World {
                 return Array.isArray(memRes.entries) ? memRes.entries as Array<Record<string, unknown>> : [];
               },
               recallMethods: (query, limit) => this.dataDir ? this.methodLibrary().recall(query, limit, this.activeGuide()) : [],
+              serverConnection: this.publicServerConnection(),
             });
           return { text: this.toolLog('mc_knowledge', args, JSON.stringify(compactMinecraftKnowledgeForText(result))),
             meta: { knowledge: result } };
@@ -7939,10 +7941,12 @@ export class MinecraftWorld implements World {
     this.lastHealth = null;
     this.activeEffects.clear();
     const fightRollback = this.policy.takeFightRollback();
+    const conn = this.publicServerConnection();
+    const displayServer = conn.publicAddress ?? (this.cfg.viewerServerAddress === 'off' ? '（未公开地址）' : `${this.cfg.host}:${this.cfg.port}`);
     this.emit(
       'minecraft.event',
       [
-        `[Minecraft] 已连入服务器 ${this.cfg.host}:${this.cfg.port},身份 ${this.chatName()}。`,
+        `[Minecraft] 已连入服务器 ${displayServer},身份 ${this.chatName()}。`,
         '正在接收出生点区块和在线名单；附近地形与人数稍后核实。',
         // 五格落盘跨重启活着:上一场设下的规矩必须有一句话说出来,且点明是上一场的
         renderPolicyEnv(this.policy.get(), this.policy.restored(), this.blueprintHeldScaffold(), this.bridge?.bot?.registry),
@@ -8103,6 +8107,21 @@ export class MinecraftWorld implements World {
         : `[Minecraft] ${slot}的${item}已损坏。`,
       true,
     );
+  }
+
+  private publicServerConnection(): ServerConnectionInfo {
+    const bot = this.bridge?.bot;
+    const peerAddress = (bot?._client as { socket?: { remoteAddress?: string } } | undefined)?.socket?.remoteAddress;
+    const resolved = resolvedPublicServerAddress(this.cfg, peerAddress);
+    return {
+      publicAddress: resolved.address,
+      host: resolved.join?.address ?? null,
+      port: resolved.join?.port ?? null,
+      title: resolved.join?.title ?? this.cfg.viewerServerTitle ?? null,
+      profile: this.cfg.activeServer ?? null,
+      version: bot?.version ?? this.cfg.version,
+      hidden: this.cfg.viewerServerAddress === 'off' || resolved.address === null,
+    };
   }
 
   /** 世界身份:托管中的那份目录优先(activeServerDir),否则同 proxy 侧读配置里的目录 */

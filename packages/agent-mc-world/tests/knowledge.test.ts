@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import minecraftData from 'minecraft-data';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readMinecraftKnowledge } from '../core/knowledge.ts';
+import { queryMinecraftKnowledge, readMinecraftKnowledge } from '../core/knowledge.ts';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../src/client/index.ts';
 
 afterEach(() => vi.restoreAllMocks());
@@ -99,5 +99,71 @@ describe('source-attributed vanilla reference retrieval', () => {
       expect(start).not.toHaveBeenCalled();
       await expect(client.call('mc_bag', {})).rejects.toThrow(/disconnected/);
     } finally { await client.disconnect(); rmSync(dataDir, { recursive: true, force: true }); }
+  });
+  it('surfaces generic live public server address in server and unified knowledge without hardcoded host leaks', async () => {
+    const guide = {
+      profile: 'tig',
+      title: 'TIG Guide',
+      revision: 'v1',
+      entries: [{ id: 'rules', title: '社区规则', summary: '不破坏建筑', text: '遵守领地规则', reference: 'p1' }],
+    };
+    const conn = {
+      publicAddress: '9666.uno:42539',
+      host: '9666.uno',
+      port: 42539,
+      title: '小鱼的 TIG',
+      profile: 'tig',
+      version: '1.21.11',
+      hidden: false,
+    };
+    const searched = await queryMinecraftKnowledge(
+      { source: 'server', action: 'search', query: '服务器地址 IP' },
+      '1.21.11',
+      { server: guide },
+      undefined,
+      'tig',
+      null,
+      { serverConnection: conn },
+    ) as any;
+    expect(searched.connection.publicAddress).toBe('9666.uno:42539');
+    expect(searched.entries[0].id).toBe('connection_address');
+    expect(searched.entries[0].summary).toContain('9666.uno:42539');
+
+    const got = await queryMinecraftKnowledge(
+      { source: 'server', action: 'get', id: 'connection_address' },
+      '1.21.11',
+      { server: guide },
+      undefined,
+      'tig',
+      null,
+      { serverConnection: conn },
+    ) as any;
+    expect(got.entry.text).toContain('9666.uno:42539');
+    expect(got.entry.text).not.toContain('play.simpfun.cn');
+
+    const all = await queryMinecraftKnowledge(
+      { source: 'all', query: '服务器地址' },
+      '1.21.11',
+      undefined,
+      undefined,
+      'tig',
+      null,
+      { serverConnection: conn },
+    ) as any;
+    expect(all.serverConnection.publicAddress).toBe('9666.uno:42539');
+    expect(all.sections.server[0].id).toBe('connection_address');
+    expect(all.sections.server[0].summary).toContain('9666.uno:42539');
+
+    const hidden = await queryMinecraftKnowledge(
+      { source: 'server', action: 'get', id: 'connection_address' },
+      '1.21.11',
+      undefined,
+      undefined,
+      'tig',
+      null,
+      { serverConnection: { publicAddress: null, hidden: true } },
+    ) as any;
+    expect(hidden.connection.publicAddress).toBeNull();
+    expect(hidden.entry.summary).toContain('未配置公开加入地址');
   });
 });

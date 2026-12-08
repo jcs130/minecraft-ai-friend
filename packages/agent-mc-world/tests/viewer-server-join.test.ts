@@ -1,7 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { Bridge } from '../core/bridge.ts';
 import { applyServerProfile, validateServerProfile } from '../core/server-profiles.ts';
-import { configuredViewerServerJoin, viewerServerJoin, type ViewerServerJoin } from '../core/viewer-server-join.ts';
+import {
+  configuredViewerServerJoin, formatViewerServerJoinAddress, resolvedPublicServerAddress,
+  viewerServerJoin, type ViewerServerJoin,
+} from '../core/viewer-server-join.ts';
 import { freeViewerPort, viewerBot } from './fixtures/viewer-bot.ts';
 
 const { attach } = vi.hoisted(() => ({ attach: vi.fn() }));
@@ -71,4 +74,30 @@ it('withholds the address until the exact body is ready and invalidates it on di
   } finally {
     await bridge.stop();
   }
+});
+
+it('formats and resolves public join addresses from viewerServerAddress or public host:port', () => {
+  expect(formatViewerServerJoinAddress({ address: '9666.uno', port: 42539 })).toBe('9666.uno:42539');
+  expect(formatViewerServerJoinAddress({ address: 'mc.example.org', port: 25565 })).toBe('mc.example.org');
+  expect(formatViewerServerJoinAddress({ address: '2606:4700::1111', port: 25630 })).toBe('[2606:4700::1111]:25630');
+
+  expect(resolvedPublicServerAddress({
+    host: 'play.simpfun.cn', port: 42539, viewerServerAddress: '9666.uno:42539', viewerServerTitle: 'TIG',
+  }, '::ffff:192.168.1.10')).toEqual({
+    join: { address: '9666.uno', port: 42539, title: 'TIG' },
+    address: '9666.uno:42539',
+  });
+
+  expect(resolvedPublicServerAddress({ host: 'worker.example.org', port: 25565 })).toEqual({
+    join: { address: 'worker.example.org', port: 25565 },
+    address: 'worker.example.org',
+  });
+  expect(resolvedPublicServerAddress({ host: 'worker.example.org', port: 25565 }, '::ffff:192.168.1.5')).toEqual({
+    join: null,
+    address: null,
+  });
+  expect(resolvedPublicServerAddress({ host: 'worker.example.org', port: 25565, viewerServerAddress: 'off' })).toEqual({
+    join: null,
+    address: null,
+  });
 });

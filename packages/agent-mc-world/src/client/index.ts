@@ -122,4 +122,5 @@ export {attachSimpleVoiceChat, parseVoicechatSecret, createOfficialOpusCodec, in
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing, NearbySpeakerOrigin} from '../proximity-voice.ts';
 
 export { applyServerProfile, mountServerProfile, selectedServerId, type MinecraftServerProfile } from '../../core/server-profiles.ts';
+export { configuredViewerServerJoin, formatViewerServerJoinAddress, resolvedPublicServerAddress, type ViewerServerJoin } from '../../core/viewer-server-join.ts';
 export { validateServerGuide, type MinecraftServerGuide } from '../../core/server-guide.ts';
