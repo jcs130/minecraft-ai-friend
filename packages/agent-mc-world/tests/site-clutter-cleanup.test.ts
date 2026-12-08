@@ -495,4 +495,67 @@ describe('site clutter & persistent scaffold cleanup', () => {
       anchors: [[3, 64, 0]],
     }, ctx)).rejects.toThrow('被别的方块占着');
   });
+
+  it('clears replaceable snow layers in blueprint and single-block build without requiring a shovel', async () => {
+    const accepted = acceptBlueprint({
+      key: 'snow-clear-test',
+      site_mode: 'new',
+      size_xyz: [1, 3, 1],
+      axis_order: 'YZX',
+      palette: ['minecraft:oak_planks'],
+      layers: [[[0]], [[0]], [[0]]],
+    });
+    expect(accepted.ok).toBe(true);
+
+    // 1) Blueprint site clearing on `snow` (which normally requires a shovel to preserve snowballs) succeeds with only iron_pickaxe in stock.
+    const r = createRig({ withPathfinder: true });
+    r.stock.push({ name: 'oak_planks', count: 8, type: registry.itemsByName.oak_planks.id });
+    r.seed('snow', new Vec3(2, 64, 0));
+
+    const desk: BlueprintDesk = {
+      get: () => ({
+        key: 'snow-clear-test',
+        versionId: 'v1',
+        name: 'SnowClear',
+        blueprint: accepted.blueprint!,
+        plan: accepted.plan!,
+        anchor: [2, 64, 0],
+        cursor: 0,
+        survey: null,
+        startedAt: null,
+      }),
+      keys: () => ['snow-clear-test'],
+      activeKey: () => 'snow-clear-test',
+      stored: () => ({}),
+      bind: vi.fn(),
+      survey: vi.fn(),
+      progress: vi.fn(),
+    };
+
+    const msg = await skillBuildBlueprint(r.bot, {
+      skill: 'build',
+      blueprint: 'snow-clear-test',
+      at: [2, 64, 0],
+      confirm: true,
+    }, {
+      aborted: () => false,
+      blueprints: () => desk,
+    } as unknown as SkillContext);
+
+    expect(msg).toContain('开工前清掉了 1 个冲突格');
+    expect(r.dug).toContain('2,64,0');
+    expect(r.bot.blockAt(new Vec3(2, 64, 0))?.name).toBe('oak_planks');
+
+    // 2) Non-blueprint skillBuild auto-clears `snow` without a shovel in stock.
+    r.seed('snow', new Vec3(0, 64, 2));
+    const single = await skillBuild(r.bot, {
+      skill: 'build',
+      material: 'oak_planks',
+      anchors: [[0, 64, 2]],
+    }, { aborted: () => false } as unknown as SkillContext);
+
+    expect(single).toContain('放下了橡木木板');
+    expect(r.dug).toContain('0,64,2');
+    expect(r.bot.blockAt(new Vec3(0, 64, 2))?.name).toBe('oak_planks');
+  });
 });

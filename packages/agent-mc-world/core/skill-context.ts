@@ -337,6 +337,8 @@ export interface SkillContext {
   intended?: Set<string>;
   /** 禁止本步补光，供蓝图清场使用，避免在要求空置的格重新放火把。 */
   noLight?: boolean;
+  /** 允许清场/自动清障时徒手清除地表杂物（雪层、藤蔓、枯叶等），不要求保掉落工具。 */
+  clearing?: boolean;
   /**
    * 个人重生点(床/重生锚)。undefined 表示尚未核实，null 表示已确认失效。
    * World 持有唯一写入口(setPersonalSpawn)，技能只读已观察到的状态。

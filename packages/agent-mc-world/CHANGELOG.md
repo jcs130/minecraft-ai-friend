@@ -1,3 +1,7 @@
+## 0.5.7-rc.160-preview.256
+
+- Allow blueprint site clearing (`clearBlueprintConflicts`) and single-block auto-clear (`skillBuild`) to clear replaceable ground clutter (such as `snow` layers, `leaf_litter`, vines, grass) without requiring a drop-preserving tool like a shovel.
+
 ## 0.5.7-rc.160-preview.255
 
 - Preserve `posture: 'sneak'` (and `movements.allowParkour = false`) during `flee` and non-fighting combat retreat so Deep Dark stealth no longer pops out of crouch into a sprint.

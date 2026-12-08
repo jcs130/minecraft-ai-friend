@@ -10,6 +10,7 @@ import { readDurability, readEnchants } from './item-facts.ts';
 import { itemMatchesPick, pickLabel, pickTargetOf } from './item-pick.ts';
 import { SkillBlocked, type ReserveHit, type SkillContext, type ToolTrace } from './skill-context.ts';
 import { matchItemName, qualifiedItemKey } from './chests.ts';
+import { isReplaceableClutter } from './cell-facts.ts';
 import { zhName } from './names.ts';
 import { itemCustomName } from './item-display.ts';
 
@@ -207,6 +208,9 @@ export function chooseTool(
   }
   const capable = inClass.filter(canDrop);
   if (capable.length === 0) {
+    if (ctx.clearing === true && isReplaceableClutter(block.name)) {
+      return { pick: null, canDrop: true, need, error: null };
+    }
     return {
       pick: null,
       canDrop: false,
@@ -216,6 +220,9 @@ export function chooseTool(
   }
   const usable = plan.mode === 'economy' ? capable.filter((item) => nearBreak(item) === null) : capable;
   if (usable.length === 0) {
+    if (ctx.clearing === true && isReplaceableClutter(block.name)) {
+      return { pick: null, canDrop: true, need, error: null };
+    }
     const worn = capable.map((item) => {
       const d = nearBreak(item)!;
       return `${zhName(item.name)} ${d.left}/${d.max}`;

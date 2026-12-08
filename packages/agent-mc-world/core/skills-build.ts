@@ -533,7 +533,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               continue;
             }
             try {
-              await equipToolFor(bot, existing, ctx);
+              await equipToolFor(bot, existing, { ...ctx, clearing: true });
               const expected = existing;
               await digWithTemporaryScaffoldGuard(bot, expected, ctx, () => {
                 if (!stillInScope()) return '当前世界或连接已变化';
@@ -901,6 +901,7 @@ export async function clearBlueprintConflicts(
         partial: () => { visibilityBlocked = true; },
         batch: undefined,
         noLight: true,
+        clearing: true,
       }, { approachOccluded: false }));
     } catch (err) {
       if (!(err instanceof SkillBlocked) || err.code !== 'target-not-visible') throw err;
