@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.258
+
+- Add 15s cross-round `mc_queue` anti-poll cooldown that compacts redundant running-task status polls and warns against polling instead of `end_turn`.
+- Short-circuit blind `mc_observe {mode:"voxels",detail:"full"}` queries when `observedCells === 0` so multi-KB empty voxel grids are omitted.
+
 ## 0.5.7-rc.160-preview.257
 
 - Add unified 6-category item classification (`weapon_gear`, `tool`, `consumable`, `material`, `misc`, `special`), `safeEmptyHand` protection against full-bag `bot.unequip('hand')` drops, category-based `organize` rules, enchanted/custom-named `toss` guardrails, best-weapon `stow` reminders, and category-filtered `mc_bag {"detail":"storage"}` warehouse overviews + stronger-stored-weapon notices.

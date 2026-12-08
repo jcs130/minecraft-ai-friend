@@ -1158,6 +1158,7 @@ export class MinecraftWorld implements World {
     this.consecutiveObserveCount = 0;
     this.consecutiveSameModeObserve = 0;
     this.lastObserveMode = '';
+    this.lastRunningQueuePoll = null;
   }
 
   private submapScopeState(bot: Bot): { scope: string; generation: string; dimension: string; position: [number, number, number] } {
@@ -1425,6 +1426,7 @@ export class MinecraftWorld implements World {
   private readonly svcRequestToInvitation = new Map<string, string>();
   private readonly fastChatBatchDraftVersions = new Map<string, { version: number; invitations: (string | undefined)[] }>();
   private lastIncomingWhisper: { bot: WeakRef<Bot>; route: string; account: string; uuid: string; at: number } | null = null;
+  private lastRunningQueuePoll: { taskId: number; at: number; count: number; lastFinishedAt: number | null } | null = null;
   private readonly methodLibraries = new Map<string, MethodLibrary>();
 
   private learningRealm(realm: string) {
@@ -4667,6 +4669,25 @@ export class MinecraftWorld implements World {
               return reply(fullData, false, readout, compactText);
             }
             const compactReadout = compactReadoutForText(readout as unknown as Record<string, unknown> | null);
+            const voxelSummary = summary as { observedCells?: unknown; unknownCells?: unknown } | null;
+            if (parsed.mode === 'voxels'
+              && voxelSummary?.observedCells === 0
+              && typeof voxelSummary.unknownCells === 'number'
+              && voxelSummary.unknownCells > 0) {
+              const compactBlind = {
+                status: 'partial',
+                mode: parsed.mode,
+                detail,
+                changed: !unchanged,
+                query_anchor: anchor,
+                observed_at: observedAt,
+                observedCells: 0,
+                unknownCells: voxelSummary.unknownCells,
+                ...(next ? { next_safe_read: { ...next, detail: 'summary' } } : {}),
+                note: '该范围所有采样格均不可见（observedCells=0），已省略空体素明细；请先移动、换视角或改用小范围 summary/sites 查询。',
+              };
+              return reply(fullData, false, readout, compactBlind);
+            }
             return reply(fullData, false, readout, compactFullObserveForText(fullData, compactReadout));
           }
           if (!hasCursor) {
@@ -5034,7 +5055,30 @@ export class MinecraftWorld implements World {
       mc_queue: async (args, ctx) => {
         const readout=this.queueReadout(args);
         const repeated=!this.readGate.answered('mc_queue',roundTokenOf(ctx),readout.stamp);
-        const text=this.toolLog('mc_queue',args,repeated && readout.progress ? readout.progress : readout.text);
+        let compactPollText: string | null = null;
+        if (args.taskId === undefined && args.detail !== 'full' && readout.progress) {
+          const runningId = (readout.data?.current as { running?: { id?: number } | null } | undefined)?.running?.id ?? null;
+          const lastFinishedAt = this.lastFinishedTask?.at ?? null;
+          const nowMs = Date.now();
+          if (runningId !== null) {
+            if (this.lastRunningQueuePoll
+              && this.lastRunningQueuePoll.taskId === runningId
+              && this.lastRunningQueuePoll.lastFinishedAt === lastFinishedAt
+              && nowMs - this.lastRunningQueuePoll.at <= 15_000) {
+              this.lastRunningQueuePoll.count++;
+              this.lastRunningQueuePoll.at = nowMs;
+              compactPollText = readout.progress + (this.lastRunningQueuePoll.count >= 2
+                ? `（⚠ 已连续轮询 ${this.lastRunningQueuePoll.count} 次：任务仍在运行，终态会自动推送，请立刻 end_turn 等待，勿再调用 mc_queue！）`
+                : '');
+            } else {
+              this.lastRunningQueuePoll = { taskId: runningId, at: nowMs, count: 1, lastFinishedAt };
+            }
+          } else {
+            this.lastRunningQueuePoll = null;
+          }
+        }
+        const rawText = compactPollText ?? (repeated && readout.progress ? readout.progress : readout.text);
+        const text=this.toolLog('mc_queue',args,rawText);
         if(!readout.data)return text;
         return {text:args.taskId!==undefined||args.detail==='full'?'[任务读数结构] '+JSON.stringify(readout.data)+'\n'+text:text,data:readout.data};
       },
@@ -7726,6 +7770,7 @@ export class MinecraftWorld implements World {
       if (!methodAdmission && mode.mode === 'now' && this.methodOwnsBody()) this.methods.stop('紧急身体任务已受理，原身体方法取消');
       this.interruptIdle('task');
     }, name);
+    if (admitted) this.lastRunningQueuePoll = null;
     if (admitted && !completedImmediately) {
       if (name === 'mc_do' && mode.mode === 'now'
         && prevRunningForCut?.skill && ['goto', 'ride', 'swim', 'follow', 'follow_route', 'goto_player', 'transit'].includes(prevRunningForCut.skill)

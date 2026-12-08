@@ -490,3 +490,54 @@ describe('Workstream B: persistent world-scoped self-built ownership & Blueprint
     expect(book.siteAt([-507, 71, 361])).toBeNull(); // outside [ax, ax + 5)
   });
 });
+
+describe('Context redundancy guardrails: mc_queue cross-round cooldown & blind mc_observe short-circuit', () => {
+  it('compacts repeated cross-round mc_queue polls within 15s and warns against polling loops', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const h = methodHarness('1.21.11');
+    try {
+      const first = h.exec.submitDetailed([{ skill: 'control', keys: ['sneak'], durationMs: 4000, mode: 'ground' }], 'append');
+      const queueTool = h.world.tools().find((t) => t.name === 'mc_queue')!;
+      const r1 = await queueTool.handler({}, { role: 'test', log: h.host.log, round: 1 }) as { text: string; data?: any };
+      expect(r1.text).toContain('[队列]');
+
+      // Next round within 15s for the exact same running task -> compacts + warns
+      vi.advanceTimersByTime(1000);
+      const r2 = await queueTool.handler({}, { role: 'test', log: h.host.log, round: 2 }) as { text: string; data?: any };
+      expect(r2.text).toContain('[队列现读]');
+      expect(r2.text).toContain('已连续轮询 2 次');
+      expect(r2.text).toContain('end_turn');
+      expect(r2.data?.current?.running?.id).toBe(first.taskId);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('short-circuits mc_observe detail:full when all sampled voxels are unobservable (observedCells === 0)', async () => {
+    const h = methodHarness('1.21.11');
+    const detach = installWorldIdentity(h.bot as unknown as Bot);
+    try {
+      const bot = h.bot as unknown as Bot;
+      bot._client.emit('login', { worldState: { name: 'minecraft:world_new' } });
+      // Fill underground layers solidly so queries strictly below the sealed stone floor have zero line of sight.
+      for (let y = 56; y <= 63; y++) {
+        for (let x = -5; x <= 5; x++) {
+          for (let z = -5; z <= 5; z++) h.set(x, y, z, 'stone');
+        }
+      }
+      const observeTool = h.world.tools().find((t) => t.name === 'mc_observe')!;
+      const res = await observeTool.handler({
+        mode: 'voxels',
+        bounds: [-4, -8, -4, 4, -2, 4],
+        detail: 'full',
+      }, { role: 'test', log: h.host.log, round: 1 }) as { text: string };
+      expect(res.text).toContain('"observedCells":0');
+      expect(res.text).toContain('已省略空体素明细');
+      expect(res.text.length).toBeLessThan(600);
+    } finally {
+      detach();
+      h.close();
+    }
+  });
+});
