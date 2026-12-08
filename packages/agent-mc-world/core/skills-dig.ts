@@ -496,6 +496,25 @@ export const TRANSIT_BOUNDARY_BLOCKS = new Set([
 /** 挖不动(或慢到不值当)就停下的硬块。只陈述挖不动这件事,不冒充维度语义。 */
 export const TUNNEL_HARD_BLOCKS = new Set(['obsidian', 'crying_obsidian']);
 
+/** 原版生存模式完全无法破坏的方块。 */
+export const TUNNEL_UNBREAKABLE_BLOCKS = new Set([
+  'bedrock', 'reinforced_deepslate', 'barrier',
+  'command_block', 'chain_command_block', 'repeating_command_block',
+  'structure_block', 'jigsaw', 'end_portal_frame',
+]);
+
+/** 若目标格为不可破坏方块则返回提示语，否则返回 null。 */
+export function tunnelUnbreakableWord(
+  b: { name: string; boundingBox?: string; diggable?: boolean } | null | undefined,
+  cc: Cell,
+): string | null {
+  if (!b || b.boundingBox !== 'block') return null;
+  if (b.diggable === false || TUNNEL_UNBREAKABLE_BLOCKS.has(b.name)) {
+    return `挖到 (${cc.x}, ${cc.y}, ${cc.z}) 的${zhName(b.name)}跟前,这是不可破坏方块,停在这。`;
+  }
+  return null;
+}
+
 /** tunnel 撞上这一格该说的那句话;不该停就是 null */
 export function tunnelStopWord(name: string, cc: Cell): string | null {
   if (TRANSIT_BOUNDARY_BLOCKS.has(name)) {
@@ -861,6 +880,10 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         }
       }
       if (allowReposition && await repositionForSpiralFace(pending)) continue;
+      for (const cell of pending) {
+        const unbreakable = tunnelUnbreakableWord(blockAtCell(bot, cell), cell);
+        if (unbreakable) return stop(unbreakable, 'unbreakable-block');
+      }
       const blocker = firstBlockingBlock(bot, pending[0], true);
       const remedy = blocker
         ? `可见遮挡：${cellText(blocker.cell)} 的${zhName(blocker.name)}。先选安全站位或核对能否移除遮挡格。`
@@ -905,6 +928,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         if (LIQUIDS.has(b.name)) return stop(`挖到 (${cc.x}, ${cc.y}, ${cc.z}) 碰上${zhName(b.name)},停在这。`);
         const boundary = tunnelStopWord(b.name, cc);
         if (boundary) return stop(boundary);
+        const unbreakable = tunnelUnbreakableWord(b, cc);
+        if (unbreakable) return stop(unbreakable, 'unbreakable-block');
         const guard = ledgerBlockFact(bot, ctx, cc);
         if (guard) return stop(`挖到${guard}跟前,里头的东西不能跟着挖没,停在这。`);
       }
@@ -962,6 +987,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         if (LIQUIDS.has(b.name)) return stop(`挖到 (${cc.x}, ${cc.y}, ${cc.z}) 碰上${zhName(b.name)},停在这。`);
         const boundary = tunnelStopWord(b.name, cc);
         if (boundary) return stop(boundary);
+        const unbreakable = tunnelUnbreakableWord(b, cc);
+        if (unbreakable) return stop(unbreakable, 'unbreakable-block');
         const guard = ledgerBlockFact(bot, ctx, cc);
         if (guard) return stop(`挖到${guard}跟前,里头的东西不能跟着挖没,停在这。`);
       }
@@ -1035,6 +1062,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       if (b && LIQUIDS.has(b.name)) return stop(`挖到 (${cc.x}, ${cc.y}, ${cc.z}) 碰上${zhName(b.name)},停在这。`);
       const boundary = b ? tunnelStopWord(b.name, cc) : null;
       if (boundary) return stop(boundary);
+      const unbreakable = tunnelUnbreakableWord(b, cc);
+      if (unbreakable) return stop(unbreakable, 'unbreakable-block');
       const guard = ledgerBlockFact(bot, ctx, cc);
       if (guard) return stop(`挖到${guard}跟前,里头的东西不能跟着挖没,停在这。`);
     }

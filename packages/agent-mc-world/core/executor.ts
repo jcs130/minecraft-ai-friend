@@ -469,7 +469,8 @@ export function deriveExpect(bot: Bot, call: SkillCall): Expectation | null {
       const p = bot.entity?.position;
       // 下行隧道省略 until 时默认遇新矿石(#ores)早停，因此同样不再拿「必须到达终点」作后置否决判据。
       if (call.until === undefined && p && c.y < Math.floor(p.y)) return null;
-      if (p && Math.floor(p.x) === c.x && Math.floor(p.y) === c.y && Math.floor(p.z) === c.z) return null;
+      // 终点已在 near 默认容差内时，near 恒真，不能用于核验是否挖通；冻结后的相对锚点也适用。
+      if (p && Math.hypot(Math.floor(p.x) - c.x, Math.floor(p.y) - c.y, Math.floor(p.z) - c.z) <= NEAR_DEFAULT) return null;
       return { near: call.at };
     }
     // collect.count 计方块，掉落数量、名称及归属均可能不同，因此不推导物品存量期望。
@@ -6389,6 +6390,9 @@ export class Executor {
             || call.skill === 'craft'
             // Being near a target cannot prove a safe landing or overturn its failure.
             || call.skill === 'land' || call.skill === 'flight' && call.land !== false
+            // A blocked tunnel or unchanged positional readout must not be overturned by derived { near }.
+            || (call.skill === 'tunnel' && call.expect === undefined)
+            || (call.expect === undefined && expect !== null && 'near' in expect && effectReadbacks.get(i)?.status === 'unchanged')
             || blocked?.code === 'container-window-rollback' || blocked?.code === 'container-transfer-unconfirmed' || blocked?.code === 'use-hand-changed'
             || blocked?.code === 'execution-context-changed'
             || isInventoryClickError(err);
@@ -6690,7 +6694,7 @@ export class Executor {
     this.unresolvedIntents.delete(key);
     this.unresolvedIntents.set(key, { attempts, at, evidence, after });
     if (this.unresolvedIntents.size > 128) this.unresolvedIntents.delete(this.unresolvedIntents.keys().next().value!);
-    if (!(attempts === 2 || attempts === 5 || attempts % 10 === 0)) return undefined;
+    if (!(attempts === 2 || attempts === 3 || attempts === 5 || attempts % 10 === 0)) return undefined;
     return {
       attempts, previousReceipt: maskCoords(repeated ? prior.evidence : '').slice(0, 180),
       scope: before?.scope ?? after?.scope ?? 'shape',
