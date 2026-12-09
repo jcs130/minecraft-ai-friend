@@ -472,4 +472,54 @@ describe('closure-mainline-79 site grading, foundation underpinning & yard prote
     // Only 1 dig call actually ran (far mounds stopped at fail-streak cap without digging)
     expect((sim.bot.dig as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
   });
+
+  it('marks retrofit first-time survey as partial (never completed/ok) with prominent leading not-started warning', async () => {
+    const sim = createSimWorld([10.5, 64, 11.5]);
+    sim.set(10, 64, 10, 'jungle_log'); // site conflict
+
+    const compiled = compileBlueprintOps({
+      site_mode: 'retrofit',
+      size_xyz: [2, 1, 1],
+      ops: [{ op: 'fill', from: [0, 0, 0], to: [1, 0, 0], block: 'oak_planks' }],
+    });
+    expect('error' in compiled).toBe(false);
+    if ('error' in compiled) return;
+    const acc = acceptBlueprint(compiled.submission);
+    expect(acc.ok).toBe(true);
+    if (!acc.ok || !acc.blueprint || !acc.plan) return;
+
+    let savedSurvey: unknown = null;
+    const site: BlueprintSite = {
+      key: 'jungle-cabin-v2',
+      anchor: null,
+      startedAt: null,
+      survey: null,
+      cursor: 0,
+      blueprint: acc.blueprint,
+      plan: acc.plan,
+    } as unknown as BlueprintSite;
+    const baseCtx = sim.makeCtx(new Map([['jungle-cabin-v2', site]]));
+    const desk = baseCtx.blueprints!() as any;
+    desk.survey = (_k: string, _a: [number, number, number], s: unknown) => { savedSurvey = s; };
+    const partials: string[] = [];
+    const ctx: SkillContext = {
+      ...baseCtx,
+      partial: (why: string) => { partials.push(why); },
+    };
+
+    const receipt = await skillBuildBlueprint(
+      sim.bot,
+      { skill: 'build', blueprint: 'jungle-cabin-v2', at: [10, 64, 10] },
+      ctx,
+    );
+    expect(savedSurvey).toBeTruthy();
+    expect(partials.length).toBe(1);
+    expect(partials[0]).toContain('⚠尚未开工');
+    expect(partials[0]).toContain('绝对不是施工完成');
+    expect(partials[0]).toContain('"confirm":true');
+    expect(receipt.split('\n')[0]).toContain('⚠尚未开工');
+    // 0 blocks placed!
+    expect(sim.get(10, 64, 10)).toBe('jungle_log');
+    expect(sim.get(11, 64, 10)).toBe('air');
+  });
 });

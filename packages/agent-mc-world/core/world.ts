@@ -8183,7 +8183,7 @@ export class MinecraftWorld implements World {
       this.blueprintRevisionContext(op.key),
       siteDossier,
       `[建筑需求]\n${op.brief}`,
-      '使用 mc_blueprint_submit 交稿：优先使用声明式建造原语 ops（walls/frame/gable_roof/hip_roof/window/door/staircase/fill+blend）生成清晰体块与正确朝向状态，而非易出错的手写字符矩阵；保留格在 retrofit 模式下用 structure_void。',
+      '使用 mc_blueprint_submit 交稿：优先使用声明式建造原语 ops（walls/frame/gable_roof/hip_roof/window/door/staircase/fill+blend）生成清晰体块与正确朝向状态，而非易出错的手写字符矩阵；新建独立建筑（含在林地/空地上建新房）请用 site_mode:"new"，仅在保留原有建筑主体做改建/扩建时才用 site_mode:"retrofit"（保留格用 structure_void）。',
       '精确体素目标契约（极其重要）：交稿的蓝图会被逐格严格比对施工——多一格、少一格、错一格材质或朝向都不算完工！请依据上方[现场实测地形与既有方块]及[可用材料库存]精确算出每一层尺寸、地基贴合高程（无悬空底脚）、室内净空 air、>=2 格高通畅门洞与可施工材料配比；优先选用当前随身/箱内已有或本地易得材料。',
       '建筑审美原则：避免纯单材方盒与无支撑悬空带；采用 60/30/10 生存友好配色（混搭墙体+木/柱骨架+独立屋檐/玻璃板窗/照明收边），做出外凸骨架或内凹窗洞的立面进深与坡屋顶轮廓；核对入口、通道净空（>=2格）与层间楼梯。若 mc_blueprint_submit 返回几何或校验提示，请在下一轮修正并重新提交。交稿只保存设计，不开始施工。',
     ].filter(Boolean).join('\n');

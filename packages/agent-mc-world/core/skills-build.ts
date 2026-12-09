@@ -2134,10 +2134,16 @@ export async function skillBuildBlueprint(
     const trivialRetrofit = call.confirm === true && diff.unknown === 0
       && diff.conflicts.every((c) => isReplaceableClutter(c.actual));
     if (!trivialRetrofit) {
+      const nextAction = conflicts > 0
+        ? `请审阅冲突后用 {"skill":"build","blueprint":"${site.key}","confirm":true} 清场并正式施工`
+        : `请再用 {"skill":"build","blueprint":"${site.key}"} 正式开工放置`;
+      const partialSummary = `「${site.key}」⚠尚未开工（仅保存初始探测，0 格已放，绝对不是施工完成！）：`
+        + `待施工 ${survey.missing} 格、冲突 ${conflicts} 格；${nextAction}`;
+      ctx.partial?.(partialSummary);
       return [
-        `${head}:我完成并保存了初始探测;这一次没有改动任何方块。`,
-        `已符合 ${survey.matched} 格,待施工 ${survey.missing} 格,冲突 ${conflicts} 格`
-          + `${survey.unknown > 0 ? `,另有 ${survey.unknown} 格区块没加载` : ''}。`,
+        `${partialSummary}。`,
+        `${head}: 已符合 ${survey.matched} 格,待施工 ${survey.missing} 格,冲突 ${conflicts} 格`
+          + `${survey.unknown > 0 ? `,另有 ${survey.unknown} 格区块没加载` : ''}（这一次没有改动任何方块）。`,
         survey.samples.length > 0 ? `冲突样本:${survey.samples.join('、')}。` : '',
         conflicts > 0
           ? '先审阅现场；接受清掉这些冲突格就用同一锚点再 build 并带 confirm:true，'
@@ -2600,6 +2606,8 @@ export async function skillBuildBlueprint(
       + (sampleText ? `；差异样本：${sampleText}` : '')
       + '。请继续用 build confirm:true 清掉多余/错块或补齐缺格，直到 0 差异再算完工。';
     ctx.partial?.(exactMismatchNote);
+  } else if (!stopNote && !exactMatched && failures.length === 0 && !canopyDeferNote && cursor < total) {
+    ctx.partial?.(`蓝图「${site.key}」尚未完工（游标 ${cursor}/${total}，仍有 ${total - cursor} 步待施工）`);
   }
   const doneNote = exactMatched ? '整张图施工完了（逐格完全匹配：0 少、0 错、0 多）' : '';
   // 完工后写入长期成果登记；activeSites 在逐格完全匹配完成时结束。

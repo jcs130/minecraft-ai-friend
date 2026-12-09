@@ -1,3 +1,8 @@
+## 0.5.7-rc.160-preview.297
+
+- Fix instant false-completion bug on `retrofit` blueprint first-time survey (`skillBuildBlueprint` in `core/skills-build.ts`): call `ctx.partial(...)` (so the executor emits `phase: "partial"`, `outcome: "partial"`, NEVER `phase: "completed", outcome: "ok"`!) and lead line 1 with `⚠尚未开工（仅保存初始探测，0 格已放，绝对不是施工完成！）` plus the exact follow-up `build` call before truncation; also enforce a final invariant guard so non-`dryRun`, non-`stopAfter` blueprint builds never complete without exact voxel match.
+- Clarify `site_mode:"new"` vs `site_mode:"retrofit"` in `blueprintDesign` brief (`core/world.ts`) so newly designed houses on empty/forest land use `"new"` instead of `"retrofit"`.
+
 ## 0.5.7-rc.160-preview.296
 
 - Harden `level` (`gradeSiteArea`, `scanSiteGradePlan`, `isSafeGradeShaveCell`) and `auditBuiltStructureSite` against aimless pacing and accidental shaving of completed structures:
