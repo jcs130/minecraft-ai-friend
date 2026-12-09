@@ -574,8 +574,14 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         design: {
           type: 'object', additionalProperties: false,
-          description: 'Ask the configured host design service to draft a structure. A result event follows; no construction starts.',
-          properties: { key: { type: 'string' }, name: { type: 'string' }, brief: { type: 'string', maxLength: 4000 } },
+          description: 'Ask the configured deep-thinking design model to synthesize a site-adapted, voxel-exact blueprint from real local terrain, existing structures, and available materials. A result event follows; no construction starts.',
+          properties: {
+            key: { type: 'string' },
+            name: { type: 'string' },
+            brief: { type: 'string', maxLength: 4000 },
+            at: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3, description: '可选：目标工地原点/中心 [x,y,z]，用于自动采集现场地形高程与既有方块供强模型精确算图' },
+            size: { type: 'array', items: { type: 'integer', minimum: 3, maximum: 24 }, minItems: 3, maxItems: 3, description: '可选：期望外包尺寸 [sx,sy,sz]' },
+          },
           required: ['key', 'brief'],
         },
         catalog: {

@@ -1,6 +1,6 @@
 import {
   forEachCell, isAirState, isStructureVoidState, validateBlueprintLabel, type BlueprintLabel,
-  type NormalizedBlueprint, type SizeXYZ, type VoxelMetrics,
+  type NormalizedBlueprint, type PositionXYZ, type SizeXYZ, type VoxelMetrics,
 } from './blueprint.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, billForSteps, BLUEPRINT_MAX_OUTPUT_CHARS, renderBlueprintFailures, type BlueprintPlan,
@@ -87,7 +87,7 @@ export type BlueprintOp =
       kind: 'save'; submission: Record<string, unknown>; label: BlueprintLabel; append: boolean;
       jobId: string | null; versionId: string | null;
     }
-  | { kind: 'design'; key: string; name: string | null; brief: string }
+  | { kind: 'design'; key: string; name: string | null; brief: string; at?: PositionXYZ; size?: PositionXYZ }
   | { kind: 'accept'; key: string; versionId: string; contentHash: string }
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
@@ -205,11 +205,26 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     return { error: `${which}.${err.path ?? '?'}: ${err.reason ?? err.message ?? '写法不对'}` };
   }
   if (which === 'design') {
-    if (Object.keys(body).some(key => !['key', 'name', 'brief'].includes(key))
+    if (Object.keys(body).some(key => !['key', 'name', 'brief', 'at', 'size'].includes(key))
       || typeof body.brief !== 'string' || !body.brief.trim() || body.brief.length > 4000) {
-      return { error: 'design 要 key、最多 4000 字的 brief 及可选 name。' };
+      return { error: 'design 要 key、最多 4000 字的 brief 及可选 name、at([x,y,z])、size([sx,sy,sz])。' };
     }
-    return { kind: 'design', key: label.key, name: label.name ?? null, brief: body.brief.trim() };
+    let at: PositionXYZ | undefined;
+    if (body.at !== undefined) {
+      if (!Array.isArray(body.at) || body.at.length !== 3 || !body.at.every(v => typeof v === 'number' && Number.isSafeInteger(v))) {
+        return { error: 'design.at 要是 [x, y, z] 整数世界坐标。' };
+      }
+      at = [body.at[0], body.at[1], body.at[2]];
+    }
+    let size: PositionXYZ | undefined;
+    if (body.size !== undefined) {
+      if (!Array.isArray(body.size) || body.size.length !== 3
+        || !body.size.every(v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 3 && v <= 24)) {
+        return { error: 'design.size 要是 [sx, sy, sz]（每维 3..24 的整数）。' };
+      }
+      size = [body.size[0], body.size[1], body.size[2]];
+    }
+    return { kind: 'design', key: label.key, name: label.name ?? null, brief: body.brief.trim(), ...(at ? { at } : {}), ...(size ? { size } : {}) };
   }
   if (which === 'import_template') {
     if (Object.keys(body).some(key => key !== 'id' && key !== 'key' && key !== 'name')) {

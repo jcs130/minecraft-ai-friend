@@ -49,7 +49,7 @@ import { formatPostBuildReviewHint } from './blueprint-design.ts';
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
 import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { BlueprintRetryBook } from './blueprint-retry.ts';
-import { skillExcavate } from './skills-dig.ts';
+import { ensureAxeForWoodWork, skillExcavate } from './skills-dig.ts';
 import { enterBlueprintBuildScaffold } from './pathfinder-perf.ts';
 import { findBorrowedWaterlineSupport } from './water-observation.ts';
 import { captureTemporaryScaffoldScope, digWithTemporaryScaffoldGuard, forgetPersistedTemporaryScaffolds,
@@ -995,6 +995,12 @@ export async function clearBlueprintConflicts(
         + zhName(entry.actual.replace('minecraft:', ''))),
     );
   }
+  const axePrepNote = await ensureAxeForWoodWork(
+    bot,
+    conflicts.map((entry) => ({ x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] })),
+    ctx,
+  );
+  if (axePrepNote) notes.push(axePrepNote);
   const MAX_CLEAR_PASSES = 6;
   const isClearDeferral = (err: unknown): boolean => {
     if (!(err instanceof SkillBlocked)) return false;
@@ -1688,11 +1694,34 @@ export async function skillBuildBlueprint(
       ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
       : '';
     const reclaimedDone = await reclaimSiteScaffold(bot, ctx, site.key);
+    const exactDiff = whole
+      ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 8 })
+      : null;
+    const extraCount = exactDiff ? exactDiff.conflictCounts['should-be-air'] : 0;
+    const wrongCount = exactDiff ? exactDiff.conflictCounts['wrong-block'] : 0;
+    const missingCount = exactDiff ? exactDiff.missing : 0;
+    const unknownCount = exactDiff ? exactDiff.unknown : 0;
+    const exactMatch = !whole || (extraCount === 0 && wrongCount === 0 && missingCount === 0 && unknownCount === 0);
+    if (whole && !exactMatch && exactDiff) {
+      const sampleText = exactDiff.conflicts.slice(0, 5)
+        .map((c) => `(${c.pos.join(',')})现为${c.actual}应为${c.expect}`)
+        .join('；');
+      const mismatchMsg = `未达到逐格完全匹配（多一格少一格都不算完工）：少 ${missingCount} 格、错 ${wrongCount} 格、多 ${extraCount} 格${unknownCount > 0 ? `、未加载 ${unknownCount} 格` : ''}`
+        + (sampleText ? `；差异样本：${sampleText}` : '')
+        + '。请继续用 build confirm:true 清掉多余/错块或补齐缺格，直至 0 差异才算完工。';
+      ctx.partial?.(mismatchMsg);
+      return [
+        `${head}:主体放置步骤虽已对齐，但整图逐格核对尚未完全匹配（${mismatchMsg}）`,
+        skipNote,
+        reclaimedDone,
+        roadmark,
+      ].filter(Boolean).join('\n');
+    }
     const siteAudit = whole ? formatSiteFinishAudit(auditBuiltStructureSite(bot, site, anchor, ctx, intended)) : '';
     const reviewDone = whole ? formatPostBuildReviewHint(site.key, bboxFromAnchorSize(anchor, site.blueprint.size_xyz)) : '';
     return [
-      `${head}:${whole ? '整张图' : `到第 ${call.stopAfter} 层这一段`}已经跟世界对上了,`
-        + `没有要补的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}。`,
+      `${head}:${whole ? '整张图已经跟世界逐格完全匹配（0 少、0 错、0 多）' : `到第 ${call.stopAfter} 层这一段已经跟世界对上了`},`
+        + `没有要补或要清的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}。`,
       skipNote,
       reclaimedDone,
       siteAudit,
@@ -1863,9 +1892,28 @@ export async function skillBuildBlueprint(
   const stopNote = call.stopAfter !== undefined && failures.length === 0 && cursor >= effectiveLimit
     ? `按你说的停在第 ${call.stopAfter} 层(第 ${effectiveLimit}/${total} 步)`
     : '';
-  const doneNote = failures.length === 0 && !stopNote && !canopyDeferNote && cursor >= total ? '整张图施工完了' : '';
-  // 完工后写入长期成果登记；activeSites 在施工游标完成时结束。
-  if (cursor >= total) noteBlueprintWork(bot, ctx, site, anchor);
+  const candidateComplete = failures.length === 0 && !stopNote && !canopyDeferNote && cursor >= total;
+  const finalExactDiff = candidateComplete
+    ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 8 })
+    : null;
+  const finalExtra = finalExactDiff ? finalExactDiff.conflictCounts['should-be-air'] : 0;
+  const finalWrong = finalExactDiff ? finalExactDiff.conflictCounts['wrong-block'] : 0;
+  const finalMissing = finalExactDiff ? finalExactDiff.missing : 0;
+  const finalUnknown = finalExactDiff ? finalExactDiff.unknown : 0;
+  const exactMatched = candidateComplete && finalExtra === 0 && finalWrong === 0 && finalMissing === 0 && finalUnknown === 0;
+  let exactMismatchNote = '';
+  if (candidateComplete && !exactMatched && finalExactDiff) {
+    const sampleText = finalExactDiff.conflicts.slice(0, 5)
+      .map((c) => `(${c.pos.join(',')})现为${c.actual}应为${c.expect}`)
+      .join('；');
+    exactMismatchNote = `未达到逐格完全匹配（多一格少一格都不算完工）：少 ${finalMissing} 格、错 ${finalWrong} 格、多 ${finalExtra} 格${finalUnknown > 0 ? `、未加载 ${finalUnknown} 格` : ''}`
+      + (sampleText ? `；差异样本：${sampleText}` : '')
+      + '。请继续用 build confirm:true 清掉多余/错块或补齐缺格，直到 0 差异再算完工。';
+    ctx.partial?.(exactMismatchNote);
+  }
+  const doneNote = exactMatched ? '整张图施工完了（逐格完全匹配：0 少、0 错、0 多）' : '';
+  // 完工后写入长期成果登记；activeSites 在逐格完全匹配完成时结束。
+  if (exactMatched) noteBlueprintWork(bot, ctx, site, anchor);
   // placed 计已完成步骤，不要求连续；cursor 是 done 的连续前缀长度，两者分别报告。
   const placedList = placedSteps.length === 0 ? ''
     : `(第 ${placedSteps.slice(0, 8).map((i) => i + 1).join('、')} 步`
@@ -1896,6 +1944,7 @@ export async function skillBuildBlueprint(
       + `${doneNote ? `,${doneNote}` : ''}${stopNote ? `,${stopNote}` : ''}。`,
     canopyDeferNote,
     failNote,
+    exactMismatchNote,
     cleared > 0 ? `开工前清掉了 ${cleared} 个冲突格。` : '',
     skipNote,
     readback,

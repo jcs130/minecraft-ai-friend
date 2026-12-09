@@ -8,7 +8,7 @@ export { MinecraftAgentClient, type MinecraftActionBatch, type MinecraftClientOp
 export * from './task-agent.ts';
 export { createMinecraftTaskChatModel } from './task-model.ts';
 export { MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, createMinecraftTaskAgentTool,
-  type MinecraftTaskSnapshot, type MinecraftTaskEvent } from './task-worker.ts';
+  type MinecraftTaskActiveSummary, type MinecraftTaskSnapshot, type MinecraftTaskEvent } from './task-worker.ts';
 export { createResponsesTaskDecider, type MinecraftTaskResponsesOptions } from './task-model.ts';
 export { createMinecraftSceneModel, type MinecraftSceneModelOptions } from './scene-model.ts';
 export { MINECRAFT_CHOICE_DECL } from './choice.ts';

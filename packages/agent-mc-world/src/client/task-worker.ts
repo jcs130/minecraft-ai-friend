@@ -6,6 +6,14 @@ import { MinecraftTaskStore, type StoredGoal } from './task-store.ts';
 import { awaitTaskRead, runMinecraftTask, taskVerificationEvidence, type MinecraftTaskBodyPort, type MinecraftTaskOptions,
   type MinecraftTaskStep, type MinecraftTaskResult, type MinecraftTaskVerification } from './task-agent.ts';
 
+export type MinecraftTaskActiveSummary = {
+  id: string;
+  run: string;
+  goal: string;
+  stepCount: number;
+  lastStep?: string;
+};
+
 export type MinecraftTaskSnapshot = {
   id: string;
   run: string;
@@ -83,7 +91,7 @@ export class MinecraftTaskWorker {
     if (release === null) throw new Error('Another controller owns this body');
     try { this.store.save(entry); } catch (error) { release?.(); throw error; }
     this.active = id;
-    this.emit(entry, 'accepted', 'accepted', { status: 'running' });
+    this.emit(entry, 'accepted', 'accepted', { status: 'running', goal: entry.goal.slice(0, 200) });
     const done = Promise.resolve().then(() => runMinecraftTask(this.body, goal, {
       ...this.options,
       ...(context ? { context } : {}),
@@ -128,6 +136,23 @@ export class MinecraftTaskWorker {
   activeTask(): { id: string; run: string } | null {
     if (!this.job || this.job.entry.snapshot.status !== 'running') return null;
     return { id: this.job.id, run: this.job.entry.snapshot.run };
+  }
+
+  /** 返回当前正在运行的后台工单摘要，用于现场快照与语音解说反馈，避免主脑/解说误判“发呆”。 */
+  activeSummary(): MinecraftTaskActiveSummary | null {
+    if (!this.job || this.job.entry.snapshot.status !== 'running') return null;
+    const entry = this.job.entry;
+    const latest = entry.steps.length > 0 ? entry.steps[entry.steps.length - 1] : undefined;
+    const lastStep = latest
+      ? `${latest.tool}${latest.failed ? '(失败)' : latest.execution?.phase ? `(${latest.execution.phase})` : latest.returned ? '(ok)' : '(进行中)'}`
+      : undefined;
+    return {
+      id: this.job.id,
+      run: entry.snapshot.run,
+      goal: entry.goal.replace(/\s+/g, ' ').trim(),
+      stepCount: entry.steps.length,
+      ...(lastStep ? { lastStep } : {}),
+    };
   }
 
   /** 主脑显式急停或 queue:"now" 抢占身体时，协作让位并温和取消后台 Worker。 */

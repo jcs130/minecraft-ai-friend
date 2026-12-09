@@ -53,9 +53,11 @@ export async function previewBlueprint(options: BlueprintPreviewOptions, signal:
     { sampleLimit: 3 });
   const bill = billForSteps(diff.remaining, { carried, stored });
   const conflictCount = diff.conflictCounts['wrong-block'] + diff.conflictCounts['should-be-air'];
+  const exactMatch = diff.missing === 0 && conflictCount === 0 && diff.unknown === 0;
   const lines = [
     `蓝图「${key}」${versionId} @(${anchor.join(',')})，可见采样 ${startedAt} 至 ${finishedAt}。`,
-    `读到 ${observations.size}/${attempted} 格；对上 ${diff.matched}，可见待改 ${diff.missing}，可见冲突 ${conflictCount}，未知 ${diff.unknown}。`,
+    `读到 ${observations.size}/${attempted} 格；对上 ${diff.matched}，可见待改(少) ${diff.missing}，错块 ${diff.conflictCounts['wrong-block']}，多余(该空) ${diff.conflictCounts['should-be-air']}，未知 ${diff.unknown}。`,
+    `逐格完全匹配判定：${exactMatch ? '已完全匹配（0 少、0 错、0 多）' : '未完全匹配（多一格少一格都不算完工）'}。`,
   ];
   for (const conflict of diff.conflicts) {
     lines.push(`(${conflict.pos.join(',')}) 当前 ${conflict.actual}，设计 ${conflict.expect}。`);

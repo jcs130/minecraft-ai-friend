@@ -1457,8 +1457,9 @@ export class MinecraftWorld implements World {
       ? `个人重生点：[${zhDimension(spawn.dimension)}] (${Math.round(spawn.x)}, ${Math.round(spawn.y)}, ${Math.round(spawn.z)})，${reading?.from === 'player.dat' ? '来源 player.dat，方块类型未核实' : `来源 ${spawn.source}（服务端设点回执对应的交互方块）`}。${observed}`
       : spawn === null ? `个人重生点已确认失效，重生落点由服务端决定。${observed}`
         : '个人重生点尚未核实；未核实不表示没有重生点。';
+    const working = Boolean(this.executor?.status()?.running || this.combat?.active || this.reflexes?.environmentOwnerKind);
     return [...narrateWorldSegments(snap, this.nearMarkNote(snap.position), null, 'current',
-      username => this.socialRoster.describePlayer(this.socialScope(), username)),
+      username => this.socialRoster.describePlayer(this.socialScope(), username), working),
       {key:'carriedInventory' as const,text,cmp:text},
       {key:'respawn' as const,text:respawn,cmp:respawn}];
   }
@@ -8124,16 +8125,19 @@ export class MinecraftWorld implements World {
     this.designCancellation = controller;
     const scope = this.realmKey();
     const current = () => !this.shuttingDown && !controller.signal.aborted && this.designInFlight === job && this.realmKey() === scope;
+    const siteDossier = this.blueprintDesignSiteDossier(op.at, op.size);
     const brief = [
       `设计 Minecraft 建筑或工程。蓝图键 ${op.key}，本轮 job_id ${job.id}。`,
       this.blueprintRevisionContext(op.key),
-      op.brief,
+      siteDossier,
+      `[建筑需求]\n${op.brief}`,
       '使用 mc_blueprint_submit 交稿：优先使用声明式建造原语 ops（walls/frame/gable_roof/hip_roof/window/door/staircase/fill+blend）生成清晰体块与正确朝向状态，而非易出错的手写字符矩阵；保留格在 retrofit 模式下用 structure_void。',
-      '建筑审美原则：避免纯单材方盒与无支撑悬空带；采用 60/30/10 生存友好配色（混搭墙体+木/柱骨架+独立屋檐/玻璃板窗/照明收边），做出外凸骨架或内凹窗洞的立面进深与坡屋顶轮廓；核对入口、通道净空（>=2格）与层间楼梯。交稿只保存设计，不开始施工；完工后建议用 mc_review_view(mode:"third", purpose:"build_critique") 复检外景。',
+      '精确体素目标契约（极其重要）：交稿的蓝图会被逐格严格比对施工——多一格、少一格、错一格材质或朝向都不算完工！请依据上方[现场实测地形与既有方块]及[可用材料库存]精确算出每一层尺寸、地基贴合高程（无悬空底脚）、室内净空 air、>=2 格高通畅门洞与可施工材料配比；优先选用当前随身/箱内已有或本地易得材料。',
+      '建筑审美原则：避免纯单材方盒与无支撑悬空带；采用 60/30/10 生存友好配色（混搭墙体+木/柱骨架+独立屋檐/玻璃板窗/照明收边），做出外凸骨架或内凹窗洞的立面进深与坡屋顶轮廓；核对入口、通道净空（>=2格）与层间楼梯。若 mc_blueprint_submit 返回几何或校验提示，请在下一轮修正并重新提交。交稿只保存设计，不开始施工。',
     ].filter(Boolean).join('\n');
     void Promise.resolve().then(async () => {
       controller.signal.throwIfAborted();
-      const result = await request({ brief, tools: ['mc_blueprint_submit'], hint: { rounds: 3 } }, controller.signal);
+      const result = await request({ brief, tools: ['mc_blueprint_submit'], hint: { rounds: 5 } }, controller.signal);
       if (!current()) return;
       if (!this.finishDesignOutput(op, job, 'text' in result ? result.text.slice(0, 700) : '')) {
         this.designFailed(op, ['error' in result ? result.error : '没有有效交稿']);
@@ -8146,7 +8150,108 @@ export class MinecraftWorld implements World {
         this.designCancellation = null;
       }
     });
-    return { text: `蓝图构思 ${job.id} 已受理。图稿完成后会有事件。`, meta: { blueprintDesignJobId: job.id } };
+    return { text: `蓝图构思 ${job.id} 已受理（已附带现场地形、既有方块与库存信息供强模型精确算图）。图稿完成后会有事件。`, meta: { blueprintDesignJobId: job.id } };
+  }
+
+  /** 为强模型精确算图采集现场地形高程、既有障碍、自有基地与随身/箱内库存摘要（纯客户端只读采样）。 */
+  private blueprintDesignSiteDossier(requestedAt?: PositionXYZ, requestedSize?: PositionXYZ): string {
+    const bot = this.bridge?.bot;
+    if (!bot?.entity?.position || typeof bot.blockAt !== 'function') {
+      if (!requestedAt && !requestedSize) return '';
+      const parts = [
+        requestedAt ? `目标锚点=(${requestedAt.join(',')})` : '',
+        requestedSize ? `期望外包 size=${requestedSize.join('×')}` : '',
+      ].filter(Boolean);
+      return `[现场实测地形与既有方块] ${parts.join('，')}（当前无实机方块采样，请按给定锚点与尺寸精确建模）`;
+    }
+    const pos = bot.entity.position;
+    const center: PositionXYZ = requestedAt ?? [Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)];
+    const spanX = Math.max(5, Math.min(13, requestedSize?.[0] ?? 11));
+    const spanZ = Math.max(5, Math.min(13, requestedSize?.[2] ?? 11));
+    const halfX = Math.floor(spanX / 2);
+    const halfZ = Math.floor(spanZ / 2);
+    const minX = center[0] - halfX;
+    const minZ = center[2] - halfZ;
+    const baseY = center[1];
+    const solidSurface = new Map<string, number>();
+    const existingAbove = new Map<string, number>();
+    const heightRows: string[] = [];
+    let minGround = Infinity, maxGround = -Infinity, waterCols = 0, unloadedCols = 0;
+
+    for (let dz = 0; dz < spanZ; dz++) {
+      const rowTokens: string[] = [];
+      for (let dx = 0; dx < spanX; dx++) {
+        const wx = minX + dx;
+        const wz = minZ + dz;
+        let groundY: number | null = null;
+        let colUnloaded = false;
+        let colWater = false;
+        for (let wy = baseY + 6; wy >= baseY - 6; wy--) {
+          const b = bot.blockAt(new Vec3(wx, wy, wz));
+          if (!b) { colUnloaded = true; break; }
+          if (b.name === 'water' || b.name === 'flowing_water' || b.name === 'lava' || b.name === 'flowing_lava') {
+            colWater = true;
+            continue;
+          }
+          if (b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air'
+            || b.name.endsWith('_leaves') || b.name === 'vine' || b.name === 'short_grass'
+            || b.name === 'tall_grass' || b.name === 'fern' || b.name === 'snow') continue;
+          groundY = wy;
+          solidSurface.set(b.name, (solidSurface.get(b.name) ?? 0) + 1);
+          break;
+        }
+        if (colUnloaded) {
+          unloadedCols++;
+          rowTokens.push('??');
+        } else if (groundY === null) {
+          if (colWater) waterCols++;
+          rowTokens.push(colWater ? '~~' : '..');
+        } else {
+          minGround = Math.min(minGround, groundY);
+          maxGround = Math.max(maxGround, groundY);
+          if (colWater) waterCols++;
+          const rel = groundY - baseY;
+          rowTokens.push((rel >= 0 ? `+${rel}` : `${rel}`).padStart(2, ' '));
+        }
+        // Scan existing built/solid blocks at baseY..baseY+6
+        for (let wy = baseY; wy <= baseY + 6; wy++) {
+          const b = bot.blockAt(new Vec3(wx, wy, wz));
+          if (!b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') continue;
+          if (wy > (groundY ?? baseY) || (groundY !== null && wy >= baseY)) {
+            existingAbove.set(b.name, (existingAbove.get(b.name) ?? 0) + 1);
+          }
+        }
+      }
+      heightRows.push(`z=${minZ + dz}: ${rowTokens.join(' ')}`);
+    }
+
+    const stock = this.stockNow();
+    const combinedStock = new Map<string, number>();
+    for (const [k, v] of Object.entries(stock.carried)) combinedStock.set(k, (combinedStock.get(k) ?? 0) + v);
+    for (const [k, v] of Object.entries(stock.stored)) combinedStock.set(k, (combinedStock.get(k) ?? 0) + v);
+    const stockSummary = [...combinedStock.entries()]
+      .filter(([, n]) => n > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 24)
+      .map(([k, n]) => `${k}×${n}`)
+      .join(', ') || '(暂空)';
+
+    const topSurface = [...solidSurface.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
+      .map(([k, n]) => `${k}×${n}`).join(', ') || '未知';
+    const topExisting = [...existingAbove.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10)
+      .map(([k, n]) => `${k}×${n}`).join(', ') || '空地';
+    const ownBase = this.ownBaseFactSummary(bot, { x: center[0], y: center[1], z: center[2] });
+
+    const lines = [
+      `[现场实测地形与既有方块] 参考点=(${center.join(',')})，采样窗 x=${minX}..${minX + spanX - 1}, z=${minZ}..${minZ + spanZ - 1}（基准 y=${baseY}）${requestedSize ? `，期望外包 size=${requestedSize.join('×')}` : ''}`,
+      `地表高程范围：${Number.isFinite(minGround) ? `y=${minGround}..${maxGround}（落差 ${maxGround - minGround} 格）` : '未采到实心底'}${waterCols > 0 ? `，含水/岩浆列 ${waterCols} 格` : ''}${unloadedCols > 0 ? `，未加载 ${unloadedCols} 列` : ''}；表层材质：${topSurface}`,
+      `基准面及以上既有方块：${topExisting}`,
+      `相对基准 y=${baseY} 的地表高程图（数字=groundY-${baseY}，~~=水，??=未加载）：`,
+      ...heightRows,
+      ownBase ? `[自有基地现状] ${ownBase}` : '',
+      `[可用材料库存（随身+附近箱账）] ${stockSummary}`,
+    ];
+    return lines.filter(Boolean).join('\n');
   }
 
   private submitCompactBlueprint(args: Record<string, unknown>): ToolOutcome {

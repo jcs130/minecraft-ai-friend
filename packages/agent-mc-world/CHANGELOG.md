@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.292
+
+- Auto-craft the best available axe (`iron_axe` -> `stone_axe` -> `wooden_axe`) before bulk non-emergency wood demolition (`>=4` wooden structure blocks) in `skillExcavate` and `clearBlueprintConflicts` (`ensureAxeForWoodWork`) when materials and a crafting table are reachable, degrading gracefully without blocking.
+- Upgrade `mc_blueprint { design }` with optional `at` and `size` parameters and a live read-only site dossier (`blueprintDesignSiteDossier`: relative ground heightmap, water/unloaded flags, top surfaces, existing blocks, `ownBase` summary, and combined carried+stored stock), bump deep-model budget to 5 rounds, and enforce strict voxel-exact blueprint completion (`0 missing, 0 wrong, 0 extra, 0 unknown`) in `skillBuildBlueprint` and `previewBlueprint`.
+- Fix false idle motion readout by reporting `我正原地作业` instead of `我站着没动` in `narrateWorldSegments` whenever the executor, combat session, or reflex owner is actively working, and expose `MinecraftTaskWorker.activeSummary()` plus goal metadata on `minecraft.task_agent.accepted` events for live snapshot and commentary feedback.
+
 ## 0.5.7-rc.160-preview.291
 
 - Enforce strict front-face and interaction line-of-sight (`canClickBlockFace`, `visibleInteractionFace`, `interactionBlockVisible`) across `placeConfirmed`, `installConfirmedDig`, `tryPlaceIntoCell`, `padAdjacent`, `placeBlockNearby`, `skillBuild`, `skillExcavate`, `skillTunnel`, `skillGather`, `temporary-scaffold`, `containers`, and `mc_script` (`method-mineflayer`), eliminating through-wall/ceiling/floor placement and through-glass digging.

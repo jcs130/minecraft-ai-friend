@@ -324,11 +324,11 @@ function foodPhrase(f: number): string {
   return '快饿坏了';
 }
 
-function motionPhrase(s: WorldSnapshot): string {
+function motionPhrase(s: WorldSnapshot, working = false): string {
   if (s.vehicle) return '我正乘坐载具，移动以载具位置读数为准';
   const where = s.heading ? `朝${DIRECTION_ZH[s.heading]}` : '';
   switch (s.motion) {
-    case 'still': return '我站着没动';
+    case 'still': return working ? '我正原地作业' : '我站着没动';
     case 'walking': return `我正${where}走着`;
     case 'sprinting': return `我正${where}跑着`;
     case 'swimming': return `我正${where}游着`;
@@ -424,6 +424,7 @@ export function narrateWorldSegments(
   prevBag?: ItemStack[] | null,
   inventoryDetail: 'full' | 'current' = 'full',
   describePlayer?: (username: string) => string | null,
+  working = false,
 ): SnapshotSegment[] {
   const p = s.position;
   const segs: SnapshotSegment[] = [];
@@ -444,7 +445,7 @@ export function narrateWorldSegments(
       : s.standingOn ? `脚下是${zhName(s.standingOn)}` : '脚下支撑未知'}，` +
     `${s.vehicle ? '位于格' : '站在格'} (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})${near ? `，${near}` : ''}，` +
     `${dimPlace}。` +
-    `${motionPhrase(s)}，面朝${DIRECTION_ZH[s.facing]}。`;
+    `${motionPhrase(s, working)}，面朝${DIRECTION_ZH[s.facing]}。`;
   segs.push({ key: 'place', text: place, cmp: place });
   segs.push({ key: 'vehicle', text: narrateVehicleState(s.vehicle), cmp: vehicleFingerprint(s.vehicle) });
   const flight = s.flight;

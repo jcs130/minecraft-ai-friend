@@ -18,13 +18,14 @@ import {
 } from './placement.ts';
 import { worksNote } from './works.ts';
 import { zhName } from './names.ts';
-import { invCount, invSnapshot, lootNote } from './inventory.ts';
+import { invCount, invSnapshot, itemsInReach, lootNote } from './inventory.ts';
 import { rasterize, type Cell } from './geometry.ts';
 import { breakPermissionNote, digBlock, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
 import { corridorSafe } from './idle-actions.ts';
 import { LEDGER_GUARD_BLOCKS, ledgerBlockFact } from './placed-ledger.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
-import { chooseTool, equipToolFor, miningToolPlan, nearBreak } from './tools.ts';
+import { blockToolData, chooseTool, equipToolFor, miningToolPlan, nearBreak, reservedBy } from './tools.ts';
+import { skillCraft } from './skills-craft.ts';
 import {
   UNTIL_DIG_RADIUS, type UntilHit, formatUntilVeinSummary, summarizeUntilHits,
   untilBlockIds, untilUnknownNote, visibleUntilHits,
@@ -42,6 +43,102 @@ import type { StepDecision } from './step-decision.ts';
 const { goals } = pathfinderPkg;
 const EXCAVATION_VISIBILITY_PASSES = 3;
 const EXCAVATION_APPROACHES_WITHOUT_DIG = 2;
+const WOOD_DEMOLITION_AXE_THRESHOLD = 4;
+const WOOD_STRUCTURE_RE = /(?:_planks|_log|_wood|_stairs|_slab|_fence|_fence_gate|_door|_trapdoor|_sign|_stem|_hyphae|crafting_table|bookshelf|barrel|chest|composter|lectern|loom|cartography_table|fletching_table|smithing_table|jukebox|note_block)$/u;
+const NON_WOOD_AXE_RE = /(?:_leaves$|vine|melon|pumpkin|bamboo|cocoa|mushroom|moss|lily|carpet|banner|bed$)/u;
+
+export function isWoodDemolitionBlock(bot: Bot, blockName: string): boolean {
+  const clean = blockName.replace(/^minecraft:/u, '').toLowerCase();
+  if (AIR_NAMES.has(clean) || LIQUIDS.has(clean) || NON_WOOD_AXE_RE.test(clean)) return false;
+  if (WOOD_STRUCTURE_RE.test(clean)) return true;
+  if (!bot?.registry?.blocksByName) return false;
+  const def = blockToolData(bot, clean);
+  return Boolean(def?.material?.includes('mineable/axe') && !def.harvestTools);
+}
+
+/**
+ * 非紧急大面积拆木质建筑（>=4 格）且包里暂无可用斧头时，若随身材料与工作台条件满足则先自动合成 1 把斧头提速；
+ * 材料不足或场地受限时绝不卡死，仅返回提示继续执行。
+ */
+export async function ensureAxeForWoodWork(
+  bot: Bot,
+  targets: readonly Cell[],
+  ctx: SkillContext,
+  explicitTool?: string,
+): Promise<string | null> {
+  const plan = miningToolPlan(explicitTool);
+  if (plan.mode === 'hand' || plan.mode === 'exact') return null;
+  let woodCount = 0;
+  for (const cell of targets) {
+    const b = blockAtCell(bot, cell);
+    if (b && isWoodDemolitionBlock(bot, b.name)) woodCount++;
+  }
+  if (woodCount < WOOD_DEMOLITION_AXE_THRESHOLD) return null;
+  const items = itemsInReach(bot);
+  const hasUsableAxe = items.some((item) =>
+    item.count > 0
+    && item.name.endsWith('_axe')
+    && !reservedBy(ctx, item.name)
+    && (plan.mode !== 'economy' || nearBreak(item) === null),
+  );
+  if (hasUsableAxe) return null;
+  if (typeof bot.craft !== 'function' || !bot.registry?.itemsByName?.wooden_axe) return null;
+
+  const bag = bot.inventory?.items?.() ?? [];
+  const countOf = (name: string) => bag.filter((i) => i.name === name).reduce((s, i) => s + i.count, 0);
+  const countMatch = (re: RegExp) => bag.filter((i) => re.test(i.name)).reduce((s, i) => s + i.count, 0);
+  const iron = countOf('iron_ingot');
+  const stone = countOf('cobblestone') + countOf('cobbled_deepslate') + countOf('blackstone');
+  const sticks = countOf('stick');
+  const planks = countMatch(/_planks$/u);
+  const logs = countMatch(/(?:_log|_wood|_stem|_hyphae)$/u);
+  const totalPlankBudget = planks + logs * 4;
+  const hasTableInBag = countOf('crafting_table') > 0;
+  const nearbyTable = typeof bot.findBlock === 'function'
+    ? bot.findBlock({
+        matching: (b) => b?.name === 'crafting_table',
+        maxDistance: 6,
+      })
+    : null;
+
+  const targetAxe = iron >= 3 ? 'iron_axe'
+    : stone >= 3 ? 'stone_axe'
+      : totalPlankBudget >= 3 ? 'wooden_axe'
+        : null;
+  const headPlanks = targetAxe === 'wooden_axe' ? 3 : 0;
+  const stickPlanks = sticks >= 2 ? 0 : 2;
+  const tablePlanks = (nearbyTable || hasTableInBag) ? 0 : 4;
+  const freeSlots = typeof bot.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : 1;
+
+  if (!targetAxe || totalPlankBudget < headPlanks + stickPlanks + tablePlanks || (freeSlots <= 0 && !hasTableInBag && sticks < 2)) {
+    return `本批含 ${woodCount} 格木质方块且包里暂无可用斧头，当前徒手拆较慢；非紧急拆房建议先补把石斧或铁斧`;
+  }
+
+  try {
+    checkAbort(ctx);
+    const needPlanks = headPlanks + stickPlanks + tablePlanks;
+    if (planks < needPlanks && logs > 0) {
+      const logItem = bag.find((i) => /(?:_log|_wood|_stem|_hyphae)$/u.test(i.name));
+      if (logItem) {
+        const species = logItem.name.replace(/^stripped_/u, '').replace(/(?:_log|_wood|_stem|_hyphae)$/u, '');
+        const plankName = `${species}_planks`;
+        if (bot.registry.itemsByName[plankName]) {
+          const craftBatches = Math.ceil((needPlanks - planks) / 4);
+          await skillCraft(bot, { skill: 'craft', item: plankName, count: craftBatches * 4 }, ctx);
+        }
+      }
+    }
+    if (invCount(bot, (n) => n === 'stick') < 2) {
+      await skillCraft(bot, { skill: 'craft', item: 'stick', count: 4 }, ctx);
+    }
+    await skillCraft(bot, { skill: 'craft', item: targetAxe, count: 1 }, ctx);
+    return `本批含 ${woodCount} 格木质方块，拆除前已自动合成 1 把${zhName(targetAxe)}提速`;
+  } catch (err) {
+    if (err instanceof Aborted) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    return `本批含 ${woodCount} 格木质方块且包里暂无斧头（自动合成未成：${msg.slice(0, 60)}），当前暂徒手继续`;
+  }
+}
 
 function canApproachWalkOnly(bot: Bot): boolean {
   return Boolean(bot.pathfinder?.movements && typeof bot.pathfinder.goto === 'function');
@@ -167,6 +264,9 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     );
   }
 
+  const axePrepNote = call.storage === 'remove'
+    ? null
+    : await ensureAxeForWoodWork(bot, targets, ctx, call.tool);
   const keep = new Upkeep(bot, ctx);
   let invBefore = invSnapshot(bot);
   let removalNote: (() => string) | undefined;
@@ -381,6 +481,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   // 只有七成进包 —— 挖掉了不等于到手,而回执报的是到手那个数。
   if (dug > 0) await sweepDrops(bot, ctx);
   const notes: string[] = [];
+  if (axePrepNote) notes.push(axePrepNote);
   const discovery = underground?.receiptNote();
   if (discovery) notes.push(discovery);
   if (dug > 0) notes.push(lootNote(invBefore, bot));
