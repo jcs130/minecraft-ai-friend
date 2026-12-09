@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.294
+
+- Add native `level` site-grading skill (`{"skill":"level","blueprint":"<key>","margin?":0..4}` and `{"skill":"level","anchors":[[x1,groundY,z1],[x2,groundY,z2]]}`, plus `mc_scout` `dryRun:true`): shaves loose dirt/stone/gravel/leaves/scaffold bumps top-down (reclaiming fill stock) and fills foundation overhangs plus 1-block shallow pits & deep holes bottom-up while protecting blueprint walls, chests, doors, beds, and fixtures.
+- Upgrade `auditBuiltStructureSite` & `skillBuildBlueprint`: detect 1-block shallow perimeter pits (`shallowPits`) alongside deep pits (`deepPits`) and 2-block outer-ring clutter, auto-underpin unsupported layer-0 foundation cells (`y = minY - 1`) before building when earth/stone fill is carried, run a bounded post-build auto-grading pass on completion, and surface a prominent line-1 `⚠` warning + 1-step `level` fix hint whenever yard roughness remains.
+- Protect bound blueprint 4-block yard aprons in `skillCollect` (`isBlueprintYardApronGround`) so bulk dirt/stone/cobblestone gathering prefers blocks outside the house's own yard instead of digging pits around doorways and walls.
+
 ## 0.5.7-rc.160-preview.293
 
 - Fix in-game public chat reply drops for solo players (`solo_other_player`): teach System-1 chat classifier about `onlineOtherPlayers === 1`, lower response threshold and promote direct/question cues to `wake` `reply_public`, eliminate misleading `（旁听｜建议不回公屏）` labels on solo players, and append an explicit `mc_chat` channel reminder (warning that Minecraft players cannot hear `avatar_voice`) on directed in-game player messages.

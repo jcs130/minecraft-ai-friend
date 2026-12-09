@@ -155,6 +155,16 @@ export type SkillCall = StepBounds & (
       dryRun?: boolean;
     }
   | { skill: 'excavate'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; dryRun?: boolean; tool?: string; storage?: 'remove'; built?: 'remove' }
+  | {
+      skill: 'level';
+      blueprint?: string;
+      margin?: number;
+      anchors?: [Anchor, Anchor];
+      material?: string;
+      clearHeight?: number;
+      fillDepth?: number;
+      dryRun?: boolean;
+    }
   | { skill: 'tunnel'; at: Anchor; spiral?: boolean; dryRun?: boolean; until?: string[]; tool?: string }
   | { skill: 'probe'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; where?: string[]; slice?: SpatialSliceAxis }
   | ({ skill: 'observe' } & SpatialObserveInput)
@@ -683,6 +693,91 @@ export const UNTIL_CATEGORIES: Readonly<Record<string, (name: string) => boolean
 
 /** 文档与错误文案里那一串类别名(带 `#`) */
 export const UNTIL_CATEGORY_DOC = Object.keys(UNTIL_CATEGORIES).map((k) => `#${k}`).join('/');
+
+const LEVEL_AREA_CAP = 256;
+
+function parseLevel(c: Record<string, unknown>, at: string): ParseResult {
+  const hasBlueprint = c.blueprint !== undefined && c.blueprint !== null;
+  const hasAnchors = c.anchors !== undefined && c.anchors !== null;
+  if (hasBlueprint && hasAnchors) {
+    return { error: `${at} level 的 blueprint 与 anchors 只能二选一：整平蓝图用 blueprint，框选地坪用 anchors` };
+  }
+  if (!hasBlueprint && !hasAnchors) {
+    return { error: `${at} level 要给 blueprint（已装载蓝图键）或 anchors:[[x1,groundY,z1],[x2,groundY,z2]]` };
+  }
+  const notes: StepNote[] = [];
+  let blueprint: string | undefined;
+  let anchors: [Anchor, Anchor] | undefined;
+  let margin: number | undefined;
+  if (hasBlueprint) {
+    const key = str(c.blueprint);
+    if (!key) return { error: `${at} level 的 blueprint 要一个蓝图键（字符串）` };
+    blueprint = key;
+    if (c.margin !== undefined && c.margin !== null) {
+      if (typeof c.margin !== 'number' || !Number.isInteger(c.margin) || c.margin < 0 || c.margin > 4) {
+        return { error: `${at} level 的 margin 要 0–4 的整数（蓝图外圈整平宽度，默认 2）` };
+      }
+      margin = c.margin;
+    }
+  } else {
+    if (c.margin !== undefined && c.margin !== null) {
+      notes.push({ field: 'margin', given: c.margin, kind: 'dropped', why: 'anchors 模式范围已由两对角决定，不额外外扩 margin' });
+    }
+    if (!Array.isArray(c.anchors) || c.anchors.length !== 2) {
+      return { error: `${at} level 的 anchors 要两个对角坐标 [[x1,groundY,z1],[x2,groundY,z2]]` };
+    }
+    const a0 = anchorOf(c.anchors[0]);
+    const a1 = anchorOf(c.anchors[1]);
+    if (!a0 || !a1) {
+      return { error: `${at} level 的 anchors 每项都要 [x,y,z]（y 是目标地面层 groundY；${RELATIVE_HINT}）` };
+    }
+    if (typeof a0[1] === 'number' && typeof a1[1] === 'number' && a0[1] !== a1[1]) {
+      return { error: `${at} level 的两个 anchors 须在同一目标地面层 y（groundY），现在分别是 ${a0[1]} 和 ${a1[1]}` };
+    }
+    if (typeof a0[0] === 'number' && typeof a1[0] === 'number'
+      && typeof a0[2] === 'number' && typeof a1[2] === 'number') {
+      const area = (Math.abs(a1[0] - a0[0]) + 1) * (Math.abs(a1[2] - a0[2]) + 1);
+      if (area > LEVEL_AREA_CAP) {
+        return { error: `${at} level 单次地坪面积 ${area} 格超过上限 ${LEVEL_AREA_CAP} 格，请分区整平` };
+      }
+    }
+    anchors = [a0, a1];
+  }
+  let material: string | undefined;
+  if (c.material !== undefined && c.material !== null) {
+    const m = str(c.material);
+    if (!m) return { error: `${at} level 的 material 要方块英文 id（或省略由我自动选包里土/圆石）` };
+    material = m;
+  }
+  let clearHeight: number | undefined;
+  if (c.clearHeight !== undefined && c.clearHeight !== null) {
+    if (typeof c.clearHeight !== 'number' || !Number.isInteger(c.clearHeight) || c.clearHeight < 1 || c.clearHeight > 6) {
+      return { error: `${at} level 的 clearHeight 要 1–6 的整数（默认 3）` };
+    }
+    clearHeight = c.clearHeight;
+  }
+  let fillDepth: number | undefined;
+  if (c.fillDepth !== undefined && c.fillDepth !== null) {
+    if (typeof c.fillDepth !== 'number' || !Number.isInteger(c.fillDepth) || c.fillDepth < 1 || c.fillDepth > 6) {
+      return { error: `${at} level 的 fillDepth 要 1–6 的整数（默认 3）` };
+    }
+    fillDepth = c.fillDepth;
+  }
+  if (c.dryRun !== undefined && typeof c.dryRun !== 'boolean') {
+    return { error: `${at} level 的 dryRun 要布尔值` };
+  }
+  const step: SkillCall = {
+    skill: 'level',
+    ...(blueprint ? { blueprint } : {}),
+    ...(margin !== undefined ? { margin } : {}),
+    ...(anchors ? { anchors } : {}),
+    ...(material ? { material } : {}),
+    ...(clearHeight !== undefined ? { clearHeight } : {}),
+    ...(fillDepth !== undefined ? { fillDepth } : {}),
+    ...(c.dryRun === true ? { dryRun: true } : {}),
+  };
+  return notes.length > 0 ? { step, notes } : { step };
+}
 
 function parseShaped(skill: 'build' | 'excavate' | 'probe') {
   return (c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult => {
@@ -1784,6 +1879,31 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'tool', kind: 'string', hint: '物品英文 id 或 fastest', doc: '只覆盖本步;不写时节约耐久' },
       { key: 'storage', kind: 'enum', values: ['remove'], error: 'storage 只认 remove', doc: '两个相同 box 锚点，主动拆除该储物容器' },
       { key: 'built', kind: 'enum', values: ['remove'], error: 'built 只认 remove', doc: '主动拆建材/非储物工作站' },
+    ],
+  },
+  {
+    name: 'level',
+    inputHint: '整平蓝图地基与外圈：blueprint+margin?(默认2)；框选地坪：anchors:[[x1,groundY,z1],[x2,groundY,z2]]（两锚点 y 同为目标地面层）。',
+    doc: `{"skill":"level","blueprint":"home-v2","margin":2}
+                                                 一键整平蓝图地基下方悬空格（y=锚点y-1）及外圈 margin(0–4,默认2) 格坑洼与贴墙松散土石凸起；
+                                                 先削平凸起回收土/圆石，再自下而上填平 1 格浅坑与深坑，不伤蓝图主体、箱子、床、门、工作台和已挂火把/告示牌的支撑块。
+{"skill":"level","anchors":[[-685,66,427],[-673,66,439]]}
+                                                 以两对角围成的水平区域为地坪（面积≤${LEVEL_AREA_CAP} 格，两锚点 y 同为地面层 groundY），填平坑洼并削平上方 clearHeight(默认3) 格内的松散土石/树叶/残留垫脚。
+                                                 material 可省略（自动从包里挑泥土/圆石/石头等常见土石料）；fillDepth(1–6,默认3) 决定深坑最多向下实心补几格，更深断崖只沿地表桥接封顶。
+                                                 dryRun:true 试算地基悬空、深坑、1 格浅坑、凸起杂块和当前可用填料，不动方块。`,
+    parse: parseLevel,
+    fields: [
+      { key: 'blueprint', kind: 'string', hint: '已绑定的蓝图键', doc: '整平该蓝图地基下方悬空与外圈地坪；与 anchors 二选一' },
+      { key: 'margin', kind: 'int', lo: 0, hi: 4, def: 2, doc: 'blueprint 模式下外圈整平宽度（格），默认 2' },
+      {
+        key: 'anchors', kind: 'opaque',
+        schema: { type: 'array', items: { ...ANCHOR_SCHEMA }, minItems: 2, maxItems: 2 },
+        doc: '框选地坪两对角 [[x1,groundY,z1],[x2,groundY,z2]]（y 为地面方块层，面积≤256 格）；与 blueprint 二选一',
+      },
+      { key: 'material', kind: 'string', hint: '方块英文 id', doc: '指定填方材料；省略时自动用背包里的泥土/圆石/石头等土石块' },
+      { key: 'clearHeight', kind: 'int', lo: 1, hi: 6, def: 3, doc: '向上削平几格松散凸起，默认 3' },
+      { key: 'fillDepth', kind: 'int', lo: 1, hi: 6, def: 3, doc: '深坑向下补实深度（格），默认 3' },
+      { key: 'dryRun', kind: 'flag', doc: '只试算地基悬空、坑洼、凸起杂块与可用填料，不动方块' },
     ],
   },
   {
@@ -2947,6 +3067,7 @@ function asScoutStep(step: SkillCall): SkillCall {
     case 'flight':
     case 'build':
     case 'excavate':
+    case 'level':
     case 'tunnel':
     case 'cleanup':
     case 'organize':

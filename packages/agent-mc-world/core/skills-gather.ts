@@ -133,6 +133,31 @@ function blueprintCollectSource(bot: Bot, position: Vec3, ctx: SkillContext): st
   return null;
 }
 
+const YARD_GROUND_BULK_BLOCKS = new Set([
+  'dirt', 'grass_block', 'coarse_dirt', 'rooted_dirt', 'podzol', 'mud',
+  'cobblestone', 'cobbled_deepslate', 'stone', 'deepslate', 'gravel', 'sand', 'red_sand',
+  'andesite', 'diorite', 'granite', 'tuff',
+]);
+
+/** 正在施工或已绑定的蓝图地基及外圈 4 格地坪：批量采集土石时优先避开，避免把自家门口挖成坑坑洼洼。 */
+export function isBlueprintYardApronGround(bot: Bot, position: Vec3, ctx: SkillContext): boolean {
+  const desk = ctx.blueprints?.();
+  const current = bot.blockAt(position);
+  if (!desk || !current || !YARD_GROUND_BULK_BLOCKS.has(current.name)) return false;
+  for (const key of desk.keys()) {
+    const site = desk.get(key);
+    if (!site?.anchor || site.startedAt === null) continue;
+    const [ax, ay, az] = site.anchor;
+    const [w, , d] = site.blueprint.size_xyz;
+    if (position.x >= ax - 4 && position.x <= ax + w - 1 + 4
+      && position.z >= az - 4 && position.z <= az + d - 1 + 4
+      && position.y >= ay - 2 && position.y <= ay + 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 先等自动拾取；仍未入包时只走可见掉落物的现有通路，路线不完整就留在原地。 */
 const DROP_APPROACH_BUDGET_MS = 8_000;
 
@@ -330,6 +355,7 @@ export async function skillCollect(
       const near = !exact && !onlyMature ? visibleBlocks(bot, ids, 5).find(p => {
         const candidate = bot.blockAt(p);
         if (!candidate || isSupport(candidate) || isDirectUnderfoot(p)) return false;
+        if (isBlueprintYardApronGround(bot, p, ctx)) return false;
         return bot.canDigBlock(candidate) && !knownProtectedBreakTarget(bot,p)
           && blueprintCollectSource(bot,p,ctx) === null && preservedReason(p) === null;
       }) : undefined;
@@ -354,7 +380,9 @@ export async function skillCollect(
         return candidate && bot.canDigBlock(candidate);
       }));
       const nonUnderfoot = !exact ? found.filter((p) => !isDirectUnderfoot(p)) : found;
-      const pool = nonUnderfoot.length > 0 ? nonUnderfoot : found;
+      const basePool = nonUnderfoot.length > 0 ? nonUnderfoot : found;
+      const outsideYard = !exact ? basePool.filter((p) => !isBlueprintYardApronGround(bot, p, ctx)) : basePool;
+      const pool = outsideYard.length > 0 ? outsideYard : basePool;
       pool.sort((a, b) => Number(reachable.has(b)) - Number(reachable.has(a)));
       let pos: (typeof found)[number] | undefined = pool[0];
       // 只收成熟项时按 age 达上限筛选，未成熟格保留。

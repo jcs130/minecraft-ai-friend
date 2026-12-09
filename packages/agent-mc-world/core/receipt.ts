@@ -59,6 +59,8 @@ export function blockedSourceOf(err: unknown): 'server' | 'local' {
 export type PlaceCall = Extract<SkillCall, { skill: 'build'; material: string }>;
 /** build 的蓝图形态 */
 export type BlueprintCall = Extract<SkillCall, { skill: 'build'; blueprint: string }>;
+/** 整平地基与地坪技能 */
+export type LevelCall = Extract<SkillCall, { skill: 'level' }>;
 
 /** heldItem 由调用方提供，供 use 未指定 item 时呈现实际手持物。 */
 export function describeSkill(c: SkillCall, heldItem?: string | null): string {
@@ -110,6 +112,10 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
       return `${head}沿${SHAPE_ZH[c.shape]}搭${fillText(c)}${zhName(c.material)} ${anchorsText(c.anchors)}`;
     }
     case 'excavate': return `${c.dryRun ? '试算:' : ''}挖开${fillText(c)}${SHAPE_ZH[c.shape]} ${anchorsText(c.anchors)}${tool}`;
+    case 'level':
+      return `${c.dryRun ? '试算:' : ''}${c.blueprint
+        ? `整平蓝图「${c.blueprint}」地基与外圈 ${c.margin ?? 2} 格地坪`
+        : `整平地坪 ${anchorsText(c.anchors ?? [])}`}${c.material ? `(用${zhName(c.material)})` : ''}`;
     case 'tunnel': {
       const y = c.at[1];
       const delta = typeof y === 'string' && /^~[+-]?\d+$/.test(y) ? Number(y.slice(1)) : 0;

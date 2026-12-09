@@ -246,7 +246,7 @@ import {
   skillTransit, PORTAL_BLOCKS,
 } from './skills-container.ts';
 import {
-  hasDryFooting, skillBuild, skillBuildBlueprint, skillSurfaceLand, stableDryFooting,
+  hasDryFooting, skillBuild, skillBuildBlueprint, skillLevelSite, skillSurfaceLand, stableDryFooting,
   surfaceStateText, withBlueprintGain,
 } from './skills-build.ts';
 /**
@@ -1282,6 +1282,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'build':
       return 'blueprint' in call ? skillBuildBlueprint(bot, call, ctx) : skillBuild(bot, call, ctx);
     case 'excavate': return skillExcavate(bot, call, ctx);
+    case 'level': return skillLevelSite(bot, call, ctx);
     case 'tunnel': return skillTunnel(bot, call, ctx);
     case 'probe': return skillProbe(bot, call, ctx);
     case 'observe': return spatialObservationText(bot, call);
@@ -1677,6 +1678,7 @@ function checkpointReplayable(call: SkillCall): boolean {
     case 'follow': return true; // Re-resolve the explicitly named target when resuming.
     case 'goto': return fixed(call.at);
     case 'excavate': return call.anchors.every(fixed);
+    case 'level': return call.blueprint ? true : (call.anchors ? call.anchors.every(fixed) : false);
     case 'build':
       return 'blueprint' in call ? fixed(call.at)
         : 'on' in call ? call.on.every((point) => fixed(point.at))
@@ -1727,6 +1729,9 @@ export function freezeFirstStep(
       break;
     case 'excavate':
       head = { ...s0, anchors: s0.anchors.map(fz) };
+      break;
+    case 'level':
+      head = s0.anchors ? { ...s0, anchors: [fz(s0.anchors[0]), fz(s0.anchors[1])] } : s0;
       break;
     case 'probe':
       // 找块形态(radius)没有锚点,没什么可冻结的

@@ -30,7 +30,7 @@ import { MAX_SURFACE_CLIMB, structureProtectionEvidence, structureProtectionNote
 import { zhName } from './names.ts';
 import { equipToolFor } from './tools.ts';
 import { bodyInWater, headInWater } from './terrain.ts';
-import { type BlueprintCall, type PlaceCall } from './receipt.ts';
+import { type BlueprintCall, type LevelCall, type PlaceCall } from './receipt.ts';
 import { isBoat, skillUse } from './skills-interact.ts';
 import { invCount, invSnapshot } from './inventory.ts';
 import { matchMaterialName, type ChestBook } from './chests.ts';
@@ -1270,13 +1270,496 @@ const PERIMETER_LOOSE_CLUTTER = new Set([
   'andesite', 'diorite', 'granite', 'tuff', 'netherrack',
 ]);
 
+export const GRADE_FILL_MATERIALS = [
+  'dirt', 'coarse_dirt', 'rooted_dirt', 'grass_block',
+  'cobblestone', 'cobbled_deepslate', 'stone', 'deepslate',
+  'andesite', 'diorite', 'granite', 'tuff', 'sandstone', 'sand',
+] as const;
+
+const MAX_LEVEL_ACTIONS_PER_CALL = 64;
+const LEVEL_AREA_CAP = 256;
+
 export interface SiteFinishAudit {
   foundationUnsupported: Cell[];
+  /** All perimeter pits at minY-1 (1-block shallow pits + >=2-block deep pits). */
   perimeterPits: Cell[];
+  /** 1-block-deep divots around the outer 2-block ring (minY-1 non-solid, minY-2 solid). */
+  shallowPits: Cell[];
+  /** >=2-block-deep pits/drop-offs around the outer 2-block ring (minY-1 and minY-2 both non-solid). */
+  deepPits: Cell[];
   perimeterClutter: Array<{ cell: Cell; name: string; isScaffold: boolean }>;
 }
 
-/** 蓝图主体落位后快速体素核对：地基下方悬空、外圈 2 格深坑/不平、外圈贴墙残留脚手架与散乱杂块。 */
+export interface SiteGradeSpec {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  groundY: number;
+  clearHeight: number;
+  fillDepth: number;
+  protectedInterior?: { minX: number; maxX: number; minZ: number; maxZ: number };
+  foundationColumns?: ReadonlySet<string>;
+  material?: string;
+  maxActions?: number;
+  siteKey?: string;
+  intended?: ReadonlySet<string>;
+}
+
+export interface SiteGradePlan {
+  foundationGaps: Cell[];
+  shallowPits: Cell[];
+  deepPits: Cell[];
+  fillCells: Cell[];
+  shaveCells: Array<{ cell: Cell; name: string; isScaffold: boolean }>;
+  skippedLava: number;
+  unloaded: number;
+}
+
+export interface SiteGradeResult {
+  plan: SiteGradePlan;
+  shaved: number;
+  filled: number;
+  remainingShave: number;
+  remainingFill: number;
+  missingFill: number;
+  unreachable: number;
+  usedMaterials: string[];
+}
+
+export function pickGradingFillMaterial(bot: Bot, preferred?: string, ctx?: SkillContext): string | null {
+  const allowed = (mat: string): boolean => !ctx || permitPlacement(ctx, mat, true).ok;
+  if (preferred) {
+    return invCount(bot, (n) => matchMaterialName(bot.registry, preferred, n)) > 0 && allowed(preferred)
+      ? preferred
+      : null;
+  }
+  for (const mat of GRADE_FILL_MATERIALS) {
+    if (invCount(bot, (n) => n === mat) > 0 && allowed(mat)) return mat;
+  }
+  return null;
+}
+
+function carriedGradingFillSummary(bot: Bot, preferred?: string): { total: number; text: string } {
+  if (preferred) {
+    const n = invCount(bot, (name) => matchMaterialName(bot.registry, preferred, name));
+    return { total: n, text: n > 0 ? `${zhName(preferred)}×${n}` : `缺少${zhName(preferred)}` };
+  }
+  const parts: string[] = [];
+  let total = 0;
+  for (const mat of GRADE_FILL_MATERIALS) {
+    const n = invCount(bot, (name) => name === mat);
+    if (n <= 0) continue;
+    total += n;
+    if (parts.length < 4) parts.push(`${zhName(mat)}×${n}`);
+  }
+  return { total, text: total > 0 ? parts.join('、') : '背包暂无泥土/圆石等填方材料' };
+}
+
+function isProtectedYardFixture(name: string): boolean {
+  return isStorageBlock(name)
+    || isSpawnAnchorBlock(name)
+    || name.endsWith('_door')
+    || name.endsWith('_fence_gate');
+}
+
+function isSafeGradeShaveCell(
+  bot: Bot,
+  cell: Cell,
+  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'intended'>,
+  intended?: ReadonlySet<string>,
+): { name: string; isScaffold: boolean } | null {
+  const key = cellKeyOf(cell);
+  if (intended?.has(key) || ctx?.intended?.has(key)) return null;
+  if (ctx?.blueprints && siteAtCellAnywhere(ctx as SkillContext, cell) !== null) return null;
+  const b = blockAtCell(bot, cell);
+  if (!b || b.boundingBox !== 'block' || AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return null;
+  if (isProtectedYardFixture(b.name)) return null;
+  const isScaffold = isPersistedTemporaryScaffoldBlock(bot, b, ctx?.scaffolds) || isTemporaryScaffoldBlock(bot, b);
+  if (!isScaffold && !PERIMETER_LOOSE_CLUTTER.has(b.name) && !b.name.endsWith('_leaves')) return null;
+  if (!isScaffold && structureProtectionEvidence(bot, b) !== null) return null;
+  if (breakPermissionNote(bot, b) !== null) return null;
+  if (nearLavaAt(bot, cell)) return null;
+  return { name: b.name, isScaffold };
+}
+
+export function scanSiteGradePlan(
+  bot: Bot,
+  spec: SiteGradeSpec,
+  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'intended'>,
+): SiteGradePlan {
+  const foundationGaps: Cell[] = [];
+  const shallowPits: Cell[] = [];
+  const deepPits: Cell[] = [];
+  const fillCells: Cell[] = [];
+  const shaveCells: Array<{ cell: Cell; name: string; isScaffold: boolean }> = [];
+  let skippedLava = 0;
+  let unloaded = 0;
+  const interior = spec.protectedInterior;
+  const fillDepth = Math.max(1, Math.min(6, Math.trunc(spec.fillDepth)));
+  const clearHeight = Math.max(0, Math.min(6, Math.trunc(spec.clearHeight)));
+
+  for (let x = spec.minX; x <= spec.maxX; x++) {
+    for (let z = spec.minZ; z <= spec.maxZ; z++) {
+      const inside = Boolean(interior
+        && x >= interior.minX && x <= interior.maxX
+        && z >= interior.minZ && z <= interior.maxZ);
+      const shouldFill = !inside || !spec.foundationColumns || spec.foundationColumns.has(`${x},${z}`);
+      if (shouldFill) {
+        const topCell: Cell = { x, y: spec.groundY, z };
+        const topBlock = blockAtCell(bot, topCell);
+        if (!topBlock) {
+          unloaded++;
+        } else if (topBlock.boundingBox !== 'block') {
+          if (topBlock.name === 'lava' || nearLavaAt(bot, topCell)) {
+            skippedLava++;
+          } else {
+            const below = blockAtCell(bot, { x, y: spec.groundY - 1, z });
+            if (inside) {
+              foundationGaps.push(topCell);
+            } else if (below && below.boundingBox !== 'block') {
+              deepPits.push(topCell);
+            } else {
+              shallowPits.push(topCell);
+            }
+            // Scan down up to fillDepth to find a solid base; deeper chasms get a surface bridge cap at groundY.
+            let solidFloorY: number | null = null;
+            for (let d = 1; d <= fillDepth; d++) {
+              const probeY = spec.groundY - d;
+              const b = blockAtCell(bot, { x, y: probeY, z });
+              if (!b) break;
+              if (b.name === 'lava') { solidFloorY = probeY; break; }
+              if (b.boundingBox === 'block') { solidFloorY = probeY; break; }
+            }
+            if (solidFloorY !== null) {
+              for (let fy = solidFloorY + 1; fy <= spec.groundY; fy++) {
+                const fc: Cell = { x, y: fy, z };
+                const fb = blockAtCell(bot, fc);
+                if (fb && fb.boundingBox !== 'block' && fb.name !== 'lava' && !nearLavaAt(bot, fc)) {
+                  fillCells.push(fc);
+                }
+              }
+            } else {
+              fillCells.push(topCell);
+            }
+          }
+        }
+      }
+      if (!inside && clearHeight > 0) {
+        for (let wy = spec.groundY + clearHeight; wy >= spec.groundY + 1; wy--) {
+          const c: Cell = { x, y: wy, z };
+          const hit = isSafeGradeShaveCell(bot, c, ctx, spec.intended);
+          if (hit) shaveCells.push({ cell: c, name: hit.name, isScaffold: hit.isScaffold });
+        }
+      }
+    }
+  }
+  return { foundationGaps, shallowPits, deepPits, fillCells, shaveCells, skippedLava, unloaded };
+}
+
+/** 确定性场地整平引擎：先自上而下削平松散凸起（回收土/圆石），再自下而上填平地基悬空与 1 格/深坑洼。 */
+export async function gradeSiteArea(
+  bot: Bot,
+  spec: SiteGradeSpec,
+  ctx: SkillContext,
+): Promise<SiteGradeResult> {
+  const plan = scanSiteGradePlan(bot, spec, ctx);
+  const maxActions = Math.max(1, spec.maxActions ?? MAX_LEVEL_ACTIONS_PER_CALL);
+  const plannedTotal = Math.min(maxActions, plan.shaveCells.length + plan.fillCells.length);
+  let actions = 0;
+  let shaved = 0;
+  let filled = 0;
+  let unreachable = 0;
+  const usedMaterials = new Set<string>();
+  const mePos = (): { x: number; z: number } => bot.entity?.position ?? { x: spec.minX, z: spec.minZ };
+
+  // Phase 1: Shave loose bumps top-down so reclaimed dirt/cobblestone can immediately fill pits in Phase 2.
+  const shaveQueue = [...plan.shaveCells].sort((a, b) => {
+    const me = mePos();
+    return b.cell.y - a.cell.y
+      || Math.hypot(a.cell.x + 0.5 - me.x, a.cell.z + 0.5 - me.z)
+      - Math.hypot(b.cell.x + 0.5 - me.x, b.cell.z + 0.5 - me.z);
+  });
+  for (const item of shaveQueue) {
+    if (actions >= maxActions) break;
+    checkAbort(ctx);
+    const c = item.cell;
+    const hit = isSafeGradeShaveCell(bot, c, ctx, spec.intended);
+    if (!hit) continue;
+    const feet = feetOf(bot);
+    // Avoid digging directly out from under our own feet over an empty drop.
+    if (feet.x === c.x && feet.z === c.z && c.y === feet.y - 1 && !solidAt(bot, { x: c.x, y: c.y - 1, z: c.z })) {
+      unreachable++;
+      continue;
+    }
+    let block = blockAtCell(bot, c);
+    if (!block || block.boundingBox !== 'block') continue;
+    const needsWalk = typeof bot.canDigBlock === 'function'
+      && (!bot.canDigBlock(block) || !interactionBlockVisible(bot, block.position));
+    if (needsWalk && (bot as { pathfinder?: unknown }).pathfinder) {
+      try {
+        await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, c), ctx, 8_000);
+      } catch (err) {
+        if (err instanceof Aborted) throw err;
+      }
+      block = blockAtCell(bot, c);
+    }
+    if (!block || block.boundingBox !== 'block') continue;
+    if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) {
+      unreachable++;
+      continue;
+    }
+    try {
+      await equipToolFor(bot, block, ctx);
+      await digBlock(bot, block, ctx);
+      if (hit.isScaffold) forgetPersistedTemporaryScaffolds(bot, [c], ctx.scaffolds);
+      shaved++;
+      actions++;
+      ctx.progress?.(actions, Math.max(1, plannedTotal));
+    } catch (err) {
+      if (err instanceof Aborted) throw err;
+      unreachable++;
+    }
+  }
+
+  // Phase 2: Fill foundation gaps & pits bottom-up using preferred or auto-picked earth/stone stock.
+  const fillKeySet = new Set<string>();
+  const pendingFill: Cell[] = [];
+  for (const fc of plan.fillCells) {
+    const k = cellKeyOf(fc);
+    if (fillKeySet.has(k)) continue;
+    fillKeySet.add(k);
+    pendingFill.push(fc);
+  }
+  const skippedUnplaceable = new Set<string>();
+  const approaches = new PlacementApproaches();
+  let missingFill = 0;
+
+  while (actions < maxActions) {
+    checkAbort(ctx);
+    const me = mePos();
+    const active = pendingFill
+      .filter((c) => {
+        const k = cellKeyOf(c);
+        if (skippedUnplaceable.has(k)) return false;
+        const b = blockAtCell(bot, c);
+        return b !== null && b.boundingBox !== 'block' && b.name !== 'lava' && !nearLavaAt(bot, c);
+      })
+      .sort((a, b) => a.y - b.y
+        || Math.hypot(a.x + 0.5 - me.x, a.z + 0.5 - me.z)
+        - Math.hypot(b.x + 0.5 - me.x, b.z + 0.5 - me.z));
+    if (active.length === 0) break;
+    const mat = pickGradingFillMaterial(bot, spec.material, ctx);
+    if (!mat) {
+      missingFill = active.length;
+      break;
+    }
+    const available = invCount(bot, (n) => matchMaterialName(bot.registry, mat, n));
+    if (available <= 0) {
+      missingFill = active.length;
+      break;
+    }
+    // Keep one horizontal layer per chunk so bottom layers become references for upper layers.
+    const lowestY = active[0]!.y;
+    const layerCells = active.filter((c) => c.y === lowestY);
+    const chunkSize = Math.min(16, maxActions - actions, available, layerCells.length);
+    const chunk = layerCells.slice(0, chunkSize);
+    const innerCtx: SkillContext = {
+      ...ctx,
+      progress: undefined,
+      partial: undefined,
+      blueprintPlacement: undefined,
+    };
+    try {
+      await skillBuild(bot, {
+        skill: 'build',
+        material: mat,
+        anchors: chunk.map((c) => [c.x, c.y, c.z]),
+      }, innerCtx, approaches);
+    } catch (err) {
+      if (err instanceof Aborted) throw err;
+    }
+    let chunkFilled = 0;
+    for (const c of chunk) {
+      if (solidAt(bot, c)) {
+        chunkFilled++;
+      } else {
+        skippedUnplaceable.add(cellKeyOf(c));
+      }
+    }
+    if (chunkFilled > 0) {
+      usedMaterials.add(mat);
+      filled += chunkFilled;
+      actions += chunkFilled;
+      ctx.progress?.(actions, Math.max(1, plannedTotal));
+    } else {
+      unreachable += chunk.length;
+    }
+  }
+
+  const after = scanSiteGradePlan(bot, spec, ctx);
+  return {
+    plan,
+    shaved,
+    filled,
+    remainingShave: after.shaveCells.length,
+    remainingFill: after.fillCells.length,
+    missingFill,
+    unreachable,
+    usedMaterials: [...usedMaterials],
+  };
+}
+
+/** 独立技能 level：一键整平蓝图地基+外圈地坪，或按两对角整平任意场地。 */
+export async function skillLevelSite(
+  bot: Bot,
+  call: LevelCall,
+  ctx: SkillContext,
+): Promise<string> {
+  checkAbort(ctx);
+  let spec: SiteGradeSpec;
+  let scopeLabel: string;
+  if (call.blueprint) {
+    const desk = ctx.blueprints?.();
+    const site = desk?.get(call.blueprint) ?? null;
+    if (!desk || !site) {
+      throw new SkillBlocked(
+        `蓝图「${call.blueprint}」这边没装载，没法按蓝图整平`,
+        [`当前已装载：${desk?.keys().join('、') || '无'}；或改用 level anchors:[[x1,groundY,z1],[x2,groundY,z2]] 直接整平场地`],
+      );
+    }
+    if (!site.anchor) {
+      throw new SkillBlocked(
+        `蓝图「${site.key}」还没绑定施工锚点，没法定位地基`,
+        ['先绑定锚点，或改用 level anchors:[[x1,groundY,z1],[x2,groundY,z2]] 按坐标整平目标场地'],
+      );
+    }
+    const anchor = site.anchor;
+    const bbox = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
+    const margin = call.margin ?? 2;
+    const [minX, minY, minZ] = bbox.min;
+    const [maxX, , maxZ] = bbox.max;
+    const intended = new Set<string>(ctx.intended ?? []);
+    const foundationColumns = new Set<string>();
+    for (const step of site.plan.steps) {
+      if (AIR_NAMES.has(step.item.replace(/^minecraft:/u, ''))) continue;
+      for (const [wx, wy, wz] of stepWorldCells(step, anchor)) {
+        intended.add(cellKeyOf({ x: wx, y: wy, z: wz }));
+        if (wy === minY) foundationColumns.add(`${wx},${wz}`);
+      }
+    }
+    // Also include doorway/interior floor columns so holes inside the house footprint at minY-1 are underpinned.
+    for (let x = minX; x <= maxX; x++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        foundationColumns.add(`${x},${z}`);
+      }
+    }
+    spec = {
+      minX: minX - margin,
+      maxX: maxX + margin,
+      minZ: minZ - margin,
+      maxZ: maxZ + margin,
+      groundY: minY - 1,
+      clearHeight: call.clearHeight ?? 3,
+      fillDepth: call.fillDepth ?? 3,
+      protectedInterior: { minX, maxX, minZ, maxZ },
+      foundationColumns,
+      material: call.material,
+      siteKey: site.key,
+      intended,
+    };
+    scopeLabel = `蓝图「${site.key}」地基与外圈 ${margin} 格地坪（目标地面层 y=${spec.groundY}，范围 (${spec.minX},${spec.minZ})–(${spec.maxX},${spec.maxZ})）`;
+  } else {
+    const rawAnchors = call.anchors!;
+    const a0 = resolveAt(bot, rawAnchors[0]);
+    const a1 = resolveAt(bot, rawAnchors[1]);
+    if (a0.y !== a1.y) {
+      throw new SkillBlocked(`level 两个锚点解析后的 y 不一致（${a0.y} 与 ${a1.y}），请把两对角放在同一目标地面层 groundY`);
+    }
+    const minX = Math.min(a0.x, a1.x);
+    const maxX = Math.max(a0.x, a1.x);
+    const minZ = Math.min(a0.z, a1.z);
+    const maxZ = Math.max(a0.z, a1.z);
+    const area = (maxX - minX + 1) * (maxZ - minZ + 1);
+    if (area > LEVEL_AREA_CAP) {
+      throw new SkillBlocked(`level 区域面积 ${area} 格超过上限 ${LEVEL_AREA_CAP} 格，请分区整平`);
+    }
+    spec = {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      groundY: a0.y,
+      clearHeight: call.clearHeight ?? 3,
+      fillDepth: call.fillDepth ?? 3,
+      material: call.material,
+      intended: ctx.intended,
+    };
+    scopeLabel = `地坪 (${minX},${a0.y},${minZ})–(${maxX},${a0.y},${maxZ})（${area} 格）`;
+  }
+
+  const plan = scanSiteGradePlan(bot, spec, ctx);
+  const stock = carriedGradingFillSummary(bot, spec.material);
+  if (call.dryRun) {
+    const parts: string[] = [];
+    if (plan.foundationGaps.length > 0) parts.push(`地基悬空 ${plan.foundationGaps.length} 处`);
+    if (plan.deepPits.length > 0) parts.push(`深坑 ${plan.deepPits.length} 处`);
+    if (plan.shallowPits.length > 0) parts.push(`1 格浅坑 ${plan.shallowPits.length} 处`);
+    if (plan.fillCells.length > 0) parts.push(`共需填方 ${plan.fillCells.length} 格`);
+    if (plan.shaveCells.length > 0) parts.push(`需削平凸起/杂块 ${plan.shaveCells.length} 格`);
+    if (plan.unloaded > 0) parts.push(`${plan.unloaded} 列未加载`);
+    if (parts.length === 0) {
+      return `试算整平${scopeLabel}：地基完整、地坪已经平整无坑洼凸起，不用动工。`;
+    }
+    return `试算整平${scopeLabel}：${parts.join('、')}；可用填料：${stock.text}${stock.total < plan.fillCells.length ? `（削平凸起后可再回收部分土石，若仍不够可先挖点泥土/圆石）` : '（够用）'}。没动工`;
+  }
+
+  if (plan.fillCells.length === 0 && plan.shaveCells.length === 0) {
+    return `${scopeLabel}本来就平整无坑洼、无地基悬空，没有改动方块。`;
+  }
+  if (plan.shaveCells.length === 0 && plan.fillCells.length > 0 && stock.total === 0) {
+    throw new SkillBlocked(
+      `${scopeLabel}还有 ${plan.fillCells.length} 格坑洼/地基悬空待填，但${stock.text}；先备点泥土或圆石再整平`,
+      [`待填样本：${plan.fillCells.slice(0, 4).map(cellText).join('、')}`],
+      'local',
+      'resource-unavailable',
+    );
+  }
+
+  const res = await gradeSiteArea(bot, spec, ctx);
+  if (res.shaved === 0 && res.filled === 0) {
+    if (res.missingFill > 0) {
+      throw new SkillBlocked(
+        `${scopeLabel}需要填方 ${res.missingFill} 格，但${carriedGradingFillSummary(bot, spec.material).text}`,
+        [],
+        'local',
+        'resource-unavailable',
+      );
+    }
+    throw new SkillBlocked(
+      `整平${scopeLabel}没能推进（待削 ${plan.shaveCells.length} 格、待填 ${plan.fillCells.length} 格，有 ${res.unreachable} 处够不到或贴不住）；请走近再试`,
+    );
+  }
+
+  const doneBits: string[] = [];
+  if (res.shaved > 0) doneBits.push(`削平凸起/杂块 ${res.shaved} 格`);
+  if (res.filled > 0) {
+    const matLabel = res.usedMaterials.length > 0 ? `（用${res.usedMaterials.map(zhName).join('/')}）` : '';
+    doneBits.push(`填平坑洼/地基 ${res.filled} 格${matLabel}`);
+  }
+  const remainBits: string[] = [];
+  if (res.remainingShave > 0) remainBits.push(`剩凸起 ${res.remainingShave} 格`);
+  if (res.remainingFill > 0) remainBits.push(`剩坑洼/地基 ${res.remainingFill} 格`);
+  if (res.missingFill > 0) remainBits.push(`填料用完（${carriedGradingFillSummary(bot, spec.material).text}）`);
+  if (remainBits.length > 0) {
+    const why = `整平${scopeLabel}本趟已${doneBits.join('、')}，${remainBits.join('、')}；可再跑一次 level 续完。`;
+    ctx.partial?.(why);
+    return why;
+  }
+  return `整平${scopeLabel}完成：${doneBits.join('、')}，现在地基实心且地坪平整。`;
+}
+
+/** 蓝图主体落位后快速体素核对：地基下方悬空、外圈 2 格深坑与 1 格浅坑洼、外圈残留脚手架与松散土石凸起。 */
 export function auditBuiltStructureSite(
   bot: Bot,
   site: BlueprintSite,
@@ -1306,37 +1789,44 @@ export function auditBuiltStructureSite(
     }
   }
 
+  const shallowPits: Cell[] = [];
+  const deepPits: Cell[] = [];
   const perimeterPits: Cell[] = [];
   const perimeterClutter: Array<{ cell: Cell; name: string; isScaffold: boolean }> = [];
   for (let x = minX - 2; x <= maxX + 2; x++) {
     for (let z = minZ - 2; z <= maxZ + 2; z++) {
       const inside = x >= minX && x <= maxX && z >= minZ && z <= maxZ;
       if (inside) continue;
-      const b1 = blockAtCell(bot, { x, y: minY - 1, z });
+      const topCell: Cell = { x, y: minY - 1, z };
+      const b1 = blockAtCell(bot, topCell);
       const b2 = blockAtCell(bot, { x, y: minY - 2, z });
-      if (b1 && b2 && b1.boundingBox !== 'block' && b2.boundingBox !== 'block') {
-        perimeterPits.push({ x, y: minY - 1, z });
+      if (b1 && b1.boundingBox !== 'block' && b1.name !== 'lava' && !nearLavaAt(bot, topCell)) {
+        if (b2 && b2.boundingBox !== 'block') {
+          deepPits.push(topCell);
+          perimeterPits.push(topCell);
+        } else if (b2 && b2.boundingBox === 'block') {
+          shallowPits.push(topCell);
+          perimeterPits.push(topCell);
+        }
       }
-      const adjacentRing = x >= minX - 1 && x <= maxX + 1 && z >= minZ - 1 && z <= maxZ + 1;
-      if (!adjacentRing) continue;
       for (const wy of [minY, minY + 1]) {
         const c = { x, y: wy, z };
         if (solidKeys.has(cellKeyOf(c))) continue;
         const b = blockAtCell(bot, c);
         if (!b || b.boundingBox !== 'block') continue;
-        if (isStorageBlock(b.name) || isSpawnAnchorBlock(b.name)
-          || b.name.endsWith('_door') || b.name.endsWith('_fence_gate')) continue;
+        if (isProtectedYardFixture(b.name)) continue;
         const isScaffold = isPersistedTemporaryScaffoldBlock(bot, b, ctx?.scaffolds);
+        if (!isScaffold && structureProtectionEvidence(bot, b) !== null) continue;
         if (isScaffold || PERIMETER_LOOSE_CLUTTER.has(b.name) || b.name.endsWith('_leaves')) {
           perimeterClutter.push({ cell: c, name: b.name, isScaffold });
         }
       }
     }
   }
-  return { foundationUnsupported, perimeterPits, perimeterClutter };
+  return { foundationUnsupported, perimeterPits, shallowPits, deepPits, perimeterClutter };
 }
 
-export function formatSiteFinishAudit(audit: SiteFinishAudit): string {
+export function formatSiteFinishAudit(audit: SiteFinishAudit, siteKey?: string): string {
   const issues: string[] = [];
   if (audit.foundationUnsupported.length > 0) {
     const sample = audit.foundationUnsupported.slice(0, 4).map(cellText).join('、');
@@ -1344,17 +1834,87 @@ export function formatSiteFinishAudit(audit: SiteFinishAudit): string {
   }
   if (audit.perimeterPits.length > 0) {
     const sample = audit.perimeterPits.slice(0, 4).map(cellText).join('、');
-    issues.push(`外圈 2 格低洼/深坑 ${audit.perimeterPits.length} 处（如 ${sample}，建议填平出入口与外圈地坪）`);
+    const detail = audit.deepPits.length > 0 && audit.shallowPits.length > 0
+      ? `（含深坑 ${audit.deepPits.length}、1 格浅坑 ${audit.shallowPits.length}）`
+      : audit.deepPits.length > 0
+        ? `（深坑 ${audit.deepPits.length}）`
+        : `（1 格坑洼 ${audit.shallowPits.length}）`;
+    issues.push(`外圈 2 格低洼/深坑 ${audit.perimeterPits.length} 处${detail}（如 ${sample}，建议填平出入口与外圈地坪）`);
   }
   if (audit.perimeterClutter.length > 0) {
     const scaffolds = audit.perimeterClutter.filter(c => c.isScaffold).length;
     const sample = audit.perimeterClutter.slice(0, 4).map(c => `${cellText(c.cell)}${zhName(c.name)}`).join('、');
-    issues.push(`外圈贴墙杂块/凸起 ${audit.perimeterClutter.length} 处${scaffolds > 0 ? `（含残留垫脚 ${scaffolds} 处）` : ''}（如 ${sample}，建议跑 cleanup 或 excavate 清理）`);
+    issues.push(`外圈贴墙杂块/凸起 ${audit.perimeterClutter.length} 处${scaffolds > 0 ? `（含残留垫脚 ${scaffolds} 处）` : ''}（如 ${sample}）`);
   }
   if (issues.length === 0) {
-    return '[地基与场地自检] 地基下方承托完整，外圈 2 格地坪基本平整无明显贴墙杂块。';
+    return '[地基与场地自检] 地基下方承托完整，外圈 2 格地坪基本平整无明显坑洼与贴墙杂块。';
   }
-  return `[地基与场地自检 — 发现未整备项] ${issues.join('；')}。`;
+  const fixHint = siteKey
+    ? ` 可直接跑 {"skill":"level","blueprint":"${siteKey}","margin":2} 一键填坑整平。`
+    : ' 可用 level 技能一键填坑整平。';
+  return `[地基与场地自检 — 发现未整备项] ${issues.join('；')}。${fixHint}`;
+}
+
+function formatLeadingSiteWarning(audit: SiteFinishAudit, siteKey: string): string {
+  const parts: string[] = [];
+  if (audit.foundationUnsupported.length > 0) parts.push(`地基悬空${audit.foundationUnsupported.length}格`);
+  if (audit.perimeterPits.length >= 3 || (audit.foundationUnsupported.length > 0 && audit.perimeterPits.length > 0)) {
+    parts.push(`外圈坑洼${audit.perimeterPits.length}格`);
+  }
+  if (audit.perimeterClutter.length >= 3) parts.push(`外圈杂块${audit.perimeterClutter.length}格`);
+  if (parts.length === 0) return '';
+  return `；⚠场地仍有${parts.join('/')}未整平，请备土/圆石跑 level blueprint:"${siteKey}"`;
+}
+
+async function autoGradeBlueprintPerimeter(
+  bot: Bot,
+  site: BlueprintSite,
+  anchor: PositionXYZ,
+  ctx: SkillContext,
+  intended: ReadonlySet<string>,
+): Promise<{ audit: SiteFinishAudit; note: string }> {
+  let audit = auditBuiltStructureSite(bot, site, anchor, ctx, intended);
+  const needsFill = audit.foundationUnsupported.length > 0 || audit.perimeterPits.length > 0;
+  const needsShave = audit.perimeterClutter.length > 0;
+  if ((!needsFill && !needsShave) || typeof bot.placeBlock !== 'function') {
+    return { audit, note: '' };
+  }
+  if (!needsShave && !pickGradingFillMaterial(bot, undefined, ctx)) {
+    return { audit, note: '' };
+  }
+  const bbox = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
+  const [minX, minY, minZ] = bbox.min;
+  const [maxX, , maxZ] = bbox.max;
+  const foundationColumns = new Set<string>();
+  for (let x = minX; x <= maxX; x++) {
+    for (let z = minZ; z <= maxZ; z++) foundationColumns.add(`${x},${z}`);
+  }
+  try {
+    const res = await gradeSiteArea(bot, {
+      minX: minX - 2,
+      maxX: maxX + 2,
+      minZ: minZ - 2,
+      maxZ: maxZ + 2,
+      groundY: minY - 1,
+      clearHeight: 2,
+      fillDepth: 3,
+      protectedInterior: { minX, maxX, minZ, maxZ },
+      foundationColumns,
+      maxActions: 32,
+      siteKey: site.key,
+      intended,
+    }, ctx);
+    audit = auditBuiltStructureSite(bot, site, anchor, ctx, intended);
+    if (res.shaved > 0 || res.filled > 0) {
+      const bits: string[] = [];
+      if (res.shaved > 0) bits.push(`削平凸起 ${res.shaved} 格`);
+      if (res.filled > 0) bits.push(`填平地基/坑洼 ${res.filled} 格`);
+      return { audit, note: `完工后已自动整平场地（${bits.join('、')}）。` };
+    }
+  } catch (err) {
+    if (err instanceof Aborted) throw err;
+  }
+  return { audit, note: '' };
 }
 
 /** Promote intended building cells, then reclaim proven temporary supports around the site. */
@@ -1717,17 +2277,74 @@ export async function skillBuildBlueprint(
         roadmark,
       ].filter(Boolean).join('\n');
     }
-    const siteAudit = whole ? formatSiteFinishAudit(auditBuiltStructureSite(bot, site, anchor, ctx, intended)) : '';
+    const gradedDone = whole
+      ? await autoGradeBlueprintPerimeter(bot, site, anchor, ctx, intended)
+      : null;
+    const siteAudit = gradedDone ? formatSiteFinishAudit(gradedDone.audit, site.key) : '';
+    const leadingWarn = gradedDone ? formatLeadingSiteWarning(gradedDone.audit, site.key) : '';
     const reviewDone = whole ? formatPostBuildReviewHint(site.key, bboxFromAnchorSize(anchor, site.blueprint.size_xyz)) : '';
     return [
       `${head}:${whole ? '整张图已经跟世界逐格完全匹配（0 少、0 错、0 多）' : `到第 ${call.stopAfter} 层这一段已经跟世界对上了`},`
-        + `没有要补或要清的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}。`,
+        + `没有要补或要清的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}${leadingWarn}。`,
       skipNote,
       reclaimedDone,
+      gradedDone?.note ?? '',
       siteAudit,
       reviewDone,
       roadmark,
     ].filter(Boolean).join('\n');
+  }
+
+  // 开工前检查底层地基下方（y = anchor[1] - 1）是否有悬空洞：手头有土/圆石时自动补实最多 24 格，避免墙体凌空起建。
+  let underpinNote = '';
+  if (typeof bot.placeBlock === 'function' && pickGradingFillMaterial(bot, undefined, ctx)) {
+    const layer0Cols = new Set<string>();
+    for (const step of todo) {
+      if (AIR_NAMES.has(step.item.replace(/^minecraft:/u, ''))) continue;
+      for (const [wx, wy, wz] of stepWorldCells(step, anchor)) {
+        if (wy === anchor[1]) layer0Cols.add(`${wx},${wz}`);
+      }
+    }
+    if (layer0Cols.size > 0) {
+      const bbox0 = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
+      const [bMinX, bMinY, bMinZ] = bbox0.min;
+      const [bMaxX, , bMaxZ] = bbox0.max;
+      const prePlan = scanSiteGradePlan(bot, {
+        minX: bMinX,
+        maxX: bMaxX,
+        minZ: bMinZ,
+        maxZ: bMaxZ,
+        groundY: bMinY - 1,
+        clearHeight: 0,
+        fillDepth: 3,
+        protectedInterior: { minX: bMinX, maxX: bMaxX, minZ: bMinZ, maxZ: bMaxZ },
+        foundationColumns: layer0Cols,
+        intended,
+      }, ctx);
+      if (prePlan.fillCells.length > 0) {
+        try {
+          const under = await gradeSiteArea(bot, {
+            minX: bMinX,
+            maxX: bMaxX,
+            minZ: bMinZ,
+            maxZ: bMaxZ,
+            groundY: bMinY - 1,
+            clearHeight: 0,
+            fillDepth: 3,
+            protectedInterior: { minX: bMinX, maxX: bMaxX, minZ: bMinZ, maxZ: bMaxZ },
+            foundationColumns: layer0Cols,
+            maxActions: 24,
+            siteKey: site.key,
+            intended,
+          }, ctx);
+          if (under.filled > 0) {
+            underpinNote = `开工前已自动补实 ${under.filled} 格地基悬空。`;
+          }
+        } catch (err) {
+          if (err instanceof Aborted) throw err;
+        }
+      }
+    }
   }
 
   const versionId = site.versionId;
@@ -1926,8 +2543,14 @@ export async function skillBuildBlueprint(
   const roadmark = firstStart && bound
     ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
     : '';
-  const siteAudit = doneNote
-    ? formatSiteFinishAudit(auditBuiltStructureSite(bot, site, anchor, ctx, intended))
+  const gradedFinal = doneNote
+    ? await autoGradeBlueprintPerimeter(bot, site, anchor, ctx, intended)
+    : null;
+  const siteAudit = gradedFinal
+    ? formatSiteFinishAudit(gradedFinal.audit, site.key)
+    : '';
+  const finalLeadingWarn = gradedFinal
+    ? formatLeadingSiteWarning(gradedFinal.audit, site.key)
     : '';
   const reviewHint = doneNote
     ? formatPostBuildReviewHint(site.key, bboxFromAnchorSize(anchor, site.blueprint.size_xyz))
@@ -1941,7 +2564,8 @@ export async function skillBuildBlueprint(
       + `,游标到 ${cursor}/${total}`
       + `(${Math.round(progress.ratio * 100)}%${progress.layer.y === null ? '' : `,正在第 ${progress.layer.y} 层`})`
       + `${gapNote}`
-      + `${doneNote ? `,${doneNote}` : ''}${stopNote ? `,${stopNote}` : ''}。`,
+      + `${doneNote ? `,${doneNote}` : ''}${stopNote ? `,${stopNote}` : ''}${finalLeadingWarn}。`,
+    underpinNote,
     canopyDeferNote,
     failNote,
     exactMismatchNote,
@@ -1949,6 +2573,7 @@ export async function skillBuildBlueprint(
     skipNote,
     readback,
     reclaimed,
+    gradedFinal?.note ?? '',
     left > 0 ? `还剩 ${left} 步;料:${stillMissing}。` : '',
     substituteHint,
     unknownNote ? `${unknownNote.replace(/^;/, '')}。` : '',
