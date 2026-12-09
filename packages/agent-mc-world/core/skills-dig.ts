@@ -37,6 +37,7 @@ import { readWorldIdentity } from './world-scope.ts';
 import { storageRecoveryNote, isStorageBlock, storageRemovalDropNote, withStorageRemoval } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
 import { UndergroundDiscoveryTracker } from './underground-discovery.ts';
+import { isAirState, isStructureVoidState } from './blueprint.ts';
 import { structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 import type { StepDecision } from './step-decision.ts';
 
@@ -170,8 +171,32 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   }
   const dim = dimensionOf(bot);
   const worldKey = readWorldIdentity(bot).key;
+  const isBoundBlueprintProtectedCell = (pos: Cell): boolean => {
+    const desk = ctx.blueprints?.();
+    if (!desk) return false;
+    for (const key of desk.keys()) {
+      const site = desk.get(key);
+      if (!site?.anchor) continue;
+      const [ax, ay, az] = site.anchor;
+      const [sx, sy, sz] = site.blueprint.size_xyz;
+      if (pos.x < ax || pos.x >= ax + sx || pos.z < az || pos.z >= az + sz) continue;
+      if (pos.y === ay - 1) {
+        const base = site.blueprint.layers[0]?.[pos.z - az]?.[pos.x - ax];
+        if (base && !isAirState(base) && !isStructureVoidState(base)) return true;
+        continue;
+      }
+      if (pos.y < ay || pos.y >= ay + sy) continue;
+      const st = site.blueprint.layers[pos.y - ay]?.[pos.z - az]?.[pos.x - ax];
+      if (st && !isAirState(st) && !isStructureVoidState(st)) return true;
+    }
+    return false;
+  };
   const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
     const removingStorage = call.storage === 'remove' && isStorageBlock(block.name);
+    // 非蓝图清场且未显式给 built:"remove" 时，保护所有已绑定蓝图的结构格与正下方地基格，防止误拆。
+    if (!ctx.clearing && call.built !== 'remove' && !removingStorage && isBoundBlueprintProtectedCell(block.position)) {
+      return { at: block.position, name: block.name, role: 'material' as const };
+    }
     const evidence = structureProtectionEvidence(bot, block, removingStorage);
     if (!evidence) return null;
     if (removingStorage

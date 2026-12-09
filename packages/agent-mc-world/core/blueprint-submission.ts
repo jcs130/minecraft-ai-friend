@@ -222,6 +222,12 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
         || !body.size.every(v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 3 && v <= 24)) {
         return { error: 'design.size 要是 [sx, sy, sz]（每维 3..24 的整数）。' };
       }
+      const volume = body.size[0] * body.size[1] * body.size[2];
+      if (volume > 2800) {
+        return {
+          error: `design.size 体积 ${body.size[0]}×${body.size[1]}×${body.size[2]}=${volume} 超过单份蓝图设计上限 2800 格（易导致后台构思超时或超出预演体积）；大型城堡/建筑群请拆成多份相邻模块（如主堡 <=13×11×13、角塔 <=7×13×7、城墙/庭院模块）分块设计。`,
+        };
+      }
       size = [body.size[0], body.size[1], body.size[2]];
     }
     return { kind: 'design', key: label.key, name: label.name ?? null, brief: body.brief.trim(), ...(at ? { at } : {}), ...(size ? { size } : {}) };

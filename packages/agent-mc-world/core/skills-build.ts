@@ -43,14 +43,15 @@ import {
   type ItemTally, type ReadbackEntry,
 } from './blueprint-plan.ts';
 import {
-  blockIdOf, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
+  blockIdOf, isAirState, isStructureVoidState, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
 } from './blueprint.ts';
 import { formatPostBuildReviewHint } from './blueprint-design.ts';
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
 import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { BlueprintRetryBook } from './blueprint-retry.ts';
 import { ensureAxeForWoodWork, skillExcavate } from './skills-dig.ts';
-import { enterBlueprintBuildScaffold } from './pathfinder-perf.ts';
+import { enterBlueprintBuildScaffold, enterBuildModePathGuard } from './pathfinder-perf.ts';
+import { isBuildModeDedicatedScaffold } from './scaffold-material.ts';
 import { findBorrowedWaterlineSupport } from './water-observation.ts';
 import { captureTemporaryScaffoldScope, digWithTemporaryScaffoldGuard, forgetPersistedTemporaryScaffolds,
   isPersistedTemporaryScaffoldBlock, promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, prepareTemporaryScaffoldPlacement,
@@ -302,7 +303,7 @@ function isAutoClearableBuildCell(
 
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
   approaches = new PlacementApproaches(),
-  options?: { inBlueprint?: boolean; site?: string; confirmedClearCells?: ReadonlySet<string> }): Promise<string> {
+  options?: { inBlueprint?: boolean; site?: string; confirmedClearCells?: ReadonlySet<string>; noPathScaffold?: boolean }): Promise<string> {
   const stillInScope = captureTemporaryScaffoldScope(bot);
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
@@ -435,6 +436,12 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   /** 收不了工时的原因;空串 = 全放完了 */
   let halt = '';
   let haltCode: SkillBlocked['code'];
+  // 非蓝图显式建造期间同样启用建筑模式寻路隔离：禁止寻路随手挖块，垫脚仅限专用泥土类。
+  // 蓝图建造由 runBlueprintStep 统一持有租约（高层开专用泥土垫脚，低层纯步行）。
+  const releaseStandaloneBuildPath = !options?.inBlueprint && !call.temporary
+    ? enterBuildModePathGuard(bot, { allowScaffold: !options?.noPathScaffold })
+    : undefined;
+  try {
   while (remaining.size > 0) {
     checkAbort(ctx);
     const item = bot.inventory.items()
@@ -479,11 +486,17 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         break;
       }
       // 蓝图斜坡屋顶/挑檐常见「与下层斜对角相邻、六邻全空」的悬空步：
-      // 用政策允许的临时垫脚块先在相邻空位搭 1 格临时参照桥（完工后由 reclaimSiteScaffold 自动回收），再继续贴面链式施工。
+      // 仅使用专用轻量可清理垫脚方块（泥土类或竹脚手架，绝不拿圆石/木板等建材当垫脚）在相邻空位搭 1 格临时参照桥，完工后自动回收。
       if (options?.inBlueprint && !call.temporary && !requiresGroundSupport
         && tempBridgesPlaced < MAX_TEMP_BRIDGES && triedTempBridges.size < MAX_TEMP_BRIDGE_ATTEMPTS) {
-        const names = scaffoldNames(ctx, bot);
-        const bridgeMat = names?.find((name) =>
+        const rawNames = scaffoldNames(ctx, bot);
+        const dedicatedNames = rawNames
+          ? [
+            ...rawNames.filter((name) => isBuildModeDedicatedScaffold(name)),
+            ...(!rawNames.includes('scaffolding') ? ['scaffolding'] : []),
+          ]
+          : null;
+        const bridgeMat = dedicatedNames?.find((name) =>
           invCount(bot, (n) => matchMaterialName(bot.registry, name, n)) > 0
           && permitPlacement(ctx, name, true).ok) ?? null;
         if (bridgeMat) {
@@ -732,6 +745,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       if (deferred.length === frontier.length && !pendingSent) haltCode = 'placement-retry-cached';
       break;
     }
+  }
+  } finally {
+    releaseStandaloneBuildPath?.();
   }
   /** 逐处回报:一处贴不住不牵连别处 */
   const spotLine = (s: BuildSpot): string => {
@@ -1010,6 +1026,36 @@ export async function clearBlueprintConflicts(
         + zhName(entry.actual.replace('minecraft:', ''))),
     );
   }
+  // 建筑模式下保护其他已绑定蓝图的既有实心结构格，避免清场时拆坏相邻/重叠的已建蓝图。
+  const desk = ctx.blueprints?.();
+  if (desk) {
+    const protectedHits: string[] = [];
+    for (const entry of conflicts) {
+      const [cx, cy, cz] = entry.pos;
+      for (const otherKey of desk.keys()) {
+        if (options.siteKey && otherKey === options.siteKey) continue;
+        const other = desk.get(otherKey);
+        if (!other?.anchor) continue;
+        const [ax, ay, az] = other.anchor;
+        const [sx, sy, sz] = other.blueprint.size_xyz;
+        if (cx < ax || cx >= ax + sx || cy < ay || cy >= ay + sy || cz < az || cz >= az + sz) continue;
+        const expected = other.blueprint.layers[cy - ay]?.[cz - az]?.[cx - ax];
+        if (!expected || isAirState(expected) || isStructureVoidState(expected)) continue;
+        if (blockIdOf(expected) === blockIdOf(entry.actual)) {
+          protectedHits.push(`${cellText({ x: cx, y: cy, z: cz })} 属于已有蓝图「${other.key}」`);
+          break;
+        }
+      }
+    }
+    if (protectedHits.length > 0) {
+      throw new SkillBlocked(
+        `清场命中其他已绑定蓝图结构格，建筑模式下已保护未拆：${protectedHits.slice(0, 3).join('、')}`
+        + (protectedHits.length > 3 ? ` 等共 ${protectedHits.length} 格` : '')
+        + '（可调整锚点避开，或加 skipConflicts:true 跳过重叠格）',
+        protectedHits.slice(0, 4),
+      );
+    }
+  }
   const axePrepNote = await ensureAxeForWoodWork(
     bot,
     conflicts.map((entry) => ({ x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] })),
@@ -1175,9 +1221,10 @@ export async function runBlueprintStep(
       site: site?.key,
       ...(confirmedClearCells && confirmedClearCells.size > 0 ? { confirmedClearCells } : {}),
     };
-    const releaseRoofScaffold = site && step.from[1] >= 2
+    // 建筑模式下全程禁用寻路自动挖块（canDig=false），且高层仅限专用轻量泥土垫脚，低层纯步行不垫脚。
+    const releaseBuildPath = site && step.from[1] >= 2
       ? enterBlueprintBuildScaffold(bot, { siteKey: site.key, intended: ctx.intended })
-      : undefined;
+      : enterBuildModePathGuard(bot, { allowScaffold: false });
     try {
       try {
         await skillBuild(bot, placeCall, {
@@ -1194,7 +1241,7 @@ export async function runBlueprintStep(
         }, approaches, placeOpts);
       }
     } finally {
-      releaseRoofScaffold?.();
+      releaseBuildPath();
     }
     if (gap !== null) return gap;
     const postUse = step.method.postUse;
@@ -1535,7 +1582,10 @@ export async function gradeSiteArea(
   let unreachable = 0;
   const usedMaterials = new Set<string>();
   const mePos = (): { x: number; z: number } => bot.entity?.position ?? { x: spec.minX, z: spec.minZ };
-
+  let missingFill = 0;
+  // 整平期间全程锁定只步行（canDig=false, scafoldingBlocks=[]），杜绝寻路一边填坑一边挖新坑或乱垫临时脚手架。
+  const releaseWalkOnly = walkOnlyPath(bot);
+  try {
   // Phase 1: Shave exposed loose natural bumps top-down (reclaiming dirt/stone), dynamically picking nearest exposed target
   // and stopping immediately after MAX_SHAVE_FAIL_STREAK consecutive failures or wall-clock budget so she never paces endlessly.
   const remainingShave = [...plan.shaveCells];
@@ -1616,7 +1666,6 @@ export async function gradeSiteArea(
   }
   const skippedUnplaceable = new Set<string>();
   const approaches = new PlacementApproaches();
-  let missingFill = 0;
   let fillFailStreak = 0;
 
   while (actions < maxActions && Date.now() < deadline && fillFailStreak < 3) {
@@ -1659,19 +1708,23 @@ export async function gradeSiteArea(
         skill: 'build',
         material: mat,
         anchors: chunk.map((c) => [c.x, c.y, c.z]),
-      }, innerCtx, approaches);
+      }, innerCtx, approaches, { noPathScaffold: true });
     } catch (err) {
       if (err instanceof Aborted) throw err;
     }
-    let chunkFilled = 0;
+    const justFilled: Cell[] = [];
     for (const c of chunk) {
       if (solidAt(bot, c)) {
-        chunkFilled++;
+        justFilled.push(c);
       } else {
         skippedUnplaceable.add(cellKeyOf(c));
       }
     }
+    const chunkFilled = justFilled.length;
     if (chunkFilled > 0) {
+      // 刚填平的地基/地坪格立刻晋升为永久成果并移出临时垫脚账本，杜绝后续 cleanup/寻路清理把它再挖掉。
+      promoteTemporaryScaffold(bot, justFilled);
+      forgetPersistedTemporaryScaffolds(bot, justFilled, ctx.scaffolds);
       usedMaterials.add(mat);
       filled += chunkFilled;
       actions += chunkFilled;
@@ -1681,6 +1734,9 @@ export async function gradeSiteArea(
       unreachable += chunk.length;
       fillFailStreak++;
     }
+  }
+  } finally {
+    releaseWalkOnly();
   }
 
   const after = scanSiteGradePlan(bot, spec, ctx);

@@ -21,6 +21,7 @@
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { pathSupportBackoffs } from './path-support-backoff.ts';
+import { isBuildModePathScaffold } from './scaffold-material.ts';
 import { Movements } from 'mineflayer-pathfinder';
 import AStar from 'mineflayer-pathfinder/lib/astar.js';
 import type { Logger } from './support/host-contract.ts';
@@ -230,9 +231,88 @@ export interface BlueprintBuildScaffoldLease {
   intended?: ReadonlySet<string>;
 }
 
+export interface BuildModePathGuardOptions {
+  /** 高层蓝图施工租约（仅允许在本工地非待建空腔用专用泥土类垫脚上行，绝不放宽挖块）。 */
+  lease?: BlueprintBuildScaffoldLease;
+  /** 为 true 时允许用专用轻量垫脚料（泥土类）寻路搭台；为 false 时完全禁止寻路垫脚。 */
+  allowScaffold?: boolean;
+}
+
 /**
- * 在高层蓝图施工步期间临时开放本工地内 1×1 搭脚手架（完工由 reclaimSiteScaffold 回收）：
- * - 仅当政策未禁用垫脚料（scafoldingBlocks 非空）时生效；
+ * 建筑模式寻路隔离租约：
+ * 1. 强制关闭寻路器自动挖掘（canDig = false），杜绝寻路在施工/整平期间挖坏刚填平的地基、围坪或蓝图结构；
+ * 2. 若允许垫脚，将 scafoldingBlocks 严格收口为专用轻量泥土类（dirt/coarse_dirt/rooted_dirt/mud），
+ *    绝不把圆石、深板岩、木板等建材拿去当临时垫脚；
+ * 3. 若策略已显式禁用垫脚（scafoldingBlocks 为空），保持禁用不越权打开；
+ * 4. 调用方必须在 finally 中释放租约。
+ */
+export function enterBuildModePathGuard(
+  bot: Bot,
+  options: BuildModePathGuardOptions = {},
+): () => void {
+  const movements = (bot as Bot & {
+    pathfinder?: {
+      movements?: PatchedMovements & {
+        canDig?: boolean;
+        allow1by1towers?: boolean;
+        scafoldingBlocks?: number[];
+      };
+    };
+  }).pathfinder?.movements;
+  if (!movements) return () => {};
+
+  const prevCanDig = movements.canDig;
+  const prevTower = movements.allow1by1towers;
+  const prevScaffold = movements.scafoldingBlocks;
+  const prevLease = movements.__buildScaffoldLease;
+
+  movements.canDig = false;
+  if (options.allowScaffold && Array.isArray(prevScaffold) && prevScaffold.length > 0) {
+    const reg = bot.registry as unknown as {
+      items?: Record<number, { name?: string } | undefined>;
+      itemsByName?: Record<string, { id: number } | undefined>;
+    } | undefined;
+    let dedicated: number[];
+    if (reg?.items) {
+      dedicated = prevScaffold.filter((id) => {
+        const name = reg.items?.[id]?.name;
+        return typeof name === 'string' && isBuildModePathScaffold(name);
+      });
+      if (dedicated.length > 0 && reg.itemsByName) {
+        for (const extra of ['coarse_dirt', 'rooted_dirt', 'mud']) {
+          const extraId = reg.itemsByName[extra]?.id;
+          if (extraId !== undefined && !dedicated.includes(extraId)) dedicated.push(extraId);
+        }
+      }
+    } else {
+      dedicated = [...prevScaffold];
+    }
+    movements.scafoldingBlocks = dedicated;
+    if (options.lease && dedicated.length > 0) {
+      movements.allow1by1towers = true;
+      movements.__buildScaffoldLease = options.lease;
+    } else {
+      movements.allow1by1towers = false;
+      movements.__buildScaffoldLease = null;
+    }
+  } else {
+    movements.scafoldingBlocks = [];
+    movements.allow1by1towers = false;
+    movements.__buildScaffoldLease = null;
+  }
+
+  return () => {
+    movements.canDig = prevCanDig;
+    movements.allow1by1towers = prevTower;
+    movements.scafoldingBlocks = prevScaffold;
+    movements.__buildScaffoldLease = prevLease;
+  };
+}
+
+/**
+ * 在高层蓝图施工步期间临时开放本工地内 1×1 专用泥土脚手架（完工由 reclaimSiteScaffold 回收）：
+ * - 强制关闭寻路挖掘（canDig = false）并剔除圆石/木板等建材垫脚；
+ * - 仅当政策未禁用垫脚料（scafoldingBlocks 非空且含专用轻量垫脚料）时生效；
  * - 绝不放宽 safeToBreak、服务端保护、传送门或其他工地约束；
  * - 调用方必须在 finally 中释放租约。
  */
@@ -240,19 +320,7 @@ export function enterBlueprintBuildScaffold(
   bot: Bot,
   lease: BlueprintBuildScaffoldLease,
 ): () => void {
-  const movements = (bot as Bot & { pathfinder?: { movements?: PatchedMovements & { allow1by1towers?: boolean; scafoldingBlocks?: number[] } } })
-    .pathfinder?.movements;
-  if (!movements || !Array.isArray(movements.scafoldingBlocks) || movements.scafoldingBlocks.length === 0) {
-    return () => {};
-  }
-  const prevTower = movements.allow1by1towers;
-  const prevLease = movements.__buildScaffoldLease;
-  movements.allow1by1towers = true;
-  movements.__buildScaffoldLease = lease;
-  return () => {
-    movements.allow1by1towers = prevTower;
-    movements.__buildScaffoldLease = prevLease;
-  };
+  return enterBuildModePathGuard(bot, { lease, allowScaffold: true });
 }
 
 /**
@@ -309,6 +377,16 @@ function inZones(zones: readonly SiteZone[], x: number, y: number, z: number): b
   for (const zone of zones) {
     if (x >= zone.min[0] && x <= zone.max[0]
       && y >= zone.min[1] && y <= zone.max[1]
+      && z >= zone.min[2] && z <= zone.max[2]) return true;
+  }
+  return false;
+}
+
+/** 蓝图体量及紧贴其底面 y = minY - 1 的地基承托层，寻路一律禁止挖掘。 */
+function inZonesOrFoundation(zones: readonly SiteZone[], x: number, y: number, z: number): boolean {
+  for (const zone of zones) {
+    if (x >= zone.min[0] && x <= zone.max[0]
+      && y >= zone.min[1] - 1 && y <= zone.max[1]
       && z >= zone.min[2] && z <= zone.max[2]) return true;
   }
   return false;
@@ -547,7 +625,7 @@ export function installPathfinderPerf(log?: Logger): void {
     const cache = this.__sliceCache;
     const zones = this.__siteZones ?? this.__siteZonesFn?.();
     if (zones && block.position
-      && inZones(zones, block.position.x, block.position.y, block.position.z)) return false;
+      && inZonesOrFoundation(zones, block.position.x, block.position.y, block.position.z)) return false;
     const protectedCell = this.__protectedCellFn;
     if (protectedCell && block.position
       && protectedCell(block.position.x, block.position.y, block.position.z, block.type)) return false;

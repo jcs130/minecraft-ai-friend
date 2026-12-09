@@ -710,7 +710,13 @@ function makeBlueprintSolidChecker(ctx: SkillContext): (x: number, y: number, z:
   if (bound.length === 0) return () => false;
   return (x, y, z) => {
     for (const b of bound) {
-      if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY || z < b.minZ || z > b.maxZ) continue;
+      if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
+      if (y === b.minY - 1) {
+        const baseState = b.layers[0]?.[z - b.minZ]?.[x - b.minX];
+        if (baseState && !isAirState(baseState) && !isStructureVoidState(baseState)) return true;
+        continue;
+      }
+      if (y < b.minY || y > b.maxY) continue;
       const state = b.layers[y - b.minY]?.[z - b.minZ]?.[x - b.minX];
       if (state && !isAirState(state) && !isStructureVoidState(state)) return true;
     }
@@ -1007,7 +1013,10 @@ export async function reclaimTemporaryScaffold(bot: Bot, ctx: SkillContext, scop
   const tracker = trackerOf(bot);
   if (tracker.reclaiming) return ';临时垫脚清理已在进行，没有重复开挖';
   const stillInScope = captureTemporaryScaffoldScope(bot);
-  const check = (record: SupportRecord) => stillInScope() ? retainedReason(bot, record, ctx) : '当前世界或连接已变化';
+  const isBlueprintSolid = makeBlueprintSolidChecker(ctx);
+  const check = (record: SupportRecord) => stillInScope()
+    ? retainedReason(bot, record, ctx, isBlueprintSolid)
+    : '当前世界或连接已变化';
   const records = scope.records.filter((record) => !record.reclaimed)
     .sort((a, b) => b.y - a.y || b.seq - a.seq);
   if (records.length === 0) { closeTemporaryScaffold(scope); return ''; }

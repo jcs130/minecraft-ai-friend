@@ -1,6 +1,31 @@
 /** Scaffold materials must retain a full collision cube in every block state. */
 import type { Bot } from 'mineflayer';
 
+/**
+ * 建造模式下专用的轻量可清理垫脚方块：仅限泥土类或竹脚手架，
+ * 绝不把圆石、深板岩圆石、木板等建筑本体或地基填料用作施工临时垫脚。
+ */
+export const BUILD_MODE_DEDICATED_SCAFFOLDS: ReadonlySet<string> = new Set([
+  'dirt', 'coarse_dirt', 'rooted_dirt', 'mud', 'scaffolding',
+]);
+
+/**
+ * 建造模式寻路器 `scafoldingBlocks` 专用集合：
+ * 必须具备完整 1×1×1 碰撞立方体（排除 6 格坍塌且潜行下沉的竹脚手架），
+ * 且仅允许轻量易挖泥土类，彻底排除圆石/深板岩/木板等建材。
+ */
+export const BUILD_MODE_PATH_SCAFFOLDS: ReadonlySet<string> = new Set([
+  'dirt', 'coarse_dirt', 'rooted_dirt', 'mud',
+]);
+
+export function isBuildModeDedicatedScaffold(name: string): boolean {
+  return BUILD_MODE_DEDICATED_SCAFFOLDS.has(name.replace(/^minecraft:/u, ''));
+}
+
+export function isBuildModePathScaffold(name: string): boolean {
+  return BUILD_MODE_PATH_SCAFFOLDS.has(name.replace(/^minecraft:/u, ''));
+}
+
 export function isGravityBlock(name: string): boolean {
   return ['sand', 'red_sand', 'gravel', 'suspicious_sand', 'suspicious_gravel',
     'anvil', 'chipped_anvil', 'damaged_anvil', 'dragon_egg', 'pointed_dripstone'].includes(name)
