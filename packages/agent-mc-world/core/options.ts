@@ -69,6 +69,8 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       & Partial<Pick<ExplorationPulse, 'pacingLoop'>>;
     waterCrossing?: 'none' | 'ditch' | 'long_water';
     confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
+    parkedBoat?: { entityId: number; name: string; at: [number, number, number]; distance: number; loaded: boolean } | null;
+    campBlueprints?: readonly string[];
   }): MinecraftOptionsSnapshot {
   const inventory = snapshot.invSynced ? [...snapshot.inventory,
     ...snapshot.equipment.filter(s => s.slot === 'offhand' && s.count !== undefined)
@@ -123,6 +125,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     currentVehicle: snapshot.vehicle === undefined ? undefined : snapshot.vehicle === null ? null
       : { entityId: snapshot.vehicle.entityId, name: snapshot.vehicle.name },
     nearbyBoats,
+    ...(state.parkedBoat ? { parkedBoat: state.parkedBoat } : {}),
     nearbyMounts,
     mountSupplies,
     nearbyAnimals,
@@ -192,7 +195,11 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         `swim 到格底中心三维距离≤${SWIM_RANGE}格；连续短输入可同单排队或由同一原生程序持有，每段按实际终态修订，停键等待模型不算持续游泳`],
       read: [guide({ skills: ['swim', 'control', 'surface'] }), { tool: 'mc_script', args: { api: 'diving' } }, method('diving')], source },
     { id: 'core.inventory', intents: ['inventory'], title: '使用、整理、转存或丢弃', purpose: '空位快用完时，比较途中周转箱与回已有仓库，核对实际净空位。',
-      support: 'supported', evidence: [`随身空位=${context.freeSlots ?? '未知'}；这不是远处箱子或扩展背包容量`],
+      support: 'supported', evidence: [
+        context.freeSlots !== null && context.freeSlots <= 1
+          ? `背包仅剩 ${context.freeSlots} 格空位（接近/已满，继续挖掘或取物会失败；先 stow/toss 腾出至少 4 格）`
+          : `随身空位=${context.freeSlots ?? '未知'}；这不是远处箱子或扩展背包容量`,
+      ],
       checks: ['还留两三格时可复用自己的沿途周转箱，存完核对实际数量并留下返程坐标',
         '保留当前目标需要的物品；自定义物品先读说明；抛出后可能自动捡回'],
       read: [{ tool: 'mc_bag', args: {} },
@@ -259,6 +266,18 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         { tool: 'mc_goal', args: {} },
         { tool: 'mc_blueprint', args: {} },
         guide({ skills: ['fish', 'smelt', 'build', 'harvest'] })], source } satisfies MinecraftOption] : []),
+    { id: 'core.camp_scene', intents: ['explore', 'method'], title: '营地三维拓扑与模块化建造',
+      purpose: '查看营地已有建筑、去重箱子、功能设施、照明与可建空地，并用模块化蓝图原语设计/施工建筑。',
+      support: 'supported', evidence: [
+        '仅离线目录条目；当前营地拓扑与可建空地需调用 mc_observe {mode:"scene_graph"} 实查',
+        ...(state.campBlueprints?.length ? [`营地在建蓝图：${state.campBlueprints.join('；')}`] : []),
+      ],
+      checks: ['开工前用 scene_graph 找平整且不占他人/已有结构的新建空地，并用 ops 声明式蓝图做地基/骨架/屋檐/门廊/照明'],
+      read: [
+        { tool: 'mc_observe', args: { mode: 'scene_graph' } },
+        { tool: 'mc_blueprint', args: { save: { key: 'sample', site_mode: 'new', size_xyz: [7, 6, 7], ops: [] } } },
+        { tool: 'mc_review_view', args: { mode: 'third', purpose: 'build_critique' } },
+      ], source },
     { id: 'core.methods', intents: [...MINECRAFT_OPTION_INTENTS], title: '检索已有方法和反例', purpose: '按当前困难查少量方法/经验，再选择匹配版本；必要时编写并验证修订。',
       support: 'supported', evidence: ['尚未为此次选择检索方法库；本索引不把维护者资料当作学会'],
       checks: ['适用条件、父版本、实际终态和世界净变化；语法校验或保存不是效果证明'],
@@ -282,7 +301,10 @@ function renderBoatPresence(c: MinecraftOptionsSnapshot['context']): string {
   const boats = c.nearbyBoats;
   const visible = boats?.length ? boats.slice(0, 2).map(b => `${b.name}#${b.entityId ?? '?'} ${b.distance}格`).join('、')
     + (boats.length > 2 ? `等${boats.length}条` : '') : '本次近处未报告';
-  return `${mounted}；已见船：${visible}（非全域搜索，归属/空座待核）`;
+  const parked = c.parkedBoat
+    ? `；最近停靠原船：${c.parkedBoat.name}#${c.parkedBoat.entityId} 位于 [${c.parkedBoat.at.join(', ')}]（约 ${c.parkedBoat.distance} 格）`
+    : '';
+  return `${mounted}；已见船：${visible}（非全域搜索，归属/空座待核）${parked}`;
 }
 
 function renderBoatSupplies(value: MinecraftOptionsSnapshot['context']['boatSupplies'], limit = 8): string {
@@ -340,6 +362,8 @@ export function renderMinecraftTravelOptions(s: MinecraftOptionsSnapshot): strin
     : '最近干燥岸点';
   const next = hull?.name && Number.isSafeInteger(hull.entityId) ? boatContinuation(hull.name, hull.entityId!, !!riding)
     : c.carriedBoats ? '长段通航水面优先用随身船，无需再造；放船后按回执实体号乘坐。'
+    : c.parkedBoat
+      ? `优先走回上次停靠的原船 ${c.parkedBoat.name}#${c.parkedBoat.entityId} 泊位 [${c.parkedBoat.at.join(', ')}]（约 ${c.parkedBoat.distance} 格）继续航行，无需重新找木造船。`
     : c.inWater
       ? `当前泡在水中不能放工作台造船；先回${shoreText}站稳再造船，小水沟/窄流直接游过即可。`
       : '长段通航水面先在岸上确认可用船，无船先在岸上造 1 条再下水；小水沟不用船。';
@@ -442,8 +466,8 @@ export function compactOptionsForText(result: unknown): unknown {
     const keepByIntent: Record<string, readonly string[]> = {
       food: ['food', 'carriedFood', 'nearbyAnimals', 'animalSupplies'],
       equipment: ['meleeEquipment', 'arrows'],
-      travel: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'boatSupplies', 'waterCrossing', 'confirmedShore', 'nearbyMounts', 'mountSupplies', 'carriedMaps', 'pacingLoop'],
-      water: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'boatSupplies', 'waterCrossing', 'confirmedShore'],
+      travel: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'parkedBoat', 'boatSupplies', 'waterCrossing', 'confirmedShore', 'nearbyMounts', 'mountSupplies', 'carriedMaps', 'pacingLoop'],
+      water: ['inWater', 'headInWater', 'oxygen', 'currentVehicle', 'carriedBoats', 'nearbyBoats', 'parkedBoat', 'boatSupplies', 'waterCrossing', 'confirmedShore'],
       inventory: ['freeSlots'],
       explore: ['carriedMaps', 'mapSupplies', 'pacingLoop', 'nearbyAnimals', 'animalSupplies'],
       method: [],

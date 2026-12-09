@@ -10,7 +10,7 @@ import { trackBoatDeltaBase } from './boat-delta.ts';
 import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
-import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers,
+import { clearBoatDock, clearParkedBoat, finishBoatDock, noteBoatDock, recordParkedBoat, recordPlacedBoat, trackBoatPassengers,
   verifiedBoatDock, verifiedBoatPlacement } from './boat-docking.ts';
 import { boatDetour, type BoatPoint } from './boat-detour.ts';
 import { equipHorseItem, mountEquipmentSlot } from './mount-equipment.ts';
@@ -1962,7 +1962,7 @@ export const RIDE_FIND_R = 32;
 /** 驾驭:到点判定(水平距离) */
 export const RIDE_ARRIVE_R = 2.5;
 /** 驾驭:这么久推进不足 1 格就停止驾驶并如实回执，不擅自下车。 */
-export const RIDE_STALL_MS = 20_000;
+export const RIDE_STALL_MS = 10_000;
 /** 驾驭:发包节拍(与游戏 tick 同步) */
 export const RIDE_TICK_MS = 50;
 /**
@@ -2204,7 +2204,10 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
           if (!call.keepBoat) noteBoatDock(bot, v, bank);
         } else if (boatSurfaceSupport(bot, v.position.x, v.position.y, v.position.z).kind === 'water'
           && !verifiedBoatDock(bot, v)) {
-          throw new SkillBlocked(`船 #${v.id} 仍在开阔水面，未确认干岸，继续乘船。用 ride.to 到低岸；只有明确要下水才传 leaveInWater:true。`);
+          const hint = nearestBoatDockHint(bot, v.position);
+          throw new SkillBlocked(
+            `船 #${v.id} 仍在开阔水面，未确认干岸，继续乘船。用 ride.to 到低岸${hint ? `（${hint}）` : ''}；只有明确要下水才传 leaveInWater:true。`,
+          );
         }
       }
     }
@@ -2217,14 +2220,22 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
     if (isPlainBoatEntityName(v.name)) {
       if (call.keepBoat || call.leaveInWater) {
         clearBoatDock(bot, v);
-        return `已从${name}下船，保留原船 #${v.id}；人在 ${cellText(feetOf(bot))}。`;
+        recordParkedBoat(bot, v);
+        const berth = v.position ? `，停在 ${cellText(cellOfVec(v.position))}` : '';
+        return `已从${name}下船，保留原船 #${v.id}${berth}；人在 ${cellText(feetOf(bot))}。`;
       }
       const dock = await finishBoatDock(bot, v, ctx);
-      if (dock) return `${dock}；已下船，人在 ${cellText(feetOf(bot))}。`;
+      if (dock) {
+        if (dock.includes('已核实对应船物品入包')) clearParkedBoat(bot, v.id);
+        else recordParkedBoat(bot, v);
+        return `${dock}；已下船，人在 ${cellText(feetOf(bot))}。`;
+      }
     }
+    if (isAnyBoatEntityName(v.name)) recordParkedBoat(bot, v);
+    const berthText = isAnyBoatEntityName(v.name) && v.position ? `（停在 ${cellText(cellOfVec(v.position))}）` : '';
     const boatNote = isAnyBoatEntityName(v.name)
-      ? `；原船 #${v.id} 未回收。${isPlainBoatEntityName(v.name) && verifiedBoatPlacement(bot, v)
-        ? '本次未核实安全靠岸点，留在泊位。' : '来源未核实的船保留。'}若还要走水路可继续用原船。` : '';
+      ? `；原船 #${v.id}${berthText} 未回收。${isPlainBoatEntityName(v.name) && verifiedBoatPlacement(bot, v)
+        ? '本次未核实安全靠岸点，留在泊位。' : '来源未核实的船保留。'}若还要走水路可走回泊位继续用原船。` : '';
     return `从${name}上下来了,人在 ${cellText(feetOf(bot))}${boatNote}`;
   }
   if (call.tame) return await tameMount(bot, call, ctx);
@@ -2254,6 +2265,7 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
       if (vehicleOf(bot) !== entity || bot.entities[entity.id] !== entity) {
         throw new SkillBlocked('服务端确认的坐骑不是本次交互实体；未继续操作，请重新观察', [], 'server');
       }
+      if (isAnyBoatEntityName(entity.name)) clearParkedBoat(bot);
     }
   }
 
@@ -2816,6 +2828,33 @@ function adjacentBoatBank(bot: Bot, pos: Vec3): Cell | undefined {
   return candidates.sort((a,b)=>distance(a)-distance(b))[0];
 }
 
+/** Scan a bounded loaded neighborhood for a nearby low dry bank and adjacent water stop cell. */
+function nearestBoatDockHint(bot: Bot, pos: Vec3, radius = 10): string {
+  const cx = Math.floor(pos.x), cz = Math.floor(pos.z), ySurf = Math.floor(pos.y), yBank = Math.ceil(pos.y);
+  let best: { bank: Cell; water: Cell; dist: number } | null = null;
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dz = -radius; dz <= radius; dz++) {
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1.5 || dist > radius) continue;
+      if (best && dist >= best.dist) continue;
+      const bank: Cell = { x: cx + dx, y: yBank, z: cz + dz };
+      if (!lowBoatBank(bot, bank, pos.y)) continue;
+      for (const [wx, wz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const wc: Cell = { x: bank.x + wx, y: ySurf, z: bank.z + wz };
+        const wb = blockAtCell(bot, wc);
+        const wa = blockAtCell(bot, { ...wc, y: wc.y + 1 });
+        if (wb && boatWaterBlock(wb) && wa && AIR_NAMES.has(wa.name)) {
+          best = { bank, water: wc, dist };
+          break;
+        }
+      }
+    }
+  }
+  return best
+    ? `附近低岸参考 ${cellText(best.bank)}，可先 ride.to [${best.water.x},${best.water.y},${best.water.z}] 靠岸再下船`
+    : '';
+}
+
 async function rideMinecartDrive(
   bot: Bot,
   ctx: SkillContext,
@@ -2971,7 +3010,9 @@ export async function rideDrive(
   let detour: BoatPoint[] = [], detours = 0;
   const onCorrect = (p: { x: number; y: number; z: number }): void => {
     corrections += 1;
-    detour = []; // A server correction invalidates the old local route origin.
+    // Tiny buoyancy/current nudges (<0.5 blocks) should not wipe an active multi-segment river detour.
+    const jump = Math.hypot(p.x - pos.x, p.z - pos.z);
+    if (!isBoatVehicle || jump >= 0.5 || Math.abs(p.y - pos.y) >= 0.5) detour = [];
     pos.set(p.x, p.y, p.z);
     if(vehicleOf(bot)===vehicle) {
       observed.set(p.x, p.y, p.z);
@@ -3026,10 +3067,19 @@ export async function rideDrive(
       const landPortage = allowLand && currentSurface?.kind === 'land';
       const tickStep = landPortage ? BOAT_LAND_STEP : step;
       const along = Math.min(tickStep, dist);
+      const baseUx = dx / dist;
+      const baseUz = dz / dist;
+      const boatAngledTries = isBoatVehicle && !waypoint && !landPortage
+        ? [0.61, -0.61, 1.15, -1.15].map(rad => {
+            const c = Math.cos(rad), s = Math.sin(rad);
+            return { mx: (baseUx * c - baseUz * s) * along, mz: (baseUx * s + baseUz * c) * along };
+          })
+        : [];
       const tries = [
-        { mx: (dx / dist) * along, mz: (dz / dist) * along },
+        { mx: baseUx * along, mz: baseUz * along },
         ...(!waypoint ? [{ mx: Math.sign(dx) * Math.min(tickStep, Math.abs(dx)), mz: 0 },
           { mx: 0, mz: Math.sign(dz) * Math.min(tickStep, Math.abs(dz)) }] : []),
+        ...boatAngledTries,
       ];
       let move: { nx: number; ny: number; nz: number; ux: number; uz: number } | null = null;
       const blocked: RideObstacle[] = [];
@@ -3077,7 +3127,7 @@ export async function rideDrive(
       }
       if (!move) {
         detour = [];
-        const detourAllowed = detours < 4
+        const detourAllowed = detours < 12
           && (currentSurface?.kind === 'water' || currentSurface?.kind === 'ice');
         if (detourAllowed) {
           const route = boatDetour(pos, { x: to.x + .5, y: pos.y, z: to.z + .5 }, (from, next) => {
@@ -3089,17 +3139,20 @@ export async function rideDrive(
         const recoverHint = !isChestBoatEntityName(vname) && boatId !== undefined
           ? `；上岸站稳后，仅回收自己的普通空船，留包位并核对入包  {"skill":"ride","target":"boat","entityId":${boatId},"recover":true}`
           : '';
-        // A destination on foot and a hull waypoint are different. Only assess
-        // the contact cell itself. Never infer a safe dismount or finish the trip.
+        // A destination on foot and a hull waypoint are different. Assess contact
+        // or an immediately adjacent verified low dry bank. Never infer a safe dismount.
         const contact = landBlocked?.cell ?? blocked.find(hit => hit.kind === 'hull' && hit.name !== '(区块没加载)')?.cell;
         let landing = '';
         if (isBoatVehicle && currentSurface?.kind === 'water' && contact) {
-          const feet = { ...contact, y: contact.y + 1 };
-          const low = lowBoatBank(bot, feet, pos.y);
-          landing = low
+          const contactFeet = { ...contact, y: contact.y + 1 };
+          const feet = lowBoatBank(bot, contactFeet, pos.y) ? contactFeet : adjacentBoatBank(bot, pos);
+          const low = Boolean(feet);
+          const dockHint = !low ? nearestBoatDockHint(bot, pos) : '';
+          landing = low && feet
             ? '；碰撞格上方 ' + cellText(feet) + ' 有支撑和两格净空，仅是上岸候选。核对下船落点，站稳后步行到原目标'
-            : '；碰撞处未核实可上岸。别反复朝墙或岸上坐标划，沿岸另选开阔水面航点，找低岸和两格净空再下船';
-          if (low && boatId !== undefined && isPlainBoatEntityName(vname)) {
+            : '；碰撞处未核实可上岸。别反复朝墙或岸上坐标划，沿岸另选开阔水面航点，找低岸和两格净空再下船'
+              + (dockHint ? `（${dockHint}）` : '');
+          if (low && feet && boatId !== undefined && isPlainBoatEntityName(vname)) {
             noteBoatDock(bot, vehicle, feet);
             dockLead = `原船 #${boatId} 靠岸，候选 ${cellText(feet)}。离船用 {"skill":"ride","off":true}，本人放置且站稳会顺手回收。`;
             if (bot.registry.itemsByName?.[vname]) {
@@ -3184,7 +3237,7 @@ export async function rideDrive(
   const endLandNote = endSurface?.kind === 'land'
     ? `；船停在陆地上，下船不用后建议${!isChestBoatEntityName(vname) && boatId !== undefined ? ` recover:true(entityId=${boatId}) ` : '及时'}收船，免得空船挡住步行寻路`
     : '';
-  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;${isBoatVehicle && endSurface?.kind !== 'land' ? '继续水路直接 ride.to，无需再放船。' : ''}下来用 {"skill":"ride","off":true}${endLandNote}${exitNote}${fixNote}`;
+  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;${isBoatVehicle && endSurface?.kind !== 'land' ? '继续水路直接 ride.to（开阔水面单次可直接航行 60–120 格，勿 10 格一停），无需再放船。' : ''}下来用 {"skill":"ride","off":true}${endLandNote}${exitNote}${fixNote}`;
 }
 
 // ======================== anvil / grindstone:通用窗口协议 ========================

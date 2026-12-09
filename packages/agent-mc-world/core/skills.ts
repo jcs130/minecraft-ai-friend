@@ -154,7 +154,7 @@ export type SkillCall = StepBounds & (
       skipConflicts?: boolean;
       dryRun?: boolean;
     }
-  | { skill: 'excavate'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; dryRun?: boolean; tool?: string; storage?: 'remove' }
+  | { skill: 'excavate'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; dryRun?: boolean; tool?: string; storage?: 'remove'; built?: 'remove' }
   | { skill: 'tunnel'; at: Anchor; spiral?: boolean; dryRun?: boolean; until?: string[]; tool?: string }
   | { skill: 'probe'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; where?: string[]; slice?: SpatialSliceAxis }
   | ({ skill: 'observe' } & SpatialObserveInput)
@@ -697,27 +697,36 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
       return parseBuildBlueprint(c, at);
     }
     // 单格 at 的含义唯一时才作为 anchors 别名；不盖过另一种目标或形状。
-    const singleAt = skill === 'build' && c.at !== undefined && c.at !== null;
+    const singleAt = (skill === 'build' || skill === 'excavate' || skill === 'probe')
+      && c.at !== undefined && c.at !== null;
     if (singleAt && (c.on != null || c.anchors != null || c.shape != null)) {
-      return { error: `${at} build 的单格 at 与 on/anchors/shape 不能同用；材料放置选一个目标形态，蓝图原点另用 blueprint+at` };
+      return {
+        error: skill === 'build'
+          ? `${at} build 的单格 at 与 on/anchors/shape 不能同用；材料放置选一个目标形态，蓝图原点另用 blueprint+at`
+          : `${at} ${skill} 的单格 at 与 anchors/shape 不能同用；单格用 at，多格区域用 shape+anchors`,
+      };
     }
     if (skill === 'build' && c.on !== undefined && c.on !== null) return parseBuildOnFaces(c, at);
     // build 不写 shape = 就这些格,一步放 N 处、各报各的;写了 shape 才按形状连片铺
     const listed = skill === 'build' && (c.shape === undefined || c.shape === null);
-    const shape = listed ? null : str(c.shape);
+    const shape = listed ? null : (singleAt ? 'box' : str(c.shape));
     if (!listed && (!shape || !(SHAPE_NAMES as string[]).includes(shape))) {
       return { error: `${at} ${skill} 的 shape 要是 ${SHAPE_NAMES.join('/')} 之一` };
     }
     const anchors = listed
       ? anchorListOf(singleAt ? [c.at] : c.anchors, PLACE_SPOTS_MAX, marks)
-      : anchorsOf(c.anchors, ANCHOR_COUNT[shape as ShapeName], marks);
+      : singleAt
+        ? anchorsOf([c.at, c.at], 2, marks)
+        : anchorsOf(c.anchors, ANCHOR_COUNT[shape as ShapeName], marks);
     if (!anchors) {
       return {
-        error: listed
-          ? `${at} build 不写 shape 时 anchors 是 1-${PLACE_SPOTS_MAX} 个格子,` +
-            `每个是 [x,y,z](${RELATIVE_HINT})`
-          : `${at} ${shape} 要 ${ANCHOR_COUNT[shape as ShapeName]} 个锚点,` +
-            `每个是 [x,y,z](${RELATIVE_HINT})`,
+        error: singleAt
+          ? `${at} ${skill} 的单格 at 要 [x,y,z](${RELATIVE_HINT})`
+          : listed
+            ? `${at} build 不写 shape 时 anchors 是 1-${PLACE_SPOTS_MAX} 个格子,` +
+              `每个是 [x,y,z](${RELATIVE_HINT})`
+            : `${at} ${shape} 要 ${ANCHOR_COUNT[shape as ShapeName]} 个锚点,` +
+              `每个是 [x,y,z](${RELATIVE_HINT})`,
       };
     }
     let fill: BoxFill | undefined;
@@ -758,12 +767,18 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
         || !anchors[0].every((coord, index) => coord === anchors[1][index]))) {
         return { error: `${at} storage 只认 remove，须用 box 的两个相同锚点指定一格容器` };
       }
+      if (c.built !== undefined && c.built !== 'remove') {
+        return { error: `${at} built 只认 "remove"（显式拆除自建/挡路建筑块或工作站）` };
+      }
       return {
         step: {
           skill, shape: shape as ShapeName, anchors,
           ...(fill ? { fill } : {}), ...(dryRun ? { dryRun } : {}), ...(tool ? { tool } : {}),
           ...(c.storage === 'remove' ? { storage: 'remove' } : {}),
+          ...(c.built === 'remove' ? { built: 'remove' } : {}),
         },
+        ...(singleAt ? { notes: [{ field: 'at', given: c.at, kind: 'rewritten' as const,
+          as: `shape:"box", anchors:${JSON.stringify(anchors)}（单格挖掘）` }] } : {}),
       };
     }
     const where = nameListOf(c.where, at, 'probe 的 where');
@@ -778,23 +793,32 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
       }
       slice = c.slice as SpatialSliceAxis;
     }
+    const probeNotes = [
+      ...(singleAt ? [{ field: 'at', given: c.at, kind: 'rewritten' as const,
+        as: `shape:"box", anchors:${JSON.stringify(anchors)}（单格探查）` }] : []),
+      ...(where && JSON.stringify(c.where) !== JSON.stringify(where.names)
+        ? [{ field: 'where', given: c.where, kind: 'rewritten' as const,
+          as: `${JSON.stringify(where.names)}（去重后的过滤集合）` }] : []),
+    ];
     return {
       step: {
         skill, shape: shape as ShapeName, anchors,
         ...(fill ? { fill } : {}), ...(where ? { where: where.names } : {}), ...(slice ? { slice } : {}),
       },
-      ...(where && JSON.stringify(c.where) !== JSON.stringify(where.names)
-        ? { notes: [{ field: 'where', given: c.where, kind: 'rewritten' as const,
-          as: `${JSON.stringify(where.names)}（去重后的过滤集合）` }] } : {}),
+      ...(probeNotes.length > 0 ? { notes: probeNotes } : {}),
     };
   };
 }
 
-/** 一串英文 id:没写(或写了个空数组)给 null,写错给 error */
+/** 一串英文 id:没写(或写了个空数组)给 null,单个字符串自动包成数组,写错给 error */
 function nameListOf(
   v: unknown, at: string, what: string,
 ): { names: string[] } | { error: string } | null {
   if (v === undefined || v === null) return null;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    return trimmed ? { names: [trimmed] } : null;
+  }
   if (!Array.isArray(v) || v.some((s) => typeof s !== 'string')) {
     return { error: `${at} ${what} 要是一串英文 id(数组)` };
   }
@@ -1188,7 +1212,7 @@ function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLooku
     if (c.target !== 'inventory' && c.target !== 'open') return { error: `${at} organize 的 target 只认 inventory 或 open` };
     out.target = c.target;
   }
-  for (const flag of ['includeHotbar', 'sort', 'dryRun'] as const) if (c[flag] != null) {
+  for (const flag of ['includeHotbar', 'sort', 'dryRun', 'repair'] as const) if (c[flag] != null) {
     if (typeof c[flag] !== 'boolean') return { error: `${at} organize 的 ${flag} 要布尔值` };
     out[flag] = c[flag] as boolean;
   }
@@ -1232,6 +1256,8 @@ function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLooku
   if (out.at && out.into) return { error: `${at} organize 的 at 与 into:open 只能选一个` };
   if (out.target === 'open' && (out.rules?.length || out.at || out.into || out.includeHotbar !== undefined))
     return { error: `${at} target:open 只整理已打开容器，不收玩家取舍 rules、at、into 或 includeHotbar` };
+  if (out.target === 'open' && out.repair)
+    return { error: `${at} target:open 只整理已打开容器，不支持 repair 合修随身工具` };
   if ((out.at || out.into) && !out.rules?.some(r => r.action === 'stow'))
     return { error: `${at} organize 的 at/into 只用于 rules 中的 stow` };
   return { step: out };
@@ -1738,7 +1764,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'excavate',
     doc: `{"skill":"excavate","shape":"box","anchors":[[160,-58,95],[168,-52,102]]}
                                                  按形状挖空间,shape/锚点同 build。一单最多 512 块;
-                                                 保留可见结构材料和设施下方的支撑格。坐标和材料匹配不能证明归属。
+                                                 默认保留未核实建材/工作站与设施支撑格；拆除自建或挡路工作台/木板等非储物非床块可加 built:"remove"（仍守服务端保护）。
                                                  保留储物容器。主动拆除可用两个相同锚点指定一格并加 storage:"remove"，搬家宜先 take、stow 至新址并开箱核对。拆除只报告掉落与入包净增。
                                                  紧贴液体的格子不挖。tool 不写=节约耐久;"fastest"=本步最快;
                                                  物品 id=本步精确指定,都不改长期设置`,
@@ -1757,6 +1783,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'dryRun', kind: 'flag' },
       { key: 'tool', kind: 'string', hint: '物品英文 id 或 fastest', doc: '只覆盖本步;不写时节约耐久' },
       { key: 'storage', kind: 'enum', values: ['remove'], error: 'storage 只认 remove', doc: '两个相同 box 锚点，主动拆除该储物容器' },
+      { key: 'built', kind: 'enum', values: ['remove'], error: 'built 只认 remove', doc: '主动拆建材/非储物工作站' },
     ],
   },
   {
@@ -1789,7 +1816,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'slice', kind: 'enum', values: SPATIAL_SLICE_AXES, error: 'slice 只认 x/y/z', doc: `box 空间切片；体积=(|dx|+1)(|dy|+1)(|dz|+1)≤${PROBE_SLICE_CELL_CAP}，不与 where 同用` },
       {
         key: 'where', kind: 'names', hint: `方块英文 id 或类别 ${UNTIL_CATEGORY_DOC};实体 id 按收到的实体表报`,
-        schema: { type: 'array', items: { type: 'string' } },
+        schema: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string' }] },
         doc: '定位模式：只报指定种类在范围内当前可见的坐标，不与 slice 同用；名单去重，不套用 until 的项数上限；遮挡、超距或未加载保持未知',
       },
     ],
@@ -2192,6 +2219,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'organize',
     doc: `{"skill":"organize"} 自动合堆并按物品 id 和数据排序随身背包；默认不动快捷栏、装备、副手及合成格，不丢东西。
 {"skill":"organize","sort":false,"includeHotbar":true} 只合堆，包含快捷栏。
+{"skill":"organize","repair":true} 先将同种受损无附魔无命名的重复工具徒手 2×2 合并修复腾格，再整理背包。
 {"skill":"organize","rules":[{"item":"cobblestone","keep":64,"action":"stow"},{"category":"misc","keep":0,"action":"toss"}],"at":[103,63,-31]}
                                                  按给出顺序处理指定物品或分类（weapon_gear/tool/consumable/material/misc/special）的多余库存；keep 是保留数量。分类 rule 自动跳过附魔/命名/稀有/装备等受保护物品（weapon_gear 存箱则按战力保留最强前 keep 件）。存放默认附近箱子，可给 at 点名箱子，或在同一单 use 后 into:open 存进自定义背包。
                                                  带 rules 还要合堆须显式 sort:false；还要合堆并排序须显式 sort:true。服务器可能固定入口道具的位置，不应为一次取舍附带整包排序。
@@ -2205,6 +2233,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'includeHotbar', kind: 'flag', retainFalse: true, doc: '默认 false：只整理 27 格背包；true 包含 9 格快捷栏' },
       { key: 'sort', kind: 'flag', retainFalse: true, doc: '无 rules 默认 true；有 rules 时省略则只取舍；显式 false 额外合堆、true 额外合堆和排序' },
       { key: 'dryRun', kind: 'flag', retainFalse: true, doc: '只读计划，不点击、不存放或丢弃' },
+      { key: 'repair', kind: 'flag', retainFalse: true, doc: '默认 false；true 先把同种受损无附魔无命名的重复工具徒手 2×2 合并修复腾格' },
       { key: 'rules', kind: 'opaque', schema: { type: 'array', items: { type: 'object', additionalProperties: false,
         required: ['keep', 'action'], properties: {
           item: { type: 'string', minLength: 1 },

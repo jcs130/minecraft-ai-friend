@@ -13,7 +13,7 @@ import {
 } from './skill-context.ts';
 import { DIRECTION_ZH, WATER_BLOCKS, bearing, bodyInWater, headInWater } from './terrain.ts';
 import { firstBlockingBlock, interactionBlockVisible } from './perception-sight.ts';
-import { cellText, dimensionOf, feetOf } from './cell-facts.ts';
+import { cellKeyOf, cellText, dimensionOf, feetOf } from './cell-facts.ts';
 import { MinecraftLog } from './log.ts';
 import { zhEntity, zhName } from './names.ts';
 import { fmtDur, zhErrorText } from './receipt.ts';
@@ -42,6 +42,17 @@ interface PostureStackEntry {
 }
 const stepPostures = new WeakMap<Bot, PostureStackEntry[]>();
 const postureSyncCallbacks = new WeakMap<Bot, () => void>();
+const observedEffectivePostures = new WeakMap<Bot, MovementPosture>();
+
+/** Record the host driver's current effective posture so stall diagnostics can flag persistent sneak edge-locks. */
+export function recordEffectiveMovementPosture(bot: Bot, posture: MovementPosture | null): void {
+  if (posture) observedEffectivePostures.set(bot, posture);
+  else observedEffectivePostures.delete(bot);
+}
+
+export function effectiveMovementPosture(bot: Bot): MovementPosture | null {
+  return activeMovementPosture(bot) ?? observedEffectivePostures.get(bot) ?? null;
+}
 
 /** Register a host posture driver sync hook for immediate restoration when a step override ends. */
 export function registerMovementPostureSync(bot: Bot, sync: () => void): () => void {
@@ -55,6 +66,33 @@ export function registerMovementPostureSync(bot: Bot, sync: () => void): () => v
 export function activeMovementPosture(bot: Bot): MovementPosture | null {
   const stack = stepPostures.get(bot);
   return stack && stack.length > 0 ? stack[stack.length - 1]!.posture : null;
+}
+
+const parkourSuspended = new WeakMap<Bot, number>();
+
+export function isParkourSuspended(bot: Bot): boolean {
+  return (parkourSuspended.get(bot) ?? 0) > 0;
+}
+
+/** Temporarily disable parkour on the current bot so bridge physics ticks do not re-enable it mid-retry. */
+export function withParkourSuspended(bot: Bot): () => void {
+  const count = (parkourSuspended.get(bot) ?? 0) + 1;
+  parkourSuspended.set(bot, count);
+  const movements = bot.pathfinder?.movements;
+  const prevParkour = movements?.allowParkour;
+  if (movements) movements.allowParkour = false;
+  postureSyncCallbacks.get(bot)?.();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (parkourSuspended.get(bot) ?? 1) - 1;
+    if (next <= 0) parkourSuspended.delete(bot);
+    else parkourSuspended.set(bot, next);
+    const m = bot.pathfinder?.movements;
+    if (next <= 0 && m && prevParkour !== undefined) m.allowParkour = prevParkour;
+    postureSyncCallbacks.get(bot)?.();
+  };
 }
 
 /** Temporarily enforce a movement posture for a single travel step; nest-safe and idempotent. */
@@ -322,7 +360,7 @@ export const GOTO_DEADLINE_MS = 120_000;
  * 未刷新离目标最近距离的无进展时限；寻路器 isMining/isBuilding 期间暂停此计时。
  * 到期结束当前步，并释放该步持有的 escape.active。
  */
-export const GOTO_STALL_MS = 10_000;
+export const GOTO_STALL_MS = 6_000;
 /** 挖掘或搭建期间的无进展时限；距离刷新低值时归零，防止工作状态无限延长等待。 */
 export const GOTO_WORK_STALL_MS = 25_000;
 /** 距离要缩到比历史最近还少这么多才算真前进了;更小的变化是寻路器的抖动 */
@@ -401,6 +439,122 @@ export function diagText(diag: TargetDiag | null | undefined): string | null {
   if (diag?.kind === 'noSupport') return `目标附近有能容身的空位 (${diag.at.x}, ${diag.at.y}, ${diag.at.z})，但脚下缺少支撑；没有核实到该高度可站立的落点（${horizontal}）`;
   if (diag?.kind === 'sealed') return `目标封在一个约 ${diag.size} 格的死角里`;
   return null;
+}
+
+function isExitDoorLike(name: string): boolean {
+  return name.endsWith('_door') || name.endsWith('_fence_gate') || name.endsWith('_trapdoor');
+}
+
+/**
+ * 检出人物是否被四面实心方块围死在 <=12 格无门封闭空间内（如自己盖小屋封死了门洞）。
+ * 遇到未加载区块、门/栅栏门、开放跌落或超过 12 格空间即返回 null，避免误报。
+ */
+export function describeSelfEnclosure(bot: Bot): string | null {
+  if (typeof bot.blockAt !== 'function' || !bot.entity?.position) return null;
+  const start = feetOf(bot);
+  type CellRead =
+    | { kind: 'unloaded' }
+    | { kind: 'door' }
+    | { kind: 'passable' }
+    | { kind: 'solid'; name: string; cell: Cell };
+  const read = (x: number, y: number, z: number): CellRead => {
+    const b = bot.blockAt(new Vec3(x, y, z));
+    if (!b) return { kind: 'unloaded' };
+    if (isExitDoorLike(b.name)) return { kind: 'door' };
+    if (b.boundingBox !== 'block') return { kind: 'passable' };
+    return { kind: 'solid', name: b.name, cell: { x, y, z } };
+  };
+  const CARDINALS: ReadonlyArray<readonly [string, number, number]> = [
+    ['北', 0, -1], ['东', 1, 0], ['南', 0, 1], ['西', -1, 0],
+  ];
+  const visited = new Set<string>([cellKeyOf(start)]);
+  const queue: Cell[] = [start];
+  const walls = new Map<string, { label: string; cell: Cell; name: string; dist: number }>();
+  const MAX_INTERIOR = 12;
+
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head]!;
+    if (visited.size > MAX_INTERIOR) return null;
+    const ceil = read(cur.x, cur.y + 2, cur.z);
+    if (ceil.kind === 'unloaded' || ceil.kind === 'door') return null;
+
+    for (const [label, dx, dz] of CARDINALS) {
+      const nx = cur.x + dx;
+      const nz = cur.z + dz;
+      const sFoot = read(nx, cur.y, nz);
+      const sHead = read(nx, cur.y + 1, nz);
+      if (sFoot.kind === 'unloaded' || sHead.kind === 'unloaded') return null;
+      if (sFoot.kind === 'door' || sHead.kind === 'door') return null;
+
+      if (sFoot.kind === 'passable' && sHead.kind === 'passable') {
+        const below1 = read(nx, cur.y - 1, nz);
+        if (below1.kind === 'unloaded' || below1.kind === 'door') return null;
+        if (below1.kind === 'solid') {
+          const next = { x: nx, y: cur.y, z: nz };
+          const k = cellKeyOf(next);
+          if (!visited.has(k)) {
+            visited.add(k);
+            if (visited.size > MAX_INTERIOR) return null;
+            queue.push(next);
+          }
+          continue;
+        }
+        const below2 = read(nx, cur.y - 2, nz);
+        if (below2.kind === 'solid') {
+          const next = { x: nx, y: cur.y - 1, z: nz };
+          const k = cellKeyOf(next);
+          if (!visited.has(k)) {
+            visited.add(k);
+            if (visited.size > MAX_INTERIOR) return null;
+            queue.push(next);
+          }
+          continue;
+        }
+        return null; // Open drop/cliff/water exit: not sealed by solid walls
+      }
+
+      // Blocked horizontally; check if we can step up 1 block over a 1-high ledge
+      if (ceil.kind === 'passable' && sFoot.kind === 'solid' && sHead.kind === 'passable') {
+        const upHead = read(nx, cur.y + 2, nz);
+        if (upHead.kind === 'unloaded' || upHead.kind === 'door') return null;
+        if (upHead.kind === 'passable') {
+          const next = { x: nx, y: cur.y + 1, z: nz };
+          const k = cellKeyOf(next);
+          if (!visited.has(k)) {
+            visited.add(k);
+            if (visited.size > MAX_INTERIOR) return null;
+            queue.push(next);
+          }
+          continue;
+        }
+      }
+
+      const blocker = sHead.kind === 'solid' ? sHead : sFoot.kind === 'solid' ? sFoot : null;
+      if (blocker) {
+        const bk = cellKeyOf(blocker.cell);
+        if (!walls.has(bk)) {
+          walls.set(bk, {
+            label,
+            cell: blocker.cell,
+            name: blocker.name,
+            dist: Math.hypot(blocker.cell.x - start.x, blocker.cell.z - start.z),
+          });
+        }
+      }
+    }
+  }
+
+  if (walls.size < 4) return null;
+  const wallSummary = [...walls.values()]
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, 4)
+    .map(w => `${w.label}${cellText(w.cell)}${zhName(w.name)}`)
+    .join('、');
+  const startCeil = read(start.x, start.y + 2, start.z);
+  const roofSummary = startCeil.kind === 'solid'
+    ? `，头顶${cellText(startCeil.cell)}${zhName(startCeil.name)}封顶`
+    : '';
+  return `⚠ 当前被四面实心方块围困在 ${cellText(start)} 约 ${visited.size} 格封闭空间内（${wallSummary}${roofSummary}）；先用 excavate 挖开一面至少 2 格高门洞脱困（自建/建筑方块加 built:"remove"，缺镐子可先合成木镐或加 tool:"hand" 徒手强挖），或用 mc_escape 脱困`;
 }
 
 /** 试算菜单渲染:goto 的 dryRun、走不到的受阻现场、代价偏高时的完成回执共用同一份文本 */
@@ -502,7 +656,9 @@ export function withRouteScene(
     if (!err.message.includes(menu) && !err.scene.includes(menu)) scene.push(menu);
   }
   const lead = diagText(diag);
-  const message = lead && !err.message.includes(lead) ? `${lead};${err.message}` : err.message;
+  const enclosed = !probes?.some((probe) => probe.status === 'complete') ? describeSelfEnclosure(bot) : null;
+  const parts = [lead, enclosed, err.message].filter((s): s is string => Boolean(s));
+  const message = parts.reduce((acc, part) => (acc.includes(part) ? acc : acc ? `${acc};${part}` : part), '');
   return new SkillBlocked(message, [...err.scene, ...scene], err.source, err.code, err.decision);
 }
 
@@ -552,7 +708,9 @@ export function routeNote(bot: Bot, ctx: SkillContext, target: { x: number; y: n
   const diag = !waterNote && (!goal || goal instanceof goals.GoalBlock) && !probes.some((probe) => probe.status === 'complete')
     ? ctx.probeTarget?.(target, goal instanceof goals.GoalBlock ? {exact:true} : undefined) ?? null : null;
   if (diag && diag.kind !== 'open') {
-    throw new SkillBlocked(renderRouteMenu(probes, target, { startDist, diag }));
+    const enclosed = describeSelfEnclosure(bot);
+    const menu = renderRouteMenu(probes, target, { startDist, diag });
+    throw new SkillBlocked(enclosed ? `${enclosed}\n${menu}` : menu);
   }
   if (!routeCostly(style, startDist)) return waterNote;
   return [waterNote, renderRouteMenu(probes, target, { startDist, diag, head: '出发前按三种走法的试算:' })].filter(Boolean).join('\n');
@@ -861,6 +1019,49 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
   return moved;
 }
 
+/** 钉在丛林树冠/藤蔓丛中时允许安全清开的纯自然轻遮挡（绝不挖脚下支撑格或玩家建筑）。 */
+const SOFT_UNWEDGE_FOLIAGE_RE = /^(?:vine|weeping_vines|twisting_vines|cave_vines|cave_vines_plant|cobweb|sweet_berry_bush|bamboo|short_grass|tall_grass|fern|large_fern|azalea|flowering_azalea)$|_leaves$/u;
+
+export async function clearBlockingFoliageForUnwedge(bot: Bot, ctx: SkillContext): Promise<number> {
+  if (typeof bot.blockAt !== 'function' || typeof bot.dig !== 'function' || typeof bot.canDigBlock !== 'function') {
+    return 0;
+  }
+  const p = bot.entity?.position;
+  if (!p) return 0;
+  const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
+  const offsets: ReadonlyArray<readonly [number, number, number]> = [
+    [0, 0, 0], [0, 1, 0],
+    [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
+    [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+  ];
+  const dim = dimensionOf(bot);
+  const cleared: string[] = [];
+  for (const [dx, dy, dz] of offsets) {
+    if (cleared.length >= 2) break;
+    checkAbort(ctx);
+    const cell = new Vec3(fx + dx, fy + dy, fz + dz);
+    const block = bot.blockAt(cell);
+    if (!block || !SOFT_UNWEDGE_FOLIAGE_RE.test(block.name)) continue;
+    if (breakPermissionNote(bot, block) !== null) continue;
+    if (ctx.works?.has(dim, cell.x, cell.y, cell.z)) continue;
+    if (!bot.canDigBlock(block)) continue;
+    try {
+      await digBlock(bot, block, ctx);
+      cleared.push(`${block.name}@(${cell.x},${cell.y},${cell.z})`);
+    } catch (err) {
+      if (err instanceof Aborted) throw err;
+    }
+  }
+  if (cleared.length > 0) {
+    ctx.diag?.write({
+      lane: 'path', event: 'goto-unwedge-foliage', taskId: ctx.taskId,
+      msg: `原地受阻于自然枝叶/藤蔓，已安全清开 ${cleared.length} 格：${cleared.join('、')}`,
+      data: { cleared },
+    });
+  }
+  return cleared.length;
+}
+
 /** 解卡挪不到这么多 = 身体是冻着的,同一个目标再等一轮静止档是白等 */
 export const UNWEDGE_MOVED = 0.2;
 
@@ -1084,11 +1285,19 @@ export async function stepOffPartialBlock(bot: Bot, ctx: SkillContext): Promise<
  * 走满时限不重放；支撑三次未确认时，只试算一次不挖不垫的通路。
  * 逃生路上尤其不许白等 —— 那 10 秒静止档是 flee 三十秒时限里的三分之一。
  */
-export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext): Promise<void> {
+export async function gotoGoal(
+  bot: Bot,
+  goal: InstanceType<typeof goals.Goal>,
+  ctx: SkillContext,
+  timeBudgetMs?: number,
+): Promise<void> {
   if (flightState(bot).flying) {
     if (goal.isEnd(bot.entity.position.floored() as unknown as Parameters<typeof goal.isEnd>[0])) return;
     throw new SkillBlocked('当前正在空中悬停；先用 land 安全落地，或用 flight 改变空中位置，再进行地面寻路');
   }
+  const startedAt = Date.now();
+  const remainingBudget = (): number | undefined =>
+    timeBudgetMs === undefined ? undefined : Math.max(500, timeBudgetMs - (Date.now() - startedAt));
   let unwedged: number | null = null;
   let initialHull: FloatingSupport | undefined;
   if (goal instanceof goals.GoalBlock || goal instanceof goals.GoalNear || goal instanceof goals.GoalNearXZ) {
@@ -1102,20 +1311,50 @@ export async function gotoGoal(bot: Bot, goal: InstanceType<typeof goals.Goal>, 
   for (let attempt = 0; ; attempt++) {
     try {
       await recenterBeforePath(bot, ctx);
-      await gotoGoalOnce(bot, goal, ctx);
+      await gotoGoalOnce(bot, goal, ctx, remainingBudget());
       return;
     } catch (err) {
+      if (timeBudgetMs !== undefined && Date.now() - startedAt >= timeBudgetMs) {
+        if (err instanceof Wedged) throw stallBlocked(bot, err.stall, unwedged);
+        throw err;
+      }
       if (err instanceof PathSupportBlocked && err.support.backedOff
         && await tryWalkingAfterSupportMiss(bot, goal, ctx)) return;
       if (err instanceof SkillBlocked && err.code === 'pathfinder-planning-stalled' && attempt === 0) {
         const stepped = await stepOffPartialBlock(bot, ctx);
         if (stepped >= UNWEDGE_MOVED) continue;
+        const clearedFoliage = await clearBlockingFoliageForUnwedge(bot, ctx);
+        if (clearedFoliage > 0) continue;
       }
       if (!(err instanceof Wedged)) throw err;
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
       if (initialHull && floatingBoatUnderfoot(bot)?.entity === initialHull.entity) throw stallBlocked(bot, err.stall, 0);
       unwedged = await unwedgeBody(bot, ctx);
-      if (unwedged < UNWEDGE_MOVED) throw stallBlocked(bot, err.stall, unwedged);
+      if (unwedged < UNWEDGE_MOVED) {
+        const clearedFoliage = await clearBlockingFoliageForUnwedge(bot, ctx);
+        if (clearedFoliage > 0) continue;
+        const movements = bot.pathfinder?.movements;
+        if (movements?.allowParkour === true) {
+          ctx.diag?.write({
+            lane: 'path', event: 'goto-parkour-fallback', taskId: ctx.taskId,
+            msg: '原地停滞且平地解卡无位移，暂禁跑酷重试本段路径',
+            data: { pos: err.stall.at },
+          });
+          const releaseParkour = withParkourSuspended(bot);
+          try {
+            await recenterBeforePath(bot, ctx);
+            const fallbackBudget = remainingBudget();
+            await gotoGoalOnce(bot, goal, ctx, fallbackBudget !== undefined ? Math.min(fallbackBudget, 8_000) : 8_000);
+            return;
+          } catch (retryErr) {
+            if (retryErr instanceof Wedged) throw stallBlocked(bot, retryErr.stall, unwedged);
+            throw retryErr;
+          } finally {
+            releaseParkour();
+          }
+        }
+        throw stallBlocked(bot, err.stall, unwedged);
+      }
     }
   }
 }
@@ -1388,8 +1627,12 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     if (support) throw new PathSupportBlocked(support);
     if (stalled) throw stallError(stalled);
     if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
-    throw new SkillBlocked(`走不过去: ${zhErrorText((err as Error).message)}`, [], 'local',
-      searchFailed ? 'pathfinder-no-path' : undefined);
+    const enclosed = searchFailed ? describeSelfEnclosure(bot) : null;
+    throw new SkillBlocked(
+      `走不过去: ${zhErrorText((err as Error).message)}${enclosed ? `；${enclosed}` : ''}`,
+      [], 'local',
+      searchFailed ? 'pathfinder-no-path' : undefined,
+    );
   } finally {
     done = true;
     bot.off?.('path_update', onPath);
@@ -1596,9 +1839,13 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
     && bot.blockAt?.(position.floored())?.boundingBox === 'block'
     ? '；当前站在半高/容器方块上，先移到旁边平地或改用二维 [x, z] 寻路'
     : '';
+  const sneakLock = s.wedged && s.activity !== 'planning'
+    && (effectiveMovementPosture(bot) === 'sneak' || bot.getControlState?.('sneak') === true)
+    ? '；当前正处于潜行蹲伏状态(posture:"sneak")，潜行会锁死箱子/台阶边缘导致无法下步；若非潜行脱险，先用 mc_policy {"posture":"auto"} 恢复正常行走'
+    : '';
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
-    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${perchedPartial}${boatNote}`,
+    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${perchedPartial}${sneakLock}${boatNote}`,
     [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled'
       : s.wedged ? 'control-no-progress' : undefined,
   );
@@ -1744,6 +1991,31 @@ export class GoalVisibleBlockReach extends GoalWithinBlockReach {
 
   override isEnd(node: Parameters<InstanceType<typeof goals.GoalNear>['isEnd']>[0]): boolean {
     return super.isEnd(node) && canObserveCellFromFeet(this.bot, node, this.target);
+  }
+}
+
+/** 挖掘目标方块用的可视可达目标：按眼睛位置到方块中心的距离与真实视线判停，避免站在地板上却因 GoalNear(2) 够不到 y+3/+4 层的屋顶或高墙冲突格。 */
+export class GoalVisibleDigReach extends goals.GoalNear {
+  private readonly bot: Bot;
+  private readonly target: Cell;
+  private readonly reach: number;
+
+  constructor(bot: Bot, target: Cell, reach = PLACE_REACH - 0.1) {
+    super(target.x, target.y, target.z, reach);
+    this.bot = bot;
+    this.target = target;
+    this.reach = reach;
+  }
+
+  override isEnd(node: Parameters<InstanceType<typeof goals.GoalNear>['isEnd']>[0]): boolean {
+    const eyeHeight = (this.bot.entity as { eyeHeight?: number } | undefined)?.eyeHeight;
+    const eyeY = node.y + (Number.isFinite(eyeHeight) ? eyeHeight! : 1.62);
+    const dist = Math.hypot(
+      node.x + 0.5 - (this.target.x + 0.5),
+      eyeY - (this.target.y + 0.5),
+      node.z + 0.5 - (this.target.z + 0.5),
+    );
+    return dist <= this.reach && canObserveCellFromFeet(this.bot, node, this.target);
   }
 }
 

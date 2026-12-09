@@ -339,6 +339,10 @@ export interface SkillContext {
   noLight?: boolean;
   /** 允许清场/自动清障时徒手清除地表杂物（雪层、藤蔓、枯叶等），不要求保掉落工具。 */
   clearing?: boolean;
+  /** 本次清场归属的蓝图键 */
+  clearingSite?: string;
+  /** 调用方是否已显式 confirm:true 确认清除本次蓝图冲突格 */
+  confirmedBlueprintClear?: boolean;
   /**
    * 个人重生点(床/重生锚)。undefined 表示尚未核实，null 表示已确认失效。
    * World 持有唯一写入口(setPersonalSpawn)，技能只读已观察到的状态。

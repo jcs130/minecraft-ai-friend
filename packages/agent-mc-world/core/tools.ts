@@ -45,7 +45,7 @@ export function toolKindOf(itemName: string): string {
   return i < 0 ? itemName : itemName.slice(i + 1);
 }
 
-export type MiningToolPlan = { mode: 'economy' | 'fastest' } | { mode: 'exact'; item: string };
+export type MiningToolPlan = { mode: 'economy' | 'fastest' | 'hand' } | { mode: 'exact'; item: string };
 
 export interface ToolDecision {
   pick: InvItem | null;
@@ -58,7 +58,8 @@ export interface ToolDecision {
 export function miningToolPlan(tool: string | undefined): MiningToolPlan {
   return tool === undefined ? { mode: 'economy' }
     : tool === 'fastest' ? { mode: 'fastest' }
-      : { mode: 'exact', item: tool };
+      : tool === 'hand' ? { mode: 'hand' }
+        : { mode: 'exact', item: tool };
 }
 
 /** 方块无需工具或没有适用工具时，不让上一把耐久物品继续替空手承受消耗。 */
@@ -169,6 +170,9 @@ export function chooseTool(
     ? block.canHarvest(item.type)
     : harvest.length === 0 || harvest.includes(item.name);
 
+  if (plan.mode === 'hand') {
+    return { pick: null, canDrop: harvest.length === 0, need, error: null };
+  }
   if (plan.mode === 'exact') {
     // 同名的几件(附魔不同)里,已经拿在主手的那件优先;其余按包里顺序,副手最后
     const named = itemsInReach(bot).filter((item) => item.name === plan.item && item.count > 0);
@@ -220,7 +224,7 @@ export function chooseTool(
       pick: null,
       canDrop: false,
       need,
-      error: `包里没有能保住${zhName(block.name)}掉落的工具${need ? `,要${zhName(need)}及以上` : ''};没动方块`,
+      error: `包里没有能保住${zhName(block.name)}掉落的工具${need ? `,要${zhName(need)}及以上` : ''};没动方块（可先合成${need ? zhName(need) : '合适工具'}保掉落；若急需开出口/破墙脱困且不在意掉落，可加 tool:"hand" 徒手强挖）`,
     };
   }
   const usable = plan.mode === 'economy' ? capable.filter((item) => nearBreak(item) === null) : capable;

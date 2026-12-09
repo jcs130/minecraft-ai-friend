@@ -6,8 +6,8 @@ import {
   BLUEPRINT_MATERIAL_NOTE, billForSteps, BLUEPRINT_MAX_OUTPUT_CHARS, renderBlueprintFailures, type BlueprintPlan,
 } from './blueprint-plan.ts';
 import {
-  BLUEPRINT_CELL_INSPECT_LIMIT, BLUEPRINT_CELL_STATE_LIMIT, BLUEPRINT_PATCH_LIMIT,
-  isBlueprintCellPosition, type BlueprintCellPosition, type BlueprintCellEdit,
+  BLUEPRINT_CELL_INSPECT_LIMIT, BLUEPRINT_CELL_STATE_LIMIT, BLUEPRINT_PATCH_LIMIT, BLUEPRINT_REPLACE_LIMIT,
+  isBlueprintCellPosition, type BlueprintCellPosition, type BlueprintCellEdit, type BlueprintMaterialReplacement,
 } from './blueprint-patch.ts';
 import type { BlueprintVersionIdentity } from './blueprint-resource.ts';
 import { BLUEPRINT_SUPPORT_DOC, type BlueprintStateFailure } from './blueprint-registry.ts';
@@ -16,7 +16,11 @@ import { zhName } from './names.ts';
 
 /** 交稿格式那一段。认知档的 brief 读这一份;交上来的东西过同一个 save。 */
 const BLUEPRINT_FORMAT_DOC = [
-  '交稿格式(Palette 方案),整份是一个 JSON 对象:',
+  '交稿格式二选一：',
+  '1) 声明式原语 ops（建筑首选，自动处理朝向/门窗/轮廓）:',
+  '{"key":"<键>","name":"<人话名字>","site_mode":"new|retrofit","size_xyz":[X,Y,Z],"fill_default":"air|structure_void",',
+  ' "ops":[{"op":"plinth",...},{"op":"frame",...},{"op":"walls",...},{"op":"gable_roof",...},{"op":"porch",...},{"op":"chimney",...},{"op":"flower_box",...},{"op":"lantern_post",...},{"op":"archway",...}]}',
+  '2) Palette 矩阵方案:',
   '{"key":"<键>","name":"<人话名字>","site_mode":"new|retrofit","size_xyz":[X,Y,Z],"axis_order":"YZX",',
   ' "palette":["minecraft:air","minecraft:oak_planks","minecraft:oak_stairs[facing=north,half=bottom]"],',
   ' "layers":[ 第0层, 第1层, … ]}',
@@ -47,6 +51,8 @@ export const BLUEPRINT_DOC = [
     + '分批齐了先成为 draft,不会替换当前可执行版本。',
   '  替换已有工地的设计也会先成为 draft，回执会列出明确清空格的变化。',
   '· {"inspect":{"key":"castle","cells":[[0,0,0]]}} —— 读局部 [x,y,z] 的精确设计状态与版本摘要。',
+  '· {"replace_material":{"key":"home-v2","from":"white_wool","to":"spruce_planks"}} —— '
+    + '一键整图换料（支持多条 replacements:[{from,to,y_min?,y_max?}]），自动保留朝向等属性并保留当前工地锚点，换完直接 build 续建。',
   '· {"patch":{"key":"castle","base_content_hash":"…","edits":[{"at":[0,0,0],"from":"minecraft:stone","to":"minecraft:cobblestone"}]}}'
     + ' —— 只改点名格并重新编译成草稿，其他格保留；核对后 accept，再用 mc_scout 复测工地。',
   '· {"accept":{"key":"farm-v2","version_id":"…","content_hash":"…"}} —— '
@@ -76,6 +82,7 @@ export type BlueprintOp =
   | { kind: 'import'; id: string; label: BlueprintLabel }
   | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
+  | { kind: 'replaceMaterial'; key: string; replacements: BlueprintMaterialReplacement[]; onlyUnbuilt?: boolean }
   | {
       kind: 'save'; submission: Record<string, unknown>; label: BlueprintLabel; append: boolean;
       jobId: string | null; versionId: string | null;
@@ -85,7 +92,65 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'patch'] as const;
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'patch', 'replace_material', 'replaceMaterial'] as const;
+
+function parseMaterialReplacements(body: Record<string, unknown>): BlueprintMaterialReplacement[] | { error: string } {
+  const listRaw: unknown[] = [];
+  if (typeof body.from === 'string' && typeof body.to === 'string') {
+    listRaw.push({
+      from: body.from,
+      to: body.to,
+      ...(body.y_min !== undefined ? { y_min: body.y_min } : {}),
+      ...(body.y_max !== undefined ? { y_max: body.y_max } : {}),
+    });
+  } else if (Array.isArray(body.replacements)) {
+    listRaw.push(...body.replacements);
+  } else if (Array.isArray(body.replace)) {
+    listRaw.push(...body.replace);
+  } else if (Array.isArray(body.ops)) {
+    for (const item of body.ops) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { error: 'replace_material 每项需要 {from, to}' };
+      }
+      const rec = item as Record<string, unknown>;
+      const opNorm = typeof rec.op === 'string' ? rec.op.trim().toLowerCase().replace(/[^a-z]/g, '') : '';
+      if (rec.op !== undefined && !['replacematerial', 'replace', 'swapmaterial', 'swap'].includes(opNorm)) {
+        return { error: `不支持的 patch.ops 类型「${String(rec.op)}」；换料请用 replace_material` };
+      }
+      listRaw.push(rec);
+    }
+  }
+  if (listRaw.length < 1 || listRaw.length > BLUEPRINT_REPLACE_LIMIT) {
+    return { error: `replace_material 要提供 from+to 或 1–${BLUEPRINT_REPLACE_LIMIT} 条 replacements:[{from,to}]` };
+  }
+  const out: BlueprintMaterialReplacement[] = [];
+  for (const item of listRaw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: 'replace_material 每项需要 {from, to}' };
+    }
+    const rec = item as Record<string, unknown>;
+    const from = typeof rec.from === 'string' ? rec.from.trim() : '';
+    const to = typeof rec.to === 'string' ? rec.to.trim() : '';
+    if (!from || !to || from.length > BLUEPRINT_CELL_STATE_LIMIT || to.length > BLUEPRINT_CELL_STATE_LIMIT) {
+      return { error: 'replace_material 每项要写非空的原方块 from 和目标方块 to（如 white_wool → spruce_planks）' };
+    }
+    const yMin = rec.y_min;
+    const yMax = rec.y_max;
+    if (yMin !== undefined && (!Number.isSafeInteger(yMin) || (yMin as number) < 0)) {
+      return { error: 'replace_material.y_min 要是非负整数' };
+    }
+    if (yMax !== undefined && (!Number.isSafeInteger(yMax) || (yMax as number) < 0)) {
+      return { error: 'replace_material.y_max 要是非负整数' };
+    }
+    out.push({
+      from,
+      to,
+      ...(yMin !== undefined ? { y_min: yMin as number } : {}),
+      ...(yMax !== undefined ? { y_max: yMax as number } : {}),
+    });
+  }
+  return out;
+}
 
 /** `{}` 查询已装载的图纸。每次只受理一个顶层操作。 */
 export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = false): BlueprintOp | { error: string } {
@@ -168,11 +233,32 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     }
     return { kind: 'inspect', key: label.key, cells };
   }
+  if (which === 'replace_material' || which === 'replaceMaterial') {
+    if (Object.keys(body).some(key => !['key', 'from', 'to', 'y_min', 'y_max', 'only_unbuilt', 'onlyUnbuilt', 'replacements', 'replace', 'ops'].includes(key))) {
+      return { error: 'replace_material 接受 key + (from, to[, y_min, y_max, only_unbuilt]) 或 key + replacements:[{from,to}]' };
+    }
+    const rawOnly = body.only_unbuilt ?? body.onlyUnbuilt;
+    if (rawOnly !== undefined && typeof rawOnly !== 'boolean') {
+      return { error: 'replace_material.only_unbuilt 要是布尔值（true 仅换未建格、false 含已建格整图换）' };
+    }
+    const parsed = parseMaterialReplacements(body);
+    if ('error' in parsed) return parsed;
+    return { kind: 'replaceMaterial', key: label.key, replacements: parsed, ...(rawOnly !== undefined ? { onlyUnbuilt: rawOnly } : {}) };
+  }
   if (which === 'patch') {
+    if (body.replace !== undefined || body.ops !== undefined || (typeof body.from === 'string' && typeof body.to === 'string')) {
+      const rawOnly = body.only_unbuilt ?? body.onlyUnbuilt;
+      if (rawOnly !== undefined && typeof rawOnly !== 'boolean') {
+        return { error: 'patch.only_unbuilt 要是布尔值' };
+      }
+      const parsed = parseMaterialReplacements(body);
+      if ('error' in parsed) return parsed;
+      return { kind: 'replaceMaterial', key: label.key, replacements: parsed, ...(rawOnly !== undefined ? { onlyUnbuilt: rawOnly } : {}) };
+    }
     const baseContentHash = typeof body.base_content_hash === 'string' ? body.base_content_hash.toLowerCase() : '';
     if (Object.keys(body).some(key => !['key', 'base_content_hash', 'edits'].includes(key))
       || !/^[0-9a-f]{64}$/.test(baseContentHash)) {
-      return { error: 'patch 要 key、base_content_hash(照原图 64 位摘要)和 edits' };
+      return { error: 'patch 要 key、base_content_hash(照原图 64 位摘要)和 edits；整图换料请用 replace_material:{key,from,to}' };
     }
     if (!Array.isArray(body.edits) || body.edits.length < 1 || body.edits.length > BLUEPRINT_PATCH_LIMIT) {
       return { error: `patch.edits 要 1–${BLUEPRINT_PATCH_LIMIT} 项局部修改` };

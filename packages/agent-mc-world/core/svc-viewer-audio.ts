@@ -151,7 +151,9 @@ export class SvcViewerAudio {
       await withSvcSpeechFloor({
         config: clip.config, requestId: clip.requestId, signal: clip.signal, check,
         transmit: async signal => {
-          // Expiry applies before start only. Once granted, send at native frame cadence.
+          // Expiry applies before start only. Once granted, pace monotonically at native 20 ms cadence
+          // so coarse OS timer ticks (e.g. Windows 15.625 ms) do not stretch 20 ms frames to 31.25 ms.
+          let nextAt = performance.now();
           for (const packet of clip.frames) {
             signal.throwIfAborted();
             let wrote = false;
@@ -162,7 +164,13 @@ export class SvcViewerAudio {
               wrote = true;
             }
             if (!wrote) return;
-            if (!packet.ended) await delay(FRAME_MS, undefined, { signal });
+            if (!packet.ended) {
+              nextAt += FRAME_MS;
+              const now = performance.now();
+              if (now - nextAt >= FRAME_MS * 4) nextAt = now;
+              const waitMs = Math.ceil(nextAt - now);
+              if (waitMs > 0) await delay(waitMs, undefined, { signal });
+            }
           }
         },
         drain: async () => {

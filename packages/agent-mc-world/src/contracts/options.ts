@@ -29,6 +29,8 @@ export interface MinecraftOptionContext {
   currentVehicle?: { entityId: number | null; name: string | null } | null;
   /** Bounded visible boat observations from this sample, never a claim of ownership or an empty seat. */
   nearbyBoats?: readonly { entityId?: number; name: string; distance: number }[];
+  /** Last unrecovered boat dismounted by this body in the current world/dimension (within 160m). */
+  parkedBoat?: { entityId: number; name: string; at: [number, number, number]; distance: number; loaded: boolean } | null;
   /** Bounded visible mount/minecart observations from this sample. */
   nearbyMounts?: readonly { entityId?: number; name: string; distance: number }[];
   /** Carried mount equipment/gear observed in current inventory only; null when inventory is unsynced. */

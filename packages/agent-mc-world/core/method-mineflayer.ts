@@ -1,5 +1,5 @@
 import { onConnectionEnd } from './connection-end.ts';
-import { observedBlock, observedEntity, observationView } from './perception-sight.ts';
+import { canClickBlockFace, interactionBlockVisible, observedBlock, observedEntity, observationView } from './perception-sight.ts';
 /** JSON transport for Mineflayer's public primitives; the executor owns the program's body. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Bot, ControlState } from 'mineflayer';
@@ -322,6 +322,7 @@ export class MineflayerMethod {
       case 'dig': {
         const target = block(bot, a, true), permission = breakPermissionNote(bot, target);
         if (permission) throw new Error(permission);
+        if (!interactionBlockVisible(bot, target.position)) throw new Error('目标方块被遮挡（玻璃/实体方块阻挡视线）；未开挖');
         if (!bot.canDigBlock(target)) throw new Error('Mineflayer.canDigBlock 为 false；未导航或开挖');
         if (b !== undefined && typeof b !== 'boolean' && b !== 'ignore') throw new Error('forceLook 须为布尔值或 ignore');
         const digFace = c === undefined || c === 'auto' || c === 'raycast' ? c : face(c);
@@ -331,10 +332,26 @@ export class MineflayerMethod {
       case 'placeBlock': {
         const target = block(bot, a, true), direction = face(b), held = bot.heldItem;
         if (!held) throw new Error('主手没有放置材料');
-        const permit = permitPlacement(ctx!, held.name, false, target.position.plus(direction));
+        if (!canClickBlockFace(bot, target.position, direction, 5.1)) {
+          throw new Error('目标参照面不可见、背对视线或超出手长；未发包放置');
+        }
+        const dest = target.position.plus(direction);
+        const permit = permitPlacement(ctx!, held.name, false, dest);
         if (!permit.ok) throw new Error(permit.reason);
         let placed = false;
-        try { await bot.placeBlock(target, direction); placed = true; }
+        try {
+          await bot.placeBlock(target, direction);
+          placed = true;
+          const placedBlock = bot.blockAt(dest);
+          if (placedBlock && placedBlock.name !== 'air') {
+            ctx?.works?.note(bot.game.dimension, dest.x, dest.y, dest.z, {
+              kind: 'built',
+              block: placedBlock.name,
+              site: null,
+              world: readWorldIdentity(bot).key,
+            });
+          }
+        }
         finally { await permit.finish(placed); }
         return null;
       }

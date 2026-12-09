@@ -1,4 +1,5 @@
 import { visualFovError } from './visual-fov.ts';
+import { godViewArgumentError } from './visual-godview.ts';
 
 /** Compact camera request. Geometry and labels are rendered by mc-visual-console. */
 export interface OverviewOptions {
@@ -98,10 +99,12 @@ export function visualRequestError(args: Record<string, unknown>): string | unde
   const mode = args.mode === 'dungeon' ? '3dview' : args.mode === undefined ? 'first' : args.mode;
   const fov = visualFovError(mode, args.fov);
   if (fov) return fov;
-  if (typeof mode !== 'string' || !['first', 'third', '3dview', 'overview', 'submap'].includes(mode))
-    return 'mode 只能是 first、third、3dview、overview 或 submap';
+  if (typeof mode !== 'string' || !['first', 'third', '3dview', 'godview', 'overview', 'submap'].includes(mode))
+    return 'mode 只能是 first、third、3dview、godview、overview 或 submap';
   const overview = overviewArgumentError(mode, args.overview, args.include_hud);
   if (overview) return overview;
+  const godview = godViewArgumentError(mode, args.godview, args.include_hud);
+  if (godview) return godview;
   if (mode === 'submap' && args.include_hud === true) return 'submap 不支持 include_hud；状态栏与坐标标注始终包含在图中';
   for (const key of ['include_hud', 'raw', 'background', 'force_image']) {
     if (args[key] !== undefined && typeof args[key] !== 'boolean') return key + ' 只能是 boolean';

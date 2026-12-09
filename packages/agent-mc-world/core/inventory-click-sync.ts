@@ -8,7 +8,7 @@ import { installInventoryComponentPrediction } from './inventory-component-predi
 import { installInventoryOffhandPrediction } from './inventory-offhand-prediction.ts';
 
 // A complete container round trip can include several server ticks and plugin hooks.
-export const INVENTORY_CLICK_CONFIRM_MS = 3_000;
+export const INVENTORY_CLICK_CONFIRM_MS = 4_500;
 
 type Packet = Record<string, unknown>;
 type Window = NonNullable<Bot['currentWindow']>;
@@ -85,7 +85,12 @@ export function assertAuthoritativeInventoryCursor(bot: Bot, window: Window,
   }
 }
 
+const VALUABLE_CURSOR_ITEM_RE = /^(?:diamond_|netherite_|iron_|golden_)|(?:_sword|_pickaxe|_axe|_shovel|_hoe|bow|crossbow|shield|elytra|totem_of_undying|trident|mace)$/u;
+
 export function inventoryCursorRecoveryHint(item: { name: string; count: number }): string {
+  if (VALUABLE_CURSOR_ITEM_RE.test(item.name)) {
+    return `光标仍持有重要物品 ${item.name}×${item.count}。背包满时可直接 {"skill":"toss","item":"<包内低价值物品>","count":64} 自动把光标物品安全换回背包并丢弃该格，不要误丢 ${item.name}。`;
+  }
   const discard = { skill: 'toss', item: item.name, count: Math.min(64, item.count), cursor: true };
   return `光标仍持有 ${item.name}×${item.count}。优先归还到兼容堆或空槽；若确认可以丢弃，可执行 ${JSON.stringify(discard)}（只操作光标）。`;
 }
@@ -155,6 +160,19 @@ function record(state: SyncState, event: string, data: Record<string, unknown>):
 }
 
 function activeWindow(bot: Bot): Window { return bot.currentWindow ?? bot.inventory; }
+
+/**
+ * 1.21.9+ set_player_inventory uses vanilla Inventory indices (0-8 hotbar, 9-35 main,
+ * 36-39 armor feet-to-head, 40 offhand), not window 0 slot indices (36-44 hotbar, 9-35 main,
+ * 5-8 armor head-to-feet, 45 offhand). Matches Mineflayer's inventory plugin mapping.
+ */
+function playerInventorySlotToWindow(slotId: number): number | null {
+  if (!Number.isInteger(slotId) || slotId < 0 || slotId > 40) return null;
+  if (slotId <= 8) return slotId + 36;
+  if (slotId >= 36 && slotId <= 39) return 44 - slotId;
+  if (slotId === 40) return 45;
+  return slotId;
+}
 
 function applyAuthoritativeFrame(state: SyncState, window: Window, frame: {items: unknown[]; cursor: unknown}): void {
   const writable=window as unknown as {updateSlot(slot:number,item:Window['selectedItem']):void};
@@ -294,6 +312,21 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     const frame = state.authority.get(window);
     if (frame) { frame.cursor = structuredClone(packet.contents); frame.seq = seq; }
     confirmPendingClick(bot, state, 'set_slot', undefined);
+  });
+  // 1.21.9+ Paper/Vanilla sends server-initiated player inventory updates via
+  // set_player_inventory instead of set_slot. Keep the authoritative player frame
+  // updated so outside cursor drops (slot -999) compare against real current slots.
+  client.on('set_player_inventory', (packet) => {
+    if (packet.contents === undefined || typeof packet.slotId !== 'number') return;
+    const windowSlot = playerInventorySlotToWindow(packet.slotId);
+    if (windowSlot === null) return;
+    const seq = ++state.packetSeq;
+    const frame = state.authority.get(bot.inventory);
+    if (frame && windowSlot < frame.items.length) {
+      frame.items[windowSlot] = structuredClone(packet.contents);
+      frame.seq = seq;
+      if (activeWindow(bot) === bot.inventory) confirmPendingClick(bot, state, 'set_slot', undefined);
+    }
   });
   client.on('window_items', (packet) => {
     const seq = ++state.packetSeq;

@@ -5,8 +5,8 @@
  */
 import type { Bot } from 'mineflayer';
 import { transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
-import { assertInventoryClicksReady, inventoryClickState, inventoryCursorRecoveryHint,
-  isInventoryClickError } from './inventory-click-sync.ts';
+import { assertInventoryClicksReady, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
+  isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { localBoatHint } from './boat-recovery.ts';
@@ -319,13 +319,55 @@ export async function skillToss(
   assertInventoryClicksReady(bot);
   const { item, count, pick } = call;
   const cursor = heldInventoryCursor(bot);
-  if (call.cursor || cursor) {
+  if (call.cursor) {
     const issue = cursorTossIssue(bot, call, cursor);
     if (issue) throw new SkillBlocked(issue);
   }
   if (cursor) {
-    const remaining = await discardCursorConfirmed(bot, count, ctx);
-    return `已由服务端确认从光标丢弃${zhName(cursor.name)}×${count}；${remaining ? `光标仍有×${remaining}` : '光标已空'}。此操作不腾出背包槽，落点未核验。`;
+    const issue = cursorTossIssue(bot, call, cursor);
+    if (!issue) {
+      const remaining = await discardCursorConfirmed(bot, count, ctx);
+      return `已由服务端确认从光标丢弃${zhName(cursor.name)}×${count}；${remaining ? `光标仍有×${remaining}` : '光标已空'}。此操作不腾出背包槽，落点未核验。`;
+    }
+    // 光标挂着别的物品（例如钻石剑）而要丢背包里确实存在的低价值堆（例如凝灰岩）：
+    // 先核对背包里真有待丢物品（避免未命中光标且包里也无此物时误发窗口点击）；
+    // 有空槽/兼容堆时先归还光标再按正常流程丢弃；若背包 36 格全满且是原地整格丢弃，则先点击目标格把光标安全换进背包再丢弃目标格。
+    const pred = itemPredOf(bot, item, pick);
+    const bagItems = typeof bot.inventory?.items === 'function' ? bot.inventory.items() : [];
+    const hasBagTarget = bagItems.some((stack) => stack.count > 0 && pred(stack.name, stack));
+    if (!hasBagTarget) throw new SkillBlocked(issue);
+    const slots = bot.inventory?.slots ?? [];
+    const hasReturnSlot = slots.slice(9, 45).some((slotItem) => !slotItem
+      || (slotItem.name === cursor.name && slotItem.count < (slotItem.stackSize ?? 64)));
+    if (hasReturnSlot) {
+      await resumeInventoryCursor(bot, () => checkAbort(ctx));
+    } else if (!call.at && !call.target && !protectedTossItem(bot, item, pick, count)) {
+      let swapSlot: number | null = null;
+      let swapStack: (typeof slots)[number] | null = null;
+      for (let slot = 9; slot < 45; slot++) {
+        const candidate = slots[slot];
+        if (!candidate || candidate.count <= 0 || !pred(candidate.name, candidate)) continue;
+        if (!pick && (Boolean(itemCustomName(candidate)) || readEnchants(candidate, bot.registry as never).length > 0)) continue;
+        if (candidate.count <= count) {
+          swapSlot = slot;
+          swapStack = candidate;
+          break;
+        }
+      }
+      if (swapSlot !== null && swapStack) {
+        const savedName = cursor.name;
+        const savedCount = cursor.count;
+        const tossName = swapStack.name;
+        const tossCount = swapStack.count;
+        await clickInventoryConfirmed(bot, swapSlot, 0, 0, bot.inventory, () => checkAbort(ctx));
+        const remaining = await discardCursorConfirmed(bot, tossCount, ctx);
+        return `已将光标上的${zhName(savedName)}×${savedCount}安全换回背包，并由服务端确认丢弃${zhName(tossName)}×${tossCount}；`
+          + `${remaining ? `光标仍有×${remaining}` : '光标已空'}。`;
+      }
+      throw new SkillBlocked(issue);
+    } else {
+      throw new SkillBlocked(issue);
+    }
   }
   const protectedItem = protectedTossItem(bot, item, pick, count);
   if (protectedItem) throw new SkillBlocked(protectedItem);
@@ -824,6 +866,10 @@ export async function skillStow(
         break;
       }
       lines.push({ ok: false, text: err.message });
+      // 自身卡死原地时不再继续对后续候选箱子逐一耗尽 10s 超时（避免 organize 连卡 30-40 秒）
+      if (err.code === 'control-no-progress' || /钉在原地|一格都没挪动过/u.test(err.message)) {
+        break;
+      }
       continue;
     }
     opened.push(target);
@@ -1760,6 +1806,59 @@ function nearbyFurnaceHints(bot: Bot, ctx: SkillContext, skipKey?: string): stri
   return coords.length > 0 ? `；附近炉子:${coords.join('、')}` : '；附近16格未见炉子,可省略at自动找/放';
 }
 
+const SMELT_OUTPUT_TO_INPUTS: Readonly<Record<string, readonly string[]>> = {
+  glass: ['sand', 'red_sand'],
+  iron_ingot: ['raw_iron', 'iron_ore', 'deepslate_iron_ore'],
+  gold_ingot: ['raw_gold', 'gold_ore', 'deepslate_gold_ore'],
+  copper_ingot: ['raw_copper', 'copper_ore', 'deepslate_copper_ore'],
+  stone: ['cobblestone'],
+  smooth_stone: ['stone'],
+  brick: ['clay_ball'],
+  terracotta: ['clay'],
+  charcoal: ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'],
+  cooked_beef: ['beef'],
+  cooked_porkchop: ['porkchop'],
+  cooked_mutton: ['mutton'],
+  cooked_chicken: ['chicken'],
+  baked_potato: ['potato'],
+  dried_kelp: ['kelp'],
+};
+
+function smeltOutputInputHint(bot: Bot, requested: string): string {
+  const key = requested.trim().toLowerCase().replace(/^minecraft:/u, '');
+  const rawCandidates = SMELT_OUTPUT_TO_INPUTS[key];
+  if (!rawCandidates) return '';
+  const held = rawCandidates
+    .map((name) => ({ name, count: invCount(bot, (n) => n === name) }))
+    .filter((entry) => entry.count > 0);
+  if (held.length > 0) {
+    const best = held[0]!;
+    return `；提示：smelt.input 填待烧原料而非成品，烧${zhName(key)}请填 input:"${best.name}"（包里现有${zhName(best.name)}×${best.count}）`;
+  }
+  return `；提示：smelt.input 填待烧原料而非成品，烧${zhName(key)}需先备原料 ${rawCandidates[0]} 并填 input:"${rawCandidates[0]}"`;
+}
+
+/**
+ * 建材类木料作燃料时按本次原料件数按需投放（含 1 个余量），避免烧 4 块沙子却把整组 63 块建筑木板全塞进燃料槽；
+ * 煤炭/木炭/烈焰棒等专用燃料沿用整组投放上限。
+ */
+export function plannedSmeltFuelCount(fuelItemName: string, inputWant: number, carriedCount: number): number {
+  const maxCarried = Math.min(carriedCount, 64);
+  if (maxCarried <= 1) return maxCarried;
+  const name = fuelItemName.toLowerCase();
+  let itemsPerFuel: number | null = null;
+  if (/(?:_planks|_log|_wood|_stairs|_fence|_fence_gate|_trapdoor|_door|crafting_table|chest|barrel)$/.test(name)) {
+    itemsPerFuel = 1.5;
+  } else if (/(?:_slab|wooden_)/.test(name)) {
+    itemsPerFuel = 0.75;
+  } else if (name === 'stick' || name === 'bamboo' || name === 'scaffolding' || name.endsWith('_sapling')) {
+    itemsPerFuel = 0.5;
+  }
+  if (itemsPerFuel === null) return maxCarried;
+  const needed = Math.ceil(Math.max(1, inputWant) / itemsPerFuel) + 1;
+  return Math.min(maxCarried, Math.max(1, needed));
+}
+
 export async function skillSmelt(
   bot: Bot,
   item: string,
@@ -1769,7 +1868,7 @@ export async function skillSmelt(
   pinAt?: Anchor,
 ): Promise<string> {
   const input = pickSmeltInput(bot, item);
-  if (!input) throw new SkillBlocked(`包里没有${zhName(item)}`);
+  if (!input) throw new SkillBlocked(`包里没有${zhName(item)}${smeltOutputInputHint(bot, item)}`);
   // 要烧的那样东西自己不当燃料:同一摞既进输入槽又进燃料槽,账对不上,
   // 而且一句 smelt log 能把要烧的原木先烧光
   if (matchMaterialName(bot.registry, fuelName, input.name)) {
@@ -1780,8 +1879,7 @@ export async function skillSmelt(
     .sort((a, b) => b.count - a.count)[0];
   if (!fuelItem) throw new SkillBlocked(`包里没有${zhName(fuelName)}${availableFuelHints(bot, input.name)}`);
   const want = Math.min(count, invCount(bot, (n) => n === input.name));
-  // 燃料多塞不亏:没烧掉的那部分收尾时 takeFuel 拿得回来,所以不必算每样烧几秒
-  const fuelUse = Math.min(invCount(bot, (n) => n === fuelItem.name), 64);
+  const fuelUse = plannedSmeltFuelCount(fuelItem.name, want, invCount(bot, (n) => n === fuelItem.name));
 
   let at: StationAt;
   if (pinAt) {

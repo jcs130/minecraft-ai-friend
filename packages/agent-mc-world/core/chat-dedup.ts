@@ -9,6 +9,10 @@ export function noteChatInput(bot:object,sender:string,privateMessage:boolean):v
   const scope=privateMessage?'private:'+sender.toLowerCase():'public';
   state.incoming.set(scope,(state.incoming.get(scope)??0)+1);
 }
+export function chatInputEpoch(bot:object | null | undefined,scope:string):number {
+  if(!bot)return 0;
+  return states.get(bot)?.incoming.get(scope)??0;
+}
 export function sendDeduplicatedChat(bot:object,text:string,send:()=>void,now=Date.now()):{sent:boolean;previousAt?:number;windowMs?:number} {
   const state=states.get(bot),window=state?.window()??0;
   const value=text.trim();

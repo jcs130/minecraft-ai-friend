@@ -54,6 +54,32 @@ export function inventorySlotReadout(
 
 const WORN_ORDER: readonly GearSlot[] = ['head', 'chest', 'legs', 'feet'];
 
+export interface RepairableDuplicateSummary {
+  name: string;
+  damagedCount: number;
+  totalCount: number;
+}
+
+/**
+ * Lists unenchanted, unnamed durability item types that have at least 2
+ * damaged copies in the carried inventory and can be safely 2x2 merged.
+ */
+export function listRepairableDuplicates(inventory: readonly ItemStack[]): RepairableDuplicateSummary[] {
+  const counts = new Map<string, { damagedCount: number; totalCount: number }>();
+  for (const stack of inventory) {
+    if (!stack.durability || stack.durability.max <= 0 || stack.count <= 0) continue;
+    if (stack.displayName || (stack.enchantments && stack.enchantments.length > 0)) continue;
+    const entry = counts.get(stack.name) ?? { damagedCount: 0, totalCount: 0 };
+    entry.totalCount += stack.count;
+    if (stack.durability.left < stack.durability.max) entry.damagedCount += stack.count;
+    counts.set(stack.name, entry);
+  }
+  return [...counts.entries()]
+    .filter(([, v]) => v.damagedCount >= 2)
+    .map(([name, v]) => ({ name, damagedCount: v.damagedCount, totalCount: v.totalCount }))
+    .sort((a, b) => b.damagedCount - a.damagedCount || a.name.localeCompare(b.name));
+}
+
 /**
  * 背包快照包括槽位占用、物品总量、手持和装备。
  * 首次服务端同步前报告未同步，避免将初始空视图当成空背包。
@@ -66,6 +92,7 @@ export function renderBagReadout(s: WorldSnapshot): string {
     .map((slot) => s.equipment.find((p) => p.slot === slot))
     .filter((p): p is GearPiece => p !== undefined);
   const off = s.equipment.find((p) => p.slot === 'offhand');
+  const repairable = listRepairableDuplicates(s.inventory);
   const lines = [
     `[背包] ${used}/${PLAYER_SLOTS} 格占着,空 ${PLAYER_SLOTS - used} 格。`,
     worn.length > 0 ? `穿着:${worn.map(gearPhrase).join('、')}。` : '身上没穿护甲。',
@@ -73,6 +100,9 @@ export function renderBagReadout(s: WorldSnapshot): string {
     off ? `${gearPhrase(off)}。` : '副手空着。',
     narrateCursor(s),
     used > 0 ? `包里:${narrateInventory(s.inventory)}。\n工具物品名:${[...new Set(s.inventory.map((i) => i.name))].join('、')}。` : '包里什么都没有。',
+    ...(repairable.length > 0
+      ? [`可徒手合修受损重复件:${repairable.map((r) => `${zhName(r.name)}(${r.name})×${r.damagedCount}`).join('、')}（可用 organize {"repair":true} 合并修复腾格，或 craft 2×2 合并）。`]
+      : []),
   ];
   return lines.join('\n');
 }

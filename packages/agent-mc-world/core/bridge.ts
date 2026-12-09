@@ -54,7 +54,7 @@ import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
 import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
-import { activeMovementPosture, goalOwnerOf, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
+import { activeMovementPosture, goalOwnerOf, isParkourSuspended, recordEffectiveMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
 import { groundedBoatHulls, overlapsBoatHull, type GroundedBoatHull } from './boat-entities.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
@@ -166,6 +166,7 @@ export interface BridgeOptions {
   svcViewerAudio?: import('./svc-viewer-audio.ts').SvcViewerAudio;
   viewerServerAddress?: string;
   viewerServerTitle?: string;
+  buildingCatalog?: () => readonly import('./visual-godview.ts').GodViewBuildingEntry[];
   performanceBridge?: import('./relay-port.ts').RelayConfiguration;
   remoteTextures?: boolean;
   localPlayerSkin?: () => import('./viewer-local-skin.ts').LocalPlayerSkin | null;
@@ -313,8 +314,9 @@ export function installMovementPostureDriver(
     const feet = typeof bot.blockAt === 'function' ? bot.blockAt(bot.entity.position) : null;
     const soaked = inWater() || (feet !== null && WATER_BLOCKS.has(feet.name));
     const effective = activeMovementPosture(bot) ?? opts.posture?.() ?? 'auto';
+    recordEffectiveMovementPosture(bot, effective);
     movements.allowSprinting = (effective === 'auto' || effective === 'sprint') && wet === 0;
-    movements.allowParkour = effective === 'sneak' ? false : (opts.jumpMode?.() ?? 'gap') !== 'off';
+    movements.allowParkour = effective === 'sneak' || isParkourSuspended(bot) ? false : (opts.jumpMode?.() ?? 'gap') !== 'off';
     if (effective === 'sneak' && !soaked && !bodyInWater(bot) && !opts.sneakBlocked?.()) {
       if (typeof bot.setControlState === 'function') {
         bot.setControlState('sprint', false);
@@ -345,6 +347,7 @@ export function installMovementPostureDriver(
       bot.setControlState('sneak', false);
       heldSneak = false;
     }
+    recordEffectiveMovementPosture(bot, null);
   };
 }
 
@@ -437,7 +440,16 @@ export class Bridge {
   protected disposedThrough = -1;
   protected readonly bags = new Map<number, ResourceBag>();
   protected readonly disposing = new Set<Promise<void>>();
-  protected viewer: { gen: number; url: string; kind: 'modern' | 'basic'; dispose?:()=>Promise<void>; resources?:import('./modern-viewer.ts').ModernViewerHandle['resources']; agentViews?: import('./viewer-agent-views.ts').AgentViewGallery } | null = null;
+  protected viewer: {
+    gen: number;
+    url: string;
+    kind: 'modern' | 'basic';
+    dispose?: () => Promise<void>;
+    resources?: import('./modern-viewer.ts').ModernViewerHandle['resources'];
+    agentViews?: import('./viewer-agent-views.ts').AgentViewGallery;
+    publishBuildings?: import('./modern-viewer.ts').ModernViewerHandle['publishBuildings'];
+    showcaseBuilding?: import('./modern-viewer.ts').ModernViewerHandle['showcaseBuilding'];
+  } | null = null;
   protected viewerStartup: { gen: number; phase: 'starting' | 'failed'; version: string; code: string | null; message: string | null } | null = null;
   protected _invSynced = false;
   protected _spawnPositionPending = true;
@@ -591,6 +603,14 @@ export class Bridge {
 
   get agentViews(): import('./viewer-agent-views.ts').AgentViewGallery | undefined {
     return this.viewer?.gen === this.generation ? this.viewer.agentViews : undefined;
+  }
+
+  publishViewerBuildings(buildings?: readonly import('./visual-godview.ts').GodViewBuildingEntry[]): void {
+    if (this.viewer?.gen === this.generation) this.viewer.publishBuildings?.(buildings);
+  }
+
+  showcaseViewerBuilding(event: import('./visual-godview.ts').GodViewShowcaseEvent): void {
+    if (this.viewer?.gen === this.generation) this.viewer.showcaseBuilding?.(event);
   }
 
   viewerResources() {
@@ -1727,6 +1747,8 @@ export class Bridge {
         let modernAssets = this.opts.viewerAssetsDir;
         let agentViews: import('./viewer-agent-views.ts').AgentViewGallery | undefined;
         let resources:import('./modern-viewer.ts').ModernViewerHandle['resources']|undefined;
+        let publishBuildings: import('./modern-viewer.ts').ModernViewerHandle['publishBuildings'] | undefined;
+        let showcaseBuilding: import('./modern-viewer.ts').ModernViewerHandle['showcaseBuilding'] | undefined;
         let dispose:(()=>Promise<void>)|undefined;
         // Numeric registries always match the body; missing exact materials use a clearly marked compatible picture.
         if (modernAssets) {
@@ -1739,6 +1761,7 @@ export class Bridge {
             port, maxSessions: this.opts.viewerMaxSessions, assetsDir: modernAssets, speakerName: this.opts.viewerSpeakerName,
             speechSourceId: this.opts.viewerSpeechSourceId,
             svcViewerAudio: this.opts.svcViewerAudio,
+            buildingCatalog: this.opts.buildingCatalog,
             serverJoin: () => {
               if (this.stopped || this._bot !== bot || this.generation !== gen || startup.signal.aborted || !this.connected) return null;
               const socket = (bot._client as { socket?: { remoteAddress?: string } }).socket;
@@ -1756,6 +1779,8 @@ export class Bridge {
           const handle = await opening;
           agentViews = handle.agentViews;
           resources=handle.resources;
+          publishBuildings = handle.publishBuildings;
+          showcaseBuilding = handle.showcaseBuilding;
         } else {
           const mod = await this.loadViewer();
           if (this.stopped || this._bot !== bot || this.generation !== gen || this.bagFor(gen).disposed) return;
@@ -1765,7 +1790,7 @@ export class Bridge {
           this.bagFor(gen).register('prismarine-viewer', () => this.releaseViewer(gen, port, close));
         }
         if (this.stopped || this.generation !== gen) return; // 旧代不得改新代状态
-        this.viewer = { gen, url: `http://127.0.0.1:${port}`, kind: modernAssets ? 'modern' : 'basic', agentViews, resources, dispose };
+        this.viewer = { gen, url: `http://127.0.0.1:${port}`, kind: modernAssets ? 'modern' : 'basic', agentViews, resources, publishBuildings, showcaseBuilding, dispose };
         this.viewerStartup = null;
         this.opts.log.info(`minecraft viewer 已启动 http://127.0.0.1:${port}`);
       } catch (err) {

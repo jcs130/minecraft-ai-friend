@@ -151,7 +151,9 @@ function pump(job) {
   }
 
   const opus = job.queue.shift();
-  job.next = (now - slot >= SVC_FRAME_MS / 2 ? now : slot) + SVC_FRAME_MS;
+  // Keep a monotonic 20 ms cadence across OS timer jitter (e.g. Windows 15.6 ms tick
+  // overshooting a single 20 ms sleep by ~11 ms). Only rebase after a real >=80 ms stall.
+  job.next = (now - slot >= SVC_FRAME_MS * 4 ? now : slot) + SVC_FRAME_MS;
   writeMic(job, opus, error => {
     if (active !== job) return;
     job.writing = false;

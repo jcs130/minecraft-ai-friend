@@ -10,6 +10,7 @@ import { equipToolFor } from './tools.ts';
 import { invSnapshot, PICKUP_SETTLE_MS } from './inventory.ts';
 import { zhName } from './names.ts';
 import { canSeeBlockAt } from './terrain.ts';
+import { interactionBlockVisible } from './perception-sight.ts';
 import { isAirState, isStructureVoidState } from './blueprint.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
@@ -488,7 +489,7 @@ function retainedReason(
   const unsafe = structuralSafetyReason(bot, record, ctx, block, isBlueprintSolid);
   if (unsafe) return unsafe;
   if (!bot.canDigBlock(block)) return '当前安全站位够不到';
-  if (!canSeeBlockAt(bot, record)) return '当前安全站位看不见';
+  if (!canSeeBlockAt(bot, record) || !interactionBlockVisible(bot, record)) return '当前安全站位看不见';
   return null;
 }
 
@@ -529,7 +530,7 @@ function persistedRetainedReason(
   const unsafe = structuralSafetyReason(bot, entry, ctx, block, isBlueprintSolid);
   if (unsafe) return unsafe;
   if (!bot.canDigBlock(block)) return '当前安全站位够不到';
-  if (!canSeeBlockAt(bot, entry)) return '当前安全站位看不见';
+  if (!canSeeBlockAt(bot, entry) || !interactionBlockVisible(bot, entry)) return '当前安全站位看不见';
   return null;
 }
 
@@ -650,7 +651,7 @@ export async function reclaimBambooTower(bot: Bot, ctx: SkillContext,
         && p.y + (entity.height ?? 1.8) >= y && p.y <= top + 1) return '柱内或柱顶仍有实体';
     }
     const block = bot.blockAt(at);
-    return block && bot.canDigBlock(block) && canSeeBlockAt(bot, at) ? null : '当前站位够不到或看不见柱脚';
+    return block && bot.canDigBlock(block) && canSeeBlockAt(bot, at) && interactionBlockVisible(bot, at) ? null : '当前站位够不到或看不见柱脚';
   };
   checkAbort(ctx);
   const blocked = reason();
@@ -976,9 +977,9 @@ async function reclaimActiveTemporaryScaffolds(
   const unchanged = reclaimed === 0 && tracker.lastNotice === notice;
   tracker.lastNotice = notice;
   if (unchanged) return '';
-  const kept = remainingList.slice(0, 12)
+  const kept = remainingList.slice(0, 3)
     .map(({ candidate, reason }) => `(${candidate.x},${candidate.y},${candidate.z}) ${reason}`).join('；')
-    + (remainingList.length > 12 ? `；另有 ${remainingList.length - 12} 块留在临时台账` : '');
+    + (remainingList.length > 3 ? `；另有 ${remainingList.length - 3} 块留在临时台账` : '');
   const stock = increase.length ? `；背包同名物品净增:${increase.map((item) => `${zhName(item.name)}×${item.increase}`).join('、')}(未单独确认掉落来源)` : '';
   const pending = pendingPickup.length ? `；掉落入包尚未全部确认，拆除处:${pendingPickup.map((p) => `(${p.x},${p.y},${p.z})`).join('、')}` : '';
   return `;本步临时垫脚拆除 ${reclaimed} 块${stock}${pending}${remainingList.length ? `；保留 ${remainingList.length} 块:${kept}` : ''}`;
@@ -1078,8 +1079,8 @@ export async function reclaimTemporaryScaffold(bot: Bot, ctx: SkillContext, scop
   const unchanged = reclaimed === 0 && tracker.lastNotice === notice;
   tracker.lastNotice = notice;
   if (unchanged) return '';
-  const kept = retained.slice(0, 12).map(({ record, reason }) => `(${record.x},${record.y},${record.z}) ${reason}`).join('；')
-    + (retained.length > 12 ? `；另有 ${retained.length - 12} 块留在临时台账` : '');
+  const kept = retained.slice(0, 3).map(({ record, reason }) => `(${record.x},${record.y},${record.z}) ${reason}`).join('；')
+    + (retained.length > 3 ? `；另有 ${retained.length - 3} 块留在临时台账` : '');
   const stock = increase.length ? `；背包同名物品净增:${increase.map((item) => `${zhName(item.name)}×${item.increase}`).join('、')}(未单独确认掉落来源)` : '';
   const pending = pendingPickup.length ? `；掉落入包尚未全部确认，拆除处:${pendingPickup.map((p) => `(${p.x},${p.y},${p.z})`).join('、')}` : '';
   return `;本步临时垫脚拆除 ${reclaimed} 块${stock}${pending}${retained.length ? `；保留 ${retained.length} 块:${kept}` : ''}`;

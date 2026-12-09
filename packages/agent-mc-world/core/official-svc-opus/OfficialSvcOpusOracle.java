@@ -19,6 +19,7 @@ public final class OfficialSvcOpusOracle {
         OpusEncoder encoder = new OpusEncoder(48000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
         encoder.setUseInbandFEC(true);
         encoder.setPacketLossPercent(5);
+        OpusEncoder audioEncoder = null;
         OpusDecoder decoder = new OpusDecoder(48000, 1);
         byte[] encodeBuf = new byte[1275];
         DataInputStream in = new DataInputStream(new BufferedInputStream(System.in));
@@ -28,13 +29,22 @@ public final class OfficialSvcOpusOracle {
             try { cmd = in.readUnsignedByte(); }
             catch (EOFException end) { break; }
             if (cmd == 3) break;
-            if (cmd == 1) {
+            if (cmd == 1 || cmd == 4) {
                 int samples = in.readUnsignedShort();
                 if (samples == 0 || samples > 5760) throw new IllegalArgumentException("bad frame");
                 byte[] raw = in.readNBytes(samples * 2);
                 short[] pcm = new short[samples];
                 ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm);
-                int len = encoder.encode(pcm, 0, samples, encodeBuf, 0, encodeBuf.length);
+                OpusEncoder activeEncoder = encoder;
+                if (cmd == 4) {
+                    if (audioEncoder == null) {
+                        audioEncoder = new OpusEncoder(48000, 1, OpusApplication.OPUS_APPLICATION_AUDIO);
+                        audioEncoder.setUseInbandFEC(true);
+                        audioEncoder.setPacketLossPercent(5);
+                    }
+                    activeEncoder = audioEncoder;
+                }
+                int len = activeEncoder.encode(pcm, 0, samples, encodeBuf, 0, encodeBuf.length);
                 if (len < 0) throw new IllegalStateException("encode failed");
                 out.writeShort(len);
                 out.write(encodeBuf, 0, len);

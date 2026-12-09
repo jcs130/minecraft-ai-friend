@@ -94,7 +94,27 @@ export class SvcPublicSpeech {
         if(!reader)throw Error('SVC_ARTIFACT_EMPTY');
         const chunks:Uint8Array[]=[];
         try {
-          if(!response.ok)throw Error('SVC_ARTIFACT_HTTP_'+response.status);
+          if(!response.ok){
+            let detail = '';
+            try {
+              const errChunks: Uint8Array[] = [];
+              let errSize = 0;
+              while (errSize < 2048) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                errChunks.push(value);
+                errSize += value.length;
+              }
+              const parsed = JSON.parse(Buffer.concat(errChunks).toString('utf8')) as {
+                error?: unknown;
+                diagnostic?: { code?: unknown };
+              };
+              const code = typeof parsed?.diagnostic?.code === 'string' ? parsed.diagnostic.code : '';
+              const msg = typeof parsed?.error === 'string' ? parsed.error : '';
+              detail = [code, msg].filter(Boolean).join(': ').slice(0, 140);
+            } catch {}
+            throw Error('SVC_ARTIFACT_HTTP_' + response.status + (detail ? ': ' + detail : ''));
+          }
           if(response.headers.get('x-voice-artifact-id')!==requestId)throw Error('SVC_ARTIFACT_ID_MISMATCH');
           if(response.headers.get('x-voice-generation-complete')==='false')throw Error('SVC_ARTIFACT_INCOMPLETE');
           let size=0;

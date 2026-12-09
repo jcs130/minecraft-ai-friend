@@ -8,9 +8,23 @@ type DecisionFailure = 'timeout' | 'caller-cancelled' | 'world-stop' | 'http-sta
 export interface HttpDecisionObservation {
   id: string; state: 'started' | 'completed' | 'failed'; at: string; elapsedMs?: number; model?: string;
   correlationId?: string; timeoutMs?: number; status?: number; failureKind?: DecisionFailure;
+  attempts?: number;
   usage?: NonNullable<Awaited<ReturnType<DecisionPort['request']>>['usage']>;
   answers?: Record<string, unknown>; error?: string;
 }
+const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
+const RETRY_BACKOFF_MS = 60;
+const MIN_RETRY_BUDGET_MS = 350;
+
+function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /** Explicit host-side transport; no endpoint discovery, saved-provider access or automatic loop. */
 export function createHttpDecisionPort(settings: () => HttpDecisionSettings, options: {
   secret?: (name: string) => string; fetch?: typeof fetch; signal?: AbortSignal;
@@ -25,29 +39,54 @@ export function createHttpDecisionPort(settings: () => HttpDecisionSettings, opt
     if (cfg.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(cfg.apiKeyEnv)) throw Error('Invalid credential reference');
     const secret = cfg.apiKeyEnv ? options.secret?.(cfg.apiKeyEnv) : undefined;
     if (cfg.apiKeyEnv && !secret) throw Error('Decision credential unavailable');
-    const timeoutMs = Math.min(request.timeoutMs ?? 60000, cfg.timeoutMs ?? 1000);
+    const timeoutMs = Math.min(request.timeoutMs ?? 60000, cfg.timeoutMs ?? 1500);
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw Error('Invalid decision timeout');
     const controller = new AbortController();
     const deadline = new DOMException('Decision deadline', 'TimeoutError');
     const timer = setTimeout(() => controller.abort(deadline), timeoutMs);
     const signal = AbortSignal.any([controller.signal, ...(request.signal ? [request.signal] : []), ...(options.signal ? [options.signal] : [])]);
-    const id = randomUUID(), start = performance.now();
+    const id = randomUUID(), start = performance.now(), deadlineAt = start + timeoutMs;
     const context = { id, timeoutMs, model: cfg.model,
       ...(/^[\w.:-]{1,120}$/u.test(request.correlationId ?? '') ? { correlationId: request.correlationId } : {}) };
     observe({...context, state: 'started', at: new Date().toISOString()});
+    const payloadBody = JSON.stringify({...input, ...(cfg.model ? {model: cfg.model} : {})});
     let status: number | undefined;
     let failureKind: DecisionFailure = 'transport';
+    let attempts = 0;
     try {
-      signal.throwIfAborted();
-      const response = await (options.fetch ?? fetch)(url, {method: 'POST', redirect: 'error', signal,
-        headers: {'content-type': 'application/json', 'x-request-id': id, 'x-litellm-trace-id': id,
-          ...(secret ? {authorization: `Bearer ${secret}`} : {})},
-        body: JSON.stringify({...input, ...(cfg.model ? {model: cfg.model} : {})})});
-      status = response.status;
-      if (!response.ok) {
-        failureKind = 'http-status';
-        void response.body?.cancel().catch(() => {});
-        throw Error('Decision HTTP ' + response.status);
+      let response: Response;
+      for (;;) {
+        attempts++;
+        status = undefined;
+        failureKind = 'transport';
+        signal.throwIfAborted();
+        if (JSON.stringify(settings()) !== version) {
+          failureKind = 'configuration-changed'; throw Error('Decision configuration changed');
+        }
+        try {
+          response = await (options.fetch ?? fetch)(url, {method: 'POST', redirect: 'error', signal,
+            headers: {'content-type': 'application/json', 'x-request-id': id, 'x-litellm-trace-id': id,
+              ...(secret ? {authorization: `Bearer ${secret}`} : {})},
+            body: payloadBody});
+        } catch (fetchErr) {
+          if (!signal.aborted && attempts < 2 && deadlineAt - performance.now() >= MIN_RETRY_BUDGET_MS) {
+            await waitWithSignal(RETRY_BACKOFF_MS, signal);
+            continue;
+          }
+          throw fetchErr;
+        }
+        status = response.status;
+        if (!response.ok) {
+          failureKind = 'http-status';
+          void response.body?.cancel().catch(() => {});
+          if (!signal.aborted && attempts < 2 && RETRYABLE_HTTP_STATUS.has(response.status)
+            && deadlineAt - performance.now() >= MIN_RETRY_BUDGET_MS) {
+            await waitWithSignal(RETRY_BACKOFF_MS, signal);
+            continue;
+          }
+          throw Error('Decision HTTP ' + response.status);
+        }
+        break;
       }
       const chunks: Uint8Array[] = []; let size = 0;
       if (!response.body) { failureKind = 'invalid-response'; throw Error('Decision response is empty'); }
@@ -79,7 +118,7 @@ export function createHttpDecisionPort(settings: () => HttpDecisionSettings, opt
       if(usage.input_tokens!==null&&usage.cached_input_tokens!==null&&usage.cached_input_tokens>usage.input_tokens)usage.cached_input_tokens=null;
       const model = typeof value.model === 'string' && value.model.length <= 200 ? value.model : cfg.model;
       const elapsedMs = Math.round(performance.now() - start);
-      observe({...context, state: 'completed', at: new Date().toISOString(), elapsedMs, status, model, usage, answers});
+      observe({...context, state: 'completed', at: new Date().toISOString(), elapsedMs, status, model, usage, answers, ...(attempts > 1 ? { attempts } : {})});
       return {answers, model, latency_ms: elapsedMs, usage};
     } catch {
       // A provider body/error can contain a credential or untrusted text; do not copy it into logs or receipts.
@@ -89,7 +128,7 @@ export function createHttpDecisionPort(settings: () => HttpDecisionSettings, opt
       }
       const error = signal.aborted ? 'Decision cancelled or timed out' : 'Decision request failed or returned an invalid response';
       observe({...context, state: 'failed', at: new Date().toISOString(),
-        elapsedMs: Math.round(performance.now() - start), status, failureKind, error});
+        elapsedMs: Math.round(performance.now() - start), status, failureKind, error, ...(attempts > 1 ? { attempts } : {})});
       throw Error(error);
     } finally { clearTimeout(timer); }
   }};

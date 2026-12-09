@@ -7,8 +7,13 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { type Cell } from './geometry.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { assertBlockVisibleForInteraction, reachCell } from './travel.ts';
-import { blockAtCell, cellText, dimensionOf } from './cell-facts.ts';
+import { assertBlockVisibleForInteraction, breakPermissionNote, digBlock, reachCell } from './travel.ts';
+import { interactionBlockVisible } from './perception-sight.ts';
+import { LIQUIDS, blockAtCell, cellText, dimensionOf, nearLavaAt } from './cell-facts.ts';
+import { isProtectedBuiltBlock, structureProtectionEvidence } from './navigation-stewardship.ts';
+import { isGravityBlock, isSpawnAnchorBlock } from './policy.ts';
+import { isStorageBlock } from './storage-removal.ts';
+import { equipToolFor } from './tools.ts';
 import { zhName } from './names.ts';
 import { moveExactSlot, playerInvIn, type InvPred } from './inventory.ts';
 import { readDurability, readEnchants, readPotionName, type EnchantRegistry, type ItemLike } from './item-facts.ts';
@@ -431,6 +436,7 @@ export function orderForStow(
     ?.[item]?.stackSize ?? 64;
   for (const s of found) {
     if (storageOpenBackoff(bot, s)) continue;
+    if (chestLidBlocker(bot, s)) { recentFailures.push(s); continue; }
     if (storageHistoryNote(bot, s, item)) { recentFailures.push(s); continue; }
     const rec = ctx.chests?.get(dim, s);
     if (rec && !hasRoom(rec, item, stackMax, bot?.registry)) full.push(s);
@@ -564,6 +570,7 @@ export function orderForTake(
   const recentFailures: typeof found = [];
   for (const s of found) {
     if (storageOpenBackoff(bot, s)) continue;
+    if (chestLidBlocker(bot, s)) { recentFailures.push(s); continue; }
     if (storageHistoryNote(bot, s)) { recentFailures.push(s); continue; }
     const rec = ctx.chests?.get(dim, s);
     if (rec && hasItem(rec, item, bot?.registry)) (s.d <= 8 ? nearbyStocked : fartherStocked).push(s);
@@ -617,6 +624,165 @@ export async function openWindowGuarded<T>(bot: Bot, ctx: SkillContext, open: ()
   }
 }
 
+const CHEST_LID_BLOCKS = new Set(['chest', 'trapped_chest', 'ender_chest']);
+const CHEST_PARTNER_CLOCKWISE: Record<string, [number, number]> = {
+  north: [1, 0], east: [0, 1], south: [-1, 0], west: [0, -1],
+};
+const NON_BLOCKING_LID_EXACT = new Set([
+  'air', 'cave_air', 'void_air', 'water', 'lava', 'glass', 'tinted_glass', 'ice',
+  'chest', 'trapped_chest', 'ender_chest', 'anvil', 'chipped_anvil', 'damaged_anvil',
+  'enchanting_table', 'hopper', 'cauldron', 'water_cauldron', 'lava_cauldron', 'powder_snow_cauldron',
+  'beacon', 'spawner', 'trial_spawner', 'scaffolding', 'farmland', 'dirt_path',
+  'honey_block', 'slime_block', 'glowstone', 'sea_lantern', 'brewing_stand', 'bell',
+  'lectern', 'stonecutter', 'grindstone', 'composter', 'daylight_detector',
+  'campfire', 'soul_campfire', 'soul_sand', 'mud', 'tnt', 'piston', 'sticky_piston',
+  'observer', 'redstone_block', 'cactus', 'cake', 'dragon_egg', 'end_portal_frame',
+  'bamboo', 'chorus_plant', 'chorus_flower', 'conduit', 'decorated_pot', 'crafter',
+  'heavy_core', 'vault', 'sniffer_egg', 'turtle_egg',
+]);
+const NON_BLOCKING_LID_SUFFIXES = [
+  '_glass', '_pane', '_slab', '_stairs', '_chest', '_leaves', '_fence', '_wall',
+  '_trapdoor', '_door', '_bed', '_bars', '_carpet', '_sign', '_banner', '_button',
+  '_pressure_plate', '_gate', '_shulker_box', '_head', '_skull', '_lantern', '_candle',
+  '_amethyst_bud', '_cluster', '_coral', '_coral_fan', '_rail', '_grate', '_bulb',
+];
+
+function isFullOpaqueChestLidBlocker(block: ReturnType<Bot['blockAt']>): boolean {
+  if (!block) return false;
+  if (block.boundingBox !== 'block') return false;
+  if ((block as { transparent?: boolean }).transparent === true) return false;
+  if (NON_BLOCKING_LID_EXACT.has(block.name)) return false;
+  if (NON_BLOCKING_LID_SUFFIXES.some((s) => block.name.endsWith(s))) return false;
+  if (Array.isArray(block.shapes) && block.shapes.length > 0) {
+    const fullCube = block.shapes.some((s) =>
+      s.length === 6 && s[0]! <= 0.001 && s[1]! <= 0.001 && s[2]! <= 0.001
+      && s[3]! >= 0.999 && s[4]! >= 0.999 && s[5]! >= 0.999);
+    if (!fullCube) return false;
+  }
+  return true;
+}
+
+/** 检出箱子（含双箱另一半）上方直接压死的实心不透明方块；未加载或未遮挡返回 null。 */
+export function chestLidBlocker(
+  bot: Bot,
+  pos: { x: number; y: number; z: number },
+): { chestCell: Cell; blockerCell: Cell; blockerName: string } | null {
+  if (typeof bot.blockAt !== 'function') return null;
+  const origin = new Vec3(pos.x, pos.y, pos.z);
+  const block = bot.blockAt(origin);
+  if (!block || !CHEST_LID_BLOCKS.has(block.name)) return null;
+  const halves: Vec3[] = [origin];
+  if (block.name === 'chest' || block.name === 'trapped_chest') {
+    const props = block.getProperties?.();
+    const half = props?.type;
+    const dir = CHEST_PARTNER_CLOCKWISE[String(props?.facing)];
+    if (dir && (half === 'left' || half === 'right')) {
+      const sign = half === 'left' ? 1 : -1;
+      const partnerPos = origin.offset(dir[0] * sign, 0, dir[1] * sign);
+      const partner = bot.blockAt(partnerPos);
+      const partnerProps = partner?.getProperties?.();
+      if (partner?.name === block.name && partnerProps?.facing === props?.facing
+        && partnerProps?.type === (half === 'left' ? 'right' : 'left')) {
+        halves.push(partnerPos);
+      }
+    }
+  }
+  for (const halfPos of halves) {
+    const abovePos = halfPos.offset(0, 1, 0);
+    const above = bot.blockAt(abovePos);
+    if (isFullOpaqueChestLidBlocker(above)) {
+      return {
+        chestCell: { x: halfPos.x, y: halfPos.y, z: halfPos.z },
+        blockerCell: { x: abovePos.x, y: abovePos.y, z: abovePos.z },
+        blockerName: above!.name,
+      };
+    }
+  }
+  return null;
+}
+
+export function assertChestLidUnobstructed(bot: Bot, pos: { x: number; y: number; z: number }): void {
+  const hit = chestLidBlocker(bot, pos);
+  if (!hit) return;
+  const builtOptIn = !isStorageBlock(hit.blockerName) && !isSpawnAnchorBlock(hit.blockerName)
+    && isProtectedBuiltBlock(hit.blockerName);
+  const remedy = builtOptIn
+    ? `若确认归属自己或可拆，先用 {"skill":"excavate","at":[${hit.blockerCell.x},${hit.blockerCell.y},${hit.blockerCell.z}],"built":"remove"} 挖掉上方阻挡块，或换一口上方无遮挡的箱子`
+    : `可先挖掉上方阻挡块 ${cellText(hit.blockerCell)}，或换一口上方无遮挡的箱子`;
+  throw new SkillBlocked(
+    `${cellText(hit.chestCell)} 的箱盖被正上方 ${cellText(hit.blockerCell)} 的${zhName(hit.blockerName)}压住打不开；${remedy}`,
+    [], 'local',
+  );
+}
+
+/** 仅对非建筑、非容器、非床、无服务端禁挖且上方无液体/重力块塌落的松散自然阻挡块允许开箱前自动清开。 */
+export function canAutoClearChestLidBlocker(
+  bot: Bot,
+  hit: NonNullable<ReturnType<typeof chestLidBlocker>>,
+): boolean {
+  if (typeof bot.dig !== 'function' || typeof bot.blockAt !== 'function') return false;
+  const blockerPos = new Vec3(hit.blockerCell.x, hit.blockerCell.y, hit.blockerCell.z);
+  const blocker = bot.blockAt(blockerPos);
+  if (!blocker || blocker.diggable === false) return false;
+  if (isStorageBlock(blocker.name) || isSpawnAnchorBlock(blocker.name)) return false;
+  if (isProtectedBuiltBlock(blocker.name)) return false;
+  if (structureProtectionEvidence(bot, blocker) !== null) return false;
+  if (breakPermissionNote(bot, blocker)) return false;
+  if (nearLavaAt(bot, hit.blockerCell)) return false;
+  const aboveBlocker = bot.blockAt(blockerPos.offset(0, 1, 0));
+  if (aboveBlocker && (LIQUIDS.has(aboveBlocker.name) || isGravityBlock(aboveBlocker.name))) return false;
+  return true;
+}
+
+/** 开箱前自动清开安全自然阻挡块（如泥土/圆石）；若为建筑块/高风险块或清理失败，则明确报阻并给出拆除指引。 */
+export async function ensureChestLidUnobstructed(
+  bot: Bot,
+  pos: { x: number; y: number; z: number },
+  ctx: SkillContext,
+): Promise<void> {
+  for (let pass = 0; pass < 2; pass++) {
+    checkAbort(ctx);
+    const hit = chestLidBlocker(bot, pos);
+    if (!hit) return;
+    if (!canAutoClearChestLidBlocker(bot, hit)) {
+      assertChestLidUnobstructed(bot, pos);
+    }
+    const blockerPos = new Vec3(hit.blockerCell.x, hit.blockerCell.y, hit.blockerCell.z);
+    let blocker = bot.blockAt(blockerPos);
+    if (!blocker) return;
+    if ((typeof bot.canDigBlock === 'function' && !bot.canDigBlock(blocker)) || !interactionBlockVisible(bot, hit.blockerCell)) {
+      try {
+        await reachCell(bot, hit.blockerCell, ctx, { preserveTerrainWhenObstructed: true });
+      } catch {
+        assertChestLidUnobstructed(bot, pos);
+      }
+      checkAbort(ctx);
+      blocker = bot.blockAt(blockerPos);
+      if (!blocker || (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(blocker)) || !interactionBlockVisible(bot, hit.blockerCell)) {
+        assertChestLidUnobstructed(bot, pos);
+      }
+    }
+    try {
+      await equipToolFor(bot, blocker!, ctx);
+      await digBlock(bot, blocker!, ctx);
+      ctx.diag?.write({
+        lane: 'skill', event: 'chest-lid-cleared', taskId: ctx.taskId,
+        msg: `开箱前自动清开箱盖正上方 ${cellText(hit.blockerCell)} 的${zhName(hit.blockerName)}`,
+        data: hit,
+      });
+    } catch (err) {
+      if (err instanceof SkillBlocked) {
+        throw new SkillBlocked(
+          `${cellText(hit.chestCell)} 的箱盖被正上方 ${cellText(hit.blockerCell)} 的${zhName(hit.blockerName)}压住，自动清理未成（${err.message}）；可换工具/先挖掉该格，或换一口无遮挡的箱子`,
+          [], err.source, err.code,
+        );
+      }
+      throw err;
+    }
+  }
+  assertChestLidUnobstructed(bot, pos);
+}
+
 export async function openNearbyContainer(
   bot: Bot,
   spot: { x: number; y: number; z: number; name: string },
@@ -625,6 +791,10 @@ export async function openNearbyContainer(
   // 已够得到时直接开窗。近处强制寻路可能把人从箱边挪开甚至超时，
   // 令「先取大背包、再存箱」只做成前半步，反而重新塞满随身栏。
   checkAbort(ctx);
+  const initialBlocker = chestLidBlocker(bot, spot);
+  if (initialBlocker && !canAutoClearChestLidBlocker(bot, initialBlocker)) {
+    assertChestLidUnobstructed(bot, spot);
+  }
   if (hasScopedStorageWindows(bot)) checkStorageTaskOpenRetry(bot, spot, ctx);
   await approachContainer(bot, () => reachCell(bot, spot, ctx, { preserveTerrainWhenObstructed: true }));
   const block = bot.blockAt(new Vec3(spot.x, spot.y, spot.z));
@@ -632,9 +802,10 @@ export async function openNearbyContainer(
   return openContainerBlock(bot, block, ctx);
 }
 
-export function openContainerBlock(
+export async function openContainerBlock(
   bot: Bot, block: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext,
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
+  await ensureChestLidUnobstructed(bot, block.position, ctx);
   const assertReachable = () => assertBlockVisibleForInteraction(bot, block.position, '打开容器');
   if (hasScopedStorageWindows(bot)) return openStorageWindow(bot, block, ctx, assertReachable);
   return openWindowGuarded(bot, ctx, () => {

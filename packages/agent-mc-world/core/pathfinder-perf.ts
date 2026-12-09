@@ -224,6 +224,37 @@ export interface SiteZone {
   materials: readonly string[];
 }
 
+export interface BlueprintBuildScaffoldLease {
+  siteKey: string;
+  /** 蓝图自身规划放实心方块的格：临时脚手架不抢占待建格，但允许在室内空腔与已建地板/墙顶立脚手架。 */
+  intended?: ReadonlySet<string>;
+}
+
+/**
+ * 在高层蓝图施工步期间临时开放本工地内 1×1 搭脚手架（完工由 reclaimSiteScaffold 回收）：
+ * - 仅当政策未禁用垫脚料（scafoldingBlocks 非空）时生效；
+ * - 绝不放宽 safeToBreak、服务端保护、传送门或其他工地约束；
+ * - 调用方必须在 finally 中释放租约。
+ */
+export function enterBlueprintBuildScaffold(
+  bot: Bot,
+  lease: BlueprintBuildScaffoldLease,
+): () => void {
+  const movements = (bot as Bot & { pathfinder?: { movements?: PatchedMovements & { allow1by1towers?: boolean; scafoldingBlocks?: number[] } } })
+    .pathfinder?.movements;
+  if (!movements || !Array.isArray(movements.scafoldingBlocks) || movements.scafoldingBlocks.length === 0) {
+    return () => {};
+  }
+  const prevTower = movements.allow1by1towers;
+  const prevLease = movements.__buildScaffoldLease;
+  movements.allow1by1towers = true;
+  movements.__buildScaffoldLease = lease;
+  return () => {
+    movements.allow1by1towers = prevTower;
+    movements.__buildScaffoldLease = prevLease;
+  };
+}
+
 /**
  * 给一份 movements 装上工地取数口;`null` 撤销。搜索开工与每次挑垫脚料时现取,
  * 所以工地绑定与卸载在下一次寻路生效，不必重装 movements。
@@ -319,6 +350,7 @@ interface PatchedMovements {
   __protectedCellFn?: ((x: number, y: number, z: number, type: number) => boolean) | null;
   __protectedPlaceFn?: ((x: number, y: number, z: number) => boolean) | null;
   __noPlaceFn?: ((x: number, y: number, z: number) => boolean) | null;
+  __buildScaffoldLease?: BlueprintBuildScaffoldLease | null;
   /** 本次搜索的工地快照；compute 之外为 null，破坏检查改用当前绑定。 */
   __siteZones?: readonly SiteZone[] | null;
   entityIntersections: Record<string, number>;
@@ -882,16 +914,36 @@ export function installPathfinderPerf(log?: Logger): void {
       // 前几步刚垫的块上,搜索时世界里那一格还是水/空气(垫塔第二步的参照
       // 就是第一步的落点)。执行必败的那几类由各生成器的点 5 预检按语义挡。
       let perimeterPlace = false;
+      const lease = this.__buildScaffoldLease ?? null;
       for (const p of mv.toPlace ?? []) {
         if (p.useOne === true) continue;
         const [x, y, z] = [p.x + p.dx, p.y + p.dy, p.z + p.dz];
         if (protectedPlace?.(x, y, z)) return false;
-        // 落点自己在成果登记上、或它正压在一格登记的东西头顶,两种都不生成这个放置
+        // 落点自己在成果登记上、或它正压在一格登记的东西头顶,两种都不生成这个放置；
+        // 但当前正在施工的高层蓝图工地内允许在非蓝图待建空腔与自家地板/墙顶立临时脚手架（完工后统一回收）。
+        let insideActiveSite = false;
         if (zones !== null && zones !== undefined && zones.length > 0) {
-          if (inZones(zones, x, y, z)) return false;
-          if (!perimeterPlace && inZonePerimeter(zones, x, y, z)) perimeterPlace = true;
+          for (const zone of zones) {
+            if (x >= zone.min[0] && x <= zone.max[0]
+              && y >= zone.min[1] && y <= zone.max[1]
+              && z >= zone.min[2] && z <= zone.max[2]) {
+              if (lease && zone.key === lease.siteKey && !lease.intended?.has(`${x},${y},${z}`)) {
+                insideActiveSite = true;
+              } else {
+                return false;
+              }
+            }
+          }
+          if (!insideActiveSite && !perimeterPlace && inZonePerimeter(zones, x, y, z)) perimeterPlace = true;
         }
-        if (noPlace !== null && noPlace !== undefined && (noPlace(x, y, z) || noPlace(x, y - 1, z))) return false;
+        if (noPlace !== null && noPlace !== undefined) {
+          if (noPlace(x, y, z)) return false;
+          if (!insideActiveSite && noPlace(x, y - 1, z)) return false;
+          if (insideActiveSite) {
+            const below = this.getBlock({ x, y: y - 1, z }, 0, 0, 0);
+            if (below?.name === 'nether_portal' || below?.name === 'end_portal' || below?.name === 'end_gateway') return false;
+          }
+        }
         if (routeMisses || misses) {
           const key = `${x},${y},${z}`;
           const routeMiss = routeMisses?.get(key);

@@ -28,7 +28,7 @@ function publicStep({ text: _text, ...step }: MinecraftTaskStep): MinecraftTaskS
 /** One background goal per body. Native requests and game observations remain separate evidence. */
 export class MinecraftTaskWorker {
   private active?: string;
-  private job?: { id: string; entry: StoredGoal; controller: AbortController; done: Promise<MinecraftTaskResult> };
+  private job?: { id: string; entry: StoredGoal; controller: AbortController; done: Promise<MinecraftTaskResult>; steering: string[] };
   private readonly store: MinecraftTaskStore;
 
   constructor(private readonly body: MinecraftTaskBodyPort, private readonly options: MinecraftTaskOptions & {
@@ -37,9 +37,20 @@ export class MinecraftTaskWorker {
     this.store = new MinecraftTaskStore(body.journal.dataDir, body.journal.scope);
   }
 
-  start(id: string, run: string, goal: string): MinecraftTaskSnapshot {
+  start(
+    id: string,
+    run: string,
+    goal: string,
+    startOptions?: { context?: string; doneCriteria?: string },
+  ): MinecraftTaskSnapshot {
     this.checkId(id);
     if (!goal.trim() || goal.length > 4000) throw new Error('Invalid task goal');
+    const context = typeof startOptions?.context === 'string' && startOptions.context.trim()
+      ? startOptions.context.trim() : undefined;
+    const doneCriteria = typeof startOptions?.doneCriteria === 'string' && startOptions.doneCriteria.trim()
+      ? startOptions.doneCriteria.trim() : undefined;
+    if (context && context.length > 1500) throw new Error('Task context exceeds 1500 characters.');
+    if (doneCriteria && doneCriteria.length > 400) throw new Error('Task doneCriteria exceeds 400 characters.');
     const existing = this.entry(id);
     if (existing) {
       if (run !== existing.snapshot.run) throw new Error('Body run does not own this goal');
@@ -49,29 +60,44 @@ export class MinecraftTaskWorker {
     if (run !== this.body.journal.run) throw new Error('Body run changed. Reconcile the original task before starting a new one.');
     if (this.active) throw new Error(`Another goal is running: ${this.active}`);
     this.checkReady();
-    for (const other of this.store.entries()) {
-      if (other.snapshot.result?.status === 'completed') continue;
-      if (this.originalSteps(other).some(step => step.requiresBody && (!step.returned || step.execution?.terminal === false))) {
-        throw new Error(`Inspect or reconcile outstanding body writes for task ${other.snapshot.id} in run ${other.snapshot.run} before starting another managed goal.`);
+    if (!this.options.cooperative) {
+      for (const other of this.store.entries()) {
+        if (other.snapshot.result?.status === 'completed') continue;
+        if (this.originalSteps(other).some(step => step.requiresBody && (!step.returned || step.execution?.terminal === false))) {
+          throw new Error(`Inspect or reconcile outstanding body writes for task ${other.snapshot.id} in run ${other.snapshot.run} before starting another managed goal.`);
+        }
       }
     }
     const controller = new AbortController();
     const signal = this.options.signal ? AbortSignal.any([controller.signal, this.options.signal]) : controller.signal;
-    const entry: StoredGoal = { goal, snapshot: { id, run, status: 'running', result: null }, steps: [] };
+    const entry: StoredGoal = {
+      goal,
+      ...(context ? { context } : {}),
+      ...(doneCriteria ? { doneCriteria } : {}),
+      snapshot: { id, run, status: 'running', result: null },
+      steps: [],
+    };
+    const steering: string[] = [];
     const owner = {};
-    const release = this.body.reserveTaskBody?.(owner);
+    const release = this.options.cooperative ? undefined : this.body.reserveTaskBody?.(owner);
     if (release === null) throw new Error('Another controller owns this body');
     try { this.store.save(entry); } catch (error) { release?.(); throw error; }
     this.active = id;
     this.emit(entry, 'accepted', 'accepted', { status: 'running' });
-    const done = Promise.resolve().then(() => runMinecraftTask(this.body, goal, { ...this.options, signal }, {
+    const done = Promise.resolve().then(() => runMinecraftTask(this.body, goal, {
+      ...this.options,
+      ...(context ? { context } : {}),
+      ...(doneCriteria ? { doneCriteria } : {}),
+      signal,
+      readSteering: () => steering,
+    }, {
       id, owner,
       onBefore: facts => { entry.before = facts; this.store.save(entry); },
       onStep: (stage, step) => {
         const index = entry.steps.findIndex(old => old.requestId === step.requestId);
         entry.steps[index === -1 ? entry.steps.length : index] = structuredClone(step);
         this.store.save(entry);
-        this.emit(entry, 'progress', `${step.requestId}:${stage}`, { stage, step: publicStep(step) });
+        this.emit(entry, 'progress', `${step.requestId}:${stage}`, { stage, step: publicStep(step), stepCount: entry.steps.length });
       },
     })).catch((error: unknown): MinecraftTaskResult => ({
       id, run, status: 'failed', summary: error instanceof Error ? error.message : String(error), steps: entry.steps,
@@ -80,10 +106,39 @@ export class MinecraftTaskWorker {
       this.active = undefined;
       this.job = undefined;
     });
-    this.job = { id, entry, controller, done };
+    this.job = { id, entry, controller, done, steering };
     // No live wait is required for the task or checkpoint to settle.
     void done.catch(() => {});
     return this.snapshot(entry);
+  }
+
+  /** Fast-Path 软改单：向运行中的 Worker 注入一条补充/改向指令，下一轮决策即刻生效，无需杀单重来。 */
+  steer(id: string, run: string, instruction: string): MinecraftTaskSnapshot | null {
+    const clean = instruction.trim();
+    if (!clean || clean.length > 600) throw new Error('Steering instruction must be 1..600 characters.');
+    const snapshot = this.status(id, run);
+    if (!this.job || this.job.id !== id || this.job.entry.snapshot.status !== 'running') return snapshot;
+    this.job.steering.push(clean);
+    if (this.job.steering.length > 6) this.job.steering.shift();
+    this.emit(this.job.entry, 'progress', `steer:${this.job.steering.length}`, { status: 'running', steered: clean });
+    return this.snapshot(this.job.entry);
+  }
+
+  /** 返回当前正在运行的工单标识，供主脑协作抢占判断。 */
+  activeTask(): { id: string; run: string } | null {
+    if (!this.job || this.job.entry.snapshot.status !== 'running') return null;
+    return { id: this.job.id, run: this.job.entry.snapshot.run };
+  }
+
+  /** 主脑显式急停或 queue:"now" 抢占身体时，协作让位并温和取消后台 Worker。 */
+  yieldToForeground(reason = '主脑前台接管身体控制，后台 Worker 协作让位'): boolean {
+    const active = this.activeTask();
+    if (!active || !this.job) return false;
+    const { entry, controller } = this.job;
+    entry.snapshot.status = 'cancelling';
+    try { this.store.save(entry); } finally { controller.abort(new Error(reason)); }
+    this.emit(entry, 'progress', 'yielded', { status: 'cancelling', reason });
+    return true;
   }
 
   status(id: string, run: string): MinecraftTaskSnapshot | null {
@@ -241,20 +296,24 @@ export class MinecraftTaskWorker {
   }
 }
 
-const ACTIONS = ['start', 'status', 'cancel', 'wait', 'reconcile'];
+const ACTIONS = ['start', 'steer', 'status', 'cancel', 'wait', 'reconcile'];
 
 export const MINECRAFT_TASK_AGENT_TOOL = {
   name: 'mc_task_agent',
-  description: 'Delegate an open-ended Minecraft goal. Start returns immediately. Use wait for a terminal snapshot, status for a quick read, cancel to stop goal decisions, and reconcile to verify an interrupted goal from fresh game facts without replaying tools. Use mc_events for game and goal progress. For known actions use the existing action queue.',
+  description: 'Delegate a concrete multi-step Minecraft execution goal (building, gathering, crafting, stowing, farming) to a silent isolated-context fast background worker. Pass context (key coordinates, material substitutions, blueprint/site constraints, known pitfalls) and doneCriteria so zero intent is lost on handoff. Start returns immediately while you stay free to chat or oversee. Returns a structured before/after delta report on settlement. Use steer for mid-task Fast-Path corrections without cancelling, status to check, cancel to stop, wait to block briefly, or reconcile to verify.',
   tags: ['act'],
   parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: ACTIONS },
     id: { type: 'string', minLength: 1, maxLength: 120 },
     run: { type: 'string', minLength: 1, maxLength: 256 },
     goal: { type: 'string', minLength: 1, maxLength: 4000 },
+    context: { type: 'string', minLength: 1, maxLength: 1500, description: 'Structured handoff context for action:"start" (key coordinates, blueprint key/anchor, material substitutions, constraints, recent pitfalls).' },
+    doneCriteria: { type: 'string', minLength: 1, maxLength: 400, description: 'Verifiable completion condition for action:"start" (what state proves the goal is finished).' },
+    instruction: { type: 'string', minLength: 1, maxLength: 600, description: 'Fast-Path mid-task steering instruction (for action:"steer").' },
     waitMs: { type: 'integer', minimum: 0, maximum: 30000 },
   }, if: { properties: { action: { const: 'start' } } }, then: { required: ['goal'] },
-  else: { required: ['id', 'run'], not: { required: ['goal'] } } },
+  else: { if: { properties: { action: { const: 'steer' } } }, then: { required: ['id', 'instruction'] },
+    else: { required: ['id', 'run'], not: { required: ['goal'] } } } },
 } satisfies Omit<ToolDef, 'handler'>;
 
 export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, options: {
@@ -269,8 +328,11 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
     handler: async (args, context) => {
       context.signal?.throwIfAborted();
       const action = args.action;
-      const id = typeof args.id === 'string' ? args.id : action === 'start' ? context.callId : undefined;
-      const run = typeof args.run === 'string' ? args.run : action === 'start' ? options.currentRun() : undefined;
+      const active = worker.activeTask();
+      const id = typeof args.id === 'string' ? args.id
+        : action === 'start' ? (context.callId ?? `w-${Date.now()}`)
+        : (action === 'steer' || action === 'status' || action === 'cancel') ? active?.id : undefined;
+      const run = typeof args.run === 'string' ? args.run : options.currentRun();
       if (!id || !run || !ACTIONS.includes(String(action))) return { failed: true, text: 'Supply a valid action, task id and body run.' };
       try {
         let snapshot;
@@ -278,11 +340,19 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
           case 'start': {
             if (typeof args.goal !== 'string') return { failed: true, text: 'A task goal is required.' };
             const existing = worker.status(id, run);
-            snapshot = worker.start(id, run, args.goal);
+            snapshot = worker.start(id, run, args.goal, {
+              context: typeof args.context === 'string' ? args.context : undefined,
+              doneCriteria: typeof args.doneCriteria === 'string' ? args.doneCriteria : undefined,
+            });
             if (!existing && options.onSettled) {
               void worker.settled(id, snapshot.run).then(result => options.onSettled!(id, result))
                 .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
             }
+            break;
+          }
+          case 'steer': {
+            if (typeof args.instruction !== 'string') return { failed: true, text: 'A steering instruction is required.' };
+            snapshot = worker.steer(id, run, args.instruction);
             break;
           }
           case 'cancel': snapshot = worker.cancel(id, run); break;

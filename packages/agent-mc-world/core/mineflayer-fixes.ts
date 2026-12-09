@@ -38,7 +38,7 @@ import { armTemporaryScaffoldPlacement, assertTemporaryScaffoldDigSafe, closeTem
 import { assertInventoryClicksReady, clickInventoryConfirmed, installInventoryClickSync,
   inventoryClickState, isInventoryClickError, isInventoryCursorPacket, sameInventoryStack } from './inventory-click-sync.ts';
 import { PLACE_REACH } from './cell-facts.ts';
-import { firstBlockingBlock, observedBlock } from './perception-sight.ts';
+import { canClickBlockFace, firstBlockingBlock, interactionBlockVisible, visibleInteractionFace } from './perception-sight.ts';
 
 /** 摆好材料之后等产出槽被服务端填上的上限 */
 const RESULT_WAIT_MS = 1_500;
@@ -832,6 +832,7 @@ function installConfirmedPlace(
   // 是这些重铺唯一的外部信号。它只在 `path.length > 0` 时发 —— 路本来就是空的那几次
   // 不换代,但那种时候也没有支撑在飞,漏不着。
   bot.on('path_reset', () => { pathGeneration += 1; });
+  (bot as PatchedBot & { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded = true;
   bot.placeBlock = async (referenceBlock, faceVector): Promise<void> => {
     // `async` 不能省:`referenceBlock.position.plus(...)` 的参数异常在同步函数里会
     // 当场 throw,而调用方(含 pathfinder 自己)一律按 rejected promise 接 `.catch()`,
@@ -881,6 +882,27 @@ function installConfirmedPlace(
     const before = bot.blockAt(dest);
     const supportProof = pathPlacement === null ? null : prepareTemporaryScaffoldPlacement(bot, before);
     try {
+      const assertPlaceFaceVisible = (): void => {
+        const refPos = (referenceBlock as { position?: { x: number; y: number; z: number } })?.position;
+        const fv = faceVector as { x?: number; y?: number; z?: number } | undefined;
+        if (!refPos || !fv || typeof fv.x !== 'number' || typeof fv.y !== 'number' || typeof fv.z !== 'number') return;
+        const feet = bot.entity?.position;
+        const isPathEdgeBridge = pathPlacement !== null
+          && fv.y === 0
+          && feet != null
+          && Math.floor(feet.x) === Math.floor(refPos.x)
+          && Math.floor(feet.y) - 1 === Math.floor(refPos.y)
+          && Math.floor(feet.z) === Math.floor(refPos.z);
+        if (isPathEdgeBridge) return;
+        if (!canClickBlockFace(bot, refPos, { x: fv.x, y: fv.y, z: fv.z }, 5.1)) {
+          const blocker = firstBlockingBlock(bot, refPos, true);
+          const detail = blocker
+            ? `无法隔着 (${blocker.cell.x}, ${blocker.cell.y}, ${blocker.cell.z}) 的${zhName(blocker.name)}向 (${dest.x}, ${dest.y}, ${dest.z}) 放置方块；未发包，请绕到可见正面或先清遮挡`
+            : `(${dest.x}, ${dest.y}, ${dest.z}) 的参照面不可见、背对视线或超出手长；未发包，请先绕到正面可及位置`;
+          throw new SkillBlocked(detail, [], 'local', 'target-not-visible');
+        }
+      };
+      assertPlaceFaceVisible();
       const protection = await bot.cortiProtectCheck?.('place', dest);
       if (protection && protection.status !== 'allow_likely') {
         throw new SkillBlocked(
@@ -1217,8 +1239,8 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
   bot.dig = (async (block: DigBlock, forceLook?: boolean | 'ignore', digFace?: unknown): Promise<void> => {
     const pos = block.position;
     const validateTarget = () => {
-      if (!observedBlock(bot, pos)) {
-        const blocker = firstBlockingBlock(bot, pos);
+      if (!interactionBlockVisible(bot, pos)) {
+        const blocker = firstBlockingBlock(bot, pos, true);
         const detail = blocker
           ? `(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被 (${blocker.cell.x}, ${blocker.cell.y}, ${blocker.cell.z}) 的${zhName(blocker.name)}遮挡；未发送挖掘，先挖开遮挡格或换位置`
           : `(${pos.x}, ${pos.y}, ${pos.z}) 的目标面被遮挡或未加载；未发送挖掘，先挖开面前的方块或换位置`;
@@ -1283,7 +1305,10 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
       .cortiLastDigAttempt = { at: startedAt, x: pos.x, y: pos.y, z: pos.z, type: block.type };
     digging = mine;
     try {
-      await origDig(block, forceLook, digFace);
+      const resolvedDigFace = (digFace === undefined || digFace === 'auto')
+        ? (visibleInteractionFace(bot, pos) ?? digFace)
+        : digFace;
+      await origDig(block, forceLook, resolvedDigFace);
       // mineflayer 认为挖完了的时刻;它与服务端认账的时刻差多少,正是这条链要盯的数
       const localDone = Date.now();
       const deadline = localDone + budget;

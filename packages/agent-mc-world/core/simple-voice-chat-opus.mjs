@@ -1,6 +1,6 @@
 import { inspectVoiceWav, inspectPcmWav } from './proximity-voice.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -97,7 +97,9 @@ export function createOfficialOpusCodec({ jar, javaPath, classDir, sourcePath } 
   const src = sourcePath || join(here, 'official-svc-opus/OfficialSvcOpusOracle.java');
   const out = classDir || join(tmpdir(), 'agent-mc-world-official-svc-opus');
   const buildKey=JSON.stringify([java,jar,src,out]);
-  if (!compiledOracles.has(buildKey) || !existsSync(join(out, 'OfficialSvcOpusOracle.class'))) {
+  const classFile = join(out, 'OfficialSvcOpusOracle.class');
+  const staleClass = existsSync(src) && existsSync(classFile) && statSync(src).mtimeMs > statSync(classFile).mtimeMs;
+  if (!compiledOracles.has(buildKey) || !existsSync(classFile) || staleClass) {
     mkdirSync(out, { recursive: true });
     if (existsSync(src)) {
       const compiled = spawnSync(javac, ['--release', '17', '-cp', jar, '-d', out, src], { encoding: 'utf8' });
@@ -152,10 +154,10 @@ export function createPreparedOfficialOpusCodec({ java, jar, classDir, env }) {
   });
   return {
     kind: 'official-simple-voice-chat-concentus',
-    async encode(frame) {
+    async encode(frame, options) {
       const raw = frameBytes(frame);
       const header = Buffer.alloc(3);
-      header[0] = 1;
+      header[0] = options?.program ? 4 : 1;
       header.writeUInt16BE(frame.length, 1);
       const opus = await request(Buffer.concat([header, raw]));
       if (opus.length > SVC_MAX_OPUS_BYTES) throw Error('SVC_OPUS_FRAME_TOO_LARGE');

@@ -10,7 +10,7 @@ import { Vec3 } from 'vec3';
 import { chestBlockName, matchItemName, matchMaterialName } from './chests.ts';
 import { blockStateItem, cropPlantingItem } from './blueprint-registry.ts';
 import { BLOCK_FACES, FACE_NAMES, cellOnFace, resolveAnchors, type BlockFace, type Cell } from './geometry.ts';
-import { bodyInWater, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
+import { bodyInWater, droppedStackOf, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
 import {
   AIR_NAMES, BUILD_CELL_CAP, FACE_TRY_ORDER, LIQUIDS, NO_PLACE_REFERENCE, PLACE_REACH, blockAtCell, cellKeyOf,
   cellText, chebyshev, dimensionOf, feetOf, refCellOf, shapeCells, skyBlocked, solidAt,
@@ -20,9 +20,9 @@ import {
   type SkillContext,
 } from './skill-context.ts';
 import { zhName } from './names.ts';
-import { gotoGoal, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
+import { gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
 import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
-import { invCount, type InvItem } from './inventory.ts';
+import { INVENTORY_SLOTS, invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { forgetPlaced } from './placed-ledger.ts';
 import { contentsText, type PlaceCall, zhErrorText } from './receipt.ts';
@@ -30,13 +30,14 @@ import { FALLBACK_DEFAULTS, isSpawnAnchorBlock } from './policy.ts';
 import { type PositionXYZ } from './blueprint.ts';
 import { assessScaffoldMaterials, isStableScaffoldMaterial } from './scaffold-material.ts';
 import { captureTemporaryScaffoldScope, isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
-import { interactionBlockVisible } from './perception-sight.ts';
+import { canClickBlockFace, interactionBlockVisible } from './perception-sight.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { flightState } from './flight.ts';
 import { equipHandConfirmed } from './equipment.ts';
 import { PlacementRetryDeferred } from './placement-miss-state.ts';
 import { orderedPlacementFaces, planBlockPlacement } from './block-orientation.ts';
 import { withPlacementStyle } from './mineflayer-fixes.ts';
+import { readWorldIdentity } from './world-scope.ts';
 
 const { goals } = pathfinderPkg;
 
@@ -190,6 +191,15 @@ export function usableReference(bot: Bot, cell: Cell, face: BlockFace): ReturnTy
   return ref;
 }
 
+/** 可点击且正面可见无遮挡的施工参照。 */
+export function usableVisibleReference(bot: Bot, cell: Cell, face: BlockFace, reach = 5.0): ReturnType<Bot['blockAt']> {
+  const ref = usableReference(bot, cell, face);
+  if (!ref) return null;
+  const [dx, dy, dz] = BLOCK_FACES[face];
+  if (!canClickBlockFace(bot, ref.position, { x: dx, y: dy, z: dz }, reach)) return null;
+  return ref;
+}
+
 /**
  * 六个面里第一个能当参照的;一个都没有时 null。
  *
@@ -231,7 +241,12 @@ async function tryPlaceIntoCell(
     return b != null && matchPlacedMaterialName(bot, material, b.name);
   };
   const guidance = planBlockPlacement(targetState);
-  const faces = orderedPlacementFaces(guidance, face);
+  const rawFaces = orderedPlacementFaces(guidance, face);
+  const visibleFaces = rawFaces.filter((f) => usableVisibleReference(bot, cell, f, 5.0) !== null);
+  const strictLos = (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true;
+  const faces = strictLos
+    ? visibleFaces
+    : [...visibleFaces, ...rawFaces.filter((f) => !visibleFaces.includes(f))];
   // 潜行着放:mineflayer 的 _genericPlace 从不告诉服务端"我按着 shift"(它源码里那行
   // `// TODO: tell the server that we are sneaking while doing this` 还在)。不潜行时
   // 右键交互方块,服务端执行的是打开它而不是放方块——参照是门/箱子/工作台/熔炉时,
@@ -242,8 +257,8 @@ async function tryPlaceIntoCell(
   try {
     for (const f of faces) {
       checkAbort(ctx);
-      // 只过滤不可用参照；耕地顶面可用于原生种植。
-      const ref = usableReference(bot, cell, f);
+      // 实机（installMineflayerFixes）只尝试正面可见无遮挡的参照面；桩测保留优先可见面的回退。
+      const ref = strictLos ? usableVisibleReference(bot, cell, f, 5.0) : usableReference(bot, cell, f);
       if (!ref) continue;
       try {
         await withPlacementStyle(guidance, () => placeWithDispatch(bot, ref, f, onSent, beforeSend));
@@ -253,7 +268,11 @@ async function tryPlaceIntoCell(
         // Keep the existing face/cell iteration while retaining a local no-send reason for build.
         const refusal = localGuardRefusal(error);
         if (refusal) throw refusal;
-        if (error instanceof PlacementRetryDeferred) deferred = error;
+        if (error instanceof PlacementRetryDeferred) {
+          deferred = error;
+          // 放置负缓存按目标格生效，换其它点击面必然命中同一缓存；立即跳出避免 6 面重复空转。
+          break;
+        }
         else attempted = true;
         // 服务端已明确拒绝或暂不能确认目标格，换面不会改变该格的保护判决。
         // 直接交还结构化受阻，避免把保护错误伪装成「服务端没认」。
@@ -284,9 +303,20 @@ export async function ensureHolding(bot: Bot, material: string): Promise<boolean
   return true;
 }
 
+/** 背包至少有一个空槽，或已有目标物品的未满堆叠格时才可能接住新掉落物。 */
+export function canInventoryAcceptDrops(bot: Bot, itemNames?: Iterable<string>): boolean {
+  const items = bot.inventory?.items?.() ?? [];
+  if (items.length < INVENTORY_SLOTS) return true;
+  if (!itemNames) return false;
+  const targets = new Set(itemNames);
+  if (targets.size === 0) return false;
+  return items.some((item) => targets.has(item.name) && item.count < (item.stackSize ?? 64));
+}
+
 /** 扫掉落物的范围:脚边这一坑,不是半个区块 */
 export const SWEEP_RANGE = 6;
 export const SWEEP_DY = 3;
+const SWEEP_DROP_APPROACH_MS = 3_000;
 
 /**
  * 挖完在原地扫一遍掉落物:东西落在刚挖开的那个坑里,站在坑外挖的人不会自己捡。
@@ -295,19 +325,28 @@ export const SWEEP_DY = 3;
  * 再把刚挖空的格子填回来——捡回的还不够填回去的。
  */
 export async function sweepDrops(bot: Bot, ctx: SkillContext): Promise<void> {
+  const triedIds = new Set<string>();
   for (let i = 0; i < 6; i++) {
     checkAbort(ctx);
+    const items = bot.inventory?.items?.() ?? [];
+    const invFull = items.length >= INVENTORY_SLOTS;
     const me = bot.entity.position;
-    let nearest: { pos: { x: number; y: number; z: number }; d: number } | null = null;
+    let nearest: { id: string; pos: { x: number; y: number; z: number }; d: number } | null = null;
     for (const id of Object.keys(bot.entities)) {
+      if (triedIds.has(id)) continue;
       const e = bot.entities[id];
       if (!e?.position || (e.name !== 'item' && e.name !== 'item_stack')) continue;
       if (Math.abs(e.position.y - me.y) > SWEEP_DY) continue;
+      if (invFull) {
+        const droppedName = droppedStackOf(e, bot.registry?.items)?.name;
+        if (!droppedName || !canInventoryAcceptDrops(bot, [droppedName])) continue;
+      }
       const d = Math.hypot(e.position.x - me.x, e.position.z - me.z);
-      if (d > 1.2 && d <= SWEEP_RANGE && (!nearest || d < nearest.d)) nearest = { pos: e.position, d };
+      if (d > 1.2 && d <= SWEEP_RANGE && (!nearest || d < nearest.d)) nearest = { id, pos: e.position, d };
     }
     if (!nearest) return;
-    await gotoGoal(bot, new goals.GoalNear(nearest.pos.x, nearest.pos.y, nearest.pos.z, 0.5), ctx)
+    triedIds.add(nearest.id);
+    await gotoGoalOnce(bot, new goals.GoalNear(nearest.pos.x, nearest.pos.y, nearest.pos.z, 0.5), ctx, SWEEP_DROP_APPROACH_MS)
       .catch(() => undefined);
     await sleep(250);
   }
@@ -697,7 +736,7 @@ export function singlePlaceScene(bot: Bot, center: Cell, material: string): stri
 export const FOOTPRINT_SPOTS_MAX = 5;
 
 /** 一处要放的地方:落点那一格,以及她指名的贴面(没指名 = null,由执行器挑) */
-export interface BuildSpot { cell: Cell; face: BlockFace | null }
+export interface BuildSpot { cell: Cell; face: BlockFace | null; targetState?: string }
 
 /**
  * build 的两种入参落到同一批落点上:贴面形态给的是(参照方块,面),落点由这一对算出来;
@@ -739,9 +778,21 @@ export async function gotoPlaceable(
   if (s.face) {
     const [dx, dy, dz] = BLOCK_FACES[s.face];
     opts.faces = [new Vec3(-dx, -dy, -dz)];
+  } else if (s.targetState) {
+    const guidance = planBlockPlacement(s.targetState);
+    if (guidance?.preferredFaces?.length) {
+      opts.faces = guidance.preferredFaces.map((f) => {
+        const [dx, dy, dz] = BLOCK_FACES[f];
+        return new Vec3(-dx, -dy, -dz);
+      });
+    }
+    if (guidance?.half) opts.half = guidance.half;
   }
+  const world = (bot.world && typeof (bot.world as { getBlock?: unknown }).getBlock === 'function')
+    ? bot.world
+    : ({ getBlock: (pos: Vec3) => bot.blockAt(pos) } as unknown as Bot['world']);
   const placementGoal = () => new goals.GoalPlaceBlock(
-    new Vec3(s.cell.x, s.cell.y, s.cell.z), bot.world,
+    new Vec3(s.cell.x, s.cell.y, s.cell.z), world,
     opts as unknown as ConstructorParameters<typeof goals.GoalPlaceBlock>[2],
   );
   if (flightState(bot).flying) {
@@ -977,7 +1028,7 @@ export function siteAtCellAnywhere(ctx: SkillContext, cell: { x: number; y: numb
 }
 
 export function siteRefusalText(site: BlueprintSite, cell: { x: number; y: number; z: number }): string {
-  return `${cellText(cell)} 在蓝图「${site.key}」工地里,不垫`;
+  return `${cellText(cell)} 在蓝图「${site.key}」工地里,不垫（若该蓝图已完工或不再续建，可用 mc_blueprint 清除/解绑，或改用显式 build 搭台阶）`;
 }
 
 /** 插一根用哪些;`null` = 这条关着 */
@@ -1016,6 +1067,7 @@ export async function padAdjacent(bot: Bot, ctx: SkillContext, block: string, st
       if (!at || at.name !== 'air' || !below || below.boundingBox === 'block') continue;
       // 落的是 spot 下面那一格;在建工地体积里不垫
       if (siteAtCell(ctx, { x: spot.x, y: spot.y - 1, z: spot.z })) continue;
+      if (!canClickBlockFace(bot, stand.position, { x: dx, y: 0, z: dz }, 4.6)) continue;
       const proof = prepareTemporaryScaffoldPlacement(bot, below);
       try {
         await bot.placeBlock(stand, new Vec3(dx, 0, dz));
@@ -1099,6 +1151,7 @@ export async function placeBlockNearby(
       const at = bot.blockAt(spot);
       const below = bot.blockAt(spot.offset(0, -1, 0));
       if (!at || at.name !== 'air' || !below || below.boundingBox !== 'block') continue;
+      if (!canClickBlockFace(bot, below.position, { x: 0, y: 1, z: 0 }, 4.6)) continue;
       if (isAnyTemporaryScaffoldCell(bot, below.position, ctx)) {
         skippedScaffold++;
         continue;
@@ -1333,8 +1386,14 @@ export async function ensureStation(
   if (spot.name !== carried) {
     throw new SkillBlocked(`要放${zhName(carried)},那一格回读到的是${zhName(spot.name)},没放成`);
   }
-  // 自备工作站按 placedAt 登记，供几何试算报告区域内已有设施。
+  // 自备工作站按 placedAt 登记，同时记入本人自建账本 works（便于后续归属识别与主动清理）。
   ctx.chests?.rememberStation(dimensionOf(bot), spot, spot.name, Date.now());
+  ctx.works?.note(dimensionOf(bot), spot.x, spot.y, spot.z, {
+    kind: 'built',
+    block: spot.name,
+    site: null,
+    world: readWorldIdentity(bot).key,
+  });
   return {
     x: spot.x, y: spot.y, z: spot.z, name: spot.name, block: spot.block, placed: true,
     note: (skipped.length > 0 ? `${skipped.join(';')};` : '') + `放下了一个${zhName(spot.name)} (${spot.x}, ${spot.y}, ${spot.z})(包里还有 ${stock()} 个;` +

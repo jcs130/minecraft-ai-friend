@@ -209,7 +209,8 @@ export class BlueprintResourceLedger {
     owner?: { key: string; versionId: string },
   ): BlueprintPlacementDecision {
     if (owner) {
-      if (this.projects.get(owner.key)?.versionId !== owner.versionId) {
+      const existing = this.projects.get(owner.key);
+      if (existing && existing.versionId !== owner.versionId) {
         return { ok: false, reason: '蓝图施工版本已变化，不能使用原版本的材料许可' };
       }
       const otherNeed = this.reserve(owner)[item] ?? 0;

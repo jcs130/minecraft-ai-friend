@@ -105,7 +105,7 @@ describe('P2/P3 architectural aesthetics audit & build critique view', () => {
 
   it('supports third-person architectural build_critique in mc_review_view and createMinecraftSceneModel', async () => {
     const decl = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_review_view')!;
-    expect(Object.keys(decl.parameters.properties)).toEqual(['force_image', 'mode', 'focus', 'purpose']);
+    expect(Object.keys(decl.parameters.properties)).toEqual(['force_image', 'mode', 'focus', 'purpose', 'godview']);
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       status: 'completed',

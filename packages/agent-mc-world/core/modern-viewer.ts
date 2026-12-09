@@ -18,15 +18,26 @@ export const liveViewerPage = `<!doctype html><html lang="zh"><head><meta charse
 
 export const liveViewerScript = `(() => {
   const frame = document.querySelector('iframe'), status = document.querySelector('output');
-  const views = ['/', '/third/', '/3dview/'];
-  let camera = '/third/', session = '', failed = false, misses = 0;
+  const views = ['/', '/third/', '/3dview/', '/godview/'];
+  let camera = '/third/', session = '', failed = false, misses = 0, loadNonce = 0;
   try {
     const saved = localStorage.getItem('mc.live.camera');
     if (views.includes(saved)) camera = saved;
   } catch {}
+  function mountCamera(target) {
+    const nonce = ++loadNonce;
+    const current = frame.getAttribute('src') || '';
+    if (current && current !== 'about:blank') {
+      frame.src = 'about:blank';
+      setTimeout(() => { if (nonce === loadNonce) frame.src = target; }, 120);
+      return;
+    }
+    frame.src = target;
+  }
   frame.addEventListener('load', () => {
     try {
       const page = frame.contentWindow.location.pathname;
+      if (page === 'blank' || frame.contentWindow.location.href === 'about:blank') return;
       if (!views.includes(page)) { failed = true; return; }
       camera = page;
       failed = false;
@@ -41,7 +52,7 @@ export const liveViewerScript = `(() => {
       const id = await res.text();
       if (!id) throw Error();
       if (session !== id || failed) {
-        frame.src = camera + location.search;
+        mountCamera(camera + location.search);
         session = id;
         failed = false;
       }
@@ -108,6 +119,7 @@ import { configuredPlayerSkin, type LocalPlayerSkin } from './viewer-local-skin.
 import type { ViewerRelay } from './relay-port.ts';
 import { viewerServerScreen, SERVER_SCREEN_SCRIPT } from './viewer-server-screen.ts';
 import { onViewerInteraction, viewerInteraction } from './viewer-interaction.ts';
+import type { GodViewBuildingEntry, GodViewShowcaseEvent } from './visual-godview.ts';
 export { viewerItem } from './viewer-state.ts';
 
 export function viewerChatPacket(message: { translate?: string; toString(): string }, position: string, registry?: unknown,
@@ -222,6 +234,8 @@ export interface ModernViewerHandle {
   url: string;
   resources: Omit<ViewerAssetSelection,'directory'>;
   agentViews: AgentViewGallery;
+  publishBuildings(buildings?: readonly GodViewBuildingEntry[]): void;
+  showcaseBuilding(event: GodViewShowcaseEvent): void;
   close(): Promise<void>;
 }
 
@@ -242,13 +256,14 @@ export interface ModernViewerOptions {
   localPlayerSkin?: LocalPlayerSkin | null;
     serverProtocol?: import('./viewer-extension.ts').ViewerServerProtocol;
   agentMana?: () => ViewerSkills['mana'] | undefined;
+  buildingCatalog?: () => readonly GodViewBuildingEntry[];
 }
 
 const PAGE = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>联机版我的世界</title><link rel="stylesheet" href="/viewer.css"></head><body data-view-mode="__VIEW_MODE__">
 <div class="boot" aria-live="polite">正在载入世界画面…</div>
-<nav class="corti-view-switch" aria-label="切换观察视角"><a href="/" data-view="first">第一人称</a><a href="/third/" data-view="third">第三人称</a><a href="/3dview/" data-view="3dview">3D观战</a></nav>
+<nav class="corti-view-switch" aria-label="切换观察视角"><a href="/" data-view="first">第一人称</a><a href="/third/" data-view="third">第三人称</a><a href="/3dview/" data-view="3dview">3D观战</a><a href="/godview/" data-view="godview">上帝视角</a></nav>
 <div class="viewer-hud"><div class="viewer-help"></div><div class="viewer-motion"></div><div class="viewer-held"></div><div class="viewer-hotbar"></div></div>
 <div class="corti-crosshair" aria-hidden="true"></div>
 <div class="corti-status-vignette" id="corti-status-vignette" aria-hidden="true"></div>
@@ -365,6 +380,54 @@ async function verifiedViewerBundle(root: string, version: string): Promise<Buff
   return bundle;
 }
 
+type CachedViewerItemEntry = {
+  name: unknown;
+  type: unknown;
+  count: unknown;
+  metadata: unknown;
+  damage: unknown;
+  encoded: ReturnType<typeof viewerItem>;
+  encodedAtMs: number;
+};
+const viewerItemCache = new WeakMap<object, CachedViewerItemEntry>();
+const viewerObjectIds = new WeakMap<object, number>();
+let nextViewerObjectId = 1;
+
+function viewerObjectTag(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  let id = viewerObjectIds.get(value);
+  if (id === undefined) {
+    id = nextViewerObjectId++;
+    viewerObjectIds.set(value, id);
+  }
+  const item = value as { name?: unknown; type?: unknown; count?: unknown; metadata?: unknown; componentMap?: unknown };
+  const damage = item.componentMap instanceof Map ? (item.componentMap as Map<string, { data?: unknown }>).get('damage')?.data : undefined;
+  return `${id}:${String(item.name ?? '')}:${String(item.type ?? '')}:${String(item.count ?? '')}:${String(item.metadata ?? '')}:${String(damage ?? '')}`;
+}
+
+function cachedViewerItem(value: unknown) {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as Record<string, unknown>;
+  const now = Date.now();
+  const componentMap = item.componentMap instanceof Map ? item.componentMap as Map<string, { data?: unknown }> : null;
+  const damage = componentMap?.get('damage')?.data ?? item.metadata;
+  const cached = viewerItemCache.get(item);
+  if (cached && now - cached.encodedAtMs < 1_500 &&
+    cached.name === item.name && cached.type === item.type &&
+    cached.count === item.count && cached.metadata === item.metadata &&
+    cached.damage === damage) {
+    return cached.encoded;
+  }
+  const encoded = viewerItem(value);
+  if (encoded) {
+    viewerItemCache.set(item, {
+      name: item.name, type: item.type, count: item.count,
+      metadata: item.metadata, damage, encoded, encodedAtMs: now,
+    });
+  }
+  return encoded;
+}
+
 export function ownEntity(bot: mineflayer.Bot, remoteTextures = false, localSkin?: Pick<ReturnType<typeof configuredPlayerSkin>,'skinUrl'|'skinModel'|'skinSource'> | null): Record<string, unknown> {
   const entity = bot.entity;
   const uuid = bot._client?.uuid ?? bot.player?.uuid ?? entity.uuid;
@@ -374,7 +437,7 @@ export function ownEntity(bot: mineflayer.Bot, remoteTextures = false, localSkin
   const hotbarStart = Number.isInteger(inventory?.hotbarStart) ? inventory.hotbarStart! : 36;
   const equipped = (entity as unknown as { equipment?: unknown[] }).equipment ?? [];
   const equipment = [slots[hotbarStart + selected], slots[45],
-    equipped[2], equipped[3], equipped[4], equipped[5]].map(viewerItem);
+    equipped[2], equipped[3], equipped[4], equipped[5]].map(cachedViewerItem);
   return { id: entity.id, name: 'player', type: 'player', pos: entity.position,
     width: entity.width, height: entity.height, ...viewerVehicleState(bot, entity),
     username: bot.username, uuid, isSelf: true, equipment, skinUrl: null, skinModel: null,
@@ -555,12 +618,12 @@ function avatarState(bot: mineflayer.Bot, sequence: number, shieldRaised = false
     oxygen: Number.isFinite(oxygen) ? Math.max(0, Math.min(20, oxygen)) : null,
     experienceLevel: Number.isFinite(experience?.level) ? experience!.level : null,
     experienceProgress: Number.isFinite(experience?.progress) ? experience!.progress : null,
-    offhand: viewerItem(slots[45]),
-    equipment: equipment.slice(0, 6).map(viewerItem),
+    offhand: cachedViewerItem(slots[45]),
+    equipment: equipment.slice(0, 6).map(cachedViewerItem),
     hotbar: Array.from({ length: 9 }, (_, index) => ({
-      index, slot: start + index, selected: index === selected, item: viewerItem(slots[start + index]),
+      index, slot: start + index, selected: index === selected, item: cachedViewerItem(slots[start + index]),
     })),
-    inventory: slots.slice(0, 64).map(viewerItem),
+    inventory: slots.slice(0, 64).map(cachedViewerItem),
   };
 }
 
@@ -744,6 +807,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   };
   let cachedMinimap: ReturnType<typeof minimapSnapshot> | null = null;
   let cachedMinimapAtMs = 0;
+  let cachedMinimapEpoch = -1;
+  let minimapWorldEpoch = 0;
+  const bumpMinimapEpoch = () => { minimapWorldEpoch++; };
+  bot.on('chunkColumnLoad', bumpMinimapEpoch);
+  bot.on('chunkColumnUnload', bumpMinimapEpoch);
   const protocol = bot._client as unknown as {
     on(event: string, listener: (...args: any[]) => void): void;
     off(event: string, listener: (...args: any[]) => void): void;
@@ -881,12 +949,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     if (!bot.entity) return null;
     const now = Date.now();
     const x = Math.floor(bot.entity.position.x);
+    const y = Math.floor(bot.entity.position.y);
     const z = Math.floor(bot.entity.position.z);
-    if (!cachedMinimap || now - cachedMinimapAtMs > 1_000 ||
-      cachedMinimap.centerX !== x || cachedMinimap.centerZ !== z ||
-      cachedMinimap.dimension !== String(bot.game.dimension || 'minecraft:overworld')) {
+    const dimension = String(bot.game.dimension || 'minecraft:overworld');
+    if (!cachedMinimap || now - cachedMinimapAtMs > 5_000 ||
+      cachedMinimapEpoch !== minimapWorldEpoch ||
+      cachedMinimap.centerX !== x || cachedMinimap.sampleY !== y ||
+      cachedMinimap.centerZ !== z || cachedMinimap.dimension !== dimension) {
       cachedMinimap = minimapSnapshot(bot as unknown as Parameters<typeof minimapSnapshot>[0]);
       cachedMinimapAtMs = now;
+      cachedMinimapEpoch = minimapWorldEpoch;
     }
     return cachedMinimap;
   };
@@ -895,6 +967,12 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const captureLeases = new Map<string, ViewerCaptureLease>();
   const agentViews = new AgentViewGallery();
   const viewerInstance = randomUUID();
+  const broadcastAgentViewsUpdated = () => {
+    if (closed) return;
+    const count = agentViews.list().length;
+    for (const socket of viewerSockets) if (socket.connected) socket.emit('agentViewsUpdated', { count });
+  };
+  agentViews.setOnChange(broadcastAgentViewsUpdated);
   const server = createServer((req, res) => { void handleRequest(req, res); });
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
@@ -910,6 +988,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (pathname === '/dungeon' || pathname.startsWith('/dungeon/')) {
         res.writeHead(308, { location: '/3dview' + (pathname.slice(8) || '/') + new URL(req.url ?? '/', origin).search }); res.end(); return;
       }
+      if (pathname === '/godview') {
+        res.writeHead(308, { location: '/godview/' + new URL(req.url ?? '/', origin).search }); res.end(); return;
+      }
       if (pathname === '/live/' || pathname === '/live' || pathname === '/live/session' || pathname === '/live/shell.js') {
         const session = pathname === '/live/session', script = pathname === '/live/shell.js';
         res.writeHead(200, {
@@ -920,8 +1001,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.end(session ? viewerInstance : script ? liveViewerScript : liveViewerPage);
         return;
       }
-      if (pathname === '/' || pathname === '/third/' || pathname === '/3dview/' || pathname === '/photo/') {
-        const viewMode = pathname === '/third/' ? 'third' : pathname === '/3dview/' ? '3dview' : 'first';
+      if (pathname === '/' || pathname === '/third/' || pathname === '/3dview/' || pathname === '/godview/' || pathname === '/photo/') {
+        const viewMode = pathname === '/third/' ? 'third' : pathname === '/3dview/' ? '3dview' : pathname === '/godview/' ? 'godview' : 'first';
         const query = new URL(req.url ?? '/', origin).searchParams;
         const photo = pathname === '/photo/' || query.get('photo') === '1' && query.get('clean') === '1';
         const document = photo ? await viewerPhotoPage(root, viewMode) : await viewerPageHtml(root, viewMode, PAGE,
@@ -979,6 +1060,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (pathname === '/server-display') {
         res.writeHead(200, { 'content-type':'application/json', 'cache-control':'no-store' });
         res.end(JSON.stringify(readServerDisplay(bot))); return;
+      }
+      if (pathname === '/buildings') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ buildings: options.buildingCatalog?.() ?? [] })); return;
       }
       if (pathname === '/healthz') {
         const join = closed ? null : options.serverJoin?.();
@@ -1115,10 +1200,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         stopSvcAudio = undefined;
       }
     };
-    const submapCapture = capture && socket.handshake.headers['x-mc-viewer-submap'] === '1';
-    // WorldView's distance is exclusive. The submap requests four rings (9×9);
+    const wideCapture = capture && (socket.handshake.headers['x-mc-viewer-submap'] === '1'
+      || socket.handshake.headers['x-mc-viewer-godview'] === '1');
+    // WorldView's distance is exclusive. Submap & God-View request four rings (9×9) for full surrounding horizon;
     // ordinary photos still use two rings (5×5).
-    const viewDistance = capture && !submapCapture ? CAPTURE_VIEW_DISTANCE : VIEW_DISTANCE;
+    const viewDistance = capture && !wideCapture ? CAPTURE_VIEW_DISTANCE : VIEW_DISTANCE;
     const biomeScope = () => {
       const { key, revision } = readWorldIdentity(bot);
       return { worldKey: key, worldRevision: revision };
@@ -1263,11 +1349,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     };
     const stopInteractions = capture || overlay ? () => {} : onViewerInteraction(bot, publishInteraction);
     const containerTimer = setInterval(() => { publishContainer(); publishInteraction(); }, 150);
+    let serverDisplaySignature = '';
     let scoreboardSignature = '';
     const publishScoreboard = () => {
       if (!active || !socket.connected) return;
       const display = readServerDisplay(bot);
-      socket.emit('serverDisplayState', display);
+      const displaySignature = JSON.stringify(display);
+      if (displaySignature !== serverDisplaySignature) {
+        serverDisplaySignature = displaySignature;
+        socket.emit('serverDisplayState', display);
+      }
       const state = viewerScoreboardState(display);
       const signature = JSON.stringify(state);
       if (signature === scoreboardSignature) return;
@@ -1275,10 +1366,15 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       socket.emit('scoreboardState', state);
     };
     const scoreboardTimer = setInterval(publishScoreboard, 500);
+    let lastMinimapSignature = '';
     const publishMinimap = () => {
       if (!active || !socket.connected) return;
       const snapshot = currentMinimap();
-      if (snapshot) socket.emit('minimap', snapshot);
+      if (!snapshot) return;
+      const signature = `${snapshot.dimension}:${snapshot.centerX}:${snapshot.sampleY}:${snapshot.centerZ}:${snapshot.cells}`;
+      if (signature === lastMinimapSignature) return;
+      lastMinimapSignature = signature;
+      socket.emit('minimap', snapshot);
     };
     const minimapTimer = setInterval(publishMinimap, 500);
     let lastLight = '';
@@ -1411,7 +1507,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       }
     };
     const publishAvatar = () => {
-      if (active && bot.entity && socket.connected) {
+      if (active && bot.entity && entityTransportWritable()) {
         socket.emit('avatarState', avatarState(bot, ++sequence, shieldRaised, options.remoteTextures, ownSkin, shieldHand));
         publishDigging();
       }
@@ -1514,12 +1610,63 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       }
       if (requestedChunks.size > 0) scheduleChunkRepair();
     };
+    let ownEntitySent = false;
+    let lastOwnAppearanceKey = '';
+    let lastQueuedChunkKey = '';
+    const ownAppearanceKey = () => {
+      const entity = bot.entity as unknown as Record<string, unknown>;
+      const inventory = (bot.inventory ?? {}) as unknown as { slots?: unknown[]; hotbarStart?: number };
+      const slots = inventory?.slots ?? [];
+      const selected = Math.max(0, Math.min(8, Number(bot.quickBarSlot) || 0));
+      const hotbarStart = Number.isInteger(inventory?.hotbarStart) ? inventory.hotbarStart! : 36;
+      const equipped = (entity.equipment as unknown[] | undefined) ?? [];
+      const uuid = bot._client?.uuid ?? bot.player?.uuid ?? bot.entity.uuid;
+      const skin = viewerPlayerSkin(bot, bot.username, uuid, options.remoteTextures);
+      const burning = Boolean((entity as { isOnFire?: boolean }).isOnFire) ||
+        (Number((entity.metadata as unknown[] | undefined)?.[0]) & 1) !== 0;
+      return JSON.stringify([
+        bot.entity.id, bot.entity.width, bot.entity.height, bot.username, uuid,
+        selected,
+        viewerObjectTag(slots[hotbarStart + selected]),
+        viewerObjectTag(slots[45]),
+        viewerObjectTag(equipped[2]),
+        viewerObjectTag(equipped[3]),
+        viewerObjectTag(equipped[4]),
+        viewerObjectTag(equipped[5]),
+        viewerBodyState(bot),
+        viewerSleepState(bot),
+        viewerVehicleState(bot, bot.entity),
+        skin,
+        ownSkin,
+        burning,
+      ]);
+    };
     const position = (_position?: unknown, teleport = false) => {
       if (!active || !bot.entity) return;
-      socket.emit('position', { pos: bot.entity.position, ...viewerRiderLook(bot),
+      const pos = bot.entity.position;
+      const look = viewerRiderLook(bot);
+      socket.emit('position', { pos, ...look,
         addMesh: view === 'third', teleport: teleport === true });
-      socket.emit(view === 'third' ? 'entityMoved' : 'playerEntity', ownEntity(bot, options.remoteTextures, ownSkin));
-      updateChunkPosition();
+      const appKey = ownAppearanceKey();
+      const appearanceChanged = !ownEntitySent || appKey !== lastOwnAppearanceKey;
+      if (appearanceChanged) {
+        lastOwnAppearanceKey = appKey;
+        ownEntitySent = true;
+        socket.emit(view === 'third' ? 'entity' : 'playerEntity', ownEntity(bot, options.remoteTextures, ownSkin));
+      } else if (view === 'third') {
+        socket.emit('entityMoved', {
+          id: bot.entity.id,
+          pos,
+          position: pos,
+          headYaw: (bot.entity as unknown as { headYaw?: number }).headYaw ?? look.yaw,
+          ...viewerVehicleState(bot, bot.entity),
+        });
+      }
+      const chunkKey = `${Math.floor(pos.x / 16)},${Math.floor(pos.z / 16)}`;
+      if (teleport === true || chunkKey !== lastQueuedChunkKey) {
+        lastQueuedChunkKey = chunkKey;
+        updateChunkPosition();
+      }
     };
     const moved = () => { if (!viewerDrivenBoat(bot)) position(); };
     const forcedPosition = () => position(undefined, true);
@@ -1656,6 +1803,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     socket.once('disconnect', stop);
     socket.emit('version', bot.version);
     socket.emit('svcVoiceAvailable', !!svcViewerAudio);
+    const initialBuildings = options.buildingCatalog?.() ?? [];
+    if (initialBuildings.length > 0) socket.emit('buildingCatalog', initialBuildings);
     publishInteraction();
     socket.emit('tacticalRoute', latestRoute);
     if (latestSkills) socket.emit('skillsState', latestSkills);
@@ -1666,7 +1815,6 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         ...effectDetails(effect.id), amplifier: effect.amplifier, durationTicks: remainingEffectTicks(effect) });
     }
     socket.emit('biome', { ...biomeScope(), name: 'unknown', dimension: String(bot.game.dimension || 'minecraft:overworld'), id: null });
-    socket.emit(view === 'third' ? 'entity' : 'playerEntity', ownEntity(bot, options.remoteTextures, ownSkin));
     bot.on('move', moved); bot.on('forcedMove', forcedPosition);
     bot.on('time', time);
     protocol.on('game_state_change', weather);
@@ -1729,10 +1877,15 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   protocol.on('world_particles', onParticle);
   protocol.on('explosion', onExplosion);
   protocol.on('world_event', onWorldEvent);
+  const onMinimapBlockChange = () => { minimapWorldEpoch++; };
   protocol.on('block_change', mining.blockChange);
+  protocol.on('block_change', onMinimapBlockChange);
   const sectionUpdates = bot.registry.supportFeature?.('usesMultiblockSingleLong')
     && bot.registry.supportFeature?.('usesMultiblock3DChunkCoords');
-  if (sectionUpdates) protocol.on('multi_block_change', mining.sectionChange);
+  if (sectionUpdates) {
+    protocol.on('multi_block_change', mining.sectionChange);
+    protocol.on('multi_block_change', onMinimapBlockChange);
+  }
   protocol.on('collect', onCollect);
   protocol.on('entity_effect', onEntityEffect);
   protocol.on('remove_entity_effect', onRemoveEntityEffect);
@@ -1797,6 +1950,20 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     url: origin,
     agentViews,
     resources,
+    publishBuildings(buildings?: readonly GodViewBuildingEntry[]) {
+      if (closed) return;
+      const list = buildings ?? options.buildingCatalog?.() ?? [];
+      for (const socket of viewerSockets) if (socket.connected) socket.emit('buildingCatalog', list);
+    },
+    showcaseBuilding(event: GodViewShowcaseEvent) {
+      if (closed) return;
+      const list = options.buildingCatalog?.() ?? [];
+      for (const socket of viewerSockets) {
+        if (!socket.connected) continue;
+        if (list.length > 0) socket.emit('buildingCatalog', list);
+        socket.emit('godViewShowcase', event);
+      }
+    },
     async close() {
       if (closed) return;
       closed = true;
@@ -1821,7 +1988,13 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       protocol.off('explosion', onExplosion);
       protocol.off('world_event', onWorldEvent);
       protocol.off('block_change', mining.blockChange);
-      if (sectionUpdates) protocol.off('multi_block_change', mining.sectionChange);
+      protocol.off('block_change', onMinimapBlockChange);
+      if (sectionUpdates) {
+        protocol.off('multi_block_change', mining.sectionChange);
+        protocol.off('multi_block_change', onMinimapBlockChange);
+      }
+      bot.off('chunkColumnLoad', bumpMinimapEpoch);
+      bot.off('chunkColumnUnload', bumpMinimapEpoch);
       mining.reset();
       protocol.off('collect', onCollect);
       protocol.off('entity_effect', onEntityEffect);

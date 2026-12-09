@@ -64,4 +64,27 @@ describe('explicit decision transport',()=>{
     expect(rows.at(-1)).toMatchObject({ id: rows[0].id, failureKind });
     expect(JSON.stringify(rows)).not.toContain('private-abort-detail');
   });
+
+  it('retries once on transient 503 or transport hiccup when budget remains, and never retries HTTP 400', async () => {
+    let calls = 0;
+    const rows: HttpDecisionObservation[] = [];
+    const flakyFetch = (async () => {
+      calls++;
+      if (calls === 1) return new Response('busy', { status: 503 });
+      return Response.json({ answers, usage: { input_tokens: 90, output_tokens: 5, cached_input_tokens: null } });
+    }) as typeof globalThis.fetch;
+    const port = createHttpDecisionPort(() => ({ endpoint: 'http://127.0.0.1:4000/v1/systemone', timeoutMs: 2000 }),
+      { fetch: flakyFetch, observe: r => rows.push(r) });
+    const res = await port.request(input);
+    expect(calls).toBe(2);
+    expect(res.answers).toEqual(answers);
+    expect(rows.at(-1)).toMatchObject({ state: 'completed', attempts: 2 });
+
+    let badCalls = 0;
+    const badFetch = (async () => { badCalls++; return new Response('bad', { status: 400 }); }) as typeof globalThis.fetch;
+    const badPort = createHttpDecisionPort(() => ({ endpoint: 'http://127.0.0.1:4000/v1/systemone', timeoutMs: 2000 }),
+      { fetch: badFetch });
+    await expect(badPort.request(input)).rejects.toThrow();
+    expect(badCalls).toBe(1);
+  });
 });

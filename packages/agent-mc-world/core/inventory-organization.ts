@@ -26,6 +26,7 @@ export interface InventoryOrganization {
   includeHotbar?: boolean;
   sort?: boolean;
   dryRun?: boolean;
+  repair?: boolean;
   rules?: InventoryDisposition[];
   at?: Anchor;
   into?: 'open';

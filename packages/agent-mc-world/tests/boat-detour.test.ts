@@ -52,3 +52,21 @@ it('cancellation during a detour sends no later motion and removes the correctio
   bot._client.write=((name:string)=>{if(name==='vehicle_move'&&++count===4)abort=true;}) as never;
   try{const result=rideDrive(bot,{aborted:()=>abort} as never,{x:8,y:64,z:0}).catch(e=>e);await vi.advanceTimersByTimeAsync(20_000);expect(await result).toBeInstanceOf(Error);expect(count).toBe(4);expect(bot.vehicle).toBe(h.vehicle);expect(bot._client.listenerCount('vehicle_move')).toBe(0);}finally{h.close();}
 });
+it('routes around a wide 12-block river peninsula using phase-2 coarse 8-way detour and path smoothing',()=>{
+  const s={x:.5,y:64,z:.5}, g={x:20.5,y:64,z:.5};
+  // A 12-block-wide peninsula blocks z in [-10, 10] across x in [2, 5]; open water beyond z=10.5.
+  const clear=(a:BoatPoint,b:BoatPoint)=>{
+    for(let t=0;t<=1;t+=.05){
+      const x=a.x+(b.x-a.x)*t, z=a.z+(b.z-a.z)*t;
+      if(x>=2&&x<=5&&z>=-10&&z<=10)return false;
+    }
+    return true;
+  };
+  const path=boatDetour(s,g,clear);
+  expect(path).not.toBeNull();
+  expect(path!.some(p=>p.z>10)).toBe(true);
+  // Path smoothing keeps waypoint count compact rather than 40+ jagged grid hops.
+  expect(path!.length).toBeLessThan(12);
+  let prev=s;
+  for(const p of path!){expect(clear(prev,p)).toBe(true);prev=p;}
+});

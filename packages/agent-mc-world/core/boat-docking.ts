@@ -1,12 +1,12 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
-import { isPlainBoatEntityName } from './boat-entities.ts';
+import { isAnyBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
 import { recoverBoat } from './boat-recovery.ts';
 import { nativeBodyBlockedReason } from './body-readiness.ts';
 import { nearestHostileWithin, nearestRangedHostileWithin } from './melee.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
 import { dryLanding } from './travel.ts';
-import { readWorldIdentity } from './world-scope.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 
 type Boat = Bot['entities'][number];
 type Dock = { bank: Vec3; hull: Vec3; until: number };
@@ -14,8 +14,26 @@ type Proof = {
   player: Bot['entity']; id: number; uuid?: string; name: string;
   world: string; revision: number; dock?: Dock;
 };
+export interface ParkedBoatSummary {
+  entityId: number;
+  name: string;
+  at: [number, number, number];
+  distance: number;
+  loaded: boolean;
+}
+type ParkedBoatBerth = {
+  entityId: number;
+  name: string;
+  at: [number, number, number];
+  world: string;
+  revision: number;
+  dimension: string;
+  atMs: number;
+};
+const PARKED_BOAT_TTL_MS = 20 * 60_000;
 type Ledger = {
   placed: WeakMap<object, Proof>; shared: WeakSet<object>; hurtUntil: number;
+  parked: ParkedBoatBerth | null;
 };
 const books = new WeakMap<Bot, Ledger>();
 
@@ -23,7 +41,7 @@ const books = new WeakMap<Bot, Ledger>();
 // Listen before placement if possible: another rider boarding even briefly invalidates custody.
 export function trackBoatPassengers(bot: Bot): void {
   if (books.has(bot) || !bot._client?.on || !bot.on) return;
-  const book: Ledger = { placed: new WeakMap(), shared: new WeakSet(), hurtUntil: 0 };
+  const book: Ledger = { placed: new WeakMap(), shared: new WeakSet(), hurtUntil: 0, parked: null };
   books.set(bot, book);
   const passengers = (p: { entityId: number; passengers?: number[] }) => {
     const hull = bot.entities?.[p.entityId];
@@ -31,11 +49,12 @@ export function trackBoatPassengers(bot: Bot): void {
     if (!Array.isArray(p.passengers) || p.passengers.some(id => id !== bot.entity.id)) {
       book.shared.add(hull);
       book.placed.delete(hull);
+      if (book.parked?.entityId === p.entityId) book.parked = null;
     }
   };
   const hurt = (entity: Boat) => { if (entity === bot.entity) book.hurtUntil = Date.now() + 8_000; };
   const gone = (entity: Boat) => { book.placed.delete(entity); };
-  const reset = () => { book.placed = new WeakMap(); };
+  const reset = () => { book.placed = new WeakMap(); book.parked = null; };
   bot._client.on('set_passengers', passengers);
   bot.on('entityHurt', hurt);
   bot.on('entityGone', gone);
@@ -83,6 +102,71 @@ function custody(bot: Bot, hull: Boat): Proof | undefined {
 export function clearBoatDock(bot: Bot, boat: object): void {
   const proof = books.get(bot)?.placed.get(boat);
   if (proof) delete proof.dock;
+}
+
+/** Remember the last unrecovered boat we personally dismounted, scoped to world/dimension (not ownership). */
+export function recordParkedBoat(bot: Bot, boat: object): void {
+  trackBoatPassengers(bot);
+  let book = books.get(bot);
+  if (!book) {
+    book = { placed: new WeakMap(), shared: new WeakSet(), hurtUntil: 0, parked: null };
+    books.set(bot, book);
+  }
+  const hull = boat as Boat;
+  if (!hull?.position || !Number.isSafeInteger(hull.id) || !isAnyBoatEntityName(hull.name)) return;
+  const world = readWorldIdentity(bot);
+  book.parked = {
+    entityId: hull.id,
+    name: hull.name!,
+    at: [Math.floor(hull.position.x), Math.floor(hull.position.y), Math.floor(hull.position.z)],
+    world: world.key ?? '',
+    revision: world.revision,
+    dimension: worldDimensionOf(bot),
+    atMs: Date.now(),
+  };
+}
+
+export function clearParkedBoat(bot: Bot, entityId?: number): void {
+  const book = books.get(bot);
+  if (!book?.parked) return;
+  if (entityId === undefined || book.parked.entityId === entityId) book.parked = null;
+}
+
+export function recentParkedBoat(bot: Bot, maxDistance = 160): ParkedBoatSummary | null {
+  const book = books.get(bot);
+  const parked = book?.parked;
+  if (!parked || !bot.entity?.position) return null;
+  if (Date.now() - parked.atMs > PARKED_BOAT_TTL_MS) {
+    book.parked = null;
+    return null;
+  }
+  const world = readWorldIdentity(bot);
+  const dim = worldDimensionOf(bot);
+  if ((parked.world && world.key && parked.world !== world.key)
+    || parked.revision !== world.revision
+    || parked.dimension !== dim) {
+    return null;
+  }
+  const live = bot.entities?.[parked.entityId];
+  let at = parked.at;
+  let loaded = false;
+  if (live && live.isValid !== false && live.position && isAnyBoatEntityName(live.name)) {
+    const occupied = (Array.isArray(live.passengers) && live.passengers.some(p => p !== bot.entity))
+      || Object.values(bot.entities ?? {}).some(e => e && e !== bot.entity && e.vehicle === live);
+    if (occupied) return null;
+    at = [Math.floor(live.position.x), Math.floor(live.position.y), Math.floor(live.position.z)];
+    parked.at = at;
+    loaded = true;
+  }
+  const dist = Math.hypot(at[0] + 0.5 - bot.entity.position.x, at[2] + 0.5 - bot.entity.position.z);
+  if (!Number.isFinite(dist) || dist > maxDistance) return null;
+  return {
+    entityId: parked.entityId,
+    name: parked.name,
+    at,
+    distance: Math.round(dist * 10) / 10,
+    loaded,
+  };
 }
 
 export function verifiedBoatPlacement(bot: Bot, boat: object): boolean {

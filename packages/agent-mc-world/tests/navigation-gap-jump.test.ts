@@ -56,3 +56,35 @@ it.each(['wide', 'ceiling', 'raised'])('rejects a %s gap and never generates the
     expect(moves).toEqual([]);
   } finally { r.close(); }
 });
+
+it.each(['gap', 'native'] as const)('prunes parkour jumps through vines or cobwebs on tree canopies (%s mode)', mode => {
+  const r = rig('1.21.1');
+  try {
+    installLevelGapJumps(r.m, mode);
+    r.set(0, 63, 0, 'oak_leaves');
+    r.set(1, 63, 0, 'air');
+    r.set(2, 63, 0, 'air');
+    r.set(3, 63, 0, 'oak_leaves');
+    r.set(4, 63, 0, 'oak_leaves');
+    // Without vines, native mode generates a parkour jump across the gap
+    if (mode === 'native') {
+      const clearMoves: any[] = [];
+      (r.m as any).getMoveParkourForward({ x: 0, y: 64, z: 0, remainingBlocks: 0 }, { x: 1, z: 0 }, clearMoves);
+      expect(clearMoves.length).toBeGreaterThan(0);
+    }
+    // Placing vines in the jump corridor immediately prunes the impossible jump
+    r.set(1, 64, 0, 'vine');
+    r.set(1, 65, 0, 'vine');
+    const vineMoves: any[] = [];
+    (r.m as any).getMoveParkourForward({ x: 0, y: 64, z: 0, remainingBlocks: 0 }, { x: 1, z: 0 }, vineMoves);
+    expect(vineMoves).toEqual([]);
+
+    // Taking off from inside a vine also prunes parkour moves
+    r.set(1, 64, 0, 'air');
+    r.set(1, 65, 0, 'air');
+    r.set(0, 64, 0, 'vine');
+    const takeoffVineMoves: any[] = [];
+    (r.m as any).getMoveParkourForward({ x: 0, y: 64, z: 0, remainingBlocks: 0 }, { x: 1, z: 0 }, takeoffVineMoves);
+    expect(takeoffVineMoves).toEqual([]);
+  } finally { r.close(); }
+});

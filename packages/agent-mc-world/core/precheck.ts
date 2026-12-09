@@ -109,7 +109,7 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   const def = craftItemDef(bot, item);
   if (!def) return { level: 'hard', text: unknownCraftItemText(bot, item), rule: 'craft.unknownItem' };
   if (!inventoryReadConfirmed(bot) || (bot.currentWindow ?? bot.inventory).selectedItem) {
-    return { level: 'soft', text: '库存同步或游标归位尚未完成，暂不能判断合成材料缺口；执行前先核对并归还游标', rule: 'craft.inventorySync' };
+    return { level: 'soft', text: '背包快照仍在同步中，暂略过合成材料预检；同步完成后自动恢复正常。', rule: 'craft.inventorySync' };
   }
   const label = zhName(def.name);
   const tagged = taggedCraftChoice(bot, def.name, call.count);

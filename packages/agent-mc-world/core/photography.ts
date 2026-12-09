@@ -34,7 +34,7 @@ export const PHOTO_TOOL: Omit<ToolDef, 'handler'> = {
     prompt: { type: 'string', minLength: 1, maxLength: 16000 },
     reference_handles: { type: 'array', maxItems: 14, uniqueItems: true, items: { type: 'string', maxLength: 256 } },
     size: { type: 'string', maxLength: 16 },
-    mode: { type: 'string', enum: ['first', 'third', '3dview'] },
+    mode: { type: 'string', enum: ['first', 'third', '3dview', 'godview'] },
     fov: { type: 'number', minimum: 30, maximum: 140 },
     scene: { type: 'string', enum: ['voxel'], description: 'Explicit optional bounded voxel evidence; requires a configured renderer.' },
     scene_input: { type: 'string', enum: ['screenshot', 'voxel'], description: 'Enhancement only; default screenshot. Voxel requires a source captured with scene:voxel.' },

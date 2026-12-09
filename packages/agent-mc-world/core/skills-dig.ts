@@ -20,7 +20,7 @@ import { worksNote } from './works.ts';
 import { zhName } from './names.ts';
 import { invCount, invSnapshot, lootNote } from './inventory.ts';
 import { rasterize, type Cell } from './geometry.ts';
-import { breakPermissionNote, digBlock, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
+import { breakPermissionNote, digBlock, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
 import { corridorSafe } from './idle-actions.ts';
 import { LEDGER_GUARD_BLOCKS, ledgerBlockFact } from './placed-ledger.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
@@ -63,17 +63,49 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   { approachOccluded = true }: { approachOccluded?: boolean } = {}): Promise<string> {
   const cells = shapeCells(bot, call.shape, call.anchors, call.fill, EXCAVATE_CELL_CAP);
   if (call.storage === 'remove' && cells.length !== 1) throw new SkillBlocked('主动拆除储物容器必须指定一格');
+  if (call.storage === 'remove' && cells.length === 1) {
+    const single = blockAtCell(bot, cells[0]);
+    if (single && !AIR_NAMES.has(single.name) && !LIQUIDS.has(single.name) && !isStorageBlock(single.name)) {
+      throw new SkillBlocked(
+        `${cellText(cells[0])} 的${zhName(single.name)}不是储物容器，不能用 storage:"remove"；若是工作台/自建方块，请改用 {"skill":"excavate","at":[${cells[0].x},${cells[0].y},${cells[0].z}],"built":"remove"}`,
+      );
+    }
+  }
   const dim = dimensionOf(bot);
   const worldKey = readWorldIdentity(bot).key;
   const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
-    const evidence = structureProtectionEvidence(bot, block, call.storage === 'remove' && isStorageBlock(block.name));
+    const removingStorage = call.storage === 'remove' && isStorageBlock(block.name);
+    const evidence = structureProtectionEvidence(bot, block, removingStorage);
     if (!evidence) return null;
-    if ((evidence.role === 'material' || evidence.role === 'built-log')
-      && !isStorageBlock(block.name)
-      && !isSpawnAnchorBlock(block.name)
-      && ctx.works?.isVerifiedOwn(dim, block.position.x, block.position.y, block.position.z, block.name, worldKey)) {
+    if (removingStorage
+      && (evidence.role === 'fixture-attached' || evidence.role === 'fixture-above')
+      && !isStorageBlock(evidence.name)
+      && !isSpawnAnchorBlock(evidence.name)
+      && (call.built === 'remove'
+        || ctx.works?.isVerifiedOwn(dim, evidence.at.x, evidence.at.y, evidence.at.z, evidence.name, worldKey))) {
       return null;
     }
+    if (call.built === 'remove'
+      && !isStorageBlock(block.name)
+      && !isSpawnAnchorBlock(block.name)
+      && !isStorageBlock(evidence.name)
+      && !isSpawnAnchorBlock(evidence.name)) {
+      return null;
+    }
+    const ownSelfPlacedStation = !isStorageBlock(block.name)
+      && !isSpawnAnchorBlock(block.name)
+      && ctx.chests?.get(dim, block.position)?.placedAt !== undefined;
+    const isOwnProtectedWork = (evidence.role === 'material' || evidence.role === 'built-log')
+      && !isStorageBlock(block.name)
+      && !isSpawnAnchorBlock(block.name)
+      && (
+        ownSelfPlacedStation
+        || ctx.works?.isVerifiedOwn(dim, block.position.x, block.position.y, block.position.z, block.name, worldKey)
+        || (ctx.clearingSite
+          && ctx.works?.isSiteWork(dim, block.position.x, block.position.y, block.position.z, ctx.clearingSite, worldKey))
+        || (ctx.clearing && ctx.confirmedBlueprintClear === true)
+      );
+    if (isOwnProtectedWork) return null;
     return evidence;
   };
   if (call.dryRun) {
@@ -156,9 +188,17 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   let guardedAt: Cell | null = null;
   let preserved = 0;
   let preservedExample = '';
-  const recordPreserved = (value: NonNullable<ReturnType<typeof preserveStructure>>) => {
+  let preservedCell: Cell | null = null;
+  let preservedCanOptIn = false;
+  const recordPreserved = (value: NonNullable<ReturnType<typeof preserveStructure>>, cell?: Cell) => {
     preserved++;
-    if (!preservedExample) preservedExample = structureProtectionNote(value);
+    if (!preservedExample) {
+      preservedExample = structureProtectionNote(value);
+      const isAttachedFixture = value.role === 'fixture-above' || value.role === 'fixture-attached';
+      preservedCell = isAttachedFixture ? value.at : (cell ?? value.at);
+      const targetName = isAttachedFixture ? value.name : (cell ? (blockAtCell(bot, cell)?.name ?? value.name) : value.name);
+      preservedCanOptIn = !isStorageBlock(targetName) && !isSpawnAnchorBlock(targetName);
+    }
     return 'skipped' as const;
   };
   let dug = 0;
@@ -182,7 +222,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     if (!b) return 'occluded';
     if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped'; // 挖别处时已经塌了/通了
     const canWalkOnly = canApproachWalkOnly(bot);
-    const initiallyVisible = observedBlock(bot, c);
+    const initiallyVisible = interactionBlockVisible(bot, c);
     if (!initiallyVisible && (!allowMoveForOccluded || !canWalkOnly)) return 'occluded';
     const retainStorage = isStorageBlock(b.name) && call.storage !== 'remove';
     if (retainStorage || (call.storage !== 'remove' && ledgered.has(cellKeyOf(c)) && LEDGER_GUARD_BLOCKS.has(b.name))) {
@@ -197,7 +237,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       return 'skipped';
     }
     const initiallyPreserved = initiallyVisible ? preserveStructure(b) : null;
-    if (initiallyPreserved) return recordPreserved(initiallyPreserved);
+    if (initiallyPreserved) return recordPreserved(initiallyPreserved, c);
     if (b.diggable === false) { undiggable++; undiggableSample = b.name; return 'skipped'; }
     // 邻接危险闸只检查岩浆，不因相邻水格阻断。
     if (nearLavaAt(bot, c)) { nearLava++; return 'skipped'; }
@@ -213,7 +253,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       if (canWalkOnly) {
         const releaseWalkOnly = walkOnlyPath(bot);
         try {
-          await gotoGoalOnce(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx, 6_000);
+          await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, c), ctx, 3_000);
           reached = true;
         } catch (err) {
           if (err instanceof Aborted) throw err;
@@ -222,11 +262,11 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
         }
       }
       const postWalkBlock = blockAtCell(bot, c);
-      if (!reached || !postWalkBlock || !observedBlock(bot, c) || !bot.canDigBlock(postWalkBlock)) {
+      if (!reached || !postWalkBlock || !interactionBlockVisible(bot, c) || !bot.canDigBlock(postWalkBlock)) {
         // An unobserved target can only be approached over existing terrain.
         if (!initiallyVisible) return 'occluded';
         try {
-          await gotoGoal(bot, new goals.GoalNear(c.x, c.y, c.z, 2), ctx);
+          await gotoGoal(bot, new GoalVisibleDigReach(bot, c), ctx, 5_000);
         } catch (err) {
           if (err instanceof Aborted) throw err;
           unreachable.push(c);
@@ -236,7 +276,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
       b = blockAtCell(bot, c);
       if (!b) return 'occluded';
       if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped';
-      if (!observedBlock(bot, c)) return 'occluded';
+      if (!interactionBlockVisible(bot, c)) return 'occluded';
       if (nearLavaAt(bot, c)) { nearLava++; return 'skipped'; }
       if (!bot.canDigBlock(b)) { unreachable.push(c); return 'skipped'; }
     }
@@ -254,7 +294,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     const losesDrop = typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null);
     checkAbort(ctx);
     const currentlyPreserved = preserveStructure(b);
-    if (currentlyPreserved) return recordPreserved(currentlyPreserved);
+    if (currentlyPreserved) return recordPreserved(currentlyPreserved, c);
     try {
       if (call.storage === 'remove') {
         const beforeIds = new Set(Object.keys(bot.entities ?? {}));
@@ -347,13 +387,20 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   if (removalNote) notes.push(removalNote());
   if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})手上的工具挖了不掉东西,挖碎了就没了`);
   if (guarded > 0) {
-    // 工作台不适用 take；拆除须先接近到可见位置，再 collect 指名方块。
-    const how = guardedStation && guardedAt
-      ? `要拆的话先 goto 到它跟前(挨着 ${cellText(guardedAt)} 那一格)再 collect 指名方块`
-      : '搬家可先 take 分批转存，核对新址后用两个相同 box 锚点和 storage:"remove" 主动拆除';
+    // 工作台不适用 take/collect（collect 同样受建筑保护拦截）；显式拆除用 built:"remove"，容器先 take 再单格 storage:"remove"。
+    const firstGuarded = guardedAt as Cell | null;
+    const how = guardedStation && firstGuarded
+      ? `要拆的话可用 {"skill":"excavate","at":[${firstGuarded.x},${firstGuarded.y},${firstGuarded.z}],"built":"remove"} 主动拆除`
+      : '搬家可先 take 分批转存，核对新址后用单格 {"skill":"excavate","at":[x,y,z],"storage":"remove"} 主动拆除';
     notes.push(`${guarded} 格是保留的容器或工作站(${guardedSample}),没动它;${how}`);
   }
-  if (preserved > 0) notes.push(`保留 ${preserved} 格（${preservedExample}）。沿现有通路绕开，必要时用 mc_observe sites 核对`);
+  if (preserved > 0) {
+    const firstPreserved = preservedCell as Cell | null;
+    const optInHint = preservedCanOptIn && firstPreserved
+      ? `（本地防误拆保留，非服务端禁挖；确认归属自己或需拆除挡路格时，可用 {"skill":"excavate","at":[${firstPreserved.x},${firstPreserved.y},${firstPreserved.z}],"built":"remove"} 主动拆除）`
+      : '';
+    notes.push(`保留 ${preserved} 格（${preservedExample}）${optInHint}。沿现有通路绕开，必要时用 mc_observe sites 核对`);
+  }
   const worksLine = worksNote(worksHit, (ms) => ctx.clock?.(ms) ?? new Date(ms).toISOString().slice(11, 19));
   if (worksLine) notes.push(worksLine);
   if (nearLava > 0) notes.push(`${nearLava} 块紧贴着岩浆,没动`);
@@ -710,6 +757,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const toolPlan = miningToolPlan(call.tool);
   let lateralApproachUsed = false;
 
+  const tunnelDim = dimensionOf(bot);
+  const tunnelWorldKey = readWorldIdentity(bot).key;
   const digCell = async (c: Cell): Promise<void> => {
     const b = blockAtCell(bot, c);
     if (!b) return stop(`${cellText(c)} 的区块已不可读，停在这。`);
@@ -718,7 +767,19 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     const permission = breakPermissionNote(bot, b);
     if (permission) stop(permission);
     const preservation = structureProtectionEvidence(bot, b);
-    if (preservation) stop(`${structureProtectionNote(preservation)}。沿现有通路绕行或另选开挖面`, 'protection-denied');
+    const ownTunnelWork = preservation !== null
+      && (preservation.role === 'material' || preservation.role === 'built-log')
+      && !isStorageBlock(b.name)
+      && !isSpawnAnchorBlock(b.name)
+      && Boolean(ctx.works?.isVerifiedOwn(tunnelDim, b.position.x, b.position.y, b.position.z, b.name, tunnelWorldKey));
+    if (preservation && !ownTunnelWork) {
+      const canRemove = !isStorageBlock(b.name) && !isSpawnAnchorBlock(b.name)
+        && !isStorageBlock(preservation.name) && !isSpawnAnchorBlock(preservation.name);
+      const hint = canRemove
+        ? `（本地防误拆保留，非服务端禁挖）。确认归属自己或需拆掉挡路块时，先用 {"skill":"excavate","at":[${c.x},${c.y},${c.z}],"built":"remove"} 拆该格，否则沿现有通路绕行或另选开挖面`
+        : '。沿现有通路绕行或另选开挖面';
+      stop(`${structureProtectionNote(preservation)}${hint}`, 'protection-denied');
+    }
     // 挖开前检查六个正邻格的岩浆，覆盖侧面和后方。
     if (nearLavaAt(bot, c)) stop(`(${c.x}, ${c.y}, ${c.z}) 紧贴着岩浆,不敢挖,停在这。`);
     try {
@@ -742,7 +803,20 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     }
     const dugName = b.name;
     const dugType = b.type;
-    await digBlock(bot, b, ctx);
+    try {
+      await digBlock(bot, b, ctx);
+    } catch (digErr) {
+      const msg = digErr instanceof Error ? digErr.message : String(digErr);
+      const transientLag = msg.includes('服务端没认这一下') && !msg.includes('失败后保护查询');
+      if (!transientLag) throw digErr;
+      await sleep(250);
+      checkAbort(ctx);
+      const retryBlock = blockAtCell(bot, c);
+      if (retryBlock && !AIR_NAMES.has(retryBlock.name) && !LIQUIDS.has(retryBlock.name) && bot.canDigBlock(retryBlock)) {
+        await equipToolFor(bot, retryBlock, ctx, toolPlan);
+        await digBlock(bot, retryBlock, ctx);
+      }
+    }
     if (underground) newCuts.add(cellKeyOf(c));
     if (oreIdSet.has(dugType)) {
       dugOres.push({ x: c.x, y: c.y, z: c.z, what: zhName(dugName), name: dugName });
@@ -867,7 +941,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       const index = pending.findIndex(cell => {
         const block = blockAtCell(bot, cell);
         return block && (block.boundingBox !== 'block'
-          || (observedBlock(bot, cell) && bot.canDigBlock(block)));
+          || (interactionBlockVisible(bot, cell) && bot.canDigBlock(block)));
       });
       if (index !== -1) {
         const cell = pending[index];

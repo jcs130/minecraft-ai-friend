@@ -6,6 +6,7 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { isAnyBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
+import { recentParkedBoat } from './boat-docking.ts';
 import { observedBlock, observedEntity } from './perception-sight.ts';
 import { bodyInWater, canSeeEntity, headInWater, WATER_BLOCKS } from './terrain.ts';
 import { loadedDryBankCell } from './water-reflex-route.ts';
@@ -415,7 +416,7 @@ export function assessShoreEmbarkation(
         + `你随身已有 ${zhName(boat.name)}×${boat.count}，无需再造船；${launchStep}`,
     };
   }
-  const nearby = visibleEmptyBoatsNear(bot, 12);
+  const nearby = visibleEmptyBoatsNear(bot, 24);
   if (nearby.length > 0) {
     const boat = nearby[0]!;
     return {
@@ -424,6 +425,17 @@ export function assessShoreEmbarkation(
       crossing,
       message: `前方为长距离水路（连续水面约 ${crossing.waterBlocks} 格），岸边 ${boat.distance} 格已有可见空船 ${boat.name}#${boat.entityId}（位于 [${boat.at.join(', ')}]）。`
         + `优先直接上船 {"skill":"ride","target":"boat","entityId":${boat.entityId}}，不要重复造船或直接下水硬游。`,
+    };
+  }
+  const parked = recentParkedBoat(bot, 160);
+  if (parked) {
+    const boat = { entityId: parked.entityId, name: parked.name, at: parked.at, distance: parked.distance };
+    return {
+      action: 'use_nearby_boat',
+      boat,
+      crossing,
+      message: `前方为长距离水路（连续水面约 ${crossing.waterBlocks} 格），你不久前在 [${parked.at.join(', ')}]（距当前约 ${parked.distance} 格）停靠过原船 ${parked.name}#${parked.entityId}。`
+        + `请先沿陆路走回 [${parked.at.join(', ')}] 重新上船 {"skill":"ride","target":"boat","entityId":${parked.entityId}} 继续航行，不要在无树岛上盲目找木头造船或空身下海。`,
     };
   }
   const wood = carriedBoatWoodSummary(bot);
@@ -454,13 +466,18 @@ export function assessShoreEmbarkation(
 
 /**
  * 判断干岸出发前的出海核验是否应拦停本次 goto：
- * - 有随身船 / 岸边空船 / 岸上木料可造船时一律先完成出海准备；
- * - 无船无木料时，若前方为无对岸的开阔海域（openEnded && !oppositeBank）同样拦停误下海，
- *   但仍保留显式 swim 与可见对岸水域通道，避免荒岛死锁。
+ * - 前方是有明确可见对岸且宽度 ≤36 格的有限河道时，不拦停 goto（直接涉水/游过只需约 10 秒，避免强行上船/浅岸卡船/下船被拒死循环）；
+ * - 开阔海域（openEnded 或无对岸）或 >36 格宽水域：有船/可造船时先完成出海准备，无船无木料且无对岸时拦停误下海。
  */
 export function shouldBlockShoreEmbarkation(
   decision: ShoreEmbarkationDecision,
 ): decision is Exclude<ShoreEmbarkationDecision, { action: 'proceed' }> {
+  if (decision.action === 'proceed') return false;
+  if (!decision.crossing.openEnded
+    && decision.crossing.oppositeBank !== null
+    && decision.crossing.waterBlocks <= 36) {
+    return false;
+  }
   if (decision.action === 'use_carried_boat'
     || decision.action === 'use_nearby_boat'
     || decision.action === 'craft_boat_on_shore') {
@@ -667,13 +684,17 @@ function headingToSafety(bot: Bot, tx: number, tz: number, shore: ReturnShoreGui
 
 function approachingBoat(bot: Bot, tx: number, tz: number): boolean {
   const pos = bot.entity.position;
-  return visibleEmptyBoatsNear(bot, 12).some(({ at }) => {
+  const headingTo = (at: readonly [number, number, number], arrivalPad = 2): boolean => {
     const next = Math.hypot(at[0] - tx, at[2] - tz);
     // A destination well beyond the boat can still be closer to it than the
     // starting point. Only exempt boarding range or an approach before it.
     const bx = at[0] - pos.x, bz = at[2] - pos.z;
-    return next <= 2 || (next < Math.hypot(bx, bz) - 1.5 && (tx - at[0]) * bx + (tz - at[2]) * bz <= 0);
-  });
+    return next <= arrivalPad || (next < Math.hypot(bx, bz) - 1.5 && (tx - at[0]) * bx + (tz - at[2]) * bz <= 0);
+  };
+  if (visibleEmptyBoatsNear(bot, 24).some(({ at }) => headingTo(at, 2))) return true;
+  const parked = recentParkedBoat(bot, 160);
+  if (parked && headingTo(parked.at, 6)) return true;
+  return false;
 }
 
 /**

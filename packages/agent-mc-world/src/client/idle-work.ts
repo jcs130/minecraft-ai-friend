@@ -6,6 +6,16 @@ const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_cl
 export interface IdleWorkFacts {
   sampledAtMs: number;
   goal?: { slot: number; revision: number; text: string; next: string; completed: number; total: number };
+  blockedBuild?: {
+    slot: number;
+    revision: number;
+    text: string;
+    blueprintKey: string;
+    anchor?: readonly [number, number, number];
+    missingItem: string;
+    missingCount: number;
+    suggestedTo: string;
+  };
   furnace?: { at: readonly [number, number, number]; loadedAtMs: number; estimatedDoneAtMs: number };
 }
 
@@ -45,6 +55,15 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   if (work?.goal) {
     const { slot, revision, text, next, completed, total } = work.goal;
     lines.push(`当前未完目标 #${slot} v${revision}（${completed}/${total}）：${text}。下一步：${next}。`);
+  } else if (work?.blockedBuild) {
+    const b = work.blockedBuild;
+    const where = b.anchor ? `（锚点 [${b.anchor.join(',')}]）` : '';
+    const gotoTarget = b.anchor ? `[{"skill":"goto","at":[${b.anchor.join(',')}]}]` : '[{"skill":"goto","at":[x,y,z]}]';
+    lines.push(
+      `当前未完工的建造目标 #${b.slot} v${b.revision}：${b.text}，蓝图「${b.blueprintKey}」${where}卡在缺稀缺材料 ${b.missingItem}×${b.missingCount}。`
+      + `换料只改蓝图、不消耗背包材料、无需先攒齐全部木板：请直接调用 mc_blueprint {"replace_material":{"key":"${b.blueprintKey}","from":"${b.missingItem}","to":"${b.suggestedTo}"}}（或换成当地易砍树补齐的 oak_planks / jungle_planks），并 mc_goal {"resume":${b.slot}} 恢复目标；`
+      + `然后直接 mc_do ${gotoTarget}（不要反复 mc_observe sites 探脚下！）回工地用 mc_do [{"skill":"build","blueprint":"${b.blueprintKey}","confirm":true}] 先把手头现有建材盖上，不够再就地 collect 原木 + craft 木板补齐完工（无需等玩家上线）。`,
+    );
   }
   if (work?.furnace) {
     const remaining = Math.max(0, Math.ceil((work.furnace.estimatedDoneAtMs - work.sampledAtMs) / 1000));

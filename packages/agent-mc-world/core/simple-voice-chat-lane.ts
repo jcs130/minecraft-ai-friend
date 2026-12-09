@@ -360,7 +360,7 @@ export class SimpleVoiceChatLane {
           try {
             return await this.sendWithFloor(id, options?.signal, () => {
               if (!current()) throw Error('SVC_CONNECTION_CHANGED');
-            }, signal => client.uploadFrames(frames, { ...options, requestId: id, signal }));
+            }, signal => client.uploadFrames(frames, { ...options, requestId: id, signal }), false);
           } catch (error) {
             if (!options?.signal?.aborted) throw error;
             return { requestId: id, state: 'cancelled', transport: 'simple-voice-chat', frames: 0, recipientHeard: 'unknown' };
@@ -376,7 +376,13 @@ export class SimpleVoiceChatLane {
       if (!blob || !/^audio\/(wav|x-wav|wave)$/.test(blob.mime ?? 'audio/wav')) return { text: '[mc_svc] audio_handle 必须是 PCM16 WAV blob。', data: { state: 'failed', reason: 'SVC_WAV_BLOB_REQUIRED', recipientHeard: 'unknown' } as Record<string, unknown> };
       const wav = Buffer.from(blob.bytes);
       inspectVoiceWav(wav);
-      const result = await this.upload(client, wav, { requestId: typeof args.requestId === 'string' ? args.requestId : randomUUID(), whisper: args.whisper === true, signal });
+      const requestId = typeof args.requestId === 'string' ? args.requestId : randomUUID();
+      if (args.background === true) {
+        void this.upload(client, wav, { requestId, whisper: args.whisper === true })
+          .catch(() => {});
+        return { text: `[mc_svc] 音频上传 ${requestId} 已异步受理，recipientHeard=unknown。`, data: { requestId, state: 'accepted', transport: 'simple-voice-chat', recipientHeard: 'unknown' } as Record<string, unknown> };
+      }
+      const result = await this.upload(client, wav, { requestId, whisper: args.whisper === true, signal });
       return { text: `[mc_svc] 状态 ${result.state}，recipientHeard=unknown。这不是听见证明。`, data: { ...result } as Record<string, unknown> };
     }
     return { text: '[mc_svc] 未知 action。支持 status、upload、songs、perform 和 cancel。', data: { state: 'failed', reason: 'SVC_ACTION_UNKNOWN', recipientHeard: 'unknown' } as Record<string, unknown> };

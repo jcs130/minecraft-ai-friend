@@ -23,7 +23,7 @@ import {
   renderPolicyEnv,
 } from '../core/policy.ts';
 import { parseSteps } from '../core/skills.ts';
-import { activeMovementPosture, dropOwnedGoal, registerMovementPostureSync, setOwnedGoal, withMovementPosture } from '../core/travel.ts';
+import { activeMovementPosture, dropOwnedGoal, registerMovementPostureSync, setOwnedGoal, stallBlocked, withMovementPosture } from '../core/travel.ts';
 import { Reflexes, runSkill, type TaskReport } from '../core/executor.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -866,6 +866,13 @@ describe('skillAttack noRetreat, skill parsing, sneak posture & pathfinder avoid
         combatFighting = false;
         bot.emit('physicsTick');
         expect(h.keys.sneak).toBe(true);
+
+        const sneakStall = stallBlocked(bot, {
+          ms: 6_000, gate: 'idle', best: 5, now: 5, metric: '直线',
+          at: { x: 0, y: 65, z: 0 }, leg: { x: 4, y: 64, z: 0 }, wedged: true,
+        }, 0);
+        expect(sneakStall.message).toContain('posture:"sneak"');
+        expect(sneakStall.message).toContain('mc_policy {"posture":"auto"}');
 
         envActive = true;
         bot.emit('physicsTick');

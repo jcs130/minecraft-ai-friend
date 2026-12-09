@@ -18,7 +18,8 @@ type ReadCell = (at: VoxelPoint) => Material | null;
 type BlockRole = 'container' | 'building_tree_or_crop' | 'mineral' | 'hazard_or_fluid' | 'unknown_role';
 type Edge = { at: VoxelPoint; kind: 'drop' | 'hazard_or_fluid' | 'unknown'; minimumDrop: number | null; exactDrop: number | null;
   obstacle?: { at: VoxelPoint; block: string }; knownBottom?: VoxelPoint };
-type VisibleBlock = { at: VoxelPoint; block: string; role: BlockRole };
+type VisibleBlock = { at: VoxelPoint; block: string; role: BlockRole; ownership?: 'self' | 'legacy' | 'blueprint' };
+type OwnCellResolver = (at: VoxelPoint, blockName: string) => 'self' | 'legacy' | 'blueprint' | null;
 type VerifiedScaffold = { at: VoxelPoint; block: string; evidence: 'native_temporary_placement'; directlyBelowFeet: boolean };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -74,7 +75,14 @@ function edgeEvidence(read: ReadCell, at: VoxelPoint): Edge | null {
   return { at, kind: observedAirBelow >= 2 ? 'drop' : 'unknown', minimumDrop: observedAirBelow, exactDrop: null };
 }
 
-function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxExamples = DETAIL_LIMIT, nearbyFirst = false) {
+function campReport(
+  data: unknown,
+  liveBot?: Bot,
+  cleanupAvailable = false,
+  maxExamples = DETAIL_LIMIT,
+  nearbyFirst = false,
+  ownCell?: OwnCellResolver,
+) {
   if (!record(data) || data.source !== 'client-visible-world' || data.kind !== 'voxels' || data.format !== 'dense'
       || typeof data.observedAt !== 'string' || !integerTuple(data.bounds, 6) || !record(data.frame)
       || !integerTuple(data.frame.feet, 3) || !Array.isArray(data.cells) || !Array.isArray(data.palette)) {
@@ -131,7 +139,10 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
       const supportedSingleBlock = location === at && SURFACE_MATERIALS.has(block.name) && fullFloor(block)
         && fullFloor(read(support)) && dryAir(read(atHeight(location, 1))) && neighbors(location).every(point => dryAir(read(point)));
       if (supportedSingleBlock) reviewObstructions.push({ at: location, block: block.name, support, classification: 'unverified_origin' });
-      else protectedBlocks.set(location.join(','), { at: location, block: block.name, role: role(block) });
+      else {
+        const ownership = ownCell?.(location, block.name) ?? undefined;
+        protectedBlocks.set(location.join(','), { at: location, block: block.name, role: role(block), ...(ownership ? { ownership } : {}) });
+      }
     }
   }
   // Preserve visible things that affect work even when the current surface was
@@ -143,7 +154,8 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
     if (!block) continue;
     const kind = role(block);
     if (kind === 'container' || kind === 'building_tree_or_crop') {
-      protectedBlocks.set(location.join(','), { at: location, block: block.name, role: kind });
+      const ownership = ownCell?.(location, block.name) ?? undefined;
+      protectedBlocks.set(location.join(','), { at: location, block: block.name, role: kind, ...(ownership ? { ownership } : {}) });
     }
   }
   const relevantEdges = edges.filter(edge => edge.kind !== 'unknown');
@@ -155,6 +167,7 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
     examples: (nearbyFirst ? [...rows].sort((a, b) =>
       distance(Array.isArray(a) ? a : a.at) - distance(Array.isArray(b) ? b : b.at)) : rows).slice(0, maxExamples),
   });
+  const ownBlocksCount = [...protectedBlocks.values()].filter(b => b.ownership !== undefined).length;
   return {
     protocol: 'agent-mc-camp-layout/v1' as const,
     source: 'client-visible-world' as const,
@@ -172,6 +185,7 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
     verifiedTemporaryScaffolds: { checked: liveBot !== undefined, ...detail([...verifiedScaffolds.values()]) },
     reviewObstructions: detail(reviewObstructions),
     protectedBlocks: detail([...protectedBlocks.values()]),
+    ...(ownBlocksCount > 0 ? { ownBlocksCount } : {}),
     interpretation: '这是当前脚下附近的局部报告。只看 scannedBounds 内的可见格，范围外和遮挡处未核实。要清场先用 sites 核对实际改动位置。'
       + '同一高度已观察到支撑和两格空气的相邻格可用来选路。'
       + (cleanupAvailable
@@ -185,11 +199,15 @@ function campReport(data: unknown, liveBot?: Bot, cleanupAvailable = false, maxE
 export function reviewCampLayout(data: unknown) { return campReport(data); }
 
 /** A small, fresh, player-visible survey around the current standing position. */
-export function observeCampLayout(bot: Bot, options: { cleanupAvailable?: boolean; maxExamples?: number; maxTextChars?: number } = {}) {
+export function observeCampLayout(
+  bot: Bot,
+  options: { cleanupAvailable?: boolean; maxExamples?: number; maxTextChars?: number; ownCell?: OwnCellResolver } = {},
+) {
   const catalog = campReport(
     observeSpatial(bot, { mode: 'voxels', format: 'dense', bounds: CAMP_BOUNDS }), bot, options.cleanupAvailable ?? true,
     Math.min(DETAIL_LIMIT, Math.max(1, Math.floor(options.maxExamples ?? DETAIL_LIMIT))),
     options.maxTextChars !== undefined,
+    options.ownCell,
   );
   if (options.maxTextChars === undefined) return catalog;
   const detail = <T extends { total: number; examples: unknown[] }>(group: T, take: number) =>

@@ -79,9 +79,13 @@ type BlueprintNote = (key: string) => string | null;
 /** 一条目标怎么念,不带蓝图尾巴(蓝图事实自己占一句的地方用它) */
 function goalBody(g: MinecraftGoal): string {
   const plan = goalPlanSummary(g.plan);
+  const compactReason = g.blockerReason
+    ? (g.blockerReason.length > 48 ? `${g.blockerReason.slice(0, 48)}…` : g.blockerReason)
+    : '';
   const statusTag = g.status === 'blocked'
-    ? `[阻塞${g.blockerReason ? `:${g.blockerReason}` : ''}]`
+    ? `[阻塞${compactReason ? `:${compactReason}` : ''}]`
     : g.status === 'paused' ? '[暂停]' : '';
+  const showNext = g.status !== 'blocked' && g.status !== 'paused' && Boolean(plan.next);
   const facts = [
     g.kind ? `类型:${g.kind}` : '',
     g.target ? `对象:${g.target}` : '',
@@ -89,15 +93,18 @@ function goalBody(g: MinecraftGoal): string {
       ? `登记进度:${g.progress.current}${g.progress.total === null ? '' : `/${g.progress.total}`}`
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
-    `里程碑:${plan.completed}/${plan.total}${plan.next ? `;下一步:${plan.next.do}` : ''}`,
+    `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
   ].filter(Boolean);
   return `#${g.slot} v${g.revision??1}${statusTag} ${g.text}[${facts.join(';')}]`;
 }
 
 /** 一条目标怎么念 */
 export function goalLine(g: MinecraftGoal, note?: BlueprintNote): string {
-  if (!g.blueprint) return goalBody(g);
-  return `${goalBody(g)}(蓝图 ${g.blueprint}:${note?.(g.blueprint) ?? '待装载'})`;
+  const bpKey = g.blueprint ?? (g.kind === 'build' ? g.target : null);
+  if (!bpKey) return goalBody(g);
+  const bpNote = note?.(bpKey);
+  if (!g.blueprint && !bpNote) return goalBody(g);
+  return `${goalBody(g)}(蓝图 ${bpKey}:${bpNote ?? '待装载'})`;
 }
 
 /** 目标登记时间与已挂时长；先报现实时间，游戏内天数作为括注。 */
@@ -112,7 +119,19 @@ export function goalAge(g: MinecraftGoal, now: number): string {
 /** 世界快照的目标尾行；空表也渲染，其内容参与快照指纹。 */
 export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: BlueprintNote, world?: string | null): string {
   if (list.length === 0) return `目标:0 条(${GOAL_SLOTS} 格全空,用 mc_goal 挂)`;
-  return `目标:${list.map((g) => [goalLine(g, note), explorationSummary(g, world)].filter(Boolean).join(' ')).join(' · ')}`;
+  const rendered = list.map((g) => [goalLine(g, note), explorationSummary(g, world)].filter(Boolean).join(' ')).join(' · ');
+  const allStalled = list.every((g) => g.status === 'blocked' || g.status === 'paused');
+  const stalledBuildWithMaterial = allStalled && list.some((g) =>
+    (g.kind === 'build' || Boolean(g.blueprint))
+    && /缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? ''));
+  const pivotHint = allStalled
+    ? '（当前无活跃目标：勿反复重试阻塞坐标；'
+      + (stalledBuildWithMaterial
+        ? '若建造目标因缺稀缺材料阻塞，可直接用 mc_blueprint {"replace_material":{"key":"<蓝图键>","from":"<缺料英文id>","to":"<已有建材英文id>"}} 一键换料并 mc_goal {"resume":<槽位号>} 恢复施工，勿干等玩家上线；'
+        : '')
+      + '可整理背包、用 mc_observe {mode:"scene_graph"} 勘察营地空地并构思/施工蓝图，或新开探索方向）'
+    : '';
+  return `目标:${rendered}${pivotHint}`;
 }
 
 type GoalProgressRevision = { current: number; total?: number | null; unit?: string | null };
@@ -149,6 +168,29 @@ function optionalText(value: unknown): string | null | { error: true } {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') return { error: true };
   return value.trim() || null;
+}
+
+function resolveGoalStep(
+  raw: unknown,
+  slot: number,
+  table: GoalTable | undefined,
+  fieldLabel: string,
+): number | { error: string } {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^[1-9]\d*$/.test(trimmed)) return Number(trimmed);
+    if (trimmed) {
+      const goal = table?.list.find((item) => item.slot === slot);
+      if (goal) {
+        const idx = goal.plan.steps.findIndex((s) => s.id === trimmed);
+        if (idx >= 0) return idx + 1;
+        const ids = goal.plan.steps.map((s, i) => (s.id ? `${i + 1}(${s.id})` : `${i + 1}`)).join('、');
+        return { error: `${fieldLabel} 找不到步骤 "${trimmed}"（#${slot} 可用步骤：${ids}）` };
+      }
+    }
+  }
+  return { error: `${fieldLabel} 要一个从 1 开始的里程碑号或已声明的步骤 id` };
 }
 
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
@@ -278,8 +320,13 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (typeof b.slot !== 'number' || !Number.isInteger(b.slot) || b.slot < 1 || b.slot > GOAL_SLOTS) return { error: `block.slot 要 1..${GOAL_SLOTS}` };
     const reason = optionalText(b.reason);
     if (!reason || typeof reason === 'object') return { error: 'block.reason 要非空说明' };
-    if (b.step !== undefined && (typeof b.step !== 'number' || !Number.isInteger(b.step) || b.step < 1)) return { error: 'block.step 要正整数步骤号' };
-    return { kind: 'block', slot: b.slot, reason, ...(b.step !== undefined ? { step: b.step } : {}) };
+    let step: number | undefined;
+    if (b.step !== undefined) {
+      const resolved = resolveGoalStep(b.step, b.slot, table, 'block.step');
+      if (typeof resolved !== 'number') return resolved;
+      step = resolved;
+    }
+    return { kind: 'block', slot: b.slot, reason, ...(step !== undefined ? { step } : {}) };
   }
   if (which === 'pause') {
     const val = args.pause;
@@ -325,9 +372,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 1 || slot > GOAL_SLOTS) {
       return { error: `${which}.slot 要一个 1..${GOAL_SLOTS} 的槽位号` };
     }
-    if (typeof step !== 'number' || !Number.isInteger(step) || step < 1) {
-      return { error: `${which}.step 要一个从 1 开始的里程碑号` };
-    }
+    const resolvedStep = resolveGoalStep(step, slot, table, `${which}.step`);
+    if (typeof resolvedStep !== 'number') return resolvedStep;
     const note = optionalText(record[which === 'milestone' ? 'judgment' : 'reason']);
     if (note === null || typeof note === 'object') {
       return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
@@ -335,8 +381,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     const id = record.evidenceId;
     if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 要用当前目标给出的观察编号' };
     return which === 'milestone'
-      ? { kind: which, slot, step, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
-      : { kind: which, slot, step, reason: note };
+      ? { kind: which, slot, step: resolvedStep, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
+      : { kind: which, slot, step: resolvedStep, reason: note };
   }
   const n = args[which];
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > GOAL_SLOTS) {

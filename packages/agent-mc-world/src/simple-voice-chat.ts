@@ -8,7 +8,7 @@ import { inspectVoiceWav } from '../core/proximity-voice.mjs';
 
 export interface SimpleVoiceChatOpus {
   kind?: string;
-  encode(frame: Int16Array): Promise<Buffer> | Buffer;
+  encode(frame: Int16Array, options?: { program?: boolean }): Promise<Buffer> | Buffer;
   decode?(frame: Buffer): Promise<Int16Array> | Int16Array;
   close?(): void;
 }

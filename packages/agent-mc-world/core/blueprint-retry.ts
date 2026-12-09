@@ -5,7 +5,7 @@ import type { BlueprintStep } from './blueprint-plan.ts';
 
 const MAX_READ_CELLS = 2_048;
 const MAX_RECENT_SITES = 12;
-const RETRY_WINDOW_MS = 120_000;
+const RETRY_WINDOW_MS = 30_000;
 const NEARBY_CELLS: readonly PositionXYZ[] = [
   [0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
 ];

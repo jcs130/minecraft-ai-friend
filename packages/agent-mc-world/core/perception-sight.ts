@@ -200,13 +200,110 @@ export function interactionBlockVisible(bot:Bot,position:Point,eyeOverride?:Poin
   const cell={x:Math.floor(position.x),y:Math.floor(position.y),z:Math.floor(position.z)};
   const target=bot.blockAt(new Vec3(cell.x,cell.y,cell.z),false);
   if(!target)return false;
-  const shapes=target.shapes?.length?target.shapes:[[0,0,0,1,1,1]];
+  if(Math.floor(eye.x)===cell.x&&Math.floor(eye.y)===cell.y&&Math.floor(eye.z)===cell.z
+    &&enclosedEye(target,cell,eye))return true;
+  const shapes=target.shapes?.length?target.shapes:[[0.15,0.05,0.15,0.85,0.65,0.85]];
   return shapes.some(([x1,y1,z1,x2,y2,z2])=>{
     const x=cell.x+(x1!+x2!)/2,y=cell.y+(y1!+y2!)/2,z=cell.z+(z1!+z2!)/2;
     const points=[{x,y,z},{x:cell.x+x1!,y,z},{x:cell.x+x2!,y,z},{x,y:cell.y+y1!,z},
       {x,y:cell.y+y2!,z},{x,y,z:cell.z+z1!},{x,y,z:cell.z+z2!}];
     return points.some(p=>scanObservationRay(bot,eye,p,true,cell)?.clear===true);
   });
+}
+
+function blockShapeBounds(block: NonNullable<ReturnType<Bot['blockAt']>>): [number,number,number,number,number,number] {
+  const shapes = Array.isArray(block.shapes) && block.shapes.length > 0 ? block.shapes : null;
+  if (!shapes) return [0, 0, 0, 1, 1, 1];
+  let x1 = Infinity, y1 = Infinity, z1 = Infinity, x2 = -Infinity, y2 = -Infinity, z2 = -Infinity;
+  for (const s of shapes) {
+    if (!Array.isArray(s) || s.length < 6) continue;
+    x1 = Math.min(x1, s[0]!); y1 = Math.min(y1, s[1]!); z1 = Math.min(z1, s[2]!);
+    x2 = Math.max(x2, s[3]!); y2 = Math.max(y2, s[4]!); z2 = Math.max(z2, s[5]!);
+  }
+  return Number.isFinite(x1) ? [x1, y1, z1, x2, y2, z2] : [0, 0, 0, 1, 1, 1];
+}
+
+/** Return the first front-facing unobstructed face normal for interaction/digging, or null. */
+export function visibleInteractionFace(bot:Bot,position:Point,eyeOverride?:Point):Vec3|null {
+  bot=observationSources.get(bot)??bot;
+  const eye=eyeOverride??(bot&&playerEye(bot));
+  if(!eye||!finite(position)||typeof bot.blockAt!=='function')return null;
+  const cell={x:Math.floor(position.x),y:Math.floor(position.y),z:Math.floor(position.z)};
+  const target=bot.blockAt(new Vec3(cell.x,cell.y,cell.z),false);
+  if(!target)return null;
+  const [x1,y1,z1,x2,y2,z2]=target.shapes?.length?blockShapeBounds(target):[0.15,0.05,0.15,0.85,0.65,0.85];
+  const mx=cell.x+(x1+x2)/2,my=cell.y+(y1+y2)/2,mz=cell.z+(z1+z2)/2;
+  const candidates:[number,number,number,Point][]=[
+    [0,1,0,{x:mx,y:cell.y+y2+0.002,z:mz}],
+    [0,-1,0,{x:mx,y:cell.y+y1-0.002,z:mz}],
+    [0,0,-1,{x:mx,y:my,z:cell.z+z1-0.002}],
+    [0,0,1,{x:mx,y:my,z:cell.z+z2+0.002}],
+    [-1,0,0,{x:cell.x+x1-0.002,y:my,z:mz}],
+    [1,0,0,{x:cell.x+x2+0.002,y:my,z:mz}],
+  ];
+  for (const [nx,ny,nz,pt] of candidates) {
+    const dot=(eye.x-pt.x)*nx+(eye.y-pt.y)*ny+(eye.z-pt.z)*nz;
+    if (dot<=1e-4) continue;
+    if (scanObservationRay(bot,eye,pt,true,cell)?.clear===true) return new Vec3(nx,ny,nz);
+  }
+  return null;
+}
+
+/**
+ * Strict face-level visibility & reach gate for block placement.
+ * Rejects back-facing clicks (through a wall/ceiling/floor) and any ray obstructed by
+ * solid blocks, glass, panes, iron bars, or the reference block itself.
+ */
+export function canClickBlockFace(
+  bot:Bot,
+  refPosition:Point,
+  faceVector:Point,
+  reach=5.1,
+  eyeOverride?:Point,
+):boolean {
+  bot=observationSources.get(bot)??bot;
+  const eye=eyeOverride??(bot&&playerEye(bot));
+  if(!eye||!finite(refPosition)||!finite(faceVector)||typeof bot.blockAt!=='function')return false;
+  const nx=Math.sign(faceVector.x),ny=Math.sign(faceVector.y),nz=Math.sign(faceVector.z);
+  if(Math.abs(nx)+Math.abs(ny)+Math.abs(nz)!==1)return interactionBlockVisible(bot,refPosition,eye);
+  const cell={x:Math.floor(refPosition.x),y:Math.floor(refPosition.y),z:Math.floor(refPosition.z)};
+  const ref=bot.blockAt(new Vec3(cell.x,cell.y,cell.z),false);
+  if(!ref)return false;
+  const [x1,y1,z1,x2,y2,z2]=blockShapeBounds(ref);
+  const fx=nx>0?cell.x+x2:nx<0?cell.x+x1:cell.x+(x1+x2)/2;
+  const fy=ny>0?cell.y+y2:ny<0?cell.y+y1:cell.y+(y1+y2)/2;
+  const fz=nz>0?cell.z+z2:nz<0?cell.z+z1:cell.z+(z1+z2)/2;
+  // Front-face check: eye must lie strictly on the outward side of the clicked face plane.
+  const sideDot=(eye.x-fx)*nx+(eye.y-fy)*ny+(eye.z-fz)*nz;
+  if(sideDot<=1e-4)return false;
+  // Allow replacing thin snow layers occupying dest directly in front of the clicked face.
+  const dest={x:cell.x+nx,y:cell.y+ny,z:cell.z+nz};
+  const destBlock=bot.blockAt(new Vec3(dest.x,dest.y,dest.z),false);
+  const ignoreDest=destBlock&&(destBlock.name==='snow'||destBlock.boundingBox==='empty')?dest:undefined;
+  const eps=0.002;
+  const offsets=[0,-0.28,0.28];
+  const samples:Point[]=[];
+  if(nx!==0){
+    const spanY=Math.max(0.05,y2-y1),spanZ=Math.max(0.05,z2-z1);
+    for(const oy of offsets)for(const oz of offsets){
+      if(oy!==0&&oz!==0)continue;
+      samples.push({x:fx+nx*eps,y:fy+oy*spanY,z:fz+oz*spanZ});
+    }
+  }else if(ny!==0){
+    const spanX=Math.max(0.05,x2-x1),spanZ=Math.max(0.05,z2-z1);
+    for(const ox of offsets)for(const oz of offsets){
+      if(ox!==0&&oz!==0)continue;
+      samples.push({x:fx+ox*spanX,y:fy+ny*eps,z:fz+oz*spanZ});
+    }
+  }else{
+    const spanX=Math.max(0.05,x2-x1),spanY=Math.max(0.05,y2-y1);
+    for(const ox of offsets)for(const oy of offsets){
+      if(ox!==0&&oy!==0)continue;
+      samples.push({x:fx+ox*spanX,y:fy+oy*spanY,z:fz+nz*eps});
+    }
+  }
+  return samples.some(pt=>Math.hypot(pt.x-eye.x,pt.y-eye.y,pt.z-eye.z)<=reach
+    &&scanObservationRay(bot,eye,pt,true,ignoreDest)?.clear===true);
 }
 
 /** Identify the first solid occluding block between the player's eye and a target cell center. */

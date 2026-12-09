@@ -2,7 +2,7 @@ import { viewerPageHtml } from './viewer-page-assets.mjs';
 
 /** A read-only still camera. No inventory, chat history, controls or extra account. */
 export async function viewerPhotoPage(root, mode = 'first') {
-  if (!['first', 'third', '3dview'].includes(mode)) throw Error('PHOTO_VIEW_MODE_INVALID');
+  if (!['first', 'third', '3dview', 'godview'].includes(mode)) throw Error('PHOTO_VIEW_MODE_INVALID');
   const page = await viewerPageHtml(root, mode, '');
   if (!page.includes('/index.js')) throw Error('PHOTO_VIEWER_ASSETS_MISSING');
   return page.replace('</head>', `<style>

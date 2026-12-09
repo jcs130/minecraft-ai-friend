@@ -174,8 +174,13 @@ export function buildChatAdvisory(args: {
     };
   }
   if (args.respondProbability !== undefined && args.respondProbability >= BORDERLINE_MIN_RESPOND_PROB) {
+    // Active-conversation / right-after-bot-spoke borderline replies should wake System 2
+    // via normal debounce rather than sitting silent in piggyback for 30-90s; System 2 keeps
+    // the neutral advisory suffix and decides whether to respond.
+    const wakeConversationalBorderline = args.triggerReason === 'active_conversation'
+      || args.triggerReason === 'bot_just_spoke';
     return {
-      deliveryTier: 'piggyback_advisory',
+      deliveryTier: wakeConversationalBorderline ? 'wake' : 'piggyback_advisory',
       advisoryKind: 'borderline',
       adviceSuffix: '（旁听参考：不确定是否在找你，结合上文自行决定是否公屏回应）',
     };

@@ -1,4 +1,4 @@
-import { observationView, observedBlock } from './perception-sight.ts';
+import { interactionBlockVisible, observationView, observedBlock } from './perception-sight.ts';
 import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
@@ -21,7 +21,7 @@ import {
 import {
   INVENTORY_SLOTS, PICKUP_SETTLE_MS, dropNamesOf, invCount, invGains, invSnapshot,
 } from './inventory.ts';
-import { Upkeep, pushPocketLine, standableCell } from './placement.ts';
+import { Upkeep, canInventoryAcceptDrops, pushPocketLine, standableCell } from './placement.ts';
 import { zhEntity, zhName } from './names.ts';
 import { metaOf } from './entity-facts.ts';
 import { equipToolFor, harvestFact, miningToolPlan } from './tools.ts';
@@ -159,6 +159,8 @@ async function collectDrops(
   };
   await settle();
   if (countGains() > before) return;
+  // 背包 36 格已满且没有任何未满叠的目标物品格时，追逐掉落物无法入包，直接跳过避免 8 秒空等超时。
+  if (!canInventoryAcceptDrops(bot, drops)) return;
   const finder = bot.pathfinder;
   if (!finder?.movements || typeof finder.getPathFromTo !== 'function') return;
   const release = walkOnlyPath(bot);
@@ -322,9 +324,13 @@ export async function skillCollect(
       if (exact) assertExactCollectTarget(bot, exact, block);
       // Prefer a visible target already within reach. A wide stone scan may otherwise raycast
       // thousands of buried blocks before discovering the first viable block or missing tool.
+      // 常规 collect 禁止优先直挖自己脚下正下方的支撑块，避免在原地越挖越深把自己困进 1×1 竖井。
+      const feet = feetOf(bot);
+      const isDirectUnderfoot = (p: Vec3): boolean => !exact && p.x === feet.x && p.z === feet.z && p.y <= feet.y - 1;
       const near = !exact && !onlyMature ? visibleBlocks(bot, ids, 5).find(p => {
         const candidate = bot.blockAt(p);
-        return candidate && bot.canDigBlock(candidate) && !isSupport(candidate) && !knownProtectedBreakTarget(bot,p)
+        if (!candidate || isSupport(candidate) || isDirectUnderfoot(p)) return false;
+        return bot.canDigBlock(candidate) && !knownProtectedBreakTarget(bot,p)
           && blueprintCollectSource(bot,p,ctx) === null && preservedReason(p) === null;
       }) : undefined;
       const scanned = exact ? [new Vec3(exact.x, exact.y, exact.z)]
@@ -342,13 +348,15 @@ export async function skillCollect(
         if (knownProtectedBreakTarget(bot, q)) protectedVisible++;
         else found.push(q);
       }
-      // 已经够得着的目标先动手，避免索引首项位于树冠而地面原木仍未采完。
+      // 已经够得着且非正脚下的目标先动手：避免树冠抢先，也避免站在圆石/石头上直挖脚下掉进竖井。
       const reachable = new Set(found.filter((p) => {
         const candidate = bot.blockAt(p);
         return candidate && bot.canDigBlock(candidate);
       }));
-      found.sort((a, b) => Number(reachable.has(b)) - Number(reachable.has(a)));
-      let pos: (typeof found)[number] | undefined = found[0];
+      const nonUnderfoot = !exact ? found.filter((p) => !isDirectUnderfoot(p)) : found;
+      const pool = nonUnderfoot.length > 0 ? nonUnderfoot : found;
+      pool.sort((a, b) => Number(reachable.has(b)) - Number(reachable.has(a)));
+      let pos: (typeof found)[number] | undefined = pool[0];
       // 只收成熟项时按 age 达上限筛选，未成熟格保留。
       let immature = 0;
       let bestAge: { value: number; max: number } | null = null;
@@ -425,7 +433,7 @@ export async function skillCollect(
       try {
         // GoalLookAtBlock 的射线无法命中空碰撞形状；这类目标按距离走近，
         // 由 digBlock 的 canDigBlock 按服务端 5.1 格可及判据决定能否挖掘。
-        if (!chosen || !bot.canDigBlock(chosen)) {
+        if (!chosen || !bot.canDigBlock(chosen) || !interactionBlockVisible(bot, pos)) {
           const goal = chosen?.boundingBox === 'empty'
             ? new goals.GoalNear(pos.x, pos.y, pos.z, 2)
             : new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 });
@@ -464,7 +472,7 @@ export async function skillCollect(
       if (structure !== null) { rememberStructure(pos, structure); i--; continue; }
       const preservedBeforeEquip = preservedReason(pos);
       if (preservedBeforeEquip !== null) { rememberPreserved(pos, preservedBeforeEquip); i--; continue; }
-      if (!collectVisible(bot, pos)) throw new SkillBlocked(`现在看不见${zhName(target.name)},没挖它`,
+      if (!interactionBlockVisible(bot, pos)) throw new SkillBlocked(`现在看不见${zhName(target.name)},没挖它`,
         [], 'local', 'target-not-visible');
       // 走近途中目标可能被其他玩家收获后重新播种；执行刻必须再核验。
       if (onlyMature) {
@@ -498,6 +506,8 @@ export async function skillCollect(
       }
       ctx.progress?.(dug, count);
       await collectDrops(bot, pos, countedDrops, countGains, mark, ctx);
+      // 挖完一块后仍零入包且背包无任何可容纳目标掉落的空位，立刻停止继续把剩余方块挖落在地。
+      if (countGains() === before && !canInventoryAcceptDrops(bot, countedDrops)) break;
       if (!exact) await keep.light(undefined, 'travel');
       if (dug < count) {
         await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));

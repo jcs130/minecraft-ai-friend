@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 import { overviewArgumentError, type OverviewOptions, type OverviewMetadata } from './visual-overview.ts';
+import { godViewArgumentError, type GodViewOptions, type GodViewMetadata } from './visual-godview.ts';
 import { visualFov } from './visual-fov.ts';
 
-export type MinecraftViewMode = 'first' | 'third' | '3dview' | 'dungeon' | 'overview' | 'submap';
+export type MinecraftViewMode = 'first' | 'third' | '3dview' | 'dungeon' | 'godview' | 'overview' | 'submap';
 
 export interface SubmapObservedEntityMarker {
   at: [number, number, number];
@@ -85,6 +86,9 @@ export interface MinecraftViewCaptureOptions {
   submap?: SubmapOptions;
   /** Read moving-world overlays only after renderer readiness. Never serialized to the browser. */
   sampleSubmap?: () => SubmapOptions;
+  godview?: GodViewOptions;
+  /** Read building/target framing after renderer readiness. Never serialized to the browser. */
+  sampleGodView?: () => GodViewOptions;
   width?: number;
   height?: number;
   includeHud?: boolean;
@@ -103,6 +107,7 @@ export interface MinecraftViewCapture {
   includesHud?: boolean;
   overview?: OverviewMetadata;
   submap?: SubmapMetadata;
+  godview?: GodViewMetadata;
   timings?: { warmupMs: number; healthMs: number; browserMs: number; pageMs: number; sceneMs: number; pngMs: number; reusedPage: boolean };
 }
 
@@ -150,6 +155,8 @@ const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
 const SUBMAP_DEFAULT_WIDTH = 1152;
 const SUBMAP_DEFAULT_HEIGHT = 576;
+const GODVIEW_DEFAULT_WIDTH = 960;
+const GODVIEW_DEFAULT_HEIGHT = 540;
 const DEFAULT_TIMEOUT_MS = 18_000;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 const LEGACY_SESSION_MS = 50_000;
@@ -299,16 +306,20 @@ export class MinecraftViewCaptureManager {
   async capture(options: MinecraftViewCaptureOptions): Promise<MinecraftViewCapture> {
     const origin = localViewerOrigin(options.viewerUrl);
     const mode = options.mode === 'dungeon' ? '3dview' : options.mode ?? 'first';
-    if (!['first', 'third', '3dview', 'overview', 'submap'].includes(mode)) throw new RangeError('invalid Minecraft view mode');
+    if (!['first', 'third', '3dview', 'godview', 'overview', 'submap'].includes(mode)) throw new RangeError('invalid Minecraft view mode');
     let fov = visualFov(mode, options.fov);
     const overviewError = overviewArgumentError(mode, options.overview, options.includeHud);
     if (overviewError) throw new RangeError(overviewError);
+    const godViewError = godViewArgumentError(mode, options.godview, options.includeHud);
+    if (godViewError) throw new RangeError(godViewError);
     if (mode === 'submap' && options.includeHud === true) {
       throw new RangeError('submap 不支持 include_hud；状态栏与坐标标注始终包含在图中');
     }
     const width = mode === 'submap' ? viewportDimension(options.width ?? options.submap?.width, SUBMAP_DEFAULT_WIDTH, 640, 1280)
+      : mode === 'godview' ? viewportDimension(options.width ?? options.godview?.width, GODVIEW_DEFAULT_WIDTH, 640, 1920)
       : viewportDimension(options.width, DEFAULT_WIDTH, 640, 1920);
     const height = mode === 'submap' ? viewportDimension(options.height ?? options.submap?.height, SUBMAP_DEFAULT_HEIGHT, 360, 720)
+      : mode === 'godview' ? viewportDimension(options.height ?? options.godview?.height, GODVIEW_DEFAULT_HEIGHT, 360, 1080)
       : viewportDimension(options.height, DEFAULT_HEIGHT, 360, 1080);
     const timeoutMs = viewportDimension(options.timeoutMs, DEFAULT_TIMEOUT_MS, 1_000, 60_000);
     const generation = this.generation;
@@ -361,8 +372,8 @@ export class MinecraftViewCaptureManager {
       }
       if (!health.ok) throw new VisualCaptureError('unavailable', '本地 viewer 尚未就绪');
       const native = health.schemaVersion === 1 && health.mode === 'live_same_player_connection' && health.readOnly === true;
-      if (native && (mode === 'overview' || mode === 'submap' || options.fov !== undefined)) {
-        throw new VisualCaptureError('unavailable', '当前原生观战支持 first、third、3dview 实景截图；坐标俯视/局部静态地图和自定义视野角度尚未接入。请改用这些实际视角，精确地形用 mc_scout 核对。');
+      if (native && (mode === 'overview' || mode === 'submap' || mode === 'godview' || options.fov !== undefined)) {
+        throw new VisualCaptureError('unavailable', '当前原生观战支持 first、third、3dview 实景截图；坐标俯视/上帝视角/局部静态地图和自定义视野角度尚未接入。请改用这些实际视角，精确地形用 mc_scout 核对。');
       }
       // Native cameras keep their actual configured angle. Do not claim the
       // legacy default was applied when no explicit angle was requested.
@@ -403,14 +414,14 @@ export class MinecraftViewCaptureManager {
         const pageStarted = performance.now();
         session.leaseKey = randomUUID();
         session.page = await session.browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1,
-          ...(captureLane ? { extraHTTPHeaders: { ...(mode === 'submap' ? { 'x-mc-viewer-submap': '1' } : {}), 'x-mc-viewer-capture': '1', 'x-mc-viewer-capture-key': session.leaseKey } } : {}) });
+          ...(captureLane ? { extraHTTPHeaders: { ...(mode === 'submap' ? { 'x-mc-viewer-submap': '1' } : {}), ...(mode === 'godview' ? { 'x-mc-viewer-godview': '1' } : {}), 'x-mc-viewer-capture': '1', 'x-mc-viewer-capture-key': session.leaseKey } } : {}) });
         session.mode = mode; session.fov = fov; session.width = width; session.height = height;
         session.includeHud = options.includeHud === true;
         session.captureLane = captureLane;
         const pagePath = native && mode === 'first' ? '/?photo=1'
-          : mode === 'overview' || mode === 'submap' ? '/third/?photo=1' : fov === undefined ? `/${mode}/?photo=1`
+          : mode === 'overview' || mode === 'submap' || mode === 'godview' ? '/third/?photo=1' : fov === undefined ? `/${mode}/?photo=1`
           : `${mode === 'first' ? '/' : '/third/'}?photo=1&fov=${fov}`;
-        const nearby = captureLane && !native ? (mode === 'submap' ? '&distance=4' : '&distance=2') : '';
+        const nearby = captureLane && !native ? (mode === 'submap' || mode === 'godview' ? '&distance=4' : '&distance=2') : '';
         await session.page.goto(`${origin}${pagePath}${nearby}${options.includeHud === true ? '' : '&clean=1'}`, { waitUntil: 'domcontentloaded', timeout: remaining(deadlineAtMs) });
         session.openedAtMs = Date.now();
         await session.page.addStyleTag({ content: 'body[data-cortico-capture-hide-hud="true"] *{visibility:hidden!important}body[data-cortico-capture-hide-hud="true"] canvas[data-cortico-capture-scene="true"]{visibility:visible!important}' });
@@ -457,7 +468,30 @@ export class MinecraftViewCaptureManager {
       let png: Buffer;
       let overview: OverviewMetadata | undefined;
       let submap: SubmapMetadata | undefined;
-      if (mode === 'submap') {
+      let godview: GodViewMetadata | undefined;
+      if (mode === 'godview') {
+        const godViewInput: GodViewOptions = { ...options.godview, ...options.sampleGodView?.(), width, height };
+        const rendered = await page.evaluate((input: GodViewOptions) => {
+          const capture = (globalThis as unknown as {
+            __mcGodViewCapture?: (opts: GodViewOptions) => { png: string; metadata: GodViewMetadata };
+          }).__mcGodViewCapture;
+          if (!capture) throw new Error('当前 viewer 尚未升级上帝视角渲染模块；请更新匹配的共享可视化资源');
+          return capture(input);
+        }, godViewInput).catch(error => {
+          throw new VisualCaptureError('renderer', `上帝视角渲染失败：${error instanceof Error ? error.message.slice(0, 240) : '未知错误'}`, { cause: error });
+        });
+        assertNotAborted(signal);
+        remaining(deadlineAtMs);
+        if (rendered.metadata?.schema !== 'mc-godview/v1'
+          || rendered.metadata.source !== 'client-loaded-world'
+          || rendered.metadata.width !== width || rendered.metadata.height !== height
+          || !Array.isArray(rendered.metadata.panels) || rendered.metadata.panels.length === 0)
+          throw new VisualCaptureError('renderer', '上帝视角协议版本不匹配；需要同版共享可视化资源');
+        if (!rendered.png.startsWith('data:image/png;base64,') || rendered.png.length > MAX_PNG_BYTES * 1.4)
+          throw new VisualCaptureError('renderer', '上帝视角返回格式异常');
+        png = Buffer.from(rendered.png.slice('data:image/png;base64,'.length), 'base64');
+        godview = rendered.metadata;
+      } else if (mode === 'submap') {
         const submapInput: SubmapOptions = { ...options.submap, ...options.sampleSubmap?.(), width, height };
         const rendered = await page.evaluate((input: SubmapOptions) => {
           const capture = (globalThis as unknown as {
@@ -516,8 +550,8 @@ export class MinecraftViewCaptureManager {
       } else {
         await this.closePage(origin, session);
       }
-      return { png, mode, fov, width, height, capturedAt: submap?.capturedAt ?? overview?.capturedAt ?? new Date().toISOString(), viewerVersion: health.version,
-        includesHud: options.includeHud === true, ...(overview ? { overview } : {}), ...(submap ? { submap } : {}), timings };
+      return { png, mode, fov, width, height, capturedAt: godview?.capturedAt ?? submap?.capturedAt ?? overview?.capturedAt ?? new Date().toISOString(), viewerVersion: health.version,
+        includesHud: options.includeHud === true, ...(overview ? { overview } : {}), ...(submap ? { submap } : {}), ...(godview ? { godview } : {}), timings };
     } catch (error) {
       await close();
       if (this.generation !== generation) throw new VisualCaptureError('cancelled', 'viewer 截图已取消', { cause: error });

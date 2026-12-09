@@ -95,7 +95,9 @@ export function installNavigationFallCosts(bot: Bot, movements: Movements): void
     const game = bot.game as typeof bot.game & { minY?: number };
     const minY = typeof game?.minY === 'number' && Number.isFinite(game.minY) ? game.minY : -64;
     while (block.position && block.position.y >= minY && node.y - block.position.y <= this.maxDropDown + 1) {
-      if (block.liquid && block.safe) return node.y - block.position.y <= this.maxDropDown ? block : null;
+      // Deep cliff dives (>5 blocks) into water trigger Reflexes.watchFall (>=6 blocks)
+      // and dump a land-routing bot into open sea; cap routine liquid drops to 5 blocks.
+      if (block.liquid && block.safe) return node.y - block.position.y <= Math.min(this.maxDropDown, 5) ? block : null;
       if (block.physical) {
         const landing = this.getBlock(block.position, 0, 1, 0), head = this.getBlock(block.position, 0, 2, 0);
         if (!landing.position || !head.position || !landing.safe || !head.safe) return null;

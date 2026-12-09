@@ -9,6 +9,17 @@ lockdown({ errorTaming: 'unsafe', consoleTaming: 'safe' });
 
 let serial = 0;
 const pending = new Map();
+const logs = [];
+const formatLogArg = (arg) => {
+  if (typeof arg === 'string') return arg;
+  try { return JSON.stringify(arg); } catch { return String(arg); }
+};
+const log = harden((...args) => {
+  if (logs.length >= 32) return;
+  logs.push(args.map(formatLogArg).join(' ').slice(0, 240));
+});
+const sandboxConsole = harden({ log, info: log, warn: log, error: log, debug: log });
+const vec3 = harden((x, y, z) => new Vec3(x, y, z));
 const rpc = harden((method, args = {}, scope) => {
   const result = new Promise((resolve, reject) => {
     const id = ++serial;
@@ -85,15 +96,16 @@ function capabilities(scope) {
     get() { throw new TypeError(`bot.${key} is not a live object in this worker. Use await bot.read("${key}") or await bot.read("entitySnapshot") for a detached, read-only observation.`); },
     enumerable: false,
   });
+  if (bot) Object.defineProperty(bot, 'vec3', { value: vec3, enumerable: false });
   const library = workerData.gameLibrary && bot ? programLibrary(bot,
     (name,args) => readNow('mindcraft',{family:'world',name,args},scope),
     (name,args) => rpc('mindcraft',{family:'skills',name,args},scope)) : {};
-  return { ...library, mc: harden({ capabilities: () => rpc('capabilities', {}, scope), state: () => rpc('state', {}, scope), do: (steps, options) => {
+  return { ...library, log, console: sandboxConsole, mc: harden({ capabilities: () => rpc('capabilities', {}, scope), state: () => rpc('state', {}, scope), do: (steps, options) => {
       if(options!==undefined&&(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(k=>k!=='queue')
         || !['append','now','afterCheckpoint'].includes(options.queue)))throw new TypeError('mc.do options must be {queue:"append"|"now"|"afterCheckpoint"}');
       return rpc('do', { steps, ...(options===undefined?{}:{queue:options.queue}) }, scope);
     },
-    flightPlan: args => rpc('flightPlan', args, scope), swimPlan: args => rpc('swimPlan', args, scope) }), ...(bot ? { bot: harden(bot), Vec3: harden(Vec3),goals:harden({GoalBlock,GoalNear}) } : {}) };
+    flightPlan: args => rpc('flightPlan', args, scope), swimPlan: args => rpc('swimPlan', args, scope) }), ...(bot ? { bot: harden(bot), Vec3: harden(Vec3), vec3, goals:harden({GoalBlock,GoalNear}) } : {}) };
 }
 
 try {
@@ -109,7 +121,7 @@ try {
     result = workerData.validate ? { valid: true } : await program();
   }
   if (workerData.validate) result = { ...result, scope: 'syntax-only', executed: false };
-  parentPort.postMessage({ kind: 'done', value: result === undefined ? null : result });
+  parentPort.postMessage({ kind: 'done', value: result === undefined ? null : result, ...(logs.length ? { logs } : {}) });
 } catch (error) {
-  parentPort.postMessage({ kind: 'error', error: String(error).slice(0, 1600) });
+  parentPort.postMessage({ kind: 'error', error: String(error).slice(0, 1600), ...(logs.length ? { logs } : {}) });
 }

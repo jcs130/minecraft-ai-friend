@@ -132,6 +132,7 @@ describe('parametric architecture DSL (ops)', () => {
     const schema = BLUEPRINT_SUBMIT_TOOL.parameters.properties.ops;
     expect(schema.items.properties.op.enum).toEqual([
       'set', 'fill', 'walls', 'frame', 'gable_roof', 'hip_roof', 'window', 'door', 'staircase',
+      'plinth', 'porch', 'chimney', 'flower_box', 'lantern_post', 'archway',
     ]);
     expect(schema.items.properties.from).toMatchObject({ minItems: 3, maxItems: 3 });
     const legacy = { site_mode: 'new', size_xyz: [2, 1, 2], palette: ['minecraft:stone', 'minecraft:air'] };

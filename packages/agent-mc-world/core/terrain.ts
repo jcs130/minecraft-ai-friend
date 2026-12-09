@@ -918,7 +918,7 @@ function inventoryLabel(items: ItemStack[], name: string): string {
  * 物品栏变化独立核对执行器回执，并附带变化后的总数；无变化时返回 null。
  * 总数不受事件迟到或合批影响，可直接判断目标数量是否满足。
  */
-function inventoryDelta(prev: ItemStack[], cur: ItemStack[]): string | null {
+function inventoryDelta(prev: ItemStack[], cur: ItemStack[]): { text: string; gained: boolean } | null {
   const before = countByName(prev);
   const after = countByName(cur);
   const gained: string[] = [];
@@ -934,7 +934,7 @@ function inventoryDelta(prev: ItemStack[], cur: ItemStack[]): string | null {
   const parts: string[] = [];
   if (gained.length > 0) parts.push(`包里多了 ${gained.join('、')}`);
   if (lost.length > 0) parts.push(`${gained.length > 0 ? '' : '包里'}少了 ${lost.join('、')}`);
-  return parts.length > 0 ? parts.join(',') : null;
+  return parts.length > 0 ? { text: parts.join(','), gained: gained.length > 0 } : null;
 }
 
 interface WorldDelta {
@@ -945,6 +945,8 @@ interface WorldDelta {
    * 只换来一句无话可说,调用方据此选搭车档。
    */
   inventoryOnly: boolean;
+  /** 本帧是否观察到物品栏新增物品（用于空闲或跟随途中收到玩家递物时及时唤醒）。 */
+  inventoryGained: boolean;
 }
 
 /**
@@ -958,6 +960,7 @@ export function worldDelta(
 ): WorldDelta {
   const notes: string[] = [];
   let inventoryNotes = 0;
+  let inventoryGained = false;
   const sameDimension = prev.dimension.replace(/^minecraft:/, '') === cur.dimension.replace(/^minecraft:/, '');
   if (sameDimension && spatialReady) {
     const dx = cur.position.x - prev.position.x;
@@ -982,8 +985,9 @@ export function worldDelta(
   if (prev.invSynced && cur.invSynced) {
     const inv = inventoryDelta(prev.inventory, cur.inventory);
     if (inv) {
-      notes.push(inv);
+      notes.push(inv.text);
       inventoryNotes++;
+      inventoryGained = inv.gained;
     }
   }
   // 此处只报告饥饿变化;伤害事件由包含攻击者信息和反射去重的 World 播报处理。
@@ -992,7 +996,7 @@ export function worldDelta(
   }
 
   // 敌对/友好实体的进出由 World 的接近状态机报告(16 进/24 出滞回),不在摘要里重复。
-  return { notes, inventoryOnly: notes.length > 0 && notes.length === inventoryNotes };
+  return { notes, inventoryOnly: notes.length > 0 && notes.length === inventoryNotes, inventoryGained };
 }
 
 /** 昼夜转换检测:跨过夜幕(13000)或黎明(23000)返回一句话,否则 null */

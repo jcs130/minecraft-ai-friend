@@ -1,34 +1,46 @@
 import { randomUUID } from 'node:crypto';
 import type { ToolDef } from './support/host-contract.ts';
+import { GODVIEW_COMPACT_SCHEMA, normalizeGodViewInput, type GodViewOptions } from './visual-godview.ts';
 
 
-export type AnalysisKind = 'view' | 'blueprint' | 'battle';
+export type AnalysisKind = 'view' | 'blueprint' | 'battle' | 'diagnose' | 'script';
 
 export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
-export const SCENE_REVIEW_MODES = ['first', 'third', 'overview', 'submap'] as const;
+export const GODVIEW_REVIEW_PNG_LIMIT = 2 * 1024 * 1024;
+export const SCENE_REVIEW_MODES = ['first', 'third', 'godview', 'overview', 'submap'] as const;
 export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique', 'structure_survey'] as const;
 type SceneReviewMode = typeof SCENE_REVIEW_MODES[number];
 type SceneReviewPurpose = typeof SCENE_REVIEW_PURPOSES[number];
 
 export function parseSceneReview(args: Record<string, unknown>): {
-  mode?: SceneReviewMode; purpose?: SceneReviewPurpose; focus?: string; force_image?: boolean;
+  mode?: SceneReviewMode; purpose?: SceneReviewPurpose; focus?: string; force_image?: boolean; godview?: GodViewOptions;
 } | null {
-  const { mode, purpose, focus, force_image } = args;
-  if (Object.keys(args).some(key => !['force_image', 'mode', 'focus', 'purpose'].includes(key))
+  const { mode, purpose, focus, force_image, godview } = args;
+  if (Object.keys(args).some(key => !['force_image', 'mode', 'focus', 'purpose', 'godview'].includes(key))
     || (force_image !== undefined && typeof force_image !== 'boolean')
     || (mode !== undefined && !SCENE_REVIEW_MODES.some(value => value === mode))
     || (focus !== undefined && (typeof focus !== 'string' || focus.length > 200))
-    || (purpose !== undefined && !SCENE_REVIEW_PURPOSES.some(value => value === purpose))
-    || (purpose === 'structure_survey' && mode !== undefined && mode !== 'first' && mode !== 'third')) return null;
+    || (purpose !== undefined && !SCENE_REVIEW_PURPOSES.some(value => value === purpose))) return null;
+  let normalizedGodView: GodViewOptions | undefined;
+  let resolvedMode = mode as SceneReviewMode | undefined;
+  if (godview !== undefined) {
+    if (resolvedMode !== undefined && resolvedMode !== 'godview') return null;
+    const parsed = normalizeGodViewInput(godview);
+    if (!parsed) return null;
+    normalizedGodView = parsed;
+    if (resolvedMode === undefined) resolvedMode = 'godview';
+  }
+  if (purpose === 'structure_survey' && resolvedMode !== undefined && resolvedMode !== 'first' && resolvedMode !== 'third') return null;
   return {
-    mode: mode as SceneReviewMode | undefined,
+    mode: resolvedMode,
     purpose: purpose as SceneReviewPurpose | undefined,
     focus: typeof focus === 'string' ? focus.trim() : undefined,
     force_image: force_image as boolean | undefined,
+    ...(normalizedGodView ? { godview: normalizedGodView } : {}),
   };
 }
 
-export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|overview|submap), focus (<=200), purpose (general|build_critique|structure_survey). structure_survey requires first or third view.';
+export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|godview|overview|submap), focus (<=200), purpose (general|build_critique|structure_survey), and godview (for mode=godview drone framing). structure_survey requires first or third view.';
 type Terminal = 'completed' | 'failed' | 'cancelled' | 'stale' | 'timed_out';
 type Status = 'accepted' | 'running' | Terminal;
 
@@ -36,6 +48,8 @@ export interface MinecraftAnalysisWork {
   kind: AnalysisKind;
   scope: string;
   subject: string;
+  /** 可选单任务超时上限（默认 45s；深思考 diagnose/script 可放宽至 180s）。 */
+  deadlineMs?: number;
   current(): boolean;
   run(signal: AbortSignal): Promise<string>;
 }
@@ -120,7 +134,7 @@ export class MinecraftAnalysisJobs {
     let onAbort: (() => void) | undefined;
     let status: Terminal;
     let text: string;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, this.deadlineMs);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, work.deadlineMs ?? this.deadlineMs);
     try {
       signal.throwIfAborted();
       receipt.status = 'running';
@@ -135,8 +149,9 @@ export class MinecraftAnalysisJobs {
         const output = await Promise.race([work.run(signal), aborted]);
         signal.throwIfAborted();
         const current = work.current();
+        const maxChars = work.kind === 'script' || work.kind === 'diagnose' ? 2800 : 1200;
         status = current ? 'completed' : 'stale';
-        text = current ? output.trim().slice(0, 1200) : '现场已变化，本次结果作废。';
+        text = current ? output.trim().slice(0, maxChars) : '现场已变化，本次结果作废。';
       }
     } catch (error) {
       status = signal.aborted ? (timedOut ? 'timed_out' : 'cancelled') : work.current() ? 'failed' : 'stale';
@@ -161,18 +176,20 @@ export class MinecraftAnalysisJobs {
 export const MINECRAFT_ANALYSIS_TOOL = {
   name: 'mc_analyze',
   tags: ['read'],
-  description: '异步只读分析。view 拍当前实景看布局，blueprint 用已加载蓝图和 at 预演，battle 评估当前可见战况。受理后继续做事，结果会到 minecraft.analysis；用原 job_id 查询或取消。',
+  description: '异步分析与深思考委派。view 拍实景，blueprint 预演蓝图，battle 评战况，diagnose 委派深思考诊断卡死/阻塞根因，script 委派深思考编写 mc_script 异步 JS 函数体。受理后继续做事，结果随 minecraft.analysis 送达；用 job_id 查询或取消。',
   parameters: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      op: { type: 'string', enum: ['view', 'blueprint', 'battle', 'status', 'cancel'] },
+      op: { type: 'string', enum: ['view', 'blueprint', 'battle', 'diagnose', 'script', 'status', 'cancel'] },
       blueprint: { type: 'string', maxLength: 32 },
       at: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
       force_image: { type: 'boolean' },
       focus: { type: 'string', maxLength: 200 },
+      brief: { type: 'string', maxLength: 2000, description: 'diagnose/script 专用：待深思考的问题、卡死报错或需要编写的脚本需求。' },
       mode: { type: 'string', enum: [...SCENE_REVIEW_MODES], description: 'view only. Overview requires a viewer restricted to seen terrain.' },
       purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES], description: 'view only. structure_survey compares visible geometry and blocks without assigning ownership or permission.' },
+      godview: GODVIEW_COMPACT_SCHEMA,
       job_id: { type: 'string', maxLength: 40 },
     },
     required: ['op'],

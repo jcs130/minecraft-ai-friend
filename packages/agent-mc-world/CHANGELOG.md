@@ -1,3 +1,10 @@
+## 0.5.7-rc.160-preview.291
+
+- Enforce strict front-face and interaction line-of-sight (`canClickBlockFace`, `visibleInteractionFace`, `interactionBlockVisible`) across `placeConfirmed`, `installConfirmedDig`, `tryPlaceIntoCell`, `padAdjacent`, `placeBlockNearby`, `skillBuild`, `skillExcavate`, `skillTunnel`, `skillGather`, `temporary-scaffold`, `containers`, and `mc_script` (`method-mineflayer`), eliminating through-wall/ceiling/floor placement and through-glass digging.
+- Normalize `WorksBook` dimension keys (`minecraft:overworld` ↔ `overworld`), add `matchesWorkBlock` (dirt/grass/farmland, stripped wood, copper stages) and `claimLegacyInBox`, allow single-cell `excavate` `storage:"remove"` on chests with attached own/confirmed fixtures (e.g., `oak_wall_sign`), point `preservedCell` at the actual fixture, record `ensureStation` and `mc_script placeBlock` in `works`, and replace dead-end `collect` hints with actionable `excavate` `built:"remove"` guidance.
+- Fix `mc_memory` scope stability (`unknown-world` fallback only, preserving live world scopes), align `recallForFastChat` scope with `mc_memory`, expose `ownBase` facts (bound blueprints including completed builds, verified/legacy `works`, nearby chests) in `requestFacts()`, tag ownership in `observeCampLayout`, attach `liveBaseMatch` to memory lookups, and lead `mc_visual` `structure_survey` with verified own-structure facts.
+- Fix Windows 15.625 ms timer cadence stretch in both `simple-voice-chat-udp-worker.mjs` and `svc-viewer-audio.ts` via monotonic deadline pacing (eliminating 0.64x speed SVC voice stutter), disable 30s viewer mirror capture on `mc_svc perform` (`program: true`), emit `minecraft.voice` (`meta.svcPerformance`) on terminal song states, surface upstream HTTP 503/JSON diagnostics in `SvcPublicSpeech`, add `OPUS_APPLICATION_AUDIO` (`cmd 4`) mode in `OfficialSvcOpusOracle.java` for singing fidelity, and align `outboundChatCooldown` duplicate suppression with `chatInputEpoch`.
+
 ## 0.5.7-rc.160-preview.258
 
 - Add 15s cross-round `mc_queue` anti-poll cooldown that compacts redundant running-task status polls and warns against polling instead of `end_turn`.

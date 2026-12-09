@@ -245,7 +245,7 @@ describe('System-1 Decisions Chat Classifier', () => {
       expect(turn2Req.activeDialogueWithSpeaker.active).toBe(true);
       expect(turn2Req.recentTranscript.some((l: string) => l.includes('我: 我在北边海滩上找村子呢'))).toBe(true);
 
-      // 4) Borderline message from NearFriend (pResp = 0.48) -> Tier 2 piggyback_advisory (borderline)
+      // 4) Borderline message from NearFriend (pResp = 0.48) right after bot_just_spoke -> wakes via debounce (not flush) with neutral advisory so System 2 decides without 60s freeze
       request.mockResolvedValueOnce({
         answers: {
           chat_route: { choice: 'reply_public', confidence: 0.48, probabilities: { ignore: 0.52, reply_public: 0.38, action_request: 0.10 } },
@@ -255,7 +255,7 @@ describe('System-1 Decisions Chat Classifier', () => {
       const idxNear = r.host.events.length;
       r.bot.emit('chat', 'NearFriend', '缺种子吗', '', { toString: () => '<NearFriend> 缺种子吗' });
       await new Promise(res => setTimeout(res, 25));
-      expect(r.host.pushOpts[idxNear]).toMatchObject({ trigger: 'piggyback' });
+      expect(r.host.pushOpts[idxNear]).toMatchObject({ trigger: 'debounce' });
       expect(r.host.events[idxNear]?.text).toContain('旁听参考：不确定是否在找你');
       const nearReq = request.mock.calls[request.mock.calls.length - 1]![0].state as any;
       expect(nearReq.spatial).toMatchObject({ distanceBlocks: 4, speakerLookingAtMe: true, otherPlayersNearSpeaker: 0, onlineOtherPlayers: 3 });

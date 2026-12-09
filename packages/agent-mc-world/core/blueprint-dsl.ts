@@ -22,6 +22,12 @@ const OP_FIELDS = {
   window: ['at', 'facing', 'width', 'height', 'pane', 'sill', 'shutter'],
   door: ['at', 'facing', 'block', 'hinge', 'clear_front_back'],
   staircase: ['from', 'facing', 'height', 'block', 'support', 'clear_headroom'],
+  plinth: ['from', 'to', 'block', 'blend', 'corners', 'cap'],
+  porch: ['at', 'facing', 'width', 'depth', 'height', 'floor', 'pillar', 'roof', 'fence', 'lantern'],
+  chimney: ['at', 'height', 'block', 'blend', 'cap', 'smoke'],
+  flower_box: ['at', 'facing', 'width', 'soil', 'trim', 'flower'],
+  lantern_post: ['at', 'facing', 'height', 'base', 'post', 'arm', 'lantern'],
+  archway: ['at', 'facing', 'width', 'height', 'block', 'stair'],
 } satisfies Record<string, readonly string[]>;
 export const BLUEPRINT_OP_NAMES = Object.keys(OP_FIELDS);
 
@@ -228,11 +234,11 @@ export function compileBlueprintOps(
         continue;
       }
 
+      const blend = raw.blend !== undefined ? parseBlend(raw.blend, `${p}.blend`) : null;
+      if (blend && !blend.ok) return { error: blend.error };
       if (raw.block !== undefined && raw.blend !== undefined) {
         return { error: `${p}.block 和 blend 二选一` };
       }
-      const blend = raw.blend !== undefined ? parseBlend(raw.blend, `${p}.blend`) : null;
-      if (blend && !blend.ok) return { error: blend.error };
       const baseRes = blend ? null : normalizeState(raw.block, `${p}.block`);
       if (baseRes && !baseRes.ok) return { error: baseRes.error };
       const cornerRes = op === 'walls' && raw.corners !== undefined
@@ -476,6 +482,289 @@ export function compileBlueprintOps(
           paint(cx, cy + 2, cz, 'minecraft:air');
         }
       }
+      continue;
+    }
+
+    if (op === 'plinth') {
+      const from = isIntTuple3(raw.from, `${p}.from`);
+      if (typeof from === 'string') return { error: from };
+      const to = isIntTuple3(raw.to, `${p}.to`);
+      if (typeof to === 'string') return { error: to };
+      const box = orderedBox(from, to);
+      const bErr = checkBox(box, p);
+      if (bErr) return { error: bErr };
+      if (raw.block !== undefined && raw.blend !== undefined) return { error: `${p}.block 和 blend 二选一` };
+      const blend = raw.blend !== undefined ? parseBlend(raw.blend, `${p}.blend`) : null;
+      if (blend && !blend.ok) return { error: blend.error };
+      const baseRes = blend ? null : normalizeState(raw.block === undefined ? 'minecraft:cobblestone' : raw.block, `${p}.block`);
+      if (baseRes && !baseRes.ok) return { error: baseRes.error };
+      const cornerRes = raw.corners !== undefined ? normalizeState(raw.corners, `${p}.corners`) : null;
+      if (cornerRes && !cornerRes.ok) return { error: cornerRes.error };
+      const cornerState = cornerRes && isAxisBlock(cornerRes.value)
+        ? mergeProps(cornerRes.value, { axis: 'y' }) : cornerRes?.value ?? null;
+      const capRes = raw.cap !== undefined ? normalizeState(raw.cap, `${p}.cap`) : null;
+      if (capRes && !capRes.ok) return { error: capRes.error };
+
+      for (let y = box.y0; y <= box.y1; y++) {
+        for (let z = box.z0; z <= box.z1; z++) {
+          for (let x = box.x0; x <= box.x1; x++) {
+            const isCorner = (x === box.x0 || x === box.x1) && (z === box.z0 || z === box.z1);
+            if (isCorner && cornerState) {
+              paint(x, y, z, cornerState);
+            } else {
+              paint(x, y, z, blend ? pickBlend(blend.entries, blend.total, x, y, z, idx + 1) : baseRes!.value);
+            }
+          }
+        }
+      }
+      if (capRes) {
+        const capState = capRes.value.includes('_slab')
+          ? mergeProps(capRes.value, { type: 'top' }) : capRes.value;
+        for (let z = box.z0; z <= box.z1; z++) {
+          for (let x = box.x0; x <= box.x1; x++) {
+            const onEdge = x === box.x0 || x === box.x1 || z === box.z0 || z === box.z1;
+            const isCorner = (x === box.x0 || x === box.x1) && (z === box.z0 || z === box.z1);
+            if (!onEdge || (isCorner && cornerState)) continue;
+            paint(x, box.y1, z, capState);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (op === 'porch') {
+      const at = isIntTuple3(raw.at, `${p}.at`);
+      if (typeof at === 'string') return { error: at };
+      if (!isCardinalDir(raw.facing)) return { error: `${p}.facing 必须是 north/south/west/east` };
+      const width = raw.width === undefined ? 3 : raw.width;
+      const depth = raw.depth === undefined ? 2 : raw.depth;
+      const height = raw.height === undefined ? 3 : raw.height;
+      if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1 || width > 7) {
+        return { error: `${p}.width 必须是 1..7` };
+      }
+      if (typeof depth !== 'number' || !Number.isSafeInteger(depth) || depth < 1 || depth > 5) {
+        return { error: `${p}.depth 必须是 1..5` };
+      }
+      if (typeof height !== 'number' || !Number.isSafeInteger(height) || height < 2 || height > 5) {
+        return { error: `${p}.height 必须是 2..5` };
+      }
+      const floorRes = normalizeState(raw.floor === undefined ? 'minecraft:oak_planks' : raw.floor, `${p}.floor`);
+      if (!floorRes.ok) return { error: floorRes.error };
+      const pillarRes = normalizeState(raw.pillar === undefined ? 'minecraft:oak_fence' : raw.pillar, `${p}.pillar`);
+      if (!pillarRes.ok) return { error: pillarRes.error };
+      const pillarState = isAxisBlock(pillarRes.value) ? mergeProps(pillarRes.value, { axis: 'y' }) : pillarRes.value;
+      const roofRes = normalizeState(raw.roof === undefined ? 'minecraft:oak_slab' : raw.roof, `${p}.roof`);
+      if (!roofRes.ok) return { error: roofRes.error };
+      const fenceRes = raw.fence !== undefined ? normalizeState(raw.fence, `${p}.fence`) : null;
+      if (fenceRes && !fenceRes.ok) return { error: fenceRes.error };
+      const lanternRes = raw.lantern !== undefined ? normalizeState(raw.lantern, `${p}.lantern`) : null;
+      if (lanternRes && !lanternRes.ok) return { error: lanternRes.error };
+
+      const [outX, , outZ] = CARDINAL_VECTORS[raw.facing];
+      const latX = outX === 0 ? 1 : 0;
+      const latZ = outZ === 0 ? 1 : 0;
+      const minLat = -Math.floor((width - 1) / 2);
+      const maxLat = Math.ceil((width - 1) / 2);
+      const roofState = roofRes.value.includes('_slab')
+        ? mergeProps(roofRes.value, { type: 'bottom' })
+        : roofRes.value.includes('_stairs')
+          ? mergeProps(roofRes.value, { facing: oppositeDir(raw.facing), half: 'bottom' })
+          : roofRes.value;
+
+      for (let d = 0; d < depth; d++) {
+        for (let lat = minLat; lat <= maxLat; lat++) {
+          const cx = at[0] + d * outX + lat * latX;
+          const cz = at[2] + d * outZ + lat * latZ;
+          for (let y = at[1]; y <= at[1] + height; y++) {
+            if (!inBounds(cx, y, cz)) return { error: `${p} 门廊 (${cx},${y},${cz}) 超出 size_xyz 范围` };
+          }
+          paint(cx, at[1], cz, floorRes.value);
+          for (let y = at[1] + 1; y < at[1] + height; y++) {
+            paint(cx, y, cz, 'minecraft:air');
+          }
+          paint(cx, at[1] + height, cz, roofState);
+        }
+      }
+      const pillarLats = minLat === maxLat ? [minLat] : [minLat, maxLat];
+      for (const lat of pillarLats) {
+        const px = at[0] + (depth - 1) * outX + lat * latX;
+        const pz = at[2] + (depth - 1) * outZ + lat * latZ;
+        for (let y = at[1] + 1; y < at[1] + height; y++) {
+          paint(px, y, pz, pillarState);
+        }
+        if (fenceRes && minLat < maxLat) {
+          for (let d = 0; d < depth - 1; d++) {
+            paint(at[0] + d * outX + lat * latX, at[1] + 1, at[2] + d * outZ + lat * latZ, fenceRes.value);
+          }
+        }
+      }
+      if (lanternRes && height >= 3) {
+        const dMid = Math.floor((depth - 1) / 2);
+        const lx = at[0] + dMid * outX;
+        const lz = at[2] + dMid * outZ;
+        const lId = parseBlockState(lanternRes.value).id.replace(/^minecraft:/, '');
+        const lanternState = lId.endsWith('lantern') ? mergeProps(lanternRes.value, { hanging: 'true' }) : lanternRes.value;
+        paint(lx, at[1] + height - 1, lz, lanternState);
+      }
+      continue;
+    }
+
+    if (op === 'chimney') {
+      const at = isIntTuple3(raw.at, `${p}.at`);
+      if (typeof at === 'string') return { error: at };
+      const height = raw.height;
+      if (typeof height !== 'number' || !Number.isSafeInteger(height) || height < 2 || height > 16) {
+        return { error: `${p}.height 必须是 2..16` };
+      }
+      if (raw.smoke !== undefined && typeof raw.smoke !== 'boolean') {
+        return { error: `${p}.smoke 必须是布尔值` };
+      }
+      if (raw.block !== undefined && raw.blend !== undefined) return { error: `${p}.block 和 blend 二选一` };
+      const blend = raw.blend !== undefined ? parseBlend(raw.blend, `${p}.blend`) : null;
+      if (blend && !blend.ok) return { error: blend.error };
+      const baseRes = blend ? null : normalizeState(raw.block === undefined ? 'minecraft:cobblestone' : raw.block, `${p}.block`);
+      if (baseRes && !baseRes.ok) return { error: baseRes.error };
+      const capRes = raw.cap !== undefined ? normalizeState(raw.cap, `${p}.cap`) : null;
+      if (capRes && !capRes.ok) return { error: capRes.error };
+
+      for (let i = 0; i < height; i++) {
+        if (!inBounds(at[0], at[1] + i, at[2])) return { error: `${p} 烟囱 (${at[0]},${at[1] + i},${at[2]}) 超出 size_xyz 范围` };
+      }
+      const withSmoke = raw.smoke === true;
+      const topIsCap = Boolean(capRes && (!withSmoke || height >= 3));
+      const smokeIndex = withSmoke ? (topIsCap ? height - 2 : height - 1) : -1;
+      const capIndex = topIsCap ? height - 1 : -1;
+
+      for (let i = 0; i < height; i++) {
+        const y = at[1] + i;
+        if (i === smokeIndex) {
+          paint(at[0], y, at[2], 'minecraft:campfire[lit=true]');
+        } else if (i === capIndex && capRes) {
+          const capState = capRes.value.includes('_slab')
+            ? mergeProps(capRes.value, { type: 'bottom' })
+            : capRes.value.includes('_trapdoor')
+              ? mergeProps(capRes.value, { half: 'bottom', open: 'false' })
+              : capRes.value;
+          paint(at[0], y, at[2], capState);
+        } else {
+          paint(at[0], y, at[2], blend ? pickBlend(blend.entries, blend.total, at[0], y, at[2], idx + 1) : baseRes!.value);
+        }
+      }
+      continue;
+    }
+
+    if (op === 'flower_box') {
+      const at = isIntTuple3(raw.at, `${p}.at`);
+      if (typeof at === 'string') return { error: at };
+      if (!isCardinalDir(raw.facing)) return { error: `${p}.facing 必须是 north/south/west/east` };
+      const width = raw.width === undefined ? 1 : raw.width;
+      if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1 || width > 5) {
+        return { error: `${p}.width 必须是 1..5` };
+      }
+      const soilRes = normalizeState(raw.soil === undefined ? 'minecraft:grass_block' : raw.soil, `${p}.soil`);
+      if (!soilRes.ok) return { error: soilRes.error };
+      const flowerRes = normalizeState(raw.flower === undefined ? 'minecraft:poppy' : raw.flower, `${p}.flower`);
+      if (!flowerRes.ok) return { error: flowerRes.error };
+      const trimRes = raw.trim === undefined
+        ? normalizeState('minecraft:spruce_trapdoor', `${p}.trim`)
+        : raw.trim === '' ? null : normalizeState(raw.trim, `${p}.trim`);
+      if (trimRes && !trimRes.ok) return { error: trimRes.error };
+
+      const [outX, , outZ] = CARDINAL_VECTORS[raw.facing];
+      const dx = outX === 0 ? 1 : 0;
+      const dz = outZ === 0 ? 1 : 0;
+      for (let i = 0; i < width; i++) {
+        const sxCell = at[0] + i * dx, syCell = at[1], szCell = at[2] + i * dz;
+        if (!inBounds(sxCell, syCell, szCell) || !inBounds(sxCell, syCell + 1, szCell)) {
+          return { error: `${p} 花箱 (${sxCell},${syCell},${szCell}) 超出 size_xyz 范围` };
+        }
+        paint(sxCell, syCell, szCell, soilRes.value);
+        paint(sxCell, syCell + 1, szCell, flowerRes.value);
+        if (trimRes) {
+          const tx = sxCell + outX, tz = szCell + outZ;
+          if (!inBounds(tx, syCell, tz)) return { error: `${p}.trim 花箱镶边 (${tx},${syCell},${tz}) 超出 size_xyz 范围` };
+          const trimState = trimRes.value.includes('_trapdoor')
+            ? mergeProps(trimRes.value, { facing: raw.facing, half: 'bottom', open: 'true' })
+            : trimRes.value.includes('_slab')
+              ? mergeProps(trimRes.value, { type: 'top' })
+              : trimRes.value;
+          paint(tx, syCell, tz, trimState);
+        }
+      }
+      continue;
+    }
+
+    if (op === 'lantern_post') {
+      const at = isIntTuple3(raw.at, `${p}.at`);
+      if (typeof at === 'string') return { error: at };
+      if (!isCardinalDir(raw.facing)) return { error: `${p}.facing 必须是 north/south/west/east` };
+      const height = raw.height === undefined ? 4 : raw.height;
+      if (typeof height !== 'number' || !Number.isSafeInteger(height) || height < 3 || height > 7) {
+        return { error: `${p}.height 必须是 3..7` };
+      }
+      const postRes = normalizeState(raw.post === undefined ? 'minecraft:spruce_fence' : raw.post, `${p}.post`);
+      if (!postRes.ok) return { error: postRes.error };
+      const baseRes = raw.base !== undefined ? normalizeState(raw.base, `${p}.base`) : postRes;
+      if (!baseRes.ok) return { error: baseRes.error };
+      const armRes = raw.arm !== undefined ? normalizeState(raw.arm, `${p}.arm`) : postRes;
+      if (!armRes.ok) return { error: armRes.error };
+      const lanternRes = normalizeState(raw.lantern === undefined ? 'minecraft:lantern' : raw.lantern, `${p}.lantern`);
+      if (!lanternRes.ok) return { error: lanternRes.error };
+
+      const [outX, , outZ] = CARDINAL_VECTORS[raw.facing];
+      const armX = at[0] + outX, armZ = at[2] + outZ;
+      for (let i = 0; i < height; i++) {
+        if (!inBounds(at[0], at[1] + i, at[2])) return { error: `${p} 灯柱超出 size_xyz 范围` };
+      }
+      if (!inBounds(armX, at[1] + height - 1, armZ) || !inBounds(armX, at[1] + height - 2, armZ)) {
+        return { error: `${p} 灯臂/悬灯超出 size_xyz 范围` };
+      }
+      for (let i = 0; i < height; i++) {
+        const res = i === 0 ? baseRes.value : postRes.value;
+        paint(at[0], at[1] + i, at[2], isAxisBlock(res) ? mergeProps(res, { axis: 'y' }) : res);
+      }
+      paint(armX, at[1] + height - 1, armZ, armRes.value);
+      const lId = parseBlockState(lanternRes.value).id.replace(/^minecraft:/, '');
+      const lanternState = lId.endsWith('lantern') ? mergeProps(lanternRes.value, { hanging: 'true' }) : lanternRes.value;
+      paint(armX, at[1] + height - 2, armZ, lanternState);
+      continue;
+    }
+
+    if (op === 'archway') {
+      const at = isIntTuple3(raw.at, `${p}.at`);
+      if (typeof at === 'string') return { error: at };
+      if (!isCardinalDir(raw.facing)) return { error: `${p}.facing 必须是 north/south/west/east` };
+      const width = raw.width === undefined ? 5 : raw.width;
+      const height = raw.height === undefined ? 4 : raw.height;
+      if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 3 || width > 7) {
+        return { error: `${p}.width 必须是 3..7` };
+      }
+      if (typeof height !== 'number' || !Number.isSafeInteger(height) || height < 3 || height > 7) {
+        return { error: `${p}.height 必须是 3..7` };
+      }
+      const blockRes = normalizeState(raw.block === undefined ? 'minecraft:stone_bricks' : raw.block, `${p}.block`);
+      if (!blockRes.ok) return { error: blockRes.error };
+      const stairRes = normalizeState(raw.stair === undefined ? 'minecraft:stone_brick_stairs' : raw.stair, `${p}.stair`);
+      if (!stairRes.ok) return { error: stairRes.error };
+
+      const [outX, , outZ] = CARDINAL_VECTORS[raw.facing];
+      const dx = outX === 0 ? 1 : 0;
+      const dz = outZ === 0 ? 1 : 0;
+      for (let i = 0; i < width; i++) {
+        for (let j = 0; j < height; j++) {
+          const cx = at[0] + i * dx, cy = at[1] + j, cz = at[2] + i * dz;
+          if (!inBounds(cx, cy, cz)) return { error: `${p} 拱门 (${cx},${cy},${cz}) 超出 size_xyz 范围` };
+          if (i === 0 || i === width - 1 || j === height - 1) {
+            paint(cx, cy, cz, blockRes.value);
+          } else {
+            paint(cx, cy, cz, 'minecraft:air');
+          }
+        }
+      }
+      const leftFacing: Cardinal = dx === 1 ? 'west' : 'north';
+      const rightFacing: Cardinal = dx === 1 ? 'east' : 'south';
+      paint(at[0] + dx, at[1] + height - 2, at[2] + dz, mergeProps(stairRes.value, { facing: leftFacing, half: 'top' }));
+      paint(at[0] + (width - 2) * dx, at[1] + height - 2, at[2] + (width - 2) * dz, mergeProps(stairRes.value, { facing: rightFacing, half: 'top' }));
       continue;
     }
 

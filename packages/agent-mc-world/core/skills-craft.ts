@@ -93,12 +93,35 @@ export function recipeFromGrid(bot: Bot, grid: string[][]): CraftRecipeLike {
   };
 }
 
-function itemDamageUsed(item: { name: string; durabilityUsed?: unknown; componentMap?: Map<string, { data?: unknown }>; components?: Array<{ type?: string; data?: unknown }>; nbt?: unknown }): number {
+export function itemDamageUsed(item: { name: string; durabilityUsed?: unknown; componentMap?: Map<string, { data?: unknown }>; components?: Array<{ type?: string; data?: unknown }>; nbt?: unknown }): number {
   const d = readDamage(item as never);
   if (d !== null) return Math.max(0, d);
   return typeof item.durabilityUsed === 'number' && Number.isFinite(item.durabilityUsed)
     ? Math.max(0, item.durabilityUsed)
     : 0;
+}
+
+/**
+ * Finds unenchanted, unnamed durability item types in the player's inventory
+ * that have at least 2 damaged copies eligible for safe 2x2 bare-hand merge repair.
+ */
+export function listBotRepairableDuplicates(
+  bot: Bot,
+): Array<{ itemId: number; itemName: string; damagedCount: number }> {
+  const byType = new Map<number, { itemId: number; itemName: string; damagedCount: number }>();
+  for (const item of playerInvIn(bot, bot.currentWindow).items()) {
+    if (item.count <= 0) continue;
+    if (maxDurabilityOf(item.name) === null) continue;
+    if (readEnchants(item as never, bot.registry as never).length > 0) continue;
+    if (itemCustomName(item as never) !== null) continue;
+    if (itemDamageUsed(item) <= 0) continue;
+    const entry = byType.get(item.type) ?? { itemId: item.type, itemName: item.name, damagedCount: 0 };
+    entry.damagedCount += item.count;
+    byType.set(item.type, entry);
+  }
+  return [...byType.values()]
+    .filter((entry) => entry.damagedCount >= 2)
+    .sort((a, b) => b.damagedCount - a.damagedCount || a.itemName.localeCompare(b.itemName));
 }
 
 interface RepairCombineInfo {

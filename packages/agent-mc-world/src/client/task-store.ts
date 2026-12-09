@@ -6,6 +6,8 @@ import type { MinecraftTaskStep, MinecraftTaskVerificationInput } from './task-a
 
 export interface StoredGoal {
   goal: string;
+  context?: string;
+  doneCriteria?: string;
   snapshot: MinecraftTaskSnapshot;
   before?: MinecraftTaskVerificationInput['before'];
   steps: MinecraftTaskStep[];

@@ -418,7 +418,7 @@ export function attachSimpleVoiceChat(bot, {
       if (!socket || cancelled()) return receipt(cancellation);
       await waitReady(lifetime, true);
       if (cancelled()) return receipt(result ?? cancellation);
-      const monitor = !whisper && canMonitor();
+      const monitor = !whisper && !program && canMonitor();
       if (wav) {
         const bytes = Uint8Array.from(wav);
         socket.postMessage({ type: 'start', id: requestId, generation, whisper, completeSource, blockMedia, monitor, wav: bytes }, [bytes.buffer]);
@@ -434,7 +434,7 @@ export function attachSimpleVoiceChat(bot, {
         if (done) { drained = true; post('finish'); break; }
         if (!(value instanceof Int16Array) || value.length !== SVC_FRAME_SAMPLES) throw Error('SVC_PCM_960_REQUIRED');
         if (queued >= SVC_SAMPLE_RATE * (program ? 300 : 30) / SVC_FRAME_SAMPLES) throw Error('SVC_AUDIO_DURATION_EXCEEDED');
-        const encoded = await encodeOrAbort(opus, value, producerSignal);
+        const encoded = await encodeOrAbort(opus, value, producerSignal, program);
         if (cancelled() || result) break;
         if (!(encoded instanceof Uint8Array) || !encoded.length || encoded.length > SVC_MAX_OPUS_BYTES) throw Error('SVC_OPUS_FRAME_INVALID');
         credited--; queued++;
@@ -474,12 +474,12 @@ export function attachSimpleVoiceChat(bot, {
   return client;
 }
 
-async function encodeOrAbort(opus, frame, signal) {
+async function encodeOrAbort(opus, frame, signal, program = false) {
   signal.throwIfAborted();
   const interrupted = Promise.withResolvers();
   const abort = () => interrupted.reject(signal.reason);
   signal.addEventListener('abort', abort, { once: true });
-  try { return await Promise.race([opus.encode(frame), interrupted.promise]); }
+  try { return await Promise.race([opus.encode(frame, program ? { program: true } : undefined), interrupted.promise]); }
   finally { signal.removeEventListener('abort', abort); }
 }
 

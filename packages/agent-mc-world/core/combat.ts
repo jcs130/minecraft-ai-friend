@@ -1136,8 +1136,11 @@ export class CombatSession {
     const observed = this.engagedDeaths.get(uuid);
     if (observed?.id === id) {
       observed.own = ownKillCredit(this.bot, receipt);
-    } else if (this.struck.get(id)?.uuid?.toLowerCase() === uuid) {
-      this.noteDead({ id, uuid, name: type?.replace(/^minecraft:/, '') }, ownKillCredit(this.bot, receipt));
+    } else {
+      const struck = this.struck.get(id);
+      if (struck && (!struck.uuid || struck.uuid.toLowerCase() === uuid)) {
+        this.noteDead({ id, uuid, name: type?.replace(/^minecraft:/, '') }, ownKillCredit(this.bot, receipt));
+      }
     }
   }
 

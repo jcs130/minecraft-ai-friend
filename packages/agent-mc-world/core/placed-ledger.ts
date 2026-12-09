@@ -11,6 +11,7 @@ import { blockAtCell, cellKeyOf, dimensionOf } from './cell-facts.ts';
 import { HOE_TILLED } from './blueprint-registry.ts';
 import { zhName } from './names.ts';
 import { CHEST_BLOCKS, FURNACE_BLOCKS } from './chests.ts';
+import { readWorldIdentity } from './world-scope.ts';
 
 /** 这些技能的放置整段是本意,回执自己会说;其余步骤里的放置都是寻路垫脚/搭路 */
 export const INTENTIONAL_PLACERS = new Set<SkillCall['skill']>(['craft', 'use']);
@@ -38,13 +39,14 @@ export function tilledOf(bot: Bot): Set<string> {
 export function noteWork(bot: Bot, ctx: SkillContext, item: string | null, cell: Cell, target: string): void {
   if (!ctx.works || item === null) return;
   const dim = dimensionOf(bot);
+  const world = readWorldIdentity(bot).key;
   if (item.endsWith('_hoe') && HOE_TILLED[target] === 'farmland') {
-    ctx.works.note(dim, cell.x, cell.y, cell.z, { kind: 'farmland', block: 'farmland', site: null });
+    ctx.works.note(dim, cell.x, cell.y, cell.z, { kind: 'farmland', block: 'farmland', site: null, world });
     return;
   }
   const crop = SEED_CROP[item] ?? (item === 'nether_wart' ? 'nether_wart' : undefined);
   if (crop !== undefined) {
-    ctx.works.note(dim, cell.x, cell.y + 1, cell.z, { kind: 'crop', block: crop, site: null });
+    ctx.works.note(dim, cell.x, cell.y + 1, cell.z, { kind: 'crop', block: crop, site: null, world });
   }
 }
 
@@ -145,7 +147,7 @@ export const SEED_CROP: Record<string, string> = {
   pitcher_pod: 'pitcher_crop',
 };
 
-/** 账本保护容器：excavate 跳过，tunnel 停步回报；拆除前先取空内容再 collect 点名。 */
+/** 账本保护容器与工作站：excavate 默认跳过，tunnel 停步回报；拆除工作站用 built:"remove"，拆除容器先取空再用单格 storage:"remove"。 */
 export const LEDGER_GUARD_BLOCKS = new Set<string>([
   ...FURNACE_BLOCKS, ...CHEST_BLOCKS, 'crafting_table',
 ]);

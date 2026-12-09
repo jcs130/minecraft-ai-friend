@@ -225,3 +225,49 @@ it('exposes an opt-in asynchronous MCP goal with run-scoped deduplication and ca
     await close();
   }
 });
+
+it('preserves structured briefing context outbound and returns lossless delta report inbound in cooperative mode', async () => {
+  const { client, close } = await fixture();
+  try {
+    let seenBriefing: unknown;
+    let seenFacts = '';
+    const result = await runMinecraftTask(client, 'Place roof planks on cabin', {
+      cooperative: true,
+      context: 'anchor=[-660,63,240], use spruce_planks instead of white_wool',
+      doneCriteria: 'roof layer completed with >=4 spruce_planks remaining',
+      maxTurns: 3,
+      decide: async (input) => {
+        seenBriefing = input.briefing;
+        seenFacts = input.facts;
+        if (input.recent.length === 0) {
+          return {
+            type: 'call',
+            tool: 'mc_do',
+            args: { steps: [{ skill: 'control', yawDeg: 45, durationMs: 50 }] },
+            note: 'turned at [-660,63,240], preparing roof batch',
+          };
+        }
+        return {
+          type: 'finish',
+          summary: 'Roof framing checked and aligned',
+          note: 'ready for next layer at [-660,63,240]',
+        };
+      },
+    });
+    expect(seenFacts).not.toContain('Earlier task: old pickaxe equipped');
+    expect(seenBriefing).toMatchObject({
+      context: 'anchor=[-660,63,240], use spruce_planks instead of white_wool',
+      doneCriteria: 'roof layer completed with >=4 spruce_planks remaining',
+    });
+    expect(result.status).toBe('reported');
+    expect(result.report).toMatchObject({
+      stepsSucceeded: 1,
+      stepsFailed: 0,
+      lastTool: 'mc_do',
+      finalScratchpad: 'ready for next layer at [-660,63,240]',
+    });
+    expect(typeof result.report?.elapsedMs).toBe('number');
+  } finally {
+    await close();
+  }
+});

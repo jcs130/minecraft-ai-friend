@@ -1,10 +1,12 @@
 import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
-import { SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
+import { Aborted, SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError } from './inventory-click-sync.ts';
 import { itemPredOf, invCountIn, playerInvIn, type InvItem } from './inventory.ts';
+import { zhName } from './names.ts';
+import { listBotRepairableDuplicates, skillCraft } from './skills-craft.ts';
 import { skillStow, skillToss } from './skills-container.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
 import { classifyItem, ITEM_CATEGORY_LABELS, meleeWeaponScore } from './item-categories.ts';
@@ -142,6 +144,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
       expectedFree: cells(initial).slice(initialRange.start, initialRange.end).filter(x => !x).length,
       merges: 0, swaps: 0, moves: [] };
   if ((call.target ?? 'inventory') === 'open' && rules.length) throw new SkillBlocked('取舍 rules 针对随身背包；target:open 只整理当前容器');
+  if ((call.target ?? 'inventory') === 'open' && call.repair) throw new SkillBlocked('合修受损重复工具只针对随身背包；target:open 只整理当前容器');
   const summarizeCategoryRule = (win: Window, rule: InventoryDisposition) => {
     const category = rule.category!;
     const reg = bot.registry as never;
@@ -175,17 +178,23 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     return { totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: Math.min(totalEligible, rule.keep),
       surplus: [...byName.values()].reduce((n, c) => n + c, 0), byName, skippedProtected: [...skippedNames] };
   };
-  if (call.dryRun) return JSON.stringify({ schema: 'minecraft-inventory-organization/v1', dryRun: true,
-    target: call.target ?? 'inventory', includeHotbar: call.includeHotbar ?? false, plan: inventoryOrganizationPlanView(preview),
-    rules: rules.map(rule => {
-      if (rule.category) {
-        const s = summarizeCategoryRule(initial, rule);
-        return { ...rule, categoryLabel: ITEM_CATEGORY_LABELS[rule.category], surplus: s.surplus,
-          ...(s.skippedProtected.length ? { skippedProtected: s.skippedProtected } : {}) };
-      }
-      return { ...rule, surplus: Math.max(0, invCountIn(playerInvIn(bot, initial),
-        itemPredOf(bot, rule.item!, rule.pick)) - rule.keep) };
-    }), boundary: '只读计划，未点击、存放或丢弃；执行重新读取当前槽位。' });
+  if (call.dryRun) {
+    const repairable = (call.target ?? 'inventory') === 'inventory'
+      ? listBotRepairableDuplicates(bot).map(r => ({ item: r.itemName, damagedCount: r.damagedCount }))
+      : [];
+    return JSON.stringify({ schema: 'minecraft-inventory-organization/v1', dryRun: true,
+      target: call.target ?? 'inventory', includeHotbar: call.includeHotbar ?? false, plan: inventoryOrganizationPlanView(preview),
+      ...(call.repair || repairable.length ? { repairable } : {}),
+      rules: rules.map(rule => {
+        if (rule.category) {
+          const s = summarizeCategoryRule(initial, rule);
+          return { ...rule, categoryLabel: ITEM_CATEGORY_LABELS[rule.category], surplus: s.surplus,
+            ...(s.skippedProtected.length ? { skippedProtected: s.skippedProtected } : {}) };
+        }
+        return { ...rule, surplus: Math.max(0, invCountIn(playerInvIn(bot, initial),
+          itemPredOf(bot, rule.item!, rule.pick)) - rule.keep) };
+      }), boundary: '只读计划，未点击、存放或丢弃；执行重新读取当前槽位。' });
+  }
 
   const notes: string[] = [];
   // Rules are caller decisions, evaluated in order against fresh stock. The core has no junk whitelist.
@@ -257,21 +266,62 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
   }
   const win = activeWindow(bot); sameWindow(bot, win);
   if (win.selectedItem) throw new SkillBlocked('取舍后光标仍持有物品，整理未继续', notes);
+  if (call.repair) {
+    const MAX_REPAIR_STEPS = 18;
+    let repairs = 0;
+    const repairedByName = new Map<string, number>();
+    let repairStoppedReason: string | null = null;
+    if (bot.currentWindow) { sameWindow(bot, bot.currentWindow); bot.closeWindow(bot.currentWindow); }
+    for (let step = 0; step < MAX_REPAIR_STEPS; step++) {
+      checkAbort(ctx);
+      const candidates = listBotRepairableDuplicates(bot);
+      if (candidates.length === 0) break;
+      const cand = candidates[0]!;
+      try {
+        await skillCraft(
+          bot,
+          { skill: 'craft', grid: [[cand.itemName, cand.itemName]], count: 1 },
+          { ...ctx, holdWindow: undefined, batch: undefined },
+        );
+        repairs++;
+        repairedByName.set(cand.itemName, (repairedByName.get(cand.itemName) ?? 0) + 1);
+      } catch (error) {
+        if (error instanceof Aborted) throw error;
+        if (isInventoryClickError(error) || (error instanceof SkillBlocked && error.code === 'inventory-click-sync')) {
+          const partial = repairs > 0
+            ? `已徒手 2×2 合并修复 ${repairs} 次（${[...repairedByName].map(([n, c]) => `${zhName(n)}×${c}`).join('、')}）`
+            : '尚未完成合修';
+          const scene = error instanceof SkillBlocked ? error.scene : [];
+          throw new SkillBlocked((error as Error).message, [...notes, partial, ...scene], 'server', 'inventory-click-sync');
+        }
+        repairStoppedReason = error instanceof SkillBlocked ? error.message : String(error);
+        break;
+      }
+    }
+    if (repairs > 0) {
+      notes.push(`徒手 2×2 合并修复 ${repairs} 次（${[...repairedByName].map(([n, c]) => `${zhName(n)}×${c}`).join('、')}）`);
+    } else if (!repairStoppedReason) {
+      notes.push('随身背包中无需要合修的受损普通重复工具');
+    }
+    if (repairStoppedReason) notes.push(`合修部分中断：${repairStoppedReason}`);
+  }
+  const postRepairWin = activeWindow(bot); sameWindow(bot, postRepairWin);
+  if (postRepairWin.selectedItem) throw new SkillBlocked('合修后光标仍持有物品，整理未继续', notes);
   if (!arrange) {
     const next = ctx.batch?.steps[ctx.batch.index + 1];
-    if (bot.currentWindow === win && !consumesOpenWindow(next)) bot.closeWindow(win);
+    if (bot.currentWindow === postRepairWin && !consumesOpenWindow(next)) bot.closeWindow(postRepairWin);
     const result = '随身背包整理完成：仅执行指定取舍规则，未额外合堆或排序';
     ctx.diag?.write({ lane: 'skill', event: 'inventory-organize', taskId: ctx.taskId,
       msg: result, data: { target: 'inventory', rules: rules.length, merges: 0, swaps: 0, notes } });
     return [...notes, result].join('\n');
   }
-  const range = rangeOf(win, call), plan = planInventoryOrganization(cells(win), range.start, range.end, call.sort !== false);
-  const beforeTotals = inventoryOrganizationTotals(cells(win));
-  const untouched = cells(win).map((stack, index) => index < range.start || index >= range.end ? organizationSlotState(stack) : null);
+  const range = rangeOf(postRepairWin, call), plan = planInventoryOrganization(cells(postRepairWin), range.start, range.end, call.sort !== false);
+  const beforeTotals = inventoryOrganizationTotals(cells(postRepairWin));
+  const untouched = cells(postRepairWin).map((stack, index) => index < range.start || index >= range.end ? organizationSlotState(stack) : null);
   let merges = 0, swaps = 0;
-  if (bot.currentWindow === win) ctx.holdWindow?.(win);
+  if (bot.currentWindow === postRepairWin) ctx.holdWindow?.(postRepairWin);
   for (const move of plan.moves) {
-    try { await performMove(bot, win, move, ctx,
+    try { await performMove(bot, postRepairWin, move, ctx,
       (call.target ?? 'inventory') === 'inventory' && call.includeHotbar === true ? range : undefined); }
     catch (error) {
       const summary = `整理已确认合堆 ${merges} 次、换位 ${swaps} 次；剩余未执行，先核对槽位和光标`;
@@ -287,12 +337,19 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     if (untouched.some((state, index) => state !== null && state !== organizationSlotState(cells(win)[index])))
       throw new SkillBlocked('整理范围以外的槽位发生变化，后续点击停止；先核对当前窗口', notes, 'server');
   }
-  const afterFree = cells(win).slice(range.start, range.end).filter(x => !x).length;
+  const afterFree = cells(postRepairWin).slice(range.start, range.end).filter(x => !x).length;
+  const remainingRepairable = (call.target ?? 'inventory') === 'inventory' && !call.repair
+    ? listBotRepairableDuplicates(bot)
+    : [];
+  const repairHint = remainingRepairable.length > 0
+    ? `；包内有可徒手合修的受损重复工具：${remainingRepairable.map(r => `${zhName(r.itemName)}×${r.damagedCount}`).join('、')}（可用 organize {"repair":true} 合并修复腾格）`
+    : '';
   const result = `${(call.target ?? 'inventory') === 'inventory' ? '随身背包' : '当前容器'}整理完成：合堆 ${merges} 次、换位 ${swaps} 次，空格 ${plan.beforeFree}→${afterFree}；物品数据和总量已核对`
-    + ((call.target ?? 'inventory') === 'inventory' && !call.includeHotbar ? '；快捷栏保持原位' : '');
+    + ((call.target ?? 'inventory') === 'inventory' && !call.includeHotbar ? '；快捷栏保持原位' : '')
+    + repairHint;
   ctx.diag?.write({ lane: 'skill', event: 'inventory-organize', taskId: ctx.taskId,
     msg: result, data: { target: call.target ?? 'inventory', merges, swaps, beforeFree: plan.beforeFree, afterFree, rules: rules.length, notes } });
   const next = ctx.batch?.steps[ctx.batch.index + 1];
-  if (bot.currentWindow === win && !consumesOpenWindow(next)) bot.closeWindow(win);
+  if (bot.currentWindow === postRepairWin && !consumesOpenWindow(next)) bot.closeWindow(postRepairWin);
   return [...notes, result].join('\n');
 }

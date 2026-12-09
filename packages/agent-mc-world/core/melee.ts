@@ -494,16 +494,19 @@ export async function skillAttack(
   };
   const releaseWalkOnly = walkOnlyPath(bot);
   const crystal = entity.name === 'end_crystal';
+  const creeper = entity.name === 'creeper';
+  const watchBlast = crystal || creeper;
+  const blastMatchDist = creeper ? Math.max(CRYSTAL_BLAST_MATCH, 5.5) : CRYSTAL_BLAST_MATCH;
   let blasted = false;
   let onBlast: (() => void) | null = null;
   const onExplosion = (packet: ExplosionPacket): void => {
     const at = packet.center ?? packet;
     if (typeof at.x !== 'number' || typeof at.y !== 'number' || typeof at.z !== 'number') return;
-    if (entity.position.distanceTo(new Vec3(at.x, at.y, at.z)) > CRYSTAL_BLAST_MATCH) return;
+    if (entity.position.distanceTo(new Vec3(at.x, at.y, at.z)) > blastMatchDist) return;
     blasted = true;
     onBlast?.();
   };
-  if (crystal) bot._client.on('explosion', onExplosion);
+  if (watchBlast) bot._client.on('explosion', onExplosion);
   try {
     if (weapon === 'melee') await equipMelee();
     while (!stats.dead && !blasted && entity.isValid && Date.now() < deadline && (attemptLimit === undefined || attempts() < attemptLimit)) {
@@ -739,19 +742,19 @@ export async function skillAttack(
         await sleep(50);
       }
     }
-    if (crystal && !blasted && !entity.isValid) {
+    if (watchBlast && !blasted && !entity.isValid) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, CRYSTAL_BLAST_WAIT_MS);
         onBlast = () => { clearTimeout(timer); resolve(); };
       });
     }
   } catch (error) {
-    // A matching death may settle while navigation, aim or equipment is waiting.
+    // A matching death or target explosion may settle while navigation, aim or equipment is waiting.
     // Preserve that observed terminal, but never swallow cancellation or link loss.
-    if (!(stats.dead && !stats.disconnected && !ctx.aborted() && error instanceof SkillBlocked)) throw error;
+    if (!((stats.dead || blasted) && !stats.disconnected && !ctx.aborted() && error instanceof SkillBlocked)) throw error;
   } finally {
     endPlayerRound();
-    if (crystal) bot._client.removeListener('explosion', onExplosion);
+    if (watchBlast) bot._client.removeListener('explosion', onExplosion);
     releaseMelee(bot);
     ranged?.abort();
     ctx.escape.active = false;
@@ -777,7 +780,9 @@ export async function skillAttack(
   const handNote = lastSwingMainHand === undefined ? '' : `；末次挥击主手=${lastSwingMainHand ?? '空手'}`;
   if (blasted) {
     // A nearby explosion is observed, but it does not identify who caused it.
-    return `${zhEntity(target)}在原位炸了(${attackStats(stats)})${underwaterOxygenNote(bot)}`;
+    return creeper
+      ? `苦力怕在原位自爆了（未击杀，${attackStats(stats)}）${underwaterOxygenNote(bot)}`
+      : `${zhEntity(target)}在原位炸了(${attackStats(stats)})${underwaterOxygenNote(bot)}`;
   }
   if (crystal && !entity.isValid) {
     const away = Math.round(entity.position.distanceTo(bot.entity.position));

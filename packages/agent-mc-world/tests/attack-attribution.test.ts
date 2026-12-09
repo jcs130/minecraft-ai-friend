@@ -185,4 +185,62 @@ describe('native target death versus own combat credit', () => {
         attempts: { meleeSwings: 0, arrowsReleased: kind === 'released' ? 1 : 0 } });
     } finally { f.close(); }
   });
+
+  it('attributes own kill from native MC 1.21 damage_event on vanilla/Paper servers and refuses credit when another attacker lands the lethal hit', () => {
+    const f = methodHarness('1.21.1');
+    try {
+      const ownId = f.bot.entity.id;
+      const ownUuid = '11111111-1111-1111-1111-111111111111';
+      Object.assign(f.bot.entity, { uuid: ownUuid });
+      Object.assign(f.bot, { username: 'Cormy' });
+      const creeper = {
+        id: 42, uuid: '22222222-2222-2222-2222-222222222222', name: 'creeper', type: 'mob',
+        isValid: true, position: new Vec3(2, 64, 0.5), height: 1.7, width: 0.6, velocity: new Vec3(0, 0, 0),
+      };
+      const zombie = {
+        id: 43, uuid: '33333333-3333-3333-3333-333333333333', name: 'zombie', type: 'mob',
+        isValid: true, position: new Vec3(3, 64, 0.5), height: 1.95, width: 0.6, velocity: new Vec3(0, 0, 0),
+      };
+      f.bot.entities[42] = creeper as never;
+      f.bot.entities[43] = zombie as never;
+      const emitted: Array<{ text: string; meta?: Record<string, unknown> }> = [];
+      Object.assign(f.world, {
+        rangedBot: f.bot,
+        emit: (_type: string, text: string, _wake: boolean, opts?: { meta?: Record<string, unknown> }) => {
+          emitted.push({ text, meta: opts?.meta });
+        },
+      });
+      (f.world as unknown as { hookBotEvents(bot: unknown): void }).hookBotEvents(f.bot);
+
+      // 1) Cormy lands lethal melee hit (native damage_event sourceCauseId = ownId + 1) -> entityDead
+      f.bot._client.emit('damage_event', { entityId: 42, sourceCauseId: ownId + 1, sourceDirectId: ownId + 1 });
+      f.bot.emit('entityDead', creeper);
+      expect(emitted.some(e => e.text.includes('我亲手击杀了苦力怕') && (e.meta?.entityLifecycle as { ownKillCredit?: boolean })?.ownKillCredit === true)).toBe(true);
+
+      // 2) Cormy hits zombie, then another attacker (entityId 99) lands lethal hit -> MUST NOT credit Cormy
+      emitted.length = 0;
+      f.bot._client.emit('damage_event', { entityId: 43, sourceCauseId: ownId + 1, sourceDirectId: ownId + 1 });
+      f.bot._client.emit('damage_event', { entityId: 43, sourceCauseId: 100, sourceDirectId: 100 });
+      f.bot.emit('entityDead', zombie);
+      expect(emitted.some(e => e.text.includes('亲手击杀'))).toBe(false);
+      expect(emitted.some(e => e.text.includes('僵尸死了'))).toBe(true);
+    } finally { f.close(); }
+  });
+
+  it('recognizes a creeper self-explosion during attack instead of reporting target disappeared', async () => {
+    const f = fixture(2);
+    try {
+      f.enemy.name = 'creeper';
+      f.r.bot.lookAt.mockImplementation(async () => {
+        f.r.bot._client.emit('explosion', { x: f.enemy.position.x, y: f.enemy.position.y, z: f.enemy.position.z, radius: 3 });
+        f.enemy.isValid = false;
+      });
+      f.exec.submit([{ skill: 'attack', target: 'creeper', entityId: 7, mode: 'melee' }]);
+      await vi.advanceTimersByTimeAsync(1000);
+      const result = f.reports.find(r => r.kind === 'done')!;
+      expect(result).toBeDefined();
+      expect(result.text).toContain('苦力怕在原位自爆了');
+      expect(result.steps?.[0].observation).toMatchObject({ targetState: 'explosion-observed', ownKillCredit: null });
+    } finally { f.close(); }
+  });
 });

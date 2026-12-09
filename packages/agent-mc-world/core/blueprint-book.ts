@@ -213,6 +213,46 @@ export class BlueprintBook {
     return this.sites.get(this.currentRealm)?.get(this.currentDimension)?.get(key);
   }
 
+  /** Return all bound blueprints in the active realm & dimension paired with design metadata. */
+  listBindings(): Array<{
+    key: string;
+    name: string | null;
+    dimension: string;
+    anchor: PositionXYZ;
+    size: SizeXYZ;
+    cursor: number;
+    total: number;
+    startedAt: number | null;
+  }> {
+    const space = this.sites.get(this.currentRealm)?.get(this.currentDimension);
+    if (!space) return [];
+    const out: Array<{
+      key: string;
+      name: string | null;
+      dimension: string;
+      anchor: PositionXYZ;
+      size: SizeXYZ;
+      cursor: number;
+      total: number;
+      startedAt: number | null;
+    }> = [];
+    for (const [key, bound] of space.entries()) {
+      const design = this.designs.get(key);
+      if (!design) continue;
+      out.push({
+        key,
+        name: design.name,
+        dimension: bound.dimension,
+        anchor: [...bound.anchor] as PositionXYZ,
+        size: [...design.blueprint.size_xyz] as SizeXYZ,
+        cursor: bound.cursor,
+        total: design.plan.steps.length,
+        startedAt: bound.startedAt,
+      });
+    }
+    return out;
+  }
+
   /** Return bound blueprint metadata if `pos` falls inside an active/bound design footprint here. */
   siteAt(pos: PositionXYZ): { key: string; name: string | null; anchor: PositionXYZ; cursor: number; total: number } | null {
     const space = this.sites.get(this.currentRealm)?.get(this.currentDimension);
@@ -309,12 +349,13 @@ export class BlueprintBook {
     const short = this.shortest(design, cursor);
     const miss = short ? `,还缺${zhName(short.item)} ${short.missing}` : '';
     if (!bound) return `已装载,还没开工${miss}`;
+    const anchorTag = `锚点[${bound.anchor.join(',')}]`;
     if (bound.startedAt === null) {
-      if (!bound.survey) return `锚点已保留,新版本待复测${miss}`;
+      if (!bound.survey) return `${anchorTag}已保留,新版本待复测${miss}`;
       const conflicts = bound.survey.wrongBlock + bound.survey.shouldBeAir;
-      return `已初探,还没开工${conflicts > 0 ? `,冲突 ${conflicts} 格` : ''}${miss}`;
+      return `已初探(${anchorTag}),还没开工${conflicts > 0 ? `,冲突 ${conflicts} 格` : ''}${miss}`;
     }
-    return `已施工 ${Math.round(progress.ratio * 100)}%(${CURSOR_AS_OF})${miss}`;
+    return `${anchorTag},已施工 ${Math.round(progress.ratio * 100)}%(${CURSOR_AS_OF})${miss}`;
   }
 
   /** 剩余步里缺得最狠的那一样;不缺料返回 null */

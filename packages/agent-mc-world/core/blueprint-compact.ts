@@ -4,8 +4,47 @@ import type { ToolDef } from '../src/contracts/host.ts';
 
 const PALETTE_GLYPHS = '0123456789abcdefghijklmnopqrstuvwxyz';
 const LOCAL_COORDINATES = { type: 'array', items: { type: 'integer', minimum: 0 }, minItems: 3, maxItems: 3 };
-const BLOCK_STATE = { type: 'string', maxLength: 512 };
+const BLOCK_STATE = { type: 'string' };
 const FACING = { type: 'string', enum: ['north', 'south', 'west', 'east'] };
+
+export const BLUEPRINT_OPS_SCHEMA = {
+  type: 'array', minItems: 1, maxItems: MAX_DSL_OPS,
+  description: 'Local [x,y,z], inclusive from/to. Excludes palette and layers.',
+  items: {
+    type: 'object',
+    description: 'set/fill/walls/frame/gable_roof/hip_roof/window/door/staircase/plinth/porch/chimney/flower_box/lantern_post/archway.',
+    required: ['op'],
+    additionalProperties: false,
+    properties: {
+      op: { type: 'string', enum: BLUEPRINT_OP_NAMES },
+      from: LOCAL_COORDINATES, to: LOCAL_COORDINATES, at: LOCAL_COORDINATES,
+      block: BLOCK_STATE, corners: BLOCK_STATE, pillar: BLOCK_STATE, cap: BLOCK_STATE,
+      beam_x: BLOCK_STATE, beam_z: BLOCK_STATE,
+      axis: { type: 'string', enum: ['x', 'z'] },
+      stair: BLOCK_STATE, trim_stair: BLOCK_STATE, slab: BLOCK_STATE, gable_fill: BLOCK_STATE,
+      facing: FACING,
+      width: { type: 'integer', minimum: 1, maximum: 7 },
+      depth: { type: 'integer', minimum: 1, maximum: 5 },
+      height: { type: 'integer', minimum: 1, maximum: 64 },
+      pane: BLOCK_STATE, sill: BLOCK_STATE, shutter: BLOCK_STATE,
+      floor: BLOCK_STATE, roof: BLOCK_STATE, fence: BLOCK_STATE, lantern: BLOCK_STATE,
+      smoke: { type: 'boolean' },
+      soil: BLOCK_STATE, trim: BLOCK_STATE, flower: BLOCK_STATE,
+      base: BLOCK_STATE, post: BLOCK_STATE, arm: BLOCK_STATE,
+      hinge: { type: 'string', enum: ['left', 'right'] },
+      clear_front_back: { type: 'boolean' },
+      clear_headroom: { type: 'boolean' },
+      support: BLOCK_STATE,
+      blend: {
+        type: 'array', minItems: 1, maxItems: MAX_DSL_BLEND,
+        items: {
+          type: 'object', required: ['block'], additionalProperties: false,
+          properties: { block: BLOCK_STATE, weight: { type: 'number', exclusiveMinimum: 0 } },
+        },
+      },
+    },
+  },
+};
 
 export const BLUEPRINT_SUBMIT_TOOL = {
   name: 'mc_blueprint_submit',
@@ -19,38 +58,7 @@ export const BLUEPRINT_SUBMIT_TOOL = {
       site_mode: { type: 'string', enum: ['new', 'retrofit'] },
       size_xyz: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 3, maxItems: 3 },
       fill_default: { type: 'string', enum: ['air', 'structure_void'], description: 'Ops background: new defaults to air, retrofit to structure_void.' },
-      ops: {
-        type: 'array', minItems: 1, maxItems: MAX_DSL_OPS,
-        description: 'Local [x,y,z], inclusive from/to. Example: {op:"fill",from:[0,0,0],to:[4,0,4],block:"stone"}. Excludes palette and layers.',
-        items: {
-          type: 'object',
-          description: 'set(at,block); fill/walls(from,to,block or blend); frame(from,to,pillar); gable_roof(from,to,axis,stair); hip_roof(from,to,stair); window/door(at,facing); staircase(from,facing,height,block).',
-          required: ['op'],
-          additionalProperties: false,
-          properties: {
-            op: { type: 'string', enum: BLUEPRINT_OP_NAMES },
-            from: LOCAL_COORDINATES, to: LOCAL_COORDINATES, at: LOCAL_COORDINATES,
-            block: BLOCK_STATE, corners: BLOCK_STATE, pillar: BLOCK_STATE,
-            beam_x: BLOCK_STATE, beam_z: BLOCK_STATE,
-            axis: { type: 'string', enum: ['x', 'z'], description: 'Gable ridge direction.' },
-            stair: BLOCK_STATE, trim_stair: BLOCK_STATE, slab: BLOCK_STATE, gable_fill: BLOCK_STATE,
-            facing: FACING, width: { type: 'integer', minimum: 1, maximum: 5 },
-            height: { type: 'integer', minimum: 1, maximum: 64, description: 'Window 1–3; staircase 1–64.' },
-            pane: BLOCK_STATE, sill: BLOCK_STATE, shutter: BLOCK_STATE,
-            hinge: { type: 'string', enum: ['left', 'right'] },
-            clear_front_back: { type: 'boolean' },
-            clear_headroom: { type: 'boolean' },
-            support: { ...BLOCK_STATE, description: 'Staircase underbody material.' },
-            blend: {
-              type: 'array', minItems: 1, maxItems: MAX_DSL_BLEND,
-              items: {
-                type: 'object', required: ['block'], additionalProperties: false,
-                properties: { block: BLOCK_STATE, weight: { type: 'number', exclusiveMinimum: 0 } },
-              },
-            },
-          },
-        },
-      },
+      ops: BLUEPRINT_OPS_SCHEMA,
       palette: {
         type: 'array', items: { type: 'string' }, minItems: 1, maxItems: PALETTE_GLYPHS.length,
         description: 'Java block states in glyph order 0..9, then a..z (required only when using layers). Use minecraft:structure_void for untouched cells.',

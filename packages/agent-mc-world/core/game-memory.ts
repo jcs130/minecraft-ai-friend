@@ -527,7 +527,7 @@ export class GameMemoryBook {
     };
     const validFromIso = (v: Revision): string => v.validFrom ?? v.source.observedAt ?? v.recordedAt;
     const isSupersededOrArchived = (v: Revision): boolean => v.archived || Boolean(v.supersededBy);
-    const matchesDimension = (v: Revision, dim: string, normDim: string | null): boolean =>
+    const matchesDimension = (v: Revision, dim: string | null, normDim: string | null): boolean =>
       dim === '*' || v.dimension === null
       || (normDim !== null && typeof v.dimension === 'string' && v.dimension.trim().length > 0
         && (normalizeDimension(v.dimension) === normDim || memoryDimension(context, v.dimension) === normDim));
@@ -798,7 +798,7 @@ export class GameMemoryBook {
         && (!claimFilter || (v.claimKey?.toLowerCase() === claimFilter))
         && (!entityFilter || v.tags.some(t => t.toLowerCase() === entityFilter) || (v.entityRefs?.some(r => r.toLowerCase() === entityFilter) ?? false))
         && (!tagFilter || v.tags.some(t => tagFilter.includes(t.toLocaleLowerCase())))
-        && matchesDimension(v, dimension ?? '*', normalizedDimension)
+        && matchesDimension(v, dimension, normalizedDimension)
         && (!retrieval?.include || retrieval.include({ id: e.id, ...v })));
       retrieval?.candidates?.(eligible.map(({ e, v }) => structuredClone({ ...v, id: e.id })));
       const matches = eligible.map(({ e, v, cold }) => {

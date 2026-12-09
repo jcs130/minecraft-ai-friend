@@ -171,9 +171,10 @@ export const GOAL_PLAN_SCHEMA = {
         anyOf: [
           GOAL_PROBE_SCHEMA,
           { type: 'array', items: GOAL_PROBE_SCHEMA, minItems: 1, maxItems: GOAL_PLAN_MAX_PROBES_PER_STEP },
+          { type: 'string' },
           { type: 'null' },
         ],
-        description: '直接证明本步成果的当前读数，或最多 8 个读数组成的 AND 数组。最近已通过的机械步骤会继续现读，条件不再符合时登记进度可退回。若要保存一次已经发生的动作及其回执，用 judgment；当前库存不等于历史采集、消耗或交付量，离开区域也不否定曾经到达。无关状态不能代替成果。',
+        description: '直接证明本步成果的当前读数，或最多 8 个读数组成的 AND 数组。最近已通过的机械步骤会继续现读，条件不再符合时登记进度可退回。若传入纯字符串说明，将自动按 judgment 登记。若要保存一次已经发生的动作及其回执，用 judgment；当前库存不等于历史采集、消耗或交付量，离开区域也不否定曾经到达。无关状态不能代替成果。',
       },
       judgment: {
         anyOf: [{ type: 'string' }, { type: 'null' }],
@@ -407,9 +408,9 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
     const hasVerify = body.verify != null;
     const hasJudgment = body.judgment != null;
     if (hasVerify === hasJudgment) { reject(`${path} 要恰好给 verify 或 judgment`); continue; }
-    if (hasJudgment) {
-      const judgment = text(body.judgment);
-      if (!judgment) reject(`${path}.judgment 不能空`);
+    if (hasJudgment || typeof body.verify === 'string') {
+      const judgment = text(hasJudgment ? body.judgment : body.verify);
+      if (!judgment) reject(`${path}.${hasJudgment ? 'judgment' : 'verify'} 不能空`);
       if (action && judgment) {
         steps.push({
           ...(stepId ? { id: stepId } : {}),

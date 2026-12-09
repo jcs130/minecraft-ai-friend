@@ -1,7 +1,7 @@
 /** Loaded water geometry only: bounded, oxygen-aware A* and ordinary water inputs. */
 import type { Bot } from 'mineflayer';
 import { SWIM_RANGE } from './swim-limits.ts';
-import { worldDimensionOf } from './world-scope.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { Vec3 } from 'vec3';
 import { cancelControlInput, movementReadout, ownNativeControlInput, skillControl } from './skills-control.ts';
 import { checkAbort, sleep, SkillBlocked, type BodyInputContext } from './skill-context.ts';
@@ -258,7 +258,8 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     if (!call.seekBank && plan.waypoints.length && Math.floor(plan.from.y)===plan.at[1]
       && plan.waypoints.every(w=>w.breathe && !w.bank && w.at[1]===plan!.at[1])) owner.surface=[...plan.at];
     owners.set(bot,owner);
-    let index=0,stalled=0,bestDistance=Infinity;
+    let index=0,stalled=0,bestDistance=Infinity,buoyancyCorrections=0;
+    const swimWorld = readWorldIdentity(bot);
     const arrived = () => {
       if (!plan || bot.entity.position.distanceTo(target(plan.at)) > .8) return false;
       const reading = movementReadout(bot);
@@ -321,9 +322,32 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
       // Vertical travel must not aim at tiny horizontal drift: atan2 around the
       // waypoint centre flips by pi while no horizontal input is even active.
       const durationMs=surface ? 100 : 200;
-      await skillControl(bot,{skill:'control',mode:'water',keys,durationMs,
-        ...(steer ? {yawDeg:Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI} : {})},ctx,
-        {finishAtBank:waypoint.bank,allowWaterline:true});
+      try {
+        await skillControl(bot,{skill:'control',mode:'water',keys,durationMs,
+          ...(steer ? {yawDeg:Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI} : {})},ctx,
+          {finishAtBank:waypoint.bank,allowWaterline:true});
+      } catch (err) {
+        const live = bot.entity?.position;
+        const latestWorld = readWorldIdentity(bot);
+        const sameWorld = worldDimensionOf(bot) === owner.dimension
+          && latestWorld.key === swimWorld.key
+          && latestWorld.revision === swimWorld.revision;
+        const liveRead = movementReadout(bot);
+        const tinyWaterCorrection = err instanceof SkillBlocked
+          && err.source === 'server'
+          && err.message.includes('服务端修正了位置')
+          && sameWorld
+          && !liveRead.vehicleAttached
+          && (liveRead.bodyWet === true || swimWaterlineCell(bot) !== null)
+          && !!live
+          && live.distanceTo(before) < 1.8
+          && buoyancyCorrections < 2;
+        if (!tinyWaterCorrection) throw err;
+        buoyancyCorrections++;
+        await sleep(150);
+        checkAbort(ctx);
+        continue;
+      }
       pulses++;
       if(bestDistance===Infinity)bestDistance=dist;
       const p=bot.entity.position, remaining=p.distanceTo(destination);

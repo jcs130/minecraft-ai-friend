@@ -4,6 +4,7 @@ import { Vec3 } from 'vec3';
 import { canSeeEntity, WATER_BLOCKS } from './terrain.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
 import { boatContinuation, isAnyBoatEntityName, isPlainBoatEntityName } from './boat-entities.ts';
+import { clearParkedBoat } from './boat-docking.ts';
 import { equipHandConfirmed } from './equipment.ts';
 import { itemsInReach } from './inventory.ts';
 import { readDurability } from './item-facts.ts';
@@ -396,6 +397,7 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
     }
     checkBody();
     const gained = counts() - before;
+    clearParkedBoat(bot, entityId);
     const dropHint = drop?.isValid && bot.entities[drop.id] === drop
       ? `对应物品最后见于 (${drop.position.floored().toArray().join(', ')})。`
       : '';

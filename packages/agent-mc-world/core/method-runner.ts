@@ -8,10 +8,19 @@ import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evid
 export const METHOD_ADAPTER = 'minecraft-method/v1';
 
 export const METHOD_LIMITS = Object.freeze({ sourceChars: 12_000, paramsChars: 4_096,
-  calls: 32, actions: 16, messageChars: 24_000, durationMs: 60_000, maxDurationMs: 120_000 });
+  calls: 32, reads: 2_048, actions: 16, messageChars: 24_000, durationMs: 60_000, maxDurationMs: 120_000 });
 
 // These Mineflayer methods return an immediate value on the native client. The worker alone waits for the game thread.
 const synchronousObservations = new Set(['blockAt','findBlock','findBlocks','canSeeBlock','canDigBlock','digTime','inventory.items','getControlState']);
+
+function isLocalReadOnlyCall(method: MethodOperation, args: unknown): boolean {
+  const record = args && typeof args === 'object' ? args as Record<string, unknown> : null;
+  if (method === 'mindcraft' && record?.family === 'world') return true;
+  if (method === 'mineflayer' && typeof record?.name === 'string') {
+    return synchronousObservations.has(record.name) || record.name === 'read';
+  }
+  return false;
+}
 
 export type MethodOperation = 'capabilities' | 'state' | 'do' | 'flightPlan' | 'swimPlan' | 'mineflayer' | 'mindcraft';
 export interface MethodTrace {
@@ -23,7 +32,7 @@ export interface MethodRun {
   id: number; name: string; sourceHash: string; startedAt: string; endedAt?: string;
   mode?: 'validation' | 'execution';
   status: 'running' | 'validated' | 'completed' | 'failed' | 'cancelled';
-  trace: MethodTrace[]; result?: unknown; error?: string;
+  trace: MethodTrace[]; readCalls?: number; logs?: string[]; result?: unknown; error?: string;
   executionNote?: string;
   routine?: { id: string; version: number };
   procedure?: { executionId: string; reference: ProcedureReference; adapter: string; mode: 'validation' | 'execution';
@@ -81,7 +90,8 @@ export class MethodRunner {
 
   inspect(id?: number, call?: number): unknown {
     const summary = (run: MethodRun) => ({ id: run.id, name: run.name, sourceHash: run.sourceHash, mode: run.mode,
-      startedAt: run.startedAt, endedAt: run.endedAt, status: run.status, calls: run.trace.length, error: run.error,
+      startedAt: run.startedAt, endedAt: run.endedAt, status: run.status, calls: run.trace.length,
+      ...(run.readCalls ? { readCalls: run.readCalls } : {}), error: run.error,
       ...(run.procedure ? { procedure: run.procedure } : {}), ...(run.routine ? { routine: run.routine } : {}) });
     if (id === undefined) return [...this.runs.values()].map(summary);
     const run = this.runs.get(id);
@@ -92,7 +102,8 @@ export class MethodRunner {
       return structuredClone({ ...summary(run), trace });
     }
     const result = JSON.stringify(run.result ?? null);
-    return { ...summary(run), ...(run.executionNote ? {executionNote:run.executionNote} : {}), ...(result.length > 2000 && !run.routine
+    return { ...summary(run), ...(run.executionNote ? {executionNote:run.executionNote} : {}),
+      ...(run.logs?.length ? { logs: run.logs } : {}), ...(result.length > 2000 && !run.routine
       ? { resultExcerpt: result.slice(0, 2000), resultTruncated: true }
       : { result: run.result }),
     trace: run.trace.map(trace => {
@@ -163,14 +174,20 @@ export class MethodRunner {
     });
     let finished = false;
     let outstanding = false;
+    let mutatingCalls = 0;
+    let readCalls = 0;
+    let readTraces = 0;
     let actions = 0;
-    const finish = (status: MethodRun['status'], error?: string, result?: unknown) => {
+    const finish = (status: MethodRun['status'], error?: string, result?: unknown, logs?: unknown) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       run.status = status;
       run.endedAt = new Date().toISOString();
       if (error) run.error = error;
+      if (Array.isArray(logs) && logs.length) {
+        run.logs = logs.slice(0, 32).map(line => String(line).slice(0, 240));
+      }
       for (const trace of run.trace) if (!trace.endedAt) {
         trace.endedAt = run.endedAt;
         trace.error = '调用等待已撤销；未取得正常终态';
@@ -179,8 +196,10 @@ export class MethodRunner {
         invocation.status = 'failed'; invocation.endedAt = run.endedAt; invocation.error = error ?? 'procedure capability revoked';
       }
       if (result !== undefined) run.result = result;
-      if (status === 'completed' && !run.trace.length && result == null) {
-        run.executionNote = '程序没有调用游戏，也没有返回结果。如果只声明了函数，请在函数体末尾实际调用并返回结果。';
+      if (status === 'completed' && !run.trace.length && !run.readCalls && result == null) {
+        run.executionNote = run.logs?.length
+          ? `程序记录了 ${run.logs.length} 条日志但未 return 返回值：${run.logs.slice(0, 4).join(' | ')}`
+          : '程序没有调用游戏，也没有返回结果。如果只声明了函数，请在函数体末尾实际调用并返回结果。';
       }
       controller.abort(new Error(error ?? '方法结束'));
       void worker?.terminate();
@@ -202,8 +221,16 @@ export class MethodRunner {
     const dispatch = (id: number, method: MethodOperation, rawArgs: unknown, scope?: MethodTrace['procedure'], sync?: SharedArrayBuffer) => {
       if (request.validate) { finish('failed', '语法校验不可调用World'); return; }
       if (outstanding) { finish('failed', 'World调用必须逐个await；连续身体动作请放入同一mc.do'); return; }
-      if (run.trace.length >= METHOD_LIMITS.calls || (method === 'do' && ++actions > METHOD_LIMITS.actions)) {
-        finish('failed', '方法已达到调用上限；请读取终态后修订方法'); return;
+      const readOnly = isLocalReadOnlyCall(method, rawArgs);
+      if (readOnly) {
+        if (++readCalls > METHOD_LIMITS.reads) {
+          finish('failed', `方法已达到本地只读观测上限（${METHOD_LIMITS.reads}次）；请缩小扫描范围或修订方法`); return;
+        }
+        run.readCalls = readCalls;
+      } else {
+        if (++mutatingCalls > METHOD_LIMITS.calls || (method === 'do' && ++actions > METHOD_LIMITS.actions)) {
+          finish('failed', '方法已达到调用上限；请读取终态后修订方法'); return;
+        }
       }
       const reply = (message: {value?: unknown; error?: string}) => {
         if (!worker) return;
@@ -224,7 +251,18 @@ export class MethodRunner {
       } catch (error) { finish('failed', String(error)); return; }
       const trace: MethodTrace = { call: id, method, args, startedAt: new Date().toISOString() };
       if (scope) trace.procedure = { revision: scope.revision, invocation: scope.invocation };
-      run.trace.push(trace);
+      if (readOnly) {
+        if (readTraces < 16 && run.trace.length < METHOD_LIMITS.calls) {
+          run.trace.push(trace);
+          readTraces++;
+        }
+      } else {
+        if (run.trace.length >= METHOD_LIMITS.calls) {
+          const evictIdx = run.trace.findIndex(t => isLocalReadOnlyCall(t.method, t.args));
+          if (evictIdx >= 0) run.trace.splice(evictIdx, 1);
+        }
+        run.trace.push(trace);
+      }
       outstanding = true;
       void Promise.resolve().then(() => {
         controller.signal.throwIfAborted();
@@ -254,7 +292,7 @@ export class MethodRunner {
           if (this.host.nativeMethods?.includes('waitForTicks')) error += '等待物理刻可用 await bot.waitForTicks(ticks)，ticks 为 1..200 的整数。';
           if (run.trace.length) error += `先读 {runId:${run.id}} 的调用回执和当前身体位置；已发出的动作或施法命令不会随脚本失败回滚。`;
         }
-        finish('failed', error);
+        finish('failed', error, undefined, message.logs);
         return;
       }
       if (message.kind === 'procedure') {
@@ -273,9 +311,9 @@ export class MethodRunner {
         return;
       }
       if (message.kind === 'done') {
-        if (outstanding) { finish('failed', '脚本结束时仍有未await的World调用；已撤销该任务'); return; }
-        try { finish(request.validate ? 'validated' : 'completed', undefined, jsonValue(message.value)); }
-        catch (error) { finish('failed', String(error)); }
+        if (outstanding) { finish('failed', '脚本结束时仍有未await的World调用；已撤销该任务', undefined, message.logs); return; }
+        try { finish(request.validate ? 'validated' : 'completed', undefined, jsonValue(message.value), message.logs); }
+        catch (error) { finish('failed', String(error), undefined, message.logs); }
         return;
       }
       if (message.kind !== 'call' || !['capabilities', 'state', 'do', 'flightPlan', 'swimPlan', 'mineflayer', 'mindcraft'].includes(message.method)) {

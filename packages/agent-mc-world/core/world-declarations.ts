@@ -1,6 +1,7 @@
 import { methodLearningCall } from '../src/learning/method-capability.ts';
 import { MINECRAFT_ANALYSIS_TOOL, SCENE_REVIEW_MODES, SCENE_REVIEW_PURPOSES } from './analysis-jobs.ts';
 import { BLUEPRINT_SUBMIT_TOOL } from './blueprint-compact.ts';
+import { MAX_DSL_OPS } from './blueprint-dsl.ts';
 import { PROXIMITY_VOICE_TOOL } from './proximity-voice-lane.ts';
 import { SIMPLE_VOICE_CHAT_TOOL } from './simple-voice-chat-lane.ts';
 import { MINECRAFT_CHAT_TOOL } from '../src/contracts/communication.ts';
@@ -14,6 +15,7 @@ import type { ToolDef } from './support/host-contract.ts';
 import { SERVER_QUERY_TOOL, SERVER_QUERY_RECEIPT_TOOL } from './server-query.ts';
 import { PHOTO_TOOL } from './photography.ts';
 import { OVERVIEW_SCHEMA } from './visual-overview.ts';
+import { GODVIEW_CAMERA_SCHEMA, GODVIEW_COMPACT_SCHEMA } from './visual-godview.ts';
 import { FLIGHT_PLAN_MAX_POINTS } from './flight-preview.ts';
 import { METHOD_LIMITS } from './method-runner.ts';
 import { METHOD_LIBRARY_SCHEMA } from './method-library.ts';
@@ -55,7 +57,7 @@ const MARK_SCHEMA = {
       type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3,
       description: '[x, y, z] 整数格。',
     },
-    kind: { type: 'string', enum: [...MAP_KINDS], description: '这地方是什么。' },
+    kind: { type: 'string', enum: [...MAP_KINDS], description: `这地方是什么（仅收中文：${MAP_KINDS.join('/')}）。` },
     note: { type: 'string', description: '一句备注(可不填)。' },
     radius: {
       type: 'integer',
@@ -154,7 +156,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Native calls preserve the current hand and do not navigate or select tools. bot.blockAt returns Block|null with getProperties() for your own JavaScript result checks. '
       + 'The first native body call queues a body lease held until program end; after it, mc.do is unavailable in that program. Read calls do not acquire the body. '
       + 'No imports, process, filesystem, network or protected raw bot access. Calls must be awaited serially. For a delay use await bot.waitForTicks(ticks) with an integer from 1 to 200. The sandbox has no global setTimeout. '
-      + `Limits: ${METHOD_LIMITS.sourceChars} source chars, ${METHOD_LIMITS.calls} SDK calls, ${METHOD_LIMITS.actions} action groups, default ${METHOD_LIMITS.durationMs}ms including queue waits, maximum ${METHOD_LIMITS.maxDurationMs}ms. `
+      + `Limits: ${METHOD_LIMITS.sourceChars} chars, ${METHOD_LIMITS.calls} action/SDK calls (${METHOD_LIMITS.reads} local reads), ${METHOD_LIMITS.actions} action groups, ${METHOD_LIMITS.durationMs}ms (max ${METHOD_LIMITS.maxDurationMs}ms). `
       + 'One body program and one offline syntax validation may run concurrently. New admitted body work, stop, death, disconnect, World stop or timeout revoke body execution and its own pending task; validation has no body lease. '
       + 'Returns a run id immediately; {runId} reads result and call summaries, {runId,call} expands one complete SDK call; {} lists the last eight run summaries, {stop:true} cancels the current run. '
       + '{validate:true,name,code} checks syntax without running any action. Program completion does not certify a learned method. '
@@ -185,7 +187,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       scene:{type:'object',additionalProperties:false,properties:{op:{type:'string',enum:['capture','list','read']},id:{type:'string',pattern:'^[a-z][a-z0-9-]{0,63}$'},target:{type:'array',items:{type:'number'},minItems:3,maxItems:3},radius:{type:'integer',minimum:3,maximum:16}},required:['op']},
       validate: { type: 'boolean' }, runId: { type: 'integer', minimum: 1 },
       api: { type: 'string', description: 'index lists the program SDK and exposed Mineflayer API; mc.do/mc.state/mc.flightPlan or a native method name returns its result contract on demand.' },
-      call: { type: 'integer', minimum: 1, maximum: METHOD_LIMITS.calls }, stop: { type: 'boolean' },
+      call: { type: 'integer', minimum: 1, maximum: METHOD_LIMITS.reads + METHOD_LIMITS.calls }, stop: { type: 'boolean' },
     }, required: [] },
   },
   {
@@ -236,12 +238,14 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate spatial read (never changes world or queue). Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp. '
+    description: 'Immediate spatial read (never changes world or queue). Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
       ...SPATIAL_QUERY_SCHEMA.properties,
-      mode: { type: 'string', enum: ['summary', 'voxels', 'rays', 'sites', 'camp'],
-        description: 'summary gives a compact nearby digest + change delta; camp surveys visible camp routes/hazards.' },
+      mode: { type: 'string', enum: ['summary', 'voxels', 'rays', 'sites', 'camp', 'scene_graph'],
+        description: 'summary gives a compact nearby digest + change delta; camp surveys immediate camp footing/hazards; scene_graph builds a 3D topology of structures, deduplicated storage, lighting, facilities and open buildable pads.' },
+      radius: { type: 'integer', minimum: 8, maximum: 28,
+        description: 'scene_graph only: horizontal scan radius in blocks (default 16).' },
     } },
   },
   {
@@ -265,7 +269,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review scene visuals. Prefer mode:"submap" for static local BEV+6-view (N/E/S/W/Up/Down) orientation (auto-reused until moved >=24m, 0 image when valid); first/third for live view, overview for seen terrain. purpose:build_critique reviews a build; structure_survey compares first/third view against visible blocks for cave or structure clues without inferring ownership or permission.',
+    description: 'Review scene visuals. mode:"godview" = pure-client 3D drone/aerial view (optional godview:{target,camera_at,bounds,layout}); submap=local BEV+6-view; first/third live, overview for seen terrain. structure_survey uses first/third.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -274,6 +278,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         mode: { type: 'string', enum: [...SCENE_REVIEW_MODES] },
         focus: { type: 'string', maxLength: 200 },
         purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES] },
+        godview: GODVIEW_COMPACT_SCHEMA,
       },
     },
   },
@@ -300,10 +305,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       type: 'object',
       properties: {
         mode: {
-          type: 'string', enum: ['first', 'third', '3dview', 'overview', 'submap'],
-          description: 'Default first: eye view without avatar. submap=compact local BEV + fixed 6-face N/E/S/W/Up/Down HUD keyframe (auto-reused within 24m). third=external view, 3dview=angled spectator view, overview=north-up coordinate photograph.',
+          type: 'string', enum: ['first', 'third', '3dview', 'godview', 'overview', 'submap'],
+          description: 'Default first: eye view without avatar. godview=pure-client 4-corner 3D aerial building showcase/inspection. submap=compact local BEV + fixed 6-face HUD keyframe (auto-reused within 24m). third=external view, 3dview=angled spectator view, overview=north-up coordinate photograph.',
         },
         overview: OVERVIEW_SCHEMA,
+        godview: GODVIEW_CAMERA_SCHEMA,
         fov: { type: 'number', minimum: 30, maximum: 140, description: 'first/third vertical field of view in degrees; default 120. Does not change look direction or reveal occluded terrain.' },
         focus: {
           type: 'string', maxLength: 160,
@@ -455,7 +461,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description: '完成当前最前面的 judgment 里程碑；机械里程碑不能用它代填。',
           properties: {
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
-            step: { type: 'integer', minimum: 1, maximum: 12 },
+            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '从 1 开始的里程碑序号，或步骤 id。' },
             judgment: { type: 'string', description: '现场复看后的明确判断及依据。' },
             evidenceId: { type: 'string', description: '可选。引用本世界当前步骤的历史观察编号（mc_goal 空参查），绑定原始位置和时间。' },
           },
@@ -466,7 +472,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description: '显式撤回一项已经登记的 judgment 里程碑。',
           properties: {
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
-            step: { type: 'integer', minimum: 1, maximum: 12 },
+            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '从 1 开始的里程碑序号，或步骤 id。' },
             reason: { type: 'string', description: '为什么需要重新判断。' },
           },
           required: ['slot', 'step', 'reason'],
@@ -477,7 +483,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           properties: {
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
             reason: { type: 'string' },
-            step: { type: 'integer', minimum: 1, maximum: 12 },
+            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '可选。从 1 开始的里程碑序号，或步骤 id。' },
           },
           required: ['slot', 'reason'],
         },
@@ -518,8 +524,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     readOnlyCall: args => Object.keys(args).length === 0,
     description:
       'Use camp:{name,pos,radius} to persist a named camp in the current server/world/account. Read its observed facilities and container contents via mc_bag detail:camp. '
-      + 'Register dimension-tagged named places in this world: home, bed, chest, workstation, danger zone, resource spot, '
-      + 'portal, farm, landmark — up to 24. Call with no fields to read them all back with the bearing '
+      + `Register dimension-tagged named places in this world (kind MUST be one of Chinese enum: ${MAP_KINDS.join('/')}) — up to 24. Call with no fields to read them all back with the bearing `
       + 'and distance for places in your current dimension. Tied to the current world and empty after a restart '
       + 'or a world change, so the lasting copy belongs in your own notes.' + GOAL_CLOSURE_CONTRACT,
     parameters: {
@@ -560,11 +565,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     tags: ['write'],
     readOnlyCall: args => Object.keys(args).every(key => key === 'catalog' || key === 'inspect'),
     description:
-      'Design and hold Minecraft project blueprints: buildings, farms, mob systems, pits, redstone, '
-      + 'and other functional structures. Submit a host-authored finished '
-      + 'design, find or import a reference template, inspect or revise selected cells, or drop one. '
-      + 'A loaded blueprint is what mc_do build works from. '
-      + 'Designs survive a world change; how far one is built does not.',
+      'Manage Minecraft blueprints: design, catalog, import_template, inspect, replace_material:{key,from,to} (1-call material swap, keeps anchor), '
+      + 'patch, save, accept, unload. Loaded blueprints drive mc_do build; designs survive world changes.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,
@@ -599,13 +601,73 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           },
           required: ['key'],
         },
+        replace_material: {
+          type: 'object',
+          description: '一键将已装载蓝图中的指定材质替换为另一种现有材料（如 white_wool → spruce_planks），自动保留朝向属性与当前工地锚点，立即生效可直接 build 续建。',
+          additionalProperties: false,
+          properties: {
+            key: { type: 'string' },
+            from: { type: 'string', description: '原方块英文 id（如 white_wool）' },
+            to: { type: 'string', description: '目标方块英文 id（如 spruce_planks）' },
+            y_min: { type: 'integer', minimum: 0, description: '可选：仅替换该局部层及以上' },
+            y_max: { type: 'integer', minimum: 0, description: '可选：仅替换该局部层及以下' },
+            only_unbuilt: { type: 'boolean', description: '可选：true 时仅替换现场尚未建好的格并保留已建下层；false 时强制整图替换（同类木板/石材中途缺料续建时默认自动保护已建下层）' },
+            replacements: {
+              type: 'array', minItems: 1, maxItems: 16,
+              description: '可选：一次提交多组 {from, to, y_min?, y_max?} 换料规则',
+              items: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                  from: { type: 'string' },
+                  to: { type: 'string' },
+                  y_min: { type: 'integer', minimum: 0 },
+                  y_max: { type: 'integer', minimum: 0 },
+                },
+                required: ['from', 'to'],
+              },
+            },
+          },
+          required: ['key'],
+        },
         patch: {
           type: 'object',
-          description: '基于现有图纸准备局部修订草稿。每一格提供旧状态和新状态，复核后用 accept。',
+          description: '局部格修订（key+base_content_hash+edits，需 accept），或整图换料（key+ops:[{op:"replace_material",from,to}] / key+from+to，立即生效）。',
           additionalProperties: false,
           properties: {
             key: { type: 'string' },
             base_content_hash: { type: 'string', pattern: '^[0-9a-fA-F]{64}$' },
+            from: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+            to: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+            y_min: { type: 'integer', minimum: 0 },
+            y_max: { type: 'integer', minimum: 0 },
+            only_unbuilt: { type: 'boolean' },
+            ops: {
+              type: 'array', minItems: 1, maxItems: 16,
+              items: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                  op: { type: 'string' },
+                  from: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+                  to: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+                  y_min: { type: 'integer', minimum: 0 },
+                  y_max: { type: 'integer', minimum: 0 },
+                },
+                required: ['from', 'to'],
+              },
+            },
+            replace: {
+              type: 'array', minItems: 1, maxItems: 16,
+              items: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                  from: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+                  to: { type: 'string', minLength: 1, maxLength: BLUEPRINT_CELL_STATE_LIMIT },
+                  y_min: { type: 'integer', minimum: 0 },
+                  y_max: { type: 'integer', minimum: 0 },
+                },
+                required: ['from', 'to'],
+              },
+            },
             edits: {
               type: 'array', minItems: 1, maxItems: BLUEPRINT_PATCH_LIMIT,
               items: {
@@ -619,11 +681,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
               },
             },
           },
-          required: ['key', 'base_content_hash', 'edits'],
+          required: ['key'],
         },
         save: {
           type: 'object',
-          description: '交一份现成的设计(Palette 方案;分批加 append:true)。后台构思必须带任务说明里的 job_id。',
+          description: '交一份现成的设计（推荐用 ops 声明式建造原语，或用 palette+layers；分批仅支持 layers 时加 append:true）。后台构思必须带任务说明里的 job_id。',
           properties: {
             key: { type: 'string' },
             name: { type: 'string' },
@@ -637,6 +699,12 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
               description: 'new=空地新建;retrofit=先探测再改造现有结构。两种都不会自动清场。',
             },
             size_xyz: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
+            fill_default: { type: 'string', enum: ['air', 'structure_void'], description: 'ops 默认背景格。' },
+            ops: {
+              type: 'array', minItems: 1, maxItems: MAX_DSL_OPS,
+              description: '声明式建造原语（set/fill/walls/frame/gable_roof/hip_roof/window/door/staircase/plinth/porch/chimney/flower_box/lantern_post/archway），与 palette/layers 二选一。',
+              items: { type: 'object' },
+            },
             axis_order: { type: 'string', enum: ['YZX'], description: '轴序只有这一种;不写按它解释。' },
             palette: { type: 'array', items: { type: 'string' } },
             layers: {
@@ -652,8 +720,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             },
             append: { type: 'boolean', description: '这一批接着上一批的层往后放。' },
           },
-          // axis_order 仅支持 YZX；缺失时由 blueprint-repair 补齐并在回执注明，因此不列入 required。
-          required: ['key', 'site_mode', 'size_xyz', 'palette', 'layers'],
+          // 支持 ops 或 palette+layers 两种交稿；axis_order 仅支持 YZX，缺失时自动补齐。
+          required: ['key', 'site_mode', 'size_xyz'],
         },
         accept: {
           type: 'object',

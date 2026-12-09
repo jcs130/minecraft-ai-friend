@@ -580,6 +580,9 @@ const PRIOR_OUTCOME_WINDOW_MS = 15 * 60_000;
 const MAX_REPEAT_SUCCESS_WINDOW_MS = 60 * 60_000;
 const EXACT_FAILURE_WINDOW_MS = 10 * 60_000;
 const EXACT_FAILURE_RETRY_DISTANCE = 4;
+const TARGET_CLUSTER_FAILURE_WINDOW_MS = 60 * 60_000;
+const TARGET_CLUSTER_RADIUS = 8;
+const TARGET_CLUSTER_REFUSE_COUNT = 3;
 const NAVIGATION_BURST_WINDOW_MS = 120_000;
 const NAVIGATION_BURST_COOLDOWN_MS = 45_000;
 const NAVIGATION_BURST_RESET_DISTANCE = 12;
@@ -767,8 +770,31 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const dryBankGoal = (at: Cell) => new goals.GoalBlock(at.x, at.y, at.z);
       const probe = async (at: Cell, goal?: InstanceType<typeof goals.Goal>, profiles?: readonly RouteProbe['profile'][]) => {
         const selected: readonly RouteProbe['profile'][] | undefined = call.walkOnly ? ['walk'] : profiles;
-        const rows = ctx.probeRoutesAsync ? await ctx.probeRoutesAsync(at, goal, selected, ctx.aborted)
+        const callProbe = async () => ctx.probeRoutesAsync
+          ? await ctx.probeRoutesAsync(at, goal, selected, ctx.aborted)
           : ctx.probeRoutes?.(at, goal, selected) ?? null;
+        const worldBefore = readWorldIdentity(bot);
+        const posBefore = bot.entity.position.clone();
+        let rows: RouteProbe[] | null;
+        try {
+          rows = await callProbe();
+        } catch (err) {
+          if (!(err instanceof SkillBlocked) || err.code !== 'navigation-location-changed' || !ctx.probeRoutesAsync) {
+            throw err;
+          }
+          await sleep(80);
+          checkAbort(ctx);
+          const worldAfter = readWorldIdentity(bot);
+          const posAfter = bot.entity?.position;
+          const sameWorld = (!bot._client?.state || bot._client.state === 'play')
+            && Boolean(posAfter)
+            && worldAfter.key === worldBefore.key
+            && worldAfter.revision === worldBefore.revision
+            && worldAfter.dimensionType === worldBefore.dimensionType
+            && posAfter.distanceTo(posBefore) <= 6;
+          if (!sameWorld) throw err;
+          rows = await callProbe();
+        }
         checkAbort(ctx);
         return rows && selected ? rows.filter(row => selected.includes(row.profile)) : rows;
       };
@@ -1823,7 +1849,7 @@ function priorOutcomeNote(prev: PriorOutcome, now: number, round: RoundaboutSnap
 
 /** 成功的同类任务没有失败旧账，仍把重复提交次数交给模型判断。 */
 function repeatedSubmissionNote(round: RoundaboutSnapshot): string | null {
-  if (round.times < 3) return null;
+  if (round.times < 6) return null;
   const spanMin = Math.round(round.spanMs / 60_000);
   const span = spanMin >= 1 ? `${spanMin} 分钟内` : '这几分钟里';
   return `这是${span}第 ${round.times} 次提交同类任务(技能和目标类型相同，坐标与参数可能不同；次数未判定有无进展)`;
@@ -2389,6 +2415,16 @@ export class Executor {
     target: { x: number; y: number; z: number };
     from: { x: number; y: number; z: number };
   }> = [];
+  /** 跨天跨轮次的目标聚类熔断账：同一 8x8x8 区域在 60 分钟内同类 goto/tunnel 连续受阻 >=3 次后暂停重复受理。 */
+  private readonly targetClusterFailures = new Map<string, {
+    count: number;
+    firstAt: number;
+    lastAt: number;
+    dimension: string;
+    skill: 'goto' | 'tunnel';
+    sampleTarget: { x: number; y: number; z: number };
+    lastWhy: string;
+  }>();
   /** 位置与移动状态未变时，重复提交同一个单步 goto 的短窗口。 */
   private readonly recentGotoRequests = new Map<string, number>();
   private readonly inspections = new InspectionGuard();
@@ -2689,6 +2725,7 @@ export class Executor {
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
       ?? refusal(duplicate?.text, 'queue.pending')
+      ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
       ?? refusal(this.storageWindowNote(task.steps), 'storage.access', 'correction')
       ?? refusal(this.opts.admissionCheck?.(task.steps) ?? null, 'extension.admission', 'correction')
@@ -2720,7 +2757,7 @@ export class Executor {
     const sig = taskSignature(task.steps);
     const round = this.noteSubmitted(sig, at, id);
     this.noteStorageIntent(task.steps, at);
-    if ([3, 6, 10].includes(round.times)) {
+    if ([6, 10, 15].includes(round.times)) {
       this.opts.diag?.write({ lane: 'task', event: 'repeated-intent', taskId: id,
         msg: `15 分钟内第 ${round.times} 次提交同类任务，保留现场供复盘`, incident: true,
         data: { signature: sig, times: round.times, spanMs: round.spanMs,
@@ -4142,6 +4179,134 @@ export class Executor {
     return hints.length ? `。现场线索:${hints.join('；')}` : '';
   }
 
+  private findTargetClusterEntry(
+    dimension: string,
+    skill: 'goto' | 'tunnel',
+    target: { x: number; y: number; z: number },
+  ) {
+    const dim = normalizeDimension(dimension);
+    for (const entry of this.targetClusterFailures.values()) {
+      if (entry.dimension !== dim || entry.skill !== skill) continue;
+      if (Math.hypot(entry.sampleTarget.x - target.x, entry.sampleTarget.y - target.y, entry.sampleTarget.z - target.z) <= TARGET_CLUSTER_RADIUS) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  private pruneTargetClusterFailures(now: number): void {
+    for (const [key, entry] of this.targetClusterFailures) {
+      if (now - entry.lastAt >= TARGET_CLUSTER_FAILURE_WINDOW_MS) {
+        this.targetClusterFailures.delete(key);
+      }
+    }
+  }
+
+  private recordTargetClusterOutcome(
+    skill: 'goto' | 'tunnel',
+    target: { x: number; y: number; z: number },
+    dimension: string,
+    failed: boolean,
+    why: string,
+    now = Date.now(),
+  ): void {
+    this.pruneTargetClusterFailures(now);
+    const dim = normalizeDimension(dimension);
+    const match = this.findTargetClusterEntry(dim, skill, target);
+    if (!failed) {
+      for (const [k, entry] of this.targetClusterFailures) {
+        if (entry === match || (skill === 'tunnel' && entry.dimension === dim
+          && Math.hypot(entry.sampleTarget.x - target.x, entry.sampleTarget.y - target.y, entry.sampleTarget.z - target.z) <= 16)) {
+          this.targetClusterFailures.delete(k);
+        }
+      }
+      return;
+    }
+    if (/(?:mc_stop|顶替|World 停止|自保反射|当前已经乘坐载具|前方为长距离水路)/.test(why)) return;
+    const sanitizedWhy = maskCoords(why).slice(0, 160);
+    if (match) {
+      match.count++;
+      match.lastAt = now;
+      match.sampleTarget = { ...target };
+      match.lastWhy = sanitizedWhy;
+      return;
+    }
+    const key = `${dim}:${skill}:${target.x},${target.y},${target.z}:${now}`;
+    this.targetClusterFailures.set(key, {
+      count: 1,
+      firstAt: now,
+      lastAt: now,
+      dimension: dim,
+      skill,
+      sampleTarget: { ...target },
+      lastWhy: sanitizedWhy,
+    });
+    if (this.targetClusterFailures.size > 48) {
+      let oldestKey: string | null = null;
+      let oldestAt = Infinity;
+      for (const [k, entry] of this.targetClusterFailures) {
+        if (entry.lastAt < oldestAt) {
+          oldestAt = entry.lastAt;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey) this.targetClusterFailures.delete(oldestKey);
+    }
+  }
+
+  /** Clear cached spatial/target-cluster failure blocks after navigation policy or terrain changes. */
+  clearNavigationFailures(): void {
+    this.spatialFailures.length = 0;
+    this.targetClusterFailures.clear();
+    this.recentGotoRequests.clear();
+    this.rapidStops.clear();
+  }
+
+  private clearTargetClusterNear(cell: { x: number; y: number; z: number }, dimension: string, radius = 12): void {
+    const dim = normalizeDimension(dimension);
+    for (const [key, entry] of this.targetClusterFailures) {
+      if (entry.dimension !== dim) continue;
+      if (Math.hypot(entry.sampleTarget.x - cell.x, entry.sampleTarget.y - cell.y, entry.sampleTarget.z - cell.z) <= radius) {
+        this.targetClusterFailures.delete(key);
+      }
+    }
+  }
+
+  private repeatedBlockedTargetNote(steps: readonly SkillCall[], now: number): string | null {
+    const first = steps[0];
+    const bot = this.opts.getBot();
+    const pos = bot?.entity?.position;
+    if (!first || !bot || !pos) return null;
+    if ('dryRun' in first && first.dryRun === true) return null;
+    let skill: 'goto' | 'tunnel' | null = null;
+    let target: { x: number; y: number; z: number } | null = null;
+    if (first.skill === 'goto') {
+      skill = 'goto';
+      target = firstAbsoluteGoto([first]);
+    } else if (first.skill === 'tunnel') {
+      skill = 'tunnel';
+      if ('at' in first && first.at !== undefined && first.at !== null) {
+        try {
+          const resolved = resolveAt(bot, first.at as Anchor);
+          target = { x: resolved.x, y: resolved.y, z: resolved.z };
+        } catch {
+          target = null;
+        }
+      }
+      if (!target) {
+        target = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
+      }
+    }
+    if (!skill || !target) return null;
+    this.pruneTargetClusterFailures(now);
+    const entry = this.findTargetClusterEntry(dimensionOf(bot), skill, target);
+    const closeRange = Math.hypot(target.x - pos.x, target.y - pos.y, target.z - pos.z) < 10;
+    const limit = closeRange ? TARGET_CLUSTER_REFUSE_COUNT + 2 : TARGET_CLUSTER_REFUSE_COUNT;
+    if (!entry || entry.count < limit) return null;
+    return `目标区域 (${target.x},${target.y},${target.z}) 附近在过去 60 分钟内 ${skill} 已连续受阻 ${entry.count} 次（最近卡在：${entry.lastWhy}），本单不再重复派发。`
+      + '请换做法或换目标：例如改用不同技能/入口（如先清出背包空位或从新坐标开 tunnel）、用 mc_observe {mode:"scene_graph"} 勘察营地可建空地转向蓝图建设，或用 mc_goal 暂停/修改阻塞目标后再探索新方向。';
+  }
+
   private recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void {
     const target = lastAbsoluteGoto(steps);
     const bot = this.opts.getBot();
@@ -4149,6 +4314,7 @@ export class Executor {
     if (!target || !bot || !pos) return;
     const now = Date.now();
     const dim = dimensionOf(bot);
+    this.recordTargetClusterOutcome('goto', target, dim, failed, why, now);
     const occupied = why.includes('目标那一格站不进人');
     const near = (entry: (typeof this.spatialFailures)[number]): boolean => entry.dimension === dim
       && (occupied || entry.why.includes('目标那一格站不进人')
@@ -4188,6 +4354,7 @@ export class Executor {
       }
     }
     this.recentGotoRequests.clear();
+    this.clearTargetClusterNear(cell, dimension, 12);
   }
 
   private recordStalledCancel(task: RunningTask, now: number): void {
@@ -6334,6 +6501,7 @@ export class Executor {
             + `${verdict ? `;${verdictNote(expect!, verdict, readAt)}` : ''}`
             + `${gap ? `;${gap}` : ''}`;
           land(i, gap ? 'partial' : 'ok', gap, line, undefined, skillDecision, result);
+          if (gap) firstWhy ??= gap;
           if (call.skill === 'tunnel' && !call.spiral && at && bot.entity?.position) {
             const end = bot.entity.position;
             this.noteVerticalTunnelTraversal(
@@ -6343,6 +6511,15 @@ export class Executor {
             );
           }
           if (call.skill === 'collect') this.clearUnseenCollect(call.block, bot);
+          if (!gap && (call.skill === 'excavate' || call.skill === 'build') && !call.dryRun && bot.entity?.position) {
+            const changedPos = {
+              x: Math.floor(bot.entity.position.x),
+              y: Math.floor(bot.entity.position.y),
+              z: Math.floor(bot.entity.position.z),
+            };
+            this.clearSpatialFailuresForChangedBlock(changedPos, afterDimension);
+            this.clearTargetClusterNear(changedPos, afterDimension, 16);
+          }
           if (!gap && useCell && useBlockBefore) {
             const afterBlock = blockAtCell(bot, useCell);
             const after: UsedBlockState | null = afterBlock
@@ -6512,11 +6689,26 @@ export class Executor {
     this.recordLocalFarmOutcome(steps, task.stepLog);
     if (kind === null) this.inspections.record(steps, normalizeDimension(dimensionOf(bot)), task.stepLog, Date.now());
     for (let i = 0; i < steps.length; i++) {
-      if (steps[i].skill !== 'goto') continue;
-      const gotoLanding = task.stepLog.find((landing) => landing.step === i + 1);
-      if (gotoLanding) {
-        this.recordSpatialOutcome([steps[i]], gotoLanding.outcome === 'fail',
-          gotoLanding.why ?? firstWhy ?? '没说清为什么');
+      const call = steps[i];
+      const stepLanding = task.stepLog.find((landing) => landing.step === i + 1);
+      if (!stepLanding) continue;
+      if (call.skill === 'goto') {
+        this.recordSpatialOutcome([call], stepLanding.outcome === 'fail',
+          stepLanding.why ?? firstWhy ?? '没说清为什么');
+      } else if (call.skill === 'tunnel') {
+        let target: { x: number; y: number; z: number } = feetOf(bot);
+        if ('at' in call && call.at !== undefined && call.at !== null) {
+          try {
+            const resolved = resolveAt(bot, call.at as Anchor);
+            target = { x: resolved.x, y: resolved.y, z: resolved.z };
+          } catch {
+            target = feetOf(bot);
+          }
+        }
+        this.recordTargetClusterOutcome('tunnel', target, dimensionOf(bot), stepLanding.outcome === 'fail',
+          stepLanding.why ?? firstWhy ?? '隧道受阻', finishedAt);
+      } else if ((call.skill === 'build' || call.skill === 'collect' || call.skill === 'excavate') && stepLanding.outcome === 'ok') {
+        this.clearTargetClusterNear(feetOf(bot), dimensionOf(bot), 16);
       }
     }
     // 终态四分。没做成 > 做了一部分 > 完成:一单里最重的那个结局说了算。
