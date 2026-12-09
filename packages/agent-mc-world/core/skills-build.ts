@@ -335,19 +335,25 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     );
   }
   const stock = () => invCount(bot, (n) => matchMaterialName(bot.registry, call.material, n));
+  const matchesExistingTarget = (cell: Cell, block: NonNullable<ReturnType<Bot['blockAt']>>): boolean => {
+    if (!matchPlacedMaterialName(bot, call.material, block.name)) return false;
+    if (!call.state) return true;
+    const actual = worldStateAt(bot, cell);
+    return actual !== null && placementGeometryMatches(call.state, actual);
+  };
   const clearFirstCells = new Set<string>();
   const classify = () => {
     const todo: BuildSpot[] = [];
     /** 开工前就定了局的那些格:一处一句,给逐处回报用 */
     const settled = new Map<string, string>();
-    // 已经是目标方块的格计为已完成。
+    // 已经是目标方块（且状态几何匹配）的格计为已完成；同材质但朝向/半砖形态不符的不算已完成。
     let already = 0;
     let occupied = 0;
     let unloaded = 0;
     for (const s of spots) {
       const b = blockAtCell(bot, s.cell);
       if (!b) { unloaded++; settled.set(cellKeyOf(s.cell), '区块没加载'); }
-      else if (matchPlacedMaterialName(bot, call.material, b.name)) {
+      else if (matchesExistingTarget(s.cell, b)) {
         already++;
         settled.set(cellKeyOf(s.cell), `本来就是${label}`);
       }
@@ -355,7 +361,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         clearFirstCells.add(cellKeyOf(s.cell));
         todo.push(s);
       }
-      else if (b.boundingBox === 'block') { occupied++; settled.set(cellKeyOf(s.cell), `现在是${zhName(b.name)}`); }
+      else if (b.boundingBox === 'block') {
+        occupied++;
+        const wrongOrientation = call.state && matchPlacedMaterialName(bot, call.material, b.name);
+        settled.set(cellKeyOf(s.cell), wrongOrientation ? `现在是朝向/形态不符的${zhName(b.name)}` : `现在是${zhName(b.name)}`);
+      }
       else todo.push(s);
     }
     return { todo, already, occupied, unloaded, settled };
@@ -391,7 +401,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     const bits = [`${first.already} 格已经是${label}`, `${first.occupied} 格被别的方块占着`];
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
     const blockers = cells
-      .filter((c) => !matchPlacedMaterialName(bot, call.material, blockAtCell(bot, c)?.name ?? ''))
+      .filter((c) => {
+        const b = blockAtCell(bot, c);
+        return !b || !matchesExistingTarget(c, b);
+      })
       .slice(0, 3)
       .map((c) => occupantText(bot, c));
     const occupiedBrief = blockers.length > 0 ? `;占格:${blockers.slice(0, 2).join('、')}` : '';
@@ -595,25 +608,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           continue;
         }
       }
-      const p = bot.entity.position;
-      const hasVisibleFace = orderedPlacementFaces(guidance, s.face ?? undefined)
-        .some((f) => usableVisibleReference(bot, c, f, 4.6) !== null);
-      const hasWorldBlocks = Boolean(bot.world && typeof (bot.world as { getBlock?: unknown }).getBlock === 'function');
-      const needsVisibleApproach = !hasVisibleFace
-        && (hasWorldBlocks || (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true);
-      if ((Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z) > PLACE_REACH || needsVisibleApproach)
-        && !(await approach())) continue;
-      // 对占身位的材料，中心格外的碰撞箱擦边也须避开；gotoPlaceable 只保证可及距离。
-      if (materialCollides(bot, call.material) && hitboxBlocks(bot, c)
-        && !(await stepOffCell(bot, ctx, c))) {
-        approachFailures.set(key, `${cellText(c)} 未能避开自身碰撞箱，尚未发出对该目标的放置`);
-        continue;
-      }
+      // 待自动清障的实心占格（如旧脚手架或 confirm:true 确认替换的错朝向楼梯）须先挖空再测
+      // 参照面可见性，否则目标格本身会挡住通往其下方/背面参照面的视线。
       if (clearFirstCells.has(key)) {
         let existing = blockAtCell(bot, c);
         // 细长/超高方块（如圆石墙 1.5 格碰撞箱）中心外扩射线容易自相交，补充真实碰撞盒点击视线。
         const canSeeExisting = (cell: Cell) => interactionBlockVisible(bot, cell);
-        if (existing && !AIR_NAMES.has(existing.name) && !matchPlacedMaterialName(bot, call.material, existing.name)) {
+        if (existing && !AIR_NAMES.has(existing.name) && !matchesExistingTarget(c, existing)) {
           if (!bot.canDigBlock(existing) || !canSeeExisting(c)) {
             try {
               await gotoGoal(bot, new GoalVisibleDigReach(bot, c), ctx, 4_500);
@@ -622,7 +623,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             }
             existing = blockAtCell(bot, c);
           }
-          if (existing && !AIR_NAMES.has(existing.name) && !matchPlacedMaterialName(bot, call.material, existing.name)) {
+          if (existing && !AIR_NAMES.has(existing.name) && !matchesExistingTarget(c, existing)) {
             if (!isAutoClearableBuildCell(bot, ctx, c, existing, options) || !bot.canDigBlock(existing) || !canSeeExisting(c)) {
               deferredPlacements.set(key, `${cellText(c)} 自动清障未就绪:${occupantOf(bot, c)}`);
               continue;
@@ -648,6 +649,20 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           }
         }
         clearFirstCells.delete(key);
+      }
+      const p = bot.entity.position;
+      const hasVisibleFace = orderedPlacementFaces(guidance, s.face ?? undefined)
+        .some((f) => usableVisibleReference(bot, c, f, 4.6) !== null);
+      const hasWorldBlocks = Boolean(bot.world && typeof (bot.world as { getBlock?: unknown }).getBlock === 'function');
+      const needsVisibleApproach = !hasVisibleFace
+        && (hasWorldBlocks || (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true);
+      if ((Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z) > PLACE_REACH || needsVisibleApproach)
+        && !(await approach())) continue;
+      // 对占身位的材料，中心格外的碰撞箱擦边也须避开；gotoPlaceable 只保证可及距离。
+      if (materialCollides(bot, call.material) && hitboxBlocks(bot, c)
+        && !(await stepOffCell(bot, ctx, c))) {
+        approachFailures.set(key, `${cellText(c)} 未能避开自身碰撞箱，尚未发出对该目标的放置`);
+        continue;
       }
       if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
       const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);

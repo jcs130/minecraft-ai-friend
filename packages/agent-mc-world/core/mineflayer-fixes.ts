@@ -1072,6 +1072,27 @@ function installConfirmedPlace(
   }
 }
 
+function flushPlacementLookPacket(bot: PatchedBot, yaw: number, pitch: number): void {
+  const client = (bot as unknown as {
+    _client?: {
+      write?: (name: string, data: Record<string, unknown>) => unknown;
+      serializer?: { writable?: boolean };
+    };
+  })._client;
+  if (!client?.write || client.serializer?.writable === false) return;
+  const entity = bot.entity as unknown as { onGround?: boolean; isCollidedHorizontally?: boolean } | undefined;
+  const onGround = Boolean(entity?.onGround);
+  const hasHorizontalCollision = Boolean(entity?.isCollidedHorizontally);
+  const notchYaw = Math.fround(((Math.PI - yaw) * 180) / Math.PI) || 0;
+  const notchPitch = Math.fround((-pitch * 180) / Math.PI) || 0;
+  client.write('look', {
+    yaw: notchYaw,
+    pitch: notchPitch,
+    onGround,
+    flags: { onGround, hasHorizontalCollision },
+  });
+}
+
 async function placeOnce(
   bot: PatchedBot,
   referenceBlock: unknown,
@@ -1090,8 +1111,16 @@ async function placeOnce(
     await bot.lookAt(reference.position.offset(.5 + face.x * .5, .5 + face.y * .5, .5 + face.z * .5));
     armTemporaryScaffoldPlacement(bot, dest, want);
     looked = true;
-  } else if (style?.lookYaw !== undefined && typeof bot.look === 'function') {
-    await bot.look(style.lookYaw, style.lookPitch ?? 0, true);
+  } else if (style?.lookYaw !== undefined) {
+    const pitch = style.lookPitch ?? 0;
+    if (typeof bot.look === 'function') {
+      await bot.look(style.lookYaw, pitch, true);
+    }
+    // Mineflayer's `bot.look(..., true)` only updates `bot.entity.yaw`/`lastSentYaw` in memory and
+    // waits until the next 50ms physics tick to transmit a `look` packet. Flush `look` synchronously
+    // immediately before `_genericPlace` writes `block_place` so the server evaluates stair/door/
+    // furnace orientation against the requested yaw instead of the bot's stale approach yaw.
+    flushPlacementLookPacket(bot, style.lookYaw, pitch);
     looked = true;
   }
   await bot._genericPlace(referenceBlock, faceVector, {
