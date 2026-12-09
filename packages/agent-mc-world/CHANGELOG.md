@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.295
+
+- Fix System-1 fast-chat amnesia (`settleGameChat` in `core/world.ts`): include the actual incoming player message(s) (`<speaker>说「<text>」 → 我已回复：<reply>`) in `minecraft.chat.reply` so the main LLM always knows what the player answered (e.g., `"我在线"`) instead of re-asking the same question.
+- Stop unsolicited `mc_chat` spam & `"你在线不？"` context pollution: raise unsolicited public chat cooldown when no player spoke from 10s/30s to 60s/90s (cap 4/3 per 10 min), tighten near-duplicate Dice threshold from `0.88` to `0.68`, add a 5-minute non-error presence-ping dedup (`PRESENCE_PING_RE`) that also skips asking "你在线不？" when a player just spoke, remove short ticking second countdowns that tempted 0.4s retry loops, and instruct immediate `end_turn` while reconnecting.
+- Auto-heal orphaned `speech-floor` leases after process restarts (`releaseStalledSvcSpeechFloor` in `core/svc-speech-floor.ts` + startup cleanup in `MinecraftWorld.start`): automatically calls `POST /v1/release-stalled` for the same agent when a pre-restart lease has been stalled >15s, preventing 3–4 minute post-restart silence on both in-game SVC voice and livestream `avatar_voice`.
+
 ## 0.5.7-rc.160-preview.294
 
 - Add native `level` site-grading skill (`{"skill":"level","blueprint":"<key>","margin?":0..4}` and `{"skill":"level","anchors":[[x1,groundY,z1],[x2,groundY,z2]]}`, plus `mc_scout` `dryRun:true`): shaves loose dirt/stone/gravel/leaves/scaffold bumps top-down (reclaiming fill stock) and fills foundation overhangs plus 1-block shallow pits & deep holes bottom-up while protecting blueprint walls, chests, doors, beds, and fixtures.

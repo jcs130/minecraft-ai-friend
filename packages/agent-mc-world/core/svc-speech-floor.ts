@@ -24,6 +24,45 @@ function serviceOrigin(config: SvcSpeechFloorConfig) {
   return url;
 }
 
+/** Release an orphaned stalled lease held by the same agent (e.g., after a process restart). */
+export async function releaseStalledSvcSpeechFloor(
+  config: SvcSpeechFloorConfig,
+  minStalledMs = 15_000,
+): Promise<boolean> {
+  try {
+    const base = serviceOrigin(config);
+    const statusRes = await fetch(new URL('/v1/status', base), {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!statusRes.ok) {
+      await statusRes.body?.cancel().catch(() => {});
+      return false;
+    }
+    const status = await statusRes.json() as {
+      stalled?: unknown;
+      active?: { agent?: unknown } | null;
+    };
+    if (status.stalled !== true || status.active?.agent !== config.agent) return false;
+    const relRes = await fetch(new URL('/v1/release-stalled', base), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agent: config.agent, minStalledMs }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!relRes.ok) {
+      await relRes.body?.cancel().catch(() => {});
+      return false;
+    }
+    const body = await relRes.json() as { released?: unknown };
+    return body.released === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Hold the same exclusive playback lease that the local media device uses.
  * Synthesis and artifact reads happen before calling this function. The caller
  * drains already scheduled output after transmit settles, even on cancellation.
@@ -68,11 +107,20 @@ export async function withSvcSpeechFloor<T>({ config, requestId, signal, check, 
   try {
     confirmCurrent();
     record('waiting');
+    const waitStartedAt = Date.now();
+    let lastStallCheckAt = 0;
     for (;;) {
       contacted = true;
       const granted = await verifyGrant();
       confirmCurrent();
       if (granted) break;
+      const now = Date.now();
+      if (now - waitStartedAt >= 1_500 && now - lastStallCheckAt >= 4_000) {
+        lastStallCheckAt = now;
+        const freed = await releaseStalledSvcSpeechFloor(config, 15_000);
+        confirmCurrent();
+        if (freed) continue;
+      }
       await delay(250, undefined, { signal: waitSignal });
       confirmCurrent();
     }

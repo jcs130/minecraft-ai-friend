@@ -20,6 +20,7 @@ import { projectWorldDecisionFacts } from './world-decision-facts.ts';
 import { ProximityVoiceLane } from './proximity-voice-lane.ts';
 import { SimpleVoiceChatLane } from './simple-voice-chat-lane.ts';
 import { SvcViewerAudio } from './svc-viewer-audio.ts';
+import { releaseStalledSvcSpeechFloor } from './svc-speech-floor.ts';
 import { TaskProgressReading } from './task-progress-reading.ts';
 import { TaskRecoveryBook } from './task-recovery.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
@@ -772,7 +773,7 @@ export class MinecraftWorld implements World {
   private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
   private readonly unsolicitedPublicSentAt: number[] = [];
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
-  private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number }> = [];
+  private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; presencePing?: boolean }> = [];
   private readonly publicChatFloor = new PublicChatFloorTracker();
   private chatClassifierQueue: Promise<void> = Promise.resolve();
   private pendingChatClassifications = 0;
@@ -1084,6 +1085,8 @@ export class MinecraftWorld implements World {
     return false;
   }
 
+  private static readonly PRESENCE_PING_RE = /(?:你|您)?(?:还)?在线(?:不|吗|么|嘛)?|在不在|上线啦|在吗/u;
+
   private static normalizeOutboundChat(text: string): string {
     return text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
   }
@@ -1091,7 +1094,7 @@ export class MinecraftWorld implements World {
   private static isNearDuplicateOutboundChat(aNorm: string, bNorm: string): boolean {
     if (!aNorm || !bNorm) return false;
     if (aNorm === bNorm) return aNorm.length >= 6;
-    if (aNorm.length < 12 || bNorm.length < 12) return false;
+    if (aNorm.length < 10 || bNorm.length < 10) return false;
     const bigrams = (s: string): Map<string, number> => {
       const m = new Map<string, number>();
       for (let i = 0; i < s.length - 1; i++) {
@@ -1107,35 +1110,55 @@ export class MinecraftWorld implements World {
       if (countB) overlap += Math.min(countA, countB);
     }
     const dice = (2 * overlap) / ((aNorm.length - 1) + (bNorm.length - 1));
-    return dice >= 0.88;
+    return dice >= 0.68;
   }
 
   private outboundChatCooldown(line: string, now = Date.now()): { reason: string; remainingMs: number; dedup?: boolean } | null {
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
-    // Anti-duplicate guard (180s window) applies across all chatListen modes to stop repeated verbatim/near-verbatim spam.
+    // Anti-duplicate guard (180s exact/near-dup, 300s repeated presence-ping) applies across all chatListen modes.
     const dedupWindowMs = 180_000;
-    while (this.recentOutboundChats.length && now - this.recentOutboundChats[0]!.at >= dedupWindowMs) {
+    const presenceWindowMs = 300_000;
+    while (this.recentOutboundChats.length && now - this.recentOutboundChats[0]!.at >= presenceWindowMs) {
       this.recentOutboundChats.shift();
     }
     const norm = MinecraftWorld.normalizeOutboundChat(parsed.text);
     const toKey = (parsed.to ?? '').trim().toLowerCase();
     const dedupScope = parsed.channel === 'private' ? `private:${toKey}` : 'public';
     const currentEpoch = chatInputEpoch(this.bridge?.bot, dedupScope);
+    if (parsed.channel === 'public' && MinecraftWorld.PRESENCE_PING_RE.test(parsed.text)) {
+      const prevPing = [...this.recentOutboundChats].reverse().find(entry =>
+        entry.channel === 'public'
+        && entry.presencePing === true
+        && now - entry.at < presenceWindowMs);
+      const playerRecentlySpoke = this.lastAddressedSelfAt > 0 && now - this.lastAddressedSelfAt <= 180_000;
+      if (prevPing || playerRecentlySpoke) {
+        const remainingMs = prevPing
+          ? Math.max(1_000, presenceWindowMs - (now - prevPing.at))
+          : Math.max(1_000, 180_000 - (now - this.lastAddressedSelfAt));
+        return {
+          dedup: true,
+          remainingMs,
+          reason: playerRecentlySpoke
+            ? '对方刚刚已经在公屏说过话、确认在线了，无需再问「你在线不？」，本次已跳过；请直接回应内容或继续手头行动。'
+            : '近期已经问过对方在不在/在线了，对方还没回或已由系统自动同步回复，本次未重复追问；请直接继续手头行动或 end_turn，切勿反复问「你在线不？」。',
+        };
+      }
+    }
     if (norm) {
       const lastWhisperFromTarget = parsed.channel === 'private' ? (this.lastWhisperFrom.get(toKey) ?? 0) : 0;
       const dup = [...this.recentOutboundChats].reverse().find(entry =>
         entry.channel === parsed.channel
         && entry.epoch === currentEpoch
+        && now - entry.at < dedupWindowMs
         && (parsed.channel === 'public' || (entry.to === toKey && lastWhisperFromTarget <= entry.at))
         && MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm));
       if (dup) {
         const remainingMs = Math.max(1_000, dedupWindowMs - (now - dup.at));
-        const waitSec = Math.ceil(remainingMs / 1000);
         return {
           dedup: true,
           remainingMs,
-          reason: `近期已发过相同或几乎相同的消息（去重冷却还需 ${waitSec} 秒），本次未重复发送；本轮请勿重试 mc_chat，直接继续行动或 end_turn。`,
+          reason: '近期已发过相同或几乎相同的消息，本次已跳过；请直接继续手头行动或 end_turn，勿重试 mc_chat。',
         };
       }
     }
@@ -1144,15 +1167,13 @@ export class MinecraftWorld implements World {
     // Global anti-burst guard (prevents 1-3s machine-gun double sends).
     if (this.lastOutboundMcChatAt > 0 && now - this.lastOutboundMcChatAt < 4_000) {
       const remainingMs = 4_000 - (now - this.lastOutboundMcChatAt);
-      const waitSec = Math.ceil(remainingMs / 1000);
-      return { remainingMs, reason: `刚刚发过游戏消息（间隔需 ≥4 秒，还需 ${waitSec} 秒），勿高频连发；本轮请勿重试 mc_chat，直接继续下一步行动或 end_turn。` };
+      return { remainingMs, reason: '刚刚发过游戏消息，勿高频连发；本条已跳过，请直接继续下一步行动或 end_turn，勿重试 mc_chat。' };
     }
     if (parsed.channel === 'public') {
       if (now - this.lastAddressedSelfAt <= 120_000) {
         if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 10_000) {
           const remainingMs = 10_000 - (now - this.lastPublicReplyAt);
-          const waitSec = Math.ceil(remainingMs / 1000);
-          return { remainingMs, reason: `刚才已在公屏回复过点名（冷却还需 ${waitSec} 秒），不要公屏刷屏；本轮请勿重试 mc_chat，直接继续行动或 end_turn。` };
+          return { remainingMs, reason: '刚才已在公屏回复过点名，不要公屏刷屏；请直接继续行动或 end_turn，勿重试 mc_chat。' };
         }
         return null;
       }
@@ -1165,19 +1186,18 @@ export class MinecraftWorld implements World {
         this.unsolicitedPublicSentAt.shift();
       }
       const hasNearbyCompanion = this.hasAnyNearbyPlayer(16);
-      const spacingMs = hasNearbyCompanion ? 10_000 : 30_000;
-      const capPer10Min = hasNearbyCompanion ? 8 : 5;
+      const spacingMs = hasNearbyCompanion ? 60_000 : 90_000;
+      const capPer10Min = hasNearbyCompanion ? 4 : 3;
       const last = this.unsolicitedPublicSentAt[this.unsolicitedPublicSentAt.length - 1];
       if (last !== undefined && now - last < spacingMs) {
         const remainingMs = spacingMs - (now - last);
-        const waitSec = Math.ceil(remainingMs / 1000);
-        return { remainingMs, reason: `最近没有人点名找你，公屏主动发言冷却中（还需 ${waitSec} 秒）；本轮请勿重试 mc_chat，直接继续行动或 end_turn。` };
+        return { remainingMs, reason: '最近没有人点名找你，公屏主动发言冷却中（无需向玩家逐条播报施工进度）；请直接继续行动或 end_turn，勿重试 mc_chat。' };
       }
       if (this.unsolicitedPublicSentAt.length >= capPer10Min) {
         const oldest = this.unsolicitedPublicSentAt[0]!;
         return {
           remainingMs: Math.max(1_000, 600_000 - (now - oldest)),
-          reason: `最近 10 分钟内未被人点名的公屏主动发言已达上限（${capPer10Min} 条）；本轮请勿重试 mc_chat，直接继续行动或 end_turn。`,
+          reason: `最近 10 分钟内未被人点名的公屏主动发言已达上限（${capPer10Min} 条）；请直接继续行动或 end_turn，等玩家先说话再聊，勿重试 mc_chat。`,
         };
       }
       return null;
@@ -1235,6 +1255,7 @@ export class MinecraftWorld implements World {
         norm,
         at: now,
         epoch: chatInputEpoch(this.bridge?.bot, dedupScope),
+        presencePing: delivery.channel === 'public' && MinecraftWorld.PRESENCE_PING_RE.test(delivery.text ?? ''),
       });
       while (this.recentOutboundChats.length > 16) this.recentOutboundChats.shift();
     }
@@ -3042,6 +3063,14 @@ export class MinecraftWorld implements World {
     if (host.draftMinecraftChat) this.startGameChat(host.draftMinecraftChat);
     this.photography.start(host);
     this.shuttingDown = false; // 重新启用同一个实例时要把收摊闸放开
+    const speechFloorCfg = this.cfg.simpleVoiceChat?.speechFloor;
+    if (speechFloorCfg) {
+      void releaseStalledSvcSpeechFloor(speechFloorCfg, 15_000).then((released) => {
+        if (released) {
+          this.diag.write({ lane: 'link', event: 'svc-speech-floor', level: 'info', msg: 'startup-stalled-released', data: { agent: speechFloorCfg.agent } });
+        }
+      });
+    }
     const log = host.log;
 
     this.executor = new Executor({
@@ -4133,8 +4162,11 @@ export class MinecraftWorld implements World {
     this.emit('minecraft.chat.reply', '[MC 快速交流回执]', false, { deliver: false, meta });
     if (outcome === 'sent' || outcome === 'voice-queued') {
       this.noteAutoReplySent(batch.channel, speaker?.speaker, reply);
+      const incomingSummary = messages.slice(0, 3)
+        .map(row => `${row.speaker}说「${row.text}」`)
+        .join('；');
       this.emit('minecraft.chat.reply',
-        `[MC 原对话${outcome === 'sent' ? '已发出' : '语音已受理，播放待确认'}，无需重复答复] ${reply}`,
+        `[MC 对话同步·${outcome === 'sent' ? '已自动回复' : '语音已受理，播放待确认'}，无需重复答复] ${incomingSummary ? `${incomingSummary} → ` : ''}我已回复：${reply}`,
         false, { trigger: 'piggyback', meta: { ...meta, direction: 'outgoing' } }, 'minecraft-chat-reply');
     }
   }
@@ -4214,7 +4246,7 @@ export class MinecraftWorld implements World {
       const connection = this.bridge?.connectionState;
       const reason = connection && connection.protocolState !== 'closed' && !connection.ready
         ? '正在等待服务器登录或出生点就绪' : '当前没有已认证游戏连接';
-      return rejected(reason + '，聊天未发送');
+      return rejected(reason + '，聊天未发送；系统正在自动重连，请立刻 end_turn 等待重连事件，勿重复调用 mc_chat');
     }
     if (!activeInv && parsed?.channel === 'public' && isMeetingClaim(parsed.text)
       && this.socialInvitations.list(scope, now).some(inv => ['pending', 'running', 'blocked'].includes(inv.status))) {
