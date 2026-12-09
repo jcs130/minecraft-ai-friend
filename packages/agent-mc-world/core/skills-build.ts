@@ -1266,7 +1266,7 @@ export async function withBlueprintGain(
 
 const PERIMETER_LOOSE_CLUTTER = new Set([
   'dirt', 'grass_block', 'coarse_dirt', 'rooted_dirt', 'podzol', 'mud',
-  'cobblestone', 'cobbled_deepslate', 'stone', 'deepslate', 'gravel', 'sand', 'red_sand',
+  'stone', 'deepslate', 'gravel', 'sand', 'red_sand',
   'andesite', 'diorite', 'granite', 'tuff', 'netherrack',
 ]);
 
@@ -1277,6 +1277,8 @@ export const GRADE_FILL_MATERIALS = [
 ] as const;
 
 const MAX_LEVEL_ACTIONS_PER_CALL = 64;
+const MAX_SHAVE_FAIL_STREAK = 6;
+const MAX_LEVEL_DURATION_MS = 45_000;
 const LEVEL_AREA_CAP = 256;
 
 export interface SiteFinishAudit {
@@ -1302,6 +1304,7 @@ export interface SiteGradeSpec {
   foundationColumns?: ReadonlySet<string>;
   material?: string;
   maxActions?: number;
+  maxDurationMs?: number;
   siteKey?: string;
   intended?: ReadonlySet<string>;
 }
@@ -1363,19 +1366,59 @@ function isProtectedYardFixture(name: string): boolean {
     || name.endsWith('_fence_gate');
 }
 
+/** Check ALL bound blueprints (both active AND completed!) so grading never shaves or fills inside finished buildings. */
+function isInsideAnyBoundBlueprint(
+  ctx: Pick<SkillContext, 'blueprints'> | undefined,
+  cell: Cell,
+): boolean {
+  const desk = ctx?.blueprints?.();
+  if (!desk) return false;
+  for (const key of desk.keys()) {
+    const site = desk.get(key);
+    if (!site?.anchor) continue;
+    const bbox = bboxFromAnchorSize(site.anchor, site.blueprint.size_xyz);
+    if (cell.x >= bbox.min[0] && cell.x <= bbox.max[0]
+      && cell.y >= bbox.min[1] && cell.y <= bbox.max[1]
+      && cell.z >= bbox.min[2] && cell.z <= bbox.max[2]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUsableHarvestToolForBlock(
+  bot: Bot,
+  block: { canHarvest?: (type: number | null) => boolean },
+): boolean {
+  if (typeof block.canHarvest !== 'function') return true;
+  if (block.canHarvest(null)) return true;
+  const items = bot.inventory?.items?.() ?? [];
+  return items.some((item) => block.canHarvest!(item.type));
+}
+
+function hasExposedFace(bot: Bot, cell: Cell): boolean {
+  return NEIGHBORS6.some(([dx, dy, dz]) => {
+    const n = blockAtCell(bot, { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz });
+    return n !== null && n.boundingBox !== 'block';
+  });
+}
+
 function isSafeGradeShaveCell(
   bot: Bot,
   cell: Cell,
-  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'intended'>,
+  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'intended' | 'works'>,
   intended?: ReadonlySet<string>,
 ): { name: string; isScaffold: boolean } | null {
   const key = cellKeyOf(cell);
   if (intended?.has(key) || ctx?.intended?.has(key)) return null;
-  if (ctx?.blueprints && siteAtCellAnywhere(ctx as SkillContext, cell) !== null) return null;
+  if (ctx?.blueprints && (siteAtCellAnywhere(ctx as SkillContext, cell) !== null || isInsideAnyBoundBlueprint(ctx, cell))) {
+    return null;
+  }
   const b = blockAtCell(bot, cell);
   if (!b || b.boundingBox !== 'block' || AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return null;
   if (isProtectedYardFixture(b.name)) return null;
   const isScaffold = isPersistedTemporaryScaffoldBlock(bot, b, ctx?.scaffolds) || isTemporaryScaffoldBlock(bot, b);
+  if (!isScaffold && ctx?.works?.has(dimensionOf(bot), cell.x, cell.y, cell.z)) return null;
   if (!isScaffold && !PERIMETER_LOOSE_CLUTTER.has(b.name) && !b.name.endsWith('_leaves')) return null;
   if (!isScaffold && structureProtectionEvidence(bot, b) !== null) return null;
   if (breakPermissionNote(bot, b) !== null) return null;
@@ -1386,7 +1429,7 @@ function isSafeGradeShaveCell(
 export function scanSiteGradePlan(
   bot: Bot,
   spec: SiteGradeSpec,
-  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'intended'>,
+  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'intended' | 'works'>,
 ): SiteGradePlan {
   const foundationGaps: Cell[] = [];
   const shallowPits: Cell[] = [];
@@ -1407,6 +1450,9 @@ export function scanSiteGradePlan(
       const shouldFill = !inside || !spec.foundationColumns || spec.foundationColumns.has(`${x},${z}`);
       if (shouldFill) {
         const topCell: Cell = { x, y: spec.groundY, z };
+        if (!inside && isInsideAnyBoundBlueprint(ctx, topCell)) {
+          // Never fill inside an existing bound blueprint's 3D volume in anchors mode.
+        } else {
         const topBlock = blockAtCell(bot, topCell);
         if (!topBlock) {
           unloaded++;
@@ -1444,6 +1490,7 @@ export function scanSiteGradePlan(
             }
           }
         }
+        }
       }
       if (!inside && clearHeight > 0) {
         for (let wy = spec.groundY + clearHeight; wy >= spec.groundY + 1; wy--) {
@@ -1465,6 +1512,7 @@ export async function gradeSiteArea(
 ): Promise<SiteGradeResult> {
   const plan = scanSiteGradePlan(bot, spec, ctx);
   const maxActions = Math.max(1, spec.maxActions ?? MAX_LEVEL_ACTIONS_PER_CALL);
+  const deadline = Date.now() + Math.max(5_000, spec.maxDurationMs ?? MAX_LEVEL_DURATION_MS);
   const plannedTotal = Math.min(maxActions, plan.shaveCells.length + plan.fillCells.length);
   let actions = 0;
   let shaved = 0;
@@ -1473,17 +1521,29 @@ export async function gradeSiteArea(
   const usedMaterials = new Set<string>();
   const mePos = (): { x: number; z: number } => bot.entity?.position ?? { x: spec.minX, z: spec.minZ };
 
-  // Phase 1: Shave loose bumps top-down so reclaimed dirt/cobblestone can immediately fill pits in Phase 2.
-  const shaveQueue = [...plan.shaveCells].sort((a, b) => {
-    const me = mePos();
-    return b.cell.y - a.cell.y
-      || Math.hypot(a.cell.x + 0.5 - me.x, a.cell.z + 0.5 - me.z)
-      - Math.hypot(b.cell.x + 0.5 - me.x, b.cell.z + 0.5 - me.z);
-  });
-  for (const item of shaveQueue) {
-    if (actions >= maxActions) break;
+  // Phase 1: Shave exposed loose natural bumps top-down (reclaiming dirt/stone), dynamically picking nearest exposed target
+  // and stopping immediately after MAX_SHAVE_FAIL_STREAK consecutive failures or wall-clock budget so she never paces endlessly.
+  const remainingShave = [...plan.shaveCells];
+  let shaveFailStreak = 0;
+  while (remainingShave.length > 0 && actions < maxActions && Date.now() < deadline && shaveFailStreak < MAX_SHAVE_FAIL_STREAK) {
     checkAbort(ctx);
+    const me = mePos();
+    // Dynamically pick exposed highest-y, nearest block to avoid zig-zagging across the site.
+    remainingShave.sort((a, b) => {
+      const ea = Number(hasExposedFace(bot, a.cell));
+      const eb = Number(hasExposedFace(bot, b.cell));
+      if (ea !== eb) return eb - ea;
+      if (a.cell.y !== b.cell.y) return b.cell.y - a.cell.y;
+      return Math.hypot(a.cell.x + 0.5 - me.x, a.cell.z + 0.5 - me.z)
+        - Math.hypot(b.cell.x + 0.5 - me.x, b.cell.z + 0.5 - me.z);
+    });
+    const item = remainingShave.shift()!;
     const c = item.cell;
+    if (!hasExposedFace(bot, c)) {
+      unreachable++;
+      shaveFailStreak++;
+      continue;
+    }
     const hit = isSafeGradeShaveCell(bot, c, ctx, spec.intended);
     if (!hit) continue;
     const feet = feetOf(bot);
@@ -1494,11 +1554,16 @@ export async function gradeSiteArea(
     }
     let block = blockAtCell(bot, c);
     if (!block || block.boundingBox !== 'block') continue;
+    if (!hasUsableHarvestToolForBlock(bot, block)) {
+      unreachable++;
+      shaveFailStreak++;
+      continue;
+    }
     const needsWalk = typeof bot.canDigBlock === 'function'
       && (!bot.canDigBlock(block) || !interactionBlockVisible(bot, block.position));
     if (needsWalk && (bot as { pathfinder?: unknown }).pathfinder) {
       try {
-        await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, c), ctx, 8_000);
+        await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, c), ctx, 4_000);
       } catch (err) {
         if (err instanceof Aborted) throw err;
       }
@@ -1507,6 +1572,7 @@ export async function gradeSiteArea(
     if (!block || block.boundingBox !== 'block') continue;
     if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) {
       unreachable++;
+      shaveFailStreak++;
       continue;
     }
     try {
@@ -1515,10 +1581,12 @@ export async function gradeSiteArea(
       if (hit.isScaffold) forgetPersistedTemporaryScaffolds(bot, [c], ctx.scaffolds);
       shaved++;
       actions++;
+      shaveFailStreak = 0;
       ctx.progress?.(actions, Math.max(1, plannedTotal));
     } catch (err) {
       if (err instanceof Aborted) throw err;
       unreachable++;
+      shaveFailStreak++;
     }
   }
 
@@ -1534,8 +1602,9 @@ export async function gradeSiteArea(
   const skippedUnplaceable = new Set<string>();
   const approaches = new PlacementApproaches();
   let missingFill = 0;
+  let fillFailStreak = 0;
 
-  while (actions < maxActions) {
+  while (actions < maxActions && Date.now() < deadline && fillFailStreak < 3) {
     checkAbort(ctx);
     const me = mePos();
     const active = pendingFill
@@ -1591,9 +1660,11 @@ export async function gradeSiteArea(
       usedMaterials.add(mat);
       filled += chunkFilled;
       actions += chunkFilled;
+      fillFailStreak = 0;
       ctx.progress?.(actions, Math.max(1, plannedTotal));
     } else {
       unreachable += chunk.length;
+      fillFailStreak++;
     }
   }
 
@@ -1764,7 +1835,7 @@ export function auditBuiltStructureSite(
   bot: Bot,
   site: BlueprintSite,
   anchor: PositionXYZ,
-  ctx?: Pick<SkillContext, 'scaffolds'>,
+  ctx?: Pick<SkillContext, 'scaffolds' | 'blueprints' | 'works'>,
   intended?: ReadonlySet<string>,
 ): SiteFinishAudit {
   const bbox = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
@@ -1812,10 +1883,12 @@ export function auditBuiltStructureSite(
       for (const wy of [minY, minY + 1]) {
         const c = { x, y: wy, z };
         if (solidKeys.has(cellKeyOf(c))) continue;
+        if (isInsideAnyBoundBlueprint(ctx, c)) continue;
         const b = blockAtCell(bot, c);
         if (!b || b.boundingBox !== 'block') continue;
         if (isProtectedYardFixture(b.name)) continue;
         const isScaffold = isPersistedTemporaryScaffoldBlock(bot, b, ctx?.scaffolds);
+        if (!isScaffold && ctx?.works?.has(dimensionOf(bot), c.x, c.y, c.z)) continue;
         if (!isScaffold && structureProtectionEvidence(bot, b) !== null) continue;
         if (isScaffold || PERIMETER_LOOSE_CLUTTER.has(b.name) || b.name.endsWith('_leaves')) {
           perimeterClutter.push({ cell: c, name: b.name, isScaffold });

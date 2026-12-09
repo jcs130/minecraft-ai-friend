@@ -410,4 +410,66 @@ describe('closure-mainline-79 site grading, foundation underpinning & yard prote
     expect(sim.get(18, 64, 10)).toBe('air');
     expect(sim.get(15, 64, 10)).toBe('dirt');
   });
+
+  it('level anchors mode protects completed bound blueprints, cobblestone platforms, and ctx.works while breaking out of unreachable shave loops', async () => {
+    const sim = createSimWorld([10.5, 64, 10.5]);
+    sim.give('dirt', 8);
+
+    // Completed blueprint at (8, 64, 8) size 2x2x2 (built of cobblestone + dirt interior accent)
+    const { blueprint, plan } = buildCompiledBlueprint([2, 2, 2], [
+      { op: 'fill', from: [0, 0, 0], to: [1, 0, 1], block: 'cobblestone' },
+      { op: 'set', at: [0, 1, 0], block: 'cobblestone' },
+    ]);
+    sim.set(8, 64, 8, 'cobblestone');
+    sim.set(9, 64, 8, 'cobblestone');
+    sim.set(8, 64, 9, 'cobblestone');
+    sim.set(9, 64, 9, 'cobblestone');
+    sim.set(8, 65, 8, 'cobblestone');
+    // Unregistered cobblestone platform outside blueprint (must NOT be auto-shaved!)
+    sim.set(11, 64, 10, 'cobblestone');
+    // ctx.works-recorded dirt planter at (11, 64, 11) (must NOT be auto-shaved!)
+    sim.set(11, 64, 11, 'dirt');
+    // Ordinary loose dirt bump at (12, 64, 10) (SHOULD be shaved!)
+    sim.set(12, 64, 10, 'dirt');
+    // Shallow pit at (10, 63, 11) in clear line of sight (SHOULD be filled!)
+    sim.set(10, 63, 11, 'air');
+    // 15 far unreachable dirt mounds at x=20..24 (beyond 5.5 reach — fail-streak cap must break at 6 instead of looping all 15!)
+    for (let x = 20; x <= 24; x++) {
+      for (let z = 10; z <= 12; z++) sim.set(x, 64, z, 'dirt');
+    }
+
+    const completedSite: BlueprintSite = {
+      key: 'castle-v1',
+      anchor: [8, 64, 8],
+      startedAt: Date.now() - 60_000,
+      cursor: plan.steps.length,
+      blueprint,
+      plan,
+    } as unknown as BlueprintSite;
+    const baseCtx = sim.makeCtx(new Map([['castle-v1', completedSite]]));
+    const ctx: SkillContext = {
+      ...baseCtx,
+      works: {
+        has: (_dim: string, x: number, y: number, z: number) => x === 11 && y === 64 && z === 11,
+      } as never,
+    };
+
+    const res = await skillLevelSite(
+      sim.bot,
+      { skill: 'level', anchors: [[8, 63, 8], [24, 63, 12]] },
+      ctx,
+    );
+    expect(res).toContain('削平凸起/杂块 1 格');
+    expect(res).toContain('填平坑洼/地基 1 格');
+    // Loose dirt bump shaved & pit filled
+    expect(sim.get(12, 64, 10)).toBe('air');
+    expect(sim.get(10, 63, 11)).toBe('dirt');
+    // Completed castle, cobblestone platform, and ctx.works dirt all untouched!
+    expect(sim.get(8, 64, 8)).toBe('cobblestone');
+    expect(sim.get(8, 65, 8)).toBe('cobblestone');
+    expect(sim.get(11, 64, 10)).toBe('cobblestone');
+    expect(sim.get(11, 64, 11)).toBe('dirt');
+    // Only 1 dig call actually ran (far mounds stopped at fail-streak cap without digging)
+    expect((sim.bot.dig as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
 });

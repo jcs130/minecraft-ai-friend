@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.296
+
+- Harden `level` (`gradeSiteArea`, `scanSiteGradePlan`, `isSafeGradeShaveCell`) and `auditBuiltStructureSite` against aimless pacing and accidental shaving of completed structures:
+  - Protect ALL bound blueprints (both active AND completed via `isInsideAnyBoundBlueprint`) and `ctx.works` built blocks from shaving and `anchors`-mode interior filling, and remove `cobblestone`/`cobbled_deepslate` from natural-terrain auto-shaving (only persisted temporary scaffolds are reclaimed).
+  - Add consecutive failure caps (`MAX_SHAVE_FAIL_STREAK = 6`, `fillFailStreak < 3`), a 45s wall-clock deadline (`MAX_LEVEL_DURATION_MS`), dynamic nearest-exposed-block sorting, 4s walk timeouts, and harvest-tool prechecks so `level` never paces endlessly across unreachable blocks.
+
 ## 0.5.7-rc.160-preview.295
 
 - Fix System-1 fast-chat amnesia (`settleGameChat` in `core/world.ts`): include the actual incoming player message(s) (`<speaker>说「<text>」 → 我已回复：<reply>`) in `minecraft.chat.reply` so the main LLM always knows what the player answered (e.g., `"我在线"`) instead of re-asking the same question.
