@@ -1,3 +1,9 @@
+## 0.5.7-rc.160-preview.293
+
+- Fix in-game public chat reply drops for solo players (`solo_other_player`): teach System-1 chat classifier about `onlineOtherPlayers === 1`, lower response threshold and promote direct/question cues to `wake` `reply_public`, eliminate misleading `（旁听｜建议不回公屏）` labels on solo players, and append an explicit `mc_chat` channel reminder (warning that Minecraft players cannot hear `avatar_voice`) on directed in-game player messages.
+- Harden background `mc_worker` continuity: relax `parseDecision` to tolerate fenced JSON, omitted empty `args`, inferred `type: "call"`, and `message`/`reason` fallbacks, and retry up to 2 malformed-decision / unknown-tool turns with a scratchpad correction cue instead of terminating the worker immediately.
+- Add anti-self-deception `mc_goal milestone` validation rejecting contradictory 0-progress judgments (e.g. `拆除 0 块…需改用`) and append an `[在建未完工蓝图]` reminder to `mc_goal {}` queries whenever bound blueprints remain partially built.
+
 ## 0.5.7-rc.160-preview.292
 
 - Auto-craft the best available axe (`iron_axe` -> `stone_axe` -> `wooden_axe`) before bulk non-emergency wood demolition (`>=4` wooden structure blocks) in `skillExcavate` and `clearBlueprintConflicts` (`ensureAxeForWoodWork`) when materials and a crafting table are reachable, degrading gracefully without blocking.

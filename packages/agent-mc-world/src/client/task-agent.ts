@@ -337,6 +337,8 @@ export async function runMinecraftTask(
     before = client.currentFacts();
     checkpoint?.onBefore(before);
     let verificationFailed = false;
+    let invalidDecisionRetries = 0;
+    const MAX_INVALID_DECISION_RETRIES = 2;
     const verify = options.verify;
     const verifyGoal = async () => {
       await awaitTaskRead(client.refreshFacts(signal), signal);
@@ -363,26 +365,39 @@ export async function runMinecraftTask(
             ...(activeGoals ? { activeGoals } : {}),
           }
         : undefined;
-      const decision = await awaitTaskRead(options.decide({
-        goal,
-        ...(briefing ? { briefing } : {}),
-        facts: capModelText(JSON.stringify(compactFacts({
-          ...facts,
-          // A previous executor terminal or a saved World goal belongs to a different decision.
-          // Cooperative mode surfaces activeGoals cleanly in briefing above.
-          parts: facts.parts.filter(part => part.key !== 'lastTask' && part.key !== 'goals'),
-        })), 6000),
-        tools: available.map(tool => {
-          const { description, schema } = compactToolSchema(tool, tool.parameters, {
-            helpTool, descriptionChars: 160, parameterChars: 64, signatureChars: 340,
-          });
-          return { name: tool.name, description, parameters: schema };
-        }),
-        recent: structuredClone(steps.slice(-12)),
-        verificationFailed,
-        ...(steering.length > 0 ? { steering: [...steering] } : {}),
-        ...(scratchpad ? { scratchpad } : {}),
-      }, signal), signal);
+      let decision: MinecraftTaskDecision;
+      try {
+        decision = await awaitTaskRead(options.decide({
+          goal,
+          ...(briefing ? { briefing } : {}),
+          facts: capModelText(JSON.stringify(compactFacts({
+            ...facts,
+            // A previous executor terminal or a saved World goal belongs to a different decision.
+            // Cooperative mode surfaces activeGoals cleanly in briefing above.
+            parts: facts.parts.filter(part => part.key !== 'lastTask' && part.key !== 'goals'),
+          })), 6000),
+          tools: available.map(tool => {
+            const { description, schema } = compactToolSchema(tool, tool.parameters, {
+              helpTool, descriptionChars: 160, parameterChars: 64, signatureChars: 340,
+            });
+            return { name: tool.name, description, parameters: schema };
+          }),
+          recent: structuredClone(steps.slice(-12)),
+          verificationFailed,
+          ...(steering.length > 0 ? { steering: [...steering] } : {}),
+          ...(scratchpad ? { scratchpad } : {}),
+        }, signal), signal);
+      } catch (err) {
+        if (signal.aborted) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isParseError = /invalid decision|JSON|SyntaxError|no JSON decision/i.test(msg);
+        if (isParseError && invalidDecisionRetries < MAX_INVALID_DECISION_RETRIES && turn < maxTurns) {
+          invalidDecisionRetries += 1;
+          scratchpad = `${scratchpad ? scratchpad.slice(0, 380) + ' | ' : ''}[格式修正#${invalidDecisionRetries}] 上一次输出无效，请严格返回单个 JSON 对象：{"type":"call","tool":"${available[0]?.name ?? 'mc_do'}","args":{...}} 或 {"type":"finish"|"blocked","summary":"..."}。`;
+          continue;
+        }
+        throw err;
+      }
       signal.throwIfAborted();
       if (!sameBody()) return finalize('interrupted', 'Body connection changed during the decision.');
       if (typeof decision.note === 'string' && decision.note.trim()) {
@@ -400,8 +415,14 @@ export async function runMinecraftTask(
 
       if (decision.type !== 'call' || !available.some(tool => tool.name === decision.tool)
         || !decision.args || typeof decision.args !== 'object' || Array.isArray(decision.args)) {
+        if (invalidDecisionRetries < MAX_INVALID_DECISION_RETRIES && turn < maxTurns) {
+          invalidDecisionRetries += 1;
+          scratchpad = `${scratchpad ? scratchpad.slice(0, 360) + ' | ' : ''}[工具修正#${invalidDecisionRetries}] 请仅从已挂载工具选择（${available.map(t => t.name).join(', ')}）并传对象 args。`;
+          continue;
+        }
         return finalize('failed', 'Model decision must select an advertised game tool with object arguments.');
       }
+      invalidDecisionRetries = 0;
       const requestId = `task-agent:${occurrence}:${turn}`;
       let after = client.status().latestCursor;
       const nativeQueue = (decision.tool === `${client.toolPrefix}_do` && decision.args.explore === undefined)

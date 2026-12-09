@@ -6702,6 +6702,14 @@ export class MinecraftWorld implements World {
     const revisionBefore = op.kind==='revise' ? table.list.find(g=>g.slot===op.slot)?.revision??1 : 0;
     const writeBefore = writeState();
     if (op.kind === 'milestone' && !op.evidenceId) {
+      const judgmentText = typeof op.judgment === 'string' ? op.judgment.trim() : '';
+      if (
+        judgmentText
+        && /(?:拆除\s*0\s*块|清理\s*0\s*块|放置\s*0\s*块|未完成|尚未完成|暂未完成|还没完成|未能完成|待清理|需改用|无法完成|失败)/u.test(judgmentText)
+        && !/(?:无需|本来就没有|已清空|全部完成|已完成|达成|核验通过|实测均为空气)/u.test(judgmentText)
+      ) {
+        return `#${op.slot} 第 ${op.step} 步判断自相矛盾，不能登记完成（你写了「${judgmentText.slice(0, 80)}」）。若该步尚未真正做成，请先完成实操或用 mc_goal {"block":...} 记录真实阻塞，不要把未做成的步骤勾成完成。`;
+      }
       const targetGoal = table.list.find((goal) => goal.slot === op.slot);
       const q = this.executor?.status();
       const passiveRunningSkills = new Set(['look', 'follow', 'observe', 'eat']);
@@ -6776,6 +6784,18 @@ export class MinecraftWorld implements World {
       } catch (error) {
         this.host?.log.warn('目标恢复记录未保存', { err: String(error) });
         receipt += '\n[恢复记录未保存] 本次只改了内存目标；原文件保留。请先修复存储，不能假定重启可恢复。';
+      }
+    }
+    if (op.kind === 'query') {
+      const unfinished = this.blueprints.list()
+        .flatMap((d) => {
+          const b = this.blueprints.binding(d.key);
+          if (!b || b.cursor <= 0 || b.cursor >= d.plan.steps.length) return [];
+          return [`「${d.name || d.key}」(${d.key}, 进度 ${b.cursor}/${d.plan.steps.length}, 锚点 [${b.anchor.join(',')}])`];
+        })
+        .slice(0, 3);
+      if (unfinished.length > 0) {
+        receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 若仍需收尾请直接 build confirm:true 或挂进 mc_goal，勿遗忘。`;
       }
     }
     return receipt;
@@ -9688,7 +9708,15 @@ export class MinecraftWorld implements World {
           : piggybackByClassifier
             ? { trigger: 'piggyback' as const }
             : (mode.trigger && !wakeByClassifier && !wakeByBorderline ? { trigger: mode.trigger } : {});
-        const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? '\n[系统判断，非玩家原话，勿照读] ' + classified.adviceSuffix : '';
+        const needInGameReplyCue = !fromSelf && effectiveDeliver && !piggybackByClassifier
+          && (effectiveAddress === 'self' || wakeByClassifier || classified?.triggerReason === 'solo_other_player');
+        const rawAdvice = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+        const channelCue = needInGameReplyCue && !rawAdvice.includes('mc_chat')
+          ? '（回复游戏内玩家请务必调用 mc_chat 发游戏消息；直播间语音 avatar_voice 玩家在游戏里听不到）'
+          : '';
+        const adviceSuffix = (rawAdvice || channelCue)
+          ? '\n[系统判断，非玩家原话，勿照读] ' + rawAdvice + channelCue
+          : '';
         this.emit('minecraft.chat', `[MC] ${username}: ${message}`+(speakerOrigin ? nearbySpeakerContext(speakerOrigin) : '')+adviceSuffix,
           urgent,
           { ...deliverOpts, meta: {
@@ -9977,7 +10005,15 @@ export class MinecraftWorld implements World {
                 ? { trigger: 'piggyback' as const }
                 : (mode.trigger && !wakeByClassifier && !wakeByBorderline ? { trigger: mode.trigger } : {});
             const urgent = effectiveDeliver && !piggybackByClassifier && !wakeByBorderline && (effectiveAddress === 'self' || wakeByClassifier);
-            const adviceSuffix = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? '\n[系统判断，非玩家原话，勿照读] ' + classified.adviceSuffix : '';
+            const needInGameReplyCue = !fromSelf && effectiveDeliver && !piggybackByClassifier
+              && (effectiveAddress === 'self' || wakeByClassifier || classified?.triggerReason === 'solo_other_player');
+            const rawAdvice = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+            const channelCue = needInGameReplyCue && !rawAdvice.includes('mc_chat')
+              ? '（回复游戏内玩家请务必调用 mc_chat 发游戏消息；直播间语音 avatar_voice 玩家在游戏里听不到）'
+              : '';
+            const adviceSuffix = (rawAdvice || channelCue)
+              ? '\n[系统判断，非玩家原话，勿照读] ' + rawAdvice + channelCue
+              : '';
             this.emit('minecraft.chat', `[MC] ${text}${adviceSuffix}`,
               urgent,
               { ...deliverOpts,

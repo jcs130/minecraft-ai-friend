@@ -173,6 +173,13 @@ export function buildChatAdvisory(args: {
       adviceSuffix: '（旁听参考：提到了你但更像第三人称议论，通常无需公屏回复，你可自行判断）',
     };
   }
+  if (args.triggerReason === 'solo_other_player') {
+    return {
+      deliveryTier: (args.respondProbability ?? 0) >= 0.15 ? 'wake' : 'piggyback_advisory',
+      advisoryKind: 'borderline',
+      adviceSuffix: '（提示：全服当前仅此一位在线玩家，很可能在跟你说话，请结合上下文直接用 mc_chat 在游戏内回复）',
+    };
+  }
   if (args.respondProbability !== undefined && args.respondProbability >= BORDERLINE_MIN_RESPOND_PROB) {
     // Active-conversation / right-after-bot-spoke borderline replies should wake System 2
     // via normal debounce rather than sitting silent in piggyback for 30-90s; System 2 keeps
@@ -430,7 +437,8 @@ const CHAT_ROUTE_QUESTION = {
     + '①如果发言者刚才就在和我对话且本句语义承接上文（续聊、追问、补充指令），选 reply_public 或 action_request；'
     + '②如果「我」刚在公屏发话或提问，发言者紧接着回答或接话，选 reply_public；'
     + '③如果对方在我身旁（近距离且面向我）直接搭话或下指令，选 reply_public 或 action_request；'
-    + '④相反，如果是别人在互相聊天、发言者转而回复其他玩家刚说的话、纯自言自语感叹、简短告别结束语、或第三人称议论角色（如“它在忙什么”“她怎么不动了”），选 ignore。',
+    + '④如果 spatial.onlineOtherPlayers === 1（全服当前只有这一位其他玩家在线），不存在第三人聊天对象，对方在公屏提问、搭话或汇报帮手动作几乎一定是在跟你说话，优先选 reply_public 或 action_request；'
+    + '⑤相反，如果是别人在互相聊天、发言者转而回复其他玩家刚说的话、纯自言自语感叹、简短告别结束语、或第三人称议论角色（如“它在忙什么”“她怎么不动了”），选 ignore。',
   criteria: {
     ignore: '别人在互相聊天、转而回复其他玩家刚说的话、无关自言自语感叹、简短告别结束语、或第三人称议论/调侃角色，不需要回复。',
     reply_public: '对角色打招呼、提问、搭话，或承接上文继续和角色聊天、回答角色刚问的话，需要简短公屏回应。',
@@ -580,12 +588,17 @@ export async function classifyPublicChat(
     const confRaw = typeof raw === 'object' ? raw?.confidence : undefined;
     const confidence = typeof confRaw === 'number' && Number.isFinite(confRaw) ? confRaw : pRespond;
 
+    const soloDirectCue = triggerReason === 'solo_other_player'
+      && !repliedToOtherPlayer
+      && input.heuristicAddress !== 'other'
+      && (pRespond >= Math.min(minRespondProb, 0.18)
+        || ((pIgnore ?? 0) < 0.92 && /[?？你您咱帮给这那吗呢吧呀啦]/u.test(incomingText)));
     let route: IncomingChatRoute = 'ignore';
-    if (pRespond >= minRespondProb && !repliedToOtherPlayer) {
+    if ((pRespond >= minRespondProb || soloDirectCue) && !repliedToOtherPlayer) {
       if (hasProbs) {
         route = (pAction ?? 0) >= (pReply ?? 0) ? 'action_request' : 'reply_public';
       } else {
-        route = rawChoice;
+        route = rawChoice === 'ignore' ? 'reply_public' : rawChoice;
       }
     }
 

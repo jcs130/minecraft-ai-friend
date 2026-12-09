@@ -89,13 +89,39 @@ export function createMinecraftTaskChatModel(options: { url: string; model: stri
   };
 }
 
-function parseDecision(content: string): MinecraftTaskDecision {
-  const decision = JSON.parse(content) as Partial<MinecraftTaskDecision> & { note?: unknown } | null;
-  const note = typeof decision?.note === 'string' && decision.note.trim() ? decision.note.trim().slice(0, 600) : undefined;
-  if (decision?.type === 'call' && typeof decision.tool === 'string' && decision.args
-    && typeof decision.args === 'object' && !Array.isArray(decision.args))
-    return { type: 'call', tool: decision.tool, args: decision.args, ...(note ? { note } : {}) };
-  if ((decision?.type === 'finish' || decision?.type === 'blocked') && typeof decision.summary === 'string')
-    return { type: decision.type, summary: decision.summary, ...(note ? { note } : {}) };
+export function parseDecision(content: string): MinecraftTaskDecision {
+  const stripped = content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stripped);
+  } catch {
+    const start = stripped.indexOf('{');
+    const end = stripped.lastIndexOf('}');
+    if (start >= 0 && end > start) raw = JSON.parse(stripped.slice(start, end + 1));
+    else throw new Error('Minecraft task model returned an invalid decision.');
+  }
+  const decision = raw as Record<string, unknown> | null;
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
+    throw new Error('Minecraft task model returned an invalid decision.');
+  }
+  const note = typeof decision.note === 'string' && decision.note.trim() ? decision.note.trim().slice(0, 600) : undefined;
+  const rawType = typeof decision.type === 'string' ? decision.type : undefined;
+  const inferredType = rawType ?? (typeof decision.tool === 'string' ? 'call' : undefined);
+  if (inferredType === 'call' && typeof decision.tool === 'string' && decision.tool.trim()) {
+    const args = decision.args === undefined ? {} : decision.args;
+    if (args && typeof args === 'object' && !Array.isArray(args)) {
+      return { type: 'call', tool: decision.tool.trim(), args: args as Record<string, unknown>, ...(note ? { note } : {}) };
+    }
+  }
+  if (inferredType === 'finish' || inferredType === 'blocked') {
+    const summary = typeof decision.summary === 'string' && decision.summary.trim()
+      ? decision.summary.trim()
+      : typeof decision.message === 'string' && decision.message.trim()
+        ? decision.message.trim()
+        : typeof decision.reason === 'string' && decision.reason.trim()
+          ? decision.reason.trim()
+          : '';
+    if (summary) return { type: inferredType, summary, ...(note ? { note } : {}) };
+  }
   throw new Error('Minecraft task model returned an invalid decision.');
 }
