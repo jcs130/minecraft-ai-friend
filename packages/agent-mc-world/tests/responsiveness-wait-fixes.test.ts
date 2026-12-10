@@ -127,19 +127,18 @@ describe('responsiveness and wait-stall fixes', () => {
     }
   });
 
-  it('uses relaxed nearby co-op cooldown for mc_chat instead of the 2-per-10min unaddressed cap', async () => {
+  it('spaces proactive public chat near a companion and caps it at four messages', async () => {
     const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS) }));
     try {
       const world = r.world as any;
       world.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
       r.bot.entity.position.set(0, 64, 0);
       Object.assign(r.bot, {
-        username: 'ag_cormy',
+        username: 'Agent',
         players: {
-          ag_cormy: { username: 'ag_cormy', uuid: 'u-self' },
-          KangQiang: { username: 'KangQiang', uuid: 'u-kang', entity: { isValid: true, position: { x: 3, y: 64, z: 0 } } },
+          Agent: { username: 'Agent', uuid: 'u-self' },
+          Alex: { username: 'Alex', uuid: 'u-alex', entity: { isValid: true, position: { x: 3, y: 64, z: 0 } } },
         },
-        chat: vi.fn(),
       });
       world.hookMessageEvents(r.bot);
       const mcPolicy = world.tools().find((t: any) => t.name === 'mc_policy')!;
@@ -148,16 +147,25 @@ describe('responsiveness and wait-stall fixes', () => {
       await mcPolicy.handler({ chatListen: 'mentioned' }, ctx);
 
       const baseNow = Date.now();
-      // With a companion 3 blocks away, 3 messages spaced 15s apart all succeed (old cap rejected at #3!)
-      for (let i = 0; i < 3; i++) {
-        const fakeNow = baseNow + i * 15_000;
-        const spy = vi.spyOn(Date, 'now').mockReturnValue(fakeNow);
-        try {
-          const res = await mcChat.handler({ text: `一起盖房第 ${i + 1} 句` }, { ...ctx, callId: `c${i}` });
-          expect(res.failed).not.toBe(true);
-        } finally {
-          spy.mockRestore();
+      const now = vi.spyOn(Date, 'now');
+      try {
+        const lines = ['我去拿橡木门', '屋顶用深板岩', '留个位置放床', '路标做好就走'];
+        const send = (text: string) => mcChat.handler({ text, proactive: true }, ctx);
+        now.mockReturnValue(baseNow);
+        expect((await send(lines[0]!)).failed).not.toBe(true);
+
+        now.mockReturnValue(baseNow + 15_000);
+        expect(await send(lines[1]!)).toMatchObject({ failed: true, text: expect.stringContaining('主动发言冷却') });
+
+        for (let i = 1; i < lines.length; i++) {
+          now.mockReturnValue(baseNow + i * 60_000);
+          expect((await send(lines[i]!)).failed).not.toBe(true);
         }
+        now.mockReturnValue(baseNow + 240_000);
+        expect(await send('帮我看一下梯子')).toMatchObject({ failed: true, text: expect.stringContaining('4 条') });
+        expect(r.said).toEqual(lines);
+      } finally {
+        now.mockRestore();
       }
     } finally {
       r.close();
