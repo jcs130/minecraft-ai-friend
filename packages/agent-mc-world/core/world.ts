@@ -693,6 +693,7 @@ export class MinecraftWorld implements World {
   protected itemBreak: ItemBreakDecoder | null = null;
   protected executor: Executor | null = null;
   private readonly taskProgressReading = new TaskProgressReading();
+  private taskProgressStallState: { taskId: number; stepIndex: number; lastDone: number | null; alerted: boolean } | null = null;
   protected readonly methodTasks = new Map<number, (report: TaskReport) => void>();
   protected readonly methodTerminals = new Map<number, TaskReport>();
   protected readonly methods = new MethodRunner({
@@ -3221,9 +3222,26 @@ export class MinecraftWorld implements World {
         connectionGeneration: this.connectionGeneration,
         realm: this.realmKey(),
       }),
-      // 周期份捎带、计数过半升常规;卡没卡住由 agent 看净位移自己判断
+      // 周期份捎带、计数过半升常规;长时间几无位移且无计步推进时显式标出疑似卡阻并升格提醒
       onProgress: (p) => {
         this.taskProgressReading.observe(p);
+        const prev = this.taskProgressStallState;
+        const countDone = p.count ? p.count.done : null;
+        const sameStep = prev !== null && prev.taskId === p.taskId && prev.stepIndex === p.stepIndex;
+        const progressedCount = countDone !== null && (!sameStep || prev.lastDone === null || countDone > prev.lastDone);
+        const likelyStalled = !p.sleeping
+          && p.elapsedS >= 30
+          && p.movedBlocks !== null
+          && p.movedBlocks <= 3
+          && !progressedCount
+          && (countDone === null || countDone === 0 || (sameStep && prev.lastDone === countDone));
+        const shouldAlertStall = likelyStalled && (!sameStep || !prev.alerted);
+        this.taskProgressStallState = {
+          taskId: p.taskId,
+          stepIndex: p.stepIndex,
+          lastDone: countDone,
+          alerted: likelyStalled || (sameStep && prev.alerted),
+        };
         const cnt = p.count ? `,进度 ${p.count.done}/${p.count.total}` : '';
         const detail = p.detail ? `;${p.detail}` : '';
         const where = p.pos ? `;我在 (${p.pos.x}, ${p.pos.y}, ${p.pos.z})` : '';
@@ -3232,13 +3250,16 @@ export class MinecraftWorld implements World {
         const moved = p.sleeping
           ? ',正在床上睡觉,等天亮醒过来(这段时间本来就不挪窝)'
           : p.movedBlocks === null ? '' : `,这段时间挪了 ${p.movedBlocks} 格`;
+        const stallWarn = likelyStalled
+          ? '（⚠ 近 30 秒几无位移且无计步推进，疑似卡阻；请查现场或 mc_stop 换方案，勿继续干等）'
+          : '';
         // 进度是状态读数,不是结果:type 单独一档并打 snapshot,交接笔记里只留最后一条
         this.emit(
           'minecraft.task.progress',
           `[执行器] 任务#${p.taskId}「${p.label}」进行中` +
-            `(第 ${p.stepIndex + 1}/${p.stepCount} 步:${p.step},已跑 ${p.elapsedS} 秒${cnt})${detail}${where}${moved}。`,
+            `(第 ${p.stepIndex + 1}/${p.stepCount} 步:${p.step},已跑 ${p.elapsedS} 秒${cnt})${detail}${where}${moved}${stallWarn}。`,
           false,
-          { trigger: p.half ? 'debounce' : 'piggyback', tags: ['snapshot'] },
+          { trigger: p.half || shouldAlertStall ? 'debounce' : 'piggyback', tags: ['snapshot'] },
         );
       },
     });
@@ -3549,6 +3570,7 @@ export class MinecraftWorld implements World {
     this.taskReadouts.clear();
     this.lastFinishedTask = null;
     this.taskProgressReading.clear();
+    this.taskProgressStallState = null;
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
     this.recentActionContracts.clear();
@@ -9016,6 +9038,7 @@ export class MinecraftWorld implements World {
     this.requestFactsCache = null;
     const connectionGeneration = ++this.connectionGeneration;
     this.taskProgressReading.clear();
+    this.taskProgressStallState = null;
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
     this.recentActionContracts.clear();

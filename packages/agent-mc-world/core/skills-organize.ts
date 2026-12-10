@@ -212,12 +212,34 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
         notes.push(`${label} 当前符合条件 ${summary.totalCount}，保留 ${rule.keep}；无需移出`);
         continue;
       }
-      for (const [itemName, moveCount] of summary.byName) {
-        if (moveCount <= 0) continue;
+      const entries = [...summary.byName.entries()].filter(([, moveCount]) => moveCount > 0);
+      const stepList: SkillCall[] = [
+        ...entries.map(([itemName, moveCount]): SkillCall => rule.action === 'stow'
+          ? {
+            skill: 'stow', item: itemName, count: moveCount,
+            ...(call.at ? { at: call.at } : {}), ...(call.into ? { into: call.into } : {}),
+          }
+          : { skill: 'toss', item: itemName, count: moveCount }),
+        { skill: 'organize' },
+      ];
+      const absorbed = new Map<number, { text: string; ok: boolean }>();
+      for (let i = 0; i < entries.length; i++) {
+        const [itemName, moveCount] = entries[i]!;
+        const prior = absorbed.get(i);
+        if (prior?.ok) {
+          notes.push(prior.text);
+          continue;
+        }
         checkAbort(ctx);
-        const stepList: SkillCall[] = [{ skill: rule.action, item: itemName, count: moveCount }, { skill: 'organize' }];
-        const childCtx: SkillContext = { ...ctx, holdWindow: undefined,
-          batch: { index: 0, steps: stepList, absorb: () => {} } };
+        const childCtx: SkillContext = {
+          ...ctx,
+          holdWindow: undefined,
+          batch: {
+            index: i,
+            steps: stepList,
+            absorb: (stepIndex, text, ok) => { absorbed.set(stepIndex, { text, ok: ok !== false }); },
+          },
+        };
         try {
           const text = rule.action === 'stow'
             ? await skillStow(bot, { skill: 'stow', item: itemName, count: moveCount,

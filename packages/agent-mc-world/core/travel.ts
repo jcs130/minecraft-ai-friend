@@ -373,6 +373,8 @@ export const GOTO_DEADLINE_MS = 120_000;
  * 到期结束当前步，并释放该步持有的 escape.active。
  */
 export const GOTO_STALL_MS = 6_000;
+/** 寻路未输出任何移动或按键输入（planning 停滞）时的快速跳闸时限，避免不可达目标原地发呆。 */
+export const GOTO_PLANNING_STALL_MS = 2_800;
 /** 挖掘或搭建期间的无进展时限；距离刷新低值时归零，防止工作状态无限延长等待。 */
 export const GOTO_WORK_STALL_MS = 25_000;
 /** 距离要缩到比历史最近还少这么多才算真前进了;更小的变化是寻路器的抖动 */
@@ -1512,10 +1514,14 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let timedOut = false;
   let stalled: Stall | null = null;
   let noPath = false;
+  let noPathEmpty = false;
   // Upstream goto resolves an empty noPath result before checking its status.
   // Keep only the result of this owned goal, without changing the path or retrying here.
-  const onPath = (result: { status?: string }) => {
-    if (bot.pathfinder.goal === goal && goalOwnerKind(bot) === 'task') noPath = result.status === 'noPath';
+  const onPath = (result: { status?: string; path?: unknown[] }) => {
+    if (bot.pathfinder.goal === goal && goalOwnerKind(bot) === 'task') {
+      noPath = result.status === 'noPath';
+      noPathEmpty = noPath && (!Array.isArray(result.path) || result.path.length === 0);
+    }
   };
   bot.on?.('path_update', onPath);
   /** 钉住的那一档抛 `Wedged` 交给外层解卡;绕远路那一档照实受阻 */
@@ -1588,9 +1594,12 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         motionSinceProgress = motionSinceProgress === true || motion === true ? true
           : motionSinceProgress === null || motion === null ? null : false;
       }
+      const idleLimitMs = motionSinceProgress === false
+        ? (noPathEmpty ? 1_200 : GOTO_PLANNING_STALL_MS)
+        : GOTO_STALL_MS;
       if (best !== Infinity && (working
         ? now - bestAt > GOTO_WORK_STALL_MS
-        : now - bestAt > GOTO_STALL_MS && now - lastWorkAt > 4_000)) {
+        : now - bestAt > idleLimitMs && now - lastWorkAt > 4_000)) {
         stalled = {
           best, now: dist, at: feetOf(bot), metric: goalDistanceMetric(goal),
           ms: now - bestAt, gate: working ? 'work' : 'idle',

@@ -234,6 +234,18 @@ export async function stableDryFooting(bot: Bot, ctx: Pick<SkillContext, 'aborte
 class PlacementApproaches {
   private stance: { position: Cell; dimension: string; terrain: string } | null = null;
   private stalls: Array<{ target: Cell; terrain: string; approach: string; recoveryTried: boolean }> = [];
+  /** Cumulative dry approach stalls since the last actual block placement (survives 0.3-block micro-jitter). */
+  private dryApproachStalls = 0;
+  private static readonly MAX_DRY_APPROACH_STALLS = 4;
+
+  get dryStalls(): number {
+    return this.dryApproachStalls;
+  }
+
+  notePlaced(): void {
+    this.dryApproachStalls = 0;
+    this.stalls = [];
+  }
 
   private terrain(bot: Bot, cell: Cell): string {
     const cells = [cell, ...NEIGHBORS6.map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }))];
@@ -265,15 +277,27 @@ class PlacementApproaches {
       blocked('同一站位及支撑条件下接近阶段已停滞，跳过同类寻路，仍会检查当前够得到的其他施工格');
       return false;
     }
+    if (this.dryApproachStalls >= PlacementApproaches.MAX_DRY_APPROACH_STALLS) {
+      blocked('连续多次接近施工格寻路停滞（尚未放下新方块），跳过剩余远距寻路，仍会检查当前够得到的施工格；若目标在高层请先确认泥土/竹脚手架余量或改换站位');
+      return false;
+    }
     return gotoPlaceable(bot, spot, ctx, error => {
       blocked(error instanceof Error ? error.message : String(error));
-      if (!(error instanceof SkillBlocked) || distance(start, bot.entity.position) >= 0.3) return;
+      if (!(error instanceof SkillBlocked)) return;
+      const isRouteStall = error.code === 'pathfinder-planning-stalled'
+        || error.code === 'control-no-progress'
+        || error.code === 'pathfinder-no-path'
+        || error.code === 'route-timeout';
+      if (isRouteStall) {
+        this.dryApproachStalls++;
+      }
+      if (distance(start, bot.entity.position) >= 0.3) return;
       if (error.code === 'pathfinder-planning-stalled' || error.code === 'control-no-progress') {
         // The route already tried safe physical recovery. A second dry search from this stance adds no evidence.
         this.stalls.push({ target, terrain: this.terrain(bot, target), approach,
           recoveryTried: error.code === 'control-no-progress' });
         ctx.diag?.write({ lane: 'skill', event: 'build-approach-stalled', taskId: ctx.taskId,
-          msg: '施工接近停滞，记录未发出目标放置的站位', data: { target, start, code: error.code },
+          msg: '施工接近停滞，记录未发出目标放置的站位', data: { target, start, code: error.code, dryApproachStalls: this.dryApproachStalls },
         });
       }
     });
@@ -639,6 +663,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               });
             }
             remaining.delete(key);
+            approaches.notePlaced();
             stuck.set(key, faceText(refCellOf(c, 'up'), 'up'));
             progressed = true;
             break;
@@ -754,6 +779,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         }
         deferredPlacements.delete(key);
         remaining.delete(key);
+        approaches.notePlaced();
         stuck.set(key, faceText(refCellOf(c, landed), landed));
         progressed = true;
         break;
@@ -790,9 +816,12 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         }
         return deferredPlacements.get(key) ?? approachFailures.get(key) ?? `${state}，未观察到目标放置发包`;
       }).join('、');
-      halt = deferred.length === frontier.length && !pendingSent
+      const dryStallSummary = approaches.dryStalls >= 4
+        ? '（已连续多次接近施工格寻路停滞，跳过剩余远距尝试以免空等；若在高层请先确认泥土/竹脚手架余量或改换站位）'
+        : '';
+      halt = (deferred.length === frontier.length && !pendingSent
         ? `剩 ${remaining.size} 格本机暂缓重复放置:${deferred.slice(0, 3).map(s => deferredPlacements.get(cellKeyOf(s.cell))).join('、')}`
-        : `剩 ${remaining.size} 格${pendingSent ? '未确认放置成功' : '未观察到目标放置发包'}:${details}`;
+        : `剩 ${remaining.size} 格${pendingSent ? '未确认放置成功' : '未观察到目标放置发包'}:${details}`) + dryStallSummary;
       if (deferred.length === frontier.length && !pendingSent) haltCode = 'placement-retry-cached';
       break;
     }
@@ -2728,6 +2757,16 @@ export async function skillBuildBlueprint(
         continue;
       }
       streak++;
+      if ((placed === 0 && approaches.dryStalls >= 4) || approaches.dryStalls >= 6) {
+        const carried = carriedTally(bot);
+        const scaffoldStock = (carried.dirt ?? 0) + (carried.coarse_dirt ?? 0) + (carried.rooted_dirt ?? 0)
+          + (carried.mud ?? 0) + (carried.scaffolding ?? 0);
+        const curY = feetOf(bot).y;
+        const targetMinY = anchor[1] + step.from[1];
+        const targetMaxY = anchor[1] + step.to[1];
+        halt = `连续 ${approaches.dryStalls} 次接近施工格寻路停滞（本轮已推进 ${placed} 步，当前脚高 y=${curY}，待砌层 y=${targetMinY}..${targetMaxY}，身上泥土/脚手架=${scaffoldStock}），先立即收工避免原地空等；请补充泥土/竹脚手架或改换站位/搭梯后再续砌`;
+        break;
+      }
       if (streak >= BLUEPRINT_FAIL_STREAK) { halt = `连着 ${streak} 步没推进,先收工`; break; }
       continue;
     }
