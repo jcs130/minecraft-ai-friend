@@ -30,7 +30,7 @@ import {
   UNTIL_DIG_RADIUS, type UntilHit, formatUntilVeinSummary, summarizeUntilHits,
   untilBlockIds, untilUnknownNote, visibleUntilHits,
 } from './until.ts';
-import { spiralAlignmentError } from './tunnel-alignment.ts';
+import { isOnIsolatedPillar, openSkyTowerIssue, spiralAlignmentError } from './tunnel-alignment.ts';
 import { currentEyeHeight, firstBlockingBlock, interactionBlockVisible, observedBlock, observationView } from './perception-sight.ts';
 import { chestPartnerCell } from './skills-container.ts';
 import { readWorldIdentity } from './world-scope.ts';
@@ -808,6 +808,10 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       '基本垂直的升降可以把 at 放正上/正下,加 "spiral":true 挖成上下都能走的螺旋楼梯',
     );
   }
+  const skyTowerIssue = openSkyTowerIssue(bot, start, target, spiral);
+  if (skyTowerIssue && !call.dryRun) {
+    throw new SkillBlocked(skyTowerIssue);
+  }
   const floorRaw = rasterize('line', [start, target], 'solid');
   if (!Array.isArray(floorRaw)) throw new SkillBlocked(floorRaw.error);
   const floor = vertical ? floorRaw : connectedTunnelFloor(floorRaw);
@@ -845,6 +849,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       ? `试算${kind}(${planned} 格,要挖 ${carve.length} 格)`
       : `试算通道(${planned} 步,连头顶共 ${carve.length} 格)`;
     const lines = [`${head}，终点 ${cellText(target)}: ${compositionText(reading)}。`];
+    if (skyTowerIssue) lines.push(`${skyTowerIssue}。`);
     if (!vertical) lines.push(previewTunnelFooting(bot, floor, ctx));
     const permission = firstProtectedBreak(bot, carve);
     if (permission) lines.push(`${permission}。`);
@@ -1258,8 +1263,13 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     let replanned = false;
     if (support.boundingBox !== 'block') {
       const fixed = await footing(next, cur);
-      if (!fixed) return stop(`前面 (${next.x}, ${next.y}, ${next.z}) 脚下悬空,垫脚也没垫上(${keep.why('footing')}),路断在这一格。`,
-        undefined, next);
+      if (!fixed) {
+        const pillarHint = isOnIsolatedPillar(bot, cur)
+          ? '；你正站在孤立高柱顶，四周悬空无法水平开通道，切勿继续向上垫塔，请直接用 mc_escape 返回安全地面'
+          : '';
+        return stop(`前面 (${next.x}, ${next.y}, ${next.z}) 脚下悬空,垫脚也没垫上(${keep.why('footing')}),路断在这一格${pillarHint}。`,
+          undefined, next);
+      }
       replanned = fixed.y !== next.y;
       next = fixed;
     }

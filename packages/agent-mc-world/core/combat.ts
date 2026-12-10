@@ -536,6 +536,34 @@ export class CombatSession {
   }
   get tracking(): boolean { return this.state === 'tracking'; }
 
+  /**
+   * 自主战斗正在迎战与该 attack 相同的目标（同一 entityId 或同类敌对生物）时返回交战读数，
+   * 供执行器避免多余的重复 attack 抢占自己正在打的反射战斗与挂起中的原任务。
+   * 显式指定武器/模式/次数/noRetreat 或处于撤退状态时返回 null，完全尊重调用方覆盖意图。
+   */
+  activeAttackDuplicate(step: SkillCall): { targetName: string; targetId: number } | null {
+    if (this.state !== 'fighting' || !this.bot || this.bodyEnded(this.bot)) return null;
+    if (step.skill !== 'attack') return null;
+    if (step.weapon || step.mode || step.times !== undefined || step.noRetreat === true) return null;
+    const want = step.target.replace(/^minecraft:/u, '').toLowerCase();
+    const matchesEntity = (id: number, name: string | undefined): boolean => {
+      if (step.entityId !== undefined && step.entityId !== id) return false;
+      const curName = (name ?? '').replace(/^minecraft:/u, '').toLowerCase();
+      return step.entityId === id || curName === want || want === 'hostile' || want === 'mob';
+    };
+    const cur = this.targetId >= 0 ? this.bot.entities?.[this.targetId] : null;
+    if (cur && cur.isValid !== false && matchesEntity(cur.id, cur.name)) {
+      return { targetName: cur.name ?? step.target, targetId: cur.id };
+    }
+    // 刚因受击进场、首个 physicsTick 尚未把 targetId 写入时，检查当前自主交战半径内已在处理的敌对目标。
+    const t = this.opts.tuning();
+    const noFight = this.noFightSet(t);
+    const foes = this.scan(this.bot, t, Math.max(t.chaseMax + 4, t.engageRadius + 4))
+      .filter((f) => !noFight.has(f.name));
+    const hit = foes.find((f) => matchesEntity(f.id, f.name));
+    return hit ? { targetName: hit.name, targetId: hit.id } : null;
+  }
+
   reactionState(): { targetId: number | null; canStep: boolean; sinceHitMs: number | null; retreating: boolean } {
     if (!this.bot || !this.alive(this.bot) || this.bodyEnded(this.bot))
       return { targetId: null, canStep: false, sinceHitMs: null, retreating: false };

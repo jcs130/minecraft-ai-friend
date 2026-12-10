@@ -33,7 +33,7 @@ import { HOE_TILLED } from './blueprint-registry.ts';
 import { farmingClickCell, floodedCropSpace, isHoeUseItem } from './farming-target.ts';
 import { SEED_CROP } from './placed-ledger.ts';
 import { AIR_NAMES, LIQUIDS, PLACE_REACH, cellText } from './cell-facts.ts';
-import { spiralAlignmentError } from './tunnel-alignment.ts';
+import { openSkyTowerIssue, spiralAlignmentError } from './tunnel-alignment.ts';
 
 type PrecheckLevel = 'hard' | 'soft';
 
@@ -507,6 +507,10 @@ function precheckTunnel(bot: Bot, call: Extract<SkillCall, { skill: 'tunnel' }>,
   if (alignment) return { level: 'hard', text: alignment, rule: 'tunnel.spiralAlignment' };
   if (run !== 0 && Math.abs(rise) > run) {
     return { level: 'hard', text: `坡度超过 45°:横 ${run} 格要升降 ${Math.abs(rise)} 格`, rule: 'tunnel.slope' };
+  }
+  const skyTower = openSkyTowerIssue(bot, start, target, call.spiral === true);
+  if (skyTower) {
+    return { level: 'hard', text: skyTower, rule: 'tunnel.openSkyTower' };
   }
   return null;
 }

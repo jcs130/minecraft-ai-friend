@@ -2323,6 +2323,8 @@ interface ExecutorOptions {
    * 首步交给战斗层判断是否为进食或撤离；返回刚才在做什么。
    */
   stopCombat?: (firstStep: SkillCall) => string | null;
+  /** 检查当前活跃的自主战斗是否已经在迎战与该 attack 相同的目标，避免自抢占中断挥砍与挂起任务。 */
+  activeCombatMatch?: (firstStep: SkillCall) => { targetName: string; targetId: number } | null;
   /** Search cache namespace. A realm or connection-generation change invalidates all sightings. */
   searchContext?: () => { connectionGeneration: number; realm: string };
 }
@@ -2731,6 +2733,7 @@ export class Executor {
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
       ?? refusal(duplicate?.text, 'queue.pending')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
+      ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
       ?? refusal(this.storageWindowNote(task.steps), 'storage.access', 'correction')
       ?? refusal(this.opts.admissionCheck?.(task.steps) ?? null, 'extension.admission', 'correction')
@@ -3107,6 +3110,16 @@ export class Executor {
     this.storageIntents = this.storageIntents.filter((entry) => at - entry.at < 30_000);
     this.storageIntents.push(...intents);
     if (this.storageIntents.length > 32) this.storageIntents.splice(0, this.storageIntents.length - 32);
+  }
+
+  /** 自主战斗已在实际交战同一目标时，不接受多余的单步 attack 自抢占当前挥砍与挂起任务。 */
+  private duplicateActiveCombatAttackNote(steps: readonly SkillCall[]): string | null {
+    if (steps.length !== 1) return null;
+    const first = steps[0];
+    if (first?.skill !== 'attack') return null;
+    const match = this.opts.activeCombatMatch?.(first) ?? null;
+    if (!match) return null;
+    return `自主战斗已在与${zhEntity(match.targetName)}(#${match.targetId})交战中，本次未重复派发 attack，也不打断当前战斗和挂起中的原任务；待交战结束后会自动恢复原任务并送达战斗回执（如需指定特殊武器/模式/noRetreat 再显式下达）`;
   }
 
   /** An immediate attack needs a current target before it may cancel unrelated work. */
@@ -4313,7 +4326,7 @@ export class Executor {
     const limit = closeRange ? TARGET_CLUSTER_REFUSE_COUNT + 2 : TARGET_CLUSTER_REFUSE_COUNT;
     if (!entry || entry.count < limit) return null;
     return `目标区域 (${target.x},${target.y},${target.z}) 附近在过去 60 分钟内 ${skill} 已连续受阻 ${entry.count} 次（最近卡在：${entry.lastWhy}），本单不再重复派发。`
-      + '请换做法或换目标：例如改用不同技能/入口（如先清出背包空位或从新坐标开 tunnel）、用 mc_observe {mode:"scene_graph"} 勘察营地可建空地转向蓝图建设，或用 mc_goal 暂停/修改阻塞目标后再探索新方向。';
+      + '请换做法或换目标：例如先核对落脚与地面坐标、清出背包空位，或改用 mc_observe {mode:"scene_graph"} / mc_goal 调整计划；若人困在高空柱顶或死角无路可走，直接调用 mc_escape 返回安全地面。';
   }
 
   private recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void {
@@ -4754,7 +4767,7 @@ export class Executor {
       || bot.pathfinder?.isMoving?.() || goalOwnerKind(bot) !== null) return null;
     try {
       const hit = precheckSteps(bot, [first], this.precheckDeps(bot)).find(({ note }) =>
-        note.level === 'hard' && ['tunnel.slope', 'tunnel.spiralAlignment'].includes(note.rule));
+        note.level === 'hard' && ['tunnel.slope', 'tunnel.spiralAlignment', 'tunnel.openSkyTower'].includes(note.rule));
       if (!hit) return null;
       return { rule: hit.note.rule,
         text: `第 1 步的通道几何与当前脚格不符：${hit.note.text}。这单未入队，原任务与待办保留；按实际起点修正后可立即提交` };

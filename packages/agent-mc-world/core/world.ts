@@ -3141,6 +3141,7 @@ export class MinecraftWorld implements World {
       marks: () => this.markDesk(),
       // queue:"now" 夺手:战斗当场交还身体,不再走"腾出手就做"
       stopCombat: (firstStep) => this.combat?.standDown(firstStep) ?? null,
+      activeCombatMatch: (firstStep) => this.combat?.activeAttackDuplicate(firstStep) ?? null,
       getChests: () => this.chestBook(),
       directionalSweeps: this.directionalSweeps,
       works: this.works,
@@ -11320,6 +11321,8 @@ export class MinecraftWorld implements World {
     kind: 'hostile' | 'notable';
     seen: boolean;
     extended: boolean;
+    enterBotPos: { x: number; y: number; z: number };
+    enterEntityPos: { x: number; y: number; z: number };
   }>();
   /** 同伴只报首次遭遇和确认分离后的重逢；普通方位、距离、遮挡变化不产生新事件。 */
   protected readonly companions = new Map<string, { label: string; lastSeenAt: number; announcedAt: number | null }>();
@@ -11486,6 +11489,7 @@ export class MinecraftWorld implements World {
     const enterHeard: string[] = [];
     const revealed: string[] = [];
     const left: string[] = [];
+    const distanced: string[] = [];
     const notable: string[] = [];
     const companionNotices: Array<{ text: string; key: string; label: string; change: 'encounter' | 'reunion' }> = [];
     const present = new Set<number>();
@@ -11554,7 +11558,12 @@ export class MinecraftWorld implements World {
       const exitRange = extendedVisible || (extendedState && visible) ? RANGED_EXIT_RANGE : PROXIMITY_EXIT;
       if (state && d >= exitRange) {
         this.proximity.delete(eid);
-        if (state.kind === 'hostile') left.push(label);
+        if (state.kind === 'hostile') {
+          const botMoved = Math.hypot(me.x - state.enterBotPos.x, me.z - state.enterBotPos.z);
+          const mobMoved = Math.hypot(e.position.x - state.enterEntityPos.x, e.position.z - state.enterEntityPos.z);
+          if (botMoved >= 6 && botMoved > mobMoved * 1.5) distanced.push(label);
+          else left.push(label);
+        }
         continue;
       }
       if (state && state.kind !== stateKind) {
@@ -11580,7 +11589,13 @@ export class MinecraftWorld implements World {
       }
       const enterRange = extendedVisible ? RANGED_ENTER_RANGE : PROXIMITY_ENTER;
       if (d > enterRange) continue;
-      this.proximity.set(eid, { kind: stateKind, seen: visible, extended: extendedVisible });
+      this.proximity.set(eid, {
+        kind: stateKind,
+        seen: visible,
+        extended: extendedVisible,
+        enterBotPos: { x: me.x, y: me.y, z: me.z },
+        enterEntityPos: { x: e.position.x, y: e.position.y, z: e.position.z },
+      });
       present.add(eid);
       if (kind === 'hostile') {
         if (visible) enterSeen.push(`${label}在${at} ${Math.round(d)} 格`);
@@ -11596,6 +11611,8 @@ export class MinecraftWorld implements World {
     if (hostileParts.length > 0) this.emit('minecraft.event', `[Minecraft] ${hostileParts.join('、')}。`, true,
       this.executor?.currentTask || this.combat?.active ? { trigger: 'piggyback' } : undefined);
     if (left.length > 0) this.emit('minecraft.event', `[Minecraft] ${[...new Set(left)].join('、')}走远了。`, false,
+      { trigger: 'piggyback' });
+    if (distanced.length > 0) this.emit('minecraft.event', `[Minecraft] 已与${[...new Set(distanced)].join('、')}拉开距离。`, false,
       { trigger: 'piggyback' });
     for (const notice of companionNotices) this.emit('minecraft.event', `[Minecraft] ${notice.text}。`, false,
       { trigger: 'piggyback', meta: { companionPresence: { key: notice.key, label: notice.label, change: notice.change } } });
