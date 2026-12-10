@@ -351,6 +351,27 @@ export function precheckEmptyUseTarget(
       + '先探查目标格，确认可交互方块及坐标；不要靠相邻坐标试点来定位。' };
 }
 
+/** 拿可放置方块对空气格调用 use 不会放置方块；受理刻直接给出等价 build 写法，避免反复对着空气右键。 */
+export function precheckPlaceableUseOnAir(
+  bot: Bot, call: Extract<SkillCall, { skill: 'use' }>, deps: PrecheckDeps,
+): PrecheckNote | null {
+  if (call.at === undefined || !call.item || call.target) return null;
+  if (!Array.isArray(call.at) || call.at.length !== 3
+    || !call.at.every((axis) => typeof axis === 'number' && Number.isFinite(axis))) return null;
+  const item = call.item.replace(/^minecraft:/u, '');
+  if (!bot.registry?.blocksByName?.[item] || SEEDS.has(item)) return null;
+  const cell = deps.resolve(call.at);
+  if (!cell) return null;
+  const target = deps.blockAt(cell);
+  if (!target || !AIR_NAMES.has(target.name)) return null;
+  const suggestion = JSON.stringify({ skill: 'build', material: item, anchors: [[cell.x, cell.y, cell.z]] });
+  return {
+    level: 'hard',
+    rule: 'use.placeableOnAir',
+    text: `${cellText(cell)} 是空气，不能用 use 右键空气格放置${zhName(item)}；放方块请改用 ${suggestion}（use.at 只用于点击已有实心方块）`,
+  };
+}
+
 /** 点名物品缺货但目标格已是该方块时，受阻文案与执行器一致。 */
 function precheckUseItemAt(
   bot: Bot,
@@ -750,6 +771,8 @@ function precheckLead(
 function precheckMiningTool(bot: Bot, call: SkillCall, deps: PrecheckDeps): PrecheckNote | null {
   if (call.skill !== 'collect' && call.skill !== 'excavate' && call.skill !== 'tunnel' && call.skill !== 'harvest') return null;
   const tool = (call as MiningCall).tool;
+  // tool:"hand" 显式表示徒手强挖（不保掉落，也不要求背包有同名物品），与 tools.ts miningToolPlan 一致。
+  if (tool === 'hand') return null;
   // 与执行器 chooseTool 同一个范围:包里加副手
   const inventory = itemsInReach(bot);
   const exact = tool && tool !== 'fastest'
@@ -837,6 +860,7 @@ export function precheckStep(bot: Bot, call: SkillCall, deps: PrecheckDeps,
         const item = (call as { item?: string }).item;
         if (item) {
           return precheckUseItemAt(bot, call as { item?: string; at?: unknown }, deps)
+            ?? precheckPlaceableUseOnAir(bot, call, deps)
             ?? precheckSoilCell(bot, call as { item?: string; at?: unknown }, deps)
             ?? precheckBedHere(bot, call as { at?: unknown }, deps);
         }
@@ -899,7 +923,7 @@ export function precheckSteps(bot: Bot, steps: SkillCall[], deps: PrecheckDeps):
           + '执行时核对实际脚格。相同目标列、同一高度的安全邻格可步行对齐；需严格站位可用 exact:true。' } });
     }
     const note = precheckStep(bot, current, deps, relativeTunnelAfterMove ? null : projectedStart);
-    if (note?.rule === 'use.emptyTarget' && i > 0) continue; // Earlier steps may change hand or cell.
+    if ((note?.rule === 'use.emptyTarget' || note?.rule === 'use.placeableOnAir') && i > 0) continue; // Earlier steps may change hand or cell.
     if (current.skill === 'goto' && !current.dryRun) {
       const at = current.at;
       projectedStart = current.exact && !current.groundY && Array.isArray(at) && at.length === 3 && at.every((n) => Number.isInteger(n))

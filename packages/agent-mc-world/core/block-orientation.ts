@@ -37,6 +37,10 @@ const WALL_MOUNTED_BLOCKS = new Set([
   'ladder', 'lever', 'tripwire_hook',
 ]);
 
+/** 火把类物品只能立于顶面(up)或贴于四个侧面(wall_torch)，绝不能倒贴天花板底面(down)。 */
+const TORCH_LIKE_ITEMS = new Set(['torch', 'soul_torch', 'redstone_torch']);
+const TORCH_FACES: readonly BlockFace[] = ['up', 'north', 'south', 'west', 'east'];
+
 function isCardinal(value: string | undefined): value is Cardinal {
   return value === 'north' || value === 'south' || value === 'west' || value === 'east';
 }
@@ -176,8 +180,14 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
 }
 
 /** A specified placement state restricts which reference faces can produce it. */
-export function orderedPlacementFaces(guidance: PlacementGuidance | null, explicitFace?: BlockFace): BlockFace[] {
-  const faces = guidance?.preferredFaces ?? FACE_TRY_ORDER;
+export function orderedPlacementFaces(
+  guidance: PlacementGuidance | null,
+  explicitFace?: BlockFace,
+  material?: string,
+): BlockFace[] {
+  const cleanMat = material?.replace(/^minecraft:/u, '');
+  const defaultFaces = cleanMat && TORCH_LIKE_ITEMS.has(cleanMat) ? TORCH_FACES : FACE_TRY_ORDER;
+  const faces = guidance?.preferredFaces ?? defaultFaces;
   if (explicitFace) return faces.includes(explicitFace) ? [explicitFace] : [];
   return [...faces];
 }

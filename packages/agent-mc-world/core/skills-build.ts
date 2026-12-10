@@ -11,14 +11,14 @@ import {
 import {
   AIR_NAMES, EXCAVATE_CELL_CAP, FACE_TRY_ORDER, FACE_ZH, LIQUIDS, NEIGHBORS6, NO_PLACE_REFERENCE, PLACE_REACH,
   SHAPE_ZH, blockAtCell, cellKeyOf, cellText, dimensionOf, faceText, feetOf, isReplaceableClutter,
-  nearLavaAt, refAt, refCellOf, resolveAt, skyVisibleAt, solidAt,
+  isVanillaPlaceReplaceable, nearLavaAt, refCellOf, resolveAt, skyVisibleAt, solidAt,
 } from './cell-facts.ts';
 import {
   Upkeep, buildSpots, ensureHolding, footprintOf, footprintScene, gotoPlaceable, hitboxBlocks,
   isGroundedFacilityBlock, isGroundedStationSupport, jumpPlaceBelow, matchPlacedMaterialName,
   materialCollides, occupantOf, occupantText, occupiedByMe, permitPlacement, placeIntoCell,
   placeReferenceFace, scaffoldNames, siteAtCellAnywhere, stationNotes, singlePlaceScene,
-  placementReadback, stepOffCell, usableReference, usableVisibleReference, type BuildSpot,
+  placementReadback, stepOffCell, usableReference, usableReferenceForMaterial, usableVisibleReference, type BuildSpot,
 } from './placement.ts';
 import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
 import { readWorldIdentity } from './world-scope.ts';
@@ -387,7 +387,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         clearFirstCells.add(cellKeyOf(s.cell));
         todo.push(s);
       }
-      else if (b.boundingBox === 'block') {
+      else if (b.boundingBox === 'block'
+        || (!AIR_NAMES.has(b.name) && !LIQUIDS.has(b.name) && !isVanillaPlaceReplaceable(b.name))) {
         occupied++;
         const wrongOrientation = call.state && matchPlacedMaterialName(bot, call.material, b.name);
         settled.set(cellKeyOf(s.cell), wrongOrientation ? `现在是朝向/形态不符的${zhName(b.name)}` : `现在是${zhName(b.name)}`);
@@ -491,11 +492,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           }
           if (s.face === null) return true;
         }
-        return guidance?.preferredFaces
-          ? orderedPlacementFaces(guidance, s.face ?? undefined).some(face => refAt(bot, refCellOf(s.cell, face)))
-          : s.face !== null
-          ? refAt(bot, refCellOf(s.cell, s.face))
-          : NEIGHBORS6.some(([dx, dy, dz]) => refAt(bot, { x: s.cell.x + dx, y: s.cell.y + dy, z: s.cell.z + dz }));
+        return orderedPlacementFaces(guidance, s.face ?? undefined, call.material)
+          .some((face) => usableReferenceForMaterial(bot, s.cell, face, call.material) !== null);
       })
       // 自下而上,同层里近的先。按三维距离排会把几何层的顺序冲掉:同一柱先放上高处那格,
       // 低处那格就成了「贴着上面那格的下面吊着盖」,够不着的高处还要逼寻路垫脚
@@ -729,8 +727,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         clearFirstCells.delete(key);
       }
       const p = bot.entity.position;
-      const hasVisibleFace = orderedPlacementFaces(guidance, s.face ?? undefined)
-        .some((f) => usableVisibleReference(bot, c, f, 4.6) !== null);
+      const hasVisibleFace = orderedPlacementFaces(guidance, s.face ?? undefined, call.material)
+        .some((f) => usableVisibleReference(bot, c, f, 4.6, call.material) !== null);
       const hasWorldBlocks = Boolean(bot.world && typeof (bot.world as { getBlock?: unknown }).getBlock === 'function');
       const needsVisibleApproach = !hasVisibleFace
         && (hasWorldBlocks || (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true);
@@ -2830,7 +2828,8 @@ export async function skillBuildBlueprint(
 
   // 回收放在回读之后:回读量的是施工结果,垫脚不该混进那一笔
   const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key);
-  if (before && placed === 0 && failures.length > 0) {
+  if (before && placed === 0 && failures.length > 0
+    && !/材料扣减仍待同步|材料数量尚未扣减/u.test(failures[0]!.text)) {
     blueprintRetries.remember(bot, before, retryScene(), failures[0]!.text);
   }
 

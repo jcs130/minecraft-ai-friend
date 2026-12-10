@@ -354,6 +354,8 @@ const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'ta
   'observationBoundary', 'bodyAvailability'] as const;
 /** 已确认正式施工后等待该物品数量扣减的上界。 */
 export const BLUEPRINT_PLACEMENT_SETTLE_MS = 1_500;
+/** 单笔未决施工扣料锁的最长保留时长：若放置同刻捡起同类掉落物把总数补回，超时后自动释放，避免该材料被永久锁死。 */
+export const BLUEPRINT_PENDING_CONSUMPTION_TTL_MS = 5_000;
 
 interface BlueprintResourceReading {
   scope: string;
@@ -371,6 +373,10 @@ interface BlueprintOwnedConsumption {
   step: BlueprintStep;
   /** 同物品只有一笔未决放置；扣减必须来自其后且无其他库存改写。 */
   maxAfter: number;
+  /** 放置期间哪怕瞬时观测到 carried[item] <= maxAfter（随后又捡回同类掉落物），也视为已确认扣料。 */
+  observedDecrement?: boolean;
+  /** 防止服务端同刻合并扣减与拾取导致该材料永久死锁。 */
+  expiresAt?: number;
   ambiguous?: boolean;
 }
 /** 重生点搬得比这远(或换了维度)才唤醒她:同一张床重睡、几格内的微调不值得打断 */
@@ -2303,18 +2309,17 @@ export class MinecraftWorld implements World {
       ? this.shoreTracker.bestReturnShore(bot, waterScope, waterGen)
       : null;
     const parkedBoat = bot ? recentParkedBoat(bot, 160) : null;
-    const campBlueprints = this.blueprints.list()
-      .flatMap((d) => {
-        const b = this.blueprints.binding(d.key);
-        if (!b || b.cursor >= d.plan.steps.length) return [];
+    const campBlueprints = this.prioritizedUnfinishedBlueprints(bot?.entity?.position ?? null)
+      .slice(0, 2)
+      .map(({ design: d, binding: b, dist }) => {
         const miss = billForSteps(this.blueprintRemainingBill(d.key), this.stockNow()).lines
           .filter((l) => l.missing > 0)
           .slice(0, 2)
           .map((l) => `${zhName(l.item)}×${l.missing}`)
           .join('、');
-        return [`${d.key}(${b.cursor}/${d.plan.steps.length}${miss ? `,缺:${miss}` : ''})`];
-      })
-      .slice(0, 2);
+        const distNote = dist !== null && dist > 64 ? `,距${Math.round(dist)}格` : '';
+        return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${miss ? `,缺:${miss}` : ''})`;
+      });
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       version: bot?.version,
       freeSlots: snap.invSynced && typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null,
@@ -5738,12 +5743,15 @@ export class MinecraftWorld implements World {
         const dist = Math.hypot(cx - pos.x, cy - pos.y, cz - pos.z);
         if (dist > 56) return [];
         const done = b.cursor >= d.plan.steps.length;
+        const started = b.startedAt !== null || b.cursor > 0;
+        const status = done ? '已完工' : started ? '在建' : '未开工';
         return [{
           dist,
-          text: `「${d.name || d.key}」(${d.key}, [${ax},${ay},${az}]..[${ax + sx - 1},${ay + sy - 1},${az + sz - 1}], ${b.cursor}/${d.plan.steps.length}${done ? '已完工' : '在建'})`,
+          unstarted: !done && !started,
+          text: `「${d.name || d.key}」(${d.key}, [${ax},${ay},${az}]..[${ax + sx - 1},${ay + sy - 1},${az + sz - 1}], ${b.cursor}/${d.plan.steps.length}${status})`,
         }];
       })
-      .sort((a, b) => a.dist - b.dist)
+      .sort((a, b) => Number(a.unstarted) - Number(b.unstarted) || a.dist - b.dist)
       .slice(0, 3);
     const workSites = this.works.summarizeSites(dim, pos, 48);
     let verifiedWorkCells = 0;
@@ -6869,6 +6877,25 @@ export class MinecraftWorld implements World {
     if (op.kind === 'query') {
       this.syncGoalBlueprintLinks(table);
     }
+    if (op.kind === 'revise') {
+      const existing = table.list.find((g) => g.slot === op.slot);
+      if (existing) {
+        const oldKey = (existing.blueprint && this.blueprints.get(existing.blueprint) ? existing.blueprint : null)
+          ?? (existing.target && this.blueprints.get(existing.target) ? existing.target : null);
+        if (oldKey) {
+          const loadedKeys = this.blueprints.list().map((d) => d.key).sort((a, b) => b.length - a.length);
+          const explicitOther = (op.blueprint && op.blueprint !== oldKey && this.blueprints.get(op.blueprint) ? op.blueprint : null)
+            ?? (op.target && op.target !== oldKey && this.blueprints.get(op.target) ? op.target : null);
+          const textOther = !op.text.includes(oldKey)
+            ? loadedKeys.find((k) => k !== oldKey && op.text.includes(k)) ?? null
+            : null;
+          const switchedTo = explicitOther ?? textOther;
+          if (switchedTo) {
+            return `#${op.slot} 未修订：该槽位绑定的工程是「${oldKey}」，不能用 revise 偷换成另一个蓝图「${switchedTo}」（会导致目标与施工账错乱）。若要改做「${switchedTo}」，请先用 mc_goal {"pause":${op.slot}} 或 {"drop":${op.slot}} 处理原工程，再用 add 新建目标。`;
+          }
+        }
+      }
+    }
     if (op.kind === 'milestone' && !op.evidenceId) {
       const judgmentText = typeof op.judgment === 'string' ? op.judgment.trim() : '';
       if (
@@ -6958,13 +6985,13 @@ export class MinecraftWorld implements World {
       }
     }
     if (op.kind === 'query') {
-      const unfinished = this.blueprints.list()
-        .flatMap((d) => {
-          const b = this.blueprints.binding(d.key);
-          if (!b || b.cursor <= 0 || b.cursor >= d.plan.steps.length) return [];
-          return [`「${d.name || d.key}」(${d.key}, 进度 ${b.cursor}/${d.plan.steps.length}, 锚点 [${b.anchor.join(',')}])`];
-        })
-        .slice(0, 3);
+      const unfinished = this.prioritizedUnfinishedBlueprints(this.bridge?.bot?.entity?.position ?? null)
+        .filter(({ binding: b }) => b.cursor > 0)
+        .slice(0, 3)
+        .map(({ design: d, binding: b, dist }) => {
+          const distNote = dist !== null && dist > 64 ? `, 距约 ${Math.round(dist)} 格` : '';
+          return `「${d.name || d.key}」(${d.key}, 进度 ${b.cursor}/${d.plan.steps.length}, 锚点 [${b.anchor.join(',')}]${distNote})`;
+        });
       if (unfinished.length > 0) {
         receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 若仍需收尾请直接 build confirm:true 或挂进 mc_goal，勿遗忘。`;
       }
@@ -7559,6 +7586,22 @@ export class MinecraftWorld implements World {
       fact ? { key: fact.intent.key, versionId: fact.intent.versionId } : undefined);
     if (!decision.ok) return decision;
     if (fact) this.observeBlueprintInventoryWrites(bot);
+    // 放置与拾取同刻发生时（例如刚挖掉同种方块立刻补放），监听槽位瞬时扣减，避免总数回到原值后误锁死该材料。
+    const invEmitter = fact
+      ? (bot.inventory as unknown as {
+          on?: (event: string, fn: () => void) => void;
+          removeListener?: (event: string, fn: () => void) => void;
+        } | undefined)
+      : undefined;
+    const onPlacementSlotUpdate = (): void => {
+      if (!fact || fact.observedDecrement || fact.ambiguous) return;
+      if ((this.stockNow().carried[item] ?? 0) <= fact.maxAfter) {
+        fact.observedDecrement = true;
+      }
+    };
+    if (fact && typeof invEmitter?.on === 'function' && typeof invEmitter?.removeListener === 'function') {
+      invEmitter.on('updateSlot', onPlacementSlotUpdate);
+    }
     this.blueprintPlacementHolds++;
     let finished = false;
     return {
@@ -7577,6 +7620,7 @@ export class MinecraftWorld implements World {
             this.syncBlueprintResources();
             return;
           }
+          fact.expiresAt = Date.now() + BLUEPRINT_PENDING_CONSUMPTION_TTL_MS;
           this.blueprintOwnedConsumptions.push(fact);
           this.syncBlueprintResources();
           const deadline = Date.now() + BLUEPRINT_PLACEMENT_SETTLE_MS;
@@ -7591,6 +7635,9 @@ export class MinecraftWorld implements World {
           }
           throw new SkillBlocked('目标方块已确认，但材料数量尚未扣减；本步材料仍待服务端同步，没有记成临时借料');
         } finally {
+          if (typeof invEmitter?.removeListener === 'function') {
+            invEmitter.removeListener('updateSlot', onPlacementSlotUpdate);
+          }
           if (this.blueprintPlacementBot === bot) this.blueprintPlacementHolds = Math.max(0, this.blueprintPlacementHolds - 1);
           if (this.blueprintPlacementHolds === 0 && this.bridge?.bot === bot) this.observeBlueprintResources();
         }
@@ -7631,12 +7678,24 @@ export class MinecraftWorld implements World {
 
   protected settleBlueprintOwnedConsumptions(stock: Readonly<Record<string, number>>): Record<string, number> {
     const projectConsumption: Record<string, number> = {};
+    const now = Date.now();
     for (const fact of [...this.blueprintOwnedConsumptions]) {
       if (!this.blueprintConsumptionCurrent(fact)) {
         this.blueprintOwnedConsumptions.splice(this.blueprintOwnedConsumptions.indexOf(fact), 1);
         continue;
       }
-      if ((stock[fact.item] ?? 0) > fact.maxAfter) continue;
+      if (!fact.observedDecrement && (stock[fact.item] ?? 0) > fact.maxAfter) {
+        if (fact.expiresAt !== undefined && now >= fact.expiresAt) {
+          this.blueprintOwnedConsumptions.splice(this.blueprintOwnedConsumptions.indexOf(fact), 1);
+          this.diag.write({
+            lane: 'tool',
+            event: 'blueprint-material-ttl-cleared',
+            msg: `施工扣料等待超时，自动释放 ${fact.item} 的挂起锁，避免持续阻塞后续施工`,
+            data: { key: fact.intent.key, at: fact.intent.at, item: fact.item, stock: stock[fact.item] ?? 0, maxAfter: fact.maxAfter },
+          });
+        }
+        continue;
+      }
       this.blueprintOwnedConsumptions.splice(this.blueprintOwnedConsumptions.indexOf(fact), 1);
       this.completeBlueprintPlacement(fact);
       projectConsumption[fact.item] = (projectConsumption[fact.item] ?? 0) + 1;
@@ -7714,6 +7773,36 @@ export class MinecraftWorld implements World {
     return loaded.length === 1 ? loaded[0] : null;
   }
 
+  /** 未完工蓝图排序：当前目标板绑定的优先 → 96格内近处优先 → 已动工优先 → 最近施工时间优先，避免旧废址/远方小屋顶掉正在盖的主工程。 */
+  protected prioritizedUnfinishedBlueprints(pos: { x: number; y: number; z: number } | null): Array<{
+    design: ReturnType<BlueprintBook['list']>[number];
+    binding: NonNullable<ReturnType<BlueprintBook['binding']>>;
+    dist: number | null;
+    linked: boolean;
+  }> {
+    const goalKeys = new Set<string>();
+    for (const g of this.goalTable().list) {
+      if (g.blueprint) goalKeys.add(g.blueprint);
+      if (g.target && this.blueprints.get(g.target)) goalKeys.add(g.target);
+    }
+    return this.blueprints.list()
+      .flatMap((design) => {
+        const binding = this.blueprints.binding(design.key);
+        if (!binding || binding.cursor >= design.plan.steps.length) return [];
+        const [ax, ay, az] = binding.anchor;
+        const [sx, sy, sz] = design.blueprint.size_xyz;
+        const dist = pos
+          ? Math.hypot(ax + sx / 2 - pos.x, ay + sy / 2 - pos.y, az + sz / 2 - pos.z)
+          : null;
+        return [{ design, binding, dist, linked: goalKeys.has(design.key) }];
+      })
+      .sort((a, b) =>
+        Number(b.linked) - Number(a.linked)
+        || Number(b.dist === null || b.dist <= 96) - Number(a.dist === null || a.dist <= 96)
+        || Number(b.binding.startedAt !== null || b.binding.cursor > 0) - Number(a.binding.startedAt !== null || a.binding.cursor > 0)
+        || (b.binding.at - a.binding.at));
+  }
+
   protected blueprintPathZones(): SiteZone[] {
     const desk = this.blueprintDesk();
     const out: SiteZone[] = [];
@@ -7785,7 +7874,11 @@ export class MinecraftWorld implements World {
       observeRemaining: (key, versionId, anchor, remaining, placements) =>
         this.observeBlueprintRemaining(key, versionId, anchor, remaining, placements),
       remainingBill: (key) => this.blueprintRemainingBill(key),
-      retryResourceState: () => [this.blueprintResources.reserve(), this.blueprintResources.activeOverride()],
+      retryResourceState: () => [
+        this.blueprintResources.reserve(),
+        this.blueprintResources.activeOverride(),
+        this.blueprintOwnedConsumptions.map((fact) => fact.item).sort(),
+      ],
       stored: () => this.stockNow().stored,
     };
   }
@@ -10946,7 +11039,8 @@ export class MinecraftWorld implements World {
         }
         continue;
       }
-      const matched = loadedKeys.find((k) => g.text.includes(k));
+      const targetMatch = g.target && this.blueprints.get(g.target) ? g.target : null;
+      const matched = targetMatch ?? loadedKeys.find((k) => g.text.includes(k));
       if (matched) {
         g.blueprint = matched;
         g.progress = null;

@@ -185,6 +185,13 @@ export function padFailure(bot: Bot): string {
   return `${at}:那一格仍是空气,未确认垫脚方块`;
 }
 
+const TORCH_LIKE_MATERIALS = new Set(['torch', 'soul_torch', 'redstone_torch']);
+/** 原版无法在其顶面立放火把的常见非整顶方块（箱子 0.875 高、耕地/土径 0.9375 高、附魔台 0.75 高等）。 */
+const NON_TORCH_TOP_SUPPORTS = new Set([
+  'chest', 'trapped_chest', 'ender_chest', 'farmland', 'dirt_path',
+  'enchanting_table', 'cake', 'brewing_stand', 'composter',
+]);
+
 /** 可点击的施工参照；服务端是否接受由放置后的目标回读确认。 */
 export function usableReference(bot: Bot, cell: Cell, face: BlockFace): ReturnType<Bot['blockAt']> {
   const ref = blockAtCell(bot, refCellOf(cell, face));
@@ -192,9 +199,29 @@ export function usableReference(bot: Bot, cell: Cell, face: BlockFace): ReturnTy
   return ref;
 }
 
-/** 可点击且正面可见无遮挡的施工参照。 */
-export function usableVisibleReference(bot: Bot, cell: Cell, face: BlockFace, reach = 5.0): ReturnType<Bot['blockAt']> {
+/** 结合待放材料的物理附着规则过滤参照方块（例如火把不能倒贴底面，也不能立在箱子等非整顶方块上）。 */
+export function usableReferenceForMaterial(
+  bot: Bot, cell: Cell, face: BlockFace, material?: string,
+): ReturnType<Bot['blockAt']> {
   const ref = usableReference(bot, cell, face);
+  if (!ref || !material) return ref;
+  const clean = material.replace(/^minecraft:/u, '');
+  if (TORCH_LIKE_MATERIALS.has(clean)) {
+    if (face === 'down') return null;
+    if (face === 'up') {
+      if (NON_TORCH_TOP_SUPPORTS.has(ref.name) || ref.name.endsWith('_bed')) return null;
+      const shapes = (ref as { shapes?: number[][] }).shapes;
+      if (Array.isArray(shapes) && shapes.length > 0 && shapes.every((box) => (box[4] ?? 1) < 0.99)) return null;
+    }
+  }
+  return ref;
+}
+
+/** 可点击且正面可见无遮挡的施工参照。 */
+export function usableVisibleReference(
+  bot: Bot, cell: Cell, face: BlockFace, reach = 5.0, material?: string,
+): ReturnType<Bot['blockAt']> {
+  const ref = usableReferenceForMaterial(bot, cell, face, material);
   if (!ref) return null;
   const [dx, dy, dz] = BLOCK_FACES[face];
   if (!canClickBlockFace(bot, ref.position, { x: dx, y: dy, z: dz }, reach)) return null;
@@ -242,8 +269,8 @@ async function tryPlaceIntoCell(
     return b != null && matchPlacedMaterialName(bot, material, b.name);
   };
   const guidance = planBlockPlacement(targetState);
-  const rawFaces = orderedPlacementFaces(guidance, face);
-  const visibleFaces = rawFaces.filter((f) => usableVisibleReference(bot, cell, f, 5.0) !== null);
+  const rawFaces = orderedPlacementFaces(guidance, face, material);
+  const visibleFaces = rawFaces.filter((f) => usableVisibleReference(bot, cell, f, 5.0, material) !== null);
   const strictLos = (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true;
   const faces = strictLos
     ? visibleFaces
@@ -259,7 +286,9 @@ async function tryPlaceIntoCell(
     for (const f of faces) {
       checkAbort(ctx);
       // 实机（installMineflayerFixes）只尝试正面可见无遮挡的参照面；桩测保留优先可见面的回退。
-      const ref = strictLos ? usableVisibleReference(bot, cell, f, 5.0) : usableReference(bot, cell, f);
+      const ref = strictLos
+        ? usableVisibleReference(bot, cell, f, 5.0, material)
+        : usableReferenceForMaterial(bot, cell, f, material);
       if (!ref) continue;
       try {
         await withPlacementStyle(guidance, () => placeWithDispatch(bot, ref, f, onSent, beforeSend));
