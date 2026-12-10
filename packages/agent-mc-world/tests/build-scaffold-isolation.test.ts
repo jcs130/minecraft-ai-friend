@@ -7,8 +7,13 @@ import {
   enterBlueprintBuildScaffold,
   enterBuildModePathGuard,
   installPathfinderPerf,
+  isBuildModePathGuardActive,
+  reapplyBuildModePathGuard,
   setSiteZones,
 } from '../core/pathfinder-perf.ts';
+import { reapplyWalkOnlyPath, walkOnlyPath } from '../core/travel.ts';
+import { scaffoldNames } from '../core/placement.ts';
+import { defaultPolicy, FALLBACK_DEFAULTS } from '../core/policy.ts';
 import { isBuildModeDedicatedScaffold, isBuildModePathScaffold } from '../core/scaffold-material.ts';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 import { BlueprintBook } from '../core/blueprint-book.ts';
@@ -309,5 +314,125 @@ describe('build-mode scaffold isolation & blueprint/foundation protection', () =
       design: { key: 'keep-mod', brief: '主堡模块', size: [12, 10, 12] },
     }, true);
     expect('kind' in modular && modular.kind).toBe('design');
+  });
+
+  it('keeps cobblestone out of scaffolds across bridge.retune(), near active cobblestone sites, and in Upkeep scaffoldNames', () => {
+    installPathfinderPerf();
+    const dirtId = registry.itemsByName['dirt'].id as number;
+    const cobbleId = registry.itemsByName['cobblestone'].id as number;
+    const bag: Array<{ type: number; count: number; name: string; nbt: null; metadata: number }> = [
+      { type: cobbleId, count: 64, name: 'cobblestone', nbt: null, metadata: 0 },
+    ];
+    const bot = Object.assign(new EventEmitter(), {
+      registry,
+      version: '1.21.1',
+      entity: { id: 1, position: new Vec3(2.5, 64, 2.5), onGround: true },
+      game: { dimension: 'overworld', minY: -64, height: 384 },
+      entities: {},
+      inventory: { items: () => bag, slots: Array(46).fill(null) },
+      blockAt: (p: Vec3) => makeMockBlock(p.y < 64 ? 'stone' : 'air', p),
+      world: {},
+      pathfinder: {} as { movements?: unknown },
+    }) as unknown as Bot;
+
+    const m = new Movements(bot) as unknown as {
+      canDig: boolean;
+      allow1by1towers: boolean;
+      scafoldingBlocks: number[];
+      getScaffoldingItem(): { name: string } | null;
+    };
+    m.canDig = true;
+    m.allow1by1towers = false;
+    m.scafoldingBlocks = [dirtId, cobbleId];
+    bot.pathfinder.movements = m;
+
+    const accepted = acceptBlueprint({
+      site_mode: 'new', axis_order: 'YZX', size_xyz: [4, 2, 4],
+      palette: ['minecraft:air', 'minecraft:cobblestone'],
+      layers: [
+        [[1, 1, 1, 1], [1, 0, 0, 1], [1, 0, 0, 1], [1, 1, 1, 1]],
+        [[1, 1, 1, 1], [1, 0, 0, 1], [1, 0, 0, 1], [1, 1, 1, 1]],
+      ],
+    });
+    expect(accepted.ok).toBe(true);
+    const book = new BlueprintBook(null);
+    book.save({ key: 'castle-keep-v3', name: '主堡' }, { blueprint: accepted.blueprint!, plan: accepted.plan!, metrics: accepted.metrics! });
+    book.bind('castle-keep-v3', [0, 64, 0]);
+    const policySettings = { ...defaultPolicy(), scaffold: ['dirt', 'cobblestone'] };
+    const ctx = {
+      aborted: () => false,
+      escape: { active: false },
+      policy: { get: () => policySettings, defaults: () => FALLBACK_DEFAULTS },
+      blueprints: () => ({
+        get: (k: string) => {
+          const d = book.get(k);
+          const b = book.binding(k);
+          return d ? { key: d.key, versionId: d.versionId, name: d.name, blueprint: d.blueprint, plan: d.plan, anchor: b?.anchor ?? null, cursor: b?.cursor ?? 0 } : null;
+        },
+        keys: () => book.keys(),
+        activeKey: () => 'castle-keep-v3',
+        bind: () => {},
+        survey: () => {},
+        progress: () => {},
+        stored: () => ({}),
+      }),
+    } as unknown as SkillContext;
+
+    // 1. Inside enterBlueprintBuildScaffold, simulate bridge.retune() overwriting movements mid-build!
+    const releaseBuild = enterBlueprintBuildScaffold(bot, { siteKey: 'castle-keep-v3' });
+    try {
+      expect(isBuildModePathGuardActive(bot)).toBe(true);
+      // Simulate bridge.applyTuning() clobbering movements when cobblestone inventory changes:
+      m.canDig = true;
+      m.scafoldingBlocks = [dirtId, cobbleId];
+      reapplyBuildModePathGuard(bot);
+      reapplyWalkOnlyPath(bot);
+      expect(m.canDig).toBe(false);
+      expect(m.scafoldingBlocks).toContain(dirtId);
+      expect(m.scafoldingBlocks).not.toContain(cobbleId);
+      // Bag only has cobblestone -> getScaffoldingItem() MUST return null, never cobblestone!
+      expect(m.getScaffoldingItem()).toBeNull();
+      // Upkeep scaffoldNames MUST also exclude cobblestone during build mode guard.
+      expect(scaffoldNames(ctx, bot)).not.toContain('cobblestone');
+      expect(scaffoldNames(ctx, bot)).toContain('dirt');
+
+      // Nested walkOnlyPath inside build mode survives simulated retune() and restores dirt-only on exit!
+      const releaseWalk = walkOnlyPath(bot);
+      try {
+        m.canDig = true;
+        m.scafoldingBlocks = [dirtId, cobbleId];
+        reapplyBuildModePathGuard(bot);
+        reapplyWalkOnlyPath(bot);
+        expect(m.canDig).toBe(false);
+        expect(m.scafoldingBlocks).toEqual([]);
+      } finally {
+        releaseWalk();
+      }
+      expect(m.canDig).toBe(false);
+      expect(m.scafoldingBlocks).toContain(dirtId);
+      expect(m.scafoldingBlocks).not.toContain(cobbleId);
+
+      // Adding dirt lets build mode scaffold with dirt cleanly.
+      bag.push({ type: dirtId, count: 16, name: 'dirt', nbt: null, metadata: 0 });
+      expect(m.getScaffoldingItem()?.name).toBe('dirt');
+    } finally {
+      releaseBuild();
+    }
+    expect(isBuildModePathGuardActive(bot)).toBe(false);
+    expect(m.canDig).toBe(true);
+    expect(m.scafoldingBlocks).toEqual([dirtId, cobbleId]);
+
+    // 2. Outside build mode guard, when standing within 6 blocks of active cobblestone castle,
+    //    both getScaffoldingItem() and scaffoldNames() refuse cobblestone even when dirt runs out!
+    setSiteZones(m as never, () => [{
+      key: 'castle-keep-v3', min: [0, 64, 0], max: [3, 69, 3], materials: ['cobblestone'],
+    }]);
+    bag.splice(1, 1); // only cobblestone left
+    expect(m.getScaffoldingItem()).toBeNull();
+    expect(scaffoldNames(ctx, bot)).not.toContain('cobblestone');
+    // Carrying dirt still works near the castle!
+    bag.push({ type: dirtId, count: 8, name: 'dirt', nbt: null, metadata: 0 });
+    expect(m.getScaffoldingItem()?.name).toBe('dirt');
+    expect(scaffoldNames(ctx, bot)).toEqual(['dirt']);
   });
 });

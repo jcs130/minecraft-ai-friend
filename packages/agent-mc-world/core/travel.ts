@@ -199,6 +199,18 @@ export function walkOnlyPath(bot: Bot): () => void {
   };
 }
 
+/** 在 bridge.retune() 热重算 movements 之后重新维持 walkOnlyPath 禁挖禁垫租约。 */
+export function reapplyWalkOnlyPath(bot: Bot): void {
+  const movements = bot.pathfinder?.movements;
+  if (!movements) return;
+  const lease = noDigLeases.get(movements);
+  if (!lease || lease.count <= 0) return;
+  lease.previous = movements.canDig;
+  lease.scaffolding = movements.scafoldingBlocks;
+  movements.canDig = false;
+  movements.scafoldingBlocks = [];
+}
+
 const treadHolds = new WeakMap<object, Map<symbol, Cell>>();
 const treadControllers = new WeakMap<Bot, {
   enabled: () => boolean; emergencyAscent: () => boolean; dispose: () => void;

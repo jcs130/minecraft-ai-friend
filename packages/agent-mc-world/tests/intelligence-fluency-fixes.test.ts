@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Vec3 } from 'vec3';
+import type { Bot } from 'mineflayer';
 import { parseSteps } from '../core/skills.ts';
-import { findOverlappingBoundBlueprints } from '../core/skills-build.ts';
-import { acceptBlueprint } from '../core/blueprint-plan.ts';
+import { clearBlueprintConflicts, findOverlappingBoundBlueprints } from '../core/skills-build.ts';
+import { skillExcavate } from '../core/skills-dig.ts';
+import { acceptBlueprint, type BlueprintConflict } from '../core/blueprint-plan.ts';
+import type { SkillContext } from '../core/skill-context.ts';
+import { methodHarness } from './method-harness.ts';
 
 describe('Intelligence & fluency fixes', () => {
   it('allows bulk multi-stack take count up to 1728 while rejecting out-of-range values', () => {
@@ -57,5 +62,67 @@ describe('Intelligence & fluency fixes', () => {
     // Ignores self
     const selfOnly = findOverlappingBoundBlueprints(desk, 'castle-v1', [-690, 63, 422], [15, 9, 15]);
     expect(selfOnly.map((h) => h.key)).toEqual(['chips-house-simple']);
+  });
+
+  it('treats an occluded-but-loaded empty air cell as already empty instead of falsely throwing 区块没加载', async () => {
+    const r = methodHarness('1.21.1');
+    try {
+      // Build an opaque wall between player at (0, 64, 0) and empty air cell (0, 74, 4)
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          r.set(dx, 68, dz + 2, 'oak_leaves');
+        }
+      }
+      r.set(0, 74, 4, 'air');
+      const ctx = { aborted: () => false, escape: { active: false }, noLight: true, clearing: true } as SkillContext;
+      const res = await skillExcavate(
+        r.bot as unknown as Bot,
+        { skill: 'excavate', shape: 'box', fill: 'solid', anchors: [[0, 74, 4], [0, 74, 4]] },
+        ctx,
+      );
+      expect(res).toContain('本来就是空的');
+      expect(res).not.toContain('区块没加载');
+    } finally {
+      r.close();
+    }
+  });
+
+  it('clears reachable ground conflicts before high canopy and fast-defers unreachable high canopy layers', async () => {
+    const r = methodHarness('1.21.1');
+    try {
+      r.bot.physicsEnabled = false;
+      const dug: string[] = [];
+      const bot = r.bot as unknown as Bot;
+      Object.assign(bot, {
+        canDigBlock: (block: NonNullable<ReturnType<Bot['blockAt']>>) =>
+          r.bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= 4.5,
+        digTime: () => 10,
+        dig: vi.fn(async (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
+          const { x, y, z } = block.position;
+          dug.push(`${x},${y},${z}`);
+          r.set(x, y, z, 'air');
+        }),
+        equip: vi.fn(async () => {}),
+      });
+      // Reachable ground dirt at (2, 64, 0), plus 6 unreachable high canopy leaves at y=74 (10 blocks up)
+      r.set(2, 64, 0, 'dirt');
+      const conflicts: BlueprintConflict[] = [
+        { pos: [2, 64, 0], local: [0, 0, 0], actual: 'dirt', expect: 'air', kind: 'should-be-air' },
+      ];
+      for (let i = 0; i < 6; i++) {
+        const x = i * 2;
+        r.set(x, 74, 0, 'oak_leaves');
+        conflicts.push({ pos: [x, 74, 0], local: [x, 10, 0], actual: 'oak_leaves', expect: 'air', kind: 'should-be-air' });
+      }
+      const ctx = { aborted: () => false, escape: { active: false }, noLight: true } as SkillContext;
+      const notes: string[] = [];
+      await clearBlueprintConflicts(bot, conflicts, ctx, notes);
+      // Reachable ground block MUST be cleared even though high canopy leaves were unreachable!
+      expect(dug).toContain('2,64,0');
+      // High-canopy fast-defer note MUST trigger after 3 failed runs instead of retrying all 6 runs endlessly.
+      expect(notes.some((n) => n.includes('快速跳过剩余高层'))).toBe(true);
+    } finally {
+      r.close();
+    }
   });
 });

@@ -266,16 +266,24 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   const permission = firstProtectedBreak(bot, targets);
   if (permission) throw new SkillBlocked(permission);
   if (targets.length === 0) {
-    // 液体不是挖掘目标；整片只有液体时必须明确受阻，不能报已经清空。
-    const reading = readRegion(observationView(bot), cells);
-    if (reading.counts.size === 0 && reading.unloaded === 0) {
+    // 先核对真实已加载区块状态：若目标格均已加载且确为空气（例如树干砍倒后自然枯萎的树叶），
+    // 直接按已清空返回，避免 observationView 视线遮挡把空空气误报为「区块没加载」。
+    const realReading = readRegion(bot, cells);
+    if (realReading.counts.size === 0 && realReading.unloaded === 0) {
       return `那片 ${cells.length} 格本来就是空的,不用挖`;
     }
-    const bits = [compositionText(reading)];
-    if (reading.unloaded > 0) bits.push(`${reading.unloaded} 格区块没加载`);
+    // 液体不是挖掘目标；整片只有液体或真实未加载区块时必须明确受阻，不能报已经清空。
+    const obsReading = readRegion(observationView(bot), cells);
+    const bits: string[] = [];
+    if (obsReading.counts.size > 0) bits.push(compositionText(obsReading));
+    else if (realReading.counts.size > 0) bits.push(compositionText(realReading));
+    if (realReading.unloaded > 0) bits.push(`${realReading.unloaded} 格区块没加载`);
+    else if (obsReading.unloaded > 0 && obsReading.counts.size === 0) bits.push(`${obsReading.unloaded} 格被遮挡未直接看到`);
+    if (bits.length === 0) bits.push('什么都没有');
+    const detailCounts = obsReading.counts.size > 0 ? obsReading.counts : realReading.counts;
     throw new SkillBlocked(
       `一块都没挖:那片 ${cells.length} 格里没有挖得动的方块,但也不是空的(${bits.join(';')})`,
-      [...reading.counts].slice(0, 3).map(([n, e]) => `${zhName(n)}×${e.n},最近的在 ${cellText(e.nearest)}`),
+      [...detailCounts].slice(0, 3).map(([n, e]) => `${zhName(n)}×${e.n},最近的在 ${cellText(e.nearest)}`),
     );
   }
   // 不接受沿自身站立列连续下挖；单格支撑仍须满足下方实心判据。

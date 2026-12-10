@@ -28,7 +28,8 @@ import { forgetPlaced } from './placed-ledger.ts';
 import { contentsText, type PlaceCall, zhErrorText } from './receipt.ts';
 import { FALLBACK_DEFAULTS, isSpawnAnchorBlock } from './policy.ts';
 import { type PositionXYZ } from './blueprint.ts';
-import { assessScaffoldMaterials, isStableScaffoldMaterial } from './scaffold-material.ts';
+import { assessScaffoldMaterials, BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold, isStableScaffoldMaterial } from './scaffold-material.ts';
+import { isBuildModePathGuardActive } from './pathfinder-perf.ts';
 import { captureTemporaryScaffoldScope, isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
 import { canClickBlockFace, interactionBlockVisible } from './perception-sight.ts';
 import { isStorageBlock } from './storage-removal.ts';
@@ -965,10 +966,44 @@ export function scaffoldNames(ctx: SkillContext, bot?: Bot): string[] | null {
   // 就整块落地,垫不住。分叉的代价是受阻回执把沙砾、红沙当合法垫脚料原样念给她。
   const usable = assessScaffoldMaterials(names, bot?.registry).accepted;
   if (usable.length === 0) return null;
-  // 在建工地材料软降到末位，其他候选耗尽时仍可使用。
-  const material = siteMaterials(ctx);
-  if (material.size === 0) return usable;
-  return [...usable.filter((n) => !material.has(n)), ...usable.filter((n) => material.has(n))];
+  // 建筑模式隔离期间（非脱困）：强制收口到专用泥土类垫脚，杜绝 Upkeep.footing/climb 在施工/清场时用圆石或木板垫脚。
+  if (bot && !ctx.escape?.active && isBuildModePathGuardActive(bot)) {
+    const dedicated = usable.filter((n) => isBuildModePathScaffold(n));
+    for (const extra of BUILD_MODE_PATH_SCAFFOLDS) {
+      if (!dedicated.includes(extra) && assessScaffoldMaterials([extra], bot.registry).accepted.length > 0) {
+        dedicated.push(extra);
+      }
+    }
+    return dedicated.length > 0 ? dedicated : null;
+  }
+  const sites = activeSites(ctx);
+  if (sites.length === 0) return usable;
+  const me = bot?.entity?.position;
+  const nearMaterials = new Set<string>();
+  const farMaterials = new Set<string>();
+  for (const site of sites) {
+    const box = siteBox(site, site.anchor!);
+    const near = !ctx.escape?.active && me !== undefined && me !== null
+      && me.x >= box.min[0] - 6 && me.x <= box.max[0] + 6
+      && me.y >= box.min[1] - 4 && me.y <= box.max[1] + 6
+      && me.z >= box.min[2] - 6 && me.z <= box.max[2] + 6;
+    for (const step of site.plan.steps) {
+      if (near) nearMaterials.add(step.item);
+      else farMaterials.add(step.item);
+    }
+  }
+  // 紧邻在建工地（6 格内且非脱困）硬禁止拿工地建材当垫脚；远距工地维持软降位，避免野外普通行动被远处蓝图卡死。
+  const filtered = nearMaterials.size > 0
+    ? usable.filter((n) => !nearMaterials.has(n))
+    : usable;
+  if (filtered.length === 0) {
+    const fallback = [...BUILD_MODE_PATH_SCAFFOLDS].filter(
+      (n) => !nearMaterials.has(n) && assessScaffoldMaterials([n], bot?.registry).accepted.length > 0,
+    );
+    return fallback.length > 0 ? fallback : [];
+  }
+  if (farMaterials.size === 0) return filtered;
+  return [...filtered.filter((n) => !farMaterials.has(n)), ...filtered.filter((n) => farMaterials.has(n))];
 }
 
 /**

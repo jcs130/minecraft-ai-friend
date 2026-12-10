@@ -41,8 +41,8 @@ import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { installNavigationBareHand } from './hand-interaction.ts';
 import { installDoorWaypointRepair, groundPathIssueOf } from './path-waypoints.ts';
 import {
-  installPathfinderPerf, setDigBackoff, setNoPlaceCells, setProtectedCells, setProtectedPlaceCells,
-  setSiteZones, type SiteZone,
+  installPathfinderPerf, reapplyBuildModePathGuard, setDigBackoff, setNoPlaceCells, setProtectedCells,
+  setProtectedPlaceCells, setSiteZones, type SiteZone,
 } from './pathfinder-perf.ts';
 import { BREAK_ACL_CHANNEL, BreakPermissions } from './break-permissions.ts';
 import {
@@ -54,7 +54,7 @@ import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
 import { applyBuiltBlockProtection } from './navigation-stewardship.ts';
 import type { ShowTempo } from './show.ts';
 import { diagnoseTargetSpace, probeBlockInfo, bodyInWater, canSeeEntity } from './terrain.ts';
-import { activeMovementPosture, goalOwnerOf, isParkourSuspended, recordEffectiveMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
+import { activeMovementPosture, goalOwnerOf, isParkourSuspended, reapplyWalkOnlyPath, recordEffectiveMovementPosture, registerMovementPostureSync, walkOnlyPath } from './travel.ts';
 import { groundedBoatHulls, overlapsBoatHull, type GroundedBoatHull } from './boat-entities.ts';
 import { HOSTILE } from './melee.ts';
 import type { MovementPosture } from './policy.ts';
@@ -1509,6 +1509,8 @@ export class Bridge {
     if (!bot || !this.liveMovements || !(bot as { pathfinder?: unknown }).pathfinder) return;
     this.applyTuning(bot, this.liveMovements);
     postureSyncByBot.get(bot)?.();
+    reapplyBuildModePathGuard(bot);
+    reapplyWalkOnlyPath(bot);
     bot.pathfinder.setMovements(this.liveMovements);
   }
 

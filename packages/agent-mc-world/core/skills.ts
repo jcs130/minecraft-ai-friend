@@ -75,10 +75,12 @@ export const QUEUE_SCHEMA: Record<string, unknown> = {
   type: 'string',
   enum: [...QUEUE_MODES],
   description:
-    '整单调度，只放顶层，与 steps 并列。不写 = replace:撤掉排着的那些,接在正在做的那件后面(回执点名撤了谁);' +
-    'append:排到队尾,排着的都保留;now:中断正在做的那件、插到队头立刻开做,排着的保留' +
+    '整单调度，只放顶层，与 steps 并列。日常默认省略(=replace)或用 append/afterCheckpoint；' +
+    '严禁对 look/插火把/整平/常规移动随手传 now 掐断正在施工的蓝图或刚起步的任务！' +
+    '不写 = replace:撤掉排着的那些,接在正在做的那件后面(回执点名撤了谁);' +
+    'append:排到队尾,排着的都保留;now:仅限紧急自保(flee/eat/attack/surface)或明确放弃当前任务时才用,中断正在做的那件立刻开做' +
     '(低血战斗可让位给首步 eat/flee/surface;已在执行的逃命、进食或环境自保不抢);' +
-    'afterCheckpoint:当前任务到安全检查点后先做这一单,再续做原任务;容器存取、交易等完整操作段结束前等待,不抢救命动作',
+    'afterCheckpoint:插火把/短暂查看/顺路短事首选，当前任务到安全检查点后先做这一单,做完自动续做原任务',
 };
 
 /** Never silently substitute replace/append for a per-step interruption.

@@ -238,13 +238,105 @@ export interface BuildModePathGuardOptions {
   allowScaffold?: boolean;
 }
 
+const buildModeGuardStack = new WeakMap<object, Array<{
+  options: BuildModePathGuardOptions;
+  prevCanDig: boolean | undefined;
+  prevTower: boolean | undefined;
+  prevScaffold: number[] | undefined;
+  prevLease: BlueprintBuildScaffoldLease | null | undefined;
+}>>();
+
+function resolveDedicatedBuildScaffolds(
+  bot: Bot,
+  baseScaffold: readonly number[] | undefined,
+): number[] {
+  if (!Array.isArray(baseScaffold) || baseScaffold.length === 0) return [];
+  const reg = bot.registry as unknown as {
+    items?: Record<number, { name?: string } | undefined>;
+    itemsByName?: Record<string, { id: number } | undefined>;
+  } | undefined;
+  if (!reg?.items) return [...baseScaffold];
+  const dedicated = baseScaffold.filter((id) => {
+    const name = reg.items?.[id]?.name;
+    return typeof name === 'string' && isBuildModePathScaffold(name);
+  });
+  // 若策略允许垫脚（非空）但仅配置了圆石/木板等非泥土方块，建造模式自动切到专用泥土垫脚而非静默禁用垫脚。
+  if (reg.itemsByName) {
+    for (const extra of BUILD_MODE_PATH_SCAFFOLDS) {
+      const extraId = reg.itemsByName[extra]?.id;
+      if (extraId !== undefined && !dedicated.includes(extraId)) dedicated.push(extraId);
+    }
+  }
+  return dedicated;
+}
+
+function applyBuildModeGuardState(
+  bot: Bot,
+  movements: PatchedMovements & {
+    canDig?: boolean;
+    allow1by1towers?: boolean;
+    scafoldingBlocks?: number[];
+  },
+  options: BuildModePathGuardOptions,
+  baseScaffold: readonly number[] | undefined,
+): void {
+  movements.canDig = false;
+  if (options.allowScaffold && Array.isArray(baseScaffold) && baseScaffold.length > 0) {
+    const dedicated = resolveDedicatedBuildScaffolds(bot, baseScaffold);
+    movements.scafoldingBlocks = dedicated;
+    if (options.lease && dedicated.length > 0) {
+      movements.allow1by1towers = true;
+      movements.__buildScaffoldLease = options.lease;
+    } else {
+      movements.allow1by1towers = false;
+      movements.__buildScaffoldLease = null;
+    }
+  } else {
+    movements.scafoldingBlocks = [];
+    movements.allow1by1towers = false;
+    movements.__buildScaffoldLease = null;
+  }
+}
+
+export function isBuildModePathGuardActive(bot: Bot): boolean {
+  const movements = (bot as Bot & { pathfinder?: { movements?: object } }).pathfinder?.movements;
+  if (!movements) return false;
+  const stack = buildModeGuardStack.get(movements);
+  return Boolean(stack && stack.length > 0);
+}
+
+/**
+ * 在 bridge.retune() 热重算 movements 之后立刻重新施加当前活跃的建筑模式寻路隔离，
+ * 防止施工消耗圆石触发库存观察 -> retune() 时把 scafoldingBlocks 还原回含圆石的默认名单。
+ */
+export function reapplyBuildModePathGuard(bot: Bot): void {
+  const movements = (bot as Bot & {
+    pathfinder?: {
+      movements?: PatchedMovements & {
+        canDig?: boolean;
+        allow1by1towers?: boolean;
+        scafoldingBlocks?: number[];
+      };
+    };
+  }).pathfinder?.movements;
+  if (!movements) return;
+  const stack = buildModeGuardStack.get(movements);
+  if (!stack || stack.length === 0) return;
+  // 记录 retune() 刚算出的最新策略基线，释放最外层租约时还原到最新策略而非过期旧值。
+  const freshBase = movements.scafoldingBlocks;
+  stack[0]!.prevScaffold = freshBase;
+  const top = stack[stack.length - 1]!;
+  applyBuildModeGuardState(bot, movements, top.options, freshBase);
+}
+
 /**
  * 建筑模式寻路隔离租约：
  * 1. 强制关闭寻路器自动挖掘（canDig = false），杜绝寻路在施工/整平期间挖坏刚填平的地基、围坪或蓝图结构；
  * 2. 若允许垫脚，将 scafoldingBlocks 严格收口为专用轻量泥土类（dirt/coarse_dirt/rooted_dirt/mud），
  *    绝不把圆石、深板岩、木板等建材拿去当临时垫脚；
  * 3. 若策略已显式禁用垫脚（scafoldingBlocks 为空），保持禁用不越权打开；
- * 4. 调用方必须在 finally 中释放租约。
+ * 4. 即使施工期间触发 bridge.retune() 热调优，仍保持隔离不被覆盖；
+ * 5. 调用方必须在 finally 中释放租约。
  */
 export function enterBuildModePathGuard(
   bot: Bot,
@@ -261,52 +353,38 @@ export function enterBuildModePathGuard(
   }).pathfinder?.movements;
   if (!movements) return () => {};
 
-  const prevCanDig = movements.canDig;
-  const prevTower = movements.allow1by1towers;
-  const prevScaffold = movements.scafoldingBlocks;
-  const prevLease = movements.__buildScaffoldLease;
-
-  movements.canDig = false;
-  if (options.allowScaffold && Array.isArray(prevScaffold) && prevScaffold.length > 0) {
-    const reg = bot.registry as unknown as {
-      items?: Record<number, { name?: string } | undefined>;
-      itemsByName?: Record<string, { id: number } | undefined>;
-    } | undefined;
-    let dedicated: number[];
-    if (reg?.items) {
-      dedicated = prevScaffold.filter((id) => {
-        const name = reg.items?.[id]?.name;
-        return typeof name === 'string' && isBuildModePathScaffold(name);
-      });
-      // 若策略允许垫脚（非空）但仅配置了圆石/木板等非泥土方块，建造模式自动切到专用泥土垫脚而非静默禁用垫脚。
-      if (reg.itemsByName) {
-        for (const extra of BUILD_MODE_PATH_SCAFFOLDS) {
-          const extraId = reg.itemsByName[extra]?.id;
-          if (extraId !== undefined && !dedicated.includes(extraId)) dedicated.push(extraId);
-        }
-      }
-    } else {
-      dedicated = [...prevScaffold];
-    }
-    movements.scafoldingBlocks = dedicated;
-    if (options.lease && dedicated.length > 0) {
-      movements.allow1by1towers = true;
-      movements.__buildScaffoldLease = options.lease;
-    } else {
-      movements.allow1by1towers = false;
-      movements.__buildScaffoldLease = null;
-    }
-  } else {
-    movements.scafoldingBlocks = [];
-    movements.allow1by1towers = false;
-    movements.__buildScaffoldLease = null;
+  let stack = buildModeGuardStack.get(movements);
+  if (!stack) {
+    stack = [];
+    buildModeGuardStack.set(movements, stack);
   }
+  const entry = {
+    options,
+    prevCanDig: movements.canDig,
+    prevTower: movements.allow1by1towers,
+    prevScaffold: movements.scafoldingBlocks,
+    prevLease: movements.__buildScaffoldLease,
+  };
+  const baseScaffold = stack.length > 0 ? stack[0]!.prevScaffold : movements.scafoldingBlocks;
+  stack.push(entry);
+  applyBuildModeGuardState(bot, movements, options, baseScaffold);
 
+  let released = false;
   return () => {
-    movements.canDig = prevCanDig;
-    movements.allow1by1towers = prevTower;
-    movements.scafoldingBlocks = prevScaffold;
-    movements.__buildScaffoldLease = prevLease;
+    if (released) return;
+    released = true;
+    const idx = stack!.lastIndexOf(entry);
+    if (idx >= 0) stack!.splice(idx, 1);
+    if (stack!.length > 0) {
+      const activeTop = stack![stack!.length - 1]!;
+      applyBuildModeGuardState(bot, movements, activeTop.options, stack![0]!.prevScaffold);
+    } else {
+      buildModeGuardStack.delete(movements);
+      movements.canDig = entry.prevCanDig;
+      movements.allow1by1towers = entry.prevTower;
+      movements.scafoldingBlocks = entry.prevScaffold;
+      movements.__buildScaffoldLease = entry.prevLease;
+    }
   };
 }
 
@@ -456,7 +534,7 @@ interface PatchedMovements {
       getColumn(cx: number, cz: number): unknown;
     };
     pathfinder: { bestHarvestTool(block: unknown): { type: number; nbt: unknown } | null };
-    entity: { effects: unknown };
+    entity: { effects: unknown; position?: { x: number; y: number; z: number } };
   };
 }
 
@@ -1041,26 +1119,66 @@ export function installPathfinderPerf(log?: Logger): void {
   };
 
   /**
-   * 工地建材在垫脚候选中排最后，背包只剩建材时仍可使用。
-   * 上游按 scafoldingBlocks 顺序选物品，此处临时重排优先级。
+   * 垫脚物品硬性隔离：
+   * 1. 处于建筑模式隔离租约时，仅允许专用泥土类（绝不拿圆石/木板等建材当垫脚），禁垫时直接返回 null；
+   * 2. 身处活跃蓝图工地或外圈 6 格内赶路时，同样排除该工地自身结构建材（如圆石堡垒的圆石），避免工地周围冒出难清理的圆石垫脚柱；
+   * 3. 远离工地时仅把工地建材软降到末位。
    */
   const origGetScaffoldingItem = mProto.getScaffoldingItem;
   mProto.getScaffoldingItem = function (this: PatchedMovements & {
     getScaffoldingItem(): unknown; scafoldingBlocks: number[];
   }) {
+    const reg = this.bot.registry as unknown as {
+      items?: Record<number, { name?: string } | undefined>;
+      itemsByName?: Record<string, { id: number } | undefined>;
+    } | undefined;
+    const guardStack = buildModeGuardStack.get(this);
+    if (guardStack && guardStack.length > 0) {
+      const top = guardStack[guardStack.length - 1]!;
+      if (!top.options.allowScaffold) return null;
+      const saved = this.scafoldingBlocks;
+      const onlyDedicated = reg?.items
+        ? saved.filter((id) => {
+          const name = reg.items?.[id]?.name;
+          return typeof name === 'string' && isBuildModePathScaffold(name);
+        })
+        : saved;
+      if (onlyDedicated.length === 0) return null;
+      this.scafoldingBlocks = onlyDedicated;
+      try {
+        return origGetScaffoldingItem.call(this);
+      } finally {
+        this.scafoldingBlocks = saved;
+      }
+    }
     const zones = this.__siteZonesFn?.();
     if (!zones || zones.length === 0) return origGetScaffoldingItem.call(this);
-    const byName = (this.bot.registry as { itemsByName?: Record<string, { id: number } | undefined> } | undefined)
-      ?.itemsByName;
+    const byName = reg?.itemsByName;
     if (!byName) return origGetScaffoldingItem.call(this);
-    const last = new Set<number>();
-    for (const zone of zones) for (const name of zone.materials) {
-      const id = byName[name]?.id;
-      if (id !== undefined) last.add(id);
+    const me = this.bot.entity?.position;
+    const nearSiteMaterials = new Set<number>();
+    const farSiteMaterials = new Set<number>();
+    for (const zone of zones) {
+      const near = me !== undefined && me !== null
+        && me.x >= zone.min[0] - 6 && me.x <= zone.max[0] + 6
+        && me.y >= zone.min[1] - 4 && me.y <= zone.max[1] + 6
+        && me.z >= zone.min[2] - 6 && me.z <= zone.max[2] + 6;
+      for (const name of zone.materials) {
+        const id = byName[name]?.id;
+        if (id === undefined) continue;
+        if (near) nearSiteMaterials.add(id);
+        else farSiteMaterials.add(id);
+      }
     }
-    if (last.size === 0) return origGetScaffoldingItem.call(this);
+    if (nearSiteMaterials.size === 0 && farSiteMaterials.size === 0) return origGetScaffoldingItem.call(this);
     const saved = this.scafoldingBlocks;
-    this.scafoldingBlocks = [...saved.filter((id) => !last.has(id)), ...saved.filter((id) => last.has(id))];
+    const allowed = nearSiteMaterials.size > 0
+      ? saved.filter((id) => !nearSiteMaterials.has(id))
+      : saved;
+    if (allowed.length === 0) return null;
+    this.scafoldingBlocks = farSiteMaterials.size > 0
+      ? [...allowed.filter((id) => !farSiteMaterials.has(id)), ...allowed.filter((id) => farSiteMaterials.has(id))]
+      : allowed;
     try {
       return origGetScaffoldingItem.call(this);
     } finally {

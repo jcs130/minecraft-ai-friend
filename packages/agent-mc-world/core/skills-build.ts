@@ -1100,15 +1100,33 @@ export async function clearBlueprintConflicts(
     if (!(err instanceof SkillBlocked)) return false;
     if (err.code === 'target-not-visible') return true;
     return err.code === undefined && err.source === 'local'
-      && /够不着|支撑|站位|遮挡|未加载|够格范围/u.test(err.message);
+      && /够不着|支撑|站位|遮挡|未加载|没加载|够格范围/u.test(err.message);
   };
   const stillConflicting = (entry: BlueprintConflict): boolean => {
     const actual = worldStateAt(bot, { x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] });
     return actual !== null && !AIR_NAMES.has(actual) && actual !== entry.expect;
   };
   const clearPass = async (targets: readonly BlueprintConflict[], approachOccluded: boolean): Promise<void> => {
-    const runs = conflictRuns(targets);
+    const rawRuns = conflictRuns(targets);
+    // 优先清理当前站立高度附近（<= feetY + 4）的地面杂物与树干（层内仍自上而下），
+    // 再处理高空树冠（> feetY + 4，从低往高试探）；避免先撞高空够不到的树叶卡死整轮清场。
+    const feetY = Math.floor(bot.entity?.position?.y ?? 0);
+    const reachableMaxY = feetY + 4;
+    const lowRuns = rawRuns.filter(([from]) => from[1] <= reachableMaxY);
+    const highRuns = rawRuns
+      .filter(([from]) => from[1] > reachableMaxY)
+      .sort((a, b) => a[0][1] - b[0][1] || a[0][2] - b[0][2] || a[0][0] - b[0][0]);
+    const runs = [...lowRuns, ...highRuns];
+    let deferredHighY: number | null = null;
+    let highLayerDeferStreak = 0;
+    let lastHighY: number | null = null;
     for (const [index, [from, to]] of runs.entries()) {
+      const runY = from[1];
+      if (deferredHighY !== null && runY >= deferredHighY) continue;
+      if (runY > feetY + 5 && lastHighY !== runY) {
+        lastHighY = runY;
+        highLayerDeferStreak = 0;
+      }
       try {
         notes.push(await skillExcavate(bot, {
           skill: 'excavate',
@@ -1126,24 +1144,42 @@ export async function clearBlueprintConflicts(
           ...(options.siteKey ? { clearingSite: options.siteKey } : {}),
           ...(options.confirmed ? { confirmedBlueprintClear: true } : {}),
         }, { approachOccluded }));
+        if (runY > feetY + 5) highLayerDeferStreak = 0;
       } catch (err) {
         if (!isClearDeferral(err)) throw err;
         notes.push(`清场段 ${from.join(',')} 到 ${to.join(',')} 暂留：${(err as Error).message}`);
+        if (runY > feetY + 5) {
+          highLayerDeferStreak++;
+          if (highLayerDeferStreak >= 3) {
+            // 同一高空树冠层连续 3 段够不着，快速暂留该层及以上，把机会留给底层先动工搭墙。
+            deferredHighY = runY;
+            notes.push(`高空 y>=${runY} 连续 ${highLayerDeferStreak} 段暂够不到，本轮快速跳过剩余高层留待搭墙后再清`);
+          }
+        }
       }
       if (index + 1 < runs.length) await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
     }
   };
   let pending = [...conflicts];
   let approachOccluded = false;
-  for (let pass = 0; pass < MAX_CLEAR_PASSES && pending.length > 0; pass++) {
-    await clearPass(pending, approachOccluded);
-    const nextPending = pending.filter(stillConflicting);
-    if (nextPending.length === 0) return;
-    if (nextPending.length >= pending.length) {
-      if (approachOccluded) break;
-      approachOccluded = true;
+  // 蓝图清场移动期间同样锁定建筑模式寻路隔离（禁寻路随手挖块，垫脚只用专用泥土类，绝不用圆石/木板）。
+  const releaseClearPath = enterBuildModePathGuard(bot, {
+    allowScaffold: true,
+    ...(options.siteKey ? { lease: { siteKey: options.siteKey, intended: ctx.intended } } : {}),
+  });
+  try {
+    for (let pass = 0; pass < MAX_CLEAR_PASSES && pending.length > 0; pass++) {
+      await clearPass(pending, approachOccluded);
+      const nextPending = pending.filter(stillConflicting);
+      if (nextPending.length === 0) return;
+      if (nextPending.length >= pending.length) {
+        if (approachOccluded) break;
+        approachOccluded = true;
+      }
+      pending = nextPending;
     }
-    pending = nextPending;
+  } finally {
+    releaseClearPath();
   }
   const storageLeft = pending.filter((entry) => {
     const b = blockAtCell(bot, { x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] });

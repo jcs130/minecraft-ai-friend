@@ -2830,6 +2830,10 @@ export class Executor {
         ? '本单尚未执行。立即进食或撤离可用 queue:"now" 插队；默认 replace 会撤销排队中的旧任务，append 则继续等待'
         : null,
       cut,
+      cut && mode === 'now'
+        && !['flee', 'eat', 'attack', 'surface', 'flight', 'land'].includes(task.steps[0]?.skill ?? '')
+        ? '提示：非紧急插曲（如插火把/查看/整平/顺路取物）请用 queue:"afterCheckpoint" 暂停续做或省略 queue/用 append 排队，或合并到同一单 steps，勿频繁用 queue:"now" 掐断正在进行的工程'
+        : null,
       dropped.length > 0
         ? `撤掉了排在后面的 ${dropped.map((d) => `任务#${d.id}「${labelOf(d)}」`
           + (dropped.every((queued) => queued.startedAt === undefined) ? ''
