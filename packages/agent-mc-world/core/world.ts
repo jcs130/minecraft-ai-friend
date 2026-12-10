@@ -5861,7 +5861,11 @@ export class MinecraftWorld implements World {
         deadlineMs: 180_000,
         current: sceneCurrent,
         run: async signal => {
-          const result = await cognition({ brief: taskPack, tools: ['mc_help', 'mc_memory', 'mc_knowledge'], hint: { rounds: 4 } }, signal);
+          const result = await this.requestCognitionWithRetry(
+            cognition,
+            { brief: taskPack, tools: ['mc_help', 'mc_memory', 'mc_knowledge'], hint: { rounds: 4 } },
+            signal,
+          );
           if ('error' in result) throw new Error(result.error);
           return result.text;
         },
@@ -5871,6 +5875,40 @@ export class MinecraftWorld implements World {
     if ('error' in accepted) return fail(accepted.error);
     return { text: `后台分析 ${accepted.receipt.jobId}${accepted.reused ? ' 已在进行' : ' 已受理'}。结果将随事件送达。`,
       data: { ...accepted.receipt }, meta: { analysis: accepted.receipt } };
+  }
+
+  /**
+   * 后台深思考（mc_analyze / mc_blueprint design）遇到上游瞬时工具调用格式报错（如 Qwen4 XML 解析偶发异常）时，
+   * 自动退避重试最多 2 次，避免后台分析/算图在 30s 后整单白废。
+   */
+  protected async requestCognitionWithRetry(
+    requestFn: NonNullable<NonNullable<MinecraftWorld['host']>['designMinecraftBlueprint']>,
+    req: Parameters<NonNullable<NonNullable<MinecraftWorld['host']>['designMinecraftBlueprint']>>[0],
+    signal?: AbortSignal,
+  ): Promise<{ text: string } | { error: string }> {
+    const isTransient = (err: string): boolean =>
+      /malformed[_ ]tool[_ ]call|Malformed Qwen4 tool call|text outside a parameter|empty response/iu.test(err);
+    const maxRetries = 2;
+    const effectiveSignal = signal ?? new AbortController().signal;
+    let last: { text: string } | { error: string } = { error: 'cognition unavailable' };
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      effectiveSignal.throwIfAborted();
+      last = await requestFn(req, effectiveSignal);
+      if (!('error' in last) || !isTransient(last.error) || attempt === maxRetries) return last;
+      this.diag.write({
+        lane: 'world',
+        event: 'cognition-transient-retry',
+        level: 'warn',
+        msg: `后台深思考遇到瞬时工具格式报错，自动重试 (${attempt + 1}/${maxRetries}): ${last.error.slice(0, 120)}`,
+      });
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 800 * (attempt + 1));
+        timer.unref?.();
+        const onAbort = () => { clearTimeout(timer); reject(effectiveSignal.reason); };
+        effectiveSignal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    return last;
   }
 
   protected async visualObservation(args: Record<string, unknown>, ctx: ToolCallContext, sceneReview = false): Promise<ToolOutcome> {
@@ -6736,6 +6774,9 @@ export class MinecraftWorld implements World {
     })));
     const revisionBefore = op.kind==='revise' ? table.list.find(g=>g.slot===op.slot)?.revision??1 : 0;
     const writeBefore = writeState();
+    if (op.kind === 'query') {
+      this.syncGoalBlueprintLinks(table);
+    }
     if (op.kind === 'milestone' && !op.evidenceId) {
       const judgmentText = typeof op.judgment === 'string' ? op.judgment.trim() : '';
       if (
@@ -6807,6 +6848,9 @@ export class MinecraftWorld implements World {
           ...(judgmentObservations.length ? { judgmentObservations } : {}) } });
     }
     const after = op.kind === 'done' ? [] : this.coordinateGoalPlans();
+    if (op.kind === 'add' || op.kind === 'revise') {
+      this.syncGoalBlueprintLinks(table);
+    }
     const notices = [...before, ...after];
     if (notices.length > 0) receipt += `\n[目标旁证] ${notices.join('；')}`;
     if (writeState() !== writeBefore) {
@@ -6814,7 +6858,7 @@ export class MinecraftWorld implements World {
       this.pendingGoalSightings = undefined;
       this.syncBlueprintResources();
       try {
-        if (op.kind !== 'query') this.goalCheckpoints.save(this.goalCheckpointScope(), table.list);
+        if (op.kind !== 'query' || writeState() !== writeBefore) this.goalCheckpoints.save(this.goalCheckpointScope(), table.list);
         if (this.dataDir) receipt = receipt.replaceAll(PWSR_OVERNIGHT_NOTE, '(目标意图已保存；重启后重新核验现场条件，不重放动作。)');
       } catch (error) {
         this.host?.log.warn('目标恢复记录未保存', { err: String(error) });
@@ -8229,7 +8273,11 @@ export class MinecraftWorld implements World {
     ].filter(Boolean).join('\n');
     void Promise.resolve().then(async () => {
       controller.signal.throwIfAborted();
-      const result = await request({ brief, tools: ['mc_blueprint_submit'], hint: { rounds: 5 } }, controller.signal);
+      const result = await this.requestCognitionWithRetry(
+        request,
+        { brief, tools: ['mc_blueprint_submit'], hint: { rounds: 5 } },
+        controller.signal,
+      );
       if (!current()) return;
       if (!this.finishDesignOutput(op, job, 'text' in result ? result.text.slice(0, 700) : '')) {
         this.designFailed(op, ['error' in result ? result.error : '没有有效交稿']);
@@ -10789,13 +10837,46 @@ export class MinecraftWorld implements World {
     return this.idleUnavailableReason() === null;
   }
 
+  /** 自动对齐建造目标与已装载蓝图键，防止目标板长期挂着已弃用旧蓝图名（如 castle-keep-v2）而实际在盖新版。 */
+  protected syncGoalBlueprintLinks(table: GoalTable): boolean {
+    const loadedKeys = this.blueprints.list().map((s) => s.key).sort((a, b) => b.length - a.length);
+    if (loadedKeys.length === 0) return false;
+    let changed = false;
+    for (const g of table.list) {
+      const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint);
+      if (!isBuild) continue;
+      const curBp = g.blueprint;
+      if (curBp && this.blueprints.get(curBp)) {
+        if (g.target && g.target !== curBp && !this.blueprints.get(g.target) && g.text.includes(curBp)) {
+          g.target = curBp;
+          changed = true;
+        }
+        continue;
+      }
+      const matched = loadedKeys.find((k) => g.text.includes(k));
+      if (matched) {
+        g.blueprint = matched;
+        g.progress = null;
+        if (!g.target || !this.blueprints.get(g.target)) g.target = matched;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   /** Check all currently tracked nearby hazards, not a truncated presentation list. */
   protected canWander(): boolean {
     const bot = this.bridge?.bot;
-    return Boolean(bot?.entity) && !(bot as (Bot & { vehicle?: unknown }) | null)?.vehicle
-      && !Object.values(bot!.entities).some(e => e && e !== bot!.entity
-      && e.isValid !== false && e.position && e.position.distanceTo(bot!.entity.position) <= 32
-      && (classifyEntity(e.type, e.name ?? '') === 'hostile' || (e.name === 'piglin' && piglinIsHostile(bot!, e))));
+    if (!bot?.entity || (bot as (Bot & { vehicle?: unknown }) | null)?.vehicle) return false;
+    // 后台分析/算图进行中，或活跃目标刚结束动作的 45 秒衔接窗口内，抑制无意义原地来回踱步（保留轻微转头/点头）。
+    if (this.analysisJobs.hasAnyActive() || this.designInFlight !== null) return false;
+    if (this.lastFinishedTask && Date.now() - this.lastFinishedTask.at < 45_000
+      && this.goalTable().list.some((g) => g.status !== 'paused' && g.status !== 'blocked')) {
+      return false;
+    }
+    return !Object.values(bot.entities).some(e => e && e !== bot.entity
+      && e.isValid !== false && e.position && e.position.distanceTo(bot.entity.position) <= 32
+      && (classifyEntity(e.type, e.name ?? '') === 'hostile' || (e.name === 'piglin' && piglinIsHostile(bot, e))));
   }
 
   protected idleUnavailableReason(): string | null {

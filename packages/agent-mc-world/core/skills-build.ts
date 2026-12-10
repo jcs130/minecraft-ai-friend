@@ -24,7 +24,7 @@ import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibl
 import { readWorldIdentity } from './world-scope.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
-import { interactionBlockVisible, observedBlock } from './perception-sight.ts';
+import { firstBlockingBlock, interactionBlockVisible, observedBlock } from './perception-sight.ts';
 import { nearbyAirColumns } from './executor-reflexes.ts';
 import { MAX_SURFACE_CLIMB, structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 import { zhName } from './names.ts';
@@ -581,8 +581,32 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         const release = verticalAccess ? walkOnlyPath(bot) : undefined;
         try {
           return await approaches.approach(bot, s, ctx, reason => {
+            const curFeet = feetOf(bot);
+            const curPos = bot.entity.position;
+            const distNow = Math.hypot(c.x + 0.5 - curPos.x, c.y - curPos.y, c.z + 0.5 - curPos.z);
+            let occluderHint = '';
+            if (distNow <= PLACE_REACH + 1.5 && typeof bot.blockAt === 'function') {
+              let blocker = firstBlockingBlock(bot, c, true);
+              if (!blocker || (blocker.cell.x === c.x && blocker.cell.y === c.y && blocker.cell.z === c.z)) {
+                blocker = null;
+                for (const [dx, dy, dz] of NEIGHBORS6) {
+                  const refCell = { x: c.x + dx, y: c.y + dy, z: c.z + dz };
+                  const refBlock = blockAtCell(bot, refCell);
+                  if (!refBlock || refBlock.boundingBox !== 'block') continue;
+                  const hit = firstBlockingBlock(bot, refCell, true);
+                  if (hit && !(hit.cell.x === c.x && hit.cell.y === c.y && hit.cell.z === c.z)
+                    && !(hit.cell.x === refCell.x && hit.cell.y === refCell.y && hit.cell.z === refCell.z)) {
+                    blocker = hit;
+                    break;
+                  }
+                }
+              }
+              if (blocker) {
+                occluderHint = `；当前距目标 ${distNow.toFixed(1)} 格但视线/参照面被 ${cellText(blocker.cell)} 的${zhName(blocker.name)}挡住（如为树叶/藤蔓/杂物可先 excavate 清理该挡路格，或换站位绕开）`;
+              }
+            }
             approachFailures.set(key, `${cellText(c)} 接近阶段受阻，尚未发出对该目标的放置：${reason};` +
-              `接近结束时脚格 ${cellText(feetOf(bot))}，目标方块比脚格高 ${c.y - feetOf(bot).y} 格`);
+              `接近结束时脚格 ${cellText(curFeet)}，目标方块比脚格高 ${c.y - curFeet.y} 格${occluderHint}`);
           });
         } finally { release?.(); }
       };
@@ -2460,8 +2484,13 @@ export async function skillBuildBlueprint(
           }
         } else {
           const sample = conflictCellLines(remainingActive).slice(0, 3).join('；');
+          const curFeetY = feetOf(bot).y;
+          const minConflictWorldY = Math.min(...remainingActive.map((c) => c.pos[1]));
+          const heightHint = minConflictWorldY - curFeetY >= 3
+            ? `（当前脚格 y=${curFeetY}，冲突格在 y=${minConflictWorldY}，先登上相应楼层/屋顶靠近后再清）`
+            : '';
           throw new SkillBlocked(
-            `清场后回读仍有 ${left} 个冲突格(${sample})、${diff.unknown} 格读不到,没有开始放置；若要保留这些格先完工其余部分可加 skipConflicts:true`,
+            `清场后回读仍有 ${left} 个冲突格(${sample})、${diff.unknown} 格读不到,没有开始放置${heightHint}；若要保留这些格先完工其余部分可加 skipConflicts:true`,
             [...conflictCellLines(remainingActive), ...said()],
           );
         }

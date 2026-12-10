@@ -547,6 +547,16 @@ export class OperationExperienceBook {
       if(input[key]!==undefined&&input[key]!==args[key])throw new Error(`Conflicting experience ${key}: use one value in input or at top level`);
       input[key]=args[key];
     }
+    if (operation === 'reflect') {
+      if (input.ids === undefined && Array.isArray(input.evidenceIds)) {
+        input.ids = input.evidenceIds;
+        delete input.evidenceIds;
+      }
+      if (args.requestId === undefined && typeof input.requestId === 'string') {
+        args = { ...args, requestId: input.requestId };
+        delete input.requestId;
+      }
+    }
     if(fields[operation])for(const key of Object.keys(input))if(!fields[operation].includes(key))throw new Error(`Unknown experience ${operation} input field: ${key}`);
     if (args.operation==='help' || !args.operation) return {protocol:'agent-mc-experience/v1',usage:'Set operation at top level, e.g. {"action":"experience","operation":"list","input":{"limit":5}}. input.operation filters by skill only.',operations:{
       list:'input:{operation?,controller?,kind?,run?,limit:1..20,offset?,detail?:summary|full}; bounded summaries by default. Top-level limit/offset are accepted when unambiguous. Follow nextOffset; get(input:{id}) expands one full record. Recent 1024 rows; exact get retains older rows.',
@@ -592,7 +602,10 @@ export class OperationExperienceBook {
         measuredPairs:rows.filter(r=>r.kind==='operation'&&r.before&&r.after).length,goalSuccessRate:null,modelAccuracy:null,masteryVerified:false};
     }
     if (args.operation!=='reflect') throw new Error('Unknown experience operation');
-    const requestId=bounded(args.requestId,'reflection requestId',reflectionTextLimits.requestId);
+    const rawRequestId = args.requestId !== undefined
+      ? args.requestId
+      : `reflect-${experienceHash([input.ids ?? [], input.summary ?? '', input.verdict ?? '']).slice(0, 16)}`;
+    const requestId=bounded(rawRequestId,'reflection requestId',reflectionTextLimits.requestId);
     if (!Array.isArray(input.ids)||input.ids.length<1||input.ids.length>8||new Set(input.ids).size!==input.ids.length) throw new Error('Use 1..8 unique evidence IDs');
     const rows=input.ids.map(id=>this.get(ctx.scope,String(id)));
     if (!['helpful','harmful','unclear'].includes(String(input.verdict))) throw new Error('Invalid verdict');

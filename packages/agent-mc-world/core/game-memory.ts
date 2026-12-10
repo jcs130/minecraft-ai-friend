@@ -336,6 +336,7 @@ export const GAME_MEMORY_TOOL: Omit<ToolDef, 'handler'> = {
     maxActions: { type: 'integer', minimum: 1, maximum: 256 },
     limit: { type: 'integer', minimum: 1, maximum: 20 }, offset: { type: 'integer', minimum: 0 },
     includeArchived: { type: 'boolean' },
+    reason: stringField(300),
   } },
 };
 
@@ -346,7 +347,7 @@ const LOCAL_FIELDS: Record<string, string[]> = {
   remember: ['kind', 'summary', 'content', 'source', 'tags', 'dimension', 'expiresAt', 'claimKey', 'validFrom', 'validUntil', 'ttlClass', 'verifiedAt', 'entityRefs'],
   capture: ['summary', 'tags', 'expiresAt', 'ttlClass'],
   revise: ['id', 'expectedRevision', 'kind', 'summary', 'content', 'source', 'tags', 'dimension', 'expiresAt', 'claimKey', 'validFrom', 'validUntil', 'ttlClass', 'verifiedAt', 'entityRefs'],
-  archive: ['id', 'expectedRevision'],
+  archive: ['id', 'expectedRevision', 'reason'],
   consolidate: ['dryRun', 'maxActions'],
 };
 const NOTE_FIELDS = ['kind','summary','content','source'] as const;
@@ -847,6 +848,7 @@ export class GameMemoryBook {
     if (action === 'capture' && !sampled) throw new Error('No connected runtime observation available');
     let version: Revision;
     if (action === 'archive') {
+      if (args.reason !== undefined) text(args.reason, 'reason', 300);
       version = { ...existing!.versions.at(-1)!, archived: true, revision: existing!.versions.length + 1, recordedAt: new Date(now).toISOString() };
     } else {
       const kind = sampled ? 'note' : text(args.kind, 'kind', 30) as Kind;

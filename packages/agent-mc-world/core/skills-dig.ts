@@ -540,7 +540,15 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   if (nearLava > 0) notes.push(`${nearLava} 块紧贴着岩浆,没动`);
   if (underfoot > 0) notes.push(`${underfoot} 格是我此刻站着的支撑(它下面是${underfootBelow}),没动`);
   if (undiggable > 0) notes.push(`${undiggable} 块是${zhName(undiggableSample)},根本挖不动`);
-  if (invisible > 0) notes.push(`${invisible} 格施工时被遮挡或未加载，先清理可见面或换位置再继续`);
+  if (invisible > 0) {
+    const sampleCell = pending[0];
+    const sampleLoaded = sampleCell ? Boolean(blockAtCell(bot, sampleCell)) : false;
+    const blocker = sampleCell && sampleLoaded ? firstBlockingBlock(bot, sampleCell, true) : null;
+    const detail = blocker && sampleCell
+      ? `（${cellText(sampleCell)} 视线被 ${cellText(blocker.cell)} 的${zhName(blocker.name)}挡住，先清理该挡路格或换站位再继续）`
+      : '，先清理可见面或换位置再继续';
+    notes.push(`${invisible} 格施工时被遮挡或未加载${detail}`);
+  }
   if (unreachable.length > 0) notes.push(`${unreachable.length} 块够不着(最近的在 ${cellText(unreachable[0])})`);
   if (approachBudgetDeferred > 0) notes.push(`连续 ${EXCAVATION_APPROACHES_WITHOUT_DIG} 次接近仍没有挖成；暂留 ${approachBudgetDeferred} 块超出手边够格范围，先换站位或切小施工面`);
   notes.push(...keep.tally());

@@ -442,6 +442,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description:'Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion.',
           properties:{slot:{type:'integer',minimum:1,maximum:GOAL_SLOTS},expectedRevision:{type:'integer',minimum:1},
             text:{type:'string',minLength:1,maxLength:2000},reason:{type:'string',minLength:1,maxLength:2000},plan:GOAL_PLAN_SCHEMA,
+            blueprint:{anyOf:[{type:'string'},{type:'null'}]},
+            target:{anyOf:[{type:'string'},{type:'null'}]},
             progress: {
               anyOf: [
                 {

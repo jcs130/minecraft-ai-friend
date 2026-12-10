@@ -150,7 +150,7 @@ type GoalOp =
       progress: { current: number; total: number | null; unit: string | null } | null;
       plan: GoalPlan;
     }
-  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null; projectId?: string | null; siteId?: string | null; structureId?: string | null }
+  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null; blueprint?: string | null; target?: string | null; projectId?: string | null; siteId?: string | null; structureId?: string | null }
   | { kind: 'done'; slot: number }
   | { kind: 'milestone'; slot: number; step: number; judgment: string; evidenceId?: string }
   | { kind: 'reopen'; slot: number; step: number; reason: string }
@@ -265,10 +265,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   }
   if (which === 'revise') {
     const value=args.revise;
-    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, progress?, projectId?, siteId?, structureId?}'};
+    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, blueprint?, target?, progress?, projectId?, siteId?, structureId?}'};
     const r=value as Record<string,unknown>;
-    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','progress','projectId','siteId','structureId'].includes(k));
-    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, progress, projectId, siteId, structureId)`};
+    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','blueprint','target','progress','projectId','siteId','structureId'].includes(k));
+    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, blueprint, target, progress, projectId, siteId, structureId)`};
     if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
       return {error:'Invalid goal slot or expectedRevision'};
     for (const field of ['text', 'reason'] as const) {
@@ -299,15 +299,21 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
         progress.unit = unit;
       }
     }
+    const parsedBlueprint = r.blueprint === undefined ? undefined : optionalText(r.blueprint);
+    const parsedTarget = r.target === undefined ? undefined : optionalText(r.target);
     const parsedProjectId = r.projectId === undefined ? undefined : optionalText(r.projectId);
     const parsedSiteId = r.siteId === undefined ? undefined : optionalText(r.siteId);
     const parsedStructureId = r.structureId === undefined ? undefined : optionalText(r.structureId);
+    if (parsedBlueprint && typeof parsedBlueprint === 'object') return { error: 'revise.blueprint 要字符串或 null' };
+    if (parsedTarget && typeof parsedTarget === 'object') return { error: 'revise.target 要字符串或 null' };
     if (parsedProjectId && typeof parsedProjectId === 'object') return { error: 'revise.projectId 要字符串或 null' };
     if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
     if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
     const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
     return {kind:'revise',slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),
       ...(progress !== undefined ? {progress} : {}),
+      ...(parsedBlueprint !== undefined ? { blueprint: parsedBlueprint } : {}),
+      ...(parsedTarget !== undefined ? { target: parsedTarget } : {}),
       ...(parsedProjectId !== undefined ? { projectId: parsedProjectId } : {}),
       ...(parsedSiteId !== undefined ? { siteId: parsedSiteId } : {}),
       ...(parsedStructureId !== undefined ? { structureId: parsedStructureId } : {})};
@@ -519,6 +525,11 @@ export function applyGoal(
       total: op.progress.total === undefined ? hit.progress?.total ?? null : op.progress.total,
       unit: op.progress.unit === undefined ? hit.progress?.unit ?? null : op.progress.unit,
     };
+    if (op.blueprint !== undefined) {
+      hit.blueprint = op.blueprint;
+      if (op.blueprint) hit.progress = null;
+    }
+    if (op.target !== undefined) hit.target = op.target;
     if (op.projectId !== undefined) hit.projectId = op.projectId;
     if (op.siteId !== undefined) hit.siteId = op.siteId;
     if (op.structureId !== undefined) hit.structureId = op.structureId;
