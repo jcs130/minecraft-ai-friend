@@ -193,6 +193,20 @@ export function isReplaceableClutter(blockStateOrName: string): boolean {
   return REPLACEABLE_CLUTTER.has(clean);
 }
 
+/** 原版 Java/Paper 放置实体方块可直接覆盖替换的自然薄杂物（BlockBehaviour.Properties#replaceable），不含花/蘑菇/地毯等须先挖除的植物。 */
+export const VANILLA_PLACE_REPLACEABLE = new Set<string>([
+  'short_grass', 'tall_grass', 'grass', 'fern', 'large_fern', 'dead_bush',
+  'vine', 'glow_lichen', 'leaf_litter', 'short_dry_grass', 'tall_dry_grass',
+  'bush', 'firefly_bush', 'crimson_roots', 'warped_roots', 'nether_sprouts',
+  'seagrass', 'tall_seagrass', 'hanging_roots',
+]);
+
+export function isVanillaPlaceReplaceable(blockStateOrName: string | undefined | null): boolean {
+  if (!blockStateOrName) return false;
+  const clean = blockStateOrName.split('[', 1)[0]!.replace(/^minecraft:/u, '').toLowerCase();
+  return VANILLA_PLACE_REPLACEABLE.has(clean);
+}
+
 /** FNV-1a;probe 差分只比对指纹,不留整片读数 */
 export function fnv32(s: string): number {
   let h = 0x811c9dc5;

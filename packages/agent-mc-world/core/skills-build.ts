@@ -359,7 +359,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         already++;
         settled.set(cellKeyOf(s.cell), `本来就是${label}`);
       }
-      else if (!call.dryRun && !call.temporary && isAutoClearableBuildCell(bot, ctx, s.cell, b, options)) {
+      else if (!call.dryRun && (isReplaceableClutter(b.name) || (!call.temporary && isAutoClearableBuildCell(bot, ctx, s.cell, b, options)))) {
         clearFirstCells.add(cellKeyOf(s.cell));
         todo.push(s);
       }
@@ -511,7 +511,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               const ck = cellKeyOf(cand);
               if (triedTempBridges.has(ck) || remaining.has(ck) || candMap.has(ck)) continue;
               const existing = blockAtCell(bot, cand);
-              if (!existing || !AIR_NAMES.has(existing.name) || LIQUIDS.has(existing.name)) continue;
+              if (!existing || (!AIR_NAMES.has(existing.name) && !isReplaceableClutter(existing.name)) || LIQUIDS.has(existing.name)) continue;
               if (placeReferenceFace(bot, cand) === null) continue;
               const intendedPenalty = ctx.intended?.has(ck) ? 100 : 0;
               const abovePenalty = cand.y > s.cell.y ? 20 : 0;
@@ -646,24 +646,37 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           continue;
         }
       }
-      // 待自动清障的实心占格（如旧脚手架或 confirm:true 确认替换的错朝向楼梯）须先挖空再测
-      // 参照面可见性，否则目标格本身会挡住通往其下方/背面参照面的视线。
+      // 待自动清障的占格（旧脚手架、confirm:true 替换格，或开工前后新长入的藤蔓/草丛等可替换杂物）须先挖空再测
+      // 参照面可见性，否则目标格本身会挡住视线，或藤蔓选框会干扰火把/脚手架放置。
+      const liveCellBeforeClear = blockAtCell(bot, c);
+      if (liveCellBeforeClear && isReplaceableClutter(liveCellBeforeClear.name) && !matchesExistingTarget(c, liveCellBeforeClear)) {
+        clearFirstCells.add(key);
+      }
       if (clearFirstCells.has(key)) {
         let existing = blockAtCell(bot, c);
         // 细长/超高方块（如圆石墙 1.5 格碰撞箱）中心外扩射线容易自相交，补充真实碰撞盒点击视线。
         const canSeeExisting = (cell: Cell) => interactionBlockVisible(bot, cell);
-        if (existing && !AIR_NAMES.has(existing.name) && !matchesExistingTarget(c, existing)) {
-          if (!bot.canDigBlock(existing) || !canSeeExisting(c)) {
+        if (existing && !AIR_NAMES.has(existing.name) && !matchesExistingTarget(c, existing)
+          && typeof bot.dig === 'function') {
+          const canDigNow = () => (typeof bot.canDigBlock === 'function' ? bot.canDigBlock(existing!) : true);
+          if (!canDigNow() || !canSeeExisting(c)) {
             try {
-              await gotoGoal(bot, new GoalVisibleDigReach(bot, c), ctx, 4_500);
+              await gotoGoal(bot, new GoalVisibleDigReach(bot, c), ctx, 8_000);
             } catch (err) {
               if (err instanceof Aborted) throw err;
             }
             existing = blockAtCell(bot, c);
           }
           if (existing && !AIR_NAMES.has(existing.name) && !matchesExistingTarget(c, existing)) {
-            if (!isAutoClearableBuildCell(bot, ctx, c, existing, options) || !bot.canDigBlock(existing) || !canSeeExisting(c)) {
-              deferredPlacements.set(key, `${cellText(c)} 自动清障未就绪:${occupantOf(bot, c)}`);
+            const visibleNow = canSeeExisting(c);
+            const clearableNow = isReplaceableClutter(existing.name)
+              || (!call.temporary && isAutoClearableBuildCell(bot, ctx, c, existing, options));
+            if (!clearableNow || !canDigNow() || !visibleNow) {
+              const blocker = !visibleNow ? firstBlockingBlock(bot, c, true) : null;
+              const blockHint = blocker
+                ? `；视线被 ${cellText(blocker.cell)} 的${zhName(blocker.name)}挡住（先绕到可见面或清理遮挡）`
+                : !visibleNow ? '；当前站位视线被遮挡或距离超出挖掘手长，需走近可见面' : '';
+              approachFailures.set(key, `${cellText(c)} 自动清障未就绪:${occupantOf(bot, c)}${blockHint}`);
               continue;
             }
             try {
@@ -672,13 +685,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               await digWithTemporaryScaffoldGuard(bot, expected, ctx, () => {
                 if (!stillInScope()) return '当前世界或连接已变化';
                 const actual = blockAtCell(bot, c);
+                const actualClearable = actual != null && (isReplaceableClutter(actual.name)
+                  || (!call.temporary && isAutoClearableBuildCell(bot, ctx, c, actual, options)));
                 if (!actual || actual.name !== expected.name || actual.stateId !== expected.stateId
-                  || !isAutoClearableBuildCell(bot, ctx, c, actual, options)) return '占格方块身份或清理权限已变化';
+                  || !actualClearable) return '占格方块身份或清理权限已变化';
                 return null;
               });
             } catch (err) {
               if (err instanceof Aborted || !stillInScope()) throw err;
-              deferredPlacements.set(key, `${cellText(c)} 自动清障失败:${(err as Error).message}`);
+              approachFailures.set(key, `${cellText(c)} 自动清障失败:${(err as Error).message}`);
               continue;
             }
             if (!stillInScope()) throw new SkillBlocked('自动清障期间世界或连接已变化');
@@ -761,7 +776,18 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       const details = frontier.slice(0, 3).map(s => {
         const key = cellKeyOf(s.cell);
         const state = placementReadback(bot, s.cell);
-        if (sentPlacements.has(key)) return `${state}，已发送放置，结果未确认`;
+        if (sentPlacements.has(key)) {
+          let scaffoldHint = '';
+          if (call.material.replace(/^minecraft:/u, '') === 'scaffolding') {
+            const belowB = blockAtCell(bot, { x: s.cell.x, y: s.cell.y - 1, z: s.cell.z });
+            const hasHorizScaffold = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const)
+              .some(([dx, dz]) => blockAtCell(bot, { x: s.cell.x + dx, y: s.cell.y, z: s.cell.z + dz })?.name === 'scaffolding');
+            if (belowB && belowB.boundingBox !== 'block' && !hasHorizScaffold) {
+              scaffoldHint = '（竹脚手架下方悬空且水平邻格无脚手架时无法贴普通方块侧面，须从实心地面向上叠放或紧贴已有脚手架外延≤6格）';
+            }
+          }
+          return `${state}，已发送放置，结果未确认${scaffoldHint}`;
+        }
         return deferredPlacements.get(key) ?? approachFailures.get(key) ?? `${state}，未观察到目标放置发包`;
       }).join('、');
       halt = deferred.length === frontier.length && !pendingSent
@@ -2468,19 +2494,34 @@ export async function skillBuildBlueprint(
           if (s.index >= effectiveLimit || doneBefore.has(s.index) || s.method.kind !== 'place') continue;
           for (const pos of stepWorldCells(s, anchor)) placeStepCells.add(cellKeyOf({ x: pos[0], y: pos[1], z: pos[2] }));
         }
-        const canClearDuringPlace = call.confirm === true
-          && remainingActive.every((c) => {
-            if (c.kind !== 'wrong-block') return false;
-            const k = cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
-            if (!placeStepCells.has(k)) return false;
-            const base = blockIdOf(c.actual).replace(/^minecraft:/u, '');
-            if (LIQUIDS.has(base) || isStorageBlock(base) || isSpawnAnchorBlock(base)) return false;
-            const b = blockAtCell(bot, { x: c.pos[0], y: c.pos[1], z: c.pos[2] });
-            return b !== null && breakPermissionNote(bot, b) === null;
-          });
+        const hasRemainingPlaceSteps = site.plan.steps.some((s) => s.index < effectiveLimit && !doneBefore.has(s.index));
+        const canClearDuringPlace = remainingActive.every((c) => {
+          if (c.kind === 'should-be-air') {
+            // 丛林/野外自然长进高处空气格的藤蔓/草丛不应阻断下方主体施工；完工逐格校验仍会要求清净。
+            return hasRemainingPlaceSteps && isReplaceableClutter(c.actual);
+          }
+          if (c.kind !== 'wrong-block') return false;
+          const k = cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
+          if (!placeStepCells.has(k)) return false;
+          if (isReplaceableClutter(c.actual)) return true;
+          if (call.confirm !== true) return false;
+          const base = blockIdOf(c.actual).replace(/^minecraft:/u, '');
+          if (LIQUIDS.has(base) || isStorageBlock(base) || isSpawnAnchorBlock(base)) return false;
+          const b = blockAtCell(bot, { x: c.pos[0], y: c.pos[1], z: c.pos[2] });
+          return b !== null && breakPermissionNote(bot, b) === null;
+        });
         if (canClearDuringPlace) {
+          const deferredWildAir: BlueprintConflict[] = [];
           for (const c of remainingActive) {
-            confirmedClearCells.add(cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] }));
+            if (c.kind === 'should-be-air') {
+              deferredWildAir.push(c);
+            } else {
+              confirmedClearCells.add(cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] }));
+            }
+          }
+          if (deferredWildAir.length > 0) {
+            const sample = conflictCellLines(deferredWildAir).slice(0, 3).join('；');
+            canopyDeferNote = `另有 ${deferredWildAir.length} 格空气位暂挂着自然藤蔓/杂物（${sample}），本趟先继续砌主体，靠近或登顶后一并清掉。`;
           }
         } else {
           const sample = conflictCellLines(remainingActive).slice(0, 3).join('；');

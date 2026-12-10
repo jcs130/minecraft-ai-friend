@@ -27,6 +27,7 @@ import AStar from 'mineflayer-pathfinder/lib/astar.js';
 import type { Logger } from './support/host-contract.ts';
 import { movementTouchesHazard } from './hazard-geometry.ts';
 import { isAttachedFixtureOnFace, isNavigationFixture, protectsStructureSupport } from './navigation-stewardship.ts';
+import { isVanillaPlaceReplaceable } from './cell-facts.ts';
 
 // prismarine-nbt / vec3 是 mineflayer-pathfinder 的依赖而非本包的,要顺它的依赖链拿
 const req = createRequire(import.meta.url);
@@ -198,14 +199,18 @@ function tablesFor(registry: object): StateTables {
 const BIT_CLIMB = 1, BIT_CARPET = 2, BIT_AVOID = 4, BIT_FENCE = 8,
   BIT_REPLACE = 16, BIT_LIQUID = 32, BIT_GRAVITY = 64, BIT_OPEN = 128;
 
-function buildBits(m: PatchedMovements, maxType: number): Uint8Array {
+function buildBits(m: PatchedMovements, maxType: number, names?: readonly (string | undefined)[]): Uint8Array {
   const bits = new Uint8Array(maxType + 1);
   for (let id = 0; id <= maxType; id++) {
+    const vanillaReplaceable = names !== undefined
+      && isVanillaPlaceReplaceable(names[id])
+      && !m.blocksToAvoid.has(id)
+      && !m.blocksCantBreak?.has(id);
     bits[id] = (m.climbables.has(id) ? BIT_CLIMB : 0)
       | (m.carpets.has(id) ? BIT_CARPET : 0)
       | (m.blocksToAvoid.has(id) ? BIT_AVOID : 0)
       | (m.fences.has(id) ? BIT_FENCE : 0)
-      | (m.replaceables.has(id) ? BIT_REPLACE : 0)
+      | ((m.replaceables.has(id) || vanillaReplaceable) ? BIT_REPLACE : 0)
       | (m.liquids.has(id) ? BIT_LIQUID : 0)
       | (m.gravityBlocks.has(id) ? BIT_GRAVITY : 0)
       | (m.openable.has(id) ? BIT_OPEN : 0);
@@ -522,6 +527,7 @@ interface PatchedMovements {
   climbables: Set<number>;
   carpets: Set<number>;
   blocksToAvoid: Set<number>;
+  blocksCantBreak?: Set<number>;
   fences: Set<number>;
   replaceables: Set<number>;
   liquids: Set<number>;
@@ -1199,7 +1205,7 @@ export function installPathfinderPerf(log?: Logger): void {
         labor: new Map(),
         breakable: new Map(),
         tables,
-        bits: tables ? buildBits(m, tables.maxType) : null,
+        bits: tables ? buildBits(m, tables.maxType, tables.names) : null,
         chunkKnown: new Map(),
         zones: m.__siteZonesFn?.() ?? null,
       };
