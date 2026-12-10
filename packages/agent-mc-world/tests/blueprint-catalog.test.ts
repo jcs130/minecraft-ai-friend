@@ -1,13 +1,32 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { listBlueprintCatalog, selectBlueprintCatalog } from '../core/blueprint-catalog.ts';
+import { reviewBlueprintDesign } from '../core/blueprint-design.ts';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
+
+const curatedNewIds = [
+  'stone-castle-keep',
+  'castle-gatehouse',
+  'castle-wall-segment',
+  'round-corner-turret',
+  'blacksmith-forge',
+  'timber-storage-barn',
+  'hillside-windmill',
+  'riverside-bakery',
+  'horse-stable',
+  'wizard-spire-tower',
+  'oriental-pavilion',
+  'cherry-teahouse',
+  'courtyard-well-plaza',
+  'nordic-longhouse',
+] as const;
 
 const proceduralIds = [
   'woodland-inn',
   'harbor-boathouse',
   'terraced-conservatory',
   'striped-lighthouse',
+  ...curatedNewIds,
 ] as const;
 
 describe('blueprint catalog', () => {
@@ -20,7 +39,17 @@ describe('blueprint catalog', () => {
     expect(listBlueprintCatalog({ query: 'house', limit: 1 })).toHaveLength(1);
     expect(listBlueprintCatalog({ limit: 0 })).toEqual([]);
     expect(listBlueprintCatalog({ limit: 99 }).map(entry => entry.id)).toEqual(ids);
+    expect(listBlueprintCatalog({ query: '城堡' }).map(entry => entry.id)).toEqual(
+      expect.arrayContaining(['stone-castle-keep', 'castle-gatehouse', 'castle-wall-segment', 'round-corner-turret']),
+    );
+    expect(listBlueprintCatalog({ query: '铁匠' }).map(entry => entry.id)).toContain('blacksmith-forge');
+    expect(listBlueprintCatalog({ query: '风车' }).map(entry => entry.id)).toContain('hillside-windmill');
+    expect(listBlueprintCatalog({ query: '中式' }).map(entry => entry.id)).toContain('oriental-pavilion');
+    expect(listBlueprintCatalog({ query: '樱花' }).map(entry => entry.id)).toContain('cherry-teahouse');
+    expect(listBlueprintCatalog({ query: 'wizard' }).map(entry => entry.id)).toContain('wizard-spire-tower');
+    expect(listBlueprintCatalog({ query: '城堡防御' }).length).toBeGreaterThanOrEqual(5);
     for (const summary of listBlueprintCatalog()) {
+      expect(summary.category).toMatch(/^(住宅大厅|城堡防御|村落工坊|东方奇幻|园林地标)$/u);
       expect(summary).not.toHaveProperty('layers');
       expect(summary).not.toHaveProperty('plan');
     }
@@ -89,6 +118,18 @@ describe('blueprint catalog', () => {
     }));
     expect(summary.materialBlocks).toEqual(materials);
     expect(summary.blockCount).toBe(states.filter(state => state !== 'minecraft:structure_void').length);
+  });
+
+  it.each(curatedNewIds)('passes structural, lighting, multi-material, and clearance quality review for %s', (id) => {
+    const { plan } = selectBlueprintCatalog(id)!;
+    const result = acceptBlueprint(plan);
+    expect(result.ok).toBe(true);
+    const notes = reviewBlueprintDesign(result.blueprint!);
+    const defectPaths = notes
+      .filter((n) => n.path !== 'size_xyz')
+      .map((n) => `${n.path}: ${n.reason}`);
+    // Every new curated catalog template must have zero low-clearance, floating-support, monochrome, flat-facade, or missing-light defects!
+    expect(defectPaths.filter((d) => !d.startsWith('openings:'))).toEqual([]);
   });
 
   it('allows editing a selected copy without changing subsequent selections or metadata', () => {

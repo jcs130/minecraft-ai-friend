@@ -1,8 +1,11 @@
 import type { SizeXYZ } from '../blueprint.ts';
 
+export type BlueprintCategory = '住宅大厅' | '城堡防御' | '村落工坊' | '东方奇幻' | '园林地标';
+
 interface BlueprintMetadata {
   id: string;
   name: string;
+  category?: BlueprintCategory;
   description: string;
   keywords: readonly string[];
   caveat: string;

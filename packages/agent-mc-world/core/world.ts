@@ -154,6 +154,7 @@ import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
 import { listBlueprintCatalog, selectBlueprintCatalog } from './blueprint-catalog.ts';
+import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, acceptBlueprint, billForSteps, blueprintProgress,
   blueprintStepStateMatches, remainingPlacementBillSteps, renderBlueprintAdvisories,
@@ -7142,6 +7143,7 @@ export class MinecraftWorld implements World {
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
       case 'unload': return { text: this.blueprintUnload(op.key) };
       case 'inspect': return this.blueprintInspect(op);
+      case 'prep': return this.blueprintPrep(op.key);
       case 'patch': return this.blueprintPatch(op);
       case 'replaceMaterial': return this.blueprintReplaceMaterial(op);
       case 'save': return this.blueprintSave(op);
@@ -7153,12 +7155,24 @@ export class MinecraftWorld implements World {
 
   private blueprintCatalog(query?: string): ToolOutcome {
     const rows = listBlueprintCatalog({ query });
-    const text = rows.length > 0 ? rows.map(row => [
-      `${row.id} · ${row.name} · ${row.sizeXYZ.join('×')} · ${row.blockCount} 格`,
-      `源方块 ${row.materialBlocks.map(({ block, count }) => `${block}×${count}`).join('、')}`,
-      `${row.caveat} ${row.provenance.author} · ${row.provenance.license} · ${row.provenance.sourceUrl}`,
-    ].join('\n')).join('\n\n') : '[mc_blueprint] 没有匹配的蓝图。省略 query 可以查看全部模板。';
-    return { text, meta: { blueprintCatalog: rows } };
+    if (rows.length === 0) {
+      return {
+        text: '[mc_blueprint] 没有匹配的现成蓝图。省略 query（catalog:{}）可查看全部内置精品模板；若需定制特殊地形/造型，也可直接调用 design 或 save 由大模型现算蓝图。',
+        meta: { blueprintCatalog: rows },
+      };
+    }
+    const header = `【内置精品蓝图库 · 共 ${rows.length} 套】优先选用现成优秀模板（import_template 导入，缺某种料可直接 replace_material 一键换本地易得方块）；若均不匹配特殊地形改建或定制造型，也开放 design / save 由大模型直接生成。`;
+    const body = rows.map(row => {
+      const topMats = row.materialBlocks.slice(0, 6).map(({ block, count }) => `${block.replace(/^minecraft:/u, '')}×${count}`).join('、');
+      const moreMats = row.materialBlocks.length > 6 ? ` 等 ${row.materialBlocks.length} 种` : '';
+      return [
+        `[${row.category}] ${row.id} · ${row.name} · ${row.sizeXYZ.join('×')} · ${row.blockCount} 格`,
+        `简介：${row.description}`,
+        `主要用料：${topMats}${moreMats}`,
+        `说明：${row.caveat}（${row.provenance.author} · ${row.provenance.license}）`,
+      ].join('\n');
+    }).join('\n\n');
+    return { text: `${header}\n\n${body}`, meta: { blueprintCatalog: rows } };
   }
 
   private importBlueprintTemplate(id: string, label: BlueprintLabel): ToolOutcome {
@@ -7173,9 +7187,33 @@ export class MinecraftWorld implements World {
     const promoted = this.blueprintPromote(prepared.draft);
     if (!promoted.ok) return { text: promoted.receipt, failed: true };
     const { caveat, provenance } = selection.summary;
+    const prepPlan = buildBlueprintPrepPlan({
+      key: promoted.design.key,
+      name: promoted.design.name,
+      sizeXYZ: promoted.design.blueprint.size_xyz,
+      steps: this.blueprintRemainingBill(promoted.design.key),
+    }, this.stockNow());
+    const prepSummary = formatBlueprintPrepPlan(prepPlan, { compact: true });
     return {
-      text: `${promoted.receipt}\n模板来源 ${id} · ${provenance.license}。 ${caveat} 导入已完成，施工前先用 mc_scout 预演。`,
-      meta: { blueprintTemplate: { id, key: label.key, versionId: promoted.design.versionId, provenance } },
+      text: `${promoted.receipt}\n模板来源 ${id} · ${provenance.license}。 ${caveat} 导入已完成，施工前先用 mc_scout 预演。\n${prepSummary}\n（查看完整分项备料/工序清单可调 mc_blueprint {"prep":{"key":"${label.key}"}}）`,
+      meta: { blueprintTemplate: { id, key: label.key, versionId: promoted.design.versionId, provenance }, blueprintPrep: prepPlan },
+    };
+  }
+
+  private blueprintPrep(key: string): ToolOutcome {
+    const design = this.blueprints.get(key);
+    if (!design) {
+      return { text: `[mc_blueprint 失败] 蓝图「${key}」未装载，先用 {} 查看已装载列表或 catalog 导入模板。`, failed: true };
+    }
+    const prepPlan = buildBlueprintPrepPlan({
+      key: design.key,
+      name: design.name,
+      sizeXYZ: design.blueprint.size_xyz,
+      steps: this.blueprintRemainingBill(design.key),
+    }, this.stockNow());
+    return {
+      text: formatBlueprintPrepPlan(prepPlan),
+      meta: { blueprintPrep: prepPlan },
     };
   }
 
@@ -8376,13 +8414,20 @@ export class MinecraftWorld implements World {
         contentHash: design.contentHash, steps: design.plan.steps.length,
       },
     });
+    const prepPlan = buildBlueprintPrepPlan({
+      key: design.key,
+      name: design.name,
+      sizeXYZ: design.blueprint.size_xyz,
+      steps: this.blueprintRemainingBill(design.key),
+    }, this.stockNow());
     this.emit('minecraft.event', [
       `[Minecraft] 「${design.key}」${design.name ? `「${design.name}」` : ''}的构思出来了,图已经装载好。`,
       text.trim(),
       `尺寸 ${design.metrics.size_xyz.join('×')},${blueprintModeText(design.blueprint)},`
         + `${design.plan.placeCells} 个施工格、${design.plan.steps.length} 步,用料 top:${materialsTop(design.plan)}。`,
+      formatBlueprintPrepPlan(prepPlan, { compact: true }),
       '接下来三件事:先跟观众说一声你要记一下;把键与一句描述记进笔记(整份数据别读进来);'
-        + `要开工就 mc_goal 挂一条带这个键的目标,再下 {"skill":"build","blueprint":"${design.key}","at":[x,y,z]}。`
+        + `按上方备料拆解先备齐原料/加工件与泥土脚手架，要开工就 mc_goal 挂一条带这个键的目标,再下 {"skill":"build","blueprint":"${design.key}","at":[x,y,z]}。`
         + '第一次正式开工的回执会提醒你把工地锚点登记成路标。',
     ].filter(Boolean).join('\n'), true);
   }

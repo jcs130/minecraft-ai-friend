@@ -42,11 +42,13 @@ const BLUEPRINT_FORMAT_DOC = [
 export const BLUEPRINT_CATALOG_QUERY_MAX = 160;
 
 export const BLUEPRINT_DOC = [
-  '一次只受理一项蓝图操作:',
-  '· {"catalog":{"query":"桥"}} —— 搜索参考模板。catalog:{} 列出全部模板；只返回尺寸、用料和来源。',
-  '· {"import_template":{"id":"stone-bridge","key":"camp-bridge"}} —— 把选中的模板装载为新蓝图。'
-    + '可加 name；已有键须保留。导入后用 mc_scout 预演，再决定是否施工。',
-  '· {"save":{…}} —— 交一份现成的设计;',
+  '一次只受理一项蓝图操作（建房/造景优先查阅内置精品模板库 catalog + import_template，可配 replace_material 一键换料；若现成模板不满足特殊地形/改建/定制创意，也开放 design 或 save 直接生成）:',
+  '· {"catalog":{"query":"城堡"}} —— 搜索内置精品参考模板（涵盖住宅大厅、城堡防御、村落工坊、东方奇幻、园林地标等 22 套）。catalog:{} 列出全部模板；只返回尺寸、用料和说明。',
+  '· {"import_template":{"id":"stone-castle-keep","key":"my-keep"}} —— 把选中的现成模板装载为新蓝图。'
+    + '可加 name；已有键须保留。导入后会自动附带备料工序拆解，缺料可用 replace_material 换成本地易得材料，并用 mc_scout 预演后施工。',
+  '· {"prep":{"key":"my-keep"}} —— 按当前随身与箱库库存，把该蓝图剩余方块拆解为四段工序：①箱库直取 ②原材料采集 ③烧炼与合成加工（含燃料/切石机提示）④专用泥土脚手架与工具准备，以及可选本地换料提示。',
+  '· {"design":{"key":"…","at":[x,y,z],"size":[sx,sy,sz],"brief":"…"}} —— 当现成模板均不匹配特殊地形改建或定制风格时，由强模型结合现场高程与库存现算精确体素蓝图（单模块体积 ≤2800 格）。',
+  '· {"save":{…}} —— 直接交一份大模型生成的设计（支持 ops 声明式原语或 palette 矩阵）;',
   '  太大就分批:每批带同样的 key/size_xyz/palette,加 "append":true,layers 只放接着的几层。'
     + '分批齐了先成为 draft,不会替换当前可执行版本。',
   '  替换已有工地的设计也会先成为 draft，回执会列出明确清空格的变化。',
@@ -81,6 +83,7 @@ export type BlueprintOp =
   | { kind: 'catalog'; query?: string }
   | { kind: 'import'; id: string; label: BlueprintLabel }
   | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
+  | { kind: 'prep'; key: string }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
   | { kind: 'replaceMaterial'; key: string; replacements: BlueprintMaterialReplacement[]; onlyUnbuilt?: boolean }
   | {
@@ -92,7 +95,7 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'patch', 'replace_material', 'replaceMaterial'] as const;
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
 
 function parseMaterialReplacements(body: Record<string, unknown>): BlueprintMaterialReplacement[] | { error: string } {
   const listRaw: unknown[] = [];
@@ -239,6 +242,12 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) return { error: 'import_template.id 要填目录中的模板 ID' };
     return { kind: 'import', id, label };
+  }
+  if (which === 'prep') {
+    if (Object.keys(body).some(key => key !== 'key')) {
+      return { error: 'prep 只接受 key（已装载的蓝图键）' };
+    }
+    return { kind: 'prep', key: label.key };
   }
   if (which === 'inspect') {
     const { cells } = body;

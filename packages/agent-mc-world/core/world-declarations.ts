@@ -563,9 +563,9 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     // 没有 barrierAfter:save 的回执自己就说清了收没收下,没有另一份要复核的世界事实。
     name: 'mc_blueprint',
     tags: ['write'],
-    readOnlyCall: args => Object.keys(args).every(key => key === 'catalog' || key === 'inspect'),
+    readOnlyCall: args => Object.keys(args).every(key => key === 'catalog' || key === 'inspect' || key === 'prep'),
     description:
-      'Manage Minecraft blueprints: design, catalog, import_template, inspect, replace_material:{key,from,to} (1-call material swap, keeps anchor), '
+      'Manage Minecraft blueprints: design, catalog, import_template, prep (supply-chain breakdown: gather/smelt/craft/scaffolds), inspect, replace_material:{key,from,to} (1-call material swap, keeps anchor), '
       + 'patch, save, accept, unload. Loaded blueprints drive mc_do build; designs survive world changes.',
     parameters: {
       type: 'object',
@@ -596,6 +596,15 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           additionalProperties: false,
           properties: { id: { type: 'string' }, key: { type: 'string' }, name: { type: 'string' } },
           required: ['id', 'key'],
+        },
+        prep: {
+          type: 'object',
+          description: '把已装载蓝图的剩余方块拆解为可执行生存工序（箱库直取→原材料采集→烧炼/合成加工→专用泥土脚手架与工具准备），结合当前背包与箱账实时计算。',
+          additionalProperties: false,
+          properties: {
+            key: { type: 'string' },
+          },
+          required: ['key'],
         },
         inspect: {
           type: 'object',

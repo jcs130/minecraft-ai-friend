@@ -46,6 +46,7 @@ import {
   blockIdOf, isAirState, isStructureVoidState, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
 } from './blueprint.ts';
 import { formatPostBuildReviewHint } from './blueprint-design.ts';
+import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
 import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { BlueprintRetryBook } from './blueprint-retry.ts';
@@ -2725,10 +2726,12 @@ export async function skillBuildBlueprint(
   }
 
   const progress = blueprintProgress(site.plan.steps, cursor);
+  const remainingBillSteps = desk.remainingBill?.(site.key)
+    ?? remainingPlacementBillSteps(site.plan.steps.filter((s) => !done.has(s.index)), diff.placements);
+  const storedStock = desk.stored();
   const stillMissing = blueprintBillText(
-    desk.remainingBill?.(site.key)
-      ?? remainingPlacementBillSteps(site.plan.steps.filter((s) => !done.has(s.index)), diff.placements),
-    carriedTally(bot), desk.stored(),
+    remainingBillSteps,
+    carriedTally(bot), storedStock,
     ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined,
   );
   const left = total - cursor;
@@ -2802,6 +2805,14 @@ export async function skillBuildBlueprint(
     ? formatPostBuildReviewHint(site.key, bboxFromAnchorSize(anchor, site.blueprint.size_xyz))
     : '';
   const nextY = cursor > 0 && progress.layer.y !== null ? progress.layer.y : null;
+  const prepBreakdown = missingMaterialItems.size > 0 && remainingBillSteps.length > 0
+    ? formatBlueprintPrepPlan(buildBlueprintPrepPlan({
+      key: site.key,
+      name: site.name,
+      sizeXYZ: site.blueprint.size_xyz,
+      steps: remainingBillSteps,
+    }, { carried: carriedTally(bot), stored: storedStock }), { compact: true })
+    : '';
   const substituteHint = missingMaterialItems.size > 0
     ? `若想用手头现有材料替代缺料继续盖，可直接调用 mc_blueprint {"replace_material":{"key":"${site.key}","from":"${[...missingMaterialItems][0]}","to":"<已有方块英文id>"${cursor > 0 ? ',"only_unbuilt":true' : ''}}} 一键换料后继续 build${cursor > 0 ? `（带 only_unbuilt:true 只换未建部分${nextY !== null ? `或加 y_min:${nextY}` : ''}，保留已建好的下层不拆重来）` : ''}。`
     : '';
@@ -2821,6 +2832,7 @@ export async function skillBuildBlueprint(
     reclaimed,
     gradedFinal?.note ?? '',
     left > 0 ? `还剩 ${left} 步;料:${stillMissing}。` : '',
+    prepBreakdown,
     substituteHint,
     unknownNote ? `${unknownNote.replace(/^;/, '')}。` : '',
     `我现在在 ${cellText(feetOf(bot))}`,
