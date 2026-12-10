@@ -66,7 +66,7 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
       const pngLimit = godview ? GODVIEW_REVIEW_PNG_LIMIT : SCENE_REVIEW_PNG_LIMIT;
       if (png.byteLength <= PNG_SIGNATURE.length || png.byteLength > pngLimit || !PNG_SIGNATURE.every((byte, i) => png[i] === byte)) {
         throw new Error(godview
-          ? '需要最多 2 MiB 的上帝视角 Minecraft PNG 实景。'
+          ? '需要最多 3 MiB 的上帝视角 Minecraft PNG 实景。'
           : '需要最多 1 MiB 的 Minecraft PNG 实景。');
       }
       const viewPrompt = survey
@@ -97,7 +97,7 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
         + subject + '\n<observed_facts>\n' + facts + '\n</observed_facts>' });
     }
     const text = await ask({ ...route, instruction, content, label: 'Minecraft 专项分析',
-      timeoutMs: godview ? 30_000 : 20_000, maxOutputTokens: view ? 1200 : 1000,
+      timeoutMs: godview ? 35_000 : 25_000, maxOutputTokens: 1800,
       onUsage: usage => options.onUsage?.(usage, { model: route.model, kind: scene.kind }),
     }, signal);
     return text.slice(0, 1200);

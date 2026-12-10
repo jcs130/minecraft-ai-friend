@@ -1,7 +1,7 @@
 /** Equipment slot moves wait for server inventory snapshots before reporting success. */
 import type { Bot } from 'mineflayer';
 import { clickInventoryConfirmed, isInventoryClickError, resumeInventoryCursor,
-  sameInventoryStack } from './inventory-click-sync.ts';
+  sameInventoryStack, waitForPendingInventoryClick } from './inventory-click-sync.ts';
 import { itemCustomName } from './item-display.ts';
 import { zhName } from './names.ts';
 import { SkillBlocked } from './skill-context.ts';
@@ -94,10 +94,16 @@ export async function equipHandConfirmed(bot: Bot, item: Item, checkActive?: () 
     }
     return;
   }
+  await waitForPendingInventoryClick(bot, 1_500, checkActive);
+  checkActive?.();
   await resumeInventoryCursor(bot, checkActive);
   checkActive?.();
   const found = bot.inventory.slots[item.slot];
   if (!found || !sameInventoryStack(found, item)) {
+    // 若刚才在途的战斗换手点击已把同一件物品挪到了主手且游标为空，直接视为已就位。
+    if (bot.heldItem && sameInventoryStack(bot.heldItem, item) && bot.heldItem.count === item.count && !bot.inventory.selectedItem) {
+      return;
+    }
     throw new SkillBlocked('待手持物品所在槽位已经变化，先重新核对背包');
   }
   const start = bot.inventory.hotbarStart;

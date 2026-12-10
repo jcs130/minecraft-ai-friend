@@ -153,6 +153,9 @@ const { WorldView } = require('prismarine-viewer/viewer/lib/worldView.js') as {
 };
 
 const VIEW_DISTANCE = 5;
+// Close-up God-View architectural capture softens distant terrain with focusFade (~20–48 blocks),
+// so 3 rings (7×7 = 49 chunks instead of 9×9 = 81 chunks) renders ~1.7× faster without cutting architecture.
+const GODVIEW_VIEW_DISTANCE = 4;
 // The read-only capture lane needs nearby terrain, independent of the
 // audience's streaming radius. WorldView includes the center plus two rings.
 const CAPTURE_VIEW_DISTANCE = 3;
@@ -1200,11 +1203,15 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         stopSvcAudio = undefined;
       }
     };
-    const wideCapture = capture && (socket.handshake.headers['x-mc-viewer-submap'] === '1'
-      || socket.handshake.headers['x-mc-viewer-godview'] === '1');
-    // WorldView's distance is exclusive. Submap & God-View request four rings (9×9) for full surrounding horizon;
-    // ordinary photos still use two rings (5×5).
-    const viewDistance = capture && !wideCapture ? CAPTURE_VIEW_DISTANCE : VIEW_DISTANCE;
+    const submapCapture = capture && socket.handshake.headers['x-mc-viewer-submap'] === '1';
+    const godviewCapture = capture && socket.handshake.headers['x-mc-viewer-godview'] === '1';
+    // WorldView's distance is exclusive. Submap keeps 4 rings (9×9) for full surrounding horizon;
+    // God-View uses 3 rings (7×7) for fast close-up orbit; ordinary photos use 2 rings (5×5).
+    const viewDistance = !capture || submapCapture
+      ? VIEW_DISTANCE
+      : godviewCapture
+        ? GODVIEW_VIEW_DISTANCE
+        : CAPTURE_VIEW_DISTANCE;
     const biomeScope = () => {
       const { key, revision } = readWorldIdentity(bot);
       return { worldKey: key, worldRevision: revision };

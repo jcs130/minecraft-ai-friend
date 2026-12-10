@@ -1010,6 +1010,34 @@ export function conflictRuns(conflicts: readonly BlueprintConflict[]): Array<[Po
 }
 
 /** 清理冲突格，并将每段 excavate 的回执写入 notes。 */
+/** 检测拟定锚点与尺寸是否与其他已绑定蓝图的 3D 包围盒重叠，用于 dryRun 提前预警与清场保护提示。 */
+export function findOverlappingBoundBlueprints(
+  desk: Pick<NonNullable<ReturnType<NonNullable<SkillContext['blueprints']>>>, 'keys' | 'get'> | null | undefined,
+  siteKey: string,
+  anchor: PositionXYZ,
+  sizeXyz: readonly [number, number, number],
+): Array<{ key: string; min: PositionXYZ; max: PositionXYZ; overlapVolume: number }> {
+  if (!desk) return [];
+  const [x0, y0, z0] = anchor;
+  const [x1, y1, z1] = [x0 + sizeXyz[0] - 1, y0 + sizeXyz[1] - 1, z0 + sizeXyz[2] - 1];
+  const hits: Array<{ key: string; min: PositionXYZ; max: PositionXYZ; overlapVolume: number }> = [];
+  for (const otherKey of desk.keys()) {
+    if (otherKey === siteKey) continue;
+    const other = desk.get(otherKey);
+    if (!other?.anchor) continue;
+    const [ax, ay, az] = other.anchor;
+    const [sx, sy, sz] = other.blueprint.size_xyz;
+    const [bx, by, bz] = [ax + sx - 1, ay + sy - 1, az + sz - 1];
+    const ox = Math.min(x1, bx) - Math.max(x0, ax) + 1;
+    const oy = Math.min(y1, by) - Math.max(y0, ay) + 1;
+    const oz = Math.min(z1, bz) - Math.max(z0, az) + 1;
+    if (ox > 0 && oy > 0 && oz > 0) {
+      hits.push({ key: other.key, min: [ax, ay, az], max: [bx, by, bz], overlapVolume: ox * oy * oz });
+    }
+  }
+  return hits.sort((a, b) => b.overlapVolume - a.overlapVolume);
+}
+
 export async function clearBlueprintConflicts(
   bot: Bot,
   conflicts: readonly BlueprintConflict[],
@@ -1030,6 +1058,7 @@ export async function clearBlueprintConflicts(
   const desk = ctx.blueprints?.();
   if (desk) {
     const protectedHits: string[] = [];
+    const hitBoxes = new Map<string, string>();
     for (const entry of conflicts) {
       const [cx, cy, cz] = entry.pos;
       for (const otherKey of desk.keys()) {
@@ -1043,15 +1072,19 @@ export async function clearBlueprintConflicts(
         if (!expected || isAirState(expected) || isStructureVoidState(expected)) continue;
         if (blockIdOf(expected) === blockIdOf(entry.actual)) {
           protectedHits.push(`${cellText({ x: cx, y: cy, z: cz })} 属于已有蓝图「${other.key}」`);
+          if (!hitBoxes.has(other.key)) {
+            hitBoxes.set(other.key, `「${other.key}」占 [${ax},${ay},${az}]..[${ax + sx - 1},${ay + sy - 1},${az + sz - 1}]`);
+          }
           break;
         }
       }
     }
     if (protectedHits.length > 0) {
+      const boxSummary = [...hitBoxes.values()].slice(0, 3).join('；');
       throw new SkillBlocked(
         `清场命中其他已绑定蓝图结构格，建筑模式下已保护未拆：${protectedHits.slice(0, 3).join('、')}`
         + (protectedHits.length > 3 ? ` 等共 ${protectedHits.length} 格` : '')
-        + '（可调整锚点避开，或加 skipConflicts:true 跳过重叠格）',
+        + `（${boxSummary}；请把新蓝图锚点移出上述包围盒外空地，或加 skipConflicts:true 跳过重叠格，不要原地重试）`,
         protectedHits.slice(0, 4),
       );
     }
@@ -1666,9 +1699,12 @@ export async function gradeSiteArea(
   }
   const skippedUnplaceable = new Set<string>();
   const approaches = new PlacementApproaches();
-  let fillFailStreak = 0;
+  let lastLayerY: number | null = null;
+  let layerFailStreak = 0;
+  let totalFailChunks = 0;
+  const MAX_TOTAL_FILL_FAIL_CHUNKS = 8;
 
-  while (actions < maxActions && Date.now() < deadline && fillFailStreak < 3) {
+  while (actions < maxActions && Date.now() < deadline && totalFailChunks < MAX_TOTAL_FILL_FAIL_CHUNKS) {
     checkAbort(ctx);
     const me = mePos();
     const active = pendingFill
@@ -1693,8 +1729,19 @@ export async function gradeSiteArea(
       break;
     }
     // Keep one horizontal layer per chunk so bottom layers become references for upper layers.
+    // If an unreachable cliff-bottom layer stalls after 3 failed chunks, skip the rest of that
+    // unreachable layer instead of aborting upper reachable layers.
     const lowestY = active[0]!.y;
+    if (lastLayerY !== lowestY) {
+      lastLayerY = lowestY;
+      layerFailStreak = 0;
+    }
     const layerCells = active.filter((c) => c.y === lowestY);
+    if (layerFailStreak >= 3) {
+      for (const c of layerCells) skippedUnplaceable.add(cellKeyOf(c));
+      unreachable += layerCells.length;
+      continue;
+    }
     const chunkSize = Math.min(16, maxActions - actions, available, layerCells.length);
     const chunk = layerCells.slice(0, chunkSize);
     const innerCtx: SkillContext = {
@@ -1728,11 +1775,13 @@ export async function gradeSiteArea(
       usedMaterials.add(mat);
       filled += chunkFilled;
       actions += chunkFilled;
-      fillFailStreak = 0;
+      layerFailStreak = 0;
+      totalFailChunks = 0;
       ctx.progress?.(actions, Math.max(1, plannedTotal));
     } else {
       unreachable += chunk.length;
-      fillFailStreak++;
+      layerFailStreak++;
+      totalFailChunks++;
     }
   }
   } finally {
@@ -1879,7 +1928,9 @@ export async function skillLevelSite(
       );
     }
     throw new SkillBlocked(
-      `整平${scopeLabel}没能推进（待削 ${plan.shaveCells.length} 格、待填 ${plan.fillCells.length} 格，有 ${res.unreachable} 处够不到或贴不住）；请走近再试`,
+      `整平${scopeLabel}没能推进（待削 ${plan.shaveCells.length} 格、待填 ${plan.fillCells.length} 格，有 ${res.unreachable} 处够不到或贴不住）；`
+      + `若是悬崖边深坑或墙内封闭底洞，请先走近坑边低处或换边整平，不要在原地重复重试同一 level`,
+      plan.fillCells.slice(0, 4).map((c) => `待填样本 ${cellText(c)}`),
     );
   }
 
@@ -2157,9 +2208,16 @@ export async function skillBuildBlueprint(
     const carried = carriedTally(bot);
     const stored = desk.stored();
     const bill = billForSteps(todo, { carried, stored });
+    const overlaps = findOverlappingBoundBlueprints(desk, site.key, anchor, site.blueprint.size_xyz);
+    const overlapWarning = overlaps.length > 0
+      ? `⚠ 选址重叠预警：当前锚点 [${anchor.join(',')}]（范围 [${anchor[0]},${anchor[1]},${anchor[2]}]..[${anchor[0] + site.blueprint.size_xyz[0] - 1},${anchor[1] + site.blueprint.size_xyz[1] - 1},${anchor[2] + site.blueprint.size_xyz[2] - 1}]）与已有已绑定蓝图重叠：`
+        + overlaps.slice(0, 3).map((o) => `「${o.key}」[${o.min.join(',')}]..[${o.max.join(',')}]`).join('、')
+        + `。建筑模式会保护已有蓝图结构格不被清场拆除；请把新蓝图锚点移出上述范围外空地（例如 x >= ${Math.max(...overlaps.map((o) => o.max[0])) + 2} 或 z >= ${Math.max(...overlaps.map((o) => o.max[2])) + 2}），或确实要替换时先拆旧建筑/加 skipConflicts:true。`
+      : '';
     const lines = [
       `试算${head}:已经对上 ${diff.matched} 格,还差 ${diff.missing} 格(${todo.length} 步)`
         + `;${conflictNote}${unknownNote}。`,
+      overlapWarning,
       `料:${blueprintBillText(todo, carried, stored,
         ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined)}。`,
       `${reachText(todo, bill.reachableSteps, total, total - diff.remaining.length)}`

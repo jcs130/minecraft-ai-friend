@@ -73,6 +73,31 @@ export function assertInventoryClicksReady(bot: Bot): void {
   }
 }
 
+/**
+ * 若当前仅有一笔正常在途点击（phase==='pending'），短时等待其服务端同步完成再继续，
+ * 避免反射战斗换剑与主脑任务换手在 100–300ms 竞态窗口内立刻误报失败；
+ * 若已进入 quarantined 安全屏障则立刻抛出，绝不绕过屏障。
+ */
+export async function waitForPendingInventoryClick(
+  bot: Bot,
+  timeoutMs = 1_500,
+  checkActive?: () => void,
+): Promise<void> {
+  const state = states.get(bot);
+  if (!state || state.phase === 'ready') return;
+  if (state.phase !== 'pending') {
+    assertInventoryClicksReady(bot);
+    return;
+  }
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (state.phase === 'pending' && Date.now() < deadline) {
+    checkActive?.();
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+  checkActive?.();
+  assertInventoryClicksReady(bot);
+}
+
 /** Use the latest packet-backed cursor before authorizing an outside click. */
 export function assertAuthoritativeInventoryCursor(bot: Bot, window: Window,
   expected: Pick<NonNullable<Window['selectedItem']>, 'type' | 'count' | 'metadata' | 'nbt'>): void {

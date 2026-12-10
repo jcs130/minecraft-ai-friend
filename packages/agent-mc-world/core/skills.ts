@@ -1392,10 +1392,10 @@ function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
       : `${at} take 要 item+count(定量取物),或 at+all:true(取指定容器的可取物)` };
   }
   if (c.count === undefined || c.count === null) {
-    return { error: `${at} take 定量取物必须写 count(1-64),不再默认成 1` };
+    return { error: `${at} take 定量取物必须写 count(1-1728),不再默认成 1` };
   }
-  const count = intIn(c.count, 1, 64, 1);
-  if (count === null) return { error: `${at} take 的 count 要在 1-64 之间` };
+  const count = intIn(c.count, 1, 1728, 1);
+  if (count === null) return { error: `${at} take 的 count 要在 1-1728 之间` };
   const pick = str(c.pick);
   return {
     step: {
@@ -2375,7 +2375,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     parse: parseTake,
     fields: [
       { key: 'item', kind: 'string', hint: '物品英文 id', doc: '定量取物时与 count 一起写' },
-      { key: 'count', kind: 'opaque', schema: { type: 'integer', minimum: 1, maximum: 64 }, doc: '定量取物必须显式写;不默认数量' },
+      { key: 'count', kind: 'opaque', schema: { type: 'integer', minimum: 1, maximum: 1728 }, doc: '定量取物必须显式写(1-1728,支持跨多组自动连取);不默认数量' },
       { key: 'at', kind: 'anchor', error: `take 的 at 要 [x,y,z](${RELATIVE_HINT})`, doc: '点名哪一格容器' },
       { key: 'from', kind: 'enum', values: ['open'], error: 'from 只认 open', doc: '从当前打开的容器窗口取;不写 = 找附近箱子' },
       { key: 'all', kind: 'flag', doc: '整箱取。只想取一种物品用 item+count 并省略 all；炉子有原料时保留原料和燃料' },
@@ -2467,7 +2467,7 @@ const SKILL_DOC_TAIL = `坐标写成 [x,y,z];at 是一个坐标,anchors 是一�
 until 名单认带井号的 ${UNTIL_CATEGORY_DOC}。
 **写一个真实物品 id 就只认它自己**:obsidian 不会拿哭泣的黑曜石顶,torch 不是灵魂火把,
 chest 不是末影箱,dirt 不是土径 —— 要"随便哪种木板"就写裸类别名 planks。
-count 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 ${FIND_STATIC_MAX})。
+take 的 count 为 1-1728(支持跨多组一次取足),其余技能 count 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 ${FIND_STATIC_MAX})。
 "needs" 声明这一步依赖哪些更早的步(序号 1 起);"needs":[] = 独立步。缺省见字段说明。
 容器窗口在每单结束时关闭；from/into:"open" 的搬运和开窗步骤须在同一次 mc_do.steps 中，不能跨单沿用窗口。
 每一步都会核验:判据由执行器按 (skill, 参数) 推,达成与落空都写进回执

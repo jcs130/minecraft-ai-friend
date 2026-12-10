@@ -101,15 +101,29 @@ describe('build-mode scaffold isolation & blueprint/foundation protection', () =
     expect(m.canDig).toBe(true);
     expect(m.scafoldingBlocks).toEqual([cobbleId, dirtId, planksId]);
 
-    // If user policy disabled cobblestone-only scaffold without dirt, build mode does NOT allow cobblestone.
+    // If user policy had cobblestone-only scaffold (non-empty), build mode strips cobblestone
+    // and falls back to dedicated dirt scaffolds instead of silently disabling build scaffolding.
     m.scafoldingBlocks = [cobbleId];
     const releaseCobbleOnly = enterBlueprintBuildScaffold(bot, { siteKey: 'castle-v2' });
+    try {
+      expect(m.canDig).toBe(false);
+      expect(m.scafoldingBlocks).toContain(dirtId);
+      expect(m.scafoldingBlocks).not.toContain(cobbleId);
+      expect(m.allow1by1towers).toBe(true);
+    } finally {
+      releaseCobbleOnly();
+    }
+    expect(m.scafoldingBlocks).toEqual([cobbleId]);
+
+    // If user policy explicitly disabled scaffolding (scaffold: []), build mode honors disabled scaffolding.
+    m.scafoldingBlocks = [];
+    const releaseDisabled = enterBlueprintBuildScaffold(bot, { siteKey: 'castle-v2' });
     try {
       expect(m.canDig).toBe(false);
       expect(m.scafoldingBlocks).toEqual([]);
       expect(m.allow1by1towers).toBe(false);
     } finally {
-      releaseCobbleOnly();
+      releaseDisabled();
     }
   });
 

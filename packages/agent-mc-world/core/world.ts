@@ -4944,11 +4944,11 @@ export class MinecraftWorld implements World {
           }
           // A short move can reveal a wall, a shore, or a newly placed block.
           // Only compress a verified repeat. Full reads and paging always remain available.
-          if (unchanged && !hasCursor && (nextSameMode > 4 || nextTotal > 10)) {
+          if (unchanged && !hasCursor && (nextSameMode > 3 || nextTotal > 8)) {
             const brief = { status: 'throttled', mode: parsed.mode, detail, changed: false,
               query_anchor: anchor, observed_at: observedAt, since: previous.observedAt,
               ...(next ? { next_safe_read: next } : {}),
-              ...(!next ? { hint: '场景未变，勿连续轮询 mc_observe；请直接提交动作或 end_turn。' } : {}),
+              hint: '场景未变，勿连续轮询 mc_observe；请直接提交动作（mc_do / mc_worker / mc_script）或 end_turn。',
               note: runningTask ? '同范围读数未变。' + TASK_DELIVERY_HINT : '同范围读数未变，已省略重复摘要。可继续行动，需明细传 detail:"full"。' };
             return reply({ ...brief, readout }, false, readout, brief);
           }
@@ -5039,8 +5039,8 @@ export class MinecraftWorld implements World {
                 } : {}),
                 since: previous.observedAt,
                 observed_at: observedAt,
-                note: !next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 5
-                  ? '与上次读数完全一致；场景未变时可直接行动或结束本轮。'
+                note: !next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 3
+                  ? '已连续观察多次，与上次读数完全一致；场景未变时请直接行动或结束本轮。'
                   : '与上次读数完全一致，无变化。',
               }
             : {
@@ -6282,7 +6282,7 @@ export class MinecraftWorld implements World {
           return this.buildSubmapOptions(bot);
         } } : {}),
         includeHud: args.include_hud === true,
-        timeoutMs: 25_000,
+        timeoutMs: mode === 'godview' ? 45_000 : 25_000,
         signal: ctx.signal,
       });
       if (mode === 'godview' && godViewShowcase && current()) {

@@ -21,7 +21,7 @@
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { pathSupportBackoffs } from './path-support-backoff.ts';
-import { isBuildModePathScaffold } from './scaffold-material.ts';
+import { BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold } from './scaffold-material.ts';
 import { Movements } from 'mineflayer-pathfinder';
 import AStar from 'mineflayer-pathfinder/lib/astar.js';
 import type { Logger } from './support/host-contract.ts';
@@ -278,8 +278,9 @@ export function enterBuildModePathGuard(
         const name = reg.items?.[id]?.name;
         return typeof name === 'string' && isBuildModePathScaffold(name);
       });
-      if (dedicated.length > 0 && reg.itemsByName) {
-        for (const extra of ['coarse_dirt', 'rooted_dirt', 'mud']) {
+      // 若策略允许垫脚（非空）但仅配置了圆石/木板等非泥土方块，建造模式自动切到专用泥土垫脚而非静默禁用垫脚。
+      if (reg.itemsByName) {
+        for (const extra of BUILD_MODE_PATH_SCAFFOLDS) {
           const extraId = reg.itemsByName[extra]?.id;
           if (extraId !== undefined && !dedicated.includes(extraId)) dedicated.push(extraId);
         }

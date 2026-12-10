@@ -403,6 +403,22 @@ describe('equipment server confirmation', () => {
     expect(rig.sent).toEqual([9]);
   });
 
+  it('waits for an in-flight combat hand swap to settle instead of throwing InventoryClickSyncError immediately', async () => {
+    vi.useFakeTimers();
+    const rig = equipmentServer({ version: '1.21.1' });
+    rig.seed(9, 'iron_sword'); rig.seed(44, 'cobblestone', 16);
+    const sword = rig.inventory.slots[9];
+    // Reflexive combat starts swapping iron_sword into hand (in-flight pending click).
+    const first = equipHandConfirmed(rig.bot, sword);
+    await vi.advanceTimersByTimeAsync(40);
+    // Main-brain attack skill invokes equipHandConfirmed for the same sword while click is still pending.
+    const second = equipHandConfirmed(rig.bot, sword);
+    await vi.runAllTimersAsync();
+    await Promise.all([first, second]);
+    expect(rig.bot.heldItem?.name).toBe('iron_sword');
+    expect(rig.server.selectedItem).toBeNull();
+  });
+
   it('returns armor to inventory only after server pickup and cursor recovery are confirmed', async () => {
     vi.useFakeTimers();
     const rig = equipmentServer();
