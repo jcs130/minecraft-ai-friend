@@ -1,7 +1,7 @@
 {
   "viewer": {
     "repository": "https://github.com/jcs130/mc-visual-console",
-    "commit": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c",
+    "commit": "791bcaa22c4887fecb558c8ecae4178aa12b02b0",
     "assetPack": "java-1.21.1",
     "additionalPacks": [
       "java-1.20.6",
@@ -9,8 +9,8 @@
       "java-1.21.5"
     ],
     "preset": null,
-    "artifact": "vendor/mc-visual-console-java-1.21.1-b7d46fb9-compatible.tgz",
-    "sha256": "39230991657f0bc33a791eadbcbc01aca53dac8bb73639254ac1bf9da466c310",
+    "artifact": "vendor/mc-visual-console-java-1.21.1-791bcaa2-compatible.tgz",
+    "sha256": "28def67c20140aeafc5531982cba1e3d4f4cac8df92b5b70677487807388ab5b",
     "soundPacks": [
       "java-1.21.1-sounds",
       "java-1.20.6-sounds",
@@ -31,8 +31,8 @@
       "filesCheckedAgainstCurrentSharedAssetPacks": 28
     },
     "previousFrozenInput": {
-      "commit": "55301c59ad927f307751ac82eb9b6435b734038d",
-      "sha256": "5c18067702eb43d7da441bce3a3bd88add46914365df86ab05a5a086364b34a3"
+      "commit": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c",
+      "sha256": "39230991657f0bc33a791eadbcbc01aca53dac8bb73639254ac1bf9da466c310"
     },
     "originalAssetInput": {
       "commit": "4da993d1d96e79c7ba195ef38d49976250a621aa",
@@ -47,10 +47,10 @@
       {
         "version": "1.21.1",
         "clientJarSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
-        "browserBundleSha256": "8cf227b26984d468317777c566ebac900f4abc121a4c7d19e0eafb25b5cc155b",
+        "browserBundleSha256": "edbe9c64eb5b23fe526392380f9477c09bdabc62111d12a6ba6204eee8d714fc",
         "mesherSha256": "eccc36223eb41b696a3cbedf31a80b3b6b101323f2e71578fc77699fc38e5074",
         "buildSource": {
-          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceSha256": "81f9178fbe46bb338514e914442195b42a81872c4d6aa4565e16db913bb4d1f1",
           "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -78,15 +78,15 @@
           "javaTextPixelParityVerified": false
         },
         "rebuiltForThisArchive": true,
-        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
+        "rendererUpstreamMerge": "791bcaa22c4887fecb558c8ecae4178aa12b02b0"
       },
       {
         "version": "1.20.6",
         "clientJarSha256": "02dfd345ac1ad55692d5dbc8486ac7e4fea72cd54ac494a79cd48963048e56b2",
-        "browserBundleSha256": "ae1496ac4ce22347572879ace2fd9f820497895a3d4b5d2113ad2a7ff9fbd0b9",
+        "browserBundleSha256": "c02300a50cc41a69381b89dad2ec138b920cf45be03e2f9c016168e6eddb6358",
         "mesherSha256": "0dce439b61fe1af9cdae6ee555c5ce4c64d138baee1cd0e3f4a903d204841683",
         "buildSource": {
-          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceSha256": "81f9178fbe46bb338514e914442195b42a81872c4d6aa4565e16db913bb4d1f1",
           "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -114,15 +114,15 @@
           "javaTextPixelParityVerified": false
         },
         "rebuiltForThisArchive": true,
-        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
+        "rendererUpstreamMerge": "791bcaa22c4887fecb558c8ecae4178aa12b02b0"
       },
       {
         "version": "1.21.11",
         "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
-        "browserBundleSha256": "3f0cf11d65188f5900dd3d608d5d6e0a40aebc73e88641aba6b7a89e195e3271",
+        "browserBundleSha256": "d2c4eb84297150befef06b6263d32dcf3ef638b4791a09cc0150c35a8d3476ba",
         "mesherSha256": "59f16d54e5b172e0c0f64b3697fad7eb8e5d52b34095a6bcf1d341c7593be57e",
         "buildSource": {
-          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceSha256": "81f9178fbe46bb338514e914442195b42a81872c4d6aa4565e16db913bb4d1f1",
           "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -150,15 +150,15 @@
           "javaTextPixelParityVerified": false
         },
         "rebuiltForThisArchive": true,
-        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
+        "rendererUpstreamMerge": "791bcaa22c4887fecb558c8ecae4178aa12b02b0"
       },
       {
         "version": "1.21.5",
         "clientJarSha256": "522672ad20b460c02c2e39b6c5035ef6a849af28eb11ab2ac7eb293d395a8c11",
-        "browserBundleSha256": "a9e156cbb057b86ee2aaf4237cae477a2a5aca51b0e6a9612e74eecbc68fa27b",
+        "browserBundleSha256": "668f692733e41f411b0cf28dd03a592363a9039ad76f3d275c457edce1f2645f",
         "mesherSha256": "9362f28e5aa484204b9fe16752912fedc61e02a75516ce3f995bfe06c36c8fd2",
         "buildSource": {
-          "sourceSha256": "172593621c05f4cd6fdb2933190a4ed6118d3677865ce17a1cf6a3cd4562963c",
+          "sourceSha256": "81f9178fbe46bb338514e914442195b42a81872c4d6aa4565e16db913bb4d1f1",
           "sourceFiles": 467,
           "scope": "renderer_source_host_adapters_and_asset_preparation"
         },
@@ -167,7 +167,7 @@
         "viewerContent": null,
         "textDisplays": null,
         "rebuiltForThisArchive": true,
-        "rendererUpstreamMerge": "b7d46fb9c3d88f1db080a6bfba819aaa67a1a44c"
+        "rendererUpstreamMerge": "791bcaa22c4887fecb558c8ecae4178aa12b02b0"
       },
       {
         "version": "26.1",

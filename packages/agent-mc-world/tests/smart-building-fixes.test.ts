@@ -60,28 +60,28 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
       ],
     });
     if ('error' in compiled) throw new Error(compiled.error);
-    const saveRes = await call({ save: { key: 'jungle-shelter-v2', name: '丛林小屋', ...compiled.submission } });
+    const saveRes = await call({ save: { key: 'build-b', name: '丛林小屋', ...compiled.submission } });
     expect(saveRes.failed).not.toBe(true);
-    book.bind('jungle-shelter-v2', [-680, 63, 434]);
-    book.progress('jungle-shelter-v2', 4);
+    book.bind('build-b', [-680, 63, 434]);
+    book.progress('build-b', 4);
 
     // 1. Direct replace_material swaps all white_wool -> spruce_planks in 1 call and preserves anchor.
     const rep1 = await call({
-      replace_material: { key: 'jungle-shelter-v2', from: 'white_wool', to: 'spruce_planks' },
+      replace_material: { key: 'build-b', from: 'white_wool', to: 'spruce_planks' },
     });
     expect(rep1.failed).not.toBe(true);
     expect(rep1.text).toContain('已一键换料');
     expect(rep1.text).toContain('已生效且保留原工地锚点');
     expect(rep1.text).toContain('white_wool→spruce_planks');
-    expect(book.binding('jungle-shelter-v2')?.anchor).toEqual([-680, 63, 434]);
-    const after1 = book.get('jungle-shelter-v2')!.blueprint;
+    expect(book.binding('build-b')?.anchor).toEqual([-680, 63, 434]);
+    const after1 = book.get('build-b')!.blueprint;
     expect(after1.layers.flat(2).some((s) => s.startsWith('minecraft:white_wool'))).toBe(false);
     expect(after1.layers[1]![0]![1]).toBe('minecraft:spruce_planks');
 
     // 2. Patch with ops:[{op:'replace_material',...}] (model's natural syntax) preserves stair facing/half properties.
     const rep2 = await call({
       patch: {
-        key: 'jungle-shelter-v2',
+        key: 'build-b',
         ops: [
           { op: 'replace_material', from: 'oak_stairs', to: 'spruce_stairs' },
           { op: 'replace_material', from: 'glass', to: 'oak_planks' },
@@ -91,8 +91,8 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(rep2.failed).not.toBe(true);
     expect(rep2.text).toContain('oak_stairs→spruce_stairs');
     expect(rep2.text).toContain('glass→oak_planks');
-    expect(book.binding('jungle-shelter-v2')?.anchor).toEqual([-680, 63, 434]);
-    const after2 = book.get('jungle-shelter-v2')!.blueprint;
+    expect(book.binding('build-b')?.anchor).toEqual([-680, 63, 434]);
+    const after2 = book.get('build-b')!.blueprint;
     expect(after2.layers[1]![4]![2]).toBe('minecraft:oak_planks');
     const roofStairs = after2.layers[3]!.flat().filter((s) => s.startsWith('minecraft:spruce_stairs'));
     expect(roofStairs.length).toBeGreaterThan(0);
@@ -447,19 +447,19 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
       ],
     });
     if ('error' in compiled) throw new Error(compiled.error);
-    await call({ save: { key: 'jungle-shelter-v2', name: '丛林木屋', ...compiled.submission } });
-    book.bind('jungle-shelter-v2', [-785, 63, 452]);
+    await call({ save: { key: 'build-b', name: '丛林木屋', ...compiled.submission } });
+    book.bind('build-b', [-785, 63, 452]);
 
     // inspect summary immediately shows replace_material with the missing material
-    const inspect = await call({ inspect: { key: 'jungle-shelter-v2' } });
+    const inspect = await call({ inspect: { key: 'build-b' } });
     expect(inspect.failed).not.toBe(true);
     expect(inspect.text).toContain('replace_material');
-    expect(inspect.text).toContain('"key":"jungle-shelter-v2"');
+    expect(inspect.text).toContain('"key":"build-b"');
 
     // camelCase op "replaceMaterial" inside patch.ops succeeds in 1 call and mentions confirm:true
     const camelPatch = await call({
       patch: {
-        key: 'jungle-shelter-v2',
+        key: 'build-b',
         ops: [{ op: 'replaceMaterial', from: 'white_wool', to: 'spruce_planks' }],
       },
     });
@@ -474,7 +474,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     const added = parseGoal({
       add: {
         kind: 'build',
-        target: 'jungle-shelter-v2',
+        target: 'build-b',
         text: '给扛枪建丛林木屋',
         plan: [{ do: '完工', judgment: '全部建成' }],
       },
@@ -486,7 +486,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     applyGoal(table, blocked, stamp);
 
     const line = goalLine(table.list[0]!, (k) => book.noteOf(k));
-    expect(line).toContain('蓝图 jungle-shelter-v2:');
+    expect(line).toContain('蓝图 build-b:');
     expect(line).toContain('锚点[-785,63,452]');
     const snap = goalSnapshotLine(table.list, (k) => book.noteOf(k));
     expect(snap).toContain('replace_material');
@@ -499,7 +499,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
         slot: 3,
         revision: 1,
         text: '给扛枪建丛林木屋',
-        blueprintKey: 'jungle-shelter-v2',
+        blueprintKey: 'build-b',
         anchor: [-785, 63, 452],
         missingItem: 'white_wool',
         missingCount: 79,
@@ -508,7 +508,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     });
     expect(idleLines).toHaveLength(1);
     expect(idleLines[0]).toContain('replace_material');
-    expect(idleLines[0]).toContain('jungle-shelter-v2');
+    expect(idleLines[0]).toContain('build-b');
     expect(idleLines[0]).toContain('"resume":3');
   });
 
@@ -911,7 +911,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     m.allow1by1towers = false;
     m.scafoldingBlocks = [dirtId];
     bot.pathfinder.movements = m;
-    const zone = { key: 'jungle-shelter-v2', min: [-5, 63, -5] as const, max: [5, 72, 5] as const, materials: ['jungle_planks'] };
+    const zone = { key: 'build-b', min: [-5, 63, -5] as const, max: [5, 72, 5] as const, materials: ['jungle_planks'] };
     setSiteZones(m, () => [zone]);
     setNoPlaceCells(m, (x, y, z) => x === 0 && y === 63 && z === 0);
     (m as unknown as { __siteZones: readonly typeof zone[] | null }).__siteZones = [zone];
@@ -924,7 +924,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
 
     // With lease (intended excludes interior air 0,64,0): 1x1 tower up is allowed, safeToBreak on floor is STILL false.
     const intended = new Set<string>(['0,63,0', '1,64,0']);
-    const release = enterBlueprintBuildScaffold(bot, { siteKey: 'jungle-shelter-v2', intended });
+    const release = enterBlueprintBuildScaffold(bot, { siteKey: 'build-b', intended });
     try {
       expect(m.allow1by1towers).toBe(true);
       const duringUp = (m.getNeighbors(startNode as never) as Array<{ x: number; y: number; z: number }>)

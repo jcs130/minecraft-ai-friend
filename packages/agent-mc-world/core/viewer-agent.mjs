@@ -591,7 +591,7 @@ function createViewerAgentBridge(bot, {
         remainingMs: Math.max(0, presentation.until - time)
       } : null
     });
-    const signature = JSON.stringify(frame);
+    const signature = JSON.stringify(frame, (key, value) => key === "remainingMs" ? void 0 : value);
     for (const [socket, sent] of sockets) {
       if (socket.connected === false) continue;
       const activityRevision = r?.activity.revision ?? -1, activityEpoch = r?.epoch ?? "";

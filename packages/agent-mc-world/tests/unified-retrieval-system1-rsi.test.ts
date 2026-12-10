@@ -361,6 +361,34 @@ describe('Unified Hybrid Retrieval + System 1 + RSI Loop', () => {
     expect(page.entries).toEqual([]);
   });
 
+  it('reads only the active known world ledger via unified knowledge even for a key containing unknown-world', async () => {
+    const dir = tempDir();
+    const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir }));
+    try {
+      const memory = r.world.tools().find(tool => tool.name === 'mc_memory')!;
+      const knowledge = r.world.tools().find(tool => tool.name === 'mc_knowledge')!;
+      const host = { role: 'main' as const, log: nullLogger() };
+      const remember = (summary: string) => memory.handler({ action: 'remember', kind: 'lesson', summary,
+        content: '测试从港口坐船跨海时先核对木船。', source: { kind: 'agent_note', speaker: 'tester' },
+      }, host);
+      const recall = async () => {
+        const reply = await knowledge.handler({ source: 'all', query: '坐船跨海', limit: 3 }, host);
+        return JSON.parse(typeof reply === 'string' ? reply : reply.text).sections.memory
+          .map((entry: { summary: string }) => entry.summary);
+      };
+      await remember('坐船跨海：未识别世界时的服务器通用笔记');
+      installWorldIdentity(r.bot as any);
+      r.bot._client.emit('login', { worldName: 'fixture:unknown-world' });
+      await remember('坐船跨海：东港路线');
+      expect(await recall()).toEqual(['坐船跨海：东港路线']);
+      r.bot._client.emit('respawn', { worldName: 'fixture:western_harbor' });
+      await remember('坐船跨海：西港路线');
+      expect(await recall()).toEqual(['坐船跨海：西港路线']);
+      r.bot._client.emit('respawn', { worldName: 'fixture:unknown-world' });
+      expect(await recall()).toEqual(['坐船跨海：东港路线']);
+    } finally { r.close(); }
+  });
+
   it('projects a matching route diagnosis to task metadata, never a stale destination or unrelated lesson', async () => {
     const dir = tempDir();
     const r = methodHarness('1.21.1', () => new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir }));

@@ -185,30 +185,45 @@ export const MANA_READY_SCRIPT = `(() => {
     const filled = skills.querySelector('[data-skill-list] .corti-skill, [data-ability-list] .corti-ability');
     skills.setAttribute('data-ready', (known || filled) ? '1' : '0');
   };
+  let lastStatsSig = '';
   const stats = async () => {
+    if (document.hidden) return;
     try {
       const response = await fetch('/server-display', {cache:'no-store'});
       if (!response.ok) return;
       const data = await response.json();
+      const rows = (data.stats && data.stats.length) ? data.stats.slice(0,16) : [];
+      const now = Date.now();
+      const sig = rows.map(s => s.label + '=' + s.value + ':' + (now - s.at > 300000 ? 1 : 0)).join('|');
       let root = document.getElementById('corti-server-stats');
+      if (!rows.length) {
+        if (root && !root.hidden) { root.replaceChildren(); root.hidden = true; }
+        lastStatsSig = '';
+        return;
+      }
+      if (root && sig === lastStatsSig && !root.hidden) { dock(); return; }
+      lastStatsSig = sig;
       if (!root) { root = document.createElement('aside'); root.id='corti-server-stats'; document.body.append(root); }
       dock();
-      root.replaceChildren(); root.hidden = !(data.stats && data.stats.length);
-      if (root.hidden) return;
+      root.replaceChildren(); root.hidden = false;
       const title=document.createElement('strong'); title.textContent='服务器读数'; root.append(title);
-      for (const stat of data.stats.slice(0,16)) {
+      for (const stat of rows) {
         const row=document.createElement('div'); row.textContent=stat.label+' '+stat.value;
         row.title=stat.source+' · '+new Date(stat.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' Asia/Shanghai · '+stat.text;
-        if (Date.now()-stat.at>300000) row.textContent+='（历史）';
+        if (now-stat.at>300000) row.textContent+='（历史）';
         root.append(row);
       }
       const footer=document.createElement('small'); footer.textContent='悬停查看来源与收包时间'; root.append(footer);
     } catch {}
   };
   const start = () => {
-    stats(); setInterval(stats,2000);
+    stats(); setInterval(stats,5000);
     sync();
-    if (document.body) new MutationObserver(sync).observe(document.body, { subtree: true, childList: true, characterData: true });
+    // Observe only direct children of body (re-docking #agent-activity on reconnect)
+    // instead of a full-document subtree/characterData observer.
+    if (document.body) new MutationObserver(sync).observe(document.body, { childList: true });
+    const skills = document.getElementById('corti-skills');
+    if (skills) new MutationObserver(sync).observe(skills, { subtree: true, childList: true, characterData: true });
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
   else start();
@@ -1289,8 +1304,21 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         schedulePublishBlockEntities();
         socket.emit(event, payload);
       } else if (event === 'blockUpdate') {
-        const update = payload as { pos: { x: number; z: number } };
-        refreshChunkEntities(update.pos.x, update.pos.z);
+        const update = payload as { pos: { x: number; y?: number; z: number } };
+        const origin = { x: Math.floor(update.pos.x / 16) * 16, z: Math.floor(update.pos.z / 16) * 16 };
+        const chunkKey = `${origin.x},${origin.z}`;
+        const existing = chunkEntities.get(chunkKey);
+        const col = bot.world.getColumn(origin.x / 16, origin.z / 16) as unknown as {
+          blockEntities?: Record<string, unknown>;
+        } | null;
+        const blockKey = Number.isInteger(update.pos.y)
+          ? `${update.pos.x},${update.pos.y},${update.pos.z}`
+          : null;
+        const hadEntity = existing ? (blockKey ? blockKey in existing : Object.keys(existing).length > 0) : false;
+        const hasColEntities = Boolean(col?.blockEntities && Object.keys(col.blockEntities).length > 0);
+        if (hadEntity || hasColEntities) {
+          refreshChunkEntities(update.pos.x, update.pos.z, false);
+        }
         socket.emit(event, payload);
       } else if (event !== 'entity') socket.emit(event, payload);
       return true;
@@ -1513,9 +1541,21 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           stage, blockName: block!.name, mergedShape: diggingShape(block!) });
       }
     };
+    let lastAvatarSig = '';
+    let lastAvatarSentAt = 0;
     const publishAvatar = () => {
       if (active && bot.entity && entityTransportWritable()) {
-        socket.emit('avatarState', avatarState(bot, ++sequence, shieldRaised, options.remoteTextures, ownSkin, shieldHand));
+        const state = avatarState(bot, sequence + 1, shieldRaised, options.remoteTextures, ownSkin, shieldHand);
+        const now = Date.now();
+        const sig = JSON.stringify({ ...state, seq: 0, sequence: 0, capturedAt: 0 });
+        if (sig !== lastAvatarSig || now - lastAvatarSentAt >= 1_000) {
+          sequence++;
+          state.seq = sequence;
+          state.sequence = sequence;
+          lastAvatarSig = sig;
+          lastAvatarSentAt = now;
+          socket.emit('avatarState', state);
+        }
         publishDigging();
       }
     };
