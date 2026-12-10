@@ -226,7 +226,7 @@ export function renderExplorationPulse(pulse: ExplorationPulse): string {
   }
   const hint = pulse.working || pulse.activeGoalsCount > 0
     ? '按现有任务和目标安排探索；前沿记录不代表路线已验证。'
-    : '空闲时可用 mc_options {intent:"explore"} 比较新方向，按需用 mc_goal 登记，核验路线后行动。';
+    : '可用 mc_options {intent:"explore"} 核验新方向并用 mc_goal 登记，或 {intent:"inspire"} 查玩法。';
   const text = `[探索与成长脉搏] ${parts.join('；')}。${hint}`;
   const cap = pulse.pacingLoop ? 440 : 380;
   return text.length > cap ? `${text.slice(0, cap - 3)}...` : text;

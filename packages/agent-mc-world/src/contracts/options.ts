@@ -1,5 +1,5 @@
 /** Discovery data, not an executable plan, current permission or model policy. */
-export const MINECRAFT_OPTION_INTENTS = ['food', 'equipment', 'travel', 'water', 'inventory', 'explore', 'method'] as const;
+export const MINECRAFT_OPTION_INTENTS = ['food', 'equipment', 'travel', 'water', 'inventory', 'explore', 'method', 'inspire'] as const;
 export type MinecraftOptionIntent = typeof MINECRAFT_OPTION_INTENTS[number];
 export interface MinecraftOption {
   id: string;

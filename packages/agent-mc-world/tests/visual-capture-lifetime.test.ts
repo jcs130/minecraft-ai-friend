@@ -6,8 +6,9 @@ const viewerUrl = 'http://127.0.0.1:28985/';
 const png = Buffer.from('png');
 const makeScreenshot = () => Promise.resolve(png);
 
-function captureHarness() {
+function captureHarness(captureLane = true) {
   let captureSessions = 0;
+  const captureTransitions: boolean[] = [];
   const pages: Array<{ close: ReturnType<typeof vi.fn> }> = [];
   const controls = { beforeRelease: async () => {}, renewOk: true, screenshot: makeScreenshot };
   const browserClose = vi.fn(async () => {});
@@ -19,7 +20,10 @@ function captureHarness() {
         goto: async () => { captureSessions++; },
         addStyleTag: async () => {},
         waitForFunction: async () => ({ jsonValue: async () => 'ready', dispose: async () => {} }),
-        evaluate: async (_callback: unknown, value?: boolean) => value === undefined ? 120 : undefined,
+        evaluate: async (callback: () => unknown, value?: boolean) => {
+          if (value !== undefined && callback.toString().includes('__mcViewerSetPaused')) captureTransitions.push(value);
+          return value === undefined ? 120 : undefined;
+        },
         locator: () => ({ screenshot: controls.screenshot }),
         close: vi.fn(async () => {}),
       };
@@ -30,7 +34,7 @@ function captureHarness() {
   } as unknown as Browser));
   const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (String(input).endsWith('/healthz')) {
-      return Response.json({ ok: true, maxCaptureSessions: 1, captureSessions });
+      return Response.json(captureLane ? { ok: true, maxCaptureSessions: 1, captureSessions } : { ok: true });
     }
     if (init?.method === 'DELETE') {
       await controls.beforeRelease();
@@ -40,7 +44,7 @@ function captureHarness() {
     return new Response(null, { status: controls.renewOk ? 204 : 404 });
   });
   const manager = new MinecraftViewCaptureManager({ fetcher, launchBrowser });
-  return { manager, fetcher, pages, launchBrowser, browserClose, controls, active: () => captureSessions };
+  return { manager, fetcher, pages, launchBrowser, browserClose, controls, captureTransitions, active: () => captureSessions };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -120,5 +124,21 @@ it('waits for an in-progress idle release before reserving a replacement capture
   } finally {
     release.resolve();
     await manager.stop();
+  }
+});
+
+it('pauses warmed capture rendering and wakes only a reused dedicated photo page', async () => {
+  const dedicated = captureHarness();
+  const legacy = captureHarness(false);
+  try {
+    await dedicated.manager.capture({ viewerUrl });
+    expect(dedicated.captureTransitions).toEqual([true]);
+    expect(await dedicated.manager.capture({ viewerUrl })).toMatchObject({ timings: { reusedPage: true } });
+    expect(dedicated.captureTransitions).toEqual([true, false, true]);
+    await legacy.manager.capture({ viewerUrl });
+    expect(legacy.captureTransitions).toEqual([]);
+  } finally {
+    await dedicated.manager.stop();
+    await legacy.manager.stop();
   }
 });

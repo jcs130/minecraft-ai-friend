@@ -846,6 +846,7 @@ export async function skillStow(
   const opened: Cell[] = [];
   let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let stored = 0;
+  let routeFailStreak = 0;
   for (const target of ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT)) {
     if (stored >= want || invCount(bot, pred) === 0) break;
     if (opened.some((c) => {
@@ -866,12 +867,17 @@ export async function skillStow(
         break;
       }
       lines.push({ ok: false, text: err.message });
-      // 自身卡死原地时不再继续对后续候选箱子逐一耗尽 10s 超时（避免 organize 连卡 30-40 秒）
+      // 自身卡死原地时不再继续对后续候选箱子逐一耗尽超时（避免 organize 连卡 40-80 秒）
       if (err.code === 'control-no-progress' || /钉在原地|一格都没挪动过/u.test(err.message)) {
         break;
       }
+      if (err.code === 'pathfinder-planning-stalled' || err.code === 'route-timeout' || err.code === 'pathfinder-no-path') {
+        routeFailStreak++;
+        if (routeFailStreak >= 2) break;
+      }
       continue;
     }
+    routeFailStreak = 0;
     opened.push(target);
     const [mine, ...batched] = result.done;
     // 同窗失败也登记，下一步不立即重开同一扇服务端窗口。
