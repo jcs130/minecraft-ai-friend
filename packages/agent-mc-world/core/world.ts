@@ -5944,7 +5944,7 @@ export class MinecraftWorld implements World {
         `[任务说明] ${briefText}`,
         op === 'script'
           ? '请直接编写一段可直接交给 mc_script 执行的 async 函数体（可用 bot, Vec3, vec3(x,y,z), log(...), mc.do([...]), await bot.waitForTicks(n)，禁止 setTimeout；本地只读观测如 bot.blockAt/bot.read 上限 2048 次且不占 32 次动作额度，单次最多 16 次 mc.do / 32 次动作类 SDK 调用，带边界保护与清晰返回值）。如需核对技能参数或历史经验可先调 mc_help / mc_memory / mc_knowledge。输出：1) 简短思路；2) ```js 代码块```；3) 需注意的前置条件。'
-          : '请作为深度工程诊断专家，基于上述完整现场快照、队列/终态与卡死/阻塞描述（必要时可先查 mc_help / mc_memory / mc_knowledge），给出：1) 最可能的物理或机制根因（不超过 2 句）；2) 1-3 条可直接执行的脱困/推进方案（给出具体工具参数或脚本思路，不空谈）。',
+          : '请作为深度工程诊断专家，基于上述完整现场快照、队列/终态与卡死/阻塞描述（必要时可先查 mc_help / mc_memory / mc_knowledge），给出：1) 最可能的物理或机制根因（不超过 2 句）；2) 1-3 条可直接执行的脱困/推进方案（所有身体/建造/移动动作都必须通过 mc_do {"steps":[{"skill":"goto"|"build"|"excavate"|"level"|"take"|..., ...}]} 提交，严禁编造不存在的工具名如 mc_goto/mc_build；总字数控制在 800 字以内，简明直接）。',
       ].join('\n');
       work = {
         kind: op,
