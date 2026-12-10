@@ -14,6 +14,7 @@ export interface GodViewOptions {
   fov?: number;
   showBounds?: boolean;
   showPlayer?: boolean;
+  focusFade?: boolean;
   span?: number;
   width?: number;
   height?: number;
@@ -79,13 +80,13 @@ export interface GodViewShowcaseEvent {
 
 export const GODVIEW_COMPACT_SCHEMA = {
   type: 'object',
-  description: 'Optional drone camera (<=96m loaded chunks): {target:[x,y,z], camera_at?:[x,y,z], bounds?, layout?:hero|quad|iso_top, azimuth?, elevation?, distance?, fov?, show_bounds?, label?}.',
+  description: 'Optional close-up drone/orbit camera (<=96m loaded chunks): {target:[x,y,z], camera_at?:[x,y,z], bounds?, layout?:hero|quad|iso_top, azimuth?, elevation?, distance?, fov?, show_bounds?, focus_fade?, label?}.',
 } as const;
 
 export const GODVIEW_CAMERA_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  description: 'Drone / God-View framing within client-loaded chunks (<=96m). Supply target and optional camera_at for free hover framing, or bounds/layout/azimuth/elevation/distance.',
+  description: 'Close-up architectural orbit / drone framing within client-loaded chunks (<=96m). Defaults to tight 24deg close-up 4-corner orbit with distant clutter softened.',
   properties: {
     target: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     camera_at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
@@ -93,9 +94,10 @@ export const GODVIEW_CAMERA_SCHEMA = {
     layout: { type: 'string', enum: ['quad', 'hero', 'iso_top'] },
     azimuth: { type: 'number' },
     elevation: { type: 'number', minimum: -85, maximum: 89 },
-    distance: { type: 'number', minimum: 6, maximum: 96 },
+    distance: { type: 'number', minimum: 4, maximum: 96 },
     fov: { type: 'number', minimum: 25, maximum: 95 },
     show_bounds: { type: 'boolean' },
+    focus_fade: { type: 'boolean' },
     label: { type: 'string', maxLength: 40 },
   },
 } as const;
@@ -126,6 +128,8 @@ export function normalizeGodViewInput(raw: unknown): GodViewOptions | null {
     showBounds: 'showBounds',
     show_player: 'showPlayer',
     showPlayer: 'showPlayer',
+    focus_fade: 'focusFade',
+    focusFade: 'focusFade',
     span: 'span',
     width: 'width',
     height: 'height',
@@ -150,7 +154,7 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   const allowed = new Set([
     'target', 'cameraAt', 'camera_at', 'bounds', 'label', 'layout', 'azimuthDeg', 'azimuth',
     'elevationDeg', 'elevation', 'distance', 'fov', 'showBounds', 'show_bounds', 'showPlayer', 'show_player',
-    'span', 'width', 'height', 'dimension',
+    'focusFade', 'focus_fade', 'span', 'width', 'height', 'dimension',
   ]);
   if (Object.keys(g).some(k => !allowed.has(k))) return 'godview 含未知字段';
   const targetVal = g.target;
@@ -159,6 +163,7 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   const elevationVal = g.elevationDeg ?? g.elevation;
   const showBoundsVal = g.showBounds ?? g.show_bounds;
   const showPlayerVal = g.showPlayer ?? g.show_player;
+  const focusFadeVal = g.focusFade ?? g.focus_fade;
   if (targetVal !== undefined && !tuple(targetVal, 3)) return 'godview.target 必须是有限坐标 [x,y,z]';
   if (cameraAtVal !== undefined && !tuple(cameraAtVal, 3)) return 'godview.camera_at 必须是有限坐标 [x,y,z]';
   if (cameraAtVal !== undefined && targetVal !== undefined) {
@@ -181,7 +186,7 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   }
   if (g.fov !== undefined && (!finite(g.fov) || g.fov < 25 || g.fov > 95)) return 'godview.fov 范围 25..95';
   if (elevationVal !== undefined) {
-    const minEl = cameraAtVal !== undefined ? -85 : 12;
+    const minEl = cameraAtVal !== undefined ? -85 : 8;
     const maxEl = cameraAtVal !== undefined ? 89 : 86;
     if (!finite(elevationVal) || elevationVal < minEl || elevationVal > maxEl) {
       return `godview.elevation 范围 ${minEl}..${maxEl}`;
@@ -190,8 +195,8 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   if (azimuthVal !== undefined && (!finite(azimuthVal) || Math.abs(azimuthVal) > 3600)) {
     return 'godview.azimuth 必须是有限角度';
   }
-  if (g.distance !== undefined && (!finite(g.distance) || g.distance < 6 || g.distance > 96)) {
-    return 'godview.distance 范围 6..96 格';
+  if (g.distance !== undefined && (!finite(g.distance) || g.distance < 4 || g.distance > 96)) {
+    return 'godview.distance 范围 4..96 格';
   }
   if (g.span !== undefined && (!finite(g.span) || g.span < 6 || g.span > 96)) {
     return 'godview.span 范围 6..96 格';
@@ -201,5 +206,6 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   }
   if (showBoundsVal !== undefined && typeof showBoundsVal !== 'boolean') return 'godview.show_bounds 只能是 boolean';
   if (showPlayerVal !== undefined && typeof showPlayerVal !== 'boolean') return 'godview.show_player 只能是 boolean';
+  if (focusFadeVal !== undefined && typeof focusFadeVal !== 'boolean') return 'godview.focus_fade 只能是 boolean';
   return undefined;
 }

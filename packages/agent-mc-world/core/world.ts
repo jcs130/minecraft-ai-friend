@@ -6222,9 +6222,10 @@ export class MinecraftWorld implements World {
         target: [pos.x, pos.y, pos.z],
         label: focus ? focus.slice(0, 24) : '当前建筑周边',
         dimension: String(bot.game.dimension ?? 'minecraft:overworld'),
-        span: 20,
+        span: 12,
         showBounds: false,
         showPlayer: true,
+        focusFade: true,
         ...explicit,
       },
     };
@@ -6345,8 +6346,8 @@ export class MinecraftWorld implements World {
       const submapNum = submapKeyframeId ? submapKeyframeId.replace(/^submap#/, '#') : '';
       const description = capture.godview ? [
         capture.godview.cameraMode === 'drone'
-          ? `[无人机视角直拍 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 渲染（无服务端权限要求）。`
-          : `[上帝视角建筑全景 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 渲染（无服务端权限要求）。`,
+          ? `[无人机近景直拍 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 渲染（无服务端权限要求）。`
+          : `[上帝视角建筑近景环绕 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 近景渲染（远景杂物已柔化，聚焦建筑主体）。`,
         `目标「${capture.godview.target.label}」中心 (${capture.godview.target.center.map(n => Math.round(n)).join(',')}) 范围 [${capture.godview.target.bounds.slice(0, 3).join(',')}]..[${capture.godview.target.bounds.slice(3).join(',')}]（${capture.godview.target.size.join('×')} 格）；已载入区块 ${capture.godview.coverage.meshed}/${capture.godview.coverage.total}；包含视角：${capture.godview.panels.map(p => p.label).join(' / ')}。`,
         capture.godview.cameraAdjusted ? '（注：原指定机位靠近实心方块，镜头已自动微调至相邻空气格以防穿模。）' : '',
         `玩家位置 (${location})；金线为底层地基外框、青虚线为蓝图体量框（如已绑定）。重点核对：屋顶轮廓与对称性、四面立面层次、底层地基是否悬空、外圈是否有残留脚手架或贴墙杂块。`,

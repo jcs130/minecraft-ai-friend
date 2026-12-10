@@ -6,7 +6,7 @@ import { GODVIEW_COMPACT_SCHEMA, normalizeGodViewInput, type GodViewOptions } fr
 export type AnalysisKind = 'view' | 'blueprint' | 'battle' | 'diagnose' | 'script';
 
 export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
-export const GODVIEW_REVIEW_PNG_LIMIT = 2 * 1024 * 1024;
+export const GODVIEW_REVIEW_PNG_LIMIT = 3 * 1024 * 1024;
 export const SCENE_REVIEW_MODES = ['first', 'third', 'godview', 'overview', 'submap'] as const;
 export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique', 'structure_survey'] as const;
 type SceneReviewMode = typeof SCENE_REVIEW_MODES[number];

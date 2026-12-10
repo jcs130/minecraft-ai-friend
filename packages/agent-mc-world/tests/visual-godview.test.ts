@@ -19,10 +19,17 @@ describe('pure client-side God-View architectural rendering', () => {
       bounds: [-690, 63, 422, -676, 71, 436],
       label: '白菊石堡',
       layout: 'quad',
-      elevationDeg: 34,
-      fov: 46,
+      elevationDeg: 24,
+      distance: 4,
+      fov: 52,
       showBounds: true,
+      focusFade: true,
     }, false)).toBeUndefined();
+    expect(normalizeGodViewInput({ target: [-683, 67, 429], focus_fade: false, elevation: 10 })).toEqual({
+      target: [-683, 67, 429],
+      focusFade: false,
+      elevationDeg: 10,
+    });
     expect(godViewArgumentError('godview', { bounds: [10, 64, 10, 5, 70, 15] }, false)).toMatch(/边长/);
     expect(godViewArgumentError('godview', { layout: 'invalid' }, false)).toMatch(/quad/);
   });
@@ -62,11 +69,11 @@ describe('pure client-side God-View architectural rendering', () => {
             schema: 'mc-godview/v1',
             capturedAt: '2026-12-09T07:10:00.000Z',
             dimension: 'minecraft:overworld',
-            width: 960,
-            height: 540,
+            width: 1280,
+            height: 720,
             layout: 'quad',
-            fov: 46,
-            elevationDeg: 34,
+            fov: 52,
+            elevationDeg: 24,
             target: { label: '白菊石堡', bounds: [-690, 63, 422, -676, 71, 436], center: [-682.5, 67.5, 429.5], size: [15, 9, 15], explicitBounds: true },
             player: { at: [-683, 64, 429] },
             coverage: { meshed: 4, total: 4 },
@@ -98,8 +105,8 @@ describe('pure client-side God-View architectural rendering', () => {
     expect(navigatedUrl).toBe('http://127.0.0.1:7793/third/?photo=1&distance=4&clean=1');
     expect((capturedInput as Record<string, unknown>).label).toBe('白菊石堡');
     expect(res.mode).toBe('godview');
-    expect(res.width).toBe(960);
-    expect(res.height).toBe(540);
+    expect(res.width).toBe(1280);
+    expect(res.height).toBe(720);
     expect(res.godview?.schema).toBe('mc-godview/v1');
     expect(res.godview?.target.label).toBe('白菊石堡');
     expect(res.png.byteLength).toBeGreaterThan(0);
