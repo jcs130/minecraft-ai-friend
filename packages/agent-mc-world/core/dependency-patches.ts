@@ -241,15 +241,87 @@ function mutf8ShortString (little) {
   {
     pkg: 'mineflayer-pathfinder',
     file: 'lib/movements.js',
-    edits: [{
-      find: `        if (node.y - blockLand.position.y <= this.maxDropDown) return this.getBlock(blockLand.position, 0, 1, 0)`,
-      replace: `        if (node.y - blockLand.position.y <= this.maxDropDown) {
+    edits: [
+      {
+        // Layered snow (layers=5..8) reports boundingBox='empty' in minecraft-data yet has solid
+        // collision shapes 0.5..0.875 (> stepHeight 0.6 at layers>=6). Treat >=0.5 as physical so A*
+        // steps/jumps onto or digs tall snowdrifts instead of walking face-first into them and stalling.
+        find: `    for (const shape of b.shapes) {
+      b.height = Math.max(b.height, pos.y + dy + shape[4])
+    }
+    return b`,
+        replace: `    for (const shape of b.shapes) {
+      b.height = Math.max(b.height, pos.y + dy + shape[4])
+    }
+    const shapeTop = b.height - (pos.y + dy)
+    if (b.boundingBox === 'empty' && !b.liquid && !b.climbable && shapeTop >= 0.5) {
+      b.physical = true
+      b.safe = false
+    }
+    return b`,
+      },
+      {
+        // Jumping up 1 block onto a ledge topped with layered snow (layers=3..4, height 0.25..0.375)
+        // requires 1.25..1.375 total jump (> 1.25 vanilla max). Require breaking blockB or route around.
+        find: `    const block0 = this.getBlock(node, 0, -1, 0)
+    if (blockC.height - block0.height > 1.2) return // Too high to jump`,
+        replace: `    const block0 = this.getBlock(node, 0, -1, 0)
+    const nodeFoot = this.getBlock(node, 0, 0, 0)
+    const startHeight = Math.max(block0.height, nodeFoot.safe ? nodeFoot.height : block0.height)
+    if (blockC.height - startHeight > 1.2) return // Too high to jump
+    if (blockB.safe && blockB.height - startHeight > 1.2) blockB.safe = false`,
+      },
+      {
+        // Flat walk into medium layered snow (0.25..0.375) under a 2-block ceiling leaves <1.8 headroom.
+        find: `      cost += this.safeOrBreak(blockC, toBreak)
+      if (cost > 100) return`,
+        replace: `      if (blockC.safe && blockC.height - node.y > 0.2 && this.getBlock(node, dir.x, 2, dir.z).physical) {
+        blockC.safe = false
+      }
+      cost += this.safeOrBreak(blockC, toBreak)
+      if (cost > 100) return`,
+      },
+      {
+        // Same snow-capped ledge height guard for diagonal 1-block jump-up.
+        find: `    cost += this.safeOrBreak(this.getBlock(node, dir.x, y, dir.z), toBreak)
+    if (cost > 100) return
+    cost += this.safeOrBreak(this.getBlock(node, dir.x, y + 1, dir.z), toBreak)
+    if (cost > 100) return
+
+    if (this.getBlock(node, 0, 0, 0).liquid) cost += this.liquidCost
+
+    const blockD = this.getBlock(node, dir.x, -1, dir.z)
+    if (y === 1) { // Case jump up by 1
+      if (blockC.height - block0.height > 1.2) return // Too high to jump`,
+        replace: `    const diagFoot = this.getBlock(node, dir.x, y, dir.z)
+    const diagNodeFoot = this.getBlock(node, 0, 0, 0)
+    const diagStartHeight = Math.max(block0.height, diagNodeFoot.safe ? diagNodeFoot.height : block0.height)
+    if (y === 1 && diagFoot.safe && diagFoot.height - diagStartHeight > 1.2) {
+      diagFoot.safe = false
+    } else if (y === 0 && diagFoot.safe && diagFoot.height - node.y > 0.2 && this.getBlock(node, dir.x, 2, dir.z).physical) {
+      diagFoot.safe = false
+    }
+    cost += this.safeOrBreak(diagFoot, toBreak)
+    if (cost > 100) return
+    cost += this.safeOrBreak(this.getBlock(node, dir.x, y + 1, dir.z), toBreak)
+    if (cost > 100) return
+
+    if (diagNodeFoot.liquid) cost += this.liquidCost
+
+    const blockD = this.getBlock(node, dir.x, -1, dir.z)
+    if (y === 1) { // Case jump up by 1
+      if (blockC.height - diagStartHeight > 1.2) return // Too high to jump`,
+      },
+      {
+        find: `        if (node.y - blockLand.position.y <= this.maxDropDown) return this.getBlock(blockLand.position, 0, 1, 0)`,
+        replace: `        if (node.y - blockLand.position.y <= this.maxDropDown) {
           const landing = this.getBlock(blockLand.position, 0, 1, 0)
           // Known support does not establish that the cell above it is loaded.
           // The missing-block sentinel has no position and cannot be a node.
           return landing.position ? landing : null
         }`,
-    }],
+      },
+    ],
   },
   {
     pkg: 'mineflayer-pathfinder',
@@ -1598,6 +1670,12 @@ function installDependencyPatches(): void {
     const patch = patchFor(filename);
     return compile.call(this, patch ? applySourcePatch(patch, content, filename) : content, filename, ...rest);
   };
+}
+
+export function patchSourceForTest(pkg: string, file: string, source: string): string {
+  const patch = PATCHES.find((p) => p.pkg === pkg && p.file === file);
+  if (!patch) throw new Error(`No patch registered for ${pkg}/${file}`);
+  return applySourcePatch(patch, source, `/node_modules/${pkg}/${file}`);
 }
 
 installDependencyPatches();

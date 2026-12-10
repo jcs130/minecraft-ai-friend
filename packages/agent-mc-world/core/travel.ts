@@ -463,7 +463,7 @@ function isExitDoorLike(name: string): boolean {
  * 检出人物是否被四面实心方块围死在 <=12 格无门封闭空间内（如自己盖小屋封死了门洞）。
  * 遇到未加载区块、门/栅栏门、开放跌落或超过 12 格空间即返回 null，避免误报。
  */
-export function describeSelfEnclosure(bot: Bot): string | null {
+export function describeSelfEnclosure(bot: Bot, extraSolid?: Cell): string | null {
   if (typeof bot.blockAt !== 'function' || !bot.entity?.position) return null;
   const start = feetOf(bot);
   type CellRead =
@@ -472,6 +472,9 @@ export function describeSelfEnclosure(bot: Bot): string | null {
     | { kind: 'passable' }
     | { kind: 'solid'; name: string; cell: Cell };
   const read = (x: number, y: number, z: number): CellRead => {
+    if (extraSolid && x === extraSolid.x && y === extraSolid.y && z === extraSolid.z) {
+      return { kind: 'solid', name: 'planned_block', cell: { x, y, z } };
+    }
     const b = bot.blockAt(new Vec3(x, y, z));
     if (!b) return { kind: 'unloaded' };
     if (isExitDoorLike(b.name)) return { kind: 'door' };
@@ -569,6 +572,16 @@ export function describeSelfEnclosure(bot: Bot): string | null {
     ? `，头顶${cellText(startCeil.cell)}${zhName(startCeil.name)}封顶`
     : '';
   return `⚠ 当前被四面实心方块围困在 ${cellText(start)} 约 ${visited.size} 格封闭空间内（${wallSummary}${roofSummary}）；先用 excavate 挖开一面至少 2 格高门洞脱困（自建/建筑方块加 built:"remove"，缺镐子可先合成木镐或加 tool:"hand" 徒手强挖），或用 mc_escape 脱困`;
+}
+
+/** True when placing a solid block at `placeCell` would newly seal the bot inside a small enclosed pit. */
+export function wouldSelfEncloseOnPlace(bot: Bot, placeCell: Cell): boolean {
+  if (typeof bot.blockAt !== 'function' || !bot.entity?.position) return false;
+  const start = feetOf(bot);
+  if (Math.abs(placeCell.x - start.x) > 4 || Math.abs(placeCell.z - start.z) > 4
+    || placeCell.y < start.y || placeCell.y > start.y + 2) return false;
+  if (describeSelfEnclosure(bot) !== null) return false;
+  return describeSelfEnclosure(bot, placeCell) !== null;
 }
 
 /** 试算菜单渲染:goto 的 dryRun、走不到的受阻现场、代价偏高时的完成回执共用同一份文本 */

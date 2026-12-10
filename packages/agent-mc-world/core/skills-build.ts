@@ -20,7 +20,7 @@ import {
   placeReferenceFace, scaffoldNames, siteAtCellAnywhere, stationNotes, singlePlaceScene,
   placementReadback, stepOffCell, usableReference, usableReferenceForMaterial, usableVisibleReference, type BuildSpot,
 } from './placement.ts';
-import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
+import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath, wouldSelfEncloseOnPlace } from './travel.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
@@ -302,6 +302,31 @@ class PlacementApproaches {
       }
     });
   }
+}
+
+/** True when `cell` sits inside a tiny hermetically sealed cavity (<=16 non-solid cells with no escape to y>=cell.y+2). */
+export function isSealedCavity(bot: Bot, cell: Cell): boolean {
+  if (typeof bot.blockAt !== 'function') return false;
+  const visited = new Set<string>([cellKeyOf(cell)]);
+  const queue: Cell[] = [cell];
+  const MAX_CAVITY = 16;
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head]!;
+    if (cur.y >= cell.y + 2) return false;
+    for (const [dx, dy, dz] of NEIGHBORS6) {
+      const next: Cell = { x: cur.x + dx, y: cur.y + dy, z: cur.z + dz };
+      const k = cellKeyOf(next);
+      if (visited.has(k)) continue;
+      const b = blockAtCell(bot, next);
+      if (!b) return false;
+      if (b.boundingBox === 'block') continue;
+      if (next.y >= cell.y + 2) return false;
+      visited.add(k);
+      if (visited.size > MAX_CAVITY) return false;
+      queue.push(next);
+    }
+  }
+  return true;
 }
 
 function isAutoClearableBuildCell(
@@ -599,6 +624,62 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       const c = s.cell;
       const key = cellKeyOf(c);
       if (missCachedCells.has(key)) continue;
+      let unsealedCap: { cell: Cell; material: string; state?: string } | null = null;
+      if (!call.temporary && isSealedCavity(bot, c)) {
+        const capCell: Cell = { x: c.x, y: c.y + 1, z: c.z };
+        const cap = blockAtCell(bot, capCell);
+        const aboveCap = blockAtCell(bot, { x: c.x, y: c.y + 2, z: c.z });
+        const capName = cap?.name ?? null;
+        const capClean = capName?.replace(/^minecraft:/u, '') ?? '';
+        const capIsBlueprintOwned = Boolean(options?.inBlueprint && ctx.intended?.has(cellKeyOf(capCell)));
+        const hasCapRestoreStock = capClean.length > 0 && (
+          matchMaterialName(bot.registry, call.material, capClean)
+            ? stock() >= 2
+            : invCount(bot, (n) => matchMaterialName(bot.registry, capClean, n)) >= 1
+        );
+        const canAutoUnseal = capIsBlueprintOwned
+          && cap !== null && cap.boundingBox === 'block'
+          && aboveCap !== null && aboveCap.boundingBox !== 'block' && !LIQUIDS.has(aboveCap.name)
+          && !isStorageBlock(cap.name) && !isSpawnAnchorBlock(cap.name)
+          && breakPermissionNote(bot, cap) === null
+          && hasUsableHarvestToolForBlock(bot, cap)
+          && typeof bot.dig === 'function'
+          && hasCapRestoreStock;
+        if (canAutoUnseal) {
+          const rawCapState = worldStateAt(bot, capCell);
+          const capState = rawCapState && rawCapState.includes('[') ? rawCapState : undefined;
+          let capNow: ReturnType<Bot['blockAt']> = cap;
+          const needsDigApproach = typeof bot.canDigBlock === 'function'
+            && (!bot.canDigBlock(capNow) || !interactionBlockVisible(bot, capNow.position));
+          if (needsDigApproach && (bot as { pathfinder?: unknown }).pathfinder) {
+            try {
+              await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, capCell), ctx, 12_000);
+            } catch (err) {
+              if (err instanceof Aborted) throw err;
+            }
+            capNow = blockAtCell(bot, capCell);
+          }
+          if (capNow && capNow.boundingBox === 'block'
+            && (typeof bot.canDigBlock !== 'function' || bot.canDigBlock(capNow))) {
+            try {
+              await equipToolFor(bot, capNow, { ...ctx, clearing: true });
+              await digBlock(bot, capNow, ctx);
+              if (blockAtCell(bot, capCell)?.boundingBox !== 'block') {
+                unsealedCap = { cell: capCell, material: capClean, state: capState };
+                ctx.works?.forget(dimensionOf(bot), capCell.x, capCell.y, capCell.z);
+              }
+            } catch (err) {
+              if (err instanceof Aborted || !stillInScope()) throw err;
+            }
+          }
+        }
+        if (isSealedCavity(bot, c)) {
+          const capDesc = cap ? `（正上方 ${cellText(capCell)} 为${zhName(cap.name)}）` : '';
+          approachFailures.set(key, `${cellText(c)} 已被周围实心方块完全封死在封闭空腔内${capDesc}，无法直接隔墙放置；须先挖开上方/侧方一格再补填`);
+          missCachedCells.add(key);
+          continue;
+        }
+      }
       const approach = async () => {
         const release = verticalAccess ? walkOnlyPath(bot) : undefined;
         try {
@@ -740,6 +821,12 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         approachFailures.set(key, `${cellText(c)} 未能避开自身碰撞箱，尚未发出对该目标的放置`);
         continue;
       }
+      // 独立 build 放置实心方块前防自封：若放上这一格会把人物封死在封闭坑内，先暂缓其他格或拒绝封死自己。
+      if (!call.temporary && !options?.inBlueprint && materialCollides(bot, call.material)
+        && wouldSelfEncloseOnPlace(bot, c)) {
+        approachFailures.set(key, `${cellText(c)} 放上${label}会把自身封死在封闭坑内，已避开；先移到坑外或更高处再放`);
+        continue;
+      }
       if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
       const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);
       if (!permit.ok) { halt = permit.reason; haltCode = 'resource-unavailable'; break; }
@@ -779,6 +866,22 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         remaining.delete(key);
         approaches.notePlaced();
         stuck.set(key, faceText(refCellOf(c, landed), landed));
+        if (unsealedCap) {
+          // 刚才为补填底层封闭空洞临时挖开了正上方蓝图盖块，立即复原，保持上层完整。
+          try {
+            await skillBuild(bot, {
+              skill: 'build',
+              material: unsealedCap.material,
+              anchors: [[unsealedCap.cell.x, unsealedCap.cell.y, unsealedCap.cell.z]],
+              ...(unsealedCap.state ? { state: unsealedCap.state } : {}),
+            }, { ...ctx, progress: undefined, partial: undefined }, approaches, {
+              inBlueprint: true,
+              site: options?.site,
+            });
+          } catch (err) {
+            if (err instanceof Aborted) throw err;
+          }
+        }
         progressed = true;
         break;
       }
@@ -2712,6 +2815,8 @@ export async function skillBuildBlueprint(
   /** 没推进的那些步:一步一条,收工时全报出来 */
   const failures: Array<{ index: number; text: string }> = [];
   const missingMaterialItems = new Set<string>();
+  /** 本趟在较低层失败的 (x,z) 列及最低未完成世界高度：避免后续更高层步骤直接封顶锁死底层空洞。 */
+  const failedLowerCols = new Map<string, number>();
   let streak = 0;
   const approaches = new PlacementApproaches();
   for (const [todoIndex, step] of todo.entries()) {
@@ -2719,6 +2824,23 @@ export async function skillBuildBlueprint(
     if (occupiedCompanionSteps.has(step.index)) {
       failures.push({ index: step.index, text: `第 ${step.index + 1}/${total} 步保留：从部件位置还有方块。` });
       continue;
+    }
+    if (step.method.kind === 'place' && !AIR_NAMES.has(step.item.replace(/^minecraft:/u, '')) && failedLowerCols.size > 0) {
+      let blockedBelow: [number, number, number] | null = null;
+      for (const [wx, wy, wz] of stepWorldCells(step, anchor)) {
+        const lowY = failedLowerCols.get(`${wx},${wz}`);
+        if (lowY !== undefined && wy === lowY + 1) {
+          blockedBelow = [wx, lowY, wz];
+          break;
+        }
+      }
+      if (blockedBelow) {
+        failures.push({
+          index: step.index,
+          text: `第 ${step.index + 1}/${total} 步(${zhName(step.item)} ${stepSpanText(step, anchor)})暂缓：正下方 (${blockedBelow.join(',')}) 尚未补齐，避免先封顶锁死底层空洞`,
+        });
+        continue;
+      }
     }
     let why: string | null = null;
     let missingMaterial = false;
@@ -2744,6 +2866,15 @@ export async function skillBuildBlueprint(
         || /^包里没有/u.test(msg);
     }
     if (why !== null) {
+      // 记录本步未完成的底层坐标列，阻止同趟后续上层步骤把它们封死在地板下面。
+      if (step.method.kind === 'place' && !AIR_NAMES.has(step.item.replace(/^minecraft:/u, ''))) {
+        for (const [wx, wy, wz] of stepWorldCells(step, anchor)) {
+          if (blueprintCellDone(bot, step, [wx, wy, wz])) continue;
+          const colKey = `${wx},${wz}`;
+          const prevY = failedLowerCols.get(colKey);
+          if (prevY === undefined || wy < prevY) failedLowerCols.set(colKey, wy);
+        }
+      }
       // 单步失败不终止整张蓝图，继续尝试后续步骤。
       failures.push({
         index: step.index,
@@ -2851,7 +2982,7 @@ export async function skillBuildBlueprint(
     const summary = topWhy || canopyDeferNote;
     ctx.partial?.(
       `蓝图「${site.key}」还差 ${left} 步没完成(游标 ${cursor}/${total})`
-      + (summary ? `；受阻：${summary.slice(0, 200)}` : '')
+      + (summary ? `；受阻：${summary.slice(0, 380)}` : '')
       + partialSubHint,
     );
   }

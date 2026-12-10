@@ -4463,6 +4463,9 @@ export class MinecraftWorld implements World {
       if (error instanceof SkillNoop) {
         return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}（请勿重复调用 ${name}）`) };
       }
+      if (String(error).includes('LOCAL_CHAT_PACING')) {
+        return { text: this.toolLog(name, args, `[游戏聊天] 触发防刷屏频率限制，本次未发出；请直接继续手头行动或 end_turn，勿立即重发 ${name}。`) };
+      }
       if (dispatchStarted && activeInv) {
         this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
           status: 'unknown-delivery',

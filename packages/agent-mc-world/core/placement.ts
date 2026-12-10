@@ -13,14 +13,14 @@ import { BLOCK_FACES, FACE_NAMES, cellOnFace, resolveAnchors, type BlockFace, ty
 import { bodyInWater, droppedStackOf, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
 import {
   AIR_NAMES, BUILD_CELL_CAP, FACE_TRY_ORDER, LIQUIDS, NO_PLACE_REFERENCE, PLACE_REACH, blockAtCell, cellKeyOf,
-  cellText, chebyshev, dimensionOf, feetOf, refCellOf, shapeCells, skyBlocked, solidAt,
+  cellText, chebyshev, dimensionOf, feetOf, isReplaceableClutter, isVanillaPlaceReplaceable, refCellOf, shapeCells, skyBlocked, solidAt,
 } from './cell-facts.ts';
 import {
   Aborted, SkillBlocked, checkAbort, sleep, type BlueprintSite, type ResourcePlacementPermit,
   type SkillContext,
 } from './skill-context.ts';
 import { zhName } from './names.ts';
-import { gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
+import { breakPermissionNote, digBlock, gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
 import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
 import { INVENTORY_SLOTS, invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -885,9 +885,19 @@ export function materialCollides(bot: Bot, material: string): boolean {
   return byName[material.replace(/^minecraft:/, '')]?.boundingBox !== 'empty';
 }
 
+/** Block collision top height within its own cell (0 when empty/no shapes). */
+export function blockShapeTop(block: { shapes?: ReadonlyArray<readonly number[]> } | null | undefined): number {
+  if (!block?.shapes?.length) return 0;
+  let top = 0;
+  for (const s of block.shapes) {
+    if (Array.isArray(s) && typeof s[4] === 'number' && s[4] > top) top = s[4];
+  }
+  return top;
+}
+
 /**
  * 站得进人:这一格与它上面一格都容得下身子,脚下有实心底,三格都不是液体。
- * 岩浆的 boundingBox 是 empty,液体判据缺一格就等于把人往里送。
+ * 岩浆的 boundingBox 是 empty,液体判据缺一格就等于把人往里送;多层积雪 (layers>=5) 同样有 >=0.5 碰撞盒。
  */
 export function standableCell(bot: Bot, c: Cell): boolean {
   const feet = blockAtCell(bot, c);
@@ -895,6 +905,7 @@ export function standableCell(bot: Bot, c: Cell): boolean {
   const below = blockAtCell(bot, { x: c.x, y: c.y - 1, z: c.z });
   if (!feet || !head || !below) return false;
   if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || below.boundingBox !== 'block') return false;
+  if (blockShapeTop(feet) >= 0.5 || blockShapeTop(head) >= 0.1) return false;
   return !LIQUIDS.has(feet.name) && !LIQUIDS.has(head.name) && !LIQUIDS.has(below.name);
 }
 
@@ -1205,65 +1216,97 @@ export async function placeBlockNearby(
   let lastError = '';
   let vanished = false;
   let skippedScaffold = 0;
+  const isDirectStationSlot = (at: NonNullable<ReturnType<Bot['blockAt']>>): boolean =>
+    AIR_NAMES.has(at.name)
+    || isVanillaPlaceReplaceable(at.name)
+    || (at.name === 'snow' && blockShapeTop(at) === 0);
+  const matchesStationBlock = (now: ReturnType<Bot['blockAt']>): boolean =>
+    Boolean(now && (now.name === block || now.name.endsWith(`_${block}`)));
+  const ringOffsets: ReadonlyArray<readonly [number, number]> = [
+    [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1],
+  ];
   // _genericPlace 不代发潜行状态；须先按 sneak，避免右键参照方块触发交互。
   bot.setControlState('sneak', true);
   try {
-    // 找脚边一圈:空气且下面是稳定的非临时实心支撑面(不在悬空/临时垫脚上摆箱子或炉子)
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
-      checkAbort(ctx);
-      const spot = me.offset(dx, 0, dz);
-      const at = bot.blockAt(spot);
-      const below = bot.blockAt(spot.offset(0, -1, 0));
-      if (!at || at.name !== 'air' || !below || below.boundingBox !== 'block') continue;
-      if (!canClickBlockFace(bot, below.position, { x: 0, y: 1, z: 0 }, 4.6)) continue;
-      if (isAnyTemporaryScaffoldCell(bot, below.position, ctx)) {
-        skippedScaffold++;
-        continue;
-      }
-      // 服务端撤回物品后应报告持有物失配,避免将其误报为位置不可放置。
-      const held = bot.heldItem;
-      if (!held || (held.name !== block && !held.name.endsWith(`_${block}`))) {
-        ctx.diag?.write({
-          lane: 'skill', event: 'place-not-held', taskId: ctx.taskId,
-          msg: `要放${zhName(block)},手上却是${held ? zhName(held.name) : '空的'}`,
-          data: { block, held: held?.name ?? null, inv: invCount(bot, (n) => n === block) },
-        });
-        throw new SkillBlocked(
-          `要放${zhName(block)},手上却是${held ? zhName(held.name) : '空的'}(包和服务器对不上)`,
-        );
-      }
-      tried++;
-      try {
-        await placeWithDispatch(bot, below, 'up', undefined, () => {
-          checkAbort(ctx);
-          if (!stillInScope()) throw new SkillBlocked('放置工作站前连接或世界已变化');
-          if (!isGroundedStationSupport(bot, bot.blockAt(spot.offset(0, -1, 0)), ctx)) {
-            throw new SkillBlocked('放置工作站前支撑已变化，请选稳定的永久实心地面');
+    // 第一轮优先找空气或原版可直接覆盖的薄雪/矮草；若脚边全被厚雪/花草覆盖，第二轮自动清掉一格薄杂物再放。
+    for (const allowDigClutter of [false, true]) {
+      for (const [dx, dz] of ringOffsets) {
+        checkAbort(ctx);
+        const spot = me.offset(dx, 0, dz);
+        let at = bot.blockAt(spot);
+        const below = bot.blockAt(spot.offset(0, -1, 0));
+        if (!at || !below || below.boundingBox !== 'block') continue;
+        const direct = isDirectStationSlot(at);
+        const diggableClutter = allowDigClutter && !direct && isReplaceableClutter(at.name)
+          && breakPermissionNote(bot, at) === null && typeof bot.dig === 'function';
+        if (!direct && !diggableClutter) continue;
+        if (!canClickBlockFace(bot, below.position, { x: 0, y: 1, z: 0 }, 4.6)) continue;
+        if (isAnyTemporaryScaffoldCell(bot, below.position, ctx)) {
+          skippedScaffold++;
+          continue;
+        }
+        if (diggableClutter) {
+          bot.setControlState('sneak', false);
+          try {
+            await digBlock(bot, at, ctx);
+          } catch (err) {
+            if (err instanceof Aborted || !stillInScope()) throw err;
+            lastError = zhErrorText((err as Error).message);
+            bot.setControlState('sneak', true);
+            continue;
           }
-        });
-      } catch (err) {
-        if (err instanceof Aborted || !stillInScope()) throw err;
-        lastError = zhErrorText((err as Error).message);
-        continue;
-      }
-      // 回读:服务端认了才算放下了
-      await sleep(200);
-      const now = bot.blockAt(spot);
-      if (now && now.name !== 'air') {
+          bot.setControlState('sneak', true);
+          at = bot.blockAt(spot);
+          if (!at || !isDirectStationSlot(at)) continue;
+          const reItem = bot.inventory.items().find((i) => i.name === block || i.name.endsWith(`_${block}`));
+          if (reItem) await equipHandConfirmed(bot, reItem, () => checkAbort(ctx));
+        }
+        // 服务端撤回物品后应报告持有物失配,避免将其误报为位置不可放置。
+        const held = bot.heldItem;
+        if (!held || (held.name !== block && !held.name.endsWith(`_${block}`))) {
+          ctx.diag?.write({
+            lane: 'skill', event: 'place-not-held', taskId: ctx.taskId,
+            msg: `要放${zhName(block)},手上却是${held ? zhName(held.name) : '空的'}`,
+            data: { block, held: held?.name ?? null, inv: invCount(bot, (n) => n === block) },
+          });
+          throw new SkillBlocked(
+            `要放${zhName(block)},手上却是${held ? zhName(held.name) : '空的'}(包和服务器对不上)`,
+          );
+        }
+        tried++;
+        try {
+          await placeWithDispatch(bot, below, 'up', undefined, () => {
+            checkAbort(ctx);
+            if (!stillInScope()) throw new SkillBlocked('放置工作站前连接或世界已变化');
+            if (!isGroundedStationSupport(bot, bot.blockAt(spot.offset(0, -1, 0)), ctx)) {
+              throw new SkillBlocked('放置工作站前支撑已变化，请选稳定的永久实心地面');
+            }
+          });
+        } catch (err) {
+          if (err instanceof Aborted || !stillInScope()) throw err;
+          lastError = zhErrorText((err as Error).message);
+          continue;
+        }
+        // 回读:服务端认了才算放下了
+        await sleep(200);
+        const now = bot.blockAt(spot);
+        if (now && (matchesStationBlock(now) || (AIR_NAMES.has(at.name) && now.name !== 'air'))) {
+          ctx.diag?.write({
+            lane: 'skill', event: 'place-ok', taskId: ctx.taskId,
+            msg: `${zhName(now.name)}放在了 (${spot.x}, ${spot.y}, ${spot.z})`,
+            data: { block, spot: { x: spot.x, y: spot.y, z: spot.z }, readBack: now.name, tried },
+          });
+          forgetPlaced(bot, spot);
+          return { x: spot.x, y: spot.y, z: spot.z, name: now.name, block: now };
+        }
+        vanished = true;
         ctx.diag?.write({
-          lane: 'skill', event: 'place-ok', taskId: ctx.taskId,
-          msg: `${zhName(now.name)}放在了 (${spot.x}, ${spot.y}, ${spot.z})`,
-          data: { block, spot: { x: spot.x, y: spot.y, z: spot.z }, readBack: now.name, tried },
+          lane: 'skill', event: 'place-vanished', taskId: ctx.taskId,
+          msg: `${zhName(block)}放置没报错,回读 (${spot.x}, ${spot.y}, ${spot.z}) 仍是${now ? zhName(now.name) : '空气'}`,
+          data: { block, spot: { x: spot.x, y: spot.y, z: spot.z }, held: invCount(bot, (n) => n === block) },
         });
-        forgetPlaced(bot, spot);
-        return { x: spot.x, y: spot.y, z: spot.z, name: now.name, block: now };
       }
-      vanished = true;
-      ctx.diag?.write({
-        lane: 'skill', event: 'place-vanished', taskId: ctx.taskId,
-        msg: `${zhName(block)}放置没报错,回读 (${spot.x}, ${spot.y}, ${spot.z}) 还是空气`,
-        data: { block, spot: { x: spot.x, y: spot.y, z: spot.z }, held: invCount(bot, (n) => n === block) },
-      });
+      if (tried > 0) break;
     }
   } finally {
     bot.setControlState('sneak', false);
