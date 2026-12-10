@@ -312,13 +312,18 @@ export function drawActivityInspiration(
     camp_craft: pools.camp_craft.length,
   };
 
-  // Prefer three distinct categories before filling from the remaining pool.
-  const categoryOrder: ActivityGachaCategory[] = ['server_feature', 'social', 'explore_sandbox', 'camp_craft'];
+  // Give a category left out of the last draw a slot before repeating categories.
+  const lastDrawById = new Map(recentIds.map((id, index) => [id, index]));
+  const categories = Object.keys(pools) as ActivityGachaCategory[];
+  const categoryOrder = categories.map(category => ({
+    category,
+    lastDraw: pools[category].reduce((latest, { card }) => Math.max(latest, lastDrawById.get(card.id) ?? -1), -1),
+  })).sort((a, b) => a.lastDraw - b.lastDraw);
 
   const cards: ActivityGachaCard[] = [];
   const pickedIds = new Set<string>();
 
-  for (const cat of categoryOrder) {
+  for (const { category: cat } of categoryOrder) {
     if (cards.length >= 3) break;
     const candidates = pools[cat].filter(item => !pickedIds.has(item.card.id));
     const chosen = pickWeighted(candidates, recentSet, rand);

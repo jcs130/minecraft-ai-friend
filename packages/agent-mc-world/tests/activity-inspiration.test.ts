@@ -7,6 +7,7 @@ import { compactOptionsForText, OPTIONS_TOOL } from '../core/options.ts';
 import { describeIdleWork } from '../src/client/idle-work.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { MINECRAFT_CLIENT_DEFAULTS } from '../src/client/config.ts';
+import { queryMinecraftKnowledge } from '../core/knowledge.ts';
 
 const dirs: string[] = [];
 const makeDir = () => { const dir = mkdtempSync(join(tmpdir(), 'mc-gacha-social-')); dirs.push(dir); return dir; };
@@ -60,6 +61,24 @@ describe('activity gacha (mc_options intent=inspire)', () => {
     );
     expect(second.cards).toHaveLength(3);
     expect(second.cards.map(c => c.id)).not.toEqual(first.cards.map(c => c.id));
+  });
+
+  it('includes all four eligible categories on successive draws and returns executable read arguments', async () => {
+    const entry = { id: 'dungeons', title: 'Dungeon guide', summary: 'Learn the entry conditions', text: 'Visit the dungeon steward.', reference: 'guide:dungeons' };
+    const guide = { profile: 'fixture', title: 'Fixture guide', revision: '1', entries: [entry] };
+    const input = { version: '1.21.11', serverGuideEntries: guide.entries, onlinePlayers: ['TestExplorer'] };
+    const first = drawActivityInspiration(input, [], () => 0.01);
+    const second = drawActivityInspiration(input, first.cards.map(card => card.id), () => 0.01);
+    for (const result of [first, second]) expect(new Set(result.cards.map(card => card.category)).size).toBe(3);
+    expect(new Set([...first.cards, ...second.cards].map(card => card.category))).toEqual(
+      new Set(['server_feature', 'social', 'explore_sandbox', 'camp_craft']),
+    );
+    const serverRead = first.cards.find(card => card.category === 'server_feature')?.read;
+    expect(serverRead?.tool).toBe('mc_knowledge');
+    expect(await queryMinecraftKnowledge(serverRead!.args, input.version, { server: guide }, undefined, guide.profile))
+      .toMatchObject({ entry: { id: entry.id } });
+    const gearRead = second.cards.find(card => card.id === 'camp:gear_enchant')?.read;
+    expect(gearRead).toEqual({ tool: 'mc_options', args: { intent: 'equipment' } });
   });
 
   it('exposes inspire in OPTIONS_TOOL enum and returns live gacha cards through MinecraftWorld mc_options tool', async () => {
