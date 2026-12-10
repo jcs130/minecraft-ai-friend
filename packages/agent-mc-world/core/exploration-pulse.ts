@@ -225,9 +225,9 @@ export function renderExplorationPulse(pulse: ExplorationPulse): string {
     parts.push(`本服玩法参考：${pulse.serverHighlights.join(' / ')}`);
   }
   const hint = pulse.working || pulse.activeGoalsCount > 0
-    ? '按现有任务和目标安排探索；前沿记录不代表路线已验证。'
-    : '空闲时可用 mc_options {intent:"explore"} 比较新方向，按需用 mc_goal 登记，核验路线后行动。';
+    ? '按现有任务和目标安排探索；想换口味可抽 mc_options {intent:"inspire"}。'
+    : '空闲时可用 mc_options {intent:"inspire"} 抽随机玩法/社交/本服签，或 {intent:"explore"} 比较新方向。';
   const text = `[探索与成长脉搏] ${parts.join('；')}。${hint}`;
-  const cap = pulse.pacingLoop ? 440 : 380;
+  const cap = pulse.pacingLoop ? 480 : 440;
   return text.length > cap ? `${text.slice(0, cap - 3)}...` : text;
 }

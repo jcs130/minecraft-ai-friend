@@ -428,6 +428,9 @@ export class MinecraftViewCaptureManager {
         timings.pageMs = performance.now() - pageStarted;
       } else {
         timings.reusedPage = true;
+        await session.page.evaluate((paused: boolean) => {
+          (globalThis as unknown as { __mcViewerSetPaused?: (paused: boolean) => void }).__mcViewerSetPaused?.(paused);
+        }, false).catch(() => undefined);
       }
       const page = session.page!;
       const sceneStarted = performance.now();
@@ -544,6 +547,10 @@ export class MinecraftViewCaptureManager {
       if (this.generation !== generation) throw new VisualCaptureError('cancelled', 'viewer 截图已取消');
       if (captureLane) {
         const current = session;
+        // Pause the capture page render loop immediately so idle SwiftShader tabs burn 0% CPU.
+        await page.evaluate((paused: boolean) => {
+          (globalThis as unknown as { __mcViewerSetPaused?: (paused: boolean) => void }).__mcViewerSetPaused?.(paused);
+        }, true).catch(() => undefined);
         // Keep the browser ready for another capture without rendering an unused scene.
         current.idleTimer = setTimeout(() => { void this.closePage(origin, current); }, CAPTURE_PAGE_IDLE_MS);
         current.idleTimer.unref();

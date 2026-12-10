@@ -38,6 +38,14 @@ export function biomeIdMap(
 
 export function remapViewerChunkBiomes(serialized: string, ids: Map<number, number>, fallback: number): string {
   if (ids.size === 0 || typeof serialized !== 'string') return serialized;
+  // Short-circuit when the server biome table is a complete identity mapping (vanilla/1:1).
+  let identity = ids.size >= 40;
+  if (identity) {
+    for (const [fromId, toId] of ids) {
+      if (fromId !== toId) { identity = false; break; }
+    }
+  }
+  if (identity) return serialized;
   try {
     const chunk = JSON.parse(serialized) as { biomes?: Array<string | null> };
     if (!Array.isArray(chunk.biomes)) return serialized;

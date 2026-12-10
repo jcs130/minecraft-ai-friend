@@ -168,13 +168,16 @@ export class PlayerMemoryRecall {
     for (const entry of candidates) {
       for (const rawTag of entry.tags) {
         const tag = rawTag.toLowerCase();
-        if (!tag.startsWith('player:') && !tag.startsWith('player-uuid:')) continue;
-        let bucket = byTag.get(tag);
+        const key = tag.startsWith('player:') || tag.startsWith('player-uuid:')
+          ? tag
+          : /^[a-z0-9_]{3,16}$/.test(tag) ? `player:${tag}` : null;
+        if (!key) continue;
+        let bucket = byTag.get(key);
         if (!bucket) {
           bucket = [];
-          byTag.set(tag, bucket);
+          byTag.set(key, bucket);
         }
-        bucket.push(entry);
+        if (!bucket.includes(entry)) bucket.push(entry);
       }
     }
     this.indexCache.set(scopeKey, { stamp, byTag });
@@ -188,7 +191,8 @@ export class PlayerMemoryRecall {
     { text: string; meta: Record<string, unknown>; subjectRef: string } | null {
     if (!input.name || input.name.length > 40 || /[\r\n\u0000-\u001f]/.test(input.name)) return null;
     const uuid = input.uuid && UUID.test(input.uuid) ? input.uuid.toLowerCase() : null;
-    const nameTag = `player:${input.name.toLowerCase()}`, uuidTag = uuid ? `player-uuid:${uuid}` : null;
+    const rawLower = input.name.toLowerCase();
+    const nameTag = `player:${rawLower}`, uuidTag = uuid ? `player-uuid:${uuid}` : null;
     const { realm, account, agent } = context.scope;
     const key = createHash('sha256').update(JSON.stringify([realm, account, agent, uuid ?? nameTag])).digest('hex');
     const now = this.now();
@@ -199,7 +203,9 @@ export class PlayerMemoryRecall {
       if (!this.book.execute({ action: 'help' }, context).persistent) return null;
       const candidates: MemoryCandidate[] = [];
       // Local only: configured embeddings/cloud services never delay an arriving player's event.
-      this.book.execute({ action: 'search', kind: 'relationship', tags: [nameTag, ...(uuidTag ? [uuidTag] : [])], dimension: '*', limit: 1 },
+      // Match canonical `player:<account>`, `player-uuid:<uuid>`, and legacy bare `<account>` tags.
+      const searchTags = [...new Set([nameTag, rawLower, ...(uuidTag ? [uuidTag] : [])])];
+      this.book.execute({ action: 'search', kind: 'relationship', tags: searchTags, dimension: '*', limit: 1 },
         context, { candidates: entries => candidates.push(...entries) });
       const notes = candidates.filter(e => {
         const ids = e.tags.filter(t => t.toLowerCase().startsWith('player-uuid:')).map(t => t.toLowerCase());

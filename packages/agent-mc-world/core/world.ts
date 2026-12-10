@@ -40,6 +40,7 @@ import {
   compactOptionsForText, minecraftOptionsFromSnapshot, readMinecraftOptions, renderMinecraftOptionIndex,
   renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
 } from './options.ts';
+import { drawActivityInspiration } from './activity-gacha.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { PlayerMemoryRecall, requestsCurrentFact, requestsSharedHistory } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
@@ -1555,6 +1556,7 @@ export class MinecraftWorld implements World {
   private readonly fastChatBatchDraftVersions = new Map<string, { version: number; invitations: (string | undefined)[] }>();
   private lastIncomingWhisper: { bot: WeakRef<Bot>; route: string; account: string; uuid: string; at: number } | null = null;
   private lastRunningQueuePoll: { taskId: number; at: number; count: number; lastFinishedAt: number | null } | null = null;
+  private recentInspireIds: string[] = [];
   private readonly methodLibraries = new Map<string, MethodLibrary>();
 
   private learningRealm(realm: string) {
@@ -1567,6 +1569,55 @@ export class MinecraftWorld implements World {
       account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`,
       agent: this.cfg.memoryAgentId ?? this.botName,
     };
+  }
+
+  private drawInspirationGacha() {
+    const now = Date.now();
+    const bot = this.bridge?.bot;
+    const facts = this.requestFacts();
+    const snap = this.bridge?.connected ? this.snapshot({ scanBlocks: false }) : null;
+    const goals = this.goalTable().list;
+    const activeBuild = goals.find(
+      g => g.status !== 'paused' && g.status !== 'blocked' && (g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint)),
+    );
+    const frontier = bot && snap
+      ? buildExplorationPulse({
+        snapshot: snap,
+        exploredMap: this.explored.currentDimensionMap(worldDimensionOf(bot), this.realmKey()),
+        activeGoalsCount: goals.length,
+        working: false,
+        serverGuideEntries: this.activeGuide()?.entries,
+        pacingLoop: this.explorationLoop.assess(now, this.explorationScope(bot)),
+      })
+      : null;
+    const rosterRaw = this.socialRoster.execute({ action: 'list', all: true }, this.socialScope()) as {
+      profiles?: import('./social-roster.ts').SocialPlayerProfile[];
+    };
+    const dim = bot ? worldDimensionOf(bot) : '';
+    const deathChallenge = dim ? this.deaths.challenge(this.realmKey(), dim, now) : null;
+    const result = drawActivityInspiration(
+      {
+        version: bot?.version ?? this.cfg.version,
+        serverGuideEntries: this.activeGuide()?.entries,
+        serverOptions: facts?.options?.options,
+        onlinePlayers: this.resolveOnlineAccounts(bot),
+        socialProfiles: rosterRaw.profiles ?? [],
+        frontier,
+        deathChallenge,
+        activeBuildGoal: activeBuild
+          ? {
+            slot: activeBuild.slot,
+            text: activeBuild.text,
+            ageMinutes: Number.isFinite(activeBuild.at) && now >= activeBuild.at ? Math.floor((now - activeBuild.at) / 60_000) : 0,
+            blueprint: activeBuild.blueprint,
+          }
+          : null,
+      },
+      this.recentInspireIds,
+    );
+    const nextRecent = [...this.recentInspireIds, ...result.cards.map(c => c.id)];
+    this.recentInspireIds = nextRecent.slice(-6);
+    return result;
   }
   private resolveOnlineAccounts(bot = this.bridge?.bot): string[] {
     if (!bot?.players) return [];
@@ -2184,7 +2235,9 @@ export class MinecraftWorld implements World {
   /** Suggest a toolset from the hydrated goal board of the currently observed realm. */
   disclosureSceneHint(): 'mc-building' | null {
     if (this.goalWorld() === null || this.goalLoadedRealm !== this.realmKey()) return null;
-    return this.goals().list.some(goal => goal.kind === 'build' || goal.kind === '建造' || Boolean(goal.blueprint))
+    return this.goals().list.some(goal =>
+      goal.status !== 'paused' && (goal.kind === 'build' || goal.kind === '建造' || Boolean(goal.blueprint)),
+    )
       ? 'mc-building' : null;
   }
 
@@ -2389,9 +2442,16 @@ export class MinecraftWorld implements World {
     const goal = goals.flatMap(g => {
       if (g.status === 'blocked' || g.status === 'paused') return [];
       const progress = goalPlanSummary(g.plan);
-      return progress.next ? [{ slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
-        next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total }] : [];
+      const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint);
+      const ageMinutes = Number.isFinite(g.at) && now >= g.at ? Math.floor((now - g.at) / 60_000) : undefined;
+      return progress.next ? [{
+        slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
+        next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total,
+        ...(isBuild ? { isBuild: true } : {}),
+        ...(ageMinutes !== undefined ? { ageMinutes } : {}),
+      }] : [];
     })[0];
+    const onlinePlayers = this.resolveOnlineAccounts().slice(0, 4);
     const furnaces = this.chestBook().loadedFurnaces(snap.dimension)
       .filter(record => Math.hypot(record.x - snap.position.x, record.y - snap.position.y, record.z - snap.position.z) <= 32);
     const record = furnaces.find(({ furnace }) => {
@@ -2431,7 +2491,13 @@ export class MinecraftWorld implements World {
       }];
     })[0] : undefined;
     return goal || blockedBuild || furnace
-      ? { sampledAtMs: now, ...(goal ? { goal } : {}), ...(blockedBuild ? { blockedBuild } : {}), ...(furnace ? { furnace } : {}) }
+      ? {
+        sampledAtMs: now,
+        ...(goal ? { goal } : {}),
+        ...(blockedBuild ? { blockedBuild } : {}),
+        ...(furnace ? { furnace } : {}),
+        ...(onlinePlayers.length > 0 ? { onlinePlayers } : {}),
+      }
       : undefined;
   }
 
@@ -4616,6 +4682,10 @@ export class MinecraftWorld implements World {
       mc_options: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
         try {
+          if (args.intent === 'inspire' && !Object.keys(args).some(k => k !== 'intent')) {
+            const result = this.drawInspirationGacha();
+            return { text: this.toolLog('mc_options', args, JSON.stringify(compactOptionsForText(result))), meta: { discovery: result } };
+          }
           const result = readMinecraftOptions(this.requestFacts()?.options, args);
           return { text: this.toolLog('mc_options', args, JSON.stringify(compactOptionsForText(result))), meta: { discovery: result } };
         } catch (error) { return { text: String(error), failed: true }; }

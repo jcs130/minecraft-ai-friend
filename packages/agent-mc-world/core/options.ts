@@ -12,9 +12,9 @@ import { MINECRAFT_OPTION_INTENTS, type MinecraftOption, type MinecraftOptionInt
 
 export const OPTIONS_TOOL: Omit<ToolDef, 'handler'> = {
   name: 'mc_options', tags: ['read'],
-  description: 'Discover a bounded shortlist by intended outcome: food, equipment, travel, water, inventory, explore or method. '
+  description: 'Discover a bounded shortlist by intended outcome: food, equipment, travel, water, inventory, explore, method or inspire (draw 3 fresh random gameplay/server/social cards). '
     + 'Empty arguments show an index and current clues. Returns purposes, observed evidence, missing prerequisites and focused read-tool arguments. '
-    + 'Includes explicitly installed server observations where available. No model, scan, body task, cast or automatic choice; discovery does not certify readiness or success.',
+    + 'No model, scan, body task, cast or automatic choice; discovery does not certify readiness or success.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     intent: { type: 'string', enum: ['index', ...MINECRAFT_OPTION_INTENTS] },
   } },
@@ -24,7 +24,7 @@ const method = (query: string) => ({ tool: 'mc_script', args: { library: { op: '
 const source = { kind: 'core' as const, reference: 'agent-mc-world:action-registry/knowledge/method-library' };
 const title: Record<MinecraftOptionIntent, string> = {
   food: '补给与随身口粮', equipment: '武器与装备', travel: '赶路与交通', water: '水路与潜水', inventory: '背包与取舍',
-  explore: '现场线索与交互', method: '已保存方法与经验',
+  explore: '现场线索与交互', method: '已保存方法与经验', inspire: '随机玩法灵感签（本服特色/社交/探索）',
 };
 const boatItem = (id: string) => /(?:^|_)(?:boat|chest_boat|raft|chest_raft)$/.test(id);
 const mountEntity = (id: string) =>
@@ -403,7 +403,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
   const animalScene = hasAnimalScene(s.context);
   const mapScene = Boolean(s.context.pacingLoop || (s.context.carriedMaps?.filled ?? 0) > 0 || (s.context.carriedMaps?.empty ?? 0) > 0);
   const animalIntent = intents.find(intent => intent === 'food' || intent === 'travel') ?? 'explore';
-  const lead = '[可选办法索引] mc_options {intent:food|equipment|travel|water|inventory|explore|method} 按意图读用途、前提与工具入口；不是强制流程，不执行动作。';
+  const lead = '[可选办法索引] mc_options {intent:food|equipment|travel|water|inventory|explore|method|inspire} 按意图读用途、前提与工具入口（inspire 随机抽本服特色/社交/探索玩法签）；不是强制流程，不执行动作。';
   const formatLine = (intent: MinecraftOptionIntent, o: MinecraftOption) =>
     `${title[intent]}→${o.id} ${o.title}：${o.purpose.slice(0, 105)}`;
   const selected = intents.flatMap(intent => s.options
@@ -434,7 +434,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
 export function readMinecraftOptions(s: MinecraftOptionsSnapshot | null | undefined, args: Record<string, unknown>): unknown {
   const intent = args.intent ?? 'index';
   if (Object.keys(args).some(k => k !== 'intent') || (intent !== 'index' && !MINECRAFT_OPTION_INTENTS.includes(intent as MinecraftOptionIntent)))
-    throw new Error('intent=index|food|equipment|travel|water|inventory|explore|method');
+    throw new Error('intent=index|food|equipment|travel|water|inventory|explore|method|inspire');
   const warning = 'Discovery only. Evidence is scoped to this sample; all action prerequisites, permissions, ownership and terminal effects require validation. Unknown is not ready. No body task or model was started.';
   if (!s) return { schema: 'minecraft-options/v1', status: 'unverified', warning,
     index: MINECRAFT_OPTION_INTENTS.map(id => ({ intent: id, title: title[id] })), options: [] };
@@ -453,6 +453,7 @@ export function readMinecraftOptions(s: MinecraftOptionsSnapshot | null | undefi
 export function compactOptionsForText(result: unknown): unknown {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
   const r = result as Record<string, unknown>;
+  if (r.schema === 'minecraft-activity-gacha/v1') return r;
   const intent = typeof r.intent === 'string' ? r.intent : 'index';
   const out: Record<string, unknown> = { schema: r.schema };
   if (r.status !== undefined) out.status = r.status;

@@ -893,10 +893,26 @@ export class GameMemoryBook {
         : args.dimension !== undefined ? text(args.dimension, 'dimension', 120)
         : existing?.versions.at(-1)?.dimension ?? (['place', 'resource'].includes(kind) ? context.dimension : null));
       if (dimension === '*' || (['place', 'resource'].includes(kind) && !dimension)) throw new Error('Place/resource memories require a known, explicit dimension');
+      const rawTags = [...new Set((args.tags as unknown[] | undefined ?? []).map(t => text(t, 'tag', 48)))];
+      // Canonicalize bare account tags on relationship memories so PlayerMemoryRecall always hits `player:<account>`.
+      if (kind === 'relationship' && !rawTags.some(t => /^player(?:-uuid)?:/i.test(t))) {
+        const GENERIC_REL_TAGS = new Set([
+          'friend', 'player', 'players', 'npc', 'base', 'chat', 'trade', 'gift', 'team', 'coop',
+          'guild', 'ally', 'rival', 'social', 'note', 'quest', 'event', 'host', 'admin', 'owner',
+          'partner', 'neighbor', 'visitor', 'greeting', 'meeting', 'relationship', 'memory',
+        ]);
+        for (const t of [...rawTags]) {
+          if (rawTags.length >= 12) break;
+          if (/^[A-Za-z0-9_]{3,16}$/.test(t) && !GENERIC_REL_TAGS.has(t.toLowerCase())) {
+            const canonical = `player:${t.toLowerCase()}`;
+            if (!rawTags.some(x => x.toLowerCase() === canonical)) rawTags.push(canonical);
+          }
+        }
+      }
       version = { revision: (existing?.versions.length ?? 0) + 1, recordedAt: new Date(now).toISOString(), kind,
         summary: text(args.summary ?? (sampled ? 'Runtime observation' : undefined), 'summary', 180),
         content: text(sampled?.content ?? args.content, 'content', 6000), source, dimension,
-        tags: [...new Set((args.tags as unknown[] | undefined ?? []).map(t => text(t, 'tag', 48)))],
+        tags: rawTags,
         expiresAt, archived: false,
         ...(validFrom !== undefined ? { validFrom } : {}),
         ...(validUntil !== undefined ? { validUntil } : {}),

@@ -5,7 +5,17 @@ const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_cl
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
-  goal?: { slot: number; revision: number; text: string; next: string; completed: number; total: number };
+  goal?: {
+    slot: number;
+    revision: number;
+    text: string;
+    next: string;
+    completed: number;
+    total: number;
+    isBuild?: boolean;
+    ageMinutes?: number;
+  };
+  onlinePlayers?: readonly string[];
   blockedBuild?: {
     slot: number;
     revision: number;
@@ -53,8 +63,13 @@ export function currentIdleWork(facts: WorldRequestFacts | null, nowMs: number):
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
   if (work?.goal) {
-    const { slot, revision, text, next, completed, total } = work.goal;
-    lines.push(`当前未完目标 #${slot} v${revision}（${completed}/${total}）：${text}。下一步：${next}。`);
+    const { slot, revision, text, next, completed, total, isBuild, ageMinutes } = work.goal;
+    let line = `当前未完目标 #${slot} v${revision}（${completed}/${total}）：${text}。下一步：${next}。`;
+    if (isBuild && typeof ageMinutes === 'number' && ageMinutes >= 45) {
+      const onlineHint = work.onlinePlayers?.length ? `（当前在线玩家：${work.onlinePlayers.slice(0, 4).join('、')}）` : '';
+      line += `该建造已持续约 ${ageMinutes} 分钟${onlineHint}；若想换换口味，可 mc_goal {"pause":${slot}} 暂存工程，并用 mc_options {"intent":"inspire"} 抽随机玩法/社交/本服特色签，玩完随时 resume。`;
+    }
+    lines.push(line);
   } else if (work?.blockedBuild) {
     const b = work.blockedBuild;
     const where = b.anchor ? `（锚点 [${b.anchor.join(',')}]）` : '';
