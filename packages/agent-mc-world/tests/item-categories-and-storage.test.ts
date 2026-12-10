@@ -453,16 +453,17 @@ describe('Workstream B: persistent world-scoped self-built ownership & Blueprint
       await expect(skillExcavate(bot, { skill: 'excavate', shape: 'box', anchors: [[3, 64, 0], [3, 64, 0]] }, ctx))
         .rejects.toMatchObject({ code: 'protection-denied' });
 
-      // 4. Self-built chest without storage:"remove" -> still protected!
-      h.set(4, 64, 0, 'chest');
-      works.note(dimensionOf(bot), 4, 64, 0, {
+      // Keep the chest on a clear line of sight, independent of the protected planks.
+      h.set(0, 64, 4, 'chest');
+      works.note(dimensionOf(bot), 0, 64, 4, {
         kind: 'built',
         block: 'chest',
         site: 'chips-house',
         world: 'minecraft:world_new',
       });
-      await expect(skillExcavate(bot, { skill: 'excavate', shape: 'box', anchors: [[4, 64, 0], [4, 64, 0]] }, ctx))
+      await expect(skillExcavate(bot, { skill: 'excavate', shape: 'box', anchors: [[0, 64, 4], [0, 64, 4]] }, ctx))
         .rejects.toThrow(/保留的容器或工作站/);
+      expect(dig).toHaveBeenCalledTimes(1);
     } finally {
       detach();
       h.close();

@@ -4656,7 +4656,7 @@ export class MinecraftWorld implements World {
                 const memRes = await this.gameMemoryService.execute(
                   { action: 'search', query, limit, dimension: '*' },
                   {
-                    scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
+                    scope: { realm: this.gameMemoryRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
                   },
@@ -5215,8 +5215,7 @@ export class MinecraftWorld implements World {
                 aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
               }))
             : [];
-          const rawRealm = this.realmKey();
-          const stableMemoryRealm = rawRealm.includes('unknown-world') ? this.serverRealmKey() : rawRealm;
+          const stableMemoryRealm = this.gameMemoryRealmKey();
           const result = await this.gameMemoryService.execute(args, {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
             scope: { realm: args.action==='scene' ? this.learningRealm(stableMemoryRealm) : stableMemoryRealm, account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
@@ -5915,7 +5914,7 @@ export class MinecraftWorld implements World {
         `[任务说明] ${briefText}`,
         op === 'script'
           ? '请直接编写一段可直接交给 mc_script 执行的 async 函数体（可用 bot, Vec3, vec3(x,y,z), log(...), mc.do([...]), await bot.waitForTicks(n)，禁止 setTimeout；本地只读观测如 bot.blockAt/bot.read 上限 2048 次且不占 32 次动作额度，单次最多 16 次 mc.do / 32 次动作类 SDK 调用，带边界保护与清晰返回值）。如需核对技能参数或历史经验可先调 mc_help / mc_memory / mc_knowledge。输出：1) 简短思路；2) ```js 代码块```；3) 需注意的前置条件。'
-          : '请作为深度工程诊断专家，基于上述完整现场快照、队列/终态与卡死/阻塞描述（必要时可先查 mc_help / mc_memory / mc_knowledge），给出：1) 最可能的物理或机制根因（不超过 2 句）；2) 1-3 条可直接执行的脱困/推进方案（给出具体工具参数或脚本思路，不空谈）。',
+          : '根据现场、队列和真实回执，用两句以内说明最可能的受阻原因，再给 1–3 条脱困或推进方案。身体动作给出可提交的 mc_do 参数对象，steps 数组内每一步使用实际 skill，例如 {"steps":[{"skill":"goto","at":[12,34]}]}。只用已声明的工具，参数不明时先查 mc_tool_help。全文不超过 800 字。',
       ].join('\n');
       work = {
         kind: op,
@@ -9263,6 +9262,12 @@ export class MinecraftWorld implements World {
 
   protected realmKey(): string {
     return worldScopedRealm(this.serverRealmKey(), this.bridge?.bot);
+  }
+
+  private gameMemoryRealmKey(): string {
+    const bot = this.bridge?.bot;
+    // Match the established server ledger while connected but the world key is unavailable.
+    return bot && readWorldIdentity(bot).key === null ? this.serverRealmKey() : this.realmKey();
   }
 
   /** Each operation retains a view of the world in which it started. */

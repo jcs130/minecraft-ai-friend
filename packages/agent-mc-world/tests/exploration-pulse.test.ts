@@ -262,11 +262,12 @@ it('compacts mutating mc_memory receipts and returns a clear deduplicated stop-n
 
     const second = await memTool.handler(args, { role: 'main', log: r.host.log }) as { text: string; meta?: { gameMemory?: Record<string, unknown> } };
     expect(second.text.length).toBeLessThan(340);
-    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用'), loopHint: expect.stringContaining('记笔记不推进目标') });
+    expect(JSON.parse(second.text)).toMatchObject({ saved: true, deduplicated: true, written: false, note: expect.stringContaining('无需重复调用') });
+    expect(JSON.parse(second.text)).not.toHaveProperty('loopHint');
     expect(second.meta?.gameMemory).toMatchObject({ deduplicated: true, written: false, goalCompleted: false });
     const third = await memTool.handler(args, { role: 'main', log: r.host.log });
     if (typeof third === 'string') throw Error('Expected structured memory receipt');
-    expect(JSON.parse(third.text)).toMatchObject({ written: false, loopHint: expect.stringContaining('无新证据') });
+    expect(JSON.parse(third.text)).toMatchObject({ written: false, loopHint: expect.stringContaining('已写入 3 次笔记') });
     expect(third.meta?.gameMemory).not.toHaveProperty('loopHint');
   } finally {
     r.close();
@@ -301,11 +302,13 @@ it('keeps memory-write throttle across observe, admission, scout and blocked tas
     expect(rejected.failed).toBe(true);
 
     const w2 = await memTool.handler(mkArgs(2), { role: 'main', log: r.host.log }) as { text: string };
-    expect(JSON.parse(w2.text)).toMatchObject({ saved: true, loopHint: expect.stringContaining('已提交 2 次笔记') });
+    expect(JSON.parse(w2.text)).toMatchObject({ saved: true, written: true });
+    expect(JSON.parse(w2.text)).not.toHaveProperty('loopHint');
 
     // A 3rd write succeeds with warning, and a 4th write without real body terminal is hard-throttled
     const w3 = await memTool.handler(mkArgs(3), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
     expect(w3.failed).not.toBe(true);
+    expect(JSON.parse(w3.text)).toMatchObject({ written: true, loopHint: expect.stringContaining('已写入 3 次笔记') });
     const w4 = await memTool.handler(mkArgs(4), { role: 'main', log: r.host.log }) as { text: string; failed?: boolean };
     expect(w4.failed).toBe(true);
     expect(JSON.parse(w4.text)).toMatchObject({ saved: false, written: false, throttled: true });
