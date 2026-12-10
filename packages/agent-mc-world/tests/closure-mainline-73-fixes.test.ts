@@ -72,29 +72,26 @@ describe('closure-mainline-73 intelligence & protocol fixes', () => {
     const baseNow = Date.now();
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
 
-    const first = await mcChat.handler({
-      text: 'LittleFish0510 等我把白菊石堡屋顶修好就带你来参观哦！',
-    }, { ...ctx, callId: 'p1' });
+    const openHouse = 'DemoRiver 等我把石屋屋顶修好就带你来参观哦！';
+    const first = await mcChat.handler({ text: openHouse }, { ...ctx, callId: 'p1' });
     expect(first.failed).not.toBe(true);
     expect(first.text).toContain('[玩家承诺提醒]');
     expect(r.said).toHaveLength(1);
 
-    // 100s later: exact duplicate must be rejected
+    // Duplicate suppression is an informational receipt, with no second send.
     nowSpy.mockReturnValue(baseNow + 100_000);
-    const exactDup = await mcChat.handler({
-      text: 'LittleFish0510 等我把白菊石堡屋顶修好就带你来参观哦！',
-    }, { ...ctx, callId: 'p2' });
-    expect(exactDup.failed).toBe(true);
-    expect(exactDup.text).toContain('近期已发过相同或几乎相同的消息');
+    const exactDup = await mcChat.handler({ text: openHouse }, { ...ctx, callId: 'p2' });
+    expect(exactDup.failed).toBeUndefined();
+    expect(exactDup.text).toContain('勿重试 mc_chat');
     expect(r.said).toHaveLength(1);
 
-    // 120s later: near-duplicate (>88% Dice similarity) must also be rejected
+    // 120s later: a near-duplicate also stays off the wire.
     nowSpy.mockReturnValue(baseNow + 120_000);
     const nearDup = await mcChat.handler({
-      text: 'LittleFish0510 等我把白菊石堡屋顶修好就带你来参观呀～',
+      text: 'DemoRiver 等我把石屋屋顶修好就带你来参观呀～',
     }, { ...ctx, callId: 'p3' });
-    expect(nearDup.failed).toBe(true);
-    expect(nearDup.text).toContain('近期已发过相同或几乎相同的消息');
+    expect(nearDup.failed).toBeUndefined();
+    expect(nearDup.text).toContain('勿重试 mc_chat');
     expect(r.said).toHaveLength(1);
 
     // Genuinely distinct message succeeds
@@ -106,24 +103,27 @@ describe('closure-mainline-73 intelligence & protocol fixes', () => {
 
     // After 185s window expires, repeating is permitted again
     nowSpy.mockReturnValue(baseNow + 185_000);
-    const expired = await mcChat.handler({
-      text: 'LittleFish0510 等我把白菊石堡屋顶修好就带你来参观哦！',
-    }, { ...ctx, callId: 'p5' });
+    const expired = await mcChat.handler({ text: openHouse }, { ...ctx, callId: 'p5' });
     expect(expired.failed).not.toBe(true);
     expect(r.said).toHaveLength(3);
 
     // Private DM dedup unlocks if the target player sends a fresh whisper
     nowSpy.mockReturnValue(baseNow + 200_000);
-    const dm1 = await mcChat.handler({ to: 'Fishy', text: '我一会儿补给你四根线，先记在目标里啦！' }, { ...ctx, callId: 'd1' });
+    const whisper = { to: 'DemoPine', text: '我一会儿补给你四根线，先记在目标里啦！' };
+    const dm1 = await mcChat.handler(whisper, { ...ctx, callId: 'd1' });
     expect(dm1.failed).not.toBe(true);
+    const sentBeforeDuplicate = r.said.length;
     nowSpy.mockReturnValue(baseNow + 220_000);
-    const dmDup = await mcChat.handler({ to: 'Fishy', text: '我一会儿补给你四根线，先记在目标里啦！' }, { ...ctx, callId: 'd2' });
-    expect(dmDup.failed).toBe(true);
+    const dmDup = await mcChat.handler(whisper, { ...ctx, callId: 'd2' });
+    expect(dmDup.failed).toBeUndefined();
+    expect(dmDup.text).toContain('勿重试 mc_chat');
+    expect(r.said).toHaveLength(sentBeforeDuplicate);
     // Target whispers again at +230s -> unlocks reply
-    world.lastWhisperFrom.set('fishy', baseNow + 230_000);
+    world.lastWhisperFrom.set('demopine', baseNow + 230_000);
     nowSpy.mockReturnValue(baseNow + 240_000);
-    const dmAfterIncoming = await mcChat.handler({ to: 'Fishy', text: '我一会儿补给你四根线，先记在目标里啦！' }, { ...ctx, callId: 'd3' });
+    const dmAfterIncoming = await mcChat.handler(whisper, { ...ctx, callId: 'd3' });
     expect(dmAfterIncoming.failed).not.toBe(true);
+    expect(r.said).toHaveLength(sentBeforeDuplicate + 1);
   });
 
   it('separates local read-only mc_script queries (2048 budget) from 32-call action budget and provides vec3/bot.vec3/log', async () => {

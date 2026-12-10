@@ -132,7 +132,7 @@ describe('inventory read recovery', () => {
     await vi.runAllTimersAsync();
     const receipts = await pending;
     expect(activateBlock).toHaveBeenCalledTimes(1);
-    expect(Date.now() - started).toBe(20_000);
+    expect(Date.now() - started).toBe(6_000);
     expect(receipts[0]).toContain('等待窗口物品包超时');
     expect(receipts.slice(1)).toHaveLength(4);
     expect(receipts.slice(1).every(text => text.includes('本步未再次开窗或存取'))).toBe(true);

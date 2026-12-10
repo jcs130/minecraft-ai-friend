@@ -113,15 +113,23 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     const shell=await (await fetch(handle.url+'/live/shell.js')).text();
     {
       const loads:string[]=[];
-      let current=id, next!:()=>Promise<void>, loaded!:()=>void, saved='https://invalid.example/';
+      let current=id, next!:()=>Promise<void>, loaded!:()=>void, mount!:()=>void, saved='https://invalid.example/';
       const location={pathname:'/third/'};
       const status={textContent:''};
-      const frame={contentWindow:{location},set src(url:string){loads.push(url)},addEventListener(_:string,f:()=>void){loaded=f}};
+      const frame={
+        contentWindow:{location},
+        getAttribute:(key:string)=>key==='src' ? loads.at(-1) : null,
+        set src(url:string){loads.push(url)},
+        addEventListener(_:string,f:()=>void){loaded=f},
+      };
       runInNewContext(shell,{
         document:{querySelector:(key:string)=>key==='iframe'?frame:status},location:{search:'?clean=1'},
         localStorage:{getItem:()=>saved,setItem:(_:string,v:string)=>{saved=v}},
         fetch:async()=>({ok:!!current,text:async()=>current}),AbortSignal,
-        setTimeout:(fn:()=>Promise<void>)=>{next=fn},
+        setTimeout:(fn:()=>Promise<void>,ms:number)=>{
+          if(ms===120) mount=fn;
+          else next=fn;
+        },
       });
       await new Promise(resolve=>setImmediate(resolve));
       expect(loads).toEqual(['/third/?clean=1']);
@@ -129,8 +137,10 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
       await next();current='';await next();await next();
       expect(status.textContent).toContain('重连');
       current=id;await next();expect(loads).toHaveLength(1);
-      current='new';await next();await next();
-      expect(loads).toEqual(['/third/?clean=1','/?clean=1']);
+      current='new';await next();
+      expect(loads).toEqual(['/third/?clean=1','about:blank']);
+      mount();
+      expect(loads).toEqual(['/third/?clean=1','about:blank','/?clean=1']);
     }
     const health=await fetch(handle.url+'/healthz');
     expect(health.headers.get('cache-control')).toBe('no-store');
