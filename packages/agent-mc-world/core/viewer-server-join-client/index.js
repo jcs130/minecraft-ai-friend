@@ -9,21 +9,25 @@
   badge.hidden = true;
   badge.setAttribute('role', 'status');
   badge.setAttribute('aria-label', '服务器加入信息');
+  badge.setAttribute('title', '点击复制服务器地址');
   const title = document.createElement('span');
   const endpoint = document.createElement('code');
   endpoint.setAttribute('dir', 'ltr');
   badge.append(title, endpoint);
   document.body.append(badge);
 
-  function dock() {
-    const rail = document.querySelector('.viewer-rail-left');
-    if (!rail) return;
-    rail.prepend(badge);
-    layout.disconnect();
+  let copiedTimer;
+  if (typeof badge.addEventListener === 'function') {
+    badge.addEventListener('click', () => {
+      const value = endpoint.textContent || '';
+      if (!value || !window.navigator?.clipboard?.writeText) return;
+      void window.navigator.clipboard.writeText(value).then(() => {
+        badge.setAttribute('data-copied', 'true');
+        window.clearTimeout(copiedTimer);
+        copiedTimer = window.setTimeout(() => badge.removeAttribute?.('data-copied'), 1600);
+      }).catch(() => {});
+    });
   }
-  const layout = new MutationObserver(dock);
-  layout.observe(document.body, { childList: true });
-  dock();
 
   const healthUrl = new URL('healthz', document.currentScript?.src || document.baseURI);
   let generation = 0;
@@ -63,14 +67,12 @@
   window.addEventListener('pagehide', () => {
     generation += 1;
     window.clearTimeout(timer);
+    window.clearTimeout(copiedTimer);
     request?.abort();
-    layout.disconnect();
     render(null);
   });
   window.addEventListener('pageshow', event => {
     if (!event.persisted) return;
-    layout.observe(document.body, { childList: true });
-    dock();
     void refresh();
   });
   void refresh();

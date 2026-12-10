@@ -4,11 +4,11 @@
   "files": {
     "index.js": {
       "source": "packages/modern-viewer/renderer-src/src/viewer-server-join.js",
-      "sha256": "6eff21c7d461b633ee82007908f01ff7936df764b6436c36a6e34e9a909d20f9"
+      "sha256": "3d1aaec91119950e898adcb6b7b9e5c7ef1be54ed23f36e4c4b423f071887843"
     },
     "style.css": {
       "source": "packages/modern-viewer/renderer-src/src/viewer-server-join.css",
-      "sha256": "1139cffe6fffbe316091e96c15287772de699bdcab7ec2c9b5662d8d982baac2"
+      "sha256": "d5aefb09abb6b8e75f4d42ccccc2b3119fe00105feb75f30158122be700c76c0"
     }
   }
 }
