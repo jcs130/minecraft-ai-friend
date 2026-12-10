@@ -24,4 +24,24 @@ describe('measured design review', () => {
     expect(reasons).toContain('不自动判差');
     expect(reasons).toContain('不是当前世界读数');
   });
+
+  it('flags perimeter roof seams, multi-story shells without stairs, and unfurnished enclosed shells', () => {
+    // Reproduces the castle-keep-v3 pattern: 8x8x8 enclosed stone shell with Y=5 4x4 floating plank deck (1-block ring gap), no stairs, no furniture
+    const shell: NormalizedBlueprint = {
+      size_xyz: [8, 8, 8],
+      site_mode: 'new',
+      layers: Array.from({ length: 8 }, (_, y) =>
+        Array.from({ length: 8 }, (_, z) =>
+          Array.from({ length: 8 }, (_, x) => {
+            if (y === 0) return 'minecraft:cobblestone';
+            if (y >= 1 && y <= 5 && (x === 0 || x === 7 || z === 0 || z === 7)) return 'minecraft:cobblestone';
+            if (y === 5 && x >= 2 && x <= 5 && z >= 2 && z <= 5) return 'minecraft:oak_planks';
+            return air;
+          }))),
+    };
+    const notes = reviewBlueprintDesign(shell);
+    expect(notes.some(n => n.path === 'roof_seam')).toBe(true);
+    expect(notes.some(n => n.path === 'vertical_access')).toBe(true);
+    expect(notes.some(n => n.path === 'interior')).toBe(true);
+  });
 });

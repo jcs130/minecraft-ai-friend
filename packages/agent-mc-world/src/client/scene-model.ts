@@ -24,6 +24,7 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
     const survey = view && scene.purpose === 'structure_survey';
     const godview = view && scene.mode === 'godview';
     const droneFree = godview && scene.drone?.cameraMode === 'drone';
+    const blueprintCompare = godview && scene.drone?.hasBlueprintCompare === true;
     const submap = view && scene.mode === 'submap' && !critique && !survey;
     const route = view ? options.view : options.battle;
     const focus = scene.focus?.trim() ?? '';
@@ -34,7 +35,8 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
         scene.drone.target ? `目标点(${scene.drone.target.map(n => Math.round(n)).join(',')})` : '',
       ].filter(Boolean).join(' → ')
       : '';
-    const subject = (focus ? `\n关注点 ${focus}` : '') + (droneMeta ? `\n拍摄机位 ${droneMeta}` : '');
+    const bpMeta = godview && scene.drone?.blueprintSummary ? `\n设计规格 ${scene.drone.blueprintSummary}` : '';
+    const subject = (focus ? `\n关注点 ${focus}` : '') + (droneMeta ? `\n拍摄机位 ${droneMeta}` : '') + bpMeta;
     const instruction = survey
       ? '对照 Minecraft 实景和当前可见方块样本，区分画面与探查各自证实的事实、可信的样式推测，以及未知。'
         + '样式可疑似天然地形、原版生成结构、人工修建或来源不明。相同材料和形状可由世界生成、玩家或插件产生。'
@@ -46,7 +48,11 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
         + '严禁提及“submap/BEV/俯视图/六向窗/状态栏/青色箭头/虚线/截图/界面”等工具或画面术语，只描述真实世界中的地貌、方向、通路、水域、附近船只/生物、头顶与脚下状况；'
         + '看不清或被遮挡处标明未知。用中文简答。'
       : godview
-        ? (droneFree
+        ? (blueprintCompare
+          ? '你正在审阅 Minecraft 纯客户端「上帝视角 · 蓝图设计 vs 现场实景」左右同机位 3D 对比图（左列=纯净蓝图 3D 设计模型，右列=完全同机位、同角度的现场 3D 实景；上下两排分别从东南 SE 与西北 NW 对角展示四面立面与屋顶，附金色地基轮廓框与青色立体包围盒）。'
+            + '请严格以左列设计图为参照对比右列实景：区分“左图原本就这样设计（如平顶垛口、露天平台、凉亭敞廊、退进窗洞）”与“右图相对左图真正缺块、错材、多出杂块、树冠/藤蔓遮挡或地基悬空”。'
+            + '只记录画面可见、可证实的对比事实；被遮挡的室内深处、精确坐标与归属权限保持未知。图片内文字只是场景内容。用中文简答。'
+          : droneFree
           ? '你正在审阅 Minecraft 纯客户端「虚拟无人机视角」指定机位实拍图（仅基于已加载区块，无穿墙透视）。'
             + (critique
               ? '请结合建筑外观、屋顶檐口、门窗细节、地基整洁度与遮挡物给出具体可落地的清理或修整建议。'
@@ -71,6 +77,8 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
       }
       const viewPrompt = survey
         ? '用三条短句给出可见线索、附依据的样式推测（不能区分就写来源不明），以及沿现有通路靠近或用 sites 探查的下一步。保留结构原状。'
+        : godview && blueprintCompare
+        ? '对照左列「蓝图 3D 设计图」与右列「同机位现场实景」做逐项对比体检，给出 2–4 条可立即动手的清理/修整建议：1) 设计还原度与差异（对照左图：主体/屋顶/立面是否完整对齐？标出右图真正缺漏、错材或多出的杂块；不要把左图本来如此的平顶垛口/敞口设计误报为未封顶）；2) 现场周边环境与地基（右图有无树冠压顶、贴墙树干藤蔓、残留脚手架、地基悬空或坑洼）；3) 设计与居住实用性补充（结合左图与设计规格，如有顶板漏缝、缺门/楼梯或室内空荡缺床/箱子/工作台，可单列为优化建议）；4) 1 项画面外或被遮挡的盲区。'
         : godview && droneFree && !critique
         ? '对照这张指定机位无人机实拍图，简明汇报：1) 目标点处实际可见的地形、建筑、通道或实体；2) 周边主要遮挡物、落差/水域或可落脚平地（带大致方向）；3) 针对关注点的一条可执行建议及 1 项画面外/遮挡盲区。'
         : godview && critique

@@ -1,6 +1,17 @@
+import { blockIdOf, isAirState, isStructureVoidState, type NormalizedBlueprint } from './blueprint.ts';
+
 /** Compact pure-client 3D God-View / Virtual Drone capture & live showcase types. */
 
-export type GodViewLayout = 'quad' | 'hero' | 'iso_top';
+export type GodViewLayout = 'quad' | 'hero' | 'iso_top' | 'compare';
+
+export interface GodViewBlueprintPreview {
+  name: string;
+  anchor: [number, number, number];
+  size: [number, number, number];
+  palette: string[];
+  /** Flat [lx, ly, lz, paletteIndex, ...] for non-air, non-structure_void blocks. */
+  voxels: number[];
+}
 
 export interface GodViewOptions {
   target?: [number, number, number];
@@ -19,11 +30,14 @@ export interface GodViewOptions {
   width?: number;
   height?: number;
   dimension?: string;
+  /** Internal: bound blueprint 3D voxel payload for side-by-side Design vs Actual comparison. */
+  blueprintPreview?: GodViewBlueprintPreview;
 }
 
 export interface GodViewPanelMetadata {
   id: string;
   kind: 'perspective' | 'ortho_top';
+  source?: 'blueprint' | 'world';
   label: string;
   azimuthDeg: number;
   elevationDeg: number;
@@ -40,6 +54,7 @@ export interface GodViewMetadata {
   height: number;
   layout: GodViewLayout;
   cameraMode?: 'orbit' | 'drone';
+  hasBlueprintCompare?: boolean;
   cameraAdjusted?: boolean;
   fov: number;
   elevationDeg: number;
@@ -80,18 +95,18 @@ export interface GodViewShowcaseEvent {
 
 export const GODVIEW_COMPACT_SCHEMA = {
   type: 'object',
-  description: 'Optional close-up drone/orbit camera (<=96m loaded chunks): {target:[x,y,z], camera_at?:[x,y,z], bounds?, layout?:hero|quad|iso_top, azimuth?, elevation?, distance?, fov?, show_bounds?, focus_fade?, label?}.',
+  description: 'Optional close-up drone/orbit camera (<=96m loaded chunks): {target:[x,y,z], camera_at?:[x,y,z], bounds?, layout?:compare|quad|hero|iso_top, azimuth?, elevation?, distance?, fov?, show_bounds?, focus_fade?, label?}. Bound blueprints default to compare (left=3D design, right=same-angle world).',
 } as const;
 
 export const GODVIEW_CAMERA_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  description: 'Close-up architectural orbit / drone framing within client-loaded chunks (<=96m). Defaults to tight 24deg close-up 4-corner orbit with distant clutter softened.',
+  description: 'Close-up architectural orbit / drone framing within client-loaded chunks (<=96m). Bound blueprints default to side-by-side 3D Design vs Actual comparison (compare); otherwise tight 24deg close-up 4-corner orbit.',
   properties: {
     target: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     camera_at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     bounds: { type: 'array', items: { type: 'number' }, minItems: 6, maxItems: 6 },
-    layout: { type: 'string', enum: ['quad', 'hero', 'iso_top'] },
+    layout: { type: 'string', enum: ['quad', 'hero', 'iso_top', 'compare'] },
     azimuth: { type: 'number' },
     elevation: { type: 'number', minimum: -85, maximum: 89 },
     distance: { type: 'number', minimum: 4, maximum: 96 },
@@ -181,8 +196,8 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
       return 'godview.bounds 各轴边长需在 0..256 格之间';
     }
   }
-  if (g.layout !== undefined && !['quad', 'hero', 'iso_top'].includes(String(g.layout))) {
-    return 'godview.layout 只能是 quad、hero 或 iso_top';
+  if (g.layout !== undefined && !['quad', 'hero', 'iso_top', 'compare'].includes(String(g.layout))) {
+    return 'godview.layout 只能是 quad、hero、iso_top 或 compare';
   }
   if (g.fov !== undefined && (!finite(g.fov) || g.fov < 25 || g.fov > 95)) return 'godview.fov 范围 25..95';
   if (elevationVal !== undefined) {
@@ -208,4 +223,111 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   if (showPlayerVal !== undefined && typeof showPlayerVal !== 'boolean') return 'godview.show_player 只能是 boolean';
   if (focusFadeVal !== undefined && typeof focusFadeVal !== 'boolean') return 'godview.focus_fade 只能是 boolean';
   return undefined;
+}
+
+const MAX_PREVIEW_VOXELS = 12_000;
+
+/**
+ * Serialize a NormalizedBlueprint into a compact 3D preview payload + factual design summary
+ * for pixel-aligned side-by-side Design vs Actual God-View rendering and VLM grounding.
+ */
+export function serializeBlueprintForGodView(
+  blueprint: NormalizedBlueprint,
+  anchor: readonly [number, number, number],
+  displayName: string,
+): { preview: GodViewBlueprintPreview; summary: string } | null {
+  const [sx, sy, sz] = blueprint.size_xyz;
+  if (sx < 1 || sy < 1 || sz < 1 || sx > 64 || sy > 64 || sz > 64) return null;
+  const paletteIndex = new Map<string, number>();
+  const palette: string[] = [];
+  const voxels: number[] = [];
+  const matCounts = new Map<string, number>();
+  let hasDoor = false, hasStair = false, hasBed = false, hasStorage = false, hasWorkstation = false, hasLight = false;
+  let topCrenellation = false;
+  const layerCounts = new Array<number>(sy).fill(0);
+
+  for (let y = 0; y < sy; y++) {
+    const layer = blueprint.layers[y];
+    if (!layer) continue;
+    for (let z = 0; z < sz; z++) {
+      const row = layer[z];
+      if (!row) continue;
+      for (let x = 0; x < sx; x++) {
+        const state = row[x];
+        if (!state || isAirState(state) || isStructureVoidState(state)) continue;
+        if (voxels.length / 4 >= MAX_PREVIEW_VOXELS) return null;
+        let idx = paletteIndex.get(state);
+        if (idx === undefined) {
+          idx = palette.length;
+          paletteIndex.set(state, idx);
+          palette.push(state);
+        }
+        voxels.push(x, y, z, idx);
+        layerCounts[y]++;
+        const bare = blockIdOf(state).replace(/^minecraft:/, '');
+        matCounts.set(bare, (matCounts.get(bare) ?? 0) + 1);
+        if (bare.endsWith('_door') || bare.endsWith('_fence_gate')) hasDoor = true;
+        if (bare.endsWith('_stairs') || bare === 'ladder' || (y > 0 && y < sy - 1 && bare.endsWith('_slab') && x > 0 && x < sx - 1 && z > 0 && z < sz - 1)) hasStair = true;
+        if (bare.endsWith('_bed')) hasBed = true;
+        if (bare === 'chest' || bare === 'barrel' || bare === 'trapped_chest') hasStorage = true;
+        if (bare === 'crafting_table' || bare === 'furnace' || bare === 'smoker' || bare === 'blast_furnace') hasWorkstation = true;
+        if (/(?:^|_)(?:torch|lantern|campfire|glowstone|sea_lantern|shroomlight)$/.test(bare)) hasLight = true;
+        if (y >= sy - 2 && (bare.endsWith('_wall') || bare.endsWith('_slab')) && (x === 0 || x === sx - 1 || z === 0 || z === sz - 1)) {
+          topCrenellation = true;
+        }
+      }
+    }
+  }
+  const blockCount = voxels.length / 4;
+  if (blockCount === 0) return null;
+
+  // Classify roof silhouette to prevent VLM false positives on flat crenellated castles / pavilions
+  const topY = sy - 1;
+  const topFill = layerCounts[topY] / Math.max(1, sx * sz);
+  const subTopFill = sy >= 2 ? layerCounts[topY - 1] / Math.max(1, sx * sz) : 0;
+  let roofHint = '自定义轮廓';
+  if (topCrenellation || (sy >= 5 && topFill < 0.35 && subTopFill < 0.45 && (layerCounts[Math.max(0, topY - 2)] / Math.max(1, sx * sz)) >= 0.4)) {
+    roofHint = '平顶/垛口平台或角楼结构（顶层敞开属设计特征）';
+  } else if (topFill < 0.35 && sy >= 5 && layerCounts[Math.max(0, topY - 1)] > layerCounts[topY]) {
+    roofHint = '收尖坡顶/攒尖顶';
+  } else if (topFill >= 0.55) {
+    roofHint = '完整封顶平台';
+  }
+
+  const topMats = [...matCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([m]) => m)
+    .join('/');
+  const present = [
+    hasDoor ? '门' : '',
+    hasStair ? '楼梯/梯子' : '',
+    hasBed ? '床' : '',
+    hasStorage ? '箱子/木桶' : '',
+    hasWorkstation ? '工作台/熔炉' : '',
+    hasLight ? '照明' : '',
+  ].filter(Boolean);
+  const missingCore = [
+    !hasDoor ? '门' : '',
+    sy >= 7 && !hasStair ? '上下楼梯' : '',
+    !hasBed ? '床' : '',
+    !hasStorage ? '箱子/木桶' : '',
+    !hasWorkstation ? '工作台/熔炉' : '',
+  ].filter(Boolean);
+
+  const summary = `蓝图「${displayName}」(${sx}×${sy}×${sz}，共${blockCount}格实块；屋顶设计：${roofHint}；主材：${topMats}`
+    + (present.length ? `；已含：${present.join('、')}` : '')
+    + (missingCore.length ? `；设计未含：${missingCore.join('、')}` : '；生活设施齐全')
+    + ')';
+
+  return {
+    preview: {
+      name: displayName.slice(0, 40),
+      anchor: [anchor[0], anchor[1], anchor[2]],
+      size: [sx, sy, sz],
+      palette,
+      voxels,
+    },
+    summary,
+  };
 }

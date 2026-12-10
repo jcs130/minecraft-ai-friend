@@ -1,4 +1,12 @@
-import { blueprint, type OriginalBlueprintAsset } from './blueprint-catalog-builder.ts';
+import {
+  barrelState,
+  blueprint,
+  chestState,
+  furnaceState,
+  setBed,
+  setDoor,
+  type OriginalBlueprintAsset,
+} from './blueprint-catalog-builder.ts';
 
 const SLAB_BOT = '[type=bottom,waterlogged=false]';
 const LANTERN_HANG = 'lantern[hanging=true,waterlogged=false]';
@@ -82,9 +90,11 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
     set('deepslate_brick_wall', 5, 17, 5);
     set('lantern', 5, 18, 5);
 
-    // Doorway (z=2, x=5, y=1..3) + lower windows
+    // Doorway (z=2, x=5, y=1..3) + lower windows + dark oak door
     fill('deepslate_bricks', 4, 0, 1, 6, 0, 1);
     fill('structure_void', 5, 1, 2, 5, 3, 2);
+    set('deepslate_bricks', 5, 3, 2);
+    setDoor(set, 'dark_oak', 5, 1, 2, 'south');
     set('lantern', 4, 3, 1);
     set('lantern', 6, 3, 1);
     for (const y of [3, 4]) {
@@ -109,6 +119,22 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
     // Hanging lanterns inside ground hall & upper enchanting room
     set(LANTERN_HANG, 5, 6, 5);
     set(LANTERN_HANG, 5, 11, 5);
+
+    // 1F Alchemy/Workbench center (clear of outer spiral stair) & 2F Mage Study bedroom + bookshelves
+    set('crafting_table', 5, 1, 5);
+    set(chestState('north'), 4, 1, 5);
+    set(barrelState('north'), 6, 1, 5);
+    set(furnaceState('north'), 5, 1, 6);
+    set('bookshelf', 4, 8, 8);
+    set('bookshelf', 5, 8, 8);
+    set('bookshelf', 6, 8, 8);
+    set('bookshelf', 4, 9, 8);
+    set('bookshelf', 6, 9, 8);
+    set('bookshelf', 3, 8, 7);
+    set('bookshelf', 7, 8, 7);
+    setBed(set, 'purple', 7, 8, 5, 'south');
+    set(chestState('east'), 3, 8, 5);
+    fill('purple_carpet', 4, 8, 4, 6, 8, 6);
   }),
 
   blueprint({
@@ -229,8 +255,12 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
       fill('white_stained_glass', x, 3, 7, x, 4, 8);
     }
 
-    // Wide sliding-door opening (z=3, x=5..7, y=2..4) + front/rear shoji windows
+    // Wide sliding-door opening (z=3, x=5..7, y=2..4) with cherry door + front/rear shoji windows
     fill('structure_void', 5, 2, 3, 7, 4, 3);
+    fill('stripped_dark_oak_log', 5, 2, 3, 5, 3, 3);
+    fill('stripped_dark_oak_log', 7, 2, 3, 7, 3, 3);
+    set('cherry_planks', 6, 4, 3);
+    setDoor(set, 'cherry', 6, 2, 3, 'south');
     fill('white_stained_glass', 3, 3, 3, 4, 4, 3);
     fill('white_stained_glass', 8, 3, 3, 9, 4, 3);
     fill('white_stained_glass', 4, 3, 9, 8, 4, 9);
@@ -259,6 +289,18 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
     set(LANTERN_HANG, 6, 5, 6);
     set(LANTERN_HANG, 4, 4, 1);
     set(LANTERN_HANG, 8, 4, 1);
+
+    // Cozy tatami tea-room interior (y=2 on floor y=1): tea table, futon bed, storage & workstation
+    fill('white_carpet', 5, 2, 5, 7, 2, 7);
+    set(`dark_oak_slab${SLAB_BOT}`, 6, 2, 6);
+    set('crafting_table', 3, 2, 4);
+    set(furnaceState('east'), 3, 2, 5);
+    set(barrelState('east'), 3, 2, 6);
+    set(chestState('east'), 3, 2, 7);
+    set('bookshelf', 3, 2, 8);
+    setBed(set, 'white', 9, 2, 7, 'south');
+    set(barrelState('west'), 9, 2, 6);
+    set('flower_pot', 9, 3, 6);
   }),
 
   blueprint({
@@ -344,8 +386,12 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
       fill('glass', x, 6, 5, x, 7, 5);
     }
 
-    // Grand west front entrance (x=2, z=4..6, y=1..3) + carved front porch (x=0..1)
+    // Grand west front entrance (x=2, z=4..6, y=1..3) with spruce door + carved front porch (x=0..1)
     fill('structure_void', 2, 1, 4, 2, 3, 6);
+    fill('stripped_spruce_log', 2, 1, 4, 2, 2, 4);
+    fill('stripped_spruce_log', 2, 1, 6, 2, 2, 6);
+    set('stripped_spruce_log', 2, 3, 5);
+    setDoor(set, 'spruce', 2, 1, 5, 'east');
     for (const z of [3, 7]) {
       fill('stripped_spruce_log', 0, 1, z, 0, 4, z);
     }
@@ -378,5 +424,21 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
       fill('stripped_spruce_log', x, 5, 3, x, 5, 7);
       set(LANTERN_HANG, x, 4, 5);
     }
+
+    // Great-Hall Viking furnishings: dining benches by hearth, workstations, storage & east sleeping quarters
+    for (const x of [7, 8, 9]) {
+      set(`spruce_slab${SLAB_BOT}`, x, 1, 3);
+      set(`spruce_slab${SLAB_BOT}`, x, 1, 7);
+    }
+    set('crafting_table', 4, 1, 3);
+    set(furnaceState('south'), 5, 1, 3);
+    set(chestState('north'), 4, 1, 7);
+    set(barrelState('north'), 5, 1, 7);
+    setBed(set, 'red', 13, 1, 5, 'east');
+    set(barrelState('west'), 14, 1, 4);
+    set(chestState('west'), 14, 1, 6);
+    set('bookshelf', 14, 1, 3);
+    set('bookshelf', 14, 1, 7);
+    fill('red_carpet', 11, 1, 4, 12, 1, 6);
   }),
 ];

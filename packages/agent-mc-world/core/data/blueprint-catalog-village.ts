@@ -1,4 +1,14 @@
-import { blueprint, type OriginalBlueprintAsset } from './blueprint-catalog-builder.ts';
+import {
+  barrelState,
+  blueprint,
+  chestState,
+  furnaceState,
+  ladderState,
+  setBed,
+  setDoor,
+  smokerState,
+  type OriginalBlueprintAsset,
+} from './blueprint-catalog-builder.ts';
 
 const SLAB_BOT = '[type=bottom,waterlogged=false]';
 const LANTERN_HANG = 'lantern[hanging=true,waterlogged=false]';
@@ -35,8 +45,10 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
     for (const [x, z] of [[1, 1], [1, 5], [1, 9], [7, 1], [7, 5], [7, 9], [11, 1], [11, 5], [11, 9]]) {
       fill('stripped_oak_log', x, 1, z, x, 4, z);
     }
-    // Workshop doorway (front z=1) + side doorway to forge porch (x=7)
+    // Workshop doorway (front z=1) with oak door + side doorway to forge porch (x=7)
     fill('structure_void', 4, 1, 1, 4, 3, 1);
+    set('stone_bricks', 4, 3, 1);
+    setDoor(set, 'oak', 4, 1, 1, 'south');
     fill('structure_void', 7, 1, 4, 7, 3, 5);
     // Glass windows
     fill('glass', 2, 2, 1, 2, 3, 1);
@@ -84,6 +96,15 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
     set('lantern', 5, 3, 0);
     set(LANTERN_HANG, 4, 4, 5);
     set(LANTERN_HANG, 9, 4, 3);
+
+    // Blacksmith workshop interior: twin furnaces, workbench, storage & smithy bed
+    set(furnaceState('east'), 2, 1, 7);
+    set(furnaceState('east'), 2, 1, 8);
+    set('crafting_table', 3, 1, 8);
+    set(chestState('north'), 4, 1, 8);
+    set(barrelState('north'), 5, 1, 8);
+    set(chestState('north'), 6, 1, 8);
+    setBed(set, 'red', 2, 1, 3, 'south');
   }),
 
   blueprint({
@@ -158,6 +179,22 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
       fill('stripped_oak_log', 2, 6, z, 10, 6, z);
       set(LANTERN_HANG, 6, 5, z);
     }
+
+    // Storage barn interior: alternating chests & barrels (no adjacent chest merge), workbench, furnace & loft ladder
+    set('crafting_table', 3, 1, 2);
+    set(furnaceState('south'), 9, 1, 2);
+    for (const [z, isChest] of [[3, true], [4, false], [5, true], [6, false], [7, true]] as const) {
+      set(isChest ? chestState('east') : barrelState('east'), 2, 1, z);
+      set(isChest ? chestState('west') : barrelState('west'), 10, 1, z);
+      set(barrelState('east'), 2, 2, z);
+      set(barrelState('west'), 10, 2, z);
+    }
+    // Rear storage loft deck (y=6, z=7..8) + ladder access at (2, 1..6, 8)
+    fill('spruce_planks', 3, 6, 7, 10, 6, 8);
+    set('hay_block', 9, 7, 8);
+    set('hay_block', 10, 7, 8);
+    set(barrelState('north'), 4, 7, 8);
+    for (let y = 1; y <= 6; y++) set(ladderState('north'), 2, y, 8);
   }),
 
   blueprint({
@@ -201,9 +238,11 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
     set('spruce_planks', 5, 16, 6);
     set('lantern', 5, 16, 5);
 
-    // Front doorway at z=3 (north) + threshold + lanterns
+    // Front doorway at z=3 (north) + oak door + threshold + lanterns
     fill('stone_bricks', 4, 0, 2, 6, 0, 2);
     fill('structure_void', 5, 1, 3, 5, 3, 3);
+    set('cobblestone', 5, 3, 3);
+    setDoor(set, 'oak', 5, 1, 3, 'south');
     set('lantern', 4, 3, 2);
     set('lantern', 6, 3, 2);
 
@@ -230,6 +269,9 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
     }
     set(LANTERN_HANG, 5, 4, 6);
     set(LANTERN_HANG, 5, 8, 6);
+    // Mill interior crafting & grain barrel (clear of outer spiral stair ring)
+    set('crafting_table', 5, 1, 6);
+    set(barrelState('north'), 5, 6, 6);
 
     // Windmill axle projecting forward from (5, 11, 4) to (5, 11, 2) + 4 iconic timber-and-wool sails at z=2!
     fill('stripped_oak_log', 5, 11, 2, 5, 11, 4);
@@ -279,8 +321,11 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
       fill('stripped_oak_log', x, 4, 3, x, 4, 8);
     }
 
-    // Shopfront doorway + wide display glass window
+    // Shopfront doorway with oak door + wide display glass window
     fill('structure_void', 2, 1, 2, 3, 3, 2);
+    set('bricks', 2, 3, 2);
+    fill('bricks', 3, 1, 2, 3, 3, 2);
+    setDoor(set, 'oak', 2, 1, 2, 'south');
     fill('glass', 6, 2, 2, 8, 3, 2);
     // Side & rear windows
     fill('glass', 1, 2, 6, 1, 3, 7);
@@ -322,6 +367,21 @@ export const villageBlueprints: readonly OriginalBlueprintAsset[] = [
     set('campfire', 8, 1, 7);
     set('stone_bricks', 7, 1, 7);
     set(LANTERN_HANG, 5, 4, 5);
+
+    // 1F Bakery ovens, counter & storage + ladder (against solid brick/terracotta west wall x=1, z=8) up to 2F Baker's Loft
+    set(furnaceState('north'), 7, 1, 8);
+    set(smokerState('north'), 6, 1, 8);
+    set('crafting_table', 5, 1, 8);
+    set(barrelState('north'), 4, 1, 8);
+    set(chestState('north'), 3, 1, 8);
+    fill(`spruce_slab${SLAB_BOT}`, 5, 1, 4, 7, 1, 4);
+    fill('oak_planks', 2, 5, 3, 7, 5, 8);
+    set('structure_void', 2, 5, 8);
+    for (let y = 1; y <= 5; y++) set(ladderState('east'), 2, y, 8);
+    setBed(set, 'red', 5, 6, 4, 'south');
+    set('bookshelf', 6, 6, 3);
+    set(chestState('south'), 4, 6, 3);
+    fill('red_carpet', 4, 6, 6, 6, 6, 7);
   }),
 
   blueprint({

@@ -1,4 +1,13 @@
-import { blueprint, type OriginalBlueprintAsset } from './blueprint-catalog-builder.ts';
+import {
+  barrelState,
+  blueprint,
+  chestState,
+  furnaceState,
+  ladderState,
+  setBed,
+  setDoor,
+  type OriginalBlueprintAsset,
+} from './blueprint-catalog-builder.ts';
 
 const SLAB_BOT = '[type=bottom,waterlogged=false]';
 const LANTERN_HANG = 'lantern[hanging=true,waterlogged=false]';
@@ -8,7 +17,7 @@ export const castleBlueprints: readonly OriginalBlueprintAsset[] = [
     id: 'stone-castle-keep',
     name: '石砌城堡主堡',
     category: '城堡防御',
-    description: '经典中世纪圆石与石砖双层城堡主堡：四角加高角楼配雉堞女墙、内凹箭窗立面、双格宽拱门门廊、室内贯通二层木梯与可步行楼顶巡逻平台。',
+    description: '经典中世纪圆石与石砖双层城堡主堡：四角加高角楼配雉堞女墙、内凹箭窗立面、带木门拱门门廊、室内贯通二层至屋顶双段木梯，以及配齐床、箱子、木桶、工作台、熔炉、书架与地毯的拎包入住室内硬装。',
     keywords: [
       '城堡', '堡垒', '主堡', '要塞', '石堡', '中世纪', '防御', '建筑群',
       'castle', 'keep', 'fortress', 'citadel', 'medieval', 'stronghold',
@@ -80,8 +89,12 @@ export const castleBlueprints: readonly OriginalBlueprintAsset[] = [
     fill('glass', 5, 6, 1, 7, 7, 1);
     set('stone_bricks', 6, 6, 1);
 
-    // Grand arched front entrance (z=1, x=5..7, y=1..3 clear doorway + porch frame)
+    // Grand arched front entrance (z=1, x=5..7) with fortified spruce door & stone jambs
     fill('structure_void', 5, 1, 1, 7, 3, 1);
+    fill('stone_bricks', 5, 1, 1, 5, 2, 1);
+    fill('stone_bricks', 7, 1, 1, 7, 2, 1);
+    set('stone_bricks', 6, 3, 1);
+    setDoor(set, 'spruce', 6, 1, 1, 'south');
     set('stone_brick_wall', 5, 3, 0);
     set('stone_brick_wall', 7, 3, 0);
     fill('stone_bricks', 4, 1, 0, 4, 4, 0);
@@ -147,6 +160,28 @@ export const castleBlueprints: readonly OriginalBlueprintAsset[] = [
     set(LANTERN_HANG, 6, 8, 6);
     set('lantern', 6, 10, 2);
     set('lantern', 6, 10, 10);
+
+    // 1F Great Hall furnishings: east workstations/storage (separated chests so zero auto-merge), south study, red carpet runner
+    set('crafting_table', 10, 1, 3);
+    set(furnaceState('west'), 10, 1, 4);
+    set(furnaceState('west'), 10, 1, 5);
+    set(chestState('west'), 10, 1, 6);
+    set(barrelState('west'), 10, 1, 7);
+    set(chestState('west'), 10, 1, 8);
+    set('bookshelf', 8, 1, 10);
+    set('bookshelf', 9, 1, 10);
+    set(barrelState('north'), 7, 1, 10);
+    fill('red_carpet', 5, 1, 3, 7, 1, 8);
+
+    // 2F Lord's Bedroom & Study (y=6 on floor y=5; clear of west landing z=9 and east stair x=10)
+    setBed(set, 'red', 4, 6, 3, 'north');
+    set(barrelState('south'), 3, 6, 2);
+    set('lantern', 3, 7, 2);
+    set(chestState('south'), 5, 6, 2);
+    set('bookshelf', 7, 6, 2);
+    set('bookshelf', 8, 6, 2);
+    set('flower_pot', 7, 7, 2);
+    fill('red_carpet', 4, 6, 4, 6, 6, 6);
   }),
 
   blueprint({
@@ -237,6 +272,15 @@ export const castleBlueprints: readonly OriginalBlueprintAsset[] = [
     set('lantern', 1, 10, 2);
     set('lantern', 11, 10, 2);
     set('lantern', 6, 9, 4);
+
+    // Guardroom interior utility + ladder shaft up to 2nd floor gallery
+    set('crafting_table', 1, 1, 2);
+    set(chestState('north'), 1, 1, 6);
+    set(barrelState('north'), 2, 1, 6);
+    set(furnaceState('west'), 11, 1, 2);
+    set(chestState('north'), 11, 1, 6);
+    set('structure_void', 2, 5, 2);
+    for (let y = 1; y <= 5; y++) set(ladderState('south'), 2, y, 2);
   }),
 
   blueprint({
@@ -343,9 +387,11 @@ export const castleBlueprints: readonly OriginalBlueprintAsset[] = [
     }
     set('lantern', 4, 14, 4);
 
-    // Doorway at z=1 (north) + stone threshold
+    // Doorway at z=1 (north) + stone threshold + fortified door
     fill('stone_bricks', 3, 0, 0, 5, 0, 0);
     fill('structure_void', 4, 1, 1, 4, 3, 1);
+    set('stone_bricks', 4, 3, 1);
+    setDoor(set, 'spruce', 4, 1, 1, 'south');
     set('lantern', 3, 3, 0);
     set('lantern', 5, 3, 0);
 
@@ -371,8 +417,11 @@ export const castleBlueprints: readonly OriginalBlueprintAsset[] = [
     set('structure_void', 2, 10, 4);
     set('structure_void', 2, 10, 3);
     set('structure_void', 3, 10, 2);
-    // Gallery corner lanterns
+    // Gallery corner lanterns + ground-floor guardroom kit (clear of outer spiral stair ring)
     set('lantern', 4, 11, 0);
     set('lantern', 4, 11, 8);
+    set('crafting_table', 4, 1, 5);
+    set(chestState('north'), 3, 1, 4);
+    set(barrelState('north'), 5, 1, 4);
   }),
 ];

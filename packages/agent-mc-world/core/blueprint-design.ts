@@ -4,6 +4,8 @@ import { type BBox3D, type Cardinal, bboxCenter } from './spatial-contracts.ts';
 
 const LIGHT_BLOCK_RE = /(?:^|_)(?:torch|lantern|campfire|glowstone|sea_lantern|shroomlight|redstone_lamp|jack_o_lantern|froglight|end_rod)$/;
 const OPENING_BLOCK_RE = /(?:^|_)(?:door|fence_gate|glass|glass_pane)$/;
+const VERTICAL_ACCESS_RE = /(?:^|_)(?:stairs|ladder|scaffolding|slab)$/;
+const INTERIOR_FURNITURE_RE = /(?:^|_)(?:bed|chest|barrel|crafting_table|furnace|smoker|blast_furnace|bookshelf|lectern|anvil|enchanting_table|cauldron|campfire|hay_block)$/;
 
 /** Design-only measurements; neither beauty scores nor evidence of the current world. */
 export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ path: string; state: string; reason: string; cells: number }> {
@@ -22,6 +24,10 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
   let hasInsetWallRelief = false;
   let lightBlocks = 0;
   let openings = 0;
+  let interiorVerticalAccess = 0;
+  let interiorFurniture = 0;
+  const interiorLayerSolid = new Array<number>(sy).fill(0);
+  const perimeterLayerSolid = new Array<number>(sy).fill(0);
   const faces = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
   for (let z = 0; z < sz; z++) for (let x = 0; x < sx; x++) {
     let top: number | null = null;
@@ -31,9 +37,14 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
       if (solid(state)) {
         placed++; top = y;
         layerSolid[y]++;
+        const isPerim = x === 0 || x === sx - 1 || z === 0 || z === sz - 1;
+        if (isPerim) perimeterLayerSolid[y]++;
+        else interiorLayerSolid[y]++;
         const blockName = blockIdOf(state).replace(/^minecraft:/, '');
         if (LIGHT_BLOCK_RE.test(blockName)) lightBlocks++;
         if (OPENING_BLOCK_RE.test(blockName)) openings++;
+        if (!isPerim && y >= 1 && y < sy - 1 && VERTICAL_ACCESS_RE.test(blockName)) interiorVerticalAccess++;
+        if (INTERIOR_FURNITURE_RE.test(blockName)) interiorFurniture++;
         if (y > 0) {
           const below = at(x, y - 1, z);
           const above = at(x, y + 1, z);
@@ -102,6 +113,107 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
             reason: '门窗提示：图内未检测到门、栅栏门或玻璃窗；若为封闭房屋建议用 door / window / archway 开出明确入口与采光。' });
         }
       }
+      // Roof/floor perimeter seam check: catch floating interior roof/floor decks disconnected from vertical outer walls (e.g. hollow ring gap)
+      if (sx >= 6 && sz >= 6 && sy >= 5) {
+        const perimTotal = 2 * (sx + sz) - 4;
+        for (let y = 3; y <= sy - 2; y++) {
+          if (interiorLayerSolid[y] < 6 || perimeterLayerSolid[y] < Math.ceil(perimTotal * 0.5)) continue;
+          // Require the outer perimeter at y to be a true vertical wall (also solid at y-1), not overhanging roof eaves.
+          let wallBacked = 0;
+          for (let x = 0; x < sx; x++) {
+            if (solid(at(x, y, 0)) && solid(at(x, y - 1, 0))) wallBacked++;
+            if (solid(at(x, y, sz - 1)) && solid(at(x, y - 1, sz - 1))) wallBacked++;
+          }
+          for (let z = 1; z < sz - 1; z++) {
+            if (solid(at(0, y, z)) && solid(at(0, y - 1, z))) wallBacked++;
+            if (solid(at(sx - 1, y, z)) && solid(at(sx - 1, y - 1, z))) wallBacked++;
+          }
+          if (wallBacked < Math.ceil(perimTotal * 0.5)) continue;
+          let touchesOuterWall = false;
+          let hasInteriorDeck2x2 = false;
+          for (let z = 1; z < sz - 1 && !touchesOuterWall; z++) {
+            for (let x = 1; x < sx - 1 && !touchesOuterWall; x++) {
+              if (!solid(at(x, y, z))) continue;
+              if ((x === 1 && solid(at(0, y, z)))
+                || (x === sx - 2 && solid(at(sx - 1, y, z)))
+                || (z === 1 && solid(at(x, y, 0)))
+                || (z === sz - 2 && solid(at(x, y, sz - 1)))) {
+                touchesOuterWall = true;
+              }
+              if (!hasInteriorDeck2x2 && x >= 2 && x + 1 <= sx - 3 && z >= 2 && z + 1 <= sz - 3
+                && solid(at(x + 1, y, z)) && solid(at(x, y, z + 1)) && solid(at(x + 1, y, z + 1))) {
+                hasInteriorDeck2x2 = true;
+              }
+            }
+          }
+          if (!touchesOuterWall && hasInteriorDeck2x2) {
+            out.push({
+              path: 'roof_seam',
+              state: '',
+              cells: interiorLayerSolid[y],
+              reason: `顶板封边提示：第 ${y} 层室内楼板/屋顶平台（${interiorLayerSolid[y]} 格）与四周外墙之间留有一圈空缝未相接，从上方俯瞰会形成镂空暗缝；请补齐外沿封边，除非刻意设计为中庭挑空。`,
+            });
+            break;
+          }
+        }
+      }
+      // Multi-story vertical access check: walkable floors (with >=2-block headroom & >=2x2 span) separated by >= 3 blocks need stairs / ladder / interior slab steps
+      if (sx >= 6 && sz >= 6 && sy >= 7 && interiorVerticalAccess === 0) {
+        const isWalkableFloorCell = (x: number, y: number, z: number): boolean => {
+          const st = at(x, y, z);
+          if (!solid(st)) return false;
+          const bare = blockIdOf(st).replace(/^minecraft:/, '');
+          if (bare.endsWith('_fence') || bare.endsWith('_wall') || bare.endsWith('_carpet') || bare.endsWith('_bed') || bare.endsWith('_door')) return false;
+          return !solid(at(x, y + 1, z)) && !solid(at(x, y + 2, z));
+        };
+        const floorLevels: number[] = [];
+        for (let y = 0; y <= sy - 3; y++) {
+          let walkable = 0;
+          let has2x2Patch = false;
+          for (let z = 1; z < sz - 1; z++) {
+            for (let x = 1; x < sx - 1; x++) {
+              if (!isWalkableFloorCell(x, y, z)) continue;
+              walkable++;
+              if (!has2x2Patch && x + 1 < sx - 1 && z + 1 < sz - 1
+                && isWalkableFloorCell(x + 1, y, z)
+                && isWalkableFloorCell(x, y, z + 1)
+                && isWalkableFloorCell(x + 1, y, z + 1)) {
+                has2x2Patch = true;
+              }
+            }
+          }
+          if (walkable < 9 || !has2x2Patch) continue;
+          if (floorLevels.length === 0 || y - floorLevels[floorLevels.length - 1] >= 3) {
+            floorLevels.push(y);
+          }
+        }
+        if (floorLevels.length >= 2) {
+          out.push({
+            path: 'vertical_access',
+            state: '',
+            cells: floorLevels.length,
+            reason: `层间通路提示：图内检测到多层楼板（第 ${floorLevels.join('、')} 层），但未发现室内楼梯（*_stairs）、半砖阶梯或贴墙梯子（ladder），请补齐上下通路以免二楼/楼顶无法到达。`,
+          });
+        }
+      }
+      // Enclosed habitable shell check: remind to include basic interior furnishings (bed, chest/barrel, workbench, furnace)
+      if (placed >= 64 && sx >= 6 && sz >= 6 && sy >= 5 && interiorFurniture === 0) {
+        const wallY = sy >= 4 ? 2 : 1;
+        const sideCoverage = [
+          Array.from({ length: sx }, (_, x) => solid(at(x, wallY, 0))).filter(Boolean).length / sx,
+          Array.from({ length: sx }, (_, x) => solid(at(x, wallY, sz - 1))).filter(Boolean).length / sx,
+          Array.from({ length: sz }, (_, z) => solid(at(0, wallY, z))).filter(Boolean).length / sz,
+          Array.from({ length: sz }, (_, z) => solid(at(sx - 1, wallY, z))).filter(Boolean).length / sz,
+        ];
+        if (sideCoverage.every(cov => cov >= 0.45)) {
+          out.push({
+            path: 'interior',
+            state: '',
+            cells: 1,
+            reason: '室内设施提示：图内目前只有建筑外壳，尚未包含床、箱子/木桶、工作台或熔炉等生活设施；若为住宅、城堡或基地建筑，建议直接配齐门、上下楼梯与基础家具，或在主体完工后补做室内精装。',
+          });
+        }
+      }
       const floatingBands = layerSolid
         .map((count, y) => ({ y, count }))
         .filter(({ y, count }) => count >= 8 && layerUnanchored[y] === count);
@@ -167,9 +279,9 @@ export function planStructureReviewViewpoints(
   ];
 }
 
-/** Concise post-build finish, foundation, and multi-angle aesthetic review prompt emitted when a blueprint reaches 100%. */
+/** Concise post-build finish, interior furnishing, and side-by-side Design vs Actual review prompt emitted when a blueprint reaches 100%. */
 export function formatPostBuildReviewHint(key: string, bbox: BBox3D, options?: { facing?: Cardinal }): string {
   const views = planStructureReviewViewpoints(bbox, options);
   const spots = views.map((v) => `${v.label}:(${v.standAt.join(',')})`).join(' / ');
-  return `[外观与收尾验收 — 尚未正式结案] 蓝图「${key}」主体方块已落位，请完成收尾验收再宣布完工：①若有残留临时脚手架、地基悬空或外圈坑洼/贴墙杂块，先执行 cleanup 清脚手架、补齐悬空地基并平整外圈 1–2 格地坪与入口；②优先调用 mc_review_view {mode:"godview", purpose:"build_critique", focus:"${key}"} 纯客户端四向立体上帝视角一键检视整栋屋顶轮廓、四角立面、地基贴地与外圈杂物（无需跑图也不怕树遮挡；若需近看门廊/室内再补站位 ${spots} 的 third 实拍）；③修完发现的瑕疵与杂乱方块（mc_blueprint {patch} / build / excavate）后再正式结案。`;
+  return `[外观与收尾验收 — 尚未正式结案] 蓝图「${key}」主体方块已落位，请完成收尾验收再宣布完工：①若有残留临时脚手架、地基悬空或外圈坑洼/贴墙杂块，先执行 cleanup 清脚手架、补齐悬空地基并平整外圈 1–2 格地坪与入口；②优先调用 mc_review_view {mode:"godview", purpose:"build_critique", focus:"${key}"} 纯客户端上帝视角【左=蓝图3D设计图 | 右=同机位现场实景】一键左右对比屋顶轮廓、四面立面、地基贴地与周边遮挡（若需近看门廊/室内再补站位 ${spots} 的 third/first 实拍）；③若为住宅/城堡/基地且室内仍是空壳，别忘了补齐门、多层上下楼梯/梯子与基础生活家具（床、箱子/木桶、工作台、熔炉、照明）后再正式结案。`;
 }

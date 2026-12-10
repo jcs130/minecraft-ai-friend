@@ -88,7 +88,14 @@ export type MinecraftSceneReview =
   | { kind: 'view'; png: Uint8Array; focus?: string; mode?: 'first' | 'third' | 'godview' | 'overview' | 'submap';
       purpose?: 'general' | 'build_critique' | 'structure_survey';
       /** Optional virtual drone / godview camera framing facts for VLM grounding. */
-      drone?: { cameraMode?: 'orbit' | 'drone'; layout?: string; target?: readonly [number, number, number]; cameraAt?: readonly [number, number, number] };
+      drone?: {
+        cameraMode?: 'orbit' | 'drone';
+        layout?: string;
+        hasBlueprintCompare?: boolean;
+        blueprintSummary?: string;
+        target?: readonly [number, number, number];
+        cameraAt?: readonly [number, number, number];
+      };
       /** Current visible block samples. They establish block identity, not generation history, ownership or permission. */
       structureEvidence?: readonly { at: readonly [number, number, number]; block: string }[] }
   | { kind: 'battle'; facts: string; focus?: string };

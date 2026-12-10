@@ -103,7 +103,14 @@ import { PhotographyService } from './photography.ts';
 import { captureVoxelScene } from './voxel-scene.ts';
 import { renderVoxelPhoto } from './voxel-photo.ts';
 import { visualRequestError, type OverviewOptions } from './visual-overview.ts';
-import { normalizeGodViewInput, type GodViewBuildingEntry, type GodViewLayout, type GodViewOptions, type GodViewShowcaseEvent } from './visual-godview.ts';
+import {
+  normalizeGodViewInput,
+  serializeBlueprintForGodView,
+  type GodViewBuildingEntry,
+  type GodViewLayout,
+  type GodViewOptions,
+  type GodViewShowcaseEvent,
+} from './visual-godview.ts';
 import { visualFov } from './visual-fov.ts';
 import { PlayerObservations, playerObservationMeta, renderPlayerObservation, type PlayerObservation } from './player-observation.ts';
 import { precheckEmptyUseTarget } from './precheck.ts';
@@ -739,7 +746,14 @@ export class MinecraftWorld implements World {
   protected readonly visualFrames = new WeakMap<ToolOutcome, {
     id: string;
     gallery: import('./viewer-agent-views.ts').AgentViewGallery;
-    drone?: { cameraMode?: 'orbit' | 'drone'; layout?: string; target?: [number, number, number]; cameraAt?: [number, number, number] };
+    drone?: {
+      cameraMode?: 'orbit' | 'drone';
+      layout?: string;
+      hasBlueprintCompare?: boolean;
+      blueprintSummary?: string;
+      target?: [number, number, number];
+      cameraAt?: [number, number, number];
+    };
   }>();
   protected static readonly VISUAL_BACKGROUND_WAIT_MS = 75_000;
   protected reflexes: Reflexes | null = null;
@@ -6270,7 +6284,7 @@ export class MinecraftWorld implements World {
     focus = '',
     defaultLayout: GodViewLayout = 'quad',
     explicitRaw?: GodViewOptions,
-  ): { options: GodViewOptions; showcase?: GodViewShowcaseEvent } {
+  ): { options: GodViewOptions; showcase?: GodViewShowcaseEvent; blueprintSummary?: string } {
     const explicit = explicitRaw ? (normalizeGodViewInput(explicitRaw) ?? explicitRaw) : undefined;
     const pos = bot.entity.position;
     const maxDroneRange = 96;
@@ -6279,6 +6293,12 @@ export class MinecraftWorld implements World {
       if (dist > maxDroneRange) {
         throw new Error(`无人机${kind}距玩家 ${Math.round(dist)} 格，超过纯客户端已加载区块观测上限（${maxDroneRange} 格）；请先靠近后再派无人机。`);
       }
+    };
+    const resolveBlueprintPreview = (bpKey: string, labelOverride?: string) => {
+      const design = this.blueprints.get(bpKey);
+      const binding = this.blueprints.binding(bpKey);
+      if (!design || !binding?.anchor) return null;
+      return serializeBlueprintForGodView(design.blueprint, binding.anchor, labelOverride || design.name || design.key);
     };
     if (explicit?.target) checkLoadedRange(explicit.target, '目标点');
     if (explicit?.cameraAt) checkLoadedRange(explicit.cameraAt, '机位');
@@ -6299,7 +6319,12 @@ export class MinecraftWorld implements World {
             (explicit.bounds[2] + explicit.bounds[5] + 1) / 2,
           ]
           : [pos.x, pos.y + 1.6, pos.z];
-      const layout: GodViewLayout = explicit.layout ?? (explicit.cameraAt ? 'hero' : defaultLayout);
+      const focusLower = focus.toLowerCase();
+      const matchedExplicitBp = focusLower
+        ? this.viewerBuildingCatalog().find(entry => focusLower.includes(entry.key.toLowerCase()) || focusLower.includes(entry.name.toLowerCase()))
+        : undefined;
+      const explicitPreview = matchedExplicitBp ? resolveBlueprintPreview(matchedExplicitBp.key, matchedExplicitBp.name) : null;
+      const layout: GodViewLayout = explicit.layout ?? (explicit.cameraAt ? 'hero' : (explicitPreview ? 'compare' : defaultLayout));
       const label = explicit.label || (focus ? focus.slice(0, 28) : explicit.cameraAt ? '无人机侦察' : '指定位置观测');
       const showcase: GodViewShowcaseEvent = {
         key: explicit.cameraAt ? 'drone' : 'targeted-godview',
@@ -6319,9 +6344,11 @@ export class MinecraftWorld implements World {
           dimension: String(bot.game.dimension ?? 'minecraft:overworld'),
           showBounds: explicit.showBounds ?? Boolean(explicit.bounds),
           showPlayer: explicit.showPlayer ?? true,
+          ...(explicitPreview && layout === 'compare' ? { blueprintPreview: explicitPreview.preview } : {}),
           ...explicit,
         },
         showcase,
+        ...(explicitPreview ? { blueprintSummary: explicitPreview.summary } : {}),
       };
     }
     const catalog = this.viewerBuildingCatalog();
@@ -6337,14 +6364,17 @@ export class MinecraftWorld implements World {
       if (Math.hypot(cx - pos.x, cz - pos.z) <= 64) matched = nearest;
     }
     if (matched) {
+      const bpData = resolveBlueprintPreview(matched.key, matched.name);
+      const resolvedLayout: GodViewLayout = explicit?.layout ?? (bpData ? 'compare' : defaultLayout);
       return {
         options: {
-          layout: defaultLayout,
+          layout: resolvedLayout,
           bounds: matched.bounds,
           label: matched.name,
           dimension: String(bot.game.dimension ?? 'minecraft:overworld'),
           showBounds: true,
           showPlayer: true,
+          ...(bpData && resolvedLayout === 'compare' ? { blueprintPreview: bpData.preview } : {}),
           ...explicit,
         },
         showcase: {
@@ -6354,6 +6384,7 @@ export class MinecraftWorld implements World {
           preset: 'orbit',
           durationMs: 30_000,
         },
+        ...(bpData ? { blueprintSummary: bpData.summary } : {}),
       };
     }
     return {
@@ -6405,6 +6436,7 @@ export class MinecraftWorld implements World {
       && String(bot.game.dimension ?? 'unknown') === dimension && readWorldIdentity(bot).key === world.key && readWorldIdentity(bot).revision === world.revision;
     try {
       let godViewShowcase: GodViewShowcaseEvent | undefined;
+      let godViewBlueprintSummary: string | undefined;
       const capture = await captureMinecraftView({
         viewerUrl,
         mode,
@@ -6415,6 +6447,7 @@ export class MinecraftWorld implements World {
           if (!current()) throw new Error('拍摄期间游戏连接或世界改变，取消旧画面');
           const built = this.buildGodViewOptions(bot, focus, 'quad', args.godview as GodViewOptions | undefined);
           godViewShowcase = built.showcase;
+          godViewBlueprintSummary = built.blueprintSummary;
           return built.options;
         } } : {}),
         ...(mode === 'submap' ? { sampleSubmap: () => {
@@ -6485,9 +6518,12 @@ export class MinecraftWorld implements World {
       }
       const submapNum = submapKeyframeId ? submapKeyframeId.replace(/^submap#/, '#') : '';
       const description = capture.godview ? [
-        capture.godview.cameraMode === 'drone'
+        capture.godview.hasBlueprintCompare
+          ? `[上帝视角设计对比 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 左右同机位对比（左=蓝图3D设计图，右=同角度现场3D实景）。`
+          : capture.godview.cameraMode === 'drone'
           ? `[无人机近景直拍 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 渲染（无服务端权限要求）。`
           : `[上帝视角建筑近景环绕 ${capture.godview.layout}] ${capture.capturedAt} ${dimension} ${capture.width}×${capture.height}，纯客户端 WebGL 近景渲染（远景杂物已柔化，聚焦建筑主体）。`,
+        godViewBlueprintSummary ?? '',
         `目标「${capture.godview.target.label}」中心 (${capture.godview.target.center.map(n => Math.round(n)).join(',')}) 范围 [${capture.godview.target.bounds.slice(0, 3).join(',')}]..[${capture.godview.target.bounds.slice(3).join(',')}]（${capture.godview.target.size.join('×')} 格）；已载入区块 ${capture.godview.coverage.meshed}/${capture.godview.coverage.total}；包含视角：${capture.godview.panels.map(p => p.label).join(' / ')}。`,
         capture.godview.cameraAdjusted ? '（注：原指定机位靠近实心方块，镜头已自动微调至相邻空气格以防穿模。）' : '',
         `玩家位置 (${location})；金线为底层地基外框、青虚线为蓝图体量框（如已绑定）。重点核对：屋顶轮廓与对称性、四面立面层次、底层地基是否悬空、外圈是否有残留脚手架或贴墙杂块。`,
@@ -6530,6 +6566,8 @@ export class MinecraftWorld implements World {
       const droneMeta = capture.godview ? {
         cameraMode: capture.godview.cameraMode ?? 'orbit',
         layout: capture.godview.layout,
+        ...(capture.godview.hasBlueprintCompare ? { hasBlueprintCompare: true } : {}),
+        ...(godViewBlueprintSummary ? { blueprintSummary: godViewBlueprintSummary } : {}),
         target: capture.godview.target.center,
         ...(dronePanelCam ? { cameraAt: dronePanelCam } : {}),
       } : undefined;
@@ -8454,7 +8492,7 @@ export class MinecraftWorld implements World {
       `[建筑需求]\n${op.brief}`,
       '使用 mc_blueprint_submit 交稿：优先使用声明式建造原语 ops（walls/frame/gable_roof/hip_roof/window/door/staircase/fill+blend）生成清晰体块与正确朝向状态，而非易出错的手写字符矩阵；新建独立建筑（含在林地/空地上建新房）请用 site_mode:"new"，仅在保留原有建筑主体做改建/扩建时才用 site_mode:"retrofit"（保留格用 structure_void）。',
       '精确体素目标契约（极其重要）：交稿的蓝图会被逐格严格比对施工——多一格、少一格、错一格材质或朝向都不算完工！请依据上方[现场实测地形与既有方块]及[可用材料库存]精确算出每一层尺寸、地基贴合高程（无悬空底脚）、室内净空 air、>=2 格高通畅门洞与可施工材料配比；优先选用当前随身/箱内已有或本地易得材料。',
-      '建筑审美原则：避免纯单材方盒与无支撑悬空带；采用 60/30/10 生存友好配色（混搭墙体+木/柱骨架+独立屋檐/玻璃板窗/照明收边），做出外凸骨架或内凹窗洞的立面进深与坡屋顶轮廓；核对入口、通道净空（>=2格）与层间楼梯。若 mc_blueprint_submit 返回几何或校验提示，请在下一轮修正并重新提交。交稿只保存设计，不开始施工。',
+      '建筑审美与实用原则：避免纯单材空壳方盒、顶板外沿留空缝与无支撑悬空带；采用 60/30/10 生存友好配色（混搭墙体+木/柱骨架+独立屋檐/玻璃板窗/照明收边），做出外凸骨架或内凹窗洞的立面进深与屋顶轮廓；核对入口木门、通道净空（>=2格）、多层室内楼梯/梯子，且居住/城堡/基地类建筑务必配齐床、箱子/木桶、工作台、熔炉等基础生活家具（单箱与木桶交错摆放避免自动并箱）。若 mc_blueprint_submit 返回几何或校验提示，请在下一轮修正并重新提交。交稿只保存设计，不开始施工。',
     ].filter(Boolean).join('\n');
     void Promise.resolve().then(async () => {
       controller.signal.throwIfAborted();

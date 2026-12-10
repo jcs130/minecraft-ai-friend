@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { godViewArgumentError, normalizeGodViewInput } from '../core/visual-godview.ts';
+import { godViewArgumentError, normalizeGodViewInput, serializeBlueprintForGodView } from '../core/visual-godview.ts';
 import { AgentViewGallery } from '../core/viewer-agent-views.ts';
 import { visualRequestError } from '../core/visual-overview.ts';
 import { parseSceneReview, SCENE_REVIEW_MODES, SCENE_REVIEW_PNG_LIMIT } from '../core/analysis-jobs.ts';
@@ -177,5 +177,67 @@ describe('pure client-side God-View architectural rendering', () => {
     expect(listed.reviewStatus).toBe('completed');
     expect(listed.reviewText).toContain('东墙门口有两根丛林树干阻挡');
     expect(listed.cameraAt).toEqual([-668, 76, 444]);
+  });
+
+  it('serializes bound blueprints for side-by-side compare godview and grounds VLM prompts with design vs actual instructions', async () => {
+    const bp = {
+      size_xyz: [8, 8, 8] as [number, number, number],
+      site_mode: 'new' as const,
+      layers: Array.from({ length: 8 }, (_, y) =>
+        Array.from({ length: 8 }, (_, z) =>
+          Array.from({ length: 8 }, (_, x) => {
+            if (y === 0) return 'minecraft:cobblestone';
+            if (y <= 5 && (x === 0 || x === 7 || z === 0 || z === 7)) return 'minecraft:cobblestone';
+            if (y === 5 && x >= 2 && x <= 5 && z >= 2 && z <= 5) return 'minecraft:oak_planks';
+            if (y === 6 && (x === 0 || x === 7 || z === 0 || z === 7) && (x + z) % 2 === 0) return 'minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]';
+            return 'minecraft:air';
+          }))),
+    };
+    const serialized = serializeBlueprintForGodView(bp, [-646, 76, 405], 'castle-keep-v3');
+    expect(serialized).not.toBeNull();
+    expect(serialized!.preview.anchor).toEqual([-646, 76, 405]);
+    expect(serialized!.preview.size).toEqual([8, 8, 8]);
+    expect(serialized!.preview.voxels.length % 4).toBe(0);
+    expect(serialized!.preview.voxels.length / 4).toBeGreaterThan(100);
+    expect(serialized!.summary).toContain('castle-keep-v3');
+    expect(serialized!.summary).toContain('平顶/垛口平台');
+    expect(serialized!.summary).toContain('设计未含');
+    expect(normalizeGodViewInput({ layout: 'compare' })).toEqual({ layout: 'compare' });
+
+    let capturedBody: { input?: Array<{ role: string; content: unknown }> } | null = null;
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: { body?: string }) => {
+      capturedBody = init?.body ? JSON.parse(init.body) : null;
+      return new Response(JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '左右对比确认：平顶垛口与设计图一致，仅外围树冠需清理。' }] }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    const ask = createMinecraftSceneModel({
+      url: 'http://127.0.0.1:9123/v1/responses',
+      view: { model: 'view-model' },
+      battle: { model: 'battle-model' },
+    });
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+    const text = await ask({
+      kind: 'view',
+      mode: 'godview',
+      purpose: 'build_critique',
+      png,
+      focus: 'castle-keep-v3',
+      drone: {
+        cameraMode: 'orbit',
+        layout: 'compare',
+        hasBlueprintCompare: true,
+        blueprintSummary: serialized!.summary,
+        target: [-642, 80, 409],
+      },
+    }, new AbortController().signal);
+    expect(text).toContain('左右对比确认');
+    const systemText = String(capturedBody?.input?.[0]?.content ?? '');
+    expect(systemText).toContain('蓝图设计 vs 现场实景');
+    expect(systemText).toContain('以左列设计图为参照');
+    const userItems = capturedBody?.input?.[1]?.content as Array<{ text?: string }>;
+    expect(userItems?.[0]?.text).toContain('左列「蓝图 3D 设计图」与右列「同机位现场实景」');
+    expect(userItems?.[0]?.text).toContain('平顶/垛口平台');
   });
 });

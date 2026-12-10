@@ -128,8 +128,27 @@ describe('blueprint catalog', () => {
     const defectPaths = notes
       .filter((n) => n.path !== 'size_xyz')
       .map((n) => `${n.path}: ${n.reason}`);
-    // Every new curated catalog template must have zero low-clearance, floating-support, monochrome, flat-facade, or missing-light defects!
+    // Every new curated catalog template must have zero low-clearance, floating-support, monochrome, flat-facade, roof-seam, missing-stairs, missing-interior, or missing-light defects!
     expect(defectPaths.filter((d) => !d.startsWith('openings:'))).toEqual([]);
+  });
+
+  it('equips core residential and castle templates with doors, stairs/ladders, beds, storage, and workstations', () => {
+    const livableIds = ['stone-castle-keep', 'woodland-inn', 'nordic-longhouse', 'cherry-teahouse', 'wizard-spire-tower', 'blacksmith-forge', 'riverside-bakery'] as const;
+    for (const id of livableIds) {
+      const { plan } = selectBlueprintCatalog(id)!;
+      const names = plan.palette.map((s) => s.replace(/^minecraft:/, '').split('[')[0]);
+      expect(names.some((n) => n.endsWith('_door')), `${id} should include a door`).toBe(true);
+      expect(names.some((n) => n.endsWith('_bed')), `${id} should include a bed`).toBe(true);
+      expect(names.some((n) => n === 'chest' || n === 'barrel'), `${id} should include storage`).toBe(true);
+      expect(names.some((n) => n === 'crafting_table'), `${id} should include a crafting_table`).toBe(true);
+      expect(names.some((n) => n === 'furnace' || n === 'smoker'), `${id} should include a furnace/smoker`).toBe(true);
+    }
+    const multiStoryIds = ['stone-castle-keep', 'woodland-inn', 'wizard-spire-tower', 'riverside-bakery', 'timber-storage-barn', 'castle-gatehouse', 'round-corner-turret'] as const;
+    for (const id of multiStoryIds) {
+      const { plan } = selectBlueprintCatalog(id)!;
+      const names = plan.palette.map((s) => s.replace(/^minecraft:/, '').split('[')[0]);
+      expect(names.some((n) => n === 'ladder' || n.endsWith('_stairs') || n.endsWith('_slab')), `${id} should include stairs or ladder`).toBe(true);
+    }
   });
 
   it('allows editing a selected copy without changing subsequent selections or metadata', () => {

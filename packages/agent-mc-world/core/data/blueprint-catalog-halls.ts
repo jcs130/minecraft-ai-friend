@@ -1,10 +1,21 @@
-import { blueprint } from './blueprint-catalog-builder.ts';
+import {
+  barrelState,
+  blueprint,
+  chestState,
+  furnaceState,
+  setBed,
+  setDoor,
+  smokerState,
+} from './blueprint-catalog-builder.ts';
+
+const SLAB_BOT = '[type=bottom,waterlogged=false]';
+const LANTERN_HANG = 'lantern[hanging=true,waterlogged=false]';
 
 export const hallBlueprints = [
   blueprint({
     id: 'woodland-inn',
     name: '林间双坡旅舍',
-    description: '石砌底座、白墙木梁、云杉双坡屋顶和两侧长窗。正面有门廊，中央大厅留空，可布置床铺与餐桌。',
+    description: '石砌底座、白墙木梁、云杉双坡屋顶和两侧长窗。含正门木门、一楼酒馆餐桌与厨灶储物区、室内木梯与二楼双床客房阁楼，完工即可拎包入住。',
     keywords: ['森林 营地 木屋 旅舍 酒馆', 'forest woodland inn lodge cabin'],
     caveat: '优先找平地，门廊对着道路。室内和门口的空格沿用现场，开工前检查树根和土坡。',
     size: [17, 14, 17],
@@ -37,12 +48,65 @@ export const hallBlueprints = [
       for (let y = roof + 1; y < 14; y++) set('structure_void', x, y, z);
     }
     fill('structure_void', 7, 1, 2, 9, 3, 2);
+    fill('stripped_spruce_wood', 7, 1, 2, 7, 2, 2);
+    fill('stripped_spruce_wood', 9, 1, 2, 9, 2, 2);
+    set('stripped_spruce_wood', 8, 3, 2);
+    setDoor(set, 'spruce', 8, 1, 2, 'south');
     for (const x of [6, 10]) {
       fill('stripped_spruce_wood', x, 1, 0, x, 3, 0);
       set('shroomlight', x, 4, 0);
     }
     fill('dark_oak_planks', 5, 5, 0, 11, 5, 2);
     fill('spruce_planks', 6, 6, 0, 10, 6, 1);
+
+    // 1F Tavern kitchen, storage & dining area (y=1 on floor y=0)
+    set('crafting_table', 14, 1, 4);
+    set(furnaceState('west'), 14, 1, 5);
+    set(furnaceState('west'), 14, 1, 6);
+    set(smokerState('west'), 14, 1, 7);
+    set(chestState('west'), 14, 1, 8);
+    set(barrelState('west'), 14, 1, 9);
+    set(chestState('west'), 14, 1, 10);
+    set(barrelState('west'), 14, 1, 11);
+    fill('red_carpet', 7, 1, 4, 9, 1, 11);
+    // Warm dining tables & benches
+    set('oak_planks', 11, 1, 6);
+    set(`spruce_slab${SLAB_BOT}`, 11, 1, 5);
+    set(`spruce_slab${SLAB_BOT}`, 11, 1, 7);
+    set('oak_planks', 5, 1, 6);
+    set(`spruce_slab${SLAB_BOT}`, 5, 1, 5);
+    set(`spruce_slab${SLAB_BOT}`, 5, 1, 7);
+    set(LANTERN_HANG, 8, 5, 6);
+    set(LANTERN_HANG, 8, 5, 12);
+
+    // 2F Timber Guest Loft (rear half z=10..14, y=6) + balcony railing + roomy slab staircase (roof y>=8..11)
+    fill('spruce_planks', 2, 6, 10, 14, 6, 14);
+    fill('spruce_fence', 7, 7, 10, 14, 7, 10);
+    const innStairs: Array<[number, number, number, boolean]> = [
+      [3, 1, 5, true], [3, 1, 6, false],
+      [3, 2, 7, true], [3, 2, 8, false],
+      [3, 3, 9, true], [3, 3, 10, false],
+      [4, 4, 10, true], [5, 4, 10, false],
+      [6, 5, 10, true], [6, 5, 11, false],
+      [6, 6, 12, true],
+    ];
+    fill('structure_void', 3, 6, 10, 6, 6, 11);
+    for (const [sx, sy, sz, slab] of innStairs) {
+      set(slab ? `spruce_slab${SLAB_BOT}` : 'spruce_planks', sx, sy, sz);
+    }
+    // 2F Guest Bedrooms: twin beds, storage chests, bookshelves, flower pot & carpet
+    setBed(set, 'red', 5, 7, 13, 'south');
+    setBed(set, 'white', 12, 7, 13, 'south');
+    set(chestState('north'), 6, 7, 14);
+    set('bookshelf', 7, 7, 14);
+    set('bookshelf', 8, 7, 14);
+    set('bookshelf', 9, 7, 14);
+    set('flower_pot', 8, 8, 14);
+    set(barrelState('north'), 10, 7, 14);
+    set(chestState('north'), 11, 7, 14);
+    fill('white_carpet', 7, 7, 11, 11, 7, 12);
+    set('lantern', 4, 8, 10);
+    set('lantern', 14, 8, 10);
   }),
   blueprint({
     id: 'harbor-boathouse',
