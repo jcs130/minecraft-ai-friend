@@ -231,6 +231,10 @@ export interface BridgeOptions {
 }
 
 const RECONNECT_DELAYS_MS = [3_000, 10_000, 30_000, 60_000];
+/** 严格登录确认模式进入 retrying 后继续等待迟到 MC_AUTH_SUCCESS 的硬上限；超时自动重连避免永久卡在代理等待大厅。 */
+const STRICT_AUTH_RETRY_GRACE_MS = 90_000;
+/** 未完成登录/进服前在等待大厅虚空坠亡时的快速重连宽限。 */
+const LIMBO_DEATH_RECONNECT_MS = 15_000;
 /** Consecutive reconnects after a dropped attempt; further retries need an explicit start. */
 export const MAX_RECONNECT_ATTEMPTS = 5;
 
@@ -889,19 +893,56 @@ export class Bridge {
     });
     const confirmation = this.opts.loginConfirmation?.() ?? 'plugin';
     this.loginConfirmation = confirmation;
+    let strictRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearStrictRetryTimer = (): void => {
+      if (strictRetryTimer !== null) {
+        clearTimeout(strictRetryTimer);
+        strictRetryTimer = null;
+      }
+    };
+    const armStrictReconnect = (delayMs: number, reasonText: string): void => {
+      if (strictRetryTimer !== null) return;
+      strictRetryTimer = setTimeout(() => {
+        strictRetryTimer = null;
+        if (this.stopped || this.opts.shuttingDown?.() || this._bot !== bot || this.generation !== gen || login.ready()) return;
+        log.warn(`minecraft 严格登录等待超时(${Math.round(delayMs / 1000)}s)，主动断开重连: ${reasonText}`);
+        endMinecraftBot(bot, reasonText);
+      }, delayMs);
+      strictRetryTimer.unref?.();
+    };
+    const onPreAuthDeath = (): void => {
+      if (this.stopped || this._bot !== bot || this.generation !== gen || this.spawnedBot === bot || login.ready()) return;
+      // Dying in a proxy auth limbo void before real world spawn means backend transfer stalled;
+      // give a short grace window for late MC_AUTH_SUCCESS, then reconnect cleanly.
+      clearStrictRetryTimer();
+      armStrictReconnect(LIMBO_DEATH_RECONNECT_MS, '登录大厅异常坠亡未进入世界，将自动重连');
+    };
+    bot.on('death', onPreAuthDeath);
+    this.bagFor(gen).register('strict-auth-retry-grace', () => {
+      clearStrictRetryTimer();
+      bot.off('death', onPreAuthDeath);
+    });
     const login = installServerLogin(bot, { server: `${host}:${port}`, username,
       configFile: this.opts.loginConfigFile?.(), confirmation,
       report: status => {
         if (this.stopped || this._bot !== bot || this.generation !== gen) return;
         log.info(`minecraft authentication ${status.status}`, { username, server: `${host}:${port}`, reason: status.reason });
-        if (status.status === 'confirmed') activate();
+        if (status.status === 'confirmed') {
+          clearStrictRetryTimer();
+          activate();
+        }
         if (status.status === 'required') {
           this.opts.onAlarm?.('服务器系统回执要求重新登录：网络连接保留，但当前操作授权未就绪。旧在线状态已经失效；保留目标，等待新的授权确认，不重复提交未生效的动作。');
         }
-        // Strict attempts retain this connection for late success, without password replay.
-        if (status.status === 'retrying' && confirmation === 'mc-auth-success') return;
+        // Strict attempts retain this connection for late success without password replay,
+        // bounded by a hard grace timer so proxy limbo stalls still auto-recover.
+        if (status.status === 'retrying' && confirmation === 'mc-auth-success') {
+          armStrictReconnect(STRICT_AUTH_RETRY_GRACE_MS, `${serverLoginFailureText(status.reason) ?? '服务器登录未就绪'}（滞留超时），将自动重连`);
+          return;
+        }
         if (status.status === 'blocked' || status.status === 'retrying') queueMicrotask(() => {
           if (this.stopped || this.opts.shuttingDown?.() || this._bot !== bot || this.generation !== gen) return;
+          clearStrictRetryTimer();
           if (status.status === 'blocked') {
             // An explicit rejection, 2FA or invalid local configuration needs
             // attention; do not resubmit that credential on every reconnect.

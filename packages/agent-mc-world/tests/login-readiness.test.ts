@@ -419,6 +419,29 @@ describe('strict connection-local authentication and world readiness', () => {
     } finally { await r.close(); vi.useRealTimers(); }
   });
 
+  it('auto-reconnects mc-auth-success after strict limbo grace timeout or pre-auth void death', async () => {
+    vi.useFakeTimers(); const r = scopedLoginRig('mc-auth-success');
+    try {
+      r.bridge.start(); r.bots[0]!.world.getColumnAt.mockReturnValue({}); r.bots[0]!.emit('spawn');
+      r.message(0, 'MC_AUTH_LOGIN'); await vi.advanceTimersByTimeAsync(0);
+      r.message(0, 'MC_AUTH_PASSWORD_OK');
+      // At 1s login timeout: enters retrying, keeps connection open during grace window
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(r.bots[0]!.quit).not.toHaveBeenCalled();
+      // At 90s grace deadline: still no MC_AUTH_SUCCESS -> disconnects & schedules reconnect
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(r.bots[0]!.quit).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(r.create).toHaveBeenCalledTimes(2);
+      // Second attempt: dies in limbo void before auth -> reconnects after 15s grace
+      r.bots[1]!.emit('death');
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(r.bots[1]!.quit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.bots[1]!.quit).toHaveBeenCalledOnce();
+    } finally { await r.close(); vi.useRealTimers(); }
+  });
+
   it.each(['MC_AUTH_DENIED login required', 'MC_AUTH_STATE {"username":"tester","authorized":false,"status":"login_required"}'])
   ('revokes immediately and prevents old connection callbacks from restoring readiness: %s', async receipt => {
     vi.useFakeTimers(); const r = scopedLoginRig('mc-auth-success', true), bot = r.bots[0]!;
