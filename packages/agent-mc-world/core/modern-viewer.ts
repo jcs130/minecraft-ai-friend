@@ -729,9 +729,31 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const sessionSlots = new ViewerSessionSlots(options.maxSessions ?? 0, MAX_CAPTURE_SESSIONS);
   const viewerSockets = new Set<Socket>();
   let latestRoute: ViewerRoute = { points: [], goal: viewerGoal(bot.pathfinder?.goal), status: 'pending' };
+  let lastRouteSig = '';
+  let lastRouteSentAt = 0;
+  let routeTimer: ReturnType<typeof setTimeout> | undefined;
+  const emitRouteNow = (route: ViewerRoute) => {
+    const sig = JSON.stringify(route);
+    if (sig === lastRouteSig) return;
+    lastRouteSig = sig;
+    lastRouteSentAt = Date.now();
+    for (const socket of viewerSockets) if (socket.connected) socket.emit('tacticalRoute', route);
+  };
   const publishRoute = (route: ViewerRoute) => {
     latestRoute = route;
-    for (const socket of viewerSockets) if (socket.connected) socket.emit('tacticalRoute', route);
+    const now = Date.now();
+    if (route.status === 'done' || now - lastRouteSentAt >= 250) {
+      clearTimeout(routeTimer);
+      routeTimer = undefined;
+      emitRouteNow(route);
+      return;
+    }
+    if (!routeTimer) {
+      routeTimer = setTimeout(() => {
+        routeTimer = undefined;
+        if (!closed) emitRouteNow(latestRoute);
+      }, Math.max(25, 250 - (now - lastRouteSentAt)));
+    }
   };
   const onPathUpdate = (result: unknown) =>
     publishRoute(viewerRoute(result, bot.entity?.position, bot.pathfinder?.goal));
@@ -870,7 +892,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     if (content || closed || !viewerSockets.size) return;
     const now = Date.now();
     if (now - particleWindowAt >= 1_000) { particleWindowAt = now; particleCount = 0; }
-    if (++particleCount > 96) return;
+    if (++particleCount > 24) return;
     const event = viewerParticle(packet);
     if (event) publishPresentation(event);
   };
@@ -904,18 +926,30 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       title: String(effect?.displayName || effect?.name || `效果 ${id}`).slice(0, 60),
       type: effect?.type === 'bad' ? 'bad' : 'good' };
   };
+  const recentEntityEffects = new Map<string, { amp: number; dur: number; at: number }>();
   const onEntityEffect = (packet: { entityId?: number; effectId?: number; amplifier?: number; duration?: number }) => {
     if (!Number.isInteger(packet.entityId) || !Number.isInteger(packet.effectId)) return;
     const self = packet.entityId === bot.entity?.id;
     const target = self ? bot.entity : Object.values(bot.entities).find(entity => entity.id === packet.entityId);
     if (!self && !target?.position) return;
+    const amp = Math.max(0, Math.min(255, packet.amplifier || 0));
+    const dur = Math.max(0, Math.min(72_000, packet.duration || 0));
+    const now = Date.now();
+    const effKey = `${packet.entityId}:${packet.effectId}`;
+    const prev = recentEntityEffects.get(effKey);
+    if (prev && prev.amp === amp && now - prev.at < 1_000 && Math.abs(dur - prev.dur) <= 40) return;
+    if (recentEntityEffects.size > 256) recentEntityEffects.clear();
+    recentEntityEffects.set(effKey, { amp, dur, at: now });
     publishPresentation({ kind: 'effect', id: packet.effectId, self, active: true,
-      ...effectDetails(packet.effectId!), amplifier: Math.max(0, Math.min(255, packet.amplifier || 0)),
-      durationTicks: Math.max(0, Math.min(72_000, packet.duration || 0)),
+      ...effectDetails(packet.effectId!), amplifier: amp,
+      durationTicks: dur,
       position: target?.position ? { x: target.position.x, y: target.position.y + 1,
         z: target.position.z } : undefined });
   };
   const onRemoveEntityEffect = (packet: { entityId?: number; effectId?: number }) => {
+    if (Number.isInteger(packet.entityId) && Number.isInteger(packet.effectId)) {
+      recentEntityEffects.delete(`${packet.entityId}:${packet.effectId}`);
+    }
     if (packet.entityId === bot.entity?.id && Number.isInteger(packet.effectId))
       publishPresentation({ kind: 'effect', id: packet.effectId, active: false,
         ...effectDetails(packet.effectId!) });
@@ -1428,9 +1462,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     let seatsChanged = false;
     const nearby = (entity: ViewerEntity) => entity !== bot.entity && entity.name !== 'text_display' && entity.position && bot.entity?.position &&
       Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z) <= viewDistance * 16;
+    const lastSentEntityMotion = new Map<string, { x: number; y: number; z: number; yaw: number; veh: string }>();
     const removeEntity = (entity: ViewerEntity) => {
       const id = String(entity.id);
       pendingEntities.delete(id);
+      lastSentEntityMotion.delete(id);
       if (riders.delete(entity.id)) seatsChanged = true;
       if (knownEntities.delete(id) && socket.connected) socket.emit('entity', { id: entity.id, delete: true });
     };
@@ -1448,11 +1484,26 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (!knownEntities.has(id) && knownEntities.size >= 128) return;
       const complete = full || !knownEntities.has(id);
       const velocity = entity.velocity;
+      const headYaw = Number((entity as unknown as { headYaw?: number }).headYaw ?? 0);
+      const vehState = viewerVehicleState(bot, entity);
+      const vehKey = vehState.vehicleId != null ? `${vehState.vehicleId}:${vehState.yaw ?? ''}:${vehState.paddleLeft ?? ''}:${vehState.paddleRight ?? ''}` : '';
+      if (!complete && !transientEntity(entity)) {
+        const prev = lastSentEntityMotion.get(id);
+        if (prev
+          && Math.abs(entity.position.x - prev.x) < 0.03
+          && Math.abs(entity.position.y - prev.y) < 0.03
+          && Math.abs(entity.position.z - prev.z) < 0.03
+          && Math.abs(headYaw - prev.yaw) < 0.06
+          && prev.veh === vehKey) {
+          return;
+        }
+      }
+      lastSentEntityMotion.set(id, { x: entity.position.x, y: entity.position.y, z: entity.position.z, yaw: headYaw, veh: vehKey });
       const fullEntity = complete ? viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures) : null;
       if (fullEntity) headTextures.observeValue(fullEntity);
       socket.emit(complete ? 'entity' : 'entityMoved', fullEntity ??
         { id: entity.id, pos: { x: entity.position.x, y: entity.position.y, z: entity.position.z },
-          headYaw: (entity as unknown as { headYaw?: number }).headYaw, ...viewerVehicleState(bot, entity),
+          headYaw: (entity as unknown as { headYaw?: number }).headYaw, ...vehState,
           ...(transientEntity(entity) && velocity && [velocity.x, velocity.y, velocity.z].every(Number.isFinite)
             ? { velocity: { x: velocity.x, y: velocity.y, z: velocity.z } } : {}) });
       if (entity.vehicle || entity.passengers?.length) riders.add(entity.id);
@@ -1688,14 +1739,24 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         burning,
       ]);
     };
+    let lastPosEmitAt = 0;
+    let lastPosX = NaN, lastPosY = NaN, lastPosZ = NaN, lastPosYaw = NaN, lastPosPitch = NaN;
     const position = (_position?: unknown, teleport = false) => {
       if (!active || !bot.entity) return;
       const pos = bot.entity.position;
       const look = viewerRiderLook(bot);
-      socket.emit('position', { pos, ...look,
-        addMesh: view === 'third', teleport: teleport === true });
+      const now = Date.now();
       const appKey = ownAppearanceKey();
       const appearanceChanged = !ownEntitySent || appKey !== lastOwnAppearanceKey;
+      if (!teleport && !appearanceChanged && now - lastPosEmitAt < 40
+        && Math.abs(pos.x - lastPosX) < 0.04 && Math.abs(pos.y - lastPosY) < 0.04 && Math.abs(pos.z - lastPosZ) < 0.04
+        && Math.abs(look.yaw - lastPosYaw) < 0.04 && Math.abs(look.pitch - lastPosPitch) < 0.04) {
+        return;
+      }
+      lastPosEmitAt = now;
+      lastPosX = pos.x; lastPosY = pos.y; lastPosZ = pos.z; lastPosYaw = look.yaw; lastPosPitch = look.pitch;
+      socket.emit('position', { pos, ...look,
+        addMesh: view === 'third', teleport: teleport === true });
       if (appearanceChanged) {
         lastOwnAppearanceKey = appKey;
         ownEntitySent = true;
@@ -2031,6 +2092,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       protocol.off('packet', onPacketObserved);
       protocol.off('spawn_entity', onSpawnEntity);
       bot.off('entityGone', forgetFishingBobberOwner);
+      clearTimeout(routeTimer);
+      routeTimer = undefined;
       protocol.off('world_particles', onParticle);
       protocol.off('explosion', onExplosion);
       protocol.off('world_event', onWorldEvent);

@@ -2729,10 +2729,12 @@ export async function skillBuildBlueprint(
         }
         const hasRemainingPlaceSteps = site.plan.steps.some((s) => s.index < effectiveLimit && !doneBefore.has(s.index));
         const canClearDuringPlace = remainingActive.every((c) => {
-          // Never defer clearing a solid block that sits directly above an unbuilt lower cell:
-          // leaving it in place seals the lower cell into an enclosed cavity.
+          // Never defer clearing a solid block sitting 1-2 blocks directly above an unbuilt lower cell:
+          // leaving an immediate overhang in place seals the lower cell into an enclosed cavity.
+          // Higher conflicts (>=3 blocks up, e.g. upper walls/roof/vines) are cleared when building reaches them.
           const lowestMissingY = unbuiltByCol.get(`${c.pos[0]},${c.pos[2]}`);
-          if (lowestMissingY !== undefined && c.pos[1] > lowestMissingY && !isReplaceableClutter(c.actual)) {
+          if (lowestMissingY !== undefined && c.pos[1] > lowestMissingY && c.pos[1] <= lowestMissingY + 2
+            && !isReplaceableClutter(c.actual)) {
             return false;
           }
           if (c.kind === 'should-be-air') {
