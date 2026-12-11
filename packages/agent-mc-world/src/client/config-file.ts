@@ -26,6 +26,10 @@ function merge(base: Record<string, unknown>, patch: Record<string, unknown>, pr
       base.retrievalEmbeddings = structuredClone(value);
       continue;
     }
+    if (key === 'speechFloor' && value && typeof value === 'object' && !Array.isArray(value)) {
+      base.speechFloor = structuredClone(value);
+      continue;
+    }
     if (!Object.hasOwn(base, key)) throw new Error(`Unknown Minecraft configuration field: ${key}`);
     const previous = base[key];
     if (previous && typeof previous === 'object' && !Array.isArray(previous)) {

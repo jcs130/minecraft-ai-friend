@@ -34,9 +34,9 @@ export const MINECRAFT_DEFAULTS = {
   autoReconnect: true,
   /** Maximum gap between server keepalive packets; not an action retry budget. */
   keepAliveTimeoutMs: 60_000,
-  proximityVoice: { enabled:false, audioProducerUrl:'', speechSource:'artifact' as const, outputMode:'game-only' as const },
+  proximityVoice: { enabled:false, mode:'on' as 'auto' | 'on' | 'off', audioProducerUrl:'', speechSource:'artifact' as const, outputMode:'game-only' as const },
   simpleVoiceChat: {
-    enabled:false, officialJar:'', javaPath:'', compatibilityVersion:20, udpPort:0, transcriptionEndpoint:'', publicChatArtifactUrl:'', viewerAudio:false,
+    enabled:false, mode:'on' as 'auto' | 'on' | 'off', officialJar:'', javaPath:'', compatibilityVersion:20, udpPort:0, transcriptionEndpoint:'', publicChatArtifactUrl:'', viewerAudio:false,
     asr: { mode: 'auto' as const, executable: '', model: '', host: '127.0.0.1', port: 8790, language: 'zh', threads: 8, convert: false, extraPath: [] as string[], startupTimeoutMs: 30_000, requestTimeoutMs: 25_000 },
   },
   chatDuplicateWindowMs: 120_000,

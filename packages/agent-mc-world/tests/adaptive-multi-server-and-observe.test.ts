@@ -8,6 +8,10 @@ import { SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
 import { ProximityVoiceLane } from '../core/proximity-voice-lane.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+import { loadMinecraftClientConfig } from '../src/client/config-file.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 describe('adaptive multi-server, 26.2/26.3 generalization, and mc_observe stall protection', () => {
   it('supports 26.2 and 26.3 in viewer content and dust RGB unpacking', () => {
@@ -167,6 +171,37 @@ describe('adaptive multi-server, 26.2/26.3 generalization, and mc_observe stall 
       expect(afterDecay.failed).not.toBe(true);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('loads private client config with top-level simpleVoiceChat.mode:auto and speechFloor cleanly', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-cfg-auto-'));
+    try {
+      const cfgFile = join(dir, 'servers.json');
+      writeFileSync(cfgFile, JSON.stringify({
+        dataDir: dir,
+        world: {
+          enabled: true,
+          host: '192.168.3.163',
+          port: 25565,
+          username: 'ag_CorMy',
+          server: 'qdj',
+          simpleVoiceChat: {
+            enabled: true,
+            mode: 'auto',
+            officialJar: '/mods/svc.jar',
+            speechFloor: { url: 'http://127.0.0.1:18580', agent: 'cormy' },
+          },
+          servers: {
+            qdj: { host: '192.168.3.163', port: 25565, version: '1.21.1' },
+          },
+        },
+      }));
+      const loaded = loadMinecraftClientConfig(cfgFile);
+      expect(loaded.cfg.simpleVoiceChat?.mode).toBe('auto');
+      expect(loaded.cfg.simpleVoiceChat?.speechFloor?.agent).toBe('cormy');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
