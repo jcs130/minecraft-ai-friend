@@ -1462,7 +1462,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     let seatsChanged = false;
     const nearby = (entity: ViewerEntity) => entity !== bot.entity && entity.name !== 'text_display' && entity.position && bot.entity?.position &&
       Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z) <= viewDistance * 16;
-    const lastSentEntityMotion = new Map<string, { x: number; y: number; z: number; yaw: number; veh: string }>();
+    const lastSentEntityMotion = new Map<string, { x: number; y: number; z: number; yaw: number; veh: string; at: number }>();
     const removeEntity = (entity: ViewerEntity) => {
       const id = String(entity.id);
       pendingEntities.delete(id);
@@ -1487,18 +1487,30 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       const headYaw = Number((entity as unknown as { headYaw?: number }).headYaw ?? 0);
       const vehState = viewerVehicleState(bot, entity);
       const vehKey = vehState.vehicleId != null ? `${vehState.vehicleId}:${vehState.yaw ?? ''}:${vehState.paddleLeft ?? ''}:${vehState.paddleRight ?? ''}` : '';
+      const now = Date.now();
       if (!complete && !transientEntity(entity)) {
         const prev = lastSentEntityMotion.get(id);
-        if (prev
-          && Math.abs(entity.position.x - prev.x) < 0.03
-          && Math.abs(entity.position.y - prev.y) < 0.03
-          && Math.abs(entity.position.z - prev.z) < 0.03
-          && Math.abs(headYaw - prev.yaw) < 0.06
-          && prev.veh === vehKey) {
-          return;
+        if (prev && prev.veh === vehKey) {
+          const selfPos = bot.entity?.position;
+          const horiz = selfPos ? Math.hypot(entity.position.x - selfPos.x, entity.position.z - selfPos.z) : 0;
+          const dy = selfPos ? Math.abs(entity.position.y - selfPos.y) : 0;
+          const far = horiz > 42 || dy > 24;
+          const mid = !far && (horiz > 22 || dy > 16);
+          const minIntervalMs = far ? 500 : mid ? 220 : 0;
+          if (minIntervalMs > 0 && now - prev.at < minIntervalMs) {
+            return;
+          }
+          const posEps = far ? 0.18 : mid ? 0.08 : 0.03;
+          const yawEps = far ? 0.30 : mid ? 0.15 : 0.06;
+          if (Math.abs(entity.position.x - prev.x) < posEps
+            && Math.abs(entity.position.y - prev.y) < posEps
+            && Math.abs(entity.position.z - prev.z) < posEps
+            && Math.abs(headYaw - prev.yaw) < yawEps) {
+            return;
+          }
         }
       }
-      lastSentEntityMotion.set(id, { x: entity.position.x, y: entity.position.y, z: entity.position.z, yaw: headYaw, veh: vehKey });
+      lastSentEntityMotion.set(id, { x: entity.position.x, y: entity.position.y, z: entity.position.z, yaw: headYaw, veh: vehKey, at: now });
       const fullEntity = complete ? viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures) : null;
       if (fullEntity) headTextures.observeValue(fullEntity);
       socket.emit(complete ? 'entity' : 'entityMoved', fullEntity ??
@@ -1710,7 +1722,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     };
     let ownEntitySent = false;
     let lastOwnAppearanceKey = '';
-    let lastQueuedChunkKey = '';
+    let lastStreamedChunkCenter: { cx: number; cz: number } | null = null;
+    let chunkShiftTimer: ReturnType<typeof setTimeout> | undefined;
     const ownAppearanceKey = () => {
       const entity = bot.entity as unknown as Record<string, unknown>;
       const inventory = (bot.inventory ?? {}) as unknown as { slots?: unknown[]; hotbarStart?: number };
@@ -1770,10 +1783,34 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           ...viewerVehicleState(bot, bot.entity),
         });
       }
-      const chunkKey = `${Math.floor(pos.x / 16)},${Math.floor(pos.z / 16)}`;
-      if (teleport === true || chunkKey !== lastQueuedChunkKey) {
-        lastQueuedChunkKey = chunkKey;
+      const cx = Math.floor(pos.x / 16);
+      const cz = Math.floor(pos.z / 16);
+      if (teleport === true || lastStreamedChunkCenter === null) {
+        clearTimeout(chunkShiftTimer);
+        chunkShiftTimer = undefined;
+        lastStreamedChunkCenter = { cx, cz };
         updateChunkPosition();
+      } else {
+        // Require moving >= 4 blocks past the chunk boundary (12 blocks from streamed chunk center)
+        // plus a short debounce so building/fighting along a chunk edge doesn't thrash loadChunk/unloadChunk.
+        const centerX = (lastStreamedChunkCenter.cx + 0.5) * 16;
+        const centerZ = (lastStreamedChunkCenter.cz + 0.5) * 16;
+        if (Math.abs(pos.x - centerX) >= 12 || Math.abs(pos.z - centerZ) >= 12) {
+          if (chunkShiftTimer === undefined) {
+            chunkShiftTimer = setTimeout(() => {
+              chunkShiftTimer = undefined;
+              if (!canStreamChunks() || !bot.entity) return;
+              const cur = bot.entity.position;
+              const nextCx = Math.floor(cur.x / 16);
+              const nextCz = Math.floor(cur.z / 16);
+              if (lastStreamedChunkCenter && (Math.abs(cur.x - (lastStreamedChunkCenter.cx + 0.5) * 16) >= 12
+                || Math.abs(cur.z - (lastStreamedChunkCenter.cz + 0.5) * 16) >= 12)) {
+                lastStreamedChunkCenter = { cx: nextCx, cz: nextCz };
+                updateChunkPosition();
+              }
+            }, 350);
+          }
+        }
       }
     };
     const moved = () => { if (!viewerDrivenBoat(bot)) position(); };
@@ -1883,6 +1920,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       protocol.off('tile_entity_data', onBlockEntityData);
       clearInterval(avatarTimer);
       clearTimeout(chunkRepairTimer);
+      clearTimeout(chunkShiftTimer);
       clearTimeout(blockEntityTimer);
       requestedChunks.clear();
       socket.off('requestMissingChunks', onRequestMissingChunks);
@@ -1946,6 +1984,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       // WorldView yields between its initial batches, so a timer alone can
       // publish only part of the initial entity state on slower hosts.
       if (chunkEntities.size > 0) publishBlockEntities();
+      lastStreamedChunkCenter = {
+        cx: Math.floor(bot.entity.position.x / 16),
+        cz: Math.floor(bot.entity.position.z / 16),
+      };
       updateChunkPosition();
       scheduleChunkRepair();
     }).catch(() => socket.disconnect(true));

@@ -149,4 +149,78 @@ describe('viewer movement and state streaming throttling', () => {
       await viewer.close();
     }
   });
+
+  it('throttles distant entityMoved packets and avoids chunk thrashing across chunk boundaries', async () => {
+    const { bot } = viewerBot(version);
+    const column = {
+      minY: -64,
+      worldHeight: 384,
+      toJson: () => '{}',
+      getBlockStateId: () => 0,
+    };
+    const farEntity = {
+      id: 9001,
+      type: 'mob',
+      name: 'zombie',
+      position: { x: 56, y: 64, z: 8 },
+      velocity: { x: 0, y: 0, z: 0 },
+      headYaw: 0,
+      yaw: 0,
+      pitch: 0,
+      height: 1.95,
+      width: 0.6,
+      metadata: [],
+      equipment: [],
+    };
+    bot.entity.position.set(8, 64, 15.5);
+    Object.assign(bot, {
+      world: { getColumn: () => column, getColumnAt: async () => column },
+      entities: { [bot.entity.id]: bot.entity, [farEntity.id]: farEntity },
+      quickBarSlot: 0,
+    });
+    Object.assign(bot.inventory, { slots: new Array(46).fill(null), hotbarStart: 36 });
+    const viewer = await startModernViewer(bot as never, {
+      assetsDir,
+      port: await freeViewerPort(),
+      remoteTextures: false,
+    });
+    const socket = io(viewer.url, { autoConnect: false, reconnection: false, transports: ['websocket'] });
+    const farMoves: unknown[] = [];
+    let unloadsAfterInit = 0;
+    let initSettled = false;
+    socket.on('entityMoved', (payload: { id?: number }) => {
+      if (payload?.id === farEntity.id) farMoves.push(payload);
+    });
+    socket.on('unloadChunk', () => {
+      if (initSettled) unloadsAfterInit++;
+    });
+    try {
+      socket.connect();
+      await new Promise(resolve => setTimeout(resolve, 600));
+      initSettled = true;
+
+      // First move after the 500ms far-tier window passes; rapid subsequent moves within 240ms are suppressed.
+      farEntity.position = { x: 56.4, y: 64, z: 8 };
+      bot.emit('entityMoved', farEntity);
+      await expect.poll(() => farMoves.length).toBe(1);
+      for (let i = 1; i <= 4; i++) {
+        farEntity.position = { x: 56.4 + i * 0.3, y: 64, z: 8 };
+        bot.emit('entityMoved', farEntity);
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+      expect(farMoves.length).toBe(1);
+
+      // Stepping 1.5 blocks across the z=16 chunk boundary and back should NOT trigger unloadChunk thrashing.
+      bot.entity.position.set(8, 64, 17.0);
+      bot.emit('move');
+      await new Promise(resolve => setTimeout(resolve, 450));
+      bot.entity.position.set(8, 64, 15.0);
+      bot.emit('move');
+      await new Promise(resolve => setTimeout(resolve, 450));
+      expect(unloadsAfterInit).toBe(0);
+    } finally {
+      socket.disconnect();
+      await viewer.close();
+    }
+  });
 });
