@@ -46,6 +46,7 @@ import {
   blockIdOf, isAirState, isStructureVoidState, normalizeBlockName, renderLayerMap, type NormalizedBlueprint, type PositionXYZ,
 } from './blueprint.ts';
 import { formatPostBuildReviewHint } from './blueprint-design.ts';
+import { suggestBlueprintSubstitute } from './blueprint-patch.ts';
 import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
 import { rehearseBlueprintBuild, type BlueprintRehearsalResult } from './blueprint-rehearsal.ts';
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
@@ -3198,8 +3199,11 @@ export async function skillBuildBlueprint(
   const realPct = site.plan.placeCells > 0
     ? Math.round((matchedCellsNow / site.plan.placeCells) * 100)
     : Math.round(progress.ratio * 100);
-  const partialSubHint = cursor > 0 && missingMaterialItems.size > 0
-    ? `；保留已建下层只换剩余料：replace_material {"key":"${site.key}","from":"${[...missingMaterialItems][0]}","to":"<已有方块id>","only_unbuilt":true}`
+  const firstMissingItem = missingMaterialItems.size > 0 ? [...missingMaterialItems][0]! : null;
+  const carriedMap = new Map<string, number>(Object.entries(carriedTally(bot)));
+  const smartMissingSub = firstMissingItem ? suggestBlueprintSubstitute(firstMissingItem, carriedMap) : null;
+  const partialSubHint = cursor > 0 && firstMissingItem && smartMissingSub
+    ? `；同类替代（${smartMissingSub.note}）：replace_material {"key":"${site.key}","from":"${firstMissingItem}","to":"${smartMissingSub.to}","only_unbuilt":true}`
     : '';
   if (failures.length > 0 || canopyDeferNote) {
     const topWhy = failures.slice(0, 2).map((f) => f.text).join('；');
@@ -3303,8 +3307,10 @@ export async function skillBuildBlueprint(
       steps: remainingBillSteps,
     }, { carried: carriedTally(bot), stored: storedStock }), { compact: true })
     : '';
-  const substituteHint = missingMaterialItems.size > 0
-    ? `若想用手头现有材料替代缺料继续盖，可直接调用 mc_blueprint {"replace_material":{"key":"${site.key}","from":"${[...missingMaterialItems][0]}","to":"<已有方块英文id>"${cursor > 0 ? ',"only_unbuilt":true' : ''}}} 一键换料后继续 build${cursor > 0 ? `（带 only_unbuilt:true 只换未建部分${nextY !== null ? `或加 y_min:${nextY}` : ''}，保留已建好的下层不拆重来）` : ''}。`
+  const substituteHint = firstMissingItem
+    ? smartMissingSub
+      ? `若想用同类材料替代「${firstMissingItem}」（${smartMissingSub.note}），可直接调用 mc_blueprint {"replace_material":{"key":"${site.key}","from":"${firstMissingItem}","to":"${smartMissingSub.to}"${cursor > 0 ? ',"only_unbuilt":true' : ''}}} 一键换料后继续 build${cursor > 0 ? `（默认保留已建下层不拆重来）` : ''}。`
+      : `缺料「${firstMissingItem}」为专用功能工作站，请先凑齐原料合成（不可用圆石/木板等普通方块替代）。`
     : '';
   return [
     `${head}:我这一趟放上了 ${placed} 步${placedList}`

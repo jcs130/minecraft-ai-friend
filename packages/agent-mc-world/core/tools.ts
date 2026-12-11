@@ -224,7 +224,7 @@ export function chooseTool(
       pick: null,
       canDrop: false,
       need,
-      error: `包里没有能保住${zhName(block.name)}掉落的工具${need ? `,要${zhName(need)}及以上` : ''};没动方块（可先合成${need ? zhName(need) : '合适工具'}保掉落；若急需开出口/破墙脱困且不在意掉落，可加 tool:"hand" 徒手强挖）`,
+      error: `包里没有能保住${zhName(block.name)}掉落的工具${need ? `,要${zhName(need)}及以上` : ''};没动方块（请先合成${need ? zhName(need) : '合适工具'}保掉落，竖井脱困优先用 {"skill":"surface"} 或 mc_escape；仅在急需开 ≤2 格挡路门洞且不在意掉落时才可加 tool:"hand"）`,
     };
   }
   const usable = plan.mode === 'economy' ? capable.filter((item) => nearBreak(item) === null) : capable;

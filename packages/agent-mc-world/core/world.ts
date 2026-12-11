@@ -349,7 +349,7 @@ import {
   type BlueprintReadyDraft, type BlueprintDesignJob, readSize, checkLayerShape,
   renderBlueprintFailures, materialsTop, blueprintVoidCounts, blueprintModeText,
 } from './blueprint-submission.ts';
-import { prepareBlueprintMaterialReplace, prepareBlueprintPatch, readBlueprintCellStates, sameBuildingMaterialFamily } from './blueprint-patch.ts';
+import { prepareBlueprintMaterialReplace, prepareBlueprintPatch, readBlueprintCellStates, suggestBlueprintSubstitute } from './blueprint-patch.ts';
 export { parseBlueprintArgs } from './blueprint-submission.ts';
 import { SCOUT_QUEUE_SCHEMA, minecraftToolDecls } from './world-declarations.ts';
 export { MINECRAFT_TOOL_DECLS, minecraftToolDecls } from './world-declarations.ts';
@@ -8694,21 +8694,23 @@ export class MinecraftWorld implements World {
     if (!op.cells) {
       const cursor = binding?.cursor ?? 0;
       const progress = blueprintProgress(current.plan.steps, cursor);
-      const pct = Math.round(progress.ratio * 100);
+      const eff = this.blueprints.effectiveProgress(current, binding);
+      const pct = eff.pct;
       const billNote = this.blueprintNoteOf(op.key);
       const top = materialsTop(current.plan);
       const remBill = this.blueprintRemainingBill(op.key);
       const short = this.blueprints.shortest(current, cursor, remBill.length > 0 ? remBill : undefined);
-      const carriedBlocks = (this.bridge?.bot?.inventory?.items?.() ?? [])
-        .filter((it) => /(?:_planks|_log|_wood|cobblestone|stone_bricks|deepslate_bricks|stone|sandstone|bricks)$/u.test(it.name))
+      const carriedAll = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
-      const suggestedTo = [...carriedBlocks.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'spruce_planks';
+      const smartSub = short ? suggestBlueprintSubstitute(short.item, carriedAll) : null;
       const resumeNote = binding && binding.startedAt === null && anchor
         ? '（先前已建好的方块仍在现场，build/dryRun 会自动跳过已建格只补剩余格）'
         : '';
-      const replaceHint = short && short.item !== suggestedTo
-        ? `\n缺料可直接一键换料（保留锚点并立即生效）：mc_blueprint {"replace_material":{"key":"${op.key}","from":"${short.item}","to":"${suggestedTo}"}}`
-        : `\n一键整图换料：mc_blueprint {"replace_material":{"key":"${op.key}","from":"<旧方块id>","to":"${suggestedTo}"}}`;
+      const replaceHint = short
+        ? smartSub && smartSub.to !== short.item
+          ? `\n缺料同类替代建议（${smartSub.note}，保留锚点并立即生效）：mc_blueprint {"replace_material":{"key":"${op.key}","from":"${short.item}","to":"${smartSub.to}"}}`
+          : `\n缺料「${short.item}」为专用功能方块，请先凑齐原料合成（勿用圆石/木板等普通块替换）`
+        : `\n一键整图换料（须保持同类：床换床、门换门、楼梯换楼梯、实体建材互换）：mc_blueprint {"replace_material":{"key":"${op.key}","from":"<旧方块id>","to":"<同类方块id>"}}`;
       const blueprintSummary = {
         key: current.key, name: current.name,
         siteMode: current.blueprint.site_mode, sizeXYZ: current.blueprint.size_xyz,
@@ -8721,7 +8723,7 @@ export class MinecraftWorld implements World {
           + `${current.blueprint.size_xyz.join('×')} [${blueprintModeText(current.blueprint)}]，`
           + `版本 ${current.versionId}，摘要 ${current.contentHash}；`
           + `${current.plan.placeCells} 格/${progress.steps.total} 步，`
-          + (anchor ? `锚点 [${anchor.join(',')}]，进度 ${cursor}/${progress.steps.total}（${pct}%，${CURSOR_AS_OF}）` : '当前世界未开工')
+          + (anchor ? `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）` : '当前世界未开工')
           + (billNote ? `（${billNote}）` : '')
           + resumeNote
           + `；用料 top: ${top}。`

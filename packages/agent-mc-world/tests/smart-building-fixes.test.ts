@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 import { BlueprintBook } from '../core/blueprint-book.ts';
 import { compileBlueprintOps } from '../core/blueprint-dsl.ts';
-import { prepareBlueprintMaterialReplace, sameBuildingMaterialFamily } from '../core/blueprint-patch.ts';
+import {
+  prepareBlueprintMaterialReplace, sameBuildingMaterialFamily,
+  suggestBlueprintSubstitute, validateBlueprintMaterialReplacement,
+} from '../core/blueprint-patch.ts';
+import { skillExcavate } from '../core/skills-dig.ts';
 import { Executor } from '../core/executor.ts';
 import { assertChestLidUnobstructed, chestLidBlocker, ensureChestLidUnobstructed, orderForStow } from '../core/containers.ts';
 import { applyGoal, goalLine, goalSnapshotLine, parseGoal, type GoalTable } from '../core/goal-board.ts';
@@ -18,7 +22,7 @@ import { skillCollect } from '../core/skills-gather.ts';
 import { plannedSmeltFuelCount, skillSmelt, skillToss } from '../core/skills-container.ts';
 import { SkillBlocked, type SkillContext } from '../core/skill-context.ts';
 import { parseSteps, type SkillCall } from '../core/skills.ts';
-import { clearBlockingFoliageForUnwedge, GoalVisibleDigReach } from '../core/travel.ts';
+import { clearBlockingFoliageForUnwedge, describeSelfEnclosure, GoalVisibleDigReach } from '../core/travel.ts';
 import { enterBlueprintBuildScaffold, installPathfinderPerf, setNoPlaceCells, setSiteZones } from '../core/pathfinder-perf.ts';
 import { assessShoreEmbarkation, shouldBlockShoreEmbarkation } from '../core/water-voyage.ts';
 import { MinecraftWorld } from '../core/world.ts';
@@ -84,16 +88,16 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
         key: 'jungle-shelter-v2',
         ops: [
           { op: 'replace_material', from: 'oak_stairs', to: 'spruce_stairs' },
-          { op: 'replace_material', from: 'glass', to: 'oak_planks' },
+          { op: 'replace_material', from: 'glass', to: 'glass_pane' },
         ],
       },
     });
     expect(rep2.failed).not.toBe(true);
     expect(rep2.text).toContain('oak_stairs→spruce_stairs');
-    expect(rep2.text).toContain('glass→oak_planks');
+    expect(rep2.text).toContain('glass→glass_pane');
     expect(book.binding('jungle-shelter-v2')?.anchor).toEqual([-680, 63, 434]);
     const after2 = book.get('jungle-shelter-v2')!.blueprint;
-    expect(after2.layers[1]![4]![2]).toBe('minecraft:oak_planks');
+    expect(after2.layers[1]![4]![2]).toMatch(/^minecraft:glass_pane(?:\[|$)/);
     const roofStairs = after2.layers[3]!.flat().filter((s) => s.startsWith('minecraft:spruce_stairs'));
     expect(roofStairs.length).toBeGreaterThan(0);
     expect(roofStairs.every((s) => s.includes('facing=') && s.includes('half='))).toBe(true);
@@ -1545,5 +1549,60 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(secondRes.text).toContain('防烂尾提醒');
     expect(secondRes.text).toContain('keep-a');
     expect(secondRes.text).toContain('88%');
+  });
+
+  it('enforces semantic material-role compatibility in replace_material (bed->bed, not cobblestone) and blocks bulk bare-hand stone excavate', async () => {
+    // 1. Semantic replacement rules
+    expect(validateBlueprintMaterialReplacement('red_bed', 'cobblestone')).toContain('床');
+    expect(validateBlueprintMaterialReplacement('red_bed', 'white_bed')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('flower_pot', 'cobblestone')).toContain('语义不兼容');
+    expect(validateBlueprintMaterialReplacement('flower_pot', 'air')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('flower_pot', 'lantern')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('spruce_door', 'cobblestone')).toContain('门');
+    expect(validateBlueprintMaterialReplacement('spruce_door', 'oak_door')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('stone_brick_wall', 'cobblestone')).toContain('矮墙/栅栏');
+    expect(validateBlueprintMaterialReplacement('stone_brick_wall', 'cobblestone_wall')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('oak_stairs', 'cobblestone')).toContain('楼梯');
+    expect(validateBlueprintMaterialReplacement('oak_stairs', 'cobblestone_stairs')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('barrel', 'chest')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('lantern', 'torch')).toBeNull();
+    expect(validateBlueprintMaterialReplacement('oak_planks', 'cobblestone')).toBeNull();
+
+    // Smart substitute suggestions match category
+    expect(suggestBlueprintSubstitute('red_bed')?.to).toBe('white_bed');
+    expect(suggestBlueprintSubstitute('stone_brick_wall')?.to).toBe('cobblestone_wall');
+    expect(suggestBlueprintSubstitute('lantern')?.to).toBe('torch');
+    expect(suggestBlueprintSubstitute('barrel')?.to).toBe('chest');
+    expect(suggestBlueprintSubstitute('crafting_table')).toBeNull();
+
+    // 2. Open-top shaft self-enclosure suggests surface (not bare-hand stone digging)
+    const shaftBot = {
+      entity: { position: new Vec3(0.5, 69, 0.5) },
+      blockAt: (p: Vec3) => {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        if (x === 0 && z === 0 && y >= 69) return { name: 'air', boundingBox: 'empty', position: new Vec3(x, y, z) };
+        return { name: y <= 69 ? 'stone' : 'dirt', boundingBox: 'block', position: new Vec3(x, y, z) };
+      },
+    } as unknown as Bot;
+    const enc = describeSelfEnclosure(shaftBot);
+    expect(enc).toContain('surface');
+    expect(enc).toContain('切勿用 tool:"hand" 徒手大范围砸石头');
+
+    // 3. excavate with tool:"hand" rejects bulk (>2) pickaxe-required stone blocks
+    const stoneBot = {
+      registry: registry121,
+      entity: { position: new Vec3(0.5, 69, 0.5) },
+      inventory: { items: () => [] },
+      blockAt: (p: Vec3) => ({
+        name: 'stone',
+        boundingBox: 'block',
+        position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+      }),
+    } as unknown as Bot;
+    await expect(skillExcavate(
+      stoneBot,
+      { skill: 'excavate', shape: 'box', anchors: [[1, 69, 0], [2, 70, 1]], tool: 'hand' } as never,
+      { signal: new AbortController().signal } as never,
+    )).rejects.toThrow(/已拦截徒手强挖/);
   });
 });
