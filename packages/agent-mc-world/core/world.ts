@@ -12654,6 +12654,7 @@ export class MinecraftWorld implements World {
       dropReflexGoal: (holdMs) => this.reflexes?.abandonEscapeGoal('mc_escape 传送,反射的寻路目标作废', holdMs) ?? null,
       sendConsole: (line) => this.mcServer.command(line),
       chat: (text) => { bot.chat(text); },
+      worldDimension: (b) => worldDimensionOf(b as Bot),
       playerCommand: this.cfg.escapeCommand,
       hold: (ms) => { this.escapeHoldUntil = Date.now() + ms; },
       waitMove: (ms) => this.waitForcedMove(bot, ms),
@@ -12667,7 +12668,9 @@ export class MinecraftWorld implements World {
     target: { x: number; y: number; z: number; dimension?: string; source?: string; name?: string },
     at: number,
   ): string | null {
-    const key = `${target.dimension ?? ''}:${Math.round(target.x)},${Math.round(target.y)},${Math.round(target.z)}`;
+    const key = target.source === 'command'
+      ? `${target.dimension ?? ''}:cmd:${(target.name ?? '').trim().toLowerCase()}`
+      : `${target.dimension ?? ''}:${Math.round(target.x)},${Math.round(target.y)},${Math.round(target.z)}`;
     this.escapeLog = this.escapeLog.filter((e) => at - e.at <= ESCAPE_REPEAT_WINDOW_MS);
     const before = this.escapeLog.filter((e) => e.key === key);
     this.escapeLog.push({ key, at });
@@ -12676,7 +12679,8 @@ export class MinecraftWorld implements World {
     // 计数按落点那一格记,所以多个锚点各有各的账;说法跟着这一次去的那个锚走
     const place = target.source === 'world' ? '同一个世界出生点'
       : target.source === 'anchor' ? '同一个重生锚'
-        : target.source === 'mark' ? `同一处「${target.name ?? '路标'}」` : '同一张床';
+        : target.source === 'mark' ? `同一处「${target.name ?? '路标'}」`
+          : target.source === 'command' ? `同一个脱困指令落点(${target.name ?? '玩家指令'})` : '同一张床';
     return `这是 ${mins} 分钟内第 ${before.length + 1} 次回到${place}。`;
   }
 

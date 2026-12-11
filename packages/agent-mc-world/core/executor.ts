@@ -2747,6 +2747,7 @@ export class Executor {
       ?? refusal(this.protectedTossNote(task.steps), 'toss.protected')
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
       ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
+      ?? refusal(this.missingBuildMaterialNote(task.steps, mode), 'build.missingMaterial', 'correction')
       ?? refusal(this.impossibleCraftStartNote(task.steps), 'craft.invalid', 'correction')
       ?? refusal(this.fullInventoryGridCraftNote(task.steps), 'craft.capacity', 'correction')
       ?? refusal(this.fullInventoryTakeNote(task.steps), 'take.capacity', 'correction');
@@ -3680,6 +3681,28 @@ export class Executor {
     const prior = this.rapidStops.get(key);
     const times = [...(prior?.times ?? []).filter((at) => now - at < 20_000), now];
     this.rapidStops.set(key, { times, until: times.length >= 6 ? now + 120_000 : prior?.until ?? 0 });
+  }
+
+  /** 背包已同步确认且明确没有该建造材料时，在受理刻拒收必败的单材质 build，避免无谓抢占/取消原队列或零秒受阻。 */
+  private missingBuildMaterialNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
+    if (mode !== 'now' && (this.task || this.frozen || this.queue.length > 0)) return null;
+    const direct = steps.length === 1 && steps[0]?.skill === 'build' && !('blueprint' in steps[0]) ? steps[0] : null;
+    const travelBuild = !direct && steps.length > 1
+      && steps.at(-1)?.skill === 'build' && !('blueprint' in steps.at(-1)!)
+      && steps.slice(0, -1).every((step) => step.skill === 'goto' || step.skill === 'server_travel')
+      ? steps.at(-1) as Extract<SkillCall, { skill: 'build' }> & { material: string }
+      : null;
+    const planned = direct ?? travelBuild;
+    if (!planned || planned.dryRun || /_(boat|raft)$/.test(planned.material)) return null;
+    const bot = this.opts.getBot();
+    if (!bot?.inventory?.items || !inventoryReadConfirmed(bot)) return null;
+    if (invCount(bot, (name) => matchMaterialName(bot.registry, planned.material, name)) > 0) return null;
+    const cells = shapeFootprint(bot, planned, this.opts.blueprints?.() ?? null);
+    if (cells && cells.length > 0 && cells.every((cell) => {
+      const block = blockAtCell(bot, cell);
+      return !!block && matchPlacedMaterialName(bot, planned.material, block.name);
+    })) return null;
+    return `包里没有${zhName(planned.material)}，无法放置；原任务与队列保留。请先从箱子取料、合成或换现有材料后再提交`;
   }
 
   /** 没有点名包里物品的存物计划在受理时驳回。 */

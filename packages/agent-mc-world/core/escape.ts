@@ -11,7 +11,7 @@ export const SET_SPAWN_TRANSLATE = 'block.minecraft.set_spawn';
 const NEAR_SPAWN_BLOCKS = 4;
 export const ESCAPE_TP_MS = 3_000;
 
-type SpawnSource = 'bed' | 'anchor' | 'world' | 'mark';
+type SpawnSource = 'bed' | 'anchor' | 'world' | 'mark' | 'command';
 
 export interface SpawnTarget {
   x: number;
@@ -135,6 +135,7 @@ function anchorText(t: SpawnTarget): string {
   if (t.source === 'world') return '世界出生点';
   if (t.source === 'anchor') return '重生锚';
   if (t.source === 'mark') return `你圈的「${t.name ?? '路标'}」`;
+  if (t.source === 'command') return `脱困指令「${t.name ?? '玩家指令'}」落点`;
   return '床重生点';
 }
 
@@ -256,6 +257,8 @@ interface EscapeDeps {
   /** 托管服 stdin;成功返回 true,否则调用方改走 bot 聊天 */
   sendConsole: (line: string) => boolean;
   chat: (text: string) => void;
+  /** 解析当前真实世界键(兼容多世界服如 minecraft:world_new);未提供时回退 bot.game.dimension */
+  worldDimension?: (bot: EscapeBot) => string;
   /** 远程服普通玩家可用的脱困命令，优先于需管理员权限的控制台传送。 */
   playerCommand?: string;
   hold: (ms: number) => void;
@@ -268,7 +271,9 @@ interface EscapeDeps {
 export async function runEscape(deps: EscapeDeps): Promise<string> {
   const bot = deps.getBot();
   if (!bot?.entity) return '[mc_escape 失败] 未连接服务器';
-  const dim = normalizeDimension(bot.game?.dimension);
+  const readDim = (b: EscapeBot | null | undefined, fallback: string): string =>
+    normalizeDimension((b && deps.worldDimension ? deps.worldDimension(b) : b?.game?.dimension) ?? fallback);
+  const dim = readDim(bot, 'minecraft:overworld');
   const from = {
     x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z,
     dimension: dim,
@@ -280,17 +285,39 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
     }
     const timeoutMs = deps.timeoutMs ?? ESCAPE_TP_MS;
     deps.hold(timeoutMs + 500);
-    const cleared = deps.clearQueue();
+    const queueCleared = deps.clearQueue();
+    // 反射的寻路目标按传送前的位置下的,落地后还挂着就会把人拽回原处
+    const reflexDropped = deps.dropReflexGoal?.(timeoutMs + 500) ?? null;
+    const cleared = reflexDropped === null
+      ? queueCleared
+      : `${queueCleared ?? '队列本来就是空的'};${reflexDropped}`;
     deps.chat(playerCommand);
     await deps.waitMove(timeoutMs);
     const current = deps.getBot();
     const here = current?.entity?.position;
-    const hereDim = normalizeDimension(current?.game?.dimension ?? dim);
+    const hereDim = readDim(current, dim);
     const distance = here ? Math.hypot(here.x - from.x, here.y - from.y, here.z - from.z) : 0;
+    const repeat = here
+      ? (deps.noteRepeat?.({
+        x: Math.floor(here.x),
+        y: Math.floor(here.y),
+        z: Math.floor(here.z),
+        dimension: hereDim,
+        source: 'command',
+        name: playerCommand,
+      }) ?? '')
+      : '';
     if (here && (hereDim !== dim || distance >= 8)) {
-      return `已通过玩家指令脱困，当前位置 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})。${cleared ?? '队列本来就是空的'}`;
+      const repeatGuidance = repeat
+        ? `${repeat}该脱困点已被反复传回，不要继续重复 mc_escape；请先 mc_observe 看清周围地形，改用走路、梯子或垫脚方块离开该处。`
+        : '';
+      return `已通过玩家指令脱困，当前位置 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})。${repeatGuidance}${cleared ?? '队列本来就是空的'}`;
     }
-    return `[mc_escape 失败] 已发送玩家脱困指令 ${playerCommand}，但位置未确认改变。${cleared ?? '队列本来就是空的'}`;
+    const hereText = here ? `（当前 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})）` : '';
+    const repeatGuidance = repeat
+      ? `${repeat}你很可能已经在该指令落点附近，重复调用 mc_escape 不会离开这里；请先 mc_observe 找出口或用方块/走路脱身。`
+      : '';
+    return `[mc_escape 失败] 已发送玩家脱困指令 ${playerCommand}，但位置未确认改变${hereText}。${repeatGuidance}${cleared ?? '队列本来就是空的'}`;
   }
   const candidates = escapeCandidates(
     deps.personalSpawn, bot.spawnPoint, deps.safeMarks ?? [], from, dim, deps.dangerAt, deps.landingAt,
@@ -322,8 +349,9 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
 
   const line = tpLine(deps.playerName, target);
   const readHere = (): Vec3like & { dimension: string } => {
-    const p = deps.getBot()?.entity.position ?? bot.entity.position;
-    return { x: p.x, y: p.y, z: p.z, dimension: normalizeDimension(deps.getBot()?.game?.dimension ?? dim) };
+    const cur = deps.getBot();
+    const p = cur?.entity.position ?? bot.entity.position;
+    return { x: p.x, y: p.y, z: p.z, dimension: readDim(cur, dim) };
   };
   const arrived = (h: Vec3like & { dimension: string }): boolean => alreadyNear(h, h.dimension, target)
     && (!chosen?.landing || inLanding(h));

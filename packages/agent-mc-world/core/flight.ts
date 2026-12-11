@@ -482,7 +482,14 @@ export async function flyToPosition(bot: Bot, targetAt: { x: number; y: number; 
     const target = new Vec3(targetAt.x, targetAt.y, targetAt.z);
     let start = bot.entity.position.clone();
     let distance = start.distanceTo(target);
-    if (distance > MAX_FLIGHT_DISTANCE) throw new SkillBlocked(flightDistanceNote(start, target));
+    if (distance > MAX_FLIGHT_DISTANCE) {
+      if (!(flightFlags(bot) & 4)) {
+        throw new SkillBlocked(
+          `服务端尚未授予飞行能力，且${flightDistanceNote(start, target)}；当前无飞行许可时不要反复缩短距离重试 flight，请改用走路、梯子或垫脚方块`,
+        );
+      }
+      throw new SkillBlocked(flightDistanceNote(start, target));
+    }
     if (options.land && !hasSupport(bot, target)) throw new SkillBlocked('飞行目标下方没有已加载的安全落脚方块；当前 land:true 要求落地；空中悬停用 land:false，落地须选已核实的平台');
     await awaitFlightPermission(bot, aborted, epoch);
     start = bot.entity.position.clone();
