@@ -96,8 +96,6 @@ function buildServerFeaturePool(input: ActivityGachaInput): WeightedCard[] {
   const pool: WeightedCard[] = [];
   const entries = (input.serverGuideEntries ?? []).filter(e => e.id !== 'connection_address');
   for (const entry of entries) {
-    const cmdMatch = `${entry.title} ${entry.summary} ${entry.text}`.match(SLASH_COMMAND_RE);
-    const cmdHint = cmdMatch ? `可用 mc_command {"run":"${cmdMatch[1]}"} 实测入口，或先读手册` : '先用 mc_knowledge 查阅细则再体验';
     pool.push({
       weight: 1.4,
       card: makeCard(
@@ -105,7 +103,7 @@ function buildServerFeaturePool(input: ActivityGachaInput): WeightedCard[] {
         'server_feature',
         entry.title.split('/')[0].trim() || entry.title,
         entry.summary || clip(entry.text, 90),
-        `${cmdHint}（mc_knowledge {"source":"server","id":"${entry.id}"}）`,
+        '用随签附带的 mc_knowledge 查询阅读本服规则及参与条件。',
         { tool: 'mc_knowledge', args: { source: 'server', id: entry.id } },
       ),
     });
@@ -426,16 +424,18 @@ export function drawActivityInspiration(
     camp_craft: pools.camp_craft.length,
   };
 
-  const buildFatigued = (input.activeBuildGoal?.ageMinutes ?? 0) >= 30;
-  // Prefer 3 distinct categories: server_feature + social + explore_sandbox first (especially under build fatigue).
-  const categoryOrder: ActivityGachaCategory[] = buildFatigued
-    ? ['server_feature', 'social', 'explore_sandbox', 'camp_craft']
-    : ['server_feature', 'social', 'explore_sandbox', 'camp_craft'];
+  // Give a category left out of the last draw a slot before repeating categories.
+  const lastDrawById = new Map(recentIds.map((id, index) => [id, index]));
+  const categories = Object.keys(pools) as ActivityGachaCategory[];
+  const categoryOrder = categories.map(category => ({
+    category,
+    lastDraw: pools[category].reduce((latest, { card }) => Math.max(latest, lastDrawById.get(card.id) ?? -1), -1),
+  })).sort((a, b) => a.lastDraw - b.lastDraw);
 
   const cards: ActivityGachaCard[] = [];
   const pickedIds = new Set<string>();
 
-  for (const cat of categoryOrder) {
+  for (const { category: cat } of categoryOrder) {
     if (cards.length >= 3) break;
     const candidates = pools[cat].filter(item => !pickedIds.has(item.card.id));
     const chosen = pickWeighted(candidates, recentSet, rand);

@@ -134,7 +134,7 @@ describe('SubmapKeyframeManager', () => {
 });
 
 describe('mc_review_view submap integration', () => {
-  it('exposes submap mode without using schema budget beyond the added survey enum value', () => {
+  it('exposes submap and survey with a compact scene review schema', () => {
     expect(SCENE_REVIEW_MODES).toContain('submap');
     expect(parseSceneReview({ mode: 'submap', focus: '找最近的海岸' })).toEqual({
       mode: 'submap',
@@ -144,7 +144,13 @@ describe('mc_review_view submap integration', () => {
     });
     const decl = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_review_view')!;
     expect(SCENE_REVIEW_PURPOSES).toContain('structure_survey');
-    expect(JSON.stringify(decl.parameters).length).toBeLessThan(275 + ',"structure_survey"'.length);
+    expect(decl.parameters.properties.mode.enum).toContain('submap');
+    expect(decl.parameters.properties.purpose.enum).toContain('structure_survey');
+    expect(decl.parameters.properties.godview).toMatchObject({
+      type: 'object',
+      description: expect.stringContaining('camera_at'),
+    });
+    expect(JSON.stringify(decl.parameters).length).toBeLessThan(570);
   });
 
   it('captures once, reuses within 24 blocks with 0 screenshots, and refreshes on force or drift', async () => {

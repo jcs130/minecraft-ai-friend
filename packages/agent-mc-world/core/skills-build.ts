@@ -244,6 +244,10 @@ class PlacementApproaches {
     return this.dryApproachStalls;
   }
 
+  get exhausted(): boolean {
+    return this.dryApproachStalls >= PlacementApproaches.MAX_DRY_APPROACH_STALLS;
+  }
+
   notePlaced(): void {
     this.dryApproachStalls = 0;
     this.stalls = [];
@@ -279,7 +283,7 @@ class PlacementApproaches {
       blocked('同一站位及支撑条件下接近阶段已停滞，跳过同类寻路，仍会检查当前够得到的其他施工格');
       return false;
     }
-    if (this.dryApproachStalls >= PlacementApproaches.MAX_DRY_APPROACH_STALLS) {
+    if (this.exhausted) {
       blocked('连续多次接近施工格寻路停滞（尚未放下新方块），跳过剩余远距寻路，仍会检查当前够得到的施工格；若目标在高层请先确认泥土/竹脚手架余量或改换站位');
       return false;
     }
@@ -951,7 +955,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         }
         return deferredPlacements.get(key) ?? approachFailures.get(key) ?? `${state}，未观察到目标放置发包`;
       }).join('、');
-      const dryStallSummary = approaches.dryStalls >= 4
+      const dryStallSummary = approaches.exhausted
         ? '（已连续多次接近施工格寻路停滞，跳过剩余远距尝试以免空等；若在高层请先确认泥土/竹脚手架余量或改换站位）'
         : '';
       halt = (deferred.length === frontier.length && !pendingSent
@@ -3097,7 +3101,7 @@ export async function skillBuildBlueprint(
         continue;
       }
       streak++;
-      if ((placed === 0 && approaches.dryStalls >= 4) || approaches.dryStalls >= 6) {
+      if ((placed === 0 && approaches.exhausted) || approaches.dryStalls >= 6) {
         const carried = carriedTally(bot);
         const scaffoldStock = (carried.dirt ?? 0) + (carried.coarse_dirt ?? 0) + (carried.rooted_dirt ?? 0)
           + (carried.mud ?? 0) + (carried.scaffolding ?? 0);

@@ -19,17 +19,17 @@ const routeFailure = () => new SkillBlocked('measured ten seconds without progre
 const targets = [5, 6, 7].map(x => new Vec3(x, 64, 0));
 const ctx = { aborted: () => false } as SkillContext;
 
-function fixture(name = 'chest') {
+function fixture(name = 'chest', containers = targets) {
   const entity = { position: new Vec3(0.25, 64.25, 0.5), onGround: false };
   const blockAt = vi.fn((p: Vec3) => {
     const loc = p.floored();
-    if (targets.some(target => target.equals(loc))) return { name, position: loc };
+    if (containers.some(target => target.equals(loc))) return { name, position: loc };
     if (loc.y === 64 && loc.x < 4 && loc.z === 0) return { name: 'water', getProperties: () => ({ level: 0 }) };
     return { name: 'air' };
   });
   const openContainer = vi.fn();
   const bot = Object.assign(new EventEmitter(), { entity, blockAt, openContainer, currentWindow: null, game: { dimension: 'overworld' }, entities: {},
-    findBlocks: () => targets, registry: { blocksByName: { [name]: { id: 12 } }, itemsByName: {} },
+    findBlocks: () => containers, registry: { blocksByName: { [name]: { id: 12 } }, itemsByName: {} },
     inventory: { items: () => [{ name: 'cobblestone', count: 1 }] } }) as unknown as Bot;
   return { bot, entity, blockAt, openContainer };
 }
@@ -76,7 +76,8 @@ describe('containers approached from water', () => {
   });
 
   it('keeps trying valid candidates after an unrelated server window refusal in water', async () => {
-    const { bot, openContainer } = fixture();
+    const independentlyVisible = [-3, 0, 3].map(z => new Vec3(5, 64, z));
+    const { bot, openContainer } = fixture('chest', independentlyVisible);
     reachable.mockResolvedValue(undefined);
     openContainer.mockRejectedValue(new SkillBlocked('server window refused', [], 'server', 'protection-denied'));
     const failure = skillStow(bot, { skill: 'stow', item: 'cobblestone', count: 1 }, ctx);

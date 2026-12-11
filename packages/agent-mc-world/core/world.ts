@@ -4783,7 +4783,7 @@ export class MinecraftWorld implements World {
                 const memRes = await this.gameMemoryService.execute(
                   { action: 'search', query, limit, dimension: '*' },
                   {
-                    scope: { realm: this.realmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
+                    scope: { realm: this.gameMemoryRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
                   },
@@ -5369,8 +5369,7 @@ export class MinecraftWorld implements World {
                 aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
               }))
             : [];
-          const rawRealm = this.realmKey();
-          const stableMemoryRealm = rawRealm.includes('unknown-world') ? this.serverRealmKey() : rawRealm;
+          const stableMemoryRealm = this.gameMemoryRealmKey();
           const result = await this.gameMemoryService.execute(args, {
             recallMethods: (query,limit) => this.methodLibrary().recall(query,limit,this.activeGuide()),
             scope: { realm: args.action==='scene' ? this.learningRealm(stableMemoryRealm) : stableMemoryRealm, account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
@@ -9980,6 +9979,12 @@ export class MinecraftWorld implements World {
 
   protected realmKey(): string {
     return worldScopedRealm(this.serverRealmKey(), this.bridge?.bot);
+  }
+
+  private gameMemoryRealmKey(): string {
+    const bot = this.bridge?.bot;
+    // Match the established server ledger while connected but the world key is unavailable.
+    return bot && readWorldIdentity(bot).key === null ? this.serverRealmKey() : this.realmKey();
   }
 
   /** Each operation retains a view of the world in which it started. */

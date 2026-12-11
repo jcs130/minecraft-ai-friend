@@ -7,6 +7,23 @@ import { overviewArgumentError, type OverviewOptions, type OverviewMetadata } fr
 import { godViewArgumentError, type GodViewOptions, type GodViewMetadata } from './visual-godview.ts';
 import { visualFov } from './visual-fov.ts';
 
+async function setCaptureRenderingPaused(page: Page, paused: boolean): Promise<void> {
+  await page.evaluate((value: boolean) => {
+    const toggle = (globalThis as unknown as { __mcViewerSetPaused?: (value: boolean) => void }).__mcViewerSetPaused;
+    if (!toggle) return;
+    toggle(value);
+    if (value) return;
+    return new Promise<void>(resolve => {
+      // Drain a fresh frame before the previously ready canvas is read again.
+      const timer = globalThis.setTimeout(resolve, 150);
+      globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(() => {
+        globalThis.clearTimeout(timer);
+        resolve();
+      }));
+    });
+  }, paused).catch(() => undefined);
+}
+
 export type MinecraftViewMode = 'first' | 'third' | '3dview' | 'dungeon' | 'godview' | 'overview' | 'submap';
 
 export interface SubmapObservedEntityMarker {
@@ -428,11 +445,9 @@ export class MinecraftViewCaptureManager {
         timings.pageMs = performance.now() - pageStarted;
       } else {
         timings.reusedPage = true;
-        await session.page.evaluate((paused: boolean) => {
-          (globalThis as unknown as { __mcViewerSetPaused?: (paused: boolean) => void }).__mcViewerSetPaused?.(paused);
-        }, false).catch(() => undefined);
       }
       const page = session.page!;
+      if (captureLane && timings.reusedPage) await setCaptureRenderingPaused(page, false);
       const sceneStarted = performance.now();
       const state = await page.waitForFunction(viewerCaptureState, undefined, { polling: 100, timeout: remaining(deadlineAtMs) });
       const result = await state.jsonValue();
@@ -547,10 +562,7 @@ export class MinecraftViewCaptureManager {
       if (this.generation !== generation) throw new VisualCaptureError('cancelled', 'viewer 截图已取消');
       if (captureLane) {
         const current = session;
-        // Pause the capture page render loop immediately so idle SwiftShader tabs burn 0% CPU.
-        await page.evaluate((paused: boolean) => {
-          (globalThis as unknown as { __mcViewerSetPaused?: (paused: boolean) => void }).__mcViewerSetPaused?.(paused);
-        }, true).catch(() => undefined);
+        await setCaptureRenderingPaused(page, true);
         // Keep the browser ready for another capture without rendering an unused scene.
         current.idleTimer = setTimeout(() => { void this.closePage(origin, current); }, CAPTURE_PAGE_IDLE_MS);
         current.idleTimer.unref();

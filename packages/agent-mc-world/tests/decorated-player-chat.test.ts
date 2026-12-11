@@ -52,21 +52,30 @@ it('delivers signed nearby text with the native speaker sample and exact unadorn
   const forged = r.packet(body, '[附近] 悠怡：'+body, 'qiandengji:nearby:'+JSON.stringify({ ...sample, uuid: randomUUID() }));
   r.bot.emit('message', forged, 'chat', uuid);
   await Promise.resolve();
-  expect(r.host.events[1]).toMatchObject({ senderKey: 'Yui', text: '[MC] Yui: '+body, meta: { channel: 'public' } });
+  expect(r.host.events[1]).toMatchObject({ senderKey: 'Yui', meta: { channel: 'public', chatBody: body } });
+  expect(r.host.events[1].text.split('\n')).toEqual([
+    '[MC] Yui: '+body,
+    expect.stringContaining('[系统判断，非玩家原话，勿照读]'),
+  ]);
   expect(r.host.events[1].meta).not.toHaveProperty('speakerOrigin');
 });
 
 it('retains real packet identity and server decoration when raw chat has no sender argument', async () => {
   const r = fixture();
   const display = '[附近][主世界] 悠怡：@Witness 一起去公会吗？';
-  const msg = r.packet('@Witness 一起去公会吗？', display);
+  const body = '@Witness 一起去公会吗？';
+  const msg = r.packet(body, display);
   r.bot.emit('message', msg, 'chat', 'uuid-yui');
-  r.bot.emit('chat', 'Yui', '@Witness 一起去公会吗？', '', msg);
+  r.bot.emit('chat', 'Yui', body, '', msg);
   await Promise.resolve();
   expect(r.host.events).toHaveLength(1);
-  expect(r.host.events[0]).toMatchObject({ senderKey: 'Yui', text: '[MC] Yui: @Witness 一起去公会吗？',
-    meta: { uname: 'Yui', channel: 'public', senderUuid: 'uuid-yui',
+  expect(r.host.events[0]).toMatchObject({ senderKey: 'Yui',
+    meta: { uname: 'Yui', channel: 'public', chatBody: body, senderUuid: 'uuid-yui',
       identityEvidence: 'packet-sender', serverRenderedText: display } });
+  expect(r.host.events[0].text.split('\n')).toEqual([
+    '[MC] Yui: '+body,
+    expect.stringContaining('[系统判断，非玩家原话，勿照读]'),
+  ]);
   expect(r.host.pushOpts[0]).toMatchObject({ trigger: 'flush' });
   const inbox = new MessageInbox('test', undefined, { recipientNames: ['Witness'] });
   inbox.observe(r.host.events[0]);

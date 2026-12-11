@@ -236,11 +236,11 @@ describe('container occlusion & station support & player observation debounce', 
       const dup = await mcChat.handler({ text: '南边地形有点乱，我先看看' }, ctx);
       // Dedup suppresses wire send AND returns a non-failed receipt so the planner doesn't retry on error
       expect(dup.failed).toBeUndefined();
-      expect(dup.text).toContain('本次未重复发送');
+      expect(dup.text).toContain('勿重试 mc_chat');
       expect(r.said).toEqual(['南边地形有点乱，我先看看']);
 
       // Receiving a new incoming player message resets the epoch and allows replying again
-      noteChatInput(world.bridge.bot, 'LittleFish0510', false);
+      noteChatInput(world.bridge.bot, 'DemoRiver', false);
       const afterIncoming = await mcChat.handler({ text: '南边地形有点乱，我先看看' }, ctx);
       expect(afterIncoming.failed).toBeUndefined();
       expect(r.said).toHaveLength(2);

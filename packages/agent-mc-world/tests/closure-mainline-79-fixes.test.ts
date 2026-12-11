@@ -490,7 +490,7 @@ describe('closure-mainline-79 site grading, foundation underpinning & yard prote
 
     let savedSurvey: unknown = null;
     const site: BlueprintSite = {
-      key: 'jungle-cabin-v2',
+      key: 'build-a',
       anchor: null,
       startedAt: null,
       survey: null,
@@ -498,7 +498,7 @@ describe('closure-mainline-79 site grading, foundation underpinning & yard prote
       blueprint: acc.blueprint,
       plan: acc.plan,
     } as unknown as BlueprintSite;
-    const baseCtx = sim.makeCtx(new Map([['jungle-cabin-v2', site]]));
+    const baseCtx = sim.makeCtx(new Map([['build-a', site]]));
     const desk = baseCtx.blueprints!() as any;
     desk.survey = (_k: string, _a: [number, number, number], s: unknown) => { savedSurvey = s; };
     const partials: string[] = [];
@@ -509,7 +509,7 @@ describe('closure-mainline-79 site grading, foundation underpinning & yard prote
 
     const receipt = await skillBuildBlueprint(
       sim.bot,
-      { skill: 'build', blueprint: 'jungle-cabin-v2', at: [10, 64, 10] },
+      { skill: 'build', blueprint: 'build-a', at: [10, 64, 10] },
       ctx,
     );
     expect(savedSurvey).toBeTruthy();
