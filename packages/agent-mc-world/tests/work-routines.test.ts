@@ -49,6 +49,7 @@ describe('reviewed Mineflayer work routines', () => {
       'craft_to_stock', 'farm_harvest', 'gather_logs', 'deposit_surplus', 'restock',
       'boat_trip', 'navigate_route', 'swim_to', 'flight_route', 'swim_route', 'ride_route',
       'tame_pet', 'breed_pair', 'tame_and_saddle_mount', 'portal_route',
+      'camp_torch_patrol', 'camp_farm_tend', 'camp_animal_care', 'camp_storage_tidy', 'supply_chain',
       'install_ladder_shaft', 'bamboo_scaffold_tower',
     ]);
     const read = readWorkRoutine('farm_harvest');

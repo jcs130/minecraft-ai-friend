@@ -11,7 +11,7 @@ describe('blueprint supply-chain & construction prep planner', () => {
     const compiled = acceptBlueprint(plan);
     expect(compiled.ok).toBe(true);
 
-    // Suppose base chests already have stone×100, cobblestone×500, coal×64, spruce_log×128, dirt×40
+    // Suppose base chests already have stone×100, cobblestone×500, coal×64, spruce_log×160, dirt×40
     const prep = buildBlueprintPrepPlan({
       key: 'my-keep',
       name: '石砌城堡主堡',
@@ -19,7 +19,7 @@ describe('blueprint supply-chain & construction prep planner', () => {
       steps: compiled.plan!.steps,
     }, {
       carried: { cobblestone: 64, iron_pickaxe: 1, dirt: 10 },
-      stored: { stone: 100, cobblestone: 500, coal: 64, spruce_log: 128, dirt: 40 },
+      stored: { stone: 100, cobblestone: 500, coal: 64, spruce_log: 160, dirt: 40 },
     });
 
     // 1. Existing stone & cobblestone & coal & spruce_log in chests are listed in withdraw!

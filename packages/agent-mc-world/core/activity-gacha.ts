@@ -14,6 +14,7 @@ import type { ExplorationPulse } from './exploration-pulse.ts';
 import type { MinecraftServerGuide } from './server-guide.ts';
 import type { SocialPlayerProfile } from './social-roster.ts';
 import { VANILLA_ACTIVITY_REFERENCES, hasVanillaActivityReferences } from './vanilla-activities.ts';
+import type { ChestTidyRule, HomesteadPulse } from './homestead-pulse.ts';
 import type { MinecraftOption } from '../src/contracts/options.ts';
 
 export type ActivityGachaCategory = 'server_feature' | 'social' | 'explore_sandbox' | 'camp_craft';
@@ -45,6 +46,9 @@ export interface ActivityGachaInput {
   deathChallenge?: MinecraftOption | null;
   activeBuildGoal?: { slot: number; text: string; ageMinutes: number; blueprint?: string | null } | null;
   carriedAnimalsOrPets?: readonly string[];
+  homesteadPulse?: HomesteadPulse | null;
+  chestRouting?: readonly ChestTidyRule[];
+  dimension?: string;
 }
 
 export interface ActivityGachaResult {
@@ -284,6 +288,12 @@ function buildExploreSandboxPool(input: ActivityGachaInput): WeightedCard[] {
 
 function buildCampCraftPool(input: ActivityGachaInput): WeightedCard[] {
   const fatiguedScale = (input.activeBuildGoal?.ageMinutes ?? 0) >= 30 ? 0.25 : 0.9;
+  const dim = (input.dimension ?? 'overworld').replace(/^minecraft:/u, '');
+  const pulse = input.homesteadPulse ?? null;
+  const tidyChests = (input.chestRouting ?? []).slice(0, 6);
+  const tidyStep = tidyChests.length > 0
+    ? `mc_script {"routine":{"op":"run","id":"camp_storage_tidy"},"params":{"dimension":"${dim}","chests":${JSON.stringify(tidyChests.slice(0, 4))},"organizeAfter":true}}`
+    : '先 mc_bag {"detail":"camp"} 查营地箱子与路由，再用 mc_script routine:"camp_storage_tidy" 分类归仓';
   const pool: WeightedCard[] = [
     {
       weight: fatiguedScale,
@@ -297,14 +307,50 @@ function buildCampCraftPool(input: ActivityGachaInput): WeightedCard[] {
       ),
     },
     {
-      weight: fatiguedScale,
+      weight: pulse && pulse.bagFreeSlots <= 8 ? 1.85 : fatiguedScale,
       card: makeCard(
         'camp:storage_garden',
         'camp_craft',
-        '给营地做点小点缀或整理补给箱',
-        '不搞大兴土木，只花几分钟把散落物资归类入箱、补几盏灯笼/花盆，或修平营地门口坑洼的小路。',
-        '先 mc_bag {"detail":"camp"} 查营地箱子与库存',
+        pulse && pulse.bagFreeSlots <= 8 ? `营地分类归仓与合修工具（背包仅剩 ${pulse.bagFreeSlots} 格）` : '营地分类归仓与工具合修',
+        '用内置仓管脚本把随身余料按箱子亲和度自动归类入箱，顺便整理背包并合修受损重复工具，干完活清清爽爽。',
+        tidyStep,
         { tool: 'mc_bag', args: { detail: 'camp' } },
+      ),
+    },
+    {
+      weight: pulse && pulse.matureCrops.length > 0 ? 2.1 : pulse && pulse.emptyFarmland.length >= 4 ? 1.35 : fatiguedScale * 0.75,
+      card: makeCard(
+        'camp:farm_tend',
+        'camp_craft',
+        pulse && pulse.matureCrops.length > 0 ? `巡田收割补种（${pulse.matureCrops.length} 格作物已成熟）` : '农田日常巡检收种',
+        pulse && pulse.matureCrops.length > 0
+          ? `附近农田有 ${pulse.matureCrops.length} 格成熟作物${pulse.emptyFarmland.length > 0 ? `和 ${pulse.emptyFarmland.length} 格空耕地` : ''}，一键跑农田例程沿蛇形路径自动收割补种，顺手烤面包补口粮！`
+          : '顺路巡一圈营地农田，收割成熟小麦/胡萝卜/土豆并顺手补种空耕地，给营地添点烟火气。',
+        `mc_script {"routine":{"op":"run","id":"camp_farm_tend"},"params":{"dimension":"${dim}"}}`,
+      ),
+    },
+    {
+      weight: pulse && pulse.zeroLightCount > 0 ? 2.0 : pulse && pulse.darkHotspots.length >= 2 ? 1.45 : fatiguedScale * 0.65,
+      card: makeCard(
+        'camp:torch_patrol',
+        'camp_craft',
+        pulse && pulse.darkHotspots.length > 0 ? `营地暗处巡逻补火把（检出 ${pulse.darkHotspots.length} 处暗点）` : '巡检营地照明补火把',
+        pulse && pulse.zeroLightCount > 0
+          ? `营地附近检出 ${pulse.zeroLightCount} 处 0 照度刷怪暗点${pulse.carriedTorchCount < 4 ? '（包里火把偏少，可先 mc_blueprint prep 备火把）' : ''}，一键巡检均匀插火把防刷怪！`
+          : '绕营地走一圈自动扫描低照度实心地面并按间距插火把，晚上干活逛街都不怕刷怪。',
+        `mc_script {"routine":{"op":"run","id":"camp_torch_patrol"},"params":{"dimension":"${dim}"}}`,
+      ),
+    },
+    {
+      weight: pulse && pulse.breedablePairs.some((p) => p.carriedFeed >= 2) ? 1.9 : pulse && pulse.breedablePairs.length > 0 ? 1.15 : fatiguedScale * 0.6,
+      card: makeCard(
+        'camp:animal_care',
+        'camp_craft',
+        pulse && pulse.breedablePairs.length > 0 ? `牧场照料喂养（${pulse.breedablePairs[0]!.species}×${pulse.breedablePairs[0]!.adults}）` : '照料牧场动物与繁殖',
+        pulse && pulse.breedablePairs.length > 0
+          ? `附近有 ${pulse.breedablePairs.slice(0, 2).map((p) => `${p.species}(${p.adults}只)`).join('、')}，自动按种群上限成对喂食繁殖，让基地牧场热闹起来。`
+          : '去牧场看看牛羊鸡猪，带上小麦/种子/胡萝卜自动成对喂养繁殖，顺便照顾一下宠物伙伴。',
+        `mc_script {"routine":{"op":"run","id":"camp_animal_care"},"params":{"dimension":"${dim}"}}`,
       ),
     },
     {

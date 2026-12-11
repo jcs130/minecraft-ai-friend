@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Ajv } from 'ajv';
 import { METHOD_LIMITS, type MethodRequest } from './method-runner.ts';
 import { MOVEMENT_ROUTINES, ROUTINE_CATEGORIES, type RoutineCategory } from './movement-routines.ts';
+import { HOMESTEAD_ROUTINES } from './homestead-routines.ts';
 import { FEED_ITEMS, TAME_ITEMS } from './animal-state.ts';
 
 export { ROUTINE_CATEGORIES, type RoutineCategory };
@@ -220,6 +221,7 @@ return finish(met ? null : 'quantity_unconfirmed', met ? [] : [target]);
       '缺货、背包满或数量未达标即返回；不会自动换箱或重复取物', '模组物品须有正确的原生物品身份，不能把投影 paper 当原生物品名'],
     parameters: storageSchema, code: storageSource(false) },
   ...MOVEMENT_ROUTINES,
+  ...HOMESTEAD_ROUTINES,
   { id: 'install_ladder_shaft', categories: ['building', 'travel'], title: '竖井贴墙铺梯子',
     description: '沿指定实心墙面从下到上逐格贴装 ladder，构建可重复攀爬且不破坏建筑的垂直通道。',
     conditions: ['base 为本段最低一格梯子的空气格，wallFace 为所贴实心墙的方向', '每格墙须为完整实心方块；分段施工，缺梯子或贴不住即返回剩余格'],

@@ -619,12 +619,26 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         },
         prep: {
           type: 'object',
-          description: '把已装载蓝图的剩余方块拆解为可执行生存工序（箱库直取→原材料采集→烧炼/合成加工→专用泥土脚手架与工具准备），结合当前背包与箱账实时计算。',
+          description: '零开销生存备料依赖树：传 key 拆解蓝图剩余方块，或传 targets:[{item,count}] 拆解任意家具/工具/食物/建材，结合精确箱库坐标给出直取→采集→烧炼/合成与一键 supply_chain 参数。',
           additionalProperties: false,
           properties: {
             key: { type: 'string' },
+            label: { type: 'string', maxLength: 48 },
+            targets: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 16,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  item: { type: 'string', maxLength: 64 },
+                  count: { type: 'integer', minimum: 1, maximum: 2048 },
+                },
+                required: ['item', 'count'],
+              },
+            },
           },
-          required: ['key'],
         },
         inspect: {
           type: 'object',

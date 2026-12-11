@@ -28,6 +28,13 @@ function effectsOf(bot: EntitySnapshotSource, e: NonNullable<EntitySnapshotSourc
     duration: Number.isInteger(effect?.duration) ? effect!.duration! : null,
   }));
 }
+function isBabyOf(bot: EntitySnapshotSource, e: NonNullable<EntitySnapshotSource['entity']>): boolean | null {
+  const keys = bot.registry?.entitiesByName?.[e.name ?? '']?.metadataKeys ?? [];
+  const index = keys.indexOf('baby');
+  if (index < 0) return null;
+  const raw = e.metadata?.[index];
+  return typeof raw === 'boolean' ? raw : null;
+}
 function effectParticlesOf(bot: EntitySnapshotSource, e: NonNullable<EntitySnapshotSource['entity']>) {
   const keys = bot.registry?.entitiesByName?.[e.name ?? '']?.metadataKeys ?? [];
   const index = keys.indexOf('effect_particles');
@@ -62,6 +69,7 @@ export function entitySnapshot(bot: EntitySnapshotSource) {
     passengers:Array.isArray(e.passengers)?e.passengers.map(p=>p.id):null,
     vehicle:e.vehicle?.id??null,
     pose:poseOf(bot,e),
+    isBaby:isBabyOf(bot,e),
     effects:effectsOf(bot,e),
     effectParticles:effectParticlesOf(bot,e)} : null;
   return {sampledAt:new Date().toISOString(),source:'mineflayer-client-observation',dimension:String(bot.game?.dimension ?? 'unknown'),

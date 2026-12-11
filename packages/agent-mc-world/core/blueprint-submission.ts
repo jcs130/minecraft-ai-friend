@@ -12,6 +12,7 @@ import {
 import type { BlueprintVersionIdentity } from './blueprint-resource.ts';
 import { BLUEPRINT_SUPPORT_DOC, type BlueprintStateFailure } from './blueprint-registry.ts';
 import type { LandscapeKind, LandscapePlanRequest, LandscapePointInput, PaddyCrop } from './blueprint-landscape.ts';
+import type { ResourceTarget } from './resource-planner.ts';
 import { zhName } from './names.ts';
 
 
@@ -28,7 +29,7 @@ export const BLUEPRINT_DOC = [
   '一次只受理一项操作（先选模板或零开销 plan；开工前建议 mc_review_view purpose:"prebuild_review" 3D 预演验收，完工后 build_critique 对比）：',
   '· catalog:{query?} 搜 24 套模板（省略 query 返回紧凑索引）| import_template:{id,key,name?} 装载模板。',
   '· plan:{kind:"road|paddy|plaza",key,...} 零模型开销按实时地形现算：road(from,to 支持坐标或既有蓝图键,width?:3|5,style?:cobble|stone|path|wood)、paddy(at?,size?:[11,11],crop?:wheat|carrots|potatoes|beetroots,terraces?:1|2)、plaza(at?,size?:[9,9])。',
-  '· prep:{key} 四段备料工序 | design:{key,brief,at?,size?} 强模型定制（≤2800格）| save/patch/accept/inspect/replace_material/reserve_override/{}/unload。',
+  '· prep:{key} 或 prep:{targets:[{item,count}]} 零开销备料树与一键 supply_chain | design:{key,brief,at?,size?} 定制（≤2800格）| save/patch/accept/inspect/replace_material/reserve_override/{}/unload。',
   '施工：mc_do {"skill":"build","blueprint":"<key>","at":[x,y,z]}。',
   BLUEPRINT_FORMAT_DOC,
 ].join('\n');
@@ -46,7 +47,7 @@ export type BlueprintOp =
   | { kind: 'import'; id: string; label: BlueprintLabel }
   | { kind: 'plan'; request: LandscapePlanRequest }
   | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
-  | { kind: 'prep'; key: string }
+  | { kind: 'prep'; key?: string; targets?: ResourceTarget[]; label?: string }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
   | { kind: 'replaceMaterial'; key: string; replacements: BlueprintMaterialReplacement[]; onlyUnbuilt?: boolean }
   | {
@@ -162,6 +163,44 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
       return { error: 'reserve_override.max_blocks 要 1..64 的整数' };
     }
     return { kind: 'reserveOverride', reason, ttlMs: (ttlSec as number) * 1000, maxBlocks: maxBlocks as number };
+  }
+  if (which === 'prep') {
+    if (Object.keys(body).some(key => key !== 'key' && key !== 'targets' && key !== 'label')) {
+      return { error: 'prep 只接受 key（已装载蓝图键）或 targets（[{item,count}] 目标物资清单）及可选 label' };
+    }
+    if (body.key !== undefined && body.targets !== undefined) {
+      return { error: 'prep 的 key 与 targets 二选一，请勿同时填写' };
+    }
+    if (body.targets !== undefined) {
+      if (!Array.isArray(body.targets) || body.targets.length < 1 || body.targets.length > 16) {
+        return { error: 'prep.targets 要 1..16 条 {item,count} 目标清单' };
+      }
+      const targets: ResourceTarget[] = [];
+      for (const rawItem of body.targets) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+          return { error: 'prep.targets 每项须为 {item,count}' };
+        }
+        const entry = rawItem as Record<string, unknown>;
+        const item = typeof entry.item === 'string' ? entry.item.trim().replace(/^minecraft:/u, '') : '';
+        const count = entry.count;
+        if (!/^[a-z0-9_]+$/u.test(item) || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 2048) {
+          return { error: `prep.targets 项无效：item 须英文 ID，count 须 1..2048 整数（收到 ${JSON.stringify(rawItem)}）` };
+        }
+        targets.push({ item, count });
+      }
+      const labelText = typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 48) : undefined;
+      return { kind: 'prep', targets, ...(labelText ? { label: labelText } : {}) };
+    }
+    if (body.key === undefined) {
+      return { error: 'prep 需要 key（已装载蓝图键）或 targets（[{item,count}]）' };
+    }
+    try {
+      const prepLabel = validateBlueprintLabel({ key: body.key });
+      return { kind: 'prep', key: prepLabel.key };
+    } catch (e) {
+      const err = e as { path?: string; reason?: string; message?: string };
+      return { error: `prep.${err.path ?? 'key'}: ${err.reason ?? err.message ?? '写法不对'}` };
+    }
   }
   let label: BlueprintLabel;
   try {
@@ -289,12 +328,6 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
         ...(body.lanterns !== undefined ? { lanterns: body.lanterns } : {}),
       },
     };
-  }
-  if (which === 'prep') {
-    if (Object.keys(body).some(key => key !== 'key')) {
-      return { error: 'prep 只接受 key（已装载的蓝图键）' };
-    }
-    return { kind: 'prep', key: label.key };
   }
   if (which === 'inspect') {
     const { cells } = body;

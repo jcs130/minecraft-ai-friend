@@ -324,7 +324,7 @@ records[records.length-1].changed ||= recovered;
 return finish(recovered?null:stop || 'boat_pickup_unconfirmed',[],{entityId,shoreReached:true,recovered,boatInventoryDelta:count(state)===null?null:count(state)-beforeRecovery});
 `;
 
-export const ROUTINE_CATEGORIES = ['work', 'travel', 'water', 'mounts', 'animals', 'building'] as const;
+export const ROUTINE_CATEGORIES = ['work', 'homestead', 'travel', 'water', 'mounts', 'animals', 'building'] as const;
 export type RoutineCategory = typeof ROUTINE_CATEGORIES[number];
 
 export const MOVEMENT_ROUTINES = [

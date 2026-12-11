@@ -41,6 +41,8 @@ import {
   renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
 } from './options.ts';
 import { drawActivityInspiration } from './activity-gacha.ts';
+import { inferCampChestRouting, scanHomesteadPulse } from './homestead-pulse.ts';
+import { buildResourceDependencyPlan, formatResourceDependencyPlan, type ChestInventoryEntry, type ResourceTarget } from './resource-planner.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { PlayerMemoryRecall, requestsCurrentFact, requestsSharedHistory } from './game-memory-player.ts';
 import { GameMemoryService } from './game-memory-service.ts';
@@ -1624,15 +1626,20 @@ export class MinecraftWorld implements World {
     };
     const dim = bot ? worldDimensionOf(bot) : '';
     const deathChallenge = dim ? this.deaths.challenge(this.realmKey(), dim, now) : null;
+    const homesteadPulse = bot && this.bridge?.connected ? scanHomesteadPulse(bot) : null;
+    const chestRouting = dim ? inferCampChestRouting(this.chestEntriesFor(dim)) : [];
     const result = drawActivityInspiration(
       {
         version: bot?.version ?? this.cfg.version,
+        dimension: dim || 'overworld',
         serverGuideEntries: this.activeGuide()?.entries,
         serverOptions: facts?.options?.options,
         onlinePlayers: this.resolveOnlineAccounts(bot),
         socialProfiles: rosterRaw.profiles ?? [],
         frontier,
         deathChallenge,
+        homesteadPulse,
+        chestRouting,
         activeBuildGoal: activeBuild
           ? {
             slot: activeBuild.slot,
@@ -7458,7 +7465,7 @@ export class MinecraftWorld implements World {
       case 'plan': return this.blueprintPlan(op.request);
       case 'unload': return { text: this.blueprintUnload(op.key) };
       case 'inspect': return this.blueprintInspect(op);
-      case 'prep': return this.blueprintPrep(op.key);
+      case 'prep': return this.blueprintPrep(op);
       case 'patch': return this.blueprintPatch(op);
       case 'replaceMaterial': return this.blueprintReplaceMaterial(op);
       case 'save': return this.blueprintSave(op);
@@ -7561,7 +7568,67 @@ export class MinecraftWorld implements World {
     };
   }
 
-  private blueprintPrep(key: string): ToolOutcome {
+  private chestEntriesFor(dimension: string): ChestInventoryEntry[] {
+    return this.mergedStorageRecords(dimension).map((rec) => {
+      const items: Record<string, number> = {};
+      for (const it of rec.items) items[it.name] = (items[it.name] ?? 0) + it.count;
+      return {
+        at: [rec.x, rec.y, rec.z],
+        items,
+        freeSlots: Math.max(0, (rec.slots ?? 27) - (rec.usedSlots ?? rec.items.length)),
+      };
+    });
+  }
+
+  private stockContextNow(): {
+    carried: Record<string, number>;
+    stored: Record<string, number>;
+    chests: ChestInventoryEntry[];
+    origin?: [number, number, number];
+    dimension: string;
+    furnaceAt?: [number, number, number];
+  } {
+    const base = this.stockNow();
+    const bot = this.bridge?.bot;
+    const dimension = bot?.game?.dimension ? worldDimensionOf(bot) : 'overworld';
+    const pos = bot?.entity?.position;
+    const origin: [number, number, number] | undefined = pos
+      ? [Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)]
+      : undefined;
+    const chests = this.chestEntriesFor(dimension);
+    const furnaces = this.chestBook().loadedFurnaces(dimension);
+    let furnaceAt: [number, number, number] | undefined;
+    if (furnaces.length > 0) {
+      const sorted = origin
+        ? [...furnaces].sort((a, b) =>
+          ((a.x - origin[0]) ** 2 + (a.y - origin[1]) ** 2 + (a.z - origin[2]) ** 2)
+          - ((b.x - origin[0]) ** 2 + (b.y - origin[1]) ** 2 + (b.z - origin[2]) ** 2))
+        : furnaces;
+      furnaceAt = [sorted[0]!.x, sorted[0]!.y, sorted[0]!.z];
+    }
+    return { ...base, chests, origin, dimension, furnaceAt };
+  }
+
+  private blueprintPrep(op: { key?: string; targets?: ResourceTarget[]; label?: string }): ToolOutcome {
+    const stockCtx = this.stockContextNow();
+    if (op.targets && op.targets.length > 0) {
+      const depPlan = buildResourceDependencyPlan({
+        label: op.label,
+        targets: op.targets,
+        carried: stockCtx.carried,
+        stored: stockCtx.stored,
+        chests: stockCtx.chests,
+        origin: stockCtx.origin,
+      });
+      return {
+        text: formatResourceDependencyPlan(depPlan, {
+          dimension: stockCtx.dimension,
+          furnaceAt: stockCtx.furnaceAt,
+        }),
+        meta: { resourcePrep: depPlan },
+      };
+    }
+    const key = op.key ?? '';
     const design = this.blueprints.get(key);
     if (!design) {
       return { text: `[mc_blueprint 失败] 蓝图「${key}」未装载，先用 {} 查看已装载列表或 catalog 导入模板。`, failed: true };
@@ -7571,9 +7638,12 @@ export class MinecraftWorld implements World {
       name: design.name,
       sizeXYZ: design.blueprint.size_xyz,
       steps: this.blueprintRemainingBill(design.key),
-    }, this.stockNow());
+    }, stockCtx);
     return {
-      text: formatBlueprintPrepPlan(prepPlan),
+      text: formatBlueprintPrepPlan(prepPlan, {
+        dimension: stockCtx.dimension,
+        furnaceAt: stockCtx.furnaceAt,
+      }),
       meta: { blueprintPrep: prepPlan },
     };
   }
@@ -9679,9 +9749,26 @@ export class MinecraftWorld implements World {
       const item=args.item?this.campItem(String(args.item)):undefined;
       const [realm,dimension,account,agent]=JSON.parse(scope);
       const [server,world]=JSON.parse(realm);
+      const bot = this.bridge?.bot;
+      const homestead = !register && bot && this.bridge?.connected ? (() => {
+        const pulse = scanHomesteadPulse(bot);
+        const routing = inferCampChestRouting(this.chestEntriesFor(worldDimensionOf(bot)));
+        if (!pulse) return undefined;
+        return {
+          summary: pulse.summaryLine,
+          darkHotspots: pulse.darkHotspots.length,
+          zeroLightSpots: pulse.zeroLightCount,
+          matureCrops: pulse.matureCrops.length,
+          emptyFarmland: pulse.emptyFarmland.length,
+          breedablePairs: pulse.breedablePairs,
+          bagFreeSlots: pulse.bagFreeSlots,
+          ...(routing.length > 0 ? { chestRouting: routing.slice(0, 6) } : {}),
+        };
+      })() : undefined;
       const data={scope:{server,world:world[1],dimension,account,agent},camps:name?camps.filter(c=>c.name===name):camps,
         ...(actionResult ?? {}),
         ...(name||item?this.campStock.read(scope,name,item,(args.offset??0) as number):{}),
+        ...(homestead ? { homestead } : {}),
         source:'last-observed',contentsRule:'items=null 表示内容未知；[] 表示上次开窗时为空。重叠营地或同一双箱的入口不可累加。',observationError:this.campObservationError};
       return {text:JSON.stringify(data),data};
     } catch(error){return {failed:true,text:String(error)};}
