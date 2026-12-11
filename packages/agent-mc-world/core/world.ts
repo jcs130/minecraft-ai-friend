@@ -6343,18 +6343,42 @@ export class MinecraftWorld implements World {
       blueprints.some(bp =>
         b[0] <= bp.bounds[3] + 2 && b[3] >= bp.bounds[0] - 2
         && b[2] <= bp.bounds[5] + 2 && b[5] >= bp.bounds[2] - 2);
-    for (const b of this.blueprints.listBindings()) {
+    const bindings = this.blueprints.listBindings();
+    const goals = typeof this.goals === 'function' ? this.goals().list : [];
+    const activeGoalKeys = new Set(
+      goals.filter(g => g.blueprint && g.status !== 'paused' && g.status !== 'blocked').map(g => g.blueprint!),
+    );
+    const activeBuildKey = this.activeBuildingBlueprintKey;
+    const bindingDist = (b: { anchor: [number, number, number]; size: [number, number, number] }) =>
+      Math.hypot(b.anchor[0] + b.size[0] / 2 - pos.x, b.anchor[2] + b.size[2] / 2 - pos.z);
+    const hasExplicitActive = bindings.some((b) =>
+      (b.key === activeBuildKey || activeGoalKeys.has(b.key))
+      && (b.pct < 100 || b.key === activeBuildKey)
+      && bindingDist(b) <= 96);
+    const latestIncompleteKey = !hasExplicitActive
+      ? bindings
+        .filter((b) => b.startedAt !== null && b.pct < 100 && bindingDist(b) <= 96)
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.key ?? null
+      : null;
+    for (const b of bindings) {
       const [ax, ay, az] = b.anchor;
       const [sx, sy, sz] = b.size;
       const bounds: [number, number, number, number, number, number] = [ax, ay, az, ax + sx - 1, ay + sy - 1, az + sz - 1];
+      const isActive = ((b.key === activeBuildKey || activeGoalKeys.has(b.key))
+        && (b.pct < 100 || b.key === activeBuildKey))
+        || b.key === latestIncompleteKey;
       blueprints.push({
         key: b.key,
         name: b.name || b.key,
         bounds,
         anchor: [ax, ay, az],
         size: [sx, sy, sz],
-        cursor: b.cursor,
+        cursor: b.doneSteps,
         total: b.total,
+        pct: b.pct,
+        matchedCells: b.matchedCells,
+        totalCells: b.totalCells,
+        ...(isActive ? { active: true } : {}),
       });
       seen.add(b.key);
     }
@@ -6382,7 +6406,12 @@ export class MinecraftWorld implements World {
       const cz = (entry.bounds[2] + entry.bounds[5] + 1) / 2;
       return Math.hypot(cx - pos.x, cz - pos.z);
     };
-    blueprints.sort((a, b) => distTo(a) - distTo(b));
+    blueprints.sort((a, b) => {
+      const aActive = a.active === true && distTo(a) <= 96 ? 1 : 0;
+      const bActive = b.active === true && distTo(b) <= 96 ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return distTo(a) - distTo(b);
+    });
     worksClusters.sort((a, b) => distTo(a) - distTo(b));
     // Named bound blueprints always take priority over raw unnamed chunk work clusters.
     return [...blueprints, ...worksClusters].slice(0, 16);
@@ -7999,7 +8028,9 @@ export class MinecraftWorld implements World {
     const bound = this.blueprints.binding(key);
     if (!bot || design?.versionId !== versionId || !bound || bound.startedAt === null
       || bound.anchor.some((n, index) => n !== anchor[index])) return;
+    const activeChanged = this.activeBuildingBlueprintKey !== key;
     this.activeBuildingBlueprintKey = key;
+    if (activeChanged) this.bridge?.publishViewerBuildings?.();
     this.blueprintResourceReadings.set(key, { bot,
       scope: this.blueprintResourceScope(key, versionId, anchor), remainingSteps: new Set(remainingSteps),
       placements: Object.fromEntries(Object.entries(placements).map(([index, cells]) => [index, cells.map((cell) => [...cell])])),

@@ -232,6 +232,11 @@ export class BlueprintBook {
     size: SizeXYZ;
     cursor: number;
     total: number;
+    pct: number;
+    doneSteps: number;
+    matchedCells: number | null;
+    totalCells: number;
+    updatedAt: number;
     startedAt: number | null;
   }> {
     const space = this.sites.get(this.currentRealm)?.get(this.currentDimension);
@@ -244,11 +249,17 @@ export class BlueprintBook {
       size: SizeXYZ;
       cursor: number;
       total: number;
+      pct: number;
+      doneSteps: number;
+      matchedCells: number | null;
+      totalCells: number;
+      updatedAt: number;
       startedAt: number | null;
     }> = [];
     for (const [key, bound] of space.entries()) {
       const design = this.designs.get(key);
       if (!design) continue;
+      const eff = this.effectiveProgress(design, bound);
       out.push({
         key,
         name: design.name,
@@ -257,6 +268,11 @@ export class BlueprintBook {
         size: [...design.blueprint.size_xyz] as SizeXYZ,
         cursor: bound.cursor,
         total: design.plan.steps.length,
+        pct: eff.pct,
+        doneSteps: eff.doneSteps,
+        matchedCells: eff.matchedCells,
+        totalCells: eff.totalCells,
+        updatedAt: bound.at,
         startedAt: bound.startedAt,
       });
     }
@@ -337,6 +353,7 @@ export class BlueprintBook {
     this.space(this.currentRealm, this.currentDimension).set(key, {
       ...prev,
       cursor,
+      at: Date.now(),
       ...(nextDone !== undefined ? { doneSteps: nextDone } : {}),
       ...(nextMatched !== undefined ? { matchedCells: nextMatched } : {}),
       ...(nextTotal !== undefined ? { totalCells: nextTotal } : {}),
@@ -361,9 +378,17 @@ export class BlueprintBook {
     const ratio = matchedCells !== null && totalCells > 0
       ? Math.max(p.ratio, matchedCells / totalCells)
       : p.ratio;
+    const clampedDoneSteps = Math.min(p.steps.total, doneSteps);
+    const allStepsDone = p.steps.total > 0 ? clampedDoneSteps >= p.steps.total : true;
+    const allCellsDone = matchedCells === null ? allStepsDone : matchedCells >= totalCells;
+    const rawPct = Math.round(ratio * 100);
+    // 只要还有未完成步骤或未齐格，绝不四舍五入虚报 100%，避免「99%→100%→99%」来回横跳。
+    const pct = allStepsDone && allCellsDone
+      ? 100
+      : Math.min(99, Math.max(0, rawPct));
     return {
-      pct: Math.min(100, Math.round(ratio * 100)),
-      doneSteps: Math.min(p.steps.total, doneSteps),
+      pct,
+      doneSteps: clampedDoneSteps,
       matchedCells,
       totalCells,
     };

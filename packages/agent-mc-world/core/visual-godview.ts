@@ -91,6 +91,12 @@ export interface GodViewBuildingEntry {
   size: [number, number, number];
   cursor: number | null;
   total: number | null;
+  /** 实测完工百分比（0–100，未全完工封顶 99%），优先于卡住的连续游标展示。 */
+  pct?: number | null;
+  matchedCells?: number | null;
+  totalCells?: number | null;
+  /** 是否当前活跃在建/目标蓝图；上帝视角自动聚焦时优先锁定在建工程而非按走路距离跳到旧房。 */
+  active?: boolean;
 }
 
 export interface GodViewShowcaseEvent {

@@ -339,12 +339,13 @@ function isAutoClearableBuildCell(
   options?: { confirmedClearCells?: ReadonlySet<string> },
 ): boolean {
   if (isReplaceableClutter(block.name)) return true;
-  if (block.boundingBox !== 'block') return false;
   if (isStorageBlock(block.name) || isSpawnAnchorBlock(block.name)) return false;
   if (LIQUIDS.has(block.name)) return false;
+  // confirm:true 已明确批准清理的冲突格允许清除墙上火把、按钮、地毯等非整格附着物，避免卡死连续游标。
   if (options?.confirmedClearCells?.has(cellKeyOf(cell))) {
     return breakPermissionNote(bot, block) === null;
   }
+  if (block.boundingBox !== 'block') return false;
   const dim = dimensionOf(bot);
   const ownedTemp = isTemporaryScaffoldBlock(bot, block)
     || isPersistedTemporaryScaffoldBlock(bot, block, ctx.scaffolds);
@@ -3119,13 +3120,11 @@ export async function skillBuildBlueprint(
       await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
     }
   }
+  // 收工后直接按现场已加载方块实测匹配格数，杜绝部分已完成步骤叠加整步格数造成虚高/下一趟倒退。
+  const postDiff = placedSteps.length > 0 ? readBlueprintWorld(bot, site, anchor) : diff;
+  for (const idx of postDiff.doneSteps) done.add(idx);
   const cursor = cursorOf();
-  let newlyPlacedCells = 0;
-  for (const idx of placedSteps) {
-    const st = site.plan.steps[idx];
-    if (st) newlyPlacedCells += stepWorldCells(st, anchor).length;
-  }
-  const matchedCellsNow = Math.min(site.plan.placeCells, diff.matched + newlyPlacedCells);
+  const matchedCellsNow = Math.min(site.plan.placeCells, postDiff.matched);
   // 进度是**机械变化**:写回缓存,但一个字都不催她去改笔记(PWSR 收紧第二条)
   if (bound) {
     desk.progress(site.key, cursor, {
@@ -3196,9 +3195,13 @@ export async function skillBuildBlueprint(
     ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined,
   );
   const left = total - done.size;
-  const realPct = site.plan.placeCells > 0
+  const rawRealPct = site.plan.placeCells > 0
     ? Math.round((matchedCellsNow / site.plan.placeCells) * 100)
     : Math.round(progress.ratio * 100);
+  // 还有未完成步或未齐格时封顶 99%，绝不四舍五入误报「100%（还差 N 步）」。
+  const realPct = (left === 0 && matchedCellsNow >= site.plan.placeCells)
+    ? 100
+    : Math.min(99, Math.max(0, rawRealPct));
   const firstMissingItem = missingMaterialItems.size > 0 ? [...missingMaterialItems][0]! : null;
   const carriedMap = new Map<string, number>(Object.entries(carriedTally(bot)));
   const smartMissingSub = firstMissingItem ? suggestBlueprintSubstitute(firstMissingItem, carriedMap) : null;
