@@ -441,4 +441,98 @@ export const scenicBlueprints: readonly OriginalBlueprintAsset[] = [
     set('bookshelf', 14, 1, 7);
     fill('red_carpet', 11, 1, 4, 12, 1, 6);
   }),
+
+  blueprint({
+    id: 'terraced-rice-paddy',
+    name: '双层梯田灌溉稻田',
+    category: '园林地标',
+    description: '两级阶梯式中式水田/小麦稻田：防漏石砌田埂、上下双渠灌溉（全覆盖不旱地）、中轴木板步道与台阶、围栏防踩与夜间照明，附堆肥桶与收储木桶。',
+    keywords: [
+      '稻田', '梯田', '农田', '麦田', '水田', '耕地', '灌溉', '田园', '农业',
+      'paddy', 'rice', 'farm', 'wheat', 'terrace', 'agriculture', 'field',
+    ],
+    caveat: '入口栅栏门朝局部低 Z；施工需备圆石、泥土、锄头、水桶、小麦种子与橡木栅栏；若想自定义尺寸/作物也可用 mc_blueprint {"plan":{"kind":"paddy",...}} 现算。',
+    size: [11, 5, 11],
+  }, ({ fill, set }) => {
+    const midX = 5;
+    const splitZ = 5;
+    for (let z = 0; z < 11; z++) {
+      const upper = z > splitZ;
+      const ty = upper ? 2 : 1;
+      for (let x = 0; x < 11; x++) {
+        const outer = x === 0 || x === 10 || z === 0 || z === 10;
+        const corner = (x === 0 || x === 10) && (z === 0 || z === 10);
+        const divider = z === splitZ;
+        for (let by = 0; by < ty; by++) {
+          set(outer || divider ? 'cobblestone' : 'dirt', x, by, z);
+        }
+        if (outer || divider) {
+          set(corner ? 'oak_log[axis=y]' : 'cobblestone', x, ty, z);
+          if (outer) {
+            if (z === 0 && x === midX) {
+              set('oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]', x, ty + 1, z);
+            } else {
+              set('oak_fence', x, ty + 1, z);
+            }
+            if (corner || (z === 0 && (x === midX - 1 || x === midX + 1))) {
+              set('torch', x, ty + 2, z);
+            }
+          } else {
+            set(
+              x === midX ? 'cobblestone_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]' : 'cobblestone',
+              x, 2, z,
+            );
+          }
+          continue;
+        }
+        if (!upper && z === 1 && x === 1) {
+          set('oak_planks', x, ty, z);
+          set('composter[level=0]', x, ty + 1, z);
+        } else if (!upper && z === 1 && x === 9) {
+          set('oak_planks', x, ty, z);
+          set(barrelState('up'), x, ty + 1, z);
+        } else if (x === midX) {
+          const isBridge = z === 1 || z === 4 || z === 6 || z === 8;
+          set(isBridge ? 'oak_planks' : 'water[level=0]', x, ty, z);
+        } else {
+          set('farmland[moisture=0]', x, ty, z);
+          set('wheat[age=0]', x, ty + 1, z);
+        }
+      }
+    }
+  }),
+
+  blueprint({
+    id: 'lantern-stone-road-segment',
+    name: '石板灯廊道路标准段',
+    category: '园林地标',
+    description: '宽 5 格（净行道 3 格）中世纪石板路标准段：圆石与石砖混铺、原木灯柱与悬挂灯笼拱门，适合连接城堡、八角亭与农田区。',
+    keywords: [
+      '道路', '石板路', '大道', '路灯', '连廊', '基建', '街区', '连通',
+      'road', 'street', 'avenue', 'path', 'lantern', 'walkway',
+    ],
+    caveat: '沿 X 轴延伸 11 格，可多段拼接；若需按真实坡度自动连接任意两点或两座既有蓝图，优先用 mc_blueprint {"plan":{"kind":"road","from":...,"to":...}}。',
+    size: [11, 5, 5],
+  }, ({ fill, set }) => {
+    for (let x = 0; x < 11; x++) {
+      set('stone_bricks', x, 0, 0);
+      set('stone_bricks', x, 0, 4);
+      for (let z = 1; z <= 3; z++) {
+        set((x + z) % 2 === 0 ? 'cobblestone' : 'polished_andesite', x, 0, z);
+      }
+    }
+    for (const x of [2, 8]) {
+      for (const z of [0, 4]) {
+        set('oak_log[axis=y]', x, 1, z);
+        set('oak_fence', x, 2, z);
+        set('oak_fence', x, 3, z);
+      }
+      fill('spruce_planks', x, 4, 0, x, 4, 4);
+      set(LANTERN_HANG, x, 3, 2);
+    }
+    set('cobblestone_wall', 5, 1, 0);
+    set('torch', 5, 2, 0);
+    set('cobblestone_wall', 5, 1, 4);
+    set('torch', 5, 2, 4);
+  }),
 ];

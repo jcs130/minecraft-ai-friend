@@ -26,6 +26,7 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
   let openings = 0;
   let interiorVerticalAccess = 0;
   let interiorFurniture = 0;
+  let landscapeBlocks = 0;
   const interiorLayerSolid = new Array<number>(sy).fill(0);
   const perimeterLayerSolid = new Array<number>(sy).fill(0);
   const faces = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
@@ -45,6 +46,8 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
         if (OPENING_BLOCK_RE.test(blockName)) openings++;
         if (!isPerim && y >= 1 && y < sy - 1 && VERTICAL_ACCESS_RE.test(blockName)) interiorVerticalAccess++;
         if (INTERIOR_FURNITURE_RE.test(blockName)) interiorFurniture++;
+        if (blockName === 'farmland' || blockName === 'dirt_path' || blockName === 'wheat'
+          || blockName === 'carrots' || blockName === 'potatoes' || blockName === 'beetroots') landscapeBlocks++;
         if (y > 0) {
           const below = at(x, y - 1, z);
           const above = at(x, y + 1, z);
@@ -91,12 +94,14 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
         + '结合用途核对比例、主辅材、立面层次与屋顶轮廓；单色、对称或平顶均不自动判差。开工前测入口/净空，完成后从常用视角看实景、核对通行并清理临时垫脚。' });
 
     if (placed >= 48) {
-      if (main && main[1] / total > 0.82) {
+      const isOpenLandscape = landscapeBlocks >= 4
+        || (sy <= 5 && Math.max(sx, sz) >= 9 && (layerSolid[sy - 1] ?? 0) <= Math.ceil(sx * sz * 0.25));
+      if (main && main[1] / total > 0.82 && !isOpenLandscape) {
         const share = Math.round(main[1] / total * 100);
         out.push({ path: 'palette', state: main[0], cells: 1,
           reason: `材质分层提示：外壳仅 ${colors.length} 种材料且主材占比 ${share}%。如果想让轮廓和材质更容易分辨，可以用生存里易得的对比骨架（如原木柱梁）、混合石材肌理（圆石+石砖+安山岩）和屋檐/窗饰收边。` });
       }
-      if (sx >= 5 && sz >= 5 && sy >= 4 && (tops.size === 1 || !hasInsetWallRelief)) {
+      if (!isOpenLandscape && sx >= 5 && sz >= 5 && sy >= 4 && (tops.size === 1 || !hasInsetWallRelief)) {
         const issues: string[] = [];
         if (tops.size === 1) issues.push('屋顶完全平齐（建议用 gable_roof / hip_roof 坡屋顶或女儿墙收出轮廓与挑檐）');
         if (!hasInsetWallRelief) issues.push('立面缺乏凹凸进深（建议用外凸木骨 frame、内凹玻璃板窗、窗台与门廊打破平面墙）');
@@ -108,7 +113,7 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
           out.push({ path: 'lighting', state: '', cells: 1,
             reason: '照明提示：图内未检测到灯笼/火把等光源方块；居住或营地建筑建议补充门廊灯笼（porch.lantern / lantern_post）或室内照明，防止夜间刷怪并提升夜景层次。' });
         }
-        if (openings === 0) {
+        if (!isOpenLandscape && openings === 0) {
           out.push({ path: 'openings', state: '', cells: 1,
             reason: '门窗提示：图内未检测到门、栅栏门或玻璃窗；若为封闭房屋建议用 door / window / archway 开出明确入口与采光。' });
         }

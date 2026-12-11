@@ -302,6 +302,7 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
   let placeCells = 0;
 
   for (let y = 0; y < sizeY; y++) {
+    const layerStart = steps.length;
     const claimed = roles[y].map((row) => row.map((role) => role !== 'place'));
     for (let z = 0; z < sizeZ; z++) {
       for (let x = 0; x < sizeX; x++) {
@@ -367,6 +368,30 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
             xOffset += chunkWidth;
           }
           zOffset += chunkDepth;
+        }
+      }
+    }
+    // 同层内稳定排序：实心围挡/墙体优先 → 耕地/土径/作物其次 → 水/岩浆源桶最后倒入，防止水渠在四周田埂围合前外溢。
+    if (steps.length - layerStart > 1) {
+      const layerSlice = steps.slice(layerStart);
+      const layerOrder = (step: BlueprintStep): number => {
+        if (step.method.kind === 'use') {
+          return step.item === 'water_bucket' || step.item === 'lava_bucket' ? 2 : 1;
+        }
+        return 0;
+      };
+      if (layerSlice.some(s => layerOrder(s) > 0)) {
+        layerSlice.sort((a, b) => layerOrder(a) - layerOrder(b));
+        for (let i = 0; i < layerSlice.length; i++) {
+          const step = layerSlice[i]!;
+          const newIndex = layerStart + i;
+          step.index = newIndex;
+          steps[newIndex] = step;
+          for (let sz = step.from[2]; sz <= step.to[2]; sz++) {
+            for (let sx = step.from[0]; sx <= step.to[0]; sx++) {
+              stepOfCell.set(key(sx, y, sz), newIndex);
+            }
+          }
         }
       }
     }

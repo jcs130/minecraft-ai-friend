@@ -8,7 +8,7 @@ export type AnalysisKind = 'view' | 'blueprint' | 'battle' | 'diagnose' | 'scrip
 export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
 export const GODVIEW_REVIEW_PNG_LIMIT = 3 * 1024 * 1024;
 export const SCENE_REVIEW_MODES = ['first', 'third', 'godview', 'overview', 'submap'] as const;
-export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique', 'structure_survey'] as const;
+export const SCENE_REVIEW_PURPOSES = ['general', 'build_critique', 'prebuild_review', 'structure_survey'] as const;
 type SceneReviewMode = typeof SCENE_REVIEW_MODES[number];
 type SceneReviewPurpose = typeof SCENE_REVIEW_PURPOSES[number];
 
@@ -40,7 +40,7 @@ export function parseSceneReview(args: Record<string, unknown>): {
   };
 }
 
-export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|godview|overview|submap), focus (<=200), purpose (general|build_critique|structure_survey), and godview (for mode=godview drone framing). structure_survey requires first or third view.';
+export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|godview|overview|submap), focus (<=200), purpose (general|build_critique|prebuild_review|structure_survey), and godview (for mode=godview drone/blueprint framing). structure_survey requires first or third view.';
 type Terminal = 'completed' | 'failed' | 'cancelled' | 'stale' | 'timed_out';
 type Status = 'accepted' | 'running' | Terminal;
 

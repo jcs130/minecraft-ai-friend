@@ -307,6 +307,27 @@ function buildCampCraftPool(input: ActivityGachaInput): WeightedCard[] {
         { tool: 'mc_bag', args: { detail: 'camp' } },
       ),
     },
+    {
+      weight: fatiguedScale * 0.95,
+      card: makeCard(
+        'camp:plan_road_network',
+        'camp_craft',
+        '规划一条连通各建筑区域的石板道路',
+        '用零开销地形规划把城堡、八角亭、仓库或广场连成路网（自动贴坡阶梯+跨水小桥+路灯），先 VLM 预演验收通过再施工。',
+        '先 mc_blueprint {} 看既有建筑锚点，再 mc_blueprint {"plan":{"kind":"road","key":"road-v1","from":"<建筑A>","to":"<建筑B>"}}',
+        { tool: 'mc_blueprint', args: {} },
+      ),
+    },
+    {
+      weight: fatiguedScale * 0.95,
+      card: makeCard(
+        'camp:plan_terraced_paddy',
+        'camp_craft',
+        '规划一片灌溉梯田稻田',
+        '在基地旁开阔地规划单层或双层阶梯稻田（防漏石埂+双渠灌溉+小麦/胡萝卜+栅栏照明），先用 VLM 预演验收选址再施工。',
+        'mc_blueprint {"plan":{"kind":"paddy","key":"paddy-v1","terraces":2,"crop":"wheat"}} → mc_review_view purpose:"prebuild_review"',
+      ),
+    },
   ];
   if (input.activeBuildGoal?.blueprint) {
     pool.push({

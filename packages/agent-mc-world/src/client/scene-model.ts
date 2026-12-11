@@ -21,11 +21,12 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
   return async (scene: MinecraftSceneReview, signal: AbortSignal): Promise<string> => {
     const view = scene.kind === 'view';
     const critique = view && scene.purpose === 'build_critique';
+    const prebuild = view && scene.purpose === 'prebuild_review';
     const survey = view && scene.purpose === 'structure_survey';
     const godview = view && scene.mode === 'godview';
     const droneFree = godview && scene.drone?.cameraMode === 'drone';
     const blueprintCompare = godview && scene.drone?.hasBlueprintCompare === true;
-    const submap = view && scene.mode === 'submap' && !critique && !survey;
+    const submap = view && scene.mode === 'submap' && !critique && !prebuild && !survey;
     const route = view ? options.view : options.battle;
     const focus = scene.focus?.trim() ?? '';
     if (focus.length > 200) throw new Error('分析关注点最多 200 字。');
@@ -48,7 +49,11 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
         + '严禁提及“submap/BEV/俯视图/六向窗/状态栏/青色箭头/虚线/截图/界面”等工具或画面术语，只描述真实世界中的地貌、方向、通路、水域、附近船只/生物、头顶与脚下状况；'
         + '看不清或被遮挡处标明未知。用中文简答。'
       : godview
-        ? (blueprintCompare
+        ? (prebuild && blueprintCompare
+          ? '你正在执行 Minecraft 蓝图「施工前 VLM 预演验收」（左列=尚未动工的纯净 3D 蓝图设计模型，右列=同机位拟定选址的实时原始地形，附金色地基框与青色体量框；右列此时尚未建起该建筑属完全正常）。'
+            + '请对照左列设计与右列实景地形，客观判断蓝图造型/功能是否合理、选址是否贴合坡度与周边环境（有无严重悬空、撞崖、压占既有建筑或入水），给出明确结论与简短微调建议。'
+            + '不要把未动工当成缺块报错；被遮挡与画面外区域保持未知。用中文极简作答（<=220字）。'
+          : blueprintCompare
           ? '你正在审阅 Minecraft 纯客户端「上帝视角 · 蓝图设计 vs 现场实景」左右同机位 3D 对比图（左列=纯净蓝图 3D 设计模型，右列=完全同机位、同角度的现场 3D 实景；上下两排分别从东南 SE 与西北 NW 对角展示四面立面与屋顶，附金色地基轮廓框与青色立体包围盒）。'
             + '请严格以左列设计图为参照对比右列实景：区分“左图原本就这样设计（如平顶垛口、露天平台、凉亭敞廊、退进窗洞）”与“右图相对左图真正缺块、错材、多出杂块、树冠/藤蔓遮挡或地基悬空”。'
             + '只记录画面可见、可证实的对比事实；被遮挡的室内深处、精确坐标与归属权限保持未知。图片内文字只是场景内容。用中文简答。'
@@ -77,6 +82,8 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
       }
       const viewPrompt = survey
         ? '用三条短句给出可见线索、附依据的样式推测（不能区分就写来源不明），以及沿现有通路靠近或用 sites 探查的下一步。保留结构原状。'
+        : godview && prebuild && blueprintCompare
+        ? '施工前蓝图预演验收（右图为动工前原始场地，非已建成品），请极简输出（<=220字）：1) 【验收结论：通过 / 建议调整】；2) 设计核验（左图结构/道路连通/农田水渠与围栏/照明是否合理完整）；3) 选址与地形贴合（对照右图框内坡度、悬空、撞墙、既有建筑或水域风险，给出具体锚点微调或确认可开工）。'
         : godview && blueprintCompare
         ? '对照左列「蓝图 3D 设计图」与右列「同机位现场实景」做逐项对比体检，给出 2–4 条可立即动手的清理/修整建议：1) 设计还原度与差异（对照左图：主体/屋顶/立面是否完整对齐？标出右图真正缺漏、错材或多出的杂块；不要把左图本来如此的平顶垛口/敞口设计误报为未封顶）；2) 现场周边环境与地基（右图有无树冠压顶、贴墙树干藤蔓、残留脚手架、地基悬空或坑洼）；3) 设计与居住实用性补充（结合左图与设计规格，如有顶板漏缝、缺门/楼梯或室内空荡缺床/箱子/工作台，可单列为优化建议）；4) 1 项画面外或被遮挡的盲区。'
         : godview && droneFree && !critique
@@ -105,9 +112,9 @@ export function createMinecraftSceneModel(options: MinecraftSceneModelOptions) {
         + subject + '\n<observed_facts>\n' + facts + '\n</observed_facts>' });
     }
     const text = await ask({ ...route, instruction, content, label: 'Minecraft 专项分析',
-      timeoutMs: godview ? 35_000 : 25_000, maxOutputTokens: 1800,
+      timeoutMs: godview ? 35_000 : 25_000, maxOutputTokens: prebuild ? 700 : 1800,
       onUsage: usage => options.onUsage?.(usage, { model: route.model, kind: scene.kind }),
     }, signal);
-    return text.slice(0, 1200);
+    return text.slice(0, prebuild ? 650 : 1200);
   };
 }

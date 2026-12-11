@@ -111,6 +111,13 @@ import {
   type GodViewOptions,
   type GodViewShowcaseEvent,
 } from './visual-godview.ts';
+import {
+  assessBlueprintTerrainFit,
+  planLandscapeBlueprint,
+  type LandscapePlanRequest,
+  type LandscapeSiteBox,
+  type LandscapeTerrainSampler,
+} from './blueprint-landscape.ts';
 import { visualFov } from './visual-fov.ts';
 import { PlayerObservations, playerObservationMeta, renderPlayerObservation, type PlayerObservation } from './player-observation.ts';
 import { precheckEmptyUseTarget } from './precheck.ts';
@@ -772,6 +779,7 @@ export class MinecraftWorld implements World {
   private lastObserveMode = '';
   protected readonly submapKeyframes = new SubmapKeyframeManager();
   private terrainEditSeq = 0;
+  private readonly plannedAnchors = new Map<string, PositionXYZ>();
   private lastGodViewReview: {
     scope: string;
     key: string;
@@ -6282,6 +6290,50 @@ export class MinecraftWorld implements World {
     return [...blueprints, ...worksClusters].slice(0, 16);
   }
 
+  private makeLandscapeSampler(bot: Bot | null | undefined): LandscapeTerrainSampler {
+    const boundSites: LandscapeSiteBox[] = [];
+    for (const key of this.blueprints.keys()) {
+      const design = this.blueprints.get(key);
+      const binding = this.blueprints.binding(key);
+      if (!design || !binding?.anchor) continue;
+      const [ax, ay, az] = binding.anchor;
+      const [sx, sy, sz] = design.blueprint.size_xyz;
+      boundSites.push({ key, min: [ax, ay, az], max: [ax + sx - 1, ay + sy - 1, az + sz - 1] });
+    }
+    const skipSurface = new Set([
+      'air', 'cave_air', 'void_air', 'snow', 'short_grass', 'tall_grass', 'fern', 'large_fern',
+      'vine', 'weeping_vines', 'twisting_vines', 'cave_vines', 'cave_vines_plant',
+      'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'oxeye_daisy', 'cornflower',
+      'lily_of_the_valley', 'sunflower', 'lilac', 'rose_bush', 'peony', 'leaf_litter', 'dead_bush',
+      'sugar_cane', 'bamboo', 'wheat', 'carrots', 'potatoes', 'beetroots', 'torch', 'wall_torch',
+    ]);
+    const isGroundSkip = (name: string): boolean =>
+      skipSurface.has(name) || name.endsWith('_leaves') || name.endsWith('_sapling')
+      || name.endsWith('_log') || name.endsWith('_wood') || name.endsWith('_carpet');
+    return {
+      boundSites,
+      blockNameAt: (x: number, y: number, z: number): string | null => {
+        if (!bot || typeof bot.blockAt !== 'function') return null;
+        const b = bot.blockAt(new Vec3(x, y, z), false);
+        return b ? b.name : null;
+      },
+      surfaceAt: (x: number, z: number, hintY: number): { y: number; water: boolean } | null => {
+        if (!bot || typeof bot.blockAt !== 'function') return null;
+        const top = Math.min(319, Math.trunc(hintY) + 14);
+        const low = Math.max(-64, Math.trunc(hintY) - 14);
+        let sawLoaded = false;
+        for (let y = top; y >= low; y--) {
+          const b = bot.blockAt(new Vec3(x, y, z), false);
+          if (!b) continue;
+          sawLoaded = true;
+          if (b.name === 'water') return { y, water: true };
+          if (b.boundingBox === 'block' && !isGroundSkip(b.name)) return { y, water: false };
+        }
+        return sawLoaded ? { y: Math.trunc(hintY), water: false } : null;
+      },
+    };
+  }
+
   private buildGodViewOptions(
     bot: Bot,
     focus = '',
@@ -6289,6 +6341,7 @@ export class MinecraftWorld implements World {
     explicitRaw?: GodViewOptions,
   ): { options: GodViewOptions; showcase?: GodViewShowcaseEvent; blueprintSummary?: string } {
     const explicit = explicitRaw ? (normalizeGodViewInput(explicitRaw) ?? explicitRaw) : undefined;
+    const { blueprint: explicitBpKey, anchor: explicitAnchor, ...explicitCamera } = explicit ?? {};
     const pos = bot.entity.position;
     const maxDroneRange = 96;
     const checkLoadedRange = (pt: readonly [number, number, number], kind: string) => {
@@ -6297,46 +6350,103 @@ export class MinecraftWorld implements World {
         throw new Error(`无人机${kind}距玩家 ${Math.round(dist)} 格，超过纯客户端已加载区块观测上限（${maxDroneRange} 格）；请先靠近后再派无人机。`);
       }
     };
-    const resolveBlueprintPreview = (bpKey: string, labelOverride?: string) => {
+    const resolveBlueprintPreview = (bpKey: string, labelOverride?: string, anchorOverride?: readonly [number, number, number]) => {
       const design = this.blueprints.get(bpKey);
+      if (!design) return null;
       const binding = this.blueprints.binding(bpKey);
-      if (!design || !binding?.anchor) return null;
-      return serializeBlueprintForGodView(design.blueprint, binding.anchor, labelOverride || design.name || design.key);
+      const anchor = anchorOverride ?? binding?.anchor ?? this.plannedAnchors.get(bpKey) ?? null;
+      if (!anchor) return null;
+      const serialized = serializeBlueprintForGodView(design.blueprint, anchor, labelOverride || design.name || design.key);
+      if (!serialized) return null;
+      const [ax, ay, az] = anchor;
+      const [sx, sy, sz] = design.blueprint.size_xyz;
+      const bounds: [number, number, number, number, number, number] = [ax, ay, az, ax + sx - 1, ay + sy - 1, az + sz - 1];
+      const fitNote = !binding?.anchor
+        ? `；${assessBlueprintTerrainFit(design.blueprint.layers, [Math.trunc(ax), Math.trunc(ay), Math.trunc(az)], this.makeLandscapeSampler(bot), bpKey)}`
+        : '';
+      return { ...serialized, bounds, anchor, label: labelOverride || design.name || design.key, summary: serialized.summary + fitNote };
     };
-    if (explicit?.target) checkLoadedRange(explicit.target, '目标点');
-    if (explicit?.cameraAt) checkLoadedRange(explicit.cameraAt, '机位');
-    if (explicit?.bounds) {
+    // Pre-build or explicit-blueprint compare: works even for UNBOUND blueprints (never locks/mutates site)!
+    const focusLower = focus.toLowerCase();
+    const matchedLoadedKey = explicitBpKey?.trim()
+      || (explicitAnchor && focusLower
+        ? this.blueprints.keys().find(k => {
+            const d = this.blueprints.get(k);
+            return focusLower.includes(k.toLowerCase()) || (d?.name ? focusLower.includes(d.name.toLowerCase()) : false);
+          })
+        : undefined)
+      || (!explicit?.bounds && !explicit?.target && !explicit?.cameraAt && focusLower
+        ? this.blueprints.keys().find(k => {
+            if (!this.plannedAnchors.has(k) || this.blueprints.binding(k)?.anchor) return false;
+            const d = this.blueprints.get(k);
+            return focusLower.includes(k.toLowerCase()) || (d?.name ? focusLower.includes(d.name.toLowerCase()) : false);
+          })
+        : undefined);
+    if (matchedLoadedKey) {
+      const candidateAnchor = explicitAnchor ?? explicit?.target;
+      const bpData = resolveBlueprintPreview(matchedLoadedKey, explicit?.label, candidateAnchor);
+      if (bpData) {
+        const cx = (bpData.bounds[0] + bpData.bounds[3] + 1) / 2;
+        const cy = (bpData.bounds[1] + bpData.bounds[4] + 1) / 2;
+        const cz = (bpData.bounds[2] + bpData.bounds[5] + 1) / 2;
+        checkLoadedRange([cx, cy, cz], '蓝图预演区域');
+        if (explicitCamera.cameraAt) checkLoadedRange(explicitCamera.cameraAt, '机位');
+        const resolvedLayout: GodViewLayout = explicitCamera.layout ?? 'compare';
+        return {
+          options: {
+            layout: resolvedLayout,
+            bounds: bpData.bounds,
+            label: bpData.label,
+            dimension: String(bot.game.dimension ?? 'minecraft:overworld'),
+            showBounds: explicitCamera.showBounds ?? true,
+            showPlayer: explicitCamera.showPlayer ?? true,
+            ...(resolvedLayout === 'compare' ? { blueprintPreview: bpData.preview } : {}),
+            ...explicitCamera,
+          },
+          showcase: {
+            key: matchedLoadedKey,
+            name: bpData.label,
+            bounds: bpData.bounds,
+            preset: 'orbit',
+            durationMs: 25_000,
+          },
+          blueprintSummary: bpData.summary,
+        };
+      }
+    }
+    if (explicitCamera.target) checkLoadedRange(explicitCamera.target, '目标点');
+    if (explicitCamera.cameraAt) checkLoadedRange(explicitCamera.cameraAt, '机位');
+    if (explicitCamera.bounds) {
       checkLoadedRange([
-        (explicit.bounds[0] + explicit.bounds[3] + 1) / 2,
-        (explicit.bounds[1] + explicit.bounds[4] + 1) / 2,
-        (explicit.bounds[2] + explicit.bounds[5] + 1) / 2,
+        (explicitCamera.bounds[0] + explicitCamera.bounds[3] + 1) / 2,
+        (explicitCamera.bounds[1] + explicitCamera.bounds[4] + 1) / 2,
+        (explicitCamera.bounds[2] + explicitCamera.bounds[5] + 1) / 2,
       ], '观测区域');
     }
-    if (explicit?.bounds || explicit?.target || explicit?.cameraAt) {
-      const resolvedTarget: [number, number, number] = explicit.target
-        ? [...explicit.target]
-        : explicit.bounds
+    if (explicitCamera.bounds || explicitCamera.target || explicitCamera.cameraAt) {
+      const resolvedTarget: [number, number, number] = explicitCamera.target
+        ? [...explicitCamera.target]
+        : explicitCamera.bounds
           ? [
-            (explicit.bounds[0] + explicit.bounds[3] + 1) / 2,
-            (explicit.bounds[1] + explicit.bounds[4] + 1) / 2,
-            (explicit.bounds[2] + explicit.bounds[5] + 1) / 2,
+            (explicitCamera.bounds[0] + explicitCamera.bounds[3] + 1) / 2,
+            (explicitCamera.bounds[1] + explicitCamera.bounds[4] + 1) / 2,
+            (explicitCamera.bounds[2] + explicitCamera.bounds[5] + 1) / 2,
           ]
           : [pos.x, pos.y + 1.6, pos.z];
-      const focusLower = focus.toLowerCase();
       const matchedExplicitBp = focusLower
         ? this.viewerBuildingCatalog().find(entry => focusLower.includes(entry.key.toLowerCase()) || focusLower.includes(entry.name.toLowerCase()))
         : undefined;
       const explicitPreview = matchedExplicitBp ? resolveBlueprintPreview(matchedExplicitBp.key, matchedExplicitBp.name) : null;
-      const layout: GodViewLayout = explicit.layout ?? (explicit.cameraAt ? 'hero' : (explicitPreview ? 'compare' : defaultLayout));
-      const label = explicit.label || (focus ? focus.slice(0, 28) : explicit.cameraAt ? '无人机侦察' : '指定位置观测');
+      const layout: GodViewLayout = explicitCamera.layout ?? (explicitCamera.cameraAt ? 'hero' : (explicitPreview ? 'compare' : defaultLayout));
+      const label = explicitCamera.label || (focus ? focus.slice(0, 28) : explicitCamera.cameraAt ? '无人机侦察' : '指定位置观测');
       const showcase: GodViewShowcaseEvent = {
-        key: explicit.cameraAt ? 'drone' : 'targeted-godview',
+        key: explicitCamera.cameraAt ? 'drone' : 'targeted-godview',
         name: label,
-        ...(explicit.bounds ? { bounds: explicit.bounds } : {}),
+        ...(explicitCamera.bounds ? { bounds: explicitCamera.bounds } : {}),
         target: resolvedTarget,
-        ...(explicit.cameraAt ? { cameraAt: explicit.cameraAt } : {}),
+        ...(explicitCamera.cameraAt ? { cameraAt: explicitCamera.cameraAt } : {}),
         ...(focus ? { focus: focus.slice(0, 80) } : {}),
-        preset: explicit.cameraAt ? 'iso' : 'orbit',
+        preset: explicitCamera.cameraAt ? 'iso' : 'orbit',
         durationMs: 25_000,
       };
       return {
@@ -6345,17 +6455,16 @@ export class MinecraftWorld implements World {
           target: resolvedTarget,
           label,
           dimension: String(bot.game.dimension ?? 'minecraft:overworld'),
-          showBounds: explicit.showBounds ?? Boolean(explicit.bounds),
-          showPlayer: explicit.showPlayer ?? true,
+          showBounds: explicitCamera.showBounds ?? Boolean(explicitCamera.bounds),
+          showPlayer: explicitCamera.showPlayer ?? true,
           ...(explicitPreview && layout === 'compare' ? { blueprintPreview: explicitPreview.preview } : {}),
-          ...explicit,
+          ...explicitCamera,
         },
         showcase,
         ...(explicitPreview ? { blueprintSummary: explicitPreview.summary } : {}),
       };
     }
     const catalog = this.viewerBuildingCatalog();
-    const focusLower = focus.toLowerCase();
     let matched: GodViewBuildingEntry | undefined;
     if (focusLower) {
       matched = catalog.find(entry => focusLower.includes(entry.key.toLowerCase()) || focusLower.includes(entry.name.toLowerCase()));
@@ -6368,7 +6477,7 @@ export class MinecraftWorld implements World {
     }
     if (matched) {
       const bpData = resolveBlueprintPreview(matched.key, matched.name);
-      const resolvedLayout: GodViewLayout = explicit?.layout ?? (bpData ? 'compare' : defaultLayout);
+      const resolvedLayout: GodViewLayout = explicitCamera.layout ?? (bpData ? 'compare' : defaultLayout);
       return {
         options: {
           layout: resolvedLayout,
@@ -6378,7 +6487,7 @@ export class MinecraftWorld implements World {
           showBounds: true,
           showPlayer: true,
           ...(bpData && resolvedLayout === 'compare' ? { blueprintPreview: bpData.preview } : {}),
-          ...explicit,
+          ...explicitCamera,
         },
         showcase: {
           key: matched.key,
@@ -7346,6 +7455,7 @@ export class MinecraftWorld implements World {
     switch (op.kind) {
       case 'query': return { text: this.blueprintQuery() };
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
+      case 'plan': return this.blueprintPlan(op.request);
       case 'unload': return { text: this.blueprintUnload(op.key) };
       case 'inspect': return this.blueprintInspect(op);
       case 'prep': return this.blueprintPrep(op.key);
@@ -7362,13 +7472,20 @@ export class MinecraftWorld implements World {
     const rows = listBlueprintCatalog({ query });
     if (rows.length === 0) {
       return {
-        text: '[mc_blueprint] 没有匹配的现成蓝图。省略 query（catalog:{}）可查看全部内置精品模板；若需定制特殊地形/造型，也可直接调用 design 或 save 由大模型现算蓝图。',
+        text: '[mc_blueprint] 没有匹配的现成蓝图。省略 query（catalog:{}）看全部模板；修路/稻田/广场可直接用 plan（零模型开销），定制造型用 design/save。',
         meta: { blueprintCatalog: rows },
       };
     }
-    const header = `【内置精品蓝图库 · 共 ${rows.length} 套】优先选用现成优秀模板（import_template 导入，缺某种料可直接 replace_material 一键换本地易得方块）；若均不匹配特殊地形改建或定制造型，也开放 design / save 由大模型直接生成。`;
+    const compactMode = !query?.trim() && rows.length > 6;
+    const header = compactMode
+      ? `【内置精品蓝图库 · 共 ${rows.length} 套（紧凑索引）】选定后用 import_template 导入或 catalog:{query:"关键词"} 看详情；修路/稻田/广场亦可直接用 plan 按实时地形现算。`
+      : `【内置精品蓝图库 · 匹配 ${rows.length} 套】用 import_template 导入（缺料可用 replace_material 换本地材料）。`;
     const body = rows.map(row => {
-      const topMats = row.materialBlocks.slice(0, 6).map(({ block, count }) => `${block.replace(/^minecraft:/u, '')}×${count}`).join('、');
+      const topMats = row.materialBlocks.slice(0, compactMode ? 3 : 6)
+        .map(({ block, count }) => `${block.replace(/^minecraft:/u, '')}×${count}`).join('、');
+      if (compactMode) {
+        return `[${row.category}] ${row.id} · ${row.name} (${row.sizeXYZ.join('×')}, ${row.blockCount}格) — ${topMats}`;
+      }
       const moreMats = row.materialBlocks.length > 6 ? ` 等 ${row.materialBlocks.length} 种` : '';
       return [
         `[${row.category}] ${row.id} · ${row.name} · ${row.sizeXYZ.join('×')} · ${row.blockCount} 格`,
@@ -7376,8 +7493,47 @@ export class MinecraftWorld implements World {
         `主要用料：${topMats}${moreMats}`,
         `说明：${row.caveat}（${row.provenance.author} · ${row.provenance.license}）`,
       ].join('\n');
-    }).join('\n\n');
-    return { text: `${header}\n\n${body}`, meta: { blueprintCatalog: rows } };
+    }).join(compactMode ? '\n' : '\n\n');
+    return { text: `${header}\n${body}`, meta: { blueprintCatalog: rows } };
+  }
+
+  private blueprintPlan(req: LandscapePlanRequest): ToolOutcome {
+    const occupied = this.blueprints.get(req.key) || this.designInFlight?.key === req.key
+      || [...this.blueprintReadyDrafts.values(), ...this.blueprintStreams.values()].some(draft => draft.label.key === req.key);
+    if (occupied) return { text: `[mc_blueprint 失败] 键「${req.key}」已有设计或草稿，请换一个新键（或先 unload）。`, failed: true };
+    const bot = this.bridge?.bot;
+    const p = bot?.entity?.position;
+    const fallbackOrigin: PositionXYZ = p ? [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)] : [0, 64, 0];
+    const sampler = this.makeLandscapeSampler(bot);
+    const planned = planLandscapeBlueprint(req, fallbackOrigin, sampler);
+    if ('error' in planned) return { text: `[mc_blueprint 失败] ${planned.error}`, failed: true };
+    const label: BlueprintLabel = { key: req.key, name: planned.submission.name };
+    const prepared = this.blueprintPrepare(label, planned.submission, null);
+    if (!prepared.ok) return { text: prepared.receipt, failed: true };
+    const promoted = this.blueprintPromote(prepared.draft);
+    if (!promoted.ok) return { text: promoted.receipt, failed: true };
+    this.plannedAnchors.set(req.key, [...planned.recommendedAnchor]);
+    const prepPlan = buildBlueprintPrepPlan({
+      key: promoted.design.key,
+      name: promoted.design.name,
+      sizeXYZ: promoted.design.blueprint.size_xyz,
+      steps: this.blueprintRemainingBill(promoted.design.key),
+    }, this.stockNow());
+    const prepSummary = formatBlueprintPrepPlan(prepPlan, { compact: true });
+    const fitLine = assessBlueprintTerrainFit(
+      promoted.design.blueprint.layers,
+      planned.recommendedAnchor,
+      sampler,
+      req.key,
+    );
+    const previewCmd = `mc_review_view {"mode":"godview","purpose":"prebuild_review","focus":"${req.key}","godview":{"blueprint":"${req.key}","anchor":[${planned.recommendedAnchor.join(',')}]}}`;
+    return {
+      text: `${promoted.receipt}\n${planned.summary}\n${fitLine}\n${prepSummary}\n[施工前 VLM 预演验收] 建议先执行 ${previewCmd}，确认设计图与现场地形无误后再施工（mc_do build blueprint:"${req.key}" at:[${planned.recommendedAnchor.join(',')}]）。`,
+      meta: {
+        blueprintPlan: { ...planned.stats, key: req.key, recommendedAnchor: planned.recommendedAnchor },
+        blueprintPrep: prepPlan,
+      },
+    };
   }
 
   private importBlueprintTemplate(id: string, label: BlueprintLabel): ToolOutcome {
@@ -7400,7 +7556,7 @@ export class MinecraftWorld implements World {
     }, this.stockNow());
     const prepSummary = formatBlueprintPrepPlan(prepPlan, { compact: true });
     return {
-      text: `${promoted.receipt}\n模板来源 ${id} · ${provenance.license}。 ${caveat} 导入已完成，施工前先用 mc_scout 预演。\n${prepSummary}\n（查看完整分项备料/工序清单可调 mc_blueprint {"prep":{"key":"${label.key}"}}）`,
+      text: `${promoted.receipt}\n模板来源 ${id} · ${provenance.license}。 ${caveat} 导入已完成。\n${prepSummary}\n（施工前可先用 mc_review_view {"mode":"godview","purpose":"prebuild_review","focus":"${label.key}","godview":{"blueprint":"${label.key}","anchor":[x,y,z]}} 做 3D 选址预演验收；详细工序查 mc_blueprint {"prep":{"key":"${label.key}"}}）`,
       meta: { blueprintTemplate: { id, key: label.key, versionId: promoted.design.versionId, provenance }, blueprintPrep: prepPlan },
     };
   }
@@ -7993,6 +8149,7 @@ export class MinecraftWorld implements World {
   /** `{unload}`:设计连缓存一起删,本世界的施工进度跟着没 */
   protected blueprintUnload(key: string): string {
     this.markBlueprintMutation(key);
+    this.plannedAnchors.delete(key);
     const had = this.blueprints.get(key);
     const drafted = [
       ...[...this.blueprintStreams].filter(([, draft]) => draft.label.key === key).map(([id]) => id),
@@ -8478,6 +8635,7 @@ export class MinecraftWorld implements World {
     const request = this.host?.designMinecraftBlueprint;
     if (!request) return { text: '[mc_blueprint 未受理] 后台构思模型未配置。可以自己用 save 交稿。', failed: true };
     if (this.designInFlight) return { text: `蓝图构思 ${this.designInFlight.id} 仍在进行。`, failed: true };
+    if (op.at) this.plannedAnchors.set(op.key, [...op.at]);
     const job: BlueprintDesignJob = { id: createBlueprintJobId(), key: op.key, name: op.name ?? undefined, at: Date.now(),
       baseVersionId: this.blueprints.get(op.key)?.versionId ?? null,
       baseGeneration: this.blueprintMutationOf(op.key), outputVersionId: null,

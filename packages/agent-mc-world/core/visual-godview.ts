@@ -17,6 +17,10 @@ export interface GodViewOptions {
   target?: [number, number, number];
   cameraAt?: [number, number, number];
   bounds?: [number, number, number, number, number, number];
+  /** Optional loaded blueprint key for pre-build or post-build 3D Design vs World compare. */
+  blueprint?: string;
+  /** Optional proposed world anchor [x,y,z] for pre-build VLM preview of an unbound blueprint. */
+  anchor?: [number, number, number];
   label?: string;
   layout?: GodViewLayout;
   azimuthDeg?: number;
@@ -95,14 +99,16 @@ export interface GodViewShowcaseEvent {
 
 export const GODVIEW_COMPACT_SCHEMA = {
   type: 'object',
-  description: 'Optional close-up drone/orbit camera (<=96m loaded chunks): {target:[x,y,z], camera_at?:[x,y,z], bounds?, layout?:compare|quad|hero|iso_top, azimuth?, elevation?, distance?, fov?, show_bounds?, focus_fade?, label?}. Bound blueprints default to compare (left=3D design, right=same-angle world).',
+  description: 'Close-up 3D drone/orbit/compare (<=96m): {blueprint?, anchor?:[x,y,z], target?, camera_at?, bounds?, layout?:compare|quad|hero|iso_top, azimuth?, elevation?, distance?, label?}. Works pre-build (unbound blueprint+anchor) & post-build (compare: left=3D design, right=live site).',
 } as const;
 
 export const GODVIEW_CAMERA_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  description: 'Close-up architectural orbit / drone framing within client-loaded chunks (<=96m). Bound blueprints default to side-by-side 3D Design vs Actual comparison (compare); otherwise tight 24deg close-up 4-corner orbit.',
+  description: 'Close-up architectural orbit / drone framing within client-loaded chunks (<=96m). Supports both pre-build preview (blueprint + anchor) and post-build side-by-side 3D Design vs Actual comparison (compare).',
   properties: {
+    blueprint: { type: 'string', maxLength: 48 },
+    anchor: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     target: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     camera_at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     bounds: { type: 'array', items: { type: 'number' }, minItems: 6, maxItems: 6 },
@@ -127,6 +133,10 @@ export function normalizeGodViewInput(raw: unknown): GodViewOptions | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const g = raw as Record<string, unknown>;
   const aliasMap: Record<string, keyof GodViewOptions> = {
+    blueprint: 'blueprint',
+    key: 'blueprint',
+    anchor: 'anchor',
+    at: 'anchor',
     target: 'target',
     camera_at: 'cameraAt',
     cameraAt: 'cameraAt',
@@ -167,11 +177,18 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   if (!godview || typeof godview !== 'object' || Array.isArray(godview)) return 'godview 必须是对象';
   const g = godview as Record<string, unknown>;
   const allowed = new Set([
+    'blueprint', 'key', 'anchor', 'at',
     'target', 'cameraAt', 'camera_at', 'bounds', 'label', 'layout', 'azimuthDeg', 'azimuth',
     'elevationDeg', 'elevation', 'distance', 'fov', 'showBounds', 'show_bounds', 'showPlayer', 'show_player',
     'focusFade', 'focus_fade', 'span', 'width', 'height', 'dimension',
   ]);
   if (Object.keys(g).some(k => !allowed.has(k))) return 'godview 含未知字段';
+  const bpVal = g.blueprint ?? g.key;
+  const anchorVal = g.anchor ?? g.at;
+  if (bpVal !== undefined && (typeof bpVal !== 'string' || !bpVal.trim() || bpVal.length > 48)) {
+    return 'godview.blueprint 必须是 1..48 字符的蓝图键';
+  }
+  if (anchorVal !== undefined && !tuple(anchorVal, 3)) return 'godview.anchor 必须是有限坐标 [x,y,z]';
   const targetVal = g.target;
   const cameraAtVal = g.cameraAt ?? g.camera_at;
   const azimuthVal = g.azimuthDeg ?? g.azimuth;
@@ -243,6 +260,7 @@ export function serializeBlueprintForGodView(
   const voxels: number[] = [];
   const matCounts = new Map<string, number>();
   let hasDoor = false, hasStair = false, hasBed = false, hasStorage = false, hasWorkstation = false, hasLight = false;
+  let hasFarmland = false, hasWater = false, hasCrop = false, hasRoadSurface = false;
   let topCrenellation = false;
   const layerCounts = new Array<number>(sy).fill(0);
 
@@ -272,6 +290,10 @@ export function serializeBlueprintForGodView(
         if (bare === 'chest' || bare === 'barrel' || bare === 'trapped_chest') hasStorage = true;
         if (bare === 'crafting_table' || bare === 'furnace' || bare === 'smoker' || bare === 'blast_furnace') hasWorkstation = true;
         if (/(?:^|_)(?:torch|lantern|campfire|glowstone|sea_lantern|shroomlight)$/.test(bare)) hasLight = true;
+        if (bare === 'farmland') hasFarmland = true;
+        if (bare === 'water') hasWater = true;
+        if (bare === 'wheat' || bare === 'carrots' || bare === 'potatoes' || bare === 'beetroots') hasCrop = true;
+        if (bare === 'dirt_path' || bare === 'cobblestone_wall' || bare === 'stone_brick_wall') hasRoadSurface = true;
         if (y >= sy - 2 && (bare.endsWith('_wall') || bare.endsWith('_slab')) && (x === 0 || x === sx - 1 || z === 0 || z === sz - 1)) {
           topCrenellation = true;
         }
@@ -281,12 +303,19 @@ export function serializeBlueprintForGodView(
   const blockCount = voxels.length / 4;
   if (blockCount === 0) return null;
 
-  // Classify roof silhouette to prevent VLM false positives on flat crenellated castles / pavilions
+  const isPaddy = hasFarmland || hasCrop;
+  const isOpenRoadOrPlaza = !isPaddy && sy <= 5 && Math.max(sx, sz) >= 9 && (hasRoadSurface || layerCounts[sy - 1] <= Math.ceil(sx * sz * 0.15));
+
+  // Classify roof silhouette to prevent VLM false positives on flat crenellated castles / pavilions / open landscapes
   const topY = sy - 1;
   const topFill = layerCounts[topY] / Math.max(1, sx * sz);
   const subTopFill = sy >= 2 ? layerCounts[topY - 1] / Math.max(1, sx * sz) : 0;
   let roofHint = '自定义轮廓';
-  if (topCrenellation || (sy >= 5 && topFill < 0.35 && subTopFill < 0.45 && (layerCounts[Math.max(0, topY - 2)] / Math.max(1, sx * sz)) >= 0.4)) {
+  if (isPaddy) {
+    roofHint = '露天农田/梯田稻田（无屋顶，含灌溉水渠与耕地）';
+  } else if (isOpenRoadOrPlaza) {
+    roofHint = '露天道路/广场基建（无屋顶，含路面与路灯）';
+  } else if (topCrenellation || (sy >= 5 && topFill < 0.35 && subTopFill < 0.45 && (layerCounts[Math.max(0, topY - 2)] / Math.max(1, sx * sz)) >= 0.4)) {
     roofHint = '平顶/垛口平台或角楼结构（顶层敞开属设计特征）';
   } else if (topFill < 0.35 && sy >= 5 && layerCounts[Math.max(0, topY - 1)] > layerCounts[topY]) {
     roofHint = '收尖坡顶/攒尖顶';
@@ -299,15 +328,30 @@ export function serializeBlueprintForGodView(
     .slice(0, 4)
     .map(([m]) => m)
     .join('/');
-  const present = [
-    hasDoor ? '门' : '',
-    hasStair ? '楼梯/梯子' : '',
-    hasBed ? '床' : '',
-    hasStorage ? '箱子/木桶' : '',
-    hasWorkstation ? '工作台/熔炉' : '',
-    hasLight ? '照明' : '',
-  ].filter(Boolean);
-  const missingCore = [
+  const present = isPaddy
+    ? [
+        hasFarmland ? '耕地' : '',
+        hasWater ? '灌溉水渠' : '',
+        hasCrop ? '作物' : '',
+        hasDoor ? '栅栏门' : '',
+        hasLight ? '夜间照明' : '',
+        hasStorage ? '收储木桶/箱' : '',
+      ].filter(Boolean)
+    : isOpenRoadOrPlaza
+    ? [
+        hasStair ? '坡道阶梯' : '',
+        hasLight ? '路灯照明' : '',
+        hasRoadSurface ? '路缘/护栏' : '',
+      ].filter(Boolean)
+    : [
+        hasDoor ? '门' : '',
+        hasStair ? '楼梯/梯子' : '',
+        hasBed ? '床' : '',
+        hasStorage ? '箱子/木桶' : '',
+        hasWorkstation ? '工作台/熔炉' : '',
+        hasLight ? '照明' : '',
+      ].filter(Boolean);
+  const missingCore = (isPaddy || isOpenRoadOrPlaza) ? [] : [
     !hasDoor ? '门' : '',
     sy >= 7 && !hasStair ? '上下楼梯' : '',
     !hasBed ? '床' : '',
@@ -315,9 +359,9 @@ export function serializeBlueprintForGodView(
     !hasWorkstation ? '工作台/熔炉' : '',
   ].filter(Boolean);
 
-  const summary = `蓝图「${displayName}」(${sx}×${sy}×${sz}，共${blockCount}格实块；屋顶设计：${roofHint}；主材：${topMats}`
+  const summary = `蓝图「${displayName}」(${sx}×${sy}×${sz}，共${blockCount}格实块；形态：${roofHint}；主材：${topMats}`
     + (present.length ? `；已含：${present.join('、')}` : '')
-    + (missingCore.length ? `；设计未含：${missingCore.join('、')}` : '；生活设施齐全')
+    + (missingCore.length ? `；设计未含：${missingCore.join('、')}` : (isPaddy || isOpenRoadOrPlaza ? '；露天基建/景观' : '；生活设施齐全'))
     + ')';
 
   return {

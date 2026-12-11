@@ -19,6 +19,8 @@ const curatedNewIds = [
   'cherry-teahouse',
   'courtyard-well-plaza',
   'nordic-longhouse',
+  'terraced-rice-paddy',
+  'lantern-stone-road-segment',
 ] as const;
 
 const proceduralIds = [

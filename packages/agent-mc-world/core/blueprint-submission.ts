@@ -11,63 +11,25 @@ import {
 } from './blueprint-patch.ts';
 import type { BlueprintVersionIdentity } from './blueprint-resource.ts';
 import { BLUEPRINT_SUPPORT_DOC, type BlueprintStateFailure } from './blueprint-registry.ts';
+import type { LandscapeKind, LandscapePlanRequest, LandscapePointInput, PaddyCrop } from './blueprint-landscape.ts';
 import { zhName } from './names.ts';
 
 
 /** 交稿格式那一段。认知档的 brief 读这一份;交上来的东西过同一个 save。 */
 const BLUEPRINT_FORMAT_DOC = [
-  '交稿格式二选一：',
-  '1) 声明式原语 ops（建筑首选，自动处理朝向/门窗/轮廓）:',
-  '{"key":"<键>","name":"<人话名字>","site_mode":"new|retrofit","size_xyz":[X,Y,Z],"fill_default":"air|structure_void",',
-  ' "ops":[{"op":"plinth",...},{"op":"frame",...},{"op":"walls",...},{"op":"gable_roof",...},{"op":"porch",...},{"op":"chimney",...},{"op":"flower_box",...},{"op":"lantern_post",...},{"op":"archway",...}]}',
-  '2) Palette 矩阵方案:',
-  '{"key":"<键>","name":"<人话名字>","site_mode":"new|retrofit","size_xyz":[X,Y,Z],"axis_order":"YZX",',
-  ' "palette":["minecraft:air","minecraft:oak_planks","minecraft:oak_stairs[facing=north,half=bottom]"],',
-  ' "layers":[ 第0层, 第1层, … ]}',
-  '· layers[y][z][x] 是 palette 的整数索引;实际画出的矩阵是尺寸权威,size_xyz 写偏会按实测尺寸登记并在回执说明;',
-  '· y=0 是最低层(地面那层),X 从西到东,Z 从北到南;',
-  '· site_mode 必须选:new=空地新建;retrofit=在现有结构上改,第一次 build 只探测不动方块。'
-    + '两种一样:矩阵里有冲突格就得审阅后带 confirm:true 才清掉,谁都不会自动清场;',
-  '· palette 写完整的 Java block-state 串,带属性就整串写;不写属性会按 1.20.6 的默认值补;',
-  `· 不限某一条边;palette 编码后的整份输出 ≤${BLUEPRINT_MAX_OUTPUT_CHARS} 字符,超了按层 append 也不会绕过总预算;`,
-  '· 不属于设计的格默认用 minecraft:structure_void(保留原状);minecraft:air 只表示明确清空,施工仍需 confirm:true;',
-  '· 水/岩浆源、耕地、土径、age=0 作物、火会编译成桶/工具/种植动作;'
-    + '刷怪塔、农场、陷阱坑与红石机构都按最终方块状态画进同一张图;',
-  '· 流动液体、成熟作物等过程状态不收;传送门等没有可靠施工动作的状态仍会点名拒收;',
-  '· 门、床这类占两格的:只写主部件那一格与它的从部件(上半格/床头),两格都要在矩阵里对得上。',
-  BLUEPRINT_SUPPORT_DOC,
+  'save 格式二选一：1) ops 原语 {"key","site_mode":"new|retrofit","size_xyz":[X,Y,Z],"ops":[...]}；2) Palette 矩阵 {"key","site_mode","size_xyz","axis_order":"YZX","palette":[...],"layers":[[[...]]]}（y=0最低，X西→东，Z北→南）。',
+  `总编码≤${BLUEPRINT_MAX_OUTPUT_CHARS}字；非设计格用 minecraft:structure_void，air 表示清空（清场需 confirm:true）；水/耕地/土径/age=0作物自动编译为桶/锄/锹/种植动作；作物下方画 farmland，门/床须含主从两格。`,
 ].join('\n');
 
 /** 蓝图工具的用法说明(schema description) */
 export const BLUEPRINT_CATALOG_QUERY_MAX = 160;
 
 export const BLUEPRINT_DOC = [
-  '一次只受理一项蓝图操作（建房/造景优先查阅内置精品模板库 catalog + import_template，可配 replace_material 一键换料；若现成模板不满足特殊地形/改建/定制创意，也开放 design 或 save 直接生成）:',
-  '· {"catalog":{"query":"城堡"}} —— 搜索内置精品参考模板（涵盖住宅大厅、城堡防御、村落工坊、东方奇幻、园林地标等 22 套）。catalog:{} 列出全部模板；只返回尺寸、用料和说明。',
-  '· {"import_template":{"id":"stone-castle-keep","key":"my-keep"}} —— 把选中的现成模板装载为新蓝图。'
-    + '可加 name；已有键须保留。导入后会自动附带备料工序拆解，缺料可用 replace_material 换成本地易得材料，并用 mc_scout 预演后施工。',
-  '· {"prep":{"key":"my-keep"}} —— 按当前随身与箱库库存，把该蓝图剩余方块拆解为四段工序：①箱库直取 ②原材料采集 ③烧炼与合成加工（含燃料/切石机提示）④专用泥土脚手架与工具准备，以及可选本地换料提示。',
-  '· {"design":{"key":"…","at":[x,y,z],"size":[sx,sy,sz],"brief":"…"}} —— 当现成模板均不匹配特殊地形改建或定制风格时，由强模型结合现场高程与库存现算精确体素蓝图（单模块体积 ≤2800 格）。',
-  '· {"save":{…}} —— 直接交一份大模型生成的设计（支持 ops 声明式原语或 palette 矩阵）;',
-  '  太大就分批:每批带同样的 key/size_xyz/palette,加 "append":true,layers 只放接着的几层。'
-    + '分批齐了先成为 draft,不会替换当前可执行版本。',
-  '  替换已有工地的设计也会先成为 draft，回执会列出明确清空格的变化。',
-  '· {"inspect":{"key":"castle","cells":[[0,0,0]]}} —— 读局部 [x,y,z] 的精确设计状态与版本摘要。',
-  '· {"replace_material":{"key":"home-v2","from":"white_wool","to":"spruce_planks"}} —— '
-    + '一键整图换料（支持多条 replacements:[{from,to,y_min?,y_max?}]），自动保留朝向等属性并保留当前工地锚点，换完直接 build 续建。',
-  '· {"patch":{"key":"castle","base_content_hash":"…","edits":[{"at":[0,0,0],"from":"minecraft:stone","to":"minecraft:cobblestone"}]}}'
-    + ' —— 只改点名格并重新编译成草稿，其他格保留；核对后 accept，再用 mc_scout 复测工地。',
-  '· {"accept":{"key":"farm-v2","version_id":"…","content_hash":"…"}} —— '
-    + '核对回执里的版本与摘要后,把完整 draft 提升成当前可执行版本。',
-  '· {"reserve_override":{"reason":"紧急脱困","ttl_sec":30,"max_blocks":8}} —— '
-    + '限时借用蓝图保留料;原因、时效和最大块数缺一不可,用后标记需补料。',
-  '· {} —— 看现在装载着哪几份、施工到哪儿了、还缺什么。',
-  '· {"unload":"home-v2"} —— 卸掉一份(设计连缓存一起没,本世界的施工进度也没)。',
-  '装载着的图用 mc_do 的 build 施工:{"skill":"build","blueprint":"farm-v2","at":[x,y,z]}。',
-  BLUEPRINT_MATERIAL_NOTE,
-  'retrofit 首次只做初探。两种工地同待遇:有冲突格就要审阅无误后同锚点加 "confirm":true,'
-    + '才会清掉那些格再施工——没有哪一种会自动清场。',
-  '',
+  '一次只受理一项操作（先选模板或零开销 plan；开工前建议 mc_review_view purpose:"prebuild_review" 3D 预演验收，完工后 build_critique 对比）：',
+  '· catalog:{query?} 搜 24 套模板（省略 query 返回紧凑索引）| import_template:{id,key,name?} 装载模板。',
+  '· plan:{kind:"road|paddy|plaza",key,...} 零模型开销按实时地形现算：road(from,to 支持坐标或既有蓝图键,width?:3|5,style?:cobble|stone|path|wood)、paddy(at?,size?:[11,11],crop?:wheat|carrots|potatoes|beetroots,terraces?:1|2)、plaza(at?,size?:[9,9])。',
+  '· prep:{key} 四段备料工序 | design:{key,brief,at?,size?} 强模型定制（≤2800格）| save/patch/accept/inspect/replace_material/reserve_override/{}/unload。',
+  '施工：mc_do {"skill":"build","blueprint":"<key>","at":[x,y,z]}。',
   BLUEPRINT_FORMAT_DOC,
 ].join('\n');
 
@@ -82,6 +44,7 @@ export type BlueprintOp =
   | { kind: 'query' }
   | { kind: 'catalog'; query?: string }
   | { kind: 'import'; id: string; label: BlueprintLabel }
+  | { kind: 'plan'; request: LandscapePlanRequest }
   | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
   | { kind: 'prep'; key: string }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
@@ -95,7 +58,7 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-const BLUEPRINT_OPERATIONS = ['save', 'design', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'plan', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
 
 function parseMaterialReplacements(body: Record<string, unknown>): BlueprintMaterialReplacement[] | { error: string } {
   const listRaw: unknown[] = [];
@@ -242,6 +205,90 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) return { error: 'import_template.id 要填目录中的模板 ID' };
     return { kind: 'import', id, label };
+  }
+  if (which === 'plan') {
+    const allowedPlanKeys = new Set(['kind', 'key', 'name', 'from', 'to', 'at', 'width', 'size', 'style', 'crop', 'terraces', 'lanterns']);
+    if (Object.keys(body).some(key => !allowedPlanKeys.has(key))) {
+      return { error: 'plan 只接受 kind、key 及可选 name/from/to/at/width/size/style/crop/terraces/lanterns' };
+    }
+    const rawKind = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : '';
+    const kindMap: Record<string, LandscapeKind> = {
+      road: 'road', path: 'road', bridge: 'road', street: 'road',
+      paddy: 'paddy', farm: 'paddy', field: 'paddy', rice: 'paddy', terrace: 'paddy',
+      plaza: 'plaza', square: 'plaza', hub: 'plaza', courtyard: 'plaza',
+    };
+    const kind = kindMap[rawKind];
+    if (!kind) return { error: 'plan.kind 必须是 road（道路）、paddy/farm（稻田/农田）或 plaza（广场）' };
+    const parsePoint = (val: unknown, field: string): LandscapePointInput | undefined | { error: string } => {
+      if (val === undefined) return undefined;
+      if (typeof val === 'string') {
+        const s = val.trim();
+        return s ? s : { error: `plan.${field} 蓝图键不能为空` };
+      }
+      if (Array.isArray(val) && (val.length === 2 || val.length === 3) && val.every(n => typeof n === 'number' && Number.isFinite(n))) {
+        return val.length === 2
+          ? [Math.round(val[0] as number), Math.round(val[1] as number)]
+          : [Math.round(val[0] as number), Math.round(val[1] as number), Math.round(val[2] as number)];
+      }
+      return { error: `plan.${field} 须是 [x,z]、[x,y,z] 或既有蓝图键` };
+    };
+    const fromPt = parsePoint(body.from, 'from');
+    if (fromPt && typeof fromPt === 'object' && 'error' in fromPt) return fromPt;
+    const toPt = parsePoint(body.to, 'to');
+    if (toPt && typeof toPt === 'object' && 'error' in toPt) return toPt;
+    let atPt: [number, number, number] | [number, number] | undefined;
+    if (body.at !== undefined) {
+      if (!Array.isArray(body.at) || (body.at.length !== 2 && body.at.length !== 3)
+        || !body.at.every(n => typeof n === 'number' && Number.isFinite(n))) {
+        return { error: 'plan.at 须是 [x,z] 或 [x,y,z] 坐标' };
+      }
+      atPt = body.at.length === 2
+        ? [Math.round(body.at[0] as number), Math.round(body.at[1] as number)]
+        : [Math.round(body.at[0] as number), Math.round(body.at[1] as number), Math.round(body.at[2] as number)];
+    }
+    let sizePair: [number, number] | undefined;
+    if (body.size !== undefined) {
+      if (!Array.isArray(body.size) || body.size.length !== 2
+        || !body.size.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 7 && n <= 19)) {
+        return { error: 'plan.size 须是 [sx, sz]（每维 7..19 的整数）' };
+      }
+      sizePair = [body.size[0] as number, body.size[1] as number];
+    }
+    const width = body.width === undefined ? undefined : body.width;
+    if (width !== undefined && width !== 3 && width !== 5) {
+      return { error: 'plan.width 只支持 3 或 5' };
+    }
+    const terraces = body.terraces === undefined ? undefined : body.terraces;
+    if (terraces !== undefined && terraces !== 1 && terraces !== 2) {
+      return { error: 'plan.terraces 只支持 1（平田）或 2（双层梯田）' };
+    }
+    const crop = body.crop === undefined ? undefined : String(body.crop).trim().toLowerCase();
+    if (crop !== undefined && !['wheat', 'carrots', 'potatoes', 'beetroots'].includes(crop)) {
+      return { error: 'plan.crop 只支持 wheat、carrots、potatoes、beetroots' };
+    }
+    if (body.style !== undefined && (typeof body.style !== 'string' || body.style.length > 24)) {
+      return { error: 'plan.style 必须是字符串（如 cobble/stone/path/wood/rural）' };
+    }
+    if (body.lanterns !== undefined && typeof body.lanterns !== 'boolean') {
+      return { error: 'plan.lanterns 必须是布尔值' };
+    }
+    return {
+      kind: 'plan',
+      request: {
+        kind,
+        key: label.key,
+        ...(label.name ? { name: label.name } : {}),
+        ...(fromPt !== undefined ? { from: fromPt } : {}),
+        ...(toPt !== undefined ? { to: toPt } : {}),
+        ...(atPt !== undefined ? { at: atPt } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(sizePair !== undefined ? { size: sizePair } : {}),
+        ...(body.style !== undefined ? { style: body.style.trim().toLowerCase() } : {}),
+        ...(crop !== undefined ? { crop: crop as PaddyCrop } : {}),
+        ...(terraces !== undefined ? { terraces } : {}),
+        ...(body.lanterns !== undefined ? { lanterns: body.lanterns } : {}),
+      },
+    };
   }
   if (which === 'prep') {
     if (Object.keys(body).some(key => key !== 'key')) {

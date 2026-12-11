@@ -269,7 +269,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review scene visuals. mode:"godview" = pure-client 3D drone/aerial view (optional godview:{target,camera_at,bounds,layout}); submap=local BEV+6-view; first/third live, overview for seen terrain. structure_survey uses first/third.',
+    description: 'Review scene visuals. mode:"godview" = pure-client 3D drone/aerial/compare (purpose:"prebuild_review" previews unbound blueprint+anchor on live terrain before building; "build_critique" compares design vs built world); submap=local BEV+6-view; first/third live.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -567,13 +567,31 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     tags: ['write'],
     readOnlyCall: args => Object.keys(args).every(key => key === 'catalog' || key === 'inspect' || key === 'prep'),
     description:
-      'Manage Minecraft blueprints: design, catalog, import_template, prep (supply-chain breakdown: gather/smelt/craft/scaffolds), inspect, replace_material:{key,from,to} (1-call material swap, keeps anchor), '
-      + 'patch, save, accept, unload. Loaded blueprints drive mc_do build; designs survive world changes.',
+      'Manage Minecraft blueprints: catalog, import_template, plan (instant terrain-aware road/paddy/plaza generator, 0 LLM tokens), prep, design, inspect, replace_material, patch, save, accept, unload.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,
       additionalProperties: false,
       properties: {
+        plan: {
+          type: 'object', additionalProperties: false,
+          description: 'Instant local terrain-aware generator (0 LLM tokens) for roads connecting sites/coords, irrigated terraced paddy farms, or crossroads plazas.',
+          properties: {
+            kind: { type: 'string', enum: ['road', 'paddy', 'farm', 'plaza'] },
+            key: { type: 'string' },
+            name: { type: 'string' },
+            from: { description: 'road start: [x,z], [x,y,z], or bound blueprint key' },
+            to: { description: 'road end: [x,z], [x,y,z], or bound blueprint key' },
+            at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+            width: { type: 'integer', enum: [3, 5] },
+            size: { type: 'array', items: { type: 'integer', minimum: 7, maximum: 19 }, minItems: 2, maxItems: 2 },
+            style: { type: 'string', maxLength: 24 },
+            crop: { type: 'string', enum: ['wheat', 'carrots', 'potatoes', 'beetroots'] },
+            terraces: { type: 'integer', enum: [1, 2] },
+            lanterns: { type: 'boolean' },
+          },
+          required: ['kind', 'key'],
+        },
         design: {
           type: 'object', additionalProperties: false,
           description: 'Ask the configured deep-thinking design model to synthesize a site-adapted, voxel-exact blueprint from real local terrain, existing structures, and available materials. A result event follows; no construction starts.',

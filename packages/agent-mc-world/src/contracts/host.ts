@@ -86,7 +86,7 @@ export interface LLMUsage {
 export interface ModelFacts { model(): string; accepts(mime: string): boolean; contextWindow(): number | undefined }
 export type MinecraftSceneReview =
   | { kind: 'view'; png: Uint8Array; focus?: string; mode?: 'first' | 'third' | 'godview' | 'overview' | 'submap';
-      purpose?: 'general' | 'build_critique' | 'structure_survey';
+      purpose?: 'general' | 'build_critique' | 'prebuild_review' | 'structure_survey';
       /** Optional virtual drone / godview camera framing facts for VLM grounding. */
       drone?: {
         cameraMode?: 'orbit' | 'drone';
