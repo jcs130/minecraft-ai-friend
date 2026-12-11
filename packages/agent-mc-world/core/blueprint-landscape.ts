@@ -12,8 +12,9 @@
  *   and 4 cardinal approaches ready for roads to connect.
  */
 import { AXIS_ORDER, type PositionXYZ, type SizeXYZ } from './blueprint.ts';
+import { routeTerrainRoadAStar } from './blueprint-road-astar.ts';
 
-export type LandscapeKind = 'road' | 'paddy' | 'plaza';
+export type LandscapeKind = 'road' | 'paddy' | 'plaza' | 'grade';
 export type RoadStyle = 'cobble' | 'stone' | 'path' | 'wood';
 export type PaddyCrop = 'wheat' | 'carrots' | 'potatoes' | 'beetroots';
 export type PaddyStyle = 'rural' | 'stone' | 'wood';
@@ -56,6 +57,10 @@ export interface LandscapePlanRequest {
   terraces?: 1 | 2;
   /** Roadside/perimeter lighting (default true). */
   lanterns?: boolean;
+  /** Road routing mode: 'auto'/'organic' uses RoadWeaver A* + Bezier smoothing; 'straight' uses L-corridor. */
+  routing?: 'auto' | 'organic' | 'straight';
+  /** Foundation grading margin ring width around a building (2..6 blocks; default 3). */
+  margin?: number;
 }
 
 export interface LandscapePlanResult {
@@ -347,13 +352,21 @@ export function planRoadBlueprint(
   const lanterns = req.lanterns !== false;
 
   // Choose whichever L-path avoids existing bound sites & has gentler elevation profile
+  const routingMode = req.routing ?? 'auto';
+  const astarRoute = routingMode !== 'straight'
+    ? routeTerrainRoadAStar(start, end, sampler, { smooth: true })
+    : null;
   const candA = traceLPath(start[0], start[2], end[0], end[2], true);
   const candB = traceLPath(start[0], start[2], end[0], end[2], false);
-  const scorePath = (pts: Array<[number, number]>): { nodes: RoadNode[]; score: number; unloaded: number } => {
+  const scorePath = (
+    pts: Array<[number, number]>,
+    algorithm: 'astar_bezier' | 'fallback_l',
+  ): { nodes: RoadNode[]; score: number; unloaded: number; algorithm: 'astar_bezier' | 'fallback_l' } => {
     let hintY = start[1];
     let unloaded = 0;
     let siteHits = 0;
     let climb = 0;
+    let waterCount = 0;
     const raw: Array<{ x: number; z: number; y: number; water: boolean }> = [];
     for (let i = 0; i < pts.length; i++) {
       const [x, z] = pts[i]!;
@@ -369,12 +382,13 @@ export function planRoadBlueprint(
         y = water ? s.y + 1 : s.y;
         hintY = y;
       }
+      if (water) waterCount++;
       if (sites.some(box => insideBoxXZ(x, z, box))) siteHits++;
       raw.push({ x, z, y, water });
     }
     // Smooth slopes so consecutive road steps never exceed ±1 block vertical change
     const ys = raw.map(r => r.y);
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       for (let i = 1; i < ys.length - 1; i++) {
         if (!raw[i]!.water) {
           ys[i] = Math.round((ys[i - 1]! + ys[i]! * 2 + ys[i + 1]!) / 4);
@@ -393,12 +407,23 @@ export function planRoadBlueprint(
       const dz = i < raw.length - 1 ? next.z - r.z : r.z - prev.z;
       return { x: r.x, z: r.z, y: ys[i]!, water: r.water, dx: Math.sign(dx), dz: Math.sign(dz) };
     });
-    return { nodes, score: siteHits * 50 + climb * 2 + unloaded * 5, unloaded };
+    // Slight preference for organic A* Bezier route unless straight corridor is significantly flatter/shorter
+    const organicBonus = algorithm === 'astar_bezier' ? -2 : 0;
+    return {
+      nodes,
+      score: siteHits * 50 + climb * 2.2 + waterCount * 2.4 + unloaded * 5 + nodes.length * 0.25 + organicBonus,
+      unloaded,
+      algorithm,
+    };
   };
 
-  const evalA = scorePath(candA);
-  const evalB = scorePath(candB);
-  const chosen = evalA.score <= evalB.score ? evalA : evalB;
+  const candidates = [
+    ...(astarRoute ? [scorePath(astarRoute.points, 'astar_bezier')] : []),
+    scorePath(candA, 'fallback_l'),
+    scorePath(candB, 'fallback_l'),
+  ];
+  candidates.sort((a, b) => a.score - b.score);
+  const chosen = candidates[0]!;
   const nodes = chosen.nodes;
 
   const minY = Math.min(...nodes.map(n => n.y));
@@ -416,20 +441,21 @@ export function planRoadBlueprint(
     const prev = i > 0 ? nodes[i - 1]! : cur;
     const next = i + 1 < nodes.length ? nodes[i + 1]! : cur;
     const isCorner = i > 0 && i + 1 < nodes.length && (cur.x - prev.x !== next.x - cur.x || cur.z - prev.z !== next.z - cur.z);
+    const isDiagonal = cur.dx !== 0 && cur.dz !== 0;
     // Transverse vector perpendicular to travel direction
     const tx = cur.dz !== 0 ? 1 : 0;
     const tz = cur.dx !== 0 ? 1 : 0;
-    const stepUpFromPrev = i > 0 && cur.y === prev.y + 1 && !isCorner;
-    const stepDownToNext = i + 1 < nodes.length && next.y === cur.y - 1 && !isCorner;
+    const stepUpFromPrev = i > 0 && cur.y === prev.y + 1 && !isCorner && !isDiagonal;
+    const stepDownToNext = i + 1 < nodes.length && next.y === cur.y - 1 && !isCorner && !isDiagonal;
     const isWaterOrHigh = cur.water || (() => {
       const s = sampler.surfaceAt(cur.x, cur.z, cur.y);
       return s !== null && cur.y - s.y >= 2;
     })();
     if (isWaterOrHigh) bridgeCells++;
 
-    // Fill corner square smoothly on L-bend so 3/5-wide roads never pinch at corners
+    // Fill full square disk on corners & diagonal Bezier bends so 3/5-wide roads stay seamless
     const offsets: Array<[number, number, boolean]> = [];
-    if (isCorner) {
+    if (isCorner || isDiagonal) {
       for (let ox = -hw; ox <= hw; ox++) {
         for (let oz = -hw; oz <= hw; oz++) {
           const isEdge = Math.abs(ox) === hw || Math.abs(oz) === hw;
@@ -458,9 +484,10 @@ export function planRoadBlueprint(
         stairSteps++;
       }
       grid.set(wx, cur.y, wz, block);
-      // Clear 2-block headroom directly above deck
+      // Clear 3-block headroom directly above deck (RoadWeaver hillside cut clearance)
       grid.setIfEmpty(wx, cur.y + 1, wz, 'air');
       grid.setIfEmpty(wx, cur.y + 2, wz, 'air');
+      grid.setIfEmpty(wx, cur.y + 3, wz, 'air');
 
       // Bridge railings & periodic support piers over water or dips
       if (isWaterOrHigh && isEdge) {
@@ -473,11 +500,11 @@ export function planRoadBlueprint(
           }
         }
       } else if (!isWaterOrHigh) {
-        // Fill 1-2 block shallow foundation dips directly under road deck so road never floats
+        // RoadWeaver embankment cut/fill: fill 1–4 block foundation dips under roadbed so road never floats
         const ground = sampler.surfaceAt(wx, wz, cur.y - 1);
-        if (ground && !ground.water && cur.y - ground.y >= 2 && cur.y - ground.y <= 3) {
+        if (ground && !ground.water && cur.y - ground.y >= 2 && cur.y - ground.y <= 5) {
           for (let py = cur.y - 1; py > ground.y; py--) {
-            grid.setIfEmpty(wx, py, wz, pal.pier);
+            grid.setIfEmpty(wx, py, wz, isEdge ? pal.pier : 'dirt');
           }
         }
       }
@@ -499,7 +526,8 @@ export function planRoadBlueprint(
 
   const fromLabel = typeof req.from === 'string' ? `「${req.from}」(${start.join(',')})` : `(${start.join(',')})`;
   const toLabel = typeof req.to === 'string' ? `「${req.to}」(${end.join(',')})` : `(${end.join(',')})`;
-  const summary = `连通道路 ${fromLabel} → ${toLabel}，全长 ${nodes.length} 格、宽 ${width} 格（样式 ${style}，${built.blocks} 格实块`
+  const routeLabel = chosen.algorithm === 'astar_bezier' ? 'RoadWeaver地形A*贝塞尔曲线' : '折线贴地';
+  const summary = `连通道路 ${fromLabel} → ${toLabel}，全长 ${nodes.length} 格、宽 ${width} 格（${routeLabel}，样式 ${style}，${built.blocks} 格实块`
     + (stairSteps > 0 ? `，含坡道阶梯` : '')
     + (bridgeCells > 0 ? `，含架桥段 ${bridgeCells} 格` : '')
     + (clipped > 0 ? `，已自动避让既有蓝图 ${clipped} 格` : '')
@@ -742,6 +770,132 @@ export function planPlazaBlueprint(
   };
 }
 
+/**
+ * GDMC 风格地基周边自然渐变修坡（参考 mcgreentn/GDMC & williamcwi/GDMC）。
+ * 在目标建筑（既有已绑定蓝图或指定 at+size）外围 margin 格环带内：
+ * - 紧贴建筑墙脚 1 格填平至与地基齐平（消除门口/墙角坑洼）
+ * - 外圈 2..margin 格用 smoothstep 缓坡平滑衔接自然地形（单步高差 ≤1，无需跳跃）
+ * - 填坑用泥土+草方块（深落差 ≥3 格加圆石护坡），削丘仅修整凸起土石并保留既有建筑为 structure_void。
+ */
+function planFoundationGradeBlueprint(
+  req: LandscapePlanRequest,
+  fallbackOrigin: PositionXYZ,
+  sampler: LandscapeTerrainSampler,
+): LandscapePlanResult | { error: string } {
+  const sites = sampler.boundSites ?? [];
+  const margin = clampInt(req.margin ?? 3, 2, 6);
+  const style = (req.style ?? 'natural').toLowerCase();
+  const capBlock = style === 'stone' ? 'cobblestone' : 'dirt';
+
+  let minX: number, maxX: number, minZ: number, maxZ: number, baseY: number;
+  let targetLabel = '';
+  if (typeof req.from === 'string' && req.from.trim()) {
+    const found = sites.find((s) => s.key === req.from);
+    if (!found) return { error: `找不到已绑定蓝图「${req.from}」，请传已开工/已绑定的蓝图键或改用 at + size` };
+    minX = found.min[0];
+    maxX = found.max[0];
+    minZ = found.min[2];
+    maxZ = found.max[2];
+    baseY = found.min[1];
+    targetLabel = `「${found.key}」`;
+  } else {
+    const sx = clampInt(req.size?.[0] ?? 9, 5, 24);
+    const sz = clampInt(req.size?.[1] ?? 9, 5, 24);
+    const ax = req.at ? Math.round(req.at[0]) : fallbackOrigin[0];
+    const az = req.at ? Math.round(req.at.length === 3 ? req.at[2] : req.at[1]) : fallbackOrigin[2];
+    const surf = sampler.surfaceAt(ax + Math.floor(sx / 2), az + Math.floor(sz / 2), fallbackOrigin[1]);
+    baseY = req.at && req.at.length === 3 ? Math.round(req.at[1]) : (surf ? surf.y + 1 : fallbackOrigin[1]);
+    minX = ax;
+    maxX = ax + sx - 1;
+    minZ = az;
+    maxZ = az + sz - 1;
+    targetLabel = `[${ax},${baseY},${az}] (${sx}×${sz})`;
+  }
+
+  const apronY = baseY - 1;
+  const grid = new SparseVoxelBuilder();
+  let filledCols = 0;
+  let trimmedCols = 0;
+  let retainingCols = 0;
+
+  for (let wz = minZ - margin; wz <= maxZ + margin; wz++) {
+    for (let wx = minX - margin; wx <= maxX + margin; wx++) {
+      // Chebyshev distance outside footprint
+      const dx = wx < minX ? minX - wx : wx > maxX ? wx - maxX : 0;
+      const dz = wz < minZ ? minZ - wz : wz > maxZ ? wz - maxZ : 0;
+      const d = Math.max(dx, dz);
+      if (d === 0 || d > margin) continue;
+      if (sites.some((box) => insideBoxXZ(wx, wz, box))) continue;
+
+      const curSurf = sampler.surfaceAt(wx, wz, apronY);
+      if (!curSurf || curSurf.water) continue;
+
+      // Sample outer natural boundary point along outward ray
+      const ox = wx + Math.sign(wx < minX ? -1 : wx > maxX ? 1 : 0) * (margin + 1 - d);
+      const oz = wz + Math.sign(wz < minZ ? -1 : wz > maxZ ? 1 : 0) * (margin + 1 - d);
+      const outerSurf = sampler.surfaceAt(ox, oz, curSurf.y);
+      const outerY = outerSurf && !outerSurf.water ? outerSurf.y : curSurf.y;
+
+      let targetY: number;
+      if (d === 1) {
+        targetY = apronY;
+      } else {
+        const t = (d - 1) / margin;
+        const smooth = t * t * (3 - 2 * t);
+        const blended = Math.round(apronY + (outerY - apronY) * smooth);
+        // Clamp slope so step from apronY never exceeds 1 block per ring
+        const maxDelta = d - 1;
+        targetY = clampInt(blended, apronY - maxDelta, apronY + maxDelta);
+      }
+
+      if (curSurf.y < targetY) {
+        const depth = targetY - curSurf.y;
+        const clampedDepth = Math.min(depth, 5);
+        const isRetaining = depth >= 3;
+        if (isRetaining) retainingCols++;
+        for (let py = targetY - clampedDepth + 1; py < targetY; py++) {
+          grid.set(wx, py, wz, isRetaining ? 'cobblestone' : 'dirt');
+        }
+        grid.set(wx, targetY, wz, isRetaining && style === 'stone' ? 'cobblestone' : capBlock);
+        filledCols++;
+      } else if (curSurf.y > targetY) {
+        const cutTop = Math.min(curSurf.y, targetY + 4);
+        for (let py = targetY + 1; py <= cutTop; py++) {
+          grid.set(wx, py, wz, 'air');
+        }
+        grid.set(wx, targetY, wz, capBlock);
+        trimmedCols++;
+      }
+    }
+  }
+
+  const clipped = grid.clipBoxes(sites);
+  const totalGraded = filledCols + trimmedCols;
+  if (totalGraded === 0) {
+    return { error: `目标 ${targetLabel} 外围 ${margin} 格地基已自然平顺，无需修坡填坑` };
+  }
+  const built = grid.build(req.key, req.name?.trim() || `地基自然渐变修坡（外扩 ${margin} 格）`, 'retrofit');
+  if ('error' in built) return built;
+
+  const summary = `GDMC 地基修坡 ${targetLabel} 外围 ${margin} 格环带（填坑 ${filledCols} 列、削坡 ${trimmedCols} 列`
+    + (retainingCols > 0 ? `、深落差圆石护坡 ${retainingCols} 列` : '')
+    + (clipped > 0 ? `、避让既建蓝图 ${clipped} 格` : '')
+    + `，共 ${built.blocks} 格实块），建议锚点 [${built.anchor.join(',')}]。`;
+
+  return {
+    submission: built.submission,
+    recommendedAnchor: built.anchor,
+    summary,
+    stats: {
+      kind: 'grade',
+      blocks: built.blocks,
+      sizeXYZ: built.submission.size_xyz,
+      primaryMetric: totalGraded,
+      clippedByExisting: clipped,
+    },
+  };
+}
+
 export function planLandscapeBlueprint(
   req: LandscapePlanRequest,
   fallbackOrigin: PositionXYZ,
@@ -749,6 +903,7 @@ export function planLandscapeBlueprint(
 ): LandscapePlanResult | { error: string } {
   if (req.kind === 'road') return planRoadBlueprint(req, fallbackOrigin, sampler);
   if (req.kind === 'paddy') return planPaddyBlueprint(req, fallbackOrigin, sampler);
+  if (req.kind === 'grade') return planFoundationGradeBlueprint(req, fallbackOrigin, sampler);
   return planPlazaBlueprint(req, fallbackOrigin, sampler);
 }
 

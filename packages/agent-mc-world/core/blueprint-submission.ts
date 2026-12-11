@@ -27,9 +27,9 @@ export const BLUEPRINT_CATALOG_QUERY_MAX = 160;
 
 export const BLUEPRINT_DOC = [
   '一次只受理一项操作（先选模板或零开销 plan；开工前建议 mc_review_view purpose:"prebuild_review" 3D 预演验收，完工后 build_critique 对比）：',
-  '· catalog:{query?} 搜 24 套模板（省略 query 返回紧凑索引）| import_template:{id,key,name?} 装载模板。',
-  '· plan:{kind:"road|paddy|plaza",key,...} 零模型开销按实时地形现算：road(from,to 支持坐标或既有蓝图键,width?:3|5,style?:cobble|stone|path|wood)、paddy(at?,size?:[11,11],crop?:wheat|carrots|potatoes|beetroots,terraces?:1|2)、plaza(at?,size?:[9,9])。',
-  '· prep:{key} 或 prep:{targets:[{item,count}]} 零开销备料树与一键 supply_chain | design:{key,brief,at?,size?} 定制（≤2800格）| save/patch/accept/inspect/replace_material/reserve_override/{}/unload。',
+  '· catalog:{query?} 24套模板 | import_template:{id,key} | import_file:{list:true|path,key,rotate?} 导 .litematic/.schem/.nbt。',
+  '· plan:{kind:"road|paddy|plaza|grade",key,...} 零开销地形现算：road(from,to 支持坐标/蓝图键,width?:3|5,routing?:auto|straight)、paddy(terraces?:1|2,crop?)、plaza、grade(from:"<蓝图键>",margin?:2..6 地基渐变修坡)。',
+  '· prep:{key|targets:[{item,count}]} 备料依赖树与一键 supply_chain | design:{key,brief,at?,size?} 定制(≤2800格) | save/patch/accept/inspect/replace_material/{}/unload。',
   '施工：mc_do {"skill":"build","blueprint":"<key>","at":[x,y,z]}。',
   BLUEPRINT_FORMAT_DOC,
 ].join('\n');
@@ -45,6 +45,16 @@ export type BlueprintOp =
   | { kind: 'query' }
   | { kind: 'catalog'; query?: string }
   | { kind: 'import'; id: string; label: BlueprintLabel }
+  | {
+      kind: 'importFile';
+      list?: true;
+      path?: string;
+      key?: string;
+      name?: string;
+      rotate?: 0 | 90 | 180 | 270;
+      siteMode?: 'new' | 'retrofit';
+      replace?: Record<string, string>;
+    }
   | { kind: 'plan'; request: LandscapePlanRequest }
   | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
   | { kind: 'prep'; key?: string; targets?: ResourceTarget[]; label?: string }
@@ -59,7 +69,7 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-const BLUEPRINT_OPERATIONS = ['save', 'design', 'plan', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'plan', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'import_file', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
 
 function parseMaterialReplacements(body: Record<string, unknown>): BlueprintMaterialReplacement[] | { error: string } {
   const listRaw: unknown[] = [];
@@ -164,6 +174,57 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     }
     return { kind: 'reserveOverride', reason, ttlMs: (ttlSec as number) * 1000, maxBlocks: maxBlocks as number };
   }
+  if (which === 'import_file') {
+    const allowed = new Set(['list', 'path', 'key', 'name', 'rotate', 'site_mode', 'replace']);
+    if (Object.keys(body).some(k => !allowed.has(k))) {
+      return { error: 'import_file 只接受 list:true 或 path/key 及可选 name/rotate(0|90|180|270)/site_mode/replace' };
+    }
+    if (body.list === true) {
+      if (Object.keys(body).length !== 1) return { error: 'import_file list:true 请单独使用' };
+      return { kind: 'importFile', list: true };
+    }
+    const filePath = typeof body.path === 'string' ? body.path.trim() : '';
+    if (!filePath || filePath.length > 260) {
+      return { error: 'import_file 需要 path（.litematic/.schem/.nbt 文件路径或目录内文件名）或 list:true' };
+    }
+    let fileLabel: BlueprintLabel;
+    try {
+      fileLabel = validateBlueprintLabel(body);
+    } catch (e) {
+      const err = e as { path?: string; reason?: string; message?: string };
+      return { error: `import_file.${err.path ?? 'key'}: ${err.reason ?? err.message ?? '写法不对'}` };
+    }
+    const rotate = body.rotate === undefined ? 0 : body.rotate;
+    if (rotate !== 0 && rotate !== 90 && rotate !== 180 && rotate !== 270) {
+      return { error: 'import_file.rotate 只支持 0、90、180、270' };
+    }
+    const siteMode = body.site_mode === undefined ? 'new' : body.site_mode;
+    if (siteMode !== 'new' && siteMode !== 'retrofit') {
+      return { error: 'import_file.site_mode 只支持 new 或 retrofit' };
+    }
+    let replace: Record<string, string> | undefined;
+    if (body.replace !== undefined) {
+      if (!body.replace || typeof body.replace !== 'object' || Array.isArray(body.replace)) {
+        return { error: 'import_file.replace 须为 {旧方块id: 新方块id} 对象' };
+      }
+      replace = {};
+      for (const [k, v] of Object.entries(body.replace as Record<string, unknown>)) {
+        if (typeof v !== 'string' || !k.trim() || !v.trim()) {
+          return { error: 'import_file.replace 键值须为非空方块英文 id' };
+        }
+        replace[k.trim()] = v.trim();
+      }
+    }
+    return {
+      kind: 'importFile',
+      path: filePath,
+      key: fileLabel.key,
+      ...(fileLabel.name ? { name: fileLabel.name } : {}),
+      rotate,
+      siteMode,
+      ...(replace ? { replace } : {}),
+    };
+  }
   if (which === 'prep') {
     if (Object.keys(body).some(key => key !== 'key' && key !== 'targets' && key !== 'label')) {
       return { error: 'prep 只接受 key（已装载蓝图键）或 targets（[{item,count}] 目标物资清单）及可选 label' };
@@ -246,18 +307,19 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     return { kind: 'import', id, label };
   }
   if (which === 'plan') {
-    const allowedPlanKeys = new Set(['kind', 'key', 'name', 'from', 'to', 'at', 'width', 'size', 'style', 'crop', 'terraces', 'lanterns']);
+    const allowedPlanKeys = new Set(['kind', 'key', 'name', 'from', 'to', 'at', 'width', 'size', 'style', 'crop', 'terraces', 'lanterns', 'routing', 'margin']);
     if (Object.keys(body).some(key => !allowedPlanKeys.has(key))) {
-      return { error: 'plan 只接受 kind、key 及可选 name/from/to/at/width/size/style/crop/terraces/lanterns' };
+      return { error: 'plan 只接受 kind、key 及可选 name/from/to/at/width/size/style/crop/terraces/lanterns/routing/margin' };
     }
     const rawKind = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : '';
     const kindMap: Record<string, LandscapeKind> = {
       road: 'road', path: 'road', bridge: 'road', street: 'road',
       paddy: 'paddy', farm: 'paddy', field: 'paddy', rice: 'paddy', terrace: 'paddy',
       plaza: 'plaza', square: 'plaza', hub: 'plaza', courtyard: 'plaza',
+      grade: 'grade', grading: 'grade', slope: 'grade', foundation: 'grade',
     };
     const kind = kindMap[rawKind];
-    if (!kind) return { error: 'plan.kind 必须是 road（道路）、paddy/farm（稻田/农田）或 plaza（广场）' };
+    if (!kind) return { error: 'plan.kind 必须是 road（道路）、paddy/farm（稻田/农田）、plaza（广场）或 grade（地基渐变修坡）' };
     const parsePoint = (val: unknown, field: string): LandscapePointInput | undefined | { error: string } => {
       if (val === undefined) return undefined;
       if (typeof val === 'string') {
@@ -311,6 +373,14 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
     if (body.lanterns !== undefined && typeof body.lanterns !== 'boolean') {
       return { error: 'plan.lanterns 必须是布尔值' };
     }
+    const routing = body.routing === undefined ? undefined : String(body.routing).trim().toLowerCase();
+    if (routing !== undefined && !['auto', 'organic', 'straight'].includes(routing)) {
+      return { error: 'plan.routing 只支持 auto、organic 或 straight' };
+    }
+    const margin = body.margin === undefined ? undefined : body.margin;
+    if (margin !== undefined && (typeof margin !== 'number' || !Number.isSafeInteger(margin) || margin < 2 || margin > 6)) {
+      return { error: 'plan.margin 须为 2..6 整数（修坡环带宽度）' };
+    }
     return {
       kind: 'plan',
       request: {
@@ -326,6 +396,8 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
         ...(crop !== undefined ? { crop: crop as PaddyCrop } : {}),
         ...(terraces !== undefined ? { terraces } : {}),
         ...(body.lanterns !== undefined ? { lanterns: body.lanterns } : {}),
+        ...(routing !== undefined ? { routing: routing as 'auto' | 'organic' | 'straight' } : {}),
+        ...(margin !== undefined ? { margin } : {}),
       },
     };
   }

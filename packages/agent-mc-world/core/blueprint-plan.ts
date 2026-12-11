@@ -371,27 +371,117 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
         }
       }
     }
-    // 同层内稳定排序：实心围挡/墙体优先 → 耕地/土径/作物其次 → 水/岩浆源桶最后倒入，防止水渠在四周田埂围合前外溢。
+    // MineColonies + Create SchematicPrinter 同层五段施工排序：
+    // 0: 承重实心墙柱地面 → 1: 楼梯/半砖/栅栏/玻璃 → 2: 门/床/家具/工作站/耕地 → 3: 依附装饰/火把/梯子/地毯/作物 → 4: 流体桶最后倒入。
     if (steps.length - layerStart > 1) {
       const layerSlice = steps.slice(layerStart);
       const layerOrder = (step: BlueprintStep): number => {
         if (step.method.kind === 'use') {
-          return step.item === 'water_bucket' || step.item === 'lava_bucket' ? 2 : 1;
+          if (step.item === 'water_bucket' || step.item === 'lava_bucket') return 4;
+          if (step.item === 'wheat_seeds' || step.item === 'carrot' || step.item === 'potato' || step.item === 'beetroot_seeds') return 3;
+          return 2;
+        }
+        const id = blockIdOf(step.state).replace(/^minecraft:/u, '');
+        if (
+          id === 'torch' || id === 'wall_torch' || id === 'soul_torch' || id === 'soul_wall_torch'
+          || id === 'redstone_torch' || id === 'redstone_wall_torch'
+          || id === 'lantern' || id === 'soul_lantern' || id === 'ladder' || id === 'lever'
+          || id === 'flower_pot' || id.startsWith('potted_') || id === 'bell' || id === 'painting'
+          || id === 'item_frame' || id === 'glow_item_frame' || id === 'rail' || id === 'powered_rail'
+          || id === 'detector_rail' || id === 'activator_rail'
+          || id.endsWith('_carpet') || id.endsWith('_button') || id.endsWith('_pressure_plate')
+          || id.endsWith('_sign') || id.endsWith('_hanging_sign') || id.endsWith('_banner')
+        ) {
+          return 3;
+        }
+        if (
+          id.endsWith('_door') || id.endsWith('_bed') || id === 'chest' || id === 'trapped_chest'
+          || id === 'barrel' || id === 'furnace' || id === 'blast_furnace' || id === 'smoker'
+          || id === 'crafting_table' || id === 'stonecutter' || id === 'anvil' || id === 'composter'
+          || id === 'bookshelf' || id === 'lectern' || id === 'loom' || id === 'grindstone'
+          || id === 'smithing_table' || id === 'enchanting_table' || id === 'brewing_stand' || id === 'cauldron'
+        ) {
+          return 2;
+        }
+        if (
+          id.endsWith('_stairs') || id.endsWith('_slab') || id.endsWith('_fence')
+          || id.endsWith('_fence_gate') || id.endsWith('_wall') || id.endsWith('_trapdoor')
+          || id.includes('glass')
+        ) {
+          return 1;
         }
         return 0;
       };
-      if (layerSlice.some(s => layerOrder(s) > 0)) {
-        layerSlice.sort((a, b) => layerOrder(a) - layerOrder(b));
-        for (let i = 0; i < layerSlice.length; i++) {
-          const step = layerSlice[i]!;
-          const newIndex = layerStart + i;
-          step.index = newIndex;
-          steps[newIndex] = step;
-          for (let sz = step.from[2]; sz <= step.to[2]; sz++) {
-            for (let sx = step.from[0]; sx <= step.to[0]; sx++) {
-              stepOfCell.set(key(sx, y, sz), newIndex);
-            }
+      layerSlice.sort((a, b) => layerOrder(a) - layerOrder(b));
+      for (let i = 0; i < layerSlice.length; i++) {
+        const step = layerSlice[i]!;
+        const newIndex = layerStart + i;
+        step.index = newIndex;
+        steps[newIndex] = step;
+        for (let sz = step.from[2]; sz <= step.to[2]; sz++) {
+          for (let sx = step.from[0]; sx <= step.to[0]; sx++) {
+            stepOfCell.set(key(sx, y, sz), newIndex);
           }
+        }
+      }
+    }
+  }
+
+  // Create SchematicPrinter 跨层吊挂依赖：吊灯/顶贴按钮/拉杆/吊牌在 y+1 顶板实体存在于蓝图内时，
+  // 自动延后到 y+1 层建完后再挂装，彻底避免“顶板还没建就对空气挂灯笼”。
+  const isCeilingDependentStep = (step: BlueprintStep): boolean => {
+    if (step.y + 1 >= sizeY) return false;
+    const state = step.state;
+    const id = blockIdOf(state).replace(/^minecraft:/u, '');
+    const needsCeiling =
+      ((id === 'lantern' || id === 'soul_lantern') && state.includes('hanging=true'))
+      || ((id === 'lever' || id.endsWith('_button')) && state.includes('face=ceiling'))
+      || (id === 'bell' && state.includes('attachment=ceiling'))
+      || id.endsWith('_hanging_sign');
+    if (!needsCeiling) return false;
+    for (let sz = step.from[2]; sz <= step.to[2]; sz++) {
+      for (let sx = step.from[0]; sx <= step.to[0]; sx++) {
+        const above = stateAt(sx, step.y + 1, sz);
+        if (above && !isAirState(above) && !isStructureVoidState(above)) return true;
+      }
+    }
+    return false;
+  };
+  if (steps.some(isCeilingDependentStep)) {
+    const deferredByCeilingY = new Map<number, BlueprintStep[]>();
+    const kept: BlueprintStep[] = [];
+    for (const s of steps) {
+      if (isCeilingDependentStep(s)) {
+        const targetY = s.y + 1;
+        const arr = deferredByCeilingY.get(targetY) ?? [];
+        arr.push(s);
+        deferredByCeilingY.set(targetY, arr);
+      } else {
+        kept.push(s);
+      }
+    }
+    const reordered: BlueprintStep[] = [];
+    for (let i = 0; i < kept.length; i++) {
+      const s = kept[i]!;
+      reordered.push(s);
+      const next = kept[i + 1];
+      if (!next || next.y > s.y) {
+        const ready = deferredByCeilingY.get(s.y);
+        if (ready) {
+          reordered.push(...ready);
+          deferredByCeilingY.delete(s.y);
+        }
+      }
+    }
+    for (const leftover of deferredByCeilingY.values()) reordered.push(...leftover);
+    steps.length = 0;
+    for (let i = 0; i < reordered.length; i++) {
+      const step = reordered[i]!;
+      step.index = i;
+      steps.push(step);
+      for (let sz = step.from[2]; sz <= step.to[2]; sz++) {
+        for (let sx = step.from[0]; sx <= step.to[0]; sx++) {
+          stepOfCell.set(key(sx, step.y, sz), i);
         }
       }
     }

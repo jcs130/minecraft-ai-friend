@@ -85,7 +85,7 @@ export async function withPlacementStyle<T>(
   style: PlacementStyle | null | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!style || (style.half === undefined && style.lookYaw === undefined && style.cursor === undefined)) return fn();
+  if (!style || (style.half === undefined && style.lookYaw === undefined && style.lookPitch === undefined && style.cursor === undefined)) return fn();
   return placementStyleStorage.run(style, fn);
 }
 
@@ -1111,16 +1111,13 @@ async function placeOnce(
     await bot.lookAt(reference.position.offset(.5 + face.x * .5, .5 + face.y * .5, .5 + face.z * .5));
     armTemporaryScaffoldPlacement(bot, dest, want);
     looked = true;
-  } else if (style?.lookYaw !== undefined) {
+  } else if (style?.lookYaw !== undefined || style?.lookPitch !== undefined) {
+    const yaw = style.lookYaw ?? bot.entity.yaw;
     const pitch = style.lookPitch ?? 0;
     if (typeof bot.look === 'function') {
-      await bot.look(style.lookYaw, pitch, true);
+      await bot.look(yaw, pitch, true);
     }
-    // Mineflayer's `bot.look(..., true)` only updates `bot.entity.yaw`/`lastSentYaw` in memory and
-    // waits until the next 50ms physics tick to transmit a `look` packet. Flush `look` synchronously
-    // immediately before `_genericPlace` writes `block_place` so the server evaluates stair/door/
-    // furnace orientation against the requested yaw instead of the bot's stale approach yaw.
-    flushPlacementLookPacket(bot, style.lookYaw, pitch);
+    flushPlacementLookPacket(bot, yaw, pitch);
     looked = true;
   }
   await bot._genericPlace(referenceBlock, faceVector, {

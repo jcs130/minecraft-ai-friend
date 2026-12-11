@@ -171,6 +171,7 @@ import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
 import { listBlueprintCatalog, selectBlueprintCatalog } from './blueprint-catalog.ts';
+import { importSchematicFile, listLocalSchematics } from './blueprint-schematic.ts';
 import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, acceptBlueprint, billForSteps, blueprintProgress,
@@ -7462,6 +7463,7 @@ export class MinecraftWorld implements World {
     switch (op.kind) {
       case 'query': return { text: this.blueprintQuery() };
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
+      case 'importFile': return this.blueprintImportFile(op);
       case 'plan': return this.blueprintPlan(op.request);
       case 'unload': return { text: this.blueprintUnload(op.key) };
       case 'inspect': return this.blueprintInspect(op);
@@ -7566,6 +7568,64 @@ export class MinecraftWorld implements World {
       text: `${promoted.receipt}\n模板来源 ${id} · ${provenance.license}。 ${caveat} 导入已完成。\n${prepSummary}\n（施工前可先用 mc_review_view {"mode":"godview","purpose":"prebuild_review","focus":"${label.key}","godview":{"blueprint":"${label.key}","anchor":[x,y,z]}} 做 3D 选址预演验收；详细工序查 mc_blueprint {"prep":{"key":"${label.key}"}}）`,
       meta: { blueprintTemplate: { id, key: label.key, versionId: promoted.design.versionId, provenance }, blueprintPrep: prepPlan },
     };
+  }
+
+  private blueprintImportFile(op: {
+    list?: true;
+    path?: string;
+    key?: string;
+    name?: string;
+    rotate?: 0 | 90 | 180 | 270;
+    siteMode?: 'new' | 'retrofit';
+    replace?: Record<string, string>;
+  }): ToolOutcome {
+    if (op.list) {
+      const files = listLocalSchematics();
+      if (files.length === 0) {
+        return { text: '[mc_blueprint] 本地蓝图目录（I:\\Cormy\\schematics）暂无 .litematic / .schem / .nbt 文件；可将社区蓝图放入该目录后用 import_file 导入。' };
+      }
+      const lines = files.slice(0, 30).map((f) => `· ${f.name} (${f.format}, ${(f.bytes / 1024).toFixed(1)}KB)`);
+      return {
+        text: `[mc_blueprint] 本地标准蓝图文件（共 ${files.length} 份）：\n${lines.join('\n')}\n导入：mc_blueprint {"import_file":{"path":"<文件名>","key":"<新键>","rotate":0}}`,
+        meta: { schematics: files },
+      };
+    }
+    try {
+      const imported = importSchematicFile(op.path ?? '', {
+        key: op.key!,
+        name: op.name,
+        rotate: op.rotate ?? 0,
+        siteMode: op.siteMode ?? 'new',
+        replace: op.replace,
+      });
+      const label: BlueprintLabel = { key: op.key!, name: imported.submission.name };
+      const occupied = this.blueprints.get(label.key) || this.designInFlight?.key === label.key
+        || [...this.blueprintReadyDrafts.values(), ...this.blueprintStreams.values()].some(draft => draft.label.key === label.key);
+      if (occupied) return { text: '[mc_blueprint 失败] 该键已有设计或草稿，请选择新键。', failed: true };
+      const prepared = this.blueprintPrepare(label, imported.submission as unknown as Record<string, unknown>, null);
+      if (!prepared.ok) return { text: prepared.receipt, failed: true };
+      const promoted = this.blueprintPromote(prepared.draft);
+      if (!promoted.ok) return { text: promoted.receipt, failed: true };
+      const stockCtx = this.stockContextNow();
+      const prepPlan = buildBlueprintPrepPlan({
+        key: promoted.design.key,
+        name: promoted.design.name,
+        sizeXYZ: promoted.design.blueprint.size_xyz,
+        steps: this.blueprintRemainingBill(promoted.design.key),
+      }, stockCtx);
+      const prepSummary = formatBlueprintPrepPlan(prepPlan, {
+        compact: true,
+        dimension: stockCtx.dimension,
+        furnaceAt: stockCtx.furnaceAt,
+      });
+      const warnText = imported.warnings.length > 0 ? `\n注意：${imported.warnings.join('；')}` : '';
+      return {
+        text: `${promoted.receipt}\n已导入 ${imported.format} 标准蓝图「${imported.sourceName}」（${imported.stats.sizeXYZ.join('×')}，${imported.stats.solidBlocks} 格实块${imported.stats.rotatedDeg ? `，顺时针旋转 ${imported.stats.rotatedDeg}°` : ''}）。${warnText}\n${prepSummary}\n（建议施工前先用 mc_review_view {"mode":"godview","purpose":"prebuild_review","focus":"${label.key}","godview":{"blueprint":"${label.key}","anchor":[x,y,z]}} 做 3D 预演验收）`,
+        meta: { schematicImport: imported.stats, blueprintPrep: prepPlan },
+      };
+    } catch (err) {
+      return { text: `[mc_blueprint 失败] ${err instanceof Error ? err.message : String(err)}`, failed: true };
+    }
   }
 
   private chestEntriesFor(dimension: string): ChestInventoryEntry[] {

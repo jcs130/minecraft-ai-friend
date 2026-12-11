@@ -30,7 +30,22 @@ const FRONT_FACING_BLOCKS = new Set([
   'chest', 'trapped_chest', 'ender_chest', 'furnace', 'blast_furnace', 'smoker',
   'loom', 'stonecutter', 'lectern', 'barrel', 'carved_pumpkin', 'jack_o_lantern',
   'dispenser', 'dropper', 'observer', 'piston', 'sticky_piston', 'chiseled_bookshelf',
+  'campfire', 'soul_campfire', 'repeater', 'comparator', 'big_dripleaf', 'crafter',
+  'calibrated_sculk_sensor',
 ]);
+
+const ANVIL_BLOCKS = new Set(['anvil', 'chipped_anvil', 'damaged_anvil']);
+
+const CCW_CARDINAL: Record<Cardinal, Cardinal> = {
+  north: 'west',
+  west: 'south',
+  south: 'east',
+  east: 'north',
+};
+
+function isFrontFacingBlock(name: string): boolean {
+  return FRONT_FACING_BLOCKS.has(name) || name.endsWith('_glazed_terracotta');
+}
 
 const WALL_MOUNTED_BLOCKS = new Set([
   'wall_torch', 'soul_wall_torch', 'redstone_wall_torch',
@@ -72,7 +87,8 @@ export function placementGeometryMatches(expected: string, actual: string): bool
   else if (name.endsWith('_bed')) keys = ['facing', 'part'];
   else if (name === 'lantern' || name === 'soul_lantern') keys = ['hanging'];
   else if (isFaceMountedBlock(name)) keys = ['facing', 'face'];
-  else if (isWallMountedBlock(name) || FRONT_FACING_BLOCKS.has(name) || name.endsWith('_fence_gate')) keys = ['facing'];
+  else if (name === 'hopper' || ANVIL_BLOCKS.has(name)) keys = ['facing'];
+  else if (isWallMountedBlock(name) || isFrontFacingBlock(name) || name.endsWith('_fence_gate')) keys = ['facing'];
   return keys.every(key => props[key] === undefined || observed.properties[key] === props[key]);
 }
 
@@ -108,10 +124,11 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
   const facing = props.facing;
 
   if (name.endsWith('_stairs')) {
-    const half = props.half === 'top' || props.half === 'bottom' ? props.half : undefined;
+    const half = props.half === 'top' || props.half === 'bottom' ? props.half : 'bottom';
     return {
       ...(isCardinal(facing) ? { lookYaw: cardinalToMineflayerYaw(facing) } : {}),
-      ...(half ? { half, preferredFaces: half === 'top' ? TOP_HALF_FACES : BOTTOM_HALF_FACES } : {}),
+      half,
+      preferredFaces: half === 'top' ? TOP_HALF_FACES : BOTTOM_HALF_FACES,
     };
   }
 
@@ -155,7 +172,27 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
   if (name === 'lantern' || name === 'soul_lantern') {
     if (props.hanging === 'true') return { preferredFaces: ['down'] };
     if (props.hanging === 'false') return { preferredFaces: ['up'] };
+    return { preferredFaces: ['up', 'down'] };
+  }
+
+  if (name === 'hopper') {
+    if (facing === 'down') return { preferredFaces: ['up', 'down'] };
+    if (isCardinal(facing)) return { preferredFaces: [oppositeCardinal(facing)] };
     return null;
+  }
+
+  if (ANVIL_BLOCKS.has(name) && isCardinal(facing)) {
+    // Vanilla AnvilBlock rotates 90° CW from player horizontal facing.
+    return { lookYaw: cardinalToMineflayerYaw(CCW_CARDINAL[facing]), preferredFaces: ['up'] };
+  }
+
+  if ((name.endsWith('_sign') || name.endsWith('_banner')) && !name.includes('_wall_')
+    && props.rotation !== undefined && /^\d+$/.test(props.rotation)) {
+    // Vanilla standing sign/banner: rotation 0=south, 4=west, 8=north, 12=east (player faces opposite).
+    const rot = Number(props.rotation) & 15;
+    const lookYaw = Math.PI - (rot * Math.PI) / 8;
+    const normYaw = Math.atan2(Math.sin(lookYaw), Math.cos(lookYaw));
+    return { lookYaw: normYaw, preferredFaces: ['up'] };
   }
 
   if (isFaceMountedBlock(name) && isCardinal(facing) && (props.face === 'floor' || props.face === 'ceiling')) {
@@ -169,10 +206,10 @@ export function planBlockPlacement(state: string | undefined): PlacementGuidance
     return { preferredFaces: [facing] };
   }
 
-  if (FRONT_FACING_BLOCKS.has(name) && isCardinal(facing)) {
+  if (isFrontFacingBlock(name) && isCardinal(facing)) {
     return { lookYaw: cardinalToMineflayerYaw(oppositeCardinal(facing)) };
   }
-  if (FRONT_FACING_BLOCKS.has(name) && (facing === 'up' || facing === 'down')) {
+  if (isFrontFacingBlock(name) && (facing === 'up' || facing === 'down')) {
     return { lookYaw: 0, lookPitch: facing === 'up' ? -Math.PI / 2 : Math.PI / 2 };
   }
 

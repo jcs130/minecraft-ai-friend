@@ -565,9 +565,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     // 没有 barrierAfter:save 的回执自己就说清了收没收下,没有另一份要复核的世界事实。
     name: 'mc_blueprint',
     tags: ['write'],
-    readOnlyCall: args => Object.keys(args).every(key => key === 'catalog' || key === 'inspect' || key === 'prep'),
+    readOnlyCall: args => Object.keys(args).every(key =>
+      key === 'catalog' || key === 'inspect' || key === 'prep'
+      || (key === 'import_file' && (args.import_file as { list?: unknown } | undefined)?.list === true)),
     description:
-      'Manage Minecraft blueprints: catalog, import_template, plan (instant terrain-aware road/paddy/plaza generator, 0 LLM tokens), prep, design, inspect, replace_material, patch, save, accept, unload.',
+      'Manage blueprints: catalog, import_template, import_file (.litematic/.schem/.nbt), plan (0-token road/paddy/plaza/grade), prep, design, inspect, replace_material, patch, save, accept, unload.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,
@@ -575,22 +577,37 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         plan: {
           type: 'object', additionalProperties: false,
-          description: 'Instant local terrain-aware generator (0 LLM tokens) for roads connecting sites/coords, irrigated terraced paddy farms, or crossroads plazas.',
+          description: '0-token terrain planner: RoadWeaver A*+Bezier roads, terraced paddies, plazas, or GDMC foundation grading.',
           properties: {
-            kind: { type: 'string', enum: ['road', 'paddy', 'farm', 'plaza'] },
+            kind: { type: 'string', enum: ['road', 'paddy', 'farm', 'plaza', 'grade'] },
             key: { type: 'string' },
             name: { type: 'string' },
-            from: { description: 'road start: [x,z], [x,y,z], or bound blueprint key' },
-            to: { description: 'road end: [x,z], [x,y,z], or bound blueprint key' },
+            from: { description: '[x,z], [x,y,z], or bound blueprint key' },
+            to: { description: '[x,z], [x,y,z], or bound blueprint key' },
             at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
             width: { type: 'integer', enum: [3, 5] },
-            size: { type: 'array', items: { type: 'integer', minimum: 7, maximum: 19 }, minItems: 2, maxItems: 2 },
+            margin: { type: 'integer', minimum: 2, maximum: 6 },
+            routing: { type: 'string', enum: ['auto', 'organic', 'straight'] },
+            size: { type: 'array', items: { type: 'integer', minimum: 5, maximum: 24 }, minItems: 2, maxItems: 2 },
             style: { type: 'string', maxLength: 24 },
             crop: { type: 'string', enum: ['wheat', 'carrots', 'potatoes', 'beetroots'] },
             terraces: { type: 'integer', enum: [1, 2] },
             lanterns: { type: 'boolean' },
           },
           required: ['kind', 'key'],
+        },
+        import_file: {
+          type: 'object', additionalProperties: false,
+          description: 'Import community .litematic/.schem/.nbt schematic (or list:true for local schematic library).',
+          properties: {
+            list: { type: 'boolean' },
+            path: { type: 'string', maxLength: 260 },
+            key: { type: 'string' },
+            name: { type: 'string' },
+            rotate: { type: 'integer', enum: [0, 90, 180, 270] },
+            site_mode: { type: 'string', enum: ['new', 'retrofit'] },
+            replace: { type: 'object', additionalProperties: { type: 'string' } },
+          },
         },
         design: {
           type: 'object', additionalProperties: false,
