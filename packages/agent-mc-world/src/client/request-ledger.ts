@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, renameSync } from 'node:fs';
+import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ToolOutcome } from './contracts.ts';
 import type { AgentJournal } from './journal.ts';
@@ -82,6 +83,36 @@ export class RequestLedger {
         const record = JSON.parse(readFileSync(full, 'utf8')) as Partial<RecordEntry>;
         if (record.phase === 'pending') continue;
         unlinkSync(full);
+        deleted++;
+      } catch { /* ignore transient or unreadable file */ }
+    }
+    return { scanned: names.length, deleted };
+  }
+  /** Async non-blocking prune for startup/idle maintenance (never stalls the event loop on slow disks). */
+  async pruneAsync(options: { maxFiles?: number; maxAgeMs?: number; maxDelete?: number } = {}): Promise<{ scanned: number; deleted: number }> {
+    const maxFiles = options.maxFiles ?? 4000;
+    const maxAgeMs = options.maxAgeMs ?? 48 * 3600_000;
+    const maxDelete = options.maxDelete ?? 500;
+    if (!existsSync(this.directory)) return { scanned: 0, deleted: 0 };
+    const names = await readdir(this.directory);
+    if (names.length <= maxFiles) return { scanned: names.length, deleted: 0 };
+    const cutoff = Date.now() - maxAgeMs;
+    let deleted = 0;
+    for (let i = 0; i < names.length && deleted < maxDelete; i++) {
+      const name = names[i];
+      const full = join(this.directory, name);
+      try {
+        const st = await stat(full);
+        if (st.mtimeMs > cutoff) continue;
+        if (name.endsWith('.tmp') || name.startsWith('settled-')) {
+          await unlink(full);
+          deleted++;
+          continue;
+        }
+        if (!name.endsWith('.json')) continue;
+        const record = JSON.parse(await readFile(full, 'utf8')) as Partial<RecordEntry>;
+        if (record.phase === 'pending') continue;
+        await unlink(full);
         deleted++;
       } catch { /* ignore transient or unreadable file */ }
     }

@@ -184,8 +184,9 @@ export class MinecraftAgentClient {
         agent:options.cfg.memoryAgentId??options.agentName??options.cfg.username}));
     this.facts = new CurrentFacts(this.journal);
     this.requests = new RequestLedger(this.journal);
-    try { this.requests.prune({ maxFiles: 4000, maxAgeMs: 48 * 3600_000, maxDelete: 10_000 }); }
-    catch { /* best-effort startup pruning */ }
+    setTimeout(() => {
+      void this.requests.pruneAsync({ maxFiles: 4000, maxAgeMs: 48 * 3600_000, maxDelete: 500 }).catch(() => {});
+    }, 15_000).unref();
     this.metrics = new AgentMetrics(this.journal.run, options.dataDir, handle => this.journal.blob(handle) !== null);
     this.lease = new AgentConnectionLease(options.dataDir, this.journal.run);
     this.host = {
