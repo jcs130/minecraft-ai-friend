@@ -218,6 +218,7 @@ export interface ViewerSkills {
   skills: Array<{ id: string; name: string; level: number; xp: number | null; requiredXp: number | null }>;
   abilities: Array<{ id: string; name: string; level: number | null; cooldownMs: number | null;
     cooldownRemainingMs?: number | null; manaCost?: number | null; icon?: string }>;
+  rpg?: Record<string, unknown> | null;
   source?: 'plugin' | 'chat';
   observedAt?: number;
 }

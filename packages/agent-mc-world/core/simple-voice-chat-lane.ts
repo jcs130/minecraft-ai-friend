@@ -340,6 +340,14 @@ export class SimpleVoiceChatLane {
   status() {
     return {...(this.client?.state() ?? {handshakePhase:this.lastError?'attach-failed':(this.standbyPhase ?? 'unattached'),connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status(),speechFloor:this.floorStatus()};
   }
+  /** Cancel in-flight audio uploads on same-connection world/dimension changes without tearing down the TCP-scoped SVC UDP session. */
+  onWorldChange(reason = 'world-changed') {
+    this.floorLifetime.abort();
+    this.floorLifetime = new AbortController();
+    this.performance.cancel(undefined, reason);
+    this.publicSpeech.disconnect();
+    this.options.viewerAudio?.reset();
+  }
   disconnect(_reason?: string) {
     this.floorLifetime.abort();
     this.floorLifetime = new AbortController();

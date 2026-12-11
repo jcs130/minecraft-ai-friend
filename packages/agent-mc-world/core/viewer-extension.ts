@@ -6,9 +6,17 @@ export interface ViewerServerBridge {
   subscribeSocket(socket: Socket): () => void;
   dispose(): void;
 }
+export interface ViewerMaidBridge extends ViewerServerBridge {
+  resolveAsset?(hash: string): Promise<Buffer | null>;
+  snapshot?(): readonly unknown[];
+}
 /** Supplied by an explicitly installed server extension. All data is read from this same bot. */
 export interface ViewerServerProtocol {
   createAppearance?(bot: Bot): (ViewerServerBridge & { snapshot(): readonly unknown[] }) | null;
+  createMaids?(bot: Bot, options?: {
+    assetsDir?: string;
+    onChat?: (msg: { kind: string; sender?: string; body?: string; text: string; senderKind?: string }) => void;
+  }): ViewerMaidBridge | null;
   createObserver?(bot: Bot): ViewerServerBridge | null;
   stateChannel: string;
   appearanceChannels?: readonly string[];

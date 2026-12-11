@@ -119,6 +119,7 @@ import { configuredPlayerSkin, type LocalPlayerSkin } from './viewer-local-skin.
 import type { ViewerRelay } from './relay-port.ts';
 import { viewerServerScreen, SERVER_SCREEN_SCRIPT } from './viewer-server-screen.ts';
 import { onViewerInteraction, viewerInteraction } from './viewer-interaction.ts';
+import { observedEntityIdentity } from './entity-identity.ts';
 import type { GodViewBuildingEntry, GodViewShowcaseEvent } from './visual-godview.ts';
 export { viewerItem } from './viewer-state.ts';
 
@@ -137,10 +138,20 @@ export function viewerChatPacket(message: { translate?: string; toString(): stri
       return {kind:'chat', sender:chat.username, body, text:prefix+body};
     }
   }
-  if (position === 'system' && /^(?:MC_[A-Z0-9_]+(?:\s|$)|\{\s*"(?:schemaVersion|action|type)"\s*:)/.test(message.toString().trimStart())) return null;
+  const rawText = message.toString();
+  if (position === 'system') {
+    const trimmed = rawText.trimStart();
+    if (/^(?:(?:MC|QD)_[A-Z0-9_]+(?:\s|$)|\{\s*"(?:schemaVersion|action|type)"\s*:)/.test(trimmed)) return null;
+    const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed);
+    if (maidMatch) {
+      const sender = maidMatch[1].trim();
+      const body = maidMatch[2].trim();
+      if (sender && body) return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' as const };
+    }
+  }
   const kind = message.translate === 'commands.message.display.incoming' || incomingPrivateParts(message, registry) ? 'whisper'
     : message.translate === 'chat.type.advancement' ? 'advancement' : position;
-  return { kind, text: message.toString() };
+  return { kind, text: rawText };
 }
 
 export function viewerMessageKind(...args: Parameters<typeof viewerChatPacket>): string | null {
@@ -534,12 +545,14 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
     typeof record.type === 'string' && record.type !== 'mob' ? record.type.toLowerCase() : 'unknown';
   const dimensions = registry?.[name];
   const ownerEntityId = name === 'fishing_bobber' ? fishingBobberOwners?.get(entity.id) : undefined;
+  const identity = observedEntityIdentity(bot, entity);
   const pos = effectiveEntityPosition(entity);
   return { id: entity.id, name, type: record.type, pos, position: pos,
     width: entity.width || dimensions?.width || 0.6, height: entity.height || dimensions?.height || 1.8,
     headYaw: record.headYaw, ...viewerVehicleState(bot, entity),
     velocity: entity.velocity ? { x: entity.velocity.x, y: entity.velocity.y, z: entity.velocity.z } : undefined,
     username: entity.username, uuid: entity.uuid, age: record.age,
+    ...(identity ? { companionKind: identity.kind, companionName: identity.name } : {}),
     ...(name === 'player' ? { skinUrl: null, skinModel: null, ...viewerPlayerSkin(bot, entity.username, entity.uuid, remoteTextures) } : {}),
     metadata: viewerRenderableMetadata(record.metadata),
     burning: record.isOnFire === true || (Number((record.metadata as unknown[] | undefined)?.[0]) & 1) !== 0,
@@ -750,6 +763,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const agentVisuals = createViewerAgentBridge(bot, { getFlightState: () => flightState(bot) });
   // Container serialization is already supplied by this host; preserve its richer trade/property state.
   const observer = serverProtocol?.createObserver?.(bot) ?? null;
+  let maids: import('./viewer-extension.ts').ViewerMaidBridge | null = null;
 
   const origin = `http://127.0.0.1:${options.port}`;
   const sessions = new Set<() => void>();
@@ -828,11 +842,20 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     if (result.phase === 'succeeded') recentChatSuccess = { seq: cast.seq, id: cast.spell.id, atMs: now };
     pendingCasts = pendingCasts.filter((entry) => entry !== cast);
   };
-  const publishGameMessage = (kind: string, value: unknown, identity?: {sender:string; body:string}) => {
-    const text = minecraftTextComponent(value).slice(0, 160);
+  const publishGameMessage = (kind: string, value: unknown, identity?: {sender:string; body:string; senderKind?:string}) => {
+    const maxLen = kind === 'chat' || kind === 'whisper' ? 400 : 160;
+    const text = minecraftTextComponent(value).slice(0, maxLen);
     if (!text) return;
-    for (const socket of viewerSockets) if (socket.connected) socket.emit('gameMessage', { kind, text, ...(identity && { sender:identity.sender, body:identity.body.slice(0,160) }) });
+    for (const socket of viewerSockets) if (socket.connected) socket.emit('gameMessage', {
+      kind, text,
+      ...(identity && { sender: identity.sender, body: identity.body.slice(0, maxLen), ...(identity.senderKind ? { senderKind: identity.senderKind } : {}) }),
+    });
   };
+  maids = serverProtocol?.createMaids?.(bot, {
+    assetsDir: root,
+    onChat: msg => publishGameMessage(msg.kind, msg.text,
+      msg.sender && msg.body !== undefined ? { sender: msg.sender, body: msg.body, senderKind: msg.senderKind } : undefined),
+  }) ?? null;
   const recordManaText = (text: string) => {
     // A structured state snapshot wins over incidental spell feedback in chat.
     if (agentManaSeen || (latestSkills?.source === 'plugin' && latestSkills.mana !== null
@@ -851,7 +874,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   };
   const onViewerMessage = (message: { translate?: string; toString(): string }, position: string, sender?: string | null) => {
     const packet = viewerChatPacket(message, position, bot.registry, {players:bot.players,self:bot.username,uuid:bot.player?.uuid,sender});
-    if (packet) publishGameMessage(packet.kind, packet.text, packet.sender && packet.body !== undefined ? {sender:packet.sender,body:packet.body} : undefined);
+    if (packet) publishGameMessage(packet.kind, packet.text, packet.sender && packet.body !== undefined ? {sender:packet.sender,body:packet.body,senderKind:(packet as {senderKind?:string}).senderKind} : undefined);
     // An explicitly configured extension may extract state from its system replies.
     if (position === 'chat' || position === 'system') {
       const text = message.toString();
@@ -1156,7 +1179,20 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.end(JSON.stringify({ ok: !closed, version: bot.version, resources, ...sessionSlots.status(), content: content?.stats() ?? null,
           svcPlaybackDrainSubscribers: options.svcViewerAudio?.drainSubscribers ?? 0,
           serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
-          appearance: appearance ? { states: appearance.snapshot().length } : null })); return;
+          appearance: appearance ? { states: appearance.snapshot().length } : null,
+          maids: maids?.snapshot ? { states: maids.snapshot().length } : null })); return;
+      }
+      const maidAssetHash = /^\/api\/server-appearance\/assets\/([a-f0-9]{64})\.json$/.exec(pathname)?.[1];
+      if (maidAssetHash && maids?.resolveAsset) {
+        const bytes = await maids.resolveAsset(maidAssetHash);
+        if (!bytes) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': bytes.length,
+          'cache-control': 'private, max-age=31536000, immutable',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(bytes); return;
       }
       if (pathname === '/capture-lease') {
         const key = req.headers['x-mc-viewer-capture-key'];
@@ -1307,6 +1343,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const stopContent = content?.subscribeSocket(socket);
     const stopAgentVisuals = agentVisuals.subscribeSocket(socket);
     const stopAppearance = appearance?.subscribeSocket(socket);
+    const stopMaids = maids?.subscribeSocket(socket);
     const stopObserver = observer?.subscribeSocket(socket);
     // WorldView owns chunks and block updates. Its stock entity packets omit villager
     // metadata, so the bounded stream below publishes entities separately.
@@ -1536,6 +1573,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       let fullEntity: Record<string, unknown> | null = null;
       if (complete) {
         fullEntity = viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures);
+        // Avoid streaming unspawned ghost shells (equipment/metadata received before spawn_entity).
+        if (!knownEntities.has(id) && fullEntity.name === 'unknown') return;
         const fullSig = JSON.stringify({
           name: fullEntity.name,
           type: fullEntity.type,
@@ -1543,6 +1582,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           height: fullEntity.height,
           username: fullEntity.username,
           uuid: fullEntity.uuid,
+          companionKind: fullEntity.companionKind,
+          companionName: fullEntity.companionName,
           skinUrl: fullEntity.skinUrl,
           skinModel: fullEntity.skinModel,
           metadata: fullEntity.metadata,
@@ -1695,8 +1736,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     let lastAvatarSig = '';
     let lastAvatarSentAt = 0;
     const quant = (n: unknown, step = 0.05) => typeof n === 'number' && Number.isFinite(n) ? Math.round(n / step) * step : 0;
-    const publishAvatar = () => {
-      if (active && bot.entity && entityTransportWritable()) {
+    const publishAvatar = (force = false) => {
+      if (active && bot.entity && (force || entityTransportWritable())) {
         const state = avatarState(bot, sequence + 1, shieldRaised, options.remoteTextures, ownSkin, shieldHand);
         const now = Date.now();
         const ent = state.entity as Record<string, unknown> | undefined;
@@ -2007,6 +2048,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       stopContent?.();
       stopAgentVisuals();
       stopAppearance?.();
+      stopMaids?.();
       stopObserver?.();
       captureLease?.stop();
       if (captureKey && captureLeases.get(captureKey) === captureLease) captureLeases.delete(captureKey);
@@ -2086,7 +2128,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     if (!overlay) worldView.listenToBot(bot);
     for (const entity of Object.values(bot.entities)) entitySpawn(entity);
     flushEntities();
-    time(); weather(); publishBossBars(); position(); biome(); publishAvatar(); publishContainer(); publishScoreboard(); publishMinimap(); publishLight();
+    time(); weather(); publishBossBars(); position(); biome(); publishAvatar(true); publishContainer(); publishScoreboard(); publishMinimap(); publishLight();
     // A transparent OBS session consumes HUD and subject updates, not world columns.
     if (overlay) return;
     void worldView.init(bot.entity.position).then(() => {
@@ -2116,6 +2158,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     bot.off('spawn',registerViewerState);
     agentVisuals.dispose();
     appearance?.dispose();
+    maids?.dispose();
     observer?.dispose();
     first.close(); third.close();
     throw error;
@@ -2231,8 +2274,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       agentViews.clear();
       content?.dispose();
       bot.off('spawn',registerViewerState);
-    agentVisuals.dispose();
+      agentVisuals.dispose();
       appearance?.dispose();
+      maids?.dispose();
       observer?.dispose();
       speechRelay?.close();
       stopInventoryPreview();

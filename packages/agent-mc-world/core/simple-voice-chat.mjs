@@ -196,8 +196,8 @@ export function attachSimpleVoiceChat(bot, {
         if (size < 0 || size > 4096 || tail + 8 + (data[0] === 3 ? 1 : 5) > data.length) return;
         if (size > 0) receivedAudioFrames++;
         const hear = onAudio && udpAuthenticated;
-        // Only nearby PlayerSoundPacket may be relayed. Its trailing flag distinguishes whispers.
-        const share = data[0] === 2 && (data[tail + 12] & 1) === 0 && canMonitor();
+        // Nearby PlayerSoundPacket (non-whisper) and LocationalSoundPacket may be relayed to the viewer.
+        const share = ((data[0] === 2 && (data[tail + 12] & 1) === 0) || data[0] === 4) && canMonitor();
         if (hear || share) {
           const frame = {channelUuid:formatUuid(data,1),speakerUuid:formatUuid(data,17),
             sequence:data.readBigInt64BE(tail).toString(),ended:size===0,opus:Buffer.from(data.subarray(start,tail))};

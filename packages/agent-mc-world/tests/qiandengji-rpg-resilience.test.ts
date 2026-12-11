@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+import { viewerChatPacket } from '../core/modern-viewer.ts';
 import { MinecraftWorld } from '../core/world.ts';
 
 describe('qiandengji RPG resilience fixes', () => {
@@ -134,5 +135,75 @@ describe('qiandengji RPG resilience fixes', () => {
     (world as any).worldTick();
     expect(attached).toBe(false);
     expect(syncCalls[2]).toBeNull();
+  });
+
+  it('calls simpleVoiceChat.onWorldChange instead of disconnect during observeNativeWorldChange', () => {
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS) });
+    const events: string[] = [];
+    (world as any).emit = () => {};
+    (world as any).simpleVoiceChat = {
+      onWorldChange(reason?: string) { events.push(`onWorldChange:${reason ?? ''}`); },
+      disconnect(reason?: string) { events.push(`disconnect:${reason ?? ''}`); },
+    };
+    (world as any).proximityVoice = { disconnect() {} };
+    (world as any).spatialRealm = 'old-world-scope';
+    (world as any).lastDimension = 'overworld';
+    const bot = {
+      username: 'ag_CorMy',
+      game: { dimension: 'minecraft:the_nether' },
+      entity: { position: { x: 0, y: 64, z: 0 } },
+      _client: { state: 'play' },
+    };
+    (world as any).bridge = { bot, connectionState: { ready: true } };
+    (world as any).observeNativeWorldChange(bot);
+    expect(events).toEqual(['onWorldChange:Native world changed']);
+  });
+
+  it('filters stationary CJK village NPCs and Citizens UUIDv2 NPCs in both playerJoined and playerObservations', () => {
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS) });
+    const emitted: Array<{ type: string; text: string }> = [];
+    (world as any).emit = (type: string, text: string) => emitted.push({ type, text });
+    const bot = Object.assign(new EventEmitter(), {
+      username: 'ag_CorMy',
+      players: {} as Record<string, unknown>,
+      entities: {
+        10: { id: 10, type: 'player', username: '§d技能导师·星岚', isValid: true, position: { x: 2, y: 64, z: 0, distanceTo: () => 2 } },
+        11: { id: 11, type: 'player', username: '诺蕾', isValid: true, position: { x: 3, y: 64, z: 0, distanceTo: () => 3 } },
+      },
+      entity: { id: 1, position: { x: 0, y: 64, z: 0 }, height: 1.8 },
+      game: { dimension: 'minecraft:overworld' },
+      experience: { level: 18 },
+      time: { timeOfDay: 1000 },
+      _client: Object.assign(new EventEmitter(), { state: 'play' }),
+      registry: { itemsByName: {}, blocksByName: {}, entitiesByName: {} },
+      world: {},
+    });
+    (world as any).bridge = { bot, connectionState: { ready: true } };
+    (world as any).hookBotEvents(bot);
+
+    // Stationary CJK village NPCs and Citizens2 UUIDv2 NPCs are filtered immediately (even if they stay >1.5s)
+    bot.players['诺蕾'] = { username: '诺蕾', uuid: '00000000-0000-3000-8000-000000000011' };
+    bot.emit('playerJoined', { username: '诺蕾', uuid: '00000000-0000-3000-8000-000000000011' });
+    bot.players['QuestGuard'] = { username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111' };
+    bot.emit('playerJoined', { username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111' });
+    expect((world as any).resolveOnlineAccounts(bot)).toEqual([]);
+    expect(emitted).toHaveLength(0);
+
+    // Proximity observations also ignore formatted/CJK NPCs
+    (world as any).playerProximityTick(bot);
+    expect(emitted).toHaveLength(0);
+  });
+
+  it('classifies nearby maid speech as companion chat and suppresses raw QD_MAID protocol lines in viewerChatPacket', () => {
+    const raw = viewerChatPacket({ toString: () => 'QD_MAID {"schemaVersion":1,"action":"list"}' }, 'system');
+    expect(raw).toBeNull();
+    const maid = viewerChatPacket({ toString: () => '[附近·女仆] 肥鱼：你的血线有点悬，先缓口气！' }, 'system');
+    expect(maid).toEqual({
+      kind: 'chat',
+      sender: '肥鱼',
+      body: '你的血线有点悬，先缓口气！',
+      text: '[伙伴] 肥鱼: 你的血线有点悬，先缓口气！',
+      senderKind: 'companion',
+    });
   });
 });

@@ -231,6 +231,8 @@ export interface BridgeOptions {
 }
 
 const RECONNECT_DELAYS_MS = [3_000, 10_000, 30_000, 60_000];
+const MAINTENANCE_RECONNECT_DELAYS_MS = [3_000, 5_000, 10_000, 15_000];
+const TRANSIENT_MAINTENANCE_RE = /MC_AUTH_UNAVAILABLE|Proxy shutting down|Server is restarting|登录保护准备中|正在重启/i;
 /** 严格登录确认模式进入 retrying 后继续等待迟到 MC_AUTH_SUCCESS 的硬上限；超时自动重连避免永久卡在代理等待大厅。 */
 const STRICT_AUTH_RETRY_GRACE_MS = 90_000;
 /** 未完成登录/进服前在等待大厅虚空坠亡时的快速重连宽限。 */
@@ -1937,9 +1939,10 @@ export class Bridge {
       this.opts.log.warn(`minecraft 停止自动重连：已连续 ${this.reconnectAttempt} 次未建立可用连接，需要明确重连`);
       return;
     }
+    const delays = TRANSIENT_MAINTENANCE_RE.test(reason) ? MAINTENANCE_RECONNECT_DELAYS_MS : RECONNECT_DELAYS_MS;
     const delay = this.refusedStreak >= REFUSED_ALARM_AT
       ? REFUSED_DELAY_MS
-      : RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+      : delays[Math.min(this.reconnectAttempt, delays.length - 1)];
     this.reconnectAttempt++;
     this.opts.log.info(`minecraft ${delay / 1000}s 后重连(第 ${this.reconnectAttempt} 次): ${reason}`);
     this.reconnectTimer = setTimeout(() => {

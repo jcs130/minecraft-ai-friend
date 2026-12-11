@@ -1712,11 +1712,14 @@ export class MinecraftWorld implements World {
     this.recentInspireIds = nextRecent.slice(-6);
     return result;
   }
-  private isLikelyFakeNpcPlayerName(username: string): boolean {
+  private isLikelyFakeNpcPlayerName(username: string, uuid?: string): boolean {
     const trimmed = username.trim();
     if (!trimmed) return true;
-    // Minecraft formatting codes (§), middots (·/•, e.g. §6石匠·阿石 / 试炼回收员·砾), control chars, or whitespace are never real player accounts.
-    return /[§\u0000-\u001f\s·•]/u.test(trimmed);
+    // Citizens2 / RPG server NPCs often use UUID version 2 (xxxxxxxx-xxxx-2xxx-...).
+    if (typeof uuid === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-2[0-9a-f]{3}-/i.test(uuid)) return true;
+    // Minecraft formatting codes (§), middots (·/•, e.g. §6石匠·阿石 / 试炼回收员·砾), control chars, whitespace,
+    // or non-ASCII / CJK village NPC names (e.g. 诺蕾 / 珂萝 / 杉影 / 麦岚) are never real Java/Bedrock accounts.
+    return /[§\u0000-\u001f\s·•]/u.test(trimmed) || /[^\x21-\x7e]/.test(trimmed);
   }
   private needsNpcBlinkDebounce(username: string): boolean {
     return !/^[.*]?[A-Za-z0-9_]{3,16}$/.test(username.trim());
@@ -1730,7 +1733,8 @@ export class MinecraftWorld implements World {
     if (!bot?.players) return [];
     const self = this.chatName().toLowerCase();
     return Object.keys(bot.players).filter(name =>
-      name.toLowerCase() !== self && !this.isCamera(name) && !this.isLikelyFakeNpcPlayerName(name)
+      name.toLowerCase() !== self && !this.isCamera(name)
+      && !this.isLikelyFakeNpcPlayerName(name, (bot.players[name] as { uuid?: string } | undefined)?.uuid)
       && !this.pendingPlayerJoins.has(name),
     );
   }
@@ -10264,7 +10268,7 @@ export class MinecraftWorld implements World {
       this.idleContext.clear();
       this.setPersonalSpawn(undefined, '世界身份已改变，等待核实', { announce: false });
       this.proximityVoice.disconnect('Native world changed; do not replay game voice');
-      this.simpleVoiceChat?.disconnect('Native world changed');
+      this.simpleVoiceChat?.onWorldChange('Native world changed');
       this.gameChat?.reset();
       this.resetPublicChatContext();
       this.serverQueries.reset('世界身份已改变，旧查询结果未知');
@@ -11334,7 +11338,7 @@ export class MinecraftWorld implements World {
         this.syncSpectator('摄像机进服');
         return;
       }
-      if (this.isLikelyFakeNpcPlayerName(player.username)) return;
+      if (this.isLikelyFakeNpcPlayerName(player.username, player.uuid)) return;
       const announceJoin = () => {
         if (this.bridge?.bot && this.bridge.bot !== bot) return;
         this.announcedPlayers.add(player.username);
@@ -11361,9 +11365,9 @@ export class MinecraftWorld implements World {
       }
       announceJoin();
     });
-    bot.on('playerLeft', (player: { username: string }) => {
+    bot.on('playerLeft', (player: { username: string; uuid?: string }) => {
       if (player.username === this.chatName() || this.isCamera(player.username)) return;
-      if (this.isLikelyFakeNpcPlayerName(player.username)) return;
+      if (this.isLikelyFakeNpcPlayerName(player.username, player.uuid)) return;
       const pending = this.pendingPlayerJoins.get(player.username);
       if (pending) {
         clearTimeout(pending);
@@ -12628,7 +12632,7 @@ export class MinecraftWorld implements World {
     if (nativeBodyBlockedReason(bot)) return;
     if (!raw || !bot.entity || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     const fact = this.playerObservations.gesture(bot, raw as Bot['entity'], kind,
-      (name) => name === this.chatName() || this.isCamera(name));
+      (name) => name === this.chatName() || this.isCamera(name) || this.isLikelyFakeNpcPlayerName(name));
     if (fact) this.emitPlayerObservation(fact);
   }
 
@@ -12637,7 +12641,7 @@ export class MinecraftWorld implements World {
     if (nativeBodyBlockedReason(bot)) return;
     if (!bot.entity || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     for (const fact of this.playerObservations.sample(bot,
-      (name) => name === this.chatName() || this.isCamera(name))) this.emitPlayerObservation(fact);
+      (name) => name === this.chatName() || this.isCamera(name) || this.isLikelyFakeNpcPlayerName(name))) this.emitPlayerObservation(fact);
   }
 
   protected emitPlayerObservation(fact: PlayerObservation): void {
