@@ -1588,6 +1588,9 @@ export class MinecraftWorld implements World {
   /** 身上正在生效的状态效果名。服务端对同一效果每 30 秒重推一次 entity_effect,只有出现与消失才成文。 */
   protected readonly activeEffects = new Set<string>();
   protected readonly silentEffects = new Set<string>();
+  /** Debounce non-ASCII/CJK Citizens-style NPC skin-injection TabList blinks (<1500ms) on RPG servers. */
+  private readonly pendingPlayerJoins = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly announcedPlayers = new Set<string>();
   protected hookedBots = new WeakSet<object>();
   protected readonly attention = new AttentionReader();
   protected readonly proximityVoice: ProximityVoiceLane;
@@ -1709,10 +1712,27 @@ export class MinecraftWorld implements World {
     this.recentInspireIds = nextRecent.slice(-6);
     return result;
   }
+  private isLikelyFakeNpcPlayerName(username: string): boolean {
+    const trimmed = username.trim();
+    if (!trimmed) return true;
+    // Minecraft formatting codes (§), middots (·/•, e.g. §6石匠·阿石 / 试炼回收员·砾), control chars, or whitespace are never real player accounts.
+    return /[§\u0000-\u001f\s·•]/u.test(trimmed);
+  }
+  private needsNpcBlinkDebounce(username: string): boolean {
+    return !/^[.*]?[A-Za-z0-9_]{3,16}$/.test(username.trim());
+  }
+  private clearPendingPlayerJoins(): void {
+    for (const timer of this.pendingPlayerJoins.values()) clearTimeout(timer);
+    this.pendingPlayerJoins.clear();
+    this.announcedPlayers.clear();
+  }
   private resolveOnlineAccounts(bot = this.bridge?.bot): string[] {
     if (!bot?.players) return [];
     const self = this.chatName().toLowerCase();
-    return Object.keys(bot.players).filter(name => name.toLowerCase() !== self && !this.isCamera(name));
+    return Object.keys(bot.players).filter(name =>
+      name.toLowerCase() !== self && !this.isCamera(name) && !this.isLikelyFakeNpcPlayerName(name)
+      && !this.pendingPlayerJoins.has(name),
+    );
   }
   private publicChatReplyMode(bot: Bot, address: 'self' | 'other' | 'none', speaker?: string): { deliver?: boolean; trigger?: TriggerMode } {
     const mode = this.policy.get().chatListen;
@@ -2531,18 +2551,27 @@ export class MinecraftWorld implements World {
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
     now: number): WorldRequestFacts['idleWork'] {
-    const goal = goals.flatMap(g => {
+    const activeGoals = goals.flatMap(g => {
       if (g.status === 'blocked' || g.status === 'paused') return [];
       const progress = goalPlanSummary(g.plan);
       const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint);
       const ageMinutes = Number.isFinite(g.at) && now >= g.at ? Math.floor((now - g.at) / 60_000) : undefined;
+      const activityAt = Math.max(Number.isFinite(g.lastProgressAt) ? g.lastProgressAt! : 0, Number.isFinite(g.at) ? g.at : 0);
       return progress.next ? [{
         slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
         next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total,
+        activityAt,
         ...(isBuild ? { isBuild: true } : {}),
         ...(ageMinutes !== undefined ? { ageMinutes } : {}),
       }] : [];
-    })[0];
+    }).sort((a, b) => (b.activityAt - a.activityAt) || (a.slot - b.slot));
+    const topGoal = activeGoals[0];
+    const goal = topGoal ? {
+      slot: topGoal.slot, revision: topGoal.revision, text: topGoal.text,
+      next: topGoal.next, completed: topGoal.completed, total: topGoal.total,
+      ...(topGoal.isBuild ? { isBuild: true } : {}),
+      ...(topGoal.ageMinutes !== undefined ? { ageMinutes: topGoal.ageMinutes } : {}),
+    } : undefined;
     const onlinePlayers = this.resolveOnlineAccounts().slice(0, 4);
     const furnaces = this.chestBook().loadedFurnaces(snap.dimension)
       .filter(record => Math.hypot(record.x - snap.position.x, record.y - snap.position.y, record.z - snap.position.z) <= 32);
@@ -4564,7 +4593,7 @@ export class MinecraftWorld implements World {
       // A read has its own correlation slot and must not replace an active
       // body action's wait/cooldown evidence or clear its system-message cache.
       send: command => sendChat(bot, command),
-    } : null,{signal});
+    } : null, { signal, waitMs: 900 });
   }
   protected bodyInhibitReason: string | null = null;
   private bodyInhibitHold: QueueHoldToken | null = null;
@@ -9767,6 +9796,7 @@ export class MinecraftWorld implements World {
     this.lastTickTime = snap?.timeOfDay ?? null;
     this.lastHealth = null;
     this.activeEffects.clear();
+    this.clearPendingPlayerJoins();
     const fightRollback = this.policy.takeFightRollback();
     const conn = this.publicServerConnection();
     const displayServer = conn.publicAddress ?? (this.cfg.viewerServerAddress === 'off' ? '（未公开地址）' : `${this.cfg.host}:${this.cfg.port}`);
@@ -11304,17 +11334,44 @@ export class MinecraftWorld implements World {
         this.syncSpectator('摄像机进服');
         return;
       }
-      this.socialRoster.touchSeen(this.socialScope(), player.username, player.uuid);
-      // 人进服是她该知道的事(照报),同时也是把人挪到她旁边的那一刻——玩家列表
-      // 里出现比窗口出现晚、比世界加载完早,给它两秒再下 tp
-      if (this.cfg.player.teleportToBot && player.username === this.playerName().trim()) {
-        setTimeout(() => this.teleportPlayer('玩家进服'), 2_000);
+      if (this.isLikelyFakeNpcPlayerName(player.username)) return;
+      const announceJoin = () => {
+        if (this.bridge?.bot && this.bridge.bot !== bot) return;
+        this.announcedPlayers.add(player.username);
+        this.socialRoster.touchSeen(this.socialScope(), player.username, player.uuid);
+        // 人进服是她该知道的事(照报),同时也是把人挪到她旁边的那一刻——玩家列表
+        // 里出现比窗口出现晚、比世界加载完早,给它两秒再下 tp
+        if (this.cfg.player.teleportToBot && player.username === this.playerName().trim()) {
+          setTimeout(() => this.teleportPlayer('玩家进服'), 2_000);
+        }
+        this.emit('minecraft.enter', `[Minecraft] 玩家 ${player.username} 进入了服务器。`, true,
+          { meta: { uname: player.username, socialScope: 'minecraft-server' } }, player.username);
+      };
+      if (this.needsNpcBlinkDebounce(player.username)) {
+        const prev = this.pendingPlayerJoins.get(player.username);
+        if (prev) clearTimeout(prev);
+        const timer = setTimeout(() => {
+          this.pendingPlayerJoins.delete(player.username);
+          if (this.bridge?.bot === bot && bot.players && !(player.username in bot.players)) return;
+          announceJoin();
+        }, 1_500);
+        timer.unref?.();
+        this.pendingPlayerJoins.set(player.username, timer);
+        return;
       }
-      this.emit('minecraft.enter', `[Minecraft] 玩家 ${player.username} 进入了服务器。`, true,
-        { meta: { uname: player.username, socialScope: 'minecraft-server' } }, player.username);
+      announceJoin();
     });
     bot.on('playerLeft', (player: { username: string }) => {
       if (player.username === this.chatName() || this.isCamera(player.username)) return;
+      if (this.isLikelyFakeNpcPlayerName(player.username)) return;
+      const pending = this.pendingPlayerJoins.get(player.username);
+      if (pending) {
+        clearTimeout(pending);
+        this.pendingPlayerJoins.delete(player.username);
+        return;
+      }
+      if (this.needsNpcBlinkDebounce(player.username) && !this.announcedPlayers.has(player.username)) return;
+      this.announcedPlayers.delete(player.username);
       if (!this.bridge?.bot || this.bridge.bot === bot) this.playerObservations.forgetPlayer(player.username);
       this.emit('minecraft.leave', `[Minecraft] 玩家 ${player.username} 离开了服务器。`, false,
         { meta: { uname: player.username, socialScope: 'minecraft-server' } }, player.username);
@@ -11900,13 +11957,16 @@ export class MinecraftWorld implements World {
     // 1s 心跳里做昼夜检测(转换点不能等节流窗口),节流窗口做世界摘要
     void this.syncManagedServerLifecycle();
     const bot = this.bridge?.bot;
-    const svcCurrent = (b: NonNullable<typeof bot>) => this.bridge?.bot===b && this.bridge?.connectionState?.ready===true
+    const svcTcpAlive = (b: NonNullable<typeof bot>) => this.bridge?.bot===b
       && b._client?.state==='play' && this.simpleVoiceChatGate(b);
+    const svcCurrent = (b: NonNullable<typeof bot>) => svcTcpAlive(b)
+      && (this.simpleVoiceChat?.attached === true || this.bridge?.connectionState?.ready===true);
     if(bot && svcCurrent(bot)){
-      // Simple Voice Chat's secret & UDP session are scoped to the TCP server connection, NOT per-dimension/world.
-      // Binding stillCurrent to readWorldIdentity(bot) caused dimension switches (e.g. overworld <-> aincrad/trial)
-      // to tear down SVC and fail re-handshaking on the same TCP connection.
-      this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcCurrent(bot),
+      // Simple Voice Chat's secret & UDP session are scoped to the TCP server connection, NOT per-dimension/respawn.
+      // Binding stillCurrent to svcTcpAlive once attached prevents death/respawn or dimension switches
+      // (where connectionState.ready briefly dips false until position arrives) from tearing down SVC and
+      // failing duplicate request-secret handshakes on the same TCP connection.
+      this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcTcpAlive(bot),
         serverSvcProbe: () => {
           const display = readServerDisplay(bot);
           const svcChannels = display?.pluginChannelKinds.svc ?? [];

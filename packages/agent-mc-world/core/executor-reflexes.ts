@@ -1281,7 +1281,7 @@ export class Reflexes {
     });
   }
 
-  private buried: { startedAt: number; block: string; digging: boolean; reported: boolean; confirmedCell?: string } | null = null;
+  private buried: { startedAt: number; block: string; digging: boolean; reported: boolean; confirmedCell?: string; retryAfter?: number; protectedReported?: boolean } | null = null;
 
   /**
    * 环境伤害入口启动窒息自救，启动后逐心跳复查头部方块。
@@ -1344,7 +1344,7 @@ export class Reflexes {
       });
     }
     if (confirmed) esc.confirmedCell = confirmed.position.toString();
-    if (esc.digging) return;
+    if (esc.digging || (esc.retryAfter !== undefined && now < esc.retryAfter)) return;
     esc.digging = true;
     try {
       if (faller) {
@@ -1372,8 +1372,21 @@ export class Reflexes {
         bot.setControlState('forward', false);
       }
       await bot.dig(head, true);
-    } catch {
-      // 挖这一下没成(方块已经塌走/够不着):下一拍重读头顶再来,不在这里分诊
+    } catch (err) {
+      // 挖这一下没成:若受服务端领地/副本保护则拉长退避并立刻提示传送脱困，避免每拍狂刷权限拒挖
+      const detail = err instanceof Error ? err.message : String(err);
+      const blocked = /受保护|保护权限|protected/i.test(detail);
+      if (this.buried !== null) {
+        this.buried.retryAfter = Date.now() + (blocked ? 3000 : 350);
+        if (blocked && !this.buried.protectedReported) {
+          this.buried.protectedReported = true;
+          this.opts.report({
+            kind: 'reflex',
+            hurt: true,
+            text: `[反射] 头部方块 ${zhName(head.name)} 受服务端保护无法挖开！请立刻传送脱困（如 /mycli goto arena 或 mc_escape）或侧移离开。`,
+          });
+        }
+      }
     } finally {
       if (this.buried !== null) this.buried.digging = false;
     }

@@ -790,6 +790,7 @@ export class Bridge {
         ...(this.opts.authentication?.botOptions() ?? { auth: 'offline' as const }),
         checkTimeoutInterval: this.opts.keepAliveTimeoutMs ?? 60_000,
         ...(this.opts.viewDistance !== undefined ? { viewDistance: this.opts.viewDistance } : {}),
+        chat: 'enabled',
         logErrors: false, respawn: false,
       };
     };
@@ -870,8 +871,20 @@ export class Bridge {
           dimension: String(bot.game?.dimension ?? 'overworld') });
       });
     });
+    const syncClientChatEnabled = () => {
+      if (this.stopped || this._bot !== bot || this.generation !== gen) return;
+      if (bot._client?.state !== 'play') return;
+      try {
+        (bot as { setSettings?: (opts: Record<string, unknown>) => void }).setSettings?.({ chat: 'enabled' });
+      } catch {
+        // ignore if client settings packet cannot be sent during transition
+      }
+    };
     bot.on('respawn', () => {
-      if (this._bot === bot && this.generation === gen && !this.stopped) this._spawnPositionPending = true;
+      if (this._bot === bot && this.generation === gen && !this.stopped) {
+        this._spawnPositionPending = true;
+        syncClientChatEnabled();
+      }
     });
     // Authentication may finish after the user stopped a pending connection.
     bot._client.on('connect', () => {
@@ -1185,6 +1198,7 @@ export class Bridge {
       if (this.stopped || this._bot !== bot || this.generation !== gen) return;
       const wasReady = this.spawnedBot === bot;
       this.protocolSpawned = true;
+      syncClientChatEnabled();
       activate();
       if (wasReady && login.ready()) this.opts.onRespawn?.();
     });
