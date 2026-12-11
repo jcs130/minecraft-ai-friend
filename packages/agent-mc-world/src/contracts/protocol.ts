@@ -20,7 +20,9 @@ export interface CallOptions { requestId?: string; turnId?: string; signal?: Abo
   /** Capability for MinecraftClientOptions.bodyGate; never serialized. */
   bodyKey?: object;
   /** SDK-local capability for the currently reserved goal body. */
-  taskOwner?: object }
+  taskOwner?: object;
+  /** SDK-local flag marking a cooperative background worker call so it never collides with main turn closing. */
+  workerCall?: boolean }
 export interface CallControl {
   protocol: ProtocolVersion;
   requestId: string;

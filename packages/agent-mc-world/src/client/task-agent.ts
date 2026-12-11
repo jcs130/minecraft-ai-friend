@@ -16,22 +16,36 @@ export interface MinecraftTaskBodyPort {
   tools(): readonly Pick<ToolDef, 'name' | 'description' | 'parameters'>[];
   refreshFacts(signal: AbortSignal): Promise<void>;
   currentFacts(): ReturnType<MinecraftAgentClient['currentFacts']>;
-  call(name: string, args: Record<string, unknown>, options: { requestId: string; signal: AbortSignal; taskOwner?: object }):
+  call(name: string, args: Record<string, unknown>, options: { requestId: string; signal: AbortSignal; taskOwner?: object; workerCall?: boolean }):
     Promise<Pick<ToolOutcome, 'text' | 'failed' | 'execution'>>;
   reserveTaskBody?(owner: object): (() => void) | null;
   taskConnectionSignal?(): AbortSignal;
   inspectCall?(name: string, args: unknown): { requiresBody: boolean | null };
   request?(id: string): { status: string; reason: string | null; outcome: ToolOutcome | null };
   readTaskTerminal?(run: string, kind: ExecutionReceipt['kind'], id: string, signal: AbortSignal): Promise<ExecutionReceipt | null>;
+  isWorkerExecution?(kind: string, id: string): boolean;
   task(kind: ExecutionReceipt['kind'], id: string): ExecutionReceipt | null;
   events(options: { run: string; after: number; waitMs: number }, signal: AbortSignal): Promise<{ nextCursor: number }>;
   pendingBarrier(): string | null;
   acknowledgeBarrier(requestId: string): void;
 }
 
+export type MinecraftTaskRole = 'builder' | 'gatherer' | 'explorer' | 'maintenance' | 'general';
+
+export type MinecraftTaskDoneCheck =
+  | { kind: 'inventory_at_least'; item: string; count: number }
+  | { kind: 'blueprint_complete'; key: string }
+  | { kind: 'blueprint_progress'; key: string; minCursor?: number }
+  | { kind: 'reach_position'; at: [number, number, number]; radius?: number };
+
+export type WorkerConversationItem =
+  | { type: 'user'; content: string }
+  | { type: 'function_call'; callId: string; name: string; arguments: string }
+  | { type: 'function_call_output'; callId: string; output: string };
+
 export type MinecraftTaskDecision =
-  | { type: 'call'; tool: string; args: Record<string, unknown>; note?: string }
-  | { type: 'finish' | 'blocked'; summary: string; note?: string };
+  | { type: 'call'; tool: string; args: Record<string, unknown>; note?: string; callId?: string; rawArguments?: string }
+  | { type: 'finish' | 'blocked'; summary: string; note?: string; callId?: string };
 
 export interface MinecraftTaskStep {
   requestId: string;
@@ -40,15 +54,21 @@ export interface MinecraftTaskStep {
   failed?: boolean;
   /** Unknown classification is treated as a possible body write. */
   requiresBody?: boolean;
+  /** Crash/interruption safety marker: never auto-replay unknown body writes. */
+  replayed?: false;
   text?: string;
   execution?: Pick<ExecutionReceipt, 'kind' | 'id' | 'phase' | 'terminal'>;
 }
 
 export interface MinecraftTaskBriefing {
+  /** 任务角色（builder / gatherer / explorer / maintenance / general）。 */
+  role?: MinecraftTaskRole;
   /** 主脑显式传递的关键坐标、材料替代约定、避坑约束（<=1500字），避免交接信息损失。 */
   context?: string;
   /** 主脑定义的可核验收尾标准（<=400字）。 */
   doneCriteria?: string;
+  /** 可机检的结构化验收条件。 */
+  doneChecks?: readonly MinecraftTaskDoneCheck[];
   /** 协作模式下自动保留的当前活跃目标摘要，避免 Worker 盲跑。 */
   activeGoals?: string;
 }
@@ -57,15 +77,30 @@ export interface MinecraftTaskInput {
   goal: string;
   /** 结构化任务简报（主脑上下文 + 验收标准 + 活跃目标摘要）。 */
   briefing?: MinecraftTaskBriefing;
-  /** Use the mounted tool-help entry for the full schema when the compact version omits details. */
+  /** Compact schema list (backward-compatible with custom deciders). */
   tools: readonly { name: string; description: string; parameters: unknown }[];
+  /** Full readable native tool schemas for Responses function calling. */
+  nativeTools?: readonly { name: string; description: string; parameters: unknown }[];
   facts: string;
   recent: readonly MinecraftTaskStep[];
+  /** Persistent KV-cache-friendly multi-turn conversation items for Responses API. */
+  conversation?: readonly WorkerConversationItem[];
   verificationFailed: boolean;
+  /** Concrete shortfall from the mechanical verifier when verificationFailed is true. */
+  verificationFeedback?: string;
   /** Fast-Path 实时纠偏指令队列（由主脑在中途注入，无需取消重开）。 */
   steering?: readonly string[];
   /** Worker 隔离短会话内的自维护便签（<=600字），任务结束即销毁，不污染主脑。 */
   scratchpad?: string;
+}
+
+export interface MinecraftTaskInitialState {
+  before?: ReturnType<MinecraftTaskBodyPort['currentFacts']>;
+  steps?: readonly MinecraftTaskStep[];
+  scratchpad?: string;
+  conversation?: readonly WorkerConversationItem[];
+  resumeNotice?: string;
+  startedAtMs?: number;
 }
 
 export interface MinecraftTaskOptions {
@@ -74,30 +109,44 @@ export interface MinecraftTaskOptions {
   verify?(evidence: MinecraftTaskVerificationInput, signal: AbortSignal):
     MinecraftTaskVerification | Promise<MinecraftTaskVerification>;
   tools?: readonly string[];
+  role?: MinecraftTaskRole;
   maxTurns?: number;
   timeoutMs?: number;
   /** 主脑出站结构化上下文（坐标、约束、替代材料、避坑记录）。 */
   context?: string;
   /** 主脑出站收尾验收标准。 */
   doneCriteria?: string;
+  /** 结构化机械验收清单。 */
+  doneChecks?: readonly MinecraftTaskDoneCheck[];
   /** 非独占协作模式：不锁定 reserveTaskBody，允许主脑随时并发聊天或抢占。 */
   cooperative?: boolean;
+  /** 分段窗口模式：耗尽单窗轮次或时长时挂起为 waiting_window（保留完整断点可续跑），而非永久报废。 */
+  windowed?: boolean;
   /** Watchdog 连续无进展/同类受阻拦截阈值（默认 3；同类报错连续 2 次即触发）。设为 0 关闭。 */
   watchdogLimit?: number;
   /** 读取 Fast-Path 注入指令（可选，由 MinecraftTaskWorker 提供）。 */
   readSteering?: () => readonly string[];
+  /** 软暂停信号（如前台紧急抢占/战斗让路）：中止当前等待但保留完整断点状态 paused，可随时 resume。 */
+  pauseSignal?: AbortSignal;
+  /** 恢复已有 Ticket 时注入的历史检查点状态。 */
+  initialState?: MinecraftTaskInitialState;
   signal?: AbortSignal;
 }
 
 export interface MinecraftTaskVerificationInput {
   goal: string;
+  doneChecks?: readonly MinecraftTaskDoneCheck[];
+  trigger?: 'step' | 'finish' | 'reconcile';
   before: ReturnType<MinecraftTaskBodyPort['currentFacts']>;
   after: ReturnType<MinecraftTaskBodyPort['currentFacts']>;
   steps: readonly MinecraftTaskStep[];
 }
 
 /** Return independently read game evidence with the verdict when available. */
-export type MinecraftTaskVerification = boolean | { verified: true; evidence: Record<string, unknown> };
+export type MinecraftTaskVerification =
+  | boolean
+  | { verified: true; evidence: Record<string, unknown> }
+  | { verified: false; feedback: string };
 
 export interface MinecraftTaskEvidence {
   observedAt: string;
@@ -126,7 +175,7 @@ export interface MinecraftTaskOutcomeReport {
 export interface MinecraftTaskResult {
   id: string;
   run: string;
-  status: 'completed' | 'reported' | 'blocked' | 'limit' | 'cancelled' | 'timed_out' | 'interrupted' | 'failed';
+  status: 'completed' | 'reported' | 'paused' | 'waiting_window' | 'blocked' | 'limit' | 'cancelled' | 'timed_out' | 'interrupted' | 'failed';
   summary: string;
   /** Request and execution IDs from the original body. Use these for reconciliation. */
   steps: readonly MinecraftTaskStep[];
@@ -141,9 +190,99 @@ interface TaskCheckpoint {
   owner: object;
   onBefore(facts: MinecraftTaskVerificationInput['before']): void;
   onStep(stage: 'dispatch' | 'returned' | 'terminal', step: MinecraftTaskStep): void;
+  onState?(state: { scratchpad?: string; conversation: readonly WorkerConversationItem[] }): void;
 }
 
 const running = new WeakSet<MinecraftTaskBodyPort>();
+
+/** Non-task social/chat/HUD noise parts stripped from worker context to keep attention laser-focused. */
+const EXCLUDED_WORKER_FACT_PARTS = new Set([
+  'lastTask',
+  'goals',
+  'messages',
+  'socialRoster',
+  'hud',
+  'options',
+  'animalOptions',
+  'explorationPulse',
+  'journey',
+  'combatCapabilities',
+  'recentChat',
+  'publicChat',
+  'danmaku',
+  'viewer',
+]);
+
+const ROLE_EXTRA_SUFFIXES: Record<MinecraftTaskRole, readonly string[] | null> = {
+  builder: ['blueprint', 'check', 'script', 'review_view', 'map', 'memory', 'policy'],
+  gatherer: ['map', 'memory', 'script', 'options', 'policy'],
+  explorer: ['map', 'memory', 'options', 'policy', 'review_view'],
+  maintenance: ['script', 'map', 'memory', 'blueprint', 'policy'],
+  general: null,
+};
+
+const ROLE_BASE_SUFFIXES = ['do', 'observe', 'bag', 'queue', 'escape', 'tool_help', 'help'];
+
+function filterToolsForRole(
+  tools: readonly Pick<ToolDef, 'name' | 'description' | 'parameters'>[],
+  prefix: string,
+  role?: MinecraftTaskRole,
+): readonly Pick<ToolDef, 'name' | 'description' | 'parameters'>[] {
+  if (!role || role === 'general') return tools;
+  const extra = ROLE_EXTRA_SUFFIXES[role];
+  if (!extra) return tools;
+  const allowed = new Set([...ROLE_BASE_SUFFIXES, ...extra].map(suffix => `${prefix}_${suffix}`));
+  const filtered = tools.filter(tool => allowed.has(tool.name));
+  return filtered.length > 0 ? filtered : tools;
+}
+
+export function buildFocusedWorkerFacts(
+  facts: ReturnType<MinecraftTaskBodyPort['currentFacts']>,
+  maxChars = 4800,
+): string {
+  const filteredParts = (facts.parts ?? []).filter(part => !EXCLUDED_WORKER_FACT_PARTS.has(part.key));
+  return capModelText(JSON.stringify(compactFacts({
+    ...facts,
+    parts: filteredParts,
+  })), maxChars);
+}
+
+function buildCompactTurnDelta(
+  facts: ReturnType<MinecraftTaskBodyPort['currentFacts']>,
+): Record<string, unknown> {
+  const pos = extractPos(facts);
+  const inv = extractInventoryCounts(facts);
+  const topInv = inv
+    ? Object.fromEntries(Object.entries(inv).sort((a, b) => b[1] - a[1]).slice(0, 14))
+    : undefined;
+  const obs = facts.observation as { health?: unknown; food?: unknown; dimension?: unknown } | null | undefined;
+  const queuePart = facts.parts?.find(p => p.key === 'queue' || p.key === 'taskProgress')?.text;
+  const threatPart = facts.parts?.find(p => p.key === 'threats' || p.key === 'danger')?.text;
+  return {
+    ...(pos ? { pos } : {}),
+    ...(typeof obs?.health === 'number' ? { hp: Math.round(obs.health) } : {}),
+    ...(typeof obs?.food === 'number' ? { food: Math.round(obs.food) } : {}),
+    ...(topInv && Object.keys(topInv).length > 0 ? { bagTop: topInv } : {}),
+    ...(queuePart ? { queue: capModelText(queuePart, 260) } : {}),
+    ...(threatPart ? { threats: capModelText(threatPart, 200) } : {}),
+  };
+}
+
+function isArgumentRejectionText(text: string | undefined): boolean {
+  if (!text) return false;
+  return /参数修正|invalid_arguments|minimal_legal_example|Invalid .*argument|must be|required|missing|expected|未知参数|缺少必填|格式错误/iu.test(text);
+}
+
+function trimConversationWindow(items: WorkerConversationItem[], maxItems = 26): WorkerConversationItem[] {
+  if (items.length <= maxItems) return items;
+  // Preserve item 0 (immutable Ticket brief) + the most recent call/output pairs without splitting a pair.
+  const head = items[0];
+  let tail = items.slice(-(maxItems - 1));
+  while (tail.length > 0 && tail[0].type === 'function_call_output') {
+    tail = tail.slice(1);
+  }
+  return [head, ...tail];
+}
 
 export async function awaitTaskRead<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   let listener: ReturnType<typeof addAbortListener> | undefined;
@@ -259,6 +398,13 @@ export function taskVerificationEvidence(verified: MinecraftTaskVerification, st
     ...(verified === true ? {} : { observations: structuredClone(verified.evidence) }) };
 }
 
+export function taskVerificationFeedback(verified: MinecraftTaskVerification): string | undefined {
+  if (typeof verified === 'object' && verified !== null && verified.verified === false && typeof verified.feedback === 'string') {
+    return verified.feedback.trim() || undefined;
+  }
+  return undefined;
+}
+
 /** Run one goal on an existing body. The injected model makes decisions; this loop owns dispatch and reconciliation. */
 export async function runMinecraftTask(
   client: MinecraftTaskBodyPort,
@@ -276,10 +422,14 @@ export async function runMinecraftTask(
   const id = checkpoint?.id ?? randomUUID();
   const initial = client.executionState();
   const occurrence = checkpoint ? createHash('sha256').update(JSON.stringify([initial.run, id])).digest('hex') : id;
-  const startedAtMs = Date.now();
-  const steps: MinecraftTaskStep[] = [];
-  let before: ReturnType<MinecraftTaskBodyPort['currentFacts']> | undefined;
-  let scratchpad = '';
+  const startedAtMs = options.initialState?.startedAtMs ?? Date.now();
+  const steps: MinecraftTaskStep[] = options.initialState?.steps ? structuredClone([...options.initialState.steps]) : [];
+  const stepBaseOffset = steps.length;
+  let before: ReturnType<MinecraftTaskBodyPort['currentFacts']> | undefined = options.initialState?.before;
+  let scratchpad = options.initialState?.scratchpad ?? '';
+  let conversation: WorkerConversationItem[] = options.initialState?.conversation
+    ? structuredClone([...options.initialState.conversation])
+    : [];
   const result = (
     status: MinecraftTaskResult['status'],
     summary: string,
@@ -301,6 +451,7 @@ export async function runMinecraftTask(
     summary: string,
     evidence?: MinecraftTaskEvidence,
   ): Promise<MinecraftTaskResult> => {
+    checkpoint?.onState?.({ scratchpad, conversation });
     if (steps.length > 0 && sameBody() && !options.signal?.aborted) {
       try { await client.refreshFacts(AbortSignal.timeout(1500)); } catch { /* best-effort snapshot refresh */ }
     }
@@ -323,77 +474,144 @@ export async function runMinecraftTask(
 
   const timeout = AbortSignal.timeout(timeoutMs);
   const connectionSignal = client.taskConnectionSignal?.();
-  const signal = AbortSignal.any([timeout, ...[options.signal, connectionSignal].filter(value => value !== undefined)]);
+  const signal = AbortSignal.any([
+    timeout,
+    ...[options.signal, options.pauseSignal, connectionSignal].filter(value => value !== undefined),
+  ]);
   const allow = options.tools && new Set(options.tools);
   const watchdogLimit = options.watchdogLimit ?? 3;
   let consecutiveStalls = 0;
   let lastStallKey = '';
   let consecutiveSameStall = 0;
+  let lastArgCorrectionSig = '';
+  let deliveredSteeringCount = 0;
   const callerContext = typeof options.context === 'string' && options.context.trim() ? options.context.trim().slice(0, 1500) : undefined;
   const callerDoneCriteria = typeof options.doneCriteria === 'string' && options.doneCriteria.trim() ? options.doneCriteria.trim().slice(0, 400) : undefined;
+  const doneChecks = options.doneChecks?.length ? options.doneChecks : undefined;
   try {
     signal.throwIfAborted();
     await awaitTaskRead(client.refreshFacts(signal), signal);
-    before = client.currentFacts();
-    checkpoint?.onBefore(before);
+    const freshStartFacts = client.currentFacts();
+    if (!before) {
+      before = freshStartFacts;
+      checkpoint?.onBefore(before);
+    }
     let verificationFailed = false;
+    let verificationFeedback: string | undefined;
     let invalidDecisionRetries = 0;
     const MAX_INVALID_DECISION_RETRIES = 2;
     const verify = options.verify;
-    const verifyGoal = async () => {
+    const verifyGoal = async (trigger: 'step' | 'finish'): Promise<{ evidence?: MinecraftTaskEvidence; feedback?: string }> => {
       await awaitTaskRead(client.refreshFacts(signal), signal);
       const verified = await awaitTaskRead(Promise.resolve(verify!({
-        goal, before: before!, after: client.currentFacts(), steps: structuredClone(steps),
+        goal,
+        trigger,
+        ...(doneChecks ? { doneChecks } : {}),
+        before: before!,
+        after: client.currentFacts(),
+        steps: structuredClone(steps),
       }, signal)), signal);
       signal.throwIfAborted();
       if (!sameBody()) throw new Error('Body connection changed during goal verification.');
-      return taskVerificationEvidence(verified, initial);
+      const evidence = taskVerificationEvidence(verified, initial);
+      if (evidence) return { evidence };
+      return { feedback: taskVerificationFeedback(verified) };
     };
+
+    // Seed or resume the per-ticket KV-cache-friendly conversation.
+    const initActiveGoals = options.cooperative ? extractGoalsPart(freshStartFacts, 500) : undefined;
+    const initFocusedFacts = buildFocusedWorkerFacts(freshStartFacts, 4800);
+    if (conversation.length === 0) {
+      const ticketBrief = JSON.stringify({
+        ticket: id,
+        goal,
+        ...(options.role ? { role: options.role } : {}),
+        ...(callerContext ? { context: callerContext } : {}),
+        ...(callerDoneCriteria ? { doneCriteria: callerDoneCriteria } : {}),
+        ...(doneChecks ? { doneChecks } : {}),
+        ...(initActiveGoals ? { activeGoals: initActiveGoals } : {}),
+        ...(scratchpad ? { scratchpad } : {}),
+        initialFacts: initFocusedFacts,
+      });
+      conversation.push({ type: 'user', content: ticketBrief });
+      checkpoint?.onState?.({ scratchpad, conversation });
+    } else if (options.initialState?.resumeNotice || stepBaseOffset > 0) {
+      conversation.push({
+        type: 'user',
+        content: JSON.stringify({
+          resumed: true,
+          notice: options.initialState?.resumeNotice ?? 'Ticket resumed from saved checkpoint. Verify fresh facts before continuing; never blindly replay unknown writes.',
+          ...(scratchpad ? { scratchpad } : {}),
+          freshFacts: initFocusedFacts,
+        }),
+      });
+      conversation = trimConversationWindow(conversation);
+      checkpoint?.onState?.({ scratchpad, conversation });
+    }
 
     for (let turn = 1; turn <= maxTurns; turn++) {
       if (!sameBody()) return finalize('interrupted', 'Body connection changed. Inspect the original request IDs.');
       signal.throwIfAborted();
-      const available = client.tools().filter(tool => !allow || allow.has(tool.name));
+      const baseAvailable = client.tools().filter(tool => !allow || allow.has(tool.name));
+      const available = filterToolsForRole(baseAvailable, client.toolPrefix, options.role);
       const facts = client.currentFacts();
       const helpTool = available.find(tool => tool.name === client.toolPrefix + '_tool_help')?.name;
       const steering = options.readSteering?.() ?? [];
-      const activeGoals = options.cooperative ? extractGoalsPart(facts, 700) : undefined;
-      const briefing: MinecraftTaskBriefing | undefined = (callerContext || callerDoneCriteria || activeGoals)
+      const newSteering = steering.slice(deliveredSteeringCount);
+      if (newSteering.length > 0) {
+        deliveredSteeringCount = steering.length;
+        // Only append an explicit steering user turn if the previous turn wasn't already folded into tool output.
+        if (conversation.length > 0 && conversation[conversation.length - 1].type !== 'user') {
+          conversation.push({ type: 'user', content: `[Coordinator Steering] ${newSteering.join(' | ')}` });
+        }
+      }
+      const activeGoals = options.cooperative ? extractGoalsPart(facts, 500) : undefined;
+      const briefing: MinecraftTaskBriefing | undefined = (options.role || callerContext || callerDoneCriteria || doneChecks || activeGoals)
         ? {
+            ...(options.role ? { role: options.role } : {}),
             ...(callerContext ? { context: callerContext } : {}),
             ...(callerDoneCriteria ? { doneCriteria: callerDoneCriteria } : {}),
+            ...(doneChecks ? { doneChecks } : {}),
             ...(activeGoals ? { activeGoals } : {}),
           }
         : undefined;
+      const compactTools = available.map(tool => {
+        const { description, schema } = compactToolSchema(tool, tool.parameters, {
+          helpTool, descriptionChars: 360, parameterChars: 200, signatureChars: 900,
+        });
+        return { name: tool.name, description, parameters: schema };
+      });
+      const nativeTools = available.map(tool => {
+        const { description } = compactToolSchema(tool, tool.parameters, {
+          helpTool, descriptionChars: 420, parameterChars: 240, signatureChars: 900,
+        });
+        return { name: tool.name, description, parameters: tool.parameters };
+      });
       let decision: MinecraftTaskDecision;
       try {
         decision = await awaitTaskRead(options.decide({
           goal,
           ...(briefing ? { briefing } : {}),
-          facts: capModelText(JSON.stringify(compactFacts({
-            ...facts,
-            // A previous executor terminal or a saved World goal belongs to a different decision.
-            // Cooperative mode surfaces activeGoals cleanly in briefing above.
-            parts: facts.parts.filter(part => part.key !== 'lastTask' && part.key !== 'goals'),
-          })), 6000),
-          tools: available.map(tool => {
-            const { description, schema } = compactToolSchema(tool, tool.parameters, {
-              helpTool, descriptionChars: 160, parameterChars: 64, signatureChars: 340,
-            });
-            return { name: tool.name, description, parameters: schema };
-          }),
+          facts: buildFocusedWorkerFacts(facts, 4800),
+          tools: compactTools,
+          nativeTools,
           recent: structuredClone(steps.slice(-12)),
+          conversation: structuredClone(conversation),
           verificationFailed,
+          ...(verificationFeedback ? { verificationFeedback } : {}),
           ...(steering.length > 0 ? { steering: [...steering] } : {}),
           ...(scratchpad ? { scratchpad } : {}),
         }, signal), signal);
       } catch (err) {
         if (signal.aborted) throw err;
         const msg = err instanceof Error ? err.message : String(err);
-        const isParseError = /invalid decision|JSON|SyntaxError|no JSON decision/i.test(msg);
+        const isParseError = /invalid decision|JSON|SyntaxError|no JSON decision|no tool call/i.test(msg);
         if (isParseError && invalidDecisionRetries < MAX_INVALID_DECISION_RETRIES && turn < maxTurns) {
           invalidDecisionRetries += 1;
-          scratchpad = `${scratchpad ? scratchpad.slice(0, 380) + ' | ' : ''}[格式修正#${invalidDecisionRetries}] 上一次输出无效，请严格返回单个 JSON 对象：{"type":"call","tool":"${available[0]?.name ?? 'mc_do'}","args":{...}} 或 {"type":"finish"|"blocked","summary":"..."}。`;
+          const retryHint = `[格式修正#${invalidDecisionRetries}] 请直接通过原生 function calling 调用一个已挂载工具（${available.map(t => t.name).join(', ')}、worker_finish 或 worker_blocked）。`;
+          scratchpad = `${scratchpad ? scratchpad.slice(0, 380) + ' | ' : ''}${retryHint}`;
+          conversation.push({ type: 'user', content: retryHint });
+          conversation = trimConversationWindow(conversation);
           continue;
         }
         throw err;
@@ -407,9 +625,25 @@ export async function runMinecraftTask(
       if (decision.type === 'blocked') return finalize('blocked', decision.summary);
       if (decision.type === 'finish') {
         if (!verify) return finalize('reported', decision.summary);
-        const evidence = await verifyGoal();
-        if (evidence) return finalize('completed', 'The requested goal was verified from game evidence.', evidence);
+        const checked = await verifyGoal('finish');
+        if (checked.evidence) return finalize('completed', decision.summary || 'The requested goal was verified from game evidence.', checked.evidence);
         verificationFailed = true;
+        verificationFeedback = checked.feedback;
+        const finishCallId = decision.callId ?? `finish-${stepBaseOffset + turn}`;
+        conversation.push(
+          { type: 'function_call', callId: finishCallId, name: 'worker_finish', arguments: JSON.stringify({ summary: decision.summary }) },
+          {
+            type: 'function_call_output',
+            callId: finishCallId,
+            output: JSON.stringify({
+              verified: false,
+              feedback: checked.feedback ?? 'Mechanical verification failed against live world facts. Inspect current state and fix the remaining gap before calling worker_finish again.',
+              live: buildCompactTurnDelta(client.currentFacts()),
+            }),
+          },
+        );
+        conversation = trimConversationWindow(conversation);
+        checkpoint?.onState?.({ scratchpad, conversation });
         continue;
       }
 
@@ -417,13 +651,34 @@ export async function runMinecraftTask(
         || !decision.args || typeof decision.args !== 'object' || Array.isArray(decision.args)) {
         if (invalidDecisionRetries < MAX_INVALID_DECISION_RETRIES && turn < maxTurns) {
           invalidDecisionRetries += 1;
-          scratchpad = `${scratchpad ? scratchpad.slice(0, 360) + ' | ' : ''}[工具修正#${invalidDecisionRetries}] 请仅从已挂载工具选择（${available.map(t => t.name).join(', ')}）并传对象 args。`;
+          const hint = `[工具修正#${invalidDecisionRetries}] 请仅从已挂载工具选择（${available.map(t => t.name).join(', ')}）并传对象参数。`;
+          scratchpad = `${scratchpad ? scratchpad.slice(0, 360) + ' | ' : ''}${hint}`;
+          conversation.push({ type: 'user', content: hint });
+          conversation = trimConversationWindow(conversation);
           continue;
         }
         return finalize('failed', 'Model decision must select an advertised game tool with object arguments.');
       }
       invalidDecisionRetries = 0;
-      const requestId = `task-agent:${occurrence}:${turn}`;
+
+      // Guard: Workers may read/search long-term memory for coords/lessons, never mutate persona memory.
+      if (decision.tool === `${client.toolPrefix}_memory`) {
+        const memAction = String(decision.args.action ?? '').toLowerCase();
+        if (memAction && !['search', 'get', 'list', 'experience'].includes(memAction)) {
+          const callId = decision.callId ?? `mem-guard-${stepBaseOffset + turn}`;
+          conversation.push(
+            { type: 'function_call', callId, name: decision.tool, arguments: decision.rawArguments ?? JSON.stringify(decision.args) },
+            { type: 'function_call_output', callId, output: JSON.stringify({ failed: true, error: 'Background worker has read-only access to mc_memory (use search/get/list only). Keep working notes in your ticket instead.' }) },
+          );
+          conversation = trimConversationWindow(conversation);
+          checkpoint?.onState?.({ scratchpad, conversation });
+          continue;
+        }
+      }
+
+      const stepSeq = stepBaseOffset + turn;
+      const requestId = `task-agent:${occurrence}:${stepSeq}`;
+      const callId = decision.callId ?? `call-${stepSeq}`;
       let after = client.status().latestCursor;
       const nativeQueue = (decision.tool === `${client.toolPrefix}_do` && decision.args.explore === undefined)
         || decision.tool === `${client.toolPrefix}_scout`;
@@ -433,7 +688,9 @@ export async function runMinecraftTask(
       steps.push(step);
       checkpoint?.onStep('dispatch', step);
       const reply = await client.call(decision.tool, args, {
-        requestId, signal, ...(options.cooperative ? {} : { taskOwner: owner }),
+        requestId,
+        signal,
+        ...(options.cooperative ? { workerCall: true } : { taskOwner: owner }),
       });
       step.returned = true;
       step.failed = reply.failed === true;
@@ -456,40 +713,77 @@ export async function runMinecraftTask(
           after = page.nextCursor;
         }
         if (verify && kind !== 'observation') {
-          const evidence = await verifyGoal();
-          if (evidence) return finalize('completed', 'The requested goal was verified from game evidence.', evidence);
+          const checked = await verifyGoal('step');
+          if (checked.evidence) return finalize('completed', 'The requested goal was verified from game evidence.', checked.evidence);
         }
       }
 
-      // Watchdog：检测连续失败/阻塞或重复同类错误，自动停手并提示升级深思考专家。
+      // Append tool call & receipt + fresh compact delta to multi-turn KV-cached conversation.
+      const freshAfterStep = (() => { try { return client.currentFacts(); } catch { return facts; } })();
+      const freshSteering = (options.readSteering?.() ?? []).slice(deliveredSteeringCount);
+      if (freshSteering.length > 0) deliveredSteeringCount = (options.readSteering?.() ?? []).length;
+      const outputPayload: Record<string, unknown> = {
+        failed: step.failed === true,
+        ...(step.execution ? { execution: step.execution } : {}),
+        receipt: capModelText(step.text ?? '', 2400),
+        live: buildCompactTurnDelta(freshAfterStep),
+        ...(freshSteering.length > 0 ? { steering: freshSteering } : {}),
+      };
+      conversation.push(
+        { type: 'function_call', callId, name: decision.tool, arguments: decision.rawArguments ?? JSON.stringify(args) },
+        { type: 'function_call_output', callId, output: JSON.stringify(outputPayload) },
+      );
+      conversation = trimConversationWindow(conversation);
+      checkpoint?.onState?.({ scratchpad, conversation });
+
+      // Watchdog：允许单次参数自纠不计入卡死计数；连续失败/同类阻塞则自动停手。
       if (watchdogLimit > 0) {
         const phase = step.execution?.phase;
         const stalled = step.failed === true || phase === 'blocked' || phase === 'rejected';
         if (stalled) {
-          consecutiveStalls++;
+          const argError = step.failed === true && !step.execution && isArgumentRejectionText(step.text);
           const sig = `${step.tool}:${phase ?? 'err'}:${(step.text ?? '').replace(/\d+/g, '#').slice(0, 80)}`;
-          if (sig === lastStallKey) consecutiveSameStall++;
-          else { lastStallKey = sig; consecutiveSameStall = 1; }
-          if (consecutiveSameStall >= 2 || consecutiveStalls >= watchdogLimit) {
-            const brief = (step.text ?? phase ?? '连续受阻').replace(/\s+/g, ' ').slice(0, 180);
-            return finalize(
-              'blocked',
-              `Watchdog 拦截：连续 ${consecutiveStalls} 步受阻/失败（同类重复 ${consecutiveSameStall} 次；最近：${brief}）。`
-              + '已自动停手避免空耗；建议改用 mc_analyze {op:"diagnose"} 或 {op:"script"} 交由深度思考模型处理，或调整方案。',
-            );
+          if (argError && sig !== lastArgCorrectionSig) {
+            // Give the model 1 clean self-correction turn using the returned schema/contract.
+            lastArgCorrectionSig = sig;
+          } else {
+            consecutiveStalls++;
+            if (sig === lastStallKey) consecutiveSameStall++;
+            else { lastStallKey = sig; consecutiveSameStall = 1; }
+            if (consecutiveSameStall >= 2 || consecutiveStalls >= watchdogLimit) {
+              const brief = (step.text ?? phase ?? '连续受阻').replace(/\s+/g, ' ').slice(0, 180);
+              return finalize(
+                'blocked',
+                `Watchdog 拦截：连续 ${consecutiveStalls} 步受阻/失败（同类重复 ${consecutiveSameStall} 次；最近：${brief}）。`
+                + '已自动停手避免空耗；可先查明阻塞点后调用 mc_worker {"action":"resume"} 续做，或用 mc_analyze {op:"diagnose"} 深度排查。',
+              );
+            }
           }
         } else {
           consecutiveStalls = 0;
           lastStallKey = '';
           consecutiveSameStall = 0;
+          lastArgCorrectionSig = '';
         }
       }
     }
+    if (options.windowed) {
+      return finalize('waiting_window', `本执行窗口（${maxTurns} 轮）已达上限，断点已保存，可随时调用 resume 继续推进。`);
+    }
     return finalize('limit', 'Decision budget exhausted before the goal was verified.');
   } catch (error) {
+    if (options.pauseSignal?.aborted && !options.signal?.aborted) {
+      const reason = options.pauseSignal.reason instanceof Error ? options.pauseSignal.reason.message : 'Paused to yield foreground body control.';
+      return finalize('paused', `已安全暂停并保存断点（${reason}），前台结束后可调用 resume 续做。`);
+    }
     if (options.signal?.aborted) return finalize('cancelled', 'Task loop cancelled. Inspect any outstanding execution.');
-    if (connectionSignal?.aborted || !sameBody()) return finalize('interrupted', 'Body connection changed. Inspect the original request IDs.');
-    if (timeout.aborted) return finalize('timed_out', 'Task deadline reached. Inspect any outstanding execution.');
+    if (connectionSignal?.aborted || !sameBody()) return finalize('interrupted', 'Body connection changed. Inspect the original request IDs or resume after reconnect.');
+    if (timeout.aborted) {
+      if (options.windowed) {
+        return finalize('waiting_window', `本执行窗口已达时长上限（${Math.round(timeoutMs / 1000)}s），断点已保存，可随时调用 resume 继续推进。`);
+      }
+      return finalize('timed_out', 'Task deadline reached. Inspect any outstanding execution.');
+    }
     return finalize('failed', error instanceof Error ? error.message : String(error));
   } finally {
     release?.();

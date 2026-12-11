@@ -143,6 +143,8 @@ export class MinecraftAgentClient {
   private readonly calls = new Map<string, { signature: string; controller: AbortController; promise: Promise<ToolOutcome>; pending: boolean; outOfTurn: boolean; ownedTaskCall: boolean }>();
   private readonly executions = new Map<string, ExecutionReceipt>();
   private readonly executionGenerations = new Map<string, number>();
+  private readonly workerExecutions = new Set<string>();
+  private activeWorkerDispatchCount = 0;
   private readonly facts: CurrentFacts;
   private readonly commandRepetition: CommandRepetitionGuard;
   private readonly motionReview: MotionReviewGate;
@@ -182,12 +184,22 @@ export class MinecraftAgentClient {
         agent:options.cfg.memoryAgentId??options.agentName??options.cfg.username}));
     this.facts = new CurrentFacts(this.journal);
     this.requests = new RequestLedger(this.journal);
+    try { this.requests.prune({ maxFiles: 4000, maxAgeMs: 48 * 3600_000, maxDelete: 10_000 }); }
+    catch { /* best-effort startup pruning */ }
     this.metrics = new AgentMetrics(this.journal.run, options.dataDir, handle => this.journal.blob(handle) !== null);
     this.lease = new AgentConnectionLease(options.dataDir, this.journal.run);
     this.host = {
       pushEvent: async (event, opts) => {
-        if (event.execution) this.recordExecution(event.execution);
-        const stored = this.journal.appendEvent(event, opts);
+        let enriched = event;
+        if (event.execution) {
+          this.recordExecution(event.execution);
+          const execKey = `${event.execution.kind}:${event.execution.id}`;
+          if (this.activeWorkerDispatchCount > 0) this.markWorkerExecution(execKey);
+          if (this.workerExecutions.has(execKey)) {
+            enriched = { ...event, meta: { ...event.meta, workerOwnedExecution: true } };
+          }
+        }
+        const stored = this.journal.appendEvent(enriched, opts);
         if (stored.appended) {
           this.motionReview.book.recordEvents([stored.event]);
           this.notifyEventObservers(stored.event);
@@ -362,6 +374,19 @@ export class MinecraftAgentClient {
     return this.options.cfg.provider === 'java-client' ? null : familiarStepAction(args);
   }
   protected validateConfig(): void { assertMinecraftReady(this.options.cfg); }
+
+  private markWorkerExecution(execKey: string): void {
+    this.workerExecutions.add(execKey);
+    if (this.workerExecutions.size > 512) {
+      const oldest = this.workerExecutions.values().next().value;
+      if (oldest !== undefined) this.workerExecutions.delete(oldest);
+    }
+  }
+
+  /** Returns true if an execution ID was submitted by an isolated background worker call. */
+  isWorkerExecution(kind: string, id: string): boolean {
+    return this.workerExecutions.has(`${kind}:${id}`);
+  }
 
   private notifyEventObservers(event: EventEnvelope): void {
     const observers = this.options.eventObservers;
@@ -763,8 +788,9 @@ export class MinecraftAgentClient {
   async call(name: string, args: Record<string, unknown>, options: string | CallOptions = {}, legacySignal?: AbortSignal): Promise<ToolOutcome> {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
-    const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution, taskOwner, callerRole } = typeof options === 'string' ? { requestId: options } : options;
+    const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution, taskOwner, callerRole, workerCall } = typeof options === 'string' ? { requestId: options } : options;
     const ownedTaskCall = taskOwner !== undefined && taskOwner === this.taskBodyOwner;
+    const isTaskManaged = ownedTaskCall || workerCall === true;
     const environmentalPolicy = name === `${this.toolPrefix}_policy` && Object.keys(args).every(isEnvironmentReflexPolicy);
     const dreamMemoryCall = callerRole === 'dream' && name === `${this.toolPrefix}_memory`;
     const outOfTurn = turnId === undefined && (environmentalPolicy || dreamMemoryCall
@@ -784,7 +810,7 @@ export class MinecraftAgentClient {
     const native=name===this.toolPrefix+'_script' && args.native!==undefined ? nativeInvocation(args) : undefined;
     const keyArgs=native && Object.keys(args).length===2 && args.waitMs===1000
       ? {code:nativeCallSource(native.name),params:{args:native.args},waitMs:1000} : args;
-    const signature = createHash('sha256').update(JSON.stringify([name, keyArgs, characterTool || outOfTurn || ownedTaskCall ? null : turnId ?? this.turn?.id, ...(attribution ? [attribution] : [])])).digest('hex');
+    const signature = createHash('sha256').update(JSON.stringify([name, keyArgs, characterTool || outOfTurn || isTaskManaged ? null : turnId ?? this.turn?.id, ...(attribution ? [attribution] : [])])).digest('hex');
     const prior = this.calls.get(callId);
     if (prior) { if (prior.signature !== signature) throw new Error('Request id reused with different arguments'); return prior.promise; }
     const replay = this.requests.read(callId, signature);
@@ -793,10 +819,10 @@ export class MinecraftAgentClient {
     const stopping = name === `${this.toolPrefix}_stop`;
     const tactics = [...this.tacticCalls.values()].filter(c => c.pending);
     if (tactics.length && !stopping && !characterTool && !outOfTurn) throw new Error('Wait for or cancel the pending host tactic before a planner tool');
-    if (this.closingTurn && !stopping && !outOfTurn && !ownedTaskCall) throw new Error('Decision turn is ending');
+    if (this.closingTurn && !stopping && !outOfTurn && !isTaskManaged) throw new Error('Decision turn is ending');
     if (turnId && this.turn?.id !== turnId) throw new Error('Unknown decision turn');
     if (this.barrier && !stopping && !outOfTurn && !(characterTool && args.action !== 'switch')) throw new Error(`Acknowledge tool barrier ${this.barrier} before the next call`);
-    if (this.turn && this.endRequested && !stopping && !outOfTurn && !ownedTaskCall && !(characterTool && args.action !== 'switch')) throw new Error('Host must end the current decision turn before submitting more calls');
+    if (this.turn && this.endRequested && !stopping && !outOfTurn && !isTaskManaged && !(characterTool && args.action !== 'switch')) throw new Error('Host must end the current decision turn before submitting more calls');
     const tool = this.allTools().find(candidate => candidate.name === name)
       ?? (offlineKnowledge ? { ...KNOWLEDGE_TOOL, name, handler: async () => '' } : undefined);
     if (!tool) throw new Error(`Unknown game tool: ${name}`);
@@ -826,8 +852,8 @@ export class MinecraftAgentClient {
     const controller = new AbortController();
     const combined = characterTool && args.action==='switch' ? new AbortController().signal :
       AbortSignal.any([...(characterTool?[]:[this.lifetime.signal]), controller.signal, ...(signal ? [signal] : [])]);
-    const turn = outOfTurn || ownedTaskCall ? null : this.turn, executionGeneration=this.epoch;
-    const state = { signature, controller, pending: true, outOfTurn, ownedTaskCall, promise: null as unknown as Promise<ToolOutcome> };
+    const turn = outOfTurn || isTaskManaged ? null : this.turn, executionGeneration=this.epoch;
+    const state = { signature, controller, pending: true, outOfTurn, ownedTaskCall: isTaskManaged, promise: null as unknown as Promise<ToolOutcome> };
     this.calls.set(callId, state);
     state.promise = Promise.resolve().then(async () => {
     const queued: EventEnvelope[] = [];
@@ -853,17 +879,26 @@ export class MinecraftAgentClient {
           next_safe_read:{tool:`${this.toolPrefix}_tool_help`,arguments:{name:`${this.toolPrefix}_do`}}},
         meta:{motionReview:motion.review,admission:{accepted:false,dispatched:false,kind:'repeat',rule:'observed_motion_review'}},
       } : null;
-      const result = denied ?? await cancellable<string | ToolOutcome>(offlineKnowledge
-        ? queryMinecraftKnowledge(args, this.options.cfg.version, this.options.cfg.knowledge, combined,
-          this.options.cfg.activeServer, undefined, { embeddings: this.options.cfg.retrievalEmbeddings })
-          .then(value => {
-            const textData = compactMinecraftKnowledgeForText(value);
-            return { text: JSON.stringify(textData), ...(textData !== value ? { meta: { knowledge: value } } : {}) };
-          })
-        : offlineMemory && this.options.cfg.provider !== 'java-client' ? this.callOfflineMemory(args, combined) : tool.handler(args, {
-        role: callerRole ?? this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
-        ...(turn ? { turnId: turn.id, round: turn.round } : {}), queueExternalEvents: events => queued.push(...events) }), combined);
+      if (isTaskManaged) this.activeWorkerDispatchCount++;
+      let result: string | ToolOutcome;
+      try {
+        result = denied ?? await cancellable<string | ToolOutcome>(offlineKnowledge
+          ? queryMinecraftKnowledge(args, this.options.cfg.version, this.options.cfg.knowledge, combined,
+            this.options.cfg.activeServer, undefined, { embeddings: this.options.cfg.retrievalEmbeddings })
+            .then(value => {
+              const textData = compactMinecraftKnowledgeForText(value);
+              return { text: JSON.stringify(textData), ...(textData !== value ? { meta: { knowledge: value } } : {}) };
+            })
+          : offlineMemory && this.options.cfg.provider !== 'java-client' ? this.callOfflineMemory(args, combined) : tool.handler(args, {
+          role: callerRole ?? this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
+          ...(turn ? { turnId: turn.id, round: turn.round } : {}), queueExternalEvents: events => queued.push(...events) }), combined);
+      } finally {
+        if (isTaskManaged) this.activeWorkerDispatchCount = Math.max(0, this.activeWorkerDispatchCount - 1);
+      }
       const outcome: ToolOutcome = typeof result === 'string' ? { text: result } : { ...result };
+      if (isTaskManaged && outcome.execution) {
+        this.markWorkerExecution(`${outcome.execution.kind}:${outcome.execution.id}`);
+      }
       if (command) outcome.meta = { ...outcome.meta, commandRepetition: command };
       if (!outcome.failed && /_(?:observe|state|bag|window|tool_help|help|protocol|query|knowledge|read_text)$/.test(name))
         this.commandRepetition.inspected();

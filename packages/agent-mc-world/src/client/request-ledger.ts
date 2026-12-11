@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolOutcome } from './contracts.ts';
 import type { AgentJournal } from './journal.ts';
@@ -56,6 +56,36 @@ export class RequestLedger {
     return { ...base, status: record.phase === 'returned' ? 'returned' : 'unknown',
       reason: record.phase === 'returned' ? null : record.phase === 'pending' ? 'interrupted_or_pending' : record.cancelled ? 'request_cancelled' : 'execution_error',
       outcome: record.outcome ?? null, error: record.error ?? null };
+  }
+  /** Prune old settled records/markers while strictly preserving any pending record or recent entries. */
+  prune(options: { maxFiles?: number; maxAgeMs?: number; maxDelete?: number } = {}): { scanned: number; deleted: number } {
+    const maxFiles = options.maxFiles ?? 4000;
+    const maxAgeMs = options.maxAgeMs ?? 48 * 3600_000;
+    const maxDelete = options.maxDelete ?? 25_000;
+    if (!existsSync(this.directory)) return { scanned: 0, deleted: 0 };
+    const names = readdirSync(this.directory);
+    if (names.length <= maxFiles) return { scanned: names.length, deleted: 0 };
+    const cutoff = Date.now() - maxAgeMs;
+    let deleted = 0;
+    for (const name of names) {
+      if (deleted >= maxDelete) break;
+      const full = join(this.directory, name);
+      try {
+        const st = statSync(full);
+        if (st.mtimeMs > cutoff) continue;
+        if (name.endsWith('.tmp') || name.startsWith('settled-')) {
+          unlinkSync(full);
+          deleted++;
+          continue;
+        }
+        if (!name.endsWith('.json')) continue;
+        const record = JSON.parse(readFileSync(full, 'utf8')) as Partial<RecordEntry>;
+        if (record.phase === 'pending') continue;
+        unlinkSync(full);
+        deleted++;
+      } catch { /* ignore transient or unreadable file */ }
+    }
+    return { scanned: names.length, deleted };
   }
   write(record: RecordEntry) {
     const body = { ...record, journalScope: this.journal.scope, ...(record.outcome && { outcome: { ...record.outcome,

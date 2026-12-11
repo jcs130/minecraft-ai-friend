@@ -2,15 +2,29 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MinecraftTaskSnapshot } from './task-worker.ts';
-import type { MinecraftTaskStep, MinecraftTaskVerificationInput } from './task-agent.ts';
+import type {
+  MinecraftTaskDoneCheck,
+  MinecraftTaskRole,
+  MinecraftTaskStep,
+  MinecraftTaskVerificationInput,
+  WorkerConversationItem,
+} from './task-agent.ts';
 
 export interface StoredGoal {
   goal: string;
+  role?: MinecraftTaskRole;
   context?: string;
   doneCriteria?: string;
+  doneChecks?: MinecraftTaskDoneCheck[];
   snapshot: MinecraftTaskSnapshot;
   before?: MinecraftTaskVerificationInput['before'];
   steps: MinecraftTaskStep[];
+  scratchpad?: string;
+  conversation?: WorkerConversationItem[];
+  steering?: string[];
+  pausedReason?: string;
+  windowCount?: number;
+  updatedAt?: string;
 }
 
 /** One private checkpoint per goal. It is written before dispatch, independently of the native request ledger. */
@@ -44,18 +58,22 @@ export class MinecraftTaskStore {
       return;
     }
     for (const name of readdirSync(this.directory)) {
-      if (name.endsWith('.json')) yield JSON.parse(readFileSync(join(this.directory, name), 'utf8')) as StoredGoal;
+      if (!name.endsWith('.json')) continue;
+      try {
+        yield JSON.parse(readFileSync(join(this.directory, name), 'utf8')) as StoredGoal;
+      } catch { /* skip corrupt or partial file */ }
     }
   }
 
   save(entry: StoredGoal): void {
+    const stamped: StoredGoal = { ...entry, updatedAt: new Date().toISOString() };
     if (!this.directory) {
-      this.memory.set(entry.snapshot.id, entry);
+      this.memory.set(stamped.snapshot.id, structuredClone(stamped));
       return;
     }
-    const path = this.path(entry.snapshot.id);
+    const path = this.path(stamped.snapshot.id);
     const temporary = `${path}.${randomUUID()}.tmp`;
-    writeFileSync(temporary, JSON.stringify(entry), { flush: true });
+    writeFileSync(temporary, JSON.stringify(stamped), { flush: true });
     const delays = [5, 20, 50];
     for (let attempt = 0; ; attempt++) {
       try {
