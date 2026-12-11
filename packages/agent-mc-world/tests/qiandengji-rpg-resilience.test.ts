@@ -205,5 +205,13 @@ describe('qiandengji RPG resilience fixes', () => {
       text: '[伙伴] 肥鱼: 你的血线有点悬，先缓口气！',
       senderKind: 'companion',
     });
+    const angleMaid = viewerChatPacket({ toString: () => '<肥鱼> 欢迎回来！' }, 'system');
+    expect(angleMaid).toEqual({
+      kind: 'chat',
+      sender: '肥鱼',
+      body: '欢迎回来！',
+      text: '[伙伴] 肥鱼: 欢迎回来！',
+      senderKind: 'companion',
+    });
   });
 });

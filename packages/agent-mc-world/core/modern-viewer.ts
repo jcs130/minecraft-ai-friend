@@ -142,11 +142,14 @@ export function viewerChatPacket(message: { translate?: string; toString(): stri
   if (position === 'system') {
     const trimmed = rawText.trimStart();
     if (/^(?:(?:MC|QD)_[A-Z0-9_]+(?:\s|$)|\{\s*"(?:schemaVersion|action|type)"\s*:)/.test(trimmed)) return null;
-    const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed);
+    const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed)
+      ?? /^<([^>\r\n]{1,64})>\s+([^\r\n]{1,500})$/u.exec(trimmed);
     if (maidMatch) {
       const sender = maidMatch[1].trim();
       const body = maidMatch[2].trim();
-      if (sender && body) return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' as const };
+      if (sender && body && !identity?.players?.[sender]) {
+        return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' as const };
+      }
     }
   }
   const kind = message.translate === 'commands.message.display.incoming' || incomingPrivateParts(message, registry) ? 'whisper'
