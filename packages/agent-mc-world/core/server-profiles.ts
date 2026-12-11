@@ -199,12 +199,22 @@ export function applyServerProfile<T extends object>(section: T, env: Record<str
     if (value === undefined) delete out[key]; else out[key] = value;
   }
   for (const key of SERVER_PROFILE_FIELDS) if (profile[key] !== undefined) out[key] = structuredClone(profile[key]);
+  const baseSvc = s.simpleVoiceChat as SimpleVoiceChatConfig | undefined;
   if (profile.simpleVoiceChat !== undefined) {
-    const baseSvc = s.simpleVoiceChat as SimpleVoiceChatConfig | undefined;
     const outSvc = out.simpleVoiceChat as SimpleVoiceChatConfig;
-    if (outSvc.enabled && outSvc.asr === undefined && baseSvc?.asr !== undefined) {
-      outSvc.asr = structuredClone(baseSvc.asr);
+    if (outSvc.mode !== 'off' && (outSvc.enabled || outSvc.mode === 'auto') && baseSvc) {
+      if (outSvc.asr === undefined && baseSvc.asr !== undefined) outSvc.asr = structuredClone(baseSvc.asr);
+      if (!outSvc.officialJar && baseSvc.officialJar) outSvc.officialJar = baseSvc.officialJar;
+      if (!outSvc.javaPath && baseSvc.javaPath) outSvc.javaPath = baseSvc.javaPath;
+      if (outSvc.transcriptionEndpoint === undefined && baseSvc.transcriptionEndpoint !== undefined) outSvc.transcriptionEndpoint = baseSvc.transcriptionEndpoint;
+      if (outSvc.publicChatArtifactUrl === undefined && baseSvc.publicChatArtifactUrl !== undefined) outSvc.publicChatArtifactUrl = baseSvc.publicChatArtifactUrl;
+      if (outSvc.viewerAudio === undefined && baseSvc.viewerAudio !== undefined) outSvc.viewerAudio = baseSvc.viewerAudio;
+      if (outSvc.speechFloor === undefined && baseSvc.speechFloor !== undefined) outSvc.speechFloor = structuredClone(baseSvc.speechFloor);
     }
+  } else if (baseSvc?.mode === 'auto' && baseSvc.enabled !== false) {
+    const inherited = structuredClone(baseSvc);
+    delete inherited.udpPort;
+    out.simpleVoiceChat = inherited;
   }
   out.viewerServerTitle = profile.label;
   const knowledge = { ...(s.knowledge as MinecraftKnowledgeConfig | undefined) };

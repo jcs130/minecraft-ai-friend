@@ -20,6 +20,8 @@ export async function resolveSvcUdpHost(host: string): Promise<string> {
 
 export interface SimpleVoiceChatConfig {
   enabled: boolean;
+  /** Optional activation mode: 'on' (default when enabled), 'auto' (probe server SVC channels/commands first), 'off'. */
+  mode?: 'auto' | 'on' | 'off';
   /** Optional official Simple Voice Chat jar for the Concentus codec. Not a TTS credential. */
   officialJar: string;
   javaPath: string;
@@ -45,6 +47,8 @@ export interface NearbyVoiceReply {
 export interface SimpleVoiceChatContext {
   bot: Parameters<typeof attachSimpleVoiceChat>[0];
   stillCurrent(): boolean;
+  /** Optional live server capability probe for mode:'auto'. */
+  serverSvcProbe?(): { supported: boolean; channelPrefix: 'voicechat' | 'vc' };
   speaker?(uuid:string):VoiceSpeaker | undefined;
   nearbySpeaker?(uuid: string, distance: number, requireSoleNearby?: boolean): boolean;
   deliver?(row:VoiceTranscript):void;
@@ -137,9 +141,13 @@ export class SimpleVoiceChatLane {
     if(!client || !this.context?.stillCurrent() || !client.state().udpValidated) return undefined;
     return (wav:Buffer,options?:Parameters<SimpleVoiceChatClient['upload']>[1])=>this.upload(client,wav,options);
   }
+  private isActiveConfig(cfg: SimpleVoiceChatConfig): boolean {
+    if (cfg.mode === 'off') return false;
+    return cfg.mode === 'auto' ? cfg.enabled !== false : cfg.enabled;
+  }
   publicChat(chat:ChatDeliveryReceipt) {
     const cfg=this.options.config();
-    if (!cfg.enabled || !cfg.publicChatArtifactUrl) return;
+    if (!this.isActiveConfig(cfg) || !cfg.publicChatArtifactUrl) return;
     const client=this.client, context=this.context;
     return this.publicSpeech.enqueue(chat,cfg.publicChatArtifactUrl,client && context ? {
       current:()=>this.client===client && context.stillCurrent() && client.state().udpAuthenticated && client.state().udpValidated,
@@ -148,14 +156,14 @@ export class SimpleVoiceChatLane {
     } : null);
   }
   recentPublicChatSpeech(text: string) {
-    const { enabled, publicChatArtifactUrl } = this.options.config();
-    if (enabled && publicChatArtifactUrl) return this.publicSpeech.recentChatSpeech(text, publicChatArtifactUrl);
+    const cfg = this.options.config();
+    if (this.isActiveConfig(cfg) && cfg.publicChatArtifactUrl) return this.publicSpeech.recentChatSpeech(text, cfg.publicChatArtifactUrl);
   }
   private nearbyReplyRoute(speakerUuid: string, requireSoleNearby: boolean) {
     const cfg = this.options.config();
     const client = this.client, context = this.context;
     const nearbySpeaker = context?.nearbySpeaker;
-    if (!cfg.enabled || !cfg.publicChatArtifactUrl || !client || !context || !nearbySpeaker
+    if (!this.isActiveConfig(cfg) || !cfg.publicChatArtifactUrl || !client || !context || !nearbySpeaker
         || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(speakerUuid)) return;
     const uuid = speakerUuid.toLowerCase();
     const expiresAt = Date.now() + 15_000;
@@ -186,6 +194,8 @@ export class SimpleVoiceChatLane {
   private client: SimpleVoiceChatClient | null = null;
   private context: SimpleVoiceChatContext | null = null;
   private codec: (SimpleVoiceChatOpus & { close?(): void }) | null = null;
+  private readonly autoUnsupportedBots = new WeakSet<object>();
+  private standbyPhase: string | null = null;
   constructor(private readonly options: {
     config: () => SimpleVoiceChatConfig;
     serverHost?: () => string;
@@ -214,12 +224,29 @@ export class SimpleVoiceChatLane {
     if (this.client && this.context && !this.context.stillCurrent()) this.disconnect('connection-or-world-changed');
     if (context) this.context = context;
     const cfg = this.options.config();
-    if (!cfg.enabled || !this.context?.stillCurrent()) {
+    if (!this.isActiveConfig(cfg) || !this.context?.stillCurrent()) {
+      this.standbyPhase = null;
       this.disconnect('disabled-or-stale');
-      if (!cfg.enabled || cfg.asr?.mode === 'off') void this.asr.stop();
+      if (!this.isActiveConfig(cfg) || cfg.asr?.mode === 'off') void this.asr.stop();
       return;
     }
+    const autoMode = cfg.mode === 'auto';
+    const probe = this.context.serverSvcProbe?.();
+    if (autoMode) {
+      if (this.autoUnsupportedBots.has(this.context.bot as unknown as object)) {
+        this.standbyPhase = 'auto-unsupported';
+        if (this.client) this.disconnect('auto-unsupported');
+        return;
+      }
+      if (probe && !probe.supported) {
+        this.standbyPhase = 'standby-no-server-svc';
+        if (this.client) this.disconnect('no-server-svc');
+        void this.asr.stop();
+        return;
+      }
+    }
     if (this.client) return;
+    this.standbyPhase = null;
     this.lastError = null;
     try {
       const decoder=()=>this.options.opus ? this.options.opus() : createOfficialOpusCodec({jar:cfg.officialJar,javaPath:cfg.javaPath||undefined});
@@ -248,7 +275,10 @@ export class SimpleVoiceChatLane {
       }
       this.client = attachSimpleVoiceChat(this.context.bot, {
         opus: this.codec, isAuthenticated: () => this.context!.stillCurrent(),
-        compatibilityVersion: cfg.compatibilityVersion || 20, bindHost: cfg.bindHost || '0.0.0.0',
+        compatibilityVersion: cfg.compatibilityVersion || 20,
+        ...(autoMode ? { fallbackCompatibilityVersions: [20, 19, 18], timeoutMs: 6000 } : {}),
+        channelPrefix: probe?.channelPrefix ?? 'voicechat',
+        bindHost: cfg.bindHost || '0.0.0.0',
         serverHost:this.options.serverHost?.(), udpPort:cfg.udpPort === 0 ? undefined : cfg.udpPort,
         pinnedAddresses: this.options.pinnedAddresses?.(),
         onAudio: this.hearing ? row=>this.hearing?.receive(row) : undefined,
@@ -261,9 +291,17 @@ export class SimpleVoiceChatLane {
             ...(typeof row.udpTargetSource === 'string' ? { udpTargetSource: row.udpTargetSource } : {}),
             ...(Number.isInteger(row.udpPort) ? { udpPort: row.udpPort } : {}),
             ...(Number.isInteger(row.tries) ? { tries: row.tries } : {}),
+            ...(Number.isInteger(row.compatibilityVersion) ? { compatibilityVersion: row.compatibilityVersion } : {}),
             ...(typeof row.udpAuthenticated === 'boolean' ? { udpAuthenticated: row.udpAuthenticated } : {}),
             ...(typeof row.udpValidated === 'boolean' ? { udpValidated: row.udpValidated } : {}),
           });
+          if (autoMode && phase === 'secret-timeout' && this.context?.bot === live.bot) {
+            this.autoUnsupportedBots.add(live.bot as unknown as object);
+            this.standbyPhase = 'auto-unsupported';
+            this.disconnect('auto-unsupported');
+            void this.asr.stop();
+            this.options.connectionDiagnostic?.({ phase: 'auto-disabled', reason: 'SVC_SERVER_UNSUPPORTED' });
+          }
         },
         ...(viewerAudio ? {
           publicAudioActive: () => viewerAudio.active,
@@ -294,7 +332,7 @@ export class SimpleVoiceChatLane {
       voiceChatDistance:state?.voiceChatDistance ?? null,recipientHeard:'unknown'};
   }
   status() {
-    return {...(this.client?.state() ?? {handshakePhase:this.lastError?'attach-failed':'unattached',connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status(),speechFloor:this.floorStatus()};
+    return {...(this.client?.state() ?? {handshakePhase:this.lastError?'attach-failed':(this.standbyPhase ?? 'unattached'),connected:false,udpAuthenticated:false,udpValidated:false,udpPort:null,reason:this.lastError,recipientHeard:'unknown'}),hearing:this.hearing?.status()??null, asr:this.asr.status(), publicSpeech:this.publicSpeech.status(),performance:this.performance.status(),speechFloor:this.floorStatus()};
   }
   disconnect(_reason?: string) {
     this.floorLifetime.abort();
@@ -326,12 +364,17 @@ export class SimpleVoiceChatLane {
       const cancelRequested=this.performance.cancel(args.requestId);
       return answer({cancelRequested,performance:this.performance.status(args.requestId)});
     }
-    if (!cfg.enabled) {
+    if (!this.isActiveConfig(cfg)) {
       return { text: '[mc_svc] 未启用。这是原生 Simple Voice Chat 客户端，不是 mc_voice/mcagent:voice。在配置中打开 simpleVoiceChat.enabled 并提供 officialJar（官方 Concentus）后，才能在已认证连接上上传 WAV。', data: { transport: 'simple-voice-chat', enabled: false, asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     this.sync(this.context ?? undefined);
     if (!this.client) {
-      return { text: `[mc_svc] 当前无法握手：${this.lastError ?? '未附着'}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
+      const reasonText = this.lastError ?? (this.standbyPhase === 'standby-no-server-svc'
+        ? '当前服务器未广播 Simple Voice Chat 通道/命令（自动待机）'
+        : this.standbyPhase === 'auto-unsupported'
+          ? '当前服务器 SVC 握手超时（已自动休眠，不占用语音资源）'
+          : '未附着');
+      return { text: `[mc_svc] 当前无法握手：${reasonText}。检查已认证 play、officialJar，以及服务端是否登记了 voicechat 通道。`, data: { transport: 'simple-voice-chat', enabled: true, connected: false, handshakePhase: this.standbyPhase ?? 'unattached', asr: this.asr.status(), recipientHeard: 'unknown' } as Record<string, unknown> };
     }
     if (action === 'status' || !action) {
       const state = {...this.client.state(), hearing:this.hearing?.status()??null, asr:this.asr.status(), performance:this.performance.status(),

@@ -780,7 +780,10 @@ export class MinecraftWorld implements World {
   private carriedInventoryEpisode?: string;
   private consecutiveObserveCount = 0;
   private consecutiveSameModeObserve = 0;
+  private consecutiveObserveThrottles = 0;
   private lastObserveMode = '';
+  private lastObserveAtMs = 0;
+  private lastObserveAnchor: [number, number, number] | null = null;
   protected readonly submapKeyframes = new SubmapKeyframeManager();
   private terrainEditSeq = 0;
   private readonly plannedAnchors = new Map<string, PositionXYZ>();
@@ -1318,7 +1321,10 @@ export class MinecraftWorld implements World {
   private resetObserveCounters(): void {
     this.consecutiveObserveCount = 0;
     this.consecutiveSameModeObserve = 0;
+    this.consecutiveObserveThrottles = 0;
     this.lastObserveMode = '';
+    this.lastObserveAtMs = 0;
+    this.lastObserveAnchor = null;
     this.lastRunningQueuePoll = null;
   }
 
@@ -1840,7 +1846,9 @@ export class MinecraftWorld implements World {
         const native=this.useNativeSpeech();
         const nativeUpload=native?this.simpleVoiceChat?.speechUpload():undefined;
         if(native && !nativeUpload)return null;
-        return {bot,generation,world,nativeUpload,stillCurrent:()=>this.bridge?.bot===bot&&this.bridge?.connectionState?.ready===true
+        const display = readServerDisplay(bot);
+        const serverSupportsPluginVoice = Boolean(display?.pluginChannelKinds.mcagentVoice.length);
+        return {bot,generation,world,nativeUpload,serverSupportsPluginVoice,stillCurrent:()=>this.bridge?.bot===bot&&this.bridge?.connectionState?.ready===true
           &&bot._client?.state==='play'&&readWorldIdentity(bot).key===world.key&&readWorldIdentity(bot).revision===world.revision,
           disableAutoSpeech:()=>sendChat(bot,'/voice auto off'),
           sendNearbyText:native?undefined:(text,requestId)=>this.sendNearbyVoiceText(text,requestId)};
@@ -4644,7 +4652,9 @@ export class MinecraftWorld implements World {
    * false closes an attached client; it reconnects once this returns true again.
    */
   private useNativeSpeech():boolean {
-    return !this.cfg.proximityVoice?.enabled && !!this.cfg.simpleVoiceChat?.enabled && !!this.cfg.simpleVoiceChat.publicChatArtifactUrl;
+    const svc = this.cfg.simpleVoiceChat;
+    const svcActive = !!svc && svc.mode !== 'off' && (svc.mode === 'auto' ? svc.enabled !== false : svc.enabled);
+    return !this.cfg.proximityVoice?.enabled && svcActive && !!svc?.publicChatArtifactUrl;
   }
   private canReplyInGameVoice(speakerUuid: string, requireSoleNearby = false): boolean {
     return this.useNativeSpeech()
@@ -4967,6 +4977,18 @@ export class MinecraftWorld implements World {
             this.observeScope = scope;
           }
           const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
+          const observeClockMs = Date.now();
+          const botBlockPos = bot.entity.position.floored();
+          const currentBotAnchor: [number, number, number] = [botBlockPos.x, botBlockPos.y, botBlockPos.z];
+          const observeTimeDecayed = this.lastObserveAtMs > 0 && observeClockMs - this.lastObserveAtMs >= 8_000;
+          const observeMoved = this.lastObserveAnchor !== null && Math.hypot(
+            currentBotAnchor[0] - this.lastObserveAnchor[0],
+            currentBotAnchor[1] - this.lastObserveAnchor[1],
+            currentBotAnchor[2] - this.lastObserveAnchor[2],
+          ) >= 2;
+          if (!hasCursor && (observeTimeDecayed || observeMoved)) {
+            this.resetObserveCounters();
+          }
           const nextSameMode = detail === 'summary'
             ? (this.lastObserveMode === parsed.mode ? this.consecutiveSameModeObserve + 1 : 1)
             : this.consecutiveSameModeObserve;
@@ -5033,7 +5055,12 @@ export class MinecraftWorld implements World {
           };
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
           if (detail === 'full') {
-            if (!hasCursor) this.consecutiveObserveCount = nextTotal;
+            if (!hasCursor) {
+              this.consecutiveObserveCount = nextTotal;
+              this.consecutiveObserveThrottles = 0;
+              this.lastObserveAtMs = nowMs;
+              this.lastObserveAnchor = anchorTuple ?? currentBotAnchor;
+            }
             const fullData = next ? { ...data, next_safe_read: { ...next, detail } } : data;
             if (!hasCursor && unchanged && previous && nextFullRepeat >= 2) {
               const compactText = {
@@ -5081,12 +5108,22 @@ export class MinecraftWorld implements World {
           // A short move can reveal a wall, a shore, or a newly placed block.
           // Only compress a verified repeat. Full reads and paging always remain available.
           if (unchanged && !hasCursor && (nextSameMode > 3 || nextTotal > 8)) {
+            this.consecutiveObserveThrottles += 1;
+            const circuitBreak = this.consecutiveObserveThrottles >= 2;
             const brief = { status: 'throttled', mode: parsed.mode, detail, changed: false,
               query_anchor: anchor, observed_at: observedAt, since: previous.observedAt,
+              ...(circuitBreak ? { throttled_streak: this.consecutiveObserveThrottles } : {}),
               ...(next ? { next_safe_read: next } : {}),
-              hint: '场景未变，勿连续轮询 mc_observe；请直接提交动作（mc_do / mc_worker / mc_script）或 end_turn。',
+              hint: circuitBreak
+                ? '同一观测窗口内已连续触发节流，请勿再调 mc_observe；请直接行动（mc_do / mc_worker / mc_query）或 end_turn。'
+                : '场景未变，勿连续轮询 mc_observe；请直接提交动作（mc_do / mc_worker / mc_script）或 end_turn。',
               note: runningTask ? '同范围读数未变。' + TASK_DELIVERY_HINT : '同范围读数未变，已省略重复摘要。可继续行动，需明细传 detail:"full"。' };
-            return reply({ ...brief, readout }, false, readout, brief);
+            return reply({ ...brief, readout }, circuitBreak, readout, brief);
+          }
+          if (!hasCursor) {
+            this.consecutiveObserveThrottles = 0;
+            this.lastObserveAtMs = nowMs;
+            this.lastObserveAnchor = anchorTuple ?? currentBotAnchor;
           }
           const reuseMatch = !unchanged && historyEntry
             ? findReusableObservation(this.recentObserveHistory, historyEntry, { nowMs, movingTask })
@@ -10842,10 +10879,21 @@ export class MinecraftWorld implements World {
           finishFallback();
           return;
         }
-        // 明确的方块保护拒绝会终止当前任务；其他插件回执按文本识别并即时投递。
-        if (!independentQueryReply && /can't break that block here|你不能破坏这里的方块|不能在这里破坏方块|不许破坏|不允许破坏|禁止.{0,12}(?:深挖|破坏|挖掘)|这块属于村庄原有建筑|受保护.*(?:破坏|挖掘)/i.test(text)) {
+        // 明确的方块保护拒绝会终止当前任务；覆盖原版与 WorldGuard / Residence / GriefPrevention / Towny / Lands / PlotSquared 等常见领地插件。
+        if (!independentQueryReply && /can't break that block here|you are not allowed to (?:break|destroy)|not allowed to destroy|don't have .*permission to (?:break|destroy|build)|don't have permission for this|you are not trusted|claimed by .*(?:break|build|permission)|你不能破坏这里的方块|不能在这里破坏方块|不许破坏|不允许破坏|禁止.{0,12}(?:深挖|破坏|挖掘)|这块属于村庄原有建筑|受保护.*(?:破坏|挖掘)|领地.*(?:没有|无).*(?:破坏|挖掘|权限)|没有.*领地.*(?:破坏|挖掘|权限)/i.test(text)) {
           const notice = `[MC 系统] ${text}`;
           this.bridge?.noteServerBreakDenied(text);
+          if (this.executor?.currentTask) {
+            this.emit('minecraft.chat', notice, false, { trigger: 'piggyback' });
+            this.executor.blockCurrentFromServer(text);
+          } else {
+            this.emit('minecraft.chat', notice, true);
+          }
+          return;
+        }
+        if (!independentQueryReply && /can't place that block here|can't build here|cannot build here|not allowed to (?:place|build)|你不能在这里(?:放置|建造)|不允许在这里(?:放置|建造)|没有.*(?:放置|建造)权限|领地.*(?:不能|禁止)(?:放置|建造)/i.test(text)) {
+          const notice = `[MC 系统] ${text}`;
+          this.bridge?.noteServerPlaceDenied(text);
           if (this.executor?.currentTask) {
             this.emit('minecraft.chat', notice, false, { trigger: 'piggyback' });
             this.executor.blockCurrentFromServer(text);
@@ -11769,6 +11817,14 @@ export class MinecraftWorld implements World {
     if(bot && svcCurrent(bot)){
       const world=readWorldIdentity(bot);
       this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcCurrent(bot) && readWorldIdentity(bot).key===world.key && readWorldIdentity(bot).revision===world.revision,
+        serverSvcProbe: () => {
+          const display = readServerDisplay(bot);
+          const svcChannels = display?.pluginChannelKinds.svc ?? [];
+          const hasVcOnly = svcChannels.some((ch) => ch.startsWith('vc:')) && !svcChannels.some((ch) => ch.startsWith('voicechat:'));
+          const voiceCommands = display?.commandTree?.voiceRelated ?? [];
+          const hasVoiceChatCmd = voiceCommands.some((cmd) => /^(?:voicechat|vc)(?::|$)/i.test(cmd));
+          return { supported: svcChannels.length > 0 || hasVoiceChatCmd, channelPrefix: hasVcOnly ? 'vc' : 'voicechat' };
+        },
         speaker:uuid=>{
           const player=Object.values(bot.players??{}).find(p=>p.uuid?.toLowerCase()===uuid);
           if(!player || player.username===bot.username)return;

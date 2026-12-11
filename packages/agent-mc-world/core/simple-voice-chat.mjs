@@ -85,8 +85,21 @@ async function defaultResolveUdpHost(host) {
 export function attachSimpleVoiceChat(bot, {
   onAudio, onState, onPublicAudio, publicAudioActive, isAuthenticated, opus, bindHost = '0.0.0.0', resolveUdpHost = defaultResolveUdpHost,
   serverHost, udpPort, pinnedAddresses,
-  compatibilityVersion = SVC_COMPATIBILITY_VERSION, timeoutMs = 15000,
+  compatibilityVersion = SVC_COMPATIBILITY_VERSION, fallbackCompatibilityVersions, channelPrefix = 'voicechat', timeoutMs = 15000,
 } = {}) {
+  const prefix = channelPrefix === 'vc' ? 'vc' : 'voicechat';
+  const ch = (name) => `${prefix}:${name}`;
+  const registerBuffer = prefix === 'voicechat'
+    ? REGISTER
+    : Buffer.from(['secret', 'state', 'states', 'remove_state', 'request_secret', 'update_state'].map(ch).join('\0'));
+  const versionCandidates = [
+    compatibilityVersion,
+    ...(Array.isArray(fallbackCompatibilityVersions)
+      ? fallbackCompatibilityVersions.filter((v) => Number.isInteger(v) && v > 0 && v !== compatibilityVersion)
+      : []),
+  ];
+  let versionIndex = 0;
+  let activeCompatibilityVersion = versionCandidates[0];
   const pinnedSet = new Set((pinnedAddresses ?? []).map(normalizeUdpPeer).filter(Boolean));
   const ready = () => bot?._client?.state === 'play' && (!isAuthenticated || isAuthenticated());
   if (!ready()) throw Error('SVC_AUTHENTICATED_PLAY_REQUIRED');
@@ -111,7 +124,8 @@ export function attachSimpleVoiceChat(bot, {
   };
   const stateOf = (listenerUuid) => ({
     transport: 'simple-voice-chat',
-    compatibilityVersion,
+    compatibilityVersion: activeCompatibilityVersion,
+    channelPrefix: prefix,
     connected: !closed && ready() && !!secretMeta && !!udpAddress,
     udpPort: secretMeta?.udpPort ?? null,
     voiceHost: secretMeta?.voiceHost ?? '',
@@ -169,7 +183,7 @@ export function attachSimpleVoiceChat(bot, {
       else if (data[0] === 10) {
         if (udpAuthenticated && !udpValidated) {
           udpValidated = true; stopAuthLoop();
-          bot._client.write('custom_payload', {channel:'voicechat:update_state',data:Buffer.from([0])});
+          bot._client.write('custom_payload', {channel:ch('update_state'),data:Buffer.from([0])});
           emitState({ state: 'udp-validated', ...stateOf() });
         }
       }
@@ -218,7 +232,10 @@ export function attachSimpleVoiceChat(bot, {
 
   const onPayload = (packet) => {
     if (closed || !ready() || !Buffer.isBuffer(packet.data)) return;
-    if (packet.channel !== 'voicechat:secret') { peers.update(packet.channel, packet.data); return; }
+    if (packet.channel !== ch('secret') && packet.channel !== 'voicechat:secret' && packet.channel !== 'vc:secret') {
+      peers.update(packet.channel, packet.data);
+      return;
+    }
     const parsed = parseVoicechatSecret(packet.data);
     if (!parsed) {
       emitState({ state: 'secret-invalid', reason: 'SVC_SECRET_INVALID' });
@@ -265,19 +282,30 @@ export function attachSimpleVoiceChat(bot, {
     });
   };
 
-  const handshake = () => {
+  const sendSecretRequest = (registerChannels) => {
     if (closed || !ready()) return;
     stopSecretTimer();
-    emitState({ state: 'request-secret' });
+    activeCompatibilityVersion = versionCandidates[versionIndex] ?? compatibilityVersion;
+    emitState({ state: versionIndex === 0 ? 'request-secret' : 'version-fallback', compatibilityVersion: activeCompatibilityVersion });
     secretTimer = setTimeout(() => {
       secretTimer = null;
-      if (!closed && !secretMeta && ready()) {
-        emitState({ state: 'secret-timeout', reason: 'SVC_HANDSHAKE_TIMEOUT' });
+      if (closed || secretMeta || !ready()) return;
+      if (versionIndex + 1 < versionCandidates.length) {
+        versionIndex += 1;
+        sendSecretRequest(false);
+        return;
       }
+      emitState({ state: 'secret-timeout', reason: 'SVC_HANDSHAKE_TIMEOUT', compatibilityVersion: activeCompatibilityVersion });
     }, timeoutMs);
     secretTimer.unref?.();
-    bot._client.write('custom_payload', { channel: 'minecraft:register', data: Buffer.from(REGISTER) });
-    bot._client.write('custom_payload', { channel: 'voicechat:request_secret', data: requestSecretBody(compatibilityVersion) });
+    if (registerChannels) {
+      bot._client.write('custom_payload', { channel: 'minecraft:register', data: Buffer.from(registerBuffer) });
+    }
+    bot._client.write('custom_payload', { channel: ch('request_secret'), data: requestSecretBody(activeCompatibilityVersion) });
+  };
+  const handshake = () => {
+    versionIndex = 0;
+    sendSecretRequest(true);
   };
 
   const close = (unregister = true) => {
@@ -293,7 +321,7 @@ export function attachSimpleVoiceChat(bot, {
     try { bot._client.off('respawn', onProtocolRespawn); } catch {}
     try { bot.off('end', ended); } catch {}
     if (unregister && bot?._client?.state === 'play') {
-      try { bot._client.write('custom_payload', { channel: 'minecraft:unregister', data: Buffer.from(REGISTER) }); } catch {}
+      try { bot._client.write('custom_payload', { channel: 'minecraft:unregister', data: Buffer.from(registerBuffer) }); } catch {}
     }
     activeUpload?.finish({ state: 'cancelled', reason: 'SVC_UPLOAD_CANCELLED_OR_DISCONNECTED' });
     if (socketWorker) {
@@ -357,7 +385,7 @@ export function attachSimpleVoiceChat(bot, {
 
   const client = {
     transport: 'simple-voice-chat',
-    compatibilityVersion,
+    get compatibilityVersion() { return activeCompatibilityVersion; },
     state: stateOf,
     async ready(signal) { await waitReady(signal); return stateOf(); },
     async upload(wav, options = {}) {

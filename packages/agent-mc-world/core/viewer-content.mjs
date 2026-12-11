@@ -1,15 +1,20 @@
 /** Exact supported Java content from the action bot's connection, with bounded replay. */
 import {decodeTextDisplay,textDisplayMetadataKeys} from './text-display.mjs';
+import {viewerVersionOrderKey} from './viewer-version.mjs';
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
 const pos = p => p && [p.x, p.y, p.z].every(finite) ? { x: p.x, y: p.y, z: p.z } : null;
 const rgb = p => Array.isArray(p) && p.length === 3 && p.every(n => finite(n) && n >= 0 && n <= 1) ? p : null;
+const VERSION_RE = /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/;
+const MIN_CONTENT_VERSION_KEY = viewerVersionOrderKey('1.20.6');
+const PACKED_DUST_12111_KEY = viewerVersionOrderKey('1.21.11');
+const PACKED_DUST_261_KEY = viewerVersionOrderKey('26.1');
 // Keep complete 64-point guides after a spell's cosmetic burst, including two guides in one tick.
 // This remains a hard bound; match ServerParticles.batch at the browser boundary.
 export const VIEWER_CONTENT_LIMITS = Object.freeze({ maps: 64, frames: 128, textDisplays: 64, particleBatch: 256, flushMs: 50, range: 80, longDistanceRange: 512 });
 
 export function supportsViewerContentVersion(version) {
-  return ['1.20.6','1.21.1','1.21.11','26.1'].includes(version);
+  return typeof version === 'string' && VERSION_RE.test(version) && viewerVersionOrderKey(version) >= MIN_CONTENT_VERSION_KEY;
 }
 
 export function transitionFieldOrder(protocol) {
@@ -33,7 +38,8 @@ export function viewerParticlePacket(packet, { version = '1.20.6', protocol } = 
     if (!data) return null;
     let color, colorEnd, scale;
     const packedColor = name==='dust'?data.color:data.fromColor;
-    if (version === '26.1' || version === '1.21.11' && Number.isInteger(packedColor)) {
+    const versionKey = typeof version === 'string' && VERSION_RE.test(version) ? viewerVersionOrderKey(version) : 0;
+    if (versionKey >= PACKED_DUST_261_KEY || (versionKey >= PACKED_DUST_12111_KEY && Number.isInteger(packedColor))) {
       const unpack = value => Number.isInteger(value) ? [((value>>>16)&255)/255,((value>>>8)&255)/255,(value&255)/255] : null;
       color=unpack(packedColor);
       if(name==='dust_color_transition') colorEnd=unpack(data.toColor);

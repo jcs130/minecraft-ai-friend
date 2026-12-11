@@ -1,6 +1,10 @@
 /** Versioned client registry facts for protocol sounds addressed by numeric ID. */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { viewerVersionOrderKey } from './viewer-version.mjs';
+
+const VERSION_RE = /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/;
+const HOLDER_SHIFT_MIN_KEY = viewerVersionOrderKey('1.21.11');
 
 export interface ViewerSoundRegistry { sounds?: Record<number, { name?: string }> }
 export interface ViewerSoundRegistryResult {
@@ -39,20 +43,41 @@ export function validateViewerSoundRegistry(value: unknown, expectedVersion: str
 
 export async function loadViewerSoundRegistry(assetsDir: string, minecraftVersion: string,
   fallbackRegistry: ViewerSoundRegistry): Promise<ViewerSoundRegistryResult> {
-  if (minecraftVersion === '26.1' || minecraftVersion === '1.21.11') {
-    try { const raw=await readFile(path.join(assetsDir,'public/sounds/registry.json'),'utf8');if(raw.length>1024*1024)throw Error('Registry size');const exact=validateViewerSoundRegistry(JSON.parse(raw),minecraftVersion);if(exact)return {registry:exact,source:'exact-assets',diagnostic:null}; } catch {}
-    // These minecraft-data snapshots store sound IDs in one-based wire-holder space.
+  const versionKey = VERSION_RE.test(minecraftVersion) ? viewerVersionOrderKey(minecraftVersion) : 0;
+  if (versionKey >= HOLDER_SHIFT_MIN_KEY) {
+    if (EXACT_SOUND_LAYOUTS[minecraftVersion]) {
+      try { const raw=await readFile(path.join(assetsDir,'public/sounds/registry.json'),'utf8');if(raw.length>1024*1024)throw Error('Registry size');const exact=validateViewerSoundRegistry(JSON.parse(raw),minecraftVersion);if(exact)return {registry:exact,source:'exact-assets',diagnostic:null}; } catch {}
+    }
+    // 1.21.11+ / 26.x minecraft-data snapshots store sound IDs in one-based wire-holder space.
     // minecraft-protocol registryEntryHolder has ALREADY subtracted one.
     // Do not reuse the old-version catalogue or shift twice in the packet bridge.
-    const sounds: NonNullable<ViewerSoundRegistry['sounds']> = {};
-    const names = new Set<string>();
-    for(let id=0;id<EXACT_SOUND_LAYOUTS[minecraftVersion].count;id++) {
-      const name=fallbackRegistry.sounds?.[id+1]?.name;
-      if(typeof name!=='string' || !/^[a-z0-9_.]+$/.test(name) || names.has(name))
-        return {registry:{sounds:{}},source:'unavailable',diagnostic:`${minecraftVersion} minecraft-data sound holder table is invalid`};
-      names.add(name);sounds[id]={name};
+    const layout = EXACT_SOUND_LAYOUTS[minecraftVersion];
+    if (layout) {
+      const sounds: NonNullable<ViewerSoundRegistry['sounds']> = {};
+      const names = new Set<string>();
+      for(let id=0;id<layout.count;id++) {
+        const name=fallbackRegistry.sounds?.[id+1]?.name;
+        if(typeof name!=='string' || !/^[a-z0-9_.]+$/.test(name) || names.has(name))
+          return {registry:{sounds:{}},source:'unavailable',diagnostic:`${minecraftVersion} minecraft-data sound holder table is invalid`};
+        names.add(name);sounds[id]={name};
+      }
+      return {registry:{sounds},source:'minecraft-data',diagnostic:null};
     }
-    return {registry:{sounds},source:'minecraft-data',diagnostic:null};
+    // Newer 26.2/26.3+ versions without hardcoded exact counts: detect 1-based wire-holder tables dynamically.
+    const rawSounds = fallbackRegistry.sounds;
+    if (rawSounds && !rawSounds[0]?.name && typeof rawSounds[1]?.name === 'string') {
+      const sounds: NonNullable<ViewerSoundRegistry['sounds']> = {};
+      const names = new Set<string>();
+      for (let id = 0; ; id++) {
+        const name = rawSounds[id + 1]?.name;
+        if (typeof name !== 'string') break;
+        if (!/^[a-z0-9_.:-]+$/.test(name) || names.has(name)) continue;
+        names.add(name);
+        sounds[id] = { name };
+      }
+      if (names.size > 0) return { registry: { sounds }, source: 'minecraft-data', diagnostic: null };
+    }
+    return { registry: fallbackRegistry, source: 'minecraft-data', diagnostic: null };
   }
   if (!EXACT_SOUND_LAYOUTS[minecraftVersion]) return { registry: fallbackRegistry, source: 'minecraft-data', diagnostic: null };
   try {

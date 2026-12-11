@@ -10,6 +10,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 
 export interface ProximityVoiceConfig {
   enabled: boolean;
+  /** Optional activation mode: 'on' (default when enabled), 'auto' (wait for mcagent:voice channel), 'off'. */
+  mode?: 'auto' | 'on' | 'off';
   /** Explicit audio-artifact producer. This is not a TTS provider or credentials endpoint. */
   audioProducerUrl: string;
   speechSource?: 'artifact' | 'server';
@@ -24,6 +26,8 @@ export interface ProximityVoiceContext {
   disableAutoSpeech(): void;
   /** An already authenticated SVC client owns its socket, codec and incoming speech. */
   nativeUpload?: ProximityVoiceClient['upload'];
+  /** Whether the server advertised the mcagent:voice plugin channel (used by mode:'auto'). */
+  serverSupportsPluginVoice?: boolean;
   /** Optional attested nearby-text route, never a global/private fallback. */
   sendNearbyText?(text:string, requestId:string): ChatDeliveryReceipt;
 }
@@ -145,7 +149,13 @@ export class ProximityVoiceLane {
     this.options.changed(structuredClone(receipt));
   }
   sync() {
-    const context=this.options.config().enabled?this.options.context():null;
+    const cfg = this.options.config();
+    const enabled = cfg.mode !== 'off' && (cfg.mode === 'auto' ? cfg.enabled !== false : cfg.enabled);
+    const context = enabled ? this.options.context() : null;
+    if (context && !context.nativeUpload && cfg.mode === 'auto' && context.serverSupportsPluginVoice === false) {
+      if (this.client) this.disconnect('Server does not advertise mcagent:voice');
+      return;
+    }
     const key=context?JSON.stringify([context.generation,context.world.key,context.world.revision,Boolean(context.nativeUpload)]):'';
     if(key===this.connectionKey&&this.client&&context?.stillCurrent())return;
     this.disconnect('Game connection or native world changed; query original request');

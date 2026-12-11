@@ -63,9 +63,17 @@ const PATCHES: readonly SourcePatch[] = [
       find: `    26.1: require('./pc/1.18/chunk')
   },`,
       replace: `    26.1: require('./pc/1.18/chunk'),
-    // 26.2 map_chunk / light / block_change schemas match 26.1; reuse the 1.18 world format.
-    26.2: require('./pc/1.18/chunk')
+    // 26.2+ map_chunk / light / block_change schemas reuse the 1.18 world format.
+    26.2: require('./pc/1.18/chunk'),
+    26.3: require('./pc/1.18/chunk')
   },`,
+    }, {
+      find: `    return chunkImplementations[version.type][version.majorVersion](registry)`,
+      replace: `    const impl = chunkImplementations[version.type]?.[version.majorVersion]
+      ?? (version.type === 'pc' && (Number(String(version.majorVersion).split('.')[0]) >= 25 || (typeof version['>='] === 'function' && version['>=']('1.18')))
+        ? chunkImplementations.pc[1.18]
+        : undefined)
+    return impl(registry)`,
     }],
   },
   {
@@ -91,9 +99,12 @@ const PATCHES: readonly SourcePatch[] = [
     windows['minecraft:stonecutter'] = { type: protocolId++, inventory: { start: 2, end: 37 }, slots: 38, craft: 1, requireConfirmation: true }`,
     }, {
       find: `    windows['minecraft:lectern'] = { type: protocolId++, inventory: { start: 1, end: 36 }, slots: 37, craft: -1, requireConfirmation: true }`,
-      replace: `    // Vanilla 26.2 lectern window_items length is 1 (the book). Player inventory is not appended.
+      replace: `    // Vanilla 26.2+ lectern window_items length is 1 (the book). Player inventory is not appended.
       // Older versions keep the historical 37-slot assumption until independently verified.
-      windows['minecraft:lectern'] = (registry.version?.minecraftVersion === '26.2' || registry.version?.version === 776)
+      const lectern26_2 = (typeof registry.version?.['>='] === 'function' && registry.version['>=']('26.2'))
+        || registry.version?.minecraftVersion === '26.2'
+        || (typeof registry.version?.version === 'number' && registry.version.version >= 776)
+      windows['minecraft:lectern'] = lectern26_2
         ? { type: protocolId++, inventory: { start: 1, end: 0 }, slots: 1, craft: -1, requireConfirmation: true }
         : { type: protocolId++, inventory: { start: 1, end: 36 }, slots: 37, craft: -1, requireConfirmation: true }`,
     }],

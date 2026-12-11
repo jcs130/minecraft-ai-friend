@@ -78,7 +78,7 @@ export async function withSvcSpeechFloor<T>({ config, requestId, signal, check, 
 }): Promise<T> {
   const base = serviceOrigin(config);
   const leaseId = 'svc-' + randomUUID();
-  const payload = JSON.stringify({ agent: config.agent, id: leaseId, secret: randomUUID() + randomUUID() });
+  const payload = JSON.stringify({ agent: config.agent, id: leaseId, secret: randomUUID() + randomUUID(), ownerPid: process.pid });
   const record = (state: SvcSpeechFloorEvent['state'], reason?: string) => {
     try { publish({ state, requestId, leaseId, at: new Date().toISOString(), ...(reason ? { reason } : {}) }); }
     catch { /* Diagnostics cannot interrupt an audible lease. */ }

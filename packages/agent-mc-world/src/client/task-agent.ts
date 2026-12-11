@@ -215,9 +215,9 @@ const EXCLUDED_WORKER_FACT_PARTS = new Set([
 
 const ROLE_EXTRA_SUFFIXES: Record<MinecraftTaskRole, readonly string[] | null> = {
   builder: ['blueprint', 'check', 'script', 'review_view', 'map', 'memory'],
-  gatherer: ['map', 'memory', 'script', 'options', 'query', 'guide'],
-  explorer: ['map', 'memory', 'options', 'review_view', 'query', 'guide', 'skills', 'task_action', 'cast'],
-  maintenance: ['script', 'map', 'memory', 'blueprint', 'query'],
+  gatherer: ['map', 'memory', 'script', 'options', 'query', 'query_receipt', 'guide', 'maids'],
+  explorer: ['map', 'memory', 'options', 'review_view', 'query', 'query_receipt', 'guide', 'skills', 'task_action', 'cast', 'maids', 'combat_tactic', 'flight_plan', 'railway'],
+  maintenance: ['script', 'map', 'memory', 'blueprint', 'query', 'query_receipt', 'maids', 'railway'],
   general: null,
 };
 

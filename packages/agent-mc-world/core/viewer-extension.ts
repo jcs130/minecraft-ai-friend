@@ -11,6 +11,7 @@ export interface ViewerServerProtocol {
   createAppearance?(bot: Bot): (ViewerServerBridge & { snapshot(): readonly unknown[] }) | null;
   createObserver?(bot: Bot): ViewerServerBridge | null;
   stateChannel: string;
+  appearanceChannels?: readonly string[];
   castCommand(text:unknown): {id:string;name:string} | null;
   castResult(text:unknown,id:string): {phase:'succeeded'|'failed';detail:string} | null;
   parseSkillsPayload(channel: unknown, data: unknown): ViewerSkills | null;

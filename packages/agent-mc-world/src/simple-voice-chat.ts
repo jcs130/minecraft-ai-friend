@@ -34,6 +34,7 @@ export interface SimpleVoiceChatPlayerState {
 export interface SimpleVoiceChatState {
   transport: 'simple-voice-chat';
   compatibilityVersion: number;
+  channelPrefix?: 'voicechat' | 'vc';
   connected: boolean;
   udpPort: number | null;
   voiceHost: string;
@@ -79,6 +80,8 @@ export interface SimpleVoiceChatOptions {
   /** Resolve the SecretPacket voice host (may be a DNS name) to an IPv4 address. Fake 198.18/15 answers are rejected. */
   resolveUdpHost?: (host: string) => Promise<string>;
   compatibilityVersion?: number;
+  fallbackCompatibilityVersions?: readonly number[];
+  channelPrefix?: 'voicechat' | 'vc';
   timeoutMs?: number;
   onAudio?: (row: { kind: string; bytes: number; heard: 'unknown'; opus: Buffer; speakerUuid: string; channelUuid: string; sequence: string; ended: boolean }) => void;
   /** Optional in-process monitor of validated proximity packets and successful local writes. */

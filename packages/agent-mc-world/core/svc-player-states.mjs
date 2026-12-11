@@ -10,12 +10,15 @@ export class SvcPlayerStates {
   rows = new Map();
 
   update(channel, data) {
-    if (channel === 'voicechat:remove_state') {
+    const suffix = typeof channel === 'string'
+      ? (channel.startsWith('voicechat:') ? channel.slice(10) : channel.startsWith('vc:') ? channel.slice(3) : '')
+      : '';
+    if (suffix === 'remove_state') {
       if (data.length === 16) this.rows.delete(formatUuid(data,0));
       return;
     }
-    const batch = channel === 'voicechat:states';
-    if (!batch && channel !== 'voicechat:state') return;
+    const batch = suffix === 'states';
+    if (!batch && suffix !== 'state') return;
     let at = batch ? 4 : 0;
     if (data.length < at) return;
     const count = batch ? data.readInt32BE(0) : 1;

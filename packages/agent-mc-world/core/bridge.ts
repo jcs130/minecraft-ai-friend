@@ -457,6 +457,7 @@ export class Bridge {
   protected refusedStreak = 0;
   protected liveMovements: Movements | null = null;
   protected aclReplanTimer: ReturnType<typeof setTimeout> | null = null;
+  private triggerProtectionBackoff: ((reply: ProtectReply) => void) | null = null;
   private deathRecovery: ReturnType<typeof installDeathLifecycle> | null = null;
 
   /**
@@ -488,11 +489,33 @@ export class Bridge {
       return;
     }
     const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
-    this.protection.noteDenied(protectionWorld(bot), x, y, z, type);
+    const dim = protectionWorld(bot);
+    this.protection.noteDenied(dim, x, y, z, type);
     if (target?.position && typeof bot.stopDigging === 'function') bot.stopDigging();
+    this.triggerProtectionBackoff?.({ action: 'break', status: 'deny', dimension: dim, x, y, z, reason });
     this.opts.diag?.write({ lane: 'path', event: 'protection-denied',
       msg: `服务端拒绝破坏 (${x}, ${y}, ${z})；寻路以后不再把这格列为可挖`,
-      data: { cell: { x, y, z }, type, reason, protection: this.protection.status(protectionWorld(bot)) },
+      data: { cell: { x, y, z }, type, reason, protection: this.protection.status(dim) },
+      incident: true, taskId: this.opts.taskId?.() ?? undefined });
+  }
+
+  /** 服务端明确拒绝放置时记录最近尝试格并触发退避重算。 */
+  noteServerPlaceDenied(reason: string): void {
+    const bot = this._bot;
+    if (!bot) return;
+    const dim = protectionWorld(bot);
+    const lastPlace = (bot as unknown as { cortiLastPlaceAttempt?: { at: number; x: number; y: number; z: number } }).cortiLastPlaceAttempt;
+    const pos = lastPlace && Date.now() - lastPlace.at <= 5000 ? lastPlace : bot.entity?.position;
+    if (!pos) return;
+    const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z);
+    const reply: ProtectReply = { action: 'place', status: 'deny', dimension: dim, x, y, z, reason };
+    const key = `${dim.replace(/^minecraft:/, '')}|${x},${y},${z}`;
+    this.observedPlaceDenials.set(key, { reply, until: Date.now() + 300_000 });
+    if (this.observedPlaceDenials.size > 1024) this.observedPlaceDenials.delete(this.observedPlaceDenials.keys().next().value!);
+    this.triggerProtectionBackoff?.(reply);
+    this.opts.diag?.write({ lane: 'path', event: 'protection-place-denied',
+      msg: `服务端拒绝放置 (${x}, ${y}, ${z})；已缓存拒绝并触发保护退避`,
+      data: { cell: { x, y, z }, reason },
       incident: true, taskId: this.opts.taskId?.() ?? undefined });
   }
 
@@ -906,6 +929,21 @@ export class Bridge {
         if (this._bot === bot && this.liveMovements) bot.pathfinder.setMovements(this.liveMovements);
       }, 75);
     };
+    this.triggerProtectionBackoff = (reply: ProtectReply): void => {
+      if (this._bot !== bot || this.generation !== gen) return;
+      if (protectionBackoff.note(reply, bot.entity?.position) && !releaseProtectionWalk) {
+        releaseProtectionWalk = walkOnlyPath(bot);
+        this.opts.diag?.write({ lane: 'path', event: 'protection-walk',
+          msg: '附近多个方块的破坏/放置权限被拒，60 秒内只沿现有通路寻路',
+          data: { position: bot.entity?.position, reason: reply.reason }, incident: true });
+      }
+      if (!bot.pathfinder?.isMining?.() && !bot.pathfinder?.isBuilding?.()) {
+        scheduleProtectionReplan();
+      }
+    };
+    this.bagFor(gen).register('protection-backoff-clear', () => {
+      this.triggerProtectionBackoff = null;
+    });
     const queryHeldAction = (): void => {
       if (this.opts.protectionPreflight?.() !== true) {
         if (heldPathAction) { heldPathAction = null; scheduleProtectionReplan(); }
@@ -1059,7 +1097,8 @@ export class Bridge {
       },
     );
     bot._client.on('custom_payload', (packet: { channel?: unknown; data?: unknown }) => {
-      if (!this.opts.protectionChannel || packet.channel !== this.opts.protectionChannel) return;
+      const expectedChannel = this.opts.protectionChannel || BREAK_ACL_CHANNEL;
+      if (packet.channel !== expectedChannel) return;
       if (this._bot !== bot || this.generation !== gen) return;
       const result = this.protection.applyPacket(packet.channel, packet.data);
       this.opts.diag?.write({ lane: 'path', event: result ? 'protection-acl' : 'protection-acl-invalid',
@@ -1093,7 +1132,7 @@ export class Bridge {
       } catch (error) {
         log.warn('Minecraft server-ready hook failed: ' + String(error));
       }
-      declareDecodedChannels(bot._client,[this.opts.protectionChannel]);
+      declareDecodedChannels(bot._client,[this.opts.protectionChannel || BREAK_ACL_CHANNEL]);
       this.opts.onSpawn();
     };
     if (confirmation === 'mc-auth-success') {

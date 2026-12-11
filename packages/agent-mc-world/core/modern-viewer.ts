@@ -709,7 +709,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const viewerCastCommand = (text: unknown) => serverProtocol?.castCommand(text) ?? null;
   const viewerCastResult = (text: unknown, id: string) => serverProtocol?.castResult(text,id) ?? null;
   const VIEWER_STATE_CHANNEL = serverProtocol?.stateChannel;
-  const registerViewerState = () => { declareDecodedChannels(bot._client,[VIEWER_STATE_CHANNEL]); };
+  const decodedChannels = [
+    VIEWER_STATE_CHANNEL,
+    ...(serverProtocol?.appearanceChannels ?? (serverProtocol?.createAppearance ? ['mcagent:appearance', 'mcagent:ysm_asset'] : [])),
+  ];
+  const registerViewerState = () => { declareDecodedChannels(bot._client, decodedChannels); };
   bot.on('spawn',registerViewerState);registerViewerState();
   const parseSkillsPayload = (channel: unknown, data: unknown) => serverProtocol?.parseSkillsPayload(channel,data) ?? null;
   const manaSnapshotFromText = (text: unknown) => serverProtocol?.manaSnapshotFromText(text) ?? null;
