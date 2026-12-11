@@ -1755,6 +1755,7 @@ export class MinecraftWorld implements World {
   private designCancellation: AbortController | null = null;
   protected resourceOverrideTimer: ReturnType<typeof setTimeout> | null = null;
   protected blueprintInventoryTimer: ReturnType<typeof setTimeout> | null = null;
+  protected safetyReflexRevertTimer: ReturnType<typeof setTimeout> | null = null;
   /** permit 存续时由完成回调统一观察库存，避免 updateSlot 与结算重复扣账。 */
   protected blueprintPlacementHolds = 0;
   protected blueprintPlacementBot: Bot | null = null;
@@ -3640,6 +3641,8 @@ export class MinecraftWorld implements World {
     this.resourceOverrideTimer = null;
     if (this.blueprintInventoryTimer) clearTimeout(this.blueprintInventoryTimer);
     this.blueprintInventoryTimer = null;
+    if (this.safetyReflexRevertTimer) clearTimeout(this.safetyReflexRevertTimer);
+    this.safetyReflexRevertTimer = null;
     this.combat?.stop();
     this.detachRanged();
     this.combat = null;
@@ -6979,7 +6982,31 @@ export class MinecraftWorld implements World {
     }
     const head = notes.length > 0 ? `${notes.map(policyNoteText).join(';')}。` : '';
     const after = this.policy.get();
+    let safetyLeaseNote = '';
+    if (after.emergencyDrown === 'off' || after.antiLava === 'off') {
+      if (this.safetyReflexRevertTimer) clearTimeout(this.safetyReflexRevertTimer);
+      this.safetyReflexRevertTimer = setTimeout(() => {
+        this.safetyReflexRevertTimer = null;
+        if (this.shuttingDown) return;
+        const cur = this.policy.get();
+        const restore: Partial<typeof cur> = {};
+        if (cur.emergencyDrown === 'off') restore.emergencyDrown = 'default';
+        if (cur.antiLava === 'off') restore.antiLava = 'default';
+        if (Object.keys(restore).length > 0) {
+          this.policy.set(restore);
+          this.reflexes?.syncPolicy();
+        }
+      }, 90_000);
+      this.safetyReflexRevertTimer.unref?.();
+      if (patch.emergencyDrown === 'off' || patch.antiLava === 'off') {
+        safetyLeaseNote = '（安全兜底：emergencyDrown/antiLava 临时关闭将在 90 秒后自动恢复 default，防长时间忘开导致溺水或烧伤。）';
+      }
+    } else if (this.safetyReflexRevertTimer) {
+      clearTimeout(this.safetyReflexRevertTimer);
+      this.safetyReflexRevertTimer = null;
+    }
     return head + renderPolicyChange(before, after, patch)
+      + safetyLeaseNote
       + renderPolicy(
         after, this.policyDefaults(), !this.cfg.combat.enabled, this.blueprintHeldScaffold(), this.bridge?.bot?.registry,
       );

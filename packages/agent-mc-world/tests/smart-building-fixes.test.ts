@@ -1497,4 +1497,17 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(seenSteerings[1]).toEqual(['改用云杉木板继续盖']);
     expect(seenScratchpads[1]).toBe('attempt-1');
   });
+
+  it('auto-reverts temporary emergencyDrown/antiLava off policy back to default after 90s safety lease', async () => {
+    vi.useFakeTimers();
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    const policyTool = world.tools().find((entry) => entry.name === 'mc_policy')!;
+    const offRes = await policyTool.handler({ emergencyDrown: 'off' }, { role: 'main' });
+    const offText = typeof offRes === 'string' ? offRes : offRes.text;
+    expect(offText).toContain('90 秒后自动恢复 default');
+    expect((world as unknown as { policy: { get: () => { emergencyDrown: string } } }).policy.get().emergencyDrown).toBe('off');
+
+    vi.advanceTimersByTime(90_000);
+    expect((world as unknown as { policy: { get: () => { emergencyDrown: string } } }).policy.get().emergencyDrown).toBe('default');
+  });
 });

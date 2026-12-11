@@ -342,4 +342,30 @@ describe('Focused Super-Agent Ticket Worker', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('compacts nativeTools schemas (stripping x-agent-mc-skill-contracts bloat) and excludes mc_policy from gatherer role', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      let seenTools: readonly { name: string; parameters: unknown }[] = [];
+      const result = await runMinecraftTask(client, 'Gather 4 logs', {
+        role: 'gatherer',
+        cooperative: true,
+        decide: async (input) => {
+          seenTools = input.nativeTools ?? [];
+          return { type: 'finish', summary: 'Checked tool budget' };
+        },
+      });
+      expect(result.status).toBe('reported');
+      const names = seenTools.map(t => t.name);
+      expect(names).toContain('mc_do');
+      expect(names).toContain('mc_observe');
+      expect(names).not.toContain('mc_policy');
+      const mcDo = seenTools.find(t => t.name === 'mc_do')!;
+      const serialized = JSON.stringify(mcDo.parameters);
+      expect(serialized).not.toContain('x-agent-mc-skill-contracts');
+      expect(serialized.length).toBeLessThan(15_000);
+    } finally {
+      await close();
+    }
+  });
 });

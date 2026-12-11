@@ -103,6 +103,7 @@ export function createResponsesTaskDecider(options: MinecraftTaskResponsesOption
     '- Use mounted Minecraft tools (mc_do, mc_observe, mc_bag, mc_blueprint, mc_script, mc_map, mc_memory, mc_escape, mc_tool_help, etc.) to inspect and execute.',
     '- Batch 2-6 dependent skills in a single mc_do call (e.g. goto -> take -> craft -> build) instead of single-step micro-turns. Use mc_script for deterministic loops/spatial sweeps.',
     '- Always read the exact parameter schema before calling a tool; if an argument is rejected, fix the exact parameter immediately using the inline contract or mc_tool_help.',
+    '- Key spatial syntax for mc_observe: {mode:"summary"} | {mode:"scene_graph", radius:16} | {mode:"voxels", bounds:[xmin,ymin,zmin,xmax,ymax,zmax]} (RELATIVE integer offsets ±16 from feet, NOT world coords) | {mode:"rays", rays:[[pitchDeg(-90..90), yawDeg(-180..180), range(1..64)]]} (pitch first, yaw second).',
     '- Obey any steering directives immediately. Never repeat an identical failed/blocked call; adapt or call worker_blocked with exact coordinates and error evidence.',
     '- Never claim completion from intent alone: verify doneCriteria/doneChecks against real receipts/facts, then call worker_finish. If verification fails, inspect the shortfall and fix it.',
   ].join('\n');

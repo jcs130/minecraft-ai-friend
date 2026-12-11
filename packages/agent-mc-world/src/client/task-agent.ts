@@ -214,10 +214,10 @@ const EXCLUDED_WORKER_FACT_PARTS = new Set([
 ]);
 
 const ROLE_EXTRA_SUFFIXES: Record<MinecraftTaskRole, readonly string[] | null> = {
-  builder: ['blueprint', 'check', 'script', 'review_view', 'map', 'memory', 'policy'],
-  gatherer: ['map', 'memory', 'script', 'options', 'policy'],
-  explorer: ['map', 'memory', 'options', 'policy', 'review_view'],
-  maintenance: ['script', 'map', 'memory', 'blueprint', 'policy'],
+  builder: ['blueprint', 'check', 'script', 'review_view', 'map', 'memory'],
+  gatherer: ['map', 'memory', 'script', 'options'],
+  explorer: ['map', 'memory', 'options', 'review_view'],
+  maintenance: ['script', 'map', 'memory', 'blueprint'],
   general: null,
 };
 
@@ -582,10 +582,13 @@ export async function runMinecraftTask(
         return { name: tool.name, description, parameters: schema };
       });
       const nativeTools = available.map(tool => {
-        const { description } = compactToolSchema(tool, tool.parameters, {
-          helpTool, descriptionChars: 420, parameterChars: 240, signatureChars: 900,
+        // Use compacted JSON Schema (strips ~56KB x-agent-mc-skill-contracts metadata while keeping
+        // all parameter names, enums, numeric bounds, and concise descriptions) to slash cold-start
+        // Worker prefill from ~38.9k down to ~10k tokens and preserve SGLang KV-cache headroom.
+        const { description, schema } = compactToolSchema(tool, tool.parameters, {
+          helpTool, descriptionChars: 420, parameterChars: 220, signatureChars: 1400,
         });
-        return { name: tool.name, description, parameters: tool.parameters };
+        return { name: tool.name, description, parameters: schema };
       });
       let decision: MinecraftTaskDecision;
       try {

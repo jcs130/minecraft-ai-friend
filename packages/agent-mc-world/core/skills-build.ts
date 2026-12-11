@@ -2602,12 +2602,21 @@ export async function skillBuildBlueprint(
   const activeConflicts = voidMounds.length > 0 ? [...rawActiveConflicts, ...voidMounds] : rawActiveConflicts;
   const higherLayerConflicts = diff.conflicts.length - rawActiveConflicts.length;
   const conflictTotal = activeConflicts.length;
+  const isAutoSweepableConflict = (c: BlueprintConflict): boolean => {
+    if (isReplaceableClutter(c.actual)) return true;
+    const block = blockAtCell(bot, { x: c.pos[0], y: c.pos[1], z: c.pos[2] });
+    if (!block) return false;
+    if (isStorageBlock(block.name) || isSpawnAnchorBlock(block.name) || LIQUIDS.has(block.name)) return false;
+    return isTemporaryScaffoldBlock(bot, block) || isPersistedTemporaryScaffoldBlock(bot, block, ctx.scaffolds);
+  };
   const pureClutter = conflictTotal > 0
     && site.blueprint.site_mode === 'new'
-    && activeConflicts.every((c) => isReplaceableClutter(c.actual));
-  // 所有工地模式均对清除既有结构冲突格执行确认闸；新建工地纯地表轻植被可自动清场。
-  /** 她显式要跳过的冲突格:不清场、不拦,放置阶段自然绕过它们 */
-  const skipped = conflictTotal > 0 && call.skipConflicts === true ? [...activeConflicts] : [];
+    && activeConflicts.every((c) => isAutoSweepableConflict(c));
+  // 所有工地模式均对清除既有结构冲突格执行确认闸；新建工地纯地表轻植被/薄雪/藤蔓/本人临时垫脚可自动清场。
+  /** 她显式要跳过的非轻植被结构冲突格:不清场、不拦,放置阶段自然绕过它们；薄雪/藤蔓/本人临时垫脚仍自动清掉 */
+  const skipped = conflictTotal > 0 && call.skipConflicts === true
+    ? activeConflicts.filter((c) => !isAutoSweepableConflict(c))
+    : [];
   const skippedCells = new Set(skipped.map(conflict => conflict.pos.join(',')));
   const occupiedCompanionSteps = new Set(site.plan.checks
     .filter(check => skippedCells.has(toWorld(anchor, check.pos).join(',')))
@@ -3138,9 +3147,36 @@ export async function skillBuildBlueprint(
     ? `按你说的停在第 ${call.stopAfter} 层(第 ${effectiveLimit}/${total} 步)`
     : '';
   const candidateComplete = failures.length === 0 && !stopNote && !canopyDeferNote && cursor >= total;
-  const finalExactDiff = candidateComplete
-    ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 8 })
+  let finalExactDiff = candidateComplete
+    ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 })
     : null;
+  let finalSweepNote = '';
+  if (candidateComplete && finalExactDiff && finalExactDiff.missing === 0
+    && finalExactDiff.conflictCounts['wrong-block'] === 0 && finalExactDiff.unknown === 0
+    && finalExactDiff.conflictCounts['should-be-air'] > 0) {
+    // 主体已 100% 放齐但内部/顶面残留降雪、再生藤蔓或本人临时垫脚时，完工核对前自动清扫一轮，避免卡在「少0错0多N」。
+    const sweepableExtras = finalExactDiff.conflicts
+      .filter((c) => c.kind === 'should-be-air' && isAutoSweepableConflict(c))
+      .slice(0, 64);
+    if (sweepableExtras.length > 0) {
+      try {
+        const sweepNotes: string[] = [];
+        await clearBlueprintConflicts(bot, sweepableExtras, ctx, sweepNotes, { siteKey: site.key, confirmed: false });
+        finalExactDiff = diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 });
+        // 雪地施工收尾期间若天上刚又飘落 <=8 格薄雪，顺手补扫一次。
+        const freshSnow = finalExactDiff.missing === 0 && finalExactDiff.conflictCounts['wrong-block'] === 0
+          ? finalExactDiff.conflicts.filter((c) => c.kind === 'should-be-air' && isReplaceableClutter(c.actual))
+          : [];
+        if (freshSnow.length > 0 && freshSnow.length <= 8) {
+          await clearBlueprintConflicts(bot, freshSnow, ctx, sweepNotes, { siteKey: site.key, confirmed: false });
+          finalExactDiff = diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 });
+        }
+        finalSweepNote = `完工前已自动清扫 ${sweepableExtras.length} 格残留薄雪/藤蔓/临时垫脚。`;
+      } catch (err) {
+        if (err instanceof Aborted) throw err;
+      }
+    }
+  }
   const finalExtra = finalExactDiff ? finalExactDiff.conflictCounts['should-be-air'] : 0;
   const finalWrong = finalExactDiff ? finalExactDiff.conflictCounts['wrong-block'] : 0;
   const finalMissing = finalExactDiff ? finalExactDiff.missing : 0;
@@ -3208,6 +3244,7 @@ export async function skillBuildBlueprint(
     failNote,
     exactMismatchNote,
     cleared > 0 ? `开工前清掉了 ${cleared} 个冲突格。` : '',
+    finalSweepNote,
     skipNote,
     readback,
     reclaimed,
