@@ -25,11 +25,15 @@ describe('pure client-side God-View architectural rendering', () => {
       showBounds: true,
       focusFade: true,
     }, false)).toBeUndefined();
-    expect(normalizeGodViewInput({ target: [-683, 67, 429], focus_fade: false, elevation: 10 })).toEqual({
+    expect(normalizeGodViewInput({ target: [-683, 67, 429], focus_fade: false, elevation: 10, isolate: 'ghost', isolate_margin: 4 })).toEqual({
       target: [-683, 67, 429],
       focusFade: false,
       elevationDeg: 10,
+      isolate: 'ghost',
+      isolateMargin: 4,
     });
+    expect(godViewArgumentError('godview', { isolate: 'bad' }, false)).toMatch(/isolate/);
+    expect(godViewArgumentError('godview', { isolate_margin: 99 }, false)).toMatch(/isolate_margin/);
     expect(godViewArgumentError('godview', { bounds: [10, 64, 10, 5, 70, 15] }, false)).toMatch(/边长/);
     expect(godViewArgumentError('godview', { layout: 'invalid' }, false)).toMatch(/quad/);
   });

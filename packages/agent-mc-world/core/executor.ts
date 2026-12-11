@@ -1297,6 +1297,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         move: Boolean((bot as { pathfinder?: unknown }).pathfinder),
         stepOff: Boolean((bot as { pathfinder?: unknown }).pathfinder),
         includePersisted: true,
+        allowUnderBlueprintSolid: true,
+        allowBambooScaffolding: true,
+        maxRadius: 40,
       });
       return result || temporaryScaffoldReadout(bot, 12, ctx.scaffolds);
     }
@@ -6439,7 +6442,13 @@ export class Executor {
           promoteTemporaryScaffold(bot, intended);
           if (!bot.currentWindow && !flightState(bot).flying && scaffoldCleanupCheckpoint(steps, i)) {
             try {
-              skillResult += await reclaimPendingTemporaryScaffold(bot, ctx);
+              const hasPathfinder = Boolean((bot as { pathfinder?: unknown }).pathfinder);
+              const lightMove = hasPathfinder && (call.skill === 'goto' || call.skill === 'collect' || call.skill === 'excavate' || call.skill === 'surface');
+              skillResult += await reclaimPendingTemporaryScaffold(
+                bot,
+                ctx,
+                lightMove ? { move: true, stepOff: true, includePersisted: false, maxMoveTargets: 4 } : undefined,
+              );
             } catch (err) {
               if (err instanceof Aborted || ctx.aborted()) throw err;
               const reason = err instanceof Error ? err.message : String(err);

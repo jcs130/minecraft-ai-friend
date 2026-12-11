@@ -3,7 +3,7 @@ import { onConnectionEnd } from './connection-end.ts';
 import type { Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
-import { dimensionOf, cellKeyOf, nearLavaAt, solidAt, AIR_NAMES } from './cell-facts.ts';
+import { dimensionOf, cellKeyOf, nearLavaAt, solidAt, AIR_NAMES, isReplaceableClutter } from './cell-facts.ts';
 import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { breakPermissionNote, digBlock, gotoGoalOnce, walkOnlyPath } from './travel.ts';
 import { equipToolFor } from './tools.ts';
@@ -50,15 +50,27 @@ interface ProofState {
 const proofStates = new WeakMap<TemporaryScaffoldProof, ProofState>();
 const AIR = new Set(['air', 'cave_air', 'void_air']);
 const LIQUIDS = new Set(['water', 'lava', 'bubble_column']);
+const NATURAL_DIRT_ORIGINS = new Set(['dirt', 'coarse_dirt', 'rooted_dirt']);
+const NATURAL_GRASS_SPREAD = new Set(['grass_block', 'mycelium', 'podzol']);
+const GRAVITY_OR_UNSTABLE_ABOVE = new Set([
+  'sand', 'red_sand', 'gravel', 'anvil', 'chipped_anvil', 'damaged_anvil',
+  'dragon_egg', 'pointed_dripstone', 'scaffolding', 'suspicious_sand', 'suspicious_gravel',
+]);
+function isReplaceableScaffoldBefore(name: string): boolean {
+  return AIR.has(name) || isReplaceableClutter(name);
+}
+function isNaturalDirtSpread(prevName: string, nextName: string): boolean {
+  return NATURAL_DIRT_ORIGINS.has(prevName) && NATURAL_GRASS_SPREAD.has(nextName);
+}
 // These are work bounds for a cleanup pass, not a licence to revisit an older coarse ledger.
 const PENDING_LIMIT = 2_048;
 const PREPARED_LIMIT = 256;
 const PROOF_TTL_MS = 30_000;
 const RECLAIM_LIMIT = 16;
 const RECLAIM_BUDGET_MS = 5_000;
-const RECLAIM_MOVE_LIMIT = 32;
-const RECLAIM_MOVE_MAX_TARGETS = 12;
-const RECLAIM_MOVE_BUDGET_MS = 20_000;
+const RECLAIM_MOVE_LIMIT = 64;
+const RECLAIM_MOVE_MAX_TARGETS = 24;
+const RECLAIM_MOVE_BUDGET_MS = 35_000;
 const PERSISTED_CLEANUP_RADIUS = 24;
 const PERSISTED_SITE_CLEANUP_RADIUS = 48;
 const FACES = [
@@ -130,14 +142,25 @@ function trackerOf(bot: Bot): Tracker {
       }
     }
     for (const record of records()) {
-      if (cellKeyOf(record) === key && next.stateId !== record.stateId) record.invalid ??= '方块在放置后发生变化';
+      if (cellKeyOf(record) !== key || next.stateId === record.stateId) continue;
+      if (isNaturalDirtSpread(record.name, next.name)) {
+        // Natural grass spread onto a temporary dirt scaffold preserves cleanup authority.
+        record.name = next.name;
+        record.stateId = next.stateId;
+      } else {
+        record.invalid ??= '方块在放置后发生变化';
+      }
     }
     const attached = attachedBooks.get(bot)?.book;
     const scope = persistedScope(bot);
     if (attached && scope) {
       const entry = attached.at(scope, next.position.x, next.position.y, next.position.z);
       if (entry && (next.stateId !== entry.stateId || next.name !== entry.name)) {
-        attached.forget(scope, next.position.x, next.position.y, next.position.z);
+        if (isNaturalDirtSpread(entry.name, next.name)) {
+          attached.note(scope, next.position.x, next.position.y, next.position.z, next.name, next.stateId, entry.site);
+        } else {
+          attached.forget(scope, next.position.x, next.position.y, next.position.z);
+        }
       }
     }
   });
@@ -163,7 +186,7 @@ export interface TemporaryScaffoldProof {
   readonly x: number; readonly y: number; readonly z: number;
 }
 export function prepareTemporaryScaffoldPlacement(bot: Bot, before: ReadBlock | null): TemporaryScaffoldProof | null {
-  if (!before || !AIR.has(before.name) || !Number.isInteger(before.stateId)) return null;
+  if (!before || !isReplaceableScaffoldBefore(before.name) || !Number.isInteger(before.stateId)) return null;
   const tracker = trackerOf(bot);
   for (const prior of tracker.prepared) if (Date.now() >= proofStates.get(prior)!.expiresAt) invalidateProof(prior);
   if (tracker.prepared.size >= PREPARED_LIMIT) invalidateProof(tracker.prepared.values().next().value!);
@@ -208,7 +231,7 @@ export function armTemporaryScaffoldPlacement(bot: Bot, at: { x: number; y: numb
     const state = proofStates.get(proof)!;
     if (state.phase !== 'prepared') continue;
     if (Date.now() >= state.expiresAt || !state.stillInScope()
-      || !now || !AIR.has(now.name) || now.stateId !== state.beforeStateId) { invalidateProof(proof); continue; }
+      || !now || !isReplaceableScaffoldBefore(now.name) || now.stateId !== state.beforeStateId) { invalidateProof(proof); continue; }
     state.phase = 'armed'; state.want = want; armed++;
   }
   return armed;
@@ -429,14 +452,29 @@ function isSupportedFacility(name: string): boolean {
     || name.endsWith('_bed') || name.endsWith('_shulker_box');
 }
 
+function blockAboveNeedsSupport(neighbour: ReadBlock): boolean {
+  const n = neighbour.name;
+  if (GRAVITY_OR_UNSTABLE_ABOVE.has(n) || n.endsWith('_concrete_powder')) return true;
+  if (isSupportedFacility(n)) return true;
+  if (neighbour.boundingBox !== 'block') return true;
+  return n.endsWith('_door') || n.endsWith('_bed') || n.endsWith('_banner') || n.endsWith('_sign')
+    || n.endsWith('_carpet') || n.endsWith('_pressure_plate') || n === 'cake' || n === 'flower_pot';
+}
+
 function structuralSafetyReason(
   bot: Bot,
   at: { x: number; y: number; z: number },
   ctx: SkillContext,
   block: ReadBlock,
   isBlueprintSolid?: (x: number, y: number, z: number) => boolean,
+  options?: { allowUnderBlueprintSolid?: boolean; ignoreSelfFooting?: boolean; allowBambooScaffolding?: boolean },
 ): string | null {
-  if (block.name === 'scaffolding') return '竹脚手架可能整柱坍塌，请显式指定本连接自建的整柱';
+  if (block.name === 'scaffolding') {
+    const above = options?.allowBambooScaffolding ? bot.blockAt(new Vec3(at.x, at.y + 1, at.z)) : null;
+    if (!options?.allowBambooScaffolding || !above || !AIR.has(above.name)) {
+      return '竹脚手架可能整柱坍塌，请显式指定本连接自建的整柱';
+    }
+  }
   if (isBlueprintSolid?.(at.x, at.y, at.z)) return '位于已绑定蓝图结构格内，保留';
   for (const [dx, dy, dz, direction, back] of FACES) {
     const neighbour = bot.blockAt(new Vec3(at.x + dx, at.y + dy, at.z + dz));
@@ -447,6 +485,13 @@ function structuralSafetyReason(
     if (dy === 1 && !AIR.has(neighbour.name)) {
       if (isSupportedFacility(neighbour.name)) {
         return `上方承托着${zhName(neighbour.name)}，不能拆底造成悬空，请先移走或回收该设施`;
+      }
+      // In blueprint cleanup mode, a temporary dirt bridge directly under a finished non-gravity
+      // solid blueprint block (e.g. overhanging roof eave / stairs / wall) is safe to dismantle!
+      if (options?.allowUnderBlueprintSolid && isBlueprintSolid?.(at.x, at.y + 1, at.z)
+        && !isTemporaryScaffoldCell(bot, { x: at.x, y: at.y + 1, z: at.z })
+        && !blockAboveNeedsSupport(neighbour)) {
+        continue;
       }
       return '上方仍有承重方块或依附物';
     }
@@ -462,6 +507,7 @@ function structuralSafetyReason(
       && Math.abs(p.z - (at.z + .5)) < 1.5 + halfWidth
       && Math.abs(p.y - (at.y + .5)) < 1.5 + (entity.height ?? 1) / 2) return '附近仍有物品展示框或其他悬挂实体';
     if (entity !== bot.entity && entity.type !== 'player' && entity.type !== 'mob') continue;
+    if (options?.ignoreSelfFooting && entity === bot.entity) continue;
     if (p.x + halfWidth > at.x && p.x - halfWidth < at.x + 1
       && p.z + halfWidth > at.z && p.z - halfWidth < at.z + 1
       && p.y >= at.y && p.y <= at.y + 1.6) return '仍在实体脚下或身位内';
@@ -474,6 +520,7 @@ function retainedReason(
   record: SupportRecord,
   ctx: SkillContext,
   isBlueprintSolid?: (x: number, y: number, z: number) => boolean,
+  safetyOptions?: { allowUnderBlueprintSolid?: boolean; ignoreSelfFooting?: boolean; allowBambooScaffolding?: boolean },
 ): string | null {
   const tracker = trackerOf(bot);
   if (record.invalid) return record.invalid;
@@ -485,8 +532,9 @@ function retainedReason(
     return '任务有意保留的落点';
   }
   const block = bot.blockAt(new Vec3(record.x, record.y, record.z));
-  if (!block || block.stateId !== record.stateId || block.name !== record.name) return '当前方块身份未确认';
-  const unsafe = structuralSafetyReason(bot, record, ctx, block, isBlueprintSolid);
+  if (!block || ((block.stateId !== record.stateId || block.name !== record.name)
+    && !isNaturalDirtSpread(record.name, block.name))) return '当前方块身份未确认';
+  const unsafe = structuralSafetyReason(bot, record, ctx, block, isBlueprintSolid, safetyOptions);
   if (unsafe) return unsafe;
   if (!bot.canDigBlock(block)) return '当前安全站位够不到';
   if (!canSeeBlockAt(bot, record) || !interactionBlockVisible(bot, record)) return '当前安全站位看不见';
@@ -498,6 +546,7 @@ function persistedRetainedReason(
   entry: ScaffoldHit,
   ctx: SkillContext,
   isBlueprintSolid: (x: number, y: number, z: number) => boolean,
+  safetyOptions?: { allowUnderBlueprintSolid?: boolean; ignoreSelfFooting?: boolean; allowBambooScaffolding?: boolean },
 ): string | null {
   const dim = dimensionOf(bot);
   const scope = persistedScope(bot);
@@ -516,7 +565,7 @@ function persistedRetainedReason(
   if (isBlueprintSolid(entry.x, entry.y, entry.z)) return '位于已绑定蓝图结构格内，保留';
   const block = bot.blockAt(new Vec3(entry.x, entry.y, entry.z));
   if (!block) return '区块未加载';
-  if (block.stateId !== entry.stateId || block.name !== entry.name) {
+  if ((block.stateId !== entry.stateId || block.name !== entry.name) && !isNaturalDirtSpread(entry.name, block.name)) {
     forgetPersistedTemporaryScaffolds(bot, [entry], ctx.scaffolds);
     return '当前方块已变化或已空';
   }
@@ -527,7 +576,7 @@ function persistedRetainedReason(
   }
   const perm = breakPermissionNote(bot, block);
   if (perm) return perm;
-  const unsafe = structuralSafetyReason(bot, entry, ctx, block, isBlueprintSolid);
+  const unsafe = structuralSafetyReason(bot, entry, ctx, block, isBlueprintSolid, safetyOptions);
   if (unsafe) return unsafe;
   if (!bot.canDigBlock(block)) return '当前安全站位够不到';
   if (!canSeeBlockAt(bot, entry) || !interactionBlockVisible(bot, entry)) return '当前安全站位看不见';
@@ -683,6 +732,10 @@ export interface ReclaimScaffoldOptions {
   stepOff?: boolean;
   /** 同时核验并清理持久化账本中跨重连/卸载留存的同维度自建垫脚。 */
   includePersisted?: boolean;
+  /** 允许拆除已成型蓝图非重力实块正下方的临时参照桥（如屋檐底泥土桥）。 */
+  allowUnderBlueprintSolid?: boolean;
+  /** 仅在显式 cleanup 时允许从顶向下拆除上方为空的竹脚手架单格。 */
+  allowBambooScaffolding?: boolean;
   siteKey?: string;
   maxRadius?: number;
   maxMoveTargets?: number;
@@ -737,7 +790,7 @@ async function stepOffScaffoldColumn(
     || candidateKeys.has(cellKeyOf(feet));
   if (!standingOnCandidate) return false;
   for (let radius = 1; radius <= 3; radius++) {
-    for (const dy of [0, -1, 1, -2]) {
+    for (const dy of [0, -1, 1, -2, -3]) {
       for (let dx = -radius; dx <= radius; dx++) {
         for (let dz = -radius; dz <= radius; dz++) {
           if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
@@ -858,26 +911,78 @@ async function reclaimActiveTemporaryScaffolds(
   const limit = options.move ? RECLAIM_MOVE_LIMIT : RECLAIM_LIMIT;
   const deadline = Date.now() + (options.move ? RECLAIM_MOVE_BUDGET_MS : RECLAIM_BUDGET_MS);
 
-  const checkCandidate = (cand: ActiveCandidate): string | null => {
+  const baseSafetyOptions = (options.allowUnderBlueprintSolid || options.allowBambooScaffolding)
+    ? {
+      ...(options.allowUnderBlueprintSolid ? { allowUnderBlueprintSolid: true } : {}),
+      ...(options.allowBambooScaffolding ? { allowBambooScaffolding: true } : {}),
+    }
+    : undefined;
+  const checkCandidate = (cand: ActiveCandidate, ignoreSelfFooting = false): string | null => {
     if (!stillInScope()) return '当前世界或连接已变化';
+    const safety = ignoreSelfFooting ? { ...baseSafetyOptions, ignoreSelfFooting: true } : baseSafetyOptions;
     if (cand.live && !cand.live.invalid && cand.live.generation === tracker.generation
       && cand.live.worldRevision === readWorldIdentity(bot).revision && cand.live.dimension === dim) {
-      return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid);
+      return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid, safety);
     }
     if (cand.persisted && (!cand.live?.invalid || UNLOAD_OR_RESET_INVALID.has(cand.live.invalid))) {
-      return persistedRetainedReason(bot, cand.persisted, ctxWithBook, isBlueprintSolid);
+      return persistedRetainedReason(bot, cand.persisted, ctxWithBook, isBlueprintSolid, safety);
     }
-    if (cand.live) return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid);
+    if (cand.live) return retainedReason(bot, cand.live, ctxWithBook, isBlueprintSolid, safety);
     return '当前方块身份未确认';
   };
 
   try {
     if (options.move && options.stepOff !== false) {
       const candidateKeys = new Set(byKey.keys());
-      await stepOffScaffoldColumn(bot, ctxWithBook, candidateKeys);
+      const steppedOff = await stepOffScaffoldColumn(bot, ctxWithBook, candidateKeys);
+      // If stranded atop a freestanding >3-block scaffold pillar with solid support directly below,
+      // safely dig straight down one tracked block at a time until stepping off onto ground succeeds.
+      if (!steppedOff) {
+        for (let stepDown = 0; stepDown < 12 && reclaimed < limit && Date.now() < deadline; stepDown++) {
+          checkAbort(ctxWithBook);
+          const curP = bot.entity?.position;
+          if (!curP) break;
+          const feet = { x: Math.floor(curP.x), y: Math.floor(curP.y), z: Math.floor(curP.z) };
+          const underKey = cellKeyOf({ x: feet.x, y: feet.y - 1, z: feet.z });
+          const cand = byKey.get(underKey);
+          if (!cand || doneKeys.has(cand.key)) break;
+          // Require solid dry landing directly beneath the pillar block (y-2) with no lava nearby.
+          const landCell = { x: feet.x, y: feet.y - 2, z: feet.z };
+          const landBlock = bot.blockAt(new Vec3(landCell.x, landCell.y, landCell.z));
+          if (!landBlock || !solidAt(bot, landCell) || LIQUIDS.has(landBlock.name) || nearLavaAt(bot, feet)) break;
+          if (checkCandidate(cand, true) !== null) break;
+          const targetBlock = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
+          if (!targetBlock) break;
+          try {
+            await equipToolFor(bot, targetBlock, ctxWithBook);
+            checkAbort(ctxWithBook);
+            if (checkCandidate(cand, true) !== null) break;
+            await digWithTemporaryScaffoldGuard(bot, targetBlock, ctxWithBook, () => checkCandidate(cand, true));
+            if (!stillInScope()) break;
+            const after = bot.blockAt(new Vec3(cand.x, cand.y, cand.z));
+            if (!after || !AIR.has(after.name)) break;
+            doneKeys.add(cand.key);
+            retained.delete(cand.key);
+            if (cand.live) {
+              cand.live.reclaimed = true;
+              const liveMapKey = `${cand.live.dimension}:${cand.key}`;
+              if (tracker.pending.get(liveMapKey) === cand.live) tracker.pending.delete(liveMapKey);
+            }
+            forgetPersistedTemporaryScaffolds(bot, [cand], book ?? undefined);
+            reclaimed++;
+            removed.push({ x: cand.x, y: cand.y, z: cand.z, name: cand.name });
+            removedCounts.set(cand.name, (removedCounts.get(cand.name) ?? 0) + 1);
+            await sleep(160);
+            if (await stepOffScaffoldColumn(bot, ctxWithBook, candidateKeys)) break;
+          } catch (err) {
+            if (err instanceof Aborted || ctxWithBook.aborted()) throw err;
+            break;
+          }
+        }
+      }
     }
 
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 6; pass++) {
       const todo = [...byKey.values()]
         .filter((cand) => !doneKeys.has(cand.key))
         .sort((a, b) => {

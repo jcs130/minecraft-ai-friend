@@ -772,17 +772,18 @@ export interface BuildSpot { cell: Cell; face: BlockFace | null; targetState?: s
  * build 的两种入参落到同一批落点上:贴面形态给的是(参照方块,面),落点由这一对算出来;
  * 格子清单/形状形态给的是落点本身,贴哪一面由执行器挑。
  */
-export function buildSpots(bot: Bot, call: PlaceCall): BuildSpot[] {
+export function buildSpots(bot: Bot, call: PlaceCall & { state?: string }): BuildSpot[] {
   const spots: BuildSpot[] = [];
+  const stateOpt = call.state ? { targetState: call.state } : {};
   if ('on' in call) {
     const refs = resolveAnchors(call.on.map((o) => o.at), feetOf(bot));
     if (!Array.isArray(refs)) throw new SkillBlocked(refs.error);
     for (const [i, ref] of refs.entries()) {
-      spots.push({ cell: cellOnFace(ref, call.on[i].face), face: call.on[i].face });
+      spots.push({ cell: cellOnFace(ref, call.on[i].face), face: call.on[i].face, ...stateOpt });
     }
   } else {
     for (const cell of shapeCells(bot, call.shape, call.anchors, call.fill, BUILD_CELL_CAP)) {
-      spots.push({ cell, face: null });
+      spots.push({ cell, face: null, ...stateOpt });
     }
   }
   const seen = new Set<string>();

@@ -269,7 +269,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review scene visuals. mode:"godview" = pure-client 3D drone/aerial/compare (purpose:"prebuild_review" previews unbound blueprint+anchor on live terrain before building; "build_critique" compares design vs built world); submap=local BEV+6-view; first/third live.',
+    description: 'Review visuals: first/third, overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -566,10 +566,10 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_blueprint',
     tags: ['write'],
     readOnlyCall: args => Object.keys(args).every(key =>
-      key === 'catalog' || key === 'inspect' || key === 'prep'
+      key === 'catalog' || key === 'inspect' || key === 'prep' || key === 'rehearse'
       || (key === 'import_file' && (args.import_file as { list?: unknown } | undefined)?.list === true)),
     description:
-      'Manage blueprints: catalog, import_template, import_file (.litematic/.schem/.nbt), plan (0-token road/paddy/plaza/grade), prep, design, inspect, replace_material, patch, save, accept, unload.',
+      'Manage blueprints: catalog, import_template, import_file, plan, rehearse (3D virtual build sim), prep, design, inspect, replace_material, patch, save, accept, unload.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,
@@ -577,13 +577,13 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         plan: {
           type: 'object', additionalProperties: false,
-          description: '0-token terrain planner: RoadWeaver A*+Bezier roads, terraced paddies, plazas, or GDMC foundation grading.',
+          description: 'Terrain planner: road/paddy/plaza/grade.',
           properties: {
             kind: { type: 'string', enum: ['road', 'paddy', 'farm', 'plaza', 'grade'] },
             key: { type: 'string' },
             name: { type: 'string' },
-            from: { description: '[x,z], [x,y,z], or bound blueprint key' },
-            to: { description: '[x,z], [x,y,z], or bound blueprint key' },
+            from: {},
+            to: {},
             at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
             width: { type: 'integer', enum: [3, 5] },
             margin: { type: 'integer', minimum: 2, maximum: 6 },
@@ -598,7 +598,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         },
         import_file: {
           type: 'object', additionalProperties: false,
-          description: 'Import community .litematic/.schem/.nbt schematic (or list:true for local schematic library).',
+          description: 'Import .litematic/.schem/.nbt (or list:true).',
           properties: {
             list: { type: 'boolean' },
             path: { type: 'string', maxLength: 260 },
@@ -609,34 +609,43 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             replace: { type: 'object', additionalProperties: { type: 'string' } },
           },
         },
+        rehearse: {
+          type: 'object', additionalProperties: false,
+          description: '3D virtual build sim (clear->foundation->build+scaffold->teardown) + viewer stream.',
+          properties: {
+            key: { type: 'string' },
+            at: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
+          },
+          required: ['key'],
+        },
         design: {
           type: 'object', additionalProperties: false,
-          description: 'Ask the configured deep-thinking design model to synthesize a site-adapted, voxel-exact blueprint from real local terrain, existing structures, and available materials. A result event follows; no construction starts.',
+          description: 'Async deep-model site-adapted blueprint design (no build starts).',
           properties: {
             key: { type: 'string' },
             name: { type: 'string' },
             brief: { type: 'string', maxLength: 4000 },
-            at: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3, description: '可选：目标工地原点/中心 [x,y,z]，用于自动采集现场地形高程与既有方块供强模型精确算图' },
-            size: { type: 'array', items: { type: 'integer', minimum: 3, maximum: 24 }, minItems: 3, maxItems: 3, description: '可选：期望外包尺寸 [sx,sy,sz]' },
+            at: { type: 'array', items: { type: 'integer' }, minItems: 3, maxItems: 3 },
+            size: { type: 'array', items: { type: 'integer', minimum: 3, maximum: 24 }, minItems: 3, maxItems: 3 },
           },
           required: ['key', 'brief'],
         },
         catalog: {
           type: 'object',
-          description: '查询参考蓝图的尺寸、用料和来源。',
+          description: '查询参考蓝图目录。',
           additionalProperties: false,
           properties: { query: { type: 'string', maxLength: BLUEPRINT_CATALOG_QUERY_MAX } },
         },
         import_template: {
           type: 'object',
-          description: '以新键装载参考蓝图，保留已有设计。导入不会施工。',
+          description: '装载参考蓝图。',
           additionalProperties: false,
           properties: { id: { type: 'string' }, key: { type: 'string' }, name: { type: 'string' } },
           required: ['id', 'key'],
         },
         prep: {
           type: 'object',
-          description: '零开销生存备料依赖树：传 key 拆解蓝图剩余方块，或传 targets:[{item,count}] 拆解任意家具/工具/食物/建材，结合精确箱库坐标给出直取→采集→烧炼/合成与一键 supply_chain 参数。',
+          description: '零开销生存备料依赖树(key或targets)。',
           additionalProperties: false,
           properties: {
             key: { type: 'string' },
@@ -659,7 +668,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         },
         inspect: {
           type: 'object',
-          description: '读取蓝图摘要（仅传 key）或指定格状态（加传 cells:[[x,y,z],...]），不查询或修改世界。',
+          description: '查蓝图摘要或指定格。',
           additionalProperties: false,
           properties: {
             key: { type: 'string' },

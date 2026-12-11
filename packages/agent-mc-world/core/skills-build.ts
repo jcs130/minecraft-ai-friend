@@ -47,6 +47,7 @@ import {
 } from './blueprint.ts';
 import { formatPostBuildReviewHint } from './blueprint-design.ts';
 import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
+import { rehearseBlueprintBuild, type BlueprintRehearsalResult } from './blueprint-rehearsal.ts';
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
 import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { BlueprintRetryBook } from './blueprint-retry.ts';
@@ -821,10 +822,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         approachFailures.set(key, `${cellText(c)} 未能避开自身碰撞箱，尚未发出对该目标的放置`);
         continue;
       }
-      // 独立 build 放置实心方块前防自封：若放上这一格会把人物封死在封闭坑内，先暂缓其他格或拒绝封死自己。
-      if (!call.temporary && !options?.inBlueprint && materialCollides(bot, call.material)
+      // 放置实心方块前防自封（含蓝图施工）：若放上这一格会把人物封死在封闭坑/室内，先暂缓该格，避免把自己封在里面。
+      if (!call.temporary && materialCollides(bot, call.material)
         && wouldSelfEncloseOnPlace(bot, c)) {
-        approachFailures.set(key, `${cellText(c)} 放上${label}会把自身封死在封闭坑内，已避开；先移到坑外或更高处再放`);
+        approachFailures.set(key, `${cellText(c)} 放上${label}会把自身封死在封闭空间内，已避开；先移到外侧或更高处再放`);
         continue;
       }
       if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
@@ -2337,9 +2338,95 @@ export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext, siteKey?:
     move: hasPathfinder,
     stepOff: hasPathfinder,
     includePersisted: true,
+    allowUnderBlueprintSolid: true,
     siteKey,
-    maxRadius: 20,
+    maxRadius: 24,
   });
+}
+
+/**
+ * Find non-air terrain mounds sitting inside `structure_void` cells directly above unbuilt
+ * lower blueprint cells (ly+1 / ly+2). Clearing these top-down BEFORE layer ly prevents
+ * sealing lower floor pockets inside enclosed dirt cavities (e.g. castle-keep-v5).
+ */
+export function findOverhangingVoidMounds(
+  bot: Bot,
+  site: BlueprintSite,
+  anchor: PositionXYZ,
+  diff: BlueprintDiff,
+  activeMaxY: number,
+  existingConflictPos: ReadonlySet<string>,
+): BlueprintConflict[] {
+  const [sx, sy, sz] = site.blueprint.size_xyz;
+  const out: BlueprintConflict[] = [];
+  const seen = new Set<string>(existingConflictPos);
+  for (const step of diff.remaining) {
+    if (step.y > activeMaxY || step.method.kind !== 'place' || AIR_NAMES.has(step.item.replace(/^minecraft:/u, ''))) continue;
+    const needed = diff.placements[step.index] ?? [];
+    for (const [lx, ly, lz] of needed) {
+      for (const dy of [1, 2]) {
+        const uy = ly + dy;
+        if (uy >= sy || uy > activeMaxY + 1) continue;
+        const aboveExpected = site.blueprint.layers[uy]?.[lz]?.[lx];
+        if (!aboveExpected || !isStructureVoidState(aboveExpected)) continue;
+        const pos = toWorld(anchor, [lx, uy, lz]);
+        const pk = pos.join(',');
+        if (seen.has(pk)) continue;
+        const raw = worldStateAt(bot, { x: pos[0], y: pos[1], z: pos[2] });
+        if (!raw || isAirState(raw)) continue;
+        const base = blockIdOf(raw).replace(/^minecraft:/u, '');
+        if (LIQUIDS.has(base) || isStorageBlock(base) || isSpawnAnchorBlock(base)) continue;
+        const blk = blockAtCell(bot, { x: pos[0], y: pos[1], z: pos[2] });
+        if (!blk || blk.boundingBox !== 'block' || blk.diggable === false) continue;
+        seen.add(pk);
+        out.push({ pos, local: [lx, uy, lz], expect: 'minecraft:air', actual: raw, kind: 'should-be-air' });
+      }
+    }
+  }
+  return out;
+}
+
+function runLiveSiteRehearsal(
+  bot: Bot,
+  site: BlueprintSite,
+  anchor: PositionXYZ,
+  ctx: SkillContext,
+): BlueprintRehearsalResult | null {
+  try {
+    const desk = ctx.blueprints?.();
+    const otherBoxes: Array<{ min: PositionXYZ; max: PositionXYZ; layers: string[][][] }> = [];
+    if (desk) {
+      for (const k of desk.keys()) {
+        if (k === site.key) continue;
+        const other = desk.get(k);
+        if (!other?.anchor) continue;
+        const [ax, ay, az] = other.anchor;
+        const [sx, sy, sz] = other.blueprint.size_xyz;
+        otherBoxes.push({ min: [ax, ay, az], max: [ax + sx - 1, ay + sy - 1, az + sz - 1], layers: other.blueprint.layers });
+      }
+    }
+    const isProtected = (x: number, y: number, z: number): boolean => {
+      for (const box of otherBoxes) {
+        if (x < box.min[0] || x > box.max[0] || y < box.min[1] || y > box.max[1] || z < box.min[2] || z > box.max[2]) continue;
+        const st = box.layers[y - box.min[1]]?.[z - box.min[2]]?.[x - box.min[0]];
+        if (st && !isAirState(st) && !isStructureVoidState(st)) return true;
+      }
+      return false;
+    };
+    const p = bot.entity?.position;
+    return rehearseBlueprintBuild(
+      site.blueprint,
+      anchor,
+      {
+        blockAt: (x, y, z) => worldStateAt(bot, { x, y, z }),
+        isProtected,
+        startPos: p ? [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)] : undefined,
+      },
+      { key: site.key, name: site.name || site.key },
+    );
+  } catch {
+    return null;
+  }
 }
 
 /** Build compiled blueprint steps through the ordinary single-cell placement path. */
@@ -2431,10 +2518,12 @@ export async function skillBuildBlueprint(
         + overlaps.slice(0, 3).map((o) => `「${o.key}」[${o.min.join(',')}]..[${o.max.join(',')}]`).join('、')
         + `。建筑模式会保护已有蓝图结构格不被清场拆除；请把新蓝图锚点移出上述范围外空地（例如 x >= ${Math.max(...overlaps.map((o) => o.max[0])) + 2} 或 z >= ${Math.max(...overlaps.map((o) => o.max[2])) + 2}），或确实要替换时先拆旧建筑/加 skipConflicts:true。`
       : '';
+    const rehearsal = diff.unknown === 0 ? runLiveSiteRehearsal(bot, site, anchor, ctx) : null;
     const lines = [
       `试算${head}:已经对上 ${diff.matched} 格,还差 ${diff.missing} 格(${todo.length} 步)`
         + `;${conflictNote}${unknownNote}。`,
       overlapWarning,
+      rehearsal ? rehearsal.summary : '',
       `料:${blueprintBillText(todo, carried, stored,
         ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined)}。`,
       `${reachText(todo, bill.reachableSteps, total, total - diff.remaining.length)}`
@@ -2503,8 +2592,15 @@ export async function skillBuildBlueprint(
     throw new SkillBlocked(`${head}有 ${diff.unknown} 格区块没加载,不能安全清场或施工`);
   }
   const activeMaxY = call.stopAfter === undefined ? Number.POSITIVE_INFINITY : call.stopAfter + 1;
-  const activeConflicts = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
-  const higherLayerConflicts = diff.conflicts.length - activeConflicts.length;
+  const rawActiveConflicts = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
+  const voidMounds = site.blueprint.site_mode === 'new'
+    ? findOverhangingVoidMounds(
+      bot, site, anchor, diff, activeMaxY,
+      new Set(rawActiveConflicts.map((c) => c.pos.join(','))),
+    )
+    : [];
+  const activeConflicts = voidMounds.length > 0 ? [...rawActiveConflicts, ...voidMounds] : rawActiveConflicts;
+  const higherLayerConflicts = diff.conflicts.length - rawActiveConflicts.length;
   const conflictTotal = activeConflicts.length;
   const pureClutter = conflictTotal > 0
     && site.blueprint.site_mode === 'new'
@@ -2574,6 +2670,7 @@ export async function skillBuildBlueprint(
         });
       } catch (err) {
         if (err instanceof Aborted) throw err;
+        try { await reclaimSiteScaffold(bot, ctx, site.key); } catch {}
         const reading = `${conflictReadback(bot, originalConflicts)}；尚未开始放置蓝图。`;
         throw new SkillBlocked(
           `蓝图清场尚未完成，当前清理段受阻：${(err as Error).message}`,
@@ -2620,12 +2717,24 @@ export async function skillBuildBlueprint(
         canopyDeferNote = `高层（第 ${minConflictLocalY} 层及以上）还有 ${left} 个冲突格暂够不到，本趟先完成第 0–${minConflictLocalY - 1} 层施工；搭起墙体后再原调用续建并清高层封顶。`;
       } else {
         const placeStepCells = new Set<string>();
+        const unbuiltByCol = new Map<string, number>();
         for (const s of site.plan.steps) {
           if (s.index >= effectiveLimit || doneBefore.has(s.index) || s.method.kind !== 'place') continue;
-          for (const pos of stepWorldCells(s, anchor)) placeStepCells.add(cellKeyOf({ x: pos[0], y: pos[1], z: pos[2] }));
+          for (const pos of stepWorldCells(s, anchor)) {
+            placeStepCells.add(cellKeyOf({ x: pos[0], y: pos[1], z: pos[2] }));
+            const colKey = `${pos[0]},${pos[2]}`;
+            const prev = unbuiltByCol.get(colKey);
+            if (prev === undefined || pos[1] < prev) unbuiltByCol.set(colKey, pos[1]);
+          }
         }
         const hasRemainingPlaceSteps = site.plan.steps.some((s) => s.index < effectiveLimit && !doneBefore.has(s.index));
         const canClearDuringPlace = remainingActive.every((c) => {
+          // Never defer clearing a solid block that sits directly above an unbuilt lower cell:
+          // leaving it in place seals the lower cell into an enclosed cavity.
+          const lowestMissingY = unbuiltByCol.get(`${c.pos[0]},${c.pos[2]}`);
+          if (lowestMissingY !== undefined && c.pos[1] > lowestMissingY && !isReplaceableClutter(c.actual)) {
+            return false;
+          }
           if (c.kind === 'should-be-air') {
             // 丛林/野外自然长进高处空气格的藤蔓/草丛不应阻断下方主体施工；完工逐格校验仍会要求清净。
             return hasRemainingPlaceSteps && isReplaceableClutter(c.actual);
@@ -2685,6 +2794,37 @@ export async function skillBuildBlueprint(
   };
   const done = new Set(diff.doneSteps);
   const todo = site.plan.steps.filter((s) => s.index < effectiveLimit && !done.has(s.index));
+  // Reorder same-layer steps using SimWorld retreating-front choreography so interior corners build before exits.
+  if (todo.length > 1) {
+    const rehearsal = runLiveSiteRehearsal(bot, site, anchor, ctx);
+    if (rehearsal && rehearsal.orderedBuildCells.length > 0) {
+      const rankByCell = new Map<string, number>();
+      for (const [idx, [lx, ly, lz]] of rehearsal.orderedBuildCells.entries()) {
+        rankByCell.set(`${lx},${ly},${lz}`, idx);
+      }
+      const stepRank = (step: BlueprintStep): number => {
+        let best = Number.POSITIVE_INFINITY;
+        for (let y = step.from[1]; y <= step.to[1]; y++) {
+          for (let z = step.from[2]; z <= step.to[2]; z++) {
+            for (let x = step.from[0]; x <= step.to[0]; x++) {
+              const r = rankByCell.get(`${x},${y},${z}`);
+              if (r !== undefined && r < best) best = r;
+            }
+          }
+        }
+        return best;
+      };
+      // Preserve strict Y-layer order while reordering within each layer by retreating-front rank.
+      const ranks = new Map<number, number>(todo.map((s) => [s.index, stepRank(s)]));
+      todo.sort((a, b) => {
+        if (a.y !== b.y) return a.y - b.y;
+        const ra = ranks.get(a.index) ?? Number.POSITIVE_INFINITY;
+        const rb = ranks.get(b.index) ?? Number.POSITIVE_INFINITY;
+        if (ra !== rb) return ra - rb;
+        return a.index - b.index;
+      });
+    }
+  }
   if (todo.length === 0 || cleared > 0) ensureBound();
   observeRemaining();
   const cursorOf = (): number => {

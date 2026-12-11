@@ -26,10 +26,11 @@ const BLUEPRINT_FORMAT_DOC = [
 export const BLUEPRINT_CATALOG_QUERY_MAX = 160;
 
 export const BLUEPRINT_DOC = [
-  '一次只受理一项操作（先选模板或零开销 plan；开工前建议 mc_review_view purpose:"prebuild_review" 3D 预演验收，完工后 build_critique 对比）：',
+  '一次只受理一项操作（先选模板或零开销 plan；开工前建议 rehearse 虚拟沙盒预演或 prebuild_review 3D 验收）：',
   '· catalog:{query?} 24套模板 | import_template:{id,key} | import_file:{list:true|path,key,rotate?} 导 .litematic/.schem/.nbt。',
-  '· plan:{kind:"road|paddy|plaza|grade",key,...} 零开销地形现算：road(from,to 支持坐标/蓝图键,width?:3|5,routing?:auto|straight)、paddy(terraces?:1|2,crop?)、plaza、grade(from:"<蓝图键>",margin?:2..6 地基渐变修坡)。',
-  '· prep:{key|targets:[{item,count}]} 备料依赖树与一键 supply_chain | design:{key,brief,at?,size?} 定制(≤2800格) | save/patch/accept/inspect/replace_material/{}/unload。',
+  '· plan:{kind:"road|paddy|plaza|grade",key,...} 零开销地形现算：road(from,to,width?:3|5,routing?:auto|straight)、paddy、plaza、grade(from:"<蓝图键>",margin?:2..6)。',
+  '· rehearse:{key,at?:[x,y,z]} 虚拟空间四阶段施工预演(清场/托底/退场施工与脚手架/零残留拆架)并推 3D 播放器。',
+  '· prep:{key|targets} 备料依赖树 | design:{key,brief,at?,size?} 定制(≤2800格) | save/patch/accept/inspect/replace_material/{}/unload。',
   '施工：mc_do {"skill":"build","blueprint":"<key>","at":[x,y,z]}。',
   BLUEPRINT_FORMAT_DOC,
 ].join('\n');
@@ -57,6 +58,7 @@ export type BlueprintOp =
     }
   | { kind: 'plan'; request: LandscapePlanRequest }
   | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
+  | { kind: 'rehearse'; key: string; at?: PositionXYZ }
   | { kind: 'prep'; key?: string; targets?: ResourceTarget[]; label?: string }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
   | { kind: 'replaceMaterial'; key: string; replacements: BlueprintMaterialReplacement[]; onlyUnbuilt?: boolean }
@@ -69,7 +71,7 @@ export type BlueprintOp =
   | { kind: 'reserveOverride'; reason: string; ttlMs: number; maxBlocks: number }
   | { kind: 'unload'; key: string };
 
-const BLUEPRINT_OPERATIONS = ['save', 'design', 'plan', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'import_file', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
+const BLUEPRINT_OPERATIONS = ['save', 'design', 'plan', 'rehearse', 'accept', 'reserve_override', 'unload', 'catalog', 'import_template', 'import_file', 'inspect', 'prep', 'patch', 'replace_material', 'replaceMaterial'] as const;
 
 function parseMaterialReplacements(body: Record<string, unknown>): BlueprintMaterialReplacement[] | { error: string } {
   const listRaw: unknown[] = [];
@@ -224,6 +226,28 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
       siteMode,
       ...(replace ? { replace } : {}),
     };
+  }
+  if (which === 'rehearse') {
+    if (Object.keys(body).some(k => k !== 'key' && k !== 'at' && k !== 'anchor')) {
+      return { error: 'rehearse 只接受 key（已装载蓝图键）和可选 at/anchor:[x,y,z]' };
+    }
+    if (body.key === undefined) return { error: 'rehearse 需要 key（已装载蓝图键）' };
+    let rehearseLabel: BlueprintLabel;
+    try {
+      rehearseLabel = validateBlueprintLabel({ key: body.key });
+    } catch (e) {
+      const err = e as { path?: string; reason?: string; message?: string };
+      return { error: `rehearse.${err.path ?? 'key'}: ${err.reason ?? err.message ?? '写法不对'}` };
+    }
+    const rawAt = body.at ?? body.anchor;
+    let at: PositionXYZ | undefined;
+    if (rawAt !== undefined) {
+      if (!Array.isArray(rawAt) || rawAt.length !== 3 || !rawAt.every(n => typeof n === 'number' && Number.isFinite(n))) {
+        return { error: 'rehearse.at 须为 3 个整数坐标 [x,y,z]' };
+      }
+      at = [Math.floor(rawAt[0]), Math.floor(rawAt[1]), Math.floor(rawAt[2])];
+    }
+    return { kind: 'rehearse', key: rehearseLabel.key, ...(at ? { at } : {}) };
   }
   if (which === 'prep') {
     if (Object.keys(body).some(key => key !== 'key' && key !== 'targets' && key !== 'label')) {

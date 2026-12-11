@@ -1,8 +1,9 @@
 import { blockIdOf, isAirState, isStructureVoidState, type NormalizedBlueprint } from './blueprint.ts';
+import type { RehearsalVisualPayload } from './blueprint-rehearsal.ts';
 
 /** Compact pure-client 3D God-View / Virtual Drone capture & live showcase types. */
 
-export type GodViewLayout = 'quad' | 'hero' | 'iso_top' | 'compare';
+export type GodViewLayout = 'quad' | 'hero' | 'iso_top' | 'compare' | 'rehearse';
 
 export interface GodViewBlueprintPreview {
   name: string;
@@ -30,12 +31,16 @@ export interface GodViewOptions {
   showBounds?: boolean;
   showPlayer?: boolean;
   focusFade?: boolean;
+  isolate?: 'cutout' | 'ghost' | 'off';
+  isolateMargin?: number;
   span?: number;
   width?: number;
   height?: number;
   dimension?: string;
   /** Internal: bound blueprint 3D voxel payload for side-by-side Design vs Actual comparison. */
   blueprintPreview?: GodViewBlueprintPreview;
+  /** Internal: 4-phase virtual rehearsal payload for storyboard PNG & live 3D playback. */
+  rehearsal?: RehearsalVisualPayload;
 }
 
 export interface GodViewPanelMetadata {
@@ -59,6 +64,8 @@ export interface GodViewMetadata {
   layout: GodViewLayout;
   cameraMode?: 'orbit' | 'drone';
   hasBlueprintCompare?: boolean;
+  hasRehearsal?: boolean;
+  isolate?: 'cutout' | 'ghost' | 'off';
   cameraAdjusted?: boolean;
   fov: number;
   elevationDeg: number;
@@ -95,11 +102,12 @@ export interface GodViewShowcaseEvent {
   focus?: string;
   preset?: 'orbit' | 'iso' | 'top';
   durationMs?: number;
+  rehearsal?: RehearsalVisualPayload;
 }
 
 export const GODVIEW_COMPACT_SCHEMA = {
   type: 'object',
-  description: 'Close-up 3D drone/orbit/compare (<=96m): {blueprint?, anchor?:[x,y,z], target?, camera_at?, bounds?, layout?:compare|quad|hero|iso_top, azimuth?, elevation?, distance?, label?}. Works pre-build (unbound blueprint+anchor) & post-build (compare: left=3D design, right=live site).',
+  description: 'Close-up 3D drone/orbit/compare/rehearse (<=96m): {blueprint?, anchor?:[x,y,z], target?, camera_at?, bounds?, layout?:compare|rehearse|quad|hero|iso_top, isolate?:cutout|ghost|off, azimuth?, elevation?, distance?, label?}.',
 } as const;
 
 export const GODVIEW_CAMERA_SCHEMA = {
@@ -112,13 +120,15 @@ export const GODVIEW_CAMERA_SCHEMA = {
     target: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     camera_at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
     bounds: { type: 'array', items: { type: 'number' }, minItems: 6, maxItems: 6 },
-    layout: { type: 'string', enum: ['quad', 'hero', 'iso_top', 'compare'] },
+    layout: { type: 'string', enum: ['quad', 'hero', 'iso_top', 'compare', 'rehearse'] },
     azimuth: { type: 'number' },
     elevation: { type: 'number', minimum: -85, maximum: 89 },
     distance: { type: 'number', minimum: 4, maximum: 96 },
     fov: { type: 'number', minimum: 25, maximum: 95 },
     show_bounds: { type: 'boolean' },
     focus_fade: { type: 'boolean' },
+    isolate: { type: 'string', enum: ['cutout', 'ghost', 'off'] },
+    isolate_margin: { type: 'number', minimum: 0, maximum: 16 },
     label: { type: 'string', maxLength: 40 },
   },
 } as const;
@@ -155,6 +165,9 @@ export function normalizeGodViewInput(raw: unknown): GodViewOptions | null {
     showPlayer: 'showPlayer',
     focus_fade: 'focusFade',
     focusFade: 'focusFade',
+    isolate: 'isolate',
+    isolate_margin: 'isolateMargin',
+    isolateMargin: 'isolateMargin',
     span: 'span',
     width: 'width',
     height: 'height',
@@ -180,7 +193,7 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
     'blueprint', 'key', 'anchor', 'at',
     'target', 'cameraAt', 'camera_at', 'bounds', 'label', 'layout', 'azimuthDeg', 'azimuth',
     'elevationDeg', 'elevation', 'distance', 'fov', 'showBounds', 'show_bounds', 'showPlayer', 'show_player',
-    'focusFade', 'focus_fade', 'span', 'width', 'height', 'dimension',
+    'focusFade', 'focus_fade', 'isolate', 'isolateMargin', 'isolate_margin', 'span', 'width', 'height', 'dimension',
   ]);
   if (Object.keys(g).some(k => !allowed.has(k))) return 'godview 含未知字段';
   const bpVal = g.blueprint ?? g.key;
@@ -213,8 +226,8 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
       return 'godview.bounds 各轴边长需在 0..256 格之间';
     }
   }
-  if (g.layout !== undefined && !['quad', 'hero', 'iso_top', 'compare'].includes(String(g.layout))) {
-    return 'godview.layout 只能是 quad、hero、iso_top 或 compare';
+  if (g.layout !== undefined && !['quad', 'hero', 'iso_top', 'compare', 'rehearse'].includes(String(g.layout))) {
+    return 'godview.layout 只能是 quad、hero、iso_top、compare 或 rehearse';
   }
   if (g.fov !== undefined && (!finite(g.fov) || g.fov < 25 || g.fov > 95)) return 'godview.fov 范围 25..95';
   if (elevationVal !== undefined) {
@@ -239,6 +252,13 @@ export function godViewArgumentError(mode: unknown, godview: unknown, includeHud
   if (showBoundsVal !== undefined && typeof showBoundsVal !== 'boolean') return 'godview.show_bounds 只能是 boolean';
   if (showPlayerVal !== undefined && typeof showPlayerVal !== 'boolean') return 'godview.show_player 只能是 boolean';
   if (focusFadeVal !== undefined && typeof focusFadeVal !== 'boolean') return 'godview.focus_fade 只能是 boolean';
+  if (g.isolate !== undefined && !['cutout', 'ghost', 'off'].includes(String(g.isolate))) {
+    return 'godview.isolate 只能是 cutout、ghost 或 off';
+  }
+  const isolateMarginVal = g.isolateMargin ?? g.isolate_margin;
+  if (isolateMarginVal !== undefined && (!finite(isolateMarginVal) || isolateMarginVal < 0 || isolateMarginVal > 16)) {
+    return 'godview.isolate_margin 范围 0..16';
+  }
   return undefined;
 }
 

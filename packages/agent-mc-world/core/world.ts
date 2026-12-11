@@ -172,6 +172,7 @@ import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
 import { listBlueprintCatalog, selectBlueprintCatalog } from './blueprint-catalog.ts';
 import { importSchematicFile, listLocalSchematics } from './blueprint-schematic.ts';
+import { rehearseBlueprintBuild, type BlueprintRehearsalResult } from './blueprint-rehearsal.ts';
 import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, acceptBlueprint, billForSteps, blueprintProgress,
@@ -6400,6 +6401,9 @@ export class MinecraftWorld implements World {
         checkLoadedRange([cx, cy, cz], '蓝图预演区域');
         if (explicitCamera.cameraAt) checkLoadedRange(explicitCamera.cameraAt, '机位');
         const resolvedLayout: GodViewLayout = explicitCamera.layout ?? 'compare';
+        const rehearsalRes = resolvedLayout === 'rehearse'
+          ? this.rehearseBlueprintOnBot(bot, matchedLoadedKey, [Math.trunc(bpData.anchor[0]), Math.trunc(bpData.anchor[1]), Math.trunc(bpData.anchor[2])])
+          : null;
         return {
           options: {
             layout: resolvedLayout,
@@ -6409,6 +6413,7 @@ export class MinecraftWorld implements World {
             showBounds: explicitCamera.showBounds ?? true,
             showPlayer: explicitCamera.showPlayer ?? true,
             ...(resolvedLayout === 'compare' ? { blueprintPreview: bpData.preview } : {}),
+            ...(rehearsalRes ? { rehearsal: rehearsalRes.visualPayload } : {}),
             ...explicitCamera,
           },
           showcase: {
@@ -6416,9 +6421,10 @@ export class MinecraftWorld implements World {
             name: bpData.label,
             bounds: bpData.bounds,
             preset: 'orbit',
-            durationMs: 25_000,
+            durationMs: rehearsalRes ? 45_000 : 25_000,
+            ...(rehearsalRes ? { rehearsal: rehearsalRes.visualPayload } : {}),
           },
-          blueprintSummary: bpData.summary,
+          blueprintSummary: rehearsalRes ? `${bpData.summary}\n${rehearsalRes.summary}` : bpData.summary,
         };
       }
     }
@@ -7465,6 +7471,7 @@ export class MinecraftWorld implements World {
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
       case 'importFile': return this.blueprintImportFile(op);
       case 'plan': return this.blueprintPlan(op.request);
+      case 'rehearse': return this.blueprintRehearse(op);
       case 'unload': return { text: this.blueprintUnload(op.key) };
       case 'inspect': return this.blueprintInspect(op);
       case 'prep': return this.blueprintPrep(op);
@@ -7667,6 +7674,94 @@ export class MinecraftWorld implements World {
       furnaceAt = [sorted[0]!.x, sorted[0]!.y, sorted[0]!.z];
     }
     return { ...base, chests, origin, dimension, furnaceAt };
+  }
+
+  private rehearseBlueprintOnBot(
+    bot: NonNullable<MinecraftWorld['bridge']>['bot'],
+    bpKey: string,
+    anchor: PositionXYZ,
+  ): BlueprintRehearsalResult | null {
+    const design = this.blueprints.get(bpKey);
+    if (!design || !bot?.blockAt) return null;
+    const otherBoxes: Array<{ min: PositionXYZ; max: PositionXYZ; layers: string[][][] }> = [];
+    for (const k of this.blueprints.keys()) {
+      if (k === bpKey) continue;
+      const other = this.blueprints.get(k);
+      const b = this.blueprints.binding(k);
+      if (!other || !b?.anchor) continue;
+      const [ax, ay, az] = b.anchor;
+      const [sx, sy, sz] = other.blueprint.size_xyz;
+      otherBoxes.push({ min: [ax, ay, az], max: [ax + sx - 1, ay + sy - 1, az + sz - 1], layers: other.blueprint.layers });
+    }
+    const isProtected = (x: number, y: number, z: number): boolean => {
+      for (const box of otherBoxes) {
+        if (x < box.min[0] || x > box.max[0] || y < box.min[1] || y > box.max[1] || z < box.min[2] || z > box.max[2]) continue;
+        const st = box.layers[y - box.min[1]]?.[z - box.min[2]]?.[x - box.min[0]];
+        if (st && st !== 'minecraft:air' && st !== 'minecraft:structure_void') return true;
+      }
+      return false;
+    };
+    const trackedScaffolds: PositionXYZ[] = [];
+    const dimScope = this.scaffolds ? (bot as unknown as { _cortiWorldScope?: string })._cortiWorldScope : undefined;
+    if (this.scaffolds && dimScope) {
+      const center = { x: anchor[0] + design.blueprint.size_xyz[0] / 2, y: anchor[1], z: anchor[2] + design.blueprint.size_xyz[2] / 2 };
+      for (const hit of this.scaffolds.near(dimScope, center, 24)) {
+        trackedScaffolds.push([hit.x, hit.y, hit.z]);
+      }
+    }
+    const p = bot.entity?.position;
+    const startPos: PositionXYZ | undefined = p ? [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)] : undefined;
+    return rehearseBlueprintBuild(
+      design.blueprint,
+      anchor,
+      {
+        blockAt: (x, y, z) => {
+          const blk = bot.blockAt(new Vec3(x, y, z));
+          return blk ? blk.name : null;
+        },
+        isProtected,
+        trackedScaffolds,
+        startPos,
+      },
+      { key: design.key, name: design.name || design.key },
+    );
+  }
+
+  private blueprintRehearse(op: { key: string; at?: PositionXYZ }): ToolOutcome {
+    const design = this.blueprints.get(op.key);
+    if (!design) {
+      return { text: `[mc_blueprint 失败] 蓝图「${op.key}」未装载，先用 {} 查看已装载列表或 catalog 导入。`, failed: true };
+    }
+    const binding = this.blueprints.binding(op.key);
+    const anchor = op.at ?? binding?.anchor ?? this.plannedAnchors.get(op.key) ?? null;
+    if (!anchor) {
+      return { text: `[mc_blueprint 失败] 蓝图「${op.key}」尚未绑定锚点，请提供 at:[x,y,z] 以在指定位置执行虚拟施工预演。`, failed: true };
+    }
+    const bot = this.bridge?.bot;
+    if (!bot) {
+      return { text: '[mc_blueprint 失败] 当前未连接到游戏世界，无法采集工地体素快照执行预演。', failed: true };
+    }
+    const res = this.rehearseBlueprintOnBot(bot, op.key, [Math.trunc(anchor[0]), Math.trunc(anchor[1]), Math.trunc(anchor[2])]);
+    if (!res) {
+      return { text: `[mc_blueprint 失败] 蓝图「${op.key}」预演初始化失败。`, failed: true };
+    }
+    const [ax, ay, az] = res.anchor;
+    const [sx, sy, sz] = res.size;
+    const bounds: [number, number, number, number, number, number] = [ax, ay, az, ax + sx - 1, ay + sy - 1, az + sz - 1];
+    // Stream rehearsal timeline straight to the live 7793 3D viewer for interactive playback!
+    this.bridge?.showcaseViewerBuilding?.({
+      key: design.key,
+      name: design.name || design.key,
+      bounds,
+      preset: 'orbit',
+      durationMs: 45_000,
+      rehearsal: res.visualPayload,
+    });
+    const visualHint = `\n可视化分镜验收：mc_visual {"mode":"godview","godview":{"blueprint":"${design.key}","anchor":[${res.anchor.join(',')}],"layout":"rehearse"}}（已同步推送至 3D 观众端施工预演播放器）。`;
+    return {
+      text: `${res.summary}${visualHint}`,
+      meta: { blueprintRehearsal: res.metrics, rehearsalIssues: res.issues, rehearsalOk: res.ok },
+    };
   }
 
   private blueprintPrep(op: { key?: string; targets?: ResourceTarget[]; label?: string }): ToolOutcome {

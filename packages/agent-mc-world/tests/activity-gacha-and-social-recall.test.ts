@@ -105,14 +105,21 @@ describe('anti-build-hyperfocus & paused goal scene hint', () => {
     expect(world.disclosureSceneHint()).toBeNull();
   });
 
-  it('adds gentle variety hint in describeIdleWork when a build goal exceeds 45 minutes', () => {
-    const lines = describeIdleWork({
+  it('adds gentle variety hint in describeIdleWork only after 90 minutes to prevent mid-build focus drift', () => {
+    const earlyLines = describeIdleWork({
       sampledAtMs: 100_000,
       goal: { slot: 1, revision: 2, text: '建造白菊石堡', next: '补齐东墙', completed: 2, total: 5, isBuild: true, ageMinutes: 55 },
       onlinePlayers: ['LittleFish0510'],
     });
+    expect(earlyLines[0]).not.toContain('mc_options {"intent":"inspire"}');
+
+    const lines = describeIdleWork({
+      sampledAtMs: 100_000,
+      goal: { slot: 1, revision: 2, text: '建造白菊石堡', next: '补齐东墙', completed: 2, total: 5, isBuild: true, ageMinutes: 95 },
+      onlinePlayers: ['LittleFish0510'],
+    });
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('55 分钟');
+    expect(lines[0]).toContain('95 分钟');
     expect(lines[0]).toContain('LittleFish0510');
     expect(lines[0]).toContain('mc_options {"intent":"inspire"}');
   });
