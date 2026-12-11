@@ -31,6 +31,29 @@ interface SourcePatch {
 
 const PATCHES: readonly SourcePatch[] = [
   {
+    pkg: 'mineflayer',
+    file: 'lib/plugins/boss_bar.js',
+    edits: [{
+      // Vanilla ClientPacketListener.handleLogin / handleStartConfiguration resets the
+      // boss overlay. Clearing tracked bars on proxy transfer prevents stale auth-limbo
+      // bars (e.g. NanoLimbo) from sticking on the viewer HUD and server-display facts.
+      find: `  // Handle all possible packet names
+  bot._client.on('boss_bar', handleBossBarPacket)`,
+      replace: `  function clearBossBars () {
+    for (const uuid of Object.keys(bars)) {
+      const bar = bars[uuid]
+      delete bars[uuid]
+      bot.emit('bossBarDeleted', bar)
+    }
+  }
+  bot._client.on('start_configuration', clearBossBars)
+  bot._client.on('login', clearBossBars)
+
+  // Handle all possible packet names
+  bot._client.on('boss_bar', handleBossBarPacket)`,
+    }],
+  },
+  {
     pkg: 'mineflayer', file: 'lib/plugins/team.js', edits: [{
       find: `  function teamHandler (packet) {`,
       replace: `  function receivedTeamFlags (packet) {

@@ -319,4 +319,16 @@ describe('vendored experimental 26.2 dependency patches', () => {
     expect(patched).toContain('hasCurrentPosition = true');
     expect(patched).toContain('modernSprinting !== sentSprinting');
   });
+
+  it('clears tracked boss bars on start_configuration and login across official and 26.2 mineflayer', () => {
+    for (const [label, filePath, targetName] of [
+      ['official', mfRequire.resolve('mineflayer/lib/plugins/boss_bar.js'), '/node_modules/mineflayer/lib/plugins/boss_bar.js'],
+      ['26.2', join(import.meta.dirname, '../vendor/experimental-26.2/mineflayer/lib/plugins/boss_bar.js'), '/vendor/experimental-26.2/mineflayer/lib/plugins/boss_bar.js'],
+    ]) {
+      const crlfSource = readFileSync(filePath, 'utf8').replace(/\r?\n/g, '\r\n');
+      const patched = patchSourceForTest('mineflayer', 'lib/plugins/boss_bar.js', crlfSource, targetName);
+      expect(patched, label).toContain("bot._client.on('start_configuration', clearBossBars)");
+      expect(patched, label).toContain("bot._client.on('login', clearBossBars)");
+    }
+  });
 });
