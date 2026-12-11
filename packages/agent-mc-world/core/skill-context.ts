@@ -133,8 +133,8 @@ export interface BlueprintDesk {
   bind(key: string, anchor: PositionXYZ): void;
   /** 改造模式的初探结果与锚点。 */
   survey(key: string, anchor: PositionXYZ, result: BlueprintSurvey): void;
-  /** 进度游标回写 */
-  progress(key: string, cursor: number): void;
+  /** 进度游标与实测完工度回写 */
+  progress(key: string, cursor: number, metrics?: { doneSteps?: number; matchedCells?: number; totalCells?: number }): void;
   /** 已有施工回读的事实；未加载的目标仍保留在待放置集合中。 */
   observeRemaining?(key: string, versionId: string, anchor: PositionXYZ,
     remainingSteps: readonly number[], placements: Readonly<Record<number, readonly PositionXYZ[]>>): void;

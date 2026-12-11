@@ -5,7 +5,7 @@ import {
   type VoxelMetrics,
 } from './blueprint.ts';
 import {
-  acceptBlueprint, billForSteps, blueprintProgress, type BlueprintBillLine, type BlueprintPlan,
+  acceptBlueprint, billForSteps, blueprintProgress, type BlueprintBillLine, type BlueprintPlan, type BlueprintStep,
 } from './blueprint-plan.ts';
 import {
   blueprintContentHash, createBlueprintVersion, createBlueprintVersionId,
@@ -43,11 +43,14 @@ export interface BlueprintDesign {
 /** 施工游标反映上次施工的进度，不持续回读世界；回执须注明读数时点。 */
 export const CURSOR_AS_OF = '截至上次施工';
 
-/** 一张图在某个世界里的施工绑定。游标 = 已完成的 IR 步数(从头连着那些) */
+/** 一张图在某个世界里的施工绑定。游标 = 已完成的 IR 步数(从头连着那些)，另记录实测已完成步数/格数。 */
 interface BlueprintBinding {
   dimension: string;
   anchor: PositionXYZ;
   cursor: number;
+  doneSteps?: number;
+  matchedCells?: number;
+  totalCells?: number;
   at: number;
   survey: BlueprintSurvey | null;
   startedAt: number | null;
@@ -187,7 +190,14 @@ export class BlueprintBook {
         for (const space of dimensions.values()) {
           const binding = space.get(label.key);
           if (binding && options?.preserveAnchors) {
-            space.set(label.key, { ...binding, cursor: 0, at, survey: null, startedAt: null });
+            space.set(label.key, {
+              dimension: binding.dimension,
+              anchor: binding.anchor,
+              cursor: 0,
+              at,
+              survey: null,
+              startedAt: null,
+            });
           } else {
             space.delete(label.key);
           }
@@ -311,15 +321,52 @@ export class BlueprintBook {
     this.persist();
   }
 
-  /**
-   * 进度游标写回。**纯机械变化**:落盘归落盘,回执那边一个字都不许催她写笔记
-   * (PWSR 收紧第二条)。
-   */
-  progress(key: string, cursor: number): void {
+  /** 进度游标与实测匹配格数写回。**纯机械变化**:落盘归落盘,回执那边一个字都不许催她写笔记 (PWSR 收紧第二条)。 */
+  progress(
+    key: string,
+    cursor: number,
+    metrics?: { doneSteps?: number; matchedCells?: number; totalCells?: number },
+  ): void {
     const prev = this.binding(key);
-    if (!prev || prev.cursor === cursor) return;
-    this.space(this.currentRealm, this.currentDimension).set(key, { ...prev, cursor });
+    if (!prev) return;
+    const nextDone = metrics?.doneSteps ?? prev.doneSteps;
+    const nextMatched = metrics?.matchedCells ?? prev.matchedCells;
+    const nextTotal = metrics?.totalCells ?? prev.totalCells;
+    if (prev.cursor === cursor && prev.doneSteps === nextDone
+      && prev.matchedCells === nextMatched && prev.totalCells === nextTotal) return;
+    this.space(this.currentRealm, this.currentDimension).set(key, {
+      ...prev,
+      cursor,
+      ...(nextDone !== undefined ? { doneSteps: nextDone } : {}),
+      ...(nextMatched !== undefined ? { matchedCells: nextMatched } : {}),
+      ...(nextTotal !== undefined ? { totalCells: nextTotal } : {}),
+    });
     this.persist();
+  }
+
+  /** 真实完工百分比：当游标被中层单步卡住但后层已实测建好时，按实测 matchedCells/totalCells 展示真实进度。 */
+  effectiveProgress(design: BlueprintDesign, bound: BlueprintBinding | undefined): {
+    pct: number;
+    doneSteps: number;
+    matchedCells: number | null;
+    totalCells: number;
+  } {
+    const cursor = bound?.cursor ?? 0;
+    const p = blueprintProgress(design.plan.steps, cursor);
+    const doneSteps = Math.max(p.steps.done, bound?.doneSteps ?? 0);
+    const totalCells = bound?.totalCells && bound.totalCells > 0 ? bound.totalCells : design.plan.placeCells;
+    const matchedCells = typeof bound?.matchedCells === 'number' && bound.matchedCells >= 0
+      ? Math.min(totalCells, bound.matchedCells)
+      : null;
+    const ratio = matchedCells !== null && totalCells > 0
+      ? Math.max(p.ratio, matchedCells / totalCells)
+      : p.ratio;
+    return {
+      pct: Math.min(100, Math.round(ratio * 100)),
+      doneSteps: Math.min(p.steps.total, doneSteps),
+      matchedCells,
+      totalCells,
+    };
   }
 
   siteFacts(): string {
@@ -327,9 +374,11 @@ export class BlueprintBook {
       const bound = this.binding(design.key);
       if (!bound) return [];
       const far = bound.anchor.map((n, axis) => n + design.blueprint.size_xyz[axis] - 1);
+      const eff = this.effectiveProgress(design, bound);
+      const matchStr = eff.matchedCells !== null ? `，实测 ${eff.pct}%（${eff.matchedCells}/${eff.totalCells} 格）` : '';
       return [`key=${JSON.stringify(design.key)} 版本=${design.versionId}，原点 (${bound.anchor.join(', ')})，` +
         `设计方块范围 (${bound.anchor.join(', ')})–(${far.join(', ')})，` +
-        `施工游标 ${bound.cursor}/${design.plan.steps.length}（${CURSOR_AS_OF}）`];
+        `施工游标 ${bound.cursor}/${design.plan.steps.length}${matchStr}（${CURSOR_AS_OF}）`];
     });
     return lines.length
       ? `当前维度的已绑定蓝图设计记录：\n${lines.join('\n')}\n现场缺口用 checks:[{blueprint:对应key}] 对账；设计范围与施工游标各有来源，现场完成须核验。`
@@ -337,7 +386,7 @@ export class BlueprintBook {
   }
 
   /** 目标行尾巴那一句(goalLine 的 BlueprintNote);没装载返回 null */
-  noteOf(key: string): string | null {
+  noteOf(key: string, remainingSteps?: readonly BlueprintStep[]): string | null {
     const design = this.designs.get(key);
     if (!design) return null;
     const bound = this.binding(key);
@@ -346,7 +395,7 @@ export class BlueprintBook {
     if (bound && bound.startedAt !== null && progress.steps.done >= progress.steps.total) {
       return `已施工完(${CURSOR_AS_OF})`;
     }
-    const short = this.shortest(design, cursor);
+    const short = this.shortest(design, cursor, remainingSteps);
     const miss = short ? `,还缺${zhName(short.item)} ${short.missing}` : '';
     if (!bound) return `已装载,还没开工${miss}`;
     const anchorTag = `锚点[${bound.anchor.join(',')}]`;
@@ -355,34 +404,56 @@ export class BlueprintBook {
       const conflicts = bound.survey.wrongBlock + bound.survey.shouldBeAir;
       return `已初探(${anchorTag}),还没开工${conflicts > 0 ? `,冲突 ${conflicts} 格` : ''}${miss}`;
     }
-    return `${anchorTag},已施工 ${Math.round(progress.ratio * 100)}%(${CURSOR_AS_OF})${miss}`;
+    const eff = this.effectiveProgress(design, bound);
+    const cellDetail = eff.matchedCells !== null && eff.pct > Math.round(progress.ratio * 100)
+      ? `(${eff.matchedCells}/${eff.totalCells}格,游标${cursor}/${progress.steps.total},${CURSOR_AS_OF})`
+      : `(${CURSOR_AS_OF})`;
+    return `${anchorTag},已施工 ${eff.pct}%${cellDetail}${miss}`;
   }
 
-  /** 剩余步里缺得最狠的那一样;不缺料返回 null */
-  shortest(design: BlueprintDesign, cursor: number): BlueprintBillLine | null {
+  /** 剩余步里缺得最狠的那一样;不缺料返回 null。优先使用实测未建步清单，避免游标卡在中层时重复计算已建格。 */
+  shortest(design: BlueprintDesign, cursor: number, remainingSteps?: readonly BlueprintStep[]): BlueprintBillLine | null {
     const stock = this.stock();
-    const bill = billForSteps(design.plan.steps.slice(cursor), stock);
+    const steps = remainingSteps && remainingSteps.length > 0 ? remainingSteps : design.plan.steps.slice(cursor);
+    const bill = billForSteps(steps, stock);
     return bill.lines.find((line) => line.missing > 0) ?? null;
   }
 
-  /** 「暂态:」现状一行里蓝图那一段 */
+  /** 「暂态:」现状一行里蓝图那一段（压缩已完工旧图，突出在建工程防记混） */
   statusNote(realm: string): string {
     const all = this.list();
     if (all.length === 0) return '蓝图 0 份';
     const restored = this.restoredCount();
-    const each = all.map((d) => {
+    const activeItems: string[] = [];
+    let completedCount = 0;
+    let draftCount = 0;
+    for (const d of all) {
       const bound = this.sites.get(realm)?.get(this.currentDimension)?.get(d.key);
-      const progress = blueprintProgress(d.plan.steps, bound?.cursor ?? 0);
-      const how = !bound
-        ? '还没开工'
-        : bound.startedAt === null
-          ? bound.survey
-            ? `已初探(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格),还没开工`
-            : '新版本待复测'
-        : progress.steps.done >= progress.steps.total ? '已施工完' : `已施工 ${Math.round(progress.ratio * 100)}%`;
-      return `${d.key} ${how}`;
-    });
-    return `蓝图 ${all.length} 份(${restored > 0 ? `缓存 ${restored} 份已装回;` : ''}${each.join('、')})`;
+      if (!bound) {
+        draftCount++;
+        continue;
+      }
+      const progress = blueprintProgress(d.plan.steps, bound.cursor);
+      if (bound.startedAt !== null && progress.steps.done >= progress.steps.total) {
+        completedCount++;
+        continue;
+      }
+      if (bound.startedAt === null) {
+        const note = bound.survey
+          ? `已初探(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格)`
+          : '新版本待复测';
+        activeItems.push(`${d.key}[${bound.anchor.join(',')}] ${note}`);
+      } else {
+        const eff = this.effectiveProgress(d, bound);
+        activeItems.push(`${d.key}[${bound.anchor.join(',')}] 已施工 ${eff.pct}%`);
+      }
+    }
+    const parts: string[] = [];
+    if (restored > 0) parts.push(`缓存 ${restored} 份已装回`);
+    if (activeItems.length > 0) parts.push(`在建 ${activeItems.length} 处:${activeItems.join('、')}`);
+    if (completedCount > 0) parts.push(`已完工 ${completedCount} 处`);
+    if (draftCount > 0) parts.push(`未开工草稿 ${draftCount} 份`);
+    return `蓝图 ${all.length} 份(${parts.join(';')})`;
   }
 
   /**
@@ -492,6 +563,9 @@ export class BlueprintBook {
       return {
         anchor: [Number(bind.anchor[0]), Number(bind.anchor[1]), Number(bind.anchor[2])],
         cursor: typeof bind.cursor === 'number' ? bind.cursor : 0,
+        ...(typeof bind.doneSteps === 'number' ? { doneSteps: bind.doneSteps } : {}),
+        ...(typeof bind.matchedCells === 'number' ? { matchedCells: bind.matchedCells } : {}),
+        ...(typeof bind.totalCells === 'number' ? { totalCells: bind.totalCells } : {}),
         at: typeof bind.at === 'number' ? bind.at : Date.now(),
         survey: bind.survey && typeof bind.survey === 'object' ? bind.survey : null,
         startedAt: bind.startedAt === null

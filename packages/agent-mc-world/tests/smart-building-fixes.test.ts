@@ -1510,4 +1510,40 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     vi.advanceTimersByTime(90_000);
     expect((world as unknown as { policy: { get: () => { emergencyDrown: string } } }).policy.get().emergencyDrown).toBe('default');
   });
+
+  it('reports real matchedCells completion %, summarizes completed sites compactly, and warns before starting a new blueprint while another is unfinished', async () => {
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    const book = (world as unknown as { blueprints: BlueprintBook }).blueprints;
+    const tool = world.tools().find((entry) => entry.name === 'mc_blueprint')!;
+    const call = async (args: Record<string, unknown>) => {
+      const result = await tool.handler(args, { role: 'test' });
+      return typeof result === 'string' ? { text: result, meta: undefined, failed: false } : result;
+    };
+
+    const makeSub = (key: string) => ({
+      key,
+      site_mode: 'new' as const,
+      size_xyz: [2, 2, 2] as [number, number, number],
+      axis_order: 'YZX' as const,
+      palette: ['minecraft:cobblestone'],
+      layers: [
+        [[0, 0], [0, 0]],
+        [[0, 0], [0, 0]],
+      ],
+    });
+
+    await call({ save: { name: '主堡测试', ...makeSub('keep-a') } });
+    book.bind('keep-a', [0, 64, 0]);
+    // Cursor stuck at step 1/2 (50%), but real world matched 7/8 cells (88%).
+    book.progress('keep-a', 1, { doneSteps: 1, matchedCells: 7, totalCells: 8 });
+    expect(book.noteOf('keep-a')).toContain('已施工 88%(7/8格');
+    expect(book.statusNote(book.realm)).toContain('在建 1 处:keep-a[0,64,0] 已施工 88%');
+
+    // Saving a brand-new blueprint while keep-a is unfinished emits the anti-half-built warning!
+    const secondRes = await call({ save: { name: '第二座', ...makeSub('keep-b') } });
+    expect(secondRes.failed).not.toBe(true);
+    expect(secondRes.text).toContain('防烂尾提醒');
+    expect(secondRes.text).toContain('keep-a');
+    expect(secondRes.text).toContain('88%');
+  });
 });

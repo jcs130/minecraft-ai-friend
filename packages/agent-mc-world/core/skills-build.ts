@@ -627,47 +627,72 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       if (missCachedCells.has(key)) continue;
       let unsealedCap: { cell: Cell; material: string; state?: string } | null = null;
       if (!call.temporary && isSealedCavity(bot, c)) {
-        const capCell: Cell = { x: c.x, y: c.y + 1, z: c.z };
-        const cap = blockAtCell(bot, capCell);
-        const aboveCap = blockAtCell(bot, { x: c.x, y: c.y + 2, z: c.z });
-        const capName = cap?.name ?? null;
-        const capClean = capName?.replace(/^minecraft:/u, '') ?? '';
-        const capIsBlueprintOwned = Boolean(options?.inBlueprint && ctx.intended?.has(cellKeyOf(capCell)));
-        const hasCapRestoreStock = capClean.length > 0 && (
-          matchMaterialName(bot.registry, call.material, capClean)
-            ? stock() >= 2
-            : invCount(bot, (n) => matchMaterialName(bot.registry, capClean, n)) >= 1
-        );
-        const canAutoUnseal = capIsBlueprintOwned
-          && cap !== null && cap.boundingBox === 'block'
-          && aboveCap !== null && aboveCap.boundingBox !== 'block' && !LIQUIDS.has(aboveCap.name)
-          && !isStorageBlock(cap.name) && !isSpawnAnchorBlock(cap.name)
-          && breakPermissionNote(bot, cap) === null
-          && hasUsableHarvestToolForBlock(bot, cap)
-          && typeof bot.dig === 'function'
-          && hasCapRestoreStock;
-        if (canAutoUnseal) {
-          const rawCapState = worldStateAt(bot, capCell);
+        // 封闭空腔高度最多 2 格（isSealedCavity 允许 cur.y < cell.y + 2），真正封顶块可能在 y+1 或 y+2，
+        // 若正上方受阻也可尝试临时拆开一块外侧紧邻的蓝图实心墙块，补填完立即复原。
+        const unsealCandidates: Array<{ capCell: Cell; outsideCell: Cell }> = [
+          { capCell: { x: c.x, y: c.y + 1, z: c.z }, outsideCell: { x: c.x, y: c.y + 2, z: c.z } },
+          { capCell: { x: c.x, y: c.y + 2, z: c.z }, outsideCell: { x: c.x, y: c.y + 3, z: c.z } },
+          ...([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).map(([dx, dz]) => ({
+            capCell: { x: c.x + dx, y: c.y, z: c.z + dz },
+            outsideCell: { x: c.x + dx * 2, y: c.y, z: c.z + dz * 2 },
+          })),
+          ...([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).map(([dx, dz]) => ({
+            capCell: { x: c.x + dx, y: c.y + 1, z: c.z + dz },
+            outsideCell: { x: c.x + dx * 2, y: c.y + 1, z: c.z + dz * 2 },
+          })),
+        ];
+        const canUnsealBlock = (capCell: Cell, outsideCell: Cell): { cap: NonNullable<ReturnType<Bot['blockAt']>>; capClean: string } | null => {
+          if (capCell.x === c.x && capCell.z === c.z && capCell.y === c.y + 2) {
+            const mid = blockAtCell(bot, { x: c.x, y: c.y + 1, z: c.z });
+            if (!mid || mid.boundingBox === 'block') return null;
+          }
+          if (capCell.y === c.y + 1 && (capCell.x !== c.x || capCell.z !== c.z)) {
+            const mid = blockAtCell(bot, { x: c.x, y: c.y + 1, z: c.z });
+            if (!mid || mid.boundingBox === 'block') return null;
+          }
+          const cap = blockAtCell(bot, capCell);
+          const outside = blockAtCell(bot, outsideCell);
+          if (!cap || cap.boundingBox !== 'block') return null;
+          if (!outside || outside.boundingBox === 'block' || LIQUIDS.has(outside.name)) return null;
+          const capClean = cap.name.replace(/^minecraft:/u, '');
+          const capIsBlueprintOwned = Boolean(options?.inBlueprint && ctx.intended?.has(cellKeyOf(capCell)));
+          const hasCapRestoreStock = capClean.length > 0 && (
+            matchMaterialName(bot.registry, call.material, capClean)
+              ? stock() >= 2
+              : invCount(bot, (n) => matchMaterialName(bot.registry, capClean, n)) >= 1
+          );
+          if (!capIsBlueprintOwned || !hasCapRestoreStock) return null;
+          if (isStorageBlock(cap.name) || isSpawnAnchorBlock(cap.name)) return null;
+          if (breakPermissionNote(bot, cap) !== null) return null;
+          if (!hasUsableHarvestToolForBlock(bot, cap) || typeof bot.dig !== 'function') return null;
+          return { cap, capClean };
+        };
+        for (const cand of unsealCandidates) {
+          const picked = canUnsealBlock(cand.capCell, cand.outsideCell);
+          if (!picked) continue;
+          const { cap, capClean } = picked;
+          const rawCapState = worldStateAt(bot, cand.capCell);
           const capState = rawCapState && rawCapState.includes('[') ? rawCapState : undefined;
           let capNow: ReturnType<Bot['blockAt']> = cap;
           const needsDigApproach = typeof bot.canDigBlock === 'function'
             && (!bot.canDigBlock(capNow) || !interactionBlockVisible(bot, capNow.position));
           if (needsDigApproach && (bot as { pathfinder?: unknown }).pathfinder) {
             try {
-              await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, capCell), ctx, 12_000);
+              await gotoGoalOnce(bot, new GoalVisibleDigReach(bot, cand.capCell), ctx, 12_000);
             } catch (err) {
               if (err instanceof Aborted) throw err;
             }
-            capNow = blockAtCell(bot, capCell);
+            capNow = blockAtCell(bot, cand.capCell);
           }
           if (capNow && capNow.boundingBox === 'block'
             && (typeof bot.canDigBlock !== 'function' || bot.canDigBlock(capNow))) {
             try {
               await equipToolFor(bot, capNow, { ...ctx, clearing: true });
               await digBlock(bot, capNow, ctx);
-              if (blockAtCell(bot, capCell)?.boundingBox !== 'block') {
-                unsealedCap = { cell: capCell, material: capClean, state: capState };
-                ctx.works?.forget(dimensionOf(bot), capCell.x, capCell.y, capCell.z);
+              if (blockAtCell(bot, cand.capCell)?.boundingBox !== 'block') {
+                unsealedCap = { cell: cand.capCell, material: capClean, state: capState };
+                ctx.works?.forget(dimensionOf(bot), cand.capCell.x, cand.capCell.y, cand.capCell.z);
+                if (!isSealedCavity(bot, c)) break;
               }
             } catch (err) {
               if (err instanceof Aborted || !stillInScope()) throw err;
@@ -675,7 +700,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           }
         }
         if (isSealedCavity(bot, c)) {
-          const capDesc = cap ? `（正上方 ${cellText(capCell)} 为${zhName(cap.name)}）` : '';
+          const cap1Cell: Cell = { x: c.x, y: c.y + 1, z: c.z };
+          const cap2Cell: Cell = { x: c.x, y: c.y + 2, z: c.z };
+          const cap1 = blockAtCell(bot, cap1Cell);
+          const cap2 = blockAtCell(bot, cap2Cell);
+          const realCapCell = cap1 && cap1.boundingBox === 'block' ? cap1Cell : cap2Cell;
+          const realCap = cap1 && cap1.boundingBox === 'block' ? cap1 : cap2;
+          const capDesc = realCap ? `（上方封口 ${cellText(realCapCell)} 为${zhName(realCap.name)}）` : '';
           approachFailures.set(key, `${cellText(c)} 已被周围实心方块完全封死在封闭空腔内${capDesc}，无法直接隔墙放置；须先挖开上方/侧方一格再补填`);
           missCachedCells.add(key);
           continue;
@@ -2713,78 +2744,74 @@ export async function skillBuildBlueprint(
       );
     }
     if (left > 0) {
+      const doneBefore = new Set(diff.doneSteps);
+      const placeStepCells = new Set<string>();
+      const unbuiltByCol = new Map<string, number>();
+      for (const s of site.plan.steps) {
+        if (s.index >= effectiveLimit || doneBefore.has(s.index) || s.method.kind !== 'place') continue;
+        for (const pos of stepWorldCells(s, anchor)) {
+          placeStepCells.add(cellKeyOf({ x: pos[0], y: pos[1], z: pos[2] }));
+          const colKey = `${pos[0]},${pos[2]}`;
+          const prev = unbuiltByCol.get(colKey);
+          if (prev === undefined || pos[1] < prev) unbuiltByCol.set(colKey, pos[1]);
+        }
+      }
+      const hasRemainingPlaceSteps = site.plan.steps.some((s) => s.index < effectiveLimit && !doneBefore.has(s.index));
+      const canClearDuringPlace = remainingActive.every((c) => {
+        const lowestMissingY = unbuiltByCol.get(`${c.pos[0]},${c.pos[2]}`);
+        if (lowestMissingY !== undefined && c.pos[1] > lowestMissingY && c.pos[1] <= lowestMissingY + 2
+          && !isAutoSweepableConflict(c)) {
+          return false;
+        }
+        if (c.kind === 'should-be-air') {
+          return hasRemainingPlaceSteps && isAutoSweepableConflict(c);
+        }
+        if (c.kind !== 'wrong-block') return false;
+        const k = cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
+        if (!placeStepCells.has(k)) return false;
+        if (isAutoSweepableConflict(c)) return true;
+        if (call.confirm !== true) return false;
+        const base = blockIdOf(c.actual).replace(/^minecraft:/u, '');
+        if (LIQUIDS.has(base) || isStorageBlock(base) || isSpawnAnchorBlock(base)) return false;
+        const b = blockAtCell(bot, { x: c.pos[0], y: c.pos[1], z: c.pos[2] });
+        return b !== null && breakPermissionNote(bot, b) === null;
+      });
       const minConflictLocalY = call.stopAfter === undefined
         ? Math.min(...remainingActive.map((c) => c.local[1]))
         : -1;
       const lowerLimit = minConflictLocalY >= 2 ? stepCountThroughLayer(site.plan.steps, minConflictLocalY - 1) : 0;
       const cappedLimit = Math.min(limit, lowerLimit);
-      const doneBefore = new Set(diff.doneSteps);
-      const hasLowerTodo = minConflictLocalY >= 2 && cappedLimit > 0
-        && site.plan.steps.some((s) => s.index < cappedLimit && !doneBefore.has(s.index));
-      if (hasLowerTodo) {
+      const carriedNow = carriedTally(bot);
+      const hasActionableLowerTodo = minConflictLocalY >= 2 && cappedLimit > 0
+        && site.plan.steps.some((s) => s.index < cappedLimit && !doneBefore.has(s.index)
+          && (s.method.kind !== 'place' || (carriedNow[s.item] ?? 0) > 0));
+      if (canClearDuringPlace) {
+        const deferredWildAir: BlueprintConflict[] = [];
+        for (const c of remainingActive) {
+          if (c.kind === 'should-be-air') {
+            deferredWildAir.push(c);
+          } else {
+            confirmedClearCells.add(cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] }));
+          }
+        }
+        if (deferredWildAir.length > 0) {
+          const sample = conflictCellLines(deferredWildAir).slice(0, 3).join('；');
+          canopyDeferNote = `另有 ${deferredWildAir.length} 格空气位暂挂着自然藤蔓/薄雪/垫脚（${sample}），本趟先继续砌主体，靠近或登顶后一并清掉。`;
+        }
+      } else if (hasActionableLowerTodo) {
         effectiveLimit = cappedLimit;
         canopyDeferNote = `高层（第 ${minConflictLocalY} 层及以上）还有 ${left} 个冲突格暂够不到，本趟先完成第 0–${minConflictLocalY - 1} 层施工；搭起墙体后再原调用续建并清高层封顶。`;
       } else {
-        const placeStepCells = new Set<string>();
-        const unbuiltByCol = new Map<string, number>();
-        for (const s of site.plan.steps) {
-          if (s.index >= effectiveLimit || doneBefore.has(s.index) || s.method.kind !== 'place') continue;
-          for (const pos of stepWorldCells(s, anchor)) {
-            placeStepCells.add(cellKeyOf({ x: pos[0], y: pos[1], z: pos[2] }));
-            const colKey = `${pos[0]},${pos[2]}`;
-            const prev = unbuiltByCol.get(colKey);
-            if (prev === undefined || pos[1] < prev) unbuiltByCol.set(colKey, pos[1]);
-          }
-        }
-        const hasRemainingPlaceSteps = site.plan.steps.some((s) => s.index < effectiveLimit && !doneBefore.has(s.index));
-        const canClearDuringPlace = remainingActive.every((c) => {
-          // Never defer clearing a solid block sitting 1-2 blocks directly above an unbuilt lower cell:
-          // leaving an immediate overhang in place seals the lower cell into an enclosed cavity.
-          // Higher conflicts (>=3 blocks up, e.g. upper walls/roof/vines) are cleared when building reaches them.
-          const lowestMissingY = unbuiltByCol.get(`${c.pos[0]},${c.pos[2]}`);
-          if (lowestMissingY !== undefined && c.pos[1] > lowestMissingY && c.pos[1] <= lowestMissingY + 2
-            && !isReplaceableClutter(c.actual)) {
-            return false;
-          }
-          if (c.kind === 'should-be-air') {
-            // 丛林/野外自然长进高处空气格的藤蔓/草丛不应阻断下方主体施工；完工逐格校验仍会要求清净。
-            return hasRemainingPlaceSteps && isReplaceableClutter(c.actual);
-          }
-          if (c.kind !== 'wrong-block') return false;
-          const k = cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
-          if (!placeStepCells.has(k)) return false;
-          if (isReplaceableClutter(c.actual)) return true;
-          if (call.confirm !== true) return false;
-          const base = blockIdOf(c.actual).replace(/^minecraft:/u, '');
-          if (LIQUIDS.has(base) || isStorageBlock(base) || isSpawnAnchorBlock(base)) return false;
-          const b = blockAtCell(bot, { x: c.pos[0], y: c.pos[1], z: c.pos[2] });
-          return b !== null && breakPermissionNote(bot, b) === null;
-        });
-        if (canClearDuringPlace) {
-          const deferredWildAir: BlueprintConflict[] = [];
-          for (const c of remainingActive) {
-            if (c.kind === 'should-be-air') {
-              deferredWildAir.push(c);
-            } else {
-              confirmedClearCells.add(cellKeyOf({ x: c.pos[0], y: c.pos[1], z: c.pos[2] }));
-            }
-          }
-          if (deferredWildAir.length > 0) {
-            const sample = conflictCellLines(deferredWildAir).slice(0, 3).join('；');
-            canopyDeferNote = `另有 ${deferredWildAir.length} 格空气位暂挂着自然藤蔓/杂物（${sample}），本趟先继续砌主体，靠近或登顶后一并清掉。`;
-          }
-        } else {
-          const sample = conflictCellLines(remainingActive).slice(0, 3).join('；');
-          const curFeetY = feetOf(bot).y;
-          const minConflictWorldY = Math.min(...remainingActive.map((c) => c.pos[1]));
-          const heightHint = minConflictWorldY - curFeetY >= 3
-            ? `（当前脚格 y=${curFeetY}，冲突格在 y=${minConflictWorldY}，先登上相应楼层/屋顶靠近后再清）`
-            : '';
-          throw new SkillBlocked(
-            `清场后回读仍有 ${left} 个冲突格(${sample})、${diff.unknown} 格读不到,没有开始放置${heightHint}；若要保留这些格先完工其余部分可加 skipConflicts:true`,
-            [...conflictCellLines(remainingActive), ...said()],
-          );
-        }
+        const sample = conflictCellLines(remainingActive).slice(0, 3).join('；');
+        const curFeetY = feetOf(bot).y;
+        const minConflictWorldY = Math.min(...remainingActive.map((c) => c.pos[1]));
+        const heightHint = minConflictWorldY - curFeetY >= 3
+          ? `（当前脚格 y=${curFeetY}，冲突格在 y=${minConflictWorldY}，先登上相应楼层/屋顶靠近后再清）`
+          : '';
+        throw new SkillBlocked(
+          `清场后回读仍有 ${left} 个冲突格(${sample})、${diff.unknown} 格读不到,没有开始放置${heightHint}；若要保留这些格先完工其余部分可加 skipConflicts:true`,
+          [...conflictCellLines(remainingActive), ...said()],
+        );
       }
     }
   }
@@ -2844,15 +2871,44 @@ export async function skillBuildBlueprint(
     return n;
   };
   if (todo.length === 0) {
-    desk.progress(site.key, cursorOf());
+    desk.progress(site.key, cursorOf(), {
+      doneSteps: done.size,
+      matchedCells: diff.matched,
+      totalCells: site.plan.placeCells,
+    });
     const whole = effectiveLimit >= total;
     const roadmark = firstStart && bound
       ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
       : '';
     const reclaimedDone = await reclaimSiteScaffold(bot, ctx, site.key);
-    const exactDiff = whole
-      ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 8 })
+    let exactDiff = whole
+      ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 })
       : null;
+    let todoZeroSweepNote = '';
+    if (whole && exactDiff && exactDiff.missing === 0
+      && exactDiff.conflictCounts['wrong-block'] === 0 && exactDiff.unknown === 0
+      && exactDiff.conflictCounts['should-be-air'] > 0) {
+      const sweepableExtras = exactDiff.conflicts
+        .filter((c) => c.kind === 'should-be-air' && isAutoSweepableConflict(c))
+        .slice(0, 64);
+      if (sweepableExtras.length > 0) {
+        try {
+          const sweepNotes: string[] = [];
+          await clearBlueprintConflicts(bot, sweepableExtras, ctx, sweepNotes, { siteKey: site.key, confirmed: false });
+          exactDiff = diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 });
+          const freshSnow = exactDiff.missing === 0 && exactDiff.conflictCounts['wrong-block'] === 0
+            ? exactDiff.conflicts.filter((c) => c.kind === 'should-be-air' && isReplaceableClutter(c.actual))
+            : [];
+          if (freshSnow.length > 0 && freshSnow.length <= 8) {
+            await clearBlueprintConflicts(bot, freshSnow, ctx, sweepNotes, { siteKey: site.key, confirmed: false });
+            exactDiff = diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 });
+          }
+          todoZeroSweepNote = `完工前已自动清扫 ${sweepableExtras.length} 格残留薄雪/藤蔓/临时垫脚。`;
+        } catch (err) {
+          if (err instanceof Aborted) throw err;
+        }
+      }
+    }
     const extraCount = exactDiff ? exactDiff.conflictCounts['should-be-air'] : 0;
     const wrongCount = exactDiff ? exactDiff.conflictCounts['wrong-block'] : 0;
     const missingCount = exactDiff ? exactDiff.missing : 0;
@@ -2868,6 +2924,7 @@ export async function skillBuildBlueprint(
       ctx.partial?.(mismatchMsg);
       return [
         `${head}:主体放置步骤虽已对齐，但整图逐格核对尚未完全匹配（${mismatchMsg}）`,
+        todoZeroSweepNote,
         skipNote,
         reclaimedDone,
         roadmark,
@@ -2882,6 +2939,7 @@ export async function skillBuildBlueprint(
     return [
       `${head}:${whole ? '整张图已经跟世界逐格完全匹配（0 少、0 错、0 多）' : `到第 ${call.stopAfter} 层这一段已经跟世界对上了`},`
         + `没有要补或要清的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}${leadingWarn}。`,
+      todoZeroSweepNote,
       skipNote,
       reclaimedDone,
       gradedDone?.note ?? '',
@@ -3061,8 +3119,20 @@ export async function skillBuildBlueprint(
     }
   }
   const cursor = cursorOf();
+  let newlyPlacedCells = 0;
+  for (const idx of placedSteps) {
+    const st = site.plan.steps[idx];
+    if (st) newlyPlacedCells += stepWorldCells(st, anchor).length;
+  }
+  const matchedCellsNow = Math.min(site.plan.placeCells, diff.matched + newlyPlacedCells);
   // 进度是**机械变化**:写回缓存,但一个字都不催她去改笔记(PWSR 收紧第二条)
-  if (bound) desk.progress(site.key, cursor);
+  if (bound) {
+    desk.progress(site.key, cursor, {
+      doneSteps: done.size,
+      matchedCells: matchedCellsNow,
+      totalCells: site.plan.placeCells,
+    });
+  }
 
   // ── 回读验收(完成或阶段停都做) ────────────────────────────────────────
   const entries: ReadbackEntry[] = [];
@@ -3124,7 +3194,10 @@ export async function skillBuildBlueprint(
     carriedTally(bot), storedStock,
     ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined,
   );
-  const left = total - cursor;
+  const left = total - done.size;
+  const realPct = site.plan.placeCells > 0
+    ? Math.round((matchedCellsNow / site.plan.placeCells) * 100)
+    : Math.round(progress.ratio * 100);
   const partialSubHint = cursor > 0 && missingMaterialItems.size > 0
     ? `；保留已建下层只换剩余料：replace_material {"key":"${site.key}","from":"${[...missingMaterialItems][0]}","to":"<已有方块id>","only_unbuilt":true}`
     : '';
@@ -3132,7 +3205,7 @@ export async function skillBuildBlueprint(
     const topWhy = failures.slice(0, 2).map((f) => f.text).join('；');
     const summary = topWhy || canopyDeferNote;
     ctx.partial?.(
-      `蓝图「${site.key}」还差 ${left} 步没完成(游标 ${cursor}/${total})`
+      `蓝图「${site.key}」实测已完成 ${realPct}%（${matchedCellsNow}/${site.plan.placeCells} 格，还差 ${left} 步；连续游标 ${cursor}/${total}）`
       + (summary ? `；受阻：${summary.slice(0, 380)}` : '')
       + partialSubHint,
     );
@@ -3235,8 +3308,9 @@ export async function skillBuildBlueprint(
     : '';
   return [
     `${head}:我这一趟放上了 ${placed} 步${placedList}`
-      + `,游标到 ${cursor}/${total}`
-      + `(${Math.round(progress.ratio * 100)}%${progress.layer.y === null ? '' : `,正在第 ${progress.layer.y} 层`})`
+      + `,实测已完工 ${realPct}%（${done.size}/${total} 步、约 ${matchedCellsNow}/${site.plan.placeCells} 格）`
+      + `,连续游标 ${cursor}/${total}`
+      + `(${progress.layer.y === null ? '已到顶层' : `卡在第 ${progress.layer.y} 层`})`
       + `${gapNote}`
       + `${doneNote ? `,${doneNote}` : ''}${stopNote ? `,${stopNote}` : ''}${finalLeadingWarn}。`,
     underpinNote,

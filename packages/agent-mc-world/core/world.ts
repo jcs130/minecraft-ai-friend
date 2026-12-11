@@ -1723,7 +1723,7 @@ export class MinecraftWorld implements World {
    */
   protected readonly goals = this.pwsr.register({
     ...GOAL_TABLE_DECL,
-    status: (t: GoalTable) => goalTableStatus(t, (k) => this.blueprints.noteOf(k)),
+    status: (t: GoalTable) => goalTableStatus(t, (k) => this.blueprintNoteOf(k)),
   });
   /**
    * 当前世界的路标表(句柄每次现取,换世界后自动指向新命名空间)。
@@ -2267,7 +2267,7 @@ export class MinecraftWorld implements World {
         return (this.executor?.current ?? '(手上没有在做的事)')
           + (method ? `；自主方法#${method.id}「${method.name}」仍在运行，包含自己的后续动作；mc_script可查终态或取消` : '');
       } catch { return '(读取当前任务失败)'; } })(),
-      'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list, (k) => this.blueprints.noteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
+      'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list, (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
     };
   }
 
@@ -2307,7 +2307,7 @@ export class MinecraftWorld implements World {
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: goalSnapshotLine(goals, (k) => this.blueprints.noteOf(k), this.goalWorld()) },
+      { key: 'goals', text: goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
@@ -7184,7 +7184,11 @@ export class MinecraftWorld implements World {
         .slice(0, 3)
         .map(({ design: d, binding: b, dist }) => {
           const distNote = dist !== null && dist > 64 ? `, 距约 ${Math.round(dist)} 格` : '';
-          return `「${d.name || d.key}」(${d.key}, 进度 ${b.cursor}/${d.plan.steps.length}, 锚点 [${b.anchor.join(',')}]${distNote})`;
+          const eff = this.blueprints.effectiveProgress(d, b);
+          const pctText = eff.matchedCells !== null
+            ? `实测 ${eff.pct}%（${eff.matchedCells}/${eff.totalCells} 格，游标 ${b.cursor}/${d.plan.steps.length}）`
+            : `进度 ${b.cursor}/${d.plan.steps.length}（${eff.pct}%）`;
+          return `「${d.name || d.key}」(${d.key}, ${pctText}, 锚点 [${b.anchor.join(',')}]${distNote})`;
         });
       if (unfinished.length > 0) {
         receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 若仍需收尾请直接 build confirm:true 或挂进 mc_goal，勿遗忘。`;
@@ -8298,10 +8302,10 @@ export class MinecraftWorld implements World {
         this.bridge?.publishViewerBuildings?.();
       },
       survey: (key, anchor, result) => this.blueprints.survey(key, anchor, result),
-      progress: (key, cursor) => {
+      progress: (key, cursor, metrics) => {
         this.activeBuildingBlueprintKey = key;
         const prevCursor = this.blueprints.binding(key)?.cursor ?? 0;
-        this.blueprints.progress(key, cursor);
+        this.blueprints.progress(key, cursor, metrics);
         const design = this.blueprints.get(key);
         const bound = this.blueprints.binding(key);
         const reading = this.blueprintResourceReadings.get(key);
@@ -8605,6 +8609,11 @@ export class MinecraftWorld implements World {
       + coda;
   }
 
+  protected blueprintNoteOf(key: string): string | null {
+    const remaining = this.blueprintRemainingBill(key);
+    return this.blueprints.noteOf(key, remaining.length > 0 ? remaining : undefined);
+  }
+
   /** draft → accepted/current；可选 expected 是后台 job 的同键代次比较并交换边界。 */
   protected blueprintPromote(
     draft: BlueprintReadyDraft,
@@ -8645,6 +8654,18 @@ export class MinecraftWorld implements World {
         sourceJobId: design.sourceJobId, cells: design.plan.placeCells, steps: design.plan.steps.length,
       },
     });
+    const otherUnfinished = !draft.replacementBase
+      ? this.prioritizedUnfinishedBlueprints(this.bridge?.bot?.entity?.position ?? null)
+        .filter(({ design: d, binding: b }) => d.key !== design.key && b.cursor > 0)
+        .slice(0, 2)
+        .map(({ design: d, binding: b }) => {
+          const eff = this.blueprints.effectiveProgress(d, b);
+          return `「${d.name || d.key}」(${d.key}, 实测 ${eff.pct}%, 锚点 [${b.anchor.join(',')}])`;
+        })
+      : [];
+    const antiHalfBuiltWarn = otherUnfinished.length > 0
+      ? `\n⚠ 防烂尾提醒：当前世界尚有未完工工地 ${otherUnfinished.join('、')}；请优先把已有工地收口完工（或显式 mc_blueprint {"unload":"旧key"} 放弃），避免反复新开同名建筑造成记混和烂尾。`
+      : '';
     return {
       ok: true, design,
       receipt: `[mc_blueprint] 「${design.key}」${design.name ? `「${design.name}」` : ''}收下了:`
@@ -8656,6 +8677,7 @@ export class MinecraftWorld implements World {
         + `已装载,build 就能用:{"skill":"build","blueprint":"${design.key}","at":[x,y,z]}`
         + '(at 是蓝图 [0,0,0] 落在世界的哪一格;改造图第一次只探测,'
         + '两种工地都要你审阅过冲突格、带 confirm:true 才清场)。'
+        + antiHalfBuiltWarn
         + `\n${BLUEPRINT_MATERIAL_NOTE}`
         + (design.plan.advisories.length > 0
           ? `\n设计复核与现场待验(蓝图不代表当前工地):\n${renderBlueprintAdvisories(design.plan.advisories)}`
@@ -8673,9 +8695,10 @@ export class MinecraftWorld implements World {
       const cursor = binding?.cursor ?? 0;
       const progress = blueprintProgress(current.plan.steps, cursor);
       const pct = Math.round(progress.ratio * 100);
-      const billNote = this.blueprints.noteOf(op.key);
+      const billNote = this.blueprintNoteOf(op.key);
       const top = materialsTop(current.plan);
-      const short = this.blueprints.shortest(current, cursor);
+      const remBill = this.blueprintRemainingBill(op.key);
+      const short = this.blueprints.shortest(current, cursor, remBill.length > 0 ? remBill : undefined);
       const carriedBlocks = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .filter((it) => /(?:_planks|_log|_wood|cobblestone|stone_bricks|deepslate_bricks|stone|sandstone|bricks)$/u.test(it.name))
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
@@ -13127,7 +13150,7 @@ export class MinecraftWorld implements World {
     // 目标与路标两行:空表也报一行事实(表空着是有信息的,静默 = 那张表不存在)。
     // 它们是暂态的机械投影,不是世界读数,所以进不了 WorldSnapshot —— 与重生点
     // 同一个待遇,由持有它们的 World 自己拼进段表与比对键
-    const goals = goalSnapshotLine(this.goals().list, (k) => this.blueprints.noteOf(k), this.goalWorld());
+    const goals = goalSnapshotLine(this.goals().list, (k) => this.blueprintNoteOf(k), this.goalWorld());
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);
