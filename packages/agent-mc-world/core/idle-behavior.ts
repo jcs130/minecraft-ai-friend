@@ -34,12 +34,12 @@ export class IdlePresentationContext {
   clear(at = Date.now()): void { this.social.length = 0; this.clearedAt = at; }
 
   noteChat(player: string, text: string, channel: 'public' | 'whisper', at = Date.now()): void {
-    if (!/^\w{1,16}$/.test(player) || !text.trim() || /\/(?:login|register)\b/i.test(text)) return;
+    if (!/^[.*]?[\p{L}\p{N}_.-]{1,16}$/u.test(player) || !text.trim() || /\/(?:login|register)\b/i.test(text)) return;
     this.add({ at, player, kind: 'chat', channel, text: bounded(text, 160) });
   }
 
   notePlayer(fact: PlayerObservation, at = Date.now()): void {
-    if (!fact.visible || !/^\w{1,16}$/.test(fact.playerName)) return;
+    if (!fact.visible || !/^[.*]?[\p{L}\p{N}_.-]{1,16}$/u.test(fact.playerName)) return;
     this.add({ at, player: fact.playerName, kind: fact.kind, visible: true,
       distance: fact.distance, ...(fact.motion ? { motion: fact.motion } : {}) });
   }

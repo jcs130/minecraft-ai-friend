@@ -65,7 +65,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   if (work?.goal) {
     const { slot, revision, text, next, completed, total, isBuild, ageMinutes } = work.goal;
     let line = `当前未完目标 #${slot} v${revision}（${completed}/${total}）：${text}。下一步：${next}。`;
-    if (isBuild && typeof ageMinutes === 'number' && ageMinutes >= 45) {
+    if (isBuild && typeof ageMinutes === 'number' && ageMinutes >= 90) {
       const onlineHint = work.onlinePlayers?.length ? `（当前在线玩家：${work.onlinePlayers.slice(0, 4).join('、')}）` : '';
       line += `该建造已持续约 ${ageMinutes} 分钟${onlineHint}；若当前阶段已收口想换换口味，可先收清临时脚手架再 mc_goal {"pause":${slot}} 暂存工程，并用 mc_options {"intent":"inspire"} 抽随机玩法/社交/本服特色签，玩完随时 resume。`;
     }

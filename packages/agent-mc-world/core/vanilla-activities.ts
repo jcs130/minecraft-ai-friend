@@ -30,7 +30,7 @@ const mcNet = (slug: string, evidence: string): ActivityReferenceSource => ({
 });
 
 export function hasVanillaActivityReferences(version: string | undefined): boolean {
-  return version === '1.21.1' || version === '1.21.11';
+  return version === '1.21.1' || version === '1.21.11' || /^26\.\d+/.test(version ?? '');
 }
 
 export const VANILLA_ACTIVITY_REFERENCES: readonly ActivityReferenceCard[] = [

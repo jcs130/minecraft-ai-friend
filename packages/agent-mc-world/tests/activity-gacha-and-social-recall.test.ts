@@ -51,7 +51,7 @@ describe('activity gacha (mc_options intent=inspire)', () => {
     expect(res.cards).toHaveLength(3);
     expect(new Set(res.cards.map(c => c.category)).size).toBe(3);
     expect(res.cards.map(c => c.category)).toEqual(['server_feature', 'social', 'explore_sandbox']);
-    expect(res.cards[0].firstStep).toContain('mc_command');
+    expect(res.cards[0].firstStep).toContain('mc_knowledge');
     expect(res.cards[1].title).toContain('小鱼');
     expect(res.moodHint).toContain('65 分钟');
     expect(res.moodHint).toContain('"pause":1');

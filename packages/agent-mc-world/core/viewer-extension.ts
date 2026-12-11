@@ -9,6 +9,7 @@ export interface ViewerServerBridge {
 export interface ViewerMaidBridge extends ViewerServerBridge {
   resolveAsset?(hash: string): Promise<Buffer | null>;
   snapshot?(): readonly unknown[];
+  classifySystemChat?(rawText: string): { kind: 'chat'; sender: string; body: string; text: string; senderKind: 'companion' } | 'suppress' | null;
 }
 /** Supplied by an explicitly installed server extension. All data is read from this same bot. */
 export interface ViewerServerProtocol {

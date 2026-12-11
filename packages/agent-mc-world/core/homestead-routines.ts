@@ -483,7 +483,7 @@ export const HOMESTEAD_ROUTINES = [
   {
     id: 'camp_torch_patrol',
     categories: ['homestead', 'work'] as readonly RoutineCategory[],
-    title: '营地暗处巡逻补火把（车万女仆 TaskTorch 算法）',
+    title: '营地暗处巡逻补火把',
     description: '本地扫描营地附近照度过低的刷怪实心地面，按间距均匀插放火把；0 照度刷怪点优先，不扎堆不乱挖。',
     conditions: [
       '随身须携带火把 torch；自动跳过树叶/半砖/耕地/箱子/工作台等非刷怪格',
@@ -507,7 +507,7 @@ export const HOMESTEAD_ROUTINES = [
   {
     id: 'camp_farm_tend',
     categories: ['homestead', 'work'] as readonly RoutineCategory[],
-    title: '自动巡田收割补种与补播（车万女仆农田 + Baritone 蛇形路径）',
+    title: '自动巡田收割补种与补播（蛇形路径）',
     description: '自动发现范围内成熟作物与空闲耕地，按最近邻蛇形顺序收割补种并给空耕地播下随身种子，不踩坏耕地。',
     conditions: [
       '支持小麦/胡萝卜/马铃薯/甜菜根；有对应种子时原格原子收割补种，缺种也能收割',
@@ -537,7 +537,7 @@ export const HOMESTEAD_ROUTINES = [
   {
     id: 'camp_animal_care',
     categories: ['homestead', 'animals'] as readonly RoutineCategory[],
-    title: '牧场自动巡检喂养繁殖（车万女仆 TaskFeedAnimal）',
+    title: '牧场自动巡检喂养繁殖',
     description: '自动识别附近同种成年动物与随身饲料，严格遵守种群上限与成对饲料门槛（≥2 只且 ≥2 份饲料才喂）。',
     conditions: [
       '自动跳过幼体与超出 capPerSpecies（默认 10 只）的种群，避免牧场过载',
@@ -566,7 +566,7 @@ export const HOMESTEAD_ROUTINES = [
   {
     id: 'camp_storage_tidy',
     categories: ['homestead', 'work'] as readonly RoutineCategory[],
-    title: '营地多箱分类归仓与工具合修（车万女仆仓管归类）',
+    title: '营地多箱分类归仓与工具合修',
     description: '按箱子物品亲和度与大类自动把随身余料归入对应箱子，自动保护装备/工具/附魔品/口粮/火把，并可选理包合修旧工具。',
     conditions: [
       'chests 声明每只箱子坐标及偏好 items / categories（material/consumable/misc/tool），空配置作兜底箱',

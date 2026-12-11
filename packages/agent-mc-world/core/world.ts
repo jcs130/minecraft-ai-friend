@@ -1712,14 +1712,19 @@ export class MinecraftWorld implements World {
     this.recentInspireIds = nextRecent.slice(-6);
     return result;
   }
+  /** Optional server-extension hook to classify server-specific NPC player entries (e.g. Qiandengji village NPCs). */
+  protected isExtensionNpcPlayer(_username: string, _uuid?: string): boolean { return false; }
   private isLikelyFakeNpcPlayerName(username: string, uuid?: string): boolean {
     const trimmed = username.trim();
     if (!trimmed) return true;
     // Citizens2 / RPG server NPCs often use UUID version 2 (xxxxxxxx-xxxx-2xxx-...).
     if (typeof uuid === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-2[0-9a-f]{3}-/i.test(uuid)) return true;
-    // Minecraft formatting codes (§), middots (·/•, e.g. §6石匠·阿石 / 试炼回收员·砾), control chars, whitespace,
-    // or non-ASCII / CJK village NPC names (e.g. 诺蕾 / 珂萝 / 杉影 / 麦岚) are never real Java/Bedrock accounts.
-    return /[§\u0000-\u001f\s·•]/u.test(trimmed) || /[^\x21-\x7e]/.test(trimmed);
+    // Minecraft formatting codes (§), middots (·/•, e.g. §6石匠·阿石), control chars, whitespace,
+    // or bracketed companion/NPC tags ([伙伴]/[NPC]) are never real Java/Bedrock accounts.
+    // Note: plain CJK names are allowed on generic offline Paper servers (with blink-debounce);
+    // server packs with stationary CJK NPCs filter them via isExtensionNpcPlayer().
+    if (/[§\u0000-\u001f\s·•]/u.test(trimmed) || /^\[(?:伙伴|NPC)\]/i.test(trimmed)) return true;
+    return this.isExtensionNpcPlayer(trimmed, uuid);
   }
   private needsNpcBlinkDebounce(username: string): boolean {
     return !/^[.*]?[A-Za-z0-9_]{3,16}$/.test(username.trim());
@@ -12632,7 +12637,7 @@ export class MinecraftWorld implements World {
     if (nativeBodyBlockedReason(bot)) return;
     if (!raw || !bot.entity || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     const fact = this.playerObservations.gesture(bot, raw as Bot['entity'], kind,
-      (name) => name === this.chatName() || this.isCamera(name) || this.isLikelyFakeNpcPlayerName(name));
+      (name, uuid) => name === this.chatName() || this.isCamera(name) || this.isLikelyFakeNpcPlayerName(name, uuid));
     if (fact) this.emitPlayerObservation(fact);
   }
 
@@ -12641,7 +12646,7 @@ export class MinecraftWorld implements World {
     if (nativeBodyBlockedReason(bot)) return;
     if (!bot.entity || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     for (const fact of this.playerObservations.sample(bot,
-      (name) => name === this.chatName() || this.isCamera(name) || this.isLikelyFakeNpcPlayerName(name))) this.emitPlayerObservation(fact);
+      (name, uuid) => name === this.chatName() || this.isCamera(name) || this.isLikelyFakeNpcPlayerName(name, uuid))) this.emitPlayerObservation(fact);
   }
 
   protected emitPlayerObservation(fact: PlayerObservation): void {

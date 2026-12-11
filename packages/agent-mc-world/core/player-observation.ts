@@ -43,7 +43,7 @@ interface PlayerState {
 
 type ObservationBot = Pick<Bot, 'entity' | 'entities' | 'world'>;
 type Entity = Bot['entity'] & { headYaw?: number };
-type IgnorePlayer = (name: string) => boolean;
+type IgnorePlayer = (name: string, uuid?: string) => boolean;
 
 /** Mineflayer yaw zero points north; positive pitch points up. */
 export function playerFacingAngle(observer: Entity, player: Entity): number | null {
@@ -94,7 +94,7 @@ export class PlayerObservations {
     const limits = PLAYER_OBSERVATION_LIMITS;
     for (const entity of Object.values(bot.entities)) {
       if (entity === bot.entity || entity.type !== 'player' || entity.isValid === false
-        || !Number.isFinite(entity.id) || !entity.position || !entity.username || ignore(entity.username)) continue;
+        || !Number.isFinite(entity.id) || !entity.position || !entity.username || ignore(entity.username, entity.uuid)) continue;
       const id = entity.id;
       const distance = entity.position.distanceTo(bot.entity.position);
       if (distance >= limits.exitRange) { this.forget(id); continue; }
@@ -174,7 +174,7 @@ export class PlayerObservations {
     this.observeBot(bot);
     const limits = PLAYER_OBSERVATION_LIMITS;
     if (entity === bot.entity || entity.type !== 'player' || entity.isValid === false
-      || !Number.isFinite(entity.id) || !entity.position || !entity.username || ignore(entity.username)) return null;
+      || !Number.isFinite(entity.id) || !entity.position || !entity.username || ignore(entity.username, entity.uuid)) return null;
     const distance = entity.position.distanceTo(bot.entity.position);
     if (distance > limits.gestureRange || !canSeeEntity(bot, entity)) return null;
     const key = `${entity.id}:${motion}`;

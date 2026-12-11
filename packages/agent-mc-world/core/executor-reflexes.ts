@@ -1383,7 +1383,7 @@ export class Reflexes {
           this.opts.report({
             kind: 'reflex',
             hurt: true,
-            text: `[反射] 头部方块 ${zhName(head.name)} 受服务端保护无法挖开！请立刻传送脱困（如 /mycli goto arena 或 mc_escape）或侧移离开。`,
+            text: `[反射] 头部方块 ${zhName(head.name)} 受服务端保护无法挖开！请立刻使用本服传送指令、mc_escape（若可用）或侧移离开。`,
           });
         }
       }

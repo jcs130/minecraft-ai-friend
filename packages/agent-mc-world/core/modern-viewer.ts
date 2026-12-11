@@ -124,7 +124,10 @@ import type { GodViewBuildingEntry, GodViewShowcaseEvent } from './visual-godvie
 export { viewerItem } from './viewer-state.ts';
 
 export function viewerChatPacket(message: { translate?: string; toString(): string }, position: string, registry?: unknown,
-  identity?: {players: mineflayer.Bot['players']; self: string; uuid?: string; sender?: string | null}) {
+  identity?: {
+    players: mineflayer.Bot['players']; self: string; uuid?: string; sender?: string | null;
+    classifySystem?: (rawText: string) => { kind: 'chat'; sender: string; body: string; text: string; senderKind: 'companion' } | 'suppress' | null;
+  }) {
   if (position !== 'chat' && position !== 'system') return null;
   if (message.translate === 'commands.message.display.outgoing' || outgoingPrivateParts(message, registry)) return null;
   if (identity) {
@@ -141,16 +144,10 @@ export function viewerChatPacket(message: { translate?: string; toString(): stri
   const rawText = message.toString();
   if (position === 'system') {
     const trimmed = rawText.trimStart();
-    if (/^(?:(?:MC|QD)_[A-Z0-9_]+(?:\s|$)|\{\s*"(?:schemaVersion|action|type)"\s*:)/.test(trimmed)) return null;
-    const maidMatch = /^\[(?:附近·)?女仆\]\s*([^：:\r\n]{1,64})[：:]\s*([^\r\n]{1,500})$/u.exec(trimmed)
-      ?? /^<([^>\r\n]{1,64})>\s+([^\r\n]{1,500})$/u.exec(trimmed);
-    if (maidMatch) {
-      const sender = maidMatch[1].trim();
-      const body = maidMatch[2].trim();
-      if (sender && body && !identity?.players?.[sender]) {
-        return { kind: 'chat', sender, body, text: `[伙伴] ${sender}: ${body}`, senderKind: 'companion' as const };
-      }
-    }
+    if (/^(?:MC_[A-Z0-9_]+(?:\s|$)|\{\s*"(?:schemaVersion|action|type)"\s*:)/.test(trimmed)) return null;
+    const classified = identity?.classifySystem?.(trimmed);
+    if (classified === 'suppress') return null;
+    if (classified) return classified;
   }
   const kind = message.translate === 'commands.message.display.incoming' || incomingPrivateParts(message, registry) ? 'whisper'
     : message.translate === 'chat.type.advancement' ? 'advancement' : position;
@@ -876,7 +873,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     emitSkillsIfChanged(latestSkills);
   };
   const onViewerMessage = (message: { translate?: string; toString(): string }, position: string, sender?: string | null) => {
-    const packet = viewerChatPacket(message, position, bot.registry, {players:bot.players,self:bot.username,uuid:bot.player?.uuid,sender});
+    const packet = viewerChatPacket(message, position, bot.registry, {
+      players: bot.players, self: bot.username, uuid: bot.player?.uuid, sender,
+      classifySystem: maids?.classifySystemChat ? (text) => maids.classifySystemChat!(text) : undefined,
+    });
     if (packet) publishGameMessage(packet.kind, packet.text, packet.sender && packet.body !== undefined ? {sender:packet.sender,body:packet.body,senderKind:(packet as {senderKind?:string}).senderKind} : undefined);
     // An explicitly configured extension may extract state from its system replies.
     if (position === 'chat' || position === 'system') {
@@ -901,9 +901,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   };
   const onViewerDeath = () => {
     publishGameMessage('death', '角色阵亡');
-    latestSkills = { ...(latestSkills ?? { schemaVersion: 1, skills: [], abilities: [] }),
-      mana: null, abilities: [], observedAt: Date.now() };
-    emitSkillsIfChanged(latestSkills);
+    if (latestSkills) {
+      latestSkills = { ...latestSkills, mana: null, abilities: [], observedAt: Date.now() };
+      emitSkillsIfChanged(latestSkills);
+    }
   };
   let cachedMinimap: ReturnType<typeof minimapSnapshot> | null = null;
   let cachedMinimapAtMs = 0;

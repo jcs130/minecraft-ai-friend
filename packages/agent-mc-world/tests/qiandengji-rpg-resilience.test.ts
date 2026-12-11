@@ -159,54 +159,71 @@ describe('qiandengji RPG resilience fixes', () => {
     expect(events).toEqual(['onWorldChange:Native world changed']);
   });
 
-  it('filters stationary CJK village NPCs and Citizens UUIDv2 NPCs in both playerJoined and playerObservations', () => {
-    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS) });
-    const emitted: Array<{ type: string; text: string }> = [];
-    (world as any).emit = (type: string, text: string) => emitted.push({ type, text });
-    const bot = Object.assign(new EventEmitter(), {
-      username: 'ag_CorMy',
-      players: {} as Record<string, unknown>,
-      entities: {
-        10: { id: 10, type: 'player', username: '§d技能导师·星岚', isValid: true, position: { x: 2, y: 64, z: 0, distanceTo: () => 2 } },
-        11: { id: 11, type: 'player', username: '诺蕾', isValid: true, position: { x: 3, y: 64, z: 0, distanceTo: () => 3 } },
-      },
-      entity: { id: 1, position: { x: 0, y: 64, z: 0 }, height: 1.8 },
-      game: { dimension: 'minecraft:overworld' },
-      experience: { level: 18 },
-      time: { timeOfDay: 1000 },
-      _client: Object.assign(new EventEmitter(), { state: 'play' }),
-      registry: { itemsByName: {}, blocksByName: {}, entitiesByName: {} },
-      world: {},
-    });
-    (world as any).bridge = { bot, connectionState: { ready: true } };
-    (world as any).hookBotEvents(bot);
+  it('filters Citizens UUIDv2, §/·/[伙伴] NPCs universally while keeping persistent CJK players on generic Paper servers', () => {
+    vi.useFakeTimers();
+    try {
+      const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS) });
+      const emitted: Array<{ type: string; text: string }> = [];
+      (world as any).emit = (type: string, text: string) => emitted.push({ type, text });
+      const bot = Object.assign(new EventEmitter(), {
+        username: 'ag_CorMy',
+        players: {} as Record<string, unknown>,
+        entities: {
+          10: { id: 10, type: 'player', username: '§d技能导师·星岚', uuid: '00000000-0000-3000-8000-000000000010', isValid: true, position: { x: 2, y: 64, z: 0, distanceTo: () => 2 } },
+          11: { id: 11, type: 'player', username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111', isValid: true, position: { x: 3, y: 64, z: 0, distanceTo: () => 3 } },
+          12: { id: 12, type: 'player', username: '[伙伴] 肥鱼', uuid: '00000000-0000-3000-8000-000000000012', isValid: true, position: { x: 2, y: 64, z: 0, distanceTo: () => 2 } },
+        },
+        entity: { id: 1, position: { x: 0, y: 64, z: 0 }, height: 1.8 },
+        game: { dimension: 'minecraft:overworld' },
+        experience: { level: 18 },
+        time: { timeOfDay: 1000 },
+        _client: Object.assign(new EventEmitter(), { state: 'play' }),
+        registry: { itemsByName: {}, blocksByName: {}, entitiesByName: {} },
+        world: {},
+      });
+      (world as any).bridge = { bot, connectionState: { ready: true } };
+      (world as any).hookBotEvents(bot);
 
-    // Stationary CJK village NPCs and Citizens2 UUIDv2 NPCs are filtered immediately (even if they stay >1.5s)
-    bot.players['诺蕾'] = { username: '诺蕾', uuid: '00000000-0000-3000-8000-000000000011' };
-    bot.emit('playerJoined', { username: '诺蕾', uuid: '00000000-0000-3000-8000-000000000011' });
-    bot.players['QuestGuard'] = { username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111' };
-    bot.emit('playerJoined', { username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111' });
-    expect((world as any).resolveOnlineAccounts(bot)).toEqual([]);
-    expect(emitted).toHaveLength(0);
+      // Citizens2 UUIDv2, §/· formatted, and [伙伴] NPCs are always filtered in both join & playerObservations
+      bot.players['QuestGuard'] = { username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111' };
+      bot.emit('playerJoined', { username: 'QuestGuard', uuid: '11111111-1111-2111-8111-111111111111' });
+      bot.players['[伙伴] 肥鱼'] = { username: '[伙伴] 肥鱼', uuid: '00000000-0000-3000-8000-000000000012' };
+      bot.emit('playerJoined', { username: '[伙伴] 肥鱼', uuid: '00000000-0000-3000-8000-000000000012' });
+      expect((world as any).resolveOnlineAccounts(bot)).toEqual([]);
+      (world as any).playerProximityTick(bot);
+      expect(emitted).toHaveLength(0);
 
-    // Proximity observations also ignore formatted/CJK NPCs
-    (world as any).playerProximityTick(bot);
-    expect(emitted).toHaveLength(0);
+      // On generic offline Paper servers, a real persistent Chinese player (>1.5s) IS recognized
+      bot.players['小鱼朋友'] = { username: '小鱼朋友', uuid: '00000000-0000-3000-8000-000000000099' };
+      bot.emit('playerJoined', { username: '小鱼朋友', uuid: '00000000-0000-3000-8000-000000000099' });
+      vi.advanceTimersByTime(1600);
+      expect((world as any).resolveOnlineAccounts(bot)).toEqual(['小鱼朋友']);
+      expect(emitted.map(e => e.type)).toEqual(['minecraft.enter']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('classifies nearby maid speech as companion chat and suppresses raw QD_MAID protocol lines in viewerChatPacket', () => {
-    const raw = viewerChatPacket({ toString: () => 'QD_MAID {"schemaVersion":1,"action":"list"}' }, 'system');
-    expect(raw).toBeNull();
-    const maid = viewerChatPacket({ toString: () => '[附近·女仆] 肥鱼：你的血线有点悬，先缓口气！' }, 'system');
-    expect(maid).toEqual({
-      kind: 'chat',
-      sender: '肥鱼',
-      body: '你的血线有点悬，先缓口气！',
-      text: '[伙伴] 肥鱼: 你的血线有点悬，先缓口气！',
-      senderKind: 'companion',
-    });
-    const angleMaid = viewerChatPacket({ toString: () => '<肥鱼> 欢迎回来！' }, 'system');
-    expect(angleMaid).toEqual({
+  it('keeps generic viewerChatPacket neutral on Paper servers and delegates companion classification to extension hook', () => {
+    // Without a server extension hook, generic Paper system lines are NEVER mislabeled as [伙伴]
+    const serverBroadcast = viewerChatPacket({ toString: () => '<Server> Restarting soon' }, 'system');
+    expect(serverBroadcast).toEqual({ kind: 'system', text: '<Server> Restarting soon' });
+    const vipChat = viewerChatPacket({ toString: () => '<[VIP] Alice> hi' }, 'system');
+    expect(vipChat).toEqual({ kind: 'system', text: '<[VIP] Alice> hi' });
+    const genericMc = viewerChatPacket({ toString: () => 'MC_TRAVEL target=spawn' }, 'system');
+    expect(genericMc).toBeNull();
+
+    // With an extension classifySystem hook (e.g. Qiandengji maid bridge), companion chat & QD_ suppression work cleanly
+    const hook = (text: string) => {
+      if (text.startsWith('QD_MAID ')) return 'suppress' as const;
+      if (text === '<肥鱼> 欢迎回来！') {
+        return { kind: 'chat' as const, sender: '肥鱼', body: '欢迎回来！', text: '[伙伴] 肥鱼: 欢迎回来！', senderKind: 'companion' as const };
+      }
+      return null;
+    };
+    const identity = { players: {}, self: 'ag_CorMy', classifySystem: hook };
+    expect(viewerChatPacket({ toString: () => 'QD_MAID {"schemaVersion":1}' }, 'system', undefined, identity)).toBeNull();
+    expect(viewerChatPacket({ toString: () => '<肥鱼> 欢迎回来！' }, 'system', undefined, identity)).toEqual({
       kind: 'chat',
       sender: '肥鱼',
       body: '欢迎回来！',

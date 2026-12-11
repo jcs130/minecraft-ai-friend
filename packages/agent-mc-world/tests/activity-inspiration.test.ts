@@ -108,14 +108,14 @@ describe('anti-build-hyperfocus & paused goal scene hint', () => {
     expect(world.disclosureSceneHint()).toBeNull();
   });
 
-  it('adds gentle variety hint in describeIdleWork when a build goal exceeds 45 minutes', () => {
+  it('adds gentle variety hint in describeIdleWork when a build goal exceeds 90 minutes', () => {
     const lines = describeIdleWork({
       sampledAtMs: 100_000,
-      goal: { slot: 1, revision: 2, text: '建造街角石屋', next: '补齐东墙', completed: 2, total: 5, isBuild: true, ageMinutes: 55 },
+      goal: { slot: 1, revision: 2, text: '建造街角石屋', next: '补齐东墙', completed: 2, total: 5, isBuild: true, ageMinutes: 95 },
       onlinePlayers: ['TestExplorer'],
     });
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('55 分钟');
+    expect(lines[0]).toContain('95 分钟');
     expect(lines[0]).toContain('TestExplorer');
     expect(lines[0]).toContain('mc_options {"intent":"inspire"}');
   });
