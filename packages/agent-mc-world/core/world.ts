@@ -1,6 +1,6 @@
 import { installHealthSources, healthSources } from './health-sources.ts';
 import { installEntityNativeState } from './entity-native-state.ts';
-import { configureNpcThreatPolicy } from './entity-threat.ts';
+import { configureNpcThreatPolicy, suppressSpeciesThreat, botMaxHealth, effectiveFleeHealth } from './entity-threat.ts';
 import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
@@ -1044,7 +1044,7 @@ export class MinecraftWorld implements World {
     ].filter(Boolean);
   }
 
-  private noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
+  protected noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
     this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
     this.publicRepliesSinceAddress = 0;
     if (speaker) {
@@ -1107,6 +1107,52 @@ export class MinecraftWorld implements World {
     return speakerNearby && otherNearbyCount === 0;
   }
 
+  private hasNearbyCompanionOrNpc(bot: Bot, maxDist: number): boolean {
+    const me = bot?.entity?.position;
+    if (!me || !bot?.entities || !Number.isFinite(maxDist) || maxDist <= 0) return false;
+    for (const entity of Object.values(bot.entities)) {
+      if (!entity || entity === bot.entity || entity.isValid === false || !entity.position) continue;
+      const dist = Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z);
+      if (!Number.isFinite(dist) || dist > maxDist) continue;
+      const identity = observedEntityIdentity(bot, entity);
+      if (identity && (entityIdentityOwnedBySelf(bot, identity) || identity.kind === 'maid' || identity.kind === 'companion' || identity.kind === 'npc')) {
+        return true;
+      }
+      const name = String(entity.name ?? '').replace(/^minecraft:/, '');
+      if ((name === 'villager' || name === 'wandering_trader' || name === 'allay' || entity.type === 'player')
+        && entityCustomName(bot, entity)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveSvcSpeaker(bot: Bot, uuid: string): {
+    kind: 'player' | 'companion' | 'npc';
+    name: string;
+    uuid: string;
+    entity?: Bot['entity'] | null;
+  } | null {
+    const norm = uuid.toLowerCase();
+    const selfName = this.chatName().toLowerCase();
+    const player = Object.values(bot.players ?? {}).find(p => p.uuid?.toLowerCase() === norm);
+    if (player) {
+      if (!player.username || player.username === bot.username || player.username.toLowerCase() === selfName || this.isCamera(player.username)) {
+        return null;
+      }
+      return { kind: 'player', name: player.username, uuid: norm, entity: player.entity };
+    }
+    for (const entity of Object.values(bot.entities ?? {})) {
+      if (!entity || entity === bot.entity || entity.isValid === false) continue;
+      if (typeof entity.uuid !== 'string' || entity.uuid.toLowerCase() !== norm) continue;
+      const identity = observedEntityIdentity(bot, entity);
+      const label = identity?.label || identity?.name || entityCustomName(bot, entity);
+      if (!label || label.toLowerCase() === selfName || this.isCamera(label)) return null;
+      return { kind: identity ? 'companion' : 'npc', name: label, uuid: norm, entity };
+    }
+    return null;
+  }
+
   private hasAnyNearbyPlayer(maxDist = 16): boolean {
     const bot = this.bridge?.bot;
     const me = bot?.entity?.position;
@@ -1120,7 +1166,7 @@ export class MinecraftWorld implements World {
       const distance = Math.hypot(pos.x - me.x, pos.y - me.y, pos.z - me.z);
       if (Number.isFinite(distance) && distance <= maxDist) return true;
     }
-    return false;
+    return this.hasNearbyCompanionOrNpc(bot, maxDist);
   }
 
   private static readonly PRESENCE_PING_RE = /(?:你|您)?(?:还)?在线(?:不|吗|么|嘛)?|在不在|上线啦|在吗/u;
@@ -4349,7 +4395,7 @@ export class MinecraftWorld implements World {
       if (!username || username.toLowerCase() === self || this.isCamera(username)) continue;
       if (Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z) <= maxDist) return true;
     }
-    return false;
+    return this.hasNearbyCompanionOrNpc(bot, maxDist);
   }
 
   private sendPlayerChat(
@@ -6757,7 +6803,7 @@ export class MinecraftWorld implements World {
 
   protected onLowHealth(bot: Bot): void {
     if ((bot.health ?? 20) >= 6 && (bot.food ?? 20) < 18) {
-      this.emit('minecraft.event', `[Minecraft] 生命 ${Math.ceil(bot.health ?? 0)}/20，${this.recoveryFoodFact(bot)}。`,
+      this.emit('minecraft.event', `[Minecraft] 生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}，${this.recoveryFoodFact(bot)}。`,
         false, { trigger: 'piggyback' });
     }
     this.extensionLowHealth(bot);
@@ -6970,7 +7016,8 @@ export class MinecraftWorld implements World {
   }
 
   protected resolveFleeHealth(): number {
-    return this.policy.get().fleeHealth ?? this.cfg.reflex.fleeHealth;
+    const raw = this.policy.get().fleeHealth ?? this.cfg.reflex.fleeHealth;
+    return effectiveFleeHealth(raw, botMaxHealth(this.bridge?.bot));
   }
 
   protected resolveAutoEat(): boolean {
@@ -9521,9 +9568,11 @@ export class MinecraftWorld implements World {
     }, name);
     if (admitted) this.lastRunningQueuePoll = null;
     if (admitted && !completedImmediately) {
+      const nextSkill = parsed.steps[0]?.skill;
       if (name === 'mc_do' && mode.mode === 'now'
-        && prevRunningForCut?.skill && ['goto', 'ride', 'swim', 'follow', 'follow_route', 'goto_player', 'transit'].includes(prevRunningForCut.skill)
-        && parsed.steps[0]?.skill && (parsed.steps[0].skill === 'goto' || parsed.steps[0].skill === 'swim')
+        && prevRunningForCut?.skill
+        && ['goto', 'ride', 'swim', 'follow', 'follow_route', 'goto_player', 'transit', 'mine', 'dig', 'collect', 'build', 'place', 'craft', 'attack'].includes(prevRunningForCut.skill)
+        && nextSkill && !['flee', 'eat', 'surface'].includes(nextSkill)
         && this.taskReadouts.get(prevRunningForCut.id)?.kind === 'cancelled') {
         const nowCut = Date.now();
         this.voluntaryTravelCutTimes.push(nowCut);
@@ -9533,8 +9582,8 @@ export class MinecraftWorld implements World {
         if (this.voluntaryTravelCutTimes.length >= 2) {
           notes.push(
             `本次 queue:"now" 已中断进行中的 #${prevRunningForCut.id}(${prevRunningForCut.skill})，`
-            + `近 3 分钟内已累计主动打断移动 ${this.voluntaryTravelCutTimes.length} 次；`
-            + `非紧急换向建议等当前段完成或用 append/afterCheckpoint，避免碎片化打断`,
+            + `近 3 分钟内已累计主动打断进行中任务 ${this.voluntaryTravelCutTimes.length} 次；`
+            + `非紧急切换建议等当前任务完成或用 queue:"append"，避免半途而废和来回折返`,
           );
         }
       }
@@ -11484,19 +11533,22 @@ export class MinecraftWorld implements World {
     bot.on('health', () => {
       const h = bot.health;
       if (typeof h !== 'number' || !Number.isFinite(h)) return;
+      const maxHp = botMaxHealth(bot);
       if (this.lastHealth === null) {
         const food = typeof bot.food === 'number' && Number.isFinite(bot.food)
           ? `饥饿 ${Math.round(bot.food)}/20` : '饥饿正在从服务器同步';
-        this.emit('minecraft.event', `[Minecraft] 身体状态已同步：生命 ${Math.ceil(h)}/20，${food}。`,
+        this.emit('minecraft.event', `[Minecraft] 身体状态已同步：生命 ${Math.ceil(h)}/${maxHp}，${food}。`,
           false, { trigger: 'piggyback' });
       }
       if (this.lastHealth !== null && h < this.lastHealth) this.interruptIdle('health-loss');
       this.noticeDamage(h);
-      if (h > 0 && h <= 6) this.extensionLowHealth(bot);
-      if (h > 0 && h < 6 && Date.now() - this.lastLowHealthAt > 15_000) {
+      const healTriggerLine = maxHp > 20 ? Math.max(6, Math.round(maxHp * 0.25)) : 6;
+      const criticalLine = maxHp > 20 ? Math.max(6, Math.round(maxHp * 0.2)) : 6;
+      if (h > 0 && h <= healTriggerLine) this.extensionLowHealth(bot);
+      if (h > 0 && h < criticalLine && Date.now() - this.lastLowHealthAt > 15_000) {
         this.lastLowHealthAt = Date.now();
         // 向上取整:0.1 血活着时报 1,与 HUD 的半颗心一致;四舍五入会在她活着时报出「0/20」
-        this.emit('minecraft.event', `[Minecraft] 濒死!生命只剩 ${Math.ceil(h)}/20；${this.recoveryFoodFact(bot)}。`, true);
+        this.emit('minecraft.event', `[Minecraft] 濒死!生命只剩 ${Math.ceil(h)}/${maxHp}；${this.recoveryFoodFact(bot)}。`, true);
       }
     });
   }
@@ -11815,8 +11867,10 @@ export class MinecraftWorld implements World {
     const svcCurrent = (b: NonNullable<typeof bot>) => this.bridge?.bot===b && this.bridge?.connectionState?.ready===true
       && b._client?.state==='play' && this.simpleVoiceChatGate(b);
     if(bot && svcCurrent(bot)){
-      const world=readWorldIdentity(bot);
-      this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcCurrent(bot) && readWorldIdentity(bot).key===world.key && readWorldIdentity(bot).revision===world.revision,
+      // Simple Voice Chat's secret & UDP session are scoped to the TCP server connection, NOT per-dimension/world.
+      // Binding stillCurrent to readWorldIdentity(bot) caused dimension switches (e.g. overworld <-> aincrad/trial)
+      // to tear down SVC and fail re-handshaking on the same TCP connection.
+      this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcCurrent(bot),
         serverSvcProbe: () => {
           const display = readServerDisplay(bot);
           const svcChannels = display?.pluginChannelKinds.svc ?? [];
@@ -11826,27 +11880,37 @@ export class MinecraftWorld implements World {
           return { supported: svcChannels.length > 0 || hasVoiceChatCmd, channelPrefix: hasVcOnly ? 'vc' : 'voicechat' };
         },
         speaker:uuid=>{
-          const player=Object.values(bot.players??{}).find(p=>p.uuid?.toLowerCase()===uuid);
-          if(!player || player.username===bot.username)return;
+          const resolved = this.resolveSvcSpeaker(bot, uuid);
+          if (!resolved) return;
           const distance = this.nativeVoiceDistance();
-          return {name:player.username,uuid,soleNearbyAtStart: distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance)};
+          const soleNearbyAtStart = resolved.kind !== 'player'
+            || (distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance));
+          return { name: resolved.name, uuid, soleNearbyAtStart };
         },
         nearbySpeaker: (uuid, distance, requireSoleNearby) => {
-          if (requireSoleNearby) return this.isSoleNearbyPlayer(bot, uuid, distance);
-          const player = Object.values(bot.players).find(row => trustedGameChatSender(uuid, row.uuid));
-          return !!player?.entity?.position && player.entity.isValid !== false
-            && player.entity.position.distanceTo(bot.entity.position) <= distance;
+          const resolved = this.resolveSvcSpeaker(bot, uuid);
+          if (!resolved) return false;
+          if (resolved.kind === 'player' && requireSoleNearby) return this.isSoleNearbyPlayer(bot, uuid, distance);
+          return !!resolved.entity?.position && resolved.entity.isValid !== false && !!bot.entity?.position
+            && resolved.entity.position.distanceTo(bot.entity.position) <= distance;
         },
         deliver:row=>{
-          if (!svcCurrent(bot) || readWorldIdentity(bot).key !== world.key || readWorldIdentity(bot).revision !== world.revision) return;
-          if (!trustedGameChatSender(row.speaker.uuid, bot.players[row.speaker.name]?.uuid) || this.isCamera(row.speaker.name)
+          if (!svcCurrent(bot)) return;
+          const liveWorld = readWorldIdentity(bot);
+          const playerTrusted = trustedGameChatSender(row.speaker.uuid, bot.players[row.speaker.name]?.uuid);
+          const resolvedEntity = !playerTrusted ? this.resolveSvcSpeaker(bot, row.speaker.uuid) : null;
+          const companionOrNpcVerified = Boolean(
+            resolvedEntity && resolvedEntity.kind !== 'player' && resolvedEntity.name === row.speaker.name,
+          );
+          if ((!playerTrusted && !companionOrNpcVerified) || this.isCamera(row.speaker.name)
             || row.speaker.name.toLowerCase() === this.chatName().toLowerCase()) return;
           const observedAt = Date.parse(row.observedAt);
           const now = Date.now();
           if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt > 18_000) return;
           const address = this.chatAddress(bot, row.text, row.speaker.name);
           const distance = address === 'none' && row.speaker.soleNearbyAtStart ? this.nativeVoiceDistance() : null;
-          const soleNearby = distance !== null && this.isSoleNearbyPlayer(bot, row.speaker.uuid, distance);
+          const soleNearby = companionOrNpcVerified
+            || (distance !== null && this.isSoleNearbyPlayer(bot, row.speaker.uuid, distance));
           const replyEligibility: ChatReplyEligibility = address === 'other'
             ? 'bystander'
             : address === 'self' || soleNearby ? 'eligible' : 'ambiguous';
@@ -11862,19 +11926,23 @@ export class MinecraftWorld implements World {
             ttlMs: 18_000,
           });
           const eligible = replyEligibility === 'eligible';
-          if (eligible) this.reopenMemoryWindow(3);
+          if (eligible) {
+            this.reopenMemoryWindow(3);
+            this.noteDirectChatAddress(row.speaker.name, 'public', now);
+          }
           const claimed = eligible && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
             row.text, observedAt, row.utteranceId, address, binding);
-          const voiceHint = !claimed && eligible && this.canReplyInGameVoice(row.speaker.uuid, address === 'none')
+          const voiceHint = !claimed && eligible && (companionOrNpcVerified || this.canReplyInGameVoice(row.speaker.uuid, address === 'none'))
             ? '\n[系统提示，非玩家原话] 请用 mc_voice({action:"speak",text:"..."}) 在游戏内语音原频道回复。'
             : '';
           this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker.name}: ${row.text}${voiceHint}`, !claimed && eligible,
           { ...(claimed || !eligible ? { deliver: false } : {}),
             meta:{uname:row.speaker.name,senderUuid:row.speaker.uuid,utteranceId:row.utteranceId,body:row.text,chatBody:row.text,
+            ...(companionOrNpcVerified ? { senderKind: resolvedEntity!.kind } : {}),
             messageId:binding.messageId,replyEligibility:binding.replyEligibility,connectionGeneration:binding.connectionGeneration,
             serverRealm:binding.serverRealm,routingExpiresAt:binding.expiresAt,chatRouting:binding,
             channel:'nearby-voice',socialScope:'minecraft-server',source:'simple-voice-chat/asr',transcript:true,
-            address,observedAt:row.observedAt,deliveryWorld:world,deliveryWorldKey:world.key}},row.speaker.name);
+            address,observedAt:row.observedAt,deliveryWorld:liveWorld,deliveryWorldKey:liveWorld.key}},row.speaker.name);
         }});
     }else this.simpleVoiceChat?.sync();
     if (!bot?.entity || !this.host) return;
@@ -12139,6 +12207,7 @@ export class MinecraftWorld implements World {
     kind: 'hostile' | 'notable';
     seen: boolean;
     extended: boolean;
+    unseenSince?: number;
     enterBotPos: { x: number; y: number; z: number };
     enterEntityPos: { x: number; y: number; z: number };
   }>();
@@ -12314,14 +12383,16 @@ export class MinecraftWorld implements World {
     const flockSeen = new Map<string, number>();
     const flockNear = new Set<string>();
     const journeyCues:JourneyCue[]=[];
+    let hasCloseHostile = false;
     const rangedReady = typeof bot.inventory?.items === 'function' && hasReadyRangedWeapon(bot);
     for (const key of Object.keys(bot.entities)) {
       const e = bot.entities[key];
       if (!e || e === bot.entity || !e.position) continue;
       const name: string = e.name ?? '';
-      const kind = name === 'piglin' && piglinIsHostile(bot, e)
+      let kind = name === 'piglin' && piglinIsHostile(bot, e)
         ? 'hostile'
         : classifyEntity(e.type, name);
+      if (kind === 'hostile' && suppressSpeciesThreat(bot, e)) kind = 'other';
       const isFlock = kind !== 'hostile' && FLOCK_ANIMALS.has(name);
       if (kind !== 'hostile' && !NOTABLE_FRIENDLY.has(name) && !isFlock) continue;
       const d = e.position.distanceTo(me);
@@ -12366,13 +12437,19 @@ export class MinecraftWorld implements World {
       const extendedVisible = stateKind === 'hostile' && rangedReady && visible;
       const extendedState = state?.extended === true && rangedReady;
       /*
-       * 远处敌对的扩展退出半径只在目标仍可见时有效。
-       * 不可见后移除记录，不报告“走远了”，因为没有观察到该动作。
+       * 远处敌对的扩展退出半径只在目标仍可见时有效；加 6 秒遮挡宽限，避免过树/地形抖动导致反复重报。
+       * 不可见超窗后移除记录，不报告“走远了”，因为没有观察到该动作。
        */
       if (state && extendedState && !visible && d > PROXIMITY_EXIT) {
+        if (state.unseenSince === undefined) state.unseenSince = now;
+        if (now - state.unseenSince < 6_000) {
+          present.add(eid);
+          continue;
+        }
         this.proximity.delete(eid);
         continue;
       }
+      if (state && visible) state.unseenSince = undefined;
       const exitRange = extendedVisible || (extendedState && visible) ? RANGED_EXIT_RANGE : PROXIMITY_EXIT;
       if (state && d >= exitRange) {
         this.proximity.delete(eid);
@@ -12389,6 +12466,7 @@ export class MinecraftWorld implements World {
         state.seen = visible;
         state.extended = extendedVisible;
         if (stateKind === 'hostile') {
+          if (d <= 12) hasCloseHostile = true;
           if (visible) enterSeen.push(`${label}在${at} ${Math.round(d)} 格`);
           else enterHeard.push(`${at}有${label}的动静`);
         } else {
@@ -12401,6 +12479,7 @@ export class MinecraftWorld implements World {
         present.add(eid);
         if (state.kind === 'hostile' && !state.seen && visible) {
           state.seen = true;
+          if (d <= 12) hasCloseHostile = true;
           revealed.push(`看清了,是${label}(${at} ${Math.round(d)} 格)`);
         }
         continue;
@@ -12416,6 +12495,7 @@ export class MinecraftWorld implements World {
       });
       present.add(eid);
       if (kind === 'hostile') {
+        if (d <= 12) hasCloseHostile = true;
         if (visible) enterSeen.push(`${label}在${at} ${Math.round(d)} 格`);
         else enterHeard.push(`${at}有${label}的动静`);
       } else {
@@ -12426,8 +12506,8 @@ export class MinecraftWorld implements World {
       if (!present.has(eid)) this.proximity.delete(eid);
     }
     const hostileParts = [...enterSeen, ...enterHeard, ...revealed];
-    if (hostileParts.length > 0) this.emit('minecraft.event', `[Minecraft] ${hostileParts.join('、')}。`, true,
-      this.executor?.currentTask || this.combat?.active ? { trigger: 'piggyback' } : undefined);
+    if (hostileParts.length > 0) this.emit('minecraft.event', `[Minecraft] ${hostileParts.join('、')}。`, hasCloseHostile,
+      !hasCloseHostile || this.executor?.currentTask || this.combat?.active ? { trigger: 'piggyback' } : undefined);
     if (left.length > 0) this.emit('minecraft.event', `[Minecraft] ${[...new Set(left)].join('、')}走远了。`, false,
       { trigger: 'piggyback' });
     if (distanced.length > 0) this.emit('minecraft.event', `[Minecraft] 已与${[...new Set(distanced)].join('、')}拉开距离。`, false,
@@ -13074,15 +13154,20 @@ export class MinecraftWorld implements World {
       return;
     }
     if (now - this.lastReflexHurtAt < 5_000) return;
-    const urgent = health < 10 || lost >= URGENT_LOSS;
+    const maxHp = botMaxHealth(bot);
+    const urgentHealthLine = maxHp > 20 ? Math.max(10, Math.round(maxHp * 0.3)) : 10;
+    const urgentLossLine = maxHp > 20 ? Math.max(URGENT_LOSS, Math.round(maxHp * 0.2)) : URGENT_LOSS;
+    const urgent = health < urgentHealthLine || lost >= urgentLossLine;
     if (!urgent && now - this.lastDamageNoticeAt < 6_000) return;
     this.lastDamageNoticeAt = now;
     // 来由只报服务端 damage_event 给的事实;没收到就不说
     const source = selfDamageText(hits);
     const from = source ? `(${source})` : '';
-    const msg = health >= 16 && lost <= 2
-      ? `[Minecraft] 轻微扣血 ${Math.round(lost)} 点，当前生命仍很稳(${Math.ceil(health)}/20${from})。`
-      : `[Minecraft] 我在掉血!少了 ${Math.round(lost)} 点,现在 ${Math.ceil(health)}/20${from}。`;
+    const mildHealthLine = maxHp > 20 ? Math.round(maxHp * 0.8) : 16;
+    const mildLossLine = maxHp > 20 ? Math.max(2, Math.round(maxHp * 0.08)) : 2;
+    const msg = health >= mildHealthLine && lost <= mildLossLine
+      ? `[Minecraft] 轻微扣血 ${Math.round(lost)} 点，当前生命仍很稳(${Math.ceil(health)}/${maxHp}${from})。`
+      : `[Minecraft] 我在掉血!少了 ${Math.round(lost)} 点,现在 ${Math.ceil(health)}/${maxHp}${from}。`;
     this.emit(
       'minecraft.event',
       msg,
@@ -13112,10 +13197,11 @@ export class MinecraftWorld implements World {
     if (!touch.onFire && !suffocating) return;
     this.lastPersistentDamageAt = now;
     const what = touch.onFire ? '身上着着火' : `头卡在${zhName(head!.name)}里`;
+    const maxHp = botMaxHealth(bot);
     this.emit(
       'minecraft.event',
-      `[Minecraft] 我在掉血:${what},现在 ${Math.ceil(health)}/20。`,
-      health < 10,
+      `[Minecraft] 我在掉血:${what},现在 ${Math.ceil(health)}/${maxHp}。`,
+      health < (maxHp > 20 ? Math.max(10, Math.round(maxHp * 0.3)) : 10),
     );
   }
 

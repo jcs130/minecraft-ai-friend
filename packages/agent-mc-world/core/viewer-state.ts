@@ -79,10 +79,20 @@ function viewerItemData(value: unknown, depth: number, budget: ItemBudget): unkn
   return result;
 }
 
-export function viewerItem(value: unknown): ViewerItem | null {
+const COMPACT_VISUAL_COMPONENTS = new Set([
+  'custom_model_data', 'dyed_color', 'trim', 'potion_contents', 'map_id', 'profile',
+  'banner_patterns', 'base_color', 'charged_projectiles', 'fireworks', 'firework_explosion',
+  'written_book_content', 'writable_book_content', 'item_model', 'enchantments',
+  'stored_enchantments', 'damage', 'max_damage', 'unbreakable', 'custom_name', 'item_name',
+  'lore', 'food', 'equippable', 'instrument', 'ominous_bottle_amplifier', 'bucket_entity_data',
+  'glider', 'tooltip_style', 'enchantment_glint_override', 'lodestone_tracker',
+]);
+
+export function viewerItem(value: unknown, options?: { compact?: boolean }): ViewerItem | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, unknown>;
   if (typeof item.name !== 'string' || !finite(item.type)) return null;
+  const compact = options?.compact === true;
   const customName = itemCustomName(item);
   const lore = itemLoreText(item);
   const headTextureHash = item.name.replace(/^minecraft:/, '') === 'player_head' ? itemProfileSkinHash(item) : null;
@@ -99,10 +109,20 @@ export function viewerItem(value: unknown): ViewerItem | null {
   const damage = readDamage(item as unknown as Parameters<typeof readDamage>[0]) ?? 0;
   const durability = max && !componentMap?.has('unbreakable')
     ? { left: Math.max(0, max - damage), max } : null;
-  const budget = { nodes: 1024, chars: 32768, truncated: false };
-  const components = item.components ?? (componentMap ? [...componentMap].map(([type, entry]) => ({ type, data: entry.data })) : null);
-  const visual = { ...(components ? { components: viewerItemData(components, 0, budget) } : {}),
-    ...(item.nbt ? { nbt: viewerItemData(item.nbt, 0, budget) } : {}) };
+  const budget = compact
+    ? { nodes: 256, chars: 4096, truncated: false }
+    : { nodes: 1024, chars: 32768, truncated: false };
+  const rawComponents = item.components ?? (componentMap ? [...componentMap].map(([type, entry]) => ({ type, data: entry.data })) : null);
+  const components = compact && Array.isArray(rawComponents)
+    ? rawComponents.filter((c: unknown) => {
+      const t = typeof (c as { type?: unknown })?.type === 'string'
+        ? String((c as { type: string }).type).replace(/^minecraft:/, '') : '';
+      return COMPACT_VISUAL_COMPONENTS.has(t);
+    })
+    : rawComponents;
+  const hasComponents = Array.isArray(components) ? components.length > 0 : Boolean(components);
+  const visual = { ...(hasComponents ? { components: viewerItemData(components, 0, budget) } : {}),
+    ...(item.nbt && (!compact || !rawComponents) ? { nbt: viewerItemData(item.nbt, 0, budget) } : {}) };
   return {
     name: item.name.slice(0, 96), type: item.type, itemId: item.type,
     displayName: customName ?? (typeof item.displayName === 'string' ? item.displayName.slice(0, 80) : item.name.slice(0, 80)),

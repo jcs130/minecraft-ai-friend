@@ -33,6 +33,7 @@ import { MELEE_REACH, STRAFE_MS, aimAt, attackCooldownMs, bestWeapon, meleeSwing
 import { deferredPlayerContact, inPlayerRound } from './sparring.ts';
 import { USE_SETTLE_MS, aimThenUse } from './skills-interact.ts';
 import { hasDryFooting } from './skills-build.ts';
+import { botMaxHealth } from './entity-threat.ts';
 import type { QueueHoldToken, QueueResumeResult, TaskReport } from './executor.ts';
 
 const { goals } = pathfinderPkg;
@@ -750,7 +751,7 @@ export class Reflexes {
       this.opts.report({
         kind: 'reflex', hurt: true,
         text: `[反射] 逃离岩浆:寻路器走了 ${fmtDur(Reflexes.DASH_MS * 2)} 还贴着${zhName(hazard.name)},`
-          + `撤了寻路目标,改回手动冲刺。生命 ${Math.ceil(bot.health ?? 0)}/20。`,
+          + `撤了寻路目标,改回手动冲刺。生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。`,
       });
     }
     // 落脚点逐 tick 复核:流动岩浆还在铺开,上一 tick 的安全格这一 tick 未必安全,不安全了才重选。
@@ -850,7 +851,7 @@ export class Reflexes {
     this.setEscapeGoal(bot, 'lava', new goals.GoalBlock(cell.x, cell.y, cell.z));
     this.opts.report({
       kind: 'reflex', hurt: true,
-      text: `[反射] 逃离岩浆:${when}交给寻路器,去 ${cellText(cell)} 落脚。生命 ${Math.ceil(bot.health ?? 0)}/20。`,
+      text: `[反射] 逃离岩浆:${when}交给寻路器,去 ${cellText(cell)} 落脚。生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。`,
     });
   }
 
@@ -970,7 +971,7 @@ export class Reflexes {
       if (b.told.has(key)) return;
       b.told.add(key);
     }
-    this.opts.report({ kind: 'reflex', hurt: true, text: `[反射] ${text}。生命 ${Math.ceil(bot.health ?? 0)}/20。` });
+    this.opts.report({ kind: 'reflex', hurt: true, text: `[反射] ${text}。生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。` });
   }
 
   /**
@@ -1225,7 +1226,7 @@ export class Reflexes {
       lane: 'reflex', event: 'lava-clear',
       // 第 2 次起仍该读成「又出来了一次」,不是「又成功了一次」
       msg: `脱离了 (${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}),`
-        + `${stillOnFire ? '身上还着着火' : '火也灭了'},生命 ${Math.ceil(bot.health ?? 0)}/20`
+        + `${stillOnFire ? '身上还着着火' : '火也灭了'},生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}`
         + (bout > 1
           ? `;本轮第 ${bout} 次脱离(首次接触已过 ${fmtDur(now - this.lavaBout.firstAt)})`
           : ''),
@@ -1239,7 +1240,7 @@ export class Reflexes {
       this.opts.report({
         kind: 'reflex',
         hurt: true,
-        text: `[反射] 从火里出来了,${stillOnFire ? '身上还着着火' : '火也灭了'}。生命 ${Math.ceil(bot.health ?? 0)}/20。`,
+        text: `[反射] 从火里出来了,${stillOnFire ? '身上还着着火' : '火也灭了'}。生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。`,
       });
     }
     // 着火不靠冻结队列来救;人在水里也站不出干燥落脚。两种情况都当场交还,其余按稳定落脚窗口。
@@ -1269,7 +1270,7 @@ export class Reflexes {
     const hazard = touch.touching ?? nearestHazard(bot, Reflexes.ON_FIRE_HAZARD_R);
     this.opts.diag?.write({
       lane: 'reflex', event: 'env-hurt',
-      msg: `收到伤害,尚无可确认的攻击者(生命 ${Math.ceil(bot.health ?? 0)}/20)`
+      msg: `收到伤害,尚无可确认的攻击者(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)})`
         + (hazard ? `,${zhName(hazard.name)}就在 ${hazard.distance.toFixed(1)} 格` : '')
         + (touch.onFire ? ',身上着着火' : ''),
       data: {
@@ -1306,7 +1307,7 @@ export class Reflexes {
       bot.setControlState('jump', false);
       this.opts.diag?.write({
         lane: 'reflex', event: 'buried-clear',
-        msg: `从${zhName(was.block)}里挖出来了,生命 ${Math.ceil(bot.health ?? 0)}/20`,
+        msg: `从${zhName(was.block)}里挖出来了,生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}`,
         data: {
           block: was.block, position: bot.entity.position,
           health: bot.health, ms: Date.now() - was.startedAt,
@@ -1315,7 +1316,7 @@ export class Reflexes {
       this.opts.report({
         kind: 'reflex',
         text: `[反射] 从${zhName(was.block)}里挖出来了,头那一格不再闷人,人在 ${cellText(feetOf(bot))}。`
-          + `生命 ${Math.ceil(bot.health ?? 0)}/20。`,
+          + `生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。`,
       });
       return;
     }
@@ -1328,7 +1329,7 @@ export class Reflexes {
       this.opts.diag?.write({
         lane: 'reflex', event: 'buried',
         msg: `头${faller ? '顶' : ''}是${zhName(head.name)},被${faller ? '埋' : '闷'}住了`
-          + `(生命 ${Math.ceil(bot.health ?? 0)}/20),正在挖开脱身`,
+          + `(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}),正在挖开脱身`,
         data: { block: head.name, solid, position: bot.entity.position, health: bot.health },
       });
     }
@@ -1339,7 +1340,7 @@ export class Reflexes {
       this.opts.report({
         kind: 'reflex',
         hurt: true,
-        text: `[反射] ${faller ? `被${zhName(head.name)}埋住了!正在挖开脱身` : `头卡在${zhName(head.name)}里,在掉血!正在挖开脱身`}。生命 ${Math.ceil(bot.health ?? 0)}/20。`,
+        text: `[反射] ${faller ? `被${zhName(head.name)}埋住了!正在挖开脱身` : `头卡在${zhName(head.name)}里,在掉血!正在挖开脱身`}。生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。`,
       });
     }
     if (confirmed) esc.confirmedCell = confirmed.position.toString();
@@ -1479,7 +1480,7 @@ export class Reflexes {
       this.fall.logged = true;
       this.opts.diag?.write({
         lane: 'reflex', event: 'falling',
-        msg: `正在自由落体,已掉 ${drop.toFixed(1)} 格(生命 ${Math.ceil(bot.health ?? 0)}/20)`,
+        msg: `正在自由落体,已掉 ${drop.toFixed(1)} 格(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)})`,
         data: { fromY: this.fall.fromY, y, drop, health: bot.health, position: bot.entity.position },
       });
     }
@@ -1511,7 +1512,7 @@ export class Reflexes {
       kind: 'reflex',
       text: `[反射] ${landedDeep ? '深坠落着地' : '正在深坠落'},掉了 ${drop.toFixed(1)} 格,撤掉了正在走的寻路`
         + (hold === null ? '(没有可冻结的队列)。' : ',排着的计划冻结到稳定落脚。')
-        + `人在 ${cellText(feetOf(bot))},生命 ${Math.ceil(bot.health ?? 0)}/20。`,
+        + `人在 ${cellText(feetOf(bot))},生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}。`,
     });
   }
 
@@ -1665,10 +1666,10 @@ export class Reflexes {
         || (!blockedAscent && submergedMs < SUBMERGED_TRIGGER_MS))) return;
       const hp = bot.health ?? 20;
       const why = hurtUnderwater
-        ? `头在水下、周围没有敌人却在掉血(生命 ${Math.ceil(bot.health ?? 0)}/20,已沉 ${Math.round(submergedMs / 1000)}s)`
+        ? `头在水下、周围没有敌人却在掉血(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)},已沉 ${Math.round(submergedMs / 1000)}s)`
         : lowOxygen
         ? (hp >= 16 && oxygen >= 4
-          ? `水下氧气偏低(氧气 ${oxygen}/20，血量充足 ${Math.ceil(hp)}/20，已沉 ${Math.round(submergedMs / 1000)}s),正在上浮换气`
+          ? `水下氧气偏低(氧气 ${oxygen}/20，血量充足 ${Math.ceil(hp)}/${botMaxHealth(bot)}，已沉 ${Math.round(submergedMs / 1000)}s),正在上浮换气`
           : `快溺水了(氧气 ${oxygen}/20,已沉 ${Math.round(submergedMs / 1000)}s)`)
         : blockedAscent
         ? '短上浮没有抬高身体，改找可达的换气点或岸边'
@@ -1878,7 +1879,7 @@ export class Reflexes {
     if (onHurtMode === 'ignore') return;
     if (onHurtMode === 'report') {
       this.opts.report({ kind: 'reflex', hurt: true,
-        text: `[反射] 被 ${zhEntity(actor.name)} 打到(生命 ${Math.ceil(bot.health ?? 0)}/20)，当前受击策略为只报不接管。` });
+        text: `[反射] 被 ${zhEntity(actor.name)} 打到(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)})，当前受击策略为只报不接管。` });
       return;
     }
     const retaliate = onHurtMode === 'fight'
@@ -1907,7 +1908,7 @@ export class Reflexes {
     this.busyFighting = true;
     this.opts.diag?.write({
       lane: 'reflex', event: 'hurt',
-      msg: `被${zhEntity(attacker.name ?? '?')}打到,生命 ${Math.ceil(bot.health ?? 0)}/20`,
+      msg: `被${zhEntity(attacker.name ?? '?')}打到,生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}`,
       data: { attacker: attacker.name, distance: Number(distance.toFixed(1)), health: bot.health, bleedingOut },
     });
     try {
@@ -1922,8 +1923,8 @@ export class Reflexes {
           kind: 'reflex',
           hurt: true,
           text: onHurtMode === 'flee'
-            ? `[反射] 被 ${attacker.name} 打到(生命 ${Math.ceil(bot.health)}/20),按受击策略脱离战斗!`
-            : `[反射] 被 ${attacker.name} 打到只剩 ${Math.ceil(bot.health)}/20 血,正在脱离战斗!`,
+            ? `[反射] 被 ${attacker.name} 打到(生命 ${Math.ceil(bot.health)}/${botMaxHealth(bot)}),按受击策略脱离战斗!`
+            : `[反射] 被 ${attacker.name} 打到只剩 ${Math.ceil(bot.health)}/${botMaxHealth(bot)} 血,正在脱离战斗!`,
           });
       } else {
         const weapon = bestWeapon(bot);
@@ -1959,7 +1960,7 @@ export class Reflexes {
         this.opts.report({
           kind: 'reflex',
           hurt: true,
-          text: `[反射] 被 ${attacker.name} 攻击,反击了 ${swings} 下${attacker.isValid ? ',它还活着' : ',击杀了它'}。生命 ${Math.ceil(bot.health)}/20。`,
+          text: `[反射] 被 ${attacker.name} 攻击,反击了 ${swings} 下${attacker.isValid ? ',它还活着' : ',击杀了它'}。生命 ${Math.ceil(bot.health)}/${botMaxHealth(bot)}。`,
           });
       }
     } finally {

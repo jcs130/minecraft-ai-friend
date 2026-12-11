@@ -1128,6 +1128,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const me = bot.entity.position;
       const nearest = nearestHostileTo(bot, me);
       if (!nearest) throw new SkillNoop('附近 32 格内没有敌对生物,不用逃');
+      if (nearest.d > 18) {
+        throw new SkillNoop(`最近敌对生物(${zhEntity(nearest.e.name ?? '')})已在 ${Math.round(nearest.d)} 格外，暂无近身威胁，无需盲目逃跑`);
+      }
       ctx.escape.active = true;
       const from = { x: me.x, y: me.y, z: me.z };
       const startedAt = Date.now();

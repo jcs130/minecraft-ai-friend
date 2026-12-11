@@ -98,3 +98,39 @@ export function potentialCreeperOnly(bot: FactBot, entity: FactEntity, provoked=
   const radius=(metaOf(bot,entity,'is_powered')===true?14:8)+Math.min(6,closing*.75);
   return d>radius;
 }
+
+type MaxHealthAttr = { value?: number; modifiers?: Array<{ amount?: number; operation?: number }> };
+type HealthBotLike = {
+  health?: number;
+  entity?: unknown;
+} | null | undefined;
+
+/** Read actual max health from Mineflayer entity attributes (e.g. 88 HP on RPG servers), defaulting to 20. */
+export function botMaxHealth(bot: HealthBotLike): number {
+  const attrs = (bot?.entity as { attributes?: Record<string, MaxHealthAttr> } | null | undefined)?.attributes;
+  const match = attrs
+    ? Object.entries(attrs).find(([name]) => name === 'max_health' || name.endsWith('.max_health') || name.endsWith(':max_health'))
+    : undefined;
+  let computed: number | null = null;
+  if (match && Number.isFinite(match[1]?.value)) {
+    const base = match[1].value!;
+    let value = base;
+    for (const modifier of match[1].modifiers ?? []) if (modifier.operation === 0) value += Number(modifier.amount) || 0;
+    for (const modifier of match[1].modifiers ?? []) if (modifier.operation === 1) value += base * (Number(modifier.amount) || 0);
+    for (const modifier of match[1].modifiers ?? []) if (modifier.operation === 2) value *= 1 + (Number(modifier.amount) || 0);
+    if (Number.isFinite(value) && value > 0) computed = value;
+  }
+  const rawHealth = Number(bot?.health);
+  return Math.max(20, Math.ceil(computed ?? 20), Number.isFinite(rawHealth) ? Math.ceil(rawHealth) : 20);
+}
+
+/**
+ * Scale a 20-HP-calibrated fleeHealth threshold smoothly for high-HP RPG servers (maxHp > 20),
+ * while keeping standard 20-HP behavior and explicit (>20 or <=0) thresholds unchanged.
+ */
+export function effectiveFleeHealth(fleeHealth: number, maxHp: number): number {
+  if (!Number.isFinite(fleeHealth) || fleeHealth <= 0) return 0;
+  if (!Number.isFinite(maxHp) || maxHp <= 20 || fleeHealth > 20) return fleeHealth;
+  const scaledRatio = Math.min(0.25, (fleeHealth / 20) * 0.5);
+  return Math.min(Math.floor(maxHp * 0.45), Math.max(fleeHealth, Math.round(maxHp * scaledRatio)));
+}

@@ -1,4 +1,4 @@
-import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive } from './entity-threat.ts';
+import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive, botMaxHealth } from './entity-threat.ts';
 /**
  * 战斗模式 · 档 1(常驻夜间自保)。
  *
@@ -787,8 +787,9 @@ export class CombatSession {
     const onHurt = t.onHurt ?? 'default';
     if (onHurt === 'ignore') return true;
     if (onHurt === 'report') {
-      const liveHp = Math.ceil((this.bot ?? this.opts.getBot())?.health ?? 0);
-      this.opts.emit(`${zhEntity(name)}打中了我(生命 ${liveHp}/20);受击策略为只报不接管,手上的任务照常`, false, true);
+      const liveBot = this.bot ?? this.opts.getBot();
+      const liveHp = Math.ceil(liveBot?.health ?? 0);
+      this.opts.emit(`${zhEntity(name)}打中了我(生命 ${liveHp}/${botMaxHealth(liveBot)});受击策略为只报不接管,手上的任务照常`, false, true);
       return true;
     }
     if (this.opts.taskEquipping?.()) {
@@ -832,13 +833,13 @@ export class CombatSession {
       recordProvocation();
       this.opts.suspendTasks(`战斗:被${zhEntity(name)}打到,按受击策略撤退`);
       this.hook(activeBot);
-      this.opts.emit(`被${zhEntity(name)}打到了,先拉开!(生命 ${this.hp()}/20)`, true, true);
+      this.opts.emit(`被${zhEntity(name)}打到了,先拉开!(生命 ${this.hp()}/${this.maxHp()})`, true, true);
       this.beginRetreat('flee');
       return true;
     }
     if (this.reportOnlySet(t).has(name)) {
       // 不急报:一次俯冲连着打几下,由投递批次合并
-      this.opts.emit(`${zhEntity(name)}打中了我(生命 ${this.hp()}/20);它不在自动撤退之列,手上的任务照常`, false, true);
+      this.opts.emit(`${zhEntity(name)}打中了我(生命 ${this.hp()}/${this.maxHp()});它不在自动撤退之列,手上的任务照常`, false, true);
       return false;
     }
     // E7:打不过的,不进场,直接跑
@@ -848,7 +849,7 @@ export class CombatSession {
       this.opts.suspendTasks(`战斗:${zhEntity(name)}打不过,撤退`);
       this.hook(this.bot);
       this.opts.emit(
-        `是${zhEntity(name)}!按当前拒战名单(noFight)打不过默认撤退(生命 ${this.hp()}/20)；如需交战可用 mc_policy {"noFight":[]} 或 mc_do attack(noRetreat:true)，如需潜行规避可用 mc_policy {"posture":"sneak"}`,
+        `是${zhEntity(name)}!按当前拒战名单(noFight)打不过默认撤退(生命 ${this.hp()}/${this.maxHp()})；如需交战可用 mc_policy {"noFight":[]} 或 mc_do attack(noRetreat:true)，如需潜行规避可用 mc_policy {"posture":"sneak"}`,
         true, true,
       );
       this.beginRetreat('no-fight');
@@ -892,7 +893,7 @@ export class CombatSession {
   }
 
   private retreatUnarmed(): void {
-    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/20)`, true, true);
+    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()})`, true, true);
     this.opts.diag?.write({ lane: 'combat', event: 'barehand-flee',
       msg: '受击或交战中失去可用武器,撤退', data: { health: this.bot?.health } });
     this.beginRetreat('flee');
@@ -958,6 +959,10 @@ export class CombatSession {
     return Math.ceil(this.bot?.health ?? 0);
   }
 
+  private maxHp(): number {
+    return botMaxHealth(this.bot ?? this.opts.getBot());
+  }
+
   private life(bot: Bot): DeathLifecycle | undefined {
     return (bot as Bot & { deathLifecycle?: DeathLifecycle }).deathLifecycle;
   }
@@ -1001,11 +1006,11 @@ export class CombatSession {
       this.bot = bot;
       this.opts.suspendTasks(`战斗:血只剩 ${this.hp()},不接这架`);
       this.hook(bot);
-      this.opts.emit(`血只剩 ${this.hp()}/20,这架不接了,先拉开。`, true, hurt);
+      this.opts.emit(`血只剩 ${this.hp()}/${this.maxHp()},这架不接了,先拉开。`, true, hurt);
       this.opts.diag?.write({
         lane: 'combat', event: 'engage-refused',
         msg: `血线挡下进场:${firstName}${hurt ? '(挨了打)' : '(进了 3 格圈)'},` +
-          `生命 ${this.hp()}/20 低于入场线 ${line}`,
+          `生命 ${this.hp()}/${this.maxHp()} 低于入场线 ${line}`,
         data: { first: firstName, hurt, health: bot.health, line },
       });
       this.beginRetreat('flee');
@@ -1040,7 +1045,7 @@ export class CombatSession {
       this.desperate = true;
       this.opts.diag?.write({
         lane: 'combat', event: 'ranged-pressure',
-        msg: `低血远程入场施压:${firstName},生命 ${this.hp()}/20,不开放距撤退`,
+        msg: `低血远程入场施压:${firstName},生命 ${this.hp()}/${this.maxHp()},不开放距撤退`,
         data: { first: firstName, health: bot.health, fleeHealth: this.opts.tuning().fleeHealth },
       });
     }
@@ -1106,17 +1111,17 @@ export class CombatSession {
     this.opts.emit(
       initial === 'tracking' ? `先和${zhEntity(firstName)}保持距离，跟进观察，不主动出手。`
       : rangedPressureEntry
-        ? `血被打到 ${this.hp()}/20 了,远程火力下拉开只会挨箭——贴上打!${held}`
+        ? `血被打到 ${this.hp()}/${this.maxHp()} 了,远程火力下拉开只会挨箭——贴上打!${held}`
         : hurt
-          ? `有只${zhEntity(firstName)}打过来了,我抄家伙还手!(生命 ${this.hp()}/20${held})`
+          ? `有只${zhEntity(firstName)}打过来了,我抄家伙还手!(生命 ${this.hp()}/${this.maxHp()}${held})`
           : trialClear
-            ? `试炼层发现${zhEntity(firstName)},我主动清怪!(生命 ${this.hp()}/20${held})`
-            : `${zhEntity(firstName)}贴到跟前了,我先动手!(生命 ${this.hp()}/20${held})`,
+            ? `试炼层发现${zhEntity(firstName)},我主动清怪!(生命 ${this.hp()}/${this.maxHp()}${held})`
+            : `${zhEntity(firstName)}贴到跟前了,我先动手!(生命 ${this.hp()}/${this.maxHp()}${held})`,
       true, hurt,
     );
     this.opts.diag?.write({
       lane: 'combat', event: 'engage',
-      msg: `开打:${firstName}${hurt ? '(挨了打)' : trialClear ? '(试炼主动清怪)' : '(近身触发)'},生命 ${this.hp()}/20`,
+      msg: `开打:${firstName}${hurt ? '(挨了打)' : trialClear ? '(试炼主动清怪)' : '(近身触发)'},生命 ${this.hp()}/${this.maxHp()}`,
       data: { first: firstName, hurt, health: this.bot.health },
     });
     return true;
@@ -1399,7 +1404,7 @@ export class CombatSession {
     if (this.opts.envBusy()) { this.end('env'); return; }
     // 会话级总_cap:振荡(fight↔retreat)会不断重置各分支时限,这道闸只看 engage 起点
     if (now - this.sessionStartedAt > COMBAT_TOTAL_CAP_MS) {
-      this.opts.emit(`缠太久了,我先脱战喘口气——剩下的怪交给距离和时间。(生命 ${this.hp()}/20)`, true, false);
+      this.opts.emit(`缠太久了,我先脱战喘口气——剩下的怪交给距离和时间。(生命 ${this.hp()}/${this.maxHp()})`, true, false);
       this.capCooldownUntil = now + 60_000;
       this.end('timeout');
       return;
@@ -1449,7 +1454,7 @@ export class CombatSession {
     // E3:硬时长。刷怪笼、夜晚开阔地的"索得到敌"可以永久为真,没有这道闸
     // 就是脚本永久持有控制权、人格整场没有手
     if (now >= this.deadlineAt) {
-      this.opts.emit(`打太久了,先收手——还有 ${foes.length} 只在附近,怎么办你来定。(生命 ${this.hp()}/20)`, true, false);
+      this.opts.emit(`打太久了,先收手——还有 ${foes.length} 只在附近,怎么办你来定。(生命 ${this.hp()}/${this.maxHp()})`, true, false);
       this.end('timeout');
       return;
     }
@@ -1461,16 +1466,16 @@ export class CombatSession {
         this.controlSummary.enteredDesperate = true;
         this.desperate = true;
         this.opts.emit(
-          `血被打到 ${this.hp()}/20 了,远程火力下拉开只会挨箭——贴上打!`,
+          `血被打到 ${this.hp()}/${this.maxHp()} 了,远程火力下拉开只会挨箭——贴上打!`,
           true, true,
         );
         this.opts.diag?.write({
           lane: 'combat', event: 'ranged-pressure',
-          msg: `低血远程施压:生命 ${this.hp()}/20,不开放距撤退`,
+          msg: `低血远程施压:生命 ${this.hp()}/${this.maxHp()},不开放距撤退`,
           data: { health: bot.health, fleeHealth: t.fleeHealth, foes: visibleFoes.map((f) => f.name) },
         });
       } else {
-        this.opts.emit(`血被打到 ${this.hp()}/20 了,我先撤!`, true, true);
+        this.opts.emit(`血被打到 ${this.hp()}/${this.maxHp()} 了,我先撤!`, true, true);
         this.beginRetreat('flee');
         return;
       }
@@ -1512,14 +1517,14 @@ export class CombatSession {
       this.lastRealProgressAt = now;
     }
     if (now - Math.max(this.lastProgressAt, this.lastLandedAt) > UNREACHABLE_MS) {
-      this.opts.emit(`够不着${zhEntity(target.name)},不耗了。(生命 ${this.hp()}/20)`, true, false);
+      this.opts.emit(`够不着${zhEntity(target.name)},不耗了。(生命 ${this.hp()}/${this.maxHp()})`, true, false);
       this.end('stuck');
       return;
     }
     // 绝对时限只由实际可达或命中重置，reach 差分只刷新上面的软窗口。
     if (now - Math.max(this.lastRealProgressAt, this.lastLandedAt) > UNREACHABLE_HARD_MS) {
       this.opts.emit(
-        `缠了 ${Math.round(UNREACHABLE_HARD_MS / 1000)} 秒始终够不到${zhEntity(target.name)},不耗了。(生命 ${this.hp()}/20)`,
+        `缠了 ${Math.round(UNREACHABLE_HARD_MS / 1000)} 秒始终够不到${zhEntity(target.name)},不耗了。(生命 ${this.hp()}/${this.maxHp()})`,
         true, false,
       );
       this.end('stuck');
@@ -1529,7 +1534,7 @@ export class CombatSession {
     // 挥刀达到门槛后仍未命中则收工；空挥不刷新命中时间。
     if (this.swings >= NO_DAMAGE_SWINGS && now - this.lastLandedAt > NO_DAMAGE_MS) {
       this.opts.emit(
-        `挥了 ${this.swings} 刀一下都没打到${zhEntity(target.name)},不耗了。(生命 ${this.hp()}/20)`,
+        `挥了 ${this.swings} 刀一下都没打到${zhEntity(target.name)},不耗了。(生命 ${this.hp()}/${this.maxHp()})`,
         true, false,
       );
       this.end('stuck');
@@ -1538,7 +1543,7 @@ export class CombatSession {
 
     if (this.swings === 0 && this.arrows === 0 && this.tridents === 0 && now - this.startedAt > NO_SWING_MS) {
       this.opts.emit(
-        `进场 ${Math.round(NO_SWING_MS / 1000)} 秒一下手都没出上(${zhEntity(target.name)}),不耗了。(生命 ${this.hp()}/20)`,
+        `进场 ${Math.round(NO_SWING_MS / 1000)} 秒一下手都没出上(${zhEntity(target.name)}),不耗了。(生命 ${this.hp()}/${this.maxHp()})`,
         true, false,
       );
       this.end('stuck');
@@ -1624,7 +1629,7 @@ export class CombatSession {
     this.opts.emit(
       `还在打:${foes.length} 只在附近(最近的是${zhEntity(nearest.name)}),` +
         `刀 ${this.swings} 次命中 ${this.meleeLanded()} 次,远程发射 ${this.arrows + this.tridents} 次命中 ${this.rangedLanded} 次,` +
-        `手里是${heldText(bot)},生命 ${this.hp()}/20。`,
+        `手里是${heldText(bot)},生命 ${this.hp()}/${this.maxHp()}。`,
       false, false,
     );
   }
@@ -2578,7 +2583,7 @@ export class CombatSession {
     // 自己什么都挡不住,身体该还给任务;再挨打 `onHurtBy` 照常重开这一场。
     if (timedOut && stalled && now - this.retreatLastHurtAt >= RETREAT_IDLE_MS) {
       this.opts.emit(
-        `跑不动,也没人打我——${nearest < 99 ? `最近的还在 ${Math.round(nearest)} 格外` : '附近也没怪了'},先把手还回去。(生命 ${this.hp()}/20)`,
+        `跑不动,也没人打我——${nearest < 99 ? `最近的还在 ${Math.round(nearest)} 格外` : '附近也没怪了'},先把手还回去。(生命 ${this.hp()}/${this.maxHp()})`,
         true, false,
       );
       this.opts.diag?.write({
@@ -2644,10 +2649,10 @@ export class CombatSession {
       const doneWhy = this.retreatWhy;
       this.opts.emit(
         inWater
-          ? `已拉开威胁并能换气，仍在水面，不是已上岸；交还原任务继续选择交通方式。生命 ${this.hp()}/20。`
+          ? `已拉开威胁并能换气，仍在水面，不是已上岸；交还原任务继续选择交通方式。生命 ${this.hp()}/${this.maxHp()}。`
           : doneWhy === 'flee'
-          ? `跑开了,喘口气。生命 ${this.hp()}/20。`
-          : `撤出来了。生命 ${this.hp()}/20。`,
+          ? `跑开了,喘口气。生命 ${this.hp()}/${this.maxHp()}。`
+          : `撤出来了。生命 ${this.hp()}/${this.maxHp()}。`,
         false, false,
       );
       this.end(doneWhy === 'mc_stop' ? 'mc_stop' : 'flee');
@@ -2714,7 +2719,7 @@ export class CombatSession {
         this.retreatBarehandNoted = true;
         this.opts.diag?.write({
           lane: 'combat', event: 'cornered-barehand',
-          msg: `撤退受阻(${cause})但空手、生命 ${this.hp()}/20 低于 ${line}:不转身还手,继续撤`,
+          msg: `撤退受阻(${cause})但空手、生命 ${this.hp()}/${this.maxHp()} 低于 ${line}:不转身还手,继续撤`,
           data: { cause, hits: this.retreatHits, foe: glued.name, distance: glued.flat, health: bot.health, line },
         });
       }
@@ -2747,10 +2752,10 @@ export class CombatSession {
         ? ',保留手里的远程武器还击' : ',准备换上远程武器还击')
       : this.armMelee(bot);
     const pressure = glued.reach <= 3.2 ? '还咬着我' : '还在远处压着我';
-    this.opts.emit(`跑不掉,${zhEntity(glued.name)}${pressure}——回头打!(生命 ${this.hp()}/20${held})`, true, true);
+    this.opts.emit(`跑不掉,${zhEntity(glued.name)}${pressure}——回头打!(生命 ${this.hp()}/${this.maxHp()}${held})`, true, true);
     this.opts.diag?.write({
       lane: 'combat', event: 'cornered',
-      msg: `撤退失败(${cause}):挨了 ${this.retreatHits} 下,${glued.name}在 ${Math.round(glued.flat * 10) / 10} 格:转身还手,生命 ${this.hp()}/20`,
+      msg: `撤退失败(${cause}):挨了 ${this.retreatHits} 下,${glued.name}在 ${Math.round(glued.flat * 10) / 10} 格:转身还手,生命 ${this.hp()}/${this.maxHp()}`,
       data: { cause, hits: this.retreatHits, foe: glued.name, distance: glued.flat, health: bot.health },
     });
     return true;
@@ -2793,7 +2798,7 @@ export class CombatSession {
       && (retreatStillSaving || this.desperate || (this.bot?.health ?? 0) < this.opts.tuning().fleeHealth))) {
       this.opts.diag?.write({
         lane: 'combat', event: 'stand-down-deferred',
-        msg: `queue:"now" 未夺走救命动作:${environment ? '环境自保' : retreatStillSaving ? (this.retreatWhy === 'creeper-fuse' ? '引爆避险尚未解除' : '撤退中刚挨过打') : `生命 ${this.hp()}/20`}`,
+        msg: `queue:"now" 未夺走救命动作:${environment ? '环境自保' : retreatStillSaving ? (this.retreatWhy === 'creeper-fuse' ? '引爆避险尚未解除' : '撤退中刚挨过打') : `生命 ${this.hp()}/${this.maxHp()}`}`,
         data: { state: this.state, health: this.bot?.health, hits: this.retreatHits },
       });
       return null;
@@ -2832,7 +2837,7 @@ export class CombatSession {
       : '当前已无可见交战目标，未确认目标死亡。';
     this.opts.emit(
       `${what}刀 ${this.swings} 次命中 ${this.meleeLanded()} 次,` +
-        `远程发射 ${this.arrows + this.tridents} 次命中 ${this.rangedLanded} 次;生命 ${this.hp()}/20。`,
+        `远程发射 ${this.arrows + this.tridents} 次命中 ${this.rangedLanded} 次;生命 ${this.hp()}/${this.maxHp()}。`,
       true,
       false,
     );
@@ -2900,7 +2905,7 @@ export class CombatSession {
       msg: `收工(${reason}),${Math.round((Date.now() - this.startedAt) / 1000)}s,` +
         `观察到交战目标死亡 ${[...this.targetDeaths.values()].reduce((a, b) => a + b, 0)}，${this.attributionText()},` +
         `挥刀 ${this.swings} 次命中 ${this.meleeLanded()} 次,` +
-        `远程发射 ${this.arrows + this.tridents} 次命中 ${this.rangedLanded} 次,生命 ${reason === 'death' ? 0 : this.hp()}/20`,
+        `远程发射 ${this.arrows + this.tridents} 次命中 ${this.rangedLanded} 次,生命 ${reason === 'death' ? 0 : this.hp()}/${this.maxHp()}`,
       data: {
         reason, ms: Date.now() - this.startedAt, ...this.killTotals(), targetDeaths: Object.fromEntries(this.targetDeaths),
         swings: this.swings, arrows: this.arrows, tridents: this.tridents, meleeLanded: this.meleeLanded(),

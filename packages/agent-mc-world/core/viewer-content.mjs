@@ -11,7 +11,7 @@ const PACKED_DUST_12111_KEY = viewerVersionOrderKey('1.21.11');
 const PACKED_DUST_261_KEY = viewerVersionOrderKey('26.1');
 // Keep complete 64-point guides after a spell's cosmetic burst, including two guides in one tick.
 // This remains a hard bound; match ServerParticles.batch at the browser boundary.
-export const VIEWER_CONTENT_LIMITS = Object.freeze({ maps: 64, frames: 128, textDisplays: 64, particleBatch: 256, flushMs: 50, range: 80, longDistanceRange: 512 });
+export const VIEWER_CONTENT_LIMITS = Object.freeze({ maps: 64, frames: 128, textDisplays: 64, particleBatch: 128, flushMs: 80, range: 80, longDistanceRange: 512 });
 
 export function supportsViewerContentVersion(version) {
   return typeof version === 'string' && VERSION_RE.test(version) && viewerVersionOrderKey(version) >= MIN_CONTENT_VERSION_KEY;
@@ -127,7 +127,7 @@ export function cachedMapFrame(entity, registry) {
 
 export function createViewerContentBridge(bot, { now = Date.now, schedule = setInterval, unschedule = clearInterval } = {}) {
   if (!supportsViewerContentVersion(bot.version)) throw Error('viewer_content_version_unsupported');
-  const protocol = bot._client, maps = new Map(), frames = new Map(), textEntities=new Map(), textDisplays=new Map(), listeners = new Set(), hooks = [], socketDrainers=new Set(), socketDisposers=new Set();
+  const protocol = bot._client, maps = new Map(), frames = new Map(), textEntities=new Map(), textDisplays=new Map(), textDisplaySigs=new Map(), listeners = new Set(), hooks = [], socketDrainers=new Set(), socketDisposers=new Set();
   let epoch = 0, queue = [], disposed = false;
   const diagnostics = { particles: 0, droppedParticles: 0, mapPatches: 0, rejected: 0, subscriberErrors: 0, cachedFrames: 0, cachedTextDisplays:0, rejectedTextDisplays:0 };
   const nearby = (p, range = VIEWER_CONTENT_LIMITS.range) => !bot.entity?.position || Math.hypot(p.x-bot.entity.position.x, p.y-bot.entity.position.y, p.z-bot.entity.position.z) <= range;
@@ -137,11 +137,16 @@ export function createViewerContentBridge(bot, { now = Date.now, schedule = setI
   function textSnapshot(display) { return {...display,position:{...display.position},translation:{...display.translation},scale:{...display.scale},runs:display.runs.map(r=>({...r}))}; }
   function publishText(entity) {
     const display=decodeTextDisplay(entity,bot.registry);
-    if(!display){diagnostics.rejectedTextDisplays++;if(textDisplays.delete(entity.id))send('textDisplay',{schemaVersion:1,id:entity.id,delete:true});return;}
-    textDisplays.set(display.id,display);send('textDisplay',textSnapshot(display));
+    if(!display){diagnostics.rejectedTextDisplays++;textDisplaySigs.delete(entity.id);if(textDisplays.delete(entity.id))send('textDisplay',{schemaVersion:1,id:entity.id,delete:true});return;}
+    const snapshot = textSnapshot(display);
+    const sig = JSON.stringify(snapshot);
+    if (textDisplaySigs.get(display.id) === sig) return;
+    textDisplaySigs.set(display.id, sig);
+    textDisplays.set(display.id,display);send('textDisplay',snapshot);
   }
   function removeText(id) {
     textEntities.delete(id);
+    textDisplaySigs.delete(id);
     if(textDisplays.delete(id))send('textDisplay',{schemaVersion:1,id,delete:true});
   }
   on(protocol,'spawn_entity',packet=>{
@@ -242,9 +247,9 @@ export function createViewerContentBridge(bot, { now = Date.now, schedule = setI
     if(entity.name!=='text_display')continue;
     const display=decodeTextDisplay(entity,bot.registry);if(!display)continue;
     textEntities.set(entity.id,{...entity,position:pos(entity.position),metadata:{...entity.metadata}});
-    textDisplays.set(entity.id,display);diagnostics.cachedTextDisplays++;
+    textDisplays.set(entity.id,display);textDisplaySigs.set(entity.id,JSON.stringify(textSnapshot(display)));diagnostics.cachedTextDisplays++;
   }
-  function reset() { epoch++; maps.clear(); frames.clear();textEntities.clear();textDisplays.clear(); queue = []; send('contentReset', { schemaVersion: 1 }); }
+  function reset() { epoch++; maps.clear(); frames.clear();textEntities.clear();textDisplays.clear();textDisplaySigs.clear(); queue = []; send('contentReset', { schemaVersion: 1 }); }
   on(bot, 'respawn', reset); on(bot, 'end', reset);
   function snapshot(map) {
     return {schemaVersion:1,epoch,...map,data:Uint8Array.from(map.data),coverage:Uint8Array.from(map.coverage),snapshot:true,x:0,y:0,columns:128,rows:128};
@@ -291,6 +296,6 @@ export function createViewerContentBridge(bot, { now = Date.now, schedule = setI
     subscribe,subscribeSocket,
     flush,
     stats: () => ({ ...diagnostics, epoch, maps: maps.size, frames: frames.size, textDisplays:textDisplays.size, viewers: listeners.size, pendingParticles: queue.length }),
-    dispose() { if (disposed) return; disposed = true; unschedule(timer);for(const close of [...socketDisposers])close();for (const off of hooks) off(); maps.clear(); frames.clear();textEntities.clear();textDisplays.clear(); listeners.clear(); queue = []; }
+    dispose() { if (disposed) return; disposed = true; unschedule(timer);for(const close of [...socketDisposers])close();for (const off of hooks) off(); maps.clear(); frames.clear();textEntities.clear();textDisplays.clear();textDisplaySigs.clear(); listeners.clear(); queue = []; }
   };
 }

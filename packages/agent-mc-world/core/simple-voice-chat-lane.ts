@@ -195,6 +195,7 @@ export class SimpleVoiceChatLane {
   private context: SimpleVoiceChatContext | null = null;
   private codec: (SimpleVoiceChatOpus & { close?(): void }) | null = null;
   private readonly autoUnsupportedBots = new WeakSet<object>();
+  private readonly autoConfirmedBots = new WeakSet<object>();
   private standbyPhase: string | null = null;
   constructor(private readonly options: {
     config: () => SimpleVoiceChatConfig;
@@ -276,7 +277,7 @@ export class SimpleVoiceChatLane {
       this.client = attachSimpleVoiceChat(this.context.bot, {
         opus: this.codec, isAuthenticated: () => this.context!.stillCurrent(),
         compatibilityVersion: cfg.compatibilityVersion || 20,
-        ...(autoMode ? { fallbackCompatibilityVersions: [20, 19, 18], timeoutMs: 6000 } : {}),
+        ...(autoMode ? { fallbackCompatibilityVersions: [20, 19, 18, 17], timeoutMs: 6000 } : {}),
         channelPrefix: probe?.channelPrefix ?? 'voicechat',
         bindHost: cfg.bindHost || '0.0.0.0',
         serverHost:this.options.serverHost?.(), udpPort:cfg.udpPort === 0 ? undefined : cfg.udpPort,
@@ -284,6 +285,10 @@ export class SimpleVoiceChatLane {
         onAudio: this.hearing ? row=>this.hearing?.receive(row) : undefined,
         onState: row => {
           const phase = String(row.state);
+          if (phase === 'secret-received' || phase === 'udp-authenticated' || phase === 'udp-validated') {
+            this.autoConfirmedBots.add(live.bot as unknown as object);
+            this.autoUnsupportedBots.delete(live.bot as unknown as object);
+          }
           if (phase === 'secret-received' || phase === 'closed') viewerAudio?.reset();
           this.options.connectionDiagnostic?.({
             phase,
@@ -295,7 +300,8 @@ export class SimpleVoiceChatLane {
             ...(typeof row.udpAuthenticated === 'boolean' ? { udpAuthenticated: row.udpAuthenticated } : {}),
             ...(typeof row.udpValidated === 'boolean' ? { udpValidated: row.udpValidated } : {}),
           });
-          if (autoMode && phase === 'secret-timeout' && this.context?.bot === live.bot) {
+          if (autoMode && phase === 'secret-timeout' && this.context?.bot === live.bot
+            && !this.autoConfirmedBots.has(live.bot as unknown as object)) {
             this.autoUnsupportedBots.add(live.bot as unknown as object);
             this.standbyPhase = 'auto-unsupported';
             this.disconnect('auto-unsupported');
