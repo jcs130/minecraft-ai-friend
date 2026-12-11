@@ -149,3 +149,39 @@ it('starts a 1.21.4 viewer without a prebuilt pack, bootstraps the actual regist
     await rm(root,{recursive:true,force:true});
   }
 });
+
+it('serves exact-mode mesher.js with no-store, runtime bootstrap and session-busted worker URL to prevent cross-version cache poisoning', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mc-viewer-exact-cache-'));
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const version = '1.21.1', client = 'const workerUrl="mesher.js";', worker = '/* exact worker */', jar = 'b'.repeat(64);
+  let handle: Awaited<ReturnType<typeof startModernViewer>> | undefined;
+  try {
+    for (const file of ['dist/modern-viewer.js', 'public/mesher.js', 'public/mesherWasm.js', 'public/threeWorker.js',
+      'public/atlas-animations.json', `public/blocksStates/${version}.json`, `public/textures/${version}.png`,
+      'render-assets/blockStatesModels.json', 'render-assets/blocksAtlases.json', 'render-assets/itemsAtlases.json']) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), file === 'dist/modern-viewer.js' ? client : file === 'public/mesher.js' ? worker : '{}');
+    }
+    await writeFile(join(root, 'viewer-assets.json'), JSON.stringify({ minecraftVersion: version }));
+    await writeFile(join(root, 'public/asset-source.json'), JSON.stringify({ minecraftVersion: version, clientJarSha256: jar }));
+    await writeFile(join(root, 'viewer-client.json'), JSON.stringify({
+      minecraftVersion: version, clientJarSha256: jar,
+      browserBundleSha256: hash(client), mesherSha256: hash(worker), runtimeRegistryVersion: 1, preset: null,
+    }));
+    const { bot } = viewerBot(version);
+    handle = await startModernViewer(bot as never, { assetsDir: root, port: await freeViewerPort(), remoteTextures: false });
+    expect(handle.resources).toEqual({ mode: 'exact', requestedVersion: version, assetVersion: version });
+    const sessionId = await (await fetch(handle.url + '/live/session')).text();
+    const indexJs = await (await fetch(handle.url + '/index.js')).text();
+    expect(indexJs).toBe(`const workerUrl="mesher.js?s=${sessionId}";`);
+    const mesherRes = await fetch(handle.url + `/mesher.js?s=${sessionId}`);
+    expect(mesherRes.status).toBe(200);
+    expect(mesherRes.headers.get('cache-control')).toBe('no-store');
+    expect(await mesherRes.text()).toBe('importScripts("/viewer-runtime.js");\n' + worker);
+    const atlasRes = await fetch(handle.url + '/atlas-animations.json');
+    expect(atlasRes.headers.get('cache-control')).toBe('no-store');
+  } finally {
+    await handle?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

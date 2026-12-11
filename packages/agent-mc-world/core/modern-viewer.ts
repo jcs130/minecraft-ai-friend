@@ -26,7 +26,7 @@ export const liveViewerScript = `(() => {
   } catch {}
   function mountCamera(target) {
     const nonce = ++loadNonce;
-    const current = frame.getAttribute('src') || '';
+    const current = frame.getAttribute?.('src') || '';
     if (current && current !== 'about:blank') {
       frame.src = 'about:blank';
       setTimeout(() => { if (nonce === loadNonce) frame.src = target; }, 120);
@@ -700,16 +700,26 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const root=selected.directory,assetVersion=selected.assetVersion;
   const resources={mode:selected.mode,requestedVersion:selected.requestedVersion,assetVersion};
   const sharedAssets=createSharedViewerAssets(assetsRoot);
+  const viewerInstance = randomUUID();
+  const mesherSessionQuery = encodeURIComponent(viewerInstance);
   const browserBundle = await verifiedViewerBundle(root, assetVersion);
   if (!browserBundle) throw new Error(`modern viewer: ${assetVersion} 资源不完整 ${root}`);
-  const serveBrowserBundle = createViewerScript(browserBundle);
+  const browserSource = browserBundle.toString('utf8');
+  const sessionBrowserBundle = browserSource.includes('"mesher.js"')
+    ? Buffer.from(browserSource.replaceAll('"mesher.js"', JSON.stringify(`mesher.js?s=${mesherSessionQuery}`)), 'utf8')
+    : browserBundle;
+  const serveBrowserBundle = createViewerScript(sessionBrowserBundle);
   const serveRegistryScript = createViewerScript(viewerRuntimeScript(await viewerRuntimeRegistry(bot.version,require),selected));
   const joinBadge = options.serverJoin ? {
     script: createViewerScript(await readFile(new URL('./viewer-server-join-client/index.js', import.meta.url))),
     style: await readFile(new URL('./viewer-server-join-client/style.css', import.meta.url)),
   } : null;
-  const compatibleMesher=selected.mode==='compatible'
-    ? 'importScripts("/viewer-runtime.js");\n'+await readFile(path.join(root,'public','mesher.js'),'utf8') : null;
+  // Always bootstrap /viewer-runtime.js inside mesher.js and serve it with Cache-Control: no-store
+  // (both exact and compatible modes) so switching servers across Minecraft versions never reuses
+  // a cached worker with a mismatched block-state registry.
+  const serveMesherBundle = createViewerScript(
+    'importScripts("/viewer-runtime.js");\n' + await readFile(path.join(root, 'public', 'mesher.js'), 'utf8'),
+  );
   const { TradeItem, biomes: vanillaBiomes, plainsBiomeId } = viewerVersionRegistry(bot.version,
     require('minecraft-data'), createRequire(require.resolve('mineflayer'))('prismarine-item'));
   const soundRegistry = await loadViewerSoundRegistry(root, bot.version,
@@ -1042,7 +1052,6 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const headTextures = createViewerHeadTextures();
   const captureLeases = new Map<string, ViewerCaptureLease>();
   const agentViews = new AgentViewGallery();
-  const viewerInstance = randomUUID();
   const broadcastAgentViewsUpdated = () => {
     if (closed) return;
     const count = agentViews.list().length;
@@ -1086,7 +1095,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           '<script src="/speech-bubble.js" defer></script><script src="/viewer-hud-compat.js" defer></script><script src="/server-screen.js" defer></script>');
         const joinAssets = joinBadge && !photo && query.get('clean') !== '1' && query.get('photo') !== '1'
           ? '<link rel="stylesheet" href="/viewer-server-join.css"><script src="/viewer-server-join.js" defer></script>' : '';
-        const page=document.replace(/<head\b[^>]*>/i,'$&<script src="/viewer-runtime.js"></script>'+joinAssets);
+        const page=document.replace(/<head\b[^>]*>/i,`$&<script src="/viewer-runtime.js?s=${mesherSessionQuery}"></script>`+joinAssets);
         const readyScript = photo ? page.match(/<script>([\s\S]*?)<\/script>/)?.[1] : undefined;
         const scriptPolicy = "'self' 'unsafe-eval'" + (readyScript
           ? ` 'sha256-${createHash('sha256').update(readyScript).digest('base64')}'` : '');
@@ -1210,15 +1219,15 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         }
       }
       const range = typeof req.headers.range === 'string' ? req.headers.range : undefined;
-      if(relative==='mesher.js'&&compatibleMesher!==null){
-        res.writeHead(200,{'content-type':'application/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
-        res.end(compatibleMesher);return;
+      if (relative === 'mesher.js') {
+        await serveMesherBundle(res, req.headers['accept-encoding']); return;
       }
       if (relative === 'index.js') {
         await serveBrowserBundle(res, req.headers['accept-encoding']); return;
       }
       if (relative === 'text-display-font.json' && await serveViewerAsset(res, path.join(root, 'public'), relative, 'no-store', range)) return;
-      if (await serveViewerAsset(res, path.join(root, 'public'), relative, undefined, range,sharedAssets)) return;
+      const staticCacheControl = /\.(?:js|json|wasm)$/i.test(relative) ? 'no-store' : undefined;
+      if (await serveViewerAsset(res, path.join(root, 'public'), relative, staticCacheControl, range, sharedAssets)) return;
       if(selected.mode==='compatible'){
         const material=relative===`blocksStates/${bot.version}.json`?`blocksStates/${assetVersion}.json`
           :relative===`textures/${bot.version}.png`?`textures/${assetVersion}.png`:null;
