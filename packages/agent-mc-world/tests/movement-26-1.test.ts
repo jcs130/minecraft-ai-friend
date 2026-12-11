@@ -1,4 +1,6 @@
-import '../core/dependency-patches.ts';
+import { patchSourceForTest } from '../core/dependency-patches.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -294,5 +296,27 @@ describe('mineflayer-pathfinder stops like a player (Grim)', () => {
     expect(src).not.toContain('bot.entity.position.x = blockX');
     expect(src).not.toContain('bot.entity.velocity.x = 0');
     expect(src).toContain('No position snap');
+  });
+});
+
+describe('vendored experimental 26.2 dependency patches', () => {
+  it('patches vendored 26.2 physics.js coherently even with Windows CRLF endings and emits single tick_end', () => {
+    const physicsPath = join(import.meta.dirname, '../vendor/experimental-26.2/mineflayer/lib/plugins/physics.js');
+    const crlfSource = readFileSync(physicsPath, 'utf8').replace(/\r?\n/g, '\r\n');
+    const patched = patchSourceForTest(
+      'mineflayer',
+      'lib/plugins/physics.js',
+      crlfSource,
+      '/vendor/experimental-26.2/mineflayer/lib/plugins/physics.js',
+    );
+    // Deferral wrapper and its tick flusher must both apply (never queue packets without flushing).
+    expect(patched).toContain('bot._deferredWrites = []');
+    expect(patched).toContain('bot._inClientTick = true');
+    expect(patched).toContain('const queued = bot._deferredWrites.splice(0)');
+    // Single authoritative tick_end per client tick (no duplicate from vendored tickPhysics).
+    expect(patched.match(/bot\._client\.write\('tick_end'/g)).toHaveLength(1);
+    // Vehicle dismount position tracking and modern sprint sync must both apply on 26.2.
+    expect(patched).toContain('hasCurrentPosition = true');
+    expect(patched).toContain('modernSprinting !== sentSprinting');
   });
 });

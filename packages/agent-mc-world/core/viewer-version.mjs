@@ -42,7 +42,7 @@ export async function selectViewerAssets(root,version) {
     if(error.code==='ENOENT')return [];throw error;
   });
   const candidates=[];
-  for(const directory of [root,...names.filter(entry=>entry.isDirectory()&&/^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(entry.name)).map(entry=>path.join(root,'versions',entry.name))]){
+  for(const directory of [root,...names.filter(entry=>(entry.isDirectory()||entry.isSymbolicLink())&&/^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(entry.name)).map(entry=>path.join(root,'versions',entry.name))]){
     let manifest,client;
     try{
       manifest=JSON.parse(await readFile(path.join(directory,'viewer-assets.json'),'utf8'));

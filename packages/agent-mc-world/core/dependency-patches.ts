@@ -593,6 +593,14 @@ function mutf8ShortString (little) {
       {
         find: `        shouldUsePhysics = true
         bot.jumpTicks = 0`,
+        alternatives: [{
+          find: `    const confirmMove = () => {
+      shouldUsePhysics = true`,
+          replace: `    const confirmMove = () => {
+      // Position acknowledgement does not revoke the server's vehicle attachment.
+      hasCurrentPosition = true
+      shouldUsePhysics = !bot.vehicle`,
+        }],
         replace: `        // A delayed respawn position can arrive after set_passengers.
         // Confirm the packet, but do not simulate walking for a mounted rider.
         hasCurrentPosition = true
@@ -628,10 +636,28 @@ function mutf8ShortString (little) {
         find: `  bot.on('respawn', () => { shouldUsePhysics = false })
   bot.on('login', () => {
     shouldUsePhysics = false`,
+        alternatives: [{
+          find: `  bot.on('respawn', () => {
+    shouldUsePhysics = false`,
+          replace: `  bot.on('respawn', () => {
+    hasCurrentPosition = false
+    shouldUsePhysics = false`,
+        }],
         replace: `  bot.on('respawn', () => { hasCurrentPosition = false; shouldUsePhysics = false })
   bot.on('login', () => {
     hasCurrentPosition = false
     shouldUsePhysics = false`,
+      },
+      {
+        // vendor/experimental-26.2 separates respawn and login handlers across blocks; reset on login too.
+        skipIfMissing: true,
+        find: `  bot.on('login', () => {
+    shouldUsePhysics = false
+    cancelRespawnReply()`,
+        replace: `  bot.on('login', () => {
+    hasCurrentPosition = false
+    shouldUsePhysics = false
+    cancelRespawnReply()`,
       },
       {
         find: `      tickPhysics(now)
@@ -676,6 +702,13 @@ function mutf8ShortString (little) {
       timeAccumulator -= PHYSICS_TIMESTEP`,
       },
       {
+        // vendor/experimental-26.2/mineflayer already writes tick_end inside tickPhysics;
+        // the client-tick wrapper above sends the single authoritative tick_end after tickPhysics.
+        skipIfMissing: true,
+        find: `    if (sendsTickEnd) bot._client.write('tick_end', {})`,
+        replace: `    // tick_end is sent once by the outer client-tick wrapper after tickPhysics`,
+      },
+      {
         // mineflayer #4068 (merged after 4.39.0): drop the tick backlog after an event-loop stall
         // instead of draining it at maxCatchupTicks per interval. Draining a 1 s stall ran 80 ticks/s
         // for a quarter second; Grim's Timer (120 ms drift) flagged it and set the body back in place
@@ -701,6 +734,20 @@ function mutf8ShortString (little) {
           : (state ? 3 : 4),
         jumpBoost: 0
       })`,
+        alternatives: [{
+          find: `    } else if (control === 'sprint') {
+      bot._client.write('entity_action', {
+        entityId: bot.entity.id,
+        actionId: state ? 'start_sprinting' : 'stop_sprinting',
+        jumpBoost: 0
+      })`,
+          replace: `    } else if (control === 'sprint' && !bot.supportFeature('newPlayerInputPacket')) {
+      bot._client.write('entity_action', {
+        entityId: bot.entity.id,
+        actionId: state ? 'start_sprinting' : 'stop_sprinting',
+        jumpBoost: 0
+      })`,
+        }],
         replace: `    } else if (control === 'sprint' && !bot.supportFeature('newPlayerInputPacket')) {
       bot._client.write('entity_action', {
         entityId: bot.entity.id,
@@ -822,6 +869,16 @@ function mutf8ShortString (little) {
       {
         find: `    if (shouldUsePhysics) {
       updatePosition(now)`,
+        alternatives: [{
+          find: `      if (shouldUsePhysics) {
+        updatePosition(now)`,
+          replace: `      if (shouldUsePhysics) {
+        if (bot.supportFeature('newPlayerInputPacket') && modernSprinting !== sentSprinting && bot.entity) {
+          bot._client.write('entity_action', { entityId: bot.entity.id, actionId: modernSprinting ? 'start_sprinting' : 'stop_sprinting', jumpBoost: 0 })
+          sentSprinting = modernSprinting
+        }
+        updatePosition(now)`,
+        }],
         replace: `    if (shouldUsePhysics) {
       if (bot.supportFeature('newPlayerInputPacket') && modernSprinting !== sentSprinting && bot.entity) {
         bot._client.write('entity_action', { entityId: bot.entity.id, actionId: modernSprinting ? 'start_sprinting' : 'stop_sprinting', jumpBoost: 0 })
@@ -874,6 +931,19 @@ function mutf8ShortString (little) {
         // The vanilla teleport reply is PosRot(pos, rot, onGround=false, horizontalCollision=false);
         // it does not change what the next tick compares against for the on-ground status.
         find: `    sendPacketPositionAndLook(pos, newYaw, newPitch, bot.entity.onGround)`,
+        alternatives: [{
+          find: `    sendPacketPositionAndLook(pos, yaw, pitch, false)
+    confirmMove()`,
+          replace: `    if (bot.supportFeature('sendsClientTickEndPacket')) {
+      const keepGround = lastSent.onGround
+      bot._teleportReply = true
+      try { sendPacketPositionAndLook(pos, yaw, pitch, false) } finally { bot._teleportReply = false }
+      lastSent.onGround = keepGround
+    } else {
+      sendPacketPositionAndLook(pos, yaw, pitch, false)
+    }
+    confirmMove()`,
+        }],
         replace: `    if (bot.supportFeature('sendsClientTickEndPacket')) {
       const keepGround = lastSent.onGround
       bot._teleportReply = true
@@ -1640,7 +1710,8 @@ function mutf8ShortString (little) {
 
 /** 对一个文件的源码套用补丁;原文缺失或不唯一时抛错。 */
 function applySourcePatch(patch: SourcePatch, source: string, filename = ''): string {
-  let out = source;
+  // Windows git checkouts (e.g. vendored experimental stacks) can have CRLF while patch templates use LF.
+  let out = source.includes('\r\n') ? source.replace(/\r\n/g, '\n') : source;
   const experimental = filename.replaceAll('\\', '/').includes('/vendor/experimental-26.2/');
   for (const edit of patch.edits) {
     let { find, replace } = edit;
@@ -1683,10 +1754,10 @@ function installDependencyPatches(): void {
   };
 }
 
-export function patchSourceForTest(pkg: string, file: string, source: string): string {
+export function patchSourceForTest(pkg: string, file: string, source: string, filename = `/node_modules/${pkg}/${file}`): string {
   const patch = PATCHES.find((p) => p.pkg === pkg && p.file === file);
   if (!patch) throw new Error(`No patch registered for ${pkg}/${file}`);
-  return applySourcePatch(patch, source, `/node_modules/${pkg}/${file}`);
+  return applySourcePatch(patch, source, filename);
 }
 
 installDependencyPatches();

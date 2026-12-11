@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -72,6 +72,28 @@ describe('selectViewerAssets for Java 26.1', () => {
     } finally {
       expect(dirname(root)).toBe(resolve(tmpdir()));
       expect(root.split(/[\\/]/).at(-1)).toMatch(/^mc-viewer-26-exact-/);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  it('follows symlinked or junction version directories inside versions/ for compatible 26.2 selection', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mc-viewer-link-'));
+    try {
+      const target12111 = join(root, 'store-1.21.11');
+      await mkdir(target12111, { recursive: true });
+      await writeFile(join(target12111, 'viewer-assets.json'), JSON.stringify({ minecraftVersion: '1.21.11' }));
+      await writeFile(join(target12111, 'viewer-client.json'), JSON.stringify({
+        minecraftVersion: '1.21.11', runtimeRegistryVersion: 1, preset: null,
+      }));
+      await mkdir(join(root, 'versions'), { recursive: true });
+      await symlink(target12111, join(root, 'versions', '1.21.11'), process.platform === 'win32' ? 'junction' : 'dir');
+      await expect(selectViewerAssets(root, '26.2')).resolves.toEqual({
+        directory: join(root, 'versions', '1.21.11'),
+        requestedVersion: '26.2',
+        assetVersion: '1.21.11',
+        mode: 'compatible',
+      });
+    } finally {
+      expect(dirname(root)).toBe(resolve(tmpdir()));
       await rm(root, { recursive: true, force: true });
     }
   });
