@@ -570,11 +570,8 @@ export function describeSelfEnclosure(bot: Bot, extraSolid?: Cell): string | nul
   const startCeil = read(start.x, start.y + 2, start.z);
   const roofSummary = startCeil.kind === 'solid'
     ? `，头顶${cellText(startCeil.cell)}${zhName(startCeil.name)}封顶`
-    : '，头顶无封顶（露天竖井/深坑）';
-  const escapeHint = startCeil.kind !== 'solid'
-    ? '头顶露天时优先用 {"skill":"surface"} 垫泥土/方块爬出地面，或仅挖 1–2 格软土墙面开阶梯，也可直接 mc_escape 脱困；切勿用 tool:"hand" 徒手大范围砸石头（会越挖越深且不掉物）'
-    : '请先合成木镐/石镐或仅挖开一面 2 格高门洞脱困（自建/建筑方块加 built:"remove"），不要对石头用 tool:"hand" 大范围徒手强挖；无镐可直用 mc_escape 脱困';
-  return `⚠ 当前被四面实心方块围困在 ${cellText(start)} 约 ${visited.size} 格封闭空间内（${wallSummary}${roofSummary}）；${escapeHint}`;
+    : '，头顶无封顶（露天）';
+  return `⚠ 当前被四面实心方块围住（${cellText(start)}，约 ${visited.size} 格：${wallSummary}${roofSummary}）`;
 }
 
 /** True when placing a solid block at `placeCell` would newly seal the bot inside a small enclosed pit. */

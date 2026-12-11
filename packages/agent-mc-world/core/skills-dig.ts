@@ -24,7 +24,7 @@ import { breakPermissionNote, digBlock, GoalVisibleDigReach, gotoGoal, gotoGoalO
 import { corridorSafe } from './idle-actions.ts';
 import { LEDGER_GUARD_BLOCKS, ledgerBlockFact } from './placed-ledger.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
-import { blockToolData, chooseTool, equipToolFor, harvestToolNames, miningToolPlan, nearBreak, reservedBy, toolKindOf } from './tools.ts';
+import { blockToolData, chooseTool, equipToolFor, miningToolPlan, nearBreak, reservedBy } from './tools.ts';
 import { skillCraft } from './skills-craft.ts';
 import {
   UNTIL_DIG_RADIUS, type UntilHit, formatUntilVeinSummary, summarizeUntilHits,
@@ -295,26 +295,6 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     throw new SkillBlocked(
       `这列在你脚下(人在 ${cellText(feetAtStart)},要挖的 ${ownColumn.length} 格从脚下一直到 y${bottom}),先站到旁边再挖;要就地往下挖用 tunnel 竖井`,
     );
-  }
-
-  if (call.tool === 'hand' && !ctx.clearing) {
-    const hardPickaxeTargets = targets.filter((c) => {
-      const b = blockAtCell(bot, c);
-      if (!b) return false;
-      const def = blockToolData(bot, b.name);
-      if (def?.harvestTools) {
-        return harvestToolNames(bot, def).some((n) => toolKindOf(n) === 'pickaxe');
-      }
-      return /(?:stone|deepslate|cobblestone|granite|diorite|andesite|sandstone|bricks|obsidian|ore|basalt|blackstone|terracotta|concrete)$/u.test(b.name);
-    });
-    if (hardPickaxeTargets.length > 2) {
-      const sampleNames = [...new Set(hardPickaxeTargets.map((c) => zhName(blockAtCell(bot, c)?.name ?? 'stone')))].slice(0, 3).join('、');
-      throw new SkillBlocked(
-        `已拦截徒手强挖：本单含 ${hardPickaxeTargets.length} 块需镐挖掘的硬石/矿石（${sampleNames}），`
-        + '用 tool:"hand" 既极其耗时又不掉物品且容易越挖越深；'
-        + '若在坑/竖井脱困请直接用 {"skill":"surface"} 垫泥土爬出地面或调用 mc_escape，要挖石头请先合成木镐/石镐（tool:"hand" 最多仅允许紧急破拆 ≤2 格硬块）。',
-      );
-    }
   }
 
   const axePrepNote = call.storage === 'remove'

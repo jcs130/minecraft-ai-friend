@@ -359,7 +359,7 @@ function buildCampCraftPool(input: ActivityGachaInput): WeightedCard[] {
         'camp:plan_road_network',
         'camp_craft',
         '规划一条连通各建筑区域的石板道路',
-        '用零开销地形规划把城堡、八角亭、仓库或广场连成路网（自动贴坡阶梯+跨水小桥+路灯），先 VLM 预演验收通过再施工。',
+        '用零开销地形规划把城堡、凉亭、仓库或广场连成路网（自动贴坡阶梯+跨水小桥+路灯），先 VLM 预演验收通过再施工。',
         '先 mc_blueprint {} 看既有建筑锚点，再 mc_blueprint {"plan":{"kind":"road","key":"road-v1","from":"<建筑A>","to":"<建筑B>"}}',
         { tool: 'mc_blueprint', args: {} },
       ),

@@ -215,13 +215,13 @@ const EXCLUDED_WORKER_FACT_PARTS = new Set([
 
 const ROLE_EXTRA_SUFFIXES: Record<MinecraftTaskRole, readonly string[] | null> = {
   builder: ['blueprint', 'check', 'script', 'review_view', 'map', 'memory'],
-  gatherer: ['map', 'memory', 'script', 'options'],
-  explorer: ['map', 'memory', 'options', 'review_view'],
-  maintenance: ['script', 'map', 'memory', 'blueprint'],
+  gatherer: ['map', 'memory', 'script', 'options', 'query', 'guide'],
+  explorer: ['map', 'memory', 'options', 'review_view', 'query', 'guide', 'skills', 'task_action', 'cast'],
+  maintenance: ['script', 'map', 'memory', 'blueprint', 'query'],
   general: null,
 };
 
-const ROLE_BASE_SUFFIXES = ['do', 'observe', 'bag', 'queue', 'escape', 'tool_help', 'help'];
+const ROLE_BASE_SUFFIXES = ['do', 'observe', 'bag', 'queue', 'escape', 'tool_help', 'help', 'window'];
 
 function filterToolsForRole(
   tools: readonly Pick<ToolDef, 'name' | 'description' | 'parameters'>[],
@@ -478,7 +478,12 @@ export async function runMinecraftTask(
     timeout,
     ...[options.signal, options.pauseSignal, connectionSignal].filter(value => value !== undefined),
   ]);
-  const allow = options.tools && new Set(options.tools);
+  const allow = options.tools
+    ? new Set(options.tools.flatMap(name => {
+        const m = /^mc_(.+)$/u.exec(name);
+        return m && client.toolPrefix !== 'mc' ? [name, `${client.toolPrefix}_${m[1]}`] : [name];
+      }))
+    : undefined;
   const watchdogLimit = options.watchdogLimit ?? 3;
   let consecutiveStalls = 0;
   let lastStallKey = '';

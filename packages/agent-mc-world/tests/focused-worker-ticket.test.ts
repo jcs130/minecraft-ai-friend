@@ -368,4 +368,40 @@ describe('Focused Super-Agent Ticket Worker', () => {
       await close();
     }
   });
+
+  it('resolves non-mc toolPrefix (e.g. Qiandengji mymc_*) when allowlist uses mc_* or prefixed names', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      const origTools = client.tools();
+      const mymcTools = [
+        ...origTools.map(t => ({ ...t, name: t.name.replace(/^mc_/u, 'mymc_') })),
+        { name: 'mymc_query', description: 'Qiandengji query', parameters: { type: 'object', properties: {} } },
+      ];
+      const mymcPort = new Proxy(client, {
+        get(target, prop, receiver) {
+          if (prop === 'toolPrefix') return 'mymc';
+          if (prop === 'tools') return () => mymcTools;
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      let seenNames: string[] = [];
+      const result = await runMinecraftTask(mymcPort, 'Explore Qiandengji', {
+        role: 'explorer',
+        cooperative: true,
+        tools: ['mc_do', 'mc_observe', 'mc_bag', 'mymc_query'],
+        decide: async (input) => {
+          seenNames = (input.nativeTools ?? []).map(t => t.name);
+          return { type: 'finish', summary: 'Checked mymc tools' };
+        },
+      });
+      expect(result.status).toBe('reported');
+      expect(seenNames).toContain('mymc_do');
+      expect(seenNames).toContain('mymc_observe');
+      expect(seenNames).toContain('mymc_bag');
+      expect(seenNames).toContain('mymc_query');
+    } finally {
+      await close();
+    }
+  });
 });

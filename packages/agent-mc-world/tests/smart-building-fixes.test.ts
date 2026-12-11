@@ -1575,7 +1575,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(suggestBlueprintSubstitute('barrel')?.to).toBe('chest');
     expect(suggestBlueprintSubstitute('crafting_table')).toBeNull();
 
-    // 2. Open-top shaft self-enclosure suggests surface (not bare-hand stone digging)
+    // 2. Open-top shaft self-enclosure reports objective spatial facts (open top vs roofed) without over-constraining the LLM
     const shaftBot = {
       entity: { position: new Vec3(0.5, 69, 0.5) },
       blockAt: (p: Vec3) => {
@@ -1585,10 +1585,12 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
       },
     } as unknown as Bot;
     const enc = describeSelfEnclosure(shaftBot);
-    expect(enc).toContain('surface');
-    expect(enc).toContain('切勿用 tool:"hand" 徒手大范围砸石头');
+    expect(enc).toContain('头顶无封顶（露天）');
+    expect(enc).not.toContain('切勿用 tool:"hand"');
 
-    // 3. excavate with tool:"hand" rejects bulk (>2) pickaxe-required stone blocks
+    // 3. excavate with tool:"hand" is NOT hard-blocked in code (LLM decides after factual cost info)
+    const ac = new AbortController();
+    ac.abort();
     const stoneBot = {
       registry: registry121,
       entity: { position: new Vec3(0.5, 69, 0.5) },
@@ -1602,7 +1604,7 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     await expect(skillExcavate(
       stoneBot,
       { skill: 'excavate', shape: 'box', anchors: [[1, 69, 0], [2, 70, 1]], tool: 'hand' } as never,
-      { signal: new AbortController().signal } as never,
-    )).rejects.toThrow(/已拦截徒手强挖/);
+      { signal: ac.signal } as never,
+    )).rejects.not.toThrow(/已拦截徒手强挖/);
   });
 });
