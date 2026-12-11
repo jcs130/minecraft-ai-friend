@@ -966,13 +966,15 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
         Array.from({ length: 5 }, () => [0, 0, 0, 0]),
       ],
     };
+    let blockAtImpl = (p: Vec3) => ({
+      name: Math.floor(p.y) === 64 ? 'oak_planks' : 'air',
+      position: p,
+    });
+    let invItems = [{ name: 'jungle_planks', count: 25 }]; // enough for 20 unbuilt, NOT enough for all 40!
     const mockBot = {
-      blockAt: (p: Vec3) => ({
-        name: Math.floor(p.y) === 64 ? 'oak_planks' : 'air',
-        position: p,
-      }),
+      blockAt: (p: Vec3) => blockAtImpl(p),
       inventory: {
-        items: () => [{ name: 'jungle_planks', count: 25 }], // enough for 20 unbuilt, NOT enough for all 40!
+        items: () => invItems,
       },
     };
     (world as unknown as { bridge: { bot: unknown; retune: () => void } }).bridge = { bot: mockBot, retune() {} };
@@ -988,7 +990,24 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(afterAuto.layers[0]![0]![0]).toBe('minecraft:oak_planks');
     expect(afterAuto.layers[1]![0]![0]).toBe('minecraft:jungle_planks');
 
-    // Explicit only_unbuilt:false overrides and replaces the 20 built oak_planks as well.
+    // Cross-family swap (oak_planks -> cobblestone) on an active site ALSO auto-preserves built cells by default!
+    blockAtImpl = (p: Vec3) => ({
+      name: Math.floor(p.y) === 64 && Math.floor(p.x) < 2 ? 'oak_planks' : 'air',
+      position: p,
+    });
+    invItems = [{ name: 'cobblestone', count: 64 }];
+    const crossRes = await call({ replace_material: { key: 'half-built-cabin', from: 'oak_planks', to: 'cobblestone' } });
+    expect(crossRes.failed).not.toBe(true);
+    expect(crossRes.text).toContain('自动保留了现场已建好的 10 格');
+    const afterCross = book.get('half-built-cabin')!.blueprint;
+    expect(afterCross.layers[0]![0]![0]).toBe('minecraft:oak_planks');
+    expect(afterCross.layers[0]![0]![2]).toBe('minecraft:cobblestone');
+    blockAtImpl = (p: Vec3) => ({
+      name: Math.floor(p.y) === 64 ? 'oak_planks' : 'air',
+      position: p,
+    });
+
+    // Explicit only_unbuilt:false overrides and replaces the built oak_planks as well.
     const forceRes = await call({ replace_material: { key: 'half-built-cabin', from: 'oak_planks', to: 'spruce_planks', only_unbuilt: false } });
     expect(forceRes.failed).not.toBe(true);
     const afterForce = book.get('half-built-cabin')!.blueprint;

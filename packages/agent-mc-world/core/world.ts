@@ -8738,9 +8738,8 @@ export class MinecraftWorld implements World {
     let preserveBuilt = op.onlyUnbuilt === true;
     let autoPreserved = false;
     if (op.onlyUnbuilt === undefined && anchor && bot
-      && op.replacements.every((r) => r.y_min === undefined && r.y_max === undefined && sameBuildingMaterialFamily(r.from, r.to))) {
+      && op.replacements.every((r) => r.y_min === undefined && r.y_max === undefined)) {
       const fromIds = new Set(op.replacements.map((r) => blockIdOf(normalizeBlockName(r.from))));
-      const toNames = new Set(op.replacements.map((r) => blockIdOf(normalizeBlockName(r.to)).replace(/^minecraft:/u, '')));
       let totalMatching = 0;
       let matchedBuilt = 0;
       for (let y = 0; y < current.blueprint.layers.length; y++) {
@@ -8755,10 +8754,9 @@ export class MinecraftWorld implements World {
           }
         }
       }
-      const carriedTo = (bot.inventory?.items?.() ?? [])
-        .filter((it) => toNames.has(it.name))
-        .reduce((sum, it) => sum + (it.count ?? 0), 0);
-      if (matchedBuilt >= 16 && totalMatching > matchedBuilt && carriedTo < totalMatching) {
+      // On any already-started blueprint, preserve built lower/existing cells by default unless
+      // the caller explicitly passes only_unbuilt:false or 100% of matching cells are already built.
+      if (matchedBuilt > 0 && totalMatching > matchedBuilt) {
         preserveBuilt = true;
         autoPreserved = true;
       }

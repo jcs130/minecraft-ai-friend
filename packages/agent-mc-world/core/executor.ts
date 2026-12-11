@@ -7001,7 +7001,10 @@ export class Executor {
     }
     if (top === 0) return null;
     const mins = Math.round(BLOCKED_HEADLINE_WINDOW_MS / 60_000);
-    return `⚠ 这一类受阻在过去 ${mins} 分钟里已经是第 ${top} 次\n`;
+    const escalate = top >= 3
+      ? '（勿在主循环继续原地重试：请把清障/备料/续建交由 mc_worker {"action":"start","role":"builder|gatherer","goal":"...","context":"关键坐标与挡路块"} 独立专注处理，或调用 mc_analyze {"op":"diagnose","brief":"..."} 深度查因）'
+      : '';
+    return `⚠ 这一类受阻在过去 ${mins} 分钟里已经是第 ${top} 次${escalate}\n`;
   }
 
   /** 任务终结后继续队列，受阻不自动撤销后续任务；撤单由 mc_stop 决定。 */
