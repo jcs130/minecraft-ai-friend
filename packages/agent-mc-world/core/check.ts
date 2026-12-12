@@ -553,6 +553,17 @@ function missingSamples(site: CheckSite, anchor: PositionXYZ, world: CheckWorld,
     }
     if (out.length >= cap) break;
   }
+  for (const check of site.plan.checks) {
+    if (out.length >= cap) break;
+    const pos: PositionXYZ = [anchor[0] + check.pos[0], anchor[1] + check.pos[1], anchor[2] + check.pos[2]];
+    const cell = world.cell(...pos);
+    if (!cell || !isAirState(cell.state)) continue;
+    const [x, y, z] = check.mainPos;
+    const main = world.cell(anchor[0] + x, anchor[1] + y, anchor[2] + z);
+    const step = site.plan.steps[check.mainStep];
+    if (step && main && blueprintStepStateMatches(step, main.state))
+      out.push(zhName(blockIdOf(check.state)) + ' 的伴随格在 ' + posText(pos));
+  }
   return out;
 }
 
@@ -575,7 +586,7 @@ export function blueprintCheckText(site: CheckSite | null, key: string, world: C
   const distance = position ? Math.hypot(...anchor.map((v, i) => v - position[i])) : null;
   const head = `蓝图「${site.key}」对上 ${diff.matched}/${diff.total} 格,绑定原点 ${posText(anchor)}`
     + (distance === null ? '' : `(距当前位置直线 ${distance.toFixed(1)} 格)`);
-  if (diff.missing === 0 && conflicts === 0 && diff.unknown === 0) {
+  if (diff.remaining.length === 0 && diff.matched === diff.total && diff.missing === 0 && conflicts === 0 && diff.unknown === 0) {
     return { verdict: 'ok', text: `${head},整张图都到位了` };
   }
   const bits: string[] = ['尚未通过完整核验'];

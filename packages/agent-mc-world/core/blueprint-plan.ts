@@ -703,9 +703,13 @@ export function diffBlueprint(
   };
 
   const done = new Set<number>();
+  // A door/bed counts once in placeCells. A missing companion invalidates only
+  // a matched main cell, never the entire merged step or a second material.
+  const matchedPairs = new Set<string>();
   const placements: Record<number, PositionXYZ[]> = {};
   for (const step of plan.steps) {
     const expectId = blockIdOf(step.state);
+    const paired = plan.checks.length > 0 && multiPartRole(step.state).role === 'main';
     // 可转换基材由执行器原地加工，不计清场冲突；豁免集包含全部等价源方块。
     const baseIds = new Set(
       step.method.kind === 'use' && step.method.baseItem
@@ -729,6 +733,7 @@ export function diffBlueprint(
             && !placementGeometryMatches(step.state, actual);
           if (actualId !== expectId || wrongGeometry) needed?.push(local);
           if (actualId === expectId && !wrongGeometry && blueprintFunctionalStateMatches(step, actual)) {
+            if (paired) matchedPairs.add(local.join(','));
             matched++; continue;
           }
           stepDone = false;
@@ -748,6 +753,7 @@ export function diffBlueprint(
     const pos = toWorld(anchor, check.pos);
     const raw = read(pos[0], pos[1], pos[2]);
     if (raw === null) {
+      if (matchedPairs.delete(check.mainPos.join(','))) matched--;
       unknown++;
       done.delete(check.mainStep);
       continue;
@@ -755,6 +761,10 @@ export function diffBlueprint(
     const actual = normalizeBlockName(raw);
     const expectId = blockIdOf(check.state);
     if (placementGeometryMatches(check.state, actual)) continue;
+    if (matchedPairs.delete(check.mainPos.join(','))) {
+      matched--;
+      missing++;
+    }
     done.delete(check.mainStep);
     if (blockIdOf(actual) === expectId) note(check.pos, pos, check.state, actual, 'wrong-block');
     else if (!isAirState(actual)) note(check.pos, pos, expectId, blockIdOf(actual), 'wrong-block');
