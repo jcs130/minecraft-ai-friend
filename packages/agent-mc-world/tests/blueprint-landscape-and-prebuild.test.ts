@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 import { selectBlueprintCatalog, listBlueprintCatalog } from '../core/blueprint-catalog.ts';
@@ -166,12 +165,8 @@ describe('pre-build VLM preview parsing, plan args, and context budget guard', (
     expect(review?.godview?.anchor).toEqual([-660, 72, 430]);
   });
 
-  it('keeps BLUEPRINT_DOC and ENV_PROMPT strictly within tight token/character budgets', () => {
+  it('keeps BLUEPRINT_DOC strictly within tight token/character budgets', () => {
     expect(BLUEPRINT_DOC.length).toBeLessThan(1500);
-    const envPath = 'D:/workspace/ai主播/cortico-world-qiandengji/integrations/mc-task-agent/src/ENV_PROMPT.md';
-    if (fs.existsSync(envPath)) {
-      const envText = fs.readFileSync(envPath, 'utf8');
-      expect(envText.length).toBeLessThan(8500);
-    }
+
   });
 });

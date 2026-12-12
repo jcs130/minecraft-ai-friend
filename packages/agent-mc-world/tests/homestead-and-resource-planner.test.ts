@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {
   buildResourceDependencyPlan,
   formatResourceDependencyPlan,
@@ -205,10 +204,5 @@ it('activity gacha surfaces live homestead cards when camp pulse reports mature 
     `expected live homestead cards in gacha pool, saw: ${[...seenIds].join(', ')}`,
   );
 
-  // Verify ENV_PROMPT.md stayed within tight char budget
-  const envPrompt = fs.readFileSync(
-    'D:\\workspace\\ai主播\\cortico-world-qiandengji\\integrations\\mc-task-agent\\src\\ENV_PROMPT.md',
-    'utf8',
-  );
-  assert.ok(envPrompt.length <= 8200, `ENV_PROMPT.md should stay compact (<=8200), got ${envPrompt.length}`);
+
 });

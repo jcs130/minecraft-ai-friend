@@ -571,7 +571,7 @@ export function describeSelfEnclosure(bot: Bot, extraSolid?: Cell): string | nul
   const roofSummary = startCeil.kind === 'solid'
     ? `，头顶${cellText(startCeil.cell)}${zhName(startCeil.name)}封顶`
     : '，头顶无封顶（露天）';
-  return `⚠ 当前被四面实心方块围住（${cellText(start)}，约 ${visited.size} 格：${wallSummary}${roofSummary}）`;
+  return `⚠ 当前被四面实心方块围困（${cellText(start)}，约 ${visited.size} 格：${wallSummary}${roofSummary}）。先找出口；仅确认是自己搭建且允许拆除时用 excavate built:"remove"，应急空手 tool:"hand" 可能无掉落。`;
 }
 
 /** True when placing a solid block at `placeCell` would newly seal the bot inside a small enclosed pit. */

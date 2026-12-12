@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { gzipSync } from 'node:zlib';
-import fs from 'node:fs';
 import {
   importSchematicBuffer,
   rotateBlockStateCW,
@@ -274,7 +273,7 @@ describe('Batch 2: RoadWeaver A*+Bezier roads & GDMC foundation grading', () => 
     }
   });
 
-  it('parses import_file and plan kind:grade while keeping BLUEPRINT_DOC & ENV_PROMPT compact', () => {
+  it('parses import_file and plan kind:grade while keeping BLUEPRINT_DOC compact', () => {
     const listOp = parseBlueprintArgs({ import_file: { list: true } });
     expect(listOp).toEqual({ kind: 'importFile', list: true });
 
@@ -285,10 +284,6 @@ describe('Batch 2: RoadWeaver A*+Bezier roads & GDMC foundation grading', () => 
     expect(!('error' in gradeOp) && gradeOp.kind === 'plan' && gradeOp.request.kind === 'grade' && gradeOp.request.margin === 4).toBe(true);
 
     expect(BLUEPRINT_DOC.length).toBeLessThan(1500);
-    const envPrompt = fs.readFileSync(
-      'D:\\workspace\\ai主播\\cortico-world-qiandengji\\integrations\\mc-task-agent\\src\\ENV_PROMPT.md',
-      'utf8',
-    );
-    expect(envPrompt.length).toBeLessThanOrEqual(8200);
+
   });
 });

@@ -34,7 +34,7 @@ export function openVoxelQuery(bot: Bot, input: VoxelInput): VoxelQuery {
     origin: [Math.floor(bot.entity.position.x),Math.floor(bot.entity.position.y),Math.floor(bot.entity.position.z)], bounds: [...input.bounds], offset: 0 };
   try {
     const [body, mac, extra] = input.cursor.split('.'), received = Buffer.from(mac ?? '', 'base64url'), expected = signature(body);
-    if (extra !== undefined || received.length !== expected.length || !timingSafeEqual(received, expected)) throw Error('signature');
+    if (extra !== undefined || received.toString('base64url') !== mac || received.length !== expected.length || !timingSafeEqual(received, expected)) throw Error('signature');
     const q = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as VoxelQuery;
     if (q.v !== 1 || q.scope !== id || q.dimension !== dimension || input.format !== undefined && q.format !== input.format) throw Error('scope');
     return q; // Only this module can issue a signed, bounded Query.

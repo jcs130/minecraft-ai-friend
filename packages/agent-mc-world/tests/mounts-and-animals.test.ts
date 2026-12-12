@@ -649,7 +649,7 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
     const mountList = listWorkRoutines('mounts').map(r => r.id);
     expect(mountList).toEqual(['ride_route', 'tame_and_saddle_mount']);
     const animalList = listWorkRoutines('animals').map(r => r.id);
-    expect(animalList).toEqual(['tame_pet', 'breed_pair', 'tame_and_saddle_mount']);
+    expect(animalList).toEqual(['tame_pet', 'breed_pair', 'tame_and_saddle_mount', 'camp_animal_care']);
     expect(() => listWorkRoutines('invented')).toThrow('未知工作脚本分类');
   });
 });

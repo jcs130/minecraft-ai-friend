@@ -67,7 +67,7 @@ it('counts actual preemption once, excludes queued escape requests, and expires 
     vi.setSystemTime(Date.now() + 180_001);
     await send(160);
     expect(w.voluntaryTravelCutTimes).toHaveLength(1);
-    expect((await send(180)).text).toContain('累计主动打断移动 2 次');
+    expect((await send(180)).text).toContain('累计主动打断进行中任务 2 次');
   } finally { h.close(); }
 });
 

@@ -332,13 +332,14 @@ describe('open-water swim guards, journey cues, bobbing tolerance & goal focus',
       // 1st voluntary now-cut -> allowed without churn warning
       const r2 = await mcDo.handler({ queue: 'now', steps: [{ skill: 'goto', at: [120, 64, 0] }] }, ctx) as { failed?: boolean; text: string };
       expect(r2.failed).not.toBe(true);
-      expect(r2.text).not.toContain('已累计主动打断移动');
+      expect(r2.text).not.toContain('已累计主动打断进行中任务');
 
       // 2nd voluntary now-cut within 3 minutes -> still admitted, appends observational churn note
       const r3 = await mcDo.handler({ queue: 'now', steps: [{ skill: 'goto', at: [140, 64, 0] }] }, ctx) as { failed?: boolean; text: string };
       expect(r3.failed).not.toBe(true);
-      expect(r3.text).toContain('已累计主动打断移动 2 次');
-      expect(r3.text).toContain('append/afterCheckpoint');
+      expect(r3.text).toContain('已累计主动打断进行中任务 2 次');
+      expect(r3.text).toContain('append');
+      expect(r3.text).toContain('afterCheckpoint');
     } finally {
       r.close();
       vi.useRealTimers();

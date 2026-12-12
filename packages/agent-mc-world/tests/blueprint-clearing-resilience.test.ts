@@ -166,7 +166,7 @@ describe('blueprint clearing & placement engineering resilience', () => {
       }, ctx);
 
       expect(text).toContain('我这一趟放上了 2 步');
-      expect(text).toContain('游标到 2/3');
+      expect(text).toContain('连续游标 2/3');
       expect(text).toContain('高层（第 2 层及以上）');
       expect(partial).toHaveBeenCalled();
       expect(r.placed).toEqual([

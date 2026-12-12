@@ -3609,7 +3609,10 @@ export class MinecraftWorld implements World {
           attempt === 0
             ? `[Minecraft] 与服务器断开(${reason})。${willReconnect ? '正在自动重连。' : ''}`
             : `[Minecraft] 还是没连上(这是第 ${attempt + 1} 次:${reason})。${willReconnect ? '继续重连。' : ''}`,
-          attempt === 0,
+          attempt === 0 || !willReconnect,
+          attempt > 0 && willReconnect
+            ? { trigger: 'piggyback', deliver: false, meta: { reconnectAttempt: attempt + 1 } }
+            : undefined,
         );
       },
       onAlarm: (text) => this.emit('minecraft.event', `[Minecraft] ${text}`, true),
@@ -4611,10 +4614,27 @@ export class MinecraftWorld implements World {
     };
     const isFreshQuery = typeof args.query === 'string' && !('requestId' in args);
     if (connected && isFreshQuery && needsCommandPacingWait(bot)) {
-      return withCommandPacing(bot, signal, dispatch);
+      return this.paceConnectedCommand(bot, signal, dispatch);
     }
     return dispatch();
   }
+  protected async paceConnectedCommand<T>(bot: Bot, signal: AbortSignal | undefined, send: () => T | Promise<T>): Promise<T | ToolOutcome> {
+    const generation = this.queryGeneration();
+    const revision = readWorldIdentity(bot).revision;
+    try {
+      return await withCommandPacing<T | ToolOutcome>(bot, signal, () => {
+        if (this.shuttingDown || bot !== this.bridge?.bot || this.bridge.connectionState?.ready === false
+          || generation !== this.queryGeneration() || revision !== readWorldIdentity(bot).revision || !this.bridge.connected) {
+          return { failed: true, text: '等待期间游戏连接或世界已变化，命令未发送。' };
+        }
+        return send();
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:')) return { failed: true, text: error.message };
+      throw error;
+    }
+  }
+
   protected bodyInhibitReason: string | null = null;
   private bodyInhibitHold: QueueHoldToken | null = null;
 
@@ -4806,7 +4826,7 @@ export class MinecraftWorld implements World {
         });
         const liveBot = this.bridge?.bot;
         if (liveBot && chat.line.trimStart().startsWith('/') && needsCommandPacingWait(liveBot)) {
-          return withCommandPacing(liveBot, ctx.signal, send);
+          return this.paceConnectedCommand(liveBot, ctx.signal, send);
         }
         return send();
       },
@@ -12057,7 +12077,7 @@ export class MinecraftWorld implements World {
           const eligible = replyEligibility === 'eligible';
           if (eligible) {
             this.reopenMemoryWindow(3);
-            this.noteDirectChatAddress(row.speaker.name, 'public', now);
+            // Voice has its own verified reply binding. It must not unlock public text or whispers.
           }
           const claimed = eligible && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
             row.text, observedAt, row.utteranceId, address, binding);

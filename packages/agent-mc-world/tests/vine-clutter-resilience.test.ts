@@ -290,7 +290,7 @@ describe('vine & replaceable clutter resilience', () => {
       }, ctx);
 
       expect(bot.blockAt(new Vec3(2, 65, 0)).name).toBe('cobblestone');
-      expect(receipt).toContain('自然藤蔓/杂物');
+      expect(receipt).toContain('自然藤蔓/薄雪/垫脚');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

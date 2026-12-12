@@ -132,7 +132,7 @@ export function scanHomesteadPulse(
   options: { center?: CellXYZ; radius?: number; lightThreshold?: number } = {},
 ): HomesteadPulse | null {
   const pos = bot.entity?.position;
-  if (!pos) return null;
+  if (!pos || typeof bot.blockAt !== 'function') return null;
   const center: CellXYZ = options.center ?? [Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)];
   const radius = Math.max(6, Math.min(16, Math.floor(options.radius ?? 12)));
   const lightThreshold = Math.max(0, Math.min(7, Math.floor(options.lightThreshold ?? 3)));

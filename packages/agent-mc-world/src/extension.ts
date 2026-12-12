@@ -150,6 +150,6 @@ export type { VoiceTranscript } from '../core/svc-hearing.ts';
 export type {ProximityVoiceConfig,ProximityVoiceContext,GameVoiceReceipt} from '../core/proximity-voice-lane.ts';
 export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, ProximityVoiceResult, NearbyVoiceHearing} from './proximity-voice.ts';
 
-export { mountServerProfile } from '../core/server-profiles.ts';
+export { mountServerProfile, withCommandPacing, commandPacingWaitMs, needsCommandPacingWait } from '../core/server-profiles.ts';
 export { validateServerGuide } from '../core/server-guide.ts';
 export * from '../core/spatial-contracts.ts';

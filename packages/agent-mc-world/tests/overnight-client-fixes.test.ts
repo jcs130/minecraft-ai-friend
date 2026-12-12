@@ -81,7 +81,7 @@ describe('overnight client reliability fixes', () => {
     cleanups.push(r.close);
     Object.assign(r.bot, {
       username: 'Fixture',
-      players: { Kirito: { username: 'Kirito', uuid: '8ae995f9-5944-48c9-b720-0ab91bdfff09' } },
+      players: { FixturePeer: { username: 'FixturePeer', uuid: '8ae995f9-5944-48c9-b720-0ab91bdfff09' } },
       supportFeature: (name: string) => r.bot.registry.supportFeature(name),
     });
     r.bot._client.state = 'play';
@@ -101,7 +101,7 @@ describe('overnight client reliability fixes', () => {
     const mcQuery = r.world.tools().find(t => t.name === 'mc_query')!;
     const ctx = { role: 'test', log: r.host.log, callId: 'c1' } as unknown as ToolCallContext;
 
-    const p1 = mcChat.handler({ to: 'Kirito', text: 'hello', proactive: true }, ctx) as Promise<ToolOutcome>;
+    const p1 = mcChat.handler({ to: 'FixturePeer', text: 'hello', proactive: true }, ctx) as Promise<ToolOutcome>;
     const chatRes = await p1;
     expect(chatRes.failed, chatRes.text).not.toBe(true);
     expect(commandPacingWaitMs(r.bot)).toBeGreaterThan(0);
@@ -110,7 +110,7 @@ describe('overnight client reliability fixes', () => {
     expect(queryRes.data).toMatchObject({ phase: 'replied' });
     // Also test reverse order: query immediately followed by /msg whisper!
     const q2 = mcQuery.handler({ query: 'self' }, ctx) as Promise<ToolOutcome>;
-    const c2 = mcChat.handler({ to: 'Kirito', text: 'second msg', proactive: true }, ctx) as Promise<ToolOutcome>;
+    const c2 = mcChat.handler({ to: 'FixturePeer', text: 'second msg', proactive: true }, ctx) as Promise<ToolOutcome>;
     const [q2Res, c2Res] = await Promise.all([q2, c2]);
     expect(q2Res.failed, q2Res.text).not.toBe(true);
     expect(c2Res.failed, c2Res.text).not.toBe(true);
@@ -120,7 +120,7 @@ describe('overnight client reliability fixes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mc-mem-summary-'));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const book = new GameMemoryBook(dir);
-    const longSummary = '千灯纪主线第三章黑旗营地侦察阶段已完成并交付，' + '详细记录'.repeat(60);
+    const longSummary = '任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任任🗺' + '详细记录'.repeat(60);
     expect(longSummary.length).toBeGreaterThan(180);
     const ctx = { scope: { realm: 'r', account: 'a', agent: 'c' }, dimension: 'minecraft:overworld' };
     const saved = book.execute({
@@ -128,11 +128,11 @@ describe('overnight client reliability fixes', () => {
       kind: 'task',
       summary: longSummary,
       content: 'full detail here',
-      source: { kind: 'agent_note', speaker: 'Cormy', reference: 'task:1' },
+      source: { kind: 'agent_note', speaker: 'Fixture', reference: 'task:1' },
     }, ctx) as { saved: boolean; entry: { summary: string } };
     expect(saved.saved).toBe(true);
     expect(saved.entry.summary.length).toBeLessThanOrEqual(180);
-    expect(saved.entry.summary.endsWith('…')).toBe(true);
+    expect(saved.entry.summary).toBe('任'.repeat(178) + '…');
   });
 
   it('preflight rejects bot.on/once/off EventEmitter calls in mc_script while ignoring strings/comments', () => {

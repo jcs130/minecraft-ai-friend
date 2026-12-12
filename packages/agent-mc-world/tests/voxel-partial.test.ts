@@ -80,7 +80,7 @@ describe('actual bounded voxel results', () => {
   it.each(['tampered','other-connection','dimension','respawn','end'])('does not silently reanchor a %s continuation',reason=>{
     const {bot,reads}=scene(),r=query(bot,{mode:'voxels',bounds:[-5,-3,-5,5,5,5]});
     const input=structuredClone(r.next.arguments.steps[0]);let target=bot;
-    if(reason==='tampered')input.cursor=input.cursor.slice(0,-2)+'aa';
+    if(reason==='tampered')input.cursor=input.cursor.slice(0,-2)+(input.cursor.endsWith('aa')?'bb':'aa');
     if(reason==='other-connection')target=scene().bot;
     if(reason==='dimension')bot.game.dimension='the_nether';
     if(reason==='respawn')bot.emit('respawn');

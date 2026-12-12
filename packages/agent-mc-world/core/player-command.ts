@@ -102,7 +102,9 @@ export function playerCommandTool(options: {
       if (needsCommandPacingWait(pacingTarget)) {
         try {
           return await withCommandPacing(pacingTarget, ctx?.signal, submitCommand);
-        } catch {
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:')) return fail(error.message);
+          if (!ctx?.signal?.aborted) throw error;
           return fail('命令请求已取消。');
         }
       }

@@ -317,7 +317,7 @@ export const GAME_MEMORY_TOOL: Omit<ToolDef, 'handler'> = {
     input: { type: 'object', maxProperties: 12, description: 'Service/experience/scene-operation arguments. Local note fields stay at the top level.' }, requestId: stringField(128),
     id: stringField(48), expectedRevision: { type: 'integer', minimum: 1 }, revision: { type: 'integer', minimum: 1 },
     kind: { type: 'string', enum: [...KINDS] },
-    summary: { ...stringField(180), description: 'Concise 1..180-char headline (longer remember/revise summaries are clipped cleanly).' },
+    summary: { ...stringField(6000), description: 'Concise 1..180-char headline (longer remember/revise summaries are clipped cleanly).' },
     content: stringField(6000),
     source: { type: 'object', additionalProperties: false, required: ['kind'],
       description: 'Required top-level attribution for remember/revise, e.g. {"kind":"agent_note","speaker":"<name>","reference":"<task or receipt>"}.',
@@ -915,7 +915,7 @@ export class GameMemoryBook {
       }
       const rawSummary = args.summary ?? (sampled ? 'Runtime observation' : undefined);
       const normalizedSummary = typeof rawSummary === 'string' && rawSummary.trim().length > 180
-        ? rawSummary.trim().slice(0, 179).trimEnd() + '…'
+        ? rawSummary.trim().slice(0, 179).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() + '…'
         : rawSummary;
       version = { revision: (existing?.versions.length ?? 0) + 1, recordedAt: new Date(now).toISOString(), kind,
         summary: text(normalizedSummary, 'summary', 180),

@@ -113,7 +113,7 @@ export interface GodViewShowcaseEvent {
 
 export const GODVIEW_COMPACT_SCHEMA = {
   type: 'object',
-  description: 'Close-up 3D drone/orbit/compare/rehearse (<=96m): {blueprint?, anchor?:[x,y,z], target?, camera_at?, bounds?, layout?:compare|rehearse|quad|hero|iso_top, isolate?:cutout|ghost|off, azimuth?, elevation?, distance?, label?}.',
+  description: '3D drone (<=96m): {blueprint?, anchor?:[x,y,z], target?, camera_at?, bounds?, layout?:compare|rehearse|quad|hero|iso_top, isolate?:cutout|ghost|off, azimuth?, elevation?, distance?, label?}.',
 } as const;
 
 export const GODVIEW_CAMERA_SCHEMA = {
