@@ -107,6 +107,10 @@ it('uses actual visible snapshot blocks, never a hidden chest or a map guessed f
     w.collectGoalExploration(Date.now());
     expect(w.goalTable().list[0].exploration).toBeUndefined();
     r.bot._client.emit('login', { worldName: world });
+    // The provisional pre-login board cannot assert a task in a known map.
+    expect(w.goalTable().list).toEqual([]);
+    w.setGoal(add);
+    expect(w.goalTable().list).toHaveLength(1);
     r.set(2, 65, 0, 'chest');
     (r.bot as any).findBlocks = () => [r.bot.entity.position.floored().offset(2, 1, 0)];
     const blocker = () => r.bot.blockAt(r.bot.entity.position.floored().offset(1, 1, 0));

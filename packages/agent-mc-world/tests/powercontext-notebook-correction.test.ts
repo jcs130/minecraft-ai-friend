@@ -231,7 +231,10 @@ it('does not block independent prepared context for local-only revision history'
 });
 
 it('replicates corrections from two map owners sharing a service and retires the related prepared context', async () => {
-  const s = setup(), owners = ['map-a', 'map-b'].map(realm => ({ ...ctx, scope: { ...ctx.scope, realm }, serviceScope: ctx.scope }));
+  // Match the actual World binding, including two maps with the same overworld physics.
+  const s = setup(), owners = ['map-a', 'map-b'].map(name => ({ ...ctx,
+    scope: { ...ctx.scope, realm: JSON.stringify([ctx.scope.realm, ['vanilla-world', 'minecraft:' + name]]) },
+    serviceScope: ctx.scope }));
   const input = { query: 'old route', max_bytes: 4000 };
   const prepare = { action: 'service', operation: 'prepare', input };
   const initial = await s.service.execute(prepare, owners[0], cfg);
@@ -241,15 +244,24 @@ it('replicates corrections from two map owners sharing a service and retires the
   cache.put(binding, unrelated, 'prepare', input, { content: 'Separate owner' });
 
   const saved = await Promise.all(owners.map(owner => s.service.execute(note, owner, cfg)));
+  expect(saved[0].scopeKey).toBe(serviceScope);
+  expect(saved[1].scopeKey).not.toBe(saved[0].scopeKey);
   const corrected = await Promise.all(owners.map((owner, i) =>
     s.service.execute(revision((saved[i].entry as { id: string }).id), owner, cfg)));
   for (const result of corrected) expect(result).toMatchObject({ saved: true, entry: { revision: 2 }, index: { status: 'stored' } });
   const puts = s.calls.filter(call => call.method === 'PUT');
   expect(puts.map(call => call.headers['If-Match'])).toEqual(['"revision:1"', '"revision:1"']);
   expect(new Set(puts.map(call => call.path)).size).toBe(2);
+  for (const [i, owner] of owners.entries()) {
+    const local = await s.reopen().execute({ action:'search', dimension:'*' }, owner);
+    expect((local.entries as {id:string}[]).map(e => e.id)).toEqual([(saved[i].entry as {id:string}).id]);
+  }
   expect(cache.get(binding, unrelated, 'prepare', input)).toMatchObject({ result: { content: 'Separate owner' } });
+  const attempts = s.request.mock.calls.length;
+  await expect(s.reopen().execute(prepare, owners[0], cfg)).rejects.toThrow('shared by multiple notebooks');
+  expect(s.request.mock.calls.length).toBe(attempts);
   s.mode.offline = true;
-  await expect(s.reopen().execute(prepare, owners[0], cfg)).rejects.toThrow('Memory service');
+  await expect(s.reopen().execute(prepare, owners[0], cfg)).rejects.toThrow('shared by multiple notebooks');
   expect(cache.get(binding, serviceScope, 'prepare', input)).toBeNull();
 });
 
@@ -265,4 +277,21 @@ it('bounds the whole correction rather than giving each sequential read a fresh 
   });
   expect(await slow.execute(revision(id), ctx, { ...cfg, timeoutMs: 100 })).toMatchObject({ index: { status: 'unverified' } });
   expect(s.calls.some(x => x.method === 'PUT')).toBe(false);
+});
+
+it('does not return or cache a broad prepared answer if another owner starts replication in flight', async () => {
+  const s = setup();
+  const other = { ...ctx, scope:{...ctx.scope,realm:'another-world'} };
+  const prepare = { action: 'service', operation: 'prepare', input:{query:'route', max_bytes:4000} };
+  const service = new GameMemoryService(s.book, s.dir, async (url, init) => {
+    if (String(url).endsWith('/v1/context/prepare')) {
+      expect((await s.service.execute(note, other, cfg)).saved).toBe(true);
+      return json({schema:'powercontext.prepared-context.v1',status:'ready',content:'foreign',content_bytes:7});
+    }
+    return s.request(url,init);
+  });
+  await expect(service.execute(prepare,ctx,cfg)).rejects.toThrow('shared by multiple notebooks');
+  const scope = (await s.service.execute({action:'search',query:''},ctx)).scopeKey as string;
+  expect(new MemoryKnowledgeCache(s.dir).get(memoryKnowledgeBinding(cfg,scope),scope,'prepare',prepare.input)).toBeNull();
+  await expect(s.reopen().execute(prepare,ctx,{...cfg,scopeId:'independent'})).resolves.toMatchObject({status:'confirmed'});
 });

@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readdir } from 'node:fs/promises';
 import { GameMemoryLearning } from './game-memory-learning.ts';
 import { OperationExperienceBook } from './operation-experience.ts';
 import { JitRlBook } from './jitrl.ts';
@@ -225,10 +226,16 @@ export class GameMemoryService {
           throw new Error('Wait for native world identity before remote learning');
       }
       const scope = this.book.execute({ action: 'search', limit: 1, query: '' }, ctx).scopeKey;
-      if (args.operation === 'prepare' && cfg.mode === 'remote' && cfg.provider === 'powercontext'
-        && await this.hasPendingPowerCorrection(cfg, String(scope), ctx, signal))
-        throw new Error('A local notebook correction has unconfirmed remote replication; use local search and explicitly reconcile sync before prepared remote recall');
-      return new GameMemoryLearning(this.directory, this.request).execute(args, String(scope), cfg, signal);
+      const prepare = args.operation === 'prepare' && cfg.mode === 'remote' && cfg.provider === 'powercontext';
+      if (prepare) {
+        await this.requirePrivatePowerScope(cfg, String(scope));
+        if (await this.hasPendingPowerCorrection(cfg, String(scope), ctx, signal))
+          throw new Error('A local notebook correction has unconfirmed remote replication; use local search and explicitly reconcile sync before prepared remote recall');
+      }
+      const result = await new GameMemoryLearning(this.directory, this.request).execute(args, String(scope), cfg, signal);
+      // A sibling world may have started replicating while the HTTP request was in flight.
+      if (prepare) await this.requirePrivatePowerScope(cfg, String(scope));
+      return result;
     }
     if (args.action === 'replication') {
       if (Object.keys(args).some(k => !['action', 'limit', 'offset'].includes(k))) throw new Error('replication only accepts limit and offset');
@@ -344,6 +351,29 @@ export class GameMemoryService {
       ...(verifiedAt !== undefined ? { verifiedAt } : {}),
       ...(entityRefs !== undefined ? { entityRefs } : {}),
     };
+  }
+
+  /**
+   * PowerContext prepare accepts a whole service scope, unlike atomic search
+   * which validates exact local IDs, hashes and kinds. Refuse broad summaries
+   * on a known shared target. Only list filenames on explicit prepare, never
+   * read other owners' notes. Sharded ledgers retain their legacy index.
+   */
+  private async requirePrivatePowerScope(cfg: GameMemoryConfig, scope: string) {
+    const dir = this.directory;
+    if (!dir) return;
+    const names = async (path: string): Promise<string[]> => {
+      try { return await readdir(path); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+    };
+    const [notes, replicas] = await Promise.all([names(dir), names(join(dir, 'replicas'))]);
+    const targets = new Set(replicas);
+    for (const file of notes) {
+      const owner = /^([a-f0-9]{64})\.(?:json|archive\.jsonl)$/.exec(file)?.[1];
+      if (!owner || owner === scope || !targets.has(memoryTarget(cfg, owner) + '.json')) continue;
+      new MemoryKnowledgeCache(dir).invalidatePrepared(memoryKnowledgeBinding(cfg, scope), scope);
+      throw new Error('Memory service Scope shared by multiple notebooks. Use scoped search or configure a dedicated native-world Scope for prepare.');
+    }
   }
 
   private async hasPendingPowerCorrection(cfg: GameMemoryConfig, scope: string, ctx: GameMemoryContext, signal?: AbortSignal) {
