@@ -10,7 +10,15 @@ import type {
   WorkerConversationItem,
 } from './task-agent.ts';
 
+/** Stable level identity for persistence. Revision is only a live dispatch fence. */
+export function taskLevel(world: import('../contracts/world-scope.ts').WorldIdentityObservation | undefined): string | undefined {
+  if (!world) return undefined; // legacy body port with no native identity capability
+  if (!world.key) return world.source === 'unknown' && world.revision === 0 ? undefined : '';
+  return JSON.stringify([world.key, world.uuid ?? null, world.instanceId ?? null]);
+}
+
 export interface StoredGoal {
+  level?: string;
   goal: string;
   role?: MinecraftTaskRole;
   context?: string;

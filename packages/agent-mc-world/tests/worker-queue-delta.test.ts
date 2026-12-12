@@ -65,5 +65,59 @@ it('does not merge queue samples from different level identities', async()=>{
     dimension='minecraft:other';
     return {type:'call',tool:'mymc_queue',args:{}};
   }});
-  expect(result.steps.map(step=>step.text)).toEqual(['full original 1','full original 2']);
+  expect(result.status).toBe('interrupted');
+  expect(result.steps).toHaveLength(0);
+});
+
+function scoped() {
+  const port=fixture(), base=port.currentFacts;
+  let key='minecraft:first', revision=1;
+  port.currentFacts=()=>({...base(),world:{schema:'agent-mc-world-identity/v1',key,uuid:null,instanceId:null,dimensionType:'minecraft:overworld',source:'vanilla-login',revision,observedAt:null}});
+  return {port, move(next:string){key=next;revision++}};
+}
+it('does not expose or overwrite a ticket from another level on the same connection',async()=>{
+  const {port,move}=scoped();
+  const worker=new MinecraftTaskWorker(port,{decide:async()=>({type:'blocked',summary:'only in original world'})});
+  worker.start('site','r','work on first world');
+  await worker.settled('site','r');
+  move('minecraft:second');
+  expect(worker.status('site','r')).toBeNull();
+  expect(worker.inspectTicket('site')).toBeNull();
+  expect(await worker.reconcile('site','r')).toBeNull();
+  expect(worker.listTickets()).toHaveLength(0);
+  expect(()=>worker.resume('site','r')).toThrow();
+  expect(()=>worker.start('site','r','second')).toThrow();
+  worker.start('site2','r','new site');
+  await worker.settled('site2','r');
+  move('minecraft:first');
+  expect(worker.listTickets().map(t=>t.id)).toEqual(['site']);
+});
+it('keeps old unscoped checkpoints hidden when the native map is now available',async()=>{
+  const port=fixture(), worker=new MinecraftTaskWorker(port,{decide:async()=>({type:'blocked',summary:'legacy'})});
+  worker.start('old','r','old');
+  await worker.settled('old','r');
+  port.currentFacts=scoped().port.currentFacts;
+  expect(worker.inspectTicket('old')).toBeNull();
+  expect(()=>worker.resume('old','r')).toThrow();
+});
+it('does not run the next step after transit and does not expose delayed results',async()=>{
+  const {port,move}=scoped();
+  let decisions=0;
+  port.call=async()=>{ move('minecraft:second'); return {text:'first receipt'}; };
+  const worker=new MinecraftTaskWorker(port,{decide:async()=>{decisions++;return {type:'call',tool:'mymc_queue',args:{}}}});
+  worker.start('work','r','one');
+  const result=await worker.settled('work','r');
+  expect(result).toMatchObject({status:'interrupted',steps:[]});
+  expect(decisions).toBe(1);
+  move('minecraft:first');
+  expect(worker.inspectTicket('work')?.status).toBe('interrupted');
+});
+it('supports cancellation by original run/ID when disconnected without disclosing the old ticket',async()=>{
+  const {port}=scoped();
+  const worker=new MinecraftTaskWorker(port,{decide:async()=>({type:'blocked',summary:'legacy'})});
+  worker.start('site','r','first');
+  const settled=worker.settled('site','r');
+  port.currentFacts=fixture().currentFacts;
+  expect(worker.cancel('site','r')).toEqual({id:'site',run:'r',status:'cancelling',result:null});
+  expect((await settled).steps).toEqual([]);
 });

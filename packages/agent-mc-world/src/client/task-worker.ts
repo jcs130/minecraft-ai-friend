@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ToolDef } from './contracts.ts';
 import { capModelText } from './context-budget.ts';
-import { MinecraftTaskStore, type StoredGoal } from './task-store.ts';
+import { MinecraftTaskStore, taskLevel, type StoredGoal } from './task-store.ts';
 import {
   awaitTaskRead, runMinecraftTask, taskVerificationEvidence, workerActionSucceeded,
   type MinecraftTaskBodyPort, type MinecraftTaskDoneCheck, type MinecraftTaskOptions,
@@ -133,7 +133,8 @@ export class MinecraftTaskWorker {
     const doneChecks = sanitizeDoneChecks(startOptions?.doneChecks);
     if (context && context.length > 1500) throw new Error('Task context exceeds 1500 characters.');
     if (doneCriteria && doneCriteria.length > 400) throw new Error('Task doneCriteria exceeds 400 characters.');
-    const existing = this.entry(id);
+    const existing = this.job?.id === id ? this.job.entry : this.store.read(id);
+    if (existing && !this.visible(existing)) throw new Error('Ticket ID is reserved by another or unknown world. Use a new ID.');
     if (existing) {
       if (run !== existing.snapshot.run) throw new Error('Body run does not own this goal');
       if (existing.goal !== goal) throw new Error('Task ID already has a different goal');
@@ -142,16 +143,19 @@ export class MinecraftTaskWorker {
     if (run !== this.body.journal.run) throw new Error('Body run changed. Reconcile the original task before starting a new one.');
     if (this.active) throw new Error(`Another goal is running: ${this.active}`);
     this.checkReady();
+    const level = this.level();
+    if (level === '') throw new Error('World identity unavailable');
     if (!this.options.cooperative) {
       for (const other of this.store.entries()) {
-        if (other.snapshot.result?.status === 'completed') continue;
+        // The live execution/barrier checks still protect the whole body.
+        if (!this.visible(other, level) || other.snapshot.result?.status === 'completed') continue;
         if (this.originalSteps(other).some(step => step.requiresBody && (!step.returned || step.execution?.terminal === false))) {
           throw new Error(`Inspect or reconcile outstanding body writes for task ${other.snapshot.id} in run ${other.snapshot.run} before starting another managed goal.`);
         }
       }
     }
     const entry: StoredGoal = {
-      goal,
+      level, goal,
       ...(role ? { role } : {}),
       ...(context ? { context } : {}),
       ...(doneCriteria ? { doneCriteria } : {}),
@@ -202,6 +206,7 @@ export class MinecraftTaskWorker {
     if (cleanInstruction) resumeParts.push(`Coordinator resume instruction: ${cleanInstruction}`);
     const entry: StoredGoal = {
       ...stored,
+      level: this.level(),
       steps: reconciledSteps,
       steering,
       pausedReason: undefined,
@@ -217,6 +222,7 @@ export class MinecraftTaskWorker {
     const pauseController = new AbortController();
     const signal = this.options.signal ? AbortSignal.any([controller.signal, this.options.signal]) : controller.signal;
     const steering: string[] = [...(entry.steering ?? [])];
+    const revision = this.body.currentFacts()?.world?.revision;
     const owner = {};
     const release = this.options.cooperative ? undefined : this.body.reserveTaskBody?.(owner);
     if (release === null) throw new Error('Another controller owns this body');
@@ -247,7 +253,7 @@ export class MinecraftTaskWorker {
         },
       } : {}),
     }, {
-      id, owner,
+      id, owner, level: entry.level, revision,
       onBefore: facts => { entry.before = facts; this.store.save(entry); },
       onStep: (stage, step) => {
         if (step.execution) this.trackOwnedExecution(step.execution.kind, step.execution.id);
@@ -281,7 +287,7 @@ export class MinecraftTaskWorker {
     const clean = instruction.trim();
     if (!clean || clean.length > 600) throw new Error('Steering instruction must be 1..600 characters.');
     const snapshot = this.status(id, run);
-    if (!this.job || this.job.id !== id || this.job.entry.snapshot.status !== 'running') return snapshot;
+    if (!snapshot || !this.job || this.job.id !== id || this.job.entry.snapshot.status !== 'running') return snapshot;
     this.job.steering.push(clean);
     if (this.job.steering.length > 6) this.job.steering.shift();
     this.job.entry.steering = [...this.job.steering];
@@ -292,13 +298,13 @@ export class MinecraftTaskWorker {
 
   /** 返回当前正在运行的工单标识，供主脑协作抢占判断。 */
   activeTask(): { id: string; run: string } | null {
-    if (!this.job || this.job.entry.snapshot.status !== 'running') return null;
+    if (!this.job || this.job.entry.snapshot.status !== 'running' || !this.visible(this.job.entry)) return null;
     return { id: this.job.id, run: this.job.entry.snapshot.run };
   }
 
   /** 返回当前正在运行的后台工单摘要，用于现场快照与语音解说反馈，避免主脑/解说误判“发呆”。 */
   activeSummary(): MinecraftTaskActiveSummary | null {
-    if (!this.job || this.job.entry.snapshot.status !== 'running') return null;
+    if (!this.job || this.job.entry.snapshot.status !== 'running' || !this.visible(this.job.entry)) return null;
     const entry = this.job.entry;
     let latest: MinecraftTaskStep | undefined;
     let stepCount = 0;
@@ -323,12 +329,13 @@ export class MinecraftTaskWorker {
   listTickets(limit = 8): MinecraftTaskTicketSummary[] {
     const all: StoredGoal[] = [];
     const seen = new Set<string>();
-    if (this.job) {
+    const level = this.level();
+    if (this.job && this.visible(this.job.entry, level)) {
       all.push(this.job.entry);
       seen.add(this.job.id);
     }
     for (const entry of this.store.entries()) {
-      if (!seen.has(entry.snapshot.id)) {
+      if (!seen.has(entry.snapshot.id) && this.visible(entry, level)) {
         seen.add(entry.snapshot.id);
         all.push(entry);
       }
@@ -390,7 +397,10 @@ export class MinecraftTaskWorker {
     const snapshot = this.status(id, run);
     if (snapshot?.result) return snapshot.result;
     if (!snapshot || this.job?.id !== id) throw new Error('Unknown goal task ID');
-    return structuredClone(await this.job.done);
+    const job = this.job;
+    const result = await job.done;
+    return this.visible(job.entry) ? structuredClone(result)
+      : { id, run, status: 'interrupted', summary: 'World changed. Inspect in the original world.', steps: [] };
   }
 
   async wait(id: string, run: string, waitMs: number, signal?: AbortSignal): Promise<MinecraftTaskSnapshot | null> {
@@ -407,12 +417,12 @@ export class MinecraftTaskWorker {
 
   cancel(id: string, run: string): MinecraftTaskSnapshot | null {
     const snapshot = this.status(id, run);
-    if (this.job?.id === id && (this.job.entry.snapshot.status === 'running' || this.job.entry.snapshot.status === 'pausing')) {
+    if (this.job?.id === id && this.job.entry.snapshot.run === run && (this.job.entry.snapshot.status === 'running' || this.job.entry.snapshot.status === 'pausing')) {
       const { entry, controller } = this.job;
       entry.snapshot.status = 'cancelling';
       try { this.store.save(entry); } finally { controller.abort(new Error('Goal cancelled by caller')); }
       this.emit(entry, 'progress', 'cancelling', { status: 'cancelling' });
-      return this.snapshot(entry);
+      return snapshot ? this.snapshot(entry) : { id, run, status: 'cancelling', result: null };
     }
     return snapshot;
   }
@@ -426,6 +436,7 @@ export class MinecraftTaskWorker {
     if (this.active) throw new Error(`Another goal is running: ${this.active}`);
     this.checkReady();
     const state = this.body.executionState();
+    const revision = this.body.currentFacts()?.world?.revision;
     if (state.activeCount || state.detachedCount || state.pendingCalls || state.pendingTactics || this.body.pendingBarrier())
       throw new Error('Wait for outstanding native work before reconciling this goal.');
     const release = this.body.reserveTaskBody?.({});
@@ -449,6 +460,7 @@ export class MinecraftTaskWorker {
       if (entry.before && this.options.verify) {
         await awaitTaskRead(this.body.refreshFacts(signal), signal);
         signal.throwIfAborted();
+        if (!this.visible(entry) || revision !== this.body.currentFacts()?.world?.revision) return null;
         verified = await awaitTaskRead(Promise.resolve(this.options.verify({
           goal: entry.goal,
           trigger: 'reconcile',
@@ -459,6 +471,7 @@ export class MinecraftTaskWorker {
         }, signal)), signal);
       }
       signal.throwIfAborted();
+      if (!this.visible(entry) || revision !== this.body.currentFacts()?.world?.revision) return null;
       const latest = this.body.executionState();
       if (latest.run !== state.run || latest.generation !== state.generation || this.body.status().connection?.ready !== true)
         throw new Error('Body changed while reconciling the goal');
@@ -473,7 +486,7 @@ export class MinecraftTaskWorker {
     const job = this.job;
     if (!job) return;
     // Pause cleanly on graceful host shutdown so the ticket stays resumable across restarts.
-    this.pause('Host shutting down; ticket checkpoint preserved for resume.');
+    if (!this.pause('Host shutting down; ticket checkpoint preserved for resume.')) job.controller.abort();
     await job.done;
   }
 
@@ -487,8 +500,17 @@ export class MinecraftTaskWorker {
       throw new Error('Minecraft body is not ready. No task was created. Retry after the connection is ready.');
   }
 
+  private level(): string | undefined {
+    try { return taskLevel(this.body.currentFacts()?.world); } catch { return ''; }
+  }
+
+  private visible(entry: StoredGoal, level = this.level()): boolean {
+    return level !== '' && (entry.level ?? taskLevel(entry.before?.world)) === level;
+  }
+
   private entry(id: string) {
-    return this.job?.id === id ? this.job.entry : this.store.read(id);
+    const entry = this.job?.id === id ? this.job.entry : this.store.read(id);
+    return entry && this.visible(entry) ? entry : undefined;
   }
 
   private forRun(id: string, run: string) {
@@ -533,7 +555,7 @@ export class MinecraftTaskWorker {
   }
 
   private emit(entry: StoredGoal, phase: 'accepted' | 'progress' | 'terminal', occurrence: string, meta: Record<string, unknown>) {
-    if (!this.options.onEvent) return;
+    if (!this.options.onEvent || !this.visible(entry)) return;
     const { id: taskId, run: bodyRun } = entry.snapshot;
     const type = `minecraft.task_agent.${phase}` as const;
     const id = createHash('sha256').update(JSON.stringify([bodyRun, taskId, phase, occurrence])).digest('hex');

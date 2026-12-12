@@ -1,3 +1,4 @@
+import { taskLevel } from './task-store.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import type { ExecutionReceipt } from '../contracts/protocol.ts';
@@ -186,6 +187,8 @@ export interface MinecraftTaskResult {
 
 /** The worker stores this synchronously before a tool dispatch and as its receipt advances. */
 interface TaskCheckpoint {
+  level?: string;
+  revision?: number;
   id: string;
   owner: object;
   onBefore(facts: MinecraftTaskVerificationInput['before']): void;
@@ -461,10 +464,17 @@ export async function runMinecraftTask(
     ...(report ? { report } : {}),
   });
 
+  const world = client.currentFacts()?.world;
+  const level = checkpoint ? checkpoint.level : taskLevel(before?.world ?? world);
+  const revision = checkpoint ? checkpoint.revision : world?.revision;
+  const sameLevel = () => {
+    const live = client.currentFacts()?.world;
+    return level !== '' && taskLevel(live) === level && live?.revision === revision;
+  };
   const sameBody = () => {
     const state = client.executionState();
     return state.run === initial.run && state.generation === initial.generation && state.phase === 'started'
-      && client.status().connection?.ready === true;
+      && client.status().connection?.ready === true && sameLevel();
   };
   const finalize = async (
     status: MinecraftTaskResult['status'],
@@ -475,6 +485,7 @@ export async function runMinecraftTask(
     if (steps.length > 0 && sameBody() && !options.signal?.aborted) {
       try { await client.refreshFacts(AbortSignal.timeout(1500)); } catch { /* best-effort snapshot refresh */ }
     }
+    if (!sameLevel()) return result(status === 'cancelled' ? status : 'interrupted', 'World changed; do not replay pending actions.');
     const after = (() => { try { return client.currentFacts(); } catch { return undefined; } })();
     const report = buildWorkerOutcomeReport(before, after, steps, startedAtMs, scratchpad);
     return result(status, summary, evidence, report);
@@ -517,6 +528,7 @@ export async function runMinecraftTask(
   try {
     signal.throwIfAborted();
     await awaitTaskRead(client.refreshFacts(signal), signal);
+    if (!sameBody()) return finalize('interrupted', 'World changed before task start.');
     const freshStartFacts = client.currentFacts();
     if (!before) {
       before = freshStartFacts;
@@ -529,6 +541,7 @@ export async function runMinecraftTask(
     const verify = options.verify;
     const verifyGoal = async (trigger: 'step' | 'finish'): Promise<{ evidence?: MinecraftTaskEvidence; feedback?: string }> => {
       await awaitTaskRead(client.refreshFacts(signal), signal);
+      if (!sameBody()) throw new Error('World changed before verification');
       const verified = await awaitTaskRead(Promise.resolve(verify!({
         goal,
         trigger,
@@ -716,11 +729,17 @@ export async function runMinecraftTask(
         requiresBody: client.inspectCall?.(decision.tool, args).requiresBody !== false };
       steps.push(step);
       checkpoint?.onStep('dispatch', step);
+      if (!sameBody()) return finalize('interrupted', 'World changed before dispatch.');
       const reply = await client.call(decision.tool, args, {
         requestId,
         signal,
         ...(options.cooperative ? { workerCall: true } : { taskOwner: owner }),
       });
+      if (!sameBody()) {
+        if (reply.execution) step.execution = executionRef(reply.execution);
+        checkpoint?.onStep('returned', step);
+        return finalize('interrupted', 'World changed during dispatch; reconcile original ID.');
+      }
       step.returned = true;
       step.failed = reply.failed === true;
       const queueRead = decision.tool === client.toolPrefix + '_queue';
