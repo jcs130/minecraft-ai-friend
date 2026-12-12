@@ -219,6 +219,7 @@ import {
   type TaskAdmissionDecision, type TaskAdmissionRejection, type TaskQueueTail, type TaskReport,
 } from './executor.ts';
 import { Aborted, SkillBlocked, SkillNoop, sleep, type BlueprintPlacementIntent } from './skill-context.ts';
+import { liveBlueprintDiff } from './viewer-blueprint-diff.ts';
 import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
@@ -3560,6 +3561,7 @@ export class MinecraftWorld implements World {
       // 工地绑定持续约束自动寻路；显式施工与拆改仍通过各自权限检查。
       blueprintZones: () => this.blueprintPathZones(),
       buildingCatalog: () => this.viewerBuildingCatalog(),
+      buildingDiff: () => this.viewerBuildingDiff(),
       // 成果登记的垫脚过滤:维度在这里合上,寻路器只问「这一格算不算」
       workCell: (x, y, z) => this.works.has(this.bridge?.bot?.game?.dimension ?? 'overworld', x, y, z),
       showTempo: () => this.showTempo(),
@@ -6408,6 +6410,34 @@ export class MinecraftWorld implements World {
       };
     }
     return undefined;
+  }
+
+  private readonly viewerDiffCache = new WeakMap<Bot, { id: string; until: number; pending: ReturnType<typeof liveBlueprintDiff> }>();
+
+  private async viewerBuildingDiff() {
+    const bot = this.bridge?.bot;
+    if (!bot?.entity) return null;
+    const entry = this.viewerBuildingCatalog().find(row => row.totalCells != null && row.totalCells > 0);
+    if (!entry) return null;
+    const design = this.blueprints.get(entry.key);
+    const bound = this.blueprints.binding(entry.key);
+    if (!design || !bound || (!entry.active && !bound.startedAt)) return null;
+    const realm = this.blueprints.realm, dimension = this.blueprints.dimension;
+    const anchor: PositionXYZ = [...bound.anchor];
+    const id = JSON.stringify([realm, dimension, design.key, design.versionId, anchor]);
+    const current = () => {
+      if (this.bridge?.bot !== bot || !bot.entity || this.realmKey() !== realm ||
+          normalizeDimension(bot.game.dimension) !== dimension || this.blueprints.dimension !== dimension || this.blueprints.get(entry.key) !== design ||
+          !this.blueprints.binding(entry.key)?.anchor.every((n, i) => n === anchor[i])) return false;
+      const {x,y,z} = bot.entity.position;
+      return Math.hypot(...[x,y,z].map((n,i) => Math.max(0, anchor[i]-n, n-anchor[i]-entry.size[i]))) <= 40;
+    };
+    if (!current()) return null;
+    const cache = this.viewerDiffCache.get(bot);
+    if (cache && cache.id === id && cache.until > Date.now()) return cache.pending;
+    const pending = liveBlueprintDiff(design, anchor, (x,y,z) => worldStateAt(bot, { x,y,z }), current);
+    this.viewerDiffCache.set(bot, { id, until: Date.now() + 1800, pending });
+    return pending;
   }
 
   private viewerBuildingCatalog(): GodViewBuildingEntry[] {

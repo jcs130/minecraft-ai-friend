@@ -285,6 +285,7 @@ export interface ModernViewerOptions {
   localPlayerSkin?: LocalPlayerSkin | null;
     serverProtocol?: import('./viewer-extension.ts').ViewerServerProtocol;
   agentMana?: () => ViewerSkills['mana'] | undefined;
+  buildingDiff?: () => Promise<Awaited<ReturnType<typeof import('./viewer-blueprint-diff.ts').liveBlueprintDiff>>>;
   buildingCatalog?: () => readonly GodViewBuildingEntry[];
 }
 
@@ -1172,6 +1173,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (pathname === '/server-display') {
         res.writeHead(200, { 'content-type':'application/json', 'cache-control':'no-store' });
         res.end(JSON.stringify(readServerDisplay(bot))); return;
+      }
+      if (pathname === '/buildings/diff') {
+        const site = await options.buildingDiff?.() ?? null;
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ site })); return;
       }
       if (pathname === '/buildings') {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });

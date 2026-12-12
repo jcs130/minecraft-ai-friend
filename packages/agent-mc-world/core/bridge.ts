@@ -166,6 +166,7 @@ export interface BridgeOptions {
   svcViewerAudio?: import('./svc-viewer-audio.ts').SvcViewerAudio;
   viewerServerAddress?: string;
   viewerServerTitle?: string;
+  buildingDiff?: () => Promise<Awaited<ReturnType<typeof import('./viewer-blueprint-diff.ts').liveBlueprintDiff>>>;
   buildingCatalog?: () => readonly import('./visual-godview.ts').GodViewBuildingEntry[];
   performanceBridge?: import('./relay-port.ts').RelayConfiguration;
   remoteTextures?: boolean;
@@ -1860,6 +1861,7 @@ export class Bridge {
             speechSourceId: this.opts.viewerSpeechSourceId,
             svcViewerAudio: this.opts.svcViewerAudio,
             buildingCatalog: this.opts.buildingCatalog,
+            buildingDiff: this.opts.buildingDiff,
             serverJoin: () => {
               if (this.stopped || this._bot !== bot || this.generation !== gen || startup.signal.aborted || !this.connected) return null;
               const socket = (bot._client as { socket?: { remoteAddress?: string } }).socket;
