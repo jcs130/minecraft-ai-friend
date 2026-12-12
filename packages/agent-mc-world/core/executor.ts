@@ -2435,6 +2435,7 @@ export class Executor {
     lastAt: number;
     dimension: string;
     skill: 'goto' | 'tunnel';
+    heightOnly: boolean;
     sampleTarget: { x: number; y: number; z: number };
     lastWhy: string;
   }>();
@@ -4234,15 +4235,21 @@ export class Executor {
     dimension: string,
     skill: 'goto' | 'tunnel',
     target: { x: number; y: number; z: number },
+    heightOnly?: boolean,
   ) {
     const dim = normalizeDimension(dimension);
+    let best;
     for (const entry of this.targetClusterFailures.values()) {
       if (entry.dimension !== dim || entry.skill !== skill) continue;
+      // A failed landing cell says nothing about access to the surface above it.
+      // Record these separately so a route failure cannot inherit their count.
+      if (heightOnly !== undefined && entry.heightOnly !== heightOnly) continue;
+      if (entry.heightOnly && entry.sampleTarget.y !== target.y) continue;
       if (Math.hypot(entry.sampleTarget.x - target.x, entry.sampleTarget.y - target.y, entry.sampleTarget.z - target.z) <= TARGET_CLUSTER_RADIUS) {
-        return entry;
+        if (!best || entry.count > best.count) best = entry;
       }
     }
-    return undefined;
+    return best;
   }
 
   private pruneTargetClusterFailures(now: number): void {
@@ -4260,13 +4267,16 @@ export class Executor {
     failed: boolean,
     why: string,
     now = Date.now(),
+    groundY = false,
   ): void {
     this.pruneTargetClusterFailures(now);
     const dim = normalizeDimension(dimension);
-    const match = this.findTargetClusterEntry(dim, skill, target);
+    const heightOnly = skill === 'goto' && !groundY && /目标那一格站不进人|脚下缺少支撑|\b(?:noStand|noSupport)\b/u.test(why);
     if (!failed) {
+      const match = this.findTargetClusterEntry(dim, skill, target, false);
+      const landing = skill === 'goto' && !groundY && this.findTargetClusterEntry(dim, skill, target, true);
       for (const [k, entry] of this.targetClusterFailures) {
-        if (entry === match || (skill === 'tunnel' && entry.dimension === dim
+        if (entry === match || entry === landing || (skill === 'tunnel' && entry.dimension === dim
           && Math.hypot(entry.sampleTarget.x - target.x, entry.sampleTarget.y - target.y, entry.sampleTarget.z - target.z) <= 16)) {
           this.targetClusterFailures.delete(k);
         }
@@ -4274,6 +4284,7 @@ export class Executor {
       return;
     }
     if (/(?:mc_stop|顶替|World 停止|自保反射|当前已经乘坐载具|前方为长距离水路)/.test(why)) return;
+    const match = this.findTargetClusterEntry(dim, skill, target, heightOnly);
     const sanitizedWhy = maskCoords(why).slice(0, 160);
     if (match) {
       match.count++;
@@ -4282,13 +4293,14 @@ export class Executor {
       match.lastWhy = sanitizedWhy;
       return;
     }
-    const key = `${dim}:${skill}:${target.x},${target.y},${target.z}:${now}`;
+    const key = `${dim}:${skill}:${heightOnly}:${target.x},${target.y},${target.z}:${now}`;
     this.targetClusterFailures.set(key, {
       count: 1,
       firstAt: now,
       lastAt: now,
       dimension: dim,
       skill,
+      heightOnly,
       sampleTarget: { ...target },
       lastWhy: sanitizedWhy,
     });
@@ -4350,7 +4362,9 @@ export class Executor {
     }
     if (!skill || !target) return null;
     this.pruneTargetClusterFailures(now);
-    const entry = this.findTargetClusterEntry(dimensionOf(bot), skill, target);
+    // The parser stores [x,z] as [x,0,z] + groundY. That zero is not a requested height.
+    const entry = this.findTargetClusterEntry(dimensionOf(bot), skill, target,
+      first.skill === 'goto' && first.groundY ? false : undefined);
     const closeRange = Math.hypot(target.x - pos.x, target.y - pos.y, target.z - pos.z) < 10;
     const limit = closeRange ? TARGET_CLUSTER_REFUSE_COUNT + 2 : TARGET_CLUSTER_REFUSE_COUNT;
     if (!entry || entry.count < limit) return null;
@@ -4365,7 +4379,8 @@ export class Executor {
     if (!target || !bot || !pos) return;
     const now = Date.now();
     const dim = dimensionOf(bot);
-    this.recordTargetClusterOutcome('goto', target, dim, failed, why, now);
+    const step = [...steps].reverse().find(s => s.skill === 'goto' && !s.dryRun);
+    this.recordTargetClusterOutcome('goto', target, dim, failed, why, now, step?.skill === 'goto' && !!step.groundY);
     const occupied = why.includes('目标那一格站不进人');
     const near = (entry: (typeof this.spatialFailures)[number]): boolean => entry.dimension === dim
       && (occupied || entry.why.includes('目标那一格站不进人')

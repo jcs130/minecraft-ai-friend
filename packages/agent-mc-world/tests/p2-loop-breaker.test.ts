@@ -37,6 +37,32 @@ function rig() {
 }
 
 describe('P2-A cross-turn blocked-target loop breaker & goal pivot', () => {
+  it.each([
+    [65, '目标那一格站不进人:它和四周都被方块占着'],
+    [0, '目标附近有能容身的空位 (40, 0, 60)，但脚下缺少支撑'],
+  ] as const)('keeps failed landing Y=%i separate from corrected heights and horizontal travel', (y, why) => {
+    const { exec } = rig();
+    try {
+      const ledger = exec as unknown as {
+        recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void;
+      };
+      const goto = (height: number): SkillCall[] => [{ skill: 'goto', at: [40, height, 60] }];
+      for (let i = 0; i < 4; i++) ledger.recordSpatialOutcome(goto(y), true, why);
+      const blocked = () => exec.submitDetailed(goto(y), 'append').rejection?.rule;
+      expect(blocked()).toBe('navigation.repeated-blocked-target');
+      expect(exec.submitDetailed(goto(y + 6), 'append').accepted).toBe(true);
+      expect(exec.submitDetailed([{ skill: 'goto', at: [40, 0, 60], groundY: true }], 'append').accepted).toBe(true);
+      ledger.recordSpatialOutcome(goto(y + 6), false, '');
+      expect(blocked()).toBe('navigation.repeated-blocked-target');
+      ledger.recordSpatialOutcome(goto(y), true, '走不过去: 找不到可行路线');
+      expect(exec.submitDetailed(goto(y + 5), 'append').accepted).toBe(true);
+      ledger.recordSpatialOutcome(goto(y), false, '');
+      expect(exec.submitDetailed(goto(y), 'append').accepted).toBe(true);
+    } finally {
+      exec.shutdown();
+    }
+  });
+
   it('refuses repeated goto attempts to the same 8x8x8 target cluster after 3 failures across 25+ minute day/night cycles', () => {
     const r = rig();
     try {
