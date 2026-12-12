@@ -206,3 +206,28 @@ describe('native SVC shares the playback floor', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+it('mirrors only in-range positional channels without identity and still verifies entity channels', async () => {
+  const viewerAudio = new SvcViewerAudio(), write = vi.fn();
+  viewerAudio.subscribe(write);
+  const lane = new SimpleVoiceChatLane({
+    config: () => ({enabled:true,officialJar:'',javaPath:'',compatibilityVersion:20,viewerAudio:true,asr:{mode:'off'}}),
+    blob: () => ({bytes:speechWav()}), viewerAudio,
+  });
+  const bot = Object.assign(new EventEmitter(), { _client: Object.assign(new EventEmitter(), {state:'play'}) });
+  let ready = true;
+  lane.sync({bot:bot as never,stillCurrent:()=>true,listenerPosition:()=>ready?{x:1,y:64,z:1}:undefined});
+  try {
+    const emit = (media.attach.mock.lastCall![0] as SimpleVoiceChatOptions).onPublicAudio!;
+    const peer = {kind:'incoming' as const,speakerUuid,channelUuid:'anonymous',distance:4,sequence:'0',opus:Buffer.of(1),ended:false};
+    emit(peer);
+    for(const x of [NaN,Infinity,6]) emit({...peer,position:{x,y:64,z:1}});
+    ready = false;
+    emit({...peer,position:{x:3,y:64,z:1}});
+    expect(write).not.toHaveBeenCalled();
+    ready = true;
+    emit({...peer,position:{x:3,y:64,z:1}});
+    expect(write).toHaveBeenCalledOnce();
+    expect(Object.keys(write.mock.calls[0][0]).sort()).toEqual(['ended','opus','self','sequence','stream']);
+    expect(viewerAudio.stats()).toMatchObject({entityFrames:0,positionalFrames:1});
+  } finally { await lane.stop(); }
+});

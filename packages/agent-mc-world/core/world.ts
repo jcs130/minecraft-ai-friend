@@ -12036,6 +12036,8 @@ export class MinecraftWorld implements World {
             || (distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance));
           return { name: resolved.name, uuid, soleNearbyAtStart };
         },
+        listenerPosition: () => this.bridge?.connectionState?.ready === true && bot.entity?.isValid !== false
+          ? bot.entity?.position : undefined,
         nearbySpeaker: (uuid, distance, requireSoleNearby) => {
           const resolved = this.resolveSvcSpeaker(bot, uuid);
           if (!resolved) return false;

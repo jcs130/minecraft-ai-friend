@@ -13,7 +13,12 @@ let sequence = 0n;
 let active = null;
 let closed = false;
 let encoder;
-const maxMonitorPending = 8;
+// A game tick can stall while the socket thread continues at 20ms. Bound
+// outstanding monitor copies to one full 30s broadcast, including its end
+// marker. Never stall the game's send clock waiting for a viewer.
+const maxMonitorPending = 30_000 / SVC_FRAME_MS + 1;
+const maxMonitorBytes = 2 * 1024 * 1024;
+let monitorBytes = 0;
 let monitorPending = 0;
 
 const post = data => parentPort.postMessage(data);
@@ -61,9 +66,10 @@ function writeMic(job, opus, done) {
 }
 
 function monitor(job, opus, ended = false) {
-  if (!job.monitor || monitorPending >= maxMonitorPending) return;
+  if (!job.monitor || monitorPending >= maxMonitorPending || monitorBytes + opus.length > maxMonitorBytes) return;
+  monitorBytes += opus.length;
   monitorPending++;
-  post({ type: 'monitor', generation: job.generation, id: job.id, sequence: job.frames.toString(), opus, ended });
+  post({ type: 'monitor', generation: job.generation, id: job.id, sequence: job.frames.toString(), opus: Uint8Array.from(opus), ended });
 }
 
 function settle(job, state, reason) {
@@ -279,7 +285,10 @@ parentPort.on('message', message => {
       }
       return;
     case 'close': close(); return;
-    case 'monitor-consumed': monitorPending = Math.max(0, monitorPending - 1); return;
+    case 'monitor-consumed':
+      monitorPending = Math.max(0, monitorPending - 1);
+      monitorBytes = Math.max(0, monitorBytes - message.bytes);
+      return;
     case 'start': {
       const { id, generation: requested, whisper, completeSource, blockMedia, wav, monitor } = message;
       if (!isLive(requested, blockMedia)) {

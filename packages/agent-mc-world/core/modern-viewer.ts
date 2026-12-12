@@ -1181,6 +1181,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         const join = closed ? null : options.serverJoin?.();
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: !closed, version: bot.version, resources, ...sessionSlots.status(), content: content?.stats() ?? null,
+          svcAudio: options.svcViewerAudio?.stats() ?? null,
           svcPlaybackDrainSubscribers: options.svcViewerAudio?.drainSubscribers ?? 0,
           serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
           appearance: appearance ? { states: appearance.snapshot().length } : null,
@@ -1311,7 +1312,12 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (enabled === true && !stopSvcAudio) {
         stopSvcAudio = svcViewerAudio.subscribe(frame => {
           if (!socket.connected) return;
-          if (frame) socket.volatile.emit('svcVoice', frame);
+          // A volatile emit silently loses Opus during ordinary chunk writes.
+          // Limit the backlog for slow viewers, not the game's UDP sender.
+          if (frame) {
+            const conn = socket.conn as unknown as { writeBuffer?: unknown[] };
+            if ((conn?.writeBuffer?.length ?? 0) < 32 || frame.ended) socket.emit('svcVoice', frame);
+          }
           else socket.emit('svcVoiceReset');
         }, drainVersion === 1 ? (stream: number) => new Promise<void>((resolve, reject) => {
           if (!socket.connected) { reject(Error('SVC viewer disconnected during playback')); return; }

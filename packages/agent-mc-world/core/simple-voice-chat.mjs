@@ -201,7 +201,8 @@ export function attachSimpleVoiceChat(bot, {
         if (hear || share) {
           const frame = {channelUuid:formatUuid(data,1),speakerUuid:formatUuid(data,17),
             sequence:data.readBigInt64BE(tail).toString(),ended:size===0,opus:Buffer.from(data.subarray(start,tail))};
-          if (share) monitor({ kind: 'incoming', ...frame, distance: data.readFloatBE(tail + 8) });
+          if (share) monitor({ kind: 'incoming', ...frame, distance: data.readFloatBE(tail + 8),
+            ...(data[0] === 4 ? { position: { x: data.readDoubleBE(33), y: data.readDoubleBE(41), z: data.readDoubleBE(49) } } : {}) });
           if (hear) onAudio({kind:data[0]===3?'group':data[0]===4?'positional':'nearby',bytes:size,heard:'unknown', ...frame});
         }
       }
@@ -351,7 +352,7 @@ export function attachSimpleVoiceChat(bot, {
       case 'credit': if (activeUpload?.id === message.id) activeUpload.credit(); break;
       case 'result': if (activeUpload?.id === message.id) activeUpload.finish(message); break;
       case 'monitor':
-        socketWorker?.postMessage({ type: 'monitor-consumed' });
+        socketWorker?.postMessage({ type: 'monitor-consumed', bytes: message.opus.byteLength });
         if (message.generation === generation && activeUpload?.id === message.id && canMonitor()) {
           monitor({ kind: 'outgoing', requestId: message.id, sequence: message.sequence,
             opus: Buffer.from(message.opus), ended: message.ended });

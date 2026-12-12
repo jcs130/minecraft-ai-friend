@@ -49,6 +49,9 @@ export class SvcViewerAudio {
   private lifetime = new AbortController();
   private playback: Promise<void> | null = null;
   private nextId = 1;
+  private readonly counts = { entityFrames: 0, positionalFrames: 0, selfFrames: 0, completedMirrors: 0, droppedMirrors: 0 };
+
+  stats() { return { ...this.counts }; }
 
   constructor(private readonly options: {
     speechFloor?(): SvcSpeechFloorConfig | undefined;
@@ -77,6 +80,7 @@ export class SvcViewerAudio {
   }
 
   reset() {
+    for (const key of Object.keys(this.counts) as (keyof typeof this.counts)[]) this.counts[key] = 0;
     const hadAudio = this.streams.size > 0 || this.playback !== null || this.capture !== null;
     this.streams.clear();
     this.lifetime.abort(Error('connection-changed'));
@@ -121,6 +125,8 @@ export class SvcViewerAudio {
 
   private record(requestId: string, state: SvcBroadcastMirrorEvent['state'],
     detail?: Pick<SvcBroadcastMirrorEvent, 'reason' | 'viewers' | 'frames'>) {
+    if (state === 'played') this.counts.completedMirrors++;
+    if (state === 'dropped') this.counts.droppedMirrors++;
     try { this.options.mirrorReceipt?.({ requestId, state, ...detail }); }
     catch { /* Audio ownership and game delivery do not depend on diagnostics. */ }
   }
@@ -165,6 +171,7 @@ export class SvcViewerAudio {
             }
             if (!wrote) return;
             if (!packet.ended) {
+              this.counts.selfFrames++;
               nextAt += FRAME_MS;
               const now = performance.now();
               if (now - nextAt >= FRAME_MS * 4) nextAt = now;
@@ -230,6 +237,7 @@ export class SvcViewerAudio {
     stream.sequence = sequence;
     stream.ended = packet.ended;
     stream.at = now;
+    if (!packet.ended) this.counts[self ? 'selfFrames' : packet.position ? 'positionalFrames' : 'entityFrames']++;
     const frame = { stream: stream.id, sequence, self, opus: packet.opus, ended: packet.ended };
     for (const listener of this.listeners) listener.write(frame);
   }

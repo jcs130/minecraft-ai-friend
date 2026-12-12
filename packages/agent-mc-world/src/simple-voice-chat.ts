@@ -67,7 +67,7 @@ export interface SimpleVoiceChatClient {
   close(unregister?: boolean): void;
 }
 export type SimpleVoiceChatPublicAudio = { sequence: string; opus: Buffer; ended: boolean } & (
-  { kind: 'incoming'; speakerUuid: string; channelUuid: string; distance: number }
+  { kind: 'incoming'; speakerUuid: string; channelUuid: string; distance: number; position?: { x: number; y: number; z: number } }
   | { kind: 'outgoing'; requestId: string }
 );
 export interface SimpleVoiceChatOptions {

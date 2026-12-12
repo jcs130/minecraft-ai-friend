@@ -134,7 +134,17 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     await expect.poll(() => incoming.length).toBe(4);
     expect(monitored).toEqual([expect.objectContaining({ kind: 'incoming', opus: packetOpus, sequence: '2', distance: 48 })]);
 
-    const normal = await voice.upload(makeWav(110));
+    // A busy game tick used to drop every monitor frame after eight outstanding writes.
+    const location = Buffer.alloc(24);
+    location.writeDoubleBE(-21.5); location.writeDoubleBE(64, 8); location.writeDoubleBE(34.75, 16);
+    const distance = Buffer.alloc(4); distance.writeFloatBE(20);
+    sendToClient!(Buffer.concat([Buffer.from([4]), ids, location, vint(packetOpus.length), packetOpus, Buffer.alloc(8), distance, Buffer.of(0)]));
+    await expect.poll(() => monitored.length).toBe(2);
+    expect(monitored[1]).toMatchObject({ kind: 'incoming', position: { x: -21.5, y: 64, z: 34.75 }, distance: 20 });
+    const uploading = voice.upload(makeWav(750));
+    await expect.poll(() => gameWrites.length, { interval: 5 }).toBeGreaterThan(0);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 360);
+    const normal = await uploading;
     expect(normal.state).toBe('sent');
     await expect.poll(() => gameWrites.length).toBe(normal.frames);
     const outgoing = monitored.filter(frame => frame.kind === 'outgoing');
@@ -148,7 +158,7 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     ownState();
     expect((await voice.upload(makeWav(110), { whisper: true })).state).toBe('sent');
     expect(monitored).toHaveLength(monitorCount);
-    expect(incoming).toHaveLength(5);
+    expect(incoming).toHaveLength(6);
   }, 15_000);
 
   it('parses official SecretPacket order including voiceHost, without exposing the key', () => {

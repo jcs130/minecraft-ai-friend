@@ -50,6 +50,8 @@ export interface SimpleVoiceChatContext {
   /** Optional live server capability probe for mode:'auto'. */
   serverSvcProbe?(): { supported: boolean; channelPrefix: 'voicechat' | 'vc' };
   speaker?(uuid:string):VoiceSpeaker | undefined;
+  /** Current listener feet, only while the world is ready. Never used to infer speaker identity. */
+  listenerPosition?(): { x: number; y: number; z: number } | undefined;
   nearbySpeaker?(uuid: string, distance: number, requireSoleNearby?: boolean): boolean;
   deliver?(row:VoiceTranscript):void;
 }
@@ -316,8 +318,15 @@ export class SimpleVoiceChatLane {
           publicAudioActive: () => viewerAudio.active,
           onPublicAudio: (row: SimpleVoiceChatPublicAudio) => {
             if (!live.stillCurrent()) return;
-            if (row.kind === 'incoming' && (!live.speaker?.(row.speakerUuid) || !Number.isFinite(row.distance) || row.distance <= 0
-                || !live.nearbySpeaker?.(row.speakerUuid, row.distance))) return;
+            if (row.kind === 'incoming') {
+              if (!Number.isFinite(row.distance) || row.distance <= 0) return;
+              if (row.position) {
+                // A server location channel need not represent any registered
+                // entity. Its authenticated coordinates authorize audio only.
+                const me = live.listenerPosition?.(), p = row.position;
+                if (!me || !(Math.hypot(p.x - me.x, p.y - me.y, p.z - me.z) <= row.distance)) return;
+              } else if (!live.speaker?.(row.speakerUuid) || !live.nearbySpeaker?.(row.speakerUuid, row.distance)) return;
+            }
             viewerAudio.publish(row);
           },
         } : {}),
