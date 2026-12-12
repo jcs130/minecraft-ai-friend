@@ -122,8 +122,8 @@ function blueprintCollectSource(bot: Bot, position: Vec3, ctx: SkillContext): st
   if (CROP_MAX_AGE[current.name] !== undefined) return null;
   for (const key of desk.keys()) {
     const site = desk.get(key);
-    // Legacy desks omitted startedAt after binding; explicit null remains a survey-only site.
-    if (!site?.anchor || site.startedAt === null) continue;
+    // A replaced design resets its cursor, but a previously started site is still protected.
+    if (!site?.anchor || (site.startedAt === null && !site.protectExisting)) continue;
     const [x, y, z] = [position.x - site.anchor[0], position.y - site.anchor[1], position.z - site.anchor[2]];
     const [width, height, depth] = site.blueprint.size_xyz;
     if (![x, y, z].every(Number.isInteger) || x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) continue;
@@ -146,7 +146,7 @@ export function isBlueprintYardApronGround(bot: Bot, position: Vec3, ctx: SkillC
   if (!desk || !current || !YARD_GROUND_BULK_BLOCKS.has(current.name)) return false;
   for (const key of desk.keys()) {
     const site = desk.get(key);
-    if (!site?.anchor || site.startedAt === null) continue;
+    if (!site?.anchor || (site.startedAt === null && !site.protectExisting)) continue;
     const [ax, ay, az] = site.anchor;
     const [w, , d] = site.blueprint.size_xyz;
     if (position.x >= ax - 4 && position.x <= ax + w - 1 + 4
@@ -236,6 +236,19 @@ export function visibleBlocks(bot: Bot, ids: number[], maxDistance: number): Vec
     .filter((q) => collectVisible(bot, q));
 }
 
+/** Bulk harvesting must not turn the products of build into its own supply.
+ * Explicit remodels still go through excavate and its separate permission checks. */
+export function protectedCollectWork(bot: Bot, p: Vec3, block: string, ctx: SkillContext): string | null {
+  const works = ctx.works;
+  if (!works || CROP_MAX_AGE[block] !== undefined) return null;
+  const dim = dimensionOf(bot);
+  const work = works.at(dim, p.x, p.y, p.z);
+  if (work?.kind !== 'built' && work?.kind !== 'blueprint') return null;
+  const world = readWorldIdentity(bot).key;
+  if (!works.isVerifiedOwn(dim, p.x, p.y, p.z, block, world)) return null;
+  return cellText(p) + ' 已确认自建，补料请查库存或去工地外找天然原料；拆改请明确指定 excavate';
+}
+
 export async function skillCollect(
   bot: Bot,
   block: string,
@@ -287,6 +300,8 @@ export async function skillCollect(
   const preservedReason = (position: Vec3): string | null => {
     const candidate = bot.blockAt(position);
     if (!candidate) return null;
+    const protectedWork = protectedCollectWork(bot, position, candidate.name, ctx);
+    if (protectedWork) return protectedWork;
     const evidence = structureProtectionEvidence(bot, candidate);
     if (evidence) return structureProtectionNote(evidence);
     if (!exact && isNaturalLogName(candidate.name)) {
@@ -802,6 +817,14 @@ export async function skillFind(
     if (resourceSearch && knownProtectedBreakTarget(bot, p)) {
       deniedSeen.add(`${p.x},${p.y},${p.z}`);
       return false;
+    }
+    if (resourceSearch && ctx.works) {
+      const at = new Vec3(p.x,p.y,p.z);
+      const name = bot.blockAt(at)?.name;
+      if (name && protectedCollectWork(bot, at, name, ctx)) {
+        deniedSeen.add(cellKeyOf(at));
+        return false;
+      }
     }
     const structure = structureSearch ? structureSource(p) : null;
     if (structure) {

@@ -4,6 +4,30 @@ import { mineflayerCallHelp } from './mineflayer-call.ts';
 import { omitContextSchemaAnnotations, withSkillInputSignatures } from './schema-reading.ts';
 import { rankHybridDocuments } from '../../core/unified-retrieval.ts';
 
+/** Opt-in, bounded per-reader delivery. Never share between callers or sessions.
+ * Leave complete schema reads, search, errors and the SDK's structural result untouched. */
+export class ToolHelpWindow {
+  private readonly seen = new Map<string, { text: string; at: number }>();
+  private scope?: string;
+  present(scope: string, args: Record<string, unknown>, outcome: ToolOutcome, now = Date.now()): ToolOutcome {
+    if (this.scope !== scope) { this.seen.clear(); this.scope = scope; }
+    if (!scope || outcome.failed || !outcome.text || typeof args.name !== 'string' ||
+        args.full || args.query !== undefined || outcome.text.length > 8192) return outcome;
+    const key = JSON.stringify([args.name, args.path ?? '']);
+    const prior = this.seen.get(key);
+    if (prior && prior.text === outcome.text && now >= prior.at && now - prior.at < 30000) {
+      return { ...outcome, text: JSON.stringify({
+        protocol: 'agent-mc-tool-help/v1', name: args.name, path: args.path ?? '', status: 'unchanged',
+        next: '同一参数说明刚读过。直接调用目标工具，或指定更细的 path；需要完整约束时传 full:true。'
+      }) };
+    }
+    this.seen.delete(key);
+    if (this.seen.size >= 16) this.seen.delete(this.seen.keys().next().value!);
+    this.seen.set(key, { text: outcome.text, at: now });
+    return outcome;
+  }
+}
+
 const TOOL_HELP_INLINE_CHARS = 3_000;
 
 export const TOOL_HELP_TOOL = {

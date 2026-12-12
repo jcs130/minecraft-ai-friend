@@ -54,6 +54,8 @@ interface BlueprintBinding {
   at: number;
   survey: BlueprintSurvey | null;
   startedAt: number | null;
+  /** Retain protection across a new revision, without carrying over progress. */
+  protectExisting?: boolean;
 }
 
 /** 缓存文件里一份设计的样子:palette 编码,与她交上来的 save 同形 */
@@ -197,6 +199,7 @@ export class BlueprintBook {
               at,
               survey: null,
               startedAt: null,
+              ...(binding.startedAt !== null || binding.protectExisting ? { protectExisting: true } : {}),
             });
           } else {
             space.delete(label.key);
@@ -333,6 +336,7 @@ export class BlueprintBook {
       at: result.at,
       survey: result,
       startedAt: moved ? null : prev.startedAt,
+      ...(!moved && prev.protectExisting ? { protectExisting: true } : {}),
     });
     this.persist();
   }
@@ -593,6 +597,7 @@ export class BlueprintBook {
         ...(typeof bind.totalCells === 'number' ? { totalCells: bind.totalCells } : {}),
         at: typeof bind.at === 'number' ? bind.at : Date.now(),
         survey: bind.survey && typeof bind.survey === 'object' ? bind.survey : null,
+        ...(bind.protectExisting === true ? { protectExisting: true } : {}),
         startedAt: bind.startedAt === null
           ? null
           : typeof bind.startedAt === 'number'

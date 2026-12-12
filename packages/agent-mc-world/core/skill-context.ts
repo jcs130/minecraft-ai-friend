@@ -107,6 +107,7 @@ export interface BlueprintSite {
   survey?: BlueprintSurvey | null;
   /** null 表示只完成了初探，尚未动工；旧施工面可省略。 */
   startedAt?: number | null;
+  protectExisting?: boolean;
 }
 
 export interface BlueprintSurvey {

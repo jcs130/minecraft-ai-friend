@@ -1356,7 +1356,7 @@ const stationFailures = new WeakMap<Bot, Map<string, number>>();
 const STATION_RETRY_MS = 120_000;
 
 function stationFailureKey(bot: Bot, at: { x: number; y: number; z: number; name: string }): string {
-  return `${dimensionOf(bot)}:${at.name}:${at.x},${at.y},${at.z}`;
+  return `${readWorldIdentity(bot).key ?? dimensionOf(bot)}:${at.name}:${at.x},${at.y},${at.z}`;
 }
 
 export function findStations(
@@ -1408,11 +1408,14 @@ export async function ensureStation(
   const failures = stationFailures.get(bot) ?? new Map<string, number>();
   stationFailures.set(bot, failures);
   const candidates: ReturnType<typeof findStations> = [];
+  const canInteractNow = (c: { x: number; y: number; z: number }): boolean =>
+    bot.entity.position.distanceTo(new Vec3(c.x + 0.5, c.y + 0.5, c.z + 0.5)) <= PLACE_REACH
+    && interactionBlockVisible(bot, c);
   for (const s of findStations(bot, 32, kinds)) {
     const why = opts?.skip?.(s) ?? null;
     if (why) { skipped.push(why); continue; }
     const until = failures.get(stationFailureKey(bot, s)) ?? 0;
-    if (until > Date.now()) {
+    if (until > Date.now() && !canInteractNow(s)) {
       skipped.push(`${label} (${s.x}, ${s.y}, ${s.z}) 上次走不过,${Math.ceil((until - Date.now()) / 1000)} 秒内先试别处`);
       continue;
     }
@@ -1426,9 +1429,6 @@ export async function ensureStation(
   // accessible station. Prefer a confirmed existing route, using precisely the
   // same interaction goal as execution. Probes never mark a station unreachable.
   // Bound planning work; unknown/partial results retain the original fallback.
-  const canInteractNow = (c: { x: number; y: number; z: number }): boolean =>
-    bot.entity.position.distanceTo(new Vec3(c.x + 0.5, c.y + 0.5, c.z + 0.5)) <= PLACE_REACH
-    && interactionBlockVisible(bot, c);
   let walking: (typeof candidates)[number] | undefined;
   if (!carried && ctx.probeRoutes && !candidates.some(canInteractNow)) {
     const deadline = performance.now() + 1000;

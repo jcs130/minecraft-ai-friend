@@ -72,3 +72,14 @@ it('cancels selection before taking ownership of the pathfinder', async () => {
   await expect(ensureStation(r.bot, CRAFTING_STATION, r.ctx)).rejects.toThrow();
   expect(goto).not.toHaveBeenCalled(); expect(r.bot.pathfinder.movements.canDig).toBe(true);
 });
+
+it('rechecks a station inside cooldown as soon as the obstruction is removed', async () => {
+  const r = fixture(), table = new Vec3(3, 64, 0);
+  r.set(3,64,0,'crafting_table');
+  r.bot.findBlocks = () => [table];
+  for (const [x,y,z] of [[2,64,0],[4,64,0],[3,65,0],[3,63,0],[3,64,1],[3,64,-1]]) r.set(x,y,z,'stone');
+  await expect(finish(ensureStation(r.bot, CRAFTING_STATION, r.ctx))).rejects.toThrow();
+  await expect(finish(ensureStation(r.bot, CRAFTING_STATION, r.ctx))).rejects.toThrow(/上次走不过/);
+  r.set(2,64,0,'air');
+  expect((await finish(ensureStation(r.bot, CRAFTING_STATION, r.ctx))).x).toBe(3);
+});

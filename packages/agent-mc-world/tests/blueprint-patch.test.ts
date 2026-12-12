@@ -92,7 +92,7 @@ describe('blueprint cell patches', () => {
     expect(await call(accept)).toMatchObject({ failed: true, text: expect.stringContaining('正在放置方块') });
     isBuildingBlueprint.mockReturnValue(false);
     expect(await call(accept)).toMatchObject({ text: expect.stringContaining('锚点已保留') });
-    expect(book.binding('castle')).toMatchObject({ anchor: [10, 64, 20], cursor: 0, startedAt: null, survey: null });
+    expect(book.binding('castle')).toMatchObject({ anchor: [10, 64, 20], cursor: 0, startedAt: null, survey: null, protectExisting: true });
     expect(book.get('castle')?.contentHash).toBe(draft.contentHash);
     expect(await call(accept)).toMatchObject({ text: expect.stringContaining('已经是当前可执行版本') });
     expect(await call({ patch: { key: 'castle', base_content_hash: design.contentHash, edits: [fixed] } }))

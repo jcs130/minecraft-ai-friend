@@ -4782,6 +4782,9 @@ export class MinecraftWorld implements World {
   protected disposeExtension(): void {}
   protected extensionAdmission(_steps: readonly SkillCall[]): string | null { return null; }
   /** Optional non-blocking admission advisory note (e.g. server-specific travel hints). */
+  /** Only trusted, server-specific evidence may contradict a proposed game note. */
+  protected extensionMemoryConflict(_args: Record<string, unknown>): string | null { return null; }
+
   protected extensionAdmissionNote(_steps: readonly SkillCall[]): string | null { return null; }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
@@ -5415,6 +5418,11 @@ export class MinecraftWorld implements World {
         let reserved: ReturnType<MinecraftWorld['activeMemoryWindow']>;
         try {
           ctx.signal?.throwIfAborted();
+          if (args.action === 'remember' || args.action === 'revise') {
+            const conflict = this.extensionMemoryConflict?.(args);
+            if (conflict) return { failed: true, text: this.toolLog('mc_memory', args,
+              JSON.stringify({ saved: false, written: false, reason: 'server_evidence_conflict', message: conflict })) };
+          }
           const window = ctx.role !== 'dream' && ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
           if (window && window.attempts + window.pending >= window.limit) {
             return {
@@ -8517,6 +8525,7 @@ export class MinecraftWorld implements World {
           cursor: bound?.cursor ?? 0,
           survey: bound?.survey ?? null,
           startedAt: bound?.startedAt ?? null,
+          ...(bound?.protectExisting ? { protectExisting: true } : {}),
         };
       },
       keys: () => this.blueprints.keys(),
