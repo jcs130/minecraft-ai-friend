@@ -38,7 +38,9 @@ it('ends unsolicited public drafts without dispatch, side effects or extending t
     clock.mockReturnValue(start + 1_000);
     suppressed(await r.send('天要暗了'), 'burst');
     clock.mockReturnValue(start + 89_000);
-    suppressed(await r.send('一起搭个棚子吧', { proactive: true }), 'spacing');
+    const quiet = await r.send('一起搭个棚子吧', { proactive: true });
+    suppressed(quiet, 'spacing');
+    expect(quiet).toHaveProperty('data.unsolicitedQuietUntil',start+90_000);
     clock.mockReturnValue(start + 90_000);
     await r.send('屋顶用深板岩');
     clock.mockReturnValue(start + 180_000);

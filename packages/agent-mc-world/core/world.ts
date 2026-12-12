@@ -4569,6 +4569,8 @@ export class MinecraftWorld implements World {
             text: this.toolLog(name, args, `[游戏聊天] 触发防刷屏频率限制，本次未发出（${reason}）。本轮发言已结束，未排队。继续行动或 end_turn，无需补发或改道。`),
             failed: true,
             data: { status: 'noop', code: 'PUBLIC_CHAT_SUPPRESSED', reason: cooldown.publicLimit,
+              // Disclosure hint only. Never a timer to enqueue or resend this draft.
+              unsolicitedQuietUntil: now + cooldown.remainingMs,
               sent: false, terminal: true, retryable: false, goal_completed: false },
             meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } },
           };
