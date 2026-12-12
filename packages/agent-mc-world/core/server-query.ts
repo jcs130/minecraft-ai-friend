@@ -146,6 +146,35 @@ const DATA_LIMIT = 8192;
 const MULTIPART_LIMIT = 65536;
 const RECEIPT_TEXT_LIMIT = 7000;
 
+// prismarine-chat truncates toString() at 4096 UTF-16 units. Only recover a
+// machine reply *after* provenance checks. Never mine arbitrary metadata for
+// text or pass a possibly valid-looking truncated prefix to a matcher.
+export function structuredServerReply(component: unknown, rendered: string): string | null {
+  const chunks: string[] = [];
+  let remaining = MULTIPART_LIMIT, nodes = 512;
+  function visit(value: unknown, depth: number): boolean {
+    if (depth > 8 || --nodes < 0 || !value || typeof value !== 'object') return false;
+    const node = value as Record<string, unknown>;
+    const raw = (node.json ?? node) as Record<string, unknown>;
+    if (typeof raw !== 'object' || !raw || node.unsigned || raw.unsigned
+      || ['translate', 'with', 'selector', 'keybind', 'score', 'nbt', 'hoverEvent', 'clickEvent',
+        'hover_event', 'click_event', 'insertion'].some(key => key in raw || key in node)
+      || raw.obfuscated || node.obfuscated) return false;
+    if (node.text !== undefined) {
+      if (typeof node.text !== 'string' || (remaining -= node.text.length) < 0) return false;
+      chunks.push(node.text);
+    }
+    if (node.extra === undefined) return node.text !== undefined;
+    if (!Array.isArray(node.extra) || node.extra.length > nodes) return false;
+    for (const child of node.extra) if (!visit(child, depth + 1)) return false;
+    return true;
+  }
+  if (!visit(component, 0)) return null;
+  const text = chunks.join('').replace(/§[0-9a-flnmokr]/g, '').replace(/\0/g, '');
+  if (!text.startsWith(rendered)) return null;
+  return text.trim();
+}
+
 type Record_ = {
   receipt: ServerQueryReceipt;
   definition: ServerQueryDefinition;

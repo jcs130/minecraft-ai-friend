@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import type { Bot } from 'mineflayer';
 import { MinecraftWorld } from '../core/world.ts';
@@ -12,6 +13,8 @@ import {readWorkerEventView,readSupervisorEventView} from '../src/context.ts';
 
 const accessDenied = 'MC_LAND_ACCESS {"status":"deny","allowed":false,"reason":"land_permission_denied","action":"place","dimension":"minecraft:overworld","x":4,"y":64,"z":0}';
 const accessDeniedText = 'CHECK 你不能破坏这里的方块';
+const ChatMessage = createRequire(createRequire(import.meta.url).resolve('mineflayer'))('prismarine-chat')('1.21.1');
+const report = (subject = 'Fixture') => 'REPORT ' + JSON.stringify({body:'测'.repeat(4500), subject});
 
 class QueryWorld extends MinecraftWorld {
   protected override serverQueryDefinitions(): readonly ServerQueryDefinition[] {
@@ -20,6 +23,8 @@ class QueryWorld extends MinecraftWorld {
         ?{data:{owner:username},ok:true}:null },
       { id:'access',description:'Read-only fixture permission query',command:args=>args.length===0?'/fixture query-access':null,
         matchReply:text=>text===accessDenied || text===accessDeniedText ? {ok:false}:null },
+      {id:'report',description:'Structured report',command:()=>'/fixture report',
+        matchReply:(text,_args,username)=>text === report(username) ? {ok:true,data:{owner:username}} : null},
       {id:'page',description:'Multipart fixture',command:()=>'/fixture page',maxReplyParts:54,
         matchReply:(text,_args,_user,parts=[])=>text.startsWith('ROW ')?{partial:true,data:{item:text.slice(4)}}:
           text===`END ${parts.length}`?{ok:true,data:{items:parts,pendingRewards:null,scope:'requested_page_only'}}:null}];
@@ -44,6 +49,45 @@ async function until(test:()=>boolean) {
 }
 describe('independent server query through the public World tool',()=>{
   const refusal = '打开界面时无法执行指令';
+  it('recovers formatted visible system text through the subject after the real chat cutoff',async()=>{
+    const r=rig();
+    Object.assign((r.world as any).bridge,{connectionState:{ready:true}});
+    const feedback=vi.spyOn(r.world as any,'extensionServerFeedback');
+    const read=call(r,{query:'report'});
+    const body=report();
+    const message=new ChatMessage({text:'REPORT ',extra:[{text:body.slice(7),color:'green'}]});
+    expect(message.toString()).toBe(body.slice(0,4096));
+    r.bot.emit('message',message,'system');
+    expect((await read).data).toMatchObject({phase:'replied',reply:{data:{owner:'Fixture'}}});
+    expect(feedback).toHaveBeenCalledWith(body);
+  });
+  it('never recovers player, mismatched, non-body, oversized or unready replies',async()=>{
+    const r=rig();
+    const bridge=(r.world as any).bridge;
+    bridge.connectionState={ready:true};
+    const feedback=vi.spyOn(r.world as any,'extensionServerFeedback');
+    const read=call(r,{query:'report'});
+    const body=report();
+    const plain=()=>new ChatMessage({text:body});
+    r.bot.emit('message',plain(),'system','player-uuid');
+    r.bot.emit('message',Object.assign(plain(),{unsigned:{text:body}}),'system');
+    r.bot.emit('message',Object.assign(plain(),{toString:()=>body.slice(0,4095)+'x'}),'system');
+    r.bot.emit('message',new ChatMessage({text:body,extra:[{selector:'@a'}]}),'system');
+    r.bot.emit('message',new ChatMessage({text:body,extra:[{translate:'key'}]}),'system');
+    r.bot.emit('message',new ChatMessage({text:body,hoverEvent:{action:'show_text',contents:{text:body}}}),'system');
+    r.bot.emit('message',new ChatMessage({text:body.padEnd(65537)}),'system');
+    await Promise.resolve();
+    bridge.connectionState.ready=false;
+    r.bot.emit('message',plain(),'system');
+    await Promise.resolve();
+    expect(feedback).not.toHaveBeenCalled();
+    bridge.connectionState.ready=true;
+    r.bot.emit('message',new ChatMessage({text:report('Other')}),'system');
+    await Promise.resolve();
+    expect(feedback).toHaveBeenCalledWith(report('Other'));
+    r.bot.emit('message',plain(),'system');
+    expect((await read).data).toMatchObject({phase:'replied',reply:{data:{owner:'Fixture'}}});
+  });
   it.each(['container', 'pending window', 'dialog', 'book'] as const)('keeps the active %s when the server refuses a parallel query',async kind=>{
     const r = rig(true);
     const closeWindow = vi.fn();
@@ -135,7 +179,7 @@ describe('independent server query through the public World tool',()=>{
   it('uses the configured query IDs in the mounted tool schema without adding an execution barrier', () => {
     const r = rig();
     const tool = r.world.tools().find(tool => tool.name === 'mc_query')!;
-    expect(tool.parameters.properties).toMatchObject({ query: { enum: ['self', 'access','page'] } });
+    expect(tool.parameters.properties).toMatchObject({ query: { enum: ['self', 'access','report','page'] } });
     expect(tool.barrierAfter).not.toBe(true);
     expect(tool.endsTurn).not.toBe(true);
     expect(r.said).toEqual([]);

@@ -79,7 +79,7 @@ import { readMapDat } from './level-dat.ts';
 import { Vec3 } from 'vec3';
 import { ServerFeedbackLedger, parseServerActionDenial } from './server-feedback.ts';
 import { ProtectedRegions } from './protection-regions.ts';
-import { ServerQueryLane, serverQueryTool, serverQueryContextNotice, type ServerQueryDefinition } from './server-query.ts';
+import { ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
 import { supervisorEventView } from '../src/client/event-context.ts';
 import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
@@ -11131,7 +11131,8 @@ export class MinecraftWorld implements World {
       let unchangedQueryFeedback = false;
       let independentQueryReply = false;
       if (position === 'system') {
-        const reply = jsonMsg.toString().trim();
+        const renderedReply = jsonMsg.toString();
+        const reply = renderedReply.trim();
         if (reply && !loginMessage && !this.shuttingDown && this.bridge?.bot === bot
           && this.bridge?.connectionState?.ready === true && bot._client.state === 'play'
           && isServerNotice(jsonMsg, position, sender) && this.extensionServerRelayedChat(reply)) {
@@ -11149,9 +11150,13 @@ export class MinecraftWorld implements World {
           if (this.bridge?.bot === bot && !matchedChatMessages.has(jsonMsg) && !this.chatClaimed.has(jsonMsg)
             && !key.startsWith('commands.message.display.') && !key.startsWith('chat.type.')) {
             if (!sender || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(sender)) {
-              independentQueryReply = this.serverQueries.receive(reply, queryGeneration, bot.username || this.chatName(), querySequence);
+              const truncated = renderedReply.length === 4096 && /^(?:[A-Za-z][\w.:-]{0,63} )?\{/.test(reply);
+              const wireReply = !truncated ? reply
+                : !this.shuttingDown && this.bridge?.connectionState?.ready === true && bot._client.state === 'play'
+                  && isServerNotice(jsonMsg, position, sender) ? structuredServerReply(jsonMsg, renderedReply) : null;
+              independentQueryReply = wireReply !== null && this.serverQueries.receive(wireReply, queryGeneration, bot.username || this.chatName(), querySequence);
               if (!independentQueryReply && !extensionConsumed) unchangedQueryFeedback = this.serverActionWait.noteFeedback(reply);
-              this.extensionServerFeedback(reply);
+              if (wireReply !== null) this.extensionServerFeedback(wireReply);
               this.commandInventoryArrival.observe(bot, querySequence, reply);
             }
             // A correlated read result belongs to its query receipt, not to the
