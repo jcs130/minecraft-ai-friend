@@ -7,7 +7,7 @@ import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ToolDef } from './support/host-contract.ts';
-import { attachSimpleVoiceChat, createOfficialOpusCodec, type SimpleVoiceChatClient, type SimpleVoiceChatOpus, type SimpleVoiceChatPublicAudio, type SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
+import { attachSimpleVoiceChat, createOfficialOpusCodec, type SimpleVoiceChatClient, type SimpleVoiceChatOpus, type SimpleVoiceChatOptions, type SimpleVoiceChatPublicAudio, type SimpleVoiceChatResult } from '../src/simple-voice-chat.ts';
 import { inspectVoiceWav } from './proximity-voice.mjs';
 import { resolveMinecraftConnectEndpoint } from './connect-endpoint.ts';
 import type { SvcViewerAudio } from './svc-viewer-audio.ts';
@@ -52,10 +52,20 @@ export interface SimpleVoiceChatContext {
   /** Optional live server capability probe for mode:'auto'. */
   serverSvcProbe?(): { supported: boolean; channelPrefix: 'voicechat' | 'vc' };
   speaker?(uuid:string):VoiceSpeaker | undefined;
+  /** Resolve a server-attested locational channel to the current visible projection, never by name. */
+  positionVoiceSpeaker?(channelUuid:string):string | undefined;
   /** Current listener feet, only while the world is ready. Never used to infer speaker identity. */
   listenerPosition?(): { x: number; y: number; z: number } | undefined;
   nearbySpeaker?(uuid: string, distance: number, requireSoleNearby?: boolean): boolean;
   deliver?(row:VoiceTranscript):void;
+}
+
+type HearingFrame = Parameters<NonNullable<SimpleVoiceChatOptions['onAudio']>>[0];
+const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function inRange(live:SimpleVoiceChatContext, position: HearingFrame['position'], distance:number) {
+  const me=live.listenerPosition?.();
+  return !!me && !!position && Number.isFinite(distance) && distance > 0
+    && Math.hypot(position.x-me.x,position.y-me.y,position.z-me.z)<=distance;
 }
 
 export const SIMPLE_VOICE_CHAT_TOOL: Omit<ToolDef, 'handler'> = {
@@ -197,6 +207,30 @@ export class SimpleVoiceChatLane {
     });
   }
   private hearing:SvcHearing | null=null;
+  private receiveAudio(hearing:SvcHearing, frame:HearingFrame) {
+    if(hearing!==this.hearing)return;
+    if(frame.kind!=='positional') { hearing.receive(frame); return; }
+    // A locational channel has no intrinsic speaker identity. Its public audio
+    // is independent of this optional, strictly stronger transcript gate.
+    const {channelUuid,position,distance}=frame;
+    if(channelUuid!==frame.speakerUuid || !uuidPattern.test(channelUuid) || !position || distance===undefined)return;
+    const lifetime=this.floorLifetime.signal;
+    const verifiedSpeaker=()=>{
+      try {
+        const live=this.context;
+        if(lifetime.aborted || !live?.positionVoiceSpeaker || !live.stillCurrent() || !inRange(live,position,distance))return;
+        const state=this.client?.state(channelUuid);
+        if(!state?.udpAuthenticated || !state.udpValidated || !state.publicProximity
+          || state.ownPlayer?.disabled || state.ownPlayer?.disconnected || state.ownPlayer?.groupId)return;
+        const uuid=live.positionVoiceSpeaker(channelUuid)?.toLowerCase();
+        if(!uuid || !uuidPattern.test(uuid) || uuid===channelUuid || !live.nearbySpeaker?.(uuid,distance)
+          || live.speaker?.(uuid)?.uuid.toLowerCase()!==uuid)return;
+        return uuid;
+      } catch { return; } // A missing or failing optional binding cannot authorize recognition.
+    };
+    const speakerUuid=verifiedSpeaker();
+    if(speakerUuid)hearing.receive({...frame,kind:'nearby',speakerUuid},()=>verifiedSpeaker()===speakerUuid);
+  }
   private readonly asr: SvcAsrManager;
   private client: SimpleVoiceChatClient | null = null;
   private context: SimpleVoiceChatContext | null = null;
@@ -282,6 +316,7 @@ export class SimpleVoiceChatLane {
       } else if (!asrPlan.hearingEnabled) {
         void this.asr.stop();
       }
+      const hearing=this.hearing;
       this.client = attachSimpleVoiceChat(this.context.bot, {
         opus: this.codec, isAuthenticated: () => this.context!.stillCurrent(),
         compatibilityVersion: cfg.compatibilityVersion || 20,
@@ -290,7 +325,7 @@ export class SimpleVoiceChatLane {
         bindHost: cfg.bindHost || '0.0.0.0',
         serverHost:this.options.serverHost?.(), udpPort:cfg.udpPort === 0 ? undefined : cfg.udpPort,
         pinnedAddresses: this.options.pinnedAddresses?.(),
-        onAudio: this.hearing ? row=>this.hearing?.receive(row) : undefined,
+        onAudio: hearing ? row=>this.receiveAudio(hearing,row) : undefined,
         onState: row => {
           const phase = String(row.state);
           if (phase === 'secret-received' || phase === 'udp-authenticated' || phase === 'udp-validated') {
@@ -326,8 +361,7 @@ export class SimpleVoiceChatLane {
               if (row.position) {
                 // A server location channel need not represent any registered
                 // entity. Its authenticated coordinates authorize audio only.
-                const me = live.listenerPosition?.(), p = row.position;
-                if (!me || !(Math.hypot(p.x - me.x, p.y - me.y, p.z - me.z) <= row.distance)) return;
+                if (!inRange(live,row.position,row.distance)) return;
               } else if (!live.speaker?.(row.speakerUuid) || !live.nearbySpeaker?.(row.speakerUuid, row.distance)) return;
             }
             viewerAudio.publish(row);

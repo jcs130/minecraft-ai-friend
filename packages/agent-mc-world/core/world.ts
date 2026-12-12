@@ -4779,6 +4779,8 @@ export class MinecraftWorld implements World {
       : this.proximityVoice.canSpeak();
   }
   protected simpleVoiceChatGate(_bot: Bot): boolean { return true; }
+  /** Only a server-attested, current-world channel binding may identify a visible speaker. */
+  protected extensionPositionVoiceSpeaker(_bot: Bot, _channelUuid: string): string | undefined { return undefined; }
   protected disposeExtension(): void {}
   protected extensionAdmission(_steps: readonly SkillCall[]): string | null { return null; }
   /** Optional non-blocking admission advisory note (e.g. server-specific travel hints). */
@@ -12092,6 +12094,7 @@ export class MinecraftWorld implements World {
             || (distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance));
           return { name: resolved.name, uuid, soleNearbyAtStart };
         },
+        positionVoiceSpeaker: channelUuid => this.extensionPositionVoiceSpeaker(bot,channelUuid),
         listenerPosition: () => this.bridge?.connectionState?.ready === true && bot.entity?.isValid !== false
           ? bot.entity?.position : undefined,
         nearbySpeaker: (uuid, distance, requireSoleNearby) => {

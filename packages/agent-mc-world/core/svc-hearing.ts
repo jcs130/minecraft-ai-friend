@@ -6,7 +6,7 @@ export interface VoiceSpeaker { name: string; uuid: string; soleNearbyAtStart?: 
 export interface VoiceTranscript {
   speaker: VoiceSpeaker; text: string; utteranceId: string; observedAt: string;
 }
-type Segment = { speaker: VoiceSpeaker; observedAt: string; frames: Map<bigint,Buffer>; last: number };
+type Segment = { speaker: VoiceSpeaker; observedAt: string; frames: Map<bigint,Buffer>; last: number; stillBound?: () => boolean };
 export interface SvcHearingOptions {
   speaker: (uuid: string) => VoiceSpeaker | undefined;
   decoder: () => SimpleVoiceChatOpus & {close?():void};
@@ -54,7 +54,7 @@ export class SvcHearing {
   private counters={segments:0,transcripts:0,dropped:0,errors:0,lastError:null as string|null};
   constructor(private options:SvcHearingOptions){this.timer.unref();}
   status(){return {...this.counters,buffered:this.streams.size,queued:this.queue.length,processing:this.active};}
-  receive(frame:Frame) {
+  receive(frame:Frame,stillBound?:()=>boolean) {
     if(this.stop.signal.aborted || !this.options.current() || frame.kind!=='nearby')return;
     const key=frame.speakerUuid+'/'+frame.channelUuid;
     const seq=BigInt(frame.sequence),now=Date.now();
@@ -65,7 +65,7 @@ export class SvcHearing {
     if(!segment) {
       const speaker=this.options.speaker(frame.speakerUuid);
       if(!speaker || this.streams.size>=4){this.counters.dropped++;return;}
-      segment={speaker,observedAt:new Date(now).toISOString(),frames:new Map(),last:now};
+      segment={speaker,observedAt:new Date(now).toISOString(),frames:new Map(),last:now,stillBound};
       this.streams.set(key,segment);
     }
     if(segment.frames.has(seq))return;
@@ -91,6 +91,7 @@ export class SvcHearing {
     try {
       while(this.queue.length && !this.stop.signal.aborted){
         const s=this.queue.shift()!;
+        if(s.stillBound && !s.stillBound()){this.counters.dropped++;continue;}
         let decoder:ReturnType<SvcHearingOptions['decoder']>|undefined;
         const configured = this.options.timeoutMs ?? 25000;
         const timeoutMs = Number.isInteger(configured) && configured > 0 && configured <= 2_147_483_647 ? configured : 25000;
@@ -112,10 +113,11 @@ export class SvcHearing {
             count+=pcm.length;chunks.push(pcm);
           }
           if(voiced<48000*0.16)continue;
+          if(s.stillBound && !s.stillBound()){this.counters.dropped++;continue;}
           transcribing=true;
           const text=(await this.options.transcribe(speechWav(chunks,count),signal)).trim();
           transcribing=false;
-          if(!signal.aborted && this.options.current()){
+          if(!signal.aborted && this.options.current() && (!s.stillBound || s.stillBound())){
             this.options.onSuccess?.();
             if(text){
               this.options.deliver({speaker:s.speaker,observedAt:s.observedAt,text,utteranceId:randomUUID()});this.counters.transcripts++;

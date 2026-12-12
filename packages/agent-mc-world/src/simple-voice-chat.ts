@@ -83,7 +83,9 @@ export interface SimpleVoiceChatOptions {
   fallbackCompatibilityVersions?: readonly number[];
   channelPrefix?: 'voicechat' | 'vc';
   timeoutMs?: number;
-  onAudio?: (row: { kind: string; bytes: number; heard: 'unknown'; opus: Buffer; speakerUuid: string; channelUuid: string; sequence: string; ended: boolean }) => void;
+  onAudio?: (row: { kind: string; bytes: number; heard: 'unknown'; opus: Buffer; speakerUuid: string; channelUuid: string; sequence: string; ended: boolean;
+    /** Locational packets use the channel ID as sender. These fields carry no identity proof. */
+    distance?: number; position?: { x: number; y: number; z: number } }) => void;
   /** Optional in-process monitor of validated proximity packets and successful local writes. */
   publicAudioActive?: () => boolean;
   onPublicAudio?: (row: SimpleVoiceChatPublicAudio) => void;

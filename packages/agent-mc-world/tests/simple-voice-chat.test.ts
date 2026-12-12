@@ -91,6 +91,7 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     const key = randomBytes(16), uuid = randomBytes(16);
     const packetOpus = Buffer.from([0xf8, 0xff, 0xfe]);
     const incoming: string[] = [], gameWrites: Buffer[] = [], monitored: SimpleVoiceChatPublicAudio[] = [];
+    const positional: unknown[] = [];
     let sendToClient: ((plain: Buffer) => void) | undefined;
     sock.on('message', (packet, { port: peerPort, address }) => {
       const [len, at] = readv(packet, 17);
@@ -108,7 +109,8 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     });
     const { bot, client } = fakeBot();
     const voice = attachSimpleVoiceChat(bot, { opus: { encode: () => packetOpus }, bindHost: '127.0.0.1', timeoutMs: 8000,
-      onAudio: row => incoming.push(row.kind), onPublicAudio: frame => monitored.push(frame) });
+      onAudio: row => { incoming.push(row.kind); if (row.kind==='positional') positional.push(row); },
+      onPublicAudio: frame => monitored.push(frame) });
     clean.push(() => voice.close());
     client.emit('custom_payload', { channel: 'voicechat:secret', data: secretPacket({ port, key, uuid, host: `127.0.0.1:${port}` }) });
     await expect.poll(() => voice.state().udpValidated, { timeout: 5000 }).toBe(true);
@@ -141,6 +143,8 @@ describe('native Simple Voice Chat client (jcs130 contract + official codec)', (
     sendToClient!(Buffer.concat([Buffer.from([4]), ids, location, vint(packetOpus.length), packetOpus, Buffer.alloc(8), distance, Buffer.of(0)]));
     await expect.poll(() => monitored.length).toBe(2);
     expect(monitored[1]).toMatchObject({ kind: 'incoming', position: { x: -21.5, y: 64, z: 34.75 }, distance: 20 });
+    expect(positional).toMatchObject([{ kind:'positional', position:{ x:-21.5,y:64,z:34.75 }, distance:20,
+      speakerUuid:expect.any(String), channelUuid:expect.any(String) }]);
     const uploading = voice.upload(makeWav(750));
     await expect.poll(() => gameWrites.length, { interval: 5 }).toBeGreaterThan(0);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 360);

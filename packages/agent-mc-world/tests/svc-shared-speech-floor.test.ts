@@ -233,6 +233,74 @@ it('mirrors only in-range positional channels without identity and still verifie
   } finally { await lane.stop(); }
 });
 
+describe('server-bound positional SVC hearing',()=>{
+  const channelUuid='06714b68-1650-493b-a47d-60063edc8e14';
+  const frame={kind:'positional',channelUuid,speakerUuid:channelUuid,position:{x:2,y:64,z:1},distance:4,heard:'unknown' as const};
+  function fixture() {
+    const viewerAudio=new SvcViewerAudio(), deliver=vi.fn(), transmit=vi.fn(async()=>Response.json({text:'hello'}));
+    vi.stubGlobal('fetch',transmit);
+    media.state.mockReturnValue({udpAuthenticated:true,udpValidated:true,publicProximity:true});
+    const lane=new SimpleVoiceChatLane({
+      config:()=>({enabled:true,officialJar:'',javaPath:'',compatibilityVersion:20,viewerAudio:true,
+        transcriptionEndpoint:'http://127.0.0.1:25111/asr',asr:{mode:'external'}}),
+      viewerAudio,blob:()=>null,
+      opus:()=>({encode:()=>Buffer.alloc(0),decode:()=>new Int16Array(960).fill(800)}),
+    });
+    const binding=vi.fn((_id:string):string|undefined=>speakerUuid);
+    const nearby=vi.fn(()=>true);
+    const bot=Object.assign(new EventEmitter(),{_client:{state:'play'}});
+    lane.sync({bot:bot as never,stillCurrent:()=>true,listenerPosition:()=>({x:1,y:64,z:1}),
+      positionVoiceSpeaker:binding,nearbySpeaker:nearby,speaker:uuid=>({name:'example',uuid}),deliver});
+    const hooks=media.attach.mock.lastCall![0] as SimpleVoiceChatOptions;
+    const send=(override:Partial<typeof frame>={})=>{
+      for(let i=0;i<=9;i++)hooks.onAudio!({...frame,...override,sequence:String(i),ended:i===9,
+        bytes:i===9?0:1,opus:i===9?Buffer.alloc(0):Buffer.of(1)});
+    };
+    return {lane,binding,nearby,viewerAudio,hooks,transmit,deliver,send};
+  }
+  it('transcribes once against the projection, without a viewer, and rejects duplicate packets',async()=>{
+    const f=fixture();
+    try{
+      f.send();f.send();
+      await vi.waitFor(()=>expect(f.deliver).toHaveBeenCalledOnce());
+      expect(f.transmit).toHaveBeenCalledOnce();
+      expect(f.binding).toHaveBeenCalledWith(channelUuid);
+      expect(f.deliver.mock.calls[0][0].speaker).toEqual({name:'example',uuid:speakerUuid});
+    }finally{await f.lane.stop();}
+  });
+  it('fails closed for unbound, group, mismatched, invisible and out-of-range sources while preserving public audio',async()=>{
+    const f=fixture();
+    try{
+      f.viewerAudio.subscribe(()=>{});
+      f.binding.mockReturnValue(undefined);
+      f.send();
+      f.hooks.onPublicAudio!({...frame,kind:'incoming',sequence:'0',ended:false,opus:Buffer.of(1)});
+      expect(f.viewerAudio.stats().positionalFrames).toBe(1);
+      f.binding.mockReturnValue(speakerUuid);
+      f.send({kind:'group'});f.send({speakerUuid});f.send({distance:0});f.send({distance:0.25});
+      f.send({position:{x:NaN,y:64,z:1}});
+      f.nearby.mockReturnValue(false);f.send();f.nearby.mockReturnValue(true);
+      media.state.mockReturnValue({udpAuthenticated:true,udpValidated:false,publicProximity:true});f.send();
+      media.state.mockReturnValue({udpAuthenticated:true,udpValidated:true,publicProximity:false});f.send();
+      expect(f.lane.status().hearing?.segments).toBe(0);
+      expect(f.transmit).not.toHaveBeenCalled();
+    }finally{await f.lane.stop();}
+  });
+  it.each(['revoke','world','disconnect'])('suppresses late ASR after %s',async reason=>{
+    const f=fixture(), pending=Promise.withResolvers<Response>();
+    try{
+      f.transmit.mockReturnValueOnce(pending.promise);f.send();
+      await vi.waitFor(()=>expect(f.transmit).toHaveBeenCalledOnce());
+      if(reason==='world')f.lane.onWorldChange();
+      else if(reason==='disconnect')f.lane.disconnect();
+      else f.binding.mockReturnValue(undefined);
+      pending.resolve(Response.json({text:'late'}));
+      await vi.waitFor(()=>expect(f.lane.status().hearing?.processing??false).toBe(false));
+      expect(f.deliver).not.toHaveBeenCalled();
+    }finally{await f.lane.stop();}
+  });
+});
+
 it('retains the authenticated socket through a missing destination column without authorizing media or duplicate handshakes',async()=>{
 
   const bot=Object.assign(new EventEmitter(),{_client:{state:'play'},entity:{position:{x:0,y:64,z:0}},

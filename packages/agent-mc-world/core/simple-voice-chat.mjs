@@ -200,9 +200,10 @@ export function attachSimpleVoiceChat(bot, {
         const share = ((data[0] === 2 && (data[tail + 12] & 1) === 0) || data[0] === 4) && canMonitor();
         if (hear || share) {
           const frame = {channelUuid:formatUuid(data,1),speakerUuid:formatUuid(data,17),
-            sequence:data.readBigInt64BE(tail).toString(),ended:size===0,opus:Buffer.from(data.subarray(start,tail))};
-          if (share) monitor({ kind: 'incoming', ...frame, distance: data.readFloatBE(tail + 8),
-            ...(data[0] === 4 ? { position: { x: data.readDoubleBE(33), y: data.readDoubleBE(41), z: data.readDoubleBE(49) } } : {}) });
+            sequence:data.readBigInt64BE(tail).toString(),ended:size===0,opus:Buffer.from(data.subarray(start,tail)),
+            ...(data[0] === 4 ? { distance: data.readFloatBE(tail + 8),
+              position: { x: data.readDoubleBE(33), y: data.readDoubleBE(41), z: data.readDoubleBE(49) } } : {})};
+          if (share) monitor({ kind: 'incoming', ...frame, distance: data.readFloatBE(tail + 8) });
           if (hear) onAudio({kind:data[0]===3?'group':data[0]===4?'positional':'nearby',bytes:size,heard:'unknown', ...frame});
         }
       }
