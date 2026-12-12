@@ -10,7 +10,9 @@ import { acceptBlueprint, type BlueprintConflict } from '../core/blueprint-plan.
 import { observedBlock } from '../core/perception-sight.ts';
 import { InventoryClickSyncError } from '../core/inventory-click-sync.ts';
 import { type SkillContext } from '../core/skill-context.ts';
-import { clearBlueprintConflicts, skillBuildBlueprint } from '../core/skills-build.ts';
+import { clearBlueprintConflicts, skillBuildBlueprint, skillLevelSite } from '../core/skills-build.ts';
+import { buriedBlueprintNote } from '../core/blueprint-ground.ts';
+import { parseSteps } from '../core/skills.ts';
 import { chooseTool, miningToolPlan } from '../core/tools.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -75,6 +77,90 @@ function saveTestBlueprint(r: ReturnType<typeof methodHarness>, def: {
   if (!accepted.ok) throw new Error(accepted.failures.map(f => f.reason).join('; '));
   deskOf(r).book.save({ key: def.key, name: def.name }, accepted);
 }
+
+describe('ground reference before destructive blueprint work', () => {
+  function home(r: ReturnType<typeof buildRig>, mode: 'new' | 'retrofit' = 'new') {
+    saveTestBlueprint(r, {
+      key: 'sunken', name: 'House', site_mode: mode, size_xyz: [3, 3, 3], palette: ['minecraft:oak_planks'],
+      layers: Array.from({ length: 3 }, () => Array.from({ length: 3 }, () => [0, 0, 0])),
+    });
+    const ctx = { aborted: () => false, escape: { active: false }, noLight: true, partial: vi.fn(),
+      blueprints: () => deskOf(r).desk() } as unknown as SkillContext;
+    const call = { skill: 'build' as const, blueprint: 'sunken', at: [1, 68, 1] as [number,number,number], confirm: true };
+    return { ctx, call, site: deskOf(r).desk().get('sunken')! };
+  }
+  it('stops a Y68 foundation under Y70 terrain before binding or digging, even with confirm', async () => {
+    const r = buildRig();
+    try {
+      const { ctx, call } = home(r);
+      for (let x = 1; x <= 3; x++) for (let z = 1; z <= 3; z++)
+        for (let y = 68; y <= 70; y++) r.set(x, y, z, y === 70 ? 'grass_block' : 'dirt');
+      expect(await skillBuildBlueprint(r.bot, { ...call, dryRun: true }, ctx)).toContain('at:[1,70,1]，站立 Y71');
+      await expect(skillBuildBlueprint(r.bot, call, ctx)).rejects.toThrow(/低于地表/);
+      expect(deskOf(r).desk().get('sunken')?.anchor).toBeNull();
+      expect(await skillBuildBlueprint(r.bot, { ...call, dryRun: true, allowBuried: true }, ctx)).not.toContain('低于地表');
+      expect(r.dug).toEqual([]);
+      expect(r.placed).toEqual([]);
+    } finally { r.close(); }
+  });
+
+  it('excludes void eaves from the 7x5 floor under a 9x7 roof', () => {
+    const r = buildRig();
+    try {
+      const floor = Array.from({ length: 7 }, (_, z) =>
+        Array.from({ length: 9 }, (_, x) => x && z && x < 8 && z < 6 ? 0 : 1));
+      saveTestBlueprint(r, {
+        key: 'eaves', name: 'Eaves', site_mode: 'new', size_xyz: [9, 3, 7],
+        palette: ['minecraft:oak_planks', 'minecraft:structure_void'],
+        layers: [floor, floor, floor.map(row => row.map(() => 0))],
+      });
+      for (let x = 1; x <= 7; x++) for (let z = 1; z <= 5; z++)
+        for (let y = 68; y <= 70; y++) r.set(x, y, z, 'dirt');
+      const site = deskOf(r).desk().get('eaves')!;
+      expect(buriedBlueprintNote(r.bot, site, [0, 68, 0])).toContain('35/35');
+      expect(buriedBlueprintNote(r.bot, site, [0, 70, 0])).toBeNull();
+      expect(buriedBlueprintNote(r.bot, site, [0, 71, 0])).toBeNull();
+    } finally { r.close(); }
+  });
+
+  it('does not shave the perimeter of an existing pit to match a mistaken low foundation', async () => {
+    const r = buildRig();
+    try {
+      const { ctx } = home(r);
+      deskOf(r).book.bind('sunken', [1, 68, 1]);
+      for (let x = 0; x <= 4; x++) for (let z = 0; z <= 4; z++)
+        if (!x || !z || x === 4 || z === 4) for (let y = 68; y <= 70; y++) r.set(x, y, z, 'dirt');
+      const level = { skill: 'level' as const, blueprint: 'sunken' };
+      await expect(skillLevelSite(r.bot, level, ctx)).rejects.toThrow(/外圈/);
+      expect(await skillLevelSite(r.bot, { ...level, dryRun: true }, ctx)).toContain('Y70');
+      expect(r.dug).toEqual([]);
+      expect(r.placed).toEqual([]);
+    } finally { r.close(); }
+  });
+
+  it('leaves a one-sided slope, canopy, flush floor and retrofit alone', () => {
+    for (const mode of ['new', 'retrofit'] as const) {
+      const r = buildRig();
+      try {
+        const { site, call } = home(r, mode);
+        for (let x = 1; x <= 3; x++) for (let z = 1; z <= 3; z++) {
+          r.set(x, 68, z, 'dirt');
+          if (mode === 'retrofit' || x === 1) r.set(x, 69, z, 'dirt');
+          r.set(x, 71, z, 'oak_leaves');
+        }
+        expect(buriedBlueprintNote(r.bot, site, call.at)).toBeNull();
+      } finally { r.close(); }
+    }
+  });
+
+  it('requires an explicit boolean on blueprint build and level', () => {
+    for (const skill of ['build','level']) {
+      const step = { skill, blueprint: 'sunken', allowBuried: true };
+      expect(parseSteps([step])).toMatchObject({ steps: [expect.objectContaining({ allowBuried: true })] });
+      expect(parseSteps([{ ...step, allowBuried: 'true' }])).toHaveProperty('error');
+    }
+  });
+});
 
 describe('blueprint clearing & placement engineering resilience', () => {
   it('treats surface flowers/clutter as replaceable and allows bare-hand leaves/snow clearing', () => {

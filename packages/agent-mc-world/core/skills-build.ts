@@ -4,6 +4,7 @@
  * 落脚、贴面与补光在 placement.ts;这里管的是放什么、放成什么形状、放到第几步。
  */
 import type { Bot } from 'mineflayer';
+import { buriedBlueprintNote } from './blueprint-ground.ts';
 import {
   Aborted, SkillBlocked, checkAbort, sleep, type BlueprintSite, type BlueprintSurvey,
   type SkillContext,
@@ -2081,6 +2082,11 @@ export async function skillLevelSite(
       );
     }
     const anchor = site.anchor;
+    const buried = call.allowBuried !== true && buriedBlueprintNote(bot, site, anchor);
+    if (buried) {
+      if (call.dryRun) return '试算整平受阻：' + buried;
+      throw new SkillBlocked(buried);
+    }
     const bbox = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
     const margin = call.margin ?? 2;
     const [minX, minY, minZ] = bbox.min;
@@ -2517,6 +2523,13 @@ export async function skillBuildBlueprint(
   }
   const started = site.startedAt === undefined ? site.anchor !== null : site.startedAt !== null;
   const firstStart = moved || !started;
+  if (call.allowBuried !== true) {
+    const buried = buriedBlueprintNote(bot, site, anchor);
+    if (buried) {
+      if (call.dryRun) return '试算施工受阻：' + buried;
+      throw new SkillBlocked(buried);
+    }
+  }
   const needsSurvey = site.blueprint.site_mode === 'retrofit'
     && (moved || site.anchor === null || (!started && !site.survey));
   const total = site.plan.steps.length;

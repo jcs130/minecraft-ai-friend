@@ -154,6 +154,7 @@ export type SkillCall = StepBounds & (
       confirm?: boolean;
       /** 冲突格原样留着，先把能放的放上;回执点名跳过了哪几格。与 confirm 二选一。 */
       skipConflicts?: boolean;
+      allowBuried?: boolean;
       dryRun?: boolean;
     }
   | { skill: 'excavate'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; dryRun?: boolean; tool?: string; storage?: 'remove'; built?: 'remove' }
@@ -165,6 +166,7 @@ export type SkillCall = StepBounds & (
       material?: string;
       clearHeight?: number;
       fillDepth?: number;
+      allowBuried?: boolean;
       dryRun?: boolean;
     }
   | { skill: 'tunnel'; at: Anchor; spiral?: boolean; dryRun?: boolean; until?: string[]; tool?: string }
@@ -611,6 +613,7 @@ function parseBuildOnFaces(c: Record<string, unknown>, at: string): ParseResult 
  * (静默吃掉参数是这条链上最贵的一类失败)。
  */
 function parseBuildBlueprint(c: Record<string, unknown>, at: string): ParseResult {
+  if (c.allowBuried !== undefined && typeof c.allowBuried !== 'boolean') return { error: `${at} allowBuried 要布尔值` };
   const key = str(c.blueprint);
   if (!key) return { error: `${at} build 的 blueprint 要一个蓝图键(字符串)` };
   const notes: StepNote[] = [];
@@ -658,6 +661,7 @@ function parseBuildBlueprint(c: Record<string, unknown>, at: string): ParseResul
     ...(stopAfter !== undefined ? { stopAfter } : {}),
     ...(c.confirm === true ? { confirm: true } : {}),
     ...(c.skipConflicts === true ? { skipConflicts: true } : {}),
+    ...(c.allowBuried === true ? { allowBuried: true } : {}),
     ...(c.dryRun === true ? { dryRun: true } : {}),
   };
   return notes.length > 0 ? { step, notes } : { step };
@@ -699,6 +703,9 @@ export const UNTIL_CATEGORY_DOC = Object.keys(UNTIL_CATEGORIES).map((k) => `#${k
 const LEVEL_AREA_CAP = 256;
 
 function parseLevel(c: Record<string, unknown>, at: string): ParseResult {
+  if (c.allowBuried !== undefined && (typeof c.allowBuried !== 'boolean' || !c.blueprint)) {
+    return { error: `${at} allowBuried 仅用于蓝图整平，值为布尔值` };
+  }
   const hasBlueprint = c.blueprint !== undefined && c.blueprint !== null;
   const hasAnchors = c.anchors !== undefined && c.anchors !== null;
   if (hasBlueprint && hasAnchors) {
@@ -776,6 +783,7 @@ function parseLevel(c: Record<string, unknown>, at: string): ParseResult {
     ...(material ? { material } : {}),
     ...(clearHeight !== undefined ? { clearHeight } : {}),
     ...(fillDepth !== undefined ? { fillDepth } : {}),
+    ...(c.allowBuried === true ? { allowBuried: true } : {}),
     ...(c.dryRun === true ? { dryRun: true } : {}),
   };
   return notes.length > 0 ? { step, notes } : { step };
@@ -1798,7 +1806,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  使用完移到稳定地面后 cleanup；仍承重、够不到或来源失效的保留并回报。
 {"skill":"build","blueprint":"home-v2","at":[100,64,-30]}
                                                  按 mc_blueprint 装载着的那张图施工。**at 是蓝图 [0,0,0] 落在世界的哪一格**,
-                                                 第一次要给,续建省略(接着上次那个锚点往下施工)。
+                                                 首次给 at，续建省略。底层是地板时与路面方块同高，站立面高一格；地界下限不是地面。仅明确建地下空间才用 allowBuried:true。
                                                  改绑到新位置须给 "rebindFrom":[旧x,旧y,旧z]，执行时与当前绑定核对；confirm 只确认清场。
                                                  开工前先跟世界对一遍账:已经对上的格子跳过,只做差的那些;
                                                  料用完就停在那儿。完成(或阶段停)会逐格回读验收。
@@ -1823,6 +1831,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       },
       { key: 'confirm', kind: 'flag', doc: 'retrofit 有冲突时:确认清掉冲突格后施工' },
       { key: 'skipConflicts', kind: 'flag', doc: 'retrofit 有冲突时:留着冲突格,先放能放的' },
+      { key: 'allowBuried', kind: 'flag', doc: '仅有意建地下空间，允许蓝图基底低于大面积地表' },
       {
         key: 'shape', kind: 'enum', values: SHAPE_NAMES,
         error: `build 的 shape 要是 ${SHAPE_NAMES.join('/')} 之一`, doc: '不写 = 就 anchors 那些格',
@@ -1905,6 +1914,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'material', kind: 'string', hint: '方块英文 id', doc: '指定填方材料；省略时自动用背包里的泥土/圆石/石头等土石块' },
       { key: 'clearHeight', kind: 'int', lo: 1, hi: 6, def: 3, doc: '向上削平几格松散凸起，默认 3' },
       { key: 'fillDepth', kind: 'int', lo: 1, hi: 6, def: 3, doc: '深坑向下补实深度（格），默认 3' },
+      { key: 'allowBuried', kind: 'flag', doc: '仅有意建地下空间才允许按低位蓝图削坡' },
       { key: 'dryRun', kind: 'flag', doc: '只试算地基悬空、坑洼、凸起杂块与可用填料，不动方块' },
     ],
   },
@@ -2728,7 +2738,7 @@ function skillGenerationContracts(skills: readonly SkillSpec[]): Record<string, 
         variant(['material', 'on', 'temporary', 'dryRun'], ['material', 'on']),
         variant(['material', 'at', 'temporary', 'dryRun'], ['material', 'at']),
         // A bound blueprint may be resumed without a new origin.
-        variant(['blueprint', 'at', 'stopAfter', 'confirm', 'skipConflicts', 'rebindFrom', 'dryRun'], ['blueprint']),
+        variant(['blueprint', 'at', 'stopAfter', 'confirm', 'skipConflicts', 'rebindFrom', 'allowBuried', 'dryRun'], ['blueprint']),
         ...SHAPE_NAMES.map(shape => variant(
           ['material', 'shape', 'anchors', 'temporary', 'dryRun', ...(shape === 'box' ? ['fill'] : [])],
           ['material', 'shape', 'anchors'],
