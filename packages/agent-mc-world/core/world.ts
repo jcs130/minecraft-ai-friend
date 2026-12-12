@@ -343,7 +343,7 @@ export {
   nearestMark, nearMarkText, dangerZonesAt, parseMap, MAP_SLOTS_TIGHT, mapSnapshotLine,
   MAP_TABLE_DECL,
 } from './landmarks.ts';
-import { type BlueprintDesign, CURSOR_AS_OF, type BlueprintStock, BlueprintBook } from './blueprint-book.ts';
+import { type BlueprintDesign, CURSOR_AS_OF, type BlueprintStock, BlueprintBook, blueprintScaffoldConflict } from './blueprint-book.ts';
 export { encodeBlueprint, BlueprintBook } from './blueprint-book.ts';
 import {
   BLUEPRINT_OVERNIGHT_NOTE, type BlueprintOp, parseBlueprintArgs, type BlueprintStreamDraft,
@@ -9585,6 +9585,21 @@ export class MinecraftWorld implements World {
     if (!this.bridge?.bot && (this.bridge?.connectionState?.phase === 'stopped'
       || this.bridge?.connectionState?.serverLogin?.stage === 'required')) {
       return { text: this.toolLog(name, args, `[${name} 未受理] ${this.unavailableConnectionText()} 当前任务和待办保留。`), failed: true };
+    }
+    if (name === 'mc_do' && parsed.steps.length > 1 && this.bridge?.bot && this.blueprints && this.works) {
+      const body = this.bridge.bot;
+      const conflict = blueprintScaffoldConflict(parsed.steps, this.blueprints, ([x,y,z], step) => {
+        const dim = dimensionOf(body);
+        if (this.works.at(dim,x,y,z)?.kind !== 'blueprint') return false;
+        const state = worldStateAt(body, {x,y,z});
+        return state !== null && blueprintStepStateMatches(step, state)
+          && this.works.isVerifiedOwn(dim,x,y,z,blockIdOf(normalizeBlockName(state)).replace(/^minecraft:/, ''),readWorldIdentity(body).key);
+      });
+      if (conflict) return {
+        text: this.toolLog(name,args,conflict), failed: true,
+        data: {status:'blocked', reason:'blueprint_scaffold_conflict', executed:false},
+        meta: {admission:{accepted:false, dispatched:false, kind:'blocked', rule:'blueprint.scaffold'}},
+      };
     }
     const only = parsed.steps.length === 1 ? parsed.steps[0] : null;
     if (name === 'mc_do' && only?.skill === 'use' && args.queue == null && this.cfg.precheck) {

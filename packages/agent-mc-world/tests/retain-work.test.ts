@@ -44,3 +44,26 @@ describe('retaining work while resupplying', () => {
     expect(w.present('b',a,{text:'changed'},30002).text).toBe('changed');
   });
 });
+
+import { blueprintScaffoldConflict, type BlueprintBook } from '../core/blueprint-book.ts';
+import { parseSteps } from '../core/skills.ts';
+
+it('blocks a verified floor-to-pillar swap before dispatch, preserving intentional edits', () => {
+  const at = [3,65,4];
+  const cut = {skill:'excavate',built:'remove',at};
+  const place = {skill:'build',material:'dirt',anchors:[at]};
+  const book = {siteAt:()=>({key:'tower',anchor:[2,65,3]}),
+    get:()=>({plan:{steps:[{from:[1,0,1],to:[3,0,1],item:'cobblestone'}]}})} as unknown as BlueprintBook;
+  const guard = (raw: unknown[], owned=true) => {
+    const p = parseSteps(raw);
+    if ('error' in p) throw Error(p.error);
+    return blueprintScaffoldConflict(p.steps,book,()=>owned);
+  };
+  expect(guard([cut,place])).toContain('整批未执行');
+  expect(guard([cut,{...place,temporary:true,material:'stone'}])).toContain('整批未执行');
+  expect(guard([cut,place],false)).toBeNull();
+  expect(guard([cut])).toBeNull();
+  expect(guard([cut,{...place,anchors:[[3,66,4]]}])).toBeNull();
+  expect(guard([cut,{...place,material:'bricks'}])).toBeNull();
+  expect(guard([{...cut,dryRun:true},place])).toBeNull();
+});

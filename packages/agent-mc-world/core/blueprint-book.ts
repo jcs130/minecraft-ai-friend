@@ -11,6 +11,7 @@ import {
   blueprintContentHash, createBlueprintVersion, createBlueprintVersionId,
   type BlueprintVersionIdentity,
 } from './blueprint-resource.ts';
+import type { SkillCall } from './skills.ts';
 import type { BlueprintSurvey } from './executor.ts';
 import { zhName } from './names.ts';
 import { normalizeDimension } from './escape.ts';
@@ -647,4 +648,32 @@ export class BlueprintBook {
       this.warn('蓝图缓存落盘失败', { err: String(e) });
     }
   }
+}
+
+/** Protect the single-cell remove + pillar shortcut. A standalone remodel, an
+ * unbound design, or a cell which no longer matches the design is not a match. */
+export function blueprintScaffoldConflict(
+  steps: readonly SkillCall[], book: Pick<BlueprintBook, 'siteAt' | 'get'>,
+  confirmed: (at: PositionXYZ, step: BlueprintStep) => boolean,
+): string | null {
+  for (let i = 0; i < steps.length - 1; i++) {
+    const cut = steps[i]!, place = steps[i + 1]!;
+    if (cut.skill !== 'excavate' || cut.dryRun || cut.shape !== 'box' || cut.built !== 'remove'
+      || place.skill !== 'build' || !('anchors' in place) || place.dryRun
+      || (!place.temporary && !/^(?:minecraft:)?(?:dirt|scaffolding)$/.test(place.material))) continue;
+    const start = cut.anchors[0];
+    if (!start || !start.every(Number.isInteger)) continue;
+    const at = start as PositionXYZ;
+    const same = (p: readonly unknown[]) => at.every((v, j) => p[j] === v);
+    if (!cut.anchors.every(same) || !place.anchors.some(same)) continue;
+    const site = book.siteAt(at);
+    if (!site) continue;
+    const local = at.map((n,j) => n - site.anchor[j]!);
+    const wanted = book.get(site.key)?.plan.steps.find(step =>
+      local.every((n,j) => n >= step.from[j]! && n <= step.to[j]!));
+    if (!wanted || wanted.item === place.material.replace(/^minecraft:/, '') || !confirmed(at, wanted)) continue;
+    return '「' + site.key + '」的 (' + at.join(',') + ') 已符合蓝图。整批未执行，不能拆成品换垫脚。'
+      + '从建筑外侧搭临时台阶，脚部落点在支撑块上方一格。确需改建请先改图或单独拆改。';
+  }
+  return null;
 }
