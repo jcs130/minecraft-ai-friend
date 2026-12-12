@@ -1136,6 +1136,18 @@ export class MinecraftWorld implements World {
   } | null {
     const norm = uuid.toLowerCase();
     const selfName = this.chatName().toLowerCase();
+    // A server can represent a companion as a player with a temporary tab entry.
+    // Recheck its attestation on transcription delivery, even after tab removal.
+    let projection: { name: string } | null | undefined;
+    try { projection = this.extensionPositionVoiceIdentity?.(bot, norm); } catch { return null; }
+    if (projection !== undefined) {
+      const name = projection?.name?.trim();
+      if (!name || name.length > 64 || /[\x00-\x1f\x7f]/u.test(name) || name.toLowerCase() === selfName ||
+          name.toLowerCase() === bot.username?.toLowerCase() || this.isCamera(name)) return null;
+      const entity = Object.values(bot.entities ?? {}).find(e => e && e !== bot.entity && e.isValid !== false
+        && e.uuid?.toLowerCase() === norm);
+      return entity ? { kind: 'companion', name, uuid: norm, entity } : null;
+    }
     const player = Object.values(bot.players ?? {}).find(p => p.uuid?.toLowerCase() === norm);
     if (player) {
       if (!player.username || player.username === bot.username || player.username.toLowerCase() === selfName || this.isCamera(player.username)) {
@@ -1198,7 +1210,9 @@ export class MinecraftWorld implements World {
     return dice >= 0.68;
   }
 
-  private outboundChatCooldown(line: string, now = Date.now()): { reason: string; remainingMs: number; dedup?: boolean } | null {
+  private outboundChatCooldown(line: string, now = Date.now()): {
+    reason: string; remainingMs: number; dedup?: boolean; publicLimit?: 'burst' | 'spacing' | 'quota';
+  } | null {
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
     // Anti-duplicate guard (180s exact/near-dup, 300s repeated presence-ping) applies across all chatListen modes.
@@ -1252,7 +1266,7 @@ export class MinecraftWorld implements World {
     // Global anti-burst guard (prevents 1-3s machine-gun double sends).
     if (this.lastOutboundMcChatAt > 0 && now - this.lastOutboundMcChatAt < 4_000) {
       const remainingMs = 4_000 - (now - this.lastOutboundMcChatAt);
-      return { remainingMs, reason: '刚刚发过游戏消息，勿高频连发；本条已跳过，请直接继续下一步行动或 end_turn，勿重试 mc_chat。' };
+      return { remainingMs, publicLimit: 'burst', reason: '刚刚发过游戏消息，勿高频连发；本条已跳过，请直接继续下一步行动或 end_turn，勿重试 mc_chat。' };
     }
     if (parsed.channel === 'public') {
       if (now - this.lastAddressedSelfAt <= 120_000) {
@@ -1276,13 +1290,13 @@ export class MinecraftWorld implements World {
       const last = this.unsolicitedPublicSentAt[this.unsolicitedPublicSentAt.length - 1];
       if (last !== undefined && now - last < spacingMs) {
         const remainingMs = spacingMs - (now - last);
-        return { remainingMs, reason: '最近没有人点名找你，公屏主动发言冷却中（无需向玩家逐条播报施工进度）；请直接继续行动或 end_turn，勿重试 mc_chat。' };
+        return { remainingMs, publicLimit: 'spacing', reason: '公屏主动发言冷却中' };
       }
       if (this.unsolicitedPublicSentAt.length >= capPer10Min) {
         const oldest = this.unsolicitedPublicSentAt[0]!;
         return {
           remainingMs: Math.max(1_000, 600_000 - (now - oldest)),
-          reason: `最近 10 分钟内未被人点名的公屏主动发言已达上限（${capPer10Min} 条）；请直接继续行动或 end_turn，等玩家先说话再聊，勿重试 mc_chat。`,
+          publicLimit: 'quota', reason: `10 分钟公屏主动发言已达上限（${capPer10Min} 条）`,
         };
       }
       return null;
@@ -4512,6 +4526,19 @@ export class MinecraftWorld implements World {
           });
         }
         if (cooldown.dedup) return { text: `[Minecraft] ${cooldown.reason}` };
+        // Keep failed/rejected for clients that infer sends from success. A policy
+        // noop is final for this unsolicited draft, not a failed transport to retry.
+        if (name === 'mc_chat' && parsed?.channel === 'public' && cooldown.publicLimit
+          && !activeInv && !bound && now - this.lastAddressedSelfAt > 120_000 && now - this.lastAdvisoryPublicAt > 90_000) {
+          const reason = cooldown.publicLimit === 'burst' ? '刚刚发过游戏消息' : cooldown.reason;
+          return {
+            text: this.toolLog(name, args, `[游戏聊天] 触发防刷屏频率限制，本次未发出（${reason}）。本轮发言已结束，未排队。继续行动或 end_turn，无需补发或改道。`),
+            failed: true,
+            data: { status: 'noop', code: 'PUBLIC_CHAT_SUPPRESSED', reason: cooldown.publicLimit,
+              sent: false, terminal: true, retryable: false, goal_completed: false },
+            meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } },
+          };
+        }
         return rejected(cooldown.reason);
       }
     }
@@ -4781,6 +4808,9 @@ export class MinecraftWorld implements World {
   protected simpleVoiceChatGate(_bot: Bot): boolean { return true; }
   /** Only a server-attested, current-world channel binding may identify a visible speaker. */
   protected extensionPositionVoiceSpeaker(_bot: Bot, _channelUuid: string): string | undefined { return undefined; }
+  /** Server-attested voice projections. Null rejects a known projection,
+   * undefined leaves ordinary player resolution unchanged. */
+  protected extensionPositionVoiceIdentity(_bot: Bot, _uuid: string): { name: string } | null | undefined { return undefined; }
   protected disposeExtension(): void {}
   protected extensionAdmission(_steps: readonly SkillCall[]): string | null { return null; }
   /** Optional non-blocking admission advisory note (e.g. server-specific travel hints). */
@@ -12107,8 +12137,9 @@ export class MinecraftWorld implements World {
         deliver:row=>{
           if (!svcCurrent(bot)) return;
           const liveWorld = readWorldIdentity(bot);
-          const playerTrusted = trustedGameChatSender(row.speaker.uuid, bot.players[row.speaker.name]?.uuid);
-          const resolvedEntity = !playerTrusted ? this.resolveSvcSpeaker(bot, row.speaker.uuid) : null;
+          const resolvedEntity = this.resolveSvcSpeaker(bot, row.speaker.uuid);
+          const playerTrusted = resolvedEntity?.kind === 'player' && resolvedEntity.name === row.speaker.name
+            && trustedGameChatSender(row.speaker.uuid, bot.players[row.speaker.name]?.uuid);
           const companionOrNpcVerified = Boolean(
             resolvedEntity && resolvedEntity.kind !== 'player' && resolvedEntity.name === row.speaker.name,
           );

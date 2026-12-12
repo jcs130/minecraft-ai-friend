@@ -1,0 +1,73 @@
+import { expect, it, vi } from 'vitest';
+import { methodHarness } from './method-harness.ts';
+
+async function setup() {
+  const r = methodHarness('1.21.1');
+  const world = r.world as any;
+  world.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+  Object.assign(r.bot, { username: 'Agent', players: {
+    Agent: { username: 'Agent', uuid: 'u-self' },
+    Alex: { username: 'Alex', uuid: 'u-alex' },
+  } });
+  world.hookMessageEvents(r.bot);
+  const tools = r.world.tools();
+  const ctx = { role: 'test', log: r.host.log, callId: 'public-chat' };
+  await tools.find(t => t.name === 'mc_policy')!.handler({ chatListen: 'mentioned' }, ctx);
+  const chat = tools.find(t => t.name === 'mc_chat')!;
+  return { ...r, world, send: (text: string, args = {}) => chat.handler({ text, ...args }, ctx) };
+}
+
+function suppressed(result: unknown, reason: 'burst' | 'spacing' | 'quota') {
+  expect(result).toMatchObject({
+    text: expect.stringMatching(/^\[游戏聊天\] 触发防刷屏频率限制，本次未发出/),
+    failed: true,
+    data: { code: 'PUBLIC_CHAT_SUPPRESSED', status: 'noop', reason,
+      sent: false, terminal: true, retryable: false, goal_completed: false },
+    meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } },
+  });
+  expect(result).not.toHaveProperty('retryAfterMs');
+  expect(result).not.toHaveProperty('execution');
+}
+
+it('ends unsolicited public drafts without dispatch, side effects or extending the cooldown', async () => {
+  const r = await setup();
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    await r.send('我去找些木头');
+    clock.mockReturnValue(start + 1_000);
+    suppressed(await r.send('天要暗了'), 'burst');
+    clock.mockReturnValue(start + 89_000);
+    suppressed(await r.send('一起搭个棚子吧', { proactive: true }), 'spacing');
+    clock.mockReturnValue(start + 90_000);
+    await r.send('屋顶用深板岩');
+    clock.mockReturnValue(start + 180_000);
+    await r.send('这里插个路标');
+    clock.mockReturnValue(start + 270_000);
+    const priorEvents = r.host.events.length;
+    for (const text of ['先回去做饭', '去看日落吧', '有谁想钓鱼？']) suppressed(await r.send(text), 'quota');
+    expect(r.host.events.length).toBe(priorEvents);
+    expect(r.said).toEqual(['我去找些木头', '屋顶用深板岩', '这里插个路标']);
+    r.bot.emit('chat', 'Alex', '@Agent 你在哪', '', { toString: () => '<Alex> @Agent 你在哪' });
+    expect(await r.send('我在码头边')).toMatchObject({ meta: { chatDelivery: { status: 'sent', channel: 'public' } } });
+    expect(r.said.at(-1)).toBe('我在码头边');
+  } finally {
+    clock.mockRestore();
+    r.close();
+  }
+});
+
+it('keeps real rejections and private cooldowns separate from public suppression', async () => {
+  const r = await setup();
+  try {
+    await r.send('谁带了面包？');
+    const whisper = await r.send('我看到了', { to: 'Alex' });
+    expect(whisper).toMatchObject({ failed: true, meta: { chatDelivery: { dispatchStarted: false } } });
+    expect(whisper).not.toHaveProperty('data.code', 'PUBLIC_CHAT_SUPPRESSED');
+    r.world.bridge.connectionState.ready = false;
+    const offline = await r.send('准备出门');
+    expect(offline).toMatchObject({ failed: true, meta: { chatDelivery: { dispatchStarted: false } } });
+    expect(offline).not.toHaveProperty('data.code', 'PUBLIC_CHAT_SUPPRESSED');
+    expect(r.said).toEqual(['谁带了面包？']);
+  } finally { r.close(); }
+});
