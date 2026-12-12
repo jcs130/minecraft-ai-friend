@@ -149,11 +149,14 @@ export class SimpleVoiceChatLane {
     const cfg=this.options.config();
     if (!this.isActiveConfig(cfg) || !cfg.publicChatArtifactUrl) return;
     const client=this.client, context=this.context;
-    return this.publicSpeech.enqueue(chat,cfg.publicChatArtifactUrl,client && context ? {
+    if (!client || !context || !context.stillCurrent()) return;
+    const state = client.state();
+    if (!state.udpAuthenticated || !state.udpValidated) return;
+    return this.publicSpeech.enqueue(chat,cfg.publicChatArtifactUrl,{
       current:()=>this.client===client && context.stillCurrent() && client.state().udpAuthenticated && client.state().udpValidated,
       canReuseForPublicVoice:()=>client.state().publicProximity === true,
       send:(bytes,requestId,signal)=>this.upload(client,bytes,{requestId,signal}),
-    } : null);
+    });
   }
   recentPublicChatSpeech(text: string) {
     const cfg = this.options.config();

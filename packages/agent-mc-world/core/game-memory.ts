@@ -316,8 +316,12 @@ export const GAME_MEMORY_TOOL: Omit<ToolDef, 'handler'> = {
     operation: { type: 'string', enum: [...new Set([...LEARNING_OPERATIONS, ...TRAJECTORY_OPERATIONS, 'list', 'get', 'stats', 'reflect', 'distill', 'policy_help', 'policy_status', 'rank', 'feedback', 'recall', 'upsert', 'archive'])], description: 'Only for action:service, experience or scene, not local capture or remember.' },
     input: { type: 'object', maxProperties: 12, description: 'Service/experience/scene-operation arguments. Local note fields stay at the top level.' }, requestId: stringField(128),
     id: stringField(48), expectedRevision: { type: 'integer', minimum: 1 }, revision: { type: 'integer', minimum: 1 },
-    kind: { type: 'string', enum: [...KINDS] }, summary: stringField(180), content: stringField(6000),
-    source: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
+    kind: { type: 'string', enum: [...KINDS] },
+    summary: { ...stringField(180), description: 'Concise 1..180-char headline (longer remember/revise summaries are clipped cleanly).' },
+    content: stringField(6000),
+    source: { type: 'object', additionalProperties: false, required: ['kind'],
+      description: 'Required top-level attribution for remember/revise, e.g. {"kind":"agent_note","speaker":"<name>","reference":"<task or receipt>"}.',
+      properties: {
       kind: { type: 'string', enum: ['agent_note', 'user_report', 'hypothesis'] },
       reference: stringField(300), speaker: stringField(120), observedAt: stringField(40),
     } },
@@ -909,8 +913,12 @@ export class GameMemoryBook {
           }
         }
       }
+      const rawSummary = args.summary ?? (sampled ? 'Runtime observation' : undefined);
+      const normalizedSummary = typeof rawSummary === 'string' && rawSummary.trim().length > 180
+        ? rawSummary.trim().slice(0, 179).trimEnd() + '…'
+        : rawSummary;
       version = { revision: (existing?.versions.length ?? 0) + 1, recordedAt: new Date(now).toISOString(), kind,
-        summary: text(args.summary ?? (sampled ? 'Runtime observation' : undefined), 'summary', 180),
+        summary: text(normalizedSummary, 'summary', 180),
         content: text(sampled?.content ?? args.content, 'content', 6000), source, dimension,
         tags: rawTags,
         expiresAt, archived: false,

@@ -260,6 +260,68 @@ export function describeServerProfiles(section: ServerProfileSection, env: Recor
 
 const AUTH_COMMANDS = new Set(['login', 'l', 'register', 'reg']);
 const PRIVATE_COMMANDS = new Set(['msg', 'tell', 'w', 'whisper', 'pm', 'reply', 'r', 'm', 't']);
+const commandPacingTrackers = new WeakMap<object, () => number>();
+const commandPacingTails = new WeakMap<object, Promise<void>>();
+
+/** Remaining milliseconds before the next slash command passes local pacing on this bot/sender. */
+export function commandPacingWaitMs(target: object | null | undefined): number {
+  if (!target) return 0;
+  return commandPacingTrackers.get(target)?.() ?? 0;
+}
+
+/** True when a pacing wait or queued async command is active on this bot/sender. */
+export function needsCommandPacingWait(target: object | null | undefined): boolean {
+  if (!target) return false;
+  return commandPacingTails.has(target) || commandPacingWaitMs(target) > 0;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('Aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Serialize async slash-command dispatches on a bot/sender and wait out `LOCAL_COMMAND_PACING`
+ * instead of failing immediately when multiple commands/queries/whispers arrive in one turn.
+ * `run` should perform its synchronous `bot.chat(...)` call before returning; any returned Promise
+ * is awaited by the caller *after* the pacing slot is released so subsequent commands only wait
+ * for `minIntervalMs` (not reply timeouts).
+ */
+export function withCommandPacing<T>(
+  target: object,
+  signal: AbortSignal | undefined,
+  run: () => T | Promise<T>,
+  maxWaitMs = 2_500,
+): Promise<T> {
+  const prev = commandPacingTails.get(target) ?? Promise.resolve();
+  const boxed = prev.then(async () => {
+    signal?.throwIfAborted();
+    const wait = commandPacingWaitMs(target);
+    if (wait > 0) {
+      await sleepAbortable(Math.min(wait + 25, maxWaitMs), signal);
+      signal?.throwIfAborted();
+    }
+    return { value: run() };
+  });
+  const settled = boxed.then(() => {}, () => {});
+  commandPacingTails.set(target, settled);
+  settled.then(() => {
+    if (commandPacingTails.get(target) === settled) commandPacingTails.delete(target);
+  });
+  return boxed.then(box => box.value);
+}
 
 /**
  * Wrap bot.chat with the server's chat/command rules. Refusals throw `LOCAL_*` errors before
@@ -279,6 +341,10 @@ export function installServerChatPolicy(
   const sent: number[] = [];
   const recent = new Map<string, number>();
   let lastCommand = 0;
+  commandPacingTrackers.set(bot, () => {
+    if (lastCommand === 0 || cmdRule.minIntervalMs <= 0) return 0;
+    return Math.max(0, cmdRule.minIntervalMs - (now() - lastCommand));
+  });
   bot.chat = (message: string, ...rest: unknown[]) => {
     const text = String(message).trim();
     const t = now();

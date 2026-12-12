@@ -23,6 +23,12 @@ export function preflightMethodCode(code: string, options: { waitForTicks: boole
       ? '没有全局 setTimeout；用 await bot.waitForTicks(20);'
       : '这个执行环境没有全局 setTimeout；依照宿主提供的方法等待。');
   }
+  const botEmitter = source.match(/(?<![\w$.])bot\s*\.\s*(on|once|off|addListener|removeListener)\s*\(/);
+  if (botEmitter) {
+    throw new Error(options.waitForTicks
+      ? `沙箱 bot 代理不开放 EventEmitter（没有 bot.${botEmitter[1]}）；不要注册事件监听。读取状态用 const state = await mc.state(); 等待用 await bot.waitForTicks(20); 查服务器状态用 mc_query。`
+      : `沙箱 bot 代理不开放 EventEmitter（没有 bot.${botEmitter[1]}）；不要注册事件监听。读取状态用 const state = await mc.state();`);
+  }
   for (const call of source.matchAll(/(?<![\w$.])world\s*\.\s*(getPosition|getSurroundingBlocks|getBlockAtPosition|getNearestFreeSpace)\s*\(([^()]*)\)/g)) {
     const [, name, args] = call;
     if (!options.gameLibrary) throw new Error('这个执行环境未提供 world.' + name + '；用 const state = await mc.state();');

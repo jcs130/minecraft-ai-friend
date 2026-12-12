@@ -234,7 +234,7 @@ describe('independent server query through the public World tool',()=>{
   it.each(['replied','timeout','send_failed','cancelled'] as const)('publishes one %s query terminal with an appropriate recovery trigger',async phase=>{
     vi.useFakeTimers();
     const r=rig();
-    const read=async(args:Record<string,unknown>)=>{const result=call(r,args);await vi.advanceTimersByTimeAsync(350);return result;};
+    const read=async(args:Record<string,unknown>)=>{const result=call(r,args);await vi.advanceTimersByTimeAsync(900);return result;};
     if(phase==='send_failed')r.bot.chat=()=>{throw new Error('fixture transport unavailable');};
     const sent=await read({query:'self'}),requestId=sent.data!.requestId;
     if(phase==='replied') {r.bot.emit('message',{toString:()=> 'STATE Fixture'},'system');await Promise.resolve();}

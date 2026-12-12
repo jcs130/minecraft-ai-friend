@@ -1,13 +1,13 @@
 import type { Bot } from 'mineflayer';
 import type { ToolDef } from './support/host-contract.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
-import { installServerChatPolicy, type ServerSafetyRules } from './server-profiles.ts';
+import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing, type ServerSafetyRules } from './server-profiles.ts';
 import { armSingleSale, quoteSingleSale } from './single-sale.ts';
 
 const COMMAND_ROOT = /^[a-z0-9_-]+(?::[a-z0-9_-]+)?$/i;
 const AUTH_COMMANDS = new Set(['login', 'l', 'register', 'reg']);
 const inFlight = new WeakSet<Bot>();
-const commandSenders = new WeakMap<Bot, { rules: ServerSafetyRules; send: (command: string) => unknown }>();
+const commandSenders = new WeakMap<Bot, { rules: ServerSafetyRules; sender: { chat: (value: string) => unknown }; send: (command: string) => unknown }>();
 
 export const PLAYER_COMMAND_TOOL = {
   name: 'mc_command',
@@ -70,28 +70,43 @@ export function playerCommandTool(options: {
       if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return fail('账号登录由连接层处理。');
       const rules = options.rules();
       if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
-      if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。已有动作结束后再决定是否执行。');
-      const disarm = armSingleSale(bot, command, options);
-      try {
-        if (options.policyInstalled) {
-          bot.chat(command);
-        } else {
-          let entry = commandSenders.get(bot);
-          if (entry?.rules !== rules) {
-            const sender = { chat: (value: string) => bot.chat(value) };
-            installServerChatPolicy(sender, rules);
-            entry = { rules, send: sender.chat };
-            commandSenders.set(bot, entry);
-          }
-          entry.send(command);
-        }
-      } catch (error) {
-        disarm?.();
-        if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message)) return fail(error.message);
-        return fail('客户端调用出错，发送结果未知。先核对原请求的窗口、位置或服务端消息。');
+      if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。只读查询请改用 mc_query（不占身体队列），或在已有动作结束后再发命令。');
+      let entry = options.policyInstalled ? undefined : commandSenders.get(bot);
+      if (!options.policyInstalled && entry?.rules !== rules) {
+        const sender = { chat: (value: string) => bot.chat(value) };
+        installServerChatPolicy(sender, rules);
+        entry = { rules, sender, send: sender.chat };
+        commandSenders.set(bot, entry);
       }
-      return { text: `已提交 /${root} 到客户端。请依据服务端消息、窗口或位置核实实际效果。`,
-        data: { command: `/${root}`, status: 'client_submitted', effect: 'unverified' } };
+      const pacingTarget: object = options.policyInstalled ? bot : entry!.sender;
+      const submitCommand = () => {
+        if (options.currentBot() !== bot || bot._client?.state !== 'play' || ctx?.signal?.aborted) {
+          return fail('等待命令间隔期间连接或请求已变更，命令未发送。');
+        }
+        if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。只读查询请改用 mc_query（不占身体队列），或在已有动作结束后再发命令。');
+        const disarm = armSingleSale(bot, command, options);
+        try {
+          if (options.policyInstalled) {
+            bot.chat(command);
+          } else {
+            entry!.send(command);
+          }
+        } catch (error) {
+          disarm?.();
+          if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message)) return fail(error.message);
+          return fail('客户端调用出错，发送结果未知。先核对原请求的窗口、位置或服务端消息。');
+        }
+        return { text: `已提交 /${root} 到客户端。请依据服务端消息、窗口或位置核实实际效果。`,
+          data: { command: `/${root}`, status: 'client_submitted', effect: 'unverified' } };
+      };
+      if (needsCommandPacingWait(pacingTarget)) {
+        try {
+          return await withCommandPacing(pacingTarget, ctx?.signal, submitCommand);
+        } catch {
+          return fail('命令请求已取消。');
+        }
+      }
+      return submitCommand();
     },
   };
 }

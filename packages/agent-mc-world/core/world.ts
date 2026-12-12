@@ -14,7 +14,7 @@ import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
 import { readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
-import { installServerChatPolicy } from './server-profiles.ts';
+import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
 import { fatalDamageText, observeMobDeaths, ownKillCredit } from './mob-death.ts';
 import { projectWorldDecisionFacts } from './world-decision-facts.ts';
 import { ProximityVoiceLane } from './proximity-voice-lane.ts';
@@ -4596,13 +4596,24 @@ export class MinecraftWorld implements World {
     const restricted = this.restrictedWorld(bot);
     if (restricted) return Promise.resolve({ text: restricted, failed: true });
     const connected = bot && this.bridge?.connected && this.bridge.connectionState?.ready !== false;
-    return this.serverQueries.callAndWait(args, this.serverQueryDefinitions(), connected ? {
-      generation: this.queryGeneration(), username: bot.username || this.chatName(),
-      afterSequence: this.serverQueryMessageSequence,
-      // A read has its own correlation slot and must not replace an active
-      // body action's wait/cooldown evidence or clear its system-message cache.
-      send: command => sendChat(bot, command),
-    } : null, { signal, waitMs: 900 });
+    const dispatch = (): Promise<ToolOutcome> => {
+      const liveBot = this.bridge?.bot;
+      const liveRestricted = this.restrictedWorld(liveBot);
+      if (liveRestricted) return Promise.resolve({ text: liveRestricted, failed: true as const });
+      const liveConnected = liveBot && this.bridge?.connected && this.bridge.connectionState?.ready !== false;
+      return this.serverQueries.callAndWait(args, this.serverQueryDefinitions(), liveConnected ? {
+        generation: this.queryGeneration(), username: liveBot.username || this.chatName(),
+        afterSequence: this.serverQueryMessageSequence,
+        // A read has its own correlation slot and must not replace an active
+        // body action's wait/cooldown evidence or clear its system-message cache.
+        send: command => sendChat(liveBot, command),
+      } : null, { signal, waitMs: 900 });
+    };
+    const isFreshQuery = typeof args.query === 'string' && !('requestId' in args);
+    if (connected && isFreshQuery && needsCommandPacingWait(bot)) {
+      return withCommandPacing(bot, signal, dispatch);
+    }
+    return dispatch();
   }
   protected bodyInhibitReason: string | null = null;
   private bodyInhibitHold: QueueHoldToken | null = null;
@@ -4748,6 +4759,8 @@ export class MinecraftWorld implements World {
   protected simpleVoiceChatGate(_bot: Bot): boolean { return true; }
   protected disposeExtension(): void {}
   protected extensionAdmission(_steps: readonly SkillCall[]): string | null { return null; }
+  /** Optional non-blocking admission advisory note (e.g. server-specific travel hints). */
+  protected extensionAdmissionNote(_steps: readonly SkillCall[]): string | null { return null; }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
   onTurnEnded(): void { this.readGate.reset(); }
@@ -4784,13 +4797,18 @@ export class MinecraftWorld implements World {
         }
         const chat = playerChatLine(resolved.args);
         if ('error' in chat) return { text: chat.error, failed: true };
-        return this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes, {
+        const send = () => this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes, {
           proactive: args.proactive === true,
           repliedMessageIds: resolved.repliedMessageIds,
           recipientUuid: resolved.recipientUuid ?? resolved.binding?.verifiedSpeaker?.uuid,
           invitationId: resolved.invitationId,
           taskReceiptVersion: resolved.taskReceiptVersion,
         });
+        const liveBot = this.bridge?.bot;
+        if (liveBot && chat.line.trimStart().startsWith('/') && needsCommandPacingWait(liveBot)) {
+          return withCommandPacing(liveBot, ctx.signal, send);
+        }
+        return send();
       },
       mc_voice: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
@@ -5775,8 +5793,12 @@ export class MinecraftWorld implements World {
       this.terrainEditSeq++;
     }
     const readCallsNote = run.readCalls ? `（含${run.readCalls}次本地只读观测）` : '';
+    const botEmitterHint = run.status === 'failed' && typeof run.error === 'string'
+      && /bot\.(?:on|once|off|addListener|removeListener)\s+is not a function/i.test(run.error)
+      ? '（沙箱 bot 代理不开放 EventEmitter，无 bot.on/once/off；不要注册事件监听，改用 await mc.state() / await bot.waitForTicks(20) 或 mc_query）'
+      : '';
     this.emit('minecraft.method', `方法#${run.id}「${run.name}」终态${run.status}；源码SHA256 ${run.sourceHash}；`
-      + `${run.trace.length}次SDK调用${readCallsNote}。${run.error ?? run.executionNote ?? ''}用 mc_script {runId:${run.id}}读取各次真实回执；`
+      + `${run.trace.length}次SDK调用${readCallsNote}。${run.error ?? run.executionNote ?? ''}${botEmitterHint}用 mc_script {runId:${run.id}}读取各次真实回执；`
       + (receipt ? `执行UUID ${receipt.executionId}，方法版本 ${receipt.root.revision}；完整回执已随事件保存。` : '')
       + libraryEvidence
       + (shortResult ? `程序返回值 ${shortResult}。` : '')
@@ -9597,6 +9619,8 @@ export class MinecraftWorld implements World {
     }
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
+    const extAdmissionNote = name === 'mc_do' ? this.extensionAdmissionNote(parsed.steps) : null;
+    if (extAdmissionNote) notes.push(extAdmissionNote);
     // Snapshot ownership before submit can release a survival reflex. Acceptance
     // alone can mean queued behind an escape, not cancellation of the old task.
     const runningBefore = name === 'mc_do' && mode.mode === 'now'
