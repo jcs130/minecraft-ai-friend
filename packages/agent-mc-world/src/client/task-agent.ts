@@ -17,7 +17,7 @@ export interface MinecraftTaskBodyPort {
   refreshFacts(signal: AbortSignal): Promise<void>;
   currentFacts(): ReturnType<MinecraftAgentClient['currentFacts']>;
   call(name: string, args: Record<string, unknown>, options: { requestId: string; signal: AbortSignal; taskOwner?: object; workerCall?: boolean }):
-    Promise<Pick<ToolOutcome, 'text' | 'failed' | 'execution'>>;
+    Promise<Pick<ToolOutcome, 'text' | 'failed' | 'execution' | 'data'>>;
   reserveTaskBody?(owner: object): (() => void) | null;
   taskConnectionSignal?(): AbortSignal;
   inspectCall?(name: string, args: unknown): { requiresBody: boolean | null };
@@ -332,6 +332,26 @@ function extractGoalsPart(facts: ReturnType<MinecraftTaskBodyPort['currentFacts'
   return capModelText(text, maxChars, 'goals truncated');
 }
 
+/** Only terminal body work counts toward the active ticket, never a query or an accepted action. */
+export function workerActionSucceeded(step: MinecraftTaskStep): boolean {
+  return step.returned && !step.failed && !step.tool.endsWith('_queue') && step.execution?.terminal === true
+    && step.execution.kind !== 'observation' && step.execution.phase === 'completed';
+}
+
+/** Scoped to one task loop, not shared across resumes or connections.
+ * Keep every terminal/hold/waiter and work counter in the fingerprint. Position
+ * and elapsed time are volatile samples; emit current position in the live delta. */
+function queueReadIdentity(data: ToolOutcome['data'], world: unknown, text: string): string | undefined {
+  if (data?.protocol !== 'agent-mc/task-queue-read/v1' || data.requestedId !== null || !('last' in data)) return;
+  const current = data.current as import('../contracts/host.ts').LiveQueueSample | undefined;
+  if (!current || !Array.isArray(current.waiting) || current.running === undefined) return;
+  const running = current.running;
+  if (running && (!Number.isSafeInteger(running.id) || !Number.isSafeInteger(running.stepIndex))) return;
+  return JSON.stringify([world, data.last, current.waiting, current.hold, running && {
+    ...running, elapsedMs: undefined, taskElapsedMs: undefined, pos: undefined,
+  }, text.match(/方法\s*#\d+/u)?.[0]]);
+}
+
 function buildWorkerOutcomeReport(
   before: ReturnType<MinecraftTaskBodyPort['currentFacts']> | undefined,
   after: ReturnType<MinecraftTaskBodyPort['currentFacts']> | undefined,
@@ -372,7 +392,7 @@ function buildWorkerOutcomeReport(
       stepsFailed++;
       const snippet = (step.text ?? phase ?? 'failed').replace(/\s+/gu, ' ').trim().slice(0, 240);
       lastError = `${step.tool}: ${snippet}`;
-    } else if (step.returned) {
+    } else if (workerActionSucceeded(step)) {
       stepsSucceeded++;
     }
   }
@@ -488,6 +508,7 @@ export async function runMinecraftTask(
   let consecutiveStalls = 0;
   let lastStallKey = '';
   let consecutiveSameStall = 0;
+  let lastQueueRead: string | undefined;
   let lastArgCorrectionSig = '';
   let deliveredSteeringCount = 0;
   const callerContext = typeof options.context === 'string' && options.context.trim() ? options.context.trim().slice(0, 1500) : undefined;
@@ -702,7 +723,16 @@ export async function runMinecraftTask(
       });
       step.returned = true;
       step.failed = reply.failed === true;
-      step.text = capModelText(reply.text, 3200);
+      const queueRead = decision.tool === client.toolPrefix + '_queue';
+      const queueKey = queueRead && !reply.execution && !reply.failed && args.taskId === undefined
+        && (args.detail === undefined || args.detail === 'summary')
+        ? queueReadIdentity(reply.data, facts.world ?? (facts.observation as { dimension?: unknown } | undefined)?.dimension, reply.text)
+        : undefined;
+      const unchangedQueue = queueKey !== undefined && queueKey === lastQueueRead;
+      lastQueueRead = queueKey;
+      step.text = unchangedQueue
+        ? '队列与上次相同，未收到新终态。读取不推进任务，请等原回执或处理其他事项。'
+        : capModelText(reply.text, 3200);
       if (reply.execution) step.execution = executionRef(reply.execution);
       checkpoint?.onStep('returned', step);
       if (client.pendingBarrier() === requestId) client.acknowledgeBarrier(requestId);
@@ -730,11 +760,13 @@ export async function runMinecraftTask(
       const freshAfterStep = (() => { try { return client.currentFacts(); } catch { return facts; } })();
       const freshSteering = (options.readSteering?.() ?? []).slice(deliveredSteeringCount);
       if (freshSteering.length > 0) deliveredSteeringCount = (options.readSteering?.() ?? []).length;
+      const live = buildCompactTurnDelta(freshAfterStep);
+      if (unchangedQueue) delete live.queue;
       const outputPayload: Record<string, unknown> = {
         failed: step.failed === true,
         ...(step.execution ? { execution: step.execution } : {}),
         receipt: capModelText(step.text ?? '', 2400),
-        live: buildCompactTurnDelta(freshAfterStep),
+        live,
         ...(freshSteering.length > 0 ? { steering: freshSteering } : {}),
       };
       conversation.push(
@@ -767,7 +799,7 @@ export async function runMinecraftTask(
               );
             }
           }
-        } else {
+        } else if (!queueRead) {
           consecutiveStalls = 0;
           lastStallKey = '';
           consecutiveSameStall = 0;

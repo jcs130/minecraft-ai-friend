@@ -4,7 +4,7 @@ import type { ToolDef } from './contracts.ts';
 import { capModelText } from './context-budget.ts';
 import { MinecraftTaskStore, type StoredGoal } from './task-store.ts';
 import {
-  awaitTaskRead, runMinecraftTask, taskVerificationEvidence,
+  awaitTaskRead, runMinecraftTask, taskVerificationEvidence, workerActionSucceeded,
   type MinecraftTaskBodyPort, type MinecraftTaskDoneCheck, type MinecraftTaskOptions,
   type MinecraftTaskResult, type MinecraftTaskRole, type MinecraftTaskStep,
   type MinecraftTaskVerification,
@@ -254,7 +254,8 @@ export class MinecraftTaskWorker {
         const index = entry.steps.findIndex(old => old.requestId === step.requestId);
         entry.steps[index === -1 ? entry.steps.length : index] = structuredClone(step);
         this.store.save(entry);
-        this.emit(entry, 'progress', `${step.requestId}:${stage}`, { stage, step: publicStep(step), stepCount: entry.steps.length });
+        this.emit(entry, 'progress', `${step.requestId}:${stage}`, { stage, step: publicStep(step),
+          ...(workerActionSucceeded(step) ? { stepCount: entry.steps.filter(workerActionSucceeded).length } : {}) });
       },
       onState: ({ scratchpad, conversation }) => {
         entry.scratchpad = scratchpad;
@@ -299,7 +300,12 @@ export class MinecraftTaskWorker {
   activeSummary(): MinecraftTaskActiveSummary | null {
     if (!this.job || this.job.entry.snapshot.status !== 'running') return null;
     const entry = this.job.entry;
-    const latest = entry.steps.length > 0 ? entry.steps[entry.steps.length - 1] : undefined;
+    let latest: MinecraftTaskStep | undefined;
+    let stepCount = 0;
+    for (const step of entry.steps) {
+      if (workerActionSucceeded(step)) stepCount++;
+      if (step.requiresBody !== false && !step.tool.endsWith('_queue') && step.execution?.kind !== 'observation') latest = step;
+    }
     const lastStep = latest
       ? `${latest.tool}${latest.failed ? '(失败)' : latest.execution?.phase ? `(${latest.execution.phase})` : latest.returned ? '(ok)' : '(进行中)'}`
       : undefined;
@@ -308,7 +314,7 @@ export class MinecraftTaskWorker {
       run: entry.snapshot.run,
       goal: entry.goal.replace(/\s+/g, ' ').trim(),
       ...(entry.role ? { role: entry.role } : {}),
-      stepCount: entry.steps.length,
+      stepCount,
       ...(lastStep ? { lastStep } : {}),
     };
   }
@@ -336,7 +342,7 @@ export class MinecraftTaskWorker {
         status: snap.status,
         ...(entry.role ? { role: entry.role } : {}),
         goal: entry.goal.replace(/\s+/g, ' ').trim().slice(0, 140),
-        stepCount: entry.steps.length,
+        stepCount: entry.steps.filter(workerActionSucceeded).length,
         resumable: RESUMABLE_STATUSES.has(snap.status),
         ...(entry.pausedReason ? { pausedReason: entry.pausedReason } : {}),
         ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
