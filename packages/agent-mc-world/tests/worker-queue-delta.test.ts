@@ -55,4 +55,15 @@ it('does not present queue reads as completed body work or worker milestones', a
   expect(summaries[0]).toMatchObject({stepCount:0});
   expect(summaries[0]).not.toHaveProperty('lastStep');
 });
-
+it('does not merge queue samples from different level identities', async()=>{
+  const body=fixture();
+  let dimension='minecraft:overworld';
+  const base=body.currentFacts;
+  body.currentFacts=()=>({...base(),world:{schema:'agent-mc-world-identity/v1',key:dimension,uuid:null,instanceId:null,dimensionType:'minecraft:overworld',source:'vanilla-login',revision:1,observedAt:null}});
+  const result=await runMinecraftTask(body,'check other level',{maxTurns:3,decide:async input=>{
+    if(input.recent.length===2)return {type:'finish',summary:'observed'};
+    dimension='minecraft:other';
+    return {type:'call',tool:'mymc_queue',args:{}};
+  }});
+  expect(result.steps.map(step=>step.text)).toEqual(['full original 1','full original 2']);
+});
