@@ -61,6 +61,25 @@ describe('independent server query through the public World tool',()=>{
     expect((await read).data).toMatchObject({phase:'replied',reply:{data:{owner:'Fixture'}}});
     expect(feedback).toHaveBeenCalledWith(body);
   });
+  it('accepts a native network string with MessageBuilder empty arguments, never hidden arguments',async()=>{
+    const r=rig();
+    Object.assign((r.world as any).bridge,{connectionState:{ready:true}});
+    const feedback=vi.spyOn(r.world as any,'extensionServerFeedback');
+    const read=call(r,{query:'report'});
+    const body=report();
+    const message=ChatMessage.fromNotch({type:'string',value:body});
+    expect(message.toString()).toBe(body.slice(0,4096));
+    for(const invalid of [[{text:'hidden'}],{},null,0]){
+      const bad=ChatMessage.fromNotch({type:'string',value:body});
+      bad.json.with=invalid;
+      r.bot.emit('message',bad,'system');
+    }
+    await Promise.resolve();
+    expect(feedback).not.toHaveBeenCalled();
+    r.bot.emit('message',message,'system');
+    expect((await read).data).toMatchObject({phase:'replied',reply:{data:{owner:'Fixture'}}});
+    expect(feedback).toHaveBeenCalledWith(body);
+  });
   it('never recovers player, mismatched, non-body, oversized or unready replies',async()=>{
     const r=rig();
     const bridge=(r.world as any).bridge;

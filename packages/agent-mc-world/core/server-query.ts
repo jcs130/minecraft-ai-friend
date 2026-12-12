@@ -156,8 +156,11 @@ export function structuredServerReply(component: unknown, rendered: string): str
     if (depth > 8 || --nodes < 0 || !value || typeof value !== 'object') return false;
     const node = value as Record<string, unknown>;
     const raw = (node.json ?? node) as Record<string, unknown>;
+    // A literal NBT string goes through MessageBuilder.fromString(), which
+    // initializes an empty "with" array even when there is no translation.
     if (typeof raw !== 'object' || !raw || node.unsigned || raw.unsigned
-      || ['translate', 'with', 'selector', 'keybind', 'score', 'nbt', 'hoverEvent', 'clickEvent',
+      || [node, raw].some(part => 'with' in part && (!Array.isArray(part.with) || part.with.length !== 0))
+      || ['translate', 'selector', 'keybind', 'score', 'nbt', 'hoverEvent', 'clickEvent',
         'hover_event', 'click_event', 'insertion'].some(key => key in raw || key in node)
       || raw.obfuscated || node.obfuscated) return false;
     if (node.text !== undefined) {
