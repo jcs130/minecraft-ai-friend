@@ -27,7 +27,13 @@ function statusPhase(title: string) {
   const phase = title.replace(labeledClock, (_token, label: string, min: string, sec: string) => {
     clocks.push(Number(min) * 60 + Number(sec));
     return label + '<clock>';
-  }).replace(standaloneClock, '$1<clock>');
+  }).replace(standaloneClock, '$1<clock>').replace(/[（(]\s*(\d+(?:\.\d+)?)\s*(?:m|米|格)\s*[)）]\s*$/iu, (_token, raw: string) => {
+    // Distance-only jitter is not a new stage. Keep objective IDs, map
+    // coordinates and deadlines. Full precision remains in the current HUD.
+    const distance = Number(raw);
+    const band = [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048].find(max => distance <= max);
+    return '<distance:' + (band ?? 'far') + '>';
+  });
   return { phase: clocks.length > 1 ? title : phase, seconds: clocks.length === 1 ? clocks[0] : null };
 }
 

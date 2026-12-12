@@ -242,6 +242,16 @@ export class SocialInvitationBook {
     return rec ? cloneRecord(rec) : null;
   }
 
+  /** Read-only projection. A snapshot must never expire, save or replay an invitation. */
+  pendingHere(scope: SocialScope, world: string, at = this.now()): string[] {
+    const store = this.loadStore(scope);
+    return Object.values(store.invitations)
+      .filter(i => i.worldKey === world && i.serverRealm === scope.realm && i.expiresAt > at && !isTerminal(i.status))
+      .sort((a,b) => b.acceptedAt - a.acceptedAt).slice(0,3)
+      .map(i => i.inviter + '（' + (i.channel === 'private' ? '私下约定，勿外传；' : '')
+        + (i.status === 'blocked' ? '受阻，待重新核对' : '已约见，未核实会合') + '）');
+  }
+
   list(scope: SocialScope, at = this.now()): SocialInvitationRecord[] {
     const store = this.loadStore(scope);
     if (this.expireDue(store, at)) this.saveStore(scope, store);

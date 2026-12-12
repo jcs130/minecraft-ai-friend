@@ -30,6 +30,8 @@ export interface MinecraftGoal {
   /** 关联的蓝图键；未绑定为 null。 */
   blueprint: string | null;
   /** 关联的项目/工地/结构标识（可选）。 */
+  /** Server-issued attempt binding. Never accepted in model input. */
+  evidenceScope?: string;
   projectId?: string | null;
   siteId?: string | null;
   structureId?: string | null;

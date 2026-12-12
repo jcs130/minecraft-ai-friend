@@ -323,7 +323,7 @@ export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.t
 import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
-  GOAL_SLOTS, type GoalTable, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
+  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice,
   goalTableStatus, GOAL_TABLE_DECL,
@@ -1868,6 +1868,7 @@ export class MinecraftWorld implements World {
   protected readonly fallbackLog: import('./support/host-contract.ts').Logger;
   /** 任务号:排进队列的每一件事领一个,回报时认它 */
   protected taskSeq = 0;
+  private priorMapTaskCutoff = 0;
   protected readonly executionEpoch = randomUUID();
   private readonly taskRecovery = new TaskRecoveryBook();
   protected readonly shoreTracker = new ConfirmedShoreTracker();
@@ -2409,6 +2410,27 @@ export class MinecraftWorld implements World {
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
+    // Keep the handoff independent of task narration. Only the active world's
+    // bindings count. Cursor progress must not stand in for a cell survey.
+    if (bot && readWorldIdentity(bot).key) {
+      const invites = this.socialInvitations?.pendingHere?.(this.socialScope(), readWorldIdentity(bot).key!);
+      if (invites?.length) parts.push({ key: 'commitments', text: '有效约定：' + invites.join('、') });
+      const sites = goals.flatMap(g => {
+        if (!g.blueprint) return [];
+        const site = this.blueprints.binding(g.blueprint);
+        if (!site) return [];
+        const measured = site.matchedCells != null && site.totalCells && site.totalCells > 0
+          ? '上次实测 ' + site.matchedCells + '/' + site.totalCells + ' 格，竣工仍需核验'
+          : '无实测格数，不能按游标认定完工';
+        return ['#' + g.slot + ' ' + g.blueprint + ' @[' + site.anchor.join(',') + '] ' + measured];
+      });
+      if (sites.length) parts.push({ key: 'construction', text: '工地：' + sites.join('；') });
+      if (last && (last.kind === 'blocked' || last.kind === 'partial') && Date.now() - last.at <= 180_000) {
+        const issue = last.steps?.find(s => s.outcome !== 'ok');
+        if (issue && !/chat|command|voice|say/u.test(issue.skill ?? '')) parts.push({key:'lastObstacle', text:'最近一次任务#' + last.taskId + ' ' + last.kind + '：'
+          + [issue.skill,issue.decision?.reason,issue.detail?.text].filter(Boolean).join(' ').slice(0,170)});
+      }
+    }
     const display = bot ? readServerDisplay(bot) : null;
     const hud = display ? renderServerDisplayHud(display)
       : renderBossBarHud(readBossBarHud((bot as (Bot & { bossBars?: unknown }) | undefined)?.bossBars));
@@ -4153,7 +4175,7 @@ export class MinecraftWorld implements World {
           const identity = directed && verifiedUuid ? this.fastChatIdentity(scene!.bot, row) : null;
           const displayName = row.displayName ?? (scene ? scene.bot.players[row.speaker]?.displayName?.toString() : undefined);
           const memoryScopeRealm = this.realmKey();
-          const primaryHistoryScope = memoryScopeRealm.includes('unknown-world') ? scope : {
+          const primaryHistoryScope = {
             realm: memoryScopeRealm,
             account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`,
             agent: this.cfg.memoryAgentId ?? this.botName,
@@ -4166,12 +4188,7 @@ export class MinecraftWorld implements World {
                 channel: batch.channel,
                 limit: 2,
               }, { scope: primaryHistoryScope, dimension: memDim });
-              return primary.length > 0 ? primary : this.playerMemory.recallForFastChat({
-                name: row.speaker,
-                uuid: verifiedUuid,
-                channel: batch.channel,
-                limit: 2,
-              }, { scope, dimension: memDim });
+              return primary;
             })()
             : [];
           const address = row.address ?? (row.opensConversation ? 'self' : 'none');
@@ -4525,7 +4542,10 @@ export class MinecraftWorld implements World {
             at: now,
           });
         }
-        if (cooldown.dedup) return { text: `[Minecraft] ${cooldown.reason}` };
+        const terminal = { status: 'noop', code: cooldown.dedup ? 'CHAT_DUPLICATE' : 'CHAT_RATE_LIMITED',
+          sent: false, terminal: true, retryable: false, goal_completed: false };
+        if (cooldown.dedup) return { text: '[Minecraft] ' + cooldown.reason, data: terminal,
+          meta: {chatDelivery: {protocol:'agent-mc/chat-delivery/v1', status:'rejected', dispatchStarted:false}} };
         // Keep failed/rejected for clients that infer sends from success. A policy
         // noop is final for this unsolicited draft, not a failed transport to retry.
         if (name === 'mc_chat' && parsed?.channel === 'public' && cooldown.publicLimit
@@ -4539,7 +4559,7 @@ export class MinecraftWorld implements World {
             meta: { chatDelivery: { protocol: 'agent-mc/chat-delivery/v1', status: 'rejected', dispatchStarted: false } },
           };
         }
-        return rejected(cooldown.reason);
+        return { ...rejected(cooldown.reason), data: terminal };
       }
     }
     try {
@@ -7299,6 +7319,23 @@ export class MinecraftWorld implements World {
     log: (args, text) => this.toolLog('mc_goal', args, text),
   });
 
+  /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
+  protected extensionGoalScope(_goal: MinecraftGoal): string | undefined { return undefined; }
+  protected extensionGoalRejection(_goal: MinecraftGoal, _action: 'milestone' | 'done',
+    _milestone?: string, _attempt?: string): string | null { return null; }
+
+  private bindGoalAttempts(table: GoalTable): boolean {
+    let changed = false;
+    for (const goal of table.list) {
+      if (goal.evidenceScope || goal.status === 'paused') continue;
+      const attempt = this.extensionGoalScope(goal);
+      if (!attempt || attempt.length > 160) continue;
+      goal.evidenceScope = attempt;
+      changed = true;
+    }
+    return changed;
+  }
+
   protected setGoal(args: Record<string, unknown>): string {
     const table = this.goalTable();
     const op = parseGoal(args, table);
@@ -7311,6 +7348,7 @@ export class MinecraftWorld implements World {
       target: goal.target,
       progress: goal.progress,
       blueprint: goal.blueprint,
+      evidenceScope: goal.evidenceScope ?? null,
       projectId: goal.projectId ?? null,
       siteId: goal.siteId ?? null,
       structureId: goal.structureId ?? null,
@@ -7349,6 +7387,23 @@ export class MinecraftWorld implements World {
           if (switchedTo) {
             return `#${op.slot} 未修订：该槽位绑定的工程是「${oldKey}」，不能用 revise 偷换成另一个蓝图「${switchedTo}」（会导致目标与施工账错乱）。若要改做「${switchedTo}」，请先用 mc_goal {"pause":${op.slot}} 或 {"drop":${op.slot}} 处理原工程，再用 add 新建目标。`;
           }
+        }
+      }
+    }
+    let verifiedSite: string | null = null;
+    if (op.kind === 'milestone' || op.kind === 'done') {
+      const goal = table.list.find(g => g.slot === op.slot);
+      if (goal) {
+        const step = op.kind === 'milestone' ? goal.plan.steps[op.step - 1]?.do : undefined;
+        const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope);
+        if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
+        const finalBuild = op.kind === 'done' || (step && /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|build to completion)/iu.test(step));
+        if (goal.blueprint && finalBuild) {
+          const bot = this.bridge?.bot;
+          if (!bot?.entity) return '尚未连接，不能验收蓝图。';
+          const survey = blueprintCheckText(this.checkSite(goal.blueprint), goal.blueprint, this.checkWorld(bot));
+          if (survey.verdict !== 'ok') return '#' + goal.slot + ' 蓝图尚未验收：' + survey.text;
+          verifiedSite = survey.text;
         }
       }
     }
@@ -7400,7 +7455,7 @@ export class MinecraftWorld implements World {
       day: typeof day === 'number' ? Math.floor(day) : null,
       realTime: nowIso(this.timezone),
       at: Date.now(),
-    }, (k) => this.blueprints.noteOf(k), (k) => this.goalDoneSurvey(k), this.goalWorld(), (g) => {
+    }, (k) => this.blueprints.noteOf(k), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
       if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
       const remaining = this.blueprintRemainingBill(g.blueprint);
       if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
@@ -7426,6 +7481,12 @@ export class MinecraftWorld implements World {
     if (op.kind === 'add' || op.kind === 'revise') {
       this.syncGoalBlueprintLinks(table);
     }
+    if (op.kind === 'reopen' && writeBefore !== writeState()) {
+      const goal = table.list.find(g => g.slot === op.slot);
+      if (goal) delete goal.evidenceScope;
+    } else if (op.kind === 'add' || op.kind === 'revise' || op.kind === 'query') {
+      this.bindGoalAttempts(table);
+    }
     const notices = [...before, ...after];
     if (notices.length > 0) receipt += `\n[目标旁证] ${notices.join('；')}`;
     if (writeState() !== writeBefore) {
@@ -7442,7 +7503,7 @@ export class MinecraftWorld implements World {
     }
     if (op.kind === 'query') {
       const unfinished = this.prioritizedUnfinishedBlueprints(this.bridge?.bot?.entity?.position ?? null)
-        .filter(({ binding: b }) => b.cursor > 0)
+        .filter(({ binding: b }) => b.cursor > 0 || (b.matchedCells ?? 0) > 0)
         .slice(0, 3)
         .map(({ design: d, binding: b, dist }) => {
           const distNote = dist !== null && dist > 64 ? `, 距约 ${Math.round(dist)} 格` : '';
@@ -7736,6 +7797,11 @@ export class MinecraftWorld implements World {
 
   protected publishGoalPlanEdges(trigger: 'piggyback' | 'debounce'): void {
     const notices = this.coordinateGoalPlans();
+    const table = this.goalTable();
+    if (this.bindGoalAttempts(table)) {
+      try { this.goalCheckpoints.save(this.goalCheckpointScope(), table.list); }
+      catch (error) { this.host?.log.warn('目标场次尚未落盘', { err: String(error) }); }
+    }
     if (notices.length === 0) return;
     this.emit('minecraft.event', `[Minecraft] 目标旁证：${notices.join('；')}`, false, { trigger });
   }
@@ -8542,6 +8608,11 @@ export class MinecraftWorld implements World {
 
   /** 执行器那一侧的蓝图取用面(照 spawnAnchor 的接法:World 持有,技能只读+写游标) */
   protected blueprintDesk(): BlueprintDesk {
+    const book = this.blueprints;
+    const realm = book.realm, dimension = book.dimension;
+    // A pending placement may settle after the native respawn packet.
+    const current = () => book.realm === realm && book.dimension === dimension
+      && (!realm || realm === this.realmKey());
     return {
       get: (key) => {
         const design = this.blueprints.get(key);
@@ -8563,11 +8634,13 @@ export class MinecraftWorld implements World {
       keys: () => this.blueprints.keys(),
       activeKey: () => this.activeBlueprintKey(),
       bind: (key, anchor) => {
+        if (!current()) return;
         this.blueprints.bind(key, anchor);
         this.bridge?.publishViewerBuildings?.();
       },
-      survey: (key, anchor, result) => this.blueprints.survey(key, anchor, result),
+      survey: (key, anchor, result) => { if (current()) this.blueprints.survey(key, anchor, result); },
       progress: (key, cursor, metrics) => {
+        if (!current()) return;
         this.activeBuildingBlueprintKey = key;
         const prevCursor = this.blueprints.binding(key)?.cursor ?? 0;
         this.blueprints.progress(key, cursor, metrics);
@@ -8593,7 +8666,7 @@ export class MinecraftWorld implements World {
         }
       },
       observeRemaining: (key, versionId, anchor, remaining, placements) =>
-        this.observeBlueprintRemaining(key, versionId, anchor, remaining, placements),
+        current() ? this.observeBlueprintRemaining(key, versionId, anchor, remaining, placements) : undefined,
       remainingBill: (key) => this.blueprintRemainingBill(key),
       retryResourceState: () => [
         this.blueprintResources.reserve(),
@@ -10147,13 +10220,12 @@ export class MinecraftWorld implements World {
   }
 
   protected realmKey(): string {
-    return worldScopedRealm(this.serverRealmKey(), this.bridge?.bot);
+    return worldScopedRealm(this.contactRealm(), this.bridge?.bot);
   }
 
   private gameMemoryRealmKey(): string {
-    const bot = this.bridge?.bot;
-    // Match the established server ledger while connected but the world key is unavailable.
-    return bot && readWorldIdentity(bot).key === null ? this.serverRealmKey() : this.realmKey();
+    // Never use the server-wide notebook as a fallback during login or respawn.
+    return this.realmKey();
   }
 
   /** Each operation retains a view of the world in which it started. */
@@ -10324,10 +10396,21 @@ export class MinecraftWorld implements World {
     const key = this.realmKey();
     this.extensionRealm(key);
     this.explored.useRealm(key);
+    if (this.goalLoadedRealm != null && this.goalLoadedRealm !== key) {
+      this.clearTaskProjection();
+      this.blueprintStreams.clear();
+      this.blueprintReadyDrafts.clear();
+      this.plannedAnchors.clear();
+      this.activeBuildingBlueprintKey = null;
+      this.blueprintResourceReadings.clear();
+      this.blueprintOwnedConsumptions.length = 0;
+      this.pendingGoalSightings = undefined;
+      this.designCancellation?.abort();
+      this.designInFlight = null;
+    }
     this.blueprints.useRealm(key, normalizeDimension(this.bridge?.bot?.game?.dimension));
     this.pwsr.switchTo(key);
-    // Goals are server/account intentions, including journeys through portals.
-    // Only their runtime mechanical evidence belongs to a particular native map.
+    // Goals, checkpoint evidence and project ownership follow the exact native map.
     const table = this.goals(), scope = this.goalCheckpointScope(), identity = JSON.stringify(scope);
     if (this.goalCheckpointScopes.get(table) !== identity || this.goalLoadedRealm !== key) {
       this.goalCheckpointScopes.set(table, identity);
@@ -10347,7 +10430,20 @@ export class MinecraftWorld implements World {
     return this.goals();
   }
 
-  protected goalCheckpointScope(realm = this.serverRealmKey()): GoalCheckpointScope {
+  private clearTaskProjection(): void {
+    // Old receipts remain in the append-only event stream, never in the next world's live snapshot.
+    this.lastFinishedTask = null;
+    this.taskReadouts?.clear();
+    this.taskProgressReading?.clear();
+    this.taskProgressStallState = null;
+    this.taskRecovery?.clear();
+    this.lastRunningQueuePoll = null;
+    this.priorMapTaskCutoff = this.taskSeq;
+    this.taskReportVersions?.clear();
+    this.executor?.clearWorldHistory?.();
+  }
+
+  protected goalCheckpointScope(realm = this.realmKey()): GoalCheckpointScope {
     return { realm, account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
   }
 
@@ -10412,6 +10508,7 @@ export class MinecraftWorld implements World {
       this.lastDimension = dim || null;
       this.syncRealm();
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;
+      this.clearTaskProjection(); // Cancelled work belongs to the previous map.
       this.combat?.onConnectionLost();
       this.reflexes?.stop();
       if (!this.restrictedWorld(bot)) this.reflexes?.start();
@@ -11855,7 +11952,9 @@ export class MinecraftWorld implements World {
     if (loadedKeys.length === 0) return false;
     let changed = false;
     for (const g of table.list) {
-      const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint);
+      const explicit = !g.kind && !g.blueprint ? loadedKeys.filter(key => g.text.includes(key) && this.blueprints.binding(key)) : [];
+      const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint)
+        || (!g.kind && explicit.length === 1 && /(?:盖完|建造|施工|搭建|竣工|建好|finish building)/iu.test(g.text));
       if (!isBuild) continue;
       const curBp = g.blueprint;
       if (curBp && this.blueprints.get(curBp)) {
@@ -11866,7 +11965,7 @@ export class MinecraftWorld implements World {
         continue;
       }
       const targetMatch = g.target && this.blueprints.get(g.target) ? g.target : null;
-      const matched = targetMatch ?? loadedKeys.find((k) => g.text.includes(k));
+      const matched = targetMatch ?? explicit[0] ?? loadedKeys.find((k) => g.text.includes(k));
       if (matched) {
         g.blueprint = matched;
         g.progress = null;
@@ -13161,6 +13260,20 @@ export class MinecraftWorld implements World {
       while (this.methodTerminals.size > 64) this.methodTerminals.delete(this.methodTerminals.keys().next().value!);
       this.methodTasks.get(r.taskId)?.(r);
     }
+    // Settle original task handles above. Never project a delayed old-world
+    // cancellation into this world's queue, goal counters or companion claims.
+    if (r.taskId !== undefined && r.taskId <= this.priorMapTaskCutoff && r.kind !== 'reflex'
+      && r.lastSkill !== 'server_travel' && r.lastSkill !== 'transit') {
+      const phase = r.kind === 'done' ? 'completed' : r.kind === 'resumed' ? 'running' : r.kind;
+      this.emit('minecraft.task', '[旧世界回执] ' + r.text, false, {
+        trigger: 'piggyback', deliver: false,
+        execution: { kind: 'task', id: this.executionEpoch + ':' + r.taskId, phase,
+          terminal: r.kind !== 'suspended' && r.kind !== 'resumed', goalCompleted: false,
+          evidence: { receipt: r.text, steps: r.steps ?? [] } },
+        meta: { priorMap: true, taskPhase: phase, internalActionReceipt: true, taskSpeechVisibility: 'silent' },
+      });
+      return;
+    }
     if (r.kind === 'suspended' || r.kind === 'resumed') {
       this.diag.write({ lane: 'task', event: `task-${r.kind}`, taskId: r.taskId, msg: r.text });
       this.emit(`minecraft.task.${r.kind}`, `[执行器] ${r.text}`, false,
@@ -13674,18 +13787,9 @@ export class MinecraftWorld implements World {
       const scopeAccount = `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`;
       const scopeAgent = this.cfg.memoryAgentId ?? this.botName;
       const recallInput = { name: player, uuid, direct: type === 'minecraft.chat' || type === 'minecraft.chat.intent' };
-      let recall = this.playerMemory.recall(recallInput, {
+      const recall = this.playerMemory.recall(recallInput, {
         scope: { realm: this.realmKey(), account: scopeAccount, agent: scopeAgent }, dimension: null,
       });
-      if ((!recall || !Array.isArray(recall.meta?.entries) || recall.meta.entries.length === 0)
-        && this.serverRealmKey() !== this.realmKey()) {
-        const serverRecall = this.playerMemory.recall(recallInput, {
-          scope: { realm: this.serverRealmKey(), account: scopeAccount, agent: scopeAgent }, dimension: null,
-        });
-        if (serverRecall && Array.isArray(serverRecall.meta?.entries) && serverRecall.meta.entries.length > 0) {
-          recall = serverRecall;
-        }
-      }
       if (recall) {
         // Keep the player's original words unchanged for chat archives, classifiers and replies.
         // Queue engine-owned history first; the actual encounter supplies the wake-up trigger.
