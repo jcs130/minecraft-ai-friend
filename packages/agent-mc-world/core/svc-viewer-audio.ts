@@ -10,7 +10,8 @@ export interface ViewerSvcFrame {
   ended: boolean;
 }
 
-type ViewerSink = { write: (frame: ViewerSvcFrame | null) => void; drain?: (stream: number) => Promise<void> };
+type ViewerSink = { write: (frame: ViewerSvcFrame | null) => void; drain?: (stream: number) => Promise<void>;
+  clip?: (stream: number, bytes: Buffer, frames: number, signal: AbortSignal) => Promise<boolean> };
 type AudioFrame = Pick<ViewerSvcFrame, 'sequence' | 'opus' | 'ended'>;
 type Capture = {
   requestId: string;
@@ -61,6 +62,7 @@ export class SvcViewerAudio {
   } = {}) {}
 
   get active() { return this.listeners.size > 0; }
+  get clipSubscribers() { return [...this.listeners].filter(viewer => viewer.clip && viewer.drain).length; }
   get drainSubscribers() { return [...this.listeners].filter(canDrain).length; }
 
   floorStatus() {
@@ -70,8 +72,8 @@ export class SvcViewerAudio {
 
   settled(): Promise<void> { return this.playback ?? Promise.resolve(); }
 
-  subscribe(write: ViewerSink['write'], drain?: ViewerSink['drain']) {
-    const listener = { write, drain };
+  subscribe(write: ViewerSink['write'], drain?: ViewerSink['drain'], clip?: ViewerSink['clip']) {
+    const listener = { write, drain, clip };
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -145,6 +147,8 @@ export class SvcViewerAudio {
   private async play(clip: Clip) {
     const viewers = clip.viewers.filter(canDrain);
     const playing = new Set<(typeof viewers)[number]>();
+    const clips: Promise<boolean>[] = [];
+    let confirmed = 0;
     const stream = this.nextId++;
     const check = () => {
       clip.signal.throwIfAborted();
@@ -157,13 +161,32 @@ export class SvcViewerAudio {
       await withSvcSpeechFloor({
         config: clip.config, requestId: clip.requestId, signal: clip.signal, check,
         transmit: async signal => {
+          // Send confirmed speech as a single bounded binary message. The
+          // browser's audio clock is independent of game/pathfinder ticks.
+          const local = viewers.filter(v => v.clip && this.listeners.has(v));
+          if (local.length) {
+            const count = clip.frames.length - 1;
+            const bytes = Buffer.alloc(clip.frames.reduce((total, f) => total + (f.ended ? 0 : 2 + f.opus.length), 0));
+            let offset = 0;
+            for (const f of clip.frames) {
+              if (f.ended) break;
+              bytes.writeUInt16LE(f.opus.length, offset);
+              offset += 2;
+              offset += f.opus.copy(bytes, offset);
+            }
+            signal.throwIfAborted();
+            for (const viewer of local) clips.push(viewer.clip!(stream, bytes, count, signal).catch(() => false));
+            this.counts.selfFrames += count;
+          }
+          const legacy = viewers.filter(v => !v.clip);
+          if (!legacy.length) return;
           // Expiry applies before start only. Once granted, pace monotonically at native 20 ms cadence
           // so coarse OS timer ticks (e.g. Windows 15.625 ms) do not stretch 20 ms frames to 31.25 ms.
           let nextAt = performance.now();
           for (const packet of clip.frames) {
             signal.throwIfAborted();
             let wrote = false;
-            for (const viewer of viewers) {
+            for (const viewer of legacy) {
               if (!this.listeners.has(viewer)) continue;
               playing.add(viewer);
               viewer.write({ ...packet, stream, self: true });
@@ -171,7 +194,7 @@ export class SvcViewerAudio {
             }
             if (!wrote) return;
             if (!packet.ended) {
-              this.counts.selfFrames++;
+              if (!local.length) this.counts.selfFrames++;
               nextAt += FRAME_MS;
               const now = performance.now();
               if (now - nextAt >= FRAME_MS * 4) nextAt = now;
@@ -181,8 +204,10 @@ export class SvcViewerAudio {
           }
         },
         drain: async () => {
-          await Promise.all([...playing].map(viewer => viewer.drain(stream)));
-          try { this.options.viewerDrain?.(clip.requestId, playing.size); }
+          const [results] = await Promise.all([Promise.all(clips), Promise.all([...playing].map(viewer => viewer.drain(stream)))]);
+          confirmed = playing.size + results.filter(Boolean).length;
+          if (!confirmed) return;
+          try { this.options.viewerDrain?.(clip.requestId, confirmed); }
           catch { /* The completed renderer acknowledgement still releases its lease. */ }
         },
         publish: event => {
@@ -191,7 +216,8 @@ export class SvcViewerAudio {
           this.options.floorReceipt?.(event);
         },
       });
-      this.record(clip.requestId, 'played', { viewers: playing.size, frames: clip.frames.length - 1 });
+      if (!confirmed) throw Error('viewer-playback-unconfirmed');
+      this.record(clip.requestId, 'played', { viewers: confirmed, frames: clip.frames.length - 1 });
     } catch (error) {
       const cause = clip.signal.aborted ? clip.signal.reason : error;
       const reason = cause instanceof Error && /^[a-zA-Z0-9_-]{1,60}$/.test(cause.message)

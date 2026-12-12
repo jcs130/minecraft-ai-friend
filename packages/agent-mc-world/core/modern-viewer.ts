@@ -1182,6 +1182,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: !closed, version: bot.version, resources, ...sessionSlots.status(), content: content?.stats() ?? null,
           svcAudio: options.svcViewerAudio?.stats() ?? null,
+          svcClipSubscribers: options.svcViewerAudio?.clipSubscribers ?? 0,
           svcPlaybackDrainSubscribers: options.svcViewerAudio?.drainSubscribers ?? 0,
           serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
           appearance: appearance ? { states: appearance.snapshot().length } : null,
@@ -1307,7 +1308,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const capture = socket.handshake.headers['x-mc-viewer-capture'] === '1';
     const svcViewerAudio = capture ? undefined : options.svcViewerAudio;
     let stopSvcAudio: (() => void) | undefined;
-    const toggleSvcAudio = (enabled: unknown, drainVersion: unknown) => {
+    const toggleSvcAudio = (enabled: unknown, drainVersion: unknown, clipVersion?: unknown) => {
       if (!svcViewerAudio) return;
       if (enabled === true && !stopSvcAudio) {
         stopSvcAudio = svcViewerAudio.subscribe(frame => {
@@ -1325,7 +1326,21 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
             if (error || receipt?.stream !== stream) reject(Error('SVC viewer did not confirm audio drain'));
             else resolve();
           });
-        }) : undefined);
+        }) : undefined, drainVersion === 1 && clipVersion === 1 ? (stream, bytes, frames, signal) =>
+          new Promise<boolean>(resolve => {
+            if (!socket.connected || signal.aborted) { resolve(false); return; }
+            const cancel = () => {
+              if (socket.connected) socket.emit('svcClipStop', stream);
+              resolve(false);
+            };
+            signal.addEventListener('abort', cancel, { once: true });
+            socket.timeout(frames * 20 + 8000).emit('svcVoiceClip', { stream, frames, bytes },
+              (error: Error | null, answer?: { stream?: unknown; played?: unknown }) => {
+                signal.removeEventListener('abort', cancel);
+                if (error) cancel();
+                else resolve(answer?.stream === stream && answer.played === true);
+              });
+          }) : undefined);
       } else if (enabled === false) {
         stopSvcAudio?.();
         stopSvcAudio = undefined;

@@ -144,3 +144,32 @@ describe('broadcast-only SVC floor', () => {
     ]);
   });
 });
+
+it('delegates complete speech to the browser clock and waits for real playback before release', async () => {
+  const f = floor(), audio = new SvcViewerAudio({ speechFloor: () => config });
+  const done = Promise.withResolvers<boolean>(), clip = vi.fn(() => done.promise), frame = vi.fn(), drain = vi.fn();
+  audio.subscribe(frame, drain, clip);
+  const finish = audio.beginNativeSend('sample');
+  audio.publish(packet('sample')); audio.publish(packet('sample','1')); audio.publish(packet('sample','2',true));
+  finish(receipt('sample', 2));
+  await vi.waitFor(() => expect(clip).toHaveBeenCalledOnce());
+  expect(clip).toHaveBeenCalledWith(1, Buffer.from([1,0,12,1,0,12]), 2, expect.any(AbortSignal));
+  expect(f.owner).toBeTruthy();
+  expect(frame).not.toHaveBeenCalled();
+  expect(drain).not.toHaveBeenCalled();
+  done.resolve(true);
+  await audio.settled();
+  expect(f.owner).toBeUndefined();
+  expect(audio.stats()).toMatchObject({selfFrames:2,completedMirrors:1,droppedMirrors:0});
+});
+
+it('does not replay unconfirmed audio, report playback or strand the lease on cancellation', async () => {
+  const f = floor(), audio = new SvcViewerAudio({ speechFloor: () => config });
+  const frame = vi.fn();
+  audio.subscribe(frame, vi.fn(), async () => false);
+  complete(audio,'cancelled-clip');
+  await audio.settled();
+  expect(frame).not.toHaveBeenCalled();
+  expect(f.owner).toBeUndefined();
+  expect(audio.stats()).toMatchObject({completedMirrors:0,droppedMirrors:1});
+});
