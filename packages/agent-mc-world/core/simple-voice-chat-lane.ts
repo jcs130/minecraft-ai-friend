@@ -47,6 +47,8 @@ export interface NearbyVoiceReply {
 export interface SimpleVoiceChatContext {
   bot: Parameters<typeof attachSimpleVoiceChat>[0];
   stillCurrent(): boolean;
+  /** Keep a bound UDP socket during a readiness gap. Never authorizes media. */
+  retainSession?(): boolean;
   /** Optional live server capability probe for mode:'auto'. */
   serverSvcProbe?(): { supported: boolean; channelPrefix: 'voicechat' | 'vc' };
   speaker?(uuid:string):VoiceSpeaker | undefined;
@@ -227,7 +229,8 @@ export class SimpleVoiceChatLane {
     this.asr = options.asr ?? new SvcAsrManager({ onDiagnostic: options.asrDiagnostic });
   }
   sync(context?: SimpleVoiceChatContext) {
-    if (this.client && this.context && !this.context.stillCurrent()) this.disconnect('connection-or-world-changed');
+    if (!context && this.client && this.context?.retainSession?.() && this.isActiveConfig(this.options.config())) return;
+    if (this.client && this.context && (context && context.bot !== this.context.bot || !this.context.stillCurrent())) this.disconnect('connection-or-world-changed');
     if (context) this.context = context;
     const cfg = this.options.config();
     if (!this.isActiveConfig(cfg) || !this.context?.stillCurrent()) {
@@ -244,7 +247,7 @@ export class SimpleVoiceChatLane {
         if (this.client) this.disconnect('auto-unsupported');
         return;
       }
-      if (probe && !probe.supported) {
+      if (probe && !probe.supported && !(this.client && this.autoConfirmedBots.has(this.context.bot as object))) {
         this.standbyPhase = 'standby-no-server-svc';
         if (this.client) this.disconnect('no-server-svc');
         void this.asr.stop();

@@ -582,6 +582,14 @@ export class Bridge {
     try { return !!bot.world?.getColumnAt(position); } catch { return false; }
   }
 
+  /** Session ownership only. A missing destination column must still block game actions and media. */
+  retainsVoiceSession(bot: mineflayer.Bot): boolean {
+    return !this.stopped && this._bot === bot && this.spawnedBot === bot
+      && bot._client.state === 'play' && configurationTransportReady(bot._client)
+      && (this.serverLogin?.ready() ?? true)
+      && (this.loginConfirmation !== 'mc-auth-success' || this.serverLogin?.detail().authSuccessReceived === true);
+  }
+
   get connected(): boolean {
     return this._bot !== null && this.spawnedBot === this._bot
       && configurationTransportReady(this._bot._client)

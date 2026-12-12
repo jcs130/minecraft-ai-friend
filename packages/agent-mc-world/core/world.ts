@@ -12050,6 +12050,8 @@ export class MinecraftWorld implements World {
       // (where connectionState.ready briefly dips false until position arrives) from tearing down SVC and
       // failing duplicate request-secret handshakes on the same TCP connection.
       this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcTcpAlive(bot),
+        // bridge.bot hides even an authenticated PLAY connection during a column load.
+        retainSession:()=>this.bridge?.retainsVoiceSession?.(bot) === true && this.simpleVoiceChatGate(bot),
         serverSvcProbe: () => {
           const display = readServerDisplay(bot);
           const svcChannels = display?.pluginChannelKinds.svc ?? [];

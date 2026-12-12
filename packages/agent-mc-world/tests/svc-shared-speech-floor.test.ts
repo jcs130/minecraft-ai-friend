@@ -1,3 +1,4 @@
+import { Bridge } from '../core/bridge.ts';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
@@ -230,4 +231,35 @@ it('mirrors only in-range positional channels without identity and still verifie
     expect(Object.keys(write.mock.calls[0][0]).sort()).toEqual(['ended','opus','self','sequence','stream']);
     expect(viewerAudio.stats()).toMatchObject({entityFrames:0,positionalFrames:1});
   } finally { await lane.stop(); }
+});
+
+it('retains the authenticated socket through a missing destination column without authorizing media or duplicate handshakes',async()=>{
+
+  const bot=Object.assign(new EventEmitter(),{_client:{state:'play'},entity:{position:{x:0,y:64,z:0}},
+    world:{getColumnAt:()=>loaded?{}:undefined}});
+  let loaded=true, authenticated=true, enabled=true;
+  const bridge=Object.assign(Object.create(Bridge.prototype),{_bot:bot,spawnedBot:bot,stopped:false,
+    protocolSpawned:true,loginConfirmation:'mc-auth-success',serverLogin:{ready:()=>authenticated,detail:()=>({authSuccessReceived:true})}});
+  const viewerAudio=new SvcViewerAudio(),write=vi.fn();viewerAudio.subscribe(write);
+  const lane=new SimpleVoiceChatLane({config:()=>({enabled,mode:'auto',officialJar:'',javaPath:'',compatibilityVersion:20,viewerAudio:true,asr:{mode:'off'}}),
+    blob:()=>({bytes:speechWav()}),viewerAudio});
+  media.attach.mockClear();media.close.mockClear();
+  const sync=()=>lane.sync(bridge.bot ? {bot:bridge.bot,stillCurrent:()=>bridge.bot===bot,
+    retainSession:()=>bridge.retainsVoiceSession(bot),listenerPosition:()=>bot.entity.position,
+    serverSvcProbe:()=>({supported:!media.attach.mock.calls.length,channelPrefix:'voicechat'})}:undefined);
+  try{
+    sync();
+    const hooks=media.attach.mock.lastCall![0] as SimpleVoiceChatOptions;
+    hooks.onState!({state:'udp-validated'} as never);
+    const packet={kind:'incoming' as const,speakerUuid,channelUuid:'anonymous',distance:4,sequence:'0',position:bot.entity.position,opus:Buffer.of(1),ended:false};
+    loaded=false;lane.onWorldChange();sync();
+    expect(bridge.bot).toBeNull();expect(lane.attached).toBe(true);
+    hooks.onPublicAudio!(packet);expect(write.mock.calls.filter(([f])=>f)).toHaveLength(0);
+    loaded=true;sync();hooks.onPublicAudio!(packet);
+    expect(viewerAudio.stats().positionalFrames).toBe(1);
+    expect(media.attach).toHaveBeenCalledOnce();expect(media.close).not.toHaveBeenCalled();
+    loaded=false;enabled=false;sync();expect(lane.attached).toBe(false);
+    authenticated=false;expect(bridge.retainsVoiceSession(bot)).toBe(false);
+    authenticated=true;bridge._bot={};expect(bridge.retainsVoiceSession(bot)).toBe(false);
+  }finally{await lane.stop()}
 });
