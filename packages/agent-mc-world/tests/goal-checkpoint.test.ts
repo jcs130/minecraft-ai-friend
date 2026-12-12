@@ -185,3 +185,23 @@ it('keeps proof scope, but never reuses a live queue read or a deferred blueprin
   expect(state.lastFinishedTask).toBeNull();
   expect(state.taskReadouts.size).toBe(0);
 });
+
+it('archives a delayed old-map terminal while settling its original task handle', () => {
+  const w = world();
+  const state = w as any;
+  w.goalsNow();
+  state.taskSeq = 8;
+  let settled = false;
+  state.methodTasks.set(8, () => { settled = true; });
+  w.map = 'map-b';
+  w.goalsNow();
+  const events: any[] = [];
+  state.emit = (...args: unknown[]) => events.push(args);
+  state.onTaskReport({ taskId:8, kind:'cancelled', text:'prior-work' });
+  expect(settled).toBe(true);
+  expect(events).toHaveLength(1);
+  expect(events[0][3]).toMatchObject({ deliver:false, meta:{priorMap:true,taskSpeechVisibility:'silent'},
+    execution:{kind:'task',phase:'cancelled',terminal:true,goalCompleted:false} });
+  expect(state.taskReadouts.size).toBe(0);
+  expect(state.lastFinishedTask).toBeNull();
+});
