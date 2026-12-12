@@ -6964,6 +6964,13 @@ export class Executor {
   }
 
   /** 受阻原文账,新的在前(见 blockedRecords) */
+  /** Disconnect previous map's hints from future work without deleting archived receipts. */
+  clearWorldHistory(): void {
+    this.blockedRecords.length = 0;
+    this.blockedReasons.clear();
+    this.unresolvedIntents.clear();
+  }
+
   blockedLog(): readonly BlockedRecord[] {
     return this.blockedRecords;
   }

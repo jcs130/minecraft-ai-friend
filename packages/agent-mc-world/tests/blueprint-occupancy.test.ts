@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -125,4 +125,41 @@ it('surveys a door upper cell while the lower cell is still missing', () => {
   const unloaded = diffBlueprint(accepted.blueprint!, accepted.plan!, [100, 64, 100], (_x, y) =>
     y === 64 ? 'stone' : y === 66 ? null : 'air');
   expect(unloaded.unknown).toBe(1);
+});
+
+it('migrates only bound v3 projects and keeps equal names separate across realms, overwrites, unloads and restarts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'blueprint-world-'));
+  const file = join(dir, 'blueprints.json');
+  const a = JSON.stringify(['a', ['vanilla-world', 'minecraft:overworld']]);
+  const b = JSON.stringify(['a', ['vanilla-world', 'minecraft:second']]);
+  const c = JSON.stringify(['b', ['vanilla-world', 'minecraft:overworld']]);
+  try {
+    const accepted = acceptBlueprint(shape(wall), { restoreCached: true });
+    const design = { blueprint: accepted.blueprint!, plan: accepted.plan!, metrics: accepted.metrics! };
+    const label = { key: 'hut', name: 'A' };
+    const first = new BlueprintBook(file);
+    first.useRealm(a);
+    const original = first.save(label, design);
+    first.bind('hut', [3,4,5]);
+    first.progress('hut', 1);
+    const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+    const legacy = Object.values(snapshot.projects)[0] as any[];
+    writeFileSync(file, JSON.stringify({version:3, designs:[...legacy,{...legacy[0],key:'unbound'}], sites:snapshot.sites}));
+    const next = new BlueprintBook(file);
+    next.useRealm(a); expect(next.keys()).toEqual(['hut']);
+    expect(next.get('hut')?.versionId).toBe(original.versionId);
+    for (const realm of [b,c]) {
+      next.useRealm(realm); expect(next.keys()).toEqual([]);
+      expect(next.hasBinding('hut')).toBe(false);
+      next.save({ ...label, name:realm }, design);
+      next.bind('hut', [8,9,10]);
+    }
+    next.unload('hut');
+    const last = new BlueprintBook(file);
+    last.useRealm(a);
+    expect(last.get('hut')?.versionId).toBe(original.versionId);
+    expect(last.binding('hut')).toMatchObject({anchor:[3,4,5],cursor:1});
+    last.useRealm(b);expect(last.get('hut')?.name).toBe(b);
+    last.useRealm(c);expect(last.keys()).toEqual([]);
+  } finally { rmSync(dir, {recursive:true,force:true}); }
 });

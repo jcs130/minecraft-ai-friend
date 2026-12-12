@@ -210,12 +210,23 @@ export class GameMemoryService {
     if (args.action === 'service') {
       if (ctx.serviceScope && (ctx.serviceScope.account !== ctx.scope.account || ctx.serviceScope.agent !== ctx.scope.agent))
         throw new Error('Service scope must retain the active game account and agent');
-      const serviceContext = ctx.serviceScope ? { ...ctx, scope: ctx.serviceScope } : ctx;
-      const scope = this.book.execute({ action: 'search', limit: 1, query: '' }, serviceContext).scopeKey;
-      const localScope = this.book.execute({ action: 'search', limit: 1, query: '' }, ctx).scopeKey;
+      // serviceScope describes the account provider. It cannot broaden a native
+      // world notebook, even on routes where the caller has no physical body.
+      // PowerContext's remote scope has a single owner; a prior server-wide
+      // binding must be explicitly migrated instead of silently mixed.
+      if (ctx.serviceScope && ctx.serviceScope.realm !== ctx.scope.realm) {
+        let origin: unknown, world: unknown;
+        try { [origin, world] = JSON.parse(ctx.scope.realm); } catch { /* opaque */ }
+        if (origin !== ctx.serviceScope.realm && typeof origin === 'string') {
+          try { [origin] = JSON.parse(origin); } catch { /* no virtual host */ }
+        }
+        if (origin !== ctx.serviceScope.realm) throw new Error('This service Scope is bound to another server/account/agent');
+        if (args.operation !== 'help' && (world === 'unobserved-world' || (Array.isArray(world) && world[0] === 'unknown-world')))
+          throw new Error('Wait for native world identity before remote learning');
+      }
+      const scope = this.book.execute({ action: 'search', limit: 1, query: '' }, ctx).scopeKey;
       if (args.operation === 'prepare' && cfg.mode === 'remote' && cfg.provider === 'powercontext'
-        && (await this.hasPendingPowerCorrection(cfg, String(scope), serviceContext, signal)
-          || (scope !== localScope && await this.hasPendingPowerCorrection(cfg, String(localScope), ctx, signal))))
+        && await this.hasPendingPowerCorrection(cfg, String(scope), ctx, signal))
         throw new Error('A local notebook correction has unconfirmed remote replication; use local search and explicitly reconcile sync before prepared remote recall');
       return new GameMemoryLearning(this.directory, this.request).execute(args, String(scope), cfg, signal);
     }

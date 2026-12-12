@@ -34,13 +34,15 @@ const plan = [{ do: 'Read the invitation', judgment: 'Original invitation receip
   { do: 'Carry iron', verify: { source: 'inventory', item: 'iron_ingot', count: '>=3' } },
   { do: 'Arrive in the specified dimension', verify: { source: 'position', region: [[0, 50, 0], [4, 75, 4]], dimension: 'minecraft:the_nether' } }];
 
-it.each([true,false])('retains server intentions across native maps while discarding spatial proof (disk=%s)',async disk=>{
+it.each([true,false])('keeps intentions in their native map while discarding spatial proof (disk=%s)',async disk=>{
   const dir=disk?directory():undefined,w=world(dir);await call(w,{add:{text:'Journey through the portal',plan}});
   const original=w.goalsNow()[0];original.plan.steps[1].state='verified';
   original.plan.steps[1].evidence={observedAt:42,connectionGeneration:1,realm:'old-map',dimension:'overworld',verdict:'ok',results:[]};
-  w.map='map-b';expect(w.goalsNow()[0]).toMatchObject({text:'Journey through the portal',at:original.at});
+  w.map='map-b';expect(w.goalsNow()).toEqual([]);
+  await call(w,{add:{text:'A different map',plan}});
+  w.map='map-a';expect(w.goalsNow()[0]).toMatchObject({text:'Journey through the portal',at:original.at});
   expect(w.goalsNow()[0].plan.steps[1]).toMatchObject({state:'pending',evidence:null});
-  await call(w,{drop:1});w.map='map-a';expect(w.goalsNow()).toEqual([]);
+  await call(w,{drop:1});w.map='map-b';expect(w.goalsNow()[0].text).toBe('A different map');
   if(dir){const restored=world(dir);expect(restored.goalsNow()).toEqual([]);}
 });
 
@@ -144,7 +146,7 @@ it('reports the restored goal once when the provisional login map resolves on re
   first.connectionSummary();
   const next = world(dir);
   next.map = 'login-placeholder';
-  expect(next.goalsNow()).toHaveLength(1);
+  expect(next.goalsNow()).toHaveLength(0);
   next.map = 'map-a';
   const notice = next.connectionSummary();
   expect(notice.match(/Continue west/g)).toHaveLength(1);
@@ -159,6 +161,27 @@ it('warns about coordinates on a real map change without claiming the restored g
   const notice = w.connectionSummary();
   expect(notice).toContain('世界身份已改变');
   expect(notice).toContain('重新核实');
-  expect(notice).toContain('Continue west');
+  expect(notice).not.toContain('Continue west');
   expect(notice).not.toMatch(/暂态已清|下桌/);
+});
+
+it('keeps proof scope, but never reuses a live queue read or a deferred blueprint anchor after a native switch', async () => {
+  const w = world(directory());
+  await call(w,{add:{text:'A single run',plan}});
+  const scope = {realm:'here',agent:'actor',account:'account'};
+  const goal = {...w.goalsNow()[0], evidenceScope:'example:run-001'};
+  expect(restoreGoalCheckpoint(createGoalCheckpoint(scope,[goal]),scope)[0].evidenceScope).toBe('example:run-001');
+  expect(() => createGoalCheckpoint(scope,[{...goal,evidenceScope:'a'.repeat(161)}])).toThrow('evidence scope');
+  const state = w as any;
+  state.plannedAnchors.set('hut',[1,2,3]);
+  state.lastFinishedTask = {at: 1, kind:'done', taskId:7,text:'prior map'};
+  state.taskReadouts.set(7,state.lastFinishedTask);
+  const desk = state.blueprintDesk();
+  w.map='map-b';
+  expect(w.goalsNow()).toEqual([]);
+  desk.bind('hut',[1,2,3]);
+  expect(state.blueprints.binding('hut')).toBeUndefined();
+  expect(state.plannedAnchors.size).toBe(0);
+  expect(state.lastFinishedTask).toBeNull();
+  expect(state.taskReadouts.size).toBe(0);
 });

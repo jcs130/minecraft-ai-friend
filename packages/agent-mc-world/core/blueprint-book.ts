@@ -20,7 +20,7 @@ import { normalizeDimension } from './escape.ts';
 // mc_blueprint：蓝图设计与施工绑定。
 
 /**
- * 蓝图设计（palette、矩阵、编译产物）全局缓存并落盘，跨世界复用。
+ * 蓝图项目（含同名设计、修订及材料替换）仅在原服原世界复用。通用模板另由 catalog 提供。
  * 施工绑定（锚点、游标）按 realmKey 隔离；旧世界绑定保留，切回后可继续访问。
  * PwsrTables 只登记公告与现状视图，不持有设计数据。
  */
@@ -75,7 +75,9 @@ interface CachedBlueprint {
 }
 
 interface BlueprintCacheFile {
-  version: 3;
+  version: 3 | 4;
+  /** v4 keeps each editable design alongside its own map, not in the shared catalog. */
+  projects?: Record<string, CachedBlueprint[]>;
   designs: CachedBlueprint[];
   /** realmKey → dimension → 键 → 绑定 */
   sites: Record<string, Record<string, Record<string, BlueprintBinding>>>;
@@ -118,7 +120,17 @@ export interface BlueprintStock {
  * 落盘生态照 chests.json 那一份(同步写、坏文件当没有、file=null 时纯内存)。
  */
 export class BlueprintBook {
-  protected readonly designs = new Map<string, BlueprintDesign>();
+  private readonly projects = new Map<string, Map<string, BlueprintDesign>>();
+  private projectSpace(realm: string, dimension: string) {
+    return JSON.stringify([realm, normalizeDimension(dimension)]);
+  }
+  private readonly legacyDesigns = new Map<string, BlueprintDesign>();
+  private get designs() {
+    const key = this.projectSpace(this.currentRealm, this.currentDimension);
+    let space = this.projects.get(key);
+    if (!space) this.projects.set(key, space = new Map());
+    return space;
+  }
   protected readonly sites = new Map<string, Map<string, Map<string, BlueprintBinding>>>();
   /** 当前世界的命名空间键;空串 = 还没认过世界(她连上之前交的图落在这里) */
   protected currentRealm = '';
@@ -189,36 +201,28 @@ export class BlueprintBook {
     const replaced = this.designs.has(label.key);
     this.designs.set(label.key, design);
     if (replaced) {
-      for (const dimensions of this.sites.values()) {
-        for (const space of dimensions.values()) {
-          const binding = space.get(label.key);
-          if (binding && options?.preserveAnchors) {
-            space.set(label.key, {
-              dimension: binding.dimension,
-              anchor: binding.anchor,
-              cursor: 0,
-              at,
-              survey: null,
-              startedAt: null,
-              ...(binding.startedAt !== null || binding.protectExisting ? { protectExisting: true } : {}),
-            });
-          } else {
-            space.delete(label.key);
-          }
-        }
-      }
+      const space = this.space(this.currentRealm, this.currentDimension);
+      const binding = space.get(label.key);
+      if (binding && options?.preserveAnchors) {
+        space.set(label.key, {
+          dimension: binding.dimension,
+          anchor: binding.anchor,
+          cursor: 0,
+          at,
+          survey: null,
+          startedAt: null,
+          ...(binding.startedAt !== null || binding.protectExisting ? { protectExisting: true } : {}),
+        });
+      } else space.delete(label.key);
     }
     this.persist();
     return design;
   }
 
-  /** 卸载一份:设计连缓存一起删,各世界的施工绑定跟着没(设计没了,进度无处可依) */
+  /** 仅卸载本工地，其他世界同名设计及绑定不变。 */
   unload(key: string): { had: boolean; boundHere: boolean } {
     const had = this.designs.delete(key);
     const boundHere = this.space(this.currentRealm, this.currentDimension).delete(key);
-    for (const dimensions of this.sites.values()) {
-      for (const space of dimensions.values()) space.delete(key);
-    }
     if (had || boundHere) this.persist();
     return { had, boundHere };
   }
@@ -308,7 +312,7 @@ export class BlueprintBook {
   }
 
   hasBinding(key: string): boolean {
-    return [...this.sites.values()].some(dimensions => [...dimensions.values()].some(space => space.has(key)));
+    return !!this.binding(key);
   }
 
   /** 首次开工登记锚点(realm 域);再给一个不同的锚点 = 换地方重盖,游标归零 */
@@ -318,6 +322,7 @@ export class BlueprintBook {
     this.space(this.currentRealm, this.currentDimension).set(key, {
       dimension: this.currentDimension,
       anchor: [...anchor] as PositionXYZ,
+      ...(!moved && { doneSteps: prev.doneSteps, matchedCells: prev.matchedCells, totalCells: prev.totalCells }),
       cursor: moved ? 0 : prev.cursor,
       at,
       survey: moved ? null : prev.survey,
@@ -333,6 +338,7 @@ export class BlueprintBook {
     this.space(this.currentRealm, this.currentDimension).set(key, {
       dimension: this.currentDimension,
       anchor: [...anchor] as PositionXYZ,
+      ...(!moved && { doneSteps: prev.doneSteps, matchedCells: prev.matchedCells, totalCells: prev.totalCells }),
       cursor: moved ? 0 : prev.cursor,
       at: result.at,
       survey: result,
@@ -451,6 +457,7 @@ export class BlueprintBook {
 
   /** 「暂态:」现状一行里蓝图那一段（压缩已完工旧图，突出在建工程防记混） */
   statusNote(realm: string): string {
+    if (realm !== this.currentRealm) return '蓝图 0 份';
     const all = this.list();
     if (all.length === 0) return '蓝图 0 份';
     const restored = this.restoredCount();
@@ -463,8 +470,8 @@ export class BlueprintBook {
         draftCount++;
         continue;
       }
-      const progress = blueprintProgress(d.plan.steps, bound.cursor);
-      if (bound.startedAt !== null && progress.steps.done >= progress.steps.total) {
+      const progress = this.effectiveProgress(d, bound);
+      if (bound.startedAt !== null && progress.pct === 100) {
         completedCount++;
         continue;
       }
@@ -486,42 +493,23 @@ export class BlueprintBook {
     return `蓝图 ${all.length} 份(${parts.join(';')})`;
   }
 
-  /**
-   * 换世界公告里蓝图那一句。**下桌的只有施工进度**:设计没有世界性,
-   * 跨世界原样留着 —— 这两件事必须在同一句话里说清,不然她会以为图也没了。
-   */
+  /** Do not leak the prior project's name or coordinates into a new world. */
   clearedNote(realm: string): string | null {
     const bound = [...(this.sites.get(realm)?.values() ?? [])].reduce((n, space) => n + space.size, 0);
-    if (bound === 0) return null;
-    return `${bound} 处蓝图施工进度(设计 ${this.designs.size} 份还在,跨世界留着,只是这边的进度不算数)`;
+    return bound ? '原世界蓝图与施工记录已隔离，返回原世界可继续' : null;
   }
 
   stat(): string {
     const n = this.designs.size;
-    const spaces = [...this.sites.values()].filter((dimensions) =>
-      [...dimensions.values()].some((space) => space.size > 0)).length;
-    const where = spaces > 0 ? `,施工绑定分布在 ${spaces} 个世界` : '';
-    if (!this.file || !existsSync(this.file)) return n === 0 ? '(无文件)' : `${n} 份(未落盘)${where}`;
-    let kb = '?';
-    try {
-      kb = (statSync(this.file).size / 1024).toFixed(1);
-    } catch { /* 读不到大小不值得报错 */ }
-    return `${n} 份 / ${kb}KB${where}`;
+    return n === 0 ? '(当前世界无蓝图)' : n + ' 份' + (!this.file || !existsSync(this.file) ? '(未落盘)' : '');
   }
 
   clear(): string {
     const n = this.designs.size;
     this.designs.clear();
-    this.sites.clear();
-    if (this.file) {
-      try {
-        mkdirSync(dirname(this.file), { recursive: true });
-        writeFileSync(this.file, `${JSON.stringify({ version: 3, designs: [], sites: {} })}\n`, 'utf8');
-      } catch (e) {
-        this.warn('蓝图缓存清空失败', { err: String(e) });
-      }
-    }
-    return n === 0 ? '蓝图表本来就是空的' : `蓝图表已清空(${n} 份设计连施工绑定一起)`;
+    this.sites.get(this.currentRealm)?.delete(this.currentDimension);
+    this.persist();
+    return n === 0 ? '当前世界蓝图表本来就是空的' : '当前世界蓝图表已清空(' + n + ' 份设计连施工绑定一起)';
   }
 
   protected space(realm: string, dimension: string): Map<string, BlueprintBinding> {
@@ -550,16 +538,16 @@ export class BlueprintBook {
       this.warn('蓝图缓存读不出来,按没有处理', { err: String(e) });
       return;
     }
-    for (const cached of data.designs ?? []) {
+    const restoreDesign = (cached: CachedBlueprint, destination: Map<string, BlueprintDesign>) => {
       // 原路再走一遍受理:registry 换了版本、格式改了口径,这里就是唯一的把关处
       const accepted = acceptBlueprint(cached, { restoreCached: true });
       if (!accepted.ok || !accepted.blueprint || !accepted.plan || !accepted.metrics) {
         this.warn('蓝图缓存里有一份现在过不了校验,没装回', {
           key: cached?.key, why: accepted.failures[0]?.reason,
         });
-        continue;
+        return;
       }
-      this.designs.set(cached.key, {
+      destination.set(cached.key, {
         key: cached.key,
         name: cached.name ?? null,
         ...(() => {
@@ -585,6 +573,14 @@ export class BlueprintBook {
         savedAt: typeof cached.savedAt === 'number' ? cached.savedAt : Date.now(),
         restored: true,
       });
+    };
+    for (const cached of data.designs ?? []) restoreDesign(cached, this.legacyDesigns);
+    if (data.version === 4) {
+      for (const [key, records] of Object.entries(data.projects ?? {})) {
+        const designs = new Map<string, BlueprintDesign>();
+        for (const cached of records) restoreDesign(cached, designs);
+        this.projects.set(key, designs);
+      }
     }
     const restore = (
       bind: Partial<BlueprintBinding>,
@@ -612,7 +608,16 @@ export class BlueprintBook {
         const space = this.space(realm, dim);
         for (const [key, bind] of Object.entries(binds)) {
           const restored = restore(bind);
-          if (restored) space.set(key, { ...restored, dimension: dim });
+          if (!restored) continue;
+          space.set(key, { ...restored, dimension: dim });
+          // Only an explicit v3 site binding authorizes import. Never infer ownership
+          // from a matching project name, last login or the dimension type alone.
+          if (data.version !== 4 && this.legacyDesigns.has(key)) {
+            const id = this.projectSpace(realm, dim);
+            let bucket = this.projects.get(id);
+            if (!bucket) this.projects.set(id, bucket = new Map());
+            bucket.set(key, this.legacyDesigns.get(key)!);
+          }
         }
       }
     }
@@ -620,9 +625,7 @@ export class BlueprintBook {
 
   protected persist(): void {
     if (!this.file) return;
-    const out: BlueprintCacheFile = {
-      version: 3,
-      designs: this.list().map((d) => ({
+    const cache = (d: BlueprintDesign): CachedBlueprint => ({
         key: d.key,
         name: d.name,
         savedAt: d.savedAt,
@@ -630,7 +633,13 @@ export class BlueprintBook {
         content_hash: d.contentHash,
         source_job_id: d.sourceJobId,
         ...encodeBlueprint(d.blueprint),
-      })),
+    });
+    const out: BlueprintCacheFile = {
+      version: 4,
+      // Unbound legacy drafts are recoverable for explicit migration only.
+      designs: [...this.legacyDesigns.values()].map(cache),
+      projects: Object.fromEntries([...this.projects].filter(([, space]) => space.size)
+        .map(([id, space]) => [id, [...space.values()].map(cache)])),
       sites: Object.fromEntries(
         [...this.sites].map(([realm, dimensions]) => [
           realm,

@@ -58,6 +58,7 @@ describe('blueprint cell patches', () => {
 
   it('uses the ordinary tool, protects the current version until accept, and keeps the anchor for resurvey', async () => {
     const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    await world.tools().find(entry => entry.name === 'mc_blueprint')!.handler({}, { role: 'test' });
     const book = (world as unknown as { blueprints: BlueprintBook }).blueprints;
     const design = book.save({ key: 'castle', name: 'Castle' }, {
       blueprint: base, plan: restored.plan!, metrics: restored.metrics!,
@@ -104,6 +105,7 @@ describe('blueprint cell patches', () => {
 
   it('refuses to accept a patch if the base version was replaced by a new save with the same contents', async () => {
     const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    await world.tools().find(entry => entry.name === 'mc_blueprint')!.handler({}, { role: 'test' });
     const book = (world as unknown as { blueprints: BlueprintBook }).blueprints;
     const label = { key: 'castle', name: 'Castle' };
     const content = { blueprint: base, plan: restored.plan!, metrics: restored.metrics! };
@@ -123,8 +125,9 @@ describe('blueprint cell patches', () => {
     expect(book.get('castle')).toBe(replacement);
   });
 
-  it('stages full replacements for a site even when the design is accessed from another realm', async () => {
+  it('stages replacements only for a site in its own realm', async () => {
     const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    await world.tools().find(entry => entry.name === 'mc_blueprint')!.handler({}, { role: 'test' });
     const book = (world as unknown as { blueprints: BlueprintBook }).blueprints;
     const tool = world.tools().find(entry => entry.name === 'mc_blueprint')!;
     const initial = {
@@ -137,7 +140,6 @@ describe('blueprint cell patches', () => {
     };
     await call({ save: initial });
     const version = book.get('castle')!;
-    book.useRealm('other-realm');
     book.bind('castle', [20, 80, 12]);
     book.progress('castle', 1);
     expect(await call({ save: initial })).toMatchObject({ text: expect.stringContaining('进度已保留') });
@@ -146,12 +148,10 @@ describe('blueprint cell patches', () => {
       clearBefore: 0, clearAfter: 1, preserveAnchors: true, baseContentHash: version.contentHash,
     } });
     expect(book.get('castle')).toBe(version);
-    book.useRealm('other-realm');
     expect(book.binding('castle')?.cursor).toBe(1);
     const draft = (result.meta as { blueprintReplacement: { versionId: string; contentHash: string } }).blueprintReplacement;
     expect(await call({ accept: { key: 'castle', version_id: draft.versionId, content_hash: draft.contentHash } }))
       .toMatchObject({ text: expect.stringContaining('原工地锚点已保留') });
-    book.useRealm('other-realm');
     expect(book.binding('castle')).toMatchObject({ anchor: [20, 80, 12], cursor: 0, startedAt: null, survey: null });
   });
 });

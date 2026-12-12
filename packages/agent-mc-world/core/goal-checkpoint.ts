@@ -72,6 +72,8 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     for (const key of ['kind', 'target', 'blueprint', 'projectId', 'siteId', 'structureId', 'blockerReason'] as const) {
       if (goal[key] != null && typeof goal[key] !== 'string') throw Error('Invalid goal checkpoint metadata');
     }
+    if (goal.evidenceScope !== undefined && (typeof goal.evidenceScope !== 'string'
+      || !goal.evidenceScope.trim() || goal.evidenceScope.length > 160)) throw Error('Invalid goal evidence scope');
     if (goal.status !== undefined && !['active', 'paused', 'blocked'].includes(goal.status)) throw Error('Invalid goal checkpoint status');
     if (goal.lastProgressAt !== undefined && !finite(goal.lastProgressAt)) throw Error('Invalid goal checkpoint lastProgressAt');
     if (goal.signAnchor !== undefined && goal.signAnchor !== null) {
@@ -109,6 +111,7 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     validateExploration(goal);
     return { ...(goal.exploration ? { exploration: structuredClone(goal.exploration) } : {}), slot: goal.slot, revision: goal.revision ?? 1, text: goal.text, kind: goal.kind ?? null,
       target: goal.target ?? null, blueprint: goal.blueprint ?? null, progress: progress ? { ...progress } : null,
+      ...(goal.evidenceScope !== undefined ? { evidenceScope: goal.evidenceScope } : {}),
       ...(goal.projectId !== undefined ? { projectId: goal.projectId } : {}),
       ...(goal.siteId !== undefined ? { siteId: goal.siteId } : {}),
       ...(goal.structureId !== undefined ? { structureId: goal.structureId } : {}),

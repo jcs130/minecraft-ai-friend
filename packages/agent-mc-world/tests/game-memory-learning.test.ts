@@ -98,7 +98,7 @@ it('retains bounded PreparedContext and exact citations without automatic inject
   await expect(bad.service.execute(call('prepare', { query: 'water' }), ctx, cfg)).rejects.toThrow('Invalid learning response');
 });
 
-it('retains an existing service binding across native maps without renaming local notes or relaxing actor ownership',async()=>{
+it('does not widen native-map learning to a shared server binding',async()=>{
  const content='Historical, source-attributed context.';
  const f=setup(()=>json({schema:'powercontext.prepared-context.v1',status:'ready',content,content_bytes:Buffer.byteLength(content)}));
  const prepare=call('prepare',{query:'existing history',max_bytes:512});
@@ -106,12 +106,16 @@ it('retains an existing service binding across native maps without renaming loca
  await f.service.execute(prepare,ctx,cfg);
  const mapA={...ctx,scope:{...ctx.scope,realm:JSON.stringify([ctx.scope.realm,'native-map-a'])},serviceScope:ctx.scope};
  const mapB={...mapA,scope:{...ctx.scope,realm:JSON.stringify([ctx.scope.realm,'native-map-b'])}};
- await expect(f.reopen().execute(prepare,mapA,cfg)).resolves.toMatchObject({result:{content}});
- await expect(f.reopen().execute(prepare,mapB,cfg)).resolves.toMatchObject({result:{content}});
- expect(f.request).toHaveBeenCalledTimes(3);
+ await expect(f.reopen().execute(prepare,mapA,cfg)).rejects.toThrow('another server/account/agent');
+ await expect(f.reopen().execute(prepare,mapB,cfg)).rejects.toThrow('another server/account/agent');
+ const fresh = setup(()=>json({schema:'powercontext.prepared-context.v1',status:'ready',content,content_bytes:Buffer.byteLength(content)}));
+ await expect(fresh.service.execute(prepare,mapA,cfg)).resolves.toMatchObject({result:{content}});
+ await expect(fresh.reopen().execute(prepare,mapB,cfg)).rejects.toThrow('another server/account/agent');
+ await expect(fresh.service.execute(prepare,{...mapA,scope:{...ctx.scope,realm:JSON.stringify([ctx.scope.realm,['unknown-world','session',1]])}},cfg)).rejects.toThrow('native world identity');
+ expect(fresh.request).toHaveBeenCalledTimes(1);
  await expect(f.service.execute(prepare,{...mapA,serviceScope:{...ctx.scope,agent:'other'}},cfg)).rejects.toThrow('active game account and agent');
  await expect(f.service.execute(prepare,{...mapA,serviceScope:{...ctx.scope,realm:'another-server'}},cfg)).rejects.toThrow('another server/account/agent');
- expect(f.request).toHaveBeenCalledTimes(3);
+ expect(f.request).toHaveBeenCalledTimes(1);
 });
 
 it('blocks invented/self evidence, duplicate samples, injected scopes, unbound accounts and incorrect targets before a write', async () => {
