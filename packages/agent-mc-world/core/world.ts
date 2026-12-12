@@ -2415,21 +2415,35 @@ export class MinecraftWorld implements World {
     if (bot && readWorldIdentity(bot).key) {
       const invites = this.socialInvitations?.pendingHere?.(this.socialScope(), readWorldIdentity(bot).key!);
       if (invites?.length) parts.push({ key: 'commitments', text: '有效约定：' + invites.join('、') });
+      const siteKeys = new Set<string>();
       const sites = goals.flatMap(g => {
         if (!g.blueprint) return [];
         const site = this.blueprints.binding(g.blueprint);
         if (!site) return [];
+        siteKeys.add(g.blueprint);
         const measured = site.matchedCells != null && site.totalCells && site.totalCells > 0
           ? '上次实测 ' + site.matchedCells + '/' + site.totalCells + ' 格，竣工仍需核验'
           : '无实测格数，不能按游标认定完工';
         return ['#' + g.slot + ' ' + g.blueprint + ' @[' + site.anchor.join(',') + '] ' + measured];
       });
-      if (sites.length) parts.push({ key: 'construction', text: '工地：' + sites.join('；') });
-      if (last && (last.kind === 'blocked' || last.kind === 'partial') && Date.now() - last.at <= 180_000) {
-        const issue = last.steps?.find(s => s.outcome !== 'ok');
-        if (issue && !/chat|command|voice|say/u.test(issue.skill ?? '')) parts.push({key:'lastObstacle', text:'最近一次任务#' + last.taskId + ' ' + last.kind + '：'
-          + [issue.skill,issue.decision?.reason,issue.detail?.text].filter(Boolean).join(' ').slice(0,170)});
+      // A dropped goal does not undo the actual construction. Do not promote a
+      // survey, an unbound design or a progress cursor into active work.
+      if (!sites.length) {
+        let newest = -Infinity;
+        let pending: { key: string; text: string } | undefined;
+        for (const { key } of this.blueprints.list()) {
+          const site = this.blueprints.binding(key);
+          if (!site || site.startedAt == null || !(site.at > newest) || !site.totalCells
+            || !site.matchedCells || site.matchedCells < 0 || site.matchedCells >= site.totalCells) continue;
+          newest = site.at;
+          pending = { key, text: key + ' @[' + site.anchor.join(',') + '] 上次实测 '
+            + site.matchedCells + '/' + site.totalCells + ' 格（此工地无在执行目标，勿自动续单）' };
+        }
+        if (pending) { siteKeys.add(pending.key); sites.push(pending.text); }
       }
+      if (sites.length) parts.push({ key: 'construction', text: '工地：' + sites.join('；') });
+      const obstacle = this.handoffObstacle(siteKeys, Date.now());
+      if (obstacle) parts.push({ key: 'lastObstacle', text: obstacle });
     }
     const display = bot ? readServerDisplay(bot) : null;
     const hud = display ? renderServerDisplayHud(display)
@@ -7195,6 +7209,41 @@ export class MinecraftWorld implements World {
       text: renderBlockedReadout(records, (ms) => this.clock(ms)),
     };
   }
+
+  /** taskReadouts is cleared on realm changes. Only a later real build on
+   * the same binding supersedes its obstruction, never a look or dry run. */
+  private handoffObstacle(keys: ReadonlySet<string>, now: number): string | undefined {
+    const recent = (r: NonNullable<MinecraftWorld['lastFinishedTask']>) => r.at <= now && now - r.at <= 180_000;
+    const resolved = new Set<string>();
+    if (keys.size) {
+      for (const row of [...this.taskReadouts.values()].reverse()) {
+        if (!recent(row) || !row.steps) continue;
+        for (const step of [...row.steps].reverse()) {
+          if (step.skill !== 'build' || step.outcome === 'cut') continue;
+          const what = step.what ?? '', detail = step.detail?.text ?? '';
+          if (/^试算/u.test(what) || /^试算/u.test(detail)) continue;
+          const key = /按蓝图「([^」]+)」/u.exec(what)?.[1] ?? /^(?:蓝图)?「([^」]+)」/u.exec(detail)?.[1];
+          if (!key || !keys.has(key) || resolved.has(key)) continue;
+          const site = this.blueprints.binding(key);
+          if (!site || site.startedAt == null || site.startedAt > row.at) continue;
+          const anchor = /锚点\s*\((-?\d+),\s*(-?\d+),\s*(-?\d+)\)/u.exec(what || detail);
+          if (anchor && !site.anchor.every((n, i) => n === Number(anchor[i + 1]))) continue;
+          if (step.outcome === 'ok') { resolved.add(key); continue; }
+          if (row.kind !== 'blocked' && row.kind !== 'partial') continue;
+          const why = step.decision?.reason ?? step.why ?? detail.split('受阻：').at(-1) ?? '';
+          return ('工地 ' + key + ' 最近受阻 #' + row.taskId + '（历史，须复核）：' + why.split('\n')[0]).slice(0, 170);
+        }
+      }
+    }
+    const last = this.lastFinishedTask;
+    if (!last || !recent(last) || (last.kind !== 'blocked' && last.kind !== 'partial')) return;
+    const issue = last.steps?.find(s => s.outcome !== 'ok');
+    if (!issue || /chat|command|voice|say/u.test(issue.skill ?? '') || (issue.skill === 'build'
+      && /蓝图「|^「/u.test((issue.what ?? '') + (issue.detail?.text ?? '')))) return;
+    return '最近一次任务#' + last.taskId + ' ' + last.kind + '：'
+      + [issue.skill,issue.decision?.reason,issue.detail?.text].filter(Boolean).join(' ').slice(0,170);
+  }
+
 
   /** 挂钟时刻 HH:MM:SS,与执行器回执同一口径 */
   protected clock(ms: number): string {
