@@ -37,3 +37,14 @@ it('does not remove a linked blueprint based on a model milestone when a site ca
     expect(w.goalTable().list).toHaveLength(1);
   } finally {h.close();}
 });
+
+it('verifies a numerical completion claim even under a generic construction checkpoint',()=>{
+  const h=methodHarness('1.21.1');
+  const w=h.world as any;
+  try {
+    w.setGoal({add:{text:'建造小屋',plan:[{do:'续推',judgment:'复核现场'}]}});
+    w.goalTable().list[0].blueprint='site-b';
+    expect(w.setGoal({milestone:{slot:1,step:1,judgment:'施工已达 100%'}})).toMatch(/未验收|不能验收/);
+    expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+  } finally {h.close();}
+});

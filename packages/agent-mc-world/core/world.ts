@@ -7394,10 +7394,14 @@ export class MinecraftWorld implements World {
     if (op.kind === 'milestone' || op.kind === 'done') {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal) {
-        const step = op.kind === 'milestone' ? goal.plan.steps[op.step - 1]?.do : undefined;
+        // Verify both the declared checkpoint and the actual claim. An innocuous step
+        // label must not let a later “100%/passed” judgment bypass live acceptance.
+        const step = op.kind === 'milestone'
+          ? [goal.plan.steps[op.step - 1]?.do, op.judgment].filter(Boolean).join(' ')
+          : undefined;
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope);
         if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
-        const finalBuild = op.kind === 'done' || (step && /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|build to completion)/iu.test(step));
+        const finalBuild = op.kind === 'done' || (step && /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|(?:蓝图|建筑|房屋|施工|房子|小屋).{0,16}(?:完成|建成|验收通过)|100\s*[%％]|build to completion)/iu.test(step));
         if (goal.blueprint && finalBuild) {
           const bot = this.bridge?.bot;
           if (!bot?.entity) return '尚未连接，不能验收蓝图。';
