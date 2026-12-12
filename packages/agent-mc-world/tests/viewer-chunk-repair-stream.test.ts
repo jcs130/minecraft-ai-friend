@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -81,6 +83,45 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
     }
   });
   afterAll(async () => { if (assetsDir) await rm(assetsDir, { recursive: true, force: true }); });
+
+  it.each(['http', 'websocket'])('closes a stalled %s peer and rebinds the same viewer port on reconnect', async transport => {
+    const port = await freeViewerPort();
+    const options = { assetsDir, port, remoteTextures: false };
+    const viewer = await startModernViewer(viewerBot(version).bot as never, {
+      ...options, relay: {
+        async handle(_req, res, pathname) {
+          if (pathname !== '/pending') return false;
+          res.write('stream without a final chunk');
+          return true;
+        },
+        close() {},
+      },
+    });
+    const peer = createConnection(port, '127.0.0.1');
+    peer.on('error', () => {}); // Server-side shutdown can reset the socket.
+    let closing: Promise<void> | undefined;
+    try {
+      const ws = transport === 'websocket';
+      const request = ws ? '/third/socket.io/?EIO=4&transport=websocket' : '/pending';
+      const headers = ws ? 'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' : '';
+      peer.write(`GET ${request} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n`);
+      const [response] = await once(peer, 'data');
+      expect(response.toString()).toContain(ws ? '101 Switching Protocols' : '200 OK');
+      // Never acknowledge WebSocket close, and leave the HTTP stream open.
+      peer.resume();
+      let done = false;
+      closing = viewer.close().then(() => { done = true; });
+      await expect.poll(() => done && peer.destroyed, { timeout: 2000 }).toBe(true);
+      const next = await startModernViewer(viewerBot(version).bot as never, options);
+      try {
+        const response = await fetch(next.url + '/healthz');
+        expect(await response.json()).toMatchObject({ ok: true, version });
+      } finally { await next.close(); }
+    } finally {
+      peer.destroy();
+      await (closing ?? viewer.close());
+    }
+  });
 
   it('delivers native SVC audio only to live opted-in audience sockets', async () => {
     const fixture = await chunkFixture(assetsDir, version);

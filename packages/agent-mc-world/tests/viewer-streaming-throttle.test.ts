@@ -185,10 +185,10 @@ describe('viewer movement and state streaming throttling', () => {
       remoteTextures: false,
     });
     const socket = io(viewer.url, { autoConnect: false, reconnection: false, transports: ['websocket'] });
-    const farMoves: unknown[] = [];
+    const farMoves: Array<{ pos?: { x: number } }> = [];
     let unloadsAfterInit = 0;
     let initSettled = false;
-    socket.on('entityMoved', (payload: { id?: number }) => {
+    socket.on('entityMoved', (payload: { id?: number; pos?: { x: number } }) => {
       if (payload?.id === farEntity.id) farMoves.push(payload);
     });
     socket.on('unloadChunk', () => {
@@ -218,6 +218,50 @@ describe('viewer movement and state streaming throttling', () => {
       bot.emit('move');
       await new Promise(resolve => setTimeout(resolve, 450));
       expect(unloadsAfterInit).toBe(0);
+      // With no subsequent move events the last suppressed sample must reach the viewer once.
+      expect(farMoves.map(move => move.pos?.x)).toEqual([56.4, farEntity.position.x]);
+    } finally {
+      socket.disconnect();
+      await viewer.close();
+    }
+  });
+
+  it('reacquires stationary entities after viewer movement without radius chatter or resurrecting stale IDs', async () => {
+    const { bot } = viewerBot(version);
+    const mob = { ...bot.entity, id: 9010, type: 'mob', name: 'zombie', position: bot.entity.position.offset(79, 0, 0) };
+    const other = { ...mob, id: 9011, position: bot.entity.position.offset(85, 0, 0) };
+    Object.assign(bot.entities, { [mob.id]: mob, [other.id]: other });
+    const viewer = await startModernViewer(bot as never, { assetsDir, port: await freeViewerPort(), remoteTextures: false });
+    const socket = io(viewer.url, { autoConnect: false, reconnection: false, transports: ['websocket'] });
+    const changes: string[] = [];
+    const staleMoves: number[] = [];
+    socket.on('entity', e => { if (e.id >= 9010) changes.push(`${e.id}:${e.delete ? 'gone' : e.name}`); });
+    socket.on('entityMoved', e => { if (e.id >= 9010) staleMoves.push(e.id); });
+    const move = (x: number) => { bot.entity.position.set(x, 64, 0); bot.emit('move'); };
+    try {
+      socket.connect();
+      await expect.poll(() => changes).toEqual(['9010:zombie']);
+      move(-2); // 81 blocks, inside the small *exit* margin of an already known entity.
+      await new Promise(resolve => setTimeout(resolve, 320));
+      expect(changes).toEqual(['9010:zombie']);
+      move(-5);
+      await expect.poll(() => changes.at(-1)).toBe('9010:gone');
+      move(6); // Neither stationary mob issued a movement event.
+      await expect.poll(() => changes.slice(-2).sort()).toEqual(['9010:zombie', '9011:zombie']);
+      mob.position.x += 0.04;
+      bot.emit('entityMoved', mob);
+      await new Promise(resolve => setTimeout(resolve, 145));
+      bot.emit('entityDead', mob); // Mineflayer can retain a dead entity until entity_destroy.
+      bot.emit('entityGone', other);
+      await expect.poll(() => changes.slice(-2)).toEqual(['9010:gone', '9011:gone']);
+      move(8);
+      await new Promise(resolve => setTimeout(resolve, 700));
+      expect(changes).toHaveLength(6);
+      expect(staleMoves).toEqual([]);
+      const replacement = { ...mob, name: 'sheep' };
+      Object.assign(bot.entities, { [mob.id]: replacement });
+      bot.emit('entitySpawn', replacement);
+      await expect.poll(() => changes.at(-1)).toBe('9010:sheep');
     } finally {
       socket.disconnect();
       await viewer.close();

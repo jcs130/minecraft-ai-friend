@@ -247,6 +247,7 @@ const THEME_SURFACE_CSS = `.corti-minimap,.corti-skills,.corti-menu{background:v
 const SKILL_TONE_CSS = `.corti-cast[data-phase="succeeded"][data-tone="healing"]{border-color:#91efae;background:linear-gradient(125deg,#102a24f0,#24503bee 65%,#142a37ee)}.corti-cast[data-phase="succeeded"][data-tone="healing"] .corti-cast-line{background:#91efae}.corti-cast[data-phase="succeeded"][data-tone="frost"]{border-color:#88e5ff;background:linear-gradient(125deg,#102b3af0,#265068ee 65%,#142a37ee)}.corti-cast[data-phase="succeeded"][data-tone="frost"] .corti-cast-line{background:#88e5ff}.corti-cast[data-phase="succeeded"][data-tone="fire"]{border-color:#ffad6e;background:linear-gradient(125deg,#351b1cf0,#63352aee 65%,#142a37ee)}.corti-cast[data-phase="succeeded"][data-tone="fire"] .corti-cast-line{background:#ffad6e}.corti-cast[data-phase="succeeded"][data-tone="movement"]{border-color:#96e1df;background:linear-gradient(125deg,#102b30f0,#275256ee 65%,#142a37ee)}.corti-cast[data-phase="succeeded"][data-tone="movement"] .corti-cast-line{background:#96e1df}`;
 const MAX_CAPTURE_SESSIONS = 1;
 const CAPTURE_SESSION_MS = 60_000;
+const VIEWER_DRAIN_GRACE_MS = 500;
 type ViewerEntity = mineflayer.Bot['entity'];
 
 interface WorldView {
@@ -1087,6 +1088,13 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   };
   agentViews.setOnChange(broadcastAgentViewsUpdated);
   const server = createServer((req, res) => { void handleRequest(req, res); });
+  // Keep ownership through WebSocket upgrade. HTTP closeAllConnections() skips upgraded peers.
+  const transports = new Set<import('node:net').Socket>();
+  server.on('connection', socket => {
+    if (closed) { socket.destroy(); return; }
+    transports.add(socket);
+    socket.once('close', () => transports.delete(socket));
+  });
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const requestUrl = new URL(req.url ?? '/', origin);
@@ -1568,37 +1576,63 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       socket.emit('lightingState', state);
     };
     const lightTimer = setInterval(publishLight, 500);
-    const pendingEntities = new Map<string, { entity: ViewerEntity; full: boolean }>();
+    const pendingEntities = new Map<string, { entity: ViewerEntity; full: boolean; due?: number }>();
     const knownEntities = new Set<string>();
+    const retired = new WeakSet<ViewerEntity>();
+    const outside = new Set<number>();
+    let scan: Iterator<number> | undefined;
+    let scanX = NaN, scanZ = NaN;
     const riders = new Set<number>();
     let seatsChanged = false;
+    const eligible = (entity: ViewerEntity & { dead?: boolean; health?: number }) =>
+      entity !== bot.entity && entity.name !== 'text_display' && entity.isValid !== false &&
+      !entity.dead && entity.health !== 0 && !retired.has(entity);
     const nearby = (entity: ViewerEntity) => {
-      if (entity === bot.entity || entity.name === 'text_display' || !bot.entity?.position) return false;
+      if (!eligible(entity) || !bot.entity?.position) return false;
       const pos = effectiveEntityPosition(entity);
-      return Boolean(pos && Math.hypot(pos.x - bot.entity.position.x, pos.z - bot.entity.position.z) <= viewDistance * 16);
+      // Keep an already streamed actor through small steps across the viewer edge.
+      const radius = viewDistance * 16 + (!capture && knownEntities.has(String(entity.id)) ? 2 : 0);
+      return Boolean(pos && Math.hypot(pos.x - bot.entity.position.x, pos.z - bot.entity.position.z) <= radius);
     };
     const lastSentEntityMotion = new Map<string, { x: number; y: number; z: number; yaw: number; veh: string; at: number }>();
     const lastSentEntityFullSig = new Map<string, string>();
     const removeEntity = (entity: ViewerEntity) => {
       const id = String(entity.id);
+      outside.delete(entity.id);
       pendingEntities.delete(id);
       lastSentEntityMotion.delete(id);
       lastSentEntityFullSig.delete(id);
       if (riders.delete(entity.id)) seatsChanged = true;
       if (knownEntities.delete(id) && socket.connected) socket.emit('entity', { id: entity.id, delete: true });
     };
+    const retireEntity = (entity: ViewerEntity) => {
+      retired.add(entity);
+      if (!bot.entities[entity.id] || bot.entities[entity.id] === entity) removeEntity(entity);
+    };
     // Keep the shared viewer's short-lived projectile policy: real samples are
     // sent immediately, never extended or replayed after the server removes them.
     const transientEntity = (entity: ViewerEntity) => entity.type === 'projectile' || ['arrow', 'spectral_arrow', 'trident', 'eye_of_ender']
       .includes(String(entity.name ?? '').replace(/^minecraft:/, ''));
+    const leaveRange = (entity: ViewerEntity) => {
+      if (outside.has(entity.id) && eligible(entity)) return;
+      removeEntity(entity);
+      if (eligible(entity) && !transientEntity(entity) && bot.entities[entity.id] === entity) {
+        if (!outside.size) scanX = NaN;
+        outside.add(entity.id);
+      }
+    };
     const entityTransportWritable = () => {
       const connection = socket.conn as unknown as { transport?: { writable?: boolean }; writeBuffer?: unknown[] } | undefined;
       return active && socket.connected && connection?.transport?.writable !== false && (connection?.writeBuffer?.length ?? 0) <= 4;
     };
-    const sendEntity = (entity: ViewerEntity, full: boolean) => {
-      if (!nearby(entity)) { removeEntity(entity); return; }
+    const sendEntity = (entity: ViewerEntity, full: boolean, trailing = false) => {
+      if (retired.has(entity) || (bot.entities[entity.id] !== entity && !transientEntity(entity))) return;
+      if (!nearby(entity)) { leaveRange(entity); return; }
       const id = String(entity.id);
-      if (!knownEntities.has(id) && knownEntities.size >= 128) return;
+      if (!knownEntities.has(id) && knownEntities.size >= 128) {
+        if (!transientEntity(entity)) { outside.add(entity.id); scanX = NaN; }
+        return;
+      }
       const pos = effectiveEntityPosition(entity);
       let complete = full || !knownEntities.has(id);
       let fullEntity: Record<string, unknown> | null = null;
@@ -1646,15 +1680,18 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           const far = horiz > 42 || dy > 24;
           const mid = !far && (horiz > 22 || dy > 16);
           const minIntervalMs = far ? 500 : mid ? 220 : 0;
-          if (minIntervalMs > 0 && now - prev.at < minIntervalMs) {
-            return;
-          }
           const posEps = far ? 0.18 : mid ? 0.08 : 0.03;
           const yawEps = far ? 0.30 : mid ? 0.15 : 0.06;
-          if (Math.abs(pos.x - prev.x) < posEps
+          if (pos.x === prev.x && pos.y === prev.y && pos.z === prev.z && headYaw === prev.yaw) return;
+          const small = Math.abs(pos.x - prev.x) < posEps
             && Math.abs(pos.y - prev.y) < posEps
             && Math.abs(pos.z - prev.z) < posEps
-            && Math.abs(headYaw - prev.yaw) < yawEps) {
+            && Math.abs(headYaw - prev.yaw) < yawEps;
+          if (now - prev.at < minIntervalMs || (small && !trailing)) {
+            // Retain one live reference, not a position history. A final sub-epsilon
+            // stop must settle too, without scheduling per-entity timers.
+            const due = Math.max(prev.at + minIntervalMs, small ? now + 150 : now);
+            pendingEntities.set(id, { entity, full: false, due });
             return;
           }
         }
@@ -1671,8 +1708,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       knownEntities.add(id);
     };
     const queueEntity = (entity: ViewerEntity, full = false) => {
-      if (!active || !entity || entity.id === undefined) return;
-      if (!nearby(entity)) { removeEntity(entity); return; }
+      if (!active || resetting || !entity || entity.id === undefined || retired.has(entity)) return;
+      if (!nearby(entity)) { leaveRange(entity); return; }
+      outside.delete(entity.id);
       const id = String(entity.id);
       if (pendingEntities.size < 256 || pendingEntities.has(id)) pendingEntities.set(id, {
         entity, full: full || pendingEntities.get(id)?.full === true,
@@ -1685,6 +1723,24 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const entitySpawn = (entity: ViewerEntity) => queueEntity(entity, true);
     const entityMoved = (entity: ViewerEntity) => queueEntity(entity);
     const entityUpdate = (entity: ViewerEntity) => queueEntity(entity, true);
+    // A stationary actor emits no move when the *viewer* comes back. Revisit only
+    // offscreen IDs, in slices, and only after observer displacement.
+    const revisitOutside = () => {
+      const eye = bot.entity?.position;
+      if (!eye || !outside.size || knownEntities.size >= 128) return;
+      if (!scan) {
+        if (scanX === eye.x && scanZ === eye.z) return;
+        scanX = eye.x; scanZ = eye.z;
+        scan = outside.values();
+      }
+      for (let i = 0; i < 48 && pendingEntities.size < 256; i++) {
+        const next = scan.next();
+        if (next.done) { scan = undefined; break; }
+        const entity = bot.entities[next.value];
+        if (!entity || !eligible(entity)) outside.delete(next.value);
+        else if (nearby(entity)) queueEntity(entity, true);
+      }
+    };
     const playerUpdated = (player: mineflayer.Player) => {
       const entity=player.entity??(player.uuid?Object.values(bot.entities??{}).find(candidate=>candidate.name==='player'&&candidate.uuid===player.uuid):undefined);
       if(entity)queueEntity(entity,true);
@@ -1699,6 +1755,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     // 100 ms, sampling only the driver's changed pose on intervening ticks.
     let driverOnly = false;
     const flushEntities = () => {
+      if (resetting || !active) return;
       driverOnly = !driverOnly;
       const hull = viewerMount(bot);
       if ((driverOnly && (seatsChanged || !viewerDrivenBoat(bot))) || !entityTransportWritable()) return;
@@ -1723,18 +1780,22 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       for (const id of knownEntities) {
         const entity = bot.entities[id];
         if (seatsChanged && entity && entity !== hull && (riders.has(entity.id) || entity.vehicle || entity.passengers?.length)) queueEntity(entity);
-        if (!entity || !nearby(entity)) removeEntity(entity ?? { id: Number(id) } as ViewerEntity);
+        if (!entity) removeEntity({ id: Number(id) } as ViewerEntity);
+        else if (!nearby(entity)) leaveRange(entity);
       }
+      revisitOutside();
       if (hull?.passengers?.length) {
         for (const passenger of hull.passengers) {
           if (passenger && passenger !== bot.entity && passenger.isValid !== false) queueEntity(passenger);
         }
       }
       seatsChanged = false;
-      const rows = [...pendingEntities.values()];
-      pendingEntities.clear();
-      for (const { entity, full } of rows) {
-        sendEntity(entity, full);
+      const now = Date.now();
+      for (const [id, { entity, full, due }] of pendingEntities) {
+        if (due !== undefined && due > now) continue;
+        pendingEntities.delete(id);
+        if (bot.entities[id] !== entity) continue;
+        sendEntity(entity, full, due !== undefined);
         if (entity.passengers?.length) {
           for (const passenger of entity.passengers) {
             if (passenger && passenger !== bot.entity && passenger.isValid !== false) sendEntity(passenger, false);
@@ -2095,7 +2156,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       bot.off('entitySpawn', entitySpawn); bot.off('entityMoved', entityMoved);
       bot.off('entityUpdate', entityUpdate); bot.off('entityEquip', entityUpdate);
       bot.off('playerUpdated', playerUpdated); bot.off('playerJoined', playerUpdated);
-      bot.off('entityGone', removeEntity);
+      bot.off('entityGone', retireEntity);
+      bot.off('entityDead', retireEntity);
       bot.off('entitySwingArm', otherSwing);
       bot.off('entityHurt', entityHurt);
       stopBossBars();
@@ -2118,6 +2180,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       clearInterval(lightTimer);
       protocol.off('set_passengers', seats);
       pendingEntities.clear(); knownEntities.clear(); riders.clear(); lastSentEntityFullSig.clear();
+      lastSentEntityMotion.clear(); outside.clear(); scan = undefined;
       if (!overlay) worldView.removeListenersFromBot(bot);
       sessions.delete(stop);
       socket.disconnect(true);
@@ -2153,7 +2216,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     bot.on('entitySpawn', entitySpawn); bot.on('entityMoved', entityMoved);
     bot.on('entityUpdate', entityUpdate); bot.on('entityEquip', entityUpdate);
     bot.on('playerUpdated', playerUpdated); bot.on('playerJoined', playerUpdated);
-    bot.on('entityGone', removeEntity);
+    bot.on('entityGone', retireEntity);
+    bot.on('entityDead', retireEntity);
     bot.on('entitySwingArm', otherSwing);
     bot.on('entityHurt', entityHurt);
     if (!overlay) worldView.listenToBot(bot);
@@ -2360,8 +2424,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       stopVehicles();
       stopMiningPackets();
       for (const stop of [...sessions]) stop();
-      await Promise.all([new Promise<void>((resolve) => first.close(() => resolve())),
-        new Promise<void>((resolve) => third.close(() => resolve()))]);
+      // Both views share this HTTP server. A stalled stream or unacknowledged WS close
+      // would otherwise hold up generation disposal and prevent the next viewer from binding.
+      const drain = setTimeout(() => {
+        for (const socket of transports) socket.destroy();
+      }, VIEWER_DRAIN_GRACE_MS);
+      try {
+        await Promise.all([first.close(), third.close()]);
+      } finally {
+        clearTimeout(drain);
+      }
     },
   };
 }

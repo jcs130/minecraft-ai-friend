@@ -19,6 +19,19 @@ function rig() {
 }
 
 describe('surrounding observation scope', () => {
+  it('sees an exposed shoulder at a doorway without changing the action gate or seeing through solid walls', () => {
+    const bot = rig();
+    const mob = { ...bot.entities[2], type: 'hostile', width: .6, position: new Vec3(.99, 64, -6) };
+    const wall = (p: Vec3) => p.z === -5 && p.y >= 64 && p.y <= 66;
+    bot.blockAt = p => wall(p) && p.x === 0 ? stone : air;
+    expect(entityAwareness(bot, mob)?.visibility).toBe('visible');
+    expect(observedEntity(bot, mob)).toBe(false);
+    expect(entityAwareness(bot, { ...mob, invisible: true })).toBeNull();
+    bot.blockAt = p => wall(p) ? stone : air;
+    expect(entityAwareness(bot, mob)?.visibility).toBe('occluded');
+    expect(observedEntity(bot, mob)).toBe(false);
+  });
+
   it('keeps unobstructed nearby actors in snapshot, attention and battlefield when the camera turns', () => {
     const bot = rig();
     const ids = () => ({

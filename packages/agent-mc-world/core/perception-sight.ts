@@ -140,6 +140,10 @@ export interface EntityAwareness {
 }
 /** Reporting an occluded actor never grants visual or interaction permission. No synthetic sound evidence. */
 export function entityAwareness(bot:any,entity:any,cone?:boolean):EntityAwareness|null {
+  return sampleActorSight(bot, entity, cone, true);
+}
+
+function sampleActorSight(bot:any,entity:any,cone:boolean|undefined,shoulders:boolean):EntityAwareness|null {
   bot=observationSources.get(bot)??bot;
   const scope=entityObservationScope(bot);
   const self=bot?.entity,p=entity?.position;
@@ -150,24 +154,41 @@ export function entityAwareness(bot:any,entity:any,cone?:boolean):EntityAwarenes
   const flags=entity.metadata?.[keys.indexOf('shared_flags')];if(typeof flags==='number'&&(flags&32))return null;
   const eye={x:self.position.x,y:self.position.y+(Number.isFinite(self.eyeHeight)?self.eyeHeight:1.62),z:self.position.z};
   let unknown=false, tested=false;
-  for(const part of [.25,.5,.85]) {
-    const point={x:p.x,y:p.y+(entity.height??1)*part,z:p.z};
+  function sample(part:number, offsetX=0, offsetZ=0):boolean {
+    const point={x:p.x+offsetX,y:p.y+(entity.height??1)*part,z:p.z+offsetZ};
     const dx=point.x-eye.x,dy=point.y-eye.y,dz=point.z-eye.z,flat=Math.hypot(dx,dz);
     if(cone??scope.view==='camera'){
       const diff=Math.atan2(Math.sin(Math.atan2(-dx,-dz)-(self.yaw??0)),Math.cos(Math.atan2(-dx,-dz)-(self.yaw??0)));
-      if(Math.abs(diff)>55*Math.PI/180||Math.abs(Math.atan2(dy,flat)-(self.pitch??0))>40*Math.PI/180)continue;
+      if(Math.abs(diff)>55*Math.PI/180||Math.abs(Math.atan2(dy,flat)-(self.pitch??0))>40*Math.PI/180)return false;
     }
     tested=true;
     const ray=observationRay(bot,eye,point);
-    if(ray===true)return {source:'line-of-sight',visibility:'visible',lineOfSight:true};
     if(ray===null)unknown=true;
+    return ray===true;
+  }
+  if (sample(.25) || sample(.5) || sample(.85)) {
+    return {source:'line-of-sight',visibility:'visible',lineOfSight:true};
+  }
+  // Nearby mobs can be partly visible at the edge of a doorway. Only passive
+  // observation gets two extra rays *inside* the body; interaction stays strict.
+  if (shoulders && tested && distance <= 12 && entity.name !== 'player'
+      && (entity.type === 'mob' || entity.type === 'hostile' || entity.type === 'monster')
+      && Number.isFinite(entity.width) && entity.width > 0 && entity.height > 0) {
+    const dx = p.x-eye.x, dz = p.z-eye.z;
+    const flat = Math.hypot(dx, dz);
+    if (flat > .01) {
+      const k = Math.min(entity.width * .4, .55) / flat;
+      if (sample(.68, -dz*k, dx*k) || sample(.68, dz*k, -dx*k)) {
+        return {source:'line-of-sight',visibility:'visible',lineOfSight:true};
+      }
+    }
   }
   if(!tested||scope.nearbyOccludedRange===0||distance>scope.nearbyOccludedRange)return null;
   return {source:'nearby-entity-tracking',visibility:unknown?'unknown':'occluded',lineOfSight:unknown?null:false};
 }
 /** Strict visual gate used by execution, spatial geometry and completion checks. */
 export function observedEntity(bot:any,entity:any,cone?:boolean):boolean {
-  return entityAwareness(bot,entity,cone)?.visibility==='visible';
+  return sampleActorSight(bot,entity,cone,false)?.visibility==='visible';
 }
 
 /** A visible face establishes the block identity; hidden neighboring cells stay unknown. */
