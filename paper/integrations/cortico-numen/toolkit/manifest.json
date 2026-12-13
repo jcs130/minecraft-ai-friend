@@ -67,7 +67,7 @@
         "operation",
         "expectedMenu"
       ],
-      "sha256": "972f3030827a3bfbd3a7a94244251bf3855471736d811547d7ab827035d2b0d5"
+      "sha256": "c151aec4c4a93fe5538c7ab2e922b332bd1ea2e8530f5118caad8e8057788f1f"
     },
     "transfer": {
       "skill": [
@@ -124,13 +124,21 @@
         "lines",
         "back"
       ],
-      "sha256": "bb19a6293bd49f63ad9c4f2f5844ab3073fd78df83069c402094890329d03507"
+      "sha256": "a01a6daf224aeeb089fe018007802459e26089e4b110445a62d75b0932807629"
     },
     "trade": {
-      "skill": "use",
+      "skill": [
+        "use",
+        "trade"
+      ],
       "upstream": "skills-interact.ts",
-      "arguments": ["operation", "target"],
-      "sha256": "163ac45e8d8166bb77bc39b979619f153a3e127269b57140801104b15274b497"
+      "arguments": [
+        "operation",
+        "target",
+        "offer",
+        "count"
+      ],
+      "sha256": "5dd1fdaa3de107a04dc9116e7e6bdcf469dda7966c5a98f6d96d777b594aa62e"
     },
     "inventory_actions": {
       "skill": [
@@ -512,7 +520,7 @@
   },
   "releaseLimits": {
     "transfer": "counted_plain_item_at_up_to_three_reachable_containers_or_exact_completed_workstation_output",
-    "trade": "read_offers_only",
+    "trade": "bounded_1_to_4_native_merchant_trades",
     "transit": "attempt_only_unverified_in_launch_runtime",
     "ride": "mount_and_dismount_only",
     "attack": "numen_auto_combat",

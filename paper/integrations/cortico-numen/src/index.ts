@@ -7,7 +7,11 @@ import { nowIso } from 'cortico/core/util.ts';
 import { prepareSkills, skillTools } from './minecraft-skills.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 
+import type { SeatCheck } from './activities.ts';
+import type { NumenRecovery } from './autonomy.ts';
+
 interface NumenConfig {
+  autonomyRecovery?: boolean;
   enabled: boolean;
   python: string;
   bridgeConfig: string;
@@ -36,6 +40,13 @@ const tools = [
   definition('container', 'Read the current native menu. Close only the observed menu when canClose is true. Never moves cursor or temporary slot items. Query numen_result if the close is unconfirmed.', ['read', 'act'], {
     operation: {type: 'string', enum: ['status', 'close']},
     expectedMenu: string('Required for close. Copy the exact menu returned by status.'),
+    requestId: id,
+  }, ['operation']),
+  definition('trade', 'Preview offers or execute bounded native trades (1..4) with a nearby visible villager or Shopkeeper.', ['read', 'act'], {
+    operation: {type: 'string', enum: ['preview', 'buy']},
+    target: string('Optional entity ID (villager@...) or visible name such as 村庄补给商. Auto-selects when one merchant is nearby.'),
+    offer: {type: 'integer', minimum: 1, maximum: 32, description: '1-based offer index from preview (required for buy).'},
+    count: {type: 'integer', minimum: 1, maximum: 4, description: 'Number of trades to execute (1..4, default 1).'},
     requestId: id,
   }, ['operation']),
   definition('backpack', 'Use your owned Minepacks backpack for practice. Status shows proofs and carried plain items. Deposit moves one plain item, closes the real backpack, and records the original receipt. Retrieve reopens it and returns the deposited item. Query numen_result after accepted or unknown.', ['act'], {
@@ -108,6 +119,11 @@ class NumenWorld implements World {
   private ready = false;
   private control = 'offline';
   private serial = 0;
+  private recovery?: NumenRecovery;
+
+  outputTap() { return this.recovery?.tap; }
+  onTurnEnded(context?: unknown) { this.recovery?.end(context !== undefined); }
+  onHandoffEnded() { this.recovery?.interrupt(); }
   private waiting = new Map<number, (outcome: Row) => void>();
 
   constructor(private readonly cfg: NumenConfig, private readonly timezone: string) {}
@@ -122,6 +138,7 @@ class NumenWorld implements World {
       config: [{
         id: 'world:numen', owner: 'world:numen',
         schema: { type: 'object', title: 'Numen', properties: {
+          'worlds.numen.autonomyRecovery': {type:'boolean',title:'Bounded autonomy hints on existing turns', 'x-hot':false},
           'worlds.numen.python': { type: 'string', title: 'Python', 'x-hot': false, 'x-path': {kind: 'file'} },
           'worlds.numen.bridgeConfig': { type: 'string', title: 'Numen body binding', 'x-hot': false, 'x-path': {kind: 'file'} },
           'worlds.numen.blueprintDirectory': { type: 'string', title: 'Approved blueprint directory', 'x-hot': false, 'x-path': {kind: 'directory'} },
@@ -135,6 +152,8 @@ class NumenWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     if (!this.cfg.python || !this.cfg.bridgeConfig) throw new Error('Numen requires Python and a binding file.');
+    const Recovery = this.cfg.autonomyRecovery === true
+      ? (await import('./autonomy.ts')).NumenRecovery : undefined;
     const child = spawn(this.cfg.python, ['-B', '-X', 'utf8', bridge, this.cfg.bridgeConfig], { windowsHide: true });
     this.child = child;
     child.stderr.resume();
@@ -149,6 +168,8 @@ class NumenWorld implements World {
       };
       child.on('error', () => finish(new Error('Numen bridge process failed.')));
       child.on('close', () => {
+        this.recovery?.close();
+        this.recovery = undefined;
         this.ready = false;
         this.control = 'offline';
         finish(new Error('Numen bridge exited.'));
@@ -162,7 +183,18 @@ class NumenWorld implements World {
           if (row.ready === true) finish();
           else finish(new Error('Numen attach failed: ' + String(row.reason)));
         } else if (typeof row.control === 'string') {
+          this.recovery?.close();
+          this.recovery = undefined;
           this.control = row.control;
+          if (Recovery && this.control === 'ready') {
+            this.recovery = new Recovery(host, async () => {
+              if (!this.ready || this.child !== child || this.control !== 'ready' || this.waiting.size) return false;
+              const gate = await this.call({op:'recovery_check'});
+              if (this.control !== 'ready' || this.waiting.size) return false;
+              return (gate.result as SeatCheck | undefined) ?? false;
+            });
+            this.recovery.attach();
+          }
           if (row.control === 'ready') {
             void host.pushEvent({
               type: 'numen.ready', ts: nowIso(this.timezone), source: this.id,
@@ -173,8 +205,10 @@ class NumenWorld implements World {
         } else if (typeof row.id === 'number') {
           this.waiting.get(row.id)?.(row);
         } else if (row.event && this.ready) {
+          this.recovery?.interrupt();
           const event = row.event as Row;
           if (event.kind === 'skill_sequence') {
+            this.recovery?.sequence(event.receipt);
             void host.pushEvent({
               type: 'numen.skill_result', ts: nowIso(this.timezone), source: this.id,
               origin: 'internal', senderKey: this.id, text: JSON.stringify(event.receipt),
@@ -208,6 +242,8 @@ class NumenWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.recovery?.close();
+    this.recovery = undefined;
     const child = this.child;
     this.child = undefined;
     this.ready = false;
@@ -255,13 +291,13 @@ class NumenWorld implements World {
             return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
           }
         }
-        const explicitRequest = verb === 'backpack' || verb === 'container';
+        const explicitRequest = verb === 'backpack' || verb === 'container' || verb === 'trade';
         if (explicitRequest && ('requestId' in input) &&
             (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,48}$/.test(input.requestId))) {
-          return {text: verb === 'backpack' ? 'Invalid original Minepacks request ID.' : 'Invalid original container request ID.', failed: true};
+          return {text: verb === 'backpack' ? 'Invalid original Minepacks request ID.' : verb === 'trade' ? 'Invalid original trade request ID.' : 'Invalid original container request ID.', failed: true};
         }
         const {requestId: explicitId, ...actionArgs} = input;
-        const native = ['nourish', 'survey', 'container'].includes(verb);
+        const native = ['nourish', 'survey', 'container', 'trade'].includes(verb);
         const details = verb === 'status' || verb === 'catalogue' ? {op: verb}
           : verb === 'result' ? {op: 'result', request_id: input.requestId}
           : verb === 'reply' ? {op: 'social_reply', conversation_id: input.conversationId, text: input.text, mode: input.mode}
@@ -284,11 +320,14 @@ class NumenWorld implements World {
 
   private call(input: Row): Promise<Row> {
     const call = ++this.serial;
+    const observer = input.op === 'recovery_check' ? undefined : this.recovery;
+    observer?.submitted(input);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => settle({}), 45000);
+      const timer = setTimeout(() => settle({}), input.op === 'recovery_check' ? 1000 : 45000);
       const settle = (row: Row) => {
         clearTimeout(timer);
-        this.waiting.delete(call);
+        if (!this.waiting.delete(call)) return;
+        if (observer && observer === this.recovery) observer.receipt(input, row.result);
         resolve(row);
       };
       this.waiting.set(call, settle);
@@ -302,11 +341,12 @@ class NumenWorld implements World {
 const numen: WorldDefinition<NumenConfig> = {
   id: 'numen',
   label: 'Numen',
-  defaults: () => ({enabled: false, python: '', bridgeConfig: '', blueprintDirectory: ''}),
+  defaults: () => ({enabled: false, autonomyRecovery:false, python: '', bridgeConfig: '', blueprintDirectory: ''}),
   create: (ctx) => new NumenWorld(ctx.cfg, ctx.timezone),
   describe: {
     tools: describeTools(allTools, Object.fromEntries(allTools.map(tool => [tool.name, {zh: tool.description, en: tool.description}]))),
     events: [
+      {type: 'numen.recovery', description: {zh:'只读的重复计划提醒。', en:'Advisory repeated-plan cue.'}},
       {type: 'numen.ready', description: {zh:'已接管指定身体。', en:'The assigned body is ready.'}},
       {type: 'numen.dialogue', description: {zh:'服务器送给本角色的点名或私密对话。', en:'An addressed conversation for this body.'}},
       {type: 'numen.chat', description: {zh:'附近的具名游戏聊天。', en:'Attributed nearby game chat.'}},

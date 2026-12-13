@@ -15,6 +15,7 @@ from agent_mc_harness.body.numen import LUA_DIALECTS, NPC_MEAL_FOODS, lua_num, m
 from container_view import CONTAINER, CONTAINER_SCHEMA, measured_container, validate_container
 from native_activity import BUILD, COLLECT, FISH, TRANSFER, measured_activity
 from toolkit import MANIFEST, at, program
+from trade_view import TRADE, TRADE_SCHEMA, measured_trade, validate_trade
 from extended_skills import EXTENDED, METHODS as EXTENDED_METHODS, extended_action, measured_extended
 from gameplay import CraftingNumenBody, _craft_code, _craft_parameters, _craft_receipt, _records, _stdout
 from goal_attempts import GoalAttempts, sequence_goal
@@ -26,7 +27,7 @@ EAT = "cortico_skill_eat"
 HAND = "cortico_skill_hand"
 USE = "cortico_skill_use"
 CRAFT = "cortico_skill_craft"
-NATIVE_SKILLS = (HAND, EAT, USE, CRAFT, CONTAINER, TRANSFER, FISH, COLLECT, BUILD, EXTENDED)
+NATIVE_SKILLS = (HAND, EAT, USE, CRAFT, CONTAINER, TRADE, TRANSFER, FISH, COLLECT, BUILD, EXTENDED)
 FORMS = {
     "goto": {"skill", "at", "dimension", "radius", "walkOnly", "room"},
     "equip": {"skill", "item", "hand"},
@@ -50,6 +51,7 @@ ID = re.compile(r"[a-z0-9_.-]+(?::[a-z0-9_./-]+)?")
 USE_RESULT = re.compile(r"QD_SKILL_USE (door open|door closed|crafting_table opened|native_interaction)")
 HAND_RESULT = re.compile(r"QD_SKILL_HAND (main|off) ([a-z0-9_.:/-]+)")
 RELATIVE_GOTO_COORDINATE = re.compile(r"~(?:[+-]?[0-9]{1,8})?")
+NATIVE_NO_PATH = re.compile(r"\bno_path\b")
 WORLD_COORDINATE_LIMIT = 30_000_000
 
 
@@ -98,6 +100,26 @@ def goto_arrived(action, snapshot, expected_dimension):
     if radius is not None:
         return sum((math.floor(value) - at) ** 2 for value, at in zip(pose, target)) <= radius ** 2
     return all(abs(value - at) <= 1.5 for value, at in zip(pose, target))
+
+
+def goto_scene(snapshot):
+    if snapshot.life_state != "alive" or not snapshot.dimension or not snapshot.position:
+        return None
+    pose = [snapshot.position.get(axis, math.inf) for axis in "xyz"]
+    if not all(math.isfinite(value) for value in pose):
+        return None
+    return {"dimension": snapshot.dimension, "block": [math.floor(value) for value in pose]}
+
+
+def is_no_path(action, receipt):
+    return (action.verb == "move" and receipt.terminal and receipt.status in ("failed", "rejected")
+            and NATIVE_NO_PATH.search(receipt.text) is not None)
+
+
+def remember_no_path(steps, action, receipt, outcome):
+    # Legacy receipts can be reconciled, but cannot establish the old path's origin.
+    if len(steps) == 1 and is_no_path(action, receipt) and (origin := outcome.get("origin_scene")):
+        outcome["no_path_scene"] = origin
 
 
 def goto_room_valid(room):
@@ -274,6 +296,8 @@ class SkillsBody(CraftingNumenBody):
             caps.native_actions.extend([
                 NativeAction(name=CONTAINER, description="Read your current menu or close it through the guarded native API.",
                              read_only=False, input_schema=CONTAINER_SCHEMA),
+                NativeAction(name=TRADE, description="Preview offers or execute bounded native trades (1..4) with a nearby villager or Shopkeeper.",
+                             read_only=False, input_schema=TRADE_SCHEMA),
                 NativeAction(name=TRANSFER, description="Verify a counted transfer at an explicit or nearby vanilla chest."),
                 NativeAction(name=FISH, description="Fish once at the present shore and verify the catch."),
                 NativeAction(name=COLLECT, description="Collect up to four visible and reachable blocks; verify the drops."),
@@ -329,6 +353,9 @@ class SkillsBody(CraftingNumenBody):
         elif action.name == CONTAINER:
             validate_container(arguments)
             code = program(CONTAINER, arguments)
+        elif action.name == TRADE:
+            validate_trade(arguments)
+            code = program(TRADE, arguments)
         else:
             method = {
                 TRANSFER: "transfer", FISH: "fish", COLLECT: "collect", BUILD: "build",
@@ -355,6 +382,8 @@ class SkillsBody(CraftingNumenBody):
             raw = _craft_receipt(raw, *_craft_parameters(action.args))
         elif action.name == CONTAINER:
             raw = measured_container(raw, action.args["operation"], request_id)
+        elif action.name == TRADE:
+            raw = measured_trade(raw, action.args["operation"], request_id)
         elif action.name == USE and raw.status == "completed":
             lines = _stdout(raw.text)
             facts = [match[1] for line in lines if (match := USE_RESULT.fullmatch(line))]
@@ -427,10 +456,19 @@ class SkillSequence:
         except Exception:
             return False
 
+    async def current_goto_scene(self):
+        if self.control.state() != "ready":
+            return None
+        try:
+            async with asyncio.timeout(6):
+                return goto_scene(await self.body.snapshot())
+        except Exception:
+            return None
+
     async def read_back(self, request_id=None):
         view = self.state(request_id)
         outcomes = view.get("outcomes", [])
-        if (view["status"] != "unknown" or self.busy or not outcomes or self.control.state() != "ready"
+        if (view["status"] != "unknown" or self.busy or not outcomes
                 or outcomes[-1]["status"] not in ("accepted", "unknown")):
             return view
         step_id = outcomes[-1]["request_id"]
@@ -438,21 +476,37 @@ class SkillSequence:
         if not child:
             return view
         original = self.journal.action(self.body_id, view["request_id"])
-        self.body.restore_request(child)
-        try:
-            async with asyncio.timeout(6):
-                receipt = await self.body.result(step_id)
-        except Exception:
+        # A direct read of the child may already have settled its original receipt.
+        receipt = self.journal.receipt(self.body_id, step_id)
+        if receipt is None or not receipt.terminal:
+            if self.control.state() != "ready":
+                return view
+            self.body.restore_request(child)
+            try:
+                async with asyncio.timeout(6):
+                    observed_receipt = await self.body.result(step_id)
+            except Exception:
+                return view
+            latest = self.journal.receipt(self.body_id, step_id)
+            if latest is not None and latest.terminal:
+                receipt = latest
+            else:
+                receipt = observed_receipt
+                if (receipt is None or not receipt.terminal or receipt.request_id != step_id
+                        or receipt.verb != child.verb):
+                    return view
+                self.journal.settle(self.body_id, receipt)
+        if receipt.status in ("accepted", "unknown") or receipt.verb != child.verb:
             return view
-        if not receipt.terminal:
-            return view
-        self.journal.settle(self.body_id, receipt)
         settled = {**outcomes[-1], "status": receipt.status, "text": receipt.text[:240]}
         if child.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
             settled["effect"] = receipt.data
+        remember_no_path(original.args["steps"], child, receipt, settled)
         done = view.get("steps_completed", 0)
         complete = receipt.status == "completed"
         if complete and child.verb == "move":
+            if self.control.state() != "ready" or self.busy:
+                return view
             try:
                 observed = await self.body.snapshot()
             except Exception:
@@ -468,9 +522,36 @@ class SkillSequence:
         done += int(complete)
         all_done = complete and done == len(original.args["steps"])
         reason = None if all_done else "original_step_finished_remaining_steps_not_run" if complete else "original_step_rejected"
+        latest_parent = self.state(view["request_id"])
+        if latest_parent["status"] != "unknown":
+            return latest_parent
         self.save(view["request_id"], "completed" if all_done else "failed", done, [*outcomes[:-1], settled], reason,
                   version=view.get("toolkit_version"))
         return self.state(view["request_id"])
+
+    async def submit_with_read_back(self, request_id, steps, *, can_submit=None):
+        if (not self.busy and isinstance(steps, list) and len(steps) == 1
+                and isinstance(steps[0], dict) and steps[0].get("skill") == "goto"
+                and self.journal.action(self.body_id, request_id) is None):
+            previous = self.attempts.original(sequence_goal(steps))
+            previous_id = previous[0] if previous else self.latest
+            previous_action = self.journal.action(self.body_id, previous_id) if previous_id else None
+            if previous_action is not None and previous_action.args == {"steps": steps}:
+                original = self.state(previous_id)
+                outcomes = original.get("outcomes") or []
+                if outcomes and (blocked_scene := outcomes[0].get("no_path_scene")):
+                    scene = await self.current_goto_scene()
+                    if scene is None:
+                        return {**original, "reason": "goto_retry_position_unverified"}
+                    if scene == blocked_scene:
+                        return {**original, "reason": "same_goto_no_path_from_current_block"}
+        if can_submit is not None and not can_submit():
+            return {"request_id": request_id, "status": "rejected", "reason": "body_busy"}
+        view = self.submit(request_id, steps)
+        if view["status"] != "unknown":
+            return view
+        settled = await self.read_back(view["request_id"])
+        return view if settled["status"] == "unknown" else settled
 
     def submit(self, request_id, steps):
         if not isinstance(steps, list) or not 1 <= len(steps) <= 6:
@@ -558,6 +639,7 @@ class SkillSequence:
                                 return
                             child["dimension"] = expected_dimension
                             child["target"] = action.args
+                            child["origin_scene"] = goto_scene(before)
                         outcomes.append(child)
                         self.save(request_id, "accepted", done, outcomes)
                         self.journal.begin(self.body_id, action)
@@ -575,6 +657,7 @@ class SkillSequence:
                         if action.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
                             child["effect"] = receipt.data
                         if receipt.status != "completed":
+                            remember_no_path(steps, action, receipt, child)
                             status = "unknown" if not receipt.terminal else "failed"
                             reason = "step_not_verified"
                             return

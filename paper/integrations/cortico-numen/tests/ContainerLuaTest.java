@@ -84,6 +84,18 @@ public final class ContainerLuaTest {
                 "close unchanged InventoryMenu 0 0 0 0 already_closed");
         check(method, "nativeOutcome='exception'; close('ContainerMerchant'); assert(guardedCalls==1 and current.menu=='ContainerMerchant')",
                 "close unconfirmed UnknownMenu 0 0 0 0 close_unconfirmed");
-        System.out.println("Native container: 13 Lua sandbox checks passed");
+        check(method, "current=window('CraftContainer',45,'container'); method(n,{operation='status'}); assert(guardedCalls==0)",
+                "status observed CraftContainer 1 0 0 1 ready_to_close");
+        check(method, "current=window('CraftContainer',45,'container'); close('CraftContainer'); assert(guardedCalls==1 and current.menu=='InventoryMenu')",
+                "close closed InventoryMenu 0 0 0 0 closed");
+        check(method, "current=window('CraftContainer',45,'container'); current.cursor='minecraft:bread x1'; method(n,{operation='status'}); assert(guardedCalls==0)",
+                "status observed CraftContainer 1 1 0 0 cursor_occupied");
+        check(method, "current=window('CraftContainer',45,'container'); current.slots[1].item='minecraft:bread'; current.slots[1].count=1; method(n,{operation='status'}); assert(guardedCalls==0)",
+                "status observed CraftContainer 1 0 0 1 ready_to_close");
+        check(method, "current=window('CraftContainer',5,'container'); method(n,{operation='status'}); assert(guardedCalls==0)",
+                "status observed CraftContainer 1 0 0 0 unsupported_menu");
+        check(method, "current=window('CraftContainer',9,'grid'); method(n,{operation='status'}); assert(guardedCalls==0)",
+                "status observed CraftContainer 1 0 0 0 unsupported_menu");
+        System.out.println("Native container: 19 Lua sandbox checks passed");
     }
 }

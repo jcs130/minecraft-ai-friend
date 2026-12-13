@@ -39,6 +39,7 @@ export type { EffectSample, ObservedEffect } from '../contracts/observed-effect.
 export { CommandRepetitionGuard, type CommandSubmission } from './command-repetition.ts';
 export { MotionReviewBook, MotionReviewGate, type MotionReview, type MotionAdmission } from './motion-review.ts';
 export { DecisionReviewBook, type DecisionReview, type DecisionRound } from './decision-review.ts';
+export { AutonomyRecoveryPolicy, type AutonomyCue, type AutonomyTurn, type ProgressSignal } from './autonomy.ts';
 export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue, type IdleReadinessWakeOptions } from './idle-readiness-wake.ts';
 export { acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, type IdleWorkFacts } from './idle-work.ts';
 export * from './context-reading.ts';
@@ -126,3 +127,4 @@ export { applyServerProfile, mountServerProfile, selectedServerId, type Minecraf
 export { configuredViewerServerJoin, formatViewerServerJoinAddress, resolvedPublicServerAddress, type ViewerServerJoin } from '../../core/viewer-server-join.ts';
 export { validateServerGuide, type MinecraftServerGuide } from '../../core/server-guide.ts';
 export * from '../../core/spatial-contracts.ts';
+export { ActivityPlanner, type ActivityOption, type ActivityFrame, type ActivityAdvice } from './activity-planner.ts';

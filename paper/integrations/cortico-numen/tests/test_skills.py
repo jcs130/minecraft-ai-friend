@@ -21,6 +21,7 @@ class Body:
     def __init__(self, outcome="completed"):
         self.calls = []
         self.outcome = outcome
+        self.text = ""
         self.position = {"x": 0, "y": 81, "z": 0}
 
     async def snapshot(self):
@@ -41,7 +42,8 @@ class Body:
         if self.outcome == "completed" and action.verb == "move":
             self.position = action.args
         return ActionReceipt(request_id=action.request_id, verb=action.verb,
-                             status=self.outcome, terminal=self.outcome not in {"accepted", "unknown"})
+                             status=self.outcome, terminal=self.outcome not in {"accepted", "unknown"},
+                             text=self.text)
 
 
 class Control:
@@ -192,6 +194,170 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["outcomes"][0]["text"], "no_path")
         self.assertEqual(len(self.body.calls), 1)
         self.assertEqual(status["steps_completed"], 0)
+
+    async def test_duplicate_submission_reads_recorded_child_failure_without_dispatch(self):
+        self.body.outcome = "unknown"
+        self.sequence.submit("late_original", self.steps)
+        await self.sequence.task
+        child = self.body.calls[0]
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=child.request_id, verb=child.verb, status="rejected",
+            terminal=True, text="no_path"))
+
+        reopened = self.controller()
+        receipt = await reopened.submit_with_read_back("late_proposed_retry", self.steps)
+        self.assertEqual(receipt["request_id"], "late_original")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["outcomes"][0]["text"], "no_path")
+        self.assertEqual(receipt["steps_completed"], 0)
+        self.assertTrue(receipt["terminal"])
+        self.assertFalse(hasattr(self.body, "queried"))
+        self.assertIsNone(self.journal.action("synthetic-qa", "late_proposed_retry"))
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_original_result_uses_terminal_journal_while_body_is_offline(self):
+        self.body.outcome = "unknown"
+        self.sequence.submit("offline_original", self.steps)
+        await self.sequence.task
+        child = self.body.calls[0]
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=child.request_id, verb=child.verb, status="rejected",
+            terminal=True, text="no_path"))
+        self.sequence.control.state = lambda: "offline"
+
+        receipt = await self.sequence.read_back("offline_original")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertFalse(hasattr(self.body, "queried"))
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_recorded_late_move_requires_arrival_and_never_runs_remaining_steps(self):
+        self.body.outcome = "unknown"
+        steps = [{"skill": "goto", "at": [7, 81, 1]}, self.steps[1]]
+        self.sequence.submit("late_move", steps)
+        await self.sequence.task
+        child = self.body.calls[0]
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=child.request_id, verb=child.verb, status="completed", terminal=True))
+
+        first = await self.sequence.read_back("late_move")
+        self.assertEqual(first["status"], "unknown")
+        self.body.position = child.args
+        after_arrival = await self.sequence.read_back("late_move")
+        self.assertEqual(after_arrival["status"], "failed")
+        self.assertEqual(after_arrival["reason"], "original_step_finished_remaining_steps_not_run")
+        self.assertEqual(after_arrival["steps_completed"], 1)
+        self.assertEqual(after_arrival["outcomes"][0]["status"], "completed")
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_single_goto_late_no_path_fences_same_place_and_reopens_after_move(self):
+        self.body.outcome = "unknown"
+        steps = [{"skill": "goto", "at": [7, 81, 1]}]
+        await self.sequence.submit_with_read_back("original_blocked_walk", steps)
+        await self.sequence.task
+        child = self.body.calls[0]
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=child.request_id, verb=child.verb, status="rejected",
+            terminal=True, text="numen_hosted.move.walk: no_path"))
+
+        reopened = self.controller()
+        reconciled = await reopened.submit_with_read_back("first_retry", steps)
+        self.assertEqual((reconciled["request_id"], reconciled["status"]),
+                         ("original_blocked_walk", "failed"))
+        receipt = await self.controller().submit_with_read_back("repeated_retry", steps)
+        self.assertEqual((receipt["request_id"], receipt["reason"]),
+                         ("original_blocked_walk", "same_goto_no_path_from_current_block"))
+        self.assertEqual(len(self.body.calls), 1)
+        self.assertIsNone(self.journal.action("synthetic-qa", "repeated_retry"))
+
+        self.body.position = {"x": 3, "y": 81, "z": 0}
+        self.body.outcome = "completed"
+        accepted = await reopened.submit_with_read_back("changed_origin", steps)
+        self.assertEqual(accepted["status"], "accepted")
+        await reopened.task
+        self.assertEqual(reopened.state("changed_origin")["status"], "completed")
+        self.assertEqual(len(self.body.calls), 2)
+
+    async def test_initial_terminal_no_path_fences_same_place_without_reconciliation(self):
+        self.body.outcome = "rejected"
+        self.body.text = "numen_hosted.move.walk: no_path"
+        steps = [{"skill": "goto", "at": [7, 81, 1]}]
+        await self.sequence.submit_with_read_back("directly_rejected", steps)
+        await self.sequence.task
+
+        receipt = await self.controller().submit_with_read_back("unchanged_origin", steps)
+        self.assertEqual((receipt["request_id"], receipt["reason"]),
+                         ("directly_rejected", "same_goto_no_path_from_current_block"))
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_late_no_path_uses_original_block_after_body_has_moved(self):
+        self.body.outcome = "unknown"
+        steps = [{"skill": "goto", "at": [7, 81, 1]}]
+        await self.sequence.submit_with_read_back("original_origin", steps)
+        await self.sequence.task
+        child = self.body.calls[0]
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=child.request_id, verb=child.verb, status="rejected",
+            terminal=True, text="numen_hosted.move.walk: no_path"))
+
+        self.body.position = {"x": 3, "y": 81, "z": 0}
+        reopened = self.controller()
+        receipt = await reopened.read_back("original_origin")
+        self.assertEqual(receipt["outcomes"][0]["no_path_scene"]["block"], [0, 81, 0])
+        self.body.outcome = "completed"
+        accepted = await reopened.submit_with_read_back("new_origin_before_result", steps)
+        self.assertEqual(accepted["status"], "accepted")
+        await reopened.task
+        self.assertEqual(reopened.state("new_origin_before_result")["status"], "completed")
+        self.assertEqual(len(self.body.calls), 2)
+
+    async def test_legacy_no_path_reconciles_without_inventing_origin(self):
+        self.body.outcome = "unknown"
+        steps = [{"skill": "goto", "at": [7, 81, 1]}]
+        await self.sequence.submit_with_read_back("legacy_origin", steps)
+        await self.sequence.task
+        outcome = self.sequence.state("legacy_origin")["outcomes"][0]
+        outcome.pop("origin_scene")
+        self.sequence.save("legacy_origin", "unknown", 0, [outcome])
+        child = self.body.calls[0]
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=child.request_id, verb=child.verb, status="rejected",
+            terminal=True, text="numen_hosted.move.walk: no_path"))
+
+        self.body.position = {"x": 3, "y": 81, "z": 0}
+        receipt = await self.controller().read_back("legacy_origin")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertNotIn("no_path_scene", receipt["outcomes"][0])
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_gate_is_rechecked_after_waiting_for_current_scene(self):
+        self.body.outcome = "rejected"
+        self.body.text = "numen_hosted.move.walk: no_path"
+        steps = [{"skill": "goto", "at": [7, 81, 1]}]
+        await self.sequence.submit_with_read_back("blocked_before_wait", steps)
+        await self.sequence.task
+
+        self.body.position = {"x": 3, "y": 81, "z": 0}
+        waiting = asyncio.Event()
+        resume = asyncio.Event()
+        observe = self.body.snapshot
+        in_flight = False
+
+        async def observe_after_wait():
+            waiting.set()
+            await resume.wait()
+            return await observe()
+
+        self.body.snapshot = observe_after_wait
+        reopened = self.controller()
+        submitting = asyncio.create_task(reopened.submit_with_read_back(
+            "became_busy", steps, can_submit=lambda: not in_flight))
+        await asyncio.wait_for(waiting.wait(), 1)
+        in_flight = True
+        resume.set()
+        receipt = await submitting
+        self.assertEqual(receipt, {"request_id": "became_busy", "status": "rejected", "reason": "body_busy"})
+        self.assertIsNone(self.journal.action("synthetic-qa", "became_busy"))
+        self.assertEqual(len(self.body.calls), 1)
 
     def test_extended_input_validation_checks_times_and_workstation_fuel(self):
         command = compile_step({"skill":"use","at":[1,2,3],"times":2},"extend_skill")
