@@ -25,6 +25,9 @@ final class ResidentDialogueRoster {
         boolean at(double bx,double by,double bz) {
             return (bx-x)*(bx-x)+(by-y)*(by-y)+(bz-z)*(bz-z)<=4;
         }
+        boolean nearby(double bx,double by,double bz) {
+            return (bx-x)*(bx-x)+(by-y)*(by-y)+(bz-z)*(bz-z)<=2304;
+        }
     }
     record Loaded(Map<UUID, Role> roles, Map<UUID, NpcDialoguePolicy.Profile> profiles) {}
 
@@ -87,6 +90,7 @@ final class ResidentDialogueRoster {
                 throw new IllegalArgumentException("RESIDENT_VOICE_RANGE");
             row.addProperty("range",range);
             if (old != null && old.has("serviceCounter")) row.add("serviceCounter", old.get("serviceCounter"));
+            else if (kind.equals("villager") && "guild-receptionist".equals(residentId)) row.addProperty("serviceCounter", "guild-receptionist");
             var aliases = record.getAsJsonObject("aliases");
             row.add("aliases", aliases.getAsJsonArray("text"));
             row.add("spokenAliases", aliases.getAsJsonArray("spoken"));

@@ -54,7 +54,7 @@ final class TrialPlatformDesk implements Listener {
     void open(Player player) {
         if (!eligible(player)) return;
         var holder = new Menu(player.getUniqueId());
-        var inventory = Bukkit.createInventory(holder, 27, "试炼管理员");
+        var inventory = Bukkit.createInventory(holder, 27, "试炼管理员·祁岳");
         holder.inventory = inventory;
         inventory.setItem(SHOP, icon(Material.GOLD_INGOT, "购买补给", "打开金币商城"));
         inventory.setItem(RECYCLE, icon(Material.HOPPER, "装备回收", "选择装备，查看报价后确认"));
@@ -92,12 +92,18 @@ final class TrialPlatformDesk implements Listener {
             switch (slot) {
                 case SHOP -> dungeon.openPlatformShop(player);
                 case RECYCLE -> dungeon.openPlatformRecycle(player);
-                case PROGRESS -> player.sendMessage(ChatColor.GOLD + "试炼管理员：" + ChatColor.WHITE + dungeon.playerTrialProgress(player));
+                case PROGRESS -> {
+                    player.closeInventory();
+                    player.sendMessage(ChatColor.GOLD + "试炼管理员·祁岳：" + ChatColor.WHITE + dungeon.playerTrialProgress(player));
+                }
                 case STASH -> dungeon.openStash(player);
                 case BARTER -> dungeon.openLegacyMerchant(player);
                 case TRIAL -> {
                     if (dungeon.canGreetAtPlatform(player)) plugin.openDungeonDifficultyMenu(player);
-                    else player.sendMessage(ChatColor.YELLOW + "请先和队友在试炼塔入口的集结平台会合。");
+                    else {
+                        player.closeInventory();
+                        player.sendMessage(ChatColor.YELLOW + "请先站上试炼塔入口集结平台或管理员台旁会合。");
+                    }
                 }
                 default -> { }
             }

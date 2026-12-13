@@ -36,9 +36,90 @@ public final class TaskJournalModelTest {
         for(int page=1;page<=3;page++){var out=TaskJournalModel.page(rows,"all",page);check(out.getAsJsonArray("items").size()<=7,"max seven rows");check(out.get("total").getAsInt()==19,"page totals stable");check(out.getAsJsonArray("groups").size()==2,"only two progress groups");}
         check(TaskJournalModel.page(rows,"guild",1).get("total").getAsInt()==10,"guild filter");check(TaskJournalModel.page(rows,"skills",1).get("total").getAsInt()==9,"skills filter");
         check(TaskJournalModel.page(List.of(),"all",1).getAsJsonArray("items").isEmpty(),"empty is empty, not fabricated completion");
-        rejects(()->TaskJournalModel.page(rows,"old_life",1));rejects(()->TaskJournalModel.page(rows,"all",0));rejects(()->TaskJournalModel.page(rows,"all",4));
+        int pages=TaskJournalModel.page(rows,"all",1).get("pages").getAsInt();
+        rejects(()->TaskJournalModel.page(rows,"old_life",1));rejects(()->TaskJournalModel.page(rows,"all",0));rejects(()->TaskJournalModel.page(rows,"all",pages+1));
         rejects(()->TaskJournalModel.item("guild","assessment","invalid\ncommand","x",source("active"),"/mycli journal",""));
+        categorizedCounts();
+        completeWirePages();
+        historyKeepsOriginalOutcome();
         System.out.println("PASS "+checks+" task journal projection checks");
+    }
+
+    private static JsonObject record(String system, String id, JsonObject value) {
+        return TaskJournalModel.item("guild", system, id, id, value, "/mycli journal", "");
+    }
+
+    private static void categorizedCounts() {
+        JsonObject accepted = source("active");
+        JsonObject story = source("active");
+        story.addProperty("enrolled", true);
+        story.addProperty("linkedTaskKey", "contract:tm_field_camp_report:same-original-run");
+        var guidance = RpgStoryRules.contractGuidance("tm_field_camp_report", "tm_field_camp_report", "available");
+        check(guidance.inProgress() && guidance.nextCommand().equals("/mycli guild status"), "camp story reads the already accepted original commission");
+        story.addProperty("nextCommand", guidance.nextCommand());
+        JsonObject promotion = new JsonObject();
+        JsonObject publisher = source("open");
+        publisher.addProperty("isRunner", false);
+        JsonObject academy = source("ready");
+        academy.addProperty("examId", "inventory_basic");
+        academy.addProperty("graduated", true);
+        JsonObject closed = source("completed");
+        JsonObject offer = source("available");
+        List<JsonObject> records = List.of(record("contract", "tm_field_camp_report", accepted), record("story", "act3_black_banner", story),
+                record("assessment", "promotion", promotion), record("commission", "owner_offer", publisher), record("assessment", "inventory_basic", academy),
+                record("dungeon", "crypt", source("active")), record("site_reward", "crypt", source("ready")),
+                record("contract_history", "gourmet_bread", closed), record("offer", "tm_intro", offer), record("native_task", "unavailable", source("unavailable")));
+        var page = TaskJournalModel.page(records, "mine", 1);
+        var counts = page.getAsJsonObject("counts");
+        check(counts.get("accepted").getAsInt() == 3, "own tasks only, linked mainline and dungeon reward deduplicated");
+        check(counts.get("in_progress").getAsInt() == 1, "existing field commission counted once");
+        check(counts.get("ready_to_turn_in").getAsInt() == 1, "earlier graduation cannot complete a newer exam");
+        check(counts.get("ready_to_claim").getAsInt() == 1, "dungeon remains claimable after clear");
+        check(counts.get("closed").getAsInt() == 1, "known original-life settlement is history");
+        check(counts.get("available").getAsInt() == 1 && counts.get("sourcesPending").getAsInt() == 1, "offers and unavailable sources are separate");
+        var storyItem = TaskJournalModel.page(records, "story", 1).getAsJsonArray("items").get(0).getAsJsonObject();
+        check(storyItem.get("nextCommand").getAsString().equals("/mycli guild status"), "linked story does not offer a second acceptance");
+    }
+
+    private static void completeWirePages() {
+        List<JsonObject> rows = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            JsonObject source = source("active");
+            source.addProperty("nextAction", "很长的中文任务说明".repeat(128));
+            rows.add(record("contract", "long_route_" + i, source));
+        }
+        int pages = TaskJournalModel.page(rows, "all", 1).get("pages").getAsInt();
+        int received = 0;
+        for (int i = 1; i <= pages; i++) {
+            JsonObject wire = TaskJournalModel.page(rows, "all", i);
+            wire.addProperty("subjectUuid", "822d173a-7181-3b9b-be60-804f29b24ecc");
+            wire.addProperty("scope", "self");
+            wire.addProperty("sessionId", "e83bc27e-f763-4943-8d0d-f7d4490d845a");
+            wire.addProperty("sequence", i);
+            check(TaskJournalModel.wireBytes("MC_JOURNAL " + wire) < TaskJournalModel.MAX_WIRE_BYTES, "multibyte journal line fits");
+            var decoded = JsonParser.parseString(wire.toString()).getAsJsonObject();
+            check(decoded.has("subjectUuid") && decoded.has("scope"), "the identity at the end remains intact");
+            received += decoded.getAsJsonArray("items").size();
+        }
+        check(received == rows.size(), "metadata pagination never loses a task");
+    }
+
+    private static void historyKeepsOriginalOutcome() {
+        JsonObject trial = new JsonObject();
+        trial.addProperty("outcome", "practice_completed");
+        check(TaskJournalModel.trialEnding(trial).equals("completed"), "the finished first trial is not a failure");
+        trial.addProperty("outcome", "failed");
+        trial.addProperty("reason", "reconnect_timeout");
+        check(TaskJournalModel.trialEnding(trial).equals("expired"), "original reconnect timeout is an expiry");
+        trial.addProperty("reason", "party_defeated");
+        check(TaskJournalModel.trialEnding(trial).equals("failed"), "party defeat stays a failure");
+        var archived = record("dungeon_history", "crypt", source("completed"));
+        var reward = record("site_reward", "crypt", source("ready"));
+        var separate = source("expired");
+        separate.addProperty("runId", "older-original-run");
+        var counts = TaskJournalModel.page(List.of(archived, reward, record("dungeon_history", "crypt_old", separate)), "history", 1).getAsJsonObject("counts");
+        check(counts.get("closed").getAsInt() == 1 && counts.get("ready_to_claim").getAsInt() == 1,
+                "one original dungeon run cannot count twice after rewards become claimable");
     }
 
     private static JsonObject assessment(JsonObject source) {

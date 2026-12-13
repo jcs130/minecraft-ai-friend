@@ -233,7 +233,19 @@ final class DungeonAdvice {
                 }
             }else {
                 state="occupied";reason="DUNGEON_OCCUPIED";
-                action="已有队伍进行中，你尚未参战；不要在场外等刷新，改选空闲地点。";command=base+"list";
+                long etaSec=number(f,"estimatedFreeSeconds");
+                long maxSec=number(f,"occupiedRemainingSeconds");
+                String occPhase=text(f,"occupiedPhase");
+                boolean occPaused=yes(f,"occupiedPaused");
+                retry=etaSec>0?etaSec*1000L:0L;
+                if(occPaused&&etaSec>0) {
+                    action="当前场地有暂停中的场次等待原队员回场，若无人续接预计约 "+etaSec+" 秒后自动释放；可先探索其他空闲地点再回头。";
+                }else if(maxSec>0) {
+                    action="已有队伍进行中（阶段："+(occPhase.isEmpty()?"fighting":occPhase)+"，本场最迟约 "+maxSec+" 秒后结束）；不要在场外死等，可先改选空闲地点。";
+                }else {
+                    action="已有队伍进行中，你尚未参战；不要在场外等刷新，改选空闲地点。";
+                }
+                command=base+"list";
             }
         }else if(number(f,"cooldownMs")>0) {
             state="cooldown";reason="DUNGEON_COOLDOWN";retry=number(f,"cooldownMs");
@@ -261,6 +273,10 @@ final class DungeonAdvice {
             action+=" 建议补齐："+text(f,"missingLoadout")+"。可以确认缺装风险后入场。";
         var out=new LinkedHashMap<String,Object>();out.put("state",state);out.put("reason",reason);out.put("name",name);
         out.put("available",yes(f,"configured"));out.put("activeMeaning","是否已有开启的场次，不代表是否开放");
+        if(yes(f,"occupied")&&!yes(f,"participant")) {
+            for(String key:List.of("occupiedPhase","occupiedPaused","occupiedParticipants","occupiedRemainingSeconds","estimatedFreeSeconds","estimatedFreeAt"))
+                if(f.containsKey(key))out.put(key,f.get(key));
+        }
         out.put("nextAction",action);out.put("nextCommand",command);out.put("retryAfterMs",retry);
         out.put("retryPolicy",retry>0?"到期后查询一次；不自动重放开场":"按下一步处理；不自动重放消耗动作");
         out.put("waitAtEntrance",false);return out;
@@ -277,5 +293,5 @@ final class DungeonAdvice {
         for(String key:List.of("state","recommendedLevel","playerCombatLevel","currentEquipment","retryAfterMs"))if(advice.containsKey(key))brief.put(key,advice.get(key));
         out.add("adventure",new Gson().toJsonTree(brief));return out;
     }
-    static String label(String state){return switch(state){case "unavailable"->"暂不可用，改选其他地点";case "claimable"->"有待领奖凭据";case "fault_paused"->"故障暂停，保留进度";case "cooldown"->"场地冷却";case "occupied"->"其他队伍进行中";case "ready","travel","approach"->"空闲可开";case "fighting"->"正在清怪";case "returning"->"正在登记结算";case "moving"->"前往下一室";case "objective"->"本段有可操作目标";case "muster","joinable"->"队伍正在集结";default->"按下一步处理";};}
+    static String label(String state){return switch(state){case "unavailable"->"暂不可用，改选其他地点";case "claimable"->"有待领奖凭据";case "fault_paused"->"故障暂停，保留进度";case "paused"->"原场次已暂停，进度保留";case "cooldown"->"场地冷却";case "occupied"->"其他队伍进行中";case "ready","travel","approach"->"空闲可开";case "fighting"->"正在清怪";case "returning"->"正在登记结算";case "moving"->"前往下一室";case "objective"->"本段有可操作目标";case "muster","joinable"->"队伍正在集结";default->"按下一步处理";};}
 }

@@ -1,5 +1,6 @@
 package org.afuhome.agentfriend;
 
+import java.util.ArrayList;
 import java.util.random.RandomGenerator;
 
 /** Village training rewards. Formal floor progression has its own reward catalogue. */
@@ -27,6 +28,19 @@ final class TrialRewardPolicy {
     }
 
     record Payout(Daily next, boolean items, int coins, int introductoryCoins, String reason) { }
+
+    record FloorSettlement(int items, int coins, int pendingCoins, boolean replayed) {
+        String announcement(int floor, int total) {
+            String clear = "第 " + floor + "/" + total + " 层已通关。";
+            var rewards = new ArrayList<String>();
+            if (items > 0) rewards.add("物品待入个人箱（" + items + " 人）");
+            if (coins > 0) rewards.add("金币已结算（" + coins + " 人）");
+            if (pendingCoins > 0) rewards.add("金币待结算（" + pendingCoins + " 人）");
+            if (!rewards.isEmpty()) return clear + String.join("，", rewards) + "。";
+            return clear + (replayed ? "本层已有结算记录，请查看本人奖励回执。"
+                    : "本层没有新增奖励，具体原因见本人结算。");
+        }
+    }
 
     static Payout payout(Daily prior, boolean firstClear, int gap, int baseCoins) {
         return payout(prior, firstClear, gap, baseCoins, false);

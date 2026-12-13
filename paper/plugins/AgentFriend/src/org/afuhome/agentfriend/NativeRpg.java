@@ -368,6 +368,9 @@ final class NativeRpg {
             boolean json=Arrays.asList(args).contains("--json");delegate(p,json?new String[]{"tasks","status","--json"}:new String[]{"tasks","status"});adventureProgress(p,json,true);return true;
         }
         if(group.equals("guild")&&args.length>=2&&args[1].equalsIgnoreCase("party")){
+            if(words.size()>=3&&Set.of("ready","gather","rally").contains(words.get(2).toLowerCase(Locale.ROOT))&&owner.socialParty()!=null){
+                owner.socialParty().command(p,args,2);return true;
+            }
             try{call("partyCommand",new Class<?>[]{Player.class,String[].class},p,Arrays.copyOfRange(args,2,args.length));}
             catch(RuntimeException e){p.sendMessage("§e[service_unavailable] 组队服务暂不可用；先查 /mycli guild party status，不重复创建或接受邀请。");}return true;
         }
@@ -398,13 +401,28 @@ final class NativeRpg {
             normalized[0]=switch(group){case "职业"->"profession";case "spells","技能"->"skills";case "任务路线"->"tasks";default->group;};
             if(normalized[0].equals("skills")&&normalized.length>2&&COMMON.contains(skillId(normalized[2])))normalized[2]=skillId(normalized[2]);
             boolean handled=delegate(p,normalized);
+            boolean jsonFlag=Arrays.asList(args).contains("--json");
+            if(handled&&normalized[0].equals("tasks")
+                    &&(normalized.length==1||normalized[1].equalsIgnoreCase("status")||normalized[1].equalsIgnoreCase("--json"))
+                    &&owner.guild()!=null&&owner.guild().hasActiveContract(p)){
+                var adv=owner.guild().progressState(p);
+                if(jsonFlag){
+                    adventureProgress(p,true,true);
+                }else{
+                    String title=adv.has("title")?adv.get("title").getAsString():"公会委托";
+                    String prog=adv.has("progress")&&adv.has("target")
+                            ?(" "+adv.get("progress").getAsInt()+"/"+adv.get("target").getAsInt()):"";
+                    String nextCmd=adv.has("nextCommand")?adv.get("nextCommand").getAsString():"/mycli guild status";
+                    p.sendMessage("§b[在办公会委托] §f"+title+prog+" §7（查详情 /mycli guild status · 交付 /mycli guild claim · 放弃 /mycli guild abandon · 下一步 "+nextCmd+"）");
+                }
+            }
             if(handled&&normalized[0].equals("skills")&&normalized.length>=2&&normalized[1].equalsIgnoreCase("list"))owner.recordWorldLesson(p,"catalog");
             if(handled&&normalized[0].equals("skills")&&(normalized.length==1||Set.of("status","list").contains(normalized[1].toLowerCase(Locale.ROOT)))
                 &&(normalized.length<3||normalized[2].equals("--json"))){
-                if(Arrays.asList(args).contains("--json"))invocationIndex(p);
+                if(jsonFlag)invocationIndex(p);
                 else p.sendMessage("§7[技能用法] 地点传送：/mycli waypoint list；队友传送：/mycli locate tp <名字>；先查 /mycli skills info <ID>，按实际用法执行，不把所有能力都拼成cast。");
             }
-            if(group.equals("status")&&!Arrays.asList(args).contains("--json"))adventureProgress(p,false,false);return handled;
+            if(group.equals("status")&&!jsonFlag)adventureProgress(p,false,false);return handled;
         }
         if(group.equals("cast")||group.equals("施法")||group.equals("咏唱")) {
             if(owner.cliRecovery().rejectMisplacedCast(p,args))return true;

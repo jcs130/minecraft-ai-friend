@@ -45,6 +45,9 @@ public final class DungeonLifecycleTest {
         check(!state.containsKey("remainingSeconds")&&!state.containsKey("checkpoint"),"terminal state does not advertise a live checkpoint or countdown");
         set(run,"party",Set.of(UUID.randomUUID()));state.clear();lifecycle.invoke(manager,state,run,player,outcome);
         check(state.get("lifecycle").equals("ended")&&state.get("rescueActive").equals(false),"another team's run never revives old membership");
+        set(run,"party",new LinkedHashSet<>());set(run,"pausedAt",System.currentTimeMillis()-5_000L);set(run,"attendance",new LinkedHashMap<>(Map.of(id,1)));
+        state.clear();lifecycle.invoke(manager,state,run,player,outcome);
+        check(state.get("lifecycle").equals("paused")&&state.get("participantRun").equals("qa-live-run"),"paused empty run with prior attendance reports paused");
         state.clear();lifecycle.invoke(manager,state,null,player,Map.of());check(state.get("lifecycle").equals("none")&&state.get("rescueActive").equals(false),"no history means none, not a fault");
         var rescue=(TrialRescueManager)unsafe.allocateInstance(TrialRescueManager.class);
         set(rescue,"companions",new HashMap<>());

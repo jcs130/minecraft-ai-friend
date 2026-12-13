@@ -30,8 +30,8 @@ final class AgentCliCatalog {
 
     private static Map<String, Spec> createSpecs() {
         Map<String, Spec> specs = new LinkedHashMap<>();
-        add(specs,"journal","info","read","/mycli journal [all|guild|skills] [页码] [--json]","任务中心：公会事项与个人技能两组，每页最多7项","只读本人真实进度；不报名、不领奖、不发经验","MC_JOURNAL，唯一itemId、原场次与准确下一步");
-        add(specs,"journal.menu","info","gui","/mycli journal menu [all|guild|skills] [页码]","打开两组任务中心；点击提交仍走原生验收","只打开菜单；不会自动接单、晋级或领奖","原版菜单");
+        add(specs,"journal","info","read","/mycli journal [mine|ready|available|history|story|all|guild|skills] [页码] [--json]","查询本人任务数、主线树、在办、待提交和历史","只读本人原进度；可接事项不计入已接数量；以回执页数为准","MC_JOURNAL 的 counts、taskKey、原场次和下一步");
+        add(specs,"journal.menu","info","gui","/mycli journal menu [mine|ready|available|history|story|all|guild|skills] [页码]","打开原版任务中心并切换任务列表；点击提交仍走原生验收","只打开菜单；不会自动接单、晋级或领奖","原版菜单");
         add(specs,"journal.submit","info","write","/mycli journal submit <itemId>","按当前本人事项进入原生验收并交付","itemId来自journal；缺项/未知不当作成功，不重放旧动作；不支持--json","沿用原领域持久化回执，完成后journal复查");
         add(specs,"tasks.overview","info","read","/mycli tasks overview [all|guild|skills] [页码] [--json]","journal兼容别名，汇总两组本人事项","只读、每页最多7项","MC_JOURNAL");
         add(specs,"archive","life","read","/mycli archive <动作>","公开日记、公告、照片和真实公会履历；按需查目录","已登录本人；查询不写书、不消耗资源；现有奖励委托仍用commission","私有MC_ARCHIVE；实体书可放箱子/讲台公开阅读");
@@ -69,7 +69,7 @@ final class AgentCliCatalog {
         add(specs,"capabilities","info","read","/mycli capabilities [list [分类|命令|all] [页码]|info <ID>]","零副作用的能力发现；保留旧list/explain兼容入口","目录查询本身不会执行目标命令，也不记学习证明","MC_CLI_LIST、MC_CLI_ITEM、MC_CLI_DETAIL；discoveryReadOnly=true");
         add(specs,"inventory","info","read","/mycli inventory [status|refresh|item <0–35|hand>]","读取服务器本人随身背包与快捷栏，按准确物品名称识别特色道具，refresh同步原版物品栏","仅本人；不含54格大背包、任务物品袋或个人奖励箱；读取全部分页。player_head可能是大背包，须看name/customId/usage","私有 MC_INVENTORY分页，id/baseId是基础材质，name为展示名；MC_ITEM含单件物品名称、服务器标识、用法与说明");
         add(specs,"world","life","read","/mycli world list|menu|npcs|talk <ID> <话>|end|guide start|practice start|status|stop|events|photos","世界生活内容入口：新手实习、开门爬梯实练、村民聊天、世界事件、村民交易和照片展示","查询免费；聊天须在NPC八格内；女神相机无需空地图，开始拍摄默认2魔力，成片自动入个人奖励箱","MC_WORLD JSON及NPC实际答复");
-        add(specs,"story","life","read","/mycli story [status|start|talk|list|info|choose|track|cancel|menu] [--json]","五幕主线剧情与新手引导快捷入口（等价 /mycli world story，第一幕千灯初燃至第五幕艾恩葛朗特一层）","自愿推进；status/list/info 免费只读；talk dengya 可领新兵包","私有MC_STORY或MC_PAGE；按真实进度给出下一步坐标与命令");
+        add(specs,"story","life","read","/mycli story [status|start|talk|list|info|choose|track|cancel|menu] [--json]","六章主线剧情与新手引导快捷入口（等价 /mycli world story，第一章千灯初燃至第六章云城远征）","自愿推进；status/list/info 免费只读；talk dengya 可领新兵包","私有MC_STORY或MC_PAGE；按真实进度给出步骤清单、阻塞委托、快速传送与下一步命令");
         add(specs,"world.story","life","read","/mycli world story <动作> [--json]","灯火归途：人物、章节与居民支线","自愿开始；查询不报名、不换委托、不选职业；menu为原版界面","私有MC_STORY或MC_PAGE；原任务仍用tasks status");
         add(specs,"world.story.status","life","read","/mycli world story status [--json]","查本人剧情章节、缺项和下一步","免费只读；不推进采样、不保存剧情、不代接单","MC_STORY readOnly=true；旧主线毕业独立");
         add(specs,"world.story.list","life","read","/mycli world story list [chapter|npc|side] [--page 页码] [--json]","按需分页查章节、人物或支线","免费只读；NPC登记位置与实时实体位置明确区分；查询不生成NPC或加载远处区块","私有MC_PAGE；info查看选中ID");
@@ -162,6 +162,8 @@ final class AgentCliCatalog {
         add(specs,"protect.break","safety","read","/mycli protect break <x> <y> <z> [--verbose] [--json]","预判能否挖掘；多个目标用protect batch","整数坐标；同维度、16 格内、区块已加载","一份MC_PROTECTION摘要；deny停止，unknown暂缓；原频道完整数据，--verbose展开规则");
         add(specs,"protect.container","safety","read","/mycli protect container <x> <y> <z> [--verbose] [--json]","开箱前查询领地与实体储物权限；公共设施补给可取放","整数坐标；同维度、16格内、已加载；门口公共箱可存取","一份MC_PROTECTION摘要；拒绝按publicCommand找公共箱；--verbose展开规则");
         add(specs,"protect.use","safety","read","/mycli protect use <x> <y> <z> [--verbose] [--json]","使用门、按钮、工作台前查询领地权限","整数坐标；同维度、16格内、已加载","一份MC_PROTECTION摘要；deny停止，unknown暂缓；--verbose展开规则");
+        add(specs,"housing","safety","read","/mycli housing status [--json]","查询本人已分配宅地、世界和三维边界","当前连接的服务器角色；只读","MC_HOUSING");
+        add(specs,"housing.status","safety","read","/mycli housing status [--json]","核对本人宅地、分配状态和有效期","只读；有效放置仍以现场权限和实际结果为准","MC_HOUSING");
         add(specs,"land","safety","query_or_manage","/mycli land here|list|info <ID>|menu；members <ID> [页码]；trust|untrust <ID> <玩家名或UUID>；board <ID>","查看归属、协作者与实体公告牌；主人管理协作者","仅当前主人能授权/撤权；成员不能转授权；其他公共建筑保护仍适用","MC_LAND_INFO/LIST/MEMBERS/GUIDE/MEMBER_RESULT/BOARD");
         add(specs,"land.here","safety","read","/mycli land here","查看当前位置的领地归属和本人可做的操作","在线玩家","MC_LAND_INFO；unclaimed 仍须遵守公共建筑和活动保护");
         add(specs,"land.list","safety","read","/mycli land list [页码]","分页查看已登记领地","每页最多 9 项","MC_LAND_LIST");
@@ -240,7 +242,7 @@ final class AgentCliCatalog {
         add(specs,"dungeon.list","adventure","read","/mycli dungeon list","发现不同地点的建筑地下城与可用挑战入口","只读免费，不加载新区块、不传送或开场","私有MC_SITE_DUNGEON_LIST/ITEM；info查选中地点，status查本人场次");
         add(specs,"dungeon.info","adventure","read","/mycli dungeon info <ID>","查难度、建议等级、装备搭配和当前一步","只读免费；详细路线用--verbose；地点ID从dungeon list读取","默认精炼中文；--json保留原字段并附实时指引，抵达入口不等于进入首室");
         add(specs,"dungeon.status","adventure","read","/mycli dungeon status [ID]","查当前房间、存档点、剩余机会、占用或待领奖","只读免费；active=false只表示尚无活动场次；查询不领奖或开场","默认当前一步及剩余机会；--json含真实状态和凭据；完整旧结果用--verbose");
-        add(specs,"dungeon.choose","adventure","write","/mycli dungeon choose <本场选项>","确认失联信标章节提供的路线、祝福或现场目标","从本人 dungeon status --json 的 chapter.options 复制 command，需在对应地点","MC_SITE_DUNGEON_RESULT；结果未知只查原场次，重复同选项不会再推进");
+        add(specs,"dungeon.choose","adventure","write","/mycli dungeon choose <本场选项>","确认当前地下城章节提供的路线、祝福或现场目标","从本人 dungeon status --json 的 chapter.options 复制 command，需在对应地点","MC_SITE_DUNGEON_RESULT；结果未知只查原场次，重复同选项不会再推进");
         add(specs,"dungeon.travel","adventure","teleport","/mycli dungeon travel <ID>","前往已勘察的入口或外围；沿建筑道路深入首室","8魔力、基础传送资格；不能在试炼/PvP/另一地下城内使用","沿用 MC_TRAVEL 成功回执；抵达入口不计完成");
         add(specs,"dungeon.enter","adventure","teleport","/mycli dungeon enter <ID> [--confirm <编号>]","使用地面入口，与同平台同伴抵达首室","靠近入口石钮；免费。缺装先提示，确认后仍可进入；其他活动限制照常","MC_SITE_DUNGEON_RESULT；需确认时查看 equipmentWarnings，再使用本次 nextCommand");
         add(specs,"dungeon.exit","adventure","teleport","/mycli dungeon exit <ID>","从首室返回地面入口","先结束或离开本场，再站到首室；免费","MC_SITE_DUNGEON_RESULT 返回实际落点");

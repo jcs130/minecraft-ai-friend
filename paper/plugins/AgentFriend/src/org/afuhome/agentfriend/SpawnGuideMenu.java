@@ -89,8 +89,8 @@ final class SpawnGuideMenu implements Listener {
                 inv.setItem(10, item(Material.IRON_SWORD, "§a领取千灯新兵启程包",
                         "立即获得石剑、盾牌、面包与火把", "同时自动登记成为冒险者"));
                 actions.put(10, "starter_kit");
-                inv.setItem(12, item(Material.EMERALD, "§d我的车万女仆 · 引导妖精",
-                        "她也是你的随行引导妖精，随时用语音或文字指引主线", "靠近喊她的名字即可对话，也可在罗盘为她选职学法术"));
+                inv.setItem(12, item(Material.EMERALD, "§d我的专属 AI 伙伴",
+                        "她有独立记忆与专属外观，随时语音或文字指引主线", "靠近喊她的名字即可对话，也可在罗盘为她选职学法术"));
                 actions.put(12, "companion");
                 inv.setItem(14, item(Material.COMPASS, "§e查看主线进度与光粒指路",
                         "开启脚下光粒指引当前主线目标", "或打开主线冒险面板"));
@@ -100,8 +100,8 @@ final class SpawnGuideMenu implements Listener {
                 actions.put(16, "express_village");
             }
             case "spawn-quest-guide" -> {
-                inv.setItem(10, item(Material.WRITTEN_BOOK, "§e打开主线战役手记",
-                        "查看五幕主线章节、当前进度与奖励"));
+                inv.setItem(10, item(Material.WRITTEN_BOOK, "§e打开主线冒险编年史",
+                        "查看六章主线进度、剧情序章、分步清单与奖励"));
                 actions.put(10, "story_journal");
                 inv.setItem(12, item(Material.BOOK, "§b打开居民支线连载",
                         "工匠锻造、近郊探索、试炼塔与遗迹远征四条连载"));
@@ -123,8 +123,8 @@ final class SpawnGuideMenu implements Listener {
                 inv.setItem(14, item(Material.END_CRYSTAL, "§d打开 8 槽施法轮盘",
                         "点击释放通用生存技与职业战斗技"));
                 actions.put(14, "wheel");
-                inv.setItem(16, item(Material.LANTERN, "§a培养女仆伙伴职业与技能",
-                        "为你的车万女仆选择战斗职业并学习法术"));
+                inv.setItem(16, item(Material.LANTERN, "§a培养专属伙伴职业与技能",
+                        "为你的专属 AI 伙伴选择战斗职业并学习法术"));
                 actions.put(16, "companion");
             }
             case "spawn-trade-guide" -> {

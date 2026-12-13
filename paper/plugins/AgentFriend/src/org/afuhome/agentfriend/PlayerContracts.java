@@ -100,18 +100,20 @@ final class PlayerContracts implements Listener {
             throw new IllegalArgumentException("data_unavailable");
         }
     }
-    void command(Player p,String[] args) {
+    void command(Player p,String[] rawArgs) {
+        boolean json=Arrays.asList(rawArgs).contains("--json");
+        String[] args=Arrays.stream(rawArgs).filter(s->!s.equals("--json")).toArray(String[]::new);
         String action=args.length>1?args[1].toLowerCase(Locale.ROOT):"list",id=args.length>2?args[2]:"";
         try {
             validateLedger();
             switch(action) {
-                case "list","mine"->{int page=args.length>2?Integer.parseInt(args[2]):1;list(p,action.equals("mine"),page);}
+                case "list","board","mine"->{int page=args.length>2?Integer.parseInt(args[2]):1;list(p,action.equals("mine"),page,json);}
                 case "menu"->open(p,1);
                 case "publishmenu"->draft(p,"delivery","",64,10);
                 case "info","status"->{if(id.isEmpty())id=active(p);ConfigurationSection c=job(id);require(c!=null,"unknown_contract");send(p,"MC_COMMISSION",info(p,id,c));}
                 case "publish"->{require(args.length>=5,"usage_publish");String type=args[2].toLowerCase(Locale.ROOT),target=args[3].toLowerCase(Locale.ROOT);int count=type.equals("delivery")||type.equals("hunt")?Integer.parseInt(args[4]):4;int rewardIndex=type.equals("delivery")||type.equals("hunt")?5:4;require(args.length>rewardIndex,"usage_publish");int reward=Integer.parseInt(args[rewardIndex]);String title=args.length>rewardIndex+1?String.join(" ",Arrays.copyOfRange(args,rewardIndex+1,args.length)):type+" "+target;publish(p,type,target,count,reward,title);}
                 case "accept"->accept(p,id);
-                case "claim"->{if(id.isEmpty())id=active(p);claim(p,id);}
+                case "claim","deliver"->{if(id.isEmpty())id=active(p);claim(p,id);}
                 case "abandon"->{if(id.isEmpty())id=active(p);abandon(p,id);}
                 case "cancel"->cancel(p,id);
                 default->help(p);
@@ -135,9 +137,45 @@ final class PlayerContracts implements Listener {
         funded(p,"commission-publish:"+id,-reward,()->{var c=plugin.getConfig().createSection(ROOT+".jobs."+id);c.set("owner",p.getUniqueId().toString());c.set("ownerName",p.getName());c.set("title",title);c.set("type",type);c.set("target",selected);c.set("dimension",dim);c.set("count",amount);c.set("reward",reward);c.set("state","open");c.set("createdAt",System.currentTimeMillis());if(!plugin.nativeRpg().selected())plugin.getConfig().set(WALLET+p.getUniqueId(),(int)balance(p.getUniqueId())-reward);});
         result(p,"publish",id,"success");send(p,"MC_COMMISSION",info(p,id,job(id)));p.sendMessage("§a报酬已托管；其他玩家 /mycli commission accept "+id+" 接单。");
     }
+    private void notifyBilateral(String eventKind, String id, ConfigurationSection c, Player actor) {
+        if (c == null) return;
+        UUID ownerId = null;
+        try { ownerId = UUID.fromString(c.getString("owner", "")); } catch (IllegalArgumentException ignored) {}
+        String ownerName = c.getString("ownerName", "");
+        String title = c.getString("title", id);
+        JsonObject ev = new JsonObject();
+        ev.addProperty("event", eventKind);
+        ev.addProperty("id", id);
+        ev.addProperty("title", title);
+        ev.addProperty("contractType", c.getString("type", ""));
+        ev.addProperty("target", c.getString("target", ""));
+        ev.addProperty("count", c.getInt("count"));
+        ev.addProperty("reward", c.getInt("reward"));
+        ev.addProperty("ownerUuid", ownerId == null ? "" : ownerId.toString());
+        ev.addProperty("ownerName", ownerName);
+        ev.addProperty("runnerUuid", actor.getUniqueId().toString());
+        ev.addProperty("runnerName", actor.getName());
+        ev.addProperty("at", System.currentTimeMillis());
+        if (plugin.socialFeed() != null) {
+            String summary = eventKind.equals("accepted")
+                    ? actor.getName() + " 接取了 " + ownerName + " 的托管委托《" + title + "》(" + id + ")"
+                    : actor.getName() + " 完成了 " + ownerName + " 的托管委托《" + title + "》(" + id + ")，获得 " + c.getInt("reward") + " 金币";
+            plugin.socialFeed().record("commission", eventKind, actor.getUniqueId(), actor.getName(), ownerId, ownerName, summary, ev);
+        }
+        send(actor, "MC_COMMISSION_EVENT", ev.deepCopy());
+        if (ownerId != null && !ownerId.equals(actor.getUniqueId())) {
+            Player owner = Bukkit.getPlayer(ownerId);
+            if (owner != null && owner.isOnline()) {
+                owner.sendMessage(eventKind.equals("accepted")
+                        ? "§b[委托回执] " + actor.getName() + " 已接取你发布的委托《" + title + "》(" + id + ")。"
+                        : "§a[委托交付] " + actor.getName() + " 已完成并交付你的委托《" + title + "》(" + id + ")，物资已送入个人奖励箱。");
+                send(owner, "MC_COMMISSION_EVENT", ev.deepCopy());
+            }
+        }
+    }
     private void accept(Player p,String id) {
         require(valid(p),"survival_required");var c=job(id);require(c!=null,"unknown_contract");require(c.getString("state").equals("open"),"not_open");require(!own(p,c),"self_contract");require(active(p).isEmpty(),"already_accepting_contract");
-        atomic(()->{c.set("runner",p.getUniqueId().toString());c.set("runnerName",p.getName());c.set("state","accepted");c.set("acceptedAt",System.currentTimeMillis());c.set("progress",0);c.set("return",p.getLocation());plugin.getConfig().set(ROOT+".active."+p.getUniqueId(),id);});result(p,"accept",id,"success");send(p,"MC_COMMISSION",info(p,id,c));
+        atomic(()->{c.set("runner",p.getUniqueId().toString());c.set("runnerName",p.getName());c.set("state","accepted");c.set("acceptedAt",System.currentTimeMillis());c.set("progress",0);c.set("return",p.getLocation());plugin.getConfig().set(ROOT+".active."+p.getUniqueId(),id);});result(p,"accept",id,"success");send(p,"MC_COMMISSION",info(p,id,c));notifyBilateral("accepted",id,c,p);
     }
     private void cancel(Player p,String id) {
         var c=job(id);require(c!=null,"unknown_contract");require(own(p,c),"owner_only");require(c.getString("state").equals("open"),"accepted_contract_requires_abandon");
@@ -152,7 +190,7 @@ final class PlayerContracts implements Listener {
         var c=job(id);UUID owner=UUID.fromString(c.getString("owner"));
         funded(p,"commission-claim:"+id,c.getInt("reward"),()->{if(c.getString("type").equals("delivery")){for(Object entry:c.getList("goods",List.of())){require(entry instanceof ItemStack,"invalid_delivery_journal");require(plugin.dungeon().queuePurchased(owner,(ItemStack)entry),"owner_pending_full");}}
             credit(p.getUniqueId(),c.getInt("reward"));c.set("state","completed");c.set("closedAt",System.currentTimeMillis());c.set("before",null);c.set("after",null);c.set("goods",null);plugin.getConfig().set(ROOT+".active."+p.getUniqueId(),null);});
-        locked.remove(p.getUniqueId());surveys.forget(p);result(p,"claim",id,"success");p.sendMessage("§a已获得 "+c.getInt("reward")+" 金币。"+(c.getString("type").equals("delivery")?"物资已送入发布者个人奖励箱待入箱队列。":"同行目标已验收。"));
+        locked.remove(p.getUniqueId());surveys.forget(p);result(p,"claim",id,"success");notifyBilateral("delivered",id,c,p);p.sendMessage("§a已获得 "+c.getInt("reward")+" 金币。"+(c.getString("type").equals("delivery")?"物资已送入发布者个人奖励箱待入箱队列。":"同行目标已验收。"));
     }
     private void claim(Player p,String id) {
         require(valid(p),"survival_required");var c=job(id);require(c!=null&&taken(p,c),"runner_only");require(c.getString("state").equals("accepted"),"not_accepted");require(plugin.nativeRpg().selected()||(long)balance(p.getUniqueId())+c.getInt("reward")<=1000000000L,"wallet_capacity");
@@ -191,7 +229,16 @@ final class PlayerContracts implements Listener {
         if(participation.size()<512)participation.put(p.getUniqueId()+":"+e.getEntity().getUniqueId(),now);
     }
     @EventHandler(priority=EventPriority.MONITOR) public void killed(EntityDeathEvent e) {
-        Player killer=e.getEntity().getKiller();if(killer==null)return;
+        Player killer=e.getEntity().getKiller();
+        if(killer==null&&e.getEntity().getLastDamageCause() instanceof EntityDamageByEntityEvent lethal){
+            UUID compOwner=CombatObjectiveEvents.companionOwner(lethal.getDamager());
+            if(compOwner!=null){
+                Player owner=Bukkit.getPlayer(compOwner);
+                if(owner!=null&&owner.isOnline()&&!owner.isDead()&&owner.getWorld().equals(e.getEntity().getWorld())
+                        &&owner.getLocation().distanceSquared(e.getEntity().getLocation())<=24*24)killer=owner;
+            }
+        }
+        if(killer==null)return;
         for(Player p:Bukkit.getOnlinePlayers()){String id=active(p);var c=job(id);
         if(!valid(p)||c==null||!c.getString("state").equals("accepted")||!c.getString("type").equals("hunt")||!e.getEntity().getType().getKey().getKey().equals(c.getString("target"))||!together(p,c)||c.getInt("progress")>=c.getInt("count"))continue;
         boolean assisted=killer.getUniqueId().toString().equals(c.getString("owner"))&&System.currentTimeMillis()-participation.getOrDefault(p.getUniqueId()+":"+e.getEntity().getUniqueId(),0L)<=30000;
@@ -222,7 +269,7 @@ final class PlayerContracts implements Listener {
         return j;
     }
     private List<String> visible(Player p,boolean mine) {List<String> rows=new ArrayList<>();if(jobs()!=null)for(String id:jobs().getKeys(false)){var c=job(id);if(c!=null&&(mine?(own(p,c)||taken(p,c)):live(c)))rows.add(id);}Collections.reverse(rows);return rows;}
-    private void list(Player p,boolean mine,int page){require(page>=1&&page<=445,"invalid_page");var rows=visible(p,mine);JsonObject j=new JsonObject();j.addProperty("page",page);j.addProperty("pages",Math.max(1,(rows.size()+8)/9));j.addProperty("total",rows.size());JsonArray values=new JsonArray();for(int i=(page-1)*9;i<Math.min(rows.size(),page*9);i++){String id=rows.get(i);values.add(info(p,id,job(id)));}j.add("contracts",values);j.addProperty("wallet",balance(p.getUniqueId()));send(p,"MC_COMMISSION_LIST",j);help(p);}
+    private void list(Player p,boolean mine,int page,boolean json){require(page>=1&&page<=445,"invalid_page");var rows=visible(p,mine);JsonObject j=new JsonObject();j.addProperty("page",page);j.addProperty("pages",Math.max(1,(rows.size()+8)/9));j.addProperty("total",rows.size());JsonArray values=new JsonArray();for(int i=(page-1)*9;i<Math.min(rows.size(),page*9);i++){String id=rows.get(i);values.add(info(p,id,job(id)));}j.add("contracts",values);j.addProperty("wallet",balance(p.getUniqueId()));send(p,"MC_COMMISSION_LIST",j);if(!json)help(p);}
     private ItemStack icon(Material m,String title,String...lore){ItemStack item=new ItemStack(m);var meta=item.getItemMeta();meta.setDisplayName(title);meta.setLore(Arrays.asList(lore));item.setItemMeta(meta);return item;}
     void open(Player p,int page){var rows=visible(p,false);int pages=Math.max(1,(rows.size()+44)/45);page=Math.max(1,Math.min(page,pages));Inventory inv=Bukkit.createInventory(null,54,"玩家委托 · "+page+"/"+pages);List<String> ids=new ArrayList<>();for(int i=(page-1)*45;i<Math.min(rows.size(),page*45);i++){String id=rows.get(i);var c=job(id);ids.add(id);inv.setItem(ids.size()-1,icon(Material.WRITABLE_BOOK,c.getString("title"),"发布者："+c.getString("ownerName"),"状态："+c.getString("state"),"目标："+c.getString("target")+" × "+c.getInt("count"),"报酬："+c.getInt("reward")+" 金币（已托管）","点击阅读约定并确认操作"));}inv.setItem(45,icon(Material.ARROW,"上一页"));inv.setItem(49,icon(Material.CHEST,"个人箱分页","540格，原版箱子界面"));inv.setItem(50,icon(Material.WRITABLE_BOOK,"发布委托","用金币托管报酬","余额："+balance(p.getUniqueId())));inv.setItem(53,icon(Material.ARROW,"下一页"));menus.put(inv,new Menu(p.getUniqueId(),"list",ids,page,"","",0,0));p.openInventory(inv);}
     private void detail(Player p,String id){var c=job(id);require(c!=null,"unknown_contract");Inventory inv=Bukkit.createInventory(null,27,"委托约定 · 确认");List<String> lore=new ArrayList<>(List.of(c.getString("title"),"目标："+c.getString("target")+" × "+c.getInt("count"),"报酬："+c.getInt("reward")+" 金币","状态："+c.getString("state"),"进度："+c.getInt("progress")));

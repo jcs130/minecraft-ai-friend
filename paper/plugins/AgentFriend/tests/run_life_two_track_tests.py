@@ -26,8 +26,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jdk", type=Path, required=True)
-    parser.add_argument("--classpath", type=Path, default=Path("E:/MC/staging/shelter-exam-20261125-baseline/classpath.txt"))
-    parser.add_argument("--baseline-classes", type=Path, default=Path("E:/MC/staging/shelter-exam-20261125-baseline/classes"))
+    parser.add_argument("--classpath", type=Path, required=True)
+    parser.add_argument("--baseline-classes", type=Path, required=True)
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("Requires real Python 3.12")
@@ -83,7 +83,7 @@ def main():
         "private String base(UUID id)", "private String adventureId(Player p)", "String activeId(Player p)",
         "boolean hasAdventureContract(Player p)", "private boolean lifeActive(Player p)", "void stageLifeCompletion(Player player, String id, int gain)",
         "private static String canonicalAction(String action)", "void command(Player player, String[] args)",
-        "private String acceptanceReason(Player player,String id)", "private com.google.gson.JsonObject residentBoard(Player player,int page)",
+        "String acceptanceReason(Player player,String id)", "private com.google.gson.JsonObject residentBoard(Player player,int page)",
         "private void recordRankPoints(Player player, Contract quest, GuildRankPoints.Award award)", "String rankPointHint(Player player, Contract quest)",
         "GuildRankPoints.Award rankPointPreview(Player player, Contract quest)"))
     # The actual life dispatch prefix of accept is tested; non-life acceptance is deliberately outside this fixture.
@@ -187,7 +187,9 @@ public class LifeTwoTrackProbe {
   final AgentFriendPlugin plugin;Communication(AgentFriendPlugin p){plugin=p;}
   void taskTransition(Player p,String source,String id,String state,String command){check(plugin.writes>0&&!plugin.unknown);}
  }
+ interface Feed { void query(Player p,String scope,int page,boolean json); }
  static class AgentFriendPlugin {
+  Feed socialFeed(){return null;}
   final YamlConfiguration config=new YamlConfiguration();String durable="";boolean fail,unknown;int writes,lessons,successes;
   final java.util.logging.Logger log=java.util.logging.Logger.getLogger("synthetic-life");
   final DungeonManager dungeon=new DungeonManager(this);final Assessments exams=new Assessments();final TaskMarket market=new TaskMarket();final DailyBoard daily=new DailyBoard();

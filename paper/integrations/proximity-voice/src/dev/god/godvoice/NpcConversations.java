@@ -90,6 +90,7 @@ final class NpcConversations implements Listener {
     }
     static Entity visibleBody(Player viewer, Entity body, NpcDialoguePolicy.Profile profile) {
         if (profile != null && profile.avatarResident()) return FolkwaysAvatars.visibleFor(viewer, body);
+        if (profile != null && "maid".equals(profile.kind())) return FolkwaysAvatars.visibleCompanionFor(viewer, body);
         return body != null && viewer.canSee(body) ? body : null;
     }
     private static boolean canAddressDirectly(Player viewer, Entity body, NpcDialoguePolicy.Profile profile) {
@@ -98,7 +99,42 @@ final class NpcConversations implements Listener {
 
     static boolean seesBody(Player viewer, Entity body, NpcDialoguePolicy.Profile profile) {
         Entity visible = visibleBody(viewer, body, profile);
-        return visible != null && viewer.hasLineOfSight(visible);
+        if (visible == null || !viewer.getWorld().equals(visible.getWorld())) return false;
+        if (viewer.hasLineOfSight(visible)) return true;
+        Location eye = viewer.getEyeLocation();
+        double targetHeight = visible instanceof LivingEntity living ? Math.max(1.2, living.getEyeHeight()) : 1.5;
+        double[][] eyeOffsets = {{0, 0, 0}, {.28, 0, 0}, {-.28, 0, 0}, {0, 0, .28}, {0, 0, -.28}};
+        double[][] bodyOffsets = {
+                {0, targetHeight + .28, 0}, {0, targetHeight, 0}, {0, Math.max(.7, targetHeight * .6), 0},
+                {.28, targetHeight, 0}, {-.28, targetHeight, 0}, {0, targetHeight, .28}, {0, targetHeight, -.28}};
+        for (double[] eo : eyeOffsets) {
+            Location start = eye.clone().add(eo[0], eo[1], eo[2]);
+            for (double[] bo : bodyOffsets) {
+                Location dest = visible.getLocation().clone().add(bo[0], bo[1], bo[2]);
+                org.bukkit.util.Vector delta = dest.toVector().subtract(start.toVector());
+                double len = delta.length();
+                if (len < .05) return true;
+                org.bukkit.util.Vector dir = delta.multiply(1.0 / len);
+                org.bukkit.util.RayTraceResult hit = viewer.getWorld().rayTraceBlocks(
+                        start, dir, len, FluidCollisionMode.NEVER, true,
+                        block -> !block.isPassable() && block.getType().isOccluding());
+                if (hit == null) return true;
+                if (eo[0] == 0 && eo[2] == 0 && bo[0] == 0 && bo[2] == 0 && len <= 6.5 && hit.getHitBlock() != null) {
+                    org.bukkit.block.Block hitBlock = hit.getHitBlock();
+                    if (hitBlock.getRelative(org.bukkit.block.BlockFace.UP).isPassable()
+                            || hitBlock.getRelative(org.bukkit.block.BlockFace.DOWN).isPassable()) {
+                        double passed = hit.getHitPosition().distance(start.toVector()) + 1.15;
+                        if (passed >= len - .25) return true;
+                        Location after = start.clone().add(dir.clone().multiply(passed));
+                        org.bukkit.util.RayTraceResult next = viewer.getWorld().rayTraceBlocks(
+                                after, dir, len - passed, FluidCollisionMode.NEVER, true,
+                                block -> !block.isPassable() && block.getType().isOccluding());
+                        if (next == null) return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
     boolean hears(Player player, Entity entity, NpcDialoguePolicy.Profile profile) {
         return entity != null && player.isOnline() && !player.isDead() && !player.isInvisible()
@@ -109,13 +145,21 @@ final class NpcConversations implements Listener {
     }
     Entity live(UUID id){
         var profile=profiles.get(id);if(profile==null)return null;
-        Entity entity=Bukkit.getEntity(id);if(!(entity instanceof LivingEntity living)||living.isDead()||!living.isValid())return null;
         var role=roles.get(id);
+        Entity entity=Bukkit.getEntity(id);
+        if (entity==null && role!=null && role.service() && profile.serviceCounter()==null
+                && role.world()!=null && role.anchor()!=null) {
+            entity = findServiceVillager(role, profile);
+        }
+        if(!(entity instanceof LivingEntity living)||living.isDead()||!living.isValid())return null;
         if (role!=null&&!role.inWorld(entity.getWorld().getKey().toString())) return null;
         if (profile.kind().equals("villager")) {
             if (!(entity instanceof Villager villager) || villager.isInvisible()) return null;
             if (role!=null && role.service() && profile.serviceCounter()==null) {
                 var location=villager.getLocation();
+                if (villager.getUniqueId().equals(role.body())) {
+                    return role.anchor().nearby(location.getX(),location.getY(),location.getZ())?villager:null;
+                }
                 return role.anchor().at(location.getX(),location.getY(),location.getZ())?villager:null;
             }
             return profile.residentId().equals(villager.getPersistentDataContainer().get(VILLAGER_ID,PersistentDataType.STRING))
@@ -165,9 +209,53 @@ final class NpcConversations implements Listener {
         } catch(ReflectiveOperationException unavailable){hosted.remove(id);return false;}
         hosted.put(id,new Binding(entity,input,System.nanoTime()));return true;
     }
+    private static Villager findServiceVillager(ResidentDialogueRoster.Role role, NpcDialoguePolicy.Profile profile) {
+        var key = NamespacedKey.fromString(role.world());
+        var world = key == null ? null : Bukkit.getWorld(key);
+        if (world == null) return null;
+        var anchor = role.anchor();
+        int chunkX = org.bukkit.util.NumberConversions.floor(anchor.x()) >> 4;
+        int chunkZ = org.bukkit.util.NumberConversions.floor(anchor.z()) >> 4;
+        if (!world.isChunkLoaded(chunkX, chunkZ)) return null;
+        var center = new Location(world, anchor.x(), anchor.y(), anchor.z());
+        Villager matched = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (var entity : world.getNearbyEntities(center, 2.0, 2.0, 2.0)) {
+            if (!(entity instanceof Villager villager) || villager.isDead() || !villager.isValid() || villager.isInvisible()) continue;
+            var loc = villager.getLocation();
+            if (!anchor.at(loc.getX(), loc.getY(), loc.getZ()) || !villagerMatchesProfile(villager, profile)) continue;
+            double dist = loc.distanceSquared(center);
+            if (dist < bestDistance) { bestDistance = dist; matched = villager; }
+        }
+        return matched;
+    }
+    private static boolean villagerMatchesProfile(Villager villager, NpcDialoguePolicy.Profile profile) {
+        var name = villager.customName();
+        if (name == null) return false;
+        String plain = PlainTextComponentSerializer.plainText().serialize(name).replaceAll("§.", "").strip();
+        return !plain.isEmpty() && profile.hasName(plain);
+    }
+    private NpcDialoguePolicy.Profile serviceProfile(Entity target) {
+        if (!(target instanceof Villager villager) || villager.isDead() || !villager.isValid() || villager.isInvisible()) return null;
+        String world = villager.getWorld().getKey().toString();
+        var loc = villager.getLocation();
+        for (var role : roles.values()) {
+            if (!role.service() || !role.inWorld(world) || role.anchor() == null) continue;
+            var profile = profiles.get(role.body());
+            if (profile == null || profile.serviceCounter() != null) continue;
+            if (role.anchor().at(loc.getX(), loc.getY(), loc.getZ()) && villagerMatchesProfile(villager, profile)) return profile;
+        }
+        return null;
+    }
+    private UUID canonicalId(Entity entity) {
+        UUID direct = entity.getUniqueId();
+        if (profiles.containsKey(direct)) return direct;
+        var service = serviceProfile(entity);
+        return service == null ? direct : service.id();
+    }
     boolean hostedReady(Entity entity){
         if(entity==null)return false;
-        var binding=hosted.get(entity.getUniqueId());
+        var binding=hosted.get(canonicalId(entity));
         return binding!=null && binding.current(entity,System.nanoTime()) && entity.isValid() && !entity.isDead();
     }
     boolean bindResident(UUID id,String kind,Function<String,Boolean> input){
@@ -274,6 +362,7 @@ final class NpcConversations implements Listener {
         if(line.isEmpty()||line.startsWith("@")||line.startsWith("/")||line.startsWith("!"))return null;
         var facing=player.getTargetEntity(5);
         var profile=facing==null?null:profiles.get(facing.getUniqueId());
+        if(profile==null && facing!=null) profile=serviceProfile(facing);
         if(profile==null && facing!=null){
             Entity origin=FolkwaysAvatars.origin(facing);
             if(origin!=null){
@@ -363,7 +452,13 @@ final class NpcConversations implements Listener {
                 && NpcDialoguePolicy.nearby(listener.getUniqueId(), body.getUniqueId(), listener.getWorld().getUID(),
                     body.getWorld().getUID(), listener.getLocation().distanceSquared(body.getLocation()), profile.range());
     }
+    boolean hearsAsrTarget(Player speaker,Entity target,NpcDialoguePolicy.Profile profile,double range){
+        return hearsAsrMatched(speaker,target,profile,range,profile==null||(target!=null&&live(profile.id())==target));
+    }
     static boolean hearsAsrListener(Player speaker,Entity target,NpcDialoguePolicy.Profile profile,double range){
+        return hearsAsrMatched(speaker,target,profile,range,profile==null||(target!=null&&profile.id().equals(target.getUniqueId())));
+    }
+    private static boolean hearsAsrMatched(Player speaker,Entity target,NpcDialoguePolicy.Profile profile,double range,boolean identityMatches){
         if(speaker==null||!speaker.isOnline()||speaker.isDead()||speaker.isInvisible()
                 ||speaker.getGameMode()==GameMode.SPECTATOR||target==null||!target.isValid()
                 ||target.isDead()||target.isInvisible()||!target.getWorld().equals(speaker.getWorld()))return false;
@@ -371,7 +466,7 @@ final class NpcConversations implements Listener {
             if(!(target instanceof Player listener)||!listener.isOnline()||listener.getGameMode()==GameMode.SPECTATOR
                     ||!listener.canSee(speaker))return false;
         }else{
-            if(!profile.id().equals(target.getUniqueId())||!seesBody(speaker,target,profile))return false;
+            if(!identityMatches||!seesBody(speaker,target,profile))return false;
             range=Math.min(range,profile.range());
             if(profile.kind().equals("maid")&&!speaker.getUniqueId().equals(profile.owner()))range=Math.min(range,8);
         }
@@ -653,5 +748,90 @@ final class NpcConversations implements Listener {
             Object user=essentials.getClass().getMethod("getUser",Player.class).invoke(essentials,actor);
             return radius>0&&!text.stripLeading().startsWith(String.valueOf(shout))&&!(Boolean)user.getClass().getMethod("isToggleShout").invoke(user);
         }catch(Exception unknown){return false;}
+    }
+
+    JsonObject residentMap() {
+        var root = new JsonObject();
+        root.addProperty("schemaVersion", 1);
+        root.addProperty("observedAt", java.time.Instant.now().toString());
+        var rows = new JsonArray();
+        var seen = new HashSet<UUID>();
+        for (var profile : profiles.values()) {
+            if (profile == null || !seen.add(profile.id())) continue;
+            Entity body = live(profile.id());
+            if (body instanceof Player) continue;
+            var role = roles.get(profile.id());
+            String dimension;
+            double x, y, z, yaw = 0.0, pitch = 0.0;
+            boolean loaded;
+            if (body != null) {
+                var loc = body.getLocation();
+                dimension = loc.getWorld().getKey().toString();
+                x = loc.getX();
+                y = loc.getY();
+                z = loc.getZ();
+                yaw = loc.getYaw();
+                pitch = loc.getPitch();
+                loaded = true;
+            } else if (role != null && role.world() != null && role.anchor() != null) {
+                dimension = role.world();
+                x = role.anchor().x();
+                y = role.anchor().y();
+                z = role.anchor().z();
+                loaded = false;
+            } else {
+                continue;
+            }
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                    || !Double.isFinite(yaw) || !Double.isFinite(pitch)) continue;
+            String display = profile.display() == null ? profile.name() : profile.display();
+            if (display == null) continue;
+            display = display.replaceAll("§[0-9a-fk-or]", "").strip();
+            if (display.isEmpty() || display.codePoints().count() > 24 || display.codePoints().anyMatch(Character::isISOControl)) {
+                continue;
+            }
+            var item = new JsonObject();
+            item.addProperty("uuid", profile.id().toString());
+            item.addProperty("name", display);
+            item.addProperty("kind", "npc");
+            item.addProperty("profession", mapProfession(profile));
+            if (profile.voice() != null && !profile.voice().isBlank()) {
+                item.addProperty("voice", profile.voice());
+            }
+            item.addProperty("loaded", loaded);
+            item.addProperty("dimension", dimension);
+            item.addProperty("x", x);
+            item.addProperty("y", y);
+            item.addProperty("z", z);
+            item.addProperty("yaw", yaw);
+            item.addProperty("pitch", pitch);
+            rows.add(item);
+        }
+        root.add("npcs", rows);
+        return root;
+    }
+
+    private static String mapProfession(NpcDialoguePolicy.Profile profile) {
+        if ("maid".equals(profile.kind())) return "companion";
+        if ("numen".equals(profile.kind())) return "guardian";
+        String id = profile.residentId() == null ? "" : profile.residentId().toLowerCase(Locale.ROOT);
+        if ("folkways".equals(profile.kind())) {
+            if (id.contains("farmer")) return "farmer";
+            if (id.contains("forester")) return "forester";
+            if (id.contains("smith")) return "smith";
+            if (id.contains("porter")) return "porter";
+            if (id.contains("quartermaster")) return "quartermaster";
+            return "resident";
+        }
+        if (id.contains("guild") || id.contains("quest")) return "quest";
+        if (id.contains("skill") || id.contains("mentor")) return "mentor";
+        if (id.contains("trial-platform")) return "guardian";
+        if (id.contains("archivist") || id.contains("librarian")) return "librarian";
+        if (id.contains("merchant") || id.contains("supplier") || id.contains("recycler") || id.contains("buyer")
+                || id.contains("peddler") || id.contains("trade") || id.equals("xiaoyue") || id.contains("baker")
+                || id.contains("smith") || id.contains("mason") || id.contains("blacksmith")) return "merchant";
+        if (id.contains("welcome") || id.contains("trail") || id.contains("scout") || id.contains("storyteller")
+                || id.contains("botanist") || id.equals("xiaoyang")) return "guide";
+        return "resident";
     }
 }

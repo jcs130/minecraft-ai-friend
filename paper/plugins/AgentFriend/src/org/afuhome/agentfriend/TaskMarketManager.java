@@ -8,12 +8,14 @@ import java.util.HashSet;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -52,7 +54,8 @@ final class TaskMarketManager implements Listener {
             CombatObjectives.Spec combat) { }
     record Task(String key, String title, String description, String beneficiary, Material icon,
             boolean enabled, boolean project, boolean repeatOnce, boolean repeatDestination, int minRank, int fame, int emeralds,
-            Material bonus, int bonusCount, List<Step> steps, ProjectHandovers.Grant grant, String definition, String route, boolean beginner) {
+            Material bonus, int bonusCount, List<Step> steps, ProjectHandovers.Grant grant, ProjectSupply.Config supply,
+            String definition, String route, boolean beginner) {
         String id() { return "tm_" + key; }
         GuildManager.Contract contract(int index) {
             Step step = steps.get(index);
@@ -74,9 +77,11 @@ final class TaskMarketManager implements Listener {
     }
     private record Menu(Inventory inventory, List<String> ids, int page, int pages) { }
     private record Frozen(String definition, Task task) { }
+    record ConstructionAccess(JsonObject plan, String heldRun, int currentStep) { }
     private final AgentFriendPlugin plugin;
     private final EngineeringSites engineering;
     private final ProjectHandovers handovers;
+    private final ProjectSupply projectSupply;
     private final ExplorationObjectives exploration;
     private final MapObjectives maps;
     private final File file;
@@ -96,6 +101,7 @@ final class TaskMarketManager implements Listener {
     TaskMarketManager(AgentFriendPlugin plugin) {
         this.plugin = plugin; engineering = new EngineeringSites(plugin); exploration = new ExplorationObjectives(plugin); maps = new MapObjectives(plugin, exploration);
         handovers = new ProjectHandovers(plugin, engineering);
+        projectSupply = new ProjectSupply(plugin);
         file = new File(plugin.getDataFolder(), "task-market.yml");
         if (!file.exists()) plugin.saveResource("task-market.yml", false);
         if (!new File(plugin.getDataFolder(), "resident-contracts.yml").exists()) plugin.saveResource("resident-contracts.yml", false);
@@ -289,8 +295,8 @@ final class TaskMarketManager implements Listener {
                 }
             }
             ConfigurationSection siteRows = yaml.getConfigurationSection("sites"), taskRows = yaml.getConfigurationSection("tasks");
-            if (siteRows == null || taskRows == null || taskRows.getKeys(false).size() > 64
-                    || siteRows.getKeys(false).size() > 32) throw new IllegalArgumentException("max 64 tasks / 32 sites");
+            if (siteRows == null || taskRows == null || taskRows.getKeys(false).size() > 128
+                    || siteRows.getKeys(false).size() > 32) throw new IllegalArgumentException("max 128 tasks / 32 sites");
             Map<String, EngineeringSites.Site> nextSites = new LinkedHashMap<>();
             for (String id : siteRows.getKeys(false)) {
                 EngineeringSites.Site site = EngineeringSites.parse(id, siteRows.getConfigurationSection(id));
@@ -423,7 +429,8 @@ final class TaskMarketManager implements Listener {
         String route = TaskRouteCatalog.route(row.getString("route", ""), steps.stream().map(s -> s.goal.name()).toList());
         if (row.contains("beginner") && !row.isBoolean("beginner")) throw new IllegalArgumentException(key + " beginner boolean");
         return new Task(key, title, description, beneficiary, icon, row.getBoolean("enabled", true), scope.equals("project"), repeat.equals("once"), repeat.equals("destination"),
-                rank, fame, emeralds, bonus, bonusCount, List.copyOf(steps), ProjectHandovers.parse(row, scope.equals("project"), steps), frozen.saveToString(), route, row.getBoolean("beginner", false));
+                rank, fame, emeralds, bonus, bonusCount, List.copyOf(steps), ProjectHandovers.parse(row, scope.equals("project"), steps),
+                ProjectSupply.Config.parse(row), frozen.saveToString(), route, row.getBoolean("beginner", false));
     }
     private static String text(ConfigurationSection row, String key, int limit) {
         String value = row.getString(key, "");
@@ -465,6 +472,7 @@ final class TaskMarketManager implements Listener {
         out.addProperty("progressSource", step.goal() == GuildManager.Goal.DONATE ? "current_player_inventory" : "server_action_ledger");
         out.addProperty("route",task.route());
         out.addProperty("id",task.id());
+        if (!run(player).isEmpty()) out.addProperty("runId", run(player));
         if(step.exploration()!=null){out.add("exploration",step.exploration().json());out.add("navigation",step.exploration().navigation(player.getLocation()));}
         if(step.map()!=null){JsonObject map=maps.info(player);if(map.has("map"))out.add("map",map.get("map"));out.addProperty("targetKind",QuestGuidance.text(map,"targetKind"));}
         if(step.map()!=null||step.exploration()!=null)out.add("guidance",guidance(player,step,snapshot(player,step)));
@@ -906,8 +914,14 @@ final class TaskMarketManager implements Listener {
         if (!(current >= step.target() && previous < step.target())
                 && !TaskProgressGuidance.shouldNotify(actionNotices.get(player.getUniqueId()), notice)) return;
         actionNotices.put(player.getUniqueId(), notice);
+        boolean autoSettle = current >= step.target() && plugin.isHumanPlayer(player)
+                && step.goal != GuildManager.Goal.DONATE && step.goal != GuildManager.Goal.SKILL_ASSESSMENT
+                && !EngineeringSites.GOALS.contains(step.goal);
+        String humanNext = autoSettle ? "本阶段已达标，正在为你自动推进结算！"
+                : plugin.isHumanPlayer(player) ? RpgCampaign.humanDescription(guide.get("nextAction").getAsString())
+                : guide.get("nextAction").getAsString();
         String human = "§e【委托" + (status.equals("counted") ? "进度" : "未计数") + "】" + task.title()
-                + " " + current + "/" + step.target() + "；" + guide.get("nextAction").getAsString();
+                + " " + current + "/" + step.target() + "；" + humanNext;
         if (!plugin.communication().compact(player)) player.sendMessage(human);
         send(player, "MC_MARKET_ACTION", data);
     }
@@ -1008,6 +1022,8 @@ final class TaskMarketManager implements Listener {
             var yaml = new YamlConfiguration(); yaml.loadFromString(saved.getString("market.definition", ""));
             Task task = parse(saved.getString("id", "").substring(3), yaml.getConfigurationSection("task"));
             out.addProperty("id", task.id()); out.addProperty("title", task.title());
+            String original = saved.getString("market.run", "");
+            if (!original.isEmpty()) out.addProperty("runId", original);
             out.addProperty("stage", saved.getInt("market.step") + 1); out.addProperty("progress", saved.getInt("progress"));
             out.addProperty("nextCommand", "/mycli tasks resume");
         } catch (Exception invalid) { out.addProperty("errorCode", "PAUSED_RECORD_INVALID"); out.addProperty("nextCommand", "/mycli guild status"); }
@@ -1076,9 +1092,52 @@ final class TaskMarketManager implements Listener {
         history.add(row); if (history.size() > 50) history = new ArrayList<>(history.subList(history.size() - 50, history.size()));
         plugin.getConfig().set(key, history);
     }
+    List<JsonObject> journalHistory(Player player) {
+        String path = ROOT + ".assessments." + player.getUniqueId() + ".history";
+        List<JsonObject> result = new ArrayList<>();
+        for (Map<?, ?> receipt : plugin.getConfig().getMapList(path)) {
+            if (!(receipt.get("run") instanceof String run) || !run.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}") ||
+                    !(receipt.get("task") instanceof String id) || !id.matches("tm_[a-z0-9_]{1,60}") ||
+                    !(receipt.get("at") instanceof Number time) || time.longValue() <= 0) continue;
+            String ending = Objects.toString(receipt.get("outcome"), "");
+            if (!Set.of("completed", "abandoned").contains(ending)) continue;
+            JsonObject item = new JsonObject();
+            item.addProperty("id", id);
+            item.addProperty("title", Objects.toString(receipt.get("title"), id));
+            item.addProperty("state", ending.equals("abandoned") ? "cancelled" : ending);
+            item.addProperty("runId", run);
+            item.addProperty("endedAt", time.longValue());
+            result.add(item);
+        }
+        Collections.reverse(result);
+        return List.copyOf(result);
+    }
+
+    boolean authorizedProjectBuild(Player player, org.bukkit.Location at) {
+        Task task = frozen(player);
+        if (task == null || !task.project()) return false;
+        String run = reservedProjectRun(player, task);
+        Step step = task.steps().get(index(player));
+        if (run.isEmpty() || !EngineeringSites.GOALS.contains(step.goal())
+                || engineering.retired(step.site()) || !engineering.lockedBy(step.site(), player, run)) return false;
+        EngineeringSites.Site site = engineering.site(step.site());
+        return site != null && site.world().equals(at.getWorld().getName())
+                && site.box().contains(new EngineeringSites.Pos(at.getBlockX(), at.getBlockY(), at.getBlockZ()));
+    }
+
+    ProjectSupply.Active activeSupply(Player player, String taskId) {
+        Task task = frozen(player);
+        if (task == null || !task.project() || task.supply() == null || !task.id().equals(taskId)) return null;
+        String run = reservedProjectRun(player, task);
+        Step step = task.steps().get(index(player));
+        if (run.isEmpty() || !EngineeringSites.GOALS.contains(step.goal()) || !engineering.exists(step.site())
+                || engineering.retired(step.site()) || !engineering.lockedBy(step.site(), player, run)) return null;
+        return new ProjectSupply.Active(task.supply(), run, step.site());
+    }
 
     void command(Player player, String[] args) {
         String action = args.length > 2 ? args[2] : "list";
+        if (action.equalsIgnoreCase("supply")) { projectSupply.command(player, this, args); return; }
         if (action.equalsIgnoreCase("menu")) { openMenu(player); return; }
         if (action.equalsIgnoreCase("list")) { list(player); return; }
         Task active = frozen(player);
@@ -1127,8 +1186,14 @@ final class TaskMarketManager implements Listener {
     }
     private void detail(Player player, Task task) {
         JsonObject data = summary(task); JsonArray steps = new JsonArray();
-        player.sendMessage("§b[委托] "+task.title+"（"+task.id()+"），共"+task.steps.size()+"阶段；奖励声望+"+task.fame+"、"+(plugin.nativeRpg().selected()?"绿宝石实物":"绿宝石")+"×"+task.emeralds+"。接取：/mycli guild accept "+task.id());
         JsonObject current = progressState(player);
+        ConstructionAccess construction = constructionAccess(player, task, current);
+        String acceptState = construction == null ? "" : construction.plan().get("acceptState").getAsString();
+        if (construction != null) data.add("construction", construction.plan());
+        player.sendMessage("§b[委托] "+task.title+"（"+task.id()+"），共"+task.steps.size()+"阶段；奖励声望+"+task.fame+"、"
+                +(plugin.nativeRpg().selected()?"绿宝石实物":"绿宝石")+"×"+task.emeralds+"。"
+                + (construction == null || acceptState.equals("available") ? "接取：/mycli guild accept "+task.id()
+                    : "工程状态："+acceptState+"；用 /mycli guild status 核对本人进度。"));
         List<String> rewards = task.id().equals(plugin.getConfig().getString(activePath(player) + ".id"))
                 ? plugin.getConfig().getStringList(marketPath(player) + ".skill-rewards") : plugin.professions().rewards("guild_contract", task.id());
         data.add("skillRewards", new com.google.gson.Gson().toJsonTree(rewards));
@@ -1166,17 +1231,14 @@ final class TaskMarketManager implements Listener {
                     + (step.site == null ? "" : " itemOrSite=" + step.site) + (step.floor > 0 ? " floor=" + step.floor : "")
                     + (step.chest >= 0 ? " publicChest=" + step.chest : ""));
             EngineeringSites.Site site = EngineeringSites.GOALS.contains(step.goal) ? engineering.site(step.site) : null;
+            if (construction != null) constructionStep(player, construction, step, i + 1, row);
             if (site != null) {
-                JsonObject area = new JsonObject(); area.addProperty("world", site.world());
-                area.addProperty("min", site.box().min().key()); area.addProperty("max", site.box().max().key());
-                area.addProperty("deckY", site.deckY());
-                if (site.start() != null) { area.addProperty("start", site.start().key()); area.addProperty("end", site.end().key()); }
-                JsonArray materials = new JsonArray(); site.materials().stream().map(Material::name).sorted().forEach(materials::add);
-                area.add("materials", materials);
-                JsonObject parts = new JsonObject(); site.components().forEach((m, n) -> parts.addProperty(m.name(), n)); area.add("components", parts);
-                JsonArray outputs = new JsonArray(); site.outputs().forEach((at, m) -> {
-                    JsonObject output = new JsonObject(); output.addProperty("at", at.key()); output.addProperty("material", m.name()); outputs.add(output);
-                }); area.add("outputs", outputs); row.add("area", area);
+                if (!row.has("area")) row.add("area", siteArea(site));
+                if (construction != null && "reserved_self".equals(row.get("siteState").getAsString())) {
+                    if (i + 1 == construction.currentStep()) data.addProperty("subjectUuid", player.getUniqueId().toString());
+                    String worldKey = engineering.registeredWorldKey(site);
+                    if (worldKey != null) row.getAsJsonObject("area").addProperty("worldKey", worldKey);
+                }
                 player.sendMessage("§7场地 " + site.id() + " " + site.world() + "：" + site.box().min().key() + " 至 " + site.box().max().key()
                         + "；材料 " + String.join(",", site.materials().stream().map(Material::name).sorted().toList()));
                 player.sendMessage("§7路面基准高度 y=" + site.deckY() + "；实际方块必须在场地内，桥/路要求头顶两格净空。");
@@ -1196,6 +1258,79 @@ final class TaskMarketManager implements Listener {
         if (task.id().equals(plugin.getConfig().getString(activePath(player) + ".id"))) data.addProperty("currentStep", index(player) + 1);
         send(player, "MC_MARKET_DETAIL", data);
         player.sendMessage("§7备料可用公会门口公共箱 /mycli guild shared；公共设施内补给箱可取放，个人箱仍归本人。每阶段 guild claim 交付，末阶段统一领奖。");
+    }
+    ConstructionAccess constructionAccess(Player player, Task task, JsonObject current) {
+        if (!task.project() || task.sites().isEmpty()) return null;
+        int currentStep = current.has("id") && task.id().equals(current.get("id").getAsString())
+                ? current.get("stage").getAsInt() : 0;
+        String heldRun = currentStep > 0 ? reservedProjectRun(player, task) : "";
+        String acceptState = currentStep == 0 ? plugin.guild().acceptanceReason(player, task.id())
+                : heldRun.isEmpty() ? "project_reservation_mismatch" : "in_progress";
+        return new ConstructionAccess(constructionPlan(task, acceptState, heldRun), heldRun, currentStep);
+    }
+    void constructionStep(Player player, ConstructionAccess construction, Step step, int stage, JsonObject row) {
+        if (!EngineeringSites.GOALS.contains(step.goal())) return;
+        String siteState = constructionSiteState(player, step.site(), construction.heldRun());
+        row.addProperty("site", step.site());
+        row.addProperty("siteState", siteState);
+        EngineeringSites.Site site = engineering.site(step.site());
+        if (site != null) row.add("area", siteArea(site));
+        if (stage == construction.currentStep() && siteState.equals("reserved_self")) {
+            row.addProperty("verifyCommand", "/mycli guild verify");
+            row.addProperty("claimCommand", "/mycli guild claim");
+        }
+    }
+    private static JsonObject siteArea(EngineeringSites.Site site) {
+        JsonObject area = new JsonObject();
+        area.addProperty("world", site.world());
+        area.addProperty("min", site.box().min().key());
+        area.addProperty("max", site.box().max().key());
+        area.addProperty("deckY", site.deckY());
+        if (site.start() != null) { area.addProperty("start", site.start().key()); area.addProperty("end", site.end().key()); }
+        JsonArray materials = new JsonArray();
+        site.materials().stream().map(Material::name).sorted().forEach(materials::add);
+        area.add("materials", materials);
+        JsonObject parts = new JsonObject();
+        site.components().forEach((m, n) -> parts.addProperty(m.name(), n));
+        area.add("components", parts);
+        JsonArray outputs = new JsonArray();
+        site.outputs().forEach((at, m) -> {
+            JsonObject output = new JsonObject();
+            output.addProperty("at", at.key());
+            output.addProperty("material", m.name());
+            outputs.add(output);
+        });
+        area.add("outputs", outputs);
+        return area;
+    }
+    private String reservedProjectRun(Player player, Task task) {
+        String heldRun = run(player);
+        String path = ROOT + ".projects." + task.id();
+        return !heldRun.isEmpty() && !onceCompleted(task.id())
+                && player.getUniqueId().toString().equals(plugin.getConfig().getString(path + ".owner", ""))
+                && heldRun.equals(plugin.getConfig().getString(path + ".run", "")) ? heldRun : "";
+    }
+    private String constructionSiteState(Player player, String id, String heldRun) {
+        if (!engineering.exists(id)) return "not_registered";
+        if (engineering.completed(id)) return "completed";
+        if (engineering.retired(id)) return "retired";
+        if (!heldRun.isEmpty() && engineering.lockedBy(id, player, heldRun)) return "reserved_self";
+        return engineering.available(id) ? "available" : "reserved";
+    }
+    private static JsonObject constructionPlan(Task task, String acceptState, String heldRun) {
+        JsonObject plan = new JsonObject();
+        plan.addProperty("acceptState", acceptState);
+        plan.addProperty("role", heldRun.isEmpty() ? "none" : "contractor");
+        if (!heldRun.isEmpty()) plan.addProperty("runId", heldRun);
+        if (acceptState.equals("available")) plan.addProperty("acceptCommand", "/mycli guild accept " + task.id());
+        plan.addProperty("statusCommand", "/mycli guild status");
+        plan.addProperty("blockPermissionQuery", "/mycli protect place <x> <y> <z>");
+        plan.addProperty("verificationPolicy", "contractor_on_site");
+        plan.addProperty("creditPolicy", "verified_completing_contractor");
+        plan.addProperty("projectMembership", false);
+        plan.addProperty("projectMaterialLedger", false);
+        plan.addProperty("projectContributionCredit", false);
+        return plan;
     }
     void assessment(Player player) {
         JsonObject data = new JsonObject(); JsonObject goals = new JsonObject();

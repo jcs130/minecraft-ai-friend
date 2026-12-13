@@ -16,23 +16,29 @@ final class DungeonWaveCatalog {
             EntityType.SKELETON,EntityType.STRAY,EntityType.WITHER_SKELETON,EntityType.SPIDER,
             EntityType.CAVE_SPIDER,EntityType.WITCH,EntityType.PILLAGER,EntityType.VINDICATOR,
             EntityType.BLAZE,EntityType.MAGMA_CUBE,EntityType.RAVAGER);
+    static final ThreadLocal<Boolean> SPAWNING = ThreadLocal.withInitial(() -> Boolean.FALSE);
     record Enemy(EntityType type,double health,String name,String mythic) {
         Enemy(EntityType type,double health,String name){this(type,health,name,"");}
         Map<String,Object> saved(){return Map.of("type",type.name(),"health",health,"name",name,"mythic",mythic);}
         Mob spawn(org.bukkit.Location at, boolean enhanced) {
-            if (!enhanced || mythic == null || mythic.isEmpty()) return (Mob) at.getWorld().spawnEntity(at, type);
-            var dependency = org.bukkit.Bukkit.getPluginManager().getPlugin("MythicMobs");
-            if (dependency == null || !dependency.isEnabled()) throw new IllegalStateException("mythic_unavailable");
-            Entity entity = null;
+            SPAWNING.set(Boolean.TRUE);
             try {
-                Object api = dependency.getClass().getMethod("getAPIHelper").invoke(dependency);
-                entity = (Entity) api.getClass().getMethod("spawnMythicMob", String.class, org.bukkit.Location.class).invoke(api, mythic, at);
-                if (!(entity instanceof Mob mob) || !entity.isValid() || entity.getType() != type)
-                    throw new IllegalStateException("mythic_native_type_mismatch");
-                return mob;
-            } catch (ReflectiveOperationException | RuntimeException error) {
-                if (entity != null) entity.remove();
-                throw new IllegalStateException("mythic_spawn_failed:" + mythic, error);
+                if (!enhanced || mythic == null || mythic.isEmpty()) return (Mob) at.getWorld().spawnEntity(at, type);
+                var dependency = org.bukkit.Bukkit.getPluginManager().getPlugin("MythicMobs");
+                if (dependency == null || !dependency.isEnabled()) throw new IllegalStateException("mythic_unavailable");
+                Entity entity = null;
+                try {
+                    Object api = dependency.getClass().getMethod("getAPIHelper").invoke(dependency);
+                    entity = (Entity) api.getClass().getMethod("spawnMythicMob", String.class, org.bukkit.Location.class).invoke(api, mythic, at);
+                    if (!(entity instanceof Mob mob) || !entity.isValid() || entity.getType() != type)
+                        throw new IllegalStateException("mythic_native_type_mismatch");
+                    return mob;
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    if (entity != null) entity.remove();
+                    throw new IllegalStateException("mythic_spawn_failed:" + mythic, error);
+                }
+            } finally {
+                SPAWNING.set(Boolean.FALSE);
             }
         }
         void equip(Mob mob,double scale) {

@@ -47,6 +47,7 @@ final class AgentCoach implements Listener {
 
     private final AgentFriendPlugin plugin;
     private final Map<UUID, Session> sessions = new HashMap<>();
+    private final Map<UUID, org.bukkit.Location> lastDeathLocations = new HashMap<>();
     private final NamespacedKey enabledKey;
     private final NamespacedKey deathStartKey;
     private final NamespacedKey deathCountKey;
@@ -215,6 +216,9 @@ final class AgentCoach implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR) public void onDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
+        if (!plugin.isObserver(player) && player.getLocation().getWorld() != null) {
+            lastDeathLocations.put(player.getUniqueId(), player.getLocation().clone());
+        }
         if (!enabled(player)) return;
         long now = System.currentTimeMillis();
         int count = deaths(player, now);
@@ -227,8 +231,32 @@ final class AgentCoach implements Listener {
 
     @EventHandler public void onRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
+        boolean deathRespawn = event.getRespawnReason() == PlayerRespawnEvent.RespawnReason.DEATH
+                && !plugin.isObserver(player) && !plugin.isDowned(player);
+        boolean bedOrAnchor = event.isBedSpawn() || event.isAnchorSpawn();
+        org.bukkit.Location deathLoc = deathRespawn ? lastDeathLocations.remove(player.getUniqueId()) : null;
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (player.isOnline()) activity(player);
+            if (!player.isOnline()) return;
+            activity(player);
+            if (!deathRespawn || player.getWorld() == null) return;
+            org.bukkit.Location at = player.getLocation();
+            boolean farFromCity = "world".equals(at.getWorld().getName())
+                    && (Math.pow(at.getX() + 543.5, 2) + Math.pow(at.getZ() + 439.5, 2) > 150.0 * 150.0);
+            boolean farFromDeath = deathLoc != null && (deathLoc.getWorld() == null
+                    || !deathLoc.getWorld().equals(at.getWorld())
+                    || deathLoc.distanceSquared(at) > 120.0 * 120.0);
+            if (farFromCity || farFromDeath) {
+                String where = bedOrAnchor ? "重生点" : "千灯新村营地";
+                String deathNote = "";
+                if (deathLoc != null && deathLoc.getWorld() != null) {
+                    int dist = deathLoc.getWorld().equals(at.getWorld()) ? (int) Math.round(deathLoc.distance(at)) : -1;
+                    deathNote = dist > 0
+                            ? "（距阵亡点约 " + dist + " 格，背包与装备已保留）"
+                            : "（跨世界阵亡，背包与装备已保留）";
+                }
+                player.sendMessage("§e[回城指引] 你已在" + where + "重生" + deathNote
+                        + "。快速返回：千灯主城 /mycli goto village、试炼塔 /mycli goto arena、归乡 /mycli cast home，或使用广场公共传送牌。");
+            }
         }, 20L);
     }
 

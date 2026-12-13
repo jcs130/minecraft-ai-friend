@@ -115,7 +115,7 @@
     },
     "shelter_basic": {
       "title": "小屋安居",
-      "description": "开考后交付builder_home；本人施工且现存地面、墙、屋顶、外窗、通行门、床均合格，旧简易木板记录不能替代。",
+      "description": "开考后本人在允许建造的地点修建小屋，现场七项验收通过后使用 /mycli guild exam submit 交卷，无需另接或交付建屋委托。",
       "primitive": "contract_record",
       "proofs": [
         "shelter"

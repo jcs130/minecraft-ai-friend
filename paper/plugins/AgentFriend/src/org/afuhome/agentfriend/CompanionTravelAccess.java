@@ -84,6 +84,28 @@ public final class CompanionTravelAccess {
         }
     }
 
+    static void notifyTrialEvent(UUID maidId, UUID ownerId, String eventKind, String detail) {
+        var maids = Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+        if (maids == null || !maids.isEnabled()) return;
+        try {
+            maids.getClass().getMethod("notifyTrialEvent", UUID.class, UUID.class, String.class, String.class)
+                .invoke(maids, maidId, ownerId, eventKind, detail);
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // Optional callout hook.
+        }
+    }
+
+    static String viewerCompanionSummary(Player owner) {
+        var maids = Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+        if (owner == null || maids == null || !maids.isEnabled()) return "";
+        try {
+            Object raw = maids.getClass().getMethod("viewerCompanionSummary", Player.class).invoke(maids, owner);
+            return raw instanceof String s ? s : "";
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return "";
+        }
+    }
+
     public static boolean trialArrival(Player partner, int stage, Location landing) {
         return Bukkit.getPluginManager().getPlugin("AgentFriend") instanceof AgentFriendPlugin plugin
             && plugin.isEnabled() && plugin.nativeRpgMayAct(partner)

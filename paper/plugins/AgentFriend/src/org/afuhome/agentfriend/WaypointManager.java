@@ -491,7 +491,7 @@ final class WaypointManager implements Listener {
         World world = from.getWorld();
         if (world == null || world != landing.getWorld() || from.getBlockY() != landing.getBlockY()) return false;
         if (from.getBlockX() == landing.getBlockX() && from.getBlockZ() == landing.getBlockZ()) return true;
-        if (!"folkways".equals(target)) return false;
+        if (!"cloud".equals(target)) return false;
         // The public settlement landing has room to walk. Do not treat a nearby point across a wall as arrived.
         var start = from.clone().add(0, .6, 0);
         var direction = landing.clone().add(0, .6, 0).subtract(start).toVector();
