@@ -39,7 +39,7 @@ class Control:
         self.last_status = state
         self.emit({"control": state, "body": self.config["bodyId"], "name": self.config["name"], "snapshot": snapshot})
 
-    async def run(self):
+    async def run(self, *, on_attached=None):
         backoff = 1
         while True:
             state = self.state()
@@ -106,4 +106,6 @@ class Control:
                 continue
             self.attached = True
             self.native_wait = None
+            if on_attached is not None:
+                await on_attached()
             self.publish("ready", snapshot.model_dump(mode="json", exclude={"text"}))

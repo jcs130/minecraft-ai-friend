@@ -475,6 +475,38 @@ class SkillSequence:
         except Exception:
             return None
 
+    async def reconcile_last_walk(self):
+        """At attachment, recover only a locally final refusal of the last single walk."""
+        if self.busy or self.control.state() != "ready" or not self.latest:
+            return
+        parent = self.latest
+        view = self.state(parent)
+        outcomes = view.get("outcomes") or []
+        if (view.get("status") != "unknown" or view.get("reason") != "step_not_verified"
+                or view.get("steps_completed") != 0 or len(outcomes) != 1):
+            return
+        original = self.journal.action(self.body_id, parent)
+        steps = original.args.get("steps", []) if original else []
+        rid = "csk_" + hashlib.sha256(f"{parent}:1".encode()).hexdigest()[:36]
+        step = outcomes[0]
+        if (len(steps) != 1 or steps[0].get("skill") != "goto" or step.get("skill") != "goto"
+                or step.get("request_id") != rid or step.get("status") != "accepted"):
+            return
+        child = self.journal.action(self.body_id, rid)
+        receipt = self.journal.receipt(self.body_id, rid)
+        if (not child or child.request_id != rid or child.verb != "move" or child.name
+                or child.args != step.get("target") or not receipt or receipt.verb != "move"
+                or receipt.request_id != rid or not hosted_walk_pending(child, receipt)):
+            return
+        port = self.body.port
+        if port.body != self.body_id:
+            return
+        cached = port.ledger.get(rid, port.task_connection)
+        if cached and cached.get("status") == "rejected" and cached.get("execution_id") is None:
+            # HostedMcpPort.result reads this immutable terminal record before any RPC.
+            # Use the normal receipt path, never dispatch a walk or resume a tail.
+            await self.read_back(parent)
+
     async def read_back(self, request_id=None):
         view = self.state(request_id)
         outcomes = view.get("outcomes", [])

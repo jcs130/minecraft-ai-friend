@@ -8,14 +8,15 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from minecraft_skills import SkillSequence, compile_step
+from minecraft_skills import SkillSequence, SkillsBody, compile_step
 from extended_skills import EXTENDED, measured_extended
 from gameplay import ArgumentError, _craft_code, _craft_parameters, _craft_receipt
 from native_activity import measured_activity
 from toolkit import METHODS, method_source, program
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.body.numen import PortResult
-from agent_mc_harness.models import ActionReceipt, BodySnapshot
+from agent_mc_harness.models import ActionReceipt, BodySnapshot, Scope
+from agent_mc_harness.body.hosted_mcp import HostedMcpPort
 
 
 class Body:
@@ -146,6 +147,48 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
             await self.sequence.task
         self.assertEqual(self.sequence.state()["status"], "unknown")
         self.assertIsNone(self.journal.receipt("synthetic-qa", "foreign"))
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_reattach_reads_only_the_original_locally_rejected_walk(self):
+        self.delayed_walk()
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("on_reconnect", self.steps[:1])
+            await self.sequence.task
+        rid = self.body.calls[0].request_id
+        port = HostedMcpPort(dict(bodyId="synthetic-qa", endpoint="http://127.0.0.1:1/mcp",
+                                  journalDirectory=self.tmp.name))
+        self.addCleanup(port.ledger.close)
+        port.rpc = AsyncMock(side_effect=AssertionError("unexpected network call"))
+        port.ledger.begin(rid, "signature", "old-connection")
+        self.body = SkillsBody(port, scope=Scope(realm="qa", account="owner", agent="cortico", character="body"))
+        self.body._set_state("ready")
+        reopened = self.controller()
+        self.sent.clear()
+        await reopened.reconcile_last_walk()
+        self.assertEqual(reopened.state()["status"], "unknown")
+        port.ledger.save(rid, "rejected", "no_path", None)
+        port.body = "unrelated"
+        await reopened.reconcile_last_walk()
+        self.assertEqual(reopened.state()["status"], "unknown")
+        port.body = "synthetic-qa"
+        await reopened.reconcile_last_walk()
+        await reopened.reconcile_last_walk()
+        self.assertEqual(reopened.state()["status"], "failed")
+        self.assertEqual(reopened.state()["steps_completed"], 0)
+        self.assertEqual(reopened.state()["outcomes"][0]["status"], "rejected")
+        self.assertIn("no_path_scene", reopened.state()["outcomes"][0])
+        self.assertEqual(self.journal.receipt("synthetic-qa", rid).status, "rejected")
+        self.assertEqual(self.sent, [])
+        port.rpc.assert_not_awaited()
+
+    async def test_reconnect_never_resumes_a_multistep_sequence(self):
+        self.delayed_walk()
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("no_resume", self.steps)
+            await self.sequence.task
+        reopened = self.controller()
+        await reopened.reconcile_last_walk()
+        self.assertEqual(reopened.state()["status"], "unknown")
         self.assertEqual(len(self.body.calls), 1)
 
     async def test_arrival_uses_actual_observed_cell_and_not_requested_target(self):

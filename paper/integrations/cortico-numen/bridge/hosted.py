@@ -406,12 +406,20 @@ async def serve(file):
             send({"id": call, "error": "body_request_failed",
                   "requestId": message.get("request_id")})
 
+    async def on_attached():
+        if owns_social_body() and not actions_in_flight and not skills.busy:
+            try:
+                await skills.reconcile_last_walk()
+            except Exception:
+                # The unchanged pending journal still blocks idle recovery.
+                print("Last walk could not be reconciled. Check the original receipt.", file=sys.stderr)
+
     try:
         # This acknowledgement describes the subprocess. Only the separate
         # native control event advertises the body as online.
         send({"ready": True})
         event_task = asyncio.create_task(forward())
-        control_task = asyncio.create_task(control.run())
+        control_task = asyncio.create_task(control.run(on_attached=on_attached))
         if social is not None:
             social_task = asyncio.create_task(forward_social())
         while True:

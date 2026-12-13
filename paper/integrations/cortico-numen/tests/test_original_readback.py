@@ -52,7 +52,7 @@ class OriginalReadbackTest(unittest.IsolatedAsyncioTestCase):
                 def state(self):
                     return control_state() if callable(control_state) else control_state
 
-                async def run(self):
+                async def run(self, *, on_attached=None):
                     return
 
             if configure:
