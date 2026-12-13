@@ -65,6 +65,31 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
     def controller(self):
         return SkillSequence(self.body, self.journal, "synthetic-qa", Control(), nullcontext, self.sent.append)
 
+    async def test_arrival_uses_actual_observed_cell_and_not_requested_target(self):
+        async def short_step(action):
+            self.body.position = {"x": -0.25, "y": 81, "z": 1}
+            return ActionReceipt(request_id=action.request_id, verb="move", status="completed", terminal=True)
+
+        self.body.act = short_step
+        self.sequence.submit("observed_point", [{"skill": "goto", "at": [-1, 81, 2]}])
+        await self.sequence.task
+        view = self.sequence.state()
+        self.assertEqual(view["status"], "completed")
+        self.assertEqual(view["outcomes"][0]["arrival"],
+                         {"dimension": "minecraft:overworld", "start": [0, 81, 0], "end": [-1, 81, 1]})
+        self.assertEqual(self.controller().state("observed_point"), view)
+
+    async def test_missing_arrival_never_yields_review_evidence(self):
+        async def stuck(action):
+            return ActionReceipt(request_id=action.request_id, verb="move", status="completed", terminal=True)
+
+        self.body.act = stuck
+        self.sequence.submit("unconfirmed_point", [{"skill": "goto", "at": [0, 81, 6]}])
+        await self.sequence.task
+        view = self.sequence.state()
+        self.assertEqual(view["status"], "unknown")
+        self.assertNotIn("arrival", view["outcomes"][0])
+
     async def test_validation_is_atomic(self):
         with self.assertRaisesRegex(ValueError, "Step 2"):
             self.sequence.submit("sequence_rejected", [self.steps[0], {"skill": "tunnel"}])
