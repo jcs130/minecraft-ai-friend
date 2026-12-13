@@ -1476,6 +1476,7 @@ interface AbortFlag {
 
 /** 已落地步骤的终态；供未运行 finish 的取消路径通过 reportCancelled 回报各步结果。 */
 interface StepLanding {
+  siteCheck?:RecoveryInput['site'];
   decision?: StepDecision;
   observation?: Record<string,unknown>;
   observedEffect?: ObservedEffect;
@@ -6086,6 +6087,7 @@ export class Executor {
     let transitBoundary: number | null = null;
     /** 各步在验收后的结局。显式依赖要求 ok/partial；自动因果边还可凭现有入料放行。 */
     const outcomes: StepOutcome[] = [];
+    const siteChecks = new Map<number, NonNullable<RecoveryInput['site']>>();
     const effectReadbacks = new Map<number, ObservedEffect>();
     const observations = new Map<number, Record<string,unknown>>();
     const counts = new Map<number, { done: number; total: number }>();
@@ -6112,6 +6114,7 @@ export class Executor {
       task.stepLog.push({
         step: i + 1, what: describeSkill(steps[i]), outcome, why: shortWhy(why), line,
         ...(detail ? { detail: { text: detail.slice(0, 600), chars: detail.length, truncated: detail.length > 600 } } : {}),
+        ...(siteChecks.has(i) ? { siteCheck: siteChecks.get(i) } : {}),
         ...(effectReadbacks.has(i) ? { observedEffect: effectReadbacks.get(i)! } : {}),
         ...(code ? { code } : {}),
         decision: stepDecision(outcome, code, counts.get(i), { ...readDecision, ...(why ? { reason: code ?? why } : {}), ...decision }),
@@ -6530,7 +6533,10 @@ export class Executor {
             || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell);
           let skillResult: string;
           try {
-            skillResult = await runSkill(bot, run, ctx, this.opts.chatDispatch, this.opts.inventoryCommand).finally(() => releaseTread?.());
+            siteChecks.delete(i);
+            const runContext: SkillContext = run.skill==='build' && 'blueprint' in run
+              ? {...ctx,reportSiteCheck:check=>{siteChecks.set(i,check);}} : ctx;
+            skillResult = await runSkill(bot, run, runContext, this.opts.chatDispatch, this.opts.inventoryCommand).finally(() => releaseTread?.());
             if (run.skill === 'observe') observations.set(i, JSON.parse(skillResult));
           }
           finally {
@@ -7134,8 +7140,9 @@ export class Executor {
     const retryKey = t && failedWaterStep ? waterRetryKey(t.steps[failedWaterStep.step - 1]) : undefined;
     this.opts.report({ ...report, text,
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
-      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
-        ...(observedEffect ? recoveryInput(t.steps[step-1], observedEffect,
+      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+        ...(siteCheck && observedEffect ? {practiceInput:{site:siteCheck}} :
+          observedEffect ? recoveryInput(t.steps[step-1], observedEffect,
           outcome==='fail' && bot && worldDimensionOf(bot)===observedEffect.dimension
             ? item=>this.chestBook()?.itemSources(observedEffect.dimension,item) : undefined) : {}),
         ...(decision ? { decision } : {}), ...(observation ? { observation } : {}),

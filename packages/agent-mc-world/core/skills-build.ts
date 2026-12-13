@@ -4,6 +4,7 @@
  * 落脚、贴面与补光在 placement.ts;这里管的是放什么、放成什么形状、放到第几步。
  */
 import type { Bot } from 'mineflayer';
+import { soilConflictEvidence } from './recovery-input.ts';
 import { approachPour, checkChannel, sameObstruction, sourceAt, waterDisplacement } from './blueprint-irrigation.ts';
 import { buriedBlueprintNote } from './blueprint-ground.ts';
 import {
@@ -2578,6 +2579,20 @@ export async function skillBuildBlueprint(
     ? total
     : stepCountThroughLayer(site.plan.steps, call.stopAfter);
   let diff = readBlueprintWorld(bot, site, anchor);
+  // Record the existing diff once. A work record is provenance, never permission
+  // to clear a block or to substitute a different material in the exact grade.
+  let siteCheck: import('./recovery-input.ts').SiteReadback | undefined;
+  if (ctx.reportSiteCheck && site.versionId && !call.dryRun && !moved && started
+      && !call.rebindFrom && !call.skipConflicts && call.stopAfter === undefined && !needsSurvey) {
+    const world = readWorldIdentity(bot).key;
+    const dim = dimensionOf(bot);
+    siteCheck = soilConflictEvidence(site.versionId, anchor, diff.conflicts, pos => {
+      const prior = ctx.works?.at?.(dim, ...pos);
+      return !!world && prior?.world === world && prior.kind === 'blueprint'
+        && prior.site === site.key && prior.block === 'dirt' && !!site.startedAt && prior.at >= site.startedAt;
+    });
+    if (siteCheck) ctx.reportSiteCheck(siteCheck);
+  }
   const observeRemaining = (): void => {
     if (site.versionId) desk.observeRemaining?.(site.key, site.versionId, anchor,
       diff.remaining.map((step) => step.index), diff.placements);
@@ -3004,6 +3019,8 @@ export async function skillBuildBlueprint(
     const missingCount = exactDiff ? exactDiff.missing : 0;
     const unknownCount = exactDiff ? exactDiff.unknown : 0;
     const exactMatch = !whole || (extraCount === 0 && wrongCount === 0 && missingCount === 0 && unknownCount === 0);
+    if (siteCheck && whole && exactMatch && exactDiff && !exactDiff.grassSupports
+      && exactDiff.matched === site.plan.placeCells) ctx.reportSiteCheck?.({...siteCheck, exact:true});
     if (whole && !exactMatch && exactDiff) {
       const sampleText = exactDiff.conflicts.slice(0, 5)
         .map((c) => `(${c.pos.join(',')})现为${c.actual}应为${c.expect}`)
@@ -3385,6 +3402,8 @@ export async function skillBuildBlueprint(
     : '整张图施工完了（逐格完全匹配：0 少、0 错、0 多）') : '';
   // 完工后写入长期成果登记；activeSites 在逐格完全匹配完成时结束。
   if (exactMatched) noteBlueprintWork(bot, ctx, site, anchor);
+  if (siteCheck && exactMatched && finalExactDiff && !finalExactDiff.grassSupports
+    && finalExactDiff.matched === site.plan.placeCells) ctx.reportSiteCheck?.({...siteCheck, exact:true});
   // placed 计已完成步骤，不要求连续；cursor 是 done 的连续前缀长度，两者分别报告。
   const placedList = placedSteps.length === 0 ? ''
     : `(第 ${placedSteps.slice(0, 8).map((i) => i + 1).join('、')} 步`

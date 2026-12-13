@@ -3,9 +3,9 @@ import { procedureHash } from '../../core/support/procedure.ts';
 import { Harness2Runner, type Harness2Job, type Harness2Options } from '../decisions/harness2.ts';
 import type { PracticeBinding, PracticeCandidate, PracticeCase, PracticeExecutionPort } from './practice.ts';
 
-export const probes = ['last-footing','horizontal','storage','fuel','inventory','vantage','inspect','repeat'] as const;
+export const probes = ['last-footing','horizontal','storage','fuel','inventory','vantage','site-history','inspect','repeat'] as const;
 export type Probe = typeof probes[number];
-export type FailureKind = 'height' | 'no-path' | 'horizontal-path' | 'tunnel-gap' | 'stock' | 'fuel' | 'support' | 'ingredients';
+export type FailureKind = 'height' | 'no-path' | 'horizontal-path' | 'tunnel-gap' | 'stock' | 'fuel' | 'support' | 'soil-drift' | 'ingredients';
 export interface ReplayFrame {
   /** Hash of an actual scoped terminal receipt. No player, coordinates, or messages in the model job. */
   ref:string;
@@ -20,6 +20,7 @@ export const preferred:Record<FailureKind,Probe[]> = {
   stock:['storage','inventory'],
   fuel:['fuel','storage','inventory'],
   support:['vantage','inspect'],
+  'soil-drift':['site-history','inspect'],
   ingredients:['storage','inventory'],
 };
 const code='return params.order;';
@@ -61,7 +62,7 @@ export function makeRecoveryReplay(binding:PracticeBinding, train:ReplayFrame, h
   }};
   const task='Improve the ordered recovery method for '+train.kind+'. Edit ONLY skills/minecraft-method/scripts/params.json, a JSON file with a single key order (array of distinct probe IDs). Keep run.js byte-identical. '
     +'Use the strongest available evidence first, include backups for missing evidence. Evidence in the training incident: '+frames[0].options.join(', ')+'. Do not repeat the rejected action. Allowed probes (unordered): '+[...choices].sort().join(', ')+'. '
-    +'last-footing and vantage use a previously reached position, horizontal relaxes only a nonexact horizontal search, inspect reads geometry. fuel checks compatible carried fuel, storage resolves a recorded source, inventory lists supplies and gaps. Prefer specific grounded alternatives over general inspection, and already carried fuel over storage.';
+    +'last-footing and vantage use a previously reached position, horizontal relaxes only a nonexact horizontal search, inspect reads geometry. site-history cross-checks actual changes against a matching construction ledger. fuel checks compatible carried fuel, storage resolves a recorded source, inventory lists supplies and gaps. Prefer specific grounded alternatives over general inspection, and already carried fuel over storage.';
   return {practice,fixtures,baseline,task};
 }
 export interface RecoveryTraining {

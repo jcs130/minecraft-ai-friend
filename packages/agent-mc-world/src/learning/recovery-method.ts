@@ -13,6 +13,7 @@ export interface RecoveryStep {
   practiceInput?:RecoveryInput;
 }
 export interface RecoveryWitness {
+  binding?:string;
   skill:string; item?:string; count?:number; at?:Point; fuel?:string; horizontal?:boolean; exact?:boolean;
 }
 export interface RecoveryPlan {
@@ -34,6 +35,7 @@ function change(e:ObservedEffect,item:string) {
 export function matchesPlan(plan:RecoveryPlan,s:RecoveryStep) {
   const n=plan.next, e=s.observedEffect, a=s.practiceInput;
   return !!e && !!a && s.skill===n.skill && e.skill===s.skill && (!n.item||a.item===n.item)
+    && (!n.binding||a.site?.binding===n.binding)
     && (!n.count||a.count===n.count) && (!n.fuel||a.fuel===n.fuel)
     && (!n.at || (n.horizontal?e.at?.[0]===n.at[0]&&e.at?.[2]===n.at[2]&&a.horizontal===true:eq(n.at,e.at)))
     && (n.exact===undefined || !!a.exact===n.exact);
@@ -48,6 +50,7 @@ export function verifiedEffect(plan:RecoveryPlan,s:RecoveryStep) {
     const radius=n.horizontal?2:n.exact||n.skill==='tunnel'?0:1;
     return d(cell(e.before.position))>radius && d(dest)<=radius;
   }
+  if(n.binding) return n.skill==='build' && s.practiceInput?.site?.exact===true && s.practiceInput.site.grown>0;
   if (!n.item) return false;
   if (n.skill==='build') return e.changed.target===true&&e.after.target?.name===n.item;
   if (n.skill==='smelt') return e.changed.inventory===true && (change(e,n.item)??0)<=-(n.count??1)
@@ -69,14 +72,21 @@ export class RecoveryHistory {
   }
   incident(s:RecoveryStep,receiptId:string,time:number):Incident|undefined {
     const e=s.observedEffect, a=s.practiceInput;
-    if(!e||!a||s.skill!==e.skill||s.outcome!=='fail')return;
+    if(!e||!a||s.skill!==e.skill|| (s.outcome!=='fail' && !(a.site && s.outcome==='partial')))return;
     const detail=(s.detail?.text??s.why??'').slice(0,450);
     if(/quarantin|inventory-click|unknown.delivery|未确认|权限|禁用|保护区|无权/i.test(detail))return;
     const p=e.after.position,at=e.at,bag=e.after.inventory, plans:RecoveryPlan[]=[];
     let kind:FailureKind;
     const add=(probe:Probe,next:RecoveryWitness,text:string)=>plans.push({probe,next,text});
     const recent=this.recent.filter(r=>time>=r.time&&time-r.time<=600_000);
-    if(s.skill==='goto' && position(at)&&position(p)&&!a.exact&&a.horizontal){
+    if(s.skill==='build' && a.site && !a.site.exact && a.site.grown>0
+      && /^[a-f0-9]{64}$/.test(a.site.binding) && /冲突格|冲突|草方块|grass_block/.test(detail)){
+      kind='soil-drift';
+      const {binding,grown,recorded}=a.site;
+      if(recorded>0)add('site-history',{skill:'build',binding},
+        '开工前 '+grown+' 格要求泥土却读到草方块，其中 '+recorded+' 格在本世界本工地有放土记录。可能长草，先对照蓝图与现场，别反复清场；评估耐久铺面，未知归属先保留。');
+      add('inspect',{skill:'build',binding},'开工前有 '+grown+' 格泥土读成草方块，先 dryRun 重新核查差异与遮挡。未核实归属别拆，不凭到达或耗材算建完。');
+    } else if(s.skill==='goto' && position(at)&&position(p)&&!a.exact&&a.horizontal){
       // Y is a wire placeholder. It must never be treated as an observed destination floor.
       if(!/走不过去|寻路暂未形成|noPath|钉在原地|路径内部几何校验/.test(detail))return;
       kind='horizontal-path';

@@ -1,8 +1,32 @@
 import type { SkillCall } from './skills.ts';
 import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
 
+import { procedureHash } from './support/procedure.ts';
+
+export function soilConflictEvidence(version:string,anchor:readonly number[],
+  conflicts:readonly {kind:string;pos:[number,number,number];expect:string;actual:string}[],
+  recordedHere:(pos:[number,number,number])=>boolean):SiteReadback|undefined {
+  let grown=0,recorded=0;
+  for(const c of conflicts){
+    if(c.kind!=='wrong-block'||!/^(?:minecraft:)?dirt$/.test(c.expect)
+        ||!/^(?:minecraft:)?grass_block(?:\[.*\])?$/.test(c.actual))continue;
+    grown++;
+    if(recordedHere(c.pos))recorded++;
+  }
+  return grown ? {binding:procedureHash([version,anchor]),conflicts:conflicts.length,grown,recorded,exact:false} : undefined;
+}
+
 /** Only replayable operands. Never copy task labels, chat, scripts, commands or raw arguments. */
+export interface SiteReadback {
+  /** Version + anchor fingerprint. Never identify a project by its mutable name. */
+  binding: string;
+  conflicts:number;
+  grown:number;
+  recorded:number;
+  exact:boolean;
+}
 export interface RecoveryInput {
+  site?:SiteReadback;
   item?: string;
   count?: number;
   fuel?: string;

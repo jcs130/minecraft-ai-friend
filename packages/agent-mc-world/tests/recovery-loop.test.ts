@@ -6,7 +6,7 @@ import {RecoveryLoop, type RecoveryReceipt} from '../src/learning/recovery-loop.
 import {RecoveryHistory,verifiedEffect,type RecoveryStep} from '../src/learning/recovery-method.ts';
 import {makeRecoveryReplay,parseProbeOrder,type RecoveryTrainer} from '../src/learning/recovery-replay.ts';
 import {assessPracticeTrial} from '../src/learning/practice.ts';
-import {recoveryInput} from '../core/recovery-input.ts';
+import {recoveryInput,soilConflictEvidence} from '../core/recovery-input.ts';
 
 const dirs:string[]=[];
 afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true});});
@@ -163,4 +163,35 @@ it('recognizes a tunnel gap without mistaking water, spiral alignment, ore stops
   expect(verifiedEffect(incident.plans[0],s)).toBe(false);
   e.after.position=[20,30,5];
   expect(verifiedEffect(incident.plans[0],s)).toBe(true);
+});
+
+it('dirt that now reads as grass is scoped to one design version and anchor, not an arbitrary material substitution',()=>{
+  const rows=[{kind:'wrong-block',pos:[1,2,3] as [number,number,number],expect:'minecraft:dirt',actual:'minecraft:grass_block[snowy=false]'}];
+  const other={...rows[0],actual:'minecraft:stone'};
+  const read=(v:string,x:number)=>soilConflictEvidence(v,[x,2,3],[...rows,other],()=>false)!;
+  const a=read('v1',1);
+  expect(a).toMatchObject({grown:1,recorded:0,exact:false,conflicts:2});
+  expect(a.binding).not.toBe(read('v2',1).binding);
+  expect(a.binding).not.toBe(read('v1',2).binding);
+  expect(soilConflictEvidence('v1',[1,2,3],[other],()=>true)).toBeUndefined();
+});
+it('repeated soil conflicts trigger a read-only comparison, never clear permission or credit for just consuming materials',async()=>{
+  const {loop}=setup(async()=>({order:['site-history','inspect'],revision:'c'.repeat(64),calls:4,trials:6}));
+  const soil=(exact=false,binding='1'.repeat(64),recorded=1):RecoveryStep=>{
+    const s=step();s.skill=s.observedEffect!.skill='build';s.observedEffect!.changed.inventory=true;
+    s.practiceInput={site:{binding,conflicts:8,grown:5,recorded,exact}};
+    s.outcome=exact?'ok':'fail';s.why='现场比蓝图多出 8 个冲突格';return s;
+  };
+  const fallback=new RecoveryHistory().incident(soil(false,'1'.repeat(64),0),'r',clock);
+  expect(fallback?.frame.options).toEqual(['inspect']);
+  loop.observe(task(1,soil()));loop.observe(task(2,soil()));await loop.idle();
+  expect(loop.observe(task(3,soil()))?.applied).toBe('site-history');
+  clock+=250;
+  loop.observe(task(4,soil(true,'2'.repeat(64))));
+  expect(loop.snapshot().slots['soil-drift']?.method?.wins).toBe(0);
+  loop.observe(task(5,soil(true)));
+  expect(loop.snapshot().slots['soil-drift']?.method?.wins).toBe(1);
+  const plan=fallback!.plans[0];
+  expect(verifiedEffect(plan,{...soil(),outcome:'ok'})).toBe(false);
+  expect(verifiedEffect(plan,{...soil(true),outcome:'partial'})).toBe(false);
 });
