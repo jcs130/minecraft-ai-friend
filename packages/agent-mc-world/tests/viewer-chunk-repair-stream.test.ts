@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -103,7 +103,7 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
     try {
       const ws = transport === 'websocket';
       const request = ws ? '/third/socket.io/?EIO=4&transport=websocket' : '/pending';
-      const headers = ws ? 'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' : '';
+      const headers = ws ? `Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n` : '';
       peer.write(`GET ${request} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers}\r\n`);
       const [response] = await once(peer, 'data');
       expect(response.toString()).toContain(ws ? '101 Switching Protocols' : '200 OK');
