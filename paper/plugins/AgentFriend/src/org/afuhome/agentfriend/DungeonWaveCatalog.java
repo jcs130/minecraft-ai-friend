@@ -12,7 +12,7 @@ import org.bukkit.inventory.ItemStack;
 
 /** Bounded vanilla enemies; no world-generating or client-side dependency. */
 final class DungeonWaveCatalog {
-    static final Set<EntityType> ALLOWED=Set.of(EntityType.ZOMBIE,EntityType.HUSK,EntityType.DROWNED,
+    static final Set<EntityType> ALLOWED=Set.of(EntityType.BOGGED,EntityType.ENDERMITE,EntityType.ZOMBIE,EntityType.HUSK,EntityType.DROWNED,
             EntityType.SKELETON,EntityType.STRAY,EntityType.WITHER_SKELETON,EntityType.SPIDER,
             EntityType.CAVE_SPIDER,EntityType.WITCH,EntityType.PILLAGER,EntityType.VINDICATOR,
             EntityType.BLAZE,EntityType.MAGMA_CUBE,EntityType.RAVAGER);
@@ -46,7 +46,7 @@ final class DungeonWaveCatalog {
             if(mob instanceof Zombie zombie)zombie.setBaby(false);
             if(mob instanceof MagmaCube cube)cube.setSize(1);
             Material weapon=switch(type){
-                case SKELETON,STRAY->Material.BOW;case PILLAGER->Material.CROSSBOW;
+                case SKELETON,STRAY,BOGGED->Material.BOW;case PILLAGER->Material.CROSSBOW;
                 case VINDICATOR->Material.IRON_AXE;case WITHER_SKELETON->Material.STONE_SWORD;
                 case ZOMBIE,HUSK->Material.IRON_SWORD;case DROWNED->Material.TRIDENT;
                 default->Material.AIR;

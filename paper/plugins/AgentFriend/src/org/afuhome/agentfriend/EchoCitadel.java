@@ -11,14 +11,10 @@ final class EchoCitadel {
     static final String SITE = "void_citadel";
     static final int VERSION = 1;
     static final long WAVE_WARNING_MS = 2000;
-    static final List<List<Integer>> CENTERS = List.of(
-        List.of(9217,122,8705), List.of(9237,122,8725), List.of(9237,122,8705));
+    static final List<List<Integer>> CENTERS = List.of(List.of(-64,66,366),List.of(-36,71,366),List.of(-36,67,394));
     static final String BOSS = "回响执政官";
-    private static final List<List<Integer>> TO_GUARD = List.of(
-        List.of(9230,122,8705), List.of(9237,122,8705), List.of(9237,122,8711), CENTERS.get(1));
-    private static final List<List<Integer>> TO_BOSS = List.of(
-        List.of(9237,122,8718), List.of(9237,122,8711), CENTERS.get(2));
-
+    private static final List<List<Integer>> TO_GUARD=List.of(List.of(-60,67,366),List.of(-56,67,366),List.of(-52,68,366),List.of(-48,69,366),List.of(-44,70,366),List.of(-40,70,366),List.of(-36,71,366));
+    private static final List<List<Integer>> TO_BOSS=List.of(List.of(-36,70,370),List.of(-36,70,374),List.of(-36,69,378),List.of(-36,69,382),List.of(-36,68,386),List.of(-36,68,390),List.of(-36,67,394));
     record Wave(String name, String tactic, List<DungeonWaveCatalog.Enemy> enemies,
                 DungeonEnemyMoves.Move move, boolean sideFlank) {}
 
@@ -66,7 +62,7 @@ final class EchoCitadel {
         var move = harder && !apocalypse ? DungeonEnemyMoves.Move.ECHO_BEAM : DungeonEnemyMoves.Move.ECHO_NOVA;
         String tactic = move.response + "，技能落地后趁恢复期回击。";
         return new Wave("执政官本体", tactic,
-            List.of(new DungeonWaveCatalog.Enemy(EntityType.WITHER_SKELETON,112,BOSS,"QD_Ruin_void_citadel")),
+            List.of(new DungeonWaveCatalog.Enemy(EntityType.WITHER_SKELETON,130,BOSS,"QD_Ruin_void_citadel")),
             move, false);
     }
 

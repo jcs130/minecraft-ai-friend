@@ -323,6 +323,8 @@ class SiteDungeonManager {
   check(!cryptSite(null)&&!sameArena(null),"null crypt predicates");
   for(String id:List.of("undead_crypt","creeping_crypt")){
    Site old=crypt(id);String snapshot=old.toString();Site waves=encounterArena(old);metadata(old,waves);
+   Site designed=makeSite(id,old.rooms.stream().map(r->new Room(r.name,r.x,r.y,r.z,r.radius,r.enemies,r.spawnPoints,r.hint,"flank")).toList(),false);
+   check(authored(designed)&&!cryptSite(designed)&&encounterArena(designed)==designed,"keep distinct authored rooms "+id);
    check(cryptSite(old)&&!sameArena(old)&&sameArena(waves),"crypt overlay selection "+id);
    check(waves.rooms.size()==3&&encounterArena(waves)==waves&&campArena(old)==old,"three idempotent crypt waves "+id);
    for(int i=0;i<3;i++){Room wave=waves.rooms.get(i),nativeRoom=old.rooms.get(i),first=old.rooms.getFirst();
@@ -521,7 +523,7 @@ def main():
     signatures = [
         'private static boolean isLegacySurveyedCamp(Site site)', 'private static boolean wildCamp(Site site)', 'private static Site campArena(Site site)',
         'private boolean isZombieFaultedRun(Run r,long now)',
-        'private static boolean cryptSite(Site site)', 'private static boolean sameArena(Site site)',
+        'private static boolean authored(Site site)', 'private static boolean cryptSite(Site site)', 'private static boolean sameArena(Site site)',
         'private static boolean pendingDifficultyChoice(String action,String reason,Map<String,?> detail)',
         'private static boolean difficultyPoseStable(Location before,Location after)',
         'private static Site encounterArena(Site site)', 'private String[] localCampCommand(Player p,String[] raw)',
