@@ -53,6 +53,30 @@ async function rig() {
   return { ...r, bot, exec, observer, reports, health, position, submit, run, takeoff };
 }
 
+it('never lets an unlicensed land preempt normal movement or clear its queue', async () => {
+  const r = await rig();
+  r.bot._client.emit('abilities', { flags: 0 });
+  r.submit({ skill: 'control', mode: 'ground', keys: ['forward'], durationMs: 600 });
+  r.submit({ skill: 'chat', text: 'after movement' });
+  await vi.advanceTimersByTimeAsync(100);
+  const before = r.reports.length;
+  const decision = r.exec.submitDetailed([{ skill: 'land' }], 'now');
+  expect(decision).toMatchObject({ accepted: false, rejection: { rule: 'flight.landing-unavailable' } });
+  expect(r.reports).toHaveLength(before);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(r.reports.filter(x => x.kind === 'done')).toHaveLength(2);
+  expect(r.reports.some(x => x.kind === 'cancelled')).toBe(false);
+});
+
+it('accepts an immediate landing after genuine takeoff', async () => {
+  const r = await rig();
+  await r.takeoff();
+  expect(r.exec.submitDetailed([{ skill: 'land' }], 'now').accepted).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(r.reports.at(-1)?.kind).toBe('done');
+  expect(flightState(r.bot).controlActive).toBe(false);
+});
+
 it('BODY-1: lands through the executor after a hover longer than the native physics liveness bound', async () => {
   const r = await rig();
   r.bot.physics.gravity = .06;

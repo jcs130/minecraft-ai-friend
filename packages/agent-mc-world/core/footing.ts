@@ -62,6 +62,6 @@ export function footingFromBot(bot: any): FootingReading {
 export function narrateFooting(value: FootingReading, name: (block: string) => string): string {
   if (value.kind === 'support') return `脚下是${name(value.block!)}`;
   if (value.kind === 'fluid') return `脚部位于${name(value.block!)}中`;
-  if (value.kind === 'air') return '脚部未接地，当前没有接触到支撑面';
+  if (value.kind === 'air') return '脚部未接地（跳步也会短暂离地，不能据此判断飞行）';
   return value.grounded === true ? '脚部接地，支撑方块尚未核实' : '脚下支撑未知（未加载或碰撞形状未核实）';
 }

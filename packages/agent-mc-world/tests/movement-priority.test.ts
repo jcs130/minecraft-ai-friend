@@ -139,6 +139,9 @@ describe('priority-driven travel and smooth movement guards', () => {
     const msg = await landFlight(groundedBot, () => false);
     expect(msg).toContain('已在安全地面');
     expect(msg).toContain('无需调用 land');
+    groundedBot.entity.onGround = false;
+    groundedBot.entity.position.y += 0.6;
+    await expect(landFlight(groundedBot, () => false)).rejects.toThrow(/没有飞行权限/);
   });
 
   it('tracks cumulative water dwell across consecutive short goto hops and advises boat or steady shore exit', () => {

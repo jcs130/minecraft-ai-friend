@@ -80,7 +80,7 @@ import {followRoute} from './follow-route.ts';
 import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,type FireRoute} from './fire-route.ts';
 import { sendDeduplicatedChat } from './chat-dedup.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
-import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight } from './flight.ts';
+import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight, unsupportedLanding } from './flight.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
   temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
 import type { ScaffoldBook } from './scaffold-book.ts';
@@ -2776,6 +2776,9 @@ export class Executor {
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
       ?? refusal(duplicate?.text, 'queue.pending')
+      // A queued landing may follow a future flight. Only preflight an immediate takeover.
+      ?? refusal(mode === 'now' && task.steps[0]?.skill === 'land' && botForInspection
+        ? unsupportedLanding(botForInspection) : null, 'flight.landing-unavailable', 'correction')
       ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')

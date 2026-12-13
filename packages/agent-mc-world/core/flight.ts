@@ -564,6 +564,13 @@ export async function flyToLanding(bot: Bot, cell: { x: number; y: number; z: nu
   return flyToPosition(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, aborted, { land: true });
 }
 
+/** A walking/jumping sample without support is not permission to take over flight. */
+export function unsupportedLanding(bot: Bot): string | null {
+  const state = flightState(bot);
+  return state.allowed || state.controlActive ? null
+    : '当前没有飞行权限。land 只用于许可飞行降落；步行跳跃、上下坡时短暂未接地由正常物理处理。';
+}
+
 /** Land vertically on the first safe loaded surface below the current flight position. */
 export async function landFlight(bot: Bot, aborted: () => boolean): Promise<string> {
   assertFlightBody(bot, bodyEpochs.get(bot));
@@ -577,6 +584,8 @@ export async function landFlight(bot: Bot, aborted: () => boolean): Promise<stri
     return `已在安全地面 (${start.x.toFixed(1)},${start.y.toFixed(1)},${start.z.toFixed(1)})`
       + (wasFlying ? '' : '（当前未开启飞行，步行下台阶或踩雪层无需调用 land）');
   }
+  const unavailable = unsupportedLanding(bot);
+  if (unavailable) throw new SkillBlocked(unavailable);
   for (let y = Math.floor(start.y); y >= Math.floor(start.y - MAX_FLIGHT_DISTANCE); y--) {
     const block = bot.blockAt(new Vec3(Math.floor(start.x), y, Math.floor(start.z)));
     if (!block || HAZARDS.test(block.name)) break;
