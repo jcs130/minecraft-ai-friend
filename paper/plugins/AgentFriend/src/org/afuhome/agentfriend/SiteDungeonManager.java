@@ -50,14 +50,27 @@ final class SiteDungeonManager implements Listener {
     private static final long RETURN_DELAY_MS=30_000;
     private static final Gson JSON=new Gson();
     private record BossSkill(EntityType type,String name,DungeonEnemyMoves.Move move) { }
-    private static final Map<String,BossSkill> BOSS_SKILLS=Map.of(
-        BlackBannerCamp.SITE,new BossSkill(EntityType.VINDICATOR,"黑旗执斧头目",DungeonEnemyMoves.Move.GRAVE_CLEAVE),
-        "undead_crypt",new BossSkill(EntityType.VINDICATOR,"亡骸守墓者",DungeonEnemyMoves.Move.GRAVE_CLEAVE),
-        "frost_keep",new BossSkill(EntityType.STRAY,"寒霜守望者",DungeonEnemyMoves.Move.FROST_LINE),
-        "ember_foundry",new BossSkill(EntityType.WITHER_SKELETON,"熔火监工",DungeonEnemyMoves.Move.FORGE_SWEEP));
+    private static final Map<String,BossSkill> BOSS_SKILLS=Map.ofEntries(
+        Map.entry("undead_crypt",new BossSkill(EntityType.WITHER_SKELETON,"亡骸守墓者",DungeonEnemyMoves.Move.BELL)),
+        Map.entry("creeping_crypt",new BossSkill(EntityType.WITCH,"蔓生大巫师",DungeonEnemyMoves.Move.CRYPT_MIASMA)),
+        Map.entry("bunker",new BossSkill(EntityType.PILLAGER,"战团重弩长",DungeonEnemyMoves.Move.BREACH)),
+        Map.entry("illager_camp",new BossSkill(EntityType.VINDICATOR,"黑旗执斧头目",DungeonEnemyMoves.Move.GRAVE_CLEAVE)),
+        Map.entry("aincrad_01",new BossSkill(EntityType.VINDICATOR,"狗头人领主·伊尔芬格",DungeonEnemyMoves.Move.DUEL)),
+        Map.entry("corsair_cove",new BossSkill(EntityType.VINDICATOR,"黑帆船长",DungeonEnemyMoves.Move.BROADSIDE)),
+        Map.entry("deep_mineworks",new BossSkill(EntityType.VINDICATOR,"矿脉暴君",DungeonEnemyMoves.Move.QUAKE)),
+        Map.entry("ember_foundry",new BossSkill(EntityType.WITHER_SKELETON,"熔火监工",DungeonEnemyMoves.Move.FORGE_SWEEP)),
+        Map.entry("frost_keep",new BossSkill(EntityType.STRAY,"寒霜守望者",DungeonEnemyMoves.Move.FROST_LINE)),
+        Map.entry("jungle_covenant",new BossSkill(EntityType.WITCH,"毒藤祭仪师",DungeonEnemyMoves.Move.ROOTS)),
+        Map.entry("sky_watch",new BossSkill(EntityType.PILLAGER,"逐风守卫",DungeonEnemyMoves.Move.GALE)),
+        Map.entry("sunken_dynasty",new BossSkill(EntityType.HUSK,"沙冕守陵人",DungeonEnemyMoves.Move.SUNDIAL)),
+        Map.entry("tide_sanctum",new BossSkill(EntityType.DROWNED,"深海祭司",DungeonEnemyMoves.Move.SURGE)),
+        Map.entry("winter_manor",new BossSkill(EntityType.WITCH,"诅咒庄园主",DungeonEnemyMoves.Move.WALTZ)));
     private static final Set<Material> HAZARDS=Set.of(Material.LAVA,Material.WATER,Material.FIRE,Material.SOUL_FIRE,
             Material.MAGMA_BLOCK,Material.CACTUS,Material.SWEET_BERRY_BUSH,Material.CAMPFIRE,Material.SOUL_CAMPFIRE,Material.POWDER_SNOW);
-    private record Room(String name,int x,int y,int z,int radius,List<DungeonWaveCatalog.Enemy> enemies,List<List<Integer>> spawnPoints,String hint) {
+    private record Room(String name,int x,int y,int z,int radius,List<DungeonWaveCatalog.Enemy> enemies,List<List<Integer>> spawnPoints,String hint,String formation) {
+        Room(String name,int x,int y,int z,int radius,List<DungeonWaveCatalog.Enemy> enemies,List<List<Integer>> spawnPoints,String hint){
+            this(name,x,y,z,radius,enemies,spawnPoints,hint,"");
+        }
         Location center(World w){return new Location(w,x+.5,y,z+.5);}
         boolean contains(Location l){return Math.abs(l.getX()-(x+.5))<=radius+2&&Math.abs(l.getZ()-(z+.5))<=radius+2&&Math.abs(l.getY()-y)<=3;}
     }
@@ -78,6 +91,7 @@ final class SiteDungeonManager implements Listener {
         static Mode parse(String id){for(var m:values())if(m.id.equals(id))return m;throw new IllegalArgumentException("unknown_difficulty");}
     }
     private static final class Run {
+        long minePadReady;
         final Site site;String id=UUID.randomUUID().toString();final Mode mode;
         final BeaconLayout layout;
         BeaconExpedition.Progress beacon;
@@ -144,6 +158,77 @@ final class SiteDungeonManager implements Listener {
     private Map<String,DungeonEntrance> approaches=Map.of();
     private record GroundMuster(DungeonEntrance entrance, ProtectionArea platform) {}
     private Map<String,GroundMuster> groundMusters=Map.of();
+    private boolean groupStation(Site site) {
+        return site!=null && (groundMusters.containsKey(site.id) || (station(site)!=null && (authored(site)||mineLayout(site))));
+    }
+
+    // Authored routes declare every spawn pad. Legacy map-only crypts keep their checkpoint layout.
+    private static String priority(Site site){
+        if(!authored(site))return "";
+        return switch(site.id){
+            case "bunker" -> "重甲先锋";
+            case "illager_camp" -> "黑旗近卫";
+            case "aincrad_01" -> "领主卫兵";
+            case "corsair_cove" -> "舵楼水鬼";
+            case "ember_foundry" -> "铸模火灵";
+            case "frost_keep" -> "寒霜弓手";
+            case "sunken_dynasty" -> "掌灯弓手";
+            case "winter_manor" -> "报丧弓手";
+            default -> "";
+        };
+    }
+    private static boolean guarded(Run r){
+        if(r.stage!=r.stages()-1 || !r.phase.equals("fighting"))return false;
+        String role=priority(r.site);
+        return !role.isBlank() && r.mobs.values().stream().anyMatch(e->role.equals(e.name()));
+    }
+    private static boolean authored(Site site){
+        return site != null && !site.rooms.isEmpty() && site.rooms.stream().allMatch(r -> !r.formation.isBlank());
+    }
+    private boolean mineLayout(Site site) {
+        if(!site.id.equals("deep_mineworks") || !site.world.equals("aincrad")
+                || site.rooms.size()!=3 || station(site)==null) return false;
+        return combatEntry(site).equals(List.of(-148,-13,989))
+                && station(site).button().equals(List.of(-148,68,974))
+                && site.rooms.get(1).x==-120 && site.rooms.get(1).z==989 && site.rooms.get(1).y==-20 && site.rooms.get(2).x==-120 && site.rooms.get(2).z==959
+                && site.rooms.get(2).y==-27;
+    }
+
+    // One team cooldown per active room. Only this run's mobs and present fighters can be affected.
+    private void minePads(Run r, List<Player> present, long now) {
+        if (r.stage<1 || r.minePadReady>now || !mineLayout(r.site) || r.mobs.isEmpty()) return;
+        Room room=r.room();
+        for(Player p:present){
+            Location at=p.getLocation();
+            if(plugin.isDowned(p)||!room.contains(at)||at.getBlockY()!=room.y
+                    ||Math.abs(at.getBlockZ()-room.z-(r.stage==1?3:0))>1||Math.abs(Math.abs(at.getBlockX()-room.x)-6)>1)continue;
+            World world=at.getWorld();
+            Location pad=new Location(world,room.x+(at.getBlockX()<room.x?-6:6)+.5,room.y,room.z+(r.stage==1?3:0)+.5);
+            if(!world.isChunkLoaded(pad.getBlockX()>>4,pad.getBlockZ()>>4)
+                    ||pad.getBlock().getRelative(org.bukkit.block.BlockFace.DOWN).getType()!=Material.SEA_LANTERN)continue;
+            boolean brake=r.stage==1;
+            var effect=new org.bukkit.potion.PotionEffect(brake?org.bukkit.potion.PotionEffectType.SLOWNESS:
+                    org.bukkit.potion.PotionEffectType.RESISTANCE,brake?60:80,brake?2:0,false,true);
+            List<LivingEntity> targets=new ArrayList<>();
+            if(brake){
+                for(UUID id:r.mobs.keySet())if(Bukkit.getEntity(id) instanceof Mob mob)targets.add(mob);
+            }else{
+                for(Player ally:present)if(!plugin.isDowned(ally))targets.add(ResidentCli.living(ally));
+            }
+            int total=0;
+            for(LivingEntity who:targets){
+                if(who==null||!who.isValid()||who.isDead()||who.getWorld()!=world||!room.contains(who.getLocation())
+                        ||who.getLocation().distanceSquared(pad)>(brake?81:25)||who.hasPotionEffect(effect.getType()))continue;
+                if(who.addPotionEffect(effect))total++;
+            }
+            if(total==0)continue;
+            r.minePadReady=now+12000;
+            world.spawnParticle(Particle.END_ROD,pad,20,1,.4,1,.035);
+            world.playSound(pad,Sound.BLOCK_AMETHYST_BLOCK_CHIME,.8f,brake?.75f:1.3f);
+            notice(r,"§b【蓝灯】"+(brake?"制动生效，附近 "+total+" 名敌人减速 3 秒":"矿心共鸣，附近 "+total+" 名队员抗伤 4 秒")+"。12 秒后再用。");
+            return;
+        }
+    }
     private DungeonEntrance approach(Site site){var ground=groundMusters.get(site.id);return ground==null?approaches.get(site.id):ground.entrance();}
     private List<Integer> entry(Site site){var approach=approach(site);return approach==null?site.entry:approach.entry();}
     private String routeHint(Site site){var approach=approach(site);return approach==null?site.hint:approach.hint();}
@@ -181,7 +266,7 @@ final class SiteDungeonManager implements Listener {
         var row=plugin.getConfig().getConfigurationSection(returnPath(p.getUniqueId()));
         if(row==null)return;
         String site=row.getString("site",""),run=row.getString("run","");long due=row.getLong("dueAt");
-        if(groundMusters.containsKey(site)&&!run.isEmpty()&&due>0)scheduledReturns.put(p.getUniqueId(),new ScheduledReturn(site,run,due));
+        if(groupStation(sites.get(site))&&!run.isEmpty()&&due>0)scheduledReturns.put(p.getUniqueId(),new ScheduledReturn(site,run,due));
     }
     private void clearReturn(UUID id,ScheduledReturn scheduled){
         String path=returnPath(id);
@@ -192,7 +277,7 @@ final class SiteDungeonManager implements Listener {
         for(var entry:new ArrayList<>(scheduledReturns.entrySet())){
             UUID id=entry.getKey();var scheduled=entry.getValue();var site=sites.get(scheduled.site());var p=ResidentCli.find(id);
             if(p==null||!p.isOnline()){scheduledReturns.remove(id,scheduled);continue;}
-            if(site==null||!groundMusters.containsKey(site.id)||!atReturnPoint(site,p.getLocation())||own(p)!=null){clearReturn(id,scheduled);continue;}
+            if(site==null||!groupStation(site)||!atReturnPoint(site,p.getLocation())||own(p)!=null){clearReturn(id,scheduled);continue;}
             long left=scheduled.dueAt()-now;
             if(left>0){
                 p.sendActionBar(net.kyori.adventure.text.Component.text("已通关 · "+((left+999)/1000)+" 秒后返回地面 · 奖励已保留"));
@@ -233,6 +318,19 @@ final class SiteDungeonManager implements Listener {
                 "button",station.button(),"upperLanding",combatEntry(site),"firstRoom",List.of(first.x,first.y,first.z),
                 "challengeButton",relic==null?List.of():List.of(relic.x(),relic.y(),relic.z()),
                 "enterCommand","/mycli dungeon enter "+site.id,"returnCommand","/mycli dungeon exit "+site.id));
+        if(authored(site)){
+            guide.put("direction",site.rooms.getFirst().y < entry(site).get(1) ? "down" : "up");
+            guide.put("combatLanding",combatEntry(site));
+            guide.put("roomCenters",site.rooms.stream().map(room->List.of(room.x,room.y,room.z)).toList());
+        }
+        if(mineLayout(site)){
+            guide.put("direction","down");
+            guide.put("combatLanding",combatEntry(site));
+            guide.put("roomCenters",site.rooms.stream().map(room->List.of(room.x,room.y,room.z)).toList());
+            guide.put("pads",List.of(
+                Map.of("room",2,"feet",List.of(List.of(-126,-20,992),List.of(-114,-20,992)),"effect","slow_run_mobs","range",9,"seconds",3,"teamCooldownSeconds",12),
+                Map.of("room",3,"feet",List.of(List.of(-126,-27,959),List.of(-114,-27,959)),"effect","resist_party","range",5,"seconds",4,"teamCooldownSeconds",12)));
+        }
         if(!station.facilities().isEmpty())guide.put("facilities",station.facilities());
         return guide;
     }
@@ -1134,7 +1232,7 @@ final class SiteDungeonManager implements Listener {
         return new Site(site.id,site.name,site.expedition,arena.hint,site.icon,site.world,List.of(arena),
             site.emeralds,site.bonus,site.bonusCount,site.entry,site.outdoor,site.conquestFloor,site.minimumLevel);
     }
-    private static boolean cryptSite(Site site){return site!=null&&Set.of("undead_crypt","creeping_crypt").contains(site.id);}
+    private static boolean cryptSite(Site site){return site!=null&&!authored(site)&&Set.of("undead_crypt","creeping_crypt").contains(site.id);}
     private static boolean sameArena(Site site){
         if(!cryptSite(site)||site.rooms.isEmpty())return false;
         Room first=site.rooms.getFirst();
@@ -1295,7 +1393,7 @@ final class SiteDungeonManager implements Listener {
                 require(spawnPoints.size()>=enemies.size()&&spawnPoints.size()<=24,"spawn_points_limit_24");
             }
             String roomHint=Objects.toString(row.get("hint"),"").strip();require(roomHint.length()<=220,"room_hint_limit_220");
-            rooms.add(new Room(Objects.toString(row.get("name"),"战斗室"),x,y,z,radius,enemies,List.copyOf(spawnPoints),roomHint));
+            rooms.add(new Room(Objects.toString(row.get("name"),"战斗室"),x,y,z,radius,enemies,List.copyOf(spawnPoints),roomHint,Objects.toString(row.get("formation"),"")));
         }
         return List.copyOf(rooms);
     }
@@ -1520,10 +1618,16 @@ final class SiteDungeonManager implements Listener {
             arrival.put("station",stationGuide(s));
             arrival.put("instruction",routeHint(s));
             returnGuidance(arrival,s,p);
-            if(groundMusters.containsKey(s.id)){
+            if(groupStation(s)){
                 arrival.put("platformGroup",true);
                 arrival.put("autoReturnSeconds",RETURN_DELAY_MS/1000);
             }
+        }
+        if(authored(s))detail.put("formation",first.formation);
+        if(!priority(s).isBlank())detail.put("guard",Map.of("target",priority(s),"bossDamageReduction",0.25));
+        if(BOSS_SKILLS.containsKey(s.id)&&plugin.dungeonEnemyMoves().enabled()){
+            var boss=BOSS_SKILLS.get(s.id);
+            detail.put("bossTactic",Map.of("name",boss.name(),"move",boss.move().id,"counter",boss.move().response));
         }
         if(sameArena(s)){arrival.put("instruction",s.hint);detail.put("hint",s.hint);detail.put("encounterType","same_arena_waves");}
         detail.put("arrival",arrival);
@@ -1852,7 +1956,7 @@ final class SiteDungeonManager implements Listener {
 
     private List<EntryMember> entryRoster(Player starter,Site site,boolean stationEntry){
         var roster=new ArrayList<EntryMember>();roster.add(entryMember(site,starter));
-        if(!stationEntry||groundMusters.containsKey(site.id)){
+        if(!stationEntry||groupStation(site)){
             var located=ResidentCli.online().stream()
                     .filter(member->stationEntry?atStation(site,member.getLocation()):atFirstRoom(site,member.getLocation()))
                     .toList();
@@ -2101,6 +2205,9 @@ final class SiteDungeonManager implements Listener {
         }
         if((r.enemyMoves||r.echo!=null||sameArena(r.site)||wildCamp(r.site))&&companionCombatPosition(r,p,p.getLocation())){
             var moves=plugin.dungeonEnemyMoves().hazards(p);if(!moves.isEmpty())fields.put("enemyMoves",moves);
+        }
+        if(r.party.contains(p.getUniqueId())&&!priority(r.site).isBlank()){
+            fields.put("guard",Map.of("target",priority(r.site),"active",guarded(r),"bossDamageReduction",guarded(r)?.25:0));
         }
         if(r.echo!=null&&r.party.contains(p.getUniqueId())){
             fields.put("encounterTiming",r.echo.timing());
@@ -2605,6 +2712,7 @@ final class SiteDungeonManager implements Listener {
                 if(nearest!=null){mob.setTarget(ResidentCli.living(nearest));if(!r.room().contains(mob.getLocation())){Location safe=safeSpots(r).stream().filter(l->l.distanceSquared(nearest.getLocation())>=9).findFirst().orElse(null);if(safe!=null)mob.teleport(safe);}}
             }
             if(r.invalid)continue;
+            minePads(r,present,now);
             tickAltar(r,present,timestamp);
             if(runs.get(r.site.id)!=r)continue;
             if (r.beacon != null && r.stage == BeaconExpedition.BOSS && !r.beacon.altarDisabled()) {
@@ -2792,7 +2900,7 @@ final class SiteDungeonManager implements Listener {
         List<Location> spots=safeSpots(r);
         require(spots.size()>=enemies.size(),room.spawnPoints.isEmpty()?"room_blocked_clear_floor_and_retry":"camp_spawn_points_obstructed");
         Collections.shuffle(spots);
-        if(sameArena(r.site)||wildCamp(r.site))spots=new ArrayList<>(EncounterDesign.spread(spots,enemies.size()));
+        if(sameArena(r.site)||wildCamp(r.site)||authored(r.site))spots=new ArrayList<>(EncounterDesign.spread(spots,enemies.size()));
         if(wave!=null&&wave.sideFlank()){
             var order=new ArrayList<Location>();
             spots.stream().min(Comparator.comparingDouble(Location::getX)).ifPresent(order::add);
@@ -2820,6 +2928,19 @@ final class SiteDungeonManager implements Listener {
                         registerBossMove(r,room,mob,mob.getType()==EntityType.WITCH?DungeonEnemyMoves.Move.CRYPT_MIASMA:DungeonEnemyMoves.Move.GRAVE_CLEAVE);
                     }
                 }
+                if(r.enemyMoves && authored(r.site) && r.stage==1 && r.stage<r.stages()-1 && i==0) {
+                    DungeonEnemyMoves.Move elite=switch(r.site.id){
+                        case "undead_crypt" -> DungeonEnemyMoves.Move.CRYPT_BARRAGE;
+                        case "creeping_crypt" -> DungeonEnemyMoves.Move.CRYPT_MIASMA;
+                        case "corsair_cove" -> DungeonEnemyMoves.Move.BROADSIDE;
+                        case "ember_foundry" -> DungeonEnemyMoves.Move.QUAKE;
+                        case "frost_keep" -> DungeonEnemyMoves.Move.FROST_LINE;
+                        case "sky_watch" -> DungeonEnemyMoves.Move.GALE;
+                        case "winter_manor" -> DungeonEnemyMoves.Move.BELL;
+                        default -> null;
+                    };
+                    if((r.mode!=Mode.NORMAL || r.site.id.equals("undead_crypt")) && elite!=null)registerBossMove(r,room,mob,elite);
+                }
                 if(r.enemyMoves&&r.stage==r.stages()-1){
                     var boss=BOSS_SKILLS.get(r.site.id);
                     if(boss!=null&&boss.type()==spec.type()&&boss.name().equals(spec.name()))
@@ -2832,6 +2953,12 @@ final class SiteDungeonManager implements Listener {
             }
             if(!r.phase.equals("fighting"))r.attempt++;
             r.phase="fighting";r.invalid=false;
+            if(guarded(r))notice(r,"§e【破阵】先击败"+priority(r.site)+"，解除首领的25%减伤。");
+            if(authored(r.site)&&!mineLayout(r.site))notice(r,"§6【"+room.name+"】"+room.hint);
+            if(mineLayout(r.site)){
+                r.minePadReady=0;
+                notice(r,"§6【矿城】"+room.hint);
+            }
             if(r.echo!=null)r.echo.spawn(r.stage);
             observeRoom(r);persist();updateCampBattle(r);
             if(sameArena(r.site))Bukkit.getWorld(r.site.world).playSound(room.center(Bukkit.getWorld(r.site.world)),Sound.ENTITY_EVOKER_PREPARE_SUMMON,.8f,.8f);
@@ -3070,7 +3197,7 @@ final class SiteDungeonManager implements Listener {
     private void end(Run r,String reason){
         Map<UUID,Map<String,Object>> outcomes=new LinkedHashMap<>();for(UUID id:r.attendance.keySet())outcomes.put(id,outcome(r,id,reason));
         Map<UUID,ScheduledReturn> returns=new LinkedHashMap<>();
-        if(reason.equals("completed")&&groundMusters.containsKey(r.site.id)){
+        if(reason.equals("completed")&&groupStation(r.site)){
             long due=System.currentTimeMillis()+RETURN_DELAY_MS;
             for(UUID id:r.party){
                 var p=ResidentCli.find(id);
@@ -3175,7 +3302,7 @@ final class SiteDungeonManager implements Listener {
         // Keep old interior checkpoints byte compatible. Optional presentation
         // and spawn fields are serialized only when they actually alter rules.
         var value=JSON.toJsonTree(site).getAsJsonObject();if(!site.outdoor)value.remove("outdoor");
-        for(var room:value.getAsJsonArray("rooms")){var object=room.getAsJsonObject();if(object.getAsJsonArray("spawnPoints").isEmpty())object.remove("spawnPoints");object.remove("hint");}
+        for(var room:value.getAsJsonArray("rooms")){var object=room.getAsJsonObject();if(object.getAsJsonArray("spawnPoints").isEmpty())object.remove("spawnPoints");object.remove("hint");if(object.get("formation").getAsString().isBlank())object.remove("formation");}
         return JSON.toJson(value);
     }
     private static String beaconLayoutSignature(BeaconLayout layout) {
@@ -3317,6 +3444,11 @@ final class SiteDungeonManager implements Listener {
         if(from!=null){if(!validParticipant(from,e.getEntity()))e.setCancelled(true);else{e.setDamage(e.getDamage()*from.mode.damage);from.hits.put(actor(e.getDamager()).getUniqueId(),System.currentTimeMillis());}}
         if(to!=null&&attacker!=null&&!to.party.contains(attacker.getUniqueId()))e.setCancelled(true);
         if (e.isCancelled() || e.getDamage() <= 0) return;
+        if(to!=null && attacker!=null && guarded(to)){
+            var spec=to.mobs.get(e.getEntity().getUniqueId());
+            var lead=BOSS_SKILLS.get(to.site.id);
+            if(spec!=null && lead!=null && lead.name().equals(spec.name()))e.setDamage(e.getDamage()*.75);
+        }
         if (from != null && victim != null && activeBeaconBoon(from, victim, BeaconExpedition.Boon.WARD))
             e.setDamage(Math.max(Math.min(1, e.getDamage()), e.getDamage() - from.beacon.strength(victim.getUniqueId())));
         if (to != null && attacker != null && to.beacon != null) {
@@ -3342,7 +3474,7 @@ final class SiteDungeonManager implements Listener {
     }
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)public void launch(ProjectileLaunchEvent e){Run r=owner(actor(e.getEntity()));if(r==null)return;if(shots.size()>=128){e.setCancelled(true);return;}e.getEntity().addScoreboardTag(SHOT_TAG);shots.put(e.getEntity().getUniqueId(),new Shot(r,System.currentTimeMillis()+15_000));}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)public void splash(PotionSplashEvent e){Run r=owner(e.getPotion());if(r==null)r=owner(actor(e.getPotion()));if(r!=null)for(LivingEntity l:e.getAffectedEntities())if(!validParticipant(r,l))e.setIntensity(l,0);}
-    @EventHandler public void death(EntityDeathEvent e){Run r=owner(e.getEntity());if(r!=null||isEscort(e.getEntity())){if(r!=null){r.mobs.remove(e.getEntity().getUniqueId());designedPhases.remove(e.getEntity().getUniqueId());}e.getDrops().clear();e.setDroppedExp(0);}}
+    @EventHandler public void death(EntityDeathEvent e){Run r=owner(e.getEntity());if(r!=null||isEscort(e.getEntity())){if(r!=null){boolean hadGuard=guarded(r);r.mobs.remove(e.getEntity().getUniqueId());if(hadGuard&&!guarded(r))notice(r,"§a【破阵】护卫已倒，首领减伤解除。");designedPhases.remove(e.getEntity().getUniqueId());}e.getDrops().clear();e.setDroppedExp(0);}}
     @EventHandler public void load(EntitiesLoadEvent e){
         for(Entity entity:e.getEntities()){
             boolean untrackedEscort = isEscort(entity) && runs.values().stream().noneMatch(r -> entity.getUniqueId().equals(r.escort));
@@ -3672,7 +3804,7 @@ final class SiteDungeonManager implements Listener {
                 inv.setItem(10,icon(Material.ENDER_PEARL,"§b前往"+station.name(),"8魔力；落地沿铺装和地灯走到入口牌"));
                 inv.setItem(28,icon(Material.COMPASS,"§6入口 · "+station.name(),
                         "落脚点 "+entry(selected),"入口牌 "+station.board(),"地面石钮 "+station.button(),
-                        groundMusters.containsKey(selected.id)?"站到地面集结区，石钮送达符合条件的队友；通关 30 秒后返回":"到石钮按使用键进入首室，再选难度"));
+                        groupStation(selected)?"站到地面集结区，石钮送达符合条件的队友；通关 30 秒后返回":"到石钮按使用键进入首室，再选难度"));
                 if(atStation(selected,p.getLocation()))inv.setItem(11,icon(Material.STONE_BUTTON,"§a使用入口","走到入口牌旁后点击，免费到首室"));
                 if(canReturn(selected,p))inv.setItem(23,icon(Material.OAK_DOOR,"§b返回"+station.name(),"免费返回地面入口，可先在原地领奖"));
             }

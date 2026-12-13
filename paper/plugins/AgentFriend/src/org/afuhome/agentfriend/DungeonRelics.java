@@ -47,21 +47,21 @@ final class DungeonRelics {
 
     private static Map<String,Relic> catalog() {
         Map<String,Relic> rows = new LinkedHashMap<>();
-        add(rows,new Relic("undead_crypt","守墓誓刃",Material.IRON_SWORD,"借石柱挡弓手，近身时用霜环打开缺口。",-425,4,674,null,List.of("frostnova","selfheal")));
-        add(rows,new Relic("creeping_crypt","蔓影毒牙",Material.IRON_AXE,"先打投药女巫，留意蜘蛛；不要在狭窄楼梯混战。",1159,45,215,null,List.of("frostnova","blink")));
-        add(rows,new Relic("bunker","破垒重弩",Material.CROSSBOW,"贴掩体分批处理弩手，再拉开持斧精英。",-1179,18,-1547,null,List.of("starbolt","frostnova")));
-        add(rows,new Relic("illager_camp","黑旗守望盾",Material.SHIELD,"守卫清掉后，对牢笼围栏按使用键救人。",-1080,68,-1116,ShieldRunes.Rune.STONE,List.of()));
-        add(rows,new Relic("aincrad_01","起始层破阵剑",Material.DIAMOND_SWORD,"沿前哨、守卫区、领主区推进；首领蓄力时后撤。",-315,67,-5,null,List.of("starbolt","blink")));
-        add(rows,new Relic("corsair_cove","黑帆甲板弩",Material.CROSSBOW,"先清甲板远程敌人，靠船缘交战时留出退路。",8216,75,8200,null,List.of("starbolt","feather")));
-        add(rows,new Relic("deep_mineworks","深岩镇守盾",Material.SHIELD,"沿矿井平台与楼梯推进，回头检查队友是否跟上。",9745,178,8733,ShieldRunes.Rune.STONE,List.of()));
-        add(rows,new Relic("ember_foundry","熔心护炉盾",Material.SHIELD,"带抗火补给；靠近岩浆时稳住站位，霜环可清附近地火。",10245,104,8194,ShieldRunes.Rune.EMBER,List.of()));
-        add(rows,new Relic("frost_keep","霜落寒弦",Material.BOW,"先借门框清射手，再在室内集中处理近战敌人。",9753,94,8208,null,List.of("frostnova","starbolt")));
-        add(rows,new Relic("jungle_covenant","翠藤引路刃",Material.IRON_SWORD,"先散开再处理祭仪师；看到毒藤黄圈就离开范围。",8212,80,8714,null,List.of("selfheal","frostnova")));
-        add(rows,new Relic("sky_watch","云阶流风盾",Material.SHIELD,"沿楼梯走，跨平台前先确认落脚处；别背对悬空边缘。",8750,133,8731,ShieldRunes.Rune.WIND,List.of()));
-        add(rows,new Relic("sunken_dynasty","沉沙巡夜弓",Material.BOW,"沿金色标线过水面连廊，先清两侧弓手。",-263,63,384,null,List.of("night","starbolt")));
-        add(rows,new Relic("tide_sanctum","潮门回潮盾",Material.SHIELD,"尽量在干燥前庭与掩体旁接敌，注意水边溺尸。",8710,73,8199,ShieldRunes.Rune.TIDE,List.of()));
-        add(rows,new Relic("void_citadel","虚空折锋",Material.DIAMOND_SWORD,"在紫珀平台中央接敌，用远程压制高台上的守卫。",9217,122,8702,null,List.of("blink","starbolt")));
-        add(rows,new Relic("winter_manor","永夜烛影剑",Material.IRON_SWORD,"分清门后和走廊敌人，先处理有投射法术的目标。",10246,77,8732,null,List.of("night","selfheal")));
+        add(rows,new Relic("undead_crypt","守墓誓刃",Material.IRON_SWORD,"丧钟回荡，靠近两格内或退出六格。",-593,33,-185,null,List.of("frostnova","selfheal")));
+        add(rows,new Relic("creeping_crypt","蔓影毒牙",Material.IRON_AXE,"留出撤离绿圈的空位，别躲进死角。",1163,11,231,null,List.of("frostnova","blink")));
+        add(rows,new Relic("bunker","破垒重弩",Material.CROSSBOW,"宽线封门，沿防爆墙左右换位。",-195,-39,-665,null,List.of("starbolt","frostnova")));
+        add(rows,new Relic("illager_camp","黑旗守望盾",Material.SHIELD,"沿树干切侧面，躲开斧击扇形。",-1646,64,-2547,ShieldRunes.Rune.STONE,List.of()));
+        add(rows,new Relic("aincrad_01","起始层破阵剑",Material.DIAMOND_SWORD,"小步绕到领主身侧，收招后反击。",-321,33,-3,null,List.of("starbolt","blink")));
+        add(rows,new Relic("corsair_cove","黑帆甲板弩",Material.CROSSBOW,"离开船长左右两侧的横向炮道。",-1048,66,1184,null,List.of("starbolt","feather")));
+        add(rows,new Relic("deep_mineworks","深岩镇守盾",Material.SHIELD,"离开震源，或在蓝灯旁扛过冲击。",-148,-13,991,ShieldRunes.Rune.STONE,List.of()));
+        add(rows,new Relic("ember_foundry","熔心护炉盾",Material.SHIELD,"盯住炉钳朝向，绕到监工背后。",-509,22,317,ShieldRunes.Rune.EMBER,List.of()));
+        add(rows,new Relic("frost_keep","霜落寒弦",Material.BOW,"从霜线横移到防滑雪砖，避开减速。",-852,31,1686,null,List.of("frostnova","starbolt")));
+        add(rows,new Relic("jungle_covenant","翠藤引路刃",Material.IRON_SWORD,"向斜角穿出十字根须，避开毒圈。",-746,15,400,null,List.of("selfheal","frostnova")));
+        add(rows,new Relic("sky_watch","云阶流风盾",Material.SHIELD,"躲开贯穿前后的双向风道。",-1015,267,649,ShieldRunes.Rune.WIND,List.of()));
+        add(rows,new Relic("sunken_dynasty","沉沙巡夜弓",Material.BOW,"站到沙冕斜十字的空隙。",-263,63,384,null,List.of("night","starbolt")));
+        add(rows,new Relic("tide_sanctum","潮门回潮盾",Material.SHIELD,"内圈三格安全，也可以退到七格外。",-112,31,1324,ShieldRunes.Rune.TIDE,List.of()));
+        add(rows,new Relic("void_citadel","虚空折锋",Material.DIAMOND_SWORD,"投影和本体分两波，冒险档横移躲贯穿。",-64,66,368,null,List.of("blink","starbolt")));
+        add(rows,new Relic("winter_manor","永夜烛影剑",Material.IRON_SWORD,"站在二至四格之间，或远离六格范围。",-468,36,486,null,List.of("night","selfheal")));
         return Collections.unmodifiableMap(rows);
     }
 
