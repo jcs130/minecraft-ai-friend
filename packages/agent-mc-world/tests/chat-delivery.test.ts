@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { configureChatDedup, noteChatInput } from '../core/chat-dedup.ts';
 import { chatDeliveryMessage } from '../core/chat-delivery.ts';
 import { minecraftCommunicationEvent, type EventEnvelope } from '../src/contracts/index.ts';
 import { methodHarness } from './method-harness.ts';
@@ -50,6 +51,27 @@ it('sends the dedicated public and private chat without taking a held body queue
   } finally { r.close(); }
 });
 
+it('reopens listen-all whisper turns only for the recipient who replies', async () => {
+  const r = methodHarness('1.21.11');
+  try {
+    const bridge = Reflect.get(r.world, 'bridge');
+    bridge.connectionState = { ready: true };
+    configureChatDedup(bridge.bot, () => 120_000);
+    const tool = r.world.tools().find(t => t.name === 'mc_chat')!;
+    const send = (text: string, to: string) => tool.handler({ text, to }, { role: 'test', log: r.host.log });
+    await send('门装好了', 'Alex');
+    await send('谢谢你', 'Alex');
+    await send('营地见', 'Sam');
+    noteChatInput(bridge.bot, 'Sam', true);
+    noteChatInput(bridge.bot, 'Alex', false);
+    expect(await send('太棒了', 'Alex')).toMatchObject({ failed: true, data: { sent: false, terminal: true, retryable: false } });
+    expect(r.said).toHaveLength(3);
+    noteChatInput(bridge.bot, 'alex', true);
+    await send('门口有台阶', 'Alex');
+    expect(r.said).toHaveLength(4);
+  } finally { r.close(); }
+});
+
 it('keeps local presence distinct from public delivery and host playback', async () => {
   const r = methodHarness('1.21.1');
   try {
@@ -63,9 +85,15 @@ it('keeps local presence distinct from public delivery and host playback', async
     expect(await send('你好', 'Alex')).toMatchObject({ text: expect.not.stringContaining(hint) });
     bot.entities[42] = { type: 'player', username: 'Alex', position: bot.entity.position.offset(48, 0, 0) };
     expect(await send('一起走吗')).toMatchObject({ text: expect.not.stringContaining(hint) });
-    bot.entities[42].position.x += 1;
-    expect(await send('到村庄了')).toMatchObject({ text: expect.stringContaining(hint) });
-    expect(r.said).toHaveLength(4);
+    // The third unsolicited public turn is terminal, even with listen-all.
+    expect(await send('要再问一次吗')).toMatchObject({ failed: true, data: { sent: false, terminal: true, retryable: false } });
+    expect(r.said).toHaveLength(3);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001);
+    try {
+      bot.entities[42].position.x += 1;
+      expect(await send('到村庄了')).toMatchObject({ text: expect.stringContaining(hint) });
+      expect(r.said).toHaveLength(4);
+    } finally { clock.mockRestore(); }
   } finally { r.close(); }
 });
 

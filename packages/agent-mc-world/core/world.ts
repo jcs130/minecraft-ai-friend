@@ -1261,8 +1261,22 @@ export class MinecraftWorld implements World {
         };
       }
     }
-    // Enforce turn-based polite multiplayer cadence whenever chatListen filtering (mentioned/private) is active.
-    if (this.policy.get().chatListen === 'all') return null;
+    // Listening to everyone must not grant endless outbound turns. Allow a
+    // greeting + one follow-up per channel, not a new invitation on each
+    // movement packet. A real reply opens the floor again without waiting.
+    if (this.policy.get().chatListen === 'all') {
+      const windowMs = 120_000;
+      const recent = this.recentOutboundChats.filter(entry =>
+        entry.channel === parsed.channel && entry.epoch === currentEpoch
+        && (parsed.channel === 'public' || entry.to === toKey)
+        && now - entry.at < windowMs);
+      if (recent.length < 2) return null;
+      return {
+        remainingMs: Math.max(1, windowMs - (now - recent[recent.length - 2]!.at)),
+        ...(parsed.channel === 'public' ? { publicLimit: 'spacing' as const } : {}),
+        reason: '已经连续发过两条，对方还没接话。移动或挥手不等于同意。继续手头行动，勿改道私聊或重发。',
+      };
+    }
     // Global anti-burst guard (prevents 1-3s machine-gun double sends).
     if (this.lastOutboundMcChatAt > 0 && now - this.lastOutboundMcChatAt < 4_000) {
       const remainingMs = 4_000 - (now - this.lastOutboundMcChatAt);
@@ -10948,7 +10962,8 @@ export class MinecraftWorld implements World {
           noteChatInput(bot, username, false);
           this.noteDirectChatAddress(username, 'public');
           this.reopenMemoryWindow(3);
-        } else if (effectiveDeliver && !piggybackByClassifier && effectiveAddress === 'none' && this.isPlayerNearby(bot, username, 12)) {
+        } else if (!fromSelf && effectiveDeliver && !piggybackByClassifier && effectiveAddress === 'none' && this.isPlayerNearby(bot, username, 12)) {
+          if (this.policy.get().chatListen === 'all' && senderUuid && this.isSoleNearbyPlayer(bot, senderUuid, 12)) noteChatInput(bot, username, false);
           this.noteDirectChatAddress(username, 'public');
         }
         const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
