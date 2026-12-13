@@ -192,6 +192,17 @@ describe('combat duplicate-attack deduplication & proximity exit wording', () =>
       expect(standDownSpy).not.toHaveBeenCalled();
       expect(session.fighting).toBe(true);
 
+      // Repeating the current mode is not a change of plan.
+      for (const mode of ['melee', 'auto'] as const) {
+        const again = exec.submitDetailed([{ skill: 'attack', target: 'zombie', mode, noRetreat: false }], 'now');
+        expect(again.rejection).toMatchObject({ kind: 'wait', rule: 'combat.already-engaging' });
+      }
+      expect(standDownSpy).not.toHaveBeenCalled();
+      expect(session.fighting).toBe(true);
+      expect(session.activeAttackDuplicate({ skill: 'attack', target: 'zombie', mode: 'ranged' })).toBeNull();
+      expect(session.activeAttackDuplicate({ skill: 'attack', target: 'zombie', mode: 'kite' })).toBeNull();
+      expect(session.activeAttackDuplicate({ skill: 'attack', target: 'zombie', mode: 'melee', times: 1 })).toBeNull();
+      expect(session.activeAttackDuplicate({ skill: 'attack', target: 'zombie', mode: 'melee', entityId: 78 })).toBeNull();
       // Explicit override (weapon or different target) is NOT blocked by activeAttackDuplicate
       expect(session.activeAttackDuplicate({ skill: 'attack', target: 'zombie', weapon: 'bow' })).toBeNull();
       expect(session.activeAttackDuplicate({ skill: 'attack', target: 'zombie', noRetreat: true })).toBeNull();

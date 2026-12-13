@@ -3179,7 +3179,7 @@ export class Executor {
     if (first?.skill !== 'attack') return null;
     const match = this.opts.activeCombatMatch?.(first) ?? null;
     if (!match) return null;
-    return `自主战斗已在与${zhEntity(match.targetName)}(#${match.targetId})交战中，本次未重复派发 attack，也不打断当前战斗和挂起中的原任务；待交战结束后会自动恢复原任务并送达战斗回执（如需指定特殊武器/模式/noRetreat 再显式下达）`;
+    return `自主战斗已在与${zhEntity(match.targetName)}(#${match.targetId})交战中，保留当前动作与挂起任务。相同打法无需重发 attack；战后按原断点续做并送达回执。`;
   }
 
   /** An immediate attack needs a current target before it may cancel unrelated work. */
