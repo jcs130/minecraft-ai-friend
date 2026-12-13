@@ -7,7 +7,7 @@ import type { NormalizedBlueprint } from '../core/blueprint.ts';
 import { billForSteps, blueprintStepStateMatches, compileBlueprint, diffBlueprint, remainingPlacementBillSteps } from '../core/blueprint-plan.ts';
 import { suggestBlueprintSubstitute } from '../core/blueprint-patch.ts';
 import { clearBlueprintConflicts, runBlueprintStep } from '../core/skills-build.ts';
-import { canPourFrom, checkChannel, sameObstruction, sourceAt, waterDisplacement } from '../core/blueprint-irrigation.ts';
+import { irrigationUseSite, irrigationRim, treadIrrigationRim, canPourFrom, checkChannel, sameObstruction, sourceAt, waterDisplacement } from '../core/blueprint-irrigation.ts';
 
 const bed: NormalizedBlueprint = {
   size_xyz:[5,2,1], site_mode:'new',
@@ -95,5 +95,53 @@ describe('irrigated site repair',()=>{
     bot.activateItem=vi.fn();
     await expect(runBlueprintStep(bot,water,[0,0,0],{} as SkillContext,site)).resolves.toBeNull();
     expect(bot.activateItem).not.toHaveBeenCalled();
+  });
+});
+
+it('keeps manual water off the plants, open air and tops of plugged channels in a bound farm only',()=>{
+  const ctx={blueprints:()=>({keys:()=>[site.key],get:()=>site})} as unknown as SkillContext;
+  const floor={x:1,y:0,z:0};
+  expect(irrigationUseSite(ctx,floor,target)).toBe(site);
+  expect(()=>irrigationUseSite(ctx,target,{...target,y:2})).toThrow('不是蓝图水渠');
+  expect(()=>irrigationUseSite(ctx,{x:0,y:2,z:0},{x:0,y:3,z:0})).toThrow('冲掉作物');
+  expect(()=>irrigationUseSite(ctx,{x:0,y:1,z:0},target)).toThrow('不是蓝图水渠');
+  expect(irrigationUseSite(ctx,{...floor,z:5},{...target,z:5})).toBeUndefined();
+  expect(irrigationUseSite({} as SkillContext,floor,target)).toBeUndefined();
+});
+
+describe('fenced channel access', () => {
+  const fence = {x:4,y:1,z:0};
+  const channel = {x:3,y:1,z:0};
+  function fenced(extra:Record<string,string>={}) {
+    const bot=body({'4,1,0':'oak_fence','3,1,0':'water#1',...extra});
+    const read=bot.blockAt;
+    bot.blockAt=p=>{
+      const b=read(p);
+      if(b?.name==='oak_fence') b.shapes=[[0.375,0,0,0.625,1.5,1]];
+      return b;
+    };
+    bot.entity.position=new Vec3(5.5,1,0.5);
+    bot.entity.onGround=true;
+    return bot;
+  }
+  it('can only see the channel floor from the actual half-height rim',()=>{
+    const bot=fenced(), floor={...channel,y:0};
+    expect(canPourFrom(bot,floor)).toBe(false);
+    expect(irrigationRim(bot,site,[0,0,0],channel)[0].path).toEqual([fence]);
+    bot.entity.position=new Vec3(4.5,2.5,.5);
+    expect(irrigationRim(bot,site,[0,0,0],channel)[0].start).toBeUndefined();
+    expect(canPourFrom(bot,floor)).toBe(true);
+  });
+  it('does not route through absent rails, overhead obstructions or an unplanned fence',()=>{
+    expect(irrigationRim(fenced({'4,1,0':'air'}),site,[0,0,0],channel)).toEqual([]);
+    expect(irrigationRim(fenced({'4,3,0':'stone'}),site,[0,0,0],channel)).toEqual([]);
+    expect(irrigationRim(fenced(),site,[0,1,0],channel)).toEqual([]);
+    expect(irrigationRim(fenced({'4,1,0':'oak_fence_gate'}),site,[0,0,0],channel)).toEqual([]);
+  });
+  it('always releases movement on cancellation before the next rim cell',async()=>{
+    const bot=fenced();
+    bot.setControlState=vi.fn();
+    await expect(treadIrrigationRim(bot,{aborted:()=>true} as SkillContext,fence,true)).rejects.toThrow();
+    for(const k of ['jump','forward','sneak'])expect(bot.setControlState).toHaveBeenCalledWith(k,false);
   });
 });

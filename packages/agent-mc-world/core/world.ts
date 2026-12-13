@@ -7656,7 +7656,32 @@ export class MinecraftWorld implements World {
     const world = this.checkWorld(bot);
     const parsed = parseChecks(args, world.knowsBlock);
     if ('error' in parsed) return `[mc_check 失败] ${parsed.error}`;
-    return renderChecks(parsed, world);
+    const report = renderChecks(parsed, world);
+    // "is: water" is an identity assertion, not a source-level or site verdict.
+    // Preserve its literal result even when a caller queried the foundation.
+    const probes = parsed.flatMap(a => a.ok && a.assert.kind === 'at' && a.assert.is === 'water' ? [a.assert.at] : []);
+    if (!probes.length) return report;
+    for (const {key} of this.blueprints?.list?.() ?? []) {
+      const site = this.checkSite(key);
+      if (!site?.anchor || !site.plan.steps.some(step => step.item === 'water_bucket')) continue;
+      const [ax,ay,az] = site.anchor;
+      const [width,height,depth] = site.blueprint.size_xyz;
+      const local = probes.filter(([x,y,z]) => x>=ax && x<ax+width && z>=az && z<az+depth && y>=ay-1 && y<=ay+height);
+      if (!local.length) continue;
+      const layers = site.blueprint.layers;
+      const channel = (x:number,y:number,z:number) => {
+        const expected = layers[y-ay]?.[z-az]?.[x-ax];
+        return !!expected && blockIdOf(normalizeBlockName(expected)) === 'minecraft:water';
+      };
+      const wrongLayer = local.find(([x,y,z]) => !channel(x,y,z) && (channel(x,y+1,z) || channel(x,y-1,z)));
+      const hint = wrongLayer ? '该列设计水层 Y=' +
+        (channel(wrongLayer[0],wrongLayer[1]+1,wrongLayer[2]) ? wrongLayer[1]+1 : wrongLayer[1]-1)
+        + '，所查 Y=' + wrongLayer[1] + ' 不是水层，勿据此开挖或倒水。' : '';
+      const measured = this.currentIrrigation(key);
+      return report + '\n[蓝图 ' + key + '] ' + hint + '单格有水不等于源水或全图完工。'
+        + (measured ? measured.summary : '按蓝图整体验收，当前没有完整现场读数。');
+    }
+    return report;
   }
 
   /**
@@ -9049,7 +9074,8 @@ export class MinecraftWorld implements World {
       + '，可循环用桶，以此为准，勿照旧估算造桶）'
       + (needs.length > 0 ? '；其余待施工用料 ' + needs.slice(0,4).join('、') + (needs.length > 4 ? '等' : '') : '；其余用料无需再收集')
       + (blocks ? '；占格 ' + blocks + '。如继续，核准后用原蓝图 build confirm:true 按格处理，勿整片挖' : '');
-    return { remaining, text };
+    const summary = '全图 ' + d.matched + '/' + d.total + ' 格，待补源水 ' + water + ' 格' + (blocks ? '，占格 ' + blocks : '');
+    return { remaining, text, summary };
   }
 
   protected blueprintNoteOf(key: string): string | null {

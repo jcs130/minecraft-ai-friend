@@ -8,7 +8,7 @@ import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { trackBoatDeltaBase } from './boat-delta.ts';
 import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
-import { canPourFrom, sourceAt } from './blueprint-irrigation.ts';
+import { canPourFrom, checkChannel, irrigationUseSite, sourceAt } from './blueprint-irrigation.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { clearBoatDock, clearParkedBoat, finishBoatDock, noteBoatDock, recordParkedBoat, recordPlacedBoat, trackBoatPassengers,
@@ -1225,6 +1225,13 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     const requestedCell = resolveAt(bot, call.at);
     const alignedCell = held ? farmingClickCell(bot, requestedCell, held, call.face) : null;
     const cell = alignedCell ?? requestedCell;
+    const irrigation = held === 'water_bucket' && !ctx.blueprintPlacement
+      ? irrigationUseSite(ctx, cell, cellOnFace(cell, call.face ?? USE_FACE)) : undefined;
+    if (irrigation?.anchor) {
+      const out = cellOnFace(cell, 'up');
+      if (sourceAt(bot, out)) throw new SkillNoop(cellText(out) + ' 已是源水，不重复浇灌');
+      checkChannel(bot, out, irrigation, irrigation.anchor);
+    }
     const alignmentNote = alignedCell
       ? `（请求的 ${cellText(requestedCell)} 是空气，实际对准下方 ${cellText(cell)}）` : '';
     // 末影之眼只有点末地传送门框架是放进去;at 指别的格照样扔,它自己朝要塞飞,不往 at 去
@@ -1359,12 +1366,13 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       const pourReadback = pouring ? blockUseReadback(bot, cell, face,
         '桶倒空只证明库存变化；服务端沿视线选择落点，水源位置与灌溉范围须按现场读数核对') : null;
       // Revalidate at dispatch after equip, navigation and the look packet.
-      const pour = pouring && held === 'water_bucket' && ctx.blueprintPlacement && face === 'up'
+      const pour = pouring && held === 'water_bucket' && (ctx.blueprintPlacement || irrigation) && face === 'up'
         ? async () => {
           checkAbort(ctx);
           const out = { ...cell, y: cell.y + 1 };
           const now = blockAtCell(bot, out);
           if (sourceAt(bot, out)) return;
+          if (irrigation?.anchor) checkChannel(bot, out, irrigation, irrigation.anchor);
           if (!now || (!AIR_NAMES.has(now.name) && now.name !== 'water') || !canPourFrom(bot, cell)) {
             throw new SkillBlocked(cellText(out) + ' 水渠占格或视线变化，未倒水');
           }
@@ -1378,6 +1386,9 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
         pour,
       );
       await sleep(USE_SETTLE_MS);
+      if (irrigation && !sourceAt(bot, cellOnFace(cell, face))) {
+        throw new SkillBlocked('未确认蓝图渠格成为源水，勿重复倒水。' + (pourReadback?.() ?? ''));
+      }
       const scoopHead = `${label}右键了 ${cellText(cell)} 的${zhName(target.name)}`
         + `${fluidFact ? `(${fluidFact})` : ''}`;
       const scoopNote = useInvNote(beforeScoop, bot);

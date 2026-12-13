@@ -1592,14 +1592,14 @@ export async function runBlueprintStep(
       if (plug && sameObstruction(plug, worldStateAt(bot, channel))) {
         // Approach the *top* of the plug, then use normal visibility, ACL and
         // storage checks. Never excavate the perimeter just to gain access.
-        await approachPour(bot, channel, innerCtx, site.key);
+        await approachPour(bot, channel, innerCtx, site.key, {site,anchor,channel});
         if (sameObstruction(plug, worldStateAt(bot, channel))) {
           await clearBlueprintConflicts(bot, [plug], innerCtx, [], { siteKey:site.key, confirmed:true });
         }
       }
       if (sourceAt(bot, channel)) continue;
       checkChannel(bot, channel, site, anchor);
-      await approachPour(bot, {x:target[0],y:target[1],z:target[2]}, innerCtx, site.key);
+      await approachPour(bot, {x:target[0],y:target[1],z:target[2]}, innerCtx, site.key, {site,anchor,channel});
       checkAbort(ctx);
       if (sourceAt(bot, channel)) continue;
       checkChannel(bot, channel, site, anchor);
@@ -3238,6 +3238,7 @@ export async function skillBuildBlueprint(
 
   // ── 回读验收(完成或阶段停都做) ────────────────────────────────────────
   const entries: ReadbackEntry[] = [];
+  let regrown = 0;
   let capped = false;
   for (const step of site.plan.steps) {
     if (!done.has(step.index)) continue;
@@ -3247,6 +3248,10 @@ export async function skillBuildBlueprint(
           if (entries.length >= BLUEPRINT_READBACK_CAP) { capped = true; break; }
           const pos = toWorld(anchor, [x, y, z]);
           const state = worldStateAt(bot, { x: pos[0], y: pos[1], z: pos[2] });
+          if (step.cultivationBase && state && blockIdOf(normalizeBlockName(state)) === 'minecraft:grass_block') {
+            regrown++;
+            continue;
+          }
           entries.push({
             pos,
             expected: readbackState(step.state),
@@ -3275,7 +3280,7 @@ export async function skillBuildBlueprint(
     `${cellText({ x: e.pos[0], y: e.pos[1], z: e.pos[2] })} 该是 ${e.expected},现在是 ${e.actual ?? '读不到'}`);
   const readback = entries.length === 0
     ? ''
-    : `回读 ${back.exact}/${back.total} 格逐格全同`
+    : (regrown ? '另有 ' + regrown + ' 格土基自然长草，支撑合格；' : '') + `回读 ${back.exact}/${back.total} 格逐格全同`
       + `${back.drift > 0 ? `,drift ${back.drift}${drift ? `(${drift})` : ''}` : ''}`
       + `${back.failed > 0 ? `,失败 ${back.failed}(${failed.join(';')})` : ''}`
       + `${capped ? `(只回读了前 ${BLUEPRINT_READBACK_CAP} 格)` : ''}。`;

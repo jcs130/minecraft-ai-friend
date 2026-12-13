@@ -93,8 +93,13 @@ it('supersedes stale procurement estimates with nearby channel evidence after a 
   };
   expect(read('construction')).toContain('待补源水 1 格');
   expect(read('construction')).toContain('其余用料无需再收集');
+  const waterProbe = (y:number) => w.runCheck({checks:[{at:[4,y,8],is:'water'}]});
+  expect(waterProbe(64)).toContain('设计水层 Y=65，所查 Y=64 不是水层');
+  expect(waterProbe(65)).toContain('全图 17/18 格，待补源水 1 格');
+  expect(waterProbe(65)).not.toContain('不是水层');
   expect(w.goalTable().list).toHaveLength(0);
   bot.blockAt=previous;
   level('minecraft:other');
+  expect(waterProbe(65)).not.toContain('设计水层');
   expect(read('construction')).toBeUndefined();
 });
