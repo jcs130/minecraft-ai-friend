@@ -12,7 +12,7 @@ import { CombatSession, footingAhead, shouldPressureRangedInsteadOfFlee, type Co
 import type { CombatRangedActions } from '../core/combat.ts';
 import { BowController, type RangedTarget } from '../core/ranged.ts';
 import { MinecraftLog } from '../core/log.ts';
-import { Executor, type TaskReport } from '../core/executor.ts';
+import { Executor, escapeClearProbe, type TaskReport } from '../core/executor.ts';
 import { skillEat } from '../core/skills-craft.ts';
 import { skillAttack } from '../core/melee.ts';
 import type { CombatResult } from '../core/combat-observation.ts';
@@ -2154,6 +2154,90 @@ describe('空手低血:挨打的默认反应改成脱离', () => {
     expect(events[0].text).not.toContain('抄家伙');
     expect(diag.after(0).some((e) => e.event === 'barehand-flee')).toBe(true);
     session.stop();
+  });
+
+  it('explicit onHurt fight defends one adjacent mob without changing armed proactive entry', async () => {
+    const mob = foe(7, 'zombie', 2.2);
+    const { bot, attacks } = bareHanded([mob], 20);
+    const { session, calls, events } = rig(bot, { fight: 'armed', onHurt: 'fight' });
+    try {
+      session.start();
+      await sleep(300);
+      expect(session.active).toBe(false);
+      expect(session.onHurtBy(7, 'zombie')).toBe(true);
+      expect(session.fighting).toBe(true);
+      expect(events[0].text).toContain('就近还手');
+      (bot as Bot).entity.velocity.y = -0.1; // Mock physics has no jump descent.
+      await drive(bot, 700);
+      session.onHurtBy(7, 'zombie');
+      expect(session.fighting).toBe(true);
+      expect(attacks).toContain(7);
+      expect(calls.suspended).toBe(1);
+      mob.position.x = 10;
+      const before = attacks.length;
+      await drive(bot, 400);
+      expect(attacks).toHaveLength(before);
+      expect((bot as Bot).controlState.forward).toBeFalsy();
+    } finally { session.stop(); }
+  });
+
+  it.each([
+    ['zombie', 2, 9, false, false],
+    ['zombie', 2, 20, false, true],
+    ['creeper', 2, 20, false, false],
+    ['skeleton', 7, 20, true, false],
+    ['zombie', 2, 20, true, false],
+    ['warden', 2, 20, false, false],
+  ] as const)('unarmed defense does not override risk for %s at %s (hp=%s, projectile=%s, second=%s)', (name,x,hp,projectile,second) => {
+    const { bot } = bareHanded([foe(7, name, x), ...(second ? [foe(8,'zombie',-1)] : [])], hp);
+    const { session } = rig(bot, { onHurt:'fight', fight:'armed' });
+    try {
+      session.onHurtBy(7,name,projectile);
+      expect(session.reactionState().retreating).toBe(true);
+    } finally { session.stop(); }
+  });
+
+  it('coalesces a second flee before any preemption, releases the guard on stall', async () => {
+    const { bot } = bareHanded([foe(7,'zombie',2)],20);
+    const { session } = rig(bot,{onHurt:'flee'});
+    const stopCombat = vi.fn();
+    let id = 0;
+    const exec = new Executor({getBot:()=>bot as never, nextId:()=>++id, log,report(){},
+      activeRetreat:()=>session.ownsRetreat(),stopCombat});
+    try {
+      session.onHurtBy(7,'zombie');
+      for (const distance of [40,50,60]) {
+        const r = exec.submitDetailed([{skill:'flee',distance}], 'now');
+        expect(r.accepted).toBe(false);
+        expect(r.rejection).toMatchObject({kind:'wait',rule:'combat.already-escaping'});
+      }
+      expect(stopCombat).not.toHaveBeenCalled();
+      expect(session.reactionState().retreating).toBe(true);
+      await sleep(1600);
+      expect(session.ownsRetreat()).toBe(false);
+    } finally { exec.shutdown(); session.stop(); }
+  });
+
+  it('requires sustained dry footing, distance, and no new threat to end long flight', () => {
+    const { bot } = bareHanded([],20);
+    const b = bot as unknown as Bot;
+    const clear = escapeClearProbe(b,{x:0,z:0});
+    expect(clear(100)).toBe(false);
+    b.entity.position.x = 16;
+    expect(clear(500)).toBe(false);
+    expect(clear(1000)).toBe(false);
+    b.entities[7] = foe(7, 'zombie', 17) as never;
+    expect(clear(1500)).toBe(false);
+    delete b.entities[7];
+    expect(clear(1700)).toBe(false);
+    expect(clear(2200)).toBe(false);
+    b.entity.onGround = false;
+    expect(clear(2700)).toBe(false);
+    b.entity.onGround = true;
+    expect(clear(2900)).toBe(false);
+    expect(clear(4200)).toBe(false);
+    expect(clear(4700)).toBe(false);
+    expect(clear(5200)).toBe(true);
   });
 
   it('空手第一击后即撤退，不等到低血', () => {

@@ -1526,6 +1526,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let done = false;
   let timedOut = false;
   let stalled: Stall | null = null;
+  let clearedEscape = false;
   let noPath = false;
   let noPathEmpty = false;
   // Upstream goto resolves an empty noPath result before checking its status.
@@ -1573,6 +1574,13 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       // 中止由发起方撤销目标；watchdog 仅处理 deadline 与原地打转。
       if (ctx.aborted()) return;
       const now = Date.now();
+      if (ctx.escapeClear && ctx.escape.active && bot.pathfinder.goal === goal
+        && goalOwnerOf(bot)?.goal === goal && goalOwnerKind(bot) === 'task'
+        && !boundaryBlocked() && ctx.escapeClear(now)) {
+        clearedEscape = true;
+        dropGoal(bot, 'task', '已在干地持续脱离近敌', ctx.diag);
+        return;
+      }
       // Human-pace rest (movement-pace): standing still on purpose is neither a stall nor lost time.
       const pacer = (bot as unknown as { _movementPacer?: { restingMs(): number } })._movementPacer;
       const resting = pacer ? pacer.restingMs() : 0;
@@ -1660,6 +1668,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     const support = supportBlocked();
     if (support) throw new PathSupportBlocked(support);
     if (stalled) throw stallError(stalled);
+    if (clearedEscape) return;
     if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
     const enclosed = searchFailed ? describeSelfEnclosure(bot) : null;
     throw new SkillBlocked(
@@ -1686,6 +1695,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   }
   // 撤目标之后 goto 也可能是 resolve 而不是 reject,两条路都要认这份卡住
   if (stalled) throw stallError(stalled);
+  if (clearedEscape) return;
   if (!travelGoalReached(bot, goal)) {
     const searchFailed = noPath && bot.pathfinder.goal === goal && goalOwnerOf(bot)?.goal === goal;
     dropGoal(bot, 'task', '收尾校验没到目标格', ctx.diag);

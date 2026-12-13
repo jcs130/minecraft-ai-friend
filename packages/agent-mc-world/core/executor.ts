@@ -635,6 +635,36 @@ function firstRouteAfterOpenDoors(steps: readonly SkillCall[], bot: Bot): { x: n
 const BLOCKED_HEADLINE_WINDOW_MS = 60 * 60_000;
 const BLOCKED_HEADLINE_MIN = 5;
 
+const FLEE_THREAT_RADIUS = 18;
+
+/** Flee is relative to threats. A large requested distance is a budget, not
+ * a destination to keep chasing after the threat is gone. No extra timer. */
+export function escapeClearProbe(bot: Bot, from: { x: number; z: number }): (now: number) => boolean {
+  let clearSince: number | undefined;
+  let lastSample = 0;
+  return now => {
+    if (now - lastSample > 600 || now < lastSample) clearSince = undefined;
+    lastSample = now;
+    try {
+      const entity = bot.entity;
+      const p = entity.position;
+      const hazard = hazardTouch(bot);
+      if (!entity.onGround || bodyInWater(bot) || hazard.touching || hazard.onFire || hazard.submerged
+        || Math.hypot(p.x - from.x, p.z - from.z) < 12 || !standableCell(bot, feetOf(bot))
+        || (nearestHostileTo(bot, p)?.d ?? Infinity) <= FLEE_THREAT_RADIUS) {
+        clearSince = undefined;
+        return false;
+      }
+      clearSince ??= now;
+      return now - clearSince >= 1000;
+    } catch {
+      // Unloaded chunks or a changing body cannot prove a safe exit.
+      clearSince = undefined;
+      return false;
+    }
+  };
+}
+
 /** flee 的自身时限那一路。定时器 unref,不拖住进程退出 */
 function fleeDeadline(startedAt: number): Promise<'timeout'> {
   return new Promise<'timeout'>((resolve) => {
@@ -1128,7 +1158,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const me = bot.entity.position;
       const nearest = nearestHostileTo(bot, me);
       if (!nearest) throw new SkillNoop('附近 32 格内没有敌对生物,不用逃');
-      if (nearest.d > 18) {
+      if (nearest.d > FLEE_THREAT_RADIUS) {
         throw new SkillNoop(`最近敌对生物(${zhEntity(nearest.e.name ?? '')})已在 ${Math.round(nearest.d)} 格外，暂无近身威胁，无需盲目逃跑`);
       }
       ctx.escape.active = true;
@@ -1168,7 +1198,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           // 不熬满 gotoGoal 借来的两分钟。迟到的 gotoGoal 拒绝单独接住,
           // 不让它在超时胜出之后变成未捕获拒绝。
           let routeError: unknown = null;
-          const travel = gotoGoal(bot, lastGoal, ctx)
+          const travel = gotoGoal(bot, lastGoal, call.distance > 24
+            ? { ...ctx, escapeClear: escapeClearProbe(bot, from) } : ctx)
             .then(() => 'arrived' as const)
             .catch((err: unknown) => {
               routeError = err;
@@ -1198,7 +1229,11 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         releasePosture();
       }
       const at = bot.entity.position;
-      return `甩开了${zhEntity(nearest.e.name ?? '它')},现在在 (${Math.round(at.x)}, ${Math.round(at.y)}, ${Math.round(at.z)})`;
+      const remaining = nearestHostileTo(bot, at);
+      const result = remaining && remaining.d <= FLEE_THREAT_RADIUS
+        ? `附近仍有${zhEntity(remaining.e.name ?? '敌对生物')}（${Math.round(remaining.d)} 格），未确认安全`
+        : '周围18格暂未发现敌对生物';
+      return `实际移动${Math.round(Math.hypot(at.x - from.x, at.z - from.z))}格，${result}，现在在 (${Math.round(at.x)}, ${Math.round(at.y)}, ${Math.round(at.z)})`;
     }
     case 'surface': {
       // 下界 y=127 是基岩顶,「露天」这件事不存在;不拦她耗满 8 秒跳键才发现
@@ -2331,6 +2366,8 @@ interface ExecutorOptions {
   stopCombat?: (firstStep: SkillCall) => string | null;
   /** 检查当前活跃的自主战斗是否已经在迎战与该 attack 相同的目标，避免自抢占中断挥砍与挂起任务。 */
   activeCombatMatch?: (firstStep: SkillCall) => { targetName: string; targetId: number } | null;
+  /** Only true while automatic retreat still has a fresh, live body owner. */
+  activeRetreat?: () => boolean;
   /** Search cache namespace. A realm or connection-generation change invalidates all sightings. */
   searchContext?: () => { connectionGeneration: number; realm: string };
 }
@@ -2739,6 +2776,7 @@ export class Executor {
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
       ?? refusal(duplicate?.text, 'queue.pending')
+      ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
@@ -3118,6 +3156,17 @@ export class Executor {
     this.storageIntents = this.storageIntents.filter((entry) => at - entry.at < 30_000);
     this.storageIntents.push(...intents);
     if (this.storageIntents.length > 32) this.storageIntents.splice(0, this.storageIntents.length - 32);
+  }
+
+  private duplicateEscapeNote(steps: readonly SkillCall[]): string | null {
+    const first = steps[0];
+    if (steps.length !== 1 || first?.skill !== 'flee' || (first.posture && first.posture !== 'auto')) return null;
+    const task = this.task;
+    if (task && !task.flag.aborted && task.escape.active && task.steps[task.stepIndex]?.skill === 'flee') {
+      return `任务 #${task.id} 已在撤离，保留原路线与时限，不追加或重启 flee。等原任务回执再判断。`;
+    }
+    if (!this.opts.activeRetreat?.()) return null;
+    return '自动撤离正在执行，未重启 flee，挂起任务保留。待脱离或受阻再判断，不用逐次加大距离。';
   }
 
   /** 自主战斗已在实际交战同一目标时，不接受多余的单步 attack 自抢占当前挥砍与挂起任务。 */

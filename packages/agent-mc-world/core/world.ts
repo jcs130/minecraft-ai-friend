@@ -3403,6 +3403,7 @@ export class MinecraftWorld implements World {
       // queue:"now" 夺手:战斗当场交还身体,不再走"腾出手就做"
       stopCombat: (firstStep) => this.combat?.standDown(firstStep) ?? null,
       activeCombatMatch: (firstStep) => this.combat?.activeAttackDuplicate(firstStep) ?? null,
+      activeRetreat: () => this.combat?.ownsRetreat() ?? false,
       getChests: () => this.chestBook(),
       directionalSweeps: this.directionalSweeps,
       works: this.works,

@@ -218,6 +218,8 @@ export interface SkillContext {
   fleeHealth: () => number;
   /** 技能正在脱身(flee/surface/战斗撤退)时置 true:反射不抢占正在逃的任务 */
   escape: { active: boolean };
+  /** Optional early completion for this escape route only, not a general goto. */
+  escapeClear?: (now: number) => boolean;
   /** 主动攻击独占身体与弓租约；被动战斗层只观察，不重复接管。 */
   attack: {
     acquire(targetId: number): TaskAttackLease;

@@ -1660,7 +1660,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   },
   {
     name: 'flee',
-    doc: '{"skill":"flee","distance":24}                   远离最近的敌对生物（可用 posture:"sprint"/"walk"/"sneak" 指定逃离姿态）',
+    doc: '{"skill":"flee","distance":24}                   远离近敌，长途在干地脱险即停。已在撤离勿重复派发。可用 posture:"sprint"/"walk"/"sneak" 指定姿态',
     fields: [
       { key: 'distance', kind: 'int', lo: 1, hi: 128, def: 24, unit: '格' },
       {

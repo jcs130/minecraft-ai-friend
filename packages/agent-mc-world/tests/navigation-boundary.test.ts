@@ -63,13 +63,26 @@ it('reproduces pinned upstream retaining its old route after the same teleport w
   r.bot.pathfinder.setGoal(null); await vi.advanceTimersByTimeAsync(1); await result;
 });
 
+it.each(['1.21.1','1.21.11'])('uses the existing path watchdog for escape completion and releases its own goal (%s)', async version => {
+  const r = rig(version), goal = new pathfinderPkg.goals.GoalNearXZ(60, 0, 2);
+  const escapeClear = vi.fn(() => true);
+  const result = gotoGoalOnce(r.bot, goal, { aborted: () => false, escape: {active:true}, escapeClear } as never).catch(e => e);
+  await vi.advanceTimersByTimeAsync(550);
+  expect(escapeClear).toHaveBeenCalledTimes(1);
+  expect(await result).toBeUndefined();
+  expect(r.bot.pathfinder.goal).toBeFalsy();
+  expect(goalOwnerOf(r.bot)).toBeFalsy();
+});
+
 it('reports a boundary promptly and leaves a replacement goal owned by another action intact', async () => {
   const r = rig(), old = new pathfinderPkg.goals.GoalBlock(30, 64, 0);
-  const result = gotoGoalOnce(r.bot, old, { aborted: () => false } as never).catch(e => e);
+  const escapeClear = vi.fn(() => false);
+  const result = gotoGoalOnce(r.bot, old, { aborted: () => false, escape: {active:true}, escapeClear } as never).catch(e => e);
   await vi.advanceTimersByTimeAsync(300); r.position(100, 64, 100);
   const next = new pathfinderPkg.goals.GoalBlock(110, 64, 100);
   setOwnedGoal(r.bot, next, 'task', 'new task after relocation');
-  await vi.advanceTimersByTimeAsync(1);
+  escapeClear.mockReturnValue(true);
+  await vi.advanceTimersByTimeAsync(250);
   expect(await result).toMatchObject({ code: 'navigation-location-changed' });
   expect(r.bot.pathfinder.goal).toBe(next);
   expect((await result).message).not.toMatch(/跳跃范围|零推进|不可达$/);

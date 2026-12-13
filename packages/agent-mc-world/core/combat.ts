@@ -422,6 +422,8 @@ export class CombatSession {
   /** 撤退失败转身还手中:E2 血线对本场静默(血线的前提是"跑得掉",这里已经证伪) */
   private desperate = false;
   private hadCombatWeapon = false;
+  /** One verified contact, never permission to chase another mob or a player. */
+  private defensiveContact: Bot['entities'][number] | null = null;
   private rangedUnavailable = false;
   private rangedBlocked: { firstAt: number; reason: string; cause?: string } | null = null;
   private meleeEquip: { bot: Bot; weapon: string; startedAt: number; failed: boolean } | null = null;
@@ -562,6 +564,16 @@ export class CombatSession {
       .filter((f) => !noFight.has(f.name));
     const hit = foes.find((f) => matchesEntity(f.id, f.name));
     return hit ? { targetName: hit.name, targetId: hit.id } : null;
+  }
+
+  /** Keep the current escape path until it stalls. A deliberate posture change
+   * or a multi-step rescue is a new plan, handled by the normal admission path. */
+  ownsRetreat(now = Date.now()): boolean {
+    const bot = this.bot;
+    return this.state === 'retreating' && !!bot && bot === this.opts.getBot()
+      && this.alive(bot) && !this.bodyEnded(bot)
+      && (this.retreatWhy === 'creeper-fuse' || (now - this.retreatProgressAt < RETREAT_STALL_MS
+        && now - this.retreatStartedAt < RETREAT_MAX_MS));
   }
 
   reactionState(): { targetId: number | null; canStep: boolean; sinceHitMs: number | null; retreating: boolean } {
@@ -776,7 +788,9 @@ export class CombatSession {
     } // 已经在撤了,别叠加;伤害历史留在同一场里,逃不掉要转身
     if (this.state === 'fighting') {
       recordProvocation();
-      if (!this.desperate && this.bot && !this.bestMeleeWeapon(this.bot) && !this.rangedReady(this.bot)) this.retreatUnarmed();
+      if (!this.desperate && this.bot && !this.bestMeleeWeapon(this.bot) && !this.rangedReady(this.bot)
+        && !(this.defensiveContact && this.defensiveContact === attacker && !projectile
+          && this.contactDefenseAllowed(this.bot, t, attacker))) this.retreatUnarmed();
       return true;
     }
     if (this.tracking) {
@@ -856,6 +870,10 @@ export class CombatSession {
       return true;
     }
     if (bot?.entity && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)) {
+      if (!projectile && attacker && this.contactDefenseAllowed(bot, t, attacker)) {
+        recordProvocation();
+        return this.engage(name, true, 'fighting', undefined, attacker);
+      }
       this.bot = bot;
       recordProvocation();
       this.opts.suspendTasks(`战斗:空手受击,撤退`);
@@ -892,8 +910,21 @@ export class CombatSession {
     return engaged;
   }
 
+  // fight governs proactive entry. Only the separate, explicit onHurt policy
+  // can permit a short defensive response without ready equipment.
+  private contactDefenseAllowed(bot: Bot, t: CombatTuning, attacker: Bot['entities'][number]): boolean {
+    const name = attacker.name;
+    if (t.onHurt !== 'fight' || !name || !HOSTILE.has(name) || name === 'creeper'
+      || attacker.type === 'player' || !attacker.isValid || !attacker.position
+      || bot.entities[attacker.id] !== attacker || this.noFightSet(t).has(name) || this.reportOnlySet(t).has(name)
+      || (bot.health ?? 0) < engageFloor(t.fleeHealth) || bodyInWater(bot)
+      || aabbReach(bot, attacker) > Math.min(3, t.engageRadius)) return false;
+    const near = this.scan(bot, t, Math.max(4, t.engageRadius)).filter(f => f.visible);
+    return near.length === 1 && near[0]?.ent === attacker;
+  }
+
   private retreatUnarmed(): void {
-    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()})`, true, true);
+    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()}) 自动撤离已接管，别叠加 flee；安全后核对 mc_bag 和补给。`, true, true);
     this.opts.diag?.write({ lane: 'combat', event: 'barehand-flee',
       msg: '受击或交战中失去可用武器,撤退', data: { health: this.bot?.health } });
     this.beginRetreat('flee');
@@ -990,6 +1021,7 @@ export class CombatSession {
     hurt: boolean,
     initial: 'fighting' | 'tracking' = 'fighting',
     flat?: number,
+    defensiveContact?: Bot['entities'][number],
   ): boolean {
     const bot = this.opts.getBot();
     if (!this.alive(bot) || (this.active && this.bodyEnded(bot))) return false;
@@ -1029,6 +1061,7 @@ export class CombatSession {
     if (Date.now() < this.capCooldownUntil && !hurt) return false;
     this.bot = bot;
     this.state = initial;
+    this.defensiveContact = defensiveContact ?? null;
     this.meleeEquip = null;
     this.meleeEquipFallbackWeapon = null;
     this.retreatFromEquipFailure = false;
@@ -1112,6 +1145,8 @@ export class CombatSession {
       initial === 'tracking' ? `先和${zhEntity(firstName)}保持距离，跟进观察，不主动出手。`
       : rangedPressureEntry
         ? `血被打到 ${this.hp()}/${this.maxHp()} 了,远程火力下拉开只会挨箭——贴上打!${held}`
+        : defensiveContact
+          ? `按受击策略就近还手，目标是${zhEntity(firstName)}，没有可用武器，不追远。(生命 ${this.hp()}/${this.maxHp()})`
         : hurt
           ? `有只${zhEntity(firstName)}打过来了,我抄家伙还手!(生命 ${this.hp()}/${this.maxHp()}${held})`
           : trialClear
@@ -1427,7 +1462,16 @@ export class CombatSession {
     // E1:没怪了,滞后 3s 收工(防"炸完→退出→新怪→再进入"刷屏)。
     // 「没怪了」按退出口径算(见 exitFoes):远处那些没交过手的不算数,
     // 否则夜里 40 格内总有一只,这一局就永远收不了工。
-    const visibleFoes = foes.filter((f) => f.visible);
+    if (armed) this.defensiveContact = null;
+    const contact = this.defensiveContact;
+    if (contact && (t.onHurt !== 'fight' || (bot.health ?? 0) < engageFloor(t.fleeHealth)
+      || this.noFightSet(t).has(contact.name ?? '') || bodyInWater(bot)
+      || foes.some(f => f.visible && f.ent !== contact && f.flat <= Math.max(4, t.engageRadius)))) {
+      this.retreatUnarmed();
+      return;
+    }
+    const visibleFoes = foes.filter(f => f.visible && (!contact ||
+      (f.ent === contact && f.reach <= Math.min(3, t.engageRadius))));
     const clearPool = this.desperate ? visibleFoes : this.exitFoes(visibleFoes, t);
     for (const foe of clearPool) this.unresolvedSeen.set(foe.id, captureDeathTarget(foe.ent));
     if (clearPool.length === 0) {
@@ -2457,6 +2501,7 @@ export class CombatSession {
   // —— 撤退与收尾 ————————————————————————————————————————————
 
   private beginRetreat(why: 'flee' | 'mc_stop' | 'no-fight' | 'creeper-fuse', fromEquipFailure = false): void {
+    this.defensiveContact = null;
     this.cancelRanged();
     const bot = this.bot;
     if (!bot?.entity) { this.end('gone'); return; }
@@ -2884,6 +2929,7 @@ export class CombatSession {
     this.retreatFromEquipFailure = false;
     this.trackingLease = null;
     this.desperate = false;
+    this.defensiveContact = null;
     this.retreatBank = null;
     this.unhook();
     this.releaseWalkOnly?.();

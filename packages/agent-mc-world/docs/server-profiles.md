@@ -186,6 +186,29 @@ the object absent for deployments without a coordinator.
 
 ## Server pack boundary
 
+### Shared movement and self-preservation
+
+Each live body has one executor and one combat session. The session evaluates damage,
+visibility, equipment readiness and the selected policy. The executor arbitrates
+admission **before** cancelling queued tasks. Server packs supply scoped facts through
+the existing extension hooks (for example, a confirmed arena phase). Do not create
+a second movement loop or infer a rule from a server name. Consumers that embed the
+executor directly should pass both `activeCombatMatch` and `activeRetreat` from
+the same live session and dispose of that session on disconnect.
+
+- `fight` controls proactive entry. `onHurt` applies to confirmed damage.
+  An explicit `fight` response without ready equipment is limited to a single
+  nearby visible hostile mob. It does not authorize chasing other entities.
+- Redundant single-step `flee` requests return a wait receipt while the same
+  escape owns movement. No new task is started. A stalled automatic retreat
+  may yield to a new route. An explicit posture or a compound rescue remains
+  subject to the usual safety and admission checks.
+- A long `flee` can finish early after sustained dry, supported clearance.
+  Report displacement and the nearby threat reading separately. Neither a
+  path result nor a missing target proves a kill or completion of a larger goal.
+
+### Profile-specific knowledge and protocols
+
 Bind the selected profile before exposing tools or creating the client. An operator can provide a data-only guide in `servers.<id>.guide`. It has `profile` (equal to the profile ID), `title`, `revision` and an array of `{id,title,summary,text,reference}` entries. Use `mc_knowledge({source:"server",query:"travel"})` and then `mc_knowledge({source:"server",id:"travel"})`. Each result identifies the reference and whether the current world verified it. A profile without a guide returns `unavailable`. Shared vanilla and MineDojo sources are independent.
 
 A custom wire protocol belongs in the selected server extension. Use `BridgeOptions.onServerReady(bot,reconnect)` for optional per-connection announcements after authentication, spawn and PLAY readiness. Respawning on the same connection does not repeat the handshake. Own custom channels, command meanings, listeners and disposal in the extension. Keep the generic SDK usable with a third server that has neither plugin nor guide.

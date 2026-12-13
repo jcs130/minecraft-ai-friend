@@ -339,7 +339,7 @@ const POLICY_FIELDS: readonly PolicyField[] = [
     '挨打只播报不自动撤退生物名单：数组或 "default"（默认 ender_dragon）',
     'reportOnly ["ender_dragon",...] | "default" 挨打只报告不触发自动撤退的生物名单。'),
   enumField('onHurt', ON_HURT_MODES,
-    '受击时的自主反应：default 按现有还手/撤退规则；fight 尽量还手；flee 立刻撤退；report 只报不打断任务；ignore 忽略',
+    '受击反应：default 无可用装备时撤退；fight 尽量还手，空手仅防卫近身单怪；flee 立刻撤退；report 只报不打断任务；ignore 忽略',
     'onHurt    "default" | "fight" | "flee" | "report" | "ignore"  受击后的自主决策模式。'),
   enumField('stopMode', STOP_MODES,
     'mc_stop 停止战斗时的行为：retreat 撤离（默认）；halt 原地收手',
