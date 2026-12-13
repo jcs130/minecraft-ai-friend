@@ -23,3 +23,6 @@ export * from './harness2-service.ts';
 export * from './method-capability.ts';
 export * from './harness-evaluation.ts';
 export * from './practice-staging.ts';
+export * from './recovery-replay.ts';
+export * from './recovery-method.ts';
+export * from './recovery-loop.ts';

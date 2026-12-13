@@ -1431,6 +1431,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
   }
 }
 
+import { recoveryInput, type RecoveryInput } from './recovery-input.ts';
+
 /** 执行器 → World 的汇报。text 已渲染好,World 包成 minecraft.task 事件。 */
 export interface TaskReport {
   [WATER_RETRY_KEY]?: string | null;
@@ -1444,7 +1446,7 @@ export interface TaskReport {
   progress?: TaskEffectProgress;
   /** Last completed step of a successful task. */
   lastSkill?: SkillCall['skill'];
-  steps?: Array<{ step: number; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
+  steps?: Array<{ step: number; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
     detail?: { text: string; chars: number; truncated: boolean }; observedEffect?: ObservedEffect;
     decision?: StepDecision; observation?: Record<string,unknown> }>;
   /** 同形状任务在短时间内再次未达整体目标时，附上上一回的受阻事实。 */
@@ -6519,7 +6521,7 @@ export class Executor {
           // Keep readback separate from the skill verdict. A right-click may complete while
           // its target stays unchanged; invisible server effects and missing reads stay unknown.
           const effectCell = tread ? [tread.x, tread.y, tread.z] as [number, number, number] : null;
-          const effectDimension = normalizeDimension(dimensionOf(bot));
+          const effectDimension = worldDimensionOf(bot);
           const effectBefore = ('dryRun' in call && call.dryRun)
             || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell);
           let skillResult: string;
@@ -6528,7 +6530,7 @@ export class Executor {
             if (run.skill === 'observe') observations.set(i, JSON.parse(skillResult));
           }
           finally {
-            if (effectBefore && !ctx.aborted() && normalizeDimension(dimensionOf(bot)) === effectDimension)
+            if (effectBefore && !ctx.aborted() && worldDimensionOf(bot) === effectDimension)
               effectReadbacks.set(i, observedEffect(call.skill, effectDimension, effectCell, effectBefore, sampleEffect(bot, effectCell)));
           }
           if (ctx.aborted()) return;
@@ -7129,6 +7131,9 @@ export class Executor {
     this.opts.report({ ...report, text,
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
       ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+        ...(observedEffect ? recoveryInput(t.steps[step-1], observedEffect,
+          outcome==='fail' && bot && worldDimensionOf(bot)===observedEffect.dimension
+            ? item=>this.chestBook()?.itemSources(observedEffect.dimension,item) : undefined) : {}),
         ...(decision ? { decision } : {}), ...(observation ? { observation } : {}),
         ...(detail ? { detail } : {}),
         ...(observedEffect ? { observedEffect } : {}) })) } : {}),

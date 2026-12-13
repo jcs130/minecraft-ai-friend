@@ -12,6 +12,7 @@ export interface PracticeSnapshot {
   health: number | null; inventory: Record<string, number> | null;
 }
 export type PracticeGoal =
+  | { kind: 'recovery-replay'; maxHealthLoss: 0 }
   | { kind: 'reach'; dimension: string; position: { x: number; y: number; z: number }; radius: number; maxHealthLoss: number }
   | { kind: 'inventory-gain'; item: string; count: number; maxHealthLoss: number };
 export interface PracticeCase { id: string; snapshotId: string; environmentVersion: string; goal: PracticeGoal }
@@ -28,6 +29,8 @@ export interface PracticeTrial {
   sdkCalls?:number|null;
   /** Original action failures and work counts supplied to the optimizer with training observations. */
   feedback?:PracticeFeedback;
+  /** Deterministic non-body probe execution, never a movement or inventory gain. */
+  replay?: { checks: number; passed: number };
 }
 export interface PracticeExecutionPort {
   readonly binding: PracticeBinding;
@@ -50,7 +53,9 @@ export function validatePracticeCase(value: PracticeCase): void {
     || typeof value.environmentVersion!=='string' || !/^[A-Za-z0-9_.:/+-]{1,100}$/.test(value.environmentVersion)) throw Error('Invalid practice case identity');
   const g = value.goal;
   if (!g || !finite(g.maxHealthLoss) || g.maxHealthLoss < 0 || g.maxHealthLoss > 20) throw Error('Invalid health bound');
-  if (g.kind === 'reach') {
+  if (g.kind === 'recovery-replay') {
+    if (g.maxHealthLoss !== 0 || value.environmentVersion !== 'recovery-replay/v1') throw Error('Invalid recovery replay');
+  } else if (g.kind === 'reach') {
     if (!validPosition(g.position) || !finite(g.radius) || g.radius <= 0 || g.radius > 16 || typeof g.dimension !== 'string' || !g.dimension) throw Error('Invalid reach goal');
   } else if (g.kind !== 'inventory-gain' || !/^[a-z0-9_:]{1,100}$/.test(g.item) || !Number.isInteger(g.count) || g.count < 1) throw Error('Invalid inventory goal');
 }
@@ -61,6 +66,13 @@ export function assessPracticeTrial(trial: PracticeTrial, fixture: PracticeCase,
   const result = (reason: PracticeAssessment['reason'], achieved: boolean | null = null) => ({ achieved, reason, measurements });
   if (procedureHash(trial.binding) !== procedureHash(binding) || trial.caseId !== fixture.id) return result('binding-mismatch');
   if (!trial.completed || !trial.executionId || !trial.reference || trial.cleanup !== 'settled') return result('execution-incomplete');
+  if (fixture.goal.kind === 'recovery-replay') {
+    const r = trial.replay;
+    if (!r || fixture.environmentVersion!=='recovery-replay/v1' || !Number.isSafeInteger(r.checks) || !Number.isSafeInteger(r.passed)
+        || r.checks<1 || r.passed<0 || r.passed>r.checks || trial.endedAt<trial.startedAt || !finite(trial.endedAt-trial.startedAt)) return result('missing-observation');
+    measurements.elapsedMs=trial.endedAt-trial.startedAt;
+    return result('measured', r.passed === r.checks);
+  }
   const a = trial.before, b = trial.after;
   if (!a || !b || !finite(a.health) || !finite(b.health)) return result('missing-observation');
   if ([a,b].some(s => s.instanceId !== binding.instanceId || s.snapshotId !== fixture.snapshotId || s.environmentVersion !== fixture.environmentVersion)) return result('binding-mismatch');

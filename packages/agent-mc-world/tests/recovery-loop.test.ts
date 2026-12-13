@@ -1,0 +1,119 @@
+import {it,expect,afterEach} from 'vitest';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {RecoveryLoop, type RecoveryReceipt} from '../src/learning/recovery-loop.ts';
+import {RecoveryHistory,verifiedEffect,type RecoveryStep} from '../src/learning/recovery-method.ts';
+import {makeRecoveryReplay,parseProbeOrder,type RecoveryTrainer} from '../src/learning/recovery-replay.ts';
+import {assessPracticeTrial} from '../src/learning/practice.ts';
+import {recoveryInput} from '../core/recovery-input.ts';
+
+const dirs:string[]=[];
+afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true});});
+const world='minecraft:world_new';
+let clock=Date.now();
+const train:RecoveryTrainer=async()=>({order:['horizontal','inspect'],revision:'a'.repeat(64),calls:4,trials:6});
+function setup(custom:RecoveryTrainer=train){
+  const directory=mkdtempSync(join(tmpdir(),'recovery-'));dirs.push(directory);
+  const opts={directory,scope:{server:'example',world,agent:'robot'},train:custom,adopt:()=>true,now:()=>clock};
+  return {loop:new RecoveryLoop(opts),opts};
+}
+function step(success=false, x=20, dim=world):RecoveryStep{
+  return {skill:'goto',practiceInput:{horizontal:success,exact:false},outcome:success?'ok':'fail',why:success?null:'noStand',
+    observedEffect:{schema:'agent-mc-observed-effect/v1',skill:'goto',dimension:dim,at:[x,30,5],
+      before:{at:new Date(clock-100).toISOString(),position:[1,60,5],inventory:{},target:null},
+      after:{at:new Date(clock).toISOString(),position:[success?x:1,60,5],inventory:{},target:null},
+      changed:{target:false,position:success,inventory:false,window:false},coverage:'client-visible-only',
+      goalVerified:false,status:success?'changed':'unchanged'}};
+}
+function task(id:number,s=step()):RecoveryReceipt{return {id:'session:'+id,terminal:true,kind:'task',
+  phase:s.outcome==='ok'?'completed':'blocked',evidence:{steps:[s]}};}
+async function trained(loop:RecoveryLoop){
+  loop.observe(task(1));loop.observe(task(2));await loop.idle();
+  expect(loop.snapshot().slots.height?.method?.adopted).toBe(false);
+}
+it('the isolated score measures probe availability and abstention; no synthetic movement or inventory',async()=>{
+  const one={kind:'height' as const,ref:'a',options:['inspect','horizontal'] as ('inspect'|'horizontal')[]};
+  const binding={instanceId:'b',realm:'lab',account:'self',agent:'test',isolated:true as const};
+  expect(()=>makeRecoveryReplay(binding,one,one)).toThrow();
+  const {practice,fixtures,baseline}=makeRecoveryReplay(binding,one,{...one,ref:'b'});
+  for(const [order,pass] of [[['repeat'],false],[['horizontal'],false],[['inspect','horizontal'],false],[['horizontal','inspect'],true]] as const){
+    const trial=await practice.execute({trialId:'case',methodId:'test',candidate:{...baseline,params:{order}},fixture:fixtures[0],durationMs:100},new AbortController().signal);
+    const measured=assessPracticeTrial(trial,fixtures[0],binding);
+    expect(measured.achieved).toBe(pass);expect(measured.measurements.distance).toBeNull();
+    expect(measured.measurements.gained).toBeNull();
+  }
+  expect(parseProbeOrder({...baseline,code:'return somethingElse',params:{order:['horizontal']}})).toBeUndefined();
+});
+it('ignores duplicate, cancelled, nonterminal, cross-world, exact and unknown evidence',async()=>{
+  const {loop}=setup();
+  loop.observe(task(1));loop.observe(task(1));loop.observe({...task(2),phase:'cancelled'});
+  loop.observe({...task(3),terminal:false});loop.observe(task(4,step(false,3,'minecraft:overworld')));
+  loop.observe(task(5,{...step(),practiceInput:{exact:true}}));loop.observe(task(6,{...step(),observedEffect:undefined}));
+  await loop.idle();expect(loop.snapshot().events.map(e=>e.event)).toEqual(['observed']);
+});
+it('replays in the background once, requires a later matching real effect twice, then reuses after restart',async()=>{
+  const {loop,opts}=setup();await trained(loop);
+  expect(loop.observe(task(3))?.applied).toBe('horizontal');
+  clock+=200;
+  loop.observe(task(4,step(true,45)));
+  loop.observe({...task(5,step(true)),phase:'cancelled'});
+  expect(loop.snapshot().slots.height?.method?.wins).toBe(0);
+  loop.observe(task(6,step(true)));loop.observe(task(6,step(true)));
+  expect(loop.snapshot().slots.height?.method?.wins).toBe(1);
+  expect(loop.observe(task(7))?.adopted).toBe(false);
+  clock+=200;loop.observe(task(8,step(true)));
+  expect(loop.snapshot().slots.height?.method?.adopted).toBe(true);
+  loop.close();const again=new RecoveryLoop(opts);
+  expect(again.observe(task(9))?.adopted).toBe(true);
+  expect(new RecoveryLoop({...opts,scope:{...opts.scope,agent:'other'}}).snapshot().events).toEqual([]);
+  expect(new RecoveryLoop({...opts,scope:{...opts.scope,server:'other'}}).snapshot().events).toEqual([]);
+});
+it('does not count acceptance, no movement, old observation, expiry, or a different target',async()=>{
+  const {loop}=setup();await trained(loop);loop.observe(task(3));
+  loop.observe(task(4,step(true)));clock+=200;
+  const s=step(true);s.observedEffect!.after.position=[1,60,5];
+  loop.observe(task(5,s));loop.observe(task(6));clock+=301000;loop.observe(task(7,step(true)));
+  expect(loop.snapshot().slots.height?.method?.wins).toBe(0);
+});
+it('withdraws a method after two matching field failures and excludes its failed probe',async()=>{
+  const {loop}=setup();await trained(loop);
+  for(const n of [10,20]){
+    loop.observe(task(n));clock+=200;
+    loop.observe(task(n+1,{...step(),practiceInput:{horizontal:true}}));
+  }
+  expect(loop.snapshot().slots.height?.method).toBeUndefined();
+  expect(loop.snapshot().slots.height?.excluded).toEqual(['horizontal']);
+});
+it('cancels in-flight training on detach without resurrecting a late result',async()=>{
+  let resolve!:()=>void;
+  const latch=new Promise<void>(done=>{resolve=done});
+  const {loop}=setup(async(...args)=>{await latch;return train(...args)});
+  loop.observe(task(1));loop.observe(task(2));await Promise.resolve();
+  loop.close();resolve();await loop.idle();expect(loop.snapshot().slots.height?.method).toBeUndefined();
+});
+it('backs off failed optimizers and cannot count two steps as two distinct tasks',async()=>{
+  const {loop}=setup(async()=>{throw Error('offline')});
+  loop.observe({...task(1),evidence:{steps:[step(),step()]}});expect(loop.snapshot().starts).toHaveLength(0);
+  loop.observe(task(2));await loop.idle();for(let i=3;i<16;i++)loop.observe(task(i));
+  expect(loop.snapshot().starts).toHaveLength(1);
+});
+it('prefers recorded alternatives with a real gain and keeps secrets/commands out of the input',()=>{
+  const history=new RecoveryHistory(),e={...step().observedEffect!,skill:'take'};
+  expect(recoveryInput({skill:'chat',text:'private'} as any,e)).toEqual({});
+  const now=Date.now();
+  const input=recoveryInput({skill:'take',item:'coal',count:2} as any,e,()=>[
+    {x:1,y:64,z:4,observedAt:now-4_000_000},{x:1,y:64,z:5,observedAt:now}]);
+  const s={...step(),...input,skill:'take',why:'没取到',observedEffect:e};
+  const plan=history.incident(s,'ref',clock)!.plans[0];
+  expect(plan.next.at).toEqual([1,64,5]);
+  e.at=[1,64,5];s.outcome='ok';e.after.inventory={iron:2};expect(verifiedEffect(plan,s)).toBe(false);
+  e.after.inventory={coal:2};expect(verifiedEffect(plan,s)).toBe(true);
+});
+it('uses actual fuel and rejects consuming the input or guessing an unknown inventory',()=>{
+  const history=new RecoveryHistory(),e={...step().observedEffect!,skill:'smelt'};
+  const s={...step(),skill:'smelt',why:'包里没有煤炭',observedEffect:e,practiceInput:{item:'oak_planks',fuel:'coal',count:8}};
+  e.after.inventory={oak_planks:12};expect(history.incident(s,'k',clock)?.plans[0].probe).toBe('inventory');
+  e.after.inventory.charcoal=1;expect(history.incident(s,'k',clock)?.plans[0].next.fuel).toBe('charcoal');
+  e.after.inventory=null;expect(history.incident(s,'k',clock)).toBeUndefined();
+});
