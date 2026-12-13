@@ -5,6 +5,7 @@ import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError } from './inventory-click-sync.ts';
 import { itemPredOf, invCountIn, playerInvIn, type InvItem } from './inventory.ts';
+import { itemMatchesPick } from './item-pick.ts';
 import { zhName } from './names.ts';
 import { listBotRepairableDuplicates, skillCraft } from './skills-craft.ts';
 import { skillStow, skillToss } from './skills-container.ts';
@@ -148,7 +149,13 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
   const summarizeCategoryRule = (win: Window, rule: InventoryDisposition) => {
     const category = rule.category!;
     const reg = bot.registry as never;
-    const stacks = playerInvIn(bot, win).items().filter(s => classifyItem(s, reg).category === category);
+    // Category and pick are an intersection, never permission to move the entire category.
+    // A registry ID is exact (dirt must not also select coarse_dirt). Keep a textual pick
+    // through the actual transfer so a different variant cannot be taken by name alone.
+    const key = rule.pick?.trim().toLowerCase().replace(/^minecraft:/, '');
+    const exact = key && Object.hasOwn(bot.registry?.itemsByName ?? {}, key) ? key : undefined;
+    const stacks = playerInvIn(bot, win).items().filter(s => classifyItem(s, reg).category === category
+      && (exact ? s.name === exact : itemMatchesPick(rule.pick, s, reg)));
     const eligible: InvItem[] = [];
     const skippedNames = new Set<string>();
     for (const s of stacks) {
@@ -163,7 +170,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
       const excess = eligible.slice(rule.keep);
       const byName = new Map<string, number>();
       for (const s of excess) byName.set(s.name, (byName.get(s.name) ?? 0) + s.count);
-      return { totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: kept.reduce((n, s) => n + s.count, 0),
+      return { pick: exact ?? rule.pick, totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: kept.reduce((n, s) => n + s.count, 0),
         surplus: excess.reduce((n, s) => n + s.count, 0), byName, skippedProtected: [...skippedNames] };
     }
     const totalEligible = eligible.reduce((n, s) => n + s.count, 0);
@@ -175,7 +182,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
       byName.set(s.name, (byName.get(s.name) ?? 0) + take);
       toRemove -= take;
     }
-    return { totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: Math.min(totalEligible, rule.keep),
+    return { pick: exact ?? rule.pick, totalCount: stacks.reduce((n, s) => n + s.count, 0), keptCount: Math.min(totalEligible, rule.keep),
       surplus: [...byName.values()].reduce((n, c) => n + c, 0), byName, skippedProtected: [...skippedNames] };
   };
   if (call.dryRun) {
@@ -204,7 +211,11 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     const win = activeWindow(bot); sameWindow(bot, win);
     if (rule.category) {
       const summary = summarizeCategoryRule(win, rule);
-      const label = ITEM_CATEGORY_LABELS[rule.category];
+      const label = ITEM_CATEGORY_LABELS[rule.category] + (rule.pick ? '（筛选 ' + rule.pick + '）' : '');
+      if (rule.pick && !summary.totalCount) {
+        notes.push(label + ' 无匹配，未扩大到整类；精确指定物品请用 item 代替 category 和 pick');
+        continue;
+      }
       if (summary.skippedProtected.length) {
         notes.push(`${label}已跳过受保护物品：${summary.skippedProtected.join('、')}`);
       }
@@ -213,18 +224,16 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
         continue;
       }
       const entries = [...summary.byName.entries()].filter(([, moveCount]) => moveCount > 0);
-      const stepList: SkillCall[] = [
-        ...entries.map(([itemName, moveCount]): SkillCall => rule.action === 'stow'
+      const transfers = entries.map(([itemName, moveCount]): Extract<SkillCall, { skill: 'stow' | 'toss' }> => rule.action === 'stow'
           ? {
-            skill: 'stow', item: itemName, count: moveCount,
+            skill: 'stow', item: itemName, count: moveCount, ...(summary.pick ? { pick: summary.pick } : {}),
             ...(call.at ? { at: call.at } : {}), ...(call.into ? { into: call.into } : {}),
           }
-          : { skill: 'toss', item: itemName, count: moveCount }),
-        { skill: 'organize' },
-      ];
+          : { skill: 'toss', item: itemName, count: moveCount, ...(summary.pick ? { pick: summary.pick } : {}) });
+      const stepList: SkillCall[] = [...transfers, { skill: 'organize' }];
       const absorbed = new Map<number, { text: string; ok: boolean }>();
       for (let i = 0; i < entries.length; i++) {
-        const [itemName, moveCount] = entries[i]!;
+        const [itemName] = entries[i]!;
         const prior = absorbed.get(i);
         if (prior?.ok) {
           notes.push(prior.text);
@@ -241,12 +250,12 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
           },
         };
         try {
-          const text = rule.action === 'stow'
-            ? await skillStow(bot, { skill: 'stow', item: itemName, count: moveCount,
-              ...(call.at ? { at: call.at } : {}), ...(call.into ? { into: call.into } : {}) }, childCtx)
+          const transfer = transfers[i];
+          const text = transfer.skill === 'stow'
+            ? await skillStow(bot, transfer, childCtx)
             : await (async () => {
               if (bot.currentWindow) { sameWindow(bot, bot.currentWindow); bot.closeWindow(bot.currentWindow); }
-              return skillToss(bot, { skill: 'toss', item: itemName, count: moveCount }, childCtx);
+              return skillToss(bot, transfer, childCtx);
             })();
           notes.push(text);
         } catch (error) {

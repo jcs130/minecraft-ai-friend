@@ -365,6 +365,29 @@ describe('native organization with server-confirmed slots and cursor', () => {
     expect(r.bot.inventory.items().filter((it: any) => it.name === 'cobblestone').reduce((n: number, it: any) => n + it.count, 0)).toBe(64);
     expect(r.bot.inventory.items().find((it: any) => it.name === 'dirt').count).toBe(8);
   });
+  it('never broadens a mismatched material pick to newly crafted signs or other supplies', async () => {
+    const r = rig(); r.put(9, 'oak_sign', 3); r.put(10, 'oak_planks', 32); r.put(11, 'dirt', 20); r.full(r.bot.inventory);
+    const rules = [{ category: 'material', keep: 10, action: 'stow', pick: 'dirt' },
+      { category: 'misc', keep: 0, action: 'toss', pick: 'rotten_flesh' }];
+    expect(JSON.parse(await r.start({ rules, dryRun: true })).rules.map((v: any) => v.surplus)).toEqual([0, 0]);
+    expect(await complete(r.start({ rules }))).toContain('未扩大到整类');
+    expect(r.clicks).toHaveLength(0);
+    expect(r.bot.inventory.items().map((it: any) => it.count)).toEqual([3, 32, 20]);
+  });
+  it('limits both preview and actual category stow to the exact registry id', async () => {
+    const r = rig(); r.put(9, 'coarse_dirt', 12); r.put(10, 'dirt', 18); r.put(11, 'rotten_flesh', 8); r.full(r.bot.inventory);
+    const rules = [{ category: 'misc', keep: 10, action: 'stow', pick: 'minecraft:dirt' }];
+    expect(JSON.parse(await r.start({ rules, dryRun: true })).rules[0].surplus).toBe(8);
+    await complete(r.start({ rules, at: [1, 64, 0] }));
+    expect(r.bot.inventory.items().map((it: any) => it.count)).toEqual([12, 10, 8]);
+  });
+  it('filters category discard by pick and never touches a nonmatching stack', async () => {
+    const r = rig(); r.put(9, 'dirt', 5); r.put(10, 'rotten_flesh', 4); r.full(r.bot.inventory);
+    const operation = r.start({ rules: [{ category: 'misc', keep: 0, action: 'toss', pick: 'rotten_flesh' }] });
+    setTimeout(() => r.bot.emit('physicsTick'), 20);
+    await complete(operation);
+    expect(r.bot.inventory.items().map((it: any) => [it.name, it.count])).toEqual([['dirt', 5]]);
+  });
   it('stows only the selected custom variant and keeps an exact partial quantity', async () => {
     const r = rig(), bag = r.bot.inventory;
     bag.updateSlot(9, r.named('paper', 'Keep', 10)); bag.updateSlot(10, r.named('paper', 'Other', 8)); r.full(bag);
