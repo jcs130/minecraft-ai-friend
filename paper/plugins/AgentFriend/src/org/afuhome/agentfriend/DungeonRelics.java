@@ -58,7 +58,7 @@ final class DungeonRelics {
         add(rows,new Relic("frost_keep","霜落寒弦",Material.BOW,"先借门框清射手，再在室内集中处理近战敌人。",9753,94,8208,null,List.of("frostnova","starbolt")));
         add(rows,new Relic("jungle_covenant","翠藤引路刃",Material.IRON_SWORD,"先散开再处理祭仪师；看到毒藤黄圈就离开范围。",8212,80,8714,null,List.of("selfheal","frostnova")));
         add(rows,new Relic("sky_watch","云阶流风盾",Material.SHIELD,"沿楼梯走，跨平台前先确认落脚处；别背对悬空边缘。",8750,133,8731,ShieldRunes.Rune.WIND,List.of()));
-        add(rows,new Relic("sunken_dynasty","沉沙巡夜弓",Material.BOW,"转角前确认弓手位置，沿楼梯走，留人照看后路。",9217,78,8201,null,List.of("night","starbolt")));
+        add(rows,new Relic("sunken_dynasty","沉沙巡夜弓",Material.BOW,"沿金色标线过水面连廊，先清两侧弓手。",-263,63,384,null,List.of("night","starbolt")));
         add(rows,new Relic("tide_sanctum","潮门回潮盾",Material.SHIELD,"尽量在干燥前庭与掩体旁接敌，注意水边溺尸。",8710,73,8199,ShieldRunes.Rune.TIDE,List.of()));
         add(rows,new Relic("void_citadel","虚空折锋",Material.DIAMOND_SWORD,"在紫珀平台中央接敌，用远程压制高台上的守卫。",9217,122,8702,null,List.of("blink","starbolt")));
         add(rows,new Relic("winter_manor","永夜烛影剑",Material.IRON_SWORD,"分清门后和走廊敌人，先处理有投射法术的目标。",10246,77,8732,null,List.of("night","selfheal")));

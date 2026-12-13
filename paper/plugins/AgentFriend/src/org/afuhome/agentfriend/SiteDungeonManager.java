@@ -1593,7 +1593,7 @@ final class SiteDungeonManager implements Listener {
                 } else {
                     highlightEntrance(p,s);
                     var relic=DungeonRelics.at(s.id);
-                    p.sendMessage(relic==null ? "§6已到"+label(s)+"入口，站到首室后选择难度。"
+                    p.sendMessage(s.id.equals("sunken_dynasty") && s.rooms.getFirst().x == -259 && s.rooms.getFirst().z == 386 ? "§6已到黄沙前庭。按脚下海晶灯上的石钮（-263,63,384）选挑战，清敌后沿金色标线过桥。" : relic==null ? "§6已到"+label(s)+"入口，站到首室后选择难度。"
                             : "§6已到"+s.name+"。找发光路牌和石钮，按使用键打开挑战菜单。");
                 }
             }
