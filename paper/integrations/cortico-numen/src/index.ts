@@ -208,7 +208,7 @@ class NumenWorld implements World {
           this.recovery?.interrupt();
           const event = row.event as Row;
           if (event.kind === 'skill_sequence') {
-            this.recovery?.sequence(event.receipt);
+            this.recovery?.sequence(event.receipt, true);
             void host.pushEvent({
               type: 'numen.skill_result', ts: nowIso(this.timezone), source: this.id,
               origin: 'internal', senderKey: this.id, text: JSON.stringify(event.receipt),

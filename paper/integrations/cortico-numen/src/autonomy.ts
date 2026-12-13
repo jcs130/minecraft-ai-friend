@@ -60,7 +60,7 @@ export class NumenRecovery {
     this.sequences.set(op.request_id,op.steps.map(s=>s?.skill));
   }
 
-  sequence(raw:unknown) {
+  sequence(raw:unknown, nativeEvent=false) {
     const r=raw as Row | undefined;
     if (!this.active || !r || typeof r.request_id!=='string' || r.terminal!==true) return;
     const expected=this.sequences.get(r.request_id);
@@ -78,7 +78,23 @@ export class NumenRecovery {
     } else if (r.status==='completed' && r.steps_completed===expected.length &&
         outcomes.length===expected.length && outcomes.every(s=>s.status==='completed')) {
       // Arrival is evidence for route selection only, not quest completion.
-      this.activities.note(r.request_id,option,'advanced');
+      if (nativeEvent && option==='local' && last.arrival) {
+        const {dimension,start,end}=last.arrival;
+        const id=r.request_id;
+        const epoch=this.epoch;
+        const issued=Date.now();
+        this.host.pushDeferred({
+          type:'numen.recovery', origin:'internal', senderKey:'numen',
+          meta:{stage:'arrival',reason:'verified_goto',requestId:id},
+          render:async()=>{
+            const current=()=>this.active && this.epoch===epoch && Date.now()>=issued && Date.now()-issued<=15000;
+            if (!current()) return null;
+            const check=await this.check().catch(()=>false as const);
+            if (!check || !current()) return null;
+            return this.activities.afterArrival(check,id,dimension,start,end) || null;
+          },
+        },{trigger:'piggyback'});
+      } else if (option==='stock') this.activities.note(r.request_id,option,'advanced');
       if (option==='stock') this.policy.sample({turn:++this.turn,signal:{kind:'progress', evidenceId:r.request_id}});
     }
   }

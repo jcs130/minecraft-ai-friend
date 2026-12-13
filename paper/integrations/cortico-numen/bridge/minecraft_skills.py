@@ -672,6 +672,17 @@ class SkillSequence:
                                 child["status"] = "unknown"
                                 status, reason = "unknown", "arrival_position_unverified"
                                 return
+                            # The observation is the actor's own position. A received
+                            # target coordinate or text alone cannot establish movement.
+                            start_pos = before.position or {}
+                            if (expected_dimension and observed.life_state == "alive"
+                                    and all(type(start_pos.get(k)) in (int, float) and math.isfinite(start_pos[k])
+                                            for k in "xyz")):
+                                child["arrival"] = {
+                                    "dimension": expected_dimension,
+                                    "start": [math.floor(start_pos[k]) for k in "xyz"],
+                                    "end": [math.floor(observed.position[k]) for k in "xyz"],
+                                }
                         if step["skill"] == "transit":
                             expected_dimension = (await self.body.snapshot()).dimension
                         done += 1

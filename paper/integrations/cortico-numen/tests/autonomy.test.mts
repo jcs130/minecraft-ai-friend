@@ -123,3 +123,39 @@ test('foreign child, partial craft, unknown, and completed travel cannot complet
     assert.equal(queue.length,3);
   }
 });
+const arrival={dimension:'minecraft:overworld',start:[-10,70,5],end:[-9,70,6]};
+const step={...result.outcomes[0],skill:'goto',arrival};
+function nextReview(check=async()=>({idle:true}),native=true) {
+  const h=harness(check);
+  h.monitor.submitted({...submit,steps:[{skill:'goto'}]});
+  h.monitor.sequence({...result,outcomes:[step]},native);
+  return h;
+}
+test('the observed cell follows a matching live sequence, never a queue lookup or stale lease',async()=>{
+  const {queue,monitor}=nextReview();
+  const cue=queue.shift();
+  assert.equal(cue.meta.stage,'arrival');
+  assert.match(await cue.render(),/落脚 minecraft:overworld \(-9,70,6\).*numen_survey/);
+  assert.equal(await cue.render(),null);
+  monitor.sequence({...result,outcomes:[step]},true);
+  assert.equal(queue.length,0);
+  assert.equal(nextReview(undefined,false).queue.length,0);
+  const b=nextReview(async()=>({idle:false}));
+  assert.equal(await b.queue[0].render(),null);
+  const c=nextReview();
+  c.monitor.close();
+  assert.equal(await c.queue[0].render(),null);
+});
+test('a route review rechecks location and cannot privately extend the model loop',()=>{
+  const seat=new SeatActivities();
+  const review=(id:string,now=1,end=arrival.end,realm=arrival.dimension)=>
+    seat.afterArrival({idle:true},id,realm,arrival.start,end,now);
+  assert.equal(review('nomove',1,arrival.start),'');
+  assert.equal(review('bad',1,[NaN,70,6]),'');
+  assert.equal(review('unknown',1,arrival.end,'unknown world'),'');
+  assert.match(review('first'),/numen_survey/);
+  assert.match(review('second'),/停止沿原方向/);
+  assert.equal(review('third'),'');
+  assert.equal(review('first',480001),'');
+  assert.match(review('fresh',480001),/numen_survey/);
+});

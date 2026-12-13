@@ -20,6 +20,34 @@ export class SeatActivities {
   private readonly planner = new ActivityPlanner();
   private recent?: ActivityFrame['evidence'];
   private source?: string;
+  private readonly routes = new ActivityPlanner();
+  private readonly reviewed = new Set<string>();
+  private readonly segments: number[] = [];
+
+  /** A native route segment is not proof of a quest advance. Bound this extra
+   * context across all goals, including transits and near-identical destinations. */
+  afterArrival(check:SeatCheck, id:string, dimension:string, start:number[], end:number[], now=Date.now()) {
+    if (check.idle!==true || this.reviewed.has(id) || this.reviewed.size>=256 ||
+        !/^[a-z0-9_.-]+:[a-z0-9_./-]{1,80}$/.test(dimension) ||
+        ![start,end].every(point=>Array.isArray(point) && point.length===3 &&
+          point.every(n=>Number.isSafeInteger(n) && Math.abs(n)<=30000000)) ||
+        start.every((v,i)=>v===end[i])) return '';
+    this.reviewed.add(id);
+    while (this.segments.length && this.segments[0]<=now-480000) this.segments.shift();
+    if (this.segments.length>=2) return '';
+    const advice=this.routes.plan({nowMs:now,ready:true,
+      options:[
+        {id:'survey',kind:'explore',available:!this.segments.length,value:8},
+        {id:'reassess',kind:'inspect',available:true,value:6},
+      ]});
+    if (!advice.optionId) return '';
+    this.segments.push(now);
+    const place='本段实际落脚 '+dimension+' ('+end.join(',')+')，出发点 ('+start.join(',')+')。到达只证明移动，任务进度以本人回执为准。';
+    const next=advice.optionId==='survey'
+      ? '若仍需探路，用 numen_status 或 numen_survey 核实新位置的威胁与可走方向，依据新证据选不同的安全落点。没有线索就改做一件独立的准备工作。'
+      : '已走两段，先比较前后证据。没有任务进展或新线索就停止沿原方向试走，保留任务，改做能验证的补给或另一件在办目标。';
+    return place+next+' 忙碌、等待、限制或结果未明时保留原请求。只陈述计划不会产生行动。';
+  }
 
 
   note(id:string, optionId:'stock'|'local', outcome:'advanced'|'blocked') {
