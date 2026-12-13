@@ -970,12 +970,9 @@ export function stationNotes(bot: Bot, ctx: SkillContext, cells: readonly Cell[]
 export function placeNoSpotText(bot: Bot, block: string, station: Station | null): string {
   const what = zhName(block);
   const left = invCount(bot, (n) => n === block || n.endsWith(`_${block}`));
-  const forWhom = station ? `,是这一步给${station.label}用的` : '';
-  return `要放的是${what}${forWhom}(包里还有 ${left} 个),` +
-    '但脚边一圈八格没有一个「本身是空气、脚下又是实心」的位置 —— ' +
-    '站在坑里、贴着墙、脚边是水或草叶都会这样。' +
-    `先 goto 挪到一块开阔的平地再来,或者 excavate 把脚边那一格挖开腾出位置;` +
-    `${station ? `附近有现成的${station.label}的话直接走过去用也行。` : ''}`;
+  if (station) return `包里还有 ${left} 个${what}。脚边同层或低一格没有可直接点到的安全放置面。` +
+    '先找附近现成工作站，或挪到实地边。只需一个能点到的空格和下方永久支撑，不要为此徒手挖整间或长隧道；保留地板。';
+  return `要放的是${what}(包里还有 ${left} 个),但脚边一圈八格没有可放的空位。先挪到一块开阔的平地，保留地面。`;
 }
 
 /** 刚放下的那条船在哪儿:只认落点附近 4 格内的,别把水面上远处那条报成这一条 */
@@ -1226,14 +1223,28 @@ export async function placeBlockNearby(
   const ringOffsets: ReadonlyArray<readonly [number, number]> = [
     [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1],
   ];
+  // A player can be standing on the only block left after clearing a room.
+  // A bench one level down sits flush with that block. Never dig, pad, cover a
+  // facility, or use a submerged, unsupported or hidden spot in this fallback.
+  const lowerSlot = (spot: Vec3): boolean => {
+    const at = bot.blockAt(spot);
+    const above = bot.blockAt(spot.offset(0, 1, 0));
+    const below = bot.blockAt(spot.offset(0, -1, 0));
+    return !!(at && above && below && AIR_NAMES.has(at.name) && AIR_NAMES.has(above.name)
+      && !isGroundedFacilityBlock(below.name) && isGroundedStationSupport(bot, below, ctx)
+      && blockShapeTop(below) === 1 && canClickBlockFace(bot, below.position, { x: 0, y: 1, z: 0 }, 4.6));
+  };
   // _genericPlace 不代发潜行状态；须先按 sneak，避免右键参照方块触发交互。
   bot.setControlState('sneak', true);
   try {
-    // 第一轮优先找空气或原版可直接覆盖的薄雪/矮草；若脚边全被厚雪/花草覆盖，第二轮自动清掉一格薄杂物再放。
-    for (const allowDigClutter of [false, true]) {
+    // 同层优先，工作站再试低一格的稳定地板，最后才清除同层的轻杂物。
+    const passes = station ? ['direct', 'lower', 'clutter'] : ['direct', 'clutter'];
+    for (const pass of passes) {
+      const allowDigClutter = pass === 'clutter';
       for (const [dx, dz] of ringOffsets) {
         checkAbort(ctx);
-        const spot = me.offset(dx, 0, dz);
+        const spot = me.offset(dx, pass === 'lower' ? -1 : 0, dz);
+        if (pass === 'lower' && !lowerSlot(spot)) continue;
         let at = bot.blockAt(spot);
         const below = bot.blockAt(spot.offset(0, -1, 0));
         if (!at || !below || below.boundingBox !== 'block') continue;
@@ -1279,6 +1290,9 @@ export async function placeBlockNearby(
           await placeWithDispatch(bot, below, 'up', undefined, () => {
             checkAbort(ctx);
             if (!stillInScope()) throw new SkillBlocked('放置工作站前连接或世界已变化');
+            if (pass === 'lower' && (!lowerSlot(spot) || bodyInWater(bot))) {
+              throw new SkillBlocked('低一格的工作站位置已不再适用，重新确认地面');
+            }
             if (!isGroundedStationSupport(bot, bot.blockAt(spot.offset(0, -1, 0)), ctx)) {
               throw new SkillBlocked('放置工作站前支撑已变化，请选稳定的永久实心地面');
             }

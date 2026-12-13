@@ -149,7 +149,8 @@ it('keeps explicit partial outcomes open without modifying progress and allows a
   const plan = parseGoalPlan([{ do: 'Furnish the base', judgment: 'Inspect the finished furnishings' }]);
   if ('error' in plan) throw Error(plan.error);
   const initial = structuredClone(plan);
-  for (const note of ['已清理藤蔓，部分完成。', '已放置工作台；床和熔炉缺材料待补充', 'Roof: not yet complete.']) {
+  for (const note of ['已清理藤蔓，部分完成。', '已放置工作台；床和熔炉缺材料待补充', 'Roof: not yet complete.',
+    '已放置箱子，营火待补充材料（还差煤炭×1、橡木原木×1）', '屋顶尚需补齐材料 (还缺木板×2)。', '还需补充物资']) {
     expect(recordGoalJudgment(plan, 1, note, 12)).toMatchObject({ ok: false, incomplete: true });
     expect(plan).toEqual(initial);
   }
@@ -160,4 +161,15 @@ it('keeps explicit partial outcomes open without modifying progress and allows a
   expect(reopenGoalJudgment(plan, 1).ok).toBe(true);
   expect(recordGoalJudgment(plan, 1, '检查完毕，床和熔炉均已就位', 15).ok).toBe(true);
   expect(goalPlanDoneIssue(plan)).toBeNull();
+});
+
+it('does not close an old shortage note or reject a later verified correction', () => {
+  const plan = parseGoalPlan([{ do: '放置营火和箱子', judgment: '两者已就位' }]);
+  if ('error' in plan) throw Error(plan.error);
+  const progress = '已放置箱子，营火待补充材料（还差煤炭×1、橡木原木×1）';
+  expect(recordGoalJudgment(plan, 1, progress + '，后来两件都已放好并检查', 7).ok).toBe(true);
+  plan.steps[0].evidence = { judgedAt: 7, note: progress };
+  expect(goalPlanDoneIssue(plan)).toContain('reopen');
+  expect(reopenGoalJudgment(plan, 1).ok).toBe(true);
+  expect(recordGoalJudgment(plan, 1, '箱子和营火已放置，清点了背包（还差木板×3）', 9).ok).toBe(true);
 });

@@ -807,6 +807,13 @@ function describeProbes(probes: GoalProbe[] | null): string {
 // outcomes at the END only. A report may describe a resolved earlier failure.
 function reportsUnfinishedOutcome(note: string): boolean {
   const result = note.trim().replace(/[.。！!…，,；;\s]+$/u, '');
+  // A parenthesized shopping list after a pending step isn't evidence that
+  // the step was finished. Only recognize a trailing shortage, never a past
+  // shortage followed by a successful correction or an unrelated inventory.
+  if (/(?:有待|待|还需|仍需|尚需)(?:补充|补齐|补装|补建|补做|补放|准备)(?:材料|物资|原料)?(?:\s*[（(]\s*(?:还差|还缺|尚缺|缺少|仍缺|缺|需)[^()（）\r\n]{1,120}[）)])?$/u.test(result)) {
+    const tail = /[（(]([^()（）]*)[）)]$/u.exec(result)?.[1];
+    if (!tail || !/(?:补齐|已完成|已放|已就位|已备好|不再缺|已解决|已补)/u.test(tail)) return true;
+  }
   return /(?:^|[\s，,。；;：:])(?:(?:仅|只|大)?部分完成|只完成了?一部分|尚未完成|未完成|未完工|未通过验收|partially complete(?:d)?|incomplete|not (?:yet )?(?:done|complete(?:d)?))$/iu.test(result)
     || /(?:缺(?:少)?(?:材料|物资)|还需|尚需|仍需|有待|待)(?:补充|补齐|收尾|补装|补建|施工|完工|核验|验收)$/u.test(result);
 }
