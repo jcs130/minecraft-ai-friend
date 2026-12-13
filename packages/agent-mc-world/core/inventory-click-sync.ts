@@ -100,7 +100,7 @@ export async function waitForPendingInventoryClick(
 
 /** Use the latest packet-backed cursor before authorizing an outside click. */
 export function assertAuthoritativeInventoryCursor(bot: Bot, window: Window,
-  expected: Pick<NonNullable<Window['selectedItem']>, 'type' | 'count' | 'metadata' | 'nbt'>): void {
+  expected: Pick<NonNullable<Window['selectedItem']>, 'type' | 'count' | 'metadata' | 'nbt'>, emptySlot?: number): void {
   const state = states.get(bot);
   const frame = state?.authority.get(window);
   const cursor = frame && state?.decode?.(frame.cursor);
@@ -108,16 +108,21 @@ export function assertAuthoritativeInventoryCursor(bot: Bot, window: Window,
     || cursor.count !== expected.count || !sameInventoryStack(cursor, expected)) {
     throw new InventoryClickSyncError('当前窗口的服务端光标物品未确认或已变化；未继续丢弃，先重新读取背包', 'rollback');
   }
+  if (emptySlot !== undefined && (!frame || !state?.decode || frame.items[emptySlot] === undefined
+    || state.decode(frame.items[emptySlot]) !== null)) {
+    throw new InventoryClickSyncError('服务端未确认目标格为空；光标归还取消', 'rollback');
+  }
 }
 
 const VALUABLE_CURSOR_ITEM_RE = /^(?:diamond_|netherite_|iron_|golden_)|(?:_sword|_pickaxe|_axe|_shovel|_hoe|bow|crossbow|shield|elytra|totem_of_undying|trident|mace)$/u;
 
 export function inventoryCursorRecoveryHint(item: { name: string; count: number }): string {
+  const returnHint = '有空格优先 {"skill":"organize","returnCursor":true,"includeHotbar":true} 仅归还光标。';
   if (VALUABLE_CURSOR_ITEM_RE.test(item.name)) {
-    return `光标仍持有重要物品 ${item.name}×${item.count}。背包满时可直接 {"skill":"toss","item":"<包内低价值物品>","count":64} 自动把光标物品安全换回背包并丢弃该格，不要误丢 ${item.name}。`;
+    return `光标仍持有重要物品 ${item.name}×${item.count}。${returnHint}背包满时可直接 {"skill":"toss","item":"<包内低价值物品>","count":64} 自动把光标物品安全换回背包并丢弃该格，不要误丢 ${item.name}。`;
   }
   const discard = { skill: 'toss', item: item.name, count: Math.min(64, item.count), cursor: true };
-  return `光标仍持有 ${item.name}×${item.count}。优先归还到兼容堆或空槽；若确认可以丢弃，可执行 ${JSON.stringify(discard)}（只操作光标）。`;
+  return `光标仍持有 ${item.name}×${item.count}。${returnHint}若确认可以丢弃，可执行 ${JSON.stringify(discard)}（只操作光标）。`;
 }
 
 function canonical(value: unknown): unknown {

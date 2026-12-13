@@ -24,6 +24,7 @@ export interface InventoryDisposition {
 export interface InventoryOrganization {
   target?: 'inventory' | 'open';
   includeHotbar?: boolean;
+  returnCursor?: boolean;
   sort?: boolean;
   dryRun?: boolean;
   repair?: boolean;

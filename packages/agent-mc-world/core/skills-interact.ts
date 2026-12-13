@@ -880,6 +880,8 @@ export function nothingThere(bot: Bot, cell: Cell, name: string, label: string, 
   }
   const below = { x: cell.x, y: cell.y - 1, z: cell.z };
   const b = blockAtCell(view, below);
+  if (name === 'water' && material === 'fishing_rod')
+    return new SkillBlocked('钓鱼要用 {"skill":"fish"}，会从岸上选水面并核对鱼获。use 不执行抛竿收线，未消耗鱼竿。');
   const scene = [`下面一格 ${cellText(below)} ${b ? '是' + zhName(b.name) : '不可见或未加载'}`];
   const place = AIR_NAMES.has(name) && material && bot.registry?.blocksByName?.[material]
     ? { skill: 'build', material, anchors: [[cell.x, cell.y, cell.z]] } : null;

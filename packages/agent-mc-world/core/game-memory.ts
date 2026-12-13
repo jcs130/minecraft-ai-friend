@@ -835,6 +835,16 @@ export class GameMemoryBook {
       return { ...envelope, entry: view(existing!, existing!.versions[revision - 1], true) };
     }
     if (existing && args.expectedRevision !== existing.versions.length) throw new Error(`Revision conflict: expectedRevision must be ${existing.versions.length}; read before revising`);
+    if (action === 'remember') {
+      const missing = NOTE_FIELDS.filter(field => args[field] == null
+        || typeof args[field] === 'string' && !(args[field] as string).trim());
+      if (missing.length) throw new Error(JSON.stringify({
+        error: 'INCOMPLETE_MEMORY_NOTE', written: false, missing, keepSuppliedFields: true,
+        required: NOTE_FIELDS,
+        hint: 'One call, all fields at top level. summary = short headline, content = facts. source is required; use {kind:"agent_note"} for your own note. Do not invent evidence.',
+        help: {action:'help',topic:'remember'},
+      }));
+    }
     if (action === 'revise' && existing) {
       const missing = NOTE_FIELDS.filter(field => args[field] == null
         || typeof args[field] === 'string' && !(args[field] as string).trim());

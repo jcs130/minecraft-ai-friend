@@ -69,6 +69,7 @@ it('recovers the observed missing-source and misrouted-capture failures without 
   const dir = directory(), book = new GameMemoryBook(dir);
   const { source: _source, ...missingSource } = note;
   expect(() => book.execute(missingSource, ctx)).toThrow('source is required');
+  expect(() => book.execute({action:'remember',content:'unverified'},ctx)).toThrow(/"written":false,"missing":\["kind","summary","source"\]/);
   let sampled = false;
   expect(() => book.execute({ action: 'capture', operation: 'capture_source', input: missingSource }, {
     ...ctx, capture: () => { sampled = true; throw new Error('must not sample for malformed input'); },

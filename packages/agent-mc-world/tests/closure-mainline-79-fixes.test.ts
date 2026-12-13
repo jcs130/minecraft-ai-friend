@@ -203,6 +203,21 @@ function buildCompiledBlueprint(size: [number, number, number], ops: Parameters<
 }
 
 describe('closure-mainline-79 site grading, foundation underpinning & yard protection', () => {
+  it('preserves terrain outside a sparse connector even after the project has finished', async () => {
+    const sim = createSimWorld();
+    const layers = [Array.from({length:8},(_,z)=>Array.from({length:8},(_,x)=>x===z?'minecraft:cobblestone':'minecraft:structure_void'))];
+    const site = {key:'connector',anchor:[10,64,10],blueprint:{size_xyz:[8,1,8],layers},plan:{steps:[]}} as unknown as BlueprintSite;
+    const ctx = sim.makeCtx(new Map([['connector',site]]));
+    const call = {skill:'level',blueprint:'connector'} as const;
+    expect(await skillLevelSite(sim.bot,{...call,dryRun:true},ctx)).toContain('保留原地形');
+    await expect(skillLevelSite(sim.bot,call,ctx)).rejects.toThrow(/不能按最低层/);
+    const audit = auditBuiltStructureSite(sim.bot,site,[10,64,10]);
+    expect(audit.nonRectangular).toBe(true);
+    expect(formatSiteFinishAudit(audit,'connector')).toContain('未做矩形地坪验收');
+    expect(audit.perimeterPits).toEqual([]);
+    expect(audit.perimeterClutter).toEqual([]);
+  });
+
   it('parses level in blueprint and anchors modes, enforces caps, and supports mc_scout dryRun', () => {
     const bp = parseSteps([{ skill: 'level', blueprint: 'chips-house-simple', margin: 3 }]);
     expect('error' in bp).toBe(false);

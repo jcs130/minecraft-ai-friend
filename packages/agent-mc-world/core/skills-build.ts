@@ -1675,6 +1675,7 @@ const MAX_LEVEL_DURATION_MS = 45_000;
 const LEVEL_AREA_CAP = 256;
 
 export interface SiteFinishAudit {
+  nonRectangular?: boolean;
   foundationUnsupported: Cell[];
   /** All perimeter pits at minY-1 (1-block shallow pits + >=2-block deep pits). */
   perimeterPits: Cell[];
@@ -2100,6 +2101,21 @@ export async function gradeSiteArea(
 }
 
 /** 独立技能 level：一键整平蓝图地基+外圈地坪，或按两对角整平任意场地。 */
+// structure_void columns intentionally preserve the world. A bounding rectangle
+// dominated by those columns (e.g. a winding ramp) is not a flat building plot.
+// A room's air, in contrast, is still part of a building's footprint.
+function sparseSite(blueprint: NormalizedBlueprint): boolean {
+  const [width,,depth] = blueprint.size_xyz;
+  if (!blueprint.layers?.length) return false;
+  let untouched = 0;
+  for (let z=0; z<depth; z++) for (let x=0; x<width; x++) {
+    if (blueprint.layers.every(layer => layer[z]?.[x] && isStructureVoidState(layer[z][x]))) untouched++;
+  }
+  return untouched * 2 > width * depth;
+}
+
+const sparseGradeHint = '蓝图多数列标为保留原地形，不能按最低层整平整个矩形。按路段核实具体坑洞，仅对需要整平的小块地面用 level anchors 指定同高两角。';
+
 export async function skillLevelSite(
   bot: Bot,
   call: LevelCall,
@@ -2122,6 +2138,10 @@ export async function skillLevelSite(
         `蓝图「${site.key}」还没绑定施工锚点，没法定位地基`,
         ['先绑定锚点，或改用 level anchors:[[x1,groundY,z1],[x2,groundY,z2]] 按坐标整平目标场地'],
       );
+    }
+    if (sparseSite(site.blueprint)) {
+      if (call.dryRun) return '试算整平受阻：' + sparseGradeHint;
+      throw new SkillBlocked(sparseGradeHint);
     }
     const anchor = site.anchor;
     const buried = call.allowBuried !== true && buriedBlueprintNote(bot, site, anchor);
@@ -2266,6 +2286,8 @@ export function auditBuiltStructureSite(
   const bbox = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
   const [minX, minY, minZ] = bbox.min;
   const [maxX, , maxZ] = bbox.max;
+  if (sparseSite(site.blueprint)) return { nonRectangular:true, foundationUnsupported:[], perimeterPits:[],
+    shallowPits:[], deepPits:[], perimeterClutter:[] };
   const solidKeys = intended ? new Set(intended) : new Set<string>();
   const baseFootprint = new Map<string, Cell>();
   for (const step of site.plan.steps) {
@@ -2325,6 +2347,7 @@ export function auditBuiltStructureSite(
 }
 
 export function formatSiteFinishAudit(audit: SiteFinishAudit, siteKey?: string): string {
+  if (audit.nonRectangular) return '[未做矩形地坪验收] ' + sparseGradeHint;
   const issues: string[] = [];
   if (audit.foundationUnsupported.length > 0) {
     const sample = audit.foundationUnsupported.slice(0, 4).map(cellText).join('、');

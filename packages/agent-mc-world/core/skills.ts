@@ -1317,11 +1317,12 @@ function parseGrindstone(c: Record<string, unknown>, at: string, marks?: MarkLoo
 /** Explicit disposition rules are atomic input: do not silently drop a retention condition. */
 function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
   const out: Extract<SkillCall, { skill: 'organize' }> = { skill: 'organize' };
+  if (c.cursor != null) return { error: at + ' 归还光标用 organize returnCursor:true，不接受 cursor' };
   if (c.target != null) {
     if (c.target !== 'inventory' && c.target !== 'open') return { error: `${at} organize 的 target 只认 inventory 或 open` };
     out.target = c.target;
   }
-  for (const flag of ['includeHotbar', 'sort', 'dryRun', 'repair'] as const) if (c[flag] != null) {
+  for (const flag of ['includeHotbar', 'sort', 'dryRun', 'repair', 'returnCursor'] as const) if (c[flag] != null) {
     if (typeof c[flag] !== 'boolean') return { error: `${at} organize 的 ${flag} 要布尔值` };
     out[flag] = c[flag] as boolean;
   }
@@ -1362,6 +1363,8 @@ function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLooku
     if (c.into !== 'open') return { error: `${at} organize 的 into 只认 open` };
     out.into = 'open';
   }
+  if (out.returnCursor && (out.target === 'open' || out.rules || out.sort != null || out.repair || out.at || out.into))
+    return { error: `${at} organize returnCursor:true 只归还光标，另一步再整理或取舍` };
   if (out.at && out.into) return { error: `${at} organize 的 at 与 into:open 只能选一个` };
   if (out.target === 'open' && (out.rules?.length || out.at || out.into || out.includeHotbar !== undefined))
     return { error: `${at} target:open 只整理已打开容器，不收玩家取舍 rules、at、into 或 includeHotbar` };
@@ -2354,6 +2357,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name: 'organize',
     doc: `{"skill":"organize"} 自动合堆并按物品 id 和数据排序随身背包；默认不动快捷栏、装备、副手及合成格，不丢东西。
+{"skill":"organize","returnCursor":true} 只把已确认的光标物品放回随身空格；不排序、不交换、不丢弃。
 {"skill":"organize","sort":false,"includeHotbar":true} 只合堆，包含快捷栏。
 {"skill":"organize","repair":true} 先将同种受损无附魔无命名的重复工具徒手 2×2 合并修复腾格，再整理背包。
 {"skill":"organize","rules":[{"item":"cobblestone","keep":64,"action":"stow"},{"category":"misc","keep":0,"action":"toss"}],"at":[103,63,-31]}
@@ -2366,6 +2370,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     parse: parseOrganize,
     fields: [
       { key: 'target', kind: 'enum', values: ['inventory', 'open'], error: 'target 只认 inventory/open', doc: '默认 inventory；open 整理当前真实储物窗口' },
+      { key: 'returnCursor', kind: 'flag', doc: 'true 仅归还光标到随身空格；不与整理规则并用' },
       { key: 'includeHotbar', kind: 'flag', retainFalse: true, doc: '默认 false：只整理 27 格背包；true 包含 9 格快捷栏' },
       { key: 'sort', kind: 'flag', retainFalse: true, doc: '无 rules 默认 true；有 rules 时省略则只取舍；显式 false 额外合堆、true 额外合堆和排序' },
       { key: 'dryRun', kind: 'flag', retainFalse: true, doc: '只读计划，不点击、不存放或丢弃' },

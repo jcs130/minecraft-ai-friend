@@ -53,3 +53,13 @@ it('never suggests mounted continuation through a safety hold, pending work, sta
     expect(sample).not.toHaveProperty('parkedBoatPosition');
   }
 });
+
+it('keeps a quiet player cursor busy for presentation but reports it for recovery only when safe', () => {
+  const playerCursor = {item:'diamond_pickaxe', count:1, free:7};
+  const quiet = {...state, playerCursor};
+  expect(readBodyPerformance(quiet)).toMatchObject({mode:'busy',inventoryRecovery:playerCursor});
+  for (const guard of [{running:{id:1}}, {waiting:1}, {needsAttention:true}, {navigating:true},
+    {riding:true}, {horizontalVelocity:0.1}, {horizontalVelocity:NaN}]) {
+    expect(readBodyPerformance({...quiet,...guard}).inventoryRecovery).toBeUndefined();
+  }
+});

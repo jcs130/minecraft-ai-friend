@@ -154,6 +154,9 @@ export interface BodyPerformanceReading {
   /** Quiet mounted sample, still busy for presentation. Confirm the same hull stays
    * in place across samples before prompting. Neither ownership nor steering is implied. */
   parkedBoatId?: number;
+  /** Quiet queue with a settled player cursor. Keep presentation busy but allow
+   * the planner to resolve it without a spectator animation claiming the body. */
+  inventoryRecovery?: { item: string; count: number; free: number };
   parkedBoatPosition?: { x: number; y: number; z: number };
   observedAt: number;
   activityId: string;

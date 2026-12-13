@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
 import { Aborted, SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
-import { clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
+import { assertAuthoritativeInventoryCursor, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError } from './inventory-click-sync.ts';
 import { itemPredOf, invCountIn, playerInvIn, type InvItem } from './inventory.ts';
 import { itemMatchesPick } from './item-pick.ts';
@@ -133,6 +133,34 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
   checkAbort(ctx);
   const initial = activeWindow(bot);
   sameWindow(bot, initial);
+  if (call.returnCursor) {
+    if (bot.currentWindow || initial !== bot.inventory || call.target === 'open' || call.rules
+      || call.sort != null || call.repair || call.at || call.into) throw new SkillBlocked('只在本人背包归还光标；先关容器，另一步再整理或取舍');
+    const item = initial.selectedItem;
+    if (!item) return '当前光标为空，未移动物品';
+    const range = rangeOf(initial, call);
+    const dest = initial.slots.findIndex((s, i) => i >= range.start && i < range.end && !s);
+    if (dest < 0) throw new SkillBlocked('指定范围无空格，光标原样保留；核对 mc_bag，不会自动丢弃或交换物品');
+    const identity = organizationSlotState(item);
+    const label = item.name + '×' + item.count;
+    if (call.dryRun) return '试算：可把光标 ' + label + ' 放回空格 ' + dest + '，未点击';
+    try {
+      assertAuthoritativeInventoryCursor(bot, initial, item, dest);
+      // Mineflayer applies the predicted slot before dispatch. Verify the packet-backed
+      // precondition again, never the speculative client state, at the wire boundary.
+      await clickInventoryConfirmed(bot, dest, 0, 0, initial, () => {
+        checkAbort(ctx);
+        assertAuthoritativeInventoryCursor(bot, initial, item, dest);
+      });
+    } catch (err) {
+      if (!isInventoryClickError(err)) throw err;
+      throw new SkillBlocked('光标归还未确认，先重新核对背包。' + (err as Error).message, [], 'server', 'inventory-click-sync');
+    }
+    sameWindow(bot, initial);
+    if (initial.selectedItem || organizationSlotState(initial.slots[dest]) !== identity)
+      throw new SkillBlocked('未核实光标和目标格，停止操作，不重复点击');
+    return '已确认光标 ' + label + ' 归还至随身空格 ' + dest + '，光标已空；未排序或丢弃';
+  }
   if (initial.selectedItem) throw new SkillBlocked(`先解决上一笔存取再整理。 ${inventoryCursorRecoveryHint(initial.selectedItem)}`);
   const initialRange = rangeOf(initial, call);
   const rules = call.rules ?? [];

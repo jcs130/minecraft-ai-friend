@@ -25,6 +25,7 @@ import { TaskProgressReading } from './task-progress-reading.ts';
 import { TaskRecoveryBook } from './task-recovery.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
 import { serverLoginFailureText } from './server-login.mjs';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { readBodyPerformance } from './body-performance.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
@@ -2575,7 +2576,9 @@ export class MinecraftWorld implements World {
       horizontalVelocity: Math.hypot(velocity.x, velocity.z),
       navigating: bot?.pathfinder?.isMoving?.() === true,
       riding, vehicle,
-      needsAttention: this.bodyInhibitReason != null || !!bot?.currentWindow || !!bot?.inventory?.selectedItem
+      playerCursor: bot?.inventory?.selectedItem ? { item: bot.inventory.selectedItem.name,
+        count: bot.inventory.selectedItem.count, free: bot.inventory.slots.slice(9,45).filter(s => !s).length } : undefined,
+      needsAttention: this.bodyInhibitReason != null || !!bot?.currentWindow || !inventoryReadConfirmed(bot!)
         || !!queue.hold || !!this.combat?.active || !!this.reflexes?.environmentOwnerKind
         || swimmingOnTask
         || snap.health === null || (fleeFloor > 0 && snap.health <= fleeFloor)
@@ -2584,7 +2587,7 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
-    const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined
+    const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id

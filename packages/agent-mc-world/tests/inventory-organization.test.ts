@@ -90,6 +90,36 @@ function rig(version = '1.21.1') {
 
 async function complete(operation: Promise<unknown>) { await vi.runAllTimersAsync(); return operation; }
 
+describe('standalone player cursor recovery', () => {
+  it.each(['1.21.1','1.21.11'])('returns exactly the confirmed stack once on %s without sorting or dropping', async version => {
+    const r = rig(version);
+    r.put(9,'dirt',2);
+    r.bot.inventory.selectedItem = r.item('diamond_pickaxe'); r.full(r.bot.inventory);
+    const command = {returnCursor:true,includeHotbar:true};
+    expect(parseSteps([{skill:'organize',...command}])).toMatchObject({steps:[{skill:'organize',...command}]});
+    expect(await r.start({...command,dryRun:true})).toContain('未点击');
+    expect(r.clicks).toHaveLength(0);
+    expect(await complete(r.start(command))).toContain('光标已空');
+    expect(r.bot.inventory.slots[10].name).toBe('diamond_pickaxe');
+    expect(r.bot.inventory.slots[9].count).toBe(2);
+    expect(r.bot.inventory.selectedItem).toBeNull();
+    expect(await r.start(command)).toContain('未移动');
+    expect(r.clicks.map(c=>c.slot)).toEqual([10]);
+  });
+  it('does not swap, trust an unconfirmed cursor, or silently run disposition rules', async () => {
+    const r = rig();
+    r.bot.inventory.selectedItem = r.item('diamond_pickaxe');
+    await expect(r.start({returnCursor:true})).rejects.toThrow(/未确认/);
+    r.put(9,'dirt'); r.full(r.bot.inventory); r.bot.inventory.updateSlot(9,null);
+    await expect(r.start({returnCursor:true})).rejects.toThrow(/目标格为空/);
+    for(let i=9;i<45;i++) r.put(i,'dirt',64);
+    r.full(r.bot.inventory);
+    await expect(r.start({returnCursor:true,includeHotbar:true})).rejects.toThrow(/无空格/);
+    expect(parseSteps([{skill:'organize',returnCursor:true,rules:[{item:'dirt',keep:0,action:'toss'}]}])).toHaveProperty('error');
+    expect(r.clicks).toHaveLength(0);
+  });
+});
+
 describe('portable organization planner', () => {
   it('proposes shortcut exchanges only inside the explicitly supplied range and leaves inputs unchanged', () => {
     const slots = Array.from({ length: 46 }, () => null) as any[];
