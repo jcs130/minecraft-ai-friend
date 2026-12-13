@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseGoalPlan, recordGoalJudgment, reopenGoalJudgment } from '../core/goal-plan.ts';
+import { goalPlanDoneIssue, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment } from '../core/goal-plan.ts';
 import { parseGoal } from '../core/world.ts';
 
 describe('recoverable goal probe contract errors', () => {
@@ -143,4 +143,21 @@ describe('recoverable goal probe contract errors', () => {
     expect(parseGoalPlan([{ do: 'check', verify: { source } }]))
       .toMatchObject({ error: expect.stringContaining('source 只收 block/inventory/blueprint/position/entity/item/status') });
   });
+});
+
+it('keeps explicit partial outcomes open without modifying progress and allows a verified correction', () => {
+  const plan = parseGoalPlan([{ do: 'Furnish the base', judgment: 'Inspect the finished furnishings' }]);
+  if ('error' in plan) throw Error(plan.error);
+  const initial = structuredClone(plan);
+  for (const note of ['已清理藤蔓，部分完成。', '已放置工作台；床和熔炉缺材料待补充', 'Roof: not yet complete.']) {
+    expect(recordGoalJudgment(plan, 1, note, 12)).toMatchObject({ ok: false, incomplete: true });
+    expect(plan).toEqual(initial);
+  }
+  expect(recordGoalJudgment(plan, 1, '此前部分完成，现已补齐并现场核验', 13).ok).toBe(true);
+  expect(goalPlanDoneIssue(plan)).toBeNull();
+  plan.steps[0].evidence = { judgedAt: 9, note: '外墙未完工，待验收' };
+  expect(goalPlanDoneIssue(plan)).toContain('reopen');
+  expect(reopenGoalJudgment(plan, 1).ok).toBe(true);
+  expect(recordGoalJudgment(plan, 1, '检查完毕，床和熔炉均已就位', 15).ok).toBe(true);
+  expect(goalPlanDoneIssue(plan)).toBeNull();
 });

@@ -803,12 +803,20 @@ function describeProbes(probes: GoalProbe[] | null): string {
   }).join('、');
 }
 
+// A host judgment is not independent proof. Reject explicit unfinished
+// outcomes at the END only. A report may describe a resolved earlier failure.
+function reportsUnfinishedOutcome(note: string): boolean {
+  const result = note.trim().replace(/[.。！!…，,；;\s]+$/u, '');
+  return /(?:^|[\s，,。；;：:])(?:(?:仅|只|大)?部分完成|只完成了?一部分|尚未完成|未完成|未完工|未通过验收|partially complete(?:d)?|incomplete|not (?:yet )?(?:done|complete(?:d)?))$/iu.test(result)
+    || /(?:缺(?:少)?(?:材料|物资)|还需|尚需|仍需|有待|待)(?:补充|补齐|收尾|补装|补建|施工|完工|核验|验收)$/u.test(result);
+}
+
 export function recordGoalJudgment(
   plan: GoalPlan,
   stepNumber: number,
   note: string,
   at: number,
-): { ok: true; completed: number; total: number; next: GoalPlanStep | null } | { ok: false; error: string } {
+): { ok: true; completed: number; total: number; next: GoalPlanStep | null } | { ok: false; error: string; incomplete?: true } {
   const index = stepNumber - 1;
   const step = plan.steps[index];
   if (!step) return { ok: false, error: `没有第 ${stepNumber} 个里程碑` };
@@ -849,8 +857,11 @@ export function recordGoalJudgment(
       ok: false,
       error: `当前应处理第 ${completed + 1} 步，不能越过前面的里程碑`
         + (blocker ? `；第 ${completed + 1} 步是「${blocker.do}」`
-          + `(${blocker.judgment ? '判断型，登记它就过' : `机械核验:${describeProbes(blocker.verify)}`})` : ''),
+          + `(${blocker.judgment ? '判断型，核对成果后登记' : `机械核验:${describeProbes(blocker.verify)}`})` : ''),
     };
+  }
+  if (reportsUnfinishedOutcome(trimmed)) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
   }
   step.state = 'judged';
   step.evidence = { judgedAt: at, note: trimmed };
@@ -875,6 +886,11 @@ export function reopenGoalJudgment(
 }
 
 export function goalPlanDoneIssue(plan: GoalPlan): string | null {
+  // Older persisted plans may already have an incomplete judgment. Do not
+  // rewrite history or silently discard the outstanding work at close.
+  const partial = plan.steps.findIndex(s => s.state === 'judged' && s.evidence && 'note' in s.evidence
+    && typeof s.evidence.note === 'string' && reportsUnfinishedOutcome(s.evidence.note));
+  if (partial >= 0) return `第 ${partial + 1} 步判断仍有未完成项，用 reopen 重开该步后补齐并核验`;
   const summary = goalPlanSummary(plan);
   if (summary.completed < summary.total) {
     return `只有 ${summary.completed}/${summary.total} 项里程碑完成；下一步 #${summary.completed + 1} ${summary.next?.do}`;

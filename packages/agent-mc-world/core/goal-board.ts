@@ -574,6 +574,7 @@ export function applyGoal(
     if (op.evidenceId && !evidence) return '判断未登记：观察编号不属于当前世界、目标版本或步骤。请用 mc_goal {} 核对。';
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) {
+      if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
     }
     hit.lastProgressAt = stamp.at;
