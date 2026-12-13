@@ -104,6 +104,8 @@ export interface BlueprintStep {
   from: PositionXYZ;
   to: PositionXYZ;
   cells: number;
+  /** Compiled only for a soil bed supporting cultivated plots. Not a general material alias. */
+  cultivationBase?: true;
   /** 所在层;并块不跨层,所以 from[1] === to[1] === y */
   y: number;
 }
@@ -345,10 +347,17 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
               Math.floor(BLUEPRINT_STEP_CELL_CAP / chunkDepth),
             );
             const index = steps.length;
+            let soilBed = y === 0 && state === 'minecraft:dirt';
+            let supportsCrop = false;
             for (let dz = 0; dz < chunkDepth; dz++) {
               for (let dx = 0; dx < chunkWidth; dx++) {
                 const cellX = x + xOffset + dx;
                 const cellZ = z + zOffset + dz;
+                if (soilBed) {
+                  const above = blockIdOf(blueprint.layers[1]?.[cellZ]?.[cellX] ?? '');
+                  if (above === 'minecraft:farmland') supportsCrop = true;
+                  else if (above !== 'minecraft:water' && !/^minecraft:\w+_fence(?:_gate)?$/u.test(above)) soilBed = false;
+                }
                 claimed[cellZ][cellX] = true;
                 stepOfCell.set(key(cellX, y, cellZ), index);
               }
@@ -359,6 +368,7 @@ export function compileBlueprint(blueprint: NormalizedBlueprint): BlueprintPlan 
               index,
               state,
               item: method.item,
+              ...(soilBed && supportsCrop ? { cultivationBase: true as const } : {}),
               method,
               from: [x + xOffset, y, z + zOffset],
               to: [x + xOffset + chunkWidth - 1, y, z + zOffset + chunkDepth - 1],
@@ -638,13 +648,15 @@ export interface BlueprintDiff {
   /** 读不到(区块没加载)的格数 */
   unknown: number;
   conflictCounts: Record<ConflictKind, number>;
+  /** Natural surface change on a functional farm bed, counted separately from literal matches. */
+  grassSupports?: number;
   /** 冲突样本,按 sampleLimit 截断 */
   conflicts: BlueprintConflict[];
   /** 每一格都已符合的步 */
   doneSteps: number[];
   /** 还没完成的步(不只是游标之后那些) */
   remaining: BlueprintStep[];
-  /** 直接放置仍需物品的主格，按步索引列局部坐标；未知格保留，已有主块不重复计料。 */
+  /** 仍需放置/使用耗材的局部主格。原地锄地仅缺工具时不重复计泥土，流动水仍须补源。 */
   placements: Readonly<Record<number, readonly PositionXYZ[]>>;
   /** 游标 = 从头连着已完成的步数 */
   cursor: number;
@@ -653,6 +665,7 @@ export interface BlueprintDiff {
 /** 一格是否达到该施工步的机械终态；功能动作只核对它明确保证的属性。 */
 export function blueprintStepStateMatches(step: BlueprintStep, actual: string): boolean {
   const normalized = normalizeBlockName(actual);
+  if (step.cultivationBase && blockIdOf(normalized) === 'minecraft:grass_block') return true;
   if (blockIdOf(normalized) !== blockIdOf(step.state)) return false;
   if (step.method.kind === 'place' && !placementGeometryMatches(step.state, normalized)) return false;
   return blueprintFunctionalStateMatches(step, normalized);
@@ -706,6 +719,7 @@ export function diffBlueprint(
   // A door/bed counts once in placeCells. A missing companion invalidates only
   // a matched main cell, never the entire merged step or a second material.
   const matchedPairs = new Set<string>();
+  let grassSupports = 0;
   const placements: Record<number, PositionXYZ[]> = {};
   for (const step of plan.steps) {
     const expectId = blockIdOf(step.state);
@@ -717,7 +731,7 @@ export function diffBlueprint(
         : [],
     );
     let stepDone = true;
-    const needed: PositionXYZ[] | null = step.method.kind === 'place' ? (placements[step.index] = []) : null;
+    const needed = placements[step.index] = [] as PositionXYZ[];
     for (let y = step.from[1]; y <= step.to[1]; y++) {
       for (let z = step.from[2]; z <= step.to[2]; z++) {
         for (let x = step.from[0]; x <= step.to[0]; x++) {
@@ -725,19 +739,23 @@ export function diffBlueprint(
           const pos = toWorld(anchor, local);
           const raw = read(pos[0], pos[1], pos[2]);
           if (raw === null) {
-            unknown++; stepDone = false; needed?.push(local); continue;
+            unknown++; stepDone = false; needed.push(local); continue;
           }
           const actual = normalizeBlockName(raw);
           const actualId = blockIdOf(actual);
+          if (step.cultivationBase && actualId === 'minecraft:grass_block') {
+            matched++; grassSupports++; continue;
+          }
           const wrongGeometry = step.method.kind === 'place' && actualId === expectId
             && !placementGeometryMatches(step.state, actual);
-          if (actualId !== expectId || wrongGeometry) needed?.push(local);
+          if (step.method.kind === 'place' && (actualId !== expectId || wrongGeometry)) needed.push(local);
           if (actualId === expectId && !wrongGeometry && blueprintFunctionalStateMatches(step, actual)) {
             if (paired) matchedPairs.add(local.join(','));
             matched++; continue;
           }
           stepDone = false;
           missing++;
+          if (step.method.kind === 'use' && !baseIds.has(actualId)) needed.push(local);
           if (wrongGeometry) note(local, pos, step.state, actual, 'wrong-block');
           else if (actualId !== expectId && !isAirState(actual) && !baseIds.has(actualId)) {
             note(local, pos, expectId, actualId, 'wrong-block');
@@ -795,6 +813,7 @@ export function diffBlueprint(
 
   return {
     total: plan.placeCells,
+    ...(grassSupports ? { grassSupports } : {}),
     matched,
     missing,
     unknown,
@@ -807,12 +826,12 @@ export function diffBlueprint(
   };
 }
 
-/** 施工几何保持原 IR；材料账只替换已有回读的直接放置耗材格数。 */
+/** 施工几何保持原 IR；材料账只替换已有回读的剩余耗材格数。 */
 export function remainingPlacementBillSteps(
   steps: readonly BlueprintStep[],
   placements: Readonly<Record<number, readonly PositionXYZ[]>>,
 ): BlueprintStep[] {
-  return steps.map((step) => step.method.kind === 'place' && placements[step.index] !== undefined
+  return steps.map((step) => placements[step.index] !== undefined
     ? { ...step, cells: placements[step.index].length } : step);
 }
 

@@ -432,7 +432,9 @@ export class BlueprintBook {
       return `已施工完(${CURSOR_AS_OF})`;
     }
     const short = this.shortest(design, cursor, remainingSteps);
-    const miss = short ? `,还缺${zhName(short.item)} ${short.missing}` : '';
+    const miss = short?.item === 'water_bucket'
+      ? ',水源余量须到场复核（桶可反复装水，勿照旧估算造桶）'
+      : short ? `,还缺${zhName(short.item)} ${short.missing}` : '';
     if (!bound) return `已装载,还没开工${miss}`;
     const anchorTag = `锚点[${bound.anchor.join(',')}]`;
     if (bound.startedAt === null) {
@@ -450,7 +452,7 @@ export class BlueprintBook {
   /** 剩余步里缺得最狠的那一样;不缺料返回 null。优先使用实测未建步清单，避免游标卡在中层时重复计算已建格。 */
   shortest(design: BlueprintDesign, cursor: number, remainingSteps?: readonly BlueprintStep[]): BlueprintBillLine | null {
     const stock = this.stock();
-    const steps = remainingSteps && remainingSteps.length > 0 ? remainingSteps : design.plan.steps.slice(cursor);
+    const steps = remainingSteps ?? design.plan.steps.slice(cursor);
     const bill = billForSteps(steps, stock);
     return bill.lines.find((line) => line.missing > 0) ?? null;
   }

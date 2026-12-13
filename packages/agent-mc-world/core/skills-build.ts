@@ -4,6 +4,7 @@
  * 落脚、贴面与补光在 placement.ts;这里管的是放什么、放成什么形状、放到第几步。
  */
 import type { Bot } from 'mineflayer';
+import { approachPour, checkChannel, sameObstruction, sourceAt, waterDisplacement } from './blueprint-irrigation.ts';
 import { buriedBlueprintNote } from './blueprint-ground.ts';
 import {
   Aborted, SkillBlocked, checkAbort, sleep, type BlueprintSite, type BlueprintSurvey,
@@ -361,7 +362,7 @@ function isAutoClearableBuildCell(
 
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
   approaches = new PlacementApproaches(),
-  options?: { inBlueprint?: boolean; site?: string; confirmedClearCells?: ReadonlySet<string>; noPathScaffold?: boolean }): Promise<string> {
+  options?: { inBlueprint?: boolean; cultivationBase?: boolean; site?: string; confirmedClearCells?: ReadonlySet<string>; noPathScaffold?: boolean }): Promise<string> {
   const stillInScope = captureTemporaryScaffoldScope(bot);
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
@@ -395,6 +396,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   }
   const stock = () => invCount(bot, (n) => matchMaterialName(bot.registry, call.material, n));
   const matchesExistingTarget = (cell: Cell, block: NonNullable<ReturnType<Bot['blockAt']>>): boolean => {
+    if (options?.cultivationBase && call.material === 'dirt' && block.name === 'grass_block') return true;
     if (!matchPlacedMaterialName(bot, call.material, block.name)) return false;
     if (!call.state) return true;
     const actual = worldStateAt(bot, cell);
@@ -1154,6 +1156,7 @@ export function blueprintBillText(steps: readonly BlueprintStep[], carried: Item
   if (bill.lines.length === 0) return '这一段一块都不用放';
   const lines = bill.lines.slice(0, 5).map((l) => {
     const heldGap = Math.max(0, l.need - l.carried);
+    if (l.item === 'water_bucket') return '待补源水 ' + l.need + ' 格（随身水桶 ' + l.carried + '，空桶可反复装，不必逐格造桶）';
     const counts = `${zhName(l.item)} 要 ${l.need}(随身 ${l.carried}、容器历史合计 ${l.stored}`
       + `${l.missing > 0 ? `、按历史账还缺 ${l.missing}` : ''}`
       + `${heldGap > 0 ? `；随身还需 ${heldGap}，须补入随身` : '；随身数量够'})`;
@@ -1265,10 +1268,11 @@ export async function clearBlueprintConflicts(
   notes: string[],
   options: { siteKey?: string; confirmed?: boolean } = {},
 ): Promise<void> {
-  const liquid = conflicts.filter((entry) => LIQUIDS.has(blockIdOf(entry.actual).replace('minecraft:', '')));
+  const displace = (c: BlueprintConflict) => options.confirmed && options.siteKey && waterDisplacement(c);
+  const liquid = conflicts.filter((entry) => !displace(entry) && LIQUIDS.has(blockIdOf(entry.actual).replace('minecraft:', '')));
   if (liquid.length > 0) {
     throw new SkillBlocked(
-      `清场范围里有 ${liquid.length} 格液体,不能当普通方块挖掉`,
+      `清场范围里有 ${liquid.length} 格液体,不能当普通方块挖掉；源水用空桶，流水须先封住来水方向，不能用整片 excavate`,
       liquid.slice(0, 3).map((entry) =>
         `${cellText({ x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] })} 是`
         + zhName(entry.actual.replace('minecraft:', ''))),
@@ -1309,6 +1313,9 @@ export async function clearBlueprintConflicts(
       );
     }
   }
+  // Run overlap checks on the full scope before separating wet placements from excavation.
+  conflicts = conflicts.filter(c => !displace(c));
+  if (!conflicts.length) return;
   const axePrepNote = await ensureAxeForWoodWork(
     bot,
     conflicts.map((entry) => ({ x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] })),
@@ -1324,7 +1331,12 @@ export async function clearBlueprintConflicts(
   };
   const stillConflicting = (entry: BlueprintConflict): boolean => {
     const actual = worldStateAt(bot, { x: entry.pos[0], y: entry.pos[1], z: entry.pos[2] });
-    return actual !== null && !AIR_NAMES.has(actual) && actual !== entry.expect;
+    return sameObstruction(entry, actual);
+  };
+  const surveyed = new Map(conflicts.map(entry => [entry.pos.join(','),entry]));
+  const stillTarget = (c: Cell): boolean => {
+    const entry = surveyed.get([c.x,c.y,c.z].join(','));
+    return !!entry && stillConflicting(entry);
   };
   const clearPass = async (targets: readonly BlueprintConflict[], approachOccluded: boolean): Promise<void> => {
     const rawRuns = conflictRuns(targets);
@@ -1363,7 +1375,7 @@ export async function clearBlueprintConflicts(
           clearing: true,
           ...(options.siteKey ? { clearingSite: options.siteKey } : {}),
           ...(options.confirmed ? { confirmedBlueprintClear: true } : {}),
-        }, { approachOccluded }));
+        }, { approachOccluded, stillTarget }));
         if (runY > feetY + 5) highLayerDeferStreak = 0;
       } catch (err) {
         if (!isClearDeferral(err)) throw err;
@@ -1493,6 +1505,7 @@ export async function runBlueprintStep(
   site?: BlueprintSite,
   approaches = new PlacementApproaches(),
   confirmedClearCells?: ReadonlySet<string>,
+  pendingChannel?: ReadonlyMap<string, BlueprintConflict>,
 ): Promise<string | null> {
   const innerCtx: SkillContext = {
     ...ctx,
@@ -1506,7 +1519,7 @@ export async function runBlueprintStep(
     let gap: string | null = null;
     const placeCall = stepToBuildCall(step, anchor);
     const placeOpts = {
-      inBlueprint: true,
+      inBlueprint: true, cultivationBase: step.cultivationBase,
       site: site?.key,
       ...(confirmedClearCells && confirmedClearCells.size > 0 ? { confirmedClearCells } : {}),
     };
@@ -1536,7 +1549,7 @@ export async function runBlueprintStep(
     const postUse = step.method.postUse;
     for (const pos of stepWorldCells(step, anchor)) {
       const actual = worldStateAt(bot, { x: pos[0], y: pos[1], z: pos[2] });
-      if (actual === null || !placementGeometryMatches(step.state, actual)) {
+      if (actual === null || (!placementGeometryMatches(step.state, actual) && !blueprintStepStateMatches(step, actual))) {
         throw new SkillBlocked(
           `${cellText({ x: pos[0], y: pos[1], z: pos[2] })} 放置回读是 ${actual ?? '区块没加载'}，目标是 ${step.state}`,
         );
@@ -1571,7 +1584,35 @@ export async function runBlueprintStep(
     const target: PositionXYZ = step.method.target === 'below'
       ? [pos[0], pos[1] - 1, pos[2]]
       : pos;
-    await skillUse(bot, { skill: 'use', item: step.method.item, at: [...target] }, innerCtx);
+    if (step.method.item === 'water_bucket' && site) {
+      const channel = {x:pos[0], y:pos[1], z:pos[2]};
+      if (!invCount(bot, n => n === 'water_bucket')) throw new SkillBlocked(
+        '缺水桶，' + cellText(channel) + ' 待补源水。空桶可反复取 level=0 源水，每格一次，无需按格造桶。', [], 'local', 'resource-unavailable');
+      const plug = pendingChannel?.get(pos.join(','));
+      if (plug && sameObstruction(plug, worldStateAt(bot, channel))) {
+        // Approach the *top* of the plug, then use normal visibility, ACL and
+        // storage checks. Never excavate the perimeter just to gain access.
+        await approachPour(bot, channel, innerCtx, site.key);
+        if (sameObstruction(plug, worldStateAt(bot, channel))) {
+          await clearBlueprintConflicts(bot, [plug], innerCtx, [], { siteKey:site.key, confirmed:true });
+        }
+      }
+      if (sourceAt(bot, channel)) continue;
+      checkChannel(bot, channel, site, anchor);
+      await approachPour(bot, {x:target[0],y:target[1],z:target[2]}, innerCtx, site.key);
+      checkAbort(ctx);
+      if (sourceAt(bot, channel)) continue;
+      checkChannel(bot, channel, site, anchor);
+      try {
+        await skillUse(bot, { skill: 'use', item: 'water_bucket', at: [...target], face:'up' }, innerCtx);
+      } catch (err) {
+        // A delayed inventory packet must not cause a second pour into a confirmed source.
+        if (err instanceof Aborted || !sourceAt(bot, channel)) throw err;
+      }
+      for (let i = 0; i < 6 && !sourceAt(bot, channel); i++) { await sleep(75); checkAbort(ctx); }
+    } else {
+      await skillUse(bot, { skill: 'use', item: step.method.item, at: [...target] }, innerCtx);
+    }
     if (!blueprintCellDone(bot, step, pos)) {
       throw new SkillBlocked(
         `${cellText({ x: pos[0], y: pos[1], z: pos[2] })} 回读没有变成 ${blockIdOf(step.state)}`,
@@ -2668,15 +2709,24 @@ export async function skillBuildBlueprint(
     ? activeConflicts.filter((c) => !isAutoSweepableConflict(c))
     : [];
   const skippedCells = new Set(skipped.map(conflict => conflict.pos.join(',')));
+  // Skipping conflicts is never permission to displace water or right-click an occupied cell.
   const occupiedCompanionSteps = new Set(site.plan.checks
     .filter(check => skippedCells.has(toWorld(anchor, check.pos).join(',')))
     .map(check => check.mainStep));
+  if (skipped.length) {
+    const waterCells = new Set(skipped.filter(waterDisplacement).map(c => c.pos.join(',')));
+    for (const step of diff.remaining) {
+      if (stepWorldCells(step, anchor).some(pos => skippedCells.has(pos.join(','))
+        && (step.method.kind === 'use' || waterCells.has(pos.join(','))))) occupiedCompanionSteps.add(step.index);
+    }
+  }
   if (conflictTotal > 0 && skipped.length === 0 && call.confirm !== true && !pureClutter) {
     const activeSurvey = surveyFromDiff({ ...diff, conflicts: activeConflicts });
+    const sample = activeSurvey.samples.slice(0, 2).join('、');
     const higherNote = higherLayerConflicts > 0
       ? `（另有 ${higherLayerConflicts} 个位于更高层的冲突留待后续层再处理）` : '';
     throw new SkillBlocked(
-      `${head}${call.stopAfter === undefined ? '的现场' : `第 0–${activeMaxY} 层施工区`}比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉${higherNote}`,
+      `${head}${call.stopAfter === undefined ? '的现场' : `第 0–${activeMaxY} 层施工区`}比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉${higherNote}${sample ? '。' + sample : ''}`,
       [
         ...activeSurvey.samples,
         '接受清掉这些格就原调用加 confirm:true;'
@@ -2696,6 +2746,7 @@ export async function skillBuildBlueprint(
   let effectiveLimit = limit;
   let canopyDeferNote = '';
   const confirmedClearCells = new Set<string>();
+  const pendingChannel = new Map<string, BlueprintConflict>();
   let clearing: readonly BlueprintConflict[] | null = null;
   ctx.progressDetail = () => clearing
     ? `蓝图清场阶段，原点 (${anchor.join(', ')})；${conflictReadback(bot, clearing)}；尚未开始放置蓝图`
@@ -2741,10 +2792,26 @@ export async function skillBuildBlueprint(
     };
     const before = new Set(activeConflicts.map((c) => c.pos.join(',')));
     await clear(activeConflicts);
-    cleared = conflictTotal;
+    const deferredWater = (c: BlueprintConflict) => call.confirm === true && waterDisplacement(c)
+      && c.local[1] <= (call.stopAfter ?? Infinity);
+    cleared = activeConflicts.filter(c => !deferredWater(c)).length;
     diff = readBlueprintWorld(bot, site, anchor);
     observeRemaining();
-    let remainingActive = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
+    // A plug inside a channel is easier to access from a repaired bank. Only
+    // defer the identical, explicitly confirmed obstruction, never a new occupant.
+    const original = new Map(originalConflicts.map(c => [c.pos.join(','), c]));
+    const needsEarlyClear = (c: BlueprintConflict): boolean => {
+      if (c.local[1] > activeMaxY || deferredWater(c)) return false;
+      const old = original.get(c.pos.join(','));
+      if (call.confirm === true && old && old.actual === c.actual && c.kind === 'wrong-block'
+          && blockIdOf(c.expect) === 'minecraft:water' && !LIQUIDS.has(blockIdOf(c.actual).replace(/^minecraft:/u,''))
+          && !isStorageBlock(c.actual.replace(/^minecraft:/u,'')) && !isSpawnAnchorBlock(c.actual.replace(/^minecraft:/u,''))) {
+        pendingChannel.set(c.pos.join(','), c);
+        return false;
+      }
+      return true;
+    };
+    let remainingActive = diff.conflicts.filter(needsEarlyClear);
     let left = remainingActive.length;
     // 可容忍的剩余冲突须全部为清场期间新出现的格，数量不超过 CLEAR_RESIDUE_CAP。
     const fresh = remainingActive.every((c) => !before.has(c.pos.join(',')));
@@ -2753,9 +2820,10 @@ export async function skillBuildBlueprint(
       cleared += left;
       diff = readBlueprintWorld(bot, site, anchor);
       observeRemaining();
-      remainingActive = diff.conflicts.filter((c) => c.local[1] <= activeMaxY);
+      remainingActive = diff.conflicts.filter(needsEarlyClear);
       left = remainingActive.length;
     }
+    cleared = Math.max(0, cleared - left - pendingChannel.size);
     if (diff.unknown > 0) {
       throw new SkillBlocked(
         `清场后回读仍有 ${left} 个冲突格、${diff.unknown} 格读不到,没有开始放置`,
@@ -2875,6 +2943,9 @@ export async function skillBuildBlueprint(
       const ranks = new Map<number, number>(todo.map((s) => [s.index, stepRank(s)]));
       todo.sort((a, b) => {
         if (a.y !== b.y) return a.y - b.y;
+        // Rehearsal may optimize footing but may never pour before building the edges.
+        const fluid = (s: BlueprintStep) => Number(s.item === 'water_bucket' || s.item === 'lava_bucket');
+        if (fluid(a) !== fluid(b)) return fluid(a) - fluid(b);
         const ra = ranks.get(a.index) ?? Number.POSITIVE_INFINITY;
         const rb = ranks.get(b.index) ?? Number.POSITIVE_INFINITY;
         if (ra !== rb) return ra - rb;
@@ -2956,7 +3027,7 @@ export async function skillBuildBlueprint(
     const leadingWarn = gradedDone ? formatLeadingSiteWarning(gradedDone.audit, site.key) : '';
     const reviewDone = whole ? formatPostBuildReviewHint(site.key, bboxFromAnchorSize(anchor, site.blueprint.size_xyz)) : '';
     return [
-      `${head}:${whole ? '整张图已经跟世界逐格完全匹配（0 少、0 错、0 多）' : `到第 ${call.stopAfter} 层这一段已经跟世界对上了`},`
+      `${head}:${whole ? (exactDiff?.grassSupports ? '整张图功能验收通过（含 ' + exactDiff.grassSupports + ' 格自然长草的农田土基，非逐格同材质）' : '整张图已经跟世界逐格完全匹配（0 少、0 错、0 多）') : `到第 ${call.stopAfter} 层这一段已经跟世界对上了`},`
         + `没有要补或要清的格${cleared > 0 ? `;我这次清掉了 ${cleared} 个冲突格,清场完成` : ';我没有改动方块'}${leadingWarn}。`,
       todoZeroSweepNote,
       skipNote,
@@ -3050,7 +3121,7 @@ export async function skillBuildBlueprint(
   for (const [todoIndex, step] of todo.entries()) {
     checkAbort(ctx);
     if (occupiedCompanionSteps.has(step.index)) {
-      failures.push({ index: step.index, text: `第 ${step.index + 1}/${total} 步保留：从部件位置还有方块。` });
+      failures.push({ index: step.index, text: `第 ${step.index + 1}/${total} 步保留：已跳过的冲突格或从部件位置还有方块。` });
       continue;
     }
     if (step.method.kind === 'place' && !AIR_NAMES.has(step.item.replace(/^minecraft:/u, '')) && failedLowerCols.size > 0) {
@@ -3079,7 +3150,7 @@ export async function skillBuildBlueprint(
         ensureBound();
         observeRemaining();
       }
-      const gap = await runBlueprintStep(bot, step, anchor, ctx, site, approaches, confirmedClearCells);
+      const gap = await runBlueprintStep(bot, step, anchor, ctx, site, approaches, confirmedClearCells, pendingChannel);
       if (gap !== null) {
         why = `只放上一部分:${gap}`;
         if (/用完了/u.test(gap) || (carriedTally(bot)[step.item] ?? 0) === 0) missingMaterial = true;
@@ -3138,10 +3209,24 @@ export async function skillBuildBlueprint(
     }
   }
   // 收工后直接按现场已加载方块实测匹配格数，杜绝部分已完成步骤叠加整步格数造成虚高/下一趟倒退。
-  const postDiff = placedSteps.length > 0 ? readBlueprintWorld(bot, site, anchor) : diff;
+  // Even a blocked merged step can change cells. A previous success can also be
+  // lost to flow, trampling or cleanup. Replace the set; never union old successes.
+  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key);
+  const preWork = diff;
+  const postDiff = readBlueprintWorld(bot, site, anchor);
+  diff = postDiff;
+  observeRemaining();
+  done.clear();
   for (const idx of postDiff.doneSteps) done.add(idx);
   const cursor = cursorOf();
   const matchedCellsNow = Math.min(site.plan.placeCells, postDiff.matched);
+  const previouslyDone = new Set(preWork.doneSteps);
+  const lost = postDiff.remaining.filter(s => previouslyDone.has(s.index));
+  const lostSamples = lost.slice(0,3).flatMap(s => (postDiff.placements[s.index] ?? []).slice(0, 2).map(local => {
+    const [x,y,z] = toWorld(anchor, local);
+    return '[' + [x,y,z].join(',') + ']' + (worldStateAt(bot,{x,y,z}) ?? '未加载') + '→' + blockIdOf(s.state);
+  })).slice(0, 3);
+  const lossNote = lostSamples.length ? '；复验变化 ' + lostSamples.join('、') : '';
   // 进度是**机械变化**:写回缓存,但一个字都不催她去改笔记(PWSR 收紧第二条)
   if (bound) {
     desk.progress(site.key, cursor, {
@@ -3196,7 +3281,6 @@ export async function skillBuildBlueprint(
       + `${capped ? `(只回读了前 ${BLUEPRINT_READBACK_CAP} 格)` : ''}。`;
 
   // 回收放在回读之后:回读量的是施工结果,垫脚不该混进那一笔
-  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key);
   if (before && placed === 0 && failures.length > 0
     && !/材料扣减仍待同步|材料数量尚未扣减/u.test(failures[0]!.text)) {
     blueprintRetries.remember(bot, before, retryScene(), failures[0]!.text);
@@ -3231,7 +3315,7 @@ export async function skillBuildBlueprint(
     ctx.partial?.(
       `蓝图「${site.key}」实测已完成 ${realPct}%（${matchedCellsNow}/${site.plan.placeCells} 格，还差 ${left} 步；连续游标 ${cursor}/${total}）`
       + (summary ? `；受阻：${summary.slice(0, 380)}` : '')
-      + partialSubHint,
+      + lossNote + partialSubHint,
     );
   }
   const failNote = failures.length === 0
@@ -3291,7 +3375,9 @@ export async function skillBuildBlueprint(
   } else if (!stopNote && !exactMatched && failures.length === 0 && !canopyDeferNote && cursor < total) {
     ctx.partial?.(`蓝图「${site.key}」尚未完工（游标 ${cursor}/${total}，仍有 ${total - cursor} 步待施工）`);
   }
-  const doneNote = exactMatched ? '整张图施工完了（逐格完全匹配：0 少、0 错、0 多）' : '';
+  const doneNote = exactMatched ? (finalExactDiff?.grassSupports
+    ? '整张图施工完了（含 ' + finalExactDiff.grassSupports + ' 格自然长草的农田土基，功能验收通过，非逐格同材质）'
+    : '整张图施工完了（逐格完全匹配：0 少、0 错、0 多）') : '';
   // 完工后写入长期成果登记；activeSites 在逐格完全匹配完成时结束。
   if (exactMatched) noteBlueprintWork(bot, ctx, site, anchor);
   // placed 计已完成步骤，不要求连续；cursor 是 done 的连续前缀长度，两者分别报告。
@@ -3319,7 +3405,7 @@ export async function skillBuildBlueprint(
     ? formatPostBuildReviewHint(site.key, bboxFromAnchorSize(anchor, site.blueprint.size_xyz))
     : '';
   const nextY = cursor > 0 && progress.layer.y !== null ? progress.layer.y : null;
-  const prepBreakdown = missingMaterialItems.size > 0 && remainingBillSteps.length > 0
+  const prepBreakdown = missingMaterialItems.size > 0 && firstMissingItem !== 'water_bucket' && remainingBillSteps.length > 0
     ? formatBlueprintPrepPlan(buildBlueprintPrepPlan({
       key: site.key,
       name: site.name,
@@ -3327,7 +3413,9 @@ export async function skillBuildBlueprint(
       steps: remainingBillSteps,
     }, { carried: carriedTally(bot), stored: storedStock }), { compact: true })
     : '';
-  const substituteHint = firstMissingItem
+  const substituteHint = firstMissingItem === 'water_bucket'
+    ? '用空桶取源水后续建；按剩余水格逐次补水，不用合成多只桶。'
+    : firstMissingItem
     ? smartMissingSub
       ? `若想用同类材料替代「${firstMissingItem}」（${smartMissingSub.note}），可直接调用 mc_blueprint {"replace_material":{"key":"${site.key}","from":"${firstMissingItem}","to":"${smartMissingSub.to}"${cursor > 0 ? ',"only_unbuilt":true' : ''}}} 一键换料后继续 build${cursor > 0 ? `（默认保留已建下层不拆重来）` : ''}。`
       : `缺料「${firstMissingItem}」为专用功能工作站，请先凑齐原料合成（不可用圆石/木板等普通方块替代）。`
@@ -3349,7 +3437,7 @@ export async function skillBuildBlueprint(
     readback,
     reclaimed,
     gradedFinal?.note ?? '',
-    left > 0 ? `还剩 ${left} 步;料:${stillMissing}。` : '',
+    left > 0 ? `还剩 ${left} 步;料:${stillMissing}${lossNote}。` : '',
     prepBreakdown,
     substituteHint,
     unknownNote ? `${unknownNote.replace(/^;/, '')}。` : '',

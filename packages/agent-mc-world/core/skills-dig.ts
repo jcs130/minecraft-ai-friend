@@ -158,7 +158,11 @@ function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
 
 /** 按形状清空间:自上而下、近的先;液体不按方块挖。 */
 export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 'excavate' }>, ctx: SkillContext,
-  { approachOccluded = true }: { approachOccluded?: boolean } = {}): Promise<string> {
+  { approachOccluded = true, stillTarget }: {
+    approachOccluded?: boolean;
+    /** Only the surveyed obstruction may be removed, including after a walk or a tool swap. */
+    stillTarget?: (cell: Cell) => boolean;
+  } = {}): Promise<string> {
   const cells = shapeCells(bot, call.shape, call.anchors, call.fill, EXCAVATE_CELL_CAP);
   if (call.storage === 'remove' && cells.length !== 1) throw new SkillBlocked('主动拆除储物容器必须指定一格');
   if (call.storage === 'remove' && cells.length === 1) {
@@ -193,8 +197,8 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   };
   const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
     const removingStorage = call.storage === 'remove' && isStorageBlock(block.name);
-    // 非蓝图清场且未显式给 built:"remove" 时，保护所有已绑定蓝图的结构格与正下方地基格，防止误拆。
-    if (!ctx.clearing && call.built !== 'remove' && !removingStorage && isBoundBlueprintProtectedCell(block.position)) {
+    // 区域开挖不能用 built:remove 一次抹掉绑定工地；单格显式拆改仍可用。
+    if (!ctx.clearing && (call.built !== 'remove' || cells.length > 1) && !removingStorage && isBoundBlueprintProtectedCell(block.position)) {
       return { at: block.position, name: block.name, role: 'material' as const };
     }
     const evidence = structureProtectionEvidence(bot, block, removingStorage);
@@ -354,6 +358,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     let b = blockAtCell(bot, c);
     if (!b) return 'occluded';
     if (AIR_NAMES.has(b.name) || LIQUIDS.has(b.name)) return 'skipped'; // 挖别处时已经塌了/通了
+    if (stillTarget && !stillTarget(c)) return 'skipped';
     const canWalkOnly = canApproachWalkOnly(bot);
     const initiallyVisible = interactionBlockVisible(bot, c);
     if (!initiallyVisible && (!allowMoveForOccluded || !canWalkOnly)) return 'occluded';
@@ -426,6 +431,7 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
     await equipToolFor(bot, b, ctx, miningToolPlan(call.tool));
     const losesDrop = typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null);
     checkAbort(ctx);
+    if (stillTarget && !stillTarget(c)) return 'skipped';
     const currentlyPreserved = preserveStructure(b);
     if (currentlyPreserved) return recordPreserved(currentlyPreserved, c);
     try {

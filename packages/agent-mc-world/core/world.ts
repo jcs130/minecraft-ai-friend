@@ -176,7 +176,7 @@ import { rehearseBlueprintBuild, type BlueprintRehearsalResult } from './bluepri
 import { buildBlueprintPrepPlan, formatBlueprintPrepPlan } from './blueprint-prep.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, acceptBlueprint, billForSteps, blueprintProgress,
-  blueprintStepStateMatches, remainingPlacementBillSteps, renderBlueprintAdvisories,
+  blueprintStepStateMatches, diffBlueprint, remainingPlacementBillSteps, renderBlueprintAdvisories,
   type BlueprintStep,
 } from './blueprint-plan.ts';
 import { BlueprintResourceLedger, blueprintContentHash, createBlueprintJobId, createBlueprintVersionId } from './blueprint-resource.ts';
@@ -2453,7 +2453,13 @@ export class MinecraftWorld implements World {
           pending = { key, text: key + ' @[' + site.anchor.join(',') + '] 上次实测 '
             + site.matchedCells + '/' + site.totalCells + ' 格（此工地无在执行目标，勿自动续单）' };
         }
-        if (pending) { siteKeys.add(pending.key); sites.push(pending.text); }
+        if (pending) {
+          siteKeys.add(pending.key);
+          const measured = this.currentIrrigation(pending.key);
+          sites.push(measured
+            ? pending.key + ' ' + measured.text + '（无在执行施工目标，勿自动续单；旧备料估算不作依据，可自行决定是否修订目标）'
+            : pending.text);
+        }
       }
       if (sites.length) parts.push({ key: 'construction', text: '工地：' + sites.join('；') });
       const obstacle = this.handoffObstacle(siteKeys, Date.now());
@@ -2492,10 +2498,13 @@ export class MinecraftWorld implements World {
     const campBlueprints = this.prioritizedUnfinishedBlueprints(bot?.entity?.position ?? null)
       .slice(0, 2)
       .map(({ design: d, binding: b, dist }) => {
-        const miss = billForSteps(this.blueprintRemainingBill(d.key), this.stockNow()).lines
+        const measured = this.currentIrrigation(d.key);
+        const miss = billForSteps(measured?.remaining ?? this.blueprintRemainingBill(d.key), this.stockNow()).lines
           .filter((l) => l.missing > 0)
           .slice(0, 2)
-          .map((l) => `${zhName(l.item)}×${l.missing}`)
+          .map(l => l.item === 'water_bucket'
+            ? (measured ? '补水' + l.missing + '次，桶可复用' : '待现场复核水源，勿按整图备桶')
+            : zhName(l.item) + '×' + l.missing)
           .join('、');
         const distNote = dist !== null && dist > 64 ? `,距${Math.round(dist)}格` : '';
         return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${miss ? `,缺:${miss}` : ''})`;
@@ -7525,9 +7534,9 @@ export class MinecraftWorld implements World {
       day: typeof day === 'number' ? Math.floor(day) : null,
       realTime: nowIso(this.timezone),
       at: Date.now(),
-    }, (k) => this.blueprints.noteOf(k), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
+    }, (k) => this.blueprintNoteOf(k), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
       if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
-      const remaining = this.blueprintRemainingBill(g.blueprint);
+      const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint);
       if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
       const bill = billForSteps(remaining, this.stockNow());
       const readyKinds = bill.lines.filter(l => l.missing === 0).length;
@@ -9017,9 +9026,37 @@ export class MinecraftWorld implements World {
       + coda;
   }
 
+  /** Small irrigated sites can change while nobody is building. Keep goal text
+   * grounded without writing progress from a passive read or scanning large sites. */
+  private currentIrrigation(key: string) {
+    const b = this.blueprints.binding(key), design = this.blueprints.get(key);
+    const bot = this.bridge?.bot, p = bot?.entity?.position;
+    if (!b?.startedAt || !design || !bot || !p || typeof bot.blockAt !== 'function'
+      || this.blueprints.realm !== this.realmKey() || this.blueprints.dimension !== normalizeDimension(bot.game.dimension)
+      || !design.plan.steps.some(s => s.item === 'water_bucket')
+      || design.blueprint.size_xyz.reduce((n,v) => n*v,1) > 1536
+      || Math.hypot(p.x-b.anchor[0], p.y-b.anchor[1], p.z-b.anchor[2]) > 40) return null;
+    const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}));
+    if (d.unknown) return null;
+    const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
+    const water = remaining.filter(s => s.item === 'water_bucket').reduce((n,s) => n+s.cells,0);
+    const needs = billForSteps(remaining).lines
+      .filter(l => l.need > 0 && l.item !== 'water_bucket').map(l => l.item + '×' + l.need);
+    const blocks = d.conflicts.slice(0,2).map(c => '[' + c.pos.join(',') + ']' + c.actual.replace('minecraft:', '') + '→' + c.expect.replace('minecraft:', '')).join('、');
+    const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格'
+      + (d.grassSupports ? '（含长草土基 ' + d.grassSupports + '）' : '')
+      + '；待补源水 ' + water + ' 格（随身水桶 ' + (this.stockNow().carried?.water_bucket ?? 0)
+      + '，可循环用桶，以此为准，勿照旧估算造桶）'
+      + (needs.length > 0 ? '；其余待施工用料 ' + needs.slice(0,4).join('、') + (needs.length > 4 ? '等' : '') : '；其余用料无需再收集')
+      + (blocks ? '；占格 ' + blocks + '。如继续，核准后用原蓝图 build confirm:true 按格处理，勿整片挖' : '');
+    return { remaining, text };
+  }
+
   protected blueprintNoteOf(key: string): string | null {
+    const live = this.currentIrrigation(key);
+    if (live) return live.text;
     const remaining = this.blueprintRemainingBill(key);
-    return this.blueprints.noteOf(key, remaining.length > 0 ? remaining : undefined);
+    return this.blueprints.noteOf(key, remaining);
   }
 
   /** draft → accepted/current；可选 expected 是后台 job 的同键代次比较并交换边界。 */
@@ -9104,17 +9141,20 @@ export class MinecraftWorld implements World {
       const progress = blueprintProgress(current.plan.steps, cursor);
       const eff = this.blueprints.effectiveProgress(current, binding);
       const pct = eff.pct;
-      const billNote = this.blueprintNoteOf(op.key);
+      const live = this.currentIrrigation(op.key);
+      const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key);
+      const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill);
       const top = materialsTop(current.plan);
-      const remBill = this.blueprintRemainingBill(op.key);
-      const short = this.blueprints.shortest(current, cursor, remBill.length > 0 ? remBill : undefined);
+      const short = this.blueprints.shortest(current, cursor, remBill);
       const carriedAll = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
       const smartSub = short ? suggestBlueprintSubstitute(short.item, carriedAll) : null;
       const resumeNote = binding && binding.startedAt === null && anchor
         ? '（先前已建好的方块仍在现场，build/dryRun 会自动跳过已建格只补剩余格）'
         : '';
-      const replaceHint = short
+      const replaceHint = short?.item === 'water_bucket'
+        ? '\n空桶可重复从 level=0 源水取水，水渠不换成建材。'
+        : short
         ? smartSub && smartSub.to !== short.item
           ? `\n缺料同类替代建议（${smartSub.note}，保留锚点并立即生效）：mc_blueprint {"replace_material":{"key":"${op.key}","from":"${short.item}","to":"${smartSub.to}"}}`
           : `\n缺料「${short.item}」为专用功能方块，请先凑齐原料合成（勿用圆石/木板等普通块替换）`
@@ -9136,7 +9176,7 @@ export class MinecraftWorld implements World {
           + resumeNote
           + `；用料 top: ${top}。`
           + replaceHint
-          + '\n查局部格填 inspect:{key,cells:[[x,y,z]]}；施工用 mc_do build。',
+          + '\n查设计用 inspect:{key,cells:[[x,y,z]]}（图内从 0 起算，世界坐标须减锚点）；施工用 mc_do build。',
         meta: { blueprintSummary },
       };
     }

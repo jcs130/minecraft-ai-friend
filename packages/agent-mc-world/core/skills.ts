@@ -864,6 +864,10 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
       };
     }
     if (skill === 'excavate') {
+      // A lost filter broadens a destructive request. Reject the entire batch before dispatch.
+      const selector = ['material', 'item', 'block', 'blocks', 'filter', 'only', 'target'].find(k => c[k] != null);
+      if (selector) return { error: at + ' excavate 不支持按 ' + selector
+        + ' 筛选，整单未执行。只挖核实过的格子用 at；水不能挖，取源水用空桶，施工占格用蓝图试算后按格处理。' };
       const tool = str(c.tool);
       if (c.tool !== undefined && c.tool !== null && !tool) {
         return { error: `${at} excavate 的 tool 要物品英文 id 或 "fastest"` };

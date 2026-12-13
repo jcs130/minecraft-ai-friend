@@ -75,3 +75,26 @@ it('drops stale, rebound and other-world site evidence',()=>{
   expect(read('construction')).toBeUndefined();
   expect(read('lastObstacle')).toBeUndefined();
 });
+
+it('supersedes stale procurement estimates with nearby channel evidence after a dropped goal without resuming it',()=>{
+  const {w,level,read}=fixture();
+  const accepted=acceptBlueprint({size_xyz:[3,2,3],axis_order:'YZX',site_mode:'new',
+    palette:['minecraft:dirt','minecraft:water[level=0]','minecraft:farmland[moisture=0]'],
+    layers:[[[0,0,0],[0,0,0],[0,0,0]],[[2,1,2],[2,1,2],[2,1,2]]]});
+  if (!accepted.ok) throw Error(JSON.stringify(accepted.failures));
+  w.blueprints.save({key:'plot',name:'plot'},accepted);
+  w.blueprints.bind('plot',[3,64,7],Date.now()-1000);
+  w.blueprints.progress('plot',0,{matchedCells:12,totalCells:18});
+  const bot=w.bridge.bot, previous=bot.blockAt;
+  bot.blockAt=(p:{x:number;y:number;z:number})=>{
+    if(p.x<3 || p.x>5 || p.z<7 || p.z>9 || p.y<64 || p.y>65) return previous(p);
+    const name=p.y===64?'dirt':p.x===4?'water':'farmland';
+    return {name,position:p,getProperties:()=>name==='water'?{level:p.z===7?1:0}:{}};
+  };
+  expect(read('construction')).toContain('待补源水 1 格');
+  expect(read('construction')).toContain('其余用料无需再收集');
+  expect(w.goalTable().list).toHaveLength(0);
+  bot.blockAt=previous;
+  level('minecraft:other');
+  expect(read('construction')).toBeUndefined();
+});

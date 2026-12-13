@@ -271,6 +271,8 @@ export function suggestBlueprintSubstitute(
   carried?: ReadonlyMap<string, number>,
 ): { to: string; note: string } | null {
   const fromId = blockIdOf(normalizeMaterialStateArg(fromRaw)).replace(/^minecraft:/u, '');
+  // Operation inputs are never replacement blocks. In particular a bucket is one pour, not a floor tile.
+  if (/^(?:water|lava|(?:\w+_)?bucket|(?:\w+_)?hoe|(?:\w+_)?shovel|\w+_seeds|potato|carrot|nether_wart)$/u.test(fromId)) return null;
   const role = classifyBlueprintMaterialRole(fromId);
   const pickCarried = (pred: (id: string) => boolean): string | null => {
     if (!carried) return null;

@@ -8,6 +8,7 @@ import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { trackBoatDeltaBase } from './boat-delta.ts';
 import { boatWaterAimY, reachableBoatWaterAim, recentBoatMiss, noteBoatMiss, selectedBoatWaterCell } from './boat-placement.ts';
+import { canPourFrom, sourceAt } from './blueprint-irrigation.ts';
 import { currentEyeHeight, observationView } from './perception-sight.ts';
 import { recoverBoat, localBoatHint } from './boat-recovery.ts';
 import { clearBoatDock, clearParkedBoat, finishBoatDock, noteBoatDock, recordParkedBoat, recordPlacedBoat, trackBoatPassengers,
@@ -1357,12 +1358,24 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       const face = call.face ?? USE_FACE;
       const pourReadback = pouring ? blockUseReadback(bot, cell, face,
         '桶倒空只证明库存变化；服务端沿视线选择落点，水源位置与灌溉范围须按现场读数核对') : null;
+      // Revalidate at dispatch after equip, navigation and the look packet.
+      const pour = pouring && held === 'water_bucket' && ctx.blueprintPlacement && face === 'up'
+        ? async () => {
+          checkAbort(ctx);
+          const out = { ...cell, y: cell.y + 1 };
+          const now = blockAtCell(bot, out);
+          if (sourceAt(bot, out)) return;
+          if (!now || (!AIR_NAMES.has(now.name) && now.name !== 'water') || !canPourFrom(bot, cell)) {
+            throw new SkillBlocked(cellText(out) + ' 水渠占格或视线变化，未倒水');
+          }
+          await activateItem();
+        } : activateItem;
       await aimThenUse(
         bot,
         solidHere
           ? bucketAimPoint(cell, face, target.shapes)
           : new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5),
-        activateItem,
+        pour,
       );
       await sleep(USE_SETTLE_MS);
       const scoopHead = `${label}右键了 ${cellText(cell)} 的${zhName(target.name)}`
