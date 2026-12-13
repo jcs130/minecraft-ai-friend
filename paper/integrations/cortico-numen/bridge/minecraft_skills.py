@@ -53,6 +53,16 @@ HAND_RESULT = re.compile(r"QD_SKILL_HAND (main|off) ([a-z0-9_.:/-]+)")
 RELATIVE_GOTO_COORDINATE = re.compile(r"~(?:[+-]?[0-9]{1,8})?")
 NATIVE_NO_PATH = re.compile(r"\bno_path\b")
 WORLD_COORDINATE_LIMIT = 30_000_000
+STEP_POLLS = (0.6,) * 12
+# Match the hosted port's probe interval while it still owns a live walk.
+WALK_POLLS = (2.0,) * 12
+
+
+def hosted_walk_pending(action, receipt):
+    data = receipt.data
+    return (action.verb == "move" and receipt.status == "accepted" and not receipt.terminal
+            and isinstance(data, dict) and data.get("reason") == "walk_in_progress"
+            and data.get("originalRequestId") == action.request_id and data.get("targetReached") is False)
 
 
 def item_id(value):
@@ -605,6 +615,24 @@ class SkillSequence:
         self.journal.settle(self.body_id, ActionReceipt(request_id=request_id, verb=SEQUENCE, status=status,
                             terminal=status not in ("accepted", "unknown"), data=data))
 
+    async def _await_step(self, action, receipt):
+        for poll, delay in enumerate(STEP_POLLS + WALK_POLLS):
+            if receipt.status != "accepted" or receipt.terminal:
+                break
+            if poll >= len(STEP_POLLS) and not hosted_walk_pending(action, receipt):
+                break
+            if self.control.state() != "ready":
+                break
+            await asyncio.sleep(delay)
+            if self.control.state() != "ready":
+                break
+            observed = await self.body.result(action.request_id)
+            if observed.request_id != action.request_id or observed.verb != action.verb:
+                raise ValueError("unrelated_step_receipt")
+            self.journal.settle(self.body_id, observed)
+            receipt = observed
+        return receipt
+
     async def run(self, request_id, steps, actions):
         outcomes, done = [], 0
         status, reason = "unknown", "sequence_interrupted_check_original_step_ids"
@@ -646,17 +674,17 @@ class SkillSequence:
                         receipt = await self.body.act(action)
                         # The existing driver correlates and reads the original action. A
                         # late/unverified effect never causes a new dispatch or runs the tail.
+                        if receipt.request_id != action.request_id or receipt.verb != action.verb:
+                            raise ValueError("unrelated_step_receipt")
                         self.journal.settle(self.body_id, receipt)
-                        for _ in range(12):
-                            if receipt.status != "accepted":
-                                break
-                            await asyncio.sleep(0.6)
-                            receipt = await self.body.result(action.request_id)
-                            self.journal.settle(self.body_id, receipt)
+                        if hosted_walk_pending(action, receipt):
+                            child["status"] = "accepted"
+                            self.save(request_id, "accepted", done, outcomes)
+                        receipt = await self._await_step(action, receipt)
                         child.update(status=receipt.status, text=receipt.text[:240])
                         if action.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
                             child["effect"] = receipt.data
-                        if receipt.status != "completed":
+                        if receipt.status != "completed" or not receipt.terminal:
                             remember_no_path(steps, action, receipt, child)
                             status = "unknown" if not receipt.terminal else "failed"
                             reason = "step_not_verified"

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from minecraft_skills import SkillSequence, compile_step
@@ -64,6 +65,88 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
 
     def controller(self):
         return SkillSequence(self.body, self.journal, "synthetic-qa", Control(), nullcontext, self.sent.append)
+
+    def delayed_walk(self, *, finish=None, bad_id=False, after=None, status="completed"):
+        self.body.outcome = "accepted"
+        probes = []
+
+        async def result(rid):
+            probes.append(rid)
+            if after:
+                after(len(probes))
+            if len(probes) == finish:
+                if status == "completed":
+                    self.body.position = dict(self.body.calls[0].args)
+                return ActionReceipt(request_id=rid, verb="move", status=status,
+                                     terminal=status != "unknown")
+            return ActionReceipt(request_id=rid, verb="move", status="accepted", terminal=False,
+                                 data={"reason": "walk_in_progress", "targetReached": False,
+                                       "originalRequestId": "foreign" if bad_id else rid})
+        self.body.result = result
+        return probes
+
+    async def test_long_walk_waits_for_its_first_dispatch_and_verifies_arrival(self):
+        probes = self.delayed_walk(finish=16)
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock) as delay:
+            self.sequence.submit("long_path", [{"skill": "goto", "at": [43, 81, 43]}])
+            await self.sequence.task
+        self.assertEqual(len(self.body.calls), 1)
+        self.assertEqual(probes, [self.body.calls[0].request_id] * 16)
+        self.assertEqual([c.args[0] for c in delay.await_args_list], [0.6] * 12 + [2.0] * 4)
+        view = self.sequence.state()
+        self.assertEqual(view["status"], "completed")
+        self.assertEqual(view["outcomes"][0]["arrival"]["end"], [43, 81, 43])
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_long_walk_still_bounded_and_tail_never_runs_on_uncertainty(self):
+        probes = self.delayed_walk()
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("bounded", self.steps)
+            await self.sequence.task
+        self.assertEqual(len(probes), 24)
+        self.assertEqual(self.sequence.state()["status"], "unknown")
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_unlinked_progress_cannot_extend_wait(self):
+        probes = self.delayed_walk(bad_id=True)
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("unlinked", self.steps)
+            await self.sequence.task
+        self.assertEqual(len(probes), 12)
+        self.assertEqual(self.sequence.state()["status"], "unknown")
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_reject_after_default_wait_stops_tail(self):
+        probes = self.delayed_walk(finish=14, status="rejected")
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("late_refusal", self.steps)
+            await self.sequence.task
+        self.assertEqual(len(probes), 14)
+        self.assertEqual(self.sequence.state()["status"], "failed")
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_extended_wait_stops_at_control_change(self):
+        def pause(count):
+            if count == 13:
+                self.sequence.control.state = lambda: "recovering"
+        probes = self.delayed_walk(after=pause)
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("paused", self.steps)
+            await self.sequence.task
+        self.assertEqual(len(probes), 13)
+        self.assertEqual(self.sequence.state()["status"], "unknown")
+        self.assertEqual(len(self.body.calls), 1)
+
+    async def test_foreign_terminal_cannot_settle_step(self):
+        self.body.outcome = "accepted"
+        self.body.result = AsyncMock(return_value=ActionReceipt(
+            request_id="foreign", verb="move", status="completed", terminal=True))
+        with patch("minecraft_skills.asyncio.sleep", new_callable=AsyncMock):
+            self.sequence.submit("wrong_result", self.steps)
+            await self.sequence.task
+        self.assertEqual(self.sequence.state()["status"], "unknown")
+        self.assertIsNone(self.journal.receipt("synthetic-qa", "foreign"))
+        self.assertEqual(len(self.body.calls), 1)
 
     async def test_arrival_uses_actual_observed_cell_and_not_requested_target(self):
         async def short_step(action):
