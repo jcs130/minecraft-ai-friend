@@ -170,7 +170,7 @@ import {
 } from './readouts.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
-import { AXIS_ORDER, blockIdOf, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
+import { AXIS_ORDER, blockIdOf, isAirState, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
 import { listBlueprintCatalog, selectBlueprintCatalog } from './blueprint-catalog.ts';
 import { importSchematicFile, listLocalSchematics } from './blueprint-schematic.ts';
 import { rehearseBlueprintBuild, type BlueprintRehearsalResult } from './blueprint-rehearsal.ts';
@@ -7533,7 +7533,7 @@ export class MinecraftWorld implements World {
         if (goal.blueprint && finalBuild) {
           const bot = this.bridge?.bot;
           if (!bot?.entity) return '尚未连接，不能验收蓝图。';
-          const survey = blueprintCheckText(this.checkSite(goal.blueprint), goal.blueprint, this.checkWorld(bot));
+          const survey = this.goalConstructionCheck(goal.blueprint, bot);
           if (survey.verdict !== 'ok') return '#' + goal.slot + ' 蓝图尚未验收：' + survey.text;
           verifiedSite = survey.text;
         }
@@ -7652,11 +7652,45 @@ export class MinecraftWorld implements World {
     return receipt;
   }
 
+  /**
+   * A finished, locally bound job may be larger than the visible cone. Re-check its
+   * current loaded cells like the builder does, never its cached totals. Expose
+   * only an exact pass; failures and unbound probes keep normal sight limits.
+   */
+  private goalConstructionCheck(key: string, bot: NonNullable<Bridge['bot']>) {
+    const site = this.checkSite(key);
+    const visible = this.checkWorld(bot);
+    const bound = this.blueprints?.binding?.(key);
+    if (site?.anchor && bound?.startedAt && bound.cursor === site.plan.steps.length
+      && site.plan.placeCells > 0 && bot.entity?.position && this.goalWorld()
+      && this.blueprints.realm === this.realmKey()
+      && this.blueprints.dimension === normalizeDimension(bot.game.dimension)) {
+      const anchor = site.anchor, size = site.blueprint.size_xyz;
+      const { x, y, z } = bot.entity.position;
+      const distance = Math.hypot(...[x, y, z].map((n, i) => Math.max(0, anchor[i] - n, n - anchor[i] - size[i])));
+      if (distance <= 16 && size[0] * size[1] * size[2] <= 65536) {
+        const exact = blueprintCheckText(site, key, {
+          ...visible,
+          cell(x, y, z) {
+            try {
+              const state = worldStateAt(bot, { x, y, z });
+              return state === null ? null : { state, solid: !isAirState(state) };
+            } catch { return null; }
+          },
+        });
+        if (exact.verdict === 'ok') return { ...exact, text: exact.text + '（本次只核验蓝图，不含外围整平及额外陈设）' };
+      }
+    }
+    const result = blueprintCheckText(site, key, visible);
+    if (result.verdict === 'unknown') result.text += '。未观察不等于缺块，先在已绑定工地复核原图，不要重新导入或反复申报。';
+    return result;
+  }
+
   /** done 掉一条绑着蓝图的目标时那份现场 diff;没连上服务器就没有世界可对 */
   protected goalDoneSurvey(key: string): string | null {
     const bot = this.bridge?.bot;
     if (!bot) return null;
-    return blueprintCheckText(this.checkSite(key), key, this.checkWorld(bot)).text;
+    return this.goalConstructionCheck(key, bot).text;
   }
 
   /**
