@@ -27,7 +27,7 @@ class ReadyControl:
     def state(self):
         return "ready"
 
-    async def run(self):
+    async def run(self, *, on_attached=None):
         return
 
 
