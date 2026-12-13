@@ -41,6 +41,7 @@ final class ViewerStatePublisher implements Listener {
     static final int MAX_BYTES = 16_384;
     private static final int MAX_ENTRIES = 24;
     private static final long HEARTBEAT_MS = 5_000L;
+    private static final long RPG_CACHE_MS = 30_000L;
     private static final Pattern VALID_ID = Pattern.compile("[a-z0-9_:.-]+");
     private static final Locale LABEL_LOCALE = Locale.SIMPLIFIED_CHINESE;
     private final AgentFriendPlugin plugin;
@@ -49,10 +50,12 @@ final class ViewerStatePublisher implements Listener {
     private final UtilitySpells utilitySpells;
     private BukkitTask pollTask;
     private final Map<UUID, LastState> lastStates = new HashMap<>();
+    private final Map<UUID, CachedRpg> lastValidRpg = new HashMap<>();
     private final Set<UUID> pendingInitial = new HashSet<>();
     private final Map<LabelKey, String> localizedNames = new HashMap<>();
 
     private record LastState(String json, String route, long sentAt) {}
+    private record CachedRpg(JsonObject rpg, com.google.gson.JsonElement mana, long at) {}
     private record LabelKey(String type, String id) {}
 
     ViewerStatePublisher(AgentFriendPlugin plugin, CombatSpells combatSpells,
@@ -75,6 +78,7 @@ final class ViewerStatePublisher implements Listener {
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, CHANNEL);
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, LEGACY_CHANNEL);
         lastStates.clear();
+        lastValidRpg.clear();
         pendingInitial.clear();
         localizedNames.clear();
     }
@@ -87,6 +91,7 @@ final class ViewerStatePublisher implements Listener {
 
     @EventHandler public void onQuit(PlayerQuitEvent event) {
         lastStates.remove(event.getPlayer().getUniqueId());
+        lastValidRpg.remove(event.getPlayer().getUniqueId());
         pendingInitial.remove(event.getPlayer().getUniqueId());
     }
 
@@ -175,9 +180,40 @@ final class ViewerStatePublisher implements Listener {
         root.addProperty("schemaVersion", 1);
         if(plugin.nativeRpg().selected()){
             JsonObject nativeState=plugin.nativeRpg().viewerState(player);
-            root.add("mana",nativeState.has("mana")?nativeState.get("mana"):JsonNull.INSTANCE);
-            root.add("skills",new JsonArray());root.add("abilities",plugin.nativeRpg().abilities(player,nativeState));
-            nativeState.remove("abilities");root.add("rpg",nativeState);
+            boolean available = nativeState.has("available") && nativeState.get("available").getAsBoolean();
+            long now = System.currentTimeMillis();
+            if (available) {
+                if (nativeState.has("combat") && !nativeState.has("class")) {
+                    nativeState.add("class", nativeState.get("combat").deepCopy());
+                }
+                if (nativeState.has("economy") && nativeState.get("economy").isJsonObject()
+                        && nativeState.getAsJsonObject("economy").has("balance") && !nativeState.has("balance")) {
+                    nativeState.add("balance", nativeState.getAsJsonObject("economy").get("balance").deepCopy());
+                }
+                com.google.gson.JsonElement manaEl = nativeState.has("mana") ? nativeState.get("mana").deepCopy() : JsonNull.INSTANCE;
+                root.add("mana", manaEl);
+                root.add("skills", new JsonArray());
+                root.add("abilities", plugin.nativeRpg().abilities(player, nativeState));
+                nativeState.remove("abilities");
+                root.add("rpg", nativeState);
+                lastValidRpg.put(player.getUniqueId(), new CachedRpg(nativeState.deepCopy(), manaEl.deepCopy(), now));
+            } else {
+                CachedRpg cached = lastValidRpg.get(player.getUniqueId());
+                if (cached != null && now - cached.at() <= RPG_CACHE_MS) {
+                    JsonObject fallbackRpg = cached.rpg().deepCopy();
+                    fallbackRpg.addProperty("stale", true);
+                    root.add("mana", cached.mana().deepCopy());
+                    root.add("skills", new JsonArray());
+                    root.add("abilities", plugin.nativeRpg().abilities(player, fallbackRpg));
+                    root.add("rpg", fallbackRpg);
+                } else {
+                    root.add("mana", nativeState.has("mana") ? nativeState.get("mana") : JsonNull.INSTANCE);
+                    root.add("skills", new JsonArray());
+                    root.add("abilities", plugin.nativeRpg().abilities(player, nativeState));
+                    nativeState.remove("abilities");
+                    root.add("rpg", nativeState);
+                }
+            }
             root.add("foundation",FoundationGrowth.view(player));
             if(plugin.trialRescue()!=null)root.add("rescue",plugin.trialRescue().state(player));
             root.addProperty("keepInventory",Boolean.TRUE.equals(player.getWorld().getGameRuleValue(org.bukkit.GameRule.KEEP_INVENTORY)));
@@ -188,6 +224,12 @@ final class ViewerStatePublisher implements Listener {
             root.add("mana",loaded?mana:JsonNull.INSTANCE);root.add("skills",loaded?skills(user):new JsonArray());
             root.add("abilities",abilities(player,loaded?user:null));
             if(plugin.professions()!=null)root.add("profession",plugin.professions().state(player));
+        }
+        String companionRaw = CompanionTravelAccess.viewerCompanionSummary(player);
+        if (companionRaw != null && !companionRaw.isBlank()) {
+            try {
+                root.add("companion", com.google.gson.JsonParser.parseString(companionRaw).getAsJsonObject());
+            } catch (RuntimeException ignored) {}
         }
         if (plugin.skillAssessments() != null) root.add("academy",plugin.skillAssessments().summary(player));
         root.add("equipmentEffects", DungeonGearAura.effects(player));

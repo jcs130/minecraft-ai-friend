@@ -76,6 +76,23 @@ public final class RpgStoryRulesTest {
         var act1Done=new RpgStoryRules.Facts(true,true,true,true,false,"",Set.of("meet_dengya@dengya"),Set.of(),false,1,Set.of(),false,true,Set.of("arrive_village"),2,0,Set.of());
         check(RpgStoryRules.evaluate(act1DaytimeOrder,act1Done).ready(),"act1 completes immediately on 2nd hostile kill");
         rejected(()->stage("bad_area",RpgStoryRules.Kind.VISIT_AREA,"world:-543:67"));
+        var narrated=new RpgStoryRules.Chapter("act6_cloud_horizon","第六章 · 云城远征","简介",List.of(),
+                List.of(stage("visit_cloud_citadel",RpgStoryRules.Kind.VISIT_AREA,"cloud_citadel:0:129:10:60"),
+                        stage("trial_floor_five",RpgStoryRules.Kind.TRIAL_FLOOR,"5"),
+                        stage("clear_sunken_dynasty",RpgStoryRules.Kind.SITE_CLEAR,"sunken_dynasty")),
+                List.of(new RpgStoryRules.RewardItem("NETHERITE_SCRAP",2)),"云海序章","云海终章");
+        check(narrated.prologue().equals("云海序章")&&narrated.epilogue().equals("云海终章"),"chapter prologue and epilogue preserved");
+        rejected(()->new RpgStoryRules.Chapter("bad_nar","第六章","简介",List.of(),List.of(visit),List.of(),"bad\nline",""));
+        String camp="tm_field_camp_report", watch="tm_camp_watch_report";
+        var blocked=RpgStoryRules.contractGuidance(camp,"","exam_contract_incompatible");
+        check(blocked.state().equals("blocked_by_exam")&&blocked.reason().equals("exam_contract_incompatible")
+                &&blocked.nextCommand().equals("/mycli guild exam status")&&!blocked.canAccept(),"exam redirects main story to its status");
+        var unblocked=RpgStoryRules.contractGuidance(camp,"","available");
+        check(unblocked.canAccept()&&unblocked.nextCommand().equals("/mycli guild accept "+camp),"eligibility restores exact contract command");
+        check(RpgStoryRules.contractGuidance(camp,watch,"another_contract_active").state().equals("blocked_by_other"),"camp watch is a different contract");
+        check(RpgStoryRules.contractGuidance(camp,camp,"another_contract_active").inProgress(),"the original main contract stays in progress");
+        check(RpgStoryRules.contractGuidance(camp,"","rank_required").nextCommand().equals("/mycli tasks info "+camp),"rank block only recommends a read");
+        check(RpgStoryRules.contractGuidance(camp,"","paused").state().equals("paused"),"paused contract retains its original identity");
         System.out.println("RpgStoryRulesTest: "+checks+" checks passed");
     }
 }

@@ -82,11 +82,12 @@ final class AgentCliText {
         String objective = switch (value(data, "status", "")) {
             case "active" -> value(data, "chapterTitle", "主线") + " · " + value(data, "stageTitle", "查看当前目标") + progress;
             case "verification_pending" -> value(data, "chapterTitle", "当前章节") + " · 等待进度保存确认";
-            case "completed" -> "五幕已完成，可查看支线";
-            case "not_started" -> "暂无进行中的章节，可在旅途手记查看下一章";
-            default -> "打开旅途手记查看进度";
+            case "completed" -> "六章主线已完成，可查看支线与高阶遗迹";
+            case "not_started" -> "暂无进行中的章节，可在冒险编年史开启下一章";
+            default -> "打开冒险编年史查看进度";
         };
-        return "[五幕主线] " + shortText(objective, 100) + "。下一步：" + command(data, "nextCommand", "/mycli story status");
+        String block = data.has("blockingCommission") ? "（需先完成或 /mycli guild abandon 当前在途委托 " + value(data, "blockingCommission", "") + "）" : "";
+        return "[六章主线] " + shortText(objective, 100) + block + "。下一步：" + command(data, "nextCommand", "/mycli story status");
     }
 
     private static String status(JsonObject row) {

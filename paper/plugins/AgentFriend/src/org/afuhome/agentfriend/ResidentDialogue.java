@@ -16,9 +16,14 @@ final class ResidentDialogue {
     private static final Set<String> LEGACY_POSTS = Set.of(
             "storyteller", "botanist", "aincrad_guild", "aincrad_mentor", "aincrad_scout");
     private static final Set<String> RESULT_FIELDS = Set.of(
-            "schemaVersion", "ok", "status", "requestId", "eventId", "id", "characterId", "bodyId", "reason");
+            "schemaVersion", "ok", "status", "requestId", "eventId", "id", "characterId", "bodyId", "reason", "wakeTime", "wakeInSeconds");
 
     static boolean residentId(String value) { return value.matches("[A-Za-z0-9_-]{1,48}"); }
+
+    static boolean residentLookupKey(String value) {
+        return value != null && !value.isBlank() && value.length() <= 48
+                && value.codePoints().noneMatch(c -> Character.isISOControl(c) || Character.isWhitespace(c) || c == 0xa7);
+    }
 
     static boolean validMessage(String message) {
         return !message.isBlank() && message.length() <= 180

@@ -19,15 +19,15 @@ final class GuideFairySignals {
             if (distSq(x, z, -1112.0, -600.0) <= 90 * 90) return "千灯新村";
             if (distSq(x, z, -590.0, -314.0) <= 55 * 55) return "村庄练习塔";
             if (distSq(x, z, -543.0, -439.0) <= 140 * 140) return "千灯主城";
-            if (distSq(x, z, -1072.0, -1120.0) <= 80 * 80) return "北方黑旗林营";
+            if (distSq(x, z, -1625.0, -2552.0) <= 80 * 80) return "北方黑旗林营";
             return "主世界野外";
         }
         if ("aincrad".equals(world) || "minecraft:aincrad".equals(world)) {
             if (distSq(x, z, -547.0, 911.0) <= 180 * 180) return "艾恩葛朗特·起始之城";
-            if (distSq(x, z, 856.0, -1144.0) <= 150 * 150) return "艾恩葛朗特第一层前哨";
+            if (distSq(x, z, -315.0, -5.0) <= 150 * 150) return "艾恩葛朗特第一层前哨";
             return "艾恩葛朗特";
         }
-        if ("folkways_settlement".equals(world) || "qiandengji:folkways_settlement".equals(world)) return "青穗里";
+        if ("cloud_citadel".equals(world) || "qiandengji:cloud_citadel".equals(world)) return "千灯云城";
         if ("world_nether".equals(world) || "minecraft:the_nether".equals(world)) return "下界";
         if ("world_the_end".equals(world) || "minecraft:the_end".equals(world)) return "末地";
         return world == null || world.isBlank() ? "未知区域" : world;
@@ -38,8 +38,7 @@ final class GuideFairySignals {
         return switch (areaName) {
             case "千灯新村" -> "到新村广场西北的旅人互助仓补给";
             case "千灯主城" -> "到主城公会门前的公共补给箱";
-            case "村庄练习塔" -> "到练习塔入口找试炼管理员打开补给商店";
-            case "青穗里" -> "回新村旅人互助仓补给";
+            case "村庄练习塔" -> "练习塔平台无口粮商店，熟食装备可回主城集市购买或去公会补给箱取用";
             default -> "先回最近的安全点补给";
         };
     }
@@ -54,7 +53,7 @@ final class GuideFairySignals {
             case "aincrad", "minecraft:aincrad" -> "艾恩葛朗特";
             case "world_nether", "minecraft:the_nether" -> "下界";
             case "world_the_end", "minecraft:the_end" -> "末地";
-            case "folkways_settlement", "qiandengji:folkways_settlement" -> "青穗里";
+            case "cloud_citadel", "qiandengji:cloud_citadel" -> "千灯云城";
             default -> world == null || world.isBlank() ? "目标世界" : world;
         };
     }
@@ -189,7 +188,7 @@ final class GuideFairySignals {
             case "minecraft:the_nether" -> "world_nether";
             case "minecraft:the_end" -> "world_the_end";
             case "minecraft:aincrad" -> "aincrad";
-            case "folkways_settlement" -> "qiandengji:folkways_settlement";
+            case "cloud_citadel" -> "qiandengji:cloud_citadel";
             default -> w;
         };
     }

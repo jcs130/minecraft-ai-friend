@@ -90,20 +90,42 @@ public final class ResidentCli {
             if(m.getName().equals("sendMessage")||m.getName().equals("sendRawMessage")){for(Object arg:args)if(arg instanceof String text)capture(id,text);else if(arg instanceof String[] text)for(String line:text)capture(id,line);return null;}
             if(m.getName().equals("openBook")){var book=(org.bukkit.inventory.meta.BookMeta)((ItemStack)args[0]).getItemMeta();capture(id,"MC_RESIDENT_BOOK "+new Gson().toJson(Map.of("pages",book.getPages())));return null;}
             if(m.getName().equals("hasPermission"))return args[0] instanceof String permission&&permission.equals("imageframe.create");
-            if(m.getName().equals("isOp")||m.getName().equals("isSneaking"))return false;
+            if(m.getName().equals("isOp")||m.getName().equals("isSneaking")||m.getName().equals("isSleeping")
+                ||m.getName().equals("isConversing")||m.getName().equals("isFlying")||m.getName().equals("getAllowFlight")
+                ||m.getName().equals("isBlocking")||m.getName().equals("isHandRaised")||m.getName().equals("hasCooldown"))return false;
             if(m.getName().equals("isPermissionSet"))return false;
+            if(m.getName().equals("hasPlayedBefore")||m.getName().equals("isPlayerTimeRelative"))return true;
             if(m.getName().equals("getEffectivePermissions"))return Set.of();
             if(m.getName().equals("getGameMode"))return GameMode.SURVIVAL;
             if(m.getName().equals("getServer"))return Bukkit.getServer();
+            if(m.getName().equals("getLevel")||m.getName().equals("getTotalExperience")||m.getName().equals("getPing")||m.getName().equals("getCooldown"))return 0;
+            if(m.getName().equals("getExp")||m.getName().equals("getExhaustion"))return 0f;
+            if(m.getName().equals("getSaturation"))return 5f;
+            if(m.getName().equals("getClientViewDistance"))return 8;
+            if(m.getName().equals("getFirstPlayed")||m.getName().equals("getLastPlayed")||m.getName().equals("getLastLogin")
+                ||m.getName().equals("getLastSeen")||m.getName().equals("getPlayerTime")||m.getName().equals("getPlayerTimeOffset"))return 0L;
+            if(m.getName().equals("getLocale"))return "zh_cn";
+            if(m.getName().equals("getSpectatorTarget")||m.getName().equals("getBedSpawnLocation")||m.getName().equals("getRespawnLocation")
+                ||m.getName().equals("getPlayerWeather")||m.getName().equals("getAddress")
+                ||m.getName().equals("getPlayerListHeader")||m.getName().equals("getPlayerListFooter"))return null;
             var body=(LivingEntity)nativeCall("entity",new Class[]{UUID.class},id);
             if(m.getName().equals("isOnline"))return body.isValid()&&!body.isDead()&&body.hasAI();
-            if(m.getName().equals("getName")||m.getName().equals("getDisplayName"))return NativeResidentIdentities.all().get(id);
+            if(m.getName().equals("getName")||m.getName().equals("getDisplayName")||m.getName().equals("getPlayerListName"))return NativeResidentIdentities.all().get(id);
             if(m.getName().equals("getEyeLocation"))return body.getEyeLocation();
+            if(m.getName().equals("getCompassTarget"))return body.getWorld().getSpawnLocation();
+            if(m.getName().equals("canSee")&&args!=null&&args.length==1){
+                if(!(args[0]instanceof Entity target))return false;
+                var real=target instanceof Player p&&isResident(p.getUniqueId())?actual(p):target;
+                return real!=null&&real.isValid()&&!real.isDead()&&real.getWorld()==body.getWorld()
+                    &&(!(real instanceof LivingEntity living)||!living.isInvisible());
+            }
             if(m.getName().equals("hasLineOfSight")&&args[0]instanceof Entity target){var real=target instanceof Player p&&isResident(p.getUniqueId())?actual(p):target;return body.hasLineOfSight(real);}
             if(m.getName().equals("getFoodLevel"))return ((Number)nativeCall("hunger",new Class[]{UUID.class},id)).intValue();
             if(m.getName().equals("updateInventory")||m.getName().equals("closeInventory"))return null;
             if(m.getName().equals("saveData")){nativeCall("save",new Class[]{UUID.class},id);return null;}
-            if(Set.of("sendTitle","resetTitle","sendActionBar","playSound","stopSound","sendExperienceChange").contains(m.getName()))return null;
+            if(Set.of("sendTitle","resetTitle","sendActionBar","playSound","stopSound","sendExperienceChange",
+                "setCooldown","sendBlockChange","spawnParticle","swingMainHand","swingOffHand",
+                "resetPlayerTime","resetPlayerWeather","sendHealthUpdate").contains(m.getName()))return null;
             if(m.getName().equals("teleport")){
                 var at=args[0]instanceof Location l?l:args[0]instanceof Entity e?e.getLocation():null;
                 if(at==null||at.getWorld()==null||!ResidentTravelAccess.allowed(id,at.getWorld().getUID(),at.getX(),at.getY(),at.getZ()))return false;

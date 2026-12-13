@@ -20,14 +20,20 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 
-/** An observation of the public worksites registered by the 青穗里 settlement. */
+/** An observation of the public worksites registered in the Overworld village and city hubs. */
 final class FolkwaysWorksiteFacts {
-    private static final String WORLD = "qiandengji:folkways_settlement";
+    private static final String WORLD = "minecraft:overworld";
     private static final double RANGE_SQUARED = 16 * 16;
-    // These are the station and district cells registered by the native Settlement generator.
-    private static final BlockPos FORGE = new BlockPos(8, 64, 2);
-    private static final List<BlockPos> FIELDS = List.of(
-            new BlockPos(6, 63, 7), new BlockPos(6, 63, 8), new BlockPos(6, 63, 9));
+
+    private record Worksite(BlockPos forge, List<BlockPos> fields) {}
+
+    private static final List<Worksite> SITES = List.of(
+            new Worksite(
+                    new BlockPos(-557, 67, -452),
+                    List.of(new BlockPos(-554, 66, -449), new BlockPos(-554, 66, -448), new BlockPos(-554, 66, -447))),
+            new Worksite(
+                    new BlockPos(-1127, 64, -610),
+                    List.of(new BlockPos(-1123, 63, -607), new BlockPos(-1123, 63, -606), new BlockPos(-1123, 63, -605))));
     static final FolkwaysWorksiteFacts EMPTY = new FolkwaysWorksiteFacts(List.of(), null);
 
     private record Crop(String id, int age, int maxAge) {}
@@ -54,26 +60,28 @@ final class FolkwaysWorksiteFacts {
     static FolkwaysWorksiteFacts observe(String world, Vec3 resident, Function<BlockPos, BlockState> state,
                                          Function<BlockPos, Furnace> activeFurnace) {
         if (!WORLD.equals(world)) return EMPTY;
-        List<Plot> farm = new ArrayList<>(FIELDS.size());
-        for (int i = 0; i < FIELDS.size(); i++) {
-            BlockPos at = FIELDS.get(i);
-            if (!near(resident, at)) continue;
-            BlockState soil = state.apply(at);
-            if (soil == null) continue;
-            Integer moisture = soil.is(Blocks.FARMLAND) ? soil.getValue(FarmBlock.MOISTURE) : null;
-            BlockState above = state.apply(at.above());
-            Crop crop = above != null && above.getBlock() instanceof CropBlock plant
-                    ? new Crop(BuiltInRegistries.BLOCK.getKey(plant).toString(), plant.getAge(above), plant.getMaxAge())
-                    : null;
-            farm.add(new Plot(i + 1, moisture, above != null && above.isAir(), crop));
-        }
+        List<Plot> farm = new ArrayList<>(3);
         Furnace forge = null;
-        if (near(resident, FORGE)) {
-            BlockState stateAtForge = state.apply(FORGE);
-            if (stateAtForge != null && stateAtForge.is(Blocks.FURNACE)) {
-                forge = stateAtForge.getValue(AbstractFurnaceBlock.LIT)
-                        ? activeFurnace.apply(FORGE)
-                        : new Furnace(false, false, null);
+        for (Worksite site : SITES) {
+            for (int i = 0; i < site.fields().size(); i++) {
+                BlockPos at = site.fields().get(i);
+                if (!near(resident, at)) continue;
+                BlockState soil = state.apply(at);
+                if (soil == null) continue;
+                Integer moisture = soil.is(Blocks.FARMLAND) ? soil.getValue(FarmBlock.MOISTURE) : null;
+                BlockState above = state.apply(at.above());
+                Crop crop = above != null && above.getBlock() instanceof CropBlock plant
+                        ? new Crop(BuiltInRegistries.BLOCK.getKey(plant).toString(), plant.getAge(above), plant.getMaxAge())
+                        : null;
+                farm.add(new Plot(i + 1, moisture, above != null && above.isAir(), crop));
+            }
+            if (forge == null && near(resident, site.forge())) {
+                BlockState stateAtForge = state.apply(site.forge());
+                if (stateAtForge != null && stateAtForge.is(Blocks.FURNACE)) {
+                    forge = stateAtForge.getValue(AbstractFurnaceBlock.LIT)
+                            ? activeFurnace.apply(site.forge())
+                            : new Furnace(false, false, null);
+                }
             }
         }
         return new FolkwaysWorksiteFacts(farm, forge);

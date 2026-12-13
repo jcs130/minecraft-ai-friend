@@ -480,12 +480,17 @@ final class GuildHallManager implements Listener {
         if (plugin.guildShared() != null) plugin.guildShared().storageInfo(player);
     }
 
-    Inventory sharedInventory(int category) {
+    Location sharedChestAnchor(int category) {
         if (category < 0 || category >= SHARED_LABELS.length || !servicesBuilt || !ready || world == null)
             return null;
-        int chestZ = z + 7 + category * 2;
-        Block left = world.getBlockAt(x + 16, y + 1, chestZ);
-        Block right = world.getBlockAt(x + 17, y + 1, chestZ);
+        return new Location(world, x + 16, y + 1, z + 7 + category * 2);
+    }
+
+    Inventory sharedInventory(int category) {
+        Location anchor = sharedChestAnchor(category);
+        if (anchor == null) return null;
+        Block left = anchor.getBlock();
+        Block right = left.getRelative(1, 0, 0);
         if (!servicesBlock(left) || !servicesBlock(right) || !(left.getState() instanceof Chest chest))
             return null;
         Inventory inventory = chest.getInventory();
@@ -501,12 +506,28 @@ final class GuildHallManager implements Listener {
     }
 
     boolean nearTrader(Player player) {
-        return servicesBuilt && ready && player.getWorld() == world
-                && player.getLocation().distanceSquared(new Location(world, x - 3.5, y + 1, z + 4.5)) <= 64;
+        if (!servicesBuilt || !ready || world == null || player.getWorld() != world) return false;
+        if (player.getLocation().distanceSquared(new Location(world, x - 3.5, y + 1, z + 4.5)) <= 64) return true;
+        Villager rec = liveReceptionistByUuid();
+        return rec != null && rec.getWorld() == world && player.getLocation().distanceSquared(rec.getLocation()) <= 64;
+    }
+
+    private Villager liveReceptionistByUuid() {
+        String raw = plugin.getConfig().getString("guild-hall.receptionist-voice-uuid", "");
+        if (raw.isEmpty()) return null;
+        try {
+            UUID id = UUID.fromString(raw);
+            if (Bukkit.getEntity(id) instanceof Villager v && v.isValid() && !v.isDead() && world.equals(v.getWorld())) {
+                return v;
+            }
+        } catch (IllegalArgumentException ignored) { }
+        return null;
     }
 
     Villager receptionist() {
         if (!servicesBuilt || !ready) return null;
+        Villager existing = liveReceptionistByUuid();
+        if (existing != null) return existing;
         return ensureReceptionist();
     }
 
@@ -514,28 +535,36 @@ final class GuildHallManager implements Listener {
         if (!Bukkit.isPrimaryThread() || !servicesBuilt || !ready || world == null || id == null
                 || !id.toString().equals(plugin.getConfig().getString("guild-hall.receptionist-voice-uuid"))) return false;
         if (!(Bukkit.getEntity(id) instanceof Villager villager) || !villager.isValid()
-                || villager.isDead() || villager.hasAI() || !world.equals(villager.getWorld())
-                || !Byte.valueOf((byte) 1).equals(villager.getPersistentDataContainer().get(receptionistKey, PersistentDataType.BYTE))) return false;
-
+                || villager.isDead() || villager.hasAI() || !world.equals(villager.getWorld())) return false;
         Location at = villager.getLocation();
-        return Math.abs(at.getX() - (x - 3.5)) <= 2
-                && Math.abs(at.getY() - (y + 1)) <= 3
-                && Math.abs(at.getZ() - (z + 4.5)) <= 2;
+        return at.distanceSquared(new Location(world, x, y + 1, z)) <= 625;
     }
 
     private Villager ensureReceptionist() {
         if (!servicesBuilt || !ready || world == null) return null;
         Location at = new Location(world, x - 3.5, y + 1, z + 4.5, 20, 0);
         if (!plugin.npcEntityReadiness().ready("guild:receptionist", at, this::ensureReceptionist)) return null;
-        Villager found = null;
-        for (Entity entity : world.getNearbyEntities(at, 2, 3, 2)) {
-            if (!(entity instanceof Villager villager)
-                    || !villager.getPersistentDataContainer().has(receptionistKey, PersistentDataType.BYTE)) continue;
+        Villager found = liveReceptionistByUuid();
+        if (found != null) {
+            if (!found.getPersistentDataContainer().has(receptionistKey, PersistentDataType.BYTE)) {
+                found.getPersistentDataContainer().set(receptionistKey, PersistentDataType.BYTE, (byte) 1);
+            }
+            if (found.getLocation().distanceSquared(at) > 2.25) {
+                found.teleport(at);
+            }
+        }
+        for (Entity entity : world.getNearbyEntities(at, 24, 8, 24)) {
+            if (!(entity instanceof Villager villager)) continue;
+            boolean tagged = villager.getPersistentDataContainer().has(receptionistKey, PersistentDataType.BYTE);
+            String cname = villager.getCustomName() == null ? "" : ChatColor.stripColor(villager.getCustomName());
+            if (!tagged && !cname.contains("阿莉娅")) continue;
             if (found == null) found = villager;
-            else villager.remove();
+            else if (!found.getUniqueId().equals(villager.getUniqueId())) villager.remove();
         }
         if (found == null) {
             found = world.spawn(at, Villager.class);
+            found.getPersistentDataContainer().set(receptionistKey, PersistentDataType.BYTE, (byte) 1);
+        } else if (!found.getPersistentDataContainer().has(receptionistKey, PersistentDataType.BYTE)) {
             found.getPersistentDataContainer().set(receptionistKey, PersistentDataType.BYTE, (byte) 1);
         }
         found.setProfession(Villager.Profession.WEAPONSMITH);

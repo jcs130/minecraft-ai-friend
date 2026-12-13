@@ -515,7 +515,11 @@ final class GuildManager implements Listener {
                     else accept(player, id);
                 }
             }
-            case "abandon", "放弃" -> abandon(player);
+            case "abandon", "放弃" -> {
+                if (args.length > 3 || args.length == 3 && !activeId(player).equalsIgnoreCase(args[2]))
+                    player.sendMessage("§e[active_id_mismatch] 已保留当前委托，请用 /mycli journal mine 核对原事项。");
+                else abandon(player);
+            }
             case "claim", "交付", "领取" -> claim(player);
             case "rewards", "箱子" -> dungeon.command(player, new String[]{"arena", "rewards"});
             case "stash", "储物" -> dungeon.openStash(player);
@@ -523,7 +527,18 @@ final class GuildManager implements Listener {
                 plugin.guildHall().traderInfo(player);
                 if (plugin.guildHall().nearTrader(player)) plugin.guildHall().openReceptionMenu(player);
             }
-            case "shared", "storage", "共享箱" -> {plugin.guildHall().storageInfo(player);plugin.trialSharedSupplies().describe(player);}
+            case "shared", "storage", "共享箱" -> {
+                boolean json = java.util.Arrays.asList(args).contains("--json");
+                String[] clean = java.util.Arrays.stream(args).filter(s -> !s.equals("--json")).toArray(String[]::new);
+                if (clean.length >= 3 && java.util.Set.of("log", "history", "feed").contains(clean[2].toLowerCase(Locale.ROOT))) {
+                    int page = 1;
+                    if (clean.length >= 4) try { page = Integer.parseInt(clean[3]); } catch (NumberFormatException ignored) {}
+                    if (plugin.socialFeed() != null) plugin.socialFeed().query(player, "chest", page, json);
+                } else {
+                    plugin.guildHall().storageInfo(player);
+                    plugin.trialSharedSupplies().describe(player);
+                }
+            }
             case "travel", "远征" -> {
                 if (args.length < 3) player.sendMessage(ChatColor.YELLOW
                         + "用法：/mycli guild travel <遗迹ID>；可选 "
@@ -643,7 +658,7 @@ final class GuildManager implements Listener {
     }
 
     /** Shared discovery/preflight gate. It neither accepts a task nor spends inventory. */
-    private String acceptanceReason(Player player,String id) {
+    String acceptanceReason(Player player,String id) {
         if (plugin.lifeGuild() != null && plugin.lifeGuild().contractId(id)) return plugin.lifeGuild().acceptanceReason(player, id);
         if(RetiredActivities.retired(id))return "retired";
         if (plugin.lifeGuild() != null && plugin.lifeGuild().hasActiveContract(player)) return "another_contract_active";
@@ -705,7 +720,12 @@ final class GuildManager implements Listener {
                 case "retired" -> RetiredActivities.HINT;
                 case "requires_survival" -> "旁观者不能接单；请使用生存角色。";
                 case "dungeon_not_built" -> "地下城暂未建成；/mycli guild board 选择其他开放任务，或联系服主检查场地。";
-                case "another_contract_active" -> "已有在途任务；先 /mycli guild status 查进度，完成后 guild claim。不会自动替换或放弃。";
+                case "another_contract_active" -> {
+                    String activeId = plugin.getConfig().getString(base(player.getUniqueId()) + ".active.id", "");
+                    Contract active = activeId.isEmpty() ? null : contract(activeId);
+                    yield "已有在途委托「" + (active != null ? active.title() + " (" + activeId + ")" : activeId)
+                            + "」，暂不能同时接取「" + id + "」；请先 /mycli guild status 查进度，完成后 /mycli guild claim 交付，或 /mycli guild abandon 放弃原委托。不会自动替换或放弃。";
+                }
                 case "active_snapshot_invalid" -> "在途任务快照异常，已保留记录；请联系服主修复，不能覆盖任务。";
                 case "done_today" -> "这张委托今日已经完成，明天再来。";
                 case "not_offered_today" -> "今日看板未开放这张委托；/mycli guild board 看今日开放清单。";
@@ -1262,7 +1282,10 @@ final class GuildManager implements Listener {
         int next = current + 1;
         plugin.getConfig().set(base(player.getUniqueId()) + ".active.progress", next);
         plugin.saveConfig();
-        if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().progressRecorded(player,quest.goal(),current);
+        if (plugin.taskMarket().isMarket(quest.id())) {
+            plugin.taskMarket().progressRecorded(player,quest.goal(),current);
+            if (next >= quest.target() && plugin.isHumanPlayer(player)) tryAutoAdvanceOrSettle(player);
+        }
         else if (next >= quest.target()) {
             if (plugin.isHumanPlayer(player)) {
                 tryAutoAdvanceOrSettle(player);

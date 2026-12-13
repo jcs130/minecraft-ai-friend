@@ -35,7 +35,7 @@ final class NpcDialoguePolicy {
         boolean folkways(){return kind.equals("folkways");}
         boolean residentLane(){return kind.equals("villager")||folkways();}
         boolean campGuide(){return kind.equals("villager") && isCampGuide(residentId);}
-        boolean avatarResident(){return folkways() || campGuide();}
+        boolean avatarResident(){return folkways() || kind.equals("villager");}
         boolean hasName(String value){return name.equalsIgnoreCase(value)||aliases.stream().anyMatch(value::equalsIgnoreCase);}
         String display(){return aliases.isEmpty()?name:aliases.getFirst();}
     }

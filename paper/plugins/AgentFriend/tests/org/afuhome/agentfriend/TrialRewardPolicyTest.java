@@ -31,6 +31,7 @@ public final class TrialRewardPolicyTest {
     public static void main(String[] args) {
         dailyRewards();
         introductoryRewards();
+        settlementAnnouncements();
         require(!TrialRewardPolicy.summitUpgrade(14, 2, -1, true), "only the summit awards the guaranteed cache");
         require(!TrialRewardPolicy.summitUpgrade(15, 1, -1, false), "practice does not award the cache");
         require(TrialRewardPolicy.summitUpgrade(15, 0, -1, true), "first qualified summit awards a cache");
@@ -89,6 +90,24 @@ public final class TrialRewardPolicyTest {
         require(TrialRewardPolicy.rates(15, 2).excellent() == 5, "apocalypse summit excellent");
         require(TrialRewardPolicy.rates(15, 2).legendary() == 2, "apocalypse summit legendary");
         System.out.println("PASS " + checks + " reward distribution and progression checks");
+    }
+
+    private static void settlementAnnouncements() {
+        var noReward = TrialRewardPolicy.payout(new TrialRewardPolicy.Daily(2, 7, true, false), false, 0, 7);
+        require(noReward.reason().equals("daily_limit") && !noReward.items() && noReward.coins() == 0,
+                "third same-tier clear has no new reward");
+        String cap = new TrialRewardPolicy.FloorSettlement(0, 0, 0, false).announcement(1, 15);
+        require(cap.equals("第 1/15 层已通关。本层没有新增奖励，具体原因见本人结算。"),
+                "daily cap reports clear without a false box receipt");
+        String coins = new TrialRewardPolicy.FloorSettlement(0, 1, 0, false).announcement(2, 15);
+        require(coins.contains("金币已结算（1 人）") && !coins.contains("个人箱"), "coins alone never imply a chest reward");
+        String pending = new TrialRewardPolicy.FloorSettlement(0, 0, 1, false).announcement(3, 15);
+        require(pending.contains("金币待结算（1 人）") && !pending.contains("已结算"), "an unpaid request stays pending");
+        String mixed = new TrialRewardPolicy.FloorSettlement(2, 1, 1, false).announcement(4, 15);
+        require(mixed.contains("物品待入个人箱（2 人）") && mixed.contains("金币已结算（1 人）")
+                && mixed.contains("金币待结算（1 人）"), "mixed awards preserve each breakdown");
+        String replay = new TrialRewardPolicy.FloorSettlement(0, 0, 0, true).announcement(5, 15);
+        require(replay.contains("已有结算记录") && !replay.contains("没有新增奖励"), "replayed clear points to original receipts");
     }
 
     private static void dailyRewards() {

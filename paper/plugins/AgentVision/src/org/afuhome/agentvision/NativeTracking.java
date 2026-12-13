@@ -78,6 +78,11 @@ final class NativeTracking {
                 : ((Int2ObjectMap<?>) read(entityMap, map(target))).get(target.getEntityId());
     }
 
+    boolean paired(Player viewer, Entity target) {
+        Object tracker = tracker(target);
+        return tracker != null && ((Set<?>) read(seenBy, tracker)).contains(handle(viewer).connection);
+    }
+
     void forgetCancelledPair(Player viewer, Entity target) {
         Object tracker = tracker(target);
         if (tracker != null) ((Set<?>) read(seenBy, tracker)).remove(handle(viewer).connection);

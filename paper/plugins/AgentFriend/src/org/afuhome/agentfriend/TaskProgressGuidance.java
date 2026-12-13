@@ -96,7 +96,7 @@ final class TaskProgressGuidance {
                         : "施放已准备的防护技能，让保护目标承受怪物实际攻击。")
                         + "有效窗口 " + skill.get("windowMs").getAsLong() / 1000.0 + " 秒；"
                         + (skill.get("frontalMelee").getAsBoolean() ? "每次架势最多计一次实际减伤，累计所需次数要分轮施法；" : "每位受保护者每次施法各抵挡一次，按实际减伤次数记录；")
-                        + "冷却 " + skill.get("cooldownMs").getAsLong() / 1000.0 + " 秒。普通举盾、完全挡掉伤害、空施法不计；看有效格挡回执，再查 tasks status。");
+                        + "冷却 " + skill.get("cooldownMs").getAsLong() / 1000.0 + " 秒。普通举盾、完全挡掉伤害、空施法不计；看有效格挡回执，再查 /mycli guild status。");
                 return out;
             }
             default -> { action = "暂不能确认所需防护技能状态（" + reason + "）；先查询技能与角色状态，不把普通举盾或反复挨打当成任务证据。"; }

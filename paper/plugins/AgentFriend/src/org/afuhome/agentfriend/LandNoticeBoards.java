@@ -59,7 +59,8 @@ final class LandNoticeBoards implements Listener {
     }
     static boolean validWorldName(String world, boolean loaded) {
         if (world == null || world.contains("..") || !world.matches("[a-z0-9][a-z0-9_.:-]{0,63}")) return false;
-        return loaded || Set.of("world", "world_nether", "world_the_end", "aincrad").contains(world);
+        return loaded || Set.of("world", "world_nether", "world_the_end", "aincrad",
+                "cloud_citadel", "qiandengji:cloud_citadel").contains(world);
     }
     private void rebuild(){protectedBlocks.clear();positions.forEach((id,s)->{protectedBlocks.put(s,id);protectedBlocks.put(s.below(),id);});}
     private boolean save(Map<String,Spot> next) {

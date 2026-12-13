@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
@@ -27,6 +28,9 @@ import org.bukkit.entity.Player;
 final class ResidentConversationTurns implements AutoCloseable {
     private static final long DEADLINE_MS = 18_000;
     private static final int MAX_RECEIPTS = 512;
+    private static final java.util.regex.Pattern PUBLIC_PRIVATE = java.util.regex.Pattern.compile(
+            "MC_AUTH_|^MC_[A-Z_]+\\s*\\{|/(?:[\\w-]+:)?(?:login|register|changepassword|changepass|password|2fa|totp|auth)\\b|password|passwd|api[ _-]?key|authorization|bearer\\s|(?:sk[-_]|(?:srv|obs|pub|pat)_)[A-Za-z0-9_-]{16}|密码|口令|验证码|密钥|令牌",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
     private final PaperVoicePlugin plugin;
     private final NpcConversations npcs;
     private final ResidentDialogueContract gateway;
@@ -95,7 +99,7 @@ final class ResidentConversationTurns implements AutoCloseable {
 
     boolean explainUnavailable(Player player,Entity body,NpcDialoguePolicy.Profile profile) {
         if (!resting(body)) return false;
-        notifyBusy(player,profile.display()+"正在休息，醒来后再聊吧。");
+        notifyBusy(player,profile.display()+"正在休息"+morningWakeHint(body)+"，醒来后再聊吧。");
         return true;
     }
 
@@ -187,7 +191,7 @@ final class ResidentConversationTurns implements AutoCloseable {
             return null;
         }
         remember(turn,"accepted");
-        if (!direct) speaker.sendMessage(receiptNotice(profile.display()+"已收到。",id));
+        if (!direct) speaker.sendActionBar(Component.text(profile.display() + " 正在听你说…", NamedTextColor.GRAY));
         plugin.getLogger().info("Resident dialogue accepted receipt="+id+" body="+role.body()+" channel="+channel);
         return id;
     }
@@ -251,18 +255,21 @@ final class ResidentConversationTurns implements AutoCloseable {
         String terminalOutcome=observedReply?"observed_reply":outcome;
         String speech=null;
         if (!reply.isBlank()) {
-            turn.speaker().sendMessage(Component.text(turn.profile().display()+"："+reply));
+            deliverReply(turn, reply);
             plugin.folkwaysNpcBubble(turn.request().body(),turn.speaker(),turn.request().event(),reply);
             try {
                 speech=plugin.submitUnifiedResidentSpeech(turn.request().body(),turn.request().speaker(),
                         turn.request().event(),reply,turn.direct(),
                         outcome.equals("reply_delivered")?decision.reuseAudio():ResidentDialogueContract.AudioReuse.NONE);
             } catch (IllegalArgumentException unavailable) { /* Native text delivery is independent of SVC. */ }
+            if (!turn.direct()) {
+                publishPublicSpeech(turn, reply, speech != null);
+            }
         } else if (!outcome.equals("disconnected") && !turn.direct()) {
             String label=switch (outcome) {
                 case "timed_out" -> "等待回复超时，请稍后再问。";
-                case "resting" -> "已经休息，请醒来后再问。";
-                case "audience_changed" -> "请回到居民身边再问。";
+                case "resting" -> "已经休息" + morningWakeHint(npcs.live(turn.request().body())) + "，请醒来后再问。";
+                case "audience_changed" -> "你已离开居民身边或跨区传送，原提问已取消；请回到居民身边再问。";
                 case "resident_unavailable" -> "居民暂不在场。";
                 case "backend_unavailable" -> "对话服务暂不可用，请稍后再问。";
                 case "stopped" -> "对话服务正在停止。";
@@ -277,6 +284,61 @@ final class ResidentConversationTurns implements AutoCloseable {
         payload.addProperty("outcome",terminalOutcome);
         report(turn.id(),payload);
         plugin.getLogger().info("Resident dialogue finished receipt="+turn.id()+" body="+turn.request().body()+" outcome="+terminalOutcome);
+    }
+
+    private void deliverReply(Turn turn, String reply) {
+        if (turn.direct()) {
+            turn.speaker().sendMessage(Component.text(turn.profile().display() + "：" + reply));
+            return;
+        }
+        Component line = Component.text("[附近] " + turn.profile().display() + "：" + reply);
+        turn.speaker().sendMessage(line);
+        for (Player listener : turn.body().getWorld().getPlayers()) {
+            if (listener.getUniqueId().equals(turn.speaker().getUniqueId())
+                    || npcs.configured(listener.getUniqueId())
+                    || !npcs.hears(listener, turn.body(), turn.profile())
+                    || !NpcConversations.seesBody(listener, turn.body(), turn.profile())
+                    || !plugin.wantsCaptions(listener)) {
+                continue;
+            }
+            listener.sendMessage(line);
+        }
+    }
+
+    private void publishPublicSpeech(Turn turn, String reply, boolean voiced) {
+        if (turn == null || turn.direct() || turn.body() == null || turn.speaker() == null || turn.profile() == null) return;
+        String speakerName = turn.speaker().getName();
+        String name = turn.profile().display() == null ? "" : turn.profile().display().replaceAll("§[0-9a-fk-or]", "").strip();
+        String dimension = turn.body().getWorld().getKey().toString();
+        String operation = turn.id() == null ? "" : turn.id().toString();
+        String cleaned = reply == null ? "" : reply.replaceAll("§[0-9a-fk-or]", "").replaceAll("[\\r\\n]+", " ").strip();
+        if (speakerName == null || !speakerName.matches("\\.?[A-Za-z0-9_]{1,16}")
+                || name.isEmpty() || name.length() > 32 || name.codePoints().anyMatch(Character::isISOControl)
+                || name.contains("（") || name.contains("）")
+                || !dimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]{1,80}")
+                || !operation.matches("[A-Za-z0-9_-]{1,64}")
+                || cleaned.isEmpty() || cleaned.length() > 1000 || cleaned.codePoints().anyMatch(Character::isISOControl)
+                || PUBLIC_PRIVATE.matcher(cleaned).find() || PUBLIC_PRIVATE.matcher(name).find()) {
+            return;
+        }
+        var row = new JsonObject();
+        row.addProperty("schemaVersion", 1);
+        row.addProperty("residentUuid", turn.request().body().toString());
+        row.addProperty("characterId", turn.request().character().toString());
+        if (turn.profile().residentId() != null && !turn.profile().residentId().isBlank()) {
+            row.addProperty("residentId", turn.profile().residentId());
+        }
+        row.addProperty("name", name);
+        row.addProperty("speakerName", speakerName);
+        row.addProperty("dimension", dimension);
+        row.addProperty("operationId", operation);
+        String voice = turn.profile().voice();
+        if (voice != null && voice.matches("[A-Za-z0-9_.-]{1,96}")) {
+            row.addProperty("voice", voice);
+        }
+        row.addProperty("voiced", voiced);
+        row.addProperty("text", cleaned);
+        plugin.getLogger().info("QD_PUBLIC_RESIDENT " + row);
     }
 
     String status(Player speaker,UUID id) {
@@ -390,6 +452,13 @@ final class ResidentConversationTurns implements AutoCloseable {
     static Component receiptNotice(String text,UUID receipt) {
         return Component.text("[居民] "+text+"（"+receipt.toString().substring(0,8)+"）")
                 .hoverEvent(HoverEvent.showText(Component.text(receipt.toString())));
+    }
+
+    private static String morningWakeHint(Entity body) {
+        if (body == null || body.getWorld() == null) return "（预计游戏时间 06:00 醒来）";
+        long ticksLeft = Math.floorMod(24000L - body.getWorld().getTime(), 24000L);
+        long sec = Math.max(1L, Math.round(ticksLeft / 20.0));
+        return "（预计游戏时间 06:00，约 " + sec + " 秒后醒来）";
     }
 
     static boolean resting(Entity body) {

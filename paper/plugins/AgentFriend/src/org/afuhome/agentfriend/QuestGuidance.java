@@ -32,13 +32,13 @@ final class QuestGuidance {
         if(flag(photo,"required")) objective(out,"photograph","拍摄合格的现场照片",photos);
         objective(out,"return","回接单点交回记录",returned && photos);
         objective(out,"claim","交付本阶段",false);
-        if (!survival) return phase(out,"resume_survival","恢复可调查状态","存活后以生存模式落地步行；已有走查记录保留。","/mycli tasks status");
-        if(reason.equals("current_chunk_unloaded")){out.addProperty("ready",false);return phase(out,"wait_for_terrain","等待现场数据就绪","先等地形加载，再查当前任务；未知不能当作遗迹不存在，也不用重新接单。","/mycli tasks status");}
+        if (!survival) return phase(out,"resume_survival","恢复可调查状态","存活后以生存模式落地步行；已有走查记录保留。","/mycli guild status");
+        if(reason.equals("current_chunk_unloaded")){out.addProperty("ready",false);return phase(out,"wait_for_terrain","等待现场数据就绪","先等地形加载，再查当前任务；未知不能当作遗迹不存在，也不用重新接单。","/mycli guild status");}
         if(reason.equals("map_destination_already_completed")) {
             out.addProperty("ready",false);return phase(out,"destination_completed","该目的地已经结算","保留旧记录；查看其他可接任务，复制地图不能重复领奖。","/mycli tasks list exploration");
         }
         if(!sameWorld) return phase(out,"travel_to_map_world","前往地图所属世界","先经本人已知门户或地点回地图所属世界；异维度的同坐标不是目标。","/mycli guild map");
-        if(!arrived) return phase(out,"travel_to_marker","前往地图标记附近","按地图前往 X="+integer(map,"x")+"、Z="+integer(map,"z")+"，直线约"+(int)Math.ceil(distance)+"格；这是目标参考位置，抵达后还要找入口。","/mycli tasks status");
+        if(!arrived) return phase(out,"travel_to_marker","前往地图标记附近","按地图前往 X="+integer(map,"x")+"、Z="+integer(map,"z")+"，直线约"+(int)Math.ceil(distance)+"格；这是目标参考位置，抵达后还要找入口。","/mycli guild status");
         if(!surveyed && !inside) {
             boolean started = number(evidence,"distinctZones")>0 || !text(evidence,"structureInstance").isEmpty();
             String hint = info.has("clue") ? text(info.getAsJsonObject("clue"),"approachHint") : "";
@@ -47,11 +47,11 @@ final class QuestGuidance {
             if(!hint.isEmpty()) action += hint;
             if(kind.equals("unknown")) action += "目标类型待现场核实：遗迹需进入走查，埋藏宝藏需亲自新开天然宝箱；红叉本身不能区分。";
             out.getAsJsonArray("missingConditions").add(started?"返回原遗迹的有效调查区域":"进入原图对应的真实目标");
-            return phase(out,started?"resume_same_structure":"find_entrance",started?"回到原遗迹继续":"寻找实际入口",action,"/mycli tasks status");
+            return phase(out,started?"resume_same_structure":"find_entrance",started?"回到原遗迹继续":"寻找实际入口",action,"/mycli guild status");
         }
         if(!surveyed) {
             JsonObject rules=evidence.getAsJsonObject("requirements");
-            if(rules==null) return phase(out,"check_survey","核对走查条件","当前条件暂不可读，请核查原委托，不凭空报告完成。","/mycli tasks status");
+            if(rules==null) return phase(out,"check_survey","核对走查条件","当前条件暂不可读，请核查原委托，不凭空报告完成。","/mycli guild status");
             deficit(out,"不同分区",number(evidence,"distinctZones"),count,"处");
             deficit(out,"新路线",number(evidence,"distance"),number(rules,"minDistance"),"格");
             deficit(out,"有效行进",number(evidence,"movingSeconds"),number(rules,"minMovingSeconds"),"秒");
@@ -60,7 +60,7 @@ final class QuestGuidance {
             String action=number(evidence,"heightSpan")<number(rules,"minHeightSpan")?"沿可走通道探索上下层，再走未经过的位置。":"沿通道步行走到未经过的位置，边调查边核对缺项。";
             action += "分区是同一目标内每"+integer(rules,"zoneSize")+"格划分的位置，不是多座遗迹；站着等、反复原路和传送不计新路线。";
             if(kind.equals("structure")) action += "本路线不要求开启新宝箱，也不要求拆毁或清空遗迹。";
-            return phase(out,"survey","在同一目标内走查",action,"/mycli tasks status");
+            return phase(out,"survey","在同一目标内走查",action,"/mycli guild status");
         }
         if(!photos) {
             out.getAsJsonArray("missingConditions").add("合格现场照片 "+integer(photo,"photographedRegions")+"/"+integer(photo,"requiredRegions"));

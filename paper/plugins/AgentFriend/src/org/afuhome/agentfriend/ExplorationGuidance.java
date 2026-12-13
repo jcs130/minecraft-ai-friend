@@ -40,7 +40,7 @@ final class ExplorationGuidance {
             throw new IllegalArgumentException("landmark schema/source");
         String verified = raw.get("verifiedAt").getAsString(); Instant.parse(verified);
         JsonArray rows = raw.getAsJsonArray("places");
-        if (rows.size() > 24) throw new IllegalArgumentException("max 24 landmarks");
+        if (rows.size() > 48) throw new IllegalArgumentException("max 48 landmarks");
         List<Landmark> result = new ArrayList<>(); HashSet<String> ids = new HashSet<>();
         for (var value : rows) {
             JsonObject p = value.getAsJsonObject(); String id = p.get("id").getAsString(), name = p.get("name").getAsString();
@@ -72,7 +72,7 @@ final class ExplorationGuidance {
         out.add("missingConditions", missing);
         boolean ready = flag(evidence, "ready"), matches = flag(navigation, "dimensionMatches");
         out.addProperty("ready", ready); out.addProperty("targetMatch", flag(evidence, "validCurrentTarget"));
-        out.addProperty("nextCommand", ready ? "/mycli guild claim" : "/mycli tasks status");
+        out.addProperty("nextCommand", ready ? "/mycli guild claim" : "/mycli guild status");
         String route = target.goal() == GuildManager.Goal.STRUCTURE && target.keys().contains("minecraft:jungle_pyramid")
                 ? "丛林神庙不要求指定入口打卡。沿建筑现有楼梯走查主层、上层和地下机关室；地下室以下的天然矿洞不计入，不要继续向下挖。" : "";
         if (!route.isEmpty()) { out.addProperty("requiresSpecificEntrance", false); out.addProperty("routeHint", route); }
@@ -122,13 +122,13 @@ final class ExplorationGuidance {
             }
             return phase(out, "find_target", "还未记录到目标内部探索；到同名群系、相同高度或结构边界外都不算。", next + route);
         }
-        if (target.goal() == GuildManager.Goal.RETURN) return phase(out, "confirm_return", "已回目标维度，等待服务器记录。", "稍后 tasks status 查询；状态就绪后只交付一次。");
+        if (target.goal() == GuildManager.Goal.RETURN) return phase(out, "confirm_return", "已回目标维度，等待服务器记录。", "稍后 /mycli guild status 查询；状态就绪后只交付一次。");
         if (reason.equals("outside_survey_biome")) {
             missing.add("进入指定群系 " + String.join(" 或 ", target.keys()));
             out.addProperty("reason", "TARGET_BIOME_NOT_ENTERED");
             return phase(out, "find_target_biome", "当前位置不是本阶段要求的群系，旧进度保留。",
                     "本指引暂未登记该群系坐标。先沿" + target.dimensionLabel() + "的可通行地形寻找 " + String.join(" 或 ", target.keys())
-                    + "，跨过群系边界后 tasks status 核对是否匹配，再调查新区域；不靠相似外观认定，不在原地等计数或反复交付。");
+                    + "，跨过群系边界后 /mycli guild status 核对是否匹配，再调查新区域；不靠相似外观认定，不在原地等计数或反复交付。");
         }
         deficit(missing, "不同分区", number(evidence, "distinctZones"), count, "个");
         deficit(missing, "有效行进", number(evidence, "distance"), target.minDistance(), "格");

@@ -152,7 +152,8 @@ def main():
     exams = (src / "SkillAssessments.java").read_text(encoding="utf-8")
     template = (tests / "ExamMethodBodyFixture.java").read_text(encoding="utf-8")
     bodies, evidence = [], []
-    for signature in SIGNATURES:
+    optional = ("private static boolean timedOut(Run r,long now)", "private JsonObject timeoutSnapshot(Player p,Run r)")
+    for signature in (*SIGNATURES, *(signature for signature in optional if signature in exams)):
         body, line = method(exams, signature)
         # Only adapt the Bukkit Plugin argument; synthetic Player records delivery.
         bodies.append(body.replace("p.sendPluginMessage(plugin,CHANNEL,bytes)", "p.sendPluginMessage(null,CHANNEL,bytes)")

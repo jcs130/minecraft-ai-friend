@@ -6,6 +6,8 @@ import io.papermc.paper.event.player.PlayerTradeEvent;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -85,6 +87,40 @@ final class LifeGuildManager implements Listener {
         return today().equals(plugin.getConfig().getString(base(player) + ".done." + contract.id()));
     }
     String activeId(Player player) { return plugin.getConfig().getString(base(player) + ".active.id", ""); }
+    List<JsonObject> completionHistory(Player player) {
+        List<JsonObject> result = new ArrayList<>();
+        readHistory(player, "completion-receipts", "completed", "completedAt", result);
+        readHistory(player, "abandonment-receipts", "cancelled", "abandonedAt", result);
+        result.sort(Comparator.comparingLong((JsonObject row) -> row.get("endedAt").getAsLong()).reversed());
+        return List.copyOf(result);
+    }
+    private void readHistory(Player player, String ledger, String state, String endField, List<JsonObject> result) {
+        var source = plugin.getConfig().getConfigurationSection(base(player) + "." + ledger);
+        if (source == null) return;
+        for (String run : source.getKeys(false)) {
+            var entry = source.getConfigurationSection(run);
+            if (entry == null || !run.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}") ||
+                    !player.getUniqueId().toString().equals(entry.getString("actor"))) continue;
+            String id = entry.getString("id", "");
+            long endedAt = entry.getLong(endField);
+            if (!id.matches("[a-z0-9_]{1,60}") || endedAt <= 0) continue;
+            Contract contract = byId(id);
+            JsonObject row = new JsonObject();
+            row.addProperty("id", id);
+            row.addProperty("title", contract == null ? id : contract.title());
+            row.addProperty("state", state);
+            row.addProperty("runId", run);
+            row.addProperty("endedAt", endedAt);
+            if (state.equals("completed")) {
+                row.addProperty("rewardStatus", "queued_to_personal_stash");
+                row.addProperty("nextAction", "原委托已结算，奖励已记入个人试炼箱");
+            } else {
+                row.addProperty("rewardStatus", "none");
+                row.addProperty("nextAction", "原委托已放弃，可回看板选择下一项");
+            }
+            result.add(row);
+        }
+    }
     boolean hasActiveContract(Player player) { return !activeId(player).isEmpty(); }
     boolean contractId(String id) { return byId(id) != null; }
     List<GuildManager.Contract> catalog() {
@@ -212,7 +248,11 @@ final class LifeGuildManager implements Listener {
             }
             case "verify", "验收" -> verify(player);
             case "claim", "交付", "领取" -> claim(player);
-            case "abandon", "放弃" -> abandon(player);
+            case "abandon", "放弃" -> {
+                if (args.length > 3 || args.length == 3 && !activeId(player).equalsIgnoreCase(args[2])) {
+                    player.sendMessage("§e[active_id_mismatch] 已保留当前委托，请用 /mycli journal mine 核对原事项。");
+                } else abandon(player);
+            }
             case "write", "写书" -> write(player, args);
             default -> player.sendMessage(ChatColor.YELLOW
                     + "用法：/mycli life board|menu|status|locations|visit <建筑ID>|accept <任务ID>|claim|abandon|write <书名>|<正文>");
@@ -319,9 +359,17 @@ final class LifeGuildManager implements Listener {
     private void abandon(Player player) {
         Contract contract = active(player);
         if (contract == null) { player.sendMessage(ChatColor.YELLOW + "没有在办的生活委托；/mycli life status 核对，想接单先 life board 查ID，再 life accept <ID>。"); return; }
+        String base = base(player);
+        String run = plugin.getConfig().getString(base + ".active.runId", "");
         try {
             LifeContractSettlement.atomic(plugin.getConfig(), () -> {
-                plugin.getConfig().set(base(player) + ".active", null); return true;
+                if (run.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+                    String history = base + ".abandonment-receipts." + run;
+                    plugin.getConfig().set(history + ".id", contract.id());
+                    plugin.getConfig().set(history + ".actor", player.getUniqueId().toString());
+                    plugin.getConfig().set(history + ".abandonedAt", System.currentTimeMillis());
+                }
+                plugin.getConfig().set(base + ".active", null); return true;
             }, () -> DurableConfigStore.persist(plugin), () -> Boolean.TRUE.equals(DurableConfigStore.audit(plugin).get("commitUnknown")));
         } catch (java.io.IOException | RuntimeException failed) {
             player.sendMessage(ChatColor.RED + "放弃未保存，原委托保留。"); return;

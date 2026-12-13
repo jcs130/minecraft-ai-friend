@@ -17,7 +17,7 @@ final class AdventureMenuModel {
         BACKPACK,STASH,TIDY_BAG,TIDY_STASH,TIDY_BAG_CONFIRM,TIDY_STASH_CONFIRM,
         SHOP_MENU,RECYCLE_MENU,AUCTION_MENU,PARTY,PARTY_CONFIRM,PARTY_APPLY,PARTY_MENU,PLAYERS_MENU,WAYPOINTS_MENU,
         PHOTO_MENU,ARCHIVE_MENU,SKIN_MENU,LEGACY_SHORTCUTS,ONBOARDING,ONBOARDING_NEXT,ONBOARDING_DETAILS,CHAT_RULES,
-        STORY_MENU,STORY_STEP_ACTION,EXPRESS_VILLAGE,CLAIM_STARTER_KIT,SUMMON_COMPANION,
+        STORY_MENU,STORY_CHAPTER,STORY_STEP_ACTION,EXPRESS_VILLAGE,CLAIM_STARTER_KIT,SUMMON_COMPANION,
         GUIDE_COMPANION,GUIDE_CLASS,GUIDE_SKILLS,GUIDE_CLASS_DETAIL,GUIDE_SKILL_DETAIL,GUIDE_ACTION
     }
     record Button(int slot,Action action,String payload,String icon,String title,List<String> lore) {
@@ -57,7 +57,7 @@ final class AdventureMenuModel {
     static List<Button> category(Page page){return switch(page){
         case HOME->List.of(
             button(10,Action.GROWTH,"EXPERIENCE_BOTTLE","角色与技能","选择六大职业、学习技能与天赋"),
-            button(13,Action.ADVENTURE,"FILLED_MAP","主线与冒险","五幕主线、公会悬赏、练习塔与艾恩葛朗特"),
+            button(13,Action.ADVENTURE,"FILLED_MAP","主线与冒险","六章主线、公会悬赏、练习塔与艾恩葛朗特"),
             button(16,Action.STORAGE,"CHEST","背包与仓库","随身大背包与十页个人仓库"),
             button(19,Action.TRADE,"GOLD_INGOT","商城与交易","购买补给、装备回收与玩家交易行"),
             button(22,Action.SOCIAL,"PLAYER_HEAD","队伍与伙伴","组队、寻找队友与个人传送点"),
@@ -84,7 +84,7 @@ final class AdventureMenuModel {
             staffSpellButton(),
             button(24,Action.BOOK_READ,"WRITTEN_BOOK","翻阅命格书","查看原有旅途、成长和副本说明"));
         case ADVENTURE->List.of(
-            button(10,Action.STORY_MENU,"WRITTEN_BOOK","主线战役与支线","查看五幕主线进度、NPC对话与居民支线"),
+            button(10,Action.STORY_MENU,"WRITTEN_BOOK","主线战役与支线","查看六章主线进度、NPC对话与居民支线"),
             button(12,Action.CONTRACT_MENU,"LECTERN","公会悬赏委托","战斗、探索、制造与远征委托"),
             button(14,Action.DUNGEON_MENU,"MAP","遗迹地下城","团队秘宝挑战、黑旗营地与亡灵墓穴"),
             button(16,Action.TRAINING_MENU,"WOODEN_SWORD","村庄练习塔","熟悉连招与团队救援的实战演练场"),

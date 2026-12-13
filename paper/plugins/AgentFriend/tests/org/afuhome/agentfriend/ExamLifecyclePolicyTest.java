@@ -21,6 +21,12 @@ public final class ExamLifecyclePolicyTest {
     static JsonObject proof(Env e){return e.active().getAsJsonObject("proofs").getAsJsonObject("shelter");}
     static void legal(JsonObject out){if(out.has("nextCommand"))legal(out.get("nextCommand").getAsString());}
     static void legal(String command){check(command.matches("/mycli [a-z0-9_ ]+"),"pure executable nextCommand: "+command);check(!command.contains(";")&&!command.contains("；"),"command contains explanatory semicolon");}
+    static boolean timedOut(String state,String reason,long expires,long now) {
+        try {
+            return (boolean)ExamLifecyclePolicy.class.getDeclaredMethod("timedOut",String.class,String.class,long.class,long.class)
+                    .invoke(null,state,reason,expires,now);
+        } catch(ReflectiveOperationException error) {throw new AssertionError(error);}
+    }
     static void unchanged(Env e,String before,int commits){check(disk(e).equals(before)&&e.ledger.commits==commits,"read wrote ledger");}
     static void readyShelter(Env e){e.start("shelter_basic");e.houseForRun();e.call("observeHouse",e.p,e.observed());check(state(e).equals("ready"),"real observeHouse did not become ready");}
     static void transport(Env e,String event){switch(event){case "teleport"->e.call("teleport",new PlayerTeleportEvent(e.p,e.actor.at,e.actor.at.clone().add(100,0,0),PlayerTeleportEvent.TeleportCause.COMMAND));case "logout"->e.call("quit",new PlayerQuitEvent(e.p,(String)null));case "shutdown"->e.call("shutdown");default->throw new AssertionError(event);}}
@@ -211,6 +217,43 @@ public final class ExamLifecyclePolicyTest {
         test("expired ACTIVE shelter cannot gain ready/proof or resume",()->{
             Env e=env();e.start("shelter_basic");JsonObject old=e.record();old.addProperty("expiresAt",1L);e.replaceRun(old);e.houseForRun();check(!e.submit(),"expired active submitted");
             check(e.active().get("reason").getAsString().equals("timeout")&&!e.active().getAsJsonObject("proofs").has("shelter")&&!(boolean)e.call("canResume",e.observed()),"expired run has proof/resume");legal(e.summary());
+        });
+        for(String stored:List.of("active","ready"))test("expired "+stored+" native exam frees standalone slot and returns truthful status",()->{
+            Env e=env();e.start("inventory_basic");JsonObject old=e.record();
+            old.addProperty("state",stored);old.addProperty("reason",stored);old.addProperty("expiresAt",1L);
+            old.getAsJsonObject("proofs").addProperty("retained_partial","original_evidence");e.replaceRun(old);e.clearMemory();
+            String before=disk(e);int commits=e.ledger.commits;
+            e.call("jsonQuery",e.p,new String[]{"guild","exam","status"});JsonObject status=e.actor.last();
+            check(status.get("state").getAsString().equals("expired"),"status still exposes stale state: "+status);
+            check(status.get("reason").getAsString().equals("timeout")&&!status.get("canSubmit").getAsBoolean(),"expired result represented as actionable");
+            check(!status.has("contractOptions")&&!status.get("nextCommand").getAsString().endsWith("submit"),"expired status advised acting on old run");
+            check(status.get("runId").equals(old.get("runId"))&&status.get("expiresAt").equals(old.get("expiresAt")),"read changed original identity or deadline");
+            check(!(boolean)e.call("busy",e.p),"expired exam still blocks guild and new exams");unchanged(e,before,commits);
+            e.start("shelter_basic");check(state(e).equals("active")&&!e.active().get("runId").equals(old.get("runId")),"eligible successor was blocked");
+            JsonObject history=e.academy().getAsJsonArray("history").get(0).getAsJsonObject();
+            check(history.get("runId").equals(old.get("runId"))&&history.get("proofs").equals(old.get("proofs")),"previous report/proofs were lost");
+            check(history.get("reason").getAsString().equals("timeout"),"old expired report lost timeout status");
+        });
+        test("expired attached ready cannot submit; original market token and proof survive",()->{
+            Env e=env();e.plugin.market.active=catalog.definitions.get("inventory_basic");e.plugin.market.token="exam_market_original";
+            Object run=e.call("newRun",e.plugin.market.active,e.plugin.market.token);
+            field(run,"state","ready");field(run,"reason","ready");field(run,"expires",1L);
+            ((JsonObject)field(run,"proofs")).addProperty("retained_partial","original_evidence");
+            check((boolean)e.call("save",e.p,run),"seed attached attempt");JsonObject original=e.record();
+            JsonObject status=e.summary();check(status.get("nextCommand").getAsString().equals("/mycli guild exam retry"),"old attached claim recommended");
+            check(!e.submit(),"expired attached run issued certificate");check(state(e).equals("interrupted"),"expired ready did not close");
+            check(e.active().get("reason").getAsString().equals("timeout")&&e.active().get("runId").equals(original.get("runId"))
+                    &&e.active().get("marketToken").equals(original.get("marketToken"))&&e.active().get("proofs").equals(original.get("proofs")),"timeout altered request, token or evidence");
+            check(!e.academy().has("certificates"),"timeout created certificate");
+            String after=disk(e);int commits=e.ledger.commits;
+            check(!e.submit(),"repeated expired submit succeeded");unchanged(e,after,commits);
+        });
+        test("deadline equality is expired for active and ready, never for submitted",()->{
+            for(String state:List.of("active","ready")) {
+                check(!timedOut(state,"",123L,122L),"before deadline expired");
+                check(timedOut(state,"",123L,123L),"deadline equality should expire");
+            }
+            check(!timedOut("submitted","submitted",123L,999L),"existing certificate expired");
         });
         test("sample batch failed forced write keeps preboundary runs without ready notice",()->{
             Env e=env();e.start("shelter_basic");e.houseForRun();JsonObject before=e.record();int messages=e.actor.messages.size();
