@@ -5,6 +5,7 @@ import {describe,it,expect} from 'vitest';
 import {assessPracticeTrial,gatePracticeCandidate,MethodPracticeExecutor,PracticeUnknownEffect,type PracticeTrial} from '../src/learning/practice.ts';
 import {Harness2Runner,type Harness2Job} from '../src/decisions/harness2.ts';
 import {createHarness2Monitor} from '../src/decisions/harness2-monitor.ts';
+import {makeRecoveryReplay} from '../src/learning/recovery-replay.ts';
 import {physicsPractice,STEP_CODE} from './harness2-fixture.ts';
 import {procedureHash} from '../core/support/procedure.ts';
 import {GameMemoryBook} from '../core/game-memory.ts';
@@ -74,7 +75,9 @@ rl.on('line',async line=>{const v=JSON.parse(line);if(init){waiting.get(v.id)?.(
 const runId='minecraft-oc-agg1/'+v.job.id+'/base1';const base=await rpc('trial',{runId,candidate:v.job.baseline});
 await rpc('trial',{runId,candidate:v.job.baseline});
 const reply=await rpc('model',{label:'inv1.a1',mission:'Only game metadata',files:{'task.md':v.job.task}});
-const candidate={...v.job.baseline,code:reply.files['skills/minecraft-method/scripts/run.js']};
+const probe=reply.files?.['skills/minecraft-method/scripts/params.json'];
+if(probe)await rpc('trial',{runId:runId+'/inv1',candidate:{...v.job.baseline,params:JSON.parse(probe)}});
+const candidate=probe?{...v.job.baseline,params:{order:['inspect','horizontal']}}:{...v.job.baseline,code:reply.files['skills/minecraft-method/scripts/run.js']};
 const chosenRunId='minecraft-oc-agg1/'+v.job.id+'/agg1';await rpc('trial',{runId:chosenRunId,candidate});
 send({type:'done',result:{upstreamRevision:v.revision,candidate,selectedRunId:chosenRunId}});rl.close();});`);
   return file;
@@ -86,6 +89,26 @@ export function fixtureJob(fixtures:ReturnType<typeof physicsPractice>['fixtures
     budget:{modelCalls:10,trials:6,wallMs:60000,trialMs:10000,contextBytes:300000}};
 }
 describe('host bridge lifecycle',()=>{
+  it.each([true,false])('keeps the measured recovery winner before testing a held-out incident (passes: %s)',async passes=>{
+    const dir=fresh();
+    try{
+      const {practice,fixtures,baseline,task}=makeRecoveryReplay(
+        {instanceId:'test',realm:'offline',account:'isolated',agent:'robot',isolated:true},
+        {kind:'height',ref:'first',options:['horizontal','inspect']},
+        {kind:'height',ref:'second',options:passes?['horizontal','inspect']:['last-footing','inspect']});
+      const result=await new Harness2Runner({directory:dir,worker:{command:process.execPath,script:fakeWorker(dir),workspace:dir},
+        practice,model:{id:'probe',generate:async()=>({files:{'skills/minecraft-method/scripts/params.json':'{"order":["horizontal","inspect"]}'}})}})
+        .run({...fixtureJob(fixtures),task,baseline});
+      expect(result.selected?.params.order).toEqual(['horizontal','inspect']);
+      expect(result.supersededCompositionTrialId).toBeTruthy();
+      expect(result.supersededCompositionTrialId).not.toBe(result.selectedTrialId);
+      expect(result.train.candidate?.achieved).toBe(true);
+      expect(result.holdout[0].candidate.achieved).toBe(passes);
+      expect(result.gate.eligible).toBe(passes);
+      expect(result.adopted).toBe(false);
+      expect(result.trials).toBe(5);
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  });
   it('runs an injected model through the real method port, journals metadata, and resumes without effects or model calls',async()=>{
     const dir=fresh();try{
       const p=physicsPractice(join(dir,'methods'));let calls=0,memories=0;

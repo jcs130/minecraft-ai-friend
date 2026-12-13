@@ -38,6 +38,8 @@ export interface Harness2Result {
   schema: typeof HARNESS2_SCHEMA; jobId: string; jobHash: string; upstreamRevision: string;
   modelCalls: number; trials: number; selected: PracticeCandidate | null;
   selectedTrialId: string | null; selectedReference: PracticeTrial['reference'];
+  /** If a failed recovery composition was replaced before holdout, retain its trial ID for audit. */
+  supersededCompositionTrialId?: string;
   train: { baseline: PracticeAssessment; candidate: PracticeAssessment | null };
   holdout: Array<{ caseId: string; baseline: PracticeAssessment; candidate: PracticeAssessment }>;
   gate: { eligible: boolean; reason: string; adopted: false };
@@ -196,12 +198,15 @@ export class Harness2Runner {
       };
       const baselineTrials: Array<{trial:PracticeTrial;assessment:PracticeAssessment}>=[];
       const byRun=new Map<string,{trial:PracticeTrial;assessment:PracticeAssessment}>();
+      let passingProbe: { trial:PracticeTrial; assessment:PracticeAssessment; candidate:PracticeCandidate } | undefined;
       const rpc = async (message: any): Promise<unknown> => {
         if (fatal) throw Error('Job stopped'); controller.signal.throwIfAborted();
         if (message.op==='trial') {
           const value=await execute(`probe:${message.runId}`,message.candidate,job.train);
           byRun.set(message.runId,value);
           if (String(message.runId).split('/').at(-1)?.startsWith('base')) baselineTrials.push(value);
+          else if (job.train.goal.kind==='recovery-replay' && value.assessment.achieved===true && !passingProbe)
+            passingProbe={...value,candidate:structuredClone(message.candidate)};
           return value;
         }
         if (message.op!=='model') throw Error('Unknown Harness2 operation');
@@ -278,10 +283,19 @@ export class Harness2Runner {
         lines.close(); controller.signal.removeEventListener('abort',stop);
       }
       if (fatal || protocolError || !done || done.upstreamRevision!==HARNESS2_REVISION || !baselineTrials.length) throw Error('Incomplete Harness2 evidence');
-      const chosen=byRun.get(done.selectedRunId);
-      const selected: PracticeCandidate|null=done.candidate??null;
+      let chosen=byRun.get(done.selectedRunId);
+      let selected: PracticeCandidate|null=done.candidate??null;
       if (selected) validatePracticeCandidate(selected);
       if (!selected || !chosen || chosen.trial.candidateHash!==procedureHash(selected)) throw Error('Selected candidate has no exact practice execution');
+      // Compare only measured, read-only recovery proposals on the train fixture.
+      // Freeze one winner before inspecting any holdout. Never switch on holdout failure.
+      let supersededCompositionTrialId:string|undefined;
+      if (passingProbe && chosen.assessment.achieved===false && job.holdout.every(f=>f.goal.kind==='recovery-replay')
+        && passingProbe.trial.candidateHash===procedureHash(passingProbe.candidate)) {
+        supersededCompositionTrialId=chosen.trial.trialId;
+        chosen=passingProbe;
+        selected=passingProbe.candidate;
+      }
       const holdout: Harness2Result['holdout']=[];
       for (const fixture of job.holdout) {
         const base=await execute(`holdout:${fixture.id}:baseline`,job.baseline,fixture);
@@ -294,9 +308,10 @@ export class Harness2Runner {
       if (baselineTrials.some(v=>v.assessment.achieved===null || v.assessment.achieved!==base.achieved)) {
         gate.eligible=false; gate.reason='unstable-baseline';
       }
-      const experience=done.experience??null;
+      const experience=supersededCompositionTrialId ? null : done.experience??null;
       const result: Harness2Result={schema:HARNESS2_SCHEMA,jobId:job.id,jobHash,upstreamRevision:HARNESS2_REVISION,
         modelCalls:journal.modelCalls,trials:journal.trials,selected,selectedTrialId:chosen.trial.trialId,selectedReference:chosen.trial.reference,
+        ...(supersededCompositionTrialId ? {supersededCompositionTrialId} : {}),
         train:{baseline:base,candidate:chosen.assessment},holdout,gate,experience,
         evidenceRefs:Object.entries(journal.rpc).filter(([,r])=>r.kind==='trial'&&r.phase==='returned').map(([id])=>id),adopted:false};
       const {evaluatePracticeVariants}=await import('../learning/harness-evaluation.ts');

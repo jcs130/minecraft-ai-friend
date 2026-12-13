@@ -135,3 +135,32 @@ it('accepts one measured face placement, not its reference block, footprint, or 
   expect(recoveryInput(call,{...e,at:null})).toEqual({});
   expect(recoveryInput({...call,temporary:true},e)).toEqual({});
 });
+it('separates 2D route failures from height misses and never treats wire Y=0 as a landing',()=>{
+  const h=new RecoveryHistory(),s=step();s.practiceInput={horizontal:true,exact:false};
+  s.observedEffect!.at=[20,0,5];s.detail={text:'走不过去: 找不到可行路线'};
+  const incident=h.incident(s,'f',clock)!;
+  expect(incident.frame.kind).toBe('horizontal-path');
+  const plan=incident.plans[0];
+  expect(plan.text).toContain('[20,5]');expect(plan.text).not.toContain('[20,0,5]');
+  const ok=step(true);ok.observedEffect!.at=[20,0,5];ok.observedEffect!.after.position=[20,126,5];
+  expect(verifiedEffect(plan,ok)).toBe(true);
+  ok.practiceInput!.horizontal=false;expect(verifiedEffect(plan,ok)).toBe(false);
+  s.practiceInput.exact=true;expect(h.incident(s,'exact',clock)).toBeUndefined();
+});
+it('recognizes a tunnel gap without mistaking water, spiral alignment, ore stops or a partial walk for completion',()=>{
+  const h=new RecoveryHistory(),s=step(),e=s.observedEffect!;
+  e.skill=s.skill='tunnel';
+  const call={skill:'tunnel' as const,at:[20,30,5] as [number,number,number]};
+  expect(recoveryInput({...call,spiral:true},e)).toEqual({});
+  s.practiceInput=recoveryInput(call,e).practiceInput;
+  for(const text of ['通道没挖通:再往前脚下就是水','螺旋楼梯起点错位','看见矿石，已停步']){
+    s.detail={text};expect(h.incident(s,'x',clock)).toBeUndefined();
+  }
+  s.detail={text:'沿途线索：有缺口。竖井没到底:下面就是空的,再挖就是往下掉。'};
+  const incident=h.incident(s,'blocked',clock)!;
+  expect(incident.frame.kind).toBe('tunnel-gap');
+  s.outcome='ok'; e.changed.position=true;e.after.position=[20,31,5];
+  expect(verifiedEffect(incident.plans[0],s)).toBe(false);
+  e.after.position=[20,30,5];
+  expect(verifiedEffect(incident.plans[0],s)).toBe(true);
+});

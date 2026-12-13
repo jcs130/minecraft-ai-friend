@@ -5,7 +5,7 @@ import type { PracticeBinding, PracticeCandidate, PracticeCase, PracticeExecutio
 
 export const probes = ['last-footing','horizontal','storage','fuel','inventory','vantage','inspect','repeat'] as const;
 export type Probe = typeof probes[number];
-export type FailureKind = 'height' | 'no-path' | 'stock' | 'fuel' | 'support' | 'ingredients';
+export type FailureKind = 'height' | 'no-path' | 'horizontal-path' | 'tunnel-gap' | 'stock' | 'fuel' | 'support' | 'ingredients';
 export interface ReplayFrame {
   /** Hash of an actual scoped terminal receipt. No player, coordinates, or messages in the model job. */
   ref:string;
@@ -15,6 +15,8 @@ export interface ReplayFrame {
 export const preferred:Record<FailureKind,Probe[]> = {
   height:['last-footing','horizontal','inspect'],
   'no-path':['last-footing','inspect'],
+  'horizontal-path':['last-footing','inspect'],
+  'tunnel-gap':['vantage','inspect'],
   stock:['storage','inventory'],
   fuel:['fuel','storage','inventory'],
   support:['vantage','inspect'],

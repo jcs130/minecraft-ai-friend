@@ -41,11 +41,11 @@ export function matchesPlan(plan:RecoveryPlan,s:RecoveryStep) {
 export function verifiedEffect(plan:RecoveryPlan,s:RecoveryStep) {
   if (!matchesPlan(plan,s)||s.outcome!=='ok') return false;
   const n=plan.next,e=s.observedEffect!, p=e.after.position;
-  if (n.skill==='goto' && n.at && position(p) && e.changed.position===true) {
+  if ((n.skill==='goto'||n.skill==='tunnel') && n.at && position(p) && e.changed.position===true) {
     const dest=cell(p);
     if (!position(e.before.position)) return false;
     const d=(v:Point)=>n.horizontal?Math.hypot(v[0]-n.at![0],v[2]-n.at![2]):distance(v,n.at!);
-    const radius=n.horizontal?2:n.exact?0:1;
+    const radius=n.horizontal?2:n.exact||n.skill==='tunnel'?0:1;
     return d(cell(e.before.position))>radius && d(dest)<=radius;
   }
   if (!n.item) return false;
@@ -76,7 +76,22 @@ export class RecoveryHistory {
     let kind:FailureKind;
     const add=(probe:Probe,next:RecoveryWitness,text:string)=>plans.push({probe,next,text});
     const recent=this.recent.filter(r=>time>=r.time&&time-r.time<=600_000);
-    if(s.skill==='goto' && position(at)&&position(p)&&!a.exact&&!a.horizontal){
+    if(s.skill==='goto' && position(at)&&position(p)&&!a.exact&&a.horizontal){
+      // Y is a wire placeholder. It must never be treated as an observed destination floor.
+      if(!/走不过去|寻路暂未形成|noPath|钉在原地|路径内部几何校验/.test(detail))return;
+      kind='horizontal-path';
+      const d=(v:Point)=>Math.hypot(v[0]-at[0],v[2]-at[2]);
+      const ledge=recent.filter(r=>!r.item&&d(r.at)<=5&&d(r.at)+2<d(p))
+        .sort((a,b)=>d(a.at)-d(b.at))[0];
+      if(ledge)add('last-footing',{skill:'goto',at:ledge.at},'目标附近曾实到 ['+ledge.at+']，先确认那里仍能落脚，再评估余程。');
+      add('inspect',{skill:'goto',at,horizontal:true},'水平目标 ['+at[0]+','+at[2]+'] 的高度未知。先从当前脚格 ['+cell(p)+'] 看 sites 找能走的出口，确认路线变化再续程。');
+    } else if(s.skill==='tunnel' && position(at)&&position(p)&&/没到底|没挖通/.test(detail)
+        && /没有可贴的实心面|脚下悬空|下面就是空的|再挖就是往下掉/.test(detail)){
+      kind='tunnel-gap';
+      const vantage=recent.find(r=>!r.item&&distance(r.at,p)>2&&distance(r.at,p)<=6&&Math.abs(r.at[1]-p[1])<=1);
+      if(vantage)add('vantage',{skill:'goto',at:vantage.at},'通道前方缺支撑。曾在同层 ['+vantage.at+'] 落脚，先核实能否安全侧看，别越过断口。');
+      add('inspect',{skill:'tunnel',at},'断口附近最后脚格 ['+cell(p)+']。先看 sites 或 voxels 核对落差、侧壁和支撑面，保留目标 ['+at+']，不要沿原线盲挖。');
+    } else if(s.skill==='goto' && position(at)&&position(p)&&!a.exact&&!a.horizontal){
       if(/站不进人|缺少支撑|noStand|noSupport/.test(detail))kind='height';
       else if(/走不过去|寻路暂未形成|noPath/.test(detail))kind='no-path';
       else return;

@@ -24,6 +24,7 @@ export function recoveryInput(call: SkillCall | undefined, effect: ObservedEffec
     }catch{return {};}
   };
   if (call.skill==='goto') return {practiceInput:{exact:!!call.exact,horizontal:!!call.groundY}};
+  if (call.skill==='tunnel' && !call.spiral && effect.at) return {practiceInput:{}};
   const id=(s?:string)=>s && /^[a-z0-9_]{1,64}$/.test(s) ? s : undefined;
   if (call.skill==='craft' && id(call.item) && !call.grid) return {practiceInput:{item:call.item,count:call.count}};
   if (call.skill==='smelt' && id(call.input) && id(call.fuel))
