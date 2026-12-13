@@ -39,7 +39,11 @@ public class MusterRosterProbe {
  static void check(boolean b){if(!b)throw new AssertionError("unexpected roster result");passed++;}
  static class Location {}
  static class Player {final UUID id;final Location loc=new Location();Player(UUID id){this.id=id;}public UUID getUniqueId(){return id;}public Location getLocation(){return loc;}}
- static class Site {String id="illager_camp";}
+ static class Site {String id="illager_camp";boolean hasStation,authored,mine;}
+ Object station(Site site){return site.hasStation?site:null;}
+ boolean authored(Site site){return site.authored;}
+ boolean mineLayout(Site site){return site.mine;}
+ __GROUP_STATION__
  static class EntryMember {final UUID id;EntryMember(UUID id){this.id=id;}}
  static final int PARTY_LIMIT=40;
  static Map<String,Object> groundMusters=new HashMap<>();
@@ -73,6 +77,20 @@ public class MusterRosterProbe {
   ONLINE=List.of(player(starter),player(readyA));
   check(ids(m.entryRoster(player(starter),s,false)).equals(List.of(starter,readyA)));
 
+  // New routes
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
+  s.hasStation=true;
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
+  s.authored=true;
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter,readyA)));
+  admissions.put(readyA,blocked);
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
+  admissions.put(readyA,"");s.authored=false;s.mine=true;
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter,readyA)));
+  s.hasStation=false;s.mine=false;groundMusters.put(s.id,new Object());
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter,readyA)));
+  groundMusters.clear();
+  // End routes
   // Mixed: observer dropped, eligible kept, starter first then bystanders sorted by UUID.
   admissions.clear();admissions.put(starter,"");admissions.put(observer,blocked);admissions.put(readyA,"");admissions.put(readyB,"");
   ONLINE=List.of(player(readyB),player(observer),player(starter),player(readyA));
@@ -102,6 +120,11 @@ public class MusterRosterProbe {
 }
 '''
     generated = template.replace("__SELECT__", select).replace("__ROSTER__", roster)
+    if "groupStation(site)" in roster:
+        generated = generated.replace("__GROUP_STATION__", method(site, "private boolean groupStation(Site site)"))
+    else:
+        generated = generated.replace("__GROUP_STATION__", "")
+        generated = generated[:generated.index("// New routes")] + generated[generated.index("// End routes"):]
     args.output.mkdir(parents=True, exist_ok=False)
     source = args.output / "MusterRosterProbe.java"
     source.write_text(generated, encoding="utf-8")
