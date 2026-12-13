@@ -288,6 +288,7 @@ final class LandManager implements Listener {
         return null;
     }
 
+    Land landAt(Location at) { return find(at); }
     boolean contains(Location at) { return find(at) != null; }
     boolean readyForDungeonEdits(World world) {
         if (!ready || world == null) return false;
@@ -587,6 +588,18 @@ final class LandManager implements Listener {
         if (e.getReplacedBlockStates().stream().allMatch(s -> plugin.bypassBlockProtection(e.getPlayer(), s.getLocation()))) return;
         for (BlockState b : e.getReplacedBlockStates()) if (denyIfNeeded(e.getPlayer(), "place", b.getLocation())) { e.setCancelled(true); break; }
     }
+    private static boolean isInteractiveStation(Material type) {
+        if (type == null) return false;
+        if (Tag.BEDS.isTagged(type) || Tag.DOORS.isTagged(type) || Tag.TRAPDOORS.isTagged(type)
+                || Tag.FENCE_GATES.isTagged(type) || Tag.BUTTONS.isTagged(type)) return true;
+        return switch (type) {
+            case CRAFTING_TABLE, STONECUTTER, LOOM, CARTOGRAPHY_TABLE, GRINDSTONE,
+                 SMITHING_TABLE, ANVIL, CHIPPED_ANVIL, DAMAGED_ANVIL, ENCHANTING_TABLE,
+                 ENDER_CHEST, LECTERN, BELL, COMPOSTER, CAULDRON, LEVER -> true;
+            default -> false;
+        };
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST) public void onUse(PlayerInteractEvent e) {
         Block b = e.getClickedBlock();
         if (b == null || e.getAction() == Action.LEFT_CLICK_BLOCK) return;
@@ -600,10 +613,11 @@ final class LandManager implements Listener {
             if (denied != null) { e.setCancelled(true); deny(e.getPlayer(), "container", denied.at(), denied.land()); return; }
         }
         String action = e.getAction() == Action.PHYSICAL ? "place" : b.getState() instanceof BlockInventoryHolder ? "container" : "use";
-        // Ordinary right-click opens a container even while holding an axe, hoe, or shovel.
+        // Ordinary right-click opens a container or crafting station even while holding an axe, hoe, or shovel.
         // Sneaking still uses the held item, so retain the block-modification checks there.
-        boolean opensContainer = b.getState() instanceof BlockInventoryHolder && !e.getPlayer().isSneaking();
-        if (e.getItem() != null && !opensContainer) {
+        boolean opensInteractive = (b.getState() instanceof BlockInventoryHolder || isInteractiveStation(b.getType()))
+                && !e.getPlayer().isSneaking();
+        if (e.getItem() != null && !opensInteractive) {
             String type = e.getItem().getType().name();
             if (type.endsWith("_AXE") || type.endsWith("_HOE") || type.endsWith("_SHOVEL")
                     || List.of("BONE_MEAL", "HONEYCOMB", "FLINT_AND_STEEL", "FIRE_CHARGE", "SHEARS", "BRUSH").contains(type)) action = "place";
@@ -778,7 +792,7 @@ final class LandManager implements Listener {
         if(action.equals("menu")){open(player,1);return;}
         JsonObject data=new JsonObject();data.addProperty("schemaVersion",1);data.addProperty("ready",ready);
         if(action.equals("list")){int page=1;try{if(args.length>2)page=Integer.parseInt(args[2]);}catch(NumberFormatException ignored){}List<Land> sorted=lands.values().stream().sorted(Comparator.comparing(Land::id)).toList();page=Math.max(1,Math.min(page,Math.max(1,(sorted.size()+8)/9)));JsonArray entries=new JsonArray();for(int i=(page-1)*9;i<Math.min(page*9,sorted.size());i++)entries.add(info(sorted.get(i),null));data.addProperty("page",page);data.addProperty("pages",Math.max(1,(sorted.size()+8)/9));data.add("lands",entries);JsonObject header=new JsonObject();header.addProperty("schemaVersion",1);header.addProperty("ready",ready);header.addProperty("page",page);header.addProperty("pages",Math.max(1,(sorted.size()+8)/9));header.addProperty("count",sorted.size());player.sendMessage("§6领地列表："+sorted.size()+" 处；/mycli land info <ID> 查看主人和权限。");machine(player,"MC_LAND_LIST",header);for(var entry:entries){JsonObject item=entry.getAsJsonObject();JsonObject summary=new JsonObject();for(String key:List.of("id","title","world","owner","ownerUuid"))summary.add(key,item.get(key));machine(player,"MC_LAND_ITEM",summary);}return;}
-        Land land=action.equals("here")?find(player.getLocation()):action.equals("info") && args.length==3?lands.get(args[2]):null;
+        Land land=action.equals("here")?find(player.getLocation()):action.equals("info") && args.length==3?lands.get(args[2]):action.equals("info") && args.length==2?find(player.getLocation()):null;
         if(!action.equals("here") && !action.equals("info")){player.sendMessage("/mycli land here|list [页码]|info <ID>|menu；members <ID> 查协作者，主人用 trust|untrust <ID> <玩家名或UUID>");return;}
         data.addProperty("status",land==null?(action.equals("info")?"not_found":"unclaimed"):"claimed");
         if(land!=null){data.add("land",info(land,player));player.sendMessage("§6「"+land.title()+"」"+(land.publicFacility()?"公共设施，管理者：":"主人：")+ownerName(land.owner())+"；你的身份："+(player.getUniqueId().equals(land.owner())?"主人":member(player,land)?"受信任玩家":"访客")+"。"+(land.publicFacility()?"补给箱可自由取放，普通物品可丢拾；建筑和设备受保护。":land.guild()?"公共物资：/mycli guild shared":""));}else player.sendMessage("§7这里未登记领地；原有公共建筑和活动保护仍适用。");

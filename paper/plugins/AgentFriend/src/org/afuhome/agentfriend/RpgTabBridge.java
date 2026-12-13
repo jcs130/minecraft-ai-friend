@@ -59,7 +59,8 @@ final class RpgTabBridge {
             var story=plugin.worldLife()!=null?plugin.worldLife().story():null;
             if(story!=null){
                 String ch=story.activeChapterShortTitle(p);
-                if(!ch.isEmpty())chapter=ch;
+                var prog=story.currentProgress(p);
+                if(!ch.isEmpty())chapter=prog!=null?ch+" "+prog.completed()+"/"+prog.total():ch;
                 String g=story.activeGoalSummary(p);
                 if(!g.isEmpty())goal=g;
                 Location target=story.activeTargetLocation(p);
@@ -116,7 +117,7 @@ final class RpgTabBridge {
         return "向"+dir+" "+dist+"m →";
     }
     private static String worldLabel(String name){
-        return switch(name){case "aincrad"->"起始之城";case "world_nether"->"下界";case "world_the_end"->"末地";default->"千灯世界";};
+        return switch(name){case "aincrad"->"起始之城";case "world_nether"->"下界";case "world_the_end"->"末地";case "cloud_citadel","qiandengji:cloud_citadel"->"千灯云城";default->"千灯世界";};
     }
     void close(){for(String field:FIELDS)TabAPI.getInstance().getPlaceholderManager().unregisterPlaceholder("%qd_"+field+"%");cached=Map.of();}
 }

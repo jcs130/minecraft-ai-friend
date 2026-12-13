@@ -374,17 +374,19 @@ final class WorldLifeManager implements Listener {
             emit(p, "talk", receipt);
             return;
         }
-        if (args.length < 4 || !ResidentDialogue.residentId(args[2])) { denied(p, "usage_talk_id_message"); return; }
+        if (args.length < 4 || !ResidentDialogue.residentLookupKey(args[2])) { denied(p, "usage_talk_id_message"); return; }
         String message = String.join(" ", Arrays.copyOfRange(args, 3, args.length));
         if (!ResidentDialogue.validMessage(message)) { denied(p, "message_too_long"); return; }
         JsonObject out = residents.submit(p, args[2], message);
         out.addProperty("npc", args[2]);
         String status = ResidentDialogue.string(out, "status");
+        String wakeTime = ResidentDialogue.string(out, "wakeTime");
+        long wakeSec = out.has("wakeInSeconds") && out.get("wakeInSeconds").isJsonPrimitive() ? out.get("wakeInSeconds").getAsLong() : 0L;
         String instruction = switch (status) {
-            case "accepted" -> "居民已收到，请等实际答复。";
-            case "resident_not_found" -> "用 /mycli world npcs 核对居民 ID。";
+            case "accepted" -> "居民已收到提问，请留在附近等候答复（传送或走远会取消本次提问）。";
+            case "resident_not_found" -> "用 /mycli world npcs 核对居民 ID 或名字。";
             case "out_of_range" -> "和居民在同一处，走到对方看得见的位置再说。";
-            case "resting" -> "这位居民暂在休息。可以等候或找另一位居民。";
+            case "resting" -> "这位居民暂在休息" + (wakeTime.isEmpty() ? "" : "（预计游戏时间 " + wakeTime + "，约 " + wakeSec + " 秒后或玩家入睡跳过夜晚后醒来）") + "。可以等候或找另一位居民。";
             case "busy" -> "这位居民正忙，请稍等或找另一位居民。";
             case "invalid_message" -> "请发一条 180 字符以内的普通文字。";
             default -> "暂时无法确认收到。若有原请求编号，可查询当前回执。";
@@ -397,7 +399,7 @@ final class WorldLifeManager implements Listener {
         if (!requestId.isEmpty()) out.addProperty("nextCommand", "/mycli world talk status " + requestId);
         out.addProperty("instruction", instruction);
         emit(p, "talk", out);
-        if (plugin.isHumanPlayer(p)) p.sendMessage(ChatColor.AQUA + instruction);
+        p.sendMessage((out.has("ok") && out.get("ok").getAsBoolean() ? ChatColor.AQUA : ChatColor.YELLOW) + instruction);
     }
     private void end(Player p) {
         if (p.getOpenInventory().getTopInventory().getHolder() instanceof ResidentMenuHolder) p.closeInventory();

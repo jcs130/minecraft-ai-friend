@@ -39,6 +39,21 @@ final class RpgStoryRules {
         }
     }
     record AreaSpec(String world, double x, double y, double z, double radius) { }
+    record ContractGuidance(String state,String reason,String nextCommand) {
+        boolean inProgress() { return state.equals("in_progress"); }
+        boolean canAccept() { return state.equals("ready_to_accept"); }
+    }
+    static ContractGuidance contractGuidance(String requiredId,String activeId,String acceptanceReason) {
+        if(requiredId.equals(activeId))return new ContractGuidance("in_progress","","/mycli guild status");
+        return switch(acceptanceReason) {
+            case "available" -> new ContractGuidance("ready_to_accept","","/mycli guild accept "+requiredId);
+            case "exam_contract_incompatible" -> new ContractGuidance("blocked_by_exam",acceptanceReason,"/mycli guild exam status");
+            case "another_contract_active", "active_snapshot_invalid" ->
+                    new ContractGuidance("blocked_by_other",acceptanceReason,"/mycli guild status");
+            case "paused" -> new ContractGuidance("paused",acceptanceReason,"/mycli tasks info "+requiredId);
+            default -> new ContractGuidance("unavailable",acceptanceReason,"/mycli tasks info "+requiredId);
+        };
+    }
     static AreaSpec parseArea(String reference) {
         String[] parts=reference==null?new String[0]:reference.split(":");
         if(parts.length!=5||parts[0].isBlank())throw new IllegalArgumentException("area reference must be world:x:y:z:radius");
@@ -49,14 +64,19 @@ final class RpgStoryRules {
             return new AreaSpec(parts[0],x,y,z,r);
         }catch(NumberFormatException invalid){throw new IllegalArgumentException("invalid area numbers");}
     }
-    record Chapter(String id,String title,String introduction,List<String> requires,List<Stage> stages,List<RewardItem> rewards) {
+    record Chapter(String id,String title,String introduction,List<String> requires,List<Stage> stages,List<RewardItem> rewards,String prologue,String epilogue) {
         Chapter(String id,String title,String introduction,List<String> requires,List<Stage> stages) {
-            this(id,title,introduction,requires,stages,List.of());
+            this(id,title,introduction,requires,stages,List.of(),"","");
+        }
+        Chapter(String id,String title,String introduction,List<String> requires,List<Stage> stages,List<RewardItem> rewards) {
+            this(id,title,introduction,requires,stages,rewards,"","");
         }
         Chapter {
             id=RpgStoryRules.id(id);title=text(title,60);introduction=text(introduction,480);
             requires=List.copyOf(requires);requires.forEach(RpgStoryRules::id);stages=List.copyOf(stages);
             rewards=rewards==null?List.of():List.copyOf(rewards);
+            prologue=optionalText(prologue,320);
+            epilogue=optionalText(epilogue,320);
             if(stages.isEmpty()||stages.size()>12)throw new IllegalArgumentException("chapter needs 1..12 stages");
             if(stages.stream().map(Stage::id).distinct().count()!=stages.size())throw new IllegalArgumentException("duplicate stage ID");
         }
@@ -120,5 +140,6 @@ final class RpgStoryRules {
     }
     static String id(String value){if(value==null||!value.matches("[a-z][a-z0-9_]{1,47}"))throw new IllegalArgumentException("invalid stable story ID");return value;}
     static String text(String value,int max){if(value==null||value.isBlank()||value.length()>max||value.chars().anyMatch(Character::isISOControl))throw new IllegalArgumentException("invalid bounded story text");return value;}
+    static String optionalText(String value,int max){if(value==null||value.isBlank())return "";String clean=value.strip();if(clean.length()>max||clean.chars().anyMatch(Character::isISOControl))throw new IllegalArgumentException("invalid optional story text");return clean;}
     private RpgStoryRules(){}
 }

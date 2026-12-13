@@ -45,6 +45,7 @@ public final class DungeonAdviceTest {
         state("fault_paused","participant",true,"phase","fighting","faulted",true);
         check(!advice("participant",true,"faulted",true).get("nextCommand").toString().contains("start"),"fault never recommends new start");
         state("paused","participant",true,"paused",true);state("muster","participant",true,"phase","muster");
+        check(DungeonAdvice.label("paused").equals("原场次已暂停，进度保留"),"paused run label");
         state("moving","participant",true,"phase","moving","target","world 4,5,6");
         state("fighting","participant",true,"phase","fighting","remainingMobs",3,"target","world 4,5,6");
         state("returning","participant",true,"phase","returning");state("claimable","pendingReward",true);

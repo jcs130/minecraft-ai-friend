@@ -201,10 +201,20 @@ final class EngineeringSites implements Listener {
         if (!exists(id) || !owner(id).isEmpty() || scan != null && scan.site.id.equals(id)) return false;
         plugin.getConfig().set(ROOT + "." + id + ".retired", true); plugin.saveConfig(); return true;
     }
-    private World loadedWorld(Site site) {
+    private World siteWorld(Site site) {
         World world = Bukkit.getWorld(site.world);
         Registered registered = sites.get(site.id);
         if (world == null || registered != null && !world.getUID().equals(registered.worldId)) return null;
+        return world;
+    }
+    String registeredWorldKey(Site site) {
+        if (!exists(site.id)) return null;
+        World world = siteWorld(site);
+        return world == null ? null : world.getKey().toString();
+    }
+    private World loadedWorld(Site site) {
+        World world = siteWorld(site);
+        if (world == null) return null;
         if (site.box.min.y < world.getMinHeight() || site.box.max.y + 2 >= world.getMaxHeight()) return null;
         for (int x = site.box.min.x >> 4; x <= site.box.max.x >> 4; x++)
             for (int z = site.box.min.z >> 4; z <= site.box.max.z >> 4; z++) if (!world.isChunkLoaded(x, z)) return null;

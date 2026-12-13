@@ -286,6 +286,22 @@ final class AgentCommunication {
                 &&Set.of("status","info","guide","supplies","promotion","rank").contains(args[2].toLowerCase(Locale.ROOT))) {
             plugin.skillAssessments().jsonQuery(p,args);return;
         }
+        if(root.equals("social")||root.equals("社交")) {
+            plugin.socialCommand(p,raw);return;
+        }
+        if(root.equals("commission")||root.equals("commissions")||root.equals("玩家委托")) {
+            plugin.playerContracts().command(p,raw);return;
+        }
+        if(root.equals("guild")&&args.length>=2&&Set.of("commission","commissions","玩家委托").contains(args[1].toLowerCase(Locale.ROOT))) {
+            String[] forwarded = Arrays.copyOfRange(args, 1, args.length + 1);
+            forwarded[forwarded.length - 1] = "--json";
+            plugin.playerContracts().command(p, forwarded);return;
+        }
+        if(root.equals("guild")&&args.length>=3&&Set.of("shared","storage","共享箱").contains(args[1].toLowerCase(Locale.ROOT))
+                &&Set.of("log","history","feed").contains(args[2].toLowerCase(Locale.ROOT))) {
+            plugin.guild().command(p,raw);return;
+        }
+        if (root.equals("housing")) { plugin.housing().command(p, raw); return; }
         if(!AgentCliCatalog.roots().contains(root)){plugin.cliRecovery().reject(p,raw,"UNKNOWN_COMMAND","未找到该命令，下面只给出当前服务器的用法建议");return;}
         String retry="/mycli "+String.join(" ",args);
         error(p,"UNSUPPORTED_FORMAT","此入口沿用原回执，不支持--json；本次未执行。去掉--json后由你确认是否调用："+retry+"。arena是试炼塔，pvp是玩家竞技场。",false,retry);

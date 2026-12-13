@@ -123,11 +123,16 @@ public final class NpcVoiceApiTest {
         var empty=java.util.Collections.<UUID,Player>emptyMap();
         nearbyCheck(empty.isEmpty());
         boolean[] state={true,false,false,false,true,true,true};
+        boolean[] wall={true};
         World world=(World)Proxy.newProxyInstance(NpcVoiceApiTest.class.getClassLoader(),new Class<?>[]{World.class},(o,m,a)->{
             if(m.getName().equals("equals"))return o==a[0];
             if(m.getName().equals("hashCode"))return System.identityHashCode(o);
             if(m.getName().equals("toString"))return "test-world";
-            return switch(m.getName()){case "getUID"->worldId;default->throw new AssertionError(m.getName());};
+            return switch(m.getName()){
+                case "getUID"->worldId;
+                case "rayTraceBlocks"->wall[0]?new org.bukkit.util.RayTraceResult(new org.bukkit.util.Vector(0.5,65,0)):null;
+                default->throw new AssertionError(m.getName());
+            };
         });
         Location location=new Location(world,0,64,0);
         Entity villagerBody=(Entity)Proxy.newProxyInstance(NpcVoiceApiTest.class.getClassLoader(),new Class<?>[]{Entity.class},(o,m,a)->switch(m.getName()){
@@ -136,7 +141,9 @@ public final class NpcVoiceApiTest {
         Player nearby=(Player)Proxy.newProxyInstance(NpcVoiceApiTest.class.getClassLoader(),new Class<?>[]{Player.class},(o,m,a)->switch(m.getName()){
             case "getUniqueId"->target;case "isOnline"->state[0];case "isDead"->state[1];case "isInvisible"->state[2];
             case "getGameMode"->state[3]?GameMode.SPECTATOR:GameMode.SURVIVAL;case "getWorld"->state[4]?world:null;
-            case "canSee"->state[5];case "hasLineOfSight"->state[6];case "getLocation"->new Location(world,1,64,0);
+            case "canSee"->state[5];case "hasLineOfSight"->state[6];
+            case "getLocation"->new Location(world,1,64,0);
+            case "getEyeLocation"->new Location(world,1,65.62,0);
             default->throw new AssertionError(m.getName());});
         nearbyCheck(!NpcConversations.hearsNearbyListener(nearby,villagerBody,
                 new NpcDialoguePolicy.Profile(actor,null,"villager","青禾","qa",0.5,List.of())));
@@ -147,6 +154,10 @@ public final class NpcVoiceApiTest {
             nearbyCheck(!NpcConversations.hearsNearbyListener(nearby,villagerBody,profile));
             state[index]=prior;
         }
+        state[6]=false;wall[0]=false;
+        nearbyCheck(NpcConversations.seesBody(nearby,villagerBody,profile),"open counter or fence must allow dialogue sight");
+        nearbyCheck(NpcConversations.hearsNearbyListener(nearby,villagerBody,profile),"open counter or fence must allow nearby hearing");
+        state[6]=true;wall[0]=true;
         nearbyCheck(!empty.containsValue(nearby));
         Entity maid=(Entity)Proxy.newProxyInstance(NpcVoiceApiTest.class.getClassLoader(),new Class<?>[]{Entity.class},(o,m,a)->switch(m.getName()){
             case "getUniqueId"->source;case "getWorld"->world;case "getLocation"->new Location(world,16,64,0);

@@ -238,8 +238,9 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(!capture.session.equals(sessions.get(capture.actor)))return false;
         var profile=npcs==null?null:npcs.profile(id);
         Entity target=profile==null?Bukkit.getPlayer(id):npcs.live(id);
-        return NpcConversations.hearsAsrListener(Bukkit.getPlayer(capture.actor),target,profile,
-            Math.min(capture.hearingRange,distanceCap));
+        var speaker=Bukkit.getPlayer(capture.actor);
+        double range=Math.min(capture.hearingRange,distanceCap);
+        return npcs==null?NpcConversations.hearsAsrListener(speaker,target,null,range):npcs.hearsAsrTarget(speaker,target,profile,range);
     }
 
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
@@ -286,6 +287,10 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     }
     private boolean command(CommandSender sender,Command command,String label,String[] args){
         if(!(sender instanceof Player p)){
+            if((sender instanceof ConsoleCommandSender||sender instanceof RemoteConsoleCommandSender)&&args.length==1&&args[0].equalsIgnoreCase("resident-map")){
+                sender.sendMessage("QD_VOICE_RESIDENTS "+(npcs==null?"{\"schemaVersion\":1,\"npcs\":[]}":npcs.residentMap().toString()));
+                return true;
+            }
             if((sender instanceof ConsoleCommandSender||sender instanceof RemoteConsoleCommandSender)&&args.length>=2&&args.length<=3&&args[0].equalsIgnoreCase("status")){
                 Player receiver=Bukkit.getPlayerExact(args[1]),speaker=args.length==3?Bukkit.getPlayerExact(args[2]):null;
                 var registered=npcs==null?null:npcs.find(args[1]);
@@ -579,8 +584,10 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     public Entity folkwaysAvatarForViewer(UUID origin, Player viewer) {
         if(!Bukkit.isPrimaryThread()||npcs==null||origin==null||viewer==null)return null;
         var profile=npcs.profile(origin);
-        if(profile==null||!profile.avatarResident())return null;
-        return FolkwaysAvatars.visibleFor(viewer,npcs.live(origin));
+        if(profile==null)return null;
+        if(profile.avatarResident())return FolkwaysAvatars.visibleFor(viewer,npcs.live(origin));
+        if("maid".equals(profile.kind()))return FolkwaysAvatars.visibleCompanionFor(viewer,npcs.live(origin));
+        return null;
     }
     boolean folkwaysNpcBubble(UUID body,Player listener,String event,String text){
         if(!Bukkit.isPrimaryThread() || npcs.villagerListener(body,listener.getUniqueId(),event)!=listener) return false;
@@ -940,6 +947,17 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(state.equals("playing"))return;
         p.sendMessage("[语音] "+state+(reason.isEmpty()?"":"（"+reason+"）"+VoiceDiagnostics.hint(reason))+"。查询：/voice status "+request);
     }
+    void sendNpcPrivateReply(Player recipient, NpcPrivateReply reply) {
+        if (!recipient.getUniqueId().equals(reply.recipientUuid()) || Bukkit.getPlayer(reply.recipientUuid()) != recipient
+                || !recipient.getListeningPluginChannels().contains(CHANNEL)) return;
+        try {
+            send(recipient, reply.payload());
+        } catch (RuntimeException unavailable) {
+            // The private caption was already sent. A supplemental packet must never replay it.
+            getLogger().fine("NPC private reply packet unavailable for request " + reply.requestId());
+        }
+    }
+
     private void send(Player p,JsonObject row){byte[] data=gson.toJson(row).getBytes(StandardCharsets.UTF_8);if(data.length>16_000)return;byte[] payload=new byte[data.length+1];payload[0]=1;System.arraycopy(data,0,payload,1,data.length);p.sendPluginMessage(this,CHANNEL,payload);}
     private void error(Player p,String code){if(p!=null)p.sendMessage("[语音] "+(code==null?"VOICE_REQUEST_FAILED":code.replaceAll("[^A-Za-z0-9_]",""))+"。音色用 /voice voices；结果未知先查原请求，不重复发送。");}
     private static String hash(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}}
@@ -987,6 +1005,30 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         return response.toString();
     }
 
+    private ResidentDialogueRoster.Role resolveResidentTarget(String query) {
+        if (query == null || query.isBlank()) return null;
+        var exactId = npcs.roles().values().stream().filter(role -> role.id().equals(query)).toList();
+        if (exactId.size() == 1) return exactId.getFirst();
+        var exactName = npcs.roles().values().stream().filter(role -> {
+            var p = npcs.profile(role.body());
+            return p != null && p.name().equalsIgnoreCase(query);
+        }).toList();
+        if (exactName.size() == 1) return exactName.getFirst();
+        var aliasMatch = npcs.roles().values().stream().filter(role -> {
+            var p = npcs.profile(role.body());
+            return p != null && (p.hasName(query) || p.spokenAliases().stream().anyMatch(query::equalsIgnoreCase));
+        }).toList();
+        if (aliasMatch.size() == 1) return aliasMatch.getFirst();
+        var shortMatch = npcs.roles().values().stream().filter(role -> {
+            var p = npcs.profile(role.body());
+            if (p == null) return false;
+            String n = p.name();
+            int dot = n.lastIndexOf('·');
+            return dot >= 0 && n.substring(dot + 1).equalsIgnoreCase(query);
+        }).toList();
+        return shortMatch.size() == 1 ? shortMatch.getFirst() : null;
+    }
+
     public String submitResidentDialogue(Player actor,String residentId,String message) {
         var response=new JsonObject();
         response.addProperty("schemaVersion",1);
@@ -995,7 +1037,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if (!Bukkit.isPrimaryThread() || stopping || residentDialogue==null || actor==null
                 || Bukkit.getPlayer(actor.getUniqueId())!=actor || npcs.configured(actor.getUniqueId()))
             return response.toString();
-        var target=npcs.roles().values().stream().filter(role->role.id().equals(residentId)).findFirst().orElse(null);
+        var target=resolveResidentTarget(residentId);
         if (target==null || !target.dialogue()) { response.addProperty("status","resident_not_found"); return response.toString(); }
         var body=npcs.live(target.body());
         var profile=npcs.profile(target.body());
@@ -1012,6 +1054,9 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         }
         if (ResidentConversationTurns.resting(body)) {
             response.addProperty("status","resting");
+            long ticksLeft = Math.floorMod(24000L - body.getWorld().getTime(), 24000L);
+            response.addProperty("wakeTime","06:00");
+            response.addProperty("wakeInSeconds",Math.max(1L, Math.round(ticksLeft / 20.0)));
             return response.toString();
         }
         String event="qdvoice:"+actor.getUniqueId()+":cli_"+UUID.randomUUID();

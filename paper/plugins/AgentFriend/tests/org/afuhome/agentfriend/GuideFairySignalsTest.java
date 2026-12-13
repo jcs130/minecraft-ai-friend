@@ -12,20 +12,30 @@ public final class GuideFairySignalsTest {
         check(GuideFairySignals.areaName("world", -1112.5, -600.5).equals("千灯新村"), "spawn village name");
         check(GuideFairySignals.areaName("world", -590.5, -314.5).equals("村庄练习塔"), "trial tower area");
         check(GuideFairySignals.areaName("world", -543.5, -439.5).equals("千灯主城"), "main city area");
-        check(GuideFairySignals.areaName("world", -1072.0, -1120.0).equals("北方黑旗林营"), "camp area");
+        check(GuideFairySignals.areaName("world", -1625.0, -2552.0).equals("北方黑旗林营"), "camp area");
         check(GuideFairySignals.areaName("world", 300.0, 300.0).equals("主世界野外"), "wilderness fallback");
         check(GuideFairySignals.areaName("aincrad", -547.0, 911.0).equals("艾恩葛朗特·起始之城"), "aincrad town");
-        check(GuideFairySignals.areaName("aincrad", 856.0, -1144.0).equals("艾恩葛朗特第一层前哨"), "aincrad f1 outpost");
+        check(GuideFairySignals.areaName("aincrad", -315.0, -5.0).equals("艾恩葛朗特第一层前哨"), "aincrad f1 outpost");
         check(GuideFairySignals.areaName("world_nether", 0, 0).equals("下界"), "nether");
         check(GuideFairySignals.areaName("world_the_end", 0, 0).equals("末地"), "the end");
 
-        check(GuideFairySignals.areaName("qiandengji:folkways_settlement", -1112, -600).equals("青穗里"),
-                "overworld coordinates alone never identify the Folkways settlement as spawn village");
-        check(GuideFairySignals.areaName("folkways_settlement", 0, 10).equals("青穗里"), "legacy Folkways world folder");
+        check(GuideFairySignals.areaName("world", -557.0, -451.0).equals("千灯主城"), "main city workshop stays in main city");
+        check(GuideFairySignals.areaName("world", -1127.0, -607.0).equals("千灯新村"), "spawn village workshop stays in spawn village");
+        check(GuideFairySignals.areaName("qiandengji:folkways_settlement", -1112, -600).equals("千灯工坊"),
+                "legacy Folkways dimension maps to unified workshop label");
+        check(GuideFairySignals.areaName("folkways_settlement", 0, 10).equals("千灯工坊"), "legacy Folkways world folder");
         check(GuideFairySignals.directionHint("world", 0, 0, "qiandengji:folkways_settlement", 0, 10)
-                .startsWith("在「青穗里」"), "Folkways cross-world target uses public place name");
+                .startsWith("在「千灯主世界」"), "legacy Folkways key maps to overworld label");
         check(GuideFairySignals.directionHint("folkways_settlement", 0, 10, "qiandengji:folkways_settlement", 0, 10)
                 .equals("就在身旁"), "world folder and key represent the same settlement");
+        check(GuideFairySignals.areaName("qiandengji:cloud_citadel", -1112, -600).equals("千灯云城"),
+                "cloud citadel dimension key resolved");
+        check(GuideFairySignals.areaName("cloud_citadel", 0, 0).equals("千灯云城"),
+                "cloud citadel folder name resolved");
+        check(GuideFairySignals.directionHint("world", 0, 0, "qiandengji:cloud_citadel", 0, 0)
+                .startsWith("在「千灯云城」"), "cloud citadel cross-world target uses public place name");
+        check(GuideFairySignals.directionHint("cloud_citadel", 0, 0, "qiandengji:cloud_citadel", 0, 0)
+                .equals("就在身旁"), "cloud citadel folder and key match");
 
         check(GuideFairySignals.directionHint("world", 0, 0, "world", 3, 4).equals("就在身旁"), "within 6 blocks");
         check(GuideFairySignals.directionHint("aincrad", 856, 29, -1144, "aincrad", 856, 69, -1144, 28).contains("上方约 40 格"), "vertical offset above prevents fake nearby");

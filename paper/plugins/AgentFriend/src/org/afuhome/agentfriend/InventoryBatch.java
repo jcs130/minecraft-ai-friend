@@ -20,11 +20,11 @@ final class InventoryBatch {
 
     InventoryBatch(AgentFriendPlugin plugin) { this.plugin = plugin; }
 
-    private Path pending(UUID actor) {
+    private static Path pending(AgentFriendPlugin plugin, UUID actor) {
         return plugin.getDataFolder().toPath().resolve("inventory-transfers").resolve(actor.toString()).resolve("pending.yml");
     }
 
-    boolean unresolved(UUID actor) { return Files.exists(pending(actor)); }
+    static boolean unresolved(AgentFriendPlugin plugin, UUID actor) { return !Files.notExists(pending(plugin, actor)); }
 
     private static boolean present(ItemStack item) {
         return item != null && !item.getType().isAir() && item.getAmount() > 0;
@@ -159,7 +159,7 @@ final class InventoryBatch {
             }); return;
         }
         UUID actor = p.getUniqueId();
-        if (unresolved(actor) || plugin.inventoryTidy().stashWritesBlocked(actor)) {
+        if (unresolved(plugin, actor) || plugin.inventoryTidy().stashWritesBlocked(actor)) {
             reject(p, action, "transfer_unverified", "请服主核对本人的原转移回执"); return;
         }
         if (plugin.nativeRpgSelected() && (plugin.nativeRpg().blockPendingTrade(p)
@@ -220,7 +220,7 @@ final class InventoryBatch {
         String request = null;
         if (!preview && moved > 0) {
             request = UUID.randomUUID().toString();
-            Path file = pending(actor);
+            Path file = pending(plugin, actor);
             try {
                 writeIntent(file, request, action, before, after, changed);
                 p.getInventory().setStorageContents(after);

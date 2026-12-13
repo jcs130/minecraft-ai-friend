@@ -50,7 +50,7 @@ public final class ResidentConversationTest {
                 {"schema":1,"residents":[
                   {"characterId":"%s","displayName":"禾铃","personality":"农人","voice":"f-test",
                     "aliases":{"text":[],"spoken":[]},"driver":"folkways_native","capabilities":["dialogue","nearby_voice"],
-                    "body":{"kind":"folkways","residentId":"farmer-01","uuid":"%s","world":"qiandengji:folkways_settlement","colonyId":"%s"}},
+                    "body":{"kind":"folkways","residentId":"farmer-01","uuid":"%s","world":"minecraft:overworld","colonyId":"%s"}},
                   {"characterId":"%s","displayName":"克莱因","personality":"导师","voice":"s-test",
                     "aliases":{"text":[],"spoken":[]},"driver":"service_villager","capabilities":["dialogue"],
                     "body":{"kind":"villager","residentId":"aincrad_mentor","uuid":"%s","world":"minecraft:aincrad","anchor":[-3,67,11]}}

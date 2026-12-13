@@ -177,6 +177,31 @@ final class CombatSpells {
             caster.sendMessage(ChatColor.YELLOW + "5.5 格内没有可见敌怪或可熄灭的火；未耗魔。靠近目标再施放，/mycli skills info frostnova 查看范围。");
             return;
         }
+        if (!plugin.hasMana(caster, 7)) {
+            plugin.spendMana(caster, 7);
+            return;
+        }
+        String extinguished = FrostControl.extinguish(fire);
+        int damage = damage(caster, "frostnova", 2);
+        int slowTicks = 80 + (plugin.mastery().rank(caster, "frostnova") - 1) * 20;
+        int hits = 0;
+        boolean targetProtected = false;
+        for (Enemy enemy : enemies) {
+            double before = enemy.getHealth() + enemy.getAbsorptionAmount();
+            enemy.damage(damage, caster);
+            if (!enemy.isDead() && enemy.getHealth() + enemy.getAbsorptionAmount() >= before) {
+                targetProtected = true;
+                continue;
+            }
+            hits++;
+            if (enemy.isValid() && !enemy.isDead()) FrostControl.slow(enemy, slowTicks);
+        }
+        if (hits == 0 && extinguished.isEmpty()) {
+            caster.sendMessage(ChatColor.YELLOW + (targetProtected
+                    ? "当前目标受保护或免疫，霜环未生效；未耗魔、未进入冷却。"
+                    : "5.5 格内没有可受影响的敌怪或火源；未耗魔、未进入冷却。"));
+            return;
+        }
         if (!begin(caster, "frostnova", 7)) return;
         World world = caster.getWorld();
         Location center = caster.getLocation().add(0, 0.8, 0);
@@ -188,21 +213,6 @@ final class CombatSpells {
         }
         world.spawnParticle(Particle.CLOUD, center, 32, 2.4, 0.3, 2.4, 0.01);
         world.playSound(center, Sound.BLOCK_GLASS_BREAK, 0.8f, 1.4f);
-        String extinguished = FrostControl.extinguish(fire);
-        int damage = damage(caster, "frostnova", 2);
-        int slowTicks = 80 + (plugin.mastery().rank(caster, "frostnova") - 1) * 20;
-        int hits = 0;
-        for (Enemy enemy : enemies) {
-            double before = enemy.getHealth() + enemy.getAbsorptionAmount();
-            enemy.damage(damage, caster);
-            if (!enemy.isDead() && enemy.getHealth() + enemy.getAbsorptionAmount() >= before) continue;
-            hits++;
-            if (enemy.isValid() && !enemy.isDead()) FrostControl.slow(enemy, slowTicks);
-        }
-        if (hits == 0 && extinguished.isEmpty()) {
-            caster.sendMessage(ChatColor.YELLOW + "霜环已施放，但当前目标未受影响（7 魔力）。");
-            return;
-        }
         if (hits > 0) plugin.mastery().successfulCast(caster, "frostnova");
         List<String> effects = new ArrayList<>();
         if (hits > 0) effects.add("命中 " + hits + " 只怪物，施加减速与虚弱");

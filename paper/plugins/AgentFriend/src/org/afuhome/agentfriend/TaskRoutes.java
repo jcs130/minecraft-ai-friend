@@ -155,11 +155,18 @@ final class TaskRoutes implements Listener {
         out.addProperty("title", task.title());
         out.addProperty("description", TaskGuidance.description(task.description()));
         out.addProperty("beneficiary", task.beneficiary()); out.addProperty("repeat", task.project() || task.repeatOnce() ? "once" : task.repeatDestination() ? "destination" : "daily");
-        out.addProperty("acceptCommand", market.offerState(task, p).equals("paused") ? "/mycli tasks resume" : "/mycli guild accept " + task.id()); out.addProperty("submitCommand", "/mycli guild claim");
+        JsonObject current = market.progressState(p);
+        TaskMarketManager.ConstructionAccess construction = market.constructionAccess(p, task, current);
+        if (construction != null) {
+            out.add("construction", construction.plan());
+            if (construction.plan().has("acceptCommand")) out.add("acceptCommand", construction.plan().get("acceptCommand"));
+        } else {
+            out.addProperty("acceptCommand", market.offerState(task, p).equals("paused") ? "/mycli tasks resume" : "/mycli guild accept " + task.id());
+            out.addProperty("submitCommand", "/mycli guild claim");
+        }
         out.addProperty("statusCommand", "/mycli tasks status"); out.addProperty("detailsCommand", "/mycli guild market " + task.id());
         out.addProperty("advice", "查看不接单、不换职业、不消耗资源。领取公共补给请到门口箱体，按需取用；回补按本单指定物资交付，满仓不扣物、不完成。");
         JsonArray steps = new JsonArray(); int n = 0;
-        JsonObject current = market.progressState(p);
         for (var step : task.steps()) {
             JsonObject row = new JsonObject(); row.addProperty("stage", ++n); row.addProperty("title", step.title());
             row.addProperty("condition", TaskGuidance.step(step.goal(), step.description()));
@@ -189,6 +196,7 @@ final class TaskRoutes implements Listener {
                 if (!active) guide.addProperty("scope", "planning");
                 row.add("guidance", guide);
             }
+            if (construction != null) market.constructionStep(p, construction, step, n, row);
             steps.add(row);
         }
         out.add("steps", steps); return out;

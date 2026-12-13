@@ -93,7 +93,7 @@ final class PlayerAdventureMenus implements Listener {
             case STORAGE->"背包与仓库";case TRADE->"商城与交易";case SOCIAL->"队伍与伙伴";
             case MEMORIES->"留影与生活";case COMMON->"通用生存技能";case COMMON_DETAIL->"技能说明";
             case WHEEL->"施法轮盘";case WHEEL_EDIT->"配置快捷施法";case WHEEL_PICK->"选择槽位技能";
-            case CHARACTER->"我的角色";case TIDY_BAG,TIDY_STASH->"确认无损合并";case PARTY->"组队大厅";case PARTY_CONFIRM->"确认组队操作";case HELP->"聊天与入门";case ONBOARDING->"千灯纪 · 主线冒险";case GUIDE_COMPANION->"我的女仆伙伴";case GUIDE_CLASS->"伙伴 · 职业";case GUIDE_SKILLS->"伙伴 · 技能";case ERROR->"入口暂不可用";
+            case CHARACTER->"我的角色";case TIDY_BAG,TIDY_STASH->"确认无损合并";case PARTY->"组队大厅";case PARTY_CONFIRM->"确认组队操作";case HELP->"聊天与入门";case ONBOARDING->"千灯纪 · 主线冒险";case GUIDE_COMPANION->"我的引导伙伴";case GUIDE_CLASS->"伙伴 · 职业";case GUIDE_SKILLS->"伙伴 · 技能";case ERROR->"入口暂不可用";
         };
         buttons.addAll(category(page));
         if(page==Page.HOME){
@@ -102,7 +102,7 @@ final class PlayerAdventureMenus implements Listener {
             buttons.add(button(28,Action.TRAVEL,"ENDER_PEARL","传送与集合","主城、艾恩葛朗特、队友支援与归乡"));
             buttons.add(button(30,Action.STASH,"ENDER_CHEST","个人仓库 · 10页540格","战利品、照片与商城购买物资都在这里"));
             buttons.add(button(29,Action.ONBOARDING,"BOOK","主线冒险 · 当前目标","一键看当前主线进度、指引方向与下一步"));
-            buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴","管理、召唤或培养你的车万女仆 AI 伙伴"));
+            buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的专属伙伴","管理、召唤或培养你的专属 AI 伙伴"));
             buttons.add(button(32,Action.WHEEL,"END_CRYSTAL","施法轮盘","八槽快捷施法（通用技与职业技）"));
             buttons.add(button(33,Action.WHEEL_EDIT,"REPEATER","配置快捷技能","自由搭配 8 个施法槽位"));
         }else if(page!=Page.ONBOARDING&&page!=Page.GUIDE_COMPANION&&page!=Page.GUIDE_CLASS&&page!=Page.GUIDE_SKILLS&&page!=Page.WHEEL&&page!=Page.WHEEL_EDIT&&page!=Page.WHEEL_PICK)buttons.add(button(4,Action.NONE,"PAPER",title,"点击下方功能图标操作","左下角返回上一页；正下方罗盘回到大厅"));
@@ -221,42 +221,49 @@ final class PlayerAdventureMenus implements Listener {
         }
         var story=owner.worldLife()!=null?owner.worldLife().story():null;
         if(story!=null){
-            var acts=story.chapters().stream().filter(c->c.id().startsWith("act")).toList();
+            var acts=story.campaignChapters();
             if(!acts.isEmpty()){
                 var active=story.activeChapter(player);
-                for(int i=0;i<Math.min(5,acts.size());i++){
+                var activeView=story.presentedActiveChapter(player);
+                int[] actSlots={10,11,12,13,14,15};
+                for(int i=0;i<Math.min(actSlots.length,acts.size());i++){
                     var ch=acts.get(i);
                     boolean done=story.isCompleted(player,ch.id());
                     boolean cur=active!=null&&active.id().equals(ch.id());
-                    buttons.add(button(11+i,Action.STORY_MENU,
-                            done?"LIME_DYE":cur?"ENCHANTED_BOOK":"BOOK",
-                            (done?"✓ 已完成 · ":cur?"➤ 进行中 · ":"○ 待开启 · ")+ch.title(),
-                            ch.introduction()));
+                    boolean unlocked=ch.requires().stream().allMatch(req->story.isCompleted(player,req));
+                    String icon=done?"LIME_DYE":cur?"LANTERN":unlocked?"WRITABLE_BOOK":"BOOK";
+                    String label=(done?"✓ 已通关 · ":cur?"➤ 进行中 · ":unlocked?"★ 可开启 · ":"○ 待解锁 · ")+ch.title();
+                    buttons.add(new Button(actSlots[i],Action.STORY_CHAPTER,ch.id(),icon,label,
+                            List.of(ch.introduction(),"点击打开本章分步清单与奖励预览")));
                 }
                 var stage=story.currentStage(player);
                 var prog=story.currentProgress(player);
-                if(active!=null&&stage!=null&&prog!=null){
-                    buttons.add(button(4,Action.NONE,"LANTERN",
-                            active.title()+" ("+prog.completed()+"/"+prog.total()+")",
-                            "当前目标："+stage.title(),stage.description()));
-                    buttons.add(storyActionButton(player,stage));
-                    buttons.add(button(20,Action.CLAIM_STARTER_KIT,"IRON_SWORD","领取新兵启程包","直接获得石剑、盾牌、面包与火把"));
-                    buttons.add(button(24,Action.EXPRESS_VILLAGE,"ENDER_PEARL","新手免费马车 · 直达主城","立即前往千灯主城广场、集市与公会"));
-                    buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","主线与支线手记","查看全部章节、居民故事与支线"));
-                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴","查看、召回或培养专属车万女仆"));
-                    return active.title()+" ("+prog.completed()+"/"+prog.total()+")\n当前目标 · "+stage.title();
+                if(active!=null&&activeView!=null&&stage!=null&&prog!=null){
+                    var headLore=new ArrayList<String>();
+                    if(!activeView.prologue().isEmpty())headLore.add("「"+activeView.prologue()+"」");
+                    headLore.add("当前目标："+stage.title());
+                    var contract=stage.kind()==RpgStoryRules.Kind.CONTRACT?story.contractGuidance(player,stage):null;
+                    headLore.add(contract!=null&&!contract.canAccept()&&!contract.inProgress()
+                            ?RpgCampaign.contractAdvice(contract):RpgCampaign.humanDescription(stage.description()));
+                    buttons.add(new Button(4,Action.STORY_CHAPTER,active.id(),"LANTERN",
+                            activeView.title()+" ("+prog.completed()+"/"+prog.total()+")",headLore));
+                    buttons.add(storyActionButton(stage,contract));
+                    addChapterHelpers(buttons,active.id());
+                    buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","冒险编年史与支线","查看全部六章、人物故事与 14 段支线"));
+                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的专属伙伴","查看、召回或培养你的专属 AI 伙伴"));
+                    return activeView.title()+" ("+prog.completed()+"/"+prog.total()+")\n当前目标 · "+stage.title();
                 }
                 if (!acts.stream().allMatch(chapter -> story.isCompleted(player, chapter.id()))) {
-                    buttons.add(button(4,Action.NONE,"BOOK","主线当前没有进行中的目标","在旅途手记中查看可开启或继续的章节"));
-                    buttons.add(button(22,Action.STORY_MENU,"WRITABLE_BOOK","查看主线目标"));
-                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴"));
-                    return "从旅途手记查看下一幕或恢复追踪。";
+                    buttons.add(button(4,Action.NONE,"BOOK","主线当前没有进行中的目标","点击上方章节图标即可开启或继续追踪"));
+                    buttons.add(button(22,Action.STORY_MENU,"WRITABLE_BOOK","打开冒险编年史"));
+                    buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的专属伙伴"));
+                    return "点击章节即可开启下一章或恢复追踪。";
                 }
-                buttons.add(button(4,Action.NONE,"NETHER_STAR","千灯纪五幕主线已通关！","你已征服艾恩葛朗特第一层，欢迎挑战高阶遗迹与支线。"));
-                buttons.add(button(22,Action.ADVENTURE,"FILLED_MAP","探索高阶遗迹与悬赏","开启支线连载、亡灵墓穴与百层挑战"));
-                buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","主线与支线手记"));
-                buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的女仆伙伴"));
-                return "千灯纪五幕主线已全部通关！欢迎挑战高阶遗迹与支线。";
+                buttons.add(button(4,Action.NONE,"NETHER_STAR","千灯纪六章主线已全部通关！","你已征服艾恩葛朗特第一层与千灯云城，欢迎继续挑战高阶遗迹与支线。"));
+                buttons.add(button(22,Action.ADVENTURE,"FILLED_MAP","探索高阶遗迹与悬赏","开启支线连载、翠藤祭坛与潮汐圣所"));
+                buttons.add(button(30,Action.STORY_MENU,"WRITABLE_BOOK","冒险编年史与支线"));
+                buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的专属伙伴"));
+                return "千灯纪六章主线已全部通关！欢迎继续挑战高阶遗迹与支线。";
             }
         }
         JsonObject state=owner.agentCoach().entryState(player);
@@ -277,20 +284,74 @@ final class PlayerAdventureMenus implements Listener {
         buttons.add(button(34,Action.GUIDE_COMPANION,"LANTERN","我的伙伴","可以和她一起完成入门"));
         return summary+(next==null?"":"\n当前目标 · "+next.title());
     }
-    private Button storyActionButton(Player p, RpgStoryRules.Stage stage){
+    private void addChapterHelpers(List<Button> buttons, String chapterId) {
+        switch (chapterId) {
+            case "act1_first_flame" -> {
+                buttons.add(button(20,Action.CLAIM_STARTER_KIT,"IRON_SWORD","领取新兵启程包","直接获得石剑、盾牌、面包与火把"));
+                buttons.add(button(24,Action.EXPRESS_VILLAGE,"ENDER_PEARL","新手免费马车 · 直达主城","免费直达千灯主城广场、集市与公会"));
+            }
+            case "act2_city_oath" -> {
+                buttons.add(button(20,Action.CLASS_MENU,"IRON_CHESTPLATE","选择战斗职业","从六大战斗职业中挑选流派"));
+                buttons.add(button(24,Action.TRAINING_MENU,"WOODEN_SWORD","村庄练习塔","查看入口、组队练招与通关第 1 层"));
+            }
+            case "act3_black_banner" -> {
+                buttons.add(button(24,Action.CONTRACT_MENU,"LECTERN","公会悬赏委托","查看当前在途委托或切换委托"));
+            }
+            case "act4_floating_city", "act5_dawn_floor_one" -> {
+                buttons.add(new Button(20,Action.STORY_STEP_ACTION,"travel:aincrad","ENDER_EYE","前往浮空城 · 起始之城",
+                        List.of("确认消耗 6 魔力直达艾恩葛朗特起始之城","城内设有公会大厅与补给集市")));
+                buttons.add(button(24,Action.CONQUEST_MENU,"IRON_SWORD","艾恩葛朗特第一层","查看前哨集结状态与首领战入口"));
+            }
+            case "act6_cloud_horizon" -> {
+                buttons.add(new Button(20,Action.STORY_STEP_ACTION,"travel:cloud","QUARTZ_PILLAR","前往云端圣境 · 千灯云城",
+                        List.of("确认消耗 6 魔力登临浮空云城广场","跌落云海自动托举回城，安全观景")));
+                buttons.add(new Button(24,Action.STORY_STEP_ACTION,"site:sunken_dynasty","CHISELED_SANDSTONE","远征 · 失落王朝陵墓",
+                        List.of("打开失落王朝陵墓副本面板","查看传送、战备与三室首领结算")));
+            }
+            default -> {
+                buttons.add(button(20,Action.CONTRACT_MENU,"LECTERN","公会悬赏委托","查看或接取当前公会悬赏"));
+                buttons.add(button(24,Action.DUNGEON_MENU,"MAP","遗迹地下城","查看各处地下城与远征入口"));
+            }
+        }
+    }
+    private Button storyActionButton(RpgStoryRules.Stage stage,RpgStoryRules.ContractGuidance contract){
+        String desc=RpgCampaign.humanDescription(stage.description());
         return switch(stage.kind()){
-            case HAS_COMPANION -> button(22,Action.SUMMON_COMPANION,"LANTERN","✦ 立即召唤专属女仆伙伴","点击召唤你的车万女仆 AI 伙伴");
-            case CAST -> button(22,Action.WHEEL,"END_CRYSTAL","✦ 打开施法轮盘 · 体验技能","选一个技能施放（如星芒箭/寒霜术）");
+            case HAS_COMPANION -> button(22,Action.SUMMON_COMPANION,"LANTERN","✦ 立即召唤专属 AI 伙伴","点击召唤或召回你的专属 AI 伙伴");
+            case TALK, TALK_OR_GRADUATE -> {
+                if("dengya".equals(stage.reference()))yield button(22,Action.CLAIM_STARTER_KIT,"IRON_SWORD","✦ 向灯芽报到 · 领新兵启程包","领取石剑、盾牌、面包与火把，并推进本章");
+                yield new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 寻路前往 · "+stage.title(),List.of(desc,"点击开启脚下光粒寻路指引"));
+            }
+            case CAST -> button(22,Action.WHEEL,"END_CRYSTAL","✦ 打开施法轮盘 · 体验技能","任选一个技能施放（推荐烟花术，仅需 1 魔力）");
             case COMBAT_ROLE -> button(22,Action.CLASS_MENU,"IRON_CHESTPLATE","✦ 选择战斗职业","从六大职业中选择属于你的流派");
-            case COMBAT_READY -> button(22,Action.SKILL_MENU,"ENCHANTED_BOOK","✦ 学习并准备职业技能","打开职业技能菜单装配技能");
-            case CONTRACT -> new Button(22,Action.STORY_STEP_ACTION,stage.reference(),"FILLED_MAP","✦ 前往并接取主线委托",List.of(stage.description(),"点击立即查看/接取该主线委托"));
-            case TRIAL_FLOOR -> button(22,Action.TRAINING_MENU,"WOODEN_SWORD","✦ 挑战村庄练习塔","进入或查看村庄练习塔入口");
+            case COMBAT_READY -> button(22,Action.SKILL_MENU,"ENCHANTED_BOOK","✦ 学习并装配职业技能","打开职业技能菜单学习并装配技能");
+            case CONTRACT -> {
+                String action="story_contract:"+stage.reference();
+                if("tm_field_camp_report".equals(stage.reference())&&contract.inProgress()){
+                    yield new Button(22,Action.STORY_STEP_ACTION,action,"CROSSBOW","✦ 一键远征 · 前往黑旗林营",
+                            List.of("查看远征的落点和消耗","到达后先侦察外哨，再清剿执斧头目"));
+                }
+                if(contract.state().equals("blocked_by_exam")){
+                    yield new Button(22,Action.STORY_STEP_ACTION,action,"WRITABLE_BOOK","✦ 查看当前考试",
+                            List.of(RpgCampaign.contractAdvice(contract)));
+                }
+                if(contract.canAccept())
+                    yield new Button(22,Action.STORY_STEP_ACTION,action,"FILLED_MAP","✦ 查看并接取主线委托",List.of(desc,"点击打开该主线委托详情与接取按钮"));
+                yield new Button(22,Action.STORY_STEP_ACTION,action,"FILLED_MAP",
+                        contract.inProgress()?"✦ 查看主线委托进度":"✦ 查看主线委托条件",
+                        List.of(contract.inProgress()?desc:RpgCampaign.contractAdvice(contract)));
+            }
+            case TRIAL_FLOOR -> button(22,Action.TRAINING_MENU,"WOODEN_SWORD","✦ 挑战村庄练习塔","进入或查看村庄练习塔与难度入口");
             case VISIT_AREA -> {
                 if("arrive_village".equals(stage.id()))yield button(22,Action.EXPRESS_VILLAGE,"ENDER_PEARL","✦ 一键乘马车前往千灯主城","免费直达主城集市、公会与矿洞");
-                yield new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 开启光粒指路 · "+stage.title(),List.of(stage.description()));
+                if("enter_aincrad".equals(stage.id()))yield new Button(22,Action.STORY_STEP_ACTION,"travel:aincrad","ENDER_EYE","✦ 前往「艾恩葛朗特 · 起始之城」",List.of(desc,"点击确认传送（6 魔力）或步行穿越主城西城门"));
+                if("visit_cloud_citadel".equals(stage.id()))yield new Button(22,Action.STORY_STEP_ACTION,"travel:cloud","QUARTZ_PILLAR","✦ 登临「千灯云城」",List.of(desc,"点击确认传送（6 魔力）前往浮空云城广场"));
+                if("scout_floor_one".equals(stage.id()))yield button(22,Action.CONQUEST_MENU,"IRON_SWORD","✦ 前往第一层迷宫前哨","查看副本入口、集结状态与传送");
+                yield new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 开启光粒指路 · "+stage.title(),List.of(desc));
             }
-            case CONQUEST_CLEAR -> button(22,Action.CONQUEST_MENU,"IRON_SWORD","✦ 前往艾恩葛朗特第一层","查看攻略条件与入口传送");
-            default -> new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 指引当前目标 · "+stage.title(),List.of(stage.description(),"点击开启脚下光粒寻路指引"));
+            case CONQUEST_CLEAR -> button(22,Action.CONQUEST_MENU,"IRON_SWORD","✦ 前往艾恩葛朗特第一层","查看攻略条件、入口传送与首领战");
+            case SITE_CLEAR -> new Button(22,Action.STORY_STEP_ACTION,"site:"+stage.reference(),"CHISELED_SANDSTONE","✦ 前往遗迹挑战 · "+stage.title(),List.of(desc,"点击打开遗迹传送与开场菜单"));
+            default -> new Button(22,Action.STORY_STEP_ACTION,"guide_here","COMPASS","✦ 指引当前目标 · "+stage.title(),List.of(desc,"点击开启脚下光粒寻路指引"));
         };
     }
     private List<WheelSkill> wheelSkills(Player player, boolean profession) {

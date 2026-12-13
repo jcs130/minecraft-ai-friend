@@ -266,7 +266,17 @@ final class ProtectionAdvisor implements Listener {
         boolean tagged = List.of("pickup", "display", "inventory").contains(action)
                 && !areas.isEmpty() && areas.values().stream().noneMatch(a -> a.contains(at));
         String next;
-        if (reason.equals("land_unavailable") || reason.equals("guild_owner_unavailable") || data.has("boundsIncomplete"))
+        if (reason.startsWith("housing_")) {
+            next = switch (reason) {
+                case "housing_public_road" -> "新宅地区公共道路和设施受保护，请在已分配宅地或获准工程范围内施工。";
+                case "housing_land_permission_denied" -> "这个地块属于其他角色，请先核对主人和现有施工授权。";
+                case "housing_assignment_expired" -> "本人的新宅地分配已到期，请联系服主确认新的施工范围。";
+                case "housing_plot_unassigned" -> "本人尚未分配宅地；请在取得宅地或有效工程授权后再施工。";
+                default -> "该方块不在本人的宅地或已授权工程范围内，请查看边界后再选位置。";
+            };
+            commands.add("/mycli housing status");
+        }
+        else if (reason.equals("land_unavailable") || reason.equals("guild_owner_unavailable") || data.has("boundsIncomplete"))
             next = "权限数据未就绪；停止操作并联系服主恢复保护服务，再重新查询。";
         else if (reason.equals("land_notice_board")) {
             next = "领地公告牌及支撑方块受保护，不能拆改；右键查看主人和完整协作者名单，主人从公告页管理授权。位置调整请联系服主。";
@@ -428,6 +438,11 @@ final class ProtectionAdvisor implements Listener {
             return "unknown_out_of_range";
         if (!player.getWorld().isChunkLoaded(x >> 4, z >> 4)) return "unknown_unloaded_chunk";
         Block block = player.getWorld().getBlockAt(x, y, z);
+        HousingPolicy housing = plugin.housing();
+        if (housing != null) {
+            String denial = housing.denial(player, action, block.getLocation());
+            if (denial != null) return denial;
+        }
         if (BlockAccessRules.blockAction(action) && plugin.dungeonBuildPolicy() != null) {
             String reason = plugin.dungeonBuildPolicy().denial(player, action, block.getLocation());
             if (reason != null) return reason;

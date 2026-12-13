@@ -164,7 +164,73 @@ final class GuildSharedStorage {
                 }
             }
             data.add("boxes", boxes); player.sendMessage("MC_GUILD_DELIVERY " + data);
+            if (Bukkit.getPluginManager().getPlugin("AgentFriend") instanceof AgentFriendPlugin af && af.socialFeed() != null) {
+                af.socialFeed().record("chest", "guild_delivery", player.getUniqueId(), player.getName(), null, null,
+                        player.getName() + " 向公会公共箱(" + IDS.get(category) + ")交付了 " + material.getKey().getKey() + "×" + amount, data);
+            }
         }
+    }
+
+    record RegisteredChest(String category, Location anchor, Location left, Location right) {
+        boolean matches(Inventory inventory) {
+            if (inventory.getSize() != 54 || !(inventory.getHolder() instanceof DoubleChest pair)
+                    || !(pair.getLeftSide() instanceof Chest first) || !(pair.getRightSide() instanceof Chest second))
+                return false;
+            Location a = first.getLocation(), b = second.getLocation();
+            return sameBlock(left, a) && sameBlock(right, b) || sameBlock(left, b) && sameBlock(right, a);
+        }
+    }
+
+    RegisteredChest openedChest(Inventory opened) {
+        if (!ready || opened.getSize() != 54 || !(opened.getHolder() instanceof DoubleChest)) return null;
+        for (int c = 0; c < IDS.size(); c++) {
+            List<Inventory> pool = inventories(c);
+            if (pool == null) continue;
+            for (int i = 0; i < pool.size(); i++) {
+                if (!(pool.get(i).getHolder() instanceof DoubleChest pair)
+                        || !(pair.getLeftSide() instanceof Chest left) || !(pair.getRightSide() instanceof Chest right))
+                    continue;
+                Location first = left.getLocation(), second = right.getLocation();
+                Location anchor = i == 0 ? plugin.guildHall().sharedChestAnchor(c)
+                        : extras.get(c).get(i - 1).at(first.getWorld());
+                if (!sameBlock(anchor, first) && !sameBlock(anchor, second)) continue;
+                RegisteredChest chest = new RegisteredChest(IDS.get(c), anchor, first, second);
+                if (chest.matches(opened)) return chest;
+            }
+        }
+        return null;
+    }
+
+    RegisteredChest projectSupplyChest(String category, int x, int y, int z) {
+        int index = IDS.indexOf(category);
+        if (!ready || index < 0) return null;
+        World world = Bukkit.getWorld("world");
+        if (world == null) return null;
+        Point point = new Point(x, y, z);
+        Location anchor = point.at(world);
+        boolean original = sameBlock(anchor, plugin.guildHall().sharedChestAnchor(index));
+        if (!original && !extras.get(index).contains(point)) return null;
+        // An extra pair may cross a chunk boundary in either direction. Do not load it for a command.
+        for (int[] offset : new int[][]{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+            if (!world.isChunkLoaded((x + offset[0]) >> 4, (z + offset[1]) >> 4)) return null;
+        }
+        Inventory inventory;
+        try {
+            inventory = original ? plugin.guildHall().sharedInventory(index) : extraInventory(point);
+        } catch (IllegalArgumentException unavailable) {
+            return null;
+        }
+        if (inventory == null || !(inventory.getHolder() instanceof DoubleChest pair)
+                || !(pair.getLeftSide() instanceof Chest left) || !(pair.getRightSide() instanceof Chest right))
+            return null;
+        Location first = left.getLocation(), second = right.getLocation();
+        if (!sameBlock(anchor, first) && !sameBlock(anchor, second)) return null;
+        return new RegisteredChest(category, anchor, first, second);
+    }
+
+    private static boolean sameBlock(Location a, Location b) {
+        return a != null && b != null && a.getWorld() != null && a.getWorld().equals(b.getWorld())
+                && a.getBlockX() == b.getBlockX() && a.getBlockY() == b.getBlockY() && a.getBlockZ() == b.getBlockZ();
     }
 
     private static long capacity(List<Inventory> pool, ItemStack offered) {

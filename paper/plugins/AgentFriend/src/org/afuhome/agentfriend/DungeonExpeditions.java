@@ -22,8 +22,8 @@ final class DungeonExpeditions {
                     1168, 224, 1096, 232),
             new Site("desert_ruins", "沙漠遗迹", Material.CHISELED_SANDSTONE, "沙海寻宝",
                     -3296, -2096, -3224, -2088),
-            new Site("illager_camp", "掠夺者营地", Material.CROSSBOW, "战斗挑战；推荐结伴",
-                    -1072, -1120, -1000, -1120),
+            new Site("illager_camp", "黑旗林营", Material.CROSSBOW, "战斗挑战；推荐结伴",
+                    -1635, -2547, -1686, -2552),
             new Site("ruin_town", "失落古镇", Material.MAP, "废墟寻宝",
                     -1248, -1392, -1176, -1404),
             new Site("bunker", "地下堡垒", Material.STONE_BRICKS, "地下探索；推荐带火把",
@@ -74,8 +74,9 @@ final class DungeonExpeditions {
                 () -> true, TravelMagic.DISTANT_MANA, () -> safeLanding(world, site), outcome -> {
                     if (outcome.success()) {
                     Location landing = player.getLocation();
+                    long dist = Math.round(Math.hypot(site.x() - landing.getX(), site.z() - landing.getZ()));
                     player.sendMessage(ChatColor.GREEN + "已到「" + site.name() + "」附近；遗迹中心约在 "
-                            + site.x() + ", " + site.z() + "。向那里探索约 70 格，留意怪物和入口。");
+                            + site.x() + ", " + site.z() + "。向那里探索约 " + Math.max(10, dist) + " 格，留意怪物和入口。");
                     player.sendMessage("MC_SITE id=" + site.id() + " " + LocationOutput.fields(landing)
                             + " centerX=" + site.x() + " centerZ=" + site.z());
                     }
@@ -85,26 +86,58 @@ final class DungeonExpeditions {
 
     private Location safeLanding(World world, Site site) {
         int x0 = site.approachX(), z0 = site.approachZ();
-        for (int radius = 0; radius <= 4; radius++) for (int dx = -radius; dx <= radius; dx++)
-            for (int dz = -radius; dz <= radius; dz++) {
-                int x = x0 + dx, z = z0 + dz;
-                if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
-                int top = Math.min(world.getMaxHeight() - 3,
-                        world.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES) + 2);
-                for (int y = top; y >= top - 8 && y > world.getMinHeight(); y--) {
-                    Block floor = world.getBlockAt(x, y, z);
-                    Block feet = world.getBlockAt(x, y + 1, z);
-                    Block head = world.getBlockAt(x, y + 2, z);
-                    Material material = floor.getType();
-                    if (!material.isSolid() || material == Material.MAGMA_BLOCK
-                            || material == Material.CACTUS || material == Material.CAMPFIRE
-                            || material == Material.SOUL_CAMPFIRE || material == Material.POWDER_SNOW
-                            || !feet.isPassable() || !head.isPassable()
-                            || feet.isLiquid() || head.isLiquid()
-                            || feet.getType() == Material.POWDER_SNOW) continue;
-                    return new Location(world, x + 0.5, y + 1, z + 0.5, 0, 0);
+        String destKey = "expedition:" + site.id();
+        Location found = scanDryLanding(world, x0, z0, 16, destKey);
+        if (found != null) return found;
+        // Fallback toward site center (still respecting activity_area exclusion for expedition travel).
+        Location centerFound = scanDryLanding(world, site.x(), site.z(), 36, destKey);
+        if (centerFound != null) return centerFound;
+        if (plugin.siteDungeons() != null) {
+            Location fallback = plugin.siteDungeons().fallbackLanding(site.id());
+            if (fallback != null && !plugin.dungeon().deniesEdit(fallback)
+                    && !plugin.namedTravelActivityArea(fallback, destKey)) return fallback;
+        }
+        return null;
+    }
+
+    private Location scanDryLanding(World world, int x0, int z0, int maxRadius, String destKey) {
+        int minY = Math.max(world.getMinHeight() + 2, 58);
+        for (int radius = 0; radius <= maxRadius; radius++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) continue;
+                    int x = x0 + dx, z = z0 + dz;
+                    int cx = x >> 4, cz = z >> 4;
+                    if (!world.isChunkLoaded(cx, cz)) {
+                        if (radius > 12 || !world.isChunkGenerated(cx, cz)) continue;
+                        world.getChunkAt(cx, cz);
+                    }
+                    int highest = world.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES);
+                    int top = Math.min(world.getMaxHeight() - 3, highest + 1);
+                    int floorMin = Math.max(minY, Math.min(highest - 24, 62));
+                    for (int y = top; y >= floorMin; y--) {
+                        Block floor = world.getBlockAt(x, y, z);
+                        Block feet = world.getBlockAt(x, y + 1, z);
+                        Block head = world.getBlockAt(x, y + 2, z);
+                        Material material = floor.getType();
+                        String name = material.name();
+                        if (!material.isSolid() || material.isAir() || name.endsWith("_LEAVES")
+                                || material == Material.MAGMA_BLOCK || material == Material.CACTUS
+                                || material == Material.CAMPFIRE || material == Material.SOUL_CAMPFIRE
+                                || material == Material.POWDER_SNOW || material == Material.LAVA
+                                || material == Material.WATER
+                                || !feet.isPassable() || !head.isPassable()
+                                || feet.isLiquid() || head.isLiquid()
+                                || feet.getType() == Material.POWDER_SNOW
+                                || feet.getType() == Material.SWEET_BERRY_BUSH
+                                || feet.getType() == Material.FIRE || feet.getType() == Material.SOUL_FIRE) continue;
+                        Location cand = new Location(world, x + 0.5, y + 1, z + 0.5, 0, 0);
+                        if (plugin.dungeon().deniesEdit(cand) || plugin.namedTravelActivityArea(cand, destKey)) continue;
+                        return cand;
+                    }
                 }
             }
+        }
         return null;
     }
 }

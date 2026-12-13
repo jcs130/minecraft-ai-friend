@@ -32,7 +32,27 @@ public final class StarterHouseValidatorTest {
         for(int x=10;x<30;x++)w.set(x,1,10,Kind.SOLID);check("unrelated planks cannot claim existing house",!inspect(w,BED).construction());
         w=home();for(int x=1;x<4;x++)for(int z=1;z<4;z++)w.set(x,3,z,Kind.ROOF);check("stairs or slab roof accepted",inspect(w,BED).ready());
         w=home();w.set(3,0,3,Kind.AIR);check("floor hole rejected",!inspect(w,BED).floor());
-        w=home();w.set(0,1,1,Kind.UNKNOWN);check("unknown/unloaded wall rejected",!inspect(w,BED).ready());
+        Pos wall=new Pos(0,1,1);
+        w=home();w.set(0,1,1,Kind.UNLOADED);var unloaded=inspect(w,BED);
+        check("unloaded wall reports actual unread position",!unloaded.ready()
+                && unloaded.reason().equals("nearby_chunk_not_loaded") && unloaded.issue().position().equals(wall)
+                && unloaded.issue().observed()==Kind.UNLOADED);
+        for(Kind kind:List.of(Kind.LIQUID,Kind.OBSTACLE,Kind.INCOMPLETE_DOOR)){
+            w=home();w.set(0,1,1,kind);var damaged=inspect(w,BED);
+            check("loaded "+kind+" is a concrete wall defect",!damaged.ready()
+                    && damaged.reason().equals("close_two_block_high_walls")
+                    && damaged.issue().position().equals(wall) && damaged.issue().observed()==kind);
+        }
+        w=home();w.set(2,1,-1,Kind.LIQUID);var doorway=inspect(w,BED);
+        check("wet threshold reports exact door obstruction",!doorway.ready()
+                && doorway.reason().equals("add_complete_accessible_door")
+                && doorway.issue().equals(new Issue("door",new Pos(2,1,-1),Kind.LIQUID)));
+        w=home();w.set(2,1,-1,Kind.UNLOADED);var unseenDoor=inspect(w,BED);
+        check("unloaded threshold stays unknown",unseenDoor.reason().equals("nearby_chunk_not_loaded")
+                && unseenDoor.issue().position().equals(new Pos(2,1,-1)));
+        w=home();w.set(1,1,1,Kind.INCOMPLETE_BED);var bed=inspect(w,BED);
+        check("incomplete loaded bed points at the bed",bed.reason().equals("complete_bed")
+                && bed.issue().position().equals(BED));
         w=home();w.set(2,3,2,Kind.PANE);check("glass pane is not a roof",!inspect(w,BED).roof());
         System.out.println("RESULT "+tests+" passed");
     }

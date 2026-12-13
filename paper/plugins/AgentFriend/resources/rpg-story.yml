@@ -1,59 +1,59 @@
 schema-version: 1
 enabled: true
-revision: 15
+revision: 17
 title: 千灯纪 · 冒险编年史
 npcs:
   dengya:
     name: 新手引路人·灯芽
-    role: 迎新报到、新兵补给、女仆伙伴与主城马车
+    role: 迎新报到、新兵补给、专属伙伴与主城马车
     profession: LIBRARIAN
     world: world
     x: -1112.5
     y: 64
     z: -600.5
-    greeting: 欢迎来到千灯纪！站在安全地面时我会为你唤醒专属车万女仆伙伴（若暂未现身也可点罗盘召唤）。先领一套新兵装备，打几只怪试试身手，再随我前往热闹的千灯主城吧！
+    greeting: 欢迎来到千灯纪！站在安全地面时我会为你唤醒专属 AI 伙伴（若暂未现身也可点罗盘召唤）。先领一套新兵装备，打几只怪试试身手，再随我前往热闹的千灯主城吧！
     topics:
       welcome:
         title: 初来千灯新村，我该先做什么？
-        text: 你在灯芽负责的迎新地点，可以领取新兵启程包。营地里挂名「阿晴」的引路人负责打开旅途指南。想进城时，用罗盘主线页的免费马车。
+        text: 你就在灯芽的迎新营地！右键我或打开罗盘「主线冒险」页即可一键领取新兵启程包，试放一次技能后乘「新手免费马车」直达千灯主城！
         action: guide
       companion:
-        title: 我的专属女仆伙伴能做什么？
-        text: 她是一位有独立记忆的 AI 伙伴！靠近喊她的名字就能聊攻略、找路，还能进罗盘给她选职业、学法术一起打副本。
+        title: 我的专属 AI 伙伴能做什么？
+        text: 她是一位有独立记忆与专属外观的 AI 伙伴！靠近喊她的名字就能语音或文字聊攻略、找路，还能进罗盘给她选职业、学法术一起打怪下副本。
         action: none
       supplies:
         title: 新手广场哪里还能拿免费补给？
-        text: 广场西北十来步就有旅人互助仓，武器、食物、建材按需取用；千灯主城的冒险者公会门口也有公共补给箱。
+        text: 广场西北十来步 (-1137, 64, -629) 有旅人互助仓，武器、食物、建材按需取用；千灯主城公会门口 (-473, 69, -491) 也有公共补给箱。
         action: supplies
       village:
         title: 千灯主城怎么去？
-        text: 主城就在东偏南约 600 格。打开罗盘，选择主线页的「新手免费马车」就能直达，城里有集市、矿洞、试炼塔和艾恩葛朗特城门。
-        action: none
+        text: 主城就在东偏南约 600 格，城里有集市、矿洞、试炼塔和艾恩葛朗特城门。我这就安排新手免费马车送你直达千灯主城！
+        action: carriage
     offers:
     - tm_trail_supply
     - tm_restock_light
   shuheng:
     name: 任务向导·书衡
-    role: 五幕主线战役、悬赏委托与攻略情报
+    role: 六章主线战役、悬赏委托与攻略情报
     profession: CARTOGRAPHER
     world: world
     x: -1111.5
     y: 64
     z: -604.5
-    greeting: 每一趟真正的冒险都值得被记下。跟着右侧栏和脚下光粒一步步走，从千灯新村一直推进到艾恩葛朗特第一层首领吧！
+    greeting: 每一趟真正的冒险都值得被记下。跟着右侧栏与脚下光粒，从第一章「千灯初燃」一路推进到艾恩葛朗特与千灯云城吧！
     topics:
       campaign:
-        title: 主线战役一共有几幕？
-        text: 一共有五幕：千灯初燃 → 择业铸兵 → 林道黑旗 → 浮空城门 → 破晓一层。每完成一幕都会直接奖励物资并自动开启下一幕！
+        title: 主线战役一共有几章？
+        text: 共有六章：第一章·千灯初燃 → 第二章·择业铸兵 → 第三章·林道黑旗 → 第四章·浮空城门 → 第五章·破晓一层 → 第六章·云城远征。每章通关自动发奖并衔接到下一章！
         action: progress
       sides:
         title: 除了主线还有什么可玩的？
-        text: 还有四条连载支线（工匠锻造、近郊探索、试炼塔实战、遗迹远征），以及近百张高自由度悬赏委托等你挑战。
+        text: 还有四条连载支线（工匠锻造、近郊探索、试炼塔实战、遗迹远征，共 14 段），以及近百张高自由度悬赏委托等你挑战。
         action: route
         target: exploration
       aincrad:
-        title: 什么时候能去艾恩葛朗特？
-        text: 第四幕起穿越大城门就能踏上起始之城！备好铁甲、盾牌和职业技能，再去第一层攻略迷宫与狗头人领主。
+        title: 什么时候能去艾恩葛朗特与千灯云城？
+        text: 第四章起穿越大城门就能踏上起始之城，第五章攻略第一层首领，第六章登临浮空圣境「千灯云城」并远征失落王朝陵墓！
         action: encounter
         target: aincrad_01
     offers:
@@ -61,7 +61,7 @@ npcs:
     - tm_field_camp_report
   xinglan:
     name: 技能导师·星岚
-    role: 六大战斗职业、施法轮盘与女仆协同作战
+    role: 六大战斗职业、施法轮盘与伙伴协同作战
     profession: CLERIC
     world: world
     x: -1111.5
@@ -101,7 +101,7 @@ npcs:
         action: rewards
       rules:
         title: 村里采集和建造需要注意什么？
-        text: 石质营地、主城建筑和公共矿坑台阶请保留，采矿和建造去石边线外；公共箱按需取用，不拿私人房间里的箱子。
+        text: 石质营地、主城建筑和公共矿坑台阶请保留，采矿和建造去石边线外；成熟农田可采收并补种，公共箱按需取用。
         action: rules
     offers:
     - tm_starter_tools
@@ -119,7 +119,7 @@ npcs:
     topics:
       report:
         title: 主城都有什么重要设施？
-        text: 广场西边是集市商铺和艾恩葛朗特城门，东北角有冒险者公会大厅，更西边是公共矿坑入口，西南方则是村庄练习塔。
+        text: 广场西边是集市商铺和艾恩葛朗特城门，广场 (-542,67,-439) 与公会门口 (-495,67,-499) 有公共工作台，东北角有公会大厅，西边是公共矿坑，北边则是试炼塔。
         action: progress
       route_exploration:
         title: 我想走探索路线
@@ -142,22 +142,22 @@ npcs:
     topics:
       patrol:
         title: 怎么练近战与弓术？
-        text: 可以先在野外夜巡或练习塔一二层熟悉走位格挡，再接讨伐委托实战练手。
+        text: 可以先在野外夜巡或练习塔一二层熟悉走位格挡，再接讨伐委托实战练手，近战命中后专属伙伴补刀也算数。
         action: tasks
         target: tm_starter_blade
       camp:
         title: 林道黑旗营地在哪里？
-        text: 营地在主世界 (-1072, 67, -1120)。从外哨接战，利用木栏掩体先清弩哨，最后放倒执斧头目就能开战利品宝箱！
+        text: 营地地面外哨在主世界 (-1645, 65, -2547)，可用 /mycli guild travel illager_camp 远征传送直达西侧林道 (-1686, 66, -2552)，向东沿林道走约40格即进庭院；也可 /mycli dungeon travel illager_camp 直达入口。先侦察外哨与退路，再利用木栏掩体清弩哨、放倒执斧头目！
         action: encounter
         target: illager_camp
       aincrad:
         title: 第一层首领战怎么打？
-        text: 穿齐铁甲带好盾牌和食物，推荐先升到战斗 Lv.3，喊上同伴或女仆一起去 aincrad 世界前哨 (856, 69, -1144)。首领红圈蓄力记得躲开 4 格！
+        text: 穿齐铁甲带好盾牌和食物，推荐先升到战斗 Lv.3，喊上同伴或专属伙伴一起去 aincrad 世界前哨 (-315, 67, -5)。首领红圈蓄力记得躲开 4 格！
         action: encounter
         target: aincrad_01
       interlude:
         title: 第一层战报与下一步
-        text: 打通第一层只是开始！继续巩固后勤，或者挑战亡灵墓穴、翠藤祭坛和深岩失落矿城吧。
+        text: 打通第一层只是开始！继续登临千灯云城、挑战试炼塔五层与失落王朝陵墓，或是深入翠藤祭坛与潮汐圣所吧。
         action: none
     offers:
     - tm_starter_blade
@@ -203,8 +203,10 @@ npcs:
     - tm_cave_lantern_survey
 chapters:
   act1_first_flame:
-    title: 第一幕 · 千灯初燃
-    introduction: 在千灯新村唤醒专属车万女仆伙伴、领齐新兵装并试放法术，乘马车抵达千灯主城后前往练习塔或野外击败 2 只敌对怪物！
+    title: 第一章 · 千灯初燃
+    prologue: 初入千灯新村，营地的篝火正暖，远处主城的钟声穿过林雾传来。先唤醒身旁的专属伙伴、领齐新兵装并试放微光法术，再乘免费马车进城初战试锋吧。
+    epilogue: 新村灯火已在身后渐远，你与伙伴并肩迈出了千灯纪的第一步。主城的冒险者公会大厅正亮着招贤灯，准备选定真正属于你的战斗流派！
+    introduction: 在千灯新村唤醒专属 AI 伙伴、领齐新兵装并试放法术，乘免费马车抵达千灯主城后击败 2 只敌对怪物，正式踏上冒险之路！
     requires: []
     rewards:
     - item: EMERALD
@@ -215,9 +217,9 @@ chapters:
       amount: 6
     stages:
       summon_partner:
-        title: 唤醒你的专属女仆 AI 伙伴
+        title: 唤醒你的专属 AI 伙伴
         kind: HAS_COMPANION
-        description: 在安全的地面上等待伙伴现身，也可打开罗盘「我的女仆伙伴」尝试召唤或召回。
+        description: 在安全地面等待伙伴现身，或打开罗盘「我的专属伙伴」点击召唤/召回（她会随行对话并协助战斗）。
         next-command: /mycli menu
         target:
           world: world
@@ -226,55 +228,57 @@ chapters:
           z: -600.5
           label: 新村广场·灯芽身旁
       meet_dengya:
-        title: 与新手引路人「灯芽」对话领新兵包
+        title: 向引路人「灯芽」报到领新兵包
         kind: TALK
         reference: dengya
-        description: 到新村广场的灯芽迎新地点，从旅途手记打开留言，领取含石剑、盾牌、面包与火把的新兵启程包。
+        description: 右键新村广场的「灯芽」（或点击罗盘主线页「领取新兵启程包」），领取含石剑、盾牌、面包与火把的启程装。
         next-command: /mycli world story talk dengya
         target:
           world: world
           x: -1112.5
           y: 64
           z: -600.5
-          label: 灯芽
+          label: 新手引路人·灯芽
       first_spell:
         title: 打开施法轮盘施放一次技能
         kind: CAST
-        description: 潜行右键手中罗盘打开「施法轮盘」施放任意法术（推荐烟花术，仅需 1 魔力、无需锁定怪物）。
+        description: 潜行右键手中罗盘打开「施法轮盘」，任选一项法术施放（推荐烟花术，仅需 1 魔力、无需锁定怪物）。
         next-command: /mycli cast fireworks
         target:
           world: world
           x: -1111.5
           y: 65
           z: -596.5
-          label: 星岚·施法教学处
+          label: 技能导师·星岚
       arrive_village:
         title: 乘免费马车抵达「千灯主城」
         kind: VISIT_AREA
         reference: world:-543:67:-439:45
-        description: 打开罗盘主线页，选择「新手免费马车」直达千灯主城广场。
+        description: 在罗盘主线页（或右键灯芽）点击「新手免费马车」，免魔力直达千灯主城广场。
         next-command: /mycli goto village
         target:
           world: world
-          x: -543.5
-          y: 67
-          z: -439.5
-          label: 千灯主城广场
+          x: -1112.5
+          y: 64
+          z: -600.5
+          label: 灯芽·免费马车去主城
       first_hunt:
         title: 初战试锋：击败 2 只敌对怪物
         kind: KILL_HOSTILE
         reference: '2'
-        description: 前往主城东北方向的村庄练习塔点击木牌开场（白天随时刷 3 只僵尸，缺装可确认入场），或在野外击败 2 只敌对怪物（近战、法术或女仆合力皆计入）。
+        description: 前往主城北侧村庄练习塔点击木牌开场（白天随时刷僵尸），或在野外击败 2 只敌对怪物（近战、法术或专属伙伴合力皆计入）。
         next-command: /mycli goto arena
         target:
           world: world
-          x: -590.5
-          y: 91
-          z: -314.5
-          label: 村庄练习塔入口
+          x: -570.8
+          y: 91.5
+          z: -307.4
+          label: 试炼管理员·祁岳
   act2_city_oath:
-    title: 第二幕 · 择业铸兵
-    introduction: 在千灯主城选定你的六大战斗职业，备好第一套战斗武装，并踏入村庄练习塔初试锋芒！
+    title: 第二章 · 择业铸兵
+    prologue: 千灯主城的集市人声鼎沸，冒险者公会的旗帜迎风猎猎。在踏入险地前，先选定心仪的六大战斗职业、亲手锻造剑与盾，再去试炼塔第 1 层检验实战默契吧。
+    epilogue: 钢锋初成，誓言已立。试炼塔第一层的钟声为你而鸣——但就在今晨，巡路人顾风从北方林道带回了掠夺者集结的急报……
+    introduction: 在千灯主城选定六大战斗职业并装配主动战斗技，亲手打造第一套剑盾战备，并在村庄练习塔第 1 层完成实战验收！
     requires:
     - act1_first_flame
     rewards:
@@ -288,52 +292,54 @@ chapters:
       choose_class:
         title: 选择你的战斗职业
         kind: COMBAT_ROLE
-        description: 打开罗盘「角色与技能」→「选择职业」，或右键星岚从六大战斗职业中择一。
+        description: 打开罗盘「角色与技能」→「选择职业」（或右键星岚），从骑士、法师、游侠、牧师、驯兽师、工程师中择一。
         next-command: /mycli profession list
         target:
           world: world
-          x: -543.5
+          x: -492.5
           y: 67
-          z: -439.5
-          label: 主城·选择职业
+          z: -497.5
+          label: 阿莉娅·冒险者公会选职
       prepare_combat_skill:
         title: 学会并装配一项职业战斗技
         kind: COMBAT_READY
-        description: 打开罗盘「角色与技能」，选择并学习、装配一项本职业主动战斗技能。
+        description: 打开罗盘「角色与技能」→「职业技能」，消耗学习点解锁并装配至少一项本职业主动战斗技能。
         next-command: /mycli skills list
         target:
           world: world
-          x: -543.5
+          x: -492.5
           y: 67
-          z: -439.5
-          label: 技能装配
+          z: -497.5
+          label: 阿莉娅·技能装配
       forge_kit:
         title: 亲手打造第一套战备（石剑与盾牌）
         kind: CONTRACT
         reference: tm_starter_equipment
-        description: 点击罗盘「主线冒险」一键接取工匠委托，亲手合成石剑和盾牌（达标自动结算）。
+        description: 在罗盘「主线冒险」一键接取工匠委托，在公共工作台（主城广场 -542,67,-439 或公会门口 -495,67,-499）亲手合成石剑与盾牌，缺材料可看公会公共箱 (-473,69,-491)。
         next-command: /mycli guild accept tm_starter_equipment
         target:
           world: world
-          x: -543.5
+          x: -495.5
           y: 67
-          z: -439.5
-          label: 主城·工作台打造
+          z: -499.5
+          label: 公会门口·公共工作台
       trial_warmup:
         title: 通关村庄练习塔第 1 层
         kind: TRIAL_FLOOR
         reference: '1'
-        description: 前往村庄练习塔集合平台点击木牌开场（缺装可按提示确认）通关第 1 层；若第一幕已通关会自动达成。
+        description: 前往村庄练习塔集合平台点击木牌选普通难度开场并通关第 1 层（若第一章已通关会自动达成）。
         next-command: /mycli goto arena
         target:
           world: world
-          x: -590.5
-          y: 91
-          z: -314.5
-          label: 村庄练习塔入口
+          x: -570.8
+          y: 91.5
+          z: -307.4
+          label: 试炼管理员·祁岳
   act3_black_banner:
-    title: 第三幕 · 林道黑旗
-    introduction: 掠夺者在北方林道扎下营地，先巡夜清怪立功，再踏平黑旗营地，提升至战斗 Lv.2 迎战浮空城！
+    title: 第三章 · 林道黑旗
+    prologue: 北方林道的火光映红了夜空，掠夺者在古树林间竖起了黑旗。先巡夜试锋稳住手脚，再借远征传送直抵黑旗营地外哨，夺回顾风追踪已久的密令！
+    epilogue: 黑旗倒伏在灰烬之中，密令里夹着一枚泛着冷光的浮空城符印。千灯主城西侧的艾恩葛朗特大城门，正隐隐发出低沉的共鸣……
+    introduction: 先完成巡夜近战讨伐热身，再乘远征传送直达北方「黑旗林营」侦察并破阵斩首，将战斗等级提升至 Lv.2 迎战浮空城！
     requires:
     - act2_city_oath
     rewards:
@@ -348,41 +354,43 @@ chapters:
         title: 完成巡夜讨伐委托（初试锋芒）
         kind: CONTRACT
         reference: tm_starter_blade
-        description: 接取巡夜委托，持近战剑击败 3 只僵尸或尸壳（白天可直接去村庄练习塔第 1 层刷僵尸！）。
+        description: 接取巡夜委托，持剑近战击败 3 只僵尸或尸壳（近战命中后伙伴补刀亦计入，白天可去练习塔第 1 层刷僵尸；注：公会同时仅限 1 个在途委托）。
         next-command: /mycli guild accept tm_starter_blade
         target:
           world: world
-          x: -543.5
+          x: -492.5
           y: 67
-          z: -439.5
-          label: 巡夜讨伐
+          z: -497.5
+          label: 阿莉娅·接取巡夜讨伐
       black_banner_strike:
         title: 侦察并清剿北方「黑旗林营」
         kind: CONTRACT
         reference: tm_field_camp_report
-        description: 接取黑旗营地密令，侦察后冲破两道防线击败执斧头目，夺回密令情报。
+        description: 接取黑旗营地密令后，用罗盘主线页一键远征（或 /mycli guild travel illager_camp）直达西侧林道 (-1686, 66, -2552)，向东约40格进入地面外哨 (-1645, 65, -2547)，先侦察外哨再清剿夺回密令。
         next-command: /mycli guild accept tm_field_camp_report
         target:
           world: world
-          x: -1072
-          y: 67
-          z: -1120
-          label: 黑旗林营
+          x: -1645
+          y: 65
+          z: -2547
+          label: 黑旗林营（可一键远征）
       reach_level_2:
         title: 战斗等级成长至 Lv.2
         kind: COMBAT_LEVEL
         reference: '2'
-        description: 通过野外讨伐、练习塔或黑旗营地积累战斗经验，使职业战斗等级达到 2 级。
+        description: 通过野外讨伐、村庄练习塔或黑旗营地积累战斗经验，使职业战斗等级达到 Lv.2。
         next-command: /mycli goto arena
         target:
           world: world
-          x: -590.5
-          y: 91
-          z: -314.5
-          label: 练习塔/野外练级
+          x: -570.8
+          y: 91.5
+          z: -307.4
+          label: 试炼管理员·祁岳
   act4_floating_city:
-    title: 第四幕 · 浮空城门
-    introduction: 穿过千灯主城的城门踏入浮空城「起始之城」，在公会整备铁甲药水，推进到第一层迷宫前哨！
+    title: 第四章 · 浮空城门
+    prologue: 穿过千灯主城西侧的石拱大城门，凛冽的云风扑面而来。欢迎来到浮空城「起始之城」——先到城内公会大厅整备铁甲与药水，再前往第一层迷宫前哨勘察战况。
+    epilogue: 前哨的烽火已经点亮，迷宫深处传来狗头人领主沉重的战吼。整装待发吧，下一章，你将亲手敲响艾恩葛朗特第一层的破晓钟声！
+    introduction: 穿过千灯主城城门踏入浮空城「起始之城」，在公会大厅整备铁甲药水，并实地勘察第一层迷宫前哨！
     requires:
     - act3_black_banner
     rewards:
@@ -397,7 +405,7 @@ chapters:
         title: 穿过城门抵达「艾恩葛朗特 · 起始之城」
         kind: VISIT_AREA
         reference: aincrad:-582:69:934:90
-        description: 前往主城西侧的艾恩葛朗特城门，或通过罗盘「传送与集合」前往起始之城。
+        description: 前往主城西侧的艾恩葛朗特城门，或通过罗盘主线页 / 传送与集合直达起始之城。
         next-command: /mycli goto aincrad
         target:
           world: world
@@ -409,7 +417,7 @@ chapters:
         title: 拜访起始之城公会大厅整备战备
         kind: VISIT_AREA
         reference: aincrad:-512:67:889:22
-        description: 在起始之城广场向东步行至公会大厅 (-512, 67, 889) 整备铁甲、盾牌、食物与药水。
+        description: 在起始之城广场向东步行至公会大厅 (-512, 67, 889)，备好铁甲、盾牌、食物与回血药水。
         next-command: /mycli status
         target:
           world: aincrad
@@ -420,18 +428,20 @@ chapters:
       scout_floor_one:
         title: 实地勘察「艾恩葛朗特第一层」前哨
         kind: VISIT_AREA
-        reference: aincrad:856:69:-1144:28
-        description: 打开罗盘「艾恩葛朗特攻略」前往第一层迷宫前哨，侦察副本入口与队伍集结点。
+        reference: aincrad:-315:67:-5:28
+        description: 打开罗盘「艾恩葛朗特攻略」前往第一层迷宫前哨 (-315, 67, -5)，侦察副本入口与队伍集结点。
         next-command: /mycli dungeon info aincrad_01
         target:
           world: aincrad
-          x: 856
-          y: 69
-          z: -1144
+          x: -315
+          y: 67
+          z: -5
           label: 第一层迷宫前哨
   act5_dawn_floor_one:
-    title: 第五幕 · 破晓一层
-    introduction: 升至战斗 Lv.3 后，与队友或你的车万女仆伙伴并肩讨伐狗头人领主·伊尔芬格，正式突破艾恩葛朗特第一层！
+    title: 第五章 · 破晓一层
+    prologue: 第一层迷宫前哨的号角吹响了。狗头人领主·伊尔芬格正盘踞在三段防线尽头的中央斗技场——升至战斗 Lv.3、披齐铁甲，与伙伴并肩迎来破晓！
+    epilogue: 伊尔芬格轰然倒下，第一层的封印化作漫天星光！仰望云海之上，浮空圣境「千灯云城」与沙海深处的失落王朝正等待先驱者的脚步！
+    introduction: 升至战斗 Lv.3 后，与队友或专属伙伴并肩突破三段防线、讨伐狗头人领主·伊尔芬格，正式攻克艾恩葛朗特第一层！
     requires:
     - act4_floating_city
     rewards:
@@ -446,7 +456,7 @@ chapters:
         title: 整备战力至战斗 Lv.3
         kind: COMBAT_LEVEL
         reference: '3'
-        description: 穿齐四件铁质及以上护甲并升至 Lv.3，为女仆伙伴也装配趁手装备和技能。
+        description: 穿齐四件铁质及以上护甲并升至 Lv.3，别忘了在罗盘为专属伙伴也选好职业、装备与法术。
         next-command: /mycli dungeon list
         target:
           world: aincrad
@@ -458,14 +468,67 @@ chapters:
         title: 攻略艾恩葛朗特第一层，讨伐狗头人领主
         kind: CONQUEST_CLEAR
         reference: '1'
-        description: 传送至第一层前哨按按钮开场，突破三段防线并在中央斗技场击败领主（注意躲避红圈蓄力），回前哨完成结算！
+        description: 前往第一层前哨按按钮开场，突破三段防线并在中央斗技场击败伊尔芬格（注意躲避红圈蓄力），回前哨结算！
         next-command: /mycli dungeon info aincrad_01
         target:
           world: aincrad
-          x: 856
-          y: 69
-          z: -1144
+          x: -315
+          y: 67
+          z: -5
           label: 第一层入口前哨
+  act6_cloud_horizon:
+    title: 第六章 · 云城远征
+    prologue: 第一层捷报传遍千灯，云海之上的浮空圣境「千灯云城」正式为你敞开。登上云端广场俯瞰诸界，再闯过试炼塔第五层与失落王朝陵墓，铸就千灯传奇！
+    epilogue: 云海长灯不灭，沙海古陵尘埃落定。你已完成千灯纪全部六章主线战役！四条连载支线、翠藤祭坛「治愈之环」与潮汐圣所正等你继续书写传说。
+    introduction: 登临浮空维度「千灯云城」，勇闯试炼塔第五层击败海晶守门人，并远征艾恩葛朗特「失落王朝陵墓」放倒沙冕守陵人！
+    requires:
+    - act5_dawn_floor_one
+    rewards:
+    - item: NETHERITE_SCRAP
+      amount: 2
+    - item: DIAMOND
+      amount: 6
+    - item: EMERALD
+      amount: 24
+    - item: ENCHANTED_GOLDEN_APPLE
+      amount: 2
+    stages:
+      visit_cloud_citadel:
+        title: 登临云端圣境「千灯云城」
+        kind: VISIT_AREA
+        reference: cloud_citadel:0:129:10:60
+        description: 打开罗盘主线页一键前往「千灯云城」（或 /mycli goto cloud），俯瞰云海楼阁（跌落云海会自动托举回广场）。
+        next-command: /mycli goto cloud
+        target:
+          world: cloud_citadel
+          x: 0.5
+          y: 129
+          z: 10.5
+          label: 千灯云城·云海广场
+      trial_floor_five:
+        title: 闯过试炼塔第 5 层，击败海晶守门人
+        kind: TRIAL_FLOOR
+        reference: '5'
+        description: 备齐铁甲、盾牌、弓箭与熟食，在村庄试炼塔普通及以上难度连闯至第 5 层并通关（若此前已通第 5 层会自动达成）。
+        next-command: /mycli goto arena
+        target:
+          world: world
+          x: -570.8
+          y: 91.5
+          z: -307.4
+          label: 试炼管理员·祁岳
+      clear_sunken_dynasty:
+        title: 远征「失落王朝陵墓」，击败沙冕守陵人
+        kind: SITE_CLEAR
+        reference: sunken_dynasty
+        description: 在罗盘「遗迹地下城」或使用 /mycli dungeon travel sunken_dynasty 前往失落王朝陵墓 (-259,63,386)，清完三室击败沙冕守陵人并回入口结算！
+        next-command: /mycli dungeon info sunken_dynasty
+        target:
+          world: aincrad
+          x: -259
+          y: 63
+          z: 386
+          label: 失落王朝陵墓入口
   aincrad_departure:
     title: 经典线 · 踏上第一层攻略之路
     introduction: 经典独立攻略路线，可直接挑选职业、准备战技后单人或组队挑战艾恩葛朗特第一层。
@@ -575,7 +638,7 @@ side-stories:
   tower_two:
     title: 试炼线② · 初登练习塔二层
     npc: xinglan
-    introduction: 与女仆伙伴一起连破村庄练习塔前两层，磨合治疗与输出。
+    introduction: 与专属伙伴一起连破村庄练习塔前两层，磨合治疗与输出。
     contracts:
     - tm_starter_tower
     requires:

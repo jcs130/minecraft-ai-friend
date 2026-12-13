@@ -51,7 +51,7 @@ final class DungeonRelics {
         add(rows,new Relic("creeping_crypt","蔓影毒牙",Material.IRON_AXE,"先打投药女巫，留意蜘蛛；不要在狭窄楼梯混战。",1159,45,215,null,List.of("frostnova","blink")));
         add(rows,new Relic("bunker","破垒重弩",Material.CROSSBOW,"贴掩体分批处理弩手，再拉开持斧精英。",-1179,18,-1547,null,List.of("starbolt","frostnova")));
         add(rows,new Relic("illager_camp","黑旗守望盾",Material.SHIELD,"守卫清掉后，对牢笼围栏按使用键救人。",-1080,68,-1116,ShieldRunes.Rune.STONE,List.of()));
-        add(rows,new Relic("aincrad_01","起始层破阵剑",Material.DIAMOND_SWORD,"沿前哨、守卫区、领主区推进；首领蓄力时后撤。",856,69,-1147,null,List.of("starbolt","blink")));
+        add(rows,new Relic("aincrad_01","起始层破阵剑",Material.DIAMOND_SWORD,"沿前哨、守卫区、领主区推进；首领蓄力时后撤。",-315,67,-5,null,List.of("starbolt","blink")));
         add(rows,new Relic("corsair_cove","黑帆甲板弩",Material.CROSSBOW,"先清甲板远程敌人，靠船缘交战时留出退路。",8216,75,8200,null,List.of("starbolt","feather")));
         add(rows,new Relic("deep_mineworks","深岩镇守盾",Material.SHIELD,"沿矿井平台与楼梯推进，回头检查队友是否跟上。",9745,178,8733,ShieldRunes.Rune.STONE,List.of()));
         add(rows,new Relic("ember_foundry","熔心护炉盾",Material.SHIELD,"带抗火补给；靠近岩浆时稳住站位，霜环可清附近地火。",10245,104,8194,ShieldRunes.Rune.EMBER,List.of()));

@@ -153,8 +153,36 @@ final class PlayerMarket implements Listener {
             throw new IllegalArgumentException(reason);
         }
         require(state(id).equals("DELIVERED"),"money_pending");atomic(()->set(id,"state","SOLD"));
-        Player seller=Bukkit.getPlayer(UUID.fromString(order(id).getString("seller")));
-        if(seller!=null&&seller.isOnline())try{collect(seller,id);seller.sendMessage("§a[交易行] 商品已售出，收益已入账："+id+"；查询 /mycli trade wallet");}catch(Exception pending){seller.sendMessage("§e[交易行] 商品已成交，收益保留；可正常操作后 /mycli trade auction collect "+id+"。若结算待核对，不重复退款。");}
+        var soldOrder = order(id);
+        UUID sellerUuid = UUID.fromString(soldOrder.getString("seller"));
+        String sellerName = soldOrder.getString("sellerName", "");
+        ItemStack soldItem = soldOrder.getItemStack("item");
+        String itemName = names.describe(soldItem).name();
+        long soldPrice = soldOrder.getLong("price");
+        JsonObject saleEvent = new JsonObject();
+        saleEvent.addProperty("schemaVersion", 1);
+        saleEvent.addProperty("event", "market_sale");
+        saleEvent.addProperty("listingId", id);
+        saleEvent.addProperty("sellerUuid", sellerUuid.toString());
+        saleEvent.addProperty("sellerName", sellerName);
+        saleEvent.addProperty("buyerUuid", p.getUniqueId().toString());
+        saleEvent.addProperty("buyerName", p.getName());
+        saleEvent.addProperty("itemName", itemName);
+        saleEvent.addProperty("material", soldItem.getType().getKey().toString());
+        saleEvent.addProperty("quantity", soldItem.getAmount());
+        saleEvent.addProperty("price", soldPrice);
+        saleEvent.addProperty("at", System.currentTimeMillis());
+        if (plugin.socialFeed() != null) {
+            plugin.socialFeed().record("market", "sale", p.getUniqueId(), p.getName(), sellerUuid, sellerName,
+                    p.getName() + " 以 " + soldPrice + " 金币买下了 " + sellerName + " 的 " + itemName + "×" + soldItem.getAmount(), saleEvent);
+        }
+        p.sendMessage("MC_MARKET_EVENT " + saleEvent);
+        Player seller=Bukkit.getPlayer(sellerUuid);
+        if(seller!=null&&seller.isOnline()){
+            seller.sendMessage("MC_MARKET_EVENT " + saleEvent);
+            try{collect(seller,id);seller.sendMessage("§a[交易行] " + p.getName() + " 买下了你的 " + itemName + "×" + soldItem.getAmount() + "（+" + soldPrice + "金币），收益已入账；查询 /mycli trade wallet");}
+            catch(Exception pending){seller.sendMessage("§e[交易行] 商品已成交，收益保留；可正常操作后 /mycli trade auction collect "+id+"。若结算待核对，不重复退款。");}
+        }
         return "bought";
     }
     private String cancel(Player p,String id){
@@ -194,6 +222,7 @@ final class PlayerMarket implements Listener {
                 case "buy"->{require(a.length==4,"usage");result=buy(p,id);}
                 case "cancel"->{require(a.length==4,"usage");result=cancel(p,id);}
                 case "collect"->{require(a.length==3||a.length==4,"usage");if(id.isEmpty()){int n=0;for(String entry:ids())if(own(p,entry)&&Set.of("SOLD","PAYING").contains(state(entry))){collect(p,entry);if(++n>=10)break;}result=n>0?"paid":"nothing_to_collect";}else result=collect(p,id);}
+                case "history","log"->{require(a.length<=4,"usage");int page=id.isEmpty()?1:Integer.parseInt(id);if(plugin.socialFeed()!=null)plugin.socialFeed().query(p,"market",page,json);return;}
                 default->throw new IllegalArgumentException("usage");
             }
             var out=new JsonObject();out.addProperty("success",true);out.addProperty("reason",result);out.addProperty("id",id);

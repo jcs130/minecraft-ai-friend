@@ -3,6 +3,9 @@ package org.afuhome.agentfriend;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -70,10 +73,17 @@ final class GuideCompanionMenu {
                 buttons.add(button(20,Action.GUIDE_CLASS,"IRON_SWORD","选择职业"));
                 buttons.add(button(24,Action.GUIDE_SKILLS,"ENCHANTED_BOOK","查看与学习技能"));
             }
-            String instruction=bool(state,"loaded")?"靠近后叫她的名字，就可以说话。":"原伙伴暂未加载，可以尝试召回。";
+            var bond=readBond(player);
+            String bondLine=formatBondLine(bond);
+            var bondLore=new ArrayList<String>();
+            bondLore.add(bondLine);
+            bondLore.add("聊天、并肩护卫打怪、共同探索都会加深默契与友情");
+            bondLore.add("点击在聊天栏回顾共同经历与协作升级指引");
+            buttons.add(new Button(22,Action.GUIDE_ACTION,"bond-memory","WRITABLE_BOOK","共同经历与友情羁绊",bondLore));
+            String instruction=bool(state,"loaded")?"靠近后叫她的名字或开麦即可语音对话。":"原伙伴暂未加载，可以尝试召回。";
             String maidId=guide.get("maidId").getAsString();
-            buttons.add(button(4,Action.NONE,"LANTERN",summary,instruction,"伙伴 UUID",maidId));
-            return summary+"\n"+instruction+"\n伙伴 UUID\n"+maidId;
+            buttons.add(button(4,Action.NONE,"LANTERN",summary,bondLine,instruction,"伙伴 UUID "+maidId));
+            return summary+"\n"+bondLine+"\n"+instruction;
         }
         if(!bool(rpg,"available"))return message(buttons,summary+" · 正在读取职业档案。");
         if(page==Page.GUIDE_CLASS){
@@ -130,6 +140,47 @@ final class GuideCompanionMenu {
     }
     private static boolean bool(JsonObject row,String key){return row.has(key)&&row.get(key).getAsBoolean();}
 
+    private JsonObject readBond(Player player){
+        try{
+            var world=Bukkit.getWorld("world");
+            if(world==null)return null;
+            Path file=world.getWorldFolder().toPath().resolve("data").resolve("tlm-companion-memory").resolve("companion-bonds.json");
+            if(!Files.isRegularFile(file)||Files.size(file)>2*1024*1024)return null;
+            var root=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            if(!root.has("bonds")||!root.get("bonds").isJsonObject())return null;
+            var bonds=root.getAsJsonObject("bonds");
+            String key=player.getUniqueId().toString();
+            return bonds.has(key)&&bonds.get(key).isJsonObject()?bonds.getAsJsonObject(key):null;
+        }catch(Exception ignored){return null;}
+    }
+    private static String formatBondLine(JsonObject bond){
+        if(bond==null)return "关系：初识 · 待建立（多聊天和并肩冒险可升温为挚友）";
+        String fam=bond.has("familiarity")?bond.get("familiarity").getAsString():"初识";
+        String tr=bond.has("trust")?bond.get("trust").getAsString():"待建立";
+        var st=bond.has("sharedStats")&&bond.get("sharedStats").isJsonObject()?bond.getAsJsonObject("sharedStats"):new JsonObject();
+        int days=st.has("activeDays")?st.get("activeDays").getAsInt():0;
+        int chats=st.has("dialogues")?st.get("dialogues").getAsInt():0;
+        int coops=st.has("coopActions")?st.get("coopActions").getAsInt():0;
+        return "关系："+fam+" · "+tr+"（相伴 "+days+" 天 · 对话 "+chats+" 次 · 协作 "+coops+" 次）";
+    }
+    private void showBondMemories(Player actor){
+        var bond=readBond(actor);
+        actor.sendMessage("§6§m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+        actor.sendMessage("§6✦ 【伙伴友情与共同经历】");
+        actor.sendMessage("§e"+formatBondLine(bond));
+        if(bond!=null&&bond.has("recentMemories")&&bond.get("recentMemories").isJsonArray()&&!bond.getAsJsonArray("recentMemories").isEmpty()){
+            actor.sendMessage("§b最近一起留下的回忆：");
+            for(var el:bond.getAsJsonArray("recentMemories")){
+                var row=el.getAsJsonObject();
+                String kind="coop_action_completed".equals(row.has("kind")?row.get("kind").getAsString():"")?"§a[协作] ":"§f[回忆] ";
+                actor.sendMessage("  "+kind+"§7"+(row.has("summary")?row.get("summary").getAsString():""));
+            }
+        }else{
+            actor.sendMessage("§7还没有留下共同回忆：靠近叫她的名字聊聊天、开启护卫一起打怪、选职业学技能，或用女神相机合拍留影吧！");
+        }
+        actor.sendMessage("§7成长途径：① 语音/附近聊天提升熟悉度 ② 护卫打怪/试炼塔/同行提升默契信任 ③ 选职业+学技能+配装备共同升级 ④ 女神相机留影与公开日记珍藏共同经历。");
+        actor.sendMessage("§6§m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    }
     private JsonObject status(Player actor){
         try{return invoke(actor,null,"","");}
         catch(Exception incompatible){return new JsonObject();}
@@ -155,6 +206,10 @@ final class GuideCompanionMenu {
         }
         if(payload.startsWith("voices:")){
             menus.open(actor,Page.GUIDE_COMPANION,payload);
+            return;
+        }
+        if(payload.equals("bond-memory")){
+            showBondMemories(actor);
             return;
         }
         if(payload.equals("rename-help")){

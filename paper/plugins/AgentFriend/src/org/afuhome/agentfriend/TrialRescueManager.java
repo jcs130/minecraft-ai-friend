@@ -110,7 +110,8 @@ final class TrialRescueManager implements Listener {
     }
     private boolean same(Team team, Down d) { return team != null && team.id.equals(d.team); }
     private boolean onboardingPractice(Team team) {
-        return team != null && team.id.startsWith("tower:") && plugin.dungeon().isOnboardingPractice();
+        return team != null && team.id.startsWith("tower:")
+                && plugin != null && plugin.dungeon() != null && plugin.dungeon().isOnboardingPractice();
     }
     private boolean rescueEnabled(Team team, Player p) {
         return team != null && (team.members.size() >= 2 || ResidentCli.isResident(p.getUniqueId())
@@ -339,6 +340,8 @@ final class TrialRescueManager implements Listener {
                         Player helper=ResidentCli.fromEntity(rescuer);if(helper!=null) {
                             helper.sendMessage("§e[系统·队友救援] 正在救援 " + p.getName() + "，保持4格内10秒即可复活队友。");
                             helper.sendMessage("MC_TRIAL_RESCUE status=rescuing target=" + id + " radius=4 seconds=10");
+                        } else {
+                            CompanionTravelAccess.notifyTrialEvent(rescuer.getUniqueId(), id, "rescue_start", p.getName());
                         }
                         p.sendMessage("§a[队友救援] " + rescuer.getName() + " 正在救你，请看上方绿色救援进度条。");
                     }
@@ -392,6 +395,9 @@ final class TrialRescueManager implements Listener {
         }
         remove(id); restoreHealth(p); persist();
         audit(d, "revived", reason);
+        if ("native_companion".equals(reason) && d.rescuer != null) {
+            CompanionTravelAccess.notifyTrialEvent(d.rescuer, id, "rescue_done", p.getName());
+        }
         if(reason.equals("nearby_teammate")&&d.rescuer!=null&&plugin.lifeChallenges()!=null)plugin.lifeChallenges().rescued(d.rescuer,id);
         if(reason.equals("nearby_teammate")&&d.rescuer!=null&&plugin.siteDungeons()!=null)
             plugin.siteDungeons().support(ResidentCli.find(d.rescuer),p);
@@ -424,15 +430,17 @@ final class TrialRescueManager implements Listener {
         if(ResidentCli.isResident(p.getUniqueId()))try{ResidentCli.nativeCall("downed",new Class[]{UUID.class,boolean.class},p.getUniqueId(),hold);}catch(ReflectiveOperationException failure){throw new IllegalStateException("resident_rescue_unavailable",failure);}
     }
     private boolean teleport(Player p, Location target) {
+        Location safe = plugin.dungeon() != null ? plugin.dungeon().ensureSafeLocation(target) : target;
         internalTeleports.add(p.getUniqueId());
-        try { return p.teleport(target); } finally { internalTeleports.remove(p.getUniqueId()); }
+        try { return p.teleport(safe); } finally { internalTeleports.remove(p.getUniqueId()); }
     }
     private void recover(Player p) {
         Recovery recovery = recoveries.get(p.getUniqueId());
         if (recovery == null || !p.isOnline() || p.isDead()) return;
         Team current = team(p.getUniqueId());
         boolean stay = !recovery.relocate && current != null && current.id.equals(recovery.team);
-        if (!stay && (!AgentFriendPlugin.safeLanding(recovery.exit.getBlock()) || !teleport(p, recovery.exit))) return;
+        Location safeExit = plugin.dungeon() != null ? plugin.dungeon().ensureSafeLocation(recovery.exit) : recovery.exit;
+        if (!stay && (!DungeonManager.isSafeStandSpot(safeExit) && !AgentFriendPlugin.safeLanding(safeExit.getBlock()) || !teleport(p, safeExit))) return;
         recoveries.remove(p.getUniqueId()); restoreHealth(p); persist();
         p.sendMessage("§e已结束倒地状态并安全恢复；已赢得的奖励保留在个人箱。");
         p.sendMessage("MC_TRIAL_RESCUE status=recovered health=" + p.getHealth());

@@ -17,6 +17,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.entity.Enemy;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
@@ -34,12 +35,22 @@ import org.bukkit.scheduler.BukkitTask;
 
 /** Only world-entity visibility is filtered; the server retains normal gameplay and tab-list identity. */
 public final class AgentVisionPlugin extends JavaPlugin implements Listener, AgentVisionBridge.Reveals {
+    private static final double NEARBY_ENEMY_RANGE_SQUARED = 32 * 32;
+
     private static final class Target {
         final Entity entity;
+        final OcclusionGrace occlusion;
         boolean hidden;
         long nextCheck;
         long revealUntil;
-        Target(Entity entity) { this.entity = entity; }
+        Target(Entity entity) {
+            this.entity = entity;
+            occlusion = entity instanceof Enemy ? new OcclusionGrace() : null;
+        }
+
+        void clearOcclusion() {
+            if (occlusion != null) occlusion.clear();
+        }
     }
 
     private static final class Viewer {
@@ -153,16 +164,20 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
         if (viewer == null || entity == viewer.player || !ordinary(entity)) return;
         Target target = viewer.target(entity);
         if (viewer.approvedSpawn == target) return; // Same synchronous result, no duplicate ray work on showEntity.
+        // A native re-pairing is a new delivery. An old visible decision must
+        // not let a now-occluded enemy spawn after leaving native tracking.
+        boolean checkNewPair = target.occlusion != null && target.occlusion.seen();
+        target.clearOcclusion();
         // A rejected spatial pairing can be retried by Paper every tick. Reuse
         // this filter's current decision instead of treating budget deferral as
         // a new hide of an already-visible player.
-        if (target.nextCheck > Bukkit.getCurrentTick()) {
+        if (!checkNewPair && target.nextCheck > Bukkit.getCurrentTick()) {
             if (target.hidden) { event.setCancelled(true); forgetCancelledPair(viewer, target); }
             return;
         }
         boolean visible;
         if (target.revealUntil > System.currentTimeMillis()) visible = true;
-        else if (reserve()) visible = visible(viewer, target);
+        else if (reserve()) visible = visible(viewer, target, false);
         else { deferrals++; visible = false; }
         target.nextCheck = Bukkit.getCurrentTick() + interval;
         if (!visible) {
@@ -181,13 +196,33 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
         tracking.forgetCancelledPair(viewer.player, target.entity);
     }
 
-    private boolean visible(Viewer viewer, Target target) {
+    private boolean visible(Viewer viewer, Target target, boolean allowRetention) {
         long start = System.nanoTime();
         try {
             var observer = ((CraftPlayer) viewer.player).getHandle();
             var entity = ((CraftEntity) target.entity).getHandle();
-            if (entity.level() != observer.level() || observer.distanceToSqr(entity) > radiusSquared) return false;
-            return NearbyEntities.visibleTo(observer, entity);
+            double distance = observer.distanceToSqr(entity);
+            if (entity.level() != observer.level() || distance > radiusSquared) {
+                target.clearOcclusion();
+                return false;
+            }
+            boolean sight = NearbyEntities.visibleTo(observer, entity);
+            if (target.occlusion == null) return sight;
+
+            // Keep the shared sight test, including eye and partial-body
+            // samples. Only its short-lived geometric failure can be delayed.
+            boolean nearby = distance <= NEARBY_ENEMY_RANGE_SQUARED && entity.isAlive() && observer.isAlive()
+                    && !entity.isInvisible() && !entity.isInvisibleTo(observer);
+            if (sight) {
+                target.occlusion.markVisible(nearby);
+                return true;
+            }
+            if (allowRetention && nearby && !target.hidden && target.occlusion.seen()
+                    && viewer.player.canSee(target.entity) && tracking.paired(viewer.player, target.entity)) {
+                return target.occlusion.retain(System.nanoTime());
+            }
+            target.clearOcclusion();
+            return false;
         } finally {
             long duration = System.nanoTime() - start;
             tickWorkNanos += duration;
@@ -266,8 +301,11 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
             viewer.pending.addLast(target);
             if (Bukkit.getCurrentTick() < target.nextCheck) continue;
             if (!reserve()) { deferrals++; break; }
-            boolean visible = target.revealUntil > System.currentTimeMillis() || visible(viewer, target);
-            target.nextCheck = Bukkit.getCurrentTick() + interval;
+            boolean visible = target.revealUntil > System.currentTimeMillis();
+            if (visible) target.clearOcclusion(); // A paid outline is separate visibility evidence.
+            else visible = visible(viewer, target, true);
+            boolean checkingOcclusion = target.occlusion != null && target.occlusion.pending();
+            target.nextCheck = Bukkit.getCurrentTick() + (checkingOcclusion ? 1 : interval);
             if (visible) restore(viewer, target); else hide(viewer, target);
         }
         lastVisits = visits;
@@ -279,26 +317,31 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
     private void hide(Viewer viewer, Target target) {
         if (target.hidden) return;
         target.hidden = true;
-        if (target.entity instanceof Player) {
-            // CraftPlayer.hideEntity also removes a player from the tab list.
-            // Spatial visibility must only remove the entity pairing; onTrack
-            // prevents Paper from pairing it again while the target is hidden.
-            tracking.hidePlayer(viewer.player, (Player) target.entity);
-        } else viewer.player.hideEntity(this, target.entity);
-        hides++;
+        if (!viewer.player.isOnline() || target.entity == null || !target.entity.isValid() || target.entity.isDead()) return;
+        try {
+            if (target.entity instanceof Player) {
+                // CraftPlayer.hideEntity also removes a player from the tab list.
+                // Spatial visibility must only remove the entity pairing; onTrack
+                // prevents Paper from pairing it again while the target is hidden.
+                tracking.hidePlayer(viewer.player, (Player) target.entity);
+            } else viewer.player.hideEntity(this, target.entity);
+            hides++;
+        } catch (RuntimeException ignored) { }
     }
 
     private void restore(Viewer viewer, Target target) {
         if (!target.hidden) return;
         target.hidden = false;
+        if (!viewer.player.isOnline() || target.entity == null || !target.entity.isValid() || target.entity.isDead()) return;
+        if (viewer.player.getWorld() != target.entity.getWorld()) return;
         viewer.approvedSpawn = target;
         try {
             if (target.entity instanceof Player other) {
                 tracking.restorePlayer(viewer.player, other);
             } else viewer.player.showEntity(this, target.entity);
-        }
+            shows++;
+        } catch (RuntimeException ignored) { }
         finally { viewer.approvedSpawn = null; }
-        shows++;
     }
 
     private void removeViewer(Viewer viewer, boolean restore) {
@@ -314,6 +357,7 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
         if (viewer == null || !ordinary(entity) || player.getWorld() != entity.getWorld()) return;
         Target target = viewer.target(entity);
         // Only a server-side paid spell invokes this service. Renewed every 10 ticks, revoked on spell end.
+        target.clearOcclusion();
         target.revealUntil = active ? System.currentTimeMillis() + 1500 : 0;
         if (active) restore(viewer, target);
         else target.nextCheck = 0; // Recheck under the shared budget; ending 64 outlines must not run 64 extra rays here.

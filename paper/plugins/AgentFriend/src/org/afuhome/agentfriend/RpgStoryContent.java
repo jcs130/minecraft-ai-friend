@@ -17,7 +17,7 @@ final class RpgStoryContent {
     final List<RpgStoryRules.Chapter> chapters;
     final List<Npc> npcs;
     final List<Side> sides;
-    private static final Set<String> ACTIONS=Set.of("none","progress","rules","supplies","backpack","rewards","skills","guide","route","tasks","photo","encounter");
+    private static final Set<String> ACTIONS=Set.of("none","progress","rules","supplies","backpack","rewards","skills","guide","route","tasks","photo","encounter","carriage");
     private RpgStoryContent(String title,int revision,boolean enabled,List<RpgStoryRules.Chapter> chapters,List<Npc> npcs,List<Side> sides){
         this.title=title;this.revision=revision;this.enabled=enabled;this.chapters=List.copyOf(chapters);this.npcs=List.copyOf(npcs);this.sides=List.copyOf(sides);
     }
@@ -69,9 +69,13 @@ final class RpgStoryContent {
             Object item=entry.get("item"),amount=entry.get("amount");
             if(item!=null)rewards.add(new RpgStoryRules.RewardItem(String.valueOf(item).toUpperCase(Locale.ROOT),amount instanceof Number n?n.intValue():1));
         }
-        return new RpgStoryRules.Chapter(id,text(c,"title",60),text(c,"introduction",480),ids(c,"requires",8),stages,rewards);
+        String prologue=c.getString("prologue","");
+        String epilogue=c.getString("epilogue","");
+        return new RpgStoryRules.Chapter(id,text(c,"title",60),text(c,"introduction",480),ids(c,"requires",8),stages,rewards,prologue,epilogue);
     }
     static String freeze(RpgStoryRules.Chapter chapter){var y=new YamlConfiguration();y.set("id",chapter.id());y.set("title",chapter.title());y.set("introduction",chapter.introduction());y.set("requires",chapter.requires());
+        if(!chapter.prologue().isEmpty())y.set("prologue",chapter.prologue());
+        if(!chapter.epilogue().isEmpty())y.set("epilogue",chapter.epilogue());
         if(!chapter.rewards().isEmpty()){var list=new ArrayList<Map<String,Object>>();for(var r:chapter.rewards())list.add(Map.of("item",r.material(),"amount",r.amount()));y.set("rewards",list);}
         for(var stage:chapter.stages()){String b="stages."+stage.id()+".";y.set(b+"title",stage.title());y.set(b+"kind",stage.kind().name());y.set(b+"reference",stage.reference());y.set(b+"description",stage.description());y.set(b+"next-command",stage.nextCommand());
             if(stage.target()!=null){y.set(b+"target.world",stage.target().world());y.set(b+"target.x",stage.target().x());y.set(b+"target.y",stage.target().y());y.set(b+"target.z",stage.target().z());if(!stage.target().label().isEmpty())y.set(b+"target.label",stage.target().label());}

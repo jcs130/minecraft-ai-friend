@@ -17,10 +17,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 public final class FolkwaysWorksiteFactsTest {
-    private static final String WORLD = "qiandengji:folkways_settlement";
-    private static final Vec3 HERE = new Vec3(0, 64, 0);
-    private static final BlockPos FORGE = new BlockPos(8, 64, 2);
-    private static final BlockPos FIRST_PLOT = new BlockPos(6, 63, 7);
+    private static final String WORLD = "minecraft:overworld";
+    private static final Vec3 HERE = new Vec3(-557, 67, -451);
+    private static final BlockPos FORGE = new BlockPos(-557, 67, -452);
+    private static final BlockPos FIRST_PLOT = new BlockPos(-554, 66, -449);
     private static final BlockPos SECOND_PLOT = FIRST_PLOT.south();
     private static final UUID BODY = UUID.fromString("2728e064-3b52-46b0-9119-8ea51cb4ba78");
     private static final UUID SPEAKER = UUID.fromString("da05120e-28ee-4d12-a83a-88504a6f0a74");
@@ -44,7 +44,7 @@ public final class FolkwaysWorksiteFactsTest {
         world.put(SECOND_PLOT, Blocks.DIRT.defaultBlockState());
         world.put(SECOND_PLOT.above(), Blocks.AIR.defaultBlockState());
         // This street chest is outside the registered observation even when it is nearby.
-        world.put(new BlockPos(0, 64, 4), Blocks.CHEST.defaultBlockState());
+        world.put(new BlockPos(-559, 67, -452), Blocks.CHEST.defaultBlockState());
         var snapshot = FolkwaysWorksiteFacts.observe(WORLD, HERE, at -> {
             reads.add(at);
             return world.get(at);
@@ -90,9 +90,9 @@ public final class FolkwaysWorksiteFactsTest {
         var noEntity = FolkwaysWorksiteFacts.observe(WORLD, HERE, world::get,
             at -> new FolkwaysWorksiteFacts.Furnace(true, null, null)).toJson().getAsJsonObject("furnace");
         require(noEntity.get("lit").getAsBoolean() && !noEntity.has("cooking"), "missing entity does not imply idle");
-        require(FolkwaysWorksiteFacts.observe("minecraft:overworld", HERE,
+        require(FolkwaysWorksiteFacts.observe("minecraft:the_nether", HERE,
             at -> {throw new AssertionError("foreign world read");}, at -> null).toJson().size() == 0, "foreign world");
-        require(FolkwaysWorksiteFacts.observe(WORLD, new Vec3(64, 64, 64),
+        require(FolkwaysWorksiteFacts.observe(WORLD, new Vec3(-490, 67, -451),
             at -> {throw new AssertionError("distant world read");}, at -> null).toJson().size() == 0, "far worksite");
         results.println("Folkways worksite facts: " + checks + " checks passed");
     }

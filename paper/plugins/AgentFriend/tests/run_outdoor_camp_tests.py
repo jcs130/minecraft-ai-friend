@@ -216,7 +216,7 @@ class SiteDungeonManager {
  }
  static class Edits {Set<String> failures=new HashSet<>(),pending=new HashSet<>();boolean failed(String key){return failures.contains(key);}boolean dirty(String key){return pending.contains(key);}}
  static class Plugin {
-  Config config=new Config();Edits edits=new Edits();Config getConfig(){return config;}Edits dungeonEdits(){return edits;}
+  Config config=new Config();Edits edits=new Edits();Config getConfig(){return config;}void saveConfig(){}Edits dungeonEdits(){return edits;}
   boolean isDowned(Player p){return p.downed;}boolean isObserver(Player p){return p.observer;}boolean trustedBlockEditor(Player p){return true;}
   boolean dungeonParticipant(Player p){return p.dungeon;}boolean pvpParticipant(Player p){return p.pvp;}
   java.util.logging.Logger getLogger(){return java.util.logging.Logger.getLogger("offline-checkpoint-probe");}
@@ -519,7 +519,8 @@ def main():
         for name, data in inputs.items()}, indent=2), encoding='utf8')
     audit(source, outpost)
     signatures = [
-        'private static boolean wildCamp(Site site)', 'private static Site campArena(Site site)',
+        'private static boolean isLegacySurveyedCamp(Site site)', 'private static boolean wildCamp(Site site)', 'private static Site campArena(Site site)',
+        'private boolean isZombieFaultedRun(Run r,long now)',
         'private static boolean cryptSite(Site site)', 'private static boolean sameArena(Site site)',
         'private static boolean pendingDifficultyChoice(String action,String reason,Map<String,?> detail)',
         'private static boolean difficultyPoseStable(Location before,Location after)',

@@ -223,7 +223,7 @@ final class NpcSocial {
         var modes=new JsonArray();
         modes.add("native");
         modes.add("text");
-        if(plugin.socialVoiceReady(residents.profile(body),speaker))modes.add("speech");
+        if((!scope.equals("private") || automatic) && plugin.socialVoiceReady(profile,speaker))modes.add("speech");
         row.add("replyModes",modes);
         row.addProperty("message", message);
         row.addProperty("channel", scope);
@@ -345,11 +345,18 @@ final class NpcSocial {
                     && mode!=null && reply.codePoints().noneMatch(cp -> Character.isISOControl(cp) || cp == 0xA7);
             var body = residents.live(profile.id());
             boolean currentVillager=profile.residentId()==null || residents.privateVillagerTurn(profile.id(),source.player().getUniqueId(),request.toString());
-            if (valid && currentVillager && (privateDialogue && !source.automatic() || residents.hears(source.player(), body, profile))) {
+            boolean explicitPrivate = privateDialogue && !source.automatic();
+            if (valid && currentVillager && (explicitPrivate || residents.hears(source.player(), body, profile))) {
+                long deliveredAt = System.currentTimeMillis();
                 String line=(privateDialogue ? "[私聊] " : "[附近] ")
                     +profile.display()+"："+reply;
-                boolean caption=NpcDialoguePolicy.replyCaption(profile.kind(),mode);
-                if(caption){source.player().sendMessage(line);plugin.hostedNpcBubble(profile,source.player(),reply);}
+                boolean caption=explicitPrivate || NpcDialoguePolicy.replyCaption(profile.kind(),mode);
+                if(explicitPrivate){
+                    var privateReply = new NpcPrivateReply(request, profile.id(), source.player().getUniqueId(), deliveredAt, reply);
+                    source.player().sendMessage(privateReply.caption(profile.display()));
+                    plugin.sendNpcPrivateReply(source.player(), privateReply);
+                    submitted.addProperty("messageId", privateReply.messageId());
+                } else if(caption){source.player().sendMessage(line);plugin.hostedNpcBubble(profile,source.player(),reply);}
                 Map<UUID,Player> heard=new HashMap<>();
                 heard.put(source.player().getUniqueId(),source.player());
                 if(!privateDialogue) for (Player nearby : body.getWorld().getPlayers()) {
@@ -361,11 +368,11 @@ final class NpcSocial {
                 }
                 submitted.addProperty("status", "answered");
                 submitted.addProperty("reply", reply);
-                submitted.addProperty("completedAt", System.currentTimeMillis());
-                submitted.addProperty("replyMode",mode);
+                submitted.addProperty("completedAt", deliveredAt);
+                submitted.addProperty("replyMode",explicitPrivate?"text":mode);
                 submitted.addProperty("captionRecipients",caption?heard.size():0);
                 submitted.addProperty("hearingVerified",false);
-                if(!mode.equals("text")){
+                if(!explicitPrivate && !mode.equals("text")){
                     String speech=null;
                     try{speech=plugin.speakSocialReply(profile,request,reply,source.player(),privateDialogue,heard);}
                     catch(RuntimeException unavailable){plugin.getLogger().fine("Social reply audio unavailable for request "+request);}

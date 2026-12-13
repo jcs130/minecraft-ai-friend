@@ -17,7 +17,11 @@ final class LocationOutput {
             case "world_nether" -> "下界";
             case "world_the_end" -> "末地";
             case "aincrad" -> "艾恩葛朗特";
-            default -> world.getName();
+            case "cloud_citadel", "qiandengji:cloud_citadel" -> "千灯云城";
+            default -> switch (world.getKey().toString()) {
+                case "qiandengji:cloud_citadel" -> "千灯云城";
+                default -> world.getName();
+            };
         };
     }
 
