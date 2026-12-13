@@ -50,7 +50,7 @@ steps:
     message: 跟着 BossBar 与脚下光粒指引完成委托阶段，完成后继续主线战役。
   complete:
     title: 向艾恩葛朗特与千灯云城进发！
-    message: 穿过千灯主城城门突破艾恩葛朗特第一层，再登临千灯云城与高阶遗迹，和伙伴一起书写传奇吧！
+    message: 备好盾牌、食物和职业技能，和伙伴穿过千灯主城城门，前往艾恩葛朗特·起始之城挑战第一层。之后可登临千灯云城与高阶遗迹。
 release-revision: 14
 release-notice:
 - '【千灯纪玩法速览】公会委托 /mycli guild board｜试炼塔 /mycli goto arena｜艾恩葛朗特 /warp aincrad（首层副本 -315,67,-5）｜千灯云城 /warp cloud｜玩法目录 /mycli world list'
