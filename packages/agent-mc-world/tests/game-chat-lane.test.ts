@@ -198,3 +198,13 @@ it('preserves verified contact metadata in the public host communication project
   expect(projected?.meta).toEqual(allowed);
   expect(minecraftCommunicationEvent({ ...event, meta: { ...meta, direction: 'outgoing' } })).toBeUndefined();
 });
+
+it('routes a name immediately followed by a first-person proposal about the addressee', () => {
+  const self = ['小橙'], peers = ['小蓝','小橙子'];
+  expect(gameChatAddress('小橙我要把你营地上面的平台拆了，不好看', self, peers)).toBe('self');
+  expect(gameChatAddress('小橙我想跟你一起走', self, peers)).toBe('self');
+  expect(gameChatAddress('小蓝我要把你家的门装好，小橙知道吗', self, peers)).toBe('other');
+  expect(gameChatAddress('小橙子我准备去你家', self, peers)).toBe('other');
+  expect(gameChatAddress('小橙我认识，刚见过她', self, peers)).toBe('none');
+  expect(gameChatAddress('我听见小橙说我要把你家门装上', self, peers)).toBe('none');
+});
