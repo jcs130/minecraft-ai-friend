@@ -1,6 +1,6 @@
 {
   "name": "agent-mc-world",
-  "version": "0.5.7-rc.160-preview.357",
+  "version": "0.5.7-rc.160-preview.358",
   "type": "module",
   "description": "Independent Mineflayer execution client for Agents, with MCP, SDK and optional server capability packs",
   "repository": {
@@ -50,6 +50,10 @@
     "./motion-review": {
       "types": "./dist/types/src/client/motion-review.d.ts",
       "default": "./dist/runtime/src/client/motion-review.js"
+    },
+    "./autonomy": {
+      "types": "./dist/types/src/client/autonomy.d.ts",
+      "default": "./dist/runtime/src/client/autonomy.js"
     },
     "./command-repetition": {
       "types": "./dist/types/src/client/command-repetition.d.ts",

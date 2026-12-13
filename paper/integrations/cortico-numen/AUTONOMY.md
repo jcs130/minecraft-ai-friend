@@ -1,0 +1,11 @@
+# Numen autonomy on Cortico World API 6
+
+Install cortico-world-numen 0.2.19-autonomy.2 with the verified agent-mc-world preview.358 build. Check the named exports ActivityPlanner and AutonomyRecoveryPolicy in agent-mc-world/autonomy. Enable worlds.numen.autonomyRecovery only on an autonomous seat. This extension includes the trade, container, sequence, command outcome and navigation changes from the 0.2.18 seat. An inactive integration does not import the SDK.
+
+On attachment the adapter requests a local recovery_check for a single hint on the normal ready turn. It checks ownership, availability, outstanding actions, skill sequence and journal head. At most 64 records from this single-server body's dispatch journal are considered. Only consistent typed first-page self journal reads from the past 24 hours can supply a historical clue. It cannot be used as proof of current progress or permission. Keep the same private journal for this seat only. Older uncertain effects still require reconciliation by their original IDs.
+
+A local digest of output deltas detects identical non-action turns. Single reads and terminal refusals also have bounded signatures. A new event, interruption, disconnect or handoff invalidates pending hints. Each hint is a deferred piggyback on an existing turn. There is no second timer, inference loop or automatic dispatch. The original persona heartbeat continues.
+
+The SDK ranks inspection, local exploration and material preparation. A verified failed step can change this ranking. Native sequence results require a registered original submission, the same parent and deterministic child IDs, matching skill order and terminal status. A verified craft at the end of a successful sequence renews the recovery allowance. A successful trip can inform route choice but does not establish RPG progress. Only player-authorized cooperative work is eligible. Live status, inventory, task progress, and original receipts remain authoritative.
+
+Run the Python suite in SOURCE.md and use tsx --test tests/autonomy.test.mts with the installed SDK. During a canary distinguish delivery of a hint from a real tool dispatch, verified world change and server task advancement. Keep one body controller. Roll back the extension and feature flag while retaining current saves, receipts, memory and permissions.

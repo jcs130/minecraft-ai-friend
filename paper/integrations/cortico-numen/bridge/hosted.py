@@ -17,16 +17,17 @@ from agent_mc_harness.models import BodyAction, Scope
 from backpack import backpack_intent, make_backpack, project_backpack, read_backpack
 from container_view import CONTAINER, validate_container
 from gameplay import command_display, gameplay_receipt, make_action
-from goal_attempts import GoalAttempts, command_goal
+from goal_attempts import GoalAttempts, SHOP_BROKE_GOAL, command_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
 from tracked_travel import project_travel, read_travel, skipped_travel, tracked_command, travel_target
+from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody
 from recovery import Control
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
 
 DIRECT = {"inventory", "move", "attack", "equip", "chat", "stop", "command"}
-NATIVE = {"nourish", "survey", CONTAINER}
+NATIVE = {"nourish", "survey", CONTAINER, TRADE}
 GAMEPLAY = {"adventure_query", "adventure_action", "craft_torches", "craft", "use_item", "skills", "cast"}
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,48}")
 RECEIPT_READ_STATES = frozenset({
@@ -172,6 +173,12 @@ async def serve(file):
 
     async def handle(message):
         op = message.pop("op", None)
+        if op == "recovery_check":
+            from autonomy import idle_owned_body
+            if not idle_owned_body(owns_social_body, actions_in_flight, skills, journal, body_id):
+                return {"idle": False}
+            from objective_evidence import read_objective_evidence
+            return {"idle": True, "history": read_objective_evidence(journal, body_id, config["serverId"])}
         if op in {"skill_submit", "skill_status"}:
             rid = message.get("request_id")
             if rid is not None and (not isinstance(rid, str) or not REQUEST_ID.fullmatch(rid)):
@@ -182,7 +189,8 @@ async def serve(file):
                 raise ValueError("invalid_request_id")
             if actions_in_flight and not skills.busy:
                 return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
-            return skills.submit(rid, message.get("steps"))
+            return await skills.submit_with_read_back(rid, message.get("steps"),
+                                                      can_submit=lambda: not actions_in_flight or skills.busy)
         if op in {"social_reply", "social_result"}:
             if social is None:
                 return {"status": "rejected", "reason": "social_dialogue_not_configured", "terminal": True}
@@ -274,6 +282,8 @@ async def serve(file):
                 raise ValueError("action_not_available")
             if action.name == CONTAINER:
                 validate_container(action.args)
+            elif action.name == TRADE:
+                validate_trade(action.args)
         if action.verb == "command":
             line = action.args.get("line", "")
             if not isinstance(line, str) or len(line) > 256 or any(ord(char) < 32 for char in line):
@@ -295,7 +305,29 @@ async def serve(file):
         goal = ("travel:" + target.casefold(), 15) if target else (
             command_goal(action.args["line"]) if action.verb == "command" else None)
         if goal is not None:
-            duplicate = attempts.duplicate(*goal, legacy_command=action.args["line"])
+            is_shop_buy = goal[0].startswith("command:trade_shop_buy:")
+            is_trade_board = goal[0].startswith("command:trade_board:")
+            if is_shop_buy:
+                broke = attempts.duplicate(SHOP_BROKE_GOAL, 180, rejected_only=True)
+                if broke is not None:
+                    original_id, _, _, retry_after_ms = broke
+                    return {
+                        "request_id": original_id,
+                        "status": "rejected",
+                        "terminal": True,
+                        "reason": "insufficient_balance_cooldown",
+                        "dispatch_skipped": True,
+                        "retry_allowed": False,
+                        "retry_after_ms": retry_after_ms,
+                        "text": "Gold balance was recently 0.0; do not repeat /mycli trade shop buy. Earn gold via quests or /mycli trade recycle list, or use numen_trade with a nearby villager/Shopkeeper using emeralds.",
+                        "next_safe_command": "/mycli trade recycle list",
+                    }
+            duplicate = attempts.duplicate(
+                *goal,
+                legacy_command=action.args["line"],
+                rejected_only=(is_shop_buy or is_trade_board),
+                reasons=({"trade_empty_query"} if is_trade_board else None),
+            )
             if duplicate is not None:
                 original_id, receipt, reason, retry_after_ms = duplicate
                 original_action = saved_action(original_id)
@@ -317,10 +349,15 @@ async def serve(file):
                 previous = receipt_view(original_action, receipt) if receipt else {
                     "request_id": original_id, "status": "unknown", "terminal": False,
                 }
-                return {**previous, "reason": reason, "dispatch_skipped": True,
-                        "retry_allowed": False, "retry_after_ms": retry_after_ms,
+                next_cmd = (receipt.data or {}).get("next_safe_command") if receipt and isinstance(receipt.data, dict) else None
+                if goal[0].startswith("command:guild exam start "):
+                    next_cmd = "/mycli guild exam status"
+                return {**previous,
+                        "reason": ("same_trade_board_cooldown" if is_trade_board
+                                   else ("same_rejected_command_cooldown" if is_shop_buy else reason)),
+                        "dispatch_skipped": True, "retry_allowed": False, "retry_after_ms": retry_after_ms,
                         "next_safe_read": "numen_result",
-                        **({"next_safe_command": "/mycli guild exam status"} if goal[0].startswith("command:guild exam start ") else {})}
+                        **({"next_safe_command": next_cmd} if next_cmd else {})}
         if skills.busy and verb != "stop":
             return {"request_id": rid, "status": "rejected", "terminal": True,
                     "reason": "skill_sequence_active_use_numen_queue"}
@@ -355,6 +392,8 @@ async def serve(file):
             else:
                 result = gameplay_receipt(action, await body.act(action))
             journal.settle(body_id, result)
+            if action.verb == "command" and result.status == "rejected" and isinstance(result.data, dict) and result.data.get("reason") == "insufficient_balance":
+                attempts.remember(SHOP_BROKE_GOAL, rid)
             return receipt_view(action, result)
 
     async def respond(message):

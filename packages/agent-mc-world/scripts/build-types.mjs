@@ -64,7 +64,11 @@ while (pending.length) {
   }
   for (const { file, text } of emitted) {
     await mkdir(dirname(file), { recursive: true });
-    const relocated = text.replace(/(['"])([^'"\r\n]+)\1/g, (all, quote, spec) => {
+    const imports = ts.preProcessFile(text, true).importedFiles;
+    // Do not turn discriminants such as backend: 'mineflayer' into file paths.
+    const specifiers = new Set(imports.map(entry => entry.pos));
+    const relocated = text.replace(/(['"])([^'"\r\n]+)\1/g, (all, quote, spec, offset) => {
+      if (!specifiers.has(offset)) return all;
       const resolved = ts.resolveModuleName(spec, path, options, host).resolvedModule?.resolvedFileName;
       const native = resolved && nativeTarget(resolved);
       if (!native) return all;
@@ -73,7 +77,7 @@ while (pending.length) {
       return quote + target + quote;
     });
     await writeFile(file, relocated.replace(/(['"])([^'"\r\n]*?)\.ts\1/g, '$1$2.js$1').replace(/(['"])([^'"\r\n]*?)\.mts\1/g, '$1$2.mjs$1'));
-    for (const imported of ts.preProcessFile(text, true).importedFiles) {
+    for (const imported of imports) {
       const dependency = ts.resolveModuleName(imported.fileName, path, options, host).resolvedModule?.resolvedFileName;
       if (dependency) {
         const within = relative(root, dependency).replaceAll('\\', '/');
