@@ -212,8 +212,8 @@
     ],
     "runtimeRegistryVersion": 1,
     "missingExactMaterials": "automatic-compatible-materials-with-actual-connection-registry",
-    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-b7d46fb9/mc-visual-console-java-1.21.1-b7d46fb9-compatible.tgz",
-    "distribution": "Viewer release b7d46fb9. Rebuilt Java 1.20.6, 1.21.1, 1.21.5 and 1.21.11 browser bundles. Console, monitor, game assets and deferred audio remain from previousFrozenInput. External 26.1 overlay was not rebuilt."
+    "downloadUrl": "https://github.com/jcs130/mc-visual-console/releases/download/viewer-java-1.21.1-791bcaa2/mc-visual-console-java-1.21.1-791bcaa2-compatible.tgz",
+    "distribution": "Viewer release 791bcaa2. Rebuilt Java 1.20.6, 1.21.1, 1.21.5 and 1.21.11 browser bundles. Console, monitor, game assets and deferred audio remain from previousFrozenInput. External 26.1 overlay was not rebuilt."
   },
   "core": {
     "source": "core/",

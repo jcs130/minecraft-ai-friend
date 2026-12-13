@@ -46,6 +46,13 @@ describe('explicit host method practice service',()=>{
     expect(brief('experience.agg1')).toContain('"experience"');
     expect(brief('inv1.a1')).toContain(JSON.stringify(files));
   });
+  it('describes stack arrays and async block reads to the resource patcher',()=>{
+    const capability=resourcePracticeCapability();
+    expect(capability).toContain('inventory is Array<{name:string,count:number}>');
+    expect(capability).toContain('entities is Array<{item?:{name:string,count:number}}>');
+    expect(capability).toContain('await bot.blockAt');
+    expect(capability).toContain('pickup.item and collect.block take the name string');
+  });
   it('probes a corrected script on a drop and a held-out block through the named resource environment',async()=>{
     const r=rig();
     const acquisition=createResourceMethodPractice({directory:join(r.directory,'resources'),binding:{
