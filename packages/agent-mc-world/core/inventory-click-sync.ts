@@ -1,3 +1,4 @@
+import { classifyItem } from './item-categories.ts';
 import { onConnectionEnd } from './connection-end.ts';
 /** Inventory clicks complete only after a server snapshot includes their slots and cursor. */
 import { createRequire } from 'node:module';
@@ -114,11 +115,23 @@ export function assertAuthoritativeInventoryCursor(bot: Bot, window: Window,
   }
 }
 
+/** Never guess the first empty slot after a partial resync. The server frame
+ * and live window must agree on the destination before any click is attempted. */
+export function confirmedCursorDestination(bot: Bot, window: Window, start: number, end: number): number {
+  const state = states.get(bot);
+  const frame = state?.authority.get(window);
+  if (!state?.decode || !frame) return -1;
+  for (let slot = start; slot < end; slot++) {
+    if (!window.slots[slot] && frame.items[slot] !== undefined && state.decode(frame.items[slot]) === null) return slot;
+  }
+  return -1;
+}
+
 const VALUABLE_CURSOR_ITEM_RE = /^(?:diamond_|netherite_|iron_|golden_)|(?:_sword|_pickaxe|_axe|_shovel|_hoe|bow|crossbow|shield|elytra|totem_of_undying|trident|mace)$/u;
 
 export function inventoryCursorRecoveryHint(item: { name: string; count: number }): string {
   const returnHint = '有空格优先 {"skill":"organize","returnCursor":true,"includeHotbar":true} 仅归还光标。';
-  if (VALUABLE_CURSOR_ITEM_RE.test(item.name)) {
+  if (classifyItem(item).protected || VALUABLE_CURSOR_ITEM_RE.test(item.name)) {
     return `光标仍持有重要物品 ${item.name}×${item.count}。${returnHint}背包满时可直接 {"skill":"toss","item":"<包内低价值物品>","count":64} 自动把光标物品安全换回背包并丢弃该格，不要误丢 ${item.name}。`;
   }
   const discard = { skill: 'toss', item: item.name, count: Math.min(64, item.count), cursor: true };

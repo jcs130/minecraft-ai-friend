@@ -9,6 +9,7 @@
  * 实现分在 skills-*.ts 各族,`runSkill` 是唯一派发口。公共面经本文件转口,
  * 调用方不必分辨两处。
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { Bot } from 'mineflayer';
 import { nativeBodyBlockedReason, nativeBodyReadiness } from './body-readiness.ts';
 import { localHazardExit } from './hazard-exit.ts';
@@ -2559,6 +2560,15 @@ export class Executor {
     const step = next?.steps[next.resumeFrom ?? 0];
     return Boolean(next && (next.checkpointRequest || (!this.task && !this.frozen))
       && edible(step) && itemsInReach(bot).some(item => item.name === step.item && item.count > 0));
+  }
+
+  /** Coalesce only identical short-lived requests, never a changed route or a queue flush. */
+  matchingFreshGoto(call: SkillCall, now = Date.now()): number | null {
+    const task = this.task;
+    if (call.skill !== 'goto' || !task || task.program || task.flag.aborted || task.escape.active
+      || task.steps.length !== 1 || task.stepIndex !== 0 || this.queue.length || this.frozen
+      || task.startedAt > now || now - task.startedAt >= 6000) return null;
+    return isDeepStrictEqual(call, task.steps[0]) ? task.id : null;
   }
 
   status(): QueueStatus {

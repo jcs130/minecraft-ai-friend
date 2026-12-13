@@ -225,7 +225,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  type ObserveHistoryEntry,
+  WaterPollWindow, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -270,10 +270,11 @@ import { serverWindows } from './orphan-windows.ts';
 import { DetachedStorageWindow, detachedStorageMatcher, type DetachedStorageOpener } from './detached-storage-window.ts';
 import { readEnchants } from './item-facts.ts';
 import { ItemBreakDecoder, type ItemBreakFact } from './item-break.ts';
+import { claimsShelter, shelterIssue } from './shelter-survey.ts';
 import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
-import { chooseRoutineFood, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
+import { ordinaryFullMeal, chooseRoutineFood, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
 
 import {
   BowController,
@@ -1087,6 +1088,25 @@ export class MinecraftWorld implements World {
     const status = this.simpleVoiceChat?.status();
     const distance = status && 'voiceChatDistance' in status ? status.voiceChatDistance : null;
     return typeof distance === 'number' && Number.isFinite(distance) && distance > 0 ? distance : null;
+  }
+
+  // Prior bindings establish a conversation. Never forward the contents of a whisper.
+  private publicMicRequest(bot: Bot, name: string, uuid: string | undefined, text: string,
+    address: 'self' | 'none' | 'other'): boolean {
+    if (!uuid || address === 'other' || this.policy.get().chatListen === 'private'
+      || !/(?:你|您).{0,6}(?:开个?麦|用语音|语音说|说句话)|(?:听不见|听不到)你|(?:能不能|可以|麻烦|能否)开个?麦/u.test(text)
+      || /(?:别|不用|不要|不想|禁止|没法|不能|不许).{0,3}(?:开个?麦|语音|说话)|不开麦也|我[没不]开麦/u.test(text)
+      || !trustedGameChatSender(uuid, bot.players[name]?.uuid) || !this.isPlayerNearby(bot, name, 12)) return false;
+    if (address === 'self') return this.canReplyInGameVoice(uuid);
+    const distance = Math.max(12, this.nativeVoiceDistance() ?? 12);
+    if (!this.isSoleNearbyPlayer(bot, uuid, distance) || !this.canReplyInGameVoice(uuid, true)) return false;
+    const now = Date.now();
+    const world = readWorldIdentity(bot).key;
+    const recentReply = this.recentOutboundChats.some(out => out.to === name.toLowerCase() && now >= out.at && now - out.at <= 120_000);
+    return [...this.incomingChatBindings.values()].some(b => (b.replyEligibility === 'eligible' || (recentReply && b.replyEligibility === 'ambiguous'))
+      && b.verifiedSpeaker?.account === name && trustedGameChatSender(uuid, b.verifiedSpeaker.uuid)
+      && b.connectionGeneration === this.connectionGeneration && b.worldKey === world && b.expiresAt > now
+      && now - b.observedAt <= 120_000 && now >= b.observedAt);
   }
 
   private isSoleNearbyPlayer(bot: Bot, speakerUuid: string, maxDist: number): boolean {
@@ -1924,6 +1944,7 @@ export class MinecraftWorld implements World {
     lastFullObservedAtMs?: number;
     fullRepeatCount?: number;
   }>();
+  private readonly waterPollWindow = new WaterPollWindow();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
   private readonly recentActionContracts = new Map<string, number>();
@@ -5196,6 +5217,7 @@ export class MinecraftWorld implements World {
             this.observeCache.clear();
             this.recentObserveHistory.length = 0;
             this.resetObserveCounters();
+            this.waterPollWindow.reset();
             this.observeScope = scope;
           }
           const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
@@ -5237,10 +5259,21 @@ export class MinecraftWorld implements World {
           const movingTask = currentTask?.skill !== undefined && PURE_MOVEMENT_SKILLS.has(currentTask.skill);
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
           let historyEntry: ObserveHistoryEntry | null = null;
+          let waterPolls = 0;
+          const air = Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel >= 0 ? bot.oxygenLevel : null;
+          const wet = bodyInWater(bot);
+          if (!wet || detail !== 'summary' || hasCursor || parsed.mode !== 'summary'
+            || Object.keys(query).some(k => k !== 'mode')) this.waterPollWindow.reset();
           if (detail === 'summary' && !explicitDense && !hasCursor && anchorTuple && readout
             && data.kind === 'voxels' && (data.format === 'visible' || data.format === 'dense')) {
             const hazard = hazardTouch(bot);
-            if (bodyInWater(bot) || hazard.touching || hazard.onFire || hazard.submerged) {
+            if (wet && parsed.mode === 'summary' && Object.keys(query).every(k => k === 'mode')) {
+              waterPolls = this.waterPollWindow.sample({at: nowMs, pos: currentBotAnchor, air,
+                headWet: headInWater(bot), health: bot.health, summary, task: currentTask?.id,
+                footing, entities: (data.focus as {entities?:unknown} | undefined)?.entities,
+                hazards: Boolean(hazard.touching || hazard.onFire || hazard.submerged)});
+            }
+            if (wet || hazard.touching || hazard.onFire || hazard.submerged) {
               this.recentObserveHistory.length = 0;
             } else {
               historyEntry = buildObserveHistoryEntry({
@@ -5326,6 +5359,19 @@ export class MinecraftWorld implements World {
             this.consecutiveObserveCount = nextTotal;
             this.consecutiveSameModeObserve = nextSameMode;
             this.lastObserveMode = parsed.mode;
+          }
+          if (waterPolls > 0) {
+            const report = { status: data.status, mode: parsed.mode, detail, changed: !unchanged,
+              query_anchor: anchor, observed_at: observedAt, oxygen: air, health: bot.health, headWet: headInWater(bot),
+              ...(footing ? {footing: compactFootingForText(footing, anchor)} : {}),
+              openExits: summary.openExits, unknownCells: summary.unknownCells,
+              ...(next ? {next_safe_read: next} : {}),
+              waterPolls, taskId: currentTask?.id,
+              note: runningTask ? '水中近距复查，坐标随水流波动。行进中，勿重复派发或轮询；无新危险就 end_turn 等终态。'
+                : '水中近距复查。根据落脚点上岸或选择船只；需核对具体格请用 sites，不要连刷摘要。' };
+            this.lastObserveAtMs = nowMs;
+            this.lastObserveAnchor = currentBotAnchor;
+            return reply({...report, readout, summary, footing, frame:data.frame}, false, readout, report);
           }
           // A short move can reveal a wall, a shore, or a newly placed block.
           // Only compress a verified repeat. Full reads and paging always remain available.
@@ -7446,7 +7492,7 @@ export class MinecraftWorld implements World {
     })));
     const revisionBefore = op.kind==='revise' ? table.list.find(g=>g.slot===op.slot)?.revision??1 : 0;
     const writeBefore = writeState();
-    if (op.kind === 'query') {
+    if (op.kind === 'query' || op.kind === 'milestone' || op.kind === 'done') {
       this.syncGoalBlueprintLinks(table);
     }
     if (op.kind === 'revise') {
@@ -7480,6 +7526,10 @@ export class MinecraftWorld implements World {
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope);
         if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
         const finalBuild = op.kind === 'done' || (step && /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|(?:蓝图|建筑|房屋|施工|房子|小屋).{0,16}(?:完成|建成|验收通过)|100\s*[%％]|build to completion)/iu.test(step));
+        if (claimsShelter(goal, step)) {
+          const result = this.checkManualShelter(goal);
+          if (result.defect) return '#' + goal.slot + ' 住所尚未验收：' + result.defect + ' 只记录实际完成的部分；改计划用 revise，放弃用 drop。';
+        }
         if (goal.blueprint && finalBuild) {
           const bot = this.bridge?.bot;
           if (!bot?.entity) return '尚未连接，不能验收蓝图。';
@@ -7613,11 +7663,43 @@ export class MinecraftWorld implements World {
    * 同步修改当前世界的暂态路标表，不进任务队列。
    * 断线时允许登记，但不能核验世界或计算方向；此入口不执行移动。
    */
+  private checkManualShelter(goal: MinecraftGoal) {
+    const bot = this.bridge?.bot;
+    const world = bot?.entity && readWorldIdentity(bot).key;
+    if (!bot || !world) return { cells: [], defect: '尚未连接当前世界，不能验收房屋。' };
+    const dim = dimensionOf(bot);
+    const cells = this.works.recentManualBuild(dim, world, goal.at);
+    const peek = this.blockPeek(bot);
+    const lighting = [goal.text, ...goal.plan.steps.map(s => s.do)]
+      .some(t => /(?:里面|屋内|室内|所里|屋里|内部).{0,10}(?:灯|照明|火把|光源)/u.test(t));
+    const defect = shelterIssue(cells, pos => {
+      const seen = peek(pos);
+      if (seen || !this.works.has(dim, ...pos)) return seen;
+      // Own walls can obscure a floor or roof. Never reveal unrelated hidden blocks.
+      const block = bot.blockAt(new Vec3(...pos), false);
+      return block && this.works.isVerifiedOwn(dim, ...pos, block.name, world) ? block.name : null;
+    }, lighting);
+    return { cells, defect };
+  }
+
   protected setMap(args: Record<string, unknown>): string {
     const bot = this.bridge?.bot;
     const currentWorldDim = bot ? worldDimensionOf(bot) : 'minecraft:overworld';
     const op = parseMap(args, currentWorldDim);
     if ('error' in op) return `[mc_map 失败] ${op.error}`;
+    if (bot && op.kind === 'set') {
+      const homes = op.marks.filter(m => m.kind === '家' && m.dimension === currentWorldDim);
+      if (homes.length) {
+        for (const goal of this.goalTable().list) {
+          if (goal.status === 'paused' || !claimsShelter(goal)) continue;
+          const { cells, defect } = this.checkManualShelter(goal);
+          const anchor = cells[0];
+          if (defect && anchor && homes.some(m => Math.hypot(...m.pos.map((v,i) => v - anchor[i])) <= 10)) {
+            return '[mc_map 未写入] 此处自建住所尚未验收。' + defect + ' 可先登记为地标，注明未完工。';
+          }
+        }
+      }
+    }
     const me = bot?.entity?.position ?? null;
     return applyMap(this.markTable(), op, {
       at: Date.now(),
@@ -9846,6 +9928,18 @@ export class MinecraftWorld implements World {
       };
     }
     const only = parsed.steps.length === 1 ? parsed.steps[0] : null;
+    if (name === 'mc_do' && only?.skill === 'eat' && args.queue === 'now') {
+      const bot = this.bridge?.bot;
+      if (bot && ordinaryFullMeal(only.item, bot.food, bot.registry.foodsByName, bot.game?.gameMode)) {
+        const running = this.executor.status().running;
+        if (running) return {
+          text: this.toolLog(name, args, '饱食度已满 20/20，普通食物现在吃不下。未换手，原任务 #' + running.id + ' 继续，不要重复提交。'),
+          failed: true,
+          data: { status: 'blocked', reason: 'already_full', executed: false, retryable: false, runningTaskId: running.id },
+          meta: { admission: { accepted: false, dispatched: false, rule: 'eat.full' } },
+        };
+      }
+    }
     if (name === 'mc_do' && only?.skill === 'use' && args.queue == null && this.cfg.precheck) {
       const status = this.executor.status();
       const bot = this.bridge?.bot;
@@ -9890,6 +9984,17 @@ export class MinecraftWorld implements World {
     }
     if (name === 'mc_do' && this.bridge?.bot) {
       const bot = this.bridge.bot;
+      if (only?.skill === 'goto' && args.queue === 'now' && bot.health > 10 && !(bot as Bot & {vehicle?: unknown}).vehicle
+        && !this.combat?.active && !this.reflexes?.environmentOwnerKind && bodyInWater(bot) && !headInWater(bot)) {
+        const id = this.executor.matchingFreshGoto(only);
+        if (id != null) {
+          return {
+            text: this.toolLog(name, args, '同一上岸路线正在执行 #' + id + '，沿用原任务，未打断或重发。无新危险就 end_turn 等原编号终态。'),
+            data: { status: 'running', taskId: id, reused: true },
+            meta: { admission: { accepted: false, dispatched: false, existingTaskId: id } },
+          };
+        }
+      }
       const waterScope = this.journeyScope();
       const waterGen = String(this.connectionGeneration);
       const returnShore = this.shoreTracker.bestReturnShore(bot, waterScope, waterGen);
@@ -10557,6 +10662,7 @@ export class MinecraftWorld implements World {
       table.list = [];
       try { table.list = this.goalCheckpoints.load(scope); }
       catch (error) { this.host?.log.warn('目标恢复记录读取失败，保留原文件', { err: String(error) }); }
+      if (table.list.length) this.syncGoalBlueprintLinks(table);
     }
     // 建立当前命名空间的蓝图视图
     this.blueprintView();
@@ -10985,18 +11091,20 @@ export class MinecraftWorld implements World {
         ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
         : undefined;
       const finishEmit = (classified?: IncomingChatClassification) => {
-        const wakeByBorderline = classified?.deliveryTier === 'wake' && classified.advisoryKind === 'borderline'
+        const micRequest = !fromSelf && !this.isCamera(username) && classified?.repliedToOtherPlayer !== true
+          && identity.identityEvidence === 'packet-sender' && this.publicMicRequest(bot, username, identity.senderUuid, message, address);
+        const wakeByBorderline = !micRequest && classified?.deliveryTier === 'wake' && classified.advisoryKind === 'borderline'
           && address !== 'other' && classified.repliedToOtherPlayer !== true;
         const wakeByClassifier = classified?.deliveryTier === 'wake' && !wakeByBorderline
           && address !== 'other' && classified.repliedToOtherPlayer !== true;
-        const piggybackByClassifier = classified?.deliveryTier === 'piggyback_advisory';
-        const effectiveDeliver = !fromSelf && (
+        const piggybackByClassifier = !micRequest && classified?.deliveryTier === 'piggyback_advisory';
+        const effectiveDeliver = !fromSelf && (micRequest ||
           wakeByClassifier
           || wakeByBorderline
           || piggybackByClassifier
           || (!classified && mode.deliver !== false)
         );
-        const effectiveAddress = wakeByClassifier
+        const effectiveAddress = micRequest || wakeByClassifier
           ? 'self'
           : (address === 'other' || classified?.repliedToOtherPlayer === true)
             ? 'other'
@@ -11024,7 +11132,7 @@ export class MinecraftWorld implements World {
             observedAt,
           })
           : undefined;
-        const bypassFastLane = classified?.route === 'action_request' || piggybackByClassifier || wakeByBorderline;
+        const bypassFastLane = micRequest || classified?.route === 'action_request' || piggybackByClassifier || wakeByBorderline;
         const claimed = effectiveDeliver && !piggybackByClassifier && effectiveAddress !== 'other' && !bypassFastLane
           && this.receiveGameChat(bot, 'public', username,
             packetUuid, message, observedAt, routingBinding?.messageId, effectiveAddress, routingBinding);
@@ -11042,11 +11150,13 @@ export class MinecraftWorld implements World {
           ? { deliver: false }
           : piggybackByClassifier
             ? { trigger: 'piggyback' as const }
-            : (mode.trigger && !wakeByClassifier && !wakeByBorderline ? { trigger: mode.trigger } : {});
+            : (mode.trigger && !micRequest && !wakeByClassifier && !wakeByBorderline ? { trigger: mode.trigger } : {});
         const needInGameReplyCue = !fromSelf && effectiveDeliver && !piggybackByClassifier
           && (effectiveAddress === 'self' || wakeByClassifier || classified?.triggerReason === 'solo_other_player');
-        const rawAdvice = !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
-        const channelCue = needInGameReplyCue && !rawAdvice.includes('mc_chat')
+        const rawAdvice = !micRequest && !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+        const channelCue = micRequest
+          ? '对方请你在游戏里开麦。用 mc_voice({action:"speak",text:"…"}) 简短回应这句公屏，别转述私聊、发私信或只在直播间说话。发出不等于对方已听见。'
+          : needInGameReplyCue && !rawAdvice.includes('mc_chat')
           ? '（回复游戏内玩家请务必调用 mc_chat 发游戏消息；直播间语音 avatar_voice 玩家在游戏里听不到）'
           : '';
         const adviceSuffix = (rawAdvice || channelCue)
@@ -11056,6 +11166,7 @@ export class MinecraftWorld implements World {
           urgent,
           { ...deliverOpts, meta: {
             uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
+            ...(micRequest ? { requestedReplyChannel: "mc_voice" } : {}),
             ...(routingBinding ? {
               messageId: routingBinding.messageId,
               replyEligibility: routingBinding.replyEligibility,
@@ -12097,7 +12208,22 @@ export class MinecraftWorld implements World {
     if (loadedKeys.length === 0) return false;
     let changed = false;
     for (const g of table.list) {
-      const explicit = !g.kind && !g.blueprint ? loadedKeys.filter(key => g.text.includes(key) && this.blueprints.binding(key)) : [];
+      // revise can turn a scouting goal into construction without replacing its
+      // old kind. Only bind an unambiguous, already sited design in this realm.
+      const changedIntent = !g.blueprint && !g.progress && !g.target
+        && /^(?:explore|exploration|探索)$/iu.test(g.kind ?? '')
+        && /^(?:完成|建好|盖好|搭好|建造|继续施工|继续建造|完工|finish building|complete construction)/iu.test(g.text.trim())
+        && !/(?:参观|寻找|考察|选址|探索|备料|设计|供应|清单|拆除|拆掉|放弃|取消|路过)/u.test(g.text.split(/[（(，。]/u, 1)[0]);
+      const explicit = (!g.kind || changedIntent) && !g.blueprint ? loadedKeys.filter(key => {
+        if (!g.text.includes(key) || !this.blueprints.binding(key)) return false;
+        if (!changedIntent) return true;
+        const escaped = key.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+        return new RegExp('(?:^|[^A-Za-z0-9_-])' + escaped + '(?=$|[^A-Za-z0-9_-])', 'u').test(g.text);
+      }) : [];
+      if (changedIntent && explicit.length === 1) {
+        g.kind = 'build';
+        changed = true;
+      }
       const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint)
         || (!g.kind && explicit.length === 1 && /(?:盖完|建造|施工|搭建|竣工|建好|finish building)/iu.test(g.text));
       if (!isBuild) continue;

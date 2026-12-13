@@ -294,6 +294,7 @@ export async function skillCollect(
       + '的结构材料已保留。需要拆改时先核对归属与权限。';
   const skippedPreserved = new Map<string, string>();
   const verifiedNaturalTreeCells = new Set<string>();
+  let canopyUnverified = false;
   const rememberPreserved = (position: Vec3, reason: string): void => {
     skippedPreserved.set(cellKeyOf(position), reason);
   };
@@ -308,7 +309,7 @@ export async function skillCollect(
       const key = cellKeyOf(position);
       if (!verifiedNaturalTreeCells.has(key)) {
         const treeCells = connectedNaturalTreeCells(bot, candidate);
-        if (!treeCells) return `${cellText(position)} 的${zhName(candidate.name)}未连接天然树叶冠层，疑似建筑原木，已保留`;
+        if (!treeCells) { canopyUnverified = true; return `${cellText(position)} 的${zhName(candidate.name)}未核实天然树冠和树基，保留`; }
         for (const k of treeCells) verifiedNaturalTreeCells.add(k);
       }
     }
@@ -317,7 +318,7 @@ export async function skillCollect(
   const preservedNote = (): string => {
     if (skippedPreserved.size === 0) return '';
     const first = skippedPreserved.values().next().value!;
-    return `已保留 ${skippedPreserved.size} 处疑似建筑或关联构件（如${first}），未拆卸`;
+    return `已保留 ${skippedPreserved.size} 处疑似建筑或关联构件（如${first}），未拆卸` + (canopyUnverified ? '。这些格不等于可采的树；改找有天然树叶的林地或查库存换料，勿继续追着原木坐标重试' : '');
   };
   const skippedSupports = new Set<string>();
   const isSupport = (candidate: ReturnType<Bot['blockAt']>): boolean => {

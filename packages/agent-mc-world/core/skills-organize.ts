@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
 import { Aborted, SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
-import { assertAuthoritativeInventoryCursor, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
+import { confirmedCursorDestination, assertAuthoritativeInventoryCursor, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError } from './inventory-click-sync.ts';
 import { itemPredOf, invCountIn, playerInvIn, type InvItem } from './inventory.ts';
 import { itemMatchesPick } from './item-pick.ts';
@@ -139,8 +139,10 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     const item = initial.selectedItem;
     if (!item) return '当前光标为空，未移动物品';
     const range = rangeOf(initial, call);
-    const dest = initial.slots.findIndex((s, i) => i >= range.start && i < range.end && !s);
-    if (dest < 0) throw new SkillBlocked('指定范围无空格，光标原样保留；核对 mc_bag，不会自动丢弃或交换物品');
+    const firstFree = initial.slots.findIndex((s, i) => i >= range.start && i < range.end && !s);
+    if (firstFree < 0) throw new SkillBlocked('指定范围无空格，光标原样保留；核对 mc_bag，不会自动丢弃或交换物品');
+    const dest = confirmedCursorDestination(bot, initial, range.start, range.end);
+    if (dest < 0) throw new SkillBlocked('服务端未确认目标格为空，保留光标；重新核对背包，勿丢弃', [], 'server', 'inventory-click-sync');
     const identity = organizationSlotState(item);
     const label = item.name + '×' + item.count;
     if (call.dryRun) return '试算：可把光标 ' + label + ' 放回空格 ' + dest + '，未点击';

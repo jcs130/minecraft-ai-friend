@@ -222,11 +222,56 @@ export function scanLogCluster(bot: Bot, start: { name: string; position: Cell }
   return { cells, cellKeys, hasNaturalLeaves, hasHorizontalAxis, builtContact, nonSoilFoundation };
 }
 
+/**
+ * A 2x2 giant trunk exhausts a 64-log breadth-first search before its crown.
+ * Check a single continuous upright column, never bridges between touching
+ * trees. No borrowing a hedge or using a leaf as permission to dismantle a beam.
+ */
+function tallTrunk(bot: Bot, start: {name:string;position:Cell}): Set<string> | null {
+  const species=cleanBlockName(start.name);
+  if (!/^(?:spruce|jungle)_log$/.test(species)) return null;
+  const {x,y,z}=start.position;
+  let base=y;
+  while (base>y-40) {
+    const below=bot.blockAt(new Vec3(x,base-1,z),false);
+    if(!below) return null;
+    if(cleanBlockName(below.name)!==species) {
+      if(!NATURAL_SOIL_FOUNDATIONS.has(cleanBlockName(below.name))) return null;
+      break;
+    }
+    base--;
+  }
+  if(base<=y-40) return null;
+  const cells=new Set<string>(), foliage=new Set<string>();
+  const leaves=species.replace(/_log$/,'_leaves');
+  for(let h=base;h<=base+40;h++) {
+    const p=new Vec3(x,h,z);
+    const log=bot.blockAt(p,false);
+    if(!log) return null;
+    if(cleanBlockName(log.name)!==species) {
+      if(isProtectedBuiltBlock(log.name)) return null;
+      return cells.size>=12 && foliage.size>=3 && cells.has(cellKeyOf(start.position)) ? cells : null;
+    }
+    if(readBlockProps(log)?.axis!=='y') return null;
+    cells.add(cellKeyOf(p));
+    for(const [dx,dy,dz] of NEIGHBORS6) {
+      if(dy<0) continue;
+      const q=p.offset(dx,dy,dz);
+      const b=bot.blockAt(q,false);
+      if(!b || isProtectedBuiltBlock(b.name)) return null;
+      if(cleanBlockName(b.name)===species && ['x','z'].includes(String(readBlockProps(b)?.axis))) return null;
+      if(h>=base+10 && cleanBlockName(b.name)===leaves && isNaturalLeafBlock(b)) foliage.add(cellKeyOf(q));
+    }
+  }
+  return null;
+}
+
 /** Connected cells belonging to a verified natural tree (leaves present, no visible built blocks attached). */
 export function connectedNaturalTreeCells(bot: Bot, block: { name: string; position: Cell }): Set<string> | null {
   if (!isNaturalLogName(block.name)) return null;
   const scan = scanLogCluster(bot, block);
-  if (scan.builtContact !== null || !scan.hasNaturalLeaves || scan.nonSoilFoundation !== null) return null;
+  if (scan.builtContact || scan.nonSoilFoundation || scan.hasHorizontalAxis) return null;
+  if (!scan.hasNaturalLeaves) return tallTrunk(bot, block);
   return new Set(scan.cells.map(cellKeyOf));
 }
 

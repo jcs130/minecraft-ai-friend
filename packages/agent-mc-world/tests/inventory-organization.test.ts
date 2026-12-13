@@ -4,6 +4,8 @@ import { Vec3 } from 'vec3';
 import { fixtureTerrain } from './fixture-terrain.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { planInventoryOrganization, inventoryOrganizationPlanView, planInventoryShortcutExchange, inventoryOrganizationKey, inventoryOrganizationTotals } from '../core/inventory-organization.ts';
+import { skillToss } from '../core/skills-container.ts';
+import { inventoryCursorRecoveryHint } from '../core/inventory-click-sync.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
 import { parseScoutSteps, parseSteps, SKILL_STEP_SCHEMA } from '../core/skills.ts';
 import { installInventoryClickSync, inventoryClickState } from '../core/inventory-click-sync.ts';
@@ -106,11 +108,30 @@ describe('standalone player cursor recovery', () => {
     expect(await r.start(command)).toContain('未移动');
     expect(r.clicks.map(c=>c.slot)).toEqual([10]);
   });
+  it.each(['1.21.1','1.21.11'])('skips a stale first hole and never discards a protected cursor on %s', async version => {
+    const r = rig(version);
+    r.put(9,'dirt');
+    const book = r.item('enchanted_book');
+    r.bot.inventory.selectedItem = book;
+    r.full(r.bot.inventory);
+    r.bot.inventory.updateSlot(9,null);
+    expect(inventoryCursorRecoveryHint(book)).not.toContain('"cursor":true');
+    for (const cursor of [true, false]) {
+      await expect(skillToss(r.bot, {skill:'toss', item:'enchanted_book', count:1, cursor}, {} as any)).rejects.toThrow('受保护');
+    }
+    expect(r.clicks).toHaveLength(0);
+    expect(await complete(r.start({returnCursor:true}))).toContain('光标已空');
+    expect(r.clicks.map(c=>c.slot)).toEqual([10]);
+    expect(r.bot.inventory.slots[10].name).toBe('enchanted_book');
+  });
+
   it('does not swap, trust an unconfirmed cursor, or silently run disposition rules', async () => {
     const r = rig();
     r.bot.inventory.selectedItem = r.item('diamond_pickaxe');
     await expect(r.start({returnCursor:true})).rejects.toThrow(/未确认/);
     r.put(9,'dirt'); r.full(r.bot.inventory); r.bot.inventory.updateSlot(9,null);
+    // When every other slot is occupied locally the stale hole cannot be trusted.
+    for(let i=10;i<45;i++) r.put(i,'dirt',64);
     await expect(r.start({returnCursor:true})).rejects.toThrow(/目标格为空/);
     for(let i=9;i<45;i++) r.put(i,'dirt',64);
     r.full(r.bot.inventory);

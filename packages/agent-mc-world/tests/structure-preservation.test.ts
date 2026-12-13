@@ -3,7 +3,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { expect, it, vi } from 'vitest';
 import { dimensionOf } from '../core/cell-facts.ts';
-import { structureProtectionEvidence } from '../core/navigation-stewardship.ts';
+import { connectedNaturalTreeCells, structureProtectionEvidence } from '../core/navigation-stewardship.ts';
 import { configureObservationPolicy } from '../core/perception-sight.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 import { skillExcavate, skillTunnel } from '../core/skills-dig.ts';
@@ -246,5 +246,26 @@ it('allows excavate tool:"hand" to break cobblestone bare-handed for emergency e
     const res = await skillExcavate(h.bot, { skill: 'excavate', shape: 'box', anchors: [[1, 64, 0], [1, 64, 0]], tool: 'hand' }, h.ctx);
     expect(res).toContain('挖开了 1/1 块');
     expect(h.bot.blockAt(new Vec3(1, 64, 0))?.name).toBe('air');
+  } finally { h.close(); }
+});
+
+it('checks the crown beyond a wide trunk scan without treating an attached beam or a hedge as a tree', () => {
+  const h = fixture();
+  try {
+    for (const x of [2,3]) for (const z of [0,1]) {
+      h.set(x,63,z,'dirt');
+      for (let y=64;y<=90;y++) h.set(x,y,z,h.stateId('spruce_log',{axis:'y'}));
+    }
+    const base = h.bot.blockAt(new Vec3(2,64,0))!;
+    const scan = () => connectedNaturalTreeCells(h.bot,base);
+    expect(scan()).toBeNull();
+    for (let y=86;y<=89;y++) h.set(1,y,0,h.stateId('spruce_leaves',{persistent:true}));
+    expect(scan()).toBeNull();
+    for (let y=86;y<=89;y++) h.set(1,y,0,h.stateId('spruce_leaves',{persistent:false}));
+    expect(scan()?.size).toBe(27);
+    h.set(1,84,0,'oak_planks');
+    expect(scan()).toBeNull();
+    h.set(1,84,0,h.stateId('spruce_log',{axis:'x'}));
+    expect(scan()).toBeNull();
   } finally { h.close(); }
 });

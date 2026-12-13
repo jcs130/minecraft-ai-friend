@@ -41,6 +41,7 @@ import { ShowPacer } from './show.ts';
 import { type Anchor, type Cell } from './geometry.ts';
 import { FURNACE_STATION, ensureStation, type Station, type StationAt } from './placement.ts';
 import { readEnchants, type ItemEnchant } from './item-facts.ts';
+import { classifyItem } from './item-categories.ts';
 import { itemCustomName } from './item-display.ts';
 import { meleeWeaponScore } from './item-categories.ts';
 import { normalizeDimension } from './escape.ts';
@@ -304,6 +305,8 @@ export function cursorTossIssue(
   const exact = query === cursor.name || qualifiedItemKey(bot.registry, query) === cursor.name;
   if (!exact || !itemMatchesPick(call.pick, cursor, bot.registry as never))
     return `本次抛物未命中光标；当前不会操作背包槽。 ${inventoryCursorRecoveryHint(cursor)}`;
+  if (classifyItem(cursor, bot.registry as never).protected)
+    return '受保护物品不能从光标直接丢弃。' + inventoryCursorRecoveryHint(cursor);
   if (call.at !== undefined || call.target !== undefined)
     return '光标物品只能原地丢弃。若要定向抛物或交付，先归还光标物品。';
   if (!Number.isSafeInteger(call.count) || call.count < 1 || call.count > cursor.count)
@@ -329,6 +332,9 @@ export async function skillToss(
       const remaining = await discardCursorConfirmed(bot, count, ctx);
       return `已由服务端确认从光标丢弃${zhName(cursor.name)}×${count}；${remaining ? `光标仍有×${remaining}` : '光标已空'}。此操作不腾出背包槽，落点未核验。`;
     }
+    // An unqualified match must not fall through to dropping a second copy from a slot.
+    if (classifyItem(cursor, bot.registry as never).protected && !call.target
+      && itemPredOf(bot, item, pick)(cursor.name, cursor)) throw new SkillBlocked(issue);
     // 光标挂着别的物品（例如钻石剑）而要丢背包里确实存在的低价值堆（例如凝灰岩）：
     // 先核对背包里真有待丢物品（避免未命中光标且包里也无此物时误发窗口点击）；
     // 有空槽/兼容堆时先归还光标再按正常流程丢弃；若背包 36 格全满且是原地整格丢弃，则先点击目标格把光标安全换进背包再丢弃目标格。
@@ -347,7 +353,7 @@ export async function skillToss(
       for (let slot = 9; slot < 45; slot++) {
         const candidate = slots[slot];
         if (!candidate || candidate.count <= 0 || !pred(candidate.name, candidate)) continue;
-        if (!pick && (Boolean(itemCustomName(candidate)) || readEnchants(candidate, bot.registry as never).length > 0)) continue;
+        if (classifyItem(candidate, bot.registry as never).protected) continue;
         if (candidate.count <= count) {
           swapSlot = slot;
           swapStack = candidate;
@@ -375,10 +381,10 @@ export async function skillToss(
   const pred = itemPredOf(bot, item, pick);
   const matched = typeof bot.inventory?.items === 'function' ? bot.inventory.items().filter((stack) => pred(stack.name, stack)) : [];
   if (!call.target && !pick) {
-    const special = matched.find((stack) => Boolean(itemCustomName(stack)) || readEnchants(stack, bot.registry as never).length > 0);
+    const special = matched.find((stack) => classifyItem(stack, bot.registry as never).category === 'special' || Boolean(itemCustomName(stack)) || readEnchants(stack, bot.registry as never).length > 0);
     if (special) {
       const label = itemCustomName(special) ?? zhName(special.name);
-      throw new SkillBlocked(`${label}带有附魔或自定义名称，为防误丢禁止直接原地丢弃；请用 stow 存进箱子，或带 target 交付给玩家，或在 pick 中写明名称确认`);
+      throw new SkillBlocked(`${label}是特殊物品或带有附魔或自定义名称，为防误丢禁止直接原地丢弃；请用 stow 存进箱子，或带 target 交付给玩家，或在 pick 中写明名称确认`);
     }
   }
   const registryName = matched[0]?.name ?? item;

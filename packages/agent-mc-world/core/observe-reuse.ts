@@ -191,6 +191,36 @@ export function findReusableObservation(
   return null;
 }
 
+/** Water moves the eye across voxel boundaries every tick. Always sample and
+ * return the full machine result. Only compress rapid default text polls, using
+ * a fixed baseline so that drifting away cannot extend the window forever. */
+export class WaterPollWindow {
+  private prior?: { at: number; pos: number[]; key: string; polls: number };
+  reset(): void { this.prior = undefined; }
+  sample(input: { at: number; pos: number[]; air: number | null; headWet: boolean; health: number;
+    summary: Record<string,unknown>; task?: number; footing: unknown; entities: unknown; hazards: boolean }): number {
+    const { at, pos, summary, air, headWet, health, task } = input;
+    if (input.hazards || !Number.isFinite(health) || health <= 8 || (headWet && (air == null || air < 10))) {
+      this.reset();
+      return 0;
+    }
+    const names = [...materialsMapFromSummary(summary).keys()].sort();
+    if (names.some(name => /lava|magma|fire|cactus|bubble_column|powder_snow/.test(name))) {
+      this.reset();
+      return 0;
+    }
+    const key = JSON.stringify([headWet, health, task, entitiesSignature(input.entities),
+      footingSignatures(input.footing).exact, summary.openExits, names.filter(name => name !== 'water' && !AMBIENT_TERRAIN_MATERIAL_RE.test(name))]);
+    const p = this.prior;
+    if (!p || at < p.at || at - p.at >= 6000 || key !== p.key ||
+      Math.hypot(pos[0]-p.pos[0],pos[2]-p.pos[2]) > 4 || Math.abs(pos[1]-p.pos[1]) > 2) {
+      this.prior = {at, pos:[...pos], key, polls:0};
+      return 0;
+    }
+    return ++p.polls;
+  }
+}
+
 /** Compact summary payload for LLM text (full raw summary remains in data). */
 export function compactSummaryForText(summary: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...summary };

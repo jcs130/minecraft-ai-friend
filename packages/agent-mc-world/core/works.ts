@@ -303,6 +303,15 @@ export class WorksBook {
       }));
   }
 
+  /** Site anchors only. Never treat the placement ledger itself as proof of completion. */
+  recentManualBuild(dimension: string, world: string, since: number): Array<[number, number, number]> {
+    const cells = Object.entries(this.works[normalizeWorksDimension(dimension)] ?? {})
+      .filter(([,r]) => r.kind === 'built' && r.at >= since && r.world === world
+        && !/(?:torch|lantern|sign|flower|button|ladder|chest|crafting_table|furnace)$/.test(r.block))
+      .sort((a,b)=>b[1].at-a[1].at).slice(0,1024);
+    return cells.map(([key]) => key.split(',').map(Number) as [number, number, number]);
+  }
+
   count(dimension?: string): number {
     if (dimension !== undefined) return Object.keys(this.works[normalizeWorksDimension(dimension)] ?? {}).length;
     return Object.values(this.works).reduce((n, d) => n + Object.keys(d).length, 0);

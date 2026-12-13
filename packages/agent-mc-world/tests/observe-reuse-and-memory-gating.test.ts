@@ -126,6 +126,28 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     expect(inWater.data.changed).toBe(true);
   });
 
+  it('compresses a water polling burst, preserves live data and breaks on new risk, exits or fresh detail', async () => {
+    const {r,world}=fixture();
+    const obs=world.tools().find(t=>t.name==='mc_observe')!;
+    const query = async (extra={})=>await obs.handler({mode:'summary',...extra},{role:'test',log:r.host.log}) as any;
+    for(let x=0;x<3;x++) r.set(x,64,0,'water');
+    Object.assign(r.bot,{health:20, oxygenLevel:20});
+    const first=await query();
+    expect(first.data.waterPolls).toBeUndefined();
+    const again=await query();
+    expect(again.data.waterPolls).toBe(1);
+    expect(again.data.summary).toBeDefined();
+    expect(JSON.parse(again.text).oxygen).toBe(20);
+    Object.assign(r.bot,{health:16});
+    expect((await query()).data.waterPolls).toBeUndefined();
+    expect((await query({detail:'full'})).data.waterPolls).toBeUndefined();
+    expect((await query()).data.waterPolls).toBeUndefined();
+    r.set(0,65,0,'water');
+    Object.assign(r.bot,{oxygenLevel:5});
+    await query();
+    expect((await query()).data.waterPolls).toBeUndefined();
+  });
+
   it('does not reopen mc_memory on mc_chat, dryRun, scout, or unchanged blocked tasks, and reopens full 3-write budget on real work terminal or new evidence', async () => {
     const { r, world } = fixture();
     const mem = world.tools().find(t => t.name === 'mc_memory')!;
@@ -257,4 +279,62 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     const visible = JSON.parse(match![0]);
     expect(String(visible.actionContract?.text ?? '').length).toBeLessThanOrEqual(1400);
   });
+});
+
+it('keeps the same surface goto receipt for an identical immediate restart without swallowing route changes', async () => {
+  const {r,world} = fixture();
+  const executor = (world as any).executor;
+  const call = {skill:'goto', at:[1,64,3]};
+  const now = Date.now();
+  const prior = executor.task;
+  try {
+    executor.task = { flag:{aborted:false}, escape:{active:false}, id:72, steps:[call], stepIndex:0, startedAt:now };
+    expect(executor.matchingFreshGoto({...call},now+50)).toBe(72);
+    expect(executor.matchingFreshGoto({...call,at:[2,64,3]},now+50)).toBeNull();
+    expect(executor.matchingFreshGoto({...call,exact:true},now+50)).toBeNull();
+    expect(executor.matchingFreshGoto({...call},now+6000)).toBeNull();
+    executor.task.flag.aborted = true;
+    expect(executor.matchingFreshGoto(call,now+50)).toBeNull();
+    executor.task.flag.aborted = false;
+    executor.task.escape.active = true;
+    expect(executor.matchingFreshGoto(call,now+50)).toBeNull();
+  } finally { executor.task = prior; }
+});
+it('refuses fabricated completion and a home mark on a filled box while retaining the site as a landmark', () => {
+  const {r,world} = fixture();
+  const w = world as any;
+  const at = Date.now() - 3000;
+  const g = {slot:1,text:'搭临时庇护所',kind:'building',at,plan:{steps:[{do:'在庇护所里插火把照明'}]}};
+  const table = {list:[g]};
+  w.goalTable = () => table;
+  for (let x=0;x<4;x++) for(let z=0;z<3;z++) for (let y=63;y<=65;y++) {
+    if (y===65 && z===1 && (x===1 || x===2)) continue;
+    r.set(x,y,z,'jungle_planks');
+    w.works.note('overworld',x,y,z,{kind:'built',site:null,block:'jungle_planks',world:'minecraft:overworld'});
+  }
+  expect(w.setGoal({done:1})).toMatch(/尚未验收.*4×3/);
+  expect(table.list).toHaveLength(1);
+  const set=(kind:string)=>w.setMap({set:[{kind,name:'施工点',pos:[2,64,1]}]});
+  expect(set('家')).toContain('未写入');
+  expect(set('地标')).not.toMatch(/未写入|失败/);
+});
+
+it('rejects a redundant immediate meal before it interrupts a live build, leaving medical and special uses alone', async () => {
+  const {world,r} = fixture();
+  const {ordinaryFullMeal} = await import('../core/nutrition.ts');
+  for(const item of ['golden_apple','enchanted_golden_apple','potion','milk_bucket','chorus_fruit','server:bread']) {
+    expect(ordinaryFullMeal(item,20,r.bot.registry.foodsByName)).toBe(false);
+  }
+  expect(ordinaryFullMeal('bread',19,r.bot.registry.foodsByName)).toBe(false);
+  expect(ordinaryFullMeal('bread',20,r.bot.registry.foodsByName,'creative')).toBe(false);
+  const executor = (world as any).executor;
+  const status = executor.status;
+  const act = world.tools().find(t => t.name === 'mc_do')!;
+  try {
+    r.bot.food=20;
+    executor.status = () => ({running:{id:42,skill:'build'},waiting:[]});
+    const result = await act.handler({queue:'now',steps:[{skill:'eat',item:'bread'}]},{role:'test',log:r.host.log}) as any;
+    expect(result.data).toMatchObject({reason:'already_full',executed:false,retryable:false,runningTaskId:42});
+    expect(result.meta.admission.dispatched).toBe(false);
+  } finally { executor.status=status; }
 });

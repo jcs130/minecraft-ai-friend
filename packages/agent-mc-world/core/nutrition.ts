@@ -12,6 +12,14 @@ export interface FoodValue { foodPoints?: number; saturation?: number }
 export const nativeFoodId = (id: string): string => id.startsWith('minecraft:') ? id.slice(10) : id;
 const SPECIAL_FOODS = new Set(['golden_apple', 'enchanted_golden_apple']);
 
+/** Ordinary nutrition cannot justify interrupting active work at full hunger.
+ * Never infer use semantics for drinks, status foods or custom items. */
+export function ordinaryFullMeal(item: string, food: number, foods: Record<string, FoodValue | undefined>, gameMode?: string): boolean {
+  const id = nativeFoodId(item);
+  return food === 20 && gameMode !== 'creative' && !SPECIAL_FOODS.has(id) && !RISKY_FOODS.has(id)
+    && !id.includes(':') && id !== 'honey_bottle' && (foods[id]?.foodPoints ?? 0) > 0;
+}
+
 /** A measured need, not a meal command or permission to change the current goal. */
 export interface NutritionNeed {
   schema: 'agent-mc-nutrition-need/v1'; id: string; scope: string; generation: string; atMs: number;

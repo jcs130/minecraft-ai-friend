@@ -335,3 +335,35 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
     }
   });
 });
+
+it('resolves a verified nearby mic request without publishing private conversation or guessing among bystanders', async () => {
+  const { r, world, speakerEntity } = createWorldFixture();
+  try {
+    await world.tools().find((t:any)=>t.name==='mc_policy').handler({chatListen:'all'},{role:'test',log:r.host.log});
+    world.hookMessageEvents(r.bot);
+    world.canReplyInGameVoice = vi.fn(()=>true);
+    const request = (s = '你怎么不开麦说', id = UUID_SPEAKER) =>
+      world.publicMicRequest(r.bot,'PlayerOne',id,s,'none');
+    expect(request()).toBe(false);
+    world.recordIncomingChatBinding({bot:r.bot,speaker:'PlayerOne',packetUuid:UUID_SPEAKER,
+      channel:'public',address:'none',replyEligibility:'ambiguous'});
+    world.recentOutboundChats.push({channel:'private',to:'playerone',norm:'secret',at:Date.now(),epoch:0});
+    expect(request()).toBe(true);
+    expect(request('你别开麦了')).toBe(false);
+    expect(request('你能开麦吗',UUID_OTHER)).toBe(false);
+    expect(world.publicMicRequest(r.bot,'PlayerOne',UUID_SPEAKER,'PlayerTwo 你能开麦吗','other')).toBe(false);
+    const msg = {toString:()=>'<PlayerOne> 你怎么不开麦说'};
+    r.bot.emit('message',msg,'chat',UUID_SPEAKER);
+    r.bot.emit('chat','PlayerOne','你怎么不开麦说','',msg);
+    await vi.waitFor(()=>expect(r.host.events.some(e=>e.meta?.requestedReplyChannel==='mc_voice')).toBe(true));
+    const event = r.host.events.find(e=>e.meta?.requestedReplyChannel==='mc_voice')!;
+    expect(event.text).toContain('mc_voice');
+    expect(event.text).not.toContain('secret');
+    expect(event.meta).toMatchObject({channel:'public',replyEligibility:'eligible'});
+    expect(r.host.pushOpts[r.host.events.indexOf(event)]?.trigger).not.toBe('piggyback');
+    Object.assign(r.bot.players,{PlayerTwo:{username:'PlayerTwo',uuid:UUID_OTHER,entity:{...speakerEntity,id:11}}});
+    expect(request()).toBe(false);
+    speakerEntity.position.set(100,64,0);
+    expect(request()).toBe(false);
+  } finally { r.close(); }
+});
