@@ -117,3 +117,21 @@ it('uses actual fuel and rejects consuming the input or guessing an unknown inve
   e.after.inventory.charcoal=1;expect(history.incident(s,'k',clock)?.plans[0].next.fuel).toBe('charcoal');
   e.after.inventory=null;expect(history.incident(s,'k',clock)).toBeUndefined();
 });
+it('accepts one measured face placement, not its reference block, footprint, or an occupied cell',()=>{
+  const s=step(false),e=s.observedEffect!;
+  e.skill=s.skill='build';
+  const on=[{at:[20,29,5] as [number,number,number],face:'up' as const}];
+  const call={skill:'build' as const,material:'torch',on};
+  s.practiceInput=recoveryInput(call,e).practiceInput;
+  expect(s.practiceInput).toEqual({item:'torch',count:1});
+  const history=new RecoveryHistory();
+  for(const text of ['一块都没放上:指名的那一面不是实心方块,贴不住','接近阶段受阻，尚未发出对该目标的放置']){
+    s.detail={text};
+    expect(history.incident(s,'x',clock)?.plans[0].next.at).toEqual([20,30,5]);
+  }
+  s.detail={text:'一块都没放上:没有一格空着，1 格被别的方块占着'};
+  expect(history.incident(s,'x',clock)).toBeUndefined();
+  expect(recoveryInput({...call,on:[...on,...on]},e)).toEqual({});
+  expect(recoveryInput(call,{...e,at:null})).toEqual({});
+  expect(recoveryInput({...call,temporary:true},e)).toEqual({});
+});

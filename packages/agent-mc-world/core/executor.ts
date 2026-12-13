@@ -6520,7 +6520,11 @@ export class Executor {
           const releaseTread = tread ? holdTreadWater(bot, tread) : null;
           // Keep readback separate from the skill verdict. A right-click may complete while
           // its target stays unchanged; invisible server effects and missing reads stay unknown.
-          const effectCell = tread ? [tread.x, tread.y, tread.z] as [number, number, number] : null;
+          // An on-face placement changes the neighbouring cell, not the supporting
+          // block. Sample it without adding a water-control target to this action.
+          const observedCell = tread ?? (!task.scout && call.skill === 'build' && 'on' in call
+            ? soleBuildCell(call) : null);
+          const effectCell = observedCell ? [observedCell.x, observedCell.y, observedCell.z] as [number, number, number] : null;
           const effectDimension = worldDimensionOf(bot);
           const effectBefore = ('dryRun' in call && call.dryRun)
             || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell);

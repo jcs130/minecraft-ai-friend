@@ -9,6 +9,10 @@ import { SkillBlocked } from '../core/skill-context.ts';
 import { contextExecutionReading } from '../src/context.ts';
 
 const skill = vi.hoisted(() => ({ failure: null as string | null }));
+vi.mock('../core/skills-build.ts', async original => ({
+  ...await original<typeof import('../core/skills-build.ts')>(),
+  skillBuild: async () => { throw new SkillBlocked('指名的那一面不是实心方块,贴不住'); },
+}));
 
 vi.mock('../core/skills-interact.ts', async original => ({
   ...await original<typeof import('../core/skills-interact.ts')>(),
@@ -51,4 +55,27 @@ it.each([false, true, 'blocked'] as const)('publishes observed effects and bound
   else expect(terminal?.steps?.[0].observedEffect).toMatchObject({ status: 'unchanged', goalVerified: false,
     changed: { target: false, inventory: false, position: false, window: false }, at: [1, 63, 1] });
   exec.shutdown();
+});
+it('samples the destination of a face placement and retains the recovery operand', async () => {
+  vi.useFakeTimers();
+  const reports: TaskReport[] = [];
+  const bot = Object.assign(new EventEmitter(), {
+    registry, entity: { id: 1, position: new Vec3(.5, 64, .5), onGround: true },
+    game: { dimension: 'overworld' }, health: 20, food: 20, entities: {}, players: {},
+    inventory: { items: () => [{name:'torch',type:registry.itemsByName.torch.id,count:2,slot:36}], slots: Array(46).fill(null) }, currentWindow: null,
+    blockAt: (position: Vec3) => ({ name: position.y === 64 ? 'air' : 'moss_block', stateId: 123,
+      position, boundingBox: position.y === 64 ? 'empty' : 'block', getProperties: () => ({}) }),
+    setControlState: vi.fn(), pathfinder: { stop: vi.fn(), setGoal: vi.fn() },
+  }) as unknown as Bot;
+  const log = { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} };
+  const exec = new Executor({ getBot: () => bot, report: r => reports.push(r), log: log as never, nextId: () => 1, fleeHealth: () => 0 });
+  try {
+    const ack = exec.submitDetailed([{skill:'build', material:'torch', on:[{at:[1,63,1], face:'up'}]}], 'append');
+    expect(ack.accepted,JSON.stringify(ack)).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(reports.find(r=>r.kind==='blocked')?.steps?.[0]).toMatchObject({
+      outcome:'fail', practiceInput:{item:'torch',count:1},
+      observedEffect:{at:[1,64,1],before:{target:{name:'air'}},changed:{target:false}},
+    });
+  } finally { exec.shutdown(); }
 });

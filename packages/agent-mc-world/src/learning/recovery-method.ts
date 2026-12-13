@@ -86,7 +86,9 @@ export class RecoveryHistory {
       if(kind==='height'&&Math.hypot(p[0]-at[0],p[2]-at[2])>3)
         add('horizontal',{skill:'goto',at,horizontal:true},'仅水平探路可改用 goto at:['+at[0]+','+at[2]+']；指定高度任务保留原目标。');
       add('inspect',{skill:'goto',at},'先用 sites 看 ['+at+'] 的脚下支撑和两格净空，现场有变化才重走。');
-    } else if(s.skill==='build' && position(at)&&position(p)&&id(a.item)&&/六个面|没有能贴|遮挡|放置失败|负缓存|未放上|没放上/.test(detail)){
+    } else if(s.skill==='build' && position(at)&&position(p)&&id(a.item)
+      && !/没有一格空着|占格[:：]|被别的方块占着/.test(detail)
+      && /六个面|没有能贴|贴不住|遮挡|参照面被|接近阶段受阻|放置失败|负缓存|未放上|没放上/.test(detail)){
       kind='support';
       const stand=recent.find(r=>!r.item&&distance(r.at,at)>=1.5&&distance(r.at,at)<=4&&distance(r.at,p)>2);
       if(stand)add('vantage',{skill:'goto',at:stand.at},'曾站过 ['+stand.at+']，可换到这侧核对支撑面，勿重复原位放置。');

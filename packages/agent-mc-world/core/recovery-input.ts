@@ -30,7 +30,8 @@ export function recoveryInput(call: SkillCall | undefined, effect: ObservedEffec
     return {practiceInput:{item:call.input,fuel:call.fuel,count:call.count,...recorded(call.fuel)}};
   if (call.skill==='take' && id(call.item) && call.count && !call.all && !call.pick)
     return {practiceInput:{item:call.item,count:call.count,...recorded(call.item!)}};
-  if (call.skill==='build' && 'anchors' in call && call.anchors.length===1 && !call.shape && !call.temporary && id(call.material))
+  if (call.skill==='build' && !('blueprint' in call) && !call.temporary && id(call.material)
+    && ('on' in call ? call.on.length===1 && !!effect.at : call.anchors.length===1 && !call.shape))
     return {practiceInput:{item:call.material,count:1}};
   return {};
 }
