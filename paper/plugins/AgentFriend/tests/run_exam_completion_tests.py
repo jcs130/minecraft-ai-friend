@@ -134,6 +134,8 @@ public class ExamCompletionProbe {
   record Menu(UUID owner){}
   static class Task {boolean cancelled;void cancel(){cancelled=true;}}
   Map<UUID,Run> runs=new HashMap<>(),saved=new HashMap<>();Map<UUID,Menu> menus=new HashMap<>();Task task=new Task();
+  static class HousingReviews {int closed;void close(){closed++;}}
+  final HousingReviews housingReviews=new HousingReviews();
   boolean failSave;int saveAttempts;
   void interrupt(Player p,Run r,String why){if(r.state.equals("active")){r.state="interrupted";r.reason=why;save(p,r);}}
   // Synthetic commit/failure boundary: publish the candidate only after a successful save.
@@ -263,6 +265,7 @@ public class ExamCompletionProbe {
    UUID id=r.id;long started=r.started,expires=r.expires;
    boolean durable=definition.primitive().equals("contract_record")&&(__TWO_TRACK__||definition.proofs().contains("native_clear")||definition.proofs().contains("survey"))||__TWO_TRACK__&&definition.primitive().equals("native_lesson");
    switch(event){case "teleport"->l.teleport(new PlayerTeleportEvent(p));case "quit"->l.quit(new PlayerQuitEvent(p));case "shutdown"->l.shutdown();}
+   check(l.housingReviews.closed==(event.equals("shutdown")?1:0));
    Lifecycle.Run saved=l.saved.get(p.id);
    check(saved.state.equals(durable?"active":"interrupted")&&r.state.equals(saved.state));
    check(saved.reason.equals(durable?"awaiting_proof":event.equals("quit")?"logout":event.equals("shutdown")?"server_restart":"teleport"));
