@@ -156,3 +156,25 @@ test('only matching successful terrain reads have repeat hints; no identity is b
   assert.equal(run(p,op,{...reply,data:{survey:{...sample,ladders:{...sample.ladders,limited:true}}}}),undefined);
   assert.equal(run(p,{...op,name:'trade'},reply),undefined);
 });
+
+test('empty stock has one per-body read key; failed, skipped, stale and quote calls never yield',()=>{
+  const p=new NumenTurnPoll();
+  p.bind(body);
+  const op={op:'act',verb:'command',args:{line:'/mycli trade recycle list'},request_id:id};
+  const receipt={type:'MC_ARENA_ECONOMY',action:'list',total:0,eligibleSlots:[]};
+  const data={kind:'gameplay_command',reason:'recycle_empty',receipt};
+  const r={request_id:id,status:'completed',verb:'command',terminal:true,data};
+  const key=run(p,op,r);
+  assert.ok(key?.repeatReadKey && !key.pendingEventKey && !key.backgroundPoll);
+  const next={...op,request_id:'next_read',args:{line:'/mycli trade recycle list 1 --json'}};
+  assert.deepEqual(run(p,next,{...r,request_id:next.request_id}),key);
+  for(const row of [{...r,status:'rejected'}, {...r,terminal:false},{...r,dispatch_skipped:true},
+      {...r,request_id:next.request_id},{...r,data:{...data,receipt:{...receipt,total:1}}},
+      {...r,data:{...data,receipt:{...receipt,eligibleSlots:[13]}}}]) assert.equal(run(p,op,row),undefined);
+  for(const action of ['quote bag 13 71','sell 123','list 2']) {
+    assert.equal(run(p,{...op,args:{line:'/mycli trade recycle '+action}},r),undefined);
+  }
+  assert.equal(run(p,op,r,5001),undefined);
+  p.bind('second-body');
+  assert.notDeepEqual(run(p,op,r),key);
+});

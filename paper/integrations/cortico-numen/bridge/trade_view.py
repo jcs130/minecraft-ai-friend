@@ -92,6 +92,10 @@ def measured_trade(raw, operation, request_id):
         "toolkitOutcome": state,
         "effectsPossible": marker == "QD_TOOLKIT_PARTIAL",
     }
+    if marker == "QD_TOOLKIT_BLOCKED" and message == "The selected trader did not open a trade menu.":
+        # The Lua preamble can move held items before use.entity fails.
+        evidence.update(effectsPossible=True, menuOpened=False, reason="merchant_menu_unavailable")
+        message = "该对象未打开交易界面。先核对手持和背包，改找其他商人或换目标。"
     if marker == "QD_TOOLKIT_OK" and operation == "preview":
         offers = trade_preview(lines)
         if offers is None:

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { NumenTurnPoll } from './turn-poll.ts';
+import { NumenTurnPoll, emptyRecycleList } from './turn-poll.ts';
 import { NumenVerticalRoute } from './vertical-route.ts';
 import { ActionMonitor, type ProgressSignal } from 'agent-mc-world/autonomy';
 import type { World, WorldHost } from 'cortico/core/types.ts';
@@ -36,6 +36,11 @@ export class NumenRecovery {
   conflict(op:Row) {
     const actions=this.actions(op);
     for(const [id,held] of this.uncertain) {
+      // A timed-out merchant menu can still be running in the native body.
+      // Let original result reads and explicit stops through. While probing,
+      // don't send fresh work into a busy Lua call.
+      if (held.includes('trade') && this.monitor.has(id) && id!==op.request_id
+          && actions.length && op.verb!=='stop') return id;
       if(id!==op.request_id && actions.some(action=>held.includes(action))) return id;
     }
   }
@@ -138,6 +143,7 @@ export class NumenRecovery {
     if (!kind) return false;
     this.session.resolve(id);
     if (scope!==this.scope()) return false;
+    if (r.status!=='completed' && kind==='trade') this.activities.note(id,'stock','blocked');
     if (r.status!=='completed' && kind==='move') this.activities.note(id,'local','blocked');
     return true;
   }
@@ -168,6 +174,10 @@ export class NumenRecovery {
       if (r.terminal===true && terminal.has(String(r.status))) this.settled(id,r);
       return;
     }
+    if (op.op==='act' && op.verb==='native' && op.name==='trade'
+        && ['accepted','unknown'].includes(String(r.status))) {
+      this.trackUnknown(id,'trade');
+    }
     if (op.op==='act' && r.status==='unknown' && ['attack','move','craft','equip','backpack','use_item','cast','craft_torches'].includes(String(op.verb))) {
       this.trackUnknown(id,String(op.verb),this.actions(op));
     }
@@ -196,6 +206,10 @@ export class NumenRecovery {
     if (op.verb!=='command' || r.terminal!==true) return;
     const data=r.data as Row|undefined;
     if (r.status==='completed') {
+      if (emptyRecycleList(op,r)) {
+        this.session.inspected('recycle.list','empty',id,now);
+        this.activities.note(id,'stock','unchanged',now);
+      }
       this.activities.observe(r.objectiveFrame,id,now);
       const contract=data?.receipt as Row|undefined;
       if (contract?.type==='guild_contract') {
@@ -204,7 +218,8 @@ export class NumenRecovery {
         else this.session.invalidate(now);
       }
     } else if (r.status==='rejected' && data?.kind==='gameplay_command' && data.reason!=='cooldown') {
-      this.activities.note(id,'local','blocked',now);
+      const stock=(data.receipt as Row|undefined)?.type==='MC_ARENA_ECONOMY';
+      this.activities.note(id,stock?'stock':'local','blocked',now);
     }
   }
 
@@ -311,6 +326,8 @@ export class NumenRecovery {
       if (this.sequences.delete(op.request_id) && (!r || (r.request_id===op.request_id && r.status==='unknown')))
         this.trackUnknown(op.request_id,'sequence',this.actions(op));
     }
+    if (op.op==='act' && op.verb==='native' && op.name==='trade' && typeof op.request_id==='string'
+        && (!r || r.request_id!==op.request_id)) this.trackUnknown(op.request_id,'trade');
     if (!r && op.op==='act' && typeof op.request_id==='string' &&
         ['attack','move','craft','equip','backpack','use_item','cast','craft_torches'].includes(String(op.verb)))
       this.trackUnknown(op.request_id,String(op.verb),this.actions(op));
@@ -332,7 +349,7 @@ export class NumenRecovery {
     }
     const args=op.args as Row | undefined;
     const signature = digest(JSON.stringify([op.op,op.verb,op.name,args,op.steps]));
-    if (op.op === 'status' || op.op === 'catalogue' ||
+    if (emptyRecycleList(op,r) || op.op === 'status' || op.op === 'catalogue' ||
         (op.verb === 'command' && typeof args?.line === 'string' &&
           /^\/mycli (?:journal|help|guild status|skills info)(?: |$)/.test(args.line))) {
       this.tool = {kind:'read', fingerprint:signature};

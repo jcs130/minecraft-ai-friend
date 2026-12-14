@@ -16,8 +16,8 @@ from agent_mc_harness.models import BodyAction, Scope
 
 from backpack import backpack_intent, make_backpack, project_backpack, read_backpack
 from container_view import CONTAINER, validate_container
-from gameplay import command_display, gameplay_receipt, make_action
-from goal_attempts import GUILD_SLOT, GoalAttempts, SHOP_BROKE_GOAL, slot_goal
+from gameplay import RECYCLE_NEXT, command_display, gameplay_receipt, make_action
+from goal_attempts import GUILD_SLOT, RECYCLE_SALE, RECYCLE_SLOT, GoalAttempts, SHOP_BROKE_GOAL, slot_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
 from team_travel import TEAM_GOAL, structured_command, team_travel
 from tracked_travel import project_travel, read_travel, skipped_travel, tracked_command, travel_target
@@ -144,7 +144,7 @@ async def serve(file):
     def receipt_view(action, receipt):
         view = receipt if isinstance(receipt, dict) else receipt.model_dump(mode="json")
         data = view.get("data")
-        if isinstance(data, dict) and data.get("kind") in {"tracked_travel_gate", "guild_slot_gate"}:
+        if isinstance(data, dict) and data.get("kind") in {"tracked_travel_gate", "guild_slot_gate", "recycle_gate", "trade_gate"}:
             return {**view, "reason": data["reason"], "dispatch_skipped": True,
                     "retry_allowed": False,
                     "previous_request_id": data["previousRequestId"], "next_safe_read": data["nextSafeRead"],
@@ -316,6 +316,15 @@ async def serve(file):
             existing = journal.receipt(body_id, rid)
             return receipt_view(action, existing or
                                 {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
+        if action.verb == "native" and action.name == TRADE and (pending := attempts.pending_trades()):
+            original_id = pending[0]
+            skipped = body.receipt(rid, action.verb, "blocked_by_safety",
+                "上次交易界面尚无确认结果。先查原编号，勿改数量重试。",
+                data={"kind": "trade_gate", "reason": "native_trade_unconfirmed", "dispatchSkipped": True,
+                      "previousRequestId": original_id, "nextSafeRead": "numen_result",
+                      "nextSafeArgs": {"requestId": original_id}})
+            attempts.record_skip(action, skipped)
+            return receipt_view(action, skipped)
         target = travel_target(action)
         goal = ("travel:" + target.casefold(), 15) if target else slot_goal(action)
         team = goal == (TEAM_GOAL, 0)
@@ -346,6 +355,19 @@ async def serve(file):
             if duplicate is not None:
                 original_id, receipt, reason, retry_after_ms = duplicate
                 original_action = saved_action(original_id)
+                if goal[0].startswith((RECYCLE_SLOT, RECYCLE_SALE)):
+                    data = {"kind": "recycle_gate", "reason": reason, "dispatchSkipped": True,
+                            "previousRequestId": original_id, "nextSafeRead": "numen_result",
+                            "nextSafeArgs": {"requestId": original_id}}
+                    text = "本次未发送。只核对原请求，不要重复报价或出售。"
+                    if retry_after_ms is not None:
+                        data.update(reason="not_recyclable_or_protected", receipt=receipt.data["receipt"],
+                                    next_safe_command=RECYCLE_NEXT)
+                        text = "同槽物品此前已被拒绝。不要换数量重试，保留物品并换一个任务。"
+                    skipped = body.receipt(rid, action.verb, "blocked_by_safety", text, data=data,
+                                           retry_after_ms=retry_after_ms)
+                    attempts.record_skip(action, skipped)
+                    return receipt_view(action, skipped)
                 if goal[0] == GUILD_SLOT:
                     skipped = body.receipt(rid, action.verb, "blocked_by_safety",
                         "Original guild action unconfirmed. No new command was sent. Check the original ID.",
@@ -436,6 +458,17 @@ async def serve(file):
             except Exception:
                 # The unchanged pending journal still blocks idle recovery.
                 print("Last walk could not be reconciled. Check the original receipt.", file=sys.stderr)
+
+            # A merchant can take longer than the transport timeout. Recover
+            # only original results before publishing ready, never a new action.
+            for rid in attempts.pending_trades():
+                if not owns_social_body() or actions_in_flight or skills.busy:
+                    break
+                try:
+                    async with asyncio.timeout(4):
+                        await handle({"op": "result", "request_id": rid})
+                except Exception:
+                    print("Trade receipt still pending. Only query the original ID.", file=sys.stderr)
 
     try:
         # This acknowledgement describes the subprocess. Only the separate

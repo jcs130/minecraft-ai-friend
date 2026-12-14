@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 
 from agent_mc_harness.models import BodyAction
@@ -11,6 +12,34 @@ from team_travel import TEAM_GOAL, team_delay, team_travel
 
 SHOP_BROKE_GOAL = "command:trade_shop_buy_insufficient_balance"
 GUILD_SLOT = "command:guild:contract_slot"
+RECYCLE_SLOT = "command:recycle_quote:"
+RECYCLE_SALE = "command:recycle_sell:"
+QUOTE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def recycle_args(line):
+    """The arena and trade aliases route to the same private ArenaEconomy."""
+    if not isinstance(line, str):
+        return None
+    words = line.split()
+    if (len(words) < 3 or words[0].lower() not in {"/mycli", "mycli"}
+            or words[1].lower() not in {"arena", "trade"} or words[2].lower() != "recycle"
+            or {"--dry-run", "--help"}.intersection(words)):
+        return None
+    args = [v for v in words[3:] if v not in {"--json", "--text"}] or ["list"]
+    args[0] = args[0].lower()
+    if args[0] == "quote" and len(args) >= 2:
+        args[1] = args[1].lower()
+    return args if args[0] in {"quote", "sell", "list"} else None
+
+
+def recycle_slot(source, slot):
+    if not isinstance(slot, (str, int)) or not re.fullmatch(r"[+-]?[0-9]+", str(slot)):
+        return None
+    number = int(slot)
+    if (source == "bag" and 0 <= number <= 35) or (source == "chest" and 1 <= number <= 540):
+        return f"{source}:{number}"
+    return None
 
 
 class GoalAttempts:
@@ -24,6 +53,15 @@ class GoalAttempts:
                 "body TEXT NOT NULL, goal TEXT NOT NULL, request TEXT NOT NULL, started REAL NOT NULL, "
                 "PRIMARY KEY(body, goal))"
             )
+
+    def pending_trades(self):
+        # Both preview and buy can change hands before opening a native menu.
+        # Include pre-upgrade attempts, never guess the outcome from a timeout.
+        return [row[0] for row in self.journal.db.execute(
+            "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.verb')='native' "
+            "AND json_extract(action,'$.name')='trade' "
+            "AND (json_extract(receipt,'$.terminal') IS NOT 1 OR json_extract(receipt,'$.status')='unknown') "
+            "ORDER BY rowid DESC LIMIT 2", (self.body_id,))]
 
     def original(self, goal):
         return self.journal.db.execute(
@@ -51,24 +89,26 @@ class GoalAttempts:
         # Last pre-upgrade attempt, including a different spelling of the
         # command or a native adventure action. Do not adopt an unrelated
         # body's operation or infer a cooldown from an undated old receipt.
+        recycle = goal.startswith((RECYCLE_SLOT, RECYCLE_SALE))
         rows = self.journal.db.execute(
             "SELECT id, action FROM dispatch WHERE body=? AND "
+            "(?=0 OR json_extract(action,'$.args.line') LIKE '%recycle%') AND "
             "json_extract(receipt,'$.data.dispatchSkipped') IS NOT 1 AND "
             "(json_extract(action,'$.verb')='command' OR json_extract(action,'$.name')='adventure_action') "
-            "ORDER BY rowid DESC", (self.body_id,))
+            "ORDER BY rowid DESC", (self.body_id, recycle))
         for rid, raw in rows:
             action = BodyAction.model_validate_json(raw)
             if action.request_id != rid:
                 continue
-            if slot_goal(action) == (goal, 0):
+            if (key := slot_goal(action)) and key[0] == goal:
                 return rid, None
         return None
 
     def duplicate(self, goal, cooldown, *, legacy_command=None, rejected_only=False, reasons=None):
         original = self.original(goal)
-        if original is None and goal in {TEAM_GOAL, GUILD_SLOT}:
+        if original is None and (goal in {TEAM_GOAL, GUILD_SLOT} or goal.startswith((RECYCLE_SLOT, RECYCLE_SALE))):
             original = self._prior_slot(goal)
-        if original is None and legacy_command is not None:
+        elif original is None and legacy_command is not None:
             old = self.journal.db.execute(
                 "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.verb')='command' "
                 "AND json_extract(action,'$.args.line')=? "
@@ -88,6 +128,22 @@ class GoalAttempts:
             return None
         if goal == TEAM_GOAL:
             cooldown = team_delay(receipt)
+        if goal.startswith(RECYCLE_SALE):
+            # Quotes are single use. Never replace an uncertain sale with a fresh write.
+            return request_id, receipt, "recycle_sale_already_attempted", None
+        if goal.startswith(RECYCLE_SLOT):
+            if receipt.status != "rejected" or reason != "not_recyclable_or_protected":
+                return None
+            # A newer server eligibility list is positive evidence of a changed slot.
+            # An empty page, another body or a new quantity is not.
+            if self.journal.db.execute(
+                "SELECT 1 FROM dispatch d, json_each(d.receipt,'$.data.receipt.eligibleSlots') s "
+                "WHERE d.body=? AND d.rowid>(SELECT rowid FROM dispatch WHERE body=? AND id=?) "
+                "AND json_extract(d.receipt,'$.request_id')=d.id AND json_extract(d.receipt,'$.status')='completed' "
+                "AND json_extract(d.receipt,'$.data.reason')='recycle_listed' AND s.value=? LIMIT 1",
+                (self.body_id, self.body_id, request_id, goal.removeprefix(RECYCLE_SLOT)),
+            ).fetchone():
+                return None
         if cooldown and started is not None:
             retry_after_ms = math.ceil((started + cooldown - self.clock()) * 1000)
             if retry_after_ms > 0:
@@ -104,6 +160,13 @@ def slot_goal(action):
 
 
 def command_goal(line):
+    recycle = recycle_args(line)
+    if recycle:
+        if recycle[0] == "quote" and len(recycle) in {3, 4} and (slot := recycle_slot(*recycle[1:3])):
+            return RECYCLE_SLOT + slot, 120
+        if recycle[0] == "sell" and len(recycle) == 2 and QUOTE_ID.fullmatch(recycle[1]):
+            return RECYCLE_SALE + recycle[1], 0
+        return None
     words = line.split()
     if not words or words[0].lower() not in {"/mycli", "mycli"}:
         return None
