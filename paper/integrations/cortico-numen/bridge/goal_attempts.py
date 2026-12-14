@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 
+from agent_mc_harness.models import BodyAction
+from team_travel import TEAM_GOAL, team_delay, team_travel
 
 SHOP_BROKE_GOAL = "command:trade_shop_buy_insufficient_balance"
+GUILD_SLOT = "command:guild:contract_slot"
 
 
 class GoalAttempts:
@@ -35,7 +39,7 @@ class GoalAttempts:
                 (self.body_id, goal, request_id, self.clock()),
             )
 
-    def record_travel_skip(self, action, receipt):
+    def record_skip(self, action, receipt):
         # Store the refusal in one write. There is no pending native action to recover for this ID.
         with self.journal.db:
             self.journal.db.execute(
@@ -43,8 +47,27 @@ class GoalAttempts:
                 (action.request_id, self.body_id, action.model_dump_json(), receipt.model_dump_json()),
             )
 
+    def _prior_slot(self, goal):
+        # Last pre-upgrade attempt, including a different spelling of the
+        # command or a native adventure action. Do not adopt an unrelated
+        # body's operation or infer a cooldown from an undated old receipt.
+        rows = self.journal.db.execute(
+            "SELECT id, action FROM dispatch WHERE body=? AND "
+            "json_extract(receipt,'$.data.dispatchSkipped') IS NOT 1 AND "
+            "(json_extract(action,'$.verb')='command' OR json_extract(action,'$.name')='adventure_action') "
+            "ORDER BY rowid DESC", (self.body_id,))
+        for rid, raw in rows:
+            action = BodyAction.model_validate_json(raw)
+            if action.request_id != rid:
+                continue
+            if slot_goal(action) == (goal, 0):
+                return rid, None
+        return None
+
     def duplicate(self, goal, cooldown, *, legacy_command=None, rejected_only=False, reasons=None):
         original = self.original(goal)
+        if original is None and goal in {TEAM_GOAL, GUILD_SLOT}:
+            original = self._prior_slot(goal)
         if original is None and legacy_command is not None:
             old = self.journal.db.execute(
                 "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.verb')='command' "
@@ -63,11 +86,21 @@ class GoalAttempts:
         reason = receipt.data.get("reason") if isinstance(receipt.data, dict) else None
         if rejected_only and receipt.status != "rejected" and (not reasons or reason not in reasons):
             return None
+        if goal == TEAM_GOAL:
+            cooldown = team_delay(receipt)
         if cooldown and started is not None:
-            retry_after_ms = round((started + cooldown - self.clock()) * 1000)
+            retry_after_ms = math.ceil((started + cooldown - self.clock()) * 1000)
             if retry_after_ms > 0:
                 return request_id, receipt, "same_goal_recently_attempted", retry_after_ms
         return None
+
+
+def slot_goal(action):
+    if team_travel(action):
+        return TEAM_GOAL, 0
+    if action.verb == "native" and action.name == "adventure_action" and action.args.get("kind") == "accept_quest":
+        return GUILD_SLOT, 0
+    return command_goal(action.args.get("line", "")) if action.verb == "command" else None
 
 
 def command_goal(line):
@@ -79,6 +112,11 @@ def command_goal(line):
         return None
     if words and words[-1] == "--json":
         words = words[:-1]
+    if (len(words) >= 2 and words[0].lower() in {"guild", "公会", "工会"}
+            and words[1].lower() in {"accept", "abandon", "接单", "放弃"}):
+        # One private active slot. Never mutate it again until the first
+        # command has a known outcome, even if the new call changes the ID.
+        return GUILD_SLOT, 0
     if words[:3] == ["guild", "exam", "start"] and len(words) >= 4:
         return "command:" + " ".join(words), 120
     if len(words) >= 3 and tuple(words[:2]) in {("dungeon", "start"), ("dungeon", "choose"), ("dungeon", "rejoin"), ("journal", "submit")}:

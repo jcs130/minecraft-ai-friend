@@ -73,10 +73,14 @@ def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> A
     return ActionReceipt(request_id=action.request_id, verb="command", status=status, terminal=terminal, text=text, data=data)
 
 
-def skipped_travel(action, original_id, previous, retry_after_ms):
+def skipped_travel(action, original_id, previous, retry_after_ms, *, team=False):
     target = travel_target(action)
     settled = previous is not None and previous.terminal and previous.status in {"completed", "rejected"}
-    if retry_after_ms is not None:
+    if team and retry_after_ms is not None:
+        reason = "cooldown"
+        text = ("Team travel shares one cooldown across destinations. This request was not sent. "
+                "Continue locally or inspect your position. Do not retry before retry_after_ms.")
+    elif retry_after_ms is not None:
         reason = "same_goal_recently_attempted"
         text = "This request did not move you. The same destination was just attempted. Check your position and wait for the cooldown."
     elif settled:
@@ -90,10 +94,10 @@ def skipped_travel(action, original_id, previous, retry_after_ms):
             "previousRequestId": original_id, "previousStatus": previous.status if previous else "unknown",
             "previousReceipt": previous_data.get("receipt"), "nextSafeRead": "numen_status" if settled else "numen_result",
             "nextSafeArgs": {} if settled else {"requestId": original_id}}
-    if settled and retry_after_ms is None:
+    if settled and retry_after_ms is None and not team:
         data["nextCommand"] = f"/mycli goto {target}"
         text += f" If still away, use a new request for {data['nextCommand']}."
-    return ActionReceipt(request_id=action.request_id, verb="command", status="blocked_by_safety", terminal=True,
+    return ActionReceipt(request_id=action.request_id, verb=action.verb, status="blocked_by_safety", terminal=True,
                          text=text, data=data, retry_after_ms=retry_after_ms)
 
 

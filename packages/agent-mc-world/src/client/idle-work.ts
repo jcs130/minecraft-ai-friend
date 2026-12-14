@@ -31,13 +31,19 @@ export interface IdleWorkFacts {
 
 /** Only an admitted physical task restarts the pre-poll idle window. Immediate
  * receipts, chat, preview, and game queries lack start/ownership evidence. */
+export function includesBodyWork(steps: readonly unknown[]): boolean {
+  return steps.some(item => {
+    const step = item as { skill?: string; dryRun?: boolean } | null;
+    return !!step && typeof step.skill === 'string' && step.dryRun !== true && !nonProgressSkills.has(step.skill);
+  });
+}
+
 export function acceptedIdleWork(name: string, args: Record<string, unknown>, result: ToolOutcome): boolean {
   const receipt = result.execution;
   if (result.failed || !receipt || receipt.terminal || !['accepted', 'running'].includes(receipt.phase)) return false;
   if (name === 'mc_script') return receipt.kind === 'method';
   return receipt.kind === 'task' && name === 'mc_do' && Array.isArray(args.steps)
-    && args.steps.some(step => step && typeof step.skill === 'string' && step.dryRun !== true
-      && !nonProgressSkills.has(step.skill));
+    && includesBodyWork(args.steps);
 }
 
 /** A terminal by itself isn't evidence of physical progress. A blocked parent

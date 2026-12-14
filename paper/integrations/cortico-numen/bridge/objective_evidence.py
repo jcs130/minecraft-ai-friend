@@ -119,3 +119,64 @@ def read_objective_evidence(journal, body_id, server_id):
     except (sqlite3.Error, TypeError, KeyError, ValueError, AttributeError, RecursionError):
         pass
     return {}
+
+
+def live_objectives(action, view, body_id, server_id):
+    """Typed facts only. The SDK ignores frames from lookups and prior attachments."""
+    try:
+        if action.verb != "command" or not body_id or not server_id:
+            return None
+        line = action.args["line"]
+        journal = bool(_JOURNAL.fullmatch(line))
+        if not journal and not _STATUS.fullmatch(line):
+            return None
+        value = _read(action.request_id, line, json.dumps(view), body_id, server_id, journal)
+        if not value:
+            return None
+        now = int(time.time() * 1000)
+        if not journal:
+            # MC_MARKET_STATUS has no run ID. Only refine an existing
+            # same-task snapshot. Never create an active contract from it.
+            key = value.get("task")
+            done, total = value.get("progress"), value.get("target")
+            if (value.get("type") != "MC_MARKET_STATUS" or value.get("phase") not in _PHASES
+                    or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", key or "")
+                    or not _number(done) or not _number(total) or not 0 <= done <= total
+                    or total == 0 or value.get("remaining") != total - done):
+                return None
+            return dict(kind="detail", key="contract:"+key, phase=value["phase"],
+                        progress=done, target=total)
+        at = value.get("observedAt")
+        if (not _number(at) or not 0 <= now-at <= 120_000 or value.get("type") != "journal"
+                or value.get("readOnly") is not True or value.get("storageUncertain") is not False
+                or value.get("counts", {}).get("sourcesPending") != 0 or value.get("page") != 1
+                or value.get("filter") not in {"all","mine"} or not isinstance(value.get("items"), list)):
+            return None
+        projected = _project(value, None, now)
+        items = []
+        for item in projected.get("objectives", []):
+            key = item["kind"] + ":" + item["id"]
+            rows = [z for z in value["items"] if z.get("itemId") == key]
+            if len(rows) != 1:
+                return None
+            row = rows[0]
+            instance = row.get("taskKey")
+            run = row.get("runId")
+            if (not re.fullmatch(r"[A-Za-z0-9_.:/#-]{1,150}", instance or "")
+                    or (run and instance != key+":"+run)
+                    or (item["kind"] in {"assessment", "contract"} and not run)):
+                continue
+            phase = {"in_progress":"active", "ready_to_claim":"deliver",
+                     "ready_to_turn_in":"deliver"}.get(item["phase"], item["phase"])
+            slot = dict(key=key, instance=instance, phase=phase, observedAt=at)
+            if row.get("expiresAt"):
+                slot["expiresAt"] = row["expiresAt"]
+            if "progress" in item:
+                slot.update(progress=item["progress"], target=item["target"])
+            if item.get("missing"):
+                slot["missing"] = item["missing"]
+            items.append(slot)
+        return dict(kind="journal", observedAt=at, objectives=items, total=value["counts"].get("accepted"),
+                    partial=value.get("pages") != 1 or len(items) != value["counts"].get("accepted"))
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None

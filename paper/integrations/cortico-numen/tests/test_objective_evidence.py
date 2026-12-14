@@ -46,6 +46,46 @@ class ObjectiveEvidenceTest(unittest.TestCase):
         with patch.object(oe.time, "time", return_value=NOW / 1000):
             return oe.read_objective_evidence(SimpleNamespace(db=self.db), BODY, SERVER)
 
+    def live(self, cmd=REPORT, **kw):
+        self.put(cmd, **kw)
+        rid, raw = self.db.execute("SELECT id, receipt FROM dispatch ORDER BY rowid DESC LIMIT 1").fetchone()
+        action = SimpleNamespace(verb="command", args={"line":cmd}, request_id=rid)
+        with patch.object(oe.time,"time",return_value=NOW / 1000):
+            return oe.live_objectives(action,json.loads(raw),BODY,SERVER)
+
+    def test_current_report_has_instance_and_only_structured_objectives(self):
+        self.row.update(counts={"accepted":1,"sourcesPending":0}, pages=1)
+        self.item.update(taskKey="contract:natural_site:test1",runId="test1")
+        sample=self.live()
+        self.assertFalse(sample["partial"])
+        self.assertEqual(sample["objectives"], [dict(key="contract:natural_site",
+            instance="contract:natural_site:test1",phase="active",progress=0,target=10,
+            observedAt=NOW,missing=["natural_structure_interior"])])
+        for forbidden in ("private",BODY,"/mycli"):
+            self.assertNotIn(forbidden, json.dumps(sample))
+        self.item.update(runId="test2")
+        self.assertEqual(self.live()["objectives"],[])
+        self.item.update(taskKey="contract:natural_site:test2",journalState="ready_to_turn_in")
+        self.assertEqual(self.live()["objectives"][0]["phase"],"deliver")
+        self.item.update(expiresAt=NOW)
+        self.assertEqual(self.live()["objectives"],[])
+
+    def test_current_report_rejects_foreign_stale_uncertain_and_duplicate(self):
+        self.item.update(taskKey="contract:natural_site:test1", runId="test1")
+        self.row.update(counts={"accepted":1,"sourcesPending":0})
+        for field,value in [("subjectUuid","other"),("observedAt",NOW-120001),("scope","public"),
+                            ("items",[self.item,self.item]),("counts",{"sourcesPending":1})]:
+            self.assertIsNone(self.live(row={**self.row,field:value}), field)
+        self.assertIsNone(self.live(request_id="other"))
+        self.assertIsNone(self.live(status="unknown"))
+        self.assertIsNone(self.live(stderr=True))
+
+    def test_detail_alone_cannot_create_a_job_or_transfer_free_text(self):
+        sample=self.live("/mycli guild status",row=self.market)
+        self.assertEqual(sample,dict(kind="detail",key="contract:natural_site",phase="find_target",progress=0,target=10))
+        self.assertIsNone(self.live("/mycli guild status",row={**self.market,"remaining":1}))
+
+
     def test_read_only_projection(self):
         self.put()
         self.put("/mycli guild status", row=self.market)
