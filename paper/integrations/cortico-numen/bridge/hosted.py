@@ -7,10 +7,11 @@ import re
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fenced_walk import CorticoHostedPort as HostedMcpPort, UnresolvedColumns, _stop, HOSTED_STOP, lease
-from minecraft_skills import bounded_goto_code
+from minecraft_skills import bounded_goto_code, goto_scene
 from agent_mc_harness.body.numen import measured_attack, measured_inventory
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import BodyAction, Scope
@@ -167,10 +168,33 @@ def stopped_waypoint(port, parent):
         return None
 
 
-def landing_conflict(target, landings):
-    for parent, (x, _, z) in landings.items():
+def local_step(target, waypoint, scene):
+    """Only a short absolute walk on the observed floor has a bounded 3-D footprint."""
+    if not scene or not single_waypoint([waypoint]):
+        return None
+    world = target.get("dimension")
+    if not world or scene.get("dimension") != world or waypoint.get("dimension", world) != world:
+        return None
+    x, y, z = waypoint["at"]
+    a, b, c = scene["block"]
+    if ((x, z) == (target["x"], target["z"]) and abs(y - b) <= 1
+            and 0 < max(abs(a - x), abs(c - z)) <= 4):
+        return b, y
+
+
+def landing_conflict(target, landings, *, waypoint=None, scene=None):
+    floors = local_step(target, waypoint, scene)
+    for parent, (x, y, z) in landings.items():
         if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4:
-            return parent
+            if not floors or min(abs(f - y) for f in floors) <= 4:
+                return parent
+
+
+def fresh_scene(body, observed, world, started):
+    now = datetime.now(timezone.utc)
+    if (started <= observed.sampled_at <= now and (now - started).total_seconds() <= 3
+            and body.observation_scope(observed)["worldKey"] == world):
+        return goto_scene(observed)
 
 
 async def serve(file):
@@ -327,7 +351,7 @@ async def serve(file):
         if evidence and body.port is port and locally_idle():
             return evidence
 
-    async def unavailable_walk(rid, *, target=None, sequence=False):
+    async def unavailable_walk(rid, *, target=None, sequence=False, waypoint=None):
         pending = next(columns.outstanding(), None)
         # Keep the same native gate even when there is no unfinished walk.
         craft = unresolved(journal, body_id) if not pending and skills.state().get("status") == "unknown" else ()
@@ -336,7 +360,27 @@ async def serve(file):
         held = next(iter(landings), None)
         conflict = ((columns.conflict(target) or landing_conflict(target, landings))
                     if target is not None else ((pending or held) if sequence else None))
-        evidence = await idle_sample() if not conflict else None
+        evidence = None
+        if not conflict:
+            evidence = await idle_sample()
+        elif (waypoint and target and conflict in landings and not columns.conflict(target)
+              and not skills.busy and not actions_in_flight and owns_social_body()):
+            # Never infer altitude for an unresolved column. Keep the native
+            # idle check separate from the fresh, lease-bound pose.
+            port = body.port
+            fence = lease(port)
+            if fence:
+                started = datetime.now(timezone.utc)
+                try:
+                    with in_flight():
+                        observed = await body.snapshot()
+                    idle = await idle_sample()
+                    if idle and body.port is port and fence == lease(port) and not columns.conflict(target):
+                        scene = fresh_scene(body, observed, target["dimension"], started)
+                        if scene and not landing_conflict(target, landings, waypoint=waypoint, scene=scene):
+                            evidence = idle
+                except (ValueError, TypeError, AttributeError, KeyError, RuntimeError, OSError, OverflowError):
+                    pass  # Unavailable position proof retains the original exclusion.
         if evidence and (target is None or target["dimension"] == evidence["worldKey"]):
             return None
         return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
@@ -390,7 +434,7 @@ async def serve(file):
                         target = dict(x=x, z=z, dimension=world, column=True)
                         steps = [dict(waypoint, dimension=world)]
                         pinned = (body.port, body.port.generation(), world)
-                if blocked := await unavailable_walk(rid, target=target, sequence=moves):
+                if blocked := await unavailable_walk(rid, target=target, sequence=moves, waypoint=waypoint):
                     return blocked
 
             def can_submit():
