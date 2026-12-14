@@ -703,6 +703,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
             }catch(ReflectiveOperationException unavailable){/* Actual nearby perception is still available. */}
         }
         data.addProperty("loaded",maid!=null&&maid.isAlive()&&maid.getBukkitEntity().isValid());
+        NativeMaidBodyActions.addWorld(data,maid!=null&&owner.equals(maid.getOwnerUUID())?maid:null);
         data.addProperty("fullOriginalEntityMaid",true);data.addProperty("hostKind","original_touhou_little_maid");
         data.addProperty("nativeClient",actor!=null&&VanillaMaidProjection.nativeClient(actor));
         data.addProperty("viewerAppearance",actor==null?"no_viewer":VanillaMaidProjection.nativeClient(actor)?"original_maid_renderer":local.tlmcompat.numen.MaidVisualRegistry.rendered(actor.getUniqueId(),id)?"bedrock_custom_maid":"vanilla_compat_projection");

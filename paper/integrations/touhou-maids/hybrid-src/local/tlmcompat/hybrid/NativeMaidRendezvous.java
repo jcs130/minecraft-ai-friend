@@ -121,6 +121,10 @@ final class NativeMaidRendezvous {
     private static JsonObject position(Location at) {
         var out = new JsonObject();
         out.addProperty("dimension", at.getWorld().getKey().toString());
+        out.addProperty("worldKey", at.getWorld().getKey().toString());
+        out.addProperty("worldUuid", at.getWorld().getUID().toString());
+        out.add("dimensionType",com.google.gson.JsonNull.INSTANCE);
+        out.add("instanceId",com.google.gson.JsonNull.INSTANCE);
         out.addProperty("x", at.getX());
         out.addProperty("y", at.getY());
         out.addProperty("z", at.getZ());

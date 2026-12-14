@@ -1,3 +1,19 @@
+## 原生身体的世界与回执核对（2026-12-14 候选）
+
+服务端私有身体端口继续使用 `qiandengji-maid-body/v1`。控制器通过 `bind` 取得绑定于 `ownerId`、原实体 `maidId` 和 `controllerId` 的 `generation`。每次 `call` 校验并续期 120 秒。释放或过期后需重新取得控制。旧连接不能凭请求 ID 获得控制权。不得把原始 `generation` 传给模型。
+
+`call` 的工具名为 `mc_maids`，`arguments.action="context"`。解析 `result.content[0].text` 中的 `qiandengji-maids/v1` JSON。以下是 `data` 节选，示例中的世界键与维度类型不同。
+
+```json
+{"loaded":true,"lifeState":"alive","position":[10,64,20],"dimension":"minecraft:aincrad","worldKey":"minecraft:aincrad","worldUuid":"f639b04a-619d-401f-b2cd-2d6ae007b531","dimensionType":"minecraft:overworld","instanceId":null}
+```
+
+- `worldKey` 来自已确认的原实体当前所在世界，`worldUuid` 来自对应 Bukkit 世界。原实体未加载、归属不符或无法验证时世界字段为 `null`。原有 `dimension` 和 `position` 可能是上次登记的记录。不得以登记记录、维度类型、坐标或玩家投影代替当前世界证据。
+- 独立世界实例 ID 暂缺，`instanceId` 为 `null`。副本场次仍单独查看 `observation.dungeonReceipt`。控制器的 `context.data.generationSha256` 为本次租约字符串的 UTF-8 SHA-256 小写十六进制摘要。普通玩家上下文不提供该摘要。
+- 写入需保持外层及参数内 `requestId` 相同。建议 `walk` 携带刚核实的 `worldKey`、`worldUuid` 和绝对坐标。若指定旧字段 `dimension`，其值也必须与实际世界键相符。世界冲突在开始走动前返回 `DIMENSION_MISMATCH`。
+- 新步行记录冻结 `targetWorldKey`、`targetWorldUuid` 和当时存在的租约摘要 `admissionGenerationSha256`。只将同一世界键、同一世界 UUID、实测三维距离不超过 0.9 格、`observation.arrived=true` 并且 `data.status="completed"`、`goalCompleted=true` 的回执视为到达。对应实测位置在 `data.actualPosition`。证据不足会阻止成功判定，`unknown` 时不重试。旧账本保持原貌，不从查询时的世界或当前租约补填缺失证据。
+- 只读回查参数可用 `{"action":"receipt","operationId":"walk-1","operationAction":"walk"}`。按原归属、原身体和原请求 ID 校验，若提供动作名则同时核对动作。收到 `OPERATION_ACTION_MISMATCH`、缺失记录或非终态时保留原 ID。中断或重启不会自动重发。控制器换代后仍可用新授权读取同一原 ID，已落盘终态保留原值。
+
 ## 托管女仆自行选人会合（0.1.59 候选）
 
 托管身体的现场观察用 `characterDirectory` 提供技能罗盘中可定位的角色。按名字、别名或 UUID 选择，对同名角色使用 UUID。同维可以读坐标寻路，目标移动时从目录更新位置。跨维可以用 `rendezvous` 施放队友传送术。角色可选择一次靠近、持续同行、换人或停止。

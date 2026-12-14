@@ -15,14 +15,14 @@ final class MaidBodyControl {
     static final Set<String> BAG_ACTIONS=Set.of("bag_clean","bag_store","bag_donate");
     static Set<String> fields(String action){
         var keys=new HashSet<>(Set.of("action","maidId","requestId"));
-        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","targetUuid");case "receipt"->Set.of("operationId","operationAction");
+        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","worldKey","worldUuid","targetUuid");case "receipt"->Set.of("operationId","operationAction");
             case "task"->Set.of("taskId");case "equip"->Set.of("hand","slot");case "schedule"->Set.of("schedule");
             case "cast"->Set.of("spellId");case "pickup"->Set.of("enabled");case "speak"->Set.of("text");case "ack"->Set.of("eventId");
             case "bag_clean","bag_store","bag_donate"->Set.of("dryRun");
             case "join_dungeon"->Set.of("siteId","runId","targetUuid");
             case "make"->Set.of("workshopId","recipeId","quantity","inventory");default->Set.of();});return keys;
     }
-    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
+    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","worldKey","worldUuid","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
     static void validateShape(JsonObject input){String action=string(input,"action");
         if(!READS.contains(action)&&!WRITES.contains(action))throw new Fault(400,"UNSUPPORTED_ACTION");keys(input,fields(action));
         if(input.has("dryRun")&&(!input.get("dryRun").isJsonPrimitive()||!input.getAsJsonPrimitive("dryRun").isBoolean()))throw new Fault(400,"INVALID_dryRun");
@@ -32,7 +32,7 @@ final class MaidBodyControl {
             uuid(input,"runId");
             if(!string(input,"siteId").matches("[a-z0-9_]{1,32}"))throw new Fault(400,"INVALID_siteId");
         }
-        for(String field:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory"))if(input.has(field))string(input,field);
+        for(String field:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","worldKey","worldUuid","eventId","targetUuid","spellId","workshopId","recipeId","inventory"))if(input.has(field))string(input,field);
     }
     static final class Fault extends RuntimeException {
         final int http; final String code;
@@ -116,18 +116,89 @@ final class MaidBodyControl {
             if(!maid.toString().equals(row.get("maidId").getAsString())||!request.equals(row.get("requestId").getAsString()))throw new IllegalArgumentException();return row;
         }catch(RuntimeException e){throw new Fault(503,"RECEIPT_UNAVAILABLE");}
     }
+    static String generationSha256(Lease lease) {
+        try {
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(lease.generation().getBytes(StandardCharsets.UTF_8)));
+        } catch(java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+    static void checkIdentity(JsonObject row,UUID owner,UUID maid,String request,String expectedAction,boolean legacy) {
+        if(!owner.toString().equals(string(row,legacy?"actorId":"ownerId")))
+            throw new Fault(403,"NOT_AUTHORIZED");
+        if(!maid.toString().equals(string(row,"maidId"))||!request.equals(string(row,"operationId"))
+                || (!legacy && !request.equals(string(row,"requestId"))))
+            throw new Fault(503,"RECEIPT_UNAVAILABLE");
+        if(expectedAction!=null && !expectedAction.equals(string(row,"action")))
+            throw new Fault(409,"OPERATION_ACTION_MISMATCH");
+    }
+    static void checkWalkWorld(JsonObject input, String key, String uid) {
+        if(key==null || uid==null || (input.has("worldKey")&&!key.equals(string(input,"worldKey")))
+                || (input.has("dimension")&&!key.equals(string(input,"dimension")))
+                || (input.has("worldUuid")&&!uid.equals(string(input,"worldUuid"))))
+            throw new Fault(400,"DIMENSION_MISMATCH");
+    }
     JsonObject reserve(UUID owner,UUID maid,String request,JsonObject arguments)throws IOException {
+        return reserve(owner,maid,request,arguments,null);
+    }
+    JsonObject reserve(UUID owner,UUID maid,String request,JsonObject arguments,JsonObject walkOrigin)throws IOException {
         authorize(owner,maid);var old=read(maid,request);
+        if(old!=null)checkIdentity(old,owner,maid,request,null,false);
         if(old!=null){if(!canonical(JsonParser.parseString(old.get("arguments").getAsString())).equals(canonical(arguments)))throw new Fault(409,"REQUEST_CONFLICT");return old;}
         var row=new JsonObject();row.addProperty("schema",1);row.addProperty("namespace","native-body");row.addProperty("maidId",maid.toString());
         row.addProperty("ownerId",owner.toString());row.addProperty("requestId",request);row.addProperty("operationId",request);row.addProperty("action",string(arguments,"action"));
+        var lease=lease(maid);
+        if(lease!=null && owner.equals(lease.owner()))
+            row.addProperty("admissionGenerationSha256",generationSha256(lease));
+        if(walkOrigin!=null) {
+            String key=string(walkOrigin,"worldKey"), uid=string(walkOrigin,"worldUuid");
+            checkWalkWorld(arguments,key,uid);
+            row.addProperty("targetWorldKey",key);
+            row.addProperty("targetWorldUuid",uid);
+        }
         row.addProperty("arguments",canonical(arguments));row.addProperty("status","accepted");row.addProperty("terminal",false);row.addProperty("retryAllowed",false);
         row.addProperty("observedAt",java.time.Instant.now().toString());write(file(maid,request),row);return null;
     }
+    static final double WALK_ARRIVAL_RADIUS = .9;
+    private static boolean reachedWalkTarget(JsonObject row,JsonObject observation) {
+        if(!observation.has("arrived") || !observation.get("arrived").isJsonPrimitive()
+                || !observation.getAsJsonPrimitive("arrived").isBoolean() || !observation.get("arrived").getAsBoolean())return false;
+        var position=observation.getAsJsonObject("actualPosition");
+        var target=JsonParser.parseString(string(row,"arguments")).getAsJsonObject();
+        double distanceSquared=0;
+        for(String axis:List.of("x","y","z")) {
+            var actual=position.get(axis);
+            var expected=target.get(axis);
+            if(actual==null || !actual.isJsonPrimitive() || !actual.getAsJsonPrimitive().isNumber()
+                    || expected==null || !expected.isJsonPrimitive() || !expected.getAsJsonPrimitive().isNumber())return false;
+            double d=actual.getAsDouble()-expected.getAsDouble();
+            distanceSquared+=d*d;
+        }
+        return Math.sqrt(distanceSquared)<=WALK_ARRIVAL_RADIUS;
+    }
+    private static boolean sameWalkWorld(JsonObject row,JsonObject observation) {
+        if(!observation.has("actualPosition")||!observation.get("actualPosition").isJsonObject())return false;
+        var position=observation.getAsJsonObject("actualPosition");
+        for(String key:List.of("worldKey","worldUuid")) {
+            var actual=position.get(key);
+            if(actual==null || !actual.isJsonPrimitive() || !actual.getAsJsonPrimitive().isString()
+                    || actual.getAsString().isBlank() || !actual.equals(row.get(key.equals("worldKey")?"targetWorldKey":"targetWorldUuid")))return false;
+        }
+        return !position.has("dimension")||position.get("dimension").equals(position.get("worldKey"));
+    }
     JsonObject finish(UUID maid,String request,String status,JsonObject observation)throws IOException {
         var row=read(maid,request);if(row==null)throw new Fault(503,"RECEIPT_UNAVAILABLE");
-        row.addProperty("status",status);row.addProperty("terminal",!Set.of("accepted","running","unknown").contains(status));
+        if(row.get("terminal").getAsBoolean())return row;
         String action = row.get("action").getAsString();
+        if("walk".equals(action) && "completed".equals(status)) {
+            boolean sameWorld=sameWalkWorld(row,observation);
+            if(!sameWorld || !reachedWalkTarget(row,observation)) {
+                observation=observation.deepCopy();
+                observation.addProperty("arrived",false);
+                observation.addProperty("reason",sameWorld?"walk_position_unverified":"walk_world_unverified");
+                status="unknown";
+            }
+        }
+        row.addProperty("status",status);row.addProperty("terminal",!Set.of("accepted","running","unknown").contains(status));
         String evidence = switch(action) {
             case "bag_clean","bag_store","bag_donate" -> "allHandled";
             case "fish" -> "verifiedCatch";
@@ -136,6 +207,8 @@ final class MaidBodyControl {
         };
         var proof = observation.get(evidence);
         row.addProperty("goalCompleted", status.equals("completed") && proof != null && proof.getAsBoolean());
+        // Never reuse the running sample as the location of an interrupted or unavailable body.
+        row.remove("actualPosition");
         if(observation.has("actualPosition"))row.add("actualPosition",observation.get("actualPosition").deepCopy());
         row.addProperty("observedAt",java.time.Instant.now().toString());row.add("observation",observation);write(file(maid,request),row);return row;
     }
@@ -153,7 +226,7 @@ final class MaidBodyControl {
         var schema=new JsonObject();schema.addProperty("type","object");schema.addProperty("additionalProperties",false);
         var p=new JsonObject();var action=new JsonObject();action.addProperty("type","string");var values=new JsonArray();
         new TreeSet<>(READS).forEach(values::add);new TreeSet<>(WRITES).forEach(values::add);action.add("enum",values);p.add("action",action);
-        for(String k:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory","siteId","runId")){var field=new JsonObject();field.addProperty("type","string");p.add(k,field);}
+        for(String k:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","worldKey","worldUuid","eventId","targetUuid","spellId","workshopId","recipeId","inventory","siteId","runId")){var field=new JsonObject();field.addProperty("type","string");p.add(k,field);}
         var quantity = new JsonObject();quantity.addProperty("type","integer");quantity.addProperty("minimum",1);quantity.addProperty("description","Number of finished items. Omit for one batch.");p.add("quantity",quantity);
         for(String k:List.of("x","y","z")){var field=new JsonObject();field.addProperty("type","number");field.addProperty("description","Absolute world coordinate in blocks; all x,y,z required for walk. Loaded destination within 96 blocks, no digging or teleporting.");p.add(k,field);}
         var slot=new JsonObject();slot.addProperty("type","integer");slot.addProperty("minimum",0);p.add("slot",slot);
