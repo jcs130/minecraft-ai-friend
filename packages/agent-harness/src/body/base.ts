@@ -19,6 +19,16 @@ const SEVERITY: Partial<Record<BodyEventKind, 1 | 2 | 3>> = { death: 3, whisper:
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,48}$/;
 export const newRequestId = (prefix = 'b') => `${prefix}-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
 
+type Request = { action: BodyAction; dispatching: boolean; watch?: { owner: BodyIdentity; misses: number; next: number } };
+const MAX_UNKNOWN_CHECKS = 4;
+
+function sameReceiver(owner: BodyIdentity, current: BodyIdentity | null): current is BodyIdentity {
+  return !!current && current.kind === owner.kind && current.bodyId === owner.bodyId && current.ownerId === owner.ownerId
+    && current.generation === owner.generation && current.world.serverId === owner.world.serverId
+    // The first Numen facts may supply the level after dispatch. Never lose or replace a known field.
+    && (['worldKey', 'dimension', 'uuid', 'instanceId'] as const).every(k => owner.world[k] == null || current.world[k] === owner.world[k]);
+}
+
 /**
  * Shared bookkeeping for adapters: listeners, lifecycle, counters, receipts ledger and argument checks.
  * Subclasses implement the body-specific parts (`doAct`, `doSpawn` …) and call `emit()` for perception events.
@@ -28,7 +38,8 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   protected state: BodyLifecycleState = 'detached';
   private readonly listeners = new Set<(e: BodyEvent) => void>();
   protected readonly receipts = new Map<string, ActionReceipt>();
-  private readonly requests = new Map<string, { action: BodyAction; dispatching: boolean }>();
+  private readonly requests = new Map<string, Request>();
+  private reconciling = false;
   private readonly startedAt = new Date().toISOString();
   protected readonly counters = { actions: 0, completed: 0, accepted: 0, failed: 0, unknown: 0, unsupported: 0, safetyBlocked: 0, events: 0, errors: 0 };
   private lastEventAt: string | null = null;
@@ -95,7 +106,7 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
     if (!(ACTION_VERBS as readonly string[]).includes(verb)) return this.receipt(requestId, verb, 'unsupported', `unknown verb ${String(verb)}`);
     if (typeof input.args !== 'object' || input.args === null || Array.isArray(input.args))
       return this.receipt(requestId, verb, 'rejected', 'args must be an object');
-    let request;
+    let request: Request;
     try { request = { action: structuredClone(input), dispatching: false }; }
     catch { return this.receipt(requestId, verb, 'rejected', 'args must contain transportable values'); }
     this.requests.set(requestId, request);
@@ -108,6 +119,8 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
     // Reserve this ID before a transport callback or another caller can enter act().
     request.dispatching = true;
     try {
+      const owner = this.kind === 'mineflayer' ? null : this.identity();
+      if (owner) request.watch = { owner, misses: 0, next: 0 };
       const receipt = await this.doAct({ ...structuredClone(request.action), requestId }, signal);
       return this.record(receipt.requestId === requestId ? receipt :
         this.receipt(requestId, verb, 'unknown', 'response requestId mismatch; query the original request'));
@@ -119,6 +132,36 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
       request.dispatching = false;
       this.trimReceipts();
     }
+  }
+
+  /** Existing companion ticks only. Unknown closes a transport attempt, not the
+   * underlying action. Probe locally issued IDs without repeating the write. */
+  protected async reconcileReceipts(): Promise<void> {
+    if (this.reconciling || !this.connected()) return;
+    this.reconciling = true;
+    try {
+      for (const prior of [...this.receipts.values()]) {
+        if (prior.status !== 'accepted' && prior.status !== 'unknown') continue;
+        const id = prior.requestId, request = this.requests.get(id), watch = request?.watch;
+        if (!watch || request.dispatching || watch.misses >= MAX_UNKNOWN_CHECKS || this.now().getTime() < watch.next) continue;
+        const owner = this.identity();
+        if (!this.connected() || !sameReceiver(watch.owner, owner) || this.receipts.get(id) !== prior) continue;
+        watch.owner = owner;
+        let result: ActionReceipt | null = null;
+        try { result = await this.doResult(id); } catch (error) { this.fail(error); }
+        if (!this.connected() || !sameReceiver(owner, this.identity()) || this.requests.get(id) !== request
+            || this.receipts.get(id) !== prior) continue;
+        if (!result || result.requestId !== id || result.verb !== prior.verb || result.status === 'unknown') {
+          watch.next = this.now().getTime() + 1500 * 2 ** watch.misses++;
+          continue;
+        }
+        if (result.status === 'accepted') {
+          this.remember(result);
+          continue;
+        }
+        if (result.terminal) this.settle(id, result.status, result.text, result.data);
+      }
+    } finally { this.reconciling = false; }
   }
 
   async result(requestId: string, signal?: AbortSignal): Promise<ActionReceipt> {

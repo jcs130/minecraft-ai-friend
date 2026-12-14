@@ -355,6 +355,14 @@ const LOCAL_FIELDS: Record<string, string[]> = {
   consolidate: ['dryRun', 'maxActions'],
 };
 const NOTE_FIELDS = ['kind','summary','content','source'] as const;
+/** Restrict the same notebook schema to the operations offered by a local port. */
+export function localNoteContract(actions: readonly string[]) {
+  const fields = new Set(actions.flatMap(action => LOCAL_FIELDS[action] ?? []));
+  fields.delete('preference');
+  const { properties, ...root } = GAME_MEMORY_TOOL.parameters;
+  return { ...root, properties: { action: { type: 'string', enum: [...actions] },
+    ...Object.fromEntries(Object.entries(properties as Record<string, unknown>).filter(([key]) => fields.has(key))) } };
+}
 const NOTE_EXAMPLE = { kind: 'lesson', summary: 'A failed route needs a fresh geometry check',
   content: 'Describe the actual attempt, terminal, measured change, applicability and counterexample here; do not invent a successful result.',
   source: { kind: 'agent_note', speaker: '<actual author>', reference: '<actual run/task/receipt location>' } };

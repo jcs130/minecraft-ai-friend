@@ -14,7 +14,7 @@ import type { NumenBodyFacts, NumenBodyPort } from 'agent-mc-world/client';
 import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, hasXyz, newRequestId, only, optInt, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot, NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
-import { observation } from './observation.ts';
+import { observation, workSample } from './observation.ts';
 import { chatIdentity } from './chat.ts';
 
 export type { NumenBodyPort, NumenBodyFacts };
@@ -46,7 +46,7 @@ export interface NumenAdapterOptions extends BodyAdapterOptions {
   epoch?: number | string | null;
   /** Fact sampling period for perception (ms). 0 disables polling. Default 5000. */
   pollMs?: number;
-  /** Period for reconciling accepted requests with `port.result` (ms). Default 1500. */
+  /** Reconcile accepted and uncertain requests by original ID (ms). Default 1500. */
   resultPollMs?: number;
 }
 
@@ -124,6 +124,14 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       && (f.ownerId == null || f.ownerId === id.ownerId);
   }
 
+  activitySample() {
+    const f = this.lastFacts;
+    if (this.state !== 'ready' || !f?.generation || !this.owns(f) || !Number.isFinite(f.health) || f.health <= 0) return null;
+    // mcbot currently knows its own job IDs, not every native job in the body.
+    if ((this.transport === 'mcbot' || this.port.transport === 'mcbot') && f.workPending !== true) return null;
+    return workSample(this.identity(), f.sampledAt, f.workPending, this.now());
+  }
+
   capabilities(): BodyCapabilities {
     const names = new Set(this.catalog.map(t => t.name));
     const actions: BodyCapabilities['actions'] = {};
@@ -168,7 +176,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   }
 
   protected async doDestroy(): Promise<void> {
-    this.stopPolling(); this.offPort?.(); this.offPort = null;
+    this.stopPolling(); this.offPort?.(); this.offPort = null; this.lastFacts = null;
     if (this.port.release) await this.port.release();
     await this.port.disconnect();
   }
@@ -178,7 +186,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
     const ms = this.options.pollMs ?? 5000;
     if (ms > 0 && this.port.facts) { this.pollTimer = setInterval(() => void this.poll(), ms); this.pollTimer.unref?.(); }
     const rms = this.options.resultPollMs ?? 1500;
-    if (rms > 0) { this.resultTimer = setInterval(() => void this.reconcileAccepted(), rms); this.resultTimer.unref?.(); }
+    if (rms > 0) { this.resultTimer = setInterval(() => void this.reconcileReceipts(), rms); this.resultTimer.unref?.(); }
   }
   private stopPolling(): void {
     if (this.pollTimer) clearInterval(this.pollTimer); if (this.resultTimer) clearInterval(this.resultTimer);
@@ -190,14 +198,17 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
     if (this.polling || !this.port.facts || !this.connected()) return;
     this.polling = true;
     try {
+      const generation = this.identity().generation;
       const f = await this.port.facts(signal);
-      if (!f) return;
+      if (!f || !this.connected() || generation !== this.identity().generation) return;
       const id = this.port.identity;
       if (!this.owns(f)) { this.setState('error', 'Numen facts identity mismatch; stopped using this body'); this.stopPolling(); return; }
       if (!observation(f.sampledAt, this.now()).current || f.sampledAt < (this.lastFacts?.sampledAt ?? 0)) return;
-      this.diffFacts(this.lastFacts, f);
-      this.lastFacts = f;
-      if (f.workPending === false) await this.reconcileAccepted();
+      const previous = this.lastFacts;
+      this.lastFacts = { ...f, generation: f.generation ?? generation };
+      // Event subscribers read identity and activity synchronously on a level change.
+      this.diffFacts(previous, this.lastFacts);
+      if (f.workPending === false) await this.reconcileReceipts();
     } catch (error) { this.fail(error); } finally { this.polling = false; }
   }
 
@@ -212,17 +223,6 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       this.emit({ kind: 'dimension', at, text: `世界 ${prev.worldKey ?? prev.dimension} → ${f.worldKey ?? f.dimension}`,
         data: { from: prev.worldKey ?? prev.dimension, to: f.worldKey ?? f.dimension } });
     else if (f.position.some((v, i) => Math.abs(v - prev.position[i]!) >= 4)) this.emit({ kind: 'position', at, text: `位置 [${f.position.join(',')}]`, data: { position: f.position } });
-  }
-
-  private async reconcileAccepted(): Promise<void> {
-    for (const r of [...this.receipts.values()]) {
-      if (r.terminal) continue;
-      try {
-        const out = await this.port.result(r.requestId);
-        const status = stateOf(out, r.requestId);
-        if (status !== 'accepted') this.settle(r.requestId, status, out.text, out.data);
-      } catch (error) { this.fail(error); }
-    }
   }
 
   private onPortEvent(e: NumenPortEvent): void {
@@ -273,6 +273,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   }
 
   async snapshot(signal?: AbortSignal): Promise<BodySnapshot> {
+    const generation = this.identity().generation;
     const [f, o, b] = await Promise.all([
       this.port.facts ? this.port.facts(signal).catch(() => null) : Promise.resolve(null),
       this.port.observe(signal).catch(() => null),
@@ -280,7 +281,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
     ]);
     signal?.throwIfAborted();
     const id = this.port.identity;
-    if ((f && !this.owns(f)) || (o && (o.uuid !== id.uuid || o.server !== id.server)))
+    if (generation !== this.identity().generation || (f && !this.owns(f)) || (o && (o.uuid !== id.uuid || o.server !== id.server)))
       throw new Error('Numen snapshot identity mismatch');
     if (f && this.lastFacts && f.sampledAt < this.lastFacts.sampledAt)
       throw new Error('Numen facts were superseded by a newer sample');
@@ -289,8 +290,9 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       position: f?.position?.length === 3 ? { x: f.position[0], y: f.position[1], z: f.position[2] } : null,
       health: f?.health, food: f?.food, dimension: f?.dimension,
     });
-    if (current && f && f.sampledAt >= (this.lastFacts?.sampledAt ?? 0)) this.lastFacts = f;
-    return { sampledAt, ...(current && f ? { workPending: f.workPending } : {}),
+    if (current && f && f.sampledAt >= (this.lastFacts?.sampledAt ?? 0)) this.lastFacts = { ...f, generation: f.generation ?? generation };
+    const activity = current && f ? this.activitySample() : null;
+    return { sampledAt, ...(activity ? { workPending: activity.workPending } : {}),
       lifeState: current?.health == null ? 'unknown' : current.health > 0 ? 'alive' : 'dead',
       position: current?.position ?? null, dimension: current?.dimension ?? null, health: current?.health ?? null,
       maxHealth: current && f && Number.isFinite(f.maxHealth) ? f.maxHealth : null, food: current?.food ?? null,
@@ -298,7 +300,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       text: o && observation(o.sampledAt, now).current ? o.text : null, raw: { facts: f, observe: o } };
   }
 
-  protected healthExtra() { return { extra: { transport: this.transport, catalog: this.catalog.map(t => t.name), workPending: this.lastFacts?.workPending ?? null } }; }
+  protected healthExtra() { return { extra: { transport: this.transport, catalog: this.catalog.map(t => t.name), workPending: this.activitySample()?.workPending ?? null } }; }
 }
 
 /** numen-hosting receipt states (completed/partial/blocked/cancelled/unknown) → unified status. */

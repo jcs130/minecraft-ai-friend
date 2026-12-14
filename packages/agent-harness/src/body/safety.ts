@@ -11,6 +11,7 @@ import { TokenBucket } from '../gateway/limits.ts';
 import type { ActionReceipt, ActionVerb, BodyAction, BodyAdapter, BodyCapabilities, BodyEvent, BodyHealth, BodyIdentity, BodyLifecycleState,
   BodySnapshot, PaceCategory } from './types.ts';
 import { MOTION_VERBS } from './types.ts';
+import type { workSample } from './observation.ts';
 
 export interface PaceLimit { perMinute: number; burst: number }
 export interface SafetyOptions {
@@ -43,6 +44,10 @@ const SERVER_TEXT = new Set(['system_message', 'server_status']);
 export class GuardedBody implements BodyAdapter {
   readonly kind: BodyAdapter['kind'];
   get hearing() { return this.inner.hearing; }
+  // Older SDK declarations lack these optional ports. Never add a producer
+  // when the wrapped body has none, and keep the producer's original receiver.
+  get vision() { return (this.inner as BodyAdapter & { readonly vision?: unknown }).vision; }
+  readonly activitySample?: () => ReturnType<typeof workSample>;
   private halted: { reason: string; since: number; until: number } | null = null;
   private readonly buckets = new Map<PaceCategory, TokenBucket>();
   private readonly listeners = new Set<(e: BodyEvent) => void>();
@@ -54,6 +59,8 @@ export class GuardedBody implements BodyAdapter {
 
   constructor(readonly inner: BodyAdapter, private readonly options: SafetyOptions = {}) {
     this.kind = inner.kind;
+    const read = (inner as BodyAdapter & { activitySample?: () => ReturnType<typeof workSample> }).activitySample;
+    if (typeof read === 'function') this.activitySample = () => this.haltState() ? null : read.call(inner);
     this.now = options.now ?? Date.now;
     this.limits = { ...MINING_LIMIT_DEFAULTS, ...options.warning };
     const pace = { ...DEFAULT_PACE, ...options.pace };

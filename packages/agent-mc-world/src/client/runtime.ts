@@ -12,6 +12,7 @@ import { inspectReportReview, selectExecutionWait, type ReportRecord, type Revie
   type ExecutionObservation, type ExecutionWait } from '../contracts/work-evidence.ts';
 import { createMinecraftChoiceTool } from './choice.ts';
 import { runtimeExecutionState } from './execution-state.ts';
+import { currentIdleWork } from './idle-work.ts';
 import {readTextPage} from './text-pages.ts';
 import { familiarStepAction } from './familiar-action.ts';
 import { ClientOperationLearning } from './operation-learning.ts';
@@ -97,6 +98,8 @@ export interface MinecraftBodyGate { key: object; expose: (toolName: string) => 
 export type MinecraftEventObserver = (event: EventEnvelope, facts: () => WorldRequestFacts | null) => void;
 
 export type ClientEnvironment = World & {
+  /** Exact, trusted adapter identity for body-local evidence, absent on ordinary clients. */
+  bodyEvidenceScope?(): string | null;
   sendHandoffWitness?(playerUuid:string,channel:string,nonce:string):Promise<void>;
   publishAgentActivity?(value: unknown): void;
   requestFacts?(): unknown;
@@ -118,7 +121,7 @@ export class MinecraftAgentClient {
   }
 
   /** Inspect a durable original request, including across reconnects; never resubmit it. */
-  request(requestId: string) { return this.requests.inspect(requestId); }
+  request(requestId: string) { return this.requests.inspect(requestId, this.world.bodyEvidenceScope?.()); }
   /** Publish hosted-task lifecycle events on the same cursor as native game events. */
   publishTaskEvent({ type, taskId, bodyRun, id, ts, text, meta }: MinecraftTaskEvent): Promise<EventEnvelope> {
     return this.host.pushEvent({ type, nativeId: id, ts, text, source: 'minecraft.task_agent', origin: 'internal',
@@ -454,9 +457,12 @@ export class MinecraftAgentClient {
     if (!['help','search','get','remember','revise','archive','capture'].includes(String(args.action ?? 'help')))
       throw new Error('Notebook port supports local note operations only; service workflows use mc_memory explicitly.');
     if (this.phase === 'starting' || this.phase === 'stopping') throw new Error('Notebook connection is transitioning; retry after it settles.');
+    const name = `${this.toolPrefix}_memory`;
+    const memory = this.allTools().find(tool => tool.name === name);
+    if (!memory) throw new Error('Notebook unavailable for this body');
     const result = this.phase === 'disconnected'
       ? await this.call(`${this.toolPrefix}_memory`, args, { signal })
-      : await this.allTools().find(tool => tool.name === `${this.toolPrefix}_memory`)!.handler(args,
+      : await memory.handler(args,
         { role: 'operator', log: this.options.log, signal });
     if (typeof result === 'string' || result.failed || !result.meta?.gameMemory)
       throw new Error(typeof result === 'string' ? result : result.text || 'Notebook operation failed');
@@ -488,6 +494,8 @@ export class MinecraftAgentClient {
         }
         this.startupPending = true;
         const startup = this.world.start({ ...this.host,
+          ...(this.world.bodyEvidenceScope
+            ? { bodyGameMemory: new GameMemoryBook(join(this.options.dataDir, 'minecraft-memory')) } : {}),
           pushEvent: (event, opts) => this.epoch === epoch ? this.host.pushEvent(event, opts)
             : this.journal.pushEvent({ ...event, meta: { ...event.meta, staleEpoch: true } }, { ...opts, deliver: false }),
           pushDeferred: (event, opts) => { if (this.epoch === epoch) this.host.pushDeferred(event, opts); },
@@ -736,9 +744,12 @@ export class MinecraftAgentClient {
   currentFacts() {
     const current = this.phase === 'started' ? this.requestFacts() : null;
     const workCurrent = this.world.connectionReadiness?.()?.ready !== false ? current : null;
+    const idleWork = currentIdleWork(workCurrent, Date.now());
     const connection = { key: 'connection', text: JSON.stringify({ phase: this.phase, host: this.options.cfg.host,
       port: this.options.cfg.port, username: this.options.cfg.username, version: this.options.cfg.version }) };
     return { protocol: PROTOCOL, run: this.journal.run,
+      ...(idleWork ? { idleWork: structuredClone(idleWork) } : {}),
+      ...(workCurrent?.performanceActivity ? { performanceActivity: structuredClone(workCurrent.performanceActivity) } : {}),
       ...(workCurrent?.workStates ? { workStates: structuredClone(workCurrent.workStates) } : {}),
       ...(workCurrent?.workBindings ? { workBindings: structuredClone(workCurrent.workBindings) } : {}),
       ...(workCurrent?.world ? { world: structuredClone(workCurrent.world) } : {}),
@@ -818,6 +829,9 @@ export class MinecraftAgentClient {
     if (gate && !gate.expose(name) && (typeof options === 'string' || options.bodyKey !== gate.key))
       throw new Error(`Tool ${name} is reserved for the body owner (exclusive body control); use the harness instead.`);
     const offlineMemory = this.phase === 'disconnected' && name === `${this.toolPrefix}_memory`;
+    const scopedRead = this.world.bodyEvidenceScope && [`${this.toolPrefix}_memory`, `${this.toolPrefix}_review_view`].includes(name);
+    const evidenceScope = scopedRead ? this.world.bodyEvidenceScope?.() : undefined;
+    if (scopedRead && (!evidenceScope || offlineMemory)) throw Error('Connect to the body and confirm its actual world before using this tool.');
     const offlineKnowledge = this.phase === 'disconnected' && name === `${this.toolPrefix}_knowledge`;
     const offlinePractice = this.phase === 'disconnected' && name === `${this.toolPrefix}_practice` && ['help','status'].includes(String(args.op));
     const offlineCall = offlineMemory || offlineKnowledge || offlinePractice;
@@ -828,7 +842,7 @@ export class MinecraftAgentClient {
     const native=name===this.toolPrefix+'_script' && args.native!==undefined ? nativeInvocation(args) : undefined;
     const keyArgs=native && Object.keys(args).length===2 && args.waitMs===1000
       ? {code:nativeCallSource(native.name),params:{args:native.args},waitMs:1000} : args;
-    const signature = createHash('sha256').update(JSON.stringify([name, keyArgs, characterTool || outOfTurn || isTaskManaged ? null : turnId ?? this.turn?.id, ...(attribution ? [attribution] : [])])).digest('hex');
+    const signature = createHash('sha256').update(JSON.stringify([name, keyArgs, characterTool || outOfTurn || isTaskManaged ? null : turnId ?? this.turn?.id, ...(attribution ? [attribution] : []), ...(evidenceScope ? [evidenceScope] : [])])).digest('hex');
     const prior = this.calls.get(callId);
     if (prior) { if (prior.signature !== signature) throw new Error('Request id reused with different arguments'); return prior.promise; }
     const replay = this.requests.read(callId, signature);
@@ -852,7 +866,7 @@ export class MinecraftAgentClient {
     const managedAction = this.handoff && !characterTool && !offlineCall && requiresBody;
     if (managedAction) this.assertManagedAction();
     if (stopping) for (const tactic of tactics) tactic.controller.abort(new Error('Planner stopped the body'));
-    const bodyRecord = managedAction ? {bodyScope:this.bodyScope,executionScope:this.executionScope(this.epoch)} : {};
+    const bodyRecord = managedAction ? {bodyScope:this.bodyScope,executionScope:this.executionScope(this.epoch)} : evidenceScope ? { evidenceScope } : {};
     if (signal?.aborted) throw new Error('Tool call cancelled before submission.');
     if (tool.barrierAfter && [...this.calls.values()].some(call => call.pending && !call.outOfTurn)) throw new Error('Drain pending calls before a barrier tool');
     if (tool.barrierAfter) this.barrier = callId;
@@ -878,6 +892,7 @@ export class MinecraftAgentClient {
     const experience = this.learning.begin(tool,args,callId,attribution);
     try {
       this.metrics.toolStarted(callId, name);
+      if (evidenceScope && this.world.bodyEvidenceScope?.() !== evidenceScope) throw Error('Body level changed before dispatch.');
       combined.throwIfAborted();
       const command = this.commandRepetition.admit(name, args, callId, this.journal.read(0, 1).latestCursor);
       const motion = this.motionReview.admit(name, args, callId, this.journal.run);
@@ -914,6 +929,7 @@ export class MinecraftAgentClient {
         if (isTaskManaged) this.activeWorkerDispatchCount = Math.max(0, this.activeWorkerDispatchCount - 1);
       }
       const outcome: ToolOutcome = typeof result === 'string' ? { text: result } : { ...result };
+      if (evidenceScope && this.world.bodyEvidenceScope?.() !== evidenceScope) throw Error('Body level changed during tool call.');
       if (isTaskManaged && outcome.execution) {
         this.markWorkerExecution(`${outcome.execution.kind}:${outcome.execution.id}`);
       }

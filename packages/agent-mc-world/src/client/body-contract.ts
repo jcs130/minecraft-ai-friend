@@ -170,6 +170,11 @@ export interface BodyHealth {
 
 /** The unified surface every body implements. */
 export interface BodyAdapter {
+  /** Last authoritative native work sample from existing adapter polling.
+   * Synchronous cache only. Unknown work or an unverified binding must return null. */
+  activitySample?(): { observedAt: number; workPending: boolean; worldKey: string; generation: string } | null;
+  /** Optional native, identity-stamped image evidence. No implicit observer or player camera. */
+  readonly vision?: import('./body-vision.ts').BodyVisionPort;
   /** Trusted, listener-targeted input. Never an action or model-supplied parameter. */
   readonly hearing?: import('./body-hearing.ts').BodyHearingPort;
   readonly kind: BodyKind;

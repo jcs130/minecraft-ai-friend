@@ -4,7 +4,7 @@ import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ToolOutcome } from './contracts.ts';
 import type { AgentJournal } from './journal.ts';
-type RecordEntry = { requestId: string; signature: string; phase: 'pending' | 'returned' | 'failed'; outcome?: ToolOutcome; error?: string; cancelled?: true; bodyScope?: string; executionScope?: string; journalScope?: string };
+type RecordEntry = { requestId: string; signature: string; phase: 'pending' | 'returned' | 'failed'; outcome?: ToolOutcome; error?: string; cancelled?: true; bodyScope?: string; executionScope?: string; journalScope?: string; evidenceScope?: string };
 export class RequestOutcomeUnknownError extends Error {
   constructor(readonly requestId: string, message = 'Request outcome unknown after interruption; query the original request id without replaying it') { super(message); }
 }
@@ -45,14 +45,15 @@ export class RequestLedger {
     return record.outcome!;
   }
   /** Reconcile only. Never calls a handler, acquires a body, or changes a pending record. */
-  inspect(requestId: string) {
+  inspect(requestId: string, evidenceScope?: string | null) {
     if (typeof requestId !== 'string' || !requestId || requestId.length > 256) throw new Error('Invalid request id');
     const file = this.file(requestId);
     const base = { request_id: requestId, retryable: false, retry_after: null,
       completed: null, remaining: null, replayed: false, goal_completed: false };
     if (!existsSync(file)) return { ...base, status: 'unknown', reason: 'request_not_found', outcome: null };
     const record: RecordEntry = JSON.parse(readFileSync(file, 'utf8'));
-    if (!this.owns(record)) return { ...base, status: 'unknown', reason: 'request_not_found', outcome: null };
+    if (!this.owns(record) || (record.evidenceScope && record.evidenceScope !== evidenceScope))
+      return { ...base, status: 'unknown', reason: 'request_not_found', outcome: null };
     if (record.requestId !== requestId) throw new Error('Request ledger identity mismatch');
     return { ...base, status: record.phase === 'returned' ? 'returned' : 'unknown',
       reason: record.phase === 'returned' ? null : record.phase === 'pending' ? 'interrupted_or_pending' : record.cancelled ? 'request_cancelled' : 'execution_error',

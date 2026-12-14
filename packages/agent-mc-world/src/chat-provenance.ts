@@ -81,6 +81,14 @@ export function isServerNotice(message: unknown, position: unknown, sender?: unk
   return !key.startsWith('chat.type.') && !key.startsWith('commands.message.display.');
 }
 
+/** Optional, opaque root component identifier. Presence alone attests
+ * neither a speaker nor message provenance. Ignore quoted child fields. */
+export function serverRelayMetadata(component: object): [] | [string] {
+  const root = component as { json?: { insertion?: unknown }; insertion?: unknown };
+  const value = root.json ? root.json.insertion : root.insertion;
+  return typeof value === 'string' && /^[\w.:/-]{1,160}$/.test(value) ? [value] : [];
+}
+
 export class MinecraftChatProvenance {
   private readonly sources = new WeakMap<object, MessageSource>();
 

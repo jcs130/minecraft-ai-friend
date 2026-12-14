@@ -56,6 +56,116 @@ async function fixture(d = driver(), selected: { bodyId: string; serverId: strin
 }
 
 describe('adapter ownership and result semantics', () => {
+  it('uses native idle evidence without polling the scene or claiming unknown work is idle', async () => {
+    const d = driver();
+    const row = { observedAt: Date.now(), worldKey: 'sky', generation: 'v1', workPending: false };
+    let halted = false;
+    d.adapter.activitySample = () => row;
+    d.adapter.health = () => ({ safety: { halted } } as ReturnType<BodyAdapter['health']>);
+    const snapshot = vi.spyOn(d.adapter, 'snapshot');
+    const f = await fixture(d);
+    try {
+      await f.client.connect();
+      const status = () => f.client.currentFacts().performanceActivity;
+      expect(status()).toMatchObject({ observedAt: row.observedAt, mode: 'idle' });
+      row.workPending = true;
+      expect(status()?.mode).toBe('busy');
+      row.workPending = false;
+      halted = true;
+      expect(status()).toBeUndefined();
+      halted = false;
+      row.observedAt -= 11000;
+      expect(status()).toBeUndefined();
+      row.observedAt = Date.now();
+      row.generation = 'v0';
+      expect(status()).toBeUndefined();
+      row.generation = 'v1';
+      row.worldKey = 'another';
+      expect(status()).toBeUndefined();
+      row.worldKey = 'sky';
+      await f.client.call('mc_body', { op: 'act', verb: 'move' }, { requestId: 'move_in_flight' });
+      expect(status()?.mode).toBe('busy');
+      expect(snapshot).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+  const note = { action: 'remember', kind: 'task', summary: 'check supplies', content: 'observe the meeting point again',
+    source: { kind: 'agent_note' }, tags: ['resume'] };
+
+  it('keeps one explicit historical intention across reconnect, with no act and no false completion', async () => {
+    const f = await fixture();
+    const { client, identity, writes } = f;
+    try {
+      await expect(client.notebook(note)).rejects.toThrow(/Connect/);
+      await client.connect();
+      const first = await client.call('mc_memory', note, { requestId: 'task_pin1' });
+      expect(first.failed).not.toBe(true);
+      const { entry } = (first.meta as any).gameMemory;
+      expect(first.text).not.toContain(note.content);
+      expect(entry.content).toBe(note.content);
+      await client.disconnect();
+      identity.generation = 'v2';
+      await client.connect();
+      await vi.waitFor(() => expect(client.currentFacts().idleWork?.intention).toMatchObject({
+        id: entry.id, revision: 1, summary: note.summary }));
+      expect(client.currentFacts().idleWork?.goal).toBeUndefined();
+      expect(writes).toEqual([]);
+      const prior = identity.world.worldKey;
+      identity.world.worldKey = null;
+      f.publish({ kind: 'dimension', at: new Date().toISOString(), text: '', bodyKind: 'numen', severity: 1 });
+      expect(client.currentFacts().idleWork).toBeUndefined();
+      identity.world.worldKey = prior;
+      f.adapter.activitySample = () => ({ worldKey: prior!, generation: 'v2', observedAt: Date.now(), workPending: false });
+      f.adapter.health = () => ({} as ReturnType<BodyAdapter['health']>);
+      f.publish({ kind: 'status', at: new Date().toISOString(), text: 'ready', bodyKind: 'numen', severity: 1 });
+      expect(client.currentFacts().idleWork?.intention?.id).toBe(entry.id);
+      expect(client.currentFacts().observation).toBeNull();
+      await client.notebook({ action: 'archive', id: entry.id, expectedRevision: 1, reason: 'no longer planned' });
+      expect(client.currentFacts().idleWork?.intention).toBeUndefined();
+    } finally { await f.close(); }
+  });
+
+  it('keeps notebooks, receipt replay and learned evidence in the original physical level', async () => {
+    const f = await fixture();
+    const { client, identity, world } = f;
+    try {
+      await client.connect();
+      await client.call('mc_memory', note, { requestId: 'original_note' });
+      const scope = () => (world.requestFacts!() as any).experience.scope.realm;
+      const original = scope();
+      for (const key of ['instanceId', 'uuid', 'worldKey'] as const) {
+        identity.world[key] = 'another';
+        expect(scope()).not.toBe(original);
+        expect((await client.notebook({ action: 'search' })).entries).toEqual([]);
+        expect(client.request('original_note').outcome).toBeNull();
+        await expect(client.call('mc_memory', note, { requestId: 'original_note' })).rejects.toThrow(/reused/);
+        if (key === 'worldKey') identity.world[key] = 'sky';
+        else delete identity.world[key];
+      }
+      expect((await client.notebook({ action: 'search' })).entries).toHaveLength(1);
+      identity.world.worldKey = null;
+      await expect(client.notebook(note)).rejects.toThrow(/native world/);
+      identity.world.worldKey = 'sky';
+      const racing = client.call('mc_memory', { ...note, summary: 'late' });
+      identity.world.worldKey = 'other';
+      await expect(racing).rejects.toThrow(/level changed/);
+      expect((await client.notebook({ action: 'search' })).entries).toEqual([]);
+    } finally { await f.close(); }
+  });
+
+  it('captures fresh samples only and never pins unattributed or unselected tasks', async () => {
+    const f = await fixture();
+    try {
+      await f.client.connect();
+      const { entry } = await f.client.notebook({ action: 'capture', summary: 'where' });
+      expect(entry).toMatchObject({ dimension: 'sky', source: { kind: 'runtime_observation' } });
+      await f.client.notebook({ ...note, source: { kind: 'user_report', speaker: 'visitor', reference: 'chat' } });
+      await f.client.notebook({ ...note, summary: 'optional plan', tags: [] });
+      expect(f.client.currentFacts().idleWork?.intention).toBeUndefined();
+      f.state.stale = true;
+      await expect(f.client.notebook({ action: 'capture', summary: 'stale' })).rejects.toThrow(/stale/);
+      await expect(f.client.notebook({ ...note, dimension: 'another' })).rejects.toThrow(/native world/);
+    } finally { await f.close(); }
+  });
   it.each([true,false])('reserves one occurrence across a native and an attached listener (native first %s)',async nativeFirst=>{
     const d=driver();d.identity.kind='mineflayer';
     let receive!: (row:import('../src/client/index.ts').BodyHearingCapture)=>void;

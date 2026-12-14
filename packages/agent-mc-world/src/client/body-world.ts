@@ -1,10 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { normalizeDimension } from '../../core/escape.ts';
 import { operationObservation } from '../../core/operation-experience.ts';
 import type { ExecutionReceipt, ToolDef, ToolOutcome, WorldHost, WorldRequestFacts } from '../contracts/host.ts';
 import type { ClientEnvironment } from './runtime.ts';
-import { bodyActivity } from './body-activity.ts';
+import { bodyActivity, nativeActivity } from './body-activity.ts';
+import { createBodyNotebook } from './body-notebook.ts';
+import type { GameMemoryBook } from '../../core/game-memory.ts';
 import { createBodyHearing } from './body-hearing.ts';
+import { createBodyVision } from './body-vision.ts';
 import { ACTION_VERBS, BODY_PROTOCOL, type ActionReceipt, type ActionVerb, type BodyAdapter,
   type BodyEvent, type BodyIdentity, type BodySnapshot } from './body-contract.ts';
 
@@ -45,8 +48,12 @@ function sampledFacts(id: BodyIdentity, sample: BodySnapshot): WorldRequestFacts
   const { sampledAt: at, dimension, position, health, food, lifeState } = sample;
   const observation = operationObservation({ at, dimension, position, health, food, inventory: inventoryCounts(sample.inventory) });
   if (!observation) throw new Error('Body snapshot is stale or missing its original observation timestamp.');
-  const text = JSON.stringify({ ...observation, lifeState, maxHealth: sample.maxHealth, entities: sample.entities, text: sample.text });
-  return { text, snapshotTypes: ['minecraft.snapshot'], parts: [{ key: 'body', text }],
+  // Keep the original time on explicit reads and structured evidence. Hosts
+  // diff the body part by value, so re-sampling alone must not change it.
+  const { at: observedAt, ...state } = observation;
+  const body = { ...state, lifeState, maxHealth: sample.maxHealth, entities: sample.entities, text: sample.text };
+  return { text: JSON.stringify({ at: observedAt, ...body }), snapshotTypes: ['minecraft.snapshot'],
+    parts: [{ key: 'body', text: JSON.stringify(body) }],
     decisionBoundary: JSON.stringify([fence(id), executionPrefix(id), dimension, lifeState]),
     experience: { scope: { ...id.scope }, observation: lifeState === 'alive' ? observation : null } };
 }
@@ -97,6 +104,8 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
   let host: WorldHost | undefined;
   let detach: (() => void) | undefined;
   let hearing: ReturnType<typeof createBodyHearing> | undefined;
+  const vision = adapter.vision && createBodyVision(adapter.vision, () => host,
+    () => host && adapter.lifecycle() === 'ready' ? identity() : null);
   let owner = false;
   const lease = { kind: adapter.kind, keys: new Set<string>() };
   let bound: string | undefined;
@@ -107,6 +116,29 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
   let sampleEpoch = 0;
   let levelRevision = 0;
   let world: WorldRequestFacts['world'];
+  let unknownRealm = randomUUID();
+  let book: GameMemoryBook | undefined;
+  // Bind evidence to the same physical level as receipts. A dimension type
+  // or a display name is never a safe key for another session's notebook.
+  function localScope(id: BodyIdentity) {
+    return { ...id.scope, realm: id.world.worldKey?.trim() ? executionPrefix(id) : 'unbound:' + unknownRealm };
+  }
+  function bodyEvidenceScope() {
+    const id = identity();
+    return id && host && adapter.lifecycle() === 'ready' && id.world.worldKey?.trim() && id.world.worldKey !== '*'
+      ? executionPrefix(id) : null;
+  }
+  const notebook = createBodyNotebook(() => {
+    const id = identity();
+    const dimension = id?.world.worldKey;
+    if (!id || !book || !dimension?.trim() || dimension === '*' || !bodyEvidenceScope()) return null;
+    const observed = facts?.experience?.observation;
+    const scope = localScope(id);
+    return { book, key: scope.realm, context: { scope, dimension,
+      ...(observed?.dimension && world?.key === dimension && facts?.experience?.scope.realm === scope.realm
+        ? { capture: () => ({ observedAt: observed.at, dimension, reference: 'mc_body/observe',
+            content: JSON.stringify({ ...observed, dimension }) }) } : {}) } };
+  }, refreshFacts);
 
   function currentFacts(): WorldRequestFacts | null {
     const id = identity();
@@ -120,16 +152,37 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
         || (world.dimensionType !== null && dimension !== world.dimensionType)
         || (world.uuid !== null && uuid !== world.uuid)
         || (world.instanceId !== null && instanceId !== world.instanceId));
-      if (!world || changed) ++levelRevision;
+      if (!world || changed) { ++levelRevision; unknownRealm = randomUUID(); }
       facts = null;
-      if (changed) { ++sampleEpoch; hearing?.invalidate(); }
+      if (changed) { ++sampleEpoch; hearing?.invalidate(); vision?.invalidate(); }
       world = { schema: 'agent-mc-world-identity/v1', key, uuid, instanceId,
         dimensionType: dimension, source: 'unknown',
         revision: key === null ? 0 : levelRevision,
         observedAt: new Date().toISOString() };
     }
-    return { ...(facts ?? { text: '', snapshotTypes: [], experience: { scope: { ...id.scope }, observation: null } }),
-      ...bodyActivity(facts, !!pending, facts ? nativeWorkPending : undefined), world };
+    const intention = notebook.intention();
+    const activity = bodyActivity(facts, !!pending, facts ? nativeWorkPending : undefined);
+    if (adapter.activitySample) {
+      const native = nativeActivity(adapter, id, digest(JSON.stringify([bound, executionPrefix(id)])), !!pending);
+      // An older idle heartbeat cannot overrule a fresh busy sample.
+      if (!native || !activity.performanceActivity || native.observedAt > activity.performanceActivity.observedAt
+          || (native.observedAt === activity.performanceActivity.observedAt && native.mode === 'busy'))
+        activity.performanceActivity = native;
+      if (activity.performanceActivity?.mode === 'idle') {
+        try { if (adapter.health().safety?.halted) delete activity.performanceActivity; }
+        catch { delete activity.performanceActivity; }
+      }
+    }
+    const sampledAtMs = activity.performanceActivity?.observedAt ?? activity.decisionStability?.sampledAtMs;
+    return { ...(facts ?? { text: '', snapshotTypes: [], experience: { scope: localScope(id), observation: null } }),
+      ...(sampledAtMs && (intention || activity.performanceActivity?.mode === 'idle') ? {
+        idleWork: { sampledAtMs, ...(intention ? { intention } : {}),
+          ...(activity.performanceActivity?.mode === 'idle' ? { bodyReady: true as const } : {}) },
+      } : {}),
+      ...(intention && sampledAtMs ? {
+        parts: [...(facts?.parts ?? []), { key: 'intention', text: JSON.stringify({ historical: true, ...intention }) }],
+      } : {}),
+      ...activity, world };
   }
 
   function identity() {
@@ -159,6 +212,8 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
     // A keyless driver may still supply independently valid inventory/health.
     // A contradictory location must not leak through entity lists or prose.
     facts = sampledFacts(id, conflicts ? { ...snap, dimension: null, position: null, entities: null, text: null } : snap);
+    if (facts.experience) facts.experience.scope = localScope(id);
+    notebook.load();
     nativeWorkPending = snap.workPending ?? undefined;
     return facts;
   }
@@ -200,6 +255,9 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
     const id = identity();
     if (!id || !host || event.bodyKind !== id.kind || (event.bodyId && event.bodyId !== id.bodyId)) return;
     if (reservedHearingEvent(event, id)) return;
+    // Some companions learn their first native key only on the first
+    // status event. Rebind once per actual level without polling storage.
+    if (['status','dimension','respawn','connection','lifecycle'].includes(event.kind)) notebook.load();
     if (hearing && id.kind === 'mineflayer' && event.kind === 'chat' && event.data?.channel === 'nearby-voice') {
       // Native and attached transports can observe one utterance. Its original
       // player UUID and occurrence ID survive the adapter's display projection.
@@ -208,7 +266,7 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
           || !hearing.claimNative(m.senderUuid, m.utteranceId)) return;
     }
     if (event.kind === 'dimension' || event.kind === 'respawn' || event.kind === 'connection'
-        || event.kind === 'lifecycle') hearing?.invalidate();
+        || event.kind === 'lifecycle') { hearing?.invalidate(); vision?.invalidate(); }
     const target = host;
     const kind = event.kind === 'whisper' ? 'chat' : event.kind;
     const archived = event.data?.archiveOnly === true
@@ -229,6 +287,9 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
   async function stop() {
     if (!owner) return;
     host = undefined;
+    book = undefined;
+    notebook.load();
+    vision?.invalidate();
     bound = undefined;
     world = undefined;
     facts = null;
@@ -324,14 +385,15 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
   };
 
   return {
-    id: 'minecraft-' + adapter.kind, environment: () => guide,
+    id: 'minecraft-' + adapter.kind, environment: () => guide, bodyEvidenceScope,
     tools() {
-      if (!host || !identity()) return [tool];
+      const shared = [notebook.tool, ...(vision?.tools() ?? [])];
+      if (!host || !identity()) return [tool, ...shared];
       const caps = adapter.capabilities();
       const verbs = ACTION_VERBS.filter(v => v === 'native' ? caps.nativeActions.length > 0 : !!caps.actions[v]);
       const properties = tool.parameters.properties as Record<string, unknown>;
       return [{ ...tool, parameters: { ...tool.parameters, properties: { ...properties,
-        verb: verbs.length ? { type: 'string', enum: verbs } : false } } }];
+        verb: verbs.length ? { type: 'string', enum: verbs } : false } } }, ...shared];
     },
     envPromptVars: () => ({ world: 'Minecraft', body: adapter.kind, instructions: guide }),
     async start(target) {
@@ -355,6 +417,7 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
         reserve({ serverId: id.world.serverId, bodyId: id.bodyId });
         bound = fence(id);
         host = target;
+        book = (target as WorldHost & { bodyGameMemory?: GameMemoryBook }).bodyGameMemory;
         detach = adapter.subscribe(event => { void emit(event).catch(() => target.log.warn('Body event could not be delivered.')); });
         if (adapter.hearing) hearing = createBodyHearing(adapter.hearing,
           () => host === target && adapter.lifecycle() === 'ready' ? identity() : null,
@@ -363,6 +426,10 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
               ts: new Date(row.observedAt).toISOString(), senderKey: 'body-voice:' + row.speakerId,
               text: '[MC 附近语音] ' + row.uname + '：' + row.chatBody, meta: { ...row } }, { trigger: 'flush' });
           }, code => target.log.warn(code));
+        notebook.load();
+        // Re-sample only for a previously pinned project. No new timer,
+        // no dispatch, and a newer host sample always supersedes this one.
+        if (notebook.intention() && !adapter.activitySample) void refreshFacts(AbortSignal.timeout(5000)).catch(() => {});
       } catch (error) {
         await stop();
         throw error;

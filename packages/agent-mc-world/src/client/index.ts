@@ -135,3 +135,4 @@ export { configuredViewerServerJoin, formatViewerServerJoinAddress, resolvedPubl
 export { validateServerGuide, type MinecraftServerGuide } from '../../core/server-guide.ts';
 export * from '../../core/spatial-contracts.ts';
 export { ActivityPlanner, type ActivityOption, type ActivityFrame, type ActivityAdvice } from './activity-planner.ts';
+export type { BodyVisionMode, BodyVisionFrame, BodyVisionPort } from './body-vision.ts';

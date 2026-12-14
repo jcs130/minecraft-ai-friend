@@ -11,7 +11,7 @@ import { createMaidPort, MAID_TOOL } from '../../../../paper/integrations/touhou
 import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, only, optInt, str } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot, NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
-import { observation } from './observation.ts';
+import { observation, workSample } from './observation.ts';
 import { chatIdentity } from './chat.ts';
 
 /** Mineflayer-like owner connection required by createMaidPort (raw client with uuid + chat + messagestr events). */
@@ -78,6 +78,8 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
   private maidId: string | null;
   private name: string | null = null;
   private lastContext: Record<string, any> | null = null;
+  private contextAt = NaN;
+  private contextOwner: string | null = null;
   private readonly issued = new Map<string, string>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private resultTimer: ReturnType<typeof setInterval> | null = null;
@@ -92,6 +94,13 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
       world: { serverId: this.options.serverId, ...currentLevel(this.lastContext) },
       scope: { realm: this.options.serverId, account: `maid:${this.maidId}`, agent: (this.name ?? this.maidId).toLowerCase() },
       generation: generation(this.lastContext?.generationSha256) };
+  }
+
+  activitySample() {
+    // Older controllers omit workPending. Loaded/alive or an empty local
+    // receipt list says nothing about work that the server is still doing.
+    if (this.state !== 'ready' || !this.contextOwner || this.contextOwner !== uuid(this.owner())) return null;
+    return workSample(this.identity(), this.contextAt, this.lastContext?.workPending, this.now());
   }
 
   capabilities(): BodyCapabilities {
@@ -128,19 +137,15 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     }
     const ctx = await this.port.request({ action: 'context', maidId: this.maidId }) as MaidReply;
     if (!this.validContext(ctx)) throw new Error(`maid context unavailable: ${ctx.reason ?? ctx.error ?? ctx.status ?? 'unverified context'}`);
-    this.applyContext(ctx.data!);
+    this.applyContext(ctx);
     if (this.options.pollMs) { this.pollTimer = setInterval(() => void this.poll(), this.options.pollMs); this.pollTimer.unref?.(); }
     const rms = this.options.resultPollMs ?? 3000;
     if (rms > 0) { this.resultTimer = setInterval(() => void this.reconcile(), rms); this.resultTimer.unref?.(); }
   }
 
-  /** Settle accepted writes from their receipts (same operationId; the write itself is never repeated). */
+  /** Settle pending or uncertain writes by the original operationId. */
   async reconcile(): Promise<void> {
-    for (const r of [...this.receipts.values()]) {
-      if (r.terminal) continue;
-      try { const out = await this.doResult(r.requestId); if (out?.terminal) this.settle(r.requestId, out.status as 'completed', out.text, out.data); }
-      catch (error) { this.fail(error); }
-    }
+    await this.reconcileReceipts();
   }
 
   protected async doDestroy(): Promise<void> {
@@ -155,9 +160,13 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
       && !!observation(reply.sampledAt, this.now()).current;
   }
 
-  private applyContext(data: Record<string, any>): void {
+  private applyContext(reply: MaidReply): void {
+    const data = reply.data!, observedAt = Date.parse(reply.sampledAt!);
+    if (this.lastContext && observedAt < this.contextAt) return;
     const prev = this.lastContext;
-    this.lastContext = data;
+    this.lastContext = { ...data };
+    this.contextAt = observedAt;
+    this.contextOwner = uuid(this.owner());
     if (typeof data.name === 'string') this.name = data.name;
     if (data.lifeState === 'dead' && this.state === 'ready') this.state = 'dead';
     if (data.lifeState === 'alive' && this.state === 'dead') this.state = 'ready';
@@ -171,7 +180,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     if (!this.port || !this.maidId) return;
     const port = this.port;
     try { const r = await port.request({ action: 'context', maidId: this.maidId }) as MaidReply;
-      if (this.port === port && this.validContext(r)) this.applyContext(r.data!);
+      if (this.port === port && this.validContext(r)) this.applyContext(r);
     } catch (error) { this.fail(error); }
   }
 
@@ -263,7 +272,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     const d = r.data ?? {};
     if (action === 'context') {
       if (!this.validContext(r)) return this.receipt(requestId, verb, 'unknown', 'Unverified maid context');
-      this.applyContext(d);
+      this.applyContext(r);
     }
     if (WRITES.has(action) && ((d.operationId !== undefined && d.operationId !== requestId)
       || (d.action !== undefined && d.action !== action) || (d.requestId !== undefined && d.requestId !== requestId)))
@@ -318,7 +327,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
       dimension: level.dimension, health: live ? ctx.health : null, inventory: bag,
     });
     if (current && !this.validContext(c)) throw new Error('Maid context identity mismatch');
-    if (current) this.applyContext(ctx);
+    if (current) this.applyContext(c);
     else this.lastContext = null;
     return { sampledAt, lifeState: !current ? 'unknown' : live ? 'alive' : ctx.lifeState === 'dead' ? 'dead'
         : ctx.loaded === false || ctx.lifeState === 'unloaded_or_unavailable' ? 'unloaded' : 'unknown',
