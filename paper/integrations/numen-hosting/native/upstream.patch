@@ -543,10 +543,10 @@ index 000000000..a446b4d42
 +}
 diff --git a/numen-api/common/src/main/java/com/dwinovo/numen/api/brain/HostedSpeech.java b/numen-api/common/src/main/java/com/dwinovo/numen/api/brain/HostedSpeech.java
 new file mode 100644
-index 000000000..4022dcd3e
+index 000000000..a6f135b6f
 --- /dev/null
 +++ b/numen-api/common/src/main/java/com/dwinovo/numen/api/brain/HostedSpeech.java
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,74 @@
 +package com.dwinovo.numen.api.brain;
 +
 +import com.dwinovo.numen.api.entity.HostedBodyControls;
@@ -554,7 +554,9 @@ index 000000000..4022dcd3e
 +import com.google.gson.JsonArray;
 +import com.google.gson.JsonObject;
 +import net.minecraft.server.MinecraftServer;
++import java.nio.charset.StandardCharsets;
 +import java.util.*;
++import java.util.function.BooleanSupplier;
 +
 +/** Only spoken assistant replies, never thought deltas or tool arguments. */
 +public final class HostedSpeech {
@@ -563,11 +565,59 @@ index 000000000..4022dcd3e
 +    private static long sequence;
 +    static { ServerLifecycle.onStopped(SPEECH::clear); }
 +    private HostedSpeech() {}
++
++    // AgentLoop.said synchronously emits AssistantMessage to Voice and Replies.link.
++    // Only one append during this invocation can establish the outbox ID.
++    private static final ThreadLocal<Capture> CURRENT = new ThreadLocal<>();
++    private static final class Capture {
++        final MinecraftServer server;
++        final UUID companion;
++        final BooleanSupplier bound;
++        int count;
++        String id;
++
++        Capture(MinecraftServer server, UUID companion, BooleanSupplier bound) {
++            this.server = server;
++            this.companion = companion;
++            this.bound = bound;
++        }
++    }
++
++    /** Correlate the authenticated action receipt only, never change web_replies.
++     * A transport key does not establish submission, delivery or playback. */
++    public static void dispatch(MinecraftServer server, UUID companion, String worldKey,
++            BooleanSupplier bound, Runnable externalSay, JsonObject receipt) {
++        if (!server.isSameThread()) throw new IllegalStateException("Hosted speech requires the game thread");
++        var previous = CURRENT.get();
++        var capture = new Capture(server, companion, bound);
++        CURRENT.set(capture);
++        try {
++            externalSay.run();
++        } finally {
++            if (previous == null) CURRENT.remove();
++            else CURRENT.set(previous);
++        }
++        if (capture.count != 1 || capture.id == null || !bound.getAsBoolean()) return;
++        // Keep these bytes identical to QiandengVoice NpcDialoguePolicy.speechId.
++        UUID request = UUID.nameUUIDFromBytes(("npc-speech-v1\0" + companion + "\0" + capture.id)
++                .getBytes(StandardCharsets.UTF_8));
++        receipt.addProperty("operationId", receipt.get("id").getAsString());
++        receipt.addProperty("speakerUuid", companion.toString());
++        receipt.addProperty("worldKey", worldKey);
++        receipt.addProperty("hostedSpeechId", capture.id);
++        receipt.addProperty("speechRequestId", request.toString());
++    }
++
 +    public static void said(MinecraftServer server,UUID companion,String text) {
 +        if(!HostedBodyControls.managed(server,companion)||text==null||text.isBlank())return;
 +        var row=new JsonObject();row.addProperty("id","speech-"+BOOT+"-"+(++sequence));row.addProperty("body",text.substring(0,Math.min(1200,text.length())));
 +        row.addProperty("source","numen.hosted-speech");row.addProperty("createdAt",System.currentTimeMillis());
 +        var queue=SPEECH.computeIfAbsent(companion,k->new ArrayDeque<>());queue.addLast(row);while(queue.size()>64)queue.removeFirst();
++        var capture = CURRENT.get();
++        if (capture != null && capture.server == server && capture.companion.equals(companion)) {
++            capture.count++;
++            if (capture.count == 1 && capture.bound.getAsBoolean()) capture.id = row.get("id").getAsString();
++        }
 +    }
 +    public static JsonArray read(UUID companion) {var rows=new JsonArray();for(var row:SPEECH.getOrDefault(companion,new ArrayDeque<>()))rows.add(row.deepCopy());return rows;}
 +}
@@ -1437,15 +1487,16 @@ index 000000000..0d9cadcfa
 +}
 diff --git a/numen-api/common/src/main/java/com/dwinovo/numen/api/mcp/server/HostedBodyEndpoint.java b/numen-api/common/src/main/java/com/dwinovo/numen/api/mcp/server/HostedBodyEndpoint.java
 new file mode 100644
-index 000000000..7e9650f56
+index 000000000..b398b13c5
 --- /dev/null
 +++ b/numen-api/common/src/main/java/com/dwinovo/numen/api/mcp/server/HostedBodyEndpoint.java
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,221 @@
 +package com.dwinovo.numen.api.mcp.server;
 +
 +import com.dwinovo.numen.api.entity.*;
 +import com.dwinovo.numen.api.brain.CompanionBrains;
 +import com.dwinovo.numen.api.brain.CompanionLoops;
++import com.dwinovo.numen.api.brain.HostedSpeech;
 +import com.dwinovo.numen.api.agent.llm.ToolOutcome;
 +import com.google.gson.*;
 +import net.minecraft.server.MinecraftServer;
@@ -1636,16 +1687,25 @@ index 000000000..7e9650f56
 +        });
 +    }
 +    private CompletableFuture<JsonObject> execute(UUID uuid,JsonObject request,String id,String tool,JsonObject args){
++        var out=new JsonObject();out.addProperty("id",id);
 +        CompletableFuture<String> execution;
 +        if(tool.equals("guide")||tool.equals("say"))execution=game(()->{
 +            var target=body(uuid,request);var loop=CompanionLoops.get(uuid).orElseThrow();
 +            if(tool.equals("guide")) { HostedBodyControls.requireHarnessLease(target,fence(request)); return loop.systemPrompt(); }
-+            HostedBodyControls.requireHarness(target,fence(request));
-+            String text=string(args,"text");if(text.isBlank()||text.length()>2000)throw new IllegalArgumentException("speech must contain 1-2000 characters");loop.externalSay(text);return ToolOutcome.success("Speech dispatched; it is not evidence of a reply.");
++            var lease=fence(request);
++            HostedBodyControls.requireHarness(target,lease);
++            String text=string(args,"text");if(text.isBlank()||text.length()>2000)throw new IllegalArgumentException("speech must contain 1-2000 characters");
++            var world=target.level();
++            HostedSpeech.dispatch(server,uuid,world.dimension().location().toString(),()->{
++                var state=HostedBodyControls.state(target);
++                return server.getPlayerList().getPlayer(uuid)==target && target.level()==world
++                        && owner.equals(target.getOwnerUuid()) && state.settled()
++                        && state.mode()==HostedControlLease.Mode.HARNESS && lease.equals(state.fence());
++            },()->loop.externalSay(text),out);
++            return ToolOutcome.success("Speech dispatched; it is not evidence of a reply.");
 +        });
 +        else execution=hands.invokeFenced(uuid,tool,args.toString(),ignored->{},fence(request),id);
 +        return execution.thenApply(text->{
-+            var out=new JsonObject();out.addProperty("id",id);
 +            // A Lua receipt may only have dispatched a background task. Do not
 +            // label task acceptance as completed gameplay.
 +            out.addProperty("state",ToolOutcome.failed(text)?"blocked":tool.equals("lua")||tool.equals("say")?"partial":"completed");out.addProperty("message",text);return out;
