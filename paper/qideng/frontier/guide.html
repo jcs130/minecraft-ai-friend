@@ -247,16 +247,16 @@ function plan(site){
     let to=kind==="tower"?-77:-118;
     pts.push(...connector(side,6,to));
     if(kind==="tower"){
-      pts.push([side*70,-77]);
-      steps.push("转北走弯曲的山路，在 <b>Z −77</b> 看支路。","向"+t.zone+"离开主路，走到石塔旁。");
+      pts.push([side*70,-77],[side*70,-72],[x,-72],[x,-74]);
+      steps.push("转北走弯曲的山路，在 <b>Z −77</b> 看支路。","向"+t.zone+"离开主路，绕到塔南面，从 <b>Z −74</b> 进入。");
     }else{
-      pts.push(...horizontal(side*52,x,northRoad),[x,-120]);
+      pts.push(...horizontal(side*52,x,northRoad),[x,-120],[x,-124]);
       steps.push("沿山路<b>向北</b>，经过断烽台岔口，继续到 <b>Z −118</b> 的北驿路。",
-        "转<b>"+(x<0?"西":"东")+"</b>，沿北驿路到 <b>X "+x+"</b>。","向北走到入口前，沿地面的镶边下阶。");
+        "转<b>"+(x<0?"西":"东")+"</b>，沿北驿路到 <b>X "+x+"</b>。","向北到 <b>Z −124</b> 穿过拱门，沿镶边下阶。可用 <b>/trail entrance</b> 查入口。");
     }
   }else if(kind==="market"||kind==="inn"){
     cross(x);
-    pts.push([x,kind==="inn"?-6:10]);
+    pts.push([x,kind==="inn"?-8:10]);
     if(kind==="inn")steps.push("沿镇中轴线<b>往北</b>看招牌。","从酒馆南面的正门进入。");
     else steps.push("沿中轴线<b>向南</b>，在市集北口找到两排彩棚。","穿过棚间小路就是工坊街。");
   }else{
@@ -266,7 +266,10 @@ function plan(site){
     pts.push([inside,row],[x,row],[x,north?-42:job<2?24:40]);
     steps.push("沿镇边的路向<b>"+(north?"北":"南")+"</b>，到 <b>Z "+row+"</b> 转弯。",
       "向<b>"+(x>inside?"东":"西")+"</b>走，到 <b>X "+x+"</b>。");
-    if(north)steps.push("向北上坡，走进"+site.name+"前庭。");
+    if(north){
+      pts.push([x,t.x===-112?-44:-45]);
+      steps.push("向北上坡，走进"+site.name+"前庭。");
+    }
     else steps.push((job<2?"往北":"往南")+"看 <b>"+(job+1)+" 号</b>铺面，认准「"+site.name+"」的牌子。");
   }
   let length=0;
@@ -403,7 +406,7 @@ function choose(id,center=true){
   $("badge").textContent=kind==="home"?t.jobs[a.job][1]:names[kind];
   $("badge").style.background=t.tone;
   $("desc").textContent=a.desc;
-  $("pinName").textContent=kind==="tower"?"塔旁 X / Z":kind==="market"?"北口 X / Z":"门前 X / Z";
+  $("pinName").textContent=kind==="market"?"北口 X / Z":kind==="home"?"门前 X / Z":"入口 X / Z";
   $("coord").textContent=pair(...pin);
   $("centre").textContent=pair(x,z);
   $("steps").innerHTML=steps.map(s=>"<li>"+s+"</li>").join("");

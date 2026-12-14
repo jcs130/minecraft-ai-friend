@@ -22,22 +22,21 @@ import org.bukkit.event.world.StructureGrowEvent;
 
 /**
  * In Frontier's opted-in world the three towns and their roads are protected at every height.
- * The northern ruins retain the original Y >= 45 boundary. Check affected blocks, not the
+ * Outside the core, only individual landmarks are reserved. Check affected blocks, not the
  * player's position. Only verified builders may edit directly. Never infer trust from a name.
  */
 final class TownGuard implements Listener {
     static boolean inside(int x,int y,int z) {
-        return x>=-146 && x<=146 && z>=-161 && z<=57 && (z>=-88 || y>=45);
+        return x>=-146 && x<=146 && z>=-88 && z<=57;
     }
     static boolean inside(Location loc) {
-        return loc!=null && Frontier.managed(loc.getWorld())
-            && inside(loc.getBlockX(),loc.getBlockY(),loc.getBlockZ());
+        return loc!=null && Heritage.protectedAt(loc.getWorld(),loc.getBlockX(),loc.getBlockY(),loc.getBlockZ());
     }
     private static boolean town(Block b) {
-        return Frontier.managed(b.getWorld()) && inside(b.getX(),b.getY(),b.getZ());
+        return Heritage.protectedAt(b.getWorld(),b.getX(),b.getY(),b.getZ());
     }
     private static boolean adjacent(Block b,BlockFace face) {
-        return Frontier.managed(b.getWorld()) && inside(b.getX()+face.getModX(),
+        return Heritage.protectedAt(b.getWorld(),b.getX()+face.getModX(),
             b.getY()+face.getModY(),b.getZ()+face.getModZ());
     }
     private static boolean affects(List<BlockState> changes) {
@@ -46,17 +45,30 @@ final class TownGuard implements Listener {
     private static boolean builder(Entity entity) {
         return entity instanceof Player p && Session.ready(p) && p.hasPermission("qideng.frontier.build");
     }
-    private static boolean deny(Player p,Block b) {
+    private final java.util.Map<java.util.UUID,Long> hints=new java.util.HashMap<>();
+    @EventHandler public void quit(PlayerQuitEvent e) { hints.remove(e.getPlayer().getUniqueId()); }
+    @EventHandler public void unload(org.bukkit.event.world.ChunkUnloadEvent e) { Heritage.unload(e.getChunk()); }
+    private boolean deny(Player p,Block b) {
         if(!town(b) || builder(p)) return false;
-        if(Session.ready(p)) p.sendActionBar(net.kyori.adventure.text.Component.text("灯河保护区 · 向南走到 Z 58 即可建造"));
+        long now=System.nanoTime();
+        Long previous=hints.get(p.getUniqueId());
+        if(Session.ready(p) && (previous==null || now-previous>=750_000_000L)) {
+            hints.put(p.getUniqueId(),now);
+            String message=Heritage.hint(p,b);
+            if(message==null) message="灯河保护区 · 南行至 Z 58 后在遗迹外建造";
+            p.sendActionBar(net.kyori.adventure.text.Component.text(message,net.kyori.adventure.text.format.NamedTextColor.GOLD));
+        }
         return true;
     }
     private static boolean moves(BlockPistonEvent event,List<Block> blocks) {
         Block base=event.getBlock();
-        if(!Frontier.managed(base.getWorld())) return false;
+        if(!Frontier.scoped(base.getWorld())) return false;
         // A head may cross the boundary even when there are no blocks to push.
         if(town(base) || (base.getBlockData() instanceof Directional d && adjacent(base,d.getFacing()))) return true;
         return blocks.stream().anyMatch(b -> town(b) || adjacent(b,event.getDirection()));
+    }
+    @EventHandler(ignoreCancelled=true) public void start(BlockDamageEvent e) {
+        if(deny(e.getPlayer(),e.getBlock())) e.setCancelled(true);
     }
     @EventHandler(ignoreCancelled=true) public void dig(BlockBreakEvent e) {
         if(deny(e.getPlayer(),e.getBlock())) e.setCancelled(true);
@@ -125,7 +137,7 @@ final class TownGuard implements Listener {
     }
     @EventHandler(ignoreCancelled=true) public void dispense(BlockDispenseEvent e) {
         Block b=e.getBlock();
-        if(!Frontier.managed(b.getWorld()) || !mutator(e.getItem().getType())) return;
+        if(!Frontier.scoped(b.getWorld()) || !mutator(e.getItem().getType())) return;
         if(town(b) || (b.getBlockData() instanceof Directional d && adjacent(b,d.getFacing()))) e.setCancelled(true);
     }
     private static boolean mutator(Material item) {
@@ -155,6 +167,7 @@ final class TownGuard implements Listener {
         if(e.getAction()!=Action.RIGHT_CLICK_BLOCK) return;
         // Leave doors, seats, buttons, shops, loot and ordinary item use alone.
         Material item=e.getMaterial();
+        if(type==Material.END_PORTAL_FRAME && item==Material.ENDER_EYE) return;
         if(mutator(item)) {
             e.setUseItemInHand(Event.Result.DENY);
             // These blocks process the supplied item before the item's own use callback.

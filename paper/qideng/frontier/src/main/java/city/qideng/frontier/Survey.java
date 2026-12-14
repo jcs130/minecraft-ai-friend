@@ -106,6 +106,22 @@ final class Survey {
         out.sendMessage("ROAD PASS row="+row+" samples="+total+" steps="+steps);
     }
     static void run(World w,String[] a,CommandSender out) {
+        if(a.length==5 && a[1].equals("piece")) {
+            int x=Integer.parseInt(a[2]), y=Integer.parseInt(a[3]), z=Integer.parseInt(a[4]);
+            if(!w.isChunkLoaded(x>>4,z>>4)) { out.sendMessage("PIECE unloaded"); return; }
+            for(var structure:w.getStructures(x>>4,z>>4)) {
+                var key=Registry.STRUCTURE.getKeyOrThrow(structure.getStructure());
+                for(var piece:structure.getPieces()) {
+                    var box=new Heritage.Part(key.getKey(),piece.getBoundingBox());
+                    if(box.contains(x,y,z)) {
+                        out.sendMessage("PIECE "+key+" guarded="+Heritage.protectedAt(w,x,y,z));
+                        return;
+                    }
+                }
+            }
+            out.sendMessage("PIECE none");
+            return;
+        }
         if(a.length==2 && a[1].equals("sellout")) {
             for(var v:w.getEntitiesByClass(org.bukkit.entity.Villager.class)) {
                 if (!v.getScoreboardTags().contains("qd_worker_0_0")) continue;

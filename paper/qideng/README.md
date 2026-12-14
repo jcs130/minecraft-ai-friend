@@ -6,7 +6,7 @@
 
 新服已启用 [AuthMe 和机器人命令登录](access/README.md)。首次 `/register 新密码 重复新密码`，回访 `/login 密码`，每次等待验证通过再操作。详见[最新登录实测](reports/ACCESS.md)。此前常驻实例报告的正版模式保留为历史记录。
 
-登录后输入 `/menu` 或右键问路使打开[栖灯城务手册](commons/README.md)。`/rank` 查看三档等级。所有普通玩家和 Agent 默认能私聊、设置家、申请传送和使用 54 格背包。主城及路网全高保护，向南到 Z 58 可建造。参考[权限对照](reports/PERMISSION-BASELINE.md)与[角色对照](reports/NPC-BASELINE.md)。
+登录后输入 `/menu` 或右键问路使打开[栖灯城务手册](commons/README.md)。`/rank` 查看三档等级。所有普通玩家和 Agent 默认能私聊、设置家、申请传送和使用 54 格背包。主城及路网全高保护，向南到 Z 58 可在野外建造。城外矿洞、地堡可挖，特色副本输入 `/trail entrance` 查入口。参阅[城务实测](reports/COMMONS.md)、[权限对照](reports/PERMISSION-BASELINE.md)与[角色对照](reports/NPC-BASELINE.md)。
 
 ## 新世界 · 灯河驿路
 

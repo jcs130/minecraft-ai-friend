@@ -20,6 +20,11 @@ public final class Frontier extends JavaPlugin implements Listener {
     private boolean lab;
 
     static boolean managed(World w) { return w != null && w==active; }
+    static boolean scoped(World w) {
+        if (w==null || active==null) return false;
+        return w==active || w.getKey().equals(NamespacedKey.minecraft("the_nether"))
+            || w.getKey().equals(NamespacedKey.minecraft("the_end"));
+    }
 
     @Override public void onEnable() {
         if (!getConfig().getBoolean("enabled") || !getConfig().contains("seed")
@@ -72,6 +77,7 @@ public final class Frontier extends JavaPlugin implements Listener {
     }
 
     @Override public void onDisable() {
+        Heritage.clear();
         if (active!=null) {
             encounters.close();
             villages.close();
@@ -94,13 +100,37 @@ public final class Frontier extends JavaPlugin implements Listener {
             }
         }
         Location from=sender instanceof Player p ? p.getLocation() : active.getSpawnLocation();
+        if (sender instanceof Player p && args.length==1 && args[0].equalsIgnoreCase("entrance")) {
+            var target=p.getTargetBlockExact(6);
+            String hint=target==null?null:Heritage.hint(p,target);
+            if(hint==null) hint=Heritage.hint(p,from.getBlock());
+            if(hint==null && managed(from.getWorld())) {
+                Landmark nearest=null;
+                double best=72;
+                for(Site s:Layout.near(active.getSeed(),from.getBlockX(),from.getBlockZ())) {
+                    Landmark a=Landmark.of(s);
+                    if (a==null) continue;
+                    double d=Math.hypot(from.getX()-a.doorX(),from.getZ()-a.doorZ());
+                    if(d<best) { best=d; nearest=a; }
+                }
+                if(nearest!=null) hint="最近地标 · "+Heritage.entrance(from,nearest);
+            }
+            p.sendMessage(Component.text(hint==null?"请靠近遗迹并对准墙面，再用 /trail entrance。":hint,NamedTextColor.GOLD));
+            return true;
+        }
         if (!managed(from.getWorld())) { sender.sendMessage("请回到灯河所在的主世界再查阅。"); return true; }
         List<Site> sites=Layout.near(active.getSeed(),from.getBlockX(),from.getBlockZ());
         String query=args.length==0?"":args[0];
-        sender.sendMessage(Component.text("灯河驿路   ·   酒馆与遗迹从南门进入",NamedTextColor.GOLD));
+        sender.sendMessage(Component.text("灯河驿路   ·   对准遗迹用 /trail entrance 查入口",NamedTextColor.GOLD));
         for (Site s:sites) {
             if (query.isEmpty() ? s.kind()!=Kind.MARKET && s.kind()!=Kind.INN && s.kind()!=Kind.VAULT
                 : !s.kind().name().equalsIgnoreCase(query)) continue;
+            Landmark a=Landmark.of(s);
+            if(a!=null) {
+                sender.sendMessage(Component.text("  "+Heritage.entrance(from,a),
+                    s.kind()==Kind.VAULT?NamedTextColor.LIGHT_PURPLE:NamedTextColor.AQUA));
+                continue;
+            }
             int dist=(int)Math.round(Math.hypot(from.getX()-s.x(),from.getZ()-s.z()));
             sender.sendMessage(Component.text("  "+s.title()+"  "+s.x()+" / "+s.z()+"   "+dist+" 格",
                 s.kind()==Kind.VAULT?NamedTextColor.LIGHT_PURPLE:NamedTextColor.AQUA));

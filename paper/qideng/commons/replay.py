@@ -15,6 +15,7 @@ from frontier import world
 from install import artifacts, provision
 from checks import check_pack, check_build, check_restored
 from life_check import check_life, check_life_restart
+from landmark_check import check_landmarks
 
 
 class Citizen(Peer):
@@ -149,6 +150,7 @@ def main():
             test(lab, "tp QdCity 0.5 71 0.5", "Teleported QdCity")
             social(lab, p)
             check_build(lab, p)
+            check_landmarks(lab, p)
             check_pack(lab, p)
             check_life(lab, p)
             p.command("rank")

@@ -81,7 +81,7 @@ public final class Commons extends JavaPlugin implements Listener {
         p.sendMessage("设家 /sethome 名字　回家 /home 名字　删除 /delhome 名字");
         p.sendMessage("申请 /tpa 玩家　邀请 /tpahere 玩家　同意 /tpaccept　拒绝 /tpdeny");
         p.sendMessage("私聊 /msg 玩家 内容　附近 48 格　全服 !内容　坐下 /sit");
-        p.sendMessage("三镇全高保护　X -146 至 146，Z -88 至 57。北部遗迹至 Z -161 保护 Y 45 及以上。");
+        p.sendMessage("三镇全高保护　X -146 至 146，Z -88 至 57。城外矿洞、地堡可挖，特色建筑用 /trail entrance 查入口。");
     }
 
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
