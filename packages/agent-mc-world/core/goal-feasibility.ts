@@ -11,7 +11,7 @@ export interface GoalRequirement {
   verify: string;
   busy?: boolean;
 }
-export type GoalPartner = { account: string; familiarity: number };
+export type GoalPartner = { account: string; familiarity: number; directContact?: boolean };
 export type GoalAdjustment = {
   phase: 'engaged'|'ready'|'invite'|'waiting'|'defer';
   partner?: string; shortfalls: number; cue: string;
@@ -51,7 +51,9 @@ export class GoalFeasibility {
     const head=need.label+' '+need.confirmed+'/'+need.required+(shortfalls?'，此前人数不足 '+shortfalls+' 场':'');
     if (need.busy) return {phase:'engaged',shortfalls,cue:head+'。先处理本场，结算再核。'};
     if (need.confirmed>=need.required) return {phase:'ready',shortfalls,cue:head+'。'+need.verify};
-    const candidates=online.filter(p=>accountName.test(p.account)).slice().sort((a,b)=>
+    // Merely sharing a tab list can inflate familiarity. Never prompt cold
+    // outreach when the roster knows there has been no personal interaction.
+    const candidates=online.filter(p=>p.directContact!==false&&accountName.test(p.account)).sort((a,b)=>
       b.familiarity-a.familiarity || a.account.localeCompare(b.account,'en'));
     const recent=(p:GoalPartner,ms:number)=>now-(row?.sent.get(p.account.toLowerCase())??-Infinity)<ms;
     const waiting=candidates.find(p=>recent(p,replyWindow));

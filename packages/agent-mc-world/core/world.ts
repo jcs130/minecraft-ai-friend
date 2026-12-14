@@ -2425,7 +2425,9 @@ export class MinecraftWorld implements World {
       if (!uuid || !trustedGameChatSender(uuid,uuid)) return [];
       const profile=this.socialRoster.getProfile(scope,account);
       if (profile?.uuid && !trustedGameChatSender(profile.uuid,uuid)) return [];
-      return [{account,familiarity:profile?.uuid ? profile.familiarity : 0}];
+      const directContact=!!profile?.uuid && (profile.pinned || !!profile.relation ||
+        profile.stats.whispers>0 || profile.stats.directMentions>0);
+      return [{account, directContact, familiarity:directContact ? profile.familiarity : 0}];
     });
     return this.feasibility.evaluate(this.requirementScope(need),need,online,now);
   }
@@ -4687,7 +4689,7 @@ export class MinecraftWorld implements World {
         );
       }
       if (delivery?.channel === 'private' && delivery.to) {
-        if (/组队|一起(?:去|来|打|做)|join (?:me|us)|team up/iu.test(text)) this.noteGoalContact?.(delivery.to);
+        if (/组队|一起(?:去|来|打|做|玩|跑|刷|过|挑战|试炼)|要不要.{0,6}(?:来|去|打)|join (?:me|us)|team up/iu.test(text)) this.noteGoalContact?.(delivery.to);
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
       if (!this.shuttingDown && dispatchStarted && !text.trimStart().startsWith('/')) {

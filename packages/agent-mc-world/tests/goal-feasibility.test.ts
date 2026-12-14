@@ -25,6 +25,16 @@ it('removes missing partners, respects actual changes, busy periods and expiry',
   expect(f.evaluate('one',{...need,confirmed:2},online,200)?.phase).toBe('ready');
   expect(f.evaluate('one',need,online,need.expiresAt)).toBeUndefined();
 });
+it('does not prefer passive co-presence to real contacts or prompt strangers after a timeout',()=>{
+  const f=new GoalFeasibility();
+  const peers=[{account:'TabOnly',familiarity:80,directContact:false},
+    {account:'Partner',familiarity:15,directContact:true},{account:'Friend',familiarity:100,directContact:true}];
+  expect(f.evaluate('one',need,peers,0)?.partner).toBe('Friend');
+  f.submitted('one','Friend',1);
+  expect(f.evaluate('one',need,peers,76000)?.partner).toBe('Partner');
+  f.submitted('one','Partner',76001);
+  expect(f.evaluate('one',need,peers,160000)?.phase).toBe('defer');
+});
 it('only accounts for dispatched commands, never auth, rejection or failed sends',()=>{
   const sent:string[]=[];
   const bot={chat:(msg:string)=>{if(msg==='/bad')throw Error('no');}};
