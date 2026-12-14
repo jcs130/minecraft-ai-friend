@@ -445,6 +445,7 @@ async def serve(path: Path):
                              paw_decisions=paw_decisions if paw_decisions.supports(role) else None)
         return NpcHost(role, body, planner,
                        memory, journal, social=social, social_graph=social_graph,
+                       continuous_life=transport.get("continuousLife") is True,
                        companion_adventure=CompanionAdventure(*source, role.owner_id) if role.adventure_advice and source else None)
     def launch(host, delay=0, returning=False):
         residents[host.role.id] = ResidentRun(
