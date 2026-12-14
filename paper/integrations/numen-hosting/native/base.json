@@ -2,7 +2,7 @@
   "repository": "https://github.com/Dwinovo/minecraft-numen",
   "branch": "1.21.1",
   "commit": "143ba409a62c99bf1e985b6047bcad0f00e9313e",
-  "patchSha256": "be1969064fff641a2e0ecffbbb4a02f07557453b186c9b48cbe2b3dc122d6f84",
+  "patchSha256": "51af8b3b09847189f54b23b9d4e598b439f9cc44349cc3cdc8d040ecbb1a7527",
   "minecraft": "1.21.1",
   "license": "LGPL-3.0-only",
   "version": "0.1.5",

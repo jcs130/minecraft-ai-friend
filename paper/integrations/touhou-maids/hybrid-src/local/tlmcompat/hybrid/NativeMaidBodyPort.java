@@ -166,14 +166,17 @@ final class NativeMaidBodyPort implements AutoCloseable {
             try{var decoder=StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT);input=JsonParser.parseString(decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()).getAsJsonObject();}
             catch(Exception invalid){send(exchange,400,error("INVALID_JSON"));return;}
             var result=new CompletableFuture<JsonObject>();var phase=new AtomicInteger();
-            var task=Bukkit.getScheduler().runTask(plugin,()->{if(!phase.compareAndSet(0,1))return;
-                try{result.complete(handle(input));}catch(Exception failure){result.completeExceptionally(failure);}});
-            try{send(exchange,200,result.get(5,TimeUnit.SECONDS));}
-            catch(TimeoutException timeout){boolean unsent=phase.compareAndSet(0,2);if(unsent)task.cancel();var body=error(unsent?"NOT_DISPATCHED":"RESULT_UNKNOWN");body.addProperty("retryAllowed",false);send(exchange,503,body);}
-            catch(ExecutionException failure){var cause=failure.getCause();if(cause instanceof MaidBodyControl.Fault fault)send(exchange,fault.http,error(fault.code));
-                else if(cause instanceof CompatibilityException compat)send(exchange,409,error(compat.code()));
-                else send(exchange,503,error("RESULT_UNKNOWN"));}
-            catch(InterruptedException interrupted){Thread.currentThread().interrupt();if(phase.compareAndSet(0,2))task.cancel();send(exchange,503,error("RESULT_UNKNOWN"));}
+            try(var queued=control.track(input)){
+                var task=Bukkit.getScheduler().runTask(plugin,()->{if(!phase.compareAndSet(0,1))return;
+                    queued.close(); // The game thread now owns execution, including receipt tracking.
+                    try{result.complete(handle(input));}catch(Exception failure){result.completeExceptionally(failure);}});
+                try{send(exchange,200,result.get(5,TimeUnit.SECONDS));}
+                catch(TimeoutException timeout){boolean unsent=phase.compareAndSet(0,2);if(unsent)task.cancel();var body=error(unsent?"NOT_DISPATCHED":"RESULT_UNKNOWN");body.addProperty("retryAllowed",false);send(exchange,503,body);}
+                catch(ExecutionException failure){var cause=failure.getCause();if(cause instanceof MaidBodyControl.Fault fault)send(exchange,fault.http,error(fault.code));
+                    else if(cause instanceof CompatibilityException compat)send(exchange,409,error(compat.code()));
+                    else send(exchange,503,error("RESULT_UNKNOWN"));}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();if(phase.compareAndSet(0,2))task.cancel();send(exchange,503,error("RESULT_UNKNOWN"));}
+            }
         }catch(Exception ignored){/* No request bodies, auth headers or model secrets in logs. */}
     }
     private JsonObject handle(JsonObject input)throws Exception {
@@ -219,6 +222,8 @@ final class NativeMaidBodyPort implements AutoCloseable {
                 plugin.nativeReady(owner,maid);plugin.nativeQuiesce(plugin.ownedLoaded(owner,maid));
             }
             lease=control.bind(owner,maid,controller,System.currentTimeMillis());
+            // One read-only journal scan per authorized body, off both the game and HTTP threads.
+            control.loadOpenReceipts(maid,reader->Bukkit.getScheduler().runTaskAsynchronously(plugin,reader));
             var out=envelope(lease);var tools=new JsonArray();tools.add(MaidBodyControl.tool());out.add("tools",tools);out.addProperty("leaseTimeoutMs",MaidBodyControl.LEASE_MILLIS);return out;
         }
         String generation=MaidBodyControl.string(input,"generation");

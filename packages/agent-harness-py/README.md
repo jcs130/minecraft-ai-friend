@@ -1,5 +1,13 @@
 # agent-mc-harness-py
 
+### Opting a resident maid into continuing play
+
+Set the JSON boolean `continuousLife` on the existing `bodies[role.id]` entry of the NPC service. Omission, a string, or false grants no extra turn after a finished appointment. Keep it off for one-shot work. The setting does not override a pause, a current or upcoming agenda, another request, a pending dialogue or an unresolved receipt.
+
+The same planner reviews an arrived commitment when it is due. The review can finish the existing promise with evidence and no new action. A continuing escort remains a commitment. A later eligible turn can choose another goal or rest. The host uses the original native context timestamp, generation, body, owner and level, requires explicit `workPending: false` and rechecks after planning. An older bridge without that field cannot authorize this continuation.
+
+Run `python -m pytest -q tests/test_maid_life_continuation.py` from this package for the isolated replay. Its clock, model replies and native endpoint are fixtures. Real planning, action journaling and original-ID checks run in the host.
+
 Lightweight **Python** harness runtime for server-hosted Minecraft bodies (active direction; the TypeScript harness in
 `packages/agent-harness` stays as reference). Design, interfaces, capability matrix, reuse map and phase plan:
 [`docs/agent-harness-design.md`](../../docs/agent-harness-design.md).

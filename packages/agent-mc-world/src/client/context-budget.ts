@@ -34,29 +34,37 @@ export function classifyWake(event: Pick<EventEnvelope, 'type' | 'text'> & Parti
   const kind = event.type.slice(event.type.indexOf('.') + 1); // "minecraft.chat" / "mymc.chat" -> "chat"
   const text = String(event.text ?? '');
   const names = (options.selfNames ?? []).filter(Boolean).map(name => name.toLocaleLowerCase());
-  if (event.contextDelivery === 'archive-only') return { wake: false, category: 'piggyback' };
-  if (CONNECTION.test(kind)) return decide('connection');
-  if (kind === 'chat') {
-    const meta = event.meta;
-    if (meta?.outgoing === true || meta?.direction === 'outgoing') return { wake: false, category: 'self' };
-    if (meta?.channel === 'private') return decide('whisper');
+  const meta = event.meta;
+  if (event.contextDelivery === 'archive-only' || meta?.archiveOnly === true) return { wake: false, category: 'piggyback' };
+  if (kind === 'connection' || CONNECTION.test(kind)) return decide('connection');
+  if (kind === 'chat' || kind === 'whisper' || kind === 'dialogue') {
+    const speaker = [meta?.uname, meta?.player, meta?.speaker].find((name): name is string => typeof name === 'string' && !!name.trim());
+    if (meta?.outgoing === true || meta?.direction === 'outgoing' || meta?.self === true
+      || (speaker && names.includes(speaker.trim().toLocaleLowerCase()))) return { wake: false, category: 'self' };
+    if (meta?.channel === 'system' || meta?.channel === 'actionbar') return { wake: false, category: 'system' };
+    if (meta?.channel === 'private' || (kind === 'whisper' && meta?.channel === undefined)) return decide('whisper');
     // Old journals have a fixed envelope but no structured channel. Text after
     // the sender belongs to the message body, even when it contains a label.
-    if (meta?.channel === undefined && meta?.direction === undefined && meta?.outgoing === undefined) {
+    if (kind === 'chat' && meta?.channel === undefined && meta?.direction === undefined && meta?.outgoing === undefined) {
       const legacy = /^(?:\[MC:[\p{L}\p{N}_.-]{1,64}\][ \t]+)?\[MC 私聊(发出)?\](?:[ \t]|$)/u.exec(text);
       if (legacy) return legacy[1] ? { wake: false, category: 'self' } : decide('whisper');
     }
-    const speaker = typeof event.meta?.uname === 'string' ? event.meta.uname : undefined;
     if (!speaker) return { wake: false, category: 'system' };
-    if (names.includes(speaker.toLocaleLowerCase())) return { wake: false, category: 'self' };
-    if (event.meta?.address === 'other') return { wake: false, category: 'ambient' };
-    if (event.meta?.address === 'self') return decide('mention');
-    if (event.meta?.address === 'none') return decide('chat-other');
+    if (meta?.address === 'other') return { wake: false, category: 'ambient' };
+    if (meta?.address === 'self') return decide('mention');
+    if (meta?.address === 'none') return decide('chat-other');
     const body = (typeof meta?.chatBody === 'string' ? meta.chatBody : text.replace(/^\[MC[^\]]*\]\s*[^:：]*[:：]\s*/u, '')).toLocaleLowerCase();
     const mentioned = names.some(name => body.includes(name) || body.includes('@' + name));
     return decide(mentioned ? 'mention' : 'chat-other');
   }
+  if (kind === 'action_result' && event.execution?.kind === 'task' && event.execution.terminal) return decide('task');
   if (event.trigger === 'piggyback') return { wake: false, category: 'piggyback' };
+  // Typed body events can be localized. A routine health sample carries no
+  // urgency unless the adapter explicitly marks it critical or interrupts.
+  if (kind === 'death' || kind === 'safety'
+    || (kind === 'event' && meta?.death !== null && typeof meta?.death === 'object')
+    || (kind === 'health' && (meta?.critical === true || event.trigger === 'interrupt' || event.trigger === 'preempt')))
+    return decide('danger');
   if(kind==='event'){
     const need=event.meta?.nutritionNeed as {schema?:string;urgency?:string;food?:unknown}|undefined;
     if(need?.schema==='agent-mc-nutrition-need/v1'&&typeof need.food==='number'&&Number.isFinite(need.food)&&need.food>=0&&need.food<=20

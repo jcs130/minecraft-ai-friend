@@ -4,13 +4,20 @@ import { numenCombatFrame, type NumenBattlefieldSample } from './numen-battlefie
 export type NumenBodyFacts = {
   uuid: string; server: string; sampledAt: number;
   health: number; maxHealth: number; food: number; dimension: string;
+  /** Native server facts only. Do not derive a world key from a dimension type. */
+  worldKey?: string | null;
+  worldUuid?: string | null;
+  instanceId?: string | null;
+  dimensionType?: string | null;
+  ownerId?: string | null;
+  generation?: string | null;
   position: readonly [number, number, number]; workPending: boolean;
 };
 
 /** A scoped, fenced body transport supplied explicitly by its host. No model,
  * identity registration, login socket or second body queue is created here. */
 export interface NumenBodyPort {
-  identity: { server: string; uuid: string; name: string };
+  identity: { server: string; uuid: string; name: string; ownerId?: string | null; generation?: string | null };
   connect(): Promise<{ uuid: string; server: string; ready: boolean }>;
   disconnect(): Promise<void>;
   /** Optional, freshly sampled status. Excludes inbox and chat text. */

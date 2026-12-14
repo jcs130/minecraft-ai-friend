@@ -1,11 +1,31 @@
-import { PROTOCOL, fail } from './protocol.mjs';
+import { PROTOCOL, digest, fail } from './protocol.mjs';
+
+const levelId=value=>typeof value==='string'&&value.length<=256
+  &&/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(value)?value:null;
+const validUuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+
+function worldFields(state){
+  // A bare 'dimension' on a generic port may be shared by many levels.
+  const worldKey=levelId(state.worldKey);
+  const worldUuid=worldKey&&validUuid(state.worldUuid)?state.worldUuid.toLowerCase():null;
+  const instanceId=worldKey&&typeof state.instanceId==='string'
+    &&/^[a-zA-Z0-9_.:/-]{1,128}$/.test(state.instanceId)?state.instanceId:null;
+  if((state.worldKey!=null&&!worldKey)||(state.worldUuid!=null&&!worldUuid)
+      ||(state.instanceId!=null&&!instanceId))
+    throw fail('WORLD_IDENTITY_INVALID','世界身份字段不完整，重新读取身体状态。');
+  return {worldKey,worldUuid,instanceId,dimensionType:levelId(state.dimensionType)};
+}
 
 // Implements agent-mc-world's public NumenBodyPort. The shared MC client keeps
 // its journal, request/turn IDs and host protocol; Numen keeps its body queue.
 export function numenCorePort(hosting, role, epoch) {
+  const boot=hosting.boot;
+  // Keep the native fence private. The public generation is only an equality key.
+  const generation=boot?digest({boot,epoch,serverId:role.serverId,bodyId:role.roleUuid}):null;
+  const ownerId=role.numenOwnerUuid??null;
   const check=()=>{
     const state=hosting.status(role);
-    if(state.state!=='ready'||state.mode!=='harness'||state.epoch!==epoch)
+    if(hosting.boot!==boot||state.state!=='ready'||state.mode!=='harness'||state.epoch!==epoch)
       throw fail('CONTROL_CHANGED','这轮 Harness 已失去控制权，请停止旧决定。');
     return state;
   };
@@ -13,8 +33,9 @@ export function numenCorePort(hosting, role, epoch) {
     ...(['blocked','cancelled','unknown'].includes(receipt.state)?{failed:true}:{}),
     meta:{backend:'numen',requestId:receipt.id,state:receipt.state},data:receipt});
   return{
-    identity:{server:role.serverId,uuid:role.roleUuid,name:role.name},
+    identity:Object.freeze({server:role.serverId,uuid:role.roleUuid,name:role.name,ownerId,generation}),
     async connect(){check();const state=await hosting.body.observe(role);
+      check();
       return{server:state.serverId,uuid:state.roleUuid,ready:state.ready===true};},
     // Coordinator already fenced the body before stopping the MC client; a late
     // client's close must never release a newer browser's lease.
@@ -26,7 +47,12 @@ export function numenCorePort(hosting, role, epoch) {
       const state=await hosting.body.facts(role);
       check();signal?.throwIfAborted();
       if(!state)return null;
+      if(state.protocol!==PROTOCOL||state.bodyKind!=='numen'||state.roleUuid!==role.roleUuid
+        ||state.name!==role.name||state.serverId!==role.serverId||state.epoch!==epoch
+        ||state.ready!==true||state.mode!=='harness'||state.fenced!==true)
+        throw fail('BODY_IDENTITY_MISMATCH','状态采样与当前身体或控制权不符。');
       return {uuid:state.roleUuid,server:state.serverId,sampledAt:state.sampledAt,
+        ...worldFields(state),ownerId,generation,
         health:state.health,maxHealth:state.maxHealth,food:state.food,dimension:state.dimension,
         position:state.position,workPending:state.workPending};
     },

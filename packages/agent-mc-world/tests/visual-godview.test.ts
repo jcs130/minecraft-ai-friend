@@ -5,6 +5,7 @@ import { visualRequestError } from '../core/visual-overview.ts';
 import { parseSceneReview, SCENE_REVIEW_MODES, SCENE_REVIEW_PNG_LIMIT } from '../core/analysis-jobs.ts';
 import { formatPostBuildReviewHint } from '../core/blueprint-design.ts';
 import { captureMinecraftView } from '../core/visual-capture.ts';
+import { MinecraftWorld } from '../core/world.ts';
 import { createMinecraftSceneModel } from '../src/client/scene-model.ts';
 
 afterEach(() => vi.restoreAllMocks());
@@ -55,7 +56,7 @@ describe('pure client-side God-View architectural rendering', () => {
     expect(hint).toContain('castle-v1');
   });
 
-  it('captures godview through __mcGodViewCapture on the private capture lane', async () => {
+  function captureFixture(compare = false) {
     let navigatedUrl = '';
     let capturedInput: unknown = null;
     const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -75,7 +76,8 @@ describe('pure client-side God-View architectural rendering', () => {
             dimension: 'minecraft:overworld',
             width: 1280,
             height: 720,
-            layout: 'quad',
+            layout: compare ? 'compare' : 'quad',
+            ...(compare ? { hasBlueprintCompare: true } : {}),
             fov: 52,
             elevationDeg: 24,
             target: { label: '白菊石堡', bounds: [-690, 63, 422, -676, 71, 436], center: [-682.5, 67.5, 429.5], size: [15, 9, 15], explicitBounds: true },
@@ -94,26 +96,63 @@ describe('pure client-side God-View architectural rendering', () => {
       newPage: async () => fakePage,
       close: async () => undefined,
     };
-    const res = await captureMinecraftView({
-      viewerUrl: 'http://127.0.0.1:7793',
-      mode: 'godview',
-      sampleGodView: () => ({ bounds: [-690, 63, 422, -676, 71, 436], label: '白菊石堡', layout: 'quad' }),
-    }, {
+    const dependencies = {
       fetcher: (async () => ({
         ok: true,
         status: 200,
         json: async () => ({ ok: true, version: '1.21.11', viewers: 1, captureSessions: 0, maxCaptureSessions: 1 }),
       })) as unknown as typeof fetch,
       launchBrowser: async () => fakeBrowser as never,
-    });
-    expect(navigatedUrl).toBe('http://127.0.0.1:7793/third/?photo=1&distance=4&clean=1');
-    expect((capturedInput as Record<string, unknown>).label).toBe('白菊石堡');
+    };
+    return { dependencies, url: () => navigatedUrl, input: () => capturedInput };
+  }
+
+  it('captures godview through __mcGodViewCapture on the private capture lane', async () => {
+    const fixture = captureFixture();
+    const res = await captureMinecraftView({
+      viewerUrl: 'http://127.0.0.1:7793',
+      mode: 'godview',
+      sampleGodView: () => ({ bounds: [-690, 63, 422, -676, 71, 436], label: '白菊石堡', layout: 'quad' }),
+    }, fixture.dependencies);
+    expect(fixture.url()).toBe('http://127.0.0.1:7793/third/?photo=1&distance=4&clean=1');
+    expect(fixture.input()).toMatchObject({ label: '白菊石堡' });
     expect(res.mode).toBe('godview');
     expect(res.width).toBe(1280);
     expect(res.height).toBe(720);
     expect(res.godview?.schema).toBe('mc-godview/v1');
     expect(res.godview?.target.label).toBe('白菊石堡');
     expect(res.png.byteLength).toBeGreaterThan(0);
+  });
+
+  it('resolves blueprint and anchor in the world and sends only canonical camera keys and nested preview to the viewer', async () => {
+    const anchor = [3, 63, 4] as [number, number, number];
+    const bot = { entity: { position: { x: 1, y: 64, z: 1 } }, game: { dimension: 'overworld' } };
+    const world = Object.assign(Object.create(MinecraftWorld.prototype), {
+      blueprints: {
+        get: (key: string) => key === 'hut' ? { key, blueprint: { size_xyz: [1, 1, 1], layers: [[['minecraft:stone']]] } } : null,
+        binding: () => ({ anchor: [0, 62, 0] }),
+      },
+      viewerBuildingCatalog: vi.fn(() => [{ key: 'other', name: 'neighbour', bounds: [1, 62, 2, 2, 63, 3] }]),
+    });
+    const options = {
+      viewerUrl: 'http://127.0.0.1:7793', mode: 'godview' as const,
+      godview: { blueprint: 'hut', anchor },
+      sampleGodView: () => world.buildGodViewOptions(bot, '', 'quad', { blueprint: 'hut', anchor }).options,
+    };
+    const fixture = captureFixture(true);
+    const result = await captureMinecraftView(options, fixture.dependencies);
+    expect(result.godview?.hasBlueprintCompare).toBe(true);
+    expect(fixture.input()).toEqual({
+      width: 1280, height: 720, bounds: [...anchor, ...anchor], dimension: 'overworld', layout: 'compare',
+      label: 'hut', showPlayer: true, showBounds: true, blueprintPreview: expect.objectContaining({ anchor, size: [1, 1, 1] }),
+    });
+    const aliases = captureFixture(true);
+    await captureMinecraftView({ ...options, godview: { key: 'hut', at: anchor, show_player: true } as any }, aliases.dependencies);
+    expect(aliases.input()).toEqual(fixture.input());
+    await expect(captureMinecraftView(options, captureFixture().dependencies)).rejects.toThrow(/未生成蓝图对比/);
+    await expect(captureMinecraftView({ ...options, sampleGodView: undefined }, captureFixture().dependencies)).rejects.toThrow(/尚未解析蓝图/);
+    expect(() => world.buildGodViewOptions(bot, '', 'quad', { blueprint: 'missing', anchor })).toThrow(/无法解析指定蓝图/);
+    expect(world.viewerBuildingCatalog).not.toHaveBeenCalled();
   });
 
   it('allows up to 2 MiB PNGs for godview scene-model critiques while keeping 1 MiB for standard views', async () => {

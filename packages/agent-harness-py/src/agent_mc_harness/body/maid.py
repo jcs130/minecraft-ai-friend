@@ -52,6 +52,7 @@ from ..models import (
     WorldRef,
 )
 from .base import ArgumentError, BaseBody, new_request_id, obj, rendezvous_arrival, xyz
+from .hearing import ServerHearing, native_transcript
 from .numen import classify_envelope
 
 UUID = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
@@ -201,6 +202,7 @@ class MaidBody(BaseBody):
         self._actions: list[str] = []
         self._tasks: list[asyncio.Task[None]] = []
         self._seen: OrderedDict[str, None] = OrderedDict()
+        self._hearing = ServerHearing()
         self._life = "unknown"
         self._context: dict[str, Any] = {}
         self._generation = 0
@@ -635,12 +637,18 @@ class MaidBody(BaseBody):
         """Inbox (attributed, untrusted human dialogue) + owner-connection events (system text for anti-cheat)."""
         count = 0
         if "inbox" in self._actions:
+            receiver = self._identity
             reply, _ = await self._maids({"action": "inbox", "maidId": self.maid_id})
             data = (reply.get("data") or {}) if isinstance(reply, dict) else {}
             # The original DialogueInbox uses messages with senderUuid/senderName/receivedAt.
             rows: list[Any] = next((data[k] for k in ("events", "items", "pending", "messages") if isinstance(data.get(k), list)), [])
             for row in rows:
-                if isinstance(row, dict) and row.get("eventId") and self._fresh("inbox:" + str(row["eventId"])):
+                if isinstance(row, dict) and row.get("eventId"):
+                    voice = self._native and native_transcript(row)
+                    # Only consume a speech ID after its evidence passed. Unlike
+                    # ordinary inbox IDs, voice aliases share a scoped utterance.
+                    if not voice and not self._fresh("inbox:" + str(row["eventId"])):
+                        continue
                     received_at = row.get("receivedAt")
                     if isinstance(received_at, str):
                         try:
@@ -651,6 +659,19 @@ class MaidBody(BaseBody):
                                                if isinstance(received_at, (int, float)) and not isinstance(received_at, bool)
                                                and math.isfinite(received_at) else None)
                     context = self._context.get("raw") or {}
+                    hearing = None
+                    if voice:
+                        if (not isinstance(self.bridge, NativeMaidBridge) or not receiver
+                                or receiver is not self._identity or self._state != "ready"
+                                or self.bridge.stopping.is_set() or not receiver.generation
+                                or self.bridge.generation != receiver.generation
+                                or data.get("maidId", receiver.body_id) != receiver.body_id):
+                            continue
+                        hearing = self._hearing.accept(row, listener=receiver.body_id,
+                                                       world=context.get("worldKey") or context.get("dimension"),
+                                                       world_id=context.get("worldId"))
+                        if hearing is None:
+                            continue
                     speaker = row.get("senderUuid") or row.get("speakerId")
                     prefix = "qdvoice:" + str(speaker) + ":"
                     relay = str(row["eventId"])[len(prefix):] if str(row["eventId"]).startswith(prefix) else ""
@@ -670,6 +691,10 @@ class MaidBody(BaseBody):
                                     **({"deliveryScope": "addressed", "recipientId": self.maid_id} if direct
                                        else {"deliveryScope": "nearby"} if relay else {}),
                                     "receivedAt": row.get("receivedAt"),
+                                    **({"hearing": hearing} if hearing else {}),
+                                    **({k: hearing[k] for k in ("utteranceId", "asrSource", "captureStartedAt",
+                                                               "captureEndedAt", "speakerKind")}
+                                       if hearing and "asrSource" in hearing else {}),
                                     **{key: row[key] for key in ("world", "worldId", "occurredAt") if key in row},
                                     "source": row.get("source") or "untrusted_game_dialogue",
                                     "trusted": False,

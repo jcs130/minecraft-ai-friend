@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SimpleVoiceChatOptions, SimpleVoiceChatOpus } from '../src/simple-voice-chat.ts';
 
 type Frame = Parameters<NonNullable<SimpleVoiceChatOptions['onAudio']>>[0];
-export interface VoiceSpeaker { name: string; uuid: string; soleNearbyAtStart?: boolean }
+export interface VoiceSpeaker { name: string; uuid: string; soleNearbyAtStart?: boolean; serverTranscribed?: boolean }
 export interface VoiceTranscript {
   speaker: VoiceSpeaker; text: string; utteranceId: string; observedAt: string;
 }
@@ -10,9 +10,11 @@ type Segment = { speaker: VoiceSpeaker; observedAt: string; frames: Map<bigint,B
 export interface SvcHearingOptions {
   speaker: (uuid: string) => VoiceSpeaker | undefined;
   decoder: () => SimpleVoiceChatOpus & {close?():void};
-  transcribe: (wav:Buffer, signal:AbortSignal) => Promise<string>;
+  transcribe: import('./local-asr.ts').VoiceTranscriber;
   deliver: (row:VoiceTranscript) => void;
   current: () => boolean;
+  /** Stable only within a ready world revision. Null means no live hearing context. */
+  scope?: () => string | null;
   timeoutMs?: number;
   onError?: (code: string, detail?: string) => void;
   onSuccess?: () => void;
@@ -49,6 +51,7 @@ export class SvcHearing {
   private completed=new Map<string,{seq:bigint;at:number}>();
   private queue:Segment[]=[];
   private stop=new AbortController();
+  private scope?:string;
   private active=false;
   private timer=setInterval(()=>this.flushSilent(),150);
   private counters={segments:0,transcripts:0,dropped:0,errors:0,lastError:null as string|null};
@@ -56,16 +59,27 @@ export class SvcHearing {
   status(){return {...this.counters,buffered:this.streams.size,queued:this.queue.length,processing:this.active};}
   receive(frame:Frame,stillBound?:()=>boolean) {
     if(this.stop.signal.aborted || !this.options.current() || frame.kind!=='nearby')return;
+    if(this.options.scope){
+      const scope=this.options.scope();
+      if(this.scope!==undefined && this.scope!==scope)this.reset();
+      if(scope===null)return;
+      this.scope=scope;
+    }
+    // The wire carries a signed Java long. Never coerce through Number, or
+    // allow malformed host input to throw or poison a stream's high-water mark.
+    if(typeof frame.sequence!=='string'||!/^-?\d{1,19}$/.test(frame.sequence))return;
     const key=frame.speakerUuid+'/'+frame.channelUuid;
     const seq=BigInt(frame.sequence),now=Date.now();
+    if(BigInt.asIntN(64,seq)!==seq)return;
     const completed=this.completed.get(key);
     if(completed && seq<=completed.seq)return;
     let segment=this.streams.get(key);
     if(frame.ended){if(segment)this.flush(key,segment,seq);return;}
     if(!segment) {
       const speaker=this.options.speaker(frame.speakerUuid);
-      if(!speaker || this.streams.size>=4){this.counters.dropped++;return;}
-      segment={speaker,observedAt:new Date(now).toISOString(),frames:new Map(),last:now,stillBound};
+      if(speaker?.serverTranscribed)return;
+      if(!speaker || speaker.uuid.toLowerCase()!==frame.speakerUuid.toLowerCase() || this.streams.size>=4){this.counters.dropped++;return;}
+      segment={speaker:{...speaker},observedAt:new Date(now).toISOString(),frames:new Map(),last:now,stillBound};
       this.streams.set(key,segment);
     }
     if(segment.frames.has(seq))return;
@@ -85,19 +99,28 @@ export class SvcHearing {
     if(this.queue.length>=4){this.counters.dropped++;return;}
     this.counters.segments++;this.queue.push(s);void this.pump();
   }
+  private valid(s:Segment){
+    try{
+      if(!this.options.current() || (this.options.scope && this.options.scope()!==this.scope)
+        || (s.stillBound && !s.stillBound()))return false;
+      const speaker=this.options.speaker(s.speaker.uuid);
+      return !speaker?.serverTranscribed && speaker?.uuid.toLowerCase()===s.speaker.uuid.toLowerCase() && speaker.name===s.speaker.name;
+    }catch{return false;}
+  }
   private async pump(){
     if(this.active||this.stop.signal.aborted)return;
+    const lifetime=this.stop.signal;
     this.active=true;
     try {
-      while(this.queue.length && !this.stop.signal.aborted){
+      while(this.queue.length && !lifetime.aborted){
         const s=this.queue.shift()!;
-        if(s.stillBound && !s.stillBound()){this.counters.dropped++;continue;}
+        if(!this.valid(s)){this.counters.dropped++;continue;}
         let decoder:ReturnType<SvcHearingOptions['decoder']>|undefined;
         const configured = this.options.timeoutMs ?? 25000;
         const timeoutMs = Number.isInteger(configured) && configured > 0 && configured <= 2_147_483_647 ? configured : 25000;
         const timeoutSignal = AbortSignal.timeout(timeoutMs);
-        const signal=AbortSignal.any([this.stop.signal,timeoutSignal]);
-        const close=()=>decoder?.close?.();
+        const signal=AbortSignal.any([lifetime,timeoutSignal]);
+        const close=()=>{const codec=decoder;decoder=undefined;codec?.close?.();};
         let transcribing=false;
         try{
           decoder=this.options.decoder();
@@ -107,24 +130,27 @@ export class SvcHearing {
           for(const [,packet] of [...s.frames].sort(([a],[b])=>a<b?-1:1)){
             signal.throwIfAborted();
             const pcm=await decoder.decode(packet);
+            signal.throwIfAborted();
             if(!pcm.length||pcm.length>5760||count+pcm.length>48000*12)throw Error('ASR_FRAME_LIMIT');
             let squares=0;for(const sample of pcm)squares+=sample*sample;
             if(squares/pcm.length>=160*160)voiced+=pcm.length;
             count+=pcm.length;chunks.push(pcm);
           }
           if(voiced<48000*0.16)continue;
-          if(s.stillBound && !s.stillBound()){this.counters.dropped++;continue;}
+          if(!this.valid(s)){this.counters.dropped++;continue;}
           transcribing=true;
-          const text=(await this.options.transcribe(speechWav(chunks,count),signal)).trim();
+          const utteranceId=randomUUID();
+          const text=(await this.options.transcribe(speechWav(chunks,count),signal,
+            {speakerId:s.speaker.uuid,utteranceId,observedAt:Date.parse(s.observedAt)})).trim();
           transcribing=false;
-          if(!signal.aborted && this.options.current() && (!s.stillBound || s.stillBound())){
+          if(!signal.aborted && this.valid(s)){
             this.options.onSuccess?.();
             if(text){
-              this.options.deliver({speaker:s.speaker,observedAt:s.observedAt,text,utteranceId:randomUUID()});this.counters.transcripts++;
+              this.options.deliver({speaker:s.speaker,observedAt:s.observedAt,text,utteranceId});this.counters.transcripts++;
             }
           }
         }catch(error){
-          if(!this.stop.signal.aborted && this.options.current()){
+          if(!lifetime.aborted && this.valid(s)){
             const rawMessage=error instanceof Error?error.message:String(error);
             const isTimeout=timeoutSignal.aborted || (error!=null && typeof error==='object' && (error as {name?:unknown}).name==='TimeoutError');
             const code=!transcribing?'SVC_HEARING_FAILED':isTimeout?'ASR_TIMEOUT':
@@ -134,7 +160,16 @@ export class SvcHearing {
           }
         }finally{signal.removeEventListener('abort',close);close();}
       }
-    }finally{this.active=false;}
+    }finally{if(lifetime===this.stop.signal)this.active=false;}
   }
-  close(){clearInterval(this.timer);this.stop.abort();this.streams.clear();this.queue=[];this.completed.clear();}
+  /** Retire buffered and in-flight work without waiting for a decoder or ASR
+   * provider that ignores abort. A retired pump must never drain a new queue. */
+  reset(){
+    if(this.stop.signal.aborted)return;
+    this.stop.abort();
+    this.streams.clear();this.completed.clear();this.queue=[];this.scope=undefined;
+    this.active=false;
+    this.stop=new AbortController();
+  }
+  close(){clearInterval(this.timer);this.reset();this.stop.abort();}
 }

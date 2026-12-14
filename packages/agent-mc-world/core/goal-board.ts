@@ -1,6 +1,7 @@
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
+import { goalAttention } from './goal-attention.ts';
 import {
-  goalPlanDoneIssue, goalPlanSummary, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalPlan,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -42,6 +43,10 @@ export interface MinecraftGoal {
   signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
   /** 最近一次推进时间戳。 */
   lastProgressAt?: number;
+  /** A deliberate change of focus, distinct from a successful step. */
+  resumedAt?: number;
+  /** Revising a plan does not clear the previous hold or verify a new attempt. */
+  recheckHold?: boolean;
   /** 登记那一刻的游戏内天数;拿不到(没连上/服务端没给)为 null */
   day: number | null;
   /** 登记那一刻的现实时刻(部署时区的 nowIso 串) */
@@ -88,6 +93,7 @@ function goalBody(g: MinecraftGoal): string {
     ? `[阻塞${compactReason ? `:${compactReason}` : ''}]`
     : g.status === 'paused' ? '[暂停]' : '';
   const showNext = g.status !== 'blocked' && g.status !== 'paused' && Boolean(plan.next);
+  const review = g.plan.steps.findIndex(judgmentNeedsReview);
   const facts = [
     g.kind ? `类型:${g.kind}` : '',
     g.target ? `对象:${g.target}` : '',
@@ -96,6 +102,7 @@ function goalBody(g: MinecraftGoal): string {
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
     `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+    review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
   ].filter(Boolean);
   return `#${g.slot} v${g.revision??1}${statusTag} ${g.text}[${facts.join(';')}]`;
 }
@@ -195,6 +202,27 @@ function resolveGoalStep(
   return { error: `${fieldLabel} 要一个从 1 开始的里程碑号或已声明的步骤 id` };
 }
 
+// An unbound procurement list can drift into a second slot after a handoff.
+// Only reject the same identified design AND the same itemized bill. Explicit
+// differences in site/project/target always win over this conservative check.
+function repeatedSupplyGoal(list: MinecraftGoal[], op: Extract<GoalOp, {kind:'add'}>): string | undefined {
+  function signature(text: string) {
+    const s = text.normalize('NFKC');
+    if (!/(备料|收集材料|筹料|gather supplies|stockpile)/iu.test(s) || !/(蓝图|blueprint)/iu.test(s)) return;
+    const keys = s.match(/[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)+/gu) ?? [];
+    if (keys.length !== 1 || /-?\d+\s*[, ]\s*-?\d+/u.test(s)) return;
+    const counts = Array.from(s.matchAll(/(?:^|[(,、;:\s])([\p{Script=Han}a-zA-Z_]{2,24})\s*[×*]?\s*(\d{1,5})(?=[,、;)\s]|$)/gu),
+      m => m[1] + ':' + m[2]);
+    if (new Set(counts).size >= 3) return [keys[0], ...counts.sort()].join('|');
+  }
+  const key = signature(op.text);
+  if (!key) return;
+  const match = list.find(g => (['siteId','projectId','structureId','target','blueprint'] as const)
+    .every(k => (g[k] ?? null) === (op[k] ?? null)) && signature(g.text) === key);
+  if (match) return '同一蓝图和备料清单已在 #' + match.slot + ' v' + (match.revision ?? 1)
+    + '，未新增。核对原目标后用 revise 更新；不同工程请明确 siteId 或 projectId。';
+}
+
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
 export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' } {
   const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
@@ -250,7 +278,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (total !== undefined && total !== null && totalNumber === null) return { error: 'add.total 要一个非负数' };
     const parsedPlan = parseGoalPlan(plan);
     if ('error' in parsedPlan) return parsedPlan;
-    return {
+    const proposal: Extract<GoalOp, {kind:'add'}> = {
       kind: 'add',
       text: text.trim(),
       blueprint: key === '' ? null : key,
@@ -264,6 +292,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
         : null,
       plan: parsedPlan,
     };
+    const repeated = table && repeatedSupplyGoal(table.list, proposal);
+    return repeated ? { error: repeated } : proposal;
   }
   if (which === 'revise') {
     const value=args.revise;
@@ -433,6 +463,7 @@ function renderGoalQuery(
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
           const state = step.state === 'verified' ? '机械旁证符合'
+            : judgmentNeedsReview(step) ? '原判断待重开'
             : step.state === 'judged' ? '已判断'
               : step.blocker ? `阻塞:${step.blocker.reason}` : '待完成';
           const stepIdTag = step.id ? `#${step.id} ` : '';
@@ -477,6 +508,8 @@ export function applyGoal(
 ): string {
   if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world, materialSummary);
   if (op.kind === 'add') {
+    const repeated = repeatedSupplyGoal(table.list, op);
+    if (repeated) return '[mc_goal 失败] ' + repeated;
     const slot = nextGoalSlot(table);
     if (slot === undefined) return GOAL_BOARD_FULL;
     const dupSlots = op.trackingKind && op.target
@@ -535,29 +568,43 @@ export function applyGoal(
     if (op.projectId !== undefined) hit.projectId = op.projectId;
     if (op.siteId !== undefined) hit.siteId = op.siteId;
     if (op.structureId !== undefined) hit.structureId = op.structureId;
-    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;hit.lastProgressAt=stamp.at;
+    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    if (hit.status === 'blocked') hit.recheckHold = true;
     delete hit.exploration;
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
+      ...(hit.recheckHold ? { status: 'blocked', previousBlocker: hit.blockerReason ?? null,
+        next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
       hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'block') {
     if (op.step !== undefined) {
       const targetStep = hit.plan.steps[op.step - 1];
       if (!targetStep) return `#${op.slot} 未标记阻塞：没有第 ${op.step} 步。`;
+      if (targetStep.state !== 'pending') {
+        const correction = targetStep.state === 'judged' ? '若原判断错误，先用 reopen 重开该步。' : '若现场已变，请重新核验。';
+        return `#${op.slot} 未标记阻塞：第 ${op.step} 步已有完成记录。请核对目标与当前待办步骤。${correction}`;
+      }
       targetStep.blocker = { reason: op.reason, blockedAt: stamp.at };
     }
     hit.status = 'blocked';
+    delete hit.recheckHold;
     hit.blockerReason = op.reason;
     return `已将 #${op.slot} 标记为阻塞（${op.reason}），暂不计入材料预留。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
     hit.status = 'paused';
+    delete hit.recheckHold;
     if (op.reason !== undefined) hit.blockerReason = op.reason;
     return `已暂停 #${op.slot}${op.reason ? `（${op.reason}）` : ''}，可随时用 resume 恢复。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'resume') {
+    if ((hit.status ?? 'active') === 'active' && !hit.blockerReason && !hit.plan.steps.some(step => step.blocker)) {
+      return `#${op.slot} 当前已活跃，未更改进度。`;
+    }
     hit.status = 'active';
     hit.blockerReason = null;
+    delete hit.recheckHold;
+    hit.resumedAt = stamp.at;
     hit.lastProgressAt = stamp.at;
     for (const step of hit.plan.steps) {
       if (step.blocker) delete step.blocker;
@@ -568,6 +615,12 @@ export function applyGoal(
     const dim = op.dimension ?? world ?? 'overworld';
     hit.signAnchor = { x: op.pos[0], y: op.pos[1], z: op.pos[2], dimension: dim, ...(op.text ? { text: op.text } : {}) };
     return `已登记 #${op.slot} 的告示牌锚点 (${op.pos.join(',')}) [${dim}]。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  // A goal-wide hold must be cleared explicitly. Step-scoped blockers are
+  // handled by the plan, so unrelated branches can still make progress.
+  if ((op.kind === 'milestone' || op.kind === 'done') && hit.status === 'blocked'
+    && !hit.plan.steps.some(step => step.blocker)) {
+    return `#${op.slot} ${op.kind === 'done' ? '还不能结案' : '判断没登记'}：仍有阻塞记录，解除后用 resume 恢复再核验。`;
   }
   if (op.kind === 'milestone') {
     const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);
@@ -641,14 +694,19 @@ export function isGoalBoardStale(sinceMs: number, tasks: number, sinceNoticeMs: 
  * 行动回执包含部分完成，不能据此声称目标已完成。
  * **只陈述,不指派** —— 要不要记、记哪一条是她的事。
  */
-export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number, tasks: number): string {
+export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number, tasks: number,
+    focus = goalAttention([...list], Date.now())): string {
   const mins = Math.round(sinceMs / 60_000);
-  const top = list[0];
+  // Slot numbers are stable handles, not priorities. Never surface an old
+  // blocker as an alternative assignment next to the active handoff.
+  const top = focus.first;
   const activity = `这段时间有 ${tasks} 条行动回执（含部分完成，目标进度以实际结果为准）`;
-  if (!top) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
-  const rest = list.length > 1 ? `(另有 ${list.length - 1} 条)` : '';
-  return `目标表 ${mins} 分钟没动了，${activity}。${goalBody(top)} 还挂着${rest}。`
-    + `若现状或地形已变，可用 mc_goal 登记 milestone、revise 调整阶段步骤、add 登记新具体目标，或 done/drop 整理目标板。`;
+  if (!list.length) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
+  const intro = `目标表 ${mins} 分钟没动了，${activity}。`;
+  if (!top) return intro + '现有目标暂无可执行步骤。用 mc_goal 核对待验或受阻原因，有新证据才恢复。';
+  const next = goalPlanSummary(top.plan).next!.do.replace(/\s+/gu, ' ').trim();
+  const brief = next.length > 72 ? next.slice(0,71).replace(/[\uD800-\uDBFF]$/u, '') + '…' : next;
+  return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。有实证用 mc_goal 登记 milestone，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
 }
 
 /** 目标表在「暂态:」现状一行里那一段 */

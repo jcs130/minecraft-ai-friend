@@ -92,6 +92,23 @@ test('unknown dispatch survives process restart and blocks new actions until rea
   assert.equal((await f.hosting.reconcile(role,req.id)).state,'completed');
   await f.hosting.switch(role,'numen');
 });
+test('partial dispatch only finishes on an original-ID receipt and a late lookup cannot regress it',async t=>{
+  const f=fixture(t);await f.hosting.attach(role);const state=await f.hosting.switch(role,'harness',{runtime:'configured-hub'});
+  const request={id:'partial-req',epoch:state.epoch,tool:'say',args:{text:'hi'}};
+  assert.equal((await f.hosting.call(role,request)).state,'partial');
+  f.body.result=async()=>({id:'different-id',state:'completed'});
+  await assert.rejects(f.hosting.reconcile(role,request.id),{code:'RECEIPT_INVALID'});
+  let finish;
+  f.body.result=async()=>new Promise(resolve=>{finish=resolve;});
+  const late=f.hosting.reconcile(role,request.id);
+  f.body.result=async(_,id)=>({id,state:'completed'});
+  assert.deepEqual(await f.hosting.reconcile(role,request.id),{id:request.id,state:'completed'});
+  finish({id:request.id,state:'partial'});
+  assert.equal((await late).state,'completed');
+  f.body.result=async()=>{throw new Error('terminal receipt should be cached');};
+  assert.equal((await f.hosting.reconcile(role,request.id)).state,'completed');
+  assert.equal(f.calls.filter(c=>c[0]==='call').length,1);
+});
 test('stable request ID gives original receipt and rejects changed arguments',async t=>{
   const f=fixture(t);await f.hosting.attach(role);const state=await f.hosting.switch(role,'harness',{runtime:'configured-hub'});
   const req={id:'one-action',epoch:state.epoch,tool:'say',args:{text:'hi'}};

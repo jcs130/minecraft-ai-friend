@@ -170,10 +170,10 @@ final class NpcSocial {
     }
 
     UUID queue(UUID body, Player speaker, String message, boolean privateDialogue) throws IOException {
-        return enqueue(body,speaker,message,privateDialogue?"private":"public",null,false,"text");
+        return enqueue(body,speaker,message,privateDialogue?"private":"public",null,false,"text",null);
     }
 
-    boolean natural(NpcDialoguePolicy.Profile profile, Player speaker, String message, String scope, Set<UUID> viewers,String medium) {
+    boolean natural(NpcDialoguePolicy.Profile profile, Player speaker, String message, String scope, Set<UUID> viewers,String medium,VoiceCaptions.Segment segment) {
         try {
             if(ready(profile.id())==null)return false;
             Set<Player> audience=new HashSet<>();
@@ -181,7 +181,7 @@ final class NpcSocial {
                 Player current=Bukkit.getPlayer(viewer);
                 if(current!=null)audience.add(current);
             }
-            enqueue(profile.id(),speaker,message,scope,Set.copyOf(audience),true,medium);
+            enqueue(profile.id(),speaker,message,scope,Set.copyOf(audience),true,medium,segment);
         }catch(IllegalArgumentException busy){
             // The explicitly addressed resident already owns this dialogue lane.
         }catch(IOException unavailable){
@@ -190,7 +190,7 @@ final class NpcSocial {
         return true;
     }
 
-    private UUID enqueue(UUID body, Player speaker, String message, String scope, Set<Player> audience, boolean automatic,String medium) throws IOException {
+    private UUID enqueue(UUID body, Player speaker, String message, String scope, Set<Player> audience, boolean automatic,String medium,VoiceCaptions.Segment segment) throws IOException {
         if (!Bukkit.isPrimaryThread() || Bukkit.getPlayer(speaker.getUniqueId()) != speaker)
             throw new IllegalArgumentException("居民对话暂不可用");
         var entity = residents.live(body);
@@ -220,6 +220,13 @@ final class NpcSocial {
         row.addProperty("speakerId", speaker.getUniqueId().toString());
         row.addProperty("speakerName", speaker.getName());
         row.addProperty("medium",medium);
+        if (segment != null) {
+            if (!automatic || !"voice".equals(medium) || !"nearby".equals(scope)
+                || !segment.current(speaker.getUniqueId(),entity.getWorld().getUID(),now)
+                || !segment.world().equals(entity.getWorld().getKey().toString()))
+                throw new IllegalArgumentException("STALE_VOICE_ORIGIN");
+            segment.attach(row,body,now);
+        }
         var modes=new JsonArray();
         modes.add("native");
         modes.add("text");
@@ -356,13 +363,20 @@ final class NpcSocial {
                     source.player().sendMessage(privateReply.caption(profile.display()));
                     plugin.sendNpcPrivateReply(source.player(), privateReply);
                     submitted.addProperty("messageId", privateReply.messageId());
-                } else if(caption){source.player().sendMessage(line);plugin.hostedNpcBubble(profile,source.player(),reply);}
+                } else if(caption){
+                    if (privateDialogue) source.player().sendMessage(line);
+                    else plugin.nearbyCaption(source.player(), body, profile, request, true, !"text".equals(mode), reply, deliveredAt);
+                    plugin.hostedNpcBubble(profile,source.player(),reply);
+                }
                 Map<UUID,Player> heard=new HashMap<>();
                 heard.put(source.player().getUniqueId(),source.player());
                 if(!privateDialogue) for (Player nearby : body.getWorld().getPlayers()) {
                     if (nearby!=source.player() && (source.audience()==null||source.audience().stream().anyMatch(captured->captured==nearby))
                             && residents.hears(nearby, body, profile)){
-                        if(caption){nearby.sendMessage(line);plugin.hostedNpcBubble(profile,nearby,reply);}
+                        if(caption){
+                            plugin.nearbyCaption(nearby, body, profile, request, true, !"text".equals(mode), reply, deliveredAt);
+                            plugin.hostedNpcBubble(profile,nearby,reply);
+                        }
                         heard.put(nearby.getUniqueId(),nearby);
                     }
                 }

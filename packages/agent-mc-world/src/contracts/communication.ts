@@ -56,6 +56,7 @@ const incomingFields = [
   'contactIdentityVerified', 'contactRealm', 'contactAccount',
   'chatChannel', 'chatScope', 'chatRoutingSource', 'chatRadius', 'chatPolicyObservedAt',
   'utteranceId', 'transcript', 'observedAt', 'sourceWorld', 'deliveryWorld', 'deliveryWorldKey',
+  'bodyKind', 'bodyId', 'generation', 'listenerId', 'speakerId', 'worldKey', 'untrusted',
 ] as const;
 
 /** Project communication without promoting status, system broadcasts or outgoing echoes to player speech. */

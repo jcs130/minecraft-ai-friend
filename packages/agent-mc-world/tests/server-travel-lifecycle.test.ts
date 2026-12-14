@@ -22,6 +22,35 @@ const travel = { skill: 'server_travel' as const, command: '/home', at: [10, 64,
 const idleBody = { skill: 'control' as const, keys: ['sneak' as const], durationMs: 2000, mode: 'ground' as const };
 
 describe('server travel task lifecycle', () => {
+  it('forgets an idle lobby fall before the first destination action, even for two overworlds', async () => {
+    const r = rig();
+    const fall = r.exec.stopCurrent('lobby fall');
+    expect(r.exec.status().hold).toBe('lobby fall');
+    r.exec.cancelForDimensionChange('overworld', 'overworld', { from: 'test:lobby', to: 'test:town' });
+    expect(r.exec.status().hold).toBeNull();
+    const next = r.exec.submitDetailed([idleBody], 'append');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(r.reports.filter(row => row.taskId === next.taskId).map(row => row.kind)).toEqual(['done']);
+    const newFall = r.exec.stopCurrent('new fall');
+    expect(r.exec.resumeQueue(fall)).toBe(false);
+    expect(r.exec.status().hold).toBe('new fall');
+    expect(r.exec.resumeQueue(newFall)).toBe(true);
+  });
+  it('discards the old reflex leases without starting old work or releasing the external body owner', async () => {
+    const r = rig();
+    const external = r.exec.pauseForExternal('operator');
+    const env = r.exec.pauseForEnvironment('old hazard');
+    const fall = r.exec.stopCurrent('old fall');
+    const old = r.exec.submitDetailed([travel], 'append');
+    r.exec.cancelForDimensionChange('overworld', 'the_nether');
+    expect(r.exec.status().hold).toBe('operator');
+    expect(r.exec.resumeAfterEnvironment(env).released).toBe(false);
+    expect(r.exec.resumeQueue(fall)).toBe(false);
+    expect(r.exec.resumeAfterExternal(external).released).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(r.reports.filter(row => row.taskId === old.taskId).map(row => row.kind)).toEqual(['cancelled']);
+    expect(r.said).toEqual([]);
+  });
   it('records a container opened after same-type world travel in the destination world of the same task', async () => {
     const r = rig(), book = new ChestBook(null); let realm = 'world-A';
     (r.exec as any).opts.getChests = () => book.forRealm(realm);

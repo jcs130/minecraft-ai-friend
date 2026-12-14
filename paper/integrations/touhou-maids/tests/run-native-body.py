@@ -8,6 +8,7 @@ import tempfile
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--jdk',type=Path,required=True)
 parser.add_argument('--gson',type=Path,required=True)
+parser.add_argument('--journal',type=Path,help='Native bridge JAR for speech journal integration tests')
 args=parser.parse_args()
 root=Path(__file__).resolve().parents[1]
 exe='.exe' if os.name=='nt' else ''
@@ -24,3 +25,11 @@ with tempfile.TemporaryDirectory(prefix='maid-native-body-test-') as tmp:
     subprocess.run([str(args.jdk/'bin'/('java'+exe)),'-cp',tmp+os.pathsep+str(args.gson),'local.tlmcompat.hybrid.LegacyCastFailureTest'],check=True)
     subprocess.run([str(args.jdk/'bin'/('java'+exe)),'-cp',tmp+os.pathsep+str(args.gson),'local.tlmcompat.hybrid.MaidPlayerProfilesTest'],check=True)
     subprocess.run([str(args.jdk/'bin'/('java'+exe)),'-cp',tmp+os.pathsep+str(args.gson),'local.tlmcompat.hybrid.NpcVoiceEnvelopeTest',str(Path(tmp)/'dialogue-envelope')],check=True)
+    if args.journal:
+        cp = os.pathsep.join([tmp, str(args.gson), str(args.journal)])
+        source = root / 'hybrid-src/local/tlmcompat/hybrid'
+        subprocess.run([str(args.jdk/'bin'/('javac'+exe)), '--release', '21', '-encoding', 'UTF-8', '-proc:none',
+                        '-cp', cp, '-d', tmp, str(source/'MaidShortReply.java'), str(source/'MaidReplyReceipt.java'),
+                        str(root/'tests/MaidReplyReceiptTest.java')], check=True)
+        subprocess.run([str(args.jdk/'bin'/('java'+exe)), '-cp', cp, 'local.tlmcompat.hybrid.MaidReplyReceiptTest',
+                        str(Path(tmp)/'reply-receipts')], check=True)

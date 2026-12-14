@@ -1,0 +1,156 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { methodHarness } from './method-harness.ts';
+import { PublicSpeechDrafts } from '../core/public-speech-drafts.ts';
+
+const voiceId = '10000000-0000-4000-8000-000000000001';
+const text = 'Alex，来第1层集合！';
+
+it('offers a short non-sliding disclosure break only on repeated public retries across turns', async () => {
+  const r = await setup();
+  await r.send(text);
+  r.clock.mockReturnValue(r.now + 5_000);
+  const one = await r.send(text);
+  expect(one.data?.code).toBe('CHAT_DUPLICATE');
+  expect(one.data).not.toHaveProperty('unsolicitedQuietUntil');
+  r.clock.mockReturnValue(r.now + 6_000);
+  const two = await r.send(text);
+  expect(two.data).toMatchObject({code:'CHAT_DUPLICATE', unsolicitedQuietUntil:r.now+21_000});
+  r.clock.mockReturnValue(r.now + 13_000);
+  expect((await r.send(text)).data?.unsolicitedQuietUntil).toBe(r.now+21_000);
+  expect(r.said).toHaveLength(1);
+  const drafts = new PublicSpeechDrafts();
+  drafts.duplicateRestUntil(text, 10, 7000);
+  expect(drafts.duplicateRestUntil(text, 20, 7000)).toBe(7020);
+  drafts.input(50);
+  expect(drafts.duplicateRestUntil(text, 60, 7000)).toBeUndefined();
+  expect(drafts.duplicateRestUntil('different', 70, 7000)).toBeUndefined();
+});
+const fixtures: ReturnType<typeof methodHarness>[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const fixture of fixtures.splice(0)) fixture.close();
+});
+
+async function setup() {
+  const fixture = methodHarness('1.21.1');
+  fixtures.push(fixture);
+  const { bot, host } = fixture;
+  const world = fixture.world as any;
+  world.bridge.connectionState = { ready: true, phase: 'ready', protocolState: 'play' };
+  Object.assign(bot, { username: 'Agent', players: { Agent: { username: 'Agent' }, Alex: { username: 'Alex' } } });
+  world.hookMessageEvents(bot);
+  const tools = fixture.world.tools();
+  const call = (tool: string, args: Record<string, unknown>) =>
+    tools.find(t => t.name === tool)!.handler(args, { role: 'test', log: host.log, callId: tool });
+  await call('mc_policy', { chatListen: 'mentioned' });
+  vi.spyOn(world, 'hasAnyNearbyPlayer').mockReturnValue(true);
+  const voice = vi.spyOn(world.proximityVoice, 'call').mockResolvedValue({
+    text: 'accepted', data: { requestId: voiceId, game: { state: 'accepted' } },
+  });
+  const send = (line: string, extra = {}) => call('mc_chat', { text: line, ...extra });
+  const speak = (line: string, extra = {}) => call('mc_voice', { action: 'speak', text: line, ...extra });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  return { ...fixture, world, voice, call, send, speak, now, clock };
+}
+
+it('ends the rate-limited draft on both channels without muting other people or changed facts', async () => {
+  const r = await setup();
+  await r.send('一起去探险吗？');
+  r.clock.mockReturnValue(r.now + 20_000);
+  expect(await r.send(text)).toMatchObject({ data: { code: 'PUBLIC_CHAT_SUPPRESSED', reason: 'spacing' } });
+  r.clock.mockReturnValue(r.now + 22_000);
+  for (const args of [{}, { requestId: voiceId }]) {
+    expect(await r.speak('Alex,来第1层集合。', args)).toMatchObject({
+      failed: true, data: { code: 'CHAT_RATE_LIMITED', sent: false, terminal: true, retryable: false },
+    });
+  }
+  expect(r.voice).not.toHaveBeenCalled();
+  await r.speak('Alex，来第2层集合！');
+  await r.speak('Blair，来第1层集合！');
+  await r.speak('Alex，别来第1层集合！');
+  expect(r.voice).toHaveBeenCalledTimes(3);
+  r.clock.mockReturnValue(r.now + 60_000);
+  await r.speak(text);
+  expect(r.voice).toHaveBeenCalledTimes(4);
+  expect(r.said).toEqual(['一起去探险吗？']);
+});
+
+it('accepts a fresh nearby question, ignoring bystanders, private traffic, stale or replayed utterances', async () => {
+  const r = await setup();
+  const incoming = (messageId: string, observedAt: number, replyEligibility = 'eligible') =>
+    r.world.recordIncomingChatBinding({ bot: r.bot, channel: 'nearby', address: 'none',
+      speaker: 'Alex', messageId, observedAt, replyEligibility });
+  incoming('old', r.now);
+  await r.send('去公会吗？');
+  r.clock.mockReturnValue(r.now + 12_000);
+  await r.send(text);
+  r.clock.mockReturnValue(r.now + 13_000);
+  incoming('old', Date.now());
+  incoming('other', Date.now(), 'bystander');
+  incoming('stale', r.now + 1_000);
+  r.world.noteDirectChatAddress('Alex', 'private');
+  expect(await r.speak(text)).toMatchObject({ data: { code: 'CHAT_RATE_LIMITED' } });
+  incoming('next', Date.now());
+  await r.speak(text);
+  expect(r.voice).toHaveBeenCalledTimes(1);
+});
+
+it('reuses a public SVC send past the fast-path window but does not carry it into a new conversation', async () => {
+  const r = await setup();
+  vi.spyOn(r.world, 'useNativeSpeech').mockReturnValue(true);
+  const audio = { requestId: voiceId, chatId: 'chat-1', state: 'uploading', at: new Date(r.now).toISOString() };
+  vi.spyOn(r.world.simpleVoiceChat, 'publicChat').mockReturnValue(voiceId);
+  const recent = vi.spyOn(r.world.simpleVoiceChat, 'recentPublicChatSpeech').mockReturnValue(audio);
+  await r.send(text);
+  expect(await r.speak(text)).toMatchObject({ data: { status: 'reused-public-speech', requestId: voiceId } });
+  r.clock.mockReturnValue(r.now + 9_000);
+  recent.mockReturnValue(undefined);
+  expect(await r.speak(text)).toMatchObject({ data: { code: 'CHAT_DUPLICATE', requestId: voiceId } });
+  expect(r.voice).not.toHaveBeenCalled();
+  recent.mockReturnValue(audio);
+  r.world.noteDirectChatAddress('Alex', 'public');
+  await r.speak(text);
+  expect(r.voice).toHaveBeenCalledTimes(1);
+});
+
+it('prevents voice to public text races and keeps private replies, voice status and upload independent', async () => {
+  const r = await setup();
+  let release!: (result: unknown) => void;
+  r.voice.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const first = r.speak(text);
+  expect(await r.send(text)).toMatchObject({ data: { code: 'CHAT_DUPLICATE', sent: false } });
+  release({ text: 'ok', data: { game: { state: 'accepted' }, requestId: voiceId } });
+  await first;
+  expect(await r.send(text)).toMatchObject({ data: { code: 'CHAT_DUPLICATE' } });
+  await r.call('mc_voice', { action: 'status', requestId: voiceId });
+  await r.call('mc_voice', { action: 'upload', text, audio_handle: 'blob:test' });
+  expect(r.voice).toHaveBeenCalledTimes(3);
+  expect(await r.send(text, { to: 'Alex' })).toMatchObject({ meta: { chatDelivery: { channel: 'private' } } });
+  expect(r.said).toHaveLength(1);
+});
+
+it('does not treat a failed voice admission as delivery and discards draft ownership on world reset', async () => {
+  const r = await setup();
+  r.voice.mockResolvedValueOnce({ text: 'offline', failed: true });
+  await r.speak(text);
+  expect(await r.send(text)).toMatchObject({ meta: { chatDelivery: { status: 'sent' } } });
+  r.clock.mockReturnValue(r.now + 15_000);
+  await r.send('去钓鱼吗？');
+  r.world.resetPublicChatContext();
+  await r.speak('去钓鱼吗？');
+  expect(r.voice).toHaveBeenCalledTimes(2);
+});
+
+it('keeps later attempts isolated from old failures, late admissions and unrelated IDs', () => {
+  const drafts = new PublicSpeechDrafts();
+  const old = drafts.speech(text, 'voice');
+  drafts.input(old.at + 1);
+  drafts.speech(text, 'svc', 'next');
+  drafts.settle(text, old, undefined);
+  drafts.failed('voice', 'next');
+  drafts.failed('svc', 'other');
+  expect(drafts.find(text)?.requestId).toBe('next');
+  drafts.failed('svc', 'next');
+  expect(drafts.find(text)).toBeUndefined();
+});

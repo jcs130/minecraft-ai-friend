@@ -171,6 +171,24 @@ describe('server-relayed chat lifecycle', () => {
     } finally { r.close(); }
   });
 
+  it('only forwards opaque root correlation from authenticated server notices', () => {
+    const r = methodHarness('1.21.1');
+    try {
+      const world = r.world as any;
+      const relay = vi.fn(() => true);
+      world.extensionServerRelayedChat = relay;
+      world.bridge.connectionState = { ready: true };
+      world.hookedBots.add(r.bot);
+      world.hookMessageEvents(r.bot);
+      const message = (json: object) => ({ json, toString: () => 'Relay: sample' });
+      r.bot.emit('message', message({ insertion: 'msg:original_1' }), 'system', null);
+      r.bot.emit('message', message({ extra: [{ insertion: 'nested' }] }), 'system', null);
+      r.bot.emit('message', message({ insertion: 'not an opaque id' }), 'system', null);
+      r.bot.emit('message', message({ insertion: 'forged' }), 'chat', 'user');
+      expect(relay.mock.calls).toEqual([['Relay: sample', 'msg:original_1'], ['Relay: sample'], ['Relay: sample']]);
+    } finally { r.close(); }
+  });
+
   it('skips the relay handler outside the current authenticated play connection or for player input', async () => {
     const r = methodHarness('1.21.1');
     try {

@@ -48,6 +48,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private final ConcurrentHashMap<UUID,VoiceDelivery> deliveries=new ConcurrentHashMap<>();
     private volatile VoiceAudience.Snapshot snapshot=new VoiceAudience.Snapshot(0,Map.of());
     private volatile VoicechatServerApi api;
+    private volatile long asrHealthyAt;
     private final Set<UUID> bridgePeers=new HashSet<>();
     private final VoicePresence presence=new VoicePresence(id->{VoicechatServerApi current=api;return current==null?null:current.getConnectionOf(id);});
     private volatile boolean stopping;
@@ -91,8 +92,8 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         final UUID actor,session,request=UUID.randomUUID();final String name;final OpusDecoder decoder;
         final VoiceAudience.Window audience=new VoiceAudience.Window();
         final ByteArrayOutputStream pcm=new ByteArrayOutputStream();long last;boolean closed;
-        final long startedAt=System.currentTimeMillis();final UUID originWorld;final double[] speakerBounds;double hearingRange=Double.POSITIVE_INFINITY;
-        Capture(VoiceAudience.Actor actor,OpusDecoder decoder){this.actor=actor.id();session=actor.session();name=actor.name();this.decoder=decoder;originWorld=actor.world();speakerBounds=new double[]{actor.x(),actor.y(),actor.z(),actor.x(),actor.y(),actor.z()};}
+        final long startedAt;final UUID originWorld;final double[] speakerBounds;double hearingRange=Double.POSITIVE_INFINITY;
+        Capture(VoiceAudience.Actor actor,OpusDecoder decoder,long now){startedAt=now;this.actor=actor.id();session=actor.session();name=actor.name();this.decoder=decoder;originWorld=actor.world();speakerBounds=new double[]{actor.x(),actor.y(),actor.z(),actor.x(),actor.y(),actor.z()};}
     }
 
     @Override public void onEnable(){
@@ -122,6 +123,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             Objects.requireNonNull(getCommand("npcsocial")).setExecutor(social::command);
             Bukkit.getScheduler().runTaskTimer(this,this::snapshot,1,1);
             captureClock.scheduleAtFixedRate(this::expireCaptures,250,250,TimeUnit.MILLISECONDS);
+            captureClock.scheduleWithFixedDelay(this::probeRecognizer,0,5,TimeUnit.SECONDS);
             BukkitVoicechatService service=Bukkit.getServicesManager().load(BukkitVoicechatService.class);
             if(service==null)throw new IllegalStateException("SVC Bukkit API unavailable");
             service.registerPlugin(new VoicechatPlugin(){
@@ -386,8 +388,8 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         return Map.copyOf(result);
     }
     public String npcVoiceProfiles(){return npcs==null?"[]":npcs.catalogue().toString();}
-    boolean naturalNpcDialogue(NpcDialoguePolicy.Profile profile,Player speaker,String text,String scope,Set<UUID> recipients,String medium){
-        return social!=null&&social.natural(profile,speaker,text,scope,recipients,medium);
+    boolean naturalNpcDialogue(NpcDialoguePolicy.Profile profile,Player speaker,String text,String scope,Set<UUID> recipients,String medium,VoiceCaptions.Segment segment){
+        return social!=null&&social.natural(profile,speaker,text,scope,recipients,medium,segment);
     }
     public boolean acceptNaturalMaidChat(Player speaker,String text,Set<UUID> recipients){
         return npcs!=null&&npcs.naturalMaidChat(speaker,text,recipients);
@@ -556,7 +558,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(!NpcDialoguePolicy.fresh(occurredAt,System.currentTimeMillis()))return "{\"state\":\"skipped\",\"reason\":\"stale_speech\"}";
         NpcDialoguePolicy.text(text);
         npcs.said(actor,original,text,occurredAt);
-        npcs.nearbySpokenText(player,profile,request,text);
+        npcs.nearbySpokenText(player,profile,request,text,occurredAt);
         submitText(player,request,text,profile.voice(),profile.range());
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
@@ -832,6 +834,23 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     private static byte[] wav(byte[] pcm)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();try(AudioInputStream stream=new AudioInputStream(new ByteArrayInputStream(pcm),new AudioFormat(48000,16,1,true,false),pcm.length/2)){AudioSystem.write(stream,AudioFileFormat.Type.WAVE,out);}return out.toByteArray();
     }
+    // Shared loopback health snapshot. Never block a game tick or a capture flush on I/O.
+    private void probeRecognizer() {
+        if (stopping) return;
+        try {
+            var probe = HttpRequest.newBuilder(URI.create(backend + "/health"))
+                .timeout(Duration.ofSeconds(2)).GET().build();
+            http.sendAsync(probe, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .orTimeout(3, TimeUnit.SECONDS).whenComplete((response, failure) -> {
+                    boolean ok = failure == null && response.statusCode() == 200
+                        && VoiceCaptions.recognizerLoaded(response.body());
+                    asrHealthyAt = ok ? System.currentTimeMillis() : 0;
+                });
+        } catch (RuntimeException unavailable) {
+            asrHealthyAt = 0;
+        }
+    }
+
     private void microphone(MicrophonePacketEvent event){
         VoicechatServerApi current=api;var sender=event.getSenderConnection();if(stopping||event.isCancelled()||current==null||sender==null||sender.isDisabled())return;
         UUID id=sender.getPlayer().getUuid();var receiver=event.getReceiverConnection();if(receiver!=null&&!receiver.getPlayer().getUuid().equals(id))return;
@@ -848,7 +867,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(group!=null){dropCapture(id);return;}
         if(now-observed.at()>200)return;
         Capture capture=captures.get(id);
-        if(capture==null){if(captures.size()>=16)return;Capture next=new Capture(actor,current.createDecoder());Capture old=captures.putIfAbsent(id,next);if(old!=null){next.decoder.close();capture=old;}else capture=next;}
+        if(capture==null){if(captures.size()>=16)return;Capture next=new Capture(actor,current.createDecoder(),now);Capture old=captures.putIfAbsent(id,next);if(old!=null){next.decoder.close();capture=old;}else capture=next;}
         synchronized(capture){
             if(capture.closed||!capture.session.equals(actor.session())){dropCapture(id);return;}
             if(opus.length==0){flush(capture);return;}
@@ -872,21 +891,38 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             try{
                 JsonObject result=jsonRequest("POST","/v1/asr",wav(pcm),Map.of("Content-Type","audio/wav","X-Actor",capture.actor.toString(),"X-Request-Id",capture.request.toString()));
                 String text=result.get("text").getAsString().replaceAll("[\\p{Cntrl}§]"," ").strip();if(text.isEmpty())return;
-                main(()->{Set<UUID> audience=new java.util.HashSet<>();for(UUID id:VoiceAudience.deliverable(listeners,world,snapshot))if(currentAsrListener(id,capture))audience.add(id);
-                    for(UUID id:audience){Player target=Bukkit.getPlayer(id);if(target==null)continue;
-                    JsonObject row=new JsonObject();row.addProperty("type","nearby_voice");row.addProperty("speaker",capture.name);row.addProperty("speakerUuid",capture.actor.toString());row.addProperty("utteranceId",capture.request.toString());row.addProperty("text",text);
-                    // System text, not Player.chat(): ASR must not run commands,
-                    // become a global shout or trigger chat-to-TTS a second time.
-                    if(eventCaptions.contains(id)&&target.getListeningPluginChannels().contains(CHANNEL))send(target,row);else target.sendMessage("[附近][语音识别] "+capture.name+"："+text);
-                }maidHeard(capture,text,audience);});
-            }catch(Exception failure){getLogger().warning("ASR segment unavailable; no replay ("+failure.getClass().getSimpleName()+")");}
-        });}catch(RejectedExecutionException busy){getLogger().warning("ASR queue full; segment dropped without blocking the server");}
+                main(() -> {
+                    Player source = Bukkit.getPlayer(capture.actor);
+                    long now = System.currentTimeMillis();
+                    if (source == null || !capture.session.equals(sessions.get(capture.actor))
+                        || !world.equals(capture.originWorld) || !world.equals(source.getWorld().getUID())
+                        || capture.last < capture.startedAt || now < capture.last || now - capture.startedAt > 120_000) return;
+                    var segment = new VoiceCaptions.Segment(capture.request, capture.actor,
+                        npcs != null && npcs.configured(capture.actor) ? "npc" : "player",
+                        world, source.getWorld().getKey().toString(), capture.startedAt, capture.last);
+                    Set<UUID> audience = new HashSet<>();
+                    for (UUID id : VoiceAudience.deliverable(listeners, world, snapshot))
+                        if (currentAsrListener(id, capture)) audience.add(id);
+                    for (UUID id : audience) {
+                        Player target = Bukkit.getPlayer(id);
+                        if (target == null) continue;
+                        // The typed NPC inbox owns hosted listeners. Never send a second pseudo-player chat.
+                        if (npcs != null && npcs.live(id) == target) continue;
+                        if (!wantsCaptions(target)) continue;
+                        if (eventCaptions.contains(id) && target.getListeningPluginChannels().contains(CHANNEL))
+                            send(target, segment.caption(id, capture.name, text, now));
+                        else target.sendMessage("[附近][语音识别] " + capture.name + "：" + text);
+                    }
+                    maidHeard(capture, text, audience, segment);
+                });
+            }catch(Exception failure){asrHealthyAt=0;getLogger().warning("ASR segment unavailable; no replay ("+failure.getClass().getSimpleName()+")");}
+        });}catch(RejectedExecutionException busy){asrHealthyAt=0;getLogger().warning("ASR queue full; segment dropped without blocking the server");}
     }
-    private void maidHeard(Capture capture,String text,Set<UUID> audience){
+    private void maidHeard(Capture capture,String text,Set<UUID> audience,VoiceCaptions.Segment segment){
         if(!capture.session.equals(sessions.get(capture.actor)))return;
         Player speaker=Bukkit.getPlayer(capture.actor);if(speaker==null||!speaker.getWorld().getUID().equals(capture.originWorld))return;
         boolean residents=npcs!=null&&npcs.enabled();
-        if(residents&&npcs.voice(capture.actor,capture.originWorld,capture.request,capture.startedAt,text,audience))return;
+        if(residents&&npcs.voice(segment,text,audience))return;
         var maid=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");if(maid==null||!maid.isEnabled())return;
         String method=residents?"acceptPersonalNearbyVoice":"acceptNearbyVoice";
         try{maid.getClass().getMethod(method,UUID.class,UUID.class,UUID.class,long.class,long.class,double[].class,double.class,String.class,Set.class)
@@ -940,6 +976,13 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(p!=null&&npcs!=null&&npcs.live(p.getUniqueId())==p)return; // Internal receipt, not a new NPC chat input.
         if(p==null)return;JsonObject row=new JsonObject();row.addProperty("type","voice_result");row.addProperty("requestId",request.toString());row.addProperty("state",state);row.addProperty("reason",reason);
         row.addProperty("actualHearingVerified",false);
+        if (state.equals("subscribed")) {
+            boolean available = api != null && !stopping && recognition != null && !recognition.isShutdown()
+                && p.isOnline() && Bukkit.getPlayer(p.getUniqueId()) == p && !p.isDead() && !p.isInvisible()
+                && p.getGameMode() != GameMode.SPECTATOR && p.getListeningPluginChannels().contains(CHANNEL);
+            VoiceCaptions.subscription(row, p.getUniqueId(), eventCaptions.contains(p.getUniqueId()),
+                wantsCaptions(p), available, asrHealthyAt, System.currentTimeMillis());
+        }
         VoiceLedger.Entry receipt=ledger.get(p.getUniqueId(),request);
         if(receipt!=null&&receipt.state().equals(state)&&receipt.delivery()!=null)row.add("delivery",gson.toJsonTree(receipt.delivery()));
         if(!reason.isEmpty())row.addProperty("nextStep",VoiceDiagnostics.hint(reason));
@@ -947,6 +990,35 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(state.equals("playing"))return;
         p.sendMessage("[语音] "+state+(reason.isEmpty()?"":"（"+reason+"）"+VoiceDiagnostics.hint(reason))+"。查询：/voice status "+request);
     }
+    void nearbyCaption(Player recipient, Entity source, NpcDialoguePolicy.Profile profile, UUID request,
+                       boolean social, boolean speech, String text, long occurredAt) {
+        // The callers have already admitted exactly this recipient. Metadata
+        // additionally requires an opted-in current session and line of sight.
+        NpcNearbyMessage message = null;
+        try {
+            UUID listener = recipient.getUniqueId();
+            if ("numen".equals(profile.kind()) && eventCaptions.contains(listener)
+                    && recipient.getListeningPluginChannels().contains(CHANNEL)
+                    && Bukkit.getPlayer(listener) == recipient && wantsCaptions(recipient)
+                    && !npcs.configured(listener) && npcs.live(profile.id()) == source) {
+                message = NpcNearbyMessage.sample(recipient, source, profile, request, social, speech, text,
+                        occurredAt, System.currentTimeMillis());
+            }
+        } catch (RuntimeException unavailable) {
+            getLogger().fine("NPC nearby metadata unavailable for request " + request);
+        }
+        if (message == null) {
+            recipient.sendMessage("[附近] " + profile.display() + "：" + text);
+            return;
+        }
+        recipient.sendMessage(message.caption());
+        try {
+            if (Bukkit.getPlayer(message.recipientUuid()) == recipient) send(recipient, message.payload());
+        } catch (RuntimeException unavailable) {
+            getLogger().fine("NPC nearby packet unavailable for request " + request);
+        }
+    }
+
     void sendNpcPrivateReply(Player recipient, NpcPrivateReply reply) {
         if (!recipient.getUniqueId().equals(reply.recipientUuid()) || Bukkit.getPlayer(reply.recipientUuid()) != recipient
                 || !recipient.getListeningPluginChannels().contains(CHANNEL)) return;

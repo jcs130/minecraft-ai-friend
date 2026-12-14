@@ -14,8 +14,199 @@ public final class MaidBodyControlTest {
     @FunctionalInterface private interface Call{void run()throws Exception;}
     private static void fault(String code,Call call)throws Exception{try{call.run();throw new AssertionError("missing "+code);}catch(MaidBodyControl.Fault e){check(e.code.equals(code),code+" received "+e.code);}}
     private static JsonObject json(String raw){return JsonParser.parseString(raw).getAsJsonObject();}
+    private static void verifyWalkProof(MaidBodyControl control,MaidBodyControl restarted,MaidBodyControl.Lease lease,
+                                        JsonObject walk,JsonObject origin,JsonObject observation,JsonObject done)throws Exception {
+        String key="minecraft:aincrad", uid=FIRST.toString();
+        var announced=walk.deepCopy();
+        announced.addProperty("dimension",key);
+        announced.addProperty("worldKey",key);
+        announced.addProperty("worldUuid",uid);
+        MaidBodyControl.validateShape(announced);
+        MaidBodyControl.checkWalkWorld(announced,key,uid);
+        check(MaidBodyControl.fields("walk").containsAll(Set.of("worldKey","worldUuid"))
+                && Collections.disjoint(MaidBodyControl.requiredFields("walk"),Set.of("worldKey","worldUuid")),
+                "legacy coordinates remain accepted, explicit identities are supported");
+        for(String field:List.of("dimension","worldKey","worldUuid")) {
+            var changed=announced.deepCopy();
+            String request="bad-"+field;
+            changed.addProperty("requestId",request);
+            changed.addProperty(field,field.equals("worldUuid")?SECOND.toString():"minecraft:overworld");
+            fault("DIMENSION_MISMATCH",()->control.reserve(OWNER,MAID,request,changed,origin));
+            check(control.read(MAID,request)==null,"invalid target fails before movement admission");
+        }
+        fault("DIMENSION_MISMATCH",()->MaidBodyControl.checkWalkWorld(walk,null,uid));
+        fault("DIMENSION_MISMATCH",()->MaidBodyControl.checkWalkWorld(walk,key,null));
+        check(key.equals(done.get("targetWorldKey").getAsString())&&uid.equals(done.get("targetWorldUuid").getAsString()),
+                "a legacy walk retains its admitted world identity");
+        String fingerprint=MaidBodyControl.generationSha256(lease);
+        check(fingerprint.matches("[a-f0-9]{64}")&&fingerprint.equals(done.get("admissionGenerationSha256").getAsString())
+                && !done.toString().contains(lease.generation())&&!done.has("controllerId"),"receipt contains only a lease fingerprint");
+        check(done.equals(control.finish(MAID,"walk-1","cancelled",new JsonObject())),"late cancellation cannot rewrite terminal evidence");
+
+        for(String mismatch:List.of("worldKey","worldUuid","alias","missingKey","missingWorldUuid","nullKey",
+                "noPosition","missingY","wrongX","unconfirmed","legacyOrigin")) {
+            var target=announced.deepCopy();
+            String request="walk-"+mismatch;
+            target.addProperty("requestId",request);
+            control.reserve(OWNER,MAID,request,target,mismatch.equals("legacyOrigin")?null:origin);
+            var sample=observation.deepCopy();
+            var at=sample.getAsJsonObject("actualPosition");
+            switch(mismatch) {
+                case "worldKey" -> at.addProperty("worldKey","minecraft:overworld");
+                case "worldUuid" -> at.addProperty("worldUuid",SECOND.toString());
+                case "alias" -> at.addProperty("dimension","minecraft:overworld");
+                case "missingKey" -> at.remove("worldKey");
+                case "missingWorldUuid" -> at.remove("worldUuid");
+                case "nullKey" -> at.add("worldKey",JsonNull.INSTANCE);
+                case "noPosition" -> sample.remove("actualPosition");
+                case "missingY" -> at.remove("y");
+                case "wrongX" -> at.addProperty("x",11);
+                case "unconfirmed" -> sample.addProperty("arrived",false);
+            }
+            var row=control.finish(MAID,request,"completed",sample);
+            check("unknown".equals(row.get("status").getAsString())&&!row.get("goalCompleted").getAsBoolean()
+                    &&!row.get("terminal").getAsBoolean()&&!row.get("retryAllowed").getAsBoolean()
+                    &&!row.getAsJsonObject("observation").get("arrived").getAsBoolean(),"reject unverified completion "+mismatch);
+            check(row.equals(restarted.reserve(OWNER,MAID,request,target)),"retry only returns the original "+mismatch+" evidence");
+        }
+        var stop=announced.deepCopy();stop.addProperty("requestId","walk-stop");
+        control.reserve(OWNER,MAID,"walk-stop",stop,origin);
+        var stopped=control.finish(MAID,"walk-stop","cancelled",json("{\"reason\":\"stopped\"}"));
+        check(stopped.get("terminal").getAsBoolean()&&!stopped.get("goalCompleted").getAsBoolean()
+                &&stopped.equals(control.finish(MAID,"walk-stop","completed",observation)),"late arrival cannot overwrite cancellation");
+        var other=announced.deepCopy();other.addProperty("requestId","walk-failed");
+        control.reserve(OWNER,MAID,"walk-failed",other,origin);
+        var failed=control.finish(MAID,"walk-failed","failed",json("{\"reason\":\"dimension_changed\"}"));
+        check(failed.get("terminal").getAsBoolean()&&!failed.get("goalCompleted").getAsBoolean(),"dimension change can explicitly fail a walk");
+
+        MaidBodyControl.checkIdentity(done,OWNER,MAID,"walk-1","walk",false);
+        fault("NOT_AUTHORIZED",()->MaidBodyControl.checkIdentity(done,FIRST,MAID,"walk-1","walk",false));
+        fault("RECEIPT_UNAVAILABLE",()->MaidBodyControl.checkIdentity(done,OWNER,FIRST,"walk-1","walk",false));
+        fault("OPERATION_ACTION_MISMATCH",()->MaidBodyControl.checkIdentity(done,OWNER,MAID,"walk-1","task",false));
+        for(String field:List.of("requestId","operationId")){
+            var wrong=done.deepCopy();wrong.addProperty(field,"other");
+            fault("RECEIPT_UNAVAILABLE",()->MaidBodyControl.checkIdentity(wrong,OWNER,MAID,"walk-1","walk",false));
+        }
+        var legacy=done.deepCopy();legacy.remove("requestId");legacy.remove("ownerId");legacy.addProperty("actorId",OWNER.toString());
+        MaidBodyControl.checkIdentity(legacy,OWNER,MAID,"walk-1","walk",true);
+        fault("NOT_AUTHORIZED",()->MaidBodyControl.checkIdentity(legacy,SECOND,MAID,"walk-1","walk",true));
+        control.release(MAID);
+        var next=control.bind(OWNER,MAID,FIRST,150_000);
+        check(!fingerprint.equals(MaidBodyControl.generationSha256(next))
+                &&done.equals(control.reserve(OWNER,MAID,"walk-1",walk)),"handoff cannot restamp or redispatch a finished request");
+    }
+    private static final String WORLD="minecraft:aincrad";
+    private static JsonObject context(MaidBodyControl.Lease lease) {
+        var d=new JsonObject();
+        d.addProperty("ownerId",OWNER.toString());d.addProperty("maidId",MAID.toString());
+        d.addProperty("loaded",true);d.addProperty("sampledAt","1970-01-01T00:00:02Z");
+        d.addProperty("generationSha256",MaidBodyControl.generationSha256(lease));
+        d.addProperty("worldKey",WORLD);d.addProperty("worldUuid",SECOND.toString());
+        d.addProperty("dimensionType","minecraft:overworld");
+        return d;
+    }
+    private static void expectWork(MaidBodyControl c,JsonObject context,Boolean expected,String reason) {
+        var view=context.deepCopy();view.addProperty("workPending",true);
+        c.observeWork(view,OWNER,MAID,WORLD,SECOND,2000,false,false,false);
+        check(expected==null?!view.has("workPending"):new JsonPrimitive(expected).equals(view.get("workPending")),reason);
+        view.remove("workPending");
+        check(view.equals(context),"must preserve body, world, generation and original sample");
+    }
+    private static void verifyWork(Path root)throws Exception {
+        var bindings=Map.of(MAID,OWNER,FIRST,OWNER);
+        var c=new MaidBodyControl(root,bindings);
+        var lease=c.bind(OWNER,MAID,FIRST,1000);
+        var sample=context(lease);
+        expectWork(c,sample,null,"history not loaded");
+        var reads=new ArrayDeque<Runnable>();
+        c.loadOpenReceipts(MAID,reads::add);
+        c.loadOpenReceipts(MAID,reads::add);
+        check(reads.size()==1,"one read-only history scan per body");
+        expectWork(c,sample,null,"read outstanding");
+        reads.remove().run();
+        expectWork(c,sample,false,"all queues and controller confirmed idle");
+        for(Boolean a:Arrays.asList(null,false,true))for(Boolean b:Arrays.asList(null,false,true))
+            for(Boolean r:Arrays.asList(null,false,true)){
+                var view=sample.deepCopy();
+                c.observeWork(view,OWNER,MAID,WORLD,SECOND,2000,a,b,r);
+                var inputs=Arrays.asList(a,b,r);
+                check(inputs.contains(true)?new JsonPrimitive(true).equals(view.get("workPending")):
+                        inputs.contains(null)?!view.has("workPending"):new JsonPrimitive(false).equals(view.get("workPending")),
+                        "tri-state physical, bridge and resident work "+inputs);
+            }
+        for(var key:List.of("ownerId","maidId","generationSha256","loaded","worldKey","worldUuid","sampledAt")){
+            var broken=sample.deepCopy();broken.addProperty(key,"invalid");
+            expectWork(c,broken,null,"unverified "+key);
+        }
+        var future=sample.deepCopy();future.addProperty("sampledAt","1970-01-01T00:00:03Z");
+        expectWork(c,future,null,"future sample is not current");
+        var expired=sample.deepCopy();
+        c.observeWork(expired,OWNER,MAID,WORLD,SECOND,lease.expiresAt(),true,true,true);
+        check(!expired.has("workPending"),"expired lease cannot report work");
+        var call=sample.deepCopy();call.addProperty("generation",lease.generation());
+        call.addProperty("name","mc_maids");call.addProperty("controllerId",FIRST.toString());
+        call.addProperty("operation","call");call.addProperty("requestId","a");
+        var args=json("{\"action\":\"cast\",\"requestId\":\"a\",\"spellId\":\"heal\"}");call.add("arguments",args);
+        for(var key:List.of("ownerId","maidId","controllerId","generation")){
+            var stale=call.deepCopy();stale.addProperty(key,SECOND.toString());
+            try(var other=c.track(stale)){expectWork(c,sample,false,"foreign queued "+key);}
+        }
+        var read=call.deepCopy();read.getAsJsonObject("arguments").addProperty("action","context");
+        try(var ignored=c.track(read)){expectWork(c,sample,false,"read does not count as a write");}
+        try(var one=c.track(call);var two=c.track(call)){
+            one.close();expectWork(c,sample,true,"a second queued write remains");
+        }
+        expectWork(c,sample,false,"cancelled writes no longer count");
+        c.reserve(OWNER,FIRST,"a",args);
+        expectWork(c,sample,false,"another body of same owner is independent");
+        c.reserve(OWNER,MAID,"a",args);
+        expectWork(c,sample,true,"admitted write");
+        c.finish(MAID,"a","running",new JsonObject());
+        expectWork(c,sample,true,"cast in progress with no walk or guard");
+        c.finish(MAID,"a","unknown",new JsonObject());
+        expectWork(c,sample,null,"unknown cast is not idle");
+        c.release(MAID);
+        expectWork(c,sample,null,"released lease");
+        var next=context(c.bind(OWNER,MAID,SECOND,2000));
+        expectWork(c,sample,null,"stale generation");
+        expectWork(c,next,null,"handoff cannot erase old uncertainty");
+        var restarted=new MaidBodyControl(root,bindings);
+        var fresh=context(restarted.bind(OWNER,MAID,FIRST,2000));
+        var original=restarted.read(MAID,"a");
+        restarted.loadOpenReceipts(MAID,Runnable::run);
+        expectWork(restarted,fresh,null,"restarted with open receipt");
+        check(original.equals(restarted.read(MAID,"a")),"observation must never reconcile the original");
+        restarted.finish(MAID,"a","applied",new JsonObject());
+        expectWork(restarted,fresh,false,"original settled");
+        Files.writeString(root.resolve(MAID.toString()).resolve("bad.json"),"{}");
+        var damaged=new MaidBodyControl(root,bindings);
+        var last=context(damaged.bind(OWNER,MAID,FIRST,2000));
+        damaged.loadOpenReceipts(MAID,Runnable::run);
+        expectWork(damaged,last,null,"incomplete history");
+        var resident=json("{\"activeRequest\":\"none\",\"downed\":false,\"thinking\":false,\"leased\":false,\"loaded\":true}");
+        resident.addProperty("maidId",MAID.toString());resident.addProperty("dimension",WORLD);
+        check(Boolean.FALSE.equals(MaidBodyControl.residentWork(resident,MAID,WORLD)),"resident idle facts");
+        check(MaidBodyControl.residentWork(resident,FIRST,WORLD)==null,"resident identity mismatch");
+        check(MaidBodyControl.residentWork(resident,MAID,"minecraft:overworld")==null,"world type cannot replace key");
+        resident.addProperty("thinking",true);
+        check(Boolean.TRUE.equals(MaidBodyControl.residentWork(resident,MAID,WORLD)),"resident pending");
+        resident.addProperty("thinking",false);
+        resident.addProperty("activeRequest","invalid");
+        check(MaidBodyControl.residentWork(resident,MAID,WORLD)==null,"malformed request is not evidence of work");
+        resident.addProperty("activeRequest",FIRST.toString());
+        check(Boolean.TRUE.equals(MaidBodyControl.residentWork(resident,MAID,WORLD)),"resident request in flight");
+        resident.addProperty("recovery","unknown_no_replay_query_original_request");
+        check(MaidBodyControl.residentWork(resident,MAID,WORLD)==null,"recovery is unknown");
+        resident.remove("recovery");resident.addProperty("activeRequest","none");
+        var trip=new JsonObject();resident.add("expedition",trip);
+        trip.addProperty("state","travel_ledger_unavailable");
+        check(MaidBodyControl.residentWork(resident,MAID,WORLD)==null,"trip unavailable");
+        trip.addProperty("state","nearby");trip.addProperty("pendingTravelRequestId",FIRST.toString());
+        check(Boolean.TRUE.equals(MaidBodyControl.residentWork(resident,MAID,WORLD)),"trip pending");
+    }
     public static void main(String[] args)throws Exception {
         Path root=Path.of(args[0]);var bindings=Map.of(MAID,OWNER);var control=new MaidBodyControl(root,bindings);
+        verifyWork(root.resolve("work"));
         fault("NOT_AUTHORIZED",()->control.bind(SECOND,MAID,FIRST,1000));
         check(!control.active(MAID),"authorization refusal has no side effect");
         var first=control.bind(OWNER,MAID,FIRST,1000);check(control.active(MAID),"binding activates one controller");
@@ -41,25 +232,37 @@ public final class MaidBodyControlTest {
         fault("INVALID_ownerId",()->MaidBodyControl.uuid(json("{\"ownerId\":42}"),"ownerId"));
         fault("INVALID_requestId",()->control.read(MAID,"../../escape"));
         var walk=json("{\"action\":\"walk\",\"requestId\":\"walk-1\",\"x\":10,\"y\":64,\"z\":20}");
-        check(control.reserve(OWNER,MAID,"walk-1",walk)==null,"first request persisted before world dispatch");
+        var origin=json("{\"worldKey\":\"minecraft:aincrad\",\"worldUuid\":\""+FIRST+"\"}");
+        check(control.reserve(OWNER,MAID,"walk-1",walk,origin)==null,"first request persisted before world dispatch");
         var accepted=restarted.read(MAID,"walk-1");
         check(accepted.get("status").getAsString().equals("accepted")&&!accepted.get("terminal").getAsBoolean(),"second instance sees durable acceptance without inventing completion");
         var reordered=json("{\"z\":20,\"action\":\"walk\",\"y\":64,\"x\":10,\"requestId\":\"walk-1\"}");
         check(control.reserve(OWNER,MAID,"walk-1",reordered)!=null,"JSON key order does not redispatch a write");
         check(control.reserve(OWNER,MAID,"walk-1",json("{\"action\":\"walk\",\"requestId\":\"walk-1\",\"x\":1e1,\"y\":64.0,\"z\":20.00}"))!=null,"equivalent integer, decimal and exponent coordinates share the original receipt");
         check(!MaidBodyControl.canonical(json("{\"text\":\"81.0\"}")).equals(MaidBodyControl.canonical(json("{\"text\":\"81\"}"))),"numeric-looking dialogue strings are never normalized");
-        check(MaidBodyControl.canonical(json("{\"x\":1e1000000}")).length()<40,"canonical exponent does not allocate an unbounded decimal expansion");
+        try {
+            check(MaidBodyControl.canonical(json("{\"x\":1e1000000}")).length()<40,"canonical exponent does not allocate an unbounded decimal expansion");
+        } catch(MaidBodyControl.Fault rejected) {
+            check("INVALID_NUMBER".equals(rejected.code),"recent Gson rejects very large exponents before expansion");
+        }
         var changed=walk.deepCopy();changed.addProperty("x",11);
         fault("REQUEST_CONFLICT",()->control.reserve(OWNER,MAID,"walk-1",changed));
         check(restarted.read(MAID,"walk-1").get("arguments").getAsString().equals(MaidBodyControl.canonical(walk)),"conflict preserves original target");
         var observation=json("{\"arrived\":false,\"actualPosition\":{\"x\":9,\"y\":64,\"z\":20}}");
+        var at=observation.getAsJsonObject("actualPosition");
+        at.addProperty("worldKey","minecraft:aincrad");
+        at.addProperty("worldUuid",FIRST.toString());
+        at.addProperty("dimensionType","minecraft:overworld");
         var running=control.finish(MAID,"walk-1","running",observation);
         check(!running.get("goalCompleted").getAsBoolean()&&!running.get("terminal").getAsBoolean(),"movement started is not arrival");
         var unknown=control.finish(MAID,"walk-1","unknown",json("{\"reason\":\"restart_or_execution_interrupted\"}"));
         check(!unknown.get("retryAllowed").getAsBoolean()&&!unknown.get("goalCompleted").getAsBoolean(),"unknown execution never authorizes replay");
+        check(!unknown.has("actualPosition"),"interrupted receipt cannot inherit coordinates from an old tick");
+        at.addProperty("x",10);
         observation.addProperty("arrived",true);var done=control.finish(MAID,"walk-1","completed",observation);
         check(done.get("goalCompleted").getAsBoolean()&&done.get("terminal").getAsBoolean()&&done.has("actualPosition"),"arrival includes measured location");
         check(restarted.reserve(OWNER,MAID,"walk-1",walk).get("status").getAsString().equals("completed"),"duplicate after restart returns original terminal receipt");
+        verifyWalkProof(control,restarted,second,walk,origin,observation,done);
         var setting=json("{\"action\":\"task\",\"requestId\":\"task-1\",\"taskId\":\"touhou_little_maid:idle\"}");control.reserve(OWNER,MAID,"task-1",setting);
         check(!control.finish(MAID,"task-1","applied",json("{\"effectsApplied\":true}")).get("goalCompleted").getAsBoolean(),"selecting task does not claim work complete");
         check(control.read(MAID,"missing")==null,"missing history stays missing");

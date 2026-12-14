@@ -279,6 +279,12 @@ class LifeLoop:
         state = self.load(character, role.body_kind)
         if state is None:
             return None
+        if state.status in {"completed", "paused"}:
+            # A late result belongs to its original action. It cannot reopen a
+            # finished promise, cancel a pause or block a future commitment.
+            with self.db:
+                self.db.execute("INSERT INTO npc_life_events VALUES (?,?,?,?)", (receipt.request_id, character, receipt.status, now))
+            return state
         prior_revision = state.revision
         progressed = state.progress_fingerprint != view.progress_fingerprint
         if progressed:

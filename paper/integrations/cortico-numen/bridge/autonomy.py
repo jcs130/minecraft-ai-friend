@@ -1,7 +1,7 @@
 """Local gate only. Never calls a game operation or reconciles a receipt."""
 
 
-def idle_owned_body(owns, actions, skills, journal, body_id):
+def idle_owned_body(owns, actions, skills, journal, body_id, *, checked_columns=()):
     if not owns() or actions or skills.busy:
         return False
     current = skills.state()
@@ -16,4 +16,8 @@ def idle_owned_body(owns, actions, skills, journal, body_id):
     if not head:
         return True
     receipt = journal.receipt(body_id, head[0])
+    # This is a local precondition only. The caller must still verify every
+    # outstanding column under a current native sample and the same lease.
+    if head[0] in checked_columns and receipt and receipt.status == "unknown":
+        return True
     return bool(receipt and receipt.terminal is True and receipt.status not in {"accepted", "unknown", "pending"})

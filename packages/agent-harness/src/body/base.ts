@@ -6,12 +6,28 @@ import { ACTION_VERBS } from './types.ts';
 
 export type EventDraft = Omit<BodyEvent, 'at' | 'bodyKind' | 'bodyId' | 'data' | 'severity'> & { at?: string; data?: Record<string, unknown>; severity?: 1 | 2 | 3 };
 
+export interface BodyAdapterOptions {
+  now?: () => Date;
+  /** Trusted transport for this listener only. The SDK owns subscription and transcription. */
+  hearing?: BodyAdapter['hearing'];
+}
+
 const SEVERITY: Partial<Record<BodyEventKind, 1 | 2 | 3>> = { death: 3, whisper: 3, safety: 3, connection: 2, lifecycle: 2, respawn: 2,
   level: 2, dimension: 2, action_result: 2, server_status: 2, dialogue: 2, combat: 2 };
 
 /** 8–48 chars: valid for maid-port ({1,48}), numen-hosting opaqueId ({8,120}) and agent-mc-world. */
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,48}$/;
 export const newRequestId = (prefix = 'b') => `${prefix}-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+
+type Request = { action: BodyAction; dispatching: boolean; watch?: { owner: BodyIdentity; misses: number; next: number } };
+const MAX_UNKNOWN_CHECKS = 4;
+
+function sameReceiver(owner: BodyIdentity, current: BodyIdentity | null): current is BodyIdentity {
+  return !!current && current.kind === owner.kind && current.bodyId === owner.bodyId && current.ownerId === owner.ownerId
+    && current.generation === owner.generation && current.world.serverId === owner.world.serverId
+    // The first Numen facts may supply the level after dispatch. Never lose or replace a known field.
+    && (['worldKey', 'dimension', 'uuid', 'instanceId'] as const).every(k => owner.world[k] == null || current.world[k] === owner.world[k]);
+}
 
 /**
  * Shared bookkeeping for adapters: listeners, lifecycle, counters, receipts ledger and argument checks.
@@ -22,7 +38,8 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   protected state: BodyLifecycleState = 'detached';
   private readonly listeners = new Set<(e: BodyEvent) => void>();
   protected readonly receipts = new Map<string, ActionReceipt>();
-  private readonly requests = new Map<string, { action: BodyAction; dispatching: boolean }>();
+  private readonly requests = new Map<string, Request>();
+  private reconciling = false;
   private readonly startedAt = new Date().toISOString();
   protected readonly counters = { actions: 0, completed: 0, accepted: 0, failed: 0, unknown: 0, unsupported: 0, safetyBlocked: 0, events: 0, errors: 0 };
   private lastEventAt: string | null = null;
@@ -30,7 +47,11 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   protected lastError: string | null = null;
   protected readonly now: () => Date;
 
-  constructor(now?: () => Date) { this.now = now ?? (() => new Date()); }
+  declare readonly hearing?: BodyAdapter['hearing'];
+  constructor(now?: () => Date, hearing?: BodyAdapter['hearing']) {
+    this.now = now ?? (() => new Date());
+    if (hearing) this.hearing = hearing;
+  }
 
   abstract identity(): BodyIdentity | null;
   abstract capabilities(): BodyCapabilities;
@@ -39,7 +60,7 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   protected abstract doDestroy(): Promise<void>;
   protected abstract doAct(action: Required<Pick<BodyAction, 'verb' | 'requestId'>> & BodyAction, signal?: AbortSignal): Promise<ActionReceipt>;
   protected abstract doResult(requestId: string, signal?: AbortSignal): Promise<ActionReceipt | null>;
-  protected abstract doStop(reason: string): Promise<ActionReceipt>;
+  protected abstract doStop(reason: string, requestId: string): Promise<ActionReceipt>;
   protected connected(): boolean { return this.state === 'ready' || this.state === 'dead'; }
 
   lifecycle(): BodyLifecycleState { return this.state; }
@@ -85,7 +106,7 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
     if (!(ACTION_VERBS as readonly string[]).includes(verb)) return this.receipt(requestId, verb, 'unsupported', `unknown verb ${String(verb)}`);
     if (typeof input.args !== 'object' || input.args === null || Array.isArray(input.args))
       return this.receipt(requestId, verb, 'rejected', 'args must be an object');
-    let request;
+    let request: Request;
     try { request = { action: structuredClone(input), dispatching: false }; }
     catch { return this.receipt(requestId, verb, 'rejected', 'args must contain transportable values'); }
     this.requests.set(requestId, request);
@@ -98,6 +119,8 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
     // Reserve this ID before a transport callback or another caller can enter act().
     request.dispatching = true;
     try {
+      const owner = this.kind === 'mineflayer' ? null : this.identity();
+      if (owner) request.watch = { owner, misses: 0, next: 0 };
       const receipt = await this.doAct({ ...structuredClone(request.action), requestId }, signal);
       return this.record(receipt.requestId === requestId ? receipt :
         this.receipt(requestId, verb, 'unknown', 'response requestId mismatch; query the original request'));
@@ -109,6 +132,36 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
       request.dispatching = false;
       this.trimReceipts();
     }
+  }
+
+  /** Existing companion ticks only. Unknown closes a transport attempt, not the
+   * underlying action. Probe locally issued IDs without repeating the write. */
+  protected async reconcileReceipts(): Promise<void> {
+    if (this.reconciling || !this.connected()) return;
+    this.reconciling = true;
+    try {
+      for (const prior of [...this.receipts.values()]) {
+        if (prior.status !== 'accepted' && prior.status !== 'unknown') continue;
+        const id = prior.requestId, request = this.requests.get(id), watch = request?.watch;
+        if (!watch || request.dispatching || watch.misses >= MAX_UNKNOWN_CHECKS || this.now().getTime() < watch.next) continue;
+        const owner = this.identity();
+        if (!this.connected() || !sameReceiver(watch.owner, owner) || this.receipts.get(id) !== prior) continue;
+        watch.owner = owner;
+        let result: ActionReceipt | null = null;
+        try { result = await this.doResult(id); } catch (error) { this.fail(error); }
+        if (!this.connected() || !sameReceiver(owner, this.identity()) || this.requests.get(id) !== request
+            || this.receipts.get(id) !== prior) continue;
+        if (!result || result.requestId !== id || result.verb !== prior.verb || result.status === 'unknown') {
+          watch.next = this.now().getTime() + 1500 * 2 ** watch.misses++;
+          continue;
+        }
+        if (result.status === 'accepted') {
+          this.remember(result);
+          continue;
+        }
+        if (result.terminal) this.settle(id, result.status, result.text, result.data);
+      }
+    } finally { this.reconciling = false; }
   }
 
   async result(requestId: string, signal?: AbortSignal): Promise<ActionReceipt> {
@@ -130,8 +183,9 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
 
   async stop(reason = 'stop requested'): Promise<ActionReceipt> {
     if (!this.connected()) return this.receipt(newRequestId('stop'), 'stop', 'rejected', `body is ${this.lifecycle()}`);
-    try { return await this.doStop(reason); }
-    catch (error) { this.fail(error); return this.receipt(newRequestId('stop'), 'stop', 'unknown', `stop not confirmed: ${this.lastError}`); }
+    const requestId = newRequestId('stop');
+    try { return await this.doStop(reason, requestId); }
+    catch (error) { this.fail(error); return this.receipt(requestId, 'stop', 'unknown', `stop not confirmed: ${this.lastError}`); }
   }
 
   subscribe(listener: (event: BodyEvent) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -195,7 +249,7 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   private settled(r: ActionReceipt, raw?: unknown): void {
     const phase = r.status === 'completed' ? 'completed' : r.status === 'unknown' ? 'unknown' : r.status === 'failed' ? 'blocked' : r.status;
     this.emit({ kind: 'action_result', text: `${r.verb} ${r.requestId} ${r.status}: ${r.text}`.slice(0, 500), severity: r.status === 'completed' ? 2 : 3,
-      data: { requestId: r.requestId, verb: r.verb, status: r.status }, execution: { kind: 'task', id: r.executionId ?? r.requestId, phase, terminal: true }, raw });
+      data: { requestId: r.requestId, verb: r.verb, status: r.status }, execution: { kind: 'executionKind' in r && typeof r.executionKind === 'string' ? r.executionKind : 'task', id: r.executionId ?? r.requestId, phase, terminal: true }, raw });
   }
 
   protected fail(error: unknown): void {

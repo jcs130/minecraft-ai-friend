@@ -1,4 +1,9 @@
 /// <reference path="../../core/pathfinder-lib.d.ts" />
+export { validateMinecraftDoneChecks } from './done-checks.ts';
+export * from './body-contract.ts';
+export { createBodyHearing, localWhisperTranscriber, localWavTranscriber, type BodyHearingPort, type BodyHearingCapture,
+  type BodyTranscript, type BodyTranscriber } from './body-hearing.ts';
+export { createBodyAdapterWorld, type BodyWorldSelection } from './body-world.ts';
 export { compareSelfSkin, type SkinSelection } from '../appearance.ts';
 export { skinsRestorerCommandKind, skinsRestorerRestoreCommand } from '../skinsrestorer.ts';
 export { resolveMineflayerCall, mineflayerCallHelp } from './mineflayer-call.ts';
@@ -33,13 +38,16 @@ export { AgentJournal, EventCursorError } from './journal.ts';
 export { PlanReviewBook, type FailedPlanEpisode, type RecentPlanEffect } from './plan-review.ts';
 /** Shared evidence/dependency helpers for hosts retaining their sole native body queue. */
 export { causalNeeds, type StepOutcome } from '../../core/executor.ts';
-export type { SkillCall, Expectation } from '../../core/skills.ts';
+/** Driver preflight shares the execution registry and warning policy without importing host or server adapters. */
+export { parseSteps, SKILL_NAMES, SKILL_STEP_SCHEMA, type SkillCall, type Expectation } from '../../core/skills.ts';
+export { isMiningWarningText, MINING_LIMIT_DEFAULTS, type MiningLimits } from '../../core/mining-limiter.ts';
 export { sampleEffect, observedEffect, type EffectSampleOptions } from '../../core/observed-effect.ts';
 export type { EffectSample, ObservedEffect } from '../contracts/observed-effect.ts';
 export { CommandRepetitionGuard, type CommandSubmission } from './command-repetition.ts';
 export { MotionReviewBook, MotionReviewGate, type MotionReview, type MotionAdmission } from './motion-review.ts';
 export { DecisionReviewBook, type DecisionReview, type DecisionRound } from './decision-review.ts';
 export { AutonomyRecoveryPolicy, type AutonomyCue, type AutonomyTurn, type ProgressSignal } from './autonomy.ts';
+export { BlockedWorkFeedback, type BlockedWorkCue } from './blocked-work.ts';
 export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue, type IdleReadinessWakeOptions } from './idle-readiness-wake.ts';
 export { acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, type IdleWorkFacts } from './idle-work.ts';
 export * from './context-reading.ts';
@@ -128,3 +136,4 @@ export { configuredViewerServerJoin, formatViewerServerJoinAddress, resolvedPubl
 export { validateServerGuide, type MinecraftServerGuide } from '../../core/server-guide.ts';
 export * from '../../core/spatial-contracts.ts';
 export { ActivityPlanner, type ActivityOption, type ActivityFrame, type ActivityAdvice } from './activity-planner.ts';
+export type { BodyVisionMode, BodyVisionFrame, BodyVisionPort } from './body-vision.ts';

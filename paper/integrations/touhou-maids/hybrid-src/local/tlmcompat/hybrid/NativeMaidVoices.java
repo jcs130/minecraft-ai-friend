@@ -21,6 +21,10 @@ final class NativeMaidVoices implements AutoCloseable {
     private MaidPackTtsSite nativeSite;
     private volatile VoicechatServerApi api;
     private NativeMaidVoices(HybridMaidPlugin plugin){this.plugin=plugin;}
+    boolean workPending(UUID maid){
+        var voice=voices.get(maid);
+        return voice!=null&&!voice.idle();
+    }
 
     static NativeMaidVoices create(HybridMaidPlugin plugin){
         var result=new NativeMaidVoices(plugin);
@@ -122,6 +126,11 @@ final class NativeMaidVoices implements AutoCloseable {
         owner.sendMessage("[女仆语音] 当前声音包尚未导入服务器，暂用文字回复。可在女仆的声音包菜单更换。");
     }
     boolean serviceReady(){return api!=null;}
+    JsonObject replyState(EntityMaid maid,String operation,String spoken){
+        var voice=voices.get(maid.getUUID());
+        if(voice!=null)return voice.replyState(maid,operation,spoken);
+        return MaidReplyReceipt.read(null,maid.getUUID(),maid.getOwnerUUID(),operation,spoken,describe(maid));
+    }
     void combat(EntityMaid maid,Mob target,String mode,float damage){var voice=voices.get(maid.getUUID());if(voice!=null)voice.combat(maid,target,mode,damage);}
     JsonObject describe(EntityMaid maid){
         var voice=voices.get(maid.getUUID());

@@ -5645,6 +5645,14 @@ export class Executor {
    * 返回给 bot 的说明;没有可撤的东西时为 null。
    */
   cancelForDimensionChange(from: string, to: string, worlds?: { from: string | null; to: string | null }): string | null {
+    // The world restarts Reflexes on this boundary, so its old tokens cannot
+    // recover, even if no task was running. Invalidate them without resuming
+    // old-coordinate work. An external body owner keeps its own lease.
+    if (this.queueHolds.fall || this.queueHolds.environment) {
+      this.queueHolds.fall = null;
+      this.queueHolds.environment = null;
+      this.opts.onHoldsReleased?.();
+    }
     const t = this.task;
     if (t?.steps[t.stepIndex]?.skill === 'transit') return null;
     const transition = t?.dimensionTransition;

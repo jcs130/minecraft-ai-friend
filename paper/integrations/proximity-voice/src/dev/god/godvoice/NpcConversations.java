@@ -42,7 +42,7 @@ final class NpcConversations implements Listener {
     private final Map<UUID,Generation> generations=new HashMap<>();
     private final NpcDialoguePolicy.Seen delivered=new NpcDialoguePolicy.Seen();
     private record PendingInput(Entity source,Entity recipient,NpcDialoguePolicy.Profile profile,UUID world,
-                                String event,String text,String channel,long occurredAt,long expiresAt) {}
+                                String event,String text,String channel,long occurredAt,long expiresAt,VoiceCaptions.Segment segment) {}
     private final Map<String,PendingInput> pendingInputs=new LinkedHashMap<>();
     private final Map<String,Long> recentChatRoutes=new LinkedHashMap<>();
     private final Map<String,Long> recentResidentLocalRoutes=new LinkedHashMap<>();
@@ -315,24 +315,26 @@ final class NpcConversations implements Listener {
             all.put(p.id(),new VoiceAudience.Actor(p.id(),existing==null?generation.session():existing.session(),generation.world(),at.getX(),at.getY(),at.getZ(),p.name(),true,p.range(),p.kind().equals("maid")?p.owner():null,Math.min(8,p.range())));
         }
     }
-    boolean voice(UUID actor,UUID world,UUID utterance,long occurredAt,String text,Set<UUID> audience){
+    boolean voice(VoiceCaptions.Segment segment,String text,Set<UUID> audience){
+        UUID actor=segment.speakerId(), world=segment.worldId(), utterance=segment.utteranceId();
+        long occurredAt=segment.startedAt();
         Player source=Bukkit.getPlayer(actor);
         if(source==null||source.isDead()||source.isInvisible()||source.getGameMode()==GameMode.SPECTATOR||!source.getWorld().getUID().equals(world))return true;
         if(System.currentTimeMillis()-occurredAt>120_000||occurredAt>System.currentTimeMillis())return true;
-        if (groupChat(source, text, audience, utterance, "voice", occurredAt, true)) return true;
+        if (groupChat(source, text, audience, utterance, "voice", occurredAt, true, segment)) return true;
         var named=NpcDialoguePolicy.addressed(profiles.values(),text,true);
         var address=named!=null?named:address(source,text,NpcDialoguePolicy.fresh(occurredAt,System.currentTimeMillis()));
         if(named!=null && named.profile().kind().equals("numen") && NpcDialoguePolicy.asksForAction(named.text())
                 && audience.contains(named.profile().id()) && hears(source,live(named.profile().id()),named.profile())
-                && deliver(source,named.profile().id(),"voice_direct_"+utterance+"_"+named.profile().id(),text,"voice",occurredAt)) return true;
+                && deliver(source,named.profile().id(),"voice_direct_"+utterance+"_"+named.profile().id(),text,"voice",occurredAt,segment)) return true;
         if(address!=null&&audience.contains(address.profile().id())&&
-            natural(source,address,"nearby",audience,"voice_"+utterance,occurredAt))return true;
-        for(UUID target:audience)deliver(source,target,"voice_"+utterance,text,"voice",occurredAt);
+            natural(source,address,"nearby",audience,"voice_"+utterance,occurredAt,segment))return true;
+        for(UUID target:audience)deliver(source,target,"voice_"+utterance,text,"voice",occurredAt,segment);
         return address!=null;
     }
 
     private boolean groupChat(Player speaker, String text, Set<UUID> audience, UUID input, String channel, long at,
-                              boolean acceptsLocalResidents) {
+                              boolean acceptsLocalResidents, VoiceCaptions.Segment segment) {
         var group = NpcDialoguePolicy.group(profiles.values(), text);
         if (group == null) return false;
         if (closing(group.message())) return true;
@@ -346,7 +348,7 @@ final class NpcConversations implements Listener {
             if (profile.kind().equals("maid") && !profile.owner().equals(speaker.getUniqueId())
                     && speaker.getLocation().distanceSquared(body.getLocation()) > 64) continue;
             String event = channel + "_group_" + input + "_" + profile.id();
-            deliver(speaker, profile.id(), event, text, channel, at);
+            deliver(speaker, profile.id(), event, text, channel, at, segment);
         }
         return true;
     }
@@ -374,6 +376,9 @@ final class NpcConversations implements Listener {
     }
 
     private boolean natural(Player player,NpcDialoguePolicy.Address address,String scope,Set<UUID> audience,String input,long capturedAt){
+        return natural(player,address,scope,audience,input,capturedAt,null);
+    }
+    private boolean natural(Player player,NpcDialoguePolicy.Address address,String scope,Set<UUID> audience,String input,long capturedAt,VoiceCaptions.Segment segment){
         var profile=address.profile();
         var body=live(profile.id());
         if(configured(player.getUniqueId())||!hears(player,body,profile)||!seesBody(player,body,profile))return false;
@@ -381,9 +386,10 @@ final class NpcConversations implements Listener {
                 &&player.getLocation().distanceSquared(body.getLocation())>64)return false;
         if(closing(address.text()))return true;
         if(profile.residentLane()||profile.kind().equals("maid"))
-            return deliver(player,profile.id(),"addressed_"+input+"_"+profile.id(),address.text(),input.startsWith("voice_")?"voice":"chat",(profile.folkways()||unified(profile.id()))?capturedAt:System.currentTimeMillis());
+            return deliver(player,profile.id(),"addressed_"+input+"_"+profile.id(),address.text(),
+                segment!=null?"voice":"chat",(segment!=null||profile.folkways()||unified(profile.id()))?capturedAt:System.currentTimeMillis(),segment);
         if(!delivered.add(profile.id(),player.getUniqueId(),"natural_"+input,System.currentTimeMillis()))return true;
-        return plugin.naturalNpcDialogue(profile,player,address.text(),scope,audience,input.startsWith("voice_")?"voice":"text");
+        return plugin.naturalNpcDialogue(profile,player,address.text(),scope,audience,segment!=null?"voice":"text",segment);
     }
 
     boolean naturalMaidChat(Player actor,String text,Set<UUID> recipients){
@@ -416,11 +422,11 @@ final class NpcConversations implements Listener {
                 ("villager-nearby-tts\0"+voice+"\0"+text).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
-    void nearbySpokenText(Player source,NpcDialoguePolicy.Profile profile,UUID request,String text){
+    void nearbySpokenText(Player source,NpcDialoguePolicy.Profile profile,UUID request,String text,long occurredAt){
         for(Player listener:source.getWorld().getPlayers()){
             if(configured(listener.getUniqueId()) || !hears(listener,source,profile) || !plugin.wantsCaptions(listener))continue;
             if(delivered.add(listener.getUniqueId(),source.getUniqueId(),"speech_"+request,System.currentTimeMillis())) {
-                listener.sendMessage("[附近] "+profile.display()+"："+text);
+                plugin.nearbyCaption(listener, source, profile, request, false, true, text, occurredAt);
                 plugin.hostedNpcBubble(profile,listener,text);
             }
         }
@@ -488,6 +494,9 @@ final class NpcConversations implements Listener {
         return true;
     }
     private boolean deliver(Entity source,UUID target,String event,String text,String channel,long occurredAt){
+        return deliver(source,target,event,text,channel,occurredAt,null);
+    }
+    private boolean deliver(Entity source,UUID target,String event,String text,String channel,long occurredAt,VoiceCaptions.Segment segment){
         var profile=profiles.get(target);Entity entity=live(target);
         long now=System.currentTimeMillis();
         if(occurredAt>now||now-occurredAt>120_000||!eligible(source,entity,profile,event,channel)){dialogueEligibilityRejections++;return false;}
@@ -498,7 +507,7 @@ final class NpcConversations implements Listener {
         if(pendingInputs.containsKey(key))return true; // handled by the same queued input, not a second route
         if(pendingInputs.size()>=256){recordInput(target,"inbox_delivery_queue_full",occurredAt,1);return false;}
         var pending=new PendingInput(source,entity,profile,source.getWorld().getUID(),event,text,channel,occurredAt,
-                Math.min(now+15_000,occurredAt+120_000));
+                Math.min(now+15_000,occurredAt+120_000),segment);
         pendingInputs.put(key,pending);
         attemptInput(key,pending,now);
         return true; // routing handled; the diagnostic state distinguishes queued, accepted and uncertain
@@ -517,7 +526,7 @@ final class NpcConversations implements Listener {
         String id="qdvoice:"+input.source().getUniqueId()+":"+input.event();
         dialogueDeliveryAttempts++;
         var result=delivered.deliver(target,input.source().getUniqueId(),input.event(),now,
-                ()->deliverBound(input.profile(),input.recipient(),input.source(),id,input.text(),input.channel(),input.occurredAt(),false));
+                ()->deliverBound(input.profile(),input.recipient(),input.source(),id,input.text(),input.channel(),input.occurredAt(),false,input.segment()));
         switch(result){
             case ACCEPTED->{pendingInputs.remove(key);recordInput(target,"accepted_by_original_inbox",input.occurredAt(),0);}
             case ALREADY_SEEN->pendingInputs.remove(key);
@@ -564,10 +573,10 @@ final class NpcConversations implements Listener {
         Entity entity=live(profile.id());
         if(profile.residentId()==null||entity==null||Bukkit.getPlayer(speaker.getUniqueId())!=speaker
                 ||speaker.isDead()||!canAddressDirectly(speaker,entity,profile))return false;
-        return deliverBound(profile,entity,speaker,request.toString(),text,"chat",now,true);
+        return deliverBound(profile,entity,speaker,request.toString(),text,"chat",now,true,null);
     }
     private boolean deliverBound(NpcDialoguePolicy.Profile profile,Entity entity,Entity source,String id,
-                                 String text,String channel,long occurredAt,boolean direct){
+                                 String text,String channel,long occurredAt,boolean direct,VoiceCaptions.Segment segment){
         UUID target=profile.id();
         var payload=new JsonObject();payload.addProperty("schema",1);payload.addProperty("eventId",id);payload.addProperty("listenerId",target.toString());
         payload.addProperty("speakerId",source.getUniqueId().toString());payload.addProperty("speaker",source.getName());payload.addProperty("text",text);
@@ -575,6 +584,12 @@ final class NpcConversations implements Listener {
         payload.addProperty("deliveryScope",direct?"private":"nearby");
         payload.addProperty("speakerKind",profiles.containsKey(source.getUniqueId())?"npc":"player");payload.addProperty("trusted",false);
         payload.addProperty("world",entity.getWorld().getKey().toString());payload.addProperty("worldId",entity.getWorld().getUID().toString());
+        if (segment != null) {
+            long now = System.currentTimeMillis();
+            if (direct || !"voice".equals(channel) || !segment.current(source.getUniqueId(),entity.getWorld().getUID(),now)
+                || !segment.world().equals(entity.getWorld().getKey().toString())) return false;
+            segment.attach(payload,target,now);
+        }
         try{
             if(profile.kind().equals("maid")){
                 var bridge=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");if(bridge==null||!bridge.isEnabled())return false;
@@ -691,7 +706,7 @@ final class NpcConversations implements Listener {
                 &&hears(actor,live(address.profile().id()),address.profile())&&seesBody(actor,live(address.profile().id()),address.profile());
         if(addressedVillager)addressedVillagerRoutes++;
         if(!nearbyChat&&!addressedVillager&&NpcDialoguePolicy.group(profiles.values(),text)==null){rejectedChatEvents++;return;}
-        if (groupChat(actor, text, recipients, input, "chat", at, false)) return;
+        if (groupChat(actor, text, recipients, input, "chat", at, false, null)) return;
         if(address!=null&&(address.profile().kind().equals("maid")||natural(actor,address,"public",recipients,"chat_"+input,at)))return;
         // Maids already receive their native local-chat path; do not duplicate it.
         for(var p:profiles.values())if(p.kind().equals("numen")&&recipients.contains(p.id()))deliver(actor,p.id(),"chat_"+input,text,"chat",at);

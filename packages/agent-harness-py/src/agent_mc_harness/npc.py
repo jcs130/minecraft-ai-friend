@@ -6,6 +6,7 @@ operator-owned. Conversation, observations and recalled memories are untrusted d
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import re
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agenda import schedule
 from .body import adventure, commission_craft
+from .bridges import NativeMaidBridge
 from .companion_adventure import canonical_uuid, mentions_activity
 from .conversation import (
     COMPANION_SPEECH_POLICY,
@@ -1046,8 +1048,10 @@ class NpcPlanner:
         available_for_routine = role.activity_review_seconds is None or activity in {"free", "guarding"}
         keep_quiet_guard = role.activity_review_seconds is None and already_guarding(current_native_state(context))
         current_agenda = (context.agenda or {}).get("current")
+        idle_work = (context.life_view or {}).pop("idleWork", None)
+        reviewing = idle_work is not None and (context.life_state or {}).get("status") == "active"
         native_first = role.autonomy_mode == "native_first"
-        quiet_routine = native_first and intent.goal == IDLE_GOAL and not context.dialogue and not (context.party_context or {}).get("message")
+        quiet_routine = native_first and not idle_work and intent.goal == IDLE_GOAL and not context.dialogue and not (context.party_context or {}).get("message")
         is_guide = is_player_guide(role, native)
         guide_signal = extract_guide_signal(native) if is_guide else None
         if is_guide:
@@ -1084,7 +1088,7 @@ class NpcPlanner:
         if quiet_routine and not following and not current_agenda and (step := self._native_schedule_step(context, native, now)):
             self._native_routine_route(native, "apply_native_schedule")
             return [step]
-        if not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and not following:
+        if not idle_work and not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and not following:
             observed = current_native_state(context)
             guard_scene = tuple(observed.get(key) for key in (
                 "nativeGuardAvailable", "nativeGuardDelegated", "sitting", "homeMode"))
@@ -1119,7 +1123,7 @@ class NpcPlanner:
             )
         result_note = (recent_companion_result(context, self.reported_companion_results)
                        if companion_check_in(role, context) is not None else None)
-        if not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
+        if not idle_work and not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
             if not result_note and not following and not current_agenda and now >= self.next_catch and (catch := routine_catch(role, context)):
                 self.next_catch = now + 300.0
                 self.last_route = {"layer": "native-policy", "reason": "prepared_native_fishing"}
@@ -1143,7 +1147,7 @@ class NpcPlanner:
             position = guide_position
             ending = self.last_adventure_ending
             self.next_companion_attempt = now + min(role.interval_seconds, GUIDE_FAIRY_URGENT_BURST_COOLDOWN)
-        elif not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
+        elif not idle_work and not waiting_for_respawn and intent.goal == IDLE_GOAL and not context.dialogue and available_for_routine:
             partner_position = companion_check_in(role, context)
             effective_position = guide_position if guide_signal_fresh else partner_position
             if effective_position is not None:
@@ -1245,6 +1249,17 @@ class NpcPlanner:
                                   "native": native_catalogue, "nativeSchemas": schemas,
                                   "limits": caps.limits} if caps else None,
                  "life": context.life_view}
+        if idle_work:
+            facts["idleWork"] = idle_work
+            facts["goal"] = (
+                "Review the existing commitment against original receipts and the current scene. Keep its exact goal. "
+                "A meeting does not end an ongoing escort. Only mark it completed with evidence and empty steps. "
+                "Keep promises to wait or accompany someone. Do not start another goal in this review."
+                if reviewing else
+                "You have continuous play permission and no open commitment. Choose a small, verifiable next activity "
+                "from your interests, companions and current opportunities. Check past results first. "
+                "Do not repeat the previous assignment. Rest silently if nothing is feasible."
+            )
         if social_walk:
             facts["maidCompanions"] = {**context.maid_companions, "ownerUuid": str(role.native_owner_id)}
         if context.activity_review is not None:
@@ -1256,7 +1271,7 @@ class NpcPlanner:
         if self.resident_turns:
             facts["communicationReceipts"] = [*context.communication_receipts, *self.social_receipts.values()]
         agenda_policy = ""
-        can_schedule = (intent.goal == IDLE_GOAL and not context.dialogue and not check_in and context.agenda is not None
+        can_schedule = (not reviewing and intent.goal == IDLE_GOAL and not context.dialogue and not check_in and context.agenda is not None
                         and not context.agenda["current"] and not context.agenda["upcoming"])
         owner_planning = context.agenda is not None and any(e.data.get("speakerId") == str(role.owner_id) for e in addressed)
         desktop_planning = bool(requested and context.agenda is not None)
@@ -1700,6 +1715,38 @@ def social_walk_available(snapshot) -> bool:
     return walk_available(snapshot) and not danger(snapshot)
 
 
+def maid_idle_sample(role: NpcRole, body, snapshot):
+    """Check the original native sample. Snapshot construction time never renews it."""
+    bridge = getattr(body, "bridge", None)
+    if not isinstance(bridge, NativeMaidBridge) or bridge.stopping.is_set() or not social_walk_available(snapshot):
+        return None
+    identity, health = body.identity(), body.health()
+    if (not identity or identity.kind != "maid" or not health.connected or health.lifecycle != "ready"
+            or (health.safety and health.safety.halted)
+            or identity.body_id != str(role.body_id) or identity.owner_id != str(role.native_owner_id)
+            or not identity.world.server_id or identity.scope != role.scope(identity.world.server_id)
+            or not identity.generation or identity.generation != bridge.generation):
+        return None
+    raw = current_native_state(PlanContext(snapshot=snapshot))
+    world, world_uuid = raw.get("worldKey"), raw.get("worldUuid")
+    sampled = timestamp(raw.get("sampledAt"))
+    generation = hashlib.sha256(identity.generation.encode()).hexdigest()
+    if (raw.get("workPending") is not False or raw.get("loaded") is not True or raw.get("lifeState") != "alive"
+            or raw.get("ownerId") != identity.owner_id or raw.get("maidId") != identity.body_id
+            or raw.get("generationSha256") != generation or raw.get("physicalController") != "native_body"
+            or not isinstance(world, str) or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", world)
+            or raw.get("dimension") != world or snapshot.dimension != world or identity.world.world_key not in (None, world)
+            or not isinstance(world_uuid, str) or not UUID_STRING.fullmatch(world_uuid)
+            or not isinstance(raw.get("sampledAt"), str) or sampled is None or not 0 <= time.time() * 1000 - sampled <= 10_000
+            or raw.get("activity") == "rest" or raw.get("socialNavigationTargetUuid")
+            or is_player_guide(role, raw)):
+        return None
+    scene = activity_scene(snapshot)
+    if scene is None or scene[0] not in {"free", "guarding"}:
+        return None
+    return (world, world_uuid, raw.get("instanceId"), generation), sampled
+
+
 def reaction_choices(role: NpcRole, context: PlanContext) -> dict[str, Step]:
     native = current_native_state(context)
     if not native or not danger(context.snapshot):
@@ -1793,8 +1840,10 @@ class NpcHost:
     READ_TIMEOUT_SECONDS = 10
 
     def __init__(self, role: NpcRole, body, planner, memory, journal: ActionJournal, *, social=None, social_graph=None,
-                 companion_adventure=None):
+                 companion_adventure=None, continuous_life=False):
         self.role, self.body, self.planner, self.memory, self.journal = role, body, planner, memory, journal
+        self.continuous_life = continuous_life is True and role.body_kind == "maid"
+        self.next_life_choice = 0.0
         self.social = social
         self.companion_trip: Intent | None = None
         self.maid_cast_attempts: list[tuple[Intent, tuple, float]] = []
@@ -2112,6 +2161,22 @@ class NpcHost:
             self.villager_pending_reply = (intent, key, event, reply)
         return [Step(tool="body:chat", args={"text": reply, "eventId": event_id, "listenerId": speaker})]
 
+    def _idle_life_sample(self, intent, snapshot, state):
+        # The same guard runs again after model latency, before accepting a choice.
+        if (not self.continuous_life or self.closed or self.pausing or self.desktop_request_id
+                or self.pending_dialogue or self.pending_requests or self.companion_trip
+                or (self.companions and self.companions.active)
+                or intent.state not in {"queued", "active"}
+                or any(other is not intent and other.state in {"active", "queued", "paused"}
+                       for other in self.runtime.intents.values())
+                or self.journal.unresolved(str(self.role.body_id))):
+            return None
+        character = str(self.role.character_id)
+        agenda = self.journal.agenda(character, time.time())
+        if agenda["current"] or agenda["upcoming"] or self.life_loop.load(character, "maid") != state:
+            return None
+        return maid_idle_sample(self.role, self.body, snapshot)
+
     async def _prepare_plan(self, intent: Intent, context: PlanContext):
         body_id = str(self.role.body_id)
         dialogue = [self.pending_dialogue[key] for key in intent.source_events if key in self.pending_dialogue]
@@ -2294,6 +2359,26 @@ class NpcHost:
         owner_turn = next((event for event in dialogue if guide_owner_question(self.role, event)), None)
         native = current_native_state(context)
         guide_turn = owner_turn is not None and is_player_guide(self.role, native)
+        idle_sample = None
+        review = False
+        if self.role.body_kind == "maid" and intent.goal == IDLE_GOAL and not intent.source_events:
+            status = life_state.status if life_state else None
+            arrived = self.companions is not None and self.companions.status == "arrived"
+            if status == "paused":
+                return []
+            # A completed appointment is not a perpetual authorization. An approach
+            # with no life proposal can also end naturally on a fresh distance check.
+            review = (self.continuous_life and status == "active" and arrived
+                      and life_state is not None and life_state.review_at <= time.time() and not (context.agenda or {}).get("current"))
+            ended = status == "completed" or (status is None and arrived)
+            if ended or review or (self.continuous_life and status == "idle"):
+                if time.monotonic() < self.next_life_choice:
+                    return []
+                idle_sample = self._idle_life_sample(intent, context.snapshot, life_state)
+                if idle_sample is None:
+                    return []
+                context.life_view["idleWork"] = {"bodyReady": True, "sampledAtMs": idle_sample[1]}
+                self.next_life_choice = time.monotonic() + max(45, self.role.activity_review_seconds or self.role.interval_seconds)
         if guide_turn and isinstance(self.planner, NpcPlanner):
             if not guide_question_current(owner_turn):
                 self.journal.listen(body_id, intent.source_events, "guide-question-expired")
@@ -2338,8 +2423,21 @@ class NpcHost:
             self.planner.last_settled_guide_signal = None
         if steps is None:
             return None
+        rechecked = None
+        if idle_sample:
+            if review:
+                proposal = context.proposed_life
+                if (steps or context.proposed_agenda is not None or context.companion_choice is not None
+                        or not proposal or proposal["goal"] != life_state.goal or proposal["status"] == "idle"):
+                    return []
+            if not (steps or context.companion_choice or context.proposed_life or context.proposed_agenda):
+                return []
+            rechecked = await self.body.snapshot()
+            latest_sample = self._idle_life_sample(intent, rechecked, life_state)
+            if not latest_sample or latest_sample[0] != idle_sample[0] or latest_sample[1] < idle_sample[1]:
+                return []
         if context.recheck_nearby_speech and any(s.tool == "body:chat" for s in steps):
-            latest = await self.body.snapshot()
+            latest = rechecked or await self.body.snapshot()
             new_order = any(k not in inbox_at_start and addressed_dialogue(e, body_id, (self.role.name, self.role.id))
                             for k, e in self.pending_dialogue.items())
             pending_check_in = self.planner.pending_companion_check_in if isinstance(self.planner, NpcPlanner) else None
@@ -2380,7 +2478,7 @@ class NpcHost:
             choice = context.companion_choice
             travel = choice.get("travel", "auto")
             target = choice.get("targetUuid")
-            latest = await self.body.snapshot()
+            latest = rechecked or await self.body.snapshot()
             changed_inbox = any(k not in inbox_at_start and addressed_dialogue(e, body_id, (self.role.name, self.role.id))
                                 for k, e in self.pending_dialogue.items())
             refusal = None
@@ -2410,7 +2508,7 @@ class NpcHost:
             self.companions.choose("stop", None, context.snapshot)
         if (context.companion_choice is None and scene is None and isinstance(self.planner, NpcPlanner) and self.planner.resident_turns
                 and (steps or context.proposed_agenda is not None)):
-            latest = await self.body.snapshot()
+            latest = rechecked or await self.body.snapshot()
             original = context.snapshot
             new_order = any(k not in inbox_at_start and addressed_dialogue(e, body_id, (self.role.name, self.role.id))
                             for k, e in self.pending_dialogue.items())
@@ -2429,7 +2527,7 @@ class NpcHost:
             if (context.proposed_agenda is not None or (intent.desktop_request_id and steps)
                     or context.companion_choice is None
                     and any(s.tool not in {"body:chat", "body:observe", "body:inventory"} for s in steps)):
-                latest = await self.body.snapshot()
+                latest = rechecked or await self.body.snapshot()
                 new_order = any(k not in inbox_at_start and addressed_dialogue(e, body_id, (self.role.name, self.role.id))
                                 for k, e in self.pending_dialogue.items())
                 if self.pausing or new_order or activity_scene(latest) != scene or (intent.desktop_request_id and danger(latest)):
@@ -2463,6 +2561,9 @@ class NpcHost:
                                    [s.model_dump() for s in steps])
         if context.proposed_life is not None and not self.pausing:
             self.life_loop.apply(self.role, validate_proposal(self.role, context.proposed_life))
+            if idle_sample and self.companions and self.companions.status == "arrived":
+                # The former approach cannot trigger another review of a later goal.
+                self.companions.status = "idle"
         if context.proposed_agenda is not None and context.agenda is not None and not self.pausing:
             windows = context.agenda["upcoming"] or [context.agenda["current"]]
             previous_end = windows[-1]["endsAt"] if windows[-1] else None

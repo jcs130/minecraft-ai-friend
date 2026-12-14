@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 import type { ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { prepareSkills, skillTools } from './minecraft-skills.ts';
+import { dialogueMeta } from './dialogue.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 
 import type { TurnPollSignals } from 'agent-mc-world/autonomy';
-import type { SeatCheck } from './activities.ts';
 import type { NumenRecovery } from './autonomy.ts';
 
 interface NumenConfig {
@@ -155,8 +155,8 @@ class NumenWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     if (!this.cfg.python || !this.cfg.bridgeConfig) throw new Error('Numen requires Python and a binding file.');
-    const Recovery = this.cfg.autonomyRecovery === true
-      ? (await import('./autonomy.ts')).NumenRecovery : undefined;
+    const recoveryModule = this.cfg.autonomyRecovery === true
+      ? await import('./autonomy.ts') : undefined;
     const child = spawn(this.cfg.python, ['-B', '-X', 'utf8', bridge, this.cfg.bridgeConfig], { windowsHide: true });
     this.child = child;
     child.stderr.resume();
@@ -189,15 +189,16 @@ class NumenWorld implements World {
           this.recovery?.close();
           this.recovery = undefined;
           this.control = row.control;
-          if (Recovery && this.control === 'ready') {
-            this.recovery = new Recovery(host, async () => {
+          if (recoveryModule && this.control === 'ready') {
+            this.recovery = new recoveryModule.NumenRecovery(host, async () => {
               if (!this.ready || this.child !== child || this.control !== 'ready' || this.waiting.size) return false;
               const gate = await this.call({op:'recovery_check'});
               if (this.control !== 'ready' || this.waiting.size) return false;
-              return (gate.result as SeatCheck | undefined) ?? false;
+              return recoveryModule.verifiedSeatCheck(gate.result);
             });
             const seat=this.recovery;
             seat.bind(row.body);
+            seat.restoreColumns(row.body,row.pendingColumns);
             seat.attach();
             seat.startObserving(async id=>{
               return (await this.call({op:'result',request_id:id},true)).result;
@@ -228,9 +229,7 @@ class NumenWorld implements World {
           const voice = event.kind === 'voice';
           const dialogue = event.kind === 'social_dialogue';
           const nearby = event.kind === 'nearby_chat';
-          const meta = voice || dialogue || nearby
-            ? {kind: event.kind, source: event.source, speakerId: event.speakerId, eventId: event.eventId, trusted: false}
-            : {kind: event.kind};
+          const meta = voice || dialogue || nearby ? dialogueMeta(event) : {kind: event.kind};
           const words = String(event.text ?? '').slice(0, 1200);
           const text = dialogue ? '[游戏内对话] ' + JSON.stringify({
             speaker: event.speaker, scope: event.scope, medium: event.medium,
@@ -297,7 +296,7 @@ class NumenWorld implements World {
             const sequence = wire.result as Row | undefined;
             return sequence
               ? {text: JSON.stringify(sequence), ...(wire.pollSignals as TurnPollSignals | undefined), ...(['failed', 'rejected', 'unknown'].includes(String(sequence.status)) ? {failed: true as const} : {})}
-              : {text: JSON.stringify({status: wire.error && wire.error !== 'body_request_failed' ? 'rejected' : 'unknown',
+              : {text: JSON.stringify({status: details.op==='skill_submit' && wire.error && wire.error !== 'body_request_failed' ? 'rejected' : 'unknown',
                   reason: wire.error ?? 'bridge_response_unavailable_query_numen_queue', request_id: details.request_id}), failed: true};
           } catch (error) {
             return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
@@ -339,7 +338,7 @@ class NumenWorld implements World {
         const result = wire.result as Row | undefined;
         if (!result) {
           return {failed: true, text: JSON.stringify({
-            status: wire.error && wire.error !== 'body_request_failed' ? 'failed' : 'unknown', reason: wire.error ?? 'bridge_response_unavailable',
+            status: verb!=='result' && wire.error && wire.error !== 'body_request_failed' ? 'failed' : 'unknown', reason: wire.error ?? 'bridge_response_unavailable',
             request_id: details.request_id, conversationId: details.conversation_id, retry_allowed: false,
           })};
         }
@@ -355,7 +354,7 @@ class NumenWorld implements World {
     const conflict=observer?.conflict(input);
     if (conflict) return Promise.resolve({result:{request_id:input.request_id,status:'rejected',
       reason:'original_action_still_unverified',terminal:true,dispatch_skipped:true,retry_allowed:false,
-      original_request_id:conflict,next_safe_read:'numen_result'}});
+      original_request_id:conflict,...observer!.blockedAdvice(conflict)}});
     observer?.submitted(input);
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle({}), input.op === 'recovery_check' ? 1000 : 45000);
@@ -365,7 +364,9 @@ class NumenWorld implements World {
         if (observer && observer === this.recovery) {
           try {
             row.pollSignals=observer.polls.receipt(input,row.result);
-            observer.receipt(input,row.result ?? (row.error && row.error!=='body_request_failed' ?
+            // Failure to look up an original ID is not a rejection of the write.
+            const lookup=input.op==='result' || input.op==='skill_status';
+            observer.receipt(input,row.result ?? (!lookup && row.error && row.error!=='body_request_failed' ?
               {request_id:input.request_id,status:'rejected',terminal:true} : undefined));
             row.result=observer.vertical.receipt(input,row.result);
           } catch {

@@ -14,6 +14,7 @@ final class NpcVoiceEnvelopeStore {
     static final int MAX_RECORDS = 256, MAX_FILE_BYTES = 262_144, MAX_ENVELOPE_BYTES = 8192;
     private static final Set<String> FIELDS = Set.of("schema", "eventId", "listenerId", "speakerId", "speaker",
         "channel", "occurredAt", "receivedAt", "deliveryScope", "world", "worldId", "trusted");
+    private static final List<String> CAPTURE = List.of("asrSource", "utteranceId", "captureStartedAt", "captureEndedAt");
     private final Path directory;
 
     NpcVoiceEnvelopeStore(Path directory) throws IOException {
@@ -77,6 +78,24 @@ final class NpcVoiceEnvelopeStore {
         JsonObject row = new JsonObject();
         // Project a fixed field list: text, tokens, audio and arbitrary extras cannot reach disk.
         for (String key : new TreeSet<>(FIELDS)) row.add(key, input.get(key).deepCopy());
+        if (input.has("speakerKind")) {
+            String kind = string(input, "speakerKind");
+            if (!Set.of("player", "npc").contains(kind)) throw new IllegalArgumentException("invalid_speaker_kind");
+            row.addProperty("speakerKind", kind);
+        }
+        // Older voice events have no capture metadata. Never manufacture it from an event ID.
+        if (CAPTURE.stream().anyMatch(input::has)) {
+            String prefix = "qdvoice:" + speaker + ":";
+            UUID utterance = uuid(input, "utteranceId");
+            long start = number(input, "captureStartedAt"), end = number(input, "captureEndedAt");
+            if (!"voice".equals(string(input, "channel")) || !"svc_microphone".equals(string(input, "asrSource"))
+                    || start != occurred || end < start || end > received
+                    || !(event.equals(prefix + "voice_" + utterance)
+                        || event.equals(prefix + "addressed_voice_" + utterance + "_" + maid)
+                        || event.equals(prefix + "voice_group_" + utterance + "_" + maid)))
+                throw new IllegalArgumentException("invalid_asr_capture");
+            for (String key : CAPTURE) row.add(key, input.get(key).deepCopy());
+        }
         return row;
     }
 
@@ -99,9 +118,8 @@ final class NpcVoiceEnvelopeStore {
             if (rows.size() > MAX_RECORDS) throw new IllegalArgumentException("envelope_record_limit");
             for (var entry : rows.entrySet()) {
                 JsonObject row = entry.getValue().getAsJsonObject();
-                if (!row.keySet().equals(FIELDS) || !entry.getKey().equals(string(row, "eventId"))
+                if (!row.keySet().equals(metadata(row).keySet()) || !entry.getKey().equals(string(row, "eventId"))
                         || !maid.toString().equals(string(row, "listenerId"))) throw new IllegalArgumentException();
-                metadata(row);
             }
             return rows;
         } catch (RuntimeException invalid) { throw new IOException("envelope_file_unavailable", invalid); }

@@ -110,7 +110,10 @@ final class NativeMaidSpeech implements AutoCloseable {
             var c=current.getConnectionOf(p.getUniqueId());if(c!=null&&c.isInstalled()&&c.isConnected()&&!c.isDisabled())result.put(p.getUniqueId(),new Stamp(p,p.getWorld().getUID()));
         }return result;
     }
-    void reply(EntityMaid maid,String operation,String text,Set<UUID> allowed){submit(maid,"r_"+UUID.nameUUIDFromBytes(operation.getBytes(java.nio.charset.StandardCharsets.UTF_8)),text,"reply",allowed);}
+    void reply(EntityMaid maid,String operation,String text,Set<UUID> allowed){submit(maid,MaidReplyReceipt.requestId(operation),text,"reply",allowed);}
+    JsonObject replyState(EntityMaid maid,String operation,String spoken){
+        return MaidReplyReceipt.read(receipts,maid.getUUID(),maid.getOwnerUUID(),operation,spoken,describe(maid));
+    }
     boolean readyFor(EntityMaid maid,Player listener){
         var settings=maid.getAiChatManager();
         boolean packSite=requiredSoundPack!=null && PersonalMaidDialogue.SITE.equals(settings.ttsSite);
@@ -121,7 +124,7 @@ final class NativeMaidSpeech implements AutoCloseable {
     String socialReply(EntityMaid maid,String operation,String text,Set<UUID> audience){
         if(text==null||text.isBlank()||text.length()>280||audience.stream().map(Bukkit::getPlayer)
                 .noneMatch(player->player!=null&&readyFor(maid,player)))return null;
-        String id="r_"+UUID.nameUUIDFromBytes(operation.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String id=MaidReplyReceipt.requestId(operation);
         submit(maid,id,text,"social_reply",audience);
         return id;
     }

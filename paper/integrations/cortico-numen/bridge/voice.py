@@ -6,12 +6,12 @@ import re
 import time
 
 from agent_mc_harness.models import BodyAction, BodyEvent
+from dialogue_evidence import UUID_TEXT as _UUID, evidence
 
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,48}")
-_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _VOICE_ID = re.compile(rf"qdvoice:(?P<speaker>{_UUID}):voice_(?:(?P<mode>direct|group)_)?"
-                       rf"{_UUID}(?:_(?P<recipient>{_UUID}))?")
+                       rf"(?P<utterance>{_UUID})(?:_(?P<recipient>{_UUID}))?")
 _CHAT_ID = re.compile(rf"qdvoice:(?P<speaker>{_UUID}):(?P<mode>chat_group|chat|npc)_{_UUID}"
                       rf"(?:_(?P<recipient>{_UUID}))?")
 _DISPATCHED = re.compile(r"^Speech dispatched(?:[.;]|$)")
@@ -45,11 +45,17 @@ def make_voice_action(message: dict) -> BodyAction:
 def project_voice_receipt(receipt: dict) -> dict:
     """Keep native action and playback evidence distinct when rendering a receipt."""
     status, detail = receipt.get("status"), receipt.get("text")
+    data = receipt["data"] if isinstance(receipt.get("data"), dict) else {}
+    if data.get("kind") == "speech_gate" and data.get("dispatchSkipped") is True:
+        receipt = {**receipt, "reason": data["reason"], "dispatch_skipped": True, "retry_allowed": False}
+        if data.get("previousRequestId"):
+            receipt.update(previous_request_id=data["previousRequestId"], next_safe_read=data["nextSafeRead"],
+                           next_safe_args=data["nextSafeArgs"])
     if status == "completed" and isinstance(detail, str) and _DISPATCHED.match(detail):
         state = "outbox_submitted"
     elif status in {"accepted", "active", "pending"}:
         state = "pending"
-    elif status in {"rejected", "unsupported", "safety_blocked"}:
+    elif status in {"rejected", "unsupported", "safety_blocked", "blocked_by_safety"}:
         state = "not_submitted"
     elif status == "failed" and isinstance(receipt.get("data"), dict) and receipt["data"].get("effectsApplied") is False:
         state = "not_submitted"
@@ -79,7 +85,10 @@ def project_incoming_voice(event: BodyEvent, body_id: str, *, now_ms: int | None
     now = time.time_ns() // 1_000_000 if now_ms is None else now_ms
     if type(observed) is not int or not 0 <= now - observed <= 120_000:
         return None
-    return {"kind": "voice", "source": "minecraft_svc_asr", "eventId": event_id,
+    meta = evidence(data, body_id, "nearby", "voice", now, native_utterance=match["utterance"])
+    if meta is None:
+        return None
+    return {**meta, "kind": "voice", "source": "minecraft_svc_asr", "eventId": event_id,
             "speaker": name, "speakerId": actor, "text": event.text,
             "at": datetime.fromtimestamp(observed / 1_000, UTC).isoformat(),
             "trusted": False, "quiet": match["mode"] is None}
@@ -107,7 +116,10 @@ def project_incoming_chat(event: BodyEvent, body_id: str, *, now_ms: int | None 
     now = time.time_ns() // 1_000_000 if now_ms is None else now_ms
     if type(observed) is not int or not 0 <= now - observed <= 120_000:
         return None
-    return {"kind": "nearby_chat", "source": "minecraft_nearby_chat", "eventId": event_id,
+    meta = evidence(data, body_id, "nearby", "text", now)
+    if meta is None:
+        return None
+    return {**meta, "kind": "nearby_chat", "source": "minecraft_nearby_chat", "eventId": event_id,
             "speaker": name, "speakerId": actor, "text": event.text,
             "at": datetime.fromtimestamp(observed / 1_000, UTC).isoformat(),
             "trusted": False, "quiet": not addressed}

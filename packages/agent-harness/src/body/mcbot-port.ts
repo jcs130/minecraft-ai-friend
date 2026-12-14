@@ -10,7 +10,7 @@
  * Safety: a request is sent once. RESULT_UNKNOWN / timeouts are reported as `unknown`; nothing is replayed automatically
  * (the plugin replays a cached reply only for an identical (task, seq) and never re-executes, but we still don't rely on it).
  */
-import type { NumenBodyFacts, NumenBodyPort } from '../../../agent-mc-world/src/client/numen-client.ts';
+import type { NumenBodyFacts, NumenBodyPort } from 'agent-mc-world/client';
 import type { NumenPortEvent, NumenPortExtensions } from './numen.ts';
 import type { BodyEventKind } from './types.ts';
 
@@ -89,8 +89,9 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
   private bodyState: 'alive' | 'dead' | null = null;
   private seq = 0;
   private taskId = 0;
+  private taskEnded = false;
   private readonly pending = new Map<number, Pending>();
-  private readonly jobs = new Map<string, { id: string; tool: string }>();
+  private readonly jobs = new Map<string, { id: string; tool: string; seq: number }>();
   private readonly ledger = new Map<string, Outcome>();
   private readonly listeners = new Set<(e: PortEvent) => void>();
   private stateWaiters: Array<(m: Record<string, unknown>) => void> = [];
@@ -132,6 +133,7 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
     if (uuid && this.uuid && uuid !== this.uuid) throw new Error('mcbot companion UUID differs from the configured identity');
     if (uuid) this.uuid = uuid;
     if (ready) {
+      this.taskEnded = false;
       this.taskId = Date.now();
       this.send({ kind: 'task_begin', task_id: this.taskId, read_only: false, autonomous: true, body_id: this.bodyId });
     }
@@ -148,10 +150,14 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
 
 
   async cancel(_reason: string) {
+    if (!this.attached || !this.taskId) return { ok: false, text: 'No active mcbot task' };
     const ack = this.waitState(['cancel_ack'], this.options.timeoutMs ?? 10_000).catch(() => null);
     this.send({ kind: 'cancel', task_id: this.taskId || 0 });
     const m = await ack;
-    return { ok: !!m, text: m ? String(m.text ?? 'cancel submitted') : 'cancel not acknowledged' };
+    // McbotPaper.cancel_ack only acknowledges submission. Its stop() closes the task, not every in-flight job.
+    if (m) this.taskEnded = true;
+    return { ok: !!m && this.pending.size === 0 && this.jobs.size === 0,
+      text: m ? String(m.text ?? 'cancel submitted') : 'cancel not acknowledged' };
   }
 
   async catalog() {
@@ -167,6 +173,12 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
     if (!MCBOT_TOOLS[tool]) return { text: `UNSUPPORTED_TOOL: ${tool}`, failed: true, meta: { backend: 'mcbot', requestId: id, state: 'blocked' } };
     if (!this.attached) return { text: 'mcbot port not connected', failed: true, meta: { backend: 'mcbot', requestId: id, state: 'blocked' } };
     signal?.throwIfAborted();
+    if (this.taskEnded) {
+      if (this.pending.size || this.jobs.size) return this.unknown(id, 'prior cancellation still awaiting job results');
+      this.taskId = Math.max(this.taskId + 1, Date.now());
+      this.taskEnded = false;
+      this.send({ kind: 'task_begin', task_id: this.taskId, read_only: false, autonomous: true, body_id: this.bodyId });
+    }
     const seq = ++this.seq;
     const out = new Promise<Outcome>(resolve => {
       const timer = setTimeout(() => { this.pending.delete(seq); resolve(this.unknown(id, 'reply timed out')); }, this.options.timeoutMs ?? 10_000);
@@ -174,6 +186,9 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
     });
     this.send({ kind: 'tool_call', seq, task_id: this.taskId, tool, args, accept: true, ...(this.bodyId ? { body_id: this.bodyId } : {}) });
     const o = await out;
+    // A synchronous bridge may deliver job_event before this promise resumes.
+    const early = this.ledger.get(id);
+    if (early) return early;
     this.ledger.set(id, o);
     return o;
   }
@@ -183,17 +198,21 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
   }
 
   async observe() {
+    const sampledAt = Date.now();
     const o = await this.call({ id: `obs-${Date.now()}-${this.seq + 1}`, tool: 'status', args: { details: false } });
-    return { text: o.text, sampledAt: Date.now(), uuid: this.uuid ?? '', server: this.options.serverId };
+    return { text: o.text, sampledAt, uuid: this.uuid ?? '', server: this.options.serverId };
   }
 
   async facts(): Promise<NumenBodyFacts | null> {
+    // The plugin does not timestamp its reply. Bound its age from the start of this read.
+    const sampledAt = Date.now();
     const o = await this.call({ id: `facts-${Date.now()}-${this.seq + 1}`, tool: 'status', args: {} });
     const d = o.data as Record<string, unknown> | undefined;
-    if (o.failed || !d || typeof d.x !== 'number') return null;
-    this.lastStatus = { data: d, at: Date.now() };
-    return { uuid: this.uuid ?? '', server: this.options.serverId, sampledAt: Date.now(), health: Number(d.hp), maxHealth: 20, food: Number(d.food),
-      dimension: String(d.dimension), position: [Number(d.x), Number(d.y), Number(d.z)], workPending: [...this.jobs.values()].length > 0 };
+    if (o.failed || !d || ![d.x, d.y, d.z, d.hp, d.food].every(Number.isFinite) || typeof d.dimension !== 'string') return null;
+    this.lastStatus = { data: d, at: sampledAt };
+    return { uuid: this.uuid ?? '', server: this.options.serverId, sampledAt, health: Number(d.hp), maxHealth: 20, food: Number(d.food),
+      // Toolbox.status encodes Bukkit World.getKey() under the legacy "dimension" field.
+      dimension: d.dimension, worldKey: d.dimension, position: [Number(d.x), Number(d.y), Number(d.z)], workPending: this.jobs.size > 0 };
   }
 
   private onMessage(m: Record<string, unknown>): void {
@@ -211,7 +230,7 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
     if (kind === 'tool_result') {
       const seq = Number(m.seq);
       const p = this.pending.get(seq);
-      if (!p) return;
+      if (!p || m.seq !== seq || (m.tool !== undefined && m.tool !== p.tool)) return;
       clearTimeout(p.timer); this.pending.delete(seq);
       const text = String(m.feedback ?? '');
       const state = m.ok === true ? 'completed' : /^RESULT_UNKNOWN/.test(text) ? 'unknown' : 'blocked';
@@ -220,19 +239,23 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
       return;
     }
     if (kind === 'job_ack') {
-      const p = this.pending.get(Number(m.seq));
-      if (!p) return;
-      clearTimeout(p.timer); this.pending.delete(Number(m.seq));
-      this.jobs.set(String(m.job_id), { id: p.id, tool: p.tool });
+      const seq = Number(m.seq);
+      const p = this.pending.get(seq);
+      if (!p || m.seq !== seq || m.tool !== p.tool || typeof m.job_id !== 'string' || !m.job_id
+        || this.jobs.has(m.job_id)) return;
+      clearTimeout(p.timer); this.pending.delete(seq);
+      this.jobs.set(m.job_id, { id: p.id, tool: p.tool, seq });
       p.resolve({ text: String(m.text ?? 'ACCEPTED'), meta: { backend: 'mcbot', requestId: p.id, state: 'partial', jobId: m.job_id, tool: p.tool } });
       return;
     }
     if (kind === 'job_event') {
       const job = this.jobs.get(String(m.job_id));
-      if (!job) return;
+      if (!job || typeof m.job_id !== 'string' || m.seq !== job.seq || m.tool !== job.tool
+        || !['done','cancelled','failed'].includes(String(m.phase))) return;
       this.jobs.delete(String(m.job_id));
       const phase = String(m.phase);
-      const state = phase === 'done' ? 'completed' : phase === 'cancelled' ? 'cancelled' : 'blocked';
+      const state = /^RESULT_UNKNOWN/.test(String(m.text)) ? 'unknown'
+        : phase === 'done' ? 'completed' : phase === 'cancelled' ? 'cancelled' : 'blocked';
       const outcome: Outcome = { text: String(m.text ?? phase), ...(state !== 'completed' ? { failed: true as const } : {}), meta: { backend: 'mcbot', requestId: job.id, state, tool: job.tool },
         ...(m.data && typeof m.data === 'object' ? { data: m.data as Record<string, unknown> } : {}) };
       this.ledger.set(job.id, outcome);

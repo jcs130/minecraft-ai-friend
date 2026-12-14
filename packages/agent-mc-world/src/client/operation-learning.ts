@@ -52,6 +52,9 @@ export class ClientOperationLearning {
     const method = own&&reference?.revision===own[2] ? {id:own[1],revision:own[2]}
       : script&&typeof args.code==='string' ? {id:typeof args.name==='string'?args.name:'inline-script',revision:createHash('sha256').update(args.code).digest('hex')} : undefined;
     return this.safe(()=>{
+      // Mixed tools can poll the same execution ID. Only the originating action
+      // owns the trial; recordExecution still reconciles a terminal read.
+      if (tool.readOnlyCall && tool.readOnlyCall(structuredClone(args)) !== false) return null;
       const facts=this.facts(), scope=facts?.experience?.scope ?? this.fallbackScope();
       const before=facts?.experience?.observation ?? null;
       const cited=tool.name.endsWith('_do') && args.lessonRef!==undefined;

@@ -41,7 +41,7 @@ export async function startHarnessServer(options: HarnessServerOptions): Promise
   const config = { ...base, enabled: true, execute: true, exclusive: env.AGENT_HARNESS_EXCLUSIVE === undefined ? true : base.exclusive };
   const agents = loadAgentConfigs(env);
 
-  const world = await import('../../../agent-mc-world/src/client/index.ts');
+  const world = await import('agent-mc-world/client');
   const logger = worldLogger(log);
   let clientOptions: ConstructorParameters<typeof world.MinecraftAgentClient>[0];
   let fake: ReturnType<typeof createFakeWorld> | null = null;
@@ -90,7 +90,7 @@ export async function startHarnessServer(options: HarnessServerOptions): Promise
 }
 
 type LogFn = (message: string, data?: Record<string, unknown>) => void;
-function worldLogger(log: LogFn, area = 'body'): import('../../../agent-mc-world/src/client/contracts.ts').Logger {
+function worldLogger(log: LogFn, area = 'body'): import('agent-mc-world/contracts').Logger {
   const emit = (level: string, msg: string, options?: { data?: unknown }) => {
     if (level === 'warn' || level === 'error' || level === 'info') log(`[${area}] ${msg}`, options?.data && typeof options.data === 'object' ? options.data as Record<string, unknown> : undefined);
   };

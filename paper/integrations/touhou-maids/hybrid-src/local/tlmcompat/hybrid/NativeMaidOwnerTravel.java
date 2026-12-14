@@ -48,6 +48,13 @@ final class NativeMaidOwnerTravel implements Listener {
     private final Map<UUID, Trip> arriving = new HashMap<>();
     private final Map<UUID, Correction> corrections = new HashMap<>();
 
+    boolean pending(UUID owner, UUID maid) {
+        return includes(pending.get(owner), maid) || includes(arriving.get(owner), maid);
+    }
+    private static boolean includes(Trip trip, UUID maid) {
+        return trip != null && trip.companions().stream().anyMatch(candidate -> candidate.id().equals(maid));
+    }
+
     NativeMaidOwnerTravel(HybridMaidPlugin plugin) {
         this.plugin = plugin;
         Bukkit.getPluginManager().registerEvents(this, plugin);

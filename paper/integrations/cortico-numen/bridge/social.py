@@ -11,6 +11,8 @@ import tempfile
 import time
 from uuid import UUID
 
+from dialogue_evidence import evidence
+
 
 WINDOW_MS = 120_000
 MAX_FILE_BYTES = 8_192
@@ -64,9 +66,15 @@ class _Request:
     text: str
     modes: tuple[str, ...]
     at_ms: int
+    evidence: dict
+
+    @property
+    def window_start(self) -> int:
+        # The original capture can be older than the order. Keep both timestamps.
+        return min(self.at_ms, self.evidence.get("occurredAt", self.at_ms))
 
     def event(self) -> dict:
-        return {"kind": "social_dialogue", "source": "minecraft_social", "eventId": self.request_id,
+        return {**self.evidence, "kind": "social_dialogue", "source": "minecraft_social", "eventId": self.request_id,
                 "speakerId": self.speaker_id, "speaker": self.speaker, "text": self.text,
                 "scope": self.scope, "medium": self.medium, "replyModes": list(self.modes),
                 "at": datetime.fromtimestamp(self.at_ms / 1_000, UTC).isoformat(), "trusted": False}
@@ -109,18 +117,21 @@ class SocialDialogue:
         choices = row.get("replyModes", ["native"])
         if (not _uuid(actor) or actor == self.body_id or not _plain(speaker, 48) or not _plain(message, 400)
                 or scope not in SCOPES or medium not in ("text", "voice") or type(at_ms) is not int or not 0 < at_ms <= now
-                or (require_fresh and not self._fresh(at_ms, now))
                 or not isinstance(choices, list) or not 1 <= len(choices) <= 3
                 or any(mode not in MODES for mode in choices)):
             return None
-        return _Request(request_id, self.body_id, actor, speaker, scope, medium, message,
-                        tuple(mode for mode in MODES if mode in choices), at_ms)
+        meta = evidence(row, self.body_id, scope, medium, now)
+        if meta is None:
+            return None
+        request = _Request(request_id, self.body_id, actor, speaker, scope, medium, message,
+                           tuple(mode for mode in MODES if mode in choices), at_ms, meta)
+        return request if not require_fresh or self._fresh(request.window_start, now) else None
 
     def scan(self) -> tuple[dict, ...]:
         if not self._ready():
             return ()
         now = _now_ms()
-        self._offered = {key: row for key, row in self._offered.items() if self._fresh(row.at_ms, now)}
+        self._offered = {key: row for key, row in self._offered.items() if self._fresh(row.window_start, now)}
         limit = min(MAX_PER_SCAN, MAX_PENDING - len(self._offered))
         if limit <= 0:
             return ()
@@ -164,6 +175,7 @@ class SocialDialogue:
         status = result.get("status")
         if (type(result.get("schemaVersion")) is not int or result.get("kind") != "social_dialogue"
                 or any(result.get(key) != value for key, value in submitted.identity().items())
+                or any(result[key] != value for key, value in submitted.evidence.items() if key in result)
                 or status not in ("answered", "failed", "silent")):
             return self._state(submitted.request_id, "unknown", reason="invalid_server_receipt")
         fields = {"scope": submitted.scope}
@@ -199,7 +211,7 @@ class SocialDialogue:
         if outcome:
             return outcome
         any_submission = any(self._file(request_id, suffix).exists() for suffix in ("answer", "sending", "result"))
-        if not self._fresh(row.at_ms, now):
+        if not self._fresh(row.window_start, now):
             status = "unknown" if any_submission else "expired"
             return self._state(request_id, status, reason="reply_window_elapsed")
         return self._state(request_id, "accepted" if any_submission else "awaiting_answer", scope=row.scope)

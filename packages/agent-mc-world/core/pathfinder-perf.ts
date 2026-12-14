@@ -1,3 +1,4 @@
+/// <reference path="./pathfinder-lib.d.ts" />
 /**
  * mineflayer-pathfinder 的运行时补丁，涵盖搜索缓存与移动约束。
  *

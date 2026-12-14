@@ -8,6 +8,8 @@ export type SvcAsrMode = 'auto' | 'managed' | 'external' | 'off';
 
 export interface SimpleVoiceChatAsrConfig {
   mode?: SvcAsrMode;
+  /** wav-http is an existing local service only. Never spawn a Whisper process for this protocol. */
+  protocol?: 'whisper' | 'wav-http';
   executable?: string;
   model?: string;
   host?: string;
@@ -146,7 +148,7 @@ function diagnosticUrl(raw: string | null): string | null {
 export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPlan {
   const asr = cfg.asr ?? {};
   const rawMode = asr.mode;
-  const mode: SvcAsrMode =
+  const mode: SvcAsrMode = asr.protocol === 'wav-http' && rawMode !== 'off' ? 'external' :
     rawMode === 'managed' || rawMode === 'external' || rawMode === 'off' ? rawMode : 'auto';
   const executable = trimOr(asr.executable);
   const model = trimOr(asr.model);
@@ -198,7 +200,9 @@ export function resolveSvcAsrPlan(cfg: SimpleVoiceChatConfig): ResolvedSvcAsrPla
   const localOrigin = isLoopbackHost(host) ? new URL(`http://${formatUrlHost(host)}:${port}`).origin : null;
   const candidateEndpoint = explicitEndpoint || (canDeriveLocalEndpoint && localOrigin ? `${localOrigin}/inference` : '');
   const endpointUrl = parseHttpUrl(candidateEndpoint);
-  const endpoint = endpointUrl ? candidateEndpoint : null;
+  const endpoint = endpointUrl && (asr.protocol !== 'wav-http' ||
+    (endpointUrl.protocol === 'http:' && isLoopbackHost(endpointUrl.hostname) && !endpointUrl.username
+      && !endpointUrl.password && !endpointUrl.search && !endpointUrl.hash)) ? candidateEndpoint : null;
   const explicitHealth = trimOr(asr.healthUrl);
   const healthUrl = explicitHealth ? parseHttpUrl(explicitHealth)?.toString() ?? null
     : endpointUrl ? new URL('/health', endpointUrl).toString() : null;
