@@ -24,6 +24,7 @@ from tracked_travel import project_travel, read_travel, skipped_travel, tracked_
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
+from craft_fence import CRAFT, craft_conflict, stopped_recipe, unresolved
 from speech_gate import NearbySpeech
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
@@ -222,8 +223,14 @@ async def serve(file):
     async def idle_sample():
         from autonomy import idle_owned_body
         def locally_idle():
+            # A stopped recipe only clears the local occupancy check. Every
+            # independent dispatch still needs fresh native idle on this lease.
+            stopped = None
+            if (skills.latest and skills.state().get("status") == "unknown"
+                    and stopped_recipe(body.port, skills.latest)):
+                stopped = skills.latest
             return idle_owned_body(owns_social_body, actions_in_flight, skills, journal, body_id,
-                                   checked_columns=columns.pending)
+                                   checked_columns=columns.pending, stopped_parent=stopped)
         if not locally_idle():
             return None
         port = body.port
@@ -233,7 +240,9 @@ async def serve(file):
 
     async def unavailable_walk(rid, *, target=None, sequence=False):
         pending = next(columns.outstanding(), None)
-        if not pending:
+        # Keep the same native gate even when there is no unfinished walk.
+        craft = unresolved(journal, body_id) if not pending and skills.state().get("status") == "unknown" else ()
+        if not pending and not craft:
             return None
         conflict = columns.conflict(target) if target is not None else (pending if sequence else None)
         evidence = await idle_sample() if not conflict else None
@@ -241,7 +250,7 @@ async def serve(file):
             return None
         return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                 "reason": "original_action_still_unverified", "retry_allowed": False,
-                "original_request_id": conflict or pending,
+                "original_request_id": conflict or pending or craft[0],
                 "nextCheck": "勿重试或换编号。保留原单，等新回执或控制变化。可以整理现有记录和计划。"}
 
     async def dispatch(message, arrived=None):
@@ -265,6 +274,8 @@ async def serve(file):
                 return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
             steps = message.get("steps")
             if saved_action(rid) is None and isinstance(steps, list):
+                if blocked := craft_conflict(journal, body_id, rid, steps=steps):
+                    return blocked
                 moves = any(isinstance(s, dict) and s.get("skill") == "goto" for s in steps)
                 if blocked := await unavailable_walk(rid, sequence=moves):
                     return blocked
@@ -344,8 +355,8 @@ async def serve(file):
                     result = gameplay_receipt(action, await body.result(rid), body_id)
                 # Restoring a request in a fresh adapter can return an empty
                 # unknown. Do not overwrite a durable walk fingerprint with it.
-                if (action.name == DIRECT_WALK and original and not original.terminal
-                        and result.status == "unknown" and original.data and not result.data):
+                if (action.name in (DIRECT_WALK, CRAFT) and original and not original.terminal
+                        and result.status == "unknown" and original.data and (not result.data or action.name == CRAFT)):
                     result = original
                 if result != original:
                     result = settle_once(result, team=team_travel(action))
@@ -398,6 +409,8 @@ async def serve(file):
             existing = journal.receipt(body_id, rid)
             return receipt_view(action, existing or
                                 {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
+        if blocked := craft_conflict(journal, body_id, rid, verb=verb):
+            return blocked
         if action.verb == "native" and action.name == TRADE and (pending := attempts.pending_trades()):
             original_id = pending[0]
             skipped = body.receipt(rid, action.verb, "blocked_by_safety",

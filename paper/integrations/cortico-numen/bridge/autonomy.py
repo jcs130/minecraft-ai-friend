@@ -1,14 +1,16 @@
 """Local gate only. Never calls a game operation or reconciles a receipt."""
 
 
-def idle_owned_body(owns, actions, skills, journal, body_id, *, checked_columns=()):
+def idle_owned_body(owns, actions, skills, journal, body_id, *, checked_columns=(), stopped_parent=None):
     if not owns() or actions or skills.busy:
         return False
     current = skills.state()
     if current.get("status") != "idle" and (
         current.get("terminal") is not True or current.get("status") not in {"completed", "failed", "rejected", "cancelled"}
     ):
-        return False
+        if (not stopped_parent or current.get("status") != "unknown" or current.get("terminal") is not False
+                or current.get("request_id") != stopped_parent):
+            return False
     # Inspect only the current head. Historical unknowns stay in the journal
     # and must still be checked by their original IDs before any related work.
     head = journal.db.execute("SELECT id FROM dispatch WHERE body=? ORDER BY rowid DESC LIMIT 1",
