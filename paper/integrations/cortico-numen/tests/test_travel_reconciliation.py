@@ -96,8 +96,15 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
             text = "ok\nstdout:\n" + ("MC_TRAVEL_REQUEST " + json.dumps(evidence) if evidence else "no receipt")
             return ActionReceipt(request_id=action.request_id, verb="command", status="completed", terminal=True, text=text)
 
+        body.port.attached, body.port.owned_epoch, body.port.lease_mode = True, body.port.epoch, "harness"
+
         async def snapshot():
-            return BodySnapshot(life_state="alive", position=self.position, dimension=ARRIVAL["dimension"])
+            facts = dict(protocol="qiandengji-hosted-body/v1", bodyKind="numen", roleUuid=BODY,
+                         name=config["name"], serverId=config["serverId"], mode="harness", ready=True,
+                         fenced=True, epoch=body.port.epoch, dimension=ARRIVAL["dimension"],
+                         position=[self.position[a] for a in "xyz"])
+            return BodySnapshot(life_state="alive", position=self.position, dimension=ARRIVAL["dimension"],
+                                raw={"facts": facts})
 
         inbox = io.StringIO("".join(json.dumps(message) + "\n" for message in messages))
         with (patch.object(body, "act", act), patch.object(body, "snapshot", snapshot),
@@ -122,7 +129,12 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.exchange("result"))["result"], gate)
         self.assertEqual((await self.exchange(line="/mycli goto guild"))["error"], "request_id_conflict")
         self.assertEqual((await self.exchange("result", ORIGINAL))["result"]["status"], "completed")
-        self.assertEqual((await self.exchange("status"))["result"]["snapshot"]["position"], FAR)
+        snapshot = (await self.exchange("status"))["result"]["snapshot"]
+        self.assertEqual(snapshot["position"], FAR)
+        self.assertEqual(snapshot["worldKey"], ARRIVAL["dimension"])
+        self.assertEqual(snapshot["ownerId"], "test-owner")
+        self.assertRegex(snapshot["generation"], "^[0-9a-f]{64}$")
+        self.assertNotIn("raw", snapshot)
         self.assertEqual(self.calls, [old_query])
         fresh = (await self.exchange(request_id=EXPLICIT))["result"]
         self.assertEqual((fresh["request_id"], fresh["status"]), (EXPLICIT, "completed"))

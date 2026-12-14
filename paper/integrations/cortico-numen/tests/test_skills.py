@@ -38,6 +38,9 @@ class Body:
     async def snapshot(self):
         return BodySnapshot(life_state="alive", dimension="minecraft:overworld", position=self.position)
 
+    def observation_scope(self, sample):
+        return dict(worldKey=sample.dimension, worldUuid=None, instanceId=None, generation="synthetic-lease")
+
     def restore_request(self, action):
         self.original = action
 
