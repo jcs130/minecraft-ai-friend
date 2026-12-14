@@ -1,0 +1,15 @@
+"""Run the same audience policy used by the SVC entity channel without a server."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parent
+sys.path.insert(0, str(root.parent))
+from build import jdk
+
+with tempfile.TemporaryDirectory(dir=root) as tmp:
+    subprocess.run([jdk("javac"), "--release", "25", "-d", tmp, "-encoding", "UTF-8",
+                    root / "src/main/java/city/qideng/voice/VoiceGate.java",
+                    root / "src/test/java/city/qideng/voice/VoiceGateTest.java"], check=True)
+    subprocess.run([jdk("java"), "-cp", tmp, "city.qideng.voice.VoiceGateTest"], check=True)

@@ -1,0 +1,38 @@
+# 栖灯近场语音 · P3
+
+此插件只处理玩家在本次会话中主动开启的居民回复。居民插件先私发文字。安装 [Simple Voice Chat Bukkit 2.6.25](https://modrinth.com/plugin/simple-voice-chat/version/5OqsnSs7) 且客户端完成语音连接后，才有额外的声音。默认用合成的双音铃声测试通道。居民、语音模块或 SVC 缺席时，其他模块仍可独立运行。
+
+## 原版与语音玩家
+
+- `/qdvoice status` 查看本人的状态。新会话默认 `OPT_OUT`。
+- `/qdvoice on` 允许本次会话听取居民提示音或已配置的本机合成语音。离线或换世界后需重新选择。`/qdvoice off` 即时退出。
+- `/qdvoice mute` 和 `/qdvoice unmute` 控制本插件静音。再次执行 `on` 不解除静音。`/qdvoice stop` 打断当前轮次。SVC 传来本人的麦克风发言事件时也打断。插件不读取麦克风载荷。
+- `/qdvoice test` 私发固定文字。已同意且有可用连接时，从 12 格内最近的可见村民发出一秒合成铃声，仅请求者可听。`/qdr talk r01 hello` 等居民对话沿用原有权限和可见性限制。
+
+`voicechat` 与 `QidengResidents` 均为软依赖。只处理 `ResidentSpeechEvent` 指定的单一听者。每次发送都核验 UUID、居民身体与代次、在线、权限、可见性、同世界、静音及实际 SVC 连接。半径取 12 格与 SVC 服务端距离的较小值。所有 SVC 小组参与者都拒绝接收。SVC 客户端自己的音量与本地静音由客户端处理，服务器不能据此证明实际听见。
+
+使用官方 [SVC 插件接口](https://modrepo.de/minecraft/voicechat/api/getting_started) 创建实体频道。单线程池有 12 个排队位置，每个听者最多一轮，最多 12 轮，3 秒未完成编码即取消。后台生成 PCM 并编码，主线程每 tick 交替发送 3 和 2 个 20 ms 帧。被新轮次取代、打断、发言人失效、分组、连接不可用、玩家退出或插件关闭时，令旧票失效，停止后续发送，取消后台任务。编码器、探针解码器在 finally 关闭。SVC 已发出的网络包无法撤回。
+
+本机可信语音插件可依赖 `QidengVoice` 后通过 Bukkit ServicesManager 注册 `city.qideng.voice.SpeechSynthesizer`，只在授权后收到一条居民回复，交回单声道 48 kHz signed PCM，最长 6 秒。提供方必须支持中断，不保留或转发输入和音频。未注册时不向合成器传递对白，使用铃声。当前没有接入 Paraformer、MOSS Nano 或真实语音识别。
+
+## 复验
+
+在 `paper/qideng` 执行，需 JDK 25、Python 3.10+。离线策略测试不联网。只在明确同意 [Minecraft EULA](https://aka.ms/MinecraftEULA) 后运行第二条命令。
+
+```sh
+python -B voice/test.py
+python -B voice/replay.py --accept-eula --cache .lab
+```
+
+第二条命令核验 Paper、原版与 SVC 的 SHA-256，构建核心、居民和语音模块，在 Windows 或 Linux 顺序新建两个回环测试服。每个服使用独立目录、白名单与随机空闲端口。当前脚本不会连接其他游戏服。预先下载时将 SVC 放在缓存根目录，文件名 `voicechat-bukkit-2.6.25.jar`，SHA-256 为 `f39f2e840873aa08e0ccec733fdc824ed4c3b9282e027fd6f18a79006eebad20`。只需构建时使用以下命令。
+
+```sh
+python -B build.py residents --cache .lab
+python -B build.py voice --extra residents/build/qideng-residents.jar --extra .lab/voicechat-bukkit-2.6.25.jar --cache .lab
+```
+
+有 SVC 的一轮在首次启动前写入 `server.properties` 的 `server-ip=127.0.0.1`。按 [SVC 服务端配置](https://modrepo.de/minecraft/voicechat/wiki/server_config) 在 `plugins/voicechat/voicechat-server.properties` 设置 `bind_address=127.0.0.1`、`port=<独占的空闲 UDP 端口>`、`voice_host=127.0.0.1:<同一端口>`、`force_voice_chat=false`、`allow_recording=false`，每项一行。脚本核验实际监听地址及退出后端口释放。不要转发端口。
+
+控制台 `qdvoice codec` 仅在内存用 SVC 编解码 50 帧合成铃声，检查非零信号与 48,000 个解码样本。`codec_ms` 是整段编解码时长。`qdvoice status` 的 `submitted` 统计首帧提交次数，`last_first_frame_ms` 表示最后一次从收到事件到服务端提交首帧的时间，未提交时值为 -1。客户端是否听见和首音时延需另行实测。
+
+两轮均以原版协议 777 测试身份检查文字回退，不模拟客户端完成 SVC 登录。真实收听验收还需在单机回环配置下用不同测试身份分别核对近处同意者、远处、未同意、静音、组内、无语音客户端，再检查播放中打断与离开。只记合成场景的判定和时延，不上传日志、录音、原始话语或私人对话。

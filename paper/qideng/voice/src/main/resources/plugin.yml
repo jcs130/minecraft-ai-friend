@@ -1,0 +1,14 @@
+name: QidengVoice
+main: city.qideng.voice.QidengVoice
+version: '0.3.0'
+api-version: '26.3'
+softdepend: [voicechat, QidengResidents]
+commands:
+  qdvoice:
+    description: 个人近场提示音与文字回退
+    usage: /qdvoice status|on|off|mute|unmute|test|stop
+permissions:
+  qideng.voice.use:
+    default: true
+  qideng.voice.codec:
+    default: op
