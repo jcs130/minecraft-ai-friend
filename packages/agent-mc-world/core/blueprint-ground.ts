@@ -1,7 +1,44 @@
+import type { NormalizedBlueprint } from './blueprint.ts';
 import type { Bot } from 'mineflayer';
 import type { BlueprintSite } from './skill-context.ts';
 import { isAirState, isStructureVoidState, type PositionXYZ } from './blueprint.ts';
 import { blockAtCell, AIR_NAMES, isReplaceableClutter } from './cell-facts.ts';
+
+/** Supplied by an extension after checking the current grant, realm and owner.
+ * groundBlockY is the surface cell, standingY the air cell above it. */
+export interface ResidentialGrade {
+  min: readonly number[];
+  max: readonly number[];
+  groundBlockY: number;
+  standingY: number;
+  margin?: number;
+}
+
+/** An optional, read-only candidate for a surface house. Never bind or move
+ * the project. Do not relocate an unrelated site or reshape a linear work. */
+export function residentialAnchor(
+  blueprint: NormalizedBlueprint, grade: ResidentialGrade | undefined,
+  requested?: Readonly<PositionXYZ> | null,
+): PositionXYZ | null {
+  if (!grade || blueprint.site_mode !== 'new') return null;
+  const [w,h,d] = blueprint.size_xyz;
+  const { min, max, groundBlockY: y, standingY, margin = 0 } = grade;
+  if (w < 3 || h < 3 || d < 3 || min.length !== 3 || max.length !== 3
+    || ![...min, ...max, margin, y, standingY].every(Number.isSafeInteger)
+    || margin < 0 || standingY !== y+1 || y < min[1] || y+h-1 > max[1]) return null;
+  const x0 = min[0]+margin, x1 = max[0]-margin-w+1;
+  const z0 = min[2]+margin, z1 = max[2]-margin-d+1;
+  if (x0 > x1 || z0 > z1) return null;
+  if (requested && (requested[0] < min[0] || requested[0]+w-1 > max[0]
+    || requested[2] < min[2] || requested[2]+d-1 > max[2])) return null;
+  let floor = 0;
+  for (const row of blueprint.layers[0]) for (const block of row)
+    if (!isStructureVoidState(block) && !isAirState(block)) floor++;
+  if (floor < Math.max(5, w*d*0.4)) return null;
+  if (requested && requested[0] >= x0 && requested[0] <= x1 && requested[2] >= z0 && requested[2] <= z1)
+    return [requested[0], y, requested[2]];
+  return [Math.floor((x0+x1)/2), y, Math.floor((z0+z1)/2)];
+}
 
 // Natural ground only. Roofs, floors, log piles and foliage are not a datum.
 const soil = new Set(['grass_block', 'dirt', 'coarse_dirt', 'rooted_dirt', 'podzol', 'mycelium',
@@ -12,10 +49,18 @@ const soil = new Set(['grass_block', 'dirt', 'coarse_dirt', 'rooted_dirt', 'podz
  * catches new sites; the untouched ring still works after someone cleared a pit.
  * Do not treat missing chunks as votes in favour of digging or report hidden
  * blocks. Return a suggestion only; relocating a binding is a separate action. */
-export function buriedBlueprintNote(bot: Bot, site: BlueprintSite, anchor: Readonly<PositionXYZ>): string | null {
+export function buriedBlueprintNote(bot: Bot, site: Pick<BlueprintSite, 'key' | 'blueprint' | 'anchor' | 'residentialGrade'>, anchor: Readonly<PositionXYZ>): string | null {
   const [w, h, d] = site.blueprint.size_xyz;
   if (site.blueprint.site_mode !== 'new' || h < 3 || w < 3 || d < 3) return null;
   const [x, y, z] = anchor;
+  const surface = residentialAnchor(site.blueprint, site.residentialGrade, anchor);
+  if (surface && y < surface[1]) {
+    return '「'+site.key+'」基底 Y'+y+' 低于地块地表 Y'+surface[1]+'，未清场、未改绑。'
+      + '齐地试算 at:['+surface.join(',')+']，站立 Y'+(surface[1]+1)+'。地权下界不是地面。'
+      + (site.anchor ? '已有绑定先核对现场，改绑不会搬房子。' : '')
+      + '仅明确设计地下空间才用 allowBuried:true。';
+  }
+  if (typeof bot.blockAt !== 'function') return null;
   const axis = (n: number) => Array.from({ length: Math.min(n, 9) }, (_, i) => Math.round(i * (n-1) / Math.min(n-1, 8)));
   const xs = axis(w), zs = axis(d);
   function ground(wx: number, wz: number): number | null {

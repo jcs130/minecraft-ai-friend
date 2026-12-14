@@ -80,6 +80,7 @@ import { movementReadout, skillControl, waterControlActive, surfacePauseReady, s
 import {followRoute} from './follow-route.ts';
 import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,type FireRoute} from './fire-route.ts';
 import { sendDeduplicatedChat } from './chat-dedup.ts';
+import { needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
 import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight, unsupportedLanding } from './flight.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
@@ -1396,13 +1397,44 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'swap_hands': return skillSwapHands(bot, ctx);
     case 'chat': {
       const next = ctx.batch?.steps[(ctx.batch.index ?? 0) + 1];
-      const needsWindow = call.text.startsWith('/') && consumesOpenWindow(next);
+      const command = call.text.trimStart().startsWith('/');
+      const needsWindow = command && consumesOpenWindow(next);
       const beforeWindow = bot.currentWindow;
       const send = () => sendChat(bot, call.text, chatDispatch, ctx.batch ? { taskId: ctx.batch.taskId, stepIndex: ctx.batch.index } : undefined);
-      const arrival = call.text.startsWith('/') ? inventoryCommand?.(bot, call.text, send, ctx.signal) : undefined;
-      if (arrival) return await arrival;
-      send();
-      publishViewerCastCommand(bot, call.text);
+      // Arm transfer correlation only in the actual send slot. The pacing FIFO
+      // releases the slot synchronously even if the inventory receipt is pending.
+      const dispatch = () => {
+        if (command && (ctx.signal?.aborted || ctx.aborted?.())) throw new Aborted(ctx.abortedBy?.());
+        const arrival = command ? inventoryCommand?.(bot, call.text, send, ctx.signal) : undefined;
+        if (arrival) return arrival;
+        send();
+        publishViewerCastCommand(bot, call.text);
+      };
+      try {
+        if (command && needsCommandPacingWait(bot)) {
+          const client = bot._client, world = readWorldIdentity(bot), scope = ctx.search?.scope();
+          const arrival = await withCommandPacing(bot, ctx.signal, () => {
+            const current = ctx.search?.scope(), identity = readWorldIdentity(bot);
+            if (client !== bot._client || (client?.state != null && client.state !== 'play')
+              || world.revision !== identity.revision || world.dimensionType !== identity.dimensionType
+              || current?.connectionGeneration !== scope?.connectionGeneration || current?.realm !== scope?.realm
+              || current?.dimension !== scope?.dimension || bot.currentWindow !== beforeWindow
+              || nativeBodyBlockedReason(bot, 'chat')) {
+              throw new SkillBlocked('排队期间连接、世界或窗口状态已变，命令未发送。', [], 'local', 'execution-context-changed');
+            }
+            return dispatch();
+          });
+          if (arrival !== undefined) return arrival;
+        } else {
+          const arrival = dispatch();
+          if (arrival) return await arrival;
+        }
+      } catch (err) {
+        if (err instanceof Error && /^LOCAL_(?:COMMAND|PRIVATE_MESSAGE|CHAT|PUBLIC_CHAT)_/.test(err.message)) {
+          throw new SkillBlocked(err.message);
+        }
+        throw err;
+      }
       if (needsWindow && bot.currentWindow !== beforeWindow && storageWindow(bot.currentWindow)) {
         ctx.holdWindow?.(bot.currentWindow!);
       }
@@ -6105,6 +6137,7 @@ export class Executor {
     const steps = task.steps;
     let expectedDimension = task.resumeDimension ?? worldDimensionOf(bot);
     let transitBoundary: number | null = null;
+    let staleCommand: number | null = null;
     /** 各步在验收后的结局。显式依赖要求 ok/partial；自动因果边还可凭现有入料放行。 */
     const outcomes: StepOutcome[] = [];
     const siteChecks = new Map<number, NonNullable<RecoveryInput['site']>>();
@@ -6155,6 +6188,13 @@ export class Executor {
         // 环境冻结在步骤边界生效：当前自救步骤可完成，后续步骤等待 resumeAfterEnvironment。
         const heldBefore = this.holdReason();
         if (heldBefore !== null && this.freezeBeforeStep(task, i, `环境冻结:${heldBefore}`)) return;
+        if (staleCommand !== null) {
+          const why = `第 ${staleCommand} 步等待命令时执行环境已变化，须重新核对现场`;
+          const line = `${stepLabel(i)} 跳过(${why})`;
+          land(i, 'skip', why, line);
+          blockedSteps.push(line);
+          continue;
+        }
         if (transitBoundary !== null) {
           const why = `第 ${transitBoundary} 步没有核验传送落点，后续步骤不能在未知位置或错误维度继续`;
           const line = `${stepLabel(i)} 跳过(${why})`;
@@ -6230,7 +6270,7 @@ export class Executor {
             case 'fail':
               blockedSteps.push(landed.line);
               firstWhy ??= landed.why;
-              if (landed.why) {
+              if (landed.why && call.skill !== 'chat') {
                 myBlockedKeys.add(Executor.blockedKey(landed.why));
                 bagDue ||= blockedOnItems(landed.why);
               }
@@ -6555,7 +6595,8 @@ export class Executor {
           try {
             siteChecks.delete(i);
             const runContext: SkillContext = run.skill==='build' && 'blueprint' in run
-              ? {...ctx,reportSiteCheck:check=>{siteChecks.set(i,check);}} : ctx;
+              ? {...ctx,reportSiteCheck:check=>{siteChecks.set(i,check);}}
+              : run.skill === 'chat' ? { ...ctx, aborted: () => ctx.aborted() || this.opts.getBot() !== bot } : ctx;
             skillResult = await runSkill(bot, run, runContext, this.opts.chatDispatch, this.opts.inventoryCommand).finally(() => releaseTread?.());
             if (run.skill === 'observe') observations.set(i, JSON.parse(skillResult));
           }
@@ -6713,12 +6754,13 @@ export class Executor {
             ? new SkillBlocked(`动作被打断：${err.by ?? '原生操作上下文已失效'}；本步未重放`, [], 'local', 'execution-context-changed')
             : null;
           if (call.skill === 'transit' || call.skill === 'server_travel') transitBoundary = i + 1;
+          if (call.skill === 'chat' && blocked?.code === 'execution-context-changed') staleCommand = i + 1;
           const reason = blocked || err instanceof SkillNoop ? (err as Error).message : `技能内部错误: ${zhErrorText((err as Error).message)}`;
           // 技能报阻但期望已达成(战利品自己进了包、人已经在目的地):按达成算
           const expect = call.expect ?? deriveExpect(bot, call);
           const verdict = expect && !nativeBodyBlockedReason(bot, call.skill) ? evaluateExpect(bot, expect, gainBase) : null;
           const readAt = verdict ? this.clock(Date.now()) : undefined;
-          const operationUnconfirmed = blocked?.code === 'container-window-changed'
+          const operationUnconfirmed = blocked?.code === 'container-window-changed' || call.skill === 'chat'
             // Owned output cannot prove that this request crafted anything, even with an explicit expectation.
             || call.skill === 'craft'
             // Being near a target cannot prove a safe landing or overturn its failure.
@@ -6776,7 +6818,8 @@ export class Executor {
               step: steps.length > 1 ? `第 ${i + 1} 步 ${describeSkill(call)}` : describeSkill(call),
             });
             // 这一单自己撞上的是哪几类:头条只在与其中一类同类时才上浮(见 blockedHeadline)
-            myBlockedKeys.add(Executor.blockedKey(reason));
+            // Chat validation, command policy and transport failures are not construction work.
+            if (call.skill !== 'chat') myBlockedKeys.add(Executor.blockedKey(reason));
             // 判据只看受阻的**原因**:blockedText 尾巴上那句「不过包里现在有 N 个,够了」
             // 说的是东西不缺,拿它当"卡在东西上"就反了
             bagDue ||= blockedOnItems(reason);

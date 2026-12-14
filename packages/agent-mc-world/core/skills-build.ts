@@ -6,7 +6,7 @@
 import type { Bot } from 'mineflayer';
 import { soilConflictEvidence } from './recovery-input.ts';
 import { approachPour, checkChannel, sameObstruction, sourceAt, waterDisplacement } from './blueprint-irrigation.ts';
-import { buriedBlueprintNote } from './blueprint-ground.ts';
+import { buriedBlueprintNote, residentialAnchor } from './blueprint-ground.ts';
 import {
   Aborted, SkillBlocked, checkAbort, sleep, type BlueprintSite, type BlueprintSurvey,
   type SkillContext,
@@ -1677,11 +1677,11 @@ const LEVEL_AREA_CAP = 256;
 export interface SiteFinishAudit {
   nonRectangular?: boolean;
   foundationUnsupported: Cell[];
-  /** All perimeter pits at minY-1 (1-block shallow pits + >=2-block deep pits). */
+  /** All pits at the target yard surface, which may be flush with the floor. */
   perimeterPits: Cell[];
-  /** 1-block-deep divots around the outer 2-block ring (minY-1 non-solid, minY-2 solid). */
+  /** One missing surface block with solid ground immediately below. */
   shallowPits: Cell[];
-  /** >=2-block-deep pits/drop-offs around the outer 2-block ring (minY-1 and minY-2 both non-solid). */
+  /** Two or more missing blocks at the surface. */
   deepPits: Cell[];
   perimeterClutter: Array<{ cell: Cell; name: string; isScaffold: boolean }>;
 }
@@ -1692,6 +1692,10 @@ export interface SiteGradeSpec {
   minZ: number;
   maxZ: number;
   groundY: number;
+  /** Underpin the floor independently of the surrounding yard. */
+  foundationY?: number;
+  minY?: number;
+  maxY?: number;
   clearHeight: number;
   fillDepth: number;
   protectedInterior?: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -1820,6 +1824,30 @@ function isSafeGradeShaveCell(
   return { name: b.name, isScaffold };
 }
 
+/** Keep legacy grades for unbound terrain, raised floors and retrofits. The
+ * residential envelope is supplied by the world, never by a level call. */
+function blueprintGrade(site: BlueprintSite, anchor: PositionXYZ, margin: number) {
+  const box = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
+  const [minX, floorY, minZ] = box.min;
+  const [maxX, , maxZ] = box.max;
+  const grade = site.residentialGrade;
+  const plot = grade && grade.min.length === 3 && grade.max.length === 3
+    && grade.min.every((n, i) => Number.isSafeInteger(n) && Number.isSafeInteger(grade.max[i]) && n <= grade.max[i]!)
+    && Number.isSafeInteger(grade.groundBlockY) && grade.standingY === grade.groundBlockY + 1
+    && grade.groundBlockY >= grade.min[1]! && grade.standingY <= grade.max[1]! ? grade : undefined;
+  const flush = plot?.groundBlockY === floorY && residentialAnchor(site.blueprint, plot, anchor) !== null;
+  return {
+    minX: Math.max(minX - margin, plot?.min[0] ?? -Infinity),
+    maxX: Math.min(maxX + margin, plot?.max[0] ?? Infinity),
+    minZ: Math.max(minZ - margin, plot?.min[2] ?? -Infinity),
+    maxZ: Math.min(maxZ + margin, plot?.max[2] ?? Infinity),
+    minY: plot?.min[1], maxY: plot?.max[1],
+    groundY: flush ? floorY : floorY - 1,
+    foundationY: floorY - 1,
+    protectedInterior: { minX, maxX, minZ, maxZ },
+  };
+}
+
 export function scanSiteGradePlan(
   bot: Bot,
   spec: SiteGradeSpec,
@@ -1841,9 +1869,11 @@ export function scanSiteGradePlan(
       const inside = Boolean(interior
         && x >= interior.minX && x <= interior.maxX
         && z >= interior.minZ && z <= interior.maxZ);
+      const y = inside ? spec.foundationY ?? spec.groundY : spec.groundY;
+      if (y < (spec.minY ?? -Infinity) || y > (spec.maxY ?? Infinity)) continue;
       const shouldFill = !inside || !spec.foundationColumns || spec.foundationColumns.has(`${x},${z}`);
       if (shouldFill) {
-        const topCell: Cell = { x, y: spec.groundY, z };
+        const topCell: Cell = { x, y, z };
         if (!inside && isInsideAnyBoundBlueprint(ctx, topCell)) {
           // Never fill inside an existing bound blueprint's 3D volume in anchors mode.
         } else {
@@ -1854,7 +1884,7 @@ export function scanSiteGradePlan(
           if (topBlock.name === 'lava' || nearLavaAt(bot, topCell)) {
             skippedLava++;
           } else {
-            const below = blockAtCell(bot, { x, y: spec.groundY - 1, z });
+            const below = blockAtCell(bot, { x, y: y - 1, z });
             if (inside) {
               foundationGaps.push(topCell);
             } else if (below && below.boundingBox !== 'block') {
@@ -1865,14 +1895,14 @@ export function scanSiteGradePlan(
             // Scan down up to fillDepth to find a solid base; deeper chasms get a surface bridge cap at groundY.
             let solidFloorY: number | null = null;
             for (let d = 1; d <= fillDepth; d++) {
-              const probeY = spec.groundY - d;
+              const probeY = y - d;
               const b = blockAtCell(bot, { x, y: probeY, z });
               if (!b) break;
               if (b.name === 'lava') { solidFloorY = probeY; break; }
               if (b.boundingBox === 'block') { solidFloorY = probeY; break; }
             }
             if (solidFloorY !== null) {
-              for (let fy = solidFloorY + 1; fy <= spec.groundY; fy++) {
+              for (let fy = Math.max(solidFloorY + 1, spec.minY ?? -Infinity); fy <= y; fy++) {
                 const fc: Cell = { x, y: fy, z };
                 const fb = blockAtCell(bot, fc);
                 if (fb && fb.boundingBox !== 'block' && fb.name !== 'lava' && !nearLavaAt(bot, fc)) {
@@ -1887,7 +1917,7 @@ export function scanSiteGradePlan(
         }
       }
       if (!inside && clearHeight > 0) {
-        for (let wy = spec.groundY + clearHeight; wy >= spec.groundY + 1; wy--) {
+        for (let wy = Math.min(y + clearHeight, spec.maxY ?? Infinity); wy > y; wy--) {
           const c: Cell = { x, y: wy, z };
           const hit = isSafeGradeShaveCell(bot, c, ctx, spec.intended);
           if (hit) shaveCells.push({ cell: c, name: hit.name, isScaffold: hit.isScaffold });
@@ -2169,20 +2199,16 @@ export async function skillLevelSite(
       }
     }
     spec = {
-      minX: minX - margin,
-      maxX: maxX + margin,
-      minZ: minZ - margin,
-      maxZ: maxZ + margin,
-      groundY: minY - 1,
+      ...blueprintGrade(site, anchor, margin),
       clearHeight: call.clearHeight ?? 3,
       fillDepth: call.fillDepth ?? 3,
-      protectedInterior: { minX, maxX, minZ, maxZ },
       foundationColumns,
       material: call.material,
       siteKey: site.key,
       intended,
     };
-    scopeLabel = `蓝图「${site.key}」地基与外圈 ${margin} 格地坪（目标地面层 y=${spec.groundY}，范围 (${spec.minX},${spec.minZ})–(${spec.maxX},${spec.maxZ})）`;
+    const support = spec.foundationY === spec.groundY ? '' : `，地板托底 y=${spec.foundationY}`;
+    scopeLabel = `蓝图「${site.key}」地基与外圈 ${margin} 格地坪（目标地面层 y=${spec.groundY}${support}，范围 (${spec.minX},${spec.minZ})–(${spec.maxX},${spec.maxZ})）`;
   } else {
     const rawAnchors = call.anchors!;
     const a0 = resolveAt(bot, rawAnchors[0]);
@@ -2299,8 +2325,11 @@ export function auditBuiltStructureSite(
     }
   }
 
+  const grade = blueprintGrade(site, anchor, 2);
   const foundationUnsupported: Cell[] = [];
   for (const cell of baseFootprint.values()) {
+    if (cell.x < grade.minX || cell.x > grade.maxX || cell.z < grade.minZ || cell.z > grade.maxZ
+      || grade.foundationY < (grade.minY ?? -Infinity) || grade.foundationY > (grade.maxY ?? Infinity)) continue;
     const below = blockAtCell(bot, { x: cell.x, y: minY - 1, z: cell.z });
     if (below && below.boundingBox !== 'block') {
       foundationUnsupported.push({ x: cell.x, y: minY - 1, z: cell.z });
@@ -2311,13 +2340,13 @@ export function auditBuiltStructureSite(
   const deepPits: Cell[] = [];
   const perimeterPits: Cell[] = [];
   const perimeterClutter: Array<{ cell: Cell; name: string; isScaffold: boolean }> = [];
-  for (let x = minX - 2; x <= maxX + 2; x++) {
-    for (let z = minZ - 2; z <= maxZ + 2; z++) {
+  for (let x = grade.minX; x <= grade.maxX; x++) {
+    for (let z = grade.minZ; z <= grade.maxZ; z++) {
       const inside = x >= minX && x <= maxX && z >= minZ && z <= maxZ;
-      if (inside) continue;
-      const topCell: Cell = { x, y: minY - 1, z };
+      if (inside || grade.groundY < (grade.minY ?? -Infinity) || grade.groundY > (grade.maxY ?? Infinity)) continue;
+      const topCell: Cell = { x, y: grade.groundY, z };
       const b1 = blockAtCell(bot, topCell);
-      const b2 = blockAtCell(bot, { x, y: minY - 2, z });
+      const b2 = blockAtCell(bot, { x, y: grade.groundY - 1, z });
       if (b1 && b1.boundingBox !== 'block' && b1.name !== 'lava' && !nearLavaAt(bot, topCell)) {
         if (b2 && b2.boundingBox !== 'block') {
           deepPits.push(topCell);
@@ -2327,7 +2356,8 @@ export function auditBuiltStructureSite(
           perimeterPits.push(topCell);
         }
       }
-      for (const wy of [minY, minY + 1]) {
+      for (const wy of [grade.groundY + 1, grade.groundY + 2]) {
+        if (wy > (grade.maxY ?? Infinity)) continue;
         const c = { x, y: wy, z };
         if (solidKeys.has(cellKeyOf(c))) continue;
         if (isInsideAnyBoundBlueprint(ctx, c)) continue;
@@ -2404,7 +2434,7 @@ async function autoGradeBlueprintPerimeter(
     return { audit, note: '' };
   }
   const bbox = bboxFromAnchorSize(anchor, site.blueprint.size_xyz);
-  const [minX, minY, minZ] = bbox.min;
+  const [minX, , minZ] = bbox.min;
   const [maxX, , maxZ] = bbox.max;
   const foundationColumns = new Set<string>();
   for (let x = minX; x <= maxX; x++) {
@@ -2412,14 +2442,9 @@ async function autoGradeBlueprintPerimeter(
   }
   try {
     const res = await gradeSiteArea(bot, {
-      minX: minX - 2,
-      maxX: maxX + 2,
-      minZ: minZ - 2,
-      maxZ: maxZ + 2,
-      groundY: minY - 1,
+      ...blueprintGrade(site, anchor, 2),
       clearHeight: 2,
       fillDepth: 3,
-      protectedInterior: { minX, maxX, minZ, maxZ },
       foundationColumns,
       maxActions: 32,
       siteKey: site.key,

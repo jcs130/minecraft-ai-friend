@@ -30,7 +30,7 @@ import { readBodyPerformance } from './body-performance.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
 import {
-  assessSurroundingWaterCrossing, carriedBoatItems, classifyWaterFailure, ConfirmedShoreTracker, WATER_RETRY_KEY,
+  assessSurroundingWaterCrossing, carriedBoatItems, carriedBoatWoodSummary, classifyWaterFailure, ConfirmedShoreTracker, WATER_RETRY_KEY,
   formatReturnShoreHint, WaterFailureGuard,
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
@@ -87,6 +87,7 @@ import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
 import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
+import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
 import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
@@ -4902,6 +4903,8 @@ export class MinecraftWorld implements World {
   /** One available item per alternative group, supplied by scoped live requirements. */
   protected extensionMaterialAlternatives(): readonly (readonly string[])[] { return []; }
 
+  protected extensionResidentialGrade(): ResidentialGrade | undefined { return undefined; }
+
   protected roomLayoutHint(key: string): string | null {
     const binding = this.blueprints?.binding?.(key), design = this.blueprints?.get?.(key);
     return binding && design ? roomLayout(design.blueprint, binding.anchor) : null;
@@ -6845,6 +6848,27 @@ export class MinecraftWorld implements World {
     };
   }
 
+  // A visual projection is not a binding or permission to clear. Respect an
+  // existing site even if the plot was regraded later. Never silently change
+  // the requested coordinates of a real build, survey or design job.
+  private previewPlacement(bot: Bot, key: string, at?: readonly [number,number,number]) {
+    const design = this.blueprints.get(key);
+    if (!design) return null;
+    const bound = this.blueprints.binding(key)?.anchor;
+    const original = at ?? bound ?? this.plannedAnchors.get(key);
+    if (bound && (!at || at.every((v, i) => v === bound[i]))) return { anchor: bound, note: '' };
+    const grade = this.extensionResidentialGrade();
+    const surface = residentialAnchor(design.blueprint, grade, original);
+    const suggest = !bound && surface && (!original || original[1] < surface[1]);
+    const anchor = suggest ? surface : original;
+    if (!anchor) return null;
+    const buried = buriedBlueprintNote(bot, { key, blueprint: design.blueprint, anchor: bound ?? null, residentialGrade: grade }, anchor);
+    if (buried) throw new VisualCaptureError('renderer', '未采用地下预演点。'+buried);
+    const note = suggest ? (original ? '原点['+original.join(',')+']低于地表。' : '')
+      + '仅在预演中使用齐地候选['+anchor.join(',')+']，尚未绑定或施工。先 dryRun 核对冲突。' : '';
+    return { anchor, note };
+  }
+
   private buildGodViewOptions(
     bot: Bot,
     focus = '',
@@ -6865,9 +6889,13 @@ export class MinecraftWorld implements World {
       const design = this.blueprints.get(bpKey);
       if (!design) return null;
       const binding = this.blueprints.binding(bpKey);
-      const anchor = anchorOverride ?? binding?.anchor ?? this.plannedAnchors.get(bpKey) ?? null;
-      if (!anchor) return null;
-      const serialized = serializeBlueprintForGodView(design.blueprint, anchor, labelOverride || design.name || design.key);
+      const placement = this.previewPlacement(bot, bpKey, anchorOverride);
+      if (!placement) return null;
+      const { anchor, note } = placement;
+      if (note && (explicitCamera.bounds || explicitCamera.target || explicitCamera.cameraAt))
+        throw new VisualCaptureError('renderer', '指定机位与地面候选不一致，未拍摄。请仅传蓝图和 anchor:['+anchor.join(',')+']。');
+      const label = ((note ? '齐地预演 Y'+anchor[1]+' · ' : '') + (labelOverride || design.name || design.key)).slice(0, 40);
+      const serialized = serializeBlueprintForGodView(design.blueprint, anchor, label);
       if (!serialized) return null;
       const [ax, ay, az] = anchor;
       const [sx, sy, sz] = design.blueprint.size_xyz;
@@ -6875,11 +6903,13 @@ export class MinecraftWorld implements World {
       const fitNote = !binding?.anchor
         ? `；${assessBlueprintTerrainFit(design.blueprint.layers, [Math.trunc(ax), Math.trunc(ay), Math.trunc(az)], this.makeLandscapeSampler(bot), bpKey)}`
         : '';
-      return { ...serialized, bounds, anchor, label: labelOverride || design.name || design.key, summary: serialized.summary + fitNote };
+      return { ...serialized, bounds, anchor, label, corrected: !!note, summary: note + serialized.summary + fitNote };
     };
     // Pre-build or explicit-blueprint compare: works even for UNBOUND blueprints (never locks/mutates site)!
     const focusLower = focus.toLowerCase();
+    const exactKey = focus.trim();
     const matchedLoadedKey = explicitBpKey?.trim()
+      || (!explicit?.bounds && !explicit?.target && !explicit?.cameraAt && exactKey && this.blueprints.get(exactKey) ? exactKey : undefined)
       || (explicitAnchor && focusLower
         ? this.blueprints.keys().find(k => {
             const d = this.blueprints.get(k);
@@ -6917,6 +6947,7 @@ export class MinecraftWorld implements World {
             ...(resolvedLayout === 'compare' ? { blueprintPreview: bpData.preview } : {}),
             ...(rehearsalRes ? { rehearsal: rehearsalRes.visualPayload } : {}),
             ...explicitCamera,
+            ...(bpData.corrected ? { label: bpData.label } : {}),
           },
           showcase: {
             key: matchedLoadedKey,
@@ -6931,7 +6962,7 @@ export class MinecraftWorld implements World {
       }
     }
     // An explicit target must never silently fall through to a different nearby site.
-    if (explicitBpKey || explicitAnchor) {
+    if (explicitBpKey || explicitAnchor || matchedLoadedKey) {
       throw new VisualCaptureError('renderer', '无法解析指定蓝图或锚点，请核对已加载的 blueprint 键和 anchor 坐标');
     }
     if (explicitCamera.target) checkLoadedRange(explicitCamera.target, '目标点');
@@ -7023,7 +7054,7 @@ export class MinecraftWorld implements World {
       options: {
         layout: defaultLayout,
         target: [pos.x, pos.y, pos.z],
-        label: focus ? focus.slice(0, 24) : '当前建筑周边',
+        label: focus ? '当前位置实景（未匹配蓝图）' : '当前建筑周边',
         dimension: String(bot.game.dimension ?? 'minecraft:overworld'),
         span: 12,
         showBounds: false,
@@ -8470,15 +8501,15 @@ export class MinecraftWorld implements World {
     if (!design) {
       return { text: `[mc_blueprint 失败] 蓝图「${op.key}」未装载，先用 {} 查看已装载列表或 catalog 导入。`, failed: true };
     }
-    const binding = this.blueprints.binding(op.key);
-    const anchor = op.at ?? binding?.anchor ?? this.plannedAnchors.get(op.key) ?? null;
-    if (!anchor) {
-      return { text: `[mc_blueprint 失败] 蓝图「${op.key}」尚未绑定锚点，请提供 at:[x,y,z] 以在指定位置执行虚拟施工预演。`, failed: true };
-    }
     const bot = this.bridge?.bot;
     if (!bot) {
       return { text: '[mc_blueprint 失败] 当前未连接到游戏世界，无法采集工地体素快照执行预演。', failed: true };
     }
+    let placement;
+    try { placement = this.previewPlacement(bot, op.key, op.at); }
+    catch (e) { return { text: '[mc_blueprint 失败] '+(e instanceof Error ? e.message : String(e)), failed: true }; }
+    if (!placement) return { text: '[mc_blueprint 失败] 尚未绑定锚点，请提供 at:[x,y,z] 执行虚拟施工预演。', failed: true };
+    const {anchor, note} = placement;
     const res = this.rehearseBlueprintOnBot(bot, op.key, [Math.trunc(anchor[0]), Math.trunc(anchor[1]), Math.trunc(anchor[2])]);
     if (!res) {
       return { text: `[mc_blueprint 失败] 蓝图「${op.key}」预演初始化失败。`, failed: true };
@@ -8497,7 +8528,7 @@ export class MinecraftWorld implements World {
     });
     const visualHint = `\n可视化分镜验收：mc_visual {"mode":"godview","godview":{"blueprint":"${design.key}","anchor":[${res.anchor.join(',')}],"layout":"rehearse"}}（已同步推送至 3D 观众端施工预演播放器）。`;
     return {
-      text: `${res.summary}${visualHint}`,
+      text: note + res.summary + visualHint,
       meta: { blueprintRehearsal: res.metrics, rehearsalIssues: res.issues, rehearsalOk: res.ok },
     };
   }
@@ -9007,6 +9038,7 @@ export class MinecraftWorld implements World {
           blueprint: design.blueprint,
           plan: design.plan,
           anchor: bound?.anchor ?? null,
+          residentialGrade: this.extensionResidentialGrade(),
           cursor: bound?.cursor ?? 0,
           survey: bound?.survey ?? null,
           startedAt: bound?.startedAt ?? null,
@@ -9422,6 +9454,8 @@ export class MinecraftWorld implements World {
           return `「${d.name || d.key}」(${d.key}, 实测 ${eff.pct}%, 锚点 [${b.anchor.join(',')}])`;
         })
       : [];
+    const candidate = !this.blueprints.binding(design.key)?.anchor
+      && residentialAnchor(design.blueprint, this.extensionResidentialGrade());
     const antiHalfBuiltWarn = otherUnfinished.length > 0
       ? `\n⚠ 防烂尾提醒：当前世界尚有未完工工地 ${otherUnfinished.join('、')}；请优先把已有工地收口完工（或显式 mc_blueprint {"unload":"旧key"} 放弃），避免反复新开同名建筑造成记混和烂尾。`
       : '';
@@ -9436,6 +9470,7 @@ export class MinecraftWorld implements World {
         + `已装载,build 就能用:{"skill":"build","blueprint":"${design.key}","at":[x,y,z]}`
         + '(at 是蓝图 [0,0,0] 落在世界的哪一格;改造图第一次只探测,'
         + '两种工地都要你审阅过冲突格、带 confirm:true 才清场)。'
+        + (candidate ? '\n本人地块齐地候选 at:['+candidate.join(',')+']，站立 Y'+(candidate[1]+1)+'。先 dryRun 核对净空、已有设施与通行，未绑定。' : '')
         + antiHalfBuiltWarn
         + `\n${BLUEPRINT_MATERIAL_NOTE}`
         + (design.plan.advisories.length > 0
@@ -9473,7 +9508,9 @@ export class MinecraftWorld implements World {
           ? `\n缺料同类替代建议（${smartSub.note}，保留锚点并立即生效）：mc_blueprint {"replace_material":{"key":"${op.key}","only_unbuilt":true,"from":"${short.item}","to":"${smartSub.to}"}}`
           : `\n缺料「${short.item}」为专用功能方块，请先凑齐原料合成（勿用圆石/木板等普通块替换）`
         : `\n一键整图换料（须保持同类：床换床、门换门、楼梯换楼梯、实体建材互换）：mc_blueprint {"replace_material":{"key":"${op.key}","only_unbuilt":true,"from":"<旧方块id>","to":"<同类方块id>"}}`;
+      const candidate = !anchor && residentialAnchor(current.blueprint, this.extensionResidentialGrade());
       const blueprintSummary = {
+        ...(candidate ? { suggestedAnchor: candidate } : {}),
         key: current.key, name: current.name,
         siteMode: current.blueprint.site_mode, sizeXYZ: current.blueprint.size_xyz,
         totalSteps: progress.steps.total, placeCells: current.plan.placeCells,
@@ -9489,6 +9526,7 @@ export class MinecraftWorld implements World {
             ? '原址待复测' : `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
           + (billNote ? `（${billNote}）` : '')
           + resumeNote
+          + (candidate ? '，齐地试算 at:['+candidate.join(',')+']，站立 Y'+(candidate[1]+1) : '')
           + (pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
           + `；用料 top: ${top}。`
           + replaceHint
@@ -13169,7 +13207,10 @@ export class MinecraftWorld implements World {
       carriedBoat,
       confirmedShore,
       cues:running?.travel&&candidates.length?this.outsideJourneyCamps(candidates,now):[]});
-    if(report)this.emit('minecraft.event',`[Minecraft] ${journeyOpportunityText(report)}`,false,{trigger:'debounce',meta:{journey:report}});
+    if (report) {
+      const supplies = report.reason === 'water' && report.carriedBoat === null ? carriedBoatWoodSummary(bot) : undefined;
+      this.emit('minecraft.event', '[Minecraft] '+journeyOpportunityText(report, {supplies}), false, {trigger:'debounce',meta:{journey:report}});
+    }
   }
   protected proximityTick(bot: any): void {
     if (nativeBodyBlockedReason(bot)) return;
