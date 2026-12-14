@@ -193,6 +193,9 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
     }
 
     boolean closingIn(EntityMaid maid) { return guard.maid == maid && guard.closingIn; }
+    boolean workPending(EntityMaid maid) {
+        return rescuing(maid) || guard.maid == maid && (guard.pending != null || guard.closingIn);
+    }
 
     JsonObject provisionStaff(EntityMaid maid) {
         if (magic == null) throw new local.tlmcompat.core.CompatibilityException("rpg_unavailable", "Vortex 法杖服务未就绪。");

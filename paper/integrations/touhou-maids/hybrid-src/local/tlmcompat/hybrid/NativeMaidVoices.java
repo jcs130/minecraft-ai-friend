@@ -21,6 +21,10 @@ final class NativeMaidVoices implements AutoCloseable {
     private MaidPackTtsSite nativeSite;
     private volatile VoicechatServerApi api;
     private NativeMaidVoices(HybridMaidPlugin plugin){this.plugin=plugin;}
+    boolean workPending(UUID maid){
+        var voice=voices.get(maid);
+        return voice!=null&&!voice.idle();
+    }
 
     static NativeMaidVoices create(HybridMaidPlugin plugin){
         var result=new NativeMaidVoices(plugin);

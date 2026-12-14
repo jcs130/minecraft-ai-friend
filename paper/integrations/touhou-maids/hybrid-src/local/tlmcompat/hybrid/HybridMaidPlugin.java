@@ -96,6 +96,25 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
     long nativeControlEpoch(UUID id){return bodyPort==null?0:bodyPort.epoch(id);}
     boolean nativeTravelAllowed(UUID id){return bodyPort==null||bodyPort.travelAllowed(id);}
     boolean guideRecallPending(UUID id){return loadingRecalls.containsKey(id);}
+    /** The native controller and its queues, sampled on the same tick as context. */
+    Boolean nativeWorkPending(EntityMaid maid){
+        UUID id=maid.getUUID();
+        try {
+            if(guideRecallPending(id)||workshops.busy(id)||social.busy(id)||editingMaidInventory(maid)
+                    ||ownerTravel.pending(maid.getOwnerUUID(),id)||companion.workPending(maid)
+                    ||speech.workPending(id))return true;
+            boolean unresolved=false;
+            try { agentSupport.validateIdle(maid); }
+            catch(CompatibilityException failure){
+                if("chat_busy".equals(failure.code()))return true;
+                unresolved=true;
+            }
+            var messages=inbox.snapshot(id).getAsJsonArray("messages");
+            if(!messages.isEmpty())return true;
+            if(!unresolved)return false;
+        }catch(Exception|LinkageError unavailable){ /* A failed probe cannot certify idle. */ }
+        return null;
+    }
     boolean guideCanFollowTravel(EntityMaid maid) {
         return bodyPort != null && !bodyPort.busy(maid.getUUID()) && ownerTravel.canRecoverFollowing(maid);
     }
@@ -698,6 +717,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
     }
     JsonObject context(UUID owner,Player actor,UUID id){
         JsonObject data=owned(owner,id).deepCopy();EntityMaid maid=nativeMaid(Bukkit.getEntity(id));
+        data.remove("workPending"); // Never inherit current activity from a registry snapshot.
         if(owner.equals(guideOwner(id))){
             var origin=Bukkit.getPlayer(owner);
             var friend=Bukkit.getPluginManager().getPlugin("AgentFriend");
@@ -707,6 +727,7 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
             }catch(ReflectiveOperationException unavailable){/* Actual nearby perception is still available. */}
         }
         data.addProperty("loaded",maid!=null&&maid.isAlive()&&maid.getBukkitEntity().isValid());
+        NativeMaidBodyActions.addWorld(data,maid!=null&&owner.equals(maid.getOwnerUUID())?maid:null);
         data.addProperty("fullOriginalEntityMaid",true);data.addProperty("hostKind","original_touhou_little_maid");
         data.addProperty("nativeClient",actor!=null&&VanillaMaidProjection.nativeClient(actor));
         data.addProperty("viewerAppearance",actor==null?"no_viewer":VanillaMaidProjection.nativeClient(actor)?"original_maid_renderer":local.tlmcompat.numen.MaidVisualRegistry.rendered(actor.getUniqueId(),id)?"bedrock_custom_maid":"vanilla_compat_projection");

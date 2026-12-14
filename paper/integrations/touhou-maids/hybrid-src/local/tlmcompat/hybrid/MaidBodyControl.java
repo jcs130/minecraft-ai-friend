@@ -15,14 +15,14 @@ final class MaidBodyControl {
     static final Set<String> BAG_ACTIONS=Set.of("bag_clean","bag_store","bag_donate");
     static Set<String> fields(String action){
         var keys=new HashSet<>(Set.of("action","maidId","requestId"));
-        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","targetUuid");case "receipt"->Set.of("operationId","operationAction");
+        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","worldKey","worldUuid","targetUuid");case "receipt"->Set.of("operationId","operationAction");
             case "task"->Set.of("taskId");case "equip"->Set.of("hand","slot");case "schedule"->Set.of("schedule");
             case "cast"->Set.of("spellId");case "pickup"->Set.of("enabled");case "speak"->Set.of("text");case "ack"->Set.of("eventId");
             case "bag_clean","bag_store","bag_donate"->Set.of("dryRun");
             case "join_dungeon"->Set.of("siteId","runId","targetUuid");
             case "make"->Set.of("workshopId","recipeId","quantity","inventory");default->Set.of();});return keys;
     }
-    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
+    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","worldKey","worldUuid","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
     static void validateShape(JsonObject input){String action=string(input,"action");
         if(!READS.contains(action)&&!WRITES.contains(action))throw new Fault(400,"UNSUPPORTED_ACTION");keys(input,fields(action));
         if(input.has("dryRun")&&(!input.get("dryRun").isJsonPrimitive()||!input.getAsJsonPrimitive("dryRun").isBoolean()))throw new Fault(400,"INVALID_dryRun");
@@ -32,7 +32,7 @@ final class MaidBodyControl {
             uuid(input,"runId");
             if(!string(input,"siteId").matches("[a-z0-9_]{1,32}"))throw new Fault(400,"INVALID_siteId");
         }
-        for(String field:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory"))if(input.has(field))string(input,field);
+        for(String field:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","worldKey","worldUuid","eventId","targetUuid","spellId","workshopId","recipeId","inventory"))if(input.has(field))string(input,field);
     }
     static final class Fault extends RuntimeException {
         final int http; final String code;
@@ -44,6 +44,122 @@ final class MaidBodyControl {
     private final Map<UUID,Lease> leases=new HashMap<>();
     private final Map<UUID,Long> epochs=new HashMap<>();
     private final Path directory;
+    // Before the game thread executes a write, count only calls for the exact current
+    // lease. A read (including this context) must never count as work itself.
+    private final Map<Object,Lease> queued=new java.util.concurrent.ConcurrentHashMap<>();
+    interface Ticket extends AutoCloseable { @Override void close(); }
+    Ticket track(JsonObject input) {
+        try {
+            if("call".equals(string(input,"operation")) && "mc_maids".equals(string(input,"name"))) {
+                var args=input.getAsJsonObject("arguments");
+                if(args!=null && WRITES.contains(string(args,"action"))) {
+                    var lease=new Lease(uuid(input,"ownerId"),uuid(input,"maidId"),uuid(input,"controllerId"),string(input,"generation"),0);
+                    if(request(input,"requestId").equals(request(args,"requestId"))
+                            && (!args.has("maidId")||lease.maid().equals(uuid(args,"maidId")))) {
+                        Object key=new Object();
+                        queued.put(key,lease);
+                        return ()->queued.remove(key);
+                    }
+                }
+            }
+        } catch(Fault|ClassCastException malformed) { /* Normal validation still runs in handle(). */ }
+        return ()->{};
+    }
+
+    // The movement tables do not contain asynchronous spells, dungeon joins, or
+    // uncertain results. Rebuild the open set once off the tick thread, then follow
+    // successful atomic journal updates. Never settle a receipt from observation.
+    private static final class OpenReceipts {
+        private final Map<String,String> live=new HashMap<>();
+        private final Set<String> changed=new HashSet<>();
+        private boolean started, scanning, ready;
+        synchronized boolean begin(){if(started)return false;started=scanning=true;return true;}
+        synchronized void update(String id,String status){
+            if(scanning)changed.add(id);
+            if(Set.of("accepted","running","unknown").contains(status))live.put(id,status);
+            else live.remove(id);
+        }
+        synchronized void loaded(Set<String> prior){
+            if(prior!=null)for(var id:prior)if(!changed.contains(id))live.putIfAbsent(id,"unknown");
+            changed.clear();scanning=false;ready=prior!=null;
+        }
+        synchronized Boolean pending(){
+            if(live.containsValue("running")||live.containsValue("accepted"))return true;
+            if(!ready||!live.isEmpty())return null;
+            return false;
+        }
+    }
+    private final Map<UUID,OpenReceipts> receipts=new java.util.concurrent.ConcurrentHashMap<>();
+    private OpenReceipts openReceipts(UUID maid){return receipts.computeIfAbsent(maid,ignored->new OpenReceipts());}
+    void loadOpenReceipts(UUID maid,java.util.concurrent.Executor reader){
+        var index=openReceipts(maid);
+        if(!index.begin())return;
+        try { reader.execute(()->index.loaded(readOpenReceipts(maid))); }
+        catch(RuntimeException unavailable){index.loaded(null);}
+    }
+    private Set<String> readOpenReceipts(UUID maid){
+        var prior=new HashSet<String>();
+        var path=directory.resolve(maid.toString());
+        try {
+            if(Files.isSymbolicLink(path))return null;
+            if(!Files.notExists(path))try(var files=Files.newDirectoryStream(path,"*.json")){
+                for(var file:files){
+                    if(Thread.currentThread().isInterrupted()||Files.isSymbolicLink(file))return null;
+                    var name=file.getFileName().toString();
+                    var id=name.substring(0,name.length()-5);
+                    var row=read(maid,id);
+                    if(row==null||!"native-body".equals(string(row,"namespace")))return null;
+                    var status=string(row,"status");
+                    if(Set.of("accepted","running","unknown").contains(status))prior.add(id);
+                    else if(!Set.of("completed","applied","cancelled","rejected","failed").contains(status)
+                            ||!new JsonPrimitive(true).equals(row.get("terminal")))return null;
+                }
+            }
+            return prior;
+        } catch(IOException|RuntimeException unreadable){return null;}
+    }
+    static Boolean residentWork(JsonObject row,UUID maid,String world) {
+        if(row==null||!new JsonPrimitive(maid.toString()).equals(row.get("maidId"))
+                ||!new JsonPrimitive(world).equals(row.get("dimension"))
+                ||!new JsonPrimitive(true).equals(row.get("loaded")))return null;
+        var yes=new JsonPrimitive(true);
+        var no=new JsonPrimitive(false);
+        if(yes.equals(row.get("thinking"))||yes.equals(row.get("downed")))return true;
+        if(row.has("recovery")||!no.equals(row.get("leased"))||!no.equals(row.get("thinking"))
+                ||!no.equals(row.get("downed")))return null;
+        if(row.has("expedition")){
+            var trip=row.getAsJsonObject("expedition");
+            var state=string(trip,"state");
+            if(Set.of("travel_ledger_unavailable","travel_unconfirmed_check_ledger","inspect_original_travel",
+                    "body_unavailable","awaiting_observation").contains(state))return null;
+            if(trip.has("pendingTravelRequestId")||Set.of("walking","waiting_to_regroup").contains(state))return true;
+        }
+        var request=string(row,"activeRequest");
+        if(request.equals("none"))return false;
+        try { uuid(row,"activeRequest");return true; }
+        catch(Fault invalid){return null;}
+    }
+    void observeWork(JsonObject data,UUID owner,UUID maid,String world,UUID worldUuid,long now,
+                     Boolean physical,Boolean services,Boolean resident){
+        data.remove("workPending");
+        var lease=lease(maid);
+        if(lease==null||lease.expiresAt()<=now||!lease.owner().equals(owner)||world==null||world.isBlank()||worldUuid==null
+                ||!new JsonPrimitive(true).equals(data.get("loaded"))
+                ||!new JsonPrimitive(owner.toString()).equals(data.get("ownerId"))
+                ||!new JsonPrimitive(maid.toString()).equals(data.get("maidId"))
+                ||!new JsonPrimitive(world).equals(data.get("worldKey"))
+                ||!new JsonPrimitive(worldUuid.toString()).equals(data.get("worldUuid"))
+                ||!new JsonPrimitive(generationSha256(lease)).equals(data.get("generationSha256")))return;
+        try{
+            long sampled=java.time.Instant.parse(string(data,"sampledAt")).toEpochMilli();
+            if(sampled>now||sampled<lease.expiresAt()-LEASE_MILLIS)return;
+        }catch(Fault|java.time.DateTimeException|ArithmeticException invalid){return;}
+        boolean writeQueued=queued.containsValue(new Lease(owner,maid,lease.controller(),lease.generation(),0));
+        Boolean requests=openReceipts(maid).pending();
+        if(writeQueued||Boolean.TRUE.equals(requests)||Boolean.TRUE.equals(physical)
+                ||Boolean.TRUE.equals(services)||Boolean.TRUE.equals(resident))data.addProperty("workPending",true);
+        else if(requests!=null&&physical!=null&&services!=null&&resident!=null)data.addProperty("workPending",false);
+    }
     MaidBodyControl(Path directory,Map<UUID,UUID> bindings)throws IOException {
         this(directory,bindings,id->null);
     }
@@ -116,18 +232,90 @@ final class MaidBodyControl {
             if(!maid.toString().equals(row.get("maidId").getAsString())||!request.equals(row.get("requestId").getAsString()))throw new IllegalArgumentException();return row;
         }catch(RuntimeException e){throw new Fault(503,"RECEIPT_UNAVAILABLE");}
     }
+    static String generationSha256(Lease lease) {
+        try {
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(lease.generation().getBytes(StandardCharsets.UTF_8)));
+        } catch(java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+    static void checkIdentity(JsonObject row,UUID owner,UUID maid,String request,String expectedAction,boolean legacy) {
+        if(!owner.toString().equals(string(row,legacy?"actorId":"ownerId")))
+            throw new Fault(403,"NOT_AUTHORIZED");
+        if(!maid.toString().equals(string(row,"maidId"))||!request.equals(string(row,"operationId"))
+                || (!legacy && !request.equals(string(row,"requestId"))))
+            throw new Fault(503,"RECEIPT_UNAVAILABLE");
+        if(expectedAction!=null && !expectedAction.equals(string(row,"action")))
+            throw new Fault(409,"OPERATION_ACTION_MISMATCH");
+    }
+    static void checkWalkWorld(JsonObject input, String key, String uid) {
+        if(key==null || uid==null || (input.has("worldKey")&&!key.equals(string(input,"worldKey")))
+                || (input.has("dimension")&&!key.equals(string(input,"dimension")))
+                || (input.has("worldUuid")&&!uid.equals(string(input,"worldUuid"))))
+            throw new Fault(400,"DIMENSION_MISMATCH");
+    }
     JsonObject reserve(UUID owner,UUID maid,String request,JsonObject arguments)throws IOException {
+        return reserve(owner,maid,request,arguments,null);
+    }
+    JsonObject reserve(UUID owner,UUID maid,String request,JsonObject arguments,JsonObject walkOrigin)throws IOException {
         authorize(owner,maid);var old=read(maid,request);
+        if(old!=null)checkIdentity(old,owner,maid,request,null,false);
         if(old!=null){if(!canonical(JsonParser.parseString(old.get("arguments").getAsString())).equals(canonical(arguments)))throw new Fault(409,"REQUEST_CONFLICT");return old;}
         var row=new JsonObject();row.addProperty("schema",1);row.addProperty("namespace","native-body");row.addProperty("maidId",maid.toString());
         row.addProperty("ownerId",owner.toString());row.addProperty("requestId",request);row.addProperty("operationId",request);row.addProperty("action",string(arguments,"action"));
+        var lease=lease(maid);
+        if(lease!=null && owner.equals(lease.owner()))
+            row.addProperty("admissionGenerationSha256",generationSha256(lease));
+        if(walkOrigin!=null) {
+            String key=string(walkOrigin,"worldKey"), uid=string(walkOrigin,"worldUuid");
+            checkWalkWorld(arguments,key,uid);
+            row.addProperty("targetWorldKey",key);
+            row.addProperty("targetWorldUuid",uid);
+        }
         row.addProperty("arguments",canonical(arguments));row.addProperty("status","accepted");row.addProperty("terminal",false);row.addProperty("retryAllowed",false);
-        row.addProperty("observedAt",java.time.Instant.now().toString());write(file(maid,request),row);return null;
+        row.addProperty("observedAt",java.time.Instant.now().toString());write(file(maid,request),row);
+        openReceipts(maid).update(request,"accepted");return null;
+    }
+    static final double WALK_ARRIVAL_RADIUS = .9;
+    private static boolean reachedWalkTarget(JsonObject row,JsonObject observation) {
+        if(!observation.has("arrived") || !observation.get("arrived").isJsonPrimitive()
+                || !observation.getAsJsonPrimitive("arrived").isBoolean() || !observation.get("arrived").getAsBoolean())return false;
+        var position=observation.getAsJsonObject("actualPosition");
+        var target=JsonParser.parseString(string(row,"arguments")).getAsJsonObject();
+        double distanceSquared=0;
+        for(String axis:List.of("x","y","z")) {
+            var actual=position.get(axis);
+            var expected=target.get(axis);
+            if(actual==null || !actual.isJsonPrimitive() || !actual.getAsJsonPrimitive().isNumber()
+                    || expected==null || !expected.isJsonPrimitive() || !expected.getAsJsonPrimitive().isNumber())return false;
+            double d=actual.getAsDouble()-expected.getAsDouble();
+            distanceSquared+=d*d;
+        }
+        return Math.sqrt(distanceSquared)<=WALK_ARRIVAL_RADIUS;
+    }
+    private static boolean sameWalkWorld(JsonObject row,JsonObject observation) {
+        if(!observation.has("actualPosition")||!observation.get("actualPosition").isJsonObject())return false;
+        var position=observation.getAsJsonObject("actualPosition");
+        for(String key:List.of("worldKey","worldUuid")) {
+            var actual=position.get(key);
+            if(actual==null || !actual.isJsonPrimitive() || !actual.getAsJsonPrimitive().isString()
+                    || actual.getAsString().isBlank() || !actual.equals(row.get(key.equals("worldKey")?"targetWorldKey":"targetWorldUuid")))return false;
+        }
+        return !position.has("dimension")||position.get("dimension").equals(position.get("worldKey"));
     }
     JsonObject finish(UUID maid,String request,String status,JsonObject observation)throws IOException {
         var row=read(maid,request);if(row==null)throw new Fault(503,"RECEIPT_UNAVAILABLE");
-        row.addProperty("status",status);row.addProperty("terminal",!Set.of("accepted","running","unknown").contains(status));
+        if(row.get("terminal").getAsBoolean())return row;
         String action = row.get("action").getAsString();
+        if("walk".equals(action) && "completed".equals(status)) {
+            boolean sameWorld=sameWalkWorld(row,observation);
+            if(!sameWorld || !reachedWalkTarget(row,observation)) {
+                observation=observation.deepCopy();
+                observation.addProperty("arrived",false);
+                observation.addProperty("reason",sameWorld?"walk_position_unverified":"walk_world_unverified");
+                status="unknown";
+            }
+        }
+        row.addProperty("status",status);row.addProperty("terminal",!Set.of("accepted","running","unknown").contains(status));
         String evidence = switch(action) {
             case "bag_clean","bag_store","bag_donate" -> "allHandled";
             case "fish" -> "verifiedCatch";
@@ -136,8 +324,13 @@ final class MaidBodyControl {
         };
         var proof = observation.get(evidence);
         row.addProperty("goalCompleted", status.equals("completed") && proof != null && proof.getAsBoolean());
+        // Never reuse the running sample as the location of an interrupted or unavailable body.
+        row.remove("actualPosition");
         if(observation.has("actualPosition"))row.add("actualPosition",observation.get("actualPosition").deepCopy());
-        row.addProperty("observedAt",java.time.Instant.now().toString());row.add("observation",observation);write(file(maid,request),row);return row;
+        row.addProperty("observedAt",java.time.Instant.now().toString());row.add("observation",observation);
+        try { write(file(maid,request),row); }
+        catch(IOException|RuntimeException failed){openReceipts(maid).update(request,"unknown");throw failed;}
+        openReceipts(maid).update(request,status);return row;
     }
     private static void write(Path file,JsonObject value)throws IOException {
         Files.createDirectories(file.getParent());var temp=Files.createTempFile(file.getParent(),"receipt-",".tmp");
@@ -153,7 +346,7 @@ final class MaidBodyControl {
         var schema=new JsonObject();schema.addProperty("type","object");schema.addProperty("additionalProperties",false);
         var p=new JsonObject();var action=new JsonObject();action.addProperty("type","string");var values=new JsonArray();
         new TreeSet<>(READS).forEach(values::add);new TreeSet<>(WRITES).forEach(values::add);action.add("enum",values);p.add("action",action);
-        for(String k:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","eventId","targetUuid","spellId","workshopId","recipeId","inventory","siteId","runId")){var field=new JsonObject();field.addProperty("type","string");p.add(k,field);}
+        for(String k:List.of("maidId","requestId","operationId","operationAction","taskId","hand","schedule","text","dimension","worldKey","worldUuid","eventId","targetUuid","spellId","workshopId","recipeId","inventory","siteId","runId")){var field=new JsonObject();field.addProperty("type","string");p.add(k,field);}
         var quantity = new JsonObject();quantity.addProperty("type","integer");quantity.addProperty("minimum",1);quantity.addProperty("description","Number of finished items. Omit for one batch.");p.add("quantity",quantity);
         for(String k:List.of("x","y","z")){var field=new JsonObject();field.addProperty("type","number");field.addProperty("description","Absolute world coordinate in blocks; all x,y,z required for walk. Loaded destination within 96 blocks, no digging or teleporting.");p.add(k,field);}
         var slot=new JsonObject();slot.addProperty("type","integer");slot.addProperty("minimum",0);p.add("slot",slot);

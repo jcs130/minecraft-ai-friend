@@ -139,7 +139,8 @@ final class NativeMaidBodyActions {
             case "companion"->{if(!plugin.sharedDialogueEnabled(maid))return blocked(owner,id,input,"original_brain_not_configured");}
             case "cast"->{value=MaidBodyControl.string(input,"spellId");if(!value.matches("[a-z0-9][a-z0-9_-]{0,47}"))throw new MaidBodyControl.Fault(400,"INVALID_spellId");}
             case "walk"->{
-                if(input.has("dimension")&&!MaidBodyControl.string(input,"dimension").equals(maid.level().dimension().location().toString()))throw new MaidBodyControl.Fault(400,"DIMENSION_MISMATCH");
+                MaidBodyControl.checkWalkWorld(input,maid.level().dimension().location().toString(),
+                        maid.getBukkitEntity().getWorld().getUID().toString());
                 target=new Vec3(number(input,"x"),number(input,"y"),number(input,"z"));
                 if (socialTarget != null && !NativeMaidRendezvous.walkingNear(id, socialTarget,maid.getBukkitEntity().getLocation(),
                         new org.bukkit.Location(maid.getBukkitEntity().getWorld(),target.x,target.y,target.z)))
@@ -230,7 +231,7 @@ final class NativeMaidBodyActions {
             if("maid_busy".equals(busy.code()))return blockedBusy(owner,id,input,BusyCause.NATIVE_OPERATION_ACTIVE);
             return blocked(owner,id,input,busy.code());
         }
-        control.reserve(owner,id,request,input);
+        control.reserve(owner,id,request,input,action.equals("walk")?position(maid):null);
         try{
             if(action.equals("guard")&&guarding(id)&&!maid.isMaidInSittingPose()){
                 var unchanged=new JsonObject();
@@ -340,11 +341,17 @@ final class NativeMaidBodyActions {
             case "workshop"->{plugin.owned(owner,id);data=plugin.workshops().describe(id,owner);}
             case "spells"->{if(local.qdj.maids.brain.ResidentBodyAccess.external(id)){data=JsonParser.parseString(local.qdj.maids.brain.ResidentBodyAccess.rpg(id)).getAsJsonObject();data.addProperty("stateSource","native_resident_vortex");data.addProperty("residentRpgAccount",true);}
                 else{var scene=plugin.companionScene(plugin.ownedLoaded(owner,id));data=scene.has("rpg")?scene.getAsJsonObject("rpg").deepCopy():new JsonObject();data.addProperty("stateSource","original_private_companion_magic");data.addProperty("residentRpgAccount",false);}}
-            case "receipt"->data=receipt(owner,id,MaidBodyControl.request(input,"operationId"));
+            case "receipt"->data=receipt(owner,id,MaidBodyControl.request(input,"operationId"),
+                    input.has("operationAction")?MaidBodyControl.string(input,"operationAction"):null);
             default->throw new MaidBodyControl.Fault(400,"UNSUPPORTED_ACTION");
         }
-        data.addProperty("maidId",id.toString());data.addProperty("ownerId",owner.toString());data.addProperty("sampledAt",java.time.Instant.now().toString());
-        if(action.equals("context")){data.addProperty("nativeGuardDelegated",guarding(id));
+        data.addProperty("maidId",id.toString());data.addProperty("ownerId",owner.toString());
+        if(!action.equals("context"))data.addProperty("sampledAt",java.time.Instant.now().toString());
+        if(action.equals("context")){
+            var lease=control.lease(id);
+            if(lease!=null && owner.equals(lease.owner()))
+                data.addProperty("generationSha256",MaidBodyControl.generationSha256(lease));
+            data.addProperty("nativeGuardDelegated",guarding(id));
             var loaded=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));
             if(loaded!=null){data.addProperty("passenger",loaded.isPassenger());if(loaded.getVehicle()!=null)data.addProperty("vehicleType",net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(loaded.getVehicle().getType()).toString());}
             data.addProperty("nativeGuardAvailable",guardAvailable(owner,id,loaded));
@@ -392,6 +399,7 @@ final class NativeMaidBodyActions {
                 if(block!=null)fishingState.addProperty("nextCondition",block);
                 if("maid_busy".equals(block))fishingState.add("busy",busyDetail(owner,id,busyBlock==null?boundedFishingBusy(maid):busyBlock));
                 data.add("fishing",fishingState);
+                observeWork(data,maid);
             }
             var caps=new JsonArray();
             MaidBodyControl.READS.stream().sorted().forEach(caps::add);
@@ -401,6 +409,46 @@ final class NativeMaidBodyActions {
         }
         if(action.equals("brain"))externalBrain(data,id);
         return reply(true,data,null);
+    }
+    private void observeWork(JsonObject data,EntityMaid maid) {
+        UUID id=maid.getUUID();
+        try {
+            if(!maid.isAlive()||maid.isRemoved()||!maid.getBukkitEntity().isValid()||!plugin.nativeExclusive(id)
+                    ||local.qdj.maids.brain.MaidAgentsMod.custodyHeld(id)
+                    ||local.qdj.maids.brain.MaidAgentsMod.custodyClaiming(id))return;
+            control.observeWork(data,maid.getOwnerUUID(),id,maid.level().dimension().location().toString(),
+                    maid.getBukkitEntity().getWorld().getUID(),System.currentTimeMillis(),
+                    physicalWork(maid),plugin.nativeWorkPending(maid),residentWork(data,id));
+        } catch(RuntimeException|LinkageError unavailable) {
+            data.remove("workPending"); // Preserve the rest of the original observation.
+        }
+    }
+    private Boolean physicalWork(EntityMaid maid) {
+        if(busy(maid.getUUID()) || maid.getPersistentData().contains(CompanionRespawn.TAG)
+                || MaidCompanionActions.waiting(maid) || maid.isUsingItem()
+                || !maid.getNavigation().isDone() || maid.getBrain().hasMemoryValue(MemoryModuleType.WALK_TARGET)
+                || maid.getBrain().hasMemoryValue(MemoryModuleType.ATTACK_TARGET)
+                || maid.getTarget()!=null && maid.getTarget().isAlive())return true;
+        if(maid.isSleeping()||maid.isNoAi()||maid.isPassenger()||maid.isVehicle()
+                ||maid.getPersistentData().contains(FISH_REQUEST)
+                ||maid.getPersistentData().contains(ANCHOR)&&selectedCompanion(maid)==null)return null;
+        // A selected mode alone is not evidence that a native operation is running.
+        if(!MaidCompanionActions.IDLE.equals(maid.getTask().getUid().toString()))return null;
+        return false;
+    }
+    private Boolean residentWork(JsonObject data,UUID id) {
+        try {
+            if(!local.qdj.maids.brain.ResidentBodyAccess.external(id)) {
+                if(local.qdj.maids.brain.MaidAgentsMod.residentIdentities().containsKey(id))return null;
+                return false;
+            }
+            var pending=MaidBodyControl.residentWork(data.getAsJsonObject("resident"),id,
+                    MaidBodyControl.string(data,"worldKey"));
+            if(!Boolean.FALSE.equals(pending))return pending;
+            // Reuse the native checkpoint reader. Do not reconcile receipts or trigger travel.
+            local.qdj.maids.brain.ResidentBodyAccess.externalReady(id);
+            return false;
+        }catch(RuntimeException|LinkageError unknown){return null;}
     }
     private boolean activeMovement(UUID id) {
         return walks.containsKey(id)||fishing.containsKey(id);
@@ -569,9 +617,18 @@ final class NativeMaidBodyActions {
         return row.has(key)&&row.get(key).isJsonPrimitive()&&row.getAsJsonPrimitive(key).isBoolean()&&row.get(key).getAsBoolean();
     }
     JsonObject receipt(UUID owner,UUID id,String request)throws Exception {
+        return receipt(owner,id,request,null);
+    }
+    private JsonObject receipt(UUID owner,UUID id,String request,String expectedAction)throws Exception {
+        control.authorize(owner,id);
         var value=control.read(id,request);
+        if(value!=null)MaidBodyControl.checkIdentity(value,owner,id,request,expectedAction,false);
         if(value==null){value=plugin.nativeLegacyReceipt(owner,id,request);if(value==null)throw new CompatibilityException("receipt_missing","Query the original namespace; never replay");
-            if(NativeMaidWorkshop.ACTION.equals(value.get("action").getAsString()))value=plugin.workshops().reconcile(value);
+            MaidBodyControl.checkIdentity(value,owner,id,request,expectedAction,true);
+            if(NativeMaidWorkshop.ACTION.equals(value.get("action").getAsString())){
+                value=plugin.workshops().reconcile(value);
+                MaidBodyControl.checkIdentity(value,owner,id,request,expectedAction,true);
+            }
             value=value.deepCopy();value.addProperty("namespace","legacy");value.addProperty("operationId",request);value.addProperty("ownerId",owner.toString());return value;}
         if(MaidBodyControl.BAG_ACTIONS.contains(value.get("action").getAsString())&&Set.of("accepted","unknown").contains(value.get("status").getAsString())){
             var input=JsonParser.parseString(value.get("arguments").getAsString()).getAsJsonObject();
@@ -614,7 +671,7 @@ final class NativeMaidBodyActions {
             else if(plugin.editingMaidInventory(maid))failure="inventory_opened";
             long now=System.currentTimeMillis();
             double remaining=failure==null ? maid.position().distanceTo(walk.target) : Double.POSITIVE_INFINITY;
-            boolean arrived=failure==null&&remaining<=.9;
+            boolean arrived=failure==null&&remaining<=MaidBodyControl.WALK_ARRIVAL_RADIUS;
             if(failure==null&&!arrived){
                 var progress=walk.progress(remaining,now);
                 if(progress!=walk){walk=progress;walks.put(id,walk);}
@@ -894,7 +951,25 @@ final class NativeMaidBodyActions {
         maid.setSchedule(MaidSchedule.valueOf(saved.getString("bodySchedule")));var task=TaskManager.getTaskMap().get(ResourceLocation.parse(saved.getString("bodyTask")));if(task!=null)maid.setTask(task);maid.getPersistentData().remove(ANCHOR);}
     private static double number(JsonObject input,String key){try{if(!input.get(key).isJsonPrimitive()||!input.getAsJsonPrimitive(key).isNumber())throw new IllegalArgumentException();double n=input.get(key).getAsDouble();if(!Double.isFinite(n))throw new IllegalArgumentException();return n;}catch(Exception e){throw new MaidBodyControl.Fault(400,"INVALID_"+key);}}
     private static int integer(JsonObject input,String key){double n=number(input,key);if(n<0||n>Integer.MAX_VALUE||n!=Math.floor(n))throw new MaidBodyControl.Fault(400,"INVALID_"+key);return (int)n;}
-    private static JsonObject position(EntityMaid maid){var p=new JsonObject();p.addProperty("x",maid.getX());p.addProperty("y",maid.getY());p.addProperty("z",maid.getZ());p.addProperty("dimension",maid.level().dimension().location().toString());return p;}
+    static void addWorld(JsonObject data,EntityMaid maid) {
+        // A dungeon run identifies a game session, not a separate instance of this physical world.
+        data.add("instanceId",JsonNull.INSTANCE);
+        if(maid==null || maid.isRemoved() || !maid.isAlive() || !maid.getBukkitEntity().isValid()){
+            for(String key:List.of("worldKey","worldUuid","dimensionType"))data.add(key,JsonNull.INSTANCE);
+            return;
+        }
+        data.addProperty("worldKey",maid.level().dimension().location().toString());
+        data.addProperty("worldUuid",maid.getBukkitEntity().getWorld().getUID().toString());
+        data.addProperty("dimensionType",maid.level().dimensionTypeRegistration().unwrapKey()
+                .map(key->key.location().toString()).orElse(null));
+    }
+    private static JsonObject position(EntityMaid maid){
+        var p=new JsonObject();
+        p.addProperty("x",maid.getX());p.addProperty("y",maid.getY());p.addProperty("z",maid.getZ());
+        p.addProperty("dimension",maid.level().dimension().location().toString());
+        addWorld(p,maid);
+        return p;
+    }
     private JsonObject blocked(UUID owner,UUID id,JsonObject input,String reason)throws Exception {
         return blocked(owner,id,input,reason,null);
     }
