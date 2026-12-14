@@ -71,7 +71,7 @@ function fixture(): MinecraftConfigSection {
       host: 'a.example.test', port: 1234, version: '1.21.1', username: 'ag_A', auth: 'offline' as const,
       loginConfigFile: 'login-A.json', loginConfirmation: 'mc-auth-success', fakeHost: 'handshake-A.test',
       publicDnsFallback: false, connectAddresses: ['192.0.2.1'], dohResolvers: ['https://dns-A.test/resolve'],
-      connectTimeoutMs: 1111, maxReconnectAttempts: 2, viewerAssetsDir: 'assets-A',
+      connectTimeoutMs: 1111, reconnectMode: 'persistent' as const, maxReconnectAttempts: 2, viewerAssetsDir: 'assets-A',
       safety: { publicChat: false, commands: { mode: 'allowlist' as const, allow: ['list'] }, warningKeywords: ['A-warning'] },
     },
     profileB: {
@@ -89,7 +89,7 @@ function rawB(base: MinecraftConfigSection): MinecraftConfigSection {
     host: 'raw-b.example.test', port: 9999, version: '26.2', username: 'raw_B', auth: 'microsoft',
     provider: 'java-client', profilesFolder: 'profiles-B', loginConfigFile: 'raw-login-B.json', loginConfirmation: 'plugin',
     fakeHost: 'raw-handshake-B.test', publicDnsFallback: true, connectAddresses: ['192.0.2.2'],
-    dohResolvers: ['https://dns-B.test/resolve'], connectTimeoutMs: 9999, maxReconnectAttempts: 99,
+    dohResolvers: ['https://dns-B.test/resolve'], connectTimeoutMs: 9999, reconnectMode: 'bounded', maxReconnectAttempts: 99,
     viewerAssetsDir: 'assets-B', memoryAgentId: 'owner-B', server: 'profileB', activeServer: 'profileB',
     serverSafety: { publicChat: true }, autoReconnect: false, keepAliveTimeoutMs: 99, viewDistance: 20,
     deathRespawnDelayMs: 99, protectBuiltBlocks: false, allow1by1towers: true,

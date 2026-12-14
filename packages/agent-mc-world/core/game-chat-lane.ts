@@ -111,7 +111,7 @@ export function gameChatAddress(
     if (repeatedCallout
       || new RegExp('^' + exact + cue, 'u').test(text)
       || (asciiId && new RegExp('^' + exact + '[\\u4e00-\\u9fff]', 'u').test(text))
-      || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶|哎)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢|啊|呀)', 'u').test(text)) {
+      || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|您好|喂|诶|哎)[呀啊哇嘛~～]?[\\s,，!！]*@?' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢|啊|呀)', 'u').test(text)) {
       return names.includes(name) ? 'self' : 'other';
     }
   }

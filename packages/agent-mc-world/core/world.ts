@@ -194,6 +194,7 @@ import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSen
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { goalAttention, goalContinuityLine } from './goal-attention.ts';
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
+import { projectSocialRequest, sameSpokenTurn, socialRequestFact, type TextTurn } from './social-request.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
   buildChatAdvisory,
@@ -373,7 +374,7 @@ const PURE_MOVEMENT_SKILLS = new Set([
 ]);
 // Capability discovery is independent of an optional observation's lifetime.
 // Declarations do not enter the factual text and never stand in for fresh data.
-const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players','socialRoster',
+const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players','socialRoster','socialRequest',
   'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','mountOptions','animalOptions','explorationPulse','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
   'bodyRestriction','serverFeedback','lastTask','journey','hud','availability','observationBoundary','bodyAvailability','goalMaterials'] as const;
 const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'taskProgress',
@@ -772,6 +773,9 @@ export class MinecraftWorld implements World {
   private chatClassifierQueue: Promise<void> = Promise.resolve();
   private pendingChatClassifications = 0;
   private readonly incomingChatBindings = new Map<string, ChatRoutingBinding>();
+  // Lifetime and eviction follow the actual message bindings, not a second inbox.
+  private readonly textTurns = new WeakMap<ChatRoutingBinding, TextTurn>();
+  private readonly heardTurns = new WeakMap<ChatRoutingBinding, string>();
   // Reply IDs expire for positive authorization. Negative routing survives expiry:
   // only a new eligible public turn or a connection/world reset reopens that floor.
   private readonly publicBystanders = new Map<string, ChatRoutingBinding>();
@@ -1953,12 +1957,14 @@ export class MinecraftWorld implements World {
           || (world.uuid && origin.worldUuid.toLowerCase() !== world.uuid.toLowerCase()))) return;
         const range = nativeCaption && address === 'none' ? this.nativeVoiceDistance() : null;
         const direct = address === 'self' || (range !== null && this.isSoleNearbyPlayer(bot,row.speakerUuid,range));
-        const eligible = direct && Boolean(verified && nearby && currentOrigin);
+        const echo = verified && currentOrigin ? this.otherTransportTurn(bot, verified, row.text, origin?.observedAt ?? now, 'voice') : undefined;
+        const eligible = !echo && direct && Boolean(verified && nearby && currentOrigin);
         const binding = verified && currentOrigin ? this.recordIncomingChatBinding({
           bot, messageId: row.utteranceId, channel: 'nearby', address,
           replyEligibility: address === 'other' ? 'bystander' : eligible ? 'eligible' : 'ambiguous',
           speaker: row.speaker, packetUuid: verified, observedAt: origin?.observedAt ?? now, ttlMs: 18_000,
         }) : null;
+        if (eligible && binding) this.heardTurns.set(binding, row.text);
         const claimed = nativeCaption && eligible && binding && this.receiveGameChat(bot,'nearby',row.speaker,
           row.speakerUuid,row.text,origin!.observedAt,row.utteranceId,address,binding);
         const voiceHint = eligible && !claimed && this.proximityVoice.canSpeak()
@@ -1967,6 +1973,7 @@ export class MinecraftWorld implements World {
         this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker}: ${row.text}`
           +(row.speakerOrigin ? nearbySpeakerContext(row.speakerOrigin) : '')+voiceHint,eligible && !claimed,{...(!eligible || claimed ? { deliver: false } : {}),meta:{uname:row.speaker,senderUuid:verified ?? undefined,
           utteranceId:row.utteranceId,channel:'nearby-voice',socialScope:'minecraft-server',address,
+          ...(echo ? {archiveOnly:true,duplicateOfMessageId:echo} : {}),
           replyEligibility:address === 'other' ? 'bystander' : eligible ? 'eligible' : 'ambiguous',
           ...(binding ? { messageId: binding.messageId, chatRouting: binding, serverRealm: binding.serverRealm,
             connectionGeneration: binding.connectionGeneration, routingExpiresAt: binding.expiresAt } : {}),
@@ -2612,7 +2619,10 @@ export class MinecraftWorld implements World {
       parts.push({ key: 'journey', text: movementPolicy
         + `\n当前没有活动旅途观察；原任务#${running.id} 正在前往 [${dest}]（赶路时大脑保持清醒：P0紧急危险用 now/stop，P1高价值发现如村庄/宝箱用 afterCheckpoint 顺路停看，P2常规行进勿打断、可边走边聊后 end_turn）；mc_policy 可查询和调整行走/垫脚/主动战斗策略。` });
     } else parts.push({ key: 'journey', text: movementPolicy + '\n当前没有活动旅途观察；mc_policy 可查询和调整行走/垫脚/主动战斗策略。' });
+    const socialRequest = bot && this.currentSocialRequest(bot, observedAt);
+    if (socialRequest) parts.splice(1, 0, {key:'socialRequest', text:socialRequestFact(socialRequest)});
     return { text: parts.map(part => part.text).filter(Boolean).join('\n'), parts, partKeys: REQUEST_FACT_KEYS,
+      ...(socialRequest ? { socialRequest } : {}),
       partDependencies: { gear: ['equip', 'inventoryIds', 'carriedInventory'], equip: ['gear'], inventoryIds: ['gear'] },
       decisionBoundary: JSON.stringify([this.connectionGeneration, this.decisionPositionEpoch,
         (bot as Bot & { deathLifecycle?: { episodeId?: string; phase?: string } })?.deathLifecycle?.episodeId ?? null,
@@ -3585,6 +3595,7 @@ export class MinecraftWorld implements World {
       connectAddresses: this.cfg.connectAddresses,
       dohResolvers: this.cfg.dohResolvers,
       connectTimeoutMs: this.cfg.connectTimeoutMs,
+      reconnectMode: this.cfg.reconnectMode,
       maxReconnectAttempts: this.cfg.maxReconnectAttempts,
       keepAliveTimeoutMs: this.cfg.keepAliveTimeoutMs,
       viewDistance: this.cfg.viewDistance,
@@ -3985,6 +3996,43 @@ export class MinecraftWorld implements World {
     return JSON.stringify([realm, account, this.connectionGeneration]);
   }
 
+  private liveTextTurn(bot: Bot, binding: ChatRoutingBinding, now: number): boolean {
+    const peer = binding.verifiedSpeaker;
+    return !!peer && binding.replyEligibility === 'eligible' && binding.address === 'self'
+      && binding.connectionGeneration === this.connectionGeneration && binding.serverRealm === this.socialScope().realm
+      && !!binding.worldKey && binding.worldKey === readWorldIdentity(bot).key
+      && now >= binding.observedAt && now < binding.expiresAt
+      && !!trustedGameChatSender(peer.uuid, bot.players?.[peer.account]?.uuid)
+      && this.policy.get().chatListen !== 'private' && this.cfg.serverSafety?.publicChat !== false;
+  }
+
+  private currentSocialRequest(bot: Bot, now: number) {
+    if (!this.bridge?.connectionState?.ready || bot._client?.state !== 'play' || this.shuttingDown) return;
+    for (const binding of [...this.incomingChatBindings.values()].reverse()) {
+      const turn = this.textTurns.get(binding);
+      if (turn?.state !== 'open' || !this.liveTextTurn(bot, binding, now)) continue;
+      const peer = binding.verifiedSpeaker!;
+      const entity = bot.players[peer.account]?.entity;
+      if (entity?.uuid && !trustedGameChatSender(peer.uuid, entity.uuid)) continue;
+      const here = bot.entity?.position, there = entity?.position;
+      const distance = entity?.isValid !== false && here && there
+        ? Math.hypot(here.x - there.x, here.y - there.y, here.z - there.z) : this.playerDistanceBlocks(bot, peer.account);
+      return projectSocialRequest(binding, turn, distance);
+    }
+  }
+
+  private otherTransportTurn(bot: Bot, uuid: string, text: string, observedAt: number, incoming: 'voice' | 'text') {
+    const now = Date.now();
+    for (const binding of [...this.incomingChatBindings.values()].reverse()) {
+      const prior = incoming === 'voice' ? this.textTurns.get(binding)?.text : this.heardTurns.get(binding);
+      if (!prior || Math.abs(observedAt - binding.observedAt) > 18_000 || now >= binding.expiresAt
+        || binding.connectionGeneration !== this.connectionGeneration || binding.serverRealm !== this.socialScope().realm
+        || !binding.worldKey || binding.worldKey !== readWorldIdentity(bot).key
+        || !trustedGameChatSender(uuid, binding.verifiedSpeaker?.uuid)) continue;
+      if (sameSpokenTurn(prior, text)) return binding.messageId;
+    }
+  }
+
   private recordIncomingChatBinding(input: {
     bot: Bot;
     messageId?: string;
@@ -4094,7 +4142,12 @@ export class MinecraftWorld implements World {
           rejection: { reason: 'connection_or_realm_mismatch', messageId: rawReplyTo } };
       }
       const currentWorldKey = bot ? readWorldIdentity(bot).key : null;
-      if (binding.channel === 'nearby') {
+      const textTurn = this.textTurns.get(binding);
+      if (textTurn && (!bot || textTurn.state !== 'open' || !this.liveTextTurn(bot, binding, now))) {
+        return { error: '[mc_chat] 该文字请求已处理、投递未确认或不再有效，勿重复发送。',
+          rejection: { reason: 'inactive_text_request', messageId: rawReplyTo } };
+      }
+      if (binding.channel === 'nearby' && !textTurn) {
         const voiceTip = binding.replyEligibility === 'eligible' && binding.worldKey === currentWorldKey
           && binding.verifiedSpeaker && this.canReplyInGameVoice(binding.verifiedSpeaker.uuid, binding.address === 'none')
           ? '请改用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复。' : '';
@@ -4121,7 +4174,7 @@ export class MinecraftWorld implements World {
         }
         matchedBinding = binding;
         args.to = binding.verifiedSpeaker.account;
-      } else if (binding.channel === 'public') {
+      } else if (binding.channel === 'public' || textTurn) {
         if (args.to !== undefined || args.reply === true) {
           return { error: '[mc_chat] 原消息是公屏消息，频道与私聊参数不符，聊天未发送。',
             rejection: { reason: 'channel_mismatch_public', messageId: rawReplyTo, expectedChannel: 'public', actualChannel: 'private' } };
@@ -4434,6 +4487,15 @@ export class MinecraftWorld implements World {
   private settleGameChat(batch: GameChatBatch, outcome: GameChatOutcome, reply?: string, voiceRequestId?: string): void {
     const scene = this.gameChatScene();
     if (!scene || scene.scope !== batch.scope) return;
+    for (const row of batch.messages) {
+      const binding = this.incomingChatBindings.get(row.id);
+      const turn = binding && this.textTurns.get(binding);
+      if (turn?.state === 'claimed') {
+        if (outcome === 'handoff' || outcome === 'failed') turn.state = 'open';
+        else if (outcome === 'unknown-delivery') turn.state = 'unknown';
+        else if (outcome === 'sent' || outcome === 'voice-queued') turn.state = 'sent';
+      }
+    }
     const speaker = batch.messages.find(row => row.opensConversation && row.replyEligibility !== 'bystander');
     const messages = batch.messages.map(({ id, speaker, speakerUuid, text, observedAt, replyEligibility }) => ({
       messageId: id, speaker, speakerUuid, text, observedAt, ...(replyEligibility ? { replyEligibility } : {}),
@@ -4528,6 +4590,8 @@ export class MinecraftWorld implements World {
     const now = Date.now();
     const parsed = chatDeliveryMessage(text);
     const bound = routing?.repliedMessageIds?.[0];
+    const textBinding = bound && this.incomingChatBindings.get(bound);
+    const textTurn = textBinding && this.textTurns.get(textBinding);
     const boundAccount = bound && this.incomingChatBindings.get(bound)?.verifiedSpeaker?.account;
     // Recent public traffic is not a reply binding. In particular, a fresh greeting
     // must never update or retry somebody else's invitation.
@@ -4620,10 +4684,15 @@ export class MinecraftWorld implements World {
       if (name === 'mc_do') this.interruptIdle('outgoing-chat');
       let delivery: ChatDeliveryReceipt | undefined;
       sendChat(bot, text, (line, send) => {
-        delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId }, name === 'mc_chat');
+        delivery = this.dispatchServerChat(line, () => {
+          dispatchStarted = true;
+          if (textTurn) textTurn.state = 'unknown';
+          send();
+        }, { callId }, name === 'mc_chat');
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
       if (delivery) {
+        if (textTurn && delivery.status === 'sent') textTurn.state = 'sent';
         if (name === 'mc_chat') this.recordOutboundChatSent(delivery);
         if (activeInv) {
           this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
@@ -11270,6 +11339,7 @@ export class MinecraftWorld implements World {
     };
     const emitPublicChat = (username: string, message: string, identity: ChatIdentityEvidence,
       rendered?: string, speakerOrigin?: NearbySpeakerOrigin): void => {
+      const receivedAt = Date.now();
       const audience = this.extensionChatAudience(message, rendered, 'incoming');
       const fromSelf = username.toLowerCase() === this.chatName().toLowerCase();
       const address = this.chatAddress(bot, message, username);
@@ -11283,27 +11353,37 @@ export class MinecraftWorld implements World {
         ? [socialProfile.aliases.length ? `昵称:${socialProfile.aliases.join('/')}` : '', socialProfile.relation].filter(Boolean).join('；') || undefined
         : undefined;
       const finishEmit = (classified?: IncomingChatClassification) => {
+        const observedAt = speakerOrigin?.observedAt ?? receivedAt;
+        const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
+        const now = Date.now();
+        const currentOrigin = observedAt <= now && now - observedAt < 120_000 && (!speakerOrigin ||
+          (speakerOrigin.name === username && !!deliveryWorld?.key
+            && deliveryWorld.key.replace(/^minecraft:/u, '') === speakerOrigin.world.replace(/^minecraft:/u, '')
+            && (!deliveryWorld.uuid || speakerOrigin.worldUuid.toLowerCase() === deliveryWorld.uuid.toLowerCase())));
         const micRequest = !fromSelf && !this.isCamera(username) && classified?.repliedToOtherPlayer !== true
           && identity.identityEvidence === 'packet-sender' && this.publicMicRequest(bot, username, identity.senderUuid, message, address);
         const wakeByBorderline = !micRequest && classified?.deliveryTier === 'wake' && classified.advisoryKind === 'borderline'
           && address !== 'other' && classified.repliedToOtherPlayer !== true;
+        const directed = currentOrigin && address === 'self' && mode.deliver !== false && classified?.repliedToOtherPlayer !== true
+          && classified?.advisoryKind !== 'mention_gossip' && identity.identityEvidence === 'packet-sender';
         const wakeByClassifier = classified?.deliveryTier === 'wake' && !wakeByBorderline
           && address !== 'other' && classified.repliedToOtherPlayer !== true;
-        const piggybackByClassifier = !micRequest && classified?.deliveryTier === 'piggyback_advisory';
-        const effectiveDeliver = !fromSelf && (micRequest ||
+        const piggybackByClassifier = !directed && !micRequest && classified?.deliveryTier === 'piggyback_advisory';
+        const echo = directed && senderUuid ? this.otherTransportTurn(bot, senderUuid, message, observedAt, 'text') : undefined;
+        const effectiveDeliver = currentOrigin && !echo && !fromSelf && (directed || micRequest ||
           wakeByClassifier
           || wakeByBorderline
           || piggybackByClassifier
           || (!classified && mode.deliver !== false)
         );
-        const effectiveAddress = micRequest || wakeByClassifier
+        const effectiveAddress = directed || micRequest || wakeByClassifier
           ? 'self'
           : (address === 'other' || classified?.repliedToOtherPlayer === true)
             ? 'other'
             : classified
               ? 'none'
               : address;
-        const replyEligibility: ChatReplyEligibility = fromSelf
+        const replyEligibility: ChatReplyEligibility = fromSelf || !currentOrigin || echo
           ? 'system'
           : effectiveAddress === 'other'
             ? 'bystander'
@@ -11311,7 +11391,6 @@ export class MinecraftWorld implements World {
               ? 'eligible'
               : 'ambiguous';
         const packetUuid = identity.identityEvidence === 'packet-sender' ? identity.senderUuid : undefined;
-        const observedAt = Date.now();
         const channel: 'public' | 'nearby' = speakerOrigin ? 'nearby' : 'public';
         const routingBinding = !fromSelf && !this.isCamera(username)
           ? this.recordIncomingChatBinding({
@@ -11336,7 +11415,10 @@ export class MinecraftWorld implements World {
           if (this.policy.get().chatListen === 'all' && senderUuid && this.isSoleNearbyPlayer(bot, senderUuid, 12)) noteChatInput(bot, username, false);
           this.noteDirectChatAddress(username, 'public');
         }
-        const deliveryWorld = speakerOrigin ? readWorldIdentity(bot) : undefined;
+        if (directed && !micRequest && routingBinding?.verifiedSpeaker && this.liveTextTurn(bot, routingBinding, now)) {
+          this.textTurns.set(routingBinding, {source:speakerOrigin ? 'nearby-text' : 'public-chat',
+            text:message.slice(0, 512), state:claimed ? 'claimed' : 'open'});
+        }
         const urgent = effectiveDeliver && !claimed && !piggybackByClassifier && !wakeByBorderline && (effectiveAddress === 'self' || wakeByClassifier);
         const deliverOpts = !effectiveDeliver || claimed
           ? { deliver: false }
@@ -11345,7 +11427,8 @@ export class MinecraftWorld implements World {
             : (mode.trigger && !micRequest && !wakeByClassifier && !wakeByBorderline ? { trigger: mode.trigger } : {});
         const needInGameReplyCue = !fromSelf && effectiveDeliver && !piggybackByClassifier
           && (effectiveAddress === 'self' || wakeByClassifier || classified?.triggerReason === 'solo_other_player');
-        const rawAdvice = !micRequest && !fromSelf && effectiveDeliver && classified?.adviceSuffix ? classified.adviceSuffix : '';
+        const rawAdvice = !micRequest && !fromSelf && effectiveDeliver && (!directed || wakeByClassifier)
+          && classified?.adviceSuffix ? classified.adviceSuffix : '';
         const channelCue = micRequest
           ? '对方请你在游戏里开麦。用 mc_voice({action:"speak",text:"…"}) 简短回应这句公屏，别转述私聊、发私信或只在直播间说话。发出不等于对方已听见。'
           : needInGameReplyCue && !rawAdvice.includes('mc_chat')
@@ -11358,6 +11441,7 @@ export class MinecraftWorld implements World {
           urgent,
           { ...deliverOpts, meta: {
             uname: username, channel: 'public', chatBody: message, address: effectiveAddress, socialScope: 'minecraft-server', ...identity,
+            ...(echo ? {archiveOnly:true,duplicateOfMessageId:echo} : {}),
             ...(micRequest ? { requestedReplyChannel: "mc_voice" } : {}),
             ...(routingBinding ? {
               messageId: routingBinding.messageId,
@@ -12721,7 +12805,8 @@ export class MinecraftWorld implements World {
           const distance = address === 'none' && row.speaker.soleNearbyAtStart ? this.nativeVoiceDistance() : null;
           const soleNearby = companionOrNpcVerified
             || (distance !== null && this.isSoleNearbyPlayer(bot, row.speaker.uuid, distance));
-          const replyEligibility: ChatReplyEligibility = address === 'other'
+          const echo = playerTrusted ? this.otherTransportTurn(bot, row.speaker.uuid, row.text, observedAt, 'voice') : undefined;
+          const replyEligibility: ChatReplyEligibility = echo ? 'system' : address === 'other'
             ? 'bystander'
             : address === 'self' || soleNearby ? 'eligible' : 'ambiguous';
           const binding = this.recordIncomingChatBinding({
@@ -12737,6 +12822,7 @@ export class MinecraftWorld implements World {
           });
           const eligible = replyEligibility === 'eligible';
           if (eligible) {
+            if (playerTrusted) this.heardTurns.set(binding, row.text);
             this.reopenMemoryWindow(3);
             // Voice has its own verified reply binding. It must not unlock public text or whispers.
           }
@@ -12752,6 +12838,7 @@ export class MinecraftWorld implements World {
             messageId:binding.messageId,replyEligibility:binding.replyEligibility,connectionGeneration:binding.connectionGeneration,
             serverRealm:binding.serverRealm,routingExpiresAt:binding.expiresAt,chatRouting:binding,
             channel:'nearby-voice',socialScope:'minecraft-server',source:'simple-voice-chat/asr',transcript:true,
+            ...(echo ? { archiveOnly:true,duplicateOfMessageId:echo } : {}),
             address,observedAt:row.observedAt,deliveryWorld:liveWorld,deliveryWorldKey:liveWorld.key}},row.speaker.name);
         }});
     }else this.simpleVoiceChat?.sync();

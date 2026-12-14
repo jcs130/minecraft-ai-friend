@@ -173,6 +173,8 @@ export interface LiveQueueSample {
   hold: string | null;
 }
 export interface WorldRequestFacts {
+  /** Verified, unanswered public turn in the current world; never an action grant. */
+  socialRequest?: import('../../core/social-request.ts').SocialRequest;
   /** Structured only. Never append this sample to the model prefix. */
   liveQueue?: LiveQueueSample;
   /** Scoped unfinished work and background timers sampled with the live body. */

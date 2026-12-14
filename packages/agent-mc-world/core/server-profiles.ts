@@ -94,6 +94,7 @@ export interface MinecraftServerProfile {
   connectAddresses?: string[];
   dohResolvers?: string[];
   connectTimeoutMs?: number;
+  reconnectMode?: 'bounded' | 'persistent';
   maxReconnectAttempts?: number;
   viewerAssetsDir?: string;
   /** Public spectator join address. Empty uses the configured public host, off hides it. */
@@ -129,7 +130,7 @@ export const SERVER_SPECIFIC_DEFAULTS: Readonly<Record<string, unknown>> = Objec
 /** Connection keys a profile may override on the world section. */
 export const SERVER_PROFILE_FIELDS = [
   'host', 'port', 'version', 'username', 'auth', 'loginConfigFile', 'loginConfirmation', 'fakeHost', 'publicDnsFallback',
-  'connectAddresses', 'dohResolvers', 'connectTimeoutMs', 'maxReconnectAttempts', 'viewerAssetsDir', 'escapeCommand',
+  'connectAddresses', 'dohResolvers', 'connectTimeoutMs', 'reconnectMode', 'maxReconnectAttempts', 'viewerAssetsDir', 'escapeCommand',
   'proximityVoice', 'simpleVoiceChat', 'viewerServerAddress',
 ] as const;
 
@@ -145,6 +146,8 @@ export function validateServerProfile(id: string, profile: MinecraftServerProfil
   if (viewerAddressError) errors.push(`${id}: ${viewerAddressError}`);
   for (const key of Object.keys(profile)) if (SECRET_KEYS.test(key)) errors.push(`${id}: "${key}" is not allowed; reference a login-config file instead`);
   if (profile.loginConfirmation !== undefined && !['plugin', 'mc-auth-success'].includes(profile.loginConfirmation)) errors.push(`${id}: loginConfirmation must be plugin or mc-auth-success`);
+  if (profile.reconnectMode !== undefined && profile.reconnectMode !== 'bounded' && profile.reconnectMode !== 'persistent')
+    errors.push(`${id}: reconnectMode must be bounded or persistent`);
   if (profile.guide !== undefined && !validateServerGuide(profile.guide, id)) errors.push(`${id}: invalid guide or guide belongs to a different server profile`);
   if (profile.escapeCommand !== undefined && (typeof profile.escapeCommand !== 'string'
     || (profile.escapeCommand !== '' && !/^\/[\w:-]+(?: [^\r\n]+)?$/.test(profile.escapeCommand)))) {

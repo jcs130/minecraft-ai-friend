@@ -208,6 +208,7 @@ const EXCLUDED_WORKER_FACT_PARTS = new Set([
   'goals',
   'messages',
   'socialRoster',
+  'socialRequest',
   'hud',
   'options',
   'animalOptions',
