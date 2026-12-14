@@ -49,8 +49,88 @@ public final class NpcVoiceEnvelopeTest {
     }
     private static JsonObject message(JsonObject snapshot) { return snapshot.getAsJsonArray("messages").get(0).getAsJsonObject(); }
 
+    private static JsonObject capture(String event, String utterance) {
+        JsonObject row = envelope(MAID, event);
+        row.addProperty("speakerKind", "player");
+        row.addProperty("asrSource", "svc_microphone");
+        row.addProperty("utteranceId", utterance);
+        row.addProperty("captureStartedAt", NOW - 5000);
+        row.addProperty("captureEndedAt", NOW - 1000);
+        return row;
+    }
+
+    private static JsonObject validateCapture(JsonObject row) {
+        return NpcVoiceEnvelopeStore.validate(MAID, SPEAKER, row.get("eventId").getAsString(),
+            row.toString(), KEY, WORLD, KEY, WORLD, NOW);
+    }
+
+    private static void microphoneEvidence(Path directory) throws Exception {
+        var store = new NpcVoiceEnvelopeStore(directory);
+        String prefix = "qdvoice:" + SPEAKER + ":";
+        String id = "aeaa122b-93bc-4529-80bc-3da3a3fc2289";
+        String normal = prefix + "voice_" + id;
+        store.put(MAID, envelope(MAID, EVENT));
+        JsonObject chat = envelope(MAID, prefix + "npc_" + id);
+        chat.addProperty("speakerKind", "npc");
+        chat.addProperty("channel", "npc_chat");
+        store.put(MAID, validateCapture(chat));
+        for (String event : List.of(normal, prefix + "addressed_voice_" + id + "_" + MAID,
+                prefix + "voice_group_" + id + "_" + MAID)) {
+            JsonObject raw = capture(event, id);
+            raw.addProperty("text", "untrusted"); raw.addProperty("audio", "never stored");
+            JsonObject safe = validateCapture(raw);
+            check(capture(event, id).equals(safe), "ASR fields missing or extra data copied");
+            store.put(MAID, safe);
+            JsonObject retry = safe.deepCopy();
+            retry.addProperty("receivedAt", NOW + 1);
+            store.put(MAID, retry);
+            var reopened = new NpcVoiceEnvelopeStore(directory);
+            JsonObject inbox = snapshot(MAID, SPEAKER, event);
+            reopened.enrich(MAID, inbox);
+            JsonObject received = message(inbox);
+            check(safe.entrySet().stream().allMatch(e -> e.getValue().equals(received.get(e.getKey()))),
+                "capture lost on inbox join, retry or restart");
+            check(!received.has("audio") && "original inbox text".equals(received.get("text").getAsString()),
+                "capture replaced original message");
+            JsonObject wrong = snapshot(MAID, OTHER_SPEAKER, event);
+            reopened.enrich(MAID, wrong);
+            check(!message(wrong).has("utteranceId"), "capture leaked across speakers");
+            JsonObject conflict = safe.deepCopy();
+            conflict.addProperty("captureEndedAt", NOW - 5);
+            refused(() -> reopened.put(MAID, conflict), "original microphone boundaries changed");
+            reopened.remove(MAID, event);
+            check(store.get(MAID, event, SPEAKER) == null, "original event ACK lost");
+        }
+        check(store.get(MAID, EVENT, SPEAKER).equals(envelope(MAID, EVENT)), "legacy record upgraded");
+        check(store.get(MAID, chat.get("eventId").getAsString(), SPEAKER).equals(chat), "NPC identity changed");
+        for (String field : List.of("asrSource", "utteranceId", "captureStartedAt", "captureEndedAt")) {
+            JsonObject partial = capture(normal, id); partial.remove(field);
+            check(validateCapture(partial) == null, "partial metadata accepted without " + field);
+        }
+        for (String event : List.of(prefix + "voice_" + OTHER_WORLD, prefix + "voice_group_" + id + "_" + OTHER_MAID,
+                prefix + "addressed_voice_" + id + "_" + OTHER_MAID, normal + "_" + MAID, prefix + "chat_" + id)) {
+            check(validateCapture(capture(event, id)) == null, "unbound voice event accepted");
+        }
+        for (String field : List.of("asrSource", "speakerKind", "utteranceId", "channel", "captureStartedAt",
+                "reversed", "future", "fraction")) {
+            JsonObject bad = capture(normal, id);
+            switch (field) {
+                case "asrSource" -> bad.addProperty(field, "client");
+                case "speakerKind" -> bad.addProperty(field, "admin");
+                case "utteranceId" -> bad.addProperty(field, id.toUpperCase(Locale.ROOT));
+                case "channel" -> bad.addProperty(field, "chat");
+                case "captureStartedAt" -> bad.addProperty(field, NOW - 5001);
+                case "reversed" -> bad.addProperty("captureEndedAt", NOW - 5001);
+                case "future" -> bad.addProperty("captureEndedAt", NOW + 1);
+                case "fraction" -> bad.addProperty("captureEndedAt", NOW - 0.5);
+            }
+            check(validateCapture(bad) == null, "invalid capture accepted: " + field);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Path directory = Path.of(args[0]);
+        microphoneEvidence(directory.resolve("microphone"));
         NpcVoiceEnvelopeStore store = new NpcVoiceEnvelopeStore(directory);
         JsonObject input = envelope(MAID, EVENT);
         input.addProperty("text", "must-not-be-persisted"); input.addProperty("tokens", "synthetic-secret-not-stored");

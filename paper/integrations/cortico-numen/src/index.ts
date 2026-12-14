@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { prepareSkills, skillTools } from './minecraft-skills.ts';
+import { dialogueMeta } from './dialogue.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 
 import type { TurnPollSignals } from 'agent-mc-world/autonomy';
@@ -228,9 +229,7 @@ class NumenWorld implements World {
           const voice = event.kind === 'voice';
           const dialogue = event.kind === 'social_dialogue';
           const nearby = event.kind === 'nearby_chat';
-          const meta = voice || dialogue || nearby
-            ? {kind: event.kind, source: event.source, speakerId: event.speakerId, eventId: event.eventId, trusted: false}
-            : {kind: event.kind};
+          const meta = voice || dialogue || nearby ? dialogueMeta(event) : {kind: event.kind};
           const words = String(event.text ?? '').slice(0, 1200);
           const text = dialogue ? '[游戏内对话] ' + JSON.stringify({
             speaker: event.speaker, scope: event.scope, medium: event.medium,
