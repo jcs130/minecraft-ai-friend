@@ -11,7 +11,7 @@
  * Capabilities are discovered from the port's own `catalog()` at spawn, so a body only advertises what its server really exposes.
  */
 import type { NumenBodyFacts, NumenBodyPort } from 'agent-mc-world/client';
-import { ArgumentError, BaseBodyAdapter, hasXyz, newRequestId, only, optInt, str, xyz } from './base.ts';
+import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, hasXyz, newRequestId, only, optInt, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot, NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
 import { observation } from './observation.ts';
@@ -36,7 +36,7 @@ export interface NumenPortExtensions {
   release?(): Promise<void>;
 }
 
-export interface NumenAdapterOptions {
+export interface NumenAdapterOptions extends BodyAdapterOptions {
   port: NumenBodyPort & NumenPortExtensions;
   /** Owner of the companion (Numen owner UUID / hosting ownerId). */
   ownerId?: string | null;
@@ -48,7 +48,6 @@ export interface NumenAdapterOptions {
   pollMs?: number;
   /** Period for reconciling accepted requests with `port.result` (ms). Default 1500. */
   resultPollMs?: number;
-  now?: () => Date;
 }
 
 type Mapper = (args: Record<string, unknown>) => Record<string, unknown>;
@@ -104,7 +103,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   private offPort: (() => void) | null = null;
   private polling = false;
 
-  constructor(private readonly options: NumenAdapterOptions) { super(options.now); this.port = options.port; }
+  constructor(private readonly options: NumenAdapterOptions) { super(options.now, options.hearing); this.port = options.port; }
 
   private get transport() { return this.options.transport ?? this.port.transport ?? 'numen-hosted'; }
 

@@ -1,6 +1,8 @@
 /// <reference path="../../core/pathfinder-lib.d.ts" />
 export { validateMinecraftDoneChecks } from './done-checks.ts';
 export * from './body-contract.ts';
+export { createBodyHearing, localWhisperTranscriber, localWavTranscriber, type BodyHearingPort, type BodyHearingCapture,
+  type BodyTranscript, type BodyTranscriber } from './body-hearing.ts';
 export { createBodyAdapterWorld, type BodyWorldSelection } from './body-world.ts';
 export { compareSelfSkin, type SkinSelection } from '../appearance.ts';
 export { skinsRestorerCommandKind, skinsRestorerRestoreCommand } from '../skinsrestorer.ts';

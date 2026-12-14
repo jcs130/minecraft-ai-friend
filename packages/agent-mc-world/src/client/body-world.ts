@@ -4,6 +4,7 @@ import { operationObservation } from '../../core/operation-experience.ts';
 import type { ExecutionReceipt, ToolDef, ToolOutcome, WorldHost, WorldRequestFacts } from '../contracts/host.ts';
 import type { ClientEnvironment } from './runtime.ts';
 import { bodyActivity } from './body-activity.ts';
+import { createBodyHearing } from './body-hearing.ts';
 import { ACTION_VERBS, BODY_PROTOCOL, type ActionReceipt, type ActionVerb, type BodyAdapter,
   type BodyEvent, type BodyIdentity, type BodySnapshot } from './body-contract.ts';
 
@@ -69,12 +70,33 @@ function receiptOutcome(id: string | undefined, requestId: string, receipt?: Act
 
 export type BodyWorldSelection = { bodyId: string; serverId: string };
 
+/** Companion transcripts must enter through BodyHearingPort, never through the
+ * ordinary event projection which assigns the *current* body generation.
+ * Mineflayer already admitted its native voice envelopes in MinecraftWorld. */
+function reservedHearingEvent(event: BodyEvent, id: BodyIdentity): boolean {
+  const data = event.data;
+  if (!data) return false;
+  if (data.hearing != null || data.source === 'server-transcript' || data.source === 'local-asr') return true;
+  if (data.channel !== 'nearby-voice' && data.channel !== 'voice' && data.transcript !== true && data.voice !== true)
+    return false;
+  if (id.kind !== 'mineflayer' || event.kind !== 'chat' || event.bodyId !== id.bodyId
+      || data.channel !== 'nearby-voice' || data.self || data.outgoing || data.whisper || data.direction === 'outgoing'
+      || (data.generation != null && data.generation !== id.generation)) return true;
+  // classifyMineflayerEvent keeps the original SDK envelope in raw, not data.
+  const native = (event.raw as { meta?: Record<string, unknown> } | null)?.meta ?? data;
+  return native.channel !== 'nearby-voice' || native.transcript !== true
+    || (native.source !== 'mcagent:voice/nearby_voice' && native.source !== 'simple-voice-chat/asr')
+    || typeof native.utteranceId !== 'string' || !native.utteranceId.trim()
+    || (native.deliveryWorldKey != null && native.deliveryWorldKey !== id.world.worldKey);
+}
+
 /** One trusted adapter, owned from start until stop. No automatic fallback, login provider or planner. */
 export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorldSelection): ClientEnvironment {
   const selected = expected && { ...expected };
   if (selected && (!selected.bodyId?.trim() || !selected.serverId?.trim())) throw Error('Expected bodyId and serverId are required.');
   let host: WorldHost | undefined;
   let detach: (() => void) | undefined;
+  let hearing: ReturnType<typeof createBodyHearing> | undefined;
   let owner = false;
   const lease = { kind: adapter.kind, keys: new Set<string>() };
   let bound: string | undefined;
@@ -100,7 +122,7 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
         || (world.instanceId !== null && instanceId !== world.instanceId));
       if (!world || changed) ++levelRevision;
       facts = null;
-      if (changed) ++sampleEpoch;
+      if (changed) { ++sampleEpoch; hearing?.invalidate(); }
       world = { schema: 'agent-mc-world-identity/v1', key, uuid, instanceId,
         dimensionType: dimension, source: 'unknown',
         revision: key === null ? 0 : levelRevision,
@@ -177,6 +199,9 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
   async function emit(event: BodyEvent) {
     const id = identity();
     if (!id || !host || event.bodyKind !== id.kind || (event.bodyId && event.bodyId !== id.bodyId)) return;
+    if (reservedHearingEvent(event, id)) return;
+    if (event.kind === 'dimension' || event.kind === 'respawn' || event.kind === 'connection'
+        || event.kind === 'lifecycle') hearing?.invalidate();
     const target = host;
     const kind = event.kind === 'whisper' ? 'chat' : event.kind;
     const archived = event.data?.archiveOnly === true
@@ -202,7 +227,10 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
     facts = null;
     ++sampleEpoch;
     try {
-      try { detach?.(); } finally { detach = undefined; await adapter.destroy(); }
+      try { hearing?.close(); } finally {
+        hearing = undefined;
+        try { detach?.(); } finally { detach = undefined; await adapter.destroy(); }
+      }
     } finally {
       active.delete(adapter);
       leases.delete(lease);
@@ -237,7 +265,8 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
       signal?.throwIfAborted();
       if (!host || !identity()) return { failed: true, text: 'Body disconnected or identity changed.' };
       const caps = adapter.capabilities();
-      if (args.op === 'catalog') return { text: JSON.stringify(caps) };
+      if (args.op === 'catalog') return { text: JSON.stringify(hearing
+        ? { ...caps, hearing: { channel: 'nearby-voice', audioInput: !!adapter.hearing?.transcribe } } : caps) };
       if (args.op === 'observe') return { text: (await refreshFacts(signal)).text };
       if (args.op === 'result' && typeof args.requestId === 'string' && args.requestId)
         return lookup(args.requestId, signal);
@@ -320,6 +349,13 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
         bound = fence(id);
         host = target;
         detach = adapter.subscribe(event => { void emit(event).catch(() => target.log.warn('Body event could not be delivered.')); });
+        if (adapter.hearing) hearing = createBodyHearing(adapter.hearing,
+          () => host === target && adapter.lifecycle() === 'ready' ? identity() : null,
+          async row => {
+            await target.pushEvent({ type: 'minecraft.chat', source: 'minecraft', origin: 'external',
+              ts: new Date(row.observedAt).toISOString(), senderKey: 'body-voice:' + row.speakerId,
+              text: '[MC 附近语音] ' + row.uname + '：' + row.chatBody, meta: { ...row } }, { trigger: 'flush' });
+          }, code => target.log.warn(code));
       } catch (error) {
         await stop();
         throw error;

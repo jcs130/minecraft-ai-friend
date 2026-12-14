@@ -6,6 +6,12 @@ import { ACTION_VERBS } from './types.ts';
 
 export type EventDraft = Omit<BodyEvent, 'at' | 'bodyKind' | 'bodyId' | 'data' | 'severity'> & { at?: string; data?: Record<string, unknown>; severity?: 1 | 2 | 3 };
 
+export interface BodyAdapterOptions {
+  now?: () => Date;
+  /** Trusted transport for this listener only. The SDK owns subscription and transcription. */
+  hearing?: BodyAdapter['hearing'];
+}
+
 const SEVERITY: Partial<Record<BodyEventKind, 1 | 2 | 3>> = { death: 3, whisper: 3, safety: 3, connection: 2, lifecycle: 2, respawn: 2,
   level: 2, dimension: 2, action_result: 2, server_status: 2, dialogue: 2, combat: 2 };
 
@@ -30,7 +36,11 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   protected lastError: string | null = null;
   protected readonly now: () => Date;
 
-  constructor(now?: () => Date) { this.now = now ?? (() => new Date()); }
+  declare readonly hearing?: BodyAdapter['hearing'];
+  constructor(now?: () => Date, hearing?: BodyAdapter['hearing']) {
+    this.now = now ?? (() => new Date());
+    if (hearing) this.hearing = hearing;
+  }
 
   abstract identity(): BodyIdentity | null;
   abstract capabilities(): BodyCapabilities;

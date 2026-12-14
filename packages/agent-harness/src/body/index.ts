@@ -1,5 +1,5 @@
 export * from './types.ts';
-export { BaseBodyAdapter, ArgumentError, newRequestId } from './base.ts';
+export { BaseBodyAdapter, ArgumentError, newRequestId, type BodyAdapterOptions } from './base.ts';
 export { MineflayerBodyAdapter, classifyMineflayerEvent, type MineflayerAdapterOptions, type MineflayerClientLike, type MineflayerEnvelope } from './mineflayer.ts';
 export { NumenBodyAdapter, numenHostedAdapter, stateOf as numenOutcomeState, type NumenAdapterOptions, type NumenPortExtensions, type NumenBodyPort } from './numen.ts';
 export { McbotNumenPort, MCBOT_TOOLS, MCBOT_C2S, MCBOT_S2C, encodeMcbotFrame, decodeMcbotFrame, type McbotPortOptions, type McbotConnectionLike } from './mcbot-port.ts';

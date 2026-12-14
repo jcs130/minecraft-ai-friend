@@ -170,6 +170,8 @@ export interface BodyHealth {
 
 /** The unified surface every body implements. */
 export interface BodyAdapter {
+  /** Trusted, listener-targeted input. Never an action or model-supplied parameter. */
+  readonly hearing?: import('./body-hearing.ts').BodyHearingPort;
   readonly kind: BodyKind;
   identity(): BodyIdentity | null;
   capabilities(): BodyCapabilities;

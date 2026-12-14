@@ -6,7 +6,7 @@
  * `SKILL_STEP_SCHEMA`; events are the client's own `EventEnvelope`s (via `eventObservers`) and keep their lazy facts for memory scoping.
  */
 import { parseSteps, SKILL_NAMES, SKILL_STEP_SCHEMA } from 'agent-mc-world/client';
-import { ArgumentError, BaseBodyAdapter, hasXyz, newRequestId, only, optInt, optStr, str, xyz } from './base.ts';
+import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, hasXyz, newRequestId, only, optInt, optStr, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot,
   NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
@@ -34,14 +34,13 @@ export interface MineflayerClientLike {
   readonly toolPrefix?: string;
 }
 
-export interface MineflayerAdapterOptions {
+export interface MineflayerAdapterOptions extends BodyAdapterOptions {
   /** Minecraft username of the body (to tell own chat from players'). */
   username: string;
   /** Exclusive-control capability from `withAgentHarness` (agent-mc-world `bodyGate.key`). */
   bodyKey?: object;
   /** Realm/server label used when the client has not reported an experience scope yet. */
   serverId?: string;
-  now?: () => Date;
 }
 
 type Step = Record<string, unknown> & { skill: string };
@@ -88,7 +87,7 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
     try { this.onEnvelope(event, typeof facts === 'function' ? facts as () => unknown : () => facts); } catch (error) { this.fail(error); }
   };
 
-  constructor(private readonly options: MineflayerAdapterOptions) { super(options.now); }
+  constructor(private readonly options: MineflayerAdapterOptions) { super(options.now, options.hearing); }
 
   /** Bind the constructed client (the client takes `observer` at construction, so binding happens after). */
   attach(client: MineflayerClientLike): this { this.client = client; return this; }
@@ -269,6 +268,7 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
   private onEnvelope(env: MineflayerEnvelope, facts: () => unknown): void {
     this.lastFacts = facts;
     const { kind, data, severity } = classifyMineflayerEvent(env, this.options.username);
+    if (data.transcript === true) data.listenerId = this.identity()?.bodyId;
     if (kind === 'connection' && data.connected === false && this.state === 'ready') this.state = 'reconnecting';
     if (kind === 'death') this.state = this.state === 'ready' ? 'dead' : this.state;
     if (kind === 'respawn' && this.state === 'dead') this.state = 'ready';
@@ -300,7 +300,17 @@ export function classifyMineflayerEvent(env: MineflayerEnvelope, self: string): 
       const whisper = meta.channel === 'private' || !!legacy;
       if (meta.channel === 'system' || meta.channel === 'actionbar' || (!speaker.uname && !whisper))
         return { kind: 'system_message', data: { ...base, channel: meta.channel ?? 'system' } };
-      return { kind: whisper ? 'whisper' : 'chat', data: { ...base, ...speaker, ...(whisper ? { channel: 'private' } : {}), whisper, voice: /附近语音/.test(env.text) },
+      // The formatted chat line can contain arbitrary player text. Only the
+      // SDK's typed transcript envelope identifies a voice observation.
+      const voice = !speaker.outgoing && meta.channel === 'nearby-voice' && meta.transcript === true
+        && typeof meta.utteranceId === 'string' && !!meta.utteranceId;
+      const original = meta.source === 'simple-voice-chat/asr' ? meta.observedAt
+        : (meta.speakerOrigin as {observedAt?: unknown} | undefined)?.observedAt;
+      const stamp = voice && (meta.source === 'simple-voice-chat/asr' || meta.source === 'mcagent:voice/nearby_voice')
+        ? { source: meta.source, transcript: true, untrusted: true, speakerId: meta.senderUuid,
+            utteranceId: meta.utteranceId, messageId: meta.utteranceId, worldKey: meta.deliveryWorldKey,
+            observedAt: typeof original === 'string' ? Date.parse(original) : original } : {};
+      return { kind: whisper ? 'whisper' : 'chat', data: { ...base, ...speaker, ...stamp, ...(whisper ? { channel: 'private' } : {}), whisper, voice },
         ...(whisper && !speaker.outgoing ? {} : { severity: 1 as const }) };
     }
     case 'chat.sent': return { kind: 'chat', data: { ...base, ...chatIdentity({ ...meta, uname: self, outgoing: true }, self) }, severity: 1 };

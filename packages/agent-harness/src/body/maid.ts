@@ -8,7 +8,7 @@
  * (follow/stay/sit/task/schedule) and reads context/inventory/receipts instead.
  */
 import { createMaidPort, MAID_TOOL } from '../../../../paper/integrations/touhou-maids/agent/maid-port.mjs';
-import { ArgumentError, BaseBodyAdapter, only, optInt, str } from './base.ts';
+import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, only, optInt, str } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot, NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
 import { observation } from './observation.ts';
@@ -28,7 +28,7 @@ interface MaidPortOptions { timeoutMs?: number; onDialogue?: (v: MaidReply) => v
 const openMaidPort = createMaidPort as unknown as (bot: MaidConnectionLike, options: MaidPortOptions) => MaidPort;
 interface MaidReply { ok: boolean; action?: string; requestId?: string; status?: string; reason?: string; error?: string; data?: Record<string, any>; sampledAt?: string; retryAllowed?: false; operationId?: string }
 
-export interface MaidAdapterOptions {
+export interface MaidAdapterOptions extends BodyAdapterOptions {
   connection: MaidConnectionLike;
   /** Exact maid UUID. If omitted, spawn binds the only owned maid from `list` (fails when there are 0 or several). */
   maidId?: string;
@@ -38,7 +38,6 @@ export interface MaidAdapterOptions {
   pollMs?: number;
   /** Query `receipt` for accepted (pending/reserved) writes every resultPollMs (0 = off). Default 3000. Never re-sends the write. */
   resultPollMs?: number;
-  now?: () => Date;
 }
 
 const WRITES = new Set(['brain', 'chat', 'talk', 'follow', 'recall', 'stay', 'speak', 'ack', 'sit', 'task', 'make', 'schedule', 'pickup', 'transfer', 'equip', 'skin', 'voice', 'voice-test', 'mute', 'resource-pack', 'rename', 'cast']);
@@ -83,7 +82,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private resultTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly options: MaidAdapterOptions) { super(options.now); this.maidId = options.maidId?.toLowerCase() ?? null; }
+  constructor(private readonly options: MaidAdapterOptions) { super(options.now, options.hearing); this.maidId = options.maidId?.toLowerCase() ?? null; }
 
   private owner(): string | null { return this.options.connection._client.uuid ?? this.options.connection.player?.uuid ?? null; }
 

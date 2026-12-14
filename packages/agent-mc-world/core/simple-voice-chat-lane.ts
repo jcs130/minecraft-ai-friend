@@ -4,6 +4,7 @@ import { SvcPerformance, songEndpoint } from './svc-performance.ts';
 import { SvcPublicSpeech } from './svc-public-speech.ts';
 import { withSvcSpeechFloor, type SvcSpeechFloorConfig, type SvcSpeechFloorEvent } from './svc-speech-floor.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
+import { localWavTranscriber } from './local-asr.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ToolDef } from './support/host-contract.ts';
@@ -30,6 +31,8 @@ export interface SimpleVoiceChatConfig {
   /** Override the remote UDP port for a server behind an operator-provided port mapping. */
   udpPort?: number;
   transcriptionEndpoint?: string;
+  /** Prefer acknowledged server captions for players. SVC playback and positional NPC hearing stay independent. */
+  preferServerTranscripts?: boolean;
   publicChatArtifactUrl?: string;
   /** Opt in to live public proximity audio in this connection's web viewer. */
   viewerAudio?: boolean;
@@ -47,6 +50,8 @@ export interface NearbyVoiceReply {
 export interface SimpleVoiceChatContext {
   bot: Parameters<typeof attachSimpleVoiceChat>[0];
   stillCurrent(): boolean;
+  /** Unlike UDP authentication, hearing is scoped to one ready world revision. */
+  hearingScope?(): string | null;
   /** Keep a bound UDP socket during a readiness gap. Never authorizes media. */
   retainSession?(): boolean;
   /** Optional live server capability probe for mode:'auto'. */
@@ -299,12 +304,16 @@ export class SimpleVoiceChatLane {
       const asrPlan=resolveSvcAsrPlan(cfg);
       if(asrPlan.hearingEnabled && asrPlan.endpoint && live.speaker && live.deliver){
         const endpoint=asrPlan.endpoint;
+        // A server profile cannot choose where a host credential goes.
+        const raw=cfg.asr?.protocol==='wav-http' ? localWavTranscriber(endpoint,()=>
+          process.env.AGENT_MC_ASR_ENDPOINT===endpoint ? process.env.AGENT_MC_ASR_TOKEN??'' : '') : undefined;
         void this.asr.ensureReady(cfg);
         this.hearing=new SvcHearing({
           decoder,
           timeoutMs:asrPlan.requestTimeoutMs,
-          transcribe:async(wav,signal)=>{
+          transcribe:async(wav,signal,stamp)=>{
             await this.asr.waitReady(signal);
+            if(raw)return raw(wav,signal,stamp);
             return transcribeSvcWav(endpoint,wav,signal);
           },
           onError:(code,detail)=>this.asr.notifyTranscriptionError(code,detail),
@@ -312,6 +321,7 @@ export class SimpleVoiceChatLane {
           speaker:live.speaker,
           deliver:live.deliver,
           current:live.stillCurrent,
+          scope:live.hearingScope,
         });
       } else if (!asrPlan.hearingEnabled) {
         void this.asr.stop();
@@ -393,6 +403,7 @@ export class SimpleVoiceChatLane {
   onWorldChange(reason = 'world-changed') {
     this.floorLifetime.abort();
     this.floorLifetime = new AbortController();
+    this.hearing?.reset();
     this.performance.cancel(undefined, reason);
     this.publicSpeech.disconnect();
     this.options.viewerAudio?.reset();

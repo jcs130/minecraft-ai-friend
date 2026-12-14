@@ -43,6 +43,16 @@ function fakeWorld() {
 const clientOptions = (dataDir: string) => ({ dataDir, log: nullLogger(), cfg: { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'offline.invalid', username: 'Komi' } });
 
 describe('withAgentHarness', () => {
+  it('keeps the hearing port on the guarded body and out of client options', async () => {
+    const hearing = { subscribe: () => () => {} };
+    const { options, integration } = withAgentHarness(clientOptions(tmp()),
+      harnessConfigFromEnv({ AGENT_HARNESS_ENABLED: '1', AGENT_HARNESS_MEMORY: '0' }), { hearing });
+    try {
+      expect(integration!.body.hearing).toBe(hearing);
+      expect(options).not.toHaveProperty('hearing');
+    } finally { await integration?.close(); }
+  });
+
   it('is off by default: same options object, no files, no tools', () => {
     expect(harnessConfigFromEnv({})).toMatchObject({ enabled: false, execute: false, exposeMemoryTools: false, memory: { enabled: true, backend: 'local' } });
     const options = clientOptions(tmp());

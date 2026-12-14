@@ -1980,7 +1980,9 @@ export class MinecraftWorld implements World {
         if(native && !nativeUpload)return null;
         const display = readServerDisplay(bot);
         const serverSupportsPluginVoice = Boolean(display?.pluginChannelKinds.mcagentVoice.length);
-        return {bot,generation,world,nativeUpload,serverSupportsPluginVoice,stillCurrent:()=>this.bridge?.bot===bot&&this.bridge?.connectionState?.ready===true
+        const serverHearing = native && this.cfg.simpleVoiceChat?.preferServerTranscripts === true
+          && this.cfg.proximityVoice?.mode !== 'off';
+        return {bot,generation,world,nativeUpload,serverSupportsPluginVoice,serverHearing,stillCurrent:()=>this.bridge?.bot===bot&&this.bridge?.connectionState?.ready===true
           &&bot._client?.state==='play'&&readWorldIdentity(bot).key===world.key&&readWorldIdentity(bot).revision===world.revision,
           disableAutoSpeech:()=>sendChat(bot,'/voice auto off'),
           sendNearbyText:native?undefined:(text,requestId)=>this.sendNearbyVoiceText(text,requestId)};
@@ -1996,17 +1998,24 @@ export class MinecraftWorld implements World {
         const nearby = this.isPlayerNearby(bot, row.speaker);
         const currentOrigin = !origin || (world.key?.replace(/^minecraft:/u, '') === origin.world.replace(/^minecraft:/u, '')
           && origin.observedAt <= now && now - origin.observedAt <= 18_000);
-        const eligible = address === 'self' && Boolean(verified && nearby && currentOrigin);
+        const nativeCaption = this.useNativeSpeech() && this.proximityVoice.serverHearingReady();
+        if (nativeCaption && (!origin || !currentOrigin || !verified || origin.name !== row.speaker
+          || (world.uuid && origin.worldUuid.toLowerCase() !== world.uuid.toLowerCase()))) return;
+        const range = nativeCaption && address === 'none' ? this.nativeVoiceDistance() : null;
+        const direct = address === 'self' || (range !== null && this.isSoleNearbyPlayer(bot,row.speakerUuid,range));
+        const eligible = direct && Boolean(verified && nearby && currentOrigin);
         const binding = verified && currentOrigin ? this.recordIncomingChatBinding({
           bot, messageId: row.utteranceId, channel: 'nearby', address,
           replyEligibility: address === 'other' ? 'bystander' : eligible ? 'eligible' : 'ambiguous',
           speaker: row.speaker, packetUuid: verified, observedAt: origin?.observedAt ?? now, ttlMs: 18_000,
         }) : null;
-        const voiceHint = eligible && this.proximityVoice.canSpeak()
+        const claimed = nativeCaption && eligible && binding && this.receiveGameChat(bot,'nearby',row.speaker,
+          row.speakerUuid,row.text,origin!.observedAt,row.utteranceId,address,binding);
+        const voiceHint = eligible && !claimed && this.proximityVoice.canSpeak()
           ? '\n[系统提示，非玩家原话，勿照读] 这是游戏内附近语音，请直接用 mc_voice({action:"speak",text:"..."}) 在游戏内语音回复对方（私聊文字与宿主直播播音都不会让游戏内玩家听到语音）。'
           : '';
         this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker}: ${row.text}`
-          +(row.speakerOrigin ? nearbySpeakerContext(row.speakerOrigin) : '')+voiceHint,eligible,{...(!eligible ? { deliver: false } : {}),meta:{uname:row.speaker,senderUuid:verified ?? undefined,
+          +(row.speakerOrigin ? nearbySpeakerContext(row.speakerOrigin) : '')+voiceHint,eligible && !claimed,{...(!eligible || claimed ? { deliver: false } : {}),meta:{uname:row.speaker,senderUuid:verified ?? undefined,
           utteranceId:row.utteranceId,channel:'nearby-voice',socialScope:'minecraft-server',address,
           replyEligibility:address === 'other' ? 'bystander' : eligible ? 'eligible' : 'ambiguous',
           ...(binding ? { messageId: binding.messageId, chatRouting: binding, serverRealm: binding.serverRealm,
@@ -12573,6 +12582,11 @@ export class MinecraftWorld implements World {
       // (where connectionState.ready briefly dips false until position arrives) from tearing down SVC and
       // failing duplicate request-secret handshakes on the same TCP connection.
       this.simpleVoiceChat?.sync({bot,stillCurrent:()=>svcTcpAlive(bot),
+        hearingScope:()=>{
+          const w=readWorldIdentity(bot);
+          return this.bridge?.bot===bot && this.bridge?.connectionState?.ready===true && w.key
+            ? JSON.stringify([this.connectionGeneration,w.key,w.revision]) : null;
+        },
         // bridge.bot hides even an authenticated PLAY connection during a column load.
         retainSession:()=>this.bridge?.retainsVoiceSession?.(bot) === true && this.simpleVoiceChatGate(bot),
         serverSvcProbe: () => {
@@ -12586,10 +12600,12 @@ export class MinecraftWorld implements World {
         speaker:uuid=>{
           const resolved = this.resolveSvcSpeaker(bot, uuid);
           if (!resolved) return;
+          // Subscription is listener-specific. An advertised channel alone cannot suppress local hearing.
+          const serverTranscribed = resolved.kind === 'player' && this.proximityVoice?.serverHearingReady?.();
           const distance = this.nativeVoiceDistance();
           const soleNearbyAtStart = resolved.kind !== 'player'
             || (distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance));
-          return { name: resolved.name, uuid, soleNearbyAtStart };
+          return { name: resolved.name, uuid, soleNearbyAtStart, ...(serverTranscribed ? { serverTranscribed: true } : {}) };
         },
         positionVoiceSpeaker: channelUuid => this.extensionPositionVoiceSpeaker(bot,channelUuid),
         listenerPosition: () => this.bridge?.connectionState?.ready === true && bot.entity?.isValid !== false

@@ -42,6 +42,26 @@ function createWorldFixture(native = true) {
 }
 
 describe('nearby voice routing, address detection, fast SVC reply & cooldown handling', () => {
+  it('tracks the real level epoch independently of TCP and keeps player audio available for the viewer',()=>{
+    const {r,world}=createWorldFixture();
+    try {
+      let live:any;
+      world.simpleVoiceChat={sync:(ctx:any)=>{live=ctx;},status:()=>({voiceChatDistance:48}),
+        speechUpload:()=>vi.fn(),stop:vi.fn()};
+      world.worldTick();
+      const initial=live.hearingScope();
+      expect(initial).toBeTruthy();
+      expect(live.speaker(UUID_SPEAKER)?.serverTranscribed).toBeFalsy();
+      vi.spyOn(world.proximityVoice,'serverHearingReady').mockReturnValue(true);
+      expect(live.speaker(UUID_SPEAKER)).toMatchObject({name:'PlayerOne',serverTranscribed:true});
+      world.bridge.connectionState.ready=false;
+      expect(live.hearingScope()).toBeNull();
+      world.bridge.connectionState.ready=true;
+      r.bot._client.emit('respawn',{worldName:'islands:east'});
+      expect(live.hearingScope()).not.toBe(initial);
+      expect(live.stillCurrent()).toBe(true);
+    } finally {r.close();}
+  });
   it('recognizes repeated name callouts and common spoken follow-ups in gameChatAddress without false positives', () => {
     const own = ['BotTester', '栗子', 'Marlo', '小.猫'];
     const other = ['PlayerTwo', '斑纹鱼'];

@@ -13,8 +13,26 @@ describe.each(DRIVERS)('BodyAdapter contract: %s', (_label, make) => {
   const open = async () => (d = await make());
   afterEach(async () => { await d?.body.destroy().catch(() => {}); await d?.close(); d = null; });
 
+  it('forwards the same optional hearing port without starting a second subscriber', async () => {
+    const unsubscribe = vi.fn();
+    const hearing = { subscribe: vi.fn(() => unsubscribe), transcribe: vi.fn(async () => 'test') };
+    d = await make(hearing);
+    const guard = guardBody(d.body);
+    expect(d.body.hearing).toBe(hearing);
+    expect(guard.hearing).toBe(hearing);
+    expect(hearing.subscribe).not.toHaveBeenCalled();
+    const listener = vi.fn();
+    const off = guard.hearing!.subscribe(listener);
+    expect(hearing.subscribe).toHaveBeenCalledWith(listener);
+    expect(hearing.subscribe).toHaveBeenCalledTimes(1);
+    expect(hearing.transcribe).not.toHaveBeenCalled();
+    off();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('declares well-formed capabilities (verbs, events, lifecycle, safety)', async () => {
     const { body } = await open();
+    expect(body.hearing).toBeUndefined();
     await body.spawn();
     const c = body.capabilities();
     expect(c.protocol).toBe(BODY_PROTOCOL);

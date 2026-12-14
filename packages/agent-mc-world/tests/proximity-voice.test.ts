@@ -1,4 +1,4 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {EventEmitter} from 'node:events';
 import {randomUUID,createHash} from 'node:crypto';
 import {mkdtemp,readFile} from 'node:fs/promises';
@@ -11,6 +11,11 @@ export function wav(seconds=.2,rate=48000){const bytes=Buffer.alloc(44+Math.roun
 function bot(){const value=new EventEmitter() as any;value._client=new EventEmitter();value._client.state='play';value._client.write=(name:string,data:unknown)=>value.emit('write',name,data);return value;}
 function wire(bot:any,row:unknown){bot._client.emit('custom_payload',{channel:'mcagent:voice',data:Buffer.concat([Buffer.from([1]),Buffer.from(JSON.stringify(row))])});}
 function receipt(bot:any,requestId:string,state:string){wire(bot,{type:'voice_result',requestId,state});}
+function captionAck(bot:any,requestId:string,extra:Record<string,unknown>={}){
+  wire(bot,{type:'voice_result',requestId,state:'subscribed',reason:'',actualHearingVerified:false,
+    captionMode:'events',captionsEnabled:true,listenerId:bot.player.uuid,
+    asrCoverage:'svc_microphone_best_effort',asrReady:true,asrLeaseMs:30000,...extra});
+}
 const eventually=async(check:()=>boolean)=>{for(let i=0;i<200;i++){if(check())return;await new Promise(ok=>setTimeout(ok,5));}throw Error('evidence did not arrive');};
 describe('canonical proximity protocol',()=>{
  it('retains the opening sample attached to SVC text, with legacy and invalid samples remaining optional',()=>{
@@ -76,6 +81,134 @@ function laneFixture(options:{file?:string;url?:string;live?:boolean;caption?:bo
  return{lane,b,changes,heard,ops,parts,texts,outgoing,setValid:(value:boolean)=>{valid=value;},setWorld:(value:string)=>{world=value;revision++;},getAuto:()=>auto};
 }
 describe('independent game voice lane',()=>{
+ it('rejects partial, expired, wrong-listener, or unsupported microphone grants and never refreshes from an ACK',()=>{
+   const b=bot(),ids:string[]=[],heard:NearbyVoiceHearing[]=[];
+   b.player={uuid:randomUUID()};
+   b.on('write',(_name:string,p:any)=>{if(p.channel==='mcagent:voice')ids.push(JSON.parse(p.data.subarray(1)).requestId);});
+   const client=attachProximityVoice(b,{captionsOnly:true,onHearing:row=>heard.push(row)});
+   const row={type:'nearby_voice',speaker:'Speaker',speakerUuid:randomUUID(),utteranceId:randomUUID(),text:'hello'};
+   try{
+     receipt(b,ids[0]!,'subscribed');
+     expect(client.serverHearingReady?.()).toBe(false);
+     for(const extra of [{state:'failed'},{listenerId:randomUUID()},{captionMode:'chat'},{captionsEnabled:1},
+       {asrCoverage:'other'},{asrReady:'true'},{asrLeaseMs:0},{asrLeaseMs:undefined}]){
+       b.emit('spawn');const id=ids.at(-1)!;
+       captionAck(b,id,extra);captionAck(b,id);wire(b,row);
+       expect(client.serverHearingReady?.()).toBe(false);
+       expect(ids.at(-1)).toBe(id);
+     }
+     expect(heard).toEqual([]);
+     b.emit('spawn');captionAck(b,ids.at(-1)!);wire(b,row);
+     expect(heard).toHaveLength(1);
+     b.player.uuid=randomUUID();
+     expect(client.serverHearingReady?.()).toBe(false);
+   }finally{client.close();}
+ });
+ it('renews only in sync, retains an unexpired lease while waiting, and falls back on expiry or a negative ACK',async()=>{
+   const b=bot(),ids:string[]=[],heard:NearbyVoiceHearing[]=[];
+   b.player={uuid:randomUUID()};
+   b.on('write',(_name:string,p:any)=>{if(p.channel==='mcagent:voice')ids.push(JSON.parse(p.data.subarray(1)).requestId);});
+   const lane=new ProximityVoiceLane({config:()=>({enabled:true,audioProducerUrl:'',outputMode:'game-only'}),
+     context:()=>({bot:b,generation:'join',world:{key:'minecraft:overworld'},stillCurrent:()=>true,
+       serverSupportsPluginVoice:true,serverHearing:true,disableAutoSpeech(){throw Error('unexpected');},
+       nativeUpload:async()=>({requestId:randomUUID(),state:'sent'})}),
+     blob:()=>null,hearing:r=>heard.push(r),changed:()=>{}});
+   const now=vi.spyOn(Date,'now').mockReturnValue(1000);
+   try{
+     lane.sync();captionAck(b,ids[0]!);
+     now.mockReturnValue(20999);lane.sync();expect(ids).toHaveLength(1);
+     now.mockReturnValue(21000);lane.sync();lane.sync();expect(ids).toHaveLength(2);
+     expect(lane.serverHearingReady()).toBe(true);
+     now.mockReturnValue(31000);captionAck(b,ids[0]!);
+     expect(lane.serverHearingReady()).toBe(false);
+     wire(b,{type:'nearby_voice',speaker:'Speaker',speakerUuid:randomUUID(),utteranceId:randomUUID(),text:'hello'});
+     expect(heard).toEqual([]);
+     captionAck(b,ids[1]!);
+     expect(lane.serverHearingReady()).toBe(true);
+     now.mockReturnValue(41000);lane.sync();captionAck(b,ids[2]!,{asrReady:false,asrLeaseMs:0});
+     expect(lane.serverHearingReady()).toBe(false);
+     expect(ids).toHaveLength(3);
+   }finally{now.mockRestore();await lane.stop();}
+ });
+ it('opts into acknowledged server captions without modifying native uploads, receipts or auto speech',async()=>{
+   const b=bot(),outgoing:any[]=[],heard:NearbyVoiceHearing[]=[],uploads:string[]=[],channels:string[]=[];
+   b.player={uuid:randomUUID()};
+   let supported=false,enabled=false,auto=0,revision=1;
+   b.on('write',(_name:string,p:any)=>{
+     channels.push(p.channel);
+     if(p.channel==='mcagent:voice')outgoing.push(JSON.parse(p.data.subarray(1)));
+   });
+   const context=():ProximityVoiceContext=>{
+     const rev=revision;
+     return {bot:b,generation:'join',world:{key:'minecraft:overworld',revision:rev},stillCurrent:()=>rev===revision,
+       serverSupportsPluginVoice:supported,serverHearing:enabled,disableAutoSpeech(){auto++;},
+       nativeUpload:async(_audio,opts)=>{uploads.push(opts!.requestId!);return {requestId:opts!.requestId!,state:'sent'};}};
+   };
+   const lane=new ProximityVoiceLane({config:()=>({enabled:true,audioProducerUrl:'',outputMode:'game-only'}),
+     context,blob:()=>({bytes:wav(),mime:'audio/wav'}),hearing:r=>heard.push(r),changed:()=>{}});
+   const row={type:'nearby_voice',speaker:'Speaker',speakerUuid:randomUUID(),utteranceId:randomUUID(),text:'hello'};
+   try{
+     enabled=true;lane.sync();enabled=false;supported=true;lane.sync();
+     expect(channels).toEqual([]);
+     enabled=true;lane.sync();lane.sync();
+     expect(outgoing).toMatchObject([{op:'subscribe',captions:'events'}]);
+     const first=outgoing[0].requestId;
+     captionAck(b,randomUUID());wire(b,row);
+     expect(lane.serverHearingReady()).toBe(false);
+     expect(lane.canSpeak()).toBe(true);
+     expect(heard).toEqual([]);
+     captionAck(b,first);
+     expect(lane.serverHearingReady()).toBe(true);
+     wire(b,row);wire(b,row);
+     expect(heard).toHaveLength(1);
+     const id=randomUUID();
+     expect((await lane.call({action:'upload',audio_handle:'fixture',requestId:id})).failed).toBeUndefined();
+     await eventually(()=>uploads.length===1);
+     receipt(b,id,'failed');
+     expect((await lane.call({requestId:id})).data).toMatchObject({game:{state:'sent'}});
+     expect(uploads).toEqual([id]);
+     revision++;
+     expect(lane.serverHearingReady()).toBe(false);
+     lane.sync();
+     captionAck(b,first);
+     expect(lane.serverHearingReady()).toBe(false);
+     captionAck(b,outgoing[1].requestId);
+     expect(lane.serverHearingReady()).toBe(true);
+     b.emit('spawn');
+     expect(lane.serverHearingReady()).toBe(false);
+     captionAck(b,outgoing[2].requestId);
+     expect(lane.serverHearingReady()).toBe(true);
+     enabled=false;lane.sync();
+     expect(lane.serverHearingReady()).toBe(false);
+     expect(lane.canSpeak()).toBe(true);
+     wire(b,{...row,utteranceId:randomUUID()});
+     expect(heard).toHaveLength(1);
+     enabled=true;lane.sync();
+     captionAck(b,outgoing[3].requestId);
+     b.emit('end');
+     expect(lane.serverHearingReady()).toBe(false);
+     lane.disconnect();
+     expect(auto).toBe(0);
+     expect(outgoing.every(r=>r.op==='subscribe'&&r.captions==='events')).toBe(true);
+     expect(channels).not.toContain('minecraft:unregister');
+     expect(b._client.listenerCount('custom_payload')).toBe(0);
+   }finally{await lane.stop();}
+ });
+ it('keeps caption-only subscription failures isolated from SVC output',async()=>{
+   const b=bot();
+   b._client.write=()=>{throw Error('unavailable');};
+   const lane=new ProximityVoiceLane({config:()=>({enabled:true,audioProducerUrl:'',outputMode:'game-only'}),
+     context:()=>({bot:b,generation:'join',world:{key:'minecraft:overworld'},stillCurrent:()=>true,
+       serverSupportsPluginVoice:true,serverHearing:true,disableAutoSpeech(){throw Error('unexpected');},
+       nativeUpload:async()=>({requestId:randomUUID(),state:'sent'})}),
+     blob:()=>null,hearing:()=>{},changed:()=>{}});
+   try {
+     lane.sync();
+     expect(lane.serverHearingReady()).toBe(false);
+     expect(lane.canSpeak()).toBe(true);
+     expect(b._client.listenerCount('custom_payload')).toBe(0);
+   }finally{await lane.stop();}
+ });
  it('uses the existing authenticated SVC transport and keeps a single native voice receipt without sending global text',async()=>{
    const b=bot(), id=randomUUID(), uploads:string[]=[], writes:unknown[]=[], changes:GameVoiceReceipt[]=[];
    b.on('write',(...args:unknown[])=>writes.push(args));

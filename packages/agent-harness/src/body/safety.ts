@@ -42,6 +42,7 @@ const SERVER_TEXT = new Set(['system_message', 'server_status']);
 
 export class GuardedBody implements BodyAdapter {
   readonly kind: BodyAdapter['kind'];
+  get hearing() { return this.inner.hearing; }
   private halted: { reason: string; since: number; until: number } | null = null;
   private readonly buckets = new Map<PaceCategory, TokenBucket>();
   private readonly listeners = new Set<(e: BodyEvent) => void>();

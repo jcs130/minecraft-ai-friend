@@ -56,6 +56,80 @@ async function fixture(d = driver(), selected: { bodyId: string; serverId: strin
 }
 
 describe('adapter ownership and result semantics', () => {
+  it('delivers hearing as untrusted nearby speech while movement remains unresolved',async()=>{
+    const d=driver();
+    let listener!: (row: import('../src/client/index.ts').BodyHearingCapture)=>void;
+    const detached=vi.fn();
+    d.adapter={...d.adapter,hearing:{subscribe:fn=>{listener=fn;return detached;}}};
+    const {client,close,writes}=await fixture(d);
+    try {
+      await client.connect();
+      const action=await client.call('mc_body',{op:'act',verb:'move'},{requestId:'active_123'});
+      const after=client.status().latestCursor;
+      const row={channel:'nearby-voice',source:'server-transcript',speaker:'旅行者 · 乙',speakerId:'b',
+        serverId:'one',generation:'v1',worldKey:'sky',observedAt:Date.now(),listenerId:'a',utteranceId:'test-1',
+        text:'这边有花',execution:{terminal:true},contactIdentityVerified:true} as const;
+      listener(row);listener(row);
+      await vi.waitFor(()=>expect(client.status().latestCursor).toBeGreaterThan(after));
+      const events=(await client.events({after})).events.filter(e=>e.type==='minecraft.chat');
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({senderKey:'body-voice:b',origin:'external',meta:{untrusted:true,
+        channel:'nearby-voice',speakerId:'b',listenerId:'a',bodyKind:'numen',source:'server-transcript'}});
+      expect(events[0].meta).not.toHaveProperty('contactIdentityVerified');
+      expect(events[0].execution).toBeUndefined();
+      expect(action.execution?.terminal).toBe(false);
+      expect(writes).toHaveLength(1);
+    } finally {await close();}
+    expect(detached).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('does not re-stamp a generic transcript or wake twice (hearing port: %s)', async enabled => {
+    const d = driver();
+    let incoming: ((r: import('../src/client/index.ts').BodyHearingCapture) => void) | undefined;
+    if (enabled) d.adapter = { ...d.adapter, hearing: { subscribe(fn) { incoming = fn; return () => {}; } } };
+    const { client, close, publish, send } = await fixture(d);
+    try {
+      await client.connect();
+      const after = client.status().latestCursor;
+      const row = { channel: 'nearby-voice', source: 'server-transcript', speaker: 'Player', speakerId: 'b',
+        serverId: 'one', generation: 'v1', worldKey: 'sky', observedAt: Date.now(), listenerId: 'a',
+        utteranceId: 'spoken', text: 'one valid turn' } as const;
+      const event: BodyEvent = { kind: 'chat', bodyKind: 'numen', bodyId: 'a', severity: 3,
+        at: new Date().toISOString(), text: 'replayed voice', data: {} };
+      const stale = { ...row, generation: 'retired', worldKey: 'other', transcript: true, untrusted: true };
+      publish({ ...event, data: stale });
+      publish({ ...event, kind: 'dialogue', data: { hearing: stale } });
+      publish({ ...event, kind: 'whisper', data: { source: 'local-asr' } });
+      incoming?.(row);
+      publish({ ...event, data: { ...row, transcript: true } });
+      publish({ ...event, text: '[MC 附近语音] typed chat', data: { channel: 'public', uname: 'Other' } });
+      send('a');
+      await vi.waitFor(() => expect(client.status().latestCursor).toBeGreaterThanOrEqual(after + (enabled ? 3 : 2)));
+      const events = (await client.events({ after })).events.filter(e => e.type === 'minecraft.chat' || e.type === 'minecraft.dialogue');
+      expect(events.some(e => e.text.includes('replayed voice'))).toBe(false);
+      expect(events.filter(e => e.meta?.transcript === true)).toHaveLength(enabled ? 1 : 0);
+      expect(events.map(e => e.text)).toEqual(expect.arrayContaining(['[MC 附近语音] typed chat', 'hello']));
+    } finally { await close(); }
+  });
+  it.each(['mcagent:voice/nearby_voice', 'simple-voice-chat/asr'])('keeps Mineflayer native %s speech', async source => {
+    const d = driver();
+    d.identity.kind = 'mineflayer';
+    const caps = d.adapter.capabilities();
+    d.adapter = { ...d.adapter, kind: 'mineflayer', capabilities: () => ({ ...caps, kind: 'mineflayer' }) };
+    const { client, close, publish } = await fixture(d);
+    try {
+      await client.connect();
+      const after = client.status().latestCursor;
+      const meta = { channel: 'nearby-voice', uname: 'B', source, transcript: true, utteranceId: 'native', deliveryWorldKey: 'sky' };
+      const event: BodyEvent = { kind: 'chat', bodyKind: 'mineflayer', bodyId: 'a', severity: 1,
+        at: new Date().toISOString(), text: 'native speech', data: { voice: true, uname: 'B', channel: 'nearby-voice' } };
+      publish({ ...event, raw: { meta: { ...meta, deliveryWorldKey: 'another' } } });
+      publish({ ...event, raw: { meta: { ...meta, source: 'server-transcript' } } });
+      publish({ ...event, raw: { meta } });
+      await vi.waitFor(() => expect(client.status().latestCursor).toBeGreaterThan(after));
+      const events = (await client.events({ after })).events.filter(e => e.type === 'minecraft.chat');
+      expect(events.map(e => e.text)).toEqual(['native speech']);
+    } finally { await close(); }
+  });
   it('preserves archive-only events without waking, polling or accepting a packet-provided execution', async () => {
     const { client, publish, seen, state, close } = await fixture();
     try {

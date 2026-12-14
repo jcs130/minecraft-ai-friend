@@ -23,6 +23,24 @@ const SAMPLE: Partial<Record<ActionVerb, Record<string, unknown>>> = {
 };
 
 describe('mineflayer adapter ↔ agent-mc-world', () => {
+  it('requires structured inbound speech metadata and never promotes a quoted chat prefix', () => {
+    const voice = (meta: Record<string, unknown>) => classifyMineflayerEvent({
+      type: 'minecraft.chat', ts: '', text: '[MC 附近语音] Example: hello', meta: { uname: 'Example', ...meta },
+    }, 'Self').data.voice;
+    expect(voice({ channel: 'public' })).toBe(false);
+    expect(voice({ channel: 'private' })).toBe(false);
+    expect(voice({ channel: 'nearby-voice' })).toBe(false);
+    const receipt = { channel: 'nearby-voice', transcript: true, utteranceId: 'example-id' };
+    expect(voice(receipt)).toBe(true);
+    expect(voice({ ...receipt, outgoing: true })).toBe(false);
+    const ts = new Date().toISOString();
+    const event = {type:'minecraft.chat', ts, text:'outside', meta:{...receipt,uname:'Example',senderUuid:'sp',
+      contactIdentityVerified:true,chatBody:'hi',deliveryWorldKey:'level:a',source:'simple-voice-chat/asr',observedAt:ts}};
+    const mapped = classifyMineflayerEvent(event,'Self').data;
+    expect(mapped).toMatchObject({speakerId:'sp',observedAt:Date.parse(ts),worldKey:'level:a',transcript:true,untrusted:true});
+    expect(mapped).not.toHaveProperty('contactIdentityVerified');
+  });
+
   function fakeClient() {
     const calls: Array<{ name: string; args: Record<string, unknown>; bodyKey?: object }> = [];
     const client: MineflayerClientLike = { toolPrefix: 'mc', connect: async () => {}, disconnect: async () => {},
