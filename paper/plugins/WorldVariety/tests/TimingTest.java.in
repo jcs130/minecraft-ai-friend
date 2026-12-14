@@ -1,0 +1,54 @@
+package org.afuhome.worldvariety;
+
+import java.util.List;
+import org.bukkit.Material;
+
+public final class TimingTest {
+    private static int checks;
+    private static void expect(boolean yes) {
+        if (!yes) throw new AssertionError("Check " + (checks+1));
+        checks++;
+    }
+    public static void main(String[] args) {
+        long full = 50 * 60_000L;
+        var c = new EncounterTiming(0L, 1L, -1);
+        expect(!c.ready(59_999) && c.begin(1, full) == 0);
+        long time = 60_000;
+        long first = 0;
+        for (long delay : List.of(60_000L,120_000L,240_000L,900_000L,900_000L,900_000L)) {
+            long ticket = c.begin(time, full);
+            if (first == 0) first = ticket;
+            expect(ticket > 0 && c.owns(ticket));
+            expect(!c.ready(time + full + 1) && c.begin(time + full + 1, full) == 0);
+            var crash = new EncounterTiming(time, c.next(), c.failures());
+            expect(!crash.ready(time + full - 1));
+            expect(!c.finish(ticket+1, time, full, true));
+            expect(c.finish(ticket, time, full, false));
+            expect(!c.finish(ticket, time, full, true) && c.next() == time + delay);
+            time += delay;
+            expect(!c.ready(time-1) && c.ready(time));
+        }
+        long ticket = c.begin(time, full);
+        expect(!c.finish(first, time, full, true));
+        expect(c.finish(ticket, time, full, true) && c.failures()==0);
+        expect(c.next()==time + full && !c.ready(time + full - 1));
+        var restart = new EncounterTiming(time, c.next(), c.failures());
+        expect(restart.ready(time+full) && !restart.ready(time+full-1));
+        for (var material : List.of(Material.DIRT_PATH, Material.COBBLESTONE, Material.OAK_PLANKS, Material.BARREL,
+                Material.CHEST, Material.CAMPFIRE, Material.IRON_BARS, Material.WATER, Material.REDSTONE_WIRE,
+                Material.OAK_LOG, Material.WHITE_BED, Material.FARMLAND, Material.FURNACE, Material.STONE_BRICKS))
+            expect(!EncounterSite.natural(material));
+        for (var material : List.of(Material.AIR, Material.DIRT, Material.GRASS_BLOCK, Material.FERN, Material.GRAVEL))
+            expect(EncounterSite.natural(material));
+        var patrol = EncounterLead.options("qd_pillager_patrol");
+        var undead = EncounterLead.options("qd_undead_patrol");
+        expect(patrol.size()==1 && patrol.getFirst().site.equals("illager_camp"));
+        expect(undead.size()==1 && undead.getFirst().site.equals("undead_crypt"));
+        expect(EncounterLead.options(null).size()==2 && EncounterLead.options("fake").size()==2);
+        expect(patrol.getFirst().enemy(0).equals("QD_PatrolPillager") && patrol.getFirst().count(0)==3);
+        expect(patrol.getFirst().enemy(1).equals("QD_PatrolVindicator") && patrol.getFirst().count(1)==1);
+        expect(undead.getFirst().enemy(0).equals("QD_PatrolZombie") && undead.getFirst().count(0)==3);
+        expect(undead.getFirst().enemy(1).equals("QD_PatrolSkeleton") && undead.getFirst().count(1)==2);
+        System.out.println("Timing and surface checks: " + checks);
+    }
+}

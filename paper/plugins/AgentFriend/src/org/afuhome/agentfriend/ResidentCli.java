@@ -62,7 +62,8 @@ public final class ResidentCli {
             ||!plugin().nativeRpgMayAct(actor))return false;
         if(target.getScoreboardTags().contains("afu_dungeon_mob")||target.getScoreboardTags().contains("afu_site_dungeon")
             ||target.getPersistentDataContainer().getKeys().stream().anyMatch(k->k.toString().equals("vortexrpg:dungeon_instance_id")))
-            return CompanionTravelAccess.mayGuardDungeonTarget(actor,actual(actor),target);
+            return CompanionTravelAccess.mayGuardDungeonTarget(actor,actual(actor),target)
+                    ||plugin().trialRescue()!=null && plugin().trialRescue().mayDefend(actual(actor),target);
         return true;
     }
     static Entity actual(Player p){if(!isResident(p.getUniqueId()))return p;try{return (Entity)nativeCall("entity",new Class[]{UUID.class},p.getUniqueId());}catch(Exception e){throw new IllegalStateException("resident_unavailable",e);}}

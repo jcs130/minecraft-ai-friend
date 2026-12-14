@@ -33,8 +33,9 @@ type Column = NonNullable<ReturnType<typeof directColumn>>;
 
 // A recovery_check is the bridge's lease-scoped read, never a model/tool payload.
 // The shared SDK applies its freshness budget to the *native* sample time.
-export function verifiedSeatCheck(raw:unknown, now=Date.now()):SeatCheck | false {
-  const gate=raw as (SeatCheck & {idleWork?:{bodyReady?:true;sampledAtMs:number;worldKey?:string}}) | undefined;
+type ReadySeat = SeatCheck & {idleWork:{bodyReady:true;sampledAtMs:number;worldKey:string}};
+export function verifiedSeatCheck(raw:unknown, now=Date.now()):ReadySeat | false {
+  const gate=raw as ReadySeat | undefined;
   if (gate?.idle!==true || typeof gate.idleWork?.worldKey!=='string' ||
       !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(gate.idleWork.worldKey) ||
       gate.idleWork.bodyReady!==true ||
@@ -55,7 +56,7 @@ export class NumenRecovery {
   private readonly uncertain=new Map<string,string[]>();
   private readonly parked=new Set<string>();
   private body?:string;
-  private readonly columns=new Map<string,{target:Column;released:boolean;latest?:symbol}>();
+  private readonly columns=new Map<string,{target:Column;released:boolean;latest?:symbol;currentWorldKey?:string}>();
   private readonly lookups=new WeakMap<Row,symbol>();
   private actions(op:Row):string[] {
     const names=op.op==='skill_submit' && Array.isArray(op.steps) ? op.steps.map(s=>s?.skill) :
@@ -77,7 +78,7 @@ export class NumenRecovery {
         // Do not spend the last slot on an untrackable write, or waive
         // another unresolved movement when a previous walk was stopped.
         if (this.active && walk?.released && next && id!==op.request_id && this.uncertain.size<64 &&
-            next.dimension===walk.target.dimension &&
+            next.dimension===(walk.currentWorldKey ?? walk.target.dimension) &&
             Math.max(Math.abs(next.x-walk.target.x),Math.abs(next.z-walk.target.z))>4) continue;
         return id;
       }
@@ -99,6 +100,7 @@ export class NumenRecovery {
       for (const walk of this.columns.values()) {
         walk.released=false;
         walk.latest=undefined;
+        walk.currentWorldKey=undefined;
       }
     } else this.columns.clear();
     this.body=typeof body==='string' && body.trim() ? body : undefined;
@@ -118,7 +120,7 @@ export class NumenRecovery {
 
   blockedAdvice(id:string) {
     const walk=this.columns.get(id);
-    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。仅可选择同世界不重合的独立水平目标，执行前会再次核对身体是否空闲。'};
+    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。仅可在当前世界选择与原坐标不重合的新水平目标，执行前会再次核对身体是否空闲。'};
     if (walk || this.parked.has(id)) return {nextCheck:'原单无终态。不要再循环查询或尝试派发。先整理已有记忆和计划，等待原生回执或控制状态变化。'};
     return {next_safe_read:'numen_result'};
   }
@@ -143,7 +145,11 @@ export class NumenRecovery {
     const proof=r.walkOccupancy as Row | undefined;
     if (proof?.requestId!==id || proof.state!=='released' || proof.reason!=='confirmed_stop' ||
         proof.effects!=='unknown' || !isDeepStrictEqual(proof.target,walk.target)) return false;
+    const current=proof.currentWorldKey;
+    if (current!==undefined && (typeof current!=='string' || current.length>128 ||
+        !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(current))) return false;
     this.park(id,'move');
+    walk.currentWorldKey=current as string | undefined;
     walk.released=true;
     return true;
   }
@@ -173,7 +179,7 @@ export class NumenRecovery {
             type:'numen.recovery',origin:'internal',senderKey:'numen',
             meta:{stage:'walk_released',requestId:query.id},
             render:()=>this.active && generation===this.epochReadback && this.columns.get(query.id)?.released
-              ? '原步行 '+query.id+' 已确认停步，实际效果仍未知，不得重发。可按需选择同世界、不与原范围重合的新水平目标。' : null,
+              ? '原步行 '+query.id+' 已确认停步，实际效果仍未知，不得重发。可在当前世界选择与原坐标不重合的新水平目标。' : null,
           },{trigger:'piggyback'});
         } else if (receipt && this.isTerminal(query.id,receipt)) {
           if (!this.settled(query.id,receipt)) return;
@@ -197,8 +203,16 @@ export class NumenRecovery {
         return;
       }
       if ((this.session.waiting && !this.parked.size) || this.calls || this.hasText) return;
+      const generation=this.epochReadback;
       const gate=await this.check();
-      if (!this.active || this.epoch!==epoch || this.calls || this.hasText) return;
+      if (!this.active || this.epoch!==epoch || generation!==this.epochReadback || this.calls || this.hasText) return;
+      // A later travel may have changed the live level without changing
+      // the original request or its result. The bridge verifies it again
+      // before dispatch. This hint alone can never release a blocked walk.
+      const ready=verifiedSeatCheck(gate);
+      if (ready) for (const walk of this.columns.values()) {
+        if (walk.released) walk.currentWorldKey=ready.idleWork.worldKey;
+      }
       // The host independently checks the lease, native queue and journal
       // head. A parked request itself is never converted to success.
       if (gate && gate.idle && this.parked.size) {

@@ -1,0 +1,11 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="qiandeng_multiplace"
+version="0.1.1"
+displayName="Qiandengji Youer multi-block placement fix"
+
+[[mixins]]
+config="qiandeng-multiplace.mixins.json"

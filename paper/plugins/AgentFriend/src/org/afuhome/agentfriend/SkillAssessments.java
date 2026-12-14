@@ -22,6 +22,7 @@ final class SkillAssessments implements Listener {
     private final ExamSupplies supplies;
     private AssessmentCatalog catalog;
     private boolean validLedger=true;
+    private final ShelterReview housingReviews=new ShelterReview();
     private final Map<UUID,Run> runs=new HashMap<>();
     private final Map<Inventory,Menu> menus=new IdentityHashMap<>();
     private final BukkitTask task;
@@ -44,7 +45,24 @@ final class SkillAssessments implements Listener {
     private static final class Run {
         UUID id;AssessmentCatalog.Definition definition;AssessmentCatalog.Grade grade;
         String market="",state="active",reason="prepare_skill",castSkill="",lease="";
-        long started,castAt,expires;int castLevel,rankRulesVersion;
+        long started,castAt,expires,formerDeadline;int castLevel,rankRulesVersion;
+        static boolean housing(AssessmentCatalog.Definition d,String market) {
+            return market.isEmpty() && d.id().equals("shelter_basic") && shelter(d);
+        }
+        boolean untimed() { return housing(definition,market) && expires==ExamLifecyclePolicy.NO_DEADLINE; }
+        void timing(JsonObject out) {
+            out.addProperty("startedAt",started);
+            if(untimed()) {
+                out.addProperty("untimed",true);
+                out.addProperty("timeLimitSeconds",0);
+            } else out.addProperty("expiresAt",expires);
+        }
+        static void describeTiming(JsonObject out,boolean untimed) {
+            if(!untimed)return;
+            out.addProperty("timeout",0);
+            out.addProperty("untimed",true);
+            out.addProperty("timeLimitSeconds",0);
+        }
         SkillTrajectory trajectory;
         JsonObject proofs=new JsonObject(),savedMeasurements=new JsonObject();
         final Map<UUID,Ally> allies=new LinkedHashMap<>();
@@ -82,6 +100,8 @@ final class SkillAssessments implements Listener {
     private void validateLedger() {
         if(!ledger.ready()){validLedger=false;return;}
         try {
+            long now=System.currentTimeMillis();
+            Map<UUID,JsonObject> continuing=new LinkedHashMap<>();
             for(var entry:ledger.data().getAsJsonObject("players").entrySet()) {
                 JsonObject profile=entry.getValue().getAsJsonObject();if(!profile.has("academy"))continue;
                 JsonObject a=profile.getAsJsonObject("academy");
@@ -92,10 +112,26 @@ final class SkillAssessments implements Listener {
                 if(a.has("history")&&a.getAsJsonArray("history").size()>16)throw new IllegalArgumentException("history");
                 if(a.has("active")) {
                     Run run=decode(a.getAsJsonObject("active"));
+                    UUID id=UUID.fromString(entry.getKey());
+                    if(Run.housing(run.definition,run.market)
+                            &&ExamLifecyclePolicy.mayContinueHousing(run.state,run.reason,run.started,run.expires,now)) {
+                        continuing.put(id,a.getAsJsonObject("active").deepCopy());
+                        run.formerDeadline=run.expires;
+                        run.expires=ExamLifecyclePolicy.NO_DEADLINE;
+                    }
                     if(run.state.equals("active")&&!durableRecord(run)&&!timedOut(run,System.currentTimeMillis())) {run.state="interrupted";run.reason="server_restart";}
-                    UUID id=UUID.fromString(entry.getKey());if(Bukkit.getPlayer(id)!=null)runs.put(id,run);
+                    if(Bukkit.getPlayer(id)!=null)runs.put(id,run);
                 }
             }
+            // A single atomic startup edit covers offline owners too. Do not reserialize
+            // the frozen definition or rewrite history, expired attempts or certificates.
+            if(!continuing.isEmpty() && !ledger.write(root->continuing.forEach((id,before)->{
+                JsonObject row=academy(root,id).getAsJsonObject("active");
+                if(!before.equals(row))throw new IllegalStateException("exam changed during clock migration");
+                row.addProperty("formerExpiresAt",before.get("expiresAt").getAsLong());
+                row.addProperty("expiresAt",ExamLifecyclePolicy.NO_DEADLINE);
+                row.addProperty("untimed",true);
+            })))throw new IllegalStateException("housing clock migration failed");
         }catch(RuntimeException invalid) {validLedger=false;runs.clear();plugin.getLogger().severe("Assessment records retained, examination writes disabled: "+invalid.getMessage());}
     }
     private JsonObject academy(UUID id) {
@@ -148,7 +184,8 @@ final class SkillAssessments implements Listener {
         return d.primitive().equals("contract_record")&&d.proofs().contains("shelter");
     }
     private static String description(AssessmentCatalog.Definition d) {
-        return shelter(d)?"开始本场实操后本人建好小屋，七项现场验收通过后一次交卷；正常传送和重连保留进度，不需另接或交付建屋委托。":d.description();
+        if(CompanionTrial.combatExam(d.id()))return CompanionTrial.hint(d.id())+"实操达成后在公会考试菜单交卷，有本场发证回执才算获证。";
+        return Run.housing(d,"")?"房型自选。在自家宅地亲手放床和连片屋顶，留出床上净空、支撑和出入口。女神会看现场四视图，两块悬空板不算房。材料每人一套，复考不重复发放。":d.description();
     }
     boolean recordingShelter(Player p) {
         Run r=observed(p);
@@ -159,7 +196,7 @@ final class SkillAssessments implements Listener {
     private static Run copy(Run r) {
         if(r==null)return null;Run n=new Run();n.id=r.id;n.definition=r.definition;n.grade=r.grade;n.market=r.market;
         n.state=r.state;n.reason=r.reason;n.castSkill=r.castSkill;n.lease=r.lease;
-        n.started=r.started;n.castAt=r.castAt;n.expires=r.expires;n.castLevel=r.castLevel;n.rankRulesVersion=r.rankRulesVersion;
+        n.started=r.started;n.castAt=r.castAt;n.expires=r.expires;n.formerDeadline=r.formerDeadline;n.castLevel=r.castLevel;n.rankRulesVersion=r.rankRulesVersion;
         n.trajectory=r.trajectory==null?null:r.trajectory.copy();n.proofs=r.proofs.deepCopy();n.savedMeasurements=r.savedMeasurements.deepCopy();
         r.allies.forEach((id,a)->n.allies.put(id,new Ally(a)));n.combatSupport=r.combatSupport;n.checkpoint=r.checkpoint;return n;
     }
@@ -213,15 +250,17 @@ final class SkillAssessments implements Listener {
         Run r=newRun(d,"");r.grade=g;
         if(!save(p,r)){reply(p,"data_unavailable",d);return;}
         runs.put(p.getUniqueId(),copy(r));
+        if(Run.housing(d,r.market))ShelterKit.deliver(plugin,p,r.id);
         supplies.automaticPhoto(p,d,r.id,result->supplyReply(p,result,plugin.communication().compact(p)));
         if(d.primitive().equals("native_lesson")&&!d.proofs().contains("native_cast")) {plugin.featureTutorials().enroll(p);plugin.traversalPractice().command(p,"start");reuseTraining(p,r);}
-        show(p);if(!plugin.communication().compact(p))p.sendMessage("§a考试已开始："+d.title()+"。"+description(d)+"；公会→训练与考试→当前考试指引，按步骤操作。");
+        show(p);if(!plugin.communication().compact(p))p.sendMessage("§a考试已开始："+d.title()+"。"+description(d)+" 查看公会→训练与考试→当前考试指引。");
     }
     private Run newRun(AssessmentCatalog.Definition d,String market) {
         Run r=new Run();r.id=UUID.randomUUID();r.definition=d;r.market=market;r.started=System.currentTimeMillis();
-        // Housing starts a real actor/time measurement window, never a second contract.
-        if(d.primitive().equals("contract_record"))r.reason=shelter(d)?"awaiting_structure":"awaiting_contract";
-        r.expires=r.started+d.timeout()*1000L;if(d.course()!=null)r.trajectory=new SkillTrajectory(d);return r;
+        // Independent housing uses a durable run. Market orders keep their original time limit.
+        if(d.primitive().equals("contract_record"))r.reason=shelter(d)?"awaiting_structure":CompanionTrial.combatExam(d.id())?CompanionTrial.phase("active",false,d.id()):"awaiting_contract";
+        r.expires=Run.housing(d,market)?ExamLifecyclePolicy.NO_DEADLINE:r.started+d.timeout()*1000L;
+        if(d.course()!=null)r.trajectory=new SkillTrajectory(d);return r;
     }
     /** Called before observations as well as on the 5-tick sampler. Market step token owns the run. */
     private Run current(Player p) {
@@ -310,6 +349,14 @@ final class SkillAssessments implements Listener {
                 ||id.equals("shelter")||!r.definition.proofs().contains(id)||evidence==null||evidence.length()>200)return;
         r.proofs.addProperty(id,evidence);checkProofs(p,r);if(r.state.equals("active"))save(p,r);
     }
+    void cooperativeClear(Player p,String room,long hitAt){teamProof(p,room,hitAt,"companion:");}
+    void teamRoomClear(Player p,String room,long startedAt){teamProof(p,room,startedAt,"team:");}
+    private void teamProof(Player p,String room,long at,String source){
+        Run r=current(p);
+        if(r==null||!r.state.equals("active")||!r.definition.id().equals(CompanionTrial.COOP)
+                ||at<r.started||at>System.currentTimeMillis()||!r.market.isEmpty())return;
+        proof(p,"party_clear",source+room);
+    }
     void siteCompleted(Player p,String site,String run,long startedAt) {
         Run r=current(p);
         // Claims may arrive after a different exam starts. Only the fresh,
@@ -369,6 +416,7 @@ final class SkillAssessments implements Listener {
             }
             if(r.definition.course()!=null&&!p.getWorld().getUID().equals(r.definition.course().world())){if(!durableRecord(r))interrupt(p,r,"world_changed");continue;}
             if(shelter(r.definition)&&tick%4==0)observeHouse(p,r);
+            if(tick%12==0 && Run.housing(r.definition,r.market))ShelterKit.deliver(plugin,p,r.id);
             if(r.trajectory!=null&&r.castAt>0)sampleTrajectory(p,r);
             if(r.definition.primitive().equals("support_route")&&r.castAt>0)sampleSupport(p,r);
             sampleCandidates.put(p.getUniqueId(),copy(r));
@@ -441,11 +489,24 @@ final class SkillAssessments implements Listener {
         else plugin.targetGuides().remove(p.getUniqueId(),"assessment");
     }
     private StarterHouseValidator.Result inspectHouse(Player p,Run r) {
-        if(!HouseEvidence.available(plugin))return new StarterHouseValidator.Result(false,false,false,false,false,false,false,0,0,0,"housing_storage_unavailable");
-        return StarterHouseInspection.inspect(p,HouseEvidence.placementsSince(plugin,p,r.started));
+        boolean simple=Run.housing(r.definition,r.market);
+        if(!HouseEvidence.available(plugin))return simple?StarterHouseValidator.directFailure("housing_storage_unavailable",null):new StarterHouseValidator.Result(false,false,false,false,false,false,false,0,0,0,"housing_storage_unavailable");
+        if(!simple)return StarterHouseInspection.inspect(p,HouseEvidence.placementsSince(plugin,p,r.started),false);
+        UUID owner=p.getUniqueId();
+        if(!Set.of("active","ready").contains(r.state))return StarterHouseValidator.directFailure("exam_inactive",null);
+        var plot=plugin.housing()==null?null:plugin.housing().examPlot(owner);
+        long settled;
+        try{settled=ShelterReview.cutoff(academy(owner));}
+        catch(RuntimeException corrupt){return StarterHouseValidator.directFailure("housing_storage_unavailable",null);}
+        var raw=plugin.getConfig().getStringList("house-evidence."+owner+".placements");
+        var own=HouseEvidence.forExam(raw,owner,r.started,settled,System.currentTimeMillis(),plot);
+        if(plot!=null)own=own.stream().filter(rec->plot.includes(rec.substring(0,rec.indexOf('|')))).toList();
+        var result=StarterHouseInspection.inspect(p,own,true);
+        return housingReviews.inspect(p,r.id,result,plot,own);
     }
     private void houseEvidence(Player p,Run r,StarterHouseValidator.Result result) {
         JsonObject evidence=StarterHouseInspection.json(result);
+        if(result.shelter()!=null)evidence.add("visualReview",housingReviews.evidence(p.getUniqueId(),r.id,result.reason()));
         evidence.addProperty("actorUuid",p.getUniqueId().toString());evidence.addProperty("runId",r.id.toString());
         evidence.addProperty("startedAt",r.started);evidence.addProperty("observedAt",System.currentTimeMillis());
         r.proofs.add("shelter",evidence);r.savedMeasurements.add("houseChecks",evidence.deepCopy());
@@ -458,6 +519,14 @@ final class SkillAssessments implements Listener {
         if(result.ready()) {
             if(r.state.equals("active")){houseEvidence(p,r,result);if(proofsReady(r))ready(p,r);else save(p,r);}
         }
+        else if(r.state.equals("ready")&&Run.housing(r.definition,r.market)
+                && !Set.of("place_complete_bed","nearby_chunk_not_loaded","housing_storage_unavailable","review_pending","review_unavailable","review_unclear").contains(result.reason())){
+            // Remove stale readiness after a rebuild, leaving unrelated evidence and the original attempt intact.
+            // current() already copied the run. sample() also snapshots this same object after observation.
+            r.state="active";r.reason="awaiting_structure";
+            r.proofs.remove("shelter");r.savedMeasurements.remove("houseChecks");
+            save(p,r);
+        }
         // Travel or unloaded chunks do not erase a witnessed structure. Status and submit
         // recheck current geometry; no certificate can be issued from the retained attestation alone.
     }
@@ -469,7 +538,12 @@ final class SkillAssessments implements Listener {
     private void announceReady(Player p,Run r) {
         plugin.communication().taskTransition(p,"assessment",r.id.toString(),"ready",r.market.isEmpty()?"/mycli guild exam submit":"/mycli guild claim");
         if(!r.market.isEmpty())plugin.taskMarket().worldAction(p,GuildManager.Goal.SKILL_ASSESSMENT,r.definition.id(),"assessment:"+r.id,System.currentTimeMillis());
-        p.sendMessage("§a实操达成："+r.definition.title()+"；"+(r.market.isEmpty()?"/mycli guild exam submit 交付证书或晋级":"/mycli guild claim 交付本阶段")+"，不会自动发物品或技能点。");show(p);
+        String action=r.market.isEmpty()?"/mycli guild exam submit":"/mycli guild claim";
+        p.sendMessage("§e实操已达成，尚未交卷 · "+r.definition.title()+"。在公会考试菜单选择「验收并交卷」，或用 "+action+"。");
+        if(!plugin.communication().compact(p)&&r.market.isEmpty())
+            p.sendMessage(net.kyori.adventure.text.Component.text("【点击交卷】")
+                .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(action)));
+        show(p);
     }
     private void interrupt(Player p,Run r,String reason) {
         if(!r.state.equals("active")&&!(r.state.equals("ready")&&(reason.equals("timeout")||shelter(r.definition))))return;
@@ -565,6 +639,8 @@ final class SkillAssessments implements Listener {
         JsonObject o=new JsonObject();o.addProperty("runId",r.id.toString());o.addProperty("definition",AssessmentCatalog.snapshot(r.definition));
         o.addProperty("marketToken",r.market);o.addProperty("state",r.state);o.addProperty("reason",r.reason);o.addProperty("startedAt",r.started);
         o.addProperty("expiresAt",r.expires);o.addProperty("castAt",r.castAt);o.addProperty("castSkill",r.castSkill);o.addProperty("castLevel",r.castLevel);o.addProperty("flightLease",r.lease);
+        if(r.untimed())o.addProperty("untimed",true);
+        if(r.formerDeadline>0)o.addProperty("formerExpiresAt",r.formerDeadline);
         o.addProperty("executionSource","unknown_client");o.add("measurements",measurements(r));o.add("proofs",r.proofs.deepCopy());
         if(r.grade!=null){o.add("promotion",AssessmentCatalog.JSON.toJsonTree(r.grade));if(r.rankRulesVersion!=0)o.addProperty("rankRulesVersion",r.rankRulesVersion);}return o;
     }
@@ -573,6 +649,7 @@ final class SkillAssessments implements Listener {
         r.definition=AssessmentCatalog.frozen(o.get("definition").getAsString());r.market=o.get("marketToken").getAsString();r.state=o.get("state").getAsString();
         if(!Set.of("active","ready","interrupted","submitted","cancelled").contains(r.state)||r.market.length()>80)throw new IllegalArgumentException("run state/token");
         r.reason=o.get("reason").getAsString();r.started=o.get("startedAt").getAsLong();r.expires=o.get("expiresAt").getAsLong();r.castAt=o.get("castAt").getAsLong();
+        if(o.has("formerExpiresAt"))r.formerDeadline=o.get("formerExpiresAt").getAsLong();
         r.castSkill=o.get("castSkill").getAsString();r.castLevel=o.get("castLevel").getAsInt();r.lease=o.get("flightLease").getAsString();
         r.proofs=o.getAsJsonObject("proofs").deepCopy();r.savedMeasurements=o.getAsJsonObject("measurements").deepCopy();
         r.combatSupport=r.savedMeasurements.has("combatSupport")?r.savedMeasurements.get("combatSupport").getAsDouble():0;
@@ -604,10 +681,39 @@ final class SkillAssessments implements Listener {
         return out;
     }
 
+    private void combatGuidance(Player p,Run r,JsonObject out){
+        String exam=r.definition.id();
+        if(!r.market.isEmpty()||!CompanionTrial.combatExam(exam))return;
+        JsonObject record=academy(p.getUniqueId());
+        JsonObject certs=record.has("certificates")?record.getAsJsonObject("certificates"):null;
+        boolean prior=certs!=null&&certs.has(exam);
+        boolean issued=prior&&certs.get(exam).isJsonObject()
+                &&certs.getAsJsonObject(exam).has("runId")&&r.id.toString().equals(certs.getAsJsonObject(exam).get("runId").getAsString())
+                &&r.state.equals("submitted");
+        out.addProperty("certificateOnFile",prior);
+        out.addProperty("certificateIssuedThisRun",issued);
+        out.addProperty("certificateState",CompanionTrial.phase(r.state,issued,exam));
+        if(r.state.equals("ready")){
+            out.addProperty("nextAction","实操达成，尚未获本场证书。点「验收并交卷」或执行交卷，随后查本场发证回执。");
+            out.addProperty("nextCommand","/mycli guild exam submit");
+        }else if(r.state.equals("active")){
+            boolean coop=exam.equals(CompanionTrial.COOP);
+            boolean tower=plugin.dungeon().isParticipant(p),site=plugin.siteDungeons().isParticipant(p);
+            String command=tower&&coop?"/mycli arena status --json":site?"/mycli dungeon status --json"
+                    :coop?"/mycli arena status --json":"/mycli dungeon list --json";
+            out.addProperty("reason",CompanionTrial.phase("active",false,exam));
+            out.addProperty("nextCommand",command);
+            out.addProperty("nextAction",CompanionTrial.hint(exam)+" 仍在实操，未获本场证书。");
+            if(coop&&plugin.trialRescue()!=null)out.addProperty("companionCombatWitnessed",plugin.trialRescue().witnessed(p));
+        }else if(issued){
+            out.addProperty("nextAction","本场证书已入档。可查本人证书。");
+            out.addProperty("nextCommand","/mycli guild certificates");
+        }
+    }
     JsonObject summary(Player p) {
         JsonObject out=standing(p);Run r=observed(p);
         if(r!=null){out.addProperty("examId",r.definition.id());out.addProperty("runId",r.id.toString());out.addProperty("state",r.state);out.addProperty("reason",r.reason);out.addProperty("nextAction",next(r));
-            out.addProperty("startedAt",r.started);out.addProperty("expiresAt",r.expires);
+            r.timing(out);
             JsonArray practice=new JsonArray(),missingPractice=new JsonArray();
             r.proofs.keySet().stream().sorted().forEach(practice::add);
             r.definition.proofs().stream().filter(proof->!r.proofs.has(proof)).sorted().forEach(missingPractice::add);
@@ -630,6 +736,7 @@ final class SkillAssessments implements Listener {
                 if(contract.has("guidance")){JsonObject g=contract.getAsJsonObject("guidance");out.addProperty("reason",g.get("phase").getAsString());out.addProperty("phase",g.get("phase").getAsString());out.addProperty("summary",g.get("summary").getAsString());out.addProperty("nextAction",g.get("nextAction").getAsString());out.addProperty("nextCommand",g.get("nextCommand").getAsString());}
                 else {out.addProperty("reason","awaiting_contract");out.addProperty("phase","choose_contract");out.addProperty("nextAction","选择当前可接的调查委托，先从入门走查开始；普通走查不需要藏宝图。");out.addProperty("nextCommand","/mycli guild exam status");}
             }
+            combatGuidance(p,r,out);
         }
         return out;
     }
@@ -661,6 +768,8 @@ final class SkillAssessments implements Listener {
             out.addProperty("nextCommand","/mycli guild certificates");out.add("missingProofs",new JsonArray());return out;
         }
         StarterHouseValidator.Result result=inspectHouse(p,r);JsonObject house=StarterHouseInspection.json(result);
+        if(result.shelter()!=null)house.add("visualReview",housingReviews.evidence(p.getUniqueId(),r.id,result.reason()));
+        house.addProperty("nextAction",StarterHouseInspection.examHint(result));
         out.add("result",house.deepCopy());out.add("houseChecks",house.get("checks").deepCopy());out.add("missingProofs",house.get("missingProofs").deepCopy());
         out.addProperty("available",available()&&house.get("available").getAsBoolean());out.addProperty("houseReason",result.reason());
         boolean live=Set.of("active","ready").contains(r.state),expired=System.currentTimeMillis()>=r.expires;
@@ -669,8 +778,8 @@ final class SkillAssessments implements Listener {
         out.addProperty("reason",reason);out.addProperty("phase",live&&!expired?(result.ready()?"submit_exam":"awaiting_structure"):r.state);
         out.addProperty("canSubmit",live&&!expired&&result.ready());out.addProperty("persistedState",r.state);
         out.addProperty("proofRetained",r.proofs.has("shelter"));
-        if(live&&!result.ready())out.addProperty("state","active");
-        out.addProperty("summary",result.ready()?"房屋七项现场通过":"房屋现场仍有缺项或未知");
+        if(live&&!expired)out.addProperty("state",result.ready()?"ready":"active");
+        out.addProperty("summary",result.ready()?(result.shelter()!=null?"女神验房已通过":"房屋七项现场通过"):"房屋现场仍有缺项或未知");
         out.addProperty("nextAction",!live||expired?next(r):StarterHouseInspection.examHint(result));out.addProperty("nextCommand",command);
         if(timedOut(r,System.currentTimeMillis()))merge(out,timeoutSnapshot(p,r));
         return out;
@@ -715,8 +824,10 @@ final class SkillAssessments implements Listener {
         if(canResume(r))return "/mycli guild exam resume；保留本场证明与原截止，连续动作须回合法起点或已验证航点重新施放";
         if(System.currentTimeMillis()>=r.expires&&!r.state.equals("submitted"))return "/mycli guild exam start "+(r.grade!=null?"promotion ":"")+r.definition.id()+"；原场已到期，历史保留";
         if(Set.of("interrupted","cancelled").contains(r.state))return r.market.isEmpty()?"落地后 /mycli guild exam start "+(r.grade!=null?"promotion ":"")+r.definition.id():"/mycli guild exam retry；从本阶段重新实操";
+        if(r.definition.id().equals(CompanionTrial.COOP))return CompanionTrial.COOP_HINT+"清场后看实操状态，达到要求再交卷。";
         if(r.definition.primitive().equals("contract_record")&&r.definition.proofs().contains("native_clear"))return "开考后新开一场遗迹，逐室实际参战并完成通关；无需返回首室，每日奖励上限不影响考试。传送和重连保留本场考试；/mycli guild exam status 查进度，ready 后 guild exam submit。";
-        if(shelter(r.definition))return "开考后本人建设小屋，地面、墙、屋顶、外窗、通行门、床及本人施工七项现场通过后 /mycli guild exam submit 一次交卷；无需另接建屋委托或guild claim。";
+        if(Run.housing(r.definition,r.market))return description(r.definition)+"通过后 /mycli guild exam submit 交卷。";
+        if(shelter(r.definition))return "本场须按期亲自施工。地面、墙、屋顶、外窗、通行门、床及本人施工七项现场通过后交卷。";
         if(r.castAt==0&&!r.definition.skills().isEmpty())return "/mycli skills info "+r.definition.skills().getFirst()+"；主动学习、准备并施放后实际移动";
         if(r.definition.primitive().equals("flight_route"))return "依次经过航点；保持空中水平移动、转向、升降，面朝前方后退，再到降落台稳定停留2秒";
         return description(r.definition);
@@ -762,9 +873,9 @@ final class SkillAssessments implements Listener {
             guideStep(steps,"expired","原场已到期",out.get("nextAction").getAsString(),out.get("nextCommand").getAsString());
         } else if(shelter(r.definition)) {
             JsonObject snapshot=resultSnapshot(p,r);merge(out,snapshot);out.add("current",snapshot.deepCopy());
-            guideStep(steps,"start","开启本人实操窗口","开考仅记录本人的开始时间；不生成或要求第二张建屋委托。","/mycli guild exam status");
+            guideStep(steps,"start","核对施工条件",r.untimed()?"本场不限时。"+description(r.definition):"按本场期限亲自完成施工并核对七项验收。","/mycli guild exam status");
             guideStep(steps,"build","本人现场建设",snapshot.get("nextAction").getAsString(),snapshot.get("nextCommand").getAsString());
-            guideStep(steps,"submit","一次现场交卷","/mycli guild exam submit 当次复验七项并原子保存证明及证书；旧ready不能替代现存房屋。","/mycli guild exam submit");
+            guideStep(steps,"submit","一次现场交卷","交卷时会重新验收现场，请保持房屋完好。","/mycli guild exam submit");
         } else if(r.definition.proofs().contains("survey")) {
             String active=plugin.guild().hasActiveContract(p)?plugin.guild().activeId(p):"";
             guideStep(steps,"prepare","核对考试路线","摄影无需空地图或主背包空位，成片自动入个人奖励箱。普通走查不用藏宝图；选择原图寻宝路线时，可领取真正的遗迹探险图。","/mycli guild exam supplies list");
@@ -776,6 +887,17 @@ final class SkillAssessments implements Listener {
             JsonObject contract=plugin.taskMarket().examRequirements(p);if(contract!=null){out.add("currentContract",contract);if(contract.has("guidance")){out.add("current",contract.get("guidance"));out.addProperty("nextCommand",contract.getAsJsonObject("guidance").get("nextCommand").getAsString());}}
             if(!out.has("current")){JsonObject current=new JsonObject();current.addProperty("phase",r.state.equals("ready")?"submit_exam":"choose_contract");current.addProperty("summary",r.state.equals("ready")?"实操证明已齐，交付考试":"选择一张可接的调查委托");current.addProperty("nextAction",r.state.equals("ready")?"提交本场考试，取得证书或晋级。":"优先选择入门走查；普通走查无需藏宝图，地下墓穴适合作为进阶路线。");current.addProperty("nextCommand",r.state.equals("ready")?"/mycli guild exam submit":"/mycli guild exam status");out.add("current",current);}
             out.add("supplies",supplies.all(p,r.definition));
+        } else if(r.market.isEmpty()&&CompanionTrial.combatExam(r.definition.id())){
+            combatGuidance(p,r,out);
+            boolean coop=r.definition.id().equals(CompanionTrial.COOP);
+            if(r.state.equals("active")){
+                guideStep(steps,"prepare",coop?"找队友或带伙伴":"新开遗迹",CompanionTrial.hint(r.definition.id()),
+                        coop?"/mycli arena status --json":"/mycli dungeon list --json");
+                if(coop)guideStep(steps,"rescue","不用故意倒地",CompanionTrial.RESCUE_HINT,"/mycli guild exam status --json");
+                guideStep(steps,"enter","到场后进入","传到平台只是抵达。按石钮，或用本处菜单选难度并完成入场确认。按场次状态确认已入场。",coop?"/mycli arena status --json":"/mycli dungeon menu");
+            }
+            if(r.state.equals("ready"))guideStep(steps,"submit","验收并交卷","实操完成不等于已获证。仅交卷一次，响应不明先查原考试。","/mycli guild exam submit");
+            guideStep(steps,"verify","核对本场","本人本场已交卷且证书已入档才算拿证；往期证书不代表本场完成。","/mycli guild exam status --json");
         } else {
             guideStep(steps,"prepare","查看准备条件",r.definition.primitive().equals("contract_record")&&r.definition.proofs().contains("native_clear")?next(r):description(r.definition),"/mycli guild exam info "+r.definition.id());
             if(!r.definition.skills().isEmpty())guideStep(steps,"skill","准备并施放技能","本人学习、准备并施放："+String.join("、",r.definition.skills())+"；只收技能原有魔力与冷却，不自动花技能点。","/mycli skills info "+r.definition.skills().getFirst());
@@ -811,16 +933,31 @@ final class SkillAssessments implements Listener {
     void show(Player p) { show(p, plugin.communication().compact(p)); }
     private void show(Player p, boolean machine) {
         Run r=observed(p);JsonObject out=summary(p);out.addProperty("type","status");out.addProperty("schemaVersion",1);out.addProperty("subjectUuid",p.getUniqueId().toString());out.addProperty("scope","self");
-        if(r!=null){out.addProperty("version",r.definition.version());out.add("requirements",AssessmentCatalog.JSON.toJsonTree(r.definition));out.getAsJsonObject("requirements").addProperty("description",description(r.definition));out.addProperty("evaluationPolicy",shelter(r.definition)?"direct_result_v1":"two_track_v1");out.add("measured",measurements(r));
+        if(r!=null){out.addProperty("version",r.definition.version());out.add("requirements",AssessmentCatalog.JSON.toJsonTree(r.definition));out.getAsJsonObject("requirements").addProperty("description",r.market.isEmpty()?description(r.definition):r.definition.description());out.addProperty("evaluationPolicy",shelter(r.definition)?"direct_result_v1":"two_track_v1");out.add("measured",measurements(r));
+            Run.describeTiming(out.getAsJsonObject("requirements"),r.untimed());
             out.addProperty("purpose",r.grade==null?"certificate":"promotion");
             out.add("guide",guide(p,r));out.addProperty("guideCommand","/mycli guild exam guide");
-            if(out.get("state").getAsString().equals("active")&&!shelter(r.definition))contractGuidance(p,r.definition,out);
+            if(r.untimed()&&Set.of("active","ready").contains(r.state)) {
+                JsonObject kit=ShelterKit.describe(plugin,p);
+                out.add("shelterKit",kit);
+                if(!machine)p.sendMessage("§b建房补给 · "+kit.get("advice").getAsString());
+            }
+            if(out.get("state").getAsString().equals("active")&&!shelter(r.definition)&&!CompanionTrial.combatExam(r.definition.id()))contractGuidance(p,r.definition,out);
             if(r.definition.proofs().contains("survey_photo")) {
                 out.add("photography",plugin.taskMarket().photoStatus(p));
                 if(!machine)p.sendMessage("§b摄影实考：每个探索阶段至少1张合格实地照片；要求多种群系时，每种各拍一张。走查、返程照常；好构图额外纪念荣誉，不影响晋级。/mycli photo menu");
             }
             AssessmentCatalog.Point target=target(r);if(target!=null){JsonObject at=AssessmentCatalog.JSON.toJsonTree(target).getAsJsonObject();at.addProperty("worldUuid",r.definition.course().world().toString());out.add("target",at);}
-            if(!machine){p.sendMessage("§b"+r.definition.title()+"："+(out.get("state").getAsString().equals("expired")?"已到期":r.state.equals("active")?"进行中":r.state.equals("ready")?"可交卷":r.state.equals("submitted")?"已交卷":r.state.equals("interrupted")?"已中断":"已取消")+"；"+out.get("nextAction").getAsString());
+            if(!machine){
+                String displayState=out.get("state").getAsString();
+                String label=switch(displayState){
+                    case "expired"->"已到期";
+                    case "submitted"->"已交卷";
+                    case "interrupted"->"已中断";
+                    case "active","ready"->out.has("canSubmit")&&out.get("canSubmit").getAsBoolean()?"可交卷":"进行中";
+                    default->"已取消";
+                };
+                p.sendMessage("§b"+r.definition.title()+" · "+label+"。"+out.get("nextAction").getAsString());
                 p.sendMessage("§e完整步骤与材料：公会→训练与考试→当前考试指引；或 /mycli guild exam guide。");
                 if(out.has("nextCommand"))p.sendMessage("§a下一步："+out.get("nextCommand").getAsString()+"；只推荐，不自动接单或消费。");
                 if(target!=null)p.sendMessage("§e当前目标 "+r.definition.course().world()+" X="+target.x()+" Y="+target.y()+" Z="+target.z()+"，距离 "+Math.round(point(p).distance(target))+"格；测量 "+measurements(r));}
@@ -844,21 +981,25 @@ final class SkillAssessments implements Listener {
         Run r=observed(p);
         boolean same=r!=null&&r.definition.id().equals(d.id())&&Set.of("active","ready","interrupted").contains(r.state);
         if(same) {
-            out.addProperty("runId",r.id.toString());out.addProperty("startedAt",r.started);out.addProperty("expiresAt",r.expires);
+            out.addProperty("runId",r.id.toString());r.timing(out);
+            if(!r.market.isEmpty())out.addProperty("description",d.description());
         }
+        boolean untimed=same?r.untimed():Run.housing(d,"");
+        Run.describeTiming(out,untimed);
         if(same&&timedOut(r,System.currentTimeMillis())) {
             merge(out,shelter(r.definition)?resultSnapshot(p,r):timeoutSnapshot(p,r));
         } else {
-            contractGuidance(p,d,out);
+            if(!CompanionTrial.combatExam(d.id()))contractGuidance(p,d,out);
             if(same){
                 if(System.currentTimeMillis()<r.expires&&(!r.state.equals("interrupted")||canResume(r)))
                     out.addProperty("eligibility","in_progress");
                 if(shelter(r.definition))merge(out,resultSnapshot(p,r));
                 else out.addProperty("nextCommand",safeNextCommand(r));
+                combatGuidance(p,r,out);
             } else out.addProperty("nextCommand",busy(p)?"/mycli guild exam status":"/mycli guild exam start "+d.id());
         }
         send(p,"MC_GUILD_EXAM",out);
-        if(!machine)p.sendMessage("§b"+d.title()+"："+description(d)+"；限时"+d.timeout()+"秒。下一步："+out.get("nextCommand").getAsString());
+        if(!machine)p.sendMessage("§b"+d.title()+"："+out.get("description").getAsString()+" "+(untimed?"不限时。":"限时"+d.timeout()+"秒。")+"下一步："+out.get("nextCommand").getAsString());
     }
     /** Chat is a read-only projection, not the full mcagent:exam receipt. */
     static JsonObject chatProjection(JsonObject source) {
@@ -879,7 +1020,7 @@ final class SkillAssessments implements Listener {
         // Remove definition/measurement/UI expansion only after redundant guide copies.
         // Keep current domain facts at top level, including all seven live house checks.
         String[] facts={"type","scope","subjectUuid","schema","schemaVersion","examId","runId","state","reason",
-                "startedAt","expiresAt","canSubmit","currentPracticeProofs","missingProofs","houseChecks","result","nextAction","nextCommand",
+                "startedAt","expiresAt","untimed","timeLimitSeconds","canSubmit","currentPracticeProofs","missingProofs","houseChecks","result","nextAction","nextCommand",
                 "guideCommand","available","ok","phase","purpose","persistedState","proofRetained","houseReason"};
         JsonObject core=new JsonObject();
         for(String key:facts)if(projected.has(key))core.add(key,projected.get(key));
@@ -952,6 +1093,13 @@ final class SkillAssessments implements Listener {
         }
         if(d!=null&&shelter(d)&&reason.equals("practice_incomplete"))merge(out,resultSnapshot(p));
         if(reason.equals("guild_registration_required"))out.addProperty("errorMessage","尚未登记冒险者；先免费登记，再报名考试。");
+        if(d!=null&&CompanionTrial.combatExam(d.id())&&reason.equals("practice_incomplete")){
+            out.addProperty("examId",d.id());out.addProperty("canSubmit",false);out.addProperty("certificateIssuedThisRun",false);
+            out.addProperty("nextAction",CompanionTrial.hint(d.id()));
+            out.addProperty("nextCommand","/mycli guild exam status --json");send(p,"MC_GUILD_EXAM",out);
+            if(!plugin.communication().compact(p))p.sendMessage("§e尚未交卷。"+CompanionTrial.hint(d.id()));
+            return;
+        }
         if(d!=null)out.addProperty("examId",d.id());send(p,"MC_GUILD_EXAM",out);
         if(reason.equals("guild_registration_required")){p.sendMessage("§e[考试] 尚未登记冒险者。免费登记：/mycli guild join");return;}
         if(plugin.communication().compact(p))return;
@@ -1148,12 +1296,27 @@ final class SkillAssessments implements Listener {
     private ItemStack icon(Material type,String name,String... lore) {ItemStack item=new ItemStack(type);var meta=item.getItemMeta();meta.setDisplayName(name);meta.setLore(List.of(lore));item.setItemMeta(meta);return item;}
     private void guideReply(Player p,boolean machine) {
         Run r=observed(p);if(r==null){show(p,machine);return;}JsonObject out=new JsonObject();out.addProperty("type","guide");out.addProperty("examId",r.definition.id());out.addProperty("runId",r.id.toString());out.add("guide",guide(p,r));
+        if(CompanionTrial.combatExam(r.definition.id())){
+            r.timing(out);
+            if(timedOut(r,System.currentTimeMillis()))merge(out,timeoutSnapshot(p,r));
+            else combatGuidance(p,r,out);
+        }
+        if(shelter(r.definition))r.timing(out);
+        if(r.untimed()&&Set.of("active","ready").contains(r.state)){
+            JsonObject kit=ShelterKit.describe(plugin,p);
+            out.add("shelterKit",kit);
+            if(!machine)p.sendMessage("§b建房补给 · "+kit.get("advice").getAsString());
+        }
         if(!machine){JsonObject g=out.getAsJsonObject("guide");if(g.has("current")){JsonObject c=g.getAsJsonObject("current");if(c.has("objectives"))TaskMarketManager.showGuidance(p,c);else p.sendMessage("§e【当前阶段】"+c.get("summary").getAsString()+"；"+c.get("nextAction").getAsString());}
             else for(var value:g.getAsJsonArray("steps")){var row=value.getAsJsonObject();p.sendMessage("§e"+row.get("order")+". "+row.get("title").getAsString()+"："+row.get("instruction").getAsString());}}
         send(p,"MC_GUILD_EXAM",out);
     }
     private void guideMenu(Player p) {
         Run r=observed(p);if(r==null){show(p);return;}JsonObject g=guide(p,r);Inventory inv=Bukkit.createInventory(null,45,"考试指引 · "+r.definition.title());
+        if(r.untimed()&&Set.of("active","ready").contains(r.state)){
+            JsonObject kit=ShelterKit.describe(plugin,p);
+            inv.setItem(15,icon(Material.CHEST,"建房补给 · 每人一套","§7白床、箱子×2、建材、灯具和工作台","§a"+kit.get("advice").getAsString()));
+        }
         for(var value:g.getAsJsonArray("steps")) {
             var row=value.getAsJsonObject();String text=row.get("instruction").getAsString();List<String> lore=new ArrayList<>();for(int i=0;i<text.length();i+=28)lore.add("§7"+text.substring(i,Math.min(text.length(),i+28)));
             lore.add("§a"+row.get("command").getAsString());inv.setItem(row.get("order").getAsInt()-1,icon(Material.BOOK,row.get("order")+". "+row.get("title").getAsString(),lore.toArray(String[]::new)));
@@ -1180,7 +1343,7 @@ final class SkillAssessments implements Listener {
         inv.setItem(31,icon(Material.EMERALD,"交付当前委托阶段","先核查；有缺项不会扣物或冒充通过"));
         }
         inv.setItem(30,icon(Material.CLOCK,"核查当前缺项",shelter(r.definition)?"现场验房，不接单、不交付":"查看原委托阶段验收"));
-        inv.setItem(32,icon(Material.EXPERIENCE_BOTTLE,"验收并交卷",shelter(r.definition)?"一次现场复验七项，满足后取得证书或晋级":"实操和照片齐全，ready后领取证书或晋级"));
+        inv.setItem(32,icon(Material.EXPERIENCE_BOTTLE,"验收并交卷",shelter(r.definition)?"现场复验通过后取得证书或晋级":"实操和照片齐全，ready后领取证书或晋级"));
         inv.setItem(40,icon(Material.ARROW,"返回考试目录"));
         menus.put(inv,new Menu(p.getUniqueId(),List.of(),"@guide",false));p.openInventory(inv);
     }
@@ -1210,7 +1373,7 @@ final class SkillAssessments implements Listener {
         if(m.promotion&&slot==22){promotion(p);return;}
         if(m.promotion&&slot==24){plugin.openGuildMenu(p);return;}
         if(slot<m.ids.size()){String id=m.ids.get(slot);var d=definition(id);Inventory inv=Bukkit.createInventory(null,27,d.title()+" · 确认开考");
-            inv.setItem(4,icon(Material.BOOK,d.title(),description(d),"条件："+eligibility(p,d),"限时"+d.timeout()+"秒；技能消耗照常；不自动花点"));
+            inv.setItem(4,icon(Material.BOOK,d.title(),description(d),"条件："+eligibility(p,d),Run.housing(d,"")?"本场不限时，重连后可继续施工":"限时"+d.timeout()+"秒；技能消耗照常；不自动花点"));
             inv.setItem(11,icon(Material.EMERALD,"主动开始考试"));inv.setItem(15,icon(Material.ARROW,"返回"));menus.put(inv,new Menu(p.getUniqueId(),List.of(),id,m.promotion,m.targetGrade));p.openInventory(inv);
         }else if(slot==36){promotion(p);menu(p,true);}else if(slot==37)certificates(p);else if(slot==38)guideMenu(p);
     }
@@ -1224,5 +1387,5 @@ final class SkillAssessments implements Listener {
         if(args.length>2&&args[2].equals("reload"))sender.sendMessage(reload()?"考试与18阶目录已热加载；在途定义保持冻结。":"配置错误，已保留上次有效目录；修正两份配置后再加载。");
         else sender.sendMessage("Assessment catalog="+(catalog==null?0:catalog.definitions.size())+" ledger="+available()+" active="+runs.values().stream().filter(r->r.state.equals("active")).count()+" sampleMs="+lastSampleMs+" peakMs="+maxSampleMs);
     }
-    void shutdown() {task.cancel();for(var entry:List.copyOf(runs.entrySet())){Player p=Bukkit.getPlayer(entry.getKey());if(p!=null&&!durableRecord(entry.getValue()))interrupt(p,entry.getValue(),"server_restart");}menus.clear();}
+    void shutdown() {task.cancel();housingReviews.close();for(var entry:List.copyOf(runs.entrySet())){Player p=Bukkit.getPlayer(entry.getKey());if(p!=null&&!durableRecord(entry.getValue()))interrupt(p,entry.getValue(),"server_restart");}menus.clear();}
 }

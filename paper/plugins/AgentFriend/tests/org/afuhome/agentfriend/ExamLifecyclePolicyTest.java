@@ -32,12 +32,104 @@ public final class ExamLifecyclePolicyTest {
     static void transport(Env e,String event){switch(event){case "teleport"->e.call("teleport",new PlayerTeleportEvent(e.p,e.actor.at,e.actor.at.clone().add(100,0,0),PlayerTeleportEvent.TeleportCause.COMMAND));case "logout"->e.call("quit",new PlayerQuitEvent(e.p,(String)null));case "shutdown"->e.call("shutdown");default->throw new AssertionError(event);}}
     public static void main(String[] args)throws Exception{
         catalog=AssessmentCatalog.load(new File(args[0]));artifacts=Path.of(args[1]);
-        test("shelter start records window only, no life contract/second order",()->{
+        test("shelter start is untimed without creating a life contract or second order",()->{
             Env e=env();e.start("shelter_basic");check(state(e).equals("active"),"start blocked without life contract");
             check(e.active().get("reason").getAsString().equals("awaiting_structure"),"start reason");
             check(!e.plugin.config.contains("life-guild")&&!e.plugin.guild.contract&&e.plugin.market.settlements==0,"created contract/settlement");
             check(e.active().getAsJsonObject("proofs").size()==0&&e.ledger.commits==1,"start attested unobserved house");
-            check(e.active().get("expiresAt").getAsLong()-e.active().get("startedAt").getAsLong()==7200000L,"wrong window");
+            check(e.active().get("expiresAt").getAsLong()==ExamLifecyclePolicy.NO_DEADLINE&&e.active().get("untimed").getAsBoolean(),"unexpected deadline");
+            check(!timedOut("active","awaiting_structure",e.active().get("expiresAt").getAsLong(),System.currentTimeMillis()+14*86400000L),"housing timed out after two hours");
+        });
+        test("independent shelter status, guide, journal and info report no artificial deadline",()->{
+            Env e=env();e.start("shelter_basic");String before=disk(e);int commits=e.ledger.commits;
+            for(String action:List.of("status","guide","info")){
+                e.call("jsonQuery",e.p,action.equals("info")?new String[]{"guild","exam",action,"shelter_basic"}:new String[]{"guild","exam",action});
+                JsonObject full=full(e),chat=projection(e,full);
+                for(JsonObject view:List.of(full,chat)){
+                    check(!view.has("expiresAt")&&view.get("untimed").getAsBoolean()&&view.get("timeLimitSeconds").getAsInt()==0,action+" claims a deadline");
+                    check(!view.toString().contains(String.valueOf(ExamLifecyclePolicy.NO_DEADLINE)),action+" leaked storage sentinel");
+                }
+                if(action.equals("status"))check(full.getAsJsonObject("requirements").get("timeout").getAsInt()==0,"status includes old two-hour limit");
+                if(action.equals("info"))check(full.get("timeout").getAsInt()==0,"info includes old two-hour limit");
+            }
+            JsonObject row=TaskJournalModel.item("guild","assessment","shelter_basic","小屋",e.summary(),"/mycli guild exam status","/mycli guild exam submit");
+            check(row.get("untimed").getAsBoolean()&&!row.has("expiresAt"),"journal lost timing");
+            unchanged(e,before,commits);
+        });
+        test("market shelter remains timed, including on reload",()->{
+            Env e=env();var d=catalog.definitions.get("shelter_basic");Object r=e.call("newRun",d,"step_01");
+            check((boolean)e.call("save",e.p,r),"seed market");
+            JsonObject original=e.active().deepCopy();
+            e.clearMemory();e.call("validateLedger");
+            check(e.active().equals(original)&&!e.active().has("untimed")&&e.active().get("expiresAt").getAsLong()-e.active().get("startedAt").getAsLong()==d.timeout()*1000L,"market deadline changed");
+            e.call("show",e.p,true);
+            check(full(e).get("expiresAt").equals(original.get("expiresAt"))&&full(e).getAsJsonObject("requirements").get("timeout").getAsInt()==d.timeout(),"market wire deadline changed");
+        });
+        test("promotion building uses a durable room assessment with its original promotion gate",()->{
+            Env e=env();e.seedGrade(2,List.of("inventory_basic","shelter_basic"));e.call("start",e.p,"shelter_basic",true);
+            check(e.active().has("promotion")&&e.active().get("untimed").getAsBoolean(),"promotion was timed");
+            e.clearMemory();e.call("validateLedger");e.houseForRun();
+            check(e.submit()&&e.academy().get("grade").getAsInt()==3,"promotion did not advance");
+            int commits=e.ledger.commits;check(e.submit()&&commits==e.ledger.commits&&e.academy().get("grade").getAsInt()==3,"promotion repeated");
+        });
+        for(String state:List.of("active","ready"))test("startup upgrades a still-open "+state+" shelter exactly once",()->{
+            Env e=env();if(state.equals("ready"))readyShelter(e);else e.start("shelter_basic");
+            JsonObject old=e.record();old.remove("untimed");long expiry=old.get("startedAt").getAsLong()+7200000L;
+            old.addProperty("expiresAt",expiry);e.replaceRun(old);int commits=e.ledger.commits;
+            e.clearMemory();e.call("validateLedger");
+            JsonObject upgraded=old.deepCopy();upgraded.addProperty("formerExpiresAt",expiry);upgraded.addProperty("expiresAt",ExamLifecyclePolicy.NO_DEADLINE);upgraded.addProperty("untimed",true);
+            check(e.active().equals(upgraded)&&e.record().equals(upgraded)&&e.ledger.commits==commits+1,"different run, identity, measurement, or proof after migration");
+            e.clearMemory();e.call("validateLedger");check(e.ledger.commits==commits+1,"migration rewrote on every reload");
+            e.houseForRun();check(e.submit()&&e.active().get("formerExpiresAt").getAsLong()==expiry,"old deadline lost after submission");
+        });
+        for(String state:List.of("expired_active","expired_ready","cancelled","interrupted","submitted"))test("startup keeps old "+state+" unchanged",()->{
+            Env e=env();e.start("shelter_basic");JsonObject old=e.record();old.remove("untimed");
+            old.addProperty("expiresAt",System.currentTimeMillis()+(state.startsWith("expired")?-1000L:7200000L));
+            old.addProperty("state",state.replace("expired_",""));old.addProperty("reason",state.equals("interrupted")?"timeout":state);
+            e.replaceRun(old);String before=disk(e);int commits=e.ledger.commits;e.clearMemory();e.call("validateLedger");
+            check(e.active().equals(old)&&e.record().equals(old),"old run was rewritten");unchanged(e,before,commits);
+        });
+        test("offline owners share one migration transaction without affecting unrelated profiles",()->{
+            Env e=env();e.start("shelter_basic");JsonObject old=e.record();old.remove("untimed");
+            old.addProperty("expiresAt",old.get("startedAt").getAsLong()+7200000L);e.replaceRun(old);
+            UUID offline=UUID.randomUUID(),other=UUID.randomUUID();
+            JsonObject second=old.deepCopy();second.addProperty("runId",UUID.randomUUID().toString());
+            JsonObject unrelated=(JsonObject)e.call("record",e.call("newRun",catalog.definitions.get("inventory_basic"),""));
+            check(e.ledger.write(root->{
+                for(UUID id:List.of(offline,other)) {
+                    JsonObject a=new JsonObject();a.add("active",id.equals(offline)?second:unrelated);
+                    ProfessionLedger.profile(root,id).add("academy",a);
+                }
+            }),"seed offline storage");
+            int commits=e.ledger.commits;
+            e.clearMemory();e.call("validateLedger");
+            check(e.ledger.commits==commits+1,"expected one atomic startup edit");
+            JsonObject persisted=new ProfessionLedger(e.ledger.file).profile(offline).getAsJsonObject("academy").getAsJsonObject("active");
+            check(persisted.get("runId").equals(second.get("runId"))&&persisted.get("untimed").getAsBoolean(),"offline owner lost original run");
+            check(e.ledger.profile(other).getAsJsonObject("academy").getAsJsonObject("active").equals(unrelated),"non-housing deadline changed");
+        });
+        test("a late cancellation wins over migration",()->{
+            Env e=env();e.start("shelter_basic");JsonObject old=e.record();old.remove("untimed");
+            old.addProperty("expiresAt",old.get("startedAt").getAsLong()+7200000L);e.replaceRun(old);
+            e.clearMemory();e.ledger.beforeEdit=()->{
+                JsonObject cancelled=old.deepCopy();cancelled.addProperty("state","cancelled");cancelled.addProperty("reason","player_cancelled");
+                check(e.ledger.write(root->ProfessionLedger.profile(root,e.actor.id).getAsJsonObject("academy").add("active",cancelled)),"seed cancellation");
+            };
+            e.call("validateLedger");
+            check(state(e).equals("cancelled")&&!e.active().has("untimed")&&e.run()==null,"migration overwrote cancellation");
+        });
+        test("startup clock migration fails closed on write failure",()->{
+            Env e=env();e.start("shelter_basic");JsonObject old=e.record();old.remove("untimed");
+            old.addProperty("expiresAt",old.get("startedAt").getAsLong()+7200000L);e.replaceRun(old);
+            e.clearMemory();e.ledger.fail=true;String before=disk(e);int commits=e.ledger.commits;e.call("validateLedger");
+            check(!(boolean)e.call("available")&&e.run()==null&&e.active().equals(old),"failed migration leaked untimed deadline");unchanged(e,before,commits);
+        });
+        test("clock policy rejects late or malformed legacy rows",()->{
+            check(!ExamLifecyclePolicy.mayContinueHousing("active","awaiting_structure",10,100,100),"expiry equality revived");
+            check(!ExamLifecyclePolicy.mayContinueHousing("active","awaiting_structure",10,100,9),"future start migrated");
+            check(!ExamLifecyclePolicy.mayContinueHousing("active","awaiting_structure",0,100,9),"absent start migrated");
+            check(!ExamLifecyclePolicy.mayContinueHousing("active","timeout",10,100,99),"timeout revived");
+            check(ExamLifecyclePolicy.mayContinueHousing("ready","ready",10,100,99),"eligible run missed");
         });
         test("shelter start does not consume or block on an unrelated existing life contract",()->{
             Env e=env();e.plugin.guild.lifeContract=true;e.plugin.config.set("life-guild."+e.actor.id+".active.id","synthetic_existing_life_order");String config=e.plugin.config.saveToString();e.start("shelter_basic");
@@ -58,22 +150,60 @@ public final class ExamLifecyclePolicyTest {
             check(e.academy().getAsJsonArray("history").size()==1,"history missing");
             ProfessionLedger reopened=new ProfessionLedger(e.ledger.file);check(reopened.ready()&&reopened.profile(e.actor.id).getAsJsonObject("academy").equals(e.academy()),"actual disk reopen differs");
         });
-        for(String missing:List.of("floor","walls","roof","window","door","bed","construction"))test("real inspection missing "+missing+" never ready or consumes order",()->{
+        for(String missing:List.of("floor","walls","roof","window","door","bed","construction"))test("basic shelter policy when missing "+missing,()->{
             Env e=env();e.start("shelter_basic");e.houseForRun();
             switch(missing){
                 case "floor"->e.world.set(3,0,3,Material.AIR);
                 case "walls"->e.world.set(4,2,2,Material.AIR);
-                case "roof"->e.world.set(2,3,2,Material.AIR);
+                case "roof"->e.world.set(1,3,2,Material.AIR);
                 case "window"->e.world.set(0,2,2,Material.OAK_PLANKS);
                 case "door"->{e.world.set(2,1,0,Material.OAK_PLANKS);e.world.set(2,2,0,Material.OAK_PLANKS);}
                 case "bed"->{e.world.set(1,1,1,Material.AIR);e.world.set(1,1,2,Material.AIR);}
                 case "construction"->e.plugin.config.set("house-evidence."+e.actor.id+".placements",List.of());
             }
             JsonObject snapshot=(JsonObject)e.call("resultSnapshot",e.p);
+            if(Set.of("floor","walls","door","window").contains(missing)){
+                check(snapshot.get("canSubmit").getAsBoolean()&&e.submit(),"optional feature blocked free design "+missing);
+                return;
+            }
             check(!snapshot.getAsJsonObject("result").get("ready").getAsBoolean(),"missing "+missing+" passed");
-            check(!snapshot.getAsJsonObject("houseChecks").get(missing).getAsBoolean(),"missing check not surfaced: "+missing);
+            if(missing.equals("construction"))check(!snapshot.getAsJsonObject("result").getAsJsonObject("placementProofs").get("bed").getAsBoolean(),"ownership not checked");
+            else check(!snapshot.getAsJsonObject("houseChecks").get(missing).getAsBoolean(),"missing check not surfaced: "+missing);
             String before=disk(e);int commits=e.ledger.commits;check(!e.submit(),"missing "+missing+" submitted");unchanged(e,before,commits);
             check(!e.academy().has("certificates")&&e.active().getAsJsonObject("proofs").size()==0,"missing house consumed or certified");legal(snapshot);
+        });
+        test("two floating bed covers never qualify, even if the vision model would approve",()->{
+            Env e=env();e.start("shelter_basic");e.houseForRun();
+            e.world.cells.keySet().removeIf(p->!(p.x()==1&&p.z()>=1&&p.z()<=2&&p.y()>=1));
+            var input=e.summary().getAsJsonObject("result");
+            check(!input.get("ready").getAsBoolean()&&input.get("reason").getAsString().equals("visual_roof")&&!e.submit(),"two blocks awarded a certificate");
+            e.world.set(1,3,2,Material.AIR);
+            var gap=e.summary().getAsJsonObject("result");
+            check(!e.submit()&&gap.getAsJsonObject("issue").get("check").getAsString().equals("head_roof"),"uncovered bed head missed");
+            e.world.set(1,3,2,Material.OAK_PLANKS);
+            e.world.set(1,2,1,Material.GLASS_PANE);
+            check(!e.submit()&&e.summary().getAsJsonObject("result").get("reason").getAsString().equals("bed_clearance"),"obstruction not detected");
+            e.world.set(1,2,1,Material.AIR);
+            check(!e.submit()&&!e.academy().has("certificates"),"clearing headroom alone cannot turn two blocks into a shelter");
+        });
+        for(String scope:List.of("owner","other","wrong_world","outside","future","overwritten","settled","unassigned"))test("verified residence reuse: "+scope,()->{
+            Env e=env();e.start("shelter_basic");long started=e.active().get("startedAt").getAsLong();
+            if(!scope.equals("unassigned"))e.plugin.housing.plot=new HouseEvidence.Plot(
+                scope.equals("wrong_world")?UUID.randomUUID():e.world.id,0,0,scope.equals("outside")?2:0,4,4,4);
+            e.house(scope.equals("future")?started+3600000:started-10000,scope.equals("other")?UUID.randomUUID():e.actor.id);
+            if(scope.equals("overwritten"))e.world.set(1,3,1,Material.GLASS);
+            if(scope.equals("settled"))e.ledger.write(root->{
+                JsonObject cert=new JsonObject(),all=new JsonObject();cert.addProperty("submittedAt",started-1000);
+                all.add("shelter_basic",cert);ProfessionLedger.profile(root,e.actor.id).getAsJsonObject("academy").add("certificates",all);
+            });
+            var result=e.summary().getAsJsonObject("result");
+            boolean ok=scope.equals("owner");
+            check(result.get("ready").getAsBoolean()==ok,"recheck "+scope+" "+result);
+            check(e.submit()==ok,"wrong outcome "+scope);
+            if(ok){
+                check(result.getAsJsonObject("placementProofs").get("roof").getAsBoolean(),"roof credit missing");
+                int commits=e.ledger.commits;check(e.submit()&&e.ledger.commits==commits,"repeated settlement");
+            }
         });
         for(String invalid:List.of("UNKNOWN","foreignowner","timeold","untimedlegacy"))test(invalid+" real house evidence cannot attest this actor/window",()->{
             Env e=env();e.start("shelter_basic");long started=e.active().get("startedAt").getAsLong();
@@ -96,7 +226,8 @@ public final class ExamLifecyclePolicyTest {
             unchanged(e,before,commits);check(state(e).equals("active")&&e.active().getAsJsonObject("proofs").size()==0&&!e.academy().has("grade"),"read mutated proof/grade");
             JsonObject guide=(JsonObject)e.call("guide",e.p,e.observed());for(JsonElement step:guide.getAsJsonArray("steps"))legal(step.getAsJsonObject().get("command").getAsString());
             e.world.cells.clear();JsonObject out=e.summary();JsonArray missing=out.getAsJsonArray("missingProofs");
-            check(missing.toString().equals("[\"floor\",\"walls\",\"roof\",\"window\",\"door\",\"bed\",\"construction\"]"),"wrong missing order: "+missing);legal(out);unchanged(e,before,commits);
+            check(missing.toString().equals("[\"bed\"]"),"uninspected work reported missing: "+missing);
+            check(out.getAsJsonObject("result").getAsJsonArray("unchecked").size()==1,"uninspected fields absent");legal(out);unchanged(e,before,commits);
         });
         test("real native lesson proof pipeline all-required then submitted, no shelter chat proof",()->{
             Env e=env();e.start("inventory_basic");AssessmentCatalog.Definition d=catalog.definitions.get("inventory_basic");
@@ -254,6 +385,41 @@ public final class ExamLifecyclePolicyTest {
                 check(timedOut(state,"",123L,123L),"deadline equality should expire");
             }
             check(!timedOut("submitted","submitted",123L,999L),"existing certificate expired");
+        });
+        test("demolish after readiness, sample again, rebuild and submit once",()->{
+            Env e=env();readyShelter(e);
+            var runId=e.active().get("runId").getAsString();
+            e.world.cells.keySet().removeIf(p->!(p.x()==1&&p.z()>=1&&p.z()<=2&&p.y()>=1));
+            for(String expected:List.of("active","ready")){
+                if(expected.equals("ready"))e.houseForRun();
+                var candidates=new LinkedHashMap<UUID,Object>();
+                field(e.exam,"sampleWrites",new LinkedHashMap<UUID,JsonObject>());
+                field(e.exam,"sampleCandidates",candidates);
+                field(e.exam,"sampleNotices",new ArrayList<Runnable>());
+                var candidate=e.call("copy",e.observed());
+                e.call("observeHouse",e.p,candidate);
+                candidates.put(e.actor.id,e.call("copy",candidate));
+                e.call("flushSamples");
+                check(state(e).equals(expected)&&e.record().get("state").getAsString().equals(expected),"memory and ledger differ");
+                check(e.active().get("runId").getAsString().equals(runId),"attempt replaced");
+                if(expected.equals("active"))check(!e.submit()&&!e.active().getAsJsonObject("proofs").has("shelter"),"stale proof");
+            }
+            check(e.submit(),"fresh submission failed");
+            int commits=e.ledger.commits;
+            check(e.submit()&&commits==e.ledger.commits,"duplicate submit committed");
+        });
+        test("archived old certificate excludes old placements and retains unrelated history on resit",()->{
+            Env e=env();e.start("shelter_basic");
+            e.plugin.housing.plot=new HouseEvidence.Plot(e.world.id,0,0,0,4,4,4);
+            long started=e.active().get("startedAt").getAsLong();
+            JsonObject record=new JsonObject();record.addProperty("submittedAt",started-5000);record.addProperty("revokedAt",started-100);
+            e.ledger.write(root->ProfessionLedger.profile(root,e.actor.id).getAsJsonObject("academy").add("shelterRecheck",record));
+            e.house(started-6000,e.actor.id);
+            check(!e.submit(),"old placements passed resit");
+            e.house(started-2000,e.actor.id);
+            check(e.submit(),"fresh post-submission work on own plot was discarded");
+            check(e.academy().get("shelterRecheck").equals(record),"prior audit was lost");
+            check(proof(e).getAsJsonObject("visualReview").get("status").getAsString().equals("ready"),"visual proof missing");
         });
         test("sample batch failed forced write keeps preboundary runs without ready notice",()->{
             Env e=env();e.start("shelter_basic");e.houseForRun();JsonObject before=e.record();int messages=e.actor.messages.size();

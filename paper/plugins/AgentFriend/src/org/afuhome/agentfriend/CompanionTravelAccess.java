@@ -50,6 +50,13 @@ public final class CompanionTravelAccess {
         return plugin.trialRescue().companionTarget(partner,companion);
     }
 
+    /** Called synchronously before a protected body ignores a real dungeon monster hit. */
+    public static boolean companionTrialDamage(Player partner, org.bukkit.entity.LivingEntity companion, Entity attacker, double amount) {
+        if(!Bukkit.isPrimaryThread() || partner==null || companion==null || !companion.isInvulnerable()
+                || !(Bukkit.getPluginManager().getPlugin("AgentFriend") instanceof AgentFriendPlugin plugin)
+                || !plugin.isEnabled() || plugin.trialRescue()==null)return false;
+        return plugin.trialRescue().companionDamage(partner,companion,attacker,amount);
+    }
     /** NPC accepted the authenticated participant's invitation. Active rooms are allowed. */
     public static boolean mayInviteResident(Player partner, Location landing) {
         return Bukkit.isPrimaryThread() && partner.isOnline() && !partner.isDead() && landing.getWorld()!=null

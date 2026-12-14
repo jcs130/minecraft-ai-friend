@@ -17,6 +17,18 @@ public final class StarterHouseValidatorTest {
     static int tests;static void check(String name,boolean value){if(!value)throw new AssertionError(name);tests++;System.out.println("PASS "+name);}
     public static void main(String[] args){
         check("complete furnished connected house",inspect(home(),BED).ready());
+        for(Pos p:List.of(BED,new Pos(1,1,2))) {
+            World blocked=home();blocked.set(p.x(),2,p.z(),Kind.PANE);
+            Result r=inspect(blocked,BED);
+            check("pane over either bed half pinpoints obstruction without losing wall facts "+p,
+                !r.ready()&&!r.bed()&&r.roof()&&r.walls()&&r.issue().position().equals(p.at(0,1,0))&&r.issue().check().equals("bed_clearance"));
+        }
+        World intact=home();intact.placed.remove(new Pos(2,1,0));
+        Result physical=inspect(intact,BED);
+        check("existing accessible door and placement proof are distinct",physical.door()&&!physical.construction()&&!physical.ready()&&!physical.credit().door());
+        World sites=home();sites.set(2,1,0,Kind.SOLID);sites.set(2,2,0,Kind.SOLID);sites.set(0,2,2,Kind.SOLID);
+        Credit c=inspect(sites,BED).credit();
+        check("wall suggestions do not overlap",c.windowSite()!=null&&c.doorSite()!=null&&!c.doorSite().at(0,1,0).equals(c.windowSite()));
         World w=new World();for(int x=0;x<12;x++)w.set(x,0,0,Kind.SOLID);check("twelve flat planks cannot pass",!inspect(w,null).ready());
         w=home();w.set(2,3,2,Kind.AIR);check("one missing roof column rejected",!inspect(w,BED).roof());
         w=home();w.set(0,1,1,Kind.AIR);w.set(0,2,1,Kind.AIR);check("open ground-level wall rejected",!inspect(w,BED).walls());

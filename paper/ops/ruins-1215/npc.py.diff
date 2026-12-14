@@ -1,0 +1,164 @@
+--- a/npc.py
++++ b/npc.py
+@@ -57,0 +58,2 @@
++GUIDE_PRIMARY_SLICE_SECONDS = 6
++GUIDE_NO_ANSWER = "刚才那句我没能答上来。"
+@@ -494,0 +497,25 @@
++
++
++def guide_fact_answer(role: NpcRole, onboarding, text: str) -> str | None:
++    """Short, single questions only. Leave mixed requests, social turns and actions to the planner."""
++    if not isinstance(onboarding, dict) or not isinstance(text, str):
++        return None
++    question = re.sub(r"[\s，。？！、,?!：:]", "", text)
++    for name in (role.name, "伙伴", "女仆"):
++        if name and question.startswith(name):
++            question = question[len(name):]
++            break
++    if not re.fullmatch(
++        r"(?:我|我们)?(?:现在)?(?:在哪(?:里|儿)?|该干(?:嘛|什么)|往哪(?:边)?走|做什么)"
++        r"|(?:这里|这儿)是(?:哪(?:里|儿)?|什么地方)|(?:下一步|当前目标|主线进度)(?:是什么|做什么|呢)?"
++        r"|(?:附近|周围)(?:有|有什么|有哪些|有没有)(?:怪物|怪|敌人)"
++        r"|天黑了吗|天亮了吗|现在是(?:不是)?晚上|现在天亮了吗"
++        r"|(?:新兵|启程)包(?:在哪(?:里)?领|怎么领|领过了吗)"
++        r"|灯芽在哪(?:儿|里)?|怎么找灯芽|(?:练习塔|试炼塔|互助仓|补给箱|冒险者公会)(?:在哪(?:儿|里)?|怎么走)"
++        r"|(?:附近)?哪里(?:有|可以)补给|补给点在哪(?:里)?|怎么去主城|进城需要登记吗",
++        question,
++    ):
++        return None
++    if "包" in question and type(onboarding.get("hasStarterKit")) is not bool:
++        return None
++    return question_line(onboarding, question)
+@@ -1104 +1131 @@
+-    async def decision(self, kind, payload, timeout, *, desktop_only=False):
++    async def decision(self, kind, payload, timeout, *, desktop_only=False, guide_reply=False):
+@@ -1122 +1149 @@
+-            deadline = loop.time() + timeout
++            deadline = started + GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS if guide_reply else loop.time() + timeout
+@@ -1135 +1162,8 @@
+-                            response = await self.paw_decisions.request(self.role, payload, remaining)
++                            # Reserve time for the existing provider fallback. A planner response
++                            # cannot execute an action. Never race two planners or retry a write.
++                            if guide_reply and self.model is not None:
++                                budget = min(GUIDE_PRIMARY_SLICE_SECONDS, remaining / 3)
++                                async with asyncio.timeout(budget):
++                                    response = await self.paw_decisions.request(self.role, payload, budget)
++                            else:
++                                response = await self.paw_decisions.request(self.role, payload, remaining)
+@@ -1138 +1172,4 @@
+-                        except (RuntimeError, ValueError) as error:
++                        except (RuntimeError, ValueError, TimeoutError) as error:
++                            if isinstance(error, TimeoutError) and not guide_reply:
++                                raise
++                            timing["primaryError"] = type(error).__name__
+@@ -1148,0 +1186,6 @@
++                        finally:
++                            timing["primaryMs"] = round((time.monotonic() - model_started) * 1000, 1)
++                        remaining = deadline - loop.time()
++                        if remaining <= 0:
++                            raise TimeoutError("NPC model fallback timed out")
++                        timing["usingFallback"] = True
+@@ -1826 +1869,2 @@
+-        response, provider = await self.decision("plan", payload, 40, desktop_only=bool(requested))
++        guide_reply = bool(is_guide and not requested and any(guide_owner_question(role, e) for e in addressed))
++        response, provider = await self.decision("plan", payload, 40, desktop_only=bool(requested), guide_reply=guide_reply)
+@@ -1909,2 +1953,10 @@
+-            except ValueError:
+-                if not (can_schedule or self_planning):
++            except ValueError as error:
++                # A reviewed, one-line answer has no need to change commitments.
++                # Discard the entire optional block, never salvage a write or a desktop turn.
++                if (guide_reply and provider != "desktop" and not intent.resident_turn_hash
++                        and decision_error_code(error) == "life_proposal_unknown_fields"
++                        and set(plan) == {"steps", "life"} and len(plan["steps"]) == len(steps) == 1
++                        and steps[0].tool == "body:chat"):
++                    context.proposed_life = None
++                    self.last_route["discardedMetadata"] = decision_error_code(error)
++                elif not (can_schedule or self_planning):
+@@ -2604,0 +2657,28 @@
++
++    def _expedition_guard_sample(self, intent, context, state):
++        """A due life review is not itself physical work. Reuse the original bridge's idle proof."""
++        if (not self.continuous_life or not self.role.default_native_guard
++                or self.role.expedition_wait_seconds is None or not isinstance(self.planner, NpcPlanner)
++                or time.monotonic() < self.planner.next_guard_restore
++                or intent.goal != IDLE_GOAL or intent.source_events or context.dialogue
++                or (context.party_context or {}).get("message") or (context.maid_companions or {}).get("selection")
++                or (context.activity_review or {}).get("activity") != "free"
++                or not state or state.status not in {"active", "idle"} or state.review_at > time.time()):
++            return None
++        native = current_native_state(context)
++        resident = native.get("resident")
++        if not isinstance(resident, dict) or native.get("nativeGuardAvailable") is not True:
++            return None
++        expedition = resident.get("expedition")
++        combat = resident.get("combat")
++        if (not isinstance(expedition, dict) or not isinstance(combat, dict) or combat.get("enabled") is not True
++                or not canonical_uuid(expedition.get("leaderId")) or not expedition.get("leaderDimension")
++                or resident.get("maidId") != str(self.role.body_id) or resident.get("dimension") != context.snapshot.dimension
++                or resident.get("activeRequest") != "none" or resident.get("task") != "touhou_little_maid:idle"
++                or native.get("homeMode") is not False or native.get("socialNavigationTargetUuid") != ""
++                or restore_default_guard(self.role, context) is None):
++            return None
++        sample = self._idle_life_sample(intent, context.snapshot, state)
++        if sample:
++            return (*sample[0], expedition["leaderId"], expedition["leaderDimension"]), sample[1]
++        return None
+@@ -2817,0 +2898,12 @@
++            # A successful rendezvous relinquishes delegated guard. Only restore after
++            # the social anchor and any independent work have actually ended.
++            if not opening and (guard_sample := self._expedition_guard_sample(intent, context, life_state)):
++                latest = await self.body.snapshot()
++                checked = context.model_copy(update={"snapshot": latest})
++                fresh = self._expedition_guard_sample(intent, checked, life_state)
++                if not fresh or fresh[0] != guard_sample[0] or fresh[1] < guard_sample[1]:
++                    return []
++                self.planner.next_guard_restore = time.monotonic() + GUARD_RESTORE_RETRY_SECONDS
++                self.planner.last_route = {"layer": "native-policy", "reason": "resume_expedition_guard"}
++                self.journal.reviewed_activity(body_id, *scene, time.time(), None)
++                return reviewed_steps(self.role, checked, [{"tool": "body:native:guard"}])
+@@ -2836 +2928,2 @@
+-            line = None
++            line = (guide_fact_answer(self.role, onboarding, owner_turn.text)
++                    if len(dialogue) == 1 and not self.planner.resident_turns else None)
+@@ -2839 +2932 @@
+-                steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(line)})]
++                steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(line, limit=self.role.max_speech_chars)})]
+@@ -2840,0 +2934 @@
++                prior = self.planner.last_decision_timings.get("plan")
+@@ -2843,0 +2938,4 @@
++                    timing = self.planner.last_decision_timings.get("plan")
++                    timing = timing if timing is not prior and timing else {}
++                    code = decision_error_code(exc) if isinstance(exc, ValueError) else type(exc).__name__
++                    ref = correlation_hash(owner_turn.data["eventId"])
+@@ -2845 +2943,3 @@
+-                        "Guide reply fallback for %s (%s: %s)", self.role.id, type(exc).__name__, exc
++                        "Guide reply fallback for %s at=%s ref=%s code=%s queueMs=%s primaryMs=%s modelMs=%s fallback=%s",
++                        self.role.id, utcnow().isoformat(), ref, code, timing.get("queueMs"),
++                        timing.get("primaryMs"), timing.get("modelMs"), timing.get("usingFallback", False),
+@@ -2847 +2947,4 @@
+-                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
++                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback",
++                                               "eventHash": ref, "code": code}
++                    # An invalid model answer never grants life or agenda changes.
++                    context.proposed_life = context.proposed_agenda = context.companion_choice = None
+@@ -2849,5 +2952,9 @@
+-                    steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(q_fallback or "刚刚讯号卡了一下，我没能完整答复，你再问我一次吧。", limit=self.role.max_speech_chars)})]
+-                if steps == [] and re.search(r"[？?]|[哪怎么吗嘛]", owner_turn.text):
+-                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
+-                    q_fallback = question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None
+-                    steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(q_fallback or "我听到了，你想确认当前位置、装备、试炼还是任务路线？", limit=self.role.max_speech_chars)})]
++                    if not q_fallback and self._last_spoken and self._last_spoken[0] == GUIDE_NO_ANSWER and time.monotonic() - self._last_spoken[1] < 90:
++                        steps = []
++                    else:
++                        steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(q_fallback or GUIDE_NO_ANSWER, limit=self.role.max_speech_chars)})]
++                else:
++                    if steps == [] and re.search(r"[？?]|[哪怎么吗嘛]", owner_turn.text):
++                        self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
++                        q_fallback = question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None
++                        steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(q_fallback or "我听到了，你想确认当前位置、装备、试炼还是任务路线？", limit=self.role.max_speech_chars)})]
+@@ -2865,2 +2972,2 @@
+-                    answer = question_line(updated, owner_turn.text) if isinstance(updated, dict) else None
+-                    steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(answer)})] if answer else []
++                    answer = guide_fact_answer(self.role, updated, owner_turn.text)
++                    steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(answer, limit=self.role.max_speech_chars)})] if answer else []

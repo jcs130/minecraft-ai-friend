@@ -152,7 +152,7 @@ def main():
     exams = (src / "SkillAssessments.java").read_text(encoding="utf-8")
     template = (tests / "ExamMethodBodyFixture.java").read_text(encoding="utf-8")
     bodies, evidence = [], []
-    optional = ("private static boolean timedOut(Run r,long now)", "private JsonObject timeoutSnapshot(Player p,Run r)")
+    optional = ("private void combatGuidance(Player p,Run r,JsonObject out)", "private static boolean timedOut(Run r,long now)", "private JsonObject timeoutSnapshot(Player p,Run r)")
     for signature in (*SIGNATURES, *(signature for signature in optional if signature in exams)):
         body, line = method(exams, signature)
         # Only adapt the Bukkit Plugin argument; synthetic Player records delivery.
@@ -163,7 +163,7 @@ def main():
     generated = output / "ExamMethodBodyFixture.java"
     generated.write_text(template.replace("/*__REAL_METHOD_BODIES__*/", "\n".join(bodies)), encoding="utf-8")
     production = ["AssessmentCatalog", "SkillTrajectory", "ExamLifecyclePolicy", "StarterHouseValidator",
-                  "StarterHouseInspection", "HouseEvidence", "ProfessionLedger", "SkillMotion", "TaskJournalModel"]
+                  "StarterHouseInspection", "HouseEvidence", "ProfessionLedger", "SkillMotion", "TaskJournalModel", "CompanionTrial", "ShelterViews", "ShelterVisionModel", "ShelterReview"]
     originals = [src / (name + ".java") for name in production]
     # Paper's Material properties resolve the live registry. Supply those external
     # block facts offline; keep every inspection decision/loop/method unchanged.
@@ -172,14 +172,14 @@ def main():
                           .replace("m.isOccluding()", "ExamMaterialFacts.occluding(m)"), encoding="utf-8")
     sources = [p for p in originals if p.stem != "StarterHouseInspection"] + [inspection]
     sources += [generated, tests / "ExamLifecyclePolicyTest.java", tests / "SkillTrajectoryRecoveryTest.java",
-                tests / "SkillTrajectoryTest.java", tests / "StarterHouseValidatorTest.java"]
+                tests / "SkillTrajectoryTest.java", tests / "StarterHouseValidatorTest.java", tests / "ShelterReviewTest.java"]
     manifest = {"sourceRoot": str(root), "methods": evidence,
                 "productionHashes": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in originals},
                 "skillAssessmentsSha256": hashlib.sha256(exams.encode()).hexdigest(),
                 "externalRewrites": ["sendPluginMessage Plugin argument -> null (captured by player proxy)",
                                      "Bukkit Material.isOccluding/isSolid -> explicitly bounded offline material facts",
                                      "SLOW_FALLING registry constant -> null only for the synthetic Player's no-effects proxy"],
-                "externalBoundaries": ["synthetic Bukkit players/world/block data and scheduler", "plugin services",
+                "externalBoundaries": ["synchronous simulated vision decision for ledger tests only", "synthetic Bukkit players/world/block data and scheduler", "plugin services",
                                        "counting ledger wrapper delegates actual ProfessionLedger.write; injected post-edit failure",
                                        "DurableConfigStore stub (no production config writes)"],
                 "uncovered": ["live server events/physical placement timing", "real config persist failure/invalidation (life agent)",
@@ -202,7 +202,7 @@ def main():
         print(compile_result.stdout + compile_result.stderr)
         return compile_result.returncode
     results = []
-    for name in ["ExamLifecyclePolicyTest", "SkillTrajectoryRecoveryTest", "SkillTrajectoryTest", "StarterHouseValidatorTest", "ExamMethodBodyFixture"]:
+    for name in ["ExamLifecyclePolicyTest", "SkillTrajectoryRecoveryTest", "SkillTrajectoryTest", "StarterHouseValidatorTest", "ShelterReviewTest", "ExamMethodBodyFixture"]:
         command = [tool("java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-cp", str(output) + os.pathsep + cp, "org.afuhome.agentfriend." + name,
                    str(root / "resources"), str(output)]
         if name == "ExamMethodBodyFixture" and qa_fixture:

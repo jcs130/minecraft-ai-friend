@@ -1,9 +1,14 @@
 actions:
+  ruin_escort: tag add ruin_escort
+  ruin_seal: tag add ruin_seal
+  ruin_visit: conversation mentor option:ruin_intro
   begin: tag add apprenticeship
   catalog_proof: tag add catalog_verified
   cast_proof: tag add cast_verified
   life_proof: tag add life_verified
 conditions:
+  ruin_escort: tag ruin_escort
+  ruin_seal: tag ruin_seal
   started: tag apprenticeship
   catalog: tag catalog_verified
   cast: tag cast_verified
@@ -15,7 +20,7 @@ conversations:
     NPC_options:
       welcome:
         text: 我是小满。准备好装备和补给，就出发探索村外吧！近郊调查、野外讨伐、试炼塔和遗迹地下城都可选；先 /mycli tasks list exploration 或 tasks list combat 看路线。
-        pointers: routes,magic,life,season,rescue,bye
+        pointers: routes,magic,life,season,rescue,ruin_story,bye
       routes:
         text: tasks list 看路线，tasks list combat/crafting/exploration/supply/engineering/life 看任务，再 tasks info ID 查条件；guild accept ID 接单，每阶段 guild claim。guild shared 查门口公共箱按需拿装备和补给，门内私产别取。三证实习的最后一项任选一张完整交付，生活旧证明也保留。
         pointers: back,bye
@@ -31,7 +36,35 @@ conversations:
       season:
         text: 最近是千灯探险季：近郊巡访、林道营地讨伐、普通试炼与遗迹调查。先 tasks info <ID> 看阶段，再 guild accept <ID>；每阶段 guild claim。出发用 guild shared 取装备，照片用罗盘相机，结算奖励进入个人箱。
         pointers: back,bye
+      ruin_intro:
+        text: 王陵首室清场前投票。护送灯舟可让甬桥敌人迟缓，封印日晷可削弱末室守敌。书衡的远征另查当次进度，路书要备4张普通纸。
+        pointers: ruin_escort_story,ruin_seal_story,ruin_paper,back,bye
+      ruin_escort_end:
+        conditions: ruin_escort
+        text: 你们护送的灯舟靠岸了。测绘师把最后一盏灯留在甬桥边，照着后来者回家的路。书衡的远征另查当次进度，路书仍需4张普通纸。
+        pointers: ruin_paper,ruin_story,back,bye
+      ruin_seal_end:
+        conditions: ruin_seal
+        text: 你们封住了日晷，沙上的影子又向西走了。要识破伪印，得把印模迎着光看。书衡的远征另查当次进度，路书仍需4张普通纸。
+        pointers: ruin_paper,ruin_story,back,bye
+      ruin_paper_info:
+        text: 去书衡处查自己的《沙冕王陵的清道》。提交清场后，等到“留下路书”这一步，把4张普通纸放主背包非快捷栏，再去公会提交。手动存入公共箱不算。
+        pointers: ruin_story,back,bye
     player_options:
+      ruin_story:
+        text: 想听听王陵的故事。
+        pointers: ruin_intro
+      ruin_escort_story:
+        text: 那艘灯舟后来怎样了？
+        conditions: ruin_escort
+        pointers: ruin_escort_end
+      ruin_seal_story:
+        text: 日晷封印之后呢？
+        conditions: ruin_seal
+        pointers: ruin_seal_end
+      ruin_paper:
+        text: 书衡的远征，路书怎么交？
+        pointers: ruin_paper_info
       routes:
         text: 我想打怪、造装备或去探索。
         pointers: routes

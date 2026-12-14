@@ -1,0 +1,103 @@
+package org.afuhome.agentfriend;
+
+import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldguard.protection.flags.StateFlag;
+import com.sk89q.worldguard.protection.regions.*;
+import java.nio.file.*;
+import java.util.*;
+
+public final class EncounterRegionsTest {
+    private static final UUID EDITOR = new UUID(0, 1);
+    static final StateFlag BUILD = new StateFlag("build", false);
+    static final StateFlag PVP = new StateFlag("pvp", false);
+    static int checks;
+    static void expect(boolean ok) {
+        if (!ok) throw new AssertionError("Region check " + (checks+1));
+        checks++;
+    }
+    static ProtectedCuboidRegion grant(String id, int x1, int z1, int x2, int z2, boolean editor) {
+        var region = new ProtectedCuboidRegion(id, BlockVector3.at(x1, -64, z1), BlockVector3.at(x2, 319, z2));
+        region.setPriority(editor ? 1000001 : 1000000);
+        region.setFlag(BUILD, StateFlag.State.ALLOW);
+        if (editor) region.getMembers().addPlayer(EDITOR);
+        return region;
+    }
+    static ProtectedCuboidRegion editor() {
+        return grant("qd_block_access_editors", -29999984, -29999984, 29999984, 29999984, true);
+    }
+    static void permissions() throws Exception {
+        var grant = editor();
+        expect(EncounterProtection.sameGrant(grant, editor()));
+        var copy = editor();
+        copy.setFlag(PVP, StateFlag.State.DENY);
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        copy = editor(); copy.setFlag(BUILD, StateFlag.State.DENY);
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        copy = editor(); copy.getOwners().addPlayer(EDITOR);
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        copy = editor(); copy.getMembers().addGroup("other");
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        copy = editor(); copy.getMembers().removePlayer(EDITOR); copy.getMembers().addPlayer(new UUID(0, 2));
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        copy = editor(); copy.setPriority(0);
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        copy = editor(); copy.setParent(grant("other",1,1,4,4,false));
+        expect(!EncounterProtection.sameGrant(grant, copy));
+        expect(!EncounterProtection.sameGrant(grant, grant(grant.getId(), -1, -1, 1, 1, true)));
+        expect(!EncounterProtection.sameGrant(grant, new GlobalProtectedRegion(grant.getId())));
+        expect(!EncounterProtection.sameGrant(grant, null));
+        var rules = new BlockAccessRules(true, Set.of(EDITOR), List.of(new BlockAccessRules.Area("world",1,2,4,5)));
+        var expected = Map.<String,ProtectedRegion>of(grant.getId(),grant);
+        var actual = new HashMap<>(expected);
+        var global = new GlobalProtectedRegion("__global__");
+        global.setFlag(PVP, StateFlag.State.DENY); actual.put(global.getId(), global);
+        expect("clear".equals(EncounterProtection.regions(rules,"world",53,2,48,expected,actual)));
+        expect("retained_area".equals(EncounterProtection.regions(rules,"world",52,2,48,expected,actual)));
+        actual.put("qd_block_access_outside_42",grant("qd_block_access_outside_42",101,1,102,7,false));
+        expect("region".equals(EncounterProtection.regions(rules,"world",53,2,48,expected,actual)));
+        actual.remove("qd_block_access_outside_42");
+        global.setFlag(BUILD, StateFlag.State.DENY);
+        expect("global_protection".equals(EncounterProtection.regions(rules,"world",53,2,48,expected,actual)));
+        actual.remove(grant.getId());
+        expect("grant_mismatch".equals(EncounterProtection.regions(rules,"world",53,2,48,expected,actual)));
+    }
+    public static void main(String[] args) throws Exception {
+        permissions();
+        System.out.println("Region tests: " + checks);
+        if (args.length == 0) return;
+        // Input has public block bounds only. Account identities are never needed.
+        List<BlockAccessRules.Area> reserved = new ArrayList<>();
+        Map<String, ProtectedRegion> actual = new HashMap<>();
+        List<int[]> points = new ArrayList<>();
+        for (String line : Files.readAllLines(Path.of(args[0]))) {
+            String[] t=line.split(" ");
+            int[] q=Arrays.stream(t,2,t.length).mapToInt(Integer::parseInt).toArray();
+            switch(t[0]) {
+                case "reserved" -> reserved.add(new BlockAccessRules.Area("world",q[0],q[1],q[2],q[3]));
+                case "grant", "other" -> actual.put(t[1],grant(t[1],q[0],q[1],q[2],q[3],t[1].equals("qd_block_access_editors")));
+                case "point" -> points.add(q);
+                default -> throw new IllegalArgumentException(t[0]);
+            }
+        }
+        var rules = new BlockAccessRules(true, Set.of(EDITOR), reserved);
+        Map<String,ProtectedRegion> expected = new HashMap<>();
+        expected.put(editor().getId(),editor());
+        int id=0;
+        for(var a:rules.outside("world")){
+            String name="qd_block_access_outside_"+id++;
+            expected.put(name,grant(name,a.minX(),a.minZ(),a.maxX(),a.maxZ(),false));
+        }
+        Map<String,Integer> histogram=new TreeMap<>();
+        int oldCancelled=0;
+        for(var pt:points) {
+            if (actual.values().stream().anyMatch(r -> pt[0] >= r.getMinimumPoint().x()-48 && pt[0] <= r.getMaximumPoint().x()+48
+                    && pt[1] >= r.getMinimumPoint().z()-48 && pt[1] <= r.getMaximumPoint().z()+48)) oldCancelled++;
+            String result=EncounterProtection.regions(rules,"world",pt[0],pt[1],48,expected,actual);
+            histogram.merge(result,1,Integer::sum);
+            expect(!result.equals("grant_mismatch"));
+            if(pt[2]!=0) expect(!result.equals("clear"));
+        }
+        System.out.println("Real replay: "+points.size()+" historical cancellations="+oldCancelled+" new WG results="+histogram);
+        expect(oldCancelled==points.size() && histogram.getOrDefault("clear",0)>0);
+    }
+}

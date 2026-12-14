@@ -72,6 +72,8 @@ final class NativeMaidBodyActions {
     private final Set<UUID> companions=new HashSet<>();
     private final Set<UUID> guards=new HashSet<>();
     private final Map<UUID,String> resumeGuards=new HashMap<>();
+    private record GuardLease(UUID owner,long epoch) {}
+    private final Map<UUID,GuardLease> movementGuard=new HashMap<>();
     private int receiptTick;
     private final Predicate<Player> socialParticipant;
     NativeMaidBodyActions(HybridMaidPlugin plugin,MaidBodyControl control){
@@ -125,7 +127,9 @@ final class NativeMaidBodyActions {
             var result = new JsonObject();
             result.addProperty("effectsApplied", held);
             result.addProperty("selectionReleased", held || heldTarget == null);
-            return reply(true,control.finish(id,request,"applied",result),null);
+            var released=reply(true,control.finish(id,request,"applied",result),null);
+            if(held) resumeAfterMovement(maid);
+            return released;
         }
         boolean physical=!Set.of("ack","speak").contains(action);
         if(physical&&activeMovement(id)&&!Set.of("stop","stay","sit","follow").contains(action))
@@ -179,14 +183,21 @@ final class NativeMaidBodyActions {
                 boolean arrived = result.get("arrived").getAsBoolean();
                 if (arrived) {
                     var rebound = plugin.ownedLoaded(owner,id);
+                    boolean guarded=guards.contains(id);
                     plugin.nativeQuiesce(rebound);
                     restore(rebound);
                     if (!targetId.equals(owner)) anchor(rebound, rebound.blockPosition(), targetId);
                     guards.remove(id); companions.remove(id); resumeGuards.remove(id); follows.remove(id);
                     control.invalidateCallbacks(id);
+                    rememberMovement(id,owner,guarded);
                 }
-                return reply(arrived, control.finish(id, request, arrived ? "completed" : "rejected", result),
+                var response=reply(arrived, control.finish(id, request, arrived ? "completed" : "rejected", result),
                         arrived ? null : result.get("reason").getAsString());
+                if(arrived && targetId.equals(owner)){
+                    var rebound=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));
+                    if(rebound!=null)resumeAfterMovement(rebound);
+                }
+                return response;
             } catch (Exception | LinkageError uncertain) {
                 var info = new JsonObject();
                 info.addProperty("reason", "rendezvous_unconfirmed_query_original");
@@ -241,10 +252,12 @@ final class NativeMaidBodyActions {
                 return reply(true,control.finish(id,request,"applied",unchanged),null);
             }
             if(physical){
+                boolean guardedWalk=action.equals("walk")&&guards.contains(id);
                 if(fishing.containsKey(id))finishFishing(maid,id,"cancelled","mode_changed",null,false);
                 if(walks.containsKey(id)&&action.equals("follow"))finishWalk(id,maid,"cancelled","mode_changed",false);
                 if (!walks.containsKey(id) && selectedCompanion(maid) != null) restore(maid);
                 plugin.nativeQuiesce(maid);companions.remove(id);guards.remove(id);resumeGuards.remove(id);control.invalidateCallbacks(id);
+                rememberMovement(id,owner,guardedWalk);
             }
             var observed=new JsonObject();observed.addProperty("effectsApplied",false);
             switch(action){
@@ -268,7 +281,7 @@ final class NativeMaidBodyActions {
                 case "follow"->{restore(maid);MaidCompanionActions.follow(maid);follows.add(id);observed.addProperty("meaning","follow mode set; arrival requires observation; offline owner cannot be followed");}
                 case "guard"->{restore(maid);maid.setInSittingPose(false);guards.add(id);
                     if(local.qdj.maids.brain.ResidentBodyAccess.external(id)){
-                        local.qdj.maids.brain.ResidentBodyAccess.externalGuard(id,true);
+                        delegate(maid);
                         if(owner.equals(plugin.guideOwner(id))){MaidCompanionActions.follow(maid);follows.add(id);}
                     }else{MaidCompanionActions.follow(maid);follows.add(id);}
                     observed.addProperty("meaning","native defensive execution enabled; dialogue remains with the unified controller; hits require observation");}
@@ -782,12 +795,40 @@ final class NativeMaidBodyActions {
         if (maid.fishing != null && maid.fishing.getMaidOwner() == maid) maid.fishing.discard();
         MaidCompanionActions.follow(maid);
     }
+    private void rememberMovement(UUID id,UUID owner,boolean guarded){
+        // invalidateCallbacks also advances the control epoch. Pin the post-fence epoch only.
+        if(guarded)movementGuard.put(id,new GuardLease(owner,control.epoch(id)));
+        else movementGuard.remove(id);
+    }
+    private void delegate(EntityMaid maid){
+        // One equipment writer. Dedicated partner uses the native bridge; independent
+        // residents keep their own party, profession and expedition controller.
+        UUID id=maid.getUUID();
+        boolean resident=!plugin.sharedDialogueEnabled(maid)
+                ||local.qdj.maids.brain.ResidentBodyAccess.managesCompanionMovement(id);
+        local.qdj.maids.brain.ResidentBodyAccess.externalGuard(id,resident);
+    }
+    private void resumeAfterMovement(EntityMaid maid){
+        UUID id=maid.getUUID();
+        GuardLease prior=movementGuard.remove(id);
+        if(prior==null)return;
+        try{
+            if(GuardTactics.canResume(prior.epoch,control.epoch(id),control.active(id),
+                    prior.owner.equals(maid.getOwnerUUID()),selectedCompanion(maid)!=null,
+                    maid.isMaidInSittingPose()||maid.isHomeModeEnable()||!MaidCompanionActions.IDLE.equals(maid.getTask().getUid().toString()),
+                    guardAvailable(prior.owner,id,maid)&&!maid.isNoAi()&&!maid.isVehicle()&&maid.canBrainMoving()))
+                resumeGuard(maid);
+        }catch(RuntimeException|LinkageError unavailable){
+            guards.remove(id);
+            plugin.getLogger().warning("Guard recheck unavailable after movement: "+unavailable.getClass().getSimpleName());
+        }
+    }
     private void resumeGuard(EntityMaid maid){
         var id=maid.getUUID();resumeGuards.remove(id);
         if(!control.active(id)||!maid.isAlive())return;
         guards.add(id);
         if(local.qdj.maids.brain.ResidentBodyAccess.external(id)){
-            local.qdj.maids.brain.ResidentBodyAccess.externalGuard(id,true);
+            delegate(maid);
             var owner=maid.getOwnerUUID();
             if(owner!=null && owner.equals(plugin.guideOwner(id)) && !maid.isRemoved() && !maid.isSleeping()
                     && !maid.isNoAi() && !maid.isPassenger() && !maid.isVehicle()
@@ -798,13 +839,17 @@ final class NativeMaidBodyActions {
             }
         }else{MaidCompanionActions.follow(maid);follows.add(id);}
     }
-    void cancel(UUID id,String reason)throws Exception {var maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));companions.remove(id);guards.remove(id);resumeGuards.remove(id);if(fishing.containsKey(id))finishFishing(maid,id,"cancelled",reason,null,false);if(maid!=null)plugin.nativeQuiesce(maid);if(walks.containsKey(id))finishWalk(id,maid,"cancelled",reason,false);else if(maid!=null){stop(maid);restore(maid);}follows.remove(id);}
+    void cancel(UUID id,String reason)throws Exception {movementGuard.remove(id);var maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));companions.remove(id);guards.remove(id);resumeGuards.remove(id);if(fishing.containsKey(id))finishFishing(maid,id,"cancelled",reason,null,false);if(maid!=null)plugin.nativeQuiesce(maid);if(walks.containsKey(id))finishWalk(id,maid,"cancelled",reason,false);else if(maid!=null){stop(maid);restore(maid);}follows.remove(id);}
     private void finishWalk(UUID id,EntityMaid maid,String status,String reason,boolean arrived)throws Exception {
         var walk=walks.remove(id);var observed=new JsonObject();observed.addProperty("reason",reason);observed.addProperty("arrived",arrived);
         if(maid!=null){stop(maid);if(!arrived||!control.active(id)||selectedCompanion(maid)==null)restore(maid);else maid.getSchedulePos().restrictTo(maid);observed.add("actualPosition",position(maid));observed.addProperty("distanceMoved",maid.position().distanceTo(walk.start));observed.addProperty("remainingDistance",maid.position().distanceTo(walk.target));}
         if(reason.equals("walk_timeout"))observed.addProperty("nextStep",
             "This walk ended at actualPosition. Observe the current route and choose a shorter, different waypoint before trying the destination again.");
         control.finish(id,walk.request,status,observed);
+        if(maid!=null && (arrived || reason.equals("walk_timeout") || reason.equals("team_target_moved_or_unavailable")
+                || reason.equals("companion_released") || reason.equals("no_reachable_native_path"))){
+            if(selectedCompanion(maid)==null)resumeAfterMovement(maid);
+        } else movementGuard.remove(id);
     }
     private static void stop(EntityMaid maid){maid.getNavigation().stop();maid.setTarget(null);maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);maid.getBrain().eraseMemory(MemoryModuleType.PATH);maid.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);}
     private static UUID selectedCompanion(EntityMaid maid) {

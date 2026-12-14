@@ -452,6 +452,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     private SkillEventPublisher skillEventPublisher;
     private ProtectionAdvisor protectionAdvisor;
     private BlockAccessPolicy blockAccess;
+    BlockAccessPolicy encounterBlockAccess() { return blockAccess; }
     private HousingPolicy housing;
     private GoddessObservation goddessObservation;
     private AgentCoach agentCoach;

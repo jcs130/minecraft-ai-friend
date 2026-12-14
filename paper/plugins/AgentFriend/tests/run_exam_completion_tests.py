@@ -118,7 +118,7 @@ public class ExamCompletionProbe {
  static class Exam {
   static class Run {
    Definition definition;Object grade;String market="",state="active",reason="",castSkill="",lease="";UUID id=UUID.randomUUID();
-   long started=100,castAt,expires=Long.MAX_VALUE;int castLevel,rankRulesVersion,checkpoint;double combatSupport;
+   long started=100,castAt,expires=Long.MAX_VALUE,formerDeadline;int castLevel,rankRulesVersion,checkpoint;double combatSupport;
    Trajectory trajectory;JsonObject proofs=new JsonObject(),savedMeasurements=new JsonObject();final Map<UUID,Ally> allies=new LinkedHashMap<>();
   }
   Run active;int count;String evidence;

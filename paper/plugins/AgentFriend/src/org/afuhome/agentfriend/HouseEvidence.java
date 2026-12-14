@@ -39,6 +39,29 @@ final class HouseEvidence {
         }
         return found.values().stream().limit(LIMIT).map(Placement::proof).toList();
     }
+    /** Only a verified, live personal plot can reuse surviving placements from earlier attempts. */
+    record Plot(UUID world, int x0,int y0,int z0,int x1,int y1,int z1) {
+        boolean includes(String key) {
+            String[] p=key.split(":",-1);
+            if(p.length!=4 || !world.toString().equals(p[0]))return false;
+            try {
+                int x=Integer.parseInt(p[1]),y=Integer.parseInt(p[2]),z=Integer.parseInt(p[3]);
+                return x>=x0&&x<=x1&&y>=y0&&y<=y1&&z>=z0&&z<=z1;
+            } catch(NumberFormatException malformed) {return false;}
+        }
+    }
+    static List<String> forExam(List<String> records, UUID actor, long start, long settled, long now, Plot plot) {
+        if(start<=0 || start>now)return List.of();
+        var eligible=new LinkedHashMap<String,Placement>();
+        for(String raw:records){
+            Placement p=decode(raw);
+            if(p==null||!actor.equals(p.actor())||p.timestamp()>now||p.timestamp()<=settled)continue;
+            if(p.timestamp()<start && (plot==null||!plot.includes(p.position())))continue;
+            eligible.merge(p.position(),p,(a,b)->b.timestamp()>=a.timestamp()?b:a);
+        }
+        return eligible.values().stream().sorted(Comparator.comparingLong(Placement::timestamp).reversed())
+                .limit(LIMIT).map(Placement::proof).toList();
+    }
     static List<String> invalidate(List<String> records, Set<String> positions) {
         return records.stream().filter(raw -> !positions.contains(raw.split("\\|", 2)[0])).toList();
     }
