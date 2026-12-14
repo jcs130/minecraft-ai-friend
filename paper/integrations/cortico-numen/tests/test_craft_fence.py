@@ -18,6 +18,42 @@ RID = "csk_" + hashlib.sha256(f"{PARENT}:1".encode()).hexdigest()[:36]
 STEP = dict(skill="craft", item="minecraft:crafting_table", count=1, useNearbyTable=False)
 
 
+class VerticalLanding(IsolatedAsyncioTestCase):
+    def test_bottom_of_shaft_is_not_the_unverified_upper_landing(self):
+        world = "minecraft:overworld"
+        step = dict(skill="goto", walkOnly=True, at=[-450, -17, -409])
+        target = dict(x=-450, z=-409, dimension=world, column=True)
+        scene = dict(dimension=world, block=[-450, -17, -410])
+        denied = {PARENT: [-450, 67, -410]}
+        def check(w=step, s=scene, blocked=denied):
+            return hosted.landing_conflict(target, blocked, waypoint=w, scene=s)
+        self.assertIsNone(check())
+        self.assertEqual(check(None), PARENT)
+        self.assertEqual(check(s=None), PARENT)
+        self.assertEqual(check(dict(step, radius=1)), PARENT)
+        self.assertEqual(check(dict(step, dimension="minecraft:the_end")), PARENT)
+        self.assertEqual(check(s=dict(scene, dimension="minecraft:the_end")), PARENT)
+        self.assertEqual(check(s=dict(scene, block=[-445, -17, -409])), PARENT)
+        self.assertEqual(check(dict(step, at=[-450, 67, -409])), PARENT)
+        self.assertEqual(check(dict(step, at=[-450, 63, -409]), dict(scene, block=[-450, 62, -410])), PARENT)
+        self.assertEqual(check(blocked={**denied, "other": [-450, -13, -410]}), "other")
+
+    def test_position_requires_current_live_world_and_sample(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        now = datetime.now(timezone.utc)
+        world = "minecraft:overworld"
+        body = SimpleNamespace(observation_scope=lambda snapshot: dict(worldKey=world))
+        pose = SimpleNamespace(sampled_at=now, life_state="alive", dimension=world,
+                               position=dict(x=-449.5, y=-17, z=-409.5))
+        self.assertEqual(hosted.fresh_scene(body, pose, world, now)["block"], [-450, -17, -410])
+        self.assertIsNone(hosted.fresh_scene(body, pose, "minecraft:the_end", now))
+        self.assertIsNone(hosted.fresh_scene(body, pose, world, now - timedelta(seconds=4)))
+        self.assertIsNone(hosted.fresh_scene(body, pose, world, now + timedelta(seconds=1)))
+        pose.life_state = "dead"
+        self.assertIsNone(hosted.fresh_scene(body, pose, world, now))
+
+
 class CraftFence(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = TemporaryDirectory()
