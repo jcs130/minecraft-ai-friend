@@ -78,7 +78,15 @@ export class NumenHostedBody {
   observe(role){return this.rpc(role,'observe');}
   async facts(role){
     const {caps}=await this.session(role);
-    return caps.sampledFacts===true?this.rpc(role,'facts'):null;
+    if(caps.sampledFacts!==true)return null;
+    const facts=await this.rpc(role,'facts');
+    // This endpoint's v1 facts encode Level.dimension().location(), not the
+    // dimension type. Only this authenticated path can promote the legacy key.
+    if(facts.protocol===PROTOCOL&&facts.bodyKind==='numen'
+      &&!Object.hasOwn(facts,'worldKey')&&!Object.hasOwn(facts,'dimensionType')){
+      return {...facts,worldKey:facts.dimension};
+    }
+    return facts;
   }
   async battlefield(role,lease,signal){
     signal?.throwIfAborted();
