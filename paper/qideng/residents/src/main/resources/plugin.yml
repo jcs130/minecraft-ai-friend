@@ -1,0 +1,13 @@
+name: QidengResidents
+version: '0.2.0'
+main: city.qideng.residents.Residents
+api-version: '26.3'
+commands:
+  qdr:
+    description: 与栖灯云城的居民交谈
+    usage: /qdr talk r01 hello|work
+permissions:
+  qideng.residents.talk:
+    default: true
+  qideng.residents.admin:
+    default: op

@@ -1,0 +1,282 @@
+package city.qideng.residents;
+
+import com.destroystokyo.paper.event.server.ServerTickEndEvent;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Villager;
+import org.bukkit.entity.memory.MemoryKey;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityRemoveEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+import static city.qideng.residents.Town.*;
+import static city.qideng.residents.Roster.Resident;
+
+public final class Residents extends JavaPlugin implements Listener {
+    private static final String TALK = "qideng.residents.talk";
+    private final ConcurrentLinkedQueue<Selector.Answer> answers = new ConcurrentLinkedQueue<>();
+    private Roster roster;
+    private ThreadPoolExecutor workers;
+    private Selector selector;
+    private Trial trial;
+    private boolean lab;
+    private int turn, tick;
+
+    @Override public void onEnable() {
+        lab = Boolean.getBoolean("qideng.lab") && "127.0.0.1".equals(getServer().getIp());
+        try {
+            roster = new Roster(this);
+            selector = new Selector(Boolean.getBoolean("qideng.qwen") ? System.getenv() : Map.of());
+        } catch (IOException | IllegalArgumentException bad) {
+            getLogger().severe("P2 configuration or registration invalid; inspect locally before continuing");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        workers = new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(12),
+            Thread.ofPlatform().daemon().name("qideng-decide-", 1).factory());
+        getServer().getPluginManager().registerEvents(this, this);
+        getLogger().info("P2 ready lab=" + lab + " qwen=" + selector.onlineMode()
+            + " registered=" + roster.people.size());
+    }
+
+    @Override public void onDisable() {
+        if (workers != null) workers.shutdownNow();
+        if (selector != null) selector.close();
+        if (roster != null) {
+            getLogger().info("P2 cancelling=" + pending());
+            roster.people.values().forEach(r -> { r.generation++; r.pending = null; });
+        }
+        answers.clear();
+        trial = null;
+    }
+
+    /** Read-only, server thread only. Never loads chunks. */
+    public String characterId(UUID body) {
+        if (!isEnabled()) return null;
+        for (var r : roster.people.values()) {
+            if (r.bodyId.equals(body) && roster.body(r) != null) return r.profile.id();
+        }
+        return null;
+    }
+
+    public UUID bodyId(String id) {
+        if (!isEnabled()) return null;
+        var v = roster.body(roster.people.get(id));
+        return v == null ? null : v.getUniqueId();
+    }
+
+    public long bodyGeneration(UUID body) {
+        String id = characterId(body);
+        return id == null ? -1 : roster.people.get(id).generation;
+    }
+
+    @EventHandler public void removed(EntityRemoveEvent event) {
+        if (event.getEntity() instanceof Villager v) invalidate(v.getUniqueId());
+    }
+    @EventHandler public void quit(PlayerQuitEvent event) { invalidate(event.getPlayer().getUniqueId()); }
+    @EventHandler public void changed(PlayerChangedWorldEvent event) { invalidate(event.getPlayer().getUniqueId()); }
+
+    private void invalidate(UUID id) {
+        for (var r : roster.people.values()) {
+            if (r.bodyId.equals(id)) r.generation++;
+            if (r.pending != null && (r.bodyId.equals(id) || r.pending.peer().equals(id))) {
+                r.pending = null;
+                if (trial != null) trial.count(Result.STALE);
+            }
+        }
+    }
+
+    private int pending() {
+        return (int) roster.people.values().stream().filter(r -> r.pending != null).count();
+    }
+
+    private static boolean near(Villager v, Entity peer, int range) {
+        return v != null && peer != null && peer.isValid() && peer.getWorld() == v.getWorld()
+            && peer.getLocation().distanceSquared(v.getLocation()) <= range * range;
+    }
+
+    private boolean allowed(Villager v, Entity peer, Topic topic) {
+        if (!near(v, peer, 10) || !v.isTicking() || v.isSleeping() || v.isTrading()
+            || Boolean.TRUE.equals(v.getMemory(MemoryKey.IS_PANICKING)) || !v.hasLineOfSight(peer)) return false;
+        if (topic == Topic.VISIT) return peer instanceof Villager && characterId(peer.getUniqueId()) != null;
+        return peer instanceof Player p && p.isOnline() && p.hasPermission(TALK) && p.canSee(v);
+    }
+
+    private boolean submit(Resident r, Villager v, Entity peer, Topic topic, Fault fault) {
+        if (r.pending != null || !allowed(v, peer, topic)) return false;
+        var world = v.getWorld();
+        var input = new Context(r.profile, topic, r.memory.knows(peer.getUniqueId()),
+            world.hasStorm(), !world.isDayTime());
+        long now = System.nanoTime();
+        var plan = new Plan(input, r.bodyId, world.getUID(), peer.getUniqueId(), r.generation,
+            now, fault == Fault.EXPIRED ? now - 1 : now + TimeUnit.SECONDS.toNanos(4), fault);
+        try {
+            workers.execute(() -> answers.add(selector.select(plan)));
+        } catch (RejectedExecutionException busy) {
+            if (trial != null) trial.count(Result.BUSY);
+            return false;
+        }
+        if (trial != null) trial.submitted++;
+        r.pending = plan;
+        if (fault == Fault.REBOUND) r.generation++;
+        return true;
+    }
+
+    private void receive(Selector.Answer reply) {
+        var plan = reply.plan();
+        var r = roster.people.get(plan.input().self().id());
+        if (r.pending != plan) return;
+        r.pending = null;
+        var v = roster.body(r);
+        var target = Bukkit.getEntity(plan.peer());
+        Result result = reply.result();
+        if (result == Result.OK) result = plan.check(System.nanoTime(), r.generation, reply.candidate());
+        if (result == Result.OK && (v == null || !v.getUniqueId().equals(plan.body())
+            || !v.getWorld().getUID().equals(plan.world()) || !allowed(v, target, plan.input().topic()))) {
+            result = Result.AWAY;
+        }
+        if (trial != null) {
+            trial.queue.add(reply.queueNanos() / 1e6);
+            if (reply.requested()) trial.requests++;
+            trial.count(result);
+        }
+        if (result != Result.OK) {
+            if (target instanceof Player p && allowed(v, p, plan.input().topic())) {
+                p.sendMessage(Component.text("对方正忙，稍后再试。"));
+            }
+            return;
+        }
+        String line = plan.input().line(reply.candidate());
+        if (line.isEmpty()) return;
+        if (trial != null) trial.spoken++;
+        v.lookAt(target);
+        r.memory.remember(plan.peer());
+        if (target instanceof Player p) {
+            p.sendMessage(Component.text(r.profile.name() + "　" + line));
+            new ResidentSpeechEvent(v, p, line, r.generation).callEvent();
+        } else {
+            var listener = roster.people.get(characterId(plan.peer()));
+            listener.memory.remember(r.bodyId);
+            // Only public resident-to-resident exchanges may be overheard.
+            if (trial == null) {
+                for (var p : Bukkit.getOnlinePlayers()) {
+                    if (p.hasPermission(TALK) && near(v, p, 8) && p.canSee(v) && p.canSee(target)
+                        && p.hasLineOfSight(v)) {
+                        p.sendMessage(Component.text(r.profile.name() + " 对 " + listener.profile.name() + "　" + line));
+                    }
+                }
+            }
+        }
+    }
+
+    private void visit(Resident r, List<Villager> crowd, Fault fault) {
+        var v = roster.body(r);
+        if (v == null) return;
+        var peer = crowd.stream().filter(other -> !other.equals(v) && near(v, other, 10))
+            .min(Comparator.comparingDouble(other -> v.getLocation().distanceSquared(other.getLocation())));
+        peer.ifPresent(other -> submit(r, v, other, Topic.VISIT, fault));
+    }
+
+    private List<Villager> crowd() {
+        var nearby = new ArrayList<Villager>();
+        for (var r : roster.people.values()) {
+            var v = roster.body(r);
+            if (v != null && Bukkit.getOnlinePlayers().stream().anyMatch(p -> near(v, p, 32))) nearby.add(v);
+        }
+        return nearby;
+    }
+
+    @EventHandler public void tick(ServerTickEndEvent event) {
+        for (Selector.Answer answer; (answer = answers.poll()) != null;) receive(answer);
+        if (trial == null) {
+            if (++tick % 200 == 0 && !roster.people.isEmpty() && !Bukkit.getOnlinePlayers().isEmpty()) {
+                var nearby = crowd();
+                if (nearby.size() >= 2) {
+                    Villager v = nearby.get(Math.floorMod(turn++, nearby.size()));
+                    visit(roster.people.get(characterId(v.getUniqueId())), nearby, Fault.NONE);
+                }
+            }
+            return;
+        }
+        var nearby = crowd();
+        trial.sample(event.getTickDuration(), roster.loaded(), nearby.size(), Bukkit.getOnlinePlayers().size());
+        if (trial.mode == Trial.Mode.ACTIVE && trial.ticks.size() % 40 == 1) {
+            for (var r : roster.people.values()) {
+                if (nearby.contains(roster.body(r))) visit(r, nearby, Fault.NONE);
+            }
+        }
+        if (trial.ticks.size() >= trial.duration) {
+            getLogger().info(trial.summary(pending(), selector.onlineMode()));
+            roster.people.values().forEach(r -> r.pending = null);
+            trial = null;
+        }
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        if (args.length == 3 && args[0].equals("talk") && sender instanceof Player p && p.hasPermission(TALK)) {
+            var r = roster.people.get(args[1]);
+            if (r == null || !(args[2].equals("hello") || args[2].equals("work"))) return false;
+            Topic topic = args[2].equals("hello") ? Topic.HELLO : Topic.WORK;
+            if (trial != null || !submit(r, roster.body(r), p, topic, Fault.NONE)) {
+                p.sendMessage(Component.text("请靠近居民，等对方有空再聊。"));
+            }
+            return true;
+        }
+        if (args.length == 0 || !sender.hasPermission("qideng.residents.admin")) return false;
+        if (args[0].equals("status")) {
+            sender.sendMessage("P2 STATUS registered=" + roster.people.size() + " loaded=" + roster.loaded()
+                + " nearby=" + crowd().size() + " pending=" + pending() + " lab=" + lab);
+            return true;
+        }
+        if (!lab || trial != null || pending() > 0) {
+            sender.sendMessage("P2 unavailable or busy");
+            return true;
+        }
+        if (args[0].equals("spawn") && args.length == 2) {
+            var p = Bukkit.getPlayerExact(args[1]);
+            try {
+                sender.sendMessage("P2 " + (p == null ? "NO_PLAYER" : roster.spawn(p)));
+            } catch (IOException ex) {
+                getLogger().severe("P2 registration failed; inspect isolated world");
+            }
+            return true;
+        }
+        if (crowd().size() != PEOPLE.size()) {
+            sender.sendMessage("P2 need all twelve residents near players");
+            return true;
+        }
+        if (args[0].equals("bench") && args.length == 3 && args[2].matches("[0-9]{2,4}")) {
+            int duration = Integer.parseInt(args[2]);
+            if (duration < 40 || duration > 2400 || !List.of("idle", "active").contains(args[1])) return false;
+            trial = new Trial(Trial.Mode.valueOf(args[1].toUpperCase(Locale.ROOT)), duration);
+        } else if (args[0].equals("faults")) {
+            trial = new Trial(Trial.Mode.FAULTS, 30);
+            var nearby = crowd();
+            int i = 1;
+            for (var r : roster.people.values()) {
+                if (i == Fault.values().length) break;
+                visit(r, nearby, Fault.values()[i++]);
+            }
+        } else return false;
+        sender.sendMessage("P2 START " + trial.mode);
+        return true;
+    }
+}

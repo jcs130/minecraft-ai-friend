@@ -69,12 +69,14 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
         name = "qideng-" + module + ".jar"
         with zipfile.ZipFile(work / name, "w") as out:
             for root in [classes, source / "resources"]:
-                for item in sorted(root.rglob("*")):
+                for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix().lower()):
                     if item.is_file():
                         raw = item.read_bytes()
                         if root != classes:
                             raw = raw.replace(b"\r\n", b"\n")
-                        out.writestr(zipfile.ZipInfo(item.relative_to(root).as_posix()), raw)
+                        entry = zipfile.ZipInfo(item.relative_to(root).as_posix())
+                        entry.create_system = 0  # keep hashes identical across Windows and POSIX
+                        out.writestr(entry, raw)
         (work / name).replace(target / name)
     print(name, hashlib.sha256((target / name).read_bytes()).hexdigest(), flush=True)
     return target / name

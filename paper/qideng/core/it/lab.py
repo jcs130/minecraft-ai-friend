@@ -16,6 +16,9 @@ import time
 
 from client import Client
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from build import ROOT, build, jdk, prepare
 
@@ -40,6 +43,7 @@ class Lab:
         paper, vanilla = prepare(args.cache)
         plugins = [build("core", args.cache), *extra]
         self.home = Path(tempfile.mkdtemp(prefix="qd-", dir=args.cache))
+        (self.home / ".gitignore").write_text("*\n", "ascii")
         print("local test directory", self.home, flush=True)
         (self.home / "cache").mkdir()
         (self.home / "plugins").mkdir()
@@ -87,7 +91,8 @@ difficulty=peaceful
                if not k.upper().startswith(("QIDENG_", "QD_", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"))}
         self.proc = subprocess.Popen(
             [jdk("java"), "-Xms512m", "-Xmx2048m", "-XX:ActiveProcessorCount=3",
-             "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Dqideng.lab=true",
+             "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+             "-Duser.language=en", "-Dqideng.lab=true",
              "-Dterminal.jline=false", "-Dterminal.ansi=false",
              "-jar", "paper.jar", "--nogui"],
             cwd=self.home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
