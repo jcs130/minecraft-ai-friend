@@ -42,6 +42,10 @@ export interface MinecraftGoal {
   signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
   /** 最近一次推进时间戳。 */
   lastProgressAt?: number;
+  /** A deliberate change of focus, distinct from a successful step. */
+  resumedAt?: number;
+  /** Revising a plan does not clear the previous hold or verify a new attempt. */
+  recheckHold?: boolean;
   /** 登记那一刻的游戏内天数;拿不到(没连上/服务端没给)为 null */
   day: number | null;
   /** 登记那一刻的现实时刻(部署时区的 nowIso 串) */
@@ -197,6 +201,27 @@ function resolveGoalStep(
   return { error: `${fieldLabel} 要一个从 1 开始的里程碑号或已声明的步骤 id` };
 }
 
+// An unbound procurement list can drift into a second slot after a handoff.
+// Only reject the same identified design AND the same itemized bill. Explicit
+// differences in site/project/target always win over this conservative check.
+function repeatedSupplyGoal(list: MinecraftGoal[], op: Extract<GoalOp, {kind:'add'}>): string | undefined {
+  function signature(text: string) {
+    const s = text.normalize('NFKC');
+    if (!/(备料|收集材料|筹料|gather supplies|stockpile)/iu.test(s) || !/(蓝图|blueprint)/iu.test(s)) return;
+    const keys = s.match(/[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)+/gu) ?? [];
+    if (keys.length !== 1 || /-?\d+\s*[, ]\s*-?\d+/u.test(s)) return;
+    const counts = Array.from(s.matchAll(/(?:^|[(,、;:\s])([\p{Script=Han}a-zA-Z_]{2,24})\s*[×*]?\s*(\d{1,5})(?=[,、;)\s]|$)/gu),
+      m => m[1] + ':' + m[2]);
+    if (new Set(counts).size >= 3) return [keys[0], ...counts.sort()].join('|');
+  }
+  const key = signature(op.text);
+  if (!key) return;
+  const match = list.find(g => (['siteId','projectId','structureId','target','blueprint'] as const)
+    .every(k => (g[k] ?? null) === (op[k] ?? null)) && signature(g.text) === key);
+  if (match) return '同一蓝图和备料清单已在 #' + match.slot + ' v' + (match.revision ?? 1)
+    + '，未新增。核对原目标后用 revise 更新；不同工程请明确 siteId 或 projectId。';
+}
+
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
 export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' } {
   const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
@@ -252,7 +277,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (total !== undefined && total !== null && totalNumber === null) return { error: 'add.total 要一个非负数' };
     const parsedPlan = parseGoalPlan(plan);
     if ('error' in parsedPlan) return parsedPlan;
-    return {
+    const proposal: Extract<GoalOp, {kind:'add'}> = {
       kind: 'add',
       text: text.trim(),
       blueprint: key === '' ? null : key,
@@ -266,6 +291,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
         : null,
       plan: parsedPlan,
     };
+    const repeated = table && repeatedSupplyGoal(table.list, proposal);
+    return repeated ? { error: repeated } : proposal;
   }
   if (which === 'revise') {
     const value=args.revise;
@@ -480,6 +507,8 @@ export function applyGoal(
 ): string {
   if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world, materialSummary);
   if (op.kind === 'add') {
+    const repeated = repeatedSupplyGoal(table.list, op);
+    if (repeated) return '[mc_goal 失败] ' + repeated;
     const slot = nextGoalSlot(table);
     if (slot === undefined) return GOAL_BOARD_FULL;
     const dupSlots = op.trackingKind && op.target
@@ -538,9 +567,12 @@ export function applyGoal(
     if (op.projectId !== undefined) hit.projectId = op.projectId;
     if (op.siteId !== undefined) hit.siteId = op.siteId;
     if (op.structureId !== undefined) hit.structureId = op.structureId;
-    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;hit.lastProgressAt=stamp.at;
+    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    if (hit.status === 'blocked') hit.recheckHold = true;
     delete hit.exploration;
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
+      ...(hit.recheckHold ? { status: 'blocked', previousBlocker: hit.blockerReason ?? null,
+        next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
       hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'block') {
@@ -554,11 +586,13 @@ export function applyGoal(
       targetStep.blocker = { reason: op.reason, blockedAt: stamp.at };
     }
     hit.status = 'blocked';
+    delete hit.recheckHold;
     hit.blockerReason = op.reason;
     return `已将 #${op.slot} 标记为阻塞（${op.reason}），暂不计入材料预留。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
     hit.status = 'paused';
+    delete hit.recheckHold;
     if (op.reason !== undefined) hit.blockerReason = op.reason;
     return `已暂停 #${op.slot}${op.reason ? `（${op.reason}）` : ''}，可随时用 resume 恢复。${PWSR_OVERNIGHT_NOTE}`;
   }
@@ -568,6 +602,8 @@ export function applyGoal(
     }
     hit.status = 'active';
     hit.blockerReason = null;
+    delete hit.recheckHold;
+    hit.resumedAt = stamp.at;
     hit.lastProgressAt = stamp.at;
     for (const step of hit.plan.steps) {
       if (step.blocker) delete step.blocker;

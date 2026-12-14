@@ -189,7 +189,7 @@ import {
 import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
-import { goalAttention } from './goal-attention.ts';
+import { goalAttention, goalContinuityLine } from './goal-attention.ts';
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
@@ -2420,7 +2420,8 @@ export class MinecraftWorld implements World {
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: goalSnapshotLine(attention.ordered, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
+      { key: 'goals', text: goals.length > 1 || goals.some(g => g.recheckHold)
+        ? goalContinuityLine(attention) : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
@@ -5650,7 +5651,8 @@ export class MinecraftWorld implements World {
       },
       mc_goal: async (args) => {
         const op = parseGoal(args, this.goalTable());
-        if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`), failed: true,
+        if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`
+          + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,reason,plan:[{do,judgment}]}，填真实依据。' : '')), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
         const result = this.goalClosure(args);
@@ -6292,7 +6294,9 @@ export class MinecraftWorld implements World {
       const bpLine = activeBp && activeBinding
         ? `活跃蓝图:${activeBp.key} 锚点:${JSON.stringify(activeBinding.anchor)} 游标:${activeBinding.cursor}/${activeBp.plan.steps.length}`
         : '无活跃绑定蓝图';
-      const goalsLine = goalSnapshotLine(this.goalTable().list, (k) => this.blueprints.noteOf(k), this.goalWorld()).slice(0, 600);
+      const focus = goalAttention(this.goalTable().list, Date.now());
+      const goalsLine = (focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+        ? goalContinuityLine(focus) : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld())).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
       const lastTaskLine = renderLastTaskReadout(last
@@ -7990,6 +7994,7 @@ export class MinecraftWorld implements World {
     for (const goal of list) {
       if (goal.status === 'paused') continue;
       const coordinated = coordinateGoalPlan(goal.plan, ctx);
+      if (coordinated.transitions.some(transition => transition.kind === 'advance')) goal.lastProgressAt = ctx.observedAt;
       if (coordinated.transitions.some((transition) => transition.kind === 'advance' || transition.kind === 'regress')) {
         moved = true;
       }
