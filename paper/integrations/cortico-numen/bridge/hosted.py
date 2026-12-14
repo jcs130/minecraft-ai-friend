@@ -24,6 +24,7 @@ from tracked_travel import project_travel, read_travel, skipped_travel, tracked_
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
+from speech_gate import NearbySpeech
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
 
@@ -105,6 +106,7 @@ async def serve(file):
     actions_in_flight = set()
     control = Control(body, config, journal, actions_in_flight, send)
     dialogue_floor_ms = time.time_ns() // 1_000_000
+    speech = NearbySpeech(config)
 
     def owns_social_body():
         if control.state() != "ready":
@@ -130,6 +132,7 @@ async def serve(file):
     async def forward_social():
         while True:
             for event in social.scan():
+                speech.interrupt()
                 send({"event": event})
             await asyncio.sleep(0.8)
 
@@ -153,13 +156,13 @@ async def serve(file):
     def receipt_view(action, receipt):
         view = receipt if isinstance(receipt, dict) else receipt.model_dump(mode="json")
         data = view.get("data")
+        if action.verb == "chat":
+            return project_voice_receipt(view)
         if isinstance(data, dict) and data.get("kind") in {"tracked_travel_gate", "guild_slot_gate", "recycle_gate", "trade_gate"}:
             return {**view, "reason": data["reason"], "dispatch_skipped": True,
                     "retry_allowed": False,
                     "previous_request_id": data["previousRequestId"], "next_safe_read": data["nextSafeRead"],
                     "next_safe_args": data["nextSafeArgs"]}
-        if action.name == "svc":
-            return project_voice_receipt(view)
         if action.name == DIRECT_WALK and action.args.get("column") is True:
             return column_receipt(action, view)
         output = command_display(action, view, body_id)
@@ -193,12 +196,23 @@ async def serve(file):
                 if (dialogue is not None and event.data["occurredAt"] >= dialogue_floor_ms
                         and control.state() == "ready" and not journal.handled(body_id, dialogue["eventId"])):
                     journal.listen(body_id, [dialogue["eventId"]], "cortico-game-dialogue")
+                    speech.interrupt()
                     send({"event": dialogue})
                 continue
+            if event.kind in {"chat", "whisper", "dialogue", "death", "respawn", "connection", "dimension"}:
+                speech.interrupt()
             if event.kind in {"chat", "whisper", "dialogue", "death", "respawn", "connection"}:
                 send({"event": event.model_dump(mode="json", include={"kind", "at", "text"})})
 
     async def handle(message):
+        if message.get("op") == "act" and message.get("verb") in ("voice", "chat"):
+            # Serialize only these two aliases. Stop, status and result stay interruptible.
+            arrived = speech.clock()
+            async with speech.lock:
+                return await dispatch(message, arrived)
+        return await dispatch(message)
+
+    async def dispatch(message, arrived=None):
         op = message.pop("op", None)
         if op == "recovery_check":
             from autonomy import idle_owned_body
@@ -216,6 +230,7 @@ async def serve(file):
                 raise ValueError("invalid_request_id")
             if actions_in_flight and not skills.busy:
                 return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
+            speech.interrupt()
             return await skills.submit_with_read_back(rid, message.get("steps"),
                                                       can_submit=lambda: not actions_in_flight or skills.busy)
         if op in {"social_reply", "social_result"}:
@@ -224,6 +239,7 @@ async def serve(file):
             conversation = message.get("conversation_id")
             if op == "social_result":
                 return social.result(conversation)
+            speech.interrupt()
             return social.answer(conversation, message.get("text"), message.get("mode"))
         if op == "status":
             state = control.state()
@@ -437,7 +453,27 @@ async def serve(file):
                 return {"request_id": rid, "status": "rejected", "terminal": True,
                         "text": "Body is in " + control.state() + "; this action was not dispatched.",
                         "retry_allowed": False}
+        scope = None
+        if action.verb == "chat":
+            with in_flight():
+                scope = await speech.scope(body)
+            if scope is None or control.state() != "ready" or skills.busy:
+                speech.interrupt()
+                skipped = body.receipt(rid, "chat", "blocked_by_safety",
+                    "Nearby speech scope could not be verified. Nothing was dispatched.",
+                    data={"kind": "speech_gate", "reason": "speech_scope_unverified",
+                          "dispatchSkipped": True, "effectsApplied": False})
+                attempts.record_skip(action, skipped)
+                return receipt_view(action, skipped)
+            skipped = speech.pair(action, scope, arrived, journal)
+            if skipped:
+                attempts.record_skip(action, skipped)
+                return receipt_view(action, skipped)
+        else:
+            speech.interrupt()
         journal.begin(body_id, action)
+        if scope:
+            speech.remember(action, scope, arrived)
         if goal is not None:
             attempts.remember(goal[0], rid)
         with in_flight():
@@ -450,6 +486,13 @@ async def serve(file):
                 result = project_backpack(body_id, action, await body.act(action))
             else:
                 result = gameplay_receipt(action, await body.act(structured_command(action)), body_id)
+            if scope:
+                data = dict(result.data) if isinstance(result.data, dict) else {}
+                if data.get("worldKey", scope.world) != scope.world:
+                    speech.interrupt()
+                else:
+                    data["speech"] = scope.reference(rid, data)
+                result = result.model_copy(update={"data": data})
             result = settle_once(result, team=team)
             if action.verb == "command" and result.status == "rejected" and isinstance(result.data, dict) and result.data.get("reason") == "insufficient_balance":
                 attempts.remember(SHOP_BROKE_GOAL, rid)

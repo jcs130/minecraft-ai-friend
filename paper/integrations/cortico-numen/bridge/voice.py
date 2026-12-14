@@ -45,11 +45,17 @@ def make_voice_action(message: dict) -> BodyAction:
 def project_voice_receipt(receipt: dict) -> dict:
     """Keep native action and playback evidence distinct when rendering a receipt."""
     status, detail = receipt.get("status"), receipt.get("text")
+    data = receipt["data"] if isinstance(receipt.get("data"), dict) else {}
+    if data.get("kind") == "speech_gate" and data.get("dispatchSkipped") is True:
+        receipt = {**receipt, "reason": data["reason"], "dispatch_skipped": True, "retry_allowed": False}
+        if data.get("previousRequestId"):
+            receipt.update(previous_request_id=data["previousRequestId"], next_safe_read=data["nextSafeRead"],
+                           next_safe_args=data["nextSafeArgs"])
     if status == "completed" and isinstance(detail, str) and _DISPATCHED.match(detail):
         state = "outbox_submitted"
     elif status in {"accepted", "active", "pending"}:
         state = "pending"
-    elif status in {"rejected", "unsupported", "safety_blocked"}:
+    elif status in {"rejected", "unsupported", "safety_blocked", "blocked_by_safety"}:
         state = "not_submitted"
     elif status == "failed" and isinstance(receipt.get("data"), dict) and receipt["data"].get("effectsApplied") is False:
         state = "not_submitted"
