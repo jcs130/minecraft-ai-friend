@@ -84,7 +84,7 @@ describe('native peer observations through the public body client', () => {
       expect(seen.failed).not.toBe(true);
       const actual = { worldKey: 'sky', sampledAtMs: f.frame.sampledAtMs, players:[{ account:'Alex', position:[2,66,3] }] };
       expect(f.peers()).toEqual(actual);
-      expect(f.world.requestFacts?.()?.socialPeers).toEqual(actual);
+      expect(f.world.requestFacts?.()).toHaveProperty('socialPeers', actual);
       expect(f.client.currentFacts().socialPeers).toEqual(actual);
       expect(f.client.currentFacts().parts.some(p => p.key === 'communication')).toBe(false);
       expect(f.client.currentFacts().decisionStability?.route).toBeUndefined();

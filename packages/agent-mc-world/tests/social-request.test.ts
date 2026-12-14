@@ -30,7 +30,7 @@ function fixture() {
   const world = r.world as any;
   world.bridge.connectionState = { ready:true, phase:'ready', protocolState:'play' };
   const other = { id: 7, type:'player', username:peer, uuid, isValid:true, position: new Vec3(4.5,64,0.5) };
-  Object.assign(r.bot,{username:self,world:{...r.bot.world,raycast:()=>null},entities:{7:other}, players:{
+  const bot=Object.assign(r.bot,{username:self,world:{...r.bot.world,raycast:()=>null},entities:{7:other}, players:{
     [self]:{username:self,uuid:randomUUID(),entity:r.bot.entity},
     [peer]:{username:peer,uuid,entity:other},
     Third:{username:'Third',uuid:randomUUID()},
@@ -66,7 +66,7 @@ function fixture() {
   };
   const accept = () => world.tools().find((t:any)=>t.name==='mc_do').handler(
     {steps:[{skill:'goto_player',name:peer}],queue:'append'},{role:'test',log:r.host.log,callId:randomUUID()});
-  return {...r, world, incoming, send, call, accept, whisper, voice, other, current:()=>r.world.requestFacts()?.socialRequest};
+  return {...r, bot, world, incoming, send, call, accept, whisper, voice, other, current:()=>r.world.requestFacts()?.socialRequest};
 }
 
 it('recognizes complete greeting vocatives, keeping other addressees and account suffixes out',()=>{
@@ -252,7 +252,7 @@ it('does not promote ambient or third-party turns, expired origins, disabled pub
   world.cfg.serverSafety.publicChat=true;
   const id=String((await incoming(self+'，一起去找村庄吗？')).meta?.messageId);
   expect(current()?.intent).toBe('invite');
-  (bot.players as any)[peer].uuid=randomUUID();
+  bot.players[peer].uuid=randomUUID();
   expect(current()).toBeUndefined();
   expect((await send(id)).failed).toBe(true);
 });
