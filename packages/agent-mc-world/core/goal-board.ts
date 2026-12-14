@@ -1,6 +1,6 @@
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import {
-  goalPlanDoneIssue, goalPlanSummary, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalPlan,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -88,6 +88,7 @@ function goalBody(g: MinecraftGoal): string {
     ? `[阻塞${compactReason ? `:${compactReason}` : ''}]`
     : g.status === 'paused' ? '[暂停]' : '';
   const showNext = g.status !== 'blocked' && g.status !== 'paused' && Boolean(plan.next);
+  const review = g.plan.steps.findIndex(judgmentNeedsReview);
   const facts = [
     g.kind ? `类型:${g.kind}` : '',
     g.target ? `对象:${g.target}` : '',
@@ -96,6 +97,7 @@ function goalBody(g: MinecraftGoal): string {
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
     `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+    review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
   ].filter(Boolean);
   return `#${g.slot} v${g.revision??1}${statusTag} ${g.text}[${facts.join(';')}]`;
 }
@@ -433,6 +435,7 @@ function renderGoalQuery(
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
           const state = step.state === 'verified' ? '机械旁证符合'
+            : judgmentNeedsReview(step) ? '原判断待重开'
             : step.state === 'judged' ? '已判断'
               : step.blocker ? `阻塞:${step.blocker.reason}` : '待完成';
           const stepIdTag = step.id ? `#${step.id} ` : '';
@@ -556,6 +559,9 @@ export function applyGoal(
     return `已暂停 #${op.slot}${op.reason ? `（${op.reason}）` : ''}，可随时用 resume 恢复。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'resume') {
+    if ((hit.status ?? 'active') === 'active' && !hit.blockerReason && !hit.plan.steps.some(step => step.blocker)) {
+      return `#${op.slot} 当前已活跃，未更改进度。`;
+    }
     hit.status = 'active';
     hit.blockerReason = null;
     hit.lastProgressAt = stamp.at;
@@ -568,6 +574,12 @@ export function applyGoal(
     const dim = op.dimension ?? world ?? 'overworld';
     hit.signAnchor = { x: op.pos[0], y: op.pos[1], z: op.pos[2], dimension: dim, ...(op.text ? { text: op.text } : {}) };
     return `已登记 #${op.slot} 的告示牌锚点 (${op.pos.join(',')}) [${dim}]。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  // A goal-wide hold must be cleared explicitly. Step-scoped blockers are
+  // handled by the plan, so unrelated branches can still make progress.
+  if ((op.kind === 'milestone' || op.kind === 'done') && hit.status === 'blocked'
+    && !hit.plan.steps.some(step => step.blocker)) {
+    return `#${op.slot} ${op.kind === 'done' ? '还不能结案' : '判断没登记'}：仍有阻塞记录，解除后用 resume 恢复再核验。`;
   }
   if (op.kind === 'milestone') {
     const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);

@@ -159,6 +159,7 @@ import { beginViewerInteraction } from './viewer-interaction.ts';
 import { MinecraftChatProvenance, incomingPrivateParts, outgoingPrivateParts, isServerNotice, type ChatIdentityEvidence } from '../src/chat-provenance.ts';
 import { nearbySpeakerContext, type NearbySpeakerOrigin } from './nearby-speaker.mjs';
 import { chatInputEpoch, configureChatDedup, noteChatInput } from './chat-dedup.ts';
+import { PublicSpeechDrafts } from './public-speech-drafts.ts';
 import { railwayReadout } from '../src/railway.ts';
 import {
   REPEATED_QUERY_RECEIPT, RoundOnceGate, roundTokenOf,
@@ -187,6 +188,7 @@ import {
 import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
+import { goalAttention } from './goal-attention.ts';
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
@@ -816,6 +818,7 @@ export class MinecraftWorld implements World {
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
   private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; presencePing?: boolean }> = [];
   private readonly publicChatFloor = new PublicChatFloorTracker();
+  private readonly publicSpeechDrafts = new PublicSpeechDrafts();
   private chatClassifierQueue: Promise<void> = Promise.resolve();
   private pendingChatClassifications = 0;
   private readonly incomingChatBindings = new Map<string, ChatRoutingBinding>();
@@ -874,6 +877,7 @@ export class MinecraftWorld implements World {
     this.publicChatAbort?.abort();
     this.publicChatAbort = undefined;
     this.publicChatFloor.reset();
+    this.publicSpeechDrafts?.reset();
     this.chatClassifierQueue = Promise.resolve();
     this.pendingChatClassifications = 0;
     this.lastAddressedSelfAt = this.lastAdvisoryPublicAt = this.publicRepliesSinceAddress = 0;
@@ -1048,6 +1052,7 @@ export class MinecraftWorld implements World {
   }
 
   protected noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
+    if (channel === 'public') this.publicSpeechDrafts?.input(now);
     this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
     this.publicRepliesSinceAddress = 0;
     if (speaker) {
@@ -2009,9 +2014,14 @@ export class MinecraftWorld implements World {
           source:'mcagent:voice/nearby_voice',sourceWorld:row.speakerOrigin?.world??null,deliveryWorld:world,deliveryWorldKey:world.key,transcript:true,
           ...(row.speakerOrigin ? {speakerOrigin:row.speakerOrigin,chatBody:row.text} : {})}},row.speaker);
       },
-      changed:receipt=>this.emit('minecraft.voice',`[Minecraft 附近语音] ${receipt.requestId} 游戏=${receipt.game.state}，直播=${receipt.broadcast.state}。`
+      changed:receipt=>{
+        if (receipt.game.state === 'failed' || receipt.game.state === 'cancelled') {
+          this.publicSpeechDrafts.failed('voice', receipt.requestId);
+        }
+        this.emit('minecraft.voice',`[Minecraft 附近语音] ${receipt.requestId} 游戏=${receipt.game.state}，直播=${receipt.broadcast.state}。`
         +(receipt.game.state==='sent'&&receipt.requestedText?` 本次台词输入：${receipt.requestedText}。`:'')
-        +'音频帧发送不证明对方听见或全文生成完整；按原请求ID查状态。',false,{trigger:'piggyback',meta:{proximityVoice:receipt}}),
+        +'音频帧发送不证明对方听见或全文生成完整；按原请求ID查状态。',false,{trigger:'piggyback',meta:{proximityVoice:receipt}});
+      },
       file:this.dataDir?join(this.dataDir,'minecraft-voice',createHash('sha256').update(JSON.stringify([this.cfg.host,this.cfg.port,this.cfg.auth,this.cfg.username])).digest('hex')+'.json'):null,
     });
     this.simpleVoiceChat = new SimpleVoiceChatLane({
@@ -2032,6 +2042,7 @@ export class MinecraftWorld implements World {
         this.diag.write({lane:'link',event:'svc-public-speech',level:'info',msg:String(data.state),data:{...data}});
         const reqId = typeof data.requestId === 'string' ? data.requestId : undefined;
         if (reqId) {
+          if (data.state === 'failed' || data.state === 'cancelled') this.publicSpeechDrafts.failed('svc', reqId);
           const invId = this.svcRequestToInvitation.get(reqId);
           if (invId) {
             this.socialInvitations.recordAudioPlayback(this.socialScope(), reqId, String(data.state), Date.now(), invId);
@@ -2430,6 +2441,15 @@ export class MinecraftWorld implements World {
     return { ready: state?.ready ?? false, phase: state?.phase ?? 'stopped' };
   }
 
+  private sceneGoals(snap: WorldSnapshot, now: number) {
+    const bot = this.bridge?.bot;
+    const goals = this.goalTable().list;
+    return goalAttention(goals, now, bot?.players && readWorldIdentity(bot).key ? {
+      recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
+      players: bot.players, entities: snap.entities,
+    } : undefined);
+  }
+
   requestFacts(): WorldRequestFacts | null {
     if (!this.bridge?.connected) return this.unavailableRequestFacts('disconnected');
     if (this.bridge.bot && nativeBodyBlockedReason(this.bridge.bot)) return this.unavailableRequestFacts('body-not-ready');
@@ -2437,12 +2457,14 @@ export class MinecraftWorld implements World {
     // state here, independently of that delivery cache; no 16-block scan.
     const snap = this.snapshot({ scanBlocks: false });
     if (!snap) return this.unavailableRequestFacts('snapshot-unavailable');
-    const goals = this.goalTable().list;
+    const observedAt = Date.now();
+    const attention = this.sceneGoals(snap, observedAt);
+    const goals = attention.ordered;
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
+      { key: 'goals', text: goalSnapshotLine(attention.ordered, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
@@ -2450,7 +2472,8 @@ export class MinecraftWorld implements World {
     // bindings count. Cursor progress must not stand in for a cell survey.
     if (bot && readWorldIdentity(bot).key) {
       const invites = this.socialInvitations?.pendingHere?.(this.socialScope(), readWorldIdentity(bot).key!);
-      if (invites?.length) parts.push({ key: 'commitments', text: '有效约定：' + invites.join('、') });
+      const commitments = [attention.cue, invites?.length ? '有效约定：' + invites.join('、') : ''].filter(Boolean);
+      if (commitments.length) parts.push({ key: 'commitments', text: commitments.join(' ') });
       const siteKeys = new Set<string>();
       const sites = goals.flatMap(g => {
         if (!g.blueprint) return [];
@@ -2585,7 +2608,6 @@ export class MinecraftWorld implements World {
     parts.push({ key: 'lastTask', text: outcome });
     const queue = this.executor?.status();
     const threats = snap.entities.filter(entity => entity.kind === 'hostile');
-    const observedAt = Date.now();
     const world = readWorldIdentity(bot);
     const velocity = bot?.entity?.velocity;
     const fleeFloor = this.resolveFleeHealth();
@@ -2609,7 +2631,7 @@ export class MinecraftWorld implements World {
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
-      ? this.idleWorkFacts(snap, goals, observedAt) : undefined;
+      ? this.idleWorkFacts(snap, goals, observedAt, attention) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension
@@ -2657,27 +2679,14 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number): WorldRequestFacts['idleWork'] {
-    const activeGoals = goals.flatMap(g => {
-      if (g.status === 'blocked' || g.status === 'paused') return [];
-      const progress = goalPlanSummary(g.plan);
-      const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint);
-      const ageMinutes = Number.isFinite(g.at) && now >= g.at ? Math.floor((now - g.at) / 60_000) : undefined;
-      const activityAt = Math.max(Number.isFinite(g.lastProgressAt) ? g.lastProgressAt! : 0, Number.isFinite(g.at) ? g.at : 0);
-      return progress.next ? [{
-        slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
-        next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total,
-        activityAt,
-        ...(isBuild ? { isBuild: true } : {}),
-        ...(ageMinutes !== undefined ? { ageMinutes } : {}),
-      }] : [];
-    }).sort((a, b) => (b.activityAt - a.activityAt) || (a.slot - b.slot));
-    const topGoal = activeGoals[0];
-    const goal = topGoal ? {
-      slot: topGoal.slot, revision: topGoal.revision, text: topGoal.text,
-      next: topGoal.next, completed: topGoal.completed, total: topGoal.total,
-      ...(topGoal.isBuild ? { isBuild: true } : {}),
-      ...(topGoal.ageMinutes !== undefined ? { ageMinutes: topGoal.ageMinutes } : {}),
+    now: number, attention = goalAttention(goals, now)): WorldRequestFacts['idleWork'] {
+    const g = attention.first;
+    const progress = g && goalPlanSummary(g.plan);
+    const goal = g && progress?.next ? {
+      slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
+      next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total,
+      ...(g.kind === 'build' || g.kind === '建造' || g.blueprint ? { isBuild: true } : {}),
+      ...(Number.isFinite(g.at) && now >= g.at ? { ageMinutes: Math.floor((now - g.at) / 60_000) } : {}),
     } : undefined;
     const onlinePlayers = this.resolveOnlineAccounts().slice(0, 4);
     const furnaces = this.chestBook().loadedFurnaces(snap.dimension)
@@ -3940,6 +3949,10 @@ export class MinecraftWorld implements World {
         ...(context?.stepIndex !== undefined ? { stepIndex: context.stepIndex } : {}) };
       const publicSpeechArtifactId = this.simpleVoiceChat?.publicChat(delivery);
       if (publicSpeechArtifactId) delivery.publicSpeechArtifactId = publicSpeechArtifactId;
+      if (publicSpeechArtifactId && message.channel === 'public' && !context?.voiceRequestId && this.useNativeSpeech()
+        && this.simpleVoiceChat?.recentPublicChatSpeech?.(message.text)?.requestId === publicSpeechArtifactId) {
+        this.publicSpeechDrafts.speech(message.text, 'svc', publicSpeechArtifactId);
+      }
       const target = message.to ? `玩家 ${message.to}` : audience?.channel === 'nearby' ? '附近聊天频道'
         : audience?.channel === 'shout' ? '全服喊话频道' : '服务器默认聊天频道';
       this.emit('minecraft.chat.sent', `已向${target}发送一条逻辑消息；仅确认客户端传输，不证明任何收件人收到或已读。`, false,
@@ -4038,6 +4051,9 @@ export class MinecraftWorld implements World {
       observedAt,
       expiresAt: observedAt + (input.ttlMs ?? (input.channel === 'private' ? 15 * 60_000 : 120_000)),
     };
+    if (input.channel === 'nearby' && input.replyEligibility === 'eligible' && !this.incomingChatBindings.has(messageId)) {
+      this.publicSpeechDrafts.input(observedAt);
+    }
     this.incomingChatBindings.set(messageId, binding);
     while (this.incomingChatBindings.size > 256) {
       this.incomingChatBindings.delete(this.incomingChatBindings.keys().next().value!);
@@ -4577,6 +4593,10 @@ export class MinecraftWorld implements World {
       || (boundAccount && boundAccount.toLowerCase() !== activeInv.inviter.toLowerCase()))) {
       return rejected('邀约对象或世界已变更，聊天未发送');
     }
+    if (parsed?.channel === 'public' && this.publicSpeechDrafts.find(parsed.text, now)?.via === 'voice') {
+      return { ...rejected('同一句已提交游戏语音，本次未另发文字。无需补发或换频道。'),
+        data: { status: 'noop', code: 'CHAT_DUPLICATE', sent: false, terminal: true, retryable: false, goal_completed: false } };
+    }
     if (name === 'mc_chat' || activeInv) {
       if (activeInv) {
         const claim = this.socialInvitations.evaluateSpeechClaim(scope, {
@@ -4593,6 +4613,7 @@ export class MinecraftWorld implements World {
       }
       const cooldown = this.outboundChatCooldown(text, now);
       if (cooldown) {
+        if (parsed?.channel === 'public') this.publicSpeechDrafts.suppressed(parsed.text, now, cooldown.remainingMs);
         if (activeInv) {
           const parsedLine = chatDeliveryMessage(text);
           this.socialInvitations.recordRateLimitedFollowUp(scope, activeInv.invitationId, {
@@ -4953,16 +4974,40 @@ export class MinecraftWorld implements World {
       },
       mc_voice: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
-        if (args.action === 'speak' && typeof args.text === 'string' && args.text.length <= 2000
-          && args.audio_handle === undefined && args.requestId === undefined && this.useNativeSpeech()) {
-          const existing = this.simpleVoiceChat.recentPublicChatSpeech(args.text);
-          if (existing) return {
+        if (args.action !== 'speak' || typeof args.text !== 'string' || !args.text.trim()
+          || args.text.length > 2000 || args.audio_handle !== undefined) return this.proximityVoice.call(args);
+        const text = args.text;
+        const draft = this.publicSpeechDrafts.find(text);
+        if (args.requestId === undefined && this.useNativeSpeech()) {
+          const existing = this.simpleVoiceChat.recentPublicChatSpeech(text);
+          if (existing && (draft?.requestId === existing.requestId || this.publicSpeechDrafts.currentReceipt(existing.at))) return {
             text: `同一句已由刚才的公屏配音受理，本次未重复合成或发送。用 mc_svc {"action":"status","requestId":"${existing.requestId}"} 查询原回执。`,
             data: { status: 'reused-public-speech', requestId: existing.requestId, chatId: existing.chatId,
               state: existing.state, goal_completed: false, recipientHeard: 'unknown' },
           };
         }
-        return this.proximityVoice.call(args);
+        if (draft && draft.via !== 'voice') {
+          const suppressed = draft.via === 'suppressed';
+          return {
+            text: suppressed ? '同一条公屏草稿已限频，这次未改用语音发送。继续行动，无需补发。'
+              : '同一句已有游戏配音请求，未重复发送。可用 mc_svc status 查看原回执。',
+            failed: true,
+            data: { status: 'noop', code: suppressed ? 'CHAT_RATE_LIMITED' : 'CHAT_DUPLICATE',
+              ...(draft.requestId ? { requestId: draft.requestId } : {}),
+              sent: false, terminal: true, retryable: false, goal_completed: false },
+          };
+        }
+        if (draft) return this.proximityVoice.call(args); // Voice request ID validation belongs to the voice ledger.
+        const reservation = this.publicSpeechDrafts.speech(text, 'voice');
+        let accepted: unknown;
+        try {
+          const result = await this.proximityVoice.call(args);
+          const game = result.data?.game as { state?: string } | undefined;
+          if (!result.failed && game?.state && game.state !== 'failed' && game.state !== 'cancelled') accepted = result.data?.requestId;
+          return result;
+        } finally {
+          this.publicSpeechDrafts.settle(text, reservation, accepted);
+        }
       },
       mc_svc: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.simpleVoiceChat.call(args, ctx.signal); },
       mc_query: async (args, ctx) => { ctx.signal?.throwIfAborted(); return this.queryServer(args,ctx.signal); },
@@ -13965,7 +14010,7 @@ export class MinecraftWorld implements World {
     // 目标与路标两行:空表也报一行事实(表空着是有信息的,静默 = 那张表不存在)。
     // 它们是暂态的机械投影,不是世界读数,所以进不了 WorldSnapshot —— 与重生点
     // 同一个待遇,由持有它们的 World 自己拼进段表与比对键
-    const goals = goalSnapshotLine(this.goals().list, (k) => this.blueprintNoteOf(k), this.goalWorld());
+    const goals = goalSnapshotLine(this.sceneGoals(snap, now).ordered, (k) => this.blueprintNoteOf(k), this.goalWorld());
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);
