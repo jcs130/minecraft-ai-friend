@@ -116,6 +116,16 @@ it('reads new live reservations on every command and releases them when project 
   expect(w.reservedGoalMaterials()[0]).toMatchObject({item,carried:6,reserved:6,required:9,slots:[]});
   active=false;
   expect(w.reservedGoalMaterials()).toEqual([]);
+  Object.assign(bot.registry.itemsByName, { red_bed: {}, white_bed: {} });
+  w.extensionMaterialAlternatives = () => [['bad_id','white_bed','red_bed'], ['red_bed']];
+  w.recentMaterialStock = () => [{item:'white_bed',count:2,source:'p1',checkedAt:98}];
+  expect(w.reservedGoalMaterials()).toEqual([]);
+  expect(w.currentGoalMaterials(true)).toMatchObject([{item:'white_bed',retrieve:1,missing:0}]);
+  bot.inventory.items = () => [{name:'bad_id',count:1},{name:'red_bed',count:2}];
+  expect(w.currentGoalMaterials(true)).toMatchObject([{item:'red_bed',required:1,reserved:1}]);
+  expect(w.reservedGoalMaterials()).toMatchObject([{item:'red_bed',reserved:1}]);
+  w.extensionMaterialAlternatives = () => [];
+  expect(w.reservedGoalMaterials()).toEqual([]);
 });
 
 it('does not send a private slot to a block take or tell the planner to gather available stock',()=>{

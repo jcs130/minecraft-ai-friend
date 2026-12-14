@@ -1,4 +1,5 @@
 export * from './client/index.ts';
+export { roomLayout } from '../core/room-layout.ts';
 export { goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, type GoalMaterialRow, type MaterialStockSample } from '../core/goal-materials.ts';
 export { CampStockBook, campScopeKey, bedFoot, type AssetScope } from '../core/camp-stock.ts';
 export * from './contracts/protocol.ts';

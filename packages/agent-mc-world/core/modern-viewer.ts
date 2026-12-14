@@ -1582,6 +1582,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const outside = new Set<number>();
     let scan: Iterator<number> | undefined;
     let scanX = NaN, scanZ = NaN;
+    let lastOutsideScan = 0;
+    const replaceable: ViewerEntity[] = [];
     const riders = new Set<number>();
     let seatsChanged = false;
     const eligible = (entity: ViewerEntity & { dead?: boolean; health?: number }) =>
@@ -1603,7 +1605,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       lastSentEntityMotion.delete(id);
       lastSentEntityFullSig.delete(id);
       if (riders.delete(entity.id)) seatsChanged = true;
-      if (knownEntities.delete(id) && socket.connected) socket.emit('entity', { id: entity.id, delete: true });
+      if (knownEntities.delete(id)) {
+        scanX = NaN; // A stationary actor may be waiting for this slot.
+        if (socket.connected) socket.emit('entity', { id: entity.id, delete: true });
+      }
     };
     const retireEntity = (entity: ViewerEntity) => {
       retired.add(entity);
@@ -1621,6 +1626,17 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         outside.add(entity.id);
       }
     };
+    const streamDistance = (entity: ViewerEntity) => {
+      const p = effectiveEntityPosition(entity), eye = bot.entity?.position;
+      return p && eye ? Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z) : Infinity;
+    };
+    // Visibility is still owned by the renderer. Never grant a hidden actor,
+    // an unspawned shell, a drop or a projectile a priority slot.
+    const priorityActor = (entity: ViewerEntity & { invisible?: boolean }) =>
+      !!entity.name && entity.name !== 'unknown' && !entity.invisible
+      && !(Number(entity.metadata?.[0]) & 32)
+      && ['player', 'mob', 'hostile', 'monster', 'animal', 'passive', 'water_creature'].includes(entity.type)
+      && streamDistance(entity) <= 12;
     const entityTransportWritable = () => {
       const connection = socket.conn as unknown as { transport?: { writable?: boolean }; writeBuffer?: unknown[] } | undefined;
       return active && socket.connected && connection?.transport?.writable !== false && (connection?.writeBuffer?.length ?? 0) <= 4;
@@ -1630,8 +1646,13 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (!nearby(entity)) { leaveRange(entity); return; }
       const id = String(entity.id);
       if (!knownEntities.has(id) && knownEntities.size >= 128) {
-        if (!transientEntity(entity)) { outside.add(entity.id); scanX = NaN; }
-        return;
+        // Build the victim list once per flush. The 12/22 gap avoids oscillation.
+        const victim = replaceable.length && priorityActor(entity) ? replaceable.pop() : undefined;
+        if (!victim) {
+          if (!transientEntity(entity)) outside.add(entity.id);
+          return;
+        }
+        leaveRange(victim);
       }
       const pos = effectiveEntityPosition(entity);
       let complete = full || !knownEntities.has(id);
@@ -1710,11 +1731,13 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const queueEntity = (entity: ViewerEntity, full = false) => {
       if (!active || resetting || !entity || entity.id === undefined || retired.has(entity)) return;
       if (!nearby(entity)) { leaveRange(entity); return; }
-      outside.delete(entity.id);
       const id = String(entity.id);
-      if (pendingEntities.size < 256 || pendingEntities.has(id)) pendingEntities.set(id, {
-        entity, full: full || pendingEntities.get(id)?.full === true,
-      });
+      if (pendingEntities.size >= 256 && !pendingEntities.has(id)) {
+        if (!transientEntity(entity) && !knownEntities.has(id)) outside.add(entity.id);
+        return;
+      }
+      outside.delete(entity.id);
+      pendingEntities.set(id, { entity, full: full || pendingEntities.get(id)?.full === true });
       if (transientEntity(entity) && entityTransportWritable()) {
         const pending = pendingEntities.get(id);
         if (pending) { pendingEntities.delete(id); sendEntity(pending.entity, pending.full); }
@@ -1723,13 +1746,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const entitySpawn = (entity: ViewerEntity) => queueEntity(entity, true);
     const entityMoved = (entity: ViewerEntity) => queueEntity(entity);
     const entityUpdate = (entity: ViewerEntity) => queueEntity(entity, true);
-    // A stationary actor emits no move when the *viewer* comes back. Revisit only
-    // offscreen IDs, in slices, and only after observer displacement.
+    // Revisit in slices even at rest: queue pressure or a full stream may have
+    // deferred a stationary spawn. Never requeue a distant actor into a full stream.
     const revisitOutside = () => {
       const eye = bot.entity?.position;
-      if (!eye || !outside.size || knownEntities.size >= 128) return;
+      const full = knownEntities.size >= 128;
+      if (!eye || !outside.size || (full && !replaceable.length)) return;
       if (!scan) {
-        if (scanX === eye.x && scanZ === eye.z) return;
+        const now = Date.now();
+        if (scanX === eye.x && scanZ === eye.z && now - lastOutsideScan < 500) return;
+        lastOutsideScan = now;
         scanX = eye.x; scanZ = eye.z;
         scan = outside.values();
       }
@@ -1738,7 +1764,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         if (next.done) { scan = undefined; break; }
         const entity = bot.entities[next.value];
         if (!entity || !eligible(entity)) outside.delete(next.value);
-        else if (nearby(entity)) queueEntity(entity, true);
+        else if (nearby(entity) && (!full || priorityActor(entity))) queueEntity(entity, true);
       }
     };
     const playerUpdated = (player: mineflayer.Player) => {
@@ -1777,11 +1803,16 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         lastPose = pose;
       }
       if (driverOnly) return;
+      replaceable.length = 0;
       for (const id of knownEntities) {
         const entity = bot.entities[id];
         if (seatsChanged && entity && entity !== hull && (riders.has(entity.id) || entity.vehicle || entity.passengers?.length)) queueEntity(entity);
         if (!entity) removeEntity({ id: Number(id) } as ViewerEntity);
         else if (!nearby(entity)) leaveRange(entity);
+        else if (knownEntities.size + pendingEntities.size >= 128 && entity !== hull
+          && entity.type !== 'player' && entity.name !== 'player' && !riders.has(entity.id)
+          && !entity.vehicle && !entity.passengers?.length && !transientEntity(entity)
+          && streamDistance(entity) > 22) replaceable.push(entity);
       }
       revisitOutside();
       if (hull?.passengers?.length) {

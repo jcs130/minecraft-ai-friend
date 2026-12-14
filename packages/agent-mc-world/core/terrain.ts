@@ -1015,6 +1015,7 @@ const HOSTILE_NAMES = new Set([
   'ravager', 'vex', 'evoker', 'silverfish', 'zombie_villager', 'guardian',
   'elder_guardian', 'shulker', 'blaze', 'ghast', 'magma_cube', 'hoglin',
   'zoglin', 'piglin_brute', 'wither_skeleton', 'warden',
+  'bogged', 'breeze', 'endermite', 'illusioner',
 ]);
 
 export function classifyEntity(type: string | undefined, name: string | undefined): EntityInfo['kind'] {
