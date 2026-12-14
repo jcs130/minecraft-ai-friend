@@ -82,6 +82,68 @@ def send(value):
     print(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False), flush=True)
 
 
+class JournaledSkillsBody(SkillsBody):
+    """Bridge measured background results to the journal on the existing inbox poll."""
+    after_poll = None
+
+    def watch_native(self, action, receipt):
+        if not ((action.verb == "attack" and not action.name)
+                or (action.verb == "native" and action.name == "nourish" and not action.args)):
+            return
+        rid = action.request_id
+        if (not rid or receipt.request_id != rid or receipt.verb != action.verb or receipt.terminal
+                or receipt.status != "accepted" or not receipt.execution_id or receipt.retry_allowed
+                or not isinstance(receipt.data, dict) or receipt.data.get("id") != rid):
+            return
+        port = self.port
+        row = port.ledger.get(rid, port.task_connection)
+        if (not row or row["execution_id"] != receipt.execution_id
+                or row["data"].get("connection") != port.task_connection or not row["data"].get("fingerprint")):
+            return
+        if not hasattr(self, "pending_native"):
+            self.pending_native = {}
+        if len(self.pending_native) < 16:
+            self.pending_native[rid] = (port, action, receipt, row["data"])
+
+    async def poll_once(self):
+        count = await super().poll_once()
+        if getattr(self, "pending_native", None) and self.after_poll:
+            await self.after_poll()
+        return count
+
+
+async def settle_native_head(body, journal, body_id):
+    """No polling RPC, redispatch or inferred effect. Consume only locally final tasks."""
+    port = body.port
+    fence = lease(port)
+    if (not fence or port.body != body_id or port.ledger.body != body_id
+            or port.action_journal is not journal):
+        return
+    watches = body.pending_native
+    for rid, (source, action, original, identity) in tuple(watches.items()):
+        if (source is not port or identity.get("connection") != port.task_connection
+                or journal.receipt(body_id, rid) != original or journal.action(body_id, rid) != action):
+            watches.pop(rid, None)
+            continue
+        saved = port.ledger.get(rid, port.task_connection)
+        if (not saved or saved["data"] != identity or saved["execution_id"] != original.execution_id
+                or saved["status"] not in ("completed", "failed", "cancelled", "rejected")):
+            continue
+        # result() returns the terminal local row before considering any RPC.
+        # Keep the adapter's item deltas and no-target handling. An unmeasured
+        # meal stays unconfirmed and is never polled repeatedly.
+        watches.pop(rid, None)
+        body.restore_request(action)
+        final = await body.result(rid)
+        if (body.port is port and lease(port) == fence and final.request_id == rid
+                and final.verb == original.verb and final.execution_id == original.execution_id
+                and final.terminal and not final.retry_allowed and final.status != "unknown"
+                and (final.status == saved["status"] or (saved["status"] == "completed" and final.status == "failed"))
+                and journal.receipt(body_id, rid) == original and journal.action(body_id, rid) == action
+                and port.ledger.get(rid, port.task_connection) == saved):
+            journal.settle(body_id, final)
+
+
 def load_body(file):
     config = json.loads(Path(file).read_text(encoding="utf-8-sig"))
     for key in ("bodyId", "ownerId", "name", "serverId", "endpoint", "tokenFile", "journalDirectory"):
@@ -91,7 +153,7 @@ def load_body(file):
     if not store.is_absolute():
         raise ValueError("journal_directory_must_be_absolute")
     journal = ActionJournal(store / "cortico-actions.sqlite3")
-    return config, journal, SkillsBody(
+    return config, journal, JournaledSkillsBody(
         HostedMcpPort(config, action_journal=journal),
         scope=Scope(realm=config["serverId"], account=config["ownerId"], agent="cortico", character=config["bodyId"]),
         name=config["name"], owner_id=config["ownerId"], server_id=config["serverId"],
@@ -305,6 +367,13 @@ async def serve(file):
                 attempts.remember(TEAM_GOAL, receipt.request_id)
         journal.settle(body_id, receipt)
         return receipt
+
+    async def on_poll():
+        if not actions_in_flight and not skills.busy and owns_social_body():
+            with in_flight():
+                await settle_native_head(body, journal, body_id)
+
+    body.after_poll = on_poll
 
     async def forward():
         while True:
@@ -734,6 +803,8 @@ async def serve(file):
                     data["speech"] = scope.reference(rid, data)
                 result = result.model_copy(update={"data": data})
             result = settle_once(result, team=team)
+            if result.status == "accepted":
+                body.watch_native(action, result)
             if action.verb == "command" and result.status == "rejected" and isinstance(result.data, dict) and result.data.get("reason") == "insufficient_balance":
                 attempts.remember(SHOP_BROKE_GOAL, rid)
             return receipt_view(action, result)
@@ -790,6 +861,7 @@ async def serve(file):
             tasks.add(task)
             task.add_done_callback(tasks.discard)
     finally:
+        body.after_poll = None
         await skills.stop()
         unsubscribe()
         if tasks:

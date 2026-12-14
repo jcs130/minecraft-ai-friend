@@ -96,6 +96,70 @@ class CraftFence(IsolatedAsyncioTestCase):
         if not port.closing:
             await port.close()
 
+    async def background(self, verb, name, suffix, task):
+        rid = "background_" + suffix
+        act = hosted.BodyAction(request_id=rid, verb=verb, name=name, args={})
+        from agent_mc_harness.body.numen import PortResult
+        pending = PortResult("accepted", "waiting", dict(id=rid, state="blocked"), task)
+        with patch.object(self.body, "_connected", return_value=True), patch.object(self.port, "call", return_value=pending):
+            rec = await self.body.act(act)
+        self.assertEqual(rec.status, "accepted")
+        self.journal.begin(BODY, act)
+        self.journal.settle(BODY, rec)
+        self.port.ledger.begin(rid, "a"*64, self.port.task_connection)
+        self.port.ledger.save(rid, "accepted", "waiting", task)
+        self.body.watch_native(act, rec)
+        return rid
+
+    async def test_event_poll_persists_only_observed_terminal_effects(self):
+        rid = await self.background("native", "nourish", "meal", "t32")
+        second = await self.background("attack", None, "fight", "t31")
+        self.body.after_poll = lambda: hosted.settle_native_head(self.body, self.journal, BODY)
+        with patch.object(hosted.SkillsBody, "poll_once", return_value=1):
+            before = list(self.session.ops)
+            self.assertEqual(await self.body.poll_once(), 1)
+            self.assertEqual(self.journal.receipt(BODY, rid).status, "accepted")
+            self.port.ledger.save(rid, "failed", "interrupted", "t32")
+            self.port.ledger.save(second, "completed", "QD_NUMEN_ATTACK no_target", "t31")
+            await self.body.poll_once()
+            for key in (rid, second):
+                result = self.journal.receipt(BODY, key)
+                self.assertEqual(result.status, "failed")
+                self.assertTrue(result.terminal)
+            self.assertFalse(self.journal.receipt(BODY, second).data["effectsApplied"])
+            changes = self.journal.db.total_changes
+            await self.body.poll_once()
+            self.assertEqual(self.journal.db.total_changes, changes)
+            self.assertEqual(before, self.session.ops)
+
+    async def test_ambiguous_meal_and_mismatched_task_remain_unconfirmed(self):
+        rid = await self.background("native", "nourish", "ambiguous", "t55")
+        fight = await self.background("attack", None, "mismatch", "t56")
+        self.port.ledger.save(rid, "completed", "no deltas", "t55")
+        self.port.ledger.save(fight, "failed", "mismatched task", "t57")
+        before = list(self.session.ops)
+        await hosted.settle_native_head(self.body, self.journal, BODY)
+        for key in (rid, fight):
+            self.assertFalse(self.journal.receipt(BODY, key).terminal)
+        self.assertNotIn(rid, self.body.pending_native)
+        self.assertEqual(before, self.session.ops)
+
+    async def test_changed_owner_connection_or_fingerprint_does_not_release_body(self):
+        rid = await self.background("attack", None, "locked", "t60")
+        self.port.ledger.save(rid, "completed", "done", "t60")
+        await hosted.settle_native_head(self.body, self.journal, "other")
+        self.assertFalse(self.journal.receipt(BODY, rid).terminal)
+        for column in ("epoch", "fingerprint"):
+            db = self.port.ledger.db
+            db.execute("SAVEPOINT drift")
+            db.execute(f"UPDATE calls SET {column}='other' WHERE id=?", (rid,))
+            await hosted.settle_native_head(self.body, self.journal, BODY)
+            self.assertFalse(self.journal.receipt(BODY, rid).terminal)
+            db.execute("ROLLBACK TO drift")
+            db.execute("RELEASE drift")
+        await hosted.settle_native_head(self.body, self.journal, BODY)
+        self.assertEqual(self.journal.receipt(BODY, rid).status, "completed")
+
     async def test_stopped_walk_requires_exact_native_completion_and_protects_old_target(self):
         from minecraft_skills import bounded_goto_code
         # Replace only the isolated craft fixture with a completed walk followed
