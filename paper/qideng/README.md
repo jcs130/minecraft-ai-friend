@@ -1,10 +1,30 @@
 # 栖灯云城 · 纯 Paper 服务器
 
-**交接起点 · 2026-12-14**　开发分支 `feat/qideng-pure-paper-26.3`，从主仓 `3643ab0f8` 分出。新服只使用 Paper 插件和原版游戏能力。这个目录包含设计、接口示例、离线检查和中文剧情样包。正式服务器核心尚待开发。仓库其他目录仍包含旧项目，仓库根目录的启动入口不适用于这个新服。
+**独立验收候选 · 2026-12-14**　开发分支 `feat/qideng-pure-paper-26.3`，从主仓 `3643ab0f8` 分出。新服只使用 Paper 插件和原版游戏能力。P0、P1 已有可重放的服务器实测，P2–P4 已有分模块实现，仍待异机验收。仓库其他目录仍包含旧项目，仓库根目录的启动入口不适用于这个新服。
+
+## 另一台电脑从这里复核
+
+先读[逐项判据和命令](ACCEPTANCE.md)以及[联合实测记录](reports/CITY.md)。使用独立检出目录，记录 `git rev-parse HEAD`。安装 JDK 25 与 Python 3.10+，设置 `JAVA_HOME` 或确保 java、javac 在 PATH 中。进入 `paper/qideng` 后执行以下命令。开服命令仅限已经同意 [Minecraft EULA](https://aka.ms/MinecraftEULA) 的测试者。
+
+```sh
+python -B build.py
+python -B core/it/lab.py --accept-eula
+python -B core/it/tea.py --accept-eula
+python -B city.py --accept-eula
+```
+
+前三条只需核心。最后一条在 Windows 或 Linux 上从空白世界同时启动四个栖灯插件、Simple Voice Chat 和 BetonQuest，自动验证面包交接、重连、剧情证词、居民私聊、文字回退、伙伴交易与照护，再正常关服。测试脚本使用本机回环、随机端口、白名单和合成协议身份。下载按 SHA-256 锁定，插件产物在各模块的 build 目录。默认缓存、独立存档及日志在 `.lab/`，不可上传或将离线配置对外开放。
+
+| 实现 | 本机记录 | 仍需分开验证 |
+|---|---|---|
+| [核心和伙伴](core/README.md) | [P0 启停](reports/P0.md) · [P1 订单](reports/P1.md) | 图形客户端、全天日程、同步保存开销 |
+| [居民](residents/README.md) | [P2 模拟与故障](reports/P2.md) | 专用 Qwen4、图像、上下文和长期记忆 |
+| [语音](voice/README.md) | [P3 回环和文字](reports/P3.md) | SVC 真人收听、语音识别、合成和首音延迟 |
+| [成长](growth/README.md)和[剧情](story/README.md) | [P4 成长](reports/P4-growth.md) · [P4 剧情](reports/P4-story.md) | 同一角色的跨模块长期成长、MythicMobs、Magic |
 
 ## 服务器 Agent 从这里开始
 
-在本分支的 `paper/qideng/` 下开发。建议先建独立 `core/` 模块，独立构建、独立数据目录。用新的测试世界和测试身份。不要复用旧服务的启动脚本、账号、配置、世界或模型凭据。无需合并其他分支，也无需给客户端安装整合包。
+在本分支的 `paper/qideng/` 下开发。各模块独立构建、独立保存数据。用新的测试世界和测试身份。不要复用旧服务的启动脚本、账号、配置、世界或模型凭据。无需合并其他分支，也无需给客户端安装整合包。
 
 **第一笔功能提交做一件能验收的事。** 让一位居民从日常活动中接受邀请，走到茶摊按订单取两份面包，回到同伴身边完成交接，再回到自己的生活。断线、换身、重复请求和重启都不能复制物品。先用确定的测试意图跑通行为，随后接 Qwen4。把真实运行结果按[验收清单](ACCEPTANCE.md)交回。游戏服务与集成测试运行在服务器端，Agent 端通过 Git 复核代码、受控的测试动作和脱敏证据。
 

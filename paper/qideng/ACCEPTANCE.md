@@ -2,7 +2,26 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
-交接时仅有离线样例。下列各项初始均为 **待测**。运行者在服务器侧用新测试世界验证，复核者在 Agent 端按提交和同一输入重放测试。通过一项只标该项。未测、受阻和失败分开记录，不能以文档或接口编译代替运行证据。
+开发侧结果见[分阶段记录](README.md)和[联合实测](reports/CITY.md)。**另一台电脑的判定仍为待测**。运行者在服务器侧用新测试世界验证，复核者在 Agent 端按提交和同一输入重放测试。通过一项只标该项。未测、受阻和失败分开记录，不能以文档或接口编译代替运行证据。
+
+## 异机复验顺序
+
+从目标分支单独克隆，先记录提交号与工具版本。不要在现役工作目录切分支，不执行仓库根目录的服务脚本。以下命令从 `paper/qideng` 运行，开服前须已同意 [Minecraft EULA](https://aka.ms/MinecraftEULA)。使用 JDK 25 和普通 Python 3.10+，关闭 Python 优化模式。首轮只跑核心，后续各项各建自己的新世界，避免交叉污染。
+
+| 对应检查 | 复验命令 | 应独立核对 |
+|---|---|---|
+| P0 | `python -B core/it/lab.py --accept-eula` | 两次协议登录、指令、任务 1→0；P0 报告为历史 0.1.0，当前核心 0.2.0 摘要见 P1 |
+| P1-01、02、06 | `python -B core/it/tea.py --accept-eula` | 两段距离均 ≤1.5、柜台与原槽、背包、唯一签收、拒绝与重逢 |
+| P0-02、P1-03、05 | `python -B core/it/edges.py --accept-eula` | 卸载后不加载、原版警钟、跨世界、断连、换身与满包 |
+| P1-04 | `python -B core/it/recovery.py --accept-eula` | 三个窗口累计好感 0→1→2→3，重发不重复 |
+| P1-04 异常退出 | 上一条追加 `--abrupt` | 只终止脚本在新世界启动的子进程；另核三次停点和背包 |
+| P1 矛盾证据 | `python -B core/it/reconcile.py --accept-eula` | 撤销停止导航，制造柜台冲突后不自动裁决、不记好感 |
+| P2 | `python -B residents/check_model.py` 和 `python -B residents/replay.py --accept-eula` | 本机桩、双玩家、12 人、两段统计与重启；真实模型单列 |
+| P3 | `python -B voice/test.py` 和 `python -B voice/replay.py --accept-eula` | 策略、SVC 编解码、端口释放和纯文字；Windows 或 Linux |
+| P4 | `python -B growth/it.py --accept-eula` 和 `python -B story/replay.py --accept-eula` | 实物、交易、生命、施法事件与 6 个结局组合、26 条个人标签 |
+| 联合运行 | `python -B city.py --accept-eula` | 交付的原包裹解锁证词，原玩家仍持有两份面包，关闭后无语音监听 |
+
+运行记录只提交脱敏摘要，单独标明开发机和异机判定。新机器若未具备任何真实模型或客户端条件，保留对应待测项，不使用现役凭据代测。
 
 ## 首个里程碑
 
