@@ -255,6 +255,10 @@ public final class HybridMaidPlugin extends JavaPlugin implements Listener, Comm
         if(speech!=null)speech.combat(maid,target,mode,damage);
     }
     void speakPublicReply(EntityMaid maid,String operation,String text,Set<UUID> audience){if(speech!=null)speech.reply(maid,operation,text,audience);}
+    JsonObject nativeReplyState(EntityMaid maid,String operation,String spoken){
+        if(speech!=null)return speech.replyState(maid,operation,spoken);
+        return MaidReplyReceipt.read(null,maid.getUUID(),maid.getOwnerUUID(),operation,spoken,new JsonObject());
+    }
     public boolean canRenderResidentReply(UUID id,UUID owner,Player listener){
         if(!Bukkit.isPrimaryThread()||!nativeExclusive(id)||speech==null)return false;
         var maid=ownedLoaded(owner,id);

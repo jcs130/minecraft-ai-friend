@@ -316,7 +316,7 @@ final class NativeMaidBodyActions {
                     observed.addProperty("ownerCaptionDelivered",audience.contains(owner));
                     observed.addProperty("bubbleShown",bubbleShown);
                     observed.addProperty("spokenText",spoken);
-                    observed.add("voice",plugin.nativeSpeechState(maid));
+                    observed.add("voice",plugin.nativeReplyState(maid,request,spoken));
                     observed.addProperty("hearingVerified",false);
                 }
                 case "ack"->plugin.nativeAck(id,value);
