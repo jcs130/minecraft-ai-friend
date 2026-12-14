@@ -1321,8 +1321,9 @@ export class MinecraftWorld implements World {
         const waitSec = Math.ceil(remainingMs / 1000);
         return { remainingMs, reason: `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰。` };
       }
-      if (this.lastGlobalUnsolicitedWhisperAt > 0 && now - this.lastGlobalUnsolicitedWhisperAt < 300_000) {
-        const remainingMs = 300_000 - (now - this.lastGlobalUnsolicitedWhisperAt);
+      const globalUntil=this.nextUnsolicitedWhisper();
+      if (globalUntil > now) {
+        const remainingMs = globalUntil-now;
         const waitSec = Math.ceil(remainingMs / 1000);
         return { remainingMs, reason: `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人。` };
       }
@@ -2402,7 +2403,11 @@ export class MinecraftWorld implements World {
     return { ready: state?.ready ?? false, phase: state?.phase ?? 'stopped' };
   }
 
+  private nextUnsolicitedWhisper() {
+    return this.lastGlobalUnsolicitedWhisperAt>0 ? this.lastGlobalUnsolicitedWhisperAt+300_000 : 0;
+  }
   private readonly feasibility = new GoalFeasibility();
+  protected extensionGoalRecheckAfter(_delayMs:number): void {}
   protected extensionGoalRequirement(_now: number): GoalRequirement | undefined { return undefined; }
   protected extensionCommandSubmitted(_command: string): void {}
   private requirementScope(need: GoalRequirement) {
@@ -2414,7 +2419,11 @@ export class MinecraftWorld implements World {
   }
   protected noteGoalContact(account:string) {
     const now=Date.now(), need=this.extensionGoalRequirement(now);
-    if (need) this.feasibility.submitted(this.requirementScope(need),account,now);
+    if (need) {
+      this.feasibility.submitted(this.requirementScope(need),account,now);
+      const delay=Math.max(75_000,this.nextUnsolicitedWhisper()-now);
+      if (now+delay<need.expiresAt) this.extensionGoalRecheckAfter(delay);
+    }
   }
   protected goalAdjustment(now:number, need=this.extensionGoalRequirement(now)) {
     const bot=this.bridge?.bot;
@@ -2427,7 +2436,10 @@ export class MinecraftWorld implements World {
       if (profile?.uuid && !trustedGameChatSender(profile.uuid,uuid)) return [];
       const directContact=!!profile?.uuid && (profile.pinned || !!profile.relation ||
         profile.stats.whispers>0 || profile.stats.directMentions>0);
-      return [{account, directContact, familiarity:directContact ? profile.familiarity : 0}];
+      const key=account.toLowerCase();
+      const availableAt=this.policy.get().chatListen==='all'||now-(this.lastWhisperFrom.get(key)??0)<=600_000 ? 0 :
+        Math.max(this.nextUnsolicitedWhisper(),(this.lastUnsolicitedWhisperTo.get(key)??-Infinity)+900_000);
+      return [{account, directContact, availableAt, familiarity:directContact ? profile.familiarity : 0}];
     });
     return this.feasibility.evaluate(this.requirementScope(need),need,online,now);
   }

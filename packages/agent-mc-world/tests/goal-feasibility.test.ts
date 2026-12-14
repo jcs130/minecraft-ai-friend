@@ -35,6 +35,13 @@ it('does not prefer passive co-presence to real contacts or prompt strangers aft
   f.submitted('one','Partner',76001);
   expect(f.evaluate('one',need,peers,160000)?.phase).toBe('defer');
 });
+it('parks the route through the actual channel cooldown without probing by sending',()=>{
+  const f=new GoalFeasibility();
+  const peers=online.map(p=>({...p,availableAt:300000}));
+  f.submitted('one','Beta',0);
+  expect(f.evaluate('one',need,peers,76000)).toMatchObject({phase:'defer'});
+  expect(f.evaluate('one',need,peers,300000)?.partner).toBe('Alpha');
+});
 it('only accounts for dispatched commands, never auth, rejection or failed sends',()=>{
   const sent:string[]=[];
   const bot={chat:(msg:string)=>{if(msg==='/bad')throw Error('no');}};

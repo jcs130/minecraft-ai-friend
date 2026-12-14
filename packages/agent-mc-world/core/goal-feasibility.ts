@@ -11,7 +11,7 @@ export interface GoalRequirement {
   verify: string;
   busy?: boolean;
 }
-export type GoalPartner = { account: string; familiarity: number; directContact?: boolean };
+export type GoalPartner = { account: string; familiarity: number; directContact?: boolean; availableAt?: number };
 export type GoalAdjustment = {
   phase: 'engaged'|'ready'|'invite'|'waiting'|'defer';
   partner?: string; shortfalls: number; cue: string;
@@ -57,11 +57,13 @@ export class GoalFeasibility {
       b.familiarity-a.familiarity || a.account.localeCompare(b.account,'en'));
     const recent=(p:GoalPartner,ms:number)=>now-(row?.sent.get(p.account.toLowerCase())??-Infinity)<ms;
     const waiting=candidates.find(p=>recent(p,replyWindow));
-    const partner=candidates.find(p=>!recent(p,retryWindow));
+    const partner=candidates.find(p=>(p.availableAt??0)<=now&&!recent(p,retryWindow));
     if (waiting) return {phase:'waiting',shortfalls,partner:waiting.account,
       cue:head+'。已联系 '+waiting.account+'，未确认。勿催或原地等，先推进独立目标。'};
     if (partner) return {phase:'invite',shortfalls,partner:partner.account,
       cue:head+'。优先联系 '+partner.account+'：'+need.invite.replaceAll('{account}',partner.account)+'。未应邀就先做独立目标。'};
+    if (candidates.some(p=>(p.availableAt??0)>now&&!recent(p,retryWindow)))
+      return {phase:'defer',shortfalls,cue:head+'。联系冷却中，先做独立目标，勿重发或换渠道催问。'};
     return {phase:'defer',shortfalls,cue:head+'。暂无可邀人选，暂缓该路线，先做独立目标或补给。新队友出现再续。'};
   }
 }
