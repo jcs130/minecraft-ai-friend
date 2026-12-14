@@ -644,7 +644,7 @@ class MaidBody(BaseBody):
             rows: list[Any] = next((data[k] for k in ("events", "items", "pending", "messages") if isinstance(data.get(k), list)), [])
             for row in rows:
                 if isinstance(row, dict) and row.get("eventId"):
-                    voice = isinstance(self.bridge, NativeMaidBridge) and native_transcript(row)
+                    voice = self._native and native_transcript(row)
                     # Only consume a speech ID after its evidence passed. Unlike
                     # ordinary inbox IDs, voice aliases share a scoped utterance.
                     if not voice and not self._fresh("inbox:" + str(row["eventId"])):
@@ -661,7 +661,8 @@ class MaidBody(BaseBody):
                     context = self._context.get("raw") or {}
                     hearing = None
                     if voice:
-                        if (not receiver or receiver is not self._identity or self._state != "ready"
+                        if (not isinstance(self.bridge, NativeMaidBridge) or not receiver
+                                or receiver is not self._identity or self._state != "ready"
                                 or self.bridge.stopping.is_set() or not receiver.generation
                                 or self.bridge.generation != receiver.generation
                                 or data.get("maidId", receiver.body_id) != receiver.body_id):
