@@ -47,6 +47,17 @@ const clean = (s: unknown) => typeof s === 'string'
 export function createBodyHearing(port: BodyHearingPort, current: () => BodyIdentity | null,
   deliver: (row: BodyTranscript) => void | Promise<void>, warn?: (code: string) => void) {
   const seen = new Map<string, number>();
+  const attempted = new Map<string, number>();
+  const canonical = (id: string) => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) ? id.toLowerCase() : id;
+  const keyFor = (speaker: string, utterance: string) =>
+    createHash('sha256').update(JSON.stringify([scope, canonical(speaker), canonical(utterance)])).digest('hex');
+  function remember(map: Map<string, number>, key: string) {
+    if (map.size >= 512) map.delete(map.keys().next().value!);
+    map.set(key, Date.now() + 18000);
+  }
+  function known(map: Map<string, number>, key: string) {
+    return (map.get(key) ?? -1) >= Date.now();
+  }
   const jobs = new Map<string, AbortController>();
   let closed = false;
   let scope = '';
@@ -78,16 +89,15 @@ export function createBodyHearing(port: BodyHearingPort, current: () => BodyIden
         || (raw.deliveryScope != null && raw.deliveryScope !== 'nearby')
         || (raw.recipientId != null && raw.recipientId !== id.bodyId)) return;
     const { speakerId, speaker, listenerId, utteranceId, observedAt, worldKey, generation, source } = input;
-    const key = createHash('sha256').update(JSON.stringify([scope, speakerId, utteranceId])).digest('hex');
-    for (const [k, expiry] of seen) if (expiry < Date.now()) seen.delete(k);
-    if (seen.has(key)) return;
+    const key = keyFor(speakerId, utteranceId);
+    if (known(seen,key)) return;
     const started = scope;
     let chatBody: string;
     if (source === 'server-transcript') {
       chatBody = clean(input.text);
       if (!chatBody) return;
       jobs.get(key)?.abort();
-    } else if (source === 'audio' && port.transcribe && !jobs.has(key) && jobs.size < 4) {
+    } else if (source === 'audio' && port.transcribe && !known(attempted,key) && !jobs.has(key) && jobs.size < 4) {
       validateVoiceSample(input.wav);
       const wav = Buffer.from(input.wav);
       const job = new AbortController();
@@ -106,6 +116,9 @@ export function createBodyHearing(port: BodyHearingPort, current: () => BodyIden
         // Allow the same delivery batch's native transcript to win without starting inference.
         await Promise.resolve();
         if (!refresh() || scope !== started || job.signal.aborted) return;
+        // Silence, timeouts and unknown delivery never authorize another submission.
+        // An independently attested server transcript may still complete this utterance.
+        remember(attempted,key);
         chatBody = clean(await port.transcribe(wav, job.signal, { speakerId, utteranceId, observedAt }));
         if (!chatBody || !refresh() || job.signal.aborted || scope !== started || !fresh(observedAt)) return;
       } catch {
@@ -116,9 +129,8 @@ export function createBodyHearing(port: BodyHearingPort, current: () => BodyIden
         if (jobs.get(key) === job) jobs.delete(key);
       }
     } else return;
-    if (seen.has(key) || closed) return;
-    if (seen.size >= 512) seen.delete(seen.keys().next().value!);
-    seen.set(key, observedAt + 18000);
+    if (known(seen,key) || closed) return;
+    remember(seen,key);
     await deliver({ bodyKind: id.kind, bodyId: listenerId, generation, channel: 'nearby-voice',
       source: source === 'audio' ? 'local-asr' : 'server-transcript', speakerId, listenerId, uname: speaker,
       chatBody, utteranceId, messageId: key, observedAt, worldKey, transcript: true, untrusted: true });
@@ -126,6 +138,15 @@ export function createBodyHearing(port: BodyHearingPort, current: () => BodyIden
   const unsubscribe = port.subscribe(input => { void accept(input).catch(() => warn?.('BODY_HEARING_FAILED')); });
   return {
     refresh, invalidate,
-    close() { if (!closed) { closed = true; invalidate(); seen.clear(); unsubscribe(); } },
+    /** A native transport already validated this envelope. Retain its original delivery policy. */
+    claimNative(speaker: unknown, utterance: unknown) {
+      if (!refresh() || !valid(speaker) || !valid(utterance)) return false;
+      const key = keyFor(speaker, utterance);
+      if (known(seen,key)) return false;
+      remember(seen,key);
+      jobs.get(key)?.abort();
+      return true;
+    },
+    close() { if (!closed) { closed = true; invalidate(); seen.clear(); attempted.clear(); unsubscribe(); } },
   };
 }

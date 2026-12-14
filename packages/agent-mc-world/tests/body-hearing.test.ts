@@ -26,6 +26,23 @@ function listener(kind: BodyIdentity['kind']='maid', bodyId='a', transcribe?: Bo
 }
 
 describe('body hearing admission',()=>{
+  it.each(['unknown','silence','timeout'])('does not resubmit %s audio, but still accepts a caption',async result=>{
+    vi.useFakeTimers();
+    try {
+      const asr = vi.fn(async()=>{
+        if (result==='unknown') throw Error('ASR_HTTP_400');
+        if (result==='timeout') return new Promise<string>(()=>{});
+        return '';
+      });
+      const f=listener('maid','a',asr);
+      f.send(f.audio);await vi.advanceTimersByTimeAsync(6500);
+      f.send(f.audio);await vi.advanceTimersByTimeAsync(10);
+      expect(asr).toHaveBeenCalledOnce();
+      f.send(f.text);f.send(f.text);
+      expect(f.messages.map(m=>m.chatBody)).toEqual(['看这里']);
+      f.channel.close();
+    } finally {vi.useRealTimers();}
+  });
   it('binds raw WAV to the original utterance and actor without replaying failures',async()=>{
     const signal=new AbortController().signal;
     const stamp={speakerId:crypto.randomUUID(),utteranceId:crypto.randomUUID(),observedAt:Date.now()};

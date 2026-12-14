@@ -200,6 +200,13 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
     const id = identity();
     if (!id || !host || event.bodyKind !== id.kind || (event.bodyId && event.bodyId !== id.bodyId)) return;
     if (reservedHearingEvent(event, id)) return;
+    if (hearing && id.kind === 'mineflayer' && event.kind === 'chat' && event.data?.channel === 'nearby-voice') {
+      // Native and attached transports can observe one utterance. Its original
+      // player UUID and occurrence ID survive the adapter's display projection.
+      const m = (event.raw as { meta?: Record<string,unknown> } | null)?.meta ?? event.data;
+      if (!id.world.worldKey || m.deliveryWorldKey !== id.world.worldKey
+          || !hearing.claimNative(m.senderUuid, m.utteranceId)) return;
+    }
     if (event.kind === 'dimension' || event.kind === 'respawn' || event.kind === 'connection'
         || event.kind === 'lifecycle') hearing?.invalidate();
     const target = host;

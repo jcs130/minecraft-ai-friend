@@ -56,6 +56,26 @@ async function fixture(d = driver(), selected: { bodyId: string; serverId: strin
 }
 
 describe('adapter ownership and result semantics', () => {
+  it.each([true,false])('reserves one occurrence across a native and an attached listener (native first %s)',async nativeFirst=>{
+    const d=driver();d.identity.kind='mineflayer';
+    let receive!: (row:import('../src/client/index.ts').BodyHearingCapture)=>void;
+    const caps=d.adapter.capabilities();
+    d.adapter={...d.adapter,kind:'mineflayer',capabilities:()=>({...caps,kind:'mineflayer'}),
+      hearing:{subscribe(fn){receive=fn;return ()=>{};}}};
+    const {client,publish,close}=await fixture(d);
+    try {
+      await client.connect();
+      const after=client.status().latestCursor;
+      const native=()=>publish({kind:'chat',bodyKind:'mineflayer',bodyId:'a',severity:2,at:new Date().toISOString(),
+        text:'sample',data:{voice:true,uname:'Guest',channel:'nearby-voice'},raw:{meta:{senderUuid:'b',utteranceId:'u',
+        deliveryWorldKey:'sky',source:'simple-voice-chat/asr',channel:'nearby-voice',transcript:true}}});
+      const port=()=>receive({listenerId:'a',serverId:'one',generation:'v1',worldKey:'sky',observedAt:Date.now(),
+        speakerId:'b',speaker:'Guest',utteranceId:'u',channel:'nearby-voice',source:'server-transcript',text:'sample'});
+      if(nativeFirst){native();port();}else{port();native();}
+      await vi.waitFor(()=>expect(client.status().latestCursor).toBeGreaterThan(after));
+      expect((await client.events({after})).events.filter(e=>e.type==='minecraft.chat')).toHaveLength(1);
+    } finally {await close();}
+  });
   it('delivers hearing as untrusted nearby speech while movement remains unresolved',async()=>{
     const d=driver();
     let listener!: (row: import('../src/client/index.ts').BodyHearingCapture)=>void;
