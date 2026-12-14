@@ -9,7 +9,6 @@ import { dialogueMeta } from './dialogue.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 
 import type { TurnPollSignals } from 'agent-mc-world/autonomy';
-import type { SeatCheck } from './activities.ts';
 import type { NumenRecovery } from './autonomy.ts';
 
 interface NumenConfig {
@@ -156,8 +155,8 @@ class NumenWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     if (!this.cfg.python || !this.cfg.bridgeConfig) throw new Error('Numen requires Python and a binding file.');
-    const Recovery = this.cfg.autonomyRecovery === true
-      ? (await import('./autonomy.ts')).NumenRecovery : undefined;
+    const recoveryModule = this.cfg.autonomyRecovery === true
+      ? await import('./autonomy.ts') : undefined;
     const child = spawn(this.cfg.python, ['-B', '-X', 'utf8', bridge, this.cfg.bridgeConfig], { windowsHide: true });
     this.child = child;
     child.stderr.resume();
@@ -190,15 +189,16 @@ class NumenWorld implements World {
           this.recovery?.close();
           this.recovery = undefined;
           this.control = row.control;
-          if (Recovery && this.control === 'ready') {
-            this.recovery = new Recovery(host, async () => {
+          if (recoveryModule && this.control === 'ready') {
+            this.recovery = new recoveryModule.NumenRecovery(host, async () => {
               if (!this.ready || this.child !== child || this.control !== 'ready' || this.waiting.size) return false;
               const gate = await this.call({op:'recovery_check'});
               if (this.control !== 'ready' || this.waiting.size) return false;
-              return (gate.result as SeatCheck | undefined) ?? false;
+              return recoveryModule.verifiedSeatCheck(gate.result);
             });
             const seat=this.recovery;
             seat.bind(row.body);
+            seat.restoreColumns(row.body,row.pendingColumns);
             seat.attach();
             seat.startObserving(async id=>{
               return (await this.call({op:'result',request_id:id},true)).result;
@@ -354,7 +354,7 @@ class NumenWorld implements World {
     const conflict=observer?.conflict(input);
     if (conflict) return Promise.resolve({result:{request_id:input.request_id,status:'rejected',
       reason:'original_action_still_unverified',terminal:true,dispatch_skipped:true,retry_allowed:false,
-      original_request_id:conflict,next_safe_read:'numen_result'}});
+      original_request_id:conflict,...observer!.blockedAdvice(conflict)}});
     observer?.submitted(input);
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle({}), input.op === 'recovery_check' ? 1000 : 45000);

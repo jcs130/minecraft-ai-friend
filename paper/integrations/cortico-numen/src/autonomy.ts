@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { NumenTurnPoll, emptyRecycleList } from './turn-poll.ts';
 import { NumenVerticalRoute } from './vertical-route.ts';
-import { ActionMonitor, type ProgressSignal } from 'agent-mc-world/autonomy';
+import { ActionMonitor, currentIdleWork, type ProgressSignal } from 'agent-mc-world/autonomy';
 import type { World, WorldHost } from 'cortico/core/types.ts';
 
 import { SeatActivities, type SeatCheck } from './activities.ts';
@@ -30,6 +30,16 @@ function directColumn(op:Row) {
   return {x,z,dimension,column:true};
 }
 type Column = NonNullable<ReturnType<typeof directColumn>>;
+
+// A recovery_check is the bridge's lease-scoped read, never a model/tool payload.
+// The shared SDK applies its freshness budget to the *native* sample time.
+export function verifiedSeatCheck(raw:unknown, now=Date.now()):SeatCheck | false {
+  const gate=raw as (SeatCheck & {idleWork?:{bodyReady?:true;sampledAtMs:number;worldKey?:string}}) | undefined;
+  if (gate?.idle!==true || typeof gate.idleWork?.worldKey!=='string' ||
+      !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(gate.idleWork.worldKey) ||
+      currentIdleWork({idleWork:gate.idleWork},now)?.bodyReady!==true) return false;
+  return gate;
+}
 
 /** One controller per attachment. Only the host may schedule an inference. */
 export class NumenRecovery {
@@ -92,6 +102,24 @@ export class NumenRecovery {
     } else this.columns.clear();
     this.body=typeof body==='string' && body.trim() ? body : undefined;
     this.polls.bind(body);
+  }
+
+  restoreColumns(body:unknown, rows:unknown) {
+    if (!this.active || !this.body || body!==this.body || !Array.isArray(rows)) return;
+    for (const item of rows.slice(0,64)) {
+      const id=item?.requestId;
+      const target=directColumn({op:'act',verb:'move',request_id:id,args:item?.target});
+      if (!target || this.uncertain.has(id) || this.uncertain.size>=64) continue;
+      this.columns.set(id,{target,released:false});
+      this.trackUnknown(id,'move');
+    }
+  }
+
+  blockedAdvice(id:string) {
+    const walk=this.columns.get(id);
+    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。仅可选择同世界不重合的独立水平目标，执行前会再次核对身体是否空闲。'};
+    if (walk || this.parked.has(id)) return {nextCheck:'原单无终态。不要再循环查询或尝试派发。先整理已有记忆和计划，等待原生回执或控制状态变化。'};
+    return {next_safe_read:'numen_result'};
   }
 
   private beginLookup(id:string) {
@@ -162,7 +190,7 @@ export class NumenRecovery {
             type:'numen.recovery',origin:'internal',senderKey:'numen',
             meta:{stage:'reconcile',requestId:query.id},
             render:()=>this.active && generation===this.epochReadback && this.uncertain.has(query.id) && !this.columns.get(query.id)?.released
-              ? '身体请求 '+query.id+' 尚无终态，停止自动查询。仅用 numen_result 核对原编号，不得重发。' : null,
+              ? '身体请求 '+query.id+' 尚无终态，已停止自动查询。只整理已有记忆或计划，等新证据后按原编号核对。不要轮询或重发。' : null,
           },{trigger:'flush'});
         }
         return;
@@ -173,12 +201,16 @@ export class NumenRecovery {
       // The host independently checks the lease, native queue and journal
       // head. A parked request itself is never converted to success.
       if (gate && gate.idle && this.parked.size) {
-        for (const id of this.parked) this.session.resolve(id);
-        this.parked.clear();
+        for (const id of this.parked) {
+          const walk=this.columns.get(id);
+          if (walk && !walk.released) continue;
+          this.session.resolve(id);
+          this.parked.delete(id);
+        }
       }
       const cue=this.session.idle(now,!!gate,!gate || !gate.idle);
       if (cue) this.suggest(cue==='initial'?'inspect':'replan','native_idle_'+cue,0,epoch,
-        this.uncertain.size ? '旧动作仍须按原编号核实，禁止重派。只检查现状或推进不相关的目标。'
+        this.uncertain.size ? '身体当前空闲。保留未决动作，不要重复查询或重派。仅按现有授权推进独立目标。'
           : '当前没有排队或执行中的身体工作。遵从明确的等待或停止要求。','flush');
     } finally { this.sampling=false; }
   }

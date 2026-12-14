@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { NumenRecovery } from '../src/autonomy.ts';
+import { NumenRecovery, verifiedSeatCheck } from '../src/autonomy.ts';
 import numen from '../src/index.ts';
 
 const id='original_walk';
@@ -21,6 +21,57 @@ function setup() {
   r.bind('qa-body');
   return {r,notices};
 }
+
+test('only a fresh SDK bodyReady sample is eligible, not just a completed ledger head',()=>{
+  const now=100000;
+  const idleWork={worldKey:'minecraft:overworld',sampledAtMs:now-10000,bodyReady:true};
+  const gate={idle:true,idleWork};
+  assert.equal(verifiedSeatCheck(gate,now),gate);
+  for (const raw of [{idle:true},{...gate,idle:false},...[
+    {sampledAtMs:now+1},{sampledAtMs:now-10001},{sampledAtMs:null},
+    {bodyReady:1},{bodyReady:undefined},{worldKey:''},{worldKey:'overworld'}
+  ].map(extra=>({idle:true,idleWork:{...idleWork,...extra}}))]) {
+    assert.equal(verifiedSeatCheck(raw,now),false);
+  }
+});
+
+test('autonomous ticks after reattachment restore the original watch and never retry the write',async()=>{
+  const real=Date.now;
+  let now=real();
+  try {
+    Date.now=()=>now;
+    for(const released of [false,true]){
+      const {r,notices}=setup();
+      const rows=[{requestId:id,target:origin,released:true}];
+      r.restoreColumns('other-body',rows);
+      assert.equal(r.conflict(proposal),undefined);
+      r.restoreColumns('qa-body',rows);
+      r.restoreColumns('qa-body',rows);
+      r.attach();
+      assert.equal(r.conflict(proposal),id);
+      const calls:string[]=[];
+      for(let i=0;i<80;i++){
+        now+=5000;
+        await r.observeIdle(async key=>{calls.push(key);return released ? stopped : pending;});
+      }
+      assert.deepEqual(calls,Array(released?1:4).fill(id));
+      assert.equal(r.conflict(proposal),released?undefined:id);
+      assert.equal(r.conflict(move('repeat_walk')),id);
+      assert.equal(r.conflict({op:'status'}),undefined);
+      assert.equal(r.conflict(read),undefined);
+      assert.equal(r.blockedAdvice(id).next_safe_read,undefined);
+      const idle=notices.filter(n=>n.e.meta.reason?.startsWith('native_idle_'));
+      if(released) assert.ok(idle.length>0 && idle.length<=2);
+      else {
+        assert.equal(idle.length,0);
+        const hints=notices.filter(n=>n.e.meta.stage==='reconcile');
+        assert.equal(hints.length,1);
+        assert.match(await hints[0].e.render(),/整理已有记忆或计划/);
+      }
+      r.close();
+    }
+  } finally {Date.now=real;}
+});
 
 test('direct column stop leaves effects unknown and only permits disjoint horizontal targets',()=>{
   for (const initial of [undefined,pending,{...pending,status:'accepted'}]) {

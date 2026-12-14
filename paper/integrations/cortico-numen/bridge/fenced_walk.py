@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 
 from agent_mc_harness.body.hosted_mcp import HostedMcpPort
 from agent_mc_harness.body.native_tasks import HOSTED_STOP, background_task
@@ -16,19 +17,40 @@ class UnresolvedColumns:
     """Keep a restart from turning an unconfirmed column into a new-ID retry."""
     def __init__(self, journal, body):
         self.journal, self.body = journal, body
+        self._stops = {}
         self.pending = {rid for rid, in journal.db.execute(
             "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.name')=? "
             "AND json_extract(action,'$.args.column')=1 "
             "AND (json_extract(receipt,'$.terminal') IS NOT 1 OR json_extract(receipt,'$.status')='unknown')",
             (body, DIRECT_WALK))}
 
-    def conflict(self, target):
-        validate_column(target)
+    def outstanding(self):
         for rid in sorted(self.pending):
             receipt = self.journal.receipt(self.body, rid)
             if receipt and receipt.terminal and receipt.status != "unknown":
                 self.pending.discard(rid)
+                self._stops.pop(rid, None)
                 continue
+            yield rid
+
+    def restore(self):
+        """Only identity and target, never transfer an earlier seat's occupancy decision."""
+        self._stops.clear()
+        rows = []
+        for rid in self.outstanding():
+            original = self.journal.action(self.body, rid)
+            if (not original or original.request_id != rid or original.verb != "move"
+                    or original.name != DIRECT_WALK):
+                continue
+            validate_column(original.args)
+            rows.append(dict(requestId=rid, target=original.args))
+            if len(rows) >= 64:
+                break  # the bridge still enforces the entire set
+        return rows
+
+    def conflict(self, target):
+        validate_column(target)
+        for rid in self.outstanding():
             original = self.journal.action(self.body, rid)
             if not original or original.request_id != rid or original.verb != "move" or original.name != DIRECT_WALK:
                 return rid
@@ -37,6 +59,40 @@ class UnresolvedColumns:
                     and max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4):
                 return rid
         return None
+
+    async def check_result(self, port, action, receipt):
+        """Only the original result path can certify a stop. Do not cache native idle."""
+        rid = action.request_id
+        if rid not in self.pending:
+            return None
+        self._stops.pop(rid, None)
+        generation = lease(port)
+        if not generation:
+            return None
+        proof = await walk_occupancy(port, action, receipt)
+        if proof and generation == lease(port):
+            self._stops[rid] = (generation, action, receipt)
+            return proof
+        return None
+
+    async def idle(self, port):
+        """Revalidate the lease, world and native queue without polling old task results."""
+        generation = lease(port)
+        if not generation or port.body != self.body:
+            return None
+        pending = tuple(self.outstanding())
+        def certified(rid):
+            known = self._stops.get(rid)
+            return (known and known[0] == generation and self.journal.receipt(self.body, rid) == known[2]
+                    and fenced_launch(port, known[1]))
+        if not all(certified(rid) for rid in pending):
+            return None
+        facts = await native_idle(port, generation)
+        if (not facts or generation != lease(port) or pending != tuple(self.outstanding())
+                or any(not certified(rid) or self._stops[rid][1].args["dimension"] != facts["worldKey"]
+                       for rid in pending)):
+            return None
+        return facts
 
 
 class CorticoHostedPort(HostedMcpPort):
@@ -151,6 +207,51 @@ def fenced_launch(port, action):
     return task, launch
 
 
+def lease(port):
+    if (not isinstance(port, CorticoHostedPort) or not port.attached or not port.confirmed_initial_fence
+            or port.lease_mode != "harness" or port.owned_epoch != port.epoch or port.stopping.is_set()
+            or port.control_lock.locked()):
+        return None
+    # walk_request retains the last dispatch task even after a successful
+    # walk. A finished coroutine alone is not a native terminal receipt.
+    if port.walk_request:
+        rid, epoch, task = port.walk_request
+        if not task.done():
+            return None
+        if epoch == port.epoch:
+            saved = port.ledger.get(rid, port.task_connection)
+            if not saved or saved["status"] not in {"completed", "failed", "rejected", "cancelled", "blocked_by_safety"}:
+                return None
+    return port.generation(), port.task_connection
+
+
+async def native_idle(port, generation):
+    """Use the original sample time. In hosted_body v1 dimension is the actual level key."""
+    if not generation or lease(port) != generation:
+        return None
+    try:
+        async with asyncio.timeout(.85):
+            facts = await port.rpc("facts")
+            if (not isinstance(facts, dict) or not port._snapshot_matches(facts, "harness")
+                    or facts.get("workPending") is not False):
+                return None
+            world, sampled = facts.get("dimension"), facts.get("sampledAt")
+            if (not isinstance(world, str) or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", world)
+                    or facts.get("worldKey", world) != world or type(sampled) is not int
+                    or not 0 <= time.time_ns() // 1_000_000 - sampled <= 10_000):
+                return None
+            # Public facts alone cannot confirm the boot token. This read requires
+            # the exact harness lease. Never infer idleness from a quiet scene.
+            scene = await port.rpc("battlefield")
+            if (not isinstance(scene, dict) or not port._snapshot_matches(scene, "harness")
+                    or scene.get("dimension", world) != world or scene.get("worldKey", world) != world
+                    or generation != lease(port) or not 0 <= time.time_ns() // 1_000_000 - sampled <= 10_000):
+                return None
+            return dict(worldKey=world, sampledAtMs=sampled, bodyReady=True)
+    except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+        return None
+
+
 async def walk_occupancy(port, action, receipt):
     """Optional live result annotation, never a journal update or license to retry."""
     if (action.name != DIRECT_WALK or not action.args.get("column") or receipt.request_id != action.request_id
@@ -158,15 +259,7 @@ async def walk_occupancy(port, action, receipt):
             or not isinstance(port, CorticoHostedPort)):
         return None
 
-    def lease():
-        if (port.attached and port.confirmed_initial_fence and port.lease_mode == "harness"
-                and port.owned_epoch == port.epoch and not port.stopping.is_set()
-                and not port.control_lock.locked() and (not port.walk_request or
-                    port.walk_request[1] != port.epoch and port.walk_request[2].done())):
-            return port.generation(), port.task_connection
-        return None
-
-    generation = lease()
+    generation = lease(port)
     if not generation:
         return None
     try:
@@ -178,14 +271,8 @@ async def walk_occupancy(port, action, receipt):
             original = port.mapped(await port.rpc("result", id=rid), rid)
             if original.status != "accepted" or (original.execution_id, original.text) != bound:
                 return None
-            facts = await port.rpc("facts")
-            if (not port._snapshot_matches(facts, "harness") or facts.get("workPending") is not False
-                    or facts.get("dimension") != action.args["dimension"]):
-                return None
-            # Public facts alone do not validate the boot token. This read
-            # requires the exact harness lease. Discard its scene payload.
-            if (not port._snapshot_matches(await port.rpc("battlefield"), "harness")
-                    or lease() != generation or fenced_launch(port, action) != bound):
+            facts = await native_idle(port, generation)
+            if (not facts or facts["worldKey"] != action.args["dimension"] or fenced_launch(port, action) != bound):
                 return None
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, sqlite3.Error):
         return None

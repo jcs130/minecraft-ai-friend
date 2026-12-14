@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -49,7 +50,7 @@ class Session(HostedSession):
         # battlefield is a read that verifies the exact harness boot and epoch.
         reply = await super().call_tool(tool, dict(args, op="heartbeat") if op == "battlefield" else args)
         if op == "facts":
-            reply.structuredContent.update(dict(workPending=False) | self.extra_facts)
+            reply.structuredContent.update(dict(workPending=False, sampledAt=time.time_ns() // 1_000_000) | self.extra_facts)
         if op == "observe":
             reply.structuredContent.update(self.observe_extra)
         if op == "battlefield" and self.after_read:
@@ -197,6 +198,117 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.assertEqual((view["request_id"], view["status"], view["terminal"], view["retry_allowed"]),
                          (RID, "unknown", False, False))
         self.assertEqual(view["walkOccupancy"]["target"], TARGET)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+        journal = hosted.ActionJournal(Path(self.file).parent / "cortico-actions.sqlite3")
+        try:
+            self.assertEqual(journal.receipt(BODY, RID), self.unknown)
+        finally:
+            journal.close()
+
+    async def test_restart_restores_identity_not_occupancy_and_never_polls_a_parked_walk(self):
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        rows = [dict(requestId=RID, target=TARGET)]
+        self.assertEqual(columns.restore(), rows)
+        self.assertIsNone(await columns.idle(self.port))  # latest ledger row is a successful stop
+        self.assertIsNone(UnresolvedColumns(self.journal, OWNER).conflict(TARGET))
+        before = self.journal.db.total_changes
+        proof = await columns.check_result(self.port, self.walk, self.unknown)
+        self.assertEqual(proof["state"], "released")
+        reads = self.session.ops.count(("result", RID))
+        for _ in range(10):
+            self.assertTrue((await columns.idle(self.port))["bodyReady"])
+        self.assertEqual(self.session.ops.count(("result", RID)), reads)
+        self.assertEqual(columns.conflict(TARGET), RID)
+        self.assertIsNone(columns.conflict(dict(TARGET, x=25)))
+        self.assertEqual(self.journal.db.total_changes, before)
+        self.assertEqual(columns.restore(), rows)
+        self.assertIsNone(await columns.idle(self.port))
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
+    async def test_finished_dispatch_task_requires_a_real_terminal_and_must_not_deadlock_later_idle(self):
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        self.assertTrue(await columns.check_result(self.port, self.walk, self.unknown))
+        self.port.ledger.begin("other_walk", "different", self.port.task_connection)
+        done = asyncio.create_task(asyncio.sleep(0))
+        self.port.walk_request = ("other_walk", self.port.epoch, done)
+        self.assertIsNone(await columns.idle(self.port))
+        await done
+        self.assertIsNone(await columns.idle(self.port))
+        self.port.ledger.save("other_walk", "completed", "arrived", None)
+        self.assertTrue((await columns.idle(self.port))["bodyReady"])
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+
+    async def test_ready_needs_a_new_native_sample_on_each_decision_even_after_stopped_result(self):
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        self.assertTrue(await columns.check_result(self.port, self.walk, self.unknown))
+        now = time.time_ns() // 1_000_000
+        for extra in ({"sampledAt": now-10001}, {"sampledAt": now+30000}, {"sampledAt": True},
+                      {"sampledAt": None}, {"workPending": True}, {"workPending": 0},
+                      {"worldKey": "minecraft:overworld"}, {"dimension": "minecraft:the_end"},
+                      {"dimension": None}, {"epoch": self.port.epoch+1}, {"roleUuid": OWNER}):
+            self.session.extra_facts = extra
+            self.assertIsNone(await columns.idle(self.port), extra)
+        self.session.extra_facts = {}
+        self.session.after_read = lambda: setattr(self.port, "lost", True)
+        self.assertIsNone(await columns.idle(self.port))
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+
+    async def test_stdio_reconnect_without_manual_input_keeps_same_target_blocked_and_progress_separate(self):
+        # Timed host probes read only the original receipt. Replay two model
+        # proposals through the real dispatch gate with an isolated actuator.
+        await self.stop("pause_after")
+        # The original stop already attempted a read in its own task window.
+        before_attach = self.session.ops.count(("result", RID))
+        frames = []
+        class Control:
+            attached = False
+            def __init__(self, body, config, journal, dispatching, emit):
+                self.emit = emit
+            def state(self): return "ready"
+            async def run(self, **kwargs):
+                self.emit({"control": "ready", "body": BODY})
+        history = []
+        async def act(action):
+            history.append(action.request_id)
+            return self.body.receipt(action.request_id, action.verb, "completed")
+        import queue
+        stream = queue.Queue()
+        def move(rid, dx):
+            return dict(op="act", request_id=rid, verb="move", args=dict(TARGET, x=TARGET["x"]+dx))
+        sequence = [
+            move("early_attempt", 20), dict(op="recovery_check"),
+            dict(op="result", request_id=RID), dict(op="recovery_check"),
+            move("repeat_walk", 0), move("overlapping_walk", 4),
+            dict(op="skill_submit", request_id="nested_walk", steps=[dict(skill="goto", at=[12,64,23])]),
+            move("busy_attempt", 20), move("independent_walk", 20),
+        ]
+        def emit(row):
+            frames.append(row)
+            if row.get("control") != "ready" and "id" not in row:
+                return
+            index = row.get("id", -1) + 1
+            self.session.extra_facts = {"workPending": index == 7}
+            stream.put(json.dumps(dict(id=index, **sequence[index])) + "\n" if index < len(sequence) else "")
+        with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
+              patch.object(hosted, "Control", Control), patch.object(hosted, "send", emit),
+              patch.object(self.body, "act", act),
+              patch.object(hosted.sys, "stdin", SimpleNamespace(readline=lambda _: stream.get(timeout=3)))):
+            await hosted.serve(self.file)
+        self.assertEqual(next(row["pendingColumns"] for row in frames if "control" in row),
+                         [dict(requestId=RID, target=TARGET)])
+        data = {row["id"]:row["result"] for row in frames if "id" in row}
+        self.assertFalse(data[1]["idle"])
+        self.assertEqual((data[2]["status"], data[2]["walkOccupancy"]["effects"]), ("unknown", "unknown"))
+        self.assertTrue(data[3]["idleWork"]["bodyReady"])
+        for idx in (0, 4, 5, 6, 7):
+            self.assertEqual(data[idx]["original_request_id"], RID)
+            self.assertTrue(data[idx]["dispatch_skipped"])
+        self.assertEqual(history, ["independent_walk"])
+        self.assertEqual(data[8]["status"], "completed")
+        self.assertEqual(self.session.ops.count(("result", RID)) - before_attach, 1)
         self.assertEqual(self.session.ops.count(("call", RID)), 1)
         journal = hosted.ActionJournal(Path(self.file).parent / "cortico-actions.sqlite3")
         try:
