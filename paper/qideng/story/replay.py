@@ -15,19 +15,20 @@ from build import fetch
 from client import _readint, _varint
 
 
-def setup(args):
+def download(cache):
     filename = "BetonQuest-3.3.0.jar"
-    jar = fetch(args.cache / filename,
-                "https://cdn.modrinth.com/data/uVhukxY9/versions/GevYWxIb/" + filename,
-                "b4bd53d9c04138cd7a4b245c22b4dcccee162b52939a2cc5702563869584d508")
+    return fetch(cache / filename,
+                 "https://cdn.modrinth.com/data/uVhukxY9/versions/GevYWxIb/" + filename,
+                 "b4bd53d9c04138cd7a4b245c22b4dcccee162b52939a2cc5702563869584d508")
+
+
+def configure(plugins, jar):
     with zipfile.ZipFile(jar) as bundle:
         config = bundle.read("config.yml").decode("utf-8")
     config = config.replace("updater:\n  enabled: true", "updater:\n  enabled: false")
     config = config.replace("  automatic: true", "  automatic: false")
     if "updater:\n  enabled: false" not in config:
         raise ValueError("unexpected updater defaults")
-    lab = Lab(args, [jar])
-    plugins = lab.home / "plugins"
     (plugins / "bStats").mkdir()
     (plugins / "bStats/config.yml").write_text("enabled: false\n", "ascii")
     (plugins / "faststats").mkdir()
@@ -35,6 +36,12 @@ def setup(args):
     bq = plugins / "BetonQuest"
     shutil.copytree(ROOT / "examples/quest/QuestPackages", bq / "QuestPackages")
     (bq / "config.yml").write_text(config, "utf-8")
+
+
+def setup(args):
+    jar = download(args.cache)
+    lab = Lab(args, [jar])
+    configure(lab.home / "plugins", jar)
     return lab
 
 

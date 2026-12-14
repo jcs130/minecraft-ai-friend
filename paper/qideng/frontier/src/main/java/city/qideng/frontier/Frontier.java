@@ -1,0 +1,108 @@
+package city.qideng.frontier;
+
+import java.util.*;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.*;
+import org.bukkit.command.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.world.*;
+import org.bukkit.plugin.java.JavaPlugin;
+
+public final class Frontier extends JavaPlugin implements Listener {
+    private static World active;
+    private Valley terrain;
+    private Encounters encounters;
+    private Villages villages;
+    private boolean lab;
+
+    static boolean managed(World w) { return w != null && w==active; }
+
+    @Override public void onEnable() {
+        if (!getConfig().getBoolean("enabled") || !getConfig().contains("seed")
+            || getConfig().getString("world","").isBlank()) {
+            getLogger().warning("Missing explicit fresh-world configuration. Frontier inactive.");
+            return;
+        }
+        lab=Boolean.getBoolean("qideng.lab") && Bukkit.getIp().equals("127.0.0.1");
+        encounters=new Encounters(this);
+        villages=new Villages(this);
+        Bukkit.getPluginManager().registerEvents(this,this);
+        Bukkit.getPluginManager().registerEvents(new TownGuard(),this);
+    }
+
+    @EventHandler public void init(WorldInitEvent event) {
+        World w=event.getWorld();
+        if (w.getEnvironment()!=World.Environment.NORMAL) return;
+        if (active!=null || !w.getName().equals(getConfig().getString("world"))
+            || w.getSeed()!=getConfig().getLong("seed")) {
+            getLogger().warning("World or seed mismatch; not generating frontier in "+w.getName());
+            return;
+        }
+        active=w;
+        terrain=new Valley(w.getSeed());
+        w.getPopulators().add(terrain);
+        getLogger().info("FRONTIER enabled lab="+lab);
+    }
+
+    @EventHandler public void load(WorldLoadEvent event) {
+        if (!managed(event.getWorld())) return;
+        World w=event.getWorld();
+        var key=new NamespacedKey(this,"landing");
+        if (!w.getPersistentDataContainer().has(key)) {
+            w.setSpawnLocation(0,Layout.grade(0,0)+1,0,180);
+            w.getPersistentDataContainer().set(key,org.bukkit.persistence.PersistentDataType.BYTE,(byte)1);
+        }
+        villages.start();
+        encounters.start();
+        long biomes=Registry.BIOME.stream().filter(b -> b.getKey().getNamespace().equals("terralith")).count();
+        long sites=Registry.STRUCTURE.stream().filter(b -> Registry.STRUCTURE.getKeyOrThrow(b).getNamespace().equals("nova_structures")).count();
+        getLogger().info("FRONTIER ready biomes="+biomes+" structures="+sites);
+    }
+
+    @EventHandler public void hello(PlayerJoinEvent event) {
+        Player p=event.getPlayer();
+        if (managed(p.getWorld()) && !p.hasPlayedBefore()) {
+            p.sendMessage(Component.text("欢迎来到灯河。北行探遗迹，南行访工坊。输入 /trail 查阅驿路。",NamedTextColor.GOLD));
+            p.sendMessage(Component.text("空手潜行右键和店主聊聊，直接右键交易。向南走到 Z 58 即可建造。",NamedTextColor.AQUA));
+        }
+    }
+
+    @Override public void onDisable() {
+        if (active!=null) {
+            encounters.close();
+            villages.close();
+            active.getPopulators().remove(terrain);
+            active=null;
+        }
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command command,String label,String[] args) {
+        if (active==null) { sender.sendMessage("FRONTIER inactive"); return true; }
+        if (sender.hasPermission("qideng.frontier.inspect") && args.length>0) {
+            if (args[0].equals("status")) {
+                sender.sendMessage("FRONTIER "+villages.status()+" "+encounters.status());
+                return true;
+            }
+            if (lab && sender==Bukkit.getConsoleSender() && args[0].equals("audit")) {
+                Survey.run(active,args,sender);
+                return true;
+            }
+        }
+        Location from=sender instanceof Player p ? p.getLocation() : active.getSpawnLocation();
+        if (!managed(from.getWorld())) { sender.sendMessage("请回到灯河所在的主世界再查阅。"); return true; }
+        List<Site> sites=Layout.near(active.getSeed(),from.getBlockX(),from.getBlockZ());
+        String query=args.length==0?"":args[0];
+        sender.sendMessage(Component.text("灯河驿路   ·   酒馆与遗迹从南门进入",NamedTextColor.GOLD));
+        for (Site s:sites) {
+            if (query.isEmpty() ? s.kind()!=Kind.MARKET && s.kind()!=Kind.INN && s.kind()!=Kind.VAULT
+                : !s.kind().name().equalsIgnoreCase(query)) continue;
+            int dist=(int)Math.round(Math.hypot(from.getX()-s.x(),from.getZ()-s.z()));
+            sender.sendMessage(Component.text("  "+s.title()+"  "+s.x()+" / "+s.z()+"   "+dist+" 格",
+                s.kind()==Kind.VAULT?NamedTextColor.LIGHT_PURPLE:NamedTextColor.AQUA));
+        }
+        return true;
+    }
+}
