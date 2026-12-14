@@ -1,3 +1,4 @@
+import { validateMinecraftDoneChecks } from './done-checks.ts';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ToolDef } from './contracts.ts';
@@ -56,29 +57,6 @@ const VALID_ROLES = new Set<MinecraftTaskRole>(['builder', 'gatherer', 'explorer
 
 function publicStep({ text: _text, ...step }: MinecraftTaskStep): MinecraftTaskStep { return step; }
 
-function sanitizeDoneChecks(raw: unknown): MinecraftTaskDoneCheck[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const out: MinecraftTaskDoneCheck[] = [];
-  for (const item of raw.slice(0, 8)) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const obj = item as Record<string, unknown>;
-    if (obj.kind === 'inventory_at_least' && typeof obj.item === 'string' && obj.item.trim()
-      && typeof obj.count === 'number' && Number.isFinite(obj.count) && obj.count > 0) {
-      out.push({ kind: 'inventory_at_least', item: obj.item.trim(), count: Math.floor(obj.count) });
-    } else if (obj.kind === 'blueprint_complete' && typeof obj.key === 'string' && obj.key.trim()) {
-      out.push({ kind: 'blueprint_complete', key: obj.key.trim() });
-    } else if (obj.kind === 'blueprint_progress' && typeof obj.key === 'string' && obj.key.trim()) {
-      const minCursor = typeof obj.minCursor === 'number' && Number.isFinite(obj.minCursor) ? Math.floor(obj.minCursor) : undefined;
-      out.push({ kind: 'blueprint_progress', key: obj.key.trim(), ...(minCursor !== undefined ? { minCursor } : {}) });
-    } else if (obj.kind === 'reach_position' && Array.isArray(obj.at) && obj.at.length === 3
-      && obj.at.every(v => typeof v === 'number' && Number.isFinite(v))) {
-      const radius = typeof obj.radius === 'number' && Number.isFinite(obj.radius) && obj.radius > 0 ? obj.radius : undefined;
-      out.push({ kind: 'reach_position', at: [obj.at[0], obj.at[1], obj.at[2]], ...(radius !== undefined ? { radius } : {}) });
-    }
-  }
-  return out.length > 0 ? out : undefined;
-}
-
 /** One background goal per body. Native requests and game observations remain separate evidence. */
 export class MinecraftTaskWorker {
   private active?: string;
@@ -130,7 +108,7 @@ export class MinecraftTaskWorker {
     const doneCriteria = typeof startOptions?.doneCriteria === 'string' && startOptions.doneCriteria.trim()
       ? startOptions.doneCriteria.trim() : undefined;
     const role = startOptions?.role && VALID_ROLES.has(startOptions.role) ? startOptions.role : undefined;
-    const doneChecks = sanitizeDoneChecks(startOptions?.doneChecks);
+    const doneChecks = validateMinecraftDoneChecks(startOptions?.doneChecks);
     if (context && context.length > 1500) throw new Error('Task context exceeds 1500 characters.');
     if (doneCriteria && doneCriteria.length > 400) throw new Error('Task doneCriteria exceeds 400 characters.');
     const existing = this.job?.id === id ? this.job.entry : this.store.read(id);
@@ -138,6 +116,9 @@ export class MinecraftTaskWorker {
     if (existing) {
       if (run !== existing.snapshot.run) throw new Error('Body run does not own this goal');
       if (existing.goal !== goal) throw new Error('Task ID already has a different goal');
+      if (JSON.stringify(validateMinecraftDoneChecks(existing.doneChecks)) !== JSON.stringify(doneChecks)
+          || existing.doneCriteria !== doneCriteria || existing.role !== role || existing.context !== context)
+        throw new Error('Task ID already has different doneChecks, criteria, role or context.');
       return this.snapshot(existing);
     }
     if (run !== this.body.journal.run) throw new Error('Body run changed. Reconcile the original task before starting a new one.');
@@ -159,7 +140,7 @@ export class MinecraftTaskWorker {
       ...(role ? { role } : {}),
       ...(context ? { context } : {}),
       ...(doneCriteria ? { doneCriteria } : {}),
-      ...(doneChecks ? { doneChecks } : {}),
+      ...(doneChecks.length ? { doneChecks } : {}),
       snapshot: { id, run, status: 'running', result: null },
       steps: [],
       windowCount: 1,
@@ -195,6 +176,9 @@ export class MinecraftTaskWorker {
         unresolvedWrites.push(`${step.tool}(${step.requestId})`);
       }
     }
+    if (reconciledSteps.some(step => step.tool === this.body.toolPrefix + '_body' && step.requiresBody
+        && (!step.returned || step.execution?.terminal === false)))
+      throw new Error('Reconcile the original body request ID before resuming this task.');
     const priorRun = stored.snapshot.run;
     const steering = [...(stored.steering ?? []), ...(cleanInstruction ? [cleanInstruction] : [])].slice(-6);
     const resumeParts: string[] = [];
@@ -437,7 +421,7 @@ export class MinecraftTaskWorker {
     this.checkReady();
     const state = this.body.executionState();
     const revision = this.body.currentFacts()?.world?.revision;
-    if (state.activeCount || state.detachedCount || state.pendingCalls || state.pendingTactics || this.body.pendingBarrier())
+    if (state.pendingCalls || state.pendingTactics || this.body.pendingBarrier())
       throw new Error('Wait for outstanding native work before reconciling this goal.');
     const release = this.body.reserveTaskBody?.({});
     if (release === null) throw new Error('Another controller owns this body');
@@ -449,13 +433,20 @@ export class MinecraftTaskWorker {
       signal.throwIfAborted();
       for (const step of steps) {
         if (!step.execution || step.execution.terminal) continue;
-        const terminal = await this.body.readTaskTerminal?.(run, step.execution.kind, step.execution.id, signal);
+        const live = step.tool === this.body.toolPrefix + '_body'
+          ? await this.body.pollTaskTerminal?.(step.execution.kind, step.execution.id, signal) : null;
+        const terminal = live ?? await this.body.readTaskTerminal?.(run, step.execution.kind, step.execution.id, signal);
         if (terminal) {
           const { kind, id, phase } = terminal;
           step.execution = { kind, id, phase, terminal: true };
+          if (live) { step.returned = true; step.failed = phase !== 'completed'; }
           step.text = capModelText(JSON.stringify(terminal), 3200);
         }
       }
+      const outstanding = this.body.executionState();
+      if (outstanding.activeCount || outstanding.detachedCount || outstanding.pendingCalls || outstanding.pendingTactics
+          || steps.some(step => step.tool === this.body.toolPrefix + '_body' && step.requiresBody && (!step.returned || step.execution?.terminal === false)))
+        throw new Error('Wait for outstanding native work before reconciling this goal.');
       let verified: MinecraftTaskVerification = false;
       if (entry.before && this.options.verify) {
         await awaitTaskRead(this.body.refreshFacts(signal), signal);
@@ -583,15 +574,15 @@ export const MINECRAFT_TASK_AGENT_TOOL = {
       description: 'Optional machine-verifiable completion checks (inventory_at_least, blueprint_complete, blueprint_progress, reach_position).',
       items: {
         type: 'object',
-        required: ['kind'],
+        required: ['kind'], additionalProperties: false,
         properties: {
           kind: { type: 'string', enum: ['inventory_at_least', 'blueprint_complete', 'blueprint_progress', 'reach_position'] },
           item: { type: 'string' },
           count: { type: 'integer', minimum: 1 },
           key: { type: 'string' },
-          minCursor: { type: 'integer', minimum: 0 },
+          minCursor: { type: 'integer', minimum: 1 },
           at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
-          radius: { type: 'number', minimum: 1 },
+          radius: { type: 'number', exclusiveMinimum: 0 },
         },
       },
     },
@@ -639,7 +630,7 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
               context: typeof args.context === 'string' ? args.context : undefined,
               doneCriteria: typeof args.doneCriteria === 'string' ? args.doneCriteria : undefined,
               role: typeof args.role === 'string' && VALID_ROLES.has(args.role as MinecraftTaskRole) ? args.role as MinecraftTaskRole : undefined,
-              doneChecks: sanitizeDoneChecks(args.doneChecks),
+              doneChecks: validateMinecraftDoneChecks(args.doneChecks),
             });
             if (!existing && options.onSettled) {
               void worker.settled(id, snapshot.run).then(result => options.onSettled!(id, result))
@@ -663,7 +654,7 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
           case 'cancel': snapshot = worker.cancel(id, run); break;
           case 'wait': snapshot = await worker.wait(id, run, Number(args.waitMs ?? 30000), context.signal); break;
           case 'reconcile': snapshot = await worker.reconcile(id, run, context.signal); break;
-          default: snapshot = worker.status(id, run) ?? worker.inspectTicket(id);
+          default: snapshot = worker.status(id, run) ?? (args.run === undefined ? worker.inspectTicket(id) : null);
         }
         if (!snapshot) return { failed: true, text: 'Unknown task id in this body run.' };
         return { text: JSON.stringify(snapshot), data: snapshot };

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseSteps, SKILL_NAMES } from '../../../agent-mc-world/core/skills.ts';
+import { classifyWake } from '../../../agent-mc-world/src/client/context-budget.ts';
 import { MAID_TOOL, maidCommand } from '../../../../paper/integrations/touhou-maids/agent/maid-port.mjs';
 import { classifyMineflayerEvent, decodeMcbotFrame, encodeMcbotFrame, MaidBodyAdapter, MCBOT_TOOLS, McbotNumenPort, MineflayerBodyAdapter,
   NumenBodyAdapter, numenHostedAdapter, toMcEvent, type ActionVerb, type BodyEvent, type MineflayerClientLike } from '../../src/index.ts';
@@ -59,6 +60,20 @@ describe('mineflayer adapter ↔ agent-mc-world', () => {
     const bad = await body.act({ verb: 'native', name: 'skill:goto', args: { at: 'nowhere?' } });
     expect(bad.status).toBe('rejected');
     expect(calls.length).toBe(1);
+  });
+
+  it('preserves wake metadata for mentions, incoming whispers and outgoing chat', () => {
+    const wake = (meta: Record<string, unknown>, text = 'Komi', type = 'minecraft.chat') => {
+      const event = classifyMineflayerEvent({ type, text, meta, ts: '' }, 'Komi');
+      return classifyWake({ type: 'minecraft.chat', text, meta: event.data }, { selfNames: ['Komi'] });
+    };
+    expect(wake({ uname: 'Steve' })).toEqual({ category: 'mention', wake: true });
+    expect(wake({ uname: 'Steve', address: 'other' })).toEqual({ category: 'ambient', wake: false });
+    expect(wake({ uname: 'Steve', channel: 'private' })).toEqual({ category: 'whisper', wake: true });
+    expect(wake({ uname: 'Steve' }, '[MC 私聊] Steve: hello')).toEqual({ category: 'whisper', wake: true });
+    expect(wake({ uname: 'Steve', direction: 'outgoing', channel: 'private' })).toEqual({ category: 'self', wake: false });
+    expect(wake({ uname: 'KOMI', channel: 'private' })).toEqual({ category: 'self', wake: false });
+    expect(wake({}, 'hello', 'minecraft.chat.sent')).toEqual({ category: 'self', wake: false });
   });
 
   it('snapshot parses the client fact parts; events are classified from real envelope shapes', async () => {
@@ -150,8 +165,14 @@ describe('numen adapters ↔ numen-hosting / mcbot', () => {
       for (const k of Object.keys(native)) expect(MCBOT_TOOLS[tool]!.args).toContain(k);
     }
     expect((await body.act({ verb: 'follow', args: { player: 'Bob' } })).status).toBe('rejected');
-    expect((await body.stop()).status).toBe('completed');
+    // cancel_ack is submission only. These jobs have no terminal event yet.
+    expect((await body.stop()).status).toBe('unknown');
     expect(server.sent.at(-1)!.kind).toBe('cancel');
+    server.finishJobs();
+    await until(() => body.health().counters.completed >= cases.length);
+    expect((await body.act({ verb: 'inventory' })).status).toBe('completed');
+    expect(server.sent.at(-2)!.kind).toBe('task_begin');
+    expect((await body.stop()).status).toBe('completed');
     await body.destroy();
     expect(server.sent.at(-1)!.kind).toBe('task_end');
   });
@@ -196,6 +217,7 @@ describe('maid adapter ↔ touhou-maids maid-port', () => {
     send('lifecycle', 'rec-1', { maidId: MAID, lifeState: 'alive', recovery: { name: 'Sakuya', persisted: true } });
     await until(() => events.length >= 3);
     expect(events.map(e => e.kind)).toEqual(['dialogue', 'death', 'respawn']);
+    expect(events[0]!.data).toMatchObject({ speaker: 'Visitor', player: 'Visitor', uname: 'Visitor', outgoing: false });
     const mc = toMcEvent(events[1]!, body);
     expect(mc.event).toMatchObject({ type: 'minecraft.event', meta: { death: { position: { x: 1, y: 2, z: 3 } } } });
     expect(mc.facts()).toMatchObject({ experience: { scope: { realm: 'qd', account: `maid:${MAID}` } } });

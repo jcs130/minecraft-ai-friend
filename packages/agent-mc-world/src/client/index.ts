@@ -1,3 +1,6 @@
+export { validateMinecraftDoneChecks } from './done-checks.ts';
+export * from './body-contract.ts';
+export { createBodyAdapterWorld } from './body-world.ts';
 /// <reference path="../../core/pathfinder-lib.d.ts" />
 export { compareSelfSkin, type SkinSelection } from '../appearance.ts';
 export { skinsRestorerCommandKind, skinsRestorerRestoreCommand } from '../skinsrestorer.ts';

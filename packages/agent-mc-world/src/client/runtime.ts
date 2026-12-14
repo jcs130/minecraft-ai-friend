@@ -101,6 +101,8 @@ export type ClientEnvironment = World & {
   publishAgentActivity?(value: unknown): void;
   requestFacts?(): unknown;
   disclosureSceneHint?(): 'mc-building' | null | undefined;
+  bodyExecutionId?(requestId: string): string | null;
+  pollTaskTerminal?(kind: ExecutionReceipt['kind'], id: string, signal: AbortSignal): Promise<ExecutionReceipt | null>;
   refreshFacts?(signal: AbortSignal): Promise<void>;
   connectionReadiness?(): { ready: boolean; phase: string; disconnectStopsBody?: boolean } | null;
 };
@@ -672,6 +674,21 @@ export class MinecraftAgentClient {
 
   task(kind: ExecutionReceipt['kind'], id: string) { return this.executions.get(`${kind}:${id}`) ?? null; }
 
+  bodyExecutionId(requestId: string) { return this.world.bodyExecutionId?.(requestId) ?? null; }
+
+  /** Read-only adapter lookup, also for bodies with no push transport. */
+  async pollTaskTerminal(kind: ExecutionReceipt['kind'], id: string, signal: AbortSignal): Promise<ExecutionReceipt | null> {
+    const previous = this.task(kind, id);
+    if (previous?.terminal) return previous;
+    if (!this.world.pollTaskTerminal || this.phase !== 'started') return null;
+    const epoch = this.epoch;
+    const result = await this.world.pollTaskTerminal(kind, id, signal);
+    signal.throwIfAborted();
+    if (!result?.terminal || result.id !== id || result.kind !== kind || this.epoch !== epoch) return null;
+    this.recordExecution(result, epoch);
+    return result;
+  }
+
   /** Recover an exact original native receipt from this body's scoped event journal. */
   async readTaskTerminal(run: string, kind: ExecutionReceipt['kind'], id: string, signal: AbortSignal): Promise<ExecutionReceipt | null> {
     let after = 0;
@@ -817,7 +834,7 @@ export class MinecraftAgentClient {
     const replay = this.requests.read(callId, signature);
     if (replay) return replay;
     if (characterTool && args.action==='switch') this.assertManagedAction();
-    const stopping = name === `${this.toolPrefix}_stop`;
+    const stopping = name === this.toolPrefix + '_stop' || (name === this.toolPrefix + '_body' && args.op === 'stop');
     const tactics = [...this.tacticCalls.values()].filter(c => c.pending);
     if (tactics.length && !stopping && !characterTool && !outOfTurn) throw new Error('Wait for or cancel the pending host tactic before a planner tool');
     if (this.closingTurn && !stopping && !outOfTurn && !isTaskManaged) throw new Error('Decision turn is ending');

@@ -14,6 +14,8 @@ import type { NumenBodyFacts, NumenBodyPort } from '../../../agent-mc-world/src/
 import { ArgumentError, BaseBodyAdapter, hasXyz, newRequestId, only, optInt, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot, NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
+import { observation } from './observation.ts';
+import { chatIdentity } from './chat.ts';
 
 export type { NumenBodyPort, NumenBodyFacts };
 type ToolOutcomeLike = Awaited<ReturnType<NumenBodyPort['call']>>;
@@ -100,7 +102,6 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private resultTimer: ReturnType<typeof setInterval> | null = null;
   private offPort: (() => void) | null = null;
-  private dispatchedWhileBusy = new Set<string>();
   private polling = false;
 
   constructor(private readonly options: NumenAdapterOptions) { super(options.now); this.port = options.port; }
@@ -137,7 +138,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       limits: [
         ...(this.transport === 'numen-hosted' ? ['Body-neutral movement/combat need Lua programs (native lua) written from the Numen guide; no fixed verb mapping.', 'No stop op through hosted_body: stopping is a hosting mode switch (paused) by the coordinator.'] : []),
         'Perception is sampled (facts every pollMs), not a native event stream; get_events stays with the native brain/inbox.',
-        'Accepted (partial) requests settle via port.result or when facts report no pending native work (inferred).',
+        'Idle is not completion. Accepted requests settle via their original receipt or a matching terminal event.',
       ] };
   }
 
@@ -184,9 +185,10 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       if (!f) return;
       const id = this.port.identity;
       if (f.uuid !== id.uuid || f.server !== id.server) { this.setState('error', 'Numen facts identity mismatch; stopped using this body'); this.stopPolling(); return; }
+      if (!observation(f.sampledAt, this.now()).current || f.sampledAt < (this.lastFacts?.sampledAt ?? 0)) return;
       this.diffFacts(this.lastFacts, f);
       this.lastFacts = f;
-      if (!f.workPending) this.settleIdle();
+      if (f.workPending === false) await this.reconcileAccepted();
     } catch (error) { this.fail(error); } finally { this.polling = false; }
   }
 
@@ -201,20 +203,13 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
     else if (f.position.some((v, i) => Math.abs(v - prev.position[i]!) >= 4)) this.emit({ kind: 'position', at, text: `位置 [${f.position.join(',')}]`, data: { position: f.position } });
   }
 
-  private settleIdle(): void {
-    for (const id of this.dispatchedWhileBusy) {
-      this.dispatchedWhileBusy.delete(id);
-      this.settle(id, 'completed', 'Numen reports no pending native work for this body (inferred completion; verify effects).', { inferred: 'workPending=false' });
-    }
-  }
-
   private async reconcileAccepted(): Promise<void> {
     for (const r of [...this.receipts.values()]) {
       if (r.terminal) continue;
       try {
         const out = await this.port.result(r.requestId);
-        const status = stateOf(out);
-        if (status !== 'accepted') { this.dispatchedWhileBusy.delete(r.requestId); this.settle(r.requestId, status, out.text, out.data); }
+        const status = stateOf(out, r.requestId);
+        if (status !== 'accepted') this.settle(r.requestId, status, out.text, out.data);
       } catch (error) { this.fail(error); }
     }
   }
@@ -222,14 +217,16 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   private onPortEvent(e: NumenPortEvent): void {
     if (e.requestId && e.state) {
       const status = e.state === 'completed' ? 'completed' : e.state === 'unknown' ? 'unknown' : 'failed';
-      this.dispatchedWhileBusy.delete(e.requestId);
       this.settle(e.requestId, status, e.text, e.data, e.raw);
       return;
     }
     if (e.kind === 'death' && this.state === 'ready') this.state = 'dead';
     if (e.kind === 'respawn' && this.state === 'dead') this.state = 'ready';
     if (e.kind === 'connection' && e.data.connected === false && this.state !== 'destroyed') this.setState('reconnecting', e.text);
-    this.emit({ kind: e.kind, text: e.text, data: e.data, raw: e.raw });
+    const conversation = ['chat', 'whisper', 'dialogue', 'player_join', 'player_leave'].includes(e.kind);
+    const data = conversation ? { ...e.data, ...chatIdentity(e.data, this.port.identity.name),
+      ...(e.kind === 'whisper' ? { channel: 'private' } : {}) } : e.data;
+    this.emit({ kind: e.kind, text: e.text, data, raw: e.raw });
   }
 
   protected async doAct(action: BodyAction & { verb: ActionVerb; requestId: string }, signal?: AbortSignal): Promise<ActionReceipt> {
@@ -247,15 +244,14 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       tool = m.tool; args = m.map(action.args ?? {});
     }
     const out = await this.port.call({ id: action.requestId, tool, args, ...(signal ? { signal } : {}) });
-    const status = stateOf(out);
-    if (status === 'accepted') this.dispatchedWhileBusy.add(action.requestId);
+    const status = stateOf(out, action.requestId);
     return this.receipt(action.requestId, action.verb, status, out.text, { executionId: action.requestId, ...(out.data ? { data: out.data } : {}) });
   }
 
   protected async doResult(requestId: string, signal?: AbortSignal): Promise<ActionReceipt | null> {
     const known = this.receipts.get(requestId);
     const out = await this.port.result(requestId, signal);
-    const status = stateOf(out);
+    const status = stateOf(out, requestId);
     return this.receipt(requestId, known?.verb ?? 'native', status, out.text, { executionId: requestId, ...(out.data ? { data: out.data } : {}) });
   }
 
@@ -271,19 +267,31 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       this.port.observe(signal).catch(() => null),
       this.port.battlefield ? this.port.battlefield(signal).catch(() => null) : Promise.resolve(null),
     ]);
-    if (f) this.lastFacts = f;
-    return { sampledAt: this.now().toISOString(), lifeState: f ? (f.health > 0 ? 'alive' : 'dead') : 'unknown',
-      position: f ? { x: f.position[0], y: f.position[1], z: f.position[2] } : null, dimension: f?.dimension ?? null,
-      health: f?.health ?? null, maxHealth: f?.maxHealth ?? null, food: f?.food ?? null, inventory: null, entities: b ?? null,
-      text: o?.text ?? null, raw: { facts: f, observe: o } };
+    signal?.throwIfAborted();
+    const id = this.port.identity;
+    if ([f, o].some(v => v && (v.uuid !== id.uuid || v.server !== id.server)))
+      throw new Error('Numen snapshot identity mismatch');
+    const now = this.now();
+    const { sampledAt, current } = observation(f ? f.sampledAt : o?.sampledAt, now, {
+      position: f?.position?.length === 3 ? { x: f.position[0], y: f.position[1], z: f.position[2] } : null,
+      health: f?.health, food: f?.food, dimension: f?.dimension,
+    });
+    if (current && f && f.sampledAt >= (this.lastFacts?.sampledAt ?? 0)) this.lastFacts = f;
+    return { sampledAt, lifeState: current?.health == null ? 'unknown' : current.health > 0 ? 'alive' : 'dead',
+      position: current?.position ?? null, dimension: current?.dimension ?? null, health: current?.health ?? null,
+      maxHealth: current && f && Number.isFinite(f.maxHealth) ? f.maxHealth : null, food: current?.food ?? null,
+      inventory: null, entities: b && observation(b.sampledAt, now).current ? b : null,
+      text: o && observation(o.sampledAt, now).current ? o.text : null, raw: { facts: f, observe: o } };
   }
 
   protected healthExtra() { return { extra: { transport: this.transport, catalog: this.catalog.map(t => t.name), workPending: this.lastFacts?.workPending ?? null } }; }
 }
 
 /** numen-hosting receipt states (completed/partial/blocked/cancelled/unknown) → unified status. */
-export function stateOf(out: ToolOutcomeLike): Exclude<ActionReceipt['status'], 'rejected' | 'unsupported' | 'blocked_by_safety'> {
-  const s = (out.meta as { state?: string } | undefined)?.state;
+export function stateOf(out: ToolOutcomeLike, requestId?: string): Exclude<ActionReceipt['status'], 'rejected' | 'unsupported' | 'blocked_by_safety'> {
+  const meta = out.meta as { state?: string; requestId?: string } | undefined;
+  if (requestId && meta?.requestId !== undefined && meta.requestId !== requestId) return 'unknown';
+  const s = meta?.state;
   if (s === 'completed') return 'completed';
   if (s === 'partial' || s === 'pending') return 'accepted';
   if (s === 'unknown') return 'unknown';

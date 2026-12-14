@@ -1,3 +1,4 @@
+import { validateMinecraftDoneChecks } from './done-checks.ts';
 import { randomUUID } from 'node:crypto';
 import type {
   MinecraftTaskBodyPort,
@@ -9,14 +10,14 @@ import type {
 
 function readInventoryCounts(facts: MinecraftTaskVerificationInput['after']): Record<string, number> {
   const inv = (facts?.observation as { inventory?: unknown } | null | undefined)?.inventory;
-  const out: Record<string, number> = {};
+  const out: Record<string, number> = Object.create(null);
   if (!inv || typeof inv !== 'object') return out;
   if (Array.isArray(inv)) {
     for (const item of inv) {
       if (item && typeof item === 'object'
         && typeof (item as { name?: unknown }).name === 'string'
         && typeof (item as { count?: unknown }).count === 'number'
-        && (item as { count: number }).count > 0) {
+        && Number.isSafeInteger((item as { count: number }).count) && (item as { count: number }).count > 0) {
         const name = (item as { name: string }).name.replace(/^minecraft:/u, '');
         out[name] = (out[name] ?? 0) + (item as { count: number }).count;
       }
@@ -24,7 +25,7 @@ function readInventoryCounts(facts: MinecraftTaskVerificationInput['after']): Re
     return out;
   }
   for (const [key, value] of Object.entries(inv as Record<string, unknown>)) {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
       out[key.replace(/^minecraft:/u, '')] = value;
     }
   }
@@ -34,43 +35,32 @@ function readInventoryCounts(facts: MinecraftTaskVerificationInput['after']): Re
 function readPosition(facts: MinecraftTaskVerificationInput['after']): [number, number, number] | null {
   const pos = (facts?.observation as { position?: { x?: unknown; y?: unknown; z?: unknown } } | null | undefined)?.position;
   if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number' || typeof pos.z !== 'number') return null;
-  return [pos.x, pos.y, pos.z];
+  return [pos.x, pos.y, pos.z].every(Number.isFinite) ? [pos.x, pos.y, pos.z] : null;
 }
 
-function parseBlueprintStatusFromQuery(text: string, key: string): {
-  found: boolean;
-  completed: boolean;
-  cursor?: number;
-  total?: number;
-  percent?: number;
-} {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  const line = text.split(/\r?\n/u).find(l => new RegExp(`(?:「${escaped}」|\\b${escaped}\\b)`, 'u').test(l));
-  if (!line) return { found: false, completed: false };
-  const completed = /已施工完|100%/u.test(line);
-  const ratio = line.match(/进度\s*(\d+)\s*\/\s*(\d+)/u);
-  const pct = line.match(/(\d+)\s*%/u);
-  return {
-    found: true,
-    completed,
-    ...(ratio ? { cursor: Number(ratio[1]), total: Number(ratio[2]) } : {}),
-    ...(pct ? { percent: Number(pct[1]) } : {}),
-  };
+/** Use the bound site record, never a rounded percentage or a name in another row's prose. */
+function blueprintStatus(rows: unknown, key: string) {
+  if (!Array.isArray(rows)) return null;
+  const matches = rows.filter(row => row?.key === key);
+  if (matches.length !== 1) return null;
+  const { cursor, total, completed, percent } = matches[0];
+  if (!Number.isSafeInteger(cursor) || !Number.isSafeInteger(total) || total < 1 || cursor < 0 || cursor > total) return null;
+  return { completed: completed === true && percent === 100, cursor, total };
 }
 
 /**
  * Grounded mechanical verifier for Focused Ticket Workers:
  * - Evaluates structured `doneChecks` (`inventory_at_least`, `reach_position`, `blueprint_complete`, `blueprint_progress`)
  *   against live refreshed facts & read-only blueprint queries.
- * - When `doneChecks` is absent, refuses premature completion on intermediate steps (`trigger === 'step'`)
- *   and guards `worker_finish` against unrecovered failed/blocked final steps.
+ * - Without `doneChecks`, a finish is a report only. A successful step or a fresh
+ *   snapshot cannot establish an arbitrary goal, including during reconciliation.
  */
 export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNullable<MinecraftTaskOptions['verify']> {
   return async (input, signal): Promise<MinecraftTaskVerification> => {
-    const checks: readonly MinecraftTaskDoneCheck[] = input.doneChecks ?? [];
+    const checks: readonly MinecraftTaskDoneCheck[] = validateMinecraftDoneChecks(input.doneChecks);
     const trigger = input.trigger ?? 'finish';
     if (checks.length === 0) {
-      if (trigger === 'step') return false;
+      if (trigger !== 'finish') return false;
       const last = input.steps.at(-1);
       const lastFailed = last && (last.failed === true || last.execution?.phase === 'blocked' || last.execution?.phase === 'rejected');
       if (lastFailed) {
@@ -79,30 +69,22 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
           feedback: `最后一步 ${last.tool} 执行失败/受阻（${(last.text ?? last.execution?.phase ?? 'failed').slice(0, 140)}），尚未恢复成功；请先解决或通过观察确认目标确实已达成后再调用 worker_finish，否则调用 worker_blocked。`,
         };
       }
-      const pos = readPosition(input.after);
       return {
-        verified: true,
-        evidence: {
-          verifiedBy: 'grounded_steps_and_facts',
-          stepsTotal: input.steps.length,
-          ...(pos ? { endPos: pos.map(v => Math.round(v * 10) / 10) } : {}),
-        },
+        verified: false,
+        reportOnly: true,
+        feedback: 'No independent completion checks were supplied.',
       };
     }
 
     const inv = readInventoryCounts(input.after);
     const pos = readPosition(input.after);
-    let bpQueryText: string | null = null;
-    const ensureBlueprintQuery = async (): Promise<string> => {
-      if (bpQueryText !== null) return bpQueryText;
-      const bpTool = `${body.toolPrefix}_blueprint`;
-      if (!body.tools().some(t => t.name === bpTool)) {
-        bpQueryText = '';
-        return bpQueryText;
-      }
-      const res = await body.call(bpTool, {}, { requestId: `task-verify:${randomUUID()}`, signal, workerCall: true });
-      bpQueryText = res.text ?? '';
-      return bpQueryText;
+    let blueprintRows: unknown;
+    const ensureBlueprintQuery = async () => {
+      if (blueprintRows !== undefined) return blueprintRows;
+      const bpTool = body.toolPrefix + '_blueprint';
+      if (!body.tools().some(t => t.name === bpTool)) return [];
+      const res = await body.call(bpTool, {}, { requestId: 'task-verify:' + randomUUID(), signal, workerCall: true });
+      return blueprintRows = res.failed ? [] : res.data?.blueprintProgress ?? [];
     };
 
     const failures: string[] = [];
@@ -111,7 +93,7 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
       if (check.kind === 'inventory_at_least') {
         const key = check.item.replace(/^minecraft:/u, '');
         const have = inv[key] ?? 0;
-        if (have < check.count) {
+        if (!Number.isSafeInteger(have) || have < check.count) {
           failures.push(`背包 ${key} 当前仅 ${have}/${check.count}（还差 ${check.count - have}）`);
         } else {
           passed.push({ kind: check.kind, item: key, have, required: check.count });
@@ -129,22 +111,20 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
           }
         }
       } else if (check.kind === 'blueprint_complete' || check.kind === 'blueprint_progress') {
-        const queryText = await ensureBlueprintQuery();
-        const status = parseBlueprintStatusFromQuery(queryText, check.key);
-        if (!status.found) {
+        const status = blueprintStatus(await ensureBlueprintQuery(), check.key);
+        if (!status) {
           failures.push(`未在当前蓝图列表找到「${check.key}」`);
         } else if (check.kind === 'blueprint_complete') {
           if (!status.completed) {
-            const detail = status.cursor !== undefined && status.total !== undefined
-              ? `${status.cursor}/${status.total}` : `${status.percent ?? 0}%`;
+            const detail = status.cursor + '/' + status.total;
             failures.push(`蓝图「${check.key}」尚未完工（当前进度 ${detail}）`);
           } else {
             passed.push({ kind: check.kind, key: check.key, completed: true });
           }
         } else {
           const minCursor = check.minCursor ?? 1;
-          const cur = status.cursor ?? (status.completed ? minCursor : 0);
-          if (!status.completed && cur < minCursor) {
+          const cur = status.cursor;
+          if (cur < minCursor) {
             failures.push(`蓝图「${check.key}」游标当前 ${cur}，未达到目标游标 ${minCursor}`);
           } else {
             passed.push({ kind: check.kind, key: check.key, cursor: cur, minCursor, completed: status.completed });

@@ -70,7 +70,9 @@ export function createHarnessTools(api: HarnessApi): HarnessToolDef[] {
     {
       name: 'harness_control', tags: ['write'], bodyControl: 'independent', readOnlyCall: args => args.action === 'list' || args.action === 'get',
       description: 'Manage intents: pause | resume | cancel | update (goal/priority/constraints) | get | list. '
-        + 'pause/resume without intent_id pauses/resumes the whole harness executor.',
+        + 'pause/resume without intent_id pauses/resumes the whole harness executor. '
+        + 'For a pending unknown result, resume with intent_id only queries the original receipt. '
+        + 'done means steps ended; verify the game goal separately.',
       parameters: { type: 'object', required: ['action'], additionalProperties: false, properties: {
         action: { enum: ['pause', 'resume', 'cancel', 'update', 'get', 'list'] }, intent_id: { type: 'string' },
         reason: { type: 'string', maxLength: 200 }, goal: { type: 'string', maxLength: 500 }, priority, constraints,
@@ -82,13 +84,19 @@ export function createHarnessTools(api: HarnessApi): HarnessToolDef[] {
           switch (args.action) {
             case 'pause': return { text: json({ ok: true, intent: await api.pause(id, reason) }) };
             case 'resume': return { text: json({ ok: true, intent: await api.resume(id) }) };
-            case 'cancel': if (!id) return fail('intent_id required'); return { text: json({ ok: true, intent: await api.cancel(id, reason) }) };
+            case 'cancel': {
+              if (!id) return fail('intent_id required');
+              const intent = await api.cancel(id, reason);
+              const ok = intent.state === 'cancelled';
+              return { text: json({ ok, intent }), ...(!ok ? { failed: true as const } : {}) };
+            }
             case 'update': if (!id) return fail('intent_id required');
               return { text: json({ ok: true, intent: await api.updateIntent(id, { goal: args.goal as string | undefined,
                 priority: args.priority as never, constraints: args.constraints as never }) }) };
             case 'get': if (!id) return fail('intent_id required'); return { text: json({ intent: api.getIntent(id) }) };
             case 'list': return { text: json({ intents: api.listIntents({ states: Array.isArray(args.states) ? args.states as IntentState[] : undefined, limit: 20 })
-              .map(i => ({ id: i.id, goal: i.goal, state: i.state, priority: i.priority, reason: i.reason })) }) };
+              .map(i => ({ id: i.id, goal: i.goal, state: i.state, priority: i.priority, reason: i.reason,
+                goalCompleted: false, ...(i.pending ? { pending: i.pending } : {}) })) }) };
             default: return fail('unknown action');
           }
         } catch (error) { return fail(error); }

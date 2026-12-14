@@ -56,6 +56,7 @@ export function classifyWake(event: Pick<EventEnvelope, 'type' | 'text'> & Parti
     const mentioned = names.some(name => body.includes(name) || body.includes('@' + name));
     return decide(mentioned ? 'mention' : 'chat-other');
   }
+  if (kind === 'action_result' && event.execution?.kind === 'task' && event.execution.terminal) return decide('task');
   if (event.trigger === 'piggyback') return { wake: false, category: 'piggyback' };
   if(kind==='event'){
     const need=event.meta?.nutritionNeed as {schema?:string;urgency?:string;food?:unknown}|undefined;

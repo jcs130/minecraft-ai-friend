@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { classifyWake } from '../../agent-mc-world/src/client/context-budget.ts';
 import type { McEventLike } from 'agent-mc-memory';
 import type { HarnessEvent, HarnessEventKind } from './types.ts';
 
@@ -65,17 +66,19 @@ export function classifyBodyEvent(event: McEventLike, self: string): Draft | nul
   }
   const exec = event.execution;
   if (exec?.kind === 'task' && exec.terminal) {
+    if (exec.phase === 'unknown') return mk('body', 3, `任务 ${exec.id} 结果未知，请按原 ID 核对`,
+      { executionId: exec.id, phase: exec.phase, retryAllowed: false, goalCompleted: false });
     const ok = exec.phase === 'completed';
     return mk(ok ? 'task_completed' : 'task_failed', ok ? 2 : 3, `任务 ${exec.id} ${exec.phase}：${event.text}`,
-      { executionId: exec.id, phase: exec.phase });
+      { executionId: exec.id, phase: exec.phase, goalCompleted: false });
   }
   if (event.type === 'minecraft.event') {
     const level = /升到\s*(\d{1,5})\s*级/.exec(event.text);
     if (level) return mk('skill', 2, `等级提升到 ${level[1]}`, { level: Number(level[1]) });
   }
-  if (event.type === 'minecraft.chat' && uname && uname !== self && meta.channel !== 'system') {
-    const whisper = /^\[MC 私聊\]/.test(event.text);
-    const mention = event.text.toLowerCase().includes(self.toLowerCase());
+  if (event.type === 'minecraft.chat' && uname && meta.channel !== 'system') {
+    const { category } = classifyWake({ type: event.type, text: event.text, meta }, { selfNames: [self] });
+    const whisper = category === 'whisper', mention = category === 'mention';
     if (whisper || mention) return mk('interaction', 3, event.text, { player: uname, whisper });
   }
   if ((event.type === 'minecraft.enter' || event.type === 'minecraft.leave') && uname)

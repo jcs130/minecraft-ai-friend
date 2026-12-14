@@ -8052,7 +8052,15 @@ export class MinecraftWorld implements World {
     // 施工绑定是 realm 域的:取之前先对一次命名空间(她可能在连上之前就交了图)
     this.syncRealm();
     switch (op.kind) {
-      case 'query': return { text: this.blueprintQuery() };
+      case 'query': return { text: this.blueprintQuery(), data: {
+        blueprintProgress: this.blueprints.list().flatMap(design => {
+          const site = this.blueprints.binding(design.key);
+          if (!site || site.startedAt === null) return [];
+          const progress = this.blueprints.effectiveProgress(design, site);
+          return [{ key: design.key, cursor: site.cursor, total: design.plan.steps.length,
+            completed: progress.pct === 100, percent: progress.pct }];
+        }),
+      } };
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
       case 'importFile': return this.blueprintImportFile(op);
       case 'plan': return this.blueprintPlan(op.request);

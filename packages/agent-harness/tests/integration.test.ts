@@ -8,7 +8,19 @@ import { harnessConfigFromEnv, withAgentHarness } from '../src/index.ts';
 import { until } from './helpers.ts';
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  try {
+    for (const close of cleanup.splice(0)) await close();
+  } finally {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  }
+});
+function track(client: MinecraftAgentClient, integration: { close(): Promise<void> }) {
+  cleanup.push(async () => {
+    try { await integration.close(); } finally { await client.disconnect(); }
+  });
+}
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'harness-int-')); dirs.push(d); return d; };
 
 /** Fake body world exposing mc_do (async task receipts) and mc_stop, like agent-mc-world. */
@@ -44,9 +56,10 @@ describe('withAgentHarness', () => {
     const { options, integration } = withAgentHarness(clientOptions(dataDir),
       harnessConfigFromEnv({ AGENT_HARNESS_ENABLED: '1', AGENT_HARNESS_EXECUTE: '1', AGENT_HARNESS_EXCLUSIVE: '0' }));
     const client = new MinecraftAgentClient(options, f.world);
+    track(client, integration!);
     integration!.attachClient(client);
     await client.connect();
-    expect(client.tools().map(t => t.name)).toEqual(['mc_do', 'mc_stop', 'mc_practice', 'harness_submit_intent', 'harness_get_summary', 'harness_events', 'harness_control']);
+    expect(client.tools().map(t => t.name)).toEqual(['mc_do', 'mc_stop', 'mc_appearance', 'mc_practice', 'harness_submit_intent', 'harness_get_summary', 'harness_events', 'harness_control']);
 
     // Body events go through the real host.pushEvent → eventObservers path.
     await f.host().pushEvent({ type: 'minecraft.chat', source: 'minecraft', ts: new Date().toISOString(), text: '[MC 私聊] Steve: 我喜欢钓鱼', meta: { uname: 'Steve' } });
@@ -65,8 +78,6 @@ describe('withAgentHarness', () => {
     expect((summary.data as { tokens: number }).tokens).toBeLessThanOrEqual(200);
     const list = JSON.parse((await client.call('harness_control', { action: 'list' })).text);
     expect(list.intents[0]).toMatchObject({ goal: '去钓鱼', state: 'done' });
-    await client.disconnect();
-    await integration!.close();
   });
 
   it('exclusive body control (default with EXECUTE=1): hosts see only harness tools; the harness still drives mc_do', async () => {
@@ -76,6 +87,7 @@ describe('withAgentHarness', () => {
     expect(() => withAgentHarness(clientOptions(tmp()), { ...config, execute: false })).toThrow(/requires AGENT_HARNESS_EXECUTE/);
     const { options, integration } = withAgentHarness(clientOptions(tmp()), config);
     const client = new MinecraftAgentClient(options, f.world);
+    track(client, integration!);
     integration!.attachClient(client);
     await client.connect();
     expect(integration!.exclusive).toBe(true);
@@ -86,14 +98,13 @@ describe('withAgentHarness', () => {
     await f.host().pushEvent({ type: 'minecraft.task', source: 'minecraft', ts: new Date().toISOString(), text: 'ok',
       execution: { kind: 'task', id: f.last(), phase: 'completed', terminal: true, goalCompleted: false } });
     await until(() => integration!.harness.getIntent(r.intentId)!.state === 'done');
-    await client.disconnect();
-    await integration!.close();
   });
 
   it('enabled without execute tracks intents but never drives the body', async () => {
     const f = fakeWorld();
     const { options, integration } = withAgentHarness(clientOptions(tmp()), harnessConfigFromEnv({ AGENT_HARNESS_ENABLED: '1' }));
     const client = new MinecraftAgentClient(options, f.world);
+    track(client, integration!);
     integration!.attachClient(client);
     await client.connect();
     const r = JSON.parse((await client.call('harness_submit_intent', { goal: '砍树', constraints: { steps: [{ tool: 'mc_do', args: {} }] } })).text);
@@ -101,7 +112,5 @@ describe('withAgentHarness', () => {
     expect(integration!.harness.getIntent(r.intentId)!.state).toBe('queued');
     expect(f.calls).toEqual([]);
     expect((await client.call('harness_control', { action: 'cancel', intent_id: r.intentId })).text).toContain('"cancelled"');
-    await client.disconnect();
-    await integration!.close();
   });
 });

@@ -58,8 +58,20 @@ HARNESS_TOKEN_ENV=NEKO_TOKEN python3 examples/python_agent.py
 
 ## Unified body adapter (`agent-mc-body/v1`)
 
-The harness never talks to a body directly: it uses `BodyAdapter` (`src/body/types.ts`): perception events, action verbs,
-lifecycle (spawn / reconnect / destroy), identity + world scope, capability discovery, health, and safety hooks.
+The harness uses the MC core's [BodyAdapter contract](../agent-mc-world/src/client/body-contract.ts) for events, actions,
+lifecycle, identity, capabilities and health. `src/body/types.ts` re-exports the same contract.
+
+### Receipts and recovery
+
+An intent in `done` has completed its plan. Its `goalCompleted` stays false. The host must independently verify the
+game outcome using fresh observations. A stale sample keeps its original timestamp and cannot prove success.
+
+With persistence enabled, the executor records `pending.requestId` before dispatch. A timeout, unknown result, restart
+during a write or unconfirmed cancellation pauses the intent and blocks the body queue. Check `getIntent(id)` for the
+request ID and any native execution ID. Use `resume(id)` on the same body to look up the original action. A pending
+lookup never resends the action. If it confirms a step and more steps remain, call `resume(id)` again to continue.
+When the transport has no original receipt and no matching terminal event, the intent stays paused. A queued intent
+or a global resume cannot bypass that hold. Check the returned state before reporting a cancellation.
 
 ```ts
 import { MaidBodyAdapter, guardBody } from 'agent-mc-harness';

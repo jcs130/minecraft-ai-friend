@@ -89,6 +89,7 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
   private bodyState: 'alive' | 'dead' | null = null;
   private seq = 0;
   private taskId = 0;
+  private taskEnded = false;
   private readonly pending = new Map<number, Pending>();
   private readonly jobs = new Map<string, { id: string; tool: string }>();
   private readonly ledger = new Map<string, Outcome>();
@@ -132,6 +133,7 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
     if (uuid && this.uuid && uuid !== this.uuid) throw new Error('mcbot companion UUID differs from the configured identity');
     if (uuid) this.uuid = uuid;
     if (ready) {
+      this.taskEnded = false;
       this.taskId = Date.now();
       this.send({ kind: 'task_begin', task_id: this.taskId, read_only: false, autonomous: true, body_id: this.bodyId });
     }
@@ -148,10 +150,14 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
 
 
   async cancel(_reason: string) {
+    if (!this.attached || !this.taskId) return { ok: false, text: 'No active mcbot task' };
     const ack = this.waitState(['cancel_ack'], this.options.timeoutMs ?? 10_000).catch(() => null);
     this.send({ kind: 'cancel', task_id: this.taskId || 0 });
     const m = await ack;
-    return { ok: !!m, text: m ? String(m.text ?? 'cancel submitted') : 'cancel not acknowledged' };
+    // McbotPaper.cancel_ack only acknowledges submission. Its stop() closes the task, not every in-flight job.
+    if (m) this.taskEnded = true;
+    return { ok: !!m && this.pending.size === 0 && this.jobs.size === 0,
+      text: m ? String(m.text ?? 'cancel submitted') : 'cancel not acknowledged' };
   }
 
   async catalog() {
@@ -167,6 +173,12 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
     if (!MCBOT_TOOLS[tool]) return { text: `UNSUPPORTED_TOOL: ${tool}`, failed: true, meta: { backend: 'mcbot', requestId: id, state: 'blocked' } };
     if (!this.attached) return { text: 'mcbot port not connected', failed: true, meta: { backend: 'mcbot', requestId: id, state: 'blocked' } };
     signal?.throwIfAborted();
+    if (this.taskEnded) {
+      if (this.pending.size || this.jobs.size) return this.unknown(id, 'prior cancellation still awaiting job results');
+      this.taskId = Math.max(this.taskId + 1, Date.now());
+      this.taskEnded = false;
+      this.send({ kind: 'task_begin', task_id: this.taskId, read_only: false, autonomous: true, body_id: this.bodyId });
+    }
     const seq = ++this.seq;
     const out = new Promise<Outcome>(resolve => {
       const timer = setTimeout(() => { this.pending.delete(seq); resolve(this.unknown(id, 'reply timed out')); }, this.options.timeoutMs ?? 10_000);
@@ -183,16 +195,19 @@ export class McbotNumenPort implements NumenBodyPort, NumenPortExtensions {
   }
 
   async observe() {
+    const sampledAt = Date.now();
     const o = await this.call({ id: `obs-${Date.now()}-${this.seq + 1}`, tool: 'status', args: { details: false } });
-    return { text: o.text, sampledAt: Date.now(), uuid: this.uuid ?? '', server: this.options.serverId };
+    return { text: o.text, sampledAt, uuid: this.uuid ?? '', server: this.options.serverId };
   }
 
   async facts(): Promise<NumenBodyFacts | null> {
+    // The plugin does not timestamp its reply. Bound its age from the start of this read.
+    const sampledAt = Date.now();
     const o = await this.call({ id: `facts-${Date.now()}-${this.seq + 1}`, tool: 'status', args: {} });
     const d = o.data as Record<string, unknown> | undefined;
-    if (o.failed || !d || typeof d.x !== 'number') return null;
-    this.lastStatus = { data: d, at: Date.now() };
-    return { uuid: this.uuid ?? '', server: this.options.serverId, sampledAt: Date.now(), health: Number(d.hp), maxHealth: 20, food: Number(d.food),
+    if (o.failed || !d || ![d.x, d.y, d.z, d.hp, d.food].every(Number.isFinite) || typeof d.dimension !== 'string') return null;
+    this.lastStatus = { data: d, at: sampledAt };
+    return { uuid: this.uuid ?? '', server: this.options.serverId, sampledAt, health: Number(d.hp), maxHealth: 20, food: Number(d.food),
       dimension: String(d.dimension), position: [Number(d.x), Number(d.y), Number(d.z)], workPending: [...this.jobs.values()].length > 0 };
   }
 
