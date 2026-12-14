@@ -14,13 +14,23 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   const examples = Array.isArray(schema.examples) ? schema.examples : [];
   // A nested validation failure identifies an operation. Keep the correction
   // on that operation, never reflect a caller's data into executable examples.
-  const op = /^\/([a-zA-Z_][\w-]*)\//u.exec(details[0]?.path ?? '')?.[1];
+  const op = details.map(e => /^\/([a-zA-Z_][\w-]*)\//u.exec(e.path)?.[1]).find(Boolean);
   const example = op && examples.find(v => v && typeof v === 'object' && Object.hasOwn(v, op));
-  const correction = (name === 'mc_goal' || name === 'mymc_goal') && op === 'revise'
-    ? '修订原目标时把 slot、expectedRevision、text、plan、reason 都放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'
-    : problem;
+  const board = name === 'mc_goal' || name === 'mymc_goal';
+  // A missing example must not turn an edit or a hold into a new project.
+  // No guessed coordinates or slot numbers for destructive operations.
+  const fallback = !board ? examples[0] ?? null
+    : op === 'block' ? {block:{slot:1, reason:'Access denied at the work site'}}
+    : op === 'reopen' ? {reopen:{slot:1,step:1,reason:'Conflicting evidence'}}
+    : op === 'pause' ? {pause:{slot:1,reason:'Waiting for supplies'}}
+    : {};
+  const correction = !board ? problem
+    : op === 'revise' ? '修订原目标时把 slot、expectedRevision、text、plan、reason 都放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'
+    : op && ['block','reopen','pause','milestone'].includes(op)
+      ? `把原目标的 slot 放在 ${op} 对象内，按报错字段改原请求。示例编号仅示意，不要另建目标。`
+      : '核对操作和字段。{} 只读当前目标，保留原槽位，不要用新目标替代。';
   return { status: 'invalid_arguments', reason: 'schema_validation', message: `Invalid arguments: ${correction}`, completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null, executed: false,
     errors: details, tool: name,
-    minimal_legal_example: example ?? examples[0] ?? null };
+    minimal_legal_example: example ?? fallback };
 }
