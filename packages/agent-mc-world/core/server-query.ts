@@ -93,12 +93,16 @@ export type ServerQueryReceipt = {
   reason?: string;
 };
 
+const QUERY_ID_HINT = '查询回执只用原查询结果的 data.requestId。control.requestId 是 SDK 调用号，不能用来查服务器回执。';
+
 export const SERVER_QUERY_RECEIPT_TOOL = {
   name: 'mc_query_receipt',
   tags: ['read'],
-  description: 'Read a previously returned server query receipt by exact requestId. For oversized results follow next_safe_read with the returned offset. Reads never send a command. Unknown IDs have unknown results.',
+  description: 'Read only with the original query data.requestId. Never use control.requestId (SDK call). '
+    + 'Skip complete replied results. For missing pages follow next_safe_read with its offset. Reads never send a command.',
   parameters: { type: 'object', additionalProperties: false, required: ['requestId'],
-    properties: { requestId: { type: 'string', minLength: 1, maxLength: 128 },
+    properties: { requestId: { type: 'string', minLength: 1, maxLength: 128,
+      description: 'Copy data.requestId from the original server query, never control.requestId.' },
       offset: { type: 'integer', minimum: 0, description: 'Optional continuation offset from next_safe_read. Omit for the first page.' } } },
 } satisfies Omit<ToolDef, 'handler'>;
 
@@ -111,9 +115,9 @@ export const SERVER_QUERY_TOOL = {
   name: 'mc_query',
   tags: ['read'],
   description: '{} lists registered read-only queries and their argument contracts. '
-    + '{query,arguments?:string[]} sends one; omit requestId. Read an existing result through mc_query_receipt. '
+    + '{query,arguments?:string[]} sends one; omit requestId. For sent, use mc_query_receipt with data.requestId only, never control.requestId. '
     + 'Required subject IDs must come from observed server data. No body slot or chat wait is used. '
-    + 'A fast matched reply returns directly; otherwise sent means awaiting a reply, not completed. Only listed queries are supported. '
+    + 'Use a complete replied result directly. Do not resend or reread it. Only listed queries are supported. '
     + 'At most one query is pending; identical requests reuse its receipt and terminal receipts for five seconds. '
     + 'Timeout means the result is unknown; there is no automatic retry. Replies have no request nonce and are only correlated server feedback, '
     + 'not proof of a uniquely identified request or completion of a gameplay goal.',
@@ -134,7 +138,7 @@ export function serverQueryContextNotice(data: Record<string, unknown> | undefin
   const notice=JSON.stringify({source:'server-query-notice',requestId:data.requestId,query:data.query,
     arguments:data.arguments,phase:data.phase,observedAt:data.endedAt,requestNonce:false,goal_completed:false,
     next_safe_read:receiptRead(data.requestId, receiptTool),
-    detail:'Full result belongs to the original query receipt. This notice is not current inventory or goal completion.'});
+    detail:'Use next_safe_read only if you lack the original result. Never resend or reread a complete reply. This notice is not current inventory or goal completion.'});
   return notice.length<=2000?notice:null;
 }
 
@@ -251,8 +255,8 @@ function queryInputFailure(message: string, definitions: readonly ServerQueryDef
     supportedQueryIds: ids.slice(0, 32).map(id => id.slice(0, 128)),
     moreQueries: Math.max(0, ids.length - 32),
     index: {},
-    callForms: ['{}', '{"query":"listed query ID","arguments":["argument token"]}', '{"requestId":"returned requestId"}'],
-    rule: 'Choose one form. arguments is optional and query-specific. requestId is returned by a sent query; never invent it or combine it with query. Only registered queries are supported. For the suggested read, use next_safe_read directly.',
+    callForms: ['{}', '{"query":"listed query ID","arguments":["argument token"]}', '{"requestId":"original data.requestId"}'],
+    rule: 'Choose one form. arguments is optional and query-specific. Copy data.requestId from a sent query, never control.requestId; never invent it or combine it with query. Only registered queries are supported. For the suggested read, use next_safe_read directly.',
   };
   return { text: message + '\n' + JSON.stringify({ recovery, next_safe_read }), failed: true,
     data: { goal_completed: false, recovery, next_safe_read } };
@@ -278,11 +282,15 @@ export class ServerQueryLane {
     if (!args || !isReceiptRead(Object.keys(args)) || typeof args.requestId !== 'string' ||
         !args.requestId.length || args.requestId.length > 128 ||
         (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0))) {
-      return failure('Provide the original requestId and optional non-negative integer offset from next_safe_read. No query was sent.');
+      return failure(QUERY_ID_HINT + ' Provide requestId and optional non-negative integer offset from next_safe_read. No query was sent.');
     }
     const record = this.records.get(args.requestId);
-    return record ? this.outcome(record, {}, typeof args.offset === 'number' ? args.offset : 0) : { text: 'Unknown or expired requestId; its server result is unknown. No query was sent.',
-      data: { requestId: args.requestId, found: false, outcomeUnknown: true, requestNonce: false, goal_completed: false } };
+    if (record) return this.outcome(record, {}, typeof args.offset === 'number' ? args.offset : 0);
+    // Opaque IDs: a local miss never proves a server failure, and never
+    // resolves an SDK call ID to another receipt on the caller's behalf.
+    return { text: '本地未找到此查询回执，本次未向服务器发送命令。' + QUERY_ID_HINT
+      + ' 若原结果已完整 replied，直接使用 data.reply，勿重查或重发。',
+      data: { requestId: args.requestId, found: false, requestedQuerySent: false, outcomeUnknown: true, requestNonce: false, goal_completed: false } };
   }
 
   /** Optional short read window, independent of the body queue and the query's
@@ -329,8 +337,8 @@ export class ServerQueryLane {
     if (keys.length === 0) {
       const data = { queries: definitions.map(queryContract),
         pendingRequestId: this.pending?.receipt.requestId ?? null, requestNonce: false, goal_completed: false };
-      return { text: 'Available read-only server queries. The observed phase and original requestId identify the read; it does not complete a goal. '
-        + 'If still sent, read that requestId later. Timeout is unknown, with no automatic retry.\n' + JSON.stringify(data), data };
+      return { text: 'Available read-only server queries. ' + QUERY_ID_HINT
+        + ' 已完整 replied 时直接使用 data.reply，勿重查或重发。Timeout is unknown, with no automatic retry.\n' + JSON.stringify(data), data };
     }
     if (isReceiptRead(keys)) return this.readReceipt(args);
     if ('requestId' in args && typeof args.query === 'string' && keys.every(k => ['query','arguments','requestId'].includes(k))) {
@@ -339,8 +347,8 @@ export class ServerQueryLane {
       const recovery = { goal_completed: false, requestedQuerySent: false,
         ...(known ? {next_safe_read: receiptRead(args.requestId)} : {}),
         ...(definition ? {queryDefinition: queryContract(definition)} : {next_discovery: {tool: 'mc_query', arguments: {}}}) };
-      const message = known ? 'A stored receipt and a query were supplied together. Read the original result with next_safe_read, or send a fresh query with query and its arguments only.'
-        : 'This requestId has no stored receipt. For a new query send query and its arguments only; never generate an ID.';
+      const message = known ? 'A stored receipt and a query were supplied together. Use next_safe_read only if the original result is missing.'
+        : 'This requestId has no stored receipt. ' + QUERY_ID_HINT;
       return {text: message + ' No query was sent.\n' + JSON.stringify(recovery), failed: true, data: recovery};
     }
     if (keys.some(key => key !== 'query' && key !== 'arguments') || typeof args.query !== 'string'
@@ -363,7 +371,7 @@ export class ServerQueryLane {
     const key = JSON.stringify([this.scopeEpoch, scopeKey(context), definition.id, arguments_]);
     if (this.pending) {
       if (this.pending.key === key) return this.outcome(this.pending, { reused: true });
-      return { text: 'Another server query is awaiting its reply. No new query was sent; read the pending requestId first.',
+      return { text: 'Another server query is awaiting its reply. No new query was sent. ' + QUERY_ID_HINT,
         data: { busy: true, requestId: this.pending.receipt.requestId,
           next_safe_read: receiptRead(this.pending.receipt.requestId), phase: 'sent', goal_completed: false, requestNonce: false } };
     }
@@ -503,8 +511,9 @@ export class ServerQueryLane {
     const data: Record<string, unknown> = { ...original, ...extra,
       ...(record.receipt.phase === 'sent' ? {next_safe_read: receiptRead(record.receipt.requestId)} : {}) };
     const messages: Record<ServerQueryReceipt['phase'], string> = {
-      sent: '已发送，待回复。Read requestId later; sending does not prove completion.',
-      replied: 'A matching server reply was observed. Correlation has no request nonce and does not prove a unique request or a gameplay goal.',
+      sent: '已发送，待回复。稍后按 next_safe_read 读取，勿重发。' + QUERY_ID_HINT,
+      replied: '已收到匹配回复。直接使用 data.reply，完整结果勿重查或重发。缺少展示页时才按 next_safe_read 翻页。'
+        + QUERY_ID_HINT + ' Correlation has no request nonce and does not prove a unique request or a gameplay goal.',
       timeout: 'Reply deadline expired; the server result is unknown. No automatic retry was sent.',
       cancelled: 'Query observation was cancelled; the server result is unknown. No automatic retry was sent.',
       send_failed: 'The send operation failed; delivery and server result are unknown. No automatic retry was sent.',
