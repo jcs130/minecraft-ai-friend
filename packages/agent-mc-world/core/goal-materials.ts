@@ -8,12 +8,19 @@ export interface GoalMaterialRow {
 }
 type Bill = (key:string) => readonly {item:string; need:number}[] | undefined;
 
+/** Only a literal inventory threshold can be checked this way. A storage
+ * sample or an account of another action cannot prove a carried count. */
+export function carriedCriterion(judgment:string|null) {
+  const m = /^(?:背包中|mc_bag(?:\s*中)?)\s*(?:minecraft:)?([a-z][a-z0-9_]*)\s*(?:>=|≥|实收数达到)\s*(\d{1,5})[。.]?$/u.exec(judgment?.trim() ?? '');
+  return m && Number(m[2])>0 ? {item:m[1],required:Number(m[2])} : null;
+}
+
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
 export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill) {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
   for (const g of goals) {
-    if (g.status === 'blocked' || g.status === 'paused') continue;
+    if (g.status === 'paused') continue;
     const pending = g.plan?.steps?.filter(s=>s.state === 'pending') ?? [];
     if (!pending.length) continue;
     function include(item:string, n:number, project=false) {
@@ -33,6 +40,9 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       if (keys.length === 1) key = keys[0];
     }
     const lines = key ? bill(key) : undefined;
+    // A supply hold cannot itself release the materials needed to unblock a build.
+    // Pausing or dropping the project explicitly does release them.
+    if (g.status==='blocked' && !lines) continue;
     if (key && lines && !projects.has(key)) {
       projects.add(key);
       for (const line of lines) include(line.item,line.need,true);
@@ -46,8 +56,8 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       // Narrow migration for old unstructured goals. Never parse narrative, coordinates,
       // previous stock, or arbitrary numbers as requirements.
       if (lines || step.verify?.length || !step.judgment || !gathering) continue;
-      const m = /^(?:背包中|mc_bag(?:\s*中)?)\s*(?:minecraft:)?([a-z][a-z0-9_]*)\s*(?:>=|≥|实收数达到)\s*(\d{1,5})[。.]?$/u.exec(step.judgment.trim());
-      if (m) include(m[1],Number(m[2]));
+      const m = carriedCriterion(step.judgment);
+      if (m) include(m.item,m.required);
     }
   }
   return [...needs].map(([item,n])=>({item,slots:n.slots,required:Math.max(n.floor,n.planned)}));

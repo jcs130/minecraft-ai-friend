@@ -24,7 +24,8 @@ it('uses the exact current bill, merges overlapping goals and ignores stale narr
   expect(needs).toEqual([{item,required:53,slots:[2,1]},{item:'cobblestone',required:104,slots:[1]}]);
   expect(goalRequirements([goal({},'背包中 glass >= 91')],allow,bill).map(r=>r.item)).not.toContain('glass');
   expect(goalRequirements([goal({blueprint:'hut-v2'}),goal({blueprint:'other'})],allow,()=>[{item,need:4}])[0].required).toBe(8);
-  expect(goalRequirements([goal({status:'paused'}),goal({status:'blocked'})],allow,bill)).toEqual([]);
+  expect(goalRequirements([goal({status:'paused'}),{...gather,status:'blocked'}],allow,bill)).toEqual([]);
+  expect(goalRequirements([goal({status:'blocked'})],allow,bill).map(r=>r.required)).toEqual([53,104]);
 });
 it('respects pending inventory predicates and exact IDs only, never assumes progress is stock',()=>{
   const g=goal({kind:'gather',target:item,progress:{current:15,total:30,unit:null},text:'采集'});
@@ -82,4 +83,13 @@ it('honours command veto at the packet boundary and reports non-dispatch',async(
   expect(chat).not.toHaveBeenCalled();
   bot.chat('/other');
   expect(chat).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a different material as proof even after a previous manual judgment',()=>{
+  const bot={inventory:{items:()=>[{name:'dirt',count:97}]},registry:{itemsByName:{[item]:{}}}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{bot,invSynced:true},
+    blueprints:{list:()=>[]},goalTable:()=>({list:[gather]})});
+  expect(w.setGoal({milestone:{slot:2,step:1,judgment:'泥土 97，完成。'}})).toContain('spruce_log 随身实收 0/53');
+  expect(w.setGoal({done:2})).toContain('验收未通过');
+  expect(gather.plan.steps[0].state).toBe('pending');
 });

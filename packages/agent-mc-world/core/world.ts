@@ -87,7 +87,7 @@ import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
 import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
-import { goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, type MaterialStockSample } from './goal-materials.ts';
+import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, type MaterialStockSample } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -7590,6 +7590,14 @@ export class MinecraftWorld implements World {
         // Pass the registered acceptance criterion separately from the model's
         // claim. Keep the legacy summary intact for existing server packs.
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
+        const checks = registered ? [registered] : op.kind === 'done' && /^(gather|collect|采集|收集)$/iu.test(goal.kind ?? '') ? goal.plan.steps : [];
+        for (const check of checks) {
+          const threshold = carriedCriterion(check.judgment);
+          if (!threshold || check.verify?.length) continue;
+          const [reading] = readMaterialBudget(this.bridge?.bot ?? undefined,this.bridge?.invSynced === true,[threshold]).rows;
+          if (reading.missing !== 0) return '#' + goal.slot + ' 验收未通过：' + threshold.item + ' 随身实收 '
+            + (reading.held ?? '未同步') + '/' + threshold.required + '。其他物品和存箱数量不能代替。若已改用替代材料，请先修订原目标。';
+        }
         const checkpoint = registered && op.kind === 'milestone'
           ? { do: registered.do, judgment: registered.judgment, claim: op.judgment } : undefined;
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope, checkpoint);
