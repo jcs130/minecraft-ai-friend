@@ -4,8 +4,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from agent_mc_harness.body.numen import PortResult
-from agent_mc_harness.models import BodyAction, NativeAction, Scope
-from minecraft_skills import DIRECT_WALK, SkillsBody, compile_step
+from agent_mc_harness.models import BodyAction, BodySnapshot, NativeAction, Scope
+from minecraft_skills import DIRECT_WALK, SkillsBody, SkillSequence, compile_step, goto_arrived
 
 
 class HostedPort:
@@ -75,7 +75,41 @@ class DirectMoveTest(unittest.IsolatedAsyncioTestCase):
         explicit = compile_step({"skill": "goto", "at": [5, 80, 7], "radius": 2, "walkOnly": True}, "bounded_skill")
         await self.body.act(explicit)
         self.assertIn("numen_hosted.move.walk_only(dest, 2)", self.port.writes[0][0])
-        self.assertNotIn("scan.block", self.port.writes[0][0])
+        code, _, old = self.port.writes[0]
+        self.assertIn("ladder rung is not a landing", code)
+        self.assertIn("move.walk_only(dest, 2)", old)
+        self.assertNotIn("scan.block", old)
         ordinary = compile_step({"skill": "goto", "at": [5, 80, 7]}, "ordinary_skill")
         await self.body.act(ordinary)
         self.assertIn("numen_hosted.move.walk(dest)", self.port.writes[1][0])
+        plain = compile_step({"skill": "goto", "at": [5, 80, 7]}, "plain_walk")
+        await self.body.act(plain)
+        code, _, old = self.port.writes[2]
+        self.assertIn("ladder rung is not a landing", code)
+        self.assertEqual(old, "return numen_hosted.move.walk({x=5,y=80,z=7})")
+
+    async def test_ladder_walk_has_its_own_fingerprint_and_requires_exact_live_landing(self):
+        step = {"skill": "goto", "at": [-450, -17, -409], "viaLadder": [-450, 67, -410],
+                "dimension": "minecraft:overworld", "walkOnly": True}
+        action = compile_step(step, "ladder_once")
+        self.assertEqual((await self.body.act(action)).status, "accepted")
+        code, rid, legacy = self.port.writes[0]
+        self.assertIsNone(legacy)
+        self.assertIn("n.move.walk_only(dest)", code)
+        self.assertNotIn("n.move.walk(", code)
+        self.assertEqual((await self.body.result(rid)).status, "completed")
+        await self.body.act(action)
+        self.assertEqual(len(self.port.writes), 1)
+        for z, life, dim, expected in ((-409, "alive", "minecraft:overworld", True),
+                                       (-410, "alive", "minecraft:overworld", False),
+                                       (-409, "dead", "minecraft:overworld", False),
+                                       (-409, "alive", "minecraft:the_end", False)):
+            sample = BodySnapshot(life_state=life, dimension=dim, position={"x": -449.5, "y": -17, "z": z+.5})
+            self.assertEqual(goto_arrived(action, sample, step["dimension"]), expected)
+        for update in ({"walkOnly": False}, {"dimension": None}, {"dimension": "foo' escape"},
+                       {"at": [-449, -17, -409]}, {"at": [-450, -32, -409]}, {"viaLadder": [-450, 67, True]},
+                       {"at": ["~", -17, -409]}, {"radius": 1}, {"room": {}}):
+            with self.assertRaises(ValueError):
+                compile_step({**step, **update}, "invalid_step")
+        with self.assertRaisesRegex(ValueError, "ladder crossing"):
+            SkillSequence.submit(None, "one_leg_only", [step, step])

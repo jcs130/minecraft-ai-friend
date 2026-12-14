@@ -1,0 +1,266 @@
+/**
+ * Advisory read metadata. The host still delivers every result. Compare
+ * progress only between matching keys in one uninterrupted single-read turn.
+ * An event subscription is not evidence of progress, let alone completion.
+ *
+ * The agent-mc/v1 projections below are shared with the original client
+ * travel-poll contract. Other bodies map their evidence onto the same
+ * observation, subscription and horizontal-distance primitives. The caller
+ * supplies a SHA-256 function so the rules have no host runtime dependencies.
+ */
+export interface TurnPollSignals {
+  backgroundPoll?: {key: string; progress: number};
+  repeatReadKey?: string;
+  pendingEventKey?: string;
+}
+
+export interface TurnPollScope {
+  scope: string;
+  realm?: string;
+  world?: string;
+}
+
+export interface RunningTaskRead {
+  /** The attachment which owns both the observation and the event stream. */
+  run: string;
+  scope: TurnPollScope;
+  /** True only for a queued job whose terminal result will wake this host. */
+  emitsTerminalEvent: boolean;
+  observedAt: number;
+  id: string | number;
+  stepIndex: number;
+  skill: string;
+  /** Include any additional state that can change the choice of next action. */
+  context: unknown;
+  travel?: {
+    destination: readonly number[];
+    position?: {x:number; z:number};
+  };
+}
+
+type Dict = Record<string, unknown>;
+function object(value: unknown): Dict | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : undefined;
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  const record = object(value);
+  return record ? Object.fromEntries(Object.keys(record).sort().map(k => [k, canonical(record[k])])) : value;
+}
+
+function fresh(at: unknown, now: number) {
+  return Number.isFinite(now) && typeof at === 'number' && at <= now + 1000 && at >= now - 5000;
+}
+
+function validScope(run: string, scope?: TurnPollScope): scope is TurnPollScope & {world:string} {
+  return [run, scope?.scope, scope?.world].every(v => typeof v === 'string' && v.trim().length > 0);
+}
+
+export function createTurnPoll(sha256: (data:string) => string) {
+  const keyOf = (parts: unknown[]) => sha256(JSON.stringify(parts));
+
+  function observationKey(run: string, scope: TurnPollScope, args: Dict, anchor: unknown) {
+    if (!validScope(run, scope) || !Array.isArray(anchor) || anchor.length !== 3 ||
+        !anchor.every(Number.isSafeInteger)) return;
+    return keyOf([run, scope.scope, scope.realm, scope.world, canonical(args), anchor]);
+  }
+
+  // Exclude motion/time fields from the subscription. Keep the entire
+  // remaining step, waiting list and last result as part of its identity.
+  function subscription(run: string, scope: TurnPollScope, step: Dict, waiting: unknown[], last: unknown) {
+    return keyOf([run, scope.scope, scope.realm, scope.world, canonical(step), canonical(waiting), canonical(last)]);
+  }
+
+  function distancePoll(identity: unknown[], target: unknown, pos?: Dict) {
+    if (!validTarget(target) || typeof pos?.x !== 'number' || typeof pos.z !== 'number') return;
+    const distance = Math.hypot(pos.x - target[0], pos.z - target[target.length - 1]);
+    if (!Number.isFinite(distance) || distance < 8) return;
+    return {key: keyOf(identity), progress: -Math.floor(distance / 2)};
+  }
+
+  function validTarget(target: unknown): target is number[] {
+    return Array.isArray(target) && [2, 3].includes(target.length) && target.every(Number.isFinite);
+  }
+
+  /** Only call for a verified read of the currently running step. A backend
+   * with no guaranteed terminal event must keep its original result visible
+   * without registering a background wait, even when position is changing. */
+  function runningTaskPoll(read: RunningTaskRead, now = Date.now()): TurnPollSignals | undefined {
+    const {run, scope, id, stepIndex, skill, context, travel} = read;
+    if (!validScope(run, scope) || read.emitsTerminalEvent !== true || !fresh(read.observedAt, now)
+        || !(typeof id === 'string' ? id.trim() : Number.isSafeInteger(id) && id >= 0)
+        || !Number.isSafeInteger(stepIndex) || stepIndex < 0 || typeof skill !== 'string' || !skill.trim()
+        || (travel && !validTarget(travel.destination))) return;
+    const step = {id, stepIndex, skill, context, destination: travel?.destination};
+    const key = subscription(run, scope, step, [], null);
+    if (travel?.position) {
+      if (!Number.isFinite(travel.position.x) || !Number.isFinite(travel.position.z)) return;
+      const backgroundPoll = distancePoll([key, 'distance'], travel.destination, travel.position);
+      if (backgroundPoll) return {backgroundPoll};
+    }
+    return {pendingEventKey: key};
+  }
+
+  // The host compares *two* matching reads within one wake. A single observation,
+  // elapsed time, or an old receipt cannot establish that the body is advancing.
+  function travelPoll(run: string, name: string, args: Dict, reply: {
+    failed?: boolean; data?: unknown; meta?: unknown;
+  }, readQueue: () => unknown, now = Date.now()) {
+    if (!run || reply.failed || args.detail === 'full' || args.cursor != null) return;
+    const data = object(reply.data);
+    let fingerprint: unknown;
+    if (name === 'mc_queue') {
+      if (args.taskId != null || data?.protocol !== 'agent-mc/task-queue-read/v1') return;
+      fingerprint = data.last;
+    } else if (name === 'mc_observe') {
+      if (data?.changed !== false || data.next_safe_read || data.next_cursor || data.status === 'invalid_arguments') return;
+      fingerprint = [args, data.query_anchor];
+    } else if (name === 'mc_memory' && (args.action === 'get' || args.action === 'search')) {
+      const memory = object(object(reply.meta)?.gameMemory);
+      if (!memory?.scopeKey || memory.nextOffset != null) return;
+      const entries = args.action === 'get' ? [memory.entry] : memory.entries;
+      if (!Array.isArray(entries) || entries.some(e => typeof e?.id !== 'string' || !Number.isInteger(e.revision))) return;
+      fingerprint = [args, memory.scopeKey, memory.total, entries.map(e => [e.id, e.revision])];
+    } else return;
+
+    const queue = object(name === 'mc_queue' ? data?.current : readQueue());
+    const active = object(queue?.running);
+    const travel = object(active?.travel), pos = object(active?.pos);
+    const target = travel?.destination;
+    if (!queue || queue.hold || !fresh(queue.observedAt, now)
+        || !active || !Number.isSafeInteger(active.id) || !Number.isSafeInteger(active.stepIndex)
+        || !Array.isArray(queue.waiting)) return;
+    // Compare verified units only within one unchanged task, step and target count.
+    // The host requires a strict increase over a prior sample before yielding.
+    const count = object(active.count);
+    if (name === 'mc_queue' && (active.skill === 'tunnel' || active.skill === 'collect')
+        && typeof count?.done === 'number' && Number.isSafeInteger(count.done)
+        && typeof count.total === 'number' && Number.isSafeInteger(count.total)
+        && count.done >= 0 && count.done < count.total) {
+      const key = keyOf([run, 'count', active.id,
+        active.stepIndex, active.skill, count.total, queue.waiting, fingerprint]);
+      return { key, progress: count.done };
+    }
+    if (!travel?.dimension) return;
+    return distancePoll([run, active.id, active.stepIndex, travel.dimension, target, queue.waiting, fingerprint], target, pos);
+  }
+
+  // This key identifies a read scope, never equivalence of its contents. The
+  // original observations and every changed field remain available to the host.
+  function repeatReadKey(run:string,name:string,args:Dict,reply:{failed?:boolean;data?:unknown},
+    scope?:TurnPollScope) {
+    if (!run || name!=='mc_observe' || reply.failed || !scope?.world?.trim() || !scope.scope
+      || (args.detail ?? 'summary')!=='summary' || args.cursor!=null) return;
+    const data=object(reply.data), anchor=data?.query_anchor;
+    if (!data || (data.detail ?? 'summary')!=='summary' || data.next_safe_read!=null || data.next_cursor!=null
+      || !['complete','partial','unchanged','throttled','ok'].includes(String(data.status))
+      || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
+    return observationKey(run, scope, {...args, detail:'summary'}, anchor);
+  }
+
+  // Only queued native view jobs produce a later minecraft.analysis terminal
+  // event. Cached frames, completed analyses and free-form messages do not.
+  function pendingEventKey(run:string,name:string,reply:{failed?:boolean;meta?:unknown}) {
+    if (!run || name!=='mc_review_view' || reply.failed) return;
+    const a=object(object(reply.meta)?.analysis);
+    if (!a || a.kind!=='view' || (a.status!=='accepted' && a.status!=='running') || a.endedAt!=null
+      || typeof a.acceptedAt!=='string' || !Number.isFinite(Date.parse(a.acceptedAt))
+      || typeof a.jobId!=='string' || !a.jobId.trim()) return;
+    return keyOf([run,a.jobId]);
+  }
+
+  // Moving summary windows usually change every block. Preserve their complete
+  // replies, but let the host compare distance across reads of one safe route.
+  function movingSummaryPoll(run:string, args:Dict, reply:{failed?:boolean;data?:unknown},
+    facts:unknown, now=Date.now()) {
+    if (!run || reply.failed || Object.keys(args).some(k=>!['mode','detail'].includes(k) || args[k]!=='summary')) return;
+    const d=object(reply.data), read=object(d?.readout), anchor=d?.query_anchor;
+    if (!d || d.mode!=='summary' || d.detail!=='summary' || !['complete','partial','unchanged'].includes(String(d.status))
+        || d.next_safe_read || d.next_cursor || read?.scanComplete!==true || read.remainingCount!==0
+        || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
+    const f=object(facts), world=object(f?.world), q=object(f?.liveQueue), a=object(q?.running);
+    const decision=object(f?.decision), state=object(decision?.state), danger=object(state?.danger);
+    const stability=object(f?.decisionStability), route=object(stability?.route), travel=object(a?.travel), pos=object(a?.pos);
+    const fresh=(t:unknown)=>typeof t==='number' && t<=now+1000 && t>=now-2500;
+    if (!world?.key || world.key!==read.worldKey || !fresh(q?.observedAt) || !fresh(decision?.sampledAtMs)
+        || !fresh(stability?.sampledAtMs) || !route || !q || !a || !travel || !pos || !state || !danger
+        || q.hold || !Array.isArray(q.waiting) || !Number.isSafeInteger(a.id) || !Number.isSafeInteger(a.stepIndex)
+        || !Number.isSafeInteger(route.generation) || !Number.isSafeInteger(route.positionEpoch)
+        || !Array.isArray(route.risks) || route.risks.length || route.fighting!==false || route.environment!==null
+        || route.windowOpen!==false || route.cursorOccupied!==false || route.hold || route.journeyReason==='cue'
+        || object(state.connection)?.ready!==true || object(state.constraints)?.body!==null || danger.hostileCount!==0
+        || typeof state.health!=='number' || !(state.health>10) || typeof state.food!=='number' || !(state.food>6)
+        || typeof route.speedBlocksPerSec!=='number' || !(route.speedBlocksPerSec>0)) return;
+    // Core exposes swim.travel only on a verified breathable, horizontal leg.
+    const foot=object(d.footing);
+    if (a.skill==='goto') {
+      if (danger.water!==false || foot?.kind!=='support' || foot.grounded!==true || object(route.task)?.id!==a.id) return;
+    } else if (a.skill!=='swim' || route.surfaceWater!==true) return;
+    const target=travel.destination;
+    if (travel.dimension!==world.key || ![pos.x,pos.y,pos.z].every((v,i)=>typeof v==='number' && Math.abs(v-anchor[i])<=2)) return;
+    return distancePoll([run,'moving-summary',world.key,route.generation,route.positionEpoch,a.id,
+      a.stepIndex,a.skill,travel.dimension,target,q.waiting], target, pos);
+  }
+
+  // Non-navigation jobs (e.g. fetching materials) may walk for a long time.
+  // Register a subscription, not a progress claim. Only a second matching
+  // single-tool request may yield, after delivering its current position.
+  function runningQueueSubscription(run:string,scope:TurnPollScope,
+    args:Dict,result:unknown,now=Date.now()) {
+    const d=object(result), q=object(d?.current), r=object(q?.running);
+    if (!validScope(run, scope) || args.cursor!=null || args.taskId!=null || (args.detail??'summary')!=='summary'
+        || d?.protocol!=='agent-mc/task-queue-read/v1' || d.requestedId!==null || !('last' in d)
+        || !q || q.hold || !Array.isArray(q.waiting) || !r || !Number.isSafeInteger(r.id)
+        || !Number.isSafeInteger(r.stepIndex) || !fresh(q.observedAt, now)) return;
+    const {pos,elapsedMs,taskElapsedMs,...step}=r;
+    return subscription(run, scope, step, q.waiting, d.last);
+  }
+
+  return {observationKey, runningTaskPoll, travelPoll, repeatReadKey, pendingEventKey,
+    movingSummaryPoll, runningQueueSubscription};
+}
+
+// This governs the next model request only. The SDK still serves every read,
+// including any other calls already issued in the same batch.
+export class ObservationDisclosure {
+  private key = '';
+  private samples: { at: number; same: boolean }[] = [];
+  private until = 0;
+  epoch = 0;
+
+  available(now=Date.now()) { return now >= this.until; }
+
+  reset() {
+    this.epoch++;
+    this.key = '';
+    this.until = 0;
+    this.samples = [];
+  }
+
+  record(epoch:number, scope:string|undefined, args:Dict, result:unknown, now=Date.now()) {
+    if (epoch !== this.epoch || !scope) return false;
+    const data=object(result), anchor=data?.query_anchor;
+    if (!data || args.cursor!=null || args.format==='dense' || (args.detail??'summary')!=='summary'
+        || (data.detail??'summary')!=='summary' || !Array.isArray(anchor) || anchor.length!==3
+        || !anchor.every(Number.isSafeInteger)) {
+      this.reset();
+      return false;
+    }
+    const key=JSON.stringify([scope,anchor]);
+    if (key!==this.key) { this.samples=[]; this.until=0; this.key=key; }
+    const repeated=data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status));
+    this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
+    this.samples.push({at:now,same:repeated});
+    // Never retire the tool on a page boundary or on fresh evidence.
+    if (data.next_safe_read!=null || data.next_cursor!=null || object(data.readout)?.continuationAvailable===true
+        || !repeated) {
+      this.until=0;
+      return false;
+    }
+    if (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2)) return false;
+    this.until=now+25000;
+    this.samples=[];
+    return true;
+  }
+}

@@ -5,7 +5,7 @@ from agent_mc_harness.body.adventure import SURVEY, SURVEY_LUA
 from agent_mc_harness.body.numen import PortResult
 from agent_mc_harness.models import BodyAction, Scope
 from ladder_survey import LADDER_SURVEY_LUA, ladder_result
-from minecraft_skills import SkillsBody
+from minecraft_skills import SkillsBody, bounded_goto_code
 
 
 SAMPLE = "QD_LADDERS -175 67 326 minecraft:aincrad"
@@ -20,6 +20,23 @@ def planar_sample():
 
 
 class LadderResultTest(unittest.TestCase):
+    def test_extended_landing_sample_is_local_and_requires_observed_ends(self):
+        row = "QD_LADDER -450 -17 -410 67 east 1 1 other_blocks 1 south south"
+
+        def inspect(x, line):
+            return ladder_result(transcript(f"QD_LADDERS {x} 67 -410 minecraft:overworld", line, "QD_LADDERS_END ok"))
+
+        segment = inspect(-448, row).data["survey"]["ladders"]["segments"][0]
+        self.assertTrue(segment["dry"])
+        self.assertEqual(segment["rungCount"], 85)
+        self.assertEqual(segment["bottomLanding"], [-450, -17, -409])
+        self.assertEqual(segment["topLanding"], [-450, 67, -409])
+        self.assertNotIn("approachFeet", segment)
+        self.assertEqual(inspect(-447, row).status, "failed")
+        for line in (row.replace("-17", "-31"), row.replace("east 1", "east 0"),
+                     row.replace("blocks 1", "blocks 0"), row.replace("south", "middle")):
+            self.assertEqual(inspect(-448, line).status, "failed")
+
     def test_realistic_continuous_stack_and_adjacent_approach(self):
         result = ladder_result(transcript(SAMPLE, "QD_LADDER -175 67 326 77 north 1 1 clear_supported",
                                           "QD_LADDERS_END ok"))
@@ -133,3 +150,16 @@ class LadderSurveyTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(survey["at"], 0)
                     self.assertEqual(port.writes, [("lua", {"code": code}, original.request_id)])
                     self.assertEqual(port.reads, [original.request_id, original.request_id])
+
+
+if __name__ == "__main__":
+    # Pipe into VerticalRouteLuaTest.java with Numen LuaSandbox on the classpath.
+    print(LADDER_SURVEY_LUA)
+    for y, start in [(-17, 67), (67, -17)]:
+        print("===NEXT===")
+        print(bounded_goto_code({"x": -450, "y": y, "z": -409, "viaLadder": [-450, start, -410],
+                                 "dimension": "minecraft:overworld", "walkOnly": True}))
+    print("===NEXT===")
+    print(bounded_goto_code({"x": -450, "y": 55, "z": -410}, direct=True))
+    print("===NEXT===")
+    print(bounded_goto_code({"x": -450, "y": 55, "z": -410, "radius": 1}))

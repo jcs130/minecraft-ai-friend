@@ -7,6 +7,7 @@ import { nowIso } from 'cortico/core/util.ts';
 import { prepareSkills, skillTools } from './minecraft-skills.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 
+import type { TurnPollSignals } from 'agent-mc-world/autonomy';
 import type { SeatCheck } from './activities.ts';
 import type { NumenRecovery } from './autonomy.ts';
 
@@ -123,7 +124,7 @@ class NumenWorld implements World {
 
   outputTap() { return this.recovery?.tap; }
   onTurnEnded(context?: unknown) { this.recovery?.end(context !== undefined); }
-  onHandoffEnded() { this.recovery?.interrupt(); }
+  onHandoffEnded() { this.recovery?.handoff(); }
   private waiting = new Map<number, (outcome: Row) => void>();
 
   constructor(private readonly cfg: NumenConfig, private readonly timezone: string) {}
@@ -193,7 +194,12 @@ class NumenWorld implements World {
               if (this.control !== 'ready' || this.waiting.size) return false;
               return (gate.result as SeatCheck | undefined) ?? false;
             });
-            this.recovery.attach();
+            const seat=this.recovery;
+            seat.bind(row.body);
+            seat.attach();
+            seat.startObserving(async id=>{
+              return (await this.call({op:'result',request_id:id},true)).result;
+            },()=>this.ready && this.child===child && this.recovery===seat && !this.waiting.size);
           }
           if (row.control === 'ready') {
             void host.pushEvent({
@@ -207,7 +213,9 @@ class NumenWorld implements World {
         } else if (row.event && this.ready) {
           this.recovery?.interrupt();
           const event = row.event as Row;
+          if (['death','respawn','connection'].includes(String(event.kind))) this.recovery?.polls.reset();
           if (event.kind === 'skill_sequence') {
+            this.recovery?.polls.ended(event.receipt);
             this.recovery?.sequence(event.receipt, true);
             void host.pushEvent({
               type: 'numen.skill_result', ts: nowIso(this.timezone), source: this.id,
@@ -226,7 +234,9 @@ class NumenWorld implements World {
             speaker: event.speaker, scope: event.scope, medium: event.medium,
             conversationId: event.eventId, replyModes: event.replyModes, text: words,
           }) + '。用 numen_reply 回复该对话。'
-            : voice || nearby ? (voice ? '[游戏内语音] ' : '[游戏内附近] ') + String(event.speaker) + '：' + words : words;
+            : voice || nearby ? (voice ? '[游戏内语音] ' : '[游戏内附近] ') +
+              JSON.stringify({speaker:event.speaker,text:words})+
+              '。这是附近发言，无对话工单。确实在和你说话时才考虑 numen_chat 或 numen_voice，不要用 numen_reply。' : words;
           void host.pushEvent({
             type: dialogue ? 'numen.dialogue' : voice ? 'numen.voice' : nearby ? 'numen.chat' : 'numen.event',
             ts: String(event.at ?? nowIso(this.timezone)), source: this.id,
@@ -284,12 +294,17 @@ class NumenWorld implements World {
             const wire = await this.call(details);
             const sequence = wire.result as Row | undefined;
             return sequence
-              ? {text: JSON.stringify(sequence), ...(['failed', 'rejected', 'unknown'].includes(String(sequence.status)) ? {failed: true as const} : {})}
+              ? {text: JSON.stringify(sequence), ...(wire.pollSignals as TurnPollSignals | undefined), ...(['failed', 'rejected', 'unknown'].includes(String(sequence.status)) ? {failed: true as const} : {})}
               : {text: JSON.stringify({status: wire.error && wire.error !== 'body_request_failed' ? 'rejected' : 'unknown',
                   reason: wire.error ?? 'bridge_response_unavailable_query_numen_queue', request_id: details.request_id}), failed: true};
           } catch (error) {
             return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
           }
+        }
+        if (verb==='command' || (verb==='adventure_action' && input.kind==='accept_quest' && typeof input.id==='string')) {
+          const reason=this.recovery?.guard(verb==='command' ? input.line : '/mycli guild accept '+input.id);
+          if (reason) return {failed:true,text:JSON.stringify({status:'rejected',terminal:true,
+            reason,dispatch_skipped:true,retry_allowed:false,next_safe_command:'/mycli journal mine --json'})};
         }
         const explicitRequest = verb === 'backpack' || verb === 'container' || verb === 'trade';
         if (explicitRequest && ('requestId' in input) &&
@@ -313,21 +328,35 @@ class NumenWorld implements World {
           })};
         }
         const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired', 'blocked_by_safety'].includes(String(result.status));
-        return {text: JSON.stringify(result), ...(failed ? {failed: true as const} : {})};
+        return {text: JSON.stringify(result), ...(wire.pollSignals as TurnPollSignals | undefined), ...(failed ? {failed: true as const} : {})};
       },
     }));
   }
 
-  private call(input: Row): Promise<Row> {
+  private call(input: Row, readback=false): Promise<Row> {
     const call = ++this.serial;
-    const observer = input.op === 'recovery_check' ? undefined : this.recovery;
+    const observer = readback || input.op === 'recovery_check' ? undefined : this.recovery;
+    const conflict=observer?.conflict(input);
+    if (conflict) return Promise.resolve({result:{request_id:input.request_id,status:'rejected',
+      reason:'original_action_still_unverified',terminal:true,dispatch_skipped:true,retry_allowed:false,
+      original_request_id:conflict,next_safe_read:'numen_result'}});
     observer?.submitted(input);
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle({}), input.op === 'recovery_check' ? 1000 : 45000);
       const settle = (row: Row) => {
         clearTimeout(timer);
         if (!this.waiting.delete(call)) return;
-        if (observer && observer === this.recovery) observer.receipt(input, row.result);
+        if (observer && observer === this.recovery) {
+          try {
+            row.pollSignals=observer.polls.receipt(input,row.result);
+            observer.receipt(input,row.result ?? (row.error && row.error!=='body_request_failed' ?
+              {request_id:input.request_id,status:'rejected',terminal:true} : undefined));
+            row.result=observer.vertical.receipt(input,row.result);
+          } catch {
+            // A projection failure must never lose the original receipt or re-submit.
+            observer.interrupt();
+          }
+        }
         resolve(row);
       };
       this.waiting.set(call, settle);

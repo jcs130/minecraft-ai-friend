@@ -17,8 +17,9 @@ from agent_mc_harness.models import BodyAction, Scope
 from backpack import backpack_intent, make_backpack, project_backpack, read_backpack
 from container_view import CONTAINER, validate_container
 from gameplay import command_display, gameplay_receipt, make_action
-from goal_attempts import GoalAttempts, SHOP_BROKE_GOAL, command_goal
+from goal_attempts import GUILD_SLOT, GoalAttempts, SHOP_BROKE_GOAL, slot_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
+from team_travel import TEAM_GOAL, structured_command, team_travel
 from tracked_travel import project_travel, read_travel, skipped_travel, tracked_command, travel_target
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody
@@ -61,7 +62,7 @@ async def read_original_during_recovery(body, body_id, action):
         raw = measured_inventory(raw)
     return gameplay_receipt(action, body.receipt(
         action.request_id, action.verb, raw.status, raw.text[:4000], execution_id=raw.execution_id, data=raw.data,
-    ))
+    ), body_id)
 
 
 def send(value):
@@ -143,17 +144,32 @@ async def serve(file):
     def receipt_view(action, receipt):
         view = receipt if isinstance(receipt, dict) else receipt.model_dump(mode="json")
         data = view.get("data")
-        if isinstance(data, dict) and data.get("kind") == "tracked_travel_gate":
+        if isinstance(data, dict) and data.get("kind") in {"tracked_travel_gate", "guild_slot_gate"}:
             return {**view, "reason": data["reason"], "dispatch_skipped": True,
+                    "retry_allowed": False,
                     "previous_request_id": data["previousRequestId"], "next_safe_read": data["nextSafeRead"],
                     "next_safe_args": data["nextSafeArgs"]}
-        return project_voice_receipt(view) if action.name == "svc" else command_display(action, view)
+        if action.name == "svc":
+            return project_voice_receipt(view)
+        output = command_display(action, view, body_id)
+        if action.verb == "command":
+            from objective_evidence import live_objectives
+            live = live_objectives(action, view, body_id, config["serverId"])
+            if live:
+                output = {**output, "objectiveFrame": live}
+        return output
 
-    def settle_travel(receipt):
+    def settle_once(receipt, *, team=False):
         # The result tool and duplicate-goal reconciliation may finish out of order.
         latest = journal.receipt(body_id, receipt.request_id)
         if latest and latest.terminal and latest.status != "unknown":
             return latest
+        if team and receipt.terminal:
+            # Count from the first confirmed result, never from an old result
+            # read or an overlapping attempt that did not leave this process.
+            previous = attempts.original(TEAM_GOAL)
+            if previous and previous[0] == receipt.request_id:
+                attempts.remember(TEAM_GOAL, receipt.request_id)
         journal.settle(body_id, receipt)
         return receipt
 
@@ -239,22 +255,21 @@ async def serve(file):
                     if latest and latest.terminal and latest.status != "unknown":
                         return receipt_view(action, latest)
                     if recovered and recovered.terminal and recovered.status != "unknown":
-                        journal.settle(body_id, recovered)
-                        return receipt_view(action, recovered)
+                        return receipt_view(action, settle_once(recovered, team=team_travel(action)))
                     original = latest
                 return {**receipt_view(action, original or
                          {"request_id": rid, "status": "unknown", "terminal": False}), "retry_allowed": False}
             with in_flight():
                 if travel_target(action) is not None:
                     result = await read_travel(body, body_id, action)
-                    return receipt_view(action, settle_travel(result))
+                    return receipt_view(action, settle_once(result))
                 if backpack_intent(action) is not None:
                     body.restore_request(action)
                     result = await read_backpack(body, body_id, action)
                 else:
-                    body.restore_request(action)
-                    result = gameplay_receipt(action, await body.result(rid))
-                journal.settle(body_id, result)
+                    body.restore_request(structured_command(action))
+                    result = gameplay_receipt(action, await body.result(rid), body_id)
+                result = settle_once(result, team=team_travel(action))
             return receipt_view(action, result)
         if op != "act":
             raise ValueError("unknown_operation")
@@ -302,8 +317,8 @@ async def serve(file):
             return receipt_view(action, existing or
                                 {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
         target = travel_target(action)
-        goal = ("travel:" + target.casefold(), 15) if target else (
-            command_goal(action.args["line"]) if action.verb == "command" else None)
+        goal = ("travel:" + target.casefold(), 15) if target else slot_goal(action)
+        team = goal == (TEAM_GOAL, 0)
         if goal is not None:
             is_shop_buy = goal[0].startswith("command:trade_shop_buy:")
             is_trade_board = goal[0].startswith("command:trade_board:")
@@ -324,17 +339,25 @@ async def serve(file):
                     }
             duplicate = attempts.duplicate(
                 *goal,
-                legacy_command=action.args["line"],
+                legacy_command=action.args.get("line"),
                 rejected_only=(is_shop_buy or is_trade_board),
                 reasons=({"trade_empty_query"} if is_trade_board else None),
             )
             if duplicate is not None:
                 original_id, receipt, reason, retry_after_ms = duplicate
                 original_action = saved_action(original_id)
-                if target:
-                    skipped = skipped_travel(action, original_id, receipt, retry_after_ms)
-                    attempts.record_travel_skip(action, skipped)
-                    if (retry_after_ms is None and original_action is not None
+                if goal[0] == GUILD_SLOT:
+                    skipped = body.receipt(rid, action.verb, "blocked_by_safety",
+                        "Original guild action unconfirmed. No new command was sent. Check the original ID.",
+                        data={"kind": "guild_slot_gate", "reason": reason, "dispatchSkipped": True,
+                              "previousRequestId": original_id, "nextSafeRead": "numen_result",
+                              "nextSafeArgs": {"requestId": original_id}})
+                    attempts.record_skip(action, skipped)
+                    return receipt_view(action, skipped)
+                if target or team:
+                    skipped = skipped_travel(action, original_id, receipt, retry_after_ms, team=team)
+                    attempts.record_skip(action, skipped)
+                    if (not team and retry_after_ms is None and original_action is not None
                             and control.state() == "ready" and not actions_in_flight and not skills.busy):
                         try:
                             with in_flight():
@@ -342,7 +365,7 @@ async def serve(file):
                         except Exception:
                             # The refusal is durable, so a dropped read cannot turn its ID into a future write.
                             return receipt_view(action, skipped)
-                        recovered = settle_travel(recovered)
+                        recovered = settle_once(recovered)
                         skipped = skipped_travel(action, original_id, recovered, retry_after_ms)
                         journal.settle(body_id, skipped)
                     return receipt_view(action, skipped)
@@ -386,12 +409,12 @@ async def serve(file):
                 await skills.stop()
             if target:
                 result = project_travel(body_id, action, await body.act(tracked_command(body_id, action)))
-                return receipt_view(action, settle_travel(result))
+                return receipt_view(action, settle_once(result))
             if backpack_intent(action) is not None:
                 result = project_backpack(body_id, action, await body.act(action))
             else:
-                result = gameplay_receipt(action, await body.act(action))
-            journal.settle(body_id, result)
+                result = gameplay_receipt(action, await body.act(structured_command(action)), body_id)
+            result = settle_once(result, team=team)
             if action.verb == "command" and result.status == "rejected" and isinstance(result.data, dict) and result.data.get("reason") == "insufficient_balance":
                 attempts.remember(SHOP_BROKE_GOAL, rid)
             return receipt_view(action, result)

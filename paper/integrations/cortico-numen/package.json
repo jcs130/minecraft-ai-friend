@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-numen",
-  "version": "0.2.19-autonomy.4",
+  "version": "0.2.20",
   "type": "module",
   "description": "Cortico World for an authorized Qiandengji hosted Numen body",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "numen"
   ],
   "peerDependencies": {
-    "agent-mc-world": "0.5.7-rc.160-preview.358"
+    "agent-mc-world": "0.5.7-rc.160-preview.359"
   },
   "peerDependenciesMeta": {
     "agent-mc-world": {

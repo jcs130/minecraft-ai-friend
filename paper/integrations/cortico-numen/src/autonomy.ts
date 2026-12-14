@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { AutonomyRecoveryPolicy, type ProgressSignal } from 'agent-mc-world/autonomy';
+import { NumenTurnPoll } from './turn-poll.ts';
+import { NumenVerticalRoute } from './vertical-route.ts';
+import { ActionMonitor, type ProgressSignal } from 'agent-mc-world/autonomy';
 import type { World, WorldHost } from 'cortico/core/types.ts';
 
 import { SeatActivities, type SeatCheck } from './activities.ts';
@@ -10,12 +12,203 @@ const guidance = {
   replan: '上一条路线尚无新进展。依据原任务条件，指出缺失的证据或阻碍。条件不变时保留任务，改选已有授权且可核验的另一条路线或独立小目标。若没有安全选项，明确等待什么事件。不要自行弃单、重接、领奖或重放动作。',
   wait: '重复计划仍无新结果，本次停止重复提醒。保留在办目标和未知回执，等待条件变化。不要用重复发言、轮询或更换请求编号代替执行。',
 };
+const terminal=new Set(['completed','failed','blocked_by_safety','rejected','cancelled','expired']);
 const digest = (s:string) => createHash('sha256').update(s).digest('hex');
 
-/** The World does not own a timer or call a model. One instance per attachment. */
+/** One controller per attachment. Only the host may schedule an inference. */
 export class NumenRecovery {
-  private policy = new AutonomyRecoveryPolicy();
-  private turn = 0;
+  readonly polls=new NumenTurnPoll();
+  readonly vertical=new NumenVerticalRoute();
+  private readonly monitor=new ActionMonitor();
+  private timer?:ReturnType<typeof setInterval>;
+  private sampling=false;
+  private epochReadback=0;
+  // Unverified effects keep their original IDs, independently of the finite
+  // automatic readback budget. A stale watch must not own a live job slot.
+  private readonly uncertain=new Map<string,string[]>();
+  private readonly parked=new Set<string>();
+  private actions(op:Row):string[] {
+    const names=op.op==='skill_submit' && Array.isArray(op.steps) ? op.steps.map(s=>s?.skill) :
+      op.op==='act' ? [op.verb==='native'?op.name:op.verb] : [];
+    return names.map(name=>name==='goto'?'move':name==='craft_torches'?'craft':String(name));
+  }
+
+  conflict(op:Row) {
+    const actions=this.actions(op);
+    for(const [id,held] of this.uncertain) {
+      if(id!==op.request_id && actions.some(action=>held.includes(action))) return id;
+    }
+  }
+  private readonly issuedIn=new Map<string,string>();
+  private scope() {
+    const goal=this.session.focus(Date.now());
+    return goal ? JSON.stringify([goal.instance,goal.progress,goal.target,goal.phase]) : '';
+  }
+  private get session() { return this.activities.session; }
+
+  bind(body:unknown) { this.polls.bind(body); }
+
+  /** Host owns the wake source. Sample only after a full quiet period and
+   * revalidate ownership and the native queue before rendering each wake. */
+  startObserving(read:(id:string)=>Promise<unknown>, available:()=>boolean) {
+    if (!this.active || this.timer) return;
+    this.timer=setInterval(()=>{ if (available()) void this.observeIdle(read).catch(()=>undefined); },5000);
+    this.timer.unref();
+  }
+
+  async observeIdle(read:(id:string)=>Promise<unknown>) {
+    if (this.sampling || !this.active) return;
+    this.sampling=true;
+    const epoch=this.epoch;
+    try {
+      const now=Date.now();
+      const query=this.monitor.take(now);
+      if (query) {
+        const generation=this.epochReadback;
+        const receipt=await read(query.id).catch(()=>undefined) as Row | undefined;
+        if (!this.active || generation!==this.epochReadback || !this.monitor.has(query.id)) return;
+        if (receipt?.request_id===query.id && receipt.terminal===true && terminal.has(String(receipt.status))) {
+          if (!this.settled(query.id,receipt)) return;
+          // Expose only the exact terminal status. Native detail remains in
+          // numen_result, including any untrusted server text.
+          this.host.pushDeferred({
+            type:'numen.recovery', origin:'internal', senderKey:'numen',
+            meta:{stage:'receipt',requestId:query.id},
+            render:()=>this.active && generation===this.epochReadback ?
+              '原身体请求 '+query.id+' ('+query.kind+') 已返回 '+receipt.status+'。以实际效果核对目标，勿重发。' : null,
+          },{trigger:'piggyback'});
+        } else if (query.last) {
+          this.park(query.id,query.kind);
+          this.host.pushDeferred({
+            type:'numen.recovery',origin:'internal',senderKey:'numen',
+            meta:{stage:'reconcile',requestId:query.id},
+            render:()=>this.active && generation===this.epochReadback && this.uncertain.has(query.id)
+              ? '身体请求 '+query.id+' 尚无终态，停止自动查询。仅用 numen_result 核对原编号，不得重发。' : null,
+          },{trigger:'flush'});
+        }
+        return;
+      }
+      if ((this.session.waiting && !this.parked.size) || this.calls || this.hasText) return;
+      const gate=await this.check();
+      if (!this.active || this.epoch!==epoch || this.calls || this.hasText) return;
+      // The host independently checks the lease, native queue and journal
+      // head. A parked request itself is never converted to success.
+      if (gate && gate.idle && this.parked.size) {
+        for (const id of this.parked) this.session.resolve(id);
+        this.parked.clear();
+      }
+      const cue=this.session.idle(now,!!gate,!gate || !gate.idle);
+      if (cue) this.suggest(cue==='initial'?'inspect':'replan','native_idle_'+cue,0,epoch,
+        this.uncertain.size ? '旧动作仍须按原编号核实，禁止重派。只检查现状或推进不相关的目标。'
+          : '当前没有排队或执行中的身体工作。遵从明确的等待或停止要求。','flush');
+    } finally { this.sampling=false; }
+  }
+
+  handoff() {
+    // Cortico compacted its context. The same lease and requests survive.
+    this.interrupt();
+    this.polls.reset();
+  }
+
+  private suspend() {
+    this.interrupt();
+    this.epochReadback++;
+    this.polls.reset();
+    this.monitor.reset();
+    this.session.hold();
+  }
+
+  /** Applied only to new, implicit-ID autonomous proposals. A read of any
+   * earlier request always reaches the authoritative bridge unchanged. */
+  guard(line:unknown,now=Date.now()) {
+    if (!this.active || typeof line!=='string') return;
+    const words=line.trim().toLowerCase().split(/\s+/);
+    if (!/^\/?mycli$/.test(words[0]) || !['guild','公会','工会'].includes(words[1])) return;
+    const key=words[3] && 'contract:'+words[3];
+    if (['accept','接单'].includes(words[2]) && key) return this.session.reconsider(key,now);
+    if (['abandon','放弃'].includes(words[2]) && (!key || words[3]==='--json')) return 'verify_exact_active_contract';
+  }
+
+  private settled(id:string,r:Row) {
+    this.parked.delete(id);
+    const kind=this.monitor.finish(id);
+    if (this.uncertain.delete(id)) this.session.resolve(id);
+    const scope=this.issuedIn.get(id);
+    this.issuedIn.delete(id);
+    if (!kind) return false;
+    this.session.resolve(id);
+    if (scope!==this.scope()) return false;
+    if (r.status!=='completed' && kind==='move') this.activities.note(id,'local','blocked');
+    return true;
+  }
+
+  private park(id:string,kind:string) {
+    this.monitor.finish(id);
+    this.issuedIn.delete(id);
+    if (!this.uncertain.has(id) && this.uncertain.size<64)
+      this.uncertain.set(id,[kind]);
+    if (this.uncertain.has(id)) this.parked.add(id);
+  }
+
+  private trackUnknown(id:string,kind:string,actions=[kind]) {
+    if (this.uncertain.has(id) || !/^[\w-]{8,48}$/.test(id)) return;
+    if (this.uncertain.size<64) this.uncertain.set(id,actions);
+    if (!this.monitor.has(id)) {
+      if (this.monitor.watch(id,kind,Date.now())) this.issuedIn.set(id,this.scope());
+      else this.park(id,kind);
+    }
+    this.session.pending(id);
+  }
+
+  private activity(op:Row,r:Row) {
+    const id=op.request_id;
+    if (!this.active || typeof id!=='string' || r.request_id!==id || r.dispatch_skipped===true) return;
+    const now=Date.now();
+    if (op.op==='result' || op.op==='skill_status') {
+      if (r.terminal===true && terminal.has(String(r.status))) this.settled(id,r);
+      return;
+    }
+    if (op.op==='act' && r.status==='unknown' && ['attack','move','craft','equip','backpack','use_item','cast','craft_torches'].includes(String(op.verb))) {
+      this.trackUnknown(id,String(op.verb),this.actions(op));
+    }
+    if (op.op==='skill_submit' && this.sequences.has(id) && r.status==='accepted' && Array.isArray(op.steps)) this.session.admitted(op.steps);
+    if (op.op!=='act') return;
+    if (op.verb==='stop') { this.session.hold(); return; }
+    if (op.verb==='move' || op.verb==='attack') {
+      if (r.status==='accepted' && r.terminal===false && !this.monitor.has(id)) {
+        if (this.monitor.watch(id,op.verb,now)) this.issuedIn.set(id,this.scope());
+        else this.park(id,op.verb);
+        this.session.admitted([{skill:op.verb}]);
+        this.session.pending(id);
+      }
+      if (op.verb==='move' && r.terminal===true && terminal.has(String(r.status)) && r.status!=='completed')
+        this.activities.note(id,'local','blocked',now);
+    }
+    if (r.status==='completed' && r.terminal===true) {
+      const view=r.objectiveFrame as Row | undefined;
+      const survey=op.name==='survey' && (r.data as Row | undefined)?.survey;
+      if (survey || view) {
+        const facts=view?.kind==='journal' && Array.isArray(view.objectives)
+          ? view.objectives.map(g=>[g.instance,g.phase,g.progress,g.target,g.missing]) : view ?? survey;
+        this.session.inspected(digest(JSON.stringify([op.verb,op.name,op.args])),digest(JSON.stringify(facts)),id,now);
+      }
+    }
+    if (op.verb!=='command' || r.terminal!==true) return;
+    const data=r.data as Row|undefined;
+    if (r.status==='completed') {
+      this.activities.observe(r.objectiveFrame,id,now);
+      const contract=data?.receipt as Row|undefined;
+      if (contract?.type==='guild_contract') {
+        if (data?.reason==='contract_abandoned' && typeof contract.id==='string' && contract.id)
+          this.session.released('contract:'+contract.id,now);
+        else this.session.invalidate(now);
+      }
+    } else if (r.status==='rejected' && data?.kind==='gameplay_command' && data.reason!=='cooldown') {
+      this.activities.note(id,'local','blocked',now);
+    }
+  }
+
+
   private epoch = 0;
   private output = createHash('sha256');
   private hasText = false;
@@ -47,25 +240,37 @@ export class NumenRecovery {
   };
 
   interrupt() { this.skip = true; this.epoch++; }
-  close() { this.active = false; this.interrupt(); }
+  close() { this.active=false; clearInterval(this.timer); this.suspend(); }
 
   // The native bridge can deliver a sequence event before its submit promise
   // resolves. Record only the requested skill names, scoped to this attachment.
-  private sequences = new Map<string,string[]>();
+  private sequences = new Map<string,{expected:string[];scope:string}>();
 
   submitted(op:Row) {
+    this.polls.submitted(op);
     if (!this.active || op.op!=='skill_submit' || typeof op.request_id!=='string' ||
         !/^[A-Za-z0-9_-]{8,48}$/.test(op.request_id) || !Array.isArray(op.steps) ||
         !op.steps.length || op.steps.length>6 || this.sequences.size>=16 || this.sequences.has(op.request_id)) return;
-    this.sequences.set(op.request_id,op.steps.map(s=>s?.skill));
+    this.sequences.set(op.request_id,{expected:op.steps.map(s=>s?.skill),scope:this.scope()});
   }
 
   sequence(raw:unknown, nativeEvent=false) {
     const r=raw as Row | undefined;
-    if (!this.active || !r || typeof r.request_id!=='string' || r.terminal!==true) return;
-    const expected=this.sequences.get(r.request_id);
-    if (!expected) return;
+    if (!this.active || !r || typeof r.request_id!=='string') return;
+    const tracked=this.sequences.get(r.request_id);
+    if (!tracked) return;
+    const {expected,scope}=tracked;
+    if (r.terminal!==true) {
+      // An ended sequence can still have an unknown native effect. It no
+      // longer owns an event slot. Its children stay in the durable journal.
+      if (nativeEvent && r.status==='unknown') {
+        this.sequences.delete(r.request_id);
+        this.trackUnknown(r.request_id,'sequence',this.actions({op:'skill_submit',steps:expected.map(skill=>({skill}))}));
+      }
+      return;
+    }
     this.sequences.delete(r.request_id);
+    if (scope!==this.scope()) return;
     const outcomes=r.outcomes;
     if (!Array.isArray(outcomes) || !outcomes.length || outcomes.length>expected.length ||
         outcomes.some((step,i)=>!step || step.skill!==expected[i] ||
@@ -87,7 +292,7 @@ export class NumenRecovery {
           type:'numen.recovery', origin:'internal', senderKey:'numen',
           meta:{stage:'arrival',reason:'verified_goto',requestId:id},
           render:async()=>{
-            const current=()=>this.active && this.epoch===epoch && Date.now()>=issued && Date.now()-issued<=15000;
+            const current=()=>this.active && this.epoch===epoch && this.scope()===scope && Date.now()>=issued && Date.now()-issued<=15000;
             if (!current()) return null;
             const check=await this.check().catch(()=>false as const);
             if (!check || !current()) return null;
@@ -95,13 +300,25 @@ export class NumenRecovery {
           },
         },{trigger:'piggyback'});
       } else if (option==='stock') this.activities.note(r.request_id,option,'advanced');
-      if (option==='stock') this.policy.sample({turn:++this.turn,signal:{kind:'progress', evidenceId:r.request_id}});
+
     }
   }
 
   receipt(op:Row, raw:unknown) {
     const r=raw as Row | undefined;
-    if (op.op==='skill_submit' && r?.request_id===op.request_id) this.sequence(r);
+    if (op.op==='skill_submit' && typeof op.request_id==='string' &&
+        (!r || r.request_id!==op.request_id || !['accepted','running','pending'].includes(String(r.status)) && r.terminal!==true)) {
+      if (this.sequences.delete(op.request_id) && (!r || (r.request_id===op.request_id && r.status==='unknown')))
+        this.trackUnknown(op.request_id,'sequence',this.actions(op));
+    }
+    if (!r && op.op==='act' && typeof op.request_id==='string' &&
+        ['attack','move','craft','equip','backpack','use_item','cast','craft_torches'].includes(String(op.verb)))
+      this.trackUnknown(op.request_id,String(op.verb),this.actions(op));
+    if (r) this.activity(op,r);
+    if (op.op==='skill_submit' && r?.request_id===op.request_id && r?.terminal===true && typeof op.request_id==='string') {
+      // A synchronous terminal can be the old ledger answering a duplicate ID.
+      this.sequences.delete(op.request_id);
+    }
     if (op.op==='skill_status' && r?.request_id===op.request_id) this.sequence(r);
     // Count only an isolated read or a rejected operation. A write, social
     // reply, mixed tool batch or outstanding request cannot be a quiet turn.
@@ -121,7 +338,6 @@ export class NumenRecovery {
       this.tool = {kind:'read', fingerprint:signature};
     } else if (r.terminal === true && ['failed','rejected','blocked_by_safety'].includes(String(r.status))) {
       if (op.op==='act' && typeof op.request_id==='string' && r.request_id===op.request_id) {
-        if (op.verb==='move') this.activities.note(op.request_id,'local','blocked');
         if (op.verb==='craft' || op.verb==='craft_torches') this.activities.note(op.request_id,'stock','blocked');
       }
       this.tool = {kind:'blocked', fingerprint:signature};
@@ -139,23 +355,28 @@ export class NumenRecovery {
     this.skip=false;
     const epoch=++this.epoch;
     if (!this.active) return;
-    const cue=this.policy.sample({turn:++this.turn,signal});
+    const cue=this.session.sample(signal);
+    const change=!incomplete && this.session.changeNeeded(Date.now());
+    if (change) {
+      this.suggest('replan','route_'+change,0,epoch,guidance.replan);
+      return;
+    }
     if (!cue || cue.stage==='reconcile') return;
     this.suggest(cue.stage, cue.reason, cue.repeats, epoch, guidance[cue.stage]);
   }
 
-  private suggest(stage:'initial'|'inspect'|'replan'|'wait',reason:string,repeats:number,epoch:number,text:string) {
-    // Piggyback never schedules extra inference. Recheck the seat, queue
-    // and native control at delivery; invalidate on handoff or a newer event.
+  private suggest(stage:'initial'|'inspect'|'replan'|'wait',reason:string,repeats:number,epoch:number,text:string,trigger:'piggyback'|'flush'='piggyback') {
+    // Only the bounded idle policy may wake the host. Recheck at delivery.
+    const issued=Date.now();
     this.host.pushDeferred({
       type:'numen.recovery', origin:'internal', senderKey:'numen',
       meta:{stage,reason,repeats},
       render:async()=>{
-        if (!this.active || this.epoch!==epoch) return null;
+        if (!this.active || this.epoch!==epoch || this.session.waiting || Date.now()-issued>15000) return null;
         const ok=await this.check().catch(()=>false as const);
-        if (!ok || !ok.idle || !this.active || this.epoch!==epoch) return null;
+        if (!ok || !ok.idle || !this.active || this.epoch!==epoch || this.session.waiting || Date.now()-issued>15000) return null;
         return [text,this.activities.describe(ok,stage)].filter(Boolean).join('\n') || null;
       },
-    }, {trigger:'piggyback'});
+    }, {trigger});
   }
 }

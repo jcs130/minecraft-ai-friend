@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 import hashlib
 import math
@@ -19,7 +20,7 @@ from trade_view import TRADE, TRADE_SCHEMA, measured_trade, validate_trade
 from extended_skills import EXTENDED, METHODS as EXTENDED_METHODS, extended_action, measured_extended
 from gameplay import CraftingNumenBody, _craft_code, _craft_parameters, _craft_receipt, _records, _stdout
 from goal_attempts import GoalAttempts, sequence_goal
-from ladder_survey import LADDER_SURVEY_LUA, ladder_result
+from ladder_survey import LADDER_SURVEY_LUA, ladder_result, ladder_walk_code
 
 SEQUENCE = "cortico_skill_sequence"
 DIRECT_WALK = "cortico_direct_walk"
@@ -29,7 +30,7 @@ USE = "cortico_skill_use"
 CRAFT = "cortico_skill_craft"
 NATIVE_SKILLS = (HAND, EAT, USE, CRAFT, CONTAINER, TRADE, TRANSFER, FISH, COLLECT, BUILD, EXTENDED)
 FORMS = {
-    "goto": {"skill", "at", "dimension", "radius", "walkOnly", "room"},
+    "goto": {"skill", "at", "dimension", "radius", "walkOnly", "room", "viaLadder"},
     "equip": {"skill", "item", "hand"},
     "eat": {"skill", "item"},
     "craft": {"skill", "item", "count", "useNearbyTable"},
@@ -106,6 +107,9 @@ def goto_arrived(action, snapshot, expected_dimension):
     if not all(math.isfinite(value) for value in pose):
         return False
     target = [action.args[axis] for axis in "xyz"]
+    if "viaLadder" in action.args:
+        return (snapshot.life_state == "alive" and action.args["dimension"] == snapshot.dimension
+                and [math.floor(v) for v in pose] == target)
     radius = action.args.get("radius")
     if radius is not None:
         return sum((math.floor(value) - at) ** 2 for value, at in zip(pose, target)) <= radius ** 2
@@ -157,7 +161,11 @@ def goto_check_room(raw, room, require_inside=False):
     return False
 
 
-def bounded_goto_code(args, *, direct=False):
+def bounded_goto_code(args, *, direct=False, legacy=False):
+    if "viaLadder" in args:
+        if direct or legacy:
+            raise ValueError("Use the surveyed ladder step with goto.")
+        return ladder_walk_code(args)
     if not direct and not all(type(args.get(axis)) is int and abs(args[axis]) <= WORLD_COORDINATE_LIMIT for axis in "xyz"):
         raise ValueError("bounded goto requires resolved integer coordinates")
     if "radius" in args and (type(args["radius"]) is not int or not 1 <= args["radius"] <= 4):
@@ -178,11 +186,20 @@ def bounded_goto_code(args, *, direct=False):
         "raise('bad_argument','walk_waypoint_required: the cell directly above you has no standing surface; "
         "choose a reachable stair, ladder or dry supported waypoint',nil) end end; "
     ) if direct else ""
+    # An unsupported rung isn't a waypoint. Bound the extra read to the local
+    # neighbourhood. An ordinary planar move does not need any extra samples.
+    shaft_check = "" if legacy else (
+        "if math.abs(math.floor(here.y)-math.floor(dest.y))>=3 and "
+        "math.max(math.abs(here.x-dest.x),math.abs(here.z-dest.z))<=12 then "
+        "local rung=numen_hosted.scan.block({x=math.floor(dest.x),y=math.floor(dest.y),z=math.floor(dest.z)}); "
+        "if rung and rung.name=='minecraft:ladder' then "
+        "raise('bad_argument','walk_waypoint_required: ladder rung is not a landing. Use numen_survey ladders and a supported exit.',nil) end end; "
+    )
     return (
         f"local dest={{x={coordinates['x']},y={coordinates['y']},z={coordinates['z']}}}; local here=numen_hosted.status.self().pos; "
         "if math.max(math.abs(here.x-dest.x),math.abs(here.z-dest.z))>64 or math.abs(here.y-dest.y)>24 then "
         "raise('bad_argument','walk_waypoint_required: pick a visible nearby waypoint',nil) end; "
-        f"{nearby_landing}return numen_hosted.move.{method}(dest{radius})"
+        f"{nearby_landing}{shaft_check}return numen_hosted.move.{method}(dest{radius})"
     )
 
 
@@ -220,6 +237,9 @@ def compile_step(step, request_id):
             raise ValueError("room goto requires site, current runId, stage, dimension and walkOnly:true")
         args = {**dict(zip("xyz", coordinates)),
                 **{key: step[key] for key in ("radius", "walkOnly", "room") if key in step}}
+        if "viaLadder" in step:
+            args.update(viaLadder=step["viaLadder"], dimension=step.get("dimension"))
+            ladder_walk_code(args)
         return BodyAction(verb="move", args=args, request_id=request_id)
     if skill == "fish":
         return BodyAction(verb="native", name=FISH, request_id=request_id)
@@ -337,9 +357,14 @@ class SkillsBody(CraftingNumenBody):
             raw = await self.port.call("lua", {"code": code}, request_id)
             return self.skill_receipt(action, raw, request_id)
         direct = action.name == DIRECT_WALK
-        if action.verb == "move" and (direct or action.args.get("walkOnly") or "radius" in action.args):
+        if action.verb == "move" and (direct or action.args.get("walkOnly") or "radius" in action.args or
+                                      getattr(self.port, "dialect", None) == "numen-hosted-0.1.5"):
             original_code = None
-            if direct:
+            # Keep the original MCP request fingerprint on upgraded walks.
+            if not direct and (action.args.get("walkOnly") or "radius" in action.args):
+                if "viaLadder" not in action.args:
+                    original_code = bounded_goto_code(action.args, legacy=True)
+            else:
                 coords = dict(zip("xyz", map(lua_num, xyz(action.args))))
                 dialect = LUA_DIALECTS[getattr(self.port, "dialect", "numen-paper")]
                 original_code = "return " + dialect["move"].format(**coords)
@@ -347,7 +372,7 @@ class SkillsBody(CraftingNumenBody):
                                              original_code=original_code)
             receipt = self.receipt(request_id, "move", raw.status, raw.text[:4000],
                                    execution_id=raw.execution_id, data=raw.data)
-            if direct and receipt.terminal:
+            if receipt.terminal and (direct or not (action.args.get("walkOnly") or "radius" in action.args)):
                 self.emit("action_result", raw.text[:500] or f"move {raw.status}", request_id=request_id,
                           status=raw.status, data={"verb": "move"})
             return receipt
@@ -507,9 +532,83 @@ class SkillSequence:
             # Use the normal receipt path, never dispatch a walk or resume a tail.
             await self.read_back(parent)
 
+    def _interrupted_walk(self, parent, view):
+        """Match the gap between recording a finished walk and observing its landing."""
+        if (self.busy or self.control.state() != "ready" or self.latest != parent
+                or getattr(getattr(self.body, "port", None), "body", None) != self.body_id
+                or view.get("request_id") != parent or view.get("status") != "unknown"
+                or view.get("reason") != "sequence_interrupted_check_original_step_ids"
+                or view.get("steps_completed") != 0 or len(view["outcomes"]) != 1):
+            return None
+        original = self.journal.action(self.body_id, parent)
+        saved = self.journal.receipt(self.body_id, parent)
+        if (not original or original.request_id != parent or original.verb != "native" or original.name != SEQUENCE
+                or not saved or saved.request_id != parent or saved.verb != SEQUENCE or saved.terminal
+                or saved.status != "unknown"):
+            return None
+        steps = original.args.get("steps")
+        entry = view["outcomes"][0]
+        rid = "csk_" + hashlib.sha256(f"{parent}:1".encode()).hexdigest()[:36]
+        if (not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict)
+                or steps[0].get("skill") != "goto" or entry.get("skill") != "goto"
+                or entry.get("request_id") != rid or entry.get("status") != "completed"):
+            return None
+        origin, dimension = entry.get("origin_scene"), entry.get("dimension")
+        if (not dimension or not isinstance(origin, dict) or origin.get("dimension") != dimension
+                or not isinstance(origin.get("block"), list) or len(origin["block"]) != 3
+                or any(type(v) is not int or abs(v) > WORLD_COORDINATE_LIMIT for v in origin["block"])):
+            return None
+        # Recompile relative coordinates against the original origin, never today's position.
+        try:
+            expected = resolve_goto(compile_step(steps[0], rid), dict(zip("xyz", origin["block"])))
+        except ValueError:
+            return None
+        if "dimension" in steps[0] and dimension_id(steps[0]["dimension"]) != dimension:
+            return None
+        child = self.journal.action(self.body_id, rid)
+        receipt = self.journal.receipt(self.body_id, rid)
+        if (child != expected or entry.get("target") != expected.args or not receipt
+                or receipt.request_id != rid or receipt.verb != "move"
+                or not receipt.terminal or receipt.status != "completed"):
+            return None
+        if isinstance(receipt.data, dict) and (receipt.data.get("originalRequestId", rid) != rid
+                                              or receipt.data.get("targetReached", True) is not True):
+            return None
+        # A later action could have placed this body at the old goal independently.
+        last = self.journal.db.execute("SELECT id FROM dispatch WHERE body=? ORDER BY rowid DESC LIMIT 1",
+                                       (self.body_id,)).fetchone()
+        return child if last and last[0] == rid else None
+
+    async def _read_interrupted_walk(self, parent, view):
+        child = self._interrupted_walk(parent, view)
+        if child is None:
+            return view
+        entry = view["outcomes"][0]
+        try:
+            with self.in_flight():
+                async with asyncio.timeout(6):
+                    started = datetime.now(timezone.utc)
+                    observed = await self.body.snapshot()
+                    if (not started <= observed.sampled_at <= datetime.now(timezone.utc)
+                            or not (scene := goto_scene(observed))
+                            or not goto_arrived(child, observed, entry["dimension"])
+                            or not await self._check_room(child.args.get("room"), require_inside=True)):
+                        return view
+        except Exception:
+            return view
+        # Neither a concurrent read nor a changed controller may overwrite the result.
+        latest = self.state(parent)
+        if latest != view or self._interrupted_walk(parent, latest) != child:
+            return latest
+        arrival = {"dimension": scene["dimension"], "start": entry["origin_scene"]["block"], "end": scene["block"]}
+        self.save(parent, "completed", 1, [{**entry, "arrival": arrival}], version=view.get("toolkit_version"))
+        return self.state(parent)
+
     async def read_back(self, request_id=None):
         view = self.state(request_id)
         outcomes = view.get("outcomes", [])
+        if view["status"] == "unknown" and outcomes and outcomes[-1]["status"] == "completed":
+            return await self._read_interrupted_walk(request_id or self.latest, view)
         if (view["status"] != "unknown" or self.busy or not outcomes
                 or outcomes[-1]["status"] not in ("accepted", "unknown")):
             return view
@@ -602,6 +701,8 @@ class SkillSequence:
         for index, step in enumerate(steps, 1):
             step_id = "csk_" + hashlib.sha256(f"{request_id}:{index}".encode()).hexdigest()[:36]
             try:
+                if isinstance(step, dict) and "viaLadder" in step and len(steps) != 1:
+                    raise ValueError("Verify a ladder crossing before continuing.")
                 actions.append(compile_step(step, step_id))
             except ValueError as error:
                 raise ValueError(f"Step {index}: {error}") from error

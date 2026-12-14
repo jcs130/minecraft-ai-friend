@@ -11,9 +11,10 @@ import re
 from collections import OrderedDict
 from dataclasses import replace
 
-from agent_mc_harness.body import adventure, commission_craft
+from agent_mc_harness.body import adventure, commission_craft, village_commissions
 from agent_mc_harness.body.base import ArgumentError
 from agent_mc_harness.body.numen import ITEM, NumenBody, PortResult
+from team_travel import locate_target, team_receipt, team_travel, unconfirmed
 from toolkit import program
 from agent_mc_harness.models import ActionReceipt, BodyAction, Capabilities, NativeAction
 
@@ -285,12 +286,59 @@ def _command_outcomes(words: list[str], lines: list[str]):
                 yield "rejected", {"type": "MC_ECONOMY", "reason": code, "next_safe_command": next_cmd}
 
 
-def _gameplay_command_receipt(receipt: ActionReceipt, line: str) -> ActionReceipt:
+def _contract_outcomes(words, lines, body_id):
+    # The player endpoint for guild mutations returns private text, whereas
+    # --json here is a query error. A successful change is not quest progress.
+    verb = {"接单": "accept", "放弃": "abandon"}.get(words[1], words[1].lower())
+    key = words[2].lower() if len(words) == 3 else None
+    record = {"type": "guild_contract", "action": verb, "id": key, "goalCompleted": False}
+    for row in _records(lines, "MC_QUERY_ERROR"):
+        if (row.get("scope") == "self" and body_id and row.get("playerUuid") == body_id
+                and row.get("errorCode") == "UNSUPPORTED_FORMAT"):
+            yield "rejected", {**record, "reason": "unsupported_format"}
+    for text in lines:
+        if verb == "abandon":
+            if text.startswith("已放弃「") and text.endswith(("」，本次进度清零；可重新接单。", "」。")):
+                yield "completed", {**record, "reason": "contract_abandoned"}
+            elif text.startswith("[active_id_mismatch] "):
+                yield "rejected", {**record, "reason": "active_id_mismatch"}
+            elif text.startswith("当前没有可放弃的任务；"):
+                yield "rejected", {**record, "reason": "no_active_contract"}
+            continue
+        if text.startswith(("已接公会委托：", "已接「")) and key:
+            yield "completed", {**record, "reason": "contract_accepted"}
+        elif match := re.match(r"暂不能接取此委托：([a-z_]+)；", text):
+            yield "rejected", {**record, "reason": match[1]}
+        else:
+            for prefix, reason in (
+                ("已有在途委托「", "another_contract_active"), ("没有这个任务 ID；", "task_not_found"),
+                ("这张委托今日已经完成", "done_today"), ("今日看板未开放", "not_offered_today"),
+                ("这张远征已暂存；", "resume_original_contract"), ("用法：/mycli guild accept", "invalid_arguments"),
+                ("这张远行履历已完成", "already_completed"), ("此委托需要更高的", "rank_required"),
+                ("先完成所需的不同类型委托", "prior_task_categories_required"),
+            ):
+                if text.startswith(prefix):
+                    yield "rejected", {**record, "reason": reason}
+
+
+def _gameplay_command_receipt(receipt: ActionReceipt, line: str, body_id=None) -> ActionReceipt:
     words = line.split()
     if not words or words[0].casefold() not in {"/mycli", "mycli"}:
         return receipt
     lines = _stdout(receipt.text)
-    choices = list(_command_outcomes([word for word in words[1:] if word != "--json"], lines))
+    target = locate_target(line)
+    if target is not None:
+        return team_receipt(receipt, line, target, lines, body_id)
+    args = [word for word in words[1:] if word != "--json"]
+    if (len(args) >= 2 and args[0].lower() in {"guild", "公会", "工会"}
+            and args[1].lower() in {"accept", "abandon", "接单", "放弃"}
+            and not {"--help", "--dry-run"}.intersection(args)
+            and not (len(args) == 3 and village_commissions.CARD_ID.fullmatch(args[2]))):
+        choices = list(_contract_outcomes(args, lines, body_id))
+        if not choices:
+            choices = [("unknown", {"reason": "guild_effect_unconfirmed"})]
+    else:
+        choices = list(_command_outcomes(args, lines))
     if not choices:
         return receipt
     terminal = [(status, row) for status, row in choices if status in {"completed", "rejected"}]
@@ -319,19 +367,25 @@ def _gameplay_command_receipt(receipt: ActionReceipt, line: str) -> ActionReceip
     })
 
 
-def gameplay_receipt(action: BodyAction, receipt: ActionReceipt) -> ActionReceipt:
+def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -> ActionReceipt:
     """Project an effect only from its original player command transcript.
 
     An absent, asynchronous or ambiguous cast result remains unknown,
     even when Numen successfully ran the player command. The original
     body request still owns any eventual receipt.
     """
+    if team_travel(action):
+        data = receipt.data if isinstance(receipt.data, dict) else {}
+        if (receipt.request_id != action.request_id or data.get("id", action.request_id) != action.request_id
+                or data.get("reason") == "native_execution_interrupted"
+                or (data.get("adventure") or {}).get("effect") == "unverified"):
+            return unconfirmed(action.request_id, action.verb)
     if action.verb != "command" or receipt.status != "completed":
         return receipt
     line = action.args.get("line")
     command = CAST_LINE.fullmatch(line) if isinstance(line, str) else None
     if not command:
-        return _gameplay_command_receipt(receipt, line) if isinstance(line, str) else receipt
+        return _gameplay_command_receipt(receipt, line, body_id) if isinstance(line, str) else receipt
     skill = command[1]
     records = [record for row in _stdout(receipt.text) if (record := _cast_record(row, skill)) is not None]
     if records and len({record["success"] for record in records}) == 1:
@@ -360,7 +414,7 @@ def gameplay_receipt(action: BodyAction, receipt: ActionReceipt) -> ActionReceip
     })
 
 
-def command_display(action: BodyAction, view: dict) -> dict:
+def command_display(action: BodyAction, view: dict, body_id=None) -> dict:
     """Show the command output once. The journal retains the native transcript."""
     data = view.get("data")
     if (action.verb != "command" or view.get("status") != "completed" or not isinstance(data, dict)
@@ -381,7 +435,7 @@ def command_display(action: BodyAction, view: dict) -> dict:
     if isinstance(line, str):
         # Old terminal rows can mean that command delivery completed while the effect did not.
         original = ActionReceipt.model_validate(view).model_copy(update={"text": full})
-        projected = _gameplay_command_receipt(original, line)
+        projected = _gameplay_command_receipt(original, line, body_id)
         if projected is not original:
             return projected.model_dump(mode="json")
     return {**view, "text": output, "data": {key: value for key, value in data.items() if key != "message"}}

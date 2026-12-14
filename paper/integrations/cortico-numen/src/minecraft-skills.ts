@@ -5,7 +5,7 @@ import { readBlueprint } from './blueprint.ts';
 import type { ToolDef } from 'cortico/core/types.ts';
 
 const legacy = {
-  goto: ['at dimension radius walkOnly room', 'at:[x,y,z], optional radius 1..4 and walkOnly; for a dungeon use walkOnly:true, dimension and room:{site,runId,stage} from current own status'],
+  goto: ['at dimension radius walkOnly room viaLadder', 'at:[x,y,z], optional radius 1..4 and walkOnly; dungeon: walkOnly:true, dimension and room:{site,runId,stage} from current own status. Ladder: single traverse step from a fresh ladder survey, including viaLadder and dimension, walkOnly:true, no radius or room'],
   eat: ['item', 'ordinary edible item or golden apple'],
   chat: ['text', 'plain in-game message'],
   stow: ['at item count', 'item and count; optional reachable chest coordinate, otherwise search nearby'],
@@ -31,7 +31,7 @@ const properties: Record<string, unknown> = {
   room:{type:'object',required:['site','runId','stage'],additionalProperties:false,properties:{
     site:field('string'),runId:field('string'),stage:{type:'integer',minimum:1},
   }},
-  to:coordinate, grid:{type:'array',minItems:1,maxItems:3,items:{
+  viaLadder:coordinate, to:coordinate, grid:{type:'array',minItems:1,maxItems:3,items:{
     type:'array',minItems:1,maxItems:3,items:{type:['string','null']},
   }}, anchors:{type:'array',minItems:1,maxItems:16,items:coordinate},
   on:{type:'array',minItems:1,maxItems:16,items:{type:'object',required:['at','face'],additionalProperties:false,properties:{
@@ -101,7 +101,7 @@ function parsedStep(raw: Record<string,unknown>, index: number) {
   if (unexpected.length) throw new Error('Step '+index+': unsupported options '+unexpected.join(', ')+'. '+spec.usage);
   const core={...raw};
   if (skill==='goto') {
-    delete core.radius; delete core.walkOnly; delete core.room;
+    delete core.radius; delete core.walkOnly; delete core.room; delete core.viaLadder;
   }
   if (skill==='stow') delete core.at;
   if (skill==='follow') delete core.seconds;
@@ -140,6 +140,15 @@ export function prepareSkills(input: unknown, blueprintDirectory?: string) {
       }
       if (value.room!==undefined && (value.walkOnly!==true || !step.dimension || !value.room || typeof value.room!=='object' || Array.isArray(value.room))) {
         throw new Error('Step '+(i+1)+': room goto needs current room, dimension and walkOnly:true.');
+      }
+      if (value.viaLadder!==undefined) {
+        if (input.length!==1 || !step.dimension || value.radius!==undefined || value.room!==undefined ||
+            value.walkOnly!==true || !step.at.every(v=>typeof v==='number') ||
+            !Array.isArray(value.viaLadder) || value.viaLadder.length!==3 ||
+            !value.viaLadder.every(v=>Number.isSafeInteger(v) && Math.abs(v)<=30_000_000)) {
+          throw new Error('Use the single walkOnly traverse step from a fresh ladder survey.');
+        }
+        return {...step,viaLadder:value.viaLadder,walkOnly:true};
       }
       return {...step,...(value.radius===undefined ? {} : {radius:value.radius}),
         ...(value.walkOnly===undefined ? {} : {walkOnly:value.walkOnly}),
