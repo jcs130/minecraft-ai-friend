@@ -256,17 +256,35 @@ async def native_idle(port, generation, *, stopped_worlds=()):
                     or generation != lease(port) or not 0 <= time.time_ns() // 1_000_000 - sampled <= 10_000):
                 return None
             # A dungeon transfer can leave an unresolved walk in another level.
-            # The v1 battlefield is a *nested*, lease-protected level sample. A
-            # missing/null scene, an old scene or a level transition is never
-            # evidence of cross-world idleness. Do not change the walk's target.
+            # The protected battlefield call verifies this boot even when the
+            # scene itself is null. Missing or contradictory data cannot attest
+            # a level change. Never infer a movement result from occupancy.
             battle = scene.get("battlefield")
             if battle is not None and (not isinstance(battle, dict)
                     or battle.get("dimension", world) != world or battle.get("worldKey", world) != world):
                 return None
             if any(previous != world for previous in stopped_worlds):
                 if (facts.get("protocol") != "qiandengji-hosted-body/v1"
-                        or scene.get("protocol") != facts["protocol"]
-                        or not battle or battle.get("dimension") != world
+                        or scene.get("protocol") != facts["protocol"] or "battlefield" not in scene
+                        or scene.get("workPending", False) is not False):
+                    return None
+                if battle is None:
+                    # v1 explicitly emits null e.g. when there are no threats.
+                    # It says nothing about idleness. Bracket the lease check
+                    # with two independent, ordered native queue/level reads.
+                    follow = await port.rpc("facts")
+                    now = time.time_ns() // 1_000_000
+                    if (not isinstance(follow, dict) or generation != lease(port)
+                            or not port._snapshot_matches(follow, "harness")
+                            or follow.get("protocol") != facts["protocol"]
+                            or follow.get("dimension") != world or follow.get("worldKey", world) != world
+                            or follow.get("workPending") is not False
+                            or type(follow.get("sampledAt")) is not int
+                            or not sampled < follow["sampledAt"] <= now <= sampled + 10_000
+                            or not all(type(row.get("health")) in (int, float)
+                                       and 0 < row["health"] < float("inf") for row in (facts, follow))):
+                        return None
+                elif (battle.get("dimension") != world
                         or type(battle.get("sampledAt")) is not int
                         or not sampled <= battle["sampledAt"] <= time.time_ns() // 1_000_000):
                     return None
