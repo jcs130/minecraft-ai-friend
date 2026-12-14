@@ -217,6 +217,33 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
                          {"dimension": "minecraft:overworld", "start": [0, 81, 0], "end": [-1, 81, 1]})
         self.assertEqual(self.controller().state("observed_point"), view)
 
+    async def test_walk_ended_but_player_slid_down_ladder(self):
+        async def slide(action):
+            self.body.position = dict(x=-9.5, y=24, z=17.3)
+            return ActionReceipt(request_id=action.request_id, verb="move", status="completed", terminal=True)
+        self.body.act = slide
+        self.sequence.submit("stairs_missed", [dict(skill="goto", at=[-10, 68, 17], walkOnly=True)])
+        await self.sequence.task
+        row = self.sequence.state()
+        self.assertEqual((row["status"], row["reason"], row["steps_completed"]),
+                         ("failed", "walk_landing_changed", 0))
+        self.assertEqual(row["outcomes"][0]["landing"]["block"], [-10, 24, 17])
+        self.assertNotIn("arrival", row["outcomes"][0])
+        self.assertEqual(self.controller().state(), row)
+
+    async def test_unverified_level_cannot_certify_landing_or_miss(self):
+        async def changed(action):
+            self.body.snapshot = AsyncMock(return_value=BodySnapshot(
+                life_state="alive", dimension="minecraft:the_end", position=dict(x=4,y=7,z=9)))
+            return ActionReceipt(request_id=action.request_id, verb="move", status="completed", terminal=True)
+        self.body.act = changed
+        self.sequence.submit("wrong_world", [dict(skill="goto", at=[4, 68, 9], walkOnly=True)])
+        await self.sequence.task
+        row = self.sequence.state()
+        self.assertEqual(row["status"], "unknown")
+        self.assertNotIn("arrival", row["outcomes"][0])
+        self.assertNotIn("landing", row["outcomes"][0])
+
     async def test_missing_arrival_never_yields_review_evidence(self):
         async def stuck(action):
             return ActionReceipt(request_id=action.request_id, verb="move", status="completed", terminal=True)

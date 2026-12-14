@@ -60,6 +60,47 @@ class CraftFence(IsolatedAsyncioTestCase):
         if not port.closing:
             await port.close()
 
+    async def test_stopped_walk_requires_exact_native_completion_and_protects_old_target(self):
+        from minecraft_skills import bounded_goto_code
+        # Replace only the isolated craft fixture with a completed walk followed
+        # by a confirmed pause. Its higher-level goal was never witnessed.
+        step = dict(skill="goto", at=[10, 72, 30], dimension="minecraft:overworld", walkOnly=True)
+        child = compile_step(step, RID)
+        upper = self.journal.db
+        lower = self.port.ledger.db
+        boot = lower.execute("SELECT epoch FROM calls WHERE id=?", (RID,)).fetchone()[0]
+        code = bounded_goto_code(child.args, legacy=True)
+        fmt = hashlib.sha256(json.dumps(["lua", {"code": code}], sort_keys=True).encode()).hexdigest()
+        lower.execute("UPDATE calls SET fingerprint=?, status='completed' WHERE id=?", (fmt, RID))
+        entry = dict(skill="goto", request_id=RID, status="unknown", dimension=step["dimension"],
+                     worldKey=step["dimension"], generation="original", target=child.args,
+                     origin_scene=dict(dimension=step["dimension"], block=[0,80,3]))
+        parent = hosted.BodyAction(verb="native", request_id=PARENT, name=SEQUENCE, args=dict(steps=[step]))
+        receipts = [self.body.receipt(PARENT, SEQUENCE, "unknown", data=dict(steps_completed=0,
+                   outcomes=[entry], reason="arrival_position_unverified")),
+                    self.body.receipt(RID, "move", "completed", data=dict(connection=boot, fingerprint=fmt))]
+        for act, result in zip((parent, child), receipts):
+            upper.execute("UPDATE dispatch SET action=?,receipt=? WHERE id=?",
+                          (act.model_dump_json(), result.model_dump_json(), act.request_id))
+        upper.commit()
+        lower.commit()
+        changes = (upper.total_changes, lower.total_changes)
+        self.assertEqual(hosted.stopped_waypoint(self.port, PARENT), step["at"])
+        blocked = {PARENT: step["at"]}
+        self.assertEqual(hosted.landing_conflict(dict(x=14, z=30), blocked), PARENT)
+        self.assertIsNone(hosted.landing_conflict(dict(x=15,z=30), blocked))
+        self.assertEqual(changes, (upper.total_changes, lower.total_changes))
+        for database, sql in ((lower, "UPDATE calls SET task='t2' WHERE status='completed'"),
+                              (lower, "UPDATE hosted_stops SET pause_confirmed=0"),
+                              (lower, "UPDATE calls SET fingerprint='changed'"),
+                              (upper, "UPDATE dispatch SET receipt=null WHERE id='stop_recipe'")):
+            database.execute("SAVEPOINT negative")
+            database.execute(sql)
+            self.assertIsNone(hosted.stopped_waypoint(self.port, PARENT))
+            database.execute("ROLLBACK TO negative")
+            database.execute("RELEASE negative")
+        self.assertEqual(hosted.stopped_waypoint(self.port, PARENT), step["at"])
+
     async def test_requires_both_ledgers_exact_launch_and_current_lease(self):
         self.assertTrue(stopped_recipe(self.port, PARENT))
         self.assertFalse(stopped_recipe(self.port, PARENT + "x"))

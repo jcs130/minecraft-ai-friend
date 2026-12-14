@@ -170,6 +170,15 @@ def goto_scene(snapshot):
     return {"dimension": snapshot.dimension, "block": [math.floor(value) for value in pose]}
 
 
+def missed_waypoint(action, receipt, start, observed, world):
+    """An observed miss of a finished walk is a failed goal. Never infer it from silence."""
+    return (action.verb == "move" and not action.name and receipt.verb == "move"
+            and action.request_id == receipt.request_id and receipt.terminal and receipt.status == "completed"
+            and action.args.get("walkOnly") is True and set(action.args) == {"x", "y", "z", "walkOnly"}
+            and bool(world) and observed.dimension == world and start <= observed.sampled_at <= datetime.now(timezone.utc)
+            and goto_scene(observed) is not None and not goto_arrived(action, observed, world))
+
+
 def is_no_path(action, receipt):
     if (action.verb != "move" or receipt.verb != "move" or action.request_id != receipt.request_id
             or not receipt.terminal or receipt.status not in ("failed", "rejected")):
@@ -965,8 +974,16 @@ class SkillSequence:
                             status, reason = "failed", "requested_craft_quantity_not_verified"
                             return
                         if step["skill"] == "goto":
+                            read_started = datetime.now(timezone.utc)
                             observed = await self.body.snapshot()
-                            if (not self._matches_walk(step, child, action, receipt)
+                            matches = self._matches_walk(step, child, action, receipt)
+                            if (matches and len(steps) == 1 and "room" not in step and self._same_landing(child, observed)
+                                    and missed_waypoint(action, receipt, read_started, observed, expected_dimension)):
+                                child.update(status="failed", landing=goto_scene(observed),
+                                             text="移动已结束，但没有在目标位置站稳。请查看当前高度和附近地面，避开梯井，另选有支撑的落脚点。")
+                                status, reason = "failed", "walk_landing_changed"
+                                return
+                            if (not matches
                                     or not self._same_landing(child, observed)
                                     or not goto_arrived(action, observed, expected_dimension)
                                     or not await self._check_room(action.args.get("room"), require_inside=True)
