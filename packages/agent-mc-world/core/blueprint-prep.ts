@@ -303,9 +303,9 @@ export function formatBlueprintPrepPlan(
   } else if (plan.withdraw.length > 0) {
     const items = plan.withdraw.slice(0, maxRows).map((w) => `${zhName(w.item)}(${w.item})×${w.count}[${w.role}]`);
     const more = plan.withdraw.length > maxRows ? ` 等 ${plan.withdraw.length} 项` : '';
-    lines.push(`① 箱库直取（mc_do take，支持单步 1-1728）：${items.join('、')}${more}`);
+    lines.push(`① 箱库直取（按来源核对，实体箱用 mc_do take）：${items.join('、')}${more}`);
   } else {
-    lines.push('① 箱库直取：无需额外从箱子取料（或箱账暂无对应库存）');
+    lines.push('① 箱库直取：未分配取料，账外库存仍需核对');
   }
 
   if (plan.gather.length > 0) {

@@ -589,7 +589,7 @@ export function applyGoal(
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
-    return `已将 #${op.slot} 标记为阻塞（${op.reason}），暂不计入材料预留。${PWSR_OVERNIGHT_NOTE}`;
+    return `已将 #${op.slot} 标记为阻塞（${op.reason}），施工用料仍按当前目标和工地实测核算，预留见 mc_bag。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
     hit.status = 'paused';

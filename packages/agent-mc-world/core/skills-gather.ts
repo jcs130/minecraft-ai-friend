@@ -16,7 +16,7 @@ import {
 import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import {
   breakPermissionNote, digBlock, dropGoal, goalOwnerOf, gotoGoal, gotoGoalOnce, levelTravelGoal, matchBlockIds, routeNote,
-  settleOnGround, walkOnlyPath, withRouteScene,
+  settleOnGround, stallBlocked, walkOnlyPath, Wedged, withRouteScene,
 } from './travel.ts';
 import {
   INVENTORY_SLOTS, PICKUP_SETTLE_MS, dropNamesOf, invCount, invGains, invSnapshot,
@@ -254,6 +254,64 @@ function naturalTreeSource(bot: Bot, block: { name: string; position: Cell }, ve
   return true;
 }
 
+type TreeLog = NonNullable<ReturnType<Bot['blockAt']>>;
+
+/** A lower cut must still belong to this upright column. Re-read after approach
+ * and after equipping: a previously verified canopy is not a current permit. */
+function canCutLowerTrunk(bot: Bot, ctx: SkillContext, high: TreeLog, at: Vec3): boolean {
+  const feet = feetOf(bot);
+  if (!bot.entity.onGround || at.x !== high.position.x || at.z !== high.position.z
+    || at.y < feet.y || at.y > feet.y + 2 || high.position.y <= feet.y + 2
+    || high.position.y - at.y > 40) return false;
+  const low = bot.blockAt(at);
+  if (!low || low.name !== high.name || !bot.canDigBlock(low) || !collectVisible(bot, at)
+    || !interactionBlockVisible(bot, at) || isTemporaryScaffoldBlock(bot, low)
+    || blueprintCollectSource(bot, at, ctx) || protectedCollectWork(bot, at, low.name, ctx)
+    || breakPermissionNote(bot, low) || structureProtectionEvidence(bot, low)) return false;
+  const tree = connectedNaturalTreeCells(bot, low);
+  if (!tree) return false;
+  for (let y = at.y; y <= high.position.y; y++) {
+    if (!tree.has(cellKeyOf({ x: at.x, y, z: at.z }))) return false;
+  }
+  return true;
+}
+
+/** Walk to the visible log without building, tunnelling or clearing foliage.
+ * A failed approach can reveal a reachable lower trunk, never another route. */
+async function approachTreeLog(bot: Bot, ctx: SkillContext, high: TreeLog, allowLower: boolean): Promise<Vec3> {
+  const at = high.position;
+  const goal = new goals.GoalLookAtBlock(at, bot.world, { reach: 4 });
+  const start = bot.entity.position.clone();
+  const world = readWorldIdentity(bot);
+  const release = walkOnlyPath(bot);
+  try {
+    await gotoGoalOnce(bot, goal, ctx);
+    return at;
+  } catch (failure) {
+    checkAbort(ctx);
+    const err = failure instanceof Wedged ? stallBlocked(bot, failure.stall) : failure;
+    if (!(err instanceof SkillBlocked) || err.source !== 'local'
+      || (err.code && !['pathfinder-no-path', 'pathfinder-planning-stalled', 'route-obstructed', 'route-timeout'].includes(err.code))) throw err;
+    const now = readWorldIdentity(bot);
+    if (world.revision !== now.revision || world.dimensionType !== now.dimensionType || bot.pathfinder.goal) throw err;
+    const feet = feetOf(bot);
+    const dy = at.y - feet.y;
+    if (allowLower && dy > 2 && start.distanceTo(bot.entity.position) >= 1
+      && bot.entity.position.distanceTo(at) < start.distanceTo(at)) {
+      for (let y = feet.y; y <= feet.y + 2; y++) {
+        const low = new Vec3(at.x, y, at.z);
+        if (canCutLowerTrunk(bot, ctx, high, low)) return low;
+      }
+    }
+    const height = dy > 0 ? `高出脚下 ${dy} 格` : `与脚下高差 ${-dy} 格`;
+    const hint = `${zhName(high.name)}${cellText(at)}${height}，未走到可采位置，未垫脚。换观察点后可用 `
+      + JSON.stringify({ skill: 'find', target: high.name, distance: 48 });
+    throw withRouteScene(bot, ctx, new SkillBlocked(`${hint}。${err.message}`, err.scene, err.source, err.code, err.decision), at, [], goal);
+  } finally {
+    release();
+  }
+}
+
 /** Bulk harvesting must not turn the products of build into its own supply.
  * Explicit remodels still go through excavate and its separate permission checks. */
 export function protectedCollectWork(bot: Bot, p: Vec3, block: string, ctx: SkillContext): string | null {
@@ -299,6 +357,7 @@ export async function skillCollect(
   const before = countGains();
   const inventoryBefore = invSnapshot(bot);
   let dug = 0;
+  let lowerCut: { name: string; at: Vec3 } | undefined;
   let ranOut = false;
   let ranOutProtected = 0;
   let ranOutStructure = 0;
@@ -363,7 +422,8 @@ export async function skillCollect(
     : `已收割作物格（${dimensionOf(bot)}，历史执行记录，不代表当前为空）：${harvested.slice(0, 16).join('、')}`
       + (harvested.length > 16 ? `；另 ${harvested.length - 16} 格见本任务 crop-harvest 日志` : '')
       + '。坐标是作物格，补种前核对其下方耕地及原格占用；收割/播种成功不证明服务端委托计数';
-  const finish = async (receipt: string): Promise<string> => receipt
+  const finish = async (receipt: string): Promise<string> =>
+    (lowerCut ? `高处原木够不到，改选同树可及的${zhName(lowerCut.name)}${cellText(lowerCut.at)}。` : '') + receipt
     + (harvested.length > 0 ? `;${harvestCellsNote()}` : '')
     + (skippedSupports.size > 0 ? `;${supportNote()}` : '')
     + (skippedStructures.size > 0 ? `;${structureNote()}` : '')
@@ -489,10 +549,16 @@ export async function skillCollect(
         }
       }
       scaffold ??= beginTemporaryScaffold(bot);
+      const needsApproach = !chosen || !bot.canDigBlock(chosen) || !interactionBlockVisible(bot, pos);
+      const tree = needsApproach && chosen && !exact && !onlyMature && isNaturalLogName(chosen.name) ? chosen : null;
+      if (tree) {
+        pos = await approachTreeLog(bot, ctx, tree, !lowerCut);
+        if (!pos.equals(tree.position)) lowerCut = { name: tree.name, at: pos };
+      }
       try {
         // GoalLookAtBlock 的射线无法命中空碰撞形状；这类目标按距离走近，
         // 由 digBlock 的 canDigBlock 按服务端 5.1 格可及判据决定能否挖掘。
-        if (!chosen || !bot.canDigBlock(chosen) || !interactionBlockVisible(bot, pos)) {
+        if (needsApproach && !tree) {
           const goal = chosen?.boundingBox === 'empty'
             ? new goals.GoalNear(pos.x, pos.y, pos.z, 2)
             : new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 });
@@ -517,7 +583,6 @@ export async function skillCollect(
             `看得见的${zhName(block)}在 (${pos.x}, ${pos.y}, ${pos.z})`,
           ]);
         }
-        // 树冠这类"看得见够不着":带上目标坐标高差与三种走法的试算,她自己决定垫不垫
         throw withRouteScene(bot, ctx, err, pos, [
           `看得见的${zhName(block)}在 (${pos.x}, ${pos.y}, ${pos.z})`,
         ]);
@@ -539,7 +604,16 @@ export async function skillCollect(
         if (!age || age.value < age.max) { i--; continue; }
       }
       checkAbort(ctx);
+      const cutWorld = tree && !pos.equals(tree.position) ? readWorldIdentity(bot) : null;
       await equipToolFor(bot, target, ctx, miningToolPlan(tool));
+      if (tree && cutWorld) {
+        checkAbort(ctx);
+        const now = readWorldIdentity(bot);
+        if (cutWorld.revision !== now.revision || cutWorld.dimensionType !== now.dimensionType)
+          throw new SkillBlocked('采集期间世界已变化，原树干需重新核对', [], 'local', 'navigation-location-changed');
+        if (!canCutLowerTrunk(bot, ctx, tree, pos))
+          throw new SkillBlocked('低处树干的可见性、可及性或采集条件已有变化，未挖掘', [], 'local', 'target-not-ready');
+      }
       const live = bot.blockAt(pos);
       if (!live || !isTarget(live.name)) continue;
       if (isSupport(live)) { i--; continue; }
