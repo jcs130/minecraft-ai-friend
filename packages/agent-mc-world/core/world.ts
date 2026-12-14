@@ -193,6 +193,7 @@ import {
 import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
+import { GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { goalAttention, goalContinuityLine } from './goal-attention.ts';
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
@@ -2401,12 +2402,45 @@ export class MinecraftWorld implements World {
     return { ready: state?.ready ?? false, phase: state?.phase ?? 'stopped' };
   }
 
+  private readonly feasibility = new GoalFeasibility();
+  protected extensionGoalRequirement(_now: number): GoalRequirement | undefined { return undefined; }
+  protected extensionCommandSubmitted(_command: string): void {}
+  private requirementScope(need: GoalRequirement) {
+    return JSON.stringify([this.socialScope(),this.goalWorld(),need.attempt]);
+  }
+  protected noteGoalShortfall(run:string) {
+    const need=this.extensionGoalRequirement(Date.now());
+    if (need) this.feasibility.shortfall(this.requirementScope(need),run);
+  }
+  protected noteGoalContact(account:string) {
+    const now=Date.now(), need=this.extensionGoalRequirement(now);
+    if (need) this.feasibility.submitted(this.requirementScope(need),account,now);
+  }
+  protected goalAdjustment(now:number, need=this.extensionGoalRequirement(now)) {
+    const bot=this.bridge?.bot;
+    if (!need || !bot || !this.goalWorld()) return;
+    const scope=this.socialScope();
+    const online=this.resolveOnlineAccounts(bot).flatMap(account=>{
+      const uuid=bot.players[account]?.uuid;
+      if (!uuid || !trustedGameChatSender(uuid,uuid)) return [];
+      const profile=this.socialRoster.getProfile(scope,account);
+      if (profile?.uuid && !trustedGameChatSender(profile.uuid,uuid)) return [];
+      return [{account,familiarity:profile?.uuid ? profile.familiarity : 0}];
+    });
+    return this.feasibility.evaluate(this.requirementScope(need),need,online,now);
+  }
   private sceneGoals(snap: WorldSnapshot | null, now: number, goals = this.goalTable().list) {
     const bot = this.bridge?.bot;
-    return goalAttention(goals, now, bot?.players && readWorldIdentity(bot).key ? {
+    const need = this.extensionGoalRequirement?.(now);
+    const adjustment = need && this.goalAdjustment(now,need);
+    const held = need && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged'
+      ? goals.filter(g=>need.slots.includes(g.slot)) : [];
+    const view = goalAttention(held.length ? goals.filter(g=>!held.includes(g)) : goals, now, bot?.players && readWorldIdentity(bot).key ? {
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
+    if (held.length) view.ordered=[...view.ordered,...held];
+    return {...view, adjustment};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2424,8 +2458,8 @@ export class MinecraftWorld implements World {
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: goals.length > 1 || goals.some(g => g.recheckHold)
-        ? goalContinuityLine(attention) : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
+      { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
+        ? goalContinuityLine(attention) : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     if (materials) parts.push({key:'goalMaterials',text:materials});
     const last = this.lastFinishedTask;
@@ -4653,6 +4687,7 @@ export class MinecraftWorld implements World {
         );
       }
       if (delivery?.channel === 'private' && delivery.to) {
+        if (/组队|一起(?:去|来|打|做)|join (?:me|us)|team up/iu.test(text)) this.noteGoalContact?.(delivery.to);
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
       if (!this.shuttingDown && dispatchStarted && !text.trimStart().startsWith('/')) {
@@ -6415,8 +6450,8 @@ export class MinecraftWorld implements World {
         ? `活跃蓝图:${activeBp.key} 锚点:${JSON.stringify(activeBinding.anchor)} 游标:${activeBinding.cursor}/${activeBp.plan.steps.length}`
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
-      const goalsLine = (focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus) : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld())).slice(0, 600);
+      const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+        ? goalContinuityLine(focus) : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
       const lastTaskLine = renderLastTaskReadout(last
@@ -11781,7 +11816,8 @@ export class MinecraftWorld implements World {
       cortiServerSafety: serverSafety,
       cortiWorldKey: () => readWorldIdentity(bot).key,
     });
-    installServerChatPolicy(bot, serverSafety, Date.now, command=>this.extensionCommandAdmission(command));
+    installServerChatPolicy(bot, serverSafety, Date.now, command=>this.extensionCommandAdmission(command),
+      command=>this.extensionCommandSubmitted(command));
     this.attachExtension(bot);
     this.hookMessageEvents(bot);
     const detachUses = this.serverActionWait.observeUses(bot._client, (at) =>

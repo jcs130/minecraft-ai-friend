@@ -1,0 +1,65 @@
+/** Host-neutral collaboration prerequisites. Never send an invitation from a read,
+ * count a submission as acceptance, or rewrite/resolve the durable goal. */
+export interface GoalRequirement {
+  attempt: string;
+  label: string;
+  expiresAt: number;
+  required: number;
+  confirmed: number;
+  slots: readonly number[];
+  invite: string;
+  verify: string;
+  busy?: boolean;
+}
+export type GoalPartner = { account: string; familiarity: number };
+export type GoalAdjustment = {
+  phase: 'engaged'|'ready'|'invite'|'waiting'|'defer';
+  partner?: string; shortfalls: number; cue: string;
+};
+type History = { attempts: Set<string>; sent: Map<string,number> };
+const replyWindow = 75_000;
+const retryWindow = 15 * 60_000;
+const accountName = /^[A-Za-z0-9_]{3,16}$/u;
+
+export class GoalFeasibility {
+  private history = new Map<string,History>();
+  private entry(key:string) {
+    let row = this.history.get(key);
+    if (!row) {
+      if (this.history.size >= 16) this.history.delete(this.history.keys().next().value!);
+      row = {attempts:new Set(),sent:new Map()};
+      this.history.set(key,row);
+    }
+    return row;
+  }
+  shortfall(key:string, run:string) {
+    if (!run) return;
+    const seen=this.entry(key).attempts;
+    if (seen.size<64) seen.add(run);
+  }
+  submitted(key:string, account:string, now:number) {
+    if (!accountName.test(account)) return;
+    const sent=this.entry(key).sent;
+    if (sent.size>=32) sent.delete(sent.keys().next().value!);
+    sent.set(account.toLowerCase(),now);
+  }
+  evaluate(key:string, need:GoalRequirement, online:readonly GoalPartner[], now:number):GoalAdjustment|undefined {
+    if (!key || !need.attempt || !(now<need.expiresAt) || !Number.isSafeInteger(need.required)
+      || need.required<2 || !Number.isSafeInteger(need.confirmed) || need.confirmed<0) return;
+    const row=this.history.get(key);
+    const shortfalls=row?.attempts.size??0;
+    const head=need.label+' '+need.confirmed+'/'+need.required+(shortfalls?'，此前人数不足 '+shortfalls+' 场':'');
+    if (need.busy) return {phase:'engaged',shortfalls,cue:head+'。先处理本场，结算再核。'};
+    if (need.confirmed>=need.required) return {phase:'ready',shortfalls,cue:head+'。'+need.verify};
+    const candidates=online.filter(p=>accountName.test(p.account)).slice().sort((a,b)=>
+      b.familiarity-a.familiarity || a.account.localeCompare(b.account,'en'));
+    const recent=(p:GoalPartner,ms:number)=>now-(row?.sent.get(p.account.toLowerCase())??-Infinity)<ms;
+    const waiting=candidates.find(p=>recent(p,replyWindow));
+    const partner=candidates.find(p=>!recent(p,retryWindow));
+    if (waiting) return {phase:'waiting',shortfalls,partner:waiting.account,
+      cue:head+'。已联系 '+waiting.account+'，未确认。勿催或原地等，先推进独立目标。'};
+    if (partner) return {phase:'invite',shortfalls,partner:partner.account,
+      cue:head+'。优先联系 '+partner.account+'：'+need.invite.replaceAll('{account}',partner.account)+'。未应邀就先做独立目标。'};
+    return {phase:'defer',shortfalls,cue:head+'。暂无可邀人选，暂缓该路线，先做独立目标或补给。新队友出现再续。'};
+  }
+}

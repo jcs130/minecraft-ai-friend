@@ -326,6 +326,7 @@ export function installServerChatPolicy(
   rules: ServerSafetyRules | null | undefined,
   now: () => number = Date.now,
   commandAdmission?: (command:string) => string|null,
+  commandSubmitted?: (command:string) => void,
 ): void {
   if (!rules) return;
   const inner = bot.chat.bind(bot);
@@ -357,7 +358,10 @@ export function installServerChatPolicy(
       const denied = commandAdmission?.(text);
       if (denied) throw new Error('LOCAL_COMMAND_BLOCKED: '+denied);
       lastCommand = t;
-      return inner(message, ...rest);
+      const sent = inner(message, ...rest);
+      // This is a local submission only. Diagnostics cannot turn it into a retry.
+      try { commandSubmitted?.(text); } catch {}
+      return sent;
     }
     if (rules.publicChat === false) throw new Error('LOCAL_PUBLIC_CHAT_DISABLED: 当前服务器配置不在公屏说话；这次没发出。');
     if ([...text].length > chatRule.maxChars) throw new Error(`LOCAL_CHAT_TOO_LONG: 一句最多 ${chatRule.maxChars} 个字；这次没发出。`);
