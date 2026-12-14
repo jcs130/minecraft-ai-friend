@@ -1,5 +1,6 @@
 package city.qideng.frontier;
 
+import city.qideng.session.Session;
 import java.util.List;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -18,7 +19,9 @@ final class TownGuard implements Listener {
         return Frontier.managed(b.getWorld()) && inside(b.getX(),b.getY(),b.getZ());
     }
     private static boolean deny(Player p,Block b) {
-        if(!town(b) || p.hasPermission("qideng.frontier.build")) return false;
+        if(!town(b)) return false;
+        if(!Session.ready(p)) return true;
+        if(p.hasPermission("qideng.frontier.build")) return false;
         p.sendActionBar(net.kyori.adventure.text.Component.text("灯河保护区 · 向南走到 Z 58 即可建造"));
         return true;
     }

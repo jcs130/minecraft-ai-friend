@@ -61,7 +61,8 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
         classes = work / "out"
         args = ["--release", "25", "-encoding", "UTF-8", "-proc:none", "-d", classes,
                 "-cp", os.pathsep.join(map(str, [*libs, *extra])),
-                *sorted((source / "java").rglob("*.java"))]
+                *sorted((source / "java").rglob("*.java")),
+                ROOT / "shared/city/qideng/session/Session.java"]
         argfile = work / "args"
         argfile.write_text("\n".join('"' + str(x).replace("\\", "/") + '"' for x in args), "utf-8")
         subprocess.run([jdk("javac"), "-version"], check=True)

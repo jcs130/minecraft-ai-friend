@@ -10,6 +10,7 @@
 
 | 对应检查 | 复验命令 | 应独立核对 |
 |---|---|---|
+| 独立账号 | `python -B access/replay.py --accept-eula` | [实测](reports/ACCESS.md) · 10 插件同服、注册、同地址双账号、未登录指令与语音权限、错误登录、重启和缺包拒绝 |
 | 生存世界 | `python -B frontier/replay.py --accept-eula` | [实测](reports/FRONTIER.md) · 全新世界、双数据包、24 条室内路线、22 段道路、特产补货、三组首领和夜袭、重启后不复制 |
 | 店主 | `python -B residents/shop_replay.py --accept-eula` | [实测](reports/SHOPS.md) · 15 人私聊与报价、普通右键、实际消费 1 颗绿宝石、特产标记 |
 | P0 | `python -B core/it/lab.py --accept-eula` | 两次协议登录、指令、任务 1→0；P0 报告为历史 0.1.0，当前核心 0.2.0 摘要见 P1 |

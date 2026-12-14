@@ -1,5 +1,6 @@
 package city.qideng.growth;
 
+import city.qideng.session.Session;
 import java.nio.file.Files;
 import java.sql.SQLException;
 import java.util.logging.Level;
@@ -47,6 +48,7 @@ public final class Growth extends JavaPlugin {
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String alias, String[] args) {
+        if (sender instanceof Player p && !Session.ready(p)) return true;
         if (sender == Bukkit.getConsoleSender() && probe != null && args.length == 1) {
             if ("probe".equals(args[0])) probe.start();
             else if ("replay".equals(args[0])) probe.replay();

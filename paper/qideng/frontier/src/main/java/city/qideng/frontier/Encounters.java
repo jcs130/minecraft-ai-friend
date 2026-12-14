@@ -1,5 +1,6 @@
 package city.qideng.frontier;
 
+import city.qideng.session.Session;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -127,7 +128,7 @@ final class Encounters implements Listener {
 
     private static boolean survivor(Player p) {
         return p.getGameMode() == GameMode.SURVIVAL && p.isOnline() && p.isValid() && !p.isDead()
-                && p.getAddress() != null && !p.hasMetadata("NPC");
+                && p.getAddress() != null && !p.hasMetadata("NPC") && Session.ready(p);
     }
 
     private static boolean inside(Site site, Location loc) {
@@ -303,6 +304,8 @@ final class Encounters implements Listener {
     public void damage(EntityDamageByEntityEvent event) {
         Entity source = event.getDamageSource().getCausingEntity();
         if (source == null) source = event.getDamager();
+        if (source instanceof Player p && owners.containsKey(event.getEntity().getUniqueId())
+                && !Session.ready(p)) event.setCancelled(true);
         var g = owners.get(source.getUniqueId());
         if (g != null && (!g.contains(source) || !g.eligible(event.getEntity()))) event.setCancelled(true);
     }

@@ -1,5 +1,6 @@
 package city.qideng.growth;
 
+import city.qideng.session.Session;
 import java.sql.SQLException;
 import java.util.*;
 import org.bukkit.Bukkit;
@@ -74,7 +75,8 @@ public final class GrowthService implements Listener {
     }
 
     private static boolean valid(LivingEntity entity) {
-        return entity != null && entity.isValid() && !entity.isDead() && entity.getHealth() > 0;
+        return entity != null && entity.isValid() && !entity.isDead() && entity.getHealth() > 0
+            && (!(entity instanceof Player p) || Session.ready(p));
     }
 
     private static boolean available(Mob body) {
@@ -110,6 +112,8 @@ public final class GrowthService implements Listener {
 
     public Permit authorization(String actor, UUID target) {
         check();
+        Player player = Bukkit.getPlayer(target);
+        if (player != null && !Session.ready(player)) return null;
         return permissions.get(new Pair(actor, target));
     }
 
@@ -153,11 +157,15 @@ public final class GrowthService implements Listener {
         return mob instanceof Horse ? Material.LEATHER_HORSE_ARMOR : Material.LEATHER_CHESTPLATE;
     }
 
+    private static boolean accessible(Inventory source) {
+        return !(source.getHolder() instanceof Player p) || Session.ready(p);
+    }
+
     /** Trusted controller attests ownership of an existing item before offering it. */
     public UUID registerGarment(Lease lease, Inventory source, int index) throws SQLException {
         check();
         if (!current(lease) || active != null || !available(body(lease))
-                || index < 0 || index >= source.getSize()) return null;
+                || index < 0 || index >= source.getSize() || !accessible(source)) return null;
         ItemStack sourceItem = source.getItem(index);
         if (sourceItem == null || sourceItem.getType() != garment(body(lease))
                 || sourceItem.getAmount() != 1 || sourceItem.getPersistentDataContainer().has(ITEM)) return null;
@@ -179,7 +187,7 @@ public final class GrowthService implements Listener {
         if (!current(lease)) return "STALE";
         if (active != null || book.held(lease.actor, lease.body)) return "BUSY";
         Mob mob = body(lease);
-        if (!available(mob) || index < 0 || index >= source.getSize()) return "UNAVAILABLE";
+        if (!available(mob) || index < 0 || index >= source.getSize() || !accessible(source)) return "UNAVAILABLE";
         var eq = mob.getEquipment();
         var slot = mob instanceof Horse ? EquipmentSlot.BODY : EquipmentSlot.CHEST;
         var material = garment(mob);

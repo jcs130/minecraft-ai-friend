@@ -1,5 +1,6 @@
 package city.qideng.residents;
 
+import city.qideng.session.Session;
 import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -140,7 +141,7 @@ public final class Residents extends JavaPlugin implements Listener {
         if (!near(v, peer, 10) || !v.isTicking() || v.isSleeping() || v.isTrading()
             || Boolean.TRUE.equals(v.getMemory(MemoryKey.IS_PANICKING)) || !v.hasLineOfSight(peer)) return false;
         if (topic == Topic.VISIT) return peer instanceof Villager && characterId(peer.getUniqueId()) != null;
-        return peer instanceof Player p && p.isOnline() && p.hasPermission(TALK) && p.canSee(v);
+        return peer instanceof Player p && p.isOnline() && Session.ready(p) && p.hasPermission(TALK) && p.canSee(v);
     }
 
     private boolean submit(Resident r, Villager v, Entity peer, Topic topic, Fault fault) {
@@ -204,7 +205,7 @@ public final class Residents extends JavaPlugin implements Listener {
             // Only public resident-to-resident exchanges may be overheard.
             if (trial == null) {
                 for (var p : Bukkit.getOnlinePlayers()) {
-                    if (p.hasPermission(TALK) && near(v, p, 8) && p.canSee(v) && p.canSee(target)
+                    if (Session.ready(p) && p.hasPermission(TALK) && near(v, p, 8) && p.canSee(v) && p.canSee(target)
                         && p.hasLineOfSight(v)) {
                         p.sendMessage(Component.text(r.profile.name() + " 对 " + listener.profile.name() + "　" + line));
                     }
@@ -225,7 +226,8 @@ public final class Residents extends JavaPlugin implements Listener {
         var nearby = new ArrayList<Villager>();
         for (var r : roster.people.values()) {
             var v = roster.body(r);
-            if (v != null && Bukkit.getOnlinePlayers().stream().anyMatch(p -> near(v, p, 32))) nearby.add(v);
+            if (v != null && Bukkit.getOnlinePlayers().stream().anyMatch(p -> near(v, p, 32) && Session.ready(p)))
+                nearby.add(v);
         }
         return nearby;
     }
@@ -260,7 +262,7 @@ public final class Residents extends JavaPlugin implements Listener {
     public void greet(PlayerInteractAtEntityEvent event) {
         if (shops == null || trial != null || !(event.getRightClicked() instanceof Villager v)) return;
         Player p = event.getPlayer();
-        if (!p.isSneaking() || p.getGameMode() == GameMode.SPECTATOR || !p.hasPermission(TALK)
+        if (!Session.ready(p) || !p.isSneaking() || p.getGameMode() == GameMode.SPECTATOR || !p.hasPermission(TALK)
                 || !p.getInventory().getItemInMainHand().isEmpty()
                 || !p.getInventory().getItemInOffHand().isEmpty() || !near(v, p, 4)) return;
         var worker = shops.approach(v);
@@ -273,6 +275,7 @@ public final class Residents extends JavaPlugin implements Listener {
     }
 
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        if (sender instanceof Player p && !Session.ready(p)) return true;
         if (args.length == 3 && args[0].equals("talk") && sender instanceof Player p && p.hasPermission(TALK)) {
             var r = roster.people.get(args[1]);
             if (r == null || !(args[2].equals("hello") || args[2].equals("work"))) return false;
@@ -296,7 +299,7 @@ public final class Residents extends JavaPlugin implements Listener {
         if (args[0].equals("spawn") && args.length == 2) {
             var p = Bukkit.getPlayerExact(args[1]);
             try {
-                sender.sendMessage("P2 " + (p == null ? "NO_PLAYER" : roster.spawn(p)));
+                sender.sendMessage("P2 " + (p == null || !Session.ready(p) ? "NO_PLAYER" : roster.spawn(p)));
             } catch (IOException ex) {
                 getLogger().severe("P2 registration failed; inspect isolated world");
             }

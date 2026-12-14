@@ -1,5 +1,6 @@
 package city.qideng.frontier;
 
+import city.qideng.session.Session;
 import io.papermc.paper.event.player.PlayerTradeEvent;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -120,7 +121,8 @@ final class Villages implements Listener {
         for (var player : Bukkit.getOnlinePlayers()) {
             World w = player.getWorld();
             if (!Frontier.managed(w) || !player.isValid() || player.isDead()
-                    || player.getGameMode() == GameMode.SPECTATOR || player.hasMetadata("NPC")) continue;
+                    || player.getGameMode() == GameMode.SPECTATOR || player.hasMetadata("NPC")
+                    || !Session.ready(player)) continue;
             var loc = player.getLocation();
             for (Site site : Layout.near(w.getSeed(), loc.getBlockX(), loc.getBlockZ())) {
                 if (site.kind() != Kind.HOME) continue;
@@ -231,6 +233,12 @@ final class Villages implements Listener {
         }
         homes.put(key, id);
         registeredJobs.add(profession);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void checkTrade(PlayerTradeEvent event) {
+        if (Frontier.managed(event.getMerchant().getWorld()) && !Session.ready(event.getPlayer()))
+            event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

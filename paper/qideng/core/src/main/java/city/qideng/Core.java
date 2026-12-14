@@ -1,6 +1,7 @@
 package city.qideng;
 
 import city.qideng.Ledger.*;
+import city.qideng.session.Session;
 import static city.qideng.Ledger.Phase.*;
 import java.io.File;
 import java.util.*;
@@ -135,7 +136,8 @@ public final class Core extends JavaPlugin implements Listener {
 
     @EventHandler(ignoreCancelled=true) public void open(InventoryOpenEvent e) {
         if (atStall(e.getInventory().getLocation())
-                && (book.open != null || !e.getPlayer().hasPermission("qideng.admin"))) e.setCancelled(true);
+                && (book.open != null || !(e.getPlayer() instanceof Player p) || !Session.ready(p)
+                    || !p.hasPermission("qideng.admin"))) e.setCancelled(true);
     }
     @EventHandler(ignoreCancelled=true) public void hopper(InventoryMoveItemEvent e) {
         if (atStall(e.getSource().getLocation()) || atStall(e.getDestination().getLocation())) e.setCancelled(true);
@@ -384,7 +386,7 @@ public final class Core extends JavaPlugin implements Listener {
         Villager v = citizen(r.body);
         Player p = Bukkit.getPlayer(o.recipient);
         if (!r.together || !o.recipient.equals(r.partner)) { stop("REVOKED"); return; }
-        if (p == null || !p.isOnline() || p.isDead()) { stop("OFFLINE"); return; }
+        if (p == null || !p.isOnline() || p.isDead() || !Session.ready(p)) { stop("OFFLINE"); return; }
         if (!owns(v, expected)) {
             stop("BODY_UNAVAILABLE"); return;
         }
@@ -440,7 +442,7 @@ public final class Core extends JavaPlugin implements Listener {
             Player p = Bukkit.getPlayerExact(a[3]);
             Station station = new Station(v.getWorld().getUID(), Integer.parseInt(a[4]),
                 Integer.parseInt(a[5]), Integer.parseInt(a[6]));
-            if (p == null || !v.getWorld().equals(p.getWorld()) || !v.getWorld().equals(k.getWorld())
+            if (p == null || !Session.ready(p) || !v.getWorld().equals(p.getWorld()) || !v.getWorld().equals(k.getWorld())
                     || v.equals(k) || station.loaded() == null || !(station.loaded().getBlock().getState() instanceof Barrel)
                     || !a[7].equals("confirm")) return "INVALID_BIND";
             if (r.partner != null && !p.getUniqueId().equals(r.partner)) return "DIFFERENT_PARTNER";
@@ -491,6 +493,7 @@ public final class Core extends JavaPlugin implements Listener {
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (sender instanceof Player p && !Session.ready(p)) return true;
         String response;
         try {
             if (args.length == 0 || args[0].equals("status")) response = status();

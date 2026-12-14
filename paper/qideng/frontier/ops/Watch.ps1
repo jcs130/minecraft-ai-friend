@@ -60,6 +60,9 @@ function Start-QidengChild {
     foreach ($key in @($info.Environment.Keys)) {
         if ($key -like 'QIDENG_QWEN_*') { [void]$info.Environment.Remove($key) }
     }
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Offline.ps1')) {
+        $info.ArgumentList.Add('-Dqideng.access=true')
+    }
     foreach ($arg in @('-Xms1G','-Xmx4G','-XX:ActiveProcessorCount=4',
                         '-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8',
                         '-Dterminal.jline=false','-Dterminal.ansi=false','-jar','paper.jar','--nogui')) {

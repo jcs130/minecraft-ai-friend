@@ -1,5 +1,6 @@
 package city.qideng.voice;
 
+import city.qideng.session.Session;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -22,12 +23,14 @@ import org.bukkit.plugin.java.JavaPlugin;
 public final class QidengVoice extends JavaPlugin implements Listener {
     private final VoiceGate gate = new VoiceGate();
     private final Map<UUID, Turn> turns = new HashMap<>();
+    private Thread serverThread;
     private Audio audio;
     private boolean replies;
     private long submitted, stopped, failed;
     private long firstFrameMs = -1;
 
     @Override public void onEnable() {
+        serverThread = Thread.currentThread();
         var plugins = getServer().getPluginManager();
         plugins.registerEvents(this, this);
         if (plugins.isPluginEnabled("voicechat")) {
@@ -81,6 +84,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     }
 
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        if (sender instanceof Player player && !Session.ready(player)) return true;
         String op = args.length == 0 ? "status" : args[0];
         if (args.length > 1) return false;
         if (op.equals("codec") && sender.hasPermission("qideng.voice.codec")) {
@@ -132,13 +136,15 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     }
 
     private static double distance(Player p, LivingEntity body) {
-        if (!p.isOnline() || !p.hasPermission("qideng.voice.use") || !body.isValid() || body.isDead()
+        if (!p.isOnline() || !Session.ready(p) || !p.hasPermission("qideng.voice.use")
+                || !body.isValid() || body.isDead() || (body instanceof Player speaker && !Session.ready(speaker))
                 || p.getWorld() != body.getWorld() || !p.canSee(body)) return Double.POSITIVE_INFINITY;
         return p.getLocation().distanceSquared(body.getLocation());
     }
 
     boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,
                  String line, boolean test) {
+        if (Thread.currentThread() != serverThread) return false;
         var id = p.getUniqueId();
         stop(id);
         if (!ready() || turns.size() >= 12 || generation != liveGeneration.getAsLong()) return false;
@@ -199,7 +205,8 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         }
 
         boolean authorized() {
-            return Bukkit.isPrimaryThread() && gate.stillAllowed(ticket, listener.getUniqueId(),
+            // The SVC channel filter may also be invoked off-thread. Do not query Bukkit there.
+            return Thread.currentThread() == serverThread && gate.stillAllowed(ticket, listener.getUniqueId(),
                     body.getUniqueId(), generation.getAsLong(), connection(ticket.listener()),
                     distance(listener, body));
         }

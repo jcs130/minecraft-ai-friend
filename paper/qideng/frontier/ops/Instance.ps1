@@ -36,13 +36,21 @@ if (-not [IO.File]::Exists($Marker) -or [IO.File]::ReadAllText($Marker).Trim() -
 
 function Assert-QidengSettings {
     $game = Join-Path $ServerDir 'server.properties'
+    $policy = Join-Path $PSScriptRoot 'Offline.ps1'
+    $online = 'true'
+    if (Test-Path -LiteralPath $policy) {
+        Assert-QidengPath $policy
+        . $policy
+        Assert-QidengOfflineSettings
+        $online = 'false'
+    }
     $voice = Join-Path $ServerDir 'plugins\voicechat\voicechat-server.properties'
     foreach ($file in @($game, $voice, $JavaExe, (Join-Path $ServerDir 'paper.jar'))) {
         Assert-QidengPath $file
         if (-not [IO.File]::Exists($file)) { throw "Required file missing: $file" }
     }
     foreach ($pair in @(
-        @{ File = $game; Values = @{'server-ip'=''; 'server-port'='25633'; 'online-mode'='true'; 'enable-rcon'='false'} }
+        @{ File = $game; Values = @{'server-ip'=''; 'server-port'='25633'; 'online-mode'=$online; 'enable-rcon'='false'; 'enable-query'='false'; 'management-server-enabled'='false'} }
         @{ File = $voice; Values = @{port='24633'} }
     )) {
         $lines = [IO.File]::ReadAllLines($pair.File)

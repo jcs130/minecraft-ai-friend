@@ -1,5 +1,6 @@
 package city.qideng.frontier;
 
+import city.qideng.session.Session;
 import java.util.*;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -64,7 +65,7 @@ public final class Frontier extends JavaPlugin implements Listener {
 
     @EventHandler public void hello(PlayerJoinEvent event) {
         Player p=event.getPlayer();
-        if (managed(p.getWorld()) && !p.hasPlayedBefore()) {
+        if (managed(p.getWorld()) && !p.hasPlayedBefore() && Session.ready(p)) {
             p.sendMessage(Component.text("欢迎来到灯河。北行探遗迹，南行访工坊。输入 /trail 查阅驿路。",NamedTextColor.GOLD));
             p.sendMessage(Component.text("空手潜行右键和店主聊聊，直接右键交易。向南走到 Z 58 即可建造。",NamedTextColor.AQUA));
         }
@@ -80,6 +81,7 @@ public final class Frontier extends JavaPlugin implements Listener {
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command,String label,String[] args) {
+        if (sender instanceof Player p && !Session.ready(p)) return true;
         if (active==null) { sender.sendMessage("FRONTIER inactive"); return true; }
         if (sender.hasPermission("qideng.frontier.inspect") && args.length>0) {
             if (args[0].equals("status")) {
