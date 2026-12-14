@@ -26,6 +26,8 @@ import { clearBlockingFoliageForUnwedge, describeSelfEnclosure, GoalVisibleDigRe
 import { enterBlueprintBuildScaffold, installPathfinderPerf, setNoPlaceCells, setSiteZones } from '../core/pathfinder-perf.ts';
 import { assessShoreEmbarkation, shouldBlockShoreEmbarkation } from '../core/water-voyage.ts';
 import { MinecraftWorld } from '../core/world.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { FakeHost } from './method-host.ts';
 import { describeIdleWork, MinecraftTaskWorker, MINECRAFT_CLIENT_DEFAULTS, type MinecraftTaskBodyPort } from '../src/client/index.ts';
 
 const require = createRequire(import.meta.url);
@@ -1025,6 +1027,91 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(forceRes.failed).not.toBe(true);
     const afterForce = book.get('half-built-cabin')!.blueprint;
     expect(afterForce.layers[0]![0]![0]).toBe('minecraft:spruce_planks');
+  });
+
+  // The entire top floor was finished out of order, beyond a half-built middle
+  // floor. A reconnect retains the cursor but loses the old body's cell readings.
+  async function resumedShelter() {
+    const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+    const key = 'resumed-shelter';
+    const tool = world.tools().find(entry => entry.name === 'mc_blueprint')!;
+    const { log } = new FakeHost();
+    const call = async (args: Record<string, unknown>) => {
+      const result = await tool.handler(args, { role: 'test', log });
+      return typeof result === 'string' ? { text: result, meta: undefined, failed: false } : result;
+    };
+    let loaded = true;
+    const body = () => {
+      const bot = Object.assign(new EventEmitter(), {
+        _client: new EventEmitter(), entity: { position: new Vec3(-1.5, 64, .5) }, game: { dimension: 'overworld' },
+        inventory: { items: () => [] },
+        blockAt: (p: Vec3) => loaded ? {
+          position: p, name: p.y === 65 ? (p.x < 2 ? 'brown_terracotta' : 'air') : 'terracotta',
+        } : null,
+      });
+      installWorldIdentity(bot as unknown as Bot);
+      bot._client.emit('login', { worldName: 'minecraft:overworld' });
+      return bot;
+    };
+    const bridge = { bot: body(), retune() {} };
+    Object.assign(world, { bridge });
+    const internal = world as unknown as { blueprints: BlueprintBook; realmKey(): string };
+    const book = internal.blueprints;
+    book.useRealm(internal.realmKey(), bridge.bot.game.dimension);
+    const floor = (id: number) => Array.from({ length: 2 }, () => [id, id, id, id]);
+    const saved = await call({ save: { key, site_mode: 'new', axis_order: 'YZX', size_xyz: [4, 3, 2],
+      palette: ['minecraft:terracotta', 'minecraft:brown_terracotta'], layers: [floor(0), floor(1), floor(0)] } });
+    expect(saved.failed, saved.text).not.toBe(true);
+    book.bind(key, [0, 64, 0]);
+    book.progress(key, 1, { doneSteps: 2, matchedCells: 20, totalCells: 24 });
+    bridge.bot.emit('end');
+    bridge.bot = body();
+    return { key, book, call, unloadChunks: () => { loaded = false; } };
+  }
+
+  it('preserves a fully built material by default and permits explicit full replacement', async () => {
+    const { key, book, call } = await resumedShelter();
+    const version = book.get(key)!.versionId;
+    const swap = { key, from: 'terracotta', to: 'spruce_planks' };
+    const refused = await call({ replace_material: swap });
+    expect(refused.failed).toBe(true);
+    expect(refused.text).toContain('已在现场建好');
+    expect(book.get(key)!.versionId).toBe(version);
+    expect(book.binding(key)).toMatchObject({ cursor: 1, matchedCells: 20 });
+    const forced = await call({ replace_material: { ...swap, only_unbuilt: false } });
+    expect(forced.failed, forced.text).not.toBe(true);
+    expect(book.get(key)!.blueprint.layers.flat(2).filter(b => b === 'minecraft:spruce_planks')).toHaveLength(16);
+  });
+
+  it('protects built cells in a floor-scoped replacement and refuses unreadable repeat edits pending resurvey', async () => {
+    const { key, book, call, unloadChunks } = await resumedShelter();
+    const scoped = await call({ replace_material: { key, from: 'brown_terracotta', to: 'spruce_planks', y_min: 1, y_max: 1 } });
+    expect(scoped.failed, scoped.text).not.toBe(true);
+    const design = book.get(key)!;
+    expect(design.blueprint.layers[1].flat().filter(b => b === 'minecraft:brown_terracotta')).toHaveLength(4);
+    expect(design.blueprint.layers[1].flat().filter(b => b === 'minecraft:spruce_planks')).toHaveLength(4);
+    expect(book.binding(key)).toMatchObject({ startedAt: null, protectExisting: true });
+    const live = await call({ inspect: { key } });
+    expect(live.meta).toMatchObject({ blueprintSummary: { progressPct: 83 } });
+    expect(live.text).toContain('20/24');
+    unloadChunks();
+    const inspected = await call({ inspect: { key } });
+    expect(inspected.failed, inspected.text).not.toBe(true);
+    expect(inspected.text).not.toContain('实测 0%');
+    expect(inspected.text).toContain('待复测');
+    const second = await call({ replace_material: { key, from: 'terracotta', to: 'oak_planks' } });
+    expect(second.failed).toBe(true);
+    expect(second.text).toContain('工地未完整加载');
+    expect(book.get(key)!.versionId).toBe(design.versionId);
+  });
+
+  it('deduplicates both a finished later floor and a partially built step in prep after reconnect', async () => {
+    const { key, book, call } = await resumedShelter();
+    const prep = await call({ prep: { key } });
+    expect(prep.failed, prep.text).not.toBe(true);
+    expect(prep.meta).toMatchObject({ blueprintPrep: { remainingSteps: 1, remainingCells: 4 } });
+    expect(prep.text).not.toContain('"from":"terracotta"');
+    expect(book.binding(key)).toMatchObject({ cursor: 1, doneSteps: 2, matchedCells: 20 });
   });
 
   it('recognizes masonry & wood variant families (cobblestone_wall <-> cobblestone) and binds retrofit startedAt before first placement permit', async () => {

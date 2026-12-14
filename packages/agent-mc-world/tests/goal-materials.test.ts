@@ -128,7 +128,7 @@ it('does not send a private slot to a block take or tell the planner to gather a
   expect(take.rows.map(r=>[r.source,r.count])).toEqual([['p1',5],['p2',2]]);
   const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{
     stockContextNow:()=>({carried:{},stored:{},chests:[],dimension:'overworld'}),
-    recentMaterialStock:()=>stock,blueprints:{get:()=>({key:'hut',blueprint:{size_xyz:[1,1,1]}})},
+    recentMaterialStock:()=>stock,blueprints:{binding:()=>null,get:()=>({key:'hut',blueprint:{size_xyz:[1,1,1]}})},
     blueprintRemainingBill:()=>[{item,cells:13,method:{kind:'place'}}]});
   const plan=w.blueprintPrep({key:'hut'});
   expect(plan.text).toContain('p2 spruce_log×2');
@@ -140,7 +140,7 @@ it('protects a single live construction without guessing across old, ambiguous, 
   const w:any=Object.create(MinecraftWorld.prototype);
   const site={key:'shed',startedAt:Date.now()-1000,updatedAt:Date.now()-1000,matchedCells:94,totalCells:159,doneSteps:12,total:28};
   const sites:[any,...any[]]=[site];
-  w.blueprints={listBindings:()=>sites};
+  w.blueprints={listBindings:()=>sites,binding:()=>null};
   const current=goal({status:'blocked',kind:'quest',target:'assessment',text:'assessment'});
   expect(w.recentBuildForSupplies([current])).toEqual(['shed']);
   expect(w.recentBuildForSupplies([goal({blueprint:'shed',status:'paused'})])).toEqual([]);
@@ -152,4 +152,11 @@ it('protects a single live construction without guessing across old, ambiguous, 
     sites[0]={...site,...change};
     expect(w.recentBuildForSupplies([])).toEqual([]);
   }
+  // A material revision retains the active anchor while the new design awaits its first survey.
+  sites[0]={...site,startedAt:null,matchedCells:null,doneSteps:0};
+  sites.pop();
+  w.blueprints.binding=()=>({protectExisting:true});
+  expect(w.recentBuildForSupplies([])).toEqual(['shed']);
+  sites[0].updatedAt=Date.now()-31*60_000;
+  expect(w.recentBuildForSupplies([])).toEqual([]);
 });

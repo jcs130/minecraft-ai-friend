@@ -686,7 +686,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             to: { type: 'string', description: '目标方块英文 id（如 spruce_planks）' },
             y_min: { type: 'integer', minimum: 0, description: '可选：仅替换该局部层及以上' },
             y_max: { type: 'integer', minimum: 0, description: '可选：仅替换该局部层及以下' },
-            only_unbuilt: { type: 'boolean', description: '可选：true 时仅替换现场尚未建好的格并保留已建下层；false 时强制整图替换（同类木板/石材中途缺料续建时默认自动保护已建下层）' },
+            only_unbuilt: { type: 'boolean', description: '工地默认保留全部已建格，true 仅换未建格；确需改动已建部分才传 false' },
             replacements: {
               type: 'array', minItems: 1, maxItems: 16,
               description: '可选：一次提交多组 {from, to, y_min?, y_max?} 换料规则',
