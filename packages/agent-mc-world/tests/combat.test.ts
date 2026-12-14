@@ -1214,7 +1214,7 @@ describe('战斗会话:进入(夺手不夺嘴)', () => {
     const { session, events, calls } = rig(bot);
     expect(session.onHurtBy(7, 'creeper')).toBe(true);
     await drive(bot as unknown as EventEmitter, 500, 100);
-    expect(events.some((e) => e.text.includes('看不见它,先撤'))).toBe(true);
+    expect(events.some((e) => e.text.includes('没看清它的位置,先撤'))).toBe(true);
     expect(attacks).toEqual([]);
     expect(calls.suspended).toBe(1);
     session.stop();
@@ -1631,7 +1631,7 @@ describe('战斗会话:打与收', () => {
     // 死亡事件没有killer；出手和目标死亡也不能合成为本人击杀。
     (bot as unknown as EventEmitter).emit('entityDead', { id: 7, name: 'zombie' });
     expect(events.some((e) => e.text.includes('观察到僵尸死亡') && e.text.includes('未确认本人击杀归属'))).toBe(true);
-    expect(events.some((e) => e.text.includes('观察到僵尸死亡') && e.text.includes('周围没别的了'))).toBe(true);
+    expect(events.some((e) => e.text.includes('观察到僵尸死亡') && e.text.includes('本次交战暂未发现其他目标。'))).toBe(true);
     expect(session.claims(7)).toBe(false);
     // Mineflayer 的实体表还没删掉死亡对象、生命又已掉到撤退线；这一拍仍应按清场处理。
     (bot as unknown as { health: number }).health = 5;
@@ -1667,7 +1667,7 @@ describe('战斗会话:打与收', () => {
     await waitUntil(() => !session.active, 2000);
     expect(session.active).toBe(false);
     // 「还剩几只」也按退出口径报:远处那只没交过手的不算在内
-    expect(events.some((e) => e.text.includes('观察到僵尸死亡') && e.text.includes('周围没别的了'))).toBe(true);
+    expect(events.some((e) => e.text.includes('观察到僵尸死亡') && e.text.includes('本次交战暂未发现其他目标。'))).toBe(true);
     session.stop();
   }, 15_000);
 

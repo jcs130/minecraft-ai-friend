@@ -5,7 +5,8 @@ import {HearingLedger,audibleHint,attachHearing,hearingOf} from '../core/percept
 import {clearObservationRay,observedEntity,observationView,configureObservationPolicy} from '../core/perception-sight.ts';
 import {observeSpatial} from '../core/spatial-observation.ts';
 import {AttentionReader,perceptionArgs,validDetection} from '../core/perception-tools.ts';
-import {narrateWorldSegments,snapshotFromBot} from '../core/terrain.ts';
+import {HOSTILE} from '../core/melee.ts';
+import {narrateWorldSegments,snapshotFromBot,classifyEntity} from '../core/terrain.ts';
 const air={name:'air',shapes:[]},stone={name:'stone',shapes:[[0,0,0,1,1,1]]};
 const sound={name:'entity.zombie.ambient',category:'hostile',volume:1,pitch:1,position:{x:6,y:64,z:-6},entityId:9};
 const self={id:1,position:new Vec3(.5,64,.5),yaw:0,pitch:0};
@@ -141,4 +142,17 @@ it('uses the modern swell_dir observation for Creeper warnings, retaining legacy
   b.registry={entitiesByName:{creeper:{metadataKeys:[key]}}};
   expect(new AttentionReader().read(b,3,1000,true,9).highlights[0]?.kind).toBe('warning');
  }
+});
+
+it('keeps every standard combat threat discoverable without classifying neutral mobs by protocol type',()=>{
+  for (const name of HOSTILE) expect(classifyEntity('hostile',name),name).toBe('hostile');
+  expect(classifyEntity('player','bogged')).toBe('player');
+  expect(classifyEntity('hostile','piglin')).not.toBe('hostile');
+});
+it.each(['bogged','breeze','endermite','illusioner'])('includes %s in the risk view while preserving cover',name=>{
+  const bot=rig(),reader=new AttentionReader();
+  Object.assign(bot.entities[9],{name,type:'hostile'});
+  expect(reader.read(bot,3,1000,true).highlights[0]).toMatchObject({kind:'hostile',visible:true,target:name});
+  bot.blockAt=()=>stone;
+  expect(reader.read(bot,3,1200,true).highlights[0]).toMatchObject({visible:false,prediction:null});
 });

@@ -87,6 +87,7 @@ import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
 import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
+import { roomLayout } from './room-layout.ts';
 import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
@@ -4898,6 +4899,14 @@ export class MinecraftWorld implements World {
   /** Confirmed, scoped, live design choices only. No discovery, side effects or old receipts. */
   protected extensionMaterialProjects(): readonly string[] { return []; }
 
+  /** One available item per alternative group, supplied by scoped live requirements. */
+  protected extensionMaterialAlternatives(): readonly (readonly string[])[] { return []; }
+
+  protected roomLayoutHint(key: string): string | null {
+    const binding = this.blueprints?.binding?.(key), design = this.blueprints?.get?.(key);
+    return binding && design ? roomLayout(design.blueprint, binding.anchor) : null;
+  }
+
   protected reservedGoalMaterials(): readonly GoalMaterialRow[] {
     return this.currentGoalMaterials(false);
   }
@@ -4918,10 +4927,19 @@ export class MinecraftWorld implements World {
       if (!memo.has(key)) memo.set(key,billForSteps(this.blueprintRemainingBill(key)).lines);
       return memo.get(key);
     },active.length ? active : this.recentBuildForSupplies(all));
-    if (!needs.length) return [];
+    const groups = this.extensionMaterialAlternatives();
+    if (!needs.length && !groups.length) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
     // No disk reads or container opens on this path.
-    return goalMaterialRows(needs,win.items(),withStorage ? this.recentMaterialStock() : []);
+    const stacks = win.items();
+    const stock = withStorage ? this.recentMaterialStock() : [];
+    for (const ids of groups) {
+      const valid = ids.filter(id => Object.hasOwn(bot.registry.itemsByName, id));
+      const item = valid.find(id => stacks.some(s => s.name === id && s.count > 0))
+        ?? valid.find(id => stock.some(s => s.item === id && s.count > 0));
+      if (item && !needs.some(n => n.item === item)) needs.push({ item, required: 1, slots: [] });
+    }
+    return goalMaterialRows(needs, stacks, stock);
   }
 
   /** A worker can already be building while the goal board still holds only
@@ -9471,6 +9489,7 @@ export class MinecraftWorld implements World {
             ? '原址待复测' : `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
           + (billNote ? `（${billNote}）` : '')
           + resumeNote
+          + (pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
           + `；用料 top: ${top}。`
           + replaceHint
           + '\n查设计用 inspect:{key,cells:[[x,y,z]]}（图内从 0 起算，世界坐标须减锚点）；施工用 mc_do build。',

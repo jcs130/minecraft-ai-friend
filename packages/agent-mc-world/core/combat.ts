@@ -24,6 +24,8 @@ import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive, botMaxH
  * 入队不启动;任务队列**挂起**不是抢占,战后从断点续做(非幂等步不重跑)。
  */
 import type { Bot } from 'mineflayer';
+import { metaOf } from './animal-state.ts';
+import { loadedSight } from './idle-actions.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, nativePhysicsDriverStale } from './body-readiness.ts';
 import { captureDeathTarget, matchesDeathTarget, type DeathTargetIdentity } from './entity-death-identity.ts';
 import type { MobDeathReceipt } from '../src/contracts/mob-death.ts';
@@ -444,6 +446,8 @@ export class CombatSession {
   private supplyGeneration = 0;
   private lastFoodAttemptAt = Number.NEGATIVE_INFINITY;
   private lastSelfHurtAt = Number.NEGATIVE_INFINITY;
+  private deferredHit: { bot: Bot; self: Bot['entity']; episode: DeathLifecycle['episodeId'] | undefined;
+    target: DeathTargetIdentity; id: number; name: string; until: number } | null = null;
   private targetId = -1;
   private selectedTarget: { id: number; uuid: string | null; entity: Bot['entity'] } | null = null;
   private pathing = false;
@@ -521,6 +525,7 @@ export class CombatSession {
   }
 
   stop(): void {
+    this.deferredHit = null;
     if (this.watch) clearInterval(this.watch);
     this.watch = null;
     if (this.state !== 'idle') this.end('gone');
@@ -741,6 +746,7 @@ export class CombatSession {
   }
 
   onConnectionLost(): void {
+    this.deferredHit = null;
     this.provokedPlayers.clear();
     this.cursorRecovery = null;
     if (this.state !== 'idle') this.end('gone');
@@ -749,6 +755,7 @@ export class CombatSession {
 
   /** An observed inability to act is neither a navigation failure nor a lost battle. */
   inhibit(): void {
+    this.deferredHit = null;
     this.provokedPlayers.clear();
     if (this.state !== 'idle') this.end('inhibited');
     else this.cancelRanged();
@@ -767,6 +774,7 @@ export class CombatSession {
         : nativeBodyBlockedReason(current) ? 'stuck' : 'gone');
       return false;
     }
+    this.deferredHit = null;
     this.lastSelfHurtAt = Date.now();
     const attacker = current.entities[attackerId];
     const contact = deferredPlayerContact(current, attacker, projectile, t.fleeHealth);
@@ -810,6 +818,16 @@ export class CombatSession {
       const liveHp = Math.ceil(liveBot?.health ?? 0);
       this.opts.emit(`${zhEntity(name)}打中了我(生命 ${liveHp}/${botMaxHealth(liveBot)});受击策略为只报不接管,手上的任务照常`, false, true);
       return true;
+    }
+    // Keep at most the last identified hostile hit during hand ownership. A
+    // later packet replaces it. No held action or existing fight is extended.
+    if ((this.opts.taskEquipping?.() || this.opts.taskEating?.()) && attacker?.isValid
+      && !isPlayerAttacker && attacker.name === name && HOSTILE.has(name)
+      && !['enderman', 'spider', 'cave_spider', 'creeper'].includes(name)
+      && (onHurt === 'fight' || onHurt === 'default') && !this.opts.envBusy()
+      && !this.opts.taskEscaping?.() && !this.noFightSet(t).has(name) && !this.reportOnlySet(t).has(name)) {
+      this.deferredHit = { bot: current, self: current.entity, episode: this.life(current)?.episodeId,
+        target: captureDeathTarget(attacker), id: attackerId, name, until: Date.now() + 3_000 };
     }
     if (this.opts.taskEquipping?.()) {
       if (!isPlayerAttacker) this.provoked.add(attackerId);
@@ -900,7 +918,7 @@ export class CombatSession {
       recordProvocation();
       this.opts.suspendTasks(`战斗:被看不见的${zhEntity(name)}打了,撤退`);
       this.hook(bot);
-      this.opts.emit(`被${zhEntity(name)}打到了,但隔着障碍看不见它,先撤到安全处。`, true, true);
+      this.opts.emit(`被${zhEntity(name)}打到了,但没看清它的位置,先撤到安全处。`, true, true);
       this.beginRetreat('flee');
       return true;
     }
@@ -935,8 +953,42 @@ export class CombatSession {
     this.beginRetreat('flee');
   }
 
+  /** One check on the first free tick. Neither fabricate a new hit nor reset an active deadline. */
+  private checkDeferredHit(): boolean {
+    const hit = this.deferredHit;
+    this.deferredHit = null;
+    if (!hit || this.active || Date.now() >= hit.until) return false;
+    const bot = this.opts.getBot(), t = this.opts.tuning(), now = Date.now();
+    if (bot !== hit.bot || !this.alive(bot) || bot.entity !== hit.self || this.life(bot)?.episodeId !== hit.episode
+      || !t.enabled || this.opts.envBusy() || this.opts.taskEscaping?.() || this.opts.taskFighting?.()
+      || (t.onHurt && t.onHurt !== 'fight' && t.onHurt !== 'default')
+      || this.noFightSet(t).has(hit.name) || this.reportOnlySet(t).has(hit.name)
+      || now < this.capCooldownUntil || now < this.cooldownUntil
+      || (!t.arena && this.busyRatioNow() > t.busyRatio / 100)) return false;
+    if (this.opts.taskEating?.() || this.opts.taskEquipping?.()) {
+      this.deferredHit = hit;
+      return true;
+    }
+    const entity = bot.entities[hit.id];
+    if (!entity?.isValid || entity.type === 'player' || entity.name !== hit.name || !entity.position
+      || !matchesDeathTarget(bot.entities, hit.target, hit.id) || this.deadIds.has(hit.id)
+      || inPlayerRound(bot, entity) || this.cursorRecovery || heldInventoryCursor(bot)
+      || headInWater(bot) || (!this.bestMeleeWeapon(bot) && !this.rangedReady(bot))) return false;
+    const health = metaOf(bot, entity, 'health');
+    if (typeof health !== 'number' || !Number.isFinite(health) || health <= 0) return false;
+    const p = entity.position, me = bot.entity.position, flat = Math.hypot(p.x - me.x, p.z - me.z);
+    if (!Number.isFinite(flat) || flat > (RANGED.has(hit.name) ? 20 : t.chaseMax + 4)
+      || (t.arena && Math.abs(p.y - me.y) > 4)
+      || !loadedSight(bot, { x: p.x, y: p.y + (entity.height ?? 1) * 0.5, z: p.z })
+      || !canSeeEntity(bot, entity)) return false;
+    this.opts.diag?.write({ lane: 'combat', event: 'hurt-after-handoff',
+      msg: '主手已交还，复核受击目标仍在视野内', data: { attackerId: hit.id, name: hit.name } });
+    return this.engage(hit.name, true, 'fighting', flat);
+  }
+
   /** 250ms 巡检:3 格内有敌对就开打(不主动招惹,这是"找上门"的判据) */
   private watchTick(): void {
+    if (this.deferredHit && this.checkDeferredHit()) return;
     // This wall-clock watcher still runs when physicsTick has stopped. Do not
     // hold the task queue forever or call a stale retreat a successful escape.
     if (this.state !== 'idle' && this.bot && nativeBodyBlockedReason(this.bot)) {
@@ -1262,7 +1314,7 @@ export class CombatSession {
         ).filter((f) => f.visible).length
       : 0;
     this.opts.emit(
-      `观察到${parts.join('、')}死亡，${this.attributionText()}。${left > 0 ? `还有 ${left} 只在。` : '周围没别的了。'}`,
+      `观察到${parts.join('、')}死亡，${this.attributionText()}。${left > 0 ? `还有 ${left} 只在。` : '本次交战暂未发现其他目标。'}`,
       true, false,
     );
   }
@@ -2816,6 +2868,7 @@ export class CombatSession {
    * 战斗这边不抢话。优先级 ENV > FIGHT > TASK 里的那一道。
    */
   yieldToEnv(): void {
+    this.deferredHit = null;
     if (this.state !== 'idle') this.end('env');
   }
 
@@ -2832,6 +2885,7 @@ export class CombatSession {
    * 返回刚才在做什么；本来就空闲返回 null。
    */
   standDown(firstStep?: SkillCall): string | null {
+    this.deferredHit = null;
     if (this.state === 'idle') return null;
     if (this.bot && this.bodyEnded(this.bot)) { this.end('death'); return null; }
     // queue:"now" 只更新普通任务意图，不清除受击和无进展记录。
@@ -2867,6 +2921,7 @@ export class CombatSession {
 
   /** mc_stop:默认收手 + 撤退；stopMode === 'halt' 时原地收手。返回给工具回执的一句话 */
   requestStop(): string | null {
+    this.deferredHit = null;
     this.provokedPlayers.clear();
     if (this.state === 'idle') return null;
     if (this.bot && this.bodyEnded(this.bot)) { this.end('death'); return null; }
@@ -2919,6 +2974,7 @@ export class CombatSession {
   }
 
   private end(reason: EndReason): void {
+    this.deferredHit = null;
     if (this.state === 'idle') return;
     if (this.bot && this.bodyEnded(this.bot)) reason = 'death';
     this.cancelRanged();
