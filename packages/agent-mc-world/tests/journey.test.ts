@@ -29,6 +29,9 @@ it('reports measured sustained water travel once, with retained task identity an
   input.atMs+=1_000;const report=observer.observe(input)!;
   expect(report).toMatchObject({reason:'water',journey:input.intent,remainingBlocks:500,goalCompleted:false});
   expect(journeyOpportunityText(report)).toContain('boat_trip');
+  const supplies = { canCraftBoat:false, summary:'缺木板', needsCraftingTable:true };
+  expect(journeyOpportunityText({...report,carriedBoat:null},{supplies})).toContain('缺木板，未见工作台');
+  expect(journeyOpportunityText({...report,carriedBoat:'birch_boat'},{supplies})).not.toContain('缺木板');
   expect(journeyOpportunityText(report)).toContain('不能把放船排到');
   expect(journeyOpportunityText(report,{guidance:false})).not.toContain('mc_script');
   expect(classifyWake({type:'mymc.event',text:journeyOpportunityText(report),meta:{journey:report}},{wakeOn:WAKE_ACTIVE_GOAL}).wake).toBe(true);

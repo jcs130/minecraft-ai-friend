@@ -93,6 +93,8 @@ export class SkillNoop extends SkillBlocked {}
  * 设计跨世界(她画的图不属于某个存档),锚点与游标只在这个世界里算数。
  */
 export interface BlueprintSite {
+  /** Current, scoped server measurement, never persisted as site authority. */
+  residentialGrade?: import('./blueprint-ground.ts').ResidentialGrade;
   key: string;
   /** World 给出的不可复用版本身份；旧施工台架可省略，省略时不取得工程材料许可。 */
   versionId?: string;

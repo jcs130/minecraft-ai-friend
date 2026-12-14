@@ -125,7 +125,7 @@ export class JourneyObserver {
       ?structuredClone(this.latest):null;
   }
 }
-export function journeyOpportunityText(value:JourneyOpportunity,options:{guidance?:boolean}={}):string {
+export function journeyOpportunityText(value:JourneyOpportunity,options:{guidance?:boolean;supplies?:{canCraftBoat:boolean;summary:string;needsCraftingTable:boolean}}={}):string {
   if(value.reason==='water'){
     const shoreText=value.confirmedShore
       ?`已确认干燥岸点 [${value.confirmedShore.at.join(',')}]（${value.confirmedShore.direction}约${value.confirmedShore.distanceBlocks}格）`
@@ -133,7 +133,10 @@ export function journeyOpportunityText(value:JourneyOpportunity,options:{guidanc
     const boatPart=value.carriedBoat
       ?`随身已有 ${value.carriedBoat}，切勿重复造船；直接在身旁开阔水面 use item:${value.carriedBoat} 放船并按回执编号 ride。`
       :value.carriedBoat===null
-        ?`当前在水中且身上无船，严禁在水里放工作台造船；先回${shoreText}站稳再造 1 条船，或明确继续游向近岸。`
+        ?`当前在水中且身上无船，严禁在水里放工作台造船；先回${shoreText}站稳，或继续游向近岸。`
+          +(options.supplies?.canCraftBoat===false
+            ? `目前不足以制船（${options.supplies.summary}${options.supplies.needsCraftingTable?'，未见工作台':''}），沿岸找可用同种木料或绕行，勿空手反复合成。`
+            : '确认工作台与同种木料齐备后再造一条。')
         :'若仍未乘船、无可复用船且前方长段通航，可用随身船在开阔水面放置并按回执编号 ride；无船时先回干燥岸点再核对配方与材料，切勿在水中造船。';
     const isShortWaterLeg=value.remainingBlocks<40&&value.waterCrossing!=='long_water'&&(value.continuousWaterMs??0)<40_000;
     return `[水路交通复核 ${value.id}｜采样 ${new Date(value.atMs).toISOString()}] `
