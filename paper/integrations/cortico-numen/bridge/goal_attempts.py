@@ -54,6 +54,15 @@ class GoalAttempts:
                 "PRIMARY KEY(body, goal))"
             )
 
+    def pending_trades(self):
+        # Both preview and buy can change hands before opening a native menu.
+        # Include pre-upgrade attempts, never guess the outcome from a timeout.
+        return [row[0] for row in self.journal.db.execute(
+            "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.verb')='native' "
+            "AND json_extract(action,'$.name')='trade' "
+            "AND (json_extract(receipt,'$.terminal') IS NOT 1 OR json_extract(receipt,'$.status')='unknown') "
+            "ORDER BY rowid DESC LIMIT 2", (self.body_id,))]
+
     def original(self, goal):
         return self.journal.db.execute(
             "SELECT request, started FROM cortico_goal_attempts WHERE body=? AND goal=?",

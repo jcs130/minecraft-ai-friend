@@ -170,3 +170,30 @@ test('a refused quote and an empty stock list move the planner on; skipped retri
   assert.equal(plan.length,1);
   assert.match(await plan[0].e.render(),/story:b/);
 });
+
+test('native merchant timeouts use the core receipt budget without dispatching another order',async()=>{
+  const real=Date.now;
+  let now=real();
+  try {
+    Date.now=()=>now;
+    for (const drop of [false,true]) {
+      const {r}=setup();
+      const id='preview_01';
+      const op={op:'act',verb:'native',name:'trade',args:{operation:'preview'},request_id:id};
+      const buy={...op,request_id:'second_02',args:{operation:'buy',offer:2}};
+      r.submitted(op);
+      r.receipt(op,drop ? undefined : {request_id:id,status:'unknown',terminal:false});
+      assert.equal(r.conflict(buy),id);
+      assert.equal(r.conflict({op:'act',verb:'command',request_id:'third_03'}),id);
+      assert.equal(r.conflict({op:'act',verb:'stop',request_id:'stop_001'}),undefined);
+      assert.equal(r.conflict({op:'result',request_id:id}),undefined);
+      now+=5000;
+      await r.observeIdle(async k=>{assert.equal(k,id);return {request_id:'somebody_else',terminal:true,status:'completed'};});
+      assert.equal(r.conflict(buy),id);
+      now+=5000;
+      await r.observeIdle(async k=>{assert.equal(k,id);return {request_id:id,terminal:true,status:'rejected'};});
+      assert.equal(r.conflict(buy),undefined);
+      r.close();
+    }
+  } finally {Date.now=real;}
+});

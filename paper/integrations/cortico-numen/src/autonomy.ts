@@ -36,6 +36,11 @@ export class NumenRecovery {
   conflict(op:Row) {
     const actions=this.actions(op);
     for(const [id,held] of this.uncertain) {
+      // A timed-out merchant menu can still be running in the native body.
+      // Let original result reads and explicit stops through. While probing,
+      // don't send fresh work into a busy Lua call.
+      if (held.includes('trade') && this.monitor.has(id) && id!==op.request_id
+          && actions.length && op.verb!=='stop') return id;
       if(id!==op.request_id && actions.some(action=>held.includes(action))) return id;
     }
   }
@@ -138,6 +143,7 @@ export class NumenRecovery {
     if (!kind) return false;
     this.session.resolve(id);
     if (scope!==this.scope()) return false;
+    if (r.status!=='completed' && kind==='trade') this.activities.note(id,'stock','blocked');
     if (r.status!=='completed' && kind==='move') this.activities.note(id,'local','blocked');
     return true;
   }
@@ -167,6 +173,10 @@ export class NumenRecovery {
     if (op.op==='result' || op.op==='skill_status') {
       if (r.terminal===true && terminal.has(String(r.status))) this.settled(id,r);
       return;
+    }
+    if (op.op==='act' && op.verb==='native' && op.name==='trade'
+        && ['accepted','unknown'].includes(String(r.status))) {
+      this.trackUnknown(id,'trade');
     }
     if (op.op==='act' && r.status==='unknown' && ['attack','move','craft','equip','backpack','use_item','cast','craft_torches'].includes(String(op.verb))) {
       this.trackUnknown(id,String(op.verb),this.actions(op));
@@ -316,6 +326,8 @@ export class NumenRecovery {
       if (this.sequences.delete(op.request_id) && (!r || (r.request_id===op.request_id && r.status==='unknown')))
         this.trackUnknown(op.request_id,'sequence',this.actions(op));
     }
+    if (op.op==='act' && op.verb==='native' && op.name==='trade' && typeof op.request_id==='string'
+        && (!r || r.request_id!==op.request_id)) this.trackUnknown(op.request_id,'trade');
     if (!r && op.op==='act' && typeof op.request_id==='string' &&
         ['attack','move','craft','equip','backpack','use_item','cast','craft_torches'].includes(String(op.verb)))
       this.trackUnknown(op.request_id,String(op.verb),this.actions(op));

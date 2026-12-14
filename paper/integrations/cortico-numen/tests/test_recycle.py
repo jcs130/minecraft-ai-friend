@@ -172,3 +172,50 @@ class HostedRecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(blocked["reason"], "same_goal_has_unconfirmed_outcome")
         self.assertEqual(blocked["previous_request_id"], "older_quote")
         self.assertFalse(self.calls)
+
+
+class NativeMerchantTest(unittest.IsolatedAsyncioTestCase):
+    setUp = harness.HostedTravelTest.setUp
+
+    async def test_reconnect_retrieves_only_the_original_unconfirmed_menu(self):
+        import io
+        from unittest.mock import patch
+        from agent_mc_harness.models import BodyAction
+        from agent_mc_harness.body.numen import PortResult
+        hosted = harness.hosted
+        config, journal, body = hosted.load_body(self.config)
+        before = BodyAction(request_id="preview_01", verb="native", name="trade", args={"operation":"preview"})
+        journal.begin(harness.BODY, before)
+        journal.begin(harness.OTHER, before.model_copy(update={"request_id":"other_000"}))
+        sent, reads = [], []
+        async def result(rid):
+            reads.append(rid)
+            return PortResult("completed", "stdout:\nQD_TOOLKIT_BLOCKED The selected trader did not open a trade menu.")
+        class Attach(harness.Ready):
+            async def run(self, *, on_attached):
+                await on_attached()
+        messages = [json.dumps({"op":"act","verb":"native","name":"trade","id":"new",
+                                "request_id":"trying_002","args":{"operation":"buy","offer":2}})]
+        async def denied(action):
+            self.fail("unconfirmed menu cannot authorize a purchase")
+        with (patch.object(body, "act", denied), patch.object(hosted,"load_body",return_value=(config,journal,body)),
+              patch.object(hosted, "Control", harness.Ready), patch.object(hosted, "send", sent.append),
+              patch.object(hosted.sys,"stdin",io.StringIO(messages[0]+"\n"))):
+            await hosted.serve(self.config)
+        response = next(f["result"] for f in sent if f.get("id")=="new")
+        self.assertTrue(response["dispatch_skipped"])
+        self.assertEqual(response["previous_request_id"], "preview_01")
+        config, journal, body = hosted.load_body(self.config)
+        with (patch.object(body, "act",denied), patch.object(body.port, "result",result),
+              patch.object(hosted,"load_body",return_value=(config,journal,body)),
+              patch.object(hosted,"Control", Attach), patch.object(hosted, "send", sent.append),
+              patch.object(hosted.sys,"stdin",io.StringIO(""))):
+            await hosted.serve(self.config)
+        self.assertEqual(reads, ["preview_01"])
+        journal = hosted.ActionJournal(self.root / "cortico-actions.sqlite3")
+        try:
+            original = journal.receipt(harness.BODY, "preview_01")
+            self.assertEqual(original.status, "rejected")
+            self.assertEqual(original.data["reason"], "merchant_menu_unavailable")
+        finally:
+            journal.close()

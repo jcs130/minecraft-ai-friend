@@ -23,6 +23,16 @@ class TradeToolTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_trade({"operation": "preview", "offer": 1})
 
+    def test_timeout_before_opening_a_menu_still_requires_a_hand_check(self):
+        raw = PortResult("completed", "stderr:\nuse.entity: timeout\nstdout:\n"
+                         "QD_TOOLKIT_BLOCKED The selected trader did not open a trade menu.")
+        for op in ("preview","buy"):
+            result = measured_trade(raw, op, "trade_123")
+            self.assertEqual(result.status, "rejected")
+            self.assertTrue(result.data["effectsPossible"])
+            self.assertFalse(result.data["menuOpened"])
+            self.assertNotIn("tradesCompleted", result.data)
+
     def test_measured_trade_buy_and_preview(self):
         ok_buy = PortResult(
             status="completed",
