@@ -2331,6 +2331,7 @@ interface ExecutorOptions {
   chests?: ChestBook;
   /** A frozen world-scoped view for each precheck or operation. */
   getChests?: () => ChestBook;
+  materialFloor?: SkillContext['materialFloor'];
   /** Persist completed empty directional routes across World restarts. */
   directionalSweeps?: DirectionalSweepBook;
   /** 成果登记(World 持久化) */
@@ -6035,6 +6036,7 @@ export class Executor {
       works: this.opts.works,
       scaffolds: this.opts.scaffolds,
       getChests: this.opts.getChests,
+      materialFloor: this.opts.materialFloor,
       probeMemo: this.probeMemo,
       explored: this.opts.explored,
       search: {

@@ -1,0 +1,95 @@
+import { expect, it, vi } from 'vitest';
+import { goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
+import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
+import { installServerChatPolicy } from '../core/server-profiles.ts';
+import { playerCommandTool } from '../core/player-command.ts';
+import type { MinecraftGoal } from '../core/goal-board.ts';
+import type { ChestRecord } from '../core/chests.ts';
+import { MinecraftWorld } from '../core/world.ts';
+import { EventEmitter } from 'node:events';
+import { installWorldIdentity } from '../core/world-scope.ts';
+
+const item = 'spruce_log';
+const allow = (id:string)=>[item,'cobblestone','glass'].includes(id);
+const goal = (extra:Partial<MinecraftGoal>={}, judgment='背包中 spruce_log >= 53')=>({
+  slot:1,text:'备料 hut-v2 蓝图，过往记的是圆石 88，泥土 68',kind:'gather',blueprint:null,
+  plan:{steps:[{do:'采集',judgment,state:'pending',verify:null}]},...extra
+} as MinecraftGoal);
+const bill = (key:string)=>key==='hut-v2'?[{item,need:53},{item:'cobblestone',need:104}]:undefined;
+const gather = goal({slot:2,text:'采木'},'mc_bag 中 spruce_log 实收数达到 53');
+const needs = goalRequirements([gather,goal(),goal({slot:3,blueprint:'hut-v2'})],allow,bill);
+const box = {x:1,y:64,z:0,dimension:'overworld',slots:54,usedSlots:1,items:[{name:item,count:6}],
+  owner:'self',observedAt:100,partner:{x:2,y:64,z:0}} as ChestRecord;
+it('uses the exact current bill, merges overlapping goals and ignores stale narrative',()=>{
+  expect(needs).toEqual([{item,required:53,slots:[2,1]},{item:'cobblestone',required:104,slots:[1]}]);
+  expect(goalRequirements([goal({},'背包中 glass >= 91')],allow,bill).map(r=>r.item)).not.toContain('glass');
+  expect(goalRequirements([goal({blueprint:'hut-v2'}),goal({blueprint:'other'})],allow,()=>[{item,need:4}])[0].required).toBe(8);
+  expect(goalRequirements([goal({status:'paused'}),{...gather,status:'blocked'}],allow,bill)).toEqual([]);
+  expect(goalRequirements([goal({status:'blocked'})],allow,bill).map(r=>r.required)).toEqual([53,104]);
+});
+it('respects pending inventory predicates and exact IDs only, never assumes progress is stock',()=>{
+  const g=goal({kind:'gather',target:item,progress:{current:15,total:30,unit:null},text:'采集'});
+  g.plan.steps[0].verify=[
+    {source:'inventory',item:'glass',count:{op:'>=',n:3}},
+    {source:'inventory',item:'cobblestone',count:{op:'<=',n:3}},
+  ];
+  expect(goalRequirements([g],allow,bill).map(r=>[r.item,r.required])).toEqual([[item,30],['glass',3]]);
+  g.plan.steps[0].state='verified';
+  expect(goalRequirements([g],allow,bill)).toEqual([]);
+});
+it('deduplicates shared halves, excludes old, unknown, menu and other-player stock, recomputes on withdrawal',()=>{
+  const stock=goalStockSamples([box,{...box,x:2,partner:{x:1,y:64,z:0}},
+    {...box,x:10,owner:'other_player'},{...box,x:16,owner:'unknown'}],
+    [{source:'private',item,count:2,checkedAt:98}],101);
+  const first=goalMaterialRows(needs,[{name:item,count:5}],stock);
+  expect(first[0]).toMatchObject({carried:5,reserved:5,stored:8,retrieve:8,missing:40});
+  expect(goalMaterialsText(first)).toContain('先核取2@private');
+  expect(goalStockSamples([box],[],2_000_000)).toEqual([]);
+  expect(goalMaterialRows(needs,[{name:item,count:13}],[])[0]).toMatchObject({retrieve:0,missing:40});
+});
+it('protects against category and split stack transfers and allows surplus',()=>{
+  const stacks=[{name:item,count:4},{name:item,count:6}];
+  const ctx={materialFloor:(id:string)=>id===item?6:0};
+  expect(()=>assertGoalSurplus(stacks,4,ctx)).not.toThrow();
+  expect(()=>assertGoalSurplus(stacks,5,ctx)).toThrow(/需保留 6/);
+  expect(()=>assertGoalSurplus([{name:'oak_log',count:1},...stacks],6,ctx)).toThrow(/spruce_log/);
+});
+it('blocks before navigation or opening even for open-window stow and toss',async()=>{
+  const bot:any={inventory:{items:()=>[{name:item,count:6}]},registry:{itemsByName:{[item]:{id:4}}}};
+  const ctx:any={materialFloor:()=>53,aborted:()=>false};
+  await expect(skillStow(bot,{skill:'stow',item,count:6},ctx)).rejects.toThrow(/目标/);
+  await expect(skillStow(bot,{skill:'stow',item,count:6,into:'open'},ctx)).rejects.toThrow(/目标/);
+  await expect(skillToss(bot,{skill:'toss',item,count:6},ctx)).rejects.toThrow(/目标/);
+});
+it('checks the actual carried window and active namespace, even when a connection is reused',()=>{
+  const bot=Object.assign(new EventEmitter(),{_client:new EventEmitter(),inventory:{items:()=>[{name:item,count:54}]},currentWindow:{items:()=>[{name:item,count:6}]},
+    registry:{itemsByName:{[item]:{}}},game:{dimension:'overworld'}});
+  installWorldIdentity(bot as never);
+  bot._client.emit('login',{worldName:'minecraft:overworld'});
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{invSynced:true,bot},goals:()=>({list:[gather]}),
+    realmKey:()=> 'a',goalLoadedRealm:'a',blueprints:{get:()=>undefined}});
+  expect(w.reservedGoalMaterials()[0]).toMatchObject({carried:6,reserved:6,required:53});
+  w.goalLoadedRealm='b';
+  expect(w.reservedGoalMaterials()).toEqual([]);
+});
+it('honours command veto at the packet boundary and reports non-dispatch',async()=>{
+  const chat=vi.fn(), bot:any={chat,_client:{state:'play'}};
+  const commandAdmission=(s:string)=>s==='/store'?'reserved':null;
+  const rules:any={commands:{mode:'all'}};
+  installServerChatPolicy(bot,rules,Date.now,commandAdmission);
+  expect(()=>bot.chat('/store')).toThrow(/reserved/);
+  const tool=playerCommandTool({currentBot:()=>bot,busy:()=>false,policyInstalled:true,rules:()=>rules,commandAdmission});
+  expect(await tool.handler({action:'run',command:'/store'},{} as never)).toMatchObject({failed:true,text:'reserved'});
+  expect(chat).not.toHaveBeenCalled();
+  bot.chat('/other');
+  expect(chat).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a different material as proof even after a previous manual judgment',()=>{
+  const bot={inventory:{items:()=>[{name:'dirt',count:97}]},registry:{itemsByName:{[item]:{}}}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{bot,invSynced:true},
+    blueprints:{list:()=>[]},goalTable:()=>({list:[gather]})});
+  expect(w.setGoal({milestone:{slot:2,step:1,judgment:'泥土 97，完成。'}})).toContain('spruce_log 随身实收 0/53');
+  expect(w.setGoal({done:2})).toContain('验收未通过');
+  expect(gather.plan.steps[0].state).toBe('pending');
+});

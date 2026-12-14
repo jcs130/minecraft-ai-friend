@@ -291,6 +291,8 @@ export interface SkillContext {
   chests?: ChestBook;
   /** Resolve once per operation; an explicit travel may cross worlds within the same task. */
   getChests?: () => ChestBook;
+  /** Minimum carried units to retain for active goals, re-evaluated before transfers. */
+  materialFloor?: (item:string)=>number;
   /**
    * 成果登记(World 持有,跨任务跨场次):她做成的蓝图格、耕地、作物。
    * 技能只往里记与读事实,不据此阻断任何动作。

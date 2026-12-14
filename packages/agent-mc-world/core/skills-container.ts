@@ -391,6 +391,7 @@ export async function skillToss(
   const have = invCount(bot, pred);
   if (have === 0) throw missingTossItem(bot, item, pick);
   const want = Math.min(count, have);
+  if (!call.target) assertGoalSurplus(matched, want, ctx);
   if (call.target && call.at !== undefined) throw new SkillBlocked('toss 的 target 与 at 只能选一个');
   const recipient = call.target ? Object.values(bot.entities).find(entity =>
     entity.username === call.target && entity !== bot.entity && observedEntity(bot, entity)) : null;
@@ -460,6 +461,9 @@ export async function skillToss(
     }
     const n = Math.min(it.count, left);
     const before = invCount(bot, (name) => name === it.name);
+    const floor = !recipient ? ctx.materialFloor?.(it.name) ?? 0 : 0;
+    if (floor && n > before - floor)
+      throw new SkillBlocked(goalHold(it.name));
     // 点名的那一件按槽位扔(bot.toss 按类型找槽,同 id 的几件在它眼里没分别)
     if (typeof bot.clickWindow === 'function' && bot.inventory?.slots)
       await discardInventorySlotConfirmed(bot, it.slot, n, ctx);
@@ -555,6 +559,7 @@ export interface StowEntry {
   /** 每步前后箱内同类物品的增量；库存回灌缺失时用它裁决。 */
   chestBefore: number;
   chestDelta: number;
+  goalHeld?: boolean;
   /** 点不动的时候服务端/mineflayer 给的原话,翻好了带进回执:不拿猜测顶替 */
   failure: string | null;
   snap: ReturnType<typeof rememberChest>;
@@ -562,6 +567,28 @@ export interface StowEntry {
 
 /** 一次开窗最多并几步:并太多这扇窗要开很久,反射抢占的窗口也跟着变大 */
 export const STOW_BATCH_MAX = 6;
+
+function goalHold(item:string) {
+  return item + ' 已留作当前目标用料。只移出多余部分，改计划时先修订或暂停对应目标。';
+}
+
+/** Evaluate the actual stack identities, including fuzzy selectors. Authorize no
+ * partial side effects for a request that would consume the reserved portion. */
+export function assertGoalSurplus(stacks:readonly {name:string;count:number}[], wanted:number,
+  ctx:Pick<SkillContext,'materialFloor'>) {
+  if (!ctx.materialFloor) return;
+  const counts = new Map<string,number>();
+  for (const s of stacks) counts.set(s.name,(counts.get(s.name)??0)+s.count);
+  for (const s of stacks) {
+    if (wanted<=0) break;
+    const move = Math.min(s.count,wanted);
+    const left = counts.get(s.name)! - move;
+    const floor = ctx.materialFloor(s.name);
+    if (left<floor) throw new SkillBlocked(goalHold(s.name)+' 需保留 '+floor+'。');
+    counts.set(s.name,left);
+    wanted-=move;
+  }
+}
 
 /** 相邻 stow 指向同一箱子时共用窗口，不改变每一步的存放目标。 */
 export function collectStowBatch(
@@ -695,6 +722,8 @@ async function stowIntoOne(
           if (!it) break;
           const n = Math.min(it.count, want - e.deposited);
           const before = invCountIn(view, (name) => name === it.name);
+          const floor = ctx.materialFloor?.(it.name) ?? 0;
+          if (floor && before-n<floor) { e.goalHeld=true; e.failure=goalHold(it.name); break; }
           const storedBefore = containerStacks(chest, bot.registry as never).items
             .filter(stack => stack.name === it.name).reduce((sum, stack) => sum + stack.count, 0);
           const heldBefore = chest.selectedItem?.name === it.name ? chest.selectedItem.count : 0;
@@ -824,6 +853,10 @@ export async function skillStow(
   if (call.at !== undefined && call.into === 'open') {
     throw new SkillBlocked('stow 的 at 与 into:open 只能选一个');
   }
+  if (ctx.materialFloor) {
+    const selected = itemPredOf(bot,item,pick);
+    assertGoalSurplus(playerInvIn(bot,bot.currentWindow??bot.inventory).items().filter(s=>selected(s.name,s)),count,ctx);
+  }
   if (call.into === 'open') return stowIntoOpenWindow(bot, call, ctx);
   if (invCountIn(playerInvIn(bot, bot.currentWindow ?? bot.inventory), itemPredOf(bot, item, pick)) === 0) throw noSuchItem(bot, item, pick);
   const found = call.at === undefined ? findContainers(bot, 32) : (() => {
@@ -893,6 +926,7 @@ export async function skillStow(
     }
     lines.push({ ok: mine.ok, text: mine.text });
     if (mine.ok) stored += mine.e.deposited;
+    if (mine.e.goalHeld) break;
     if (result.aborted) throw result.aborted;
   }
   const anyOk = lines.some((l) => l.ok);
@@ -1131,6 +1165,11 @@ export async function stowIntoOpenWindow(
         const next = view.items().find((it) => pred(it.name, it));
         if (!next) break;
         const amount = Math.min(next.count, entry.wanted - entry.moved);
+        const floor = ctx.materialFloor?.(next.name) ?? 0;
+        if (floor && invCountIn(view,name=>name===next.name)-amount<floor) {
+          entry.failure=goalHold(next.name);
+          break;
+        }
         const old = invCountIn(view, pred);
         try {
           if (entry.pick && typeof bot.clickWindow === 'function') {

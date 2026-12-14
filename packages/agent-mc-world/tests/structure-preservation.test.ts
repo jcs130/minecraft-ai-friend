@@ -8,7 +8,9 @@ import { configureObservationPolicy } from '../core/perception-sight.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 import { skillExcavate, skillTunnel } from '../core/skills-dig.ts';
 import { describeSelfEnclosure } from '../core/travel.ts';
-import { skillCollect } from '../core/skills-gather.ts';
+import { FindObservationCache } from '../core/search-observation.ts';
+import { parseSteps } from '../core/skills.ts';
+import { skillCollect, skillFind } from '../core/skills-gather.ts';
 import { WorksBook } from '../core/works.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -61,7 +63,9 @@ function fixture() {
       return Number.isFinite(count) ? hits.slice(0, count) : hits;
     },
   });
-  const ctx = { aborted: () => false, noLight: true, works: new WorksBook(null) } as SkillContext;
+  const ctx = { aborted: () => false, noLight: true, works: new WorksBook(null),
+    search: { history: new FindObservationCache(), scope: () => ({ realm: 'fixture', dimension: 'overworld', connectionGeneration: 1 }) },
+  } as SkillContext;
   return { ...world, bot, ctx, dig, stateId };
 }
 
@@ -125,6 +129,102 @@ it('refuses collecting leafless vertical logs or logs with only persistent hedge
     await expect(skillCollect(h.bot, 'log', 4, h.ctx)).rejects.toMatchObject({ code: 'protection-denied' });
     h.set(2, 68, 0, h.stateId('spruce_leaves', { persistent: true }));
     await expect(skillCollect(h.bot, 'log', 4, h.ctx)).rejects.toMatchObject({ code: 'protection-denied' });
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
+
+function spruce(h: ReturnType<typeof fixture>, x: number, z: number) {
+  h.set(x, 63, z, 'dirt');
+  for (let y = 64; y <= 66; y++) h.set(x, y, z, 'spruce_log');
+  h.set(x, 67, z, h.stateId('spruce_leaves', { persistent: false }));
+}
+
+it('find and collect agree on the tree past a nearby house, stripped beam and server claim', async () => {
+  const h = fixture();
+  try {
+    spruce(h, 2, 0);
+    h.set(2, 65, 1, 'spruce_planks');
+    h.set(0, 64, -2, 'stripped_spruce_log');
+    spruce(h, 0, 2);
+    let synced = false;
+    Object.assign(h.bot, { cortiBreakVerdict: (b: { position: Vec3 }) =>
+      b.position.z === 2 ? 'protected' : synced ? 'allowed' : 'unknown' });
+    spruce(h, -4, 0);
+    for (const target of ['minecraft:spruce_log', 'log', '#logs']) {
+      const report = await skillFind(h.bot, target, undefined, 12, h.ctx);
+      expect(report).toContain('blockAt=(-4, 64, 0)');
+      expect(report).not.toMatch(/blockAt=\((?:0|2),/);
+      expect(report).toContain('疑似建筑');
+      expect(report).toContain('受保护');
+      expect(h.ctx.search.history.recall(h.ctx.search.scope(), target, 'block')?.at).toEqual([-4, 64, 0]);
+    }
+    await expect(skillCollect(h.bot, 'spruce_log', 1, h.ctx)).rejects.toMatchObject({
+      code: 'protection-denied', message: expect.stringContaining('尚未从服务端同步'),
+    });
+    expect(h.dig).not.toHaveBeenCalled();
+    synced = true;
+    await expect(skillCollect(h.bot, 'spruce_log', 1, h.ctx)).resolves.toContain('实际入包 1 个');
+    expect(h.dig.mock.calls[0][0].position).toEqual(new Vec3(-4, 64, 0));
+  } finally { h.close(); }
+});
+
+it('a directed wood search walks past village logs and rescans without enabling path digging', async () => {
+  const h = fixture();
+  try {
+    h.set(1, 64, 0, 'spruce_log');
+    h.set(1, 65, 0, 'spruce_log');
+    spruce(h, -18, 0);
+    const movements = { canDig: true, scafoldingBlocks: [1] };
+    const go = vi.fn(async () => {
+      expect(movements).toEqual({ canDig: false, scafoldingBlocks: [] });
+      h.bot.entity.position = new Vec3(-15.5, 64, .5);
+    });
+    Object.assign(h.bot.pathfinder, { movements, goto: go });
+    const report = await skillFind(h.bot, 'spruce_log', 'west', 16, h.ctx);
+    expect(go).toHaveBeenCalledOnce();
+    expect(movements).toEqual({ canDig: true, scafoldingBlocks: [1] });
+    expect(report).toContain('blockAt=(-18, 64, 0)');
+    expect(report).not.toContain('还没往');
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
+
+it('returns an executable direction from visible species foliage, never a wood hit or stale beam location', async () => {
+  const h = fixture();
+  try {
+    h.set(2, 64, 0, 'spruce_log');
+    h.ctx.search.history.remember(h.ctx.search.scope(), { kind: 'block', target: 'spruce_log', at: [2, 64, 0], what: '旧树干' });
+    h.set(0, 67, 5, h.stateId('oak_leaves', { persistent: false }));
+    h.set(0, 67, -6, h.stateId('spruce_leaves', { persistent: true }));
+    h.set(-9, 67, 0, h.stateId('spruce_leaves', { persistent: false }));
+    const report = await skillFind(h.bot, 'spruce_log', undefined, 12, h.ctx);
+    expect(report).not.toMatch(/blockAt=|旧树干/);
+    expect(report).toContain('仅为树冠线索');
+    const step = JSON.parse(report.match(/\{"skill":"find"[^}]+\}/)![0]);
+    expect(step).toEqual({ skill: 'find', target: 'spruce_log', direction: 'west', distance: 9 });
+    expect(parseSteps([step])).toHaveProperty('steps');
+    await expect(skillCollect(h.bot, 'spruce_log', 1, h.ctx)).rejects.toMatchObject({
+      code: 'protection-denied', message: expect.stringContaining(JSON.stringify(step)),
+    });
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
+
+it('avoids unseen canopy clues and respects the static search radius when suggesting exploration', async () => {
+  const h = fixture();
+  try {
+    for (let y = 63; y <= 70; y++) for (let z = -2; z <= 2; z++) h.set(2, y, z, 'stone');
+    h.set(7, 67, 0, h.stateId('spruce_leaves', { persistent: false }));
+    h.set(0, 63, -6, 'magma_block');
+    const report = await skillFind(h.bot, 'spruce_log', undefined, 48, h.ctx);
+    expect(report).not.toMatch(/树冠线索|blockAt=|direction":"east/);
+    expect(report).toContain('路线未验证');
+    expect(report).toContain('"direction":"south","distance":6');
+    expect(h.ctx.search.history.recall(h.ctx.search.scope(), 'spruce_log', 'block')).toBeNull();
+    h.set(-8, 67, 0, h.stateId('spruce_leaves', { persistent: false }));
+    const near = await skillFind(h.bot, 'spruce_log', undefined, 3, h.ctx);
+    expect(near).toContain('扩大原地观察范围');
+    expect(near).not.toContain('树冠线索');
     expect(h.dig).not.toHaveBeenCalled();
   } finally { h.close(); }
 });

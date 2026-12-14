@@ -28,6 +28,7 @@ import { equipToolFor, harvestFact, miningToolPlan } from './tools.ts';
 import { bestWeapon } from './melee.ts';
 import { type FindKind } from './search-observation.ts';
 import { type Cell } from './geometry.ts';
+import { dryIdleSurface } from './hazard-geometry.ts';
 import {
   AIR_NAMES, LIQUIDS, PROBE_CELLWISE_MAX, PROBE_CELL_CAP, PROBE_WHERE_CELL_CAP, SHAPE_ZH,
   blockAtCell, blockNamesOf, blockProp, cellKeyOf, cellText, cropAgeOfCell, dimensionOf, feetOf, fnv32,
@@ -45,7 +46,7 @@ import { minecraftTextComponent } from './text-component.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { beginTemporaryScaffold, closeTemporaryScaffold, isTemporaryScaffoldBlock, reclaimTemporaryScaffold,
   type TemporaryScaffoldScope } from './temporary-scaffold.ts';
-import { connectedNaturalTreeCells, isNaturalLogName, structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
+import { connectedNaturalTreeCells, isNaturalLeafBlock, isNaturalLogName, structureProtectionEvidence, structureProtectionNote } from './navigation-stewardship.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { blockIdOf, isAirState, normalizeBlockName } from './blueprint.ts';
 import { PROBE_SLICE_CELL_CAP, renderSpatialSlices } from './spatial-slices.ts';
@@ -239,6 +240,20 @@ export function visibleBlocks(bot: Bot, ids: number[], maxDistance: number): Vec
     .filter((q) => collectVisible(bot, q));
 }
 
+function treeSearchTarget(target: string): boolean {
+  return target === 'log' || target === '#logs' || isNaturalLogName(target);
+}
+
+/** Only reuse positive tree evidence within one observation or the current harvest.
+ * Each target still needs its own visibility, ownership and permission checks. */
+function naturalTreeSource(bot: Bot, block: { name: string; position: Cell }, verified: Set<string>): boolean {
+  if (verified.has(cellKeyOf(block.position))) return true;
+  const cells = connectedNaturalTreeCells(bot, block);
+  if (!cells) return false;
+  for (const key of cells) verified.add(key);
+  return true;
+}
+
 /** Bulk harvesting must not turn the products of build into its own supply.
  * Explicit remodels still go through excavate and its separate permission checks. */
 export function protectedCollectWork(bot: Bot, p: Vec3, block: string, ctx: SkillContext): string | null {
@@ -308,20 +323,16 @@ export async function skillCollect(
     if (protectedWork) return protectedWork;
     const evidence = structureProtectionEvidence(bot, candidate);
     if (evidence) return structureProtectionNote(evidence);
-    if (!exact && isNaturalLogName(candidate.name)) {
-      const key = cellKeyOf(position);
-      if (!verifiedNaturalTreeCells.has(key)) {
-        const treeCells = connectedNaturalTreeCells(bot, candidate);
-        if (!treeCells) { canopyUnverified = true; return `${cellText(position)} 的${zhName(candidate.name)}未核实天然树冠和树基，保留`; }
-        for (const k of treeCells) verifiedNaturalTreeCells.add(k);
-      }
+    if (!exact && isNaturalLogName(candidate.name) && !naturalTreeSource(bot, candidate, verifiedNaturalTreeCells)) {
+      canopyUnverified = true;
+      return `${cellText(position)} 的${zhName(candidate.name)}未核实天然树冠和树基，保留`;
     }
     return null;
   };
   const preservedNote = (): string => {
     if (skippedPreserved.size === 0) return '';
     const first = skippedPreserved.values().next().value!;
-    return `已保留 ${skippedPreserved.size} 处疑似建筑或关联构件（如${first}），未拆卸` + (canopyUnverified ? '。这些格不等于可采的树；改找有天然树叶的林地或查库存换料，勿继续追着原木坐标重试' : '');
+    return `已保留 ${skippedPreserved.size} 处疑似建筑或关联构件（如${first}），未拆卸` + (canopyUnverified ? '。未核实的原木不作为采集来源' : '');
   };
   const skippedSupports = new Set<string>();
   const isSupport = (candidate: ReturnType<Bot['blockAt']>): boolean => {
@@ -420,19 +431,20 @@ export async function skillCollect(
       }
       if (!pos) {
         if (dug === 0) {
+          const treeHint = () => !exact && treeSearchTarget(block) ? `。${findEmptyHint(bot, ctx, block, false)}` : '';
           if (structureVisible > 0) {
             throw new SkillBlocked(`${structureNote()}；附近没有可用的采集来源`
               + `${protectedVisible > 0 ? `，另有 ${protectedVisible} 处已知受服务端保护` : ''}`
-              + `${immature > 0 ? `，另有 ${immature} 处未成熟` : ''}`, [], 'local');
+              + `${immature > 0 ? `，另有 ${immature} 处未成熟` : ''}${treeHint()}`, [], 'local');
           }
           if (preservedVisible > 0) {
             throw new SkillBlocked(`${preservedNote()}；附近没有可用的自然采集来源`
               + `${protectedVisible > 0 ? `，另有 ${protectedVisible} 处已知受服务端保护` : ''}`
-              + `${immature > 0 ? `，另有 ${immature} 处未成熟` : ''}`, [], 'local', 'protection-denied');
+              + `${immature > 0 ? `，另有 ${immature} 处未成熟` : ''}${treeHint()}`, [], 'local', 'protection-denied');
           }
           if (protectedVisible > 0) {
             throw new SkillBlocked(`附近看见 ${protectedVisible} 处${zhName(block)}已知受保护，不能作为采集目标` +
-              `${immature > 0 ? `；另有 ${immature} 处未成熟` : ''}；换一处寻找`, [], 'server');
+              `${immature > 0 ? `；另有 ${immature} 处未成熟` : ''}；换一处寻找${treeHint()}`, [], 'server');
           }
           if (immature > 0) {
             throw new SkillBlocked(
@@ -606,7 +618,8 @@ export async function skillCollect(
         : ranOutImmature > 0
         ? `熟着的就这些,还有 ${ranOutImmature} 格没长成的留在地里`
         : ranOut ? '近处再没有看得见的了' : '有几块走到跟前就不在了';
-      const spent = ranOut && ranOutImmature === 0 && ranOutStructure === 0 && ranOutPreserved === 0
+      const spent = ranOut && treeSearchTarget(block) ? `。${findEmptyHint(bot, ctx, block, false)}`
+        : ranOut && ranOutImmature === 0 && ranOutStructure === 0 && ranOutPreserved === 0
         ? exhaustedMarkNote(bot, ctx, block) : '';
       ctx.partial?.(`要 ${count} 块只挖到 ${dug} 块`);
       return await finish(`挖了 ${dug} 块${zhName(block)}(要 ${count} 块),入包 ${gained} 个;${why}${spent}${toolTail}${litTail()}`);
@@ -661,8 +674,51 @@ function resourceFindTarget(bot: Bot, ids: number[]): boolean {
   });
 }
 
+/** Leaf sightings suggest where to look next. They never supply a trunk hit or authorize digging. */
+function treeExplorationHint(bot: Bot, ctx: SkillContext, target: string, radius: number): string {
+  const foliage = (name: string) => name === 'crimson_stem' ? 'nether_wart_block'
+    : name === 'warped_stem' ? 'warped_wart_block' : name.replace(/_log$/, '_leaves');
+  const names = isNaturalLogName(target) ? [target] : Object.keys(bot.registry.blocksByName)
+    .filter(name => isNaturalLogName(name) && (target === '#logs' || name.endsWith('_log')));
+  const leaves = new Set(names.map(foliage));
+  const ids = [...leaves].flatMap(name => bot.registry.blocksByName[name]?.id ?? []);
+  const me = bot.entity.position;
+  const next = (direction: Direction, distance: number) =>
+    `可选 ${JSON.stringify({ skill: 'find', target, direction, distance })}，沿途再核对树干和保护状态`;
+  // Dense forests can contain many thousands of leaves. A bounded sample is a clue only.
+  if (ids.length > 0) {
+    for (const at of bot.findBlocks({ matching: ids, maxDistance: radius, count: 96 })) {
+      const dx = at.x + .5 - me.x, dz = at.z + .5 - me.z;
+      const distance = Math.round(Math.hypot(dx, dz));
+      const dir = bearing(dx, dz);
+      if (!dir || distance < 5) continue;
+      const leaf = bot.blockAt(at);
+      if (!leaf || !leaves.has(leaf.name) || !isNaturalLeafBlock(leaf) || !observedBlock(bot, at)) continue;
+      if (knownProtectedBreakTarget(bot, at) || blueprintCollectSource(bot, at, ctx)
+        || protectedCollectWork(bot, at, leaf.name, ctx)) continue;
+      return `${DIRECTION_ZH[dir]}边水平约 ${distance} 格可见${zhName(leaf.name)}，仅为树冠线索，未确认可采原木。`
+        + next(dir, Math.min(distance, EXPLORE_LEG));
+    }
+  }
+  if (radius < FIND_STATIC_MAX) return `可扩大原地观察范围 ${JSON.stringify({ skill: 'find', target, distance: FIND_STATIC_MAX })}`;
+  const feet = feetOf(bot);
+  for (const dir of Object.keys(DIRECTIONS) as Direction[]) {
+    const [dx, dz] = DIRECTIONS[dir];
+    const at = new Vec3(feet.x + dx * 6, feet.y, feet.z + dz * 6);
+    const clear = [-1, 0, 1].every(dy => {
+      const p = at.offset(0, dy, 0);
+      const b = bot.blockAt(p);
+      return b && observedBlock(bot, p) && dryIdleSurface(b.name, blockProp(b, 'waterlogged'));
+    });
+    if (!clear || !standableCell(bot, at)) continue;
+    const distance = Math.round(Math.hypot(at.x - feet.x, at.z - feet.z));
+    return `未确认林地，${DIRECTION_ZH[dir]}边约 ${distance} 格可见开阔落脚处，路线未验证。${next(dir, distance)}`;
+  }
+  return '当前视野未确认林地或开阔落脚处，可换观察点再找，或查库存换料';
+}
+
 /** 找不到可见目标时，按目标类别和当前现场提供探索提示。 */
-export function findEmptyHint(bot: Bot, ctx: SkillContext, target: string, isEntity: boolean): string {
+export function findEmptyHint(bot: Bot, ctx: SkillContext, target: string, isEntity: boolean, radius = FIND_STATIC_MAX): string {
   if (!isEntity && INDOOR_TARGETS.has(target)) {
     return `${zhName(target)}这类多半在屋里,隔着墙看不见——走到门口或者窗户跟前才照得见`;
   }
@@ -671,6 +727,9 @@ export function findEmptyHint(bot: Bot, ctx: SkillContext, target: string, isEnt
       '暴露在洞壁上的才找得到';
   }
   const risks = travelRisks(bot, ctx);
+  if (!isEntity && treeSearchTarget(target)) {
+    return treeExplorationHint(bot, ctx, target, radius) + (risks.length ? `。出发前留意，${risks.join('、')}` : '');
+  }
   if (risks.length === 0) {
     return isEntity
       ? '活物会跑,换个方向走一段再找,或者等它们自己晃过来'
@@ -811,13 +870,16 @@ export async function skillFind(
   if (ids.length === 0 && entityName === null) {
     throw new SkillBlocked((target.startsWith('#') ? `本服没有可观察的方块匹配类别 ${target.slice(0,80)}。已知类别 ${UNTIL_CATEGORY_DOC}；也可以给出具体方块 ID。` : null) ?? `不认识「${target.slice(0, 80)}」这种方块或实体；用 mc_help {skills:["find"]} 核对 target，用 mc_knowledge {action:"search",kind:"block",query:"log"} 查询方块英文 ID；实体请用当前连接的具体实体 ID（如 zombie），不支持 hostile/tree 类别`);
   }
-  const resourceSearch = entityName === null && resourceFindTarget(bot, ids);
-  const structureSearch = resourceSearch && direction !== undefined;
+  const treeSearch = entityName === null && treeSearchTarget(target);
+  const resourceSearch = treeSearch || (entityName === null && resourceFindTarget(bot, ids));
+  const structureSearch = resourceSearch && (treeSearch || direction !== undefined);
   const deniedSeen = new Set<string>();
   const structureSeen = new Map<string, string>();
+  const unverifiedWood = new Set<string>();
+  const verifiedTrees = new Set<string>();
   const structureSource = (p: { x: number; y: number; z: number }): string | null =>
     blueprintCollectSource(bot, new Vec3(p.x, p.y, p.z), ctx);
-  const candidate = (p: { x: number; y: number; z: number }): boolean => {
+  const candidate = (p: Vec3): boolean => {
     if (resourceSearch && knownProtectedBreakTarget(bot, p)) {
       deniedSeen.add(`${p.x},${p.y},${p.z}`);
       return false;
@@ -835,11 +897,20 @@ export async function skillFind(
       structureSeen.set(`${p.x},${p.y},${p.z}`, structure);
       return false;
     }
+    if (treeSearch) {
+      const block = bot.blockAt(p);
+      if (!block || isTemporaryScaffoldBlock(bot, block) || !naturalTreeSource(bot, block, verifiedTrees)) {
+        unverifiedWood.add(cellKeyOf(p));
+        return false;
+      }
+    }
     return true;
   };
   const excludedStructure = (p: Vec3): boolean => structureSearch && structureSource(p) !== null;
   const deniedNote = (): string => (deniedSeen.size > 0
     ? `;另看见 ${deniedSeen.size} 处同类方块已知受保护，没有列为采集目标` : '')
+    + (unverifiedWood.size > 0
+      ? `;另看见 ${unverifiedWood.size} 格木料疑似建筑或未核实天然树冠，collect 会保留` : '')
     + (structureSeen.size > 0
       ? `;另看见 ${structureSeen.size} 处同类方块是登记蓝图${[...new Set(structureSeen.values())]
         .map((key) => `「${key}」`).join('、')}的结构材料，collect 会保留，没有列为批量采集来源` : '');
@@ -847,6 +918,8 @@ export async function skillFind(
     const past = ctx.search.history.recall(ctx.search.scope(), target, kind);
     if (past?.kind === 'block') {
       const point = new Vec3(...past.at);
+      if (treeSearch && (unverifiedWood.has(cellKeyOf(point)) || deniedSeen.has(cellKeyOf(point))
+        || structureSeen.has(cellKeyOf(point)))) return '';
       if ((resourceSearch && knownProtectedBreakTarget(bot, point)) || excludedStructure(point)) return '';
     }
     return findHistoryNote(ctx, target, kind);
@@ -867,7 +940,8 @@ export async function skillFind(
   // find resolves exact entity IDs before item names (chicken is also food).
   const targetName = entityName ? zhEntity(entityName) : zhThing(target);
   const searchedName = harvestSearch ? `成熟${targetName}` : targetName;
-  const noFindText = (): string => structureSeen.size > 0
+  const noFindText = (): string => treeSearch ? `没看见符合天然树采集条件的${searchedName}`
+    : structureSeen.size > 0
     ? `没看见可作为批量采集来源的${searchedName}`
     : deniedSeen.size > 0 ? `没找到未被标记保护的${searchedName}` : `没看见${searchedName}`;
   let sawImmature = false;
@@ -893,6 +967,7 @@ export async function skillFind(
       }
       return best;
     }
+    verifiedTrees.clear();
     const p = visibleBlocks(bot, ids, 48).find((q) => {
       if (!canSeeBlockAt(bot, q)) return false;
       if (!candidate(q)) return false;
@@ -927,7 +1002,7 @@ export async function skillFind(
       for (const q of visibleBlocks(bot, ids, radius)) {
         if (!canSeeBlockAt(bot, q)) continue;
         if (!candidate(q)) continue;
-        const structure = resourceSearch ? structureSource(q) : null;
+        const structure = resourceSearch && !structureSearch ? structureSource(q) : null;
         const observed = findBlockObservation(bot, target, bot.blockAt(q)?.name ?? target);
         out.push({ x: q.x, y: q.y, z: q.z, ...observed,
           what: observed.what
@@ -953,9 +1028,9 @@ export async function skillFind(
     if (hits.length === 0) {
       const kind = findKind(null, entityName);
       return finish(
-        `当前观察:在周围 ${radius} 格内没看见${deniedSeen.size > 0 ? '未被标记保护的' : ''}${targetName}${capped}${deniedNote()};` +
+        `当前观察:在周围 ${radius} 格内${treeSearch ? noFindText() : `没看见${deniedSeen.size > 0 ? '未被标记保护的' : ''}${targetName}`}${capped}${deniedNote()};` +
           `这只说明当前已加载且视线可达的观察面没有命中,不表示目标不存在` +
-          `${historyNote(kind)}。${findEmptyHint(bot, ctx, target, entityName !== null)}`,
+          `${historyNote(kind)}。${findEmptyHint(bot, ctx, target, entityName !== null, radius)}`,
         null,
       );
     }
@@ -1031,7 +1106,7 @@ export async function skillFind(
     const x = Math.round(start.x + (dx / norm) * (travelled + leg));
     const z = Math.round(start.z + (dz / norm) * (travelled + leg));
     const legGoal = levelTravelGoal(x, z);
-    const releaseWalkOnly = entityName ? walkOnlyPath(bot) : () => undefined;
+    const releaseWalkOnly = entityName || treeSearch ? walkOnlyPath(bot) : () => undefined;
     try {
       await gotoGoal(bot, legGoal, ctx);
     } catch (err) {
