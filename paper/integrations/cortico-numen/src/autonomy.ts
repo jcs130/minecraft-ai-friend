@@ -37,7 +37,8 @@ export function verifiedSeatCheck(raw:unknown, now=Date.now()):SeatCheck | false
   const gate=raw as (SeatCheck & {idleWork?:{bodyReady?:true;sampledAtMs:number;worldKey?:string}}) | undefined;
   if (gate?.idle!==true || typeof gate.idleWork?.worldKey!=='string' ||
       !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(gate.idleWork.worldKey) ||
-      currentIdleWork({idleWork:gate.idleWork},now)?.bodyReady!==true) return false;
+      gate.idleWork.bodyReady!==true ||
+      currentIdleWork({text:'',snapshotTypes:[],idleWork:gate.idleWork},now)!==gate.idleWork) return false;
   return gate;
 }
 

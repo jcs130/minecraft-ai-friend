@@ -147,6 +147,35 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
         self.assertEqual(self.session.ops.count(("call", RID)), 1)
 
+    async def test_legacy_restore_requires_the_original_native_launch_and_exact_placeholder(self):
+        placeholder = self.body.receipt(RID, "move", "unknown", "restored_dispatch_query_original_receipt")
+        self.journal.settle(BODY, placeholder)
+        columns = UnresolvedColumns(self.journal, BODY)
+        self.assertIsNone(await columns.check_result(self.port, self.walk, placeholder))
+        await self.stop("pause_after")
+        before = self.journal.db.total_changes
+        proof = await columns.check_result(self.port, self.walk, placeholder)
+        self.assertEqual(proof, dict(state="released", reason="confirmed_stop", requestId=RID,
+                                     target=TARGET, effects="unknown"))
+        self.assertEqual(columns.conflict(TARGET), RID)
+        self.assertEqual(self.journal.db.total_changes, before)
+        self.assertEqual(self.journal.receipt(BODY, RID), placeholder)
+        self.session.launch = LAUNCH.replace("t154", "t155")
+        self.assertIsNone(await columns.check_result(self.port, self.walk, placeholder))
+        self.session.launch = LAUNCH
+        db = self.port.ledger.db
+        db.execute("UPDATE calls SET fingerprint='unrelated' WHERE id=?", (RID,))
+        try:
+            self.assertIsNone(await columns.check_result(self.port, self.walk, placeholder))
+        finally:
+            db.rollback()
+        for change in (dict(text="unknown"), dict(execution_id="t154"), dict(retry_after_ms=1),
+                       dict(data={}), dict(data={"connection": self.window, "fingerprint": "other"})):
+            bad = placeholder.model_copy(update=change)
+            self.journal.settle(BODY, bad)
+            self.assertIsNone(await columns.check_result(self.port, self.walk, bad))
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
     async def test_no_inference_from_mixed_windows_missing_stops_or_shifted_target(self):
         await self.stop("pause_after")
         self.assertTrue(fenced_launch(self.port, self.walk))

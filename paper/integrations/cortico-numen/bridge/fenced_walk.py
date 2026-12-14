@@ -184,8 +184,16 @@ def fenced_launch(port, action):
         return None
     code = bounded_goto_code(action.args, direct=True)
     signature = hashlib.sha256(json.dumps(["lua", {"code": code}], sort_keys=True).encode()).hexdigest()
-    if (receipt.data != {"fingerprint": signature, "connection": connection}
-            or port.ledger.get(rid, connection)["data"] != receipt.data):
+    expected = {"fingerprint": signature, "connection": connection}
+    # A pre-upgrade restore_request() could persist its exact placeholder
+    # over the upper receipt. The original dispatch still has its body, ID
+    # and arguments. Recompute the signature and verify the independent
+    # native ledger. Never manufacture or write back a missing fingerprint.
+    restored = (receipt.data is None and receipt.execution_id is None and receipt.retry_after_ms is None
+                and receipt.text == "restored_dispatch_query_original_receipt")
+    if ((receipt.data != expected and not restored)
+            or port.ledger.get(rid, connection) != dict(status="accepted", text=launch,
+                                                       execution_id=task, data=expected)):
         return None
     # Every call in this task window must be inside the same two stops.
     # Numbers like t1 can repeat across windows and are never global IDs.
