@@ -16,13 +16,14 @@
     "./gateway": "./src/gateway/index.ts"
   },
   "scripts": {
-    "test": "vitest run",
+    "test": "node ../agent-mc-world/scripts/verify-body-sdk.mjs . && vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "serve": "tsx src/server/cli.ts",
     "example:agent": "tsx examples/third-party-agent.ts"
   },
   "dependencies": {
     "agent-mc-memory": "link:../agent-memory",
+    "agent-mc-world": "link:../agent-mc-world",
     "ws": "8.21.3",
     "tsx": "4.23.15"
   },

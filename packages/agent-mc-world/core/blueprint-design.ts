@@ -1,5 +1,6 @@
 import { blockIdOf, isAirState, isStructureVoidState, type NormalizedBlueprint } from './blueprint.ts';
 import { blueprintCollisionShapes } from './blueprint-registry.ts';
+import { enclosedFarm } from './farm-entry.ts';
 import { type BBox3D, type Cardinal, bboxCenter } from './spatial-contracts.ts';
 
 const LIGHT_BLOCK_RE = /(?:^|_)(?:torch|lantern|campfire|glowstone|sea_lantern|shroomlight|redstone_lamp|jack_o_lantern|froglight|end_rod)$/;
@@ -81,6 +82,13 @@ export function reviewBlueprintDesign(blueprint: NormalizedBlueprint): Array<{ p
     if (top !== null) tops.add(top);
   }
   const out: ReturnType<typeof reviewBlueprintDesign> = [];
+  const plot = enclosedFarm(blueprint);
+  if (plot) {
+    const p = plot.candidates[0];
+    const suggestion = p ? `可先核对局部 [${p.x},${plot.y},${p.z}]，内侧为耕地。` : '先在内侧预留干燥通道。';
+    out.push({ path: `layers[${plot.y}]`, state: '', cells: 1,
+      reason: '农田四边都是围挡，未留步行入口。' + suggestion + '核对现场内外落脚、头顶净空和水渠，再留栅栏门并实走验收；不要用围栏替代入口。' });
+  }
   if (low) out.push({ path: lowExample, state: '', cells: 1,
     reason: `图内 ${low} 个有完整地板的空气格，头顶碰撞净空不足 1.8 格，首处 ${lowExample}；若作为门口、房间或通道应修改，若是装饰孔洞可保留。这里只检查图内几何，未验证现场路线。` });
   if (placed >= 16) {

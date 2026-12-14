@@ -4,6 +4,7 @@
  * 技能族要挪动身体一律经这里;谁占着寻路目标由 goalOwner 一处记账,抢占按归属判。
  */
 import { awaitMiningBudget } from './mining-limiter.ts';
+import { farmRouteHint } from './farm-entry.ts';
 import { assertMovementAllowed } from './movement-pace.ts';
 import type { Bot } from 'mineflayer';
 import pathfinderPkg, { type ComputedPath } from 'mineflayer-pathfinder';
@@ -1341,6 +1342,17 @@ export async function gotoGoal(
       await gotoGoalOnce(bot, goal, ctx, remainingBudget());
       return;
     } catch (err) {
+      if (ctx.blueprints && (err instanceof Wedged || (err instanceof SkillBlocked &&
+          (err.code === 'pathfinder-planning-stalled' || err.code === 'pathfinder-no-path'))) &&
+          (goal instanceof goals.GoalBlock || goal instanceof goals.GoalNear ||
+           goal instanceof goals.GoalXZ || goal instanceof goals.GoalNearXZ)) {
+        const hint = farmRouteHint(ctx.blueprints(), bot.entity.position, goal, p =>
+          interactionBlockVisible(bot, p) && /_(?:fence|wall)$/.test(bot.blockAt(new Vec3(p.x,p.y,p.z))?.name ?? ''));
+        if (hint) {
+          const blocked = err instanceof Wedged ? stallBlocked(bot, err.stall, unwedged) : err;
+          throw new SkillBlocked(hint + ' ' + blocked.message, blocked.scene, blocked.source, blocked.code, blocked.decision);
+        }
+      }
       if (timeBudgetMs !== undefined && Date.now() - startedAt >= timeBudgetMs) {
         if (err instanceof Wedged) throw stallBlocked(bot, err.stall, unwedged);
         throw err;

@@ -1,4 +1,7 @@
 /// <reference path="../../core/pathfinder-lib.d.ts" />
+export { validateMinecraftDoneChecks } from './done-checks.ts';
+export * from './body-contract.ts';
+export { createBodyAdapterWorld, type BodyWorldSelection } from './body-world.ts';
 export { compareSelfSkin, type SkinSelection } from '../appearance.ts';
 export { skinsRestorerCommandKind, skinsRestorerRestoreCommand } from '../skinsrestorer.ts';
 export { resolveMineflayerCall, mineflayerCallHelp } from './mineflayer-call.ts';
@@ -33,7 +36,9 @@ export { AgentJournal, EventCursorError } from './journal.ts';
 export { PlanReviewBook, type FailedPlanEpisode, type RecentPlanEffect } from './plan-review.ts';
 /** Shared evidence/dependency helpers for hosts retaining their sole native body queue. */
 export { causalNeeds, type StepOutcome } from '../../core/executor.ts';
-export type { SkillCall, Expectation } from '../../core/skills.ts';
+/** Driver preflight shares the execution registry and warning policy without importing host or server adapters. */
+export { parseSteps, SKILL_NAMES, SKILL_STEP_SCHEMA, type SkillCall, type Expectation } from '../../core/skills.ts';
+export { isMiningWarningText, MINING_LIMIT_DEFAULTS, type MiningLimits } from '../../core/mining-limiter.ts';
 export { sampleEffect, observedEffect, type EffectSampleOptions } from '../../core/observed-effect.ts';
 export type { EffectSample, ObservedEffect } from '../contracts/observed-effect.ts';
 export { CommandRepetitionGuard, type CommandSubmission } from './command-repetition.ts';

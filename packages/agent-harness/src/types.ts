@@ -36,6 +36,18 @@ export interface IntentInput {
   owner?: string;
 }
 
+/** Durable reservation of the single body lane. Only a definitive receipt can release an unknown write. */
+export interface PendingBodyAction {
+  requestId: string;
+  executionKind?: string;
+  executionId?: string;
+  scope?: string;
+  phase: 'dispatching' | 'accepted' | 'unknown';
+  retryAllowed: false;
+  stopRequestId?: string;
+  stopExecutionId?: string;
+}
+
 export interface Intent {
   id: string;
   goal: string;
@@ -56,6 +68,9 @@ export interface Intent {
   stepIndex: number;
   attempts: number;
   result: string | null;
+  pending?: PendingBodyAction | null;
+  /** `done` means the listed steps ended. The game goal still requires independent observation. */
+  goalCompleted?: false;
 }
 
 export interface IntentPatch { goal?: string; priority?: PriorityInput; constraints?: IntentConstraints }

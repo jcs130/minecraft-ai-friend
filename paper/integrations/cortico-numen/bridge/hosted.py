@@ -231,7 +231,7 @@ async def serve(file):
             if state == "ready":
                 try:
                     with in_flight():
-                        snapshot = (await body.snapshot()).model_dump(mode="json", exclude={"text"})
+                        snapshot = body.public_snapshot(await body.snapshot())
                 except Exception as error:
                     if control.state() != "transport_recovering" and str(error) != "HOSTED_TRANSPORT_RECOVERING":
                         raise

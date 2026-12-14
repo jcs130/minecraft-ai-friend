@@ -11,6 +11,9 @@ importers:
       agent-mc-memory:
         specifier: link:../agent-memory
         version: link:../agent-memory
+      agent-mc-world:
+        specifier: link:../agent-mc-world
+        version: link:../agent-mc-world
       tsx:
         specifier: 4.23.15
         version: 4.23.15

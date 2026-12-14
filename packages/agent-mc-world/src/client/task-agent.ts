@@ -1,4 +1,5 @@
-import { taskLevel } from './task-store.ts';
+import { validateMinecraftDoneChecks } from './done-checks.ts';
+import { taskDimensionChanged, taskLevel } from './task-store.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import type { ExecutionReceipt } from '../contracts/protocol.ts';
@@ -23,6 +24,8 @@ export interface MinecraftTaskBodyPort {
   taskConnectionSignal?(): AbortSignal;
   inspectCall?(name: string, args: unknown): { requiresBody: boolean | null };
   request?(id: string): { status: string; reason: string | null; outcome: ToolOutcome | null };
+  bodyExecutionId?(requestId: string, verb?: string): string | null;
+  pollTaskTerminal?(kind: ExecutionReceipt['kind'], id: string, signal: AbortSignal): Promise<ExecutionReceipt | null>;
   readTaskTerminal?(run: string, kind: ExecutionReceipt['kind'], id: string, signal: AbortSignal): Promise<ExecutionReceipt | null>;
   isWorkerExecution?(kind: string, id: string): boolean;
   task(kind: ExecutionReceipt['kind'], id: string): ExecutionReceipt | null;
@@ -147,7 +150,8 @@ export interface MinecraftTaskVerificationInput {
 export type MinecraftTaskVerification =
   | boolean
   | { verified: true; evidence: Record<string, unknown> }
-  | { verified: false; feedback: string };
+  /** A model may report a finish when no independent predicate is available. */
+  | { verified: false; feedback: string; reportOnly?: true };
 
 export interface MinecraftTaskEvidence {
   observedAt: string;
@@ -224,7 +228,7 @@ const ROLE_EXTRA_SUFFIXES: Record<MinecraftTaskRole, readonly string[] | null> =
   general: null,
 };
 
-const ROLE_BASE_SUFFIXES = ['do', 'observe', 'bag', 'queue', 'escape', 'tool_help', 'help', 'window'];
+const ROLE_BASE_SUFFIXES = ['body', 'do', 'observe', 'bag', 'queue', 'escape', 'tool_help', 'help', 'window'];
 
 function filterToolsForRole(
   tools: readonly Pick<ToolDef, 'name' | 'description' | 'parameters'>[],
@@ -435,6 +439,7 @@ export async function runMinecraftTask(
   options: MinecraftTaskOptions,
   checkpoint?: TaskCheckpoint,
 ): Promise<MinecraftTaskResult> {
+  const checks = validateMinecraftDoneChecks(options.doneChecks);
   const maxTurns = options.maxTurns ?? 20;
   const timeoutMs = options.timeoutMs ?? 180_000;
   if (!goal.trim() || !Number.isSafeInteger(maxTurns) || maxTurns < 1
@@ -465,11 +470,12 @@ export async function runMinecraftTask(
   });
 
   const world = client.currentFacts()?.world;
-  const level = checkpoint ? checkpoint.level : taskLevel(before?.world ?? world);
-  const revision = checkpoint ? checkpoint.revision : world?.revision;
+  let level = checkpoint ? checkpoint.level : taskLevel(before?.world ?? world);
+  let revision = checkpoint ? checkpoint.revision : world?.revision;
   const sameLevel = () => {
-    const live = client.currentFacts()?.world;
-    return level !== '' && taskLevel(live) === level && live?.revision === revision;
+    const live = client.currentFacts();
+    return level !== '' && taskLevel(live?.world) === level && live?.world?.revision === revision
+      && !taskDimensionChanged(before, live);
   };
   const sameBody = () => {
     const state = client.executionState();
@@ -524,10 +530,20 @@ export async function runMinecraftTask(
   let deliveredSteeringCount = 0;
   const callerContext = typeof options.context === 'string' && options.context.trim() ? options.context.trim().slice(0, 1500) : undefined;
   const callerDoneCriteria = typeof options.doneCriteria === 'string' && options.doneCriteria.trim() ? options.doneCriteria.trim().slice(0, 400) : undefined;
-  const doneChecks = options.doneChecks?.length ? options.doneChecks : undefined;
+  const doneChecks = checks.length ? checks : undefined;
   try {
     signal.throwIfAborted();
     await awaitTaskRead(client.refreshFacts(signal), signal);
+    // A newly attached port may publish its native world only in its first
+    // sample. Never bind an existing ticket or a later decision retroactively.
+    if (!before && !options.initialState && !steps.length && level === undefined
+      && world?.source === 'unknown' && world.revision === 0 && !world.key) {
+      const initialWorld = client.currentFacts()?.world;
+      if (initialWorld?.key && (!world.dimensionType || world.dimensionType === initialWorld.dimensionType)) {
+        level = taskLevel(initialWorld);
+        revision = initialWorld.revision;
+      }
+    }
     if (!sameBody()) return finalize('interrupted', 'World changed before task start.');
     const freshStartFacts = client.currentFacts();
     if (!before) {
@@ -539,7 +555,7 @@ export async function runMinecraftTask(
     let invalidDecisionRetries = 0;
     const MAX_INVALID_DECISION_RETRIES = 2;
     const verify = options.verify;
-    const verifyGoal = async (trigger: 'step' | 'finish'): Promise<{ evidence?: MinecraftTaskEvidence; feedback?: string }> => {
+    const verifyGoal = async (trigger: 'step' | 'finish'): Promise<{ evidence?: MinecraftTaskEvidence; feedback?: string; reportOnly?: true }> => {
       await awaitTaskRead(client.refreshFacts(signal), signal);
       if (!sameBody()) throw new Error('World changed before verification');
       const verified = await awaitTaskRead(Promise.resolve(verify!({
@@ -554,6 +570,8 @@ export async function runMinecraftTask(
       if (!sameBody()) throw new Error('Body connection changed during goal verification.');
       const evidence = taskVerificationEvidence(verified, initial);
       if (evidence) return { evidence };
+      if (trigger === 'finish' && !doneChecks && typeof verified === 'object'
+          && verified?.verified === false && verified.reportOnly === true) return { reportOnly: true };
       return { feedback: taskVerificationFeedback(verified) };
     };
 
@@ -668,6 +686,7 @@ export async function runMinecraftTask(
       if (decision.type === 'finish') {
         if (!verify) return finalize('reported', decision.summary);
         const checked = await verifyGoal('finish');
+        if (checked.reportOnly) return finalize('reported', decision.summary);
         if (checked.evidence) return finalize('completed', decision.summary || 'The requested goal was verified from game evidence.', checked.evidence);
         verificationFailed = true;
         verificationFeedback = checked.feedback;
@@ -727,6 +746,10 @@ export async function runMinecraftTask(
       const args = nativeQueue && decision.args.queue === undefined ? { ...decision.args, queue: 'append' } : decision.args;
       const step: MinecraftTaskStep = { tool: decision.tool, requestId, returned: false,
         requiresBody: client.inspectCall?.(decision.tool, args).requiresBody !== false };
+      // A transport may accept a write just before the RPC is interrupted.
+      const bodyId = decision.tool === client.toolPrefix + '_body' && args.op === 'act'
+        ? client.bodyExecutionId?.(requestId, typeof args.verb === 'string' ? args.verb : undefined) : undefined;
+      if (bodyId) step.execution = { kind: 'task', id: bodyId, phase: 'accepted', terminal: false };
       steps.push(step);
       checkpoint?.onStep('dispatch', step);
       if (!sameBody()) return finalize('interrupted', 'World changed before dispatch.');
@@ -753,13 +776,15 @@ export async function runMinecraftTask(
         ? '队列与上次相同，未收到新终态。读取不推进任务，请等原回执或处理其他事项。'
         : capModelText(reply.text, 3200);
       if (reply.execution) step.execution = executionRef(reply.execution);
+      else if (bodyId) delete step.execution;
       checkpoint?.onStep('returned', step);
       if (client.pendingBarrier() === requestId) client.acknowledgeBarrier(requestId);
       if (reply.execution) {
         const { kind, id: executionId } = reply.execution;
         while (!step.execution?.terminal) {
           if (!sameBody()) return finalize('interrupted', 'Body changed while awaiting the original execution.');
-          const terminal = client.task(kind, executionId);
+          const known = client.task(kind, executionId);
+          const terminal = known?.terminal ? known : await client.pollTaskTerminal?.(kind, executionId, signal);
           if (terminal?.terminal) {
             step.execution = executionRef(terminal);
             step.text = capModelText(JSON.stringify(terminal), 3200);
@@ -835,7 +860,27 @@ export async function runMinecraftTask(
       const reason = options.pauseSignal.reason instanceof Error ? options.pauseSignal.reason.message : 'Paused to yield foreground body control.';
       return finalize('paused', `已安全暂停并保存断点（${reason}），前台结束后可调用 resume 续做。`);
     }
-    if (options.signal?.aborted) return finalize('cancelled', 'Task loop cancelled. Inspect any outstanding execution.');
+    if (options.signal?.aborted) {
+      const last = steps.at(-1);
+      if (last?.tool === client.toolPrefix + '_body' && last.requiresBody && last.execution?.terminal === false && sameBody()) {
+        // Never stop an unrelated action or infer a terminal from a stop acknowledgement.
+        const deadline = AbortSignal.timeout(2000);
+        try {
+          const terminal = await awaitTaskRead(client.pollTaskTerminal?.(last.execution.kind, last.execution.id, deadline)
+            ?? Promise.resolve(null), deadline);
+          if (terminal) last.execution = executionRef(terminal);
+          else {
+            await awaitTaskRead(client.call(last.tool, { op: 'stop', requestId: last.requestId }, {
+              requestId: last.requestId + ':stop', signal: deadline,
+              ...(options.cooperative ? { workerCall: true } : { taskOwner: owner }),
+            }), deadline);
+          }
+        } catch { /* Retain original execution as unresolved on stop failure. */ }
+        if (!last.execution.terminal)
+          return finalize('interrupted', 'Task loop cancelled. Original body action is unresolved. Reconcile its request ID before resuming.');
+      }
+      return finalize('cancelled', 'Task loop cancelled. Inspect any outstanding execution.');
+    }
     if (connectionSignal?.aborted || !sameBody()) return finalize('interrupted', 'Body connection changed. Inspect the original request IDs or resume after reconnect.');
     if (timeout.aborted) {
       if (options.windowed) {

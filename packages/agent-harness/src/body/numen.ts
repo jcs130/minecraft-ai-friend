@@ -10,10 +10,12 @@
  *
  * Capabilities are discovered from the port's own `catalog()` at spawn, so a body only advertises what its server really exposes.
  */
-import type { NumenBodyFacts, NumenBodyPort } from '../../../agent-mc-world/src/client/numen-client.ts';
+import type { NumenBodyFacts, NumenBodyPort } from 'agent-mc-world/client';
 import { ArgumentError, BaseBodyAdapter, hasXyz, newRequestId, only, optInt, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot, NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
+import { observation } from './observation.ts';
+import { chatIdentity } from './chat.ts';
 
 export type { NumenBodyPort, NumenBodyFacts };
 type ToolOutcomeLike = Awaited<ReturnType<NumenBodyPort['call']>>;
@@ -100,7 +102,6 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private resultTimer: ReturnType<typeof setInterval> | null = null;
   private offPort: (() => void) | null = null;
-  private dispatchedWhileBusy = new Set<string>();
   private polling = false;
 
   constructor(private readonly options: NumenAdapterOptions) { super(options.now); this.port = options.port; }
@@ -109,10 +110,19 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
 
   identity(): BodyIdentity {
     const id = this.port.identity;
-    return { kind: 'numen', bodyId: id.uuid, name: id.name, ownerId: this.options.ownerId ?? null,
-      world: { serverId: id.server, worldKey: null, dimension: this.lastFacts?.dimension ?? null },
+    return { kind: 'numen', bodyId: id.uuid, name: id.name, ownerId: id.ownerId ?? this.options.ownerId ?? null,
+      world: { serverId: id.server, worldKey: this.lastFacts?.worldKey ?? null,
+        uuid: this.lastFacts?.worldUuid ?? null, instanceId: this.lastFacts?.instanceId ?? null,
+        dimension: this.lastFacts?.dimensionType ?? this.lastFacts?.dimension ?? null },
       scope: { realm: id.server, account: `numen:${id.uuid}`, agent: id.name.toLowerCase() },
-      generation: this.port.generation?.() ?? (this.options.epoch !== undefined && this.options.epoch !== null ? String(this.options.epoch) : null) };
+      generation: this.port.generation?.() ?? id.generation ?? (this.options.epoch !== undefined && this.options.epoch !== null ? String(this.options.epoch) : null) };
+  }
+
+  private owns(f: NumenBodyFacts) {
+    const id = this.identity();
+    return f.uuid === id.bodyId && f.server === id.world.serverId
+      && (f.generation == null || f.generation === id.generation)
+      && (f.ownerId == null || f.ownerId === id.ownerId);
   }
 
   capabilities(): BodyCapabilities {
@@ -137,7 +147,7 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       limits: [
         ...(this.transport === 'numen-hosted' ? ['Body-neutral movement/combat need Lua programs (native lua) written from the Numen guide; no fixed verb mapping.', 'No stop op through hosted_body: stopping is a hosting mode switch (paused) by the coordinator.'] : []),
         'Perception is sampled (facts every pollMs), not a native event stream; get_events stays with the native brain/inbox.',
-        'Accepted (partial) requests settle via port.result or when facts report no pending native work (inferred).',
+        'Idle is not completion. Accepted requests settle via their original receipt or a matching terminal event.',
       ] };
   }
 
@@ -147,7 +157,8 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
     const state = await this.port.connect();
     signal?.throwIfAborted();
     const id = this.port.identity;
-    if (!state.ready || state.uuid !== id.uuid || state.server !== id.server) {
+    if (!state.ready || state.uuid !== id.uuid || state.server !== id.server
+      || (id.ownerId != null && this.options.ownerId != null && this.options.ownerId !== id.ownerId)) {
       await this.port.disconnect();
       throw new Error('Numen body is not ready or its identity differs from the selected role');
     }
@@ -183,10 +194,11 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       const f = await this.port.facts(signal);
       if (!f) return;
       const id = this.port.identity;
-      if (f.uuid !== id.uuid || f.server !== id.server) { this.setState('error', 'Numen facts identity mismatch; stopped using this body'); this.stopPolling(); return; }
+      if (!this.owns(f)) { this.setState('error', 'Numen facts identity mismatch; stopped using this body'); this.stopPolling(); return; }
+      if (!observation(f.sampledAt, this.now()).current || f.sampledAt < (this.lastFacts?.sampledAt ?? 0)) return;
       this.diffFacts(this.lastFacts, f);
       this.lastFacts = f;
-      if (!f.workPending) this.settleIdle();
+      if (f.workPending === false) await this.reconcileAccepted();
     } catch (error) { this.fail(error); } finally { this.polling = false; }
   }
 
@@ -197,15 +209,10 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
     else if (prev.health <= 0 && f.health > 0) { if (this.state === 'dead') this.state = 'ready'; this.emit({ kind: 'respawn', at, text: 'Numen 身体已重生', data: { position: f.position } }); }
     else if (f.health !== prev.health) this.emit({ kind: 'health', at, text: `生命 ${f.health}/${f.maxHealth}`, severity: f.health <= f.maxHealth * 0.25 ? 3 : 1, data: { health: f.health, maxHealth: f.maxHealth, previous: prev.health } });
     if (f.food !== prev.food) this.emit({ kind: 'hunger', at, text: `饥饿 ${f.food}/20`, data: { food: f.food, previous: prev.food } });
-    if (f.dimension !== prev.dimension) this.emit({ kind: 'dimension', at, text: `维度 ${prev.dimension} → ${f.dimension}`, data: { from: prev.dimension, to: f.dimension } });
+    if (f.dimension !== prev.dimension || f.worldKey !== prev.worldKey || f.instanceId !== prev.instanceId || f.worldUuid !== prev.worldUuid)
+      this.emit({ kind: 'dimension', at, text: `世界 ${prev.worldKey ?? prev.dimension} → ${f.worldKey ?? f.dimension}`,
+        data: { from: prev.worldKey ?? prev.dimension, to: f.worldKey ?? f.dimension } });
     else if (f.position.some((v, i) => Math.abs(v - prev.position[i]!) >= 4)) this.emit({ kind: 'position', at, text: `位置 [${f.position.join(',')}]`, data: { position: f.position } });
-  }
-
-  private settleIdle(): void {
-    for (const id of this.dispatchedWhileBusy) {
-      this.dispatchedWhileBusy.delete(id);
-      this.settle(id, 'completed', 'Numen reports no pending native work for this body (inferred completion; verify effects).', { inferred: 'workPending=false' });
-    }
   }
 
   private async reconcileAccepted(): Promise<void> {
@@ -213,8 +220,8 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       if (r.terminal) continue;
       try {
         const out = await this.port.result(r.requestId);
-        const status = stateOf(out);
-        if (status !== 'accepted') { this.dispatchedWhileBusy.delete(r.requestId); this.settle(r.requestId, status, out.text, out.data); }
+        const status = stateOf(out, r.requestId);
+        if (status !== 'accepted') this.settle(r.requestId, status, out.text, out.data);
       } catch (error) { this.fail(error); }
     }
   }
@@ -222,14 +229,16 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
   private onPortEvent(e: NumenPortEvent): void {
     if (e.requestId && e.state) {
       const status = e.state === 'completed' ? 'completed' : e.state === 'unknown' ? 'unknown' : 'failed';
-      this.dispatchedWhileBusy.delete(e.requestId);
       this.settle(e.requestId, status, e.text, e.data, e.raw);
       return;
     }
     if (e.kind === 'death' && this.state === 'ready') this.state = 'dead';
     if (e.kind === 'respawn' && this.state === 'dead') this.state = 'ready';
     if (e.kind === 'connection' && e.data.connected === false && this.state !== 'destroyed') this.setState('reconnecting', e.text);
-    this.emit({ kind: e.kind, text: e.text, data: e.data, raw: e.raw });
+    const conversation = ['chat', 'whisper', 'dialogue', 'player_join', 'player_leave'].includes(e.kind);
+    const data = conversation ? { ...e.data, ...chatIdentity(e.data, this.port.identity.name),
+      ...(e.kind === 'whisper' ? { channel: 'private' } : {}) } : e.data;
+    this.emit({ kind: e.kind, text: e.text, data, raw: e.raw });
   }
 
   protected async doAct(action: BodyAction & { verb: ActionVerb; requestId: string }, signal?: AbortSignal): Promise<ActionReceipt> {
@@ -247,15 +256,14 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       tool = m.tool; args = m.map(action.args ?? {});
     }
     const out = await this.port.call({ id: action.requestId, tool, args, ...(signal ? { signal } : {}) });
-    const status = stateOf(out);
-    if (status === 'accepted') this.dispatchedWhileBusy.add(action.requestId);
+    const status = stateOf(out, action.requestId);
     return this.receipt(action.requestId, action.verb, status, out.text, { executionId: action.requestId, ...(out.data ? { data: out.data } : {}) });
   }
 
   protected async doResult(requestId: string, signal?: AbortSignal): Promise<ActionReceipt | null> {
     const known = this.receipts.get(requestId);
     const out = await this.port.result(requestId, signal);
-    const status = stateOf(out);
+    const status = stateOf(out, requestId);
     return this.receipt(requestId, known?.verb ?? 'native', status, out.text, { executionId: requestId, ...(out.data ? { data: out.data } : {}) });
   }
 
@@ -271,24 +279,39 @@ export class NumenBodyAdapter extends BaseBodyAdapter {
       this.port.observe(signal).catch(() => null),
       this.port.battlefield ? this.port.battlefield(signal).catch(() => null) : Promise.resolve(null),
     ]);
-    if (f) this.lastFacts = f;
-    return { sampledAt: this.now().toISOString(), lifeState: f ? (f.health > 0 ? 'alive' : 'dead') : 'unknown',
-      position: f ? { x: f.position[0], y: f.position[1], z: f.position[2] } : null, dimension: f?.dimension ?? null,
-      health: f?.health ?? null, maxHealth: f?.maxHealth ?? null, food: f?.food ?? null, inventory: null, entities: b ?? null,
-      text: o?.text ?? null, raw: { facts: f, observe: o } };
+    signal?.throwIfAborted();
+    const id = this.port.identity;
+    if ((f && !this.owns(f)) || (o && (o.uuid !== id.uuid || o.server !== id.server)))
+      throw new Error('Numen snapshot identity mismatch');
+    if (f && this.lastFacts && f.sampledAt < this.lastFacts.sampledAt)
+      throw new Error('Numen facts were superseded by a newer sample');
+    const now = this.now();
+    const { sampledAt, current } = observation(f ? f.sampledAt : o?.sampledAt, now, {
+      position: f?.position?.length === 3 ? { x: f.position[0], y: f.position[1], z: f.position[2] } : null,
+      health: f?.health, food: f?.food, dimension: f?.dimension,
+    });
+    if (current && f && f.sampledAt >= (this.lastFacts?.sampledAt ?? 0)) this.lastFacts = f;
+    return { sampledAt, ...(current && f ? { workPending: f.workPending } : {}),
+      lifeState: current?.health == null ? 'unknown' : current.health > 0 ? 'alive' : 'dead',
+      position: current?.position ?? null, dimension: current?.dimension ?? null, health: current?.health ?? null,
+      maxHealth: current && f && Number.isFinite(f.maxHealth) ? f.maxHealth : null, food: current?.food ?? null,
+      inventory: null, entities: b && observation(b.sampledAt, now).current ? b : null,
+      text: o && observation(o.sampledAt, now).current ? o.text : null, raw: { facts: f, observe: o } };
   }
 
   protected healthExtra() { return { extra: { transport: this.transport, catalog: this.catalog.map(t => t.name), workPending: this.lastFacts?.workPending ?? null } }; }
 }
 
 /** numen-hosting receipt states (completed/partial/blocked/cancelled/unknown) → unified status. */
-export function stateOf(out: ToolOutcomeLike): Exclude<ActionReceipt['status'], 'rejected' | 'unsupported' | 'blocked_by_safety'> {
-  const s = (out.meta as { state?: string } | undefined)?.state;
-  if (s === 'completed') return 'completed';
+export function stateOf(out: ToolOutcomeLike, requestId?: string): Exclude<ActionReceipt['status'], 'rejected' | 'unsupported' | 'blocked_by_safety'> {
+  const meta = out.meta as { state?: string; requestId?: string } | undefined;
+  if (requestId && meta?.requestId !== undefined && meta.requestId !== requestId) return 'unknown';
+  const s = meta?.state;
+  if (s === 'completed') return !out.failed && requestId && meta?.requestId === requestId ? 'completed' : 'unknown';
   if (s === 'partial' || s === 'pending') return 'accepted';
   if (s === 'unknown') return 'unknown';
   if (s === 'blocked' || s === 'cancelled') return 'failed';
-  return out.failed ? 'failed' : 'completed';
+  return 'unknown';
 }
 
 /**

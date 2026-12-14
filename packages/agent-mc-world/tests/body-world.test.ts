@@ -1,0 +1,499 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createBodyAdapterWorld, createMinecraftTaskAgentTool, createMinecraftTaskVerifier, MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS,
+  MinecraftTaskWorker, nullLogger, runMinecraftTask, validateMinecraftDoneChecks, BODY_PROTOCOL,
+  type BodyAdapter, type BodyEvent, type BodyIdentity, type ActionReceipt } from '../src/client/index.ts';
+import { classifyWake } from '../src/client/context-budget.ts';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function driver() {
+  const identity: BodyIdentity = { kind: 'numen', name: 'A', bodyId: 'a', ownerId: 'owner',
+    world: { serverId: 'one', worldKey: 'sky', dimension: 'minecraft:overworld' },
+    scope: { realm: 'one', account: 'numen:a', agent: 'test' }, generation: 'v1' };
+  const seen: string[] = [];
+  const writes: string[] = [];
+  let emit: ((event: BodyEvent) => void) | undefined;
+  const state = { finished: false, stale: false, wrong: false, stops: 0, destroyed: 0, x: 0 };
+  const receipt = (requestId: string): ActionReceipt => ({ requestId, verb: 'move',
+    terminal: true, status: state.finished ? 'completed' : 'unknown', text: 'test', retryAllowed: false });
+  const adapter: BodyAdapter = {
+    kind: 'numen', identity: () => identity, lifecycle: () => 'ready',
+    capabilities: () => ({ protocol: BODY_PROTOCOL, kind: 'numen', transport: 'fixture', actions: {
+      move: { native: 'walk', args: [], async: true } }, nativeActions: [], events: ['whisper'], snapshot: ['position'],
+      lifecycle: { spawn: 'attach', reconnect: true, destroy: 'release' }, perception: 'poll',
+      safety: { antiCheatStop: false, paceLimits: false, nativeGuards: [] }, limits: [] }),
+    spawn: async () => {}, reconnect: async () => {}, destroy: async () => { state.destroyed++; },
+    act: async action => { writes.push(action.requestId!); return receipt(action.requestId!); },
+    stop: async () => { state.stops++; return { ...receipt('stop_123'), verb: 'stop', status: 'completed' }; },
+    result: async id => { seen.push(id); return receipt(state.wrong ? 'unrelated' : id); },
+    snapshot: async () => ({ sampledAt: new Date(Date.now() - (state.stale ? 60000 : 0)).toISOString(), lifeState: 'alive',
+      position: { x: state.x, y: 65, z: 5 }, dimension: identity.world.dimension, health: 20, maxHealth: 20,
+      food: 18, inventory: [{ name: 'stone', count: 2 }], entities: null, text: 'here' }),
+    subscribe: fn => { emit = fn; return () => { emit = undefined; }; },
+    health: () => { throw Error('unused'); },
+  };
+  return { adapter, state, seen, writes, identity, publish: (event: BodyEvent) => emit?.(event),
+    send: (bodyId: string) => emit?.({ kind: 'whisper', bodyId,
+    bodyKind: 'numen', severity: 1, at: new Date().toISOString(), text: 'hello', data: { uname: 'B' } }) };
+}
+
+async function fixture(d = driver(), selected: { bodyId: string; serverId: string } | null = { bodyId: 'a', serverId: 'one' }) {
+  const dir = await mkdtemp(join(tmpdir(), 'core-body-'));
+  const wakes: string[] = [];
+  const world = createBodyAdapterWorld(d.adapter, selected ?? undefined);
+  const client = new MinecraftAgentClient({ dataDir: dir, log: nullLogger(),
+    cfg: { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'test.invalid', username: 'Body' },
+    eventObservers: [e => wakes.push(classifyWake(e).category)] }, world);
+  const close = async () => { await client.disconnect(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }); };
+  return { ...d, world, client, wakes, close };
+}
+
+describe('adapter ownership and result semantics', () => {
+  it('preserves archive-only events without waking, polling or accepting a packet-provided execution', async () => {
+    const { client, publish, seen, state, close } = await fixture();
+    try {
+      await client.connect();
+      const requestId = 'active_123';
+      const out = await client.call('mc_body', { op: 'act', verb: 'move' }, { requestId });
+      state.finished = true;
+      const after = client.status().latestCursor;
+      const event: BodyEvent = { kind: 'action_result', bodyId: 'a', bodyKind: 'numen', severity: 3,
+        at: new Date().toISOString(), text: 'archived', data: { requestId },
+        execution: { kind: 'task', id: out.execution!.id, phase: 'completed', terminal: true } };
+      publish({ ...event, raw: { contextDelivery: 'archive-only' } });
+      publish({ ...event, data: { requestId, archiveOnly: true } });
+      const page = await client.events({ after, includeArchived: true });
+      expect(page.events).toHaveLength(2);
+      for (const stored of page.events) {
+        expect(stored.contextDelivery).toBe('archive-only');
+        expect(stored.execution).toBeUndefined();
+        expect(stored.trigger).toBeUndefined();
+        expect(classifyWake(stored).wake).toBe(false);
+      }
+      expect((await client.events({ after })).events).toHaveLength(0);
+      expect(seen).toHaveLength(0);
+      expect((await client.call('mc_body', { op: 'act', verb: 'move' })).failed).toBe(true);
+    } finally { await close(); }
+  });
+
+  it('can bind the first observed level for a fresh task without silently migrating an older task', async () => {
+    const { client, adapter, identity, close } = await fixture();
+    identity.world.worldKey = identity.world.dimension = null;
+    const read = adapter.snapshot;
+    adapter.snapshot = async s => {
+      Object.assign(identity.world, { worldKey: 'sky', dimension: 'minecraft:overworld', uuid: 'level-1', instanceId: 'room-1' });
+      return read(s);
+    };
+    try {
+      await client.connect();
+      const worker = new MinecraftTaskWorker(client, { verify: createMinecraftTaskVerifier(client),
+        decide: async () => ({ type: 'finish', summary: 'checking' }), maxTurns: 1 });
+      const run = client.journal.run;
+      worker.start('landing', run, 'walk', { doneChecks: [{kind:'reach_position', at:[0,65,5]}] });
+      expect((await worker.settled('landing', run)).status).toBe('completed');
+      identity.world.instanceId = 'room-2';
+      expect(await worker.reconcile('landing', run)).toBeNull();
+    } finally { await close(); }
+  });
+
+  it('learns the real level on the first read and invalidates replaced or missing UUIDs and instances', async () => {
+    const { client, adapter, identity, close } = await fixture();
+    const level = identity.world;
+    level.worldKey = level.dimension = null;
+    const read = adapter.snapshot;
+    adapter.snapshot = async s => {
+      Object.assign(level, { worldKey: 'sky', dimension: 'minecraft:overworld', uuid: 'level-1', instanceId: 'room-1' });
+      return read(s);
+    };
+    try {
+      await client.connect();
+      expect((await client.call('mc_body', { op: 'observe' })).failed).not.toBe(true);
+      expect(client.currentFacts().observation).not.toBeNull();
+      const first = client.currentFacts().world!;
+      expect(first).toMatchObject({ key: 'sky', uuid: 'level-1', instanceId: 'room-1' });
+      level.instanceId = 'room-2';
+      expect(client.currentFacts().observation).toBeNull();
+      expect(client.currentFacts().world!.revision).toBeGreaterThan(first.revision);
+      adapter.snapshot = read;
+      await client.refreshFacts(new AbortController().signal);
+      expect(client.currentFacts().observation).not.toBeNull();
+      level.uuid = null;
+      expect(client.currentFacts().observation).toBeNull();
+      adapter.snapshot = async s => { level.instanceId = 'room-3'; return read(s); };
+      await expect(client.refreshFacts(new AbortController().signal)).rejects.toThrow(/superseded/);
+    } finally { await close(); }
+  });
+
+  it('reserves the selected identity before asynchronous attach, without spawning or destroying a second driver', async () => {
+    const first = await fixture(), second = await fixture();
+    const attached = deferred<void>();
+    first.adapter.spawn = vi.fn(() => attached.promise);
+    second.adapter.spawn = vi.fn(async () => {});
+    const start = first.client.connect();
+    try {
+      await vi.waitFor(() => expect(first.adapter.spawn).toHaveBeenCalledOnce());
+      await expect(second.client.connect()).rejects.toThrow(/already under control/);
+      expect(second.adapter.spawn).not.toHaveBeenCalled();
+      expect(second.state.destroyed).toBe(0);
+    } finally {
+      attached.resolve();
+      await start;
+      await second.close();
+      await first.close();
+    }
+  });
+
+  it('allows distinct accounts in parallel but refuses an unidentified competing attach before spawn', async () => {
+    const first = await fixture(), other = await fixture(driver(), null), blind = await fixture(driver(), null);
+    other.identity.bodyId = 'b';
+    other.identity.scope.account = 'numen:b';
+    blind.adapter.identity = () => null;
+    blind.adapter.spawn = vi.fn(async () => {});
+    try {
+      await Promise.all([first.client.connect(), other.client.connect()]);
+      await expect(blind.client.connect()).rejects.toThrow(/known serverId and bodyId/);
+      expect(blind.adapter.spawn).not.toHaveBeenCalled();
+      expect(blind.state.destroyed).toBe(0);
+      expect(first.client.status().connection?.ready).toBe(true);
+      expect(other.client.status().connection?.ready).toBe(true);
+    } finally { await blind.close(); await first.close(); await other.close(); }
+  });
+
+  it('only advertises idle on explicit native evidence with no unsettled write', async () => {
+    const { client, adapter, world, close } = await fixture();
+    const read = adapter.snapshot;
+    try {
+      await client.connect();
+      const observe = () => client.refreshFacts(new AbortController().signal);
+      await observe();
+      const facts = world.requestFacts?.();
+      expect(facts).not.toHaveProperty('performanceActivity');
+      expect(facts).toMatchObject({ decisionStability: { guards: { pending: false, nativePending: null } } });
+      adapter.snapshot = async s => ({ ...await read(s), workPending: false });
+      await observe();
+      expect(world.requestFacts?.()).toMatchObject({ performanceActivity: { mode: 'idle' } });
+      await client.call('mc_body', { op: 'act', verb: 'move' });
+      await observe();
+      expect(world.requestFacts?.()).toMatchObject({ performanceActivity: { mode: 'busy' } });
+    } finally { await close(); }
+  });
+
+  it('requires dispatch to settle before an early result can release the body', async () => {
+    const { client, adapter, state, seen, close } = await fixture();
+    const ack = deferred<ActionReceipt>();
+    adapter.act = vi.fn(() => ack.promise);
+    state.finished = true;
+    const requestId = 'early_123';
+    try {
+      await client.connect();
+      const dispatch = client.call('mc_body', { op: 'act', verb: 'move' }, { requestId });
+      await vi.waitFor(() => expect(adapter.act).toHaveBeenCalledOnce());
+      const early = await client.call('mc_body', { op: 'result', requestId });
+      expect(early.execution).toBeUndefined();
+      expect(early.data).toMatchObject({ status: 'unknown', terminal: false });
+      expect(seen).toHaveLength(0);
+      ack.resolve({ requestId, verb: 'move', executionId: 'native1', status: 'accepted',
+        terminal: false, text: 'started', retryAllowed: false });
+      expect((await dispatch).execution?.terminal).toBe(false);
+      expect((await client.call('mc_body', { op: 'result', requestId })).data).toMatchObject({ status: 'unknown', terminal: false });
+      expect((await client.call('mc_body', { op: 'act', verb: 'move' })).failed).toBe(true);
+      expect(adapter.act).toHaveBeenCalledOnce();
+    } finally { await close(); }
+  });
+
+  it('checks request, verb and native execution evidence before releasing or reconciling across generations', async () => {
+    const first = await fixture(), second = await fixture();
+    const requestId = 'action_123';
+    const accepted: ActionReceipt = { requestId, verb: 'move', executionKind: 'task', executionId: 'native1',
+      status: 'accepted', terminal: false, text: 'started', retryAllowed: false };
+    first.adapter.act = async () => accepted;
+    const terminal: ActionReceipt = { ...accepted, terminal: true, status: 'completed', text: 'done' };
+    let answer = terminal;
+    const result = vi.fn(async () => answer);
+    first.adapter.result = second.adapter.result = result;
+    const signal = new AbortController().signal;
+    try {
+      await first.client.connect();
+      const id = (await first.client.call('mc_body', { op: 'act', verb: 'move' }, { requestId })).execution!.id;
+      for (const mismatch of [{ requestId: 'unrelated' }, { verb: 'chat' as const },
+        { executionKind: 'method' }, { executionId: 'native2' }, { executionId: undefined }]) {
+        answer = { ...terminal, ...mismatch };
+        expect(await first.client.pollTaskTerminal('task', id, signal)).toBeNull();
+        expect((await first.client.call('mc_body', { op: 'result', requestId })).data).toMatchObject({ status: 'unknown' });
+        expect((await first.client.call('mc_body', { op: 'act', verb: 'move' })).failed).toBe(true);
+      }
+      first.adapter.stop = async () => terminal;
+      expect((await first.client.call('mc_body', { op: 'stop', requestId })).failed).toBe(true);
+      await first.client.disconnect();
+      result.mockClear();
+      second.identity.generation = 'v2';
+      second.identity.world.worldKey = 'other';
+      await second.client.connect();
+      expect(await second.client.pollTaskTerminal('task', id, signal)).toBeNull();
+      second.identity.world.worldKey = 'sky';
+      second.identity.world.instanceId = 'other-room';
+      expect(await second.client.pollTaskTerminal('task', id, signal)).toBeNull();
+      second.identity.world.instanceId = null;
+      expect(result).not.toHaveBeenCalled();
+      for (const mismatch of [{ verb: 'chat' as const }, { executionId: 'native2' }, { executionKind: 'method' }]) {
+        answer = { ...terminal, ...mismatch };
+        expect(await second.client.pollTaskTerminal('task', id, signal)).toBeNull();
+      }
+      answer = terminal;
+      expect(await second.client.pollTaskTerminal('task', id, signal)).toMatchObject({ id, phase: 'completed',
+        evidence: { requestId, nativeId: 'native1', nativeKind: 'task', verb: 'move' } });
+      expect(result).toHaveBeenCalledWith(requestId, signal);
+      expect(second.writes).toHaveLength(0);
+    } finally { await first.close(); await second.close(); }
+  });
+
+  it('preserves the verb in a pre-dispatch checkpoint when the original acknowledgement was lost', async () => {
+    const first = await fixture(), second = await fixture();
+    const original = 'a very long original request ' + 'x'.repeat(60);
+    const signal = new AbortController().signal;
+    try {
+      await first.client.connect();
+      const id = first.client.bodyExecutionId(original, 'move')!;
+      first.adapter.act = async action => { first.writes.push(action.requestId!); throw Error('lost acknowledgement'); };
+      const out = await first.client.call('mc_body', { op: 'act', verb: 'move' }, { requestId: original });
+      expect(out.execution).toMatchObject({ id, terminal: false });
+      await first.client.disconnect();
+      second.identity.generation = 'v2';
+      second.state.finished = true;
+      await second.client.connect();
+      const result = second.adapter.result;
+      second.adapter.result = async requestId => ({ ...await result(requestId), verb: 'chat' });
+      expect(await second.client.pollTaskTerminal('task', id, signal)).toBeNull();
+      second.adapter.result = result;
+      expect(await second.client.pollTaskTerminal('task', id, signal)).toMatchObject({ id, terminal: true });
+      expect(first.writes).toHaveLength(1);
+      expect([...new Set(second.seen)]).toEqual(first.writes);
+      expect(second.writes).toHaveLength(0);
+    } finally { await first.close(); await second.close(); }
+  });
+
+  it('does not create a phantom execution for a bare historical result query', async () => {
+    const { client, state, seen, writes, close } = await fixture();
+    const requestId = 'prior_123';
+    try {
+      await client.connect();
+      const unknown = await client.call('mc_body', { op: 'result', requestId });
+      expect(unknown.data).toMatchObject({ requestId, status: 'unknown' });
+      expect(unknown.execution).toBeUndefined();
+      state.finished = true;
+      const prior = await client.call('mc_body', { op: 'result', requestId });
+      expect(prior.data).toMatchObject({ requestId, status: 'completed', terminal: true });
+      expect(prior.execution).toBeUndefined();
+      expect(client.executionState().activeCount).toBe(0);
+      expect(seen).toEqual([requestId, requestId]);
+      expect(writes).toHaveLength(0);
+    } finally { await close(); }
+  });
+
+  it('accepts the native level key on a custom overworld and invalidates contradictory samples', async () => {
+    const { client, adapter, identity, close } = await fixture();
+    identity.world.worldKey = 'minecraft:custom_level';
+    identity.world.dimension = 'overworld';
+    const read = adapter.snapshot;
+    let sample = 'minecraft:custom_level';
+    adapter.snapshot = async s => ({ ...await read(s), dimension: sample });
+    try {
+      await client.connect();
+      const signal = new AbortController().signal;
+      await client.refreshFacts(signal);
+      expect(client.currentFacts().world?.key).toBe('minecraft:custom_level');
+      sample = 'minecraft:the_nether';
+      await expect(client.refreshFacts(signal)).rejects.toThrow(/disagree/);
+      expect(client.currentFacts().observation).toBeNull();
+    } finally { await close(); }
+  });
+
+  it('drops contradictory spatial evidence on a keyless body while preserving nonspatial goals and reports', async () => {
+    const { client, adapter, identity, close } = await fixture();
+    identity.world.worldKey = null;
+    const read = adapter.snapshot;
+    adapter.snapshot = async s => ({ ...await read(s), dimension: 'minecraft:the_nether',
+      text: 'spoofed position', entities: [{ id: 3, name: 'not-here' }] });
+    try {
+      await client.connect();
+      const seen = await client.call('mc_body', { op: 'observe' });
+      expect(JSON.parse(seen.text)).toMatchObject({ position: null, dimension: null, text: null, entities: null,
+        health: 20, inventory: { stone: 2 } });
+      const options = { maxTurns: 1, verify: createMinecraftTaskVerifier(client),
+        decide: async () => ({ type: 'finish' as const, summary: 'report' }) };
+      expect((await runMinecraftTask(client, 'report', options)).status).toBe('reported');
+      expect((await runMinecraftTask(client, 'stone', { ...options,
+        doneChecks: [{kind: 'inventory_at_least', item: 'stone', count: 2}] })).status).toBe('completed');
+      expect((await runMinecraftTask(client, 'walk', { ...options,
+        doneChecks: [{kind: 'reach_position', at: [0,65,5]}] })).status).not.toBe('completed');
+    } finally { await close(); }
+  });
+
+  it.each([null, 'sky'])('does not certify a target in a changed dimension (level %s)', async key => {
+    const { client, identity, state, writes, close } = await fixture();
+    identity.world.worldKey = key;
+    try {
+      await client.connect();
+      const report = await runMinecraftTask(client, 'Go to waypoint', {
+        maxTurns: 1, verify: createMinecraftTaskVerifier(client),
+        doneChecks: [{ kind: 'reach_position', at: [100, 65, 5] }],
+        decide: async () => {
+          identity.world.dimension = 'minecraft:the_nether';
+          state.x = 100;
+          return { type: 'finish', summary: 'arrived' };
+        },
+      });
+      expect(report.status).toBe('interrupted');
+      expect(writes).toHaveLength(0);
+    } finally { await close(); }
+  });
+
+  it.each([null, 'sky'])('accepts first dimension discovery but requires a real level to certify a position (key %s)', async key => {
+    const { client, adapter, identity, state, close } = await fixture();
+    identity.world.worldKey = key;
+    identity.world.dimension = null;
+    const read = adapter.snapshot;
+    adapter.snapshot = async s => { identity.world.dimension ??= 'minecraft:overworld'; return read(s); };
+    try {
+      await client.connect();
+      const worker = new MinecraftTaskWorker(client, { verify: createMinecraftTaskVerifier(client),
+        decide: async () => ({ type: 'finish', summary: 'checking' }), maxTurns: 1 });
+      const run = client.journal.run;
+      worker.start('waypoint', run, 'walk', { doneChecks: [{kind:'reach_position', at:[100,65,5]}] });
+      expect((await worker.settled('waypoint', run)).status).toBe('limit');
+      expect(client.currentFacts().world?.key).toBe(key);
+      state.x = 100;
+      identity.world.dimension = 'minecraft:the_nether';
+      expect(await worker.reconcile('waypoint', run)).toBeNull();
+      identity.world.dimension = 'minecraft:overworld';
+      const restored = await worker.reconcile('waypoint', run);
+      if (key) expect(restored?.status).toBe('completed');
+      else expect(restored?.status).not.toBe('completed');
+    } finally { await close(); }
+  });
+
+  it('validates the full set before starting the worker, including duplicate IDs', async () => {
+    const { client, close } = await fixture();
+    try {
+      await client.connect();
+      const doneChecks = [{ kind: 'inventory_at_least' as const, item: 'stone', count: 2 }];
+      for (const bad of [null, {}, new Array(2), Array(9).fill(doneChecks[0]),
+        [...doneChecks, { kind: 'typo' }], [{ ...doneChecks[0], count: 0.5 }], [{ ...doneChecks[0], typo: true }],
+        [{ kind: 'reach_position', at: [NaN, 5, 2] }], [{ kind: 'reach_position', at: [1, 2, 3], radius: -1 }],
+        [{ kind: 'blueprint_progress', key: 'K', minCursor: 0 }]])
+        expect(() => validateMinecraftDoneChecks(bad)).toThrow(/doneChecks/);
+      const worker = new MinecraftTaskWorker(client, { verify: createMinecraftTaskVerifier(client),
+        decide: async () => ({ type: 'finish', summary: 'already present' }) });
+      const run = client.journal.run;
+      worker.start('A', run, 'stone', { doneChecks });
+      expect(() => worker.start('A', run, 'stone')).toThrow(/different doneChecks/);
+      expect((await worker.settled('A', run)).status).toBe('completed');
+      const tool = createMinecraftTaskAgentTool(worker, { currentRun: () => run });
+      const status = await tool.handler({ action: 'status', id: 'A', run: 'wrong-run' }, { role: 'test', log: nullLogger() });
+      expect(status).toMatchObject({ failed: true });
+      expect(worker.start('A', run, 'stone', { doneChecks }).status).toBe('completed');
+    } finally { await close(); }
+  });
+
+  it('fails closed on stale observations, filters foreign events and fences changed generations', async () => {
+    const { client, identity, state, writes, send, wakes, close } = await fixture();
+    try {
+      await client.connect();
+      expect(client.currentFacts().world?.key).toBe('sky');
+      send('foreign'); send('a');
+      expect(wakes).toEqual(['whisper']);
+      await client.refreshFacts(new AbortController().signal);
+      expect(client.currentFacts().observation?.position?.x).toBe(0);
+      state.stale = true;
+      await expect(client.refreshFacts(new AbortController().signal)).rejects.toThrow(/stale/);
+      expect(client.currentFacts().observation).toBeNull();
+      identity.generation = 'v2';
+      expect((await client.call('mc_body', { op: 'act', verb: 'move' })).failed).toBe(true);
+      expect(writes).toHaveLength(0);
+      expect(client.status().connection?.ready).toBe(false);
+    } finally { await close(); }
+  });
+
+  it('does not release the first owner on a duplicate client or accept a mismatched selection', async () => {
+    const first = await fixture(), other = await fixture(first);
+    try {
+      await first.client.connect();
+      await expect(other.client.connect()).rejects.toThrow(/already under control/);
+      expect(first.state.destroyed).toBe(0);
+      expect(first.client.status().connection?.ready).toBe(true);
+    } finally { await other.close(); await first.close(); }
+    const d = driver();
+    d.identity.bodyId = 'foreign';
+    const bad = await fixture(d);
+    try { await expect(bad.client.connect()).rejects.toThrow(/mismatch/); }
+    finally { await bad.close(); }
+  });
+
+  it('keeps unknown results fenced after cancellation, then resolves only the original ID and verifies fresh facts', async () => {
+    const { client, state, seen, writes, close } = await fixture();
+    try {
+      await client.connect();
+      const run = client.journal.run;
+      const worker = new MinecraftTaskWorker(client, { verify: createMinecraftTaskVerifier(client),
+        decide: async () => ({ type: 'call', tool: 'mc_body', args: { op: 'act', verb: 'move' } }) });
+      worker.start('A', run, 'move', { doneChecks: [{ kind: 'reach_position', at: [100, 65, 5] }] });
+      await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0));
+      worker.cancel('A', run);
+      expect((await worker.settled('A', run)).status).toBe('interrupted');
+      expect(state.stops).toBe(1);
+      expect(() => worker.resume('A', run)).toThrow(/original body request/);
+      expect((await client.call('mc_body', { op: 'act', verb: 'move' })).failed).toBe(true);
+      state.wrong = state.finished = true;
+      await expect(worker.reconcile('A', run)).rejects.toThrow(/outstanding/);
+      state.wrong = false;
+      expect((await worker.reconcile('A', run))?.status).not.toBe('completed');
+      state.x = 100;
+      expect((await worker.reconcile('A', run))?.status).toBe('completed');
+      expect(writes).toHaveLength(1);
+      expect([...new Set(seen)]).toEqual(writes);
+    } finally { await close(); }
+  });
+
+  it('verifies the bound blueprint record, never a rounded 100% in the display or a different key', async () => {
+    const { client, close } = await fixture();
+    try {
+      await client.connect();
+      const rows = [{ key: 'gate', cursor: 999, total: 1000, completed: false, percent: 99 }];
+      const query = vi.spyOn(client, 'call').mockResolvedValue({ text: 'gate 100%', data: { blueprintProgress: rows } });
+      vi.spyOn(client, 'tools').mockReturnValue([{ ...client.tools()[0]!, name: 'mc_blueprint' }]);
+      const check = () => createMinecraftTaskVerifier(client)({ goal: 'gate', before: client.currentFacts(),
+        after: client.currentFacts(), steps: [], trigger: 'finish',
+        doneChecks: [{ kind: 'blueprint_complete', key: 'gate' }, { kind: 'blueprint_progress', key: 'gate', minCursor: 1000 }] },
+      new AbortController().signal);
+      expect(await check()).toMatchObject({ verified: false });
+      expect(query).toHaveBeenCalledOnce();
+      Object.assign(rows[0]!, { key: 'another', cursor: 1000, completed: true, percent: 100 });
+      expect(await check()).toMatchObject({ verified: false });
+      rows[0]!.key = 'gate';
+      expect(await check()).toMatchObject({ verified: true });
+    } finally { await close(); }
+  });
+
+  it('does not treat a nonfinite position or an inherited inventory name as success', async () => {
+    const { client, close } = await fixture();
+    try {
+      await client.connect();
+      const result = await runMinecraftTask(client, 'missing item', { verify: createMinecraftTaskVerifier(client),
+        doneChecks: [{ kind: 'inventory_at_least', item: 'constructor', count: 1 }],
+        maxTurns: 1, decide: async () => ({ type: 'finish', summary: 'finished' }) });
+      expect(result.status).not.toBe('completed');
+      const after = client.currentFacts();
+      after.observation!.position!.x = NaN;
+      const verified = await createMinecraftTaskVerifier(client)({ goal: 'move', before: after, after, steps: [],
+        doneChecks: [{ kind: 'reach_position', at: [0, 65, 5] }], trigger: 'finish' }, new AbortController().signal);
+      expect(verified).toMatchObject({ verified: false });
+    } finally { await close(); }
+  });
+});

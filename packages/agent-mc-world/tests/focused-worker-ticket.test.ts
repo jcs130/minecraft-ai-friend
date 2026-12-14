@@ -67,6 +67,31 @@ async function createWorkerFixture(extraParts: Array<{ key: string; text: string
 }
 
 describe('Focused Super-Agent Ticket Worker', () => {
+  it('keeps a zero-step finish unverified even after a fresh read or reconciliation', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      const verify = createMinecraftTaskVerifier(client);
+      const goal = 'Reach a position 100 blocks away';
+      const result = await runMinecraftTask(client, goal, {
+        verify, maxTurns: 1, doneChecks: [],
+        decide: async () => ({ type: 'finish', summary: 'I arrived' }),
+      });
+      expect(result.status).toBe('reported');
+      expect(result.steps).toHaveLength(0);
+      expect(result.evidence).toBeUndefined();
+      const facts = client.currentFacts();
+      const input = { goal, before: facts, after: facts, steps: [] };
+      const { signal } = new AbortController();
+      expect(await verify({ ...input, trigger: 'reconcile' }, signal)).toBe(false);
+      expect(await verify({ ...input, trigger: 'step' }, signal)).toBe(false);
+      const blocked = await verify({ ...input, trigger: 'finish', steps: [
+        { requestId: 'blocked-id', tool: 'mc_do', returned: true, failed: true, text: 'blocked' },
+      ] }, signal);
+      expect(blocked).toMatchObject({ verified: false });
+      expect(blocked).not.toHaveProperty('reportOnly');
+    } finally { await close(); }
+  });
+
   it('strips social/chat/HUD noise from focused facts and preserves KV-cache prefix across native Responses tool turns', async () => {
     const { client, close } = await createWorkerFixture();
     const requests: Array<Record<string, unknown>> = [];
@@ -146,7 +171,8 @@ describe('Focused Super-Agent Ticket Worker', () => {
         maxTurns: 4,
       });
 
-      expect(result.status).toBe('completed');
+      expect(result.status).toBe('reported');
+      expect(result.evidence).toBeUndefined();
       expect(requests).toHaveLength(3); // 1 transient retry + 2 turns
       const turn1Req = requests[1];
       const turn2Req = requests[2];
@@ -196,7 +222,8 @@ describe('Focused Super-Agent Ticket Worker', () => {
         maxTurns: 4,
       });
 
-      expect(result.status).toBe('completed');
+      expect(result.status).toBe('reported');
+      expect(result.evidence).toBeUndefined();
       expect(result.steps).toHaveLength(2);
       expect(result.steps[0].failed).toBe(true);
       expect(result.steps[1].failed).toBe(false);
@@ -303,7 +330,7 @@ describe('Focused Super-Agent Ticket Worker', () => {
       }, { role: 'main', log: nullLogger() });
       expect((resumed as { failed?: boolean }).failed).not.toBe(true);
       const settled2 = await worker.settled('ticket-window-1', run);
-      expect(settled2.status).toBe('completed');
+      expect(settled2.status).toBe('reported');
       expect(resumeSawPriorHistory).toBe(true);
     } finally {
       await close();

@@ -39,7 +39,7 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   protected abstract doDestroy(): Promise<void>;
   protected abstract doAct(action: Required<Pick<BodyAction, 'verb' | 'requestId'>> & BodyAction, signal?: AbortSignal): Promise<ActionReceipt>;
   protected abstract doResult(requestId: string, signal?: AbortSignal): Promise<ActionReceipt | null>;
-  protected abstract doStop(reason: string): Promise<ActionReceipt>;
+  protected abstract doStop(reason: string, requestId: string): Promise<ActionReceipt>;
   protected connected(): boolean { return this.state === 'ready' || this.state === 'dead'; }
 
   lifecycle(): BodyLifecycleState { return this.state; }
@@ -130,8 +130,9 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
 
   async stop(reason = 'stop requested'): Promise<ActionReceipt> {
     if (!this.connected()) return this.receipt(newRequestId('stop'), 'stop', 'rejected', `body is ${this.lifecycle()}`);
-    try { return await this.doStop(reason); }
-    catch (error) { this.fail(error); return this.receipt(newRequestId('stop'), 'stop', 'unknown', `stop not confirmed: ${this.lastError}`); }
+    const requestId = newRequestId('stop');
+    try { return await this.doStop(reason, requestId); }
+    catch (error) { this.fail(error); return this.receipt(requestId, 'stop', 'unknown', `stop not confirmed: ${this.lastError}`); }
   }
 
   subscribe(listener: (event: BodyEvent) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -195,7 +196,7 @@ export abstract class BaseBodyAdapter implements BodyAdapter {
   private settled(r: ActionReceipt, raw?: unknown): void {
     const phase = r.status === 'completed' ? 'completed' : r.status === 'unknown' ? 'unknown' : r.status === 'failed' ? 'blocked' : r.status;
     this.emit({ kind: 'action_result', text: `${r.verb} ${r.requestId} ${r.status}: ${r.text}`.slice(0, 500), severity: r.status === 'completed' ? 2 : 3,
-      data: { requestId: r.requestId, verb: r.verb, status: r.status }, execution: { kind: 'task', id: r.executionId ?? r.requestId, phase, terminal: true }, raw });
+      data: { requestId: r.requestId, verb: r.verb, status: r.status }, execution: { kind: 'executionKind' in r && typeof r.executionKind === 'string' ? r.executionKind : 'task', id: r.executionId ?? r.requestId, phase, terminal: true }, raw });
   }
 
   protected fail(error: unknown): void {

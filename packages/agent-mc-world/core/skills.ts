@@ -136,8 +136,8 @@ export type SkillCall = StepBounds & (
   | { skill: 'collect'; block: string; count: number; buried?: boolean; mature?: boolean; tool?: string }
   | { skill: 'harvest'; block: string; at: Anchor; replant?: boolean; tool?: string }
   | { skill: 'fish'; at?: Anchor }
-  | { skill: 'build'; on: PlaceOnFace[]; material: string; temporary?: boolean; dryRun?: boolean }
-  | { skill: 'build'; anchors: Anchor[]; material: string; shape?: ShapeName; fill?: BoxFill; temporary?: boolean; dryRun?: boolean }
+  | { skill: 'build'; on: PlaceOnFace[]; material: string; state?: string; temporary?: boolean; dryRun?: boolean }
+  | { skill: 'build'; anchors: Anchor[]; material: string; state?: string; shape?: ShapeName; fill?: BoxFill; temporary?: boolean; dryRun?: boolean }
   /**
    * 按已装载的蓝图施工(判别式的第三形态,判据是 `blueprint` 在不在)。
    * 形状与材料都在图里,所以这一形态一个 material 都不收;`at` 是蓝图 [0,0,0]
@@ -603,8 +603,19 @@ function parseBuildOnFaces(c: Record<string, unknown>, at: string): ParseResult 
       notes.push({ field: key, given, kind: 'dropped', why: '贴面放置是一处一处的,没有形状' });
     }
   }
-  const step: SkillCall = { skill: 'build', material, on, ...(c.temporary === true ? { temporary: true } : {}), ...(c.dryRun === true ? { dryRun: true } : {}) };
+  const placement = buildMaterial(material, at);
+  if ('error' in placement) return placement;
+  const step: SkillCall = { skill: 'build', ...placement, on, ...(c.temporary === true ? { temporary: true } : {}), ...(c.dryRun === true ? { dryRun: true } : {}) };
   return notes.length > 0 ? { step, notes } : { step };
+}
+
+// A directional gate is still the same inventory item. Keep its orientation
+// for the native placement and readback code, never discard unknown properties.
+function buildMaterial(material: string, at: string): {material: string; state?: string} | {error: string} {
+  if (!/^(?:minecraft:)?[a-z0-9_]+_fence_gate\[/.test(material)) return {material};
+  const gate = /^(?:minecraft:)?([a-z0-9_]+_fence_gate)\[facing=(north|south|east|west)\]$/.exec(material);
+  if (!gate) return {error: `${at} 栅栏门材料只可附加 [facing=north|south|east|west] 中一个方向；开关要在放好后用 use 操作`};
+  return {material: gate[1]!, state: `minecraft:${gate[1]}[facing=${gate[2]}]`};
 }
 
 /**
@@ -853,9 +864,11 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
     if (skill === 'build') {
       const material = str(c.material);
       if (!material) return { error: `${at} build 要 material(方块英文 id)` };
+      const placement = buildMaterial(material, at);
+      if ('error' in placement) return placement;
       return {
         step: {
-          skill, anchors, material,
+          skill, anchors, ...placement,
           ...(shape ? { shape: shape as ShapeName } : {}),
           ...(fill ? { fill } : {}), ...(dryRun ? { dryRun } : {}), ...(c.temporary === true ? { temporary: true } : {}),
         },
