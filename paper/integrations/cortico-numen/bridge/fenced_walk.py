@@ -55,8 +55,8 @@ class UnresolvedColumns:
             if not original or original.request_id != rid or original.verb != "move" or original.name != DIRECT_WALK:
                 return rid
             validate_column(original.args)
-            if (target["dimension"] == original.args["dimension"]
-                    and max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4):
+            # Changing the level must not turn a replay into independent work.
+            if max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4:
                 return rid
         return None
 
@@ -87,10 +87,10 @@ class UnresolvedColumns:
                     and fenced_launch(port, known[1]))
         if not all(certified(rid) for rid in pending):
             return None
-        facts = await native_idle(port, generation)
+        worlds = {self._stops[rid][1].args["dimension"] for rid in pending}
+        facts = await native_idle(port, generation, stopped_worlds=worlds)
         if (not facts or generation != lease(port) or pending != tuple(self.outstanding())
-                or any(not certified(rid) or self._stops[rid][1].args["dimension"] != facts["worldKey"]
-                       for rid in pending)):
+                or any(not certified(rid) for rid in pending)):
             return None
         return facts
 
@@ -233,7 +233,7 @@ def lease(port):
     return port.generation(), port.task_connection
 
 
-async def native_idle(port, generation):
+async def native_idle(port, generation, *, stopped_worlds=()):
     """Use the original sample time. In hosted_body v1 dimension is the actual level key."""
     if not generation or lease(port) != generation:
         return None
@@ -255,6 +255,21 @@ async def native_idle(port, generation):
                     or scene.get("dimension", world) != world or scene.get("worldKey", world) != world
                     or generation != lease(port) or not 0 <= time.time_ns() // 1_000_000 - sampled <= 10_000):
                 return None
+            # A dungeon transfer can leave an unresolved walk in another level.
+            # The v1 battlefield is a *nested*, lease-protected level sample. A
+            # missing/null scene, an old scene or a level transition is never
+            # evidence of cross-world idleness. Do not change the walk's target.
+            battle = scene.get("battlefield")
+            if battle is not None and (not isinstance(battle, dict)
+                    or battle.get("dimension", world) != world or battle.get("worldKey", world) != world):
+                return None
+            if any(previous != world for previous in stopped_worlds):
+                if (facts.get("protocol") != "qiandengji-hosted-body/v1"
+                        or scene.get("protocol") != facts["protocol"]
+                        or not battle or battle.get("dimension") != world
+                        or type(battle.get("sampledAt")) is not int
+                        or not sampled <= battle["sampledAt"] <= time.time_ns() // 1_000_000):
+                    return None
             return dict(worldKey=world, sampledAtMs=sampled, bodyReady=True)
     except (ValueError, KeyError, TypeError, RuntimeError, OSError):
         return None
@@ -279,10 +294,13 @@ async def walk_occupancy(port, action, receipt):
             original = port.mapped(await port.rpc("result", id=rid), rid)
             if original.status != "accepted" or (original.execution_id, original.text) != bound:
                 return None
-            facts = await native_idle(port, generation)
-            if (not facts or facts["worldKey"] != action.args["dimension"] or fenced_launch(port, action) != bound):
+            facts = await native_idle(port, generation, stopped_worlds=(action.args["dimension"],))
+            if not facts or fenced_launch(port, action) != bound:
                 return None
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, sqlite3.Error):
         return None
-    return dict(state="released", reason="confirmed_stop", requestId=rid,
-                target=dict(action.args), effects="unknown")
+    proof = dict(state="released", reason="confirmed_stop", requestId=rid,
+                 target=dict(action.args), effects="unknown")
+    if facts["worldKey"] != action.args["dimension"]:
+        proof["currentWorldKey"] = facts["worldKey"]
+    return proof

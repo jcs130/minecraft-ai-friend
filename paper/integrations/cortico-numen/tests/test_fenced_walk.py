@@ -35,6 +35,7 @@ class Session(HostedSession):
         self.sibling = None
         self.after_read = None
         self.observe_extra = {}
+        self.battlefield = None
 
     async def call_tool(self, tool, args):
         op = args["op"]
@@ -53,8 +54,11 @@ class Session(HostedSession):
             reply.structuredContent.update(dict(workPending=False, sampledAt=time.time_ns() // 1_000_000) | self.extra_facts)
         if op == "observe":
             reply.structuredContent.update(self.observe_extra)
-        if op == "battlefield" and self.after_read:
-            self.after_read()
+        if op == "battlefield":
+            if self.battlefield is not None:
+                reply.structuredContent.update(self.battlefield)
+            if self.after_read:
+                self.after_read()
         return reply
 
 
@@ -176,6 +180,61 @@ class FencedWalk(IsolatedAsyncioTestCase):
             self.assertIsNone(await columns.check_result(self.port, self.walk, bad))
         self.assertEqual(self.session.ops.count(("call", RID)), 1)
 
+    def change_level(self, world):
+        # The actual v1 battlefield has its own nested level and time.
+        now = time.time_ns() // 1_000_000
+        self.session.extra_facts = {"dimension": world, "sampledAt": now}
+        self.session.battlefield = {"battlefield": {"dimension": world, "sampledAt": now, "selfId": 811}}
+
+    async def test_level_change_keeps_original_unknown_but_releases_only_the_actuator(self):
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        self.assertEqual((await columns.check_result(self.port, self.walk, self.unknown))["target"], TARGET)
+        before = self.journal.db.total_changes
+        reads = self.session.ops.count(("result", RID))
+        new = "minecraft:overworld"
+        self.change_level(new)
+        # No polling the original task after a normal dungeon transfer.
+        self.assertEqual((await columns.idle(self.port))["worldKey"], new)
+        self.assertEqual(self.session.ops.count(("result", RID)), reads)
+        self.assertEqual(columns.conflict(dict(TARGET, dimension=new)), RID)
+        self.assertEqual(columns.conflict(dict(TARGET, x=16, z=27, dimension=new)), RID)
+        self.assertIsNone(columns.conflict(dict(TARGET, x=17, dimension=new)))
+        # A fresh seat after a restart still needs an original-ID lookup.
+        columns = UnresolvedColumns(self.journal, BODY)
+        self.assertIsNone(await columns.idle(self.port))
+        proof = await columns.check_result(self.port, self.walk, self.unknown)
+        self.assertEqual(proof, dict(state="released", reason="confirmed_stop", requestId=RID,
+                                     target=TARGET, currentWorldKey=new, effects="unknown"))
+        self.assertEqual((await columns.idle(self.port))["worldKey"], new)
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+        self.assertEqual(self.journal.db.total_changes, before)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
+    async def test_changed_level_requires_fresh_matching_facts_and_nested_lease_read(self):
+        await self.stop("pause_after")
+        new = "minecraft:overworld"
+        self.change_level(new)
+        now = self.session.extra_facts["sampledAt"]
+        ok = dict(self.session.battlefield["battlefield"])
+        for patch in (None, {}, dict(ok, dimension=WORLD), dict(ok, worldKey=WORLD),
+                      dict(ok, sampledAt=now-1), dict(ok, sampledAt=now+30000), dict(ok, sampledAt=True)):
+            self.session.battlefield = {"battlefield": patch}
+            self.assertIsNone(await self.proof(), patch)
+        for invalid in (dict(epoch=self.port.epoch+1), dict(fenced=False), dict(roleUuid=OWNER),
+                        dict(serverId="wrong"), dict(ready=False), dict(mode="paused"),
+                        dict(dimension=WORLD), dict(protocol="unknown")):
+            self.session.battlefield = {"battlefield": ok, **invalid}
+            self.assertIsNone(await self.proof(), invalid)
+        self.session.battlefield = {"battlefield": ok}
+        self.session.extra_facts["workPending"] = True
+        self.assertIsNone(await self.proof())
+        self.session.extra_facts["workPending"] = False
+        self.session.after_read = lambda: setattr(self.port, "lost", True)
+        self.assertIsNone(await self.proof())
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
     async def test_no_inference_from_mixed_windows_missing_stops_or_shifted_target(self):
         await self.stop("pause_after")
         self.assertTrue(fenced_launch(self.port, self.walk))
@@ -286,6 +345,12 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
 
     async def test_stdio_reconnect_without_manual_input_keeps_same_target_blocked_and_progress_separate(self):
+        await self.replay(WORLD)
+
+    async def test_stdio_cross_world_rejects_wrong_level_and_overlapping_columns(self):
+        await self.replay("minecraft:overworld")
+
+    async def replay(self, current):
         # Timed host probes read only the original receipt. Replay two model
         # proposals through the real dispatch gate with an isolated actuator.
         await self.stop("pause_after")
@@ -305,21 +370,24 @@ class FencedWalk(IsolatedAsyncioTestCase):
             return self.body.receipt(action.request_id, action.verb, "completed")
         import queue
         stream = queue.Queue()
-        def move(rid, dx):
-            return dict(op="act", request_id=rid, verb="move", args=dict(TARGET, x=TARGET["x"]+dx))
+        def move(rid, dx, dimension=current):
+            return dict(op="act", request_id=rid, verb="move",
+                        args=dict(TARGET, x=TARGET["x"]+dx, dimension=dimension))
         sequence = [
             move("early_attempt", 20), dict(op="recovery_check"),
             dict(op="result", request_id=RID), dict(op="recovery_check"),
             move("repeat_walk", 0), move("overlapping_walk", 4),
             dict(op="skill_submit", request_id="nested_walk", steps=[dict(skill="goto", at=[12,64,23])]),
-            move("busy_attempt", 20), move("independent_walk", 20),
+            move("busy_attempt", 20), move("wrong_level", 20, "minecraft:the_end"),
+            move("independent_walk", 20),
         ]
         def emit(row):
             frames.append(row)
             if row.get("control") != "ready" and "id" not in row:
                 return
             index = row.get("id", -1) + 1
-            self.session.extra_facts = {"workPending": index == 7}
+            self.change_level(current)
+            self.session.extra_facts["workPending"] = index == 7
             stream.put(json.dumps(dict(id=index, **sequence[index])) + "\n" if index < len(sequence) else "")
         with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
               patch.object(hosted, "Control", Control), patch.object(hosted, "send", emit),
@@ -332,11 +400,13 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.assertFalse(data[1]["idle"])
         self.assertEqual((data[2]["status"], data[2]["walkOccupancy"]["effects"]), ("unknown", "unknown"))
         self.assertTrue(data[3]["idleWork"]["bodyReady"])
-        for idx in (0, 4, 5, 6, 7):
+        self.assertEqual(data[2]["walkOccupancy"]["target"], TARGET)
+        self.assertEqual(data[3]["idleWork"]["worldKey"], current)
+        for idx in (0, 4, 5, 6, 7, 8):
             self.assertEqual(data[idx]["original_request_id"], RID)
             self.assertTrue(data[idx]["dispatch_skipped"])
         self.assertEqual(history, ["independent_walk"])
-        self.assertEqual(data[8]["status"], "completed")
+        self.assertEqual(data[9]["status"], "completed")
         self.assertEqual(self.session.ops.count(("result", RID)) - before_attach, 1)
         self.assertEqual(self.session.ops.count(("call", RID)), 1)
         journal = hosted.ActionJournal(Path(self.file).parent / "cortico-actions.sqlite3")

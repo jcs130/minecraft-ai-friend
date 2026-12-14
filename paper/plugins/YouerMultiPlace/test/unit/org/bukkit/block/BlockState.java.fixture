@@ -1,0 +1,9 @@
+package org.bukkit.block;
+import org.bukkit.Location;
+public interface BlockState {
+   boolean isPlaced();
+   int getX();
+   int getY();
+   int getZ();
+   BlockState copy(Location loc);
+}

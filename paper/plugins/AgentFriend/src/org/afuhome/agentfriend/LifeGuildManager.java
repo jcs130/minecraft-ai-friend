@@ -523,6 +523,13 @@ final class LifeGuildManager implements Listener {
                 ? multi.getReplacedBlockStates().stream().map(org.bukkit.block.BlockState::getBlock).distinct().toList()
                 : List.of(event.getBlockPlaced());
         boolean recording = p.getGameMode()==GameMode.SURVIVAL && (current != null && current.id().equals("builder_home") || recordingShelter(p));
+        if (!recording && p.getGameMode()==GameMode.SURVIVAL && !p.isDead() && !plugin.isDowned(p) && !plugin.isObserver(p)
+                && plugin.housing()!=null) {
+            // A private home may be built before an exam starts. Record only whole placements
+            // inside a currently assigned personal plot. No credit for neighbours or public works.
+            var plot=plugin.housing().examPlot(p.getUniqueId());
+            recording=plot!=null && !blocks.isEmpty() && blocks.stream().allMatch(b -> plot.includes(StarterHouseInspection.key(b)));
+        }
         if (!HouseEvidence.placed(plugin, p, blocks, recording)) {
             p.sendMessage(ChatColor.RED + "施工事实未保存，暂不能验房或认证；存储恢复后重新施工。"); return;
         }

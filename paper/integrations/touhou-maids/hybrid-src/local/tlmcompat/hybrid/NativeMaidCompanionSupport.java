@@ -64,9 +64,12 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
     private final Method dungeonCombat;
     private final Method dungeonPosition;
     private final Method rescueTarget;
+    private final Method trialDamage;
+    private final Consumer<com.github.tartaricacid.touhoulittlemaid.api.event.MaidAttackEvent> onTrialHit;
+    private final org.bukkit.scheduler.BukkitTask guardPulse;
     private UUID rescuing;
     boolean rescuing(EntityMaid maid){return maid.getUUID().equals(rescuing);}
-    boolean rescueEligible(EntityMaid maid,Player owner){return eligible(maid,owner)&&!lowHealth(maid)
+    boolean rescueEligible(EntityMaid maid,Player owner){return eligible(maid,owner)&&maid.getHealth()>0
         && (automaticTask(maid)||maid.getTask().getUid().toString().equals(MaidCompanionActions.IDLE));}
     private Location rescueTarget(EntityMaid maid,Player owner){
         if(rescueTarget==null)return null;
@@ -82,6 +85,8 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         dungeonCombat = dungeonAccess("mayGuardDungeonTarget", Player.class, org.bukkit.entity.Entity.class, org.bukkit.entity.Entity.class);
         dungeonPosition = dungeonAccess("companionCombatPosition", Player.class, Location.class);
         rescueTarget = dungeonAccess("companionRescueTarget", Player.class, org.bukkit.entity.LivingEntity.class);
+        trialDamage = dungeonAccess("companionTrialDamage", Player.class, org.bukkit.entity.LivingEntity.class,
+                org.bukkit.entity.Entity.class, double.class);
         var config = plugin.getConfig();
         int port = config.getInt("companion.system-one-port", 8090);
         decision = config.getBoolean("companion.system-one", true) && port > 0 && port <= 65535
@@ -119,13 +124,31 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
                     && plugin.sharedDialogueEnabled(maid) && event.getEntity() instanceof Mob target
                     && !(target.getBukkitEntity() instanceof Player) && !target.getBukkitEntity().hasMetadata("NPC")) {
                 String mode = guard.mode == null ? "MELEE" : guard.mode.name();
-                plugin.companionHit(maid,target,mode,event.getNewDamage());
+                if(guard.maid==maid){guard.hits++;guard.lastHit=Instant.now();}
+                    plugin.companionHit(maid,target,mode,event.getNewDamage());
             }
         };
         onProjectile = event -> {
             if (!event.getLevel().isClientSide() && event.getEntity() instanceof Projectile shot
                     && shot.getOwner() instanceof EntityMaid maid && automaticTask(maid)) shot.addTag(PROJECTILE_TAG);
         };
+        onTrialHit = event -> {
+            var body=event.getMaid();
+            if(!Bukkit.isPrimaryThread() || trialDamage==null || !body.isInvulnerable()
+                    || !(event.getSource().getEntity() instanceof Mob mob)
+                    || !authoredMob(mob) || !plugin.sharedDialogueEnabled(body))return;
+            Player partner=owner(body);
+            if(partner==null)return;
+            try {
+                if(Boolean.TRUE.equals(trialDamage.invoke(null,partner,body.getBukkitEntity(),mob.getBukkitEntity(),
+                        (double)event.getAmount())))event.setCanceled(true);
+            } catch(ReflectiveOperationException|LinkageError failure) {
+                plugin.getLogger().warning("Companion hit unavailable: "+failure.getClass().getSimpleName());
+            }
+        };
+        // Only the already selected active body. No roster walk, chunk loads or extra inference loop.
+        guardPulse=Bukkit.getScheduler().runTaskTimer(plugin,this::guardPulse,5,5);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST, false, onTrialHit);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST, false, beforeMaidHurt);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST, false, beforeMelee);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST, false, beforeDamage);
@@ -134,6 +157,8 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
     }
 
     @Override public void close() {
+        guardPulse.cancel();
+        NeoForge.EVENT_BUS.unregister(onTrialHit);
         NeoForge.EVENT_BUS.unregister(beforeMaidHurt);
         NeoForge.EVENT_BUS.unregister(beforeMelee);
         NeoForge.EVENT_BUS.unregister(beforeDamage);
@@ -155,13 +180,14 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
     }
 
     private boolean hostile(EntityMaid maid, Player owner, Mob mob) {
-        if (mob == maid || !mob.isAlive() || maid.distanceToSqr(mob) > 64) return false;
+        if (mob == maid || !mob.isAlive() || maid.distanceToSqr(mob) > GuardTactics.RANGE*GuardTactics.RANGE) return false;
         var entity = mob.getBukkitEntity();
         if (entity.getPersistentDataContainer().has(VORTEX_INSTANCE)) return false;
         boolean siteMob = authoredMob(mob);
         if (siteMob && !currentDungeonTarget(maid, owner, mob)) return false;
         var target = mob.getTarget();
         boolean attackingPartner = target != null && (target == maid || target.getUUID().equals(maid.getOwnerUUID()));
+        if(!GuardTactics.engaged(maid.distanceToSqr(mob),attackingPartner,siteMob))return false;
         return MaidCompanionPolicy.hostileCandidate(attackingPartner || siteMob, mob instanceof Enemy, mob instanceof NeutralMob,
             maid.isAlliedTo(mob), !mob.isNoAi() && !mob.isInvulnerable() && !entity.hasMetadata("NPC"),
             maid.hasLineOfSight(mob), true, true);
@@ -221,7 +247,7 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
 
     UUID visibleThreat(EntityMaid maid, Player owner) {
         if (!owner.getWorld().equals(maid.getBukkitEntity().getWorld()) || lowHealth(maid)) return null;
-        return maid.level().getEntitiesOfClass(Mob.class, maid.getBoundingBox().inflate(8), mob -> hostile(maid,owner,mob))
+        return maid.level().getEntitiesOfClass(Mob.class, maid.getBoundingBox().inflate(GuardTactics.RANGE), mob -> hostile(maid,owner,mob))
             .stream().min(Comparator.comparing((Mob mob)->!attacksPartner(maid,mob)).thenComparingDouble(maid::distanceToSqr))
             .map(Mob::getUUID).orElse(null);
     }
@@ -302,6 +328,22 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         guard.state = "following_ready";
     }
 
+    private void guardPulse() {
+        EntityMaid maid=guard.maid;
+        if(maid==null||maid.isRemoved()||!maid.isAlive()||!plugin.nativeGuard(maid.getUUID())
+                || !plugin.sharedDialogueEnabled(maid)
+                || local.qdj.maids.brain.ResidentBodyAccess.managesCompanionMovement(maid.getUUID()))return;
+        var partner=owner(maid);
+        if(partner==null||!eligible(maid,partner)||!rescueEligible(maid,partner))return;
+        // Normal upkeep, mana and blocked cases stay on the existing one-second timer.
+        // Only a new threat or range crossing can interrupt it.
+        if(guard.lastPoll==Bukkit.getCurrentTick()||rescuing(maid))return;
+        var candidates=threats(maid,partner);
+        if(!candidates.isEmpty()){
+            var first=candidates.getFirst();
+            if(!first.getUUID().equals(guard.observedTarget)||band(maid,first)!=guard.observedBand)tick(maid);
+        }
+    }
     void tick(EntityMaid maid) {
         if(plugin.nativeExclusive(maid.getUUID())&&!plugin.nativeGuard(maid.getUUID()))return;
         if (!plugin.sharedDialogueEnabled(maid)) return;
@@ -310,10 +352,13 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
             guard.maid = maid;
         }
         Player owner = owner(maid);
+        if(guard.lastPoll==Bukkit.getCurrentTick())return;
+        guard.lastPoll=Bukkit.getCurrentTick();
         rescuing=null;
         guard.closingIn = false;
         boolean manualTask = !automaticTask(maid) && !maid.getTask().getUid().toString().equals(MaidCompanionActions.IDLE);
-        if (manualTask || !eligible(maid, owner) || lowHealth(maid)) {
+        Location rescue=manualTask||!rescueEligible(maid,owner)?null:rescueTarget(maid,owner);
+        if (manualTask || !eligible(maid, owner) || lowHealth(maid) && rescue==null) {
             stopNative(maid);
             if (!plugin.editingMaidInventory(maid) && !plugin.workshops().busy(maid.getUUID())) restoreHand(maid);
             clearPlan(maid);
@@ -321,7 +366,6 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
             return;
         }
 
-        Location rescue=rescueTarget(maid,owner);
         if(rescue!=null){
             stopNative(maid);restoreHand(maid);clearPlan(maid);rescuing=maid.getUUID();
             guard.state="rescuing_teammate";
@@ -333,6 +377,8 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         }
         long now = System.nanoTime();
         var threats = threats(maid, owner);
+        guard.observedTarget=threats.isEmpty()?null:threats.getFirst().getUUID();
+        guard.observedBand=threats.isEmpty()?-1:band(maid,threats.getFirst());
         if (threats.isEmpty()) {
             if (guard.lastThreat == 0 || now - guard.lastThreat >= QUIET) {
                 stopNative(maid);
@@ -361,7 +407,8 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
                 continue;
             }
             for (Mob mob : threats) {
-                if (weapon.task().canAttack(maid, mob)) {
+                if (weapon.task().canAttack(maid, mob)
+                        && (weapon.mode()==Mode.MELEE || clearShot(maid,mob))) {
                     choices.put(weapon.mode(), new Candidate(weapon, mob, null));
                     break;
                 }
@@ -398,6 +445,7 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
             guard.state = "guard_equipment_changed";
             return;
         }
+        if(previous!=selected)guard.changes++;
         guard.target = candidate.target.getUUID();
         if (candidate.attempt != null) {
             stopNative(maid);
@@ -410,9 +458,17 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         requestDecision(scene, choices, maid, nearest, now);
     }
 
+    private static boolean clearShot(EntityMaid maid,Mob mob){
+        var from=maid.getEyePosition();
+        var to=mob.getEyePosition();
+        return maid.level().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,
+                new net.minecraft.world.phys.AABB(from,to).inflate(.5),
+                e->e!=maid&&e!=mob&&e.isAlive()).stream().noneMatch(e->e.getBoundingBox().inflate(.3).clip(from,to).isPresent());
+    }
+
     private List<Mob> threats(EntityMaid maid, Player owner) {
         var targets = new ArrayList<>(maid.level().getEntitiesOfClass(Mob.class,
-                maid.getBoundingBox().inflate(8), mob -> hostile(maid, owner, mob)));
+                maid.getBoundingBox().inflate(GuardTactics.RANGE), mob -> hostile(maid, owner, mob)));
         targets.sort(Comparator.comparing((Mob mob) -> !attacksPartner(maid, mob)).thenComparingDouble(maid::distanceToSqr));
         return targets;
     }
@@ -496,9 +552,11 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
     }
 
     private Mode fallback(Map<Mode, Candidate> choices, EntityMaid maid, Mode previous, long now) {
-        if (previous != null && choices.containsKey(previous) && now - guard.selectedAt < MIN_QUERY_INTERVAL) return previous;
         var melee = choices.get(Mode.MELEE);
-        if (melee != null && band(maid, melee.target) == 0) return Mode.MELEE;
+        if (melee != null && GuardTactics.preferContact(maid.distanceToSqr(melee.target),
+                band(maid,melee.target)==2, previous==Mode.MELEE)) return Mode.MELEE;
+        if (previous != null && previous!=Mode.MELEE && choices.containsKey(previous)
+                && now - guard.selectedAt < MIN_QUERY_INTERVAL) return previous;
         if (choices.containsKey(Mode.MAGIC)) return Mode.MAGIC;
         return choices.containsKey(Mode.RANGED) ? Mode.RANGED : Mode.MELEE;
     }
@@ -640,7 +698,13 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         out.addProperty("partnerRange", partnerRange(maid));
         out.addProperty("explicitGuard", scoped && MaidCompanionActions.activeGuardOrder(maid));
         if (!scoped) return out;
-        out.addProperty("systemOneEnabled", decision != null);
+        out.addProperty("systemOneEnabled", decision != null && !plugin.nativeExclusive(maid.getUUID()));
+        out.addProperty("decisionSource",plugin.nativeExclusive(maid.getUUID())?"delegated_native":"native_with_optional_ranker");
+        if(current){
+            out.addProperty("modeSelections",guard.changes);
+            out.addProperty("nativeDamageEvents",guard.hits);
+            if(guard.lastHit!=null)out.addProperty("lastNativeDamageAt",guard.lastHit.toString());
+        }
         out.addProperty("systemOneStatus", current ? guard.systemOne : "idle");
         if (current && guard.mode != null) out.addProperty("guardMode", guard.mode.id);
         if (current && guard.target != null && guard.mode != null) out.addProperty("targetId", guard.target.toString());
@@ -648,7 +712,7 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         if (current && guard.equippedAt != null) out.addProperty("lastEquipmentSwapAt", guard.equippedAt.toString());
         if (magic != null && plugin.sharedDialogueEnabled(maid)) out.add("rpg", magic.describe(maid));
         out.addProperty("nextStep", guardWeaponReady(maid)
-            ? "随行时自动护卫，可从自己的背包换武器，攻击8格内可见敌怪和伙伴当前参战房间的怪物。请核对实际命中。"
+            ? "8格内警戒。正攻击队友或本房的可见敌人可响应至16格。近战、远程和施法按实际装备、弹药、视线与冷却选择。以命中记录为准。"
             : "请把可用近战武器、带弹药的弓弩或 Vortex 学徒法杖放入女仆已解锁的背包槽。先查 inventory；武器可由护卫自动换上。");
         return out;
     }
@@ -671,6 +735,10 @@ final class NativeMaidCompanionSupport implements AutoCloseable {
         Pending pending;
         Scene plan, requested;
         long lastThreat, selectedAt, requestedAt;
+        int lastPoll=-1,observedBand=-1;
+        UUID observedTarget;
+        int changes, hits;
+        Instant lastHit;
         Instant decisionAt, equippedAt;
         boolean closingIn;
         String state = "awaiting_native_tick", systemOne = "idle";

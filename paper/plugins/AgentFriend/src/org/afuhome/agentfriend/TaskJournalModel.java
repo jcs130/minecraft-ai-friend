@@ -15,7 +15,7 @@ final class TaskJournalModel {
     private static final Set<String> FIELDS = Set.of("progress", "target", "remaining", "stage", "stages",
             "floor", "maxFloor", "remainingMobs", "gradeIndex", "gradeName", "fame", "fameTarget",
             "fameRemaining", "certificateCount", "missingProofs", "houseChecks", "missingConditions",
-            "available", "canSubmit", "startedAt", "expiresAt", "acceptedAt",
+            "available", "canSubmit", "startedAt", "expiresAt", "untimed", "timeLimitSeconds", "acceptedAt",
             "endedAt", "observedAt", "paused", "resumable", "returnPending", "authority", "requiresVerification", "rewardStatus", "linkedTaskKey");
     static String text(JsonObject data, String key, String fallback) {
         JsonElement value = data.get(key);
@@ -176,7 +176,7 @@ final class TaskJournalModel {
         JsonObject shortRow = new JsonObject();
         shortRow.addProperty("detailsOmitted", true);
         for (String field : List.of("itemId", "taskKey", "group", "sourceSystem", "sourceId", "runId", "title", "state",
-                "sourceState", "journalState", "phase", "progress", "target", "expiresAt", "acceptedAt", "detailsCommand",
+                "sourceState", "journalState", "phase", "progress", "target", "expiresAt", "untimed", "timeLimitSeconds", "acceptedAt", "detailsCommand",
                 "nextCommand", "acceptCommand", "journalSubmitCommand", "stage", "stages", "id", "kind", "parentId", "requires", "linkedTaskKey")) {
             JsonElement value = row.get(field);
             if (value == null || wireBytes(value.toString()) > 225) continue;

@@ -47,7 +47,7 @@ def main():
         raise SystemExit("Requires real Java 21")
     print("Python", sys.version.split()[0], "/", version.stderr.splitlines()[0], flush=True)
     # Compile newly introduced notification ABI too; never substitute the old baseline class.
-    support = [str(src / f"{n}.java") for n in ("AgentCommunication", "TaskTransition", "TaskJournalModel")]
+    support = [str(src / f"{n}.java") for n in ("AgentCommunication", "TaskTransition", "TaskJournalModel", "HousingPolicy")]
     compile_args = ["--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", cp + os.pathsep + str(args.baseline_classes), "-d", str(compiled)] + [str(src / f"{n}.java") for n in owned] + support
     argfile = args.output / "owned-javac.args"
     argfile.write_text("\n".join(chr(34) + s.replace(chr(92), "/") + chr(34) for s in compile_args), encoding="utf-8")
@@ -108,6 +108,7 @@ public class LifeTwoTrackProbe {
  static void check(boolean v){if(!v)throw new AssertionError("unexpected state");}
  static void test(String name,Runnable run){try{run.run();passed++;System.out.println("PASS "+name);}catch(Throwable e){failed++;System.out.println("FAIL "+name);e.printStackTrace(System.out);}}
  static class Player {
+  boolean isDead(){return false;}
   final UUID id;final List<String> messages=new ArrayList<>();GameMode mode=GameMode.SURVIVAL;
   Player(){this(UUID.randomUUID());}Player(UUID id){this.id=id;}UUID getUniqueId(){return id;}
   OpenInventory inventory=new OpenInventory();GameMode getGameMode(){return mode;}void sendMessage(String message){messages.add(message);}OpenInventory getOpenInventory(){return inventory;}
@@ -189,6 +190,11 @@ public class LifeTwoTrackProbe {
  }
  interface Feed { void query(Player p,String scope,int page,boolean json); }
  static class AgentFriendPlugin {
+  HouseEvidence.Plot plot;
+  AgentFriendPlugin housing(){return this;}
+  HouseEvidence.Plot examPlot(UUID id){return plot;}
+  boolean isDowned(Player p){return false;}
+  boolean isObserver(Player p){return false;}
   Feed socialFeed(){return null;}
   final YamlConfiguration config=new YamlConfiguration();String durable="";boolean fail,unknown;int writes,lessons,successes;
   final java.util.logging.Logger log=java.util.logging.Logger.getLogger("synthetic-life");
@@ -237,6 +243,14 @@ public class LifeTwoTrackProbe {
   test("real native craft extraction method counts actions, not preview or duplicate shift batches",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();seed(a,p,"gourmet_bread",0);a.life.onCraft(new CraftItemEvent(p,false));check(a.life.progress(p)==0);a.life.onCraftExtract(new PlayerStatisticIncrementEvent(p,0,1));check(a.life.progress(p)==1);a.life.onCraft(new CraftItemEvent(p,true));a.life.onCraftExtract(new PlayerStatisticIncrementEvent(p,1,2));a.life.onCraftExtract(new PlayerStatisticIncrementEvent(p,2,3));check(a.life.progress(p)==2);Bukkit.endTick();a.life.onCraftExtract(new PlayerStatisticIncrementEvent(p,3,4));check(a.life.progress(p)==3&&AuraSkillsApi.xpWrites==0);});
   test("craft stats without real extraction/open crafting do not progress",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();seed(a,p,"gourmet_bread",0);a.life.onCraftExtract(new PlayerStatisticIncrementEvent(p,2,2));p.inventory.top=new Object();a.life.onCraftExtract(new PlayerStatisticIncrementEvent(p,2,3));check(a.life.progress(p)==0&&a.writes==0);});
   test("real MultiPlace/Break methods record shelter without life contract and invalidate strangers",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player(),q=new Player();a.life.onBuild(new BlockMultiPlaceEvent(p,block(1),block(2)));check(HouseEvidence.allRecords(a,p).size()==2&&a.life.activeId(p).isEmpty());a.life.onBuild(new BlockPlaceEvent(q,block(1)));check(HouseEvidence.allRecords(a,p).size()==1&&HouseEvidence.allRecords(a,q).size()==1);a.life.onHouseBreak(new BlockBreakEvent(p,block(1)));check(HouseEvidence.allRecords(a,q).isEmpty());});
+  test("survival home before exam records only the complete in-plot placement",()->{
+   AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();a.exams.expired=true;
+   a.plot=new HouseEvidence.Plot(UUID.fromString("11111111-1111-1111-1111-111111111111"),0,60,0,4,72,4);
+   a.life.onBuild(new BlockMultiPlaceEvent(p,block(1),block(2)));
+   a.life.onBuild(new BlockMultiPlaceEvent(p,block(4),block(5)));
+   p.mode=GameMode.CREATIVE;a.life.onBuild(new BlockPlaceEvent(p,block(3)));
+   check(HouseEvidence.allRecords(a,p).size()==2);
+  });
   test("shelter API expiration/survival eligibility controls recording; failed event adds no proof",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();a.exams.expired=true;a.life.onBuild(new BlockPlaceEvent(p,block(3)));check(HouseEvidence.allRecords(a,p).isEmpty());a.exams.expired=false;p.mode=GameMode.CREATIVE;a.life.onBuild(new BlockPlaceEvent(p,block(4)));check(HouseEvidence.allRecords(a,p).isEmpty());p.mode=GameMode.SURVIVAL;a.fail=true;a.life.onBuild(new BlockPlaceEvent(p,block(5)));check(HouseEvidence.allRecords(a,p).isEmpty()&&a.config.getStringList("house-evidence."+p.id+".placements").isEmpty());});
   test("same UUID/timestamp single source and no legacy exam freshness",()->{
    AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player(),other=new Player();

@@ -236,7 +236,8 @@ async def serve(file):
         if not pending:
             return None
         conflict = columns.conflict(target) if target is not None else (pending if sequence else None)
-        if not conflict and await idle_sample():
+        evidence = await idle_sample() if not conflict else None
+        if evidence and (target is None or target["dimension"] == evidence["worldKey"]):
             return None
         return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                 "reason": "original_action_still_unverified", "retry_allowed": False,
@@ -331,7 +332,7 @@ async def serve(file):
                     occupancy = await columns.check_result(body.port, action, original)
                     if occupancy and owns_social_body() and journal.receipt(body_id, rid) == original:
                         return {**receipt_view(action, original), "walkOccupancy": occupancy,
-                                "nextCheck": "原步行已停止，效果未知。不要重发或循环查单。可选择不重合的同世界水平目标。"}
+                                "nextCheck": "原步行已停止，效果未知。不要重发或循环查单。可在当前世界选择与原坐标不重合的新水平目标。"}
                 if travel_target(action) is not None:
                     result = await read_travel(body, body_id, action)
                     return receipt_view(action, settle_once(result))

@@ -51,6 +51,9 @@ public final class DungeonLifecycleTest {
         state.clear();lifecycle.invoke(manager,state,null,player,Map.of());check(state.get("lifecycle").equals("none")&&state.get("rescueActive").equals(false),"no history means none, not a fault");
         var rescue=(TrialRescueManager)unsafe.allocateInstance(TrialRescueManager.class);
         set(rescue,"companions",new HashMap<>());
+        set(rescue,"partnership",new CompanionTrial());
+        set(rescue,"downs",new HashMap<>());
+        check(!rescue.hasPendingCompanionRescue("tower:qa"),"no phantom companion last stand");
         var covers=TrialRescueManager.class.getDeclaredMethod("covers",TrialRescueManager.Team.class,Player.class);covers.setAccessible(true);
         var at=List.of(false,true);for(boolean inside:at)for(int size:List.of(1,2))for(String prefix:List.of("site:","tower:")){
             Set<UUID> members=size==1?Set.of(id):Set.of(id,UUID.randomUUID());

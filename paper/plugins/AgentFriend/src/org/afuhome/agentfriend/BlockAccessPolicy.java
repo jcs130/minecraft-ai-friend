@@ -81,6 +81,33 @@ final class BlockAccessPolicy implements Listener {
         }
         return r;
     }
+    // Compare against the same builder as reload. A prefix, a high priority or
+    // an ALLOW flag on its own is not proof that a region is a permission overlay.
+    private static Map<String, ProtectedRegion> overlays(BlockAccessRules proposed, World world) {
+        Map<String, ProtectedRegion> next = new HashMap<>();
+        if (proposed.enabled) {
+            int index = 0;
+            for (var area : proposed.outside(world.getName())) {
+                ProtectedRegion r = region(PREFIX + "outside_" + index++, world, area, 1_000_000, null);
+                next.put(r.getId(), r);
+            }
+            if (!proposed.editors.isEmpty()) {
+                var all = new BlockAccessRules.Area(world.getName(), -BlockAccessRules.LIMIT, -BlockAccessRules.LIMIT, BlockAccessRules.LIMIT, BlockAccessRules.LIMIT);
+                ProtectedRegion r = region(PREFIX + "editors", world, all, 1_000_001, proposed.editors);
+                next.put(r.getId(), r);
+            }
+        }
+        return next;
+    }
+
+    String encounterRegion(World world, int x, int z, int clearance) {
+        if (!rules.enabled) return "policy_unavailable";
+        RegionManager manager = WorldGuard.getInstance().getPlatform().getRegionContainer().get(BukkitAdapter.adapt(world));
+        if (manager == null) return "worldguard_unavailable";
+        return EncounterProtection.regions(rules, world.getName(), x, z, clearance,
+                overlays(rules, world), manager.getRegions());
+    }
+
     boolean reload(CommandSender sender) {
         Map<RegionManager, Map<String, ProtectedRegion>> before = new LinkedHashMap<>();
         try {
@@ -92,18 +119,7 @@ final class BlockAccessPolicy implements Listener {
                 before.put(manager, new HashMap<>(manager.getRegions()));
                 Map<String, ProtectedRegion> next = new HashMap<>(manager.getRegions());
                 next.keySet().removeIf(id -> id.startsWith(PREFIX));
-                if (proposed.enabled) {
-                    int index = 0;
-                    for (var area : proposed.outside(world.getName())) {
-                        ProtectedRegion r = region(PREFIX + "outside_" + index++, world, area, 1_000_000, null);
-                        next.put(r.getId(), r);
-                    }
-                    if (!proposed.editors.isEmpty()) {
-                        var all = new BlockAccessRules.Area(world.getName(), -BlockAccessRules.LIMIT, -BlockAccessRules.LIMIT, BlockAccessRules.LIMIT, BlockAccessRules.LIMIT);
-                        ProtectedRegion r = region(PREFIX + "editors", world, all, 1_000_001, proposed.editors);
-                        next.put(r.getId(), r);
-                    }
-                }
+                next.putAll(overlays(proposed, world));
                 after.put(manager, next);
             }
             // Validate all worlds before touching any live manager; retain original

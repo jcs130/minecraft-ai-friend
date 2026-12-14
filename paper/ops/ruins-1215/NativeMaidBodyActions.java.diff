@@ -1,0 +1,20 @@
+--- a/NativeMaidBodyActions.java
++++ b/NativeMaidBodyActions.java
+@@ -309 +309 @@
+-                        if(!player.canSee(maid.getBukkitEntity()))continue;
++                        if(!plugin.canSeeMaid(player,maid))continue;
+@@ -325,0 +326,2 @@
++                    var voiceState=plugin.nativeReplyState(maid,request,spoken);
++                    plugin.onNativeBodySpoke(maid,request,spoken,audience,voiceState);
+@@ -333 +335 @@
+-                    observed.add("voice",plugin.nativeReplyState(maid,request,spoken));
++                    observed.add("voice",voiceState);
+@@ -336 +338,4 @@
+-                case "ack"->plugin.nativeAck(id,value);
++                case "ack"->{
++                    var ack=MaidBodyControl.dialogueAck(value,plugin.nativeAck(owner,id,value));
++                    return reply(true,control.finish(id,request,"applied",ack),null);
++                }
+@@ -645,0 +651,2 @@
++        if(same(value,"action","ack"))
++            return control.reconcileDialogueAck(owner,id,request,value,event->plugin.nativeDialoguePending(owner,id,event));

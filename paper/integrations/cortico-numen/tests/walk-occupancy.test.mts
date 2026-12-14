@@ -287,3 +287,50 @@ test('tool lookup errors never settle the write or simulate rejection of its ori
   assert.equal(r.conflict(proposal),undefined);
   r.close();
 });
+test('a new level never claims the old coordinates or inherits another seat',()=>{
+  const {r}=setup();
+  const other='minecraft:aincrad';
+  const there=(dx:number)=>({...proposal,args:{...origin,dimension:other,x:origin.x+dx}});
+  r.receipt(move(id),pending);
+  r.receipt(read,{...stopped,walkOccupancy:{...proof,currentWorldKey:'not-a-key'}});
+  assert.equal(r.conflict(there(9)),id);
+  r.receipt(read,{...stopped,walkOccupancy:{...proof,currentWorldKey:other}});
+  assert.equal(r.conflict(proposal),id); // previous level
+  assert.equal(r.conflict(there(0)),id);
+  assert.equal(r.conflict(there(-4)),id);
+  assert.equal(r.conflict(there(-5)),undefined);
+  assert.equal(r.conflict({...there(12),request_id:id}),id);
+  assert.equal(r.conflict({...sequence,request_id:'another_sequence'}),id);
+  r.bind('qa-body');
+  assert.equal(r.conflict(there(-5)),id);
+  r.close();
+});
+
+test('an idle sample across dungeon travel updates the live level without retrying or claiming the walk',async()=>{
+  const real=Date.now;
+  let now=real();
+  try {
+    Date.now=()=>now;
+    const other='minecraft:aincrad';
+    const there={...proposal,args:{...proposal.args,dimension:other}};
+    const sample={bodyReady:true as const,worldKey:other,sampledAtMs:now-10001};
+    const r=new NumenRecovery({pushDeferred(){}},async()=>({idle:true,idleWork:sample}));
+    r.bind('qa-body');
+    r.receipt(move(id),pending);
+    r.receipt(read,stopped);
+    r.attach();
+    const reads:string[]=[];
+    const readOnce=async(key:string)=>{reads.push(key);return stopped};
+    now+=5000;
+    await r.observeIdle(readOnce);
+    assert.equal(r.conflict(there),id); // stale sample
+    now+=5000;
+    sample.sampledAtMs=now;
+    await r.observeIdle(readOnce);
+    assert.equal(r.conflict(there),undefined);
+    assert.equal(r.conflict(proposal),id);
+    assert.equal(r.conflict({...there,args:{...origin,dimension:other}}),id);
+    assert.deepEqual(reads,[]);
+    r.close();
+  } finally {Date.now=real;}
+});
