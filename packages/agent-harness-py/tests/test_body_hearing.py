@@ -7,13 +7,17 @@ import time
 import pytest
 from test_hosted_mcp import BODY, Session, port
 from test_native_maid import MAID, OWNER, NativeServer, make
+from test_server_npc import role
 
 from agent_mc_harness.body.hearing import ServerHearing
 from agent_mc_harness.bridges import ControlChanged
+from agent_mc_harness.resident_protocol import prepare_scene, social_communication, translate_answer
+from agent_mc_harness.social import SocialWorld, publish_json
 
 UTTERANCE = "10000000-0000-4000-8000-000000000021"
 LEVEL = "minecraft:overworld"
 LEVEL_ID = "20000000-0000-4000-8000-000000000022"
+ORDER = "30000000-0000-4000-8000-000000000023"
 
 
 def voice(listener, *, mode="", speaker=OWNER, **changes):
@@ -23,6 +27,12 @@ def voice(listener, *, mode="", speaker=OWNER, **changes):
                speaker="ExampleSpeaker", text="Can you hear me?", speakerId=speaker, listenerId=listener,
                world=LEVEL, worldId=LEVEL_ID, occurredAt=now - 250, receivedAt=now, deliveryScope="nearby", trusted=False)
     return {**row, **changes}
+
+
+def captured(listener, **changes):
+    row = voice(listener, **changes)
+    return {**row, "asrSource": "svc_microphone", "utteranceId": UTTERANCE,
+            "captureStartedAt": row["occurredAt"], "captureEndedAt": row["receivedAt"] - 20}
 
 
 def expected(row):
@@ -188,3 +198,123 @@ def test_echo_and_display_names():
     assert receiver.accept(display, listener=BODY, world=LEVEL) is None
     result = receiver.accept(display, listener=BODY, world=LEVEL, world_id=LEVEL_ID)
     assert result and "worldKey" not in result
+
+
+def test_numen_original_time_survives_delivery_and_old_alias_while_other_levels_are_independent(tmp_path, run):
+    async def scenario():
+        session = InboxSession()
+        adapter = port(tmp_path, session)
+        try:
+            await adapter.open()
+            row = captured(BODY, mode="direct")
+            session.rows = [dict(id="b", type="qd_npc_dialogue", text=json.dumps(voice(BODY))),
+                            dict(id="a", type="qd_npc_dialogue", text=json.dumps(row))]
+            heard, = await adapter.events()
+            stamp = heard.data["hearing"]
+            assert stamp["observedAt"] == stamp["captureStartedAt"] == row["occurredAt"]
+            assert stamp["captureEndedAt"] < stamp["receivedAt"]
+            assert stamp["asrSource"] == "svc_microphone" and stamp["trusted"] is False
+            session.level = "minecraft:another"
+            other = captured(BODY, world=session.level, worldId=MAID)
+            session.rows = [dict(id="c", type="qd_npc_dialogue", text=json.dumps(other))]
+            again, = await adapter.events()
+            assert again.data["hearing"]["worldId"] == MAID
+        finally:
+            await adapter.close()
+    run(scenario())
+
+
+def test_maid_rejects_conflicting_capture_then_preserves_full_evidence_on_original_event(run):
+    async def scenario():
+        server = NativeServer()
+        server.actions.append("inbox")
+        body = make(server)
+        events = []
+        unsubscribe = body.subscribe(events.append)
+        try:
+            await body.spawn()
+            row = captured(MAID, mode="group", senderUuid=OWNER)
+            row["eventId"] = row["eventId"].replace(":voice_group_", ":addressed_voice_")
+            server.messages = [dict(row, utteranceId=ORDER), dict(row, eventId=f"qdvoice:{OWNER}:voice_bad"),
+                               dict(row, channel="npc_chat"), row, voice(MAID)]
+            assert await body.poll_once() == 1
+            assert await body.poll_once() == 0
+            event, = [e for e in events if e.kind == "dialogue"]
+            keys = {"utteranceId", "eventId", "asrSource", "speakerKind", "captureStartedAt", "captureEndedAt",
+                    "listenerId", "speakerId", "world", "worldId", "occurredAt", "receivedAt", "trusted"}
+            assert {k: event.data[k] for k in keys} == {k: row[k] for k in keys}
+            actor = role(body_kind="maid", body_id=MAID)
+            scene = prepare_scene(actor, "plan", {"currentDialogue": [event.model_dump(mode="json")]})
+            message, = scene["communication"]["messages"]
+            assert message["observedAt"] == row["occurredAt"] < row["receivedAt"]
+            assert message["id"] == row["eventId"] and message["utteranceId"] == UTTERANCE
+        finally:
+            unsubscribe()
+            await body.destroy()
+    run(scenario())
+
+
+@pytest.mark.parametrize("changes", [
+    {"asrSource": "local"}, {"selfCaption": True}, {"utteranceId": ORDER}, {"captureStartedAt": 1},
+    {"captureEndedAt": 1}, {"captureEndedAt": 10**15}, {"captureStartedAt": False}, {"speakerKind": "npc"},
+    {"world": "display name"}, {"eventId": ORDER}, {"channel": "chat"},
+])
+def test_invalid_capture_never_downgrades_to_legacy_or_consumes_original(changes):
+    receiver = ServerHearing()
+    row = captured(BODY)
+    assert receiver.accept({**row, **changes}, listener=BODY, world=LEVEL, world_id=LEVEL_ID) is None
+    assert receiver.accept(row, listener=BODY, world=LEVEL)["utteranceId"] == UTTERANCE
+    assert receiver.accept(voice(BODY), listener=BODY, world=LEVEL) is None
+
+
+@pytest.mark.parametrize("missing", ["utteranceId", "captureStartedAt", "captureEndedAt", "asrSource", "speakerKind"])
+def test_incomplete_server_evidence_is_rejected(missing):
+    row = captured(BODY)
+    del row[missing]
+    assert ServerHearing().accept(row, listener=BODY, world=LEVEL) is None
+
+
+def order():
+    row = captured(BODY)
+    for key in ("schema", "eventId", "text"):
+        del row[key]
+    return dict(row, schemaVersion=1, kind="social_dialogue", status="accepted", id=ORDER, maidId=BODY,
+                at=row["receivedAt"], medium="voice", channel="nearby", message="Can we go?", replyModes=["text"])
+
+
+def test_order_routing_never_uses_utterance_as_original_id(tmp_path):
+    actor = role(body_id=BODY, social_memory=True)
+    social = SocialWorld(tmp_path, "test", [actor])
+    directory = tmp_path / "tlm-companion-memory" / BODY
+    row = order()
+    publish_json(directory / f"{ORDER}-request.json", row)
+    publish_json(directory / f"{MAID}-request.json", dict(row, id=MAID))
+    (answer, original), = social.dialogue_requests(actor)
+    ticket = original["id"]
+    communication = social_communication(actor, original)
+    message, = communication["messages"]
+    assert message["eventId"] == ticket == message["conversationId"] == message["id"]
+    assert message["utteranceId"] == UTTERANCE and message["observedAt"] < message["at"]
+    assert communication["outputs"][0]["sourceEventId"] == ticket
+    with pytest.raises(ValueError):
+        translate_answer("dialogue", {"communication": communication},
+                         {"communication": {"sourceEventId": UTTERANCE, "mode": "text", "text": "No."}})
+    publish_json(answer, {"id": ticket})
+    assert not social.dialogue_requests(actor)
+    legacy = {k: v for k, v in row.items() if k not in ("asrSource", "utteranceId", "captureStartedAt", "captureEndedAt")}
+    old, = social_communication(actor, legacy)["messages"]
+    assert old["eventId"] == ORDER and "utteranceId" not in old and "asrSource" not in old
+
+
+@pytest.mark.parametrize("changes", [
+    {"listenerId": OWNER}, {"speakerId": BODY}, {"conversationId": MAID}, {"eventId": MAID},
+    {"channel": "private"}, {"medium": "text"}, {"utteranceId": ORDER}, {"at": 1}, {"receivedAt": 1},
+])
+def test_order_ignores_conflicting_speech_before_planning(tmp_path, changes):
+    actor = role(body_id=BODY, social_memory=True)
+    social = SocialWorld(tmp_path, "test", [actor])
+    row = {**order(), **changes}
+    publish_json(tmp_path / "tlm-companion-memory" / BODY / f"{ORDER}-request.json", row)
+    assert not social.dialogue_requests(actor)
+    with pytest.raises(ValueError):
+        social_communication(actor, row)

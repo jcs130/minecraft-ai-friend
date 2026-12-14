@@ -1,6 +1,9 @@
 """Project the body's reviewed actions and attributed game messages into an external turn."""
 import hashlib
+import time
 from uuid import UUID
+
+from .body.hearing import social_capture
 
 
 def social_communication(role, row):
@@ -9,6 +12,13 @@ def social_communication(role, row):
     scope = row["channel"]
     message = {"id": source, "scope": scope, "speakerId": row["speakerId"], "listenerId": str(role.body_id),
                "text": row["message"]}
+    capture = social_capture(row, str(role.body_id), time.time_ns() // 1_000_000)
+    if capture is None:
+        raise ValueError("invalid_social_voice_evidence")
+    if row.get("kind") == "social_dialogue":
+        message.update(eventId=source, conversationId=source, at=row["at"], trusted=False)
+    if capture:
+        message.update(capture, observedAt=capture["occurredAt"])
     if row.get("medium") in ("voice", "text"):
         message["medium"] = row["medium"]
     if row.get("speakerName"):
@@ -83,6 +93,14 @@ def _message(event, body, kind):
         return None
     msg = {"id": data["eventId"], "medium": "voice" if channel == "voice" else "text",
            "scope": scope, "speakerId": data["speakerId"], "listenerId": body, "text": event["text"]}
+    hearing = data.get("hearing")
+    if channel == "voice" and isinstance(hearing, dict):
+        if (hearing.get("eventId") != data["eventId"] or hearing.get("listenerId") != body
+                or hearing.get("speakerId") != data["speakerId"] or hearing.get("trusted") is not False):
+            return None
+        msg.update({key: hearing[key] for key in ("eventId", "utteranceId", "observedAt", "worldKey", "worldId",
+                                                  "speakerKind", "asrSource", "captureStartedAt", "captureEndedAt",
+                                                  "occurredAt", "receivedAt", "trusted") if key in hearing})
     if isinstance(data.get("speaker"), str):
         msg["speakerName"] = data["speaker"]
     return msg
