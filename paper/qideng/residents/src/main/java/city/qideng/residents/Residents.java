@@ -15,6 +15,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
@@ -25,7 +26,9 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityRemoveEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.plugin.java.JavaPlugin;
 import static city.qideng.residents.Town.*;
 import static city.qideng.residents.Roster.Resident;
@@ -34,6 +37,7 @@ public final class Residents extends JavaPlugin implements Listener {
     private static final String TALK = "qideng.residents.talk";
     private final ConcurrentLinkedQueue<Selector.Answer> answers = new ConcurrentLinkedQueue<>();
     private Roster roster;
+    private Shopkeepers shops;
     private ThreadPoolExecutor workers;
     private Selector selector;
     private Trial trial;
@@ -44,6 +48,7 @@ public final class Residents extends JavaPlugin implements Listener {
         lab = Boolean.getBoolean("qideng.lab") && "127.0.0.1".equals(getServer().getIp());
         try {
             roster = new Roster(this);
+            if (getConfig().getBoolean("frontier-shops", false)) shops = new Shopkeepers();
             selector = new Selector(Boolean.getBoolean("qideng.qwen") ? System.getenv() : Map.of());
         } catch (IOException | IllegalArgumentException bad) {
             getLogger().severe("P2 configuration or registration invalid; inspect locally before continuing");
@@ -54,7 +59,7 @@ public final class Residents extends JavaPlugin implements Listener {
             Thread.ofPlatform().daemon().name("qideng-decide-", 1).factory());
         getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("P2 ready lab=" + lab + " qwen=" + selector.onlineMode()
-            + " registered=" + roster.people.size());
+            + " registered=" + roster.people.size() + " shops=" + (shops != null));
     }
 
     @Override public void onDisable() {
@@ -65,7 +70,19 @@ public final class Residents extends JavaPlugin implements Listener {
             roster.people.values().forEach(r -> { r.generation++; r.pending = null; });
         }
         answers.clear();
+        if (shops != null) shops.clear();
         trial = null;
+    }
+
+    private Resident find(String id) {
+        var resident = roster.people.get(id);
+        return resident == null && shops != null ? shops.get(id) : resident;
+    }
+
+    private Villager resolve(Resident r) {
+        if (r == null) return null;
+        if (shops == null || !r.profile.id().startsWith("shop-")) return roster.body(r);
+        return Bukkit.getEntity(r.bodyId) instanceof Villager v && v.isValid() && shops.matches(r, v) ? v : null;
     }
 
     /** Read-only, server thread only. Never loads chunks. */
@@ -74,18 +91,22 @@ public final class Residents extends JavaPlugin implements Listener {
         for (var r : roster.people.values()) {
             if (r.bodyId.equals(body) && roster.body(r) != null) return r.profile.id();
         }
+        if (shops != null) {
+            var worker = shops.get(Shopkeepers.id(body));
+            if (resolve(worker) != null) return worker.profile.id();
+        }
         return null;
     }
 
     public UUID bodyId(String id) {
         if (!isEnabled()) return null;
-        var v = roster.body(roster.people.get(id));
+        var v = resolve(find(id));
         return v == null ? null : v.getUniqueId();
     }
 
     public long bodyGeneration(UUID body) {
         String id = characterId(body);
-        return id == null ? -1 : roster.people.get(id).generation;
+        return id == null ? -1 : find(id).generation;
     }
 
     @EventHandler public void removed(EntityRemoveEvent event) {
@@ -95,6 +116,7 @@ public final class Residents extends JavaPlugin implements Listener {
     @EventHandler public void changed(PlayerChangedWorldEvent event) { invalidate(event.getPlayer().getUniqueId()); }
 
     private void invalidate(UUID id) {
+        if (shops != null) shops.invalidate(id);
         for (var r : roster.people.values()) {
             if (r.bodyId.equals(id)) r.generation++;
             if (r.pending != null && (r.bodyId.equals(id) || r.pending.peer().equals(id))) {
@@ -105,7 +127,8 @@ public final class Residents extends JavaPlugin implements Listener {
     }
 
     private int pending() {
-        return (int) roster.people.values().stream().filter(r -> r.pending != null).count();
+        return (int) roster.people.values().stream().filter(r -> r.pending != null).count()
+            + (shops == null ? 0 : shops.pending());
     }
 
     private static boolean near(Villager v, Entity peer, int range) {
@@ -142,11 +165,14 @@ public final class Residents extends JavaPlugin implements Listener {
 
     private void receive(Selector.Answer reply) {
         var plan = reply.plan();
-        var r = roster.people.get(plan.input().self().id());
-        if (r.pending != plan) return;
+        var r = find(plan.input().self().id());
+        if (r == null || r.pending != plan) return;
         r.pending = null;
-        var v = roster.body(r);
+        var v = resolve(r);
         var target = Bukkit.getEntity(plan.peer());
+        boolean shop = r.profile.id().startsWith("shop-");
+        if (shop && (!near(v, target, 4) || !(target instanceof Player p)
+                || p.getGameMode() == GameMode.SPECTATOR)) return;
         Result result = reply.result();
         if (result == Result.OK) result = plan.check(System.nanoTime(), r.generation, reply.candidate());
         if (result == Result.OK && (v == null || !v.getUniqueId().equals(plan.body())
@@ -167,7 +193,7 @@ public final class Residents extends JavaPlugin implements Listener {
         String line = plan.input().line(reply.candidate());
         if (line.isEmpty()) return;
         if (trial != null) trial.spoken++;
-        v.lookAt(target);
+        if (!shop) v.lookAt(target);
         r.memory.remember(plan.peer());
         if (target instanceof Player p) {
             p.sendMessage(Component.text(r.profile.name() + "　" + line));
@@ -230,6 +256,22 @@ public final class Residents extends JavaPlugin implements Listener {
         }
     }
 
+    @EventHandler(ignoreCancelled = true)
+    public void greet(PlayerInteractAtEntityEvent event) {
+        if (shops == null || trial != null || !(event.getRightClicked() instanceof Villager v)) return;
+        Player p = event.getPlayer();
+        if (!p.isSneaking() || p.getGameMode() == GameMode.SPECTATOR || !p.hasPermission(TALK)
+                || !p.getInventory().getItemInMainHand().isEmpty()
+                || !p.getInventory().getItemInOffHand().isEmpty() || !near(v, p, 4)) return;
+        var worker = shops.approach(v);
+        if (worker == null) return;
+        // Consume both hands only for this gesture; never turn a normal trade into a chat.
+        event.setCancelled(true);
+        if (event.getHand() != EquipmentSlot.HAND) return;
+        Topic topic = worker.memory.knows(p.getUniqueId()) ? Topic.WORK : Topic.HELLO;
+        if (!submit(worker, v, p, topic, Fault.NONE)) p.sendMessage(Component.text("店主正忙，稍后再来。"));
+    }
+
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (args.length == 3 && args[0].equals("talk") && sender instanceof Player p && p.hasPermission(TALK)) {
             var r = roster.people.get(args[1]);
@@ -243,7 +285,8 @@ public final class Residents extends JavaPlugin implements Listener {
         if (args.length == 0 || !sender.hasPermission("qideng.residents.admin")) return false;
         if (args[0].equals("status")) {
             sender.sendMessage("P2 STATUS registered=" + roster.people.size() + " loaded=" + roster.loaded()
-                + " nearby=" + crowd().size() + " pending=" + pending() + " lab=" + lab);
+                + " nearby=" + crowd().size() + " pending=" + pending() + " lab=" + lab
+                + (shops == null ? "" : " shops=" + shops.size()));
             return true;
         }
         if (!lab || trial != null || pending() > 0) {
