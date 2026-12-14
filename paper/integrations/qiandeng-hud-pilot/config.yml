@@ -1,0 +1,195 @@
+server:
+  version: "0.9.0"
+  phase: "M1"
+  changelog:
+    - "1. 修复云城罗盘与 FAWE 抢右键冲突，罗盘升级为 RECOVERY_COMPASS 并高优拦截"
+    - "2. 激活玻璃面板全槽位并新增 8 大功能区快捷传送目录 (/hub warp)"
+    - "3. 开放巴顿铁匠工坊 GUI：16 武器 / 12 防具锻造、8 符文铭刻、强化、整修与原子回收"
+    - "4. 开放苏璃茶馆与 8 种实物茶点药剂右键享用，支持伴侣羁绊气泡与实战软耐久磨损"
+    - "5. 实装东斗技场 4 守卫 1v1 擂台挑战、安全收刀保护与 arena_matches 战报落库"
+
+worlds:
+  hub: "qiandeng-stage1"
+  wild: ""
+  manage-gamerules: true
+
+spawns:
+  south-bridge:
+    x: 0.5
+    y: 97.0
+    z: 104.5
+    yaw: 180.0
+    pitch: 0.0
+  plaza:
+    x: 0.5
+    y: 97.0
+    z: 10.5
+    yaw: 180.0
+    pitch: 0.0
+
+skydive:
+  trigger-y: 20.0
+  mode: "HUB_RETURN"
+  wild-drop:
+    x: 0.5
+    y: 128.0
+    z: 0.5
+    yaw: 0.0
+    pitch: 0.0
+
+arena:
+  bounds:
+    min-x: 40
+    max-x: 60
+    min-y: 95
+    max-y: 115
+    min-z: -6
+    max-z: 14
+  dummy-arm0:
+    x: 50.5
+    y: 97.0
+    z: 2.0
+    yaw: 90.0
+    pitch: 0.0
+  dummy-arm100:
+    x: 50.5
+    y: 97.0
+    z: 7.0
+    yaw: 90.0
+    pitch: 0.0
+
+landmarks:
+  npc_linxi:
+    enabled: true
+    kind: "NPC"
+    appearance: "LIBRARIAN"
+    title: "§6✦ 林汐 · 云城接引官 ✦"
+    subtitle: "§7右键领取女仆伙伴与新手武器"
+    scale: 1.0
+    x: 0.5
+    y: 97.0
+    z: 99.5
+    yaw: 0.0
+    pitch: 0.0
+  npc_suli:
+    enabled: true
+    kind: "NPC"
+    appearance: "BUTCHER"
+    title: "§a✦ 苏璃 · 茶饮烘焙店主 ✦"
+    subtitle: "§7右键打开茶馆菜单与伴侣喂食"
+    scale: 1.0
+    x: -9.5
+    y: 97.0
+    z: 29.5
+    yaw: -90.0
+    pitch: 0.0
+  npc_vera:
+    enabled: true
+    kind: "NPC"
+    appearance: "CARTOGRAPHER"
+    title: "§b✦ 薇拉 · 星光学者 ✦"
+    subtitle: "§7右键查看人物面板与符文图鉴"
+    scale: 1.0
+    x: -10.5
+    y: 97.0
+    z: 15.5
+    yaw: -90.0
+    pitch: 0.0
+  npc_mia:
+    enabled: true
+    kind: "NPC"
+    appearance: "CLERIC"
+    title: "§e✦ 米娅 · 冒险者公会主管 ✦"
+    subtitle: "§7右键打开今日 3 选 2 委托板"
+    scale: 1.0
+    x: 9.5
+    y: 97.0
+    z: 29.5
+    yaw: 90.0
+    pitch: 0.0
+  npc_barton:
+    enabled: true
+    kind: "NPC"
+    appearance: "WEAPONSMITH"
+    title: "§6✦ 巴顿 · 锻造炼金宗师 ✦"
+    subtitle: "§7右键打开巴顿铁匠工坊"
+    scale: 1.0
+    x: 9.5
+    y: 97.0
+    z: 16.5
+    yaw: 90.0
+    pitch: 0.0
+  npc_allen:
+    enabled: true
+    kind: "NPC"
+    appearance: "ARMORER"
+    title: "§c✦ 艾伦 · 斗技场裁判官 ✦"
+    subtitle: "§7右键打开 4 守卫擂台与试炼木桩"
+    scale: 1.0
+    x: 28.5
+    y: 97.0
+    z: 3.0
+    yaw: 90.0
+    pitch: 0.0
+  arena_weapon_rack:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "DIAMOND_SWORD"
+    title: "§6✦ 免费试挥武器架 ✦"
+    subtitle: "§7右键领取全套四系 T3 武器与护甲"
+    scale: 0.72
+    x: 36.5
+    y: 96.0
+    z: 1.5
+    yaw: 90.0
+    pitch: 0.0
+  arena_spar_pedestal:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "AMETHYST_BLOCK"
+    title: "§c✦ 演武矿傀召唤碑 ✦"
+    subtitle: "§7右键挑战 4 守卫 1v1 擂台或矿傀"
+    scale: 0.56
+    x: 36.5
+    y: 96.0
+    z: 7.5
+    yaw: 90.0
+    pitch: 0.0
+  stargaze_altar:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "NETHER_STAR"
+    title: "§b✦ 每日观星祈愿台 ✦"
+    subtitle: "§7右键祈愿领取 30 分钟星运赐福"
+    scale: 0.65
+    x: -62.5
+    y: 97.0
+    z: 22.5
+    yaw: -90.0
+    pitch: 0.0
+  nw_spire_seal:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "AMETHYST_CLUSTER"
+    title: "§d✦ 西北星环圣塔 · 封印中 ✦"
+    subtitle: "§7后续「星塔攀登」肉鸽副本正式入口"
+    scale: 0.75
+    x: -67.5
+    y: 110.0
+    z: -76.5
+    yaw: 0.0
+    pitch: 0.0
+
+resource-pack:
+  auto-push: true
+  bind-host: "127.0.0.1"
+  port: 25974
+  public-url: ""
+
+mcp:
+  enabled: true
+  bind-host: "127.0.0.1"
+  port: 25975
+  public-url: ""
+  pair-code-ttl-seconds: 300
+  token-ttl-days: 30
