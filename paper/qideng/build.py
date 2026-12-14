@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -81,12 +82,18 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
         subprocess.run([jdk("javac"), "@" + str(argfile)], check=True)
         if pilot_check:
             # Exercise upstream tests without loading its single-world plugin or starting network services.
+            runner = work / "test_args"
+            cp = os.pathsep.join([str(classes), classpath])
+            runner.write_text('-cp\n"' + cp.replace("\\", "/") + '"\n', "utf-8")
             for test in ("HubStore", "EquipmentEngine"):
-                cp = os.pathsep.join([str(classes), classpath])
-                runner = work / "test_args"
-                runner.write_text('-cp\n"' + cp.replace("\\", "/") + '"\n', "utf-8")
                 subprocess.run([jdk("java"), "-Djava.io.tmpdir=" + str(work), "@" + str(runner),
                                 "org.qiandengji.hudpilot." + test, str(PILOT / "content.yml")], check=True)
+            legacy, preview = work / "source.zip", work / "preview.zip"
+            subprocess.run([jdk("java"), "-Djava.awt.headless=true", "@" + str(runner),
+                            "org.qiandengji.hudpilot.HudPackGenerator", str(legacy)], check=True)
+            subprocess.run([sys.executable, "-B", str(PILOT / "pack26.py"), str(legacy), str(preview)], check=True)
+            subprocess.run([jdk("jar"), "--validate", "--file", str(preview)], check=True)
+            preview.replace(target / "qiandeng-vfx-preview.zip")
             print("PASS compiled", len(sources), "Pilot sources with PacketEvents 2.15.1", flush=True)
             return
         name = "qideng-" + module + ".jar"

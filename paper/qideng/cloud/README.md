@@ -30,7 +30,7 @@
 | PacketEvents 2.15.1 | 全量编译 PacketBridge 需要。上游用于过滤伤害粒子及技能弹体，栖灯原有验证组件已有该依赖。岛屿 JAR 不注册这套全局拦截。 |
 | MythicMobs 与两份 YAML | 原型以命令调用演武矿傀，缺失时尝试原版铁傀儡。示例配置保留在 `mythicmobs/`，没有安装到线上。四守卫由独立插件按对战者生成，其他玩家不可见。 |
 | Floodgate | 上游反射识别基岩玩家以选择降级界面，不包含 Geyser 桥接。当前未装，未验证基岩客户端。 |
-| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。26.3 使用原生菜单、粒子和私有 BossBar，不推送旧包。 |
+| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。`pilot-check` 会生成并静态检查 [34 个模型的格式 97.1 预览包](../../integrations/qiandeng-hud-pilot/PACK26.md)，保存在 `cloud/build/qiandeng-vfx-preview.zip`。线上使用原生菜单、粒子和私有 BossBar，不推送资源包。 |
 | MCP 与 HTTP | 旧版 HTTP 分发及 MCP 配对、令牌与策略提案使用 JDK HTTP Server。新入口不装载这两个服务，不使用 25974 或 25975 端口。单服原型的世界规则、推包及 MCP 默认也关闭。 |
 | 仅策划选型 | Geyser、ViaVersion、ProtocolLib、WorldGuard、CoreProtect、GrimAC、Chunky、FancyNpcs、Vault 等不是此原型直接调用的依赖。新服保留既有 LuckPerms、HuskHomes、GSit、BetonQuest、AuthMe 和 Simple Voice Chat。 |
 
