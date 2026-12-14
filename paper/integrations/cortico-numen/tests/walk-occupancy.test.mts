@@ -334,3 +334,24 @@ test('an idle sample across dungeon travel updates the live level without retryi
     r.close();
   } finally {Date.now=real;}
 });
+
+test('a certified column permits only independent, single absolute walk-only waypoints',()=>{
+  const {r}=setup();
+  const step={skill:'goto',walkOnly:true,at:[-314,68,-2]};
+  const go=(patch={})=>({...sequence,request_id:'new_path_1',steps:[{...step,...patch}]});
+  r.receipt(move(id),pending);
+  assert.equal(r.conflict(go()),id);
+  const currentWorldKey='minecraft:aincrad';
+  r.receipt(read,{...stopped,walkOccupancy:{...proof,currentWorldKey}});
+  assert.equal(r.conflict(go()),undefined);
+  assert.equal(r.conflict(go({dimension:currentWorldKey})),undefined);
+  for (const patch of [{at:[origin.x+4,1,origin.z-4]},{at:[0,'~1',2]},{at:[1.2,2,3]},{walkOnly:false},
+      {walkOnly:1},{room:{}},{radius:1},{viaLadder:{}},{dimension:origin.dimension},{dimension:null}]) {
+    assert.equal(r.conflict(go(patch)),id);
+  }
+  assert.equal(r.conflict({...go(),steps:[step,step]}),id);
+  assert.equal(r.conflict({...go(),request_id:id}),id);
+  r.receipt(read,pending);
+  assert.equal(r.conflict(go()),id);
+  r.close();
+});
