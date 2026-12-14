@@ -1,0 +1,87 @@
+"""Pinned Paper API, no build services, JDK 25 + Python 3.10+."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+PAPER = "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425"
+VANILLA = "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64"
+PAPER_URL = f"https://fill-data.papermc.io/v1/objects/{PAPER}/paper-26.3-277.jar"
+VANILLA_URL = "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar"
+
+
+def jdk(name):
+    return str(Path(os.environ["JAVA_HOME"]) / "bin" / name) if "JAVA_HOME" in os.environ else name
+
+
+def fetch(file, url, digest):
+    if not file.exists():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "QidengLab/1 (https://github.com/jcs130/minecraft-ai-friend)"})
+        with urllib.request.urlopen(req, timeout=120) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"download hash mismatch: {file.name}")
+        file.write_bytes(data)
+    if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"local hash mismatch: {file.name}")
+    return file
+
+
+def prepare(cache):
+    paper = fetch(cache / "paper-26.3-277.jar", PAPER_URL, PAPER)
+    vanilla = fetch(cache / "cache/mojang_26.3.jar", VANILLA_URL, VANILLA)
+    return paper, vanilla
+
+
+def build(module="core", cache=ROOT / ".lab", extra=()):
+    source = ROOT / module / "src/main"
+    if not source.is_dir() or source.resolve().parents[2] != ROOT:
+        raise ValueError("unknown module")
+    paper, _ = prepare(cache)
+    target = ROOT / module / "build"
+    target.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        work = Path(tmp)
+        # Read only Paper's bundled compile dependencies. No mapped server internals.
+        libs = []
+        with zipfile.ZipFile(paper) as bundle:
+            for path in sorted(bundle.namelist()):
+                if path.startswith("META-INF/libraries/") and path.endswith(".jar"):
+                    jar = work / Path(path).name
+                    jar.write_bytes(bundle.read(path))
+                    libs.append(jar)
+        classes = work / "out"
+        args = ["--release", "25", "-encoding", "UTF-8", "-proc:none", "-d", classes,
+                "-cp", os.pathsep.join(map(str, [*libs, *extra])),
+                *sorted((source / "java").rglob("*.java"))]
+        argfile = work / "args"
+        argfile.write_text("\n".join('"' + str(x).replace("\\", "/") + '"' for x in args), "utf-8")
+        subprocess.run([jdk("javac"), "-version"], check=True)
+        subprocess.run([jdk("javac"), "@" + str(argfile)], check=True)
+        name = "qideng-" + module + ".jar"
+        with zipfile.ZipFile(work / name, "w") as out:
+            for root in [classes, source / "resources"]:
+                for item in sorted(root.rglob("*")):
+                    if item.is_file():
+                        raw = item.read_bytes()
+                        if root != classes:
+                            raw = raw.replace(b"\r\n", b"\n")
+                        out.writestr(zipfile.ZipInfo(item.relative_to(root).as_posix()), raw)
+        (work / name).replace(target / name)
+    print(name, hashlib.sha256((target / name).read_bytes()).hexdigest(), flush=True)
+    return target / name
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("module", nargs="?", default="core")
+    parser.add_argument("--cache", type=Path, default=ROOT / ".lab")
+    parser.add_argument("--extra", type=Path, action="append", default=[])
+    a = parser.parse_args()
+    build(a.module, a.cache.resolve(), a.extra)
