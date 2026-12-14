@@ -39,6 +39,7 @@ public final class Residents extends JavaPlugin implements Listener {
     private final ConcurrentLinkedQueue<Selector.Answer> answers = new ConcurrentLinkedQueue<>();
     private Roster roster;
     private Shopkeepers shops;
+    private TownLife town;
     private ThreadPoolExecutor workers;
     private Selector selector;
     private Trial trial;
@@ -48,7 +49,10 @@ public final class Residents extends JavaPlugin implements Listener {
     @Override public void onEnable() {
         lab = Boolean.getBoolean("qideng.lab") && "127.0.0.1".equals(getServer().getIp());
         try {
-            roster = new Roster(this);
+            saveDefaultConfig();
+            boolean living = getConfig().getBoolean("town-life", false);
+            roster = new Roster(this, living);
+            if (living) town = new TownLife(this, roster);
             if (getConfig().getBoolean("frontier-shops", false)) shops = new Shopkeepers();
             selector = new Selector(Boolean.getBoolean("qideng.qwen") ? System.getenv() : Map.of());
         } catch (IOException | IllegalArgumentException bad) {
@@ -59,8 +63,9 @@ public final class Residents extends JavaPlugin implements Listener {
         workers = new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(12),
             Thread.ofPlatform().daemon().name("qideng-decide-", 1).factory());
         getServer().getPluginManager().registerEvents(this, this);
+        if (town != null) town.start();
         getLogger().info("P2 ready lab=" + lab + " qwen=" + selector.onlineMode()
-            + " registered=" + roster.people.size() + " shops=" + (shops != null));
+            + " registered=" + roster.people.size() + " shops=" + (shops != null) + " townLife=" + (town != null));
     }
 
     @Override public void onDisable() {
@@ -260,22 +265,30 @@ public final class Residents extends JavaPlugin implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void greet(PlayerInteractAtEntityEvent event) {
-        if (shops == null || trial != null || !(event.getRightClicked() instanceof Villager v)) return;
+        if (trial != null || !(event.getRightClicked() instanceof Villager v)) return;
         Player p = event.getPlayer();
         if (!Session.ready(p) || !p.isSneaking() || p.getGameMode() == GameMode.SPECTATOR || !p.hasPermission(TALK)
                 || !p.getInventory().getItemInMainHand().isEmpty()
                 || !p.getInventory().getItemInOffHand().isEmpty() || !near(v, p, 4)) return;
-        var worker = shops.approach(v);
+        var worker = roster.identify(v);
+        if (worker == null && shops != null) worker = shops.approach(v);
         if (worker == null) return;
         // Consume both hands only for this gesture; never turn a normal trade into a chat.
         event.setCancelled(true);
         if (event.getHand() != EquipmentSlot.HAND) return;
         Topic topic = worker.memory.knows(p.getUniqueId()) ? Topic.WORK : Topic.HELLO;
-        if (!submit(worker, v, p, topic, Fault.NONE)) p.sendMessage(Component.text("店主正忙，稍后再来。"));
+        if (!submit(worker, v, p, topic, Fault.NONE))
+            p.sendMessage(Component.text(worker.profile.id().startsWith("shop-") ? "店主正忙，稍后再来。" : "对方正忙，稍后再试。"));
     }
 
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (sender instanceof Player p && !Session.ready(p)) return true;
+        if ((args.length == 0 || args.length == 1 && args[0].equals("list"))
+                && sender instanceof Player p && p.hasPermission(TALK)) {
+            if (town != null) town.directory(p);
+            else p.sendMessage(Component.text("本世界没有开放灯河居民簿。"));
+            return true;
+        }
         if (args.length == 3 && args[0].equals("talk") && sender instanceof Player p && p.hasPermission(TALK)) {
             var r = roster.people.get(args[1]);
             if (r == null || !(args[2].equals("hello") || args[2].equals("work"))) return false;
@@ -289,10 +302,11 @@ public final class Residents extends JavaPlugin implements Listener {
         if (args[0].equals("status")) {
             sender.sendMessage("P2 STATUS registered=" + roster.people.size() + " loaded=" + roster.loaded()
                 + " nearby=" + crowd().size() + " pending=" + pending() + " lab=" + lab
-                + (shops == null ? "" : " shops=" + shops.size()));
+                + (shops == null ? "" : " shops=" + shops.size())
+                + (town == null ? "" : " townLife=true born=" + town.born()));
             return true;
         }
-        if (!lab || trial != null || pending() > 0) {
+        if (!lab || town != null || trial != null || pending() > 0) {
             sender.sendMessage("P2 unavailable or busy");
             return true;
         }

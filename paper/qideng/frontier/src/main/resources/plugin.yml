@@ -10,6 +10,6 @@ commands:
     usage: /trail [inn|vault|market|tower|hall|home]
 permissions:
   qideng.frontier.build:
-    default: op
+    default: false
   qideng.frontier.inspect:
     default: op

@@ -1,0 +1,184 @@
+package city.qideng.commons;
+
+import city.qideng.session.Session;
+import java.util.*;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.*;
+import org.bukkit.command.*;
+import org.bukkit.entity.*;
+import org.bukkit.event.*;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.*;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+
+/** Public services for the initial three Frontier towns only. */
+public final class Commons extends JavaPlugin implements Listener {
+    static final String[] TOWNS={"云津里","杉岚宿","白石镇"};
+    static final int[] X={0,-112,112}, Y={71,85,78};
+    private static final List<String> KEYS=List.of("village","cherry","plains");
+    private final Set<UUID> greeted=new HashSet<>();
+    private final Map<UUID,Location> pending=new HashMap<>();
+    private Ranks ranks;
+    private Packs packs;
+    private Chat chat;
+    private Posts posts;
+    World world;
+
+    @Override public void onEnable() {
+        world=Bukkit.getWorlds().getFirst();
+        if (!world.getPersistentDataContainer().has(new NamespacedKey("qidengfrontier","landing"))
+            || world.getSeed()!=2603277L) throw new IllegalStateException("Expected original Frontier world");
+        ranks=new Ranks(this);
+        packs=new Packs(this);
+        chat=new Chat(this);
+        posts=new Posts(this);
+        for (Listener handler : List.of(this,ranks,posts,packs,chat))
+            Bukkit.getPluginManager().registerEvents(handler,this);
+        getCommand("backpack").setExecutor(packs);
+        getCommand("shout").setExecutor(chat);
+        Bukkit.getScheduler().runTaskTimer(this,this::tick,20,20);
+    }
+
+    @Override public void onDisable() {
+        if (packs!=null) packs.shutdown();
+        if (chat!=null) chat.shutdown();
+        pending.clear();
+        greeted.clear();
+    }
+
+    static boolean inTown(Player p,int index) {
+        Location pos=p.getLocation();
+        return Math.abs(pos.getBlockX()-X[index])<=25 && Math.abs(pos.getBlockY()-Y[index])<=9
+            && pos.getBlockZ()>=-24 && pos.getBlockZ()<=53;
+    }
+
+    private void tick() {
+        boolean[] nearby=new boolean[3];
+        for (Player p:Bukkit.getOnlinePlayers()) {
+            if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
+            if (greeted.add(p.getUniqueId())) {
+                p.sendMessage(link("【栖灯手册】","menu").append(Component.text(
+                    " /menu 查看驿站、私聊与等级。三镇受保护，南行到 Z 58 可建造。",NamedTextColor.YELLOW)));
+            }
+            ranks.scan(p);
+            if (p.getWorld()==world) for(int i=0;i<3;i++) nearby[i]|=inTown(p,i);
+        }
+        for(int i=0;i<3;i++) if(nearby[i]) posts.visit(i);
+    }
+
+    private static Component link(String name,String cmd) {
+        return Component.text(name,NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/"+cmd));
+    }
+    static void menu(Player p) {
+        p.sendMessage(Component.text("栖灯城务手册　·　点击青色文字",NamedTextColor.GOLD));
+        p.sendMessage(link("〔杉岚宿〕","warp cherry").append(link(" 〔云津里〕","warp village"))
+            .append(link(" 〔白石镇〕","warp plains")).append(link(" 〔回城〕","spawn")));
+        p.sendMessage(link("〔我的家〕","homelist").append(link(" 〔背包〕","bp"))
+            .append(link(" 〔身份〕","rank")).append(link(" 〔居民〕","residents")).append(link(" 〔驿路〕","trail")));
+        p.sendMessage("设家 /sethome 名字　回家 /home 名字　删除 /delhome 名字");
+        p.sendMessage("申请 /tpa 玩家　邀请 /tpahere 玩家　同意 /tpaccept　拒绝 /tpdeny");
+        p.sendMessage("私聊 /msg 玩家 内容　附近 48 格　全服 !内容　坐下 /sit");
+        p.sendMessage("三镇全高保护　X -146 至 146，Z -88 至 57。北部遗迹至 Z -161 保护 Y 45 及以上。");
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        if (cmd.getName().equals("commonscheck")) {
+            if (sender==Bukkit.getConsoleSender()) {
+                int verified=0, unsafe=0, basic=0;
+                for (Player p:Bukkit.getOnlinePlayers()) if(Session.ready(p)) {
+                    verified++;
+                    if (List.of("qideng.admin","qideng.frontier.build","qideng.residents.admin",
+                        "qideng.commons.admin","minecraft.command.teleport","minecraft.command.give",
+                        "huskhomes.command.tp","huskhomes.command.home.other","luckperms.user.permission.set")
+                        .stream().anyMatch(p::hasPermission)) unsafe++;
+                    if (List.of("minecraft.command.msg","huskhomes.command.tpa","huskhomes.command.home",
+                        "qideng.pack.use","qideng.chat.local","qideng.travel").stream().allMatch(p::hasPermission)) basic++;
+                }
+                sender.sendMessage("COMMONS ready="+ranks.ready()+" verified="+verified+" basic="+basic
+                    +" unsafe="+unsafe+" "+posts.status());
+            }
+            return true;
+        }
+        if (!(sender instanceof Player p) || !Session.ready(p)) return true;
+        switch(cmd.getName()) {
+            case "rank" -> ranks.show(p);
+            case "spawn" -> {
+                if (args.length==0) travel(p,0);
+                else p.sendMessage("用法 /spawn");
+            }
+            case "warp" -> {
+                int i=args.length==1?KEYS.indexOf(args[0].toLowerCase(Locale.ROOT)):-1;
+                if (i<0 && args.length==1) i=Arrays.asList(TOWNS).indexOf(args[0]);
+                if (i<0) menu(p);
+                else travel(p,i);
+            }
+            default -> {
+                if (Arrays.equals(args,new String[]{"status"})) ranks.show(p);
+                else menu(p);
+            }
+        }
+        return true;
+    }
+
+    @Override public List<String> onTabComplete(CommandSender s,Command c,String alias,String[] args) {
+        return c.getName().equals("warp") && args.length==1 ? KEYS : List.of();
+    }
+
+    @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
+    public void request(PlayerCommandPreprocessEvent e) {
+        String[] words=e.getMessage().strip().split("\\s+");
+        if (words.length<2 || !words[0].matches("(?i)/(?:huskhomes:)?(?:tpa|tpahere|tpask|tpyes|tpaccept)")) return;
+        Player target=Bukkit.getPlayerExact(words[1]);
+        if (target!=null && !Session.ready(target)) {
+            e.setCancelled(true);
+            e.getPlayer().sendMessage("对方暂时无法接收传送请求。");
+        }
+    }
+
+    private void travel(Player p,int i) {
+        if (!p.hasPermission("qideng.travel") || p.isDead() || p.isInsideVehicle()) {
+            p.sendMessage("当前无法使用驿站。"); return;
+        }
+        Location origin=p.getLocation();
+        if (pending.putIfAbsent(p.getUniqueId(),origin)!=null) return;
+        p.sendMessage("驿站出发 · "+TOWNS[i]+"，请原地等候 3 秒。");
+        Bukkit.getScheduler().runTaskLater(this,()-> {
+            if (pending.get(p.getUniqueId())!=origin) return;
+            Location to=new Location(world,X[i]+.5,Y[i],.5,0,0);
+            world.getChunkAtAsync(to,true).whenComplete((chunk,error)-> {
+                if(!isEnabled()) return;
+                Bukkit.getScheduler().runTask(this,()->{
+                    if (pending.get(p.getUniqueId())!=origin) return;
+                    pending.remove(p.getUniqueId());
+                    if (!p.isOnline() || !Session.ready(p) || !p.hasPermission("qideng.travel")) return;
+                    if(error!=null || chunk==null || !chunk.isLoaded() || p.isInsideVehicle() || p.isDead()
+                        || !to.getBlock().isEmpty() || !to.getBlock().getRelative(0,1,0).isEmpty()
+                        || !to.getBlock().getRelative(0,-1,0).getType().isSolid() || !p.teleport(to)) {
+                        p.sendMessage("驿站落点暂不可用。"); return;
+                    }
+                    p.sendMessage("驿站抵达 · "+TOWNS[i]);
+                });
+            });
+        },60);
+    }
+
+    private void cancel(Player p) {
+        if (pending.remove(p.getUniqueId())!=null) p.sendMessage("驿站行程已取消。");
+    }
+    @EventHandler(ignoreCancelled=true) public void moved(PlayerMoveEvent e) {
+        Location origin=pending.get(e.getPlayer().getUniqueId());
+        if (origin!=null && (origin.getWorld()!=e.getTo().getWorld() || origin.distanceSquared(e.getTo())>.04))
+            cancel(e.getPlayer());
+    }
+    @EventHandler(ignoreCancelled=true) public void teleported(PlayerTeleportEvent e) { cancel(e.getPlayer()); }
+    @EventHandler(ignoreCancelled=true) public void hurt(EntityDamageEvent e) {
+        if(e.getEntity() instanceof Player p) cancel(p);
+    }
+    @EventHandler public void quit(PlayerQuitEvent e) {
+        pending.remove(e.getPlayer().getUniqueId());
+        greeted.remove(e.getPlayer().getUniqueId());
+    }
+}

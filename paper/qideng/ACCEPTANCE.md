@@ -10,6 +10,7 @@
 
 | 对应检查 | 复验命令 | 应独立核对 |
 |---|---|---|
+| 城务和主城保护 | `python -B commons/replay.py --accept-eula` | [玩法与配置](commons/README.md) · 普通玩家默认私聊、附近聊天和双向传送，3/5/8 个家，主城内外拆建，背包，三镇交易、问路使、巡守、居民及重启 |
 | 独立账号 | `python -B access/replay.py --accept-eula` | [实测](reports/ACCESS.md) · 10 插件同服、注册、同地址双账号、未登录指令与语音权限、错误登录、重启和缺包拒绝 |
 | 生存世界 | `python -B frontier/replay.py --accept-eula` | [实测](reports/FRONTIER.md) · 全新世界、双数据包、24 条室内路线、22 段道路、特产补货、三组首领和夜袭、重启后不复制 |
 | 店主 | `python -B residents/shop_replay.py --accept-eula` | [实测](reports/SHOPS.md) · 15 人私聊与报价、普通右键、实际消费 1 颗绿宝石、特产标记 |
