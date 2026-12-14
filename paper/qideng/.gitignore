@@ -25,4 +25,5 @@
 **/*.jsonl
 **/*.jar
 **/*.zip
+!cloud/release/qideng-sky-26.3.zip
 .lab/

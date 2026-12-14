@@ -1,5 +1,13 @@
 # 栖灯云城 · CraftEngine 26.11 图标实验
 
+## 纯 Paper 26.3 发布包
+
+原生客户端使用 [qideng-sky-26.3.zip](../release/qideng-sky-26.3.zip)。它包含 34 个原特效模型和下表三个图标，命名空间为 `qiandeng` 与 `qideng_sky`。没有替换原版素材、字体、界面或语言文件。玩家可以选择加载。无需安装 CraftEngine，下面的独立 CE 源工程保留给后续创作。
+
+在 `paper/qideng` 用 JDK 25 执行 `python -B build.py pilot-check`，再执行 `python -B cloud/craftengine/pack.py --list` 生成客户端包。用 `python -B cloud/craftengine/pack.py --check` 逐项检查。发行包 SHA-256 为 `1042e79b41a985d58795c113f7736fee40ed88a9ba8b1aef9be567189809515f`，共 117 个条目。更换发行包时需要同步 Java 端的下载地址、包标识及 SHA-1。
+
+## CraftEngine 源工程
+
 本目录只生成 CraftEngine 社区版的资源工程。它取用[本仓库的 VFX 预览包](../../../integrations/qiandeng-hud-pilot/PACK26.md)中的三张贴图和对应平面模型，保留几何与 UV。原模型平放在地面，库存和展示框视图绕 X 轴转 90°，缩至约 14 个模型单位。
 
 | 物品 ID | 原模型 | 建议用途 |
