@@ -58,9 +58,11 @@ const tools = [
   definition('survey', 'Read your nearby ground or sample nearby continuous ladders without moving.', ['read'], {
     ladders: {type: 'boolean', description: 'If true, sample same-facing ladders and possible approaches within 12 blocks instead of the ground map.'},
   }, []),
-  definition('move', 'Walk to a nearby supported waypoint in your current dimension without digging or placing blocks. Use stairs or a ladder to change floors. Check the original receipt and your actual position.', ['act'], {
-    x: number('World X'), y: number('World feet Y'), z: number('World Z'),
-  }),
+  definition('move', 'Walk without digging or placing. Supply x,y,z for a known waypoint. For a horizontal reference supply integer x,z, column:true and your exact current dimension, omitting y. Max 64 blocks per horizontal axis. Column arrival within 2 blocks proves horizontal approach only. Survey the entrance and verify progress separately.', ['act'], {
+    x: number('World X'), y: number('Feet Y for a known waypoint only'), z: number('World Z'),
+    column: {type:'boolean',enum:[true],description:'Set true only when the reference has no known height.'},
+    dimension: string('Required for column mode only. Copy the exact dimension from numen_status.'),
+  }, ['x','z']),
   definition('nourish', 'Eat one carried ordinary food. If no_ordinary_food, seek provisions before trying again.', ['act']),
   definition('equip', 'Equip an existing item from your inventory.', ['act'], {
     item: string('Namespaced Minecraft item ID'), hand: string('main, off, head, chest, legs, feet or auto'),
@@ -305,6 +307,20 @@ class NumenWorld implements World {
           const reason=this.recovery?.guard(verb==='command' ? input.line : '/mycli guild accept '+input.id);
           if (reason) return {failed:true,text:JSON.stringify({status:'rejected',terminal:true,
             reason,dispatch_skipped:true,retry_allowed:false,next_safe_command:'/mycli journal mine --json'})};
+        }
+        if (verb === 'move') {
+          const column = input.column === true;
+          const fields = column ? ['x','z','column','dimension'] : ['x','y','z'];
+          const axes = column ? ['x','z'] : fields;
+          if (Object.keys(input).some(k => !fields.includes(k)) ||
+              axes.some(k => typeof input[k] !== 'number' || !Number.isFinite(input[k]) ||
+                Math.abs(input[k]) > 30_000_000 || (column && !Number.isInteger(input[k]))) ||
+              (column && (typeof input.dimension !== 'string' || input.dimension.length > 128 ||
+                !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(input.dimension)))) {
+            return {failed:true, text:JSON.stringify({request_id:request, status:'rejected', terminal:true,
+              dispatch_skipped:true, retry_allowed:false, reason:'invalid_waypoint',
+              text:'Use x,y,z or integer x,z with column:true and your exact current dimension. Never guess Y.'})};
+          }
         }
         const explicitRequest = verb === 'backpack' || verb === 'container' || verb === 'trade';
         if (explicitRequest && ('requestId' in input) &&

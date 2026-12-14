@@ -22,7 +22,7 @@ from progression_gate import ProgressGate, inspect_progress, progression_intent
 from team_travel import TEAM_GOAL, structured_command, team_travel
 from tracked_travel import project_travel, read_travel, skipped_travel, tracked_command, travel_target
 from trade_view import TRADE, validate_trade
-from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody
+from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
@@ -63,6 +63,15 @@ async def read_original_during_recovery(body, body_id, action):
     return gameplay_receipt(action, body.receipt(
         action.request_id, action.verb, raw.status, raw.text[:4000], execution_id=raw.execution_id, data=raw.data,
     ), body_id)
+
+
+def column_receipt(action, view):
+    """Keep the original status intact, including accepted, interrupted and unknown."""
+    return {**view, "columnTarget": {**action.args, "radius": 2},
+            "evidenceScope": "horizontal_approach_only",
+            "nextCheck": ("Verify actual position and survey the entrance. Check guild status for interior credit."
+                          if view.get("terminal") is True and view.get("status") == "completed"
+                          else "Check the original request and current position. No arrival or task credit inferred.")}
 
 
 def send(value):
@@ -151,6 +160,8 @@ async def serve(file):
                     "next_safe_args": data["nextSafeArgs"]}
         if action.name == "svc":
             return project_voice_receipt(view)
+        if action.name == DIRECT_WALK and action.args.get("column") is True:
+            return column_receipt(action, view)
         output = command_display(action, view, body_id)
         if action.verb == "command":
             from objective_evidence import live_objectives
@@ -310,6 +321,9 @@ async def serve(file):
                 action = action.model_copy(update={"args": {"line": line + " --json"}})
         if verb == "move" and (prior is None or prior.name == DIRECT_WALK):
             action = action.model_copy(update={"name": DIRECT_WALK})
+            # Validate before comparing saved requests (True == 1 in Python).
+            if "column" in action.args or "dimension" in action.args:
+                validate_column(action.args)
         if prior is not None:
             if prior != action:
                 raise ValueError("request_id_conflict")

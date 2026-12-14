@@ -52,7 +52,19 @@ ID = re.compile(r"[a-z0-9_.-]+(?::[a-z0-9_./-]+)?")
 USE_RESULT = re.compile(r"QD_SKILL_USE (door open|door closed|crafting_table opened|native_interaction)")
 HAND_RESULT = re.compile(r"QD_SKILL_HAND (main|off) ([a-z0-9_.:/-]+)")
 RELATIVE_GOTO_COORDINATE = re.compile(r"~(?:[+-]?[0-9]{1,8})?")
-NATIVE_NO_PATH = re.compile(r"\bno_path\b")
+NATIVE_NO_PATH = re.compile(
+    r"(?:(?:The script stopped at line [0-9]+ after [0-9]+ calls?: )?numen(?:_hosted)?\.move\.walk(?:_only)?: )?"
+    r"no_path(?:\Z|; | — )"
+)
+# MoveToCompanionTask emits the bare NavText.OutOfBudget diagnostic on a late
+# task finish. Unlike the Lua rejection it has no no_path code. Match the
+# native header only, never prose in stdout or a player's description.
+NATIVE_WALK_BUDGET = re.compile(
+    r"blocked: got within [0-9]+\.[0-9] blocks of (?P<target>-?[0-9]+,-?[0-9]+,-?[0-9]+) "
+    r"\(now on the ground at y=(?P<feet>-?[0-9]+)\)\. found no path to target "
+    r"\(from -?[0-9]+, (?P=feet), -?[0-9]+ toward (?P<toward>-?[0-9]+, -?[0-9]+, -?[0-9]+), "
+    r"about [0-9]+ blocks away; the search used up its budget before finding one, so this is not proof there is none; "
+)
 WORLD_COORDINATE_LIMIT = 30_000_000
 STEP_POLLS = (0.6,) * 12
 # Match the hosted port's probe interval while it still owns a live walk.
@@ -126,13 +138,28 @@ def goto_scene(snapshot):
 
 
 def is_no_path(action, receipt):
-    return (action.verb == "move" and receipt.terminal and receipt.status in ("failed", "rejected")
-            and NATIVE_NO_PATH.search(receipt.text) is not None)
+    if (action.verb != "move" or receipt.verb != "move" or action.request_id != receipt.request_id
+            or not receipt.terminal or receipt.status not in ("failed", "rejected")):
+        return False
+    if isinstance(receipt.data, dict) and (receipt.data.get("originalRequestId", action.request_id) != action.request_id
+                                           or receipt.data.get("targetReached") is True):
+        return False
+    if NATIVE_NO_PATH.match(receipt.text):
+        return True
+    match = NATIVE_WALK_BUDGET.match(receipt.text) if receipt.status == "failed" else None
+    if not match:
+        return False
+    target = [str(action.args.get(axis)) for axis in "xyz"]
+    return match["target"] == ",".join(target) and match["toward"] == ", ".join(target)
 
 
 def remember_no_path(steps, action, receipt, outcome):
     # Legacy receipts can be reconciled, but cannot establish the old path's origin.
-    if len(steps) == 1 and is_no_path(action, receipt) and (origin := outcome.get("origin_scene")):
+    origin = outcome.get("origin_scene")
+    if (len(steps) == 1 and steps[0].get("skill") == "goto" and outcome.get("skill") == "goto"
+            and outcome.get("request_id") == action.request_id and outcome.get("target") == action.args
+            and isinstance(origin, dict) and origin.get("dimension") == outcome.get("dimension")
+            and is_no_path(action, receipt)):
         outcome["no_path_scene"] = origin
 
 
@@ -161,7 +188,30 @@ def goto_check_room(raw, room, require_inside=False):
     return False
 
 
+def validate_column(args):
+    world = args.get("dimension")
+    if (set(args) != {"x", "z", "column", "dimension"} or args.get("column") is not True
+            or not isinstance(world, str) or len(world) > 128
+            or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", world)
+            or any(type(args[k]) is not int or abs(args[k]) > WORLD_COORDINATE_LIMIT for k in "xz")):
+        raise ArgumentError("Column walk requires only integer x,z, column:true and your current dimension ID.")
+
+
 def bounded_goto_code(args, *, direct=False, legacy=False):
+    if "column" in args:
+        if not direct or legacy:
+            raise ArgumentError("Use numen_move for a horizontal reference point.")
+        validate_column(args)
+        # Check the dimension and bounds at execution, inside this same Lua request.
+        # Where.Column has no Y. Its two-block horizontal radius cannot verify entry.
+        return (
+            f"local dest={{x={args['x']},z={args['z']}}}; local me=numen_hosted.status.self(); "
+            f"if me.dimension~='{args['dimension']}' then "
+            "raise('bad_argument','column_dimension_changed: read your current dimension',nil) end; "
+            "if math.max(math.abs(me.pos.x-dest.x),math.abs(me.pos.z-dest.z))>64 then "
+            "raise('bad_argument','walk_waypoint_required: pick a nearer horizontal waypoint',nil) end; "
+            "return numen_hosted.move.walk_only(dest, 2)"
+        )
     if "viaLadder" in args:
         if direct or legacy:
             raise ValueError("Use the surveyed ladder step with goto.")
@@ -364,10 +414,11 @@ class SkillsBody(CraftingNumenBody):
             if not direct and (action.args.get("walkOnly") or "radius" in action.args):
                 if "viaLadder" not in action.args:
                     original_code = bounded_goto_code(action.args, legacy=True)
-            else:
+            elif "column" not in action.args:
                 coords = dict(zip("xyz", map(lua_num, xyz(action.args))))
                 dialect = LUA_DIALECTS[getattr(self.port, "dialect", "numen-paper")]
                 original_code = "return " + dialect["move"].format(**coords)
+            # Column walks have no legacy signature. Bind the full Lua including dimension.
             raw = await self.port.start_walk(bounded_goto_code(action.args, direct=direct), request_id,
                                              original_code=original_code)
             receipt = self.receipt(request_id, "move", raw.status, raw.text[:4000],

@@ -51,7 +51,7 @@ export class SeatActivities {
         if (this.lastDetail===id) return;
         this.lastDetail=id;
         this.note(id,'local','unchanged',now);
-      }
+      } else this.lastDetail=undefined;
     }
   }
 
@@ -100,6 +100,9 @@ export class SeatActivities {
     if (!cue) return '';
     const incomplete=this.partial && mode==='replan' && !advice.alternative ?
       '当前页未列全，请用 /mycli journal mine --json 找另一项在办任务。' : '';
-    return clue+incomplete+cue+' 明确等待、停手或未决请求优先。不要重复接取、弃单或重放。与同伴分工须有本人同意。';
+    const approach=goal && natural && this.lastDetail && goal.progress===0 &&
+      (advice.optionId==='resume' || advice.optionId==='local')
+      ? '寻找天然结构时，若仅有 XZ 参考点，优先用 numen_move 传整数 x、z、column:true 和当前 dimension，省略 y。每轴限 64 格，远处先选近途点。水平接近后勘察实际入口，查公会进度确认入内。' : '';
+    return clue+incomplete+cue+approach+' 明确等待、停手或未决请求优先。不要重复接取、弃单或重放。与同伴分工须有本人同意。';
   }
 }

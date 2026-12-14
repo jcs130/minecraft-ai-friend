@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from minecraft_skills import SkillSequence, SkillsBody, compile_step
+from minecraft_skills import SkillSequence, SkillsBody, compile_step, is_no_path
 from extended_skills import EXTENDED, measured_extended
 from gameplay import ArgumentError, _craft_code, _craft_parameters, _craft_receipt
 from native_activity import measured_activity
@@ -17,6 +17,15 @@ from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.body.numen import PortResult
 from agent_mc_harness.models import ActionReceipt, BodySnapshot, Scope
 from agent_mc_harness.body.hosted_mcp import HostedMcpPort
+
+
+WALK_BUDGET = (
+    "blocked: got within 40.0 blocks of -441,67,-393 (now on the ground at y=74). "
+    "found no path to target (from -473, 74, -416 toward -441, 67, -393, about 40 blocks away; "
+    "the search used up its budget before finding one, so this is not proof there is none; "
+    "nearest to the target, stepping up at -622,64,-393 (air) was ruled out: changing it is refused; "
+    "going to a nearer place in that direction first gets further)."
+)
 
 
 class Body:
@@ -439,6 +448,63 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((receipt["request_id"], receipt["reason"]),
                          ("directly_rejected", "same_goto_no_path_from_current_block"))
         self.assertEqual(len(self.body.calls), 1)
+
+    async def test_finished_walk_budget_fences_only_the_original_scene(self):
+        self.body.position = {"x": -502, "y": 67, "z": -442}
+        self.body.outcome = "failed"
+        self.body.text = WALK_BUDGET
+        steps = [{"skill": "goto", "at": [-441, 67, -393], "radius": 2}]
+        await self.sequence.submit_with_read_back("first_walk", steps)
+        await self.sequence.task
+        retried = await self.controller().submit_with_read_back("same_place", steps)
+        self.assertEqual((retried["request_id"], retried["reason"]),
+                         ("first_walk", "same_goto_no_path_from_current_block"))
+        self.assertEqual(len(self.body.calls), 1)
+        self.body.snapshot = AsyncMock(return_value=BodySnapshot(
+            life_state="alive", dimension="minecraft:aincrad", position=self.body.position))
+        reopened = self.controller()
+        admitted = await reopened.submit_with_read_back("different_world", steps)
+        self.assertEqual(admitted["status"], "accepted")
+        await reopened.task
+        self.assertEqual(len(self.body.calls), 2)
+
+    async def test_late_walk_budget_preserves_the_resolved_target_and_original_feet(self):
+        self.body.position = {"x": -453, "y": 72, "z": -415}
+        self.body.outcome = "unknown"
+        steps = [{"skill": "goto", "at": ["~", "~", "~15"], "radius": 2}]
+        await self.sequence.submit_with_read_back("second_walk", steps)
+        await self.sequence.task
+        self.assertNotIn("no_path_scene", self.sequence.state()["outcomes"][0])
+        self.journal.settle("synthetic-qa", ActionReceipt(
+            request_id=self.body.calls[0].request_id, verb="move", status="failed", terminal=True,
+            text="blocked: got within 58.7 blocks of -453,72,-400 (now on the ground at y=107). "
+                 "found no path to target (from -452, 107, -447 toward -453, 72, -400, about 59 blocks away; "
+                 "the search used up its budget before finding one, so this is not proof there is none; "
+                 "nearest to the target, stepping up at -588,57,-407 (water) was ruled out: changing it is refused; "
+                 "going to a nearer place in that direction first gets further)."))
+        self.body.position = {"x": -452, "y": 107, "z": -447}
+        receipt = await self.controller().read_back("second_walk")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["outcomes"][0]["no_path_scene"],
+                         {"dimension": "minecraft:overworld", "block": [-453, 72, -415]})
+        self.assertEqual(len(self.body.calls), 1)
+
+    def test_walk_budget_requires_correlated_native_terminal_and_exact_destination(self):
+        action = compile_step({"skill": "goto", "at": [-441, 67, -393]}, "step")
+        receipt = ActionReceipt(request_id="step", verb="move", status="failed", terminal=True, text=WALK_BUDGET)
+        self.assertTrue(is_no_path(action, receipt))
+        for change in ({"verb": "command"}, {"request_id": "other"}, {"status": "completed"},
+                       {"data": {"originalRequestId": "other"}}, {"data": {"targetReached": True}},
+                       {"status": "accepted", "terminal": False}, {"status": "unknown", "terminal": False},
+                       {"text": "stdout:\n" + WALK_BUDGET}, {"text": "chat: no_path"},
+                       {"text": WALK_BUDGET.replace("of -441", "of -442")},
+                       {"text": WALK_BUDGET.replace("toward -441", "toward -442")},
+                       {"text": WALK_BUDGET.replace("the search used up its budget", "the area is unloaded")}):
+            with self.subTest(change=change):
+                self.assertFalse(is_no_path(action, receipt.model_copy(update=change)))
+        for code in ("no_path", "numen_hosted.move.walk: no_path",
+                     "The script stopped at line 1 after 2 calls: numen_hosted.move.walk_only: no_path — blocked"):
+            self.assertTrue(is_no_path(action, receipt.model_copy(update={"text": code, "status": "rejected"})))
 
     async def test_late_no_path_uses_original_block_after_body_has_moved(self):
         self.body.outcome = "unknown"
