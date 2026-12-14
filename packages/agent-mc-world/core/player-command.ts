@@ -29,6 +29,7 @@ export function playerCommandTool(options: {
   busy(bot: Bot): boolean;
   /** Standalone Minecraft world has already applied the active profile on bot.chat. */
   policyInstalled?: boolean;
+  commandAdmission?(command:string):string|null;
 }): ToolDef {
   return {
     ...PLAYER_COMMAND_TOOL,
@@ -84,6 +85,8 @@ export function playerCommandTool(options: {
           return fail('等待命令间隔期间连接或请求已变更，命令未发送。');
         }
         if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。只读查询请改用 mc_query（不占身体队列），或在已有动作结束后再发命令。');
+        const denied = options.commandAdmission?.(command);
+        if (denied) return fail(denied);
         const disarm = armSingleSale(bot, command, options);
         try {
           if (options.policyInstalled) {

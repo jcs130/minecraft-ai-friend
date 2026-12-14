@@ -325,6 +325,7 @@ export function installServerChatPolicy(
   bot: { chat: (message: string, ...rest: unknown[]) => unknown },
   rules: ServerSafetyRules | null | undefined,
   now: () => number = Date.now,
+  commandAdmission?: (command:string) => string|null,
 ): void {
   if (!rules) return;
   const inner = bot.chat.bind(bot);
@@ -353,6 +354,8 @@ export function installServerChatPolicy(
       }
       if (rules.privateMessages === false && PRIVATE_COMMANDS.has(cmd)) throw new Error(`LOCAL_PRIVATE_MESSAGE_DISABLED: 当前服务器配置不发私聊；/${cmd} 没发出。`);
       if (t - lastCommand < cmdRule.minIntervalMs) throw new Error(`LOCAL_COMMAND_PACING: 两条命令至少间隔 ${Math.ceil(cmdRule.minIntervalMs / 1000)} 秒；这次没发出。`);
+      const denied = commandAdmission?.(text);
+      if (denied) throw new Error('LOCAL_COMMAND_BLOCKED: '+denied);
       lastCommand = t;
       return inner(message, ...rest);
     }

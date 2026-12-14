@@ -86,6 +86,8 @@ import { supervisorEventView } from '../src/client/event-context.ts';
 import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
 import { readMaterialBudget } from './material-budget.ts';
+import { inventoryReadState } from './inventory-window-sync.ts';
+import { goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, type MaterialStockSample } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -372,7 +374,7 @@ const PURE_MOVEMENT_SKILLS = new Set([
 // Declarations do not enter the factual text and never stand in for fresh data.
 const REQUEST_FACT_KEYS = ['place','respawn','vehicle','flight','clock','realclock','body','gear','inventoryIds','equip','life','structure','terrain','players','socialRoster',
   'sample','queue','taskProgress','goals','foodReserve','carriedInventory','options','travelOptions','mountOptions','animalOptions','explorationPulse','methods','identity','deathLifecycle','recoveryState','temporaryScaffolds',
-  'bodyRestriction','serverFeedback','lastTask','journey','hud','availability','observationBoundary','bodyAvailability'] as const;
+  'bodyRestriction','serverFeedback','lastTask','journey','hud','availability','observationBoundary','bodyAvailability','goalMaterials'] as const;
 const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'taskProgress',
   'deathLifecycle', 'bodyRestriction', 'serverFeedback', 'lastTask', 'availability',
   'observationBoundary', 'bodyAvailability'] as const;
@@ -2415,6 +2417,7 @@ export class MinecraftWorld implements World {
     const observedAt = Date.now();
     const attention = this.sceneGoals(snap, observedAt);
     const goals = attention.ordered;
+    const materials = snap.invSynced ? goalMaterialsText(this.currentGoalMaterials(true,goals),8) : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
@@ -2422,6 +2425,7 @@ export class MinecraftWorld implements World {
       { key: 'goals', text: goals.length > 1 || goals.some(g => g.recheckHold)
         ? goalContinuityLine(attention) : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld()) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
+    if (materials) parts.push({key:'goalMaterials',text:materials});
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
     // Keep the handoff independent of task narration. Only the active world's
@@ -2614,6 +2618,7 @@ export class MinecraftWorld implements World {
         readWorldIdentity(bot).key, normalizeDimension(snap.dimension)]),
       executionPartKeys: [
         ...EXECUTION_FACT_KEYS,
+        ...(materials ? ['goalMaterials'] as const : []),
         ...(travelOptions ? ['travelOptions'] as const : []),
         ...(mountOptions ? ['mountOptions'] as const : []),
         ...(animalOptions ? ['animalOptions'] as const : []),
@@ -3403,6 +3408,7 @@ export class MinecraftWorld implements World {
       activeCombatMatch: (firstStep) => this.combat?.activeAttackDuplicate(firstStep) ?? null,
       activeRetreat: () => this.combat?.ownsRetreat() ?? false,
       getChests: () => this.chestBook(),
+      materialFloor: item => this.reservedGoalMaterials().find(row=>row.item===item)?.required ?? 0,
       directionalSweeps: this.directionalSweeps,
       works: this.works,
       scaffolds: this.scaffolds,
@@ -3859,6 +3865,8 @@ export class MinecraftWorld implements World {
   private dispatchServerChat(text: string, send: () => void, context?: ChatDispatchContext, routed = false): ChatDeliveryReceipt | undefined {
     const restricted = this.restrictedWorld();
     if (restricted) throw new Error(restricted);
+    const denied = text.trimStart().startsWith('/') && this.extensionCommandAdmission(text.trim());
+    if (denied) throw new Error(denied);
     // Queued chat steps and script calls also cross this boundary. Check at dispatch,
     // not only at admission, since invitations may change while the body is busy.
     const outbound = chatDeliveryMessage(text);
@@ -4883,6 +4891,33 @@ export class MinecraftWorld implements World {
   protected extensionMemoryConflict(_args: Record<string, unknown>): string | null { return null; }
 
   protected extensionAdmissionNote(_steps: readonly SkillCall[]): string | null { return null; }
+  protected extensionCommandAdmission(_command:string):string|null { return null; }
+  protected extensionMaterialStock():readonly MaterialStockSample[] { return []; }
+
+  protected reservedGoalMaterials():ReadonlyArray<{item:string;required:number;carried:number;reserved:number}> {
+    return this.currentGoalMaterials(false);
+  }
+
+  private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list']) {
+    const bot = this.bridge?.bot;
+    if (!bot?.inventory || !bot.registry?.itemsByName || !this.goalLoadedRealm
+      || this.goalLoadedRealm !== this.realmKey() || !readWorldIdentity(bot).key
+      || inventoryReadState(bot,this.bridge?.invSynced === true).phase !== 'ready') return [];
+    const win = bot.currentWindow ?? bot.inventory;
+    if (typeof win.items !== 'function') return [];
+    const memo = new Map<string,{item:string;need:number}[]>();
+    const needs = goalRequirements(ordered ?? this.goals().list, id=>Object.hasOwn(bot.registry.itemsByName,id), key=>{
+      if (!this.blueprints.get(key)) return;
+      if (!memo.has(key)) memo.set(key,billForSteps(this.blueprintRemainingBill(key)).lines);
+      return memo.get(key);
+    });
+    if (!needs.length) return [];
+    // ChestBook keys are scoped by actual realm and then the protocol dimension.
+    // No disk reads or container opens on this path.
+    const stock = withStorage ? goalStockSamples(this.chestBook().uniqueChestsIn(String(bot.game.dimension)),
+      this.extensionMaterialStock(),Date.now()) : [];
+    return goalMaterialRows(needs,win.items(),stock);
+  }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
   onTurnEnded(): void { this.readGate.reset(); }
@@ -4893,6 +4928,7 @@ export class MinecraftWorld implements World {
       currentBot: () => this.connectionReadiness().ready ? this.bridge?.bot ?? null : null,
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
+      commandAdmission: command => this.extensionCommandAdmission(command),
       busy: bot => !!(this.executor?.status().running || this.bodyInhibitReason || this.combat?.active
         || this.reflexes?.envActive || bot.currentWindow || bot.isSleeping || bot.usingHeldItem),
     });
@@ -5655,6 +5691,13 @@ export class MinecraftWorld implements World {
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
         const result = this.goalClosure(args);
+        if (op.kind === 'query') {
+          const rows = this.currentGoalMaterials(true);
+          if (rows.length) {
+            const out = typeof result === 'string' ? {text:result} : result;
+            return {...out,text:out.text + '\n' + goalMaterialsText(rows,12),data:{...out.data,goalMaterials:rows}};
+          }
+        }
         if (goal && !this.goalTable().list.includes(goal)) {
           const verification = goalClosureMetadata(goal, 'done', Date.now());
           return { ...(typeof result === 'string' ? { text: result } : result),
@@ -5758,6 +5801,14 @@ export class MinecraftWorld implements World {
         }
         const itemArg = typeof args.item === 'string' && args.item.trim() ? args.item.trim() : undefined;
         const readout=this.bagReadout(itemArg,args.detail==='slots',args.detail==='storage',category);
+        if ((!args.detail || args.detail==='summary') && !category) {
+          const rows = this.currentGoalMaterials(true).filter(r=>!itemArg || r.item===this.campItem(itemArg));
+          if (rows.length) {
+            readout.text += '\n以当前蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
+            readout.stamp += '|materials:'+JSON.stringify(rows);
+            readout.data = {...readout.data, goalMaterials:rows};
+          }
+        }
         const result=this.readOnce('mc_bag',ctx,()=>readout);
         return readout.data ? {text:typeof result==='string'?result:result.text,data:readout.data} : result;
       },
@@ -11612,7 +11663,7 @@ export class MinecraftWorld implements World {
       cortiServerSafety: serverSafety,
       cortiWorldKey: () => readWorldIdentity(bot).key,
     });
-    installServerChatPolicy(bot, serverSafety);
+    installServerChatPolicy(bot, serverSafety, Date.now, command=>this.extensionCommandAdmission(command));
     this.attachExtension(bot);
     this.hookMessageEvents(bot);
     const detachUses = this.serverActionWait.observeUses(bot._client, (at) =>

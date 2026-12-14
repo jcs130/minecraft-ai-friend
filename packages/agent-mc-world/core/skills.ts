@@ -1658,14 +1658,15 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  回执里的 blockAt 是目标方块占用格,不是可站落点;seenAt 是活物被看见那一刻的位置。
                                                  当前没看见只说明当前观察面没命中,不表示目标不存在。旧位置只在真实看见过时出现,并带年龄。
                                                  给了 direction = 朝那个方向边走边找,看见就停下报坐标;走满没看见也算做完。
-                                                 定向找采集物会跳过 collect 保留的已开工蓝图材料；站着扫仍可看见这些材料，并注明来源。
+                                                 找 log、#logs 或天然原木 ID 时，原地和定向都按采集条件筛选，跳过建筑木料和未核实的树干。树叶只作探索线索，未命中时可按提示另行决定方向。
+                                                 其他采集物定向搜索会跳过 collect 保留的已开工蓝图材料；站着扫仍可看见这些材料，并注明来源。
                                                  对小麦等有生长阶段的作物，定向搜索只把成熟植株当作命中；站着扫仍报告幼苗及 age。
                                                  若出发点全向扫描先命中,回执会明确请求方向尚未搜索,不能把命中叫作该方向的结果
 {"skill":"find","target":"cow","distance":64,"direction":"east","until":["#ores","water"]}
                                                  边走边找时加 "until" = 路上看见这里头任何一样就停下来报坐标(算做完)。
                                                  名单写方块英文 id,也认类别 ${UNTIL_CATEGORY_DOC};站着扫用不上它`,
     fields: [
-      { key: 'target', kind: 'string', required: true, hint: '要找的方块或活物英文 id', doc: '当前连接的方块或实体英文 id，方块可用 log 等名称匹配；不支持 hostile/tree 类别，# 名单只用于 until；未命中不能证明区域安全' },
+      { key: 'target', kind: 'string', required: true, hint: '要找的方块或活物英文 id', doc: '当前连接的方块或实体英文 id，方块可用 log 等名称或 #logs 等类别匹配；不支持 hostile/tree 类别；未命中不能证明区域安全' },
       {
         key: 'direction', kind: 'enum', values: FIND_DIRECTION_VALUES,
         error: `find 的 direction 要是 ${FIND_DIRECTION_VALUES.join('/')} 之一`,

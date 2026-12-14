@@ -166,6 +166,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
   if (initial.selectedItem) throw new SkillBlocked(`先解决上一笔存取再整理。 ${inventoryCursorRecoveryHint(initial.selectedItem)}`);
   const initialRange = rangeOf(initial, call);
   const rules = call.rules ?? [];
+  const keepFor = (item:string,keep:number) => Math.max(keep,ctx.materialFloor?.(item.replace(/^minecraft:/u,'')) ?? 0);
   // Disposition is not permission to move unrelated stacks or server-owned shortcut items.
   // Preserve ordinary organize and explicit true/false arrangement semantics.
   const arrange = rules.length === 0 || call.sort !== undefined;
@@ -191,7 +192,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     for (const s of stacks) {
       const cls = classifyItem(s, reg);
       const skip = rule.action === 'toss' ? cls.protected : (category !== 'weapon_gear' && cls.protected);
-      if (skip) skippedNames.add(s.name);
+      if (skip || ctx.materialFloor?.(s.name)) skippedNames.add(s.name);
       else eligible.push(s);
     }
     if (category === 'weapon_gear') {
@@ -229,7 +230,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
             ...(s.skippedProtected.length ? { skippedProtected: s.skippedProtected } : {}) };
         }
         return { ...rule, surplus: Math.max(0, invCountIn(playerInvIn(bot, initial),
-          itemPredOf(bot, rule.item!, rule.pick)) - rule.keep) };
+          itemPredOf(bot, rule.item!, rule.pick)) - keepFor(rule.item!,rule.keep)) };
       }), boundary: '只读计划，未点击、存放或丢弃；执行重新读取当前槽位。' });
   }
 
@@ -299,8 +300,9 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     }
     const targetItem = rule.item!;
     const pred = itemPredOf(bot, targetItem, rule.pick), before = invCountIn(playerInvIn(bot, win), pred);
-    const surplus = Math.max(0, before - rule.keep);
-    if (surplus === 0) { notes.push(`${targetItem} 当前 ${before}，保留 ${rule.keep}；无需移出`); continue; }
+    const keep = keepFor(targetItem,rule.keep);
+    const surplus = Math.max(0, before - keep);
+    if (surplus === 0) { notes.push(`${targetItem} 当前 ${before}，保留 ${keep}；无需移出`); continue; }
     // Do not absorb future rules using stale counts: overlapping selectors have ordered semantics.
     // A retained open storage window is consumed by the next rule or the final arrangement phase.
     const steps: SkillCall[] = [{ skill: 'stow', item: targetItem, count: surplus }, { skill: 'organize' }];
@@ -316,7 +318,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
         })();
       notes.push(text);
       const after = invCountIn(playerInvIn(bot, activeWindow(bot)), pred);
-      const expected = Math.min(before, rule.keep);
+      const expected = Math.min(before, keep);
       if (after !== expected) throw new SkillBlocked(`${targetItem} 预期保留 ${expected}，实际 ${after}；取舍结果不符，后续动作未执行`);
     } catch (error) {
       ctx.diag?.write({ lane: 'skill', event: 'inventory-organize-partial', taskId: ctx.taskId,
