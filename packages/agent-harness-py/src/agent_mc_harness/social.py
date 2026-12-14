@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import dataclass
-from datetime import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import time
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID
 
+from .body.hearing import social_capture
 from .memory.local import features
-
 
 DAY_MS = 86_400_000
 LABELS = {
@@ -276,10 +276,25 @@ class SocialWorld:
                     or row.get("channel") not in ("private", "public", "nearby") or not 0 <= now - at <= 120_000
                     or not isinstance(text, str) or not 0 < len(text) <= 400):
                 continue
-            if any((directory / f"{request}-{suffix}.json").exists() for suffix in ("answer", "sending", "result")):
+            if social_capture(row, body, now) is None:
                 continue
             requests.append((directory / f"{request}-answer.json", row))
-        return sorted(requests, key=lambda item: (item[1]["at"], item[1]["id"]))[:4]
+        # One original order per utterance in this server/body mailbox. Keep
+        # answered orders in the comparison so an alias cannot replay them.
+        seen = set()
+        pending = []
+        for path, row in sorted(requests, key=lambda item: (item[1]["at"], item[1]["id"])):
+            if "asrSource" in row:
+                key = (row["world"], row["worldId"], row["speakerId"], row["utteranceId"])
+                if key in seen:
+                    continue
+                seen.add(key)
+            if any((directory / f"{row['id']}-{suffix}.json").exists() for suffix in ("answer", "sending", "result")):
+                continue
+            pending.append((path, row))
+            if len(pending) == 4:
+                break
+        return pending
 
     def lookup(self, body: str, peer_type: str, peer_id: str, *, public: bool, topic: str = "",
                ranked: tuple[str, ...] = (), graph_ranked: tuple[str, ...] = ()) -> dict | None:

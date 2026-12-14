@@ -97,17 +97,29 @@ return function(n, args)
         return finish('PARTIAL','The requested separation from the hostile was not verified.')
     end
     if kind=='transit' then
+        local function has_world(state)
+            return state and type(state.dimension)=='string'
+                and state.dimension:match('^[a-z0-9_.%-]+:[a-z0-9_./%-]+$')
+        end
+        if not has_world(before) then return finish('BLOCKED','Read the current world before entering a portal.') end
         local b=n.scan.block(args.at)
         if not b or not ({['minecraft:nether_portal']=true,['minecraft:end_portal']=true,['minecraft:end_gateway']=true})[b.name] then
             return finish('BLOCKED','Specify an observed vanilla portal block at the exact coordinate.')
         end
         if distance(before.pos,args.at)>24 then return finish('BLOCKED','Approach the portal to within 24 blocks.') end
         local ok,err=pcall(n.move.walk,args.at)
-        if not ok and type(err)=='table' and err.kind~='no_path' then error(err,0) end
+        -- An intentional portal crossing interrupts the old level's walk. That
+        -- interruption alone is never proof that we arrived in a new world.
+        if not ok then
+            local crossing=type(err)=='table' and err.kind=='interrupted'
+                and type(err.message)=='string' and err.message:match('^move_world_changed:')
+            if type(err)~='table' or (err.kind~='no_path' and not crossing) then error(err,0) end
+        end
         for i=1,6 do
             local state=n.status.self()
-            if state.dimension~=before.dimension or (b.name=='minecraft:end_gateway' and distance(state.pos,args.at)>32) then
-                return finish('OK','Verified arrival after crossing the portal.',{position=state.pos,dimension=state.dimension})
+            if has_world(state) and state.pos and (state.dimension~=before.dimension
+                or (b.name=='minecraft:end_gateway' and distance(state.pos,args.at)>32)) then
+                return finish('OK','Verified arrival after crossing the portal.',{position=state.pos,dimension=state.dimension,worldKey=state.dimension})
             end
             n.time.wait(1)
         end

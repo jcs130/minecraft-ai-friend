@@ -269,7 +269,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review visuals: first/third, overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.',
+    description: 'Review visuals: first/third (only modes for structure_survey), overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.',
     parameters: {
       type: 'object',
       additionalProperties: false,

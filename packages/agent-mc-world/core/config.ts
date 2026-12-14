@@ -37,7 +37,8 @@ export const MINECRAFT_DEFAULTS = {
   proximityVoice: { enabled:false, mode:'on' as 'auto' | 'on' | 'off', audioProducerUrl:'', speechSource:'artifact' as const, outputMode:'game-only' as const },
   simpleVoiceChat: {
     enabled:false, mode:'on' as 'auto' | 'on' | 'off', officialJar:'', javaPath:'', compatibilityVersion:20, udpPort:0, transcriptionEndpoint:'', publicChatArtifactUrl:'', viewerAudio:false,
-    asr: { mode: 'auto' as const, executable: '', model: '', host: '127.0.0.1', port: 8790, language: 'zh', threads: 8, convert: false, extraPath: [] as string[], startupTimeoutMs: 30_000, requestTimeoutMs: 25_000 },
+    preferServerTranscripts:false,
+    asr: { mode: 'auto' as const, protocol: 'whisper' as const, executable: '', model: '', host: '127.0.0.1', port: 8790, language: 'zh', threads: 8, convert: false, extraPath: [] as string[], startupTimeoutMs: 30_000, requestTimeoutMs: 25_000 },
   },
   chatDuplicateWindowMs: 120_000,
   /** Honest mining throttle (budgets per rolling minute / 10 min, gaps, rest, warning back-off). */
@@ -625,6 +626,8 @@ export const MINECRAFT_RHYTHM_CONFIG_GROUP: ConfigGroup = {
       'worlds.minecraft.simpleVoiceChat.mode': {type:'string',enum:['auto','on','off'],title:'SVC 激活模式',description:'auto：按服务端通道/命令树动态识别 SVC 并自动协商协议版本，无 SVC 服保持休眠零开销；on：强制尝试握手；off：关闭。'},
       'worlds.minecraft.simpleVoiceChat.udpPort': {type:'integer',minimum:0,maximum:65535,title:'SVC UDP 端口',description:'服务器档案可覆盖公布的 UDP 端口；0 或省略时使用服务端协商值。'},
       'worlds.minecraft.simpleVoiceChat.transcriptionEndpoint': {type:'string',title:'附近语音识别接口',description:'可选，接收 multipart WAV 并返回 JSON text 的识别地址。只对启用它的服务器转写附近玩家语音。'},
+      'worlds.minecraft.simpleVoiceChat.preferServerTranscripts': {type:'boolean',title:'优先使用服务端玩家字幕',description:'仅在确认支持真人附近转写的服务器上启用。订阅获确认后停止重复识别玩家，保留 SVC 发声、回放和位置语音。'},
+      'worlds.minecraft.simpleVoiceChat.asr.protocol': {type:'string',enum:['whisper','wav-http'],title:'本地语音识别协议',description:'默认 Whisper multipart。wav-http 使用已运行的本机 WAV 接口，地址和凭据由宿主进程绑定。'},
       'worlds.minecraft.simpleVoiceChat.publicChatArtifactUrl': {type:'string',title:'公屏配音服务',description:'可选，已发送的公屏文字从该服务取得同一份 WAV，通过原生 SVC 发给附近玩家。'},
       'worlds.minecraft.simpleVoiceChat.viewerAudio': {type:'boolean',title:'观战附近语音',description:'默认关闭。启用后，当前网页观战可实时播放公开附近 SVC 语音，包括本体实际发送的帧。群组与耳语不转发。'},
       'worlds.minecraft.simpleVoiceChat.officialJar': {type:'string',title:'官方 SVC jar',description:'用于 48kHz 20ms VOIP Concentus 编解码的官方 Simple Voice Chat jar 路径。不是 TTS 凭据。'},

@@ -1,23 +1,32 @@
 import type { BodyStep, Intent } from './types.ts';
-import type { BodyCapabilities } from './body/types.ts';
+import type { ActionStatus, BodyCapabilities } from './body/types.ts';
 import { BODY_STEP, stepSupport } from './body/harness-port.ts';
 
 /** Minimal body surface the harness needs. agent-mc-world `MinecraftAgentClient.call` satisfies it via `clientBodyPort`. */
 export interface BodyOutcome {
   text: string;
   failed?: boolean;
+  status?: ActionStatus;
+  requestId?: string;
+  executionId?: string;
+  uncertain?: boolean;
+  retryAllowed?: false;
   /** agent-mc-world ExecutionReceipt: a non-terminal receipt means the work continues and ends with a later event. */
   execution?: { kind: string; id: string; phase: string; terminal: boolean };
 }
 export interface BodyPort {
-  call(tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<BodyOutcome>;
+  call(tool: string, args: Record<string, unknown>, signal: AbortSignal, requestId?: string): Promise<BodyOutcome>;
+  /** Lookup only. An uncertain write must never be reissued to find its result. */
+  result?(requestId: string, signal: AbortSignal): Promise<BodyOutcome>;
+  scope?(): string;
 }
 
 /** Adapter for agent-mc-world MinecraftAgentClient (structural, no import). */
-export type BodyClientLike = { call(name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal; bodyKey?: object }): Promise<BodyOutcome> };
+export type BodyClientLike = { call(name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal; bodyKey?: object; requestId?: string }): Promise<BodyOutcome> };
 /** `bodyKey` is the capability for agent-mc-world `bodyGate` (exclusive body control). */
 export function clientBodyPort(client: BodyClientLike, bodyKey?: object): BodyPort {
-  return { call: (tool, args, signal) => client.call(tool, args, bodyKey ? { signal, bodyKey } : { signal }) };
+  return { call: (tool, args, signal, requestId) => client.call(tool, args,
+    { signal, ...(requestId ? { requestId } : {}), ...(bodyKey ? { bodyKey } : {}) }) };
 }
 
 export interface PlanContext {

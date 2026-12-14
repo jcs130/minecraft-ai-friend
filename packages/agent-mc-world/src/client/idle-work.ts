@@ -5,6 +5,10 @@ const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_cl
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** An agent-pinned historical intention, never a proof of progress. */
+  intention?: { id: string; revision: number; summary: string };
+  /** Freshly sampled native idle state. Not authorization to continue a one-shot task. */
+  bodyReady?: true;
   goal?: {
     slot: number;
     revision: number;
@@ -60,7 +64,8 @@ export function idleTaskEffect(event: Pick<EventEnvelope, 'execution'>): boolean
     });
 }
 
-export function currentIdleWork(facts: WorldRequestFacts | null, nowMs: number): IdleWorkFacts | undefined {
+/** Both the world status and the SDK's structured currentFacts() carry this sample. */
+export function currentIdleWork(facts: WorldRequestFacts | Pick<WorldRequestFacts, 'idleWork'> | null, nowMs: number): IdleWorkFacts | undefined {
   const work = facts?.idleWork;
   if (!work || !Number.isFinite(work.sampledAtMs) || work.sampledAtMs > nowMs || nowMs - work.sampledAtMs > 10_000) return;
   return work;
@@ -68,6 +73,12 @@ export function currentIdleWork(facts: WorldRequestFacts | null, nowMs: number):
 
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
+  if (work?.intention && !work.goal) {
+    lines.push('上次自己留下的计划（历史记录，先核对现况与原单，再决定续做、调整或归档）：' + work.intention.summary);
+  }
+  if (work?.bodyReady && !work.goal && !work.blockedBuild) {
+    lines.push('若已获持续自主游玩授权，优先兑现与同伴的约定。阶段收尾后结合现场、兴趣和身体能力，自选一件能验收的小事并开始做，遇阻换办法。用 mc_body 核对现场与结果。一次性委托、暂停和明确等待条件仍按原约定。');
+  }
   if (work?.goal) {
     const { slot, revision, text, next, completed, total, isBuild, ageMinutes } = work.goal;
     let line = `当前未完目标 #${slot} v${revision}（${completed}/${total}）：${text}。下一步：${next}。`;

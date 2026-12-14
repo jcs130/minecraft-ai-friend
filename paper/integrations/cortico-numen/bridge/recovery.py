@@ -90,6 +90,7 @@ class Control:
                     snapshot = await self.body.snapshot()
                     if not self.body.health().connected or snapshot.position is None:
                         raise RuntimeError("live_body_not_confirmed")
+                    public = self.body.public_snapshot(snapshot)
             except asyncio.CancelledError:
                 await self.body.destroy()
                 raise
@@ -108,4 +109,5 @@ class Control:
             self.native_wait = None
             if on_attached is not None:
                 await on_attached()
-            self.publish("ready", snapshot.model_dump(mode="json", exclude={"text"}))
+            if self.state() == "ready":
+                self.publish("ready", public)

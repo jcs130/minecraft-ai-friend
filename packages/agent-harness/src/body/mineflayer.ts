@@ -5,11 +5,17 @@
  * exclusive-control `bodyKey`; mapped skill steps are pre-validated with agent-mc-world `parseSteps`; native skill schemas come from
  * `SKILL_STEP_SCHEMA`; events are the client's own `EventEnvelope`s (via `eventObservers`) and keep their lazy facts for memory scoping.
  */
-import { parseSteps, SKILL_NAMES, SKILL_STEP_SCHEMA } from '../../../agent-mc-world/core/skills.ts';
-import { ArgumentError, BaseBodyAdapter, hasXyz, newRequestId, only, optInt, optStr, str, xyz } from './base.ts';
+import { parseSteps, SKILL_NAMES, SKILL_STEP_SCHEMA } from 'agent-mc-world/client';
+import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, hasXyz, newRequestId, only, optInt, optStr, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot,
   NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
+import { observation } from './observation.ts';
+import { chatIdentity } from './chat.ts';
+import type { OperationObservation } from 'agent-mc-world/client';
+
+/** The native execution namespaces have independent counters. */
+export type MineflayerReceipt = ActionReceipt & { executionKind?: string };
 
 /** Structural subset of agent-mc-world ToolOutcome / ExecutionReceipt. */
 export interface MineflayerOutcome { text: string; failed?: boolean | true; retryAfterMs?: number; data?: Record<string, unknown>;
@@ -17,24 +23,24 @@ export interface MineflayerOutcome { text: string; failed?: boolean | true; retr
 /** Structural subset of agent-mc-world `EventEnvelope`. */
 export interface MineflayerEnvelope { type: string; ts: string; text: string; source?: string; cursor?: number; senderKey?: string;
   meta?: Record<string, unknown>; execution?: { kind: string; id: string; phase: string; terminal: boolean } }
-/** Structural subset of `MinecraftAgentClient` (agent-mc-world/src/client/runtime.ts). */
+/** Structural subset of `MinecraftAgentClient` (agent-mc-world/client). */
 export interface MineflayerClientLike {
-  call(name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal; bodyKey?: object }): Promise<MineflayerOutcome>;
+  call(name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal; bodyKey?: object; requestId?: string }): Promise<MineflayerOutcome>;
+  request?(requestId: string): { request_id: string; status: string; outcome: MineflayerOutcome | null };
   connect(): Promise<void>;
   disconnect(): Promise<void>;
   status(): { phase: string; connection: { ready: boolean; phase: string } | null; facts: unknown | null };
-  task?(kind: 'task', id: string): { phase: string; terminal: boolean } | null;
+  task?(kind: 'task' | 'method' | 'observation', id: string): { phase: string; terminal: boolean } | null;
   readonly toolPrefix?: string;
 }
 
-export interface MineflayerAdapterOptions {
+export interface MineflayerAdapterOptions extends BodyAdapterOptions {
   /** Minecraft username of the body (to tell own chat from players'). */
   username: string;
   /** Exclusive-control capability from `withAgentHarness` (agent-mc-world `bodyGate.key`). */
   bodyKey?: object;
   /** Realm/server label used when the client has not reported an experience scope yet. */
   serverId?: string;
-  now?: () => Date;
 }
 
 type Step = Record<string, unknown> & { skill: string };
@@ -81,7 +87,7 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
     try { this.onEnvelope(event, typeof facts === 'function' ? facts as () => unknown : () => facts); } catch (error) { this.fail(error); }
   };
 
-  constructor(private readonly options: MineflayerAdapterOptions) { super(options.now); }
+  constructor(private readonly options: MineflayerAdapterOptions) { super(options.now, options.hearing); }
 
   /** Bind the constructed client (the client takes `observer` at construction, so binding happens after). */
   attach(client: MineflayerClientLike): this { this.client = client; return this; }
@@ -89,11 +95,12 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
 
   identity(): BodyIdentity | null {
     const facts = (this.lastFacts?.() ?? this.client?.status().facts ?? null) as {
-      world?: { key?: string | null; dimensionType?: string | null; revision?: number } | null;
+      world?: { key?: string | null; dimensionType?: string | null; revision?: number; uuid?: string | null; instanceId?: string | null } | null;
       experience?: { scope?: { realm: string; account: string; agent: string } | null } | null } | null;
     const scope = facts?.experience?.scope ?? { realm: this.options.serverId ?? 'unknown', account: `offline:${this.options.username}`, agent: this.options.username.toLowerCase() };
     return { kind: 'mineflayer', bodyId: scope.account, name: this.options.username, ownerId: null,
-      world: { serverId: scope.realm, worldKey: facts?.world?.key ?? null, dimension: facts?.world?.dimensionType ?? null },
+      world: { serverId: scope.realm, worldKey: facts?.world?.key ?? null, dimension: facts?.world?.dimensionType ?? null,
+        uuid: facts?.world?.uuid ?? null, instanceId: facts?.world?.instanceId ?? null },
       scope, generation: facts?.world?.revision !== undefined ? String(facts.world.revision) : null };
   }
 
@@ -108,7 +115,7 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
       events: EVENTS, snapshot: ['position', 'dimension', 'health', 'food', 'inventory', 'entities', 'lifeState', 'text'],
       lifecycle: { spawn: 'connect', reconnect: true, destroy: 'disconnect' }, perception: 'push',
       safety: { antiCheatStop: true, paceLimits: true, nativeGuards: ['mining-limiter (agent-mc-world core/mining-limiter.ts)', 'movement-pace (core/movement-pace.ts)', 'combat rules'] },
-      limits: ['Snapshot fields are parsed from the client fact parts (narrative text); `text` carries the original.', 'wait/command/recall/stay/sit/cast have no mineflayer mapping (use native skill:* steps).'] };
+      limits: ['Only structured sampled observations are usable as game evidence. Legacy text is display-only.', 'wait/command/recall/stay/sit/cast have no mineflayer mapping (use native skill:* steps).'] };
   }
 
   /** Lifecycle follows the real client phase (the client may be connected before/without `spawn`). */
@@ -125,26 +132,32 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
   }
   protected async doDestroy(): Promise<void> { if (this.client && this.client.status().phase === 'started') await this.client.disconnect(); }
 
-  private call(tool: string, args: Record<string, unknown>, signal?: AbortSignal) {
-    return this.client!.call(tool, args, { ...(signal ? { signal } : {}), ...(this.options.bodyKey ? { bodyKey: this.options.bodyKey } : {}) });
+  private call(tool: string, args: Record<string, unknown>, requestId: string, signal?: AbortSignal) {
+    return this.client!.call(tool, args, { requestId, ...(signal ? { signal } : {}), ...(this.options.bodyKey ? { bodyKey: this.options.bodyKey } : {}) });
   }
 
   protected async doAct(action: BodyAction & { verb: ActionVerb; requestId: string }, signal?: AbortSignal): Promise<ActionReceipt> {
     const m = this.map(action);
     if (m.step) {
       const parsed = parseSteps([m.step]);
-      if ('error' in parsed) return this.receipt(action.requestId, action.verb, 'rejected', `skill step rejected by agent-mc-world: ${parsed.error}`);
+      if ('error' in parsed) return this.nativeReceipt(action.requestId, action.verb, 'rejected', `skill step rejected by agent-mc-world: ${parsed.error}`);
     }
     if (action.verb === 'stop') return this.doStop('stop action', action.requestId);
-    return this.fromOutcome(action.requestId, action.verb, await this.call(m.tool, m.args, signal));
+    return this.fromOutcome(action.requestId, action.verb, await this.call(m.tool, m.args, action.requestId, signal));
   }
 
-  private fromOutcome(requestId: string, verb: ActionVerb, out: MineflayerOutcome): ActionReceipt {
+  private nativeReceipt(requestId: string, verb: ActionVerb, status: ActionReceipt['status'], text: string,
+    extra: Partial<MineflayerReceipt> = {}): MineflayerReceipt {
+    return this.receipt(requestId, verb, status, text, extra);
+  }
+
+  private fromOutcome(requestId: string, verb: ActionVerb, out: MineflayerOutcome): MineflayerReceipt {
     const e = out.execution;
-    if (out.failed) return this.receipt(requestId, verb, 'failed', out.text, { ...(e ? { executionId: e.id } : {}), ...(out.retryAfterMs ? { retryAfterMs: out.retryAfterMs } : {}), ...(out.data ? { data: out.data } : {}) });
-    if (e && !e.terminal) return this.receipt(requestId, verb, 'accepted', out.text, { executionId: e.id, ...(out.data ? { data: out.data } : {}) });
+    if (e?.phase === 'unknown') return this.nativeReceipt(requestId, verb, 'unknown', out.text, { executionKind: e.kind, executionId: e.id });
+    if (out.failed) return this.nativeReceipt(requestId, verb, 'failed', out.text, { ...(e ? { executionKind: e.kind, executionId: e.id } : {}), ...(out.retryAfterMs ? { retryAfterMs: out.retryAfterMs } : {}), ...(out.data ? { data: out.data } : {}) });
+    if (e && !e.terminal) return this.nativeReceipt(requestId, verb, 'accepted', out.text, { executionKind: e.kind, executionId: e.id, ...(out.data ? { data: out.data } : {}) });
     const ok = !e || e.phase === 'completed';
-    return this.receipt(requestId, verb, ok ? 'completed' : e!.phase === 'cancelled' ? 'failed' : 'failed', out.text, { ...(e ? { executionId: e.id } : {}), ...(out.data ? { data: out.data } : {}) });
+    return this.nativeReceipt(requestId, verb, ok ? 'completed' : 'failed', out.text, { ...(e ? { executionKind: e.kind, executionId: e.id } : {}), ...(out.data ? { data: out.data } : {}) });
   }
 
   /** Unified verb → agent-mc-world tool call. Argument errors throw ArgumentError (nothing sent). */
@@ -205,32 +218,49 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
   }
 
   protected async doResult(requestId: string): Promise<ActionReceipt | null> {
-    const known = this.receipts.get(requestId);
-    if (!known?.executionId || !this.client?.task) return null;
-    const t = this.client.task('task', known.executionId);
-    if (!t?.terminal) return null;
-    return this.receipt(requestId, known.verb, t.phase === 'completed' ? 'completed' : 'failed', `task ${known.executionId} ${t.phase}`, { executionId: known.executionId });
+    let known: MineflayerReceipt | undefined = this.receipts.get(requestId);
+    if (!known?.executionId) {
+      const record = this.client?.request?.(requestId);
+      if (record?.request_id !== requestId || record.status !== 'returned' || !record.outcome) return null;
+      known = this.fromOutcome(requestId, known?.verb ?? 'native', record.outcome);
+      if (known.terminal || !known.executionId) return known;
+    }
+    if (!this.client?.task || !['task', 'method', 'observation'].includes(known.executionKind ?? '')) return known;
+    const t = this.client.task(known.executionKind as 'task' | 'method' | 'observation', known.executionId);
+    if (!t?.terminal) return known;
+    return this.nativeReceipt(requestId, known.verb, t.phase === 'completed' ? 'completed' : t.phase === 'unknown' ? 'unknown' : 'failed',
+      `${known.executionKind} ${known.executionId} ${t.phase}`, { executionKind: known.executionKind, executionId: known.executionId });
   }
 
   protected async doStop(reason: string, requestId = newRequestId('stop')): Promise<ActionReceipt> {
-    const out = await this.call(`${this.prefix}_stop`, {}, AbortSignal.timeout(10_000));
-    return this.fromOutcome(requestId, 'stop', out.failed ? out : { ...out, execution: undefined, text: out.text || reason });
+    const out = await this.call(`${this.prefix}_stop`, {}, requestId, AbortSignal.timeout(10_000));
+    return this.fromOutcome(requestId, 'stop', { ...out, text: out.text || reason });
   }
 
   async snapshot(): Promise<BodySnapshot> {
     const st = this.client?.status();
-    const facts = (st?.facts ?? null) as { parts?: Array<{ key: string; text: string }>; text?: string; world?: { key?: string | null; dimensionType?: string | null } } | null;
+    const facts = (st?.facts ?? null) as { parts?: Array<{ key: string; text: string }>; text?: string;
+      performanceActivity?: {mode: string; observedAt: number};
+      world?: { key?: string | null; dimensionType?: string | null }; experience?: { observation?: OperationObservation | null } } | null;
+    const source = facts?.experience?.observation;
+    const { sampledAt, current } = observation(source?.at, this.now(), source ?? {});
     const part = (k: string) => facts?.parts?.find(x => x.key === k)?.text ?? null;
     const place = part('place'), body = part('body'), life = part('deathLifecycle');
     const pos = place ? /格 \((-?\d+), (-?\d+), (-?\d+)\)/.exec(place) : null;
     const hp = body ? /生命 (\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?/.exec(body) : null;
     const food = body ? /饥饿 (\d+)\/20/.exec(body) : null;
-    let lifeState: BodySnapshot['lifeState'] = facts ? 'alive' : 'unknown';
+    // Untimed hints can still be displayed, but empty sampledAt prevents verification.
+    const health = source ? current?.health ?? null : hp ? Number(hp[1]) : null;
+    let lifeState: BodySnapshot['lifeState'] = health === null ? 'unknown' : health > 0 ? 'alive' : 'dead';
     try { const l = life ? JSON.parse(life) as { phase?: string } : null; if (l?.phase && l.phase !== 'alive') lifeState = 'dead'; } catch { /* keep */ }
-    return { sampledAt: this.now().toISOString(), lifeState,
-      position: pos ? { x: Number(pos[1]), y: Number(pos[2]), z: Number(pos[3]) } : null,
-      dimension: facts?.world?.dimensionType ?? null, health: hp ? Number(hp[1]) : null, maxHealth: hp?.[2] ? Number(hp[2]) : null,
-      food: food ? Number(food[1]) : null, inventory: part('inventoryIds'), entities: part('players'),
+    const activity = facts?.performanceActivity;
+    return { sampledAt, lifeState,
+      ...(activity && current && Math.abs(Date.parse(sampledAt) - activity.observedAt) <= 1500
+        ? { workPending: activity.mode !== 'idle' } : {}),
+      position: source ? current?.position ?? null : pos ? { x: Number(pos[1]), y: Number(pos[2]), z: Number(pos[3]) } : null,
+      dimension: source ? current?.dimension ?? null : facts?.world?.dimensionType ?? null, health,
+      maxHealth: hp?.[2] && (!source || current) ? Number(hp[2]) : null,
+      food: source ? current?.food ?? null : food ? Number(food[1]) : null, inventory: current?.inventory ?? null, entities: part('players'),
       text: facts?.parts?.map(x => x.text).join('\n') ?? facts?.text ?? null, raw: facts };
   }
 
@@ -238,15 +268,16 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
   private onEnvelope(env: MineflayerEnvelope, facts: () => unknown): void {
     this.lastFacts = facts;
     const { kind, data, severity } = classifyMineflayerEvent(env, this.options.username);
+    if (data.transcript === true) data.listenerId = this.identity()?.bodyId;
     if (kind === 'connection' && data.connected === false && this.state === 'ready') this.state = 'reconnecting';
     if (kind === 'death') this.state = this.state === 'ready' ? 'dead' : this.state;
     if (kind === 'respawn' && this.state === 'dead') this.state = 'ready';
     const exec = env.execution;
     if (exec?.terminal) {
-      for (const r of this.receipts.values()) if (r.executionId === exec.id && !r.terminal) {
-        const status = exec.phase === 'completed' ? 'completed' : 'failed';
-        this.receipts.set(r.requestId, this.receipt(r.requestId, r.verb, status, env.text, { executionId: exec.id }));
-        if (status === 'completed') this.counters.completed++; else this.counters.failed++;
+      for (const r of this.receipts.values()) if ((r as MineflayerReceipt).executionKind === exec.kind && r.executionId === exec.id && (!r.terminal || r.status === 'unknown')) {
+        const status = exec.phase === 'completed' ? 'completed' : exec.phase === 'unknown' ? 'unknown' : 'failed';
+        this.receipts.set(r.requestId, this.nativeReceipt(r.requestId, r.verb, status, env.text, { executionKind: exec.kind, executionId: exec.id }));
+        if (status === 'completed') this.counters.completed++; else if (status === 'unknown') this.counters.unknown++; else this.counters.failed++;
       }
     }
     this.emit({ kind, at: env.ts, text: env.text, data, ...(severity ? { severity } : {}), ...(exec ? { execution: exec } : {}), raw: env, facts });
@@ -257,22 +288,35 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
 export function classifyMineflayerEvent(env: MineflayerEnvelope, self: string): { kind: BodyEventKind; data: Record<string, unknown>; severity?: 1 | 2 | 3 } {
   const sub = env.type.slice(env.type.indexOf('.') + 1);
   const meta = env.meta ?? {};
-  const uname = typeof meta.uname === 'string' ? meta.uname : null;
   const base: Record<string, unknown> = { bodyType: env.type, ...(env.cursor !== undefined ? { cursor: env.cursor } : {}) };
   if (env.execution) {
-    return { kind: env.execution.terminal ? 'action_result' : 'action_progress', data: { ...base, executionId: env.execution.id, phase: env.execution.phase } };
+    return { kind: env.execution.terminal ? 'action_result' : 'action_progress', data: { ...base, executionKind: env.execution.kind, executionId: env.execution.id, phase: env.execution.phase } };
   }
   switch (sub) {
     case 'chat': {
-      if (meta.channel === 'system' || meta.channel === 'actionbar' || !uname) return { kind: 'system_message', data: { ...base, channel: meta.channel ?? 'system' } };
-      const whisper = /^\[MC 私聊\]/.test(env.text);
-      return { kind: whisper ? 'whisper' : 'chat', data: { ...base, player: uname, self: uname === self, whisper, voice: /附近语音/.test(env.text) },
-        ...(whisper && uname !== self ? {} : { severity: 1 as const }) };
+      const legacy = meta.channel === undefined && meta.direction === undefined && meta.outgoing === undefined
+        ? /^(?:\[MC:[\p{L}\p{N}_.-]{1,64}\]\s+)?\[MC 私聊(发出)?\]/u.exec(env.text) : null;
+      const speaker = chatIdentity(legacy?.[1] ? { ...meta, outgoing: true } : meta, self);
+      const whisper = meta.channel === 'private' || !!legacy;
+      if (meta.channel === 'system' || meta.channel === 'actionbar' || (!speaker.uname && !whisper))
+        return { kind: 'system_message', data: { ...base, channel: meta.channel ?? 'system' } };
+      // The formatted chat line can contain arbitrary player text. Only the
+      // SDK's typed transcript envelope identifies a voice observation.
+      const voice = !speaker.outgoing && meta.channel === 'nearby-voice' && meta.transcript === true
+        && typeof meta.utteranceId === 'string' && !!meta.utteranceId;
+      const original = meta.source === 'simple-voice-chat/asr' ? meta.observedAt
+        : (meta.speakerOrigin as {observedAt?: unknown} | undefined)?.observedAt;
+      const stamp = voice && (meta.source === 'simple-voice-chat/asr' || meta.source === 'mcagent:voice/nearby_voice')
+        ? { source: meta.source, transcript: true, untrusted: true, speakerId: meta.senderUuid,
+            utteranceId: meta.utteranceId, messageId: meta.utteranceId, worldKey: meta.deliveryWorldKey,
+            observedAt: typeof original === 'string' ? Date.parse(original) : original } : {};
+      return { kind: whisper ? 'whisper' : 'chat', data: { ...base, ...speaker, ...stamp, ...(whisper ? { channel: 'private' } : {}), whisper, voice },
+        ...(whisper && !speaker.outgoing ? {} : { severity: 1 as const }) };
     }
-    case 'chat.sent': return { kind: 'chat', data: { ...base, player: self, self: true }, severity: 1 };
+    case 'chat.sent': return { kind: 'chat', data: { ...base, ...chatIdentity({ ...meta, uname: self, outgoing: true }, self) }, severity: 1 };
     case 'client.message': return { kind: 'system_message', data: { ...base, channel: 'system' } };
-    case 'enter': return { kind: 'player_join', data: { ...base, player: uname } };
-    case 'leave': return { kind: 'player_leave', data: { ...base, player: uname } };
+    case 'enter': return { kind: 'player_join', data: { ...base, ...chatIdentity(meta, self) } };
+    case 'leave': return { kind: 'player_leave', data: { ...base, ...chatIdentity(meta, self) } };
     case 'client.disconnected': return { kind: 'connection', data: { ...base, connected: false } };
     case 'lifecycle': return { kind: 'lifecycle', data: base };
     case 'combat': case 'reflex': return { kind: 'combat', data: base };

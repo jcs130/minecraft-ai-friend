@@ -1,6 +1,23 @@
 import { expect, it } from 'vitest';
 import { methodHarness } from './method-harness.ts';
 
+it('exposes the original checkpoint independently of a later claim to the pack', () => {
+  const h = methodHarness('1.21.1');
+  const w = h.world as any;
+  try {
+    const criterion = 'the current attempt reports ready';
+    w.setGoal({add:{text:'准备出发',plan:[{do:'准备',verify:criterion}]}});
+    let checkpoint;
+    w.extensionGoalRejection = (...args: unknown[]) => {
+      checkpoint = args[4];
+      return '缺当前场次回执';
+    };
+    expect(w.setGoal({milestone:{slot:1,step:1,judgment:'工具已带齐'}})).toContain('缺当前场次回执');
+    expect(checkpoint).toEqual({do:'准备',judgment:criterion,claim:'工具已带齐'});
+    expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+  } finally { h.close(); }
+});
+
 it('binds server attempts without accepting a forged run, isolates later attempts, and honours server verification', async () => {
   const h=methodHarness('1.21.1');
   const w=h.world as any;

@@ -12,6 +12,17 @@ import {
 import { SvcHearing, type VoiceTranscript } from '../core/svc-hearing.ts';
 import { SimpleVoiceChatLane } from '../core/simple-voice-chat-lane.ts';
 import { applyServerProfile } from '../core/server-profiles.ts';
+import { MINECRAFT_DEFAULTS } from '../core/config.ts';
+
+it('publishes voice defaults without enabling a second transcriber or starting Whisper for raw WAV',()=>{
+  const defaults=MINECRAFT_DEFAULTS.simpleVoiceChat;
+  expect(defaults).toMatchObject({preferServerTranscripts:false,asr:{protocol:'whisper'}});
+  const raw={...defaults,enabled:true,transcriptionEndpoint:'http://127.0.0.1:12345/v1/asr',
+    asr:{...defaults.asr,protocol:'wav-http' as const,model:'file',executable:'file'}};
+  expect(resolveSvcAsrPlan(raw)).toMatchObject({mode:'external',canSpawnLocal:false,hearingEnabled:true});
+  expect(resolveSvcAsrPlan({...raw,transcriptionEndpoint:'https://example.org/v1/asr'}).hearingEnabled).toBe(false);
+  expect(resolveSvcAsrPlan({...raw,asr:{...raw.asr,mode:'off'}}).hearingEnabled).toBe(false);
+});
 
 class FakeChildProcess extends EventEmitter implements SvcAsrProcessLike {
   exitCode: number | null = null;

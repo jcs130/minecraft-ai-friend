@@ -16,7 +16,7 @@ export function normalizePriority(p: PriorityInput | undefined): number {
 const ALLOWED: Record<IntentState, readonly IntentState[]> = {
   queued: ['active', 'paused', 'cancelled'],
   active: ['done', 'failed', 'paused', 'queued', 'cancelled'],
-  paused: ['queued', 'cancelled'],
+  paused: ['queued', 'cancelled', 'done', 'failed'],
   done: [], cancelled: [], failed: [],
 };
 
@@ -24,7 +24,7 @@ export type IntentListener = (intent: Intent, from: IntentState | null) => void;
 
 /**
  * Intent queue and state machine. One intent is `active` at a time (the body is exclusive).
- * Optional JSON persistence; on reload an interrupted `active` intent returns to `queued`.
+ * Only an interrupted plan with no in-flight action may return to the queue on restart.
  */
 export class IntentManager {
   private readonly intents = new Map<string, Intent>();
@@ -42,7 +42,8 @@ export class IntentManager {
     const at = this.now();
     const intent: Intent = { id: `int_${randomUUID()}`, goal, priority: normalizePriority(input.priority),
       constraints: structuredClone(input.constraints ?? {}), hostRef: input.hostRef ?? null, owner: input.owner ?? null, state: 'queued', reason: null,
-      createdAt: at, updatedAt: at, startedAt: null, endedAt: null, plan: null, stepIndex: 0, attempts: 0, result: null };
+      createdAt: at, updatedAt: at, startedAt: null, endedAt: null, plan: null, stepIndex: 0, attempts: 0, result: null,
+      pending: null, goalCompleted: false };
     this.intents.set(intent.id, intent);
     this.changed(intent, null);
     return intent;
@@ -59,15 +60,22 @@ export class IntentManager {
       .slice(0, options.limit ?? 50).map(i => structuredClone(i));
   }
   active(): Intent | null { return [...this.intents.values()].find(i => i.state === 'active') ?? null; }
+  blocked(): boolean { return [...this.intents.values()].some(i => i.state === 'paused' && !!i.pending); }
   next(): Intent | null {
+    if (this.blocked()) return null;
     return [...this.intents.values()].filter(i => i.state === 'queued')
       .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))[0] ?? null;
   }
 
-  transition(id: string, to: IntentState, changes: Partial<Pick<Intent, 'reason' | 'result' | 'plan' | 'stepIndex' | 'attempts'>> = {}): Intent {
+  transition(id: string, to: IntentState, changes: Partial<Pick<Intent, 'reason' | 'result' | 'plan' | 'stepIndex' | 'attempts' | 'pending'>> = {}): Intent {
     const intent = this.intents.get(id);
     if (!intent) throw new Error(`Unknown intent ${id}`);
     const from = intent.state;
+    if (from === 'paused' && (to === 'done' || to === 'failed') && !intent.pending)
+      throw new Error('Only a pending receipt may settle a paused intent');
+    if (intent.pending && changes.pending !== null && to !== 'paused' && to !== 'active')
+      throw new Error('Unresolved body receipt: reconcile the original request first');
+    if (to === 'active' && this.blocked()) throw new Error('Unresolved body receipt');
     if (from !== to && !ALLOWED[from].includes(to)) throw new Error(`Intent ${id} cannot go from ${from} to ${to}`);
     if (to === 'active' && from !== 'active' && this.active()) throw new Error('Another intent is already active');
     const at = this.now();
@@ -82,6 +90,8 @@ export class IntentManager {
     const intent = this.intents.get(id);
     if (!intent) throw new Error(`Unknown intent ${id}`);
     if (TERMINAL_STATES.includes(intent.state)) throw new Error(`Intent ${id} is ${intent.state}`);
+    if (intent.pending && (patch.goal !== undefined || patch.constraints !== undefined))
+      throw new Error('Unresolved body receipt: reconcile the original request first');
     if (intent.state === 'active' && (patch.goal !== undefined || patch.constraints !== undefined))
       throw new Error('Pause the active intent before changing its goal or constraints');
     if (patch.goal !== undefined) {
@@ -120,7 +130,17 @@ export class IntentManager {
     try { raw = readFileSync(file, 'utf8'); } catch { return; }
     const parsed = JSON.parse(raw) as { intents?: Intent[] };
     for (const i of parsed.intents ?? []) {
-      if (i.state === 'active') { i.state = 'queued'; i.reason = 'interrupted by restart'; }
+      if (i.state === 'active') {
+        // Legacy files had no dispatch marker. A saved plan could already be running.
+        if (i.pending === undefined && i.plan && i.stepIndex < i.plan.length)
+          i.pending = { requestId: '', phase: 'unknown', retryAllowed: false };
+        if (i.pending) {
+          i.pending.phase = 'unknown';
+          i.state = 'paused';
+          i.reason = 'interrupted by restart; reconcile the original request before resuming';
+        } else { i.state = 'queued'; i.reason = 'interrupted by restart'; }
+      }
+      i.goalCompleted = false;
       i.owner ??= null;
       this.intents.set(i.id, i);
     }

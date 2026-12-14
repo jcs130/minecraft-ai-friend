@@ -66,9 +66,10 @@ export class HarnessRuntime implements HarnessApi {
    * the executor drives it through `bodyAdapterPort`. Planner and gateway read its capabilities.
    */
   attachBody(body: BodyAdapter | null, options: { execute?: boolean } = {}): void {
+    this.executor.bindBody(body && options.execute !== false ? bodyAdapterPort(body) : null);
     this.offBody?.(); this.offBody = null;
     this.bodyAdapter = body;
-    if (!body) { this.executor.bindBody(null); return; }
+    if (!body) return;
     this.offBody = body.subscribe(e => {
       if (e.kind === 'safety' || (e.kind === 'lifecycle' && e.severity >= 2) || e.kind === 'connection') {
         this.events.emit({ kind: e.kind === 'safety' ? 'safety' : 'body', severity: e.kind === 'safety' ? 3 : 2, at: e.at, text: e.text.slice(0, 200),
@@ -78,7 +79,6 @@ export class HarnessRuntime implements HarnessApi {
       const { event, facts } = toMcEvent(e, body);
       this.observe(event, facts);
     });
-    if (options.execute !== false) this.executor.bindBody(bodyAdapterPort(body));
   }
   body(): BodyAdapter | null { return this.bodyAdapter; }
 
@@ -102,12 +102,12 @@ export class HarnessRuntime implements HarnessApi {
       return;
     }
     if (from === intent.state) return; // progress within active: visible in summary, not pushed
-    const needsHost = intent.state === 'paused' && !!intent.reason && /^No planner|not allowed|Too many|Step not supported|safety halt/.test(intent.reason);
+    const needsHost = intent.state === 'paused' && (!!intent.pending || (!!intent.reason && /^No planner|not allowed|Too many|Step not supported|safety halt/.test(intent.reason)));
     const severity: 1 | 2 | 3 = intent.state === 'failed' || needsHost ? 3 : intent.state === 'done' ? 2 : 1;
-    const label = { queued: '排队', active: '开始执行', paused: '暂停', done: '完成', cancelled: '取消', failed: '失败' }[intent.state];
+    const label = { queued: '排队', active: '开始执行', paused: '暂停', done: '完成（步骤已执行，游戏目标待验收）', cancelled: '取消', failed: '失败' }[intent.state];
     this.events.emit({ kind: 'intent_state', severity, intentId: intent.id,
       text: `意图${label}：${intent.goal}${intent.reason ? `（${intent.reason.slice(0, 80)}）` : ''}`,
-      data: { from, state: intent.state, needsHost } });
+      data: { from, state: intent.state, needsHost, goalCompleted: false, ...(intent.pending ? { pending: intent.pending } : {}) } });
     if (TERMINAL_STATES.includes(intent.state)) this.reflect({ kind: 'intent_ended', intent, events: this.events.recent(5, 2) });
   }
 
@@ -163,7 +163,7 @@ export class HarnessRuntime implements HarnessApi {
   }
 
   async pause(intentId?: string, reason = 'paused by host'): Promise<Intent | null> {
-    if (!intentId) { this.executor.setPaused(true); return null; }
+    if (!intentId) { await this.executor.setPaused(true); return null; }
     const intent = this.require(intentId);
     if (intent.state === 'active') await this.executor.interrupt('paused', reason, intentId);
     else if (intent.state === 'queued') this.intents.transition(intentId, 'paused', { reason });
@@ -172,9 +172,13 @@ export class HarnessRuntime implements HarnessApi {
   }
 
   async resume(intentId?: string): Promise<Intent | null> {
-    if (!intentId) { this.executor.setPaused(false); return null; }
+    if (!intentId) {
+      if (this.intents.blocked()) throw new Error('Unresolved body receipt; resume the specific intent to reconcile');
+      await this.executor.setPaused(false); return null;
+    }
     const intent = this.require(intentId);
     if (intent.state !== 'paused') throw new Error(`Intent ${intentId} is ${intent.state}, not paused`);
+    if (intent.pending) return this.executor.reconcile(intentId);
     this.intents.transition(intentId, 'queued', { reason: null });
     this.executor.pump();
     return this.intents.get(intentId);
@@ -212,6 +216,7 @@ export class HarnessRuntime implements HarnessApi {
 
   async close(): Promise<void> {
     await this.executor.close();
+    this.offBody?.(); this.offBody = null;
     await this.workers.close();
     await this.options.memory?.close();
   }

@@ -642,19 +642,23 @@ export function isStepReady(plan: GoalPlan, stepIndex: number): boolean {
   if (step.dependsOn?.length) {
     return step.dependsOn.every((dep) => {
       const idx = resolveDependencyIndex(plan, dep);
-      return idx >= 0 && plan.steps[idx]!.state !== 'pending';
+      return idx >= 0 && countsAsProgress(plan.steps[idx]!);
     });
   }
   if (hasDag(plan)) return true;
   for (let i = 0; i < stepIndex; i++) {
-    if (plan.steps[i]!.state === 'pending') return false;
+    if (!countsAsProgress(plan.steps[i]!)) return false;
   }
   return true;
 }
 
+function countsAsProgress(step: GoalPlanStep) {
+  return step.state !== 'pending' && !judgmentNeedsReview(step);
+}
+
 export function completedGoalSteps(plan: GoalPlan): number {
-  if (hasDag(plan)) return plan.steps.filter(s => s.state !== 'pending').length;
-  const first = plan.steps.findIndex((step) => step.state === 'pending');
+  if (hasDag(plan)) return plan.steps.filter(countsAsProgress).length;
+  const first = plan.steps.findIndex(step => !countsAsProgress(step));
   return first < 0 ? plan.steps.length : first;
 }
 
@@ -662,7 +666,7 @@ export function goalPlanSummary(plan: GoalPlan): { completed: number; total: num
   const completed = completedGoalSteps(plan);
   if (!hasDag(plan)) return { completed, total: plan.steps.length, next: plan.steps[completed] ?? null };
   const readyIdx = plan.steps.findIndex((_, idx) => isStepReady(plan, idx));
-  const next = readyIdx >= 0 ? plan.steps[readyIdx]! : (plan.steps.find(s => s.state === 'pending') ?? null);
+  const next = readyIdx >= 0 ? plan.steps[readyIdx]! : (plan.steps.find(s => !countsAsProgress(s)) ?? null);
   return { completed, total: plan.steps.length, next };
 }
 
@@ -778,7 +782,7 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
   }
 
   const summary = goalPlanSummary(plan);
-  const ready = summary.completed === summary.total && blocker === null;
+  const ready = summary.completed === summary.total && blocker === null && !plan.steps.some(s => s.blocker);
   if (!ready) plan.readyAnnounced = false;
   if (ready && !plan.readyAnnounced) {
     plan.readyAnnounced = true;
@@ -818,6 +822,74 @@ function reportsUnfinishedOutcome(note: string): boolean {
     || /(?:缺(?:少)?(?:材料|物资)|还需|尚需|仍需|有待|待)(?:补充|补齐|收尾|补装|补建|施工|完工|核验|验收)$/u.test(result);
 }
 
+// An entrance sighting can answer a survey question. It does not establish
+// entry. Interpret explicit contradictions only for a step requiring access;
+// the model's account remains a judgment, never independent verification.
+function accessUnresolved(step: GoalPlanStep, note: string): boolean {
+  const access = /进入|探入|深入|穿过|穿越|(?:探索|探查|抵达|到达).{0,28}(?:内部|深处|内侧)|\b(?:enter|go inside|explore .{0,24}interior|reach .{0,24}inside)\b/iu;
+  const inspect = /是否|能否|可否|能不能|有没有|检查.{0,12}(?:阻塞|障碍|通行)|\b(?:whether|check if|assess access)\b/iu;
+  const criterion = access.test(step.do) || inspect.test(step.do) ? step.do : step.judgment ?? '';
+  const entryAt = criterion.search(access);
+  const questionAt = criterion.search(inspect);
+  if (entryAt < 0 || (questionAt >= 0 && questionAt < entryAt)) return false;
+
+  const cannotEnter = /(?:无法|不能|未能|尚未|没能|没有|还没|未)(?:继续|再|顺利)?(?:进入|深入|通行|通过|穿过|进去|入内|前进)|进不去|\b(?:could not|cannot|unable to|couldn't) (?:enter|proceed|go (?:inside|deeper))\b/iu;
+  const obstructed = /(?:入口|通道|门口|去路)(?:处|仍|还|依然){0,2}(?:被.{0,20})?(?:阻挡|堵住|挡住|拦住|封住|封锁|堵塞|封闭|受阻)|\bentrance (?:was |is )?(?:blocked|sealed)\b/iu;
+  const outside = /(?:抵达|到达|来到|找到|发现|看见|只到|仅到).{0,20}(?:入口|门口|外侧)|\b(?:reached|found) (?:the )?entrance\b/iu;
+  const entered = /(?:已|成功|顺利|实际|绕行|改道|并)(?:经|从.{1,16})?(?:进入|深入|穿过|穿越|探入|探索了?内部)|(?:探查|探索).{0,18}(?:内部|深处).{0,8}(?:完成|完毕)|\b(?:entered|went inside|explored the interior)\b/iu;
+  let result: 'unknown' | 'outside' | 'inside' = 'unknown';
+  for (const part of note.split(/[，,。；;！!\n]|(?:但是?|随后|后来|最终|\bbut\b)/iu)) {
+    if (cannotEnter.test(part) || obstructed.test(part)) {
+      result = 'outside';
+    } else if (entered.test(part)
+      && !/(?:计划|准备|打算|需要|还需|尝试|未能|尚未|没有|未成功|\bnot\b)/iu.test(part)) {
+      result = 'inside';
+    } else if (result === 'unknown' && outside.test(part)) {
+      result = 'outside';
+    }
+  }
+  return result === 'outside';
+}
+
+// Arrival, sending an invite, getting a reply and actually setting off are
+// separate milestones. Reject an explicit mismatch, never infer consent.
+function missingSocialResult(step: GoalPlanStep, note: string): string | null {
+  const criterion = step.judgment ?? '';
+  const survey = /(?:是否|有没有|能否|有无).{0,14}(?:答复|回复|回应|回话|出发|同行)|\b(?:whether|check if)\b/iu;
+  if (survey.test(criterion) || survey.test(step.do)) return null;
+  const travel = /(?:一起|一同|共同|结伴|同行|两人|双方).{0,6}(?:走到|前往|移动|出发|抵达|到达|上路)|\b(?:set off|travel(?:led)?|depart(?:ed)?) together\b/iu;
+  const exchange = /(?:收到|等到|等待|听到|听取|对方|有人|玩家).{0,10}(?:回复|回应|回话|答复|回答|确认)|已交流|相互交流|双方对话|商量好|达成一致|\b(?:reply from|receive .{0,8}reply|conversation)\b/iu;
+  const send = /(?:发送|发出).{0,8}(?:消息|问候|私聊)|邀约|邀请|打招呼|问候|说话|\b(?:invite|greet|say hello)\b/iu;
+  const required = travel.test(criterion) || exchange.test(criterion) || send.test(criterion) ? criterion : step.do;
+  const journey = travel.test(required) && !/(?:同意|约定|约好|商量|答应|计划|邀请).{0,10}(?:同行|一起|共同|结伴|出发)/u.test(required);
+  const reply = exchange.test(required);
+  if (!journey && !reply && !send.test(required)) return null;
+
+  const nearby = /贴近|接近|靠近|走近|身边|在场|在附近|看见|看到|视野出现|\b(?:nearby|approached|next to)\b/iu.test(note);
+  const invited = /已.{0,6}(?:邀请|邀约|发出|打招呼|问候)|已发(?:送|了|出)|发了|\b(?:invited|sent|greeted)\b/iu.test(note);
+  const waiting = /(?:等(?!到)|尚未|还没|未|没有|没等到).{0,12}(?:回复|答复|回应|回话|回答|答应)|\b(?:waiting for .{0,10}reply|no (?:reply|response))\b/iu.test(note);
+  const answered = note.split(/[，,。；;！!\n]|(?:但是?|随后|后来|最终|\bbut\b)/iu).some(part =>
+    !/(?:等待|未|还没|没有|等他|等她|等对方|\bnot\b)/iu.test(part)
+    && /(?:回复|回话|回答|答复|回应)(?:了|说|道|[：:])|(?:收到|等到|听到|已有|已给出).{0,8}(?:回复|回应|答复)|已(?:经)?(?:交流|沟通|对话)|答应|拒绝|明确同意|\b(?:replied|responded|declined)\b/iu.test(part));
+  if (journey) {
+    const planned = /约好|同意|答应|准备|计划|等.{0,8}出发|还没出发|尚未出发|\bagreed to\b/iu;
+    const moved = /(?:已经?|实际|随后|正在)(?:同行|(?:一起|一同|结伴|共同)(?:走|移动|出发|抵达|到达))|(?:同行|走了|移动了?)\s*\d+\s*格|\b(?:travelled|departed|set off) together\b/iu;
+    if ((nearby || invited || waiting || planned.test(note)) && !moved.test(note)) return '结伴出发或同行的实际进展';
+  } else if (reply) {
+    if ((nearby || invited || waiting) && !answered) return '对方的实际回应，走近或发出邀约不足以证明已交流';
+  } else if (nearby && !invited && !answered && !/发言|说了|问了|说过|打了招呼|聊了/u.test(note)) {
+    return '实际发言，走近并不代表已打招呼';
+  }
+  return null;
+}
+
+/** Old checkpoints retain the original text and can be repaired with reopen. */
+export function judgmentNeedsReview(step: GoalPlanStep): boolean {
+  if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
+  const note = step.evidence.note;
+  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note));
+}
+
 export function recordGoalJudgment(
   plan: GoalPlan,
   stepNumber: number,
@@ -839,6 +911,8 @@ export function recordGoalJudgment(
   }
   const trimmed = note.trim();
   if (!trimmed) return { ok: false, error: 'judgment 说明不能空' };
+  if (step.blocker) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步仍有阻塞记录，解除后用 resume 恢复再核验` };
+  if (judgmentNeedsReview(step)) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步原判断尚未达标，先用 reopen 重开该步` };
   const completed = completedGoalSteps(plan);
   if (completed === plan.steps.length) {
     return { ok: false, error: `本目标共 ${plan.steps.length} 步，均已有里程碑记录，没有下一步。`
@@ -851,7 +925,7 @@ export function recordGoalJudgment(
     if (!isStepReady(plan, index)) {
       const pendingDeps = (step.dependsOn ?? [])
         .map(d => ({ d, idx: resolveDependencyIndex(plan, d) }))
-        .filter(x => x.idx >= 0 && plan.steps[x.idx]!.state === 'pending')
+        .filter(x => x.idx >= 0 && !countsAsProgress(plan.steps[x.idx]!))
         .map(x => `第 ${x.idx + 1} 步「${plan.steps[x.idx]!.do}」`);
       return {
         ok: false,
@@ -869,6 +943,13 @@ export function recordGoalJudgment(
   }
   if (reportsUnfinishedOutcome(trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
+  }
+  if (accessUnresolved(step, trimmed)) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
+  }
+  const missing = missingSocialResult(step, trimmed);
+  if (missing) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步还缺${missing}。保留待办，按真实反馈登记，无需重复邀约` };
   }
   step.state = 'judged';
   step.evidence = { judgedAt: at, note: trimmed };
@@ -895,8 +976,9 @@ export function reopenGoalJudgment(
 export function goalPlanDoneIssue(plan: GoalPlan): string | null {
   // Older persisted plans may already have an incomplete judgment. Do not
   // rewrite history or silently discard the outstanding work at close.
-  const partial = plan.steps.findIndex(s => s.state === 'judged' && s.evidence && 'note' in s.evidence
-    && typeof s.evidence.note === 'string' && reportsUnfinishedOutcome(s.evidence.note));
+  const blocked = plan.steps.findIndex(s => s.blocker);
+  if (blocked >= 0) return `第 ${blocked + 1} 步仍有阻塞记录，解除后用 resume 恢复再核验`;
+  const partial = plan.steps.findIndex(judgmentNeedsReview);
   if (partial >= 0) return `第 ${partial + 1} 步判断仍有未完成项，用 reopen 重开该步后补齐并核验`;
   const summary = goalPlanSummary(plan);
   if (summary.completed < summary.total) {

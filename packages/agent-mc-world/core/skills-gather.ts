@@ -94,7 +94,10 @@ export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): v
     );
   }
   if (actual.name !== block) throw new SkillBlocked(
-    `${cellText(cell)} 实际是 ${actual.name}，需要 ${block}；没有改采别处`, [], 'local', 'target-not-ready',
+    `${cellText(cell)} 实际是 ${actual.name}，需要 ${block}；没有改采别处` +
+      (actual.name === 'farmland' && Object.hasOwn(CROP_MAX_AGE, block)
+        ? `。这是耕地，请先核对上一格 [${cell.x},${cell.y + 1},${cell.z}] 的作物和成熟度` : ''),
+    [], 'local', 'target-not-ready',
   );
 }
 

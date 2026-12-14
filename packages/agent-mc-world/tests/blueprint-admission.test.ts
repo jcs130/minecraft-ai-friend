@@ -13,7 +13,7 @@ describe('blueprint operation admission', () => {
   it('returns structured failures through the real handler without querying or mutating the catalogue',async()=>{
     const world=Object.create(MinecraftWorld.prototype) as any;
     Object.assign(world,{toolLog:(_name:string,_args:unknown,text:string)=>text,syncRealm:vi.fn(),blueprintQuery:vi.fn(()=> 'catalogue'),
-      extensionTools:()=>[],blueprintReadyDrafts:new Map(),blueprintStreams:new Map(),blueprints:{get:vi.fn(),save:vi.fn()},designInFlight:null});
+      extensionTools:()=>[],blueprintReadyDrafts:new Map(),blueprintStreams:new Map(),blueprints:{get:vi.fn(),save:vi.fn(), list:vi.fn(() => [])},designInFlight:null});
     const tool=world.tools().find((t:any)=>t.name==='mc_blueprint');
     for(const args of [{save:null},{unload:null},{design:null},{action:'design'},{op:'save'},
       {design:{key:'shelter',brief:'A home'}},{save:{key:'shelter'}},{save:{key:'shelter',append:true}},
@@ -21,14 +21,16 @@ describe('blueprint operation admission', () => {
       const result=await tool.handler(args,{role:'test'});
       expect(result).toMatchObject({failed:true,text:expect.any(String)});
     }
-    expect(world.blueprintQuery).not.toHaveBeenCalled();expect(world.blueprints.save).not.toHaveBeenCalled();
+    expect(world.blueprints.list).not.toHaveBeenCalled();expect(world.blueprintQuery).not.toHaveBeenCalled();expect(world.blueprints.save).not.toHaveBeenCalled();
     expect(world.blueprintStreams.size).toBe(0);expect(world.blueprintReadyDrafts.size).toBe(0);
     const read=await tool.handler({},{role:'test'});
     expect(typeof read==='string'?{text:read}:read).toMatchObject({text:'catalogue'});
   });
   it('retains blueprint rejection metadata through the native SDK outcome normalizer',async()=>{
     const body=Object.create(MinecraftWorld.prototype) as any;
-    Object.assign(body,{toolLog:(_name:string,_args:unknown,text:string)=>text,syncRealm:vi.fn(),blueprintQuery:vi.fn(()=> 'catalogue'),extensionTools:()=>[]});
+    Object.assign(body,{toolLog:(_name:string,_args:unknown,text:string)=>text,syncRealm:vi.fn(),blueprintQuery:vi.fn(()=> 'catalogue'),extensionTools:()=>[],
+      blueprints: {list: () => [{key:'tower',plan:{steps:[1,2]}}, {key:'unbound'}],
+        binding: (key:string) => key==='tower' ? {cursor:1,startedAt:1} : null, effectiveProgress: () => ({pct:50})}});
     const tool=body.tools().find((t:any)=>t.name==='mc_blueprint');
     const world={id:'fixture',tools:()=>[tool],start:async()=>{},stop:async()=>{},envPromptVars:async()=>({})};
     const dataDir=mkdtempSync(join(tmpdir(),'blueprint-admission-'));
@@ -41,7 +43,9 @@ describe('blueprint operation admission', () => {
         expect(reply.failed).toBe(true);expect(reply.control).toHaveProperty('requestId');
       }
       expect(body.blueprintQuery).not.toHaveBeenCalled();expect(body.syncRealm).not.toHaveBeenCalled();
-      expect((await client.call('mc_blueprint',{})).failed).not.toBe(true);
+      const reply=await client.call('mc_blueprint',{});
+      expect(reply.failed).not.toBe(true);
+      expect(reply.data?.blueprintProgress).toEqual([{key:'tower',cursor:1,total:2,percent:50,completed:false}]);
     }finally{await client.disconnect();rmSync(dataDir,{recursive:true,force:true});}
   });
   it('rejects hallucinated operation envelopes instead of silently listing empty blueprints', () => {

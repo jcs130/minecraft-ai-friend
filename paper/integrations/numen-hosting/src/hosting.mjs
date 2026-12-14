@@ -156,17 +156,23 @@ export class HostedRoles {
       if(receipt.id!==id || !['completed','partial','blocked','cancelled','unknown'].includes(receipt.state))
         throw fail('RECEIPT_INVALID','原动作回执不完整，结果未知。');
     } catch { receipt={id,state:'unknown',message:'动作是否执行尚未确认；查询原请求，不要换编号重试。'}; }
-    this.store.finish(row.id,id,receipt.state,receipt);
+    return this.recordReceipt(row.id,id,receipt);
+  }
+  recordReceipt(roleId,id,receipt) {
+    // A later response to a concurrent lookup or dispatch must not overwrite a terminal receipt.
+    const latest=this.store.request(roleId,id);
+    if(latest&&['completed','blocked','cancelled'].includes(latest.state)) return JSON.parse(latest.receipt);
+    this.store.finish(roleId,id,receipt.state,receipt);
     return receipt;
   }
   async reconcile(role,id) {
     const row=this.owned(role),old=this.store.request(row.id,opaqueId(id));
     if(!old) throw fail('REQUEST_NOT_FOUND','没有这个请求的本地记录。',404);
-    if(!['unknown','pending'].includes(old.state)) return JSON.parse(old.receipt);
+    if(!['unknown','pending','partial'].includes(old.state)) return JSON.parse(old.receipt);
     const receipt=await this.body.result(role,id);
     if(receipt.id!==id||!['completed','partial','blocked','cancelled','unknown'].includes(receipt.state))
       throw fail('RECEIPT_INVALID','服务端没有返回可核对的原请求结果。');
-    this.store.finish(row.id,id,receipt.state,receipt); return receipt;
+    return this.recordReceipt(row.id,id,receipt);
   }
   async expire(onlyId) {
     const results=await Promise.allSettled([...this.manual].map(async([id,lease])=>{

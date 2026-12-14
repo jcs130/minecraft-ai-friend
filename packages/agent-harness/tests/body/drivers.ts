@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../../../agent-mc-world/src/client/index.ts';
+import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from 'agent-mc-world/client';
 import { createRequire } from 'node:module';
 import { HostedRoles } from '../../../../paper/integrations/numen-hosting/src/hosting.mjs';
 import { PROTOCOL as HOSTED_PROTOCOL } from '../../../../paper/integrations/numen-hosting/src/protocol.mjs';
@@ -38,11 +38,11 @@ const { HostingStore } = createRequire(import.meta.url)('../../../../paper/integ
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 
 // ---------- mineflayer ----------
-export async function mineflayerDriver(): Promise<BodyDriver> {
+export async function mineflayerDriver(hearing?: BodyAdapter['hearing']): Promise<BodyDriver> {
   const dataDir = tmp('body-mf-');
   const fake = createFakeWorld({ username: 'Komi', completeAfterMs: 40 });
   const bodyKey = Object.freeze({ owner: 'test' });
-  const adapter = new MineflayerBodyAdapter({ username: 'Komi', bodyKey, serverId: 'fake-realm' });
+  const adapter = new MineflayerBodyAdapter({ username: 'Komi', bodyKey, serverId: 'fake-realm', hearing });
   const client = new MinecraftAgentClient({ dataDir, log: nullLogger(), eventObservers: [adapter.observer],
     bodyGate: { key: bodyKey, expose: () => false },
     cfg: { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'offline.invalid', username: 'Komi' } }, fake.world as never);
@@ -63,7 +63,7 @@ export async function mineflayerDriver(): Promise<BodyDriver> {
 // ---------- numen (hosted_body via numen-hosting) ----------
 const role = { ownerId: 'website-owner', serverId: 'test-world', roleUuid: '00000000-0000-0000-0000-0000000000a1',
   numenOwnerUuid: '00000000-0000-0000-0000-0000000000b2', name: 'Kirito' };
-export async function numenHostedDriver(): Promise<BodyDriver> {
+export async function numenHostedDriver(hearing?: BodyAdapter['hearing']): Promise<BodyDriver> {
   const dir = tmp('body-numen-');
   const store = new HostingStore(join(dir, 'host.sqlite'));
   const response = { protocol: HOSTED_PROTOCOL, roleUuid: role.roleUuid, serverId: role.serverId, name: role.name, bodyKind: 'numen', fenced: true };
@@ -76,16 +76,19 @@ export async function numenHostedDriver(): Promise<BodyDriver> {
     call: async (_r: unknown, args: { id: string; tool: string }) => { calls++; facts.workPending = true; return { id: args.id, state: 'partial', message: `dispatched ${args.tool}` }; },
     result: async (_r: unknown, id: string) => ({ id, state: 'completed', message: 'original result' }),
     observe: async () => ({ roleUuid: role.roleUuid, serverId: role.serverId, sampledAt: Date.now(), ready: true, text: 'Kirito stands in a meadow.' }),
-    facts: async () => ({ roleUuid: role.roleUuid, serverId: role.serverId, sampledAt: Date.now(), ...facts, position: [...facts.position] }),
+    facts: async () => ({ protocol: HOSTED_PROTOCOL, bodyKind: 'numen', ready: true, mode: 'harness', fenced: true,
+      name: role.name, epoch: hosting.status(role).epoch, worldKey: 'minecraft:overworld',
+      roleUuid: role.roleUuid, serverId: role.serverId, sampledAt: Date.now(), ...facts, position: [...facts.position] }),
     catalog: async () => ({ tools: ['lua', 'skill', 'todo', 'memory', 'guide', 'say'].map(name => ({ name, description: `native ${name}`, parameters: { type: 'object' } })) }),
   };
   let port: NumenBodyPort | null = null;
   const harness = { prepare: async () => {}, start: async (_r: unknown, o: { port: NumenBodyPort }) => { port = o.port; }, stop: async () => ({ stopped: true }) };
-  const hosting = new HostedRoles({ store, body, harness, profiles: undefined, now: Date.now });
+  const hosting = new HostedRoles({ store, body, harness, profiles: undefined, bodyControl: undefined, now: Date.now });
   await hosting.attach(role);
-  const state = await hosting.switch(role, 'harness', { runtime: 'configured-hub' });
+  const switchOptions = { runtime: 'configured-hub', handoff: false };
+  const state = await hosting.switch(role, 'harness', switchOptions);
   // The hosting service hands its harness exactly this port (numenCorePort bound to the epoch); the adapter wraps it.
-  const adapter = new NumenBodyAdapter({ port: port!, transport: 'numen-hosted', epoch: state.epoch, ownerId: role.numenOwnerUuid, pollMs: 0, resultPollMs: 0 });
+  const adapter = new NumenBodyAdapter({ port: port!, transport: 'numen-hosted', epoch: state.epoch, ownerId: role.numenOwnerUuid, pollMs: 0, resultPollMs: 0, hearing });
   return {
     name: 'numen-hosted', body: adapter, sent: () => calls,
     supported: { verb: 'chat', args: { text: '你好' } },
@@ -126,16 +129,16 @@ export function fakeMcbotServer(options: { companionUuid?: string } = {}) {
   };
   const conn = { _client: client as never };
   return {
-    conn, sent, toolCalls: () => sent.filter(m => m.kind === 'tool_call' && !['status', 'inventory'].includes(String(m.tool))).length,
+    conn, sent, reply, toolCalls: () => sent.filter(m => m.kind === 'tool_call' && !['status', 'inventory'].includes(String(m.tool))).length,
     finishJobs: () => { for (const j of jobs.splice(0)) reply({ kind: 'job_event', seq: j.seq, job_id: j.job, tool: j.tool, phase: 'done', text: `${j.tool} done`, data: {} }); },
     die: () => { alive = false; state('companion_state', '同伴死亡'); },
     system: (text: string) => reply({ kind: 'notice', text }),
   };
 }
-export async function numenMcbotDriver(): Promise<BodyDriver> {
+export async function numenMcbotDriver(hearing?: BodyAdapter['hearing']): Promise<BodyDriver> {
   const server = fakeMcbotServer();
   const port = new McbotNumenPort({ connection: server.conn, name: 'Asuna', serverId: 'qiandengji', timeoutMs: 2000 });
-  const adapter = new NumenBodyAdapter({ port, ownerId: '00000000-0000-0000-0000-0000000000d4', pollMs: 0, resultPollMs: 0 });
+  const adapter = new NumenBodyAdapter({ port, ownerId: '00000000-0000-0000-0000-0000000000d4', pollMs: 0, resultPollMs: 0, hearing });
   return {
     name: 'numen-mcbot', body: adapter, sent: () => server.toolCalls(),
     supported: { verb: 'move', args: { x: 1, y: 70, z: 1 } },
@@ -152,14 +155,15 @@ export async function numenMcbotDriver(): Promise<BodyDriver> {
 // ---------- Touhou Little Maid ----------
 export const MAID = 'e3228ffc-eb42-441d-a08c-3e5948a307e8';
 export const OWNER = 'fce37da4-0183-4f20-a160-3fe49d871878';
-export function fakeMaidServer() {
+export function fakeMaidServer(samples: { context?: Record<string, unknown>; inventory?: Record<string, unknown>; receipt?: Record<string, unknown>;
+  at?: (action: string) => string } = {}) {
   const bot = new EventEmitter() as EventEmitter & Record<string, any>;
   const client = new EventEmitter() as EventEmitter & Record<string, any>;
   bot._client = client; client.uuid = OWNER;
   const commands: string[] = [];
   let life = 'alive';
   const envelope = (action: string, requestId: string, data: Record<string, unknown>, ok = true) =>
-    ({ schema: 1, protocol: 'qiandengji-maids/v1', recipientUuid: OWNER, action, requestId, ok, sampledAt: new Date().toISOString(), ...(ok ? { data } : { error: String(data.error) }) });
+    ({ schema: 1, protocol: 'qiandengji-maids/v1', recipientUuid: OWNER, action, requestId, ok, sampledAt: samples.at?.(action) ?? new Date().toISOString(), ...(ok ? { data } : { error: String(data.error) }) });
   const send = (v: unknown) => queueMicrotask(() => client.emit('custom_payload', { channel: MAID_CHANNEL, data: Buffer.from(JSON.stringify(v)) }));
   // The bridge accepts the same /qdmaid command as a chat command (before the plugin transport is confirmed) or a plugin message.
   const handle = (command: string) => {
@@ -168,10 +172,12 @@ export function fakeMaidServer() {
     if (action === 'list') return send(envelope('list', w[2]!, { maids: [{ maidId: MAID, name: 'Sakuya' }] }));
     if (action === 'nearby') return send(envelope('nearby', w[2]!, { maids: [] }));
     const maidId = w[2]!, id = w[3]!;
-    if (action === 'receipt') return send(envelope('receipt', w[4]!, { maidId, operationId: id, action: 'speak', status: 'completed' }));
-    if (action === 'context') return send(envelope('context', id, { maidId, name: 'Sakuya', lifeState: life, dimension: 'minecraft:overworld', position: { x: 3, y: 65, z: 9 }, mode: 'follow' }));
+    if (action === 'receipt') return send(envelope('receipt', w[4]!, { maidId, operationId: id, action: 'speak', status: 'completed', ...samples.receipt }));
+    if (action === 'context') return send(envelope('context', id, { maidId, name: 'Sakuya', lifeState: life,
+      loaded: life === 'alive', dimension: 'minecraft:overworld', worldKey: 'minecraft:overworld', dimensionType: 'minecraft:overworld',
+      worldUuid: '00000000-0000-0000-0000-000000000123', instanceId: null, position: [3,65,9], mode: 'follow', ...samples.context }));
     if (action === 'make') return send(envelope('make', id, { maidId, operationId: id, action: 'make', actorId: OWNER, status: 'reserved', goalCompleted: false }));
-    if (action === 'inventory') return send(envelope('inventory', id, { maidId, usableSlotIndexes: [0, 1], slots: [] }));
+    if (action === 'inventory') return send(envelope('inventory', id, { maidId, usableSlotIndexes: [0, 1], slots: [], ...samples.inventory }));
     return send(envelope(action, id, { maidId }));
   };
   bot.chat = (text: string) => handle(text);
@@ -183,9 +189,9 @@ export function fakeMaidServer() {
     die: () => { life = 'dead'; send(envelope('lifecycle', 'death-1', { maidId: MAID, lifeState: 'dead', death: { name: 'Sakuya', position: { x: 3, y: 65, z: 9 } } })); },
     system: (text: string) => bot.emit('messagestr', text, 'system', null, null) };
 }
-export async function maidDriver(): Promise<BodyDriver> {
+export async function maidDriver(hearing?: BodyAdapter['hearing']): Promise<BodyDriver> {
   const server = fakeMaidServer();
-  const adapter = new MaidBodyAdapter({ connection: server.bot as never, serverId: 'qiandengji', timeoutMs: 2000 });
+  const adapter = new MaidBodyAdapter({ connection: server.bot as never, serverId: 'qiandengji', timeoutMs: 2000, hearing });
   return {
     name: 'maid', body: adapter, sent: () => server.writes(),
     supported: { verb: 'chat', args: { text: '欢迎回来' } },
@@ -199,7 +205,7 @@ export async function maidDriver(): Promise<BodyDriver> {
   };
 }
 
-export const DRIVERS: Array<[string, () => Promise<BodyDriver>]> = [
+export const DRIVERS: Array<[string, (hearing?: BodyAdapter['hearing']) => Promise<BodyDriver>]> = [
   ['mineflayer (agent-mc-world)', mineflayerDriver],
   ['numen hosted_body (numen-hosting)', numenHostedDriver],
   ['numen mcbot channel', numenMcbotDriver],

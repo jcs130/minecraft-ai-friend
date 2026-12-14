@@ -17,6 +17,19 @@ export function taskLevel(world: import('../contracts/world-scope.ts').WorldIden
   return JSON.stringify([world.key, world.uuid ?? null, world.instanceId ?? null]);
 }
 
+/** A known dimension change can invalidate a task even for a port that has
+ * no exact level key. Equal dimensions never establish equal level keys. */
+export function taskDimensionChanged(
+  before: MinecraftTaskVerificationInput['before'] | undefined,
+  live: MinecraftTaskVerificationInput['after'],
+): boolean {
+  const initial = before?.world?.dimensionType ?? before?.observation?.dimension;
+  if (!initial) return false;
+  if (before?.world?.dimensionType && live?.world?.dimensionType !== initial) return true;
+  const current = live?.world?.dimensionType ?? live?.observation?.dimension;
+  return !!current && current !== initial;
+}
+
 export interface StoredGoal {
   level?: string;
   goal: string;

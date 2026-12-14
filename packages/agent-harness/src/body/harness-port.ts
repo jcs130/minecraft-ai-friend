@@ -5,6 +5,7 @@
 import type { McEventLike, ObservedFacts } from 'agent-mc-memory';
 import type { BodyOutcome, BodyPort } from '../planner.ts';
 import type { ActionVerb, BodyAdapter, BodyCapabilities, BodyEvent } from './types.ts';
+import type { MineflayerReceipt } from './mineflayer.ts';
 import { ACTION_VERBS } from './types.ts';
 
 /** Step tool names: `body:<verb>` for unified verbs, `body:native:<name>` for body-specific operations. */
@@ -32,25 +33,35 @@ export function stepSupport(tool: string, caps: BodyCapabilities | null): string
   return null;
 }
 
+function outcome(r: MineflayerReceipt): BodyOutcome {
+  const failed = !['completed', 'accepted', 'unknown'].includes(r.status);
+  return {
+    text: failed || r.status === 'unknown' ? `[${r.status}] ${r.text}` : r.text,
+    requestId: r.requestId, executionId: r.executionId, status: r.status, retryAllowed: false,
+    ...(failed ? { failed: true } : {}), ...(r.status === 'unknown' ? { uncertain: true } : {}),
+    execution: { kind: r.executionKind ?? 'task', id: r.executionId ?? r.requestId, phase: r.status, terminal: r.terminal },
+  };
+}
+
 /**
  * BodyPort over a unified adapter. Accepts `body:<verb>` / `body:native:<name>` steps for every body and legacy agent-mc-world tool
  * steps (`mc_do` …) for the mineflayer body (routed as native `tool:` actions so they keep the exclusive bodyKey).
  */
 export function bodyAdapterPort(body: BodyAdapter): BodyPort {
   return {
-    async call(tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<BodyOutcome> {
-      if (LEGACY_STOP.test(tool) || tool === 'body:stop') {
-        const r = await body.stop('harness stop');
-        return { text: r.text, ...(r.status === 'completed' ? {} : { failed: true }) };
-      }
+    scope() {
+      const id = body.identity();
+      return JSON.stringify([body.kind, id?.bodyId, id?.ownerId, id?.world.serverId, id?.scope.realm, id?.scope.account, id?.scope.agent]);
+    },
+    async result(requestId, signal) { return outcome(await body.result(requestId, signal)); },
+    async call(tool, args, signal, requestId): Promise<BodyOutcome> {
+      if (LEGACY_STOP.test(tool) || tool === 'body:stop')
+        return outcome(requestId ? await body.act({ verb: 'stop', requestId }, signal) : await body.stop('harness stop'));
       const s = parseBodyStep(tool);
       const action = s ? { verb: s.verb, ...(s.name ? { name: s.name } : {}), args }
         : body.kind === 'mineflayer' ? { verb: 'native' as const, name: `tool:${tool}`, args } : null;
       if (!action) return { text: `step ${tool} is not supported by the ${body.kind} body`, failed: true };
-      const r = await body.act(action, signal);
-      if (r.status === 'accepted') return { text: r.text, execution: { kind: 'task', id: r.executionId ?? r.requestId, phase: 'accepted', terminal: false } };
-      if (r.status === 'completed') return { text: r.text, execution: { kind: 'task', id: r.executionId ?? r.requestId, phase: 'completed', terminal: true } };
-      return { text: `[${r.status}] ${r.text}`, failed: true };
+      return outcome(await body.act({ ...action, requestId }, signal));
     },
   };
 }
@@ -60,8 +71,11 @@ export function bodyAdapterPort(body: BodyAdapter): BodyPort {
  * Mineflayer events keep their original envelope + lazy facts; other bodies get an equivalent envelope with identity-derived facts.
  */
 export function toMcEvent(e: BodyEvent, body: BodyAdapter): { event: McEventLike; facts: () => ObservedFacts | null } {
-  if (e.bodyKind === 'mineflayer' && e.raw && typeof e.raw === 'object' && 'type' in (e.raw as object))
-    return { event: e.raw as McEventLike, facts: (e.facts as (() => ObservedFacts | null) | undefined) ?? (() => null) };
+  if (e.bodyKind === 'mineflayer' && e.raw && typeof e.raw === 'object' && 'type' in (e.raw as object)) {
+    const raw = e.raw as McEventLike;
+    const event = e.kind === 'chat' || e.kind === 'whisper' ? { ...raw, meta: { ...raw.meta, ...e.data } } : raw;
+    return { event, facts: (e.facts as (() => ObservedFacts | null) | undefined) ?? (() => null) };
+  }
   const id = body.identity();
   const facts = (): ObservedFacts | null => id ? { world: { key: id.world.worldKey ?? `${id.kind}:${id.world.serverId ?? 'unknown'}`, dimensionType: id.world.dimension },
     experience: { scope: id.scope } } : null;

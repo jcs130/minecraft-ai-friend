@@ -299,6 +299,28 @@ describe('server-bound positional SVC hearing',()=>{
       expect(f.deliver).not.toHaveBeenCalled();
     }finally{await f.lane.stop();}
   });
+  it.each(['nearby','positional'])('resumes %s hearing immediately on world change with the same socket and warm ASR',async kind=>{
+    const f=fixture(),pending=Promise.withResolvers<Response>();
+    const send=()=>f.send(kind==='nearby'?{kind,speakerUuid}:{kind});
+    try{
+      f.transmit.mockReturnValueOnce(pending.promise);send();
+      await vi.waitFor(()=>expect(f.transmit).toHaveBeenCalledOnce());
+      const before=f.lane.status().asr;
+      const signal=(f.transmit.mock.calls[0] as unknown as [string,RequestInit])[1].signal!;
+      const registrations=media.attach.mock.calls.length;
+      f.lane.onWorldChange();
+      expect(signal.aborted).toBe(true);
+      expect(f.lane.attached).toBe(true);
+      expect(f.lane.status().asr).toEqual(before);
+      send(); // The same channel and sequence numbers belong to the new world.
+      await vi.waitFor(()=>expect(f.deliver).toHaveBeenCalledOnce());
+      pending.resolve(Response.json({text:'old world'}));
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      expect(f.deliver).toHaveBeenCalledOnce();
+      expect(f.deliver.mock.calls[0]![0].text).toBe('hello');
+      expect(media.attach.mock.calls).toHaveLength(registrations);
+    }finally{await f.lane.stop();}
+  });
 });
 
 it('retains the authenticated socket through a missing destination column without authorizing media or duplicate handshakes',async()=>{

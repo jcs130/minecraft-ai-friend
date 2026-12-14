@@ -64,10 +64,19 @@ export function playerFacingAngle(observer: Entity, player: Entity): number | nu
 export class PlayerObservations {
   private bot: ObservationBot | null = null;
   private readonly players = new Map<number, PlayerState>();
+  // Last visible proximity survives only a short occlusion, never a change of body or world.
+  private readonly recentClose = new Map<string, { uuid: string; at: number }>();
+
+  recentEncounters(bot: ObservationBot, now: number): Array<{ name: string; uuid: string; at: number }> {
+    if (this.bot !== bot) return [];
+    return Array.from(this.recentClose, ([name, sample]) => ({ name, ...sample }))
+      .filter(sample => sample.at <= now && now - sample.at < 90_000);
+  }
   private readonly gestures = new Map<string, { name: string; lastAtMs: number; count: number; lastEmitAtMs: number | null }>();
 
   clear(): void {
     this.players.clear();
+    this.recentClose.clear();
     this.gestures.clear();
   }
 
@@ -77,6 +86,7 @@ export class PlayerObservations {
   }
 
   forgetPlayer(name: string): void {
+    this.recentClose.delete(name);
     for (const [id, player] of this.players) if (player.name === name) this.forget(id);
     for (const [key, gesture] of this.gestures) if (gesture.name === name) this.gestures.delete(key);
   }
@@ -103,6 +113,11 @@ export class PlayerObservations {
       if (!previous && distance > limits.enterRange) continue;
       present.add(id);
       const visible = canSeeEntity(bot, entity);
+      if (visible && distance <= limits.closeExitRange && entity.uuid) {
+        this.recentClose.delete(entity.username);
+        this.recentClose.set(entity.username, { uuid: entity.uuid, at: nowMs });
+        if (this.recentClose.size > 16) this.recentClose.delete(this.recentClose.keys().next().value!);
+      }
       const close = distance <= (previous?.close ? limits.closeExitRange : limits.closeRange);
       const position = { x: entity.position.x, y: entity.position.y, z: entity.position.z };
       const fact = (kind: PlayerObservation['kind']): PlayerObservation => ({ kind,

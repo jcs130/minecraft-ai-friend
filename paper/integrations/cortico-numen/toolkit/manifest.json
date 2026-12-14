@@ -1,6 +1,6 @@
 {
   "id": "cortico-numen-minecraft-lua",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "source": {
     "repository": "https://github.com/Pal-AI-Lab/Cortico",
     "release": "v0.2.20",
@@ -240,7 +240,7 @@
         "target",
         "until_targets"
       ],
-      "sha256": "e3ad572eb2af1f12581d43668b8934cdb6325a796bf54928ee38a9faa796d332"
+      "sha256": "cabe76a125a654173ec1ff410935712409c4b3d5f33a856d6f8e5181307f9c5f"
     },
     "tunnel": {
       "skill": [

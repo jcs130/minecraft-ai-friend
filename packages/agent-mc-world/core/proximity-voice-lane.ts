@@ -20,12 +20,14 @@ export interface ProximityVoiceConfig {
 export interface ProximityVoiceContext {
   bot: ProximityVoiceBot;
   generation: string;
-  world: {key: string | null; source?: string; revision?: number; observedAt?: string | null};
+  world: {key: string | null; uuid?: string | null; source?: string; revision?: number; observedAt?: string | null};
   /** Re-read authentication AND the native world identity during upload. */
   stillCurrent(): boolean;
   disableAutoSpeech(): void;
-  /** An already authenticated SVC client owns its socket, codec and incoming speech. */
+  /** An already authenticated SVC client owns its socket, codec and uploads. */
   nativeUpload?: ProximityVoiceClient['upload'];
+  /** Opt in to server captions alongside a native SVC transmitter. */
+  serverHearing?: boolean;
   /** Whether the server advertised the mcagent:voice plugin channel (used by mode:'auto'). */
   serverSupportsPluginVoice?: boolean;
   /** Optional attested nearby-text route, never a global/private fallback. */
@@ -96,6 +98,7 @@ export const PROXIMITY_VOICE_TOOL: Omit<ToolDef,'handler'> = {
 /** Separate I/O lane. Never acquires, pauses or cancels the game body or a host turn. */
 export class ProximityVoiceLane {
   private client: ProximityVoiceClient | null = null;
+  private captions: ProximityVoiceClient | null = null;
   private context: ProximityVoiceContext | null = null;
   private connectionKey = '';
   private readonly seen = new Set<string>();
@@ -148,6 +151,29 @@ export class ProximityVoiceLane {
     void this.save().catch(error=>{receipt.game={state:'unknown',reason:'Voice ledger persistence failed: '+String(error).slice(0,160)};this.options.changed(structuredClone(receipt));});
     this.options.changed(structuredClone(receipt));
   }
+  private syncNativeCaptions(context:ProximityVoiceContext) {
+    if(!context.nativeUpload || context.serverHearing!==true || context.serverSupportsPluginVoice!==true){
+      this.captions?.close();this.captions=null;
+      return;
+    }
+    if(this.captions){this.captions.refreshHearing?.();return;}
+    const live=this.context;
+    if(!live)return;
+    try{
+      this.captions=attachProximityVoice(context.bot,{
+        captionsOnly:true,seenUtterances:this.seen,
+        isAuthenticated:()=>this.context===live&&live.stillCurrent(),
+        onHearing:row=>this.options.hearing(row,structuredClone(live.world)),
+      });
+    }catch{
+      // Optional channel negotiation cannot cancel an active native upload.
+      this.captions=null;
+    }
+  }
+  serverHearingReady(): boolean {
+    const receiver=this.context?.nativeUpload?this.captions:this.client;
+    return receiver?.serverHearingReady?.()===true;
+  }
   sync() {
     const cfg = this.options.config();
     const enabled = cfg.mode !== 'off' && (cfg.mode === 'auto' ? cfg.enabled !== false : cfg.enabled);
@@ -157,7 +183,10 @@ export class ProximityVoiceLane {
       return;
     }
     const key=context?JSON.stringify([context.generation,context.world.key,context.world.revision,Boolean(context.nativeUpload)]):'';
-    if(key===this.connectionKey&&this.client&&context?.stillCurrent())return;
+    if(key===this.connectionKey&&this.client&&context?.stillCurrent()&&context.bot===this.context?.bot){
+      this.syncNativeCaptions(context);
+      return;
+    }
     this.disconnect('Game connection or native world changed; query original request');
     if(!context||!context.world.key||!context.stillCurrent())return;
     this.context=context;this.connectionKey=key;
@@ -168,6 +197,7 @@ export class ProximityVoiceLane {
         status:async(requestId)=>({requestId,state:'unknown'}),
         close:()=>{}};
       this.connectionError=null;
+      this.syncNativeCaptions(context);
       return;
     }
     this.client=attachProximityVoice(context.bot,{timeoutMs:this.options.timeoutMs,
@@ -185,6 +215,7 @@ export class ProximityVoiceLane {
   }
   disconnect(reason='Game voice stopped') {
     this.connectionKey='';this.context=null;this.autoSpeechOffRequested=false;this.serverAcknowledged=false;
+    this.captions?.close();this.captions=null;
     this.active?.abort.abort(Error(reason));this.client?.close();this.client=null;
   }
   canSpeak(): boolean {
@@ -225,7 +256,7 @@ export class ProximityVoiceLane {
         return {text:JSON.stringify({enabled:config.enabled,connected:!!this.client,
           world:this.context?.world??null,transport:this.context?.nativeUpload?'simple-voice-chat':'mcagent:voice',outputMode:config.outputMode,speechSource:config.speechSource??'artifact',connectionError:this.connectionError,serverAcknowledged:this.serverAcknowledged,
           audioProducerConfigured:!!config.audioProducerUrl,autoSpeechOff:this.context?.nativeUpload?'not applicable to SVC':'requested; server acknowledgement not verified',
-          autoSpeechOffRequested:this.autoSpeechOffRequested,activeRequest:this.active?.requestId??null,
+          serverHearingReady:this.serverHearingReady(),autoSpeechOffRequested:this.autoSpeechOffRequested,activeRequest:this.active?.requestId??null,
           recent:[...this.receipts.values()].slice(-6),audience:'nearby game players; livestream mirror only in live-and-game mode'})};
       }
       if(!this.client||!this.context)throw Error('VOICE_AUTHENTICATED_PLAY_AND_NATIVE_WORLD_REQUIRED');

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .._reuse import numen_controller
 from ..models import NativeAction
+from .hearing import ServerHearing, native_transcript
 from .native_tasks import HOSTED_STOP, NativeTasks, background_task, finished_task_details
 from .numen import PortResult, RawEvent, _field, command_lua
 
@@ -52,6 +53,7 @@ class HostedMcpPort:
         self.heartbeat = None
         self.tools = []
         self.seen = set()
+        self._hearing = ServerHearing()
         self.task_floor = None
         self.finished_ids = set()
         self.finish_candidates = {}
@@ -286,10 +288,13 @@ class HostedMcpPort:
         from httpx import TransportError
         if isinstance(error, (OSError, TransportError, BrokenResourceError, ClosedResourceError, EndOfStream)):
             return True
-        from mcp.shared.exceptions import MCPError
-        from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
-        if isinstance(error, MCPError):
-            return error.code in {REQUEST_TIMEOUT, CONNECTION_CLOSED}
+        from mcp import types as mcp_types
+        from mcp.shared import exceptions as mcp_errors
+        # MCP 1 stores the code on McpError.error, MCP 2 on MCPError itself.
+        error_type = getattr(mcp_errors, "MCPError", None) or getattr(mcp_errors, "McpError", None)
+        if error_type and isinstance(error, error_type):
+            code = getattr(error, "code", getattr(getattr(error, "error", None), "code", None))
+            return code is not None and code in {mcp_types.CONNECTION_CLOSED, getattr(mcp_types, "REQUEST_TIMEOUT", None)}
         # MCP 2 uses httpx2, whose transport exceptions are separate classes.
         try:
             from httpx2 import TransportError as NewTransportError
@@ -697,13 +702,18 @@ class HostedMcpPort:
             await self._recheck_vacancy()
             if self.disconnected.is_set():
                 return []
-        rows = self._inbox(await self.rpc("observe"))
+        lease = self.generation()
+        observation = await self.rpc("observe")
+        rows = self._inbox(observation)
+        hearing_facts = None
+        retry_hearing = False
         # Reconsider an event that raced the Lua reply on the next read.
         self._record_finishes(rows)
         result = []
         for row in reversed(rows):
             key = str(row["id"])
-            if key in self.seen: continue
+            if key in self.seen:
+                continue
             self.seen.add(key)
             kind, words = row["type"], row["text"]
             if kind == "qd_npc_dialogue":
@@ -717,6 +727,43 @@ class HostedMcpPort:
                             or dialogue.get("channel") not in ("chat", "voice", "npc_chat", "public")
                             or not isinstance(dialogue.get("text"), str)):
                         continue
+                    # Only the original typed inbox can supply speech. The
+                    # embedded JSON never gets to assert a normalized receipt.
+                    dialogue.pop("hearing", None)
+                    if native_transcript(dialogue):
+                        if (not self.attached or self.lost or self.closing or self.lease_mode != "harness"
+                                or self.owned_epoch != self.epoch or observation.get("ready") is not True
+                                or observation.get("serverId") != self.cfg["serverId"]
+                                or not self._confirmed(observation, "harness", self.owned_epoch)):
+                            continue
+                        # Observe does not include the level in protocol v1.
+                        # One non-consuming facts read for a new voice batch,
+                        # none on ordinary polls. This port's dimension is
+                        # Level.dimension().location(), not a dimension type.
+                        if hearing_facts is None and not retry_hearing:
+                            try:
+                                async with asyncio.timeout(HEARTBEAT_RPC_SECONDS):
+                                    hearing_facts = await self.rpc("facts")
+                            except Exception as error:
+                                if not self._transient_facts_error(error):
+                                    raise
+                                retry_hearing = True
+                        if retry_hearing:
+                            # Keep other messages deliverable and retry only the
+                            # original inbox row at the next normal poll.
+                            self.seen.discard(key)
+                            continue
+                        if (self.lost or self.closing or self.transport_recovering or self.generation() != lease
+                                or not self._confirmed(hearing_facts, "harness", self.owned_epoch)
+                                or hearing_facts.get("serverId") != self.cfg["serverId"]
+                                or hearing_facts.get("ready") is not True or dialogue.get("speakerKind") != "player"):
+                            continue
+                        hearing = self._hearing.accept(dialogue, listener=self.body,
+                                                       world=hearing_facts.get("worldKey") or hearing_facts.get("dimension"),
+                                                       world_id=hearing_facts.get("worldId"))
+                        if hearing is None:
+                            continue
+                        dialogue["hearing"] = hearing
                     result.append(RawEvent(key, dialogue["text"][:1200], "chat",
                         {**dialogue, "trusted": False, "nativeKind": kind, "source": "untrusted_game_dialogue",
                          "serverAttributed": True}))
@@ -725,7 +772,8 @@ class HostedMcpPort:
                 continue
             hint = "chat" if kind in ("talk","query","web_spectator_message") else "system_message"
             result.append(RawEvent(key, words, hint, {"eventId":key,"nativeKind":kind,"occurredAt":row.get("at")}))
-        if len(self.seen) > 4096: self.seen = {str(r["id"]) for r in rows}
+        if len(self.seen) > 4096:
+            self.seen.intersection_update(str(r["id"]) for r in rows)
         return result
 
     async def command(self, line, request_id):

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 import { overviewArgumentError, type OverviewOptions, type OverviewMetadata } from './visual-overview.ts';
-import { godViewArgumentError, type GodViewOptions, type GodViewMetadata } from './visual-godview.ts';
+import { godViewArgumentError, normalizeGodViewInput, type GodViewOptions, type GodViewMetadata } from './visual-godview.ts';
 import { visualFov } from './visual-fov.ts';
 
 async function setCaptureRenderingPaused(page: Page, paused: boolean): Promise<void> {
@@ -488,7 +488,16 @@ export class MinecraftViewCaptureManager {
       let submap: SubmapMetadata | undefined;
       let godview: GodViewMetadata | undefined;
       if (mode === 'godview') {
-        const godViewInput: GodViewOptions = { ...options.godview, ...options.sampleGodView?.(), width, height };
+        // Blueprint selectors belong to the world, not the renderer. Keep the
+        // resolved blueprintPreview.anchor and rehearsal payload intact.
+        const camera = normalizeGodViewInput(options.godview);
+        if (!camera) throw new VisualCaptureError('renderer', '上帝视角参数无效');
+        const sampled = options.sampleGodView?.();
+        const { blueprint, anchor, ...godViewInput } = { ...camera, ...sampled, width, height };
+        if ((blueprint || anchor) && !sampled?.bounds && !sampled?.blueprintPreview && !sampled?.rehearsal)
+          throw new VisualCaptureError('renderer', '尚未解析蓝图及其锚点，无法拍摄指定工地');
+        if (godViewInput.layout === 'compare' && !godViewInput.blueprintPreview)
+          throw new VisualCaptureError('renderer', '缺少蓝图预览，无法对比设计和实景');
         const rendered = await page.evaluate((input: GodViewOptions) => {
           const capture = (globalThis as unknown as {
             __mcGodViewCapture?: (opts: GodViewOptions) => { png: string; metadata: GodViewMetadata };
@@ -505,6 +514,8 @@ export class MinecraftViewCaptureManager {
           || rendered.metadata.width !== width || rendered.metadata.height !== height
           || !Array.isArray(rendered.metadata.panels) || rendered.metadata.panels.length === 0)
           throw new VisualCaptureError('renderer', '上帝视角协议版本不匹配；需要同版共享可视化资源');
+        if (godViewInput.layout === 'compare' && rendered.metadata.hasBlueprintCompare !== true)
+          throw new VisualCaptureError('renderer', '渲染器未生成蓝图对比画面，不能据此验收');
         if (!rendered.png.startsWith('data:image/png;base64,') || rendered.png.length > MAX_PNG_BYTES * 1.4)
           throw new VisualCaptureError('renderer', '上帝视角返回格式异常');
         png = Buffer.from(rendered.png.slice('data:image/png;base64,'.length), 'base64');

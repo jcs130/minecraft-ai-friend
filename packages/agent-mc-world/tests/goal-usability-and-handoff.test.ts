@@ -48,7 +48,38 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
     });
     expect(bad).toBeDefined();
     expect(bad!.failed).toBe(true);
-    expect(bad!.data.minimal_legal_example).toEqual(examples[0]);
+    // The ambiguous top-level form is not a request to create a goal.
+    expect(bad!.data.minimal_legal_example).toEqual({});
+  });
+
+  it('never suggests creating another project after a malformed hold or update', () => {
+    const tool = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+    const outline = deferToolParameters(tool)!;
+    for (const operation of ['block','milestone','reopen','pause','anchorSign','resume','done','drop']) {
+      const result = outline.validate({ slot:5, [operation]:{reason:'field-private'} })!;
+      expect(result.data.executed).toBe(false);
+      const example = result.data.minimal_legal_example;
+      expect(example).not.toHaveProperty('add');
+      expect(parameterValidator(tool.parameters)(example)).toBe(true);
+      expect('error' in parseGoal(example)).toBe(false);
+      if (['block','milestone','reopen','pause'].includes(operation)) expect(example).toHaveProperty(operation);
+    }
+  });
+
+  it('shows the matching operation when a revision field is missing or placed at the root', () => {
+    const tool = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+    const outline = deferToolParameters(tool)!;
+    const change = { slot: 2, text: 'temporary-project-private', plan: [{ do: 'check', judgment: 'observed' }] };
+    for (const revise of [change, { ...change, expectedRevision: 21 }]) {
+      const result = outline.validate({ revise, reason: 'private-reason' })!;
+      expect(result.data).toMatchObject({ executed: false, retryable: false,
+        minimal_legal_example: { revise: { reason: expect.any(String), expectedRevision: expect.any(Number) } } });
+      expect(result.data.message).toContain('放在 revise 内');
+      expect(result.text).not.toMatch(/private-reason|temporary-project-private|"add"/);
+      expect(parameterValidator(tool.parameters)(result.data.minimal_legal_example)).toBe(true);
+    }
+    expect(outline.validate({ revise: { ...change, expectedRevision: 21, reason: 'field check' } })).toBeUndefined();
+    expect(outline.validate({ milestone: { slot: 2 } })!.data.minimal_legal_example).toHaveProperty('milestone');
   });
 
   it('gives actionable top-level operation hints when parseGoal rejects guessed keys', () => {

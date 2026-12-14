@@ -6,6 +6,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 import hashlib
+import json
 import math
 import re
 
@@ -89,6 +90,38 @@ def dimension_id(value):
     return value if ":" in value else "minecraft:" + value
 
 
+def observation_scope(port, snapshot):
+    """Bind the v1 hosted_body facts to the lease that sampled this position."""
+    raw = snapshot.raw
+    facts = raw.get("facts") if isinstance(raw, dict) else None
+    cfg = port.cfg
+    if (not isinstance(facts, dict) or facts.get("protocol") != "qiandengji-hosted-body/v1"
+            or facts.get("bodyKind") != "numen" or facts.get("roleUuid") != cfg["bodyId"]
+            or facts.get("name") != cfg["name"] or facts.get("serverId") != cfg["serverId"]
+            or facts.get("mode") != "harness" or facts.get("ready") is not True or facts.get("fenced") is not True
+            or type(facts.get("epoch")) is not int or facts["epoch"] != port.owned_epoch or port.epoch < 1
+            or port.owned_epoch != port.epoch or port.lease_mode != "harness" or port.body != cfg["bodyId"]
+            or not port.boot or not port.attached or port.closing or port.lost or port.transport_recovering):
+        raise ValueError("unverified_body_observation")
+    # Only hosted_body v1's legacy dimension is level().dimension().location().
+    # A typed source or an explicit null must never fall back to a dimension type.
+    key = facts.get("worldKey", facts.get("dimension") if "dimensionType" not in facts else None)
+    world_uuid, instance = facts.get("worldUuid"), facts.get("instanceId")
+    if (not isinstance(key, str) or len(key) > 256 or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", key)
+            or key != snapshot.dimension or facts.get("dimension") != snapshot.dimension
+            or not snapshot.position or facts.get("position") != [snapshot.position.get(a) for a in "xyz"]
+            or (world_uuid is not None and (not isinstance(world_uuid, str)
+                or not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", world_uuid)))
+            or (instance is not None and (not isinstance(instance, str)
+                or not re.fullmatch(r"[a-zA-Z0-9_.:/-]{1,128}", instance)))):
+        raise ValueError("unverified_world_key")
+    # Same digest as numenCorePort. Never expose the raw boot fence.
+    lease = dict(boot=port.boot, epoch=port.epoch, serverId=cfg["serverId"], bodyId=cfg["bodyId"])
+    generation = hashlib.sha256(json.dumps(lease, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    return dict(worldKey=key, worldUuid=world_uuid.lower() if world_uuid else None, instanceId=instance,
+                generation=generation)
+
+
 def goto_coordinate_valid(value):
     if type(value) is int:
         return abs(value) <= WORLD_COORDINATE_LIMIT
@@ -113,7 +146,7 @@ def resolve_goto(action, position):
 
 
 def goto_arrived(action, snapshot, expected_dimension):
-    if not snapshot.position or (expected_dimension and expected_dimension != snapshot.dimension):
+    if not snapshot.position or not expected_dimension or expected_dimension != snapshot.dimension:
         return False
     pose = [snapshot.position.get(axis, math.inf) for axis in "xyz"]
     if not all(math.isfinite(value) for value in pose):
@@ -362,6 +395,21 @@ class SkillsBody(CraftingNumenBody):
         super().__init__(*args, **kwargs)
         self.skill_actions = OrderedDict()
 
+    async def snapshot(self):
+        port = self.port
+        fence = port.generation()
+        snapshot = await super().snapshot()
+        if port is not self.port or fence != port.generation():
+            raise ValueError("observation_controller_changed")
+        return snapshot
+
+    def observation_scope(self, snapshot):
+        return observation_scope(self.port, snapshot)
+
+    def public_snapshot(self, sample):
+        return {**sample.model_dump(mode="json", exclude={"text"}), **self.observation_scope(sample),
+                "ownerId": self.port.cfg["ownerId"]}
+
     def capabilities(self):
         caps = super().capabilities()
         if caps.supports("equip"):
@@ -516,6 +564,12 @@ class SkillSequence:
     def busy(self):
         return self.task is not None and not self.task.done()
 
+    def _same_landing(self, entry, observed):
+        scope = self.body.observation_scope(observed)
+        return (observed.life_state == "alive" and self.control.state() == "ready"
+                and entry.get("dimension") == scope["worldKey"]
+                and all(entry.get(k) == v for k, v in scope.items()))
+
     def state(self, request_id=None):
         request_id = request_id or self.latest
         if request_id is None:
@@ -604,31 +658,48 @@ class SkillSequence:
                 or steps[0].get("skill") != "goto" or entry.get("skill") != "goto"
                 or entry.get("request_id") != rid or entry.get("status") != "completed"):
             return None
-        origin, dimension = entry.get("origin_scene"), entry.get("dimension")
-        if (not dimension or not isinstance(origin, dict) or origin.get("dimension") != dimension
-                or not isinstance(origin.get("block"), list) or len(origin["block"]) != 3
-                or any(type(v) is not int or abs(v) > WORLD_COORDINATE_LIMIT for v in origin["block"])):
-            return None
-        # Recompile relative coordinates against the original origin, never today's position.
-        try:
-            expected = resolve_goto(compile_step(steps[0], rid), dict(zip("xyz", origin["block"])))
-        except ValueError:
-            return None
-        if "dimension" in steps[0] and dimension_id(steps[0]["dimension"]) != dimension:
-            return None
         child = self.journal.action(self.body_id, rid)
         receipt = self.journal.receipt(self.body_id, rid)
-        if (child != expected or entry.get("target") != expected.args or not receipt
-                or receipt.request_id != rid or receipt.verb != "move"
-                or not receipt.terminal or receipt.status != "completed"):
+        if (not child or child.request_id != rid or not receipt or receipt.request_id != rid
+                or receipt.verb != "move" or not receipt.terminal or receipt.status != "completed"
+                or not self._matches_walk(steps[0], entry, child, receipt)):
             return None
-        if isinstance(receipt.data, dict) and (receipt.data.get("originalRequestId", rid) != rid
-                                              or receipt.data.get("targetReached", True) is not True):
-            return None
-        # A later action could have placed this body at the old goal independently.
-        last = self.journal.db.execute("SELECT id FROM dispatch WHERE body=? ORDER BY rowid DESC LIMIT 1",
-                                       (self.body_id,)).fetchone()
-        return child if last and last[0] == rid else None
+        return child if self._last_dispatch(rid) else None
+
+    @staticmethod
+    def _matches_walk(step, entry, child, receipt):
+        origin, dimension = entry.get("origin_scene"), entry.get("dimension")
+        if (not dimension or entry.get("worldKey") != dimension or not entry.get("generation")
+                or not isinstance(origin, dict) or origin.get("dimension") != dimension
+                or not isinstance(origin.get("block"), list) or len(origin["block"]) != 3
+                or any(type(v) is not int or abs(v) > WORLD_COORDINATE_LIMIT for v in origin["block"])):
+            return False
+        # Recompile relative coordinates against the original origin, never today's position.
+        try:
+            expected = resolve_goto(compile_step(step, child.request_id), dict(zip("xyz", origin["block"])))
+        except ValueError:
+            return False
+        if "dimension" in step and dimension_id(step["dimension"]) != dimension:
+            return False
+        data = receipt.data if isinstance(receipt.data, dict) else {}
+        return (entry.get("skill") == "goto" and entry.get("target") == expected.args and child == expected
+                and data.get("originalRequestId", child.request_id) == child.request_id
+                and data.get("targetReached", True) is True
+                and all(data.get(k, dimension) == dimension for k in ("worldKey", "world_key"))
+                and all(k not in data or data[k] == entry.get(k)
+                        for k in ("generation", "worldUuid", "instanceId")))
+
+    def _last_dispatch(self, rid):
+        # A later action could have independently reached the goal. Only a
+        # confirmed native inventory read has no movement or menu effects.
+        last = self.journal.db.execute("""
+            SELECT id FROM dispatch WHERE body=? AND NOT coalesce((
+                json_extract(action,'$.verb')='inventory' AND json_extract(action,'$.name') IS NULL
+                AND json_extract(action,'$.args')='{}' AND json_extract(receipt,'$.verb')='inventory'
+                AND json_extract(receipt,'$.request_id')=id AND json_extract(receipt,'$.terminal')=1
+                AND json_extract(receipt,'$.status')='completed'
+            ),0) ORDER BY rowid DESC LIMIT 1""", (self.body_id,)).fetchone()
+        return bool(last and last[0] == rid)
 
     async def _read_interrupted_walk(self, parent, view):
         child = self._interrupted_walk(parent, view)
@@ -642,8 +713,10 @@ class SkillSequence:
                     observed = await self.body.snapshot()
                     if (not started <= observed.sampled_at <= datetime.now(timezone.utc)
                             or not (scene := goto_scene(observed))
+                            or not self._same_landing(entry, observed)
                             or not goto_arrived(child, observed, entry["dimension"])
-                            or not await self._check_room(child.args.get("room"), require_inside=True)):
+                            or not await self._check_room(child.args.get("room"), require_inside=True)
+                            or not self._same_landing(entry, observed)):
                         return view
         except Exception:
             return view
@@ -665,9 +738,14 @@ class SkillSequence:
             return view
         step_id = outcomes[-1]["request_id"]
         child = self.journal.action(self.body_id, step_id)
-        if not child:
+        if not child or child.request_id != step_id:
             return view
         original = self.journal.action(self.body_id, view["request_id"])
+        done = view.get("steps_completed", 0)
+        expected_id = "csk_" + hashlib.sha256(f"{view['request_id']}:{len(outcomes)}".encode()).hexdigest()[:36]
+        if (not original or original.request_id != view["request_id"] or original.name != SEQUENCE
+                or step_id != expected_id or done != len(outcomes) - 1 or done >= len(original.args["steps"])):
+            return view
         # A direct read of the child may already have settled its original receipt.
         receipt = self.journal.receipt(self.body_id, step_id)
         if receipt is None or not receipt.terminal:
@@ -688,24 +766,29 @@ class SkillSequence:
                         or receipt.verb != child.verb):
                     return view
                 self.journal.settle(self.body_id, receipt)
-        if receipt.status in ("accepted", "unknown") or receipt.verb != child.verb:
+        if receipt.request_id != step_id or receipt.status in ("accepted", "unknown") or receipt.verb != child.verb:
             return view
         settled = {**outcomes[-1], "status": receipt.status, "text": receipt.text[:240]}
         if child.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
             settled["effect"] = receipt.data
         remember_no_path(original.args["steps"], child, receipt, settled)
-        done = view.get("steps_completed", 0)
         complete = receipt.status == "completed"
         if complete and child.verb == "move":
-            if self.control.state() != "ready" or self.busy:
+            if (self.control.state() != "ready" or self.busy or self.latest != view["request_id"]
+                    or not self._last_dispatch(step_id)
+                    or not self._matches_walk(original.args["steps"][done], settled, child, receipt)):
                 return view
             try:
+                started = datetime.now(timezone.utc)
                 observed = await self.body.snapshot()
+                complete = (started <= observed.sampled_at <= datetime.now(timezone.utc)
+                            and self._same_landing(settled, observed)
+                            and goto_arrived(child, observed, settled.get("worldKey"))
+                            and await self._check_room(child.args.get("room"), require_inside=True)
+                            and self._same_landing(settled, observed)
+                            and not self.busy and self._last_dispatch(step_id))
             except Exception:
                 return view
-            expected = settled.get("dimension") or original.args["steps"][done].get("dimension")
-            complete = (goto_arrived(child, observed, dimension_id(expected) if expected else None)
-                        and await self._check_room(child.args.get("room"), require_inside=True))
         if complete and child.name == CRAFT:
             complete = (receipt.data or {}).get("goalStatus") == "complete"
         if receipt.status == "completed" and not complete:
@@ -715,7 +798,7 @@ class SkillSequence:
         all_done = complete and done == len(original.args["steps"])
         reason = None if all_done else "original_step_finished_remaining_steps_not_run" if complete else "original_step_rejected"
         latest_parent = self.state(view["request_id"])
-        if latest_parent["status"] != "unknown":
+        if latest_parent != view:
             return latest_parent
         self.save(view["request_id"], "completed" if all_done else "failed", done, [*outcomes[:-1], settled], reason,
                   version=view.get("toolkit_version"))
@@ -827,16 +910,19 @@ class SkillSequence:
                     if not start.dimension or start.life_state != "alive":
                         status, reason = "rejected", "live_body_state_unavailable"
                         return
-                    expected_dimension = start.dimension
+                    scope = self.body.observation_scope(start)
+                    expected_dimension = scope["worldKey"]
                     for step, action in zip(steps, actions):
                         if self.control.state() != "ready":
                             status, reason = "rejected", "body_unavailable_before_next_step"
                             return
                         before = await self.body.snapshot()
-                        if before.dimension != expected_dimension or before.life_state != "alive":
+                        if self.body.observation_scope(before) != scope or before.life_state != "alive":
                             status, reason = "rejected", "world_or_life_state_changed"
                             return
                         child = {"skill": step["skill"], "request_id": action.request_id, "status": "unknown"}
+                        if step["skill"] == "transit":
+                            child.update(scope)
                         if step["skill"] == "goto":
                             if "dimension" in step and dimension_id(step["dimension"]) != expected_dimension:
                                 status, reason = "rejected", "goto_dimension_mismatch"
@@ -850,6 +936,7 @@ class SkillSequence:
                                 status, reason = "rejected", "original_dungeon_room_unverified"
                                 return
                             child["dimension"] = expected_dimension
+                            child.update(scope)
                             child["target"] = action.args
                             child["origin_scene"] = goto_scene(before)
                         outcomes.append(child)
@@ -879,8 +966,11 @@ class SkillSequence:
                             return
                         if step["skill"] == "goto":
                             observed = await self.body.snapshot()
-                            if (not goto_arrived(action, observed, expected_dimension)
-                                    or not await self._check_room(action.args.get("room"), require_inside=True)):
+                            if (not self._matches_walk(step, child, action, receipt)
+                                    or not self._same_landing(child, observed)
+                                    or not goto_arrived(action, observed, expected_dimension)
+                                    or not await self._check_room(action.args.get("room"), require_inside=True)
+                                    or not self._same_landing(child, observed)):
                                 child["status"] = "unknown"
                                 status, reason = "unknown", "arrival_position_unverified"
                                 return
@@ -896,7 +986,14 @@ class SkillSequence:
                                     "end": [math.floor(observed.position[k]) for k in "xyz"],
                                 }
                         if step["skill"] == "transit":
-                            expected_dimension = (await self.body.snapshot()).dimension
+                            after = await self.body.snapshot()
+                            destination = self.body.observation_scope(after)
+                            if after.life_state != "alive" or destination["generation"] != scope["generation"]:
+                                status, reason = "unknown", "transit_controller_or_life_changed"
+                                return
+                            child["observedAfterTransit"] = destination
+                            scope = destination
+                            expected_dimension = scope["worldKey"]
                         done += 1
                         self.save(request_id, "accepted", done, outcomes)
                     status, reason = "completed", None
@@ -906,6 +1003,10 @@ class SkillSequence:
             # Every potentially dispatched step already has its original ID.
             status, reason = "unknown", "sequence_interrupted_check_original_step_ids"
         finally:
+            # No child even began for this step. Do not strand a parent that has no
+            # pending request to reconcile. Already dispatched children keep their IDs.
+            if status == "unknown" and len(outcomes) == done and done < len(actions):
+                status, reason = ("failed" if done else "rejected"), "observation_unavailable_before_dispatch"
             self.save(request_id, status, done, outcomes, reason)
             self.emit({"event": {"kind": "skill_sequence", "receipt": self.state(request_id)}})
 

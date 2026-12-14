@@ -42,7 +42,8 @@ export function createFakeWorld(options: FakeWorldOptions = {}) {
     stop: async () => { for (const t of running.values()) clearTimeout(t); running.clear(); host = null; },
     requestFacts: () => ({ text: '', snapshotTypes: [], world: { schema: 'agent-mc-world-identity/v1' as const, key: 'fake:overworld', uuid: null,
       instanceId: null, dimensionType: 'minecraft:overworld', source: 'vanilla-login' as const, revision: 1, observedAt: null },
-      experience: { scope: { realm: 'fake-realm', account: `offline:${options.username ?? 'HarnessBot'}`, agent: (options.username ?? 'HarnessBot').toLowerCase() }, observation: null } }),
+      experience: { scope: { realm: 'fake-realm', account: `offline:${options.username ?? 'HarnessBot'}`, agent: (options.username ?? 'HarnessBot').toLowerCase() },
+        observation: { at: now(), dimension: 'minecraft:overworld', position: { x: 0, y: 64, z: 0 }, health: 20, food: 20, inventory: {} } } }),
     tools: () => tools,
   };
   return {
