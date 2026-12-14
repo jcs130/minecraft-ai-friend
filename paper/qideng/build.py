@@ -43,19 +43,21 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
     source = ROOT / module / "src/main"
     if not source.is_dir() or source.resolve().parents[2] != ROOT:
         raise ValueError("unknown module")
-    paper, _ = prepare(cache)
+    paper, vanilla = prepare(cache)
     target = ROOT / module / "build"
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
         work = Path(tmp)
-        # Read only Paper's bundled compile dependencies. No mapped server internals.
+        # Public compile dependencies only. No mapped server internals.
         libs = []
-        with zipfile.ZipFile(paper) as bundle:
-            for path in sorted(bundle.namelist()):
-                if path.startswith("META-INF/libraries/") and path.endswith(".jar"):
-                    jar = work / Path(path).name
-                    jar.write_bytes(bundle.read(path))
-                    libs.append(jar)
+        for archive in (paper, vanilla):
+            with zipfile.ZipFile(archive) as bundle:
+                for path in sorted(bundle.namelist()):
+                    if path.startswith("META-INF/libraries/") and path.endswith(".jar"):
+                        jar = work / Path(path).name
+                        if not jar.exists():
+                            jar.write_bytes(bundle.read(path))
+                            libs.append(jar)
         classes = work / "out"
         args = ["--release", "25", "-encoding", "UTF-8", "-proc:none", "-d", classes,
                 "-cp", os.pathsep.join(map(str, [*libs, *extra])),

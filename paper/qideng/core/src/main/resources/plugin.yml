@@ -1,6 +1,6 @@
 name: QidengCore
 main: city.qideng.Core
-version: '0.1.0'
+version: '0.2.0'
 api-version: '26.3'
 description: 栖灯云城 · 居民与茶摊
 commands:

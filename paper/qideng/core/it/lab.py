@@ -20,11 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from build import ROOT, build, jdk, prepare
 
 
-def options():
+def options(*, interruption=False):
     parser = argparse.ArgumentParser()
     parser.add_argument("--accept-eula", action="store_true", required=True,
                         help="I agree to https://aka.ms/MinecraftEULA for this server")
     parser.add_argument("--cache", type=Path, default=ROOT / ".lab")
+    if interruption:
+        parser.add_argument("--abrupt", action="store_true",
+                            help="terminate only this disposable child at each injected pause")
     args = parser.parse_args()
     args.cache = args.cache.resolve()
     return args
@@ -78,6 +81,7 @@ difficulty=peaceful
 
     @contextlib.contextmanager
     def run(self):
+        self.interrupted = False
         self.events = queue.Queue()
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("QIDENG_", "QD_", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"))}
@@ -114,7 +118,7 @@ difficulty=peaceful
                 self.proc.wait()
                 raise
             reader.join(5)
-            if code:
+            if code and not self.interrupted:
                 raise RuntimeError(f"Paper exited {code} in {self.home}")
 
     def send(self, line):
