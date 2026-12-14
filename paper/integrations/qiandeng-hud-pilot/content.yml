@@ -1,0 +1,879 @@
+schema-version: "1.1"
+
+materials:
+  mat_copper_ingot:
+    name: "粗铜锭"
+    bukkit-material: "COPPER_INGOT"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_star_iron:
+    name: "星辉铁锭"
+    bukkit-material: "IRON_INGOT"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_silver_herb:
+    name: "银叶草"
+    bukkit-material: "AZALEA_LEAVES"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_spirit_wood:
+    name: "灵木枝"
+    bukkit-material: "STICK"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_moon_flower:
+    name: "月光花"
+    bukkit-material: "ALLIUM"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_star_wood:
+    name: "星露木心"
+    bukkit-material: "STRIPPED_CHERRY_LOG"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_crystal_dust:
+    name: "强化晶粉"
+    bukkit-material: "AMETHYST_SHARD"
+    npc-price-coins: 35
+    source: "wild_gather / guild_exchange"
+  mat_abyss_cluster:
+    name: "深渊晶簇"
+    bukkit-material: "AMETHYST_CLUSTER"
+    npc-price-coins: 0
+    source: "wild_gather"
+  mat_meteor_dust:
+    name: "陨星尘"
+    bukkit-material: "GLOWSTONE_DUST"
+    npc-price-coins: 0
+    source: "micro_event"
+  mat_t3_blueprint_shard:
+    name: "T3 图纸残页"
+    bukkit-material: "PAPER"
+    npc-price-coins: 120
+    source: "micro_event / guild_exchange"
+  mat_mythril_core:
+    name: "秘银曜核"
+    bukkit-material: "NETHER_STAR"
+    npc-price-coins: 280
+    source: "micro_event / guild_exchange"
+  mat_sugar:
+    name: "糖"
+    bukkit-material: "SUGAR"
+    npc-price-coins: 2
+    source: "npc_suli"
+  mat_wheat:
+    name: "小麦"
+    bukkit-material: "WHEAT"
+    npc-price-coins: 2
+    source: "npc_suli"
+  mat_berry:
+    name: "浆果"
+    bukkit-material: "SWEET_BERRIES"
+    npc-price-coins: 3
+    source: "npc_suli"
+  mat_egg:
+    name: "鸡蛋"
+    bukkit-material: "EGG"
+    npc-price-coins: 3
+    source: "npc_suli"
+  mat_milk:
+    name: "牛奶"
+    bukkit-material: "MILK_BUCKET"
+    npc-price-coins: 4
+    source: "npc_suli"
+  mat_honey:
+    name: "蜂蜜"
+    bukkit-material: "HONEY_BOTTLE"
+    npc-price-coins: 6
+    source: "npc_suli"
+  mat_glass_bottle:
+    name: "空晶水瓶"
+    bukkit-material: "GLASS_BOTTLE"
+    npc-price-coins: 3
+    source: "npc_barton"
+
+weapons:
+  t1_greatsword:
+    tier: 1
+    archetype: "GREATSWORD"
+    name: "凡铁巨剑"
+    atk: 18
+    sp: 0
+    hp: 0
+    crit: 0
+    spd: 0
+    repair-coins: 15
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 40
+    recipe:
+      mat_copper_ingot: 4
+      mat_silver_herb: 2
+  t2_greatsword:
+    tier: 2
+    archetype: "GREATSWORD"
+    name: "精铸铁重刃"
+    atk: 25
+    sp: 0
+    hp: 15
+    crit: 0
+    spd: 0
+    repair-coins: 30
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 120
+    recipe:
+      mat_star_iron: 5
+      mat_crystal_dust: 2
+  t3_greatsword:
+    tier: 3
+    archetype: "GREATSWORD"
+    name: "星辉裁决剑"
+    atk: 33
+    sp: 0
+    hp: 25
+    crit: 0
+    spd: 0
+    repair-coins: 50
+    trait-id: "trait_quake_edge"
+    trait-name: "震荡重锋"
+    recipe-coins: 280
+    recipe:
+      mat_star_iron: 6
+      mat_abyss_cluster: 4
+      mat_t3_blueprint_shard: 1
+  t4_greatsword:
+    tier: 4
+    archetype: "GREATSWORD"
+    name: "秘银曜星巨剑"
+    atk: 42
+    sp: 0
+    hp: 35
+    crit: 5
+    spd: 0
+    repair-coins: 80
+    trait-id: "trait_quake_edge_plus"
+    trait-name: "震荡重锋（强）"
+    recipe-coins: 600
+    recipe:
+      mat_mythril_core: 1
+      mat_abyss_cluster: 8
+      mat_meteor_dust: 3
+  t1_spear:
+    tier: 1
+    archetype: "SPEAR"
+    name: "凡铁骑枪"
+    atk: 9
+    sp: 0
+    hp: 0
+    crit: 4
+    spd: 0
+    repair-coins: 15
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 40
+    recipe:
+      mat_copper_ingot: 3
+      mat_spirit_wood: 3
+  t2_spear:
+    tier: 2
+    archetype: "SPEAR"
+    name: "精铸破风刺枪"
+    atk: 13
+    sp: 0
+    hp: 0
+    crit: 7
+    spd: 0
+    repair-coins: 30
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 120
+    recipe:
+      mat_star_iron: 4
+      mat_crystal_dust: 2
+  t3_spear:
+    tier: 3
+    archetype: "SPEAR"
+    name: "星辉穿云矛"
+    atk: 18
+    sp: 0
+    hp: 0
+    crit: 10
+    spd: 0
+    repair-coins: 50
+    trait-id: "trait_star_chain"
+    trait-name: "星芒连星"
+    recipe-coins: 280
+    recipe:
+      mat_star_iron: 5
+      mat_abyss_cluster: 4
+      mat_t3_blueprint_shard: 1
+  t4_spear:
+    tier: 4
+    archetype: "SPEAR"
+    name: "秘银逐光枪"
+    atk: 23
+    sp: 0
+    hp: 0
+    crit: 14
+    spd: 3
+    repair-coins: 80
+    trait-id: "trait_star_chain_plus"
+    trait-name: "星芒连星（强）"
+    recipe-coins: 600
+    recipe:
+      mat_mythril_core: 1
+      mat_abyss_cluster: 8
+      mat_meteor_dust: 3
+  t1_staff:
+    tier: 1
+    archetype: "STAFF"
+    name: "凡铁星木杖"
+    atk: 0
+    sp: 12
+    hp: 0
+    crit: 0
+    spd: 0
+    repair-coins: 15
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 40
+    recipe:
+      mat_spirit_wood: 4
+      mat_copper_ingot: 2
+  t2_staff:
+    tier: 2
+    archetype: "STAFF"
+    name: "精铸晶蕊法杖"
+    atk: 0
+    sp: 17
+    hp: 0
+    crit: 5
+    spd: 0
+    repair-coins: 30
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 120
+    recipe:
+      mat_star_wood: 4
+      mat_crystal_dust: 2
+  t3_staff:
+    tier: 3
+    archetype: "STAFF"
+    name: "星辉织星权杖"
+    atk: 0
+    sp: 23
+    hp: 0
+    crit: 8
+    spd: 0
+    repair-coins: 50
+    trait-id: "trait_orbit_echo"
+    trait-name: "星轨回响"
+    recipe-coins: 280
+    recipe:
+      mat_star_wood: 5
+      mat_abyss_cluster: 4
+      mat_t3_blueprint_shard: 1
+  t4_staff:
+    tier: 4
+    archetype: "STAFF"
+    name: "秘银穹顶星杖"
+    atk: 0
+    sp: 29
+    hp: 15
+    crit: 12
+    spd: 0
+    repair-coins: 80
+    trait-id: "trait_orbit_echo_plus"
+    trait-name: "星轨回响（强）"
+    recipe-coins: 600
+    recipe:
+      mat_mythril_core: 1
+      mat_abyss_cluster: 8
+      mat_meteor_dust: 3
+  t1_crossbow:
+    tier: 1
+    archetype: "CROSSBOW"
+    name: "凡铁轻弩"
+    atk: 10
+    sp: 0
+    hp: 0
+    crit: 0
+    spd: 5
+    repair-coins: 15
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 40
+    recipe:
+      mat_spirit_wood: 3
+      mat_copper_ingot: 3
+  t2_crossbow:
+    tier: 2
+    archetype: "CROSSBOW"
+    name: "精铸连弦弩"
+    atk: 14
+    sp: 0
+    hp: 0
+    crit: 5
+    spd: 5
+    repair-coins: 30
+    trait-id: "none"
+    trait-name: "无"
+    recipe-coins: 120
+    recipe:
+      mat_star_wood: 3
+      mat_star_iron: 3
+  t3_crossbow:
+    tier: 3
+    archetype: "CROSSBOW"
+    name: "星辉流星弩"
+    atk: 19
+    sp: 0
+    hp: 0
+    crit: 8
+    spd: 6
+    repair-coins: 50
+    trait-id: "trait_star_chain"
+    trait-name: "星芒连星"
+    recipe-coins: 280
+    recipe:
+      mat_star_wood: 4
+      mat_abyss_cluster: 4
+      mat_t3_blueprint_shard: 1
+  t4_crossbow:
+    tier: 4
+    archetype: "CROSSBOW"
+    name: "秘银迅羽强弩"
+    atk: 24
+    sp: 0
+    hp: 0
+    crit: 12
+    spd: 8
+    repair-coins: 80
+    trait-id: "trait_star_chain_plus"
+    trait-name: "星芒连星（强）"
+    recipe-coins: 600
+    recipe:
+      mat_mythril_core: 1
+      mat_abyss_cluster: 8
+      mat_meteor_dust: 3
+
+armors:
+  t1_bulwark:
+    tier: 1
+    family: "bulwark"
+    name: "凡铁重铠"
+    hp: 40
+    arm: 30
+    sp: 0
+    crit: 0
+    spd: 0
+    repair-coins: 15
+    trait-name: "无"
+    recipe-coins: 80
+    recipe:
+      mat_copper_ingot: 10
+  t2_bulwark:
+    tier: 2
+    family: "bulwark"
+    name: "精铸铁壁铠"
+    hp: 70
+    arm: 50
+    sp: 0
+    crit: 0
+    spd: 0
+    repair-coins: 30
+    trait-name: "无"
+    recipe-coins: 240
+    recipe:
+      mat_star_iron: 12
+      mat_crystal_dust: 4
+  t3_bulwark:
+    tier: 3
+    family: "bulwark"
+    name: "星辉圣盾铠"
+    hp: 105
+    arm: 75
+    sp: 0
+    crit: 0
+    spd: 0
+    repair-coins: 50
+    trait-name: "护壁生辉"
+    recipe-coins: 560
+    recipe:
+      mat_star_iron: 14
+      mat_abyss_cluster: 8
+      mat_t3_blueprint_shard: 2
+  t4_bulwark:
+    tier: 4
+    family: "bulwark"
+    name: "秘银不落重甲"
+    hp: 140
+    arm: 100
+    sp: 0
+    crit: 0
+    spd: 0
+    repair-coins: 80
+    trait-name: "护壁生辉（强）"
+    recipe-coins: 1150
+    recipe:
+      mat_mythril_core: 2
+      mat_abyss_cluster: 16
+      mat_meteor_dust: 6
+  t1_gale:
+    tier: 1
+    family: "gale"
+    name: "凡铁游侠装"
+    hp: 25
+    arm: 18
+    sp: 0
+    crit: 4
+    spd: 4
+    repair-coins: 15
+    trait-name: "无"
+    recipe-coins: 80
+    recipe:
+      mat_copper_ingot: 6
+      mat_silver_herb: 6
+  t2_gale:
+    tier: 2
+    family: "gale"
+    name: "精铸疾风皮甲"
+    hp: 45
+    arm: 32
+    sp: 0
+    crit: 7
+    spd: 6
+    repair-coins: 30
+    trait-name: "无"
+    recipe-coins: 240
+    recipe:
+      mat_star_iron: 8
+      mat_silver_herb: 8
+      mat_crystal_dust: 4
+  t3_gale:
+    tier: 3
+    family: "gale"
+    name: "星辉逐影猎装"
+    hp: 70
+    arm: 48
+    sp: 0
+    crit: 10
+    spd: 9
+    repair-coins: 50
+    trait-name: "遁影披风"
+    recipe-coins: 560
+    recipe:
+      mat_star_iron: 10
+      mat_moon_flower: 8
+      mat_abyss_cluster: 6
+      mat_t3_blueprint_shard: 2
+  t4_gale:
+    tier: 4
+    family: "gale"
+    name: "秘银夜风轻铠"
+    hp: 95
+    arm: 65
+    sp: 0
+    crit: 14
+    spd: 12
+    repair-coins: 80
+    trait-name: "遁影披风（强）"
+    recipe-coins: 1150
+    recipe:
+      mat_mythril_core: 2
+      mat_abyss_cluster: 14
+      mat_moon_flower: 12
+  t1_starweave:
+    tier: 1
+    family: "starweave"
+    name: "凡布法袍"
+    hp: 25
+    arm: 20
+    sp: 6
+    crit: 0
+    spd: 0
+    repair-coins: 15
+    trait-name: "无"
+    recipe-coins: 80
+    recipe:
+      mat_silver_herb: 8
+      mat_copper_ingot: 4
+  t2_starweave:
+    tier: 2
+    family: "starweave"
+    name: "精织星纹袍"
+    hp: 45
+    arm: 35
+    sp: 11
+    crit: 0
+    spd: 0
+    repair-coins: 30
+    trait-name: "无"
+    recipe-coins: 240
+    recipe:
+      mat_moon_flower: 6
+      mat_silver_herb: 8
+      mat_crystal_dust: 4
+  t3_starweave:
+    tier: 3
+    family: "starweave"
+    name: "星辉织梦法袍"
+    hp: 70
+    arm: 52
+    sp: 17
+    crit: 0
+    spd: 0
+    repair-coins: 50
+    trait-name: "星幕护盾"
+    recipe-coins: 560
+    recipe:
+      mat_moon_flower: 10
+      mat_star_wood: 8
+      mat_abyss_cluster: 6
+      mat_t3_blueprint_shard: 2
+  t4_starweave:
+    tier: 4
+    family: "starweave"
+    name: "秘银星海礼袍"
+    hp: 95
+    arm: 70
+    sp: 23
+    crit: 0
+    spd: 0
+    repair-coins: 80
+    trait-name: "星幕护盾（强）"
+    recipe-coins: 1150
+    recipe:
+      mat_mythril_core: 2
+      mat_abyss_cluster: 14
+      mat_meteor_dust: 6
+
+runes:
+  rune_frost_edge:
+    name: "霜息之印"
+    summary: "战技/第3段重击附加2s 20%减速，对减速目标下击增伤+15%"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 90
+    recipe:
+      mat_moon_flower: 4
+      mat_crystal_dust: 2
+  rune_bulwark_start:
+    name: "磐石初幕"
+    summary: "开局前4s获18%HP吸收盾，前2次受击减伤+20%"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 90
+    recipe:
+      mat_star_iron: 4
+      mat_silver_herb: 4
+  rune_ember_spark:
+    name: "余烬炽核"
+    summary: "暴击或重击蓄炽，满3层引爆35%Attack范围灼伤"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 110
+    recipe:
+      mat_abyss_cluster: 3
+      mat_crystal_dust: 2
+  rune_gale_step:
+    name: "疾风轻履"
+    summary: "移速+8%，闪避冷却缩减0.8s"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 90
+    recipe:
+      mat_silver_herb: 6
+      mat_star_wood: 2
+  rune_vampiric_dew:
+    name: "星露汲取"
+    summary: "命中按造成伤害8%恢复生命(上限10HP, CD 1.0s)"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 100
+    recipe:
+      mat_moon_flower: 5
+      mat_silver_herb: 5
+  rune_guard_revenge:
+    name: "反震荆棘"
+    summary: "完美盾反或守位反击后反弹25%Attack+15%ARM真伤"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 110
+    recipe:
+      mat_abyss_cluster: 3
+      mat_star_iron: 3
+  rune_pierce_mark:
+    name: "破甲星印"
+    summary: "连续命中叠星印，满4层降敌25%护甲持续4s"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 130
+    recipe:
+      mat_abyss_cluster: 4
+      mat_meteor_dust: 1
+  rune_mana_surge:
+    name: "星辉过载"
+    summary: "释放主动战技后下一次普攻或法球获20%SP加成"
+    reforge-coins: 60
+    reforge-dust: 1
+    recipe-coins: 130
+    recipe:
+      mat_meteor_dust: 1
+      mat_moon_flower: 6
+
+consumables:
+  tea_cloud_black:
+    category: "tea_bakery"
+    name: "云雾红茶"
+    bukkit-material: "HONEY_BOTTLE"
+    bond-gain: 10
+    summary: "恢复4饱食度并获得10分钟采集流畅提速，喂女仆好感+10"
+    recipe-coins: 10
+    recipe:
+      mat_silver_herb: 2
+      mat_sugar: 1
+  pastry_starberry:
+    category: "tea_bakery"
+    name: "星莓松饼"
+    bukkit-material: "PUMPKIN_PIE"
+    bond-gain: 12
+    summary: "恢复6饱食度并加速脱战回血8分钟，喂女仆好感+12"
+    recipe-coins: 0
+    recipe:
+      mat_wheat: 2
+      mat_berry: 2
+      mat_egg: 1
+  tea_moonlight_oolong:
+    category: "tea_bakery"
+    name: "月光乌龙"
+    bukkit-material: "POTION"
+    bond-gain: 15
+    summary: "12分钟内SP+3、暴击+3%，喂女仆好感+15"
+    recipe-coins: 15
+    recipe:
+      mat_moon_flower: 2
+      mat_silver_herb: 2
+  stew_creek_fish:
+    category: "tea_bakery"
+    name: "溪鳞鲜鱼汤"
+    bukkit-material: "RABBIT_STEW"
+    bond-gain: 15
+    summary: "15分钟内MaxHP+15，喂女仆好感+15"
+    recipe-coins: 0
+    recipe:
+      mat_silver_herb: 2
+  cake_starlight_honey:
+    category: "tea_bakery"
+    name: "星辉蜂蜜蛋糕"
+    bukkit-material: "CAKE"
+    bond-gain: 20
+    summary: "15分钟内ATK+2、SP+2，喂女仆好感+20"
+    recipe-coins: 0
+    recipe:
+      mat_honey: 1
+      mat_moon_flower: 2
+      mat_milk: 2
+  potion_vital_dew:
+    category: "alchemy"
+    name: "活力星露药剂"
+    bukkit-material: "POTION"
+    bond-gain: 0
+    summary: "瞬回38%HP（女仆擂台单局自动触发1次）"
+    recipe-coins: 15
+    recipe:
+      mat_silver_herb: 3
+      mat_glass_bottle: 1
+  potion_iron_bark:
+    category: "alchemy"
+    name: "坚壁抗性药剂"
+    bukkit-material: "SPLASH_POTION"
+    bond-gain: 0
+    summary: "60秒内临时提供ARM+20"
+    recipe-coins: 20
+    recipe:
+      mat_moon_flower: 2
+      mat_crystal_dust: 1
+  ammo_arcane_bolt:
+    category: "alchemy"
+    name: "能量星矢（x32）"
+    bukkit-material: "ARROW"
+    bond-gain: 0
+    summary: "手弩装填附加+10%Attack与流光尾迹"
+    recipe-coins: 20
+    recipe:
+      mat_spirit_wood: 2
+      mat_crystal_dust: 1
+
+enhance:
+  1:
+    success-pct: 100
+    pity-gain-pct: 0
+    stat-bonus-pct: 6
+    coins: 40
+    dust: 0
+    material-id: "mat_star_iron"
+    material-qty: 2
+  2:
+    success-pct: 80
+    pity-gain-pct: 35
+    stat-bonus-pct: 12
+    coins: 80
+    dust: 1
+    material-id: "mat_star_iron"
+    material-qty: 4
+  3:
+    success-pct: 60
+    pity-gain-pct: 34
+    stat-bonus-pct: 18
+    coins: 150
+    dust: 2
+    material-id: "mat_star_iron"
+    material-qty: 6
+  4:
+    success-pct: 45
+    pity-gain-pct: 25
+    stat-bonus-pct: 25
+    coins: 260
+    dust: 3
+    material-id: "mat_abyss_cluster"
+    material-qty: 4
+  5:
+    success-pct: 30
+    pity-gain-pct: 20
+    stat-bonus-pct: 32
+    coins: 420
+    dust: 0
+    material-id: "mat_abyss_cluster"
+    material-qty: 6
+
+commissions:
+  comm_gather_01:
+    pool: "gather"
+    title: "矿脉例行采掘"
+    category: "采集"
+    target-count: 12
+    reward-coins: 170
+    reward-tokens: 20
+    m1-hub: false
+  comm_gather_02:
+    pool: "gather"
+    title: "溪谷草木勘探"
+    category: "采集"
+    target-count: 10
+    reward-coins: 170
+    reward-tokens: 20
+    m1-hub: false
+  comm_gather_03:
+    pool: "gather"
+    title: "鲜鱼尺寸补给"
+    category: "采集"
+    target-count: 6
+    reward-coins: 180
+    reward-tokens: 25
+    m1-hub: true
+  comm_gather_04:
+    pool: "gather"
+    title: "晶矿深层样本"
+    category: "采集"
+    target-count: 6
+    reward-coins: 200
+    reward-tokens: 25
+    m1-hub: false
+  comm_craft_01:
+    pool: "craft"
+    title: "茶屋日常备餐"
+    category: "制作"
+    target-count: 3
+    reward-coins: 180
+    reward-tokens: 20
+    m1-hub: true
+  comm_craft_02:
+    pool: "craft"
+    title: "精炼与备战物资"
+    category: "制作"
+    target-count: 4
+    reward-coins: 190
+    reward-tokens: 25
+    m1-hub: false
+  comm_craft_03:
+    pool: "craft"
+    title: "工坊装备维护"
+    category: "制作"
+    target-count: 1
+    reward-coins: 200
+    reward-tokens: 25
+    m1-hub: true
+  comm_craft_04:
+    pool: "craft"
+    title: "星光铭刻试作"
+    category: "制作"
+    target-count: 1
+    reward-coins: 210
+    reward-tokens: 25
+    m1-hub: true
+  comm_wild_01:
+    pool: "wild"
+    title: "晶矿谷清道夫"
+    category: "野外"
+    target-count: 6
+    reward-coins: 190
+    reward-tokens: 25
+    m1-hub: false
+  comm_wild_02:
+    pool: "wild"
+    title: "暮光林影巡查"
+    category: "野外"
+    target-count: 4
+    reward-coins: 210
+    reward-tokens: 25
+    m1-hub: false
+  comm_wild_03:
+    pool: "wild"
+    title: "星辉微事件协防"
+    category: "野外"
+    target-count: 1
+    reward-coins: 230
+    reward-tokens: 30
+    m1-hub: false
+  comm_wild_04:
+    pool: "wild"
+    title: "携伴出野踏青"
+    category: "野外"
+    target-count: 15
+    reward-coins: 190
+    reward-tokens: 25
+    m1-hub: false
+  comm_arena_01:
+    pool: "arena"
+    title: "每日试刀校验"
+    category: "斗技"
+    target-count: 80
+    reward-coins: 160
+    reward-tokens: 20
+    m1-hub: true
+  comm_arena_02:
+    pool: "arena"
+    title: "傀儡演武热身"
+    category: "斗技"
+    target-count: 2
+    reward-coins: 190
+    reward-tokens: 25
+    m1-hub: true
+  comm_arena_03:
+    pool: "arena"
+    title: "镜像擂台切磋"
+    category: "斗技"
+    target-count: 2
+    reward-coins: 210
+    reward-tokens: 30
+    m1-hub: true
+  comm_arena_04:
+    pool: "arena"
+    title: "策略调优演练"
+    category: "斗技"
+    target-count: 1
+    reward-coins: 220
+    reward-tokens: 30
+    m1-hub: true
