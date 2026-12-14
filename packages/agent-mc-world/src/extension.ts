@@ -153,3 +153,5 @@ export type {ProximityVoiceClient, ProximityVoiceOptions, ProximityVoiceBot, Pro
 export { mountServerProfile, withCommandPacing, commandPacingWaitMs, needsCommandPacingWait } from '../core/server-profiles.ts';
 export { validateServerGuide } from '../core/server-guide.ts';
 export * from '../core/spatial-contracts.ts';
+
+export { GoalFeasibility, type GoalAdjustment, type GoalPartner, type GoalRequirement } from '../core/goal-feasibility.ts';

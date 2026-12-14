@@ -1,0 +1,53 @@
+import {expect,it} from 'vitest';
+import {GoalFeasibility, type GoalRequirement} from '../core/goal-feasibility.ts';
+import {installServerChatPolicy} from '../core/server-profiles.ts';
+const need:GoalRequirement={attempt:'a',label:'同步开关',required:2,confirmed:1,expiresAt:2_000_000,slots:[2],invite:'联系 {account}',verify:'核实结果'};
+const online=[{account:'Alpha',familiarity:1},{account:'Beta',familiarity:2},{account:'§eFake',familiarity:3}];
+
+it('replans from unique missing-prerequisite attempts, not snapshots, without implying consent',()=>{
+  const f=new GoalFeasibility();
+  for (const id of ['run1','run1','run2']) f.shortfall('one',id);
+  expect(f.evaluate('one',need,online,0)).toMatchObject({shortfalls:2,phase:'invite',partner:'Beta'});
+  f.submitted('one','BETA',100);
+  expect(f.evaluate('one',need,online,200)?.phase).toBe('waiting');
+  expect(f.evaluate('one',need,online,75100)?.partner).toBe('Alpha');
+  f.submitted('one','Alpha',80000);
+  expect(f.evaluate('one',need,online,160000)?.phase).toBe('defer');
+  expect(f.evaluate('one',need,online,900100)?.partner).toBe('Beta');
+  expect(f.evaluate('two',need,online,101)).toMatchObject({shortfalls:0,partner:'Beta'});
+});
+it('removes missing partners, respects actual changes, busy periods and expiry',()=>{
+  const f=new GoalFeasibility();
+  f.submitted('one','Beta',100);
+  expect(f.evaluate('one',need,online.slice(0,1),200)?.partner).toBe('Alpha');
+  expect(f.evaluate('one',need,[],200)?.phase).toBe('defer');
+  expect(f.evaluate('one',{...need,busy:true},online,200)?.phase).toBe('engaged');
+  expect(f.evaluate('one',{...need,confirmed:2},online,200)?.phase).toBe('ready');
+  expect(f.evaluate('one',need,online,need.expiresAt)).toBeUndefined();
+});
+it('does not prefer passive co-presence to real contacts or prompt strangers after a timeout',()=>{
+  const f=new GoalFeasibility();
+  const peers=[{account:'TabOnly',familiarity:80,directContact:false},
+    {account:'Partner',familiarity:15,directContact:true},{account:'Friend',familiarity:100,directContact:true}];
+  expect(f.evaluate('one',need,peers,0)?.partner).toBe('Friend');
+  f.submitted('one','Friend',1);
+  expect(f.evaluate('one',need,peers,76000)?.partner).toBe('Partner');
+  f.submitted('one','Partner',76001);
+  expect(f.evaluate('one',need,peers,160000)?.phase).toBe('defer');
+});
+it('parks the route through the actual channel cooldown without probing by sending',()=>{
+  const f=new GoalFeasibility();
+  const peers=online.map(p=>({...p,availableAt:300000}));
+  f.submitted('one','Beta',0);
+  expect(f.evaluate('one',need,peers,76000)).toMatchObject({phase:'defer'});
+  expect(f.evaluate('one',need,peers,300000)?.partner).toBe('Alpha');
+});
+it('only accounts for dispatched commands, never auth, rejection or failed sends',()=>{
+  const sent:string[]=[];
+  const bot={chat:(msg:string)=>{if(msg==='/bad')throw Error('no');}};
+  installServerChatPolicy(bot,{commands:{minIntervalMs:0}},Date.now,
+    x=>x==='/reject'?'busy':null,x=>sent.push(x));
+  bot.chat('/login x');bot.chat('/group Beta');
+  expect(()=>bot.chat('/bad')).toThrow();expect(()=>bot.chat('/reject')).toThrow();
+  expect(sent).toEqual(['/group Beta']);
+});
