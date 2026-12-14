@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import OrderedDict
 from dataclasses import replace
 
@@ -15,7 +16,7 @@ from agent_mc_harness.body import adventure, commission_craft, village_commissio
 from agent_mc_harness.body.base import ArgumentError
 from agent_mc_harness.body.numen import ITEM, NumenBody, PortResult
 from goal_attempts import QUOTE_ID, recycle_args, recycle_slot
-from team_travel import locate_target, team_receipt, team_travel, unconfirmed
+from team_travel import ENTRY_LINE, locate_target, structured_command, team_receipt, team_travel, unconfirmed
 from toolkit import program
 from agent_mc_harness.models import ActionReceipt, BodyAction, Capabilities, NativeAction
 
@@ -573,6 +574,52 @@ def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -
     })
 
 
+def _entry_display(action, view, full, entry):
+    """Project the original command once per read. An offer never proves arrival."""
+    site = entry[1]
+    inspect = f"/mycli dungeon status {site} --json"
+    result = {"kind": "gameplay_command", "id": site, "arrivalVerified": False, "next_safe_command": inspect}
+    text = f"命令已送达，尚未确认到达首室。查 {inspect}，不要重复传送。"
+    status = view["status"]  # native command delivery, including async passage
+    command = structured_command(action).args["line"]
+    head = full.partition("\nstdout:\n")[0]
+    lines = _stdout(full)
+    tag = "MC_SITE_DUNGEON_RESULT"
+    records = list(_records(lines, tag))
+    if (view.get("request_id") == action.request_id
+            and f'numen_command_receipt = {{command = "{command}",' in head
+            and sum(row.startswith(tag + " ") for row in lines) == len(records) == 1
+            and (row := records[0]).get("id") == site and row.get("activityType") == "site_dungeon"
+            and row.get("action") == "enter"):
+        reason = row.get("reason")
+        if row.get("success") is False and isinstance(reason, str) and re.fullmatch("[a-z0-9_]{1,64}", reason):
+            status = "rejected"
+            result["reason"] = reason
+            text = f"未入场（{reason}）。查 {inspect}。"
+            if reason == "confirmation_required":
+                offer = row.get("nextCommand")
+                match = ENTRY_LINE.fullmatch(offer) if isinstance(offer, str) else None
+                expires = row.get("expiresAt")
+                now = time.time_ns() // 1_000_000
+                if (row.get("requiresConfirmation") is True and match and match[1] == site
+                        and match[2] and match[2] == row.get("confirmationId")
+                        and offer == f"/mycli dungeon enter {site} --confirm {match[2]}"
+                        and type(expires) is int and now < expires <= now + 45_000):
+                    warnings = row.get("equipmentWarnings")
+                    result.update(requiresConfirmation=True, nextCommand=offer, expiresAt=expires,
+                                  equipmentWarnings=warnings if isinstance(warnings, list) else [])
+                    text = (f"尚未入场。先看装备缺项，可先补给。若决定按当前名单冒险入场，在本次有效期内用 {offer}。"
+                            "不要另猜确认命令。")
+                else:
+                    text = f"未入场。确认信息已失效或不完整，先查 {inspect}。"
+        elif (row.get("success") is True and reason == "success" and isinstance(row.get("world"), str)
+              and row["world"] and isinstance(row.get("position"), list) and len(row["position"]) == 3
+              and all(type(n) is int for n in row["position"])):
+            result.update(arrivalVerified=True, reason=reason, world=row["world"], position=row["position"])
+            text = f"已到首室。查 {inspect} 确认场次与难度。"
+    return {**view, "status": status, "text": text, "data": result}
+
+
 def command_display(action: BodyAction, view: dict, body_id=None) -> dict:
     """Show the command output once. The journal retains the native transcript."""
     data = view.get("data")
@@ -590,6 +637,9 @@ def command_display(action: BodyAction, view: dict, body_id=None) -> dict:
     if not isinstance(native, dict) or native.get("success") is not True or not isinstance(native.get("message"), str):
         return view
     full = native["message"].replace("\r\n", "\n")
+    entry = ENTRY_LINE.fullmatch(action.args.get("line", ""))
+    if entry:
+        return _entry_display(action, view, full, entry)
     _, found, output = full.partition("\nstdout:\n")
     output = output.partition("\nstderr:\n")[0].strip()
     if not found or not output:
