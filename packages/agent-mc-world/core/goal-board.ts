@@ -1,4 +1,5 @@
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
+import { goalAttention } from './goal-attention.ts';
 import {
   goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalPlan,
@@ -693,14 +694,19 @@ export function isGoalBoardStale(sinceMs: number, tasks: number, sinceNoticeMs: 
  * 行动回执包含部分完成，不能据此声称目标已完成。
  * **只陈述,不指派** —— 要不要记、记哪一条是她的事。
  */
-export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number, tasks: number): string {
+export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number, tasks: number,
+    focus = goalAttention([...list], Date.now())): string {
   const mins = Math.round(sinceMs / 60_000);
-  const top = list[0];
+  // Slot numbers are stable handles, not priorities. Never surface an old
+  // blocker as an alternative assignment next to the active handoff.
+  const top = focus.first;
   const activity = `这段时间有 ${tasks} 条行动回执（含部分完成，目标进度以实际结果为准）`;
-  if (!top) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
-  const rest = list.length > 1 ? `(另有 ${list.length - 1} 条)` : '';
-  return `目标表 ${mins} 分钟没动了，${activity}。${goalBody(top)} 还挂着${rest}。`
-    + `若现状或地形已变，可用 mc_goal 登记 milestone、revise 调整阶段步骤、add 登记新具体目标，或 done/drop 整理目标板。`;
+  if (!list.length) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
+  const intro = `目标表 ${mins} 分钟没动了，${activity}。`;
+  if (!top) return intro + '现有目标暂无可执行步骤。用 mc_goal 核对待验或受阻原因，有新证据才恢复。';
+  const next = goalPlanSummary(top.plan).next!.do.replace(/\s+/gu, ' ').trim();
+  const brief = next.length > 72 ? next.slice(0,71).replace(/[\uD800-\uDBFF]$/u, '') + '…' : next;
+  return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。有实证用 mc_goal 登记 milestone，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
 }
 
 /** 目标表在「暂态:」现状一行里那一段 */

@@ -6,6 +6,7 @@ import { createBodyAdapterWorld, createMinecraftTaskAgentTool, createMinecraftTa
   MinecraftTaskWorker, nullLogger, runMinecraftTask, validateMinecraftDoneChecks, BODY_PROTOCOL,
   type BodyAdapter, type BodyEvent, type BodyIdentity, type ActionReceipt } from '../src/client/index.ts';
 import { classifyWake } from '../src/client/context-budget.ts';
+import { nativeActivity } from '../src/client/body-activity.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -56,6 +57,22 @@ async function fixture(d = driver(), selected: { bodyId: string; serverId: strin
 }
 
 describe('adapter ownership and result semantics', () => {
+  it('compares activity with the clock after sampling, without accepting future or stale readings', () => {
+    const d = driver();
+    let now = 20_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const read = (offset: number) => {
+        d.adapter.activitySample = () => ({ observedAt: ++now + offset, worldKey: 'sky', generation: 'v1', workPending: false });
+        return nativeActivity(d.adapter, d.identity, 'here', false);
+      };
+      expect(read(0)).toMatchObject({ mode:'idle', observedAt:20_001 });
+      expect(read(1)).toBeUndefined();
+      expect(read(-10_001)).toBeUndefined();
+      d.adapter.activitySample = () => ({ observedAt:20_001, worldKey:'sky', generation:'v1', workPending:false });
+      expect(nativeActivity(d.adapter, d.identity, 'here', true, 20_000)).toBeUndefined();
+    } finally { clock.mockRestore(); }
+  });
   it('uses native idle evidence without polling the scene or claiming unknown work is idle', async () => {
     const d = driver();
     const row = { observedAt: Date.now(), worldKey: 'sky', generation: 'v1', workPending: false };

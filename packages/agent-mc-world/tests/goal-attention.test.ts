@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { goalAttention } from '../core/goal-attention.ts';
 import type { MinecraftGoal } from '../core/goal-board.ts';
-import { goalSnapshotLine } from '../core/goal-board.ts';
+import { goalSnapshotLine, staleGoalNotice } from '../core/goal-board.ts';
 import { methodHarness } from './method-harness.ts';
 import { PlayerObservations } from '../core/player-observation.ts';
 import type { Bot } from 'mineflayer';
@@ -17,6 +17,25 @@ const goal = (slot: number, kind: string, text: string, at = now - 5_000): Minec
 });
 const social = goal(5,'social','和 Guest_1 参观村庄');
 const project = goal(2, 'build', 'work on the house', now);
+it('does not resurrect an old blocked first slot at the high-churn threshold', () => {
+  const former = {...goal(1,'quest','old dungeon',now),status:'blocked' as const};
+  const working = {...goal(5,'gather','spruce wood'), resumedAt:now-50, revision:4};
+  working.plan.steps[0].do='look for spruce outside the village';
+  const board = [former,project,working];
+  const before = JSON.stringify(board);
+  const notice = staleGoalNotice(board,900_000,64,goalAttention(board,now));
+  expect(notice).toContain('#5 v4 下一步:look for spruce');
+  expect(notice).not.toMatch(/old dungeon|#1|#2/);
+  expect(staleGoalNotice([former,working],900_000,64)).toContain('#5 v4');
+  expect(JSON.stringify(board)).toBe(before);
+});
+it('respects a verified encounter and gives no assignment when every slot is held or waiting for review', () => {
+  const board=[project,social];
+  expect(staleGoalNotice(board,900_000,64,goalAttention(board,now,scene))).toContain('#5 v1');
+  const held: MinecraftGoal[]=[{...project,status:'paused'}, {...social, status:'blocked'}, {...goal(3,'quest','unreviewed'),plan:{steps:[],readyAnnounced:false}}];
+  expect(staleGoalNotice(held,900_000,64)).toContain('暂无可执行步骤');
+  expect(staleGoalNotice(held,900_000,64)).not.toMatch(/目标表已空|#\d|Guest_1|unreviewed/);
+});
 it('keeps a recent named meetup ahead of unrelated updates, then releases attention', () => {
   const goals = [project, social];
   const result = goalAttention(goals, now, scene);

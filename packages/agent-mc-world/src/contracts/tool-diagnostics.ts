@@ -10,8 +10,17 @@ export function argumentDiagnostics(errors: readonly ErrorObject[] | null | unde
 }
 export function invalidToolArguments(name: string, errors: readonly ErrorObject[] | null | undefined,
   schema: Record<string,unknown>, problem = 'Invalid arguments') {
-  return { status: 'invalid_arguments', reason: 'schema_validation', message: `Invalid arguments: ${problem}`, completed: 0, remaining: null,
+  const details = argumentDiagnostics(errors, problem);
+  const examples = Array.isArray(schema.examples) ? schema.examples : [];
+  // A nested validation failure identifies an operation. Keep the correction
+  // on that operation, never reflect a caller's data into executable examples.
+  const op = /^\/([a-zA-Z_][\w-]*)\//u.exec(details[0]?.path ?? '')?.[1];
+  const example = op && examples.find(v => v && typeof v === 'object' && Object.hasOwn(v, op));
+  const correction = (name === 'mc_goal' || name === 'mymc_goal') && op === 'revise'
+    ? '修订原目标时把 slot、expectedRevision、text、plan、reason 都放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'
+    : problem;
+  return { status: 'invalid_arguments', reason: 'schema_validation', message: `Invalid arguments: ${correction}`, completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null, executed: false,
-    errors: argumentDiagnostics(errors, problem), tool: name,
-    minimal_legal_example: Array.isArray(schema.examples) ? schema.examples[0] ?? null : null };
+    errors: details, tool: name,
+    minimal_legal_example: example ?? examples[0] ?? null };
 }

@@ -2397,12 +2397,11 @@ export class MinecraftWorld implements World {
     return { ready: state?.ready ?? false, phase: state?.phase ?? 'stopped' };
   }
 
-  private sceneGoals(snap: WorldSnapshot, now: number) {
+  private sceneGoals(snap: WorldSnapshot | null, now: number, goals = this.goalTable().list) {
     const bot = this.bridge?.bot;
-    const goals = this.goalTable().list;
     return goalAttention(goals, now, bot?.players && readWorldIdentity(bot).key ? {
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
-      players: bot.players, entities: snap.entities,
+      players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
   }
 
@@ -6294,7 +6293,7 @@ export class MinecraftWorld implements World {
       const bpLine = activeBp && activeBinding
         ? `活跃蓝图:${activeBp.key} 锚点:${JSON.stringify(activeBinding.anchor)} 游标:${activeBinding.cursor}/${activeBp.plan.steps.length}`
         : '无活跃绑定蓝图';
-      const focus = goalAttention(this.goalTable().list, Date.now());
+      const focus = this.sceneGoals(null, Date.now());
       const goalsLine = (focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus) : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld())).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
@@ -12839,7 +12838,7 @@ export class MinecraftWorld implements World {
     this.noticeTimes.push(now);
     this.emit(
       'minecraft.event',
-      `[Minecraft] ${staleGoalNotice(list, since, this.tasksSinceGoalWrite)}`,
+      `[Minecraft] ${staleGoalNotice(list, since, this.tasksSinceGoalWrite, this.sceneGoals(null, now, list))}`,
       false,
       { trigger: 'piggyback' },
     );

@@ -4,12 +4,15 @@ import { operationObservation } from '../../core/operation-experience.ts';
 import type { BodyAdapter, BodyIdentity } from './body-contract.ts';
 
 /** Activity-only heartbeats cannot make a stale inventory, pose or perception current. */
-export function nativeActivity(adapter: BodyAdapter, id: BodyIdentity, scopeId: string, pending: boolean, now = Date.now())
+export function nativeActivity(adapter: BodyAdapter, id: BodyIdentity, scopeId: string, pending: boolean, asOf?: number)
   : WorldRequestFacts['performanceActivity'] {
   try {
     if (!adapter.activitySample || adapter.lifecycle() !== 'ready' || !id.generation?.trim()
       || !id.world.worldKey?.trim() || id.world.worldKey === '*') return;
     const row = adapter.activitySample();
+    // Synchronous adapters may timestamp the reading inside activitySample().
+    // Even one clock tick between entry and sampling used to lose the wake.
+    const now = asOf ?? Date.now();
     if (!row || row.worldKey !== id.world.worldKey || row.generation !== id.generation
       || !Number.isSafeInteger(row.observedAt) || row.observedAt > now || now - row.observedAt > 10_000
       || typeof row.workPending !== 'boolean') return;
