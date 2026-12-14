@@ -37,7 +37,8 @@ export const MINECRAFT_DEFAULTS = {
   proximityVoice: { enabled:false, mode:'on' as 'auto' | 'on' | 'off', audioProducerUrl:'', speechSource:'artifact' as const, outputMode:'game-only' as const },
   simpleVoiceChat: {
     enabled:false, mode:'on' as 'auto' | 'on' | 'off', officialJar:'', javaPath:'', compatibilityVersion:20, udpPort:0, transcriptionEndpoint:'', publicChatArtifactUrl:'', viewerAudio:false,
-    asr: { mode: 'auto' as const, executable: '', model: '', host: '127.0.0.1', port: 8790, language: 'zh', threads: 8, convert: false, extraPath: [] as string[], startupTimeoutMs: 30_000, requestTimeoutMs: 25_000 },
+    preferServerTranscripts:false,
+    asr: { mode: 'auto' as const, protocol: 'whisper' as const, executable: '', model: '', host: '127.0.0.1', port: 8790, language: 'zh', threads: 8, convert: false, extraPath: [] as string[], startupTimeoutMs: 30_000, requestTimeoutMs: 25_000 },
   },
   chatDuplicateWindowMs: 120_000,
   /** Honest mining throttle (budgets per rolling minute / 10 min, gaps, rest, warning back-off). */
