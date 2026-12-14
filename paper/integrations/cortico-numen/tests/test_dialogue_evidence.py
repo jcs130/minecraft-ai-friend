@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from social import SocialDialogue
 from voice import project_incoming_chat, project_incoming_voice
 
-BODY, ACTOR, UTTERANCE, ORDER, WORLD = [f"00000000-0000-0000-0000-{n:012d}" for n in range(1, 6)]
+BODY, ACTOR, UTTERANCE, ORDER, WORLD, OWNER = [f"00000000-0000-0000-0000-{n:012d}" for n in range(1, 7)]
 NOW = time.time_ns() // 1_000_000  # social.scan also checks the real mailbox file mtime.
 CONTEXT = dict(speakerId=ACTOR, listenerId=BODY, speakerKind="player", world="minecraft:aincrad",
                worldId=WORLD, occurredAt=NOW-900, receivedAt=NOW-60, deliveryScope="nearby")
@@ -26,7 +27,7 @@ CAPTURE = dict(asrSource="svc_microphone", utteranceId=UTTERANCE, captureStarted
 def voice(mode="", **changes):
     suffix = f"{mode}_{UTTERANCE}_{BODY}" if mode else UTTERANCE
     data = dict(schema=1, eventId=f"qdvoice:{ACTOR}:voice_{suffix}", speaker="Example", channel="voice",
-                text="一起去看看吗？", **CONTEXT, **CAPTURE)
+                text="一起去看看吗？", trusted=False, **CONTEXT, **CAPTURE)
     data.update(changes)
     return data
 
@@ -36,26 +37,67 @@ def project(row):
         data=dict(row, serverAttributed=True, nativeKind="qd_npc_dialogue")), BODY, now_ms=NOW)
 
 
+class HostedSession:
+    """Exercise HostedMcpPort's own lease transitions against a synthetic hosted_body endpoint."""
+
+    def __init__(self):
+        self.boot, self.epoch, self.mode = None, 0, "paused"
+        self.rows = []
+
+    async def call_tool(self, tool, args):
+        identity = (args["companion"], args["expectedOwner"], args["expectedName"], args["serverId"])
+        if tool != "hosted_body" or identity != (BODY, OWNER, "Test", "test"):
+            raise AssertionError("unexpected body binding")
+        op = args["op"]
+        if op == "attach" and self.boot is None:
+            self.boot, self.epoch = args["boot"], args["epoch"]
+        elif op == "transition":
+            if self.boot is None or args["boot"] != self.boot or args["epoch"] != self.epoch + 1:
+                raise AssertionError("invalid lease transition")
+            self.mode, self.epoch = args["mode"], args["epoch"]
+        elif op != "capabilities" and (args["boot"], args["epoch"]) != (self.boot, self.epoch):
+            raise AssertionError("stale control fence")
+
+        value = dict(protocol="qiandengji-hosted-body/v1", roleUuid=BODY, serverId="test",
+                     ready=True, fenced=True, mode=self.mode, epoch=self.epoch)
+        if op == "capabilities":
+            value.update(stableIdentity=True, serverFence=True, persistedReceipts=True, receiptRecovery="ready")
+        elif op == "catalog":
+            value.update(tools=[dict(name="lua")])
+        elif op == "observe":
+            count = len(self.rows)
+            prefix = f"Native inbox snapshot (newest first, read-only, {count}/{count} pending): "
+            value.update(sampledAt=NOW, text=prefix + json.dumps(self.rows))
+        elif op == "facts":
+            # Protocol v1 supplies the level key only on facts, as dimension.
+            value.update(sampledAt=NOW, dimension="minecraft:aincrad")
+        elif op not in ("attach", "transition", "heartbeat"):
+            raise AssertionError(op)
+        return SimpleNamespace(isError=False, structuredContent=value)
+
+
 class DialogueEvidence(unittest.TestCase):
     def test_mcp_preserves_capture_and_repeated_observe_is_silent(self):
         async def run(directory):
-            port = HostedMcpPort(dict(endpoint="http://127.0.0.1:1/mcp", bodyId=BODY, ownerId=ACTOR,
-                                      name="Test", serverId="test", journalDirectory=directory))
-            rows = [dict(id="1", type="qd_npc_dialogue", text=json.dumps(voice()), at=NOW)]
-            async def observe(op):
-                self.assertEqual(op, "observe")
-                return dict(text="Native inbox snapshot: " + json.dumps(rows))
-            port.rpc = observe
+            session = HostedSession()
+            port = HostedMcpPort(dict(endpoint="http://127.0.0.1:1/mcp", bodyId=BODY, ownerId=OWNER,
+                                      name="Test", serverId="test", journalDirectory=directory), session=session)
             try:
+                await port.open()
+                self.assertTrue(port.attached)
+                self.assertEqual((session.mode, session.epoch), ("harness", port.owned_epoch))
+                session.rows.append(dict(id="1", type="qd_npc_dialogue", text=json.dumps(voice()), at=NOW))
                 event, = await port.events()
                 self.assertTrue(event.data["serverAttributed"])
+                self.assertIs(event.data["trusted"], False)
                 result = project_incoming_voice(BodyEvent(kind=event.kind_hint, body_kind="numen", body_id=BODY,
                     text=event.text, data=event.data), BODY, now_ms=NOW)
                 self.assertEqual({k: result[k] for k in CONTEXT | CAPTURE}, CONTEXT | CAPTURE)
                 self.assertFalse(result["trusted"])
                 self.assertEqual(await port.events(), [])
             finally:
-                port.ledger.close()
+                await port.close()
+            self.assertEqual(session.mode, "paused")
         with TemporaryDirectory() as directory:
             asyncio.run(run(directory))
 
