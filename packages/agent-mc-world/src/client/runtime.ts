@@ -13,6 +13,7 @@ import { inspectReportReview, selectExecutionWait, type ReportRecord, type Revie
 import { createMinecraftChoiceTool } from './choice.ts';
 import { runtimeExecutionState } from './execution-state.ts';
 import { currentIdleWork } from './idle-work.ts';
+import { communicationFacts, type CompanionPolicy } from './companion-turn.ts';
 import {readTextPage} from './text-pages.ts';
 import { familiarStepAction } from './familiar-action.ts';
 import { ClientOperationLearning } from './operation-learning.ts';
@@ -57,6 +58,8 @@ export interface MinecraftActionBatch {
 
 export interface MinecraftClientOptions {
   cfg: MinecraftClientConfig;
+  /** Opt-in, scoped advice only. Does not enable chat, grant movement or run a planner. */
+  companions?: CompanionPolicy;
   dataDir: string;
   timezone?: string;
   agentName?: string;
@@ -262,6 +265,12 @@ export class MinecraftAgentClient {
       const {socialRequest:_,...rest}=facts;
       const parts=(rest.parts??[]).filter(p=>p.key!=='socialRequest');
       facts={...rest,parts,text:parts.map(p=>p.text).join('\n')};
+    }
+    if (facts && (facts.socialRequest || this.options.companions)
+        && this.phase === 'started' && this.world.connectionReadiness?.()?.ready === true) {
+      const ex = this.executionState();
+      const available = !this.pendingBarrier() && !ex.activeCount && !ex.detachedCount && !ex.pendingCalls && !ex.pendingTactics;
+      facts = communicationFacts(facts, this.options.companions, available, now, this.toolPrefix);
     }
     if(!facts||!this.practiceService)return facts;
     const practice=this.practiceService.context();
@@ -758,6 +767,9 @@ export class MinecraftAgentClient {
       port: this.options.cfg.port, username: this.options.cfg.username, version: this.options.cfg.version }) };
     return { protocol: PROTOCOL, run: this.journal.run,
       ...(workCurrent?.socialRequest ? { socialRequest: structuredClone(workCurrent.socialRequest) } : {}),
+      ...(workCurrent?.socialPeers ? { socialPeers: structuredClone(workCurrent.socialPeers) } : {}),
+      ...(workCurrent?.socialQuietUntil && workCurrent.socialQuietUntil > Date.now()
+        ? { socialQuietUntil: workCurrent.socialQuietUntil } : {}),
       ...(idleWork ? { idleWork: structuredClone(idleWork) } : {}),
       ...(workCurrent?.performanceActivity ? { performanceActivity: structuredClone(workCurrent.performanceActivity) } : {}),
       ...(workCurrent?.workStates ? { workStates: structuredClone(workCurrent.workStates) } : {}),

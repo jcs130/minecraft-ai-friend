@@ -175,6 +175,14 @@ export interface LiveQueueSample {
 export interface WorldRequestFacts {
   /** Verified, unanswered public turn in the current world; never an action grant. */
   socialRequest?: import('../../core/social-request.ts').SocialRequest;
+  /** Anonymous suppression of unsolicited approaches. No identity or private content. */
+  socialQuietUntil?: number;
+  /** Only an identity-fenced native snapshot can attest player visibility. */
+  socialPeers?: {
+    worldKey: string;
+    sampledAtMs: number;
+    players: readonly { account: string; position: readonly [number, number, number] }[];
+  };
   /** Structured only. Never append this sample to the model prefix. */
   liveQueue?: LiveQueueSample;
   /** Scoped unfinished work and background timers sampled with the live body. */
@@ -227,6 +235,8 @@ export interface WorldRequestFacts {
       fighting: boolean; environment: string | null; windowOpen: boolean; cursorOccupied: boolean;
       footing: { kind: string; block: string | null; grounded: boolean | null } | null;
       entities: readonly { id:number|null;name:string;kind:string;visible:boolean|null;position:readonly[number,number,number]|null;
+        /** Visible native player matches a current eligible online account and its UUID. */
+        playerVerified?: true;
         health:number|null;note:string|null;item:unknown }[];
       journeyId: string | null;
       /** Progress notices intentionally contain no landmark cues. Absent on older producers. */

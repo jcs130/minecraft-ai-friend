@@ -23,6 +23,9 @@ for (const [name, make] of DRIVERS) {
       expect(client.inspectCall('mc_body', { op: 'observe' }).readOnly).toBe(true);
       const seen = await client.call('mc_body', { op: 'observe' });
       expect(JSON.parse(seen.text).at).toBeTruthy();
+      // The ordinary fake World, Numen status/battlefield and maid context
+      // contain no server-verified visible players. A roster is insufficient.
+      expect(client.currentFacts().socialPeers).toBeUndefined();
       const before = driver.sent();
       expect((await client.call('mc_body', { op: 'act', verb: driver.unsupportedVerb })).failed).toBe(true);
       expect(driver.sent()).toBe(before);
