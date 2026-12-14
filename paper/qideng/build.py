@@ -107,6 +107,10 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                         entry = zipfile.ZipInfo(item.relative_to(root).as_posix())
                         entry.create_system = 0  # keep hashes identical across Windows and POSIX
                         out.writestr(entry, raw)
+            if module == "skyvoice":
+                entry = zipfile.ZipInfo("server.py")
+                entry.create_system = 0
+                out.writestr(entry, (ROOT / "cloud/speech/server.py").read_bytes().replace(b"\r\n", b"\n"))
             if module == "cloud":
                 raw = SCHEMATIC.read_bytes()
                 if hashlib.sha256(raw).hexdigest() != "44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7":

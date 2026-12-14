@@ -29,6 +29,7 @@ def _require(lab, clause):
     line = lab.wait("Test passed|Test failed|Unknown dimension|position is not loaded", 12)
     if "Test passed" not in line:
         raise AssertionError(clause)
+    return line
 
 
 def _where(lab, dimension, pos):
@@ -43,7 +44,7 @@ def _where(lab, dimension, pos):
 
 
 class _Travel:
-    """Retain only dimension, position, chunk coordinates and the fixed protection marker."""
+    """Keep dimension, positions, chunk coordinates, sky entity IDs and the protection marker."""
     def __init__(self, p, world):
         self.p = p
         self.receive_original = p._receive
@@ -52,9 +53,17 @@ class _Travel:
         self.epoch = self.loaded = self.denials = 0
         self.positions = []
         self.chunks = set()
+        self.entities = {}
         self.ack = None
+        self.tea_dialogs = 0
+        self.next_command = time.monotonic() + 1.25
 
     def send(self, ident, payload=b""):
+        # Paper charges 20 ticks per command. Pace only outgoing commands, never protocol replies.
+        if self.p.phase == "play" and ident == 0x07:
+            time.sleep(max(0, self.next_command - time.monotonic()))
+            self.p.check()
+            self.next_command = time.monotonic() + 1.25
         self.send_original(ident, payload)
         if self.p.phase == "play" and ident == 0:  # AcceptTeleportation includes resolved pose in 26.3
             buf = io.BytesIO(payload)
@@ -72,11 +81,19 @@ class _Travel:
             self.world = data.read(length).decode("ascii")
             self.epoch += 1
             self.chunks.clear()
+            self.entities.clear()
+        elif ident == 0x01 and self.world == SKY:  # AddEntity, client-visible numeric ID and UUID
+            data = io.BytesIO(buf.getvalue()[buf.tell():])
+            number = _readint(data)
+            self.entities[data.read(16)] = number
         elif ident == 0x2E:  # LevelChunkWithLight
             self.chunks.add(struct.unpack_from(">ii", buf.getvalue(), buf.tell()))
         elif ident == 0x49:
             teleport = _readint(io.BytesIO(buf.getvalue()[buf.tell():]))
             self.ack = None
+        elif ident == 0x8F and self.world == SKY:  # ClientboundShowDialog, not system chat
+            if all(s.encode() in buf.getvalue() for s in ("苏璃", "想问什么？", "打开茶点", "稍后再来")):
+                self.tea_dialogs += 1
         elif ident in (0x59, 0x7C) and "浮空岛已保护".encode() in buf.getvalue():
             self.denials += 1
         self.receive_original(ident, buf)  # preserve the base peer's keepalive, chunk batch and pose replies
@@ -196,12 +213,18 @@ def _protection(lab, wire, packet):
         lab.send(f"execute in {SKY} run setblock 0 97 103 air")
 
 
-def _menu(p, packet, command="hub warp", marker="中心星泉广场", slot=None, receipt=None):
-    p.command(command)
+def _menu(p, packet, command="hub warp", marker="中心星泉广场", slot=None, receipt=None, *, entity=None):
+    if entity is None:
+        p.command(command)
+    else:
+        # Protocol 777 Interact: main hand, zero relative hit vector, no secondary action.
+        p._send(0x1A, _varint(entity) + b"\0\0\0")
     menu, screen = packet(0x3C)
     try:
         if command == "hub warp" and "浮空岛 · 星光罗盘".encode() not in screen.getvalue():
             raise AssertionError("wrong hub menu")
+        if entity is not None and command.encode() not in screen.getvalue():
+            raise AssertionError(("unexpected landmark title", command))
         _, contents = packet(0x12, menu)
         state = _readint(contents)
         size = 54 if command == "sky forge" else 27
@@ -239,6 +262,12 @@ def _rescue(lab, wire):
 
 def check_sky(lab, p):
     with _observe(lab, p) as (wire, packet):
+        for command, marker in (("skin status", "使用默认皮肤"),
+                                ("skin set 非法名", "只允许"),
+                                ("skin clear", "已清除皮肤选择")):
+            p.command(command)
+            p.wait(marker)
+        print("PASS self skin status, invalid non-ASCII name refused, clear", flush=True)
         wire.arrive(lab, None, HOME, DEPARTURE)
         wire.arrive(lab, "sky", SKY, BRIDGE, yaw=180)
         _protection(lab, wire, packet)
@@ -246,6 +275,9 @@ def check_sky(lab, p):
         _menu(p, packet)
         wire.arrive(lab, "sky back", HOME, DEPARTURE)
         wire.arrive(lab, "sky", SKY, PLAZA)
+        # This observer saw the whole respawn, including entities already visible from the plaza.
+        _landmarks(lab, wire)
+        _other_roles(lab, wire)
         _rescue(lab, wire)
         wire.arrive(lab, "spawn", HOME, SPAWN)
         p.check()
@@ -255,48 +287,125 @@ def check_sky_restart(lab, p):
     with _observe(lab, p) as (wire, _):
         wire.arrive(lab, None, HOME, DEPARTURE)
         wire.arrive(lab, "sky", SKY, PLAZA)
+        _warp(lab, wire, 13, "苏璃茶馆", (-9.5, 97., 29.5))
+        _answer(p, "苏璃", "还记得上次吗", "上回聊的是茶点。", "tea")
+        print("PASS 苏璃 recalled 茶点 after restart", flush=True)
         wire.arrive(lab, "sky back", HOME, DEPARTURE)
         p.check()
 
 
-def _tea_trip(lab, wire):
-    # We attached after /sky. Both chunks can already be cached at the client.
+def _warp(lab, wire, slot, label, target):
+    before = len(wire.positions)
+    with _watch(lab, wire.p) as packet:
+        _menu(wire.p, packet, "sky warp", label, slot)
+    for _ in range(240):
+        wire.p.check()
+        if len(wire.positions) > before:
+            epoch, pose = wire.positions[-1]
+            if epoch == wire.epoch and wire.world == SKY and math.dist(pose[:3], target) < 7:
+                x, y, z = target
+                _require(lab, f"in {SKY} positioned {x} {y} {z} if entity @a[name=QdCity,distance=..7]")
+                return pose[:3]
+        time.sleep(.05)
+    raise AssertionError(("missing sky warp confirmation", target, wire.positions[before:]))
+
+
+def _answer(p, role, question, marker, service):
+    # Match the named speaker, answer and linked service in one private chat component.
+    p.command("sky talk" + (f" {role} {question}" if question else ""))
+    parts = (f"【{role}】", marker, "/sky " + service)
+    try:
+        p.wait(re.compile(r"(?s)\A" + "".join(f"(?=.*{re.escape(s)})" for s in parts)))
+    except TimeoutError as exc:
+        raise AssertionError(("missing sky reply", role, question, marker, service)) from exc
+    print("PASS sky talk", role, question or "Dialog", marker, service, flush=True)
+
+
+def _tea_talk(wire):
     p = wire.p
-    for target, radius in (((-9.5, 97., 29.5), 5), (PLAZA, .1)):
-        before = len(wire.positions)
-        if target == PLAZA:
-            p.command("sky plaza")
-        else:
-            with _watch(lab, p) as packet:
-                _menu(p, packet, "sky warp", "苏璃茶馆", 13)
-        for _ in range(240):
+    _answer(p, "苏璃", "身份", "第一块松饼", "tea")
+    p.command("sky talk 巴顿 身份")
+    p.wait("请走到对方面前八格内")
+    print("PASS distant 巴顿 refused from 苏璃茶馆", flush=True)
+    _answer(p, "苏璃", "茶点", "十枚灯币的云雾红茶", "tea")
+    before = wire.tea_dialogs
+    _answer(p, "苏璃", "", "又见面了。", "tea")
+    for _ in range(120):
+        p.check()
+        if wire.tea_dialogs > before:
+            # No callback or inventory click: an Escape dismissal is client-local.
+            print("PASS native 0x8F 苏璃 Dialog, input and service buttons", flush=True)
+            return
+        time.sleep(.05)
+    raise AssertionError("missing native 苏璃 Dialog")
+
+
+def _other_roles(lab, wire):
+    for slot, role, target, marker, service in (
+            (11, "林汐", (.5, 97., 99.5), "第一次走上南桥", "warp"),
+            (12, "巴顿", (9.5, 97., 16.5), "锻炉里出来的是擂台配装", "forge"),
+            (14, "米娅", (9.5, 97., 29.5), "我管公会的委托", "commissions"),
+            (15, "艾伦", (28.5, 97., 3.), "出了金砖圈就算离场", "arena"),
+            (20, "薇拉", (-10.5, 97., 15.5), "星象、符文和旅伴", "profile")):
+        _warp(lab, wire, slot, role, target)
+        _answer(wire.p, role, "身份", marker, service)
+    wire.arrive(lab, "sky plaza", SKY, PLAZA)
+
+
+def _landmarks(lab, wire):
+    p = wire.p
+    for kind, count in (("mannequin", 6), ("interaction", 4)):
+        line = _require(lab, f"in {SKY} positioned 0 97 0 if entity @e[type=minecraft:{kind},tag=qd_sky_landmark,distance=..256]")
+        if not re.search(rf"Count: {count}\b", line):
+            raise AssertionError(("wrong landmark count", kind, count))
+    print("PASS sky 6 mannequins and 4 interactions", flush=True)
+    for slot, label, target, kind, title, marker in (
+            (13, "苏璃茶馆", (-9.5, 97., 29.5), "mannequin", "苏璃茶馆", "云雾红茶"),
+            (16, "西南观瀑亭", (-62.5, 97., 22.5), "interaction", "星运祈愿", "锋芒赐福")):
+        inventory = _inventory(lab).split("entity data:")[-1]
+        pose = _warp(lab, wire, slot, label, target)
+        selector = f"@e[type=minecraft:{kind},tag=qd_sky_landmark,distance=..4,sort=nearest,limit=1]"
+        _require(lab, f"at QdCity if entity {selector}")
+        lab.send(f"execute at QdCity run data get entity {selector} UUID")
+        line = lab.wait(r"has the following entity data: \[I;")
+        words = re.search(r"\[I; (.*?)\]", line)[1].split(",")
+        key = struct.pack(">4i", *map(int, words))
+        for _ in range(200):
             p.check()
-            if len(wire.positions) > before:
-                epoch, pose = wire.positions[-1]
-                if epoch == wire.epoch and wire.world == SKY and math.dist(pose[:3], target) < radius:
-                    break
+            if key in wire.entities:
+                break
             time.sleep(.05)
         else:
-            raise AssertionError(("missing sky warp confirmation", target, wire.positions[before:]))
-        if target == PLAZA:
-            _where(lab, SKY, PLAZA)
-        else:
-            _require(lab, f"in {SKY} positioned -9.5 97 29.5 if entity @a[name=QdCity,distance=..5]")
-            _require(lab, "at QdCity if entity @e[type=villager,tag=qd_sky_landmark,distance=..5]")
-        print("PASS sky", "plaza" if target == PLAZA else "warp slot 13 苏璃", pose[:3], flush=True)
+            raise TimeoutError(("no AddEntity for landmark", label))
+        with _watch(lab, p) as packet:
+            _menu(p, packet, title, marker, entity=wire.entities[key])
+        if slot == 13:
+            _tea_talk(wire)
+        wire.arrive(lab, "sky plaza", SKY, PLAZA)
+        if inventory != _inventory(lab).split("entity data:")[-1]:
+            raise AssertionError(("landmark interaction changed inventory", label))
+        print("PASS sky warp slot", slot, pose, kind, label, "right-click, inventory unchanged", flush=True)
 
 
 def check_services(lab, p):
-    """The caller has returned to the sky plaza via /sky after the initial visit."""
-    with _observe(lab, p, SKY) as (wire, _):
+    """Observe from the previous world so the plaza chunk is seen before the shop visit."""
+    with _observe(lab, p) as (wire, _):
+        wire.arrive(lab,"sky",SKY,PLAZA)
+        _warp(lab,wire,13,"苏璃茶馆",(-9.5,97.,29.5))
+        _answer(p,"苏璃","我有点累","空椅子一直给你留着","tea")
+        _answer(p,"苏璃","喝茶","今天已分享0次","tea")
         for args in (("sky tea", "云雾红茶", 10, "分享了云雾红茶，纱织的羁绊"),
                      ("sky stargaze", "锋芒赐福", 16, "锋芒赐福 · 赐福已生效")):
             with _watch(lab, p) as packet:
                 _menu(p, packet, *args)
+            if args[0]=="sky tea":
+                p.wait("纱织收到了！今天已分享1次")
+                print("PASS 苏璃 observed real tea purchase and responded",flush=True)
+                _answer(p,"苏璃","谢谢","", "tea")
+                wire.arrive(lab,"sky plaza",SKY,PLAZA)
         for _ in range(2):
             with _watch(lab, p) as packet:
                 _menu(p, packet, "sky forge", "凡铁巨剑", 0, "擂台已装配「凡铁巨剑」")
-        _tea_trip(lab, wire)
         guard = "@e[tag=qd_sky_guardian,distance=..32]"
         court = f"in {SKY} positioned 50 96 4"
         _require(lab, f"{court} unless entity {guard}")

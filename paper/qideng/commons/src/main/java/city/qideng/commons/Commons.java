@@ -98,7 +98,8 @@ public final class Commons extends JavaPlugin implements Listener {
                         "huskhomes.command.tp","huskhomes.command.home.other","luckperms.user.permission.set")
                         .stream().anyMatch(p::hasPermission)) unsafe++;
                     if (List.of("minecraft.command.msg","huskhomes.command.tpa","huskhomes.command.home",
-                        "qideng.pack.use","qideng.chat.local","qideng.travel").stream().allMatch(p::hasPermission)) basic++;
+                        "qideng.pack.use","qideng.chat.local","qideng.travel","voicechat.speak",
+                        "voicechat.listen").stream().allMatch(p::hasPermission)) basic++;
                 }
                 sender.sendMessage("COMMONS ready="+ranks.ready()+" verified="+verified+" basic="+basic
                     +" unsafe="+unsafe+" "+posts.status());

@@ -99,6 +99,7 @@ final class SkyMenus implements Listener {
         page.add(16,Material.NETHER_STAR,"西南观瀑亭","观星祈愿",()->sites.warp(p,"stargaze_altar"));
         page.add(20,Material.BOOK,"薇拉档案馆","查看伙伴与职业进度",()->sites.warp(p,"npc_vera"));
         page.add(21,Material.AMETHYST_SHARD,"西北星环圣塔","外景可游览，塔内试炼尚未开放",()->sites.warp(p,"nw_spire_seal"));
+        page.add(22,Material.WRITABLE_BOOK,"和身边的人聊聊","面对角色潜行右键，或用 /sky talk",()->p.performCommand("sky talk"));
         page.add(23,Material.OAK_DOOR,"离岛返程","/sky back",()->p.performCommand("sky back"));
         page.add(24,Material.MAP,"查看今日委托","/sky commissions",()->board(p));
         p.openInventory(page.inv);

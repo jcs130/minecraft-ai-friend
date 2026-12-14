@@ -4,6 +4,18 @@
 
 [合并点 77feabf82](https://github.com/jcs130/minecraft-ai-friend/commit/77feabf82e3b3ef800aa44dc4c62a0346ae7192d) 保留了 [CN-Zephyr 的两个提交](https://github.com/CN-Zephyr/minecraft-ai-friend/tree/62428eeaaba8c66d9962da5f0cded8ca80ddef85)、[3 个资产文件](../../../assets/cloud-city/)、[3 篇设计文档](../../../docs/cloud-city/)与 [23 个原型文件](../../integrations/qiandeng-hud-pilot/)。两套入口分开构建。新增 Paper 行为放在本目录，通用账本、目录解析、内容表与蓝图沿用合入路径。
 
+## 岛上居民
+
+走到林汐、苏璃、薇拉、米娅、巴顿或艾伦面前，**右键办理原有业务，潜行右键打开私人的交谈窗口**。也可以在八格内输入 `/sky talk`，或用 `/sky talk 米娅 今天有什么委托` 直接问。需要面对可见的角色，远处先用 `/sky warp`。试试问“你是谁”“讲个故事”“下一步”“上次聊到哪了”。他们会记住各自上次谈到的服务，能读到你的实际进度。聊天不会直接花钱或替你领奖。
+
+**语音**　带 [Simple Voice Chat](https://modrinth.com/mod/simple-voice-chat/versions) 的玩家先登岛，确认语音已连接并退出语音小组。在角色旁输入 `/qdvoice on` 允许收听，再用 `/qdvoice talk` 同意本次本机转写。看到私聊已开启后，按住客户端说话键问“今天有什么任务”，松键等回复。一次最多六秒。只有自己收到角色的声音和字幕。私聊期间请留在角色身边，视线中最近的角色接话。客户端没有语音模组也能用交谈窗口。
+
+用 `/qdvoice status` 看状态，`/qdvoice stop` 结束私聊，停顿半秒后恢复普通语音，`/qdvoice off` 连同收听一起关闭。换世界和退出会清除授权。无需朗读账号、密码或其他隐私。语音在栖灯本机处理，未接云端对话服务。文字指令可能写入游戏服命令日志。
+
+**玩家皮肤**　`/skin status` 看选择，`/skin set 正版玩家名` 主动向 Minecraft 官方查询该名字的签名皮肤，成功后下次登录生效。`/skin clear` 恢复默认。只改变本人外观。没有强制客户端装模型模组或资源包。
+
+参阅[角色、界面与插件选型](AGENTS-AND-UI.md)和[本机语音接入](../skyvoice/README.md)。
+
 ## 浮空岛
 
 验证通过后输入 `/sky`，或在 `/menu` 点「浮空岛」。第一次从南引桥往北走，右键林汐看地图。以后登岛会直接到星泉广场。岛上禁止拆建，掉到云海下方会回到广场。
@@ -23,7 +35,7 @@
 
 | 来自哪里 | 26.3 的实际处理 |
 |---|---|
-| `cloud/src/main` | 新入口 `QidengSky`，依赖 QidengAccess 和 QidengCommons。和其他玩家一样，Agent 需先验证并具有常规出行权限。站点 NPC 用原生村民，交互台用 Interaction、ItemDisplay 和 TextDisplay。 |
+| `cloud/src/main` | 入口 `QidengSky`，依赖 QidengAccess 和 QidengCommons。和其他玩家一样，Agent 需先验证并具有常规出行权限。站点 NPC 用原生 Mannequin，交互台用 Interaction、ItemDisplay 和 TextDisplay。 |
 | `HubStore.java`、`ContentRegistry.java`、`content.yml` | 从合并的 Pilot 目录直接构建。Paper 自带 SQLite JDBC，账本在 `plugins/QidengSky/sky.db`。WAL 和单线程队列，部分读写同步等待。按上海日期刷新，同档案跨重启。新服没有开放市场、邮箱交易或令牌签发。 |
 | `qiandeng-v3.schem` | SHA-256 为 `44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7`。仅解析这个固定的 Sponge v3 蓝图。区块生成器按需取块，首次写入牌、旗和画。没有使用 FAWE、WorldEdit、Multiverse 或自定义客户端。Ouranix v1.5.3 和其客户端仅重建时需要。 |
 | 原型 16 个 Java 源文件 | JDK 25，Paper #277 提供 Adventure、JOML、Gson、SQLite。适配新版 Attribute、GameRules、TooltipDisplay、模型编号分量、插件元数据和实体清理。原型单服入口与新服互斥，找不到指定世界即停止解析。仅在独立开发环境显式开启 `qiandeng.pilot.standalone`，旧版权限、首登送装、`/spawn`、包拦截及全局 HUD 不装入栖灯。 |
@@ -48,6 +60,6 @@ python -B build.py pilot-check
 python -B cloud/it.py --accept-eula
 ```
 
-第一条只检查几何布局。第二条使用和账号模块一致的 PacketEvents 校验值，全量编译原型并执行账本与装备自测，不发布旧插件。第三条重建 15 插件测试环境，执行协议客户端测试和两次正常开关服，并在停服后用 `sky_verify.py` 比对 MCA。也可以执行 `python -B build.py cloud` 单独生成 `cloud/build/qideng-cloud.jar`。
+第一条只检查几何布局。第二条使用和账号模块一致的 PacketEvents 校验值，全量编译原型并执行账本与装备自测，不发布旧插件。第三条重建 16 插件测试环境，执行协议客户端测试和两次正常开关服，并在停服后用 `sky_verify.py` 比对 MCA。也可以执行 `python -B build.py cloud` 单独生成 `cloud/build/qideng-cloud.jar`。
 
 可在本地控制台用 `sky status` 核对维度和 NPC 数。预期 `SKY ready=true key=qideng:sky npcs=6 pedestals=4 actors=24`。测试不能代替实际客户端的视觉、语音和多用户联机验收。

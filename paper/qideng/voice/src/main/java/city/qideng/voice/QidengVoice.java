@@ -1,6 +1,7 @@
 package city.qideng.voice;
 
 import city.qideng.session.Session;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.function.LongSupplier;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.LivingEntity;
@@ -19,10 +21,16 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionDefault;
 
 public final class QidengVoice extends JavaPlugin implements Listener {
+    private static final NamespacedKey SKY = new NamespacedKey("qideng", "sky");
+    private static final Permission SPEAK = new Permission("voicechat.speak",PermissionDefault.TRUE);
+    private static final Permission LISTEN = new Permission("voicechat.listen",PermissionDefault.TRUE);
     private final VoiceGate gate = new VoiceGate();
     private final Map<UUID, Turn> turns = new HashMap<>();
+    private final Map<UUID, Talk> talks = new HashMap<>();
     private Thread serverThread;
     private Audio audio;
     private boolean replies;
@@ -55,6 +63,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     @Override public void onDisable() {
         Bukkit.getScheduler().cancelTasks(this);
+        for (UUID id : List.copyOf(talks.keySet())) cancel(id);
         for (UUID id : List.copyOf(turns.keySet())) stop(id);
         gate.clear();
         if (audio != null) audio.close();
@@ -63,13 +72,14 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     @EventHandler public void quit(PlayerQuitEvent event) {
         var id = event.getPlayer().getUniqueId();
-        stop(id);
+        cancel(id);
         gate.forget(id);
     }
 
     @EventHandler public void world(PlayerChangedWorldEvent event) {
         var id = event.getPlayer().getUniqueId();
-        stop(id);
+        if (talks.containsKey(id)) event.getPlayer().sendMessage("已离开浮岛私聊。请停顿半秒后再使用普通语音。");
+        cancel(id);
         gate.leave(id);
     }
 
@@ -102,19 +112,25 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if (!(sender instanceof Player p)) {
             sender.sendMessage("QDVOICE ready=" + ready() + " residents=" + replies + " active=" + turns.size()
                     + " submitted=" + submitted + " stopped=" + stopped + " failed=" + failed
-                    + " last_first_frame_ms=" + firstFrameMs + " capture=false text=true");
+                    + " last_first_frame_ms=" + firstFrameMs + " capture=" + !talks.isEmpty() + " text=true");
             return true;
         }
         var id = p.getUniqueId();
+        if (talks.containsKey(id) && List.of("on", "off", "mute", "stop").contains(op))
+            p.sendMessage("已结束浮岛私聊。请停顿半秒后再使用普通语音。");
         switch (op) {
             case "on" -> {
-                if (p.hasPermission("qideng.voice.use")) gate.join(id);
-                p.sendMessage("仅本次会话接收近处居民的私人提示音或本地合成语音。未开启录音。");
+                cancel(id);
+                if (!p.hasPermission("qideng.voice.use")) { gate.leave(id); break; }
+                gate.bind(p, id);
+                gate.join(id);
+                p.sendMessage("本次会话只听居民的私人语音。/qdvoice talk 同意浮岛 NPC 本机转写，最长每句 6 秒。");
             }
-            case "off" -> { stop(id); gate.leave(id); }
-            case "mute" -> { stop(id); gate.mute(id); }
+            case "talk" -> talk(p);
+            case "off" -> { cancel(id); gate.leave(id); }
+            case "mute" -> { cancel(id); gate.mute(id); }
             case "unmute" -> gate.unmute(id);
-            case "stop" -> stop(id);
+            case "stop" -> cancel(id);
             case "test" -> {
                 p.sendMessage("【文字】茶摊的铃响了。");
                 if (gate.allowed(id, connection(id), 0)) {
@@ -131,12 +147,105 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             default -> { return false; }
         }
         p.sendMessage("QDVOICE state=" + gate.state(id, connection(id)) + " active="
-                + turns.containsKey(id) + " text=true");
+                + turns.containsKey(id) + " text=true talk=" + talks.containsKey(id));
         return true;
     }
 
+    private void talk(Player player) {
+        UUID id = player.getUniqueId();
+        cancel(id);
+        if (!gate.allowed(id, connection(id), 0) || !player.hasPermission("qideng.voice.use")) {
+            player.sendMessage("请先连接语音、退出小组并执行 /qdvoice on。静音时请先解除静音。");
+            return;
+        }
+        if (!player.hasPermission(SPEAK) || !player.hasPermission(LISTEN)) {
+            player.sendMessage("当前账号缺少语音发言或收听权限。未开启转写，可使用 /sky talk。");
+            return;
+        }
+        try {
+            SkySpeech service = Bukkit.getServicesManager().load(SkySpeech.class);
+            LivingEntity npc = nearest(player, service);
+            if (npc == null) {
+                player.sendMessage("本机对话暂不可用，或视线内没有浮岛居民。未开启转写。");
+                return;
+            }
+            var input = new VoiceInput(audio.decoder());
+            input.renew(npc.getUniqueId(), System.nanoTime());
+            gate.start(id, input);
+            talks.put(id, new Talk(player, service, input, npc.getUniqueId()));
+            player.sendMessage("已同意本次浮岛私聊。面向近处居民说话，每句最多 6 秒，仅本机转写，不保存录音。"
+                    + "私聊期间不发给附近玩家。/qdvoice stop 结束，停顿半秒后恢复普通语音。");
+        } catch (RuntimeException | LinkageError error) {
+            cancel(id);
+            player.sendMessage("无法开启私人语音，保留文字。");
+        }
+    }
+
+    private LivingEntity nearest(Player player, SkySpeech service) {
+        if (service == null || !player.getWorld().getKey().equals(SKY) || player.isDead()) return null;
+        LivingEntity npc = service.nearest(player);
+        return npc != null && !(npc instanceof Player)
+                && gate.allowed(player.getUniqueId(), connection(player.getUniqueId()), distance(player, npc)) ? npc : null;
+    }
+
+    private void cancel(UUID id) {
+        Talk talk = talks.remove(id);
+        gate.stopInput(id);
+        stop(id);
+        if (talk != null) {
+            try { talk.service.cancel(id); }
+            catch (RuntimeException | LinkageError ignored) { failed++; }
+        }
+    }
+
+    private final class Talk {
+        final Player player;
+        final SkySpeech service;
+        final VoiceInput input;
+        UUID target;
+
+        Talk(Player player, SkySpeech service, VoiceInput input, UUID target) {
+            this.player = player;
+            this.service = service;
+            this.input = input;
+            this.target = target;
+        }
+
+        boolean refresh() {
+            UUID id = player.getUniqueId();
+            if (input.revoked() || !player.isOnline() || player.isDead() || !Session.ready(player)
+                    || !player.hasPermission("qideng.voice.use") || !player.hasPermission(SPEAK)
+                    || !player.hasPermission(LISTEN) || !player.getWorld().getKey().equals(SKY)
+                    || service != Bukkit.getServicesManager().load(SkySpeech.class)
+                    || !gate.allowed(id, connection(id), 0)) return false;
+            var npc = nearest(player, service);
+            UUID next = npc == null ? null : npc.getUniqueId();
+            long now = System.nanoTime();
+            input.renew(next, now);
+            if (input.began() || (target != null && !target.equals(next))) {
+                stop(id);
+                service.cancel(id);
+            }
+            target = next;
+            // Serialize handoff against the network thread revoking this single listener.
+            synchronized (input) {
+                if (input.revoked() || talks.get(id) != this) return false;
+                short[] pcm = input.poll(target, now);
+                if (pcm != null) {
+                    try {
+                        service.listen(player, npc, pcm);
+                        pcm = null; // The local provider owns the array after a successful handoff.
+                    } finally {
+                        if (pcm != null) Arrays.fill(pcm, (short) 0);
+                    }
+                }
+            }
+            return !input.revoked();
+        }
+    }
+
     private static double distance(Player p, LivingEntity body) {
-        if (!p.isOnline() || !Session.ready(p) || !p.hasPermission("qideng.voice.use")
+        if (!p.isOnline() || !Session.ready(p) || !p.hasPermission("qideng.voice.use") || !p.hasPermission(LISTEN)
                 || !body.isValid() || body.isDead() || (body instanceof Player speaker && !Session.ready(speaker))
                 || p.getWorld() != body.getWorld() || !p.canSee(body)) return Double.POSITIVE_INFINITY;
         return p.getLocation().distanceSquared(body.getLocation());
@@ -145,16 +254,30 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,
                  String line, boolean test) {
         if (Thread.currentThread() != serverThread) return false;
+        SpeechSynthesizer synth = test ? null : Bukkit.getServicesManager().load(SpeechSynthesizer.class);
+        return play(p, body, generation, liveGeneration, synth == null ? "" : line,
+                synth == null ? Audio::chime : synth, 3_000);
+    }
+
+    /** Private island response. Only the supplied local renderer runs on a worker. */
+    public boolean reply(Player p, LivingEntity npc, String line, SpeechSynthesizer synth) {
+        if (Thread.currentThread() != serverThread || !isEnabled() || p == null || npc == null
+                || !p.getWorld().getKey().equals(SKY) || npc instanceof Player
+                || synth == null || line == null || line.isBlank()) return false;
+        return play(p, npc, 0, () -> npc.isValid() ? 0 : -1, line, synth, 12_000);
+    }
+
+    private boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,
+                         String line, SpeechSynthesizer synth, int synthesisLimitMs) {
         var id = p.getUniqueId();
         stop(id);
         if (!ready() || turns.size() >= 12 || generation != liveGeneration.getAsLong()) return false;
         var ticket = gate.begin(id, body.getUniqueId(), generation, connection(id), distance(p, body));
         if (ticket == null) return false;
         try {
-            SpeechSynthesizer synth = test ? null : Bukkit.getServicesManager().load(SpeechSynthesizer.class);
-            var turn = new Turn(p, body, ticket, liveGeneration);
+            var turn = new Turn(p, body, ticket, liveGeneration, synthesisLimitMs);
             turn.channel = audio.open(body, id, turn::authorized);
-            turn.work = audio.encode(synth != null ? synth : Audio::chime, synth != null ? line : "");
+            turn.work = audio.encode(synth, line);
             turns.put(id, turn);
             return true;
         } catch (RuntimeException | LinkageError e) {
@@ -174,6 +297,18 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     }
 
     private void tick() {
+        gate.expire(System.nanoTime());
+        for (Talk talk : List.copyOf(talks.values())) {
+            try {
+                if (talk.refresh()) continue;
+            } catch (RuntimeException | LinkageError error) { failed++; }
+            UUID id = talk.player.getUniqueId();
+            if (talks.get(id) == talk) {
+                cancel(id);
+                if (talk.player.isOnline() && Session.ready(talk.player))
+                    talk.player.sendMessage("浮岛私聊已结束。请停顿半秒后再使用普通语音。");
+            }
+        }
         if (turns.isEmpty()) return;
         for (Turn turn : List.copyOf(turns.values())) {
             try {
@@ -190,18 +325,21 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         final LivingEntity body;
         final VoiceGate.Ticket ticket;
         final LongSupplier generation;
+        final int synthesisLimitMs;
         final long start = System.nanoTime();
         Audio.Channel channel;
         Future<byte[][]> work;
         byte[][] frames;
         int index;
         boolean halfTick;
+        long playbackStart;
 
-        Turn(Player listener, LivingEntity body, VoiceGate.Ticket ticket, LongSupplier generation) {
+        Turn(Player listener, LivingEntity body, VoiceGate.Ticket ticket, LongSupplier generation, int synthesisLimitMs) {
             this.listener = listener;
             this.body = body;
             this.ticket = ticket;
             this.generation = generation;
+            this.synthesisLimitMs = synthesisLimitMs;
         }
 
         boolean authorized() {
@@ -213,12 +351,14 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
         boolean advance() throws Exception {
             long elapsed = (System.nanoTime() - start) / 1_000_000;
-            if (!authorized() || elapsed > 10_000) return false;
+            if (!authorized()) return false;
             if (frames == null) {
-                if (elapsed > 3000) { failed++; return false; }
+                if (elapsed > synthesisLimitMs) { failed++; return false; }
                 if (!work.isDone()) return true;
                 frames = work.get();
+                playbackStart = elapsed;
             }
+            if (elapsed - playbackStart > 7_000) return false;
             // 50 frames/second at 20 TPS. SVC's channel accesses Bukkit entities on send.
             int count = (halfTick = !halfTick) ? 3 : 2;
             for (int i = 0; i < count && index < frames.length; i++) {

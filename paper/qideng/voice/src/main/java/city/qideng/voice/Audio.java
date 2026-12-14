@@ -15,6 +15,7 @@ interface Audio {
 
     boolean ready();
     VoiceGate.Connection connection(UUID id);
+    VoiceInput.Decoder decoder();
     Channel open(LivingEntity body, UUID listener, BooleanSupplier authorized);
     Future<byte[][]> encode(SpeechSynthesizer renderer, String line);
     void probe(Consumer<String> result);

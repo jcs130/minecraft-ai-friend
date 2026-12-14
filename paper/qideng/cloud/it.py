@@ -1,6 +1,7 @@
 """Disposable Paper 26.3, two lifecycles. No existing server or player database."""
 from pathlib import Path
 import gzip
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -36,23 +37,58 @@ def main():
     jar=build("cloud",args.cache)
     lab,udp=base.setup(args)
     shutil.copy2(jar,lab.home/"plugins")
+    plugins=lab.home/"plugins"
+    bridge=build("skyvoice",args.cache,[jar,plugins/"qideng-voice.jar"])
+    shutil.copy2(bridge,plugins)
+    speech=os.getenv("QIDENG_LOCAL_SPEECH")
+    if speech:
+        home=Path(speech).resolve(strict=True)
+        paths=[]
+        for mode in ("asr","tts"):
+            binary=home/(mode+"-env")/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+            paths.extend([f"{mode}.python={binary.as_posix()}",f"{mode}.home={(home/mode).as_posix()}"])
+        folder=plugins/"QidengSkyVoice"
+        folder.mkdir()
+        (folder/"local.properties").write_text("\n".join(paths)+"\n","utf-8")
     try:
         with lab.run():
             sky=check_ready(lab)
+            base.test(lab,"skyvoice status",f"SKYVOICE local={str(bool(speech)).lower()} asr=false tts=false pending=0")
+            if speech:
+                base.test(lab,"skyvoice probe","SKYVOICE probe=PASS synthetic=true packets=0",45)
+                base.test(lab,"skyvoice status","SKYVOICE local=true asr=true tts=true pending=0")
+                print("PASS anonymous pipes, local synthetic Mandarin task round trip",flush=True)
+            base.test(lab,"qdvoice codec","QDVOICE codec=PASS frames=50 samples=48000 .*packets=0 segment=true")
             p=base.enter(lab)
+            p.command("qdvoice on")
+            p.wait("本次会话只听居民")
+            p.command("qdvoice talk")
+            p.wait("请先连接语音")
+            p.command("qdvoice off")
+            p.wait("talk=false")
+            print("PASS no SVC client, voice input refused",flush=True)
             lab.send("item replace entity QdCity hotbar.4 with minecraft:gold_ingot 5")
             before=_inventory(lab).split("entity data:")[-1]
             assert "gold_ingot" in before
             check_sky(lab,p)
-            p.command("sky")
             check_services(lab,p)
             assert before==_inventory(lab).split("entity data:")[-1], "unexpected inventory change"
             print("PASS original survival inventory unchanged",flush=True)
             p.check()
+            # Re-create the previous ranks deployment in this temporary world only.
+            for node in ("voicechat.speak","voicechat.listen"):
+                base.test(lab,"lp group default permission unset "+node,"(?i)"+node)
             depart(lab,p)
+        flags=plugins/"QidengCommons/config.yml"
+        seeded=flags.read_text("utf8")
+        assert "voice-permissions-v1: true" in seeded
+        flags.write_text(seeded.replace("voice-permissions-v1: true","voice-permissions-v1: false"),"utf8")
         with lab.run():
             assert sky==check_ready(lab)
+            base.test(lab,"skyvoice status",f"SKYVOICE local={str(bool(speech)).lower()} asr=false tts=false pending=0")
             p=base.enter(lab,again=True)
+            assert "voice-permissions-v1: true" in flags.read_text("utf8")
+            print("PASS previous rank seed migrated, login required, verified speak and listen",flush=True)
             check_sky_restart(lab,p)
             p.check()
             depart(lab,p)

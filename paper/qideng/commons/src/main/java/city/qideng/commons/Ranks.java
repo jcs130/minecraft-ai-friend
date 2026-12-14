@@ -30,14 +30,22 @@ final class Ranks implements Listener {
         trades = new NamespacedKey(plugin, "trades");
         // Seed a new installation once. Never replace a subsequent operator edit.
         boolean seed = !plugin.getConfig().getBoolean("permissions-v1");
+        boolean voice = !plugin.getConfig().getBoolean("voice-permissions-v1");
         var manager = lp.getGroupManager();
         CompletableFuture<Void> flow = CompletableFuture.completedFuture(null);
         for (int i=0; i<3; i++) {
             int tier=i;
             flow = flow.thenCompose(done -> manager.createAndLoadGroup(GROUPS[tier]))
                 .thenCompose(g -> {
-                    if (!seed) return CompletableFuture.completedFuture(null);
-                    if (tier == 0) base(g);
+                    if (!seed && !(voice && tier == 0)) return CompletableFuture.completedFuture(null);
+                    if (tier == 0) {
+                        if (seed) base(g);
+                        if (voice) {
+                            // Access holds a per-player deny attachment until AuthMe verification.
+                            allow(g, "voicechat.speak", true);
+                            allow(g, "voicechat.listen", true);
+                        }
+                    }
                     else {
                         g.data().add(InheritanceNode.builder("default").build());
                         allow(g, "huskhomes.max_homes." + LIMIT[tier], true);
@@ -51,8 +59,9 @@ final class Ranks implements Listener {
                 return;
             }
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (seed) {
-                    plugin.getConfig().set("permissions-v1", true);
+                if (seed || voice) {
+                    if (seed) plugin.getConfig().set("permissions-v1", true);
+                    if (voice) plugin.getConfig().set("voice-permissions-v1", true);
                     plugin.saveConfig();
                 }
                 ready = true;

@@ -20,7 +20,7 @@ import org.bukkit.util.Vector;
 public final class SkyCity extends JavaPlugin implements Listener {
     static final NamespacedKey KEY = new NamespacedKey("qideng","sky");
     private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","tea","commissions",
-            "stargaze","forge","profile","status");
+            "stargaze","forge","profile","status","talk");
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
     private final Set<UUID> returning = new HashSet<>();
     private World sky;
@@ -29,12 +29,17 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private SkyCourt court;
     private SkyMenus menus;
     private SkyLandmarks landmarks;
+    private SkyAgents agents;
+    private PlayerSkins skins;
     private boolean ready;
 
     @Override public void onEnable() {
         saveDefaultConfig();
         register(this);
         register(new IslandGuard());
+        skins=new PlayerSkins(this);
+        register(skins);
+        getCommand("skin").setExecutor(skins);
     }
 
     private void register(Listener listener) {
@@ -59,6 +64,9 @@ public final class SkyCity extends JavaPlugin implements Listener {
             register(menus);
             register(landmarks);
             landmarks.spawn(menus);
+            agents=new SkyAgents(this,landmarks,store,menus);
+            landmarks.agents=agents;
+            register(agents);
             Bukkit.getScheduler().runTaskTimer(this,this::rescue,5,5);
             ready=true;
             getLogger().info(status()+" "+content.summaryCounts());
@@ -69,11 +77,12 @@ public final class SkyCity extends JavaPlugin implements Listener {
 
     String status() {
         return "SKY ready="+ready+" key="+(sky==null?"none":sky.getKey())+
-                (landmarks==null?"":" "+landmarks.status());
+                (landmarks==null?"":" "+landmarks.status())+" agents="+(ready?landmarks.cast.size():0)+" brain=local";
     }
 
     @Override public void onDisable() {
         ready=false;
+        if(skins!=null) skins.close();
         if(court!=null) court.close();
         if(landmarks!=null) landmarks.close();
         if(store!=null) store.flushAndClose();
@@ -166,7 +175,9 @@ public final class SkyCity extends JavaPlugin implements Listener {
             return true;
         }
         String action=args.length==0?"":args[0].toLowerCase(Locale.ROOT);
-        if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
+        if(action.equals("talk") && p.getWorld()==sky) {
+            agents.command(p,args);
+        } else if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
             p.sendMessage("用 /sky 登岛，/sky warp 查看地标，/sky back 返回。");
         } else if(p.getWorld()!=sky) {
             if(!action.isEmpty()) { p.sendMessage("先输入 /sky 前往浮空岛。"); return true; }
@@ -184,7 +195,20 @@ public final class SkyCity extends JavaPlugin implements Listener {
         return true;
     }
 
+    public LivingEntity nearestActor(Player p) {
+        return ready?agents.nearest(p):null;
+    }
+    public void hear(Player p,LivingEntity speaker,String words) {
+        if(ready && speaker instanceof Mannequin npc && agents.nearest(p)==npc) agents.talk(p,npc,words,false);
+    }
+    void say(Player p,LivingEntity speaker,String role,String words) {
+        var service=Bukkit.getServicesManager().load(SkyNarrator.class);
+        if(service!=null) service.say(p,speaker,role,words);
+    }
+
     @Override public List<String> onTabComplete(CommandSender s,Command c,String label,String[] args) {
+        if(args.length==2 && args[0].equalsIgnoreCase("talk"))
+            return Arrays.stream(SkyRole.values()).map(r->r.name).filter(n->n.startsWith(args[1])).toList();
         return args.length==1 ? ACTIONS.stream().filter(a->a.startsWith(args[0])).toList() : List.of();
     }
 }

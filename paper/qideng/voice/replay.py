@@ -89,13 +89,15 @@ def main():
             state = str(install).lower()
             lab.wait(f"QDVOICE ready={state} residents={state} active=0")
             lab.send("qdvoice codec")
-            result = lab.wait("QDVOICE codec=PASS frames=50 samples=48000 .*packets=0" if install
+            result = lab.wait("QDVOICE codec=PASS frames=50 samples=48000 .*packets=0 segment=true" if install
                               else "QDVOICE codec=UNAVAILABLE text=true")
             print(result)
             peer = Witness(lab.port, "QdVoice").start()
             lab.peers.append(peer)
             peer.expect("qdvoice status", "state=OPT_OUT")
             peer.expect("qdvoice on", "state=NO_VOICE")
+            peer.expect("qdvoice talk", "请先连接语音")
+            peer.expect("qdvoice status", "state=NO_VOICE active=false text=true talk=false")
             peer.expect("qdvoice test", "茶摊的铃响了")
             peer.expect("qdvoice mute", "state=MUTED")
             peer.expect("qdvoice unmute", "state=NO_VOICE")
@@ -111,7 +113,7 @@ def main():
                 peer.expect("qdr talk r01 hello", "木槿　初次见面")
             peer.expect("qdvoice off", "state=OPT_OUT")
             lab.send("qdvoice status")
-            lab.wait("active=0 submitted=0 stopped=0 failed=0")
+            lab.wait("active=0 submitted=0 stopped=0 failed=0 .*capture=false text=true")
             peer.check()
         lab.wait("QDVOICE closed active=0")
         if install and bindings(lab.proc.pid, udp):

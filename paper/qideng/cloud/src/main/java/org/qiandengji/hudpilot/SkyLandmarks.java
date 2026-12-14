@@ -19,6 +19,8 @@ final class SkyLandmarks implements Listener {
     private final World world;
     private final List<Entity> actors=new ArrayList<>();
     private final Map<UUID,String> actions=new HashMap<>();
+    final Map<SkyRole,Mannequin> cast=new EnumMap<>(SkyRole.class);
+    SkyAgents agents;
     private final Map<String,Location> arrivals=new LinkedHashMap<>();
     private SkyMenus menus;
 
@@ -64,15 +66,10 @@ final class SkyLandmarks implements Listener {
             boolean npc=id.startsWith("npc_");
             Entity target;
             if(npc) {
-                target=world.spawn(at,Villager.class,v->{
-                    v.setAI(false);
-                    v.setAdult();
-                    v.setAgeLock(true);
-                    v.setSilent(true);
-                    v.setCollidable(false);
-                    v.setProfession(Registry.VILLAGER_PROFESSION.getOrThrow(
-                            NamespacedKey.minecraft(appearance.toLowerCase(Locale.ROOT))));
-                });
+                var role=Objects.requireNonNull(SkyRole.find(id.substring(4)));
+                Mannequin actor=world.spawn(at,Mannequin.class,role::dress);
+                cast.put(role,actor);
+                target=actor;
             } else {
                 target=world.spawn(at,Interaction.class,h->{ h.setInteractionHeight(1.6f); h.setInteractionWidth(1.2f); });
                 remember(world.spawn(at.clone().add(0,.88,0),ItemDisplay.class,d->{
@@ -88,7 +85,8 @@ final class SkyLandmarks implements Listener {
                 d.setBillboard(Display.Billboard.CENTER);
                 d.setShadowed(true);
                 d.setViewRange(.4f);
-                d.text(text.deserialize(s.getString("title")+"\n"+s.getString("subtitle")));
+                d.text(text.deserialize(s.getString("title")+"\n"+s.getString("subtitle")
+                        +(npc?"\n§f潜行右键交谈":"")));
             }));
         }
         if(actions.size()!=10 || actors.stream().anyMatch(e->!e.isValid()))
@@ -109,7 +107,11 @@ final class SkyLandmarks implements Listener {
         e.setCancelled(true);
         var p=e.getPlayer();
         if(e.getHand()==EquipmentSlot.HAND && p.getWorld()==world && Session.ready(p)
-                && p.getLocation().distanceSquared(e.getRightClicked().getLocation())<36) menus.open(p,action);
+                && p.getLocation().distanceSquared(e.getRightClicked().getLocation())<36) {
+            if(p.isSneaking() && e.getRightClicked() instanceof Mannequin m && agents!=null)
+                agents.talk(p,m,"",true);
+            else menus.open(p,action);
+        }
     }
 
     void warp(Player p,String id) {
@@ -119,7 +121,7 @@ final class SkyLandmarks implements Listener {
     }
 
     String status() {
-        return "npcs="+actors.stream().filter(e->e instanceof Villager && e.isValid()).count()
+        return "npcs="+cast.values().stream().filter(Entity::isValid).count()
             +" pedestals="+actors.stream().filter(e->e instanceof Interaction && e.isValid()).count()
             +" actors="+actors.stream().filter(Entity::isValid).count();
     }

@@ -1,11 +1,15 @@
 package city.qideng.voice;
 
 import de.maxhenkel.voicechat.api.BukkitVoicechatService;
+import de.maxhenkel.voicechat.api.VoicechatConnection;
 import de.maxhenkel.voicechat.api.VoicechatPlugin;
 import de.maxhenkel.voicechat.api.VoicechatServerApi;
+import de.maxhenkel.voicechat.api.events.CreateGroupEvent;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
 import de.maxhenkel.voicechat.api.events.JoinGroupEvent;
+import de.maxhenkel.voicechat.api.events.LeaveGroupEvent;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
+import de.maxhenkel.voicechat.api.events.PlayerConnectedEvent;
 import de.maxhenkel.voicechat.api.events.PlayerDisconnectedEvent;
 import de.maxhenkel.voicechat.api.events.PlayerStateChangedEvent;
 import de.maxhenkel.voicechat.api.events.VoicechatServerStartedEvent;
@@ -39,21 +43,44 @@ final class Svc implements VoicechatPlugin, Audio {
         events.registerEvent(VoicechatServerStartedEvent.class, e -> {
             if (!workers.isShutdown()) api = e.getVoicechat();
         });
-        events.registerEvent(VoicechatServerStoppedEvent.class, e -> api = null);
-        events.registerEvent(PlayerDisconnectedEvent.class, e -> gate.interrupt(e.getPlayerUuid()));
+        events.registerEvent(VoicechatServerStoppedEvent.class, e -> {
+            api = null;
+            gate.resetConnections();
+        });
+        events.registerEvent(PlayerConnectedEvent.class, e -> revoke(e.getConnection()));
+        events.registerEvent(PlayerDisconnectedEvent.class, e -> gate.revoke(e.getPlayerUuid()));
         events.registerEvent(PlayerStateChangedEvent.class, e -> {
-            if (e.isDisabled() || e.isDisconnected()) gate.interrupt(e.getPlayerUuid());
+            if (e.isDisabled() || e.isDisconnected()) gate.revoke(e.getPlayerUuid());
         });
-        events.registerEvent(JoinGroupEvent.class, e -> {
-            var c = e.getConnection();
-            if (c != null) gate.interrupt(c.getPlayer().getUuid());
-        });
-        // Barge-in is metadata only. Never read, decode, store or redirect a microphone packet.
-        events.registerEvent(MicrophonePacketEvent.class, e -> {
-            if (workers.isShutdown() || e.isCancelled()) return;
-            var c = e.getSenderConnection();
-            if (c != null) gate.interrupt(c.getPlayer().getUuid());
-        });
+        events.registerEvent(CreateGroupEvent.class, e -> revoke(e.getConnection()));
+        events.registerEvent(JoinGroupEvent.class, e -> revoke(e.getConnection()));
+        events.registerEvent(LeaveGroupEvent.class, e -> revoke(e.getConnection()));
+        events.registerEvent(MicrophonePacketEvent.class, this::microphone);
+    }
+
+    // SVC 2.6.25's getUuid() calls Bukkit. Use the opaque player reference by identity instead.
+    private UUID sender(VoicechatConnection c) {
+        return c == null ? null : gate.idOf(c.getPlayer().getPlayer());
+    }
+
+    private void revoke(VoicechatConnection c) {
+        UUID id = sender(c);
+        if (id != null) gate.revoke(id);
+    }
+
+    private void microphone(MicrophonePacketEvent e) {
+        if (!ready() || e.isCancelled()) return;
+        var c = e.getSenderConnection();
+        if (c == null || c.getPlayer() == null) return;
+        long now = System.nanoTime();
+        VoiceInput input = gate.microphone(c.getPlayer().getPlayer(), now, e::cancel);
+        if (input == null) return;
+        try {
+            if (!c.isConnected() || c.isDisabled() || c.isInGroup()) input.revoke();
+            else input.frame(() -> e.getPacket().getOpusEncodedData(), now);
+        } catch (RuntimeException | LinkageError error) {
+            input.revoke();
+        }
     }
 
     @Override public boolean ready() { return api != null && !workers.isShutdown(); }
@@ -66,13 +93,22 @@ final class Svc implements VoicechatPlugin, Audio {
                 c.isDisabled(), c.isInGroup(), current.getVoiceChatDistance());
     }
 
+    @Override public VoiceInput.Decoder decoder() {
+        var decoder = api.createDecoder();
+        return new VoiceInput.Decoder() {
+            public short[] decode(byte[] opus) { return decoder.decode(opus); }
+            public void reset() { decoder.resetState(); }
+            public void close() { decoder.close(); }
+        };
+    }
+
     @Override public Channel open(LivingEntity body, UUID listener, BooleanSupplier authorized) {
         var current = api;
         if (current == null) throw new IllegalStateException("SVC offline");
         var channel = current.createEntityAudioChannel(UUID.randomUUID(), current.fromEntity(body));
         if (channel == null) throw new IllegalStateException("SVC channel unavailable");
         channel.setDistance((float) Math.min(VoiceGate.RADIUS, current.getVoiceChatDistance()));
-        channel.setFilter(p -> current == api && listener.equals(p.getUuid()) && authorized.getAsBoolean());
+        channel.setFilter(p -> current == api && listener.equals(gate.idOf(p.getPlayer())) && authorized.getAsBoolean());
         return new Channel() {
             @Override public void send(byte[] opus) {
                 if (current != api || channel.isClosed()) throw new IllegalStateException("SVC stopped");
@@ -110,20 +146,29 @@ final class Svc implements VoicechatPlugin, Audio {
             try {
                 long start = System.nanoTime();
                 byte[][] frames = encodeFrames(current, Audio.chime(""));
-                var decoder = current.createDecoder();
+                var window = new VoiceInput(decoder());
+                UUID body = UUID.randomUUID();
+                long now = 0;
                 int samples = 0, peak = 0;
                 try {
                     for (byte[] frame : frames) {
-                        short[] decoded = decoder.decode(frame);
-                        samples += decoded.length;
+                        window.renew(body, now);
+                        window.frame(() -> frame, now);
+                        now += 20_000_000L;
+                    }
+                    window.frame(() -> new byte[0], now);
+                    short[] decoded = window.poll(body, now);
+                    if (decoded != null) {
+                        samples = decoded.length;
                         for (short s : decoded) peak = Math.max(peak, Math.abs((int) s));
+                        Arrays.fill(decoded, (short) 0);
                     }
                 } finally {
-                    decoder.close();
+                    window.revoke();
                 }
                 result.accept("QDVOICE codec=" + (samples == 48_000 && peak > 0 ? "PASS" : "FAIL")
                         + " frames=" + frames.length + " samples=" + samples
-                        + " codec_ms=" + (System.nanoTime() - start) / 1_000_000 + " packets=0");
+                        + " codec_ms=" + (System.nanoTime() - start) / 1_000_000 + " packets=0 segment=true");
             } catch (Exception | LinkageError error) {
                 result.accept("QDVOICE codec=FAIL reason=" + error.getClass().getSimpleName());
             }

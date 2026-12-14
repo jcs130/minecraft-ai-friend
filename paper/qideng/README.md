@@ -4,6 +4,10 @@
 
 **独立验收候选 · 2026-12-15**　开发分支 `feat/qideng-pure-paper-26.3`，从主仓 `3643ab0f8` 分出。新服只使用 Paper 插件和原版游戏能力。P0、P1 已有可重放的服务器实测，P2–P4 已有分模块实现，仍待异机验收。参阅[浮岛实测与上线记录](reports/SKY.md)。仓库其他目录仍包含旧项目，仓库根目录的启动入口不适用于这个新服。
 
+## 浮岛六位居民与本机语音
+
+登录后进 `/sky`，用 `/sky warp` 选地标。潜行右键或 `/sky talk` 打开原版对话框。可问委托进度、下一步、个人故事。已连接 SVC 的玩家在岛上用 `/qdvoice on` 收听，再用 `/qdvoice talk` 授权近场语音，`/qdvoice stop` 结束。玩家换肤用 `/skin help`。详见[人设与界面](cloud/AGENTS-AND-UI.md)、[语音接入](skyvoice/README.md)及[实测记录](reports/SKY-AGENTS.md)。
+
 ## 当前接入 · 独立账号与城务
 
 新服已启用 [AuthMe 和机器人命令登录](access/README.md)。首次 `/register 新密码 重复新密码`，回访 `/login 密码`，每次等待验证通过再操作。详见[最新登录实测](reports/ACCESS.md)。此前常驻实例报告的正版模式保留为历史记录。

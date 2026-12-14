@@ -2,7 +2,7 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
-本分支最新浮岛交付见[合并、逐格核验与部署记录](reports/SKY.md)。请独立填写复验结论。
+浮岛交付见[合并与逐格核验](reports/SKY.md)和[六位居民、交谈与语音](reports/SKY-AGENTS.md)。请独立填写复验结论。
 
 开发侧结果见[分阶段记录](README.md)和[联合实测](reports/CITY.md)。**另一台电脑的判定仍为待测**。运行者在服务器侧用新测试世界验证，复核者在 Agent 端按提交和同一输入重放测试。通过一项只标该项。未测、受阻和失败分开记录，不能以文档或接口编译代替运行证据。
 
@@ -12,6 +12,7 @@
 
 | 对应检查 | 复验命令 | 应独立核对 |
 |---|---|---|
+| 浮岛居民 | `python -B voice/test.py`，按[语音说明](skyvoice/README.md)选择模型，再运行下一行的浮岛集成测试 | 原版客户端观察六套服装、四处交互台、对话框、本人换肤和重启记忆。两名 SVC 客户端验证仅本人听到问答、改目标、静音、小组、停用和跨世界。记录设备、首音、口音与同音词偏差，不上传录音 |
 | 独立浮空岛 | `python -B build.py pilot-check` 和 `python -B cloud/it.py --accept-eula` | [依赖矩阵与复验](cloud/README.md) · 上游 16 源文件、账本和装备自测。核对新账号跨维、拒绝拆建、回原地、跃空救援、双次装配扣款、离场清理、背包和重启后 MCA 逐格比对 |
 | 野外爆炸修复 | `python -B commons/replay.py --accept-eula` | [实测与上线记录](reports/REPAIRS.md) · 测试缩短为 4 秒，常驻 600 秒。观察野外坑、主城防炸、空箱、掉落、玩家补砖、占位暂缓及重启续修 |
 | 城务与建筑保护 | `python -B commons/replay.py --accept-eula` | [城务实测](reports/COMMONS.md)和[地标实测](reports/LANDMARKS.md) · 私聊、同意传送、3/5/8 个家、背包、三镇交易与居民重启。另核对主城、神龛保护，矿洞与矿井可挖，起始与城外地宫门柱提示、穿门和范围外同材质拆建 |

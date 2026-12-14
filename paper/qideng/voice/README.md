@@ -1,19 +1,22 @@
 # 栖灯近场语音 · P3
 
-此插件只处理玩家在本次会话中主动开启的居民回复。居民插件先私发文字。安装 [Simple Voice Chat Bukkit 2.6.25](https://modrinth.com/plugin/simple-voice-chat/version/5OqsnSs7) 且客户端完成语音连接后，才有额外的声音。默认用合成的双音铃声测试通道。居民、语音模块或 SVC 缺席时，其他模块仍可独立运行。
+此插件处理玩家在本次会话中主动开启的居民回复和单独授权的浮岛语音。居民插件先私发文字。安装 [Simple Voice Chat Bukkit 2.6.25](https://modrinth.com/plugin/simple-voice-chat/version/5OqsnSs7) 且客户端完成语音连接后，才有额外的声音。默认用合成的双音铃声测试通道。居民、语音模块或 SVC 缺席时，其他模块仍可独立运行。
 
 ## 原版与语音玩家
 
+栖灯的 `QidengCommons 0.1.1` 在 LuckPerms 的 default 组单独初始化 `voicechat.speak` 和 `voicechat.listen`。已有基础等级的服务器也会迁移一次，不覆盖显式同名节点，不增加管理或语音组权限。QidengAccess 在验证前用个人权限附件禁止语音。仅有网络连接和 `READY` 状态不能证明能说或能听。
+
 - `/qdvoice status` 查看本人的状态。新会话默认 `OPT_OUT`。
 - `/qdvoice on` 允许本次会话听取居民提示音或已配置的本机合成语音。离线或换世界后需重新选择。`/qdvoice off` 即时退出。
-- `/qdvoice mute` 和 `/qdvoice unmute` 控制本插件静音。再次执行 `on` 不解除静音。`/qdvoice stop` 打断当前轮次。SVC 传来本人的麦克风发言事件时也打断。插件不读取麦克风载荷。
+- `/qdvoice talk` 仅在浮岛、已开启收听、SVC 连接可用且未加入小组、八格内有可见居民时接受。再次单独授权后才读取发来的语音帧。授权期间阻止普通近场转发，没有合适的角色时丢弃发言。单句最长六秒，停顿 400 毫秒分句。
+- `/qdvoice mute` 和 `/qdvoice unmute` 控制本插件静音。再次执行 `on` 不解除静音。`/qdvoice stop` 打断当前轮次并停止私聊，先松开发言键半秒再恢复普通语音。本人发言也会打断播放。退出、失联、切换世界、组队或静音后需重新授权私聊。
 - `/qdvoice test` 私发固定文字。已同意且有可用连接时，从 12 格内最近的可见村民发出一秒合成铃声，仅请求者可听。`/qdr talk r01 hello` 等居民对话沿用原有权限和可见性限制。
 
-`voicechat` 与 `QidengResidents` 均为软依赖。只处理 `ResidentSpeechEvent` 指定的单一听者。每次发送都核验 UUID、居民身体与代次、在线、权限、可见性、同世界、静音及实际 SVC 连接。半径取 12 格与 SVC 服务端距离的较小值。所有 SVC 小组参与者都拒绝接收。SVC 客户端自己的音量与本地静音由客户端处理，服务器不能据此证明实际听见。
+`voicechat` 与 `QidengResidents` 均为软依赖。每轮只向 `ResidentSpeechEvent` 或 [QidengSkyVoice](../skyvoice/README.md) 指定的单一听者回复。每次发送都核验 UUID、居民身体与代次、在线、权限、可见性、同世界、静音及实际 SVC 连接。半径取 12 格与 SVC 服务端距离的较小值。所有 SVC 小组参与者都拒绝接收。SVC 客户端自己的音量与本地静音由客户端处理，服务器不能据此证明实际听见。
 
 使用官方 [SVC 插件接口](https://modrepo.de/minecraft/voicechat/api/getting_started) 创建实体频道。单线程池有 12 个排队位置，每个听者最多一轮，最多 12 轮，3 秒未完成编码即取消。后台生成 PCM 并编码，主线程每 tick 交替发送 3 和 2 个 20 ms 帧。被新轮次取代、打断、发言人失效、分组、连接不可用、玩家退出或插件关闭时，令旧票失效，停止后续发送，取消后台任务。编码器、探针解码器在 finally 关闭。SVC 已发出的网络包无法撤回。
 
-本机可信语音插件可依赖 `QidengVoice` 后通过 Bukkit ServicesManager 注册 `city.qideng.voice.SpeechSynthesizer`，只在授权后收到一条居民回复，交回单声道 48 kHz signed PCM，最长 6 秒。提供方必须支持中断，不保留或转发输入和音频。未注册时不向合成器传递对白，使用铃声。当前没有接入 Paraformer、MOSS Nano 或真实语音识别。
+本机可信语音插件可依赖 `QidengVoice` 后通过 Bukkit ServicesManager 注册 `city.qideng.voice.SpeechSynthesizer`，只在授权后收到一条居民回复，交回单声道 48 kHz signed PCM，最长 6 秒。提供方必须支持中断，不保留或转发输入和音频。未注册时普通居民使用铃声。浮岛单独注册 `SkySpeech` 与 `SkyNarrator` 两个服务，指定各角色合成器，首轮合成和编码限时 12 秒。
 
 ## 复验
 
