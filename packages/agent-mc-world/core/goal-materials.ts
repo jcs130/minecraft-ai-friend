@@ -1,7 +1,7 @@
 import type { MinecraftGoal } from './goal-board.ts';
 import { deduplicateDoubleChests, type ChestRecord } from './chests.ts';
 
-export interface MaterialStockSample { item:string; count:number; source:string; checkedAt:number }
+export interface MaterialStockSample { item:string; count:number; source:string; checkedAt:number; at?:[number,number,number] }
 export interface GoalMaterialRow {
   item:string; slots:number[]; required:number; carried:number; reserved:number;
   stored:number; retrieve:number; missing:number; sources:MaterialStockSample[];
@@ -16,22 +16,23 @@ export function carriedCriterion(judgment:string|null) {
 }
 
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
-export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill) {
+export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = []) {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
+  function add(item:string, n:number, project:boolean, slot?:number) {
+    item = item.replace(/^minecraft:/u,'');
+    if (!Number.isSafeInteger(n) || n <= 0 || !known(item)) return;
+    const line = needs.get(item) ?? {slots:[],floor:0,planned:0};
+    if (slot !== undefined && !line.slots.includes(slot)) line.slots.push(slot);
+    if (project) line.planned += n;
+    else line.floor = Math.max(line.floor,n);
+    needs.set(item,line);
+  }
   for (const g of goals) {
     if (g.status === 'paused') continue;
     const pending = g.plan?.steps?.filter(s=>s.state === 'pending') ?? [];
     if (!pending.length) continue;
-    function include(item:string, n:number, project=false) {
-      item = item.replace(/^minecraft:/u,'');
-      if (!Number.isSafeInteger(n) || n <= 0 || !known(item)) return;
-      const line = needs.get(item) ?? {slots:[],floor:0,planned:0};
-      if (!line.slots.includes(g.slot)) line.slots.push(g.slot);
-      if (project) line.planned += n;
-      else line.floor = Math.max(line.floor,n);
-      needs.set(item,line);
-    }
+    const include=(item:string,n:number,project=false)=>add(item,n,project,g.slot);
     // Older procurement goals can have a literal design key but no binding. Resolve
     // only one exact local design, never a substring, nickname or another world's plan.
     let key = g.blueprint || (g.kind === 'build' && g.target) || undefined;
@@ -60,6 +61,13 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       if (m) include(m.item,m.required);
     }
   }
+  // A current application may select a design before the persona creates or
+  // revises a goal. Count that project once, never infer a slot or modify a goal.
+  for (const key of activeProjects) {
+    if (!key || projects.has(key)) continue;
+    projects.add(key);
+    for (const line of bill(key) ?? []) add(line.item,line.need,true);
+  }
   return [...needs].map(([item,n])=>({item,slots:n.slots,required:Math.max(n.floor,n.planned)}));
 }
 
@@ -71,9 +79,45 @@ export function goalStockSamples(chests:readonly ChestRecord[], personal:readonl
   for (const c of deduplicateDoubleChests(chests)) {
     if (!c.observedAt || c.furnace || c.name === 'ender_chest'
       || !(c.owner === 'self' || (!c.owner && c.placedAt)) || ![27,54].includes(c.slots)) continue;
-    for (const it of c.items) out.push({item:it.name,count:it.count,checkedAt:c.observedAt,source:'箱['+[c.x,c.y,c.z].join(',')+']'});
+    for (const it of c.items) out.push({item:it.name,count:it.count,checkedAt:c.observedAt,at:[c.x,c.y,c.z],source:'箱['+[c.x,c.y,c.z].join(',')+']'});
   }
   return out.filter(s=>s.checkedAt <= now && now - s.checkedAt <= SAMPLE_LIFETIME && Number.isSafeInteger(s.count) && s.count > 0);
+}
+
+/** Share verified inventory with the recipe planner. Remote slots have no
+ * block coordinates and must never be handed to a physical take action. */
+export function materialPrepStock(stock:readonly MaterialStockSample[]) {
+  const stored:Record<string,number> = Object.create(null);
+  const chests = new Map<string,{at:[number,number,number];items:Record<string,number>}>();
+  for (const sample of stock) {
+    const {item,count,at} = sample;
+    stored[item]=(stored[item] ?? 0)+count;
+    if (!at) continue;
+    const key=at.join(',');
+    const chest=chests.get(key) ?? {at,items:Object.create(null) as Record<string,number>};
+    chest.items[item]=(chest.items[item] ?? 0)+count;
+    chests.set(key,chest);
+  }
+  return {stored,chests:[...chests.values()]};
+}
+
+type Withdrawal = {item:string;count:number};
+export function personalWithdrawals(stock:readonly MaterialStockSample[], summary:readonly Withdrawal[], local:readonly Withdrawal[]) {
+  const rest = new Map<string,number>();
+  for (const w of summary) rest.set(w.item,(rest.get(w.item) ?? 0)+w.count);
+  for (const w of local) rest.set(w.item,(rest.get(w.item) ?? 0)-w.count);
+  const rows:(Withdrawal & {source:string;checkedAt:number})[] = [];
+  const sources:string[] = [];
+  for (const s of stock) {
+    if (s.at) continue;
+    const needed=rest.get(s.item) ?? 0;
+    if (needed<=0) continue;
+    const count=Math.min(s.count,needed);
+    rest.set(s.item,needed-count);
+    rows.push({item:s.item,count,source:s.source,checkedAt:s.checkedAt});
+    sources.push(s.source+' '+s.item+'×'+count);
+  }
+  return {rows, text:sources.length ? '个人储物先核取（非方块坐标，已从缺口扣除）：'+sources.slice(0,6).join('、')+(sources.length>6?'，其余见物资明细':'')+'\n' : ''};
 }
 
 export function goalMaterialRows(needs:ReturnType<typeof goalRequirements>, stacks:readonly {name:string;count:number}[], stock:readonly MaterialStockSample[]):GoalMaterialRow[] {

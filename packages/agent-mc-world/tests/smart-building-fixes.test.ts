@@ -986,6 +986,15 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
     expect(saveRes.failed).not.toBe(true);
     book.bind('half-built-cabin', [0, 64, 0]);
 
+    // Standing at a distant supply chest must not turn unloaded cells into an empty site.
+    const saved = blockAtImpl;
+    blockAtImpl = () => null as never;
+    const oldVersion=book.get('half-built-cabin')!.versionId;
+    const far = await call({ replace_material: { key:'half-built-cabin',from:'oak_planks',to:'jungle_planks' } });
+    expect(far.failed).toBe(true);
+    expect(far.text).toContain('工地未完整加载');
+    expect(book.get('half-built-cabin')!.versionId).toBe(oldVersion);
+    blockAtImpl=saved;
     // Auto-preserves the 20 built oak_planks on y=0 and swaps only the 20 unbuilt cells on y=1 to jungle_planks!
     const swapRes = await call({ replace_material: { key: 'half-built-cabin', from: 'oak_planks', to: 'jungle_planks' } });
     expect(swapRes.failed).not.toBe(true);

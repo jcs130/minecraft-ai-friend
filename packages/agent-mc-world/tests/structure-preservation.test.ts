@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { dimensionOf } from '../core/cell-facts.ts';
 import { connectedNaturalTreeCells, structureProtectionEvidence } from '../core/navigation-stewardship.ts';
 import { configureObservationPolicy } from '../core/perception-sight.ts';
-import type { SkillContext } from '../core/skill-context.ts';
+import { Aborted, type SkillContext } from '../core/skill-context.ts';
 import { skillExcavate, skillTunnel } from '../core/skills-dig.ts';
 import { describeSelfEnclosure } from '../core/travel.ts';
 import { FindObservationCache } from '../core/search-observation.ts';
@@ -138,6 +138,100 @@ function spruce(h: ReturnType<typeof fixture>, x: number, z: number) {
   for (let y = 64; y <= 66; y++) h.set(x, y, z, 'spruce_log');
   h.set(x, 67, z, h.stateId('spruce_leaves', { persistent: false }));
 }
+
+/** Only the high log is visible in the initial index search. The path ends
+ * alongside the trunk, six blocks below that original target. */
+function highTree(afterWalk?: (h: ReturnType<typeof fixture>) => void) {
+  const h = fixture();
+  h.set(10, 63, 0, 'dirt');
+  for (let y = 64; y <= 70; y++) h.set(10, y, 0, 'spruce_log');
+  h.set(10, 71, 0, h.stateId('spruce_leaves', { persistent: false }));
+  const high = new Vec3(10, 70, 0);
+  const movements = { canDig: true, scafoldingBlocks: [2] };
+  const walks: Array<typeof movements> = [];
+  const go = vi.fn(async () => {
+    walks.push(structuredClone(movements));
+    h.bot.entity.position = new Vec3(6.5 + walks.length, 64, .5);
+    afterWalk?.(h);
+    throw new Error('no reachable face');
+  });
+  Object.assign(h.bot.pathfinder, { movements, goto: go });
+  Object.assign(h.bot, {
+    findBlocks: ({ maxDistance }: { maxDistance: number }) => maxDistance >= high.distanceTo(h.bot.entity.position) ? [high] : [],
+    canDigBlock: (b: { position: Vec3 }) => b.position.distanceTo(h.bot.entity.position) < 4.5,
+  });
+  return { ...h, movements, go, walks };
+}
+
+it('walks without scaffolding and cuts a newly reachable lower log on the same tree', async () => {
+  const h = highTree();
+  try {
+    const receipt = await skillCollect(h.bot, 'log', 1, h.ctx);
+    expect(receipt).toMatch(/^高处原木.*同树.*\(10, 64, 0\).*实际入包 1 个/);
+    expect(h.walks).toEqual([{ canDig: false, scafoldingBlocks: [] }]);
+    expect(h.movements).toEqual({ canDig: true, scafoldingBlocks: [2] });
+    expect(h.dig).toHaveBeenCalledOnce();
+    expect(h.dig.mock.calls[0][0].position).toEqual(new Vec3(10, 64, 0));
+  } finally { h.close(); }
+});
+
+it('only reselects a lower cut once per collect, even when the next approach reveals other low logs', async () => {
+  const h = highTree();
+  try {
+    await expect(skillCollect(h.bot, 'spruce_log', 2, h.ctx)).rejects.toMatchObject({
+      message: expect.stringMatching(/高出脚下 6 格.*未垫脚.*find/),
+    });
+    expect(h.go).toHaveBeenCalledTimes(2);
+    expect(h.dig).toHaveBeenCalledOnce();
+  } finally { h.close(); }
+});
+
+it.each(['protected', 'unknown', 'wall', 'planks', 'gap', 'world'])('does not substitute a low trunk after a %s change', async change => {
+  const h = highTree(r => {
+    if (change === 'protected' || change === 'unknown') {
+      Object.assign(r.bot, { cortiBreakVerdict: () => change });
+    } else if (change === 'planks') r.set(10, 65, 1, 'spruce_planks');
+    else if (change === 'gap') r.set(10, 67, 0, 'air');
+    else if (change === 'world') Object.assign(r.bot.game, { dimension: 'the_nether' });
+    else for (let y = 64; y <= 67; y++) r.set(9, y, 0, 'glass');
+  });
+  const probe = vi.fn(() => ({ kind: 'noStand' as const }));
+  h.ctx.probeTarget = probe;
+  try {
+    const error = await skillCollect(h.bot, 'spruce_log', 1, h.ctx, true).catch(err => err);
+    expect(error).toBeInstanceOf(Error);
+    if (change !== 'world') expect(error.message).toMatch(/^.*\(10, 70, 0\)高出脚下 6 格.*find.*spruce_log/);
+    expect(probe).not.toHaveBeenCalled();
+    expect(h.walks).toEqual([{ canDig: false, scafoldingBlocks: [] }]);
+    expect(h.movements).toEqual({ canDig: true, scafoldingBlocks: [2] });
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
+
+it('does not cut a newly revealed trunk after cancellation', async () => {
+  const h = highTree(r => { r.ctx.aborted = () => true; });
+  try {
+    await expect(skillCollect(h.bot, 'log', 1, h.ctx)).rejects.toBeInstanceOf(Aborted);
+    expect(h.dig).not.toHaveBeenCalled();
+    expect(h.movements).toEqual({ canDig: true, scafoldingBlocks: [2] });
+  } finally { h.close(); }
+});
+
+it('checks the new log again if a window appears during the tool change', async () => {
+  const h = highTree();
+  const axe = h.bot.registry.itemsByName.iron_axe;
+  const equip = vi.fn(async () => {
+    if (h.go.mock.calls.length) h.set(9, 64, 0, 'glass');
+  });
+  Object.assign(h.bot, { equip });
+  Object.assign(h.bot.inventory, { items: () => [{ name: axe.name, type: axe.id, slot: 9, count: 1 }] });
+  try {
+    await expect(skillCollect(h.bot, 'log', 1, h.ctx, false, false, 'iron_axe'))
+      .rejects.toMatchObject({ code: 'target-not-ready' });
+    expect(equip).toHaveBeenCalledTimes(2);
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
 
 it('find and collect agree on the tree past a nearby house, stripped beam and server claim', async () => {
   const h = fixture();

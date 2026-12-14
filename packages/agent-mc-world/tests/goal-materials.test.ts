@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
+import { materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
@@ -92,4 +92,64 @@ it('rejects a different material as proof even after a previous manual judgment'
   expect(w.setGoal({milestone:{slot:2,step:1,judgment:'泥土 97，完成。'}})).toContain('spruce_log 随身实收 0/53');
   expect(w.setGoal({done:2})).toContain('验收未通过');
   expect(gather.plan.steps[0].state).toBe('pending');
+});
+it('uses selected live designs before the goal board catches up, without inventing or duplicating bindings',()=>{
+  const projects=['hut-v2','hut-v2','unavailable'];
+  const other=goal({status:'blocked',kind:'quest',text:'workspace',target:'assessment'});
+  expect(goalRequirements([other],allow,bill,projects)).toEqual([
+    {item,slots:[],required:53},{item:'cobblestone',slots:[],required:104}]);
+  expect(other.blueprint).toBeNull();
+  expect(goalRequirements([gather,goal()],allow,bill,projects)).toEqual(needs);
+  expect(goalRequirements([other],allow,bill)).toEqual([]);
+  expect(goalRequirements([],allow,()=>[],projects)).toEqual([]);
+});
+it('reads new live reservations on every command and releases them when project selection expires',()=>{
+  const bot=Object.assign(new EventEmitter(),{_client:new EventEmitter(),inventory:{items:()=>[{name:item,count:6}]},
+    registry:{itemsByName:{[item]:{}}},game:{dimension:'overworld'}});
+  installWorldIdentity(bot as never);
+  bot._client.emit('login',{worldName:'minecraft:overworld'});
+  let active=true;
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{invSynced:true,bot},goals:()=>({list:[]}),
+    realmKey:()=> 'a',goalLoadedRealm:'a',blueprints:{get:(k:string)=>k==='hut-v2'?{}:undefined},
+    extensionMaterialProjects:()=>active?['hut-v2']:[],
+    blueprintRemainingBill:()=>[{item,cells:9,method:{kind:'place'}}]});
+  expect(w.reservedGoalMaterials()[0]).toMatchObject({item,carried:6,reserved:6,required:9,slots:[]});
+  active=false;
+  expect(w.reservedGoalMaterials()).toEqual([]);
+});
+
+it('does not send a private slot to a block take or tell the planner to gather available stock',()=>{
+  const stock=goalStockSamples([box,{...box,owner:'other_player',x:8}],[
+    {item,count:5,source:'p1',checkedAt:89},{item,count:6,source:'p2',checkedAt:92}],103);
+  const prep=materialPrepStock(stock);
+  expect(prep.stored[item]).toBe(17);
+  expect(prep.chests).toEqual([{at:[1,64,0],items:{[item]:6}}]);
+  const take=personalWithdrawals(stock,[{item,count:13}],[{item,count:6}]);
+  expect(take.rows.map(r=>[r.source,r.count])).toEqual([['p1',5],['p2',2]]);
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{
+    stockContextNow:()=>({carried:{},stored:{},chests:[],dimension:'overworld'}),
+    recentMaterialStock:()=>stock,blueprints:{get:()=>({key:'hut',blueprint:{size_xyz:[1,1,1]}})},
+    blueprintRemainingBill:()=>[{item,cells:13,method:{kind:'place'}}]});
+  const plan=w.blueprintPrep({key:'hut'});
+  expect(plan.text).toContain('p2 spruce_log×2');
+  expect(plan.meta.blueprintPrep.gather).toHaveLength(0);
+  expect(plan.meta.personalWithdrawals).toEqual(take.rows);
+  expect(plan.meta.blueprintPrep.chestWithdrawals).toMatchObject([{chest:[1,64,0],count:6}]);
+});
+it('protects a single live construction without guessing across old, ambiguous, paused or surveyed sites',()=>{
+  const w:any=Object.create(MinecraftWorld.prototype);
+  const site={key:'shed',startedAt:Date.now()-1000,updatedAt:Date.now()-1000,matchedCells:94,totalCells:159,doneSteps:12,total:28};
+  const sites:[any,...any[]]=[site];
+  w.blueprints={listBindings:()=>sites};
+  const current=goal({status:'blocked',kind:'quest',target:'assessment',text:'assessment'});
+  expect(w.recentBuildForSupplies([current])).toEqual(['shed']);
+  expect(w.recentBuildForSupplies([goal({blueprint:'shed',status:'paused'})])).toEqual([]);
+  sites.push({...site,key:'other'});
+  expect(w.recentBuildForSupplies([])).toEqual([]);
+  sites[1].startedAt=null;
+  expect(w.recentBuildForSupplies([])).toEqual(['shed']);
+  for(const change of [{startedAt:null},{matchedCells:0},{matchedCells:159},{updatedAt:Date.now()-31*60_000}]) {
+    sites[0]={...site,...change};
+    expect(w.recentBuildForSupplies([])).toEqual([]);
+  }
 });

@@ -87,7 +87,7 @@ import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
 import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
-import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, type MaterialStockSample } from './goal-materials.ts';
+import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -4892,9 +4892,13 @@ export class MinecraftWorld implements World {
 
   protected extensionAdmissionNote(_steps: readonly SkillCall[]): string | null { return null; }
   protected extensionCommandAdmission(_command:string):string|null { return null; }
+  protected extensionStorageLookupHint():string { return ''; }
   protected extensionMaterialStock():readonly MaterialStockSample[] { return []; }
 
-  protected reservedGoalMaterials():ReadonlyArray<{item:string;required:number;carried:number;reserved:number}> {
+  /** Confirmed, scoped, live design choices only. No discovery, side effects or old receipts. */
+  protected extensionMaterialProjects(): readonly string[] { return []; }
+
+  protected reservedGoalMaterials(): readonly GoalMaterialRow[] {
     return this.currentGoalMaterials(false);
   }
 
@@ -4906,17 +4910,39 @@ export class MinecraftWorld implements World {
     const win = bot.currentWindow ?? bot.inventory;
     if (typeof win.items !== 'function') return [];
     const memo = new Map<string,{item:string;need:number}[]>();
-    const needs = goalRequirements(ordered ?? this.goals().list, id=>Object.hasOwn(bot.registry.itemsByName,id), key=>{
+    const all = this.goals().list;
+    const goals = ordered ?? all;
+    const active = this.extensionMaterialProjects();
+    const needs = goalRequirements(goals, id=>Object.hasOwn(bot.registry.itemsByName,id), key=>{
       if (!this.blueprints.get(key)) return;
       if (!memo.has(key)) memo.set(key,billForSteps(this.blueprintRemainingBill(key)).lines);
       return memo.get(key);
-    });
+    },active.length ? active : this.recentBuildForSupplies(all));
     if (!needs.length) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
     // No disk reads or container opens on this path.
-    const stock = withStorage ? goalStockSamples(this.chestBook().uniqueChestsIn(String(bot.game.dimension)),
-      this.extensionMaterialStock(),Date.now()) : [];
-    return goalMaterialRows(needs,win.items(),stock);
+    return goalMaterialRows(needs,win.items(),withStorage ? this.recentMaterialStock() : []);
+  }
+
+  /** A worker can already be building while the goal board still holds only
+   * an abstract quest. Protect a unique recent job, never a preview or a guess
+   * between sites. An explicit pause or another named project takes priority. */
+  private recentBuildForSupplies(goals:readonly MinecraftGoal[]): readonly string[] {
+    if (goals.some(g=>g.blueprint || (g.kind==='build' && g.target))) return [];
+    const now=Date.now();
+    const sites=(this.blueprints?.listBindings?.() ?? []).filter(site=>
+      site.startedAt!=null && site.startedAt<=now && site.updatedAt>=now-30*60_000 && site.updatedAt<=now
+      && (site.matchedCells !== null ? site.matchedCells>0 && site.matchedCells<site.totalCells
+        : site.doneSteps>0 && site.doneSteps<site.total));
+    return sites.length===1 ? [sites[0].key] : [];
+  }
+
+  private recentMaterialStock(): MaterialStockSample[] {
+    const bot = this.bridge?.bot;
+    if (!bot?.game || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()
+      || !readWorldIdentity(bot).key) return [];
+    return goalStockSamples(this.chestBook().uniqueChestsIn(String(bot.game.dimension)),
+      this.extensionMaterialStock(),Date.now());
   }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
@@ -5723,7 +5749,18 @@ export class MinecraftWorld implements World {
           const scope=this.campScope();
           if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。'};
           const at=args.at as [number,number,number]|undefined;
-          const data=this.campStock.recallStorage(scope,[args.item,args.query].filter(Boolean).join(' '),at?{x:at[0],y:at[1],z:at[2]}:undefined);
+          const needle=[args.item,args.query].filter(Boolean).join(' ');
+          const data=this.campStock.recallStorage(scope,needle,at?{x:at[0],y:at[1],z:at[2]}:undefined);
+          if (!at && needle.trim()) {
+            const query=needle.trim().toLowerCase().replace(/^minecraft:/,'');
+            const recent=this.recentMaterialStock().filter(r=>r.item.includes(query) || zhName(r.item).includes(query));
+            const check=recent.some(r=>!r.at)?'':this.extensionStorageLookupHint();
+            if (recent.length || check) {
+              const record={recentPersonalSamples:recent.slice(0,12),moreSamples:recent.length>12,
+                ...(check?{check}:{}), ...data};
+              return {text:JSON.stringify(record),data:record};
+            }
+          }
           return {text:JSON.stringify(data),data};
         }
         if (args.detail==='camp') return this.campTool(args,false);
@@ -5807,6 +5844,17 @@ export class MinecraftWorld implements World {
             readout.text += '\n以当前蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
             readout.stamp += '|materials:'+JSON.stringify(rows);
             readout.data = {...readout.data, goalMaterials:rows};
+          } else if (itemArg) {
+            // Specific item queries can locate confirmed personal supplies even
+            // before a goal has been formalized. No inference of current balance.
+            const item = this.campItem(itemArg);
+            const stock = this.recentMaterialStock().filter(s=>s.item===item);
+            if (stock.length) {
+              const brief = stock.slice(0,3).map(s=>s.source+'×'+s.count).join('、');
+              readout.text += '\n个人储物上次实测 '+item+'：'+brief+'。取前复核，未计入随身。';
+              readout.stamp += '|stock:'+JSON.stringify(stock);
+              readout.data = {...readout.data, storedSamples:stock};
+            }
           }
         }
         const result=this.readOnce('mc_bag',ctx,()=>readout);
@@ -8436,7 +8484,8 @@ export class MinecraftWorld implements World {
   }
 
   private blueprintPrep(op: { key?: string; targets?: ResourceTarget[]; label?: string }): ToolOutcome {
-    const stockCtx = this.stockContextNow();
+    const samples = this.recentMaterialStock();
+    const stockCtx = {...this.stockContextNow(), ...materialPrepStock(samples)};
     if (op.targets && op.targets.length > 0) {
       const depPlan = buildResourceDependencyPlan({
         label: op.label,
@@ -8446,12 +8495,13 @@ export class MinecraftWorld implements World {
         chests: stockCtx.chests,
         origin: stockCtx.origin,
       });
+      const personal=personalWithdrawals(samples,depPlan.withdrawSummary,depPlan.withdrawals);
       return {
-        text: formatResourceDependencyPlan(depPlan, {
+        text: personal.text+formatResourceDependencyPlan(depPlan, {
           dimension: stockCtx.dimension,
           furnaceAt: stockCtx.furnaceAt,
         }),
-        meta: { resourcePrep: depPlan },
+        meta: { resourcePrep: depPlan, personalWithdrawals:personal.rows },
       };
     }
     const key = op.key ?? '';
@@ -8465,12 +8515,13 @@ export class MinecraftWorld implements World {
       sizeXYZ: design.blueprint.size_xyz,
       steps: this.blueprintRemainingBill(design.key),
     }, stockCtx);
+    const personal=personalWithdrawals(samples,prepPlan.withdraw,prepPlan.chestWithdrawals ?? []);
     return {
-      text: formatBlueprintPrepPlan(prepPlan, {
+      text: personal.text+formatBlueprintPrepPlan(prepPlan, {
         dimension: stockCtx.dimension,
         furnaceAt: stockCtx.furnaceAt,
       }),
-      meta: { blueprintPrep: prepPlan },
+      meta: { blueprintPrep: prepPlan, personalWithdrawals:personal.rows },
     };
   }
 
@@ -9461,10 +9512,12 @@ export class MinecraftWorld implements World {
     const binding = this.blueprints.binding(op.key);
     const anchor = binding?.anchor ?? null;
     const bot = this.bridge?.bot ?? null;
+    let unavailable = false;
     const matchesBuiltInWorld = (x: number, y: number, z: number, fromId: string): boolean => {
-      if (!anchor || !bot) return false;
+      if (!anchor || !bot) { unavailable = true; return false; }
       const live = blockAtCell(bot, { x: anchor[0] + x, y: anchor[1] + y, z: anchor[2] + z });
-      return live !== null && normalizeBlockName(live.name) === blockIdOf(fromId);
+      if (!live) { unavailable = true; return false; }
+      return normalizeBlockName(live.name) === blockIdOf(fromId);
     };
     let preserveBuilt = op.onlyUnbuilt === true;
     let autoPreserved = false;
@@ -9499,6 +9552,12 @@ export class MinecraftWorld implements World {
     );
     if (!result.ok) return { text: `[mc_blueprint 失败] ${result.error}`, failed: true };
 
+    // At a distant supply chest, unloaded blocks cannot prove that existing
+    // cells are empty. Keep the old plan until the worksite can be read again.
+    // Offline design editing has no body or live block read contract.
+    if (bot && binding?.startedAt != null && op.onlyUnbuilt !== false && unavailable) {
+      return {text:'[mc_blueprint 未改图] 已开工，工地未完整加载，无法区分已建格与缺料。回到原锚点附近再换料；只有确实要整图重做才用 only_unbuilt:false。',failed:true};
+    }
     const { blueprint, plan, metrics, changedCells, preservedCells, appliedSummary } = result;
     const draft: BlueprintReadyDraft = {
       kind: 'ready', sourceJobId: null, label: { key: current.key, name: current.name },
