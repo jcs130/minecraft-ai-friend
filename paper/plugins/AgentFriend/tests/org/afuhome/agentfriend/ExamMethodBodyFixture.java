@@ -51,6 +51,9 @@ public final class ExamMethodBodyFixture {
         final ExamSupplies supplies=new ExamSupplies();
         AssessmentCatalog catalog;
         boolean validLedger=true;
+        // Inject a synchronous vision verdict only in this offline ledger/transaction fixture.
+        final ShelterReview housingReviews=new ShelterReview((cells,now)->
+            new ShelterVisionModel.Decision("ready","a".repeat(64),now),Runnable::run,0);
         final Map<UUID,Run> runs=new HashMap<>();
         final Map<Inventory,Menu> menus=new IdentityHashMap<>();
         final Task task=new Task();
@@ -102,7 +105,10 @@ public final class ExamMethodBodyFixture {
         JsonObject active(){return academy().getAsJsonObject("active");}
         void start(String id){call("start",p,id,false);}
         boolean submit(){return (boolean)call("submit",p,observed());}
-        void seedGrade(int grade,Collection<String> certs){ledger.write(root->{JsonObject a=new JsonObject();a.addProperty("grade",grade);JsonObject c=new JsonObject();for(String id:certs)c.addProperty(id,"retained");a.add("certificates",c);ProfessionLedger.profile(root,actor.id).add("academy",a);});}
+        void seedGrade(int grade,Collection<String> certs){ledger.write(root->{JsonObject a=new JsonObject();a.addProperty("grade",grade);JsonObject c=new JsonObject();for(String id:certs){
+                if(id.equals("shelter_basic")){JsonObject cert=new JsonObject();cert.addProperty("submittedAt",1);c.add(id,cert);}
+                else c.addProperty(id,"retained");
+            }a.add("certificates",c);ProfessionLedger.profile(root,actor.id).add("academy",a);});}
         void house(long timestamp,UUID owner){
             world.home();List<String> rows=new ArrayList<>();
             world.cells.forEach((pos,cell)->rows.add(new HouseEvidence.Placement(world.id+":"+pos.x()+":"+pos.y()+":"+pos.z(),cell.material.name(),owner,timestamp).encode()));
@@ -182,9 +188,9 @@ public final class ExamMethodBodyFixture {
     static JsonObject full(Env e){return JsonParser.parseString(new String(e.actor.pluginPayloads.getLast(),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();}
     static void bounded(JsonObject chat){check(("MC_GUILD_CERTIFICATES "+chat).length()<=3800,"longest prefix overflow");check(JsonParser.parseString(chat.toString()).equals(chat),"chat is not valid JSON");}
     static void sameFacts(JsonObject source,JsonObject chat){
-        for(String key:List.of("scope","subjectUuid","schemaVersion","runId","state","reason","startedAt","expiresAt","canSubmit","missingProofs","houseChecks","result","nextAction","nextCommand"))
+        for(String key:List.of("scope","subjectUuid","schemaVersion","runId","state","reason","startedAt","expiresAt","untimed","timeLimitSeconds","canSubmit","missingProofs","houseChecks","result","nextAction","nextCommand"))
             if(source.has(key))check(source.get(key).equals(chat.get(key)),"lost/changed top-level fact: "+key);
-        check(chat.getAsJsonObject("houseChecks").keySet().equals(Set.of("floor","walls","roof","window","door","bed","construction")),"seven house checks lost");
+        check(chat.getAsJsonObject("houseChecks").keySet().equals(Set.of("bed","roof")),"shelter checks lost");
     }
     static void untouchedProjection(Env e,JsonObject source){JsonObject before=source.deepCopy(),chat=projection(e,source);bounded(chat);check(source.equals(before),"projection mutated full source");}
     static void payload(Env e,JsonObject source){
@@ -210,6 +216,7 @@ public final class ExamMethodBodyFixture {
             Env training=new Env(catalog,output,"inventory-reuse");
             training.plugin.training.proofs.addAll(List.of("cli_list","cli_detail","cli_status"));
             training.start("inventory_basic");
+            check(training.plugin.kitGrants.isEmpty(),"unrelated lesson must not deliver housing supplies");
             JsonObject original=training.active().deepCopy();
             check(original.get("state").getAsString().equals("active"),"partial evidence incorrectly graded ready");
             check(original.getAsJsonObject("proofs").keySet().equals(training.plugin.training.proofs),"partial evidence was not saved");
@@ -225,11 +232,23 @@ public final class ExamMethodBodyFixture {
             JsonObject before=shortJson.deepCopy(),chat=projection(e,shortJson);bounded(chat);check(chat.equals(before),"short ABI degraded");
             chat.getAsJsonObject("extra").addProperty("text","changed");check(shortJson.equals(before),"copy aliases source");
         });
+        Env deniedKit=new Env(catalog,output,"kit-failed-enrolment");
+        deniedKit.ledger.fail=true;
+        deniedKit.start("shelter_basic");
+        check(deniedKit.plugin.kitGrants.isEmpty(),"failed enrolment granted items");
         e.start("shelter_basic");JsonObject status=full(e);
-        chatTest("actual show status removes embedded guide before original seven-check facts",()->{
-            check(status.toString().length()>4082,"real method status did not reproduce oversized JSON");
-            untouchedProjection(e,status);JsonObject chat=projection(e,status);sameFacts(status,chat);
-            check(!chat.has("guide")&&!chat.has("compactTransport")&&chat.get("guideCommand").getAsString().equals("/mycli guild exam guide"),"status guide projection/continuation wrong");
+        chatTest("actual show status retains bed and roof before embedded guide",()->{
+            check(e.plugin.kitGrants.equals(List.of(UUID.fromString(e.active().get("runId").getAsString()))),"kit must follow the saved exam");
+            check(status.getAsJsonObject("shelterKit").get("state").getAsString().equals("pending"),"kit state missing");
+            e.call("show",e.p,true);e.call("guideReply",e.p,true);
+            check(e.plugin.kitGrants.size()==1,"status or guide triggered an extra write");
+            // Two checks now fit on a short reply. Also test the real reply with a long optional guide.
+            untouchedProjection(e,status);sameFacts(status,projection(e,status));
+            JsonObject oversized=status.deepCopy();
+            oversized.getAsJsonObject("guide").addProperty("description","验房指引".repeat(1024));
+            check(oversized.toString().length()>4096,"long guide must exercise the oversized path");
+            untouchedProjection(e,oversized);JsonObject chat=projection(e,oversized);sameFacts(oversized,chat);
+            check(chat.has("shelterKit")&&!chat.has("guide")&&!chat.has("compactTransport")&&chat.get("guideCommand").getAsString().equals("/mycli guild exam guide"),"status guide projection/continuation wrong");
             payload(e,status);
         });
         chatTest("long standalone guide keeps every full step and executable command",()->{
@@ -252,7 +271,11 @@ public final class ExamMethodBodyFixture {
             cursor.addProperty("leaf","retained");source.add("result",deep);source.add("houseChecks",deep);source.addProperty("nextAction","\\\"中文𐐀\n".repeat(20000));
             source.addProperty("available",false);source.addProperty("canSubmit",false);source.addProperty("state","interrupted");source.addProperty("reason","data_unavailable");source.addProperty("phase","unknown");
             JsonObject chat=projection(e,source);bounded(chat);check(chat.get("compactTransport").getAsBoolean()&&chat.get("readOnly").getAsBoolean(),"fallback not explicit/read-only");
-            for(String key:List.of("runId","startedAt","expiresAt","nextCommand","state","reason","available","canSubmit","phase"))check(source.get(key).equals(chat.get(key)),"fallback changed bounded fact "+key);
+            for(String key:List.of("runId","startedAt","untimed","timeLimitSeconds","nextCommand","state","reason","available","canSubmit","phase"))check(source.get(key).equals(chat.get(key)),"fallback changed bounded fact "+key);
+            check(!chat.has("expiresAt"),"compact shelter fallback forged a deadline");
+            JsonObject timed=new JsonObject();source.entrySet().forEach(item->timed.add(item.getKey(),item.getValue()));
+            timed.remove("untimed");timed.remove("timeLimitSeconds");timed.addProperty("expiresAt",1796652000000L);
+            check(timed.get("expiresAt").equals(projection(e,timed).get("expiresAt")),"timed fallback lost deadline");
             check(!chat.has("result")&&!chat.has("houseChecks")&&!chat.has("nextAction"),"unsafe nested/long fields survived");
             check(chat.get("queryCommand").getAsString().equals("/mycli guild exam status --json")&&chat.get("menuCommand").getAsString().equals("/mycli guild exam menu"),"read-only continuation missing");
             check(source.get("result")==deep&&source.get("houseChecks")==deep&&cursor.get("leaf").getAsString().equals("retained"),"deep source mutated");
@@ -322,6 +345,13 @@ final class ExamMaterialFacts {
 
 // External plugin/service boundaries only; no grading/inspection/exam logic here.
 final class AgentFriendPlugin {
+    final List<UUID> kitGrants=new ArrayList<>();
+    static final class TestHousing {
+        HouseEvidence.Plot plot;
+        HouseEvidence.Plot examPlot(UUID owner) {return plot;}
+    }
+    final TestHousing housing=new TestHousing();
+    TestHousing housing(){return housing;}
     final org.bukkit.configuration.file.YamlConfiguration config=new org.bukkit.configuration.file.YamlConfiguration();
     final GuildManager guild=new GuildManager();
     final TaskMarketManager market=new TaskMarketManager();
@@ -329,6 +359,13 @@ final class AgentFriendPlugin {
     final Professions professions=new Professions();
     final Training training=new Training();
     boolean observer,downed,pvp,dungeon;
+    static final class ChallengeStub {
+        boolean isParticipant(Player p){return false;}
+        boolean witnessed(Player p){return false;}
+    }
+    ChallengeStub dungeon(){return new ChallengeStub();}
+    ChallengeStub siteDungeons(){return new ChallengeStub();}
+    ChallengeStub trialRescue(){return new ChallengeStub();}
     org.bukkit.configuration.file.YamlConfiguration getConfig(){return config;}
     java.util.logging.Logger getLogger(){return java.util.logging.Logger.getLogger("exam-fixture");}
     GuildManager guild(){return guild;}TaskMarketManager taskMarket(){return market;}
@@ -353,6 +390,12 @@ final class Training {
     boolean verified(Player p,String proof){return proofs.contains(proof);}
     boolean enrolled(Player p){return enrollments>0;}
     boolean running(Player p){return starts>0;}
+}
+final class ShelterKit {
+    static void deliver(AgentFriendPlugin plugin,Player p,UUID run) { plugin.kitGrants.add(run); }
+    static JsonObject describe(AgentFriendPlugin plugin,Player p) {
+        JsonObject kit=new JsonObject(); kit.addProperty("state","pending");kit.addProperty("advice","关闭物品界面后自动发放");return kit;
+    }
 }
 final class ExamSupplies {
     int allocations;

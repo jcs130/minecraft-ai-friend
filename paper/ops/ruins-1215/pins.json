@@ -1,0 +1,14 @@
+{
+  "npc.py": {
+    "base": "17f9d44aee15650343277f8b992ee25794b544f5a5474423e0cab3aa5fa307b5",
+    "out": "028ab8158ea18ba0b01aafadaa89e91bcc5442f6e4be3137671f94f780bfa93f"
+  },
+  "NativeMaidCompanionSupport.java": {
+    "base": "86741d67dda8b97e71c2ea44ac4a677d573bb1ed2e432cf677949f020c2769de",
+    "out": "a46e1be6b17272c02249dff0c91985bc1b9a47a8cfdec59f49e02dbdc40c630f"
+  },
+  "NativeMaidBodyActions.java": {
+    "base": "88d05bc98adee193e0957c63308cfdf44856b2d8c37e1d723504c4026155d093",
+    "out": "166c19fd14fec6e4b5597fea40bb8bbd8f51816a9c628fd735ae33703aa78919"
+  }
+}

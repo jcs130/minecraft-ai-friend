@@ -4,10 +4,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.olencounters.OlEncountersPlugin;
 import com.olencounters.api.event.MeteorPreStartEvent;
-import com.olencounters.event.ActiveMeteorEvent;
-import com.sk89q.worldedit.bukkit.BukkitAdapter;
-import com.sk89q.worldedit.math.BlockVector3;
-import com.sk89q.worldguard.WorldGuard;
+import com.olencounters.event.MeteorType;
+import com.olencounters.event.MeteorStartResult;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -21,23 +21,27 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.entity.*;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.mcmonkey.sentinel.SentinelTrait;
 
-/** Content-only integration: original AgentFriend binary and client stay intact. */
+/** Integrates public encounter gameplay with AgentFriend protection checks. */
 public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
     private CommandExecutor previous, wrapper;
     private PluginCommand mycli;
     private YamlConfiguration state;
     private File stateFile;
-    private long nextAttempt;
+    private EncounterTiming clock;
+    private PatrolSession patrol;
+    private final Executor main = task -> { if (isEnabled()) Bukkit.getScheduler().runTask(this, task); };
 
     @Override public void onEnable() {
         saveDefaultConfig();
         stateFile = new File(getDataFolder(), "state.yml");
         state = YamlConfiguration.loadConfiguration(stateFile);
-        nextAttempt = Math.max(System.currentTimeMillis()+60_000,
-                              state.getLong("next-attempt", System.currentTimeMillis()+interval()));
+        long now = System.currentTimeMillis();
+        clock = new EncounterTiming(now, state.getLong("next-attempt", now+interval()),
+                state.getInt("encounter-failures", 0));
         Bukkit.getPluginManager().registerEvents(this, this);
         mycli = Bukkit.getPluginCommand("mycli");
         if (mycli != null) {
@@ -48,16 +52,16 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
                 }
                 if (sender instanceof Player player && args.length >= 2
                         && args[0].equalsIgnoreCase("world") && args[1].equalsIgnoreCase("events")) {
-                    String action = args.length == 2 ? "status" : args[2].toLowerCase(Locale.ROOT);
+                    boolean json = args[args.length-1].equalsIgnoreCase("--json");
+                    String action = args.length == 2 || (args.length == 3 && json) ? "status" : args[2].toLowerCase(Locale.ROOT);
                     if (action.equals("join") || action.equals("leave")) {
                         if (player.getGameMode() == GameMode.SPECTATOR) {
                             player.sendMessage("§c观战账号只能查看，请让本体角色到现场参加。");
                         } else {
-                            boolean ok = action.equals("join")
-                                    ? ol().getEncounterService().join(player) : ol().getEncounterService().leave(player);
-                            player.sendMessage(ok ? "§a"+(action.equals("join") ? "已登记参加附近的野外遭遇。" : "已退出野外遭遇。")
-                                    : "§e附近没有可参加的遭遇，或你尚未参战；先查询状态并走到现场。");
-                            if(player.getName().toLowerCase(Locale.ROOT).startsWith("ag_")) {
+                            boolean ok = patrol != null && (action.equals("join") ? patrol.join(player) : patrol.leave(player));
+                            player.sendMessage(ok ? "§a"+(action.equals("join") ? "已登记，靠近至 64 格迎战并造成伤害，清场时留在现场。"
+                                    : "已退出野外遭遇。") : "§e请确认同世界、距离不超过 96 格和生存状态，退出前须已登记。");
+                            if(json || player.getName().toLowerCase(Locale.ROOT).startsWith("ag_")) {
                                 JsonObject receipt=new JsonObject();receipt.addProperty("type","encounter_result");
                                 receipt.addProperty("action",action);receipt.addProperty("status",ok?"success":"denied");
                                 receipt.addProperty("nextCommand","/mycli world events status");player.sendMessage("MC_WORLD "+receipt);
@@ -66,9 +70,10 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
                         return true;
                     }
                     if (Set.of("status", "list", "--help").contains(action)) {
-                        // Keep the existing village festival output and its original permission path.
-                        boolean result = previous.onCommand(sender, command, label, new String[]{"world", "events"});
-                        status(player); return result;
+                        // Bare events still includes village festivals. Explicit status
+                        // and JSON requests receive exactly one MC_WORLD response.
+                        if (args.length == 2) previous.onCommand(sender, command, label, args);
+                        status(player, json); return true;
                     }
                 }
                 return previous.onCommand(sender, command, label, args);
@@ -80,6 +85,7 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
             if (getConfig().getBoolean("guards.enabled")) ensureGuards();
         }, 200L);
         Bukkit.getScheduler().runTaskTimer(this, this::automatic, 1200L, 1200L);
+        Bukkit.getScheduler().runTaskTimer(this, this::patrolTick, 20L, 20L);
     }
 
     private void residents(Player player) {
@@ -106,39 +112,146 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
         Files.move(tmp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
-    private void automatic() {
-        if (!getConfig().getBoolean("automatic-encounters.enabled") || System.currentTimeMillis() < nextAttempt) return;
-        String worldName=getConfig().getString("automatic-encounters.world","world");
-        if (Bukkit.getOnlinePlayers().stream().noneMatch(p -> p.getGameMode() == GameMode.SURVIVAL && p.getWorld().getName().equals(worldName))) return;
-        if (Bukkit.getTPS()[0] < getConfig().getDouble("automatic-encounters.minimum-tps", 18)
-                || !ol().getMeteorEventManager().getActiveEvents().isEmpty()) return;
-        List<String> profiles = getConfig().getStringList("automatic-encounters.profiles");
-        if (profiles.isEmpty()) return;
-        nextAttempt = System.currentTimeMillis()+interval(); state.set("next-attempt", nextAttempt);
-        try { persist(); } catch (Exception error) { getLogger().warning("Encounter scheduling retained: cannot persist cooldown"); return; }
-        // The upstream finder only uses already generated chunks, claim buffers
-        // and a TPS budget. No retries, player teleport or client actions here.
-        String profile = profiles.get(ThreadLocalRandom.current().nextInt(profiles.size()));
-        ol().getEncounterService().start(profile, getConfig().getString("automatic-encounters.world", "world"), Bukkit.getConsoleSender())
-                .whenComplete((result, error) -> getLogger().info("Encounter search " + profile + ": " + (error == null ? result : "failed")));
+    private boolean available(World world) {
+        return patrol == null && world != null && getConfig().getBoolean("automatic-encounters.enabled")
+                && world.getName().equals(getConfig().getString("automatic-encounters.world","world"))
+                && world.getPlayers().stream().anyMatch(p -> p.getGameMode() == GameMode.SURVIVAL)
+                && Bukkit.getTPS()[0] >= getConfig().getDouble("automatic-encounters.minimum-tps", 18)
+                && ol().getMeteorEventManager().getActiveEvents().isEmpty();
     }
 
-    private void status(Player player) {
+    private void saveClock() throws Exception {
+        state.set("next-attempt", clock.next());
+        state.set("encounter-failures", clock.failures());
+        persist();
+    }
+
+    private void automatic() {
+        long now = System.currentTimeMillis();
+        if (!clock.ready(now)) return;
+        World w = Bukkit.getWorld(getConfig().getString("automatic-encounters.world","world"));
+        if (!available(w)) return;
+        List<String> profiles = getConfig().getStringList("automatic-encounters.profiles");
+        if (profiles.isEmpty()) return;
+        String profile = profiles.get(ThreadLocalRandom.current().nextInt(profiles.size()));
+        long ticket = clock.begin(now, interval());
+        if (ticket == 0) return;
+        try { saveClock(); } catch (Exception error) {
+            clock.finish(ticket, now, interval(), false);
+            getLogger().warning("Encounter search skipped: cannot persist reservation");
+            return;
+        }
+        try {
+            if (!EncounterSite.reviewed(ol(), profile) || EncounterSite.history() == null) {
+                finish(ticket, profile, "profile_or_protection_unavailable", null);
+                return;
+            }
+            // The native finder applies the active profile, terrain and location
+            // cooldown. Only patrol mobs are spawned, with no Ol/FAWE terrain editing.
+            ol().getLocationFinder().findSuitableLocationAsync(w, MeteorType.SMALL)
+                    .thenComposeAsync(position -> {
+                        if (position.isEmpty()) return CompletableFuture.completedFuture(MeteorStartResult.LOCATION_NOT_FOUND);
+                        Location point = position.get().clone();
+                        if (!clock.owns(ticket) || !available(w) || point.getWorld() != w)
+                            return CompletableFuture.completedFuture(MeteorStartResult.CANCELLED);
+                        String chunks = EncounterSite.chunks(point);
+                        if (!EncounterSite.CLEAR.equals(chunks)) return reject(chunks);
+                        var ledger = EncounterSite.history();
+                        return CompletableFuture.supplyAsync(() -> EncounterSite.noPlacements(ledger, point),
+                                task -> Bukkit.getScheduler().runTaskAsynchronously(this, task))
+                                .thenComposeAsync(clear -> {
+                                    if (!clear || ledger != EncounterSite.history()) return reject("block_history");
+                                    if (!clock.owns(ticket) || !available(w) || !EncounterSite.reviewed(ol(), profile))
+                                        return reject("state_changed");
+                                    try {
+                                        String reason = EncounterSite.check(point,true);
+                                        if (!EncounterSite.CLEAR.equals(reason)) return reject(reason);
+                                        var definition = ol().getEncounterRegistry().get(profile);
+                                        if (!EncounterSite.eligible(definition, point)) return reject("profile_conditions");
+                                        PatrolSession offer = new PatrolSession(definition,point,System.currentTimeMillis());
+                                        ol().getLocationFinder().recordImpact(point);
+                                        patrol = offer;
+                                        offer.announce();
+                                        return CompletableFuture.completedFuture(MeteorStartResult.STARTED);
+                                    } catch (ReflectiveOperationException failure) {
+                                        return reject("protection_unavailable");
+                                    }
+                                }, main);
+                    }, main)
+                    .whenCompleteAsync((result, error) -> finish(ticket, profile, String.valueOf(result), error), main);
+        } catch (RuntimeException | LinkageError error) {
+            finish(ticket, profile, "failed", error);
+        }
+    }
+
+    private CompletableFuture<MeteorStartResult> reject(String reason) {
+        getLogger().info("Encounter site denied: " + reason);
+        return CompletableFuture.completedFuture(MeteorStartResult.CANCELLED);
+    }
+
+    private void patrolTick() {
+        if (patrol == null) return;
+        try {
+            if (!patrol.tick(System.currentTimeMillis())) patrol = null;
+        } catch (Exception | LinkageError failure) {
+            getLogger().warning("Patrol aborted: " + failure);
+            patrol.close("encounter_unavailable");
+            patrol = null;
+        }
+    }
+
+    @EventHandler public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+        if (patrol != null) patrol.leave(event.getPlayer());
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void target(EntityTargetLivingEntityEvent event) {
+        if (patrol != null && patrol.owns(event.getEntity()) && event.getTarget()!=null
+                && !patrol.mayFight(event.getTarget())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void damage(EntityDamageByEntityEvent event) {
+        if (patrol == null) return;
+        var source=event.getDamageSource().getCausingEntity();
+        if (patrol.owns(source) && !patrol.mayFight(event.getEntity())) event.setCancelled(true);
+        if (patrol.owns(event.getEntity()) && source instanceof Player && !patrol.mayFight(source)) event.setCancelled(true);
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void fought(EntityDamageByEntityEvent event) {
+        if (patrol != null && event.getFinalDamage() > 0)
+            patrol.hit(event.getEntity(),event.getDamageSource().getCausingEntity());
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void died(EntityDeathEvent event) {
+        if (patrol != null) patrol.died(event.getEntity());
+    }
+
+    private void finish(long ticket, String profile, String result, Throwable error) {
+        long now = System.currentTimeMillis();
+        if (!clock.finish(ticket, now, interval(), error == null && "STARTED".equals(result))) return;
+        try { saveClock(); } catch (Exception failure) {
+            getLogger().warning("Encounter outcome retained in memory; disk still has the crash reservation");
+        }
+        getLogger().info("Encounter search " + profile + ": " + (error == null ? result : "failed"));
+        if (error != null) getLogger().warning("Encounter search failure: " + error.getClass().getSimpleName());
+        getLogger().info("Next automatic encounter check in " + (clock.next()-now)/1000 + " seconds");
+    }
+
+    private void status(Player player, boolean json) {
         JsonObject output = new JsonObject(); output.addProperty("type", "encounters");
         output.addProperty("activityType","world_encounter");output.addProperty("activityLabel","野外遭遇");
         output.addProperty("status", "listed");output.addProperty("readOnly",true); JsonArray events = new JsonArray();
-        for (ActiveMeteorEvent event : ol().getMeteorEventManager().getActiveEvents().values()) {
-            Location c = event.center(); JsonObject item = new JsonObject();
-            item.addProperty("id", event.eventId()); item.addProperty("world", c.getWorld().getName());
-            item.addProperty("x", c.getBlockX()); item.addProperty("y", c.getBlockY()); item.addProperty("z", c.getBlockZ());
-            item.addProperty("phase", event.phase().name()); events.add(item);
-            player.sendMessage("§6野外遭遇 " + event.eventId() + " §f"+c.getWorld().getName()+" ("+c.getBlockX()+", "+c.getBlockY()+", "+c.getBlockZ()+") §7"+phase(event.phase().name()));
-            if (events.size() == 4) break;
-        }
-        output.add("encounters", events); output.addProperty("nextCommand", events.isEmpty()?"/mycli tasks list":"/mycli world events join");
-        if (events.isEmpty()) player.sendMessage("§7当前没有野外遭遇。城堡和遗迹在新探索区域自然生成，与试炼塔、固定地下城各自独立。");
-        else player.sendMessage("§e步行到现场后 /mycli world events join 参加；/mycli world events leave 退出。参战不会自动传送。");
-        if (player.getName().toLowerCase(Locale.ROOT).startsWith("ag_")) player.sendMessage("MC_WORLD "+output);
+        if (patrol != null) events.add(patrol.describe(player));
+        output.add("encounters", events);
+        output.addProperty("nextCommand", events.isEmpty()?"/mycli tasks list":
+                patrol.member(player)?"/mycli world events status":"/mycli world events join");
+        if (events.isEmpty()) player.sendMessage("§7当前没有野外遭遇。遗迹可单独挑战。");
+        else player.sendMessage("§e到场后 /mycli world events join 参加，/mycli world events leave 退出。不会自动传送。");
+        EncounterLead.append(player, output, patrol == null ? null : patrol.lead.profile);
+        if (json || player.getName().toLowerCase(Locale.ROOT).startsWith("ag_")) player.sendMessage("MC_WORLD "+output);
     }
 
     @EventHandler(priority=EventPriority.MONITOR)
@@ -149,26 +262,14 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
         if((event.getRawSlot()==11||event.getRawSlot()==12) && holder!=null
                 && holder.getClass().getName().equals("org.afuhome.agentfriend.WorldLifeManager$MenuHolder")
                 && event.getWhoClicked() instanceof Player player)
-            Bukkit.getScheduler().runTask(this,()->{if(event.getRawSlot()==12)status(player);else residents(player);});
-    }
-
-    private static String phase(String name) {
-        return switch (name) { case "PRE_IMPACT" -> "正在出现"; case "ACTIVE", "WAVES", "BOSS" -> "正在挑战";
-            case "ROLLBACK", "FINISHING", "RESTORING" -> "正在收尾"; default -> "进行中"; };
+            Bukkit.getScheduler().runTask(this,()->{if(event.getRawSlot()==12)status(player,false);else residents(player);});
     }
 
     @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
     public void preStart(MeteorPreStartEvent event) {
-        Location c = event.getLocation();
-        var manager = WorldGuard.getInstance().getPlatform().getRegionContainer().get(BukkitAdapter.adapt(c.getWorld()));
-        if (manager == null) { event.setCancelled(true); return; }
-        for (var region : manager.getRegions().values()) {
-            if (region.getId().equals("__global__")) continue;
-            var min=region.getMinimumPoint(); var max=region.getMaximumPoint();
-            if (c.getX()>=min.x()-48 && c.getX()<=max.x()+48 && c.getZ()>=min.z()-48 && c.getZ()<=max.z()+48) {
-                event.setCancelled(true); return;
-            }
-        }
+        // Ol 1.7.0 and this FAWE adapter cannot safely capture/restore terrain
+        // on Youer. Only use its read-only finder and profile registry.
+        event.setCancelled(true);
     }
 
     private void ensureGuards() {
@@ -211,10 +312,11 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if(args.length==1 && args[0].equalsIgnoreCase("reload")){reloadConfig();int profiles=ol().getEncounterRegistry().reload();sender.sendMessage("§a世界内容配置已重新读取（"+profiles+"个遭遇方案）；已进行的遭遇沿用本场规则。");}
         var guards=state.getConfigurationSection("guards");
-        sender.sendMessage("世界内容：遭遇="+ol().getMeteorEventManager().getActiveEvents().size()+"，守卫登记="+(guards==null ? 0 : guards.getKeys(false).size()));
+        sender.sendMessage("世界内容：遭遇="+(patrol==null ? 0 : 1)+"，守卫登记="+(guards==null ? 0 : guards.getKeys(false).size()));
         return true;
     }
     @Override public void onDisable() {
+        if (patrol != null) patrol.close("maintenance");
         if (mycli != null && mycli.getExecutor() == wrapper) mycli.setExecutor(previous);
     }
 }

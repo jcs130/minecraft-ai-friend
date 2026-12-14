@@ -342,6 +342,8 @@ final class DungeonManager implements Listener {
             return "[team_leave_activity] 先正常离开当前活动，再支援试炼；/mycli status 查看离场方法。";
         if (actor.getGameMode()!=GameMode.SURVIVAL && actor.getGameMode()!=GameMode.ADVENTURE || plugin.isObserver(actor))
             return "[team_survival_required] 请使用生存或冒险角色增援。";
+        if(!isParticipant(actor)&&plugin.trialRescue()!=null&&plugin.trialRescue().accompanying(actor,participants))
+            return "[companion_already_present] 已随同队员参战，无需重复登记。";
         if (!isParticipant(actor) && !DungeonLoadout.missing(actor).isEmpty())
             return "[equipment_required] 增援需补齐："+String.join("、",DungeonLoadout.missing(actor))+"；/mycli shop menu 购买或 /mycli stash 打开个人箱。";
         return "";
@@ -592,6 +594,11 @@ final class DungeonManager implements Listener {
     boolean companionCombatPosition(Player player, Location position) {
         return active && spawned && !cleared && pausedAt == 0 && committedCurrentRun()
             && validParticipantTarget(player) && inFloor(position, floor);
+    }
+    boolean enemyOfCompanion(Player player,Entity body,Entity mob) {
+        return active && spawned && !cleared && pausedAt==0 && committedCurrentRun() && isParticipant(player)
+                && inFloor(player.getLocation(),floor) && inFloor(body.getLocation(),floor)
+                && trialMob(mob) && mobs.contains(mob.getUniqueId()) && inFloor(mob.getLocation(),floor);
     }
     boolean companionCombatTarget(Player player, Entity companion, Entity target) {
         return trialMob(target) && mobs.contains(target.getUniqueId())
@@ -904,6 +911,8 @@ final class DungeonManager implements Listener {
         return ResidentCli.online().stream().filter(this::onLobbyPlatform)
             .filter(p -> allowed.contains(p.getUniqueId()) && !plugin.isObserver(p)
                     && !p.hasMetadata("NPC") && p.getGameMode() != GameMode.SPECTATOR)
+            .filter(p -> p.getUniqueId().equals(starter.getUniqueId()) || plugin.trialRescue()==null
+                    || !plugin.trialRescue().accompanying(p,Set.of(starter.getUniqueId())))
             .sorted(java.util.Comparator.comparing(Player::getName)).map(this::admission).toList();
     }
 
@@ -1015,6 +1024,7 @@ final class DungeonManager implements Listener {
                     || plugin.pvpParticipant(player)
                     || (plugin.siteDungeons() != null && plugin.siteDungeons().isParticipant(player))
                     || participants.contains(player.getUniqueId())
+                    || (plugin.trialRescue()!=null&&plugin.trialRescue().accompanying(player,participants))
                     || plugin.getConfig().getBoolean(OWN_OUTCOME + player.getUniqueId() + ".returnPending", false)) continue;
             if (!DungeonLoadout.missing(player).isEmpty()) {
                 long now = System.currentTimeMillis();
@@ -1102,7 +1112,7 @@ final class DungeonManager implements Listener {
         if (!participant && outcome != null && outcome.has("returnPending")
                 && outcome.get("returnPending").getAsBoolean() && floorAt(player.getLocation()) > 0) {
             out.addProperty("reason", "return_pending");
-            out.addProperty("nextAction", "本场已通关，奖励已保留，正在自动返回入口；若长时间未到达，请联系服主检查落点，不要重新开场");
+            out.addProperty("nextAction", "本场已结束，正在自动返回入口；若长时间未到达，请联系服主检查落点，不要重新开场");
             out.addProperty("nextCommand", "/mycli arena leave");
             out.addProperty("canStart", false);
         }
@@ -1711,6 +1721,9 @@ final class DungeonManager implements Listener {
         }
         for (Player player : ResidentCli.online()) returnWinner(player);
         if (!active) return;
+        if(plugin.trialRescue()!=null&&plugin.trialRescue().fallen(rescueKey())){
+            finish(false,"party_defeated","伙伴生命耗尽，挑战结束。已赢得的奖励保留。");return;
+        }
         // Durable clear evidence survives a crash before the final return receipt.
         if (cleared && committedCurrentRun()) {
             if (isOnboardingPractice()) {
@@ -1735,7 +1748,8 @@ final class DungeonManager implements Listener {
         }
         if (waveCleared() && plugin.trialRescue() != null) plugin.trialRescue().reviveTeam(rescueKey(), "room_cleared");
         boolean anyone = false;
-        for (UUID id : participants) {
+        var standingSeats=rescueSeats();
+        for (UUID id : standingSeats) {
             Player p = ResidentCli.find(id);
             if (p != null && p.isOnline() && !p.isDead() && !plugin.isDowned(p) && inFloor(p.getLocation(), floor)) {
                 anyone = true;
@@ -1745,8 +1759,8 @@ final class DungeonManager implements Listener {
             }
         }
         if (!anyone) {
-            if (participants.stream().anyMatch(id -> ResidentCli.find(id) == null)) pauseRun(now);
-            else if (participants.stream().anyMatch(id -> {
+            if (standingSeats.stream().anyMatch(id -> ResidentCli.find(id) == null)) pauseRun(now);
+            else if (standingSeats.stream().anyMatch(id -> {
                 Player player = ResidentCli.find(id);
                 return player != null && player.isOnline() && !player.isDead() && !plugin.isDowned(player);
             })) {
@@ -1761,7 +1775,9 @@ final class DungeonManager implements Listener {
                             + ", participants=" + participants);
                 } else if (now - outsideSince >= OUTSIDE_GRACE_MS)
                     finish(false, "party_outside_floor", "队伍离开本层超过 15 秒；已赢得的奖励保存在个人箱子里。");
-            } else finish(false, "party_defeated", "队伍全部倒下；已赢得的奖励保存在个人箱子里。");
+            } else if (plugin.trialRescue() == null || !plugin.trialRescue().hasPendingCompanionRescue(rescueKey())) {
+                finish(false, "party_defeated", "队伍全部倒下；已赢得的奖励保存在个人箱子里。");
+            }
             return;
         }
         outsideSince = 0;
@@ -2198,7 +2214,8 @@ final class DungeonManager implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onTrialTarget(EntityTargetLivingEntityEvent event) {
         if (trialMob(event.getEntity()) && event.getTarget() != null
-                && !validParticipantTarget(event.getTarget())) event.setCancelled(true);
+                && !validParticipantTarget(event.getTarget())
+                && !(plugin.trialRescue()!=null&&plugin.trialRescue().mayTakeHit(event.getTarget(),event.getEntity())))event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -2546,6 +2563,8 @@ final class DungeonManager implements Listener {
             }
             // Practice still counts for exploration and accepted contracts.
             plugin.guildFloorCleared(p, floor, partySize);
+            if(partySize<2&&plugin.trialRescue()!=null)
+                plugin.trialRescue().companionClear(p,rescueKey()+":"+floor,at->inFloor(at,floor));
             String claimPath = DAILY_CLAIMS + id + "." + floor;
             boolean firstClear = !plugin.getConfig().contains(claimPath);
             Difficulty recommended = rewardReference(p);
@@ -2731,6 +2750,8 @@ final class DungeonManager implements Listener {
         String outcome = practiceCompleted ? "practice_completed" : won ? "won" : "failed";
         boolean practiceFailure = isOnboardingPractice() && !won && reason.equals("party_defeated");
         boolean updateGlobalCooldown = !practiceCompleted && !practiceFailure;
+        boolean escortOut = !won && reason.equals("party_defeated")
+                && plugin.trialRescue()!=null && plugin.trialRescue().fallen(rescueKey());
         commitTrial(() -> {
             var config = plugin.getConfig();
             config.set("dungeon-last-outcome", outcome);
@@ -2742,7 +2763,7 @@ final class DungeonManager implements Listener {
                 config.createSection(OWN_OUTCOME + id, Map.of(
                         "run", runId, "revision", revision, "floor", floor, "outcome", outcome,
                         "status", won ? "completed" : "cancelled", "reason", reason, "endedAt", endedAt,
-                        "returnPending", won));
+                        "returnPending", won || escortOut));
                 if (practiceCompleted && runId.equals(config.getString(FLOOR_PAYOUTS + id + ".1.run")))
                     config.set(PRACTICE_CLEAR + id, runId);
                 if (practiceFailure) config.set(OWN_OUTCOME + id + ".practiceRetryAt", endedAt + PRACTICE_RETRY_MS);
@@ -2778,26 +2799,27 @@ final class DungeonManager implements Listener {
                 plugin.agentCoach().rememberAdventure(player, practiceCompleted ? "首战练习已经完成" : "本场试炼塔已经通关");
             }
         }
-        if (won) for (UUID id : endedParticipants) {
+        if (won || escortOut) for (UUID id : endedParticipants) {
             Player player = ResidentCli.find(id);
             if (player != null) returnWinner(player);
         }
     }
 
-    /** The durable win receipt also owns return delivery. Never grant rewards here. */
+    /** The terminal receipt also owns return delivery, including a fallen companion. Never grant rewards here. */
     private void returnWinner(Player player) {
         UUID id = player.getUniqueId();
         String path = OWN_OUTCOME + id;
         var config = plugin.getConfig();
         String outcome = config.getString(path + ".outcome", "");
         boolean practiceCompleted = "practice_completed".equals(outcome);
+        boolean escortOut = "failed".equals(outcome) && "party_defeated".equals(config.getString(path+".reason"));
         if (!config.getBoolean(path + ".returnPending", false)
-                || !("won".equals(outcome) || practiceCompleted)) return;
+                || !("won".equals(outcome) || practiceCompleted || escortOut)) return;
         if (!player.isOnline() || player.isDead() || plugin.isDowned(player)
                 || plugin.isObserver(player) || !plugin.nativeRpgMayAct(player) || isParticipant(player)) return;
         long now = System.currentTimeMillis();
         long remaining = config.getLong(path + ".endedAt", 0)
-                + (practiceCompleted ? 0 : RETURN_DELAY_MS) - now;
+                + (practiceCompleted || escortOut ? 0 : RETURN_DELAY_MS) - now;
         if (remaining > 0) {
             if (floorAt(player.getLocation()) > 0)
                 player.sendActionBar(net.kyori.adventure.text.Component.text("试炼塔已通关 · " + ((remaining + 999) / 1000) + " 秒后返回地面"));
@@ -2816,13 +2838,13 @@ final class DungeonManager implements Listener {
                         || landing.clone().add(0, 1, 0).getBlock().getType() != Material.AIR
                         || !support.isSolid() || support == Material.MAGMA_BLOCK
                         || support == Material.CAMPFIRE || support == Material.SOUL_CAMPFIRE) {
-                    if (previous == null) player.sendMessage(ChatColor.YELLOW + "【试炼塔·返程待处理】奖励已保留；入口平台落点受阻，服务器会自动重试。请联系服主清理入口，不要拆保护建筑。");
+                    if (previous == null) player.sendMessage(ChatColor.YELLOW + "【试炼塔·返程待处理】入口平台落点受阻，服务器会自动重试。请联系服主清理入口，不要拆保护建筑。");
                     return;
                 }
                 arrived = player.teleport(landing) && sameWorld(player.getLocation())
                         && player.getLocation().distanceSquared(landing) < 4;
                 if (!arrived) {
-                    if (previous == null) player.sendMessage(ChatColor.YELLOW + "【试炼塔·返程待处理】奖励已保留；本次传送未到达，服务器会自动重试。也可 /mycli arena leave 返回入口。");
+                    if (previous == null) player.sendMessage(ChatColor.YELLOW + "【试炼塔·返程待处理】本次传送未到达，服务器会自动重试。也可 /mycli arena leave 返回入口。");
                     return;
                 }
             }
@@ -2836,7 +2858,8 @@ final class DungeonManager implements Listener {
             });
             returnAttemptAt.remove(id);
             if (bossBar != null && !ResidentCli.isResident(player.getUniqueId())) bossBar.removePlayer(player);
-            if (arrived) player.sendMessage(ChatColor.GREEN + "【试炼塔·返程完成】已自动返回入口平台；奖励保存在个人箱子，可用 /mycli arena stash 查看。");
+            if (arrived && escortOut) player.sendMessage("§e本场战败，已返回试炼平台。");
+            else if (arrived) player.sendMessage(ChatColor.GREEN + "【试炼塔·返程完成】已自动返回入口平台；奖励保存在个人箱子，可用 /mycli arena stash 查看。");
             var receipt = ownOutcome(player);
             receipt.addProperty("schemaVersion", TRIAL_SCHEMA_VERSION);
             receipt.addProperty("activityType", "trial_tower");
@@ -2864,9 +2887,13 @@ final class DungeonManager implements Listener {
         });
     }
     private Location rescueExit() { return safeGatheringLanding(); }
+    private Set<UUID> rescueSeats(){
+        var rescue=plugin.trialRescue();
+        return rescue==null?Set.copyOf(participants):rescue.seats(rescueKey(),participants);
+    }
     TrialRescueManager.Team rescueTeam(UUID id) {
         if (!active || !participants.contains(id)) return null;
-        return new TrialRescueManager.Team(rescueKey(), Set.copyOf(participants), at -> inFloor(at, floor), pausedAt > 0,
+        return new TrialRescueManager.Team(rescueKey(), rescueSeats(), at -> inFloor(at, floor), pausedAt > 0,
                 this::waveCleared,
                 () -> finish(false, "party_defeated", "全队已倒下，本次试炼失败并撤回入口；已赢得的奖励保留在个人箱。"), rescueExit());
     }

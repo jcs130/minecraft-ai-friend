@@ -26,6 +26,7 @@ final class TrialRescueManager implements Listener {
         final String team;
         final Location anchor, exit;
         UUID rescuer;
+        long downAt=System.currentTimeMillis();
         long since, lastTick;
         BossBar bar;
         Down(UUID player, String team, Location anchor, Location exit) {
@@ -43,14 +44,137 @@ final class TrialRescueManager implements Listener {
     private record Companion(UUID owner, long observed) { }
     private final Map<UUID, Companion> companions = new HashMap<>();
 
+    private final CompanionTrial partnership = new CompanionTrial();
+
+    Set<UUID> seats(String run,Set<UUID> members){return partnership.seats(run,members);}
+
+    boolean accompanying(Player candidate,Set<UUID> party){
+        if(!ResidentCli.isResident(candidate.getUniqueId())||party.isEmpty())return false;
+        Entity body=Bukkit.getEntity(candidate.getUniqueId());
+        if(body==null||body instanceof Player)return false;
+        for(UUID id:party){
+            Player owner=Bukkit.getPlayer(id);
+            if(owner!=null&&verifiedCompanion(owner,body))return true;
+        }
+        return false;
+    }
+    private String roomKey(Team team, UUID player){
+        return team.id.startsWith("tower:")?plugin.dungeon().challengeContext(player):plugin.siteDungeons().challengeContext(player);
+    }
+
+    /** Only actual positive hits against an encounter's own mob can witness co-play.
+     * Either partner may land the blow. Walking through a lobby or a fake player cannot. */
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void companionAttack(EntityDamageByEntityEvent damage){
+        if(!(damage.getFinalDamage()>0)||companions.isEmpty()||!(damage.getEntity() instanceof Mob target))return;
+        Entity actor=damage.getDamageSource().getCausingEntity();
+        if(actor==null)actor=damage.getDamager();
+        if(actor instanceof Projectile shot&&shot.getShooter() instanceof Entity shooter)actor=shooter;
+        UUID source=actor.getUniqueId();
+        long now=System.currentTimeMillis();
+        for(var e:companions.entrySet()){
+            var entry=e.getValue();
+            if(now-entry.observed>1500||!(entry.owner.equals(source)||e.getKey().equals(source)))continue;
+            Player owner=ResidentCli.find(entry.owner);
+            if(!standing(owner)||owner.getWorld()!=target.getWorld())continue;
+            Team team=team(entry.owner);
+            if(team==null||team.paused||!(Bukkit.getEntity(e.getKey()) instanceof LivingEntity body)
+                    ||!companionEligible(owner,body,team))continue;
+            boolean hit=team.id.startsWith("tower:")?plugin.dungeon().companionCombatTarget(owner,body,target)
+                    :plugin.siteDungeons().companionCombatTarget(owner,body,target);
+            if(hit)partnership.record(entry.owner,e.getKey(),roomKey(team,entry.owner),now);
+        }
+    }
+    boolean witnessed(Player p,String room,Predicate<Location> inside){
+        UUID id=p.getUniqueId(),maid=partnership.witness(id,room);
+        if(maid==null||!standing(p)||!inside.test(p.getLocation()))return false;
+        return Bukkit.getEntity(maid) instanceof LivingEntity body && inside.test(body.getLocation())
+                &&companionEligible(p,body,team(id));
+    }
+    void companionClear(Player p,String room,Predicate<Location> inside){
+        if(plugin.skillAssessments()==null||!witnessed(p,room,inside))return;
+        UUID id=p.getUniqueId(),maid=partnership.witness(id,room);
+        plugin.skillAssessments().cooperativeClear(p,room,partnership.witnessed(id,room,maid));
+    }
+    boolean witnessed(Player p){
+        Team team=team(p.getUniqueId());
+        return team!=null&&!team.paused&&witnessed(p,roomKey(team,p.getUniqueId()),team.contains);
+    }
+    private Player partner(Entity body) {
+        if(!(body instanceof LivingEntity living)||body instanceof Player)return null;
+        var registration=companions.get(body.getUniqueId());
+        if(registration==null||System.currentTimeMillis()-registration.observed>1500)return null;
+        var player=ResidentCli.find(registration.owner);
+        if(player==null)return null;
+        var team=team(registration.owner);
+        return team!=null&&!team.paused&&companionEligible(player,living,team)?player:null;
+    }
+    boolean mayDefend(Entity body,Entity mob){
+        Player player=partner(body);
+        return player!=null&&CompanionTravelAccess.mayGuardDungeonTarget(player,body,mob);
+    }
+    // An absent, unconfirmed or still standing teammate is not evidence of a wipe.
+    // Re-evaluate at impact, not launch. The first revival closes the risk window immediately.
+    private boolean exposed(Team team){
+        if(team==null||team.paused)return false;
+        int confirmed=0;boolean open=false;
+        for(UUID id:team.members){
+            Down down=downs.get(id);
+            if(down==null||!same(team,down))return false;
+            Player player=ResidentCli.find(id);
+            if(player==null||!player.isOnline()||player.isDead()||!team.contains.test(player.getLocation()))return false;
+            confirmed++;
+            open|=companionWindow(down);
+        }
+        return partnership.exposed(team.id,team.members.size(),confirmed,open);
+    }
+    boolean mayTakeHit(Entity body,Entity source){
+        Player player=partner(body);
+        return player!=null && exposed(team(player.getUniqueId())) && (plugin.dungeon().enemyOfCompanion(player,body,source)
+                ||plugin.siteDungeons().companionCombatTarget(player,body,source));
+    }
+    boolean fallen(String team){return partnership.fallen(team);}
+    boolean companionDamage(Player player,LivingEntity body,Entity source,double amount){
+        if(!(source instanceof Mob mob)||!source.isValid()||mob.isDead()||mob.getHealth()<=0
+                ||body.getWorld()!=mob.getWorld()||!Double.isFinite(amount)||amount<=0)return false;
+        var owner=partner(body);
+        if(owner==null||!owner.getUniqueId().equals(player.getUniqueId())||!mayTakeHit(body,mob))return false;
+        Team team=team(owner.getUniqueId());
+        double left=partnership.hit(team.id,body.getUniqueId(),body.getHealth(),amount,Bukkit.getCurrentTick());
+        if(left<0)return false;
+        // Keep the real entity, inventory and UUID. Never trigger TLM death / a new respawn.
+        body.setHealth(left==0?1:left);
+        if(left==0){
+            tell(team,"§c全队已倒地，伙伴救援生命耗尽，本队战败。伙伴和装备保留。");
+            tell(team,"MC_TRIAL_RESCUE status=companion_down health=0 team="+team.id);
+            plugin.getLogger().info("Companion down: team="+team.id+" body="+body.getUniqueId()+" reason=encounter_damage");
+            // The owning room consumes the defeat before clear/reward, outside mob damage dispatch.
+        }else{
+            player.sendActionBar(net.kyori.adventure.text.Component.text("伙伴受击 · 剩余生命 "+(int)Math.ceil(left)));
+        }
+        return true;
+    }
+    // No later hit may kill the saved entity in the interval before the room consumes the wipe.
+    private boolean awaitingExit(UUID id){
+        var registration=companions.get(id);
+        if(registration==null)return false;
+        Team team=team(registration.owner);
+        return team!=null && partnership.fallen(team.id) && registration.owner.equals(partnership.owner(team.id,id));
+    }
+    private boolean companionWindow(Down d) {
+        return !partnership.fallen(d.team)&&!partnership.spent(d.team)&&CompanionTrial.withinWindow(d.downAt,System.currentTimeMillis());
+    }
+
+
     /** A registered native maid can assist its actual participant; no new player or reward identity. */
     Location companionTarget(Player owner, LivingEntity body) {
         if (!Bukkit.isPrimaryThread() || owner == null || body == null) return null;
         Team team = team(owner.getUniqueId());
         if (!companionEligible(owner, body, team)) { companions.remove(body.getUniqueId()); return null; }
+        partnership.attach(team.id,owner.getUniqueId(),body.getUniqueId());
         companions.put(body.getUniqueId(), new Companion(owner.getUniqueId(), System.currentTimeMillis()));
-        if (team.paused) return null;
-        return downs.values().stream().filter(d -> same(team,d) && ResidentCli.find(d.player)!=null
+        if (team.paused||partnership.spent(team.id)) return null;
+        return downs.values().stream().filter(d -> same(team,d) && companionWindow(d) && ResidentCli.find(d.player)!=null
                 && body.getWorld()==d.anchor.getWorld() && body.getLocation().distanceSquared(d.anchor)<=32*32
                 && (d.rescuer==null || d.rescuer.equals(body.getUniqueId())))
             .sorted(Comparator.comparing((Down d)->!d.player.equals(owner.getUniqueId()))
@@ -58,10 +182,13 @@ final class TrialRescueManager implements Listener {
             .map(d->d.anchor.clone()).findFirst().orElse(null);
     }
     private boolean companionEligible(Player owner, LivingEntity body, Team team) {
-        if (team==null || !team.members.contains(owner.getUniqueId()) || !owner.isOnline() || owner.isDead()
+        if (team==null || team.paused || partnership.fallen(team.id) || !(body.getHealth()>0) || !team.members.contains(owner.getUniqueId()) || !owner.isOnline() || owner.isDead()
                 || !body.isValid() || body.isDead() || body.getWorld()!=owner.getWorld()
                 || !team.contains.test(owner.getLocation()) || !team.contains.test(body.getLocation())
                 || body.getLocation().distanceSquared(owner.getLocation())>32*32) return false;
+        return verifiedCompanion(owner,body);
+    }
+    private boolean verifiedCompanion(Player owner, Entity body){
         var bridge=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
         if(bridge==null||!bridge.isEnabled())return false;
         try{return Boolean.TRUE.equals(bridge.getClass().getMethod("eligibleRescueCompanion",Player.class,Entity.class).invoke(bridge,owner,body));}
@@ -82,8 +209,10 @@ final class TrialRescueManager implements Listener {
         if(!(entity instanceof LivingEntity living)||!near(living.getLocation(),d.anchor)||!team.contains.test(living.getLocation()))return null;
         Player target=ResidentCli.find(d.player);
         if(target==null||!living.hasLineOfSight(ResidentCli.actual(target)))return null;
-        Player player=ResidentCli.fromEntity(living);if(player!=null)return standing(player)&&team.members.contains(player.getUniqueId())?living:null;
-        return companions(team).contains(living)?living:null;
+        if(companions.containsKey(d.rescuer))
+            return companionWindow(d)&&companions(team).contains(living)?living:null;
+        Player player=ResidentCli.fromEntity(living);
+        return player!=null&&standing(player)&&team.members.contains(player.getUniqueId())?living:null;
     }
     private String rescuerName(Down d) {
         Entity body=d.rescuer==null?null:Bukkit.getEntity(d.rescuer);
@@ -103,6 +232,14 @@ final class TrialRescueManager implements Listener {
     }
     boolean downed(Player p) { return p != null && downs.containsKey(p.getUniqueId()); }
     boolean downed(UUID id) { return downs.containsKey(id); }
+    boolean hasPendingCompanionRescue(String key) {
+        for (Down d : downs.values()) {
+            if (!key.equals(d.team) || !companionWindow(d) || ResidentCli.find(d.player) == null) continue;
+            Team team = team(d.player);
+            if (same(team, d) && !team.paused && !companions(team).isEmpty()) return true;
+        }
+        return false;
+    }
     boolean hasDowned(String team) { return downs.values().stream().anyMatch(d -> d.team.equals(team)); }
     private boolean standing(Player p) {
         return p != null && p.isOnline() && !p.isDead() && !downed(p)
@@ -115,7 +252,7 @@ final class TrialRescueManager implements Listener {
     }
     private boolean rescueEnabled(Team team, Player p) {
         return team != null && (team.members.size() >= 2 || ResidentCli.isResident(p.getUniqueId())
-                || team.id.startsWith("site:") || onboardingPractice(team) || !companions(team).isEmpty());
+                || team.id.startsWith("site:") || partnership.spent(team.id) || onboardingPractice(team) || !companions(team).isEmpty());
     }
     private boolean covers(Team team, Player p) {
         return rescueEnabled(team, p) && team.contains.test(p.getLocation());
@@ -143,6 +280,21 @@ final class TrialRescueManager implements Listener {
             if (source instanceof Projectile shot && shot.getShooter() instanceof Entity actor) source = actor;
             if (downed(ResidentCli.fromEntity(source))) { e.setCancelled(true); return; }
         }
+        // Some registered companions do not use the engine invulnerability flag. Give them
+        // the same protection as the native hook, including nonlethal and environmental hits.
+        if(e.getEntity() instanceof LivingEntity body && !(body instanceof Player) && companions.containsKey(body.getUniqueId())){
+            if(awaitingExit(body.getUniqueId())){e.setCancelled(true);return;}
+            Player owner=partner(body);
+            if(owner!=null){
+                e.setCancelled(true);
+                if(!body.isInvulnerable() && e instanceof EntityDamageByEntityEvent hit){
+                    Entity source=hit.getDamager();
+                    if(source instanceof Projectile shot && shot.getShooter() instanceof Entity actor)source=actor;
+                    companionDamage(owner,body,source,e.getFinalDamage());
+                }
+                return;
+            }
+        }
         Player p=ResidentCli.fromEntity(e.getEntity());if(p==null)return;
         if (downed(p)) { e.setCancelled(true); return; }
         if (e.getFinalDamage() < p.getHealth() || !standing(p)) return;
@@ -158,11 +310,14 @@ final class TrialRescueManager implements Listener {
         p.setFallDistance(0);
         persist();
         audit(d, "downed", "lethal_damage");
-        boolean alone=team.members.size()==1&&companions(team).isEmpty();
+        boolean alone=team.members.size()==1&&(partnership.spent(team.id)||companions(team).isEmpty());
         boolean practiceExit = alone && onboardingPractice(team);
         String downedMessage = "§c" + p.getName() + " 已倒地！队友或随行伙伴靠近4格并停留10秒可自动救起；清完本层/本室也会自动复活。";
         if (practiceExit) downedMessage = "§c首战练习中倒地，将返回入口平台，背包装备保留。";
         else if (alone) downedMessage = "§c本次遭到致命伤害，正在返回遗迹存档点；背包装备保留，整场第三次战败才结束。";
+        if(!practiceExit&&team.id.startsWith("tower:")&&alone)downedMessage="§c没有可用的救援，按本场规则撤回入口。";
+        if(partnership.spent(team.id))downedMessage+=" 伙伴救援已用完。";
+        else if(!alone&&!companions(team).isEmpty())downedMessage+=" 有人站立时伙伴无敌，全员倒地后才扣救援生命。25秒内可救，全场一次。";
         tell(team, downedMessage);
         for (UUID id : team.members) {
             Player member = ResidentCli.find(id);
@@ -311,11 +466,13 @@ final class TrialRescueManager implements Listener {
         for (var entry : new ArrayList<>(downs.entrySet())) {
             UUID id = entry.getKey(); Down d = entry.getValue(); Team team = team(id);
             if (!same(team, d)) { recoveries.put(id, new Recovery(d.exit, d.team, true)); remove(id); persist(); continue; }
+            if (partnership.fallen(team.id)) continue;
             if (handled.add(team.id)) {
                 if (team.roomCleared.getAsBoolean()) { reviveTeam(team.id, "room_cleared"); continue; }
                 boolean survivor = team.members.stream().anyMatch(uuid -> standing(ResidentCli.find(uuid))
-                        || ResidentCli.find(uuid) == null && !downs.containsKey(uuid)) || !companions(team).isEmpty();
-                if (!survivor) { team.wipe.run(); continue; }
+                        || ResidentCli.find(uuid) == null && !downs.containsKey(uuid)) || (!partnership.spent(team.id)&&downs.values().stream().anyMatch(candidate->same(team,candidate)
+                        &&companionWindow(candidate))&&!companions(team).isEmpty());
+                if (!team.paused&&!survivor) { team.wipe.run(); continue; }
             }
             if (!downs.containsKey(id)) continue;
             Player p = ResidentCli.find(id);
@@ -329,15 +486,15 @@ final class TrialRescueManager implements Listener {
                 if (d.rescuer == null) {
                     var candidates=new ArrayList<LivingEntity>();
                     team.members.stream().map(ResidentCli::find).filter(this::standing).map(ResidentCli::living).forEach(candidates::add);
-                    candidates.addAll(companions(team));
+                    if(companionWindow(d))candidates.addAll(companions(team));
                     rescuer = candidates.stream()
                             .filter(member -> team.contains.test(member.getLocation()) && near(member.getLocation(), d.anchor) && member.hasLineOfSight(ResidentCli.actual(p)))
                             .min(Comparator.comparing((LivingEntity member)->!(member instanceof Player))
                                 .thenComparing(member -> member.getUniqueId().toString())).orElse(null);
                     if (rescuer != null) {
                         d.rescuer = rescuer.getUniqueId(); d.since = now;
-                        audit(d, "rescuing", "nearby_teammate");
-                        Player helper=ResidentCli.fromEntity(rescuer);if(helper!=null) {
+                        audit(d, "rescuing", companions.containsKey(d.rescuer)?"native_companion":"nearby_teammate");
+                        Player helper=companions.containsKey(d.rescuer)?null:ResidentCli.fromEntity(rescuer);if(helper!=null) {
                             helper.sendMessage("§e[系统·队友救援] 正在救援 " + p.getName() + "，保持4格内10秒即可复活队友。");
                             helper.sendMessage("MC_TRIAL_RESCUE status=rescuing target=" + id + " radius=4 seconds=10");
                         } else {
@@ -346,7 +503,7 @@ final class TrialRescueManager implements Listener {
                         p.sendMessage("§a[队友救援] " + rescuer.getName() + " 正在救你，请看上方绿色救援进度条。");
                     }
                 }
-                if (d.rescuer != null && now - d.since >= RESCUE_MS) { revive(id, ResidentCli.find(d.rescuer)!=null?"nearby_teammate":"native_companion"); continue; }
+                if (d.rescuer != null && now - d.since >= RESCUE_MS) { revive(id, companions.containsKey(d.rescuer)?"native_companion":"nearby_teammate"); continue; }
             }
             d.lastTick = now;
             display(p, d, team, now);
@@ -393,6 +550,17 @@ final class TrialRescueManager implements Listener {
             // Clear reward/team checkpoint can advance while the player is disconnected.
             recoveries.put(id, new Recovery(d.exit, d.team, false)); remove(id); persist(); return;
         }
+        if("native_companion".equals(reason)){
+            if(!companionWindow(d)||!partnership.charge(d.team)){reset(d,"companion_budget_exhausted");return;}
+            // Write ahead. An uncertain disk result cannot mint a second rescue on reconnect.
+            plugin.getConfig().set(ROOT+".spent-teams",partnership.save());
+            try{DurableConfigStore.persist(plugin);}
+            catch(java.io.IOException|RuntimeException failure){
+                reset(d,"rescue_storage_unconfirmed");
+                plugin.getLogger().log(java.util.logging.Level.WARNING,"Companion rescue reservation unavailable",failure);
+                return;
+            }
+        }
         remove(id); restoreHealth(p); persist();
         audit(d, "revived", reason);
         if ("native_companion".equals(reason) && d.rescuer != null) {
@@ -416,6 +584,13 @@ final class TrialRescueManager implements Listener {
         for (var entry : new ArrayList<>(downs.entrySet())) if (entry.getValue().team.equals(team)) revive(entry.getKey(), reason);
     }
     void releaseTeam(String team, Location exit) {
+        partnership.end(team);
+        plugin.getConfig().set(ROOT+".spent-teams",partnership.save());
+        returnToCheckpoint(team,exit);
+    }
+    void returnToCheckpoint(String team,Location exit) {
+        // A retry is the same run. In particular it cannot buy another rescue.
+        partnership.checkpoint(team);
         for (var entry : new ArrayList<>(downs.entrySet())) if (entry.getValue().team.equals(team)) {
             recoveries.put(entry.getKey(), new Recovery(exit.clone(), team, true)); remove(entry.getKey());
         }
@@ -472,6 +647,24 @@ final class TrialRescueManager implements Listener {
         if(team==null)state.addProperty("instruction","当前没有有效试炼/遗迹参战身份，存档点与倒地救援未生效；历史场次和旧坐标不能作为救援保证。查询：/mycli dungeon status。");
         else if(!rescueHere)state.addProperty("instruction","当前不满足本场救援条件（登记人数、范围或生存状态）；此处不保证倒地或返回存档点。先查本场状态并核对维度、位置：/mycli dungeon status。");
         else state.addProperty("instruction",state.get("instruction").getAsString()+"仅在本场有效且身处挑战范围时适用；超时、结束或退出后失效。");
+        if(team!=null){
+            state.addProperty("companionRevivesRemaining",partnership.spent(team.id)?0:1);
+            state.addProperty("companionRescueWindowSeconds",CompanionTrial.LAST_STAND_MS/1000);
+            var verified=companions(team);
+            state.addProperty("companionPresent",!verified.isEmpty());
+            if(!verified.isEmpty())state.addProperty("companionVulnerable",exposed(team));
+            state.addProperty("companionDefeated",partnership.fallen(team.id));
+            for(var body:verified)if(p.getUniqueId().equals(companions.get(body.getUniqueId()).owner())){
+                state.addProperty("companionHealth",body.getHealth());break;
+            }
+            state.addProperty("companionCombatWitnessed",witnessed(p));
+            if(partnership.fallen(team.id)){
+                state.addProperty("companionHealth",0);
+                state.addProperty("instruction","全队已倒地，伙伴救援生命耗尽，本次战败。");
+            }else if(partnership.spent(team.id))
+                state.addProperty("instruction","本场伙伴救援已用完。存活队友仍可在4格内守护10秒或清场救人。无人可救时按本场战败规则处理。");
+            else if(!companions(team).isEmpty())state.addProperty("instruction",CompanionTrial.RESCUE_HINT+"伙伴须在倒地25秒内完成。");
+        }
         if (team != null) for (UUID id : team.members) {
             Down d = downs.get(id); if (d == null) continue;
             JsonObject target = new JsonObject(); target.addProperty("uuid", id.toString());
@@ -485,7 +678,7 @@ final class TrialRescueManager implements Listener {
             target.addProperty("phase", team.paused ? "paused" : d.rescuer == null ? "waiting" : "rescuing");
             target.addProperty("rescuerUuid", d.rescuer == null ? "" : d.rescuer.toString());
             target.addProperty("rescuerName", rescuerName(d));
-            target.addProperty("rescuerKind",d.rescuer==null?"none":ResidentCli.find(d.rescuer)==null?"native_companion":"player");
+            target.addProperty("rescuerKind",d.rescuer==null?"none":companions.containsKey(d.rescuer)?"native_companion":"player");
             target.addProperty("nextAction",d.rescuer==null?"前往上述同世界坐标，距离不超过4格、保持视线并连续停留10秒；不用重复施法。":"同一救援者保持距离与视线，等待剩余时间结束。");
             teammates.add(target);
         }
@@ -500,6 +693,7 @@ final class TrialRescueManager implements Listener {
         downs.forEach((id, d) -> {
             String path = ROOT + ".downed." + id;
             plugin.getConfig().set(path + ".team", d.team);
+            plugin.getConfig().set(path + ".down-at",d.downAt);
             plugin.getConfig().set(path + ".anchor", d.anchor); plugin.getConfig().set(path + ".exit", d.exit);
         });
         plugin.getConfig().set(ROOT + ".recoveries", null);
@@ -512,11 +706,13 @@ final class TrialRescueManager implements Listener {
         plugin.saveConfig();
     }
     private void restore() {
+        partnership.restore(plugin.getConfig().getStringList(ROOT+".spent-teams"));
         var saved = plugin.getConfig().getConfigurationSection(ROOT + ".downed");
         if (saved != null) for (String raw : saved.getKeys(false)) try {
             UUID id = UUID.fromString(raw); Location anchor = saved.getLocation(raw + ".anchor"), exit = saved.getLocation(raw + ".exit");
             if (anchor == null || exit == null) throw new IllegalArgumentException("missing_location");
             Down d = new Down(id, saved.getString(raw + ".team", ""), anchor, exit);
+            d.downAt=saved.getLong(raw+".down-at",0);
             if (same(team(id), d)) downs.put(id, d); else recoveries.put(id, new Recovery(exit, d.team, true));
         } catch (RuntimeException e) { plugin.getLogger().warning("Invalid rescue checkpoint: " + raw); }
         var pending = plugin.getConfig().getConfigurationSection(ROOT + ".recoveries");

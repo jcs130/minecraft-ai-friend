@@ -160,6 +160,14 @@ final class HousingPolicy {
         return new Residence("assigned", assignment, land);
     }
 
+    HouseEvidence.Plot examPlot(UUID owner) {
+        Residence r=residence(owner);
+        if(!"assigned".equals(r.status()))return null;
+        LandManager.Land land=r.land();
+        return new HouseEvidence.Plot(land.world().getUID(),land.min().x(),land.min().y(),land.min().z(),
+                land.max().x(),land.max().y(),land.max().z());
+    }
+
     void command(Player player, String[] args) {
         if (args.length > 3 || args.length >= 2 && !args[1].equalsIgnoreCase("status")
                 || args.length == 3 && !args[2].equals("--json")) {

@@ -1,0 +1,4 @@
+name: MultiPlaceProbe
+version: 0.1.1-test
+main: lab.MultiPlaceProbe
+api-version: '1.21'

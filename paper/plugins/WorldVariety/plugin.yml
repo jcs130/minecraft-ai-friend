@@ -1,9 +1,9 @@
 name: WorldVariety
-version: 0.1.0
+version: 0.1.1
 main: org.afuhome.worldvariety.WorldVarietyPlugin
 api-version: '1.21'
-depend: [OlEncounters, VillagerLife, Citizens, Sentinel, WorldGuard]
-softdepend: [AgentFriend]
+depend: [OlEncounters, VillagerLife, Citizens, Sentinel, WorldGuard, MythicMobs]
+softdepend: [AgentFriend, CoreProtect]
 description: 千灯纪居民生活、巡守与野外遭遇的轻量接入
 commands:
   worldvariety:

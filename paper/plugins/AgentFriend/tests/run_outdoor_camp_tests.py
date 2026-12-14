@@ -209,6 +209,8 @@ class SiteDungeonManager {
   String getString(String key){return getString(key,null);}String getString(String key,String fallback){Object v=get(key);return v==null?fallback:v.toString();}
   int getInt(String key){return getInt(key,0);}int getInt(String key,int fallback){Object v=get(key);return v instanceof Number n?n.intValue():fallback;}
   long getLong(String key){return getLong(key,0);}long getLong(String key,long fallback){Object v=get(key);return v instanceof Number n?n.longValue():fallback;}
+  Map<String,Object> getValues(boolean deep){if(deep)throw new UnsupportedOperationException();return new LinkedHashMap<>(data);}
+  boolean getBoolean(String key){return getBoolean(key,false);}
   boolean getBoolean(String key,boolean fallback){Object v=get(key);return v instanceof Boolean b?b:fallback;}
   List<String> getStringList(String key){Object v=get(key);return v instanceof List<?> list?list.stream().map(Object::toString).toList():List.of();}
   List<Integer> getIntegerList(String key){Object v=get(key);return v instanceof List<?> list?list.stream().map(x->((Number)x).intValue()).toList():List.of();}
@@ -511,6 +513,8 @@ def main():
     inputs = {name: (root / f'src/org/afuhome/agentfriend/{name}.java').read_bytes()
               for name in ('SiteDungeonManager', 'CampOutpost', 'EncounterDesign', 'SiteRewardPolicy')}
     source = inputs['SiteDungeonManager'].decode('utf8')
+    if 'RuinAdventure.restore(' in source:
+        inputs['RuinAdventure'] = (root / 'src/org/afuhome/agentfriend/RuinAdventure.java').read_bytes()
     has_rejoin_window = 'private record RejoinWindow(' in source
     if has_rejoin_window:
         inputs['DungeonReturnWindow'] = (root / 'src/org/afuhome/agentfriend/DungeonReturnWindow.java').read_bytes()
@@ -539,6 +543,10 @@ def main():
         'private record Room(', 'private record Site(', 'private enum Mode {', 'private static final class Run {']]
     java = args.output / 'SiteDungeonManager.java'
     java_sources = [str(java)]
+    if 'RuinAdventure' in inputs:
+        adventure = args.output / 'RuinAdventure.java'
+        adventure.write_text(inputs['RuinAdventure'].decode('utf8').split('\n', 1)[1], encoding='utf8')
+        java_sources.append(str(adventure))
     if has_rejoin_window:
         records.append(method(source, 'private record RejoinWindow('))
         signatures.extend(['private Location checkpoint(Run r)', 'private boolean atStation(Site site,Location at)',

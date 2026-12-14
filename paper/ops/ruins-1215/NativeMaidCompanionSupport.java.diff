@@ -1,0 +1,22 @@
+--- a/NativeMaidCompanionSupport.java
++++ b/NativeMaidCompanionSupport.java
+@@ -104 +104 @@
+-                notified.sendActionBar(net.kyori.adventure.text.Component.text("女仆受到保护，玩家无法伤害她"));
++                notified.sendActionBar(net.kyori.adventure.text.Component.text("引导伙伴受到保护，玩家无法伤害"));
+@@ -124 +124 @@
+-                    && plugin.sharedDialogueEnabled(maid) && event.getEntity() instanceof Mob target
++                    && event.getEntity() instanceof Mob target
+@@ -126,2 +126,3 @@
+-                String mode = guard.mode == null ? "MELEE" : guard.mode.name();
+-                if(guard.maid==maid){guard.hits++;guard.lastHit=Instant.now();}
++                if (plugin.sharedDialogueEnabled(maid)) {
++                    String mode = guard.mode == null ? "MELEE" : guard.mode.name();
++                    if(guard.maid==maid){guard.hits++;guard.lastHit=Instant.now();}
+@@ -128,0 +130 @@
++                }
+@@ -354,0 +357,5 @@
++        if (owner != null && owner.isOnline() && !owner.isDead()
++                && owner.getMaxHealth() > 0 && owner.getHealth() / owner.getMaxHealth() <= 0.35
++                && combatPosition(owner, owner.getLocation())) {
++            plugin.notifyTrialEvent(maid.getUUID(), owner.getUniqueId(), "owner_low_hp", "");
++        }

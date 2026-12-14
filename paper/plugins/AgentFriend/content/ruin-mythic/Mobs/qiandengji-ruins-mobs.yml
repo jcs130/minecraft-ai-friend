@@ -1,0 +1,236 @@
+QD_Ruin_corsair_cove:
+  Type: VINDICATOR
+  Display: '&c黑帆船长'
+  Health: 108
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c黑帆海盗湾'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_BoardingRush} @self ~onTimer:176
+  Equipment:
+  - IRON_AXE HAND
+QD_Ruin_tide_sanctum:
+  Type: DROWNED
+  Display: '&c深海祭司'
+  Health: 116
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c潮汐沉没圣所'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_TidalMantle} @self ~onTimer:192
+  Equipment:
+  - TRIDENT HAND
+QD_Ruin_sunken_dynasty:
+  Type: HUSK
+  Display: '&c沙冕守陵人'
+  Health: 108
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c失落王朝陵墓'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_SolarSeals} @self ~onTimer:208
+  Equipment:
+  - IRON_SWORD HAND
+QD_Ruin_frost_keep:
+  Type: STRAY
+  Display: '&c寒霜守望者'
+  Health: 120
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c霜落古堡'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_FrostAnchor} @self ~onTimer:188
+  Equipment:
+  - BOW HAND
+QD_Ruin_ember_foundry:
+  Type: WITHER_SKELETON
+  Display: '&c熔火监工'
+  Health: 126
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c熔火铸造厂'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_Quenching} @self ~onTimer:220
+  Equipment:
+  - STONE_SWORD HAND
+QD_Ruin_jungle_covenant:
+  Type: WITCH
+  Display: '&c毒藤祭仪师'
+  Health: 110
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c翠藤古神祭坛'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_SapDraw} @self ~onTimer:246
+QD_Ruin_sky_watch:
+  Type: PILLAGER
+  Display: '&c逐风守卫'
+  Health: 118
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c云上守望塔'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_Crosswind} @self ~onTimer:154
+  Equipment:
+  - CROSSBOW HAND
+QD_Ruin_void_citadel:
+  Type: WITHER_SKELETON
+  Display: '&c回响执政官'
+  Health: 130
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c虚空回响城'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_EchoStride} @self ~onTimer:200
+  Equipment:
+  - STONE_SWORD HAND
+QD_Ruin_deep_mineworks:
+  Type: VINDICATOR
+  Display: '&c矿脉暴君'
+  Health: 122
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c深岩失落矿城'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_OreBrace} @self ~onTimer:224
+  Equipment:
+  - IRON_AXE HAND
+QD_Ruin_winter_manor:
+  Type: WITCH
+  Display: '&c诅咒庄园主'
+  Health: 126
+  Damage: 5
+  Options:
+    MovementSpeed: 0.23
+    PreventOtherDrops: true
+    PreventRandomEquipment: true
+    PreventSunburn: true
+    PreventRenaming: true
+    AlwaysShowName: true
+    Despawn: false
+    KnockbackResistance: 0.25
+  BossBar:
+    Enabled: true
+    Title: '&c永夜诅咒庄园'
+    Range: 24
+    Color: PURPLE
+    Style: SEGMENTED_10
+  Skills:
+  - skill{s=QD_Ruins_MidnightSteps} @self ~onTimer:182
